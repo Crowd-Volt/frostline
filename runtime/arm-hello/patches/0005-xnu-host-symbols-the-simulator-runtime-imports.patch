@@ -1,0 +1,87 @@
+diff --git a/libsyscall/CMakeLists.txt b/libsyscall/CMakeLists.txt
+index b89bce3..c9d24fc 100755
+--- a/libsyscall/CMakeLists.txt
++++ b/libsyscall/CMakeLists.txt
+@@ -178,6 +178,7 @@ set(syscall_sources
+ 	os/alloc_once.c
+ 	os/log_data.c
+ 
++	wrappers/arm_hello_unimplemented.c
+ 	wrappers/carbon_delete.c
+ 	wrappers/clonefile.c
+ 	wrappers/coalition.c
+diff --git a/libsyscall/wrappers/_libc_funcptr.c b/libsyscall/wrappers/_libc_funcptr.c
+index 26109b3..51565b3 100644
+--- a/libsyscall/wrappers/_libc_funcptr.c
++++ b/libsyscall/wrappers/_libc_funcptr.c
+@@ -311,3 +311,18 @@ voucher_mach_msg_revert(voucher_mach_msg_state_t state)
+ 	}
+ }
+ #endif
++
++#ifdef DARLING
++// arm-hello: Darling defines its own voucher_mach_msg_set/adopt/revert in
++// emulation/src/other/mach/lkm.c and compiles the block above out, which left
++// voucher_mach_msg_clear undefined. libxpc and QuartzCore in the iOS 26.5
++// simulator runtime import it from here. This is the upstream body: forward to
++// the function libdispatch registered with __libkernel_voucher_init, if any.
++void
++voucher_mach_msg_clear(mach_msg_header_t *msg)
++{
++	if (_libkernel_voucher_functions->voucher_mach_msg_clear) {
++		return _libkernel_voucher_functions->voucher_mach_msg_clear(msg);
++	}
++}
++#endif
+diff --git a/libsyscall/wrappers/arm_hello_unimplemented.c b/libsyscall/wrappers/arm_hello_unimplemented.c
+new file mode 100644
+index 0000000..b2bf263
+--- /dev/null
++++ b/libsyscall/wrappers/arm_hello_unimplemented.c
+@@ -0,0 +1,46 @@
++/*
++ * arm-hello: entry points that images in the iOS 26.5 simulator runtime import
++ * from the host libsystem_kernel and that this Darling fork does not implement.
++ * dyld binds every non-weak import when it loads an image, so without these no
++ * simulator process starts (dyld_sim: "Symbol not found: _mach_eventlink_associate",
++ * referenced from libdispatch). The names are the static gate's missing host
++ * symbols, less the five this patch set implements from upstream sources.
++ *
++ * None of these is an implementation. Each stops the process with
++ * abort_with_reason, naming itself, as soon as anything calls it, so no caller can
++ * take it for working support. They take no arguments and read none.
++ */
++#include <stdint.h>
++#include <sys/reason.h>
++
++#define ARM_HELLO_UNIMPLEMENTED(name) \
++	__attribute__((visibility("default"), noreturn)) void name(void); \
++	void \
++	name(void) \
++	{ \
++		abort_with_reason(OS_REASON_LIBSYSTEM, 1, #name " is not implemented by this Darling host libsystem_kernel", 0); \
++	}
++
++ARM_HELLO_UNIMPLEMENTED(mach_eventlink_associate)
++ARM_HELLO_UNIMPLEMENTED(mach_eventlink_create)
++ARM_HELLO_UNIMPLEMENTED(mach_eventlink_destroy)
++ARM_HELLO_UNIMPLEMENTED(mach_eventlink_disassociate)
++ARM_HELLO_UNIMPLEMENTED(mach_msg2_internal)
++ARM_HELLO_UNIMPLEMENTED(mkfifoat)
++ARM_HELLO_UNIMPLEMENTED(mknodat)
++ARM_HELLO_UNIMPLEMENTED(openat_authenticated_np)
++ARM_HELLO_UNIMPLEMENTED(os_channel_advance_slot)
++ARM_HELLO_UNIMPLEMENTED(os_channel_attr_create)
++ARM_HELLO_UNIMPLEMENTED(os_channel_attr_destroy)
++ARM_HELLO_UNIMPLEMENTED(os_channel_attr_get)
++ARM_HELLO_UNIMPLEMENTED(os_channel_attr_set)
++ARM_HELLO_UNIMPLEMENTED(os_channel_create_extended)
++ARM_HELLO_UNIMPLEMENTED(os_channel_get_fd)
++ARM_HELLO_UNIMPLEMENTED(os_channel_get_next_slot)
++ARM_HELLO_UNIMPLEMENTED(os_channel_read_attr)
++ARM_HELLO_UNIMPLEMENTED(os_channel_ring_id)
++ARM_HELLO_UNIMPLEMENTED(os_channel_rx_ring)
++ARM_HELLO_UNIMPLEMENTED(os_channel_set_slot_properties)
++ARM_HELLO_UNIMPLEMENTED(os_channel_sync)
++ARM_HELLO_UNIMPLEMENTED(os_channel_tx_ring)
++ARM_HELLO_UNIMPLEMENTED(work_interval_instance_set_complexity)

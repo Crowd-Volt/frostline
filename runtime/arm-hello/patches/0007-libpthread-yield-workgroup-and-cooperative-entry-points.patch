@@ -1,0 +1,62 @@
+diff --git a/src/pthread.c b/src/pthread.c
+index 4c9c4a1..b1d6b70 100644
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -2127,6 +2127,57 @@ sched_yield(void)
+ 	return 0;
+ }
+ 
++// arm-hello: upstream exports pthread_yield_np as a linker alias of sched_yield
++// (xcodescripts/pthread.aliases: "_sched_yield _pthread_yield_np"). This build does
++// not apply that alias list, so the same call is defined here.
++void
++pthread_yield_np(void)
++{
++	sched_yield();
++}
++
++// arm-hello: the next two are libpthread-539.100.4 src/pthread.c, unchanged except
++// that the stored pointer keeps the const its argument has. Their prototypes live
++// in upstream's private workgroup_private.h and workqueue_private.h, which this
++// fork's copies predate.
++struct pthread_workgroup_functions_s;
++void pthread_install_workgroup_functions_np(const struct pthread_workgroup_functions_s *pwgf);
++int _pthread_workqueue_add_cooperativethreads(int numthreads, pthread_priority_t priority);
++
++static const struct pthread_workgroup_functions_s *_pthread_workgroup_functions;
++
++void
++pthread_install_workgroup_functions_np(
++		const struct pthread_workgroup_functions_s *pwgf)
++{
++	if (_pthread_workgroup_functions) {
++		PTHREAD_CLIENT_CRASH((uintptr_t)_pthread_workgroup_functions,
++				"workgroup functions already installed");
++	}
++
++	_pthread_workgroup_functions = pwgf;
++}
++
++#ifndef WQOPS_QUEUE_REQTHREADS2
++#define WQOPS_QUEUE_REQTHREADS2 0x030 /* xnu bsd/pthread/workqueue_syscalls.h */
++#endif
++
++int
++_pthread_workqueue_add_cooperativethreads(int numthreads, pthread_priority_t priority)
++{
++	int res = 0;
++
++	if (__libdispatch_workerfunction == NULL) {
++		return EPERM;
++	}
++
++	res = __workq_kernreturn(WQOPS_QUEUE_REQTHREADS2, NULL, numthreads, (int)priority);
++	if (res == -1) {
++		res = errno;
++	}
++	return res;
++}
++
+ // Libsystem knows about this symbol and exports it to libsyscall
+ int
+ pthread_current_stack_contains_np(const void *addr, size_t length)

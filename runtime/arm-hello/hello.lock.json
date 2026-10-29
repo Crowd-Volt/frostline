@@ -34,6 +34,24 @@
    "repo": "src/external/xnu",
    "sha256": "d38af996ab586a887a38170eadafacf053c4df73064f94515f8e05e7647274b1",
    "reason": "dev/20261029T121857Z-launch4 (build h3): Darling's host dyld runs, opens $DYLD_ROOT_PATH/usr/lib/dyld_sim and aborts with 'dyld_sim fcntl(F_ADDFILESIGS_FOR_DYLD_SIM) failed with errno=22' (exit 134): Darling's fcntl maps no F_ADDFILESIGS command. XNU reads the signature blob at fs_file_start + fs_blob_start and returns the CodeDirectory's codeLimit rounded up to its hash page size (bsd/kern/kern_descrip.c, csb_end_offset in bsd/kern/ubc_subr.c); dyld compares that with the signature offset. The patch returns the same value read the same way for F_ADDFILESIGS, F_ADDFILESIGS_FOR_DYLD_SIM and F_ADDFILESIGS_RETURN. Like Darling's existing F_CHECK_LV and csops, it enforces no signature: it checks the blob's structure, not its hashes."
+  },
+  {
+   "file": "patches/0005-xnu-host-symbols-the-simulator-runtime-imports.patch",
+   "repo": "src/external/xnu",
+   "sha256": "dd195d959e869514be7be7e1c2496e15e8645ae636feccace56e67b456901338",
+   "reason": "dev/20261029T122238Z-launch5 (build h4): Apple's dyld_sim runs, loads the closure and aborts with 'Symbol not found: _mach_eventlink_associate' referenced from libdispatch.dylib, expected in libsystem_sim_kernel.dylib (exit 134). dyld reports only the first missing import; the rest of this set is the static gate's 28 missing non-weak host names (a5aa470 gate over these runtime images, R2-verified). This patch: voucher_mach_msg_clear with the upstream body (forward to the function libdispatch registers through __libkernel_voucher_init; Darling had compiled the upstream block out and omitted it), and 23 entry points this fork cannot implement (mach_eventlink x4, mach_msg2_internal, mkfifoat, mknodat, openat_authenticated_np, os_channel x14, work_interval_instance_set_complexity), each of which aborts with abort_with_reason naming itself if called. They exist only so images can bind; a run in which the fixture passes shows none was called."
+  },
+  {
+   "file": "patches/0006-libplatform-memcmp-zero-aligned8-from-libplatform-375.patch",
+   "repo": "src/external/libplatform",
+   "sha256": "3b0ad0ff3d456e965d86dfd30b0f347007cb74e65a65e8becfe8158c33869628",
+   "reason": "dev/20261029T122238Z-launch5 (build h4): Apple's dyld_sim runs, loads the closure and aborts with 'Symbol not found: _mach_eventlink_associate' referenced from libdispatch.dylib, expected in libsystem_sim_kernel.dylib (exit 134). dyld reports only the first missing import; the rest of this set is the static gate's 28 missing non-weak host names (a5aa470 gate over these runtime images, R2-verified). This patch: _platform_memcmp_zero_aligned8, imported by libsystem_malloc, as libplatform-375.120.2's generic C implementation (src/string/generic/memcmp_zero.c, unchanged) and its declaration."
+  },
+  {
+   "file": "patches/0007-libpthread-yield-workgroup-and-cooperative-entry-points.patch",
+   "repo": "src/external/libpthread",
+   "sha256": "c90985fe0fc2c645d0b514145d45ea64d7bcb6d72c0ddad4f84f81afcede33eb",
+   "reason": "dev/20261029T122238Z-launch5 (build h4): Apple's dyld_sim runs, loads the closure and aborts with 'Symbol not found: _mach_eventlink_associate' referenced from libdispatch.dylib, expected in libsystem_sim_kernel.dylib (exit 134). dyld reports only the first missing import; the rest of this set is the static gate's 28 missing non-weak host names (a5aa470 gate over these runtime images, R2-verified). This patch: pthread_yield_np (upstream's linker alias of sched_yield, as a call), and pthread_install_workgroup_functions_np and _pthread_workqueue_add_cooperativethreads from libpthread-539.100.4 src/pthread.c (imported by libdispatch). The cooperative request goes to this fork's existing WQOPS_QUEUE_REQTHREADS2 emulation."
   }
  ]
 }
