@@ -163,9 +163,13 @@ def main():
         assert result['native_header']['cpusubtype'] == 0
         prefix, files = h.make_prefix(str(run), build, str(run / 'frame'))
         (Path(prefix) / 'frames').mkdir()
+        (Path(prefix) / 'shared-resources').mkdir(mode=0o700)
         result['prefix'] = prefix
         result['prefix_files'] = files
         env = h.base_env(prefix, runtime, {h.PROFILE_VARIABLE: 'experimental-darwin23', h.EMULATION_VARIABLE: h.EMULATION})
+        env['SIMULATOR_ROOT'] = env['DYLD_ROOT_PATH']
+        env['SIMULATOR_SHARED_RESOURCES_DIRECTORY'] = '/shared-resources'
+        result['launch_context'] = 'Experimental offscreen launch: genuine runtime root and private empty writable shared-resources directory; no CoreSimulator service or device identity asserted.'
         nonce = secrets.token_hex(8)
         argv = LIMITS + [build['artifacts'][h.MLDR]['path'], prefix + '/bin/hello', nonce]
         result['launch'] = {'argv': argv, 'env': env, 'nonce': nonce, 'timeout_seconds': 60}
