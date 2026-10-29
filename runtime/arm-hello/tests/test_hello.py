@@ -37,6 +37,28 @@ class Marker(unittest.TestCase):
         self.assertFalse(hello.parse_marker([self.LINE + " extra"], "abc")["ok"])
 
 
+class Mutation(unittest.TestCase):
+    BASE = ["100003d98:\tcmp\tw8, #0xa", "100003da4:\tmov\tw19, #0x2a", "100003e00:\tcmp\tx0, #0x2a"]
+
+    def test_only_the_worker_result_changed(self):
+        mutant = list(self.BASE)
+        mutant[1] = "100003da4:\tmov\tw19, #0x2b"
+        self.assertTrue(hello.mutation_only_in_worker_result(self.BASE, mutant))
+        self.assertEqual(hello.code_difference(self.BASE, mutant), [[self.BASE[1], mutant[1]]])
+
+    def test_other_or_extra_changes_rejected(self):
+        same = list(self.BASE)
+        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, same))
+        two = list(self.BASE)
+        two[1] = "100003da4:\tmov\tw19, #0x2b"
+        two[2] = "100003e00:\tcmp\tx0, #0x2b"
+        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, two))
+        moved = list(self.BASE)
+        moved[1] = "100003da8:\tmov\tw19, #0x2b"
+        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, moved))
+        self.assertIsNone(hello.code_difference(self.BASE, self.BASE[:2]))
+
+
 class Paths(unittest.TestCase):
     def test_system_root_leads_to_linux(self):
         self.assertEqual(hello.darwin_to_linux("/Volumes/SystemRoot/home/x/lib.dylib", "/p"), "/home/x/lib.dylib")

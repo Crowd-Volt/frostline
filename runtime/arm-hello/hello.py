@@ -270,12 +270,29 @@ def require_runnable(info):
     return info
 
 
-def disassemble_worker(path):
+def disassemble(path):
+    """Every instruction in the linked binary's code, as llvm-objdump prints it (first line, the
+    file name, dropped)."""
     objdump = os.path.join(CORE_TOOLCHAIN, "usr", "bin", "llvm-objdump")
-    res = subprocess.run([objdump, "--macho", "-d", "--disassemble-symbols=_worker", path],
+    res = subprocess.run([objdump, "--macho", "-d", "--no-show-raw-insn", path],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    text = res.stdout.decode("utf-8", "replace")
-    return {"exit": res.returncode, "text": text, "immediates": sorted(set(re.findall(r"#0x[0-9a-f]+", text)))}
+    return {"exit": res.returncode, "lines": res.stdout.decode("utf-8", "replace").splitlines()[1:]}
+
+
+def code_difference(a, b):
+    """The instruction lines that differ between two disassemblies with the same layout, or None
+    when the layouts differ."""
+    if len(a) != len(b):
+        return None
+    return [[x, y] for x, y in zip(a, b) if x != y]
+
+
+def mutation_only_in_worker_result(base_lines, mutant_lines):
+    """The mutant differs from the baseline in exactly one instruction: the worker's #0x2a
+    (42) became #0x2b (43). main's own comparison with 42 is the same in both."""
+    diff = code_difference(base_lines, mutant_lines)
+    return (diff is not None and len(diff) == 1 and "#0x2a" in diff[0][0]
+            and diff[0][1] == diff[0][0].replace("#0x2a", "#0x2b"))
 
 
 def build_fixture(run, name, worker_result):
@@ -296,7 +313,7 @@ def build_fixture(run, name, worker_result):
             raise Refused("fixture %s %s exited %d" % (name, step, rc))
     info = require_runnable(describe_fixture(out))
     return {"name": name, "source": src, "source_sha256": sha256_file(src), "defines": defines, "steps": steps,
-            "object_sha256": sha256_file(obj), "path": out, "info": info, "worker": disassemble_worker(out)}
+            "object_sha256": sha256_file(obj), "path": out, "info": info, "code": disassemble(out)}
 
 
 def relabel_platform(src, dst, platform):
@@ -702,9 +719,10 @@ def main():
         "exit_1": m["exit"] == 1 and not m["timed_out"],
         "marker_nonce": m["marker"].get("ok") is True,
         "worker_43": m["marker"].get("worker") == 43,
-        "worker_code_differs": "#0x2a" in base["worker"]["immediates"] and "#0x2b" in mutant["worker"]["immediates"]
-        and "#0x2b" not in base["worker"]["immediates"] and "#0x2a" not in mutant["worker"]["immediates"],
+        "code_differs_only_in_worker_result": base["code"]["exit"] == 0 and mutant["code"]["exit"] == 0
+        and mutation_only_in_worker_result(base["code"]["lines"], mutant["code"]["lines"]),
     }
+    result["mutation"] = {"code_difference": code_difference(base["code"]["lines"], mutant["code"]["lines"])}
     for name, needle in (("c-noroot", "DYLD_ROOT_PATH not set"), ("c-nopthr", "libsystem_pthread.dylib"),
                          ("c-macos", None)):
         c = execs[name]
