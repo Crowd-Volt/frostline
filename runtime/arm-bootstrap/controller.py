@@ -146,6 +146,8 @@ def main():
             "--full-transfer", full["transfer"], "--full-receipt-sha256", full["receipt_sha256"],
             "--helpers-header", "%s/src/darling-%s/src/external/dyld/src/dyldSyscallInterface.h" % (
                 private, cfg.get("helpers_source_label") or label),
+            "--commpage-header", "%s/src/darling-%s/src/external/xnu/osfmk/arm/cpu_capabilities.h" % (
+                private, cfg.get("helpers_source_label") or label),
             "--objdump", "%s/%s" % (private, cfg["objdump"]), "--out", replay + "/gate"] + hosts)
         status = "passed"
     except StepFailed as exc:

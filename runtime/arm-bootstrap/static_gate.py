@@ -88,6 +88,9 @@ FEATURE_MNEMONICS = [
     ("rprfm", None, re.compile(r"rprfm$")),
 ]
 CSSC = {"abs", "cnt", "ctz", "smax", "smin", "umax", "umin"}
+FEATURE_RX = re.compile("|".join("(?:%s)" % rx.pattern for _, _, rx in FEATURE_MNEMONICS))
+COMMPAGE_BASE = 0x0000000FFFFFC000
+COMMPAGE_DEFINE = re.compile(r"#define\s+(_COMM_PAGE_\w+)\s+\(_COMM_PAGE_START_ADDRESS\s*\+\s*0x([0-9A-Fa-f]+)\)")
 DLOPEN_FAMILY = {"_dlopen", "_dlopen_preflight", "_dlopen_from", "_dlopen_audited", "_NSAddImage",
                  "_NSCreateObjectFileImageFromFile", "_NSCreateObjectFileImageFromMemory", "__dyld_dlopen"}
 LOADABLE = re.compile(r"\.(dylib|framework|bundle)(/|$)")
@@ -392,7 +395,8 @@ def disassemble(job):
     cmd = [objdump, "-d", "--no-show-raw-insn", "--print-imm-hex"] + arch + [path]
     site_set = set(sites)
     before, open_windows, windows = collections.deque(maxlen=6), [], {}
-    x18, unknown, n, func = [], [], 0, None
+    x18, unknown, n, func, prev = [], [], 0, None, None
+    feature_hits, generic_sys = [], []
     mnemonics, sysreg_text = collections.Counter(), collections.Counter()
     tracker = HelperTracker(helper_targets) if helper_targets else None
     consts = ConstantTracker()
@@ -428,23 +432,31 @@ def disassemble(job):
             mnemonics[mn] += 1
             if mn in CSSC and text[len(mn) + 1:len(mn) + 2] in ("x", "w"):
                 mnemonics["cssc:" + mn] += 1
-            elif mn == "mrs":
-                sysreg_text["mrs " + text.split(", ", 1)[-1]] += 1
-            elif mn == "msr":
-                sysreg_text["msr " + text.split(" ", 2)[1].rstrip(",")] += 1
+                feature_hits.append({"addr": addr, "mnemonic": "cssc:" + mn, "function": func, "prev": prev})
+            elif mn in ("mrs", "msr"):
+                reg = text.split(", ", 1)[-1] if mn == "mrs" else text.split(" ", 2)[1].rstrip(",")
+                sysreg_text[mn + " " + reg] += 1
+                if reg.startswith(("S0_", "S1_")):
+                    generic_sys.append({"addr": addr, "insn": text, "function": func, "prev": prev})
+            elif FEATURE_RX.match(mn):
+                feature_hits.append({"addr": addr, "mnemonic": mn, "function": func, "prev": prev})
             if "18" in text and X18.search(text):
-                x18.append({"addr": "0x%x" % addr, "insn": text, "function": func})
+                x18.append({"addr": "0x%x" % addr, "insn": text, "function": func, "prev": prev})
             if "<unknown>" in text:
                 unknown.append(addr)
             consts.step(addr, text, func)
             if tracker:
                 tracker.step(addr, text)
+            prev = text
         rc = proc.wait()
         err.seek(0)
         stderr = err.read().decode("utf-8", "replace")
     near = lambda a: bisect.bisect_right(unknown, a + 32) - bisect.bisect_left(unknown, a - 32)
     for h in x18:
         h["unknown_neighbors"] = near(int(h["addr"], 16))
+    for h in feature_hits + generic_sys:
+        h["unknown_neighbors"] = near(h["addr"])
+        h["addr"] = "0x%x" % h["addr"]
     site_neighbors = {a: near(a) for a in windows}
     words = []
     if unknown:
@@ -467,6 +479,7 @@ def disassemble(job):
     return {"image": image, "instructions": n, "objdump_exit": rc, "objdump_stderr": stderr[-800:],
             "x18": x18, "commpage": consts.hits, "undecodable": words, "windows": windows,
             "site_unknown_neighbors": site_neighbors, "mnemonics": dict(mnemonics), "sysreg_text": dict(sysreg_text),
+            "feature_hits": feature_hits, "generic_system_encodings": generic_sys,
             "helpers": tracker.result() if tracker else None,
             "llvm_dylibs": dylibs, "llvm_dylibs_exit": used.returncode}
 
@@ -677,6 +690,7 @@ def main():
     ap.add_argument("--full-transfer", help="full acquisition transfer; only receipt.json and manifest.jsonl.xz are read")
     ap.add_argument("--full-receipt-sha256")
     ap.add_argument("--helpers-header", help="Darling fork src/external/dyld/src/dyldSyscallInterface.h")
+    ap.add_argument("--commpage-header", help="Darling fork src/external/xnu/osfmk/arm/cpu_capabilities.h")
     ap.add_argument("--host-build", action="append", default=[],
                     help="a built host library (Mach-O) to check against the required host surface")
     ap.add_argument("--objdump", required=True)
@@ -943,6 +957,43 @@ def main():
             features[feature] = {"cpuinfo_flag": flag, "host_has_flag": flag in host_feats if flag else None,
                                  "count": sum(mnem_total[k] for k in keys), "mnemonics": {k: mnem_total[k] for k in keys},
                                  "images": dict(imgs.most_common())}
+    after_branch = lambda h: bool(h.get("prev")) and h["prev"].split(" ", 1)[0] in ("b", "br", "ret", "braa", "brab")
+    feature_hits = []
+    for p in order:
+        for h in dis[p]["feature_hits"]:
+            cls = "likely-data" if h["unknown_neighbors"] >= 2 else (
+                "after-unconditional-branch" if after_branch(h) else "code")
+            feature_hits.append(dict(h, image=p, **{"class": cls}))
+    for feature, flag, rx in FEATURE_MNEMONICS + [("cssc", "cssc", None)]:
+        if feature in features:
+            mine_hits = [h for h in feature_hits if (h["mnemonic"].startswith("cssc:") if rx is None
+                                                     else rx.match(h["mnemonic"]))]
+            features[feature]["by_class"] = dict(collections.Counter(h["class"] for h in mine_hits))
+            features[feature]["code_by_image"] = dict(collections.Counter(
+                h["image"] for h in mine_hits if h["class"] == "code").most_common())
+            features[feature]["code_functions"] = dict(collections.Counter(
+                "%s %s" % (h["image"].rsplit("/", 1)[-1], h["function"]) for h in mine_hits
+                if h["class"] == "code").most_common(40))
+    generic_sys = [dict(h, image=p, **{"class": "likely-data" if h["unknown_neighbors"] >= 2 else (
+        "after-unconditional-branch" if after_branch(h) else "code")}) for p in order
+                   for h in dis[p]["generic_system_encodings"]]
+    for h in x18_hits:
+        if h["class"] == "code" and after_branch(h):
+            h["class"] = "after-unconditional-branch"
+    commpage_names = {}
+    if args.commpage_header:
+        with open(args.commpage_header) as f:
+            for m in COMMPAGE_DEFINE.finditer(f.read()):
+                commpage_names.setdefault(int(m.group(2), 16), []).append(m.group(1))
+
+    def commpage_name(ea):
+        off = int(ea, 16) - COMMPAGE_BASE
+        below = [o for o in commpage_names if o <= off]
+        if off < 0 or not below:
+            return None
+        o = max(below)
+        return "|".join(commpage_names[o]) + ("" if o == off else "+0x%x" % (off - o))
+
     llvm_sysregs = collections.Counter()
     for p in order:
         llvm_sysregs.update(dis[p]["sysreg_text"])
@@ -1001,14 +1052,20 @@ def main():
         "feature_mnemonics": features,
         "x18": {"instructions_disassembled": sum(dis[p]["instructions"] for p in order), "hits": len(x18_hits),
                 "by_class": dict(collections.Counter(h["class"] for h in x18_hits)),
-                "code_hits": [{k: h[k] for k in ("image", "addr", "function", "insn", "unknown_neighbors")}
-                              for h in x18_hits if h["class"] == "code"],
+                "code_hits": [{k: h[k] for k in ("image", "addr", "function", "insn", "unknown_neighbors", "prev",
+                                                 "class")} for h in x18_hits if h["class"] != "likely-data"],
                 "likely_data_by_image": dict(collections.Counter(h["image"] for h in x18_hits
                                                                  if h["class"] != "code"))},
         "commpage_accesses": {"hits": len(commpage),
                               "by_image": dict(collections.Counter(h["image"] for h in commpage).most_common()),
-                              "by_address": dict(collections.Counter(h["effective_address"] for h in commpage)
-                                                 .most_common())},
+                              "by_address": [{"address": a, "count": c, "fork_header_name": commpage_name(a)}
+                                             for a, c in sorted(collections.Counter(
+                                                 h["effective_address"] for h in commpage).items())],
+                              "fork_header": {"path": os.path.abspath(args.commpage_header),
+                                              "sha256": sha256_file(args.commpage_header),
+                                              "names": sum(len(v) for v in commpage_names.values())}
+                              if args.commpage_header else None},
+        "generic_system_encodings": generic_sys,
         "undecodable_words": {"total": len(undecodable),
                               "by_class": dict(collections.Counter(u["class"] for u in undecodable)),
                               "images": dict(collections.Counter(u["image"] for u in undecodable))},
@@ -1052,6 +1109,7 @@ def main():
     dump("path-strings.json", strings)
     dump_lines("sites.jsonl", sites)
     dump_lines("x18.jsonl", x18_hits)
+    dump_lines("feature-instructions.jsonl", feature_hits)
     dump_lines("commpage.jsonl", commpage)
     dump_lines("undecodable.jsonl", undecodable)
     dump_lines("validation.jsonl", validations)
@@ -1062,7 +1120,9 @@ def main():
                       "sites": summary["sites"]["total"], "site_classes": summary["sites"]["by_kind_and_class"],
                       "x18": summary["x18"]["by_class"], "undecodable": summary["undecodable_words"]["by_class"],
                       "commpage_accesses": len(commpage), "sysreg_crosscheck": sysreg_crosscheck,
-                      "features": {k: (v["count"], v["host_has_flag"]) for k, v in features.items()},
+                      "features": {k: {"count": v["count"], "host_has_flag": v["host_has_flag"],
+                                       "by_class": v.get("by_class")} for k, v in features.items()},
+                      "generic_system_encodings": dict(collections.Counter(h["class"] for h in generic_sys)),
                       "helpers": {k: (helper_info or {}).get(k) for k in ("table_pointer_loads",
                                                                          "slots_beyond_fork_header")},
                       "out": args.out}, indent=1, default=str))

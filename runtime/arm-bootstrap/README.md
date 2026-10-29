@@ -83,7 +83,11 @@ output directory:
 - one LLVM disassembly pass per image: x18/w18 operands, commpage-range
   constants and undecodable words (Apple AMX encodings named);
 - dyld_sim's gSyscallHelpers slot loads, calls and version comparisons,
-  named from the fork's `dyldSyscallInterface.h`;
+  named from the fork's `dyldSyscallInterface.h`, and commpage reads named
+  from the fork's `osfmk/arm/cpu_capabilities.h`;
+- instructions from extensions the host CPU may lack (MTE, MOPS, HBC, CSSC
+  and others), each classed as code, likely data or after an unconditional
+  branch, with the host's `/proc/cpuinfo` flag;
 - absolute path strings resolved in the subset and the full runtime, and
   dlopen-family importers.
 
@@ -97,6 +101,10 @@ taskset -c 2,3 prlimit --as=12884901888 -- nice -n 10 python3 -I static_gate.py 
   --closure SUBSET_TRANSFER/closure.json \
   --full-transfer FULL_TRANSFER --full-receipt-sha256 FULL_RECEIPT_SHA256 \
   --helpers-header SRC/src/external/dyld/src/dyldSyscallInterface.h \
+  --commpage-header SRC/src/external/xnu/osfmk/arm/cpu_capabilities.h \
+  --host-build BUILD/src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib \
+  --host-build BUILD/src/external/libplatform/libsystem_platform.dylib \
+  --host-build BUILD/src/external/libpthread/src/libsystem_pthread.dylib \
   --objdump TOOLCHAIN/usr/bin/llvm-objdump --out NEW_DIR
 ```
 
