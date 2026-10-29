@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Focused genuine pthread CPU-query ABI regression, using an explicitly pinned host core."""
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+LAB = Path('/home/user/work/ios-linux-lab')
+FROZEN = LAB / 'arm-hello/tool/015d75f57f53/runtime/arm-hello/hello.py'
+FORMAL = LAB / 'arm-hello/exec/20261029T183832Z-07be2e/result.json'
+FORMAL_SHA = '62fb1d7e7670832104b3ca937bcfd2e7be5797fc61096b45f474313f43139ab7'
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for part in iter(lambda: f.read(1024 * 1024), b''): h.update(part)
+    return h.hexdigest()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--cpu', type=int, choices=(4, 5), required=True)
+    parser.add_argument('--core-record', type=Path)
+    parser.add_argument('--core-sha256')
+    args = parser.parse_args()
+    if (args.core_record is None) != (args.core_sha256 is None):
+        parser.error('--core-record and --core-sha256 are required together')
+    run = LAB / 'arm-cpu-query/r' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(3))
+    run.mkdir(parents=True, exist_ok=False)
+    limits = ['taskset', '-c', str(args.cpu), 'prlimit', '--as=12884901888', '--', 'nice', '-n', '10']
+    spec = importlib.util.spec_from_file_location('frozen_hello', FROZEN)
+    h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+    h.limits = lambda: limits.copy()
+    assert sha(FORMAL) == FORMAL_SHA
+    formal = json.loads(FORMAL.read_text())
+    build = formal['build']
+    if args.core_record:
+        assert sha(args.core_record) == args.core_sha256
+        build = json.loads(args.core_record.read_text())['build']
+    for key in formal['build']['artifacts']:
+        assert sha(build['artifacts'][key]['path']) == build['artifacts'][key]['sha256']
+    record = {'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE).decode().strip(),
+              'sources': {name: sha(HERE / name) for name in ('probe.c', 'live_x1.S', 'probe.py')},
+              'core_record': str(args.core_record or FORMAL), 'core_record_sha256': args.core_sha256 or FORMAL_SHA,
+              'build': build, 'cpu': args.cpu, 'steps': [], 'scope': 'CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification'}
+    def save(): (run / 'result.json').write_text(json.dumps(record, indent=2) + '\n')
+    def command(name, argv, env=None, timeout=90):
+        argv = limits + list(map(str, argv))
+        step = {'name': name, 'argv': argv, 'timeout': timeout}; record['steps'].append(step); save()
+        with (run / (name+'.stdout')).open('xb') as out, (run / (name+'.stderr')).open('xb') as err:
+            p = subprocess.Popen(argv, stdout=out, stderr=err, env=env, cwd=run, start_new_session=True)
+            try: step['exit'] = p.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL); step['exit'] = p.wait(); step['timed_out'] = True
+        save(); return step['exit']
+    try:
+        runtime = h.verify_runtime(str(run))
+        record['runtime'] = {k:v for k,v in runtime.items() if k != 'manifest'}
+        lane = h.LOCK['compiler']; root = Path(lane['root']); sdk = root / lane['sdk']
+        clang, ld = root / lane['clang'], root / lane['ld']
+        record['compiler'] = {str(p):sha(p) for p in (clang, ld, sdk / 'SDKSettings.json')}
+        for source, name in [('probe.c','probe.o'), ('live_x1.S','live_x1.o')]:
+            assert command('compile-'+name, [clang, '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
+                    '-O2', '-g', '-Wall', '-c', HERE/source, '-o', run/name]) == 0
+        assert command('link', [ld, '-arch', 'arm64', '-platform_version', 'ios-simulator', '15.1', '26.5',
+            '-syslibroot', sdk, '-undefined', 'error', '-twolevel_namespace', run/'probe.o', run/'live_x1.o',
+            '-o', run/'probe', '-lSystem']) == 0
+        record['native_header'] = h.describe_fixture(str(run/'probe'))
+        prefix, files = h.make_prefix(str(run), build, str(run/'probe'))
+        env = h.base_env(prefix, runtime, {h.PROFILE_VARIABLE:'experimental-darwin23', h.EMULATION_VARIABLE:h.EMULATION})
+        nonce = secrets.token_hex(8)
+        record['nonce'] = nonce; record['env'] = env
+        with h.Server(str(run), build, prefix) as server:
+            record['exit'] = command('execute', [build['artifacts'][h.MLDR]['path'], prefix+'/bin/hello', args.cpu, nonce], env, 30)
+        record['server'] = server.record
+        record['stdout'] = (run/'execute.stdout').read_text()
+        record['stderr'] = (run/'execute.stderr').read_text()
+        record['passed'] = record['exit'] == 0 and ('nonce='+nonce) in record['stdout']
+    except Exception as exc:
+        record['passed'] = False; record['error'] = repr(exc)
+    finally:
+        save(); print(str(run)); print(json.dumps({k:record.get(k) for k in ('passed','exit','error','stdout')}, indent=2))
+    return 0 if record['passed'] else 1
+
+if __name__ == '__main__': raise SystemExit(main())
