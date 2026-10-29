@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One thin UIKit attempt. Reuse the frozen h16 loader; never modify runtime/providers."""
+"""One genuine offscreen UIKit attempt using an explicitly authenticated experimental host core."""
 import argparse
 import hashlib
 import importlib.util
