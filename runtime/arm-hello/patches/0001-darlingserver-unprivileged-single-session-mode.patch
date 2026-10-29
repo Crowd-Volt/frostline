@@ -1,0 +1,28 @@
+diff --git a/src/darlingserver.cpp b/src/darlingserver.cpp
+index 46f8a70..cb4e9a9 100644
+--- a/src/darlingserver.cpp
++++ b/src/darlingserver.cpp
+@@ -515,6 +515,23 @@ int main(int argc, char** argv) {
+ 	char putOld[4096];
+ 	char *p;
+ 
++	// arm-hello: single-session mode for an unprivileged caller. The caller passes a prefix
++	// directory it has already populated. Nothing is mounted and no namespace or launchd is
++	// created: the server only listens on <prefix>/.darlingserver.sock for processes that mldr
++	// starts with __mldr_sockpath. Root credentials are refused, so this mode can never stand in
++	// for the container launch below.
++	if (argc == 3 && strcmp(argv[1], "--unprivileged-prefix") == 0) {
++		if (getuid() == 0 || geteuid() == 0 || getgid() == 0 || getegid() == 0) {
++			fprintf(stderr, "darlingserver: --unprivileged-prefix refuses root credentials\n");
++			exit(1);
++		}
++		auto server = new DarlingServer::Server(argv[2]);
++		server->start();
++		std::cerr << "Server exited main loop!" << std::endl;
++		delete server;
++		return 1;
++	}
++
+ 	if (argc < 6) {
+ 		fprintf(stderr, "darlingserver is not meant to be started manually\n");
+ 		exit(1);
