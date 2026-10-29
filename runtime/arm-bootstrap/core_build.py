@@ -31,7 +31,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import macho  # noqa: E402
 
-LOCK = json.load(open(os.path.join(HERE, "inputs.lock.json")))
+with open(os.path.join(HERE, "inputs.lock.json")) as _f:
+    LOCK = json.load(_f)
 PRIVATE = os.environ.get("ARM_BOOTSTRAP_PRIVATE", "/home/user/work/ios-linux-lab/arm-bootstrap")
 CPUS = LOCK["limits"]["cpus"]
 AS_BYTES = LOCK["limits"]["address_space_bytes"]
@@ -81,14 +82,26 @@ def record(label, step, data):
     return path
 
 
-def run_logged(cmd, log, env=None, cwd=None, limited=True):
+def fresh_log(label, step):
+    """runs/<label>/<step>.log, created for this invocation only. A label that already has output for
+    the step (its log, its record, or an older timestamped record) is refused here, before any command
+    runs, so an earlier run's output can never be read as this run's result."""
+    d = rundir(label)
+    clash = sorted(n for n in os.listdir(d) if n in (step + ".log", step + ".json") or n.startswith(step + "-"))
+    if clash:
+        raise SystemExit("label %s already has %s output %s; use a fresh label" % (label, step, clash))
+    return open(os.path.join(d, step + ".log"), "xb")
+
+
+def run_logged(cmd, logf, env=None, cwd=None, limited=True):
+    """Run one command, appending its output to this invocation's open log."""
     full = (LIMIT + cmd) if limited else cmd
     t0 = time.time()
-    with open(log, "ab") as f:
-        f.write(("\n$ %s\n" % " ".join(full)).encode())
-        f.flush()
-        rc = subprocess.run(full, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd).returncode
-    return {"argv": full, "exit": rc, "seconds": round(time.time() - t0, 1), "log": log}
+    logf.write(("\n$ %s\n" % " ".join(full)).encode())
+    logf.flush()
+    rc = subprocess.run(full, stdout=logf, stderr=subprocess.STDOUT, env=env, cwd=cwd).returncode
+    logf.flush()
+    return {"argv": full, "exit": rc, "seconds": round(time.time() - t0, 1), "log": logf.name}
 
 
 # ---- source -------------------------------------------------------------------
@@ -307,7 +320,6 @@ def step_configure(args):
     build = os.path.join(PRIVATE, "build", args.label)
     if os.path.exists(build):
         raise SystemExit("build tree exists: %s" % build)
-    os.makedirs(build)
     tc = os.path.join(toolchain_dir(), "usr", "bin")
     cmd = ["cmake", "-G", "Ninja", "-S", src, "-B", build,
            "-DCMAKE_C_COMPILER=" + os.path.join(tc, "clang"),
@@ -316,33 +328,46 @@ def step_configure(args):
         root = deps_root()
         cmd += ["-DCMAKE_PREFIX_PATH=%s/usr" % root, "-DBoost_DIR=%s" % os.path.join(root, LOCK["deps"]["boost_dir"]),
                 "-DBoost_NO_SYSTEM_PATHS=ON"]
-    log = os.path.join(rundir(args.label), "configure.log")
-    res = run_logged(cmd, log, env=build_env())
+    with fresh_log(args.label, "configure") as logf:
+        os.makedirs(build)
+        res = run_logged(cmd, logf, env=build_env())
+    log = res["log"]
     out = record(args.label, "configure", {"source_tree": src, "build_tree": build, "with_deps": args.with_deps,
                                            "toolchain": toolchain_dir(), "result": res,
                                            "log_sha256": sha256_file(log), "log_tail": tail(log)})
     print(json.dumps({"configure_exit": res["exit"], "seconds": res["seconds"], "record": out}))
-    return res["exit"]
+    return status(res["exit"])
 
 
 def step_build(args):
+    """One build invocation per label: every requested target appends to this invocation's log, and a
+    second build of the label is refused (a retry uses a fresh label and build tree)."""
     build = os.path.join(PRIVATE, "build", args.label)
+    if not os.path.isfile(os.path.join(build, "build.ninja")):
+        raise SystemExit("no configured build tree: %s" % build)
     targets = args.target or LOCK["core_targets"]
-    log = os.path.join(rundir(args.label), "build.log")
     results = []
-    for t in targets:
-        res = run_logged(["ninja", "-C", build, "-j%d" % JOBS] + (["-k", "0"] if args.ninja_keep_going else []) + [t],
-                         log, env=build_env())
-        res["target"] = t
-        results.append(res)
-        if res["exit"] and not args.keep_going:
-            break
+    with fresh_log(args.label, "build") as logf:
+        for t in targets:
+            res = run_logged(["ninja", "-C", build, "-j%d" % JOBS] + (["-k", "0"] if args.ninja_keep_going else [])
+                             + [t], logf, env=build_env())
+            res["target"] = t
+            results.append(res)
+            if res["exit"] and not args.keep_going:
+                break
+    log = logf.name
     first_error = first_errors(log)
-    out = record(args.label, "build-%s" % utc_now().replace(":", ""), {
+    out = record(args.label, "build", {
         "build_tree": build, "targets": results, "log_sha256": sha256_file(log),
         "first_errors": first_error, "log_tail": tail(log)})
     print(json.dumps({"targets": [(r["target"], r["exit"], r["seconds"]) for r in results], "record": out}))
-    return max(r["exit"] for r in results) if results else 1
+    return status(*[r["exit"] for r in results]) if results else 1
+
+
+def status(*codes):
+    """CLI status for raw command statuses: 0 only when every one is 0. A signal shows up as a negative
+    returncode, so folding with max() would turn [0, -9] into success; the raw values stay in the record."""
+    return 0 if all(c == 0 for c in codes) else 1
 
 
 def tail(path, n=40):
