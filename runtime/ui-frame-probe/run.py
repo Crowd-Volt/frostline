@@ -94,9 +94,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runtime-composition', type=Path)
     parser.add_argument('--runtime-receipt')
+    parser.add_argument('--core-record', type=Path)
+    parser.add_argument('--core-sha256')
     args = parser.parse_args()
     if (args.runtime_composition is None) != (args.runtime_receipt is None):
         parser.error('--runtime-composition and --runtime-receipt are required together')
+    if (args.core_record is None) != (args.core_sha256 is None):
+        parser.error('--core-record and --core-sha256 are required together')
     assert platform.system() == 'Linux' and platform.machine() == 'aarch64'
     run = LAB / 'ui-frame-probe/r' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(2))
     run.mkdir(parents=True, exist_ok=False)
@@ -106,7 +110,7 @@ def main():
               'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE).decode().strip(),
               'sources': {p.name: sha(p) for p in (HERE / 'frame.m', HERE / 'run.py')},
               'formal_h16_result': str(FORMAL), 'formal_h16_sha256': sha(FORMAL),
-              'default_identity': '20.6.0 (frozen h16, no default-profile replay)',
+              'default_identity': '20.6.0 (baseline default; no default-profile replay in this diagnostic)',
               'selected_identity': 'experimental-darwin23: 23.0.0; Linux kernel unchanged',
               'tpidrro_mode': 'experimental-tpidrro-fault-emulation', 'steps': [], 'pixels': False}
 
@@ -143,6 +147,25 @@ def main():
         result['build'] = build = formal['build']
         for key, expected in ARTIFACTS.items():
             assert build['artifacts'][key]['sha256'] == expected == sha(build['artifacts'][key]['path'])
+        if args.core_record is not None:
+            assert sha(args.core_record) == args.core_sha256
+            candidate = json.loads(args.core_record.read_text())
+            assert candidate['kind'] == 'arm-cpu-query-core-build' and candidate['passed'] is True
+            assert candidate['status'] == 'built_not_executed'
+            assert candidate['inputs']['baseline_hello_commit'] == PIN
+            assert candidate['inputs']['baseline_hello_lock_sha256'] == sha(FROZEN / 'runtime/arm-hello/hello.lock.json')
+            assert candidate['effective_patches'][:-1] == h.LOCK['patches']
+            assert candidate['effective_patches'][-1]['sha256'] == '0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93'
+            build = candidate['build']
+            assert Path(build['build_tree']).resolve().is_relative_to(LAB / 'arm-cpu-query/build')
+            assert set(build['artifacts']) == set(ARTIFACTS)
+            for entry in build['artifacts'].values():
+                assert Path(entry['path']).resolve().is_relative_to(Path(build['build_tree']).resolve())
+                assert sha(entry['path']) == entry['sha256']
+            result['build'] = build
+            result['core_record'] = {'path': str(args.core_record), 'sha256': args.core_sha256,
+                                     'source_commit': candidate['source_commit'],
+                                     'scope': 'New diagnostic host core with fixed CPU-query argument declarations; h16 formal qualification is historical.'}
         runtime = selected_runtime(args, h, formal, run, command)
         result['runtime'] = {k: v for k, v in runtime.items() if k != 'manifest'}
         # Use the already-pinned tree and verify each actual mapped file below, not the hello suite.
@@ -219,6 +242,11 @@ def main():
                                      '--receipt', args.runtime_receipt, '--out', run / 'runtime-after.json'])
             result['runtime']['verify_after'] = {'path': str(run / 'runtime-after.json'),
                                                   'sha256': sha(run / 'runtime-after.json')}
+        if args.core_record is not None:
+            assert sha(args.core_record) == args.core_sha256
+            for entry in build['artifacts'].values():
+                assert sha(entry['path']) == entry['sha256']
+            result['core_record']['artifacts_unchanged_after'] = True
         complete = ('ui-frame-complete nonce=%s action-count=1 offscreen=1 actual-window=0 actual-input=0' % nonce)
         result['pixels'] = (result['launch']['exit'] == 0 and len(result['frames']) == 2
                             and all(f['bytes'] == 819200 for f in result['frames'].values())
