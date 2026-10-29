@@ -5,7 +5,8 @@ Builds only what the simulator host boundary needs: mldr, darlingserver,
 dyld (system_loader) and libsystem_kernel/platform/pthread. This proves
 compilation and linking only; nothing built here is executed.
 
-  core_build.py source    --label L                    fresh source tree from the pinned cache
+  core_build.py nested                                 fetch pinned nested submodules into private mirrors
+  core_build.py source    --label L [--patched]        fresh source tree from the pinned cache and mirrors
   core_build.py toolchain                              fetch and verify the pinned Swift/Clang toolchain
   core_build.py deps                                   fetch and privately extract pinned host packages
   core_build.py configure --label L [--with-deps]      fresh build tree, CMake COMPONENTS=core
@@ -125,6 +126,7 @@ def step_source(args):
         present.append({"path": path, "sha": sha})
     if len(present) != pin["submodules_expected"]:
         raise SystemExit("expected %d fetched submodules, found %d" % (pin["submodules_expected"], len(present)))
+    nested, nested_absent = populate_nested(dest, cache, [p["path"] for p in present])
     applied = []
     if args.patched:
         for patch in LOCK["patches"]:
@@ -142,9 +144,83 @@ def step_source(args):
     out = record(args.label, "source", {
         "source_tree": dest, "cache": cache, "commit": head, "tree": tree,
         "gitlinks": len(gitlinks), "submodules": present, "absent_submodules": absent,
+        "nested_submodules": nested, "absent_nested_submodules": nested_absent,
         "patches_applied": applied,
         "note": "the cache was read through git clone --no-local only; it is not modified"})
-    print(json.dumps({"source": dest, "submodules": len(present), "absent": len(absent), "record": out}))
+    print(json.dumps({"source": dest, "submodules": len(present), "absent": len(absent), "nested": len(nested),
+                      "absent_nested": len(nested_absent), "record": out}))
+
+
+def nested_mirror(pin):
+    return os.path.join(PRIVATE, "cache", "nested", "%s-%s.git" % (os.path.basename(pin["path"]), pin["commit"][:12]))
+
+
+def populate_nested(dest, cache, parents):
+    """Check out submodules of submodules. A pinned one comes from its private mirror (see the
+    nested step), anything else from the cache if the cache has it; the rest stay absent and
+    are recorded."""
+    pins = {(p["parent"], p["path"]): p for p in LOCK.get("nested_submodules", [])}
+    present, absent, queue = [], [], list(parents)
+    while queue:
+        parent = queue.pop(0)
+        for line in git("ls-tree", "-r", "HEAD", cwd=os.path.join(dest, parent)).splitlines():
+            meta, path = line.split("\t", 1)
+            mode, kind, sha = meta.split()
+            if kind != "commit":
+                continue
+            key, pin = os.path.join(parent, path), pins.get((parent, path))
+            if pin is not None:
+                if pin["commit"] != sha:
+                    raise SystemExit("nested submodule %s is at %s, lock pins %s" % (key, sha, pin["commit"]))
+                src = nested_mirror(pin)
+                if not os.path.exists(os.path.join(src, ".lab-receipt.json")):
+                    raise SystemExit("nested mirror missing for %s; run the nested step" % key)
+            else:
+                src = os.path.join(cache, key)
+                if not os.path.exists(os.path.join(src, ".git")):
+                    absent.append({"path": key, "sha": sha})
+                    continue
+            target = os.path.join(dest, key)
+            if os.path.isdir(target):
+                os.rmdir(target)
+            git("clone", "-q", "--no-local", "--no-checkout", src, target)
+            git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, cwd=target)
+            if git("rev-parse", "HEAD", cwd=target) != sha:
+                raise SystemExit("nested submodule %s not at %s" % (key, sha))
+            present.append({"path": key, "sha": sha, "tree": git("rev-parse", "HEAD^{tree}", cwd=target),
+                            "from": "pinned mirror" if pin else "cache"})
+            queue.append(key)
+    missing = [k for k in pins if os.path.join(*k) not in {p["path"] for p in present}]
+    if missing:
+        raise SystemExit("pinned nested submodules not reached: %s" % missing)
+    return present, absent
+
+
+def step_nested(args):
+    """Fetch each pinned nested submodule commit into its own private bare mirror."""
+    done = []
+    for pin in LOCK.get("nested_submodules", []):
+        mirror = nested_mirror(pin)
+        receipt = os.path.join(mirror, ".lab-receipt.json")
+        if os.path.exists(receipt):
+            done.append({"mirror": mirror, "reused": True})
+            continue
+        if os.path.exists(mirror):
+            raise SystemExit("incomplete mirror exists: %s" % mirror)
+        staging = mirror + ".staging-%d" % os.getpid()
+        os.makedirs(os.path.dirname(mirror), exist_ok=True)
+        git("init", "-q", "--bare", staging)
+        git("fetch", "-q", "--no-tags", "--depth=1", pin["url"], pin["commit"], cwd=staging)
+        if git("cat-file", "-t", pin["commit"], cwd=staging) != "commit":
+            raise SystemExit("fetched object is not the pinned commit")
+        git("update-ref", "refs/heads/pinned", pin["commit"], cwd=staging)
+        tree = git("rev-parse", pin["commit"] + "^{tree}", cwd=staging)
+        with open(os.path.join(staging, ".lab-receipt.json"), "x") as f:
+            json.dump({"url": pin["url"], "commit": pin["commit"], "tree": tree, "fetched_utc": utc_now(),
+                       "tool": tool_identity()}, f, indent=1, sort_keys=True)
+        os.rename(staging, mirror)
+        done.append({"mirror": mirror, "commit": pin["commit"], "tree": tree})
+    print(json.dumps({"nested": done}))
 
 
 # ---- toolchain ------------------------------------------------------------------
@@ -369,6 +445,7 @@ def main():
     s = sub.add_parser("source")
     s.add_argument("--label", required=True)
     s.add_argument("--patched", action="store_true", help="apply the patch set from inputs.lock.json")
+    sub.add_parser("nested")
     sub.add_parser("toolchain")
     sub.add_parser("deps")
     c = sub.add_parser("configure")
@@ -383,7 +460,7 @@ def main():
     i = sub.add_parser("inspect")
     i.add_argument("--label", required=True)
     args = ap.parse_args()
-    return {"source": step_source, "toolchain": step_toolchain, "deps": step_deps, "configure": step_configure,
+    return {"source": step_source, "nested": step_nested, "toolchain": step_toolchain, "deps": step_deps, "configure": step_configure,
             "build": step_build, "inspect": step_inspect}[args.cmd](args) or 0
 
 

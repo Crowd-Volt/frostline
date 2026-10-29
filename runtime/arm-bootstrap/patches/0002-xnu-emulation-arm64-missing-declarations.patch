@@ -1,0 +1,51 @@
+Declare three functions that the arm64 fallback branches of the emulation call.
+
+arm64 Linux has no __NR_select or __NR_getpgrp, so select.c and getpgrp.c take
+their fallback branches and call sys_pselect_nocancel() and sys_getpgid(),
+whose prototypes live in impl/select/pselect.h and impl/unistd/getpgid.h but
+were never included. The arm64 branch of sysctl_machdep.c calls strncmp()
+while declaring only strncpy(); the x86 branch of the same file already
+declares strncmp() with this prototype. Clang 16 and later reject the
+implicit declarations.
+
+The callees already have exactly these signatures (sys_pselect_nocancel takes
+the BSD timeval and converts it to a Linux timespec itself), so no behavior
+changes beyond the declarations. Applies to the xnu submodule at
+12132d9f9f2dc09ae0a9129a925299ce1f1a81c5.
+
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
+index 3559b1d..95474f4 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_machdep.c
+@@ -13,6 +13,7 @@
+ // ARM64: provide stub sysctl tables (no CPUID on ARM)
+ 
+ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
++extern int strncmp(const char* str1, const char* str2, __SIZE_TYPE__ n);
+ 
+ static sysctl_handler(handle_arm_stub)
+ {
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c
+index c3c33f9..32abbb7 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c
+@@ -6,6 +6,7 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/select/pselect.h>
+ 
+ long sys_select(int nfds, void* rfds, void* wfds, void* efds, struct bsd_timeval* timeout)
+ {
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getpgrp.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getpgrp.c
+index 170cee1..ae701cd 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getpgrp.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/getpgrp.c
+@@ -3,6 +3,7 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpgid.h>
+ 
+ long sys_getpgrp(void)
+ {

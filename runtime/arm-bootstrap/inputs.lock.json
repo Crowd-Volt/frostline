@@ -164,6 +164,37 @@
    "repo": "src/external/xnu",
    "sha256": "fa1c17c63245a12c4de50c0400ce2a2c3ab71f1ba0ed0b3a4ea5177b0f12e13d",
    "reason": "baseline build base-nodeps-r1: ext/epoll_create.c:24 calls undeclared __linux_epoll_create1 on arm64; Clang 21 rejects implicit declarations; prototype matches ext/epoll_create1.c"
+  },
+  {
+   "file": "patches/0002-xnu-emulation-arm64-missing-declarations.patch",
+   "repo": "src/external/xnu",
+   "sha256": "8798e752385e498bb9f3a08a5e84fa9f33d9d9da695bee6733af81e65f9601e9",
+   "reason": "build p1-r1: arm64 fallback branches call undeclared sys_pselect_nocancel (select.c:40), sys_getpgid (getpgrp.c:18) and strncmp (sysctl_machdep.c:59); prototypes from pselect.h, getpgid.h and the x86 branch of the same file"
   }
- ]
+ ],
+ "nested_submodules": [
+  {
+   "parent": "src/external/corefoundation",
+   "path": "submodules/swift-corelibs-foundation",
+   "commit": "ea1ea0bb416025a8cc5a282df03c2e8f12788e2d",
+   "url": "https://github.com/darlinghq/darling-swift-corelibs-foundation.git",
+   "declared_url": "../darling-swift-corelibs-foundation.git",
+   "reason": "build p1-r1: libsyscall mach/error_codes.c includes libkern/OSKextLib.h, which includes CoreFoundation/CoreFoundation.h; libtrace unpack_buffer.m needs CoreFoundation/CFBase.h. corefoundation/include/CoreFoundation/*.h are symlinks into this submodule, which the cache lacks (76 dangling links). The declared relative URL resolves under github.com/kkHAIKE, where no public repository exists; the commit is fetched by id from darlinghq upstream and checked as a commit object equal to the gitlink in the pinned corefoundation tree."
+  }
+ ],
+ "nested_submodules_not_fetched": {
+  "note": "nested gitlinks the cache lacks and no core build has needed; each stays absent and is recorded by the source step",
+  "paths": [
+   "src/external/IOKitUser/darling/submodules/IOGraphics",
+   "src/external/IOKitUser/darling/submodules/IOHIDFamily",
+   "src/external/corecrypto/tests/ctest",
+   "src/external/libxpc/test/ctest",
+   "src/external/metal/deps/indium",
+   "src/external/nghttp2/third-party/mruby",
+   "src/external/nghttp2/third-party/neverbleed",
+   "src/external/openpam/darling/submodules/pam_modules",
+   "src/external/xcbuild/ThirdParty/googletest",
+   "src/external/xcbuild/ThirdParty/linenoise"
+  ]
+ }
 }
