@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""One thin UIKit attempt. Reuse the frozen h16 loader; never modify runtime/providers."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import queue
+import secrets
+import signal
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+LAB = Path('/home/user/work/ios-linux-lab')
+FROZEN = LAB / 'arm-hello/tool/015d75f57f53'
+FORMAL = LAB / 'arm-hello/exec/20261029T183832Z-07be2e/result.json'
+PIN = '015d75f57f53dc386d877b53483ef89b89c21ffc'
+RECEIPT = '411636ccb17fe63a95f508d3a6d421c28a5cf1e8c8d924631961b9ee25684912'
+MANIFEST = '55185df4497d794b68e9aa4036038a5099d387aaacbc171441f59c30d274a25b'
+LIMITS = ['/usr/bin/taskset', '-c', '4,5', '/usr/bin/prlimit', '--as=12884901888', '--', '/usr/bin/nice', '-n', '10']
+ARTIFACTS = {
+    'src/startup/mldr/mldr': '8a733fb4285ef7a91dd58a139b2a40b3da29613a2a2681b8a031b428fcc7ebe5',
+    'src/external/darlingserver/darlingserver': '5df8b0dd68565dd757b28430e41fec3d6696ecac2647b57f2166c9ffba4417b7',
+    'src/external/dyld/dyld': '6115d78d6e5dc7bdecaf6f028335ce1e752c7a0d907a7f6c94c973863d708d8f',
+    'src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib': '1a8171d7f7c40e3f55be1962ae83c28c89ae0b73748c18b1bdace4ac544aed5a',
+    'src/external/libplatform/libsystem_platform.dylib': '52512e9fd9eda3d3bd72673fd05ef877c33668a184a0b6a48dbe5bfd66f55e72',
+    'src/external/libpthread/src/libsystem_pthread.dylib': '390afad2669b14076d17e52f92212a01116042c033cc22b6da922c2444d3c8ff',
+}
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def main():
+    assert platform.system() == 'Linux' and platform.machine() == 'aarch64'
+    run = LAB / 'ui-frame-probe/r' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(2))
+    run.mkdir(parents=True, exist_ok=False)
+    print(str(run), flush=True)
+    result = {'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+              'host': dict(zip(('sysname', 'nodename', 'release', 'version', 'machine'), os.uname())),
+              'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE).decode().strip(),
+              'sources': {p.name: sha(p) for p in (HERE / 'frame.m', HERE / 'run.py')},
+              'formal_h16_result': str(FORMAL), 'formal_h16_sha256': sha(FORMAL),
+              'default_identity': '20.6.0 (frozen h16, no default-profile replay)',
+              'selected_identity': 'experimental-darwin23: 23.0.0; Linux kernel unchanged',
+              'tpidrro_mode': 'experimental-tpidrro-fault-emulation', 'steps': [], 'pixels': False}
+
+    def save():
+        (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+
+    def command(name, args):
+        argv = LIMITS + list(map(str, args))
+        step = {'name': name, 'argv': argv, 'timeout_seconds': 90}
+        result['steps'].append(step)
+        save()
+        with (run / (name + '.stdout')).open('xb') as out, (run / (name + '.stderr')).open('xb') as err:
+            p = subprocess.Popen(argv, stdout=out, stderr=err, start_new_session=True)
+            try:
+                step['exit'] = p.wait(timeout=90)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                step['exit'] = p.wait()
+                step['timed_out'] = True
+        save()
+        if step['exit']:
+            raise RuntimeError(name + ' failed; see preserved logs')
+
+    try:
+        assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=FROZEN).decode().strip() == PIN
+        assert not subprocess.check_output(['git', 'status', '--porcelain'], cwd=FROZEN).strip()
+        spec = importlib.util.spec_from_file_location('frozen_hello', FROZEN / 'runtime/arm-hello/hello.py')
+        h = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(h)
+        h.limits = lambda: LIMITS.copy()
+        formal = json.loads(FORMAL.read_text())
+        assert formal['tool']['commit'] == PIN and formal['build']['label'] == 'h16'
+        result['build'] = build = formal['build']
+        for key, expected in ARTIFACTS.items():
+            assert build['artifacts'][key]['sha256'] == expected == sha(build['artifacts'][key]['path'])
+        runtime = formal['runtime'].copy()
+        rt = h.LOCK['runtime']
+        assert runtime['receipt_sha256'] == RECEIPT == sha(Path(rt['transfer']) / 'receipt.json')
+        receipt = json.loads((Path(rt['transfer']) / 'receipt.json').read_text())
+        assert runtime['manifest_sha256'] == MANIFEST == receipt['manifest']['sha256']
+        runtime['manifest'] = h.load_manifest(rt['transfer'], receipt)
+        result['runtime'] = {k: v for k, v in runtime.items() if k != 'manifest'}
+        # Use the already-pinned tree and verify each actual mapped file below, not the hello suite.
+        lane = h.LOCK['compiler']
+        root = Path(lane['root'])
+        sdk = root / lane['sdk']
+        clang, ld = root / lane['clang'], root / lane['ld']
+        result['compiler'] = {'clang': str(clang), 'clang_sha256': sha(clang), 'ld': str(ld), 'ld_sha256': sha(ld),
+                              'sdk': str(sdk), 'sdk_settings_sha256': sha(sdk / 'SDKSettings.json'),
+                              'formal_tree_pins': formal['compiler_lane']['trees']}
+        command('compile', [clang, '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
+                            '-fobjc-arc', '-fblocks', '-fno-modules', '-O0', '-g', '-c', HERE / 'frame.m', '-o', run / 'frame.o'])
+        command('link', [ld, '-arch', 'arm64', '-platform_version', 'ios-simulator', '15.1', '26.5', '-syslibroot', sdk,
+                         '-undefined', 'error', '-twolevel_namespace', run / 'frame.o', '-o', run / 'frame',
+                         '-lSystem', '-lobjc', '-framework', 'Foundation', '-framework', 'UIKit',
+                         '-framework', 'QuartzCore', '-framework', 'CoreGraphics'])
+        result['native_header'] = h.describe_fixture(str(run / 'frame'))
+        assert result['native_header']['cpusubtype'] == 0
+        prefix, files = h.make_prefix(str(run), build, str(run / 'frame'))
+        (Path(prefix) / 'frames').mkdir()
+        result['prefix'] = prefix
+        result['prefix_files'] = files
+        env = h.base_env(prefix, runtime, {h.PROFILE_VARIABLE: 'experimental-darwin23', h.EMULATION_VARIABLE: h.EMULATION})
+        nonce = secrets.token_hex(8)
+        argv = LIMITS + [build['artifacts'][h.MLDR]['path'], prefix + '/bin/hello', nonce]
+        result['launch'] = {'argv': argv, 'env': env, 'nonce': nonce, 'timeout_seconds': 60}
+        save()
+        with h.Server(str(run), build, prefix) as server:
+            p = subprocess.Popen(argv, cwd=run, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, start_new_session=True)
+            result['launch']['pid'] = p.pid
+            lines = queue.Queue()
+            out = h.Drain(p.stdout, str(run / 'stdout.log'), lines)
+            err = h.Drain(p.stderr, str(run / 'stderr.log'))
+            out.start(); err.start()
+            deadline = time.monotonic() + 60
+            image_lines = []
+            while time.monotonic() < deadline:
+                try:
+                    line = lines.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    break
+                if line.startswith(b'ui-frame-image '):
+                    image_lines.append(line.decode().replace('ui-frame-image ', 'arm-hello-image ', 1))
+                if line == b'ui-frame-observe':
+                    maps = Path('/proc/%d/maps' % p.pid).read_text()
+                    (run / ('maps-%d.txt' % len(result.get('map_snapshots', [])))).write_text(maps)
+                    images, _ = h.parse_images(image_lines)
+                    result.setdefault('map_snapshots', []).append({'maps': maps, 'images': images})
+                    image_lines = []
+                    p.stdin.write(b'\n'); p.stdin.flush()
+            try:
+                result['launch']['exit'] = p.wait(timeout=max(0.1, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                result['launch']['exit'] = p.wait()
+                result['launch']['timed_out'] = True
+            out.join(2); err.join(2)
+        result['server'] = server.record
+        text = (run / 'stdout.log').read_text(errors='replace')
+        for snapshot in result.pop('map_snapshots', []):
+            result.setdefault('bindings', []).append(h.bind(snapshot['maps'], snapshot['images'], prefix, runtime, files, {}))
+        result['frames'] = {name: {'sha256': sha(path), 'bytes': path.stat().st_size, 'path': str(path)}
+                            for name in ('before', 'after') if (path := Path(prefix) / 'frames' / (name + '.rgba')).exists()}
+        result['pixels'] = (result['launch']['exit'] == 0 and len(result['frames']) == 2
+                            and all(f['bytes'] == 819200 for f in result['frames'].values()))
+        result['status'] = 'pixels' if result['pixels'] else 'blocked'
+        result['stderr_tail'] = (run / 'stderr.log').read_text(errors='replace')[-16000:]
+        result['stdout_tail'] = text[-16000:]
+    except Exception as e:
+        result['status'] = 'blocked'
+        result['error'] = repr(e)
+    finally:
+        result['finished_utc'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        save()
+        print(json.dumps({k: result[k] for k in ('status', 'pixels', 'finished_utc')}), flush=True)
+    return 0 if result['pixels'] else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())
