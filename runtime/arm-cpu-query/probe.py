@@ -26,7 +26,10 @@ def sha(path):
     return h.hexdigest()
 
 
-def main():
+def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-query', scope='CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification'):
+    here = Path(here).resolve()
+    private = Path(private).resolve()
+    assert private.is_relative_to(LAB)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cpu', type=int, choices=(4, 5), required=True)
     parser.add_argument('--core-record', type=Path)
@@ -34,7 +37,7 @@ def main():
     args = parser.parse_args()
     if (args.core_record is None) != (args.core_sha256 is None):
         parser.error('--core-record and --core-sha256 are required together')
-    run = LAB / 'arm-cpu-query/r' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(3))
+    run = private / 'r' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(3))
     run.mkdir(parents=True, exist_ok=False)
     limits = ['taskset', '-c', str(args.cpu), 'prlimit', '--as=12884901888', '--', 'nice', '-n', '10']
     spec = importlib.util.spec_from_file_location('frozen_hello', FROZEN)
@@ -48,10 +51,11 @@ def main():
         build = json.loads(args.core_record.read_text())['build']
     for key in formal['build']['artifacts']:
         assert sha(build['artifacts'][key]['path']) == build['artifacts'][key]['sha256']
-    record = {'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE).decode().strip(),
-              'sources': {name: sha(HERE / name) for name in ('probe.c', 'live_x1.S', 'probe.py')},
+    record = {'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=here).decode().strip(),
+              'sources': {name: sha(here / name) for name in (*sources, 'probe.py')},
+              'runner': {'path': str(Path(__file__).resolve()), 'sha256': sha(__file__)},
               'core_record': str(args.core_record or FORMAL), 'core_record_sha256': args.core_sha256 or FORMAL_SHA,
-              'build': build, 'cpu': args.cpu, 'steps': [], 'scope': 'CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification'}
+              'build': build, 'cpu': args.cpu, 'steps': [], 'scope': scope}
     def save(): (run / 'result.json').write_text(json.dumps(record, indent=2) + '\n')
     def command(name, argv, env=None, timeout=90):
         argv = limits + list(map(str, argv))
@@ -68,11 +72,14 @@ def main():
         lane = h.LOCK['compiler']; root = Path(lane['root']); sdk = root / lane['sdk']
         clang, ld = root / lane['clang'], root / lane['ld']
         record['compiler'] = {str(p):sha(p) for p in (clang, ld, sdk / 'SDKSettings.json')}
-        for source, name in [('probe.c','probe.o'), ('live_x1.S','live_x1.o')]:
+        objects = []
+        for source in sources:
+            name = Path(source).stem + '.o'
+            objects.append(run/name)
             assert command('compile-'+name, [clang, '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
-                    '-O2', '-g', '-Wall', '-c', HERE/source, '-o', run/name]) == 0
+                    '-O2', '-g', '-Wall', '-c', here/source, '-o', run/name]) == 0
         assert command('link', [ld, '-arch', 'arm64', '-platform_version', 'ios-simulator', '15.1', '26.5',
-            '-syslibroot', sdk, '-undefined', 'error', '-twolevel_namespace', run/'probe.o', run/'live_x1.o',
+            '-syslibroot', sdk, '-undefined', 'error', '-twolevel_namespace', *objects,
             '-o', run/'probe', '-lSystem']) == 0
         record['native_header'] = h.describe_fixture(str(run/'probe'))
         prefix, files = h.make_prefix(str(run), build, str(run/'probe'))
