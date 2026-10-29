@@ -1,0 +1,19 @@
+Declare epoll_create1 next to the other epoll wrappers.
+
+On arm64 Linux there is no __NR_epoll_create, so ext/epoll_create.c takes its
+fallback branch and calls epoll_create1(0). The header maps that name to
+__linux_epoll_create1 but never declares it; Clang 16 and later reject the
+implicit declaration in C99 mode. The prototype matches the definition in
+src/linux_premigration/ext/epoll_create1.c: int epoll_create1 (int __flags).
+
+--- a/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/sys/epoll.h
++++ b/darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/sys/epoll.h
+@@ -52,6 +52,8 @@ struct epoll_event
+ 
+ extern int epoll_create (int __size) __THROW;
+ 
++extern int epoll_create1 (int __flags) __THROW;
++
+ extern int epoll_ctl (int __epfd, int __op, int __fd,
+ 						struct epoll_event *__event) __THROW;
+ 

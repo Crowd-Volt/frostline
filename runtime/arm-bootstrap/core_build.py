@@ -125,9 +125,24 @@ def step_source(args):
         present.append({"path": path, "sha": sha})
     if len(present) != pin["submodules_expected"]:
         raise SystemExit("expected %d fetched submodules, found %d" % (pin["submodules_expected"], len(present)))
+    applied = []
+    if args.patched:
+        for patch in LOCK["patches"]:
+            pfile = os.path.join(HERE, patch["file"])
+            if sha256_file(pfile) != patch["sha256"]:
+                raise SystemExit("patch file hash mismatch: %s" % patch["file"])
+            repo = os.path.join(dest, patch["repo"])
+            git("apply", "--check", pfile, cwd=repo)
+            git("apply", pfile, cwd=repo)
+            diff = subprocess.run(["git", "diff"], cwd=repo, check=True, stdout=subprocess.PIPE).stdout
+            applied.append({"file": patch["file"], "sha256": patch["sha256"], "repo": patch["repo"],
+                            "repo_head": git("rev-parse", "HEAD", cwd=repo),
+                            "worktree_diff_sha256": hashlib.sha256(diff).hexdigest(),
+                            "diffstat": git("diff", "--stat", cwd=repo)})
     out = record(args.label, "source", {
         "source_tree": dest, "cache": cache, "commit": head, "tree": tree,
         "gitlinks": len(gitlinks), "submodules": present, "absent_submodules": absent,
+        "patches_applied": applied,
         "note": "the cache was read through git clone --no-local only; it is not modified"})
     print(json.dumps({"source": dest, "submodules": len(present), "absent": len(absent), "record": out}))
 
@@ -240,7 +255,8 @@ def step_build(args):
     log = os.path.join(rundir(args.label), "build.log")
     results = []
     for t in targets:
-        res = run_logged(["ninja", "-C", build, "-j%d" % JOBS, t], log, env=build_env())
+        res = run_logged(["ninja", "-C", build, "-j%d" % JOBS] + (["-k", "0"] if args.ninja_keep_going else []) + [t],
+                         log, env=build_env())
         res["target"] = t
         results.append(res)
         if res["exit"] and not args.keep_going:
@@ -260,7 +276,7 @@ def tail(path, n=40):
         return f.read().decode("utf-8", "replace").splitlines()[-n:]
 
 
-def first_errors(path, n=12):
+def first_errors(path, n=40):
     out = []
     with open(path, "rb") as f:
         for line in f:
@@ -352,6 +368,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("source")
     s.add_argument("--label", required=True)
+    s.add_argument("--patched", action="store_true", help="apply the patch set from inputs.lock.json")
     sub.add_parser("toolchain")
     sub.add_parser("deps")
     c = sub.add_parser("configure")
@@ -361,7 +378,8 @@ def main():
     b = sub.add_parser("build")
     b.add_argument("--label", required=True)
     b.add_argument("--target", action="append")
-    b.add_argument("--keep-going", action="store_true")
+    b.add_argument("--keep-going", action="store_true", help="continue with the next target after a failure")
+    b.add_argument("--ninja-keep-going", action="store_true", help="ninja -k 0: report every failing edge")
     i = sub.add_parser("inspect")
     i.add_argument("--label", required=True)
     args = ap.parse_args()

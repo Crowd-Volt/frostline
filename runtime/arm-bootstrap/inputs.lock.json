@@ -124,7 +124,9 @@
     "version": "1.83.0-2.1ubuntu3.2",
     "sha256": "be60ae2a51c21d3b1fe05c6a9e3559eccfdeea9b863e009ef966b5576c58e5a4"
    }
-  ]
+  ],
+  "required_for_core": false,
+  "evidence": "configure base-nodeps-r1 exited 0 without Boost; with the private Boost tree CMake reported Boost_DIR and Boost_NO_SYSTEM_PATHS unused, so Rez is not configured for COMPONENTS=core"
  },
  "cmake_profile": [
   "-DCOMPONENTS=core",
@@ -155,5 +157,13 @@
   "cpus": "2,3",
   "jobs": 2,
   "address_space_bytes": 12884901888
- }
+ },
+ "patches": [
+  {
+   "file": "patches/0001-xnu-emulation-declare-epoll_create1.patch",
+   "repo": "src/external/xnu",
+   "sha256": "fa1c17c63245a12c4de50c0400ce2a2c3ab71f1ba0ed0b3a4ea5177b0f12e13d",
+   "reason": "baseline build base-nodeps-r1: ext/epoll_create.c:24 calls undeclared __linux_epoll_create1 on arm64; Clang 21 rejects implicit declarations; prototype matches ext/epoll_create1.c"
+  }
+ ]
 }

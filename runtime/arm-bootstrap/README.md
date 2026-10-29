@@ -13,9 +13,15 @@ cache in `arm64-bootstrap/src/darling-arm64` is only read, through
 ## Core build
 
 `inputs.lock.json` pins the fork (b91f0948, tree 149df6c3, 135 fetched
-submodules), a private Swift 6.3.3 toolchain (Clang 21), and the Boost
-packages that `src/buildtools/Rez` needs at configure time. Boost is
-extracted privately with `dpkg-deb -x`; nothing is installed on the host.
+submodules) and a private Swift 6.3.3 toolchain (Clang 21). It also lists
+Boost packages for `src/buildtools/Rez`, but the measured baseline configured
+without them: `COMPONENTS=core` does not configure Rez, so `deps` and
+`--with-deps` are not part of the core build.
+
+The unmodified baseline is built first. Fixes live in `patches/`, are pinned
+by hash in `inputs.lock.json`, and are applied only to a fresh source label
+created with `source --patched`; each states the failing build record it
+answers and the source it was checked against.
 
 ```sh
 python3 core_build.py source --label L
