@@ -23,7 +23,7 @@
     {
       "file": "patches/0003-preserve-linux-pipe-output-array-on-arm64.patch",
       "repo": "src/external/xnu",
-      "sha256": "b0a06fadb10fae0cbd243f33cb05cb3e5b092ea092d6fbfcab2ac50a55759ef1",
+      "sha256": "2e9c8090a59c3d85a7ddae48f1f611aa05f6a70600c632c3e9f9010a4ecf46a9",
       "reason": "Preserve both real Linux pipe2 descriptors in the caller array instead of overwriting fd[1] from an undefined secondary C return register; preserve cerror return and errno."
     }
   ],
@@ -87,10 +87,25 @@
       "path": "libsyscall/custom/__pipe.S",
       "before_sha256": "5f2ee455be4ad6bd7e1432d3da5588a42a0f38121ecffbb73c3f05f177954fbf",
       "after_sha256": "0837617d18d9798b3336c9ec6d59c1ac20221ae3cbc2dd21dab3066a75ff8e51"
+    },
+    {
+      "path": "gen/bsdsyscalls/___pipe.S",
+      "before_sha256": "17fb6a092606113fd14a78904aff230a5bcb8fe9988bdd9f5fa6be4ef9674efa",
+      "after_sha256": "05861081d5aa2121347122a7c9e4206eca3bc7df2639a63325ea6fb9a53e4633"
     }
   ],
   "limits": "Experimental two-policy QoS mapping, not Darwin QoS/performance parity. No kevent/workloop/voucher/override capability; unknown ctl operations refuse. Original CPU fix, Apple runtime bytes and old cores preserved.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
-  }
+  },
+  "source_consumers": [
+    {
+      "canonical": "src/external/xnu/libsyscall/custom/__pipe.S",
+      "compiled": "src/external/xnu/darling/src/libsystem_kernel/libsyscall/bsdsyscalls/___pipe.S",
+      "resolved": "src/external/xnu/gen/bsdsyscalls/___pipe.S",
+      "canonical_sha256": "0837617d18d9798b3336c9ec6d59c1ac20221ae3cbc2dd21dab3066a75ff8e51",
+      "compiled_sha256": "05861081d5aa2121347122a7c9e4206eca3bc7df2639a63325ea6fb9a53e4633",
+      "suffix_sha256": "3098d8af69b00a474f4581cecbd637a0a9242c6f5cf1323692aa3343f61130b1"
+    }
+  ]
 }

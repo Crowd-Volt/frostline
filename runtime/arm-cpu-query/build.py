@@ -63,7 +63,26 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             subprocess.run(['git','diff','--exit-code','HEAD','--'],cwd=repo,check=True)
             record['source_repositories'][relative]=actual
         assert hb.core_build('configure','--label',args.label)==0
+        build_dir=private/'build'/args.label
+        record['source_consumers']=[]
+        for item in inputs.get('source_consumers',[]):
+            canonical=src/item['canonical'];compiled=src/item['compiled'];resolved=src/item['resolved']
+            assert compiled.resolve()==resolved.resolve() and resolved.resolve().is_relative_to(src.resolve())
+            assert sha(canonical)==item['canonical_sha256'] and sha(compiled)==item['compiled_sha256']
+            body=canonical.read_bytes();actual=compiled.read_bytes();assert actual.startswith(body)
+            assert hashlib.sha256(actual[len(body):]).hexdigest()==item['suffix_sha256']
+            ninja=build_dir/'build.ninja'
+            lines=[line for line in ninja.read_text().splitlines() if line.startswith('build ') and '.S.o: ' in line and ' '+str(compiled)+' ' in line]
+            assert len(lines)==1
+            obj=build_dir/lines[0][6:].split(': ',1)[0]
+            record['source_consumers'].append({'binding':item,'ninja_sha256':sha(ninja),'producer_line':lines[0],'object':str(obj)})
         assert hb.core_build('build','--label',args.label,'--keep-going')==0
+        for consumer in record['source_consumers']:
+            item=consumer['binding']
+            assert sha(src/item['canonical'])==item['canonical_sha256']
+            assert sha(src/item['compiled'])==item['compiled_sha256']
+            assert sha(build_dir/'build.ninja')==consumer['ninja_sha256']
+            consumer['object_sha256']=sha(consumer['object'])
         assert hb.core_build('inspect','--label',args.label)==0
         inspection=sorted(run.glob('inspect-*.json'));assert len(inspection)==1
         data=json.loads(inspection[0].read_text());assert not data['missing']
