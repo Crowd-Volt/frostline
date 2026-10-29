@@ -171,6 +171,12 @@
    "repo": "src/external/xnu",
    "sha256": "300852cced8bf6f803f26ac68b11488e601f5917537658d9a831be6aef7fd83a",
    "reason": "Same review finding as 0018. The handler requires the calling native thread's established Darwin thread (mldr's darwin_thread_established). The current base must be exactly that thread's own TSD base, and slot 0 there must name that thread. A base set to anything else, including another live thread's valid base or a page whose slots look valid, is refused: no_established_thread, no_tsd_base, tsd_not_established or bad_tsd_base. Alignment and the mask are checked as before. Hit and thread lines also print the established thread."
+  },
+  {
+   "file": "patches/0022-xnu-emulation-select-the-pinned-site-by-its-bound-address.patch",
+   "repo": "src/external/xnu",
+   "sha256": "2dd4b89fee9b2a1323a42045ed41889cbe69d3e519a1984e326c14a6f22d294a",
+   "reason": "dev/20261029T165342Z-emu7 (build h14, 0001-0021, experimental-darwin23, emulation on, IPHONE_SIMULATOR_ROOT set): mldr prebound all three sites (dyld_sim pc 0x500035410 and 0x50003543c, libdyld pc 0x508015674), then the first fault, at 0x50003543c, was declined image_not_prebound and the process died by SIGSEGV. 0020's site_at picked a site by its words alone, and the two dyld_sim sequences have the same words, so it named site 0 while mldr had bound site 1 at that pc. The site is now the one mldr bound at exactly pc (tpidrro_site_at), and that site's own words must end at pc (bound_site_words otherwise); any pinned words at pc are still required first (no_pinned_site). The words are now always read with process_vm_readv: a load from pc's own page faults again when the fault was an instruction fetch from an unmapped page."
   }
  ],
  "launch_environment": {
@@ -192,16 +198,17 @@
     "patches/0018-mldr-establish-each-native-thread-s-darwin-thread.patch",
     "patches/0019-mldr-authenticate-and-prebind-the-pinned-runtime-mappings.patch",
     "patches/0020-xnu-emulation-emulate-only-at-prebound-live-runtime-mappings.patch",
-    "patches/0021-xnu-emulation-require-the-thread-s-established-tsd-base.patch"
+    "patches/0021-xnu-emulation-require-the-thread-s-established-tsd-base.patch",
+    "patches/0022-xnu-emulation-select-the-pinned-site-by-its-bound-address.patch"
    ],
    "tsd_base_source": "the calling thread's value in mldr's thread-local storage, read through elf_calls->darwin_tsd_get (patches 0015 and 0016), used only when it is exactly the TSD base of the Darwin thread mldr established for that native thread (0018, 0021)",
-   "image_binding": "before the mode is on, mldr authenticates each pinned file under the runtime root (SHA-256, Mach-O file type, UUID, __TEXT at 0, site words) and binds each site to that file's one private r-x mapping at file offset 0, as the loader mapped it; the handler accepts only a bound site address whose mapping PROCMAP_QUERY still reports unchanged (0019, 0020)",
+   "image_binding": "before the mode is on, mldr authenticates each pinned file under the runtime root (SHA-256, Mach-O file type, UUID, __TEXT at 0, site words) and binds each site to that file's one private r-x mapping at file offset 0, as the loader mapped it; the handler accepts only a bound site address whose mapping PROCMAP_QUERY still reports unchanged, as the site bound there, whose own words must end at that address (0019, 0020, 0022)",
    "thread_identity": "the Darwin thread mldr established for each native thread: the pthread_t it created the thread for, or host dyld's _main_thread (dyld's symbol table) for the main thread (0018, 0021)",
-   "decline_reasons": ["signal", "si_code", "context", "no_pinned_site", "image_not_prebound", "other_process", "mapping_changed", "tpidrro_not_zero", "base_register", "index", "address", "no_established_thread", "no_tsd_base", "tsd_not_established", "bad_tsd_base"],
+   "decline_reasons": ["signal", "si_code", "context", "no_pinned_site", "image_not_prebound", "other_process", "mapping_changed", "tpidrro_not_zero", "base_register", "index", "address", "no_established_thread", "no_tsd_base", "tsd_not_established", "bad_tsd_base", "bound_site_words"],
    "announcement": "darling: experimental-tpidrro-fault-emulation on:",
    "images": {
-    "dyld_sim": {"manifest_path": "Contents/Resources/RuntimeRoot/usr/lib/dyld_sim", "sha256": "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf", "uuid": "BA544D9A-46AB-3C59-A00F-ABA1479D2079", "filetype": "MH_DYLINKER", "text_vmaddr": 0},
-    "libdyld": {"manifest_path": "Contents/Resources/RuntimeRoot/usr/lib/system/libdyld.dylib", "sha256": "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674", "uuid": "2B7568E6-5EEE-33E0-B471-2FDAAE4FF448", "filetype": "MH_DYLIB", "text_vmaddr": 0}
+    "dyld_sim": {"emulation_name": "dyld_sim", "manifest_path": "Contents/Resources/RuntimeRoot/usr/lib/dyld_sim", "sha256": "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf", "uuid": "BA544D9A-46AB-3C59-A00F-ABA1479D2079", "filetype": "MH_DYLINKER", "text_vmaddr": 0},
+    "libdyld": {"emulation_name": "libdyld.dylib", "manifest_path": "Contents/Resources/RuntimeRoot/usr/lib/system/libdyld.dylib", "sha256": "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674", "uuid": "2B7568E6-5EEE-33E0-B471-2FDAAE4FF448", "filetype": "MH_DYLIB", "text_vmaddr": 0}
    },
    "sites": [
     {"name": "dyld_sim:_os_unfair_lock_assert_owner", "image": "dyld_sim", "fault_offset": 218128, "base_register": "x8", "mask": "0x0000fffffffffff8", "expected_fault_address": "0x18",
@@ -276,7 +283,7 @@
    {"what": "kern.osrelease 23.0.0", "profile": "experimental-darwin23", "patches": ["0009", "0010"]}
   ],
   "experimental_emulated": [
-   {"what": "TPIDRRO_EL0 at the three pinned sites of host_experimental.tpidrro_emulation", "mode": "experimental-tpidrro-fault-emulation", "patches": ["0012", "0013", "0014", "0015", "0016", "0018", "0019", "0020", "0021"], "semantics": "opt-in fault emulation of the value XNU would hold, at prebound sites of authenticated runtime mappings, with the established Darwin thread's own TSD base from mldr's thread-local storage; not TPIDRRO_EL0 support"}
+   {"what": "TPIDRRO_EL0 at the three pinned sites of host_experimental.tpidrro_emulation", "mode": "experimental-tpidrro-fault-emulation", "patches": ["0012", "0013", "0014", "0015", "0016", "0018", "0019", "0020", "0021", "0022"], "semantics": "opt-in fault emulation of the value XNU would hold, at prebound sites of authenticated runtime mappings, with the established Darwin thread's own TSD base from mldr's thread-local storage; not TPIDRRO_EL0 support"}
   ],
   "removed": [
    {"library": "usr/lib/system/libsystem_kernel.dylib", "export": "_os_unfair_lock_lock", "patch": "0017", "why": "an empty weak function; through the runtime's libSystem it shadowed libsystem_platform's lock"},

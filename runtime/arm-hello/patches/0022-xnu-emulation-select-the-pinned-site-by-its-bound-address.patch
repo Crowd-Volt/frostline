@@ -1,0 +1,116 @@
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+index 6c7b006..5f1253d 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -21,13 +21,15 @@
+ // (_libkernel_init's sigexc_setup), passes each SIGSEGV here before anything else. No signal
+ // disposition is changed. A fault is emulated only when every pinned fact holds:
+ //   - SIGSEGV with si_code SEGV_MAPERR, and the context's fault address equal to si_addr;
+-//   - pc is one of the faulting loads above and the pinned instruction words end at pc;
+-//   - pc is that load's address in the image's own __TEXT mapping, which mldr authenticated and
+-//     bound before the mode was turned on (tpidrro_prebind in mldr's tpidrro.c: the file at its
+-//     path under the runtime root with the pinned SHA-256, Mach-O header, UUID and words, and
++//   - pinned instruction words end at pc;
++//   - pc is a faulting load's address in the image's own __TEXT mapping, which mldr authenticated
++//     and bound before the mode was turned on (tpidrro_prebind in mldr's tpidrro.c: the file at
++//     its path under the runtime root with the pinned SHA-256, Mach-O header, UUID and words, and
+ //     that file's one private read-execute mapping at file offset 0), and the kernel still
+ //     reports exactly that mapping there, readable and executable and not writable
+-//     (tpidrro_site_at). Nothing found or mapped later is accepted;
++//     (tpidrro_site_at). Nothing found or mapped later is accepted. The site is the one bound at
++//     that address, and its own words must end at pc: the two dyld_sim sequences have the same
++//     words, so the words alone do not say which site a pc is;
+ //   - TPIDRRO_EL0 reads 0 (what was measured) and the base register holds that value after the
+ //     sequence's mask;
+ //   - for __tlv_get_addr, x16 equals the 32-bit key at [x0 + 8] that the sequence loaded;
+@@ -148,13 +150,13 @@ enum
+ {
+ 	D_SIGNAL, D_SI_CODE, D_CONTEXT, D_NO_SITE, D_NOT_PREBOUND, D_OTHER_PROCESS, D_MAPPING_CHANGED,
+ 	D_TPIDRRO, D_BASE_REGISTER, D_INDEX, D_ADDRESS, D_NO_THREAD, D_NO_TSD_BASE, D_FOREIGN_TSD_BASE,
+-	D_BAD_TSD_BASE, D_COUNT
++	D_BAD_TSD_BASE, D_SITE_WORDS, D_COUNT
+ };
+ 
+ static const char* const decline_names[D_COUNT] = {
+ 	"signal", "si_code", "context", "no_pinned_site", "image_not_prebound", "other_process",
+ 	"mapping_changed", "tpidrro_not_zero", "base_register", "index", "address", "no_established_thread",
+-	"no_tsd_base", "tsd_not_established", "bad_tsd_base",
++	"no_tsd_base", "tsd_not_established", "bad_tsd_base", "bound_site_words",
+ };
+ 
+ struct thread_hits
+@@ -230,32 +232,27 @@ static int take_line(void)
+ 	return __atomic_fetch_add(&lines, 1, __ATOMIC_RELAXED) < MAX_LINES;
+ }
+ 
+-// The pinned site whose words end at pc, or NULL. Only the words are compared here; which mapping
+-// they are in is mldr's tpidrro_site_at.
+-static const struct pinned_site* site_at(uint64_t pc)
++// Whether the site's pinned words end at pc. Only the words are compared here; which mapping they
++// are in is mldr's tpidrro_site_at. They are read with read_self even on pc's own page: after an
++// instruction fetch from an unmapped page, pc is on that page and a load there would fault again.
++static int words_end_at(const struct pinned_site* site, uint64_t pc)
+ {
+-	for (int s = 0; s < 3; s++)
+-	{
+-		const struct pinned_site* site = &sites[s];
+-		uint64_t load = site->first + 4 * (uint64_t) (site->nwords - 1);
+-		uint64_t first;
+-		uint32_t words[4];
++	uint64_t load = site->first + 4 * (uint64_t) (site->nwords - 1);
++	uint32_t words[4];
+ 
+-		if (pc < load)
+-			continue;
+-		first = pc - load + site->first;
+-		if ((first >> 12) == (pc >> 12))
+-		{
+-			// on the page pc executes from, which is mapped
+-			for (int i = 0; i < site->nwords; i++)
+-				words[i] = ((const volatile uint32_t*) first)[i];
+-		}
+-		else if (!read_self(first, words, 4 * (unsigned long) site->nwords))
+-			continue;
+-		if (same_bytes(words, site->words, 4 * (unsigned long) site->nwords))
+-			return site;
+-	}
+-	return NULL;
++	if (pc < load || !read_self(pc - load + site->first, words, 4 * (unsigned long) site->nwords))
++		return 0;
++	return same_bytes(words, site->words, 4 * (unsigned long) site->nwords);
++}
++
++// Whether any pinned site's words end at pc. This cannot say which site pc is: the two dyld_sim
++// sequences have the same words. Only the address mldr bound can (tpidrro_site_at).
++static int any_site_words_at(uint64_t pc)
++{
++	for (int s = 0; s < 3; s++)
++		if (words_end_at(&sites[s], pc))
++			return 1;
++	return 0;
+ }
+ 
+ // -1 when the fault was emulated, otherwise the reason it was not.
+@@ -276,16 +273,19 @@ static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, in
+ 		return D_SI_CODE;
+ 	if (mc->fault_address != (uint64_t) info->si_addr)
+ 		return D_CONTEXT;
+-	site = site_at(mc->pc);
+-	if (site == NULL)
++	if (!any_site_words_at(mc->pc))
+ 		return D_NO_SITE;
+ 	status = _elfcalls->tpidrro_site_at(mc->pc, &bound);
+ 	if (status == TPIDRRO_SITE_OTHER_PROCESS)
+ 		return D_OTHER_PROCESS;
+ 	if (status == TPIDRRO_SITE_UNMAPPED || status == TPIDRRO_SITE_MAPPING_CHANGED)
+ 		return D_MAPPING_CHANGED;
+-	if (status != 1 || bound.site != (int) (site - sites))
++	if (status != 1 || bound.site < 0 || bound.site >= 3)
+ 		return D_NOT_PREBOUND;
++	// the site bound at exactly this pc
++	site = &sites[bound.site];
++	if (!words_end_at(site, mc->pc))
++		return D_SITE_WORDS;
+ 	tpidrro = read_tpidrro();
+ 	if (tpidrro != 0)
+ 		return D_TPIDRRO;
