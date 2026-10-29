@@ -149,6 +149,11 @@
    "reason": "dev/20261029T151950Z-emu4 (build h12, experimental-darwin23, emulation on): both dyld_sim sites are emulated with the main thread's own base (tsd=0x200149F60), then the process dies by SIGTRAP (exit 133). dev/20261029T152057Z-trap1: the trap is libsystem_platform's _os_unfair_lock_recursive_abort, reached from os_unfair_lock_lock_with_options in libobjc's map_images_nolock+0xc0c (from _objc_init through dyld_sim's setObjCNotifiers), on libobjc's selLock. dev/20261029T152346Z-watch1: a hardware watchpoint sees selLock go from 0 to 0x407, the main thread's mach port, inside libsystem_platform's lock, and never back to 0. dev/20261029T152544Z-bp1: libobjc's sel_init calls os_unfair_lock_unlock with selLock (libobjc+0x23d18), but libsystem_platform's os_unfair_lock_unlock is not entered for it. dev/20261029T152618Z-got1: libobjc's GOT slot for _os_unfair_lock_unlock holds libsystem_kernel.dylib+0x53a08, while _os_unfair_lock_lock_with_options binds to libsystem_platform. file_handle.c and workq_kernreturn.c define os_unfair_lock_lock and os_unfair_lock_unlock as empty weak functions, and libsystem_kernel.dylib exports both; the runtime's libSystem.B re-exports libsystem_sim_kernel, which re-exports the host libsystem_kernel.dylib through libsystem_sim_kernel_host, before libsystem_sim_platform, so the two-level lookup finds libsystem_kernel's empty unlock first. dev/20261029T152830Z-weak1: libsystem_kernel's own weak references to the two functions are coalesced by dyld_sim to libsystem_platform's implementations (+0x9638 and +0x9c14). This patch: libsystem_kernel.dylib no longer defines or exports the two names and binds them by flat lookup (-U), which reaches the same libsystem_platform functions; dyld's static copy keeps the empty fallbacks. Of libsystem_kernel's 1384 exports in build h12, these two are the only names libsystem_platform or libsystem_pthread also export."
   }
  ],
+ "launch_environment": {
+  "IPHONE_SIMULATOR_ROOT": "the runtime root, the same path DYLD_ROOT_PATH names",
+  "why": "dev/20261029T153751Z-emu5 and dev/20261029T153811Z-segv1 (build h13, experimental-darwin23, emulation on): without the variable, the runtime's libsystem_darwin (_initialize_status_block_invoke, from os_variant_has_internal_diagnostics in libSystem's initializer) builds no path and calls access(NULL, F_OK). XNU fails that call with EFAULT; this Darling's sys_faccessat copies the NULL path and the process dies by SIGSEGV in _platform_strlen. With the variable it asks for <root>/AppleInternal, which the runtime does not have (dev/20261029T153950Z-emu6). Simulator processes are launched with it set (CoreSimulator; not measured here). k-nosimroot keeps recording the divergence.",
+  "not_set": "every other variable of a simulator launch: no HOME, TMPDIR, SIMULATOR_* or device identity"
+ },
  "host_experimental": {
   "statement": "Experimental host modes run only when a run names them. A run under one is a run under that experiment; it is not native CPU or kernel parity, full runtime, performance, graphics or Demoapp qualification.",
   "tpidrro_emulation": {
@@ -247,7 +252,8 @@
    {"library": "usr/lib/system/libsystem_kernel.dylib", "export": "_os_unfair_lock_unlock", "patch": "0017", "why": "an empty weak function; through the runtime's libSystem it shadowed libsystem_platform's unlock, so libobjc never released selLock"}
   ],
   "not_changed": [
-   "posix_spawn still calls Darling's private posix_spawn_* hook fields, which under this libSystem are Apple's later _libkernel_functions slots; nothing here spawns, and spawn is not claimed"
+   "posix_spawn still calls Darling's private posix_spawn_* hook fields, which under this libSystem are Apple's later _libkernel_functions slots; nothing here spawns, and spawn is not claimed",
+   "sys_faccessat (access, faccessat) copies the path without checking the pointer: access(NULL) kills the process by SIGSEGV where XNU fails it with EFAULT (k-nosimroot; dev/20261029T153811Z-segv1)"
   ]
  }
 }

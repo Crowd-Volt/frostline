@@ -42,6 +42,12 @@ label is new; a retry uses a new label.
 | 0009 mldr | SIGTRAP at `libsystem_sim_kernel+0xa5c`: the runtime's `_assert_simulator_supported_host` requires a `kern.osrelease` major above 22; Darling answers 20.6.0 | opt-in `__mldr_host_profile=experimental-darwin23`, passed on as one applep entry; any other value is refused |
 | 0010 xnu emulation | (same) | with that entry, `kern.osrelease` answers 23.0.0, and libsystem_kernel says so on stderr; nothing else changes |
 | 0011 xnu emulation | SIGSEGV in libSystem's initializer: malloc's first `VM_FLAGS_ANYWHERE` allocations were placed with `MAP_FIXED` over `dyld_sim` and `libSystem` (the fork's arm64 below-2^47 arena; host dyld and libsystem_kernel each start their own cursor at `0x500000000`) | the arena is taken with `MAP_FIXED_NOREPLACE`, skipping slots in use, as XNU's ANYWHERE never replaces a mapping |
+| 0012 mldr | SIGSEGV in `dyld_sim`'s `_os_unfair_lock_assert_not_owner` (`ldr w8, [x8, #0x18]`, x8 = 0): the sequence reads the TSD base from TPIDRRO_EL0, which Linux keeps at 0 | opt-in `__mldr_tpidrro_emulation=experimental-tpidrro-fault-emulation`, passed on as one applep entry; any other value is refused |
+| 0013 xnu emulation | (same) | the experimental emulation of TPIDRRO_EL0 at the three pinned loads (see below) |
+| 0014 xnu emulation | the emulation's handler was replaced: libsystem_kernel's `sigexc_setup` installs `sigexc_handler` for every standard signal | `sigexc_handler` passes each SIGSEGV to the emulation first; no signal disposition changes |
+| 0015 mldr | emulation declined `no_tsd_base`: the main thread's base was in host dyld's copy of `tls.c` only; libsystem_kernel.dylib's copy returned its zero page | the thread's Darwin TSD base lives in mldr's thread-local storage, reached through `elf_calls` |
+| 0016 xnu emulation | (same) | both copies of libsystem_kernel set and read that one per-thread base once `mach_driver_init` has `elf_calls`; the emulation reads it with no fallback |
+| 0017 xnu emulation | SIGTRAP in libsystem_platform's recursive-lock abort on libobjc's `selLock`: libobjc's `os_unfair_lock_unlock` bound to an empty weak function libsystem_kernel.dylib exported, which the runtime's libSystem finds before libsystem_platform | libsystem_kernel.dylib no longer defines or exports `os_unfair_lock_lock`/`_unlock` and binds both by flat lookup to libsystem_platform; dyld's static copy keeps the empty fallbacks |
 
 ```sh
 python3 -I hello_build.py --label L
@@ -61,12 +67,47 @@ files are not modified.
 
 `hello.lock.json` `host_abi` lists what the host libraries built here add for
 the runtime. Implemented entry points are listed apart from the 23 exports
-that abort by name if called; a trap is not coverage.
+that abort by name if called; a trap is not coverage. It also lists the two
+exports 0017 removed, which a build must no longer export, and the known
+gaps left unchanged.
+
+## TPIDRRO emulation (experimental)
+
+XNU keeps a thread's TSD base in TPIDRRO_EL0. Linux keeps that register at 0
+for 64-bit tasks, and user space cannot set it. In the pinned runtime, three
+loads read it, and each faults at a small address: `dyld_sim`'s
+`_os_unfair_lock_assert_owner` and `_not_owner`, and libdyld's
+`__tlv_get_addr` (`hello.lock.json` `host_experimental.tpidrro_emulation`).
+The opt-in mode handles SIGSEGV at those loads only, inside Darling's
+`sigexc_handler`. It checks the signal and si_code; the complete instruction
+words ending at pc; the image there (Mach-O header, UUID, `__TEXT` at 0, held
+to its first load address); TPIDRRO_EL0 still reading 0; the masked base
+register; the TLV key; and the fault address the load computed. It also
+requires the faulting thread's own TSD base, the value it last set through
+`thread_set_tsd_base`, read from mldr's thread-local storage. That base must be
+non-NULL, aligned, unchanged by the mask, and have a non-zero self slot. The
+handler then puts the base, masked, in the base register, and the unchanged
+load runs again.
+
+Any other fault is declined and stays fatal. The handler allocates nothing,
+takes no lock and makes no RPC. It writes at most 64 lines and, at exit,
+counts per site, per thread and per decline reason, plus the time spent
+emulating. This is not TPIDRRO_EL0 support, and every such load costs a
+signal round trip.
+
+## Launch environment
+
+Every execution names the runtime root in both `DYLD_ROOT_PATH` and
+`IPHONE_SIMULATOR_ROOT`. Without the latter, the runtime's libsystem_darwin
+calls `access(NULL, F_OK)`. XNU fails that call with EFAULT, while this
+Darling's `sys_faccessat` faults on it. The `k-nosimroot` execution records
+that divergence.
 
 ## Run
 
 ```sh
-python3 -I hello.py run --build-label L --host-profile experimental-darwin23
+python3 -I hello.py run --build-label L --host-profile experimental-darwin23 \
+    --tpidrro-emulation experimental-tpidrro-fault-emulation
 ```
 
 `hello.py` refuses before executing anything unless the checkout is clean,
@@ -98,9 +139,32 @@ SIGTRAP. A second default-profile execution under gdb must stop at the pinned
 gate's own `brk #1`, with the major it parsed (20) in x0. mldr must refuse an
 unknown profile name. A marker is accepted only with its own execution's
 nonce and the profile's release. Any execution that calls a fail-closed
-export fails. `result.json` records the Linux host, the profile, the patch,
-host-library and runtime hashes and every check; the exit status is 0 only
-when all hold. A pass covers this fixture under that profile and nothing
-more.
+export fails.
+
+With the emulation on, every execution above runs with it (the default
+profile still traps at the gate), and the run adds:
+- `t1`, `fixtures/tls.c`: main and one worker each store their own value in
+  one `__thread` variable and read it back 64 times across yields. Their
+  addresses must differ and stay stable, each must hold its own value, and
+  `__tlv_get_addr` must be emulated on both threads with distinct TSD bases.
+- `c-noemu`: without the emulation, the fixture must die by SIGSEGV.
+- `c-noemu-gdb`: under gdb, the fixture must stop at the pinned `dyld_sim`
+  load with x8 = 0 and fault address 0x18.
+- `c-badmode`: mldr must refuse an unknown mode name.
+- `fixtures/fault.c` controls. Each fault must be declined for the expected
+  reason and kill the process by SIGSEGV:
+  - `c-null`: a load from 0x18, declined `no_pinned_site`.
+  - `c-ownsite`: the fixture's own copy of the pinned words, declined
+    `image`.
+  - `c-nobase`: a thread whose base was set to NULL, declined `no_tsd_base`.
+  - `c-badbase`: a zeroed page no thread ever had, declined `bad_tsd_base`.
+- `k-nosimroot`: see Launch environment.
+
+Acceptance runs also bind each emulated hit's image address to the pinned
+file mapped there. `result.json` records the Linux host, the profile, the
+emulation mode, the patch, host-library and runtime hashes, the emulation's
+counts and times (measurements, not a performance claim), and every check.
+The exit status is 0 only when all hold. A pass covers these fixtures under
+that profile and mode and nothing more.
 
 Synthetic tests: `python3 -I tests/test_hello.py`.

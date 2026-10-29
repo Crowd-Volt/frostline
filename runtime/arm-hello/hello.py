@@ -3,11 +3,21 @@
 dyld_sim, which loads the pinned iOS 26.5 runtime closure. Unprivileged throughout.
 
     python3 -I hello.py run --build-label L --host-profile {default,experimental-darwin23}
+                            --tpidrro-emulation {off,experimental-tpidrro-fault-emulation}
 
 The host profile is the Darwin identity Darling reports (hello.lock.json host_profiles); the machine
 is Linux, and the result records it. default answers kern.osrelease with 20.6.0, which the runtime's
 minimum-host check refuses. experimental-darwin23 is opt-in: it answers 23.0.0 and implements
 nothing of Darwin 23, so a run under it is never more than a run under that advertisement.
+
+The TPIDRRO emulation (hello.lock.json host_experimental.tpidrro_emulation) is a separate opt-in
+experiment. Linux keeps TPIDRRO_EL0 at 0, where XNU keeps the thread's TSD base. In this mode
+Darling's SIGSEGV handler emulates that register at three pinned load sites in dyld_sim and libdyld,
+using the faulting thread's own base, and declines every other fault. With it on, the run adds a TLS
+fixture (two threads reading one __thread variable through __tlv_get_addr), executions without
+the emulation, and fault controls the emulation must decline; the result records its hit and
+decline counts and the time spent emulating. Every execution's environment also names the
+runtime root in IPHONE_SIMULATOR_ROOT (hello.lock.json launch_environment).
 
 One invocation writes one new directory, <private>/exec/<UTC>-<hex>/. Before anything executes it
 refuses unless:
@@ -37,6 +47,15 @@ SIGTRAP, and a second execution under gdb must stop at the runtime's own minimum
 file, offset and instruction, with the major it parsed in x0). An unknown profile name must be
 refused by mldr. An execution that calls one of the fail-closed host exports fails. The exit status
 is 0 only when every check holds; result.json says which did not.
+
+With the TPIDRRO emulation on, every execution above runs with it, and these are added: the TLS
+fixture must exit 0 with distinct, stable per-thread addresses holding each thread's own value,
+emulated on both threads with distinct TSD bases; without the emulation the fixture must die by
+SIGSEGV, and under gdb stop at the pinned dyld_sim load with x8 = 0 and fault address 0x18; mldr
+must refuse an unknown mode name; and a NULL load, the fixture's own copy of the pinned words, a
+NULL TSD base and a base no thread ever had must each be declined for the expected reason and kill
+the process by SIGSEGV. Without IPHONE_SIMULATOR_ROOT the process must die where this Darling
+diverges from XNU (access(NULL) faults instead of failing with EFAULT).
 """
 import argparse
 import hashlib
@@ -82,8 +101,25 @@ STREAM_CAP = 1 << 20  # bytes kept per stdout/stderr stream; the rest is counted
 MARKER = re.compile(r"^arm-hello nonce=(\S*) worker=(-?\d+) other_thread=(\d) main_tid=(\d+) worker_tid=(\d+) "
                     r"osrelease=(\S+)$")
 IMAGE = re.compile(r"^arm-hello-image (\d+) ([0-9a-f]{32}|none) 0x([0-9a-f]+) 0x([0-9a-f]+) (.*)$")
+TLS_MARKER = re.compile(r"^arm-hello-tls nonce=(\S*) main_tid=(\d+) worker_tid=(\d+) main_addr=0x([0-9a-f]+) "
+                        r"worker_addr=0x([0-9a-f]+) main_value=0x([0-9a-f]{16}) worker_value=0x([0-9a-f]{16}) "
+                        r"main_stable=(\d) worker_stable=(\d) rereads=(\d+)$")
+FAULT_MARKER = re.compile(r"^arm-hello-fault nonce=\S* mode=\S+ survived$")
 PROFILE_VARIABLE = "__mldr_host_profile"
 PROFILES = ("default", "experimental-darwin23")
+EMULATION_VARIABLE = "__mldr_tpidrro_emulation"
+EMULATION = "experimental-tpidrro-fault-emulation"
+EMULATION_MODES = ("off", EMULATION)
+HEX = r"0x([0-9a-fA-F]+)"
+EMU_HIT = re.compile(r"^darling: tpidrro-emulation hit site=(\S+) tid=(\d+) tsd=%s pc=%s addr=%s image=%s$"
+                     % (HEX, HEX, HEX, HEX), re.M)
+EMU_DECLINED = re.compile(r"^darling: tpidrro-emulation declined reason=(\S+) signal=(\d+) code=(-?\d+) pc=%s addr=%s$"
+                          % (HEX, HEX), re.M)
+EMU_SUMMARY = re.compile(r"^darling: tpidrro-emulation summary status=(-?\d+) hits=(\d+) (\S+)=(\d+) (\S+)=(\d+) "
+                         r"(\S+)=(\d+) threads=(\d+) untracked=(\d+) declined=(\d+) emulate_ticks=(\d+) cntfrq=(\d+)$", re.M)
+EMU_THREAD = re.compile(r"^darling: tpidrro-emulation thread tid=(\d+) tsd=%s (\S+)=(\d+) (\S+)=(\d+) (\S+)=(\d+)$"
+                        % HEX, re.M)
+EMU_DECLINES = re.compile(r"^darling: tpidrro-emulation declines reason=(\S+) count=(\d+)$", re.M)
 UNIMPLEMENTED = re.compile(r"(\w+) is not implemented by this Darling host libsystem_kernel")
 GDB_COMMANDS = """set pagination off
 set confirm off
@@ -95,8 +131,9 @@ handle SIGBUS stop print nopass
 handle SIGILL stop print nopass
 handle SIGABRT stop print nopass
 run
-info registers pc x0
+info registers pc x0 x8
 info proc mappings
+p/x $_siginfo._sifields._sigfault.si_addr
 kill
 """
 
@@ -405,9 +442,9 @@ def mutation_only_in_worker_result(base_lines, mutant_lines):
         and function_of(base_lines, i) == "_worker" for i in changed)
 
 
-def build_fixture(run, name, worker_result):
+def build_fixture(run, name, worker_result, source="hello.c"):
     lane = LOCK["compiler"]
-    src = os.path.join(HERE, "fixtures", "hello.c")
+    src = os.path.join(HERE, "fixtures", source)
     obj, out = os.path.join(run, name + ".o"), os.path.join(run, name)
     defines = [] if worker_result is None else ["-DHELLO_WORKER_RESULT=%d" % worker_result]
     compile_argv = limits() + [lane_path("clang"), "-target", lane["target"], "-isysroot", lane_path("sdk"), "-O2"] + \
@@ -541,8 +578,14 @@ def profile_env(profile):
     return {} if profile == "default" else {PROFILE_VARIABLE: profile}
 
 
+def emulation_env(mode):
+    """What selects the TPIDRRO emulation: nothing when off, otherwise mldr's variable."""
+    return {} if mode == "off" else {EMULATION_VARIABLE: mode}
+
+
 def base_env(prefix, runtime, env_change):
-    env = {"DYLD_ROOT_PATH": SYSTEM_ROOT + runtime["runtime_root"],
+    root = SYSTEM_ROOT + runtime["runtime_root"]
+    env = {"DYLD_ROOT_PATH": root, "IPHONE_SIMULATOR_ROOT": root,
            "__mldr_sockpath": os.path.join(prefix, SOCKET), "__mldr_vchroot": prefix}
     for k, v in (env_change or {}).items():
         if v is None:
@@ -566,10 +609,10 @@ def kill_session(sid):
             continue
 
 
-def execute(exec_dir, build, prefix, runtime, nonce, observe, deadline_s, env_change=None):
+def execute(exec_dir, build, prefix, runtime, nonce, observe, deadline_s, env_change=None, args=()):
     env = base_env(prefix, runtime, env_change)
     argv = limits() + [build["artifacts"][MLDR]["path"], os.path.join(prefix, "bin", "hello"), nonce] + \
-        (["observe"] if observe else [])
+        list(args) + (["observe"] if observe else [])
     rec = {"argv": argv, "env": env, "observe": observe, "nonce": nonce, "deadline_s": deadline_s,
            "started_utc": utc_now(), "stops": {}}
     t0 = time.monotonic()
@@ -626,15 +669,15 @@ def execute(exec_dir, build, prefix, runtime, nonce, observe, deadline_s, env_ch
     return rec
 
 
-def execute_under_gdb(exec_dir, build, prefix, runtime, nonce, deadline_s, gdb, env_change):
-    """mldr and the fixture under gdb in batch mode: where the first fatal signal stops it, x0
-    there, and gdb's view of the mappings. The output is gdb.out."""
+def execute_under_gdb(exec_dir, build, prefix, runtime, nonce, deadline_s, gdb, env_change, args=()):
+    """mldr and the fixture under gdb in batch mode: where the first fatal signal stops it, x0, x8
+    and the fault address there, and gdb's view of the mappings. The output is gdb.out."""
     env = base_env(prefix, runtime, env_change)
     cmds = os.path.join(exec_dir, "gdb.cmds")
     with open(cmds, "x") as f:
         f.write(GDB_COMMANDS)
     argv = limits() + [gdb["path"], "-nx", "-batch", "-x", cmds, "--args", build["artifacts"][MLDR]["path"],
-                       os.path.join(prefix, "bin", "hello"), nonce]
+                       os.path.join(prefix, "bin", "hello"), nonce] + list(args)
     rec = {"argv": argv, "env": env, "nonce": nonce, "deadline_s": deadline_s, "started_utc": utc_now(), "gdb": gdb,
            "observe": False, "stops": {}}
     out_path = os.path.join(exec_dir, "gdb.out")
@@ -684,14 +727,30 @@ GDB_MAPPING = re.compile(r"^\s*0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0
 
 
 def parse_gdb_stop(text):
-    """The signal gdb stopped on, pc and x0 there, and 'info proc mappings' (file-backed only)."""
+    """The signal gdb stopped on, pc, x0 and x8 there, the fault address from $_siginfo, and 'info
+    proc mappings' (file-backed only)."""
     sig = re.search(r"^Program received signal (SIG[A-Z0-9]+)", text, re.M)
-    pc = re.search(r"^pc\s+0x([0-9a-f]+)", text, re.M)
-    x0 = re.search(r"^x0\s+0x([0-9a-f]+)", text, re.M)
+    regs = {r: re.search(r"^%s\s+0x([0-9a-f]+)" % r, text, re.M) for r in ("pc", "x0", "x8")}
+    si_addr = re.search(r"^\$1 = 0x([0-9a-f]+)$", text, re.M)
     maps = [{"start": int(m.group(1), 16), "end": int(m.group(2), 16), "offset": int(m.group(4), 16),
              "perms": m.group(5), "path": m.group(6)} for m in GDB_MAPPING.finditer(text)]
-    return {"signal": sig.group(1) if sig else None, "pc": int(pc.group(1), 16) if pc else None,
-            "x0": int(x0.group(1), 16) if x0 else None, "mappings": maps}
+    stop = {r: int(m.group(1), 16) if m else None for r, m in regs.items()}
+    stop.update(signal=sig.group(1) if sig else None, si_addr=int(si_addr.group(1), 16) if si_addr else None,
+                mappings=maps)
+    return stop
+
+
+def stop_site(stop):
+    """The file pc is in, the offset in that file and the instruction word there."""
+    at = [m for m in stop["mappings"] if stop["pc"] is not None and m["start"] <= stop["pc"] < m["end"]]
+    if not at or not os.path.isfile(at[0]["path"]):
+        return {}
+    offset = stop["pc"] - at[0]["start"] + at[0]["offset"]
+    with open(at[0]["path"], "rb") as f:
+        f.seek(offset)
+        word = f.read(4)
+    return {"file": at[0]["path"], "file_offset": offset, "file_sha256": sha256_file(at[0]["path"]),
+            "instruction": word[::-1].hex()}
 
 
 def judge_trap(stop, runtime):
@@ -700,15 +759,7 @@ def judge_trap(stop, runtime):
     kern.osrelease in x0 equal to the default release's."""
     gate = LOCK["host_profiles"]["gate"]
     want_path = os.path.join(runtime["tree"], gate["manifest_path"])
-    rec = {"signal": stop["signal"], "pc": stop["pc"], "x0": stop["x0"]}
-    at = [m for m in stop["mappings"] if stop["pc"] is not None and m["start"] <= stop["pc"] < m["end"]]
-    if at and os.path.isfile(at[0]["path"]):
-        offset = stop["pc"] - at[0]["start"] + at[0]["offset"]
-        with open(at[0]["path"], "rb") as f:
-            f.seek(offset)
-            word = f.read(4)
-        rec.update(file=at[0]["path"], file_offset=offset, file_sha256=sha256_file(at[0]["path"]),
-                   instruction=word[::-1].hex())
+    rec = dict({"signal": stop["signal"], "pc": stop["pc"], "x0": stop["x0"]}, **stop_site(stop))
     default_major = int(LOCK["host_profiles"]["default"]["kern_osrelease"].split(".")[0])
     checks = {
         "sigtrap": stop["signal"] == "SIGTRAP",
@@ -719,6 +770,112 @@ def judge_trap(stop, runtime):
         "gate_parsed_default_major": stop["x0"] == default_major,
     }
     return rec, checks
+
+
+def judge_unemulated(stop, runtime):
+    """Whether a stop without the emulation is the TPIDRRO fault hello.lock.json measured: SIGSEGV at
+    the pinned dyld_sim load, with the base register 0 and the fault address the load computed."""
+    pin = LOCK["host_experimental"]["tpidrro_emulation"]
+    want = pin["unemulated_fault"]
+    image = pin["images"][want["image"]]
+    rec = dict({"signal": stop["signal"], "pc": stop["pc"], "x8": stop["x8"], "si_addr": stop["si_addr"]},
+               **stop_site(stop))
+    checks = {
+        "sigsegv": stop["signal"] == "SIGSEGV",
+        "in_pinned_image": "file" in rec
+        and os.path.realpath(rec["file"]) == os.path.realpath(os.path.join(runtime["tree"], image["manifest_path"]))
+        and rec["file_sha256"] == image["sha256"] == runtime["manifest"].get(image["manifest_path"], {}).get("sha256"),
+        "at_pinned_offset": rec.get("file_offset") == want["fault_offset"],
+        "pinned_instruction": rec.get("instruction") == want["instruction"],
+        "base_register_zero": stop["x8"] == want["register_value"],
+        "fault_address": stop["si_addr"] == want["si_addr"],
+    }
+    return rec, checks
+
+
+def parse_emulation(text):
+    """The TPIDRRO emulation's stderr lines: announcement, first hit per thread and site, declines,
+    and the exit summary with per-thread counts (written only when the process exits normally)."""
+    hits = [{"site": m.group(1), "tid": int(m.group(2)), "tsd": int(m.group(3), 16), "pc": int(m.group(4), 16),
+             "addr": int(m.group(5), 16), "image": int(m.group(6), 16)} for m in EMU_HIT.finditer(text)]
+    declined = [{"reason": m.group(1), "signal": int(m.group(2)), "code": int(m.group(3)), "pc": int(m.group(4), 16),
+                 "addr": int(m.group(5), 16)} for m in EMU_DECLINED.finditer(text)]
+    summaries = EMU_SUMMARY.findall(text)
+    summary = None
+    if len(summaries) == 1:
+        s = summaries[0]
+        summary = {"status": int(s[0]), "hits": int(s[1]), "sites": {s[2]: int(s[3]), s[4]: int(s[5]), s[6]: int(s[7])},
+                   "threads": int(s[8]), "untracked": int(s[9]), "declined": int(s[10]), "emulate_ticks": int(s[11]),
+                   "cntfrq": int(s[12])}
+        summary["emulate_seconds"] = summary["emulate_ticks"] / summary["cntfrq"] if summary["cntfrq"] else None
+    threads = [{"tid": int(m.group(1)), "tsd": int(m.group(2), 16),
+                "sites": {m.group(3): int(m.group(4)), m.group(5): int(m.group(6)), m.group(7): int(m.group(8))}}
+               for m in EMU_THREAD.finditer(text)]
+    return {"announced": LOCK["host_experimental"]["tpidrro_emulation"]["announcement"] in text, "hits": hits,
+            "declined": declined, "summary": summary, "summaries": len(summaries), "threads": threads,
+            "declines": {m.group(1): int(m.group(2)) for m in EMU_DECLINES.finditer(text)},
+            "any_line": "darling: tpidrro-emulation" in text}
+
+
+def emulated_images(hits, maps_text, binding):
+    """Each hit's image address against the process maps: it must be where a runtime file with the
+    pinned image's manifest path and hash is mapped from offset 0."""
+    pin = LOCK["host_experimental"]["tpidrro_emulation"]
+    site_image = {s["name"]: s["image"] for s in pin["sites"]}
+    maps = parse_maps(maps_text)
+    files = {f["path"]: f for f in binding["mapped_files"]}
+    out = []
+    for hit in hits:
+        image = pin["images"].get(site_image.get(hit["site"]), {})
+        at = [m for m in maps if m["start"] == hit["image"] and m["offset"] == 0 and m["path"].startswith("/")]
+        f = files.get(at[0]["path"], {}) if at else {}
+        out.append(dict(hit, mapped_path=at[0]["path"] if at else None, file_sha256=f.get("sha256"),
+                        ok=f.get("kind") == "runtime" and f.get("ok") is True
+                        and f.get("manifest_path") == image.get("manifest_path") and f.get("sha256") == image.get("sha256")))
+    return out
+
+
+def tls_seed(nonce, role):
+    """fixtures/tls.c's seed: FNV-1a over the nonce, then the role."""
+    h = 1469598103934665603
+    for b in nonce.encode():
+        h = ((h ^ b) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+    return ((h ^ role) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+
+
+def parse_tls_marker(lines, nonce):
+    """The TLS fixture's single marker line, required to carry this execution's nonce."""
+    found = [m for m in (TLS_MARKER.match(l) for l in lines) if m]
+    if len(found) != 1:
+        return {"ok": False, "why": "%d marker lines" % len(found)}
+    g = found[0].groups()
+    res = {"nonce": g[0], "main_tid": int(g[1]), "worker_tid": int(g[2]), "main_addr": int(g[3], 16),
+           "worker_addr": int(g[4], 16), "main_value": int(g[5], 16), "worker_value": int(g[6], 16),
+           "main_stable": g[7] == "1", "worker_stable": g[8] == "1", "rereads": int(g[9])}
+    res["ok"] = res["nonce"] == nonce
+    if not res["ok"]:
+        res["why"] = "nonce %r is not this execution's %r" % (res["nonce"], nonce)
+    return res
+
+
+def judge_tls(rec):
+    m, e = rec["tls_marker"], rec["emulation"]
+    tlv = LOCK["host_experimental"]["tpidrro_emulation"]["sites"][2]["name"]
+    per_tid = {t["tid"]: t for t in e["threads"]}
+    both = [per_tid.get(m.get("main_tid")), per_tid.get(m.get("worker_tid"))]
+    # each thread takes the address rereads + 2 times, each through __tlv_get_addr
+    calls = m.get("rereads", 0) + 2
+    return {
+        "exit_0": rec["exit"] == 0 and not rec["timed_out"],
+        "marker_nonce": m.get("ok") is True,
+        "two_threads": m.get("main_tid") is not None and m.get("main_tid") != m.get("worker_tid"),
+        "distinct_addresses": m.get("main_addr") is not None and m.get("main_addr") != m.get("worker_addr"),
+        "main_holds_own_value": m.get("ok") is True and m.get("main_value") == tls_seed(m["nonce"], 1),
+        "worker_holds_own_value": m.get("ok") is True and m.get("worker_value") == tls_seed(m["nonce"], 2),
+        "stable_across_yields": m.get("main_stable") is True and m.get("worker_stable") is True and m.get("rereads", 0) > 0,
+        "tlv_emulated_on_both_threads": all(t is not None and t["sites"].get(tlv, 0) >= calls for t in both),
+        "distinct_tsd_bases": all(t is not None for t in both) and both[0]["tsd"] != both[1]["tsd"],
+    }
 
 
 def unimplemented_calls(paths):
@@ -864,26 +1021,30 @@ def judge_acceptance(rec, marker, binding):
 
 
 def execution(run, name, label, build, runtime, fixture, observe, expect, profile, env_change=None, omit=(),
-              gdb=None):
-    """One execution in its own directory, prefix and darlingserver, under the named host profile;
-    with gdb, under gdb (execute_under_gdb) instead."""
+              gdb=None, emulation="off", args=()):
+    """One execution in its own directory, prefix and darlingserver, under the named host profile
+    and TPIDRRO emulation mode; with gdb, under gdb (execute_under_gdb) instead."""
     exec_dir = new_dir(os.path.join(run, name))
     prefix, files = make_prefix(exec_dir, build, fixture["path"], omit)
     nonce = secrets.token_hex(8)
-    change = dict(profile_env(profile), **(env_change or {}))
+    change = dict(profile_env(profile), **emulation_env(emulation))
+    change.update(env_change or {})
     deadline = LOCK["limits"]["deadline_seconds"]
     with Server(exec_dir, build, prefix) as server:
         if gdb is None:
-            rec = execute(exec_dir, build, prefix, runtime, nonce, observe, deadline, change)
+            rec = execute(exec_dir, build, prefix, runtime, nonce, observe, deadline, change, args)
         else:
-            rec = execute_under_gdb(exec_dir, build, prefix, runtime, nonce, deadline, gdb, change)
+            rec = execute_under_gdb(exec_dir, build, prefix, runtime, nonce, deadline, gdb, change, args)
     outputs = [os.path.join(exec_dir, n) for n in ("stdout.log", "stderr.log", "gdb.out")]
+    diagnostics = read_capped(os.path.join(exec_dir, "stderr.log")) + read_capped(os.path.join(exec_dir, "gdb.out"))
     rec.update({"name": name, "label": label, "fixture": fixture["name"], "fixture_sha256": fixture["info"]["sha256"],
-                "prefix": prefix, "prefix_files": files, "omitted": list(omit), "server": server.record,
-                "expect": expect, "host_profile": profile, "marker": parse_marker(rec["stdout_lines"], nonce),
+                "fixture_args": list(args), "prefix": prefix, "prefix_files": files, "omitted": list(omit),
+                "server": server.record, "expect": expect, "host_profile": profile, "tpidrro_emulation": emulation,
+                "marker": parse_marker(rec["stdout_lines"], nonce),
+                "tls_marker": parse_tls_marker(rec["stdout_lines"], nonce),
                 "unimplemented_called": unimplemented_calls(outputs),
-                "profile_announced": LOCK["host_profiles"]["experimental-darwin23"]["announcement"]
-                in read_capped(os.path.join(exec_dir, "stderr.log")) + read_capped(os.path.join(exec_dir, "gdb.out"))})
+                "profile_announced": LOCK["host_profiles"]["experimental-darwin23"]["announcement"] in diagnostics,
+                "emulation": parse_emulation(diagnostics)})
     return rec
 
 
@@ -893,18 +1054,23 @@ def main():
     r = sub.add_parser("run")
     r.add_argument("--build-label", required=True)
     r.add_argument("--host-profile", required=True, choices=PROFILES)
+    r.add_argument("--tpidrro-emulation", required=True, choices=EMULATION_MODES)
     args = ap.parse_args()
-    selected = args.host_profile
+    selected, emulation = args.host_profile, args.tpidrro_emulation
+    emulated = emulation != "off"
     profiles = LOCK["host_profiles"]
 
     private = os.environ.get("ARM_HELLO_PRIVATE", LOCK["private"])
     run = new_dir(os.path.join(private, "exec", time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(3)))
-    result = {"schema": 2, "kind": "arm-hello-execution", "started_utc": utc_now(), "run": run,
-              "scope": "libc/pthread loader bring-up of one C fixture under host profile %s; no Foundation, XPC, "
-                       "graphics or UI code is linked or called by the fixture" % selected,
-              "claims": "A pass means only that this fixture ran as checked below, under the named host profile on "
-                        "the recorded Linux host. It qualifies no runtime, Foundation, UI, graphics or Demoapp "
-                        "behaviour, and advertising a host version is not a passed ABI or functional gate."}
+    result = {"schema": 3, "kind": "arm-hello-execution", "started_utc": utc_now(), "run": run,
+              "scope": "libc/pthread loader bring-up of C fixtures under host profile %s and TPIDRRO emulation %s; "
+                       "no Foundation, XPC, graphics or UI code is linked or called by the fixtures" % (selected, emulation),
+              "claims": "A pass means only that these fixtures ran as checked below, under the named host profile and "
+                        "TPIDRRO emulation mode on the recorded Linux host. It qualifies no runtime, Foundation, UI, "
+                        "graphics or Demoapp behaviour, and is not native CPU or kernel parity. Advertising a host "
+                        "version is not a passed ABI or functional gate, and emulating TPIDRRO_EL0 at three pinned "
+                        "loads is not TPIDRRO_EL0 support; its counts and times are measurements, not a performance "
+                        "claim."}
     out = os.path.join(run, "result.json")
     try:
         result["tool"] = tool_identity()
@@ -916,6 +1082,10 @@ def main():
                                   "default": dict(profiles["default"], **default_release(build)),
                                   "linux_host": linux_host(), "statement": profiles["statement"],
                                   "gate": profiles["gate"]}
+        result["tpidrro_emulation"] = {"selected": emulation, "experimental": emulated,
+                                       "statement": LOCK["host_experimental"]["statement"],
+                                       "definition": LOCK["host_experimental"]["tpidrro_emulation"]}
+        result["launch_environment"] = LOCK["launch_environment"]
         result["host_abi"] = verify_host_abi(build)
         gdb = gdb_identity()
         runtime = verify_runtime(run)
@@ -925,6 +1095,9 @@ def main():
         base = build_fixture(run, "hello", None)
         mutant = build_fixture(run, "hello-43", 43)
         result["fixtures"] = {"hello": base, "hello-43": mutant}
+        if emulated:
+            result["fixtures"]["tls"] = tls = build_fixture(run, "tls", None, "tls.c")
+            result["fixtures"]["fault"] = fault = build_fixture(run, "fault", None, "fault.c")
         macos_path = os.path.join(run, "hello-macos")
         relabel_platform(base["path"], macos_path, 1)
         macos = {"name": "hello-macos", "path": macos_path, "info": describe_fixture(macos_path)}
@@ -943,26 +1116,42 @@ def main():
 
     hash_cache, execs = {}, {}
     unknown = "experimental-darwin24"  # a profile name mldr must refuse
-    plan = [("a1", base, True, "accept", selected, None, (), None),
-            ("a2", base, True, "accept", selected, None, (), None),
-            ("m43", mutant, False, "mutant", selected, None, (), None),
-            ("c-darwin20", base, False, "reject", "default", None, (), None),
-            ("c-darwin20-gdb", base, False, "reject", "default", None, (), gdb),
-            ("c-badprofile", base, False, "reject", unknown, None, (), None),
-            ("c-noroot", base, False, "reject", selected, {"DYLD_ROOT_PATH": None}, (), None),
-            ("c-nopthr", base, False, "reject", selected, None, ("usr/lib/system/libsystem_pthread.dylib",), None),
-            ("c-macos", macos, False, "reject", selected, None, (), None)]
-    for name, fixture, observe, expect, profile, env_change, omit, tracer in plan:
-        rec = execution(run, name, args.build_label, build, runtime, fixture, observe, expect, profile, env_change,
-                        omit, tracer)
+    unknown_mode = EMULATION + "-2"  # an emulation mode name mldr must refuse
+    plan = [dict(name="a1", fixture=base, observe=True, expect="accept"),
+            dict(name="a2", fixture=base, observe=True, expect="accept"),
+            dict(name="m43", fixture=mutant, expect="mutant")]
+    if emulated:
+        plan += [dict(name="t1", fixture=tls, expect="tls"),
+                 dict(name="c-noemu", fixture=base, expect="reject", emulation="off"),
+                 dict(name="c-noemu-gdb", fixture=base, expect="reject", emulation="off", gdb=gdb),
+                 dict(name="c-badmode", fixture=base, expect="reject", emulation=unknown_mode)]
+        plan += [dict(name="c-" + mode, fixture=fault, expect="reject", args=(mode,))
+                 for mode in ("null", "ownsite", "nobase", "badbase")]
+    plan += [dict(name="c-darwin20", fixture=base, expect="reject", profile="default"),
+             dict(name="c-darwin20-gdb", fixture=base, expect="reject", profile="default", gdb=gdb),
+             dict(name="c-badprofile", fixture=base, expect="reject", profile=unknown),
+             dict(name="c-noroot", fixture=base, expect="reject", env_change={"DYLD_ROOT_PATH": None}),
+             dict(name="c-nopthr", fixture=base, expect="reject", omit=("usr/lib/system/libsystem_pthread.dylib",)),
+             dict(name="c-macos", fixture=macos, expect="reject")]
+    if emulated:
+        plan.append(dict(name="k-nosimroot", fixture=base, expect="known-gap", env_change={"IPHONE_SIMULATOR_ROOT": None}))
+    for step in plan:
+        name, observe = step["name"], step.get("observe", False)
+        profile, mode = step.get("profile", selected), step.get("emulation", emulation)
+        rec = execution(run, name, args.build_label, build, runtime, step["fixture"], observe, step["expect"], profile,
+                        step.get("env_change"), step.get("omit", ()), step.get("gdb"), mode, step.get("args", ()))
         if observe and "ready" in rec["stops"]:
             with open(rec["stops"]["ready"]["maps"]) as f:
-                images, count = parse_images(rec["stdout_lines"])
-                rec["images_reported"] = count
-                rec["binding"] = bind(f.read(), images, rec["prefix"], runtime, rec["prefix_files"], hash_cache)
+                maps_text = f.read()
+            images, count = parse_images(rec["stdout_lines"])
+            rec["images_reported"] = count
+            rec["binding"] = bind(maps_text, images, rec["prefix"], runtime, rec["prefix_files"], hash_cache)
+            rec["emulated_images"] = emulated_images(rec["emulation"]["hits"], maps_text, rec["binding"])
         execs[name] = rec
-        print(json.dumps({"execution": name, "host_profile": profile, "exit": rec["exit"],
+        print(json.dumps({"execution": name, "host_profile": profile, "tpidrro_emulation": mode, "exit": rec["exit"],
                           "timed_out": rec["timed_out"], "marker": rec["marker"], "seconds": rec["seconds"],
+                          "emulation_summary": rec["emulation"]["summary"],
+                          "declined": [d["reason"] for d in rec["emulation"]["declined"]],
                           "unimplemented_called": rec["unimplemented_called"]}), flush=True)
     result["executions"] = execs
 
@@ -974,13 +1163,36 @@ def main():
                 "profile_announcement_as_selected": rec["profile_announced"] is announced,
                 "no_unimplemented_call": not rec["unimplemented_called"]}
 
+    def emulation_checks(rec, status):
+        """The emulation as selected: off leaves no line at all; on, the process exits through
+        sys_exit with status, every fault was emulated, and each counted thread had its own base.
+        Observed executions also bind each hit's image to the pinned file mapped there."""
+        e, s = rec["emulation"], rec["emulation"]["summary"]
+        if not emulated:
+            return {"no_emulation_lines": not e["any_line"]}
+        checks = {"emulation_announced": e["announced"],
+                  "emulation_summary": e["summaries"] == 1 and s["status"] == status,
+                  "emulation_none_declined": s is not None and s["declined"] == 0 and not e["declined"],
+                  "emulation_threads_tracked": s is not None and s["untracked"] == 0 and s["threads"] == len(e["threads"]),
+                  "emulation_counts_add_up": s is not None and s["hits"] == sum(s["sites"].values())
+                  and all(sum(t["sites"][k] for t in e["threads"]) == v for k, v in s["sites"].items()),
+                  "emulation_thread_bases_nonzero": bool(e["threads"]) and all(t["tsd"] != 0 for t in e["threads"])}
+        if rec.get("observe"):
+            checks["emulated_images_are_pinned_files"] = bool(rec.get("emulated_images")) and all(
+                h["ok"] for h in rec["emulated_images"])
+        return checks
+
     def no_marker(rec):
-        return not any(MARKER.match(l) for l in rec["stdout_lines"])
+        return not any(MARKER.match(l) or TLS_MARKER.match(l) or FAULT_MARKER.match(l) for l in rec["stdout_lines"])
+
+    def killed_by(rec, sig):
+        return rec["exit"] == -sig and not rec["timed_out"]
 
     checks = {}
     for name in ("a1", "a2"):
         checks[name] = judge_acceptance(execs[name], execs[name]["marker"], execs[name].get("binding"))
         checks[name].update(profile_checks(execs[name]))
+        checks[name].update(emulation_checks(execs[name], 0))
     m = execs["m43"]
     checks["m43"] = {
         "exit_1": m["exit"] == 1 and not m["timed_out"],
@@ -990,11 +1202,43 @@ def main():
         and mutation_only_in_worker_result(base["code"]["lines"], mutant["code"]["lines"]),
     }
     checks["m43"].update(profile_checks(m))
+    checks["m43"].update(emulation_checks(m, 1))
     result["mutation"] = {"code_difference": code_difference(base["code"]["lines"], mutant["code"]["lines"])}
+    if emulated:
+        t = execs["t1"]
+        checks["t1"] = judge_tls(t)
+        checks["t1"].update(no_unimplemented_call=not t["unimplemented_called"],
+                            profile_announcement_as_selected=t["profile_announced"] is announced)
+        checks["t1"].update(emulation_checks(t, 0))
+        c = execs["c-noemu"]
+        checks["c-noemu"] = {"killed_by_sigsegv": killed_by(c, signal.SIGSEGV), "no_marker": no_marker(c),
+                             "no_emulation_lines": not c["emulation"]["any_line"]}
+        g = execs["c-noemu-gdb"]
+        g["fault"], checks["c-noemu-gdb"] = judge_unemulated(g["stop"], runtime)
+        checks["c-noemu-gdb"].update(no_marker=no_marker(g), not_timed_out=not g["timed_out"],
+                                     no_emulation_lines=not g["emulation"]["any_line"])
+        c = execs["c-badmode"]
+        checks["c-badmode"] = {"mldr_exit_1": c["exit"] == 1 and not c["timed_out"], "no_marker": no_marker(c),
+                               "reason_seen": "Unknown TPIDRRO emulation mode '%s'" % unknown_mode in c["stderr_tail"],
+                               "no_emulation_lines": not c["emulation"]["any_line"]}
+        for mode, reason in (("null", "no_pinned_site"), ("ownsite", "image"), ("nobase", "no_tsd_base"),
+                             ("badbase", "bad_tsd_base")):
+            c = execs["c-" + mode]
+            declined = c["emulation"]["declined"]
+            checks["c-" + mode] = {"killed_by_sigsegv": killed_by(c, signal.SIGSEGV), "no_marker": no_marker(c),
+                                   "emulation_announced": c["emulation"]["announced"],
+                                   "declined_once_for_%s" % reason: [d["reason"] for d in declined] == [reason],
+                                   "no_summary": c["emulation"]["summaries"] == 0}
+            if mode in ("null", "ownsite"):
+                checks["c-" + mode]["fault_address_0x18"] = [d["addr"] for d in declined] == [0x18]
+        c = execs["k-nosimroot"]
+        checks["k-nosimroot"] = {"killed_by_sigsegv": killed_by(c, signal.SIGSEGV), "no_marker": no_marker(c),
+                                 "declined_once_at_null_address": [(d["reason"], d["addr"]) for d in c["emulation"]["declined"]]
+                                 == [("no_pinned_site", 0)]}
     # the default profile: the unchanged runtime refuses this host identity at its own check
     c = execs["c-darwin20"]
-    checks["c-darwin20"] = {"killed_by_sigtrap": c["exit"] == -signal.SIGTRAP and not c["timed_out"],
-                            "no_marker": no_marker(c), "no_profile_announcement": c["profile_announced"] is False}
+    checks["c-darwin20"] = {"killed_by_sigtrap": killed_by(c, signal.SIGTRAP), "no_marker": no_marker(c),
+                            "no_profile_announcement": c["profile_announced"] is False}
     g = execs["c-darwin20-gdb"]
     g["trap"], checks["c-darwin20-gdb"] = judge_trap(g["stop"], runtime)
     checks["c-darwin20-gdb"].update(no_marker=no_marker(g), not_timed_out=not g["timed_out"])
@@ -1010,13 +1254,18 @@ def main():
     # stale evidence: one acceptance run's output never satisfies the other's nonce
     checks["stale"] = {"a1_output_rejected_for_a2_nonce": parse_marker(execs["a1"]["stdout_lines"], execs["a2"]["nonce"])["ok"] is False,
                        "a2_output_rejected_for_a1_nonce": parse_marker(execs["a2"]["stdout_lines"], execs["a1"]["nonce"])["ok"] is False}
+    result["measurements"] = {
+        "statement": "Counts and times the emulation wrote at exit and wall-clock seconds per execution, as measured "
+                     "on this host; not a performance claim and not native parity.",
+        "executions": {n: {"seconds": e["seconds"], "exit": e["exit"], "emulation_summary": e["emulation"]["summary"],
+                           "emulation_threads": e["emulation"]["threads"], "declined": e["emulation"]["declined"]}
+                       for n, e in execs.items()}}
     failed = sorted("%s.%s" % (g, k) for g, cs in checks.items() for k, v in cs.items() if v is not True)
     result.update(checks=checks, verdict={"pass": not failed, "failed": failed}, finished_utc=utc_now())
     with open(out, "x") as f:
         json.dump(result, f, indent=1, sort_keys=True)
     print(json.dumps({"pass": not failed, "failed": failed, "result": out}))
     return 0 if not failed else 1
-
 
 CORE_TOOLCHAIN = os.path.join(LOCK["private"], "toolchain", "%s-%s" % (CORE["swift"]["directory"], CORE["swift"]["sha256"][:12]))
 
