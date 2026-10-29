@@ -1,0 +1,373 @@
+#!/usr/bin/env python3
+"""Linux ARM build of the Darling ARM64 fork's core host components.
+
+Builds only what the simulator host boundary needs: mldr, darlingserver,
+dyld (system_loader) and libsystem_kernel/platform/pthread. This proves
+compilation and linking only; nothing built here is executed.
+
+  core_build.py source    --label L                    fresh source tree from the pinned cache
+  core_build.py toolchain                              fetch and verify the pinned Swift/Clang toolchain
+  core_build.py deps                                   fetch and privately extract pinned host packages
+  core_build.py configure --label L [--with-deps]      fresh build tree, CMake COMPONENTS=core
+  core_build.py build     --label L [--target T ...]   build the core targets
+  core_build.py inspect   --label L                    describe the produced artifacts
+
+Every step writes runs/<label>/<step>.json with commands, exit status, time
+and input hashes; build and configure output goes to runs/<label>/*.log.
+Commands run with taskset -c 2,3, ninja -j2 and an address-space limit.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import macho  # noqa: E402
+
+LOCK = json.load(open(os.path.join(HERE, "inputs.lock.json")))
+PRIVATE = os.environ.get("ARM_BOOTSTRAP_PRIVATE", "/home/user/work/ios-linux-lab/arm-bootstrap")
+CPUS = LOCK["limits"]["cpus"]
+AS_BYTES = LOCK["limits"]["address_space_bytes"]
+JOBS = LOCK["limits"]["jobs"]
+LIMIT = ["taskset", "-c", CPUS, "prlimit", "--as=%d" % AS_BYTES, "--", "nice", "-n", "10"]
+
+
+def utc_now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def git(*args, cwd=None):
+    return subprocess.run(["git"] + list(args), cwd=cwd, check=True, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE).stdout.decode().strip()
+
+
+def tool_identity():
+    ident = {"component": "runtime/arm-bootstrap", "path": HERE}
+    try:
+        ident["commit"] = git("rev-parse", "HEAD", cwd=HERE)
+        ident["dirty"] = bool(git("status", "--porcelain", "--", ".", cwd=HERE))
+    except subprocess.CalledProcessError as exc:
+        ident["error"] = str(exc)
+    return ident
+
+
+def rundir(label):
+    d = os.path.join(PRIVATE, "runs", label)
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def record(label, step, data):
+    path = os.path.join(rundir(label), step + ".json")
+    with open(path, "x") as f:
+        json.dump(dict(data, step=step, label=label, tool=tool_identity(), recorded_utc=utc_now()), f,
+                  indent=1, sort_keys=True)
+        f.write("\n")
+    return path
+
+
+def run_logged(cmd, log, env=None, cwd=None, limited=True):
+    full = (LIMIT + cmd) if limited else cmd
+    t0 = time.time()
+    with open(log, "ab") as f:
+        f.write(("\n$ %s\n" % " ".join(full)).encode())
+        f.flush()
+        rc = subprocess.run(full, stdout=f, stderr=subprocess.STDOUT, env=env, cwd=cwd).returncode
+    return {"argv": full, "exit": rc, "seconds": round(time.time() - t0, 1), "log": log}
+
+
+# ---- source -------------------------------------------------------------------
+def step_source(args):
+    pin = LOCK["darling"]
+    cache = pin["cache"]
+    dest = os.path.join(PRIVATE, "src", "darling-" + args.label)
+    if os.path.exists(dest):
+        raise SystemExit("source tree exists: %s" % dest)
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    git("clone", "-q", "--no-local", "--no-checkout", cache, dest)
+    git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", pin["commit"], cwd=dest)
+    head, tree = git("rev-parse", "HEAD", cwd=dest), git("rev-parse", "HEAD^{tree}", cwd=dest)
+    if (head, tree) != (pin["commit"], pin["tree"]):
+        raise SystemExit("superproject identity mismatch: %s %s" % (head, tree))
+    gitlinks = []
+    for line in git("ls-tree", "-r", "HEAD", cwd=dest).splitlines():
+        meta, path = line.split("\t", 1)
+        mode, kind, sha = meta.split()
+        if kind == "commit":
+            gitlinks.append((path, sha))
+    present, absent = [], []
+    for path, sha in gitlinks:
+        src = os.path.join(cache, path)
+        if not os.path.exists(os.path.join(src, ".git")):
+            absent.append(path)
+            continue
+        target = os.path.join(dest, path)
+        if os.path.isdir(target):
+            os.rmdir(target)  # empty gitlink placeholder from the checkout
+        git("clone", "-q", "--no-local", "--no-checkout", src, target)
+        git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", sha, cwd=target)
+        if git("rev-parse", "HEAD", cwd=target) != sha:
+            raise SystemExit("submodule %s not at %s" % (path, sha))
+        present.append({"path": path, "sha": sha})
+    if len(present) != pin["submodules_expected"]:
+        raise SystemExit("expected %d fetched submodules, found %d" % (pin["submodules_expected"], len(present)))
+    out = record(args.label, "source", {
+        "source_tree": dest, "cache": cache, "commit": head, "tree": tree,
+        "gitlinks": len(gitlinks), "submodules": present, "absent_submodules": absent,
+        "note": "the cache was read through git clone --no-local only; it is not modified"})
+    print(json.dumps({"source": dest, "submodules": len(present), "absent": len(absent), "record": out}))
+
+
+# ---- toolchain ------------------------------------------------------------------
+def toolchain_dir():
+    pin = LOCK["swift"]
+    return os.path.join(PRIVATE, "toolchain", "%s-%s" % (pin["directory"], pin["sha256"][:12]))
+
+
+def step_toolchain(args):
+    pin = LOCK["swift"]
+    dest = toolchain_dir()
+    receipt = os.path.join(dest, ".lab-receipt.json")
+    if os.path.exists(receipt):
+        print(json.dumps({"toolchain": dest, "reused": True}))
+        return
+    cache = os.path.join(PRIVATE, "cache")
+    os.makedirs(cache, exist_ok=True)
+    archive = os.path.join(cache, pin["sha256"] + ".tar.gz")
+    if not os.path.exists(archive):
+        tmp = archive + ".partial-%d" % os.getpid()
+        subprocess.run(["curl", "-fsSL", "--retry", "3", "-o", tmp, pin["url"]], check=True)
+        if sha256_file(tmp) != pin["sha256"]:
+            os.unlink(tmp)
+            raise SystemExit("toolchain hash mismatch")
+        os.rename(tmp, archive)
+    if sha256_file(archive) != pin["sha256"]:
+        raise SystemExit("cached toolchain hash mismatch")
+    staging = dest + ".staging-%d" % os.getpid()
+    os.makedirs(staging)
+    subprocess.run(LIMIT + ["tar", "-xzf", archive, "-C", staging, "--no-same-owner"], check=True)
+    os.rename(os.path.join(staging, pin["directory"]), dest)
+    os.rmdir(staging)
+    clang = os.path.join(dest, "usr", "bin", "clang")
+    version = subprocess.run([clang, "--version"], stdout=subprocess.PIPE).stdout.decode().splitlines()[0]
+    with open(receipt, "x") as f:
+        json.dump({"url": pin["url"], "sha256": pin["sha256"], "clang": version, "extracted_utc": utc_now()}, f)
+    print(json.dumps({"toolchain": dest, "clang": version}))
+
+
+# ---- private host packages -------------------------------------------------------------
+def deps_root():
+    return os.path.join(PRIVATE, "deps", LOCK["deps"]["name"])
+
+
+def step_deps(args):
+    spec = LOCK["deps"]
+    root = deps_root()
+    receipt = os.path.join(root, ".lab-receipt.json")
+    if os.path.exists(receipt):
+        print(json.dumps({"deps": root, "reused": True}))
+        return
+    debdir = os.path.join(PRIVATE, "deps", "debs")
+    os.makedirs(debdir, exist_ok=True)
+    staging = root + ".staging-%d" % os.getpid()
+    os.makedirs(staging)
+    got = []
+    for pkg in spec["packages"]:
+        deb = os.path.join(debdir, "%s_%s_arm64.deb" % (pkg["name"], pkg["version"].replace(":", "%3a")))
+        if not os.path.exists(deb):
+            subprocess.run(["apt-get", "download", "-q", "%s=%s" % (pkg["name"], pkg["version"])], cwd=debdir,
+                           check=True)
+        digest = sha256_file(deb)
+        if digest != pkg["sha256"]:
+            raise SystemExit("package hash mismatch: %s %s" % (pkg["name"], digest))
+        subprocess.run(["dpkg-deb", "-x", deb, staging], check=True)
+        got.append({"name": pkg["name"], "version": pkg["version"], "sha256": digest})
+    os.rename(staging, root)
+    with open(receipt, "x") as f:
+        json.dump({"packages": got, "extracted_utc": utc_now(),
+                   "note": "extracted privately with dpkg-deb -x; nothing installed on the host"}, f, indent=1)
+    print(json.dumps({"deps": root, "packages": len(got)}))
+
+
+# ---- configure / build -------------------------------------------------------------
+def build_env():
+    env = dict(os.environ)
+    env["PATH"] = os.path.join(toolchain_dir(), "usr", "bin") + ":/usr/bin:/bin:/usr/sbin:/sbin"
+    env.pop("CCACHE_DIR", None)
+    return env
+
+
+def step_configure(args):
+    src = os.path.join(PRIVATE, "src", "darling-" + (args.source_label or args.label))
+    build = os.path.join(PRIVATE, "build", args.label)
+    if os.path.exists(build):
+        raise SystemExit("build tree exists: %s" % build)
+    os.makedirs(build)
+    tc = os.path.join(toolchain_dir(), "usr", "bin")
+    cmd = ["cmake", "-G", "Ninja", "-S", src, "-B", build,
+           "-DCMAKE_C_COMPILER=" + os.path.join(tc, "clang"),
+           "-DCMAKE_CXX_COMPILER=" + os.path.join(tc, "clang++")] + LOCK["cmake_profile"]
+    if args.with_deps:
+        root = deps_root()
+        cmd += ["-DCMAKE_PREFIX_PATH=%s/usr" % root, "-DBoost_DIR=%s" % os.path.join(root, LOCK["deps"]["boost_dir"]),
+                "-DBoost_NO_SYSTEM_PATHS=ON"]
+    log = os.path.join(rundir(args.label), "configure.log")
+    res = run_logged(cmd, log, env=build_env())
+    out = record(args.label, "configure", {"source_tree": src, "build_tree": build, "with_deps": args.with_deps,
+                                           "toolchain": toolchain_dir(), "result": res,
+                                           "log_sha256": sha256_file(log), "log_tail": tail(log)})
+    print(json.dumps({"configure_exit": res["exit"], "seconds": res["seconds"], "record": out}))
+    return res["exit"]
+
+
+def step_build(args):
+    build = os.path.join(PRIVATE, "build", args.label)
+    targets = args.target or LOCK["core_targets"]
+    log = os.path.join(rundir(args.label), "build.log")
+    results = []
+    for t in targets:
+        res = run_logged(["ninja", "-C", build, "-j%d" % JOBS, t], log, env=build_env())
+        res["target"] = t
+        results.append(res)
+        if res["exit"] and not args.keep_going:
+            break
+    first_error = first_errors(log)
+    out = record(args.label, "build-%s" % utc_now().replace(":", ""), {
+        "build_tree": build, "targets": results, "log_sha256": sha256_file(log),
+        "first_errors": first_error, "log_tail": tail(log)})
+    print(json.dumps({"targets": [(r["target"], r["exit"], r["seconds"]) for r in results], "record": out}))
+    return max(r["exit"] for r in results) if results else 1
+
+
+def tail(path, n=40):
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        f.seek(max(0, f.tell() - 16384))
+        return f.read().decode("utf-8", "replace").splitlines()[-n:]
+
+
+def first_errors(path, n=12):
+    out = []
+    with open(path, "rb") as f:
+        for line in f:
+            s = line.decode("utf-8", "replace").rstrip()
+            if " error:" in s or s.startswith("FAILED:") or "fatal error" in s or "undefined reference" in s or \
+                    "ld: " in s and ("error" in s or "undefined" in s):
+                out.append(s[:400])
+                if len(out) >= n:
+                    break
+    return out
+
+
+# ---- inspect -------------------------------------------------------------------------
+def describe_elf(path):
+    rd = subprocess.run(["readelf", "-h", "-l", "-d", "-W", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    text = rd.stdout.decode("utf-8", "replace")
+    info = {"format": "elf"}
+    for line in text.splitlines():
+        s = line.strip()
+        if s.startswith("Machine:"):
+            info["machine"] = s.split(":", 1)[1].strip()
+        elif s.startswith("Type:"):
+            info["elf_type"] = s.split(":", 1)[1].strip()
+        elif "Requesting program interpreter" in s:
+            info["interpreter"] = s.split(":", 1)[1].strip(" ]")
+        elif "(NEEDED)" in s:
+            info.setdefault("needed", []).append(s.split("[", 1)[1].rstrip("]"))
+        elif "(RUNPATH)" in s or "(RPATH)" in s:
+            info.setdefault("runpath", []).append(s.split("[", 1)[1].rstrip("]"))
+    return info
+
+
+def describe_macho(path):
+    data = open(path, "rb").read()
+    img, sl = macho.arm64_image(data)
+    info = {"format": "mach-o", "slices": sl}
+    if img is None:
+        info["error"] = "no arm64 slice"
+        return info
+    info.update(img.summary())
+    exports = img.exports()
+    imports = img.imports()
+    names = ["<self>"] + [d["path"] for d in img.dylibs]
+    by_lib = {}
+    for imp in imports:
+        o = imp["ordinal"]
+        lib = names[o] if 0 <= o < len(names) else {-1: "<main>", -2: "<flat>", -3: "<weak>"}.get(o, "ordinal %d" % o)
+        by_lib[lib] = by_lib.get(lib, 0) + 1
+    info["exports"] = len(exports)
+    info["reexported_symbols"] = sum(1 for e in exports.values() if e["reexport"])
+    info["imports_by_library"] = by_lib
+    info["flat_or_dynamic_lookup_imports"] = by_lib.get("<flat>", 0)
+    return info
+
+
+def describe(path):
+    with open(path, "rb") as f:
+        head = f.read(4)
+    if head == b"\x7fELF":
+        info = describe_elf(path)
+    elif head in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe"):
+        info = describe_macho(path)
+    else:
+        info = {"format": "unknown", "magic": head.hex()}
+    info.update({"path": path, "bytes": os.path.getsize(path), "sha256": sha256_file(path)})
+    return info
+
+
+def step_inspect(args):
+    build = os.path.join(PRIVATE, "build", args.label)
+    found, missing = [], []
+    for rel in LOCK["core_artifacts"]:
+        p = os.path.join(build, rel)
+        if os.path.exists(p):
+            found.append(describe(p))
+        else:
+            missing.append(rel)
+    out = record(args.label, "inspect-%s" % utc_now().replace(":", ""),
+                 {"build_tree": build, "artifacts": found, "missing": missing,
+                  "scope": "compile/link identity only; nothing was executed"})
+    print(json.dumps({"found": [(os.path.relpath(a["path"], build), a.get("machine") or a.get("cputype"),
+                                 a.get("filetype") or a.get("elf_type")) for a in found],
+                      "missing": missing, "record": out}))
+    return 1 if missing else 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("source")
+    s.add_argument("--label", required=True)
+    sub.add_parser("toolchain")
+    sub.add_parser("deps")
+    c = sub.add_parser("configure")
+    c.add_argument("--label", required=True)
+    c.add_argument("--source-label")
+    c.add_argument("--with-deps", action="store_true")
+    b = sub.add_parser("build")
+    b.add_argument("--label", required=True)
+    b.add_argument("--target", action="append")
+    b.add_argument("--keep-going", action="store_true")
+    i = sub.add_parser("inspect")
+    i.add_argument("--label", required=True)
+    args = ap.parse_args()
+    return {"source": step_source, "toolchain": step_toolchain, "deps": step_deps, "configure": step_configure,
+            "build": step_build, "inspect": step_inspect}[args.cmd](args) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

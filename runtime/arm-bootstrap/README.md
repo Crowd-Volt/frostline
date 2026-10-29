@@ -1,0 +1,32 @@
+# Linux ARM bootstrap: core host build and static gate
+
+This component builds the Darling ARM64 fork's core host pieces on the Linux
+ARM box and checks the acquired iOS 26.5 arm64 runtime statically. It never
+executes an iOS or Darwin binary. A successful core build means the code
+compiled and linked; it says nothing about running Apple code.
+
+Private state lives in `/home/user/work/ios-linux-lab/arm-bootstrap/` on the
+ARM box (`src/`, `toolchain/`, `deps/`, `build/`, `runs/`). The pinned Darling
+cache in `arm64-bootstrap/src/darling-arm64` is only read, through
+`git clone --no-local`.
+
+## Core build
+
+`inputs.lock.json` pins the fork (b91f0948, tree 149df6c3, 135 fetched
+submodules), a private Swift 6.3.3 toolchain (Clang 21), and the Boost
+packages that `src/buildtools/Rez` needs at configure time. Boost is
+extracted privately with `dpkg-deb -x`; nothing is installed on the host.
+
+```sh
+python3 core_build.py source --label L
+python3 core_build.py toolchain
+python3 core_build.py deps
+python3 core_build.py configure --label L [--with-deps]
+python3 core_build.py build --label L
+python3 core_build.py inspect --label L
+```
+
+Configure uses `COMPONENTS=core`, arm64 only, no Metal, no Python 2 bytecode
+and no ccache. Builds run under `taskset -c 2,3`, `ninja -j2` and a 12 GiB
+address-space limit. Each step writes `runs/<label>/<step>.json` with the
+exact commands, exit status, durations, log hashes and first errors.

@@ -1,0 +1,159 @@
+{
+ "schema": 1,
+ "darling": {
+  "cache": "/home/user/work/ios-linux-lab/arm64-bootstrap/src/darling-arm64",
+  "url": "https://github.com/kkHAIKE/darling.git",
+  "pr": "https://github.com/darlinghq/darling/pull/1753",
+  "commit": "b91f0948c47a2020245b501b87b8954c7fd2e643",
+  "tree": "149df6c3fa4fc2ad635464434a90c4d21eabd2a5",
+  "submodules_expected": 135
+ },
+ "swift": {
+  "url": "https://download.swift.org/swift-6.3.3-release/ubuntu2404-aarch64/swift-6.3.3-RELEASE/swift-6.3.3-RELEASE-ubuntu24.04-aarch64.tar.gz",
+  "sha256": "47126395429653fa768d370655876ec1b68f6a95c7884f5e4f179700141c9b7f",
+  "directory": "swift-6.3.3-RELEASE-ubuntu24.04-aarch64",
+  "note": "same archive pin as native-build/inputs.lock.json; a private copy, not that component's tree"
+ },
+ "deps": {
+  "name": "boost-1.83.0-2.1ubuntu3.2",
+  "boost_dir": "usr/lib/aarch64-linux-gnu/cmake/Boost-1.83.0",
+  "reason": "src/buildtools/Rez/CMakeLists.txt calls find_package(Boost REQUIRED ...) at configure time for every component profile",
+  "packages": [
+   {
+    "name": "libboost1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "1412e461d573f66c9d5c7af63696a1d01e11a4724215299a3cf6afd1bcdd3d7f"
+   },
+   {
+    "name": "libboost-atomic1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "351ae4a158832289fb63323b0965d1b11e91888f3a717e0190fcf63851e1e418"
+   },
+   {
+    "name": "libboost-atomic1.83.0",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "287a505f519f8a33787d3278817bd66d374209f81dbdf1c315d657411f34af44"
+   },
+   {
+    "name": "libboost-chrono1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "3563e8258f50d1ce572bfc33730e59083195435dc7d91a286311e6111e015d11"
+   },
+   {
+    "name": "libboost-chrono1.83.0t64",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "19f8a709d48d9c6d84bc355e91157e01c66623490d513561af6db780a8113379"
+   },
+   {
+    "name": "libboost-date-time1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "9fe2228255eee5e93ff94c2f78aabc0a124b8f6e53b82f04836f78fef04d1870"
+   },
+   {
+    "name": "libboost-date-time1.83.0",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "98f8c45441241b09402555238a4ffc4771b90763c1ec187be3b534c27e38a340"
+   },
+   {
+    "name": "libboost-filesystem1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "95b9ad5bc1b2951e851a397ec53ee7ff29799d6fc22865fc78569ddacfb22c3a"
+   },
+   {
+    "name": "libboost-filesystem1.83.0",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "fb95d3878980bfea01b4bc1341382aef8562de72f1051545df516bc2cf85474e"
+   },
+   {
+    "name": "libboost-program-options1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "16c354b4a887c9c5396112f101638e834d688e9b1a103b6b40f973bbda1e9496"
+   },
+   {
+    "name": "libboost-program-options1.83.0",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "b1a52b6f32ad6c8fe2dee9b2589221c7320b6ee936f47f6461a761d85a6d13b5"
+   },
+   {
+    "name": "libboost-regex1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "1210daf3e0976568a66c55f61e663f26f8ae0aa40b85eef9cdf01e3e4fd86dcd"
+   },
+   {
+    "name": "libboost-regex1.83.0",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "1f9cea5952120c35ec667aa46362aaa9313cc0759448b2a98e8bacb7266a8e00"
+   },
+   {
+    "name": "libboost-serialization1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "547d027027d4a8c48d6c07ad4c4d8428795f4a2e4ee754655ef884d05bfffa24"
+   },
+   {
+    "name": "libboost-serialization1.83.0",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "5aa44c8c360e1c7c16b4d219542aab89f5fd41d075eb49b7ac06bc3a2ec5e8a9"
+   },
+   {
+    "name": "libboost-system1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "7ba3067ee5004b0fd0f59bce82ded147e0392d8066d9a2895ce1af3c5e891ba8"
+   },
+   {
+    "name": "libboost-system1.83.0",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "2e6b718b122b3ef4f6e2d1866dc7dbbad17144702e05e5158594ad88e3fcbca0"
+   },
+   {
+    "name": "libboost-thread1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "3cc5cb90a8f7ad6ae075b205cb25a7f93b3c93d6b98f619ae902d63404589d47"
+   },
+   {
+    "name": "libboost-thread1.83.0",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "6bea94ae8e15280e976e39ca686de2007faa605540932f7b7af3f63e050ac0ad"
+   },
+   {
+    "name": "libboost-wave1.83-dev",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "389692f7e339f255d8df647fea7a34e48400abb8ab1a2ea1b398d43dc20ffccd"
+   },
+   {
+    "name": "libboost-wave1.83.0",
+    "version": "1.83.0-2.1ubuntu3.2",
+    "sha256": "be60ae2a51c21d3b1fe05c6a9e3559eccfdeea9b863e009ef966b5576c58e5a4"
+   }
+  ]
+ },
+ "cmake_profile": [
+  "-DCOMPONENTS=core",
+  "-DTARGET_ARM64=ON",
+  "-DTARGET_x86_64=OFF",
+  "-DTARGET_i386=OFF",
+  "-DENABLE_METAL=OFF",
+  "-DCOMPILE_PY2_BYTECODE=OFF",
+  "-DDARLING_NO_CCACHE=ON"
+ ],
+ "core_targets": [
+  "mldr",
+  "darlingserver",
+  "system_loader",
+  "system_kernel",
+  "platform",
+  "system_pthread"
+ ],
+ "core_artifacts": [
+  "src/startup/mldr/mldr",
+  "src/external/darlingserver/darlingserver",
+  "src/external/dyld/dyld",
+  "src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib",
+  "src/external/libplatform/libsystem_platform.dylib",
+  "src/external/libpthread/libsystem_pthread.dylib"
+ ],
+ "limits": {
+  "cpus": "2,3",
+  "jobs": 2,
+  "address_space_bytes": 12884901888
+ }
+}
