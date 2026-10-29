@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "baseline_hello_commit": "015d75f57f53dc386d877b53483ef89b89c21ffc",
+  "baseline_hello_lock_sha256": "eec3a3fa3edd77eebd52961fc43a2a97c357e0b781c4afb84f1f6897ff93db27",
+  "baseline_hello_build_sha256": "6b664fe298e753d7b23224ac88c243699f3594e2c4284c889f1327f09eef69e4",
+  "patch": {
+    "file": "patches/0001-match-linux-syscall-fixed-argument-abi.patch",
+    "repo": "src/external/xnu",
+    "sha256": "0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93"
+  },
+  "source_headers": [
+    {
+      "path": "darling/src/libsystem_kernel/emulation/include/common/base.h",
+      "before_sha256": "d49051d4e9eb1f2a0549e45e9d181f90a0749701b86a87dd3f86a1158e4eb279",
+      "after_sha256": "1778572ec7456564ee149b17bcb02c93865c7d41f2ca6fd7a8fbef8542ab2122"
+    },
+    {
+      "path": "libsyscall/os/tsd.h",
+      "before_sha256": "c0157666df38c17ce8ec8714449746914ffec9f5aedd101febd2814978e8c26a",
+      "after_sha256": "353bb68ad2186df10d3c09138698efdbe28796648feb92e0baeeaea9d7a25887"
+    }
+  ],
+  "regression_baseline": {
+    "cpu4": "/home/user/work/ios-linux-lab/arm-cpu-query/r/20261029T222851Z-cedd7c",
+    "cpu5": "/home/user/work/ios-linux-lab/arm-cpu-query/r/20261029T222853Z-1ff71d",
+    "observed": "both report cpu=0 and overwrite unrelated guarded memory with actual CPU4/5; exit1"
+  },
+  "limits": "New isolated host core only; no Apple image, host kernel, stopped XPC/Foundation protocol, or historical output changes."
+}

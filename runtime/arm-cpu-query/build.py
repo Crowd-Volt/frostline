@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Fresh six-target host core using the frozen recipe plus the CPU-query ABI declaration repair."""
+import argparse
+import copy
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+PRIVATE = Path('/home/user/work/ios-linux-lab/arm-cpu-query')
+FORMAL = Path('/home/user/work/ios-linux-lab/arm-hello/exec/20261029T183832Z-07be2e/result.json')
+FORMAL_SHA = '62fb1d7e7670832104b3ca937bcfd2e7be5797fc61096b45f474313f43139ab7'
+
+
+def sha(p):
+    h = hashlib.sha256()
+    with open(p,'rb') as f:
+        for b in iter(lambda:f.read(1024*1024),b''):h.update(b)
+    return h.hexdigest()
+
+
+def main():
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--label',required=True);args=ap.parse_args()
+    if not re.fullmatch(r'[A-Za-z0-9_-]+',args.label):ap.error('invalid label')
+    inputs=json.loads((HERE/'inputs.json').read_text());old=HERE.parent/'arm-hello'
+    assert sha(old/'hello.lock.json')==inputs['baseline_hello_lock_sha256']
+    assert sha(old/'hello_build.py')==inputs['baseline_hello_build_sha256']
+    patch=HERE/inputs['patch']['file'];assert sha(patch)==inputs['patch']['sha256']
+    assert sha(FORMAL)==FORMAL_SHA
+    prior=json.loads(FORMAL.read_text())['build']['artifacts']
+    for data in prior.values():assert sha(data['path'])==data['sha256']
+    for p in (PRIVATE/'src'/('darling-'+args.label),PRIVATE/'build'/args.label,PRIVATE/'runs'/args.label):
+        if p.exists():raise SystemExit('existing label output refused: '+str(p))
+    run=PRIVATE/'runs'/args.label;run.mkdir(parents=True)
+    spec=importlib.util.spec_from_file_location('frozen_hello_build',old/'hello_build.py')
+    hb=importlib.util.module_from_spec(spec);spec.loader.exec_module(hb)
+    hb.PRIVATE=str(PRIVATE);hb.LOCK=copy.deepcopy(hb.LOCK)
+    hb.LOCK['patches'].append({'file':str(patch),'repo':inputs['patch']['repo'],'sha256':inputs['patch']['sha256'],'reason':'Match the existing fixed-argument definition; prevent getcpu from using unrelated live caller registers as output pointers.'})
+    record={'kind':'arm-cpu-query-core-build','inputs':inputs,'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE).decode().strip(),'effective_patches':hb.LOCK['patches'],'status':'building','passed':False}
+    (run/'effective-inputs.json').write_text(json.dumps(record,indent=2)+'\n')
+    try:
+        hb.check_bootstrap();links=hb.link_shared()
+        assert hb.core_build('source','--label',args.label,'--patched')==0
+        record['patch_receipt']=hb.apply_patches(args.label,links)
+        src=PRIVATE/'src'/('darling-'+args.label)
+        for item in inputs['source_headers']:
+            p=src/'src/external/xnu'/item['path'];assert sha(p)==item['after_sha256']
+        assert hb.core_build('configure','--label',args.label)==0
+        assert hb.core_build('build','--label',args.label,'--keep-going')==0
+        assert hb.core_build('inspect','--label',args.label)==0
+        inspection=sorted(run.glob('inspect-*.json'));assert len(inspection)==1
+        data=json.loads(inspection[0].read_text());assert not data['missing']
+        build_dir=PRIVATE/'build'/args.label
+        artifacts={str(Path(a['path']).relative_to(build_dir)):a for a in data['artifacts']}
+        assert set(artifacts)==set(prior)
+        for a in artifacts.values():assert sha(a['path'])==a['sha256']
+        for a in prior.values():assert sha(a['path'])==a['sha256']
+        record.update(status='built_not_executed',passed=True,build={'label':args.label,'source_tree':str(src),'build_tree':str(build_dir),'artifacts':artifacts},inspection={'path':str(inspection[0]),'sha256':sha(inspection[0])},old_core_unchanged=True)
+    except BaseException as exc:
+        record.update(status='failed',passed=False,error=repr(exc));raise
+    finally:
+        (run/'core.json').write_text(json.dumps(record,indent=2)+'\n')
+        print(json.dumps({'record':str(run/'core.json'),'sha256':sha(run/'core.json'),'passed':record['passed']}),flush=True)
+    return 0
+
+if __name__=='__main__':raise SystemExit(main())

@@ -1,0 +1,31 @@
+diff --git a/darling/src/libsystem_kernel/emulation/include/common/base.h b/darling/src/libsystem_kernel/emulation/include/common/base.h
+--- a/darling/src/libsystem_kernel/emulation/include/common/base.h
++++ b/darling/src/libsystem_kernel/emulation/include/common/base.h
+@@ -30,7 +30,8 @@
+ #ifndef BUILDING_BASE_C
+ 
+ VISIBLE
+-int __linux_syscall(int nr, ...);
++// This bridge has a fixed seven-argument definition in base.c.
++int __linux_syscall(int nr, long a1, long a2, long a3, long a4, long a5, long a6);
+ 
+ #endif /* BUILDING_BASE_C */
+ 
+diff --git a/libsyscall/os/tsd.h b/libsyscall/os/tsd.h
+--- a/libsyscall/os/tsd.h
++++ b/libsyscall/os/tsd.h
+@@ -63,10 +63,12 @@
+ _os_cpu_number(void)
+ {
+ #ifdef DARLING
+-	extern int __linux_syscall(int nr, ...);
++	// Match the fixed-argument bridge in base.c. Darwin arm64 variadic arguments
++	// use the stack; a variadic declaration here forwards stale x1..x6 values.
++	extern int __linux_syscall(int nr, long a1, long a2, long a3, long a4, long a5, long a6);
+ 
+ 	unsigned int cpu_num = 0;
+-	int status = __linux_syscall(__NR_getcpu, &cpu_num, 0, 0, 0, 0, 0);
++	int status = __linux_syscall(__NR_getcpu, (long)&cpu_num, 0, 0, 0, 0, 0);
+ 	// should we even check? i don't think it's possible for it to fail with these arguments
+ 	if (status < 0) {
+ 		return 0; // i guess?
