@@ -41,8 +41,21 @@ class Sites(unittest.TestCase):
         self.assertEqual(g.classify_site(w, 0x1000, "TPIDRRO_EL0", 8)[0], "tsd-slot-load")
         w = ["2000 mrs x8, TPIDR_EL0", "2004 and x0, x8, #0xfff", "2008 ret"]
         self.assertEqual(g.classify_site(w, 0x2000, "TPIDR_EL0", 8)[0], "cpu-number-low12")
+        w = ["4000 mrs x17, TPIDRRO_EL0", "4004 and x17, x17, #0xfffffffffffffff8", "4008 ldr x17, [x17, x16, lsl #3]"]
+        self.assertEqual(g.classify_site(w, 0x4000, "TPIDRRO_EL0", 17)[0], "tsd-masked-indexed-load")
         w = ["3000 .long 0xd53bd068"]
         self.assertEqual(g.classify_site(w, 0x3000, "TPIDRRO_EL0", 8)[0], "disassembles-differently")
+
+
+class Commpage(unittest.TestCase):
+    def test_constant_used_as_base(self):
+        t = g.ConstantTracker()
+        for i, line in enumerate(["mov x8, #0xfffffc000", "ldrb w9, [x8, #0x10]", "and x10, x11, #0xfffff0000",
+                                  "mov x12, #0xc000", "movk x12, #0xffff, lsl #16", "movk x12, #0xf, lsl #32",
+                                  "ldr w0, [x12, #0x22]", "mov x13, #0xfffffc000", "add x13, x13, #0x1",
+                                  "ldr w1, [x13]"]):
+            t.step(0x100 + 4 * i, line, "_f")
+        self.assertEqual([h["effective_address"] for h in t.hits], ["0xfffffc010", "0xfffffc022"])
 
 
 class Helpers(unittest.TestCase):
@@ -58,6 +71,16 @@ class Helpers(unittest.TestCase):
         self.assertEqual(r["slot_loads"], {0: 1, 2: 1, 61: 1})
         self.assertEqual(r["slot_calls"], {2: 1, 61: 1})
         self.assertEqual([c["imm"] for c in r["version_compares"]], [11])
+
+    def test_slot_address_formed_before_a_join(self):
+        t = g.HelperTracker([0x58008])
+        t.func = "_getpid"
+        for i, line in enumerate(["adrp x8, 0x58000", "add x8, x8, #0x8", "ldr x8, [x8]", "ldr x9, [x8]",
+                                  "cmp x9, #0x5", "b.lo 0x18df0", "add x8, x8, #0x128", "b 0x18dfc"]):
+            t.step(0x18dd0 + 4 * i, line)
+        r = t.result()
+        self.assertEqual(r["slot_addresses_formed"], {37: 1})
+        self.assertEqual(r["slot_functions"][37], ["_getpid"])
 
     def test_header_names(self):
         text = """

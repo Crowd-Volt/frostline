@@ -1,0 +1,21 @@
+{
+ "schema": 1,
+ "note": "lab paths and pins for controller.py; receipts are pinned by hash, the extracted subset is re-verified against its receipt on every run",
+ "arm_host": "rowan-ios-arm-box",
+ "private": "/home/user/work/ios-linux-lab/arm-bootstrap",
+ "subset": {
+  "transfer": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
+  "receipt_sha256": "411636ccb17fe63a95f508d3a6d421c28a5cf1e8c8d924631961b9ee25684912",
+  "extract": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872-extract-20261029T093850Z"
+ },
+ "full": {
+  "transfer": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-20261029T084348Z-89e309",
+  "receipt_sha256": "a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231"
+ },
+ "objdump": "toolchain/swift-6.3.3-RELEASE-ubuntu24.04-aarch64-471263954296/usr/bin/llvm-objdump",
+ "host_build_artifacts": [
+  "src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib",
+  "src/external/libplatform/libsystem_platform.dylib",
+  "src/external/libpthread/src/libsystem_pthread.dylib"
+ ]
+}

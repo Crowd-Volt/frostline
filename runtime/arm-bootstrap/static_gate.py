@@ -5,6 +5,7 @@
       --closure SUBSET_TRANSFER/closure.json \
       --full-transfer FULL_TRANSFER --full-receipt-sha256 SHA256 \
       --helpers-header DARLING_SRC/src/external/dyld/src/dyldSyscallInterface.h \
+      --host-build BUILD/.../libsystem_kernel.dylib --host-build ... \
       --objdump TOOLCHAIN/usr/bin/llvm-objdump --out NEW_DIR
 
 Files are only read: no Apple binary is executed or modified. The gate
@@ -23,7 +24,9 @@ Files are only read: no Apple binary is executed or modified. The gate
    lists x18/w18 operands, commpage-range constants and undecodable words (AMX encodings named);
 6. follows dyld_sim's loads of gSyscallHelpers slots and its version comparisons, naming slots
    from the Darling fork's dyldSyscallInterface.h;
-7. resolves absolute path strings and lists dlopen-family importers.
+7. resolves absolute path strings and lists dlopen-family importers;
+8. given --host-build, checks which required host symbols each built host library exports and
+   which closure definitions a built host library would shadow.
 
 Pattern classes and counts are static evidence, not proof of run-time behavior.
 """
@@ -67,19 +70,35 @@ SYSREGS = {(3, 3, 13, 0, 2): "TPIDR_EL0", (3, 3, 13, 0, 3): "TPIDRRO_EL0", (3, 3
 COUNT_ONLY = {"NZCV", "FPCR", "FPSR"}
 PSTATE_FIELDS = {(0, 3): "UAO", (0, 4): "PAN", (0, 5): "SPSel", (3, 1): "SSBS", (3, 2): "DIT", (3, 3): "SVCR",
                  (3, 4): "TCO", (3, 6): "DAIFSet", (3, 7): "DAIFClr"}
-SYS_OPS = {(3, 7, 4, 1): "DC ZVA", (3, 7, 10, 1): "DC CVAC", (3, 7, 11, 1): "DC CVAU", (3, 7, 12, 1): "DC CVAP",
-           (3, 7, 13, 1): "DC CVADP", (3, 7, 14, 1): "DC CIVAC", (3, 7, 5, 1): "IC IVAU"}
+SYS_OPS = {(3, 7, 4, 1): "DC ZVA", (3, 7, 4, 3): "DC GVA", (3, 7, 4, 4): "DC GZVA", (3, 7, 10, 1): "DC CVAC",
+           (3, 7, 11, 1): "DC CVAU", (3, 7, 12, 1): "DC CVAP", (3, 7, 13, 1): "DC CVADP", (3, 7, 14, 1): "DC CIVAC",
+           (3, 7, 5, 1): "IC IVAU", (3, 7, 3, 4): "CFP RCTX", (3, 7, 3, 5): "DVP RCTX", (3, 7, 3, 7): "CPP RCTX"}
 # Linux /proc/cpuinfo feature each access needs; an absent flag is reported, not interpreted.
 FEATURE = {"RNDR": "rng", "RNDRRS": "rng", "DIT": "dit", "SSBS": "ssbs", "TCO": "mte", "CNTPCTSS_EL0": "ecv",
-           "CNTVCTSS_EL0": "ecv", "TPIDR2_EL0": "sme", "SVCR": "sme"}
+           "CNTVCTSS_EL0": "ecv", "TPIDR2_EL0": "sme", "SVCR": "sme", "DC GVA": "mte", "DC GZVA": "mte"}
+# Mnemonics of extensions an Apple core may implement and the host may not, with the cpuinfo flag.
+FEATURE_MNEMONICS = [
+    ("mte", "mte", re.compile(r"(irg|gmi|addg|subg|subps?|stg|stzg|st2g|stz2g|stgp|ldg|ldgm|stgm|stzgm)$")),
+    ("mops", "mops", re.compile(r"(cpyf?[pme]|setg?[pme])[a-z]*$")),
+    ("hbc", "hbc", re.compile(r"bc\.")),
+    ("ls64", "ls64", re.compile(r"(ld64b|st64bv?0?)$")),
+    ("wfxt", "wfxt", re.compile(r"(wfet|wfit)$")),
+    ("sme", "sme", re.compile(r"(smstart|smstop)$")),
+    ("lse128", "lse128", re.compile(r"(ldclrp|ldsetp|swpp)[al]*$")),
+    ("rprfm", None, re.compile(r"rprfm$")),
+]
+CSSC = {"abs", "cnt", "ctz", "smax", "smin", "umax", "umin"}
 DLOPEN_FAMILY = {"_dlopen", "_dlopen_preflight", "_dlopen_from", "_dlopen_audited", "_NSAddImage",
                  "_NSCreateObjectFileImageFromFile", "_NSCreateObjectFileImageFromMemory", "__dyld_dlopen"}
 LOADABLE = re.compile(r"\.(dylib|framework|bundle)(/|$)")
 
 OBJDUMP_LINE = re.compile(r"^\s*([0-9a-f]+):\s+(\S.*)$")
+COMMENT = re.compile(r"\s+(;|//)\s.*$")
 X18 = re.compile(r"\b[xw]18\b")
-IMM = re.compile(r"#0x([0-9a-f]+)\b")
 CANDIDATE = re.compile(rb"[\xd4\xd5]")
+C_MOV = re.compile(r"^mov x(\d+), #(-?0x[0-9a-f]+)$")
+C_MOVK = re.compile(r"^movk x(\d+), #(0x[0-9a-f]+)(?:, lsl #(\d+))?$")
+C_MEM = re.compile(r"\[x(\d+)(?:, #(-?0x[0-9a-f]+))?\]")
 H_ADRP = re.compile(r"^adrp x(\d+), 0x([0-9a-f]+)")
 H_ADD = re.compile(r"^add x(\d+), x(\d+), #0x([0-9a-f]+)$")
 H_LDR = re.compile(r"^ldr ([xw])(\d+), \[x(\d+)(?:, #0x([0-9a-f]+))?\]$")
@@ -237,6 +256,7 @@ class HelperTracker:
         self.targets, self.regs = set(targets), {}
         self.accesses, self.loads, self.calls, self.compares, self.pending = 0, collections.Counter(), \
             collections.Counter(), [], None
+        self.addresses, self.functions, self.func = collections.Counter(), collections.defaultdict(set), None
 
     def clobber_call(self):
         for r in [r for r in self.regs if r <= 18 or r == 30]:
@@ -255,9 +275,13 @@ class HelperTracker:
             return
         m = H_ADD.match(text)
         if m:
-            d, base = int(m.group(1)), regs.get(int(m.group(2)))
+            d, base, off = int(m.group(1)), regs.get(int(m.group(2))), int(m.group(3), 16)
             if base and base[0] == "page":
-                regs[d] = ("addr", base[1] + int(m.group(3), 16))
+                regs[d] = ("addr", base[1] + off)
+            elif base == ("table",) and off % 8 == 0:
+                self.addresses[off // 8] += 1  # slot address formed; the load may follow a join
+                self.functions[off // 8].add(self.func)
+                regs.pop(d, None)
             else:
                 regs.pop(d, None)
             return
@@ -270,6 +294,7 @@ class HelperTracker:
             elif base == ("table",):
                 slot = off // 8 if off % 8 == 0 else "unaligned+0x%x" % off
                 self.loads[slot] += 1
+                self.functions[slot].add(self.func)
                 new = ("slot", slot)
             if new:
                 regs[d] = new
@@ -318,7 +343,47 @@ class HelperTracker:
 
     def result(self):
         return {"table_pointer_loads": self.accesses, "slot_loads": dict(self.loads), "slot_calls": dict(self.calls),
-                "version_compares": self.compares}
+                "slot_addresses_formed": dict(self.addresses), "version_compares": self.compares,
+                "slot_functions": {k: sorted(v, key=str) for k, v in self.functions.items()}}
+
+
+class ConstantTracker:
+    """mov/movk constants per register, reported when one is used as a load/store base in the commpage range."""
+
+    def __init__(self):
+        self.vals, self.hits = {}, []
+
+    def step(self, addr, text, func):
+        vals = self.vals
+        mem = C_MEM.search(text)
+        if mem and int(mem.group(1)) in vals:
+            ea = (vals[int(mem.group(1))] + int(mem.group(2) or "0", 16)) & 0xFFFFFFFFFFFFFFFF
+            if COMMPAGE[0] <= ea < COMMPAGE[1]:
+                self.hits.append({"addr": "0x%x" % addr, "insn": text, "function": func, "effective_address": "0x%x" % ea})
+        m = C_MOV.match(text)
+        if m:
+            vals[int(m.group(1))] = int(m.group(2), 16) & 0xFFFFFFFFFFFFFFFF
+            return
+        m = C_MOVK.match(text)
+        if m:
+            r, shift = int(m.group(1)), int(m.group(3) or "0")
+            if r in vals:
+                vals[r] = (vals[r] & ~(0xFFFF << shift)) | (int(m.group(2), 16) << shift)
+            return
+        mn = text.split(" ", 1)[0]
+        if mn in ("b", "ret", "br") or mn == "bl" or mn.startswith("blr"):
+            vals.clear()
+            return
+        if mn.startswith(NO_GPR_DEST):
+            return
+        m = H_LDP.match(text)
+        if m:
+            vals.pop(int(m.group(2)), None)
+            vals.pop(int(m.group(4)), None)
+            return
+        m = H_DEST.match(text)
+        if m:
+            vals.pop(int(m.group(3)), None)
 
 
 def disassemble(job):
@@ -327,23 +392,27 @@ def disassemble(job):
     cmd = [objdump, "-d", "--no-show-raw-insn", "--print-imm-hex"] + arch + [path]
     site_set = set(sites)
     before, open_windows, windows = collections.deque(maxlen=6), [], {}
-    x18, commpage, unknown, n, func = [], [], [], 0, None
+    x18, unknown, n, func = [], [], 0, None
+    mnemonics, sysreg_text = collections.Counter(), collections.Counter()
     tracker = HelperTracker(helper_targets) if helper_targets else None
+    consts = ConstantTracker()
     with tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=err)
         for raw in proc.stdout:
             line = raw.decode("utf-8", "replace").rstrip("\n")
             if line.endswith(">:"):
                 func = line[line.find("<") + 1:-2]
+                consts.vals.clear()
                 if tracker:
                     tracker.regs.clear()
+                    tracker.func = func
                 continue
             m = OBJDUMP_LINE.match(line)
             if not m:
                 continue
             n += 1
             addr = int(m.group(1), 16)
-            text = " ".join(m.group(2).split())
+            text = COMMENT.sub("", " ".join(m.group(2).split()))
             entry = "%x %s" % (addr, text)
             if open_windows:
                 for w in open_windows:
@@ -355,19 +424,28 @@ def disassemble(job):
                 windows[addr] = lines
                 open_windows.append([addr, lines, 10])
             before.append(entry)
+            mn = text.split(" ", 1)[0]
+            mnemonics[mn] += 1
+            if mn in CSSC and text[len(mn) + 1:len(mn) + 2] in ("x", "w"):
+                mnemonics["cssc:" + mn] += 1
+            elif mn == "mrs":
+                sysreg_text["mrs " + text.split(", ", 1)[-1]] += 1
+            elif mn == "msr":
+                sysreg_text["msr " + text.split(" ", 2)[1].rstrip(",")] += 1
             if "18" in text and X18.search(text):
                 x18.append({"addr": "0x%x" % addr, "insn": text, "function": func})
             if "<unknown>" in text:
                 unknown.append(addr)
-            elif "#0xf" in text:
-                for imm in IMM.findall(text):
-                    if COMMPAGE[0] <= int(imm, 16) < COMMPAGE[1]:
-                        commpage.append({"addr": "0x%x" % addr, "insn": text, "function": func})
+            consts.step(addr, text, func)
             if tracker:
                 tracker.step(addr, text)
         rc = proc.wait()
         err.seek(0)
         stderr = err.read().decode("utf-8", "replace")
+    near = lambda a: bisect.bisect_right(unknown, a + 32) - bisect.bisect_left(unknown, a - 32)
+    for h in x18:
+        h["unknown_neighbors"] = near(int(h["addr"], 16))
+    site_neighbors = {a: near(a) for a in windows}
     words = []
     if unknown:
         with open(path, "rb") as f:
@@ -387,7 +465,8 @@ def disassemble(job):
         if m:
             dylibs.append([m.group(1), m.group(2) or "load"])
     return {"image": image, "instructions": n, "objdump_exit": rc, "objdump_stderr": stderr[-800:],
-            "x18": x18, "commpage": commpage, "undecodable": words, "windows": windows,
+            "x18": x18, "commpage": consts.hits, "undecodable": words, "windows": windows,
+            "site_unknown_neighbors": site_neighbors, "mnemonics": dict(mnemonics), "sysreg_text": dict(sysreg_text),
             "helpers": tracker.result() if tracker else None,
             "llvm_dylibs": dylibs, "llvm_dylibs_exit": used.returncode}
 
@@ -401,27 +480,30 @@ def classify_site(window, addr, reg, rt):
         return "disassembles-differently", [window[me]]
     x = "x%d" % rt
     uses = [l for l in window[me + 1:me + 9] if re.search(r"\b[xw]%d\b" % rt, l.split(" ", 1)[1])]
+    mask = []
     for l in uses:
         insn = l.split(" ", 1)[1]
         if reg == "TPIDRRO_EL0":
-            if re.match(r"(and|bic) %s, %s, #" % (x, x), insn):
-                return "tsd-base-masked", [l]
+            pre = "tsd-masked-" if mask else "tsd-"
+            if re.match(r"(and|bic) %s, %s, #" % (x, x), insn) and not mask:
+                mask = [l]
+                continue
             if re.match(r"ldr\S* \S+, \[%s(, #0x[0-9a-f]+)?\]$" % x, insn):
-                return "tsd-slot-load", [l]
+                return pre + "slot-load", mask + [l]
             if re.match(r"ldr\S* \S+, \[%s, x\d+, lsl #3\]$" % x, insn):
-                return "tsd-indexed-load", [l]
+                return pre + "indexed-load", mask + [l]
             if re.match(r"st\S* \S+, \[%s(, #0x[0-9a-f]+)?\]$" % x, insn):
-                return "tsd-slot-store", [l]
+                return pre + "slot-store", mask + [l]
             if re.match(r"(add|mov|orr) ", insn):
-                return "tsd-base-derived", [l]
-            return "tsd-other-use", [l]
+                return pre + "base-derived", mask + [l]
+            return pre + "other-use", mask + [l]
         if reg == "TPIDR_EL0":
             if re.match(r"and [xw]\d+, [xw]%d, #0xfff$" % rt, insn):
                 return "cpu-number-low12", [l]
             if re.match(r"(ubfx|lsr|and|bfxil) ", insn):
                 return "tpidr-field-extract", [l]
             return "tpidr-other-use", [l]
-    return "no-use-in-window", []
+    return ("tsd-masked-no-use-in-window", mask) if mask else ("no-use-in-window", [])
 
 
 # ---- host ABI surface ---------------------------------------------------------------------------
@@ -491,7 +573,7 @@ def host_surface(order, images, resolver):
                 unresolved.append({"image": p, "symbol": name, "weak": imp["weak"], "reason": "ordinal %d" % o})
                 continue
             steps = resolver.search(name, deps[o - 1])
-            hosts = tuple(s[1] for s in steps if s[0] == "host")
+            hosts = tuple(dict.fromkeys(s[1] for s in steps if s[0] == "host"))
             provider = steps[-1][1] if steps and steps[-1][0] == "image" else None
             if hosts and provider is None:
                 required[hosts][name].add(p)
@@ -508,6 +590,35 @@ def host_surface(order, images, resolver):
                          for n, v in sorted(required.get(hosts, {}).items())},
             "host_or_closure": {n: sorted(v) for n, v in sorted(shadow.get(hosts, {}).items())}}
     return surface, unresolved, dict(special), {k: sorted(set(v)) for k, v in dlopen.items()}
+
+
+def host_coverage(surface, paths):
+    """Compare the required host surface with built host libraries, matched by install name."""
+    builds = {}
+    for path in paths:
+        with open(path, "rb") as f:
+            data = f.read()
+        img, _ = macho.arm64_image(data)
+        install = (img.id_dylib or {}).get("path")
+        builds[install] = {"file": os.path.abspath(path), "sha256": hashlib.sha256(data).hexdigest(),
+                           "platform": (img.build or {}).get("platform"), "minos": (img.build or {}).get("minos"),
+                           "exports": img.exports(),
+                           "reexports_not_followed": [d["path"] for d in img.dylibs if d["kind"] == "reexport"]}
+    out = {}
+    for key, v in surface.items():
+        hosts = key.split(" | ")
+        if not all(h in builds for h in hosts):
+            out[key] = {"status": "no build given for %s" % [h for h in hosts if h not in builds]}
+            continue
+        exported = lambda n: any(n in builds[h]["exports"] for h in hosts)
+        missing = {n: i for n, i in v["required"].items() if not exported(n)}
+        out[key] = {"required": len(v["required"]), "exported_by_build": len(v["required"]) - len(missing),
+                    "missing": sorted(missing), "missing_non_weak": sorted(n for n, i in missing.items()
+                                                                           if not i["weak_only"]),
+                    "build_would_shadow_closure": {n: p for n, p in sorted(v["host_or_closure"].items())
+                                                   if exported(n)}}
+    return {k: {kk: vv for kk, vv in b.items() if kk != "exports"} | {"exports": len(b["exports"])}
+            for k, b in builds.items()}, out
 
 
 # ---- dyld_sim helper table names ----------------------------------------------------------------
@@ -566,6 +677,8 @@ def main():
     ap.add_argument("--full-transfer", help="full acquisition transfer; only receipt.json and manifest.jsonl.xz are read")
     ap.add_argument("--full-receipt-sha256")
     ap.add_argument("--helpers-header", help="Darling fork src/external/dyld/src/dyldSyscallInterface.h")
+    ap.add_argument("--host-build", action="append", default=[],
+                    help="a built host library (Mach-O) to check against the required host surface")
     ap.add_argument("--objdump", required=True)
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--out", required=True, help="new output directory")
@@ -604,6 +717,13 @@ def main():
         comparison["identical"] = not any(comparison[k] for k in (
             "only_on_mac", "only_on_linux", "file_or_hash_differences", "edge_differences", "symlink_differences",
             "problem_differences"))
+        sibling = os.path.join(os.path.dirname(os.path.abspath(args.closure)), "receipt.json")
+        bound = None
+        if os.path.exists(sibling) and sha256_file(sibling) == ext.get("receipt_sha256"):
+            with open(sibling) as f:
+                extras = {x["name"]: x["sha256"] for x in json.load(f).get("extras", [])}
+            bound = extras.get(os.path.basename(args.closure)) == comparison["mac_closure_sha256"]
+        comparison["bound_to_extracted_receipt"] = bound
     binding, mroot = None, None
     if args.full_transfer:
         receipt, rsha, _, entries, _ = verify_extract.load_transfer(args.full_transfer, args.full_receipt_sha256)
@@ -684,6 +804,7 @@ def main():
     # 3. host ABI surface
     resolver = Resolver(loaded, HOST_PROVIDED)
     surface, unresolved, special, dlopen = host_surface(order, loaded, resolver)
+    host_builds, coverage = host_coverage(surface, args.host_build) if args.host_build else (None, None)
 
     # 4. instruction words
     host_feats, cpu_part = host_cpu_features()
@@ -697,12 +818,14 @@ def main():
             cat, name, rt, kind = k
             dic = c.in_dic(off)
             totals[(cat, name, kind, dic)] += 1
+            feat = FEATURE.get(name if cat == "sys" else name.split(" ", 1)[1].split("(")[0]) \
+                if cat in ("sysreg", "pstate", "sys") else None
             if (cat == "sysreg" and name.split()[1] not in COUNT_ONLY) or cat == "pstate" or (
-                    cat == "exception" and not name.startswith("brk")):
+                    cat == "exception" and not name.startswith("brk")) or (
+                    cat == "sys" and (feat or name.startswith("SYS #"))):
                 site = {"image": p, "addr": addr, "category": cat, "kind": name, "rt": rt, "register_class": kind,
                         "in_data_in_code": dic, "section": "%s,%s" % (s["segname"], s["sectname"])}
                 site.update(c.place(addr))
-                feat = FEATURE.get(name.split()[1].split("(")[0]) if cat in ("sysreg", "pstate") else None
                 if feat:
                     site["needs_host_feature"] = feat
                     site["host_has_feature"] = feat in host_feats
@@ -731,10 +854,13 @@ def main():
     for s in sites:
         w = dis[s["image"]]["windows"].get(s["addr"])
         s["window"] = w
+        s["unknown_neighbors"] = dis[s["image"]]["site_unknown_neighbors"].get(s["addr"])
         if s["in_data_in_code"]:
             s["class"] = "inside-data-in-code"
         elif w is None:
             s["class"] = "no-disassembly-at-site"
+        elif s["unknown_neighbors"] >= 2:
+            s["class"] = "likely-data (undecodable words within 32 bytes)"
         elif s["kind"] in ("mrs TPIDRRO_EL0", "mrs TPIDR_EL0"):
             s["class"], s["evidence"] = classify_site(w, s["addr"], s["kind"].split()[1], s["rt"])
         else:
@@ -744,6 +870,9 @@ def main():
     for p in order:
         mine = [[dep_path(d["path"], p), d["kind"]] for d in loaded[p].dylibs]
         theirs = [[dep_path(a, p), k] for a, k in dis[p]["llvm_dylibs"]]
+        own = (loaded[p].id_dylib or {}).get("path")
+        if own and theirs and theirs[0][0] == own:
+            theirs = theirs[1:]  # llvm-objdump lists the image's own install name first
         if mine != theirs:
             llvm_edges.append({"image": p, "macho_py": mine, "llvm": theirs})
     undecodable = []
@@ -759,14 +888,17 @@ def main():
         helper_info.update(res)
         if args.helpers_header:
             names, unparsed = helper_slot_names(args.helpers_header)
-            used = sorted(set(res.get("slot_loads", {})) | set(res.get("slot_calls", {})), key=str)
+            used = sorted(set(res.get("slot_loads", {})) | set(res.get("slot_calls", {}))
+                          | set(res.get("slot_addresses_formed", {})), key=str)
             helper_info["fork_header"] = {"path": os.path.abspath(args.helpers_header),
                                           "sha256": sha256_file(args.helpers_header), "slots": len(names),
                                           "highest_version": max(v for _, v in names), "unparsed_lines": unparsed}
             helper_info["slots_used"] = [
                 {"slot": s, "name": names[s][0] if isinstance(s, int) and s < len(names) else None,
                  "fork_version_added": names[s][1] if isinstance(s, int) and s < len(names) else None,
-                 "loads": res["slot_loads"].get(s, 0), "calls": res["slot_calls"].get(s, 0)} for s in used]
+                 "loads": res["slot_loads"].get(s, 0), "calls": res["slot_calls"].get(s, 0),
+                 "addresses_formed": res["slot_addresses_formed"].get(s, 0),
+                 "functions": res["slot_functions"].get(s, [])} for s in used]
             helper_info["slots_beyond_fork_header"] = [s for s in used if not isinstance(s, int) or s >= len(names)]
 
     # 7. path strings
@@ -786,14 +918,42 @@ def main():
     integrity = {
         "closure_complete": not fatal,
         "mac_closure_identical": comparison["identical"] if comparison else None,
+        "mac_closure_bound_to_receipt": comparison["bound_to_extracted_receipt"] if comparison else None,
         "full_manifest_binding": binding["pass"] if binding else None,
         "llvm_dylib_lists_agree": not llvm_edges,
         "all_images_valid": all(v["ok"] for v in validations),
         "objdump_ok": all(dis[p]["objdump_exit"] == 0 and dis[p]["llvm_dylibs_exit"] == 0 for p in order),
     }
     integrity["pass"] = all(v is not False for v in integrity.values())
-    x18_hits = [dict(h, image=p) for p in order for h in dis[p]["x18"]]
+    x18_hits = [dict(h, image=p, **{"class": "likely-data" if h["unknown_neighbors"] >= 2 else "code"})
+                for p in order for h in dis[p]["x18"]]
     commpage = [dict(h, image=p) for p in order for h in dis[p]["commpage"]]
+    mnem_total, mnem_images = collections.Counter(), collections.defaultdict(collections.Counter)
+    for p in order:
+        for k, v in dis[p]["mnemonics"].items():
+            mnem_total[k] += v
+            mnem_images[k][p] += v
+    features = {}
+    for feature, flag, rx in FEATURE_MNEMONICS + [("cssc", "cssc", None)]:
+        keys = [k for k in mnem_total if (k.startswith("cssc:") if rx is None else rx.match(k))]
+        if keys:
+            imgs = collections.Counter()
+            for k in keys:
+                imgs.update(mnem_images[k])
+            features[feature] = {"cpuinfo_flag": flag, "host_has_flag": flag in host_feats if flag else None,
+                                 "count": sum(mnem_total[k] for k in keys), "mnemonics": {k: mnem_total[k] for k in keys},
+                                 "images": dict(imgs.most_common())}
+    llvm_sysregs = collections.Counter()
+    for p in order:
+        llvm_sysregs.update(dis[p]["sysreg_text"])
+    mine = collections.Counter()
+    for (c, n, k, d), cnt in totals.items():
+        if c in ("sysreg", "pstate") and not d:
+            mine[n] += cnt
+    sysreg_crosscheck = {"decoder_outside_data_in_code": sum(mine.values()), "llvm_text": sum(llvm_sysregs.values()),
+                         "differences": {n: [mine.get(n, 0), llvm_sysregs.get(n, 0)]
+                                         for n in sorted(set(mine) | set(llvm_sysregs))
+                                         if mine.get(n, 0) != llvm_sysregs.get(n, 0)}}
     summary = {
         "schema": 1, "kind": "simruntime-static-gate", "started_utc": started, "finished_utc": utc_now(),
         "tool": tool_identity(),
@@ -823,6 +983,9 @@ def main():
         "host_abi_surface": {k: {"required": len(v["required"]),
                                  "required_non_weak": sum(1 for x in v["required"].values() if not x["weak_only"]),
                                  "host_or_closure": len(v["host_or_closure"])} for k, v in surface.items()},
+        "host_builds": host_builds,
+        "host_build_coverage": {k: {kk: (len(vv) if isinstance(vv, (list, dict)) else vv) for kk, vv in v.items()}
+                                for k, v in coverage.items()} if coverage else None,
         "imports": {"unresolved": len(unresolved),
                     "unresolved_non_weak": sum(1 for u in unresolved if not u.get("weak")),
                     "special_ordinals": special, "dlopen_family_importers": dlopen},
@@ -834,9 +997,18 @@ def main():
                   "needing_host_feature_absent_from_cpuinfo": dict(collections.Counter(
                       "%s needs %s" % (s["kind"], s["needs_host_feature"]) for s in sites
                       if s.get("needs_host_feature") and not s["host_has_feature"]))},
+        "sysreg_decoder_vs_llvm": sysreg_crosscheck,
+        "feature_mnemonics": features,
         "x18": {"instructions_disassembled": sum(dis[p]["instructions"] for p in order), "hits": len(x18_hits),
-                "images_with_hits": sorted({h["image"] for h in x18_hits})},
-        "commpage_constants": {"hits": len(commpage), "images": sorted({h["image"] for h in commpage})},
+                "by_class": dict(collections.Counter(h["class"] for h in x18_hits)),
+                "code_hits": [{k: h[k] for k in ("image", "addr", "function", "insn", "unknown_neighbors")}
+                              for h in x18_hits if h["class"] == "code"],
+                "likely_data_by_image": dict(collections.Counter(h["image"] for h in x18_hits
+                                                                 if h["class"] != "code"))},
+        "commpage_accesses": {"hits": len(commpage),
+                              "by_image": dict(collections.Counter(h["image"] for h in commpage).most_common()),
+                              "by_address": dict(collections.Counter(h["effective_address"] for h in commpage)
+                                                 .most_common())},
         "undecodable_words": {"total": len(undecodable),
                               "by_class": dict(collections.Counter(u["class"] for u in undecodable)),
                               "images": dict(collections.Counter(u["image"] for u in undecodable))},
@@ -875,7 +1047,8 @@ def main():
                 f.write(json.dumps(row, sort_keys=True, default=str) + "\n")
 
     dump("static-gate.json", summary)
-    dump("host-surface.json", {"surface": surface, "unresolved": unresolved})
+    dump("host-surface.json", {"surface": surface, "unresolved": unresolved, "host_builds": host_builds,
+                               "coverage": coverage})
     dump("path-strings.json", strings)
     dump_lines("sites.jsonl", sites)
     dump_lines("x18.jsonl", x18_hits)
@@ -884,10 +1057,12 @@ def main():
     dump_lines("validation.jsonl", validations)
     print(json.dumps({"integrity": integrity, "closure_images": len(order),
                       "host_abi_surface": summary["host_abi_surface"],
+                      "host_build_coverage": summary["host_build_coverage"],
                       "unresolved_non_weak": summary["imports"]["unresolved_non_weak"],
                       "sites": summary["sites"]["total"], "site_classes": summary["sites"]["by_kind_and_class"],
-                      "x18_hits": len(x18_hits), "undecodable": summary["undecodable_words"]["by_class"],
-                      "commpage_hits": len(commpage),
+                      "x18": summary["x18"]["by_class"], "undecodable": summary["undecodable_words"]["by_class"],
+                      "commpage_accesses": len(commpage), "sysreg_crosscheck": sysreg_crosscheck,
+                      "features": {k: (v["count"], v["host_has_flag"]) for k, v in features.items()},
                       "helpers": {k: (helper_info or {}).get(k) for k in ("table_pointer_loads",
                                                                          "slots_beyond_fork_header")},
                       "out": args.out}, indent=1, default=str))

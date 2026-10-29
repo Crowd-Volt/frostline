@@ -151,7 +151,7 @@
   "src/external/dyld/dyld",
   "src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib",
   "src/external/libplatform/libsystem_platform.dylib",
-  "src/external/libpthread/libsystem_pthread.dylib"
+  "src/external/libpthread/src/libsystem_pthread.dylib"
  ],
  "limits": {
   "cpus": "2,3",
@@ -196,5 +196,6 @@
    "src/external/xcbuild/ThirdParty/googletest",
    "src/external/xcbuild/ThirdParty/linenoise"
   ]
- }
+ },
+ "core_artifacts_note": "paths checked against build p2-r1 (all six core targets exit 0); libsystem_pthread links under src/external/libpthread/src/"
 }
