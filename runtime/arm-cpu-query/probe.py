@@ -26,7 +26,7 @@ def sha(path):
     return h.hexdigest()
 
 
-def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-query', scope='CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification'):
+def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-query', scope='CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification', entrypoint='probe.py'):
     here = Path(here).resolve()
     private = Path(private).resolve()
     assert private.is_relative_to(LAB)
@@ -52,7 +52,7 @@ def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-
     for key in formal['build']['artifacts']:
         assert sha(build['artifacts'][key]['path']) == build['artifacts'][key]['sha256']
     record = {'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=here).decode().strip(),
-              'sources': {name: sha(here / name) for name in (*sources, 'probe.py')},
+              'sources': {name: sha(here / name) for name in (*sources, entrypoint)},
               'runner': {'path': str(Path(__file__).resolve()), 'sha256': sha(__file__)},
               'core_record': str(args.core_record or FORMAL), 'core_record_sha256': args.core_sha256 or FORMAL_SHA,
               'build': build, 'cpu': args.cpu, 'steps': [], 'scope': scope}

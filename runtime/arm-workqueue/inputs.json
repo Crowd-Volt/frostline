@@ -13,6 +13,12 @@
       "repo": "src/external/xnu",
       "sha256": "79fed914e40d024b160edfd3339d3255a56a33676dda5e190e8e0214370df203",
       "reason": "Real maintenance/background SCHED_BATCH and normal SCHED_OTHER policy on initial/reused workers and SET_SELF QoS; unsupported ctl operations refuse."
+    },
+    {
+      "file": "patches/0002-link-pinned-kqueue-and-match-fixed-call-abi.patch",
+      "repo": "src/external/xnu",
+      "sha256": "28e987293b011da8a4aa378e4499b3770d8ae5b4f8e626c15ca69235c7356c11",
+      "reason": "Link the existing pinned epoll-backed libkqueue into the dynamic kernel bridge, use fixed function declarations on arm64 and preserve ENOSYS errors for the dyld-only fallback."
     }
   ],
   "source_headers": [
@@ -45,7 +51,28 @@
       "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h",
       "before_sha256": "fdbf1709fd13605c6df3c92a1a0c2df4420782c888cf5fb72f52c1e87894d936",
       "after_sha256": "c0d0389f6321a3e543c580f3caac6094a0e58aeab851427bb0cdca0775981e7c"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/CMakeLists.txt",
+      "before_sha256": "728f5ec1ef34d943f575f1ef9410533e7d46e2f5199f15a6da94349b44fc958f",
+      "after_sha256": "0c2a694614566c97a6f82dd171191b60f279b2a1b2d8ec84ca5c75e2214ea345"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent.c",
+      "before_sha256": "61ee8f7881a9168744554a59283f12b68f788882600ce54d22c5c9e96875725f",
+      "after_sha256": "d4f916f2dad19e07bf75764780336118e38e4a3ab9b786c2ea1ad4e293c99d8b"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent64.c",
+      "before_sha256": "724a3434e98037d26897cebbd3e3b7b35155d2827e2d45508fe6889f4a5b4739",
+      "after_sha256": "0d2f587b3adccabbfdb0714c566e1da630ed3c568ff1f83705f5d2ddf6361395"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kqueue.c",
+      "before_sha256": "6ca4a13631e4e29bc54aa33a004a7248522b6e136172fc4b9497268d0ab87b8b",
+      "after_sha256": "3e0d11608fcaa547eeb78f81973067ba7193ded008b8fb19a1f82f9bf297ff6b"
     }
   ],
-  "limits": "Experimental two-policy QoS mapping, not Darwin QoS/performance parity. No kevent/workloop/voucher/override capability; unknown ctl operations refuse. Original CPU fix, Apple runtime bytes and old cores preserved."
+  "limits": "Experimental two-policy QoS mapping, not Darwin QoS/performance parity. No kevent/workloop/voucher/override capability; unknown ctl operations refuse. Original CPU fix, Apple runtime bytes and old cores preserved.",
+  "kqueue_commit": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
 }

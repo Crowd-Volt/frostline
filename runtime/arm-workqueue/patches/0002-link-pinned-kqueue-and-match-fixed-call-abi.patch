@@ -1,0 +1,44 @@
+--- a/darling/src/libsystem_kernel/CMakeLists.txt
++++ b/darling/src/libsystem_kernel/CMakeLists.txt
+@@ -44,7 +44,7 @@
+ 		$<IF:$<BOOL:${BUILD_TARGET_64BIT}>,$<TARGET_OBJECTS:libsyscall_64>,>
+ 		$<TARGET_OBJECTS:libsyscall>
+ 		$<TARGET_OBJECTS:libsyscall_dynamic>
+-		#$<TARGET_OBJECTS:kqueue>
++		$<TARGET_OBJECTS:kqueue>
+ 		$<TARGET_OBJECTS:emulation>
+ 	SIBLINGS
+ 		system_c
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent.c
+@@ -7,7 +7,7 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+-int __attribute__((weak)) __attribute__((visibility("default"))) kevent_impl(int kq, ...) { return -ENOSYS; }
++int __attribute__((weak)) __attribute__((visibility("default"))) kevent_impl(int kq, const struct kevent *changelist, int nchanges, struct kevent *eventlist, int nevents, const struct timespec *timeout) { errno = ENOSYS; return -1; }
+ 
+ long sys_kevent(int	kq, const struct kevent	*changelist, int nchanges,
+ 			struct	kevent *eventlist, int nevents,
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent64.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent64.c
+@@ -7,7 +7,7 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+-int __attribute__((weak)) __attribute__((visibility("default"))) kevent64_impl(int kq, ...) { return -ENOSYS; }
++int __attribute__((weak)) __attribute__((visibility("default"))) kevent64_impl(int kq, const struct kevent64_s *changelist, int nchanges, struct kevent64_s *eventlist, int nevents, unsigned int flags, const struct timespec *timeout) { errno = ENOSYS; return -1; }
+ 
+ long sys_kevent64(int kq, const struct kevent64_s *changelist, int nchanges,
+ 			struct kevent64_s *eventlist, int nevents, unsigned int flags,
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kqueue.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kqueue.c
+@@ -11,7 +11,7 @@
+ int __attribute__((weak)) __attribute__((visibility("default"))) kqueue_impl(void)
+ {
+ 	__simple_printf("No kqueue implementation?!\n");
+-	return -ENOSYS;
++	errno = ENOSYS; return -1;
+ }
+ 
+ long sys_kqueue(void)
