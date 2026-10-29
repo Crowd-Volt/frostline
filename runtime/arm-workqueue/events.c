@@ -16,6 +16,10 @@ int main(int argc, char **argv) {
   int kq = kqueue();
   printf("kevent-open nonce=%s kq=%d errno=%d\n", argv[2], kq, errno);
   if (kq < 0) return 3;
+  int (*volatile failpipe)(int *)=pipe;
+  errno=0;int bad=failpipe(NULL),bad_errno=errno;
+  printf("kevent-pipe-error rc=%d errno=%d ok=%d\n",bad,bad_errno,bad==-1 && bad_errno==EFAULT);
+  if (bad!=-1 || bad_errno!=EFAULT) return 10;
   int fds[2]={-1,-1}; if (pipe(fds)) return 4;
   printf("kevent-pipe-fds read=%d write=%d\n",fds[0],fds[1]);
   struct kevent64_s change = {.ident=fds[0], .filter=EVFILT_READ, .flags=EV_ADD|EV_ONESHOT, .udata=0x123456789abcULL};

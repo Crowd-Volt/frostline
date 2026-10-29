@@ -19,6 +19,12 @@
       "repo": "src/external/xnu",
       "sha256": "468cdc22e8837462e1ecb0659253d15be3ecd7891744c498fcd2d7df70dbfdc8",
       "reason": "Link the existing pinned epoll-backed libkqueue into the dynamic kernel bridge, use fixed function declarations on arm64 and preserve ENOSYS errors for the dyld-only fallback. Explicit pthread sibling dependency and runtime-provided calloc binding."
+    },
+    {
+      "file": "patches/0003-preserve-linux-pipe-output-array-on-arm64.patch",
+      "repo": "src/external/xnu",
+      "sha256": "180fbe631b796778bcd88bf46b51eaf28f1e976c0f72b8a436107f7b99b68cb5",
+      "reason": "Preserve both real Linux pipe2 descriptors in the caller array instead of overwriting fd[1] from an undefined secondary C return register; keep error-tail stack balanced."
     }
   ],
   "source_headers": [
@@ -71,6 +77,16 @@
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kqueue.c",
       "before_sha256": "6ca4a13631e4e29bc54aa33a004a7248522b6e136172fc4b9497268d0ab87b8b",
       "after_sha256": "3e0d11608fcaa547eeb78f81973067ba7193ded008b8fb19a1f82f9bf297ff6b"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pipe.c",
+      "before_sha256": "6ad94ab0e9c5dbc721c062fde95bc43fb8fde2f71ec3946f5bc1af046c74aeef",
+      "after_sha256": "83cbd72f677a2e8acea79f0cafec59ab73c13476f86f8ae9de81783414493b5e"
+    },
+    {
+      "path": "libsyscall/custom/__pipe.S",
+      "before_sha256": "5f2ee455be4ad6bd7e1432d3da5588a42a0f38121ecffbb73c3f05f177954fbf",
+      "after_sha256": "091c645b8e0629e286aa5e5b2cf43b503e76e284ebb87277f1434ab6e0c1da3e"
     }
   ],
   "limits": "Experimental two-policy QoS mapping, not Darwin QoS/performance parity. No kevent/workloop/voucher/override capability; unknown ctl operations refuse. Original CPU fix, Apple runtime bytes and old cores preserved.",
