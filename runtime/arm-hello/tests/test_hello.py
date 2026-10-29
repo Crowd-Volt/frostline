@@ -340,6 +340,13 @@ class HostProfile(unittest.TestCase):
         self.assertEqual(len(abi["fail_closed"]["names"]), 23)
         self.assertFalse(exports & set(abi["fail_closed"]["names"]))
 
+    def test_removed_exports_are_neither_implemented_nor_fail_closed(self):
+        abi = hello.LOCK["host_abi"]
+        removed = {e["export"] for e in abi["removed"]}
+        self.assertEqual(removed, {"_os_unfair_lock_lock", "_os_unfair_lock_unlock"})
+        self.assertFalse(removed & {e.get("export") for e in abi["implemented"]})
+        self.assertFalse({r.lstrip("_") for r in removed} & set(abi["fail_closed"]["names"]))
+
 
 if __name__ == "__main__":
     unittest.main()

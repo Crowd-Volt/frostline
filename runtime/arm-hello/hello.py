@@ -242,9 +242,13 @@ def verify_host_abi(build):
             missing.append("%s _%s" % (closed["library"], name))
     if missing:
         raise Refused("build %s does not export what host_abi lists: %s" % (build["label"], ", ".join(missing)))
+    still = ["%s %s" % (e["library"], e["export"]) for e in abi["removed"] if exported(e["library"], e["export"])]
+    if still:
+        raise Refused("build %s still exports what host_abi lists as removed: %s" % (build["label"], ", ".join(still)))
     return {"statement": abi["statement"], "implemented": implemented,
             "fail_closed": dict(closed, exported=len(closed["names"]), implemented=0),
-            "advertised_only": abi["advertised_only"], "not_changed": abi["not_changed"]}
+            "advertised_only": abi["advertised_only"], "experimental_emulated": abi["experimental_emulated"],
+            "removed": [dict(e, exported=False) for e in abi["removed"]], "not_changed": abi["not_changed"]}
 
 
 def linux_host():

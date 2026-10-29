@@ -1,0 +1,51 @@
+diff --git a/darling/src/libsystem_kernel/CMakeLists.txt b/darling/src/libsystem_kernel/CMakeLists.txt
+index 8e754fe..89b27f0 100644
+--- a/darling/src/libsystem_kernel/CMakeLists.txt
++++ b/darling/src/libsystem_kernel/CMakeLists.txt
+@@ -52,6 +52,10 @@ add_circular(system_kernel FAT
+ 		system_dyld
+ 	DEPENDENCIES
+ 		libsimple_darling
++	# arm-hello: libsystem_kernel calls these but does not define or export them; at run time they
++	# bind to libsystem_platform's (see emulation/src/linux_premigration/ext/file_handle.c)
++	LINK_FLAGS
++		"-Wl,-U,_os_unfair_lock_lock -Wl,-U,_os_unfair_lock_unlock"
+ )
+ #target_link_libraries(system_kernel system_duct platform_static32 platform_static64)
+ make_fat(system_kernel)
+diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/file_handle.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/file_handle.c
+index 08c05fd..1ec03e9 100644
+--- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/file_handle.c
++++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/file_handle.c
+@@ -29,8 +29,15 @@ static struct SavedRef g_savedRefs[200];
+ static int g_nextSavedRef = 0, g_nextGen = 0;
+ static os_unfair_lock g_savedRefLock = OS_UNFAIR_LOCK_INIT;
+ 
++// arm-hello: only dyld's static copy keeps these empty fallbacks. libsystem_kernel.dylib exported
++// them, and the iOS simulator runtime's libSystem re-exports libsystem_kernel before
++// libsystem_platform, so libobjc's os_unfair_lock_unlock bound here and never released its lock.
++// The dylib binds both names by flat lookup instead (-U in CMakeLists.txt), which finds
++// libsystem_platform's implementations.
++#ifdef VARIANT_DYLD
+ void __attribute__((weak)) os_unfair_lock_unlock(os_unfair_lock_t lock) {}
+ void __attribute__((weak)) os_unfair_lock_lock(os_unfair_lock_t lock) {}
++#endif
+ 
+ VISIBLE
+ int sys_name_to_handle(const char* name, RefData* ref, int follow)
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+index dbcdd98..64704c1 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -84,8 +84,11 @@ struct timespec
+ 	long tv_nsec;
+ };
+ 
++// arm-hello: dyld's static copy only; see file_handle.c
++#ifdef VARIANT_DYLD
+ void __attribute__((weak)) os_unfair_lock_unlock(os_unfair_lock_t lock) {}
+ void __attribute__((weak)) os_unfair_lock_lock(os_unfair_lock_t lock) {}
++#endif
+ 
+ //void* __attribute__((weak)) __attribute__((visibility("default"))) pthread_getspecific(unsigned long key) { return NULL; }
+ //int __attribute__((weak)) __attribute__((visibility("default"))) pthread_setspecific(unsigned long key, const void* value) { return 1; }

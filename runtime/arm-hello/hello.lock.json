@@ -141,6 +141,12 @@
    "repo": "src/external/xnu",
    "sha256": "9d7531bcab193e20cb35812594045eca21e1d9c3dba0cd763d1c4075e691692c",
    "reason": "Same measurement as 0015. On arm64, once mach_driver_init has stored mldr's elf_calls table, sys_thread_set_tsd_base and sys_thread_get_tsd_base go through darwin_tsd_set and darwin_tsd_get, so host dyld's copy and libsystem_kernel.dylib's copy share one base per thread. The getter still returns the zero page for a thread without a base. The old table, with its shared single-entry cache, serves only calls made before mach_driver_init. sys_thread_lookup_tsd_base, which the TPIDRRO emulation calls from its SIGSEGV handler, returns the calling thread's value from mldr, with no fallback; it returns NULL before mach_driver_init and for a thread that never set a base. tpidrro_emulation.c changes only in comments."
+  },
+  {
+   "file": "patches/0017-xnu-emulation-stop-exporting-empty-os-unfair-lock-functions.patch",
+   "repo": "src/external/xnu",
+   "sha256": "56196c2f6239e643f83995a53fbb31edd1115150d5b768dd9722b7fac15c2a28",
+   "reason": "dev/20261029T151950Z-emu4 (build h12, experimental-darwin23, emulation on): both dyld_sim sites are emulated with the main thread's own base (tsd=0x200149F60), then the process dies by SIGTRAP (exit 133). dev/20261029T152057Z-trap1: the trap is libsystem_platform's _os_unfair_lock_recursive_abort, reached from os_unfair_lock_lock_with_options in libobjc's map_images_nolock+0xc0c (from _objc_init through dyld_sim's setObjCNotifiers), on libobjc's selLock. dev/20261029T152346Z-watch1: a hardware watchpoint sees selLock go from 0 to 0x407, the main thread's mach port, inside libsystem_platform's lock, and never back to 0. dev/20261029T152544Z-bp1: libobjc's sel_init calls os_unfair_lock_unlock with selLock (libobjc+0x23d18), but libsystem_platform's os_unfair_lock_unlock is not entered for it. dev/20261029T152618Z-got1: libobjc's GOT slot for _os_unfair_lock_unlock holds libsystem_kernel.dylib+0x53a08, while _os_unfair_lock_lock_with_options binds to libsystem_platform. file_handle.c and workq_kernreturn.c define os_unfair_lock_lock and os_unfair_lock_unlock as empty weak functions, and libsystem_kernel.dylib exports both; the runtime's libSystem.B re-exports libsystem_sim_kernel, which re-exports the host libsystem_kernel.dylib through libsystem_sim_kernel_host, before libsystem_sim_platform, so the two-level lookup finds libsystem_kernel's empty unlock first. dev/20261029T152830Z-weak1: libsystem_kernel's own weak references to the two functions are coalesced by dyld_sim to libsystem_platform's implementations (+0x9638 and +0x9c14). This patch: libsystem_kernel.dylib no longer defines or exports the two names and binds them by flat lookup (-U), which reaches the same libsystem_platform functions; dyld's static copy keeps the empty fallbacks. Of libsystem_kernel's 1384 exports in build h12, these two are the only names libsystem_platform or libsystem_pthread also export."
   }
  ],
  "host_experimental": {
@@ -234,7 +240,11 @@
    {"what": "kern.osrelease 23.0.0", "profile": "experimental-darwin23", "patches": ["0009", "0010"]}
   ],
   "experimental_emulated": [
-   {"what": "TPIDRRO_EL0 at the three pinned sites of host_experimental.tpidrro_emulation", "mode": "experimental-tpidrro-fault-emulation", "patches": ["0012", "0013"], "semantics": "opt-in fault emulation of the value XNU would hold; not TPIDRRO_EL0 support"}
+   {"what": "TPIDRRO_EL0 at the three pinned sites of host_experimental.tpidrro_emulation", "mode": "experimental-tpidrro-fault-emulation", "patches": ["0012", "0013", "0014", "0015", "0016"], "semantics": "opt-in fault emulation of the value XNU would hold, the calling thread's own TSD base from mldr's thread-local storage; not TPIDRRO_EL0 support"}
+  ],
+  "removed": [
+   {"library": "usr/lib/system/libsystem_kernel.dylib", "export": "_os_unfair_lock_lock", "patch": "0017", "why": "an empty weak function; through the runtime's libSystem it shadowed libsystem_platform's lock"},
+   {"library": "usr/lib/system/libsystem_kernel.dylib", "export": "_os_unfair_lock_unlock", "patch": "0017", "why": "an empty weak function; through the runtime's libSystem it shadowed libsystem_platform's unlock, so libobjc never released selLock"}
   ],
   "not_changed": [
    "posix_spawn still calls Darling's private posix_spawn_* hook fields, which under this libSystem are Apple's later _libkernel_functions slots; nothing here spawns, and spawn is not claimed"
