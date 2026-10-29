@@ -16,6 +16,12 @@
    "repo": "src/external/darlingserver",
    "sha256": "a77b3be70c7a7d36dc1427a90279168f838f9ccf71f1ed993bc56d40b330a38f",
    "reason": "dev/20261029T120229Z-launch1: as an unprivileged user darlingserver exits 1 with 'darlingserver needs to start as root'; the user-namespace route fails with 'unshare: write failed /proc/self/uid_map: Operation not permitted' (kernel.apparmor_restrict_unprivileged_userns=1, not changed); mldr without a server fails with 'Failed to checkin with darlingserver'. The patch adds an explicit --unprivileged-prefix mode that skips only the container setup (mounts, namespaces, launchd) and refuses root credentials."
+  },
+  {
+   "file": "patches/0002-mldr-set-the-yama-ptracer-with-prctl.patch",
+   "repo": ".",
+   "sha256": "3acc546ac5a3cf6155f5b53600e5d09458c96846e80a0be17f04656411994a39",
+   "reason": "dev/20261029T120828Z-launch2 (build h1): mldr checks in, then 'Failed to retrieve vchroot path from darlingserver: -1'; the server log shows 'Failed to write 1 byte(s) ... in process 407284: 1 (Operation not permitted)'. kernel.yama.ptrace_scope is 1 and mldr is not a descendant of the server here. mldr meant to lift that with PR_SET_PTRACER_ANY (its comment says so) but passed the prctl option to ptrace(), which is not a ptrace request; the patch makes it the prctl call."
   }
  ]
 }
