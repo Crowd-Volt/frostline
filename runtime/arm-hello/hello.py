@@ -287,12 +287,25 @@ def code_difference(a, b):
     return [[x, y] for x, y in zip(a, b) if x != y]
 
 
+def function_of(lines, index):
+    """The label ('_worker' for '_worker:') of the function the instruction at lines[index] is in."""
+    for line in reversed(lines[:index + 1]):
+        if line.endswith(":") and not line[:1].isdigit():
+            return line[:-1]
+    return None
+
+
 def mutation_only_in_worker_result(base_lines, mutant_lines):
-    """The mutant differs from the baseline in exactly one instruction: the worker's #0x2a
-    (42) became #0x2b (43). main's own comparison with 42 is the same in both."""
-    diff = code_difference(base_lines, mutant_lines)
-    return (diff is not None and len(diff) == 1 and "#0x2a" in diff[0][0]
-            and diff[0][1] == diff[0][0].replace("#0x2a", "#0x2b"))
+    """The mutant differs from the baseline only where _worker produces its result: every differing
+    instruction is the same instruction at the same address with #0x2a (42) replaced by #0x2b (43),
+    and every one is in _worker (clang may emit the constant on more than one return path).
+    main's own comparison with 42 stays the same."""
+    if len(base_lines) != len(mutant_lines):
+        return False
+    changed = [i for i, (x, y) in enumerate(zip(base_lines, mutant_lines)) if x != y]
+    return bool(changed) and all(
+        "#0x2a" in base_lines[i] and mutant_lines[i] == base_lines[i].replace("#0x2a", "#0x2b")
+        and function_of(base_lines, i) == "_worker" for i in changed)
 
 
 def build_fixture(run, name, worker_result):

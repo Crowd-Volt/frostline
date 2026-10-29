@@ -38,25 +38,30 @@ class Marker(unittest.TestCase):
 
 
 class Mutation(unittest.TestCase):
-    BASE = ["100003d98:\tcmp\tw8, #0xa", "100003da4:\tmov\tw19, #0x2a", "100003e00:\tcmp\tx0, #0x2a"]
+    BASE = ["(__TEXT,__text) section", "_main:", "100003c00:\tcmp\tw8, #0xa", "100003c04:\tcmp\tx0, #0x2a",
+            "_worker:", "100003d78:\tmov\tw19, #0x2a", "100003da4:\tmov\tw19, #0x2a"]
 
-    def test_only_the_worker_result_changed(self):
-        mutant = list(self.BASE)
-        mutant[1] = "100003da4:\tmov\tw19, #0x2b"
+    def mutate(self, **lines):
+        out = list(self.BASE)
+        for index, text in lines.items():
+            out[int(index[1:])] = text
+        return out
+
+    def test_worker_result_changed_on_every_path(self):
+        mutant = self.mutate(i5="100003d78:\tmov\tw19, #0x2b", i6="100003da4:\tmov\tw19, #0x2b")
         self.assertTrue(hello.mutation_only_in_worker_result(self.BASE, mutant))
-        self.assertEqual(hello.code_difference(self.BASE, mutant), [[self.BASE[1], mutant[1]]])
+        self.assertEqual(len(hello.code_difference(self.BASE, mutant)), 2)
 
-    def test_other_or_extra_changes_rejected(self):
-        same = list(self.BASE)
-        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, same))
-        two = list(self.BASE)
-        two[1] = "100003da4:\tmov\tw19, #0x2b"
-        two[2] = "100003e00:\tcmp\tx0, #0x2b"
-        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, two))
-        moved = list(self.BASE)
-        moved[1] = "100003da8:\tmov\tw19, #0x2b"
-        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, moved))
-        self.assertIsNone(hello.code_difference(self.BASE, self.BASE[:2]))
+    def test_change_in_main_rejected(self):
+        mutant = self.mutate(i3="100003c04:\tcmp\tx0, #0x2b", i5="100003d78:\tmov\tw19, #0x2b")
+        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, mutant))
+
+    def test_no_change_moved_or_other_instruction_rejected(self):
+        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, list(self.BASE)))
+        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, self.mutate(i5="100003d7c:\tmov\tw19, #0x2b")))
+        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, self.mutate(i5="100003d78:\tmov\tw20, #0x2b")))
+        self.assertFalse(hello.mutation_only_in_worker_result(self.BASE, self.BASE[:6]))
+        self.assertIsNone(hello.code_difference(self.BASE, self.BASE[:6]))
 
 
 class Paths(unittest.TestCase):
