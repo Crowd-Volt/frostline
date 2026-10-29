@@ -3,6 +3,7 @@
 
   verify_extract.py extract --transfer DIR --dest NEW_DIR [--receipt-sha256 HEX]
   verify_extract.py verify  --transfer DIR --tree DIR --out NEW_FILE [--receipt-sha256 HEX]
+  verify_extract.py extract-prefix --transfer DIR --dest NEW_DIR [--receipt-sha256 HEX]
 
 extract checks receipt.json, manifest.jsonl.xz and every part against the
 receipt, decompresses the parts as one stream, and extracts the tar under
@@ -13,7 +14,12 @@ text (including absolute Darwin targets) exactly as recorded. Afterwards the
 tree is re-walked and compared with the manifest independently of the tar.
 
 verify repeats only that independent comparison for an existing tree, so the
-acquisition can be checked on Linux with the Mac off. Standard library only.
+acquisition can be checked on Linux with the Mac off.
+
+extract-prefix handles a transfer that is still arriving: it uses the parts
+present from part-00000 onward whose hashes equal the receipt, extracts every
+archive member that is complete in that prefix, verifies those entries against
+the manifest, and records the result as partial. Standard library only.
 """
 import argparse
 import datetime
@@ -184,7 +190,9 @@ class HashingStream(io.RawIOBase):
         return True
 
     def readinto(self, buf):
-        data = self.inner.read(len(buf))
+        # read1: return what is decodable now instead of forcing a full buffer, so a
+        # truncated prefix still yields every complete byte before EOFError.
+        data = self.inner.read1(len(buf))
         n = len(data)
         buf[:n] = data
         self.hash.update(data)
@@ -312,8 +320,8 @@ def extract(args):
     return 0 if result["pass"] else 1
 
 
-def verify_tree(root, entries, trailer):
-    """Independent comparison of an extracted tree with the manifest."""
+def verify_tree(root, entries, trailer, prefix=False):
+    """Independent comparison of an extracted tree with the manifest (or a prefix of it)."""
     rootb = os.fsencode(root)
     bad, seen = [], set()
     inode_of = {}
@@ -362,6 +370,8 @@ def verify_tree(root, entries, trailer):
         note("mode", "")
     limits = []
     for d in excluded:
+        if prefix and d not in seen:
+            continue
         if any(p.startswith(d + b"/") for p in seen):
             note("excluded-has-manifest-children", os.fsdecode(d))
         try:
@@ -375,6 +385,76 @@ def verify_tree(root, entries, trailer):
             "unlisted_count": len(extra), "unlisted": extra[:100], "pass": not bad and not extra,
             "limits": limits,
             "not_compared": ["ownership", "symlink permission bits (Linux symlinks are 0777)", "xattrs"]}
+
+
+def extract_prefix(args):
+    receipt, receipt_sha, header, entries, trailer = load_transfer(args.transfer, args.receipt_sha256)
+    partdir = os.path.join(args.transfer, "parts")
+    avail = []
+    for p in receipt["archive"]["parts"]:
+        path = os.path.join(partdir, p["name"])
+        if not os.path.isfile(path) or os.path.getsize(path) != p["bytes"] or sha256_file(path) != p["sha256"]:
+            break
+        avail.append(p)
+    if not avail:
+        raise Reject("part-00000 is not present with its receipt hash")
+    os.mkdir(args.dest, 0o700)
+    root = os.path.join(args.dest, "simruntime")
+    tree = SafeTree(root)
+    stream = HashingStream(lzma.LZMAFile(io.BufferedReader(PartsReader(partdir, avail), CHUNK)))
+    done, stop = 0, "all parts present: archive complete"
+    tf = tarfile.open(fileobj=io.BufferedReader(stream, CHUNK), mode="r|", encoding="utf-8")
+    try:
+        for member in tf:
+            e = entries[done]
+            parts = split_member(member.name)
+            kind = TYPES.get(member.type)
+            if member.name != e["path"] or kind != e["type"] or stat.S_IMODE(e["mode"]) != member.mode:
+                raise Reject("member %r does not match manifest entry %r" % (member.name, e["path"]))
+            if kind == "dir":
+                tree.mkdir(parts, e["mode"], e["mtime_ns"])
+            elif kind == "file":
+                try:
+                    digest = tree.write_file(parts, tf.extractfile(member), member.size, e["mode"], e["mtime_ns"])
+                except (EOFError, tarfile.ReadError, lzma.LZMAError, Reject):
+                    os.unlink(parts[-1], dir_fd=tree.dir_fd(parts[:-1]))
+                    raise EOFError("member data runs past the available parts: %s" % e["path"])
+                if digest != e["sha256"]:
+                    raise Reject("content mismatch: %s" % e["path"])
+            elif kind == "symlink":
+                if member.linkname != e["target"]:
+                    raise Reject("symlink text mismatch: %s" % e["path"])
+                tree.symlink(parts, member.linkname, e["mtime_ns"])
+            elif kind == "hardlink":
+                if member.linkname != e["target"]:
+                    raise Reject("hardlink target mismatch: %s" % e["path"])
+                tree.hardlink(parts, split_member(member.linkname))
+            done += 1
+    except (EOFError, tarfile.ReadError, lzma.LZMAError) as exc:
+        stop = "end of available data: %s" % exc
+    tree.finish(trailer["root"]["mode"], trailer["root"]["mtime_ns"])
+    check = verify_tree(root, entries[:done], trailer, prefix=True)
+    complete = done == len(entries)
+    result = {
+        "schema": 1, "kind": "simruntime-prefix-extraction", "checked_utc": utc_now(), "tool": tool_identity(),
+        "acquisition_id": receipt["acquisition_id"], "receipt_sha256": receipt_sha,
+        "receipt_pinned": bool(args.receipt_sha256), "manifest_sha256": receipt["manifest"]["sha256"],
+        "parts_used": [p["name"] for p in avail], "parts_total": len(receipt["archive"]["parts"]),
+        "entries_extracted": done, "entries_total": len(entries),
+        "last_entry": entries[done - 1]["path"] if done else None, "stop": stop, "complete": complete,
+        "tree": root, "verification": check, "pass": check["pass"],
+        "scope_note": "partial unless complete is true: only the first entries_extracted manifest entries exist here; "
+                      "each was checked against the pinned manifest",
+        "execution": "none: files were extracted and hashed only",
+    }
+    out = os.path.join(args.dest, "extraction.json")
+    with open(out, "x") as f:
+        json.dump(result, f, indent=1, sort_keys=True)
+        f.write("\n")
+    os.chmod(args.dest, 0o555)
+    print(json.dumps({"pass": result["pass"], "entries": "%d/%d" % (done, len(entries)),
+                      "parts": "%d/%d" % (len(avail), len(receipt["archive"]["parts"])), "result": out}))
+    return 0 if result["pass"] else 1
 
 
 def tool_identity():
@@ -413,6 +493,10 @@ def main():
     x.add_argument("--transfer", required=True)
     x.add_argument("--dest", required=True, help="new directory; must not exist")
     x.add_argument("--receipt-sha256")
+    xp = sub.add_parser("extract-prefix")
+    xp.add_argument("--transfer", required=True)
+    xp.add_argument("--dest", required=True, help="new directory; must not exist")
+    xp.add_argument("--receipt-sha256")
     v = sub.add_parser("verify")
     v.add_argument("--transfer", required=True)
     v.add_argument("--tree", required=True)
@@ -420,7 +504,7 @@ def main():
     v.add_argument("--receipt-sha256")
     args = ap.parse_args()
     try:
-        return extract(args) if args.cmd == "extract" else verify(args)
+        return {"extract": extract, "extract-prefix": extract_prefix, "verify": verify}[args.cmd](args)
     except Reject as exc:
         print("REJECTED: %s" % exc, file=sys.stderr)
         return 2
