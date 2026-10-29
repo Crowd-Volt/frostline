@@ -1,0 +1,119 @@
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_kern.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_kern.h
+index 5332c69..9fef27d 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_kern.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_kern.h
+@@ -7,4 +7,7 @@ extern const struct known_sysctl sysctls_kern[];
+ 
+ struct linux_utsname* need_uname(void);
+ 
++// arm-hello: switch kern.osrelease to the experimental-darwin23 host profile's 23.0.0; returns it
++const char* sysctl_kern_use_experimental_darwin23_release(void);
++
+ #endif // _SYSCTL_KERN_H
+diff --git a/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c b/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+index d8b0d5b..1cbe77b 100644
+--- a/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
++++ b/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+@@ -24,6 +24,8 @@ extern int sys_getrlimit(int, struct rlimit*);
+ extern int sys_dup2(int, int);
+ extern int sys_fcntl(int, int, int);
+ extern _libkernel_functions_t _libkernel_functions;
++// sysctl_kern.c; its header pulls in <sys/sysctl.h>, which conflicts with linux_time.h here
++extern const char* sysctl_kern_use_experimental_darwin23_release(void);
+ 
+ VISIBLE
+ struct elf_calls* _elfcalls;
+@@ -82,6 +84,47 @@ static struct elf_calls* elfcalls_from_applep(const char** applep)
+ }
+ #endif
+ 
++// arm-hello: the opt-in host profile mldr names in applep ("darling_host_profile=", written by
++// startup/mldr/stack.c only when __mldr_host_profile was set). Without the entry nothing changes.
++// experimental-darwin23 makes kern.osrelease answer 23.0.0 (sysctl_kern.c) and changes nothing
++// else. mldr writes no other value and at most one entry, so anything else stops the process.
++// Read in both variants so host dyld and libsystem_kernel give one process the same answer.
++#define HOST_PROFILE "darling_host_profile="
++#define EXPERIMENTAL_DARWIN23_PROFILE "experimental-darwin23"
++
++static void host_profile_from_applep(const char** applep)
++{
++	const char* value = NULL;
++
++	for (int i = 0; applep[i] != NULL; i++)
++	{
++		if (strncmp(applep[i], HOST_PROFILE, sizeof(HOST_PROFILE) - 1) != 0)
++			continue;
++		if (value != NULL)
++		{
++			__simple_fprintf(2, "mach_driver_init: applep has more than one " HOST_PROFILE " entry\n");
++			__builtin_trap();
++		}
++		value = applep[i] + sizeof(HOST_PROFILE) - 1;
++	}
++
++	if (value == NULL)
++		return;
++	// sizeof includes the terminator, so only the exact name matches
++	if (strncmp(value, EXPERIMENTAL_DARWIN23_PROFILE, sizeof(EXPERIMENTAL_DARWIN23_PROFILE)) != 0)
++	{
++		__simple_fprintf(2, "mach_driver_init: unknown host profile %s\n", value);
++		__builtin_trap();
++	}
++#ifdef VARIANT_DYLD
++	sysctl_kern_use_experimental_darwin23_release();
++#else
++	__simple_fprintf(2, "darling: experimental host profile " EXPERIMENTAL_DARWIN23_PROFILE
++		": kern.osrelease answers %s; this is not a Darwin 23 kernel\n",
++		sysctl_kern_use_experimental_darwin23_release());
++#endif
++}
++
+ void mach_driver_init(const char** applep)
+ {
+ #ifdef VARIANT_DYLD
+@@ -96,6 +139,7 @@ void mach_driver_init(const char** applep)
+ 				_elfcalls = (struct elf_calls*) table;
+ 			}
+ 		}
++		host_profile_from_applep(applep);
+ 	}
+ #else
+ 	// arm-hello: take the table from applep, as the dyld variant above does, and never
+@@ -108,7 +152,10 @@ void mach_driver_init(const char** applep)
+ 	// built or run by arm-hello. After a fork applep is NULL and the child keeps the
+ 	// table it inherited.
+ 	if (applep)
++	{
+ 		_elfcalls = elfcalls_from_applep(applep);
++		host_profile_from_applep(applep);
++	}
+ 	else if (_elfcalls == NULL)
+ 	{
+ 		__simple_fprintf(2, "mach_driver_init: no applep and no inherited elf_calls table\n");
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+index bd9cdc2..c78cbc9 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+@@ -170,9 +170,21 @@ sysctl_handler(handle_ostype)
+ 	return 0;
+ }
+ 
++// arm-hello: what kern.osrelease answers. EMULATED_RELEASE unless mach_driver_init
++// (other/mach/lkm.c) found the opt-in experimental-darwin23 host profile in applep. Only this
++// answer changes: kern.version, kern.osversion and kern.osproductversion keep describing the
++// default identity, and no Darwin 23 behaviour is implemented anywhere.
++static const char* emulated_release = EMULATED_RELEASE;
++
++const char* sysctl_kern_use_experimental_darwin23_release(void)
++{
++	emulated_release = "23.0.0";
++	return emulated_release;
++}
++
+ sysctl_handler(handle_osrelease)
+ {
+-	const char* s = EMULATED_RELEASE;
++	const char* s = emulated_release;
+ 
+ 	copyout_string(s, (char*) old, oldlen);
+ 	return 0;

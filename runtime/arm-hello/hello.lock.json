@@ -93,6 +93,82 @@
    "repo": "src/external/xnu",
    "sha256": "4b07b8cc45fd61d3d1a48f0222dbb5ad711ef873a3c7ee7adbcd13cb3c199080",
    "reason": "dev/20261029T123820Z-launch6, -launch7 and -gdb1/-gdb2 (build h5): every import binds, then SIGSEGV (exit 139) in the first initializer, libSystem.B.dylib's: pc libsystem_malloc+0x2df74 (_malloc_zone_malloc) loads through x8=0xdeaddeaddeaddead, malloc's sentinel before __malloc_init; frames _malloc_type_malloc_outlined <- host libsystem_kernel mach_driver_init <- mach_init_doit <- mach_init <- __libkernel_init <- libSystem_initializer. mach_driver_init called _libkernel_functions->dyld_func_lookup, a field Darling appends after the version-4 members; Apple's newer layout (xnu-12377 _libkernel_init.h) keeps malloc_type_malloc there, which is what the runtime's libSystem passes. The patch reads the elf_calls table only from mldr's 'elf_calls=' applep entry (validated: exactly one, hex, non-zero, aligned; otherwise the process traps) and never reads that field. Not changed and not claimed: posix_spawn still calls Darling's private posix_spawn_* hook fields, which under this libSystem are Apple's later slots; nothing here exercises spawn."
+  },
+  {
+   "file": "patches/0009-mldr-opt-in-host-profile.patch",
+   "repo": ".",
+   "sha256": "6c7a4c60b4a7a300f8b028094dbeadb6f1a5a83f6feb306b144d5ad674744349",
+   "reason": "exec/20261029T132953Z-767f22, dev/20261029T132348Z-launch8 and -gdb3 (build h6): __libkernel_init returns, then every acceptance run is killed by SIGTRAP at libsystem_sim_kernel+0xa5c, the brk #1 of the runtime's _assert_simulator_supported_host, which reads kern.osrelease and traps unless its major is above 22 ('Minimum version required: 140000'); Darling answers EMULATED_RELEASE 20.6.0. Root authorised an explicit opt-in experimental profile without changing any Apple file. This patch: mldr accepts __mldr_host_profile=experimental-darwin23 (any other value: exit 1, 'Unknown host profile'), removes it from the program's environment like its other __mldr_ variables, and passes it on as one applep entry, 'darling_host_profile=experimental-darwin23'. Without the variable applep is unchanged. A program the process execs is not given the variable (Darling's execve passes on only __mldr_sockpath and __mldr_lifetime_pipe), so it starts with the default identity; not exercised."
+  },
+  {
+   "file": "patches/0010-xnu-emulation-experimental-darwin23-osrelease.patch",
+   "repo": "src/external/xnu",
+   "sha256": "18f4108e03b08229bc7f4cb6a99b7aed88cc7f8f5c5b0c9e5e88e45e5906e9b3",
+   "reason": "Same measurement as 0009. mach_driver_init, in both the host dyld and the libsystem_kernel variants, reads the applep entry (at most one, and only experimental-darwin23; anything else traps) and makes kern.osrelease answer 23.0.0, the lowest release whose major passes the measured gate. libsystem_kernel says so on stderr: 'darling: experimental host profile experimental-darwin23: kern.osrelease answers 23.0.0; this is not a Darwin 23 kernel'. kern.version, kern.osversion and kern.osproductversion keep the default identity's values. No Darwin 23 kernel behaviour or ABI is implemented: this is a host-version advertisement, not a passed ABI or functional gate."
   }
- ]
+ ],
+ "host_profiles": {
+  "statement": "A host profile is the identity Darling reports, not the kernel it implements; the physical host is Linux, recorded per run. experimental-darwin23 changes one sysctl answer so that the runtime's minimum-host check passes. It implements nothing of Darwin 23, and advertising a host version alone is not a passed ABI or functional gate.",
+  "default": {
+   "kern_osrelease": "20.6.0",
+   "selected_by": "no __mldr_host_profile variable",
+   "source": "EMULATED_RELEASE in src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt of the build's source tree"
+  },
+  "experimental-darwin23": {
+   "kern_osrelease": "23.0.0",
+   "selected_by": "__mldr_host_profile=experimental-darwin23",
+   "patches": [
+    "patches/0009-mldr-opt-in-host-profile.patch",
+    "patches/0010-xnu-emulation-experimental-darwin23-osrelease.patch"
+   ],
+   "changes": "the kern.osrelease answer only",
+   "unchanged": {
+    "kern.version": "Darwin Kernel Version 20.6.0",
+    "kern.osversion": "20G1120",
+    "kern.osproductversion": "11.7.4"
+   },
+   "announcement": "darling: experimental host profile experimental-darwin23: kern.osrelease answers 23.0.0; this is not a Darwin 23 kernel"
+  },
+  "gate": {
+   "manifest_path": "Contents/Resources/RuntimeRoot/usr/lib/system/libsystem_sim_kernel.dylib",
+   "sha256": "5075d2ab34708325d55b1c14d2b02d85c68aeae0fdeb45f378960d3b3db9f6eb",
+   "function": "_assert_simulator_supported_host, tail-called by ___init_libsystem_sim_kernel",
+   "logic": "sysctlbyname(\"kern.osrelease\") into 32 bytes; cut at the first '.'; atoi; cmp w0, #0x16; b.le to a crash annotation, 'Unsupported host macOS version for Simulator. Minimum version required: 140000', and brk #1. A failing sysctlbyname is reported with perror and does not trap.",
+   "trap_offset": 2652,
+   "trap_instruction": "d4200020",
+   "lowest_accepted_major": 23,
+   "measured": "dev/20261029T132411Z-gdb3 (build h6): SIGTRAP at pc 0x51d000a5c, libsystem_sim_kernel.dylib mapped r-x at 0x51d000000 from file offset 0, x0 = 20 (the parsed major); llvm-objdump of the pinned file, 0x9bc-0xa5c"
+  }
+ },
+ "host_abi": {
+  "statement": "What the host libraries built here add for the runtime beyond the pinned fork. An export that traps is not implemented host coverage, and a profile's advertised release is not an implementation.",
+  "implemented": [
+   {"library": "usr/lib/system/libsystem_kernel.dylib", "what": "fcntl F_ADDFILESIGS, F_ADDFILESIGS_FOR_DYLD_SIM, F_ADDFILESIGS_RETURN", "patch": "0004", "semantics": "XNU's signed end offset (the CodeDirectory's codeLimit rounded up to its hash page); signatures are not enforced"},
+   {"library": "usr/lib/system/libsystem_kernel.dylib", "export": "_voucher_mach_msg_clear", "patch": "0005", "semantics": "upstream body"},
+   {"library": "usr/lib/system/libsystem_platform.dylib", "export": "__platform_memcmp_zero_aligned8", "patch": "0006", "semantics": "libplatform-375.120.2 generic C, unchanged"},
+   {"library": "usr/lib/system/libsystem_pthread.dylib", "export": "_pthread_yield_np", "patch": "0007", "semantics": "calls sched_yield, as upstream's alias does"},
+   {"library": "usr/lib/system/libsystem_pthread.dylib", "export": "_pthread_install_workgroup_functions_np", "patch": "0007", "semantics": "libpthread-539.100.4"},
+   {"library": "usr/lib/system/libsystem_pthread.dylib", "export": "__pthread_workqueue_add_cooperativethreads", "patch": "0007", "semantics": "libpthread-539.100.4; requests go to this fork's WQOPS_QUEUE_REQTHREADS2 emulation"},
+   {"library": "usr/lib/system/libsystem_kernel.dylib", "what": "the elf_calls table from mldr's applep entry", "patch": "0008", "semantics": "loader contract, validated"}
+  ],
+  "fail_closed": {
+   "library": "usr/lib/system/libsystem_kernel.dylib",
+   "patch": "0005",
+   "behaviour": "abort_with_reason(OS_REASON_LIBSYSTEM, 1, '<name> is not implemented by this Darling host libsystem_kernel'); Darling prints 'abort_with_payload: reason: ...' on stdout and the process dies with SIGABRT",
+   "names": [
+    "mach_eventlink_associate", "mach_eventlink_create", "mach_eventlink_destroy", "mach_eventlink_disassociate",
+    "mach_msg2_internal", "mkfifoat", "mknodat", "openat_authenticated_np",
+    "os_channel_advance_slot", "os_channel_attr_create", "os_channel_attr_destroy", "os_channel_attr_get",
+    "os_channel_attr_set", "os_channel_create_extended", "os_channel_get_fd", "os_channel_get_next_slot",
+    "os_channel_read_attr", "os_channel_ring_id", "os_channel_rx_ring", "os_channel_set_slot_properties",
+    "os_channel_sync", "os_channel_tx_ring", "work_interval_instance_set_complexity"
+   ]
+  },
+  "advertised_only": [
+   {"what": "kern.osrelease 23.0.0", "profile": "experimental-darwin23", "patches": ["0009", "0010"]}
+  ],
+  "not_changed": [
+   "posix_spawn still calls Darling's private posix_spawn_* hook fields, which under this libSystem are Apple's later _libkernel_functions slots; nothing here spawns, and spawn is not claimed"
+  ]
+ }
 }
