@@ -28,6 +28,12 @@
    "repo": ".",
    "sha256": "6c98e7405c34c1a7be322c41b614ede798feb77cfbefa331771f0f2e8f4ba991",
    "reason": "dev/20261029T121440Z-launch3 (build h2): the server can now write into mldr, but the process has no vchroot (it has no Darling parent to inherit one from) and mldr fails with 'Cannot open : No such file or directory' while resolving the dylinker. Upstream gives its first process (launchd) a root with the vchroot helper, src/vchroot/vchroot.c, which the core build does not include. The patch does what that helper does, from mldr, when __mldr_vchroot names a directory: open it, fchdir to it and register it with dserver_rpc_vchroot before dyld is loaded."
+  },
+  {
+   "file": "patches/0004-xnu-emulation-report-the-signed-end-for-F_ADDFILESIGS.patch",
+   "repo": "src/external/xnu",
+   "sha256": "d38af996ab586a887a38170eadafacf053c4df73064f94515f8e05e7647274b1",
+   "reason": "dev/20261029T121857Z-launch4 (build h3): Darling's host dyld runs, opens $DYLD_ROOT_PATH/usr/lib/dyld_sim and aborts with 'dyld_sim fcntl(F_ADDFILESIGS_FOR_DYLD_SIM) failed with errno=22' (exit 134): Darling's fcntl maps no F_ADDFILESIGS command. XNU reads the signature blob at fs_file_start + fs_blob_start and returns the CodeDirectory's codeLimit rounded up to its hash page size (bsd/kern/kern_descrip.c, csb_end_offset in bsd/kern/ubc_subr.c); dyld compares that with the signature offset. The patch returns the same value read the same way for F_ADDFILESIGS, F_ADDFILESIGS_FOR_DYLD_SIM and F_ADDFILESIGS_RETURN. Like Darling's existing F_CHECK_LV and csops, it enforces no signature: it checks the blob's structure, not its hashes."
   }
  ]
 }

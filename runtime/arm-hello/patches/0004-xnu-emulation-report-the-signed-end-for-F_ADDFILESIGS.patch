@@ -1,0 +1,105 @@
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+index 49bac54..ebd8325 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+@@ -2,6 +2,8 @@
+ 
+ #include <sys/errno.h>
+ #include <sys/fcntl.h>
++#include <sys/codesign.h>
++#include <stdint.h>
+ 
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
+ #include <darling/emulation/common/base.h>
+@@ -65,6 +67,71 @@ static int cmd_bsd_to_linux(int bsd) {
+ 	};
+ };
+ 
++// arm-hello: the F_ADDFILESIGS family. Darling enforces no code signatures (F_CHECK_LV below and
++// sys_csops report success), but callers use the end offset the kernel returns: dyld refuses
++// dyld_sim, and any image, whose signature does not cover the file up to the signature itself.
++// XNU reads the blob at fs_file_start + fs_blob_start and returns the CodeDirectory's codeLimit
++// rounded up to its hash page size (csb_end_offset in bsd/kern/ubc_subr.c). This reads the same
++// fields from the file the same way. It validates the blob's structure, not any hash.
++static long read_exact(int fd, void* buf, unsigned long len, long long ofs)
++{
++	long ret = LINUX_SYSCALL(__NR_pread64, fd, buf, len, LL_ARG(ofs));
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	return ret == (long)len ? 0 : -EBADEXEC;
++}
++
++static long code_signature_end(int fd, const fsignatures_t* fs, long long* end)
++{
++	const long long base = fs->fs_file_start + (long long)(uintptr_t)fs->fs_blob_start;
++	uint32_t hdr[3], entry[2], cd[10];
++	uint32_t length, cd_offset = 0;
++	long ret;
++
++	if (fs->fs_blob_size > 40ULL * 1024 * 1024)
++		return -E2BIG;
++	if (fs->fs_blob_size < sizeof(hdr))
++		return -EBADEXEC;
++	if ((ret = read_exact(fd, hdr, sizeof(hdr), base)) != 0)
++		return ret;
++	length = __builtin_bswap32(hdr[1]);
++	if (length < sizeof(hdr) || length > fs->fs_blob_size)
++		return -EBADEXEC;
++
++	if (__builtin_bswap32(hdr[0]) == CSMAGIC_EMBEDDED_SIGNATURE) {
++		uint32_t count = __builtin_bswap32(hdr[2]);
++		if (count > (length - sizeof(hdr)) / sizeof(entry))
++			return -EBADEXEC;
++		for (uint32_t i = 0; i < count; i++) {
++			if ((ret = read_exact(fd, entry, sizeof(entry), base + sizeof(hdr) + (long long)sizeof(entry) * i)) != 0)
++				return ret;
++			if (__builtin_bswap32(entry[0]) == CSSLOT_CODEDIRECTORY) {
++				cd_offset = __builtin_bswap32(entry[1]);
++				break;
++			}
++		}
++		if (cd_offset == 0)
++			return -EBADEXEC;
++	} else if (__builtin_bswap32(hdr[0]) != CSMAGIC_CODEDIRECTORY) {
++		return -EBADEXEC;
++	}
++
++	// magic, length, version, flags, hashOffset, identOffset, nSpecialSlots, nCodeSlots, codeLimit,
++	// then hashSize, hashType, platform and pageSize (log2) as bytes
++	if (cd_offset > length || length - cd_offset < sizeof(cd))
++		return -EBADEXEC;
++	if ((ret = read_exact(fd, cd, sizeof(cd), base + cd_offset)) != 0)
++		return ret;
++	if (__builtin_bswap32(cd[0]) != CSMAGIC_CODEDIRECTORY || __builtin_bswap32(cd[1]) > length - cd_offset)
++		return -EBADEXEC;
++	const unsigned page_shift = ((const unsigned char*) cd)[39];
++	if (page_shift < 12 || page_shift > 14)
++		return -EBADEXEC;
++	const uint64_t mask = (1ULL << page_shift) - 1;
++	*end = (long long)(((uint64_t)__builtin_bswap32(cd[8]) + mask) & ~mask);
++	return 0;
++}
++
+ long sys_fcntl(int fd, int cmd, long arg)
+ {
+ 	CANCELATION_POINT();
+@@ -80,6 +147,19 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+ 	{
+ 		case F_CHECK_LV:
+ 			return 0;
++		case F_ADDFILESIGS:
++		case F_ADDFILESIGS_FOR_DYLD_SIM:
++		case F_ADDFILESIGS_RETURN:
++		{
++			fsignatures_t* fs = (fsignatures_t*) arg;
++			long long end;
++			ret = code_signature_end(fd, fs, &end);
++			if (ret < 0)
++				return ret;
++			if (cmd != F_ADDFILESIGS)
++				fs->fs_file_start = end;
++			return 0;
++		}
+ 		case F_SETFD:
+ 			if (arg & ~FD_CLOEXEC)
+ 				return -EINVAL;
