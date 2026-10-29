@@ -100,6 +100,20 @@ def same_entry(a, b):
     return all(a.get(k) == b.get(k) for k in keys)
 
 
+def same_source(a, b):
+    """A remounted APFS volume may receive a different /dev/diskNs1 name.
+
+    Everything else, including all identity plist hashes/content, mountpoint,
+    sealed/read-only flags and bundle path, must still be exactly identical.
+    Both device observations remain in the original unmodified receipts.
+    """
+    def stable(value):
+        result = dict(value)
+        result['mount'] = {k:v for k,v in value['mount'].items() if k != 'device'}
+        return result
+    return stable(a) == stable(b) and {'apfs','sealed','read-only'} <= set(b['mount']['options'])
+
+
 def plan(args):
     out = Path(args.out)
     out.mkdir(mode=0o700)  # new directory only
@@ -209,7 +223,7 @@ def compose(args):
     require(dr['extras'] == [{'name':'closure.json','sha256':planned['delta_selection_sha256']}],
             'delta receipt selection binding')
     base, delta = index(be), index(de)
-    require(br['source'] == dr['source'], 'base/delta source mismatch')
+    require(same_source(br['source'], dr['source']), 'base/delta source mismatch')
     require(bt['root'] == dt['root'], 'base/delta root metadata mismatch')
     for r in (br, dr):
         require(r['subset_of']['receipt_sha256'] == FULL and r['subset_of']['manifest_sha256'] == FULL_MANIFEST
@@ -279,6 +293,8 @@ def compose(args):
     write_json(dest/'overlaps.json',overlaps)
     receipt = {'schema':1,'kind':'ui-runtime-diagnostic-input-composition','created_utc':ve.utc_now(),'tool':tool(),
                'source':br['source'],'full_receipt_sha256':FULL,'full_manifest_sha256':FULL_MANIFEST,
+               'source_mount_observations':{'base':br['source']['mount'],'delta':dr['source']['mount']},
+               'source_identity_comparison':'All source fields identical except the ephemeral mount.device name; all selected entries independently bound to the same full manifest.',
                'plan_sha256':ve.sha256_file(args.plan),'load_closure_sha256':planned['load_closure_sha256'],
                'base':{'transfer':os.path.abspath(args.base),'tree':os.path.abspath(args.base_tree),
                        'receipt_sha256':BASE,'manifest_sha256':br['manifest']['sha256']},
