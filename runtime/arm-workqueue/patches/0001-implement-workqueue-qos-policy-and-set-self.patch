@@ -63,7 +63,8 @@
  	// registers being call-clobbered. I recommend reading the following doc for more details:
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c
-@@ -1,5 +1,20 @@
+@@ -1,5 +1,21 @@
++#define PRIVATE 1
  #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.h>
 +#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
 +#include <sys/errno.h>

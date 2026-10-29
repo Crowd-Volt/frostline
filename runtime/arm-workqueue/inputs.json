@@ -11,7 +11,7 @@
     {
       "file": "patches/0001-implement-workqueue-qos-policy-and-set-self.patch",
       "repo": "src/external/xnu",
-      "sha256": "988487aad533b0ff35e840c08f13f1d7892b17318349cc318b91522dcc4aef98",
+      "sha256": "79fed914e40d024b160edfd3339d3255a56a33676dda5e190e8e0214370df203",
       "reason": "Real maintenance/background SCHED_BATCH and normal SCHED_OTHER policy on initial/reused workers and SET_SELF QoS; unsupported ctl operations refuse."
     }
   ],
@@ -34,7 +34,7 @@
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c",
       "before_sha256": "f29b525b09bae5443143a0a0b68029ad69fe7782490f51cfc2f0f94100eac342",
-      "after_sha256": "edccaff5a454f3eddf5ab3d6f9f38ea9d73c85692c4516961d866775fbe34145"
+      "after_sha256": "6688706333d999f82a80846e9881f59cb0e99bc04506f3809349ce15a5936d1d"
     },
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c",

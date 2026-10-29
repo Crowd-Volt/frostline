@@ -158,7 +158,7 @@ def main():
             assert candidate['effective_patches'][:-extra] == h.LOCK['patches']
             hashes = ['0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93']
             if extra == 2:
-                hashes.append('988487aad533b0ff35e840c08f13f1d7892b17318349cc318b91522dcc4aef98')
+                hashes.append('79fed914e40d024b160edfd3339d3255a56a33676dda5e190e8e0214370df203')
             assert [p['sha256'] for p in candidate['effective_patches'][-extra:]] == hashes
             build = candidate['build']
             component = 'arm-cpu-query' if extra == 1 else 'arm-workqueue'
