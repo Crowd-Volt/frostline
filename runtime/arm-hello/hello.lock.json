@@ -147,6 +147,30 @@
    "repo": "src/external/xnu",
    "sha256": "56196c2f6239e643f83995a53fbb31edd1115150d5b768dd9722b7fac15c2a28",
    "reason": "dev/20261029T151950Z-emu4 (build h12, experimental-darwin23, emulation on): both dyld_sim sites are emulated with the main thread's own base (tsd=0x200149F60), then the process dies by SIGTRAP (exit 133). dev/20261029T152057Z-trap1: the trap is libsystem_platform's _os_unfair_lock_recursive_abort, reached from os_unfair_lock_lock_with_options in libobjc's map_images_nolock+0xc0c (from _objc_init through dyld_sim's setObjCNotifiers), on libobjc's selLock. dev/20261029T152346Z-watch1: a hardware watchpoint sees selLock go from 0 to 0x407, the main thread's mach port, inside libsystem_platform's lock, and never back to 0. dev/20261029T152544Z-bp1: libobjc's sel_init calls os_unfair_lock_unlock with selLock (libobjc+0x23d18), but libsystem_platform's os_unfair_lock_unlock is not entered for it. dev/20261029T152618Z-got1: libobjc's GOT slot for _os_unfair_lock_unlock holds libsystem_kernel.dylib+0x53a08, while _os_unfair_lock_lock_with_options binds to libsystem_platform. file_handle.c and workq_kernreturn.c define os_unfair_lock_lock and os_unfair_lock_unlock as empty weak functions, and libsystem_kernel.dylib exports both; the runtime's libSystem.B re-exports libsystem_sim_kernel, which re-exports the host libsystem_kernel.dylib through libsystem_sim_kernel_host, before libsystem_sim_platform, so the two-level lookup finds libsystem_kernel's empty unlock first. dev/20261029T152830Z-weak1: libsystem_kernel's own weak references to the two functions are coalesced by dyld_sim to libsystem_platform's implementations (+0x9638 and +0x9c14). This patch: libsystem_kernel.dylib no longer defines or exports the two names and binds them by flat lookup (-U), which reaches the same libsystem_platform functions; dyld's static copy keeps the empty fallbacks. Of libsystem_kernel's 1384 exports in build h12, these two are the only names libsystem_platform or libsystem_pthread also export."
+  },
+  {
+   "file": "patches/0018-mldr-establish-each-native-thread-s-darwin-thread.patch",
+   "repo": ".",
+   "sha256": "4289c811325476910373121a601d4325b4a81e1824e5b86609d54d6f99d4642e",
+   "reason": "ARM SPEC R1 at eb8ac4750388cc3db37ec03a9e17fa24f3db1ee7 (root's reviewer, with a native probe of 0013's functions, /tmp/spec-r1-eb8.EUZtFc/native-probe/probe.out on the ARM box): 0013's TSD check accepted any aligned, readable page whose slot 0 is non-zero (wrong_nonzero_self_reason=-1, saved x8 replaced); only a zeroed page was refused. The current base is whatever thread_set_tsd_base last received, so it cannot show whose base it is. This patch has mldr record, per native thread, the Darwin thread it established. mldr acts as the kernel there: darling_thread_entry records the new thread's pthread_t before it sets the thread's first TSD base, as XNU's bsdthread_create does. For the main thread, mldr's loader reads host dyld's symbol table while loading dyld, before any Darwin code runs, and records dyld's _main_thread. That is exactly one defined, non-debugging symbol __main_thread plus dyld's slide. It is the structure dyld's libpthread makes the first TSD base (_pthread_set_self_dyld) and libSystem's libpthread adopts (__pthread_init: 'libpthread.a in dyld owns the main thread structure itself'). The record is cleared when the thread terminates. elf_calls gains darwin_thread_established: that pthread_t and &pthread->tsd[0]. The tsd offset is 0xe0 in struct _dthread, as measured for the main thread (0x200149f60 - 0x200149e80). The symbol is looked up and the main thread established only when __mldr_tpidrro_emulation is set."
+  },
+  {
+   "file": "patches/0019-mldr-authenticate-and-prebind-the-pinned-runtime-mappings.patch",
+   "repo": ".",
+   "sha256": "189b1a6b6c3b7fe374130b585d9d0996f847ba4e9898e35be66c9bbc6d58b399",
+   "reason": "ARM SPEC R1 at eb8ac4750388cc3db37ec03a9e17fa24f3db1ee7 (root's reviewer, with a native probe of 0013's functions, /tmp/spec-r1-eb8.EUZtFc/native-probe/probe.out on the ARM box): 0013 bound an image lazily at the first fault whose Mach-O header, UUID and words matched, with no backing file, hash or mapping identity. The reviewer's probe accepted an anonymous writable buffer holding matching metadata and words (anonymous_RW_image_has_no_runtime_file=1 verify_image=1 site_at_matched=1). dev/20261029T162823Z-procmap (kernel 7.0.0-1017-azure): PROCMAP_QUERY on a /proc/self/maps descriptor reports the dyld_sim mapping's start, end, offset 0, R|X flags, device 8:1 and inode 8655128, as stat and /proc/self/maps do. An anonymous RWX page reports inode 0 and flags 0x7, and an unmapped address fails. exec/20261029T155127Z-a367b4/a1/maps.txt: dyld_sim's __TEXT is one private r-x mapping at file offset 0 (0x500000000-0x500050000), and libdyld's is too (0x508000000-0x50802c000). This patch adds tpidrro_prebind and tpidrro_site_at to mldr (elfcalls/tpidrro.c). Before the mode is on, outside any handler, prebind authenticates each pinned file. The file is the pinned path under the Linux runtime root of DYLD_ROOT_PATH, which must be one path under /Volumes/SystemRoot. It must be a regular file with the pinned SHA-256, Mach-O file type, UUID, __TEXT at vmaddr and file offset 0, and site words. Prebind then requires exactly one private r-x mapping of that device and inode at file offset 0. The header, UUID and words are checked again in memory, and each site's address is bound to that mapping's identity, which PROCMAP_QUERY must confirm. site_at accepts only a bound address, in the process that bound it, while one PROCMAP_QUERY still reports exactly the bound mapping: readable and executable, neither writable nor shared. Hashing, file reads and allocation happen only in prebind. The PROCMAP_QUERY UAPI is declared locally because the build's kernel headers predate it."
+  },
+  {
+   "file": "patches/0020-xnu-emulation-emulate-only-at-prebound-live-runtime-mappings.patch",
+   "repo": "src/external/xnu",
+   "sha256": "8ee784b9e9960dde9199a8bbc5debddb83204865a6d31ee139fe99b3c5fc66ad",
+   "reason": "Same review finding as 0019. tpidrro_emulation.c drops its own lazy image check (verify_image, image_at) and the images' cached load addresses. It passes its pins, now with each file's path under the runtime root and SHA-256, to mldr's tpidrro_prebind when mach_driver_init turns the mode on, and its announcement says how many sites were bound. In the handler, the words ending at pc must still match a pinned site. Then mldr's tpidrro_site_at must accept pc as that site's bound address in its live, unchanged mapping. The refusals image_not_prebound, other_process and mapping_changed replace image. A hit's image address is the bound base."
+  },
+  {
+   "file": "patches/0021-xnu-emulation-require-the-thread-s-established-tsd-base.patch",
+   "repo": "src/external/xnu",
+   "sha256": "300852cced8bf6f803f26ac68b11488e601f5917537658d9a831be6aef7fd83a",
+   "reason": "Same review finding as 0018. The handler requires the calling native thread's established Darwin thread (mldr's darwin_thread_established). The current base must be exactly that thread's own TSD base, and slot 0 there must name that thread. A base set to anything else, including another live thread's valid base or a page whose slots look valid, is refused: no_established_thread, no_tsd_base, tsd_not_established or bad_tsd_base. Alignment and the mask are checked as before. Hit and thread lines also print the established thread."
   }
  ],
  "launch_environment": {
@@ -164,9 +188,16 @@
     "patches/0013-xnu-emulation-experimental-tpidrro-fault-emulation.patch",
     "patches/0014-xnu-emulation-run-the-tpidrro-emulation-inside-sigexc-handler.patch",
     "patches/0015-mldr-keep-the-darwin-tsd-base-in-thread-local-storage.patch",
-    "patches/0016-xnu-emulation-share-one-tsd-base-per-thread-through-mldr.patch"
+    "patches/0016-xnu-emulation-share-one-tsd-base-per-thread-through-mldr.patch",
+    "patches/0018-mldr-establish-each-native-thread-s-darwin-thread.patch",
+    "patches/0019-mldr-authenticate-and-prebind-the-pinned-runtime-mappings.patch",
+    "patches/0020-xnu-emulation-emulate-only-at-prebound-live-runtime-mappings.patch",
+    "patches/0021-xnu-emulation-require-the-thread-s-established-tsd-base.patch"
    ],
-   "tsd_base_source": "the calling thread's value in mldr's thread-local storage, read through elf_calls->darwin_tsd_get (patches 0015 and 0016); NULL declines with no_tsd_base",
+   "tsd_base_source": "the calling thread's value in mldr's thread-local storage, read through elf_calls->darwin_tsd_get (patches 0015 and 0016), used only when it is exactly the TSD base of the Darwin thread mldr established for that native thread (0018, 0021)",
+   "image_binding": "before the mode is on, mldr authenticates each pinned file under the runtime root (SHA-256, Mach-O file type, UUID, __TEXT at 0, site words) and binds each site to that file's one private r-x mapping at file offset 0, as the loader mapped it; the handler accepts only a bound site address whose mapping PROCMAP_QUERY still reports unchanged (0019, 0020)",
+   "thread_identity": "the Darwin thread mldr established for each native thread: the pthread_t it created the thread for, or host dyld's _main_thread (dyld's symbol table) for the main thread (0018, 0021)",
+   "decline_reasons": ["signal", "si_code", "context", "no_pinned_site", "image_not_prebound", "other_process", "mapping_changed", "tpidrro_not_zero", "base_register", "index", "address", "no_established_thread", "no_tsd_base", "tsd_not_established", "bad_tsd_base"],
    "announcement": "darling: experimental-tpidrro-fault-emulation on:",
    "images": {
     "dyld_sim": {"manifest_path": "Contents/Resources/RuntimeRoot/usr/lib/dyld_sim", "sha256": "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf", "uuid": "BA544D9A-46AB-3C59-A00F-ABA1479D2079", "filetype": "MH_DYLINKER", "text_vmaddr": 0},
@@ -245,7 +276,7 @@
    {"what": "kern.osrelease 23.0.0", "profile": "experimental-darwin23", "patches": ["0009", "0010"]}
   ],
   "experimental_emulated": [
-   {"what": "TPIDRRO_EL0 at the three pinned sites of host_experimental.tpidrro_emulation", "mode": "experimental-tpidrro-fault-emulation", "patches": ["0012", "0013", "0014", "0015", "0016"], "semantics": "opt-in fault emulation of the value XNU would hold, the calling thread's own TSD base from mldr's thread-local storage; not TPIDRRO_EL0 support"}
+   {"what": "TPIDRRO_EL0 at the three pinned sites of host_experimental.tpidrro_emulation", "mode": "experimental-tpidrro-fault-emulation", "patches": ["0012", "0013", "0014", "0015", "0016", "0018", "0019", "0020", "0021"], "semantics": "opt-in fault emulation of the value XNU would hold, at prebound sites of authenticated runtime mappings, with the established Darwin thread's own TSD base from mldr's thread-local storage; not TPIDRRO_EL0 support"}
   ],
   "removed": [
    {"library": "usr/lib/system/libsystem_kernel.dylib", "export": "_os_unfair_lock_lock", "patch": "0017", "why": "an empty weak function; through the runtime's libSystem it shadowed libsystem_platform's lock"},

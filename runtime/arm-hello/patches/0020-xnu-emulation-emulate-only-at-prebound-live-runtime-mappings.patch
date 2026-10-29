@@ -1,0 +1,292 @@
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+index 0ae6e01..7de6ba4 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -21,10 +21,13 @@
+ // (_libkernel_init's sigexc_setup), passes each SIGSEGV here before anything else. No signal
+ // disposition is changed. A fault is emulated only when every pinned fact holds:
+ //   - SIGSEGV with si_code SEGV_MAPERR, and the context's fault address equal to si_addr;
+-//   - pc is one of the faulting loads above: the pinned instruction words end at pc, and the image
+-//     at pc minus the load's offset has the pinned Mach-O header (arm64, file type), UUID and a
+-//     __TEXT segment at vmaddr 0. The first image verified for each name is kept; later faults
+-//     must come from that same load address;
++//   - pc is one of the faulting loads above and the pinned instruction words end at pc;
++//   - pc is that load's address in the image's own __TEXT mapping, which mldr authenticated and
++//     bound before the mode was turned on (tpidrro_prebind in mldr's tpidrro.c: the file at its
++//     path under the runtime root with the pinned SHA-256, Mach-O header, UUID and words, and
++//     that file's one private read-execute mapping at file offset 0), and the kernel still
++//     reports exactly that mapping there, readable and executable and not writable
++//     (tpidrro_site_at). Nothing found or mapped later is accepted;
+ //   - TPIDRRO_EL0 reads 0 (what was measured) and the base register holds that value after the
+ //     sequence's mask;
+ //   - for __tlv_get_addr, x16 equals the 32-bit key at [x0 + 8] that the sequence loaded;
+@@ -51,8 +54,12 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/machdep/impl/tls.h>
+ 
++#include <elfcalls.h>
++
+ #if defined(__aarch64__) || defined(__arm64__)
+ 
++extern struct elf_calls* _elfcalls;
++
+ #define MODE "experimental-tpidrro-fault-emulation"
+ #define APPLEP_KEY "darling_tpidrro_emulation="
+ #define MAX_LINES 64
+@@ -91,14 +98,6 @@ struct k_siginfo
+ };
+ _Static_assert(offsetof(struct k_siginfo, si_addr) == 16, "Linux siginfo layout");
+ 
+-struct pinned_image
+-{
+-	const char* name;
+-	uint32_t filetype;
+-	uint8_t uuid[16];
+-	uint64_t bound; // load address once verified; set once
+-};
+-
+ struct pinned_site
+ {
+ 	const char* name;
+@@ -114,11 +113,20 @@ struct pinned_site
+ 	int index_from_x0;  // the index register holds the 32-bit value loaded from [x0 + this]
+ };
+ 
+-static struct pinned_image images[2] = {
+-	{ "dyld_sim", 7 /* MH_DYLINKER */,
+-	  { 0xba, 0x54, 0x4d, 0x9a, 0x46, 0xab, 0x3c, 0x59, 0xa0, 0x0f, 0xab, 0xa1, 0x47, 0x9d, 0x20, 0x79 }, 0 },
+-	{ "libdyld.dylib", 6 /* MH_DYLIB */,
+-	  { 0x2b, 0x75, 0x68, 0xe6, 0x5e, 0xee, 0x33, 0xe0, 0xb4, 0x71, 0x2f, 0xda, 0xae, 0x4f, 0xf4, 0x48 }, 0 },
++// The files of the iOS 26.5 (23F77) simulator runtime closure, by path under its RuntimeRoot
++static const struct tpidrro_pin_image images[2] = {
++	{ "dyld_sim", "usr/lib/dyld_sim",
++	  // 13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf
++	  { 0x13, 0xe6, 0x18, 0x78, 0x0d, 0xee, 0xb4, 0xb3, 0xd9, 0x3d, 0x1c, 0x93, 0x06, 0xf4, 0xa9, 0x67,
++	    0x44, 0x78, 0x2a, 0x93, 0x99, 0xc1, 0x57, 0x8a, 0xcc, 0x9d, 0x8a, 0x21, 0x1a, 0x01, 0x59, 0xbf },
++	  { 0xba, 0x54, 0x4d, 0x9a, 0x46, 0xab, 0x3c, 0x59, 0xa0, 0x0f, 0xab, 0xa1, 0x47, 0x9d, 0x20, 0x79 },
++	  7 /* MH_DYLINKER */ },
++	{ "libdyld.dylib", "usr/lib/system/libdyld.dylib",
++	  // 4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674
++	  { 0x4a, 0xcd, 0x7a, 0xf1, 0x1b, 0x89, 0xc0, 0x41, 0xc6, 0x4e, 0x0a, 0xf7, 0x6a, 0xc3, 0x37, 0x57,
++	    0xf2, 0xe4, 0x24, 0xbe, 0x97, 0x86, 0x8f, 0xb1, 0x2c, 0x51, 0x0b, 0xd8, 0x5f, 0xb2, 0x86, 0x74 },
++	  { 0x2b, 0x75, 0x68, 0xe6, 0x5e, 0xee, 0x33, 0xe0, 0xb4, 0x71, 0x2f, 0xda, 0xae, 0x4f, 0xf4, 0x48 },
++	  6 /* MH_DYLIB */ },
+ };
+ 
+ static const struct pinned_site sites[3] = {
+@@ -132,13 +140,14 @@ static const struct pinned_site sites[3] = {
+ 
+ enum
+ {
+-	D_SIGNAL, D_SI_CODE, D_CONTEXT, D_NO_SITE, D_IMAGE, D_TPIDRRO, D_BASE_REGISTER, D_INDEX,
+-	D_ADDRESS, D_NO_TSD_BASE, D_BAD_TSD_BASE, D_COUNT
++	D_SIGNAL, D_SI_CODE, D_CONTEXT, D_NO_SITE, D_NOT_PREBOUND, D_OTHER_PROCESS, D_MAPPING_CHANGED,
++	D_TPIDRRO, D_BASE_REGISTER, D_INDEX, D_ADDRESS, D_NO_TSD_BASE, D_BAD_TSD_BASE, D_COUNT
+ };
+ 
+ static const char* const decline_names[D_COUNT] = {
+-	"signal", "si_code", "context", "no_pinned_site", "image", "tpidrro_not_zero",
+-	"base_register", "index", "address", "no_tsd_base", "bad_tsd_base",
++	"signal", "si_code", "context", "no_pinned_site", "image_not_prebound", "other_process",
++	"mapping_changed", "tpidrro_not_zero", "base_register", "index", "address", "no_tsd_base",
++	"bad_tsd_base",
+ };
+ 
+ struct thread_hits
+@@ -150,6 +159,8 @@ struct thread_hits
+ };
+ 
+ static volatile int enabled;
++static struct tpidrro_pin_site pins[3];
++static int prebound;
+ static uint64_t hits[3];
+ static uint64_t declines[D_COUNT];
+ static uint64_t emulate_ticks;
+@@ -211,73 +222,20 @@ static int take_line(void)
+ 	return __atomic_fetch_add(&lines, 1, __ATOMIC_RELAXED) < MAX_LINES;
+ }
+ 
+-static int verify_image(const struct pinned_image* im, uint64_t base)
+-{
+-	uint32_t header[8];
+-	uint64_t p, end;
+-	int uuid_ok = 0, text_ok = 0;
+-
+-	if ((base & 0xfff) != 0 || !read_self(base, header, sizeof(header)))
+-		return 0;
+-	// magic, cputype (arm64), file type, ncmds, sizeofcmds
+-	if (header[0] != 0xfeedfacf || header[1] != 0x0100000c || header[3] != im->filetype
+-			|| header[4] > 256 || header[5] > 65536)
+-		return 0;
+-	p = base + sizeof(header);
+-	end = p + header[5];
+-	for (uint32_t i = 0; i < header[4]; i++)
+-	{
+-		uint32_t lc[2];
+-		if (p + 8 > end || !read_self(p, lc, sizeof(lc)) || lc[1] < 8 || p + lc[1] > end)
+-			return 0;
+-		if (lc[0] == 0x1b /* LC_UUID */ && lc[1] == 24)
+-		{
+-			uint8_t uuid[16];
+-			if (!read_self(p + 8, uuid, sizeof(uuid)))
+-				return 0;
+-			uuid_ok = same_bytes(uuid, im->uuid, sizeof(uuid));
+-		}
+-		else if (lc[0] == 0x19 /* LC_SEGMENT_64 */ && lc[1] >= 72)
+-		{
+-			char segname[16];
+-			uint64_t vmaddr;
+-			if (!read_self(p + 8, segname, sizeof(segname)) || !read_self(p + 24, &vmaddr, sizeof(vmaddr)))
+-				return 0;
+-			if (same_bytes(segname, "__TEXT\0\0\0\0\0\0\0\0\0", sizeof(segname)))
+-				text_ok = vmaddr == 0;
+-		}
+-		p += lc[1];
+-	}
+-	return uuid_ok && text_ok;
+-}
+-
+-// Whether the pinned image is the one loaded at base: verified once, then held to that address.
+-static int image_at(int index, uint64_t base)
+-{
+-	struct pinned_image* im = &images[index];
+-	uint64_t bound = __atomic_load_n(&im->bound, __ATOMIC_ACQUIRE);
+-
+-	if (bound != 0)
+-		return bound == base;
+-	if (!verify_image(im, base))
+-		return 0;
+-	__atomic_compare_exchange_n(&im->bound, &bound, base, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+-	return __atomic_load_n(&im->bound, __ATOMIC_ACQUIRE) == base;
+-}
+-
+-static const struct pinned_site* site_at(uint64_t pc, uint64_t* base_out, int* words_matched)
++// The pinned site whose words end at pc, or NULL. Only the words are compared here; which mapping
++// they are in is mldr's tpidrro_site_at.
++static const struct pinned_site* site_at(uint64_t pc)
+ {
+ 	for (int s = 0; s < 3; s++)
+ 	{
+ 		const struct pinned_site* site = &sites[s];
+ 		uint64_t load = site->first + 4 * (uint64_t) (site->nwords - 1);
+-		uint64_t base, first;
++		uint64_t first;
+ 		uint32_t words[4];
+ 
+ 		if (pc < load)
+ 			continue;
+-		base = pc - load;
+-		first = base + site->first;
++		first = pc - load + site->first;
+ 		if ((first >> 12) == (pc >> 12))
+ 		{
+ 			// on the page pc executes from, which is mapped
+@@ -286,24 +244,21 @@ static const struct pinned_site* site_at(uint64_t pc, uint64_t* base_out, int* w
+ 		}
+ 		else if (!read_self(first, words, 4 * (unsigned long) site->nwords))
+ 			continue;
+-		if (!same_bytes(words, site->words, 4 * (unsigned long) site->nwords))
+-			continue;
+-		*words_matched = 1;
+-		if (!image_at(site->image, base))
+-			continue;
+-		*base_out = base;
+-		return site;
++		if (same_bytes(words, site->words, 4 * (unsigned long) site->nwords))
++			return site;
+ 	}
+ 	return NULL;
+ }
+ 
+ // -1 when the fault was emulated, otherwise the reason it was not.
+-static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, int* site_out, uint64_t* tsd_out)
++static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, int* site_out, uint64_t* tsd_out,
++	uint64_t* image_out)
+ {
+ 	struct k_sigcontext* mc = &uc->uc_mcontext;
+ 	const struct pinned_site* site;
+-	uint64_t base, tpidrro, masked, expected, tsd, self;
+-	int words_matched = 0;
++	struct tpidrro_bound_site bound;
++	uint64_t tpidrro, masked, expected, tsd, self;
++	int status;
+ 
+ 	if (signum != K_SIGSEGV || info->si_signo != K_SIGSEGV)
+ 		return D_SIGNAL;
+@@ -311,9 +266,16 @@ static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, in
+ 		return D_SI_CODE;
+ 	if (mc->fault_address != (uint64_t) info->si_addr)
+ 		return D_CONTEXT;
+-	site = site_at(mc->pc, &base, &words_matched);
++	site = site_at(mc->pc);
+ 	if (site == NULL)
+-		return words_matched ? D_IMAGE : D_NO_SITE;
++		return D_NO_SITE;
++	status = _elfcalls->tpidrro_site_at(mc->pc, &bound);
++	if (status == TPIDRRO_SITE_OTHER_PROCESS)
++		return D_OTHER_PROCESS;
++	if (status == TPIDRRO_SITE_UNMAPPED || status == TPIDRRO_SITE_MAPPING_CHANGED)
++		return D_MAPPING_CHANGED;
++	if (status != 1 || bound.site != (int) (site - sites))
++		return D_NOT_PREBOUND;
+ 	tpidrro = read_tpidrro();
+ 	if (tpidrro != 0)
+ 		return D_TPIDRRO;
+@@ -340,6 +302,7 @@ static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, in
+ 	mc->regs[site->base_reg] = tsd & site->mask;
+ 	*site_out = (int) (site - sites);
+ 	*tsd_out = tsd;
++	*image_out = bound.image_base;
+ 	return -1;
+ }
+ 
+@@ -368,13 +331,13 @@ int tpidrro_emulation_handle(int linux_signum, void* info_v, void* uc_v)
+ {
+ 	struct k_siginfo* info = info_v;
+ 	struct k_ucontext* uc = uc_v;
+-	uint64_t t0, tsd = 0;
++	uint64_t t0, tsd = 0, image = 0;
+ 	int site = -1, reason;
+ 
+ 	if (!enabled || linux_signum != K_SIGSEGV)
+ 		return 0;
+ 	t0 = read_ticks();
+-	reason = emulate(linux_signum, info, uc, &site, &tsd);
++	reason = emulate(linux_signum, info, uc, &site, &tsd, &image);
+ 
+ 	if (reason < 0)
+ 	{
+@@ -388,7 +351,7 @@ int tpidrro_emulation_handle(int linux_signum, void* info_v, void* uc_v)
+ 		else if (__atomic_fetch_add(&t->hits[site], 1, __ATOMIC_RELAXED) == 0 && take_line())
+ 			__simple_fprintf(2, "darling: tpidrro-emulation hit site=%s tid=%d tsd=0x%llx pc=0x%llx addr=0x%llx image=0x%llx\n",
+ 				sites[site].name, t->tid, (unsigned long long) tsd, (unsigned long long) uc->uc_mcontext.pc,
+-				(unsigned long long) info->si_addr, (unsigned long long) images[sites[site].image].bound);
++				(unsigned long long) info->si_addr, (unsigned long long) image);
+ 		return 1;
+ 	}
+ 
+@@ -423,10 +386,23 @@ void tpidrro_emulation_from_applep(const char** applep)
+ 		__builtin_trap();
+ 	}
+ 
++	// mldr authenticates the pinned files and binds the sites to their live mappings now, outside
++	// any signal handler and before a fault can be handled; a site it does not bind is never emulated
++	for (int s = 0; s < 3; s++)
++	{
++		pins[s].image = sites[s].image;
++		pins[s].first = sites[s].first;
++		pins[s].nwords = sites[s].nwords;
++		for (int i = 0; i < 4; i++)
++			pins[s].words[i] = sites[s].words[i];
++	}
++	prebound = _elfcalls->tpidrro_prebind(images, 2, pins, 3);
++
+ 	enabled = 1;
+ 	__simple_fprintf(2, "darling: " MODE " on: TPIDRRO_EL0 is emulated only at 3 pinned sites in dyld_sim "
+ 		"BA544D9A-46AB-3C59-A00F-ABA1479D2079 (+0x35410, +0x3543c) and libdyld 2B7568E6-5EEE-33E0-B471-2FDAAE4FF448 "
+-		"(+0x15674), inside sigexc_handler; every other signal is handled as before\n");
++		"(+0x15674), inside sigexc_handler; %d of them prebound to authenticated runtime mappings; every other "
++		"signal is handled as before\n", prebound);
+ }
+ 
+ void tpidrro_emulation_report_exit(int status)

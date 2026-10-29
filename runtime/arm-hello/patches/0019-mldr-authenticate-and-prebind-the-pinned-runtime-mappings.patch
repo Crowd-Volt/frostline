@@ -1,0 +1,614 @@
+diff --git a/src/startup/mldr/CMakeLists.txt b/src/startup/mldr/CMakeLists.txt
+index 5e4271a..b67706e 100644
+--- a/src/startup/mldr/CMakeLists.txt
++++ b/src/startup/mldr/CMakeLists.txt
+@@ -21,6 +21,7 @@ set(mldr_sources
+ 	commpage.c
+ 	elfcalls/elfcalls.c
+ 	elfcalls/threads.c
++	elfcalls/tpidrro.c
+ )
+ 
+ add_executable(mldr ${mldr_sources})
+diff --git a/src/startup/mldr/elfcalls/elfcalls.c b/src/startup/mldr/elfcalls/elfcalls.c
+index eb8abd7..1342fc7 100644
+--- a/src/startup/mldr/elfcalls/elfcalls.c
++++ b/src/startup/mldr/elfcalls/elfcalls.c
+@@ -8,6 +8,7 @@
+ #include <unistd.h>
+ #include "elfcalls.h"
+ #include "threads.h"
++#include "tpidrro.h"
+ #include <sys/un.h>
+ #include <sys/socket.h>
+ #include <fcntl.h>
+@@ -149,4 +150,7 @@ void elfcalls_make(struct elf_calls* calls)
+ 	calls->darwin_tsd_get = darwin_tsd_get;
+ 
+ 	calls->darwin_thread_established = __darling_thread_established;
++
++	calls->tpidrro_prebind = tpidrro_prebind;
++	calls->tpidrro_site_at = tpidrro_site_at;
+ }
+diff --git a/src/startup/mldr/elfcalls/elfcalls.h b/src/startup/mldr/elfcalls/elfcalls.h
+index da15f9f..c623d3c 100644
+--- a/src/startup/mldr/elfcalls/elfcalls.h
++++ b/src/startup/mldr/elfcalls/elfcalls.h
+@@ -14,6 +14,43 @@ struct darling_thread_create_callbacks {
+ 
+ typedef const struct darling_thread_create_callbacks* darling_thread_create_callbacks_t;
+ 
++// arm-hello: the experimental TPIDRRO emulation's pins (libsystem_kernel tpidrro_emulation.c owns
++// them) and a pinned site mldr has bound to its image's live mapping; see tpidrro.c
++struct tpidrro_pin_image
++{
++	const char* name;
++	const char* root_path; // under the runtime root DYLD_ROOT_PATH names
++	uint8_t sha256[32];
++	uint8_t uuid[16];
++	uint32_t filetype;
++};
++
++struct tpidrro_pin_site
++{
++	int image;
++	uint64_t first;        // image offset of words[0]; __TEXT is at vmaddr 0 and file offset 0
++	uint32_t words[4];     // the last is the faulting load
++	int nwords;
++};
++
++struct tpidrro_bound_site
++{
++	int site;
++	uint64_t pc;           // the faulting load's address
++	uint64_t image_base;
++	uint64_t vma_start, vma_end, vma_offset, inode;
++	uint32_t dev_major, dev_minor;
++};
++
++// tpidrro_site_at's refusals
++enum
++{
++	TPIDRRO_SITE_NOT_PREBOUND = -1,
++	TPIDRRO_SITE_OTHER_PROCESS = -2,
++	TPIDRRO_SITE_UNMAPPED = -3,
++	TPIDRRO_SITE_MAPPING_CHANGED = -4,
++};
++
+ struct elf_calls
+ {
+ 	// ELF dynamic loader access
+@@ -82,6 +119,15 @@ struct elf_calls
+ 	// it (the main thread's: host dyld's _main_thread) and that thread's own TSD base; 0 when
+ 	// there is none. Signal-safe; the experimental TPIDRRO emulation's identity check (threads.c)
+ 	int (*darwin_thread_established)(void** pthread, void** tsd);
++
++	// arm-hello: the experimental TPIDRRO emulation's pinned images. tpidrro_prebind runs once,
++	// outside any signal handler, before the emulation is on: it authenticates each pinned file
++	// and binds the sites to the image's live mapping, returning how many sites it bound.
++	// tpidrro_site_at is signal-safe: 1 and *out when pc is a bound site whose mapping the
++	// kernel still reports unchanged, otherwise a TPIDRRO_SITE_* refusal
++	int (*tpidrro_prebind)(const struct tpidrro_pin_image* images, int nimages,
++		const struct tpidrro_pin_site* sites, int nsites);
++	int (*tpidrro_site_at)(uint64_t pc, struct tpidrro_bound_site* out);
+ };
+ 
+ #endif
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+new file mode 100644
+index 0000000..8638ad5
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -0,0 +1,469 @@
++// arm-hello: the experimental TPIDRRO emulation's pinned runtime images, authenticated and bound to
++// their live mappings by mldr, outside any signal handler.
++//
++// libsystem_kernel owns the pins (tpidrro_emulation.c). It calls tpidrro_prebind once, in
++// mach_driver_init, before it turns the emulation on and so before any fault is handled. For each
++// pinned image, tpidrro_prebind:
++//   - opens <runtime root>/<root path>, the runtime root being the Linux path of the
++//     DYLD_ROOT_PATH mldr started with, which must be one path under /Volumes/SystemRoot. It
++//     requires a regular file whose SHA-256 is the pinned one, with the pinned arm64 Mach-O file
++//     type and UUID, __TEXT at vmaddr 0 and file offset 0, and every pinned site's words in __TEXT;
++//   - reads /proc/self/maps and requires exactly one mapping of that file (device and inode) at
++//     file offset 0 that is private, readable and executable and not writable: the image's
++//     __TEXT, as the loader mapped it. In that mapping the header, file type, UUID and every
++//     site's words must again be the pinned ones;
++//   - binds each of its sites: the site's address, and that mapping's start, end, offset,
++//     device and inode, which the kernel must report for the address too (PROCMAP_QUERY).
++// An image that fails any of these binds nothing, and the reason is written to stderr.
++//
++// tpidrro_site_at, called from the SIGSEGV handler, accepts a pc only when it is a bound site's
++// address, in the process that bound it, and the kernel still reports exactly the bound mapping
++// there, readable and executable and neither writable nor shared. That takes one PROCMAP_QUERY
++// ioctl on a /proc/self/maps descriptor tpidrro_prebind opened. A mapping that was removed,
++// replaced, split or made writable is refused, and so is anything mapped later, including another
++// mapping of the same file. tpidrro_site_at allocates nothing and takes no lock.
++
++#include "tpidrro.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <sys/types.h>
++#include <unistd.h>
++
++#define SYSTEM_ROOT "/Volumes/SystemRoot"
++#define MAX_IMAGES 2
++#define MAX_SITES 3
++
++// Linux 6.11 UAPI (include/uapi/linux/fs.h); the build's kernel headers predate it
++struct procmap_query
++{
++	uint64_t size;
++	uint64_t query_flags;
++	uint64_t query_addr;
++	uint64_t vma_start;
++	uint64_t vma_end;
++	uint64_t vma_flags;
++	uint64_t vma_page_size;
++	uint64_t vma_offset;
++	uint64_t inode;
++	uint32_t dev_major;
++	uint32_t dev_minor;
++	uint32_t vma_name_size;
++	uint32_t build_id_size;
++	uint64_t vma_name_addr;
++	uint64_t build_id_addr;
++};
++#define PROCMAP_QUERY _IOWR('f', 17, struct procmap_query)
++enum { VMA_READABLE = 1, VMA_WRITABLE = 2, VMA_EXECUTABLE = 4, VMA_SHARED = 8 };
++
++static char runtime_root[PATH_MAX];
++static const char* runtime_root_problem = "the emulation is off";
++static struct tpidrro_bound_site bound[MAX_SITES];
++static int bound_count; // published with a release store once bound[] is written
++static int maps_fd = -1;
++static pid_t bound_pid;
++static int prebind_done;
++static int prebind_result;
++
++void tpidrro_set_runtime_root(const char* dyld_root_path)
++{
++	runtime_root[0] = '\0';
++	if (dyld_root_path == NULL)
++		runtime_root_problem = "DYLD_ROOT_PATH is not set";
++	else if (strchr(dyld_root_path, ':') != NULL)
++		runtime_root_problem = "DYLD_ROOT_PATH names more than one path";
++	else if (strncmp(dyld_root_path, SYSTEM_ROOT "/", sizeof(SYSTEM_ROOT)) != 0)
++		runtime_root_problem = "DYLD_ROOT_PATH is not under " SYSTEM_ROOT;
++	else if (realpath(dyld_root_path + sizeof(SYSTEM_ROOT) - 1, runtime_root) == NULL)
++	{
++		runtime_root[0] = '\0';
++		runtime_root_problem = "DYLD_ROOT_PATH does not resolve";
++	}
++	else
++		runtime_root_problem = NULL;
++}
++
++// ---- SHA-256 (FIPS 180-4) ------------------------------------------------------------------------
++static const uint32_t sha256_k[64] = {
++	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++};
++
++static uint32_t ror32(uint32_t x, int n)
++{
++	return (x >> n) | (x << (32 - n));
++}
++
++static void sha256_block(uint32_t h[8], const uint8_t* p)
++{
++	uint32_t w[64], a, b, c, d, e, f, g, k;
++
++	for (int i = 0; i < 16; i++)
++		w[i] = (uint32_t) p[4 * i] << 24 | (uint32_t) p[4 * i + 1] << 16 | (uint32_t) p[4 * i + 2] << 8 | p[4 * i + 3];
++	for (int i = 16; i < 64; i++)
++	{
++		uint32_t s0 = ror32(w[i - 15], 7) ^ ror32(w[i - 15], 18) ^ (w[i - 15] >> 3);
++		uint32_t s1 = ror32(w[i - 2], 17) ^ ror32(w[i - 2], 19) ^ (w[i - 2] >> 10);
++		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
++	}
++	a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4]; f = h[5]; g = h[6]; k = h[7];
++	for (int i = 0; i < 64; i++)
++	{
++		uint32_t t1 = k + (ror32(e, 6) ^ ror32(e, 11) ^ ror32(e, 25)) + ((e & f) ^ (~e & g)) + sha256_k[i] + w[i];
++		uint32_t t2 = (ror32(a, 2) ^ ror32(a, 13) ^ ror32(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
++		k = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
++	}
++	h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
++}
++
++static void sha256(const uint8_t* data, size_t len, uint8_t out[32])
++{
++	uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
++	uint8_t tail[128] = { 0 };
++	size_t full = len - len % 64, rest = len - full, tail_len = rest < 56 ? 64 : 128;
++	uint64_t bits = (uint64_t) len * 8;
++
++	for (size_t off = 0; off < full; off += 64)
++		sha256_block(h, data + off);
++	memcpy(tail, data + full, rest);
++	tail[rest] = 0x80;
++	for (int i = 0; i < 8; i++)
++		tail[tail_len - 1 - i] = (uint8_t) (bits >> (8 * i));
++	for (size_t off = 0; off < tail_len; off += 64)
++		sha256_block(h, tail + off);
++	for (int i = 0; i < 8; i++)
++	{
++		out[4 * i] = (uint8_t) (h[i] >> 24);
++		out[4 * i + 1] = (uint8_t) (h[i] >> 16);
++		out[4 * i + 2] = (uint8_t) (h[i] >> 8);
++		out[4 * i + 3] = (uint8_t) h[i];
++	}
++}
++
++// ---- outside the handler -------------------------------------------------------------------------
++static uint8_t* read_all(int fd, size_t* size)
++{
++	size_t cap = 1 << 16, len = 0;
++	uint8_t* buf = malloc(cap);
++
++	while (buf != NULL)
++	{
++		ssize_t n;
++
++		if (len == cap)
++		{
++			uint8_t* bigger = realloc(buf, cap * 2);
++			if (bigger == NULL)
++				break;
++			buf = bigger;
++			cap *= 2;
++		}
++		n = read(fd, buf + len, cap - len);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n < 0)
++			break;
++		if (n == 0)
++		{
++			*size = len;
++			return buf;
++		}
++		len += (size_t) n;
++	}
++	free(buf);
++	return NULL;
++}
++
++// Whether the 64-bit arm64 Mach-O image whose first size bytes are at p has the pinned file type
++// and UUID and a __TEXT segment at vmaddr 0 and file offset 0; *text_size gets __TEXT's file size
++static int macho_matches(const uint8_t* p, uint64_t size, const struct tpidrro_pin_image* pin, uint64_t* text_size)
++{
++	uint32_t magic, cputype, filetype, ncmds, sizeofcmds, off = 32;
++	int uuid_ok = 0;
++
++	*text_size = 0;
++	if (size < 32)
++		return 0;
++	memcpy(&magic, p, 4);
++	memcpy(&cputype, p + 4, 4);
++	memcpy(&filetype, p + 12, 4);
++	memcpy(&ncmds, p + 16, 4);
++	memcpy(&sizeofcmds, p + 20, 4);
++	if (magic != 0xfeedfacf || cputype != 0x0100000c || filetype != pin->filetype || sizeofcmds > size - 32)
++		return 0;
++	for (uint32_t i = 0; i < ncmds; i++)
++	{
++		uint32_t cmd, cmdsize;
++
++		if ((uint64_t) off + 8 > 32 + (uint64_t) sizeofcmds)
++			return 0;
++		memcpy(&cmd, p + off, 4);
++		memcpy(&cmdsize, p + off + 4, 4);
++		if (cmdsize < 8 || (uint64_t) off + cmdsize > 32 + (uint64_t) sizeofcmds)
++			return 0;
++		if (cmd == 0x1b /* LC_UUID */ && cmdsize == 24)
++			uuid_ok = memcmp(p + off + 8, pin->uuid, 16) == 0;
++		else if (cmd == 0x19 /* LC_SEGMENT_64 */ && cmdsize >= 72 && memcmp(p + off + 8, "__TEXT\0\0\0\0\0\0\0\0\0", 16) == 0)
++		{
++			uint64_t vmaddr, fileoff, filesize;
++
++			memcpy(&vmaddr, p + off + 24, 8);
++			memcpy(&fileoff, p + off + 40, 8);
++			memcpy(&filesize, p + off + 48, 8);
++			if (vmaddr != 0 || fileoff != 0)
++				return 0;
++			*text_size = filesize;
++		}
++		off += cmdsize;
++	}
++	return uuid_ok && *text_size != 0;
++}
++
++// Whether every site of image has its pinned words in the first text_size bytes at text
++static int sites_match(const uint8_t* text, uint64_t text_size, int image, const struct tpidrro_pin_site* sites, int nsites)
++{
++	for (int s = 0; s < nsites; s++)
++	{
++		uint64_t len = 4 * (uint64_t) sites[s].nwords;
++
++		if (sites[s].image != image)
++			continue;
++		if (sites[s].nwords < 1 || sites[s].nwords > 4 || sites[s].first > text_size || len > text_size - sites[s].first
++				|| memcmp(text + sites[s].first, sites[s].words, len) != 0)
++			return 0;
++	}
++	return 1;
++}
++
++static void hex(const uint8_t* p, int n, char* out)
++{
++	for (int i = 0; i < n; i++)
++		snprintf(out + 2 * i, 3, "%02x", p[i]);
++}
++
++// The file of one pinned image: authenticated, or the reason it is not
++static const char* authenticate(const struct tpidrro_pin_image* pin, int image, const struct tpidrro_pin_site* sites,
++		int nsites, char* path, struct stat* st, uint64_t* text_size)
++{
++	char joined[PATH_MAX];
++	uint8_t digest[32];
++	uint8_t* data;
++	size_t size;
++	int fd, ok;
++
++	if (snprintf(joined, sizeof(joined), "%s/%s", runtime_root, pin->root_path) >= (int) sizeof(joined))
++		return "path_too_long";
++	if (realpath(joined, path) == NULL)
++		return "no_file";
++	if (strncmp(path, runtime_root, strlen(runtime_root)) != 0 || path[strlen(runtime_root)] != '/')
++		return "outside_runtime_root";
++	fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0)
++		return "open";
++	if (fstat(fd, st) != 0 || !S_ISREG(st->st_mode))
++	{
++		close(fd);
++		return "not_a_regular_file";
++	}
++	data = read_all(fd, &size);
++	close(fd);
++	if (data == NULL)
++		return "read";
++	sha256(data, size, digest);
++	if (memcmp(digest, pin->sha256, 32) != 0)
++		ok = 0;
++	else
++		ok = (uint64_t) size == (uint64_t) st->st_size;
++	if (!ok)
++	{
++		free(data);
++		return "sha256";
++	}
++	ok = macho_matches(data, size, pin, text_size) && sites_match(data, *text_size, image, sites, nsites);
++	free(data);
++	return ok ? NULL : "file_header_or_words";
++}
++
++// The one loader mapping of the authenticated file's __TEXT, or the reason there is none
++static const char* find_mapping(const char* maps, const struct stat* st, uint64_t* start, uint64_t* end)
++{
++	int found = 0;
++
++	for (const char* line = maps; *line != '\0'; )
++	{
++		const char* next = strchr(line, '\n');
++		uint64_t s, e, off, inode;
++		unsigned major_dev, minor_dev;
++		char perms[5];
++
++		if (sscanf(line, "%" SCNx64 "-%" SCNx64 " %4s %" SCNx64 " %x:%x %" SCNu64, &s, &e, perms, &off,
++				&major_dev, &minor_dev, &inode) == 7
++				&& major_dev == major(st->st_dev) && minor_dev == minor(st->st_dev) && inode == (uint64_t) st->st_ino
++				&& off == 0 && strcmp(perms, "r-xp") == 0)
++		{
++			*start = s;
++			*end = e;
++			found++;
++		}
++		if (next == NULL)
++			break;
++		line = next + 1;
++	}
++	if (found == 0)
++		return "not_mapped";
++	return found == 1 ? NULL : "mapped_more_than_once";
++}
++
++static int query(uint64_t addr, struct procmap_query* q)
++{
++	memset(q, 0, sizeof(*q));
++	q->size = sizeof(*q);
++	q->query_addr = addr;
++	return ioctl(maps_fd, PROCMAP_QUERY, q);
++}
++
++static int same_mapping(const struct procmap_query* q, const struct tpidrro_bound_site* b)
++{
++	return q->vma_start == b->vma_start && q->vma_end == b->vma_end && q->vma_offset == b->vma_offset
++		&& q->inode == b->inode && q->dev_major == b->dev_major && q->dev_minor == b->dev_minor
++		&& (q->vma_flags & (VMA_READABLE | VMA_WRITABLE | VMA_EXECUTABLE | VMA_SHARED)) == (VMA_READABLE | VMA_EXECUTABLE);
++}
++
++int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const struct tpidrro_pin_site* sites, int nsites)
++{
++	struct tpidrro_bound_site staged[MAX_SITES];
++	int nstaged = 0, fd;
++	uint8_t* maps;
++	size_t maps_size;
++
++	// once, from mach_driver_init on the main thread before any other thread exists
++	if (prebind_done)
++		return prebind_result;
++	prebind_done = 1;
++	if (nimages < 0 || nimages > MAX_IMAGES || nsites < 0 || nsites > MAX_SITES)
++	{
++		fprintf(stderr, "darling: tpidrro-emulation not prebound: more pins than mldr holds\n");
++		return 0;
++	}
++	if (runtime_root_problem != NULL)
++	{
++		fprintf(stderr, "darling: tpidrro-emulation not prebound: %s\n", runtime_root_problem);
++		return 0;
++	}
++	fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
++	maps = fd < 0 ? NULL : read_all(fd, &maps_size);
++	if (fd >= 0)
++		close(fd);
++	maps_fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
++	if (maps == NULL || maps_fd < 0)
++	{
++		fprintf(stderr, "darling: tpidrro-emulation not prebound: cannot read /proc/self/maps\n");
++		free(maps);
++		return 0;
++	}
++	maps[maps_size > 0 ? maps_size - 1 : 0] = '\0'; // the last byte is the final newline
++	bound_pid = getpid();
++
++	for (int i = 0; i < nimages; i++)
++	{
++		const struct tpidrro_pin_image* pin = &images[i];
++		char path[PATH_MAX], digest[65];
++		struct stat st;
++		uint64_t text_size, start = 0, end = 0, mem_text_size;
++		struct procmap_query q;
++		int first = nstaged;
++		const char* why = authenticate(pin, i, sites, nsites, path, &st, &text_size);
++
++		if (why == NULL)
++			why = find_mapping((const char*) maps, &st, &start, &end);
++		if (why == NULL && (!macho_matches((const uint8_t*) start, end - start, pin, &mem_text_size)
++				|| mem_text_size != text_size
++				|| !sites_match((const uint8_t*) start, text_size < end - start ? text_size : end - start, i, sites, nsites)))
++			why = "mapped_header_or_words";
++		for (int s = 0; why == NULL && s < nsites; s++)
++		{
++			struct tpidrro_bound_site* b = &staged[nstaged];
++
++			if (sites[s].image != i)
++				continue;
++			b->site = s;
++			b->pc = start + sites[s].first + 4 * (uint64_t) (sites[s].nwords - 1);
++			b->image_base = start;
++			b->vma_start = start;
++			b->vma_end = end;
++			b->vma_offset = 0;
++			b->inode = (uint64_t) st.st_ino;
++			b->dev_major = major(st.st_dev);
++			b->dev_minor = minor(st.st_dev);
++			if (b->pc + 4 > end)
++				why = "site_outside_mapping";
++			else if (query(b->pc, &q) != 0)
++				why = "procmap_query";
++			else if (!same_mapping(&q, b))
++				why = "procmap_query_disagrees";
++			else
++				nstaged++;
++		}
++		if (why != NULL)
++		{
++			nstaged = first;
++			fprintf(stderr, "darling: tpidrro-emulation not prebound image=%s reason=%s\n", pin->name, why);
++			continue;
++		}
++		hex(pin->sha256, 32, digest);
++		fprintf(stderr, "darling: tpidrro-emulation prebound image=%s path=%s sha256=%s dev=%u:%u inode=%" PRIu64
++			" base=0x%" PRIx64 " vma=0x%" PRIx64 "-0x%" PRIx64 " offset=0x0 perms=r-xp\n", pin->name, path, digest,
++			major(st.st_dev), minor(st.st_dev), (uint64_t) st.st_ino, start, start, end);
++		for (int s = first; s < nstaged; s++)
++			fprintf(stderr, "darling: tpidrro-emulation prebound site=%d image=%s pc=0x%" PRIx64 "\n", staged[s].site,
++				pin->name, staged[s].pc);
++	}
++	free(maps);
++
++	memcpy(bound, staged, sizeof(staged[0]) * (size_t) nstaged);
++	__atomic_store_n(&bound_count, nstaged, __ATOMIC_RELEASE);
++	prebind_result = nstaged;
++	return nstaged;
++}
++
++// ---- in the handler ------------------------------------------------------------------------------
++int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out)
++{
++	int n = __atomic_load_n(&bound_count, __ATOMIC_ACQUIRE);
++	const struct tpidrro_bound_site* b = NULL;
++	struct procmap_query q;
++
++	for (int i = 0; i < n; i++)
++	{
++		if (bound[i].pc == pc)
++		{
++			b = &bound[i];
++			break;
++		}
++	}
++	if (b == NULL)
++		return TPIDRRO_SITE_NOT_PREBOUND;
++	// a fork child inherits the descriptor, which still reads its parent's mappings
++	if (getpid() != bound_pid)
++		return TPIDRRO_SITE_OTHER_PROCESS;
++	if (query(pc, &q) != 0)
++		return TPIDRRO_SITE_UNMAPPED;
++	if (!same_mapping(&q, b))
++		return TPIDRRO_SITE_MAPPING_CHANGED;
++	*out = *b;
++	return 1;
++}
+diff --git a/src/startup/mldr/elfcalls/tpidrro.h b/src/startup/mldr/elfcalls/tpidrro.h
+new file mode 100644
+index 0000000..ce17fbf
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/tpidrro.h
+@@ -0,0 +1,15 @@
++#ifndef _MLDR_TPIDRRO_H_
++#define _MLDR_TPIDRRO_H_
++
++// arm-hello: the experimental TPIDRRO emulation's authenticated, prebound runtime images; see tpidrro.c
++
++#include "elfcalls.h"
++
++// Records the runtime root from DYLD_ROOT_PATH as mldr starts; called only with the emulation on
++void tpidrro_set_runtime_root(const char* dyld_root_path);
++
++int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages,
++	const struct tpidrro_pin_site* sites, int nsites);
++int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out);
++
++#endif
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index f67f0a6..fd72f5a 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -35,6 +35,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+ #include "commpage.h"
+ #include "loader.h"
+ #include "elfcalls/threads.h"
++#include "elfcalls/tpidrro.h"
+ #include <sys/resource.h>
+ #include <sys/prctl.h>
+ #include <sys/socket.h>
+@@ -299,6 +300,9 @@ int main(int argc, char** argv, char** envp)
+ 	// (__pthread_init: "libpthread.a in dyld owns the main thread structure itself").
+ 	if (mldr_load_results.tpidrro_emulation != NULL)
+ 	{
++		// arm-hello: where the pinned runtime images are authenticated from (elfcalls/tpidrro.c)
++		tpidrro_set_runtime_root(getenv("DYLD_ROOT_PATH"));
++
+ 		if (mldr_load_results.dyld_main_thread != 0)
+ 			__darling_thread_establish_main((void*) mldr_load_results.dyld_main_thread);
+ 		else

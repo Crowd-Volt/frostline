@@ -1,0 +1,252 @@
+diff --git a/src/startup/mldr/elfcalls/elfcalls.c b/src/startup/mldr/elfcalls/elfcalls.c
+index da21041..eb8abd7 100644
+--- a/src/startup/mldr/elfcalls/elfcalls.c
++++ b/src/startup/mldr/elfcalls/elfcalls.c
+@@ -147,4 +147,6 @@ void elfcalls_make(struct elf_calls* calls)
+ 
+ 	calls->darwin_tsd_set = darwin_tsd_set;
+ 	calls->darwin_tsd_get = darwin_tsd_get;
++
++	calls->darwin_thread_established = __darling_thread_established;
+ }
+diff --git a/src/startup/mldr/elfcalls/elfcalls.h b/src/startup/mldr/elfcalls/elfcalls.h
+index 216d74c..da15f9f 100644
+--- a/src/startup/mldr/elfcalls/elfcalls.h
++++ b/src/startup/mldr/elfcalls/elfcalls.h
+@@ -77,6 +77,11 @@ struct elf_calls
+ 	// thread; libsystem_kernel uses these on arm64 only (see elfcalls.c)
+ 	void (*darwin_tsd_set)(void* base);
+ 	void* (*darwin_tsd_get)(void);
++
++	// arm-hello: the Darwin thread mldr established for the calling native thread when it created
++	// it (the main thread's: host dyld's _main_thread) and that thread's own TSD base; 0 when
++	// there is none. Signal-safe; the experimental TPIDRRO emulation's identity check (threads.c)
++	int (*darwin_thread_established)(void** pthread, void** tsd);
+ };
+ 
+ #endif
+diff --git a/src/startup/mldr/elfcalls/threads.c b/src/startup/mldr/elfcalls/threads.c
+index 5fb0147..22bea6d 100644
+--- a/src/startup/mldr/elfcalls/threads.c
++++ b/src/startup/mldr/elfcalls/threads.c
+@@ -49,6 +49,14 @@ static __thread size_t t_freesize;
+ static __thread int t_server_socket = -1;
+ static __thread darling_thread_create_callbacks_t t_callbacks = NULL;
+ 
++// arm-hello: the Darwin thread (libpthread's pthread_t) this native thread was created to run, for
++// the experimental TPIDRRO emulation's identity check. mldr sets it where it acts as the kernel:
++// for a new thread in darling_thread_entry, before the thread's TSD base is first set, and for
++// the main thread from host dyld's symbol table before dyld runs (__darling_thread_establish_main).
++// thread_set_tsd_base can later point the TSD base anywhere; this stays the thread's own pthread_t
++// until the thread terminates.
++static __thread dthread_t t_established = NULL;
++
+ typedef void (*thread_ep)(void**, int, ...);
+ struct arg_struct
+ {
+@@ -229,6 +237,7 @@ static void* darling_thread_entry(void* p)
+ 
+ 	// libpthread now expects the kernel to set the TSD
+ 	// so, since we're pretending to be the kernel handling threads...
++	t_established = dthread;
+ 	args.callbacks->thread_set_tsd_base(&dthread->tsd[0], 0);
+ 	*flags |= args.is_workqueue ? DWQ_FLAG_THREAD_TSD_BASE_SET : DTHREAD_START_TSD_BASE_SET;
+ 
+@@ -346,11 +355,33 @@ static void* darling_thread_entry(void* p)
+ 	__builtin_unreachable();
+ }
+ 
++void __darling_thread_establish_main(void* pthread)
++{
++	t_established = pthread;
++}
++
++// arm-hello: the calling native thread's established Darwin thread and the TSD base it was
++// established with (&pthread->tsd[0]); 0 when there is none. One load relative to TPIDR_EL0:
++// no lock, no allocation and no system call, safe in a signal handler.
++int __darling_thread_established(void** pthread, void** tsd)
++{
++	dthread_t thread = t_established;
++
++	if (thread == NULL)
++		return 0;
++	*pthread = thread;
++	*tsd = &thread->tsd[0];
++	return 1;
++}
++
+ int __darling_thread_terminate(void* stackaddr,
+ 				unsigned long freesize, unsigned long pthobj_size)
+ {
+ 	int checkout_result = 0;
+ 
++	// arm-hello: the Darwin thread is ending; nothing on this native thread is established any more
++	t_established = NULL;
++
+ 	if (t_server_socket != -1) {
+ 		checkout_result = dserver_rpc_explicit_checkout(t_server_socket, -1, false);
+ 	} else {
+diff --git a/src/startup/mldr/elfcalls/threads.h b/src/startup/mldr/elfcalls/threads.h
+index dd0a4af..41aaf61 100644
+--- a/src/startup/mldr/elfcalls/threads.h
++++ b/src/startup/mldr/elfcalls/threads.h
+@@ -35,6 +35,9 @@ int __darling_thread_terminate(void* stackaddr,
+ void* __darling_thread_get_stack(void);
+ int __darling_thread_rpc_socket(void);
+ void __darling_thread_rpc_socket_refresh(void);
++// arm-hello: the experimental TPIDRRO emulation's thread identity; see threads.c
++void __darling_thread_establish_main(void* pthread);
++int __darling_thread_established(void** pthread, void** tsd);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/src/startup/mldr/loader.c b/src/startup/mldr/loader.c
+index 120e08a..595eaeb 100644
+--- a/src/startup/mldr/loader.c
++++ b/src/startup/mldr/loader.c
+@@ -62,6 +62,9 @@ void FUNCTION_NAME(int fd, bool expect_dylinker, struct load_results* lr)
+ 	bool pie = false;
+ 	uint32_t fat_offset;
+ 	void* tmp_map_base = NULL;
++#ifdef GEN_64BIT
++	struct symtab_command* symtab = NULL;
++#endif
+ 
+ 	if (!expect_dylinker)
+ 	{
+@@ -371,11 +374,25 @@ no_slide:
+ 				}
+ 				break;
+ 			}
++#ifdef GEN_64BIT
++			case LC_SYMTAB:
++			{
++				if (expect_dylinker)
++					symtab = (struct symtab_command*) lc;
++				break;
++			}
++#endif
+ 		}
+ 
+ 		p += lc->cmdsize;
+ 	}
+ 
++#ifdef GEN_64BIT
++	// arm-hello: the experimental TPIDRRO emulation's main-thread identity, before dyld runs
++	if (expect_dylinker && lr->tpidrro_emulation != NULL)
++		lr->dyld_main_thread = symtab != NULL ? dylinker_symbol(fd, fat_offset, symtab, "__main_thread", slide) : 0;
++#endif
++
+ 	if (header.filetype == MH_EXECUTE)
+ 		lr->mh = (uintptr_t) mappedHeader;
+ 	if (entryPoint && !lr->entry_point)
+diff --git a/src/startup/mldr/loader.h b/src/startup/mldr/loader.h
+index 5702700..e8077b6 100644
+--- a/src/startup/mldr/loader.h
++++ b/src/startup/mldr/loader.h
+@@ -27,6 +27,9 @@ struct load_results {
+ 	const char* host_profile;
+ 	// arm-hello: experimental mode from __mldr_tpidrro_emulation, passed on in applep; NULL when off
+ 	const char* tpidrro_emulation;
++	// arm-hello: with that mode, where host dyld's _main_thread (its libpthread's main thread
++	// structure) is mapped, from dyld's symbol table; 0 when not exactly one such symbol
++	unsigned long dyld_main_thread;
+ 
+ 	size_t argc;
+ 	size_t envc;
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index c01b4e6..f67f0a6 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -34,6 +34,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+ #include <endian.h>
+ #include "commpage.h"
+ #include "loader.h"
++#include "elfcalls/threads.h"
+ #include <sys/resource.h>
+ #include <sys/prctl.h>
+ #include <sys/socket.h>
+@@ -94,6 +95,8 @@ static bool is_kernel_at_least(int major, int minor);
+ static void* compatible_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+ #if defined(__x86_64__) || defined(__aarch64__)
+ static void setup_stack64(const char* filepath, struct load_results* lr);
++static unsigned long dylinker_symbol(int fd, uint32_t fat_offset, const struct symtab_command* symtab,
++		const char* name, uintptr_t slide);
+ #endif
+ static void setup_stack32(const char* filepath, struct load_results* lr);
+ 
+@@ -291,6 +294,18 @@ int main(int argc, char** argv, char** envp)
+ 
+ 	__mldr_main_stack_top = (void*)mldr_load_results.stack_top;
+ 
++	// arm-hello: the main thread's Darwin thread is host dyld's _main_thread. dyld's libpthread
++	// makes it the first TSD base (_pthread_set_self_dyld) and libSystem's libpthread adopts it
++	// (__pthread_init: "libpthread.a in dyld owns the main thread structure itself").
++	if (mldr_load_results.tpidrro_emulation != NULL)
++	{
++		if (mldr_load_results.dyld_main_thread != 0)
++			__darling_thread_establish_main((void*) mldr_load_results.dyld_main_thread);
++		else
++			fprintf(stderr, "darling: tpidrro-emulation: host dyld has no single __main_thread symbol; "
++				"the main thread has no established Darwin thread\n");
++	}
++
+ 	start_thread(&mldr_load_results);
+ 
+ 	__builtin_unreachable();
+@@ -476,6 +491,55 @@ static void load_fat(int fd, cpu_type_t forced_arch, bool expect_dylinker, char*
+ #include "stack.c"
+ #undef GEN_32BIT
+ 
++#if defined(__x86_64__) || defined(__aarch64__)
++// arm-hello: where one symbol of the dynamic linker being loaded is mapped, from the linker's own
++// symbol table (nlist_64 entries and string table read from the file); 0 unless exactly one
++// defined, non-debugging symbol has that name
++static unsigned long dylinker_symbol(int fd, uint32_t fat_offset, const struct symtab_command* symtab,
++		const char* name, uintptr_t slide)
++{
++	struct nlist_64_entry
++	{
++		uint32_t n_strx;
++		uint8_t n_type;
++		uint8_t n_sect;
++		uint16_t n_desc;
++		uint64_t n_value;
++	};
++	enum { NLIST_N_STAB = 0xe0, NLIST_N_TYPE = 0x0e, NLIST_N_SECT = 0x0e };
++
++	const size_t name_size = strlen(name) + 1;
++	struct nlist_64_entry* symbols = malloc((size_t) symtab->nsyms * sizeof(*symbols));
++	char* strings = malloc(symtab->strsize);
++	unsigned long found = 0;
++	int matches = 0;
++
++	if (symbols == NULL || strings == NULL
++			|| pread(fd, symbols, (size_t) symtab->nsyms * sizeof(*symbols), fat_offset + symtab->symoff)
++				!= (ssize_t) ((size_t) symtab->nsyms * sizeof(*symbols))
++			|| pread(fd, strings, symtab->strsize, fat_offset + symtab->stroff) != (ssize_t) symtab->strsize)
++		goto out;
++
++	for (uint32_t i = 0; i < symtab->nsyms; i++)
++	{
++		const struct nlist_64_entry* s = &symbols[i];
++
++		if ((s->n_type & NLIST_N_STAB) != 0 || (s->n_type & NLIST_N_TYPE) != NLIST_N_SECT)
++			continue;
++		if (s->n_strx >= symtab->strsize || symtab->strsize - s->n_strx < name_size
++				|| memcmp(strings + s->n_strx, name, name_size) != 0)
++			continue;
++		found = s->n_value + slide;
++		matches++;
++	}
++
++out:
++	free(symbols);
++	free(strings);
++	return matches == 1 ? found : 0;
++}
++#endif
++
+ int native_prot(int prot)
+ {
+ 	int protOut = 0;

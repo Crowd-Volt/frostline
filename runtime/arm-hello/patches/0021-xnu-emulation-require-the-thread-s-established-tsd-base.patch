@@ -1,0 +1,146 @@
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+index 7de6ba4..6c7b006 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -32,10 +32,16 @@
+ //     sequence's mask;
+ //   - for __tlv_get_addr, x16 equals the 32-bit key at [x0 + 8] that the sequence loaded;
+ //   - si_addr equals the address the load computed from those registers;
+-//   - the calling thread has its own base, the value it last passed to sys_thread_set_tsd_base
+-//     (what XNU would have put in TPIDRRO_EL0), which sys_thread_lookup_tsd_base reads from
+-//     mldr's thread-local storage: non-NULL, 8-byte aligned, unchanged by the sequence's mask,
+-//     and readable with a non-zero self slot (TSD slot 0).
++//   - the calling native thread has an established Darwin thread: the pthread_t mldr created it
++//     for (darling_thread_entry, where mldr sets a new thread's first TSD base as XNU's
++//     bsdthread_create does) or, for the main thread, host dyld's _main_thread, which mldr finds
++//     in dyld's symbol table before dyld runs and which libSystem's libpthread adopts. Its
++//     current base, the value it last passed to sys_thread_set_tsd_base (what XNU would have put
++//     in TPIDRRO_EL0, read from mldr's thread-local storage), must be exactly that thread's own
++//     TSD base (&pthread->tsd[0]), whose self slot (TSD slot 0) names that thread. A base set to
++//     anything else, such as another live thread's base or a page whose slots look valid, is
++//     refused however plausible its contents. The base is also 8-byte aligned and unchanged by
++//     the sequence's mask.
+ // Then the base register gets that thread's base, masked as the code masks it, and sigexc_handler
+ // returns, so the unchanged load runs again. Nothing is skipped and no value is invented. Any
+ // other fault, and any fault where one fact fails, is handled by sigexc_handler as before.
+@@ -141,13 +147,14 @@ static const struct pinned_site sites[3] = {
+ enum
+ {
+ 	D_SIGNAL, D_SI_CODE, D_CONTEXT, D_NO_SITE, D_NOT_PREBOUND, D_OTHER_PROCESS, D_MAPPING_CHANGED,
+-	D_TPIDRRO, D_BASE_REGISTER, D_INDEX, D_ADDRESS, D_NO_TSD_BASE, D_BAD_TSD_BASE, D_COUNT
++	D_TPIDRRO, D_BASE_REGISTER, D_INDEX, D_ADDRESS, D_NO_THREAD, D_NO_TSD_BASE, D_FOREIGN_TSD_BASE,
++	D_BAD_TSD_BASE, D_COUNT
+ };
+ 
+ static const char* const decline_names[D_COUNT] = {
+ 	"signal", "si_code", "context", "no_pinned_site", "image_not_prebound", "other_process",
+-	"mapping_changed", "tpidrro_not_zero", "base_register", "index", "address", "no_tsd_base",
+-	"bad_tsd_base",
++	"mapping_changed", "tpidrro_not_zero", "base_register", "index", "address", "no_established_thread",
++	"no_tsd_base", "tsd_not_established", "bad_tsd_base",
+ };
+ 
+ struct thread_hits
+@@ -155,6 +162,7 @@ struct thread_hits
+ 	uint64_t tp;   // TPIDR_EL0, the Linux thread pointer
+ 	int tid;       // Linux tid
+ 	uint64_t tsd;  // the base used at the first hit
++	uint64_t thread; // the established Darwin thread (pthread_t) at the first hit
+ 	uint64_t hits[3];
+ };
+ 
+@@ -252,12 +260,14 @@ static const struct pinned_site* site_at(uint64_t pc)
+ 
+ // -1 when the fault was emulated, otherwise the reason it was not.
+ static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, int* site_out, uint64_t* tsd_out,
+-	uint64_t* image_out)
++	uint64_t* image_out, uint64_t* thread_out)
+ {
+ 	struct k_sigcontext* mc = &uc->uc_mcontext;
+ 	const struct pinned_site* site;
+ 	struct tpidrro_bound_site bound;
+ 	uint64_t tpidrro, masked, expected, tsd, self;
++	void* thread;
++	void* established;
+ 	int status;
+ 
+ 	if (signum != K_SIGSEGV || info->si_signo != K_SIGSEGV)
+@@ -293,20 +303,25 @@ static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, in
+ 	}
+ 	if ((uint64_t) info->si_addr != expected)
+ 		return D_ADDRESS;
++	if (!_elfcalls->darwin_thread_established(&thread, &established))
++		return D_NO_THREAD;
+ 	tsd = (uint64_t) sys_thread_lookup_tsd_base();
+ 	if (tsd == 0)
+ 		return D_NO_TSD_BASE;
+-	if ((tsd & 7) != 0 || (tsd & site->mask) != tsd || !read_self(tsd, &self, sizeof(self)) || self == 0)
++	if (tsd != (uint64_t) established)
++		return D_FOREIGN_TSD_BASE;
++	if ((tsd & 7) != 0 || (tsd & site->mask) != tsd || !read_self(tsd, &self, sizeof(self)) || self != (uint64_t) thread)
+ 		return D_BAD_TSD_BASE;
+ 
+ 	mc->regs[site->base_reg] = tsd & site->mask;
+ 	*site_out = (int) (site - sites);
+ 	*tsd_out = tsd;
+ 	*image_out = bound.image_base;
++	*thread_out = (uint64_t) thread;
+ 	return -1;
+ }
+ 
+-static struct thread_hits* thread_record(uint64_t tp, uint64_t tsd)
++static struct thread_hits* thread_record(uint64_t tp, uint64_t tsd, uint64_t thread)
+ {
+ 	for (int i = 0; i < MAX_THREADS; i++)
+ 	{
+@@ -317,6 +332,7 @@ static struct thread_hits* thread_record(uint64_t tp, uint64_t tsd)
+ 			{
+ 				threads[i].tid = (int) LINUX_SYSCALL(__NR_gettid);
+ 				threads[i].tsd = tsd;
++				threads[i].thread = thread;
+ 				return &threads[i];
+ 			}
+ 			// cur now holds the key another thread stored
+@@ -331,13 +347,13 @@ int tpidrro_emulation_handle(int linux_signum, void* info_v, void* uc_v)
+ {
+ 	struct k_siginfo* info = info_v;
+ 	struct k_ucontext* uc = uc_v;
+-	uint64_t t0, tsd = 0, image = 0;
++	uint64_t t0, tsd = 0, image = 0, thread = 0;
+ 	int site = -1, reason;
+ 
+ 	if (!enabled || linux_signum != K_SIGSEGV)
+ 		return 0;
+ 	t0 = read_ticks();
+-	reason = emulate(linux_signum, info, uc, &site, &tsd, &image);
++	reason = emulate(linux_signum, info, uc, &site, &tsd, &image, &thread);
+ 
+ 	if (reason < 0)
+ 	{
+@@ -345,12 +361,12 @@ int tpidrro_emulation_handle(int linux_signum, void* info_v, void* uc_v)
+ 
+ 		__atomic_fetch_add(&emulate_ticks, read_ticks() - t0, __ATOMIC_RELAXED);
+ 		__atomic_fetch_add(&hits[site], 1, __ATOMIC_RELAXED);
+-		t = thread_record((uint64_t) __builtin_thread_pointer(), tsd);
++		t = thread_record((uint64_t) __builtin_thread_pointer(), tsd, thread);
+ 		if (t == NULL)
+ 			__atomic_fetch_add(&untracked, 1, __ATOMIC_RELAXED);
+ 		else if (__atomic_fetch_add(&t->hits[site], 1, __ATOMIC_RELAXED) == 0 && take_line())
+-			__simple_fprintf(2, "darling: tpidrro-emulation hit site=%s tid=%d tsd=0x%llx pc=0x%llx addr=0x%llx image=0x%llx\n",
+-				sites[site].name, t->tid, (unsigned long long) tsd, (unsigned long long) uc->uc_mcontext.pc,
++			__simple_fprintf(2, "darling: tpidrro-emulation hit site=%s tid=%d thread=0x%llx tsd=0x%llx pc=0x%llx addr=0x%llx image=0x%llx\n",
++				sites[site].name, t->tid, (unsigned long long) thread, (unsigned long long) tsd, (unsigned long long) uc->uc_mcontext.pc,
+ 				(unsigned long long) info->si_addr, (unsigned long long) image);
+ 		return 1;
+ 	}
+@@ -425,8 +441,8 @@ void tpidrro_emulation_report_exit(int status)
+ 		(unsigned long long) declined, (unsigned long long) emulate_ticks, (unsigned long long) frequency);
+ 	for (int i = 0; i < MAX_THREADS; i++)
+ 		if (threads[i].tp != 0)
+-			__simple_fprintf(2, "darling: tpidrro-emulation thread tid=%d tsd=0x%llx %s=%llu %s=%llu %s=%llu\n",
+-				threads[i].tid, (unsigned long long) threads[i].tsd,
++			__simple_fprintf(2, "darling: tpidrro-emulation thread tid=%d thread=0x%llx tsd=0x%llx %s=%llu %s=%llu %s=%llu\n",
++				threads[i].tid, (unsigned long long) threads[i].thread, (unsigned long long) threads[i].tsd,
+ 				sites[0].name, (unsigned long long) threads[i].hits[0], sites[1].name, (unsigned long long) threads[i].hits[1],
+ 				sites[2].name, (unsigned long long) threads[i].hits[2]);
+ 	for (int r = 0; r < D_COUNT; r++)
