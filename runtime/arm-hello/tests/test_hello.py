@@ -724,6 +724,7 @@ class NativeProbe(unittest.TestCase):
         rec = {"compile": {"exit": 0, "warnings": 0}, "exit": 0, "timed_out": False,
                "checks": checks if checks is not None else [
                    {"name": n, "want": w, "got": w, "ok": True, "detail": ""} for n, w in hello.PROBE_CHECKS],
+               "limits": [{"name": n, "observed": o, "detail": ""} for n, o in hello.PROBE_LIMITS],
                "summary": {"checks": len(hello.PROBE_CHECKS), "failures": 0},
                "runtime_files_after": {k: v["sha256"] for k, v in
                                        hello.LOCK["host_experimental"]["tpidrro_emulation"]["images"].items()},
@@ -740,10 +741,35 @@ class NativeProbe(unittest.TestCase):
         names = [n for n, _ in hello.PROBE_CHECKS]
         self.assertLess(names.index("prebind_genuine_mapped_once"), names.index("prebind_nothing_mapped"))
         self.assertLess(names.index("emulated_tlv_second_thread"), names.index("anonymous_rw_image_copy"))
-        self.assertLess(names.index("emulated_before_words_changed"), names.index("words_changed_at_bound_site"))
         for counterexample in ("anonymous_rw_image_copy", "unrelated_base_nonzero_self_slot", "si_code_accerr",
                                "fault_address_not_computed", "other_live_thread_base"):
             self.assertIn(counterexample, names)
+        # every lifecycle case binds and emulates with the genuine mapping before it changes anything
+        positive = ("3", "1", "emulated", "same")
+        for case in {n.split(".")[0] for n in names if "." in n}:
+            own = [(n.split(".", 1)[1], w) for n, w in hello.PROBE_CHECKS if n.startswith(case + ".")]
+            self.assertEqual(own[0], ("prebind", "3"), case)
+            first_refusal = next((i for i, (_, w) in enumerate(own) if w not in positive), len(own))
+            self.assertIn("emulated", [w for _, w in own[:first_refusal]], case)
+
+    def test_whole_mapping_counterexample_now_refused(self):
+        # the Standards review at 070a24d: lookup 1, whole mapping gone -3, genuine file mapped back 1
+        want = dict(hello.PROBE_CHECKS)
+        case = "whole_mapping_seen_by_lookup."
+        self.assertEqual([want[case + n] for n in ("genuine_site_at", "unmapped_site_at", "remapped_maps_line",
+                                                   "remapped_site_at", "remapped_tlv")],
+                         ["1", "-3", "same", "-5", "binding_revoked"])
+        self.assertEqual(want["whole_mapping_seen_by_fault.remapped_tlv"], "binding_revoked")
+        self.assertEqual(want["revoked_for_every_thread.thread_b_remapped_tlv"], "binding_revoked")
+
+    def test_limit_recorded_as_observed_not_as_refusal(self):
+        self.assertEqual(hello.PROBE_LIMITS, [("identical_remap_between_lookups.remapped_site_at", "1"),
+                                              ("identical_remap_between_lookups.remapped_tlv", "emulated")])
+        self.assertNotIn("identical_remap_between_lookups.remapped_tlv", dict(hello.PROBE_CHECKS))
+        refused = [{"name": n, "observed": "binding_revoked" if n.endswith("tlv") else "-5", "detail": ""}
+                   for n, _ in hello.PROBE_LIMITS]
+        self.assertFalse(hello.judge_probe(self.record(limits=refused))["limits_observed_as_documented"])
+        self.assertFalse(hello.judge_probe(self.record(limits=[]))["limits_observed_as_documented"])
 
     def test_missing_reordered_weakened_or_failed_checks_rejected(self):
         full = self.record()["checks"]

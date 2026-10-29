@@ -14,9 +14,13 @@ The TPIDRRO emulation (hello.lock.json host_experimental.tpidrro_emulation) is a
 experiment. Linux keeps TPIDRRO_EL0 at 0, where XNU keeps the thread's TSD base. In this mode
 Darling's SIGSEGV handler emulates that register at three pinned load sites in dyld_sim and libdyld
 and declines every other fault. mldr authenticates the two pinned files and binds each site to its
-image's live mapping before the mode is on (prebinding); the handler then accepts only those
-addresses while the kernel still reports the bound mapping there, and only with the TSD base of the
-Darwin thread mldr established for the faulting native thread. With it on, the run adds a TLS
+image's live mapping before the mode is on (prebinding). The handler then accepts only those
+addresses, while the kernel reports the bound mapping there and the pinned words are still there,
+and only with the TSD base of the Darwin thread mldr established for the faulting native thread. A
+fault at a bound address that finds the mapping or the words changed revokes that image's binding
+for the rest of the process. What the kernel's mapping query cannot show, the genuine file mapped
+again over exactly the bound range between two such lookups, is not told apart; the native probe
+records it as a limit (hello.lock.json binding_limits). With it on, the run adds a TLS
 fixture (two threads reading one __thread variable through __tlv_get_addr), executions without the
 emulation, fault controls the emulation must decline, and a native probe of the emulation's
 decisions; the result records its hit and decline counts and the time spent in its checks. Every
@@ -72,9 +76,13 @@ With the TPIDRRO emulation on, every execution above runs with it, and these are
     a NULL TSD base, a zeroed page, a page of nonzero slots, a copy of the thread's own TSD and the
     main thread's live base; libdyld's bound page made writable, and replaced by an anonymous copy;
   * the native probe (probe/tpidrro_probe.c, compiled for Linux from build L's patched sources)
-    must report every check this harness expects, in order, each holding: prebinding refusals,
-    positive emulations, the reviewer's counterexamples and the other refusals, and mapping
-    lifecycle changes; the runtime files must hash as pinned afterwards.
+    must report every check this harness expects, in order, each holding: prebinding refusals;
+    bound-mapping lifecycle cases, each with its own binding, that must end refused for good once
+    a change is seen (the whole mapping removed and the genuine file mapped back, seen by a lookup,
+    by a fault and from another thread; a page replaced; protection, words and writability
+    changed and restored); positive emulations, the reviewers' counterexamples and the other
+    refusals. It must also record the limit as stated (PROBE_LIMITS), and the runtime files must
+    hash as pinned afterwards.
 Without IPHONE_SIMULATOR_ROOT the process must die where this Darling diverges from XNU
 (access(NULL) faults instead of failing with EFAULT).
 """
@@ -152,6 +160,7 @@ EMU_NOT_PREBOUND = re.compile(r"^darling: tpidrro-emulation not prebound(?: imag
 EMU_PREBOUND_COUNT = re.compile(r"; (\d+) of them prebound to authenticated runtime mappings;")
 PROBE_CHECK = re.compile(r"^probe-check name=(\S+) want=(\S*) got=(\S*) ok=([01])(?: (.*))?$")
 PROBE_SUMMARY = re.compile(r"^probe-summary checks=(\d+) failures=(\d+)$")
+PROBE_LIMIT = re.compile(r"^probe-limit name=(\S+) observed=(\S*)(?: (.*))?$")
 UNIMPLEMENTED = re.compile(r"(\w+) is not implemented by this Darling host libsystem_kernel")
 GDB_COMMANDS = """set pagination off
 set confirm off
@@ -1269,11 +1278,12 @@ def judge_fault(rec, mode, reason, runtime):
 
 
 # The native probe's checks in the order it must print them, with the outcome each must have:
-# prebinding (genuine first), positive emulations, the reviewer's counterexamples at eb8ac475, the
-# other refusals, then mapping lifecycle changes. A name that is missing, extra or out of order fails.
+# prebinding (genuine first); each bound-mapping lifecycle case in a child with its own binding,
+# positive first, the Standards review's whole-mapping counterexample at 070a24d first among them;
+# then positive emulations, the reviewer's counterexamples at eb8ac475 and the other refusals in
+# the parent. A name that is missing, extra or out of order fails.
 PROBE_CHECKS = [
-    ("prebind_genuine_mapped_once", "3:"),
-    ("prebind_nothing_mapped", "0:not_mapped,not_mapped"),
+    ("prebind_genuine_mapped_once", "3:"), ("prebind_nothing_mapped", "0:not_mapped,not_mapped"),
     ("prebind_root_unset", "0:DYLD_ROOT_PATH_is_not_set"),
     ("prebind_root_not_under_system_root", "0:DYLD_ROOT_PATH_is_not_under_/Volumes/SystemRoot"),
     ("prebind_root_two_paths", "0:DYLD_ROOT_PATH_names_more_than_one_path"),
@@ -1283,43 +1293,73 @@ PROBE_CHECKS = [
     ("prebind_writable_mapping_only", "0:not_mapped,not_mapped"),
     ("prebind_shared_mapping_only", "0:not_mapped,not_mapped"),
     ("prebind_anonymous_copies_only", "0:not_mapped,not_mapped"),
-    ("refused_before_prebind", "image_not_prebound"),
-    ("prebind_genuine", "3"),
-    ("bound_site_0", "1"), ("bound_site_1", "1"), ("bound_site_2", "1"),
-    ("emulated_dyld_sim_site_0", "emulated"), ("emulated_dyld_sim_site_1", "emulated"), ("emulated_tlv", "emulated"),
-    ("emulated_tlv_second_thread", "emulated"),
-    ("anonymous_rw_image_copy", "image_not_prebound"),
+] + [("%s.%s" % (case, name), want) for case, checks in [
+    ("whole_mapping_seen_by_lookup", [
+        ("prebind", "3"), ("genuine_site_at", "1"), ("genuine_tlv", "emulated"), ("unmapped_site_at", "-3"),
+        ("remapped_maps_line", "same"), ("remapped_site_at", "-5"), ("remapped_tlv", "binding_revoked"),
+        ("dyld_sim_binding_kept", "emulated"),
+    ]),
+    ("whole_mapping_seen_by_fault", [
+        ("prebind", "3"), ("genuine_tlv", "emulated"), ("unmapped_fetch", "mapping_changed"),
+        ("remapped_maps_line", "same"), ("remapped_tlv", "binding_revoked"), ("remapped_site_at", "-5"),
+    ]),
+    ("revoked_for_every_thread", [
+        ("prebind", "3"), ("thread_b_genuine_tlv", "emulated"), ("main_genuine_tlv", "emulated"),
+        ("thread_b_unmapped_site_at", "-3"), ("main_remapped_tlv", "binding_revoked"),
+        ("thread_b_remapped_tlv", "binding_revoked"),
+    ]),
+    ("page_anonymous_copy", [
+        ("prebind", "3"), ("genuine_tlv", "emulated"), ("replaced_tlv", "mapping_changed"),
+        ("replaced_tlv_again", "binding_revoked"),
+    ]),
+    ("page_file_copy", [
+        ("prebind", "3"), ("genuine_tlv", "emulated"), ("replaced_tlv", "mapping_changed"),
+        ("replaced_tlv_again", "binding_revoked"),
+    ]),
+    ("page_genuine_mapped_back", [
+        ("prebind", "3"), ("genuine_tlv", "emulated"), ("mapped_back_site_at", "-4"),
+        ("mapped_back_tlv", "binding_revoked"),
+    ]),
+    ("protection_removed_then_restored", [
+        ("prebind", "3"), ("genuine_site_0", "emulated"), ("inaccessible_fetch", "si_code"),
+        ("restored_maps_line", "same"), ("restored_site_at", "-5"), ("restored_site_0", "binding_revoked"),
+    ]),
+    ("words_changed_then_restored", [
+        ("prebind", "3"), ("genuine_site_0", "emulated"), ("changed_site_0", "bound_site_words"),
+        ("restored_maps_line", "same"), ("restored_site_0", "binding_revoked"),
+        ("restored_site_1", "binding_revoked"), ("libdyld_binding_kept", "emulated"),
+    ]),
+    ("writable_then_restored", [
+        ("prebind", "3"), ("genuine_site_0", "emulated"), ("writable_site_0", "mapping_changed"),
+        ("restored_site_0", "binding_revoked"),
+    ]),
+    ("identical_remap_between_lookups", [
+        ("prebind", "3"), ("genuine_site_at", "1"), ("genuine_tlv", "emulated"), ("remapped_maps_line", "same"),
+    ]),
+] for name, want in checks] + [
+    ("refused_before_prebind", "image_not_prebound"), ("prebind_genuine", "3"), ("bound_site_0", "1"),
+    ("bound_site_1", "1"), ("bound_site_2", "1"), ("emulated_dyld_sim_site_0", "emulated"),
+    ("emulated_dyld_sim_site_1", "emulated"), ("emulated_tlv", "emulated"),
+    ("emulated_tlv_second_thread", "emulated"), ("anonymous_rw_image_copy", "image_not_prebound"),
     ("unrelated_base_nonzero_self_slot", "tsd_not_established"),
-    ("unrelated_base_zero_self_slot", "tsd_not_established"),
-    ("si_code_accerr", "si_code"),
-    ("fault_address_not_computed", "address"),
-    ("anonymous_rx_image_copy", "image_not_prebound"),
-    ("identical_file_copy_mapped_rx", "image_not_prebound"),
-    ("genuine_file_mapped_again_rx", "image_not_prebound"),
-    ("genuine_file_mapped_rwx", "image_not_prebound"),
-    ("own_executable_words", "image_not_prebound"),
-    ("no_pinned_words", "no_pinned_site"),
-    ("one_word_past_the_load", "no_pinned_site"),
-    ("sigbus", "signal"),
-    ("context_fault_address_differs", "context"),
-    ("base_register_not_masked_tpidrro", "base_register"),
-    ("tlv_index_not_the_key", "index"),
-    ("forged_copy_of_own_tsd", "tsd_not_established"),
-    ("other_live_thread_base", "tsd_not_established"),
-    ("other_live_thread_base_tlv", "tsd_not_established"),
-    ("no_tsd_base", "no_tsd_base"),
-    ("no_established_thread", "no_established_thread"),
-    ("self_slot_names_another_thread", "bad_tsd_base"),
-    ("established_base_misaligned", "bad_tsd_base"),
+    ("unrelated_base_zero_self_slot", "tsd_not_established"), ("si_code_accerr", "si_code"),
+    ("fault_address_not_computed", "address"), ("anonymous_rx_image_copy", "image_not_prebound"),
+    ("identical_file_copy_mapped_rx", "image_not_prebound"), ("genuine_file_mapped_again_rx", "image_not_prebound"),
+    ("genuine_file_mapped_rwx", "image_not_prebound"), ("own_executable_words", "image_not_prebound"),
+    ("no_pinned_words", "no_pinned_site"), ("one_word_past_the_load", "no_pinned_site"), ("sigbus", "signal"),
+    ("context_fault_address_differs", "context"), ("base_register_not_masked_tpidrro", "base_register"),
+    ("tlv_index_not_the_key", "index"), ("forged_copy_of_own_tsd", "tsd_not_established"),
+    ("other_live_thread_base", "tsd_not_established"), ("other_live_thread_base_tlv", "tsd_not_established"),
+    ("no_tsd_base", "no_tsd_base"), ("no_established_thread", "no_established_thread"),
+    ("self_slot_names_another_thread", "bad_tsd_base"), ("established_base_misaligned", "bad_tsd_base"),
     ("forked_child", "other_process"),
-    ("unmapped_site_at", "-3"), ("unmapped", "no_pinned_site"),
-    ("anonymous_reuse_site_at", "-4"), ("anonymous_reuse", "mapping_changed"),
-    ("identical_file_copy_reuse_site_at", "-4"), ("identical_file_copy_reuse", "mapping_changed"),
-    ("genuine_page_mapped_back_site_at", "-4"), ("genuine_page_mapped_back", "mapping_changed"),
-    ("emulated_before_words_changed", "emulated"),
-    ("words_changed_site_at", "1"), ("words_changed_at_bound_site", "bound_site_words"),
-    ("dyld_sim_page_made_writable_site_at", "-4"), ("dyld_sim_page_made_writable", "mapping_changed"),
 ]
+# What the binding cannot tell apart, as the probe must observe it (hello.lock.json binding_limits):
+# the genuine file mapped again over exactly the bound range between two lookups that both find it.
+# Recorded as limits, not as refusals; a change in what is observed fails the run, so the stated
+# limit cannot drift from the behaviour.
+PROBE_LIMITS = [("identical_remap_between_lookups.remapped_site_at", "1"),
+                ("identical_remap_between_lookups.remapped_tlv", "emulated")]
 PROBE_EMULATION = "src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c"
 PROBE_MLDR = "src/startup/mldr/elfcalls"
 
@@ -1375,13 +1415,15 @@ def native_probe(run, build, runtime):
         if m:
             checks.append({"name": m.group(1), "want": m.group(2), "got": m.group(3), "ok": m.group(4) == "1",
                            "detail": m.group(5) or ""})
+    limits = [{"name": m.group(1), "observed": m.group(2), "detail": m.group(3) or ""}
+              for m in (PROBE_LIMIT.match(l) for l in text.splitlines()) if m]
     summary = [PROBE_SUMMARY.match(l) for l in text.splitlines()]
     summary = [m for m in summary if m]
     pin = LOCK["host_experimental"]["tpidrro_emulation"]["images"]
     rec.update({"argv": argv, "exit": code, "timed_out": timed_out, "seconds": round(time.monotonic() - t0, 3),
                 "stdout": os.path.join(out, "stdout.log"), "stdout_sha256": sha256_file(os.path.join(out, "stdout.log")),
                 "stderr": os.path.join(out, "stderr.log"), "stderr_sha256": sha256_file(os.path.join(out, "stderr.log")),
-                "checks": checks,
+                "checks": checks, "limits": limits,
                 "summary": {"checks": int(summary[0].group(1)), "failures": int(summary[0].group(2))} if len(summary) == 1 else None,
                 "runtime_files_after": {k: sha256_file(os.path.join(runtime["tree"], v["manifest_path"])) for k, v in pin.items()}})
     return rec
@@ -1396,6 +1438,7 @@ def judge_probe(rec):
             "every_expected_check_in_order": [c["name"] for c in checks] == [n for n, _ in PROBE_CHECKS],
             "every_check_wants_what_this_harness_expects": [c["want"] for c in checks] == [w for _, w in PROBE_CHECKS],
             "every_check_held": bool(checks) and all(c["ok"] and c["got"] == c["want"] for c in checks),
+            "limits_observed_as_documented": [(l["name"], l["observed"]) for l in rec.get("limits", [])] == PROBE_LIMITS,
             "summary_counts_every_check": rec.get("summary") == {"checks": len(PROBE_CHECKS), "failures": 0},
             "runtime_files_unchanged_after": rec.get("runtime_files_after") == {k: v["sha256"] for k, v in pin.items()},
             "compiled_the_patched_sources": {k: rec.get("sources", {}).get(k, {}).get("sha256") for k in patched} == patched}
@@ -1480,7 +1523,10 @@ def main():
                         "graphics or Demoapp behaviour, and is not native CPU or kernel parity. Advertising a host "
                         "version is not a passed ABI or functional gate, and emulating TPIDRRO_EL0 at three pinned "
                         "loads is not TPIDRRO_EL0 support; its counts and times are measurements, not a performance "
-                        "claim."}
+                        "claim. The emulation's binding authenticates the current pinned files and refuses for good "
+                        "after an observed change; it cannot tell the genuine file mapped again over exactly a bound "
+                        "range between two lookups (tpidrro_emulation.definition.binding_limits), and forked children "
+                        "and threads mldr did not start never emulate."}
     out = os.path.join(run, "result.json")
     try:
         result["tool"] = tool_identity()

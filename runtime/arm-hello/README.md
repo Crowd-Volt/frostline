@@ -50,9 +50,11 @@ label is new; a retry uses a new label.
 | 0017 xnu emulation | SIGTRAP in libsystem_platform's recursive-lock abort on libobjc's `selLock`: libobjc's `os_unfair_lock_unlock` bound to an empty weak function libsystem_kernel.dylib exported, which the runtime's libSystem finds before libsystem_platform | libsystem_kernel.dylib no longer defines or exports `os_unfair_lock_lock`/`_unlock` and binds both by flat lookup to libsystem_platform; dyld's static copy keeps the empty fallbacks |
 | 0018 mldr | review of eb8ac475: the handler accepted any aligned, readable base whose self slot was nonzero, so an unrelated page with slot 0 = 1 was accepted | mldr records the Darwin thread it established for each native thread (the pthread_t it starts a thread for, or host dyld's `_main_thread` from dyld's symbol table) and hands it to the handler through `elf_calls` |
 | 0019 mldr | review of eb8ac475: the image check accepted the first matching header, UUID and words, so an anonymous writable buffer holding them was accepted | before the mode is on, mldr authenticates each pinned file under the runtime root (SHA-256, header, UUID, words) and binds each site to that file's one private r-x mapping at offset 0; in the handler it accepts only a bound address whose mapping `PROCMAP_QUERY` still reports unchanged |
-| 0020 xnu emulation | (same) | the handler drops its own image check and asks mldr; nothing found or mapped later is accepted |
+| 0020 xnu emulation | (same) | the handler drops its own image check and asks mldr; addresses that are not bound, such as another mapping or a copy of the file, are never emulated (what a bound address can and cannot tell apart: 0023) |
 | 0021 xnu emulation | (same as 0018) | the current base must be exactly the established thread's own TSD base, whose self slot names that thread; anything else is refused however plausible |
 | 0022 xnu emulation | build h14: every site prebound, then the first `dyld_sim` fault was declined `image_not_prebound`, because the two `dyld_sim` sequences have the same words and 0020 picked the site by its words | the site is the one bound at exactly pc, and its own words must end there; the words are always read with `process_vm_readv` |
+| 0023 mldr | review of 070a24d: after a lookup had found the whole bound libdyld mapping gone, mapping the genuine file back over the same range made the next lookup accept again (`dev/20261029T181025Z-wholemap-h15`) | a lookup that finds the bound mapping gone, any other mapping, or other pinned words revokes that image's binding for the rest of the process; it also checks the words itself |
+| 0024 xnu emulation | (same) | the handler consults the binding first for every SIGSEGV and declines `binding_revoked` once it is revoked |
 
 ```sh
 python3 -I hello_build.py --label L
@@ -96,17 +98,43 @@ mapping (range, offset, device, inode). It prints one `prebound` line per image
 and per site, or `not prebound` with the reason. All file I/O and hashing
 happen here, never in the handler.
 
-For each SIGSEGV the handler checks the signal and si_code; that pinned words
-end at pc; that pc is a bound site address in this process, where
-`PROCMAP_QUERY` still reports exactly the bound mapping, readable and
-executable and neither writable nor shared, and that this site's own words end
-there; TPIDRRO_EL0 still reading 0; the masked base register; the TLV key; and
-the fault address the load computed. It then requires the Darwin thread mldr
+For each SIGSEGV the handler first asks mldr whether pc is a bound site
+address. For a bound address, in the process that bound it, mldr accepts only
+while that image's binding is not revoked, `PROCMAP_QUERY` reports exactly the
+bound mapping there (same start, end, offset 0, device and inode; readable and
+executable, neither writable nor shared), and the site's pinned words still end
+at pc. A lookup that finds the mapping gone, any other mapping, or other words
+revokes the image's binding for the rest of the process, whatever else is wrong
+with that fault: every later fault at its sites is declined `binding_revoked`,
+whatever is mapped there by then, and nothing is bound again. The handler then
+checks the signal and si_code; for an address that is not bound, whether
+pinned words end there (`image_not_prebound`) or not (`no_pinned_site`);
+TPIDRRO_EL0 still reading 0; the masked base register; the TLV key; and the
+fault address the load computed. It then requires the Darwin thread mldr
 established for the faulting native thread, and that thread's current base
 (the value it last set through `thread_set_tsd_base`, from mldr's thread-local
 storage) to be exactly that thread's own TSD base, whose self slot names that
 thread. The handler then puts the base, masked, in the base register, and the
 unchanged load runs again.
+
+What the binding tells apart and what it cannot (`hello.lock.json`
+`binding_limits`):
+- Never emulated: any address that is not bound, including the same file
+  mapped again elsewhere, copies of the file (another inode), anonymous or
+  writable copies, and the fixture's own copy of the words.
+- Refused, and the binding revoked: a bound address whose mapping is gone,
+  belongs to another file or offset, has another extent or protection, or
+  holds other words.
+- Not told apart: the genuine file mapped again over exactly the bound range,
+  with the same protection, between two lookups that both find it. The query
+  reports range, offset, device, inode and protection, and no mapping
+  generation; the words are then the genuine ones. A binding sees its mapping
+  only at lookups, which are faults at its bound addresses, so a change undone
+  before such a fault is not seen. The native probe records this case as
+  observed, as a limit, not as a refusal.
+- A forked child never emulates, and neither does a thread mldr did not start,
+  other than the main thread; images mapped after prebinding are never
+  emulated.
 
 Any other fault is declined and stays fatal. The handler allocates nothing,
 takes no lock and makes no RPC; it reads memory with `process_vm_readv` and
@@ -199,18 +227,28 @@ profile still traps at the gate), and the run adds:
 - `p-native`, `probe/tpidrro_probe.c`: a native Linux program built from build
   L's patched `tpidrro_emulation.c` and mldr `tpidrro.c` (compiled on CPUs 0-1)
   that maps the genuine files as the loader does and calls the handler's
-  decision function with constructed faults. The harness lists its 57 checks
-  in order with their outcomes: prebinding (genuine first, then unset, foreign
-  and two-path roots, changed copies, symlinks out of the root, two mappings,
-  writable, shared and anonymous mappings); positive emulation at every site on
-  two threads; the reviewer's counterexamples (an anonymous writable copy of
-  the image, an unrelated base with slot 0 = 1, si_code, fault address); other
-  refusals (copies and remappings of the image, a forged TSD, another live
-  thread's base, missing thread or base, wrong self slot, misalignment, a
-  forked child); and lifecycle (the bound page unmapped, reused anonymously or
-  by a file copy, the genuine page mapped back as a separate mapping, changed
-  words in a still-bound mapping, a page made writable). The runtime files must
-  hash as pinned afterwards.
+  decision function with constructed faults. The harness lists its 97 checks
+  in order with their outcomes:
+  - prebinding: genuine first, then unset, foreign and two-path roots, changed
+    copies, symlinks out of the root, two mappings, and writable, shared and
+    anonymous mappings;
+  - lifecycle, each case in a child with its own binding, positive first, each
+    ending refused for good: the whole bound mapping removed and the genuine
+    file mapped back over the same range with the same maps line (the Standards
+    review's counterexample at 070a24d), seen by a lookup, by a fault, and from
+    another live thread; the bound page replaced by an anonymous copy, by a
+    file copy, or by the genuine page as a separate mapping; protection
+    removed, words changed (in the probe's private copy-on-write page), or the
+    page made writable, each then restored;
+  - positive emulation at every site on two threads; the eb8ac475 reviewer's
+    counterexamples (an anonymous writable copy of the image, an unrelated
+    base with slot 0 = 1, si_code, fault address); other refusals (copies and
+    remappings of the image, a forged TSD, another live thread's base, missing
+    thread or base, wrong self slot, misalignment, a forked child).
+
+  It must also record the limit as observed: the whole mapping removed and the
+  genuine file mapped back between two lookups is accepted. The runtime files
+  must hash as pinned afterwards.
 - `k-nosimroot`: see Launch environment.
 
 Every emulated execution must show the prebinding of both images and all three

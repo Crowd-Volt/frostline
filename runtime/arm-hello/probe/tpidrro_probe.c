@@ -12,13 +12,16 @@
  *
  * Each check prints one line:
  *     probe-check name=<name> want=<expected> got=<observed> ok=<0|1> [detail]
- * and the last line is "probe-summary checks=<n> failures=<n>"; the exit status is 0 only when
- * every check holds. Positive checks run before the refusals they guard. tpidrro_prebind binds once
- * per process, so each prebind case runs in its own forked child, before the parent maps anything.
- * The probe writes only in its working directory: byte-identical copies of both files, copies of
- * both with their last byte changed, and symlinks to both. The words_changed check writes into
- * this process's own private copy-on-write page of its dyld_sim mapping through /proc/self/mem; the
- * files are never opened for writing.
+ * and the last line is "probe-summary checks=<n> failures=<n>", counting the checks of every
+ * forked child too; the exit status is 0 only when every check holds. A limit of what the binding
+ * can tell apart is recorded as observed, not as a check:
+ *     probe-limit name=<name> observed=<observed> [detail]
+ * Positive checks run before the refusals they guard. tpidrro_prebind binds once per process and a
+ * binding, once revoked, stays revoked, so each prebind case and each lifecycle case runs in its own
+ * forked child, which binds for itself before the parent maps anything. The probe writes only in its
+ * working directory: byte-identical copies of both files, copies of both with their last byte
+ * changed, and symlinks to both. The words_changed case writes into its own private copy-on-write
+ * page of its dyld_sim mapping through /proc/self/mem; the files are never opened for writing.
  */
 // first: its struct k_siginfo has a member named si_addr, which glibc's <signal.h> defines as a macro
 #include EMULATION_SOURCE
@@ -196,15 +199,16 @@ static void path_in(char* out, size_t n, const char* dir, const char* rel)
 }
 
 // ---- checks -----------------------------------------------------------------------------------------
-static int nchecks, nfailures;
+// in memory every forked child shares, so that the summary counts the children's checks
+static struct { int checks, failures; }* counts;
 
 static void report(const char* name, const char* want, const char* got, int ok, const char* fmt, ...)
 {
 	va_list ap;
 
-	nchecks++;
+	__atomic_fetch_add(&counts->checks, 1, __ATOMIC_SEQ_CST);
 	if (!ok)
-		nfailures++;
+		__atomic_fetch_add(&counts->failures, 1, __ATOMIC_SEQ_CST);
 	printf("probe-check name=%s want=%s got=%s ok=%d", name, want, got, ok);
 	if (fmt != NULL)
 	{
@@ -217,20 +221,30 @@ static void report(const char* name, const char* want, const char* got, int ok, 
 	fflush(stdout);
 }
 
-// A check a forked child reported: its exit status is 0 when it held and 3 when it did not.
-static void child_check(pid_t pid, const char* name, const char* want)
+// What the binding cannot tell apart, as observed; not a check
+static void limit(const char* name, const char* observed, const char* fmt, ...)
+{
+	va_list ap;
+
+	printf("probe-limit name=%s observed=%s", name, observed);
+	if (fmt != NULL)
+	{
+		printf(" ");
+		va_start(ap, fmt);
+		vprintf(fmt, ap);
+		va_end(ap);
+	}
+	printf("\n");
+	fflush(stdout);
+}
+
+// A forked child that did not exit with status 0 fails the case it ran
+static void wait_child(pid_t pid, const char* name)
 {
 	int status;
 
-	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status)
-			|| (WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != 3))
-	{
-		report(name, want, "child_failed", 0, NULL);
-		return;
-	}
-	nchecks++;
-	if (WEXITSTATUS(status) == 3)
-		nfailures++;
+	if (pid < 0 || waitpid(pid, &status, 0) != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		report(name, "exit_0", "child_failed", 0, NULL);
 }
 
 struct ctx
@@ -396,9 +410,9 @@ static void prebind_case(const char* name, const char* root, setup_fn setup, con
 		reasons(text, why, sizeof(why));
 		snprintf(got, sizeof(got), "%d:%s", bound, why);
 		report(name, want, got, strcmp(got, want) == 0, NULL);
-		_exit(strcmp(got, want) == 0 ? 0 : 3);
+		_exit(0);
 	}
-	child_check(pid, name, want);
+	wait_child(pid, name);
 }
 
 static void map_genuine(void)
@@ -456,6 +470,336 @@ static void* second_thread(void* unused)
 	return NULL;
 }
 
+// ---- the bound mappings' lifecycle -----------------------------------------------------------------
+// Each case runs in a forked child that maps the genuine files and binds them itself, checks that
+// the binding works, then changes a bound mapping. A binding, once revoked, stays revoked, so the
+// cases cannot share one.
+typedef void (*case_fn)(void);
+
+static char case_name[128];
+static __thread char check_name[256];
+static uint8_t *case_dyld, *case_libdyld;
+static char libdyld_copy[4200];
+static _Atomic int t_stage;
+
+static const char* at(const char* what)
+{
+	snprintf(check_name, sizeof(check_name), "%s.%s", case_name, what);
+	return check_name;
+}
+
+static uint64_t dyld_pc(int s)
+{
+	return (uint64_t) (uintptr_t) case_dyld + load_offset(s);
+}
+
+static uint64_t tlv_pc(void)
+{
+	return libdyld_base + load_offset(2);
+}
+
+static uint8_t* page_of(uint64_t pc)
+{
+	return (uint8_t*) (uintptr_t) (pc & ~(uint64_t) (page - 1));
+}
+
+// an instruction fetch at pc, as a fault in an unmapped or inaccessible page gives it
+static void fetch_fault(struct ctx* c, uint64_t pc, int code)
+{
+	memset(c, 0, sizeof(*c));
+	c->si.si_signo = K_SIGSEGV;
+	c->si.si_code = code;
+	c->si.si_addr = (void*) (uintptr_t) pc;
+	c->uc.uc_mcontext.fault_address = pc;
+	c->uc.uc_mcontext.pc = pc;
+}
+
+static void same_line(const char* name, const char* before, const char* after)
+{
+	int same = strcmp(before, after) == 0;
+	report(name, "same", same ? "same" : "different", same, "maps=%s", after);
+}
+
+static void write_word(const char* name, uint64_t address, uint32_t word)
+{
+	int mem = open("/proc/self/mem", O_RDWR | O_CLOEXEC);
+
+	if (mem < 0 || pwrite(mem, &word, sizeof(word), (off_t) address) != (ssize_t) sizeof(word))
+	{
+		report(name, "written", "proc_self_mem_write_failed", 0, "errno=%d", errno);
+		_exit(0);
+	}
+	close(mem);
+}
+
+static void lifecycle_case(const char* name, case_fn body)
+{
+	pid_t pid;
+
+	fflush(stdout);
+	snprintf(case_name, sizeof(case_name), "%s", name);
+	pid = fork();
+	if (pid == 0)
+	{
+		char got[16];
+		int bound;
+
+		tpidrro_set_runtime_root(darwin_root);
+		case_dyld = map_file(NULL, dyld_sim_path, dyld_size, PROT_READ | PROT_EXEC, 0, 0);
+		case_libdyld = map_file(NULL, libdyld_path, libdyld_size, PROT_READ | PROT_EXEC, 0, 0);
+		libdyld_base = (uint64_t) (uintptr_t) case_libdyld;
+		establish(&thread_a);
+		bound = tpidrro_prebind(images, 2, pins, 3);
+		snprintf(got, sizeof(got), "%d", bound);
+		report(at("prebind"), "3", got, bound == 3, NULL);
+		body();
+		fflush(stdout);
+		_exit(0);
+	}
+	wait_child(pid, name);
+}
+
+// The Standards review's counterexample at 070a24d: a lookup sees the whole bound mapping gone,
+// then the genuine file is mapped again over exactly the bound range
+static void whole_mapping_seen_by_lookup(void)
+{
+	struct ctx c;
+	char before[512], after[512];
+
+	expect_site_at(at("genuine_site_at"), tlv_pc(), 1);
+	tlv_fault(&c, tlv_pc());
+	expect(at("genuine_tlv"), &c, "emulated", libdyld_base);
+	maps_line(tlv_pc(), before, sizeof(before));
+	if (munmap(case_libdyld, libdyld_size) != 0)
+		die("munmap");
+	expect_site_at(at("unmapped_site_at"), tlv_pc(), TPIDRRO_SITE_UNMAPPED);
+	map_file(case_libdyld, libdyld_path, libdyld_size, PROT_READ | PROT_EXEC, 0, 0);
+	maps_line(tlv_pc(), after, sizeof(after));
+	same_line(at("remapped_maps_line"), before, after);
+	expect_site_at(at("remapped_site_at"), tlv_pc(), TPIDRRO_SITE_REVOKED);
+	tlv_fault(&c, tlv_pc());
+	expect(at("remapped_tlv"), &c, "binding_revoked", 0);
+	dyld_fault(&c, dyld_pc(0));
+	expect(at("dyld_sim_binding_kept"), &c, "emulated", (uint64_t) (uintptr_t) case_dyld);
+}
+
+// The same, seen by the handler: an instruction fetch at the bound address while it is unmapped
+static void whole_mapping_seen_by_fault(void)
+{
+	struct ctx c;
+	char before[512], after[512];
+
+	tlv_fault(&c, tlv_pc());
+	expect(at("genuine_tlv"), &c, "emulated", libdyld_base);
+	maps_line(tlv_pc(), before, sizeof(before));
+	if (munmap(case_libdyld, libdyld_size) != 0)
+		die("munmap");
+	fetch_fault(&c, tlv_pc(), K_SEGV_MAPERR);
+	expect(at("unmapped_fetch"), &c, "mapping_changed", 0);
+	map_file(case_libdyld, libdyld_path, libdyld_size, PROT_READ | PROT_EXEC, 0, 0);
+	maps_line(tlv_pc(), after, sizeof(after));
+	same_line(at("remapped_maps_line"), before, after);
+	tlv_fault(&c, tlv_pc());
+	expect(at("remapped_tlv"), &c, "binding_revoked", 0);
+	expect_site_at(at("remapped_site_at"), tlv_pc(), TPIDRRO_SITE_REVOKED);
+}
+
+static void* observing_thread(void* unused)
+{
+	struct ctx c;
+
+	(void) unused;
+	establish(&thread_b);
+	tlv_fault(&c, tlv_pc());
+	expect(at("thread_b_genuine_tlv"), &c, "emulated", libdyld_base);
+	atomic_store(&t_stage, 1);
+	while (atomic_load(&t_stage) != 2)
+		usleep(1000);
+	expect_site_at(at("thread_b_unmapped_site_at"), tlv_pc(), TPIDRRO_SITE_UNMAPPED);
+	atomic_store(&t_stage, 3);
+	while (atomic_load(&t_stage) != 4)
+		usleep(1000);
+	tlv_fault(&c, tlv_pc());
+	expect(at("thread_b_remapped_tlv"), &c, "binding_revoked", 0);
+	return NULL;
+}
+
+// One live thread sees the whole mapping gone; after the genuine file is mapped back, the binding
+// is refused on every thread
+static void revoked_for_every_thread(void)
+{
+	pthread_t t;
+	struct ctx c;
+
+	if (pthread_create(&t, NULL, observing_thread, NULL) != 0)
+		die("pthread_create");
+	while (atomic_load(&t_stage) != 1)
+		usleep(1000);
+	tlv_fault(&c, tlv_pc());
+	expect(at("main_genuine_tlv"), &c, "emulated", libdyld_base);
+	if (munmap(case_libdyld, libdyld_size) != 0)
+		die("munmap");
+	atomic_store(&t_stage, 2);
+	while (atomic_load(&t_stage) != 3)
+		usleep(1000);
+	map_file(case_libdyld, libdyld_path, libdyld_size, PROT_READ | PROT_EXEC, 0, 0);
+	tlv_fault(&c, tlv_pc());
+	expect(at("main_remapped_tlv"), &c, "binding_revoked", 0);
+	atomic_store(&t_stage, 4);
+	pthread_join(t, NULL);
+}
+
+// The bound page, replaced in place by an anonymous copy of its bytes
+static void page_anonymous_copy(void)
+{
+	struct ctx c;
+	uint8_t* pg = page_of(tlv_pc());
+	uint8_t* saved = malloc((size_t) page);
+
+	tlv_fault(&c, tlv_pc());
+	expect(at("genuine_tlv"), &c, "emulated", libdyld_base);
+	if (saved == NULL)
+		die("malloc");
+	memcpy(saved, pg, (size_t) page);
+	if (mmap(pg, (size_t) page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != pg)
+		die("mmap");
+	memcpy(pg, saved, (size_t) page);
+	if (mprotect(pg, (size_t) page, PROT_READ | PROT_EXEC) != 0)
+		die("mprotect");
+	__builtin___clear_cache((char*) pg, (char*) pg + page);
+	tlv_fault(&c, tlv_pc());
+	expect(at("replaced_tlv"), &c, "mapping_changed", 0);
+	tlv_fault(&c, tlv_pc());
+	expect(at("replaced_tlv_again"), &c, "binding_revoked", 0);
+}
+
+// The bound page, replaced in place by the same page of a byte-identical copy of the file
+static void page_file_copy(void)
+{
+	struct ctx c;
+	uint8_t* pg = page_of(tlv_pc());
+
+	tlv_fault(&c, tlv_pc());
+	expect(at("genuine_tlv"), &c, "emulated", libdyld_base);
+	map_file(pg, libdyld_copy, (uint64_t) page, PROT_READ | PROT_EXEC, 0, (uint64_t) (pg - case_libdyld));
+	tlv_fault(&c, tlv_pc());
+	expect(at("replaced_tlv"), &c, "mapping_changed", 0);
+	tlv_fault(&c, tlv_pc());
+	expect(at("replaced_tlv_again"), &c, "binding_revoked", 0);
+}
+
+// The bound page unmapped and the genuine file's page mapped back, unseen in between: the kernel
+// keeps it a separate one-page mapping (dev/20261029T171306Z-probe2), which is not the bound one
+static void page_genuine_mapped_back(void)
+{
+	struct ctx c;
+	uint8_t* pg = page_of(tlv_pc());
+
+	tlv_fault(&c, tlv_pc());
+	expect(at("genuine_tlv"), &c, "emulated", libdyld_base);
+	if (munmap(pg, (size_t) page) != 0)
+		die("munmap");
+	map_file(pg, libdyld_path, (uint64_t) page, PROT_READ | PROT_EXEC, 0, (uint64_t) (pg - case_libdyld));
+	expect_site_at(at("mapped_back_site_at"), tlv_pc(), TPIDRRO_SITE_MAPPING_CHANGED);
+	tlv_fault(&c, tlv_pc());
+	expect(at("mapped_back_tlv"), &c, "binding_revoked", 0);
+}
+
+// dyld_sim's bound page made inaccessible: a fetch fault there has another si_code and is declined
+// for that, and still revokes the binding; the protection put back, the binding stays revoked
+static void protection_removed_then_restored(void)
+{
+	struct ctx c;
+	char before[512], after[512];
+	uint8_t* pg = page_of(dyld_pc(0));
+
+	dyld_fault(&c, dyld_pc(0));
+	expect(at("genuine_site_0"), &c, "emulated", (uint64_t) (uintptr_t) case_dyld);
+	maps_line(dyld_pc(0), before, sizeof(before));
+	if (mprotect(pg, (size_t) page, PROT_NONE) != 0)
+		die("mprotect");
+	fetch_fault(&c, dyld_pc(0), 2 /* SEGV_ACCERR */);
+	expect(at("inaccessible_fetch"), &c, "si_code", 0);
+	if (mprotect(pg, (size_t) page, PROT_READ | PROT_EXEC) != 0)
+		die("mprotect");
+	maps_line(dyld_pc(0), after, sizeof(after));
+	same_line(at("restored_maps_line"), before, after);
+	expect_site_at(at("restored_site_at"), dyld_pc(0), TPIDRRO_SITE_REVOKED);
+	dyld_fault(&c, dyld_pc(0));
+	expect(at("restored_site_0"), &c, "binding_revoked", 0);
+}
+
+// One word changed at dyld_sim's bound load, in this process's private copy-on-write page, then
+// the genuine word written back: the mapping never changes, the words do
+static void words_changed_then_restored(void)
+{
+	struct ctx c;
+	char before[512], after[512];
+	uint32_t genuine = *(const volatile uint32_t*) (uintptr_t) dyld_pc(0);
+
+	dyld_fault(&c, dyld_pc(0));
+	expect(at("genuine_site_0"), &c, "emulated", (uint64_t) (uintptr_t) case_dyld);
+	maps_line(dyld_pc(0), before, sizeof(before));
+	write_word(at("changed_word"), dyld_pc(0), 0xd503201f /* nop */);
+	dyld_fault(&c, dyld_pc(0));
+	expect(at("changed_site_0"), &c, "bound_site_words", 0);
+	write_word(at("restored_word"), dyld_pc(0), genuine);
+	maps_line(dyld_pc(0), after, sizeof(after));
+	same_line(at("restored_maps_line"), before, after);
+	dyld_fault(&c, dyld_pc(0));
+	expect(at("restored_site_0"), &c, "binding_revoked", 0);
+	dyld_fault(&c, dyld_pc(1));
+	expect(at("restored_site_1"), &c, "binding_revoked", 0);
+	tlv_fault(&c, tlv_pc());
+	expect(at("libdyld_binding_kept"), &c, "emulated", libdyld_base);
+}
+
+// dyld_sim's bound page made writable, then read-execute again
+static void writable_then_restored(void)
+{
+	struct ctx c;
+	uint8_t* pg = page_of(dyld_pc(0));
+
+	dyld_fault(&c, dyld_pc(0));
+	expect(at("genuine_site_0"), &c, "emulated", (uint64_t) (uintptr_t) case_dyld);
+	if (mprotect(pg, (size_t) page, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
+		die("mprotect");
+	dyld_fault(&c, dyld_pc(0));
+	expect(at("writable_site_0"), &c, "mapping_changed", 0);
+	if (mprotect(pg, (size_t) page, PROT_READ | PROT_EXEC) != 0)
+		die("mprotect");
+	dyld_fault(&c, dyld_pc(0));
+	expect(at("restored_site_0"), &c, "binding_revoked", 0);
+}
+
+// The limit, recorded as observed: the whole mapping removed and the genuine file mapped again
+// over exactly the bound range between two lookups, neither of which sees anything else. The
+// kernel's query reports what the bound mapping had; nothing tells the two apart.
+static void identical_remap_between_lookups(void)
+{
+	struct tpidrro_bound_site b;
+	struct ctx c;
+	char before[512], after[512], got[16];
+	int site = -1, r;
+	uint64_t tsd = 0, image = 0, thread = 0;
+
+	expect_site_at(at("genuine_site_at"), tlv_pc(), 1);
+	tlv_fault(&c, tlv_pc());
+	expect(at("genuine_tlv"), &c, "emulated", libdyld_base);
+	maps_line(tlv_pc(), before, sizeof(before));
+	if (munmap(case_libdyld, libdyld_size) != 0)
+		die("munmap");
+	map_file(case_libdyld, libdyld_path, libdyld_size, PROT_READ | PROT_EXEC, 0, 0);
+	maps_line(tlv_pc(), after, sizeof(after));
+	same_line(at("remapped_maps_line"), before, after);
+	r = tpidrro_site_at(tlv_pc(), &b);
+	snprintf(got, sizeof(got), "%d", r);
+	limit(at("remapped_site_at"), got, "maps=%s", after);
+	tlv_fault(&c, tlv_pc());
+	r = emulate(K_SIGSEGV, &c.si, &c.uc, &site, &tsd, &image, &thread);
+	limit(at("remapped_tlv"), r < 0 ? "emulated" : decline_names[r], "image=0x%llx", (unsigned long long) image);
+}
+
 // never called: its words are this executable's own copy of the pinned dyld_sim sequence
 __attribute__((noinline, used)) static void own_words(void)
 {
@@ -467,7 +811,7 @@ extern char probe_own_load[];
 int main(int argc, char** argv)
 {
 	char fake_hash[4200], fake_link[4200], link_dir[4200], copy_path[4200], tmp[16500];
-	uint8_t *dyld, *libdyld, *saved_page, *m;
+	uint8_t *dyld, *libdyld, *m;
 	struct ctx c;
 	pthread_t b;
 
@@ -476,6 +820,9 @@ int main(int argc, char** argv)
 		fprintf(stderr, "usage: tpidrro-probe <runtime root> <empty working directory>\n");
 		return 2;
 	}
+	counts = mmap(NULL, sizeof(*counts), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (counts == MAP_FAILED)
+		die("mmap");
 	page = sysconf(_SC_PAGESIZE);
 	if (snprintf(darwin_root, sizeof(darwin_root), "%s%s", SYSTEM_ROOT, argv[1]) >= (int) sizeof(darwin_root))
 		die("root");
@@ -497,9 +844,11 @@ int main(int argc, char** argv)
 	printf("probe-input runtime_root=%s dyld_sim_text=0x%llx libdyld_text=0x%llx page=%ld\n", argv[1],
 		(unsigned long long) dyld_size, (unsigned long long) libdyld_size, page);
 
-	// the probe's own files: a byte-identical copy, changed copies and symlinks
+	// the probe's own files: byte-identical copies, changed copies and symlinks
 	path_in(copy_path, sizeof(copy_path), work, "dyld_sim-copy");
 	copy_file(dyld_sim_path, copy_path, 0);
+	path_in(libdyld_copy, sizeof(libdyld_copy), work, "libdyld-copy");
+	copy_file(libdyld_path, libdyld_copy, 0);
 	path_in(fake_hash, sizeof(fake_hash), work, "changed-root");
 	path_in(fake_link, sizeof(fake_link), work, "symlink-root");
 	for (int i = 0; i < 2; i++)
@@ -544,6 +893,19 @@ int main(int argc, char** argv)
 	prebind_case("prebind_writable_mapping_only", darwin_root, map_genuine_writable, "0:not_mapped,not_mapped");
 	prebind_case("prebind_shared_mapping_only", darwin_root, map_genuine_shared, "0:not_mapped,not_mapped");
 	prebind_case("prebind_anonymous_copies_only", darwin_root, map_anonymous_copies, "0:not_mapped,not_mapped");
+
+	// the bound mappings' lifecycle, each case with its own binding: the review's counterexample
+	// first, then the limit, recorded as observed
+	lifecycle_case("whole_mapping_seen_by_lookup", whole_mapping_seen_by_lookup);
+	lifecycle_case("whole_mapping_seen_by_fault", whole_mapping_seen_by_fault);
+	lifecycle_case("revoked_for_every_thread", revoked_for_every_thread);
+	lifecycle_case("page_anonymous_copy", page_anonymous_copy);
+	lifecycle_case("page_file_copy", page_file_copy);
+	lifecycle_case("page_genuine_mapped_back", page_genuine_mapped_back);
+	lifecycle_case("protection_removed_then_restored", protection_removed_then_restored);
+	lifecycle_case("words_changed_then_restored", words_changed_then_restored);
+	lifecycle_case("writable_then_restored", writable_then_restored);
+	lifecycle_case("identical_remap_between_lookups", identical_remap_between_lookups);
 
 	// this process: the genuine mappings, refused before they are bound
 	tpidrro_set_runtime_root(darwin_root);
@@ -676,82 +1038,14 @@ int main(int argc, char** argv)
 		pid_t pid = fork();
 		if (pid == 0)
 		{
-			int failures = nfailures;
 			dyld_fault(&c, (uint64_t) (uintptr_t) dyld + load_offset(0));
 			expect("forked_child", &c, "other_process", 0);
-			_exit(nfailures == failures ? 0 : 3);
+			fflush(stdout);
+			_exit(0);
 		}
-		child_check(pid, "forked_child", "other_process");
+		wait_child(pid, "forked_child");
 	}
 
-	// lifecycle of the bound libdyld page: removed, reused, then the genuine file's page mapped
-	// back; then dyld_sim's bound page with changed words, then made writable
-	{
-		uint64_t pc = libdyld_base + load_offset(2);
-		uint8_t* pg = (uint8_t*) (uintptr_t) (pc & ~(uint64_t) (page - 1));
-		uint64_t pg_off = (uint64_t) (pg - libdyld);
-
-		saved_page = malloc((size_t) page);
-		if (saved_page == NULL)
-			die("malloc");
-		memcpy(saved_page, pg, (size_t) page);
-		if (munmap(pg, (size_t) page) != 0)
-			die("munmap");
-		expect_site_at("unmapped_site_at", pc, TPIDRRO_SITE_UNMAPPED);
-		tlv_fault(&c, pc);
-		expect("unmapped", &c, "no_pinned_site", 0);
-		if (mmap(pg, (size_t) page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != pg)
-			die("mmap");
-		memcpy(pg, saved_page, (size_t) page);
-		if (mprotect(pg, (size_t) page, PROT_READ | PROT_EXEC) != 0)
-			die("mprotect");
-		__builtin___clear_cache((char*) pg, (char*) pg + page);
-		expect_site_at("anonymous_reuse_site_at", pc, TPIDRRO_SITE_MAPPING_CHANGED);
-		tlv_fault(&c, pc);
-		expect("anonymous_reuse", &c, "mapping_changed", 0);
-		path_in(tmp, sizeof(tmp), work, "libdyld-copy");
-		copy_file(libdyld_path, tmp, 0);
-		map_file(pg, tmp, (uint64_t) page, PROT_READ | PROT_EXEC, 0, pg_off);
-		expect_site_at("identical_file_copy_reuse_site_at", pc, TPIDRRO_SITE_MAPPING_CHANGED);
-		tlv_fault(&c, pc);
-		expect("identical_file_copy_reuse", &c, "mapping_changed", 0);
-		// the same file, offset and protection again, but the kernel reports a one-page mapping
-		// there (dev/20261029T171306Z-probe2), not the bound one: refused
-		map_file(pg, libdyld_path, (uint64_t) page, PROT_READ | PROT_EXEC, 0, pg_off);
-		expect_site_at("genuine_page_mapped_back_site_at", pc, TPIDRRO_SITE_MAPPING_CHANGED);
-		tlv_fault(&c, pc);
-		expect("genuine_page_mapped_back", &c, "mapping_changed", 0);
-	}
-	{
-		uint64_t pc = (uint64_t) (uintptr_t) dyld + load_offset(0);
-		uint8_t* pg = (uint8_t*) (uintptr_t) (pc & ~(uint64_t) (page - 1));
-		uint32_t words[4];
-		int mem;
-
-		// libdyld's four pinned words written to end at dyld_sim's bound load, in this process's
-		// private copy of the page: the mapping is unchanged, so only the words refuse it
-		dyld_fault(&c, pc);
-		expect("emulated_before_words_changed", &c, "emulated", (uint64_t) (uintptr_t) dyld);
-		for (int i = 0; i < 4; i++)
-			words[i] = sites[2].words[i];
-		mem = open("/proc/self/mem", O_RDWR | O_CLOEXEC);
-		if (mem < 0 || pwrite(mem, words, sizeof(words), (off_t) (pc - 12)) != (ssize_t) sizeof(words))
-			report("words_changed_at_bound_site", "bound_site_words", "proc_self_mem_write_failed", 0, "errno=%d", errno);
-		else
-		{
-			expect_site_at("words_changed_site_at", pc, 1);
-			dyld_fault(&c, pc);
-			expect("words_changed_at_bound_site", &c, "bound_site_words", 0);
-		}
-		if (mem >= 0)
-			close(mem);
-		if (mprotect(pg, (size_t) page, PROT_READ | PROT_WRITE | PROT_EXEC) != 0)
-			die("mprotect");
-		expect_site_at("dyld_sim_page_made_writable_site_at", pc, TPIDRRO_SITE_MAPPING_CHANGED);
-		dyld_fault(&c, pc);
-		expect("dyld_sim_page_made_writable", &c, "mapping_changed", 0);
-	}
-
-	printf("probe-summary checks=%d failures=%d\n", nchecks, nfailures);
-	return nfailures == 0 ? 0 : 1;
+	printf("probe-summary checks=%d failures=%d\n", counts->checks, counts->failures);
+	return counts->failures == 0 ? 0 : 1;
 }
