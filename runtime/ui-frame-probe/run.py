@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """One thin UIKit attempt. Reuse the frozen h16 loader; never modify runtime/providers."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -39,7 +40,63 @@ def sha(path):
     return h.hexdigest()
 
 
+def selected_runtime(args, h, formal, run, command):
+    runtime = formal['runtime'].copy()
+    rt = h.LOCK['runtime']
+    assert runtime['receipt_sha256'] == RECEIPT == sha(Path(rt['transfer']) / 'receipt.json')
+    receipt = json.loads((Path(rt['transfer']) / 'receipt.json').read_text())
+    assert runtime['manifest_sha256'] == MANIFEST == receipt['manifest']['sha256']
+    runtime['manifest'] = h.load_manifest(rt['transfer'], receipt)
+    if args.runtime_composition is None:
+        return runtime
+
+    directory = args.runtime_composition.resolve(strict=True)
+    receipt_path = directory / 'receipt.json'
+    assert sha(receipt_path) == args.runtime_receipt, 'new runtime receipt differs from explicit pin'
+    combined = json.loads(receipt_path.read_text())
+    assert combined['kind'] == 'ui-runtime-diagnostic-input-composition'
+    assert combined['base']['receipt_sha256'] == RECEIPT
+    assert combined['base']['manifest_sha256'] == MANIFEST
+    assert combined['full_receipt_sha256'] == 'a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231'
+    assert combined['full_manifest_sha256'] == '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9'
+    assert combined['shared_base_file_inodes'] == 0
+    tree = directory / 'simruntime'
+    root = tree / 'Contents/Resources/RuntimeRoot'
+    assert combined['tree'] == str(tree) and combined['runtime_root'] == str(root)
+    for relative, expected in combined['tool']['files_sha256'].items():
+        path = HERE.parent.parent / relative
+        assert path.resolve().is_relative_to(HERE.parent.parent.resolve())
+        assert sha(path) == expected, 'input verifier source differs from composition receipt'
+    command('runtime-before', [sys.executable, '-B', '-I', HERE.parent / 'ui-runtime-inputs/inputs.py',
+                              'verify', '--directory', directory, '--receipt', args.runtime_receipt,
+                              '--out', run / 'runtime-before.json'])
+    verified = json.loads((run / 'runtime-before.json').read_text())
+    assert verified['pass'] and verified['receipt_sha256'] == args.runtime_receipt
+    manifest = directory / 'manifest.jsonl'
+    assert sha(manifest) == combined['manifest_sha256'] == verified['manifest_sha256']
+    entries = [json.loads(line) for line in manifest.read_text().splitlines()]
+    entries = {entry['path']: entry for entry in entries if 'path' in entry}
+    for relative in ('usr/lib/dyld_sim', 'usr/lib/system/libdyld.dylib'):
+        key = 'Contents/Resources/RuntimeRoot/' + relative
+        assert entries[key]['sha256'] == runtime['manifest'][key]['sha256'] == sha(tree / key)
+    for relative in ('System/Library/Frameworks/UIKit.framework/UIKit',
+                     'System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore'):
+        key = 'Contents/Resources/RuntimeRoot/' + relative
+        assert entries[key]['sha256'] == sha(tree / key)
+    return {'receipt_sha256': args.runtime_receipt, 'manifest_sha256': combined['manifest_sha256'],
+            'tree': str(tree), 'runtime_root': str(root), 'manifest': entries,
+            'composition_directory': str(directory), 'base_receipt_sha256': RECEIPT,
+            'qualification': combined['qualification'], 'resources': combined['resources'],
+            'verify_before': {'path': str(run / 'runtime-before.json'), 'sha256': sha(run / 'runtime-before.json')}}
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--runtime-composition', type=Path)
+    parser.add_argument('--runtime-receipt')
+    args = parser.parse_args()
+    if (args.runtime_composition is None) != (args.runtime_receipt is None):
+        parser.error('--runtime-composition and --runtime-receipt are required together')
     assert platform.system() == 'Linux' and platform.machine() == 'aarch64'
     run = LAB / 'ui-frame-probe/r' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(2))
     run.mkdir(parents=True, exist_ok=False)
@@ -75,7 +132,8 @@ def main():
 
     try:
         assert subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=FROZEN).decode().strip() == PIN
-        assert not subprocess.check_output(['git', 'status', '--porcelain'], cwd=FROZEN).strip()
+        assert not subprocess.check_output(['git', 'status', '--porcelain'], cwd=FROZEN,
+                                           env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0'}).strip()
         spec = importlib.util.spec_from_file_location('frozen_hello', FROZEN / 'runtime/arm-hello/hello.py')
         h = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(h)
@@ -85,12 +143,7 @@ def main():
         result['build'] = build = formal['build']
         for key, expected in ARTIFACTS.items():
             assert build['artifacts'][key]['sha256'] == expected == sha(build['artifacts'][key]['path'])
-        runtime = formal['runtime'].copy()
-        rt = h.LOCK['runtime']
-        assert runtime['receipt_sha256'] == RECEIPT == sha(Path(rt['transfer']) / 'receipt.json')
-        receipt = json.loads((Path(rt['transfer']) / 'receipt.json').read_text())
-        assert runtime['manifest_sha256'] == MANIFEST == receipt['manifest']['sha256']
-        runtime['manifest'] = h.load_manifest(rt['transfer'], receipt)
+        runtime = selected_runtime(args, h, formal, run, command)
         result['runtime'] = {k: v for k, v in runtime.items() if k != 'manifest'}
         # Use the already-pinned tree and verify each actual mapped file below, not the hello suite.
         lane = h.LOCK['compiler']
@@ -156,8 +209,18 @@ def main():
             result.setdefault('bindings', []).append(h.bind(snapshot['maps'], snapshot['images'], prefix, runtime, files, {}))
         result['frames'] = {name: {'sha256': sha(path), 'bytes': path.stat().st_size, 'path': str(path)}
                             for name in ('before', 'after') if (path := Path(prefix) / 'frames' / (name + '.rgba')).exists()}
+        if args.runtime_composition is not None:
+            command('runtime-after', [sys.executable, '-B', '-I', HERE.parent / 'ui-runtime-inputs/inputs.py',
+                                     'verify', '--directory', args.runtime_composition.resolve(),
+                                     '--receipt', args.runtime_receipt, '--out', run / 'runtime-after.json'])
+            result['runtime']['verify_after'] = {'path': str(run / 'runtime-after.json'),
+                                                  'sha256': sha(run / 'runtime-after.json')}
+        complete = ('ui-frame-complete nonce=%s action-count=1 offscreen=1 actual-window=0 actual-input=0' % nonce)
         result['pixels'] = (result['launch']['exit'] == 0 and len(result['frames']) == 2
-                            and all(f['bytes'] == 819200 for f in result['frames'].values()))
+                            and all(f['bytes'] == 819200 for f in result['frames'].values())
+                            and len({f['sha256'] for f in result['frames'].values()}) == 2
+                            and complete in text.splitlines() and bool(result.get('bindings'))
+                            and not any(binding['problems'] for binding in result['bindings']))
         result['status'] = 'pixels' if result['pixels'] else 'blocked'
         result['stderr_tail'] = (run / 'stderr.log').read_text(errors='replace')[-16000:]
         result['stdout_tail'] = text[-16000:]
