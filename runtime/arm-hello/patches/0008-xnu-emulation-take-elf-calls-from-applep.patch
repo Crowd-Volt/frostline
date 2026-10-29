@@ -1,0 +1,89 @@
+diff --git a/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c b/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+index 8c6d5d9..d8b0d5b 100644
+--- a/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
++++ b/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+@@ -32,6 +32,56 @@ static bool use_per_thread_driver_fd = false;
+ 
+ extern void _xtrace_postfork_child(void);
+ 
++#ifndef VARIANT_DYLD
++// arm-hello: the one "elf_calls=" entry mldr writes into applep for every process it
++// starts (startup/mldr/stack.c, POINTER_FORMAT "%lx": hex digits, no prefix). The table
++// has no version or magic to check, so the entry itself is validated: exactly one,
++// 1 to 16 hex digits, non-zero and pointer-aligned. Anything else stops the process.
++static struct elf_calls* elfcalls_from_applep(const char** applep)
++{
++	const char* value = NULL;
++	uintptr_t table = 0;
++	int digits = 0;
++
++	for (int i = 0; applep[i] != NULL; i++)
++	{
++		if (strncmp(applep[i], "elf_calls=", 10) != 0)
++			continue;
++		if (value != NULL)
++		{
++			__simple_fprintf(2, "mach_driver_init: applep has more than one elf_calls= entry\n");
++			__builtin_trap();
++		}
++		value = applep[i] + 10;
++	}
++
++	for (; value != NULL && value[digits] != '\0'; digits++)
++	{
++		const char c = value[digits];
++		int v = -1;
++		if (c >= '0' && c <= '9')
++			v = c - '0';
++		else if (c >= 'a' && c <= 'f')
++			v = c - 'a' + 10;
++		else if (c >= 'A' && c <= 'F')
++			v = c - 'A' + 10;
++		if (v < 0 || digits == 16)
++		{
++			table = 0;
++			break;
++		}
++		table = (table << 4) | (uintptr_t) v;
++	}
++
++	if (table == 0 || (table & (sizeof(void*) - 1)) != 0)
++	{
++		__simple_fprintf(2, "mach_driver_init: applep has no valid elf_calls= entry\n");
++		__builtin_trap();
++	}
++	return (struct elf_calls*) table;
++}
++#endif
++
+ void mach_driver_init(const char** applep)
+ {
+ #ifdef VARIANT_DYLD
+@@ -48,11 +98,22 @@ void mach_driver_init(const char** applep)
+ 		}
+ 	}
+ #else
+-	// ask for elfcalls already set up by dyld
+-	void* (*p2)(void);
+-	_libkernel_functions->dyld_func_lookup("__dyld_get_elfcalls", (void**)&p2);
+-
+-	_elfcalls = p2();
++	// arm-hello: take the table from applep, as the dyld variant above does, and never
++	// from _libkernel_functions->dyld_func_lookup. That field is Darling's own addition
++	// after the version-4 members, read from whatever structure libSystem passed. The
++	// iOS 26.5 simulator runtime's libSystem passes Apple's newer layout, which keeps
++	// malloc_type_malloc in that slot (xnu-12377 _libkernel_init.h), so the old call ran
++	// malloc_type_malloc("__dyld_get_elfcalls", &p2) before __malloc_init and crashed in
++	// libsystem_malloc. Measured only with that runtime; Darling's own libSystem is not
++	// built or run by arm-hello. After a fork applep is NULL and the child keeps the
++	// table it inherited.
++	if (applep)
++		_elfcalls = elfcalls_from_applep(applep);
++	else if (_elfcalls == NULL)
++	{
++		__simple_fprintf(2, "mach_driver_init: no applep and no inherited elf_calls table\n");
++		__builtin_trap();
++	}
+ 
+ 	if (applep) {
+ 		// this is not a fork; guard the main thread's RPC FD we get from mldr

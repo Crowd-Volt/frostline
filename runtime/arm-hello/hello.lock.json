@@ -87,6 +87,12 @@
    "repo": "src/external/libpthread",
    "sha256": "c90985fe0fc2c645d0b514145d45ea64d7bcb6d72c0ddad4f84f81afcede33eb",
    "reason": "dev/20261029T122238Z-launch5 (build h4): Apple's dyld_sim runs, loads the closure and aborts with 'Symbol not found: _mach_eventlink_associate' referenced from libdispatch.dylib, expected in libsystem_sim_kernel.dylib (exit 134). dyld reports only the first missing import; the rest of this set is the static gate's 28 missing non-weak host names (a5aa470 gate over these runtime images, R2-verified). This patch: pthread_yield_np (upstream's linker alias of sched_yield, as a call), and pthread_install_workgroup_functions_np and _pthread_workqueue_add_cooperativethreads from libpthread-539.100.4 src/pthread.c (imported by libdispatch). The cooperative request goes to this fork's existing WQOPS_QUEUE_REQTHREADS2 emulation."
+  },
+  {
+   "file": "patches/0008-xnu-emulation-take-elf-calls-from-applep.patch",
+   "repo": "src/external/xnu",
+   "sha256": "4b07b8cc45fd61d3d1a48f0222dbb5ad711ef873a3c7ee7adbcd13cb3c199080",
+   "reason": "dev/20261029T123820Z-launch6, -launch7 and -gdb1/-gdb2 (build h5): every import binds, then SIGSEGV (exit 139) in the first initializer, libSystem.B.dylib's: pc libsystem_malloc+0x2df74 (_malloc_zone_malloc) loads through x8=0xdeaddeaddeaddead, malloc's sentinel before __malloc_init; frames _malloc_type_malloc_outlined <- host libsystem_kernel mach_driver_init <- mach_init_doit <- mach_init <- __libkernel_init <- libSystem_initializer. mach_driver_init called _libkernel_functions->dyld_func_lookup, a field Darling appends after the version-4 members; Apple's newer layout (xnu-12377 _libkernel_init.h) keeps malloc_type_malloc there, which is what the runtime's libSystem passes. The patch reads the elf_calls table only from mldr's 'elf_calls=' applep entry (validated: exactly one, hex, non-zero, aligned; otherwise the process traps) and never reads that field. Not changed and not claimed: posix_spawn still calls Darling's private posix_spawn_* hook fields, which under this libSystem are Apple's later slots; nothing here exercises spawn."
   }
  ]
 }
