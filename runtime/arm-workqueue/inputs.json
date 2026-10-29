@@ -25,6 +25,12 @@
       "repo": "src/external/xnu",
       "sha256": "2e9c8090a59c3d85a7ddae48f1f611aa05f6a70600c632c3e9f9010a4ecf46a9",
       "reason": "Preserve both real Linux pipe2 descriptors in the caller array instead of overwriting fd[1] from an undefined secondary C return register; preserve cerror return and errno."
+    },
+    {
+      "file": "patches/0004-use-native-arm64-epoll-record-layout.patch",
+      "repo": "src/external/xnu",
+      "sha256": "d4dde8b584e086f76f50d10448096f4aa972dcb88c12d3966a1aae3d104ff93a",
+      "reason": "Use Linux arm64 16-byte epoll records/data offset8 instead of x86_64 packed12/offset4, measured with actual native kernel tag/guard readback."
     }
   ],
   "source_headers": [
@@ -92,6 +98,11 @@
       "path": "gen/bsdsyscalls/___pipe.S",
       "before_sha256": "17fb6a092606113fd14a78904aff230a5bcb8fe9988bdd9f5fa6be4ef9674efa",
       "after_sha256": "05861081d5aa2121347122a7c9e4206eca3bc7df2639a63325ea6fb9a53e4633"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/emulation/include/linux_premigration/ext/sys/epoll.h",
+      "before_sha256": "16e044ccd842852415ea446f65620d66a5cbc3142a2d7eb2a0b04351e4080abc",
+      "after_sha256": "8c7940ff4aee5cc28c797933ab3a5b749bddffac55f153f96725de8186f93c94"
     }
   ],
   "limits": "Experimental two-policy QoS mapping, not Darwin QoS/performance parity. No kevent/workloop/voucher/override capability; unknown ctl operations refuse. Original CPU fix, Apple runtime bytes and old cores preserved.",
@@ -107,5 +118,9 @@
       "compiled_sha256": "05861081d5aa2121347122a7c9e4206eca3bc7df2639a63325ea6fb9a53e4633",
       "suffix_sha256": "3098d8af69b00a474f4581cecbd637a0a9242c6f5cf1323692aa3343f61130b1"
     }
-  ]
+  ],
+  "native_epoll_observation": {
+    "path": "/home/user/work/ios-linux-lab/arm-workqueue/r/20261029T234516Z-native-epoll-af74f4/result.json",
+    "scope": "Native Linux ABI only; no Apple/runtime qualification"
+  }
 }
