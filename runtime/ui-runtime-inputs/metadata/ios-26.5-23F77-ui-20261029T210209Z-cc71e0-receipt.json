@@ -1,0 +1,158 @@
+{
+ "addition_entries": 456,
+ "additions_sha256": "392312d1ae96b20dc7c943683f75e800dbd192cadbf780c7e243e7b834d4a158",
+ "base": {
+  "manifest_sha256": "55185df4497d794b68e9aa4036038a5099d387aaacbc171441f59c30d274a25b",
+  "receipt_sha256": "411636ccb17fe63a95f508d3a6d421c28a5cf1e8c8d924631961b9ee25684912",
+  "transfer": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
+  "tree": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872-extract-20261029T093850Z/simruntime"
+ },
+ "base_core_unchanged": {
+  "Contents/Resources/RuntimeRoot/usr/lib/dyld_sim": "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf",
+  "Contents/Resources/RuntimeRoot/usr/lib/system/libdyld.dylib": "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674"
+ },
+ "counts": {
+  "dir": 401,
+  "file": 908,
+  "symlink": 4
+ },
+ "created_utc": "2026-10-29T21:24:06Z",
+ "declared_identical_overlaps_sha256": "25494041025b414966a9695abb3348cec0ea3a03f31a1e24fef323c5c55e61d4",
+ "delta": {
+  "manifest_sha256": "73152ef7a9ab9117a37c9c6ad62df327a5cc7ff257eda0e124d4fff9378444e7",
+  "receipt_sha256": "8c408709902c1de8981e9b70ff707d8ed34b0314a5fd0c7b8a94853ae4432e62",
+  "transfer": "/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-delta-transfer",
+  "tree": "/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-delta-extract/simruntime"
+ },
+ "execution": "none: copies, hashes, static metadata only",
+ "file_bytes": 1214121976,
+ "full_manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9",
+ "full_receipt_sha256": "a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231",
+ "kind": "ui-runtime-diagnostic-input-composition",
+ "load_closure_sha256": "38d605294466994bc397f866b13de73c1d94560b628605e73dd6854822f146fd",
+ "manifest_entries": 1313,
+ "manifest_sha256": "18c3b60677645a1024521b858cb173842160297509a750c3c8ebb4820b1a00f3",
+ "plan_sha256": "533d7462612e218fb6fc3bcac57e22ffe004bb1310ef86587d2699fbd591c4f5",
+ "qualification": "NEW diagnostic input root; no prior runtime qualification or execution is asserted.",
+ "resources": "Framework Info.plists only; runtime-open/font/assets/dlopen coverage unmeasured.",
+ "runtime_root": "/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded/simruntime/Contents/Resources/RuntimeRoot",
+ "schema": 1,
+ "shared_base_file_inodes": 0,
+ "source": {
+  "bundle_info": {
+   "content": {
+    "BuildMachineOSBuild": "23A344017",
+    "CFBundleDevelopmentRegion": "English",
+    "CFBundleExecutable": "iOS 26.5",
+    "CFBundleIdentifier": "com.apple.CoreSimulator.SimRuntime.iOS-26-5",
+    "CFBundleInfoDictionaryVersion": "6.0",
+    "CFBundleName": "iOS 26.5",
+    "CFBundlePackageType": "BNDL",
+    "CFBundleShortVersionString": "384",
+    "CFBundleSignature": "????",
+    "CFBundleSupportedPlatforms": [
+     "MacOSX"
+    ],
+    "CFBundleVersion": "384",
+    "DTCompiler": "com.apple.compilers.llvm.clang.1_0",
+    "DTPlatformBuild": "23A344",
+    "DTPlatformName": "macosx",
+    "DTPlatformVersion": "14.0",
+    "DTSDKBuild": "23A344",
+    "DTSDKName": "macosx14.0.internal",
+    "DTXcode": "2630",
+    "DTXcodeBuild": "17E6107",
+    "LSMinimumSystemVersion": "10.10",
+    "NSHumanReadableCopyright": "Copyright \u00a9 2013-2025 Apple Inc. All rights reserved."
+   },
+   "path": "Contents/Info.plist",
+   "sha256": "b6234798a97fec5b18cc5f60f4a1022ab9379556ca693c08da5a40ade7d63c67"
+  },
+  "bundle_path": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime",
+  "mount": {
+   "device": "/dev/disk6s1",
+   "mountpoint": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77",
+   "options": [
+    "apfs",
+    "sealed",
+    "local",
+    "nodev",
+    "nosuid",
+    "read-only",
+    "journaled",
+    "noatime",
+    "nobrowse"
+   ]
+  },
+  "restore_version": {
+   "content": {
+    "RestoreBuildGroup": "0",
+    "RestoreLongVersion": "29.999.999.0.0,0",
+    "RestoreVersion": "29.999.999.0.0"
+   },
+   "path": "Contents/Resources/RuntimeRoot/RestoreVersion.plist",
+   "sha256": "2b5705435708293f44321d7f09e29f4d9fe28ac10510e2bb23d9502308db6103"
+  },
+  "system_version": {
+   "content": {
+    "BuildID": "EED42C1C-4994-11F1-A5FB-CB58FD640979",
+    "ProductBuildVersion": "23F77",
+    "ProductCopyright": "1983-2026 Apple Inc.",
+    "ProductName": "iPhone OS",
+    "ProductVersion": "26.5",
+    "SystemImageID": "16D37377-2045-413F-A5AE-72724014C70F"
+   },
+   "path": "Contents/Resources/RuntimeRoot/System/Library/CoreServices/SystemVersion.plist",
+   "sha256": "9c44df04b229c8f7c32e4edc02ac0888c491f7a13f3fbaa128e6dcf59adcc6e7"
+  }
+ },
+ "source_identity_comparison": "All source fields identical except the ephemeral mount.device name; all selected entries independently bound to the same full manifest.",
+ "source_mount_observations": {
+  "base": {
+   "device": "/dev/disk6s1",
+   "mountpoint": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77",
+   "options": [
+    "apfs",
+    "sealed",
+    "local",
+    "nodev",
+    "nosuid",
+    "read-only",
+    "journaled",
+    "noatime",
+    "nobrowse"
+   ]
+  },
+  "delta": {
+   "device": "/dev/disk7s1",
+   "mountpoint": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77",
+   "options": [
+    "apfs",
+    "sealed",
+    "local",
+    "nodev",
+    "nosuid",
+    "read-only",
+    "journaled",
+    "noatime",
+    "nobrowse"
+   ]
+  }
+ },
+ "tool": {
+  "commit": "07f4d2816cfb10d6c428569273541f2658021cb9",
+  "files_sha256": {
+   "runtime/arm-bootstrap/closure.py": "4b5da79d58887f0b3b17e2628bbe72369ce34cc728a161ae1513809563139bc7",
+   "runtime/arm-bootstrap/macho.py": "24d98979c6b812cd8521d5cce3808b0f3b63291f2dee8d285a1cb2318be2007e",
+   "runtime/arm-inputs/acquire.py": "7e3e8593bcb980f46806ae9521243fad31331edbfb78b9de2aae5ec6b3fd3407",
+   "runtime/arm-inputs/verify_extract.py": "ad9a84ecab9d90bd9e7f31ca65b8005f49721239f78346383444f314f3324afa",
+   "runtime/ui-runtime-inputs/inputs.py": "ac5d940e671bffc48cb9e3317ea2fc0739ddc6b2743e7e44a2104dfb8ee27fe9"
+  }
+ },
+ "tree": "/home/user/work/ios-linux-lab/ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded/simruntime",
+ "verification_files_sha256": {
+  "base": "37f6665692185f503dd71c385405f2adfe09ec1cd58a9ae0de37c039b5938ab5",
+  "combined": "a086a5c60d5ca8edf2a92cbedbda00f9d6da40dbd3fb7588c85ea972b44f89ea",
+  "delta": "820ee747b715921752d24ce94dd94e30e2b60c606b7d24929c13b41ecdb6446e"
+ }
+}
