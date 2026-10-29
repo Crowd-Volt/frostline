@@ -1415,15 +1415,15 @@ def native_probe(run, build, runtime):
         if m:
             checks.append({"name": m.group(1), "want": m.group(2), "got": m.group(3), "ok": m.group(4) == "1",
                            "detail": m.group(5) or ""})
-    limits = [{"name": m.group(1), "observed": m.group(2), "detail": m.group(3) or ""}
-              for m in (PROBE_LIMIT.match(l) for l in text.splitlines()) if m]
+    noted = [{"name": m.group(1), "observed": m.group(2), "detail": m.group(3) or ""}
+             for m in (PROBE_LIMIT.match(l) for l in text.splitlines()) if m]
     summary = [PROBE_SUMMARY.match(l) for l in text.splitlines()]
     summary = [m for m in summary if m]
     pin = LOCK["host_experimental"]["tpidrro_emulation"]["images"]
     rec.update({"argv": argv, "exit": code, "timed_out": timed_out, "seconds": round(time.monotonic() - t0, 3),
                 "stdout": os.path.join(out, "stdout.log"), "stdout_sha256": sha256_file(os.path.join(out, "stdout.log")),
                 "stderr": os.path.join(out, "stderr.log"), "stderr_sha256": sha256_file(os.path.join(out, "stderr.log")),
-                "checks": checks, "limits": limits,
+                "checks": checks, "limits": noted,
                 "summary": {"checks": int(summary[0].group(1)), "failures": int(summary[0].group(2))} if len(summary) == 1 else None,
                 "runtime_files_after": {k: sha256_file(os.path.join(runtime["tree"], v["manifest_path"])) for k, v in pin.items()}})
     return rec

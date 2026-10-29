@@ -4,9 +4,11 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import hello  # noqa: E402
@@ -786,6 +788,64 @@ class NativeProbe(unittest.TestCase):
         self.assertFalse(hello.judge_probe(self.record(compile={"exit": 0, "warnings": 1}))["compiled_without_warnings"])
         other = {k: {"sha256": "0" * 64} for k in hello.LOCK["host_experimental"]["tpidrro_emulation"]["patched_sources"]}
         self.assertFalse(hello.judge_probe(self.record(sources=other))["compiled_the_patched_sources"])
+
+
+class NativeProbeRun(unittest.TestCase):
+    """native_probe itself, with the compiler and the probe replaced: what it launches and what it
+    keeps from the probe's lines."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="hello-probe-")
+        self.src = os.path.join(self.tmp, "src")
+        for rel in (hello.PROBE_EMULATION, hello.PROBE_MLDR + "/tpidrro.c", hello.PROBE_MLDR + "/tpidrro.h",
+                    hello.PROBE_MLDR + "/elfcalls.h"):
+            self.write(os.path.join(self.src, rel), rel.encode())
+        self.tree = os.path.join(self.tmp, "tree")
+        for v in hello.LOCK["host_experimental"]["tpidrro_emulation"]["images"].values():
+            self.write(os.path.join(self.tree, v["manifest_path"]), b"image")
+        self.tool = self.write(os.path.join(self.tmp, "bin", "tool"), b"tool")
+        self.launched = []
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def write(self, path, data):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as f:
+            f.write(data)
+        return path
+
+    def compile(self, argv, log):
+        with open(log, "xb") as f:
+            f.write(b"$ cc\n")
+        self.write(argv[argv.index("-o") + 1], b"probe")
+        return 0
+
+    def run_probe(self, argv, stdout=None, **_kw):
+        self.launched.append(argv)
+        if argv[1:] == ["--version"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=b"cc 1\n")
+        lines = ["probe-check name=%s want=%s got=%s ok=1" % (n, w, w) for n, w in hello.PROBE_CHECKS]
+        lines[3:3] = ["probe-limit name=%s observed=%s mapped back" % (n, o) for n, o in hello.PROBE_LIMITS]
+        lines.append("probe-summary checks=%d failures=0" % len(hello.PROBE_CHECKS))
+        stdout.write(("\n".join(lines) + "\n").encode())
+        return subprocess.CompletedProcess(argv, 0)
+
+    def test_launched_under_the_lab_limits_and_its_limit_lines_kept(self):
+        # h16's first formal run stopped here: the limit lines' local name hid limits()
+        with mock.patch.object(hello.shutil, "which", lambda name: self.tool), \
+                mock.patch.object(hello, "run_logged", self.compile), \
+                mock.patch.object(hello.subprocess, "run", self.run_probe):
+            rec = hello.native_probe(os.path.join(self.tmp, "run"), {"source_dir": self.src},
+                                     {"runtime_root": "/runtime-root", "tree": self.tree})
+            launcher = hello.limits()
+        out = os.path.join(self.tmp, "run", "p-native")
+        self.assertEqual(rec["argv"], launcher + [os.path.join(out, "tpidrro-probe"), "/runtime-root", os.path.join(out, "work")])
+        self.assertEqual(self.launched[-1], rec["argv"])
+        self.assertEqual(rec["limits"], [{"name": n, "observed": o, "detail": "mapped back"} for n, o in hello.PROBE_LIMITS])
+        # only the stand-in runtime files and sources differ from the lock
+        judged = hello.judge_probe(rec)
+        self.assertEqual([k for k in judged if not judged[k]], ["runtime_files_unchanged_after", "compiled_the_patched_sources"])
 
 
 class UnemulatedFault(unittest.TestCase):
