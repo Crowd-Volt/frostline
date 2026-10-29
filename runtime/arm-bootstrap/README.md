@@ -47,7 +47,14 @@ python3 core_build.py inspect --label L
 Configure uses `COMPONENTS=core`, arm64 only, no Metal, no Python 2 bytecode
 and no ccache. Builds run under `taskset -c 2,3`, `ninja -j2` and a 12 GiB
 address-space limit. Each step writes `runs/<label>/<step>.json` with the
-exact commands, exit status, durations, log hashes and first errors.
+exact commands, raw exit statuses, durations, log hashes and first errors.
+`configure` and `build` each write one log per invocation, created
+exclusively, and refuse a label that already has that step's log or record
+(including the older `build-<time>.json` records) before running anything, so
+an earlier run's output is never appended to or read as a new result; a retry
+uses a fresh label. Within one build invocation every target appends to its
+log. The command exits nonzero when any command status is nonzero, including
+a negative status from a signal.
 
 ## Load closure
 
@@ -74,8 +81,15 @@ output directory:
 - per-image validation: arm64 subtype 0, platform 7 (iossimulator), file
   type, install name, segment layout, signature and encryption commands;
 - the host ABI surface: each import resolved through two-level re-export
-  chains; `required` names can only come from the three host libraries,
-  `host_or_closure` names bind to the host only if it exports them;
+  chains, keeping the name each library is consulted under, because an
+  export-trie re-export can rename a symbol (libsystem_c re-exports `_memcpy`
+  as `__platform_memmove`). A trie entry is decisive, as in dyld; a host
+  library reached by searching re-exports is a candidate only. `required`
+  entries can only come from the three host libraries and list the imported
+  name, every (host, name) candidate and an example chain;
+  `host_or_closure` entries bind to the host only if it exports that name.
+  With `--host-build`, coverage checks each candidate's name against the
+  built library's exports;
 - instruction words: MRS/MSR, PSTATE MSR, SYS and exception words in code
   sections, marked when inside LC_DATA_IN_CODE, placed in their function,
   given a disassembly window and, for TPIDRRO_EL0/TPIDR_EL0 reads, a pattern
@@ -92,8 +106,16 @@ output directory:
   dlopen-family importers.
 
 Classes and counts are static evidence; `not_established` in the output lists
-what they do not show. The integrity checks set the exit status; findings do
-not. Synthetic tests: `python3 -I tests/test_static_gate.py`.
+what they do not show. Qualification is the default: it needs `--closure`,
+`--full-transfer` and `--full-receipt-sha256`, and before any analysis it
+refuses an extraction record that is not a complete, passing, receipt-pinned
+extraction of `--tree`, or a `closure.json` that is not an extra, with these
+exact bytes, of the extracted receipt beside it (itself a subset of the pinned
+full acquisition). It exits 0 only when every integrity check is exactly true;
+a check that did not run never counts as passed. `--analysis-only` accepts
+partial inputs and is never qualified (exit 2, or 1 when a check fails).
+Findings do not set the exit status. Synthetic tests:
+`python3 -I tests/test_static_gate.py` and `tests/test_core_build_logs.py`.
 
 ```sh
 taskset -c 2,3 prlimit --as=12884901888 -- nice -n 10 python3 -I static_gate.py \

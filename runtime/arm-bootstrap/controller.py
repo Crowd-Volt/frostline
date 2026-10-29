@@ -9,8 +9,9 @@ commit. Then, over ordinary SSH with agent forwarding off, the controller
 - re-verifies the extracted closure subset against the pinned subset receipt,
 - builds the core targets from a fresh source label and inspects the artifacts,
 - runs the static gate against the verified subset, the full manifest and the fresh host libraries.
-Every remote command, its exit status and output tail go to NEW_DIR/controller-run.json, and the
-small JSON records are copied back. The Mac is not contacted and no Apple binary is executed.
+Every remote step, its exit status and output tail go to NEW_DIR/controller-run.json; the small JSON
+records are then read back over SSH, and each read is listed there under copied_back with its exit
+status, size and SHA-256. The Mac is not contacted and no Apple binary is executed.
 """
 import argparse
 import datetime
@@ -153,13 +154,17 @@ def main():
     except StepFailed as exc:
         record["failed_step"] = str(exc)
     finally:
+        record["copied_back"] = []
         for name, path in (("subset-verify.json", replay + "/subset-verify.json"),
                            ("static-gate.json", replay + "/gate/static-gate.json")):
             out = subprocess.run(["ssh"] + SSH_OPTS + [cfg["arm_host"], shlex.join(["cat", path])],
                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            copy = {"name": name, "remote_path": path, "exit": out.returncode}
             if out.returncode == 0:
                 with open(os.path.join(args.out, name), "xb") as f:
                     f.write(out.stdout)
+                copy.update(bytes=len(out.stdout), sha256=hashlib.sha256(out.stdout).hexdigest())
+            record["copied_back"].append(copy)
         record["status"], record["finished_utc"] = status, utc_now()
         with open(os.path.join(args.out, "controller-run.json"), "x") as f:
             json.dump(record, f, indent=1, sort_keys=True)

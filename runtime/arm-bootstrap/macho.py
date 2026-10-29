@@ -2,9 +2,11 @@
 
 Parses thin and fat files, load commands, segments and sections, dylib
 references, build versions, symbol tables, export tries, chained-fixup and
-dyld-info imports, function starts and data-in-code ranges. Every offset is
-checked against the file; malformed input raises MachOError instead of
-being guessed around.
+dyld-info imports, function starts and data-in-code ranges. Offsets into the
+file (slices, segments, sections, link-edit tables, strings) are checked
+against the slice, and malformed input there raises MachOError. Load commands
+are checked against sizeofcmds, but a command's fixed fields are read without
+checking them against that command's own cmdsize.
 """
 import struct
 
