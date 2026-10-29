@@ -30,3 +30,13 @@ Configure uses `COMPONENTS=core`, arm64 only, no Metal, no Python 2 bytecode
 and no ccache. Builds run under `taskset -c 2,3`, `ninja -j2` and a 12 GiB
 address-space limit. Each step writes `runs/<label>/<step>.json` with the
 exact commands, exit status, durations, log hashes and first errors.
+
+## Load closure
+
+`closure.py` computes the dyld_sim + libSystem load closure inside a runtime
+root by reading Mach-O load commands only. It resolves every path component
+itself, follows relative symlinks only inside the root, reports absolute
+symlinks and escapes instead of following them, and accepts a missing
+dependency only when it is declared with `--host-provided`. It writes two
+tiers: the libSystem layer (no upward edges; not launchable alone) and the
+full launch closure (every edge kind, as dyld_sim loads it).
