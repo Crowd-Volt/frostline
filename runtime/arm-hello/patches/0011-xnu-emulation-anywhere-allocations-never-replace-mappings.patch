@@ -1,0 +1,105 @@
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/mman/mman.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/mman/mman.h
+index 12f30c5..f19ae0f 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/mman/mman.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/mman/mman.h
+@@ -8,4 +8,8 @@ long sys_mincore(void* addr, unsigned long len, unsigned char* vec);
+ long sys_mlock(void* addr, unsigned long len);
+ long sys_munlock(void* addr, unsigned long len);
+ 
++// arm-hello: an anonymous private mapping at exactly start that never replaces an existing one.
++// 0: mapped; 1: part of the range is already mapped; -1: any other failure. arm64 only.
++int sys_mmap_anon_noreplace(void* start, unsigned long len, int prot);
++
+ #endif // LINUX_MMAN_H
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
+index 282a5a1..0ad6380 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
+@@ -2,6 +2,7 @@
+ 
+ #include <darling/emulation/conversion/mman/duct_mman.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+@@ -55,6 +56,29 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
+ 	return ret;
+ }
+ 
++#if defined(__aarch64__) || defined(__arm64__)
++// arm-hello: Linux 4.17's MAP_FIXED_NOREPLACE, which duct_mman.h does not define
++#define LINUX_MAP_FIXED_NOREPLACE 0x100000
++
++int sys_mmap_anon_noreplace(void* start, unsigned long len, int prot)
++{
++	long ret = LINUX_SYSCALL6(__NR_mmap, start, len, prot_bsd_to_linux(prot),
++		LINUX_MAP_PRIVATE | LINUX_MAP_ANONYMOUS | LINUX_MAP_FIXED_NOREPLACE, -1, 0);
++
++	if (ret == -LINUX_EEXIST)
++		return 1;
++	if ((unsigned long) ret > (unsigned long) -4096)
++		return -1;
++	if ((void*) ret != start)
++	{
++		// a kernel without MAP_FIXED_NOREPLACE takes start as a hint only
++		LINUX_SYSCALL2(__NR_munmap, ret, len);
++		return 1;
++	}
++	return 0;
++}
++#endif
++
+ long sys_munmap(void* addr, unsigned long len)
+ {
+ 	int ret;
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index b87ad05..42bc793 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -12,6 +12,7 @@
+ #include <darling/emulation/linux_premigration/ext/mremap.h>
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
+ 
+ #include <darlingserver/rpc.h>
+ 
+@@ -345,17 +346,32 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
+ 		// Solution: when the kernel hands us a >= 2^47 address for an ANYWHERE
+ 		// request, drop it and re-mmap with MAP_FIXED into a managed low-VA
+ 		// arena. (FIXED requests with explicit addresses are honored as-is.)
++		//
++		// arm-hello: in XNU an ANYWHERE request never replaces an existing mapping; it only takes
++		// free space. Each copy of this code (host dyld's emulation_dyld and libsystem_kernel's)
++		// has its own cursor starting at 0x500000000, so with MAP_FIXED libsystem_kernel's first
++		// arena allocation (malloc's, in libSystem's initializer) replaced the dyld_sim that
++		// dyld's copy had mapped there. The arena is now taken with MAP_FIXED_NOREPLACE, skipping
++		// 16 MiB slots that are in use; when none is left below 2^47 the request fails.
+ 		static uintptr_t next_low_vm_addr = 0x500000000ULL;
+ 		const uintptr_t LOW_VA_LIMIT = 0x800000000000ULL; /* 2^47 */
+ 		addr = mmap((void*)*address, size, prot, posix_flags, -1, 0);
+ 		if ((flags & VM_FLAGS_ANYWHERE) && addr != MAP_FAILED
+ 				&& (uintptr_t)addr >= LOW_VA_LIMIT) {
+ 			munmap(addr, size);
+-			addr = mmap((void*)next_low_vm_addr, size, prot,
+-					posix_flags | MAP_FIXED, -1, 0);
+-			if (addr != MAP_FAILED)
+-				next_low_vm_addr = ((uintptr_t)addr + size + 0xffffff)
+-						& ~0xffffffULL;
++			addr = MAP_FAILED;
++			while (next_low_vm_addr + size <= LOW_VA_LIMIT) {
++				int placed = sys_mmap_anon_noreplace((void*)next_low_vm_addr, size, prot);
++				if (placed == 0) {
++					addr = (void*)next_low_vm_addr;
++					next_low_vm_addr = ((uintptr_t)addr + size + 0xffffff)
++							& ~0xffffffULL;
++					break;
++				}
++				if (placed < 0)
++					break;
++				next_low_vm_addr += 0x1000000;
++			}
+ 		}
+ #else
+ 		addr = mmap((void*)*address, size, prot, posix_flags, -1, 0);

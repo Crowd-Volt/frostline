@@ -41,6 +41,7 @@ label is new; a retry uses a new label.
 | 0008 xnu emulation | SIGSEGV in libsystem_malloc during `__libkernel_init`: `mach_driver_init` called a Darling-only `_libkernel_functions` field, which the runtime's libSystem fills with `malloc_type_malloc` | the `elf_calls` table comes only from mldr's validated `elf_calls=` applep entry; posix_spawn's hooks are unchanged and unexercised |
 | 0009 mldr | SIGTRAP at `libsystem_sim_kernel+0xa5c`: the runtime's `_assert_simulator_supported_host` requires a `kern.osrelease` major above 22; Darling answers 20.6.0 | opt-in `__mldr_host_profile=experimental-darwin23`, passed on as one applep entry; any other value is refused |
 | 0010 xnu emulation | (same) | with that entry, `kern.osrelease` answers 23.0.0, and libsystem_kernel says so on stderr; nothing else changes |
+| 0011 xnu emulation | SIGSEGV in libSystem's initializer: malloc's first `VM_FLAGS_ANYWHERE` allocations were placed with `MAP_FIXED` over `dyld_sim` and `libSystem` (the fork's arm64 below-2^47 arena; host dyld and libsystem_kernel each start their own cursor at `0x500000000`) | the arena is taken with `MAP_FIXED_NOREPLACE`, skipping slots in use, as XNU's ANYWHERE never replaces a mapping |
 
 ```sh
 python3 -I hello_build.py --label L

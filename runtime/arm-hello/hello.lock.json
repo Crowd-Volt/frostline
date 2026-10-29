@@ -105,6 +105,12 @@
    "repo": "src/external/xnu",
    "sha256": "18f4108e03b08229bc7f4cb6a99b7aed88cc7f8f5c5b0c9e5e88e45e5906e9b3",
    "reason": "Same measurement as 0009. mach_driver_init, in both the host dyld and the libsystem_kernel variants, reads the applep entry (at most one, and only experimental-darwin23; anything else traps) and makes kern.osrelease answer 23.0.0, the lowest release whose major passes the measured gate. libsystem_kernel says so on stderr: 'darling: experimental host profile experimental-darwin23: kern.osrelease answers 23.0.0; this is not a Darwin 23 kernel'. kern.version, kern.osversion and kern.osproductversion keep the default identity's values. No Darwin 23 kernel behaviour or ABI is implemented: this is a host-version advertisement, not a passed ABI or functional gate."
+  },
+  {
+   "file": "patches/0011-xnu-emulation-anywhere-allocations-never-replace-mappings.patch",
+   "repo": "src/external/xnu",
+   "sha256": "eec3bd20a5db5b9da36406c93b5461c1264b60cbcc3d4452e0a3dbf4c341fd2b",
+   "reason": "exec/20261029T135838Z-d09aa1 (build h7, experimental-darwin23): the minimum-host check passes, then a1, a2 and m43 die by SIGSEGV (raw -11) in libSystem's initializer. dev/20261029T135929Z-gdb4: pc libdyld+0x5ec0 loads [0+488] through libdyld's pointer to dyld_sim's API object (0x500058f60), called from libsystem_malloc+0x2c624; at that point dyld_sim and libSystem.B.dylib are no longer mapped, and anonymous memory sits at 0x500000000 and 0x501000000. dev/20261029T140206Z-strace1: dyld had reserved 0x500000000 for dyld_sim and 0x501000000 for libSystem. Then malloc's first two VM_FLAGS_ANYWHERE allocations each went mmap(hint) to 0xffbe..., munmap, and mmap(0x500000000, 4202496, MAP_FIXED) and mmap(0x501000000, 159744, MAP_FIXED); SIGSEGV at 0x1e8 followed. The fork's arm64 low-VA arena (_kernelrpc_mach_vm_map_trap_impl, mach_traps.c) re-places every ANYWHERE allocation that lands above 2^47 with MAP_FIXED at a static cursor starting at 0x500000000. Host dyld's emulation_dyld and libsystem_kernel each have their own copy of that cursor, so the second copy replaced the first copy's images. In XNU an ANYWHERE allocation only takes free space and never replaces a mapping. The patch keeps the arena but takes it with Linux MAP_FIXED_NOREPLACE, skipping 16 MiB slots in use, and fails the request when nothing is left below 2^47. Non-ANYWHERE requests are unchanged."
   }
  ],
  "host_profiles": {
@@ -149,7 +155,8 @@
    {"library": "usr/lib/system/libsystem_pthread.dylib", "export": "_pthread_yield_np", "patch": "0007", "semantics": "calls sched_yield, as upstream's alias does"},
    {"library": "usr/lib/system/libsystem_pthread.dylib", "export": "_pthread_install_workgroup_functions_np", "patch": "0007", "semantics": "libpthread-539.100.4"},
    {"library": "usr/lib/system/libsystem_pthread.dylib", "export": "__pthread_workqueue_add_cooperativethreads", "patch": "0007", "semantics": "libpthread-539.100.4; requests go to this fork's WQOPS_QUEUE_REQTHREADS2 emulation"},
-   {"library": "usr/lib/system/libsystem_kernel.dylib", "what": "the elf_calls table from mldr's applep entry", "patch": "0008", "semantics": "loader contract, validated"}
+   {"library": "usr/lib/system/libsystem_kernel.dylib", "what": "the elf_calls table from mldr's applep entry", "patch": "0008", "semantics": "loader contract, validated"},
+   {"library": "usr/lib/system/libsystem_kernel.dylib and usr/lib/dyld", "what": "mach_vm_map/vm_allocate with VM_FLAGS_ANYWHERE on arm64", "patch": "0011", "semantics": "XNU's: free space only, never replacing a mapping (within the fork's below-2^47 arena)"}
   ],
   "fail_closed": {
    "library": "usr/lib/system/libsystem_kernel.dylib",
