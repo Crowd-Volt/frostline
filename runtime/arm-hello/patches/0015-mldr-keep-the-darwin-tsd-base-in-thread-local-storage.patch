@@ -1,0 +1,54 @@
+diff --git a/src/startup/mldr/elfcalls/elfcalls.c b/src/startup/mldr/elfcalls/elfcalls.c
+index 8f0b9e6..da21041 100644
+--- a/src/startup/mldr/elfcalls/elfcalls.c
++++ b/src/startup/mldr/elfcalls/elfcalls.c
+@@ -84,6 +84,24 @@ static int __dserver_process_lifetime_pipe_refresh() {
+ 	return pipe[0];
+ }
+ 
++// arm-hello: the calling thread's Darwin TSD base. Linux keeps TPIDRRO_EL0 zero for 64-bit tasks
++// and user space cannot set it, so on arm64 libsystem_kernel stores the base here instead of in a
++// table of its own. Host dyld's static copy of libsystem_kernel and libsystem_kernel.dylib then
++// share one value per thread, as the x86_64 copies share the GS base. A new thread starts with
++// NULL. mldr is a position-independent executable, so each access is a load or store relative to
++// TPIDR_EL0: no lock, no allocation and no system call, safe in a signal handler.
++static __thread void* t_darwin_tsd_base;
++
++static void darwin_tsd_set(void* base)
++{
++	t_darwin_tsd_base = base;
++}
++
++static void* darwin_tsd_get(void)
++{
++	return t_darwin_tsd_base;
++}
++
+ void elfcalls_make(struct elf_calls* calls)
+ {
+ 	calls->dlopen = dlopen_simple;
+@@ -126,4 +144,7 @@ void elfcalls_make(struct elf_calls* calls)
+ 	calls->dserver_get_process_lifetime_pipe = __dserver_get_process_lifetime_pipe;
+ 	calls->dserver_process_lifetime_pipe_refresh = __dserver_process_lifetime_pipe_refresh;
+ 	calls->dserver_close_process_lifetime_pipe = __mldr_close_process_lifetime_pipe;
++
++	calls->darwin_tsd_set = darwin_tsd_set;
++	calls->darwin_tsd_get = darwin_tsd_get;
+ }
+diff --git a/src/startup/mldr/elfcalls/elfcalls.h b/src/startup/mldr/elfcalls/elfcalls.h
+index fee1bde..216d74c 100644
+--- a/src/startup/mldr/elfcalls/elfcalls.h
++++ b/src/startup/mldr/elfcalls/elfcalls.h
+@@ -71,6 +71,12 @@ struct elf_calls
+ 	int (*dserver_get_process_lifetime_pipe)(void);
+ 	int (*dserver_process_lifetime_pipe_refresh)(void);
+ 	void (*dserver_close_process_lifetime_pipe)(int fd);
++
++	// arm-hello: the calling thread's Darwin TSD base, which XNU keeps in TPIDRRO_EL0. Held in
++	// mldr's thread-local storage so that every copy of libsystem_kernel sees one value per
++	// thread; libsystem_kernel uses these on arm64 only (see elfcalls.c)
++	void (*darwin_tsd_set)(void* base);
++	void* (*darwin_tsd_get)(void);
+ };
+ 
+ #endif

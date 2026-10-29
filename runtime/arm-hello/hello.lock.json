@@ -129,6 +129,18 @@
    "repo": "src/external/xnu",
    "sha256": "9dc87f149dc01584043d5a7652856a1b4843f91d88a815be6b8b0503d4156d41",
    "reason": "dev/20261029T144503Z-emu1 (build h9, experimental-darwin23, emulation on): the mode announces itself, then the process still dies by SIGSEGV (exit 139) without a single hit or decline line. dev/20261029T144535Z-gdbemu1: with the fault passed on, the same load at dyld_sim+0x3543c faults again with x8 = 0, so the handler that ran was not 0013's. dev/20261029T144612Z-sigact1, catching every rt_sigaction for SIGSEGV: host dyld installs its sigexc_handler; 0013 reads that and installs its own; then libsystem_kernel's _libkernel_init calls sigexc_setup, and darling_sigexc_self installs libsystem_kernel's sigexc_handler for every standard signal, replacing 0013's handler. The patch drops 0013's handler installation and changes no signal disposition. sigexc_handler, the handler Darling installs anyway, now passes each SIGSEGV to tpidrro_emulation_handle before anything else, including its first RPC. tpidrro_emulation_handle returns 1 only after emulating a fault under the same pinned conditions; otherwise sigexc_handler continues exactly as before."
+  },
+  {
+   "file": "patches/0015-mldr-keep-the-darwin-tsd-base-in-thread-local-storage.patch",
+   "repo": ".",
+   "sha256": "831d0256da47f46398ad70ba87a118afd02bc9b4ac68a10ae68932910e9b0fb9",
+   "reason": "dev/20261029T145319Z-emu2 (build h10, experimental-darwin23, emulation on): sigexc_handler now reaches the emulation, which declines the dyld_sim+0x3543c fault with reason=no_tsd_base (exit 139). dev/20261029T145530Z-tsd1 (gdb at that fault, same build): host dyld's static copy of tls.c holds the main thread's base, 0x200149f60 with self slot 0x200149e80, in its table entry 352 under TPIDR_EL0 0xfffff7feb760. libsystem_kernel.dylib's copy, which the emulation and the host libraries' TSD reads use, has no entry, and its zero page is no longer zero: slots 0 to 3 read 0x5280c0f20, 0x5280c0fcc, 0x603 and 0x407. Each copy of tls.c keeps its own table, so a base set through one copy is invisible to the other; the x86_64 copies share the GS base instead. This patch: mldr keeps the calling thread's Darwin TSD base in its own thread-local storage, a static __thread in the position-independent executable that each access reaches relative to TPIDR_EL0, and exposes darwin_tsd_set and darwin_tsd_get at the end of struct elf_calls. A new thread starts with NULL."
+  },
+  {
+   "file": "patches/0016-xnu-emulation-share-one-tsd-base-per-thread-through-mldr.patch",
+   "repo": "src/external/xnu",
+   "sha256": "9d7531bcab193e20cb35812594045eca21e1d9c3dba0cd763d1c4075e691692c",
+   "reason": "Same measurement as 0015. On arm64, once mach_driver_init has stored mldr's elf_calls table, sys_thread_set_tsd_base and sys_thread_get_tsd_base go through darwin_tsd_set and darwin_tsd_get, so host dyld's copy and libsystem_kernel.dylib's copy share one base per thread. The getter still returns the zero page for a thread without a base. The old table, with its shared single-entry cache, serves only calls made before mach_driver_init. sys_thread_lookup_tsd_base, which the TPIDRRO emulation calls from its SIGSEGV handler, returns the calling thread's value from mldr, with no fallback; it returns NULL before mach_driver_init and for a thread that never set a base. tpidrro_emulation.c changes only in comments."
   }
  ],
  "host_experimental": {
@@ -139,8 +151,11 @@
    "patches": [
     "patches/0012-mldr-opt-in-tpidrro-emulation-mode.patch",
     "patches/0013-xnu-emulation-experimental-tpidrro-fault-emulation.patch",
-    "patches/0014-xnu-emulation-run-the-tpidrro-emulation-inside-sigexc-handler.patch"
+    "patches/0014-xnu-emulation-run-the-tpidrro-emulation-inside-sigexc-handler.patch",
+    "patches/0015-mldr-keep-the-darwin-tsd-base-in-thread-local-storage.patch",
+    "patches/0016-xnu-emulation-share-one-tsd-base-per-thread-through-mldr.patch"
    ],
+   "tsd_base_source": "the calling thread's value in mldr's thread-local storage, read through elf_calls->darwin_tsd_get (patches 0015 and 0016); NULL declines with no_tsd_base",
    "announcement": "darling: experimental-tpidrro-fault-emulation on:",
    "images": {
     "dyld_sim": {"manifest_path": "Contents/Resources/RuntimeRoot/usr/lib/dyld_sim", "sha256": "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf", "uuid": "BA544D9A-46AB-3C59-A00F-ABA1479D2079", "filetype": "MH_DYLINKER", "text_vmaddr": 0},

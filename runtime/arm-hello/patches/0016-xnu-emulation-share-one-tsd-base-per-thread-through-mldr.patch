@@ -1,0 +1,122 @@
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tls.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tls.h
+index 6c91f32..cec80b3 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tls.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tls.h
+@@ -7,7 +7,8 @@ void sys_thread_set_tsd_base(void* ptr, int unk);
+ 
+ #if defined(__aarch64__)
+ void* sys_thread_get_tsd_base(void);
+-// arm-hello: the calling thread's own recorded base or NULL; no cache, no fallback page
++// arm-hello: the calling thread's own base from mldr's thread-local storage, or NULL; no
++// fallback page
+ void* sys_thread_lookup_tsd_base(void);
+ #endif
+ 
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c
+index 9905701..04cc7df 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c
+@@ -13,6 +13,18 @@
+ // Instead, we use a small open-addressed hash table keyed by Linux tid (from gettid).
+ // This is slower than a register but works correctly without TLV.
+ 
++#include <elfcalls.h>
++
++extern struct elf_calls* _elfcalls;
++
++/* arm-hello: once mach_driver_init has stored mldr's elf_calls table, a thread's base lives in
++ * mldr's thread-local storage (darwin_tsd_set/darwin_tsd_get) and the table below only serves
++ * calls made before that. Host dyld links a static copy of this file and libsystem_kernel.dylib
++ * has another, each with its own table. The main thread's base, which host dyld sets in
++ * _pthread_set_self_dyld, was therefore missing from libsystem_kernel.dylib's table, and its
++ * getter returned the zero page (measured with the iOS 26.5 simulator runtime). Through mldr
++ * every copy reads and writes the one value per thread, as the x86_64 copies share the GS base. */
++
+ #define TSD_TABLE_SIZE 1024  /* power of two; > expected max thread count */
+ 
+ struct tsd_entry {
+@@ -57,6 +69,12 @@ static void* volatile tsd_cache_base = (void*)0; /* unused before first set */
+ __attribute__((visibility("default")))
+ void* sys_thread_get_tsd_base(void)
+ {
++	if (_elfcalls != NULL)
++	{
++		void* base = _elfcalls->darwin_tsd_get();
++		return base != NULL ? base : tsd_zero_page;
++	}
++
+ 	long tid = current_tid();
+ 	/* Fast path: hits when the same thread keeps calling us (common
+ 	 * during single-threaded dyld init and launchd setup). */
+@@ -78,25 +96,16 @@ void* sys_thread_get_tsd_base(void)
+ 	return tsd_zero_page;
+ }
+ 
+-/* arm-hello: the base sys_thread_set_tsd_base recorded for the calling thread, or NULL. Unlike
+- * sys_thread_get_tsd_base this skips the shared single-entry cache, which another thread can
+- * change between its two reads, and has no zero-page fallback, so a thread without its own
+- * base gets NULL. Lock-free and syscall-free: the experimental TPIDRRO emulation calls it from
+- * its SIGSEGV handler. A thread's own entry is written by that thread and entries are never
+- * removed, so the probe always reaches it. */
++/* arm-hello: the base the calling thread last set through sys_thread_set_tsd_base, from mldr's
++ * thread-local storage, or NULL. Unlike sys_thread_get_tsd_base there is no zero-page fallback,
++ * so a thread without its own base gets NULL, and so does every thread before mach_driver_init
++ * has stored mldr's elf_calls table. Lock-free and syscall-free: the experimental TPIDRRO
++ * emulation calls it from its SIGSEGV handler. */
+ void* sys_thread_lookup_tsd_base(void)
+ {
+-	long tid = current_tid();
+-	unsigned int i = tsd_hash(tid);
+-	for (unsigned int step = 0; step < TSD_TABLE_SIZE; step++)
+-	{
+-		struct tsd_entry* e = &tsd_table[(i + step) & (TSD_TABLE_SIZE - 1)];
+-		if (e->tid == tid)
+-			return e->base;
+-		if (e->tid == 0)
+-			break;
+-	}
+-	return (void*)0;
++	if (_elfcalls == NULL)
++		return (void*)0;
++	return _elfcalls->darwin_tsd_get();
+ }
+ 
+ static void tsd_set(long tid, void* base)
+@@ -156,6 +165,9 @@ void sys_thread_set_tsd_base(void* ptr, int unk)
+ 	entry_number = desc.entry_number;
+ 	__asm__ ("movl %0, %%fs" :: "r" (desc.entry_number*8 + 3));
+ #elif defined(__aarch64__)
+-	tsd_set(current_tid(), ptr);
++	if (_elfcalls != NULL)
++		_elfcalls->darwin_tsd_set(ptr);
++	else
++		tsd_set(current_tid(), ptr);
+ #endif
+ }
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+index 7fe37c2..0ae6e01 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -29,9 +29,10 @@
+ //     sequence's mask;
+ //   - for __tlv_get_addr, x16 equals the 32-bit key at [x0 + 8] that the sequence loaded;
+ //   - si_addr equals the address the load computed from those registers;
+-//   - the calling thread has a base recorded by sys_thread_set_tsd_base (what XNU would have put
+-//     in TPIDRRO_EL0): non-NULL, 8-byte aligned, unchanged by the sequence's mask, and readable
+-//     with a non-zero self slot (TSD slot 0).
++//   - the calling thread has its own base, the value it last passed to sys_thread_set_tsd_base
++//     (what XNU would have put in TPIDRRO_EL0), which sys_thread_lookup_tsd_base reads from
++//     mldr's thread-local storage: non-NULL, 8-byte aligned, unchanged by the sequence's mask,
++//     and readable with a non-zero self slot (TSD slot 0).
+ // Then the base register gets that thread's base, masked as the code masks it, and sigexc_handler
+ // returns, so the unchanged load runs again. Nothing is skipped and no value is invented. Any
+ // other fault, and any fault where one fact fails, is handled by sigexc_handler as before.
+@@ -142,7 +143,7 @@ static const char* const decline_names[D_COUNT] = {
+ 
+ struct thread_hits
+ {
+-	uint64_t tp;   // TPIDR_EL0, the key sys_thread_set_tsd_base uses
++	uint64_t tp;   // TPIDR_EL0, the Linux thread pointer
+ 	int tid;       // Linux tid
+ 	uint64_t tsd;  // the base used at the first hit
+ 	uint64_t hits[3];
