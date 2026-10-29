@@ -154,14 +154,13 @@ def main():
             assert candidate['status'] == 'built_not_executed'
             assert candidate['inputs']['baseline_hello_commit'] == PIN
             assert candidate['inputs']['baseline_hello_lock_sha256'] == sha(FROZEN / 'runtime/arm-hello/hello.lock.json')
-            extra = 1 if candidate['kind'] == 'arm-cpu-query-core-build' else 2
-            assert candidate['effective_patches'][:-extra] == h.LOCK['patches']
-            hashes = ['0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93']
-            if extra == 2:
-                hashes.append('79fed914e40d024b160edfd3339d3255a56a33676dda5e190e8e0214370df203')
-            assert [p['sha256'] for p in candidate['effective_patches'][-extra:]] == hashes
+            allowed_chains = {'arm-cpu-query-core-build': [['0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93']], 'arm-workqueue-core-build': [['0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93', '79fed914e40d024b160edfd3339d3255a56a33676dda5e190e8e0214370df203'], ['0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93', '79fed914e40d024b160edfd3339d3255a56a33676dda5e190e8e0214370df203', '468cdc22e8837462e1ecb0659253d15be3ecd7891744c498fcd2d7df70dbfdc8', '2e9c8090a59c3d85a7ddae48f1f611aa05f6a70600c632c3e9f9010a4ecf46a9', 'd4dde8b584e086f76f50d10448096f4aa972dcb88c12d3966a1aae3d104ff93a', '6249b5a1f603c5f7f59a088f603a1646e2aa3849c9c755ebb4401d7c0000baac', '448c4163b084c8c8976e505e9c9aeb92cee28dc77db889ce15fd3907321cec31']]}
+            base_count = len(h.LOCK['patches'])
+            assert candidate['effective_patches'][:base_count] == h.LOCK['patches']
+            actual_chain = [p['sha256'] for p in candidate['effective_patches'][base_count:]]
+            assert actual_chain in allowed_chains[candidate['kind']]
             build = candidate['build']
-            component = 'arm-cpu-query' if extra == 1 else 'arm-workqueue'
+            component = 'arm-cpu-query' if candidate['kind'] == 'arm-cpu-query-core-build' else 'arm-workqueue'
             assert Path(build['build_tree']).resolve().is_relative_to(LAB / component / 'build')
             assert set(build['artifacts']) == set(ARTIFACTS)
             for entry in build['artifacts'].values():
@@ -170,7 +169,7 @@ def main():
             result['build'] = build
             result['core_record'] = {'path': str(args.core_record), 'sha256': args.core_sha256,
                                      'source_commit': candidate['source_commit'],
-                                     'scope': 'New diagnostic host core with CPU-query ABI repair and, when selected, experimental Linux workqueue QoS policies; h16 formal qualification is historical.'}
+                                     'scope': 'New diagnostic host core with CPU-query ABI repair and, when selected, experimental Linux workqueue QoS/event delivery; h16 formal qualification is historical.'}
         runtime = selected_runtime(args, h, formal, run, command)
         result['runtime'] = {k: v for k, v in runtime.items() if k != 'manifest'}
         # Use the already-pinned tree and verify each actual mapped file below, not the hello suite.

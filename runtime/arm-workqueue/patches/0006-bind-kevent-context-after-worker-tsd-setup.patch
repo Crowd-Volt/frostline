@@ -1,0 +1,15 @@
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -2461,6 +2461,12 @@
+ 		(*__libdispatch_workloopfunction)(kqidptr, &self->arg, &self->wq_nevents);
+ 		__workq_kernreturn(WQOPS_THREAD_WORKLOOP_RETURN, self->arg, self->wq_nevents, 0);
+ 	} else if (flags & WQ_FLAG_THREAD_KEVENT) {
++#ifdef DARLING
++		/* Bind the owned delivery only after this worker's TSD is initialized. */
++		if (__workq_kernreturn(0x100021, &keventlist, 0, 0) == -1) {
++			PTHREAD_INTERNAL_CRASH(self->err_no, "Cannot bind workqueue kevent delivery");
++		}
++#endif
+ 		self->fun = (void *(*)(void*))__libdispatch_keventfunction;
+ 		self->arg = keventlist;
+ 		self->wq_nevents = nkevents;

@@ -1,0 +1,383 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -95,8 +95,11 @@
+ 
+ static int priority_to_class(int prio);
+ 
+-// This is horrible, but it may work
+-static struct wq_kevent_data* wq_event_pending = NULL;
++/* Bound after libpthread initializes this worker's TSD. Each active kevent
++ * callback owns its delivery, independently of other or recycled workers. */
++#ifndef VARIANT_DYLD
++static __thread struct wq_kevent_data* current_kevent = NULL;
++#endif
+ 
+ static void rpc_guard(int fd) {
+ 	guard_entry_options_t options;
+@@ -138,26 +141,26 @@
+ 	// item is only used with WQOPS_QUEUE_ADD
+ 	switch (options)
+ 	{
++		case WQOPS_DARLING_BIND_KEVENT:
++		{
++			void **slot = item;
++			if (!slot || !*slot || current_kevent) return -EINVAL;
++			struct wq_kevent_data *delivery = *slot;
++			if (!delivery->events || delivery->capacity < 0 || delivery->capacity > DARLING_WQ_KEVENT_MAX ||
++				delivery->nevents < 0 || delivery->nevents > delivery->capacity) return -EINVAL;
++			current_kevent = delivery;
++			*slot = delivery->events;
++			return 0;
++		}
+ 		case WQOPS_THREAD_KEVENT_RETURN:
+ 		{
+-			struct kevent_qos_s* keventlist = item;
+-			int nkevents = affinity;
+-			
+-			// __simple_printf("kevent return, obj=%p, nkevents=%d\n", wq_event, nkevents);
+-
+-			if (wq_event_pending != NULL)
+-			{
+-				int* sem;
+-				if (nkevents > 0)
+-					memmove(wq_event_pending->events, keventlist, nkevents * sizeof(struct kevent_qos_s));
+-				wq_event_pending->nevents = nkevents;
+-
+-				sem = &wq_event_pending->sem;
+-				wq_event_pending = NULL;
+-				sem_up(sem);
+-			}
+-			else
+-				__simple_printf("wq_event is NULL, something is going to get stuck forever\n");
++			struct wq_kevent_data *delivery = current_kevent;
++			if (!delivery || affinity < 0 || affinity > delivery->capacity || (affinity && !item)) return -EINVAL;
++			if (affinity && item != delivery->events) memmove(delivery->events, item, affinity * sizeof(struct kevent_qos_s));
++			delivery->nevents = affinity;
++			current_kevent = NULL;
++			sem_up(&delivery->sem);
++			/* Continue into the ordinary park/reuse path after acknowledging. */
+ 		}
+ 		case WQOPS_THREAD_RETURN:
+ 		{
+@@ -217,8 +220,6 @@
+ wakeup: // we actually want to go back into the thread to do work
+ 			// __simple_printf("Thread %d woken up, prio=%d\n", thread_self, me.flags & WQ_FLAG_THREAD_PRIOMASK);
+ 
+-			if (me.event)
+-				wq_event_pending = me.event;
+ 
+ resume_thread: // we want the thread to resume, but it might be just to die
+ 			// reset stack and call entry point again with WQ_FLAG_THREAD_REUSE
+@@ -226,7 +227,7 @@
+ 			dthread = _pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF);
+ 
+ 			wqueue_entry_point_asm_jump(dthread, thread_self, dthread->stackbottom, 
+-				(!terminating && me.event) ? me.event->events : NULL, 
++				(!terminating && me.event) ? me.event : NULL, 
+ 				me.flags | WQ_FLAG_THREAD_REUSE,
+ 				terminating ? WORKQ_EXIT_THREAD_NKEVENT : (me.event ? me.event->nevents : 0)
+ 			);
+@@ -290,10 +291,9 @@
+ 				os_unfair_lock_unlock(&workq_parked_lock);
+ 
+ 				// __simple_printf("Spawning a new thread, nevents=%d\n", (wq_event != NULL) ? wq_event->nevents : -1);
+-				wq_event_pending = wq_event;
+ 
+ 				__darling_thread_create(512*1024, pthread_obj_size, wqueue_entry_point_wrapper, 0,
+-						(wq_event != NULL) ? wq_event->events : NULL, flags,
++						wq_event, flags,
+ 						(wq_event != NULL) ? wq_event->nevents : 0,
+ 						&callbacks, NULL);
+ 
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h
+@@ -6,11 +6,14 @@
+ 
+ // Darling specific
+ #define WQOPS_QUEUE_REQTHREAD_FOR_KEVENT  0x100020
++#define WQOPS_DARLING_BIND_KEVENT 0x100021
++#define DARLING_WQ_KEVENT_MAX 64
+ 
+ struct wq_kevent_data
+ {
+ 	struct kevent_qos_s* events;
+ 	int nevents;
++	int capacity;
+ 	int sem;
+ };
+ 
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
+@@ -22,6 +22,7 @@
+ #define WORKQ_FEATURE_FINEPRIO 0x02
+ #define PTHREAD_FEATURE_BSDTHREADCTL 0x04
+ #define PTHREAD_FEATURE_SETSELF 0x08
++#define PTHREAD_FEATURE_KEVENT 0x40
+ 
+ struct _pthread_registration_data {
+ 	uint64_t version;
+@@ -52,13 +53,14 @@
+ 
+ 	/* The dyld-only copy has no workqueue implementation.  The dylib supports
+ 	 * six QoS buckets and SET_SELF QoS via the experimental Linux policy mapping.
+-	 * Kevent delivery, workloops, vouchers and overrides are not advertised. */
++	 * Direct kevent delivery uses the pinned kqueue backend. Workloops,
++	 * vouchers and overrides remain unsupported. */
+ #ifdef VARIANT_DYLD
+ 	return 0;
+ #else
+ 	return PTHREAD_FEATURE_DISPATCHFUNC | WORKQ_FEATURE_FINEPRIO |
+ 		PTHREAD_FEATURE_BSDTHREADCTL | PTHREAD_FEATURE_SETSELF |
+-		PTHREAD_FEATURE_QOS_MAINTENANCE | PTHREAD_FEATURE_QOS_DEFAULT;
++		PTHREAD_FEATURE_QOS_MAINTENANCE | PTHREAD_FEATURE_QOS_DEFAULT | PTHREAD_FEATURE_KEVENT;
+ #endif
+ }
+ 
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1,114 +1,140 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent_qos.h>
+-
+-#include <stddef.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent64.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
++#include <darling/emulation/common/simple.h>
+ #include <sys/errno.h>
+ #include <sys/fcntl.h>
++#include <pthread.h>
++#include <os/lock.h>
++#include <stdint.h>
++#include <stddef.h>
++#define __PTHREAD_EXPOSE_INTERNALS__ 1
++#include <pthread/priority_private.h>
+ 
+-#include <darling/emulation/common/base.h>
+-#include <darling/emulation/conversion/errno.h>
+-#include <darling/emulation/common/simple.h>
+-#include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
+-#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+-#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
+-#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
+-#include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent64.h>
++/* The default workqueue kqueue has a process-lifetime event pump. Real native
++ * kevent64 records are delivered to libpthread's registered kevent callback.
++ * Workloops and stack-data/message-copyout semantics remain unsupported. */
++#ifndef VARIANT_DYLD
++#define CHANGE_LIMIT 256
++#define EVENT_LIMIT DARLING_WQ_KEVENT_MAX
++#define QOS_RECORDS 1024
++static int default_kq = -1;
++static int pump_started;
++static os_unfair_lock state_lock = OS_UNFAIR_LOCK_INIT;
++struct qos_record { int used; uint64_t ident; int16_t filter; uint32_t qos; };
++static struct qos_record priorities[QOS_RECORDS];
+ 
+-static int default_kq = -1;
+-
+-extern void* memmove(void* dst, const void* src, __SIZE_TYPE__ n);
+-
+-static void kevent_qos_to_64(const struct kevent_qos_s *ev, struct kevent64_s* ev64);
+-static void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev);
+-
+-long sys_kevent_qos(int	kq, const struct kevent_qos_s *changelist, int nchanges,
+-			struct	kevent_qos_s *eventlist, int nevents,
+-			void* data_out, unsigned long* data_available, unsigned int flags)
+-{
+-	int rv;
+-	struct kevent64_s* changelist64 = NULL;
+-	struct kevent64_s* eventlist64 = NULL;
+-	struct wq_kevent_data wq_kevent;
+-	struct timespec polling_timeout = {};
+-
+-	if ((kq == -1) != !!(flags & KEVENT_FLAG_WORKQ))
+-		return -EINVAL;
+-
+-	if (default_kq == -1)
+-	{
+-		default_kq = sys_kqueue();
+-		sys_fcntl(default_kq, F_SETFD, FD_CLOEXEC);
+-	}
+-
+-	if (changelist != NULL && nchanges > 0)
+-	{
+-		int i;
+-
+-		changelist64 = (struct kevent64_s*) __builtin_alloca(nchanges * sizeof(struct kevent64_s));
+-		for (i = 0; i < nchanges; i++)
+-			kevent_qos_to_64(&changelist[i], &changelist64[i]);
+-	}
+-	if (eventlist != NULL && nevents > 0)
+-		eventlist64 = (struct kevent64_s*) __builtin_alloca(nevents * sizeof(struct kevent64_s));
+-	if (nevents == 0 && (flags & KEVENT_FLAG_WORKQ))
+-	{
+-		eventlist = (struct kevent_qos_s*) __builtin_alloca(nevents * sizeof(struct kevent_qos_s));
+-		nevents = 1;
+-		eventlist64 = (struct kevent64_s*) __builtin_alloca(nevents * sizeof(struct kevent64_s));
+-	}
+-
+-	rv = sys_kevent64(kq, changelist64, nchanges, eventlist64, nevents, flags, (flags & KEVENT_FLAG_IMMEDIATE) ? &polling_timeout : NULL);
+-
+-	if (rv > 0)
+-	{
+-		int i;
+-
+-		for (i = 0; i < rv; i++)
+-			kevent_64_to_qos(&eventlist64[i], &eventlist[i]);
+-	}
+-
+-	if (flags & KEVENT_FLAG_WORKQ)
+-	{
+-		// Pass to workqueue and wait
+-		wq_kevent.sem = 0;
+-		wq_kevent.events = eventlist;
+-		wq_kevent.nevents = rv;
+-
+-		sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT, &wq_kevent, 1, 0);
+-		
+-		// __simple_printf("waiting for workq processing\n");
+-		sem_down(&wq_kevent.sem, -1);
+-
+-		rv = wq_kevent.nevents;
+-		memmove(eventlist, wq_kevent.events, rv * sizeof(struct kevent_qos_s));
+-		// __simple_printf("workq done processing, returning %d to caller\n", rv);
+-	}
+-	
+-	return rv;
++static void to64(const struct kevent_qos_s *a, struct kevent64_s *b) {
++    *b = (struct kevent64_s){.ident=a->ident, .filter=a->filter, .flags=a->flags,
++        .fflags=a->fflags, .data=a->data, .udata=a->udata, .ext={a->ext[0],a->ext[1]}};
++}
++static void from64(const struct kevent64_s *a, struct kevent_qos_s *b) {
++    *b = (struct kevent_qos_s){.ident=a->ident, .filter=a->filter, .flags=a->flags,
++        .fflags=a->fflags, .data=a->data, .udata=a->udata, .ext={a->ext[0],a->ext[1],0,0}};
++}
++static struct qos_record *find_priority(uint64_t ident, int16_t filter) {
++    for (int i=0;i<QOS_RECORDS;i++) if (priorities[i].used && priorities[i].ident==ident && priorities[i].filter==filter) return &priorities[i];
++    return NULL;
++}
++static int remember(const struct kevent_qos_s *e) {
++    struct qos_record *r=find_priority(e->ident,e->filter);
++    if (e->flags & EV_DELETE) { if (r) r->used=0; return 0; }
++    if (!r) {
++        for (int i=0;i<QOS_RECORDS;i++) if (!priorities[i].used) {r=&priorities[i];break;}
++        if (!r) return -ENOSPC;
++        *r=(struct qos_record){.used=1,.ident=e->ident,.filter=e->filter,.qos=0x8ff};
++    }
++    if (e->qos) r->qos=e->qos;
++    return 0;
++}
++static void *pump(void *unused) {
++    struct kevent64_s raw[EVENT_LIMIT];
++    struct kevent_qos_s events[EVENT_LIMIT];
++    struct timespec zero={0,0};
++    for (;;) {
++        long n=sys_kevent64(default_kq,NULL,0,raw,EVENT_LIMIT,0,NULL);
++        if (n==-EINTR) continue;
++        if (n<0 || n>EVENT_LIMIT) {__simple_printf("workqueue kevent pump failed: %ld\n",n);__simple_abort();}
++        if (!n) continue;
++        unsigned priority=0x8ff;
++        os_unfair_lock_lock(&state_lock);
++        for (int i=0;i<n;i++) {
++            from64(&raw[i],&events[i]);
++            struct qos_record *r=find_priority(events[i].ident,events[i].filter);
++            events[i].qos=r?r->qos:0x8ff;
++            if (i==0 || (events[i].qos & 0xffffff)>(priority & 0xffffff)) priority=events[i].qos;
++        }
++        os_unfair_lock_unlock(&state_lock);
++        struct wq_kevent_data delivery={.events=events,.nevents=(int)n,.capacity=EVENT_LIMIT,.sem=0};
++        long ret=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,1,priority);
++        if (ret<0) {__simple_printf("workqueue kevent request failed: %ld\n",ret);__simple_abort();}
++        sem_down(&delivery.sem,-1);
++        /* The callback may return a batch of real kevent changes. Apply those
++         * before polling again; never manufacture completion events. */
++        if (delivery.nevents) {
++            for (int i=0;i<delivery.nevents;i++) to64(&events[i],&raw[i]);
++            ret=sys_kevent64(default_kq,raw,delivery.nevents,raw,EVENT_LIMIT,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
++            if (ret<0) {__simple_printf("workqueue callback changes failed: %ld\n",ret);__simple_abort();}
++            for (int i=0;i<ret;i++) if (raw[i].data) {__simple_printf("workqueue callback change refused: %ld\n",(long)raw[i].data);__simple_abort();}
++            os_unfair_lock_lock(&state_lock);
++            for (int i=0;i<delivery.nevents;i++) if (remember(&events[i])) __simple_abort();
++            os_unfair_lock_unlock(&state_lock);
++        }
++    }
+ }
+ 
++#endif /* !VARIANT_DYLD */
+ 
+-void kevent_qos_to_64(const struct kevent_qos_s *ev, struct kevent64_s* ev64)
+-{
+-	ev64->ident = ev->ident;
+-	ev64->filter = ev->filter;
+-	ev64->flags = ev->flags;
+-	ev64->fflags = ev->fflags;
+-	ev64->data = ev->data;
+-	ev64->udata = ev->udata;
+-	ev64->ext[0] = ev->ext[0];
+-	ev64->ext[1] = ev->ext[1];
++long sys_kevent_qos(int kq,const struct kevent_qos_s *changes,int nchanges,
++        struct kevent_qos_s *events,int nevents,void *data_out,unsigned long *available,unsigned int flags) {
++#ifdef VARIANT_DYLD
++    return -ENOSYS;
++#else
++    const unsigned supported=KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_WORKQ;
++    if (flags & ~supported) return -ENOTSUP;
++    if (data_out || (available && *available)) return -ENOTSUP;
++    if (nchanges<0 || nevents<0 || nchanges>CHANGE_LIMIT || nevents>CHANGE_LIMIT) return -EINVAL;
++    if ((nchanges && !changes) || (nevents && !events)) return -EFAULT;
++    if ((kq==-1)!=!!(flags&KEVENT_FLAG_WORKQ)) return -EINVAL;
++    struct kevent64_s in[CHANGE_LIMIT],out[CHANGE_LIMIT];
++    struct timespec zero={0,0};
++    for (int i=0;i<nchanges;i++) {
++        unsigned pp=changes[i].qos,bits=pp&_PTHREAD_PRIORITY_QOS_CLASS_MASK;
++        if (changes[i].xflags || (pp && (!_pthread_priority_has_qos(pp) || (bits&(bits-1))))) return -ENOTSUP;
++        to64(&changes[i],&in[i]);
++    }
++    if (!(flags&KEVENT_FLAG_WORKQ)) {
++        long ret=sys_kevent64(kq,in,nchanges,out,nevents,flags,(flags&KEVENT_FLAG_IMMEDIATE)?&zero:NULL);
++        if (ret>0) for (int i=0;i<ret;i++) from64(&out[i],&events[i]);
++        return ret;
++    }
++    os_unfair_lock_lock(&state_lock);
++    if (default_kq<0) {
++        default_kq=sys_kqueue();
++        if (default_kq<0) {int err=default_kq;os_unfair_lock_unlock(&state_lock);return err;}
++        sys_fcntl(default_kq,F_SETFD,FD_CLOEXEC);
++    }
++    int free_slots=0,needed=0;
++    for (int i=0;i<QOS_RECORDS;i++) free_slots+=!priorities[i].used;
++    for (int i=0;i<nchanges;i++) if (!(changes[i].flags&EV_DELETE) && !find_priority(changes[i].ident,changes[i].filter)) needed++;
++    if (needed>free_slots) {os_unfair_lock_unlock(&state_lock);return -ENOSPC;}
++    long ret=sys_kevent64(default_kq,in,nchanges,out,nevents,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
++    if (ret<0) {os_unfair_lock_unlock(&state_lock);return ret;}
++    for (int i=0;i<nchanges;i++) {
++        int failed=0;
++        for (int j=0;j<ret;j++) if ((out[j].flags&EV_ERROR) && out[j].data && out[j].ident==in[i].ident && out[j].filter==in[i].filter) failed=1;
++        if (!failed && remember(&changes[i])) {os_unfair_lock_unlock(&state_lock);return -ENOSPC;}
++    }
++    if (!pump_started) {
++        pthread_t thread;
++        int err=pthread_create(&thread,NULL,pump,NULL);
++        if (err) {os_unfair_lock_unlock(&state_lock);return -err;}
++        pthread_detach(thread);pump_started=1;
++    }
++    os_unfair_lock_unlock(&state_lock);
++    for (int i=0;i<ret;i++) from64(&out[i],&events[i]);
++    return ret;
++#endif
+ }
+-
+-void kevent_64_to_qos(const struct kevent64_s* ev64, struct kevent_qos_s *ev)
+-{
+-	ev->ident = ev64->ident;
+-	ev->filter = ev64->filter;
+-	ev->flags = ev64->flags;
+-	ev->qos = 0;
+-	ev->fflags = ev64->fflags;
+-	ev->data = ev64->data;
+-	ev->udata = ev64->udata;
+-	ev->ext[0] = ev64->ext[0];
+-	ev->ext[1] = ev64->ext[1];
+-	ev->ext[2] = ev->ext[3] = 0;
+-}
