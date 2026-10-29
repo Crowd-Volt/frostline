@@ -1,0 +1,206 @@
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tpidrro_emulation.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tpidrro_emulation.h
+index 80fa460..68d6782 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tpidrro_emulation.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tpidrro_emulation.h
+@@ -8,6 +8,10 @@
+ // (written by mldr for __mldr_tpidrro_emulation). Any other value, or more than one entry, traps.
+ void tpidrro_emulation_from_applep(const char** applep);
+ 
++// Called first by sigexc_handler with the Linux signal number, siginfo and ucontext. Returns 1
++// when it emulated the fault (the caller returns and the load runs again), otherwise 0.
++int tpidrro_emulation_handle(int linux_signum, void* info, void* ucontext);
++
+ // Writes the mode's counters to stderr; does nothing when the mode is off.
+ void tpidrro_emulation_report_exit(int status);
+ 
+diff --git a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+index 4feb4f2..e4b242c 100644
+--- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
++++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+@@ -14,6 +14,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/signal/kill.h>
+ #include <darling/emulation/common/simple.h>
++#include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ 
+ #include <darlingserver/rpc.h>
+ 
+@@ -285,6 +286,12 @@ static void state_from_kernel(struct linux_ucontext* ctxt, const void* tstate, c
+ 
+ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
+ {
++	// arm-hello: when the experimental TPIDRRO emulation is on, it sees a SIGSEGV first, before
++	// any RPC. It returns 1 only when it emulated the fault at one of its pinned sites; the load
++	// then runs again. Otherwise the signal is handled below exactly as before.
++	if (tpidrro_emulation_handle(linux_signum, info, ctxt))
++		return;
++
+ 	int status = dserver_rpc_interrupt_enter();
+ 
+ 	if (status != 0) {
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+index 1899f71..7fe37c2 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -17,9 +17,9 @@
+ //                                       +0x15670 and x17, x17, #0xfffffffffffffff8
+ //                                       +0x15674 ldr x17, [x17, x16, lsl #3]
+ //
+-// When mldr passes the mode on, libsystem_kernel puts this SIGSEGV handler in front of the one
+-// already installed (dyld's sigexc_handler), with the same mask and flags. A fault is emulated only
+-// when every pinned fact holds:
++// When mldr passes the mode on, sigexc_handler, which Darling installs for every standard signal
++// (_libkernel_init's sigexc_setup), passes each SIGSEGV here before anything else. No signal
++// disposition is changed. A fault is emulated only when every pinned fact holds:
+ //   - SIGSEGV with si_code SEGV_MAPERR, and the context's fault address equal to si_addr;
+ //   - pc is one of the faulting loads above: the pinned instruction words end at pc, and the image
+ //     at pc minus the load's offset has the pinned Mach-O header (arm64, file type), UUID and a
+@@ -32,11 +32,11 @@
+ //   - the calling thread has a base recorded by sys_thread_set_tsd_base (what XNU would have put
+ //     in TPIDRRO_EL0): non-NULL, 8-byte aligned, unchanged by the sequence's mask, and readable
+ //     with a non-zero self slot (TSD slot 0).
+-// Then the base register gets that thread's base, masked as the code masks it, and the handler
++// Then the base register gets that thread's base, masked as the code masks it, and sigexc_handler
+ // returns, so the unchanged load runs again. Nothing is skipped and no value is invented. Any
+-// other fault, and any fault where one fact fails, goes to the previous handler as before.
++// other fault, and any fault where one fact fails, is handled by sigexc_handler as before.
+ //
+-// The handler allocates nothing, takes no lock and makes no RPC. It reads memory it does not
++// This code allocates nothing, takes no lock and makes no RPC. It reads memory it does not
+ // own with process_vm_readv on its own pid, which returns an error instead of faulting. It
+ // writes at most MAX_LINES lines to stderr, and counts hits per site and per thread and
+ // declines per reason; sys_exit writes the counters. Apple's code and files are not modified.
+@@ -57,10 +57,10 @@
+ #define MAX_LINES 64
+ #define MAX_THREADS 64
+ 
+-enum { K_SIGSEGV = 11, K_SEGV_MAPERR = 1, K_SA_SIGINFO = 4 };
++enum { K_SIGSEGV = 11, K_SEGV_MAPERR = 1 };
+ 
+-// The Linux arm64 UAPI layouts (asm/ucontext.h, asm/sigcontext.h, asm-generic/siginfo.h and
+-// signal.h), declared here because Darling's linux_ucontext uses the x86_64 member order.
++// The Linux arm64 UAPI layouts (asm/ucontext.h, asm/sigcontext.h, asm-generic/siginfo.h),
++// declared here because Darling's linux_ucontext uses the x86_64 member order.
+ struct k_sigcontext
+ {
+ 	uint64_t fault_address;
+@@ -90,16 +90,6 @@ struct k_siginfo
+ };
+ _Static_assert(offsetof(struct k_siginfo, si_addr) == 16, "Linux siginfo layout");
+ 
+-typedef void (*k_handler_t)(int, void*, void*);
+-
+-struct k_sigaction
+-{
+-	k_handler_t handler;
+-	unsigned long flags;
+-	void (*restorer)(void);
+-	unsigned long mask;
+-};
+-
+ struct pinned_image
+ {
+ 	const char* name;
+@@ -159,7 +149,6 @@ struct thread_hits
+ };
+ 
+ static volatile int enabled;
+-static struct k_sigaction previous;
+ static uint64_t hits[3];
+ static uint64_t declines[D_COUNT];
+ static uint64_t emulate_ticks;
+@@ -374,14 +363,17 @@ static struct thread_hits* thread_record(uint64_t tp, uint64_t tsd)
+ 	return NULL;
+ }
+ 
+-static void segv_handler(int signum, void* info_v, void* uc_v)
++int tpidrro_emulation_handle(int linux_signum, void* info_v, void* uc_v)
+ {
+ 	struct k_siginfo* info = info_v;
+ 	struct k_ucontext* uc = uc_v;
+-	uint64_t t0 = read_ticks();
+-	uint64_t tsd = 0;
+-	int site = -1;
+-	int reason = emulate(signum, info, uc, &site, &tsd);
++	uint64_t t0, tsd = 0;
++	int site = -1, reason;
++
++	if (!enabled || linux_signum != K_SIGSEGV)
++		return 0;
++	t0 = read_ticks();
++	reason = emulate(linux_signum, info, uc, &site, &tsd);
+ 
+ 	if (reason < 0)
+ 	{
+@@ -396,7 +388,7 @@ static void segv_handler(int signum, void* info_v, void* uc_v)
+ 			__simple_fprintf(2, "darling: tpidrro-emulation hit site=%s tid=%d tsd=0x%llx pc=0x%llx addr=0x%llx image=0x%llx\n",
+ 				sites[site].name, t->tid, (unsigned long long) tsd, (unsigned long long) uc->uc_mcontext.pc,
+ 				(unsigned long long) info->si_addr, (unsigned long long) images[sites[site].image].bound);
+-		return;
++		return 1;
+ 	}
+ 
+ 	__atomic_fetch_add(&declines[reason], 1, __ATOMIC_RELAXED);
+@@ -404,22 +396,12 @@ static void segv_handler(int signum, void* info_v, void* uc_v)
+ 		__simple_fprintf(2, "darling: tpidrro-emulation declined reason=%s signal=%d code=%d pc=0x%llx addr=0x%llx\n",
+ 			decline_names[reason], info->si_signo, info->si_code, (unsigned long long) uc->uc_mcontext.pc,
+ 			(unsigned long long) info->si_addr);
+-
+-	if (previous.handler == (k_handler_t) 0 || previous.handler == (k_handler_t) 1)
+-	{
+-		// SIG_DFL, or SIG_IGN, which the kernel does not honour for a fault: restore the default
+-		// and return; the load faults again and the kernel applies the default action
+-		struct k_sigaction dfl = { (k_handler_t) 0, 0, 0, 0 };
+-		LINUX_SYSCALL(__NR_rt_sigaction, K_SIGSEGV, &dfl, NULL, sizeof(dfl.mask));
+-		return;
+-	}
+-	previous.handler(signum, info_v, uc_v);
++	return 0;
+ }
+ 
+ void tpidrro_emulation_from_applep(const char** applep)
+ {
+ 	const char* value = NULL;
+-	struct k_sigaction current, act;
+ 
+ 	for (int i = 0; applep[i] != NULL; i++)
+ 	{
+@@ -440,25 +422,10 @@ void tpidrro_emulation_from_applep(const char** applep)
+ 		__builtin_trap();
+ 	}
+ 
+-	if (LINUX_SYSCALL(__NR_rt_sigaction, K_SIGSEGV, NULL, &current, sizeof(current.mask)) != 0)
+-	{
+-		__simple_fprintf(2, "tpidrro_emulation: cannot read the SIGSEGV action\n");
+-		__builtin_trap();
+-	}
+-	previous = current;
+-	act = current;
+-	act.handler = segv_handler;
+-	act.flags |= K_SA_SIGINFO;
+ 	enabled = 1;
+-	if (LINUX_SYSCALL(__NR_rt_sigaction, K_SIGSEGV, &act, NULL, sizeof(act.mask)) != 0)
+-	{
+-		__simple_fprintf(2, "tpidrro_emulation: cannot install the SIGSEGV handler\n");
+-		__builtin_trap();
+-	}
+ 	__simple_fprintf(2, "darling: " MODE " on: TPIDRRO_EL0 is emulated only at 3 pinned sites in dyld_sim "
+ 		"BA544D9A-46AB-3C59-A00F-ABA1479D2079 (+0x35410, +0x3543c) and libdyld 2B7568E6-5EEE-33E0-B471-2FDAAE4FF448 "
+-		"(+0x15674); every other fault goes to the previous handler (0x%llx)\n",
+-		(unsigned long long) previous.handler);
++		"(+0x15674), inside sigexc_handler; every other signal is handled as before\n");
+ }
+ 
+ void tpidrro_emulation_report_exit(int status)
+@@ -497,6 +464,11 @@ void tpidrro_emulation_from_applep(const char** applep)
+ {
+ }
+ 
++int tpidrro_emulation_handle(int linux_signum, void* info, void* ucontext)
++{
++	return 0;
++}
++
+ void tpidrro_emulation_report_exit(int status)
+ {
+ }

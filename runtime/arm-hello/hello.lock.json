@@ -123,6 +123,12 @@
    "repo": "src/external/xnu",
    "sha256": "0c574cecaddaf356be388de2936d1133c11fe53696a97b006f67e9ecb5d73349",
    "reason": "Same measurement as 0012. With the applep entry, libsystem_kernel's mach_driver_init installs a SIGSEGV handler in front of the existing one (host dyld's sigexc_handler, with the same mask and flags) and says so on stderr. A fault is emulated only at the three pinned loads, and only when every pinned fact in host_experimental.tpidrro_emulation holds: SIGSEGV with SEGV_MAPERR, and the context's fault address equal to si_addr; the pinned instruction words ending at pc; the image at pc minus the load's offset carrying the pinned Mach-O header, UUID and __TEXT vmaddr 0, held to the first load address verified; TPIDRRO_EL0 reading 0, and the base register holding that value after the sequence's mask; for __tlv_get_addr, x16 equal to the 32-bit key at [x0 + 8]; si_addr equal to the address the load computed; and the calling thread's own base as sys_thread_set_tsd_base recorded it. That base is looked up by TPIDR_EL0 without the shared single-entry cache or the zero-page fallback, and must be non-NULL, aligned, unchanged by the mask and have a non-zero self slot. The handler then puts that base, masked, into the base register and returns, so the unchanged load runs again; any other fault goes to the previous handler unchanged. It allocates nothing, takes no lock and makes no RPC; it reads memory it does not own with process_vm_readv on its own pid; it writes at most 64 lines to stderr; and it counts hits per site and per thread and declines per reason, writing the counters in sys_exit. Experimental: this is not TPIDRRO_EL0 support, and every TLV access through __tlv_get_addr costs a signal round trip."
+  },
+  {
+   "file": "patches/0014-xnu-emulation-run-the-tpidrro-emulation-inside-sigexc-handler.patch",
+   "repo": "src/external/xnu",
+   "sha256": "9dc87f149dc01584043d5a7652856a1b4843f91d88a815be6b8b0503d4156d41",
+   "reason": "dev/20261029T144503Z-emu1 (build h9, experimental-darwin23, emulation on): the mode announces itself, then the process still dies by SIGSEGV (exit 139) without a single hit or decline line. dev/20261029T144535Z-gdbemu1: with the fault passed on, the same load at dyld_sim+0x3543c faults again with x8 = 0, so the handler that ran was not 0013's. dev/20261029T144612Z-sigact1, catching every rt_sigaction for SIGSEGV: host dyld installs its sigexc_handler; 0013 reads that and installs its own; then libsystem_kernel's _libkernel_init calls sigexc_setup, and darling_sigexc_self installs libsystem_kernel's sigexc_handler for every standard signal, replacing 0013's handler. The patch drops 0013's handler installation and changes no signal disposition. sigexc_handler, the handler Darling installs anyway, now passes each SIGSEGV to tpidrro_emulation_handle before anything else, including its first RPC. tpidrro_emulation_handle returns 1 only after emulating a fault under the same pinned conditions; otherwise sigexc_handler continues exactly as before."
   }
  ],
  "host_experimental": {
@@ -132,7 +138,8 @@
    "selected_by": "__mldr_tpidrro_emulation=experimental-tpidrro-fault-emulation",
    "patches": [
     "patches/0012-mldr-opt-in-tpidrro-emulation-mode.patch",
-    "patches/0013-xnu-emulation-experimental-tpidrro-fault-emulation.patch"
+    "patches/0013-xnu-emulation-experimental-tpidrro-fault-emulation.patch",
+    "patches/0014-xnu-emulation-run-the-tpidrro-emulation-inside-sigexc-handler.patch"
    ],
    "announcement": "darling: experimental-tpidrro-fault-emulation on:",
    "images": {
