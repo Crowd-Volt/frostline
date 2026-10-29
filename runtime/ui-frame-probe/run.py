@@ -150,14 +150,19 @@ def main():
         if args.core_record is not None:
             assert sha(args.core_record) == args.core_sha256
             candidate = json.loads(args.core_record.read_text())
-            assert candidate['kind'] == 'arm-cpu-query-core-build' and candidate['passed'] is True
+            assert candidate['kind'] in ('arm-cpu-query-core-build', 'arm-workqueue-core-build') and candidate['passed'] is True
             assert candidate['status'] == 'built_not_executed'
             assert candidate['inputs']['baseline_hello_commit'] == PIN
             assert candidate['inputs']['baseline_hello_lock_sha256'] == sha(FROZEN / 'runtime/arm-hello/hello.lock.json')
-            assert candidate['effective_patches'][:-1] == h.LOCK['patches']
-            assert candidate['effective_patches'][-1]['sha256'] == '0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93'
+            extra = 1 if candidate['kind'] == 'arm-cpu-query-core-build' else 2
+            assert candidate['effective_patches'][:-extra] == h.LOCK['patches']
+            hashes = ['0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93']
+            if extra == 2:
+                hashes.append('988487aad533b0ff35e840c08f13f1d7892b17318349cc318b91522dcc4aef98')
+            assert [p['sha256'] for p in candidate['effective_patches'][-extra:]] == hashes
             build = candidate['build']
-            assert Path(build['build_tree']).resolve().is_relative_to(LAB / 'arm-cpu-query/build')
+            component = 'arm-cpu-query' if extra == 1 else 'arm-workqueue'
+            assert Path(build['build_tree']).resolve().is_relative_to(LAB / component / 'build')
             assert set(build['artifacts']) == set(ARTIFACTS)
             for entry in build['artifacts'].values():
                 assert Path(entry['path']).resolve().is_relative_to(Path(build['build_tree']).resolve())
@@ -165,7 +170,7 @@ def main():
             result['build'] = build
             result['core_record'] = {'path': str(args.core_record), 'sha256': args.core_sha256,
                                      'source_commit': candidate['source_commit'],
-                                     'scope': 'New diagnostic host core with fixed CPU-query argument declarations; h16 formal qualification is historical.'}
+                                     'scope': 'New diagnostic host core with CPU-query ABI repair and, when selected, experimental Linux workqueue QoS policies; h16 formal qualification is historical.'}
         runtime = selected_runtime(args, h, formal, run, command)
         result['runtime'] = {k: v for k, v in runtime.items() if k != 'manifest'}
         # Use the already-pinned tree and verify each actual mapped file below, not the hello suite.

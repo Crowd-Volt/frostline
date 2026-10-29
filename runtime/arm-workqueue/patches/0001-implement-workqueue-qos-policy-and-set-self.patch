@@ -1,0 +1,112 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
+@@ -20,7 +20,8 @@
+ #define PTHREAD_FEATURE_QOS_MAINTENANCE 0x10
+ #define PTHREAD_FEATURE_QOS_DEFAULT 0x40000000
+ #define WORKQ_FEATURE_FINEPRIO 0x02
+-#define WORKQ_FEATURE_KEVENT 0x40
++#define PTHREAD_FEATURE_BSDTHREADCTL 0x04
++#define PTHREAD_FEATURE_SETSELF 0x08
+ 
+ struct _pthread_registration_data {
+ 	uint64_t version;
+@@ -49,8 +50,33 @@
+ 		__simple_abort();
+ 	}
+ 
+-	return /* WORKQ_FEATURE_KEVENT | WORKQ_FEATURE_FINEPRIO | PTHREAD_FEATURE_QOS_MAINTENANCE 
+-		| PTHREAD_FEATURE_DISPATCHFUNC | PTHREAD_FEATURE_QOS_DEFAULT */ 0;
++	/* The dyld-only copy has no workqueue implementation.  The dylib supports
++	 * six QoS buckets and SET_SELF QoS via the experimental Linux policy mapping.
++	 * Kevent delivery, workloops, vouchers and overrides are not advertised. */
++#ifdef VARIANT_DYLD
++	return 0;
++#else
++	return PTHREAD_FEATURE_DISPATCHFUNC | WORKQ_FEATURE_FINEPRIO |
++		PTHREAD_FEATURE_BSDTHREADCTL | PTHREAD_FEATURE_SETSELF |
++		PTHREAD_FEATURE_QOS_MAINTENANCE | PTHREAD_FEATURE_QOS_DEFAULT;
++#endif
++}
++
++/* Experimental host policy: maintenance/background use Linux SCHED_BATCH;
++ * the other four QoS buckets use SCHED_OTHER.  This is not Darwin scheduling
++ * parity.  Both policies are reversible without privilege for owned workers.
++ * Linux nice, affinity and the process resource ceiling remain unchanged. */
++int darling_workqueue_set_qos(unsigned int qos)
++{
++#ifdef VARIANT_DYLD
++	return -ENOSYS;
++#else
++	if (qos > 6) return -EINVAL;
++	struct { int sched_priority; } param = { 0 };
++	int policy = (qos == 1 || qos == 2) ? 3 /* SCHED_BATCH */ : 0 /* SCHED_OTHER */;
++	long ret = LINUX_SYSCALL(__NR_sched_setscheduler, 0, policy, &param);
++	return ret < 0 ? errno_linux_to_bsd(ret) : 0;
++#endif
+ }
+ 
+ // Before you make any changes to the assembly code, I strongly recommend looking at the `_thread_start`
+@@ -145,6 +171,14 @@
+ // source in `libpthread/src/pthread_asm.S`.
+ void wqueue_entry_point_asm_jump(void* self, int thread_port, void* stackaddr,
+ 		void* item, int reuse, int nevents) {
++#ifndef VARIANT_DYLD
++	/* This entry is shared by fresh and recycled workers: reset policy before
++	 * every callback, including maintenance -> normal reuse. */
++	if (!(reuse & 0x4000) || darling_workqueue_set_qos(reuse & 0xfff)) {
++		__simple_printf("workqueue: cannot apply requested QoS policy\n");
++		__simple_abort();
++	}
++#endif
+ 	
+ 	// No additional function calls should occur beyond this point. Otherwise, we will risk our
+ 	// registers being call-clobbered. I recommend reading the following doc for more details:
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c
+@@ -1,5 +1,20 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h>
++#include <sys/errno.h>
++#include <stdint.h>
++#define __PTHREAD_EXPOSE_INTERNALS__ 1
++#include <pthread/priority_private.h>
+ 
+-long sys_bsdthread_ctl(long command, void* arg1, void* arg2, void* arg3) {
+-	return 0;
+-};
++long sys_bsdthread_ctl(long command, void* arg1, void* arg2, void* arg3)
++{
++	/* BSDTHREAD_CTL_SET_SELF(priority, voucher, flags).  Only QoS is
++	 * implemented. Unsupported commands/flags must not report success. */
++	if (command != 0x100) return -ENOTSUP;
++	unsigned long flags = (uintptr_t)arg3;
++	if (flags != 1 || arg2 != 0) return -ENOTSUP;
++	pthread_priority_t priority = (uintptr_t)arg1;
++	unsigned long bits = priority & _PTHREAD_PRIORITY_QOS_CLASS_MASK;
++	if (priority && (!_pthread_priority_has_qos(priority) ||
++		(bits & (bits - 1)))) return -EINVAL;
++	return darling_workqueue_set_qos(_pthread_priority_thread_qos(priority));
++}
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -249,6 +249,9 @@
+ 			// affinity contains thread count
+ 
+ 			int i, flags = extract_wq_flags(prio);
++			if (!_pthread_priority_has_qos(prio) ||
++				((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) &
++				 ((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) - 1))) return -EINVAL;
+ 
+ 			if (wq_event != NULL)
+ 				flags |= WQ_FLAG_THREAD_KEVENT;
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h
+@@ -5,6 +5,8 @@
+ 		void* /* funarg */, unsigned long /* stacksize */, unsigned int /* flags */);
+ typedef void (*bsdwqthread_entry_t)(void* /* self */, int /* thread_port */, void* /* stackaddr */,
+ 		void* /* item */, int /* reuse */, int /* nevents */);
++
++int darling_workqueue_set_qos(unsigned int qos);
+ 
+ extern int pthread_obj_size;
+ extern bsdthread_entry_t pthread_entry_point;

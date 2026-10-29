@@ -1,0 +1,51 @@
+{
+  "baseline_hello_commit": "015d75f57f53dc386d877b53483ef89b89c21ffc",
+  "baseline_hello_lock_sha256": "eec3a3fa3edd77eebd52961fc43a2a97c357e0b781c4afb84f1f6897ff93db27",
+  "baseline_hello_build_sha256": "6b664fe298e753d7b23224ac88c243699f3594e2c4284c889f1327f09eef69e4",
+  "patches": [
+    {
+      "file": "../arm-cpu-query/patches/0001-match-linux-syscall-fixed-argument-abi.patch",
+      "repo": "src/external/xnu",
+      "sha256": "0af5983801704f966e660aa1c76ccf5ea38330f4aee910e1d6b0becfe2c3ea93"
+    },
+    {
+      "file": "patches/0001-implement-workqueue-qos-policy-and-set-self.patch",
+      "repo": "src/external/xnu",
+      "sha256": "988487aad533b0ff35e840c08f13f1d7892b17318349cc318b91522dcc4aef98",
+      "reason": "Real maintenance/background SCHED_BATCH and normal SCHED_OTHER policy on initial/reused workers and SET_SELF QoS; unsupported ctl operations refuse."
+    }
+  ],
+  "source_headers": [
+    {
+      "path": "darling/src/libsystem_kernel/emulation/include/common/base.h",
+      "before_sha256": "d49051d4e9eb1f2a0549e45e9d181f90a0749701b86a87dd3f86a1158e4eb279",
+      "after_sha256": "1778572ec7456564ee149b17bcb02c93865c7d41f2ca6fd7a8fbef8542ab2122"
+    },
+    {
+      "path": "libsyscall/os/tsd.h",
+      "before_sha256": "c0157666df38c17ce8ec8714449746914ffec9f5aedd101febd2814978e8c26a",
+      "after_sha256": "353bb68ad2186df10d3c09138698efdbe28796648feb92e0baeeaea9d7a25887"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c",
+      "before_sha256": "70c6112c2a5dab09a3bb041392aa9b355324208883c867bb479b17d365806523",
+      "after_sha256": "2371744b5c35b94d54f9a99dbbc5e3b6ba050d39e2bc3493a4268a80e8e99509"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c",
+      "before_sha256": "f29b525b09bae5443143a0a0b68029ad69fe7782490f51cfc2f0f94100eac342",
+      "after_sha256": "edccaff5a454f3eddf5ab3d6f9f38ea9d73c85692c4516961d866775fbe34145"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c",
+      "before_sha256": "10d853778288c1faa6ca24d7859207f90d279b456c02b7842b41b0b2ddcae47e",
+      "after_sha256": "38c243874d7c011f199725673f5d1c934f2b9606b026b4befe950345ce3f3ffe"
+    },
+    {
+      "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h",
+      "before_sha256": "fdbf1709fd13605c6df3c92a1a0c2df4420782c888cf5fb72f52c1e87894d936",
+      "after_sha256": "c0d0389f6321a3e543c580f3caac6094a0e58aeab851427bb0cdca0775981e7c"
+    }
+  ],
+  "limits": "Experimental two-policy QoS mapping, not Darwin QoS/performance parity. No kevent/workloop/voucher/override capability; unknown ctl operations refuse. Original CPU fix, Apple runtime bytes and old cores preserved."
+}

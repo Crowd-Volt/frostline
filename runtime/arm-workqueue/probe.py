@@ -10,4 +10,4 @@ spec.loader.exec_module(runner)
 
 if __name__ == '__main__':
     raise SystemExit(runner.main(here=HERE, sources=('probe.c',), private=runner.LAB / 'arm-workqueue',
-        scope='Three actual maintenance/default/maintenance callbacks, QoS metadata, OS nice and per-class reuse; no UIKit or Darwin scheduling parity qualification'))
+        scope='Seven actual callbacks across all six QoS classes, SET_SELF, Linux policy observations and reset on same-worker reuse; unsupported ctl refusals; no UIKit or Darwin scheduling parity qualification'))

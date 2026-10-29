@@ -24,38 +24,43 @@ def sha(p):
     return h.hexdigest()
 
 
-def main():
+def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
+    here=Path(here).resolve();private=Path(private).resolve()
+    assert private.is_relative_to(Path('/home/user/work/ios-linux-lab'))
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--label',required=True);args=ap.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9_-]+',args.label):ap.error('invalid label')
-    inputs=json.loads((HERE/'inputs.json').read_text());old=HERE.parent/'arm-hello'
+    inputs=json.loads((here/'inputs.json').read_text());old=here.parent/'arm-hello'
     assert sha(old/'hello.lock.json')==inputs['baseline_hello_lock_sha256']
     assert sha(old/'hello_build.py')==inputs['baseline_hello_build_sha256']
-    patch=HERE/inputs['patch']['file'];assert sha(patch)==inputs['patch']['sha256']
+    patches=inputs.get('patches',[inputs.get('patch')])
+    assert patches and all(patches)
+    for item in patches:assert sha(here/item['file'])==item['sha256']
     assert sha(FORMAL)==FORMAL_SHA
     prior=json.loads(FORMAL.read_text())['build']['artifacts']
     for data in prior.values():assert sha(data['path'])==data['sha256']
-    for p in (PRIVATE/'src'/('darling-'+args.label),PRIVATE/'build'/args.label,PRIVATE/'runs'/args.label):
+    for p in (private/'src'/('darling-'+args.label),private/'build'/args.label,private/'runs'/args.label):
         if p.exists():raise SystemExit('existing label output refused: '+str(p))
-    run=PRIVATE/'runs'/args.label;run.mkdir(parents=True)
+    run=private/'runs'/args.label;run.mkdir(parents=True)
     spec=importlib.util.spec_from_file_location('frozen_hello_build',old/'hello_build.py')
     hb=importlib.util.module_from_spec(spec);spec.loader.exec_module(hb)
-    hb.PRIVATE=str(PRIVATE);hb.LOCK=copy.deepcopy(hb.LOCK)
-    hb.LOCK['patches'].append({'file':str(patch),'repo':inputs['patch']['repo'],'sha256':inputs['patch']['sha256'],'reason':'Match the existing fixed-argument definition; prevent getcpu from using unrelated live caller registers as output pointers.'})
-    record={'kind':'arm-cpu-query-core-build','inputs':inputs,'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=HERE).decode().strip(),'effective_patches':hb.LOCK['patches'],'status':'building','passed':False}
+    hb.PRIVATE=str(private);hb.LOCK=copy.deepcopy(hb.LOCK)
+    for item in patches:
+        hb.LOCK['patches'].append({'file':str((here/item['file']).resolve()),'repo':item['repo'],'sha256':item['sha256'],'reason':item.get('reason','Match the existing fixed-argument definition; prevent getcpu from using unrelated live caller registers as output pointers.')})
+    record={'kind':kind,'inputs':inputs,'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=here).decode().strip(),'effective_patches':hb.LOCK['patches'],'status':'building','passed':False}
     (run/'effective-inputs.json').write_text(json.dumps(record,indent=2)+'\n')
     try:
         hb.check_bootstrap();links=hb.link_shared()
         assert hb.core_build('source','--label',args.label,'--patched')==0
         record['patch_receipt']=hb.apply_patches(args.label,links)
-        src=PRIVATE/'src'/('darling-'+args.label)
+        src=private/'src'/('darling-'+args.label)
         for item in inputs['source_headers']:
-            p=src/'src/external/xnu'/item['path'];assert sha(p)==item['after_sha256']
+            p=src/item.get('repo','src/external/xnu')/item['path'];assert sha(p)==item['after_sha256']
         assert hb.core_build('configure','--label',args.label)==0
         assert hb.core_build('build','--label',args.label,'--keep-going')==0
         assert hb.core_build('inspect','--label',args.label)==0
         inspection=sorted(run.glob('inspect-*.json'));assert len(inspection)==1
         data=json.loads(inspection[0].read_text());assert not data['missing']
-        build_dir=PRIVATE/'build'/args.label
+        build_dir=private/'build'/args.label
         artifacts={str(Path(a['path']).relative_to(build_dir)):a for a in data['artifacts']}
         assert set(artifacts)==set(prior)
         for a in artifacts.values():assert sha(a['path'])==a['sha256']
