@@ -1,0 +1,122 @@
+diff --git a/src/startup/mldr/loader.h b/src/startup/mldr/loader.h
+index eb65743..5702700 100644
+--- a/src/startup/mldr/loader.h
++++ b/src/startup/mldr/loader.h
+@@ -25,6 +25,8 @@ struct load_results {
+ 	int lifetime_pipe;
+ 	// arm-hello: host profile from __mldr_host_profile, passed on in applep; NULL for the default
+ 	const char* host_profile;
++	// arm-hello: experimental mode from __mldr_tpidrro_emulation, passed on in applep; NULL when off
++	const char* tpidrro_emulation;
+ 
+ 	size_t argc;
+ 	size_t envc;
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index 9bbba91..c01b4e6 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -57,6 +57,11 @@ static char vchroot_dir[4096];
+ // Without the variable applep carries no entry and the process keeps the default identity. The
+ // variable is not passed down, so a program this process execs gets the default again.
+ #define EXPERIMENTAL_DARWIN23_PROFILE "experimental-darwin23"
++// arm-hello: the only value __mldr_tpidrro_emulation accepts. mldr passes it on in applep as
++// "darling_tpidrro_emulation=experimental-tpidrro-fault-emulation", and libsystem_kernel then
++// emulates TPIDRRO_EL0 at three pinned instruction sites of the iOS 26.5 simulator runtime
++// (xnu_syscall/machdep/impl/tpidrro_emulation.c). Off without the variable; not passed down.
++#define EXPERIMENTAL_TPIDRRO_EMULATION "experimental-tpidrro-fault-emulation"
+ 
+ struct sockaddr_un __dserver_socket_address_data = {
+ 	.sun_family = AF_UNIX,
+@@ -233,7 +238,8 @@ int main(int argc, char** argv, char** envp)
+ 			ENV_VAR_MATCHES("__mldr_bprefs=")   ||
+ 			ENV_VAR_MATCHES("__mldr_sockpath=") ||
+ 			ENV_VAR_MATCHES("__mldr_vchroot=") ||
+-			ENV_VAR_MATCHES("__mldr_host_profile=")
++			ENV_VAR_MATCHES("__mldr_host_profile=") ||
++			ENV_VAR_MATCHES("__mldr_tpidrro_emulation=")
+ 		) {
+ 			size_t len_after = 0;
+ 			const char* orig_envp_i_plus_one = mldr_load_results.envp[i + 1];
+@@ -558,6 +564,16 @@ static void process_special_env(struct load_results* lr) {
+ 		lr->host_profile = EXPERIMENTAL_DARWIN23_PROFILE;
+ 	}
+ 
++	str = getenv("__mldr_tpidrro_emulation");
++
++	if (str != NULL) {
++		if (strcmp(str, EXPERIMENTAL_TPIDRRO_EMULATION) != 0) {
++			fprintf(stderr, "Unknown TPIDRRO emulation mode '%s'; the only one is " EXPERIMENTAL_TPIDRRO_EMULATION "\n", str);
++			exit(1);
++		}
++		lr->tpidrro_emulation = EXPERIMENTAL_TPIDRRO_EMULATION;
++	}
++
+ 	str = getenv("__mldr_DYLD_ROOT_PATH");
+ 
+ 	if (str != NULL && lr->root_path == NULL) {
+@@ -574,6 +590,7 @@ static void unset_special_env() {
+ 	unsetenv("__mldr_lifetime_pipe");
+ 	unsetenv("__mldr_vchroot");
+ 	unsetenv("__mldr_host_profile");
++	unsetenv("__mldr_tpidrro_emulation");
+ };
+ 
+ typedef struct socket_bitmap {
+diff --git a/src/startup/mldr/stack.c b/src/startup/mldr/stack.c
+index 7a7efb2..0d84f74 100644
+--- a/src/startup/mldr/stack.c
++++ b/src/startup/mldr/stack.c
+@@ -44,6 +44,8 @@
+ #define EXECUTABLE_PATH "executable_path="
+ // arm-hello: applep entry naming the opt-in host profile (mldr.c, __mldr_host_profile)
+ #define HOST_PROFILE "darling_host_profile="
++// arm-hello: applep entry naming the experimental TPIDRRO emulation (mldr.c, __mldr_tpidrro_emulation)
++#define TPIDRRO_EMULATION "darling_tpidrro_emulation="
+ 
+ #define __put_user(value, pointer) ({ \
+ 		__typeof__(value) _tmpval = (value); \
+@@ -73,7 +75,9 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
+ 	char elfcalls[27];
+ 	char __user* profile_user = NULL;
+ 	size_t profile_size = lr->host_profile ? sizeof(HOST_PROFILE) + strlen(lr->host_profile) : 0;
+-	char __user* applep_contents[5];
++	char __user* emulation_user = NULL;
++	size_t emulation_size = lr->tpidrro_emulation ? sizeof(TPIDRRO_EMULATION) + strlen(lr->tpidrro_emulation) : 0;
++	char __user* applep_contents[6];
+ 
+ #define user_long_count(_val) (((_val) + (sizeof(user_long_t) - 1)) / sizeof(user_long_t))
+ 
+@@ -116,8 +120,8 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
+ 	// `argc`-count pointers for arguments (+1 for NULL)
+ 	// `envc`-count pointers for env vars (+1 for NULL)
+ 	// `sizeof(applep_contents) / sizeof(*applep_contents)`-count pointers for applep arguments (already includes NULL)
+-	// space for exepath, kernfd, elfcalls and the host profile (if any)
+-	sp -= 1 + 1 + (lr->argc + 1) + (lr->envc + 1) + (sizeof(applep_contents) / sizeof(*applep_contents)) + user_long_count(exepath_len + sizeof(EXECUTABLE_PATH) + sizeof(kernfd) + sizeof(elfcalls) + profile_size);
++	// space for exepath, kernfd, elfcalls, the host profile and the TPIDRRO emulation mode (if any)
++	sp -= 1 + 1 + (lr->argc + 1) + (lr->envc + 1) + (sizeof(applep_contents) / sizeof(*applep_contents)) + user_long_count(exepath_len + sizeof(EXECUTABLE_PATH) + sizeof(kernfd) + sizeof(elfcalls) + profile_size + emulation_size);
+ 
+ 	exepath_user = (char __user*) lr->stack_top - exepath_len - sizeof(EXECUTABLE_PATH);
+ 	memcpy(exepath_user, EXECUTABLE_PATH, sizeof(EXECUTABLE_PATH)-1);
+@@ -144,11 +148,20 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
+ 		memcpy(profile_user + sizeof(HOST_PROFILE) - 1, lr->host_profile, strlen(lr->host_profile) + 1);
+ 	}
+ 
++	if (lr->tpidrro_emulation)
++	{
++		emulation_user = elfcalls_user - profile_size - emulation_size;
++		memcpy(emulation_user, TPIDRRO_EMULATION, sizeof(TPIDRRO_EMULATION) - 1);
++		memcpy(emulation_user + sizeof(TPIDRRO_EMULATION) - 1, lr->tpidrro_emulation, strlen(lr->tpidrro_emulation) + 1);
++	}
++
+ 	applep_contents[0] = exepath_user;
+ 	applep_contents[1] = kernfd_user;
+ 	applep_contents[2] = elfcalls_user;
+-	applep_contents[3] = profile_user; // NULL without a profile, which ends applep here
+-	applep_contents[4] = NULL;
++	// the optional entries follow without a gap; the first NULL ends applep
++	applep_contents[3] = profile_user ? profile_user : emulation_user;
++	applep_contents[4] = profile_user ? emulation_user : NULL;
++	applep_contents[5] = NULL;
+ 
+ 	lr->stack_top = (unsigned long) sp;
+ 

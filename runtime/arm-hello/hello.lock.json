@@ -111,8 +111,45 @@
    "repo": "src/external/xnu",
    "sha256": "eec3bd20a5db5b9da36406c93b5461c1264b60cbcc3d4452e0a3dbf4c341fd2b",
    "reason": "exec/20261029T135838Z-d09aa1 (build h7, experimental-darwin23): the minimum-host check passes, then a1, a2 and m43 die by SIGSEGV (raw -11) in libSystem's initializer. dev/20261029T135929Z-gdb4: pc libdyld+0x5ec0 loads [0+488] through libdyld's pointer to dyld_sim's API object (0x500058f60), called from libsystem_malloc+0x2c624; at that point dyld_sim and libSystem.B.dylib are no longer mapped, and anonymous memory sits at 0x500000000 and 0x501000000. dev/20261029T140206Z-strace1: dyld had reserved 0x500000000 for dyld_sim and 0x501000000 for libSystem. Then malloc's first two VM_FLAGS_ANYWHERE allocations each went mmap(hint) to 0xffbe..., munmap, and mmap(0x500000000, 4202496, MAP_FIXED) and mmap(0x501000000, 159744, MAP_FIXED); SIGSEGV at 0x1e8 followed. The fork's arm64 low-VA arena (_kernelrpc_mach_vm_map_trap_impl, mach_traps.c) re-places every ANYWHERE allocation that lands above 2^47 with MAP_FIXED at a static cursor starting at 0x500000000. Host dyld's emulation_dyld and libsystem_kernel each have their own copy of that cursor, so the second copy replaced the first copy's images. In XNU an ANYWHERE allocation only takes free space and never replaces a mapping. The patch keeps the arena but takes it with Linux MAP_FIXED_NOREPLACE, skipping 16 MiB slots in use, and fails the request when nothing is left below 2^47. Non-ANYWHERE requests are unchanged."
+  },
+  {
+   "file": "patches/0012-mldr-opt-in-tpidrro-emulation-mode.patch",
+   "repo": ".",
+   "sha256": "42a362842b3a5821719c7fb63919f3e87bcf173347a9756822a6822c5086e593",
+   "reason": "exec/20261029T141014Z-1b8ee5 and dev/20261029T141033Z-gdb5 (build h8, experimental-darwin23): every acceptance run dies by SIGSEGV in dyld_sim's _os_unfair_lock_assert_not_owner (+0x3543c, ldr w8, [x8, #0x18] with x8 = 0), reached from libSystem_initializer, __dyld_initializer, dyld4::APIs::_libdyld_initialize and lsl::MemoryManager::lockGuard. The sequence reads the TSD base from TPIDRRO_EL0. XNU sets that register from thread_set_tsd_base; Linux keeps it at 0 for 64-bit tasks. dev/20261029T141257Z-tpidrro: a Linux-native probe reads 0 on two threads; Meltdown reports 'Not affected'; there is no /dev/kvm. The 491 images mapped at that point contain three such reads: dyld_sim's _os_unfair_lock_assert_owner and _not_owner, and libdyld's __tlv_get_addr. Root authorised an explicit experimental fault-emulation mode limited to those sites, with no kernel change and no change to Apple files. This patch: mldr accepts __mldr_tpidrro_emulation=experimental-tpidrro-fault-emulation (any other value: exit 1), removes it from the program's environment and passes it on as one applep entry, 'darling_tpidrro_emulation=experimental-tpidrro-fault-emulation'. The mode is off without the variable."
+  },
+  {
+   "file": "patches/0013-xnu-emulation-experimental-tpidrro-fault-emulation.patch",
+   "repo": "src/external/xnu",
+   "sha256": "0c574cecaddaf356be388de2936d1133c11fe53696a97b006f67e9ecb5d73349",
+   "reason": "Same measurement as 0012. With the applep entry, libsystem_kernel's mach_driver_init installs a SIGSEGV handler in front of the existing one (host dyld's sigexc_handler, with the same mask and flags) and says so on stderr. A fault is emulated only at the three pinned loads, and only when every pinned fact in host_experimental.tpidrro_emulation holds: SIGSEGV with SEGV_MAPERR, and the context's fault address equal to si_addr; the pinned instruction words ending at pc; the image at pc minus the load's offset carrying the pinned Mach-O header, UUID and __TEXT vmaddr 0, held to the first load address verified; TPIDRRO_EL0 reading 0, and the base register holding that value after the sequence's mask; for __tlv_get_addr, x16 equal to the 32-bit key at [x0 + 8]; si_addr equal to the address the load computed; and the calling thread's own base as sys_thread_set_tsd_base recorded it. That base is looked up by TPIDR_EL0 without the shared single-entry cache or the zero-page fallback, and must be non-NULL, aligned, unchanged by the mask and have a non-zero self slot. The handler then puts that base, masked, into the base register and returns, so the unchanged load runs again; any other fault goes to the previous handler unchanged. It allocates nothing, takes no lock and makes no RPC; it reads memory it does not own with process_vm_readv on its own pid; it writes at most 64 lines to stderr; and it counts hits per site and per thread and declines per reason, writing the counters in sys_exit. Experimental: this is not TPIDRRO_EL0 support, and every TLV access through __tlv_get_addr costs a signal round trip."
   }
  ],
+ "host_experimental": {
+  "statement": "Experimental host modes run only when a run names them. A run under one is a run under that experiment; it is not native CPU or kernel parity, full runtime, performance, graphics or Demoapp qualification.",
+  "tpidrro_emulation": {
+   "mode": "experimental-tpidrro-fault-emulation",
+   "selected_by": "__mldr_tpidrro_emulation=experimental-tpidrro-fault-emulation",
+   "patches": [
+    "patches/0012-mldr-opt-in-tpidrro-emulation-mode.patch",
+    "patches/0013-xnu-emulation-experimental-tpidrro-fault-emulation.patch"
+   ],
+   "announcement": "darling: experimental-tpidrro-fault-emulation on:",
+   "images": {
+    "dyld_sim": {"manifest_path": "Contents/Resources/RuntimeRoot/usr/lib/dyld_sim", "sha256": "13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf", "uuid": "BA544D9A-46AB-3C59-A00F-ABA1479D2079", "filetype": "MH_DYLINKER", "text_vmaddr": 0},
+    "libdyld": {"manifest_path": "Contents/Resources/RuntimeRoot/usr/lib/system/libdyld.dylib", "sha256": "4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674", "uuid": "2B7568E6-5EEE-33E0-B471-2FDAAE4FF448", "filetype": "MH_DYLIB", "text_vmaddr": 0}
+   },
+   "sites": [
+    {"name": "dyld_sim:_os_unfair_lock_assert_owner", "image": "dyld_sim", "fault_offset": 218128, "base_register": "x8", "mask": "0x0000fffffffffff8", "expected_fault_address": "0x18",
+     "words": [["0x35408", "d53bd068", "mrs x8, TPIDRRO_EL0"], ["0x3540c", "927db108", "and x8, x8, #0x0000fffffffffff8"], ["0x35410", "b9401908", "ldr w8, [x8, #0x18]"]]},
+    {"name": "dyld_sim:_os_unfair_lock_assert_not_owner", "image": "dyld_sim", "fault_offset": 218172, "base_register": "x8", "mask": "0x0000fffffffffff8", "expected_fault_address": "0x18",
+     "words": [["0x35434", "d53bd068", "mrs x8, TPIDRRO_EL0"], ["0x35438", "927db108", "and x8, x8, #0x0000fffffffffff8"], ["0x3543c", "b9401908", "ldr w8, [x8, #0x18]"]]},
+    {"name": "libdyld:__tlv_get_addr", "image": "libdyld", "fault_offset": 87668, "base_register": "x17", "mask": "0xfffffffffffffff8", "expected_fault_address": "key << 3, key being the 32-bit value at [x0 + 8] that x16 holds",
+     "words": [["0x15668", "b9400810", "ldr w16, [x0, #0x8]"], ["0x1566c", "d53bd071", "mrs x17, TPIDRRO_EL0"], ["0x15670", "927df231", "and x17, x17, #0xfffffffffffffff8"], ["0x15674", "f8707a31", "ldr x17, [x17, x16, lsl #3]"]]}
+   ],
+   "unemulated_fault": {"image": "dyld_sim", "fault_offset": 218172, "instruction": "b9401908", "register": "x8", "register_value": 0, "si_addr": 24, "measured": "dev/20261029T141033Z-gdb5 (build h8)"}
+  }
+ },
  "host_profiles": {
   "statement": "A host profile is the identity Darling reports, not the kernel it implements; the physical host is Linux, recorded per run. experimental-darwin23 changes one sysctl answer so that the runtime's minimum-host check passes. It implements nothing of Darwin 23, and advertising a host version alone is not a passed ABI or functional gate.",
   "default": {
@@ -173,6 +210,9 @@
   },
   "advertised_only": [
    {"what": "kern.osrelease 23.0.0", "profile": "experimental-darwin23", "patches": ["0009", "0010"]}
+  ],
+  "experimental_emulated": [
+   {"what": "TPIDRRO_EL0 at the three pinned sites of host_experimental.tpidrro_emulation", "mode": "experimental-tpidrro-fault-emulation", "patches": ["0012", "0013"], "semantics": "opt-in fault emulation of the value XNU would hold; not TPIDRRO_EL0 support"}
   ],
   "not_changed": [
    "posix_spawn still calls Darling's private posix_spawn_* hook fields, which under this libSystem are Apple's later _libkernel_functions slots; nothing here spawns, and spawn is not claimed"

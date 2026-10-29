@@ -1,0 +1,629 @@
+diff --git a/darling/src/libsystem_kernel/emulation/CMakeLists.txt b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+index bf6096e..e777912 100644
+--- a/darling/src/libsystem_kernel/emulation/CMakeLists.txt
++++ b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+@@ -341,6 +341,7 @@ set(xnu_syscall_machdep_sources
+ 	src/xnu_syscall/machdep/machdep_syscall.S
+ 
+ 	src/xnu_syscall/machdep/impl/tls.c
++	src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+ )
+ 
+ set(xnu_syscall_sources
+diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tls.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tls.h
+index df020b9..6c91f32 100644
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tls.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tls.h
+@@ -7,6 +7,8 @@ void sys_thread_set_tsd_base(void* ptr, int unk);
+ 
+ #if defined(__aarch64__)
+ void* sys_thread_get_tsd_base(void);
++// arm-hello: the calling thread's own recorded base or NULL; no cache, no fallback page
++void* sys_thread_lookup_tsd_base(void);
+ #endif
+ 
+ #endif // LINUX_TLS_H
+diff --git b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tpidrro_emulation.h b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tpidrro_emulation.h
+new file mode 100644
+index 0000000..80fa460
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tpidrro_emulation.h
+@@ -0,0 +1,14 @@
++#ifndef _TPIDRRO_EMULATION_H
++#define _TPIDRRO_EMULATION_H
++
++// arm-hello: experimental, opt-in emulation of TPIDRRO_EL0 at three pinned instruction sites of
++// the iOS 26.5 (23F77) simulator runtime; see tpidrro_emulation.c.
++
++// Turns the mode on when applep carries darling_tpidrro_emulation=experimental-tpidrro-fault-emulation
++// (written by mldr for __mldr_tpidrro_emulation). Any other value, or more than one entry, traps.
++void tpidrro_emulation_from_applep(const char** applep);
++
++// Writes the mode's counters to stderr; does nothing when the mode is off.
++void tpidrro_emulation_report_exit(int status);
++
++#endif // _TPIDRRO_EMULATION_H
+diff --git a/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c b/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+index 1cbe77b..29b7754 100644
+--- a/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
++++ b/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+@@ -13,6 +13,7 @@
+ #include <darling/emulation/common/guarded/table.h>
+ #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+ #include <darling/emulation/linux_premigration/ext/sys/linux_time.h>
++#include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ 
+ #include <elfcalls.h>
+ 
+@@ -155,6 +156,9 @@ void mach_driver_init(const char** applep)
+ 	{
+ 		_elfcalls = elfcalls_from_applep(applep);
+ 		host_profile_from_applep(applep);
++		// arm-hello: experimental and opt-in; only libsystem_kernel, which holds the TSD bases
++		// libpthread records, installs the handler
++		tpidrro_emulation_from_applep(applep);
+ 	}
+ 	else if (_elfcalls == NULL)
+ 	{
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/exit.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/exit.c
+index 852fef6..8d589dc 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/exit.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/exit.c
+@@ -4,11 +4,15 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
++#include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ 
+ long sys_exit(int status)
+ {
+ 	int ret;
+ 
++	// arm-hello: the experimental TPIDRRO emulation's counters, when it is on
++	tpidrro_emulation_report_exit(status);
++
+ 	native_exit(status);
+ 
+ 	ret = LINUX_SYSCALL1(__NR_exit_group, status);
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c
+index d63533b..9905701 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tls.c
+@@ -78,6 +78,27 @@ void* sys_thread_get_tsd_base(void)
+ 	return tsd_zero_page;
+ }
+ 
++/* arm-hello: the base sys_thread_set_tsd_base recorded for the calling thread, or NULL. Unlike
++ * sys_thread_get_tsd_base this skips the shared single-entry cache, which another thread can
++ * change between its two reads, and has no zero-page fallback, so a thread without its own
++ * base gets NULL. Lock-free and syscall-free: the experimental TPIDRRO emulation calls it from
++ * its SIGSEGV handler. A thread's own entry is written by that thread and entries are never
++ * removed, so the probe always reaches it. */
++void* sys_thread_lookup_tsd_base(void)
++{
++	long tid = current_tid();
++	unsigned int i = tsd_hash(tid);
++	for (unsigned int step = 0; step < TSD_TABLE_SIZE; step++)
++	{
++		struct tsd_entry* e = &tsd_table[(i + step) & (TSD_TABLE_SIZE - 1)];
++		if (e->tid == tid)
++			return e->base;
++		if (e->tid == 0)
++			break;
++	}
++	return (void*)0;
++}
++
+ static void tsd_set(long tid, void* base)
+ {
+ 	unsigned int i = tsd_hash(tid);
+diff --git b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+new file mode 100644
+index 0000000..1899f71
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -0,0 +1,504 @@
++// arm-hello: EXPERIMENTAL, opt-in emulation of TPIDRRO_EL0 at three pinned instruction sites.
++//
++// Apple's arm64 code reads the thread's TSD base from TPIDRRO_EL0, which XNU loads with the value
++// passed to thread_set_tsd_base. Linux keeps TPIDRRO_EL0 at 0 for 64-bit tasks and gives user space
++// no way to set it. In the iOS 26.5 (23F77) simulator runtime three sequences read it; they get 0
++// and fault on the load that follows (dev/20261029T141033Z-gdb5, and a scan of the 491 images the
++// process had mapped, dev/20261029T141257Z-tpidrro):
++//
++//   dyld_sim (UUID BA544D9A-46AB-3C59-A00F-ABA1479D2079)
++//     _os_unfair_lock_assert_owner      +0x35408 mrs x8, TPIDRRO_EL0
++//                                       +0x3540c and x8, x8, #0x0000fffffffffff8
++//                                       +0x35410 ldr w8, [x8, #0x18]
++//     _os_unfair_lock_assert_not_owner  +0x35434, +0x35438, +0x3543c: the same three instructions
++//   libdyld.dylib (UUID 2B7568E6-5EEE-33E0-B471-2FDAAE4FF448)
++//     __tlv_get_addr                    +0x15668 ldr w16, [x0, #0x8]
++//                                       +0x1566c mrs x17, TPIDRRO_EL0
++//                                       +0x15670 and x17, x17, #0xfffffffffffffff8
++//                                       +0x15674 ldr x17, [x17, x16, lsl #3]
++//
++// When mldr passes the mode on, libsystem_kernel puts this SIGSEGV handler in front of the one
++// already installed (dyld's sigexc_handler), with the same mask and flags. A fault is emulated only
++// when every pinned fact holds:
++//   - SIGSEGV with si_code SEGV_MAPERR, and the context's fault address equal to si_addr;
++//   - pc is one of the faulting loads above: the pinned instruction words end at pc, and the image
++//     at pc minus the load's offset has the pinned Mach-O header (arm64, file type), UUID and a
++//     __TEXT segment at vmaddr 0. The first image verified for each name is kept; later faults
++//     must come from that same load address;
++//   - TPIDRRO_EL0 reads 0 (what was measured) and the base register holds that value after the
++//     sequence's mask;
++//   - for __tlv_get_addr, x16 equals the 32-bit key at [x0 + 8] that the sequence loaded;
++//   - si_addr equals the address the load computed from those registers;
++//   - the calling thread has a base recorded by sys_thread_set_tsd_base (what XNU would have put
++//     in TPIDRRO_EL0): non-NULL, 8-byte aligned, unchanged by the sequence's mask, and readable
++//     with a non-zero self slot (TSD slot 0).
++// Then the base register gets that thread's base, masked as the code masks it, and the handler
++// returns, so the unchanged load runs again. Nothing is skipped and no value is invented. Any
++// other fault, and any fault where one fact fails, goes to the previous handler as before.
++//
++// The handler allocates nothing, takes no lock and makes no RPC. It reads memory it does not
++// own with process_vm_readv on its own pid, which returns an error instead of faulting. It
++// writes at most MAX_LINES lines to stderr, and counts hits per site and per thread and
++// declines per reason; sys_exit writes the counters. Apple's code and files are not modified.
++
++#include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <darling/emulation/common/simple.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/machdep/impl/tls.h>
++
++#if defined(__aarch64__) || defined(__arm64__)
++
++#define MODE "experimental-tpidrro-fault-emulation"
++#define APPLEP_KEY "darling_tpidrro_emulation="
++#define MAX_LINES 64
++#define MAX_THREADS 64
++
++enum { K_SIGSEGV = 11, K_SEGV_MAPERR = 1, K_SA_SIGINFO = 4 };
++
++// The Linux arm64 UAPI layouts (asm/ucontext.h, asm/sigcontext.h, asm-generic/siginfo.h and
++// signal.h), declared here because Darling's linux_ucontext uses the x86_64 member order.
++struct k_sigcontext
++{
++	uint64_t fault_address;
++	uint64_t regs[31];
++	uint64_t sp;
++	uint64_t pc;
++	uint64_t pstate;
++};
++
++struct k_ucontext
++{
++	unsigned long uc_flags;
++	void* uc_link;
++	struct { void* ss_sp; int ss_flags; unsigned long ss_size; } uc_stack;
++	unsigned long uc_sigmask;
++	unsigned char uc_unused[1024 / 8 - sizeof(unsigned long)];
++	struct k_sigcontext uc_mcontext __attribute__((aligned(16)));
++};
++_Static_assert(offsetof(struct k_ucontext, uc_mcontext) == 176, "Linux arm64 ucontext layout");
++
++struct k_siginfo
++{
++	int si_signo;
++	int si_errno;
++	int si_code;
++	void* si_addr __attribute__((aligned(8)));
++};
++_Static_assert(offsetof(struct k_siginfo, si_addr) == 16, "Linux siginfo layout");
++
++typedef void (*k_handler_t)(int, void*, void*);
++
++struct k_sigaction
++{
++	k_handler_t handler;
++	unsigned long flags;
++	void (*restorer)(void);
++	unsigned long mask;
++};
++
++struct pinned_image
++{
++	const char* name;
++	uint32_t filetype;
++	uint8_t uuid[16];
++	uint64_t bound; // load address once verified; set once
++};
++
++struct pinned_site
++{
++	const char* name;
++	int image;
++	uint64_t first;     // image offset of words[0]
++	uint32_t words[4];  // the pinned sequence; the last word is the faulting load
++	int nwords;
++	int base_reg;       // holds the masked TPIDRRO_EL0 value at the load
++	uint64_t mask;      // the and that masked it
++	uint64_t imm;       // the load's immediate offset
++	int index_reg;      // -1: no index register
++	int index_shift;
++	int index_from_x0;  // the index register holds the 32-bit value loaded from [x0 + this]
++};
++
++static struct pinned_image images[2] = {
++	{ "dyld_sim", 7 /* MH_DYLINKER */,
++	  { 0xba, 0x54, 0x4d, 0x9a, 0x46, 0xab, 0x3c, 0x59, 0xa0, 0x0f, 0xab, 0xa1, 0x47, 0x9d, 0x20, 0x79 }, 0 },
++	{ "libdyld.dylib", 6 /* MH_DYLIB */,
++	  { 0x2b, 0x75, 0x68, 0xe6, 0x5e, 0xee, 0x33, 0xe0, 0xb4, 0x71, 0x2f, 0xda, 0xae, 0x4f, 0xf4, 0x48 }, 0 },
++};
++
++static const struct pinned_site sites[3] = {
++	{ "dyld_sim:_os_unfair_lock_assert_owner", 0, 0x35408, { 0xd53bd068, 0x927db108, 0xb9401908 }, 3,
++	  8, 0x0000fffffffffff8ull, 0x18, -1, 0, -1 },
++	{ "dyld_sim:_os_unfair_lock_assert_not_owner", 0, 0x35434, { 0xd53bd068, 0x927db108, 0xb9401908 }, 3,
++	  8, 0x0000fffffffffff8ull, 0x18, -1, 0, -1 },
++	{ "libdyld:__tlv_get_addr", 1, 0x15668, { 0xb9400810, 0xd53bd071, 0x927df231, 0xf8707a31 }, 4,
++	  17, 0xfffffffffffffff8ull, 0, 16, 3, 8 },
++};
++
++enum
++{
++	D_SIGNAL, D_SI_CODE, D_CONTEXT, D_NO_SITE, D_IMAGE, D_TPIDRRO, D_BASE_REGISTER, D_INDEX,
++	D_ADDRESS, D_NO_TSD_BASE, D_BAD_TSD_BASE, D_COUNT
++};
++
++static const char* const decline_names[D_COUNT] = {
++	"signal", "si_code", "context", "no_pinned_site", "image", "tpidrro_not_zero",
++	"base_register", "index", "address", "no_tsd_base", "bad_tsd_base",
++};
++
++struct thread_hits
++{
++	uint64_t tp;   // TPIDR_EL0, the key sys_thread_set_tsd_base uses
++	int tid;       // Linux tid
++	uint64_t tsd;  // the base used at the first hit
++	uint64_t hits[3];
++};
++
++static volatile int enabled;
++static struct k_sigaction previous;
++static uint64_t hits[3];
++static uint64_t declines[D_COUNT];
++static uint64_t emulate_ticks;
++static uint32_t lines;
++static struct thread_hits threads[MAX_THREADS];
++static uint64_t untracked;
++
++static int same_bytes(const void* a, const void* b, unsigned long n)
++{
++	const unsigned char* x = a;
++	const unsigned char* y = b;
++	for (unsigned long i = 0; i < n; i++)
++		if (x[i] != y[i])
++			return 0;
++	return 1;
++}
++
++static int starts_with(const char* s, const char* prefix)
++{
++	for (; *prefix; s++, prefix++)
++		if (*s != *prefix)
++			return 0;
++	return 1;
++}
++
++static int same_string(const char* a, const char* b)
++{
++	for (; *a && *a == *b; a++, b++)
++		;
++	return *a == *b;
++}
++
++// Our own memory, read without faulting: process_vm_readv on our own pid fails with EFAULT
++// where a load would fault.
++static int read_self(uint64_t address, void* out, unsigned long len)
++{
++	struct { void* base; unsigned long len; } local = { out, len }, remote = { (void*) address, len };
++	long pid = LINUX_SYSCALL(__NR_getpid);
++	long n = LINUX_SYSCALL(__NR_process_vm_readv, pid, &local, 1, &remote, 1, 0);
++	return n == (long) len;
++}
++
++static uint64_t read_tpidrro(void)
++{
++	uint64_t v;
++	__asm__ volatile("mrs %0, TPIDRRO_EL0" : "=r"(v));
++	return v;
++}
++
++static uint64_t read_ticks(void)
++{
++	uint64_t v;
++	__asm__ volatile("isb\n\tmrs %0, CNTVCT_EL0" : "=r"(v) : : "memory");
++	return v;
++}
++
++static int take_line(void)
++{
++	return __atomic_fetch_add(&lines, 1, __ATOMIC_RELAXED) < MAX_LINES;
++}
++
++static int verify_image(const struct pinned_image* im, uint64_t base)
++{
++	uint32_t header[8];
++	uint64_t p, end;
++	int uuid_ok = 0, text_ok = 0;
++
++	if ((base & 0xfff) != 0 || !read_self(base, header, sizeof(header)))
++		return 0;
++	// magic, cputype (arm64), file type, ncmds, sizeofcmds
++	if (header[0] != 0xfeedfacf || header[1] != 0x0100000c || header[3] != im->filetype
++			|| header[4] > 256 || header[5] > 65536)
++		return 0;
++	p = base + sizeof(header);
++	end = p + header[5];
++	for (uint32_t i = 0; i < header[4]; i++)
++	{
++		uint32_t lc[2];
++		if (p + 8 > end || !read_self(p, lc, sizeof(lc)) || lc[1] < 8 || p + lc[1] > end)
++			return 0;
++		if (lc[0] == 0x1b /* LC_UUID */ && lc[1] == 24)
++		{
++			uint8_t uuid[16];
++			if (!read_self(p + 8, uuid, sizeof(uuid)))
++				return 0;
++			uuid_ok = same_bytes(uuid, im->uuid, sizeof(uuid));
++		}
++		else if (lc[0] == 0x19 /* LC_SEGMENT_64 */ && lc[1] >= 72)
++		{
++			char segname[16];
++			uint64_t vmaddr;
++			if (!read_self(p + 8, segname, sizeof(segname)) || !read_self(p + 24, &vmaddr, sizeof(vmaddr)))
++				return 0;
++			if (same_bytes(segname, "__TEXT\0\0\0\0\0\0\0\0\0", sizeof(segname)))
++				text_ok = vmaddr == 0;
++		}
++		p += lc[1];
++	}
++	return uuid_ok && text_ok;
++}
++
++// Whether the pinned image is the one loaded at base: verified once, then held to that address.
++static int image_at(int index, uint64_t base)
++{
++	struct pinned_image* im = &images[index];
++	uint64_t bound = __atomic_load_n(&im->bound, __ATOMIC_ACQUIRE);
++
++	if (bound != 0)
++		return bound == base;
++	if (!verify_image(im, base))
++		return 0;
++	__atomic_compare_exchange_n(&im->bound, &bound, base, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++	return __atomic_load_n(&im->bound, __ATOMIC_ACQUIRE) == base;
++}
++
++static const struct pinned_site* site_at(uint64_t pc, uint64_t* base_out, int* words_matched)
++{
++	for (int s = 0; s < 3; s++)
++	{
++		const struct pinned_site* site = &sites[s];
++		uint64_t load = site->first + 4 * (uint64_t) (site->nwords - 1);
++		uint64_t base, first;
++		uint32_t words[4];
++
++		if (pc < load)
++			continue;
++		base = pc - load;
++		first = base + site->first;
++		if ((first >> 12) == (pc >> 12))
++		{
++			// on the page pc executes from, which is mapped
++			for (int i = 0; i < site->nwords; i++)
++				words[i] = ((const volatile uint32_t*) first)[i];
++		}
++		else if (!read_self(first, words, 4 * (unsigned long) site->nwords))
++			continue;
++		if (!same_bytes(words, site->words, 4 * (unsigned long) site->nwords))
++			continue;
++		*words_matched = 1;
++		if (!image_at(site->image, base))
++			continue;
++		*base_out = base;
++		return site;
++	}
++	return NULL;
++}
++
++// -1 when the fault was emulated, otherwise the reason it was not.
++static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, int* site_out, uint64_t* tsd_out)
++{
++	struct k_sigcontext* mc = &uc->uc_mcontext;
++	const struct pinned_site* site;
++	uint64_t base, tpidrro, masked, expected, tsd, self;
++	int words_matched = 0;
++
++	if (signum != K_SIGSEGV || info->si_signo != K_SIGSEGV)
++		return D_SIGNAL;
++	if (info->si_code != K_SEGV_MAPERR)
++		return D_SI_CODE;
++	if (mc->fault_address != (uint64_t) info->si_addr)
++		return D_CONTEXT;
++	site = site_at(mc->pc, &base, &words_matched);
++	if (site == NULL)
++		return words_matched ? D_IMAGE : D_NO_SITE;
++	tpidrro = read_tpidrro();
++	if (tpidrro != 0)
++		return D_TPIDRRO;
++	masked = tpidrro & site->mask; // what the mrs and the and left in the base register
++	if (mc->regs[site->base_reg] != masked)
++		return D_BASE_REGISTER;
++	expected = masked + site->imm;
++	if (site->index_reg >= 0)
++	{
++		uint32_t key;
++		if (!read_self(mc->regs[0] + (uint64_t) site->index_from_x0, &key, sizeof(key))
++				|| mc->regs[site->index_reg] != (uint64_t) key)
++			return D_INDEX;
++		expected += (uint64_t) key << site->index_shift;
++	}
++	if ((uint64_t) info->si_addr != expected)
++		return D_ADDRESS;
++	tsd = (uint64_t) sys_thread_lookup_tsd_base();
++	if (tsd == 0)
++		return D_NO_TSD_BASE;
++	if ((tsd & 7) != 0 || (tsd & site->mask) != tsd || !read_self(tsd, &self, sizeof(self)) || self == 0)
++		return D_BAD_TSD_BASE;
++
++	mc->regs[site->base_reg] = tsd & site->mask;
++	*site_out = (int) (site - sites);
++	*tsd_out = tsd;
++	return -1;
++}
++
++static struct thread_hits* thread_record(uint64_t tp, uint64_t tsd)
++{
++	for (int i = 0; i < MAX_THREADS; i++)
++	{
++		uint64_t cur = __atomic_load_n(&threads[i].tp, __ATOMIC_ACQUIRE);
++		if (cur == 0)
++		{
++			if (__atomic_compare_exchange_n(&threads[i].tp, &cur, tp, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++			{
++				threads[i].tid = (int) LINUX_SYSCALL(__NR_gettid);
++				threads[i].tsd = tsd;
++				return &threads[i];
++			}
++			// cur now holds the key another thread stored
++		}
++		if (cur == tp)
++			return &threads[i];
++	}
++	return NULL;
++}
++
++static void segv_handler(int signum, void* info_v, void* uc_v)
++{
++	struct k_siginfo* info = info_v;
++	struct k_ucontext* uc = uc_v;
++	uint64_t t0 = read_ticks();
++	uint64_t tsd = 0;
++	int site = -1;
++	int reason = emulate(signum, info, uc, &site, &tsd);
++
++	if (reason < 0)
++	{
++		struct thread_hits* t;
++
++		__atomic_fetch_add(&emulate_ticks, read_ticks() - t0, __ATOMIC_RELAXED);
++		__atomic_fetch_add(&hits[site], 1, __ATOMIC_RELAXED);
++		t = thread_record((uint64_t) __builtin_thread_pointer(), tsd);
++		if (t == NULL)
++			__atomic_fetch_add(&untracked, 1, __ATOMIC_RELAXED);
++		else if (__atomic_fetch_add(&t->hits[site], 1, __ATOMIC_RELAXED) == 0 && take_line())
++			__simple_fprintf(2, "darling: tpidrro-emulation hit site=%s tid=%d tsd=0x%llx pc=0x%llx addr=0x%llx image=0x%llx\n",
++				sites[site].name, t->tid, (unsigned long long) tsd, (unsigned long long) uc->uc_mcontext.pc,
++				(unsigned long long) info->si_addr, (unsigned long long) images[sites[site].image].bound);
++		return;
++	}
++
++	__atomic_fetch_add(&declines[reason], 1, __ATOMIC_RELAXED);
++	if (take_line())
++		__simple_fprintf(2, "darling: tpidrro-emulation declined reason=%s signal=%d code=%d pc=0x%llx addr=0x%llx\n",
++			decline_names[reason], info->si_signo, info->si_code, (unsigned long long) uc->uc_mcontext.pc,
++			(unsigned long long) info->si_addr);
++
++	if (previous.handler == (k_handler_t) 0 || previous.handler == (k_handler_t) 1)
++	{
++		// SIG_DFL, or SIG_IGN, which the kernel does not honour for a fault: restore the default
++		// and return; the load faults again and the kernel applies the default action
++		struct k_sigaction dfl = { (k_handler_t) 0, 0, 0, 0 };
++		LINUX_SYSCALL(__NR_rt_sigaction, K_SIGSEGV, &dfl, NULL, sizeof(dfl.mask));
++		return;
++	}
++	previous.handler(signum, info_v, uc_v);
++}
++
++void tpidrro_emulation_from_applep(const char** applep)
++{
++	const char* value = NULL;
++	struct k_sigaction current, act;
++
++	for (int i = 0; applep[i] != NULL; i++)
++	{
++		if (!starts_with(applep[i], APPLEP_KEY))
++			continue;
++		if (value != NULL)
++		{
++			__simple_fprintf(2, "tpidrro_emulation: applep has more than one " APPLEP_KEY " entry\n");
++			__builtin_trap();
++		}
++		value = applep[i] + sizeof(APPLEP_KEY) - 1;
++	}
++	if (value == NULL || enabled)
++		return;
++	if (!same_string(value, MODE))
++	{
++		__simple_fprintf(2, "tpidrro_emulation: unknown mode %s\n", value);
++		__builtin_trap();
++	}
++
++	if (LINUX_SYSCALL(__NR_rt_sigaction, K_SIGSEGV, NULL, &current, sizeof(current.mask)) != 0)
++	{
++		__simple_fprintf(2, "tpidrro_emulation: cannot read the SIGSEGV action\n");
++		__builtin_trap();
++	}
++	previous = current;
++	act = current;
++	act.handler = segv_handler;
++	act.flags |= K_SA_SIGINFO;
++	enabled = 1;
++	if (LINUX_SYSCALL(__NR_rt_sigaction, K_SIGSEGV, &act, NULL, sizeof(act.mask)) != 0)
++	{
++		__simple_fprintf(2, "tpidrro_emulation: cannot install the SIGSEGV handler\n");
++		__builtin_trap();
++	}
++	__simple_fprintf(2, "darling: " MODE " on: TPIDRRO_EL0 is emulated only at 3 pinned sites in dyld_sim "
++		"BA544D9A-46AB-3C59-A00F-ABA1479D2079 (+0x35410, +0x3543c) and libdyld 2B7568E6-5EEE-33E0-B471-2FDAAE4FF448 "
++		"(+0x15674); every other fault goes to the previous handler (0x%llx)\n",
++		(unsigned long long) previous.handler);
++}
++
++void tpidrro_emulation_report_exit(int status)
++{
++	uint64_t frequency, declined = 0;
++	int nthreads = 0;
++
++	if (!enabled)
++		return;
++	__asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(frequency));
++	for (int r = 0; r < D_COUNT; r++)
++		declined += declines[r];
++	for (int i = 0; i < MAX_THREADS; i++)
++		if (threads[i].tp != 0)
++			nthreads++;
++	__simple_fprintf(2, "darling: tpidrro-emulation summary status=%d hits=%llu %s=%llu %s=%llu %s=%llu threads=%d untracked=%llu declined=%llu emulate_ticks=%llu cntfrq=%llu\n",
++		status, (unsigned long long) (hits[0] + hits[1] + hits[2]),
++		sites[0].name, (unsigned long long) hits[0], sites[1].name, (unsigned long long) hits[1],
++		sites[2].name, (unsigned long long) hits[2], nthreads, (unsigned long long) untracked,
++		(unsigned long long) declined, (unsigned long long) emulate_ticks, (unsigned long long) frequency);
++	for (int i = 0; i < MAX_THREADS; i++)
++		if (threads[i].tp != 0)
++			__simple_fprintf(2, "darling: tpidrro-emulation thread tid=%d tsd=0x%llx %s=%llu %s=%llu %s=%llu\n",
++				threads[i].tid, (unsigned long long) threads[i].tsd,
++				sites[0].name, (unsigned long long) threads[i].hits[0], sites[1].name, (unsigned long long) threads[i].hits[1],
++				sites[2].name, (unsigned long long) threads[i].hits[2]);
++	for (int r = 0; r < D_COUNT; r++)
++		if (declines[r] != 0)
++			__simple_fprintf(2, "darling: tpidrro-emulation declines reason=%s count=%llu\n",
++				decline_names[r], (unsigned long long) declines[r]);
++}
++
++#else
++
++void tpidrro_emulation_from_applep(const char** applep)
++{
++}
++
++void tpidrro_emulation_report_exit(int status)
++{
++}
++
++#endif
