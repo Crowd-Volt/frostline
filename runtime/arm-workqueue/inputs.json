@@ -17,8 +17,8 @@
     {
       "file": "patches/0002-link-pinned-kqueue-and-match-fixed-call-abi.patch",
       "repo": "src/external/xnu",
-      "sha256": "28e987293b011da8a4aa378e4499b3770d8ae5b4f8e626c15ca69235c7356c11",
-      "reason": "Link the existing pinned epoll-backed libkqueue into the dynamic kernel bridge, use fixed function declarations on arm64 and preserve ENOSYS errors for the dyld-only fallback."
+      "sha256": "468cdc22e8837462e1ecb0659253d15be3ecd7891744c498fcd2d7df70dbfdc8",
+      "reason": "Link the existing pinned epoll-backed libkqueue into the dynamic kernel bridge, use fixed function declarations on arm64 and preserve ENOSYS errors for the dyld-only fallback. Explicit pthread sibling dependency and runtime-provided calloc binding."
     }
   ],
   "source_headers": [
@@ -55,7 +55,7 @@
     {
       "path": "darling/src/libsystem_kernel/CMakeLists.txt",
       "before_sha256": "728f5ec1ef34d943f575f1ef9410533e7d46e2f5199f15a6da94349b44fc958f",
-      "after_sha256": "0c2a694614566c97a6f82dd171191b60f279b2a1b2d8ec84ca5c75e2214ea345"
+      "after_sha256": "be368f53db3a949faa4129658b2cfac309004900b336604d441ceaf871b51004"
     },
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent.c",
@@ -74,5 +74,7 @@
     }
   ],
   "limits": "Experimental two-policy QoS mapping, not Darwin QoS/performance parity. No kevent/workloop/voucher/override capability; unknown ctl operations refuse. Original CPU fix, Apple runtime bytes and old cores preserved.",
-  "kqueue_commit": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
+  "source_repositories": {
+    "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
+  }
 }

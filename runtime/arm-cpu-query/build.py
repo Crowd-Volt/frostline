@@ -55,6 +55,13 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
         src=private/'src'/('darling-'+args.label)
         for item in inputs['source_headers']:
             p=src/item.get('repo','src/external/xnu')/item['path'];assert sha(p)==item['after_sha256']
+        record['source_repositories']={}
+        for relative, expected in inputs.get('source_repositories',{}).items():
+            repo=src/relative;assert repo.resolve().is_relative_to(src.resolve())
+            actual=subprocess.check_output(['git','rev-parse','HEAD'],cwd=repo).decode().strip()
+            assert actual==expected
+            subprocess.run(['git','diff','--exit-code','HEAD','--'],cwd=repo,check=True)
+            record['source_repositories'][relative]=actual
         assert hb.core_build('configure','--label',args.label)==0
         assert hb.core_build('build','--label',args.label,'--keep-going')==0
         assert hb.core_build('inspect','--label',args.label)==0

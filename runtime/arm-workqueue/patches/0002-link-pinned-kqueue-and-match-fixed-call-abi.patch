@@ -1,6 +1,6 @@
 --- a/darling/src/libsystem_kernel/CMakeLists.txt
 +++ b/darling/src/libsystem_kernel/CMakeLists.txt
-@@ -44,7 +44,7 @@
+@@ -44,18 +44,19 @@
  		$<IF:$<BOOL:${BUILD_TARGET_64BIT}>,$<TARGET_OBJECTS:libsyscall_64>,>
  		$<TARGET_OBJECTS:libsyscall>
  		$<TARGET_OBJECTS:libsyscall_dynamic>
@@ -9,6 +9,19 @@
  		$<TARGET_OBJECTS:emulation>
  	SIBLINGS
  		system_c
+ 		compiler_rt
+ 		system_dyld
++		system_pthread
+ 	DEPENDENCIES
+ 		libsimple_darling
+ 	# arm-hello: libsystem_kernel calls these but does not define or export them; at run time they
+ 	# bind to libsystem_platform's (see emulation/src/linux_premigration/ext/file_handle.c)
+ 	LINK_FLAGS
+-		"-Wl,-U,_os_unfair_lock_lock -Wl,-U,_os_unfair_lock_unlock"
++		"-Wl,-U,_os_unfair_lock_lock -Wl,-U,_os_unfair_lock_unlock -Wl,-U,_calloc"
+ )
+ #target_link_libraries(system_kernel system_duct platform_static32 platform_static64)
+ make_fat(system_kernel)
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent.c
 @@ -7,7 +7,7 @@
