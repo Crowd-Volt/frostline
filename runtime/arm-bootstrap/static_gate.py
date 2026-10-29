@@ -28,6 +28,10 @@ Files are only read: no Apple binary is executed or modified. The gate
 8. given --host-build, checks which required host symbols each built host library exports and
    which closure definitions a built host library would shadow.
 
+Qualification (the default) needs --closure, --full-transfer and --full-receipt-sha256, refuses
+before any analysis unless the extraction record and closure.json are bound to the extracted
+receipt, and exits 0 only when every integrity check is exactly true. --analysis-only runs with
+whatever inputs are given and is never qualified (exit 2, or 1 when a check fails).
 Pattern classes and counts are static evidence, not proof of run-time behavior.
 """
 import argparse
@@ -532,45 +536,64 @@ class Resolver:
         return self.exports[path]
 
     def search(self, name, path, depth=0):
-        """Steps in lookup order: ("host", lib) for each host library consulted (its exports are not
-        known here) and, last, ("image", path) for the first closure image that exports the name."""
+        """(steps, decisive) for looking up `name` starting at library `path`.
+
+        Steps are (kind, library, name-looked-up-there) in lookup order: "host" for a host library
+        consulted (its exports are not known here), "reexport" for an export-trie entry that sends
+        the lookup to another library, possibly under another name, and "image" for the closure image
+        whose trie defines the name. A trie entry is decisive: dyld binds through it and does not try
+        later re-exported libraries. A host library reached by searching re-exported libraries is not:
+        if it lacks the name, the search goes on."""
         key = (name, path)
         if key in self.memo:
             return self.memo[key]
         if depth > 32:
-            return [("too-deep", path)]
-        if path in self.host:
-            out = [("host", path)]
+            res = ([("too-deep", path, name)], True)
+        elif path in self.host:
+            res = ([("host", path, name)], False)
         elif path not in self.images:
-            out = [("missing", path)]
+            res = ([("missing", path, name)], False)
         else:
             img = self.images[path]
             deps = [dep_path(d["path"], path) for d in img.dylibs]
             e = self.exp(path).get(name)
             if e is not None and e["reexport"]:
                 ordinal, other = e["reexport"]
-                out = (self.search(other or name, deps[ordinal - 1], depth + 1) if 1 <= ordinal <= len(deps)
-                       else [("bad-reexport-ordinal", path)])
+                if 1 <= ordinal <= len(deps):
+                    res = ([("reexport", path, name)] + self.search(other or name, deps[ordinal - 1], depth + 1)[0],
+                           True)
+                else:
+                    res = ([("bad-reexport-ordinal", path, name)], True)
             elif e is not None:
-                out = [("image", path)]
+                res = ([("image", path, name)], True)
             else:
-                out = []
+                steps, res = [], None
                 for d, dp in zip(img.dylibs, deps):
                     if d["kind"] != "reexport":
                         continue
-                    sub = self.search(name, dp, depth + 1)
-                    out.extend(s for s in sub if s[0] == "host")
-                    if sub and sub[-1][0] == "image":
-                        out.append(sub[-1])
+                    sub, decisive = self.search(name, dp, depth + 1)
+                    if decisive:
+                        res = (steps + sub, True)
                         break
-        self.memo[key] = out
-        return out
+                    steps.extend(s for s in sub if s[0] == "host")
+                if res is None:
+                    res = (steps, False)
+        self.memo[key] = res
+        return res
+
+
+def lookup_label(name, candidates):
+    """The imported name, and the name a host is consulted under when a re-export renamed it."""
+    renamed = sorted({n for _, n in candidates if n != name})
+    return name if not renamed else "%s -> %s" % (name, " | ".join(renamed))
 
 
 def host_surface(order, images, resolver):
-    required = collections.defaultdict(lambda: collections.defaultdict(set))
-    weak_only = collections.defaultdict(dict)
-    shadow = collections.defaultdict(lambda: collections.defaultdict(set))
+    """Imports that only host libraries can satisfy ("required") and imports a host library is consulted
+    for before the closure image that defines them ("host_or_closure"), grouped by the host libraries in
+    lookup order. Each entry keeps the imported name, every (host, name) candidate, an example lookup
+    chain and the importers."""
+    groups = collections.defaultdict(lambda: {"required": {}, "host_or_closure": {}})
     unresolved, special, dlopen = [], collections.Counter(), collections.defaultdict(list)
     for p in order:
         img = images[p]
@@ -585,28 +608,39 @@ def host_surface(order, images, resolver):
             if o > len(deps):
                 unresolved.append({"image": p, "symbol": name, "weak": imp["weak"], "reason": "ordinal %d" % o})
                 continue
-            steps = resolver.search(name, deps[o - 1])
-            hosts = tuple(dict.fromkeys(s[1] for s in steps if s[0] == "host"))
-            provider = steps[-1][1] if steps and steps[-1][0] == "image" else None
-            if hosts and provider is None:
-                required[hosts][name].add(p)
-                weak_only[hosts][name] = weak_only[hosts].get(name, True) and imp["weak"]
-            elif hosts:
-                shadow[hosts][name].add(provider)
-            elif provider is None:
-                unresolved.append({"image": p, "symbol": name, "weak": imp["weak"], "via": deps[o - 1],
-                                   "steps": steps})
+            steps, _ = resolver.search(name, deps[o - 1])
+            candidates = [[s[1], s[2]] for s in steps if s[0] == "host"]
+            provider = [steps[-1][1], steps[-1][2]] if steps and steps[-1][0] == "image" else None
+            if not candidates:
+                if provider is None:
+                    unresolved.append({"image": p, "symbol": name, "weak": imp["weak"], "via": deps[o - 1],
+                                       "steps": steps})
+                continue
+            hosts = " | ".join(dict.fromkeys(c[0] for c in candidates))
+            kind = "host_or_closure" if provider else "required"
+            entry = groups[hosts][kind].setdefault(lookup_label(name, candidates), {
+                "imported_as": name, "candidates": candidates, "provider": provider, "chain": steps,
+                "importers": set(), "weak_only": True, "variants": 0})
+            if entry["candidates"] != candidates or entry["provider"] != provider:
+                entry["variants"] += 1  # same label reached another way; the first chain is kept as the example
+            entry["importers"].add(p)
+            entry["weak_only"] = entry["weak_only"] and imp["weak"]
     surface = {}
-    for hosts in sorted(set(required) | set(shadow)):
-        surface[" | ".join(hosts)] = {
-            "required": {n: {"importers": len(v), "weak_only": weak_only[hosts][n]}
-                         for n, v in sorted(required.get(hosts, {}).items())},
-            "host_or_closure": {n: sorted(v) for n, v in sorted(shadow.get(hosts, {}).items())}}
+    for hosts in sorted(groups):
+        surface[hosts] = {kind: {label: dict(e, importers=len(e["importers"]))
+                                 for label, e in sorted(groups[hosts][kind].items())}
+                          for kind in ("required", "host_or_closure")}
     return surface, unresolved, dict(special), {k: sorted(set(v)) for k, v in dlopen.items()}
 
 
 def host_coverage(surface, paths):
     """Compare the required host surface with built host libraries, matched by install name."""
+    builds = load_host_builds(paths)
+    return ({k: {kk: vv for kk, vv in b.items() if kk != "exports"} | {"exports": len(b["exports"])}
+             for k, b in builds.items()}, coverage_from_builds(surface, builds))
+
+
+def load_host_builds(paths):
     builds = {}
     for path in paths:
         with open(path, "rb") as f:
@@ -617,21 +651,50 @@ def host_coverage(surface, paths):
                            "platform": (img.build or {}).get("platform"), "minos": (img.build or {}).get("minos"),
                            "exports": img.exports(),
                            "reexports_not_followed": [d["path"] for d in img.dylibs if d["kind"] == "reexport"]}
+    return builds
+
+
+def coverage_from_builds(surface, builds):
     out = {}
     for key, v in surface.items():
         hosts = key.split(" | ")
         if not all(h in builds for h in hosts):
             out[key] = {"status": "no build given for %s" % [h for h in hosts if h not in builds]}
             continue
-        exported = lambda n: any(n in builds[h]["exports"] for h in hosts)
-        missing = {n: i for n, i in v["required"].items() if not exported(n)}
+        # an entry is satisfied when a candidate host build exports the name that host is consulted under
+        exporting = lambda e: [[h, n] for h, n in e["candidates"] if n in builds[h]["exports"]]
+        found = {label: exporting(e) for label, e in v["required"].items()}
+        missing = {label: v["required"][label] for label, hit in found.items() if not hit}
         out[key] = {"required": len(v["required"]), "exported_by_build": len(v["required"]) - len(missing),
-                    "missing": sorted(missing), "missing_non_weak": sorted(n for n, i in missing.items()
-                                                                           if not i["weak_only"]),
-                    "build_would_shadow_closure": {n: p for n, p in sorted(v["host_or_closure"].items())
-                                                   if exported(n)}}
-    return {k: {kk: vv for kk, vv in b.items() if kk != "exports"} | {"exports": len(b["exports"])}
-            for k, b in builds.items()}, out
+                    "missing": sorted(missing), "missing_non_weak": sorted(label for label, e in missing.items()
+                                                                           if not e["weak_only"]),
+                    "satisfied_by": {label: hit for label, hit in sorted(found.items()) if hit},
+                    "build_would_shadow_closure": {label: {"provider": e["provider"], "host": exporting(e)}
+                                                   for label, e in sorted(v["host_or_closure"].items())
+                                                   if exporting(e)}}
+    return out
+
+
+def coverage_totals(surface, coverage):
+    """Unique counts across lookup groups: imported names and (host, name) pairs, required and missing."""
+    req, req_nw, miss, miss_nw, pairs_missing = set(), set(), set(), set(), set()
+    for key, v in surface.items():
+        cov = (coverage or {}).get(key, {})
+        missing = set(cov.get("missing", []))
+        for label, e in v["required"].items():
+            req.add(e["imported_as"])
+            if not e["weak_only"]:
+                req_nw.add(e["imported_as"])
+            if label in missing:
+                miss.add(e["imported_as"])
+                if not e["weak_only"]:
+                    miss_nw.add(e["imported_as"])
+                    pairs_missing.update(tuple(c) for c in e["candidates"])
+    return {"required_imported_names": len(req), "required_non_weak": len(req_nw),
+            "missing_imported_names": sorted(miss) if coverage else None,
+            "missing_non_weak": sorted(miss_nw) if coverage else None,
+            "missing_non_weak_count": len(miss_nw) if coverage else None,
+            "missing_non_weak_host_names": sorted("%s:%s" % p for p in pairs_missing) if coverage else None}
 
 
 # ---- dyld_sim helper table names ----------------------------------------------------------------
@@ -681,6 +744,70 @@ def host_cpu_features():
     return feats, part
 
 
+# ---- input binding and qualification ------------------------------------------------------------
+def check_extraction(ext, tree):
+    """The extraction record must describe a complete, passing, receipt-pinned extraction of this tree."""
+    reasons = []
+    if ext.get("pass") is not True:
+        reasons.append("the extraction record did not pass")
+    if ext.get("kind") != "simruntime-extraction":
+        reasons.append("not a complete extraction record (kind %r)" % ext.get("kind"))
+    if ext.get("receipt_pinned") is not True:
+        reasons.append("the extraction did not pin its receipt hash")
+    if not ext.get("tree") or os.path.realpath(ext["tree"]) != os.path.realpath(tree):
+        reasons.append("the extraction record is for %r, not %r" % (ext.get("tree"), tree))
+    return {"ok": not reasons, "reasons": reasons}
+
+
+def bind_closure(closure_path, ext, full_receipt_sha256=None):
+    """closure.json must be the subset definition of the receipt that was extracted: an extra with
+    these exact bytes of the receipt.json beside it, named by its subset scope, with that receipt
+    being the extracted one and, when given, a subset of exactly the full acquisition checked."""
+    closure_sha = sha256_file(closure_path)
+    out = {"closure_sha256": closure_sha, "reasons": []}
+    receipt_path = os.path.join(os.path.dirname(os.path.abspath(closure_path)), "receipt.json")
+    if not os.path.isfile(receipt_path):
+        out["reasons"].append("no receipt.json beside %s" % closure_path)
+        out["bound"] = False
+        return out
+    out["receipt_sha256"] = sha256_file(receipt_path)
+    if out["receipt_sha256"] != ext.get("receipt_sha256"):
+        out["reasons"].append("the receipt beside the closure is not the extracted receipt")
+    with open(receipt_path) as f:
+        receipt = json.load(f)
+    name = os.path.basename(closure_path)
+    extras = [x for x in receipt.get("extras", []) if x.get("name") == name]
+    if len(extras) != 1:
+        out["reasons"].append("the receipt lists %d extras named %s" % (len(extras), name))
+    elif extras[0].get("sha256") != closure_sha:
+        out["reasons"].append("the closure bytes differ from the receipt's %s" % name)
+    if (((receipt.get("scope") or {}).get("subset") or {}).get("closure") or {}).get("sha256") != closure_sha:
+        out["reasons"].append("the receipt's subset scope does not name these closure bytes")
+    if receipt.get("acquisition_id") != ext.get("acquisition_id") or \
+            (receipt.get("manifest") or {}).get("sha256") != ext.get("manifest_sha256"):
+        out["reasons"].append("the receipt's acquisition or manifest differs from the extraction record")
+    if full_receipt_sha256 is not None:
+        sub = receipt.get("subset_of") or {}
+        if sub.get("receipt_sha256") != full_receipt_sha256 or sub.get("all_match") is not True:
+            out["reasons"].append("the subset is not bound to the full acquisition %s" % full_receipt_sha256)
+    out["bound"] = not out["reasons"]
+    return out
+
+
+def qualify(checks, mode):
+    """Only qualification mode can qualify, and only when every check is exactly True. A check that
+    did not run (None) is listed as not run and never counts as passed."""
+    failed = sorted(k for k, v in checks.items() if v is False)
+    not_run = sorted(k for k, v in checks.items() if v is not True and v is not False)
+    qualified = mode == "qualification" and not failed and not not_run
+    return {"mode": mode, "checks": checks, "failed": failed, "not_run": not_run, "qualified": qualified,
+            "pass": qualified}
+
+
+def exit_status(integrity):
+    return 0 if integrity["qualified"] else (1 if integrity["failed"] else 2)
+
+
 # ---- main -----------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -696,15 +823,38 @@ def main():
     ap.add_argument("--objdump", required=True)
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--out", required=True, help="new output directory")
+    ap.add_argument("--analysis-only", action="store_true",
+                    help="run without the qualification inputs; the result is never qualified (exit 2, or 1 "
+                         "if a check fails)")
     args = ap.parse_args()
     if bool(args.full_transfer) != bool(args.full_receipt_sha256):
         raise SystemExit("--full-transfer and --full-receipt-sha256 go together")
+    mode = "analysis-only" if args.analysis_only else "qualification"
+    if mode == "qualification" and not (args.closure and args.full_transfer):
+        raise SystemExit("qualification needs --closure, --full-transfer and --full-receipt-sha256; "
+                         "use --analysis-only for an unqualified run")
     os.mkdir(args.out, 0o700)
-    pool = multiprocessing.get_context("fork").Pool(args.jobs)  # forked before anything large is loaded
     started = utc_now()
-    ext = json.load(open(args.extraction))
-    if not ext.get("pass"):
-        raise SystemExit("extraction record did not pass")
+    with open(args.extraction) as f:
+        ext = json.load(f)
+    ext_check = check_extraction(ext, args.tree)
+    closure_bind = bind_closure(args.closure, ext, args.full_receipt_sha256) if args.closure else None
+    if mode == "qualification" and not (ext_check["ok"] and closure_bind["bound"]):
+        integrity = qualify({"extraction_record": ext_check["ok"], "mac_closure_bound_to_receipt":
+                             closure_bind["bound"]}, mode)
+        with open(os.path.join(args.out, "static-gate.json"), "x") as f:
+            json.dump({"schema": 1, "kind": "simruntime-static-gate", "started_utc": started,
+                       "finished_utc": utc_now(), "tool": tool_identity(), "integrity": integrity,
+                       "refused_before_analysis": True, "extraction_check": ext_check,
+                       "closure_binding": closure_bind, "inputs": {"tree": os.path.abspath(args.tree),
+                                                                   "extraction": os.path.abspath(args.extraction),
+                                                                   "closure": os.path.abspath(args.closure)},
+                       "execution": "none: no Apple binary was executed or modified"}, f, indent=1, sort_keys=True)
+            f.write("\n")
+        print(json.dumps({"integrity": integrity, "extraction_check": ext_check, "closure_binding": closure_bind},
+                         indent=1))
+        return exit_status(integrity)
+    pool = multiprocessing.get_context("fork").Pool(args.jobs)  # forked before anything large is loaded
     root = os.path.join(args.tree, RUNTIME_PREFIX)
 
     # 1. closure, independently
@@ -731,13 +881,11 @@ def main():
         comparison["identical"] = not any(comparison[k] for k in (
             "only_on_mac", "only_on_linux", "file_or_hash_differences", "edge_differences", "symlink_differences",
             "problem_differences"))
-        sibling = os.path.join(os.path.dirname(os.path.abspath(args.closure)), "receipt.json")
-        bound = None
-        if os.path.exists(sibling) and sha256_file(sibling) == ext.get("receipt_sha256"):
-            with open(sibling) as f:
-                extras = {x["name"]: x["sha256"] for x in json.load(f).get("extras", [])}
-            bound = extras.get(os.path.basename(args.closure)) == comparison["mac_closure_sha256"]
-        comparison["bound_to_extracted_receipt"] = bound
+        if comparison["mac_closure_sha256"] != closure_bind["closure_sha256"]:
+            closure_bind["reasons"].append("closure.json changed during the gate")
+            closure_bind["bound"] = False
+        comparison["bound_to_extracted_receipt"] = closure_bind["bound"]
+        comparison["binding"] = closure_bind
     binding, mroot = None, None
     if args.full_transfer:
         receipt, rsha, _, entries, _ = verify_extract.load_transfer(args.full_transfer, args.full_receipt_sha256)
@@ -929,16 +1077,16 @@ def main():
             ent["full_runtime"] = mroot.resolve(sp)["status"]
         ent["loadable_name"] = bool(LOADABLE.search(sp))
 
-    integrity = {
+    integrity = qualify({
+        "extraction_record": ext_check["ok"],
+        "mac_closure_bound_to_receipt": closure_bind["bound"] if closure_bind else None,
         "closure_complete": not fatal,
         "mac_closure_identical": comparison["identical"] if comparison else None,
-        "mac_closure_bound_to_receipt": comparison["bound_to_extracted_receipt"] if comparison else None,
         "full_manifest_binding": binding["pass"] if binding else None,
         "llvm_dylib_lists_agree": not llvm_edges,
         "all_images_valid": all(v["ok"] for v in validations),
         "objdump_ok": all(dis[p]["objdump_exit"] == 0 and dis[p]["llvm_dylibs_exit"] == 0 for p in order),
-    }
-    integrity["pass"] = all(v is not False for v in integrity.values())
+    }, mode)
     x18_hits = [dict(h, image=p, **{"class": "likely-data" if h["unknown_neighbors"] >= 2 else "code"})
                 for p in order for h in dis[p]["x18"]]
     commpage = [dict(h, image=p) for p in order for h in dis[p]["commpage"]]
@@ -1011,7 +1159,8 @@ def main():
         "objdump": {"path": args.objdump, "sha256": sha256_file(args.objdump), "version": subprocess.run(
             [args.objdump, "--version"], stdout=subprocess.PIPE).stdout.decode().strip().splitlines()[:3]},
         "host": {"cpu_part": cpu_part, "features": sorted(host_feats), "kernel": os.uname().release},
-        "inputs": {"tree": os.path.abspath(args.tree), "extraction": os.path.abspath(args.extraction),
+        "inputs": {"mode": mode, "tree": os.path.abspath(args.tree), "extraction": os.path.abspath(args.extraction),
+                   "extraction_check": ext_check,
                    "extraction_sha256": sha256_file(args.extraction), "extraction_kind": ext.get("kind"),
                    "extraction_complete": ext.get("complete", True), "acquisition_id": ext.get("acquisition_id"),
                    "receipt_sha256": ext.get("receipt_sha256"), "receipt_pinned": ext.get("receipt_pinned"),
@@ -1035,6 +1184,7 @@ def main():
                                  "required_non_weak": sum(1 for x in v["required"].values() if not x["weak_only"]),
                                  "host_or_closure": len(v["host_or_closure"])} for k, v in surface.items()},
         "host_builds": host_builds,
+        "host_surface_totals": coverage_totals(surface, coverage),
         "host_build_coverage": {k: {kk: (len(vv) if isinstance(vv, (list, dict)) else vv) for kk, vv in v.items()}
                                 for k, v in coverage.items()} if coverage else None,
         "imports": {"unresolved": len(unresolved),
@@ -1116,6 +1266,8 @@ def main():
     print(json.dumps({"integrity": integrity, "closure_images": len(order),
                       "host_abi_surface": summary["host_abi_surface"],
                       "host_build_coverage": summary["host_build_coverage"],
+                      "host_surface_totals": {k: v for k, v in summary["host_surface_totals"].items()
+                                              if not isinstance(v, list)},
                       "unresolved_non_weak": summary["imports"]["unresolved_non_weak"],
                       "sites": summary["sites"]["total"], "site_classes": summary["sites"]["by_kind_and_class"],
                       "x18": summary["x18"]["by_class"], "undecodable": summary["undecodable_words"]["by_class"],
@@ -1126,7 +1278,7 @@ def main():
                       "helpers": {k: (helper_info or {}).get(k) for k in ("table_pointer_loads",
                                                                          "slots_beyond_fork_header")},
                       "out": args.out}, indent=1, default=str))
-    return 0 if integrity["pass"] else 1
+    return exit_status(integrity)
 
 
 if __name__ == "__main__":

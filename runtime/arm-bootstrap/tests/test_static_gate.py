@@ -107,30 +107,253 @@ class Helpers(unittest.TestCase):
         self.assertEqual(unparsed, [])
 
 
+FULL = "f" * 64
+
+
+def sha(path):
+    import hashlib
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+class Binding(unittest.TestCase):
+    """closure.json, the receipt beside it and the extraction record, on synthetic files."""
+
+    def setUp(self):
+        import json
+        self.json = json
+        self.tmp = tempfile.mkdtemp(prefix="gate-binding-")
+        self.transfer = os.path.join(self.tmp, "subset")
+        os.mkdir(self.transfer)
+        self.closure = os.path.join(self.transfer, "closure.json")
+        with open(self.closure, "w") as f:
+            f.write('{"images": [], "problems": []}\n')
+        self.tree = os.path.join(self.tmp, "subset-extract", "simruntime")
+        os.makedirs(self.tree)
+        self.write_receipt()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp)
+
+    def write_receipt(self, **change):
+        c = sha(self.closure)
+        receipt = {"acquisition_id": "sub-1", "manifest": {"sha256": "m" * 64},
+                   "extras": [{"name": "closure.json", "sha256": c}],
+                   "scope": {"subset": {"closure": {"name": "closure.json", "sha256": c}}},
+                   "subset_of": {"receipt_sha256": FULL, "all_match": True}}
+        receipt.update(change)
+        with open(os.path.join(self.transfer, "receipt.json"), "w") as f:
+            self.json.dump(receipt, f)
+        self.ext = {"pass": True, "kind": "simruntime-extraction", "receipt_pinned": True, "tree": self.tree,
+                    "acquisition_id": "sub-1", "manifest_sha256": "m" * 64,
+                    "receipt_sha256": sha(os.path.join(self.transfer, "receipt.json"))}
+
+    def bound(self, full=FULL):
+        return g.bind_closure(self.closure, self.ext, full)
+
+    def test_exact_binding(self):
+        r = self.bound()
+        self.assertTrue(r["bound"], r["reasons"])
+        self.assertTrue(g.check_extraction(self.ext, self.tree)["ok"])
+
+    def test_missing_receipt(self):
+        os.unlink(os.path.join(self.transfer, "receipt.json"))
+        self.assertIs(self.bound()["bound"], False)
+
+    def test_receipt_is_not_the_extracted_one(self):
+        self.ext["receipt_sha256"] = "0" * 64
+        self.assertIs(self.bound()["bound"], False)
+
+    def test_missing_or_wrong_closure_extra(self):
+        for extras in ([], [{"name": "closure.json", "sha256": "0" * 64}],
+                       [{"name": "other.json", "sha256": sha(self.closure)}]):
+            with self.subTest(extras=extras):
+                self.write_receipt(extras=extras)
+                self.assertIs(self.bound()["bound"], False)
+
+    def test_tampered_closure(self):
+        with open(self.closure, "a") as f:
+            f.write(" ")
+        self.assertIs(self.bound()["bound"], False)
+
+    def test_reused_unbound_inputs(self):
+        self.write_receipt(acquisition_id="sub-2")  # a receipt from another acquisition, extracted record of sub-1
+        self.ext["acquisition_id"] = "sub-1"
+        self.assertIs(self.bound()["bound"], False)
+        self.write_receipt(subset_of={"receipt_sha256": "e" * 64, "all_match": True})
+        self.assertIs(self.bound()["bound"], False)
+        self.write_receipt(subset_of={"receipt_sha256": FULL, "all_match": False})
+        self.assertIs(self.bound()["bound"], False)
+        self.write_receipt()
+        self.assertIs(self.bound(full="e" * 64)["bound"], False)
+        other = os.path.join(self.tmp, "other", "simruntime")
+        os.makedirs(other)
+        self.assertFalse(g.check_extraction(self.ext, other)["ok"])
+
+    def test_extraction_record_must_be_complete_pinned_and_passing(self):
+        for key, value in (("kind", "simruntime-prefix-extraction"), ("receipt_pinned", False), ("pass", False),
+                           ("tree", None)):
+            with self.subTest(key=key):
+                ext = dict(self.ext, **{key: value})
+                self.assertFalse(g.check_extraction(ext, self.tree)["ok"])
+
+    def test_unknown_never_passes(self):
+        ok = {"a": True, "b": True}
+        self.assertTrue(g.qualify(ok, "qualification")["qualified"])
+        q = g.qualify(dict(ok, c=None), "qualification")
+        self.assertEqual((q["qualified"], q["pass"], q["not_run"], g.exit_status(q)), (False, False, ["c"], 2))
+        q = g.qualify(dict(ok, c=False), "qualification")
+        self.assertEqual((q["qualified"], q["failed"], g.exit_status(q)), (False, ["c"], 1))
+        q = g.qualify(ok, "analysis-only")
+        self.assertEqual((q["qualified"], g.exit_status(q)), (False, 2))
+
+    def run_main(self, *extra):
+        import contextlib
+        import io
+        out = os.path.join(self.tmp, "gate-%d" % len(os.listdir(self.tmp)))
+        ext_path = os.path.join(self.tmp, "subset-extract", "extraction.json")
+        with open(ext_path, "w") as f:
+            self.json.dump(self.ext, f)
+        argv = ["static_gate.py", "--tree", self.tree, "--extraction", ext_path, "--objdump", "/nonexistent",
+                "--out", out] + list(extra)
+        old = sys.argv
+        sys.argv = argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = g.main()
+        finally:
+            sys.argv = old
+        with open(os.path.join(out, "static-gate.json")) as f:
+            return rc, self.json.load(f)
+
+    def test_main_refuses_unbound_inputs_before_analysis(self):
+        with open(self.closure, "a") as f:
+            f.write(" ")
+        rc, rec = self.run_main("--closure", self.closure, "--full-transfer", self.tmp, "--full-receipt-sha256", FULL)
+        self.assertEqual(rc, 1)
+        self.assertTrue(rec["refused_before_analysis"])
+        self.assertEqual(rec["integrity"]["failed"], ["mac_closure_bound_to_receipt"])
+        self.assertFalse(rec["integrity"]["pass"])
+
+    def test_main_requires_qualification_inputs(self):
+        argv, sys.argv = sys.argv, ["static_gate.py", "--tree", self.tree, "--extraction", "x", "--objdump", "x",
+                                    "--out", os.path.join(self.tmp, "never"), "--closure", self.closure]
+        try:
+            with self.assertRaises(SystemExit):
+                g.main()
+        finally:
+            sys.argv = argv
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "never")))
+
+
 class FakeImage:
-    def __init__(self, exports, dylibs):
-        self._exports, self.dylibs = exports, dylibs
+    def __init__(self, exports, dylibs, imports=()):
+        self._exports, self.dylibs, self._imports = exports, dylibs, list(imports)
 
     def exports(self):
         return self._exports
 
+    def imports(self):
+        return self._imports
+
+
+def defined():
+    return {"flags": 0, "reexport": None}
+
+
+def renamed(ordinal, name):
+    return {"flags": 8, "reexport": (ordinal, name)}
+
+
+def rx(path):
+    return {"kind": "reexport", "path": path}
+
+
+SYS = "/usr/lib/system/"
+KERNEL, PLATFORM, PTHREAD = SYS + "libsystem_kernel.dylib", SYS + "libsystem_platform.dylib", SYS + "libsystem_pthread.dylib"
+HOSTS = [KERNEL, PLATFORM, PTHREAD]
+
+
+def simulator_libsystem(importer_imports=()):
+    """The 26.5 shape: libSystem re-exports libsystem_c before the libsystem_sim_* shims, libsystem_c
+    re-exports _memcpy as __platform_memmove from libsystem_sim_platform, and each shim re-exports a
+    *_host image that re-exports the host library."""
+    images = {
+        "/usr/lib/libSystem.B.dylib": FakeImage({}, [rx(SYS + "libcache.dylib"), rx(SYS + "libsystem_c.dylib"),
+                                                     rx(SYS + "libsystem_sim_kernel.dylib"),
+                                                     rx(SYS + "libsystem_sim_platform.dylib"),
+                                                     rx(SYS + "libsystem_sim_pthread.dylib")]),
+        SYS + "libcache.dylib": FakeImage({"_cache_create": defined()}, []),
+        SYS + "libsystem_c.dylib": FakeImage(
+            {"_printf": defined(), "_memcpy": renamed(2, "__platform_memmove"),
+             "_memmove": renamed(2, "__platform_memmove")},
+            [{"kind": "load", "path": SYS + "libsystem_sim_kernel.dylib"},
+             {"kind": "load", "path": SYS + "libsystem_sim_platform.dylib"}]),
+        "/usr/lib/importer.dylib": FakeImage({}, [{"kind": "load", "path": "/usr/lib/libSystem.B.dylib"}],
+                                             importer_imports),
+    }
+    for short, host in (("kernel", KERNEL), ("platform", PLATFORM), ("pthread", PTHREAD)):
+        images[SYS + "libsystem_sim_%s.dylib" % short] = FakeImage({}, [rx(SYS + "libsystem_sim_%s_host.dylib" % short)])
+        images[SYS + "libsystem_sim_%s_host.dylib" % short] = FakeImage({}, [rx(host)])
+    return images
+
 
 class Resolution(unittest.TestCase):
-    def test_reexport_chain_reaches_host(self):
-        host = "/usr/lib/system/libsystem_kernel.dylib"
-        images = {
-            "/usr/lib/libSystem.B.dylib": FakeImage({}, [
-                {"kind": "reexport", "path": "/usr/lib/system/libsystem_c.dylib"},
-                {"kind": "reexport", "path": "/usr/lib/system/libsystem_sim_kernel.dylib"}]),
-            "/usr/lib/system/libsystem_c.dylib": FakeImage({"_printf": {"flags": 0, "reexport": None}}, []),
-            "/usr/lib/system/libsystem_sim_kernel.dylib": FakeImage(
-                {"_renamed": {"flags": 8, "reexport": (1, "_open")}}, [{"kind": "reexport", "path": host}]),
-        }
-        r = g.Resolver(images, [host])
+    def test_defined_in_closure(self):
+        r = g.Resolver(simulator_libsystem(), HOSTS)
         self.assertEqual(r.search("_printf", "/usr/lib/libSystem.B.dylib"),
-                         [("image", "/usr/lib/system/libsystem_c.dylib")])
-        self.assertEqual(r.search("_open", "/usr/lib/libSystem.B.dylib"), [("host", host)])
-        self.assertEqual(r.search("_renamed", "/usr/lib/system/libsystem_sim_kernel.dylib"), [("host", host)])
+                         ([("image", SYS + "libsystem_c.dylib", "_printf")], True))
+
+    def test_rename_into_a_host(self):
+        images = {"/a.dylib": FakeImage({"_memcpy": renamed(1, "__platform_memmove")}, [rx(PLATFORM)])}
+        steps, decisive = g.Resolver(images, HOSTS).search("_memcpy", "/a.dylib")
+        self.assertTrue(decisive)
+        self.assertEqual(steps, [("reexport", "/a.dylib", "_memcpy"), ("host", PLATFORM, "__platform_memmove")])
+
+    def test_chained_rename(self):
+        images = {"/a.dylib": FakeImage({"_a": renamed(1, "_b")}, [rx("/b.dylib")]),
+                  "/b.dylib": FakeImage({"_b": renamed(1, "_c")}, [rx(KERNEL)])}
+        steps, decisive = g.Resolver(images, HOSTS).search("_a", "/a.dylib")
+        self.assertTrue(decisive)
+        self.assertEqual(steps, [("reexport", "/a.dylib", "_a"), ("reexport", "/b.dylib", "_b"), ("host", KERNEL, "_c")])
+        images["/b.dylib"] = FakeImage({"_b": renamed(1, "_c")}, [rx("/c.dylib")])
+        images["/c.dylib"] = FakeImage({"_c": defined()}, [])
+        self.assertEqual(g.Resolver(images, HOSTS).search("_a", "/a.dylib")[0][-1], ("image", "/c.dylib", "_c"))
+
+    def test_real_memcpy_chain_stops_at_the_trie_entry(self):
+        r = g.Resolver(simulator_libsystem(), HOSTS)
+        steps, decisive = r.search("_memcpy", "/usr/lib/libSystem.B.dylib")
+        self.assertTrue(decisive)
+        self.assertEqual(steps, [("reexport", SYS + "libsystem_c.dylib", "_memcpy"),
+                                 ("host", PLATFORM, "__platform_memmove")])
+        steps, decisive = r.search("_open", "/usr/lib/libSystem.B.dylib")
+        self.assertFalse(decisive)
+        self.assertEqual(steps, [("host", KERNEL, "_open"), ("host", PLATFORM, "_open"), ("host", PTHREAD, "_open")])
+
+    def test_real_memcpy_coverage_uses_the_resolved_name(self):
+        imports = [{"name": n, "ordinal": 1, "weak": False} for n in ("_memcpy", "_memmove", "_open", "_printf")]
+        images = simulator_libsystem(imports)
+        surface, unresolved, _, _ = g.host_surface(["/usr/lib/importer.dylib"], images, g.Resolver(images, HOSTS))
+        self.assertEqual(unresolved, [])
+        self.assertEqual(sorted(surface), [KERNEL + " | " + PLATFORM + " | " + PTHREAD, PLATFORM])
+        req = surface[PLATFORM]["required"]
+        self.assertEqual(sorted(req), ["_memcpy -> __platform_memmove", "_memmove -> __platform_memmove"])
+        self.assertEqual(req["_memcpy -> __platform_memmove"]["imported_as"], "_memcpy")
+        self.assertEqual(req["_memcpy -> __platform_memmove"]["candidates"], [[PLATFORM, "__platform_memmove"]])
+        self.assertEqual(req["_memcpy -> __platform_memmove"]["chain"][0], ("reexport", SYS + "libsystem_c.dylib",
+                                                                            "_memcpy"))
+        # a Darling-like platform exports __platform_memmove but not _memcpy; the kernel lacks _open
+        builds = {KERNEL: {"exports": {"_close": defined()}}, PLATFORM: {"exports": {"__platform_memmove": defined()}},
+                  PTHREAD: {"exports": {}}}
+        cov = g.coverage_from_builds(surface, builds)
+        self.assertEqual(cov[PLATFORM]["missing"], [])
+        self.assertEqual(cov[PLATFORM]["satisfied_by"]["_memcpy -> __platform_memmove"],
+                         [[PLATFORM, "__platform_memmove"]])
+        self.assertEqual(cov[KERNEL + " | " + PLATFORM + " | " + PTHREAD]["missing_non_weak"], ["_open"])
+        totals = g.coverage_totals(surface, cov)
+        self.assertEqual(totals["missing_non_weak"], ["_open"])
+        self.assertEqual(totals["required_imported_names"], 3)
 
 
 if __name__ == "__main__":
