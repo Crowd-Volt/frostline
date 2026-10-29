@@ -8,7 +8,7 @@
 #include <unistd.h>
 #include <time.h>
 
-static void *writer(void *arg) { usleep(50000); return (void *)(uintptr_t)(write(*(int *)arg,"k",1) != 1); }
+static void *writer(void *arg) { usleep(50000); errno=0; ssize_t rc=write(*(int *)arg,"k",1); printf("kevent-writer fd=%d rc=%ld errno=%d\n",*(int *)arg,rc,errno); return (void *)(uintptr_t)(rc != 1); }
 
 int main(int argc, char **argv) {
   if (argc != 3) return 2;
@@ -16,7 +16,8 @@ int main(int argc, char **argv) {
   int kq = kqueue();
   printf("kevent-open nonce=%s kq=%d errno=%d\n", argv[2], kq, errno);
   if (kq < 0) return 3;
-  int fds[2]; if (pipe(fds)) return 4;
+  int fds[2]={-1,-1}; if (pipe(fds)) return 4;
+  printf("kevent-pipe-fds read=%d write=%d\n",fds[0],fds[1]);
   struct kevent64_s change = {.ident=fds[0], .filter=EVFILT_READ, .flags=EV_ADD|EV_ONESHOT, .udata=0x123456789abcULL};
   struct kevent64_s event = {0}; struct timespec timeout = {1,0};
   int reg=kevent64(kq,&change,1,NULL,0,0,&timeout);
@@ -24,7 +25,9 @@ int main(int argc, char **argv) {
   if (pthread_create(&thread,NULL,writer,&fds[1])) return 5;
   int rc=kevent64(kq,NULL,0,&event,1,0,&timeout);
   void *thread_result = (void *)1;
-  if (pthread_join(thread,&thread_result) || thread_result) return 8;
+  int join_rc=pthread_join(thread,&thread_result);
+  printf("kevent-thread join=%d result=%p event_rc=%d reg=%d errno=%d\n",join_rc,thread_result,rc,reg,errno);
+  if (join_rc || thread_result) return 8;
   int ok=reg==0 && rc==1 && event.ident==(uint64_t)fds[0] && event.filter==EVFILT_READ && event.udata==change.udata && event.data>=1 && !(event.flags&EV_ERROR);
   printf("kevent-pipe nonce=%s reg=%d rc=%d ident=%llu filter=%d flags=%x data=%lld udata=%llx ok=%d\n",argv[2],reg,rc,event.ident,event.filter,event.flags,event.data,event.udata,ok);
   if(!ok)return 6;
