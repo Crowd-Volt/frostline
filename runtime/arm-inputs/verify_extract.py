@@ -66,6 +66,7 @@ def split_member(name):
 
 class SafeTree:
     """Creates entries below one root through O_NOFOLLOW directory descriptors."""
+    CACHE_MAX, CACHE_DROP = 256, 128  # past CACHE_MAX open directories, close the oldest CACHE_DROP
 
     def __init__(self, root):
         os.mkdir(root, 0o700)
@@ -84,8 +85,8 @@ class SafeTree:
                 fd = os.open(parts[-1], DIR_FLAGS, dir_fd=parent)
             except OSError as exc:
                 raise Reject("parent %r is not a real directory: %s" % (key, exc))
-            if len(self.cache) > 256:
-                for k in list(self.cache)[:128]:
+            if len(self.cache) > self.CACHE_MAX:
+                for k in list(self.cache)[:self.CACHE_DROP]:
                     os.close(self.cache.pop(k))
             self.cache[key] = fd
         return fd
@@ -117,13 +118,30 @@ class SafeTree:
         os.symlink(target, parts[-1], dir_fd=parent)
         os.utime(parts[-1], ns=(mtime_ns, mtime_ns), dir_fd=parent, follow_symlinks=False)
 
+    def held(self, parts):
+        """An owned duplicate of a directory descriptor, the caller closes it. Unlike the cached
+        descriptor it stays open, and keeps its number, while later lookups evict cache entries."""
+        return os.dup(self.dir_fd(parts))
+
     def hardlink(self, parts, target_parts):
-        src_parent = self.dir_fd(target_parts[:-1])
-        st = os.stat(target_parts[-1], dir_fd=src_parent, follow_symlinks=False)
-        if not stat.S_ISREG(st.st_mode):
-            raise Reject("hardlink target is not a regular file: %s" % "/".join(target_parts))
-        os.link(target_parts[-1], parts[-1], src_dir_fd=src_parent, dst_dir_fd=self.dir_fd(parts[:-1]),
-                follow_symlinks=False)
+        # Two directories are needed at once: looking up the destination can evict and close the
+        # source's cached descriptor, whose number the next directory opened may then reuse.
+        src_parent = self.held(target_parts[:-1])
+        try:
+            dst_parent = self.held(parts[:-1])
+            try:
+                st = os.stat(target_parts[-1], dir_fd=src_parent, follow_symlinks=False)
+                if not stat.S_ISREG(st.st_mode):
+                    raise Reject("hardlink target is not a regular file: %s" % "/".join(target_parts))
+                os.link(target_parts[-1], parts[-1], src_dir_fd=src_parent, dst_dir_fd=dst_parent,
+                        follow_symlinks=False)
+                made = os.stat(parts[-1], dir_fd=dst_parent, follow_symlinks=False)
+                if not stat.S_ISREG(made.st_mode) or (made.st_dev, made.st_ino) != (st.st_dev, st.st_ino):
+                    raise Reject("hardlink %s is not the target's inode" % "/".join(parts))
+            finally:
+                os.close(dst_parent)
+        finally:
+            os.close(src_parent)
 
     def finish(self, root_mode, root_mtime_ns):
         for fd in self.cache.values():
