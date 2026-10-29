@@ -1,6 +1,12 @@
 {
  "schema": 1,
  "private": "/home/user/work/ios-linux-lab/arm-hello",
+ "limits": {
+  "cpus": "2,3",
+  "address_space_bytes": 12884901888,
+  "nice": 10,
+  "deadline_seconds": 120
+ },
  "bootstrap": {
   "private": "/home/user/work/ios-linux-lab/arm-bootstrap",
   "files": {
@@ -9,6 +15,35 @@
    "macho.py": "24d98979c6b812cd8521d5cce3808b0f3b63291f2dee8d285a1cb2318be2007e"
   },
   "note": "the arm-bootstrap files as of a5aa470; core_build source --patched applies that component's patches 0001 and 0002 before the patches below"
+ },
+ "native_build": {
+  "files": {
+   "inputs.lock.json": "0451e49c1e4a7a2280030c8e14f826d7931f1a45eb7ea15de50dee1bdf9a3d2a",
+   "setup-linux.py": "3d90d3e12fdfc8fe44a1e572ebf771025a23c6fbe0740bc8261fe10650a61dab"
+  },
+  "note": "frozen native-build files this component reads"
+ },
+ "runtime": {
+  "transfer": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872",
+  "receipt_sha256": "411636ccb17fe63a95f508d3a6d421c28a5cf1e8c8d924631961b9ee25684912",
+  "extract": "/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872-extract-20261029T093850Z",
+  "runtime_root": "Contents/Resources/RuntimeRoot",
+  "note": "the verified closure subset of the iOS 26.5 (23F77) arm64 simulator runtime; only read"
+ },
+ "compiler": {
+  "root": "/home/user/work/ios-linux-lab/native-build",
+  "clang": "tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64/usr/bin/clang",
+  "ld": "tools/cctools/bin/arm64-apple-darwin-ld",
+  "sdk": ".local/apple/sdk/iPhoneSimulator.sdk",
+  "target": "arm64-apple-ios18.0-simulator",
+  "deployment_target": "18.0.0",
+  "sdk_version": "26.5.0",
+  "trees": {
+   "apple_tree_sha256": ".local/apple",
+   "swift_tree_sha256": "tools/swift-6.3.3-RELEASE-ubuntu24.04-aarch64",
+   "cctools_tree_sha256": "tools/cctools"
+  },
+  "note": "native-build's Linux compiler lane, used read-only; its tree pins are native-build/inputs.lock.json's"
  },
  "patches": [
   {

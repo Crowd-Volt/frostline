@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+"""Run the arm-hello pthread fixture on Linux ARM: Darling's mldr and host dyld hand over to Apple's
+dyld_sim, which loads the pinned iOS 26.5 runtime closure. Unprivileged throughout.
+
+    python3 -I hello.py run --build-label L
+
+One invocation writes one new directory, <private>/exec/<UTC>-<hex>/. Before anything executes it
+refuses unless:
+  * this checkout is clean and the arm-bootstrap and native-build helpers it reuses are the pinned files;
+  * build L is a complete hello_build.py build: every core target exited 0, the patches recorded for
+    it are exactly hello.lock.json's, and its artifacts still hash as inspected;
+  * the runtime closure re-verifies against its pinned receipt (arm-inputs verify_extract.py verify)
+    and the manifest used for binding is the receipt's;
+  * the compiler lane's trees hash as native-build/inputs.lock.json pins them.
+It then compiles and links the fixture fresh (the worker returns 42) and a mutant (the worker returns
+43) and checks both are arm64 iOS-simulator executables.
+
+Every execution gets its own directory: a fresh prefix holding only the host dyld and the three host
+libraries from build L plus one fixture, its own darlingserver --unprivileged-prefix, a fresh nonce,
+a deadline and the lab CPU and memory limits. Observed executions stop twice on stdin: while the
+worker thread runs (the Linux task list), and after main printed its marker and dyld's loaded-image
+list (/proc/<pid>/maps). Each mapped runtime file is hashed and bound to the receipt manifest, each
+mapped prefix file to build L or the fixture, and each image dyld reports to a file by path, LC_UUID
+and a mapping at its header address.
+
+Executions: two acceptance runs, the mutant, and controls that must fail without a marker: no
+DYLD_ROOT_PATH, a prefix without libsystem_pthread.dylib, and the fixture relabelled as macOS. The
+exit status is 0 only when every check holds; result.json says which did not.
+"""
+import argparse
+import hashlib
+import importlib.util
+import json
+import lzma
+import os
+import queue
+import re
+import secrets
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.dirname(os.path.dirname(HERE))
+BOOTSTRAP = os.path.join(REPO, "runtime", "arm-bootstrap")
+NATIVE = os.path.join(REPO, "native-build")
+sys.path.insert(0, BOOTSTRAP)
+import macho  # noqa: E402  arm-bootstrap's Mach-O reader
+
+with open(os.path.join(HERE, "hello.lock.json")) as f:
+    LOCK = json.load(f)
+with open(os.path.join(BOOTSTRAP, "inputs.lock.json")) as f:
+    CORE = json.load(f)
+
+SYSTEM_ROOT = "/Volumes/SystemRoot"  # Darling's vchroot exit path to the Linux root
+SOCKET = ".darlingserver.sock"
+SUN_PATH_MAX = 107
+HOST_FILES = {
+    "usr/lib/dyld": "src/external/dyld/dyld",
+    "usr/lib/system/libsystem_kernel.dylib": "src/external/xnu/darling/src/libsystem_kernel/libsystem_kernel.dylib",
+    "usr/lib/system/libsystem_platform.dylib": "src/external/libplatform/libsystem_platform.dylib",
+    "usr/lib/system/libsystem_pthread.dylib": "src/external/libpthread/src/libsystem_pthread.dylib",
+}
+MLDR = "src/startup/mldr/mldr"
+SERVER = "src/external/darlingserver/darlingserver"
+STREAM_CAP = 1 << 20  # bytes kept per stdout/stderr stream; the rest is counted, not stored
+MARKER = re.compile(r"^arm-hello nonce=(\S*) worker=(-?\d+) other_thread=(\d) main_tid=(\d+) worker_tid=(\d+)$")
+IMAGE = re.compile(r"^arm-hello-image (\d+) ([0-9a-f]{32}|none) 0x([0-9a-f]+) 0x([0-9a-f]+) (.*)$")
+
+
+class Refused(Exception):
+    """An input is not the pinned one, or an output cannot be trusted; nothing more runs."""
+
+
+def utc_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def limits():
+    """CPU 2-3, a 12 GiB address-space limit and nice 10. Each tool execs the next, so the
+    process started with these keeps the PID of the final program."""
+    lim = LOCK["limits"]
+    return [shutil.which("taskset"), "-c", lim["cpus"], shutil.which("prlimit"),
+            "--as=%d" % lim["address_space_bytes"], "--", shutil.which("nice"), "-n", str(lim["nice"])]
+
+
+# ---- inputs -------------------------------------------------------------------------------------
+def tool_identity():
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, stdout=subprocess.PIPE, check=True).stdout.decode().strip()
+    dirty = subprocess.run(["git", "status", "--porcelain"], cwd=REPO, stdout=subprocess.PIPE, check=True).stdout.decode()
+    if dirty.strip():
+        raise Refused("checkout %s is not clean:\n%s" % (REPO, dirty))
+    return {"commit": head, "checkout": REPO}
+
+
+def check_reused_files():
+    """arm-bootstrap (core_build, macho) and native-build (frozen) files read by this component."""
+    found = {}
+    for group, root in (("bootstrap", BOOTSTRAP), ("native_build", NATIVE)):
+        for name, want in sorted(LOCK[group]["files"].items()):
+            got = sha256_file(os.path.join(root, name))
+            if got != want:
+                raise Refused("%s/%s is %s, hello.lock.json pins %s" % (os.path.basename(root), name, got, want))
+            found["%s/%s" % (os.path.basename(root), name)] = got
+    return found
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def verify_build(private, label):
+    """A complete hello_build.py build of this lock's patch set whose artifacts are unchanged."""
+    runs, build = os.path.join(private, "runs", label), os.path.join(private, "build", label)
+    source = read_json(os.path.join(runs, "source.json"))
+    pin = CORE["darling"]
+    if (source.get("commit"), source.get("tree")) != (pin["commit"], pin["tree"]):
+        raise Refused("build %s is not from the pinned fork" % label)
+    want_core = [(p["file"], p["sha256"]) for p in CORE["patches"]]
+    if [(p["file"], p["sha256"]) for p in source.get("patches_applied", [])] != want_core:
+        raise Refused("build %s does not carry arm-bootstrap's build patches" % label)
+    hello = read_json(os.path.join(runs, "hello-patches.json"))
+    want = [(p["file"], p["sha256"], p["repo"]) for p in LOCK["patches"]]
+    got = [(p["file"], p["sha256"], p["repo"]) for p in hello.get("applied_after_core_build_source", [])]
+    if got != want:
+        raise Refused("build %s carries patches %s, hello.lock.json pins %s" % (label, got, want))
+    configure = read_json(os.path.join(runs, "configure.json"))
+    if configure["result"]["exit"] != 0:
+        raise Refused("build %s configure exited %s" % (label, configure["result"]["exit"]))
+    built = read_json(os.path.join(runs, "build.json"))
+    exits = {t["target"]: t["exit"] for t in built["targets"]}
+    if exits != {t: 0 for t in CORE["core_targets"]}:
+        raise Refused("build %s targets: %s" % (label, exits))
+    inspects = sorted(n for n in os.listdir(runs) if n.startswith("inspect-") and n.endswith(".json"))
+    if not inspects:
+        raise Refused("build %s was never inspected" % label)
+    recorded = {}
+    for name in inspects:
+        for a in read_json(os.path.join(runs, name))["artifacts"]:
+            recorded.setdefault(os.path.relpath(a["path"], build), set()).add(a["sha256"])
+    artifacts = {}
+    for rel in CORE["core_artifacts"]:
+        path = os.path.join(build, rel)
+        got = sha256_file(path)
+        if recorded.get(rel) != {got}:
+            raise Refused("build %s artifact %s is %s, inspected as %s" % (label, rel, got, sorted(recorded.get(rel, []))))
+        artifacts[rel] = {"path": path, "sha256": got}
+    return {"label": label, "build_tree": build, "artifacts": artifacts,
+            "records": {n: sha256_file(os.path.join(runs, n)) for n in
+                        ["source.json", "hello-patches.json", "configure.json", "build.json"] + inspects},
+            "source_commit": source["commit"], "source_tree": source["tree"],
+            "patches": [p["file"] for p in source["patches_applied"]] + [p["file"] for p in LOCK["patches"]]}
+
+
+def load_manifest(transfer, receipt):
+    """path -> entry from the receipt's manifest, checked against both of the receipt's hashes."""
+    xz_path = os.path.join(transfer, receipt["manifest"]["xz_name"])
+    if sha256_file(xz_path) != receipt["manifest"]["xz_sha256"]:
+        raise Refused("manifest archive does not match the receipt")
+    with open(xz_path, "rb") as f:
+        raw = lzma.decompress(f.read())
+    if hashlib.sha256(raw).hexdigest() != receipt["manifest"]["sha256"]:
+        raise Refused("manifest does not match the receipt")
+    entries = {}
+    for line in raw.decode().splitlines():
+        e = json.loads(line)
+        if "path" in e:
+            entries[e["path"]] = e
+    return entries
+
+
+def verify_runtime(run):
+    rt = LOCK["runtime"]
+    receipt_path = os.path.join(rt["transfer"], "receipt.json")
+    if sha256_file(receipt_path) != rt["receipt_sha256"]:
+        raise Refused("subset receipt does not match its pin")
+    extraction = read_json(os.path.join(rt["extract"], "extraction.json"))
+    tree = os.path.join(rt["extract"], "simruntime")
+    if not (extraction.get("pass") is True and extraction.get("receipt_pinned") is True
+            and extraction.get("receipt_sha256") == rt["receipt_sha256"] and extraction.get("tree") == tree):
+        raise Refused("extraction record is not a passing, pinned extraction of %s" % tree)
+    out = os.path.join(run, "runtime-verify.json")
+    cmd = limits() + [sys.executable, "-I", os.path.join(REPO, "runtime", "arm-inputs", "verify_extract.py"), "verify",
+                      "--transfer", rt["transfer"], "--tree", tree, "--out", out, "--receipt-sha256", rt["receipt_sha256"]]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    verdict = read_json(out) if os.path.exists(out) else {}
+    if res.returncode != 0 or verdict.get("pass") is not True:
+        raise Refused("runtime closure failed re-verification (exit %d)" % res.returncode)
+    receipt = read_json(receipt_path)
+    return {"receipt_sha256": rt["receipt_sha256"], "manifest_sha256": receipt["manifest"]["sha256"],
+            "tree": tree, "runtime_root": os.path.join(tree, rt["runtime_root"]),
+            "verify": {"argv": cmd, "exit": res.returncode, "out": out, "out_sha256": sha256_file(out)},
+            "manifest": load_manifest(rt["transfer"], receipt)}
+
+
+def verify_lane():
+    """The native-build compiler lane, by the tree digests its lock pins."""
+    lane = LOCK["compiler"]
+    lock = read_json(os.path.join(NATIVE, "inputs.lock.json"))
+    setup = load_module("native_build_setup", os.path.join(NATIVE, "setup-linux.py"))
+    trees = {}
+    for key, rel in lane["trees"].items():
+        got = setup.tree_digest(os.path.join(lane["root"], rel))
+        if got["sha256"] != lock[key]:
+            raise Refused("compiler lane %s is %s, native-build pins %s" % (rel, got["sha256"], lock[key]))
+        trees[key] = dict(got, path=rel)
+    versions = {}
+    for name, argv in (("clang", [lane_path("clang"), "--version"]), ("ld64", [lane_path("ld"), "-v"])):
+        res = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        versions[name] = res.stdout.decode("utf-8", "replace").splitlines()[:2]
+    return {"trees": trees, "versions": versions, "target": lane["target"]}
+
+
+def lane_path(key):
+    return os.path.join(LOCK["compiler"]["root"], LOCK["compiler"][key])
+
+
+# ---- fixtures -----------------------------------------------------------------------------------
+def run_logged(argv, log):
+    with open(log, "xb") as f:
+        f.write(("$ %s\n" % " ".join(argv)).encode())
+        f.flush()
+        return subprocess.run(argv, stdout=f, stderr=subprocess.STDOUT).returncode
+
+
+def describe_fixture(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    img, slices = macho.arm64_image(data)
+    if img is None:
+        raise Refused("%s has no arm64 slice" % path)
+    s = img.summary()
+    return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data), "slices": slices, "uuid": img.uuid,
+            "build": img.build, "filetype": s["filetype"], "cpusubtype": img.cpusubtype,
+            "dylinker": img.dylinker, "dylibs": [d["path"] for d in img.dylibs]}
+
+
+def require_runnable(info):
+    """What this harness accepts as the program to execute: an arm64 iOS-simulator executable."""
+    build = info.get("build") or {}
+    problems = []
+    if info.get("filetype") != "execute":
+        problems.append("filetype %s" % info.get("filetype"))
+    if info.get("cpusubtype") != 0:
+        problems.append("cpusubtype %s" % info.get("cpusubtype"))
+    if build.get("platform_id") != 7:
+        problems.append("platform %s" % build.get("platform_id"))
+    if problems:
+        raise Refused("not an arm64 iOS-simulator executable: %s" % ", ".join(problems))
+    return info
+
+
+def disassemble_worker(path):
+    objdump = os.path.join(CORE_TOOLCHAIN, "usr", "bin", "llvm-objdump")
+    res = subprocess.run([objdump, "--macho", "-d", "--disassemble-symbols=_worker", path],
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    text = res.stdout.decode("utf-8", "replace")
+    return {"exit": res.returncode, "text": text, "immediates": sorted(set(re.findall(r"#0x[0-9a-f]+", text)))}
+
+
+def build_fixture(run, name, worker_result):
+    lane = LOCK["compiler"]
+    src = os.path.join(HERE, "fixtures", "hello.c")
+    obj, out = os.path.join(run, name + ".o"), os.path.join(run, name)
+    defines = [] if worker_result is None else ["-DHELLO_WORKER_RESULT=%d" % worker_result]
+    compile_argv = limits() + [lane_path("clang"), "-target", lane["target"], "-isysroot", lane_path("sdk"), "-O2"] + \
+        defines + ["-c", src, "-o", obj]
+    link_argv = limits() + [lane_path("ld"), "-arch", "arm64", "-platform_version", "ios-simulator",
+                            lane["deployment_target"], lane["sdk_version"], "-syslibroot", lane_path("sdk"),
+                            "-undefined", "error", "-twolevel_namespace", obj, "-o", out, "-lSystem"]
+    steps = []
+    for step, argv in (("compile", compile_argv), ("link", link_argv)):
+        rc = run_logged(argv, os.path.join(run, "%s-%s.log" % (name, step)))
+        steps.append({"step": step, "argv": argv, "exit": rc})
+        if rc:
+            raise Refused("fixture %s %s exited %d" % (name, step, rc))
+    info = require_runnable(describe_fixture(out))
+    return {"name": name, "source": src, "source_sha256": sha256_file(src), "defines": defines, "steps": steps,
+            "object_sha256": sha256_file(obj), "path": out, "info": info, "worker": disassemble_worker(out)}
+
+
+def relabel_platform(src, dst, platform):
+    """Copy of src with LC_BUILD_VERSION's platform field replaced: a control input only."""
+    with open(src, "rb") as f:
+        data = bytearray(f.read())
+    ncmds, sizeofcmds = struct.unpack_from("<II", data, 16)
+    p = 32
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from("<II", data, p)
+        if cmd == 0x32:
+            struct.pack_into("<I", data, p + 8, platform)
+            with open(dst, "xb") as f:
+                f.write(data)
+            os.chmod(dst, 0o755)
+            return
+        p += size
+    raise Refused("no LC_BUILD_VERSION in %s" % src)
+
+
+# ---- one execution ------------------------------------------------------------------------------
+def make_prefix(exec_dir, build, fixture_path, omit=()):
+    prefix = os.path.join(exec_dir, "p")
+    if len(os.path.join(prefix, SOCKET)) > SUN_PATH_MAX:
+        raise Refused("socket path too long for AF_UNIX: %s" % prefix)
+    files = {}
+    for rel, artifact in HOST_FILES.items():
+        if rel in omit:
+            continue
+        dst = os.path.join(prefix, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(build["artifacts"][artifact]["path"], dst)
+        files[rel] = sha256_file(dst)
+        if files[rel] != build["artifacts"][artifact]["sha256"]:
+            raise Refused("prefix copy of %s does not match build %s" % (rel, build["label"]))
+    os.makedirs(os.path.join(prefix, "bin"))
+    shutil.copyfile(fixture_path, os.path.join(prefix, "bin", "hello"))
+    os.chmod(os.path.join(prefix, "bin", "hello"), 0o755)
+    files["bin/hello"] = sha256_file(os.path.join(prefix, "bin", "hello"))
+    return prefix, files
+
+
+class Drain(threading.Thread):
+    """Reads one stream to EOF: keeps the first STREAM_CAP bytes in a file, counts the rest, and
+    hands complete lines to a queue when asked to."""
+
+    def __init__(self, stream, path, lines=None):
+        super().__init__(daemon=True)
+        self.stream, self.path, self.lines, self.total = stream, path, lines, 0
+
+    def run(self):
+        with open(self.path, "xb") as out:
+            for line in iter(self.stream.readline, b""):
+                if self.total < STREAM_CAP:
+                    out.write(line[:STREAM_CAP - self.total])
+                self.total += len(line)
+                if self.lines is not None:
+                    self.lines.put(line.rstrip(b"\n"))
+        if self.lines is not None:
+            self.lines.put(None)
+
+
+class Server:
+    """darlingserver --unprivileged-prefix for one prefix, stopped when the execution is over."""
+
+    def __init__(self, exec_dir, build, prefix):
+        self.exec_dir, self.prefix = exec_dir, prefix
+        self.argv = limits() + [build["artifacts"][SERVER]["path"], "--unprivileged-prefix", prefix]
+
+    def __enter__(self):
+        self.log = open(os.path.join(self.exec_dir, "server.log"), "xb")
+        self.proc = subprocess.Popen(self.argv, stdin=subprocess.DEVNULL, stdout=self.log, stderr=subprocess.STDOUT,
+                                     start_new_session=True)
+        deadline = time.monotonic() + 15
+        while not os.path.exists(os.path.join(self.prefix, SOCKET)):
+            if self.proc.poll() is not None or time.monotonic() > deadline:
+                self.stop()
+                raise Refused("darlingserver did not create its socket (exit %s)" % self.proc.returncode)
+            time.sleep(0.05)
+        return self
+
+    def stop(self):
+        if self.proc.poll() is None:
+            os.killpg(self.proc.pid, signal.SIGTERM)
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+                self.proc.wait()
+        self.log.close()
+        return self.proc.returncode
+
+    def __exit__(self, *exc):
+        self.record = {"argv": self.argv, "pid": self.proc.pid, "status_after_stop": self.stop(),
+                       "log": os.path.join(self.exec_dir, "server.log")}
+        return False
+
+
+def snapshot_tasks(pid):
+    tasks = []
+    for tid in sorted(os.listdir("/proc/%d/task" % pid), key=int):
+        try:
+            with open("/proc/%d/task/%s/comm" % (pid, tid)) as f:
+                comm = f.read().strip()
+            with open("/proc/%d/task/%s/stat" % (pid, tid)) as f:
+                state = f.read().rsplit(")", 1)[1].split()[0]
+        except OSError:
+            continue
+        tasks.append({"tid": int(tid), "comm": comm, "state": state})
+    return tasks
+
+
+def execute(exec_dir, build, prefix, runtime, nonce, observe, deadline_s, env_change=None):
+    env = {"DYLD_ROOT_PATH": SYSTEM_ROOT + runtime["runtime_root"],
+           "__mldr_sockpath": os.path.join(prefix, SOCKET), "__mldr_vchroot": prefix}
+    for k, v in (env_change or {}).items():
+        if v is None:
+            env.pop(k, None)
+        else:
+            env[k] = v
+    argv = limits() + [build["artifacts"][MLDR]["path"], os.path.join(prefix, "bin", "hello"), nonce] + \
+        (["observe"] if observe else [])
+    rec = {"argv": argv, "env": env, "observe": observe, "nonce": nonce, "deadline_s": deadline_s,
+           "started_utc": utc_now(), "stops": {}}
+    t0 = time.monotonic()
+    proc = subprocess.Popen(argv, stdin=subprocess.PIPE if observe else subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=env, cwd=exec_dir, start_new_session=True)
+    rec["pid"] = proc.pid
+    lines = queue.Queue()
+    out = Drain(proc.stdout, os.path.join(exec_dir, "stdout.log"), lines)
+    err = Drain(proc.stderr, os.path.join(exec_dir, "stderr.log"))
+    out.start()
+    err.start()
+    stdout_lines, timed_out = [], False
+    deadline = t0 + deadline_s
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            timed_out = True
+            break
+        try:
+            line = lines.get(timeout=min(remaining, 0.5))
+        except queue.Empty:
+            continue
+        if line is None:
+            break
+        text = line.decode("utf-8", "replace")
+        if len(stdout_lines) < 5000:
+            stdout_lines.append(text)
+        if observe and text.startswith("arm-hello-worker ") and "worker" not in rec["stops"]:
+            rec["stops"]["worker"] = {"line": text, "tasks": snapshot_tasks(proc.pid), "t": round(time.monotonic() - t0, 3)}
+            proc.stdin.write(b"\n")
+            proc.stdin.flush()
+        elif observe and text == "arm-hello-ready" and "ready" not in rec["stops"]:
+            maps_path = os.path.join(exec_dir, "maps.txt")
+            with open("/proc/%d/maps" % proc.pid) as f:
+                maps = f.read()
+            with open(maps_path, "x") as f:
+                f.write(maps)
+            rec["stops"]["ready"] = {"maps": maps_path, "maps_sha256": sha256_file(maps_path),
+                                     "tasks": snapshot_tasks(proc.pid), "t": round(time.monotonic() - t0, 3)}
+            proc.stdin.write(b"\n")
+            proc.stdin.close()
+    try:
+        proc.wait(timeout=max(deadline - time.monotonic(), 0.1))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    if timed_out and proc.poll() is None:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    out.join(5)
+    err.join(5)
+    rec.update({"exit": proc.returncode, "timed_out": timed_out, "seconds": round(time.monotonic() - t0, 3),
+                "stdout_lines": stdout_lines, "stdout_bytes": out.total, "stderr_bytes": err.total,
+                "stderr_tail": tail(os.path.join(exec_dir, "stderr.log"))})
+    return rec
+
+
+def tail(path, n=4000):
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        f.seek(max(0, f.tell() - n))
+        return f.read().decode("utf-8", "replace")
+
+
+# ---- what an execution shows --------------------------------------------------------------------
+def parse_marker(lines, nonce):
+    """The single marker line, required to carry this execution's nonce."""
+    found = [MARKER.match(l) for l in lines]
+    found = [m for m in found if m]
+    if len(found) != 1:
+        return {"ok": False, "why": "%d marker lines" % len(found)}
+    m = found[0]
+    res = {"nonce": m.group(1), "worker": int(m.group(2)), "other_thread": m.group(3) == "1",
+           "main_tid": int(m.group(4)), "worker_tid": int(m.group(5))}
+    res["ok"] = res["nonce"] == nonce
+    if not res["ok"]:
+        res["why"] = "nonce %r is not this execution's %r" % (res["nonce"], nonce)
+    return res
+
+
+def parse_maps(text):
+    out = []
+    for line in text.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 5:
+            continue
+        start, end = (int(x, 16) for x in parts[0].split("-"))
+        out.append({"start": start, "end": end, "perms": parts[1], "offset": int(parts[2], 16), "dev": parts[3],
+                    "inode": int(parts[4]), "path": parts[5].strip() if len(parts) > 5 else ""})
+    return out
+
+
+def parse_images(lines):
+    out = []
+    for l in lines:
+        m = IMAGE.match(l)
+        if m:
+            out.append({"index": int(m.group(1)), "uuid": m.group(2), "header": int(m.group(3), 16),
+                        "slide": int(m.group(4), 16), "path": m.group(5)})
+    count = [int(l.split()[1]) for l in lines if l.startswith("arm-hello-images ")]
+    return out, (count[0] if len(count) == 1 else None)
+
+
+def darwin_to_linux(path, prefix):
+    """Where a path the Darwin process names lives on Linux under Darling's vchroot. The path is
+    normalised as a Darwin path first, so '..' can never climb out of the prefix."""
+    path = os.path.normpath("/" + path.lstrip("/"))
+    if path == SYSTEM_ROOT or path.startswith(SYSTEM_ROOT + "/"):
+        return path[len(SYSTEM_ROOT):] or "/"
+    return os.path.join(prefix, path.lstrip("/"))
+
+
+def file_uuid(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    img, slices = macho.arm64_image(data)
+    if img is None:
+        return None, None
+    return img.uuid, img.base
+
+
+def bind(maps_text, images, prefix, runtime, prefix_files, hash_cache):
+    """Files mapped into the process and images dyld reports, bound to the pinned inputs."""
+    maps = parse_maps(maps_text)
+    tree = runtime["tree"] + "/"
+    mapped = sorted({m["path"] for m in maps if m["path"].startswith("/")})
+    files, problems = [], []
+    for path in mapped:
+        if path not in hash_cache:
+            hash_cache[path] = sha256_file(path) if os.path.isfile(path) else None
+        got = hash_cache[path]
+        entry = {"path": path, "sha256": got}
+        if path.startswith(tree):
+            rel = path[len(tree):]
+            want = runtime["manifest"].get(rel, {}).get("sha256")
+            entry.update(kind="runtime", manifest_path=rel, manifest_sha256=want, ok=got is not None and got == want)
+        elif path.startswith(prefix + "/"):
+            rel = path[len(prefix) + 1:]
+            want = prefix_files.get(rel)
+            entry.update(kind="prefix", prefix_path=rel, expected_sha256=want, ok=got is not None and got == want)
+        else:
+            entry.update(kind="host-linux", ok=None)
+        if entry["ok"] is False:
+            problems.append("mapped %s does not match its pin" % path)
+        files.append(entry)
+    bound = []
+    for img in images:
+        linux = darwin_to_linux(img["path"], prefix)
+        rec = dict(img, linux_path=linux)
+        if not os.path.isfile(linux):
+            rec["ok"] = False
+            problems.append("image %d %s has no file at %s" % (img["index"], img["path"], linux))
+            bound.append(rec)
+            continue
+        real = os.path.realpath(linux)
+        uuid, slice_offset = file_uuid(real)
+        at = [m for m in maps if m["start"] <= img["header"] < m["end"]]
+        rec.update(real_path=real, file_uuid=uuid, uuid_ok=uuid == img["uuid"],
+                   header_mapping=at[0] if at else None,
+                   header_mapped_ok=bool(at) and at[0]["path"].startswith("/")
+                   and os.path.realpath(at[0]["path"]) == real and at[0]["offset"] == slice_offset)
+        rec["ok"] = rec["uuid_ok"] and rec["header_mapped_ok"]
+        if not rec["ok"]:
+            problems.append("image %d %s: uuid_ok=%s header_mapped_ok=%s" % (img["index"], img["path"], rec["uuid_ok"],
+                                                                               rec["header_mapped_ok"]))
+        bound.append(rec)
+    kinds = {}
+    for f in files:
+        kinds.setdefault(f["kind"], 0)
+        kinds[f["kind"]] += 1
+    return {"mapped_files": files, "mapped_by_kind": kinds, "images": bound, "problems": problems,
+            "runtime_files_bound": sum(1 for f in files if f["kind"] == "runtime" and f["ok"]),
+            "prefix_files_bound": sum(1 for f in files if f["kind"] == "prefix" and f["ok"]),
+            "images_bound": sum(1 for b in bound if b["ok"])}
+
+
+# ---- the run ------------------------------------------------------------------------------------
+def new_dir(path):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.mkdir(path)  # an existing directory is refused here: a run never reuses one
+    return path
+
+
+def judge_acceptance(rec, marker, binding):
+    checks = {
+        "exit_0": rec["exit"] == 0 and not rec["timed_out"],
+        "marker_nonce": marker.get("ok") is True,
+        "worker_42": marker.get("worker") == 42,
+        "other_thread": marker.get("other_thread") is True and marker.get("main_tid") != marker.get("worker_tid"),
+        "worker_stop_seen_two_tasks": len(rec["stops"].get("worker", {}).get("tasks", [])) >= 2,
+        "maps_captured": "ready" in rec["stops"],
+        "no_binding_problems": binding is not None and not binding["problems"],
+        "dyld_sim_mapped_from_receipt": binding is not None and any(
+            f["kind"] == "runtime" and f["ok"] and f["manifest_path"].endswith("RuntimeRoot/usr/lib/dyld_sim")
+            for f in binding["mapped_files"]),
+        "libsystem_mapped_from_receipt": binding is not None and any(
+            f["kind"] == "runtime" and f["ok"] and f["manifest_path"].endswith("RuntimeRoot/usr/lib/libSystem.B.dylib")
+            for f in binding["mapped_files"]),
+        "host_libraries_mapped_from_build": binding is not None and {
+            f["prefix_path"] for f in binding["mapped_files"] if f["kind"] == "prefix" and f["ok"]} >= set(HOST_FILES),
+        "every_image_bound": binding is not None and binding["images"] and all(b["ok"] for b in binding["images"]),
+    }
+    return checks
+
+
+def execution(run, name, label, build, runtime, fixture, observe, expect, env_change=None, omit=()):
+    exec_dir = new_dir(os.path.join(run, name))
+    prefix, files = make_prefix(exec_dir, build, fixture["path"], omit)
+    nonce = secrets.token_hex(8)
+    with Server(exec_dir, build, prefix) as server:
+        rec = execute(exec_dir, build, prefix, runtime, nonce, observe, LOCK["limits"]["deadline_seconds"], env_change)
+    rec.update({"name": name, "label": label, "fixture": fixture["name"], "fixture_sha256": fixture["info"]["sha256"],
+                "prefix": prefix, "prefix_files": files, "omitted": list(omit), "server": server.record,
+                "expect": expect, "marker": parse_marker(rec["stdout_lines"], nonce)})
+    return rec
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("--build-label", required=True)
+    args = ap.parse_args()
+
+    private = os.environ.get("ARM_HELLO_PRIVATE", LOCK["private"])
+    run = new_dir(os.path.join(private, "exec", time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(3)))
+    result = {"schema": 1, "kind": "arm-hello-execution", "started_utc": utc_now(), "run": run,
+              "scope": "libc/pthread loader bring-up of one C fixture; no Foundation, XPC, graphics or UI code is "
+                       "linked or executed"}
+    out = os.path.join(run, "result.json")
+    try:
+        result["tool"] = tool_identity()
+        result["reused_files"] = check_reused_files()
+        build = verify_build(private, args.build_label)
+        result["build"] = build
+        runtime = verify_runtime(run)
+        result["runtime"] = {k: v for k, v in runtime.items() if k != "manifest"}
+        result["runtime"]["manifest_entries"] = len(runtime["manifest"])
+        result["compiler_lane"] = verify_lane()
+        base = build_fixture(run, "hello", None)
+        mutant = build_fixture(run, "hello-43", 43)
+        result["fixtures"] = {"hello": base, "hello-43": mutant}
+        macos_path = os.path.join(run, "hello-macos")
+        relabel_platform(base["path"], macos_path, 1)
+        macos = {"name": "hello-macos", "path": macos_path, "info": describe_fixture(macos_path)}
+        try:
+            require_runnable(macos["info"])
+            macos["preflight"] = "accepted"
+        except Refused as e:
+            macos["preflight"] = "refused: %s" % e
+        result["fixtures"]["hello-macos"] = macos
+    except Refused as e:
+        result.update(refused=str(e), verdict={"pass": False}, finished_utc=utc_now())
+        with open(out, "x") as f:
+            json.dump(result, f, indent=1, sort_keys=True)
+        print(json.dumps({"refused": str(e), "result": out}))
+        return 2
+
+    hash_cache, execs = {}, {}
+    plan = [("a1", base, True, "accept", None, ()), ("a2", base, True, "accept", None, ()),
+            ("m43", mutant, False, "mutant", None, ()),
+            ("c-noroot", base, False, "reject", {"DYLD_ROOT_PATH": None}, ()),
+            ("c-nopthr", base, False, "reject", None, ("usr/lib/system/libsystem_pthread.dylib",)),
+            ("c-macos", macos, False, "reject", None, ())]
+    for name, fixture, observe, expect, env_change, omit in plan:
+        rec = execution(run, name, args.build_label, build, runtime, fixture, observe, expect, env_change, omit)
+        if observe and "ready" in rec["stops"]:
+            with open(rec["stops"]["ready"]["maps"]) as f:
+                images, count = parse_images(rec["stdout_lines"])
+                rec["images_reported"] = count
+                rec["binding"] = bind(f.read(), images, rec["prefix"], runtime, rec["prefix_files"], hash_cache)
+        execs[name] = rec
+        print(json.dumps({"execution": name, "exit": rec["exit"], "timed_out": rec["timed_out"],
+                          "marker": rec["marker"], "seconds": rec["seconds"]}), flush=True)
+    result["executions"] = execs
+
+    checks = {}
+    for name in ("a1", "a2"):
+        checks[name] = judge_acceptance(execs[name], execs[name]["marker"], execs[name].get("binding"))
+    m = execs["m43"]
+    checks["m43"] = {
+        "exit_1": m["exit"] == 1 and not m["timed_out"],
+        "marker_nonce": m["marker"].get("ok") is True,
+        "worker_43": m["marker"].get("worker") == 43,
+        "worker_code_differs": "#0x2a" in base["worker"]["immediates"] and "#0x2b" in mutant["worker"]["immediates"]
+        and "#0x2b" not in base["worker"]["immediates"] and "#0x2a" not in mutant["worker"]["immediates"],
+    }
+    for name, needle in (("c-noroot", "DYLD_ROOT_PATH not set"), ("c-nopthr", "libsystem_pthread.dylib"),
+                         ("c-macos", None)):
+        c = execs[name]
+        checks[name] = {"nonzero_exit": c["exit"] != 0, "no_marker": not any(MARKER.match(l) for l in c["stdout_lines"]),
+                        "reason_seen": needle is None or needle in c["stderr_tail"] + "\n".join(c["stdout_lines"])}
+    checks["c-macos"]["preflight_refused"] = macos["preflight"].startswith("refused")
+    # stale evidence: one acceptance run's output never satisfies the other's nonce
+    checks["stale"] = {"a1_output_rejected_for_a2_nonce": parse_marker(execs["a1"]["stdout_lines"], execs["a2"]["nonce"])["ok"] is False,
+                       "a2_output_rejected_for_a1_nonce": parse_marker(execs["a2"]["stdout_lines"], execs["a1"]["nonce"])["ok"] is False}
+    failed = sorted("%s.%s" % (g, k) for g, cs in checks.items() for k, v in cs.items() if v is not True)
+    result.update(checks=checks, verdict={"pass": not failed, "failed": failed}, finished_utc=utc_now())
+    with open(out, "x") as f:
+        json.dump(result, f, indent=1, sort_keys=True)
+    print(json.dumps({"pass": not failed, "failed": failed, "result": out}))
+    return 0 if not failed else 1
+
+
+CORE_TOOLCHAIN = os.path.join(LOCK["private"], "toolchain", "%s-%s" % (CORE["swift"]["directory"], CORE["swift"]["sha256"][:12]))
+
+if __name__ == "__main__":
+    sys.exit(main())
