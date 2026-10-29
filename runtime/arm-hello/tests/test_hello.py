@@ -19,12 +19,17 @@ def macho_bytes(uuid, platform=7, filetype=2, pad=0):
 
 
 class Marker(unittest.TestCase):
-    LINE = "arm-hello nonce=abc worker=42 other_thread=1 main_tid=7 worker_tid=9"
+    LINE = "arm-hello nonce=abc worker=42 other_thread=1 main_tid=7 worker_tid=9 osrelease=23.0.0"
 
     def test_accepts_its_own_nonce(self):
         m = hello.parse_marker(["x", self.LINE], "abc")
         self.assertTrue(m["ok"])
-        self.assertEqual((m["worker"], m["other_thread"], m["main_tid"], m["worker_tid"]), (42, True, 7, 9))
+        self.assertEqual((m["worker"], m["other_thread"], m["main_tid"], m["worker_tid"], m["osrelease"]),
+                         (42, True, 7, 9, "23.0.0"))
+
+    def test_marker_without_osrelease_rejected(self):
+        old = "arm-hello nonce=abc worker=42 other_thread=1 main_tid=7 worker_tid=9"
+        self.assertFalse(hello.parse_marker([old], "abc")["ok"])
 
     def test_rejects_another_runs_nonce(self):
         m = hello.parse_marker([self.LINE], "def")
@@ -194,6 +199,7 @@ class BuildRecords(unittest.TestCase):
             artifacts.append({"path": path, "sha256": hello.sha256_file(path)})
         self.records = {
             "source.json": {"commit": hello.CORE["darling"]["commit"], "tree": hello.CORE["darling"]["tree"],
+                            "source_tree": os.path.join(self.tmp, "src", "darling-" + self.label),
                             "patches_applied": [{"file": p["file"], "sha256": p["sha256"]} for p in hello.CORE["patches"]]},
             "hello-patches.json": {"applied_after_core_build_source": [
                 {"file": p["file"], "sha256": p["sha256"], "repo": p["repo"]} for p in hello.LOCK["patches"]]},
@@ -238,6 +244,101 @@ class BuildRecords(unittest.TestCase):
         self.write_records()
         with self.assertRaises(hello.Refused):
             hello.verify_build(self.tmp, self.label)
+
+    def test_patches_recorded_with_hashes(self):
+        b = hello.verify_build(self.tmp, self.label)
+        self.assertEqual([p["sha256"] for p in b["patches"][-len(hello.LOCK["patches"]):]],
+                         [p["sha256"] for p in hello.LOCK["patches"]])
+
+    def test_default_release_read_from_the_build_source(self):
+        b = hello.verify_build(self.tmp, self.label)
+        cmake = os.path.join(b["source_dir"], "src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt")
+        os.makedirs(os.path.dirname(cmake))
+        with open(cmake, "w") as f:
+            f.write('add_definitions(-DEMULATED_RELEASE="20.6.0"\n\t-DEMULATED_VERSION="Darwin Kernel Version 20.6.0")\n')
+        self.assertEqual(hello.default_release(b)["kern_osrelease"], "20.6.0")
+        with open(cmake, "w") as f:
+            f.write('add_definitions(-DEMULATED_RELEASE="23.0.0")\n')
+        with self.assertRaises(hello.Refused):
+            hello.default_release(b)
+
+
+class HostProfile(unittest.TestCase):
+    """The profile switch, the default profile's trap location and fail-closed export detection."""
+
+    GDB = "\n".join([
+        "Program received signal SIGTRAP, Trace/breakpoint trap.",
+        "0x000000051d000a5c in ?? ()",
+        "pc             0x51d000a5c         0x51d000a5c",
+        "x0             0x14                20",
+        "process 1234",
+        "Mapped address spaces:",
+        "",
+        "          Start Addr           End Addr       Size     Offset  Perms  objfile",
+        "         0x51d000000        0x51d004000     0x4000        0x0  r-xp   %(lib)s",
+        "         0x51d004000        0x51d010000     0xc000     0x4000  rw-p   %(lib)s",
+        "         0x600000000        0x600004000     0x4000        0x0  rw-p   "])
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="hello-profile-")
+        self.rel = "R/usr/lib/system/libsystem_sim_kernel.dylib"
+        self.lib = os.path.join(self.tmp, self.rel)
+        os.makedirs(os.path.dirname(self.lib))
+        with open(self.lib, "wb") as f:
+            f.write(b"\0" * 0xa5c + bytes.fromhex("200020d4") + b"\0" * 16)
+        sha = hello.sha256_file(self.lib)
+        self.runtime = {"tree": self.tmp, "manifest": {self.rel: {"sha256": sha}}}
+        self.saved_gate = hello.LOCK["host_profiles"]["gate"]
+        hello.LOCK["host_profiles"]["gate"] = dict(self.saved_gate, manifest_path=self.rel, sha256=sha)
+
+    def tearDown(self):
+        hello.LOCK["host_profiles"]["gate"] = self.saved_gate
+        shutil.rmtree(self.tmp)
+
+    def stop(self, **change):
+        text = self.GDB % {"lib": self.lib}
+        for old, new in change.items():
+            text = text.replace(old, new)
+        return hello.parse_gdb_stop(text)
+
+    def test_profile_selection(self):
+        self.assertEqual(hello.profile_env("default"), {})
+        self.assertEqual(hello.profile_env("experimental-darwin23"), {"__mldr_host_profile": "experimental-darwin23"})
+
+    def test_gdb_stop_parsed(self):
+        s = self.stop()
+        self.assertEqual((s["signal"], s["pc"], s["x0"], len(s["mappings"])), ("SIGTRAP", 0x51d000a5c, 20, 2))
+
+    def test_the_measured_trap_is_recognised(self):
+        rec, checks = hello.judge_trap(self.stop(), self.runtime)
+        self.assertEqual(checks, {k: True for k in checks})
+        self.assertEqual((rec["file_offset"], rec["instruction"]), (0xa5c, "d4200020"))
+
+    def test_other_majors_offsets_signals_and_files_are_not(self):
+        self.assertFalse(hello.judge_trap(self.stop(**{"0x14  ": "0x17  "}), self.runtime)[1]["gate_parsed_default_major"])
+        moved = hello.judge_trap(self.stop(**{"0x51d000a5c": "0x51d000a60"}), self.runtime)[1]
+        self.assertFalse(moved["at_gate_offset"] or moved["gate_instruction"])
+        self.assertFalse(hello.judge_trap(self.stop(**{"SIGTRAP,": "SIGSEGV,"}), self.runtime)[1]["sigtrap"])
+        with open(self.lib, "ab") as f:
+            f.write(b"!")
+        self.assertFalse(hello.judge_trap(self.stop(), self.runtime)[1]["in_pinned_gate_image"])
+
+    def test_no_stop_is_no_trap(self):
+        rec, checks = hello.judge_trap(hello.parse_gdb_stop("[Inferior 1 (process 9) exited normally]"), self.runtime)
+        self.assertFalse(any(checks.values()))
+
+    def test_unimplemented_calls_found_by_name(self):
+        out = os.path.join(self.tmp, "stdout.log")
+        with open(out, "w") as f:
+            f.write("abort_with_payload: reason: mach_eventlink_create is not implemented by this Darling host "
+                    "libsystem_kernel; code: 1\n")
+        self.assertEqual(hello.unimplemented_calls([out, os.path.join(self.tmp, "absent")]), ["mach_eventlink_create"])
+
+    def test_inventory_keeps_traps_apart_from_implemented(self):
+        abi = hello.LOCK["host_abi"]
+        exports = {e["export"].lstrip("_") for e in abi["implemented"] if "export" in e}
+        self.assertEqual(len(abi["fail_closed"]["names"]), 23)
+        self.assertFalse(exports & set(abi["fail_closed"]["names"]))
 
 
 if __name__ == "__main__":

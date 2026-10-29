@@ -2,13 +2,20 @@
 """Run the arm-hello pthread fixture on Linux ARM: Darling's mldr and host dyld hand over to Apple's
 dyld_sim, which loads the pinned iOS 26.5 runtime closure. Unprivileged throughout.
 
-    python3 -I hello.py run --build-label L
+    python3 -I hello.py run --build-label L --host-profile {default,experimental-darwin23}
+
+The host profile is the Darwin identity Darling reports (hello.lock.json host_profiles); the machine
+is Linux, and the result records it. default answers kern.osrelease with 20.6.0, which the runtime's
+minimum-host check refuses. experimental-darwin23 is opt-in: it answers 23.0.0 and implements
+nothing of Darwin 23, so a run under it is never more than a run under that advertisement.
 
 One invocation writes one new directory, <private>/exec/<UTC>-<hex>/. Before anything executes it
 refuses unless:
   * this checkout is clean and the arm-bootstrap and native-build helpers it reuses are the pinned files;
   * build L is a complete hello_build.py build: every core target exited 0, the patches recorded for
     it are exactly hello.lock.json's, and its artifacts still hash as inspected;
+  * build L's host libraries export every name hello.lock.json's host_abi lists, and its source
+    still sets the default release the lock records;
   * the runtime closure re-verifies against its pinned receipt (arm-inputs verify_extract.py verify)
     and the manifest used for binding is the receipt's;
   * the compiler lane's trees hash as native-build/inputs.lock.json pins them.
@@ -23,9 +30,13 @@ list (/proc/<pid>/maps). Each mapped runtime file is hashed and bound to the rec
 mapped prefix file to build L or the fixture, and each image dyld reports to a file by path, LC_UUID
 and a mapping at its header address.
 
-Executions: two acceptance runs, the mutant, and controls that must fail without a marker: no
-DYLD_ROOT_PATH, a prefix without libsystem_pthread.dylib, and the fixture relabelled as macOS. The
-exit status is 0 only when every check holds; result.json says which did not.
+Executions under the chosen profile: two acceptance runs, the mutant, and controls that must fail
+without a marker: no DYLD_ROOT_PATH, a prefix without libsystem_pthread.dylib, and the fixture
+relabelled as macOS. Under the default profile, whatever was chosen: the fixture must die by
+SIGTRAP, and a second execution under gdb must stop at the runtime's own minimum-host trap (pinned
+file, offset and instruction, with the major it parsed in x0). An unknown profile name must be
+refused by mldr. An execution that calls one of the fail-closed host exports fails. The exit status
+is 0 only when every check holds; result.json says which did not.
 """
 import argparse
 import hashlib
@@ -68,8 +79,26 @@ HOST_FILES = {
 MLDR = "src/startup/mldr/mldr"
 SERVER = "src/external/darlingserver/darlingserver"
 STREAM_CAP = 1 << 20  # bytes kept per stdout/stderr stream; the rest is counted, not stored
-MARKER = re.compile(r"^arm-hello nonce=(\S*) worker=(-?\d+) other_thread=(\d) main_tid=(\d+) worker_tid=(\d+)$")
+MARKER = re.compile(r"^arm-hello nonce=(\S*) worker=(-?\d+) other_thread=(\d) main_tid=(\d+) worker_tid=(\d+) "
+                    r"osrelease=(\S+)$")
 IMAGE = re.compile(r"^arm-hello-image (\d+) ([0-9a-f]{32}|none) 0x([0-9a-f]+) 0x([0-9a-f]+) (.*)$")
+PROFILE_VARIABLE = "__mldr_host_profile"
+PROFILES = ("default", "experimental-darwin23")
+UNIMPLEMENTED = re.compile(r"(\w+) is not implemented by this Darling host libsystem_kernel")
+GDB_COMMANDS = """set pagination off
+set confirm off
+set startup-with-shell off
+handle all nostop noprint pass
+handle SIGTRAP stop print nopass
+handle SIGSEGV stop print nopass
+handle SIGBUS stop print nopass
+handle SIGILL stop print nopass
+handle SIGABRT stop print nopass
+run
+info registers pc x0
+info proc mappings
+kill
+"""
 
 
 class Refused(Exception):
@@ -168,8 +197,72 @@ def verify_build(private, label):
     return {"label": label, "build_tree": build, "artifacts": artifacts,
             "records": {n: sha256_file(os.path.join(runs, n)) for n in
                         ["source.json", "hello-patches.json", "configure.json", "build.json"] + inspects},
-            "source_commit": source["commit"], "source_tree": source["tree"],
-            "patches": [p["file"] for p in source["patches_applied"]] + [p["file"] for p in LOCK["patches"]]}
+            "source_commit": source["commit"], "source_tree": source["tree"], "source_dir": source["source_tree"],
+            "patches": [{"file": "arm-bootstrap/" + p["file"], "sha256": p["sha256"]} for p in source["patches_applied"]]
+            + [{"file": p["file"], "sha256": p["sha256"], "repo": p["repo"]} for p in LOCK["patches"]]}
+
+
+def default_release(build):
+    """The release build L answers without a profile: EMULATED_RELEASE as its source sets it, which
+    must be the one hello.lock.json records."""
+    path = os.path.join(build["source_dir"], "src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt")
+    with open(path) as f:
+        found = re.findall(r'-DEMULATED_RELEASE="([^"]*)"', f.read())
+    want = LOCK["host_profiles"]["default"]["kern_osrelease"]
+    if found != [want]:
+        raise Refused("build %s sets EMULATED_RELEASE %s, hello.lock.json records %s" % (build["label"], found, want))
+    return {"kern_osrelease": want, "source": path, "source_sha256": sha256_file(path)}
+
+
+def verify_host_abi(build):
+    """hello.lock.json's host_abi against build L's export tries: each implemented export and each
+    fail-closed name must be exported by the library the inventory names. Exporting a name says
+    nothing about implementing it; the inventory keeps the two apart."""
+    exports, missing = {}, []
+
+    def exported(lib, name):
+        if lib not in exports:
+            with open(build["artifacts"][HOST_FILES[lib]]["path"], "rb") as f:
+                img, _ = macho.arm64_image(f.read())
+            exports[lib] = set(img.exports()) if img is not None else set()
+        return name in exports[lib]
+
+    abi = LOCK["host_abi"]
+    implemented = []
+    for entry in abi["implemented"]:
+        rec = dict(entry)
+        if "export" in entry:
+            rec["exported"] = exported(entry["library"], entry["export"])
+            if not rec["exported"]:
+                missing.append("%s %s" % (entry["library"], entry["export"]))
+        implemented.append(rec)
+    closed = abi["fail_closed"]
+    for name in closed["names"]:
+        if not exported(closed["library"], "_" + name):
+            missing.append("%s _%s" % (closed["library"], name))
+    if missing:
+        raise Refused("build %s does not export what host_abi lists: %s" % (build["label"], ", ".join(missing)))
+    return {"statement": abi["statement"], "implemented": implemented,
+            "fail_closed": dict(closed, exported=len(closed["names"]), implemented=0),
+            "advertised_only": abi["advertised_only"], "not_changed": abi["not_changed"]}
+
+
+def linux_host():
+    """The machine every execution actually runs on."""
+    u = os.uname()
+    with open("/proc/version") as f:
+        proc_version = f.read().strip()
+    return {"sysname": u.sysname, "release": u.release, "version": u.version, "machine": u.machine,
+            "proc_version": proc_version}
+
+
+def gdb_identity():
+    path = shutil.which("gdb")
+    if path is None:
+        raise Refused("gdb is needed to locate the default profile's trap")
+    real = os.path.realpath(path)
+    res = subprocess.run([real, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return {"path": real, "sha256": sha256_file(real), "version": res.stdout.decode("utf-8", "replace").splitlines()[0]}
 
 
 def load_manifest(transfer, receipt):
@@ -439,7 +532,12 @@ def snapshot_tasks(pid):
     return tasks
 
 
-def execute(exec_dir, build, prefix, runtime, nonce, observe, deadline_s, env_change=None):
+def profile_env(profile):
+    """What selects a host profile: nothing for the default, otherwise mldr's variable."""
+    return {} if profile == "default" else {PROFILE_VARIABLE: profile}
+
+
+def base_env(prefix, runtime, env_change):
     env = {"DYLD_ROOT_PATH": SYSTEM_ROOT + runtime["runtime_root"],
            "__mldr_sockpath": os.path.join(prefix, SOCKET), "__mldr_vchroot": prefix}
     for k, v in (env_change or {}).items():
@@ -447,6 +545,25 @@ def execute(exec_dir, build, prefix, runtime, nonce, observe, deadline_s, env_ch
             env.pop(k, None)
         else:
             env[k] = v
+    return env
+
+
+def kill_session(sid):
+    """SIGKILL whatever is left in session sid; gdb's inferior is not in gdb's process group."""
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open("/proc/%s/stat" % pid) as f:
+                after_comm = f.read().rsplit(")", 1)[1].split()
+            if int(after_comm[3]) == sid:
+                os.kill(int(pid), signal.SIGKILL)
+        except (OSError, IndexError, ValueError):
+            continue
+
+
+def execute(exec_dir, build, prefix, runtime, nonce, observe, deadline_s, env_change=None):
+    env = base_env(prefix, runtime, env_change)
     argv = limits() + [build["artifacts"][MLDR]["path"], os.path.join(prefix, "bin", "hello"), nonce] + \
         (["observe"] if observe else [])
     rec = {"argv": argv, "env": env, "observe": observe, "nonce": nonce, "deadline_s": deadline_s,
@@ -505,6 +622,37 @@ def execute(exec_dir, build, prefix, runtime, nonce, observe, deadline_s, env_ch
     return rec
 
 
+def execute_under_gdb(exec_dir, build, prefix, runtime, nonce, deadline_s, gdb, env_change):
+    """mldr and the fixture under gdb in batch mode: where the first fatal signal stops it, x0
+    there, and gdb's view of the mappings. The output is gdb.out."""
+    env = base_env(prefix, runtime, env_change)
+    cmds = os.path.join(exec_dir, "gdb.cmds")
+    with open(cmds, "x") as f:
+        f.write(GDB_COMMANDS)
+    argv = limits() + [gdb["path"], "-nx", "-batch", "-x", cmds, "--args", build["artifacts"][MLDR]["path"],
+                       os.path.join(prefix, "bin", "hello"), nonce]
+    rec = {"argv": argv, "env": env, "nonce": nonce, "deadline_s": deadline_s, "started_utc": utc_now(), "gdb": gdb,
+           "observe": False, "stops": {}}
+    out_path = os.path.join(exec_dir, "gdb.out")
+    t0 = time.monotonic()
+    with open(out_path, "xb") as out:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, env=env,
+                                cwd=exec_dir, start_new_session=True)
+        try:
+            proc.wait(timeout=deadline_s)
+            timed_out = False
+        except subprocess.TimeoutExpired:
+            timed_out = True
+        kill_session(proc.pid)
+        proc.wait()
+    with open(out_path, "rb") as f:
+        text = f.read(STREAM_CAP).decode("utf-8", "replace")
+    rec.update({"exit": proc.returncode, "timed_out": timed_out, "seconds": round(time.monotonic() - t0, 3),
+                "output": out_path, "output_sha256": sha256_file(out_path), "stop": parse_gdb_stop(text),
+                "stdout_lines": text.splitlines()[:5000], "stderr_tail": ""})
+    return rec
+
+
 def tail(path, n=4000):
     with open(path, "rb") as f:
         f.seek(0, 2)
@@ -521,11 +669,69 @@ def parse_marker(lines, nonce):
         return {"ok": False, "why": "%d marker lines" % len(found)}
     m = found[0]
     res = {"nonce": m.group(1), "worker": int(m.group(2)), "other_thread": m.group(3) == "1",
-           "main_tid": int(m.group(4)), "worker_tid": int(m.group(5))}
+           "main_tid": int(m.group(4)), "worker_tid": int(m.group(5)), "osrelease": m.group(6)}
     res["ok"] = res["nonce"] == nonce
     if not res["ok"]:
         res["why"] = "nonce %r is not this execution's %r" % (res["nonce"], nonce)
     return res
+
+
+GDB_MAPPING = re.compile(r"^\s*0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S+)\s+(/.*?)\s*$", re.M)
+
+
+def parse_gdb_stop(text):
+    """The signal gdb stopped on, pc and x0 there, and 'info proc mappings' (file-backed only)."""
+    sig = re.search(r"^Program received signal (SIG[A-Z0-9]+)", text, re.M)
+    pc = re.search(r"^pc\s+0x([0-9a-f]+)", text, re.M)
+    x0 = re.search(r"^x0\s+0x([0-9a-f]+)", text, re.M)
+    maps = [{"start": int(m.group(1), 16), "end": int(m.group(2), 16), "offset": int(m.group(4), 16),
+             "perms": m.group(5), "path": m.group(6)} for m in GDB_MAPPING.finditer(text)]
+    return {"signal": sig.group(1) if sig else None, "pc": int(pc.group(1), 16) if pc else None,
+            "x0": int(x0.group(1), 16) if x0 else None, "mappings": maps}
+
+
+def judge_trap(stop, runtime):
+    """Whether a stop is the runtime's own minimum-host trap as hello.lock.json measured it: SIGTRAP
+    in the pinned libsystem_sim_kernel.dylib at the brk #1, with the major the check parsed from
+    kern.osrelease in x0 equal to the default release's."""
+    gate = LOCK["host_profiles"]["gate"]
+    want_path = os.path.join(runtime["tree"], gate["manifest_path"])
+    rec = {"signal": stop["signal"], "pc": stop["pc"], "x0": stop["x0"]}
+    at = [m for m in stop["mappings"] if stop["pc"] is not None and m["start"] <= stop["pc"] < m["end"]]
+    if at and os.path.isfile(at[0]["path"]):
+        offset = stop["pc"] - at[0]["start"] + at[0]["offset"]
+        with open(at[0]["path"], "rb") as f:
+            f.seek(offset)
+            word = f.read(4)
+        rec.update(file=at[0]["path"], file_offset=offset, file_sha256=sha256_file(at[0]["path"]),
+                   instruction=word[::-1].hex())
+    default_major = int(LOCK["host_profiles"]["default"]["kern_osrelease"].split(".")[0])
+    checks = {
+        "sigtrap": stop["signal"] == "SIGTRAP",
+        "in_pinned_gate_image": "file" in rec and os.path.realpath(rec["file"]) == os.path.realpath(want_path)
+        and rec["file_sha256"] == gate["sha256"] == runtime["manifest"].get(gate["manifest_path"], {}).get("sha256"),
+        "at_gate_offset": rec.get("file_offset") == gate["trap_offset"],
+        "gate_instruction": rec.get("instruction") == gate["trap_instruction"],
+        "gate_parsed_default_major": stop["x0"] == default_major,
+    }
+    return rec, checks
+
+
+def unimplemented_calls(paths):
+    """Fail-closed host exports an execution called, from the abort reasons it printed."""
+    names = set()
+    for path in paths:
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                names.update(UNIMPLEMENTED.findall(f.read(STREAM_CAP).decode("utf-8", "replace")))
+    return sorted(names)
+
+
+def read_capped(path):
+    if not os.path.exists(path):
+        return ""
+    with open(path, "rb") as f:
+        return f.read(STREAM_CAP).decode("utf-8", "replace")
 
 
 def parse_maps(text):
@@ -653,15 +859,27 @@ def judge_acceptance(rec, marker, binding):
     return checks
 
 
-def execution(run, name, label, build, runtime, fixture, observe, expect, env_change=None, omit=()):
+def execution(run, name, label, build, runtime, fixture, observe, expect, profile, env_change=None, omit=(),
+              gdb=None):
+    """One execution in its own directory, prefix and darlingserver, under the named host profile;
+    with gdb, under gdb (execute_under_gdb) instead."""
     exec_dir = new_dir(os.path.join(run, name))
     prefix, files = make_prefix(exec_dir, build, fixture["path"], omit)
     nonce = secrets.token_hex(8)
+    change = dict(profile_env(profile), **(env_change or {}))
+    deadline = LOCK["limits"]["deadline_seconds"]
     with Server(exec_dir, build, prefix) as server:
-        rec = execute(exec_dir, build, prefix, runtime, nonce, observe, LOCK["limits"]["deadline_seconds"], env_change)
+        if gdb is None:
+            rec = execute(exec_dir, build, prefix, runtime, nonce, observe, deadline, change)
+        else:
+            rec = execute_under_gdb(exec_dir, build, prefix, runtime, nonce, deadline, gdb, change)
+    outputs = [os.path.join(exec_dir, n) for n in ("stdout.log", "stderr.log", "gdb.out")]
     rec.update({"name": name, "label": label, "fixture": fixture["name"], "fixture_sha256": fixture["info"]["sha256"],
                 "prefix": prefix, "prefix_files": files, "omitted": list(omit), "server": server.record,
-                "expect": expect, "marker": parse_marker(rec["stdout_lines"], nonce)})
+                "expect": expect, "host_profile": profile, "marker": parse_marker(rec["stdout_lines"], nonce),
+                "unimplemented_called": unimplemented_calls(outputs),
+                "profile_announced": LOCK["host_profiles"]["experimental-darwin23"]["announcement"]
+                in read_capped(os.path.join(exec_dir, "stderr.log")) + read_capped(os.path.join(exec_dir, "gdb.out"))})
     return rec
 
 
@@ -670,19 +888,32 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--build-label", required=True)
+    r.add_argument("--host-profile", required=True, choices=PROFILES)
     args = ap.parse_args()
+    selected = args.host_profile
+    profiles = LOCK["host_profiles"]
 
     private = os.environ.get("ARM_HELLO_PRIVATE", LOCK["private"])
     run = new_dir(os.path.join(private, "exec", time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + "-" + secrets.token_hex(3)))
-    result = {"schema": 1, "kind": "arm-hello-execution", "started_utc": utc_now(), "run": run,
-              "scope": "libc/pthread loader bring-up of one C fixture; no Foundation, XPC, graphics or UI code is "
-                       "linked or executed"}
+    result = {"schema": 2, "kind": "arm-hello-execution", "started_utc": utc_now(), "run": run,
+              "scope": "libc/pthread loader bring-up of one C fixture under host profile %s; no Foundation, XPC, "
+                       "graphics or UI code is linked or called by the fixture" % selected,
+              "claims": "A pass means only that this fixture ran as checked below, under the named host profile on "
+                        "the recorded Linux host. It qualifies no runtime, Foundation, UI, graphics or Demoapp "
+                        "behaviour, and advertising a host version is not a passed ABI or functional gate."}
     out = os.path.join(run, "result.json")
     try:
         result["tool"] = tool_identity()
         result["reused_files"] = check_reused_files()
         build = verify_build(private, args.build_label)
         result["build"] = build
+        result["host_profile"] = {"selected": selected, "definition": profiles[selected],
+                                  "selected_kern_osrelease": profiles[selected]["kern_osrelease"],
+                                  "default": dict(profiles["default"], **default_release(build)),
+                                  "linux_host": linux_host(), "statement": profiles["statement"],
+                                  "gate": profiles["gate"]}
+        result["host_abi"] = verify_host_abi(build)
+        gdb = gdb_identity()
         runtime = verify_runtime(run)
         result["runtime"] = {k: v for k, v in runtime.items() if k != "manifest"}
         result["runtime"]["manifest_entries"] = len(runtime["manifest"])
@@ -707,26 +938,45 @@ def main():
         return 2
 
     hash_cache, execs = {}, {}
-    plan = [("a1", base, True, "accept", None, ()), ("a2", base, True, "accept", None, ()),
-            ("m43", mutant, False, "mutant", None, ()),
-            ("c-noroot", base, False, "reject", {"DYLD_ROOT_PATH": None}, ()),
-            ("c-nopthr", base, False, "reject", None, ("usr/lib/system/libsystem_pthread.dylib",)),
-            ("c-macos", macos, False, "reject", None, ())]
-    for name, fixture, observe, expect, env_change, omit in plan:
-        rec = execution(run, name, args.build_label, build, runtime, fixture, observe, expect, env_change, omit)
+    unknown = "experimental-darwin24"  # a profile name mldr must refuse
+    plan = [("a1", base, True, "accept", selected, None, (), None),
+            ("a2", base, True, "accept", selected, None, (), None),
+            ("m43", mutant, False, "mutant", selected, None, (), None),
+            ("c-darwin20", base, False, "reject", "default", None, (), None),
+            ("c-darwin20-gdb", base, False, "reject", "default", None, (), gdb),
+            ("c-badprofile", base, False, "reject", unknown, None, (), None),
+            ("c-noroot", base, False, "reject", selected, {"DYLD_ROOT_PATH": None}, (), None),
+            ("c-nopthr", base, False, "reject", selected, None, ("usr/lib/system/libsystem_pthread.dylib",), None),
+            ("c-macos", macos, False, "reject", selected, None, (), None)]
+    for name, fixture, observe, expect, profile, env_change, omit, tracer in plan:
+        rec = execution(run, name, args.build_label, build, runtime, fixture, observe, expect, profile, env_change,
+                        omit, tracer)
         if observe and "ready" in rec["stops"]:
             with open(rec["stops"]["ready"]["maps"]) as f:
                 images, count = parse_images(rec["stdout_lines"])
                 rec["images_reported"] = count
                 rec["binding"] = bind(f.read(), images, rec["prefix"], runtime, rec["prefix_files"], hash_cache)
         execs[name] = rec
-        print(json.dumps({"execution": name, "exit": rec["exit"], "timed_out": rec["timed_out"],
-                          "marker": rec["marker"], "seconds": rec["seconds"]}), flush=True)
+        print(json.dumps({"execution": name, "host_profile": profile, "exit": rec["exit"],
+                          "timed_out": rec["timed_out"], "marker": rec["marker"], "seconds": rec["seconds"],
+                          "unimplemented_called": rec["unimplemented_called"]}), flush=True)
     result["executions"] = execs
+
+    release = profiles[selected]["kern_osrelease"]
+    announced = selected != "default"  # the profile's stderr line appears exactly when one is selected
+
+    def profile_checks(rec):
+        return {"osrelease_is_profile_release": rec["marker"].get("osrelease") == release,
+                "profile_announcement_as_selected": rec["profile_announced"] is announced,
+                "no_unimplemented_call": not rec["unimplemented_called"]}
+
+    def no_marker(rec):
+        return not any(MARKER.match(l) for l in rec["stdout_lines"])
 
     checks = {}
     for name in ("a1", "a2"):
         checks[name] = judge_acceptance(execs[name], execs[name]["marker"], execs[name].get("binding"))
+        checks[name].update(profile_checks(execs[name]))
     m = execs["m43"]
     checks["m43"] = {
         "exit_1": m["exit"] == 1 and not m["timed_out"],
@@ -735,11 +985,22 @@ def main():
         "code_differs_only_in_worker_result": base["code"]["exit"] == 0 and mutant["code"]["exit"] == 0
         and mutation_only_in_worker_result(base["code"]["lines"], mutant["code"]["lines"]),
     }
+    checks["m43"].update(profile_checks(m))
     result["mutation"] = {"code_difference": code_difference(base["code"]["lines"], mutant["code"]["lines"])}
+    # the default profile: the unchanged runtime refuses this host identity at its own check
+    c = execs["c-darwin20"]
+    checks["c-darwin20"] = {"killed_by_sigtrap": c["exit"] == -signal.SIGTRAP and not c["timed_out"],
+                            "no_marker": no_marker(c), "no_profile_announcement": c["profile_announced"] is False}
+    g = execs["c-darwin20-gdb"]
+    g["trap"], checks["c-darwin20-gdb"] = judge_trap(g["stop"], runtime)
+    checks["c-darwin20-gdb"].update(no_marker=no_marker(g), not_timed_out=not g["timed_out"])
+    c = execs["c-badprofile"]
+    checks["c-badprofile"] = {"mldr_exit_1": c["exit"] == 1 and not c["timed_out"], "no_marker": no_marker(c),
+                              "reason_seen": "Unknown host profile '%s'" % unknown in c["stderr_tail"]}
     for name, needle in (("c-noroot", "DYLD_ROOT_PATH not set"), ("c-nopthr", "libsystem_pthread.dylib"),
                          ("c-macos", None)):
         c = execs[name]
-        checks[name] = {"nonzero_exit": c["exit"] != 0, "no_marker": not any(MARKER.match(l) for l in c["stdout_lines"]),
+        checks[name] = {"nonzero_exit": c["exit"] != 0, "no_marker": no_marker(c),
                         "reason_seen": needle is None or needle in c["stderr_tail"] + "\n".join(c["stdout_lines"])}
     checks["c-macos"]["preflight_refused"] = macos["preflight"].startswith("refused")
     # stale evidence: one acceptance run's output never satisfies the other's nonce

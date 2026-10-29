@@ -2,7 +2,8 @@
  * arm-hello fixture: create and join one pthread whose return value main checks.
  *
  * argv[1] is a nonce the harness chooses for each invocation. The marker line repeats it, so the
- * output of an earlier run cannot satisfy a later one.
+ * output of an earlier run cannot satisfy a later one. The marker also carries kern.osrelease as
+ * this process reads it with sysctlbyname, the value the runtime's host check reads too.
  *
  * With argv[2] == "observe" the program stops twice on stdin so the harness can read Linux /proc
  * state of the live process: once while the worker thread is running, and once after main has
@@ -12,12 +13,14 @@
  * Exit status: 0 only when the worker ran on another thread and returned 42; 1 otherwise; 3 or 4
  * when pthread_create or pthread_join fails.
  */
+#include <errno.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 #ifndef HELLO_WORKER_RESULT
@@ -90,8 +93,13 @@ int main(int argc, char **argv) {
     return 4;
   }
   long value = (long)(intptr_t)result;
-  printf("arm-hello nonce=%s worker=%ld other_thread=%d main_tid=%llu worker_tid=%llu\n", argc > 1 ? argv[1] : "",
-         value, job.other_thread, (unsigned long long)main_tid, (unsigned long long)job.tid);
+  char osrelease[64];
+  size_t osrelease_len = sizeof(osrelease);
+  if (sysctlbyname("kern.osrelease", osrelease, &osrelease_len, NULL, 0) != 0)
+    snprintf(osrelease, sizeof(osrelease), "error-%d", errno);
+  printf("arm-hello nonce=%s worker=%ld other_thread=%d main_tid=%llu worker_tid=%llu osrelease=%s\n",
+         argc > 1 ? argv[1] : "", value, job.other_thread, (unsigned long long)main_tid,
+         (unsigned long long)job.tid, osrelease);
   if (job.observe) {
     print_images();
     printf("arm-hello-ready\n");
