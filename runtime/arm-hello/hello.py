@@ -12,12 +12,16 @@ nothing of Darwin 23, so a run under it is never more than a run under that adve
 
 The TPIDRRO emulation (hello.lock.json host_experimental.tpidrro_emulation) is a separate opt-in
 experiment. Linux keeps TPIDRRO_EL0 at 0, where XNU keeps the thread's TSD base. In this mode
-Darling's SIGSEGV handler emulates that register at three pinned load sites in dyld_sim and libdyld,
-using the faulting thread's own base, and declines every other fault. With it on, the run adds a TLS
-fixture (two threads reading one __thread variable through __tlv_get_addr), executions without
-the emulation, and fault controls the emulation must decline; the result records its hit and
-decline counts and the time spent emulating. Every execution's environment also names the
-runtime root in IPHONE_SIMULATOR_ROOT (hello.lock.json launch_environment).
+Darling's SIGSEGV handler emulates that register at three pinned load sites in dyld_sim and libdyld
+and declines every other fault. mldr authenticates the two pinned files and binds each site to its
+image's live mapping before the mode is on (prebinding); the handler then accepts only those
+addresses while the kernel still reports the bound mapping there, and only with the TSD base of the
+Darwin thread mldr established for the faulting native thread. With it on, the run adds a TLS
+fixture (two threads reading one __thread variable through __tlv_get_addr), executions without the
+emulation, fault controls the emulation must decline, and a native probe of the emulation's
+decisions; the result records its hit and decline counts and the time spent in its checks. Every
+execution's environment also names the runtime root in IPHONE_SIMULATOR_ROOT (hello.lock.json
+launch_environment).
 
 One invocation writes one new directory, <private>/exec/<UTC>-<hex>/. Before anything executes it
 refuses unless:
@@ -48,14 +52,31 @@ file, offset and instruction, with the major it parsed in x0). An unknown profil
 refused by mldr. An execution that calls one of the fail-closed host exports fails. The exit status
 is 0 only when every check holds; result.json says which did not.
 
-With the TPIDRRO emulation on, every execution above runs with it, and these are added: the TLS
-fixture must exit 0 with distinct, stable per-thread addresses holding each thread's own value,
-emulated on both threads with distinct TSD bases; without the emulation the fixture must die by
-SIGSEGV, and under gdb stop at the pinned dyld_sim load with x8 = 0 and fault address 0x18; mldr
-must refuse an unknown mode name; and a NULL load, the fixture's own copy of the pinned words, a
-NULL TSD base and a base no thread ever had must each be declined for the expected reason and kill
-the process by SIGSEGV. Without IPHONE_SIMULATOR_ROOT the process must die where this Darling
-diverges from XNU (access(NULL) faults instead of failing with EFAULT).
+With the TPIDRRO emulation on, every execution above runs with it, and these are added:
+  * every emulated execution must show mldr prebinding both pinned images (their files under the
+    runtime root, with the pinned hashes) and all three sites at the pinned offsets, and every hit
+    at a prebound site, with the TSD base of the Darwin thread established for that native thread;
+    observed executions bind the prebound mappings to /proc/<pid>/maps and the files' hashes, and
+    the main thread's Darwin thread to host dyld's _main_thread symbol;
+  * the TLS fixture, observed while both threads are alive after all their __tlv_get_addr calls,
+    must exit 0 with distinct, stable per-thread addresses holding each thread's own value, every
+    TLV hit at libdyld's prebound site (the receipt's file, mapped where dyld reports libdyld with
+    its pinned UUID), on exactly the two Linux threads, each with its own TSD base and the Darwin
+    thread its own pthread_self names;
+  * without the emulation the fixture must die by SIGSEGV, and under gdb stop at the pinned dyld_sim
+    load with x8 = 0 and fault address 0x18; mldr must refuse an unknown mode name;
+  * fault controls (fixtures/fault.c), each after an emulated __tlv_get_addr on main (and on the
+    worker for the thread modes), must be declined for the expected reason and kill the process by
+    SIGSEGV: a NULL load; the fixture's own copy of the pinned words; dyld_sim's bytes as an
+    anonymous copy, a file copy, a second mapping of the genuine file and a writable mapping of it;
+    a NULL TSD base, a zeroed page, a page of nonzero slots, a copy of the thread's own TSD and the
+    main thread's live base; libdyld's bound page made writable, and replaced by an anonymous copy;
+  * the native probe (probe/tpidrro_probe.c, compiled for Linux from build L's patched sources)
+    must report every check this harness expects, in order, each holding: prebinding refusals,
+    positive emulations, the reviewer's counterexamples and the other refusals, and mapping
+    lifecycle changes; the runtime files must hash as pinned afterwards.
+Without IPHONE_SIMULATOR_ROOT the process must die where this Darling diverges from XNU
+(access(NULL) faults instead of failing with EFAULT).
 """
 import argparse
 import hashlib
@@ -85,6 +106,7 @@ with open(os.path.join(HERE, "hello.lock.json")) as f:
     LOCK = json.load(f)
 with open(os.path.join(BOOTSTRAP, "inputs.lock.json")) as f:
     CORE = json.load(f)
+SITE_NAMES = [s["name"] for s in LOCK["host_experimental"]["tpidrro_emulation"]["sites"]]
 
 SYSTEM_ROOT = "/Volumes/SystemRoot"  # Darling's vchroot exit path to the Linux root
 SOCKET = ".darlingserver.sock"
@@ -101,25 +123,35 @@ STREAM_CAP = 1 << 20  # bytes kept per stdout/stderr stream; the rest is counted
 MARKER = re.compile(r"^arm-hello nonce=(\S*) worker=(-?\d+) other_thread=(\d) main_tid=(\d+) worker_tid=(\d+) "
                     r"osrelease=(\S+)$")
 IMAGE = re.compile(r"^arm-hello-image (\d+) ([0-9a-f]{32}|none) 0x([0-9a-f]+) 0x([0-9a-f]+) (.*)$")
-TLS_MARKER = re.compile(r"^arm-hello-tls nonce=(\S*) main_tid=(\d+) worker_tid=(\d+) main_addr=0x([0-9a-f]+) "
-                        r"worker_addr=0x([0-9a-f]+) main_value=0x([0-9a-f]{16}) worker_value=0x([0-9a-f]{16}) "
-                        r"main_stable=(\d) worker_stable=(\d) rereads=(\d+)$")
+TLS_MARKER = re.compile(r"^arm-hello-tls nonce=(\S*) main_tid=(\d+) worker_tid=(\d+) main_self=0x([0-9a-f]+) "
+                        r"worker_self=0x([0-9a-f]+) main_addr=0x([0-9a-f]+) worker_addr=0x([0-9a-f]+) "
+                        r"main_value=0x([0-9a-f]{16}) worker_value=0x([0-9a-f]{16}) main_stable=(\d) worker_stable=(\d) "
+                        r"rereads=(\d+)$")
 FAULT_MARKER = re.compile(r"^arm-hello-fault nonce=\S* mode=\S+ survived$")
+FAULT_SETUP = re.compile(r"^arm-hello-fault-setup nonce=(\S*) mode=(\S+) tid=(\d+) (base|page)=0x([0-9a-f]+)$")
 PROFILE_VARIABLE = "__mldr_host_profile"
 PROFILES = ("default", "experimental-darwin23")
 EMULATION_VARIABLE = "__mldr_tpidrro_emulation"
 EMULATION = "experimental-tpidrro-fault-emulation"
 EMULATION_MODES = ("off", EMULATION)
 HEX = r"0x([0-9a-fA-F]+)"
-EMU_HIT = re.compile(r"^darling: tpidrro-emulation hit site=(\S+) tid=(\d+) tsd=%s pc=%s addr=%s image=%s$"
-                     % (HEX, HEX, HEX, HEX), re.M)
+EMU_HIT = re.compile(r"^darling: tpidrro-emulation hit site=(\S+) tid=(\d+) thread=%s tsd=%s pc=%s addr=%s image=%s$"
+                     % (HEX, HEX, HEX, HEX, HEX), re.M)
 EMU_DECLINED = re.compile(r"^darling: tpidrro-emulation declined reason=(\S+) signal=(\d+) code=(-?\d+) pc=%s addr=%s$"
                           % (HEX, HEX), re.M)
 EMU_SUMMARY = re.compile(r"^darling: tpidrro-emulation summary status=(-?\d+) hits=(\d+) (\S+)=(\d+) (\S+)=(\d+) "
                          r"(\S+)=(\d+) threads=(\d+) untracked=(\d+) declined=(\d+) emulate_ticks=(\d+) cntfrq=(\d+)$", re.M)
-EMU_THREAD = re.compile(r"^darling: tpidrro-emulation thread tid=(\d+) tsd=%s (\S+)=(\d+) (\S+)=(\d+) (\S+)=(\d+)$"
-                        % HEX, re.M)
+EMU_THREAD = re.compile(r"^darling: tpidrro-emulation thread tid=(\d+) thread=%s tsd=%s (\S+)=(\d+) (\S+)=(\d+) "
+                        r"(\S+)=(\d+)$" % (HEX, HEX), re.M)
 EMU_DECLINES = re.compile(r"^darling: tpidrro-emulation declines reason=(\S+) count=(\d+)$", re.M)
+EMU_PREBOUND_IMAGE = re.compile(r"^darling: tpidrro-emulation prebound image=(\S+) path=(\S+) sha256=([0-9a-f]{64}) "
+                                r"dev=(\d+):(\d+) inode=(\d+) base=0x([0-9a-f]+) vma=0x([0-9a-f]+)-0x([0-9a-f]+) "
+                                r"offset=0x0 perms=r-xp$", re.M)
+EMU_PREBOUND_SITE = re.compile(r"^darling: tpidrro-emulation prebound site=(\d+) image=(\S+) pc=0x([0-9a-f]+)$", re.M)
+EMU_NOT_PREBOUND = re.compile(r"^darling: tpidrro-emulation not prebound(?: image=(\S+) reason=(\S+)|: (.*))$", re.M)
+EMU_PREBOUND_COUNT = re.compile(r"; (\d+) of them prebound to authenticated runtime mappings;")
+PROBE_CHECK = re.compile(r"^probe-check name=(\S+) want=(\S*) got=(\S*) ok=([01])(?: (.*))?$")
+PROBE_SUMMARY = re.compile(r"^probe-summary checks=(\d+) failures=(\d+)$")
 UNIMPLEMENTED = re.compile(r"(\w+) is not implemented by this Darling host libsystem_kernel")
 GDB_COMMANDS = """set pagination off
 set confirm off
@@ -794,12 +826,14 @@ def judge_unemulated(stop, runtime):
 
 
 def parse_emulation(text):
-    """The TPIDRRO emulation's stderr lines: announcement, first hit per thread and site, declines,
-    and the exit summary with per-thread counts (written only when the process exits normally)."""
-    hits = [{"site": m.group(1), "tid": int(m.group(2)), "tsd": int(m.group(3), 16), "pc": int(m.group(4), 16),
-             "addr": int(m.group(5), 16), "image": int(m.group(6), 16)} for m in EMU_HIT.finditer(text)]
+    """The TPIDRRO emulation's stderr lines: mldr's prebinding, the announcement, first hit per thread
+    and site, declines, and the exit summary with per-thread counts (written only when the process
+    exits normally). Hits keep their order among the declines (pos, the offset in text)."""
+    hits = [{"site": m.group(1), "tid": int(m.group(2)), "thread": int(m.group(3), 16), "tsd": int(m.group(4), 16),
+             "pc": int(m.group(5), 16), "addr": int(m.group(6), 16), "image": int(m.group(7), 16), "pos": m.start()}
+            for m in EMU_HIT.finditer(text)]
     declined = [{"reason": m.group(1), "signal": int(m.group(2)), "code": int(m.group(3)), "pc": int(m.group(4), 16),
-                 "addr": int(m.group(5), 16)} for m in EMU_DECLINED.finditer(text)]
+                 "addr": int(m.group(5), 16), "pos": m.start()} for m in EMU_DECLINED.finditer(text)]
     summaries = EMU_SUMMARY.findall(text)
     summary = None
     if len(summaries) == 1:
@@ -808,31 +842,157 @@ def parse_emulation(text):
                    "threads": int(s[8]), "untracked": int(s[9]), "declined": int(s[10]), "emulate_ticks": int(s[11]),
                    "cntfrq": int(s[12])}
         summary["emulate_seconds"] = summary["emulate_ticks"] / summary["cntfrq"] if summary["cntfrq"] else None
-    threads = [{"tid": int(m.group(1)), "tsd": int(m.group(2), 16),
-                "sites": {m.group(3): int(m.group(4)), m.group(5): int(m.group(6)), m.group(7): int(m.group(8))}}
+    threads = [{"tid": int(m.group(1)), "thread": int(m.group(2), 16), "tsd": int(m.group(3), 16),
+                "sites": {m.group(4): int(m.group(5)), m.group(6): int(m.group(7)), m.group(8): int(m.group(9))}}
                for m in EMU_THREAD.finditer(text)]
+    prebound_images = [{"name": m.group(1), "path": m.group(2), "sha256": m.group(3),
+                        "dev": [int(m.group(4)), int(m.group(5))], "inode": int(m.group(6)), "base": int(m.group(7), 16),
+                        "vma": [int(m.group(8), 16), int(m.group(9), 16)]} for m in EMU_PREBOUND_IMAGE.finditer(text)]
+    prebound_sites = [{"site": int(m.group(1)), "image": m.group(2), "pc": int(m.group(3), 16)}
+                      for m in EMU_PREBOUND_SITE.finditer(text)]
+    not_prebound = [{"image": m.group(1), "reason": m.group(2) if m.group(1) else m.group(3)}
+                    for m in EMU_NOT_PREBOUND.finditer(text)]
+    count = EMU_PREBOUND_COUNT.findall(text)
     return {"announced": LOCK["host_experimental"]["tpidrro_emulation"]["announcement"] in text, "hits": hits,
             "declined": declined, "summary": summary, "summaries": len(summaries), "threads": threads,
             "declines": {m.group(1): int(m.group(2)) for m in EMU_DECLINES.finditer(text)},
+            "prebound_images": prebound_images, "prebound_sites": prebound_sites, "not_prebound": not_prebound,
+            "announced_prebound": int(count[0]) if len(count) == 1 else None,
             "any_line": "darling: tpidrro-emulation" in text}
 
 
-def emulated_images(hits, maps_text, binding):
-    """Each hit's image address against the process maps: it must be where a runtime file with the
-    pinned image's manifest path and hash is mapped from offset 0."""
+def maps_dev(text):
+    """/proc/<pid>/maps prints the device as hex major:minor."""
+    major, minor = text.split(":")
+    return [int(major, 16), int(minor, 16)]
+
+
+def prebound_site(e, name):
+    """The prebound site line and image line for the lock's site called name, or (None, None)."""
     pin = LOCK["host_experimental"]["tpidrro_emulation"]
-    site_image = {s["name"]: s["image"] for s in pin["sites"]}
-    maps = parse_maps(maps_text)
-    files = {f["path"]: f for f in binding["mapped_files"]}
-    out = []
-    for hit in hits:
-        image = pin["images"].get(site_image.get(hit["site"]), {})
-        at = [m for m in maps if m["start"] == hit["image"] and m["offset"] == 0 and m["path"].startswith("/")]
-        f = files.get(at[0]["path"], {}) if at else {}
-        out.append(dict(hit, mapped_path=at[0]["path"] if at else None, file_sha256=f.get("sha256"),
-                        ok=f.get("kind") == "runtime" and f.get("ok") is True
-                        and f.get("manifest_path") == image.get("manifest_path") and f.get("sha256") == image.get("sha256")))
+    index = [s["name"] for s in pin["sites"]].index(name)
+    image_name = pin["images"][pin["sites"][index]["image"]]["emulation_name"]
+    sites = [s for s in e["prebound_sites"] if s["site"] == index and s["image"] == image_name]
+    images = [i for i in e["prebound_images"] if i["name"] == image_name]
+    if len(sites) != 1 or len(images) != 1:
+        return None, None
+    return sites[0], images[0]
+
+
+def judge_prebinding(e, runtime, maps_text=None, binding=None):
+    """mldr's prebinding against the lock's pins and the receipt-verified runtime tree: each pinned
+    image authenticated once, as its file under the runtime root with the pinned hash, and each site
+    bound at that image's base plus its pinned load offset. With the maps of the live process, the
+    bound mapping must be the one the process has for that file then (range, r-xp, offset 0, device
+    and inode), and the file this harness hashed there the pinned one."""
+    pin = LOCK["host_experimental"]["tpidrro_emulation"]
+    names = sorted(img["emulation_name"] for img in pin["images"].values())
+    files_ok = len(e["prebound_images"]) == len(names)
+    for key, want in pin["images"].items():
+        got = [i for i in e["prebound_images"] if i["name"] == want["emulation_name"]]
+        path = os.path.realpath(os.path.join(runtime["tree"], want["manifest_path"]))
+        files_ok = files_ok and len(got) == 1 and got[0]["path"] == path and got[0]["sha256"] == want["sha256"] \
+            == runtime["manifest"].get(want["manifest_path"], {}).get("sha256") and got[0]["base"] == got[0]["vma"][0]
+    sites_ok = len(e["prebound_sites"]) == len(pin["sites"])
+    for site in pin["sites"]:
+        got, image = prebound_site(e, site["name"])
+        sites_ok = sites_ok and got is not None and got["pc"] == image["base"] + site["fault_offset"] \
+            and image["vma"][0] <= got["pc"] < image["vma"][1]
+    checks = {"prebound_every_pinned_image_once": sorted(i["name"] for i in e["prebound_images"]) == names,
+              "prebound_images_are_receipt_files": files_ok,
+              "prebound_every_site_at_pinned_offset": sites_ok,
+              "nothing_left_unbound": not e["not_prebound"],
+              "announced_every_site_prebound": e["announced_prebound"] == len(pin["sites"])}
+    if maps_text is not None:
+        maps = parse_maps(maps_text)
+        hashed = {f["path"]: f for f in (binding or {}).get("mapped_files", [])}
+        live = bool(e["prebound_images"])
+        for img in e["prebound_images"]:
+            at = [m for m in maps if m["path"] == img["path"] and m["offset"] == 0 and m["perms"] == "r-xp"]
+            live = live and len(at) == 1 and [at[0]["start"], at[0]["end"]] == img["vma"] \
+                and at[0]["inode"] == img["inode"] and maps_dev(at[0]["dev"]) == img["dev"]
+        checks["prebound_mappings_live_at_capture"] = live
+        checks["prebound_files_hashed_as_pinned_at_capture"] = bool(e["prebound_images"]) and all(
+            hashed.get(img["path"], {}).get("ok") is True and hashed[img["path"]]["sha256"] == img["sha256"]
+            for img in e["prebound_images"])
+    return checks
+
+
+def hits_at_prebound_sites(e):
+    """Every hit line names a prebound site: its pc is the bound pc and its image the bound base."""
+    ok = bool(e["hits"])
+    for hit in e["hits"]:
+        site, image = prebound_site(e, hit["site"]) if hit["site"] in SITE_NAMES else (None, None)
+        ok = ok and site is not None and hit["pc"] == site["pc"] and hit["image"] == image["base"]
+    return ok
+
+
+def own_tsd(record):
+    """A hit or thread line's base is its Darwin thread's own TSD (hello.lock.json tsd_offset)."""
+    return record["tsd"] == record["thread"] + LOCK["host_experimental"]["tpidrro_emulation"]["tsd_offset"]
+
+
+def identities_consistent(e):
+    """One Darwin thread and base per native thread, across its hit lines and its thread line, each
+    base that thread's own TSD, and no two native threads sharing either."""
+    seen = {}
+    for rec in e["hits"] + e["threads"]:
+        seen.setdefault(rec["tid"], set()).add((rec["thread"], rec["tsd"]))
+    pairs = [next(iter(v)) for v in seen.values() if len(v) == 1]
+    return bool(seen) and len(pairs) == len(seen) and all(own_tsd(r) for r in e["hits"] + e["threads"]) \
+        and len({p[0] for p in pairs}) == len(pairs) and len({p[1] for p in pairs}) == len(pairs)
+
+
+def host_dyld_main_thread(build, maps_text, prefix):
+    """Where host dyld's _main_thread is in this process: its symbol in build L's dyld (one N_SECT,
+    non-debug entry named __main_thread) relative to __TEXT, plus where the prefix's usr/lib/dyld
+    is mapped from offset 0. The main thread's Darwin thread, independently of mldr."""
+    with open(build["artifacts"][HOST_FILES["usr/lib/dyld"]]["path"], "rb") as f:
+        data = f.read()
+    value = macho_symbol(data, "__main_thread")
+    text = macho_text_vmaddr(data)
+    at = [m for m in parse_maps(maps_text) if m["path"] == os.path.join(prefix, "usr/lib/dyld") and m["offset"] == 0]
+    if value is None or text is None or len(at) != 1:
+        return None
+    return at[0]["start"] + value - text
+
+
+def macho_commands(data):
+    """(cmd, offset) of each load command of a thin 64-bit Mach-O."""
+    magic, ncmds = struct.unpack_from("<I", data, 0)[0], struct.unpack_from("<I", data, 16)[0]
+    if magic != 0xfeedfacf:
+        return []
+    out, p = [], 32
+    for _ in range(ncmds):
+        cmd, size = struct.unpack_from("<II", data, p)
+        out.append((cmd, p))
+        p += size
     return out
+
+
+def macho_text_vmaddr(data):
+    for cmd, p in macho_commands(data):
+        if cmd == 0x19 and data[p + 8:p + 24].rstrip(b"\0") == b"__TEXT":
+            return struct.unpack_from("<Q", data, p + 24)[0]
+    return None
+
+
+def macho_symbol(data, name):
+    """n_value of the single defined (N_SECT), non-debug symbol called name, or None."""
+    for cmd, p in macho_commands(data):
+        if cmd != 0x2:  # LC_SYMTAB
+            continue
+        symoff, nsyms, stroff, strsize = struct.unpack_from("<IIII", data, p + 8)
+        found = []
+        for i in range(nsyms):
+            strx, ntype, _sect, _desc, value = struct.unpack_from("<IBBHQ", data, symoff + 16 * i)
+            if ntype & 0xe0 or ntype & 0x0e != 0x0e or strx >= strsize:
+                continue
+            end = data.index(b"\0", stroff + strx)
+            if data[stroff + strx:end] == name.encode():
+                found.append(value)
+        return found[0] if len(found) == 1 else None
+    return None
 
 
 def tls_seed(nonce, role):
@@ -849,23 +1009,29 @@ def parse_tls_marker(lines, nonce):
     if len(found) != 1:
         return {"ok": False, "why": "%d marker lines" % len(found)}
     g = found[0].groups()
-    res = {"nonce": g[0], "main_tid": int(g[1]), "worker_tid": int(g[2]), "main_addr": int(g[3], 16),
-           "worker_addr": int(g[4], 16), "main_value": int(g[5], 16), "worker_value": int(g[6], 16),
-           "main_stable": g[7] == "1", "worker_stable": g[8] == "1", "rereads": int(g[9])}
+    res = {"nonce": g[0], "main_tid": int(g[1]), "worker_tid": int(g[2]), "main_self": int(g[3], 16),
+           "worker_self": int(g[4], 16), "main_addr": int(g[5], 16), "worker_addr": int(g[6], 16),
+           "main_value": int(g[7], 16), "worker_value": int(g[8], 16), "main_stable": g[9] == "1",
+           "worker_stable": g[10] == "1", "rereads": int(g[11])}
     res["ok"] = res["nonce"] == nonce
     if not res["ok"]:
         res["why"] = "nonce %r is not this execution's %r" % (res["nonce"], nonce)
     return res
 
 
-def judge_tls(rec):
+def judge_tls(rec, maps_text=None, main_thread=None):
+    """The TLS fixture's run. Observed (maps_text from the stop where both threads are alive after
+    every call), every __tlv_get_addr hit must also be at libdyld's prebound site, whose mapping is
+    the receipt's file where dyld reports libdyld with its pinned UUID, on exactly the marker's two
+    Linux threads, each with the Darwin thread its own pthread_self names and that thread's TSD."""
     m, e = rec["tls_marker"], rec["emulation"]
-    tlv = LOCK["host_experimental"]["tpidrro_emulation"]["sites"][2]["name"]
+    pin = LOCK["host_experimental"]["tpidrro_emulation"]
+    tlv = pin["sites"][2]["name"]
     per_tid = {t["tid"]: t for t in e["threads"]}
     both = [per_tid.get(m.get("main_tid")), per_tid.get(m.get("worker_tid"))]
     # each thread takes the address rereads + 2 times, each through __tlv_get_addr
     calls = m.get("rereads", 0) + 2
-    return {
+    checks = {
         "exit_0": rec["exit"] == 0 and not rec["timed_out"],
         "marker_nonce": m.get("ok") is True,
         "two_threads": m.get("main_tid") is not None and m.get("main_tid") != m.get("worker_tid"),
@@ -876,6 +1042,32 @@ def judge_tls(rec):
         "tlv_emulated_on_both_threads": all(t is not None and t["sites"].get(tlv, 0) >= calls for t in both),
         "distinct_tsd_bases": all(t is not None for t in both) and both[0]["tsd"] != both[1]["tsd"],
     }
+    if maps_text is None:
+        return checks
+    tlv_hits = [h for h in e["hits"] if h["site"] == tlv]
+    by_tid = {h["tid"]: h for h in tlv_hits}
+    site, image = prebound_site(e, tlv)
+    stop = rec["stops"].get("ready", {})
+    live_tids = {t["tid"] for t in stop.get("tasks", [])}
+    images = [i for i in rec.get("binding", {}).get("images", []) if i["path"].endswith("/" + "usr/lib/system/libdyld.dylib")]
+    uuid = pin["images"]["libdyld"]["uuid"].replace("-", "").lower()
+    checks.update({
+        "both_threads_live_at_capture": m.get("main_tid") in live_tids and m.get("worker_tid") in live_tids,
+        "tlv_hits_on_exactly_the_two_threads": len(tlv_hits) == 2
+        and set(by_tid) == {m.get("main_tid"), m.get("worker_tid")},
+        "tlv_hits_at_prebound_libdyld_site": site is not None and len(tlv_hits) == 2
+        and all(h["pc"] == site["pc"] and h["image"] == image["base"] for h in tlv_hits),
+        "libdyld_reported_at_prebound_base_with_pinned_uuid": site is not None and len(images) == 1
+        and images[0]["ok"] is True and images[0]["header"] == image["base"] and images[0]["uuid"] == uuid,
+        "tlv_hit_threads_are_pthread_self": len(tlv_hits) == 2
+        and by_tid.get(m.get("main_tid"), {}).get("thread") == m.get("main_self")
+        and by_tid.get(m.get("worker_tid"), {}).get("thread") == m.get("worker_self"),
+        "tlv_hit_bases_are_own_tsd": len(tlv_hits) == 2 and all(own_tsd(h) for h in tlv_hits)
+        and len({h["tsd"] for h in tlv_hits}) == 2,
+        "main_thread_is_host_dyld_main_thread": main_thread is not None
+        and by_tid.get(m.get("main_tid"), {}).get("thread") == main_thread,
+    })
+    return checks
 
 
 def unimplemented_calls(paths):
@@ -989,6 +1181,224 @@ def bind(maps_text, images, prefix, runtime, prefix_files, hash_cache):
             "runtime_files_bound": sum(1 for f in files if f["kind"] == "runtime" and f["ok"]),
             "prefix_files_bound": sum(1 for f in files if f["kind"] == "prefix" and f["ok"]),
             "images_bound": sum(1 for b in bound if b["ok"])}
+
+
+# ---- fault controls and the native probe ----------------------------------------------------------
+# fixtures/fault.c modes, the reason the emulation must decline each one's fault for, and the pinned
+# image whose offset the mode takes as its argument (hello.lock.json sites)
+FAULT_CONTROLS = [("null", "no_pinned_site", None), ("ownsite", "image_not_prebound", None),
+                  ("nobase", "no_tsd_base", None), ("badbase", "tsd_not_established", None),
+                  ("bogusbase", "tsd_not_established", None), ("forgedbase", "tsd_not_established", None),
+                  ("otherbase", "tsd_not_established", None), ("anonsite", "image_not_prebound", "dyld_sim"),
+                  ("filecopy", "image_not_prebound", "dyld_sim"), ("remap", "image_not_prebound", "dyld_sim"),
+                  ("writable", "image_not_prebound", "dyld_sim"), ("wprotect", "mapping_changed", "libdyld"),
+                  ("reuse", "mapping_changed", "libdyld")]
+THREAD_MODES = ("nobase", "badbase", "bogusbase", "forgedbase", "otherbase")
+FILE_COPY = "fault-dyld_sim-copy"  # what the filecopy mode writes in its working directory, the prefix
+
+
+def fault_argument(image):
+    """dyld_sim: the image offset of the first word of its first pinned sequence; libdyld: of its
+    pinned load."""
+    sites = LOCK["host_experimental"]["tpidrro_emulation"]["sites"]
+    if image == "dyld_sim":
+        return sites[0]["words"][0][0]
+    return "0x%x" % sites[2]["fault_offset"]
+
+
+def judge_fault(rec, mode, reason, runtime):
+    """One fault control: after the positive __tlv_get_addr hits on main (and, for the thread
+    modes, on the worker, which then printed the setup line), exactly one decline, for reason, where
+    the mode put the fault, and the process killed by SIGSEGV."""
+    e = rec["emulation"]
+    pin = LOCK["host_experimental"]["tpidrro_emulation"]
+    tlv_site, libdyld = prebound_site(e, SITE_NAMES[2])
+    tlv_hits = [h for h in e["hits"] if h["site"] == SITE_NAMES[2]]
+    setups = [m for m in (FAULT_SETUP.match(l) for l in rec["stdout_lines"]) if m]
+    setup = {"nonce": setups[0].group(1), "mode": setups[0].group(2), "tid": int(setups[0].group(3)),
+             "what": setups[0].group(4), "value": int(setups[0].group(5), 16)} if len(setups) == 1 else None
+    declined = e["declined"]
+    d = declined[0] if len(declined) == 1 else None
+    want_hits = 2 if mode in THREAD_MODES else 1
+    main = tlv_hits[0] if tlv_hits else None
+    checks = {
+        "killed_by_sigsegv": rec["exit"] == -signal.SIGSEGV and not rec["timed_out"],
+        "no_marker": not any(FAULT_MARKER.match(l) for l in rec["stdout_lines"]),
+        "emulation_announced": e["announced"],
+        "declined_once_for_%s" % reason: [x["reason"] for x in declined] == [reason],
+        "no_summary": e["summaries"] == 0,
+        "positive_tlv_hits_before_the_decline": len(tlv_hits) == want_hits and d is not None
+        and all(h["pos"] < d["pos"] and tlv_site is not None and h["pc"] == tlv_site["pc"]
+                and h["image"] == libdyld["base"] and own_tsd(h) for h in tlv_hits)
+        and main["tid"] == rec["pid"],
+        "setup_line": (setup is None and not setups) if mode in ("null", "ownsite")
+        else setup is not None and setup["nonce"] == rec["nonce"] and setup["mode"] == mode,
+    }
+    checks.update(judge_prebinding(e, runtime))
+    prebound_pcs = {s["pc"] for s in e["prebound_sites"]}
+    if mode in ("null", "ownsite"):
+        checks["fault_at_0x18_off_every_bound_site"] = d is not None and d["addr"] == 0x18 and d["pc"] not in prebound_pcs
+    elif mode in THREAD_MODES:
+        worker = tlv_hits[1] if len(tlv_hits) == 2 else None
+        checks["worker_hit_its_own_base_first"] = worker is not None and setup is not None and worker["tid"] == setup["tid"] \
+            and worker["tid"] != main["tid"] and worker["thread"] != main["thread"] and worker["tsd"] != main["tsd"]
+        checks["fault_at_bound_tlv_site"] = d is not None and tlv_site is not None and main is not None \
+            and d["pc"] == tlv_site["pc"] and d["addr"] == main["addr"]
+        if setup is not None and main is not None:
+            base, bases = setup["value"], {h["tsd"] for h in tlv_hits}
+            checks["base_as_the_mode_sets_it"] = {
+                "nobase": base == 0,
+                "otherbase": base == main["tsd"] and setup["tid"] != main["tid"],
+            }.get(mode, base != 0 and base % 4096 == 0 and base not in bases)
+        else:
+            checks["base_as_the_mode_sets_it"] = False
+    elif mode in ("anonsite", "filecopy", "remap", "writable"):
+        dyld_sim = [i for i in e["prebound_images"] if i["name"] == pin["images"]["dyld_sim"]["emulation_name"]]
+        checks["fault_at_the_copy_s_pinned_load"] = d is not None and setup is not None and d["addr"] == 0x18 \
+            and d["pc"] == setup["value"] + pin["sites"][0]["fault_offset"] and d["pc"] not in prebound_pcs \
+            and len(dyld_sim) == 1 and not dyld_sim[0]["vma"][0] <= setup["value"] < dyld_sim[0]["vma"][1]
+        if mode == "filecopy":
+            copy = rec.get("file_copy") or {}
+            checks["file_copy_is_byte_identical"] = copy.get("sha256") == pin["images"]["dyld_sim"]["sha256"]
+    else:
+        checks["fault_at_bound_tlv_site"] = d is not None and tlv_site is not None and d["pc"] == tlv_site["pc"] \
+            and main is not None and d["addr"] == main["addr"]
+        checks["changed_the_bound_site_s_page"] = setup is not None and tlv_site is not None and main is not None \
+            and setup["value"] == tlv_site["pc"] & ~0xfff and setup["tid"] == main["tid"]
+    return checks
+
+
+# The native probe's checks in the order it must print them, with the outcome each must have:
+# prebinding (genuine first), positive emulations, the reviewer's counterexamples at eb8ac475, the
+# other refusals, then mapping lifecycle changes. A name that is missing, extra or out of order fails.
+PROBE_CHECKS = [
+    ("prebind_genuine_mapped_once", "3:"),
+    ("prebind_nothing_mapped", "0:not_mapped,not_mapped"),
+    ("prebind_root_unset", "0:DYLD_ROOT_PATH_is_not_set"),
+    ("prebind_root_not_under_system_root", "0:DYLD_ROOT_PATH_is_not_under_/Volumes/SystemRoot"),
+    ("prebind_root_two_paths", "0:DYLD_ROOT_PATH_names_more_than_one_path"),
+    ("prebind_last_byte_changed_copies", "0:sha256,sha256"),
+    ("prebind_symlinks_out_of_root", "0:outside_runtime_root,outside_runtime_root"),
+    ("prebind_mapped_twice", "0:mapped_more_than_once,mapped_more_than_once"),
+    ("prebind_writable_mapping_only", "0:not_mapped,not_mapped"),
+    ("prebind_shared_mapping_only", "0:not_mapped,not_mapped"),
+    ("prebind_anonymous_copies_only", "0:not_mapped,not_mapped"),
+    ("refused_before_prebind", "image_not_prebound"),
+    ("prebind_genuine", "3"),
+    ("bound_site_0", "1"), ("bound_site_1", "1"), ("bound_site_2", "1"),
+    ("emulated_dyld_sim_site_0", "emulated"), ("emulated_dyld_sim_site_1", "emulated"), ("emulated_tlv", "emulated"),
+    ("emulated_tlv_second_thread", "emulated"),
+    ("anonymous_rw_image_copy", "image_not_prebound"),
+    ("unrelated_base_nonzero_self_slot", "tsd_not_established"),
+    ("unrelated_base_zero_self_slot", "tsd_not_established"),
+    ("si_code_accerr", "si_code"),
+    ("fault_address_not_computed", "address"),
+    ("anonymous_rx_image_copy", "image_not_prebound"),
+    ("identical_file_copy_mapped_rx", "image_not_prebound"),
+    ("genuine_file_mapped_again_rx", "image_not_prebound"),
+    ("genuine_file_mapped_rwx", "image_not_prebound"),
+    ("own_executable_words", "image_not_prebound"),
+    ("no_pinned_words", "no_pinned_site"),
+    ("one_word_past_the_load", "no_pinned_site"),
+    ("sigbus", "signal"),
+    ("context_fault_address_differs", "context"),
+    ("base_register_not_masked_tpidrro", "base_register"),
+    ("tlv_index_not_the_key", "index"),
+    ("forged_copy_of_own_tsd", "tsd_not_established"),
+    ("other_live_thread_base", "tsd_not_established"),
+    ("other_live_thread_base_tlv", "tsd_not_established"),
+    ("no_tsd_base", "no_tsd_base"),
+    ("no_established_thread", "no_established_thread"),
+    ("self_slot_names_another_thread", "bad_tsd_base"),
+    ("established_base_misaligned", "bad_tsd_base"),
+    ("forked_child", "other_process"),
+    ("unmapped_site_at", "-3"), ("unmapped", "no_pinned_site"),
+    ("anonymous_reuse_site_at", "-4"), ("anonymous_reuse", "mapping_changed"),
+    ("identical_file_copy_reuse_site_at", "-4"), ("identical_file_copy_reuse", "mapping_changed"),
+    ("genuine_page_mapped_back_site_at", "-4"), ("genuine_page_mapped_back", "mapping_changed"),
+    ("emulated_before_words_changed", "emulated"),
+    ("words_changed_site_at", "1"), ("words_changed_at_bound_site", "bound_site_words"),
+    ("dyld_sim_page_made_writable_site_at", "-4"), ("dyld_sim_page_made_writable", "mapping_changed"),
+]
+PROBE_EMULATION = "src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c"
+PROBE_MLDR = "src/startup/mldr/elfcalls"
+
+
+def native_probe(run, build, runtime):
+    """probe/tpidrro_probe.c compiled for Linux with build L's patched tpidrro_emulation.c and mldr
+    tpidrro.c (compiler on the lab's compile CPUs), run once under the lab limits in its own
+    directory. The runtime files are hashed again afterwards."""
+    out = new_dir(os.path.join(run, "p-native"))
+    work = new_dir(os.path.join(out, "work"))
+    src, include = build["source_dir"], os.path.join(HERE, "probe", "include")
+    mldr = os.path.join(src, PROBE_MLDR)
+    sources = {"probe/tpidrro_probe.c": os.path.join(HERE, "probe", "tpidrro_probe.c"),
+               PROBE_EMULATION: os.path.join(src, PROBE_EMULATION),
+               PROBE_MLDR + "/tpidrro.c": os.path.join(mldr, "tpidrro.c"),
+               PROBE_MLDR + "/tpidrro.h": os.path.join(mldr, "tpidrro.h"),
+               PROBE_MLDR + "/elfcalls.h": os.path.join(mldr, "elfcalls.h")}
+    for root, _dirs, files in os.walk(include):
+        for name in files:
+            path = os.path.join(root, name)
+            sources[os.path.relpath(path, HERE)] = path
+    cc = os.path.realpath(shutil.which("cc") or "/usr/bin/cc")
+    version = subprocess.run([cc, "--version"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lim = LOCK["limits"]
+    binary = os.path.join(out, "tpidrro-probe")
+    compile_argv = [shutil.which("taskset"), "-c", lim["compile_cpus"], shutil.which("prlimit"),
+                    "--as=%d" % lim["address_space_bytes"], "--", shutil.which("nice"), "-n", str(lim["nice"]), cc,
+                    "-std=gnu11", "-O2", "-Wall", "-D_GNU_SOURCE", "-I" + include, "-I" + mldr,
+                    '-DEMULATION_SOURCE="%s"' % sources[PROBE_EMULATION], sources["probe/tpidrro_probe.c"],
+                    sources[PROBE_MLDR + "/tpidrro.c"], "-o", binary, "-lpthread"]
+    rec = {"dir": out, "sources": {k: {"path": v, "sha256": sha256_file(v)} for k, v in sorted(sources.items())},
+           "compiler": {"path": cc, "sha256": sha256_file(cc),
+                        "version": version.stdout.decode("utf-8", "replace").splitlines()[:1]},
+           "compile": {"argv": compile_argv, "exit": run_logged(compile_argv, os.path.join(out, "compile.log"))}}
+    with open(os.path.join(out, "compile.log"), "rb") as f:
+        rec["compile"]["log_lines"] = f.read().decode("utf-8", "replace").splitlines()[1:]
+    rec["compile"]["warnings"] = sum(1 for l in rec["compile"]["log_lines"] if "warning:" in l)
+    if rec["compile"]["exit"] != 0:
+        return rec
+    rec["binary_sha256"] = sha256_file(binary)
+    argv = limits() + [binary, runtime["runtime_root"], work]
+    t0 = time.monotonic()
+    with open(os.path.join(out, "stdout.log"), "xb") as so, open(os.path.join(out, "stderr.log"), "xb") as se:
+        try:
+            res = subprocess.run(argv, stdout=so, stderr=se, cwd=out, timeout=LOCK["limits"]["deadline_seconds"])
+            code, timed_out = res.returncode, False
+        except subprocess.TimeoutExpired:
+            code, timed_out = None, True
+    text = read_capped(os.path.join(out, "stdout.log"))
+    checks = []
+    for line in text.splitlines():
+        m = PROBE_CHECK.match(line)
+        if m:
+            checks.append({"name": m.group(1), "want": m.group(2), "got": m.group(3), "ok": m.group(4) == "1",
+                           "detail": m.group(5) or ""})
+    summary = [PROBE_SUMMARY.match(l) for l in text.splitlines()]
+    summary = [m for m in summary if m]
+    pin = LOCK["host_experimental"]["tpidrro_emulation"]["images"]
+    rec.update({"argv": argv, "exit": code, "timed_out": timed_out, "seconds": round(time.monotonic() - t0, 3),
+                "stdout": os.path.join(out, "stdout.log"), "stdout_sha256": sha256_file(os.path.join(out, "stdout.log")),
+                "stderr": os.path.join(out, "stderr.log"), "stderr_sha256": sha256_file(os.path.join(out, "stderr.log")),
+                "checks": checks,
+                "summary": {"checks": int(summary[0].group(1)), "failures": int(summary[0].group(2))} if len(summary) == 1 else None,
+                "runtime_files_after": {k: sha256_file(os.path.join(runtime["tree"], v["manifest_path"])) for k, v in pin.items()}})
+    return rec
+
+
+def judge_probe(rec):
+    pin = LOCK["host_experimental"]["tpidrro_emulation"]["images"]
+    patched = LOCK["host_experimental"]["tpidrro_emulation"]["patched_sources"]
+    checks = rec.get("checks", [])
+    return {"compiled_without_warnings": rec["compile"]["exit"] == 0 and rec["compile"]["warnings"] == 0,
+            "exit_0": rec.get("exit") == 0 and rec.get("timed_out") is False,
+            "every_expected_check_in_order": [c["name"] for c in checks] == [n for n, _ in PROBE_CHECKS],
+            "every_check_wants_what_this_harness_expects": [c["want"] for c in checks] == [w for _, w in PROBE_CHECKS],
+            "every_check_held": bool(checks) and all(c["ok"] and c["got"] == c["want"] for c in checks),
+            "summary_counts_every_check": rec.get("summary") == {"checks": len(PROBE_CHECKS), "failures": 0},
+            "runtime_files_unchanged_after": rec.get("runtime_files_after") == {k: v["sha256"] for k, v in pin.items()},
+            "compiled_the_patched_sources": {k: rec.get("sources", {}).get(k, {}).get("sha256") for k in patched} == patched}
 
 
 # ---- the run ------------------------------------------------------------------------------------
@@ -1114,19 +1524,20 @@ def main():
         print(json.dumps({"refused": str(e), "result": out}))
         return 2
 
-    hash_cache, execs = {}, {}
+    hash_cache, execs, maps_texts = {}, {}, {}
     unknown = "experimental-darwin24"  # a profile name mldr must refuse
     unknown_mode = EMULATION + "-2"  # an emulation mode name mldr must refuse
     plan = [dict(name="a1", fixture=base, observe=True, expect="accept"),
             dict(name="a2", fixture=base, observe=True, expect="accept"),
             dict(name="m43", fixture=mutant, expect="mutant")]
     if emulated:
-        plan += [dict(name="t1", fixture=tls, expect="tls"),
+        plan += [dict(name="t1", fixture=tls, observe=True, expect="tls"),
                  dict(name="c-noemu", fixture=base, expect="reject", emulation="off"),
                  dict(name="c-noemu-gdb", fixture=base, expect="reject", emulation="off", gdb=gdb),
                  dict(name="c-badmode", fixture=base, expect="reject", emulation=unknown_mode)]
-        plan += [dict(name="c-" + mode, fixture=fault, expect="reject", args=(mode,))
-                 for mode in ("null", "ownsite", "nobase", "badbase")]
+        plan += [dict(name="c-" + mode, fixture=fault, expect="reject",
+                      args=(mode,) if image is None else (mode, fault_argument(image)))
+                 for mode, _reason, image in FAULT_CONTROLS]
     plan += [dict(name="c-darwin20", fixture=base, expect="reject", profile="default"),
              dict(name="c-darwin20-gdb", fixture=base, expect="reject", profile="default", gdb=gdb),
              dict(name="c-badprofile", fixture=base, expect="reject", profile=unknown),
@@ -1146,7 +1557,11 @@ def main():
             images, count = parse_images(rec["stdout_lines"])
             rec["images_reported"] = count
             rec["binding"] = bind(maps_text, images, rec["prefix"], runtime, rec["prefix_files"], hash_cache)
-            rec["emulated_images"] = emulated_images(rec["emulation"]["hits"], maps_text, rec["binding"])
+            rec["host_dyld_main_thread"] = host_dyld_main_thread(build, maps_text, rec["prefix"])
+            maps_texts[name] = maps_text
+        copy = os.path.join(rec["prefix"], FILE_COPY)
+        if os.path.isfile(copy):
+            rec["file_copy"] = {"path": copy, "sha256": sha256_file(copy)}
         execs[name] = rec
         print(json.dumps({"execution": name, "host_profile": profile, "tpidrro_emulation": mode, "exit": rec["exit"],
                           "timed_out": rec["timed_out"], "marker": rec["marker"], "seconds": rec["seconds"],
@@ -1154,6 +1569,10 @@ def main():
                           "declined": [d["reason"] for d in rec["emulation"]["declined"]],
                           "unimplemented_called": rec["unimplemented_called"]}), flush=True)
     result["executions"] = execs
+    if emulated:
+        result["native_probe"] = probe = native_probe(run, build, runtime)
+        print(json.dumps({"native_probe": probe["dir"], "exit": probe.get("exit"), "summary": probe.get("summary")}),
+              flush=True)
 
     release = profiles[selected]["kern_osrelease"]
     announced = selected != "default"  # the profile's stderr line appears exactly when one is selected
@@ -1164,9 +1583,11 @@ def main():
                 "no_unimplemented_call": not rec["unimplemented_called"]}
 
     def emulation_checks(rec, status):
-        """The emulation as selected: off leaves no line at all; on, the process exits through
-        sys_exit with status, every fault was emulated, and each counted thread had its own base.
-        Observed executions also bind each hit's image to the pinned file mapped there."""
+        """The emulation as selected: off leaves no line at all; on, mldr prebound every pinned
+        site, the process exits through sys_exit with status, every fault was emulated at a
+        prebound site, and each counted thread had one Darwin thread and its own TSD base.
+        Observed executions also bind the prebound mappings to the live maps and the files' hashes,
+        and the main thread's Darwin thread to host dyld's _main_thread."""
         e, s = rec["emulation"], rec["emulation"]["summary"]
         if not emulated:
             return {"no_emulation_lines": not e["any_line"]}
@@ -1176,10 +1597,15 @@ def main():
                   "emulation_threads_tracked": s is not None and s["untracked"] == 0 and s["threads"] == len(e["threads"]),
                   "emulation_counts_add_up": s is not None and s["hits"] == sum(s["sites"].values())
                   and all(sum(t["sites"][k] for t in e["threads"]) == v for k, v in s["sites"].items()),
-                  "emulation_thread_bases_nonzero": bool(e["threads"]) and all(t["tsd"] != 0 for t in e["threads"])}
+                  "emulation_thread_bases_nonzero": bool(e["threads"]) and all(t["tsd"] != 0 for t in e["threads"]),
+                  "hits_at_prebound_sites": hits_at_prebound_sites(e),
+                  "one_darwin_thread_and_own_tsd_per_native_thread": identities_consistent(e)}
+        checks.update(judge_prebinding(e, runtime, maps_texts.get(rec["name"]), rec.get("binding")))
         if rec.get("observe"):
-            checks["emulated_images_are_pinned_files"] = bool(rec.get("emulated_images")) and all(
-                h["ok"] for h in rec["emulated_images"])
+            main = [r for r in e["hits"] + e["threads"] if r["tid"] == rec["pid"]]
+            checks["maps_captured"] = rec["name"] in maps_texts
+            checks["main_thread_is_host_dyld_main_thread"] = bool(main) and rec.get("host_dyld_main_thread") is not None \
+                and all(r["thread"] == rec["host_dyld_main_thread"] for r in main)
         return checks
 
     def no_marker(rec):
@@ -1206,7 +1632,7 @@ def main():
     result["mutation"] = {"code_difference": code_difference(base["code"]["lines"], mutant["code"]["lines"])}
     if emulated:
         t = execs["t1"]
-        checks["t1"] = judge_tls(t)
+        checks["t1"] = judge_tls(t, maps_texts.get("t1", ""), t.get("host_dyld_main_thread"))
         checks["t1"].update(no_unimplemented_call=not t["unimplemented_called"],
                             profile_announcement_as_selected=t["profile_announced"] is announced)
         checks["t1"].update(emulation_checks(t, 0))
@@ -1221,16 +1647,10 @@ def main():
         checks["c-badmode"] = {"mldr_exit_1": c["exit"] == 1 and not c["timed_out"], "no_marker": no_marker(c),
                                "reason_seen": "Unknown TPIDRRO emulation mode '%s'" % unknown_mode in c["stderr_tail"],
                                "no_emulation_lines": not c["emulation"]["any_line"]}
-        for mode, reason in (("null", "no_pinned_site"), ("ownsite", "image"), ("nobase", "no_tsd_base"),
-                             ("badbase", "bad_tsd_base")):
-            c = execs["c-" + mode]
-            declined = c["emulation"]["declined"]
-            checks["c-" + mode] = {"killed_by_sigsegv": killed_by(c, signal.SIGSEGV), "no_marker": no_marker(c),
-                                   "emulation_announced": c["emulation"]["announced"],
-                                   "declined_once_for_%s" % reason: [d["reason"] for d in declined] == [reason],
-                                   "no_summary": c["emulation"]["summaries"] == 0}
-            if mode in ("null", "ownsite"):
-                checks["c-" + mode]["fault_address_0x18"] = [d["addr"] for d in declined] == [0x18]
+        for mode, reason, _image in FAULT_CONTROLS:
+            checks["c-" + mode] = judge_fault(execs["c-" + mode], mode, reason, runtime)
+            checks["c-" + mode]["no_marker"] = no_marker(execs["c-" + mode])
+        checks["p-native"] = judge_probe(result["native_probe"])
         c = execs["k-nosimroot"]
         checks["k-nosimroot"] = {"killed_by_sigsegv": killed_by(c, signal.SIGSEGV), "no_marker": no_marker(c),
                                  "declined_once_at_null_address": [(d["reason"], d["addr"]) for d in c["emulation"]["declined"]]
@@ -1256,7 +1676,9 @@ def main():
                        "a2_output_rejected_for_a1_nonce": parse_marker(execs["a2"]["stdout_lines"], execs["a1"]["nonce"])["ok"] is False}
     result["measurements"] = {
         "statement": "Counts and times the emulation wrote at exit and wall-clock seconds per execution, as measured "
-                     "on this host; not a performance claim and not native parity.",
+                     "on this host; not a performance claim and not native parity. emulate_ticks counts CNTVCT_EL0 "
+                     "ticks inside the handler's checks for faults it emulated, from entry to the decision; signal "
+                     "delivery and return are not in it.",
         "executions": {n: {"seconds": e["seconds"], "exit": e["exit"], "emulation_summary": e["emulation"]["summary"],
                            "emulation_threads": e["emulation"]["threads"], "declined": e["emulation"]["declined"]}
                        for n, e in execs.items()}}

@@ -354,41 +354,93 @@ class HostProfile(unittest.TestCase):
         self.assertFalse({r.lstrip("_") for r in removed} & set(abi["fail_closed"]["names"]))
 
 
-class TpidrroEmulation(unittest.TestCase):
-    """The emulation switch, its stderr lines (as measured on build h13), the TLS fixture's checks and
+ANNOUNCEMENT = ("darling: experimental-tpidrro-fault-emulation on: TPIDRRO_EL0 is emulated only at 3 pinned sites in "
+                "dyld_sim BA544D9A-46AB-3C59-A00F-ABA1479D2079 (+0x35410, +0x3543c) and libdyld "
+                "2B7568E6-5EEE-33E0-B471-2FDAAE4FF448 (+0x15674), inside sigexc_handler; 3 of them prebound to "
+                "authenticated runtime mappings; every other signal is handled as before")
+PREBOUND = [
+    "darling: tpidrro-emulation prebound image=dyld_sim path=%(dyld_sim)s "
+    "sha256=13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf dev=8:1 inode=8655128 base=0x500000000 "
+    "vma=0x500000000-0x500050000 offset=0x0 perms=r-xp",
+    "darling: tpidrro-emulation prebound site=0 image=dyld_sim pc=0x500035410",
+    "darling: tpidrro-emulation prebound site=1 image=dyld_sim pc=0x50003543c",
+    "darling: tpidrro-emulation prebound image=libdyld.dylib path=%(libdyld)s "
+    "sha256=4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674 dev=8:1 inode=8655137 base=0x508000000 "
+    "vma=0x508000000-0x50802c000 offset=0x0 perms=r-xp",
+    "darling: tpidrro-emulation prebound site=2 image=libdyld.dylib pc=0x508015674"]
+HIT_A = ("darling: tpidrro-emulation hit site=dyld_sim:_os_unfair_lock_assert_not_owner tid=%(main)d thread=0x200149E00 "
+         "tsd=0x200149EE0 pc=0x50003543C addr=0x18 image=0x500000000")
+HIT_B = ("darling: tpidrro-emulation hit site=dyld_sim:_os_unfair_lock_assert_owner tid=%(main)d thread=0x200149E00 "
+         "tsd=0x200149EE0 pc=0x500035410 addr=0x18 image=0x500000000")
+HIT_TLV = ("darling: tpidrro-emulation hit site=libdyld:__tlv_get_addr tid=%(tid)d thread=0x%(thread)X tsd=0x%(tsd)X "
+           "pc=0x508015674 addr=0x810 image=0x508000000")
+
+
+class RuntimeTree(unittest.TestCase):
+    """A runtime tree with the two pinned files' manifest paths (their bytes do not matter here: the
+    manifest gives the pinned hashes) and mldr's prebound lines naming them."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="hello-runtime-")
+        pin = hello.LOCK["host_experimental"]["tpidrro_emulation"]["images"]
+        self.paths = {}
+        for key, img in pin.items():
+            path = os.path.join(self.tmp, img["manifest_path"])
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            open(path, "wb").close()
+            self.paths[key] = os.path.realpath(path)
+        self.runtime = {"tree": self.tmp, "manifest": {img["manifest_path"]: {"sha256": img["sha256"]}
+                                                       for img in pin.values()}}
+        self.prebound = "\n".join(PREBOUND) % {"dyld_sim": self.paths["dyld_sim"], "libdyld": self.paths["libdyld"]}
+        self.prefix = "/x/exec/a1/p"
+        self.maps = "\n".join([
+            "200000000-20013c000 r-xp 00000000 08:01 4552431 %s/usr/lib/dyld" % self.prefix,
+            "500000000-500050000 r-xp 00000000 08:01 8655128 %s" % self.paths["dyld_sim"],
+            "500050000-500058000 r--p 00050000 08:01 8655128 %s" % self.paths["dyld_sim"],
+            "508000000-50802c000 r-xp 00000000 08:01 8655137 %s" % self.paths["libdyld"]]) + "\n"
+        self.binding = {"mapped_files": [{"path": self.paths[k], "sha256": pin[k]["sha256"], "kind": "runtime",
+                                          "ok": True} for k in pin],
+                        "images": [{"index": 8, "uuid": "2b7568e65eee33e0b4712fdaae4ff448", "header": 0x508000000,
+                                    "slide": 0x508000000, "ok": True,
+                                    "path": "/Volumes/SystemRoot" + self.paths["libdyld"]}]}
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+
+class TpidrroEmulation(RuntimeTree):
+    """The emulation switch, its stderr lines (as measured on build h15), the TLS fixture's checks and
     the fault the runtime takes without the emulation."""
 
-    # dev/20261029T154446Z-tls1 (build h13), stdout then stderr
-    TLS_OUT = ("arm-hello-tls nonce=n-tls1 main_tid=667299 worker_tid=667312 main_addr=0x525012a40 "
-               "worker_addr=0x525012a50 main_value=0x78338e3696e06501 worker_value=0x78338b3696e05fe8 "
-               "main_stable=1 worker_stable=1 rereads=64")
-    TLS_ERR = "\n".join([
-        "darling: experimental host profile experimental-darwin23: kern.osrelease answers 23.0.0; this is not a Darwin 23 kernel",
-        "darling: experimental-tpidrro-fault-emulation on: TPIDRRO_EL0 is emulated only at 3 pinned sites in dyld_sim "
-        "BA544D9A-46AB-3C59-A00F-ABA1479D2079 (+0x35410, +0x3543c) and libdyld 2B7568E6-5EEE-33E0-B471-2FDAAE4FF448 "
-        "(+0x15674), inside sigexc_handler; every other signal is handled as before",
-        "darling: tpidrro-emulation hit site=dyld_sim:_os_unfair_lock_assert_not_owner tid=667299 tsd=0x200149F60 "
-        "pc=0x50003543C addr=0x18 image=0x500000000",
-        "darling: tpidrro-emulation hit site=dyld_sim:_os_unfair_lock_assert_owner tid=667299 tsd=0x200149F60 "
-        "pc=0x500035410 addr=0x18 image=0x500000000",
-        "darling: tpidrro-emulation hit site=libdyld:__tlv_get_addr tid=667299 tsd=0x200149F60 pc=0x508015674 addr=0x810 "
-        "image=0x508000000",
-        "darling: tpidrro-emulation hit site=libdyld:__tlv_get_addr tid=667312 tsd=0xEE502E7DE0E0 pc=0x508015674 "
-        "addr=0x810 image=0x508000000",
+    # dev/20261029T170628Z-tls2 (build h15, observed), stdout then stderr
+    TLS_OUT = ("arm-hello-tls nonce=n-tls2 main_tid=775116 worker_tid=775117 main_self=0x200149e00 "
+               "worker_self=0xf2ae06d0e000 main_addr=0x525013680 worker_addr=0x525013690 main_value=0x7830263696dd7e72 "
+               "worker_value=0x7830253696dd7cbf main_stable=1 worker_stable=1 rereads=64")
+    TLS_ERR_REST = [
+        HIT_A % {"main": 775116}, HIT_B % {"main": 775116},
+        HIT_TLV % {"tid": 775116, "thread": 0x200149E00, "tsd": 0x200149EE0},
+        HIT_TLV % {"tid": 775117, "thread": 0xF2AE06D0E000, "tsd": 0xF2AE06D0E0E0},
         "darling: tpidrro-emulation summary status=0 hits=374 dyld_sim:_os_unfair_lock_assert_owner=121 "
         "dyld_sim:_os_unfair_lock_assert_not_owner=121 libdyld:__tlv_get_addr=132 threads=2 untracked=0 declined=0 "
-        "emulate_ticks=691864 cntfrq=1000000000",
-        "darling: tpidrro-emulation thread tid=667299 tsd=0x200149F60 dyld_sim:_os_unfair_lock_assert_owner=121 "
-        "dyld_sim:_os_unfair_lock_assert_not_owner=121 libdyld:__tlv_get_addr=66",
-        "darling: tpidrro-emulation thread tid=667312 tsd=0xEE502E7DE0E0 dyld_sim:_os_unfair_lock_assert_owner=0 "
-        "dyld_sim:_os_unfair_lock_assert_not_owner=0 libdyld:__tlv_get_addr=66"])
-    # dev/20261029T154448Z-f-nobase (build h13)
+        "emulate_ticks=1897104 cntfrq=1000000000",
+        "darling: tpidrro-emulation thread tid=775116 thread=0x200149E00 tsd=0x200149EE0 "
+        "dyld_sim:_os_unfair_lock_assert_owner=121 dyld_sim:_os_unfair_lock_assert_not_owner=121 libdyld:__tlv_get_addr=66",
+        "darling: tpidrro-emulation thread tid=775117 thread=0xF2AE06D0E000 tsd=0xF2AE06D0E0E0 "
+        "dyld_sim:_os_unfair_lock_assert_owner=0 dyld_sim:_os_unfair_lock_assert_not_owner=0 libdyld:__tlv_get_addr=66"]
+    # dev/20261029T170655Z-f2-nobase (build h15)
     NOBASE_ERR = "darling: tpidrro-emulation declined reason=no_tsd_base signal=11 code=1 pc=0x508015674 addr=0x810"
 
-    def tls_record(self, out=None, err=None):
-        rec = {"exit": 0, "timed_out": False, "tls_marker": hello.parse_tls_marker([out or self.TLS_OUT], "n-tls1"),
-               "emulation": hello.parse_emulation(err or self.TLS_ERR)}
-        return rec
+    def tls_err(self):
+        return "\n".join(["darling: experimental host profile experimental-darwin23: kern.osrelease answers 23.0.0; "
+                          "this is not a Darwin 23 kernel", self.prebound, ANNOUNCEMENT] + self.TLS_ERR_REST)
+
+    def tls_record(self, out=None, err=None, live=(775116, 775117)):
+        return {"exit": 0, "timed_out": False, "tls_marker": hello.parse_tls_marker([out or self.TLS_OUT], "n-tls2"),
+                "emulation": hello.parse_emulation(err or self.tls_err()), "binding": self.binding,
+                "stops": {"ready": {"tasks": [{"tid": t, "comm": "hello", "state": "S"} for t in live]}}}
+
+    def observed(self, rec, maps=None, main_thread=0x200149E00):
+        return hello.judge_tls(rec, self.maps if maps is None else maps, main_thread)
 
     def test_emulation_selection(self):
         self.assertEqual(hello.emulation_env("off"), {})
@@ -403,46 +455,311 @@ class TpidrroEmulation(unittest.TestCase):
                          hello.base_env("/p", {"runtime_root": "/x/RuntimeRoot"}, {"IPHONE_SIMULATOR_ROOT": None}))
 
     def test_measured_lines_parsed(self):
-        e = hello.parse_emulation(self.TLS_ERR)
+        e = hello.parse_emulation(self.tls_err())
         self.assertTrue(e["announced"])
+        self.assertEqual(e["announced_prebound"], 3)
         self.assertEqual(len(e["hits"]), 4)
-        self.assertEqual(e["hits"][3], {"site": "libdyld:__tlv_get_addr", "tid": 667312, "tsd": 0xEE502E7DE0E0,
-                                        "pc": 0x508015674, "addr": 0x810, "image": 0x508000000})
+        hit = dict(e["hits"][3])
+        hit.pop("pos")
+        self.assertEqual(hit, {"site": "libdyld:__tlv_get_addr", "tid": 775117, "thread": 0xF2AE06D0E000,
+                               "tsd": 0xF2AE06D0E0E0, "pc": 0x508015674, "addr": 0x810, "image": 0x508000000})
         s = e["summary"]
         self.assertEqual((s["status"], s["hits"], s["threads"], s["untracked"], s["declined"]), (0, 374, 2, 0, 0))
         self.assertEqual(s["sites"]["libdyld:__tlv_get_addr"], 132)
-        self.assertAlmostEqual(s["emulate_seconds"], 0.000691864)
-        self.assertEqual([(t["tid"], t["tsd"]) for t in e["threads"]], [(667299, 0x200149F60), (667312, 0xEE502E7DE0E0)])
+        self.assertAlmostEqual(s["emulate_seconds"], 0.001897104)
+        self.assertEqual([(t["tid"], t["thread"], t["tsd"]) for t in e["threads"]],
+                         [(775116, 0x200149E00, 0x200149EE0), (775117, 0xF2AE06D0E000, 0xF2AE06D0E0E0)])
         self.assertEqual(e["declined"], [])
+        self.assertEqual([(i["name"], i["dev"], i["inode"], i["base"], i["vma"]) for i in e["prebound_images"]],
+                         [("dyld_sim", [8, 1], 8655128, 0x500000000, [0x500000000, 0x500050000]),
+                          ("libdyld.dylib", [8, 1], 8655137, 0x508000000, [0x508000000, 0x50802c000])])
+        self.assertEqual([(x["site"], x["pc"]) for x in e["prebound_sites"]],
+                         [(0, 0x500035410), (1, 0x50003543c), (2, 0x508015674)])
+        self.assertEqual(e["not_prebound"], [])
 
     def test_declined_fault_parsed_without_summary(self):
         e = hello.parse_emulation(self.NOBASE_ERR)
-        self.assertEqual(e["declined"], [{"reason": "no_tsd_base", "signal": 11, "code": 1, "pc": 0x508015674,
-                                          "addr": 0x810}])
+        self.assertEqual([dict(d, pos=0) for d in e["declined"]],
+                         [{"reason": "no_tsd_base", "signal": 11, "code": 1, "pc": 0x508015674, "addr": 0x810, "pos": 0}])
         self.assertEqual((e["summary"], e["summaries"], e["announced"], e["any_line"]), (None, 0, False, True))
         self.assertFalse(hello.parse_emulation("hello\n")["any_line"])
+        self.assertEqual(hello.parse_emulation("darling: tpidrro-emulation not prebound image=dyld_sim reason=not_mapped\n"
+                                               "darling: tpidrro-emulation not prebound: DYLD_ROOT_PATH is not set")
+                         ["not_prebound"], [{"image": "dyld_sim", "reason": "not_mapped"},
+                                            {"image": None, "reason": "DYLD_ROOT_PATH is not set"}])
 
     def test_tls_seed_is_the_fixtures(self):
-        # the values fixtures/tls.c computed in the simulator process for nonce n-tls1
-        self.assertEqual(hello.tls_seed("n-tls1", 1), 0x78338e3696e06501)
-        self.assertEqual(hello.tls_seed("n-tls1", 2), 0x78338b3696e05fe8)
+        # the values fixtures/tls.c computed in the simulator process for nonce n-tls2
+        self.assertEqual(hello.tls_seed("n-tls2", 1), 0x7830263696dd7e72)
+        self.assertEqual(hello.tls_seed("n-tls2", 2), 0x7830253696dd7cbf)
 
     def test_measured_tls_run_accepted(self):
         checks = hello.judge_tls(self.tls_record())
         self.assertTrue(all(checks.values()), checks)
+        checks = self.observed(self.tls_record())
+        self.assertTrue(all(checks.values()), checks)
+        self.assertIn("tlv_hit_threads_are_pthread_self", checks)
 
     def test_tls_failures_rejected(self):
-        same = self.TLS_OUT.replace("worker_addr=0x525012a50", "worker_addr=0x525012a40")
+        same = self.TLS_OUT.replace("worker_addr=0x525013690", "worker_addr=0x525013680")
         self.assertFalse(hello.judge_tls(self.tls_record(out=same))["distinct_addresses"])
-        swapped = self.TLS_OUT.replace("main_value=0x78338e3696e06501", "main_value=0x78338b3696e05fe8")
+        swapped = self.TLS_OUT.replace("main_value=0x7830263696dd7e72", "main_value=0x7830253696dd7cbf")
         self.assertFalse(hello.judge_tls(self.tls_record(out=swapped))["main_holds_own_value"])
         unstable = self.TLS_OUT.replace("worker_stable=1", "worker_stable=0")
         self.assertFalse(hello.judge_tls(self.tls_record(out=unstable))["stable_across_yields"])
-        one_base = self.TLS_ERR.replace("tsd=0xEE502E7DE0E0", "tsd=0x200149F60")
+        one_base = self.tls_err().replace("tsd=0xF2AE06D0E0E0", "tsd=0x200149EE0")
         self.assertFalse(hello.judge_tls(self.tls_record(err=one_base))["distinct_tsd_bases"])
-        main_only = "\n".join(l for l in self.TLS_ERR.splitlines() if "tid=667312" not in l)
+        main_only = "\n".join(l for l in self.tls_err().splitlines() if "tid=775117" not in l)
         self.assertFalse(hello.judge_tls(self.tls_record(err=main_only))["tlv_emulated_on_both_threads"])
-        self.assertFalse(hello.judge_tls(self.tls_record(out=self.TLS_OUT.replace("n-tls1", "n-other")))["marker_nonce"])
+        self.assertFalse(hello.judge_tls(self.tls_record(out=self.TLS_OUT.replace("n-tls2", "n-other")))["marker_nonce"])
+
+    def test_observed_tls_failures_rejected(self):
+        self.assertFalse(self.observed(self.tls_record(live=(775116,)))["both_threads_live_at_capture"])
+        elsewhere = self.tls_err().replace("tid=775117 thread=0xF2AE06D0E000 tsd=0xF2AE06D0E0E0 pc=0x508015674",
+                                           "tid=775117 thread=0xF2AE06D0E000 tsd=0xF2AE06D0E0E0 pc=0x508015678")
+        self.assertFalse(self.observed(self.tls_record(err=elsewhere))["tlv_hits_at_prebound_libdyld_site"])
+        other_image = self.tls_err().replace("addr=0x810 image=0x508000000", "addr=0x810 image=0x509000000", 1)
+        self.assertFalse(self.observed(self.tls_record(err=other_image))["tlv_hits_at_prebound_libdyld_site"])
+        not_self = self.TLS_OUT.replace("worker_self=0xf2ae06d0e000", "worker_self=0xf2ae06d0f000")
+        self.assertFalse(self.observed(self.tls_record(out=not_self))["tlv_hit_threads_are_pthread_self"])
+        third = self.tls_err() + "\n" + HIT_TLV % {"tid": 775118, "thread": 0xE000, "tsd": 0xE0E0}
+        self.assertFalse(self.observed(self.tls_record(err=third))["tlv_hits_on_exactly_the_two_threads"])
+        not_own = self.tls_err().replace("thread=0xF2AE06D0E000 tsd=0xF2AE06D0E0E0", "thread=0xF2AE06D0E000 tsd=0xF2AE06D0E1E0")
+        self.assertFalse(self.observed(self.tls_record(err=not_own))["tlv_hit_bases_are_own_tsd"])
+        self.assertFalse(self.observed(self.tls_record(), main_thread=0x200149F00)["main_thread_is_host_dyld_main_thread"])
+        self.assertFalse(self.observed(self.tls_record(), main_thread=None)["main_thread_is_host_dyld_main_thread"])
+        rec = self.tls_record()
+        rec["binding"] = dict(self.binding, images=[dict(self.binding["images"][0], uuid="0" * 32)])
+        self.assertFalse(self.observed(rec)["libdyld_reported_at_prebound_base_with_pinned_uuid"])
+        rec["binding"] = dict(self.binding, images=[dict(self.binding["images"][0], header=0x509000000)])
+        self.assertFalse(self.observed(rec)["libdyld_reported_at_prebound_base_with_pinned_uuid"])
+
+
+class Prebinding(RuntimeTree):
+    """mldr's prebound lines against the pins, the receipt tree and the live maps."""
+
+    def judge(self, text=None, maps=None, binding=None):
+        e = hello.parse_emulation((self.prebound if text is None else text) + "\n" + ANNOUNCEMENT)
+        return hello.judge_prebinding(e, self.runtime, maps, binding)
+
+    def test_measured_prebinding_accepted(self):
+        checks = self.judge()
+        self.assertTrue(all(checks.values()), checks)
+        checks = self.judge(maps=self.maps, binding=self.binding)
+        self.assertTrue(all(checks.values()), checks)
+        self.assertEqual(len(checks), 7)
+
+    def test_refusals(self):
+        lines = self.prebound.splitlines()
+        self.assertFalse(self.judge("\n".join(lines[:3]))["prebound_every_pinned_image_once"])
+        self.assertFalse(self.judge("\n".join(lines[:4]))["prebound_every_site_at_pinned_offset"])
+        self.assertFalse(self.judge(self.prebound + "\ndarling: tpidrro-emulation not prebound image=x reason=y")
+                         ["nothing_left_unbound"])
+        self.assertFalse(self.judge(self.prebound.replace("pc=0x50003543c", "pc=0x500035440"))
+                         ["prebound_every_site_at_pinned_offset"])
+        copy = self.prebound.replace("path=" + self.paths["dyld_sim"], "path=/elsewhere/usr/lib/dyld_sim")
+        self.assertFalse(self.judge(copy)["prebound_images_are_receipt_files"])
+        other = self.prebound.replace("13e618780deeb4b3", "13e618780deeb4b4")
+        self.assertFalse(self.judge(other)["prebound_images_are_receipt_files"])
+        e = hello.parse_emulation(self.prebound + "\n" + ANNOUNCEMENT.replace("3 of them", "2 of them"))
+        self.assertFalse(hello.judge_prebinding(e, self.runtime)["announced_every_site_prebound"])
+
+    def test_maps_must_show_the_bound_mapping(self):
+        for old, new in (("500000000-500050000 r-xp", "500000000-500040000 r-xp"),
+                         ("500000000-500050000 r-xp 00000000 08:01 8655128", "500000000-500050000 rwxp 00000000 08:01 8655128"),
+                         ("500000000-500050000 r-xp 00000000 08:01 8655128", "500000000-500050000 r-xp 00000000 08:02 8655128"),
+                         ("508000000-50802c000 r-xp 00000000 08:01 8655137", "508000000-50802c000 r-xp 00000000 08:01 8655138")):
+            self.assertFalse(self.judge(maps=self.maps.replace(old, new), binding=self.binding)
+                             ["prebound_mappings_live_at_capture"], new)
+        twice = self.maps + "600000000-600050000 r-xp 00000000 08:01 8655128 %s\n" % self.paths["dyld_sim"]
+        self.assertFalse(self.judge(maps=twice, binding=self.binding)["prebound_mappings_live_at_capture"])
+        changed = {"mapped_files": [dict(f, ok=False) for f in self.binding["mapped_files"]]}
+        self.assertFalse(self.judge(maps=self.maps, binding=changed)["prebound_files_hashed_as_pinned_at_capture"])
+
+    def test_hits_and_identities(self):
+        e = hello.parse_emulation(self.prebound + "\n" + "\n".join(TpidrroEmulation.TLS_ERR_REST))
+        self.assertTrue(hello.hits_at_prebound_sites(e))
+        self.assertTrue(hello.identities_consistent(e))
+        moved = hello.parse_emulation(self.prebound + "\n" + HIT_A.replace("pc=0x50003543C", "pc=0x500035440") % {"main": 1})
+        self.assertFalse(hello.hits_at_prebound_sites(moved))
+        self.assertFalse(hello.hits_at_prebound_sites(hello.parse_emulation(self.prebound)))
+        two = hello.parse_emulation(HIT_TLV % {"tid": 5, "thread": 0x1000, "tsd": 0x10E0} + "\n"
+                                    + HIT_TLV % {"tid": 5, "thread": 0x2000, "tsd": 0x20E0})
+        self.assertFalse(hello.identities_consistent(two))
+        shared = hello.parse_emulation(HIT_TLV % {"tid": 5, "thread": 0x1000, "tsd": 0x10E0} + "\n"
+                                       + HIT_TLV % {"tid": 6, "thread": 0x1000, "tsd": 0x10E0})
+        self.assertFalse(hello.identities_consistent(shared))
+        foreign = hello.parse_emulation(HIT_TLV % {"tid": 5, "thread": 0x1000, "tsd": 0x30E0})
+        self.assertFalse(hello.identities_consistent(foreign))
+
+
+def dyld_bytes(symbols, text_vmaddr=0):
+    """A thin arm64 Mach-O with __TEXT and LC_SYMTAB over symbols [(name, n_type, n_value)]."""
+    strtab = b"\0"
+    entries = b""
+    for name, ntype, value in symbols:
+        entries += struct.pack("<IBBHQ", len(strtab), ntype, 1, 0, value)
+        strtab += name.encode() + b"\0"
+    seg = struct.pack("<II16sQQQQiiII", 0x19, 72, b"__TEXT", text_vmaddr, 0x1000, 0, 0x1000, 5, 5, 0, 0)
+    symoff = 32 + 72 + 24
+    symtab = struct.pack("<IIIIII", 0x2, 24, symoff, len(symbols), symoff + len(entries), len(strtab))
+    header = struct.pack("<IIIIIIII", 0xFEEDFACF, 0x0100000C, 0, 7, 2, 72 + 24, 0, 0)
+    return header + seg + symtab + entries + strtab
+
+
+class HostDyldSymbol(unittest.TestCase):
+    """The main thread's Darwin thread from host dyld's own symbol table and mapping."""
+
+    def test_symbol_found_once_and_relocated_by_the_mapping(self):
+        data = dyld_bytes([("__main_thread", 0x0e, 0x149e00), ("_other", 0x0f, 0x10)])
+        self.assertEqual(hello.macho_symbol(data, "__main_thread"), 0x149e00)
+        self.assertEqual(hello.macho_text_vmaddr(data), 0)
+        tmp = tempfile.mkdtemp(prefix="hello-dyld-")
+        try:
+            path = os.path.join(tmp, "dyld")
+            with open(path, "wb") as f:
+                f.write(data)
+            build = {"artifacts": {hello.HOST_FILES["usr/lib/dyld"]: {"path": path}}}
+            maps = "200000000-20013c000 r-xp 00000000 08:01 4552431 /p/usr/lib/dyld\n" \
+                   "20013c000-200144000 r--p 0013c000 08:01 4552431 /p/usr/lib/dyld\n"
+            self.assertEqual(hello.host_dyld_main_thread(build, maps, "/p"), 0x200149e00)
+            self.assertIsNone(hello.host_dyld_main_thread(build, maps, "/q"))
+        finally:
+            shutil.rmtree(tmp)
+
+    def test_debug_duplicate_and_undefined_entries_do_not_count(self):
+        self.assertIsNone(hello.macho_symbol(dyld_bytes([("__main_thread", 0x0e, 1), ("__main_thread", 0x0e, 2)]),
+                                             "__main_thread"))
+        self.assertEqual(hello.macho_symbol(dyld_bytes([("__main_thread", 0x24, 1), ("__main_thread", 0x0e, 2)]),
+                                            "__main_thread"), 2)
+        self.assertIsNone(hello.macho_symbol(dyld_bytes([("__main_thread", 0x01, 1)]), "__main_thread"))
+
+
+class FaultControls(RuntimeTree):
+    """fixtures/fault.c's modes as build h15 ran them (dev/20261029T1706*Z-f2-<mode>)."""
+
+    MAIN = {"null": 775215, "ownsite": 775242, "otherbase": 775381, "bogusbase": 775325, "anonsite": 775409,
+            "filecopy": 775436, "wprotect": 775517}
+    WORKER = {"otherbase": (775382, 0xFA03C7E2E000), "bogusbase": (775326, 0xE957FB28E000)}
+    SETUP = {"otherbase": "tid=775382 base=0x200149ee0", "bogusbase": "tid=775326 base=0x10000b000",
+             "anonsite": "tid=775409 base=0xff88fd204000", "filecopy": "tid=775436 base=0xe18826444000",
+             "wprotect": "tid=775517 page=0x508015000"}
+    DECLINED = {"null": "no_pinned_site signal=11 code=1 pc=0x100003340 addr=0x18",
+                "ownsite": "image_not_prebound signal=11 code=1 pc=0x100003780 addr=0x18",
+                "otherbase": "tsd_not_established signal=11 code=1 pc=0x508015674 addr=0x810",
+                "bogusbase": "tsd_not_established signal=11 code=1 pc=0x508015674 addr=0x810",
+                "anonsite": "image_not_prebound signal=11 code=1 pc=0xFF88FD239410 addr=0x18",
+                "filecopy": "image_not_prebound signal=11 code=1 pc=0xE18826479410 addr=0x18",
+                "wprotect": "mapping_changed signal=11 code=1 pc=0x508015674 addr=0x810"}
+    REASON = {mode: reason for mode, reason, _ in hello.FAULT_CONTROLS}
+
+    def record(self, mode, declined=None, setup=None, hits=None, exit=-11):
+        main = self.MAIN[mode]
+        lines = [self.prebound, ANNOUNCEMENT, HIT_A % {"main": main}, HIT_B % {"main": main}]
+        lines += hits if hits is not None else [HIT_TLV % {"tid": main, "thread": 0x200149E00, "tsd": 0x200149EE0}] + (
+            [HIT_TLV % {"tid": self.WORKER[mode][0], "thread": self.WORKER[mode][1], "tsd": self.WORKER[mode][1] + 0xE0}]
+            if mode in self.WORKER else [])
+        lines.append("darling: tpidrro-emulation declined reason=" + (declined or self.DECLINED[mode]))
+        out = [] if mode not in self.SETUP else [
+            "arm-hello-fault-setup nonce=n-%s mode=%s %s" % (mode, mode, setup or self.SETUP[mode])]
+        rec = {"exit": exit, "timed_out": False, "stdout_lines": out, "pid": main, "nonce": "n-" + mode,
+               "emulation": hello.parse_emulation("\n".join(lines))}
+        if mode == "filecopy":
+            rec["file_copy"] = {"sha256": hello.LOCK["host_experimental"]["tpidrro_emulation"]["images"]["dyld_sim"]["sha256"]}
+        return rec
+
+    def judge(self, mode, **kw):
+        return hello.judge_fault(self.record(mode, **kw), mode, self.REASON[mode], self.runtime)
+
+    def test_measured_controls_accepted(self):
+        for mode in self.MAIN:
+            checks = self.judge(mode)
+            self.assertTrue(all(checks.values()), (mode, checks))
+
+    def test_every_mode_has_a_reason_and_an_argument(self):
+        self.assertEqual([m for m, _, _ in hello.FAULT_CONTROLS],
+                         ["null", "ownsite", "nobase", "badbase", "bogusbase", "forgedbase", "otherbase", "anonsite",
+                          "filecopy", "remap", "writable", "wprotect", "reuse"])
+        self.assertEqual(hello.fault_argument("dyld_sim"), "0x35408")
+        self.assertEqual(hello.fault_argument("libdyld"), "0x15674")
+        reasons = hello.LOCK["host_experimental"]["tpidrro_emulation"]["decline_reasons"]
+        self.assertTrue(all(r in reasons for _, r, _ in hello.FAULT_CONTROLS))
+
+    def test_mutations_rejected(self):
+        self.assertFalse(self.judge("otherbase", declined=self.DECLINED["bogusbase"].replace("tsd_not_established",
+                                                                                            "bad_tsd_base"))
+                         ["declined_once_for_tsd_not_established"])
+        self.assertFalse(self.judge("otherbase", setup="tid=775382 base=0x10000b000")["base_as_the_mode_sets_it"])
+        self.assertFalse(self.judge("bogusbase", setup="tid=775326 base=0x200149ee0")["base_as_the_mode_sets_it"])
+        self.assertFalse(self.judge("otherbase", setup="tid=775381 base=0x200149ee0")["worker_hit_its_own_base_first"])
+        self.assertFalse(self.judge("otherbase", hits=[HIT_TLV % {"tid": 775381, "thread": 0x200149E00, "tsd": 0x200149EE0}])
+                         ["positive_tlv_hits_before_the_decline"])
+        self.assertFalse(self.judge("anonsite", setup="tid=775409 base=0xff88fd205000")["fault_at_the_copy_s_pinned_load"])
+        self.assertFalse(self.judge("anonsite", declined="image_not_prebound signal=11 code=1 pc=0x500035410 addr=0x18")
+                         ["fault_at_the_copy_s_pinned_load"])
+        self.assertFalse(self.judge("wprotect", setup="tid=775517 page=0x508014000")["changed_the_bound_site_s_page"])
+        self.assertFalse(self.judge("wprotect", declined="mapping_changed signal=11 code=1 pc=0x508015670 addr=0x810")
+                         ["fault_at_bound_tlv_site"])
+        self.assertFalse(self.judge("null", declined="no_pinned_site signal=11 code=1 pc=0x500035410 addr=0x18")
+                         ["fault_at_0x18_off_every_bound_site"])
+        self.assertFalse(hello.judge_fault(self.record("null", exit=1), "null", "no_pinned_site", self.runtime)
+                         ["killed_by_sigsegv"])
+        rec = self.record("filecopy")
+        rec["file_copy"] = {"sha256": "0" * 64}
+        self.assertFalse(hello.judge_fault(rec, "filecopy", "image_not_prebound", self.runtime)["file_copy_is_byte_identical"])
+        rec = self.record("wprotect")
+        late = rec["emulation"]
+        late["declined"][0]["pos"] = 0
+        self.assertFalse(hello.judge_fault(rec, "wprotect", "mapping_changed", self.runtime)
+                         ["positive_tlv_hits_before_the_decline"])
+        rec = self.record("ownsite")
+        rec["stdout_lines"] = ["arm-hello-fault-setup nonce=n-ownsite mode=ownsite tid=1 base=0x1000"]
+        self.assertFalse(hello.judge_fault(rec, "ownsite", "image_not_prebound", self.runtime)["setup_line"])
+
+
+class NativeProbe(unittest.TestCase):
+    """The harness's own list of the probe's checks decides, not the probe's."""
+
+    def record(self, checks=None, **change):
+        rec = {"compile": {"exit": 0, "warnings": 0}, "exit": 0, "timed_out": False,
+               "checks": checks if checks is not None else [
+                   {"name": n, "want": w, "got": w, "ok": True, "detail": ""} for n, w in hello.PROBE_CHECKS],
+               "summary": {"checks": len(hello.PROBE_CHECKS), "failures": 0},
+               "runtime_files_after": {k: v["sha256"] for k, v in
+                                       hello.LOCK["host_experimental"]["tpidrro_emulation"]["images"].items()},
+               "sources": {k: {"sha256": v} for k, v in
+                           hello.LOCK["host_experimental"]["tpidrro_emulation"]["patched_sources"].items()}}
+        rec.update(change)
+        return rec
+
+    def test_complete_run_accepted(self):
+        checks = hello.judge_probe(self.record())
+        self.assertTrue(all(checks.values()), checks)
+
+    def test_positive_checks_before_their_refusals(self):
+        names = [n for n, _ in hello.PROBE_CHECKS]
+        self.assertLess(names.index("prebind_genuine_mapped_once"), names.index("prebind_nothing_mapped"))
+        self.assertLess(names.index("emulated_tlv_second_thread"), names.index("anonymous_rw_image_copy"))
+        self.assertLess(names.index("emulated_before_words_changed"), names.index("words_changed_at_bound_site"))
+        for counterexample in ("anonymous_rw_image_copy", "unrelated_base_nonzero_self_slot", "si_code_accerr",
+                               "fault_address_not_computed", "other_live_thread_base"):
+            self.assertIn(counterexample, names)
+
+    def test_missing_reordered_weakened_or_failed_checks_rejected(self):
+        full = self.record()["checks"]
+        self.assertFalse(hello.judge_probe(self.record(checks=full[:-1]))["every_expected_check_in_order"])
+        swapped = [full[1], full[0]] + full[2:]
+        self.assertFalse(hello.judge_probe(self.record(checks=swapped))["every_expected_check_in_order"])
+        weakened = [dict(c, want="image_not_prebound", got="image_not_prebound") if c["name"] == "other_live_thread_base"
+                    else c for c in full]
+        self.assertFalse(hello.judge_probe(self.record(checks=weakened))["every_check_wants_what_this_harness_expects"])
+        failed = [dict(c, ok=False) if c["name"] == "forked_child" else c for c in full]
+        self.assertFalse(hello.judge_probe(self.record(checks=failed))["every_check_held"])
+        self.assertFalse(hello.judge_probe(self.record(summary={"checks": 3, "failures": 0}))["summary_counts_every_check"])
+        self.assertFalse(hello.judge_probe(self.record(runtime_files_after={}))["runtime_files_unchanged_after"])
+        self.assertFalse(hello.judge_probe(self.record(compile={"exit": 0, "warnings": 1}))["compiled_without_warnings"])
+        other = {k: {"sha256": "0" * 64} for k in hello.LOCK["host_experimental"]["tpidrro_emulation"]["patched_sources"]}
+        self.assertFalse(hello.judge_probe(self.record(sources=other))["compiled_the_patched_sources"])
 
 
 class UnemulatedFault(unittest.TestCase):
@@ -499,27 +816,6 @@ class UnemulatedFault(unittest.TestCase):
             f.seek(0x10)
             f.write(b"\1")
         self.assertFalse(self.judge()[1]["in_pinned_image"])
-
-
-class EmulatedImages(unittest.TestCase):
-    """A hit's image address must be where the pinned runtime file is mapped from offset 0."""
-
-    def setUp(self):
-        pin = hello.LOCK["host_experimental"]["tpidrro_emulation"]["images"]["dyld_sim"]
-        self.path = "/rt/" + pin["manifest_path"]
-        self.maps = "500000000-500058000 r-xp 00000000 08:01 7 %s\n" % self.path
-        self.binding = {"mapped_files": [{"path": self.path, "sha256": pin["sha256"], "kind": "runtime", "ok": True,
-                                          "manifest_path": pin["manifest_path"]}]}
-        self.hit = {"site": "dyld_sim:_os_unfair_lock_assert_owner", "tid": 1, "tsd": 0x200149F60, "pc": 0x500035410,
-                    "addr": 0x18, "image": 0x500000000}
-
-    def test_hit_at_the_pinned_mapping(self):
-        self.assertTrue(hello.emulated_images([self.hit], self.maps, self.binding)[0]["ok"])
-
-    def test_hit_elsewhere_or_on_another_file_fails(self):
-        self.assertFalse(hello.emulated_images([dict(self.hit, image=0x500004000)], self.maps, self.binding)[0]["ok"])
-        self.binding["mapped_files"][0]["sha256"] = "0" * 64
-        self.assertFalse(hello.emulated_images([self.hit], self.maps, self.binding)[0]["ok"])
 
 
 if __name__ == "__main__":

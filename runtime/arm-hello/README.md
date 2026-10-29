@@ -48,6 +48,11 @@ label is new; a retry uses a new label.
 | 0015 mldr | emulation declined `no_tsd_base`: the main thread's base was in host dyld's copy of `tls.c` only; libsystem_kernel.dylib's copy returned its zero page | the thread's Darwin TSD base lives in mldr's thread-local storage, reached through `elf_calls` |
 | 0016 xnu emulation | (same) | both copies of libsystem_kernel set and read that one per-thread base once `mach_driver_init` has `elf_calls`; the emulation reads it with no fallback |
 | 0017 xnu emulation | SIGTRAP in libsystem_platform's recursive-lock abort on libobjc's `selLock`: libobjc's `os_unfair_lock_unlock` bound to an empty weak function libsystem_kernel.dylib exported, which the runtime's libSystem finds before libsystem_platform | libsystem_kernel.dylib no longer defines or exports `os_unfair_lock_lock`/`_unlock` and binds both by flat lookup to libsystem_platform; dyld's static copy keeps the empty fallbacks |
+| 0018 mldr | review of eb8ac475: the handler accepted any aligned, readable base whose self slot was nonzero, so an unrelated page with slot 0 = 1 was accepted | mldr records the Darwin thread it established for each native thread (the pthread_t it starts a thread for, or host dyld's `_main_thread` from dyld's symbol table) and hands it to the handler through `elf_calls` |
+| 0019 mldr | review of eb8ac475: the image check accepted the first matching header, UUID and words, so an anonymous writable buffer holding them was accepted | before the mode is on, mldr authenticates each pinned file under the runtime root (SHA-256, header, UUID, words) and binds each site to that file's one private r-x mapping at offset 0; in the handler it accepts only a bound address whose mapping `PROCMAP_QUERY` still reports unchanged |
+| 0020 xnu emulation | (same) | the handler drops its own image check and asks mldr; nothing found or mapped later is accepted |
+| 0021 xnu emulation | (same as 0018) | the current base must be exactly the established thread's own TSD base, whose self slot names that thread; anything else is refused however plausible |
+| 0022 xnu emulation | build h14: every site prebound, then the first `dyld_sim` fault was declined `image_not_prebound`, because the two `dyld_sim` sequences have the same words and 0020 picked the site by its words | the site is the one bound at exactly pc, and its own words must end there; the words are always read with `process_vm_readv` |
 
 ```sh
 python3 -I hello_build.py --label L
@@ -79,21 +84,37 @@ loads read it, and each faults at a small address: `dyld_sim`'s
 `_os_unfair_lock_assert_owner` and `_not_owner`, and libdyld's
 `__tlv_get_addr` (`hello.lock.json` `host_experimental.tpidrro_emulation`).
 The opt-in mode handles SIGSEGV at those loads only, inside Darling's
-`sigexc_handler`. It checks the signal and si_code; the complete instruction
-words ending at pc; the image there (Mach-O header, UUID, `__TEXT` at 0, held
-to its first load address); TPIDRRO_EL0 still reading 0; the masked base
-register; the TLV key; and the fault address the load computed. It also
-requires the faulting thread's own TSD base, the value it last set through
-`thread_set_tsd_base`, read from mldr's thread-local storage. That base must be
-non-NULL, aligned, unchanged by the mask, and have a non-zero self slot. The
-handler then puts the base, masked, in the base register, and the unchanged
-load runs again.
+`sigexc_handler`.
+
+Before the mode is on, while libsystem_kernel.dylib initialises (after
+`dyld_sim` has mapped libdyld, before any fault is handled), mldr prebinds the
+two images: it opens each pinned file under the runtime root `DYLD_ROOT_PATH`
+names, requires the pinned SHA-256, Mach-O header, UUID and site words, finds
+that file's one private r-x mapping at offset 0 in `/proc/self/maps`, checks the
+header and words in memory again, and binds each site's address to that
+mapping (range, offset, device, inode). It prints one `prebound` line per image
+and per site, or `not prebound` with the reason. All file I/O and hashing
+happen here, never in the handler.
+
+For each SIGSEGV the handler checks the signal and si_code; that pinned words
+end at pc; that pc is a bound site address in this process, where
+`PROCMAP_QUERY` still reports exactly the bound mapping, readable and
+executable and neither writable nor shared, and that this site's own words end
+there; TPIDRRO_EL0 still reading 0; the masked base register; the TLV key; and
+the fault address the load computed. It then requires the Darwin thread mldr
+established for the faulting native thread, and that thread's current base
+(the value it last set through `thread_set_tsd_base`, from mldr's thread-local
+storage) to be exactly that thread's own TSD base, whose self slot names that
+thread. The handler then puts the base, masked, in the base register, and the
+unchanged load runs again.
 
 Any other fault is declined and stays fatal. The handler allocates nothing,
-takes no lock and makes no RPC. It writes at most 64 lines and, at exit,
-counts per site, per thread and per decline reason, plus the time spent
-emulating. This is not TPIDRRO_EL0 support, and every such load costs a
-signal round trip.
+takes no lock and makes no RPC; it reads memory with `process_vm_readv` and
+asks the kernel about one mapping with one `ioctl`. It writes at most 64 lines
+and, at exit, counts per site, per thread and per decline reason, plus the time
+spent in its checks for emulated faults (signal delivery and return are not in
+it). This is not TPIDRRO_EL0 support, and every such load costs a signal round
+trip.
 
 ## Launch environment
 
@@ -143,25 +164,60 @@ export fails.
 
 With the emulation on, every execution above runs with it (the default
 profile still traps at the gate), and the run adds:
-- `t1`, `fixtures/tls.c`: main and one worker each store their own value in
-  one `__thread` variable and read it back 64 times across yields. Their
-  addresses must differ and stay stable, each must hold its own value, and
-  `__tlv_get_addr` must be emulated on both threads with distinct TSD bases.
+- `t1`, `fixtures/tls.c`, observed: main and one worker each store their own
+  value in one `__thread` variable and read it back 64 times across yields.
+  Their addresses must differ and stay stable, and each must hold its own
+  value. The harness stops the process while both threads are alive after all
+  their calls and reads the task list and maps. Every `__tlv_get_addr` hit must
+  be at libdyld's prebound site, whose mapping is the receipt's file, mapped
+  where dyld reports libdyld with its pinned UUID; there must be one per
+  thread, on exactly the two Linux threads, each with the Darwin thread its own
+  `pthread_self` names and that thread's own TSD base; main's Darwin thread
+  must be host dyld's `_main_thread` (from build L's dyld symbol table and the
+  mapping).
 - `c-noemu`: without the emulation, the fixture must die by SIGSEGV.
 - `c-noemu-gdb`: under gdb, the fixture must stop at the pinned `dyld_sim`
   load with x8 = 0 and fault address 0x18.
 - `c-badmode`: mldr must refuse an unknown mode name.
-- `fixtures/fault.c` controls. Each fault must be declined for the expected
-  reason and kill the process by SIGSEGV:
-  - `c-null`: a load from 0x18, declined `no_pinned_site`.
-  - `c-ownsite`: the fixture's own copy of the pinned words, declined
-    `image`.
-  - `c-nobase`: a thread whose base was set to NULL, declined `no_tsd_base`.
-  - `c-badbase`: a zeroed page no thread ever had, declined `bad_tsd_base`.
+- `fixtures/fault.c` controls. Each first gets an emulated `__tlv_get_addr`
+  on main (and on the worker in the thread modes, before it changes its base),
+  then its fault must be declined for the expected reason and kill the process
+  by SIGSEGV:
+  - `c-null`: a load from 0x18, `no_pinned_site`.
+  - `c-ownsite`: the fixture's own copy of the pinned words,
+    `image_not_prebound`.
+  - `c-nobase`, `c-badbase`, `c-bogusbase`, `c-forgedbase`, `c-otherbase`: a
+    worker sets its base to NULL (`no_tsd_base`), a zeroed page, a page whose
+    slots are all nonzero (slot 0 = 1), a copy of its own TSD, or main's live
+    base while main waits in `pthread_join` (each `tsd_not_established`).
+  - `c-anonsite`, `c-filecopy`, `c-remap`, `c-writable`: `dyld_sim`'s bytes as an
+    anonymous read-execute copy, a byte-identical file copy, a second mapping of
+    the genuine file, and a writable mapping of it, each entered at the pinned
+    sequence (`image_not_prebound`).
+  - `c-wprotect`, `c-reuse`: libdyld's bound page made writable, and replaced at
+    the same address by an anonymous copy of its bytes (`mapping_changed`).
+- `p-native`, `probe/tpidrro_probe.c`: a native Linux program built from build
+  L's patched `tpidrro_emulation.c` and mldr `tpidrro.c` (compiled on CPUs 0-1)
+  that maps the genuine files as the loader does and calls the handler's
+  decision function with constructed faults. The harness lists its 57 checks
+  in order with their outcomes: prebinding (genuine first, then unset, foreign
+  and two-path roots, changed copies, symlinks out of the root, two mappings,
+  writable, shared and anonymous mappings); positive emulation at every site on
+  two threads; the reviewer's counterexamples (an anonymous writable copy of
+  the image, an unrelated base with slot 0 = 1, si_code, fault address); other
+  refusals (copies and remappings of the image, a forged TSD, another live
+  thread's base, missing thread or base, wrong self slot, misalignment, a
+  forked child); and lifecycle (the bound page unmapped, reused anonymously or
+  by a file copy, the genuine page mapped back as a separate mapping, changed
+  words in a still-bound mapping, a page made writable). The runtime files must
+  hash as pinned afterwards.
 - `k-nosimroot`: see Launch environment.
 
-Acceptance runs also bind each emulated hit's image address to the pinned
-file mapped there. `result.json` records the Linux host, the profile, the
+Every emulated execution must show the prebinding of both images and all three
+sites at the pinned offsets, every hit at a bound site, and one Darwin thread
+with its own TSD base per native thread. Observed executions also bind the
+prebound mappings to the live maps and the files' hashes, and main's Darwin
+thread to host dyld's `_main_thread`. `result.json` records the Linux host, the profile, the
 emulation mode, the patch, host-library and runtime hashes, the emulation's
 counts and times (measurements, not a performance claim), and every check.
 The exit status is 0 only when all hold. A pass covers these fixtures under

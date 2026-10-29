@@ -3,6 +3,7 @@
  "private": "/home/user/work/ios-linux-lab/arm-hello",
  "limits": {
   "cpus": "2,3",
+  "compile_cpus": "0,1",
   "address_space_bytes": 12884901888,
   "nice": 10,
   "deadline_seconds": 120
@@ -204,6 +205,15 @@
    "tsd_base_source": "the calling thread's value in mldr's thread-local storage, read through elf_calls->darwin_tsd_get (patches 0015 and 0016), used only when it is exactly the TSD base of the Darwin thread mldr established for that native thread (0018, 0021)",
    "image_binding": "before the mode is on, mldr authenticates each pinned file under the runtime root (SHA-256, Mach-O file type, UUID, __TEXT at 0, site words) and binds each site to that file's one private r-x mapping at file offset 0, as the loader mapped it; the handler accepts only a bound site address whose mapping PROCMAP_QUERY still reports unchanged, as the site bound there, whose own words must end at that address (0019, 0020, 0022)",
    "thread_identity": "the Darwin thread mldr established for each native thread: the pthread_t it created the thread for, or host dyld's _main_thread (dyld's symbol table) for the main thread (0018, 0021)",
+   "tsd_offset": 224,
+   "patched_sources": {
+    "src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c": "6e4db08ec7730786c1e64cacc23e4f774f6559cdfcf1bb18b9770c559972efe5",
+    "src/startup/mldr/elfcalls/tpidrro.c": "f2ca973117dc7d02fb2de95872f17b7d7395ada2572f7deb5a853a0e7a6f0f6c",
+    "src/startup/mldr/elfcalls/tpidrro.h": "7754b61f8b613baa66d0a3df351fce11fb081cadce34bb6542c6aa1f48bbacfd",
+    "src/startup/mldr/elfcalls/elfcalls.h": "f9058881d7af0e8c71a05a2a07b370c515bd0e1441b55c14acda88ed7fb09e77"
+   },
+   "patched_sources_note": "the files the native probe compiles, as patches 0001-0022 leave them in the pinned fork (build h15's source tree, which hello_build.py wrote from those patches); a probe of other bytes fails",
+   "tsd_offset_source": "offsetof(struct _pthread, tsd) in Darling's libpthread, which mldr's struct _dthread mirrors: the established base is &pthread->tsd[0], 0xe0 past the pthread_t (every hit of dev/20261029T170613Z-emu8 and dev/20261029T170628Z-tls2, build h15)",
    "decline_reasons": ["signal", "si_code", "context", "no_pinned_site", "image_not_prebound", "other_process", "mapping_changed", "tpidrro_not_zero", "base_register", "index", "address", "no_established_thread", "no_tsd_base", "tsd_not_established", "bad_tsd_base", "bound_site_words"],
    "announcement": "darling: experimental-tpidrro-fault-emulation on:",
    "images": {
