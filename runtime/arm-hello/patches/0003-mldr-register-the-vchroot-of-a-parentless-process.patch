@@ -1,0 +1,78 @@
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index 83be94f..331c526 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -49,6 +49,8 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+ #define PAGE_ALIGN(x) (x & ~(PAGE_SIZE-1))
+ 
+ static const char* dyld_path = INSTALL_PREFIX "/libexec/usr/lib/dyld";
++// arm-hello: directory named by __mldr_vchroot, registered as this process's vchroot before dyld is loaded
++static char vchroot_dir[4096];
+ 
+ struct sockaddr_un __dserver_socket_address_data = {
+ 	.sun_family = AF_UNIX,
+@@ -223,7 +225,8 @@ int main(int argc, char** argv, char** envp)
+ 		// Don't pass these special env vars down to userland
+ 		if (
+ 			ENV_VAR_MATCHES("__mldr_bprefs=")   ||
+-			ENV_VAR_MATCHES("__mldr_sockpath=")
++			ENV_VAR_MATCHES("__mldr_sockpath=") ||
++			ENV_VAR_MATCHES("__mldr_vchroot=")
+ 		) {
+ 			size_t len_after = 0;
+ 			const char* orig_envp_i_plus_one = mldr_load_results.envp[i + 1];
+@@ -528,6 +531,16 @@ static void process_special_env(struct load_results* lr) {
+ 		sscanf(str, "%i", &lr->lifetime_pipe);
+ 	}
+ 
++	str = getenv("__mldr_vchroot");
++
++	if (str != NULL) {
++		if (strlen(str) > sizeof(vchroot_dir) - 1) {
++			fprintf(stderr, "vchroot directory path is too long\n");
++			exit(1);
++		}
++		strcpy(vchroot_dir, str);
++	}
++
+ 	str = getenv("__mldr_DYLD_ROOT_PATH");
+ 
+ 	if (str != NULL && lr->root_path == NULL) {
+@@ -542,6 +555,7 @@ static void unset_special_env() {
+ 	unsetenv("__mldr_bprefs");
+ 	unsetenv("__mldr_sockpath");
+ 	unsetenv("__mldr_lifetime_pipe");
++	unsetenv("__mldr_vchroot");
+ };
+ 
+ typedef struct socket_bitmap {
+@@ -890,6 +904,29 @@ static void setup_space(struct load_results* lr, bool is_64_bit) {
+ 	// keep our write end while closing the unused read end.
+ 	__mldr_close_process_lifetime_pipe(lifetime_pipe[0]);
+ 
++	// arm-hello: a process that an unprivileged single-session server did not spawn from another
++	// Darling process has no parent to inherit a vchroot from, and the core build has no vchroot
++	// helper (src/vchroot/vchroot.c), which is how upstream gives launchd its root. Do what that
++	// helper does, before dyld is loaded: open the directory, make it the working directory and
++	// register it with the server.
++	if (vchroot_dir[0] != '\0') {
++		int dfd = open(vchroot_dir, O_RDONLY | O_DIRECTORY);
++		if (dfd < 0) {
++			fprintf(stderr, "Cannot open vchroot directory %s: %s\n", vchroot_dir, strerror(errno));
++			exit(1);
++		}
++		if (fchdir(dfd) < 0) {
++			fprintf(stderr, "Cannot enter vchroot directory %s: %s\n", vchroot_dir, strerror(errno));
++			exit(1);
++		}
++		int code = dserver_rpc_vchroot(dfd);
++		if (code < 0) {
++			fprintf(stderr, "darlingserver refused vchroot %s: %d\n", vchroot_dir, code);
++			exit(1);
++		}
++		close(dfd);
++	}
++
+ 	if (!lr->root_path) {
+ 		static char vchroot_buffer[4096];
+ 		uint64_t vchroot_path_length = 0;

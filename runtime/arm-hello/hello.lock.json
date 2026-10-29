@@ -22,6 +22,12 @@
    "repo": ".",
    "sha256": "3acc546ac5a3cf6155f5b53600e5d09458c96846e80a0be17f04656411994a39",
    "reason": "dev/20261029T120828Z-launch2 (build h1): mldr checks in, then 'Failed to retrieve vchroot path from darlingserver: -1'; the server log shows 'Failed to write 1 byte(s) ... in process 407284: 1 (Operation not permitted)'. kernel.yama.ptrace_scope is 1 and mldr is not a descendant of the server here. mldr meant to lift that with PR_SET_PTRACER_ANY (its comment says so) but passed the prctl option to ptrace(), which is not a ptrace request; the patch makes it the prctl call."
+  },
+  {
+   "file": "patches/0003-mldr-register-the-vchroot-of-a-parentless-process.patch",
+   "repo": ".",
+   "sha256": "6c98e7405c34c1a7be322c41b614ede798feb77cfbefa331771f0f2e8f4ba991",
+   "reason": "dev/20261029T121440Z-launch3 (build h2): the server can now write into mldr, but the process has no vchroot (it has no Darling parent to inherit one from) and mldr fails with 'Cannot open : No such file or directory' while resolving the dylinker. Upstream gives its first process (launchd) a root with the vchroot helper, src/vchroot/vchroot.c, which the core build does not include. The patch does what that helper does, from mldr, when __mldr_vchroot names a directory: open it, fchdir to it and register it with dserver_rpc_vchroot before dyld is loaded."
   }
  ]
 }
