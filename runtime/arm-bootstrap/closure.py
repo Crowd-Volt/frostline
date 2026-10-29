@@ -44,6 +44,9 @@ class Root:
         except FileNotFoundError:
             return None
 
+    def readlink(self, rel):
+        return os.readlink(os.path.join(self.root, rel))
+
     def resolve(self, path, limit=40):
         """Resolve an absolute Darwin path inside the root without following escapes.
 
@@ -68,7 +71,7 @@ class Root:
                 hops += 1
                 if hops > limit:
                     return {"status": "loop", "file": rel, "chain": chain}
-                target = os.readlink(os.path.join(self.root, rel))
+                target = self.readlink(rel)
                 chain.append({"link": rel, "target": target})
                 if target.startswith("/"):
                     return {"status": "absolute-symlink", "file": rel, "chain": chain}

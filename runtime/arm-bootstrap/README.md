@@ -23,8 +23,20 @@ by hash in `inputs.lock.json`, and are applied only to a fresh source label
 created with `source --patched`; each states the failing build record it
 answers and the source it was checked against.
 
+The cache holds the 135 top-level submodules but none of the 11 nested ones
+(submodules of submodules). Only nested commits a core build needs are pinned
+in `nested_submodules`, with the failing record that showed the need. `nested`
+fetches each pinned commit by id into its own private bare mirror under
+`cache/nested/` and checks it is that commit object; `source` then checks the
+nested gitlink in the checked-out parent against the pin before cloning from
+the mirror. The other nested gitlinks stay absent and are recorded.
+`swift-corelibs-foundation` is fetched from darlinghq upstream because the
+fork's relative URL points under github.com/kkHAIKE, where no public copy
+exists; the commit id is what binds it to the pinned tree.
+
 ```sh
-python3 core_build.py source --label L
+python3 core_build.py nested
+python3 core_build.py source --label L [--patched]
 python3 core_build.py toolchain
 python3 core_build.py deps
 python3 core_build.py configure --label L [--with-deps]
@@ -46,3 +58,44 @@ symlinks and escapes instead of following them, and accepts a missing
 dependency only when it is declared with `--host-provided`. It writes two
 tiers: the libSystem layer (no upward edges; not launchable alone) and the
 full launch closure (every edge kind, as dyld_sim loads it).
+
+## Static gate
+
+`static_gate.py` runs on Linux against a verified extraction of the closure
+subset (`verify_extract.py extract`). It reads files only and writes a new
+output directory:
+
+- the closure re-derived from the extracted tree with `closure.py`, compared
+  with the Mac's `closure.json` (images, hashes, edges, symlink chains,
+  problems), each image's dylib list cross-checked with LLVM's Mach-O parser
+  (`llvm-objdump --macho --dylibs-used`), and, with `--full-transfer`, every
+  image and link bound to the full acquisition's manifest and every missing
+  path confirmed absent from the whole runtime;
+- per-image validation: arm64 subtype 0, platform 7 (iossimulator), file
+  type, install name, segment layout, signature and encryption commands;
+- the host ABI surface: each import resolved through two-level re-export
+  chains; `required` names can only come from the three host libraries,
+  `host_or_closure` names bind to the host only if it exports them;
+- instruction words: MRS/MSR, PSTATE MSR, SYS and exception words in code
+  sections, marked when inside LC_DATA_IN_CODE, placed in their function,
+  given a disassembly window and, for TPIDRRO_EL0/TPIDR_EL0 reads, a pattern
+  class from the instructions that use the result;
+- one LLVM disassembly pass per image: x18/w18 operands, commpage-range
+  constants and undecodable words (Apple AMX encodings named);
+- dyld_sim's gSyscallHelpers slot loads, calls and version comparisons,
+  named from the fork's `dyldSyscallInterface.h`;
+- absolute path strings resolved in the subset and the full runtime, and
+  dlopen-family importers.
+
+Classes and counts are static evidence; `not_established` in the output lists
+what they do not show. The integrity checks set the exit status; findings do
+not. Synthetic tests: `python3 -I tests/test_static_gate.py`.
+
+```sh
+taskset -c 2,3 prlimit --as=12884901888 -- nice -n 10 python3 -I static_gate.py \
+  --tree EXTRACT/simruntime --extraction EXTRACT/extraction.json \
+  --closure SUBSET_TRANSFER/closure.json \
+  --full-transfer FULL_TRANSFER --full-receipt-sha256 FULL_RECEIPT_SHA256 \
+  --helpers-header SRC/src/external/dyld/src/dyldSyscallInterface.h \
+  --objdump TOOLCHAIN/usr/bin/llvm-objdump --out NEW_DIR
+```
