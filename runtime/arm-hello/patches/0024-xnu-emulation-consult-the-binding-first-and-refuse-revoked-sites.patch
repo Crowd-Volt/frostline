@@ -1,0 +1,103 @@
+diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+index 5f1253d..1a4d186 100644
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -21,15 +21,20 @@
+ // (_libkernel_init's sigexc_setup), passes each SIGSEGV here before anything else. No signal
+ // disposition is changed. A fault is emulated only when every pinned fact holds:
+ //   - SIGSEGV with si_code SEGV_MAPERR, and the context's fault address equal to si_addr;
+-//   - pinned instruction words end at pc;
+ //   - pc is a faulting load's address in the image's own __TEXT mapping, which mldr authenticated
+ //     and bound before the mode was turned on (tpidrro_prebind in mldr's tpidrro.c: the file at
+ //     its path under the runtime root with the pinned SHA-256, Mach-O header, UUID and words, and
+-//     that file's one private read-execute mapping at file offset 0), and the kernel still
+-//     reports exactly that mapping there, readable and executable and not writable
+-//     (tpidrro_site_at). Nothing found or mapped later is accepted. The site is the one bound at
+-//     that address, and its own words must end at pc: the two dyld_sim sequences have the same
+-//     words, so the words alone do not say which site a pc is;
++//     that file's one private read-execute mapping at file offset 0), the image's binding has not
++//     been revoked, the kernel reports exactly that mapping there (same range, offset, device and
++//     inode; readable and executable, neither writable nor shared) and the site's pinned words
++//     still end at pc (tpidrro_site_at). The site is the one bound at that address: the two
++//     dyld_sim sequences have the same words, so the words alone do not say which site a pc is.
++//     The binding is consulted first, for every SIGSEGV, so a fault at a bound address that finds
++//     the mapping gone or changed, or other words there, revokes that image's binding for the rest
++//     of the process, whatever else is wrong with the fault. Addresses that are not bound, such as
++//     another mapping or a copy of the file, are never emulated. What the kernel's mapping query
++//     cannot show is a mapping replaced by the genuine file over exactly the bound range, with the
++//     same protection, between two lookups that both find it: that is not told apart (tpidrro.c);
+ //   - TPIDRRO_EL0 reads 0 (what was measured) and the base register holds that value after the
+ //     sequence's mask;
+ //   - for __tlv_get_addr, x16 equals the 32-bit key at [x0 + 8] that the sequence loaded;
+@@ -48,6 +53,9 @@
+ // returns, so the unchanged load runs again. Nothing is skipped and no value is invented. Any
+ // other fault, and any fault where one fact fails, is handled by sigexc_handler as before.
+ //
++// A forked child never emulates (mldr's binding belongs to the parent), and neither does a thread
++// mldr did not start, other than the main thread: it has no established Darwin thread.
++//
+ // This code allocates nothing, takes no lock and makes no RPC. It reads memory it does not
+ // own with process_vm_readv on its own pid, which returns an error instead of faulting. It
+ // writes at most MAX_LINES lines to stderr, and counts hits per site and per thread and
+@@ -150,13 +158,13 @@ enum
+ {
+ 	D_SIGNAL, D_SI_CODE, D_CONTEXT, D_NO_SITE, D_NOT_PREBOUND, D_OTHER_PROCESS, D_MAPPING_CHANGED,
+ 	D_TPIDRRO, D_BASE_REGISTER, D_INDEX, D_ADDRESS, D_NO_THREAD, D_NO_TSD_BASE, D_FOREIGN_TSD_BASE,
+-	D_BAD_TSD_BASE, D_SITE_WORDS, D_COUNT
++	D_BAD_TSD_BASE, D_SITE_WORDS, D_REVOKED, D_COUNT
+ };
+ 
+ static const char* const decline_names[D_COUNT] = {
+ 	"signal", "si_code", "context", "no_pinned_site", "image_not_prebound", "other_process",
+ 	"mapping_changed", "tpidrro_not_zero", "base_register", "index", "address", "no_established_thread",
+-	"no_tsd_base", "tsd_not_established", "bad_tsd_base", "bound_site_words",
++	"no_tsd_base", "tsd_not_established", "bad_tsd_base", "bound_site_words", "binding_revoked",
+ };
+ 
+ struct thread_hits
+@@ -245,8 +253,9 @@ static int words_end_at(const struct pinned_site* site, uint64_t pc)
+ 	return same_bytes(words, site->words, 4 * (unsigned long) site->nwords);
+ }
+ 
+-// Whether any pinned site's words end at pc. This cannot say which site pc is: the two dyld_sim
+-// sequences have the same words. Only the address mldr bound can (tpidrro_site_at).
++// Whether any pinned site's words end at pc, for a pc that is not a bound site's: it tells a fault
++// at a copy of the pinned words (image_not_prebound) from any other fault (no_pinned_site). It
++// cannot say which site a pc is; only the address mldr bound can (tpidrro_site_at).
+ static int any_site_words_at(uint64_t pc)
+ {
+ 	for (int s = 0; s < 3; s++)
+@@ -269,23 +278,27 @@ static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, in
+ 
+ 	if (signum != K_SIGSEGV || info->si_signo != K_SIGSEGV)
+ 		return D_SIGNAL;
++	// the binding first: at a bound address, mldr checks the live mapping and words and revokes
++	// the image's binding on any change, whatever else is wrong with this fault
++	status = _elfcalls->tpidrro_site_at(mc->pc, &bound);
+ 	if (info->si_code != K_SEGV_MAPERR)
+ 		return D_SI_CODE;
+ 	if (mc->fault_address != (uint64_t) info->si_addr)
+ 		return D_CONTEXT;
+-	if (!any_site_words_at(mc->pc))
+-		return D_NO_SITE;
+-	status = _elfcalls->tpidrro_site_at(mc->pc, &bound);
++	if (status == TPIDRRO_SITE_NOT_PREBOUND)
++		return any_site_words_at(mc->pc) ? D_NOT_PREBOUND : D_NO_SITE;
+ 	if (status == TPIDRRO_SITE_OTHER_PROCESS)
+ 		return D_OTHER_PROCESS;
++	if (status == TPIDRRO_SITE_REVOKED)
++		return D_REVOKED;
+ 	if (status == TPIDRRO_SITE_UNMAPPED || status == TPIDRRO_SITE_MAPPING_CHANGED)
+ 		return D_MAPPING_CHANGED;
++	if (status == TPIDRRO_SITE_WORDS_CHANGED)
++		return D_SITE_WORDS;
+ 	if (status != 1 || bound.site < 0 || bound.site >= 3)
+ 		return D_NOT_PREBOUND;
+-	// the site bound at exactly this pc
++	// the site bound at exactly this pc, whose words mldr has just read there
+ 	site = &sites[bound.site];
+-	if (!words_end_at(site, mc->pc))
+-		return D_SITE_WORDS;
+ 	tpidrro = read_tpidrro();
+ 	if (tpidrro != 0)
+ 		return D_TPIDRRO;

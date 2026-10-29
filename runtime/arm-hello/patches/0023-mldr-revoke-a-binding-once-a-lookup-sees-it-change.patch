@@ -1,0 +1,201 @@
+diff --git a/src/startup/mldr/elfcalls/elfcalls.h b/src/startup/mldr/elfcalls/elfcalls.h
+index c623d3c..ff46c2a 100644
+--- a/src/startup/mldr/elfcalls/elfcalls.h
++++ b/src/startup/mldr/elfcalls/elfcalls.h
+@@ -42,13 +42,16 @@ struct tpidrro_bound_site
+ 	uint32_t dev_major, dev_minor;
+ };
+ 
+-// tpidrro_site_at's refusals
++// tpidrro_site_at's refusals. UNMAPPED, MAPPING_CHANGED and WORDS_CHANGED also revoke the image's
++// binding; REVOKED is every later lookup of that image's sites
+ enum
+ {
+ 	TPIDRRO_SITE_NOT_PREBOUND = -1,
+ 	TPIDRRO_SITE_OTHER_PROCESS = -2,
+ 	TPIDRRO_SITE_UNMAPPED = -3,
+ 	TPIDRRO_SITE_MAPPING_CHANGED = -4,
++	TPIDRRO_SITE_REVOKED = -5,
++	TPIDRRO_SITE_WORDS_CHANGED = -6,
+ };
+ 
+ struct elf_calls
+@@ -123,8 +126,9 @@ struct elf_calls
+ 	// arm-hello: the experimental TPIDRRO emulation's pinned images. tpidrro_prebind runs once,
+ 	// outside any signal handler, before the emulation is on: it authenticates each pinned file
+ 	// and binds the sites to the image's live mapping, returning how many sites it bound.
+-	// tpidrro_site_at is signal-safe: 1 and *out when pc is a bound site whose mapping the
+-	// kernel still reports unchanged, otherwise a TPIDRRO_SITE_* refusal
++	// tpidrro_site_at is signal-safe: 1 and *out when pc is a bound site whose image binding is
++	// not revoked, whose mapping the kernel still reports as bound and whose pinned words still
++	// end at pc, otherwise a TPIDRRO_SITE_* refusal (see tpidrro.c for what it cannot tell apart)
+ 	int (*tpidrro_prebind)(const struct tpidrro_pin_image* images, int nimages,
+ 		const struct tpidrro_pin_site* sites, int nsites);
+ 	int (*tpidrro_site_at)(uint64_t pc, struct tpidrro_bound_site* out);
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index 8638ad5..edcc59f 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -16,12 +16,27 @@
+ //     device and inode, which the kernel must report for the address too (PROCMAP_QUERY).
+ // An image that fails any of these binds nothing, and the reason is written to stderr.
+ //
+-// tpidrro_site_at, called from the SIGSEGV handler, accepts a pc only when it is a bound site's
+-// address, in the process that bound it, and the kernel still reports exactly the bound mapping
+-// there, readable and executable and neither writable nor shared. That takes one PROCMAP_QUERY
+-// ioctl on a /proc/self/maps descriptor tpidrro_prebind opened. A mapping that was removed,
+-// replaced, split or made writable is refused, and so is anything mapped later, including another
+-// mapping of the same file. tpidrro_site_at allocates nothing and takes no lock.
++// tpidrro_site_at, which the SIGSEGV handler calls for every fault, accepts a pc only when it is a
++// bound site's address, in the process that bound it, while that image's binding is not revoked,
++// the kernel reports exactly the bound mapping there (one PROCMAP_QUERY ioctl on a /proc/self/maps
++// descriptor tpidrro_prebind opened: the same start, end, file offset 0, device and inode,
++// readable and executable, neither writable nor shared), and the site's pinned words still end at
++// pc (read with process_vm_readv). A lookup that finds no mapping there, any other mapping, or
++// other words revokes the image's binding: every later lookup of its sites is refused, whatever is
++// mapped there by then. Nothing is bound again in this process.
++//
++// What a lookup tells apart, and what it cannot:
++//   - refused at any time: every address that is not a bound site's, including the same file
++//     mapped again elsewhere, copies of it (another inode) and anonymous or writable copies;
++//   - refused, and the binding revoked: a bound site whose mapping is gone, belongs to another
++//     file or offset, has another extent or protection, or holds other words;
++//   - not told apart: the genuine file mapped again over exactly the bound range, with the same
++//     protection, when that happens between two lookups that both find the bound mapping. The
++//     query reports range, offset, device, inode and protection, which such a replacement leaves
++//     as they were, and no mapping generation; the words read at each lookup are then the genuine
++//     ones. Once a lookup has seen the mapping gone or changed, the replacement is refused.
++// A forked child never emulates (its getpid is not the binding's). tpidrro_site_at allocates
++// nothing and takes no lock; a revocation is one atomic store.
+ 
+ #include "tpidrro.h"
+ 
+@@ -36,6 +51,7 @@
+ #include <sys/stat.h>
+ #include <sys/sysmacros.h>
+ #include <sys/types.h>
++#include <sys/uio.h>
+ #include <unistd.h>
+ 
+ #define SYSTEM_ROOT "/Volumes/SystemRoot"
+@@ -67,7 +83,11 @@ enum { VMA_READABLE = 1, VMA_WRITABLE = 2, VMA_EXECUTABLE = 4, VMA_SHARED = 8 };
+ static char runtime_root[PATH_MAX];
+ static const char* runtime_root_problem = "the emulation is off";
+ static struct tpidrro_bound_site bound[MAX_SITES];
+-static int bound_count; // published with a release store once bound[] is written
++static int bound_count; // published with a release store once bound[] and the arrays below are written
++static int bound_image[MAX_SITES];         // the pinned image each bound site is in
++static uint32_t bound_words[MAX_SITES][4]; // its pinned words, the last one at the site's address
++static int bound_nwords[MAX_SITES];
++static int revoked[MAX_IMAGES];            // set, never cleared, once a lookup saw the image's binding broken
+ static int maps_fd = -1;
+ static pid_t bound_pid;
+ static int prebind_done;
+@@ -343,10 +363,26 @@ static int same_mapping(const struct procmap_query* q, const struct tpidrro_boun
+ 		&& (q->vma_flags & (VMA_READABLE | VMA_WRITABLE | VMA_EXECUTABLE | VMA_SHARED)) == (VMA_READABLE | VMA_EXECUTABLE);
+ }
+ 
++// Whether the nwords pinned words end at pc in this process's memory. Read with process_vm_readv,
++// which fails where a load would fault: another thread can remove the mapping at any time.
++static int words_at(uint64_t pc, const uint32_t* pinned, int nwords)
++{
++	uint32_t words[4];
++	struct iovec local = { words, 4 * (size_t) nwords };
++	struct iovec remote = { (void*) (uintptr_t) (pc - 4 * (uint64_t) (nwords - 1)), 4 * (size_t) nwords };
++
++	if (process_vm_readv(bound_pid, &local, 1, &remote, 1, 0) != (ssize_t) (4 * nwords))
++		return 0;
++	for (int i = 0; i < nwords; i++)
++		if (words[i] != pinned[i])
++			return 0;
++	return 1;
++}
++
+ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const struct tpidrro_pin_site* sites, int nsites)
+ {
+ 	struct tpidrro_bound_site staged[MAX_SITES];
+-	int nstaged = 0, fd;
++	int staged_image[MAX_SITES], nstaged = 0, fd;
+ 	uint8_t* maps;
+ 	size_t maps_size;
+ 
+@@ -415,8 +451,12 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 				why = "procmap_query";
+ 			else if (!same_mapping(&q, b))
+ 				why = "procmap_query_disagrees";
++			// as tpidrro_site_at reads them, which also binds process_vm_readv's lazy PLT slot
++			// here rather than in the signal handler
++			else if (!words_at(b->pc, sites[s].words, sites[s].nwords))
++				why = "process_vm_readv_disagrees";
+ 			else
+-				nstaged++;
++				staged_image[nstaged++] = i;
+ 		}
+ 		if (why != NULL)
+ 		{
+@@ -435,35 +475,51 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 	free(maps);
+ 
+ 	memcpy(bound, staged, sizeof(staged[0]) * (size_t) nstaged);
++	for (int s = 0; s < nstaged; s++)
++	{
++		bound_image[s] = staged_image[s];
++		bound_nwords[s] = sites[staged[s].site].nwords;
++		memcpy(bound_words[s], sites[staged[s].site].words, sizeof(bound_words[s]));
++	}
+ 	__atomic_store_n(&bound_count, nstaged, __ATOMIC_RELEASE);
+ 	prebind_result = nstaged;
+ 	return nstaged;
+ }
+ 
+ // ---- in the handler ------------------------------------------------------------------------------
++// Revokes image's binding for the rest of the process and returns why
++static int revoke_binding(int image, int why)
++{
++	__atomic_store_n(&revoked[image], 1, __ATOMIC_SEQ_CST);
++	return why;
++}
++
+ int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out)
+ {
+ 	int n = __atomic_load_n(&bound_count, __ATOMIC_ACQUIRE);
+-	const struct tpidrro_bound_site* b = NULL;
+ 	struct procmap_query q;
++	int i, image;
+ 
+-	for (int i = 0; i < n; i++)
+-	{
+-		if (bound[i].pc == pc)
+-		{
+-			b = &bound[i];
+-			break;
+-		}
+-	}
+-	if (b == NULL)
++	for (i = 0; i < n && bound[i].pc != pc; i++)
++		;
++	if (i == n)
+ 		return TPIDRRO_SITE_NOT_PREBOUND;
+ 	// a fork child inherits the descriptor, which still reads its parent's mappings
+ 	if (getpid() != bound_pid)
+ 		return TPIDRRO_SITE_OTHER_PROCESS;
++	image = bound_image[i];
++	if (__atomic_load_n(&revoked[image], __ATOMIC_SEQ_CST))
++		return TPIDRRO_SITE_REVOKED;
++	// a query that fails, whatever the reason, leaves nothing to compare: as if unmapped
+ 	if (query(pc, &q) != 0)
+-		return TPIDRRO_SITE_UNMAPPED;
+-	if (!same_mapping(&q, b))
+-		return TPIDRRO_SITE_MAPPING_CHANGED;
+-	*out = *b;
++		return revoke_binding(image, TPIDRRO_SITE_UNMAPPED);
++	if (!same_mapping(&q, &bound[i]))
++		return revoke_binding(image, TPIDRRO_SITE_MAPPING_CHANGED);
++	if (!words_at(pc, bound_words[i], bound_nwords[i]))
++		return revoke_binding(image, TPIDRRO_SITE_WORDS_CHANGED);
++	// again, so that no lookup accepts after another thread's lookup has revoked the binding
++	if (__atomic_load_n(&revoked[image], __ATOMIC_SEQ_CST))
++		return TPIDRRO_SITE_REVOKED;
++	*out = bound[i];
+ 	return 1;
+ }
