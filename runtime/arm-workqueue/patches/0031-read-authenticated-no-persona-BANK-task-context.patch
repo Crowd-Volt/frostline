@@ -1,0 +1,77 @@
+--- a/duct-tape/src/stubs.c
++++ b/duct-tape/src/stubs.c
+@@ -87,9 +87,9 @@
+ 	abort();
+ };
+ 
++extern kern_return_t dtape_bank_get_persona_context(ipc_voucher_t, ledger_t*, struct thread_group**, uint32_t*);
+ kern_return_t bank_get_bank_ledger_thread_group_and_persona(ipc_voucher_t voucher, ledger_t* bankledger, struct thread_group** banktg, uint32_t* persona_id) {
+-	dtape_stub();
+-	return KERN_FAILURE;
++	return dtape_bank_get_persona_context(voucher, bankledger, banktg, persona_id);
+ };
+ 
+ int cpu_number(void) {
+--- a/duct-tape/xnu/osfmk/ipc/ipc_voucher.c
++++ b/duct-tape/xnu/osfmk/ipc/ipc_voucher.c
+@@ -3302,7 +3302,7 @@
+  * admits vouchers only when the caller owns the destination receive right. */
+ struct dtape_bank_task_value {
+     struct dtape_bank_task_value *next;
+-    uint32_t pid, generation;
++    uint32_t pid, generation, persona_id;
+     mach_voucher_attr_value_reference_t made;
+ };
+ static struct dtape_bank_task_value *dtape_bank_values;
+@@ -3318,6 +3318,42 @@
+ {
+     return task!=TASK_NULL && v->pid==task->audit_token.val[5] &&
+         v->generation==task->audit_token.val[7] && v->pid && v->generation;
++}
++
++/* This experimental manager creates task metadata, never a BANK_ACCOUNT or
++ * assigned persona. Preserve that explicit absence only after authenticating
++ * a live voucher and the actual requesting task. Unknown/foreign handles and
++ * ledger/thread-group requests remain unsupported; no accounting is invented.
++ * The original strict-reply port checks and context-linking code stay intact. */
++struct thread_group;
++kern_return_t
++dtape_bank_get_persona_context(ipc_voucher_t voucher, ledger_t *bankledger,
++    struct thread_group **banktg, uint32_t *persona_id)
++{
++    if (bankledger || banktg || !persona_id) return KERN_NOT_SUPPORTED;
++    if (voucher==IV_NULL) return KERN_INVALID_ARGUMENT;
++    task_t task=current_task();
++    if (task==TASK_NULL || !task->audit_token.val[5] || !task->audit_token.val[7])
++        return KERN_INVALID_CAPABILITY;
++    mach_voucher_attr_value_handle_t values[MACH_VOUCHER_ATTR_VALUE_MAX_NESTED];
++    mach_voucher_attr_value_handle_array_size_t count=MACH_VOUCHER_ATTR_VALUE_MAX_NESTED;
++    kern_return_t kr=mach_voucher_attr_control_get_values(dtape_bank_default_control,
++        voucher,values,&count);
++    if (kr!=KERN_SUCCESS) return kr;
++    if (count>1) return KERN_INVALID_ARGUMENT;
++    if (count && values[0]!=0 && values[0]!=DTAPE_BANK_DEFAULT_TASK_VALUE) {
++        lck_spin_lock(&dtape_bank_lock);
++        struct dtape_bank_task_value *v=dtape_bank_find_handle(values[0]);
++        int owns=v && dtape_bank_owns(v,task);
++        int absent=owns && v->persona_id==UINT32_MAX;
++        lck_spin_unlock(&dtape_bank_lock);
++        if (!owns) return KERN_INVALID_CAPABILITY;
++        if (!absent) return KERN_NOT_SUPPORTED;
++    }
++    /* PERSONA_ID_NONE, matching the upstream no-context branch. This is not
++     * a fabricated persona identity or a substitute for a received reply. */
++    *persona_id=UINT32_MAX;
++    return KERN_SUCCESS;
+ }
+ 
+ static kern_return_t
+@@ -3376,7 +3412,7 @@
+     }
+     struct dtape_bank_task_value *candidate=kalloc(sizeof(*candidate));
+     if (!candidate) return KERN_RESOURCE_SHORTAGE;
+-    candidate->pid=task->audit_token.val[5];candidate->generation=task->audit_token.val[7];candidate->made=0;
++    candidate->pid=task->audit_token.val[5];candidate->generation=task->audit_token.val[7];candidate->persona_id=UINT32_MAX;candidate->made=0;
+     lck_spin_lock(&dtape_bank_lock);
+     struct dtape_bank_task_value *v=NULL;
+     if (old==DTAPE_BANK_DEFAULT_TASK_VALUE) {

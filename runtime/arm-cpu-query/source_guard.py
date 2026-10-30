@@ -49,7 +49,7 @@ def main():
     if not command:ap.error('command required')
     abi=restrict(args.allow_output)
     print(json.dumps({'source_write_guard':'Landlock','abi':abi,'allowed_outputs':args.allow_output,
-                      'source_mutation_allowed':False}),file=sys.stderr,flush=True)
+                      'source_data_writes_allowed':False}),file=sys.stderr,flush=True)
     os.execvp(command[0],command)
 
 if __name__=='__main__':

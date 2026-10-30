@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -48,11 +49,16 @@ def prepared_source(private, path, expected, patches):
     assert sha(path)==expected, 'prepared source producer receipt hash'
     prior=json.loads(path.read_text());label=path.parent.name
     assert re.fullmatch(r'[A-Za-z0-9_-]+',label)
-    src=private/'src'/('darling-'+label)
-    receipt=Path(prior['patch_receipt']);assert receipt==path.parent/'hello-patches.json'
+    src=Path(prior.get('build',{}).get('source_tree',str(private/'src'/('darling-'+label))))
+    assert src.is_relative_to(private/'src') and src.resolve()==src
+    receipt=Path(prior.get('patch_receipt') or prior['prepared_source']['patch_receipt'])
+    assert receipt.is_relative_to(private/'runs') and receipt.name=='hello-patches.json'
     r=json.loads(receipt.read_text());assert r['source_tree']==str(src)
     identity=lambda rows:[(p['repo'],p['sha256']) for p in rows]
-    assert identity(prior['effective_patches'])==identity(patches)==identity(r['applied_after_core_build_source'])
+    assert identity(prior['effective_patches'])==identity(patches[:len(prior['effective_patches'])])==identity(r['applied_after_core_build_source'])
+    if prior.get('prepared_source',{}).get('files_proof'):
+        proof=prior['prepared_source']['files_proof'];assert sha(proof['path'])==proof['sha256']
+        assert source_snapshot(src)==json.loads(Path(proof['path']).read_text()), 'prepared source differs from its compiled binding'
     for rel, binding in r['repos'].items():
         diff=subprocess.check_output(['git','diff'],cwd=src/rel)
         assert hashlib.sha256(diff).hexdigest()==binding['worktree_diff_sha256'], 'prepared source diff changed: '+rel
@@ -60,7 +66,52 @@ def prepared_source(private, path, expected, patches):
         assert subprocess.check_output(['git','rev-parse','HEAD'],cwd=src/item['repo']).decode().strip()==item['repo_head']
     return src, {'producer':str(path),'producer_sha256':expected,'patch_receipt':str(receipt),
                  'patch_receipt_sha256':sha(receipt),'source_label':label,
+                 'extension':patches[len(prior['effective_patches']):],
                  'credit':'Authenticated prepared source only; fresh configure and all six target builds; no compiler objects reused.'}
+
+
+def extend_prepared_source(source, target, patches, receipt_path, old_receipt):
+    """Share immutable bytes; detach every changed path before applying a patch."""
+    def clone_file(src,dst):
+        parts=Path(src).relative_to(source).parts
+        if '.git' in parts and 'objects' not in parts[parts.index('.git')+1:]:
+            return shutil.copy2(src,dst)
+        os.link(src,dst)
+        return dst
+    shutil.copytree(source,target,symlinks=True,copy_function=clone_file)
+    applied=list(old_receipt['applied_after_core_build_source'])
+    detached=[]
+    for patch in patches:
+        text=Path(patch['file']).read_text();assert sha(patch['file'])==patch['sha256']
+        names=[line[6:] for line in text.splitlines() if line.startswith('+++ b/')]
+        assert names and not any(line.startswith(('rename ','copy ','+++ /dev/null')) for line in text.splitlines())
+        root=target/patch['repo'];assert root.resolve().is_relative_to(target)
+        for name in sorted(set(names)):
+            rel=Path(name);assert not rel.is_absolute() and '..' not in rel.parts
+            path=root/rel;assert path.resolve().is_relative_to(target)
+            for parent in path.parents:
+                if parent==target:break
+                assert not parent.is_symlink(), 'patch parent is a source symlink'
+            if path.exists():
+                assert path.is_file() and not path.is_symlink()
+                tmp=path.with_name(path.name+'.owned-cow-'+str(os.getpid()));assert not tmp.exists()
+                shutil.copy2(path,tmp);os.replace(tmp,path)
+                original=source/patch['repo']/rel
+                assert not original.exists() or path.stat().st_ino!=original.stat().st_ino
+            detached.append(str(path.relative_to(target)))
+        subprocess.run(['git','apply','--check',patch['file']],cwd=root,check=True)
+        subprocess.run(['git','apply',patch['file']],cwd=root,check=True)
+        applied.append({**patch,'repo_head':subprocess.check_output(['git','rev-parse','HEAD'],cwd=root).decode().strip()})
+    repos={}
+    for rel in sorted({p['repo'] for p in applied}):
+        diff=subprocess.check_output(['git','diff'],cwd=target/rel)
+        repos[rel]={'worktree_diff_sha256':hashlib.sha256(diff).hexdigest(),
+                    'diffstat':subprocess.check_output(['git','diff','--stat'],cwd=target/rel).decode().strip()}
+    receipt={'source_tree':str(target),'applied_after_core_build_source':applied,'repos':repos,
+             'derived_from':str(source),'source_sharing':'Unchanged file bytes share inodes; Git metadata and every extension target are owned copies; build data writes are guarded outside both source trees.',
+             'detached_extension_paths':detached,'sharing_metadata_note':'Creating hard links changes link counts/ctime; bytes, modes, symlink text and original paths are preserved and rechecked.'}
+    receipt_path.write_text(json.dumps(receipt,indent=2)+'\n')
+    return target
 
 
 def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
@@ -98,6 +149,15 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
         else:
             src,prepared=prepared_source(private,args.prepared_source_record,args.prepared_source_sha256,hb.LOCK['patches'])
             record['prepared_source']=prepared
+            old_source=src;old_before=source_snapshot(old_source)
+            if prepared['extension']:
+                prior_proof=run/'prior-source-files.json';prior_proof.write_text(json.dumps(old_before,indent=2)+'\n')
+                prepared['prior_files_proof']={'path':str(prior_proof),'sha256':sha(prior_proof)}
+                receipt=run/'hello-patches.json'
+                src=extend_prepared_source(src,private/'src'/('darling-'+args.label),prepared['extension'],receipt,json.loads(Path(prepared['patch_receipt']).read_text()))
+                record['patch_receipt']=str(receipt)
+                prepared['derived_source_tree']=str(src)
+                assert source_snapshot(old_source)==old_before, 'extension modified historical source'
             before=source_snapshot(src)
             source_proof=run/'prepared-source-files.json';source_proof.write_text(json.dumps(before,indent=2)+'\n')
             prepared['files_proof']={'path':str(source_proof),'sha256':sha(source_proof),'entries':len(before)}
@@ -125,7 +185,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             for root in allowed:command+=['--allow-output',str(root)]
             command+=['--',sys.executable,'-I',str(Path(hb.BOOTSTRAP)/'core_build.py'),*argv]
             return subprocess.run(command,env=dict(os.environ,ARM_BOOTSTRAP_PRIVATE=str(private))).returncode
-        assert build_step('configure','--label',args.label,*(['--source-label',record['prepared_source']['source_label']] if args.prepared_source_record else []))==0
+        assert build_step('configure','--label',args.label,*(['--source-label',record['prepared_source']['source_label']] if args.prepared_source_record and not record['prepared_source']['extension'] else []))==0
         build_dir=private/'build'/args.label
         record['source_consumers']=[]
         for item in inputs.get('source_consumers',[]):
@@ -156,6 +216,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
         for a in prior.values():assert sha(a['path'])==a['sha256']
         if args.prepared_source_record:
             assert source_snapshot(src)==before, 'prepared source changed during fresh build'
+            assert source_snapshot(old_source)==old_before, 'historical prepared source changed during fresh build'
             assert sha(args.prepared_source_record)==args.prepared_source_sha256
             record['prepared_source']['unchanged_after_build']=True
         record.update(status='built_not_executed',passed=True,build={'label':args.label,'source_tree':str(src),'build_tree':str(build_dir),'artifacts':artifacts},inspection={'path':str(inspection[0]),'sha256':sha(inspection[0])},old_core_unchanged=True)
