@@ -169,6 +169,12 @@
       "repo": "src/external/xnu",
       "sha256": "6bd31beb8f917110c8051f257b05f4b0939107243a8a8fe52012d793f00e45d7",
       "reason": "Actual h21 callback returned a random workloop ID because new shared delivery lost libpthread ABI prefix (uint64 ID directly before event array). Build the ID+events storage in common delivery and apply actual returned changes from that same storage. Preserve failed h21 outputs."
+    },
+    {
+      "file": "patches/0028-provide-the-real-knote-processing-lifecycle.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "b08986b982dcd0e79dabec54f8519c6fab8c241ea8e3b1f71901cd254749d951",
+      "reason": "Actual complex receive-right descriptor copyout reaches original XNU knote assertions. The channel wrapper omitted knote processing lifecycle: add a real cooperative mutex across fill/modify/detach, set LOCKED+SUPPRESSED only during serialized processing under deferred notifications, preserve concurrent VANISHED state atomically. No assertion or reply/rights policy is removed."
     }
   ],
   "source_headers": [
@@ -355,6 +361,18 @@
       "path": "src/linux/platform.h",
       "before_sha256": "ab9986258f2063df745361555da5c8f84dc4c10fbe640378c64ffdee98218a63",
       "after_sha256": "14221a43a3dc2259cfb76c4102d76538cc2522009d3df3c35fc5f2be1231374d"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/src/kqchan.c",
+      "before_sha256": "15665d07632020eef5ef65f7fd4995ddf05a63eee69aa67864d74364d8c8e62e",
+      "after_sha256": "f9f1c519262228b0b756ded23c866174229f90a240bc24d9fdf2d3a9bf322f62"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/internal-include/darlingserver/duct-tape/kqchan.h",
+      "before_sha256": "38e3641e8674d6f88944c31b96dd87bbb85298ee54f4b419fefb02927ab938e8",
+      "after_sha256": "e38144639c9e0565101797834b644843f509c72079019dbb0ad577e3a83fefc3"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity.",

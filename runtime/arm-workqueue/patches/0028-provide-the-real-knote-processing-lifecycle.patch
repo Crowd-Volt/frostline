@@ -1,0 +1,112 @@
+--- a/duct-tape/internal-include/darlingserver/duct-tape/kqchan.h
++++ b/duct-tape/internal-include/darlingserver/duct-tape/kqchan.h
+@@ -7,6 +7,7 @@
+ #include <sys/event.h>
+ #include <sys/eventvar.h>
+ #include <kern/waitq.h>
++#include <kern/locks.h>
+ 
+ #include <darlingserver/duct-tape.h>
+ 
+@@ -17,6 +18,7 @@
+ 	os_refcnt_t refcount;
+ 	dtape_task_t* task;
+ 	struct knote knote;
++	lck_mtx_t processing_lock;
+ 	dtape_kqchan_mach_port_notification_callback_f callback;
+ 	void* context;
+ 	thread_t waiter_thread;
+--- a/duct-tape/src/kqchan.c
++++ b/duct-tape/src/kqchan.c
+@@ -32,6 +32,7 @@
+ 	task_reference(&kqchan->task->xnu_task);
+ 
+ 	os_ref_init(&kqchan->refcount, NULL);
++	lck_mtx_init(&kqchan->processing_lock, LCK_GRP_NULL, LCK_ATTR_NULL);
+ 
+ 	kqchan->knote.kn_id = port;
+ 	kqchan->knote.kn_ext[0] = receive_buffer;
+@@ -43,6 +44,7 @@
+ 	filt_machportattach(&kqchan->knote, NULL);
+ 
+ 	if (kqchan->knote.kn_flags & EV_ERROR) {
++		lck_mtx_destroy(&kqchan->processing_lock, LCK_GRP_NULL);
+ 		free(kqchan);
+ 		return NULL;
+ 	}
+@@ -55,7 +57,10 @@
+ 		panic("Duct-taped Mach port kqchan over-retained or still in-use at destruction");
+ 	}
+ 
++	lck_mtx_lock(&kqchan->processing_lock);
+ 	filt_machportdetach(&kqchan->knote);
++	lck_mtx_unlock(&kqchan->processing_lock);
++	lck_mtx_destroy(&kqchan->processing_lock, LCK_GRP_NULL);
+ 
+ 	task_deallocate(&kqchan->task->xnu_task);
+ 
+@@ -67,7 +72,11 @@
+ 		.fflags = saved_filter_flags,
+ 		.ext = { receive_buffer, receive_buffer_size },
+ 	};
++	lck_mtx_lock(&kqchan->processing_lock);
++	__atomic_fetch_or(&kqchan->knote.kn_status, KN_LOCKED, __ATOMIC_ACQ_REL);
+ 	filt_machporttouch(&kqchan->knote, &kev);
++	__atomic_fetch_and(&kqchan->knote.kn_status, ~KN_LOCKED, __ATOMIC_RELEASE);
++	lck_mtx_unlock(&kqchan->processing_lock);
+ };
+ 
+ void dtape_kqchan_mach_port_disable_notifications(dtape_kqchan_mach_port_t* kqchan) {
+@@ -87,7 +96,8 @@
+ 
+ 	dtape_log_debug("trying to fill kevent for kqchan %p with mqueue %p", kqchan, kqchan->knote.kn_mqueue);
+ 
+-	if (kqchan->knote.kn_status & KN_VANISHED) {
++	lck_mtx_lock(&kqchan->processing_lock);
++	if (__atomic_load_n(&kqchan->knote.kn_status, __ATOMIC_ACQUIRE) & KN_VANISHED) {
+ 		// create a fake event
+ 		memset(&reply->kev, 0, sizeof(reply->kev));
+ 
+@@ -96,6 +106,7 @@
+ 		reply->kev.flags = EV_DISPATCH2 | EV_ONESHOT | EV_VANISHED;
+ 		reply->kev.udata = kqchan->knote.kn_udata;
+ 
++		lck_mtx_unlock(&kqchan->processing_lock);
+ 		return true;
+ 	}
+ 
+@@ -103,7 +114,17 @@
+ 
+ 	dtape_log_debug("has events before process? %s", has_events ? "yes" : "no");
+ 
++	/* The channel has deferred further notifications while this read is in
++	 * flight. Serialize actual filter processing and declare its real locked,
++	 * suppressed lifecycle to the original XNU copyout code. Do not bypass its
++	 * assertions or alter any transferred right or reply policy. */
++	lck_mtx_assert(&kqchan->processing_lock, LCK_ASSERT_OWNED);
++	unsigned previous = __atomic_fetch_or(&kqchan->knote.kn_status,
++	    KN_LOCKED | KN_SUPPRESSED, __ATOMIC_ACQ_REL);
++	assert(!(previous & (KN_LOCKED | KN_SUPPRESSED)));
+ 	bool result = (filt_machportprocess(&kqchan->knote, (void*)&reply->kev) & FILTER_ACTIVE) ? true : false;
++	__atomic_fetch_and(&kqchan->knote.kn_status,
++	    ~(KN_LOCKED | KN_SUPPRESSED), __ATOMIC_RELEASE);
+ 
+ 	dtape_log_debug("had events that were processed? %s", result ? "yes" : "no");
+ 
+@@ -117,6 +138,7 @@
+ 		dtape_semaphore_up(kqchan->waiter_read_semaphore);
+ 	}
+ 
++	lck_mtx_unlock(&kqchan->processing_lock);
+ 	return result;
+ };
+ 
+@@ -170,7 +192,7 @@
+ 	SLIST_FOREACH_SAFE(kn, list, kn_selnext, tmp) {
+ 		dtape_log_debug("knote %p is vanishing", kn);
+ 		// TODO: handle the old style of vanishing (i.e. `EV_EOF | EV_ONESHOT`)
+-		kn->kn_status |= KN_VANISHED;
++		__atomic_fetch_or(&kn->kn_status, KN_VANISHED, __ATOMIC_RELEASE);
+ 		knote_post(kn, 0);
+ 	}
+ };
