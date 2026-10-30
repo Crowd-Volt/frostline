@@ -16,7 +16,7 @@
 #include <unistd.h>
 #include <errno.h>
 extern mach_port_t bootstrap_port;
-extern int xpc_pipe_receive(mach_port_t, xpc_object_t *);
+extern int xpc_pipe_receive(mach_port_t, xpc_object_t *, uint64_t);
 extern int xpc_pipe_routine_reply(xpc_object_t);
 extern void xpc_dictionary_set_mach_send(xpc_object_t, const char *, mach_port_t);
 static mach_port_t registry, display;
@@ -29,7 +29,7 @@ static void die(const char *name, int rc) {
 static void *registry_main(void *unused) {
  (void)unused;
  for (;;) {
-  xpc_object_t request=NULL;int rc=xpc_pipe_receive(registry,&request);
+  xpc_object_t request=NULL;int rc=xpc_pipe_receive(registry,&request,0);
   if(rc||!request)die("xpc-pipe-receive",rc);
   char *description=xpc_copy_description(request);
   fprintf(stderr,"linux-display bootstrap-request %s\n",description?description:"none");free(description);
