@@ -325,6 +325,12 @@
       "repo": "src/external/xnu",
       "sha256": "a8fa0861683506a35e46ff6abf9ad05c2ecc00a466fd90b3c02f5ae5a8c641a3",
       "reason": "Actual dispatch wait/wake and owner handoff reaches end-ownership, whose genuine DELETE|ENABLE flags6 were rejected as EINVAL. Apply the pinned kevent delete-over-enable rule to sync notes; enabled non-deletes still refuse. Reject unavailable sync-note storage before an owner state update."
+    },
+    {
+      "file": "patches/0054-record-the-first-real-host-trap-without-changing-signal-handling.patch",
+      "repo": "src/external/xnu",
+      "sha256": "f575a709d6939f61738c9c1703a305e41cf0d76d077f40e237e351a14bc39e2d",
+      "reason": "Native h42 dispatch passes, but Demoapp still traps at normal speed. Ptrace greatly perturbs tens of thousands of genuine emulation signals and can hit the diagnostic-provider request budget instead. In the explicitly selected experiment log only the first genuine SIGTRAP context plus bounded read-only stack/frame words, then return through the original unmodified signal path. No context/register writes, new emulation site, flag masking or successful IPC reply."
     }
   ],
   "source_headers": [
@@ -607,6 +613,12 @@
       "path": "src/kqchan.cpp",
       "before_sha256": "8378a0f7769e00d634c0bd19c5b554638b711b797b9824fee38904869ab72f68",
       "after_sha256": "13494f8d1989f91d38a574d3eaa416e9daae6a92fd3457d5cc32840d4622a7c2"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c",
+      "before_sha256": "aef2a196dd8cf4887458b4cb9862a44034989b939c98a1896f4cc9143176d4de",
+      "after_sha256": "06c30b69d1e07f4c0ad8e416c35b42926e9b59e5a35fcff10c06228c8415c5b5"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported.",
