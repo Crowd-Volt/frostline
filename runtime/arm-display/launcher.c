@@ -14,6 +14,13 @@ int main(int argc,char **argv) {
  if(setenv("__mldr_sockpath",argv[3],1)||setenv("__mldr_vchroot",argv[4],1)||
     setenv("__mldr_host_profile","experimental-darwin23",1)||
     setenv("__mldr_tpidrro_emulation","experimental-tpidrro-fault-emulation",1))return 4;
+ /* This is set only after the provider has initialized, and takes effect in
+  * the child's ordinary dyld launch. Never inject UIKit into the provider. */
+ const char *observer=getenv("LINUX_CHILD_UI_OBSERVER");
+ if(observer) {
+  if(strcmp(observer,"/bin/LinuxUIObserver.dylib")||
+     setenv("DYLD_INSERT_LIBRARIES",observer,1))return 6;
+ }
  char **child=calloc((size_t)argc+1,sizeof(char *));if(!child)return 5;
  child[0]=argv[1];child[1]=argv[2];
  for(int i=5;i<argc;i++)child[i-3]=argv[i];
