@@ -1,0 +1,52 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -123,6 +123,10 @@
+ 	int qos = _pthread_priority_thread_qos(priority);
+ 
+ 	flags = WQ_FLAG_THREAD_NEWSPI | qos | WQ_FLAG_THREAD_PRIO_QOS;
++
++	if (priority == _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG) {
++		flags |= WQ_FLAG_THREAD_EVENT_MANAGER;
++	}
+ 
+ 	if (priority & _PTHREAD_PRIORITY_OVERCOMMIT_FLAG) {
+ 		flags |= WQ_FLAG_THREAD_OVERCOMMIT;
+@@ -250,9 +254,10 @@
+ 			// affinity contains thread count
+ 
+ 			int i, flags = extract_wq_flags(prio);
+-			if (!_pthread_priority_has_qos(prio) ||
+-				((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) &
+-				 ((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) - 1))) return -EINVAL;
++			if (!(wq_event && prio == _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG) &&
++				(!_pthread_priority_has_qos(prio) ||
++				 ((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) &
++				  ((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) - 1)))) return -EINVAL;
+ 
+ 			if (wq_event != NULL)
+ 				flags |= WQ_FLAG_THREAD_KEVENT;
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -64,7 +64,11 @@
+             from64(&raw[i],&events[i]);
+             struct qos_record *r=find_priority(events[i].ident,events[i].filter);
+             events[i].qos=r?r->qos:0x8ff;
+-            if (i==0 || (events[i].qos & 0xffffff)>(priority & 0xffffff)) priority=events[i].qos;
++            /* Event-manager work is a separate libpthread role, not a QoS class.
++             * One serialized pump permits at most one active manager delivery. */
++            if (events[i].qos==_PTHREAD_PRIORITY_EVENT_MANAGER_FLAG ||
++                (priority!=_PTHREAD_PRIORITY_EVENT_MANAGER_FLAG &&
++                 (i==0 || (events[i].qos & 0xffffff)>(priority & 0xffffff)))) priority=events[i].qos;
+         }
+         os_unfair_lock_unlock(&state_lock);
+         struct wq_kevent_data delivery={.events=events,.nevents=(int)n,.capacity=EVENT_LIMIT,.sem=0};
+@@ -102,7 +106,8 @@
+     struct timespec zero={0,0};
+     for (int i=0;i<nchanges;i++) {
+         unsigned pp=changes[i].qos,bits=pp&_PTHREAD_PRIORITY_QOS_CLASS_MASK;
+-        if (changes[i].xflags || (pp && (!_pthread_priority_has_qos(pp) || (bits&(bits-1))))) return -ENOTSUP;
++        if (changes[i].xflags || (pp && pp!=_PTHREAD_PRIORITY_EVENT_MANAGER_FLAG &&
++            (!_pthread_priority_has_qos(pp) || (bits&(bits-1))))) return -ENOTSUP;
+         to64(&changes[i],&in[i]);
+     }
+     if (!(flags&KEVENT_FLAG_WORKQ)) {

@@ -21,7 +21,7 @@ extern int _pthread_workqueue_supported(void);
 extern int pthread_get_qos_class_np(pthread_t,unsigned *,int *);
 static _Atomic unsigned completed;
 static int all_ok=1,pipefd;
-static uint64_t tags[3];
+static uint64_t tags[5];
 static pthread_t main_thread;
 static const char *nonce;
 static long policy(void) {
@@ -33,14 +33,21 @@ static void callback(void **buffer,int *count) {
   struct qevent *e=*buffer;int n=*count;
   if(n!=1)_exit(21);
   unsigned slot=atomic_load_explicit(&completed,memory_order_acquire);
-  if(slot>=3)_exit(22);
+  if(slot>=5)_exit(22);
   unsigned qos=0;int relative=999;int rc=pthread_get_qos_class_np(pthread_self(),&qos,&relative);
   long native_policy=policy();
+  /* __TSD_THREAD_QOS_CLASS is slot4 in the pinned libsyscall/os/tsd.h.
+   * The real public getter exposes the actual packed libpthread role. */
+  unsigned long packed=(uintptr_t)pthread_getspecific(4);
+  unsigned long expected=slot==1?0x1ff:(slot==3?0x02000000:0x8ff);
   int ok=e->udata==tags[slot] && !(e->flags&EV_ERROR) && !rc && relative==0 && pthread_self()!=main_thread;
+  ok &= packed==expected;
   if(slot==0) {char c=0;ok &= e->filter==EVFILT_READ && e->ident==(uint64_t)pipefd && e->data>=1 && read(pipefd,&c,1)==1 && c=='q' && qos==21 && native_policy==0;}
   if(slot==1) ok &= e->filter==EVFILT_TIMER && e->ident==0x9821 && e->data>=1 && qos==5 && native_policy==3;
   if(slot==2) ok &= e->filter==EVFILT_USER && e->ident==0x9822 && qos==21 && native_policy==0;
-  printf("kevent-callback nonce=%s slot=%u self=%p main=%p count=%d ident=%llx filter=%d flags=%x data=%lld udata=%llx event_qos=%x thread_qos=%u policy=%ld ok=%d\n",nonce,slot,(void *)pthread_self(),(void *)main_thread,n,e->ident,e->filter,e->flags,e->data,e->udata,e->qos,qos,native_policy,ok);
+  if(slot==3) ok &= e->filter==EVFILT_USER && e->ident==0x9823 && qos==0 && native_policy==0 && e->qos==0x02000000;
+  if(slot==4) ok &= e->filter==EVFILT_USER && e->ident==0x9824 && qos==21 && native_policy==0;
+  printf("kevent-callback nonce=%s slot=%u self=%p main=%p count=%d ident=%llx filter=%d flags=%x data=%lld udata=%llx event_qos=%x packed=%lx thread_qos=%u policy=%ld ok=%d\n",nonce,slot,(void *)pthread_self(),(void *)main_thread,n,e->ident,e->filter,e->flags,e->data,e->udata,e->qos,packed,qos,native_policy,ok);
   if(!ok)all_ok=0;
   if(slot==2) {e->flags=EV_DELETE;e->fflags=0;*count=1;} else *count=0;
   atomic_store_explicit(&completed,slot+1,memory_order_release);
@@ -58,7 +65,7 @@ static int wait_for(unsigned n) {
 int main(int argc,char **argv) {
   if(argc!=3)return 2;
   nonce=argv[2];setbuf(stdout,NULL);main_thread=pthread_self();
-  uint64_t seed=strtoull(nonce,NULL,16);for(int i=0;i<3;i++)tags[i]=seed^(0xdeadbeefULL+i);
+  uint64_t seed=strtoull(nonce,NULL,16);for(int i=0;i<5;i++)tags[i]=seed^(0xdeadbeefULL+i);
   struct config cfg={.version=2,.kevent_cb=callback,.workq_cb=unexpected_work};
   int setup=pthread_workqueue_setup(&cfg,sizeof(cfg));
   printf("kevent-delivery-main nonce=%s features=%x setup=%d\n",nonce,_pthread_workqueue_supported(),setup);
@@ -84,8 +91,19 @@ int main(int argc,char **argv) {
     if(rc==1 && (error.flags&EV_ERROR) && error.data==ENOENT) {deleted=1;break;}
     if(rc!=0)return 12;usleep(10000);
   }
+  if(!deleted)return 14;
+  usleep(100000);
+  e=(struct qevent){.ident=0x9823,.filter=EVFILT_USER,.flags=EV_ADD|EV_CLEAR,.qos=0x02000000,.udata=tags[3]};
+  if(!register_event(&e))return 15;
+  e.flags=0;e.fflags=NOTE_TRIGGER;
+  if(!register_event(&e) || !wait_for(4))return 16;
+  usleep(100000);
+  e=(struct qevent){.ident=0x9824,.filter=EVFILT_USER,.flags=EV_ADD|EV_CLEAR,.qos=0x8ff,.udata=tags[4]};
+  if(!register_event(&e))return 17;
+  e.flags=0;e.fflags=NOTE_TRIGGER;
+  if(!register_event(&e) || !wait_for(5))return 18;
   errno=0;int bad=runtime_kevent_qos(-1,NULL,0,NULL,0,NULL,NULL,0x400);
   int refused=bad==-1 && errno==ENOTSUP;
   printf("kevent-delivery-complete nonce=%s callbacks=%u returned_delete=%d unsupported_refused=%d all_ok=%d\n",nonce,atomic_load(&completed),deleted,refused,all_ok);
-  return all_ok && deleted && refused && (_pthread_workqueue_supported()&0x40) ? 0:13;
+  return all_ok && deleted && refused && atomic_load(&completed)==5 && (_pthread_workqueue_supported()&0x40) ? 0:13;
 }

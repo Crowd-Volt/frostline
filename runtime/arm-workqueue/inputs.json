@@ -43,6 +43,12 @@
       "file": "patches/0006-bind-kevent-context-after-worker-tsd-setup.patch",
       "sha256": "448c4163b084c8c8976e505e9c9aeb92cee28dc77db889ce15fd3907321cec31",
       "reason": "Deliver real pinned-backend kevents asynchronously through actual workqueue callbacks, with per-worker context bound after TSD setup; unsupported stack-data/workloops refuse."
+    },
+    {
+      "file": "patches/0007-preserve-the-native-event-manager-worker-role.patch",
+      "repo": "src/external/xnu",
+      "sha256": "ba36e0fbf7a5a3cf3a3d454e93488b88cbd66dec089b8338d77b727d20b2a2a1",
+      "reason": "Preserve the exact event-manager priority/worker-role flag used by the captured real libdispatch registration; serialized real event delivery, normal requests cannot claim manager, Linux OTHER policy remains best effort."
     }
   ],
   "source_headers": [
@@ -69,7 +75,7 @@
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c",
       "before_sha256": "10d853778288c1faa6ca24d7859207f90d279b456c02b7842b41b0b2ddcae47e",
-      "after_sha256": "5bbee5e8044812e51d568c0936a1f4ea1e7e84a379a572505a59457b12433d5e"
+      "after_sha256": "ee8cd8277231dd3dd7fb2da7a7e1b84ba38dbee6f9c065bb7d1c81d6b8e656f0"
     },
     {
       "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h",
@@ -126,7 +132,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "4d49dcf065a5a51ebba5cb4e4f3c75b7539440c793d933517dca2704b87ec30b"
+      "after_sha256": "5cec00ca0b3a4bcec3da67b8a4a5299bc6a067233f33e4db81962c40b30d1115"
     },
     {
       "repo": "src/external/libpthread",
@@ -135,7 +141,7 @@
       "after_sha256": "1f736e079594e017a766f39d0cb4c71f9e6533bd65d66ae636b233fe688fd200"
     }
   ],
-  "limits": "Experimental Linux QoS policies and direct kevent workqueue delivery on the pinned backend; no Darwin QoS/event parity. Workloops, stack-data/message-copyout, vouchers and overrides remain unsupported/refused. No Apple images, host kernel, stopped protocol work or historical outputs changed.",
+  "limits": "Experimental Linux QoS policies and direct kevent workqueue delivery on the pinned backend; no Darwin QoS/event parity. Workloops, stack-data/message-copyout, vouchers and overrides remain unsupported/refused. No Apple images, host kernel, stopped protocol work or historical outputs changed. Event-manager is a serialized worker role with Linux SCHED_OTHER, not Darwin scheduling-priority parity.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },

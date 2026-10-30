@@ -74,6 +74,9 @@ int main(int argc, char **argv) {
   int setup = _pthread_workqueue_init(worker, 0, 0);
   printf("workqueue-setup rc=%d\n", setup);
   if (setup) return 3;
+  int manager_refusal=_pthread_workqueue_addthreads(1,0x02000000);
+  printf("workqueue-normal-manager-refusal rc=%d ok=%d\n",manager_refusal,manager_refusal==EINVAL);
+  if(manager_refusal!=EINVAL)return 6;
   for (unsigned job = 0; job < JOBS; ++job) {
     int rc = _pthread_workqueue_addthreads(1, priorities[job]);
     printf("workqueue-request slot=%u rc=%d\n", job, rc);
