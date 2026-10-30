@@ -1,0 +1,45 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -888,6 +888,7 @@
+     if ((options&(MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE)) &&
+         (!(options&MACH_SEND_MSG) || (options&MACH_RCV_MSG))) return MSG2_INVALID_OPTIONS;
+     if ((options&MACH_SEND_SYNC_OVERRIDE) && !(options&MACH_MSG_STRICT_REPLY)) return MSG2_INVALID_OPTIONS;
++    uint64_t aux_send_addr=0;uint32_t aux_send_size=0;
+     mach_msg_header_t *send=data,*receive=data;
+     uint32_t send_size=bits_size>>32,receive_size=receive_priority;
+     if (options & MSG2_VECTOR) {
+@@ -899,7 +900,14 @@
+         unsigned count=sn>rn?sn:rn;
+         if (!msg2_copyin(v,data,count*sizeof(v[0])))
+             return (options&MACH_SEND_MSG)?MACH_SEND_INVALID_DATA:MACH_RCV_INVALID_DATA;
+-        if (count>1 && (v[1].send_size || v[1].receive_size)) return MSG2_INVALID_OPTIONS;
++        if(rn>1 && v[1].receive_size)return MSG2_INVALID_OPTIONS;
++        if(sn>1 && v[1].send_size) {
++            if(options&MACH_RCV_MSG)return MSG2_INVALID_OPTIONS;
++            if(v[1].send_size<8)return (mach_msg_return_t)0x10000018;
++            if(v[1].send_size>128)return MSG2_INVALID_OPTIONS;
++            if(!v[1].data || v[1].data>UINT64_MAX-v[1].send_size)return MACH_SEND_INVALID_DATA;
++            aux_send_addr=v[1].data;aux_send_size=v[1].send_size;
++        }
+         send=(void *)(uintptr_t)v[0].data;
+         receive=(void *)(uintptr_t)(v[0].receive?v[0].receive:v[0].data);
+         send_size=v[0].send_size;receive_size=v[0].receive_size;
+@@ -946,10 +954,18 @@
+     mach_msg_return_t mr;
+     mach_msg_option_t legacy=(mach_msg_option_t)options;
+ retry_msg2:
++    if(aux_send_size) {
++        int result=dserver_rpc_mach_msg_send_aux((uint64_t)(uintptr_t)send,legacy,send_size,
++            (uint32_t)timeout,(uint32_t)(receive_priority>>32),aux_send_addr,aux_send_size);
++        if(result==-LINUX_EINTR)mr=MACH_SEND_INTERRUPTED;
++        else if(result<0) {__simple_printf("aux Mach send RPC failed: %d\n",result);__simple_abort();}
++        else mr=(mach_msg_return_t)result;
++    } else {
+     mr=mach_msg_overwrite_trap_impl(send,legacy,
+         send_size,receive_size,(mach_port_name_t)(descriptors_receive>>32),
+         (mach_msg_timeout_t)timeout,(mach_port_name_t)(receive_priority>>32),
+         receive,0);
++    }
+     if (mr==MACH_SEND_INTERRUPTED && !(options&MACH_SEND_INTERRUPT)) goto retry_msg2;
+     if (mr==MACH_RCV_INTERRUPTED && !(options&MACH_RCV_INTERRUPT)) {
+         legacy &= ~MACH_SEND_MSG;

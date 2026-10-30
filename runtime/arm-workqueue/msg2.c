@@ -51,7 +51,7 @@ int main(int argc,char **argv) {
  check("vector-distinct-receive-exact-nonce",kr==0 && received(out,m.value) && !memcmp(&m,&saved,sizeof(m)));
  kr=call(out,MACH_RCV_MSG|MACH_RCV_TIMEOUT,&m,0,sizeof(out),port);
  check("empty-queue-real-timeout",kr==MACH_RCV_TIMED_OUT);
- v[1].send_size=8;kr=call(v,VECTOR|MQ|MACH_SEND_MSG,&m,2,0,0);check("nonempty-aux-refused",kr==INVALID_OPTIONS);v[1].send_size=0;
+ v[1].send_size=129;kr=call(v,VECTOR|MQ|MACH_SEND_MSG,&m,2,0,0);check("unsupported-aux-size-refused",kr==INVALID_OPTIONS);v[1].send_size=0;
  kr=call(&m,(1ULL<<63)|MACH_SEND_MSG,&m,sizeof(m),0,0);check("unknown-option-refused",kr==INVALID_OPTIONS);
  kr=call(&m,MQ|MACH_SEND_MSG|0x200,&m,sizeof(m),0,0);check("strict-null-reply-refused",kr==MACH_SEND_INVALID_REPLY);
  kr=call(&m,MQ|MACH_SEND_MSG|MACH_SEND_SYNC_OVERRIDE,&m,sizeof(m),0,0);check("sync-override-refused",kr==INVALID_OPTIONS);

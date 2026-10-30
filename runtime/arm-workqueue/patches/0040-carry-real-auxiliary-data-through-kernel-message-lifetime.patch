@@ -1,0 +1,313 @@
+--- a/duct-tape/xnu/osfmk/ipc/ipc_kmsg.h
++++ b/duct-tape/xnu/osfmk/ipc/ipc_kmsg.h
+@@ -127,6 +127,8 @@
+ 	ipc_object_copyin_flags_t  ikm_flags;
+ 	mach_msg_qos_t             ikm_qos_override; /* qos override on this kmsg */
+ 	mach_msg_filter_id         ikm_filter_policy_id; /* Sandbox-specific policy id used for message filtering */
++    void *ikm_aux_data;
++    mach_msg_size_t ikm_aux_size;
+ };
+ #define ikm_prealloc ikm_u.ikmu_prealloc
+ #define ikm_data ikm_u.ikmu_data
+@@ -287,6 +289,13 @@
+ 
+ /* Copy a kernel message buffer to a user message */
+ extern mach_msg_return_t ipc_kmsg_put(
++	ipc_kmsg_t              kmsg,
++	mach_msg_option_t       option,
++	mach_vm_address_t       rcv_addr,
++	mach_msg_size_t         rcv_size,
++	mach_msg_size_t         trailer_size,
++	mach_msg_size_t         *size);
++extern mach_msg_return_t ipc_kmsg_put_linear(
+ 	ipc_kmsg_t              kmsg,
+ 	mach_msg_option_t       option,
+ 	mach_vm_address_t       rcv_addr,
+--- a/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
++++ b/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+@@ -1351,6 +1351,10 @@
+ {
+ 	mach_msg_size_t size = kmsg->ikm_size;
+ 	ipc_port_t port;
++    if (kmsg->ikm_aux_data) {
++        kheap_free(KHEAP_DATA_BUFFERS,kmsg->ikm_aux_data,kmsg->ikm_aux_size);
++        kmsg->ikm_aux_data=NULL;kmsg->ikm_aux_size=0;
++    }
+ 
+ 	assert(!IP_VALID(kmsg->ikm_voucher));
+ 
+@@ -2429,14 +2433,14 @@
+  *		MACH_RCV_INVALID_DATA	Couldn't copy to user message.
+  */
+ 
+-mach_msg_return_t
+-ipc_kmsg_put(
++static mach_msg_return_t
++ipc_kmsg_put_internal(
+ 	ipc_kmsg_t              kmsg,
+ 	mach_msg_option_t       option,
+ 	mach_vm_address_t       rcv_addr,
+ 	mach_msg_size_t         rcv_size,
+ 	mach_msg_size_t         trailer_size,
+-	mach_msg_size_t         *sizep)
++	mach_msg_size_t         *sizep, boolean_t linear)
+ {
+ 	mach_msg_size_t size = kmsg->ikm_header->msgh_size + trailer_size;
+ 	mach_msg_return_t mr;
+@@ -2494,17 +2498,23 @@
+ 	}
+ 	__unreachable_ok_pop
+ 
++    mach_msg_size_t aux_size=linear?kmsg->ikm_aux_size:0;
++    if (aux_size && ((uint64_t)size+aux_size>rcv_size)) {
++        ipc_kmsg_free(kmsg);if(sizep)*sizep=0;return MACH_RCV_INVALID_DATA;
++    }
+ 	/* Re-Compute target address if using stack-style delivery */
+ 	if (option & MACH_RCV_STACK) {
+-		rcv_addr += rcv_size - size;
++		rcv_addr += rcv_size - size - aux_size;
+ 	}
+ 
+ 	if (copyoutmsg((const char *) kmsg->ikm_header, rcv_addr, size)) {
+ 		mr = MACH_RCV_INVALID_DATA;
+ 		size = 0;
+-	} else {
+-		mr = MACH_MSG_SUCCESS;
+-	}
++    } else if (aux_size && copyoutmsg(kmsg->ikm_aux_data,rcv_addr+size,aux_size)) {
++        mr=MACH_RCV_INVALID_DATA;size=0;
++    } else {
++        mr=MACH_MSG_SUCCESS;size+=aux_size;
++    }
+ 
+ 	KERNEL_DEBUG_CONSTANT(MACHDBG_CODE(DBG_MACH_IPC, MACH_IPC_KMSG_LINK) | DBG_FUNC_NONE,
+ 	    (rcv_addr >= VM_MIN_KERNEL_AND_KEXT_ADDRESS ||
+@@ -2519,6 +2529,17 @@
+ 		*sizep = size;
+ 	}
+ 	return mr;
++}
++
++/* Legacy receivers have no auxiliary destination; modern XNU intentionally
++ * drops aux there. Kqueue receivers request the genuine linear vector. */
++mach_msg_return_t ipc_kmsg_put(ipc_kmsg_t k,mach_msg_option_t o,mach_vm_address_t a,
++    mach_msg_size_t n,mach_msg_size_t t,mach_msg_size_t *s) {
++    return ipc_kmsg_put_internal(k,o,a,n,t,s,FALSE);
++}
++mach_msg_return_t ipc_kmsg_put_linear(ipc_kmsg_t k,mach_msg_option_t o,mach_vm_address_t a,
++    mach_msg_size_t n,mach_msg_size_t t,mach_msg_size_t *s) {
++    return ipc_kmsg_put_internal(k,o,a,n,t,s,TRUE);
+ }
+ 
+ /*
+--- a/duct-tape/xnu/osfmk/ipc/mach_msg.c
++++ b/duct-tape/xnu/osfmk/ipc/mach_msg.c
+@@ -78,6 +78,7 @@
+ #include <mach/mach_traps.h>
+ 
+ #include <kern/kern_types.h>
++#include <kern/kalloc.h>
+ #include <kern/assert.h>
+ #include <kern/cpu_number.h>
+ #include <kern/ipc_kobject.h>
+@@ -324,6 +325,8 @@
+ 	mach_msg_trailer_size_t trailer_size;
+ 	mach_vm_address_t context;
+ 	mach_msg_size_t   size = 0;
++    boolean_t linear=self->ith_knote!=ITH_KNOTE_NULL;
++    if (mr==MACH_MSG_SUCCESS)self->ith_asize=linear?kmsg->ikm_aux_size:0;
+ 
+ 	/*
+ 	 * unlink the special_reply_port before releasing reference to object.
+@@ -406,7 +409,7 @@
+ 		/* if we had a body error copyout what we have, otherwise a simple header/trailer */
+ 		if ((mr & ~MACH_MSG_MASK) == MACH_RCV_BODY_ERROR) {
+ 			ipc_kmsg_add_trailer(kmsg, space, option, self, seqno, FALSE, context);
+-			if (ipc_kmsg_put(kmsg, option, rcv_addr, rcv_size, trailer_size, &size) == MACH_RCV_INVALID_DATA) {
++			if ((linear?ipc_kmsg_put_linear:ipc_kmsg_put)(kmsg, option, rcv_addr, rcv_size, trailer_size, &size) == MACH_RCV_INVALID_DATA) {
+ 				mr = MACH_RCV_INVALID_DATA;
+ 			}
+ 		} else {
+@@ -420,7 +423,7 @@
+ 		self->ith_ppriority = kmsg->ikm_ppriority;
+ 		self->ith_qos_override = kmsg->ikm_qos_override;
+ 		ipc_kmsg_add_trailer(kmsg, space, option, self, seqno, FALSE, context);
+-		mr = ipc_kmsg_put(kmsg, option, rcv_addr, rcv_size, trailer_size, &size);
++		mr = (linear?ipc_kmsg_put_linear:ipc_kmsg_put)(kmsg, option, rcv_addr, rcv_size, trailer_size, &size);
+ 	}
+ 
+ 	if (sizep) {
+@@ -831,3 +834,35 @@
+ 
+ 	return ret;
+ }
++
++/* Bounded auxiliary-vector send. Contract: modern XNU f6217f891ac0,
++ * ipc_kmsg_get_from_user()/ipc_kmsg_put_to_user()/filt_machportprocess(). */
++mach_msg_return_t mach_msg_send_aux(struct mach_msg_send_aux_args *args) {
++    mach_msg_option_t option=args->option;
++    const mach_msg_option_t allowed=MACH_SEND_MSG|MACH_SEND_TIMEOUT|MACH_SEND_INTERRUPT|
++        MACH_SEND_OVERRIDE|MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE;
++    if (!(option&MACH_SEND_MSG) || (option&~allowed) || args->aux_size>128)
++        return (mach_msg_return_t)0x10000013;
++    if (args->aux_size<8)return (mach_msg_return_t)0x10000018;
++    ipc_kmsg_t kmsg;ipc_space_t space=current_space();vm_map_t map=current_map();
++    mach_msg_return_t mr=ipc_kmsg_get(args->msg,args->send_size,&kmsg);
++    if(mr!=MACH_MSG_SUCCESS)return mr;
++    void *aux=kheap_alloc(KHEAP_DATA_BUFFERS,args->aux_size,Z_WAITOK);
++    if(!aux) {ipc_kmsg_free(kmsg);return MACH_SEND_NO_BUFFER;}
++    kmsg->ikm_aux_data=aux;kmsg->ikm_aux_size=args->aux_size;
++    ((uint32_t*)aux)[0]=args->aux_size;((uint32_t*)aux)[1]=0;
++    /* Header is kernel metadata; only the payload is copied from userspace. */
++    if(args->aux_addr==0 || args->aux_addr>UINT64_MAX-args->aux_size ||
++        (args->aux_size>8 && copyinmsg(args->aux_addr+8,(char*)aux+8,args->aux_size-8))) {
++        ipc_kmsg_free(kmsg);return MACH_SEND_INVALID_DATA;
++    }
++    mr=ipc_kmsg_copyin(kmsg,space,map,args->priority,&option);
++    if(mr!=MACH_MSG_SUCCESS) {ipc_kmsg_free(kmsg);goto end_aux;}
++    mr=ipc_kmsg_send(kmsg,option,args->timeout);
++    if(mr!=MACH_MSG_SUCCESS) {
++        mr|=ipc_kmsg_copyout_pseudo(kmsg,space,map,MACH_MSG_BODY_NULL);
++        (void)ipc_kmsg_put(kmsg,option,args->msg,args->send_size,0,NULL);
++    }
++end_aux:
++    ipc_port_thread_group_unblocked();return mr;
++}
+--- a/duct-tape/xnu/osfmk/mach/mach_traps.h
++++ b/duct-tape/xnu/osfmk/mach/mach_traps.h
+@@ -809,6 +809,17 @@
+ extern kern_return_t _kernelrpc_mach_port_unguard_trap(
+ 	struct _kernelrpc_mach_port_unguard_args *args);
+ 
++struct mach_msg_send_aux_args {
++    PAD_ARG_(user_addr_t, msg);
++    PAD_ARG_(mach_msg_option_t, option);
++    PAD_ARG_(mach_msg_size_t, send_size);
++    PAD_ARG_(mach_msg_timeout_t, timeout);
++    PAD_ARG_(mach_msg_priority_t, priority);
++    PAD_ARG_(user_addr_t, aux_addr);
++    PAD_ARG_(mach_msg_size_t, aux_size);
++};
++extern mach_msg_return_t mach_msg_send_aux(struct mach_msg_send_aux_args *args);
++
+ struct mach_generate_activity_id_args {
+ 	PAD_ARG_(mach_port_name_t, target);
+ 	PAD_ARG_(int, count);
+--- a/scripts/generate-rpc-wrappers.py
++++ b/scripts/generate-rpc-wrappers.py
+@@ -656,6 +656,12 @@
+ 		('uniqueid', 'uint64_t'), ('parent_uniqueid', 'uint64_t'),
+ 		('generation', 'uint32_t'), ('uuid_low', 'uint64_t'), ('uuid_high', 'uint64_t'),
+ 	]),
++
++    ('mach_msg_send_aux', [
++        ('msg','uint64_t'), ('option','uint32_t'), ('send_size','uint32_t'),
++        ('timeout','uint32_t'), ('priority','uint32_t'),
++        ('aux_addr','uint64_t'), ('aux_size','uint32_t'),
++    ], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+--- a/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
++++ b/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
+@@ -377,8 +377,9 @@
+ 			 * just move onto the next.
+ 			 */
+ 			msize = ipc_kmsg_copyout_size(kmsg, th->map);
++        th->ith_asize=th->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0;
+ 			if (th->ith_rsize <
+-			    (msize + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(th), th->ith_option))) {
++			    ((uint64_t)msize + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(th), th->ith_option) + (th->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0))) {
+ 				th->ith_state = MACH_RCV_TOO_LARGE;
+ 				th->ith_msize = msize;
+ 				if (th->ith_option & MACH_RCV_LARGE) {
+@@ -863,8 +864,9 @@
+ 		 * the thread we wake up will get that as its status.
+ 		 */
+ 		msize = ipc_kmsg_copyout_size(kmsg, receiver->map);
++        receiver->ith_asize=receiver->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0;
+ 		if (receiver->ith_rsize <
+-		    (msize + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(receiver), receiver->ith_option))) {
++		    ((uint64_t)msize + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(receiver), receiver->ith_option) + (receiver->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0))) {
+ 			receiver->ith_msize = msize;
+ 			receiver->ith_state = MACH_RCV_TOO_LARGE;
+ 		} else {
+@@ -1322,7 +1324,8 @@
+ 	 * (and size needed).
+ 	 */
+ 	msize = ipc_kmsg_copyout_size(kmsg, thread->map);
+-	if (msize + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(thread), option) > max_size) {
++        thread->ith_asize=thread->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0;
++	if ((uint64_t)msize + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(thread), option) + (thread->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0) > max_size) {
+ 		mr = MACH_RCV_TOO_LARGE;
+ 		if (option & MACH_RCV_LARGE) {
+ 			thread->ith_receiver_name = port_mq->imq_receiver_name;
+--- a/duct-tape/xnu/osfmk/ipc/ipc_pset.c
++++ b/duct-tape/xnu/osfmk/ipc/ipc_pset.c
+@@ -1153,6 +1153,7 @@
+ 	self->ith_msg_addr = addr;
+ 	self->ith_rsize = size;
+ 	self->ith_msize = 0;
++    self->ith_asize = 0;
+ 	self->ith_option = option;
+ 	self->ith_receiver_name = MACH_PORT_NULL;
+ 	self->ith_continuation = NULL;
+@@ -1176,6 +1177,7 @@
+ 	if (wresult == THREAD_RESTART || self->ith_state == MACH_RCV_TIMED_OUT) {
+ 		assert(self->turnstile != TURNSTILE_NULL);
+ 		io_release(object);
++        self->ith_knote=ITH_KNOTE_NULL;
+ 		return 0;
+ 	}
+ 
+@@ -1192,6 +1194,7 @@
+ 		assert(self->ith_kmsg == IKM_NULL);
+ 		kev->data = self->ith_receiver_name;
+ 		io_release(object);
++        self->ith_knote=ITH_KNOTE_NULL;
+ 		return FILTER_ACTIVE;
+ 	}
+ 
+@@ -1200,6 +1203,7 @@
+ 	 * the results in the fflags field.
+ 	 */
+ 	kev->fflags = mach_msg_receive_results(&size);
++    kev->ext[3]=self->ith_asize;
+ 
+ 	/* kmsg and object reference consumed */
+ 
+@@ -1216,7 +1220,7 @@
+ 			kev->data = MACH_PORT_NULL;
+ 		}
+ 	} else {
+-		kev->ext[1] = size;
++		kev->ext[1] = size>=self->ith_asize?size-self->ith_asize:0;
+ 		kev->data = MACH_PORT_NULL;
+ 	}
+ 
+@@ -1249,6 +1253,7 @@
+ 		    _pthread_priority_make_from_thread_qos(self->ith_qos_override, 0, 0);
+ 	}
+ 
++    self->ith_knote=ITH_KNOTE_NULL;
+ 	return FILTER_ACTIVE;
+ }
+ 
+--- a/duct-tape/xnu/osfmk/kern/thread.h
++++ b/duct-tape/xnu/osfmk/kern/thread.h
+@@ -443,6 +443,7 @@
+ 			vm_address_t            msg_addr;       /* receive buffer pointer */
+ 			mach_msg_size_t         rsize;          /* max size for recvd msg */
+ 			mach_msg_size_t         msize;          /* actual size for recvd msg */
++            mach_msg_size_t         asize;          /* genuine auxiliary data size */
+ 			mach_msg_option_t       option;         /* options for receive */
+ 			mach_port_name_t        receiver_name;  /* the receive port name */
+ 			struct knote            *knote;         /* knote fired for rcv */
+@@ -678,6 +679,7 @@
+ #define ith_msg_addr        saved.receive.msg_addr
+ #define ith_rsize           saved.receive.rsize
+ #define ith_msize           saved.receive.msize
++#define ith_asize           saved.receive.asize
+ #define ith_option          saved.receive.option
+ #define ith_receiver_name   saved.receive.receiver_name
+ #define ith_continuation    saved.receive.continuation

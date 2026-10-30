@@ -241,6 +241,24 @@
       "repo": "src/external/darlingserver",
       "sha256": "7322d54b681b36c44b2150b1c53b1ef346cd4aafb3598d96c17b04064ad8d539",
       "reason": "Decode packed low-48-bit Linux user-space queue nodes without XNU high-half kernel sign extension; validate representable pointers before packing. Original queue ordering, locking and wakeups remain intact."
+    },
+    {
+      "file": "patches/0040-carry-real-auxiliary-data-through-kernel-message-lifetime.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "99b85b39f7d68a86e863821866d0931af220955ce2adb0b62c5d48c993ba7668",
+      "reason": "Bounded genuine auxiliary send and linear kqueue receive: message-owned allocation, original rights/strict/sync/queueing, exact payload and ext3/capacity accounting. Modern direct auxiliary receive remains unsupported."
+    },
+    {
+      "file": "patches/0041-forward-bounded-send-only-auxiliary-vectors.patch",
+      "repo": "src/external/xnu",
+      "sha256": "d2d36d887294a7595fc20d3ff534725c6d50d460669a00ed58197d2e6b6ff403",
+      "reason": "Bounded genuine auxiliary send and linear kqueue receive: message-owned allocation, original rights/strict/sync/queueing, exact payload and ext3/capacity accounting. Modern direct auxiliary receive remains unsupported."
+    },
+    {
+      "file": "patches/0042-account-for-real-auxiliary-bytes-in-receive-arenas.patch",
+      "repo": "src/external/libkqueue",
+      "sha256": "5823528b5476ed5e1a6db4d72897144058cf7f973be22f2fc6baa02bcbcc2aae",
+      "reason": "Bounded genuine auxiliary send and linear kqueue receive: message-owned allocation, original rights/strict/sync/queueing, exact payload and ext3/capacity accounting. Modern direct auxiliary receive remains unsupported."
     }
   ],
   "source_headers": [
@@ -408,13 +426,13 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
       "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
-      "after_sha256": "14e456698f3f9d4d003ee82324a7bd2d5494559f909dccdad60f9099f21f4503"
+      "after_sha256": "a620afa93ff00ed658bb25dd5285fb56ea6eb3d118a26cb5af997a95e999ef0b"
     },
     {
       "repo": "src/external/darlingserver",
       "path": "duct-tape/xnu/osfmk/ipc/ipc_kmsg.c",
       "before_sha256": "d66e803090eea672fc084bde32e1ff882d832a8ed39a05bd866ab454d7cf217a",
-      "after_sha256": "9d84e249f31bf40816427520072d36d621ec6f8be11844353a14874b469961e1"
+      "after_sha256": "365af97858bb3f5c38e2c6c302c57f7a74ed1920ad31a45995bed8c188a6a7db"
     },
     {
       "repo": "src/external/darlingserver",
@@ -450,13 +468,13 @@
       "repo": "src/external/libkqueue",
       "path": "src/linux/machport.c",
       "before_sha256": "5a3f919d0d2e4752fb01dc2ed70523d8e543ec2b5b9c84168dc35b39ac87661f",
-      "after_sha256": "58418c38fe20add6f8250d789c369d4194297e73170d2f8221ea165ec6e50d92"
+      "after_sha256": "16eee1a2ece9cc72f9cee07195f84e309bb1508e23ec5b1b80552b3f9cb7ee93"
     },
     {
       "repo": "src/external/darlingserver",
       "path": "scripts/generate-rpc-wrappers.py",
       "before_sha256": "69cee0369a5361c59db5dfa4c8bbbec12097ce67db3b04fbcbfe9cc722602ebc",
-      "after_sha256": "e0e165d4390c4be2dad0b0661300dc56d15a23ebc30bc2f85340a5af5a76b996"
+      "after_sha256": "6fa13b0258f383d99fbe499f3bfea7ec986bbf807d4b58ef6c62dd068f2d6f40"
     },
     {
       "repo": "src/external/darlingserver",
@@ -475,9 +493,45 @@
       "path": "duct-tape/xnu/libkern/c++/priority_queue.cpp",
       "before_sha256": "c8eab52551b7806b2d15b0594106800d7459e094db01960711357e16cf10034a",
       "after_sha256": "c7f996f7b1e17eec7ba0203270b1254344cdde30d4459444467b5e4f4fb968cc"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/ipc/ipc_kmsg.h",
+      "before_sha256": "b02b1a086c79269ee2aaf0394354f94b0a822f2f49676677aa875b7b5780e26a",
+      "after_sha256": "abc7cc2fcb64ac8112d2c07d7f077e5970797d2d99d783605279c90258e9dd88"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/ipc/mach_msg.c",
+      "before_sha256": "eb3f402dd4893ea32fab4c20264b31279665bbaac9c0a2a6b1c4578b70278089",
+      "after_sha256": "5f2d80e3f0af86eaa4e00ab240b8fe74b415ab3808031623103e3390323104b8"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/mach/mach_traps.h",
+      "before_sha256": "d2be0e3e7643e8657b7531b396993076d6503ef30a8d74d84302f24d4ac73bc4",
+      "after_sha256": "ff8ff887476dc5078b8d8172149f06d954aa8f588fa0efe9aabbf199956df410"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/ipc/ipc_mqueue.c",
+      "before_sha256": "614f0aad776f394e9b83c29b9c447b548181ae37699f1083ed94b78c49072f29",
+      "after_sha256": "5ecdf9444027aed9b66b773278bd6959faf25e66f4bf59588c74a324f3725294"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/ipc/ipc_pset.c",
+      "before_sha256": "7f634b1aad7b87fe0ba29c1e5e1a0dbca51a9cba6c99a218da6eaf1689dc0be0",
+      "after_sha256": "257e271d452374bcffc665eb2db7a0694d0e94c51504f8dfb5e0ed24a8621939"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/kern/thread.h",
+      "before_sha256": "dd7b4eb95ad63d94b1538f977bdcf7a8edbe87d5212b3127432067e0b2f80f49",
+      "after_sha256": "89c4dd914568a5cafe3b7b55acf88466f4ef61739a21500ac235009b8790f6ef"
     }
   ],
-  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported.",
+  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
@@ -512,5 +566,25 @@
         "sha256": "d2b9f677f8ed2e3338c23ace865a889208a5d2a0147f05d6e0b82115703b5cfa"
       }
     }
+  },
+  "auxiliary_contract": {
+    "commit": "f6217f891ac0bb64f3d375211650a4c1ff8ca1ea",
+    "send_limit": 128,
+    "sources": [
+      {
+        "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/ipc/ipc_kmsg.h",
+        "sha256": "8b63571f3cf2983c10dd833354e64c9ec8b3ea7ab17dcc0b6a34a710918c9c6e",
+        "path": ".local/root-orchestration/ui-retry-150723b/aux-reference/ipc_kmsg.h"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/ipc/ipc_kmsg.c",
+        "sha256": "0b7ee06c334d9b891ec3643c0b68f20bc419225ff6f3413e6bb7e5b05bcdeea2",
+        "path": ".local/root-orchestration/ui-retry-150723b/aux-reference/ipc_kmsg.c"
+      },
+      {
+        "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/ipc/ipc_pset.c",
+        "sha256": "90fff2eccfbf24bd71e819549bc312704960d86d30f2f4d79731937f6140ed58"
+      }
+    ]
   }
 }

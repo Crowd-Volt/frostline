@@ -1,0 +1,19 @@
+--- a/src/linux/machport.c
++++ b/src/linux/machport.c
+@@ -123,10 +123,12 @@
+ 	dst->fflags = reply.kev.fflags;
+ 
+     if (arena_default && reply.kev.fflags==MACH_MSG_SUCCESS && reply.kev.ext[1]) {
+-        if (reply.kev.ext[0]!=(uint64_t)(uintptr_t)data_arena.next ||
+-            reply.kev.ext[1]>data_arena.remaining) { errno=EIO; return -1; }
+-        data_arena.next+=reply.kev.ext[1];
+-        data_arena.remaining-=reply.kev.ext[1];
++        uint64_t consumed=reply.kev.ext[1]+reply.kev.ext[3];
++        if (consumed<reply.kev.ext[1] ||
++            reply.kev.ext[0]!=(uint64_t)(uintptr_t)data_arena.next ||
++            consumed>data_arena.remaining) { errno=EIO; return -1; }
++        data_arena.next+=consumed;
++        data_arena.remaining-=consumed;
+     }
+     /* MACH_RCV_TOO_LARGE retains the real message and consumes no arena bytes.
+      * Explicit per-knote receive buffers are separate and leave this arena alone. */
