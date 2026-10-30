@@ -10,13 +10,15 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-static void complete(xpc_object_t reply,uint64_t nonce) {
+static void complete(xpc_object_t reply,uint64_t nonce,int mutate) {
  char *description=reply?xpc_copy_description(reply):NULL;
  fprintf(stderr,"display-xpc-client-reply %.1024s\n",description?description:"<null>");free(description);
- int ok=reply&&xpc_get_type(reply)==XPC_TYPE_DICTIONARY&&
-   xpc_get_type(xpc_dictionary_get_value(reply,"nonce"))==XPC_TYPE_UINT64&&
-   xpc_dictionary_get_uint64(reply,"nonce")==nonce;
- printf("display-xpc-complete nonce=%llx echo_ok=%d\n",(unsigned long long)nonce,ok);
+ if(!reply||xpc_get_type(reply)!=XPC_TYPE_DICTIONARY||
+    xpc_get_type(xpc_dictionary_get_value(reply,"nonce"))!=XPC_TYPE_UINT64){fprintf(stderr,"display-xpc-incomplete missing-typed-nonce\n");_exit(30);}
+ uint64_t received=xpc_dictionary_get_uint64(reply,"nonce");
+ if(mutate&&received!=nonce+1){fprintf(stderr,"display-xpc-incomplete wrong-mutant-value\n");_exit(30);}
+ int ok=received==nonce;
+ printf("display-xpc-complete nonce=%llx received=%llx echo_ok=%d expected_mutant=%d\n",(unsigned long long)nonce,(unsigned long long)received,ok,mutate);
  fflush(stdout);_exit(ok?0:31);
 }
 int linux_display_xpc_probe(int synchronous,int mutate) {
@@ -47,8 +49,8 @@ int linux_display_xpc_probe(int synchronous,int mutate) {
  dispatch_async(client_loop,^{
   xpc_object_t request=xpc_dictionary_create(NULL,NULL,0);xpc_dictionary_set_uint64(request,"nonce",nonce);
   printf("display-xpc-send nonce=%llx synchronous=%d mutated=%d\n",(unsigned long long)nonce,synchronous,mutate);fflush(stdout);
-  if(synchronous){xpc_object_t reply=xpc_connection_send_message_with_reply_sync(client,request);complete(reply,nonce);}
-  else{xpc_connection_send_message_with_reply(client,request,client_loop,^(xpc_object_t reply){complete(reply,nonce);});xpc_release(request);}
+  if(synchronous){xpc_object_t reply=xpc_connection_send_message_with_reply_sync(client,request);complete(reply,nonce,mutate);}
+  else{xpc_connection_send_message_with_reply(client,request,client_loop,^(xpc_object_t reply){complete(reply,nonce,mutate);});xpc_release(request);}
  });
  dispatch_main();
 }
