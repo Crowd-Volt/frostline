@@ -1,0 +1,24 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -232,14 +232,19 @@
+     }
+     unsigned priority=events[0].qos;
+     for(int i=1;i<n;i++)if((events[i].qos&0xffffff)>(priority&0xffffff))priority=events[i].qos;
+-    struct wq_kevent_data delivery={.events=events,.nevents=n,
++    /* libpthread reads the workloop ID immediately before its event array.
++     * Preserve that actual callback ABI for both native events and requests. */
++    struct {uint64_t id;struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];} batch;
++    batch.id=w->id;
++    for(int i=0;i<n;i++)batch.events[i]=events[i];
++    struct wq_kevent_data delivery={.events=batch.events,.nevents=n,
+         .capacity=DARLING_WQ_KEVENT_MAX,.workloop_id=w->id};
+     long rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,priority);
+     if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
+     sem_down(&delivery.sem,-1);
+     if(delivery.nevents) {
+         struct kevent_qos_s errors[DARLING_WQ_KEVENT_MAX];
+-        rc=sys_kevent_id(w->id,events,delivery.nevents,errors,DARLING_WQ_KEVENT_MAX,NULL,NULL,WL_FLAGS);
++        rc=sys_kevent_id(w->id,batch.events,delivery.nevents,errors,DARLING_WQ_KEVENT_MAX,NULL,NULL,WL_FLAGS);
+         if(rc) {__simple_printf("workloop callback changes refused: %ld\n",rc);__simple_abort();}
+     }
+     os_unfair_lock_lock(&wl_lock);

@@ -163,6 +163,12 @@
       "repo": "src/external/xnu",
       "sha256": "c906e927392909f78e4687f8a6e4fd3080fb3c088de9e6e7c49000d2e719d819",
       "reason": "Real libdispatch source registers EVFILT_MACHPORT via kevent_id and the previous thread-request-only shim returns ENOTSUP. Route bounded actual port filters through a per-workloop pinned kqueue, preserve registrations/message bytes, serialize callbacks with genuine thread requests and apply returned rearm changes. Unknown native filters and stack data remain refused."
+    },
+    {
+      "file": "patches/0027-preserve-the-libpthread-workloop-event-prefix.patch",
+      "repo": "src/external/xnu",
+      "sha256": "6bd31beb8f917110c8051f257b05f4b0939107243a8a8fe52012d793f00e45d7",
+      "reason": "Actual h21 callback returned a random workloop ID because new shared delivery lost libpthread ABI prefix (uint64 ID directly before event array). Build the ID+events storage in common delivery and apply actual returned changes from that same storage. Preserve failed h21 outputs."
     }
   ],
   "source_headers": [
@@ -246,7 +252,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "e60bd8fcf3d149144189c776feba4db6679793e0d04bc5d422b83e7ace7e7bd4"
+      "after_sha256": "841671a68310d4baca77aa5b1d44fbc623698d63daec4d6c37a1e32dfe6b890f"
     },
     {
       "repo": "src/external/libpthread",
