@@ -85,7 +85,7 @@ int main(int argc,char **argv) {
   check("repeated-preprocess-redeem-reference-lifecycle",lifecycle);
   m.h.msgh_remote_port=host;saved=m;
   kr=call(&m,MQ|MACH_SEND_MSG,&m,sizeof(m),0,0);
-  check("voucher-endpoint-without-owned-receive-right-refused",kr==INVALID_OPTIONS && !memcmp(&m,&saved,sizeof(m)));
+  check("voucher-kernel-object-endpoint-refused",kr==INVALID_OPTIONS && !memcmp(&m,&saved,sizeof(m)));
   m.h.msgh_remote_port=port;
   mach_port_type_t t=0;check("voucher-right-still-owned",mach_port_type(mach_task_self(),voucher,&t)==0 && (t&MACH_PORT_TYPE_SEND));
   check("voucher-right-released",mach_port_deallocate(mach_task_self(),voucher)==0);

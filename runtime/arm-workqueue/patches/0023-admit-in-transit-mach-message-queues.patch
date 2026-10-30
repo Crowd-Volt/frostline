@@ -1,0 +1,48 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1,5 +1,6 @@
+ #define ioctl __real_ioctl
+ #include <mach/mach_traps.h>
++#include <mach/mach_port.h>
+ #include <mach/vm_statistics.h>
+ #include <mach/kern_return.h>
+ #include <sys/mman.h>
+@@ -854,7 +855,7 @@
+ /* Experimental ordinary-message subset of the modern packed/vector ABI.
+  * Contract reference: apple-oss-distributions/xnu f6217f891ac0bb64f3d375211650a4c1ff8ca1ea,
+  * osfmk/mach/message.h and ipc/mach_msg.c. Send-side strict reply and SRP synchronous linking use the real backend; no
+- * nonempty auxiliary data, modern policy/CFI or cross-process voucher transfer support.
++ * nonempty auxiliary data, modern policy/CFI or cross-task BANK redemption/accounting support.
+  * Admitted bytes/flags/priority go to the existing real Mach backend unchanged;
+  * unsupported combinations fail before port consumption or any buffer writes. */
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+@@ -919,18 +920,19 @@
+             (!MACH_PORT_VALID(header.msgh_local_port) ||
+              MACH_MSGH_BITS_LOCAL(header.msgh_bits)!=MACH_MSG_TYPE_MAKE_SEND_ONCE))
+             return MACH_SEND_INVALID_REPLY;
++        if (options&MSG2_MQ_CALL) {
++            unsigned kind=~0U, opaque_address=0;
++            kern_return_t kr=mach_port_kernel_object(mach_task_self(),header.msgh_remote_port,&kind,&opaque_address);
++            if(kr==KERN_INVALID_NAME || kr==KERN_INVALID_RIGHT)return MACH_SEND_INVALID_DEST;
++            if(kr!=KERN_SUCCESS || kind!=0)return MSG2_INVALID_OPTIONS;
++        }
+         if (header.msgh_voucher_port || MACH_MSGH_BITS_VOUCHER(header.msgh_bits)) {
+-            /* A receive right is unique: this proves destination ownership in
+-             * this actual task's namespace, rather than guessing from a name.
+-             * Cross-process/kernel endpoints remain unsupported. The real
+-             * backend performs BANK preprocessing/postprocessing and port/ref
+-             * transfer; never erase a voucher or its bits. */
+-            mach_port_type_t type=0;
+             mach_msg_type_name_t disposition=MACH_MSGH_BITS_VOUCHER(header.msgh_bits);
+-            if (!header.msgh_voucher_port ||
+-                (disposition!=MACH_MSG_TYPE_COPY_SEND && disposition!=MACH_MSG_TYPE_MOVE_SEND) ||
+-                _kernelrpc_mach_port_type_impl(mach_task_self(),header.msgh_remote_port,&type)!=KERN_SUCCESS ||
+-                !(type&MACH_PORT_TYPE_RECEIVE)) return MSG2_INVALID_OPTIONS;
++            if(!header.msgh_voucher_port ||
++               (disposition!=MACH_MSG_TYPE_COPY_SEND && disposition!=MACH_MSG_TYPE_MOVE_SEND))return MSG2_INVALID_OPTIONS;
++            /* Preserve voucher bytes/rights. Existing server preprocessing
++             * creates a task-bound value; redemption remains owner checked.
++             * A queue's receive right may legitimately be in transit. */
+         }
+         uint32_t count=0;
+         if (header.msgh_bits&MACH_MSGH_BITS_COMPLEX) {

@@ -1,0 +1,47 @@
+--- a/duct-tape/xnu/osfmk/ipc/mach_debug.c
++++ b/duct-tape/xnu/osfmk/ipc/mach_debug.c
+@@ -657,6 +657,13 @@
+  */
+ 
+ #if !MACH_IPC_DEBUG
++#ifdef __DARLING__
++#include <ipc/ipc_space.h>
++#include <ipc/ipc_port.h>
++#include <ipc/ipc_right.h>
++#include <ipc/ipc_tt.h>
++#include <kern/task.h>
++#endif
+ kern_return_t
+ mach_port_kernel_object_from_user(
+ 	__unused mach_port_t            port,
+@@ -664,7 +671,30 @@
+ 	__unused unsigned int           *typep,
+ 	__unused unsigned int           *addrp)
+ {
++#ifdef __DARLING__
++    /* Same locked namespace/right/object-type lookup as the implementation
++     * below. Non-debug policy deliberately exports no kernel address. This
++     * distinguishes queues, including in-transit receive rights, from kobjects;
++     * it is not a guessed classification based on the caller's receive bits. */
++    ipc_space_t space=convert_port_to_space_check_type(port,NULL,TASK_FLAVOR_READ,FALSE);
++    if(space==IPC_SPACE_NULL)return KERN_INVALID_ARGUMENT;
++    ipc_entry_t entry;
++    kern_return_t kr=ipc_right_lookup_read(space,name,&entry);
++    if(kr!=KERN_SUCCESS){ipc_space_release(space);return kr;}
++    if(!(entry->ie_bits&MACH_PORT_TYPE_SEND_RECEIVE)) {
++        is_read_unlock(space);ipc_space_release(space);return KERN_INVALID_RIGHT;
++    }
++    ipc_port_t object=ip_object_to_port(entry->ie_object);
++    ip_lock(object);is_read_unlock(space);
++    if(!ip_active(object)) {
++        ip_unlock(object);ipc_space_release(space);return KERN_INVALID_RIGHT;
++    }
++    *typep=(unsigned int)ip_kotype(object);
++    *addrp=0;
++    ip_unlock(object);ipc_space_release(space);return KERN_SUCCESS;
++#else
+ 	return KERN_FAILURE;
++#endif
+ }
+ #else
+ kern_return_t

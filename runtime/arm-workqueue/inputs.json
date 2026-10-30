@@ -133,6 +133,18 @@
       "repo": "src/external/xnu",
       "sha256": "9eda4638409b480126bcd3d058db6a61b3f3efca92654dd77c3e2c027f2da8e2",
       "reason": "Direct legacy strict/sync/voucher roundtrips already execute, but duplicate pending reply passes because the original strict tunable defaults false. Enable original locked checks; require current-thread SRP for bounded sync profile. Modern wrapper forwards exact send-side flags, preserving backend linkage/right/error behavior. No synthetic replies, flag clearing or Darwin scheduling parity."
+    },
+    {
+      "file": "patches/0022-classify-real-port-objects-without-debug-addresses.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "a061ce462faf9a605547fe6dbcb4cb6086b80a01615241f7e3f5502a3ec409af",
+      "reason": "Actual XPC transfers a receive right into its handshake queue then sends to that in-transit queue with only a send right in the caller namespace. Implement original locked port-class lookup with non-debug address0 policy; MQ validates actual object class instead of requiring a caller-owned receive right. Voucher context/rights and strict/sync flags remain intact; foreign BANK redemption/accounting remains unsupported."
+    },
+    {
+      "file": "patches/0023-admit-in-transit-mach-message-queues.patch",
+      "repo": "src/external/xnu",
+      "sha256": "4cbd4a2600d028d6352bc1b99cfafb86d3997b62334676c665932eeab5da4d4b",
+      "reason": "Actual XPC transfers a receive right into its handshake queue then sends to that in-transit queue with only a send right in the caller namespace. Implement original locked port-class lookup with non-debug address0 policy; MQ validates actual object class instead of requiring a caller-owned receive right. Voucher context/rights and strict/sync flags remain intact; foreign BANK redemption/accounting remains unsupported."
     }
   ],
   "source_headers": [
@@ -300,16 +312,22 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
       "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
-      "after_sha256": "166840d27d5bfe6b38d84d006be860090b8f9e509dbe22b57fb28df28d52d01f"
+      "after_sha256": "3a0d31b7f86d272540b63d6c0ac45e1972ecf6a74883d22f5c9c2f4d4265ec61"
     },
     {
       "repo": "src/external/darlingserver",
       "path": "duct-tape/xnu/osfmk/ipc/ipc_kmsg.c",
       "before_sha256": "d66e803090eea672fc084bde32e1ff882d832a8ed39a05bd866ab454d7cf217a",
       "after_sha256": "9d84e249f31bf40816427520072d36d621ec6f8be11844353a14874b469961e1"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/ipc/mach_debug.c",
+      "before_sha256": "926b5fba8e266f04efcb7f497e135ae5a42371a02c7c354ad6034288db5b8738",
+      "after_sha256": "e103d0462ea278caec19633173930fc78c145acebdac09c1cde1b0a64c9f3b3c"
     }
   ],
-  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed.",
+  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
