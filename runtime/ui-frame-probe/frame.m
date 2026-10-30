@@ -95,6 +95,12 @@ int main(int argc, char **argv) {
   images();
   phase("autoreleasepool-enter");
   @autoreleasepool {
+    phase("UIApplication-init-enter");
+    UIApplication *application = [UIApplication sharedApplication];
+    if (!application) application = [[UIApplication alloc] init];
+    fprintf(stderr, "ui-frame-application %p singleton=%p\n", (__bridge void *)application,
+            (__bridge void *)[UIApplication sharedApplication]);
+    phase("UIApplication-init-return");
     phase("UIView-init-enter");
     UIView *view = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 320, 640)];
     phase("UIView-init-return");
@@ -122,6 +128,7 @@ int main(int argc, char **argv) {
     if (rc) return rc;
     phase("programmatic-sendActions-enter");
     [button sendActionsForControlEvents:UIControlEventTouchUpInside];
+    fprintf(stderr, "ui-frame-action-count %lu application=%p\n", (unsigned long)target.count, (__bridge void *)application);
     if (target.count != 1) return 23;
     phase("after-render");
     rc = render(view, "/frames/after.rgba");

@@ -101,7 +101,11 @@ def main():
     parser.add_argument('--core-sha256')
     parser.add_argument('--runtime-additions', type=Path)
     parser.add_argument('--runtime-additions-receipt')
+    parser.add_argument('--font-input', type=Path)
+    parser.add_argument('--font-receipt')
     args = parser.parse_args()
+    if (args.font_input is None) != (args.font_receipt is None):
+        parser.error('font directory and receipt are required together')
     if (args.runtime_additions is None) != (args.runtime_additions_receipt is None):
         parser.error('runtime additions directory and receipt are required together')
     if (args.runtime_composition is None) != (args.runtime_receipt is None):
@@ -225,10 +229,17 @@ def main():
         (Path(prefix) / 'shared-resources').mkdir(mode=0o700)
         result['prefix'] = prefix
         result['prefix_files'] = files
+        if args.font_input is not None:
+            resource_spec = importlib.util.spec_from_file_location('resource_view', HERE.parent / 'ui-runtime-inputs/resource_view.py')
+            resource_view = importlib.util.module_from_spec(resource_spec)
+            resource_spec.loader.exec_module(resource_view)
+            result['resource_view'] = resource_view.install(args.font_input, args.font_receipt, prefix, runtime['runtime_root'])
         env = h.base_env(prefix, runtime, {h.PROFILE_VARIABLE: 'experimental-darwin23', h.EMULATION_VARIABLE: h.EMULATION})
         env['SIMULATOR_ROOT'] = env['DYLD_ROOT_PATH']
         env['SIMULATOR_SHARED_RESOURCES_DIRECTORY'] = '/shared-resources'
         result['launch_context'] = 'Experimental offscreen launch: genuine runtime root and private empty writable shared-resources directory; no CoreSimulator service or device identity asserted.'
+        if result.get('resource_view'):
+            env['SIMULATOR_ROOT'] = env['IPHONE_SIMULATOR_ROOT'] = '/Volumes/SystemRoot' + result['resource_view']['view_root']
         nonce = secrets.token_hex(8)
         argv = LIMITS + [build['artifacts'][h.MLDR]['path'], prefix + '/bin/hello', nonce]
         result['launch'] = {'argv': argv, 'env': env, 'nonce': nonce, 'timeout_seconds': 60}
@@ -272,6 +283,8 @@ def main():
             result.setdefault('bindings', []).append(h.bind(snapshot['maps'], snapshot['images'], prefix, runtime, files, {}))
         result['frames'] = {name: {'sha256': sha(path), 'bytes': path.stat().st_size, 'path': str(path)}
                             for name in ('before', 'after') if (path := Path(prefix) / 'frames' / (name + '.rgba')).exists()}
+        if result.get('resource_view'):
+            result['resource_view'] = resource_view.after(result['resource_view'])
         if result.get('runtime_additions'):
             result['runtime_additions'] = additions.after(result['runtime_additions'])
         if args.runtime_composition is not None:
