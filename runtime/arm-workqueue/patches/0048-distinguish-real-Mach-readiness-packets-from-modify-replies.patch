@@ -1,0 +1,51 @@
+--- a/src/linux/machport.c
++++ b/src/linux/machport.c
+@@ -199,7 +199,11 @@
+         const struct kevent64_s *kev)
+ {
+ 	dserver_kqchan_call_mach_port_modify_t call;
+-	dserver_kqchan_reply_mach_port_modify_t reply = {0};
++	union {
++        dserver_kqchan_reply_mach_port_modify_t reply;
++        dserver_kqchan_call_notification_t notification;
++    } incoming = {0};
++    dserver_kqchan_reply_mach_port_modify_t reply = {0};
+ 	int rv;
+ 
+ 	call.header.number = dserver_kqchan_msgnum_mach_port_modify;
+@@ -215,16 +219,25 @@
+ 		return -1;
+ 	}
+ 
+-	rv = recv(kn->kdata.kn_dupfd, &reply, sizeof(reply), 0);
+-	if (rv < 0) {
+-		dbg_printf("evfilt_machport_knote_modify recv failed: %d (%s)", errno, strerror(errno));
+-		return -1;
+-	}
+-
+-	if (reply.header.number != dserver_kqchan_msgnum_mach_port_modify) {
+-		dbg_puts("evfilt_machport_knote_modify invalid reply");
+-		return -1;
+-	}
++    /* A genuine readiness notification can predate the modification reply.
++     * It is not an acknowledgement. The server retains queue contents and
++     * re-notifies after its actual modification acknowledgement is sent. */
++    unsigned notifications = 0;
++    for (;;) {
++        do { rv = recv(kn->kdata.kn_dupfd, &incoming, sizeof(incoming), 0); }
++        while (rv < 0 && errno == EINTR);
++        if (rv < 0) return -1;
++        if (rv < (int)sizeof(incoming.reply.header)) { errno=EIO; return -1; }
++        if (incoming.notification.header.number == dserver_kqchan_msgnum_notification) {
++            if (rv != sizeof(incoming.notification) || ++notifications > 64) { errno=EIO; return -1; }
++            continue;
++        }
++        if (rv != sizeof(incoming.reply) || incoming.reply.header.number != dserver_kqchan_msgnum_mach_port_modify) {
++            errno=EIO;return -1;
++        }
++        reply = incoming.reply;
++        break;
++    }
+ 
+ 	if (reply.header.code != 0) {
+ 		// FIXME: same as in copyout: Linux code but Darwin strerror

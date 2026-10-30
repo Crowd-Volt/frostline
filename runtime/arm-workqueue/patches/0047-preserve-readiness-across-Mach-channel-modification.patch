@@ -1,0 +1,26 @@
+--- a/src/kqchan.cpp
++++ b/src/kqchan.cpp
+@@ -313,6 +313,15 @@
+ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t receiveBufferSize, uint64_t savedFilterFlags, pid_t nstid) {
+ 	kqchanMachPortLog.debug() << *this << ": Received modification request with {receiveBuffer=" << receiveBuffer << ",receiveBufferSize=" << receiveBufferSize << ",savedFilterFlags=" << savedFilterFlags << "}" << kqchanMachPortLog.endLog;
+ 
++    /* The client drains earlier readiness packets while waiting for this
++     * acknowledgement. Preserve new notifications behind the reply, then
++     * re-check the genuine queue; no message is received by a modification. */
++    {
++        std::unique_lock lock(_notificationMutex);
++        _canSendNotification = true;
++        _deferNotification = true;
++    }
++
+ 	auto maybeThread = threadRegistry().lookupEntryByNSID(nstid);
+ 
+ 	if (!maybeThread) {
+@@ -339,6 +348,7 @@
+ 		kqchanMachPortLog.debug() << *self << ": Sending modification reply/acknowledgement" << kqchanMachPortLog.endLog;
+ 
+ 		self->_outbox.push(std::move(msg));
++        self->_sendDeferredNotification();
+ 	});
+ };
+ 
