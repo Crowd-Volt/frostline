@@ -1,0 +1,64 @@
+--- a/src/linux/machport.c
++++ b/src/linux/machport.c
+@@ -77,13 +77,32 @@
+ 
+ /* Opt-in, bounded diagnostics of real filter operations. No event, message,
+  * right or success status is synthesized or changed by this observer. */
+-static void trace_machport(const char *phase,const struct kevent64_s *e,unsigned flags) {
++static int trace_machport(const char *phase,const struct kevent64_s *e,unsigned flags) {
+     static unsigned count;
+-    if(!getenv("DARLING_TRACE_MACHPORT") || __sync_fetch_and_add(&count,1)>=96)return;
++    if(!getenv("DARLING_TRACE_MACHPORT") || __sync_fetch_and_add(&count,1)>=96)return 0;
+     fprintf(stderr,"darling: machport-trace %s ident=%llx flags=%x saved=%x fflags=%x data=%lld udata=%llx ext=%llx,%llx\n",
+         phase,(unsigned long long)e->ident,e->flags,flags,e->fflags,
+         (long long)e->data,(unsigned long long)e->udata,
+         (unsigned long long)e->ext[0],(unsigned long long)e->ext[1]);
++    return 1;
++}
++static void trace_knote(const char *phase,struct knote *kn) {
++    /* Internal kevent layout is not the kevent64 ABI. Use its real converter. */
++    if(!getenv("DARLING_TRACE_MACHPORT"))return;
++    struct kevent64_s event;kevent_int_to_64(&kn->kev,&event);
++    trace_machport(phase,&event,kn->kev.flags);
++}
++static void trace_received_header(const struct kevent64_s *event) {
++    /* Only a successful real receiver supplies this initialized copyout area.
++     * Keep diagnostics bounded; do not modify the message or its lifetime. */
++    if(event->fflags!=MACH_MSG_SUCCESS || !event->ext[0] || event->ext[1]<24)return;
++    const unsigned char *bytes=(const void *)(uintptr_t)event->ext[0];
++    size_t length=event->ext[1]>128?128:(size_t)event->ext[1];
++    uint32_t header[6];memcpy(header,bytes,sizeof(header));
++    fprintf(stderr,"darling: machport-message ident=%llx bits=%x size=%u remote=%x local=%x voucher=%x id=%x bytes=",
++        (unsigned long long)event->ident,header[0],header[1],header[2],header[3],header[4],header[5]);
++    for(size_t i=0;i<length;i++)fprintf(stderr,"%02x",bytes[i]);
++    fprintf(stderr,"\n");
+ }
+ 
+ int
+@@ -171,7 +190,7 @@
+         struct darling_event_metadata *m=&data_arena.metadata[data_arena.count++];
+         m->event=*dst;m->ext[0]=reply.kev.ext[2];m->ext[1]=reply.kev.ext[3];m->used=0;
+     }
+-    trace_machport("copyout",dst,src->kev.flags);
++    if(trace_machport("copyout",dst,src->kev.flags))trace_received_header(dst);
+     return (0);
+ }
+ 
+@@ -179,7 +198,7 @@
+ evfilt_machport_knote_create(struct filter *filt, struct knote *kn)
+ {
+     struct epoll_event ev;
+-    trace_machport("create",&kn->kev,0);
++    trace_knote("create",kn);
+     int port = kn->kev.ident;
+ 
+     /* Convert the kevent into an epoll_event */
+@@ -265,7 +284,7 @@
+ int
+ evfilt_machport_knote_delete(struct filter *filt, struct knote *kn)
+ {
+-    trace_machport("delete",&kn->kev,0);
++    trace_knote("delete",kn);
+     if ((kn->kev.flags & EV_DISABLE) == 0) {
+         if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_DEL, kn->kdata.kn_dupfd, NULL) < 0) {
+             dbg_perror("epoll_ctl(2)");

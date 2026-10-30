@@ -355,6 +355,12 @@
       "repo": "src/external/xnu",
       "sha256": "8983facac10f531f24b5b3d2f6d9721955db6d468b1b47d37129e4cd3e4ae700",
       "reason": "Consume actual nonnegative release tokens with atomic acquire/release, retry real EAGAIN/EINTR, preserve bounded monotonic deadlines, and never end an event-batch lifetime on an unsuccessful futex wait."
+    },
+    {
+      "file": "patches/0059-bind-Mach-diagnostics-to-the-real-event-layout-and-header.patch",
+      "repo": "src/external/libkqueue",
+      "sha256": "286cec0db263861e424bb63fda0c18e274dc74304f3b8a8b5b7af57aa9d5ebde",
+      "reason": "Use the actual internal-to-kevent64 converter in opt-in diagnostics; record bounded headers of successfully received real Mach messages to distinguish reply payloads from notifications. No delivery, payload or right changes."
     }
   ],
   "source_headers": [
@@ -564,7 +570,7 @@
       "repo": "src/external/libkqueue",
       "path": "src/linux/machport.c",
       "before_sha256": "5a3f919d0d2e4752fb01dc2ed70523d8e543ec2b5b9c84168dc35b39ac87661f",
-      "after_sha256": "690acbaec3ea243ac9e51c5497e16bb063436877c410b16a68b32124d75dfe77"
+      "after_sha256": "541feb88a89e01463fc1afcf4186e053a16e00622041ba783f4e1d35ce2cd694"
     },
     {
       "repo": "src/external/darlingserver",
