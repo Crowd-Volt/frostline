@@ -170,7 +170,8 @@ def main():
             assert actual_chain in allowed_chains[candidate['kind']]
             build = candidate['build']
             component = 'arm-cpu-query' if candidate['kind'] == 'arm-cpu-query-core-build' else 'arm-workqueue'
-            assert Path(build['build_tree']).resolve().is_relative_to(LAB / component / 'build')
+            allowed_build_roots = {LAB / component / 'build', workspace.output_root() / component / 'build'}
+            assert any(Path(build['build_tree']).resolve().is_relative_to(root) for root in allowed_build_roots), 'core build is outside the historical or explicit owned output workspace'
             assert set(build['artifacts']) == set(ARTIFACTS)
             for entry in build['artifacts'].values():
                 assert Path(entry['path']).resolve().is_relative_to(Path(build['build_tree']).resolve())
@@ -272,6 +273,8 @@ def main():
     except Exception as e:
         result['status'] = 'blocked'
         result['error'] = repr(e)
+        import traceback
+        result['traceback'] = traceback.format_exc()
     finally:
         result['finished_utc'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
         save()
