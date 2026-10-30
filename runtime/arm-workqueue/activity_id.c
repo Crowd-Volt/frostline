@@ -1,5 +1,6 @@
 /* Exercise the public trap and the original server's atomic range allocator. */
 #include <mach/mach.h>
+#include <mach/mach_voucher_types.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -7,7 +8,7 @@
 extern kern_return_t mach_generate_activity_id(mach_port_name_t, int, uint64_t *);
 #define THREADS 8
 #define CALLS 16
-#define BLOCK 64
+#define BLOCK MACH_ACTIVITY_ID_COUNT_MAX
 static uint64_t ids[THREADS*CALLS];
 static int errors[THREADS];
 static void *worker(void *arg) {
@@ -31,7 +32,9 @@ int main(int argc,char **argv) {
     kern_return_t kr=mach_generate_activity_id(mach_task_self(),BLOCK,&first);
     printf("activity-id nonce=%s first=%llx kr=%x\n",argv[2],(unsigned long long)first,kr);
     if(kr || !first)return 3;
-    for(int count=0;count>=-1;count--) {
+    const int invalid_counts[]={0,-1,BLOCK+1};
+    for(size_t i=0;i<sizeof(invalid_counts)/sizeof(invalid_counts[0]);i++) {
+        int count=invalid_counts[i];
         uint64_t value=sentinel;
         kr=mach_generate_activity_id(mach_task_self(),count,&value);
         if(kr!=KERN_INVALID_ARGUMENT || value!=sentinel)return 4;
