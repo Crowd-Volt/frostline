@@ -240,17 +240,33 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
         def build_step(*argv):
             if not args.prepared_source_record:return hb.core_build(*argv)
             guard=Path(__file__).parent/'source_guard.py'
-            build_output=Path(record['output_storage']['physical_build']) if record.get('output_storage',{}).get('physical_build_active') else private/'build'
+            direct_configure=argv[0]=='configure' and args.build_output_root
+            physical=Path(record['output_storage']['physical_build']) if record.get('output_storage') else None
+            build_output=physical if record.get('output_storage',{}).get('physical_build_active') else physical.parent if direct_configure else private/'build'
             allowed=[build_output,run,Path(os.environ['TMPDIR'])]
             for root in allowed:root.mkdir(exist_ok=True)
             record['prepared_source']['write_guard']={'source':str(guard),'sha256':sha(guard),'allowed_outputs':list(map(str,allowed))}
             command=[sys.executable,'-B','-I',str(guard)]
             for root in allowed:command+=['--allow-output',str(root)]
-            command+=['--',sys.executable,'-I',str(Path(hb.BOOTSTRAP)/'core_build.py'),*argv]
-            return subprocess.run(command,env=dict(os.environ,ARM_BOOTSTRAP_PRIVATE=str(private))).returncode
+            if direct_configure:
+                helper=Path(__file__).parent/'configure_output.py'
+                command+=['--',sys.executable,'-B','-I',str(helper),'--bootstrap',str(Path(hb.BOOTSTRAP)/'core_build.py'),
+                          '--bootstrap-sha256',hb.LOCK['bootstrap']['files']['core_build.py'],
+                          '--private',str(private),'--label',args.label,'--physical',str(physical)]
+                if '--source-label' in argv:command+=['--source-label',argv[argv.index('--source-label')+1]]
+                record['output_storage']['configure_adapter']={'path':str(helper),'sha256':sha(helper),
+                    'scope':'Original pinned step_configure code object; only the new build directory join relocates. Source, compiler, profile and limits unchanged.'}
+            else:command+=['--',sys.executable,'-I',str(Path(hb.BOOTSTRAP)/'core_build.py'),*argv]
+            rc=subprocess.run(command,env=dict(os.environ,ARM_BOOTSTRAP_PRIVATE=str(private))).returncode
+            if direct_configure and rc==0:
+                logical=private/'build'/args.label
+                assert not logical.exists() and not logical.is_symlink() and (physical/'build.ninja').is_file()
+                logical.symlink_to(physical,target_is_directory=True)
+                record['output_storage'].update(physical_build_active=True,logical_build=str(logical),configured_directly=True)
+            return rc
         assert build_step('configure','--label',args.label,*(['--source-label',record['prepared_source']['source_label']] if args.prepared_source_record and not record['prepared_source']['extension'] else []))==0
         build_dir=private/'build'/args.label
-        if args.build_output_root:relocate_new_configuration(build_dir,record['output_storage'])
+        if args.build_output_root:assert build_dir.is_symlink() and build_dir.resolve()==Path(record['output_storage']['physical_build'])
         record['source_consumers']=[]
         for item in inputs.get('source_consumers',[]):
             canonical=src/item['canonical'];compiled=src/item['compiled'];resolved=src/item['resolved']
