@@ -373,6 +373,12 @@
       "repo": "src/external/darlingserver",
       "sha256": "2a28180bef94311f2dda96f4a26c249c81aa1d2571a4055788e42afea7d5d7b7",
       "reason": "The fork-specific address-free ordinary-destination classifier now reads genuine SEND_ONCE entries under the existing namespace/port locks, so real modern replies reach their queues. Kernel object rejection and original rights consumption stay unchanged. This is not Apple debug-query ABI parity."
+    },
+    {
+      "file": "patches/0062-observe-refused-kevents-and-native-trap-registers.patch",
+      "repo": "src/external/xnu",
+      "sha256": "e157a81b38ed42b087dd115025cc7d100eea33834df345d6e81b3e3fb7dd8bea",
+      "reason": "Optional bounded logging of genuine negative kevent_qos/id calls and their postcall records, plus saved native trap registers. Original arguments, returns, flags, refusals and signal contexts remain unchanged; no new event support or UI credit."
     }
   ],
   "source_headers": [
@@ -456,7 +462,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "4b4b2152882150414c6fd8515172487bac2c40da8079ca2e2d93186a01d9f45c"
+      "after_sha256": "d54d72c909798ca9e1f06634eb549ad87a8f7fbb4306381f7005a9e1abaa41b2"
     },
     {
       "repo": "src/external/libpthread",
@@ -660,7 +666,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c",
       "before_sha256": "aef2a196dd8cf4887458b4cb9862a44034989b939c98a1896f4cc9143176d4de",
-      "after_sha256": "e86b53081d161b4102f1986af779bddc0681389297623e29e50b3beadfa5d5e8"
+      "after_sha256": "9e663faaa831724df2f1da4562f4433de7e9d27cd44ecae794ca58f670a1edab"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported.",

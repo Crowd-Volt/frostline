@@ -1,0 +1,76 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -93,7 +93,7 @@
+ 
+ #endif /* !VARIANT_DYLD */
+ 
+-long sys_kevent_qos(int kq,const struct kevent_qos_s *changes,int nchanges,
++static long measured_kevent_qos(int kq,const struct kevent_qos_s *changes,int nchanges,
+         struct kevent_qos_s *events,int nevents,void *data_out,unsigned long *available,unsigned int flags) {
+ #ifdef VARIANT_DYLD
+     return -ENOSYS;
+@@ -530,7 +530,7 @@
+     }
+ }
+ #endif
+-long sys_kevent_id(uint64_t id,const struct kevent_qos_s *changes,int nchanges,
++static long measured_kevent_id(uint64_t id,const struct kevent_qos_s *changes,int nchanges,
+         struct kevent_qos_s *events,int nevents,void *data_out,unsigned long *available,unsigned int flags) {
+ #ifdef VARIANT_DYLD
+     return -ENOSYS;
+@@ -626,3 +626,42 @@
+     return count;
+ #endif
+ }
++
++/* Optional, bounded observation after the original call. All arguments and
++ * results are forwarded unchanged; unsupported event contracts stay refused. */
++static void trace_refused_kevent(const char *api,uint64_t id,
++        const struct kevent_qos_s *changes,int nchanges,int nevents,
++        void *data_out,unsigned long *available,unsigned flags,long result) {
++    static unsigned reports;
++    if(result>=0 || !getenv("DARLING_TRACE_KEVENT") ||
++       __sync_fetch_and_add(&reports,1)>=32)return;
++    __simple_fprintf(2,"darling: kevent-refusal api=%s id=%llx flags=%x changes=%d capacity=%d data=%p available=%p result=%ld\n",
++        api,(unsigned long long)id,flags,nchanges,nevents,data_out,available,result);
++#ifndef VARIANT_DYLD
++    unsigned long size;
++    if(available && !wl_copy(&size,available,sizeof(size),0))
++        __simple_fprintf(2,"darling: kevent-refusal-available bytes=%llu\n",(unsigned long long)size);
++    for(int i=0;changes && i<nchanges && i<16;i++) {
++        struct kevent_qos_s e;
++        if(wl_copy(&e,(void*)(changes+i),sizeof(e),0)) {
++            __simple_fprintf(2,"darling: kevent-refusal-change index=%d unreadable=1\n",i);break;
++        }
++        __simple_fprintf(2,"darling: kevent-refusal-change index=%d ident=%llx filter=%d flags=%x qos=%x udata=%llx fflags=%x xflags=%x data=%lld ext=%llx,%llx,%llx,%llx\n",
++            i,(unsigned long long)e.ident,e.filter,e.flags,e.qos,(unsigned long long)e.udata,
++            e.fflags,e.xflags,(long long)e.data,(unsigned long long)e.ext[0],
++            (unsigned long long)e.ext[1],(unsigned long long)e.ext[2],(unsigned long long)e.ext[3]);
++    }
++#endif
++}
++long sys_kevent_qos(int kq,const struct kevent_qos_s *changes,int nchanges,
++        struct kevent_qos_s *events,int nevents,void *data_out,unsigned long *available,unsigned flags) {
++    long result=measured_kevent_qos(kq,changes,nchanges,events,nevents,data_out,available,flags);
++    trace_refused_kevent("qos",(uint64_t)(int64_t)kq,changes,nchanges,nevents,data_out,available,flags,result);
++    return result;
++}
++long sys_kevent_id(uint64_t id,const struct kevent_qos_s *changes,int nchanges,
++        struct kevent_qos_s *events,int nevents,void *data_out,unsigned long *available,unsigned flags) {
++    long result=measured_kevent_id(id,changes,nchanges,events,nevents,data_out,available,flags);
++    trace_refused_kevent("id",id,changes,nchanges,nevents,data_out,available,flags,result);
++    return result;
++}
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -372,6 +372,10 @@
+         tid,info->si_signo,info->si_code,(unsigned long long)mc->pc,
+         (unsigned long long)mc->regs[30],(unsigned long long)mc->regs[0],
+         (unsigned long long)mc->sp,(unsigned long long)mc->regs[29]);
++    for(unsigned i=0;i<28;i+=4)
++        __simple_fprintf(2,"darling: native-fault-registers tid=%ld first=%u values=%llx,%llx,%llx,%llx\n",
++            tid,i,(unsigned long long)mc->regs[i],(unsigned long long)mc->regs[i+1],
++            (unsigned long long)mc->regs[i+2],(unsigned long long)mc->regs[i+3]);
+     uint64_t words[24];
+     if(read_self(mc->sp,words,sizeof(words)))for(unsigned i=0;i<24;i+=4)
+         __simple_fprintf(2,"darling: native-fault-stack tid=%ld offset=%u words=%llx,%llx,%llx,%llx\n",
