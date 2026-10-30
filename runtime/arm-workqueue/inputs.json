@@ -205,6 +205,18 @@
       "repo": "src/external/xnu",
       "sha256": "a50cc19fa4940efded26c479ef3668c2935c185df53eb1e60439d3b9d3559e6d",
       "reason": "Genuine forward-growing receive-data arena and serialized native Mach rearm+poll; original message copyout and too-large retention; no stack-data/QoS/kernel-parity claim."
+    },
+    {
+      "file": "patches/0034-forward-activity-ID-allocation-to-original-XNU-server.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "07bab1ada2c1e575773c0923beccda26936ba39c63ec953797dc5de556719d8d",
+      "reason": "Forward to the original server atomic activity-ID allocator, initialized once before clients, retaining count validation and genuine client copyout."
+    },
+    {
+      "file": "patches/0035-route-public-Mach-activity-ID-trap-through-RPC.patch",
+      "repo": "src/external/xnu",
+      "sha256": "565e728c33ffa33cd82df0ef9c0be72302368e97a3e8764fa7cd37f835338a69",
+      "reason": "Forward to the original server atomic activity-ID allocator, initialized once before clients, retaining count validation and genuine client copyout."
     }
   ],
   "source_headers": [
@@ -336,7 +348,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/src/init.c",
       "before_sha256": "0f9a22e489116ea5a2eda3d2242c67b8d1baf13f3465e9bfc83499c8d4aee852",
-      "after_sha256": "7006b989cd2fd52f3ff810090f41f3ef8a561b62e62da1b7aeddef23d1e55fe2"
+      "after_sha256": "31e591a020a3b5a2c7ec5031dd59875e8ca97d7b950c3c672b01544c3e53c3e8"
     },
     {
       "repo": "src/external/darlingserver",
@@ -372,7 +384,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
       "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
-      "after_sha256": "3a0d31b7f86d272540b63d6c0ac45e1972ecf6a74883d22f5c9c2f4d4265ec61"
+      "after_sha256": "14e456698f3f9d4d003ee82324a7bd2d5494559f909dccdad60f9099f21f4503"
     },
     {
       "repo": "src/external/darlingserver",
@@ -415,6 +427,12 @@
       "path": "src/linux/machport.c",
       "before_sha256": "5a3f919d0d2e4752fb01dc2ed70523d8e543ec2b5b9c84168dc35b39ac87661f",
       "after_sha256": "58418c38fe20add6f8250d789c369d4194297e73170d2f8221ea165ec6e50d92"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "scripts/generate-rpc-wrappers.py",
+      "before_sha256": "69cee0369a5361c59db5dfa4c8bbbec12097ce67db3b04fbcbfe9cc722602ebc",
+      "after_sha256": "998e90c0aaab60b71e3c2daff193cf9d050697d3b950d36663e9dde459e49340"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported.",

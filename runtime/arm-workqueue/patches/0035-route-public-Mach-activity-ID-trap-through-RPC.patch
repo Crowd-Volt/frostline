@@ -1,0 +1,13 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -803,8 +803,8 @@
+ 
+ kern_return_t mach_generate_activity_id_impl(mach_port_name_t task, int i, uint64_t* id)
+ {
+-	UNIMPLEMENTED_TRAP();
+-	return KERN_FAILURE;
++	int result = dserver_rpc_mach_generate_activity_id(task, i, id);
++	return result < 0 ? KERN_FAILURE : (kern_return_t)result;
+ }
+ 
+ mach_port_name_t mk_timer_create_impl(void)
