@@ -89,8 +89,8 @@ int main(int argc, char **argv) {
   int reuse = 1;
   for (unsigned i = 1; i < JOBS; ++i) reuse &= identities[0] == identities[i];
   /* Async workloop requests are now implemented and separately exercised. */
-  int unsupported = 0;
   int required = 0x400000df;
+  int unsupported = features & ~required;
   printf("workqueue-complete nonce=%s workers=%u features=%x reuse=%d all_ok=%d unsupported=%d\n", nonce,
       atomic_load(&finished), features, reuse, all_ok, unsupported);
   return all_ok && reuse && !unsupported && (features & required) == required ? 0 : 1;
