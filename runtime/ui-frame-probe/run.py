@@ -15,6 +15,9 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
+_workspace_spec = importlib.util.spec_from_file_location('runtime_workspace', HERE.parent / 'arm-cpu-query/workspace.py')
+workspace = importlib.util.module_from_spec(_workspace_spec)
+_workspace_spec.loader.exec_module(workspace)
 LAB = Path('/home/user/work/ios-linux-lab')
 FROZEN = LAB / 'arm-hello/tool/015d75f57f53'
 FORMAL = LAB / 'arm-hello/exec/20261029T183832Z-07be2e/result.json'
@@ -102,7 +105,7 @@ def main():
     if (args.core_record is None) != (args.core_sha256 is None):
         parser.error('--core-record and --core-sha256 are required together')
     assert platform.system() == 'Linux' and platform.machine() == 'aarch64'
-    run = LAB / 'ui-frame-probe/r' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(2))
+    run = workspace.output_root() / 'ui-frame-probe/r' / (time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(2))
     run.mkdir(parents=True, exist_ok=False)
     print(str(run), flush=True)
     result = {'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),

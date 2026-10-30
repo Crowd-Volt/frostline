@@ -12,6 +12,9 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
+_workspace_spec = importlib.util.spec_from_file_location('runtime_workspace', HERE / 'workspace.py')
+workspace = importlib.util.module_from_spec(_workspace_spec)
+_workspace_spec.loader.exec_module(workspace)
 PRIVATE = Path('/home/user/work/ios-linux-lab/arm-cpu-query')
 FORMAL = Path('/home/user/work/ios-linux-lab/arm-hello/exec/20261029T183832Z-07be2e/result.json')
 FORMAL_SHA = '62fb1d7e7670832104b3ca937bcfd2e7be5797fc61096b45f474313f43139ab7'
@@ -25,8 +28,8 @@ def sha(p):
 
 
 def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
-    here=Path(here).resolve();private=Path(private).resolve()
-    assert private.is_relative_to(Path('/home/user/work/ios-linux-lab'))
+    here=Path(here).resolve();private=workspace.redirect_private(private)
+    assert private.is_relative_to(workspace.output_root())
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--label',required=True);args=ap.parse_args()
     if not re.fullmatch(r'[A-Za-z0-9_-]+',args.label):ap.error('invalid label')
     inputs=json.loads((here/'inputs.json').read_text());old=here.parent/'arm-hello'

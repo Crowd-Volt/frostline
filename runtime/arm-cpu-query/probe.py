@@ -13,6 +13,9 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
+_workspace_spec = importlib.util.spec_from_file_location('runtime_workspace', HERE / 'workspace.py')
+workspace = importlib.util.module_from_spec(_workspace_spec)
+_workspace_spec.loader.exec_module(workspace)
 LAB = Path('/home/user/work/ios-linux-lab')
 FROZEN = LAB / 'arm-hello/tool/015d75f57f53/runtime/arm-hello/hello.py'
 FORMAL = LAB / 'arm-hello/exec/20261029T183832Z-07be2e/result.json'
@@ -29,8 +32,8 @@ def sha(path):
 def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-query', scope='CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification', entrypoint='probe.py', executions_per_server=1, verify_executions=None):
     assert executions_per_server in (1,2)
     here = Path(here).resolve()
-    private = Path(private).resolve()
-    assert private.is_relative_to(LAB)
+    private = workspace.redirect_private(private)
+    assert private.is_relative_to(workspace.output_root())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cpu', type=int, choices=(4, 5), required=True)
     parser.add_argument('--core-record', type=Path)
