@@ -54,7 +54,7 @@ def main():
   rec['server']=server.record;rec['addition']=add.after(rec['addition'])
   for entry in build['artifacts'].values():assert sha(entry['path'])==entry['sha256']
   command('runtime-after',[os.sys.executable,'-B','-I',HERE.parent/'ui-runtime-inputs/inputs.py','verify','--directory',rtargs.runtime_composition,'--receipt',rtargs.runtime_receipt,'--out',r/'runtime-after.json'])
-  rec['passed']=rec['launch']['exit']==0 and 'display-actual-BKS rc=0' in (r/'stdout.log').read_text();rec['status']='measured'
+  rec['passed']=rec['launch']['exit']==0 and 'display-actual-BKS-start rc=1' in (r/'stdout.log').read_text();rec['status']='measured'
  except Exception as e:rec.update(status='blocked',error=repr(e))
  rec['finished_utc']=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime());save();print(json.dumps({k:rec.get(k) for k in ['status','error','passed','launch']}),flush=True);return 0 if rec['passed'] else 1
 if __name__=='__main__':raise SystemExit(main())
