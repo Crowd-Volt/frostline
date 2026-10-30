@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actual eight-waiter pthread mutex wakeups and protected counter integrity."""
+"""Eight real contending pthreads, mutex wakeups and protected counter integrity."""
 import importlib.util
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
