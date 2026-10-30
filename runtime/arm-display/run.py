@@ -44,7 +44,7 @@ def main():
   prefix,files=h.make_prefix(str(r),build,str(r/'probe'));(Path(prefix)/'frames').mkdir();(Path(prefix)/'shared-resources').mkdir()
   add=load('addition',HERE.parent/'ui-runtime-inputs/additions.py');rec['addition']=add.install(w/'ui-runtime-additions/trampolines-input-20261030T132804Z-a908ca','094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b',prefix,files)
   env=h.base_env(prefix,runtime,{h.PROFILE_VARIABLE:'experimental-darwin23',h.EMULATION_VARIABLE:h.EMULATION});env.update(SIMULATOR_ROOT=env['DYLD_ROOT_PATH'],SIMULATOR_SHARED_RESOURCES_DIRECTORY='/shared-resources',TMPDIR=str(w/'tmp'))
-  argv=limits+[build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello',build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello'];rec['launch']={'argv':argv,'env':env};save()
+  argv=limits+[build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello',build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello',env['__mldr_sockpath'],prefix];rec['launch']={'argv':argv,'env':env};save()
   with h.Server(str(r),build,prefix) as server:
    with (r/'stdout.log').open('xb') as out,(r/'stderr.log').open('xb') as err:
     p=subprocess.Popen(argv,stdout=out,stderr=err,env=env,start_new_session=True)
