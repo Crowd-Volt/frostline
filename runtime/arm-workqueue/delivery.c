@@ -41,7 +41,8 @@ static void callback(void **buffer,int *count) {
   unsigned long packed=(uintptr_t)pthread_getspecific(4);
   unsigned long expected=slot==1?0x1ff:(slot==3?0x02000000:0x8ff);
   int ok=e->udata==tags[slot] && !(e->flags&EV_ERROR) && !rc && relative==0 && pthread_self()!=main_thread;
-  ok &= packed==expected;
+  /* libpthread adds NEEDS_UNBIND to every kevent worker priority. */
+  ok &= packed==(expected|0x01000000);
   if(slot==0) {char c=0;ok &= e->filter==EVFILT_READ && e->ident==(uint64_t)pipefd && e->data>=1 && read(pipefd,&c,1)==1 && c=='q' && qos==21 && native_policy==0;}
   if(slot==1) ok &= e->filter==EVFILT_TIMER && e->ident==0x9821 && e->data>=1 && qos==5 && native_policy==3;
   if(slot==2) ok &= e->filter==EVFILT_USER && e->ident==0x9822 && qos==21 && native_policy==0;
