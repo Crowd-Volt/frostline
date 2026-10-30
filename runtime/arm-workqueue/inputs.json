@@ -343,6 +343,12 @@
       "repo": "src/external/xnu",
       "sha256": "3186d7b1e49ef375f50d76d7128d01a287c0ed9a3775ff96c39d08826dbbcf94",
       "reason": "Actual public two-workloop test on h44: A waits for a nonce from independent B; B is never submitted and A times out (exit48). The single wl_pump waits for A callback completion. Use bounded per-workloop dispatchers; the global manager only starts them outside the state lock. Preserve one active callback per loop across real Mach events and requests, owner gates and existing worker limits. No Darwin scheduler/QoS parity."
+    },
+    {
+      "file": "patches/0057-observe-real-Mach-port-filter-operations.patch",
+      "repo": "src/external/libkqueue",
+      "sha256": "f5456f2b0a102e7dd5f6bc0d4d34196988f3577bc9b86e1ed9e5a038280c06bd",
+      "reason": "Opt-in bounded diagnostics of genuine Mach-port filter registrations, received events and deletes. No payload, flags, rights or outcomes changed."
     }
   ],
   "source_headers": [

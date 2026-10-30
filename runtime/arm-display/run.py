@@ -19,7 +19,7 @@ def load(name,path):
  s=importlib.util.spec_from_file_location(name,path);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
 
 def main():
- a=argparse.ArgumentParser();a.add_argument('--core',type=Path,required=True);a.add_argument('--core-sha256',required=True);a.add_argument('--client-case',choices=['display','preferences','xpc-sync','xpc-async','xpc-sync-mutant','workloop-sync','workloop-cross'],default='display');args=a.parse_args()
+ a=argparse.ArgumentParser();a.add_argument('--core',type=Path,required=True);a.add_argument('--core-sha256',required=True);a.add_argument('--client-case',choices=['display','preferences','xpc-sync','xpc-async','xpc-sync-mutant','workloop-sync','workloop-cross'],default='display');a.add_argument('--trace-machports',action='store_true');args=a.parse_args()
  resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
  w=Path('/run/user/1000/ios-linux-lab-1000');workspace=load('display_workspace',HERE.parent/'arm-cpu-query/workspace.py');output=workspace.output_root() if os.environ.get('ARM_RUNTIME_OUTPUT_ROOT') else workspace._checked_private_root(w);r=output/'arm-display/r'/(time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+secrets.token_hex(2));r.mkdir(parents=True);print(r,flush=True)
  rec={'kind':'experimental-process-local-software-display-probe','passed':False,'ui_passed':False,'steps':[], 'source_files':{p.name:sha(p) for p in [HERE/'display.c',HERE/'bootstrap_wire.h',HERE/'linux_child.c',HERE/'xpc_sync.c',HERE/'workloop_sync.c',HERE/'probe.m',HERE/'run.py']}}
@@ -46,6 +46,7 @@ def main():
   prefix,files=h.make_prefix(str(r),build,str(r/'probe'));(Path(prefix)/'frames').mkdir();(Path(prefix)/'shared-resources').mkdir();(Path(prefix)/'Users/runner').mkdir(parents=True)
   add=load('addition',HERE.parent/'ui-runtime-inputs/additions.py');rec['addition']=add.install(w/'ui-runtime-additions/trampolines-input-20261030T132804Z-a908ca','094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b',prefix,files)
   env=h.base_env(prefix,runtime,{h.PROFILE_VARIABLE:'experimental-darwin23',h.EMULATION_VARIABLE:h.EMULATION});env.update(SIMULATOR_ROOT=env['DYLD_ROOT_PATH'],SIMULATOR_SHARED_RESOURCES_DIRECTORY='/shared-resources',XPC_SIMULATOR_LAUNCHD_NAME='com.rowan.ios-linux.display.bootstrap',XPC_SERVICE_NAME='com.rowan.ios-linux.display.probe',TMPDIR=str(w/'tmp'),HOME='/Users/runner')
+  if args.trace_machports:env['DARLING_TRACE_MACHPORT']='1'
   argv=limits+[build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello',build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello',env['__mldr_sockpath'],prefix]
   if args.client_case!='display':argv.append('--'+args.client_case+'-client')
   rec['launch']={'argv':argv,'env':env};save()

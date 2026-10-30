@@ -1,0 +1,52 @@
+--- a/src/linux/machport.c
++++ b/src/linux/machport.c
+@@ -75,6 +75,17 @@
+ }
+ 
+ 
++/* Opt-in, bounded diagnostics of real filter operations. No event, message,
++ * right or success status is synthesized or changed by this observer. */
++static void trace_machport(const char *phase,const struct kevent64_s *e,unsigned flags) {
++    static unsigned count;
++    if(!getenv("DARLING_TRACE_MACHPORT") || __sync_fetch_and_add(&count,1)>=96)return;
++    fprintf(stderr,"darling: machport-trace %s ident=%llx flags=%x saved=%x fflags=%x data=%lld udata=%llx ext=%llx,%llx\n",
++        phase,(unsigned long long)e->ident,e->flags,flags,e->fflags,
++        (long long)e->data,(unsigned long long)e->udata,
++        (unsigned long long)e->ext[0],(unsigned long long)e->ext[1]);
++}
++
+ int
+ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+@@ -160,6 +171,7 @@
+         struct darling_event_metadata *m=&data_arena.metadata[data_arena.count++];
+         m->event=*dst;m->ext[0]=reply.kev.ext[2];m->ext[1]=reply.kev.ext[3];m->used=0;
+     }
++    trace_machport("copyout",dst,src->kev.flags);
+     return (0);
+ }
+ 
+@@ -167,6 +179,7 @@
+ evfilt_machport_knote_create(struct filter *filt, struct knote *kn)
+ {
+     struct epoll_event ev;
++    trace_machport("create",&kn->kev,0);
+     int port = kn->kev.ident;
+ 
+     /* Convert the kevent into an epoll_event */
+@@ -199,6 +212,7 @@
+         const struct kevent64_s *kev)
+ {
+ 	dserver_kqchan_call_mach_port_modify_t call;
++    trace_machport("modify",kev,kn->kev.flags);
+ 	union {
+         dserver_kqchan_reply_mach_port_modify_t reply;
+         dserver_kqchan_call_notification_t notification;
+@@ -251,6 +265,7 @@
+ int
+ evfilt_machport_knote_delete(struct filter *filt, struct knote *kn)
+ {
++    trace_machport("delete",&kn->kev,0);
+     if ((kn->kev.flags & EV_DISABLE) == 0) {
+         if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_DEL, kn->kdata.kn_dupfd, NULL) < 0) {
+             dbg_perror("epoll_ctl(2)");
