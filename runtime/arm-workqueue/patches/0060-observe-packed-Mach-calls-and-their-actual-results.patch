@@ -1,0 +1,35 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -871,8 +871,7 @@
+     return __linux_syscall(__NR_process_vm_readv,pid,&a,1,&b,1,0)==(long)bytes;
+ }
+ 
+-__attribute__((visibility("default")))
+-mach_msg_return_t mach_msg2_internal(void *data, uint64_t options,
++static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options,
+     uint64_t bits_size, uint64_t remote_local, uint64_t voucher_id,
+     uint64_t descriptors_receive, uint64_t receive_priority, uint64_t timeout)
+ {
+@@ -974,3 +973,22 @@
+     }
+     return mr;
+ }
++
++/* Optional observation of real packed-ABI calls and their untouched result.
++ * The implementation above still validates every flag/field before effects. */
++#include <stdlib.h>
++#include <darling/emulation/common/simple.h>
++__attribute__((visibility("default")))
++mach_msg_return_t mach_msg2_internal(void *data,uint64_t options,
++    uint64_t bits_size,uint64_t remote_local,uint64_t voucher_id,
++    uint64_t descriptors_receive,uint64_t receive_priority,uint64_t timeout)
++{
++    static unsigned count;
++    int trace=getenv("DARLING_TRACE_MACHPORT") && __sync_fetch_and_add(&count,1)<96;
++    if(trace)__simple_printf("darling: msg2-call data=%p options=%llx bits_size=%llx remote_local=%llx voucher_id=%llx descriptors_receive=%llx receive_priority=%llx timeout=%llx\n",
++        data,options,bits_size,remote_local,voucher_id,descriptors_receive,receive_priority,timeout);
++    mach_msg_return_t result=traced_msg2_implementation(data,options,bits_size,remote_local,
++        voucher_id,descriptors_receive,receive_priority,timeout);
++    if(trace)__simple_printf("darling: msg2-result data=%p options=%llx result=%x\n",data,options,result);
++    return result;
++}

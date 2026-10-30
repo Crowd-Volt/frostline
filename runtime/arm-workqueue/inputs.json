@@ -361,6 +361,12 @@
       "repo": "src/external/libkqueue",
       "sha256": "286cec0db263861e424bb63fda0c18e274dc74304f3b8a8b5b7af57aa9d5ebde",
       "reason": "Use the actual internal-to-kevent64 converter in opt-in diagnostics; record bounded headers of successfully received real Mach messages to distinguish reply payloads from notifications. No delivery, payload or right changes."
+    },
+    {
+      "file": "patches/0060-observe-packed-Mach-calls-and-their-actual-results.patch",
+      "repo": "src/external/xnu",
+      "sha256": "65bbd764826d09b32290eae976b5c73f93460789db0a750f4a3334e581217fc0",
+      "reason": "Opt-in bounded observation of actual packed/vector Mach call arguments and unchanged return values. The existing implementation and all refusal/rights semantics are unchanged."
     }
   ],
   "source_headers": [
@@ -528,7 +534,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
       "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
-      "after_sha256": "a620afa93ff00ed658bb25dd5285fb56ea6eb3d118a26cb5af997a95e999ef0b"
+      "after_sha256": "1913633d1636e6d82ff5ccb4e452d7b1ff8561b7a00f8bb76c32dfbe256e378b"
     },
     {
       "repo": "src/external/darlingserver",
