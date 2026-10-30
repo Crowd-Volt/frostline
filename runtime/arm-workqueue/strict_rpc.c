@@ -39,6 +39,22 @@ int main(int argc,char **argv) {
  kern_return_t first=mach_msg(&p.h,flags,sizeof(p),0,0,0,0x44ff00),second=mach_msg(&p.h,flags,sizeof(p),0,0,0,0x44ff00);
  printf("strict-rpc-duplicate nonce=%s first=%x second=%x\n",nonce,first,second);
  check("in-use-reply-rejected",first==0 && second==MACH_SEND_INVALID_REPLY);
+ unsigned char bytes[1024]={0};kern_return_t kr=mach_msg((void*)bytes,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof(bytes),channel,500,0);
+ struct packet *pending=(void*)bytes;check("original-pending-payload-retained",kr==0 && pending->value==value+5 && pending->h.msgh_id==0x1983);
+ mach_port_t answer_port=pending->h.msgh_remote_port;
+ struct packet answer={{MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE,0),sizeof(answer),answer_port,0,0,0x1984},value+6};
+ check("original-pending-reply-sent",answer_port && mach_msg(&answer.h,MACH_SEND_MSG,sizeof(answer),0,0,0,0)==0);
+ int got=0;unsigned notifications=0;
+ for(unsigned i=0;i<3 && !got;i++) {
+  memset(bytes,0,sizeof(bytes));kr=mach_msg((void*)bytes,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof(bytes),reply,500,0);
+  if(kr)break;
+  if(pending->h.msgh_id==71){notifications++;continue;}
+  got=pending->h.msgh_id==0x1984 && pending->value==value+6;
+ }
+ check("reply-completed-after-duplicate-refusal",got && notifications==1);
+ memset(bytes,0,sizeof(bytes));kr=mach_msg((void*)bytes,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof(bytes),channel,0,0);
+ check("rejected-duplicate-left-no-second-payload",kr==MACH_RCV_TIMED_OUT);
+ check("special-reply-reusable-after-completion",exchange(channel,reply,0x200|MACH_SEND_SYNC_OVERRIDE,value+7,voucher));
  if(voucher)mach_port_deallocate(mach_task_self(),voucher);
  mach_port_destroy(mach_task_self(),channel);mach_port_destroy(mach_task_self(),reply);
  printf("strict-rpc-complete nonce=%s checks=%u failed=%u\n",nonce,checks,failed);return failed?3:0;

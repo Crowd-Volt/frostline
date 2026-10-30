@@ -53,7 +53,7 @@ int main(int argc,char **argv) {
  check("empty-queue-real-timeout",kr==MACH_RCV_TIMED_OUT);
  v[1].send_size=8;kr=call(v,VECTOR|MQ|MACH_SEND_MSG,&m,2,0,0);check("nonempty-aux-refused",kr==INVALID_OPTIONS);v[1].send_size=0;
  kr=call(&m,(1ULL<<63)|MACH_SEND_MSG,&m,sizeof(m),0,0);check("unknown-option-refused",kr==INVALID_OPTIONS);
- kr=call(&m,MQ|MACH_SEND_MSG|0x200,&m,sizeof(m),0,0);check("strict-reply-refused",kr==INVALID_OPTIONS);
+ kr=call(&m,MQ|MACH_SEND_MSG|0x200,&m,sizeof(m),0,0);check("strict-null-reply-refused",kr==MACH_SEND_INVALID_REPLY);
  kr=call(&m,MQ|MACH_SEND_MSG|MACH_SEND_SYNC_OVERRIDE,&m,sizeof(m),0,0);check("sync-override-refused",kr==INVALID_OPTIONS);
  kr=call((void *)1,VECTOR|MQ|MACH_SEND_MSG,&m,2,0,0);check("invalid-vector-memory-refused",kr==MACH_SEND_INVALID_DATA);
  kr=call(v,VECTOR|MQ|MACH_SEND_MSG,&m,0,0,0);check("zero-vector-count-refused",kr==INVALID_OPTIONS);

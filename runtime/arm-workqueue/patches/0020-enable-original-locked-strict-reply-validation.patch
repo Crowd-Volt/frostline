@@ -1,0 +1,31 @@
+--- a/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
++++ b/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+@@ -1176,7 +1176,10 @@
+ /* zone for cached ipc_kmsg_t structures */
+ ZONE_DECLARE(ipc_kmsg_zone, "ipc kmsgs", IKM_SAVED_KMSG_SIZE,
+     ZC_CACHING | ZC_ZFREE_CLEARMEM);
+-static TUNABLE(bool, enforce_strict_reply, "ipc_strict_reply", false);
++/* This experimental core exposes strict reply via the modern simulator API.
++ * Use the original locked XNU ownership/right/context checks, not a userspace
++ * approximation. All other legacy messages remain governed by their flags. */
++static TUNABLE(bool, enforce_strict_reply, "ipc_strict_reply", true);
+ 
+ /*
+  * Forward declarations
+@@ -2667,6 +2670,16 @@
+ 	}
+ 
+ 	if (options & MACH_SEND_MSG) {
++#ifdef __DARLING__
++        /* Bounded synchronous profile: a real current-thread SRP is required.
++         * The original ipc_kmsg_set_qos has already established its destination
++         * turnstile link before this locked validation. No flag is discarded. */
++        if ((options & MACH_SEND_SYNC_OVERRIDE) &&
++            (!reply_port->ip_specialreply ||
++             reply_port != current_thread()->ith_special_reply_port)) {
++            return KERN_INVALID_CAPABILITY;
++        }
++#endif
+ 		/*
+ 		 * If the rely port is active, then it should not be
+ 		 * in-transit, and the receive right should be in the caller's

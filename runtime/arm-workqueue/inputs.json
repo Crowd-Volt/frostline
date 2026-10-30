@@ -121,6 +121,18 @@
       "repo": "src/external/xnu",
       "sha256": "c0b406ab3edf7d29741520d2f7d7101c8bb83d31eb81f27ea3f983c848b643fb",
       "reason": "Actual UI XPC message destination has type SEND|RECEIVE in the same client task. Support only the pinned self-task BANK pre-process/redeem branch with actual PID+registry generation and made-reference release synchronization; no accounts/personas/accounting. New message path requires actual owned receive right, never clears voucher fields; cross-process endpoints refuse."
+    },
+    {
+      "file": "patches/0020-enable-original-locked-strict-reply-validation.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "28def929247ec4a27f15ec0040249e02b5b49374c242ef5b7623b0987b58786b",
+      "reason": "Direct legacy strict/sync/voucher roundtrips already execute, but duplicate pending reply passes because the original strict tunable defaults false. Enable original locked checks; require current-thread SRP for bounded sync profile. Modern wrapper forwards exact send-side flags, preserving backend linkage/right/error behavior. No synthetic replies, flag clearing or Darwin scheduling parity."
+    },
+    {
+      "file": "patches/0021-forward-measured-strict-send-and-srp-link-flags.patch",
+      "repo": "src/external/xnu",
+      "sha256": "9eda4638409b480126bcd3d058db6a61b3f3efca92654dd77c3e2c027f2da8e2",
+      "reason": "Direct legacy strict/sync/voucher roundtrips already execute, but duplicate pending reply passes because the original strict tunable defaults false. Enable original locked checks; require current-thread SRP for bounded sync profile. Modern wrapper forwards exact send-side flags, preserving backend linkage/right/error behavior. No synthetic replies, flag clearing or Darwin scheduling parity."
     }
   ],
   "source_headers": [
@@ -288,10 +300,16 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
       "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
-      "after_sha256": "83fca8a1a818ed2b08376fa80a1ba735d7c049e6e338653332b2d99ab57388e1"
+      "after_sha256": "166840d27d5bfe6b38d84d006be860090b8f9e509dbe22b57fb28df28d52d01f"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/ipc/ipc_kmsg.c",
+      "before_sha256": "d66e803090eea672fc084bde32e1ff882d832a8ed39a05bd866ab454d7cf217a",
+      "after_sha256": "9d84e249f31bf40816427520072d36d621ec6f8be11844353a14874b469961e1"
     }
   ],
-  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, voucher transfers/accounting/personas and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed. Task generation is bound to the actual server process registry identity; credentials/audit sessions/authentication parity remain unqualified and unchanged. No strict-reply/sync-override protocol work. Optional voucher fast traps decline with MACH_SEND_INVALID_DEST to activate pinned real MIG consumers. Bounded BANK_CREATE returns the genuine upstream persistent default sentinel, with no bank account creation. Required send/receive preprocessing flags retained and unsupported processing refuses. Bounded mach_msg2 ordinary-message bridge only: no modern IPC security/policy/CFI parity. Voucher transfer, strict reply, sync override, trailers and nonempty auxiliary data are explicitly unsupported. Same-task loopback BANK preprocessing now uses referenced, actual PID+generation-bound virtual task values and the genuine backend preprocessing/redeeming call chain. This is metadata-only, not ledgers, personas, authority transfer or Darwin BANK parity. New voucher sends require real receive-right ownership; cross-task endpoints refuse. Direct legacy cross-process voucher sends remain unqualified.",
+  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
