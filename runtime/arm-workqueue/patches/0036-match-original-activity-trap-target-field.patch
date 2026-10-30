@@ -1,0 +1,11 @@
+--- a/scripts/generate-rpc-wrappers.py
++++ b/scripts/generate-rpc-wrappers.py
+@@ -647,7 +647,7 @@
+ 	# Append-only RPC: preserve all existing wire call numbers and invoke the
+ 	# original server-side atomic allocator with its real client copyout.
+ 	('mach_generate_activity_id', [
+-		('task', 'uint32_t'),
++		('target', 'uint32_t'),
+ 		('count', 'int32_t'),
+ 		('activity_id', 'uint64_t*', 'uint64_t'),
+ 	], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX | XNU_TRAP_NOSUFFIX_ARGS),
