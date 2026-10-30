@@ -1,0 +1,22 @@
+/* Explicit experimental display-host launcher for an unchanged app input.
+ * A normal child exec inherits the real registered bootstrap service. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+extern int linux_display_start(const char *);
+extern int linux_display_argv(const char *,char *const *,const char *);
+int main(int argc,char **argv) {
+ setbuf(stdout,NULL);setbuf(stderr,NULL);
+ /* mldr, program, exact private socket, exact prefix, optional app arguments */
+ if(argc<5)return 2;
+ int rc=linux_display_start("/frames/display.rgba");
+ if(rc){fprintf(stderr,"linux-display startup failed %d\n",rc);return 3;}
+ if(setenv("__mldr_sockpath",argv[3],1)||setenv("__mldr_vchroot",argv[4],1)||
+    setenv("__mldr_host_profile","experimental-darwin23",1)||
+    setenv("__mldr_tpidrro_emulation","experimental-tpidrro-fault-emulation",1))return 4;
+ char **child=calloc((size_t)argc+1,sizeof(char *));if(!child)return 5;
+ child[0]=argv[1];child[1]=argv[2];
+ for(int i=5;i<argc;i++)child[i-3]=argv[i];
+ rc=linux_display_argv(argv[1],child,"/frames/client-pid.txt");
+ free(child);return rc;
+}
