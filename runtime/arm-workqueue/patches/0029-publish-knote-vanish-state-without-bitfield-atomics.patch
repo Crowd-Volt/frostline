@@ -1,0 +1,71 @@
+--- a/duct-tape/internal-include/darlingserver/duct-tape/kqchan.h
++++ b/duct-tape/internal-include/darlingserver/duct-tape/kqchan.h
+@@ -19,6 +19,7 @@
+ 	dtape_task_t* task;
+ 	struct knote knote;
+ 	lck_mtx_t processing_lock;
++	unsigned int vanished; /* sticky notification, separate from XNU bitfields */
+ 	dtape_kqchan_mach_port_notification_callback_f callback;
+ 	void* context;
+ 	thread_t waiter_thread;
+--- a/duct-tape/src/kqchan.c
++++ b/duct-tape/src/kqchan.c
+@@ -73,9 +73,9 @@
+ 		.ext = { receive_buffer, receive_buffer_size },
+ 	};
+ 	lck_mtx_lock(&kqchan->processing_lock);
+-	__atomic_fetch_or(&kqchan->knote.kn_status, KN_LOCKED, __ATOMIC_ACQ_REL);
++	kqchan->knote.kn_status |= KN_LOCKED;
+ 	filt_machporttouch(&kqchan->knote, &kev);
+-	__atomic_fetch_and(&kqchan->knote.kn_status, ~KN_LOCKED, __ATOMIC_RELEASE);
++	kqchan->knote.kn_status &= ~KN_LOCKED;
+ 	lck_mtx_unlock(&kqchan->processing_lock);
+ };
+ 
+@@ -97,7 +97,11 @@
+ 	dtape_log_debug("trying to fill kevent for kqchan %p with mqueue %p", kqchan, kqchan->knote.kn_mqueue);
+ 
+ 	lck_mtx_lock(&kqchan->processing_lock);
+-	if (__atomic_load_n(&kqchan->knote.kn_status, __ATOMIC_ACQUIRE) & KN_VANISHED) {
++	/* kn_status is an XNU bitfield. Only the processing owner mutates it;
++	 * port-locked vanish notifications publish a separate sticky flag. */
++	if (__atomic_load_n(&kqchan->vanished, __ATOMIC_ACQUIRE))
++		kqchan->knote.kn_status |= KN_VANISHED;
++	if (kqchan->knote.kn_status & KN_VANISHED) {
+ 		// create a fake event
+ 		memset(&reply->kev, 0, sizeof(reply->kev));
+ 
+@@ -119,12 +123,11 @@
+ 	 * suppressed lifecycle to the original XNU copyout code. Do not bypass its
+ 	 * assertions or alter any transferred right or reply policy. */
+ 	lck_mtx_assert(&kqchan->processing_lock, LCK_ASSERT_OWNED);
+-	unsigned previous = __atomic_fetch_or(&kqchan->knote.kn_status,
+-	    KN_LOCKED | KN_SUPPRESSED, __ATOMIC_ACQ_REL);
++	unsigned previous = kqchan->knote.kn_status;
++	kqchan->knote.kn_status |= KN_LOCKED | KN_SUPPRESSED;
+ 	assert(!(previous & (KN_LOCKED | KN_SUPPRESSED)));
+ 	bool result = (filt_machportprocess(&kqchan->knote, (void*)&reply->kev) & FILTER_ACTIVE) ? true : false;
+-	__atomic_fetch_and(&kqchan->knote.kn_status,
+-	    ~(KN_LOCKED | KN_SUPPRESSED), __ATOMIC_RELEASE);
++	kqchan->knote.kn_status &= ~(KN_LOCKED | KN_SUPPRESSED);
+ 
+ 	dtape_log_debug("had events that were processed? %s", result ? "yes" : "no");
+ 
+@@ -143,6 +146,7 @@
+ };
+ 
+ bool dtape_kqchan_mach_port_has_events(dtape_kqchan_mach_port_t* kqchan) {
++	if (__atomic_load_n(&kqchan->vanished, __ATOMIC_ACQUIRE)) return true;
+ 	if (imq_is_set(kqchan->knote.kn_mqueue)) {
+ 		return ipc_mqueue_set_peek(kqchan->knote.kn_mqueue);
+ 	} else {
+@@ -192,7 +196,8 @@
+ 	SLIST_FOREACH_SAFE(kn, list, kn_selnext, tmp) {
+ 		dtape_log_debug("knote %p is vanishing", kn);
+ 		// TODO: handle the old style of vanishing (i.e. `EV_EOF | EV_ONESHOT`)
+-		__atomic_fetch_or(&kn->kn_status, KN_VANISHED, __ATOMIC_RELEASE);
++		dtape_kqchan_mach_port_t* kqchan = __container_of(kn, dtape_kqchan_mach_port_t, knote);
++		__atomic_store_n(&kqchan->vanished, 1, __ATOMIC_RELEASE);
+ 		knote_post(kn, 0);
+ 	}
+ };

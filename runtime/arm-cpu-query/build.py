@@ -84,7 +84,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             assert len(lines)==1
             obj=build_dir/lines[0][6:].split(': ',1)[0]
             record['source_consumers'].append({'binding':item,'ninja_sha256':sha(ninja),'producer_line':lines[0],'object':str(obj)})
-        assert hb.core_build('build','--label',args.label,'--keep-going')==0
+        assert hb.core_build('build','--label',args.label)==0
         for consumer in record['source_consumers']:
             item=consumer['binding']
             assert sha(src/item['canonical'])==item['canonical_sha256']
