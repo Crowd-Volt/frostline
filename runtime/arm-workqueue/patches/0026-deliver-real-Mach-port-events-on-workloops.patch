@@ -1,0 +1,159 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -147,7 +147,8 @@
+ /* Experimental bounded asynchronous EVFILT_WORKLOOP thread requests.
+  * The pinned kern_event.c debounce and explicit-reactivation contract is
+  * implemented with real userspace workers. Sync wait/wake, owner discovery,
+- * native-filter workloops, stack data and QoS inheritance are unsupported.
++ * Mach-port filters use an actual per-workloop kqueue and serialized worker
++ * delivery. Other native filters, stack data and QoS inheritance are unsupported.
+  * PTHREAD_FEATURE_WORKLOOP announces these direct requests, so clients register
+  * their real workloop callback; it does not assert full Darwin workloop parity. */
+ #ifndef VARIANT_DYLD
+@@ -159,6 +160,8 @@
+     uint64_t id;
+     int used,present,enabled,pending,active;
+     struct kevent_qos_s event;
++    int native_kq,native_started,delivery_ready;
++    struct {int used;uint64_t ident,udata;uint32_t qos;} ports[32];
+ };
+ static struct wl_record workloops[WL_LIMIT];
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+@@ -218,31 +221,114 @@
+     if(w->enabled) {w->pending=1;sem_up(&wl_ready);}
+     return 0;
+ }
++/* Every event is obtained from the existing Mach-port filter. A workloop has
++ * one active callback across its thread requests and native-port event pump;
++ * received-message storage therefore remains live until callback return. */
++static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,int n,int claimed) {
++    if(!claimed)for(;;) {
++        os_unfair_lock_lock(&wl_lock);
++        if(!w->active) {w->active=1;os_unfair_lock_unlock(&wl_lock);break;}
++        os_unfair_lock_unlock(&wl_lock);sem_down(&w->delivery_ready,-1);
++    }
++    unsigned priority=events[0].qos;
++    for(int i=1;i<n;i++)if((events[i].qos&0xffffff)>(priority&0xffffff))priority=events[i].qos;
++    struct wq_kevent_data delivery={.events=events,.nevents=n,
++        .capacity=DARLING_WQ_KEVENT_MAX,.workloop_id=w->id};
++    long rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,priority);
++    if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
++    sem_down(&delivery.sem,-1);
++    if(delivery.nevents) {
++        struct kevent_qos_s errors[DARLING_WQ_KEVENT_MAX];
++        rc=sys_kevent_id(w->id,events,delivery.nevents,errors,DARLING_WQ_KEVENT_MAX,NULL,NULL,WL_FLAGS);
++        if(rc) {__simple_printf("workloop callback changes refused: %ld\n",rc);__simple_abort();}
++    }
++    os_unfair_lock_lock(&wl_lock);
++    w->active=0;
++    if(w->pending)sem_up(&wl_ready);
++    os_unfair_lock_unlock(&wl_lock);sem_up(&w->delivery_ready);
++}
++static void *wl_native_pump(void *context) {
++    struct wl_record *w=context;
++    struct kevent64_s raw[DARLING_WQ_KEVENT_MAX];
++    struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];
++    for(;;) {
++        long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,NULL);
++        if(n==-EINTR)continue;
++        if(n<0 || n>DARLING_WQ_KEVENT_MAX) {
++            __simple_printf("workloop Mach event pump failed: %ld\n",n);__simple_abort();
++        }
++        if(!n)continue;
++        os_unfair_lock_lock(&wl_lock);
++        for(int i=0;i<n;i++) {
++            from64(&raw[i],&events[i]);int found=0;
++            for(int j=0;j<32;j++)if(w->ports[j].used && w->ports[j].ident==raw[i].ident && w->ports[j].udata==raw[i].udata) {
++                events[i].qos=w->ports[j].qos;found=1;break;
++            }
++            if(!found || events[i].filter!=EVFILT_MACHPORT) {
++                __simple_printf("workloop event has no bound port registration\n");__simple_abort();
++            }
++        }
++        os_unfair_lock_unlock(&wl_lock);wl_deliver(w,events,(int)n,0);
++    }
++}
++/* Called with wl_lock. This does not turn an error into a readiness event. */
++static int wl_port_change(uint64_t id,struct kevent_qos_s *e) {
++    const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
++        EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
++    if(e->filter!=EVFILT_MACHPORT || e->xflags)return ENOTSUP;
++    if(e->flags&~allowed)return EINVAL;
++    unsigned pp=e->qos,bits=pp&_PTHREAD_PRIORITY_QOS_CLASS_MASK;
++    if(pp && (!_pthread_priority_has_qos(pp) || (bits&(bits-1))))return ERANGE;
++    struct wl_record *w=wl_find(id);
++    if(!w) {
++        if(!(e->flags&EV_ADD))return ENOENT;
++        for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {w=&workloops[i];w->used=1;w->id=id;break;}
++        if(!w)return ENOSPC;
++    }
++    int slot=-1,empty=-1;
++    for(int i=0;i<32;i++) {
++        if(!w->ports[i].used && empty<0)empty=i;
++        if(w->ports[i].used && w->ports[i].ident==e->ident)slot=i;
++    }
++    if(slot>=0 && w->ports[slot].udata!=e->udata)return ENOTSUP;
++    if(slot<0) {
++        if(!(e->flags&EV_ADD))return ENOENT;
++        if(empty<0)return ENOSPC;slot=empty;
++    }
++    if(!w->native_started) {
++        int fd=sys_kqueue();if(fd<0)return -fd;
++        w->native_kq=fd;sys_fcntl(fd,F_SETFD,FD_CLOEXEC);
++        pthread_t thread;int err=pthread_create(&thread,NULL,wl_native_pump,w);
++        if(err)return err;
++        pthread_detach(thread);w->native_started=1;
++    }
++    struct kevent64_s in,out;struct timespec zero={0,0};to64(e,&in);
++    long ret=sys_kevent64(w->native_kq,&in,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
++    if(ret<0)return -ret;
++    if(ret && (!(out.flags&EV_ERROR) || out.ident!=in.ident || out.filter!=in.filter))return EIO;
++    if(ret && out.data)return (int)out.data;
++    if(e->flags&EV_DELETE)w->ports[slot].used=0;
++    else {
++        uint32_t qos=pp?pp:(w->ports[slot].used?w->ports[slot].qos:0x8ff);
++        w->ports[slot].used=1;w->ports[slot].ident=e->ident;
++        w->ports[slot].udata=e->udata;w->ports[slot].qos=qos;
++    }
++    return 0;
++}
+ static void *wl_pump(void *unused) {
+     for(;;) {
+         sem_down(&wl_ready,-1);
+         for(;;) {
+-            struct {uint64_t id;struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];} batch;
++            struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];
+             struct wl_record *selected=NULL;
+             os_unfair_lock_lock(&wl_lock);
+             for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].pending && !workloops[i].active) {
+                 selected=&workloops[i];selected->pending=0;selected->active=1;
+-                batch.id=selected->id;batch.events[0]=selected->event;break;
++                events[0]=selected->event;break;
+             }
+             os_unfair_lock_unlock(&wl_lock);
+             if(!selected)break;
+-            struct wq_kevent_data delivery={.events=batch.events,.nevents=1,
+-                .capacity=DARLING_WQ_KEVENT_MAX,.workloop_id=batch.id};
+-            long rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,batch.events[0].qos);
+-            if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
+-            sem_down(&delivery.sem,-1);
+-            if(delivery.nevents) {
+-                struct kevent_qos_s errors[DARLING_WQ_KEVENT_MAX];
+-                rc=sys_kevent_id(batch.id,batch.events,delivery.nevents,errors,DARLING_WQ_KEVENT_MAX,NULL,NULL,WL_FLAGS);
+-                /* Unsupported callback changes must remain fatal, not be lost. */
+-                if(rc) {__simple_printf("workloop callback changes refused: %ld\n",rc);__simple_abort();}
+-            }
+-            os_unfair_lock_lock(&wl_lock);selected->active=0;os_unfair_lock_unlock(&wl_lock);
++            wl_deliver(selected,events,1,1);
+         }
+     }
+ }
+@@ -268,7 +354,7 @@
+         pthread_detach(thread);wl_pump_started=1;
+     }
+     for(int i=0;i<nchanges;i++) {
+-        int err=wl_change(id,&input[i]);
++        int err=input[i].filter==EVFILT_MACHPORT?wl_port_change(id,&input[i]):wl_change(id,&input[i]);
+         if(err || (input[i].flags&EV_RECEIPT)) {
+             if(count==nevents) {os_unfair_lock_unlock(&wl_lock);return -(err?err:ENOBUFS);}
+             output[count]=input[i];output[count].flags=EV_ERROR;output[count++].data=err;

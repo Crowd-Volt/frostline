@@ -160,6 +160,7 @@ def main():
             actual_chain = [p['sha256'] for p in candidate['effective_patches'][base_count:]]
             allowed_chains['arm-workqueue-core-build'].append(allowed_chains['arm-workqueue-core-build'][-1]+['29af6651b29f0f65fd26f191a94d104232eae6ef2b5a8c7e65b5e4ab560c1010'])
             allowed_chains['arm-workqueue-core-build'].append(allowed_chains['arm-workqueue-core-build'][-1]+['8681965cc82e71942f0da378bfbf5ea6de4990b4584f57b5fa29e4deb66a9322'])
+            allowed_chains['arm-workqueue-core-build'].append(allowed_chains['arm-workqueue-core-build'][-1]+['c906e927392909f78e4687f8a6e4fd3080fb3c088de9e6e7c49000d2e719d819'])
             assert actual_chain in allowed_chains[candidate['kind']]
             build = candidate['build']
             component = 'arm-cpu-query' if candidate['kind'] == 'arm-cpu-query-core-build' else 'arm-workqueue'

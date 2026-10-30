@@ -157,6 +157,12 @@
       "repo": "src/external/libkqueue",
       "sha256": "8681965cc82e71942f0da378bfbf5ea6de4990b4584f57b5fa29e4deb66a9322",
       "reason": "Real dispatch-shaped Mach receive asks for an audit/AV trailer with default buffer. The existing64B buffer is smaller than a32B request plus trailer, yields MACH_RCV_TOO_LARGE without receiving. Provide bounded16KiB actual storage; larger messages still return the actual error."
+    },
+    {
+      "file": "patches/0026-deliver-real-Mach-port-events-on-workloops.patch",
+      "repo": "src/external/xnu",
+      "sha256": "c906e927392909f78e4687f8a6e4fd3080fb3c088de9e6e7c49000d2e719d819",
+      "reason": "Real libdispatch source registers EVFILT_MACHPORT via kevent_id and the previous thread-request-only shim returns ENOTSUP. Route bounded actual port filters through a per-workloop pinned kqueue, preserve registrations/message bytes, serialize callbacks with genuine thread requests and apply returned rearm changes. Unknown native filters and stack data remain refused."
     }
   ],
   "source_headers": [
@@ -240,7 +246,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "969169b083471c1533fff08509fb0406aa44fe627bf093eea578cd344150041e"
+      "after_sha256": "e60bd8fcf3d149144189c776feba4db6679793e0d04bc5d422b83e7ace7e7bd4"
     },
     {
       "repo": "src/external/libpthread",
@@ -345,7 +351,7 @@
       "after_sha256": "14221a43a3dc2259cfb76c4102d76538cc2522009d3df3c35fc5f2be1231374d"
     }
   ],
-  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim.",
+  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
