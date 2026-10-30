@@ -99,7 +99,11 @@ def main():
     parser.add_argument('--runtime-receipt')
     parser.add_argument('--core-record', type=Path)
     parser.add_argument('--core-sha256')
+    parser.add_argument('--runtime-additions', type=Path)
+    parser.add_argument('--runtime-additions-receipt')
     args = parser.parse_args()
+    if (args.runtime_additions is None) != (args.runtime_additions_receipt is None):
+        parser.error('runtime additions directory and receipt are required together')
     if (args.runtime_composition is None) != (args.runtime_receipt is None):
         parser.error('--runtime-composition and --runtime-receipt are required together')
     if (args.core_record is None) != (args.core_sha256 is None):
@@ -212,6 +216,11 @@ def main():
         result['native_header'] = h.describe_fixture(str(run / 'frame'))
         assert result['native_header']['cpusubtype'] == 0
         prefix, files = h.make_prefix(str(run), build, str(run / 'frame'))
+        if args.runtime_additions is not None:
+            spec = importlib.util.spec_from_file_location('runtime_additions', HERE.parent / 'ui-runtime-inputs/additions.py')
+            additions = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(additions)
+            result['runtime_additions'] = additions.install(args.runtime_additions, args.runtime_additions_receipt, prefix, files)
         (Path(prefix) / 'frames').mkdir()
         (Path(prefix) / 'shared-resources').mkdir(mode=0o700)
         result['prefix'] = prefix
@@ -263,6 +272,8 @@ def main():
             result.setdefault('bindings', []).append(h.bind(snapshot['maps'], snapshot['images'], prefix, runtime, files, {}))
         result['frames'] = {name: {'sha256': sha(path), 'bytes': path.stat().st_size, 'path': str(path)}
                             for name in ('before', 'after') if (path := Path(prefix) / 'frames' / (name + '.rgba')).exists()}
+        if result.get('runtime_additions'):
+            result['runtime_additions'] = additions.after(result['runtime_additions'])
         if args.runtime_composition is not None:
             command('runtime-after', [sys.executable, '-B', '-I', HERE.parent / 'ui-runtime-inputs/inputs.py',
                                      'verify', '--directory', args.runtime_composition.resolve(),

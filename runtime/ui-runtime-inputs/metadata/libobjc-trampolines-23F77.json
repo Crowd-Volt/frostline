@@ -1,0 +1,21 @@
+{
+  "kind": "pinned-runtime-additive-file-input",
+  "runtime_version": "26.5",
+  "runtime_build": "23F77",
+  "source_full_receipt_sha256": "a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231",
+  "source_full_manifest_sha256": "0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9",
+  "entry": {
+    "gid": 0,
+    "mode": 33261,
+    "mtime_ns": 1778107543000000000,
+    "nlink": 1,
+    "path": "Contents/Resources/RuntimeRoot/usr/lib/libobjc-trampolines.dylib",
+    "sha256": "a215d8697e03efe24c181f63e3dc05beb408e8c4869e13dad91a11d8fe3dbf92",
+    "size": 68256,
+    "type": "file",
+    "uid": 0
+  },
+  "source": "/Library/Developer/CoreSimulator/Volumes/iOS_23F77/Library/Developer/CoreSimulator/Profiles/Runtimes/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot/usr/lib/libobjc-trampolines.dylib",
+  "source_file_unchanged": true,
+  "reason": "Actual UIKit and Demoapp dlopen failure after UIView construction; this is a genuine runtime image, never a replacement implementation."
+}
