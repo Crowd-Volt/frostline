@@ -1,0 +1,52 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
+@@ -3,6 +3,7 @@
+ #include <sys/errno.h>
+ #include <stdint.h>
+ #include <pthread/tsd_private.h>
++#include <darling/mldr/elfcalls/dthreads.h>
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+@@ -174,6 +175,22 @@
+ // Before you make any changes to the assembly code, I strongly recommend looking at the `_start_wqthread`
+ // code. `_start_wqthread` does not follow the usual calling conventions you would expect. You can find the
+ // source in `libpthread/src/pthread_asm.S`.
++#if defined(__aarch64__) || defined(__arm64__)
++/* A kernel workqueue return starts a new invocation on the same stack, not
++ * underneath the old callback. x2 remains libpthread's stack LOW argument;
++ * x7 is the established pthread object's stack HIGH address, only on reuse.
++ * The naked tail transfer has no C frame to restore after switching stacks. */
++__attribute__((naked,noreturn)) static void wqueue_arm64_resume(void *self,
++    int port,void *low,void *item,int flags,int count,void *entry,void *high) {
++    __asm__ volatile(
++        "cbz x7, 1f\n"
++        "mov sp, x7\n"
++        "mov x29, xzr\n"
++        "mov x30, xzr\n"
++        "1: br x6\n");
++}
++#endif
++
+ void wqueue_entry_point_asm_jump(void* self, int thread_port, void* stackaddr,
+ 		void* item, int reuse, int nevents) {
+ #ifndef VARIANT_DYLD
+@@ -185,6 +202,18 @@
+ 	}
+ #endif
+ 	
++	#if defined(__aarch64__) || defined(__arm64__)
++    void *high=NULL;
++    if(reuse & 0x00020000) {
++        dthread_t thread=self;high=thread->stackaddr;
++        if(!high || ((uintptr_t)high&15) || (uintptr_t)high<=(uintptr_t)thread->stackbottom) {
++            __simple_printf("workqueue: invalid established stack bounds\n");__simple_abort();
++        }
++    }
++    wqueue_arm64_resume(self,thread_port,stackaddr,item,reuse,nevents,(void*)wqueue_entry_point,high);
++    __builtin_unreachable();
++#endif
++
+ 	// No additional function calls should occur beyond this point. Otherwise, we will risk our
+ 	// registers being call-clobbered. I recommend reading the following doc for more details:
+ 	// https://gcc.gnu.org/onlinedocs/gcc/Local-Register-Variables.html

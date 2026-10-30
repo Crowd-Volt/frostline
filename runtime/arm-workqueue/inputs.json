@@ -295,6 +295,12 @@
       "repo": "src/external/libkqueue",
       "sha256": "f48254ac9f06f8dd0f0722b9df4e38d2dded3c49523467d8939b446f40f22bd8",
       "reason": "Actual trace shows pending readiness packet received as modify acknowledgement. Keep typed packet framing, defer/re-publish genuine queue readiness behind the acknowledgement, and preserve payloads and strict/voucher receive settings."
+    },
+    {
+      "file": "patches/0049-reset-recycled-ARM64-workers-to-their-established-stack-top.patch",
+      "repo": "src/external/xnu",
+      "sha256": "9c1e8e881ff298a622f8e1236b2081b7654054cb449c4de4982ffc130e8101e6",
+      "reason": "Genuine UIKit backtraces repeat workq-return/start frames until stack guard fault. A reused ARM64 worker must discard its previous callback stack. Preserve low-stack ABI argument, actual thread/TSD/QoS/event/flags and tail-transfer at the established pthread stack HIGH address."
     }
   ],
   "source_headers": [
@@ -311,7 +317,7 @@
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c",
       "before_sha256": "70c6112c2a5dab09a3bb041392aa9b355324208883c867bb479b17d365806523",
-      "after_sha256": "177f01b3983c841934e1d9883d648679cfa7bda109a2278cc26a647b72ba8df3"
+      "after_sha256": "09ada5d9b5c6272ccf26d6d7f9de22e0d493a78c0aacbaadf30ef9c219c619d6"
     },
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c",
