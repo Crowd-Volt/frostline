@@ -57,9 +57,10 @@ static int wait_for(unsigned n) {
 int main(int argc,char **argv) {
  if(argc!=3)return 2;nonce=argv[2];setbuf(stdout,NULL);main_thread=pthread_self();
  uint64_t seed=strtoull(nonce,NULL,16);loop_id=seed|0x100000000ULL;tags[0]=seed^0x81818283;tags[1]=seed^0x91919293;
- struct config cfg={.version=2,.kevent_cb=wrong_kevent,.workloop_cb=workloop,.workq_cb=wrong_normal};
+ int advertised=!!(_pthread_workqueue_supported()&0x80);
+ struct config cfg={.version=2,.kevent_cb=wrong_kevent,.workloop_cb=advertised?workloop:NULL,.workq_cb=wrong_normal};
  int setup=pthread_workqueue_setup(&cfg,sizeof(cfg));
- printf("workloop-main nonce=%s setup=%d features=%x\n",nonce,setup,_pthread_workqueue_supported());if(setup)return 3;
+ printf("workloop-main nonce=%s setup=%d features=%x\n",nonce,setup,_pthread_workqueue_supported());if(setup || !advertised)return 3;
  volatile uint64_t state=0xabcdef0000000001ULL;
  struct qevent e={.ident=loop_id,.filter=-17,.flags=EV_ADD|EV_ENABLE,.qos=0x8ff,.udata=tags[0],.fflags=0x11,.ext={0,(uintptr_t)&state,0xff,state}};
  struct qevent out={0};
@@ -83,8 +84,9 @@ int main(int argc,char **argv) {
  int refused=error_is(e,ENOTSUP);e.fflags=4;refused &=error_is(e,ENOTSUP);
  e.fflags=1;e.filter=EVFILT_USER;refused &=error_is(e,ENOTSUP);
  e.filter=-17;e.ext[1]=8;refused &=error_is(e,EFAULT);
- /* Partial thread-request support must not advertise complete workloops. */
- int feature_honest=!(_pthread_workqueue_supported()&0x80);
+ /* The direct-request feature selects the genuine registered callback.
+  * Unsupported per-operation semantics still refuse above. */
+ int feature_honest=!!(_pthread_workqueue_supported()&0x80);
  printf("workloop-complete nonce=%s callbacks=%u returned_delete=%d unsupported_refused=%d feature_honest=%d all_ok=%d\n",nonce,atomic_load(&callbacks),deleted,refused,feature_honest,all_ok);
  return all_ok && deleted && refused && feature_honest && atomic_load(&callbacks)==2?0:12;
 }

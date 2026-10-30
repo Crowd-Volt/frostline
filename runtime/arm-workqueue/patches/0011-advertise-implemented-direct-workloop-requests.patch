@@ -1,0 +1,42 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c
+@@ -23,6 +23,7 @@
+ #define PTHREAD_FEATURE_BSDTHREADCTL 0x04
+ #define PTHREAD_FEATURE_SETSELF 0x08
+ #define PTHREAD_FEATURE_KEVENT 0x40
++#define PTHREAD_FEATURE_WORKLOOP 0x80
+ 
+ struct _pthread_registration_data {
+ 	uint64_t version;
+@@ -53,14 +54,16 @@
+ 
+ 	/* The dyld-only copy has no workqueue implementation.  The dylib supports
+ 	 * six QoS buckets and SET_SELF QoS via the experimental Linux policy mapping.
+-	 * Direct kevent delivery uses the pinned kqueue backend. Workloops,
+-	 * vouchers and overrides remain unsupported. */
++	 * Direct kevent delivery uses the pinned kqueue backend. Bounded async
++	 * workloop thread requests deliver through the real workloop callback.
++	 * Sync/ownership operations, vouchers and overrides remain unsupported. */
+ #ifdef VARIANT_DYLD
+ 	return 0;
+ #else
+ 	return PTHREAD_FEATURE_DISPATCHFUNC | WORKQ_FEATURE_FINEPRIO |
+ 		PTHREAD_FEATURE_BSDTHREADCTL | PTHREAD_FEATURE_SETSELF |
+-		PTHREAD_FEATURE_QOS_MAINTENANCE | PTHREAD_FEATURE_QOS_DEFAULT | PTHREAD_FEATURE_KEVENT;
++		PTHREAD_FEATURE_QOS_MAINTENANCE | PTHREAD_FEATURE_QOS_DEFAULT |
++		PTHREAD_FEATURE_KEVENT | PTHREAD_FEATURE_WORKLOOP;
+ #endif
+ }
+ 
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -148,7 +148,8 @@
+  * The pinned kern_event.c debounce and explicit-reactivation contract is
+  * implemented with real userspace workers. Sync wait/wake, owner discovery,
+  * native-filter workloops, stack data and QoS inheritance are unsupported.
+- * This does not advertise PTHREAD_FEATURE_WORKLOOP. */
++ * PTHREAD_FEATURE_WORKLOOP announces these direct requests, so clients register
++ * their real workloop callback; it does not assert full Darwin workloop parity. */
+ #ifndef VARIANT_DYLD
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>

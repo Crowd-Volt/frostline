@@ -67,6 +67,12 @@
       "repo": "src/external/xnu",
       "sha256": "259325705dc9a71a1d8e79cd645c3c97ecaa6274df36ed3f9f79bc77f8d39a37",
       "reason": "Match pinned pthread_workqueue.c: workloop workers carry both WORKLOOP and KEVENT, so real libpthread marks NEEDS_UNBIND on initial and reused deliveries."
+    },
+    {
+      "file": "patches/0011-advertise-implemented-direct-workloop-requests.patch",
+      "repo": "src/external/xnu",
+      "sha256": "b63ee50cf5bc3f649b90a66116ac5777e43fa1f6e0ee60ce85c35c2616bd433a",
+      "reason": "The implemented direct workloop requests require clients to register their real workloop callback. Observed libdispatch leaves it NULL with feature0x80 absent. Announce direct-request support after real callback/debounce/delete tests; sync/owner/native-filter requests still return explicit errors, no full Darwin parity."
     }
   ],
   "source_headers": [
@@ -83,7 +89,7 @@
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.c",
       "before_sha256": "70c6112c2a5dab09a3bb041392aa9b355324208883c867bb479b17d365806523",
-      "after_sha256": "53c1b0c19a3f796b20c9b3d692d2564f3b79266fe72f6dad1a49ef4e29870edd"
+      "after_sha256": "177f01b3983c841934e1d9883d648679cfa7bda109a2278cc26a647b72ba8df3"
     },
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c",
@@ -150,7 +156,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "8ba13fe43397a5a7ab831cd458239480947efa0f26f041b8aaab964eb0f5b8ea"
+      "after_sha256": "870b2d5ee0f595ac272dfa3a3503ee0a0c74873f535ceb7a0be7257400424702"
     },
     {
       "repo": "src/external/libpthread",
@@ -171,7 +177,7 @@
       "after_sha256": "851cde604d29880cd0147bb6ea4b14ed1cd8f6b471e3daa8448bab2e4239aaca"
     }
   ],
-  "limits": "Experimental Linux QoS policies and direct kevent workqueue delivery on the pinned backend; no Darwin QoS/event parity. Workloops, stack-data/message-copyout, vouchers and overrides remain unsupported/refused. No Apple images, host kernel, stopped protocol work or historical outputs changed. Event-manager is a serialized worker role with Linux SCHED_OTHER, not Darwin scheduling-priority parity. Bounded asynchronous EVFILT_WORKLOOP thread requests are supported experimentally; full workloop feature remains unadvertised. Sync wait/wake, owner discovery/inheritance and workloop native filters still refuse.",
+  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, vouchers and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
