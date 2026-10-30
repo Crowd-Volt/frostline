@@ -4,10 +4,16 @@
 #include <stdio.h>
 #include <unistd.h>
 extern int linux_display_start(const char *);
-int main(void) {
+extern int linux_display_child(const char *,const char *,const char *);
+int main(int argc,char **argv) {
  setbuf(stdout,NULL);setbuf(stderr,NULL);
  @autoreleasepool {
-  int rc=linux_display_start("/frames/display.rgba");printf("display-start rc=%d\n",rc);if(rc)return 2;
+  int rc=0;
+  if(argc==3){
+   rc=linux_display_start("/frames/display.rgba");printf("display-start rc=%d\n",rc);if(rc)return 2;
+   return linux_display_child(argv[1],argv[2],"--client");
+  }
+  printf("display-client-start pid=%d argc=%d\n",getpid(),argc);
   void *image=dlopen("/System/Library/PrivateFrameworks/BackBoardServices.framework/BackBoardServices",RTLD_NOW);
   if(!image){fprintf(stderr,"BKS dlopen: %s\n",dlerror());return 3;}
   int (*start)(void)=dlsym(image,"BKSDisplayServicesStart");

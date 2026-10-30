@@ -22,7 +22,7 @@ def main():
  a=argparse.ArgumentParser();a.add_argument('--core',type=Path,required=True);a.add_argument('--core-sha256',required=True);args=a.parse_args()
  resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
  w=Path('/run/user/1000/ios-linux-lab-1000');r=w/'arm-display/r'/(time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+secrets.token_hex(2));r.mkdir(parents=True);print(r,flush=True)
- rec={'kind':'experimental-process-local-software-display-probe','passed':False,'ui_passed':False,'steps':[], 'source_files':{p.name:sha(p) for p in [HERE/'display.c',HERE/'probe.m',HERE/'run.py']}}
+ rec={'kind':'experimental-process-local-software-display-probe','passed':False,'ui_passed':False,'steps':[], 'source_files':{p.name:sha(p) for p in [HERE/'display.c',HERE/'linux_child.c',HERE/'probe.m',HERE/'run.py']}}
  def save():(r/'result.json').write_text(json.dumps(rec,indent=2)+'\n')
  limits=['taskset','-c','4,5','prlimit','--as=12884901888','--','nice','-n','10']
  def command(name,argv):
@@ -38,13 +38,13 @@ def main():
   rtargs=argparse.Namespace(runtime_composition=LAB/'ui-runtime-inputs/ios-26.5-23F77-ui-20261029T210209Z-cc71e0-expanded',runtime_receipt='da9b13f677ec962ffa89955b64bccab8309265545ab3e7f78eb938bc4cd8685a')
   runtime=u.selected_runtime(rtargs,h,formal,r,command);rec['runtime']={k:v for k,v in runtime.items() if k!='manifest'}
   lane=h.LOCK['compiler'];root=Path(lane['root']);sdk=root/lane['sdk'];clang=root/lane['clang'];ld=root/lane['ld'];rec['compiler']={'clang':str(clang),'clang_sha256':sha(clang),'ld':str(ld),'ld_sha256':sha(ld),'sdk_settings_sha256':sha(sdk/'SDKSettings.json')}
-  for source in ['display.c','probe.m']:command('compile-'+source,[clang,'-target','arm64-apple-ios15.1-simulator','-isysroot',sdk,'-fblocks','-Wall','-Wextra','-O0','-g','-c',HERE/source,'-o',r/(source+'.o')])
-  command('link',[ld,'-arch','arm64','-platform_version','ios-simulator','15.1','26.5','-syslibroot',sdk,'-undefined','error','-twolevel_namespace',r/'display.c.o',r/'probe.m.o','-o',r/'probe','-lSystem','-lobjc','-framework','Foundation','-framework','UIKit'])
+  for source in ['display.c','linux_child.c','probe.m']:command('compile-'+source,[clang,'-target','arm64-apple-ios15.1-simulator','-isysroot',sdk,'-fblocks','-Wall','-Wextra','-O0','-g','-c',HERE/source,'-o',r/(source+'.o')])
+  command('link',[ld,'-arch','arm64','-platform_version','ios-simulator','15.1','26.5','-syslibroot',sdk,'-undefined','error','-twolevel_namespace',r/'display.c.o',r/'linux_child.c.o',r/'probe.m.o','-o',r/'probe','-lSystem','-lobjc','-framework','Foundation','-framework','UIKit'])
   rec['native']=h.describe_fixture(str(r/'probe'));h.require_runnable(rec['native'])
   prefix,files=h.make_prefix(str(r),build,str(r/'probe'));(Path(prefix)/'frames').mkdir();(Path(prefix)/'shared-resources').mkdir()
   add=load('addition',HERE.parent/'ui-runtime-inputs/additions.py');rec['addition']=add.install(w/'ui-runtime-additions/trampolines-input-20261030T132804Z-a908ca','094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b',prefix,files)
   env=h.base_env(prefix,runtime,{h.PROFILE_VARIABLE:'experimental-darwin23',h.EMULATION_VARIABLE:h.EMULATION});env.update(SIMULATOR_ROOT=env['DYLD_ROOT_PATH'],SIMULATOR_SHARED_RESOURCES_DIRECTORY='/shared-resources',TMPDIR=str(w/'tmp'))
-  argv=limits+[build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello'];rec['launch']={'argv':argv,'env':env};save()
+  argv=limits+[build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello',build['artifacts'][h.MLDR]['path'],prefix+'/bin/hello'];rec['launch']={'argv':argv,'env':env};save()
   with h.Server(str(r),build,prefix) as server:
    with (r/'stdout.log').open('xb') as out,(r/'stderr.log').open('xb') as err:
     p=subprocess.Popen(argv,stdout=out,stderr=err,env=env,start_new_session=True)
