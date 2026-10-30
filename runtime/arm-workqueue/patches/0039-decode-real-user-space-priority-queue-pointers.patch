@@ -1,0 +1,30 @@
+--- a/duct-tape/xnu/libkern/c++/priority_queue.cpp
++++ b/duct-tape/xnu/libkern/c++/priority_queue.cpp
+@@ -128,13 +128,27 @@
+ 	static inline void
+ 	pack_child(entry_t e, const entry_t child)
+ 	{
++#if defined(DARLING) && defined(__LP64__)
++        /* Host user pointers occupy the low 48 bits. Refuse unsupported wider
++         * addresses rather than silently truncating a live queue node. */
++        assert(((uintptr_t)child >> PRIORITY_QUEUE_ENTRY_CHILD_BITS)==0);
++#endif
+ 		e->child = (long)child;
+ 	}
+ 
+ 	static inline entry_t
+ 	unpack_child(entry_t e)
+ 	{
++#if defined(DARLING) && defined(__LP64__)
++        /* XNU's signed 48-bit field recreates high-half kernel pointers.
++         * Darling stores genuine low-half Linux user addresses, including
++         * addresses whose bit 47 is set. Preserve those bits without adding
++         * the kernel's high 16 ones. The key and node layout are unchanged. */
++        return (entry_t)((uintptr_t)e->child &
++            ((1UL << PRIORITY_QUEUE_ENTRY_CHILD_BITS)-1));
++#else
+ 		return (entry_t)e->child;
++#endif
+ 	}
+ 
+ private:
