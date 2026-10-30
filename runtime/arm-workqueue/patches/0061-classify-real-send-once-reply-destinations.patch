@@ -1,0 +1,15 @@
+--- a/duct-tape/xnu/osfmk/ipc/mach_debug.c
++++ b/duct-tape/xnu/osfmk/ipc/mach_debug.c
+@@ -681,7 +681,11 @@
+     ipc_entry_t entry;
+     kern_return_t kr=ipc_right_lookup_read(space,name,&entry);
+     if(kr!=KERN_SUCCESS){ipc_space_release(space);return kr;}
+-    if(!(entry->ie_bits&MACH_PORT_TYPE_SEND_RECEIVE)) {
++    /* This fork's address-free experimental classifier also supports a
++     * genuine send-once entry. The ordinary destination class is still read
++     * under the real namespace/port locks; no queue/kobject check is skipped.
++     * This is not Apple debug-query ABI parity. */
++    if(!(entry->ie_bits&(MACH_PORT_TYPE_SEND_RECEIVE|MACH_PORT_TYPE_SEND_ONCE))) {
+         is_read_unlock(space);ipc_space_release(space);return KERN_INVALID_RIGHT;
+     }
+     ipc_port_t object=ip_object_to_port(entry->ie_object);

@@ -367,6 +367,12 @@
       "repo": "src/external/xnu",
       "sha256": "65bbd764826d09b32290eae976b5c73f93460789db0a750f4a3334e581217fc0",
       "reason": "Opt-in bounded observation of actual packed/vector Mach call arguments and unchanged return values. The existing implementation and all refusal/rights semantics are unchanged."
+    },
+    {
+      "file": "patches/0061-classify-real-send-once-reply-destinations.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "2a28180bef94311f2dda96f4a26c249c81aa1d2571a4055788e42afea7d5d7b7",
+      "reason": "The fork-specific address-free ordinary-destination classifier now reads genuine SEND_ONCE entries under the existing namespace/port locks, so real modern replies reach their queues. Kernel object rejection and original rights consumption stay unchanged. This is not Apple debug-query ABI parity."
     }
   ],
   "source_headers": [
@@ -546,7 +552,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/xnu/osfmk/ipc/mach_debug.c",
       "before_sha256": "926b5fba8e266f04efcb7f497e135ae5a42371a02c7c354ad6034288db5b8738",
-      "after_sha256": "39dace676b1c08929d68ac5f8fcc290bf244052813261e4894ef18cd1b643293"
+      "after_sha256": "817fec43c2aff7ea40f4ae41239d805f1336ec59fef7d55d384dd42973219e7c"
     },
     {
       "repo": "src/external/libkqueue",
