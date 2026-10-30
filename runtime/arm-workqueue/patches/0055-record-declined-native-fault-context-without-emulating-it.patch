@@ -1,0 +1,67 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -58,7 +58,8 @@
+ //
+ // This code allocates nothing, takes no lock and makes no RPC. It reads memory it does not
+ // own with process_vm_readv on its own pid, which returns an error instead of faulting. It
+-// writes at most MAX_LINES lines to stderr, and counts hits per site and per thread and
++// bounds emulation trace lines with MAX_LINES and separately bounds the first native fault;
++// it counts hits per site and per thread and
+ // declines per reason; sys_exit writes the counters. Apple's code and files are not modified.
+ 
+ #include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+@@ -357,29 +358,29 @@
+ }
+ 
+ /* Diagnostic only: debugger signal stops perturb this application's timing.
+- * Report the first actual SIGTRAP in the explicitly selected experiment, then
++ * Report the first actual non-emulated fault in the selected experiment, then
+  * let sigexc_handler handle it exactly as before. Read-only context/stack,
+  * fixed bounds, no allocation, discovery, locks, RPC or context modification.
+  * This is not an emulated signal and is excluded from TPIDRRO hit counters. */
+-static unsigned native_trap_reported;
+-static void report_native_trap(struct k_ucontext *uc,struct k_siginfo *info)
+-{
+-    if(!uc || !info || __atomic_fetch_add(&native_trap_reported,1,__ATOMIC_RELAXED))return;
++static unsigned native_fault_reported;
++static void report_native_fault(struct k_ucontext *uc,struct k_siginfo *info)
++{
++    if(!uc || !info || __atomic_fetch_add(&native_fault_reported,1,__ATOMIC_RELAXED))return;
+     const struct k_sigcontext *mc=&uc->uc_mcontext;
+     long tid=LINUX_SYSCALL(__NR_gettid);
+-    __simple_fprintf(2,"darling: native-trap tid=%ld signal=%d code=%d pc=0x%llx lr=0x%llx x0=0x%llx sp=0x%llx fp=0x%llx\n",
++    __simple_fprintf(2,"darling: native-fault tid=%ld signal=%d code=%d pc=0x%llx lr=0x%llx x0=0x%llx sp=0x%llx fp=0x%llx\n",
+         tid,info->si_signo,info->si_code,(unsigned long long)mc->pc,
+         (unsigned long long)mc->regs[30],(unsigned long long)mc->regs[0],
+         (unsigned long long)mc->sp,(unsigned long long)mc->regs[29]);
+     uint64_t words[24];
+     if(read_self(mc->sp,words,sizeof(words)))for(unsigned i=0;i<24;i+=4)
+-        __simple_fprintf(2,"darling: native-trap-stack tid=%ld offset=%u words=%llx,%llx,%llx,%llx\n",
++        __simple_fprintf(2,"darling: native-fault-stack tid=%ld offset=%u words=%llx,%llx,%llx,%llx\n",
+             tid,i*8,(unsigned long long)words[i],(unsigned long long)words[i+1],
+             (unsigned long long)words[i+2],(unsigned long long)words[i+3]);
+     uint64_t fp=mc->regs[29];
+     for(unsigned i=0;fp && !(fp&15) && i<16;i++) {
+         uint64_t pair[2];if(!read_self(fp,pair,sizeof(pair)))break;
+-        __simple_fprintf(2,"darling: native-trap-frame tid=%ld frame=%u fp=0x%llx lr=0x%llx\n",
++        __simple_fprintf(2,"darling: native-fault-frame tid=%ld frame=%u fp=0x%llx lr=0x%llx\n",
+             tid,i,(unsigned long long)fp,(unsigned long long)pair[1]);
+         if(pair[0]<=fp)break;fp=pair[0];
+     }
+@@ -392,7 +393,7 @@
+ 	uint64_t t0, tsd = 0, image = 0, thread = 0;
+ 	int site = -1, reason;
+ 
+-	if (enabled && linux_signum == 5)report_native_trap(uc,info);
++	if (enabled && linux_signum == 5)report_native_fault(uc,info);
+ 	if (!enabled || linux_signum != K_SIGSEGV)
+ 		return 0;
+ 	t0 = read_ticks();
+@@ -414,6 +415,7 @@
+ 		return 1;
+ 	}
+ 
++	report_native_fault(uc,info);
+ 	__atomic_fetch_add(&declines[reason], 1, __ATOMIC_RELAXED);
+ 	if (take_line())
+ 		__simple_fprintf(2, "darling: tpidrro-emulation declined reason=%s signal=%d code=%d pc=0x%llx addr=0x%llx\n",

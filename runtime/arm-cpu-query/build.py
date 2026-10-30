@@ -2,6 +2,7 @@
 """Fresh six-target host core using the frozen recipe plus the CPU-query ABI declaration repair."""
 import argparse
 import copy
+import errno
 import hashlib
 import importlib.util
 import json
@@ -89,9 +90,10 @@ def prepared_source(private, path, expected, patches):
     prior=json.loads(path.read_text());label=path.parent.name
     assert re.fullmatch(r'[A-Za-z0-9_-]+',label)
     src=Path(prior.get('build',{}).get('source_tree',str(private/'src'/('darling-'+label))))
-    assert src.is_relative_to(private/'src') and src.resolve()==src
+    source_roots=[root/private.name/'src' for root in workspace.allowed_roots()]
+    assert any(src.is_relative_to(root) for root in source_roots) and src.resolve()==src
     receipt=Path(prior.get('patch_receipt') or prior['prepared_source']['patch_receipt'])
-    assert receipt.is_relative_to(private/'runs') and receipt.name=='hello-patches.json'
+    assert any(receipt.is_relative_to(root) for root in run_roots) and receipt.name=='hello-patches.json'
     assert any(receipt.resolve().is_relative_to(root) for root in run_roots)
     if prior.get('patch_receipt_sha256'):assert sha(receipt)==prior['patch_receipt_sha256']
     elif prior.get('prepared_source',{}).get('patch_receipt')==str(receipt):assert sha(receipt)==prior['prepared_source']['patch_receipt_sha256']
@@ -108,17 +110,25 @@ def prepared_source(private, path, expected, patches):
         assert subprocess.check_output(['git','rev-parse','HEAD'],cwd=src/item['repo']).decode().strip()==item['repo_head']
     return src, {'producer':str(path),'producer_sha256':expected,'patch_receipt':str(receipt),
                  'patch_receipt_sha256':sha(receipt),'source_label':label,
+                 'source_owner_directory':str(src.parent),
+                 'new_output_owner_directory':str(private),
                  'extension':patches[len(prior['effective_patches']):],
                  'credit':'Authenticated prepared source only; fresh configure and all six target builds; no compiler objects reused.'}
 
 
-def extend_prepared_source(source, target, patches, receipt_path, old_receipt, metadata_root=None):
+def extend_prepared_source(source, target, patches, receipt_path, old_receipt, metadata_root=None, expected_files=None):
     """Share immutable bytes; detach every changed path before applying a patch."""
+    transport={"hardlinked_files":0,"copied_files":0,"copied_bytes":0}
     def clone_file(src,dst):
         parts=Path(src).relative_to(source).parts
         if '.git' in parts and 'objects' not in parts[parts.index('.git')+1:]:
             return shutil.copy2(src,dst)
-        os.link(src,dst)
+        try:
+            os.link(src,dst);transport['hardlinked_files']+=1
+        except OSError as error:
+            if error.errno!=errno.EXDEV:raise
+            shutil.copy2(src,dst);transport['copied_files']+=1
+            transport['copied_bytes']+=Path(src).stat().st_size
         return dst
     metadata=[]
     def private_git(directory, names):
@@ -139,6 +149,8 @@ def extend_prepared_source(source, target, patches, receipt_path, old_receipt, m
     shutil.copytree(source,target,symlinks=True,copy_function=clone_file,ignore=private_git)
     for entry in metadata:
         (Path(entry['worktree'])/'.git').symlink_to(entry['owned_git'],target_is_directory=True)
+    if expected_files is not None:
+        assert source_snapshot(target)==expected_files, 'new source transport differs before patching'
     applied=list(old_receipt['applied_after_core_build_source'])
     detached=[]
     for patch in patches:
@@ -168,7 +180,7 @@ def extend_prepared_source(source, target, patches, receipt_path, old_receipt, m
         repos[rel]={'worktree_diff_sha256':hashlib.sha256(diff).hexdigest(),
                     'diffstat':subprocess.check_output(['git','diff','--stat'],cwd=target/rel).decode().strip()}
     receipt={'source_tree':str(target),'applied_after_core_build_source':applied,'repos':repos,
-             'derived_from':str(source),'source_sharing':'Unchanged file bytes share inodes; Git metadata and every extension target are owned copies; build data writes are guarded outside both source trees.',
+             'derived_from':str(source),'source_transport':transport,'source_sharing':'Unchanged bytes share inodes on one filesystem or are copied across validated owners. The complete new file/mode/link/hash manifest is compared before patching. Git metadata and extension targets are owned copies; build writes are guarded outside both sources.',
              'detached_extension_paths':detached,'sharing_metadata_note':'Creating hard links changes link counts/ctime; bytes, modes, symlink text and original paths are preserved and rechecked.'}
     if metadata_root is not None:receipt['owned_git_metadata']=metadata
     receipt_path.write_text(json.dumps(receipt,indent=2)+'\n')
@@ -232,7 +244,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
                 prepared['prior_files_proof']={'path':str(prior_proof),'sha256':sha(prior_proof)}
                 receipt=run/'hello-patches.json'
                 src=extend_prepared_source(src,private/'src'/('darling-'+args.label),prepared['extension'],receipt,json.loads(Path(prepared['patch_receipt']).read_text()),
-                                           proof_dir/'git' if args.build_output_root else None)
+                                           proof_dir/'git',expected_files=old_before)
                 record['patch_receipt']=str(receipt)
                 prepared['derived_source_tree']=str(src)
                 assert source_snapshot(old_source)==old_before, 'extension modified historical source'
