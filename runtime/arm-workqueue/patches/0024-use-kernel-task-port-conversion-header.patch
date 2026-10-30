@@ -1,0 +1,11 @@
+--- a/duct-tape/xnu/osfmk/ipc/mach_debug.c
++++ b/duct-tape/xnu/osfmk/ipc/mach_debug.c
+@@ -661,7 +661,7 @@
+ #include <ipc/ipc_space.h>
+ #include <ipc/ipc_port.h>
+ #include <ipc/ipc_right.h>
+-#include <ipc/ipc_tt.h>
++#include <kern/ipc_tt.h>
+ #include <kern/task.h>
+ #endif
+ kern_return_t
