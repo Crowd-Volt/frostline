@@ -1,0 +1,28 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/mach_syscall_table.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/mach_syscall_table.c
+@@ -1,7 +1,16 @@
+ #include <mach/kern_return.h>
++#include <mach/message.h>
+ 
+ #include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
+ #include <darling/emulation/xnu_syscall/mach/impl/mach_traps.h>
++
++/* These optional fast paths are absent; the pinned public wrappers fall back
++ * to the existing real MIG server only for MACH_SEND_INVALID_DEST. Do not
++ * touch user outputs, report success, or change unknown trap handling. */
++static kern_return_t voucher_mig_fallback(void)
++{
++	return MACH_SEND_INVALID_DEST;
++}
+ 
+ __attribute__((visibility("hidden")))
+ void* __mach_syscall_table[128] = {
+@@ -49,6 +58,8 @@
+ 	[60] = swtch_impl,
+ 	[61] = syscall_thread_switch_impl,
+ 	[62] = clock_sleep_trap_impl,
++	[70] = voucher_mig_fallback,
++	[72] = voucher_mig_fallback,
+ 	[76] = _kernelrpc_mach_port_type_impl,
+ 	[77] = _kernelrpc_mach_port_request_notification_impl,
+ 	[89] = mach_timebase_info_trap_impl,

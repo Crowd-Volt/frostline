@@ -1,0 +1,131 @@
+--- a/duct-tape/src/init.c
++++ b/duct-tape/src/init.c
+@@ -33,6 +33,7 @@
+ void mig_init(void);
+ void host_notify_init(void);
+ void user_data_attr_manager_init(void);
++void dtape_bank_default_init(void);
+ void ipc_voucher_init(void);
+ 
+ void dtape_timer_init(void);
+@@ -101,6 +102,9 @@
+ 	dtape_log_debug("user_data_attr_manager_init");
+ 	user_data_attr_manager_init();
+ 
++	dtape_log_debug("dtape_bank_default_init");
++	dtape_bank_default_init();
++
+ 	dtape_log_debug("waitq_bootstrap");
+ 	waitq_bootstrap();
+ 
+--- a/duct-tape/xnu/osfmk/ipc/ipc_voucher.c
++++ b/duct-tape/xnu/osfmk/ipc/ipc_voucher.c
+@@ -3280,3 +3280,108 @@
+ STARTUP(MACH_IPC, STARTUP_RANK_FIRST, user_data_attr_manager_init);
+ 
+ #endif /* MACH_VOUCHER_ATTR_KEY_USER_DATA || MACH_VOUCHER_ATTR_KEY_TEST */
++
++#ifdef __DARLING__
++#include <bank/bank_types.h>
++#include <kern/task.h>
++#include <libkern/libkern.h>
++
++/* Bounded subset of pinned bank.c: BANK_CREATE returns the persistent
++ * BANK_DEFAULT_TASK_VALUE (bank_internal.h defines it as (void *)1).
++ * Existing ipc_voucher owns actual objects/ports/references. No bank task,
++ * account, persona, identity transfer or accounting is fabricated here. */
++#define DTAPE_BANK_DEFAULT_TASK_VALUE ((mach_voucher_attr_value_handle_t)1)
++static ipc_voucher_attr_control_t dtape_bank_default_control;
++
++static kern_return_t
++dtape_bank_default_release_value(ipc_voucher_attr_manager_t manager,
++    mach_voucher_attr_key_t key, mach_voucher_attr_value_handle_t value,
++    mach_voucher_attr_value_reference_t sync)
++{
++    (void)manager; (void)sync;
++    return key == MACH_VOUCHER_ATTR_KEY_BANK &&
++        value == DTAPE_BANK_DEFAULT_TASK_VALUE ? KERN_SUCCESS : KERN_INVALID_ARGUMENT;
++}
++
++static kern_return_t
++dtape_bank_default_get_value(ipc_voucher_attr_manager_t manager,
++    mach_voucher_attr_key_t key, mach_voucher_attr_recipe_command_t command,
++    mach_voucher_attr_value_handle_array_t previous,
++    mach_voucher_attr_value_handle_array_size_t previous_count,
++    mach_voucher_attr_content_t content, mach_voucher_attr_content_size_t size,
++    mach_voucher_attr_value_handle_t *value, mach_voucher_attr_value_flags_t *flags,
++    ipc_voucher_t *voucher)
++{
++    (void)manager; (void)previous; (void)content;
++    *voucher = IV_NULL;
++    *flags = MACH_VOUCHER_ATTR_VALUE_FLAGS_NONE;
++    if (key != MACH_VOUCHER_ATTR_KEY_BANK) return KERN_INVALID_ARGUMENT;
++    if (command != MACH_VOUCHER_ATTR_BANK_CREATE) return KERN_NOT_SUPPORTED;
++    if (size || previous_count) return KERN_INVALID_ARGUMENT;
++    *value = DTAPE_BANK_DEFAULT_TASK_VALUE;
++    *flags = MACH_VOUCHER_ATTR_VALUE_FLAGS_PERSIST;
++    return KERN_SUCCESS;
++}
++
++static kern_return_t
++dtape_bank_default_extract(ipc_voucher_attr_manager_t manager,
++    mach_voucher_attr_key_t key, mach_voucher_attr_value_handle_array_t values,
++    mach_voucher_attr_value_handle_array_size_t count,
++    mach_voucher_attr_recipe_command_t *command, mach_voucher_attr_content_t content,
++    mach_voucher_attr_content_size_t *size)
++{
++    (void)manager;
++    if (key != MACH_VOUCHER_ATTR_KEY_BANK || count != 1 ||
++        values[0] != DTAPE_BANK_DEFAULT_TASK_VALUE) return KERN_INVALID_ARGUMENT;
++    if (*size < MACH_VOUCHER_BANK_CONTENT_SIZE) {
++        *size = 0;
++        return KERN_NO_SPACE;
++    }
++    /* Match the default-task debug description without creating an account.
++     * The server's current task is bound to the requesting managed process. */
++    task_t task = current_task();
++    if (task == TASK_NULL || task->audit_token.val[5] == 0) return KERN_FAILURE;
++    int n = snprintf((char *)content, MACH_VOUCHER_BANK_CONTENT_SIZE,
++        " Bank Context for a pid %d\n", (int)task->audit_token.val[5]);
++    if (n < 0 || n >= MACH_VOUCHER_BANK_CONTENT_SIZE) return KERN_FAILURE;
++    *size = (mach_voucher_attr_content_size_t)n + 1;
++    *command = MACH_VOUCHER_ATTR_BANK_NULL;
++    return KERN_SUCCESS;
++}
++
++static kern_return_t
++dtape_bank_default_command(ipc_voucher_attr_manager_t manager,
++    mach_voucher_attr_key_t key, mach_voucher_attr_value_handle_array_t values,
++    mach_voucher_attr_value_handle_array_size_t count, mach_voucher_attr_command_t command,
++    mach_voucher_attr_content_t in, mach_voucher_attr_content_size_t in_size,
++    mach_voucher_attr_content_t out, mach_voucher_attr_content_size_t *out_size)
++{
++    (void)manager; (void)key; (void)values; (void)count; (void)command;
++    (void)in; (void)in_size; (void)out; (void)out_size;
++    return KERN_NOT_SUPPORTED;
++}
++
++static void dtape_bank_default_release(ipc_voucher_attr_manager_t manager)
++{
++    (void)manager; /* permanent static manager, as in upstream bank_release */
++}
++
++static const struct ipc_voucher_attr_manager dtape_bank_default_manager = {
++    .ivam_release_value = dtape_bank_default_release_value,
++    .ivam_get_value = dtape_bank_default_get_value,
++    .ivam_extract_content = dtape_bank_default_extract,
++    .ivam_command = dtape_bank_default_command,
++    .ivam_release = dtape_bank_default_release,
++    /* Retain required processing flags: transfer attempts reach our explicit
++     * unsupported error instead of silently sending an unprocessed sentinel. */
++    .ivam_flags = IVAM_FLAGS_SUPPORT_SEND_PREPROCESS | IVAM_FLAGS_SUPPORT_RECEIVE_POSTPROCESS,
++};
++
++void dtape_bank_default_init(void)
++{
++    kern_return_t kr = ipc_register_well_known_mach_voucher_attr_manager(
++        &dtape_bank_default_manager, 0, MACH_VOUCHER_ATTR_KEY_BANK,
++        &dtape_bank_default_control);
++    if (kr != KERN_SUCCESS) panic("default BANK manager initialization failed: %d", kr);
++}
++#endif /* __DARLING__ */

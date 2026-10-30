@@ -85,6 +85,18 @@
       "repo": "src/external/darlingserver",
       "sha256": "eef391c06482eb9ca93aab38c56ac14cf2852b1a0032565c2235946b852ea78d",
       "reason": "Observed task_info succeeds with correct PID but audit generation0, causing genuine libxpc self-token validation to trap. Bind generation to the actual serialized server process registry identity before publication; no constant token, credentials unchanged, overflow refuses. Virtual server identity only, not Darwin audit/security parity."
+    },
+    {
+      "file": "patches/0014-use-real-voucher-mig-fallbacks.patch",
+      "repo": "src/external/xnu",
+      "sha256": "830d10c6d97a8bba2b20d09214f00f586b8eb55939f61d4b2f0f97d2998c8a42",
+      "reason": "Real public voucher APIs use existing MIG storage/port lifecycle; only the pinned persistent default-task BANK_CREATE sentinel and current-task debug extraction are supported. Transfer/preprocessing, redemption, accounting and persona operations explicitly refuse; no security or accounting parity."
+    },
+    {
+      "file": "patches/0015-register-bounded-default-bank-voucher-value.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "a58835bbbab93ad2275d5b16bd522fd172ba5a90ba7535edcbf69f9ab2cb804d",
+      "reason": "Real public voucher APIs use existing MIG storage/port lifecycle; only the pinned persistent default-task BANK_CREATE sentinel and current-task debug extraction are supported. Transfer/preprocessing, redemption, accounting and persona operations explicitly refuse; no security or accounting parity."
     }
   ],
   "source_headers": [
@@ -205,9 +217,45 @@
       "path": "duct-tape/include/darlingserver/duct-tape.h",
       "before_sha256": "8013a87de522e25180c33eebbb86def5f085bcf7919cd2a0692348ed741a819f",
       "after_sha256": "feaa9ebc2b1ba33ca1ae71d6bad22bf0b1b44f8d4626096904993fe051268d7a"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/mach_syscall_table.c",
+      "before_sha256": "91950b8f846da8177b3b62f4bb1eb011399ed208e3f323f3a539702711076825",
+      "after_sha256": "f1c0a34e40a6bf2a56ae65615129a9b42001bbf85006c0db5d03a6856c3ff804"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/src/init.c",
+      "before_sha256": "0f9a22e489116ea5a2eda3d2242c67b8d1baf13f3465e9bfc83499c8d4aee852",
+      "after_sha256": "7006b989cd2fd52f3ff810090f41f3ef8a561b62e62da1b7aeddef23d1e55fe2"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/ipc/ipc_voucher.c",
+      "before_sha256": "b43eaa71db54ccdc545a8e51f8effedf24818dc858240c055770fc06858d1b20",
+      "after_sha256": "48f176dd71677d271980127a874a8085432b01180ef78379638491a1bfa91430"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/bank/bank.c",
+      "before_sha256": "ff2d94a68e05b81016edb9138165a81bbfef88aa290450d76e5312da518e1b27",
+      "after_sha256": "ff2d94a68e05b81016edb9138165a81bbfef88aa290450d76e5312da518e1b27"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/bank/bank_internal.h",
+      "before_sha256": "ed6db44c580edee52289f15bceadb8b7df4cfdbf833db4615639b396cda14ff3",
+      "after_sha256": "ed6db44c580edee52289f15bceadb8b7df4cfdbf833db4615639b396cda14ff3"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/bank/bank_types.h",
+      "before_sha256": "4e0517b8fda19e0b8de26619044246348824079b4719ddf7aaebabeda22ad220",
+      "after_sha256": "4e0517b8fda19e0b8de26619044246348824079b4719ddf7aaebabeda22ad220"
     }
   ],
-  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, vouchers and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed. Task generation is bound to the actual server process registry identity; credentials/audit sessions/authentication parity remain unqualified and unchanged. No strict-reply/sync-override protocol work.",
+  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, voucher transfers/accounting/personas and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed. Task generation is bound to the actual server process registry identity; credentials/audit sessions/authentication parity remain unqualified and unchanged. No strict-reply/sync-override protocol work. Optional voucher fast traps decline with MACH_SEND_INVALID_DEST to activate pinned real MIG consumers. Bounded BANK_CREATE returns the genuine upstream persistent default sentinel, with no bank account creation. Required send/receive preprocessing flags retained and unsupported processing refuses.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
