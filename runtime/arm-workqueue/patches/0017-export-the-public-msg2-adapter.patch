@@ -1,0 +1,10 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -870,6 +870,7 @@
+     return __linux_syscall(__NR_process_vm_readv,pid,&a,1,&b,1,0)==(long)bytes;
+ }
+ 
++__attribute__((visibility("default")))
+ mach_msg_return_t mach_msg2_internal(void *data, uint64_t options,
+     uint64_t bits_size, uint64_t remote_local, uint64_t voucher_id,
+     uint64_t descriptors_receive, uint64_t receive_priority, uint64_t timeout)
