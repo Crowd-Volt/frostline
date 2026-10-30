@@ -1,0 +1,58 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -641,11 +641,20 @@
+ /* Optional, bounded observation after the original call. All arguments and
+  * results are forwarded unchanged; unsupported event contracts stay refused. */
+ static void trace_refused_kevent(const char *api,uint64_t id,
+-        const struct kevent_qos_s *changes,int nchanges,int nevents,
++        const struct kevent_qos_s *changes,int nchanges,
++        const struct kevent_qos_s *events,int nevents,
+         void *data_out,unsigned long *available,unsigned flags,long result) {
+     static unsigned reports;
+-    if(result>=0 || !getenv("DARLING_TRACE_KEVENT") ||
+-       __sync_fetch_and_add(&reports,1)>=32)return;
++    if(!getenv("DARLING_TRACE_KEVENT"))return;
++    int returned_error=0;
++#ifndef VARIANT_DYLD
++    for(long i=0;events && i<result && i<nevents && i<16;i++) {
++        struct kevent_qos_s e;
++        if(wl_copy(&e,(void*)(events+i),sizeof(e),0))break;
++        if((e.flags&EV_ERROR) && e.data) {returned_error=1;break;}
++    }
++#endif
++    if((result>=0 && !returned_error) || __sync_fetch_and_add(&reports,1)>=32)return;
+     __simple_fprintf(2,"darling: kevent-refusal api=%s id=%llx flags=%x changes=%d capacity=%d data=%p available=%p result=%ld\n",
+         api,(unsigned long long)id,flags,nchanges,nevents,data_out,available,result);
+ #ifndef VARIANT_DYLD
+@@ -662,17 +671,29 @@
+             e.fflags,e.xflags,(long long)e.data,(unsigned long long)e.ext[0],
+             (unsigned long long)e.ext[1],(unsigned long long)e.ext[2],(unsigned long long)e.ext[3]);
+     }
++    /* Postcall records only: an aliased input/output may already hold the
++     * returned event. No diagnostic read changes the original call/result. */
++    for(long i=0;events && i<result && i<nevents && i<16;i++) {
++        struct kevent_qos_s e;
++        if(wl_copy(&e,(void*)(events+i),sizeof(e),0)) {
++            __simple_fprintf(2,"darling: kevent-refusal-output index=%ld unreadable=1\n",i);break;
++        }
++        __simple_fprintf(2,"darling: kevent-refusal-output index=%ld ident=%llx filter=%d flags=%x qos=%x udata=%llx fflags=%x xflags=%x data=%lld ext=%llx,%llx,%llx,%llx\n",
++            i,(unsigned long long)e.ident,e.filter,e.flags,e.qos,(unsigned long long)e.udata,
++            e.fflags,e.xflags,(long long)e.data,(unsigned long long)e.ext[0],
++            (unsigned long long)e.ext[1],(unsigned long long)e.ext[2],(unsigned long long)e.ext[3]);
++    }
+ #endif
+ }
+ long sys_kevent_qos(int kq,const struct kevent_qos_s *changes,int nchanges,
+         struct kevent_qos_s *events,int nevents,void *data_out,unsigned long *available,unsigned flags) {
+     long result=measured_kevent_qos(kq,changes,nchanges,events,nevents,data_out,available,flags);
+-    trace_refused_kevent("qos",(uint64_t)(int64_t)kq,changes,nchanges,nevents,data_out,available,flags,result);
++    trace_refused_kevent("qos",(uint64_t)(int64_t)kq,changes,nchanges,events,nevents,data_out,available,flags,result);
+     return result;
+ }
+ long sys_kevent_id(uint64_t id,const struct kevent_qos_s *changes,int nchanges,
+         struct kevent_qos_s *events,int nevents,void *data_out,unsigned long *available,unsigned flags) {
+     long result=measured_kevent_id(id,changes,nchanges,events,nevents,data_out,available,flags);
+-    trace_refused_kevent("id",id,changes,nchanges,nevents,data_out,available,flags,result);
++    trace_refused_kevent("id",id,changes,nchanges,events,nevents,data_out,available,flags,result);
+     return result;
+ }

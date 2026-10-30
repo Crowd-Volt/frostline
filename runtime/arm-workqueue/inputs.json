@@ -391,6 +391,12 @@
       "repo": "src/external/libkqueue",
       "sha256": "5bce0a655998cac61447fa51e3c7a38c8186ccc87ce2698639fef8deadc2fa46",
       "reason": "Use actual mach_continuous_time for continuous absolute deadlines and Linux CLOCK_BOOTTIME timerfds. Preserve leeway metadata while choosing exact-deadline delivery within its allowance. Check timebase/overflow, refuse live clock-domain replacement before mutation, and propagate failed timerfd reads instead of fabricated expiry counts. Suspend/power parity remains unmeasured."
+    },
+    {
+      "repo": "src/external/xnu",
+      "file": "patches/0065-observe-returned-kevent-error-records.patch",
+      "sha256": "bd0fc9a487f62ab6b60e89d1bcf32f78b3293ea67679e285580132140d2dd42c",
+      "reason": "Opt-in bounded postcall tracing also records genuine returned EV_ERROR records, not only negative syscall results. Original arguments/call/result unchanged; aliased records are explicitly postcall observations."
     }
   ],
   "source_headers": [
@@ -474,7 +480,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "61644236a6789dbc9ea67d17685e54a560d7e526fada1c212a70222c04019175"
+      "after_sha256": "832f7e96b3fb1acbf89424726d08107b522b89ca3225513d5305176f484195ea"
     },
     {
       "repo": "src/external/libpthread",
