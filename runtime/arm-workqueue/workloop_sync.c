@@ -1,0 +1,28 @@
+/* Actual separate workloop sync notes: native blocking, isolation and refusals. */
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/event.h>
+#include <unistd.h>
+struct event {uint64_t ident;int16_t filter;uint16_t flags;int32_t qos;uint64_t udata;uint32_t fflags,xflags;int64_t data;uint64_t ext[4];};
+_Static_assert(sizeof(struct event)==72,"actual kevent_qos ABI");
+extern int kevent_id(uint64_t,const struct event*,int,struct event*,int,void*,size_t*,unsigned);
+enum {WAIT=4,WAKE=8,END=0x20,DISCOVER=0x80,IGNORE_STALE=0x100,FILTER=-17};
+static unsigned checks,failures;
+#define CHECK(name,ok) do {checks++;if(!(ok))failures++;printf("workloop-sync-check %s %s\n",name,(ok)?"ok":"FAIL");}while(0)
+static struct event note(uint64_t ident,unsigned command){return(struct event){.ident=ident,.filter=FILTER,.flags=EV_ADD|EV_DISABLE,.qos=0x8ff,.fflags=command};}
+static int apply(uint64_t loop,struct event *e,int expected){struct event out={0};errno=0;int n=kevent_id(loop,e,1,&out,1,NULL,NULL,0x403);return expected?(n==1&&(out.flags&EV_ERROR)&&out.data==expected):(n==0);}
+struct waiting {uint64_t loop,ident;_Atomic int entered,done;int result;};
+static void *waiter(void *arg){struct waiting *w=arg;struct event e=note(w->ident,WAIT);atomic_store(&w->entered,1);w->result=apply(w->loop,&e,0);atomic_store(&w->done,1);return NULL;}
+static int start(struct waiting *w,pthread_t *thread){if(pthread_create(thread,NULL,waiter,w))return 0;for(unsigned i=0;!atomic_load(&w->entered)&&i<1000;i++)usleep(1000);usleep(50000);return atomic_load(&w->entered);}
+int main(int argc,char **argv){if(argc!=3)return 2;setbuf(stdout,NULL);uint64_t seed=strtoull(argv[2],NULL,16)|0x100000000ULL;
+ struct waiting a={.loop=seed,.ident=91};pthread_t ta;CHECK("start-native-waiter",start(&a,&ta));CHECK("really-blocked",!atomic_load(&a.done));struct event e=note(91,WAKE|END);CHECK("wake-existing",apply(seed,&e,0));CHECK("join-native-waiter",pthread_join(ta,NULL)==0);CHECK("native-wait-returned",a.result&&atomic_load(&a.done));
+ e=note(91,WAIT);CHECK("foreign-waiter-refused",apply(seed,&e,EXDEV));e=note(91,WAKE);e.flags=EV_DELETE;CHECK("delete-woken",apply(seed,&e,0));CHECK("missing-delete-refused",apply(seed,&e,ENOENT));e.flags=EV_ADD|EV_DELETE;CHECK("soft-delete-missing",apply(seed,&e,0));
+ e=note(92,WAKE);CHECK("wake-before-wait",apply(seed,&e,0));e=note(92,WAIT);CHECK("persistent-wake-no-lost-notification",apply(seed,&e,0));e.flags=EV_DELETE;CHECK("delete-prewoken",apply(seed,&e,0));
+ struct waiting b={.loop=seed+1,.ident=93},c={.loop=seed+2,.ident=93};pthread_t tb,tc;CHECK("start-independent-a",start(&b,&tb));CHECK("start-independent-b",start(&c,&tc));e=note(93,WAKE);CHECK("wake-one-loop",apply(b.loop,&e,0));CHECK("join-one-loop",pthread_join(tb,NULL)==0&&b.result);CHECK("other-loop-still-blocked",!atomic_load(&c.done));e.flags=EV_DELETE;CHECK("delete-wakes-real-waiter",apply(c.loop,&e,0));CHECK("join-deleted-waiter",pthread_join(tc,NULL)==0&&c.result);e=note(93,WAKE);e.flags=EV_DELETE;CHECK("deleted-note-absent",apply(c.loop,&e,ENOENT));CHECK("delete-isolated-woken",apply(b.loop,&e,0));
+ _Alignas(8) uint64_t value=0x4242;e=note(94,WAKE);e.ext[1]=(uintptr_t)&value;e.ext[2]=UINT64_MAX;e.ext[3]=1;CHECK("stale-state-refused",apply(seed,&e,ESTALE));e.fflags|=IGNORE_STALE;CHECK("ignored-stale-no-update",apply(seed,&e,0));e=note(94,WAKE);e.flags=EV_DELETE;CHECK("stale-created-no-note",apply(seed,&e,ENOENT));
+ e=note(95,WAKE);e.ext[1]=8;CHECK("unreadable-state-refused",apply(seed,&e,EFAULT));e=note(95,WAIT);e.flags=EV_ADD;CHECK("enabled-wait-refused",apply(seed,&e,EINVAL));e=note(seed,WAKE);CHECK("request-id-as-waiter-refused",apply(seed,&e,EINVAL));e=note(95,WAIT|END);CHECK("wait-end-invalid",apply(seed,&e,EINVAL));e=note(95,WAKE|DISCOVER);CHECK("unsupported-owner-discovery-refused",apply(seed,&e,ENOTSUP));e=note(95,0x80000000U);CHECK("unsupported-sync-ipc-refused",apply(seed,&e,ENOTSUP));
+ printf("workloop-sync-complete nonce=%s checks=%u failures=%u\n",argv[2],checks,failures);return failures?1:0;}

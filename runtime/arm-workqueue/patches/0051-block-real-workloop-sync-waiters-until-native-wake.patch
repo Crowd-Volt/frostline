@@ -1,0 +1,148 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -147,7 +147,8 @@
+ 
+ /* Experimental bounded asynchronous EVFILT_WORKLOOP thread requests.
+  * The pinned kern_event.c debounce and explicit-reactivation contract is
+- * implemented with real userspace workers. Sync wait/wake, owner discovery,
++ * implemented with real userspace workers. Bounded sync wait/wake blocks and
++ * wakes actual native threads; owner discovery and QoS inheritance refuse.
+  * Mach-port filters use an actual per-workloop kqueue and serialized worker
+  * delivery. Other native filters, stack data and QoS inheritance are unsupported.
+  * PTHREAD_FEATURE_WORKLOOP announces these direct requests, so clients register
+@@ -190,7 +191,93 @@
+     for(int i=0;i<WL_LIMIT;i++)if(workloops[i].used && workloops[i].id==id)return &workloops[i];
+     return NULL;
+ }
+-static int wl_change(uint64_t id,struct kevent_qos_s *e) {
++/* Sync notes are distinct from the async thread-request note. A wake is
++ * persistent until deletion, so wake-before-wait cannot be lost. The blocking
++ * thread owns its note until it returns; deletion wakes it before reuse.
++ * This implements the pinned wait/wake subset, not turnstile QoS inheritance,
++ * DISCOVER_OWNER or SYNC_IPC. Unknown modifiers still refuse explicitly.
++ * All state changes use wl_lock; a futex wait never holds that lock or a
++ * native event gate, so the actual owner can submit its wake concurrently. */
++#define WL_SYNC_LIMIT 1024
++struct wl_sync_record {
++    uint64_t id,ident,lane;
++    int used,deleted,blocked,woken;
++    long thread;
++};
++static struct wl_sync_record wl_sync_notes[WL_SYNC_LIMIT];
++static int wl_sync_change(uint64_t id,struct kevent_qos_s *e,
++        struct wl_sync_record **waiter) {
++    const unsigned allowed=NOTE_WL_SYNC_WAIT|NOTE_WL_SYNC_WAKE|
++        NOTE_WL_END_OWNERSHIP|NOTE_WL_IGNORE_ESTALE;
++    unsigned command=e->fflags&NOTE_WL_COMMANDS_MASK;
++    if(e->fflags&~allowed || e->xflags || e->data)return ENOTSUP;
++    if(command!=NOTE_WL_SYNC_WAIT && command!=NOTE_WL_SYNC_WAKE)return EINVAL;
++    if(e->ident==id || e->flags&~(EV_ADD|EV_DELETE|EV_DISABLE|EV_RECEIPT))return EINVAL;
++    if(command==NOTE_WL_SYNC_WAIT && (e->fflags&NOTE_WL_END_OWNERSHIP))return EINVAL;
++    struct wl_sync_record *r=NULL,*free_slot=NULL;
++    for(int i=0;i<WL_SYNC_LIMIT;i++) {
++        if(!wl_sync_notes[i].used && !free_slot)free_slot=&wl_sync_notes[i];
++        if(wl_sync_notes[i].used && wl_sync_notes[i].id==id &&
++           wl_sync_notes[i].ident==e->ident)r=&wl_sync_notes[i];
++    }
++    unsigned original=e->flags;
++    if(e->flags&EV_DELETE)e->flags&=~EV_ADD;
++    if((!r || r->deleted) && !(e->flags&EV_ADD))
++        return (original&(EV_ADD|EV_DELETE))==(EV_ADD|EV_DELETE)?0:ENOENT;
++    if(r && r->deleted)return EBUSY;
++    if(!r && (!(e->flags&EV_DISABLE) || (e->fflags&NOTE_WL_END_OWNERSHIP)))return EINVAL;
++    if(r && r->lane!=e->ext[0])return EINVAL;
++    long tid=__linux_syscall(__NR_gettid,0,0,0,0,0,0);
++    if(command==NOTE_WL_SYNC_WAIT && r && r->thread && r->thread!=tid)return EXDEV;
++    if(e->ext[1]) {
++        uint64_t actual;
++        if(e->ext[1]&7)return EINVAL;
++        if(wl_copy(&actual,(void *)(uintptr_t)e->ext[1],sizeof(actual),0))return EFAULT;
++        uint64_t expected=e->ext[3];e->ext[3]=actual;
++        if((actual&e->ext[2])!=(expected&e->ext[2]))
++            return (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:ESTALE;
++    }
++    if(!r) {
++        if(!free_slot)return ENOSPC;
++        r=free_slot;*r=(struct wl_sync_record){.id=id,.ident=e->ident,
++            .lane=e->ext[0],.used=1};
++        if(!wl_find(id)) {
++            struct wl_record *w=NULL;
++            for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used){w=&workloops[i];break;}
++            if(!w){r->used=0;return ENOSPC;}
++            w->used=1;w->id=id;
++        }
++    }
++    if(e->flags&EV_DELETE)r->deleted=1;
++    if(command==NOTE_WL_SYNC_WAKE || r->deleted) {
++        __atomic_store_n(&r->woken,1,__ATOMIC_RELEASE);
++        if(r->blocked)__linux_syscall(__NR_futex,(long)&r->woken,129,1,0,0,0);
++        if(r->deleted && !r->blocked)r->used=0;
++        /* No owner can be installed in this subset: DISCOVER_OWNER refuses.
++         * END_OWNERSHIP therefore releases the genuinely empty owner slot. */
++        return 0;
++    }
++    r->thread=tid;
++    if(!r->woken) {r->blocked=1;*waiter=r;}
++    return 0;
++}
++static int wl_sync_wait(struct wl_sync_record *r) {
++    int error=0;
++    while(!__atomic_load_n(&r->woken,__ATOMIC_ACQUIRE)) {
++        long rc=__linux_syscall(__NR_futex,(long)&r->woken,128,0,0,0,0);
++        /* Raw Linux errno values; never translate a failed wait to success. */
++        if(rc==-4){error=EINTR;break;}
++        if(rc<0 && rc!=-11){error=EIO;break;}
++    }
++    os_unfair_lock_lock(&wl_lock);
++    r->blocked=0;
++    if(r->deleted)r->used=0;
++    os_unfair_lock_unlock(&wl_lock);
++    return error;
++}
++static int wl_change(uint64_t id,struct kevent_qos_s *e,struct wl_sync_record **waiter) {
++    if(e->filter==EVFILT_WORKLOOP && (e->fflags&(NOTE_WL_SYNC_WAIT|NOTE_WL_SYNC_WAKE)))
++        return wl_sync_change(id,e,waiter);
+     const unsigned allowed=NOTE_WL_THREAD_REQUEST|NOTE_WL_UPDATE_QOS|NOTE_WL_IGNORE_ESTALE;
+     if(e->filter!=EVFILT_WORKLOOP || e->fflags&~allowed ||
+         !(e->fflags&NOTE_WL_THREAD_REQUEST) || e->xflags || e->ext[0])return ENOTSUP;
+@@ -391,6 +478,11 @@
+     if(nchanges && wl_copy(input,(void *)changes,nchanges*sizeof(*input),0))return -EFAULT;
+     if(data_out || data_size)for(int i=0;i<nchanges;i++)
+         if(input[i].filter!=EVFILT_WORKLOOP && input[i].filter!=EVFILT_MACHPORT)return -ENOTSUP;
++    /* A blocking registration is the final change, as in kevent_register's
++     * continuation path. Reject unsupported multi-wait batches before changes. */
++    for(int i=0;i<nchanges;i++)if(input[i].filter==EVFILT_WORKLOOP &&
++        (input[i].fflags&NOTE_WL_SYNC_WAIT) && !(input[i].flags&EV_DELETE) && i!=nchanges-1)return -ENOTSUP;
++    struct wl_sync_record *waiter=NULL;
+     int count=0,failure=0;
+     unsigned long left=data_size;
+     struct wl_record *gated=NULL;
+@@ -407,7 +499,7 @@
+         pthread_detach(thread);wl_pump_started=1;
+     }
+     for(int i=0;i<nchanges;i++) {
+-        int err=input[i].filter==EVFILT_MACHPORT?wl_port_change(id,&input[i]):wl_change(id,&input[i]);
++        int err=input[i].filter==EVFILT_MACHPORT?wl_port_change(id,&input[i]):wl_change(id,&input[i],&waiter);
+         if(err || (input[i].flags&EV_RECEIPT)) {
+             if(count==nevents) {failure=err?err:ENOBUFS;goto unlock;}
+             output[count]=input[i];output[count].flags=EV_ERROR;output[count++].data=err;
+@@ -439,6 +531,19 @@
+ unlock:
+     if(gated)os_unfair_lock_unlock(&gated->native_gate);
+     os_unfair_lock_unlock(&wl_lock);
++    if(waiter) {
++        int error;
++        if(failure) {
++            os_unfair_lock_lock(&wl_lock);waiter->blocked=0;
++            if(waiter->deleted)waiter->used=0;
++            os_unfair_lock_unlock(&wl_lock);error=0;
++        } else error=wl_sync_wait(waiter);
++        if(error) {
++            if(count==nevents)return -error;
++            output[count]=input[nchanges-1];output[count].flags=EV_ERROR;
++            output[count++].data=error;
++        }
++    }
+     if(left!=data_size && wl_copy(&left,available,sizeof(left),1))return -EFAULT;
+     if(failure)return -failure;
+     if(count && wl_copy(output,events,count*sizeof(*output),1))return -EFAULT;

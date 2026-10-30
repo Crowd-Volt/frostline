@@ -8,7 +8,7 @@ LAB = Path('/home/user/work/ios-linux-lab')
 
 def _private_roots():
     name = 'ios-linux-lab-' + str(os.getuid())
-    return (Path('/dev/shm') / name, Path('/run/user') / str(os.getuid()) / name)
+    return (Path('/dev/shm') / name, Path('/run/user') / str(os.getuid()) / name, Path('/run') / name)
 
 
 def _checked_private_root(p):

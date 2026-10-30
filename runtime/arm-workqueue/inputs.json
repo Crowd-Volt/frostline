@@ -307,6 +307,12 @@
       "repo": "src/external/xnu",
       "sha256": "b504747cbb9c1e2db05eae523c9ddbc8fb481dbfe2ccedf8f37ba33d3688579c",
       "reason": "Actual h38 child kernel bootstrap port2307 is a valid send right while exported bootstrap_port remains0. Publish the real inherited right during host Mach initialization, before genuine libxpc snapshots it; empty namespaces remain empty."
+    },
+    {
+      "file": "patches/0051-block-real-workloop-sync-waiters-until-native-wake.patch",
+      "repo": "src/external/xnu",
+      "sha256": "ed271a5ad467c74d8b8cd79d2d06b7f46a34a5bf9833615e0d26cf6ce0d11890",
+      "reason": "The actual public serial-queue/workloop dispatch_sync repro traps on ENOTSUP. Implement bounded separate wait/wake notes with persistent wake-before-wait state, real futex sleep/wake outside all workloop/native gates, same-thread waiter binding, debounce/ESTALE and delete-wakes-before-reuse. DISCOVER_OWNER, SYNC_IPC and turnstile priority inheritance still refuse; no Apple input edits or invented successful replies."
     }
   ],
   "source_headers": [
@@ -390,7 +396,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "d5b107bc2e7b77df51030fe62896b6f5b3a763ad01e3fdee99fa8fa1477c8302"
+      "after_sha256": "a44a6343de9d8a03bea1850867bc20036299826e103f2d073c43711df6497583"
     },
     {
       "repo": "src/external/libpthread",
