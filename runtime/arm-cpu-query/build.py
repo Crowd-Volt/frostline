@@ -27,10 +27,48 @@ def sha(p):
     return h.hexdigest()
 
 
+def source_snapshot(root):
+    """Bind source bytes/modes/links without following shared Git metadata."""
+    rows=[]
+    for directory, dirs, names in os.walk(root, followlinks=False):
+        dirs[:]=sorted(d for d in dirs if d!='.git')
+        for name in sorted(names+list(dirs)):
+            if name=='.git':continue
+            path=Path(directory)/name;st=path.lstat()
+            row={'path':str(path.relative_to(root)),'mode':st.st_mode&0o7777}
+            if path.is_symlink():row.update(type='symlink',target=os.readlink(path))
+            elif path.is_file():row.update(type='file',bytes=st.st_size,sha256=sha(path))
+            else:continue
+            rows.append(row)
+    return sorted(rows,key=lambda row:row['path'])
+
+
+def prepared_source(private, path, expected, patches):
+    path=Path(path).resolve();assert path.is_relative_to(private/'runs') and path.name=='core.json'
+    assert sha(path)==expected, 'prepared source producer receipt hash'
+    prior=json.loads(path.read_text());label=path.parent.name
+    assert re.fullmatch(r'[A-Za-z0-9_-]+',label)
+    src=private/'src'/('darling-'+label)
+    receipt=Path(prior['patch_receipt']);assert receipt==path.parent/'hello-patches.json'
+    r=json.loads(receipt.read_text());assert r['source_tree']==str(src)
+    identity=lambda rows:[(p['repo'],p['sha256']) for p in rows]
+    assert identity(prior['effective_patches'])==identity(patches)==identity(r['applied_after_core_build_source'])
+    for rel, binding in r['repos'].items():
+        diff=subprocess.check_output(['git','diff'],cwd=src/rel)
+        assert hashlib.sha256(diff).hexdigest()==binding['worktree_diff_sha256'], 'prepared source diff changed: '+rel
+    for item in r['applied_after_core_build_source']:
+        assert subprocess.check_output(['git','rev-parse','HEAD'],cwd=src/item['repo']).decode().strip()==item['repo_head']
+    return src, {'producer':str(path),'producer_sha256':expected,'patch_receipt':str(receipt),
+                 'patch_receipt_sha256':sha(receipt),'source_label':label,
+                 'credit':'Authenticated prepared source only; fresh configure and all six target builds; no compiler objects reused.'}
+
+
 def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
     here=Path(here).resolve();private=workspace.redirect_private(private)
     assert private.is_relative_to(workspace.output_root())
-    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--label',required=True);args=ap.parse_args()
+    ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--label',required=True)
+    ap.add_argument('--prepared-source-record',type=Path);ap.add_argument('--prepared-source-sha256');args=ap.parse_args()
+    if (args.prepared_source_record is None)!=(args.prepared_source_sha256 is None):ap.error('prepared source record and hash are required together')
     if not re.fullmatch(r'[A-Za-z0-9_-]+',args.label):ap.error('invalid label')
     inputs=json.loads((here/'inputs.json').read_text());old=here.parent/'arm-hello'
     assert sha(old/'hello.lock.json')==inputs['baseline_hello_lock_sha256']
@@ -53,11 +91,18 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
     (run/'effective-inputs.json').write_text(json.dumps(record,indent=2)+'\n')
     try:
         hb.check_bootstrap();links=hb.link_shared()
-        assert hb.core_build('source','--label',args.label,'--patched')==0
-        record['patch_receipt']=hb.apply_patches(args.label,links)
-        src=private/'src'/('darling-'+args.label)
+        if args.prepared_source_record is None:
+            assert hb.core_build('source','--label',args.label,'--patched')==0
+            record['patch_receipt']=hb.apply_patches(args.label,links)
+            src=private/'src'/('darling-'+args.label)
+        else:
+            src,prepared=prepared_source(private,args.prepared_source_record,args.prepared_source_sha256,hb.LOCK['patches'])
+            record['prepared_source']=prepared
+            before=source_snapshot(src)
+            source_proof=run/'prepared-source-files.json';source_proof.write_text(json.dumps(before,indent=2)+'\n')
+            prepared['files_proof']={'path':str(source_proof),'sha256':sha(source_proof),'entries':len(before)}
         for item in inputs['source_headers']:
-            p=src/item.get('repo','src/external/xnu')/item['path'];assert sha(p)==item['after_sha256']
+            p=src/item.get('repo','src/external/xnu')/item['path'];assert sha(p)==item['after_sha256'], 'patched source pin mismatch: '+str(p)
         record['source_repositories']={}
         for relative, expected in inputs.get('source_repositories',{}).items():
             repo=src/relative;assert repo.resolve().is_relative_to(src.resolve())
@@ -70,7 +115,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             assert actual_changes==bound_changes, 'repository changes differ from individually hash-bound patched files'
             assert not subprocess.check_output(['git','ls-files','--others','--exclude-standard'],cwd=repo).strip()
             record['source_repositories'][relative]=actual
-        assert hb.core_build('configure','--label',args.label)==0
+        assert hb.core_build('configure','--label',args.label,*(['--source-label',record['prepared_source']['source_label']] if args.prepared_source_record else []))==0
         build_dir=private/'build'/args.label
         record['source_consumers']=[]
         for item in inputs.get('source_consumers',[]):
@@ -99,6 +144,10 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
         assert set(artifacts)==set(prior)
         for a in artifacts.values():assert sha(a['path'])==a['sha256']
         for a in prior.values():assert sha(a['path'])==a['sha256']
+        if args.prepared_source_record:
+            assert source_snapshot(src)==before, 'prepared source changed during fresh build'
+            assert sha(args.prepared_source_record)==args.prepared_source_sha256
+            record['prepared_source']['unchanged_after_build']=True
         record.update(status='built_not_executed',passed=True,build={'label':args.label,'source_tree':str(src),'build_tree':str(build_dir),'artifacts':artifacts},inspection={'path':str(inspection[0]),'sha256':sha(inspection[0])},old_core_unchanged=True)
     except BaseException as exc:
         record.update(status='failed',passed=False,error=repr(exc));raise
