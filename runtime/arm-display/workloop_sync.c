@@ -41,3 +41,29 @@ int linux_display_workloop_probe(void) {
  printf("display-workloop-complete nonce=%llx observed=%llx order_ok=%d\n",(unsigned long long)nonce,(unsigned long long)result,ok);fflush(stdout);
  return ok?0:46;
 }
+
+/* Independent workloops must not share a dispatcher blocked by a callback.
+ * There is only one dependency, A waits for B; B never waits for A. */
+int linux_display_workloop_cross_probe(void) {
+ uint64_t nonce=mach_absolute_time();
+ dispatch_workloop_t a=dispatch_workloop_create("com.rowan.display.cross.A");
+ dispatch_workloop_t b=dispatch_workloop_create("com.rowan.display.cross.B");
+ dispatch_semaphore_t answer=dispatch_semaphore_create(0),done=dispatch_semaphore_create(0);
+ if(!a||!b||!answer||!done)return 47;
+ __block uint64_t observed=0;__block int passed=0;
+ puts("display-workloop-cross-main-enter");fflush(stdout);
+ dispatch_async(a,^{
+  puts("display-workloop-cross-A-enter");fflush(stdout);
+  dispatch_async(b,^{
+   observed=nonce;printf("display-workloop-cross-B-enter nonce=%llx\n",(unsigned long long)nonce);fflush(stdout);
+   dispatch_semaphore_signal(answer);
+  });
+  long wait=dispatch_semaphore_wait(answer,dispatch_time(DISPATCH_TIME_NOW,2000000000LL));
+  passed=wait==0&&observed==nonce;
+  printf("display-workloop-cross-A-return wait=%ld dependency_ok=%d\n",wait,passed);fflush(stdout);
+  dispatch_semaphore_signal(done);
+ });
+ long wait=dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,4000000000LL));
+ printf("display-workloop-cross-complete nonce=%llx observed=%llx dependency_ok=%d outer_wait=%ld\n",(unsigned long long)nonce,(unsigned long long)observed,passed,wait);fflush(stdout);
+ return wait==0&&passed?0:48;
+}

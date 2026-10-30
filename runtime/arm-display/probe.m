@@ -11,6 +11,7 @@ extern int linux_display_start(const char *);
 extern int linux_display_child(const char *,const char *,const char *);
 extern int linux_display_xpc_probe(int,int);
 extern int linux_display_workloop_probe(void);
+extern int linux_display_workloop_cross_probe(void);
 int main(int argc,char **argv) {
  setbuf(stdout,NULL);setbuf(stderr,NULL);
  @autoreleasepool {
@@ -27,6 +28,7 @@ int main(int argc,char **argv) {
   int brc=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&kernel_bootstrap);
   int trc=mach_port_type(mach_task_self(),kernel_bootstrap,&type);
   printf("display-client-start pid=%d ppid=%d argc=%d bootstrap-global=%u kernel=%u get-rc=%d type-rc=%d type=%x\n",getpid(),getppid(),argc,bootstrap_port,kernel_bootstrap,brc,trc,type);
+  if(argc==2&&!strcmp(argv[1],"--workloop-cross-client"))return linux_display_workloop_cross_probe();
   if(argc==2&&!strcmp(argv[1],"--workloop-sync-client"))return linux_display_workloop_probe();
   if(argc==2&&!strncmp(argv[1],"--xpc-",6))return linux_display_xpc_probe(strcmp(argv[1],"--xpc-async-client")!=0,!strcmp(argv[1],"--xpc-sync-mutant-client"));
   if(argc==2&&!strcmp(argv[1],"--preferences-client")){
