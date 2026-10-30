@@ -109,6 +109,18 @@
       "repo": "src/external/xnu",
       "sha256": "2080799ac208e4e6a1919bc4c335de222595cd1d8bedd4b48b8124de1795300c",
       "reason": "Actual Ninja producer compiles emulation with -fvisibility=hidden. The public adapter replaces an explicitly exported fatal entry; preserve that public visibility rather than omitting the runtime import."
+    },
+    {
+      "file": "patches/0018-reference-actual-task-contexts-for-loopback-bank-vouchers.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "62927ae7ba334d6b870c78ed813c59d938b56c0feddaceb861b794c476dde05b",
+      "reason": "Actual UI XPC message destination has type SEND|RECEIVE in the same client task. Support only the pinned self-task BANK pre-process/redeem branch with actual PID+registry generation and made-reference release synchronization; no accounts/personas/accounting. New message path requires actual owned receive right, never clears voucher fields; cross-process endpoints refuse."
+    },
+    {
+      "file": "patches/0019-admit-only-owned-receive-ports-for-msg2-vouchers.patch",
+      "repo": "src/external/xnu",
+      "sha256": "c0b406ab3edf7d29741520d2f7d7101c8bb83d31eb81f27ea3f983c848b643fb",
+      "reason": "Actual UI XPC message destination has type SEND|RECEIVE in the same client task. Support only the pinned self-task BANK pre-process/redeem branch with actual PID+registry generation and made-reference release synchronization; no accounts/personas/accounting. New message path requires actual owned receive right, never clears voucher fields; cross-process endpoints refuse."
     }
   ],
   "source_headers": [
@@ -246,7 +258,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/xnu/osfmk/ipc/ipc_voucher.c",
       "before_sha256": "b43eaa71db54ccdc545a8e51f8effedf24818dc858240c055770fc06858d1b20",
-      "after_sha256": "48f176dd71677d271980127a874a8085432b01180ef78379638491a1bfa91430"
+      "after_sha256": "114871508c91ed5f2e8ef9c72f674e5da7617800df9d87f304d6221106e69402"
     },
     {
       "repo": "src/external/darlingserver",
@@ -276,10 +288,10 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
       "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
-      "after_sha256": "3d87a59923a67464763655c0de14247bd1ae53334e3943d35c333a2dc3ca60ae"
+      "after_sha256": "83fca8a1a818ed2b08376fa80a1ba735d7c049e6e338653332b2d99ab57388e1"
     }
   ],
-  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, voucher transfers/accounting/personas and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed. Task generation is bound to the actual server process registry identity; credentials/audit sessions/authentication parity remain unqualified and unchanged. No strict-reply/sync-override protocol work. Optional voucher fast traps decline with MACH_SEND_INVALID_DEST to activate pinned real MIG consumers. Bounded BANK_CREATE returns the genuine upstream persistent default sentinel, with no bank account creation. Required send/receive preprocessing flags retained and unsupported processing refuses. Bounded mach_msg2 ordinary-message bridge only: no modern IPC security/policy/CFI parity. Voucher transfer, strict reply, sync override, trailers and nonempty auxiliary data are explicitly unsupported.",
+  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, voucher transfers/accounting/personas and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed. Task generation is bound to the actual server process registry identity; credentials/audit sessions/authentication parity remain unqualified and unchanged. No strict-reply/sync-override protocol work. Optional voucher fast traps decline with MACH_SEND_INVALID_DEST to activate pinned real MIG consumers. Bounded BANK_CREATE returns the genuine upstream persistent default sentinel, with no bank account creation. Required send/receive preprocessing flags retained and unsupported processing refuses. Bounded mach_msg2 ordinary-message bridge only: no modern IPC security/policy/CFI parity. Voucher transfer, strict reply, sync override, trailers and nonempty auxiliary data are explicitly unsupported. Same-task loopback BANK preprocessing now uses referenced, actual PID+generation-bound virtual task values and the genuine backend preprocessing/redeeming call chain. This is metadata-only, not ledgers, personas, authority transfer or Darwin BANK parity. New voucher sends require real receive-right ownership; cross-task endpoints refuse. Direct legacy cross-process voucher sends remain unqualified.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },

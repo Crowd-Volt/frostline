@@ -54,7 +54,18 @@ int main(int argc,char **argv) {
   struct recipe clone={MACH_VOUCHER_ATTR_KEY_ALL,MACH_VOUCHER_ATTR_COPY,voucher,0,0};
   kr=create(host,&clone,16,&copy);check("generic-copy-real-send-right",kr==0 && copy && send_right(copy));
   if(kr==0 && copy){check("copy-nonce-data-roundtrip",data_matches(copy,value));check("copy-bank-current-process-description",bank_matches(copy));}
-  const unsigned cmds[]={MACH_VOUCHER_ATTR_REDEEM,MACH_VOUCHER_ATTR_SEND_PREPROCESS,611,999};
+  mach_port_t pre=0,redeemed=0,direct=0;
+  struct recipe stage={MACH_VOUCHER_ATTR_KEY_BANK,MACH_VOUCHER_ATTR_SEND_PREPROCESS,voucher,0,0};
+  kr=create(host,&stage,16,&pre);check("real-self-task-preprocessing",kr==0 && pre && send_right(pre));
+  check("preprocessed-context-bound-to-current-pid",pre && bank_matches(pre));
+  stage.command=MACH_VOUCHER_ATTR_AUTO_REDEEM;stage.previous=pre;
+  kr=create(host,&stage,16,&redeemed);check("real-self-task-auto-redemption",kr==0 && redeemed && bank_matches(redeemed));
+  stage.command=MACH_VOUCHER_ATTR_REDEEM;stage.previous=voucher;
+  kr=create(host,&stage,16,&direct);check("default-self-task-redemption",kr==0 && direct && bank_matches(direct));
+  check("preprocessed-reference-released",pre && mach_port_deallocate(mach_task_self(),pre)==0);
+  check("auto-redeemed-reference-released",redeemed && mach_port_deallocate(mach_task_self(),redeemed)==0);
+  check("direct-redeemed-reference-released",direct && mach_port_deallocate(mach_task_self(),direct)==0);
+  const unsigned cmds[]={611,999};
   for(unsigned i=0;i<sizeof(cmds)/sizeof(cmds[0]);i++) {
    struct recipe unsupported={MACH_VOUCHER_ATTR_KEY_BANK,cmds[i],voucher,0,0};mach_port_t refused=0;
    kr=create(host,&unsupported,16,&refused);

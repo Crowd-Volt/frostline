@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #define VECTOR (1ULL<<32)
 #define MQ (1ULL<<34)
 #define INVALID_OPTIONS ((mach_msg_return_t)0x10000013)
@@ -16,6 +17,15 @@ static void check(const char *name,int ok) {checks++;failed+=!ok;printf("msg2-ch
 static uint64_t pack(uint32_t low,uint32_t high) {return low|((uint64_t)high<<32);}
 static mach_msg_return_t call(void *data,uint64_t flags,struct message *m,unsigned sn,unsigned rn,mach_port_t receive) {
  return mach_msg2_internal(data,flags,pack(m->h.msgh_bits,sn),pack(m->h.msgh_remote_port,m->h.msgh_local_port),pack(m->h.msgh_voucher_port,m->h.msgh_id),pack(0,receive),pack(rn,0),0);
+}
+static int voucher_matches(mach_port_t voucher,uint64_t value) {
+ unsigned char out[1024]={0};unsigned size=sizeof(out);
+ kern_return_t kr=mach_voucher_extract_attr_recipe(voucher,MACH_VOUCHER_ATTR_KEY_USER_DATA,out,&size);
+ uint64_t observed=0;if(size==24)memcpy(&observed,out+16,8);
+ if(kr || size!=24 || observed!=value)return 0;
+ size=sizeof(out);kr=mach_voucher_extract_attr_recipe(voucher,MACH_VOUCHER_ATTR_KEY_BANK,out,&size);
+ char expected[128];snprintf(expected,sizeof(expected)," Bank Context for a pid %d\n",getpid());
+ return kr==0 && size==16+strlen(expected)+1 && !memcmp(out+16,expected,strlen(expected)+1);
 }
 static int received(void *buf,uint64_t value) {struct message *m=buf;return m->h.msgh_size==sizeof(*m) && m->h.msgh_id==0x12345 && m->value==value;}
 int main(int argc,char **argv) {
@@ -50,12 +60,33 @@ int main(int argc,char **argv) {
  kr=mach_msg2_internal(&m,MQ|MACH_SEND_MSG,pack(m.h.msgh_bits,sizeof(m)),pack(0,0),pack(0,m.h.msgh_id),0,0,0);
  check("inconsistent-header-refused",kr==MACH_SEND_INVALID_HEADER);
  m.h.msgh_remote_port=0;kr=call(&m,MQ|MACH_SEND_MSG|MACH_SEND_TIMEOUT,&m,sizeof(m),0,0);check("real-invalid-destination-error",kr==MACH_SEND_INVALID_DEST);m.h.msgh_remote_port=port;
- uint32_t recipe[4]={MACH_VOUCHER_ATTR_KEY_BANK,610,0,0};mach_port_t voucher=0;
- kr=host_create_mach_voucher(mach_host_self(),(void *)recipe,sizeof(recipe),&voucher);check("real-default-bank-object-created",kr==0 && voucher);
+ unsigned char recipe[40]={0};uint32_t bank[4]={MACH_VOUCHER_ATTR_KEY_BANK,610,0,0};
+ uint32_t data_header[4]={MACH_VOUCHER_ATTR_KEY_USER_DATA,MACH_VOUCHER_ATTR_USER_DATA_STORE,0,8};
+ memcpy(recipe,bank,16);memcpy(recipe+16,data_header,16);memcpy(recipe+32,&value,8);
+ mach_port_t voucher=0,host=mach_host_self();
+ kr=host_create_mach_voucher(host,recipe,sizeof(recipe),&voucher);check("real-default-bank-object-created",kr==0 && voucher);
  if(kr==0 && voucher) {
   m.h.msgh_bits|=(MACH_MSG_TYPE_COPY_SEND<<16);m.h.msgh_voucher_port=voucher;
-  saved=m;kr=call(&m,MQ|MACH_SEND_MSG,&m,sizeof(m),0,0);
-  check("voucher-transfer-refused-without-mutation",kr==INVALID_OPTIONS && !memcmp(&m,&saved,sizeof(m)));
+  saved=m;kr=call(&m,MQ|MACH_SEND_MSG|MACH_SEND_TIMEOUT,&m,sizeof(m),0,0);
+  check("owned-loopback-voucher-send",kr==0 && !memcmp(&m,&saved,sizeof(m)));
+  memset(out,0,sizeof(out));kr=call(out,MACH_RCV_MSG|MACH_RCV_TIMEOUT|MACH_RCV_VOUCHER,&m,0,sizeof(out),port);
+  mach_port_t got=((mach_msg_header_t *)out)->msgh_voucher_port;
+  check("actual-loopback-voucher-and-payload-received",kr==0 && received(out,m.value) && got);
+  check("received-bank-pid-and-data-nonce-intact",got && voucher_matches(got,value));
+  check("received-voucher-right-released",got && mach_port_deallocate(mach_task_self(),got)==0);
+  int lifecycle=1;
+  for(unsigned i=0;i<16 && lifecycle;i++) {
+   m.value=value^i;kr=call(&m,MQ|MACH_SEND_MSG|MACH_SEND_TIMEOUT,&m,sizeof(m),0,0);
+   if(kr){lifecycle=0;break;}memset(out,0,sizeof(out));
+   kr=call(out,MACH_RCV_MSG|MACH_RCV_TIMEOUT|MACH_RCV_VOUCHER,&m,0,sizeof(out),port);got=((mach_msg_header_t *)out)->msgh_voucher_port;
+   lifecycle=kr==0 && received(out,m.value) && got && voucher_matches(got,value);
+   if(got && mach_port_deallocate(mach_task_self(),got))lifecycle=0;
+  }
+  check("repeated-preprocess-redeem-reference-lifecycle",lifecycle);
+  m.h.msgh_remote_port=host;saved=m;
+  kr=call(&m,MQ|MACH_SEND_MSG,&m,sizeof(m),0,0);
+  check("voucher-endpoint-without-owned-receive-right-refused",kr==INVALID_OPTIONS && !memcmp(&m,&saved,sizeof(m)));
+  m.h.msgh_remote_port=port;
   mach_port_type_t t=0;check("voucher-right-still-owned",mach_port_type(mach_task_self(),voucher,&t)==0 && (t&MACH_PORT_TYPE_SEND));
   check("voucher-right-released",mach_port_deallocate(mach_task_self(),voucher)==0);
  }

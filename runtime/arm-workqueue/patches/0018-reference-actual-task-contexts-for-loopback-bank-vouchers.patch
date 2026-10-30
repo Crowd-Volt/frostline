@@ -1,0 +1,156 @@
+--- a/duct-tape/xnu/osfmk/ipc/ipc_voucher.c
++++ b/duct-tape/xnu/osfmk/ipc/ipc_voucher.c
+@@ -3293,14 +3293,50 @@
+ #define DTAPE_BANK_DEFAULT_TASK_VALUE ((mach_voucher_attr_value_handle_t)1)
+ static ipc_voucher_attr_control_t dtape_bank_default_control;
+ 
++
++/* The upstream self-task SEND_PREPROCESS branch makes a referenced BANK_TASK;
++ * AUTO_REDEEM/REDEEM for the same task return the persistent default again.
++ * Here that non-account context binds only the actual virtual task PID and
++ * registry generation. There are no CPU/energy/persona ledgers, no authority
++ * claims and no cross-task redemption or accounting. The message adapter
++ * admits vouchers only when the caller owns the destination receive right. */
++struct dtape_bank_task_value {
++    struct dtape_bank_task_value *next;
++    uint32_t pid, generation;
++    mach_voucher_attr_value_reference_t made;
++};
++static struct dtape_bank_task_value *dtape_bank_values;
++static LCK_SPIN_DECLARE_ATTR(dtape_bank_lock, &ipc_lck_grp, &ipc_lck_attr);
++
++static struct dtape_bank_task_value *dtape_bank_find_handle(mach_voucher_attr_value_handle_t handle)
++{
++    for (struct dtape_bank_task_value *v=dtape_bank_values; v; v=v->next)
++        if ((mach_voucher_attr_value_handle_t)(uintptr_t)v==handle) return v;
++    return NULL;
++}
++static int dtape_bank_owns(struct dtape_bank_task_value *v, task_t task)
++{
++    return task!=TASK_NULL && v->pid==task->audit_token.val[5] &&
++        v->generation==task->audit_token.val[7] && v->pid && v->generation;
++}
++
+ static kern_return_t
+ dtape_bank_default_release_value(ipc_voucher_attr_manager_t manager,
+     mach_voucher_attr_key_t key, mach_voucher_attr_value_handle_t value,
+     mach_voucher_attr_value_reference_t sync)
+ {
+-    (void)manager; (void)sync;
+-    return key == MACH_VOUCHER_ATTR_KEY_BANK &&
+-        value == DTAPE_BANK_DEFAULT_TASK_VALUE ? KERN_SUCCESS : KERN_INVALID_ARGUMENT;
++    (void)manager;
++    if (key!=MACH_VOUCHER_ATTR_KEY_BANK) return KERN_INVALID_ARGUMENT;
++    if (value==DTAPE_BANK_DEFAULT_TASK_VALUE) return KERN_SUCCESS;
++    lck_spin_lock(&dtape_bank_lock);
++    struct dtape_bank_task_value **link=&dtape_bank_values;
++    while (*link && (mach_voucher_attr_value_handle_t)(uintptr_t)*link!=value) link=&(*link)->next;
++    struct dtape_bank_task_value *v=*link;
++    if (!v || v->made!=sync) { lck_spin_unlock(&dtape_bank_lock); return KERN_FAILURE; }
++    *link=v->next;
++    lck_spin_unlock(&dtape_bank_lock);
++    kfree(v,sizeof(*v));
++    return KERN_SUCCESS;
+ }
+ 
+ static kern_return_t
+@@ -3312,14 +3348,55 @@
+     mach_voucher_attr_value_handle_t *value, mach_voucher_attr_value_flags_t *flags,
+     ipc_voucher_t *voucher)
+ {
+-    (void)manager; (void)previous; (void)content;
+-    *voucher = IV_NULL;
+-    *flags = MACH_VOUCHER_ATTR_VALUE_FLAGS_NONE;
+-    if (key != MACH_VOUCHER_ATTR_KEY_BANK) return KERN_INVALID_ARGUMENT;
+-    if (command != MACH_VOUCHER_ATTR_BANK_CREATE) return KERN_NOT_SUPPORTED;
+-    if (size || previous_count) return KERN_INVALID_ARGUMENT;
+-    *value = DTAPE_BANK_DEFAULT_TASK_VALUE;
+-    *flags = MACH_VOUCHER_ATTR_VALUE_FLAGS_PERSIST;
++    (void)manager; (void)content;
++    *voucher=IV_NULL; *flags=MACH_VOUCHER_ATTR_VALUE_FLAGS_NONE; *value=0;
++    if (key!=MACH_VOUCHER_ATTR_KEY_BANK) return KERN_INVALID_ARGUMENT;
++    if (command==MACH_VOUCHER_ATTR_BANK_CREATE) {
++        if (size || previous_count) return KERN_INVALID_ARGUMENT;
++        *value=DTAPE_BANK_DEFAULT_TASK_VALUE; *flags=MACH_VOUCHER_ATTR_VALUE_FLAGS_PERSIST;
++        return KERN_SUCCESS;
++    }
++    if (command!=MACH_VOUCHER_ATTR_SEND_PREPROCESS && command!=MACH_VOUCHER_ATTR_AUTO_REDEEM &&
++        command!=MACH_VOUCHER_ATTR_REDEEM) return KERN_NOT_SUPPORTED;
++    if (size || previous_count!=1) return KERN_INVALID_ARGUMENT;
++    task_t task=current_task();
++    if (task==TASK_NULL || !task->audit_token.val[5] || !task->audit_token.val[7]) return KERN_INVALID_CAPABILITY;
++    mach_voucher_attr_value_handle_t old=previous[0];
++    if (command==MACH_VOUCHER_ATTR_REDEEM && old==DTAPE_BANK_DEFAULT_TASK_VALUE) {
++        *value=old; *flags=MACH_VOUCHER_ATTR_VALUE_FLAGS_PERSIST; return KERN_SUCCESS;
++    }
++    if (command!=MACH_VOUCHER_ATTR_SEND_PREPROCESS) {
++        lck_spin_lock(&dtape_bank_lock);
++        struct dtape_bank_task_value *v=dtape_bank_find_handle(old);
++        int owns=v && dtape_bank_owns(v,task);
++        lck_spin_unlock(&dtape_bank_lock);
++        if (!owns) return KERN_INVALID_CAPABILITY;
++        *value=DTAPE_BANK_DEFAULT_TASK_VALUE; *flags=MACH_VOUCHER_ATTR_VALUE_FLAGS_PERSIST;
++        return KERN_SUCCESS;
++    }
++    struct dtape_bank_task_value *candidate=kalloc(sizeof(*candidate));
++    if (!candidate) return KERN_RESOURCE_SHORTAGE;
++    candidate->pid=task->audit_token.val[5];candidate->generation=task->audit_token.val[7];candidate->made=0;
++    lck_spin_lock(&dtape_bank_lock);
++    struct dtape_bank_task_value *v=NULL;
++    if (old==DTAPE_BANK_DEFAULT_TASK_VALUE) {
++        for(v=dtape_bank_values; v && !dtape_bank_owns(v,task); v=v->next) {}
++    } else {
++        v=dtape_bank_find_handle(old);
++        if (!v || !dtape_bank_owns(v,task)) {
++            lck_spin_unlock(&dtape_bank_lock);kfree(candidate,sizeof(*candidate));return KERN_INVALID_CAPABILITY;
++        }
++    }
++    if (!v) { v=candidate;candidate=NULL;v->next=dtape_bank_values;dtape_bank_values=v; }
++    if (v->made==(mach_voucher_attr_value_reference_t)-1) {
++        lck_spin_unlock(&dtape_bank_lock);
++        if(candidate) kfree(candidate,sizeof(*candidate));
++        return KERN_RESOURCE_SHORTAGE;
++    }
++    ++v->made;
++    *value=(mach_voucher_attr_value_handle_t)(uintptr_t)v;
++    lck_spin_unlock(&dtape_bank_lock);
++    if(candidate) kfree(candidate,sizeof(*candidate));
+     return KERN_SUCCESS;
+ }
+ 
+@@ -3331,21 +3408,21 @@
+     mach_voucher_attr_content_size_t *size)
+ {
+     (void)manager;
+-    if (key != MACH_VOUCHER_ATTR_KEY_BANK || count != 1 ||
+-        values[0] != DTAPE_BANK_DEFAULT_TASK_VALUE) return KERN_INVALID_ARGUMENT;
+-    if (*size < MACH_VOUCHER_BANK_CONTENT_SIZE) {
+-        *size = 0;
+-        return KERN_NO_SPACE;
++    if (key!=MACH_VOUCHER_ATTR_KEY_BANK || count!=1) return KERN_INVALID_ARGUMENT;
++    if (*size<MACH_VOUCHER_BANK_CONTENT_SIZE) { *size=0;return KERN_NO_SPACE; }
++    uint32_t pid=0;
++    if(values[0]==DTAPE_BANK_DEFAULT_TASK_VALUE) {
++        task_t task=current_task();if(task!=TASK_NULL)pid=task->audit_token.val[5];
++    } else {
++        lck_spin_lock(&dtape_bank_lock);
++        struct dtape_bank_task_value *v=dtape_bank_find_handle(values[0]);
++        if(v)pid=v->pid;
++        lck_spin_unlock(&dtape_bank_lock);
+     }
+-    /* Match the default-task debug description without creating an account.
+-     * The server's current task is bound to the requesting managed process. */
+-    task_t task = current_task();
+-    if (task == TASK_NULL || task->audit_token.val[5] == 0) return KERN_FAILURE;
+-    int n = snprintf((char *)content, MACH_VOUCHER_BANK_CONTENT_SIZE,
+-        " Bank Context for a pid %d\n", (int)task->audit_token.val[5]);
+-    if (n < 0 || n >= MACH_VOUCHER_BANK_CONTENT_SIZE) return KERN_FAILURE;
+-    *size = (mach_voucher_attr_content_size_t)n + 1;
+-    *command = MACH_VOUCHER_ATTR_BANK_NULL;
++    if(!pid)return KERN_INVALID_CAPABILITY;
++    int n=snprintf((char *)content,MACH_VOUCHER_BANK_CONTENT_SIZE," Bank Context for a pid %d\n",(int)pid);
++    if(n<0 || n>=MACH_VOUCHER_BANK_CONTENT_SIZE)return KERN_FAILURE;
++    *size=(mach_voucher_attr_content_size_t)n+1;*command=MACH_VOUCHER_ATTR_BANK_NULL;
+     return KERN_SUCCESS;
+ }
+ 

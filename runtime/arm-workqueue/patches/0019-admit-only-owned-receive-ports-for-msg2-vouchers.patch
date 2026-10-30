@@ -1,0 +1,42 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -854,7 +854,7 @@
+ /* Experimental ordinary-message subset of the modern packed/vector ABI.
+  * Contract reference: apple-oss-distributions/xnu f6217f891ac0bb64f3d375211650a4c1ff8ca1ea,
+  * osfmk/mach/message.h and ipc/mach_msg.c. No strict-reply, sync override,
+- * nonempty auxiliary data, modern policy/CFI or voucher transfer support.
++ * nonempty auxiliary data, modern policy/CFI or cross-process voucher transfer support.
+  * Admitted bytes/flags/priority go to the existing real Mach backend unchanged;
+  * unsupported combinations fail before port consumption or any buffer writes. */
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+@@ -877,7 +877,7 @@
+ {
+     const uint64_t low_allowed=MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|
+         MACH_RCV_TIMEOUT|MACH_SEND_INTERRUPT|MACH_RCV_INTERRUPT|MACH_RCV_LARGE|
+-        MACH_RCV_LARGE_IDENTITY|MACH_SEND_OVERRIDE;
++        MACH_RCV_LARGE_IDENTITY|MACH_SEND_OVERRIDE|MACH_RCV_VOUCHER;
+     const uint64_t allowed=low_allowed|MSG2_VECTOR|MSG2_MQ_CALL;
+     if ((options & ~allowed) || !(options & (MACH_SEND_MSG|MACH_RCV_MSG)) ||
+         timeout > UINT32_MAX) return MSG2_INVALID_OPTIONS;
+@@ -909,8 +909,19 @@
+             header.msgh_local_port!=(uint32_t)(remote_local>>32) ||
+             header.msgh_voucher_port!=(uint32_t)voucher_id ||
+             header.msgh_id!=(int32_t)(voucher_id>>32)) return MACH_SEND_INVALID_HEADER;
+-        if (header.msgh_voucher_port || MACH_MSGH_BITS_VOUCHER(header.msgh_bits))
+-            return MSG2_INVALID_OPTIONS; /* never skip required BANK preprocessing */
++        if (header.msgh_voucher_port || MACH_MSGH_BITS_VOUCHER(header.msgh_bits)) {
++            /* A receive right is unique: this proves destination ownership in
++             * this actual task's namespace, rather than guessing from a name.
++             * Cross-process/kernel endpoints remain unsupported. The real
++             * backend performs BANK preprocessing/postprocessing and port/ref
++             * transfer; never erase a voucher or its bits. */
++            mach_port_type_t type=0;
++            mach_msg_type_name_t disposition=MACH_MSGH_BITS_VOUCHER(header.msgh_bits);
++            if (!header.msgh_voucher_port ||
++                (disposition!=MACH_MSG_TYPE_COPY_SEND && disposition!=MACH_MSG_TYPE_MOVE_SEND) ||
++                _kernelrpc_mach_port_type_impl(mach_task_self(),header.msgh_remote_port,&type)!=KERN_SUCCESS ||
++                !(type&MACH_PORT_TYPE_RECEIVE)) return MSG2_INVALID_OPTIONS;
++        }
+         uint32_t count=0;
+         if (header.msgh_bits&MACH_MSGH_BITS_COMPLEX) {
+             if (send_size<sizeof(header)+sizeof(count)) return MACH_SEND_MSG_TOO_SMALL;
