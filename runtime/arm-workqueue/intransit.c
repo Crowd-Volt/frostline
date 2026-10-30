@@ -6,7 +6,6 @@
 #include <stdlib.h>
 #include <string.h>
 extern mach_port_t thread_get_special_reply_port(void);
-extern kern_return_t mach_port_kernel_object(mach_port_t,mach_port_t,natural_t*,mach_vm_address_t*);
 extern mach_msg_return_t mach_msg2_internal(void*,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t);
 struct vector {uint64_t data,receive;uint32_t send_size,receive_size;};
 struct packet {mach_msg_header_t h;uint64_t value;};
@@ -18,7 +17,7 @@ int main(int argc,char**argv){if(argc!=3)return 2;nonce=argv[2];setbuf(stdout,NU
  check("carrier-send-right",mach_port_insert_right(mach_task_self(),q,q,MACH_MSG_TYPE_MAKE_SEND)==0);
  check("allocate-target",mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&p)==0);
  check("target-send-right",mach_port_insert_right(mach_task_self(),p,p,MACH_MSG_TYPE_MAKE_SEND)==0);
- natural_t type=999;mach_vm_address_t object=0;kern_return_t kr=mach_port_kernel_object(mach_task_self(),p,&type,&object);
+ natural_t type=999;unsigned object=0;kern_return_t kr=mach_port_kernel_object(mach_task_self(),p,&type,&object);
  printf("transit-class nonce=%s role=ordinary kr=%d type=%u object=%llx\n",nonce,kr,type,(unsigned long long)object);check("real-ordinary-queue-class",kr==0 && type==0);
  type=999;object=0;kr=mach_port_kernel_object(mach_task_self(),mach_host_self(),&type,&object);
  printf("transit-class nonce=%s role=host kr=%d type=%u object=%llx\n",nonce,kr,type,(unsigned long long)object);check("real-kernel-object-class",kr==0 && type!=0 && type!=999);
