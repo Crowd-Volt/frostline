@@ -73,6 +73,7 @@ int main(int argc,char **argv) {
  aux.words[0]=p.nonce;kr=send_aux(&p,&aux,sizeof(aux),MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE);
  printf("aux-strict-send nonce=%s kr=%x\n",argv[2],kr);if(kr)return 6;
  memset(buffer,0x5a,sizeof(buffer));n=poll_packet(kq,port,buffer,sizeof(buffer),1,&event);got=(void*)buffer;
+ printf("aux-strict-receive nonce=%s n=%d status=%x ext1=%llu ext3=%llu value=%llx reply=%u voucher=%u payload=%d\n",argv[2],n,event.fflags,(unsigned long long)event.ext[1],(unsigned long long)event.ext[3],(unsigned long long)got->nonce,got->h.msgh_remote_port,got->h.msgh_voucher_port,valid_aux(got,&event,&aux));
  if(n!=1 || event.fflags || got->nonce!=p.nonce || !got->h.msgh_remote_port || !got->h.msgh_voucher_port || !valid_aux(got,&event,&aux))return 7;
  struct packet answer={{MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE,0),sizeof(answer),got->h.msgh_remote_port,0,0,0x4a80},value+2};
  if(mach_msg(&answer.h,MACH_SEND_MSG,sizeof(answer),0,0,0,0))return 13;
