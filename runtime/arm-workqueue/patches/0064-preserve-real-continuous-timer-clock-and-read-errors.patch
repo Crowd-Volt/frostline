@@ -1,0 +1,105 @@
+--- a/src/linux/timer.c
++++ b/src/linux/timer.c
+@@ -64,6 +64,7 @@
+ #endif
+ 
+ #define LINUX_CLOCK_MONOTONIC 1
++#define LINUX_CLOCK_BOOTTIME 7
+ 
+ #ifndef NDEBUG
+ static char *
+@@ -83,7 +84,7 @@
+ }
+ #endif
+ 
+-static void convert_to_itimerspec(struct itimerspec *dst, uint64_t src, bool oneshot, int fflags)
++static int convert_to_itimerspec(struct itimerspec *dst, uint64_t src, bool oneshot, int fflags)
+ {
+ 	time_t sec, nsec;
+ 	struct timeval now;
+@@ -132,13 +133,15 @@
+ 	{
+ 		dbg_printf("...timer is in Mach-time-units: %llu\n", src);
+ 		if (fflags & NOTE_ABSOLUTE)
+-			if (__builtin_sub_overflow(src, mach_absolute_time(), &src))
++			if (__builtin_sub_overflow(src, (fflags&NOTE_MACH_CONTINUOUS_TIME)?mach_continuous_time():mach_absolute_time(), &src))
+ 				src = 1;
+ 
+ 		mach_timebase_info_data_t timebase;
+-		mach_timebase_info(&timebase);
+-		// the timebase info is in nanoseconds
+-		uint64_t mach_nsec = (src * timebase.numer) / (timebase.denom);
++        if(mach_timebase_info(&timebase)!=KERN_SUCCESS || !timebase.numer || !timebase.denom) {errno=EINVAL;return -1;}
++        /* Round upward so a sub-nanosecond tick cannot disarm/fire early. */
++        __uint128_t ns=((__uint128_t)src*timebase.numer+timebase.denom-1)/timebase.denom;
++        if(ns>UINT64_MAX) {errno=ERANGE;return -1;}
++        uint64_t mach_nsec=(uint64_t)ns;
+ 		sec = mach_nsec / 1000000000;
+ 		nsec = mach_nsec % 1000000000;
+ 	}
+@@ -165,6 +168,7 @@
+     dst->it_value.tv_sec = sec;
+     dst->it_value.tv_nsec = nsec;
+     dbg_printf("%s", itimerspec_dump(dst));
++    return 0;
+ }
+ 
+ int
+@@ -175,8 +179,7 @@
+     ssize_t n;
+ 
+     kevent_int_to_64(&src->kev, dst);
+-    if (ev->events & EPOLLERR)
+-        dst->fflags = 1; /* FIXME: Return the actual timer error */
++    if (ev->events & EPOLLERR) {errno=EIO;return -1;}
+           
+     /* On return, data contains the number of times the
+        timer has been trigered.
+@@ -184,7 +187,8 @@
+     n = read(src->data.pfd, &expired, sizeof(expired));
+     if (n != sizeof(expired)) {
+         dbg_puts("invalid read from timerfd");
+-        expired = 1;  /* Fail gracefully */
++        if(n>=0)errno=EIO;
++        return -1; /* Never manufacture an expiry on a failed timerfd read. */
+     } 
+     dst->data = expired;
+ 
+@@ -200,14 +204,14 @@
+ 
+     kn->kev.flags |= EV_CLEAR;
+ 
+-    tfd = timerfd_create(LINUX_CLOCK_MONOTONIC, 0);
++    tfd = timerfd_create((kn->kev.fflags&NOTE_MACH_CONTINUOUS_TIME)?LINUX_CLOCK_BOOTTIME:LINUX_CLOCK_MONOTONIC, 0);
+     if (tfd < 0) {
+         dbg_printf("timerfd_create(2): %s", strerror(errno));
+         return (-1);
+     }
+     dbg_printf("created timerfd %d", tfd);
+ 
+-    convert_to_itimerspec(&ts, kn->kev.data, kn->kev.flags & EV_ONESHOT, kn->kev.fflags);
++    if(convert_to_itimerspec(&ts, kn->kev.data, kn->kev.flags & EV_ONESHOT, kn->kev.fflags)<0) {__close_for_kqueue(tfd);return -1;}
+     if (timerfd_settime(tfd, 0, &ts, NULL) < 0) {
+         dbg_printf("timerfd_settime(2): %s", strerror(errno));
+         __close_for_kqueue(tfd);
+@@ -234,14 +238,14 @@
+     struct itimerspec ts;
+     int tfd = kn->data.pfd;
+ 
+-    kn->kev.data = kev->data;
++    /* A timerfd's clock is immutable. Reject domain replacement before
++     * changing the live registration; callers may delete and add a new note. */
++    if((kn->kev.fflags^kev->fflags)&NOTE_MACH_CONTINUOUS_TIME) {errno=ENOTSUP;return -1;}
++    if(convert_to_itimerspec(&ts,kev->data?kev->data:1,kev->flags&EV_ONESHOT,kev->fflags)<0)return -1;
++    kn->kev.data = kev->data?kev->data:1;
+     kn->kev.flags = kev->flags;
+     kn->kev.fflags = kev->fflags;
+-
+-    if (!kn->kev.data)
+-        kn->kev.data = 1;
+-
+-    convert_to_itimerspec(&ts, kn->kev.data, kn->kev.flags & EV_ONESHOT, kn->kev.fflags);
++    kn->kev.ext[0]=kev->ext[0];kn->kev.ext[1]=kev->ext[1];
+     if (timerfd_settime(tfd, 0, &ts, NULL) < 0) {
+         dbg_printf("timerfd_settime(2): %s", strerror(errno));
+         return (-1);

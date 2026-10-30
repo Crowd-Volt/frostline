@@ -48,11 +48,16 @@ int main(int argc,char **argv){
  struct event bad=timer;bad.fflags|=0x80000000U;
  if(!apply(&bad,ENOTSUP))return 9;
  if(!apply(&timer,0)||!wait_count(2))return 10;
+ /* A live timerfd cannot switch clock domains: refusal keeps its deadline. */
+ atomic_store(&deadline,mach_continuous_time()+ticks);timer.data=(int64_t)atomic_load(&deadline);
+ if(!apply(&timer,0))return 14;
+ struct event domain=timer;domain.fflags^=NOTE_MACH_CONTINUOUS_TIME;
+ if(!apply(&domain,ENOTSUP)||!wait_count(3))return 15;
  /* Cancellation must prevent the pending real clock deadline from firing. */
  atomic_store(&deadline,mach_continuous_time()+ticks*3);timer.data=(int64_t)atomic_load(&deadline);
  if(!apply(&timer,0))return 11;
  struct event cancel=timer;cancel.flags=EV_DELETE;cancel.fflags=0;cancel.data=0;memset(cancel.ext,0,sizeof(cancel.ext));
  if(!apply(&cancel,0))return 12;
- usleep(400000);if(atomic_load(&deliveries)!=2)return 13;
- printf("native-timer-complete nonce=%s real-expiries=2 rearm=1 unknown-modifier-refused=1 cancel-no-event=1 data-arena-unchanged=1\n",nonce);return 0;
+ usleep(400000);if(atomic_load(&deliveries)!=3)return 13;
+ printf("native-timer-complete nonce=%s real-expiries=3 rearm=1 unknown-modifier-refused=1 cancel-no-event=1 data-arena-unchanged=1\n",nonce);return 0;
 }

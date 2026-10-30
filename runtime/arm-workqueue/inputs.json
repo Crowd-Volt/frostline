@@ -379,6 +379,18 @@
       "repo": "src/external/xnu",
       "sha256": "e157a81b38ed42b087dd115025cc7d100eea33834df345d6e81b3e3fb7dd8bea",
       "reason": "Optional bounded logging of genuine negative kevent_qos/id calls and their postcall records, plus saved native trap registers. Original arguments, returns, flags, refusals and signal contexts remain unchanged; no new event support or UI credit."
+    },
+    {
+      "file": "patches/0063-route-bounded-real-timer-events-through-workloops.patch",
+      "repo": "src/external/xnu",
+      "sha256": "cca2dce8c891d25c254eeee3303a35ebbe6d16c9ed416313a4b1bce4eef820df",
+      "reason": "Admit measured one-shot absolute Mach timers through the actual per-workloop native kqueue, with filter+ident+udata binding and real expiry/cancel/rearm. Timer events consume no Mach data-arena bytes. Unknown modifiers/filters remain refused; no power/coalescing/suspend parity claim."
+    },
+    {
+      "file": "patches/0064-preserve-real-continuous-timer-clock-and-read-errors.patch",
+      "repo": "src/external/libkqueue",
+      "sha256": "5bce0a655998cac61447fa51e3c7a38c8186ccc87ce2698639fef8deadc2fa46",
+      "reason": "Use actual mach_continuous_time for continuous absolute deadlines and Linux CLOCK_BOOTTIME timerfds. Preserve leeway metadata while choosing exact-deadline delivery within its allowance. Check timebase/overflow, refuse live clock-domain replacement before mutation, and propagate failed timerfd reads instead of fabricated expiry counts. Suspend/power parity remains unmeasured."
     }
   ],
   "source_headers": [
@@ -462,7 +474,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "d54d72c909798ca9e1f06634eb549ad87a8f7fbb4306381f7005a9e1abaa41b2"
+      "after_sha256": "61644236a6789dbc9ea67d17685e54a560d7e526fada1c212a70222c04019175"
     },
     {
       "repo": "src/external/libpthread",
@@ -667,6 +679,12 @@
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c",
       "before_sha256": "aef2a196dd8cf4887458b4cb9862a44034989b939c98a1896f4cc9143176d4de",
       "after_sha256": "9e663faaa831724df2f1da4562f4433de7e9d27cd44ecae794ca58f670a1edab"
+    },
+    {
+      "repo": "src/external/libkqueue",
+      "path": "src/linux/timer.c",
+      "before_sha256": "96e6c5ed52e9a0a1fab4b6d20ac91d5ef3cba1b7e4200ec60715f867a3a2ea82",
+      "after_sha256": "0cf7fec1eca43a55b5aa7e3b58ede50bc212574e8e2cbcb8f9a6e4082945cbb0"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported.",
@@ -724,5 +742,19 @@
         "sha256": "90fff2eccfbf24bd71e819549bc312704960d86d30f2f4d79731937f6140ed58"
       }
     ]
+  },
+  "workloop_timer_contract": {
+    "kind": "bounded-real-one-shot-absolute-Mach-timer",
+    "observed_fflags": "0x198 = NOTE_ABSOLUTE | NOTE_MACHTIME | NOTE_MACH_CONTINUOUS_TIME | NOTE_LEEWAY",
+    "observed_flags": "EV_ADD | EV_ENABLE | EV_ONESHOT",
+    "clocks": "mach_absolute_time with Linux MONOTONIC; mach_continuous_time with Linux BOOTTIME; converted relative intervals at arming",
+    "leeway": "Original flag and ext[1] retained; exact-deadline delivery chooses zero of the permitted leeway; no coalescing/power parity claim",
+    "binding": "Real native knote indexed by filter, identifier and unchanged udata; source QoS retained",
+    "refused": "Unknown modifiers/filters, nononeshot or non-Mach absolute additions, unbound udata replacement, active clock-domain replacement; unsupported contracts remain errors",
+    "tests": [
+      "workloop_timer_native.py",
+      "workloop_timer.py"
+    ],
+    "unpassed": "Host suspend/resume and power-management behavior, general Darwin timer parity, and any app/UI qualification"
   }
 }

@@ -1,0 +1,123 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -152,7 +152,7 @@
+  * wakes actual native threads; owner discovery binds real current-task threads.
+  * Darwin turnstile priority inheritance remains unsupported.
+  * Mach-port filters use an actual per-workloop kqueue and serialized worker
+- * delivery. Other native filters, stack data and QoS inheritance are unsupported.
++ * delivery. One-shot absolute Mach timers also use real timerfds; other native filters, stack data and QoS inheritance are unsupported.
+  * PTHREAD_FEATURE_WORKLOOP announces these direct requests, so clients register
+  * their real workloop callback; it does not assert full Darwin workloop parity. */
+ #ifndef VARIANT_DYLD
+@@ -179,7 +179,7 @@
+     int request_ready,request_started;
+     os_unfair_lock native_gate;
+     unsigned char *native_data;
+-    struct {int used;uint64_t ident,udata;uint32_t qos;} ports[32];
++    struct {int used;uint64_t ident,udata;uint32_t qos;int16_t filter;} native_notes[32];
+ };
+ static struct wl_record workloops[WL_LIMIT];
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+@@ -368,7 +368,7 @@
+     if(w->enabled) {w->pending=1;wl_request_signal(w);}
+     return 0;
+ }
+-/* Every event is obtained from the existing Mach-port filter. A workloop has
++/* Every event is obtained from a real Mach-port or bounded timer filter. A workloop has
+  * one active callback across its thread requests and native-port event pump;
+  * received-message storage therefore remains live until callback return. */
+ static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,int n,int claimed) {
+@@ -411,13 +411,15 @@
+         struct kevent_qos_s *events,int n) {
+     for(int i=0;i<n;i++) {
+         from64(&raw[i],&events[i]);int found=0;
+-        for(int j=0;j<32;j++)if(w->ports[j].used && w->ports[j].ident==raw[i].ident && w->ports[j].udata==raw[i].udata) {
+-            events[i].qos=w->ports[j].qos;found=1;break;
+-        }
+-        if(!found || events[i].filter!=EVFILT_MACHPORT)return EIO;
+-        uint64_t extra[2];
+-        if(darling_kqueue_event_metadata(&raw[i],extra))return EIO;
+-        events[i].ext[2]=extra[0];events[i].ext[3]=extra[1];
++        for(int j=0;j<32;j++)if(w->native_notes[j].used && w->native_notes[j].ident==raw[i].ident && w->native_notes[j].filter==raw[i].filter && w->native_notes[j].udata==raw[i].udata) {
++            events[i].qos=w->native_notes[j].qos;found=1;break;
++        }
++        if(!found || (events[i].filter!=EVFILT_MACHPORT && events[i].filter!=EVFILT_TIMER))return EIO;
++        if(events[i].filter==EVFILT_MACHPORT) {
++            uint64_t extra[2];
++            if(darling_kqueue_event_metadata(&raw[i],extra))return EIO;
++            events[i].ext[2]=extra[0];events[i].ext[3]=extra[1];
++        }
+     }
+     return 0;
+ }
+@@ -448,10 +450,19 @@
+     }
+ }
+ /* Called with wl_lock. This does not turn an error into a readiness event. */
+-static int wl_port_change(uint64_t id,struct kevent_qos_s *e) {
++static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+         EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
+-    if(e->filter!=EVFILT_MACHPORT || e->xflags)return ENOTSUP;
++    if((e->filter!=EVFILT_MACHPORT && e->filter!=EVFILT_TIMER) || e->xflags)return ENOTSUP;
++    if(e->filter==EVFILT_TIMER) {
++        /* Measured workloop timer subset: one-shot absolute Mach deadlines,
++         * uptime or continuous clock, with optional leeway. Exact-deadline
++         * delivery uses zero of the allowed leeway; no coalescing/power claim. */
++        unsigned timer_flags=NOTE_ABSOLUTE|NOTE_MACHTIME|NOTE_MACH_CONTINUOUS_TIME|NOTE_LEEWAY;
++        if(e->fflags&~timer_flags || e->ext[0] || e->ext[2] || e->ext[3])return ENOTSUP;
++        if((e->flags&EV_ADD) && (!(e->flags&EV_ONESHOT) ||
++           (e->fflags&(NOTE_ABSOLUTE|NOTE_MACHTIME))!=(NOTE_ABSOLUTE|NOTE_MACHTIME)))return ENOTSUP;
++    }
+     if(e->flags&~allowed)return EINVAL;
+     unsigned pp=e->qos,bits=pp&_PTHREAD_PRIORITY_QOS_CLASS_MASK;
+     if(pp && (!_pthread_priority_has_qos(pp) || (bits&(bits-1))))return ERANGE;
+@@ -463,10 +474,10 @@
+     }
+     int slot=-1,empty=-1;
+     for(int i=0;i<32;i++) {
+-        if(!w->ports[i].used && empty<0)empty=i;
+-        if(w->ports[i].used && w->ports[i].ident==e->ident)slot=i;
+-    }
+-    if(slot>=0 && w->ports[slot].udata!=e->udata)return ENOTSUP;
++        if(!w->native_notes[i].used && empty<0)empty=i;
++        if(w->native_notes[i].used && w->native_notes[i].ident==e->ident && w->native_notes[i].filter==e->filter)slot=i;
++    }
++    if(slot>=0 && w->native_notes[slot].udata!=e->udata)return ENOTSUP;
+     if(slot<0) {
+         if(!(e->flags&EV_ADD))return ENOENT;
+         if(empty<0)return ENOSPC;slot=empty;
+@@ -484,11 +495,11 @@
+     if(ret<0)return -ret;
+     if(ret && (!(out.flags&EV_ERROR) || out.ident!=in.ident || out.filter!=in.filter))return EIO;
+     if(ret && out.data)return (int)out.data;
+-    if(e->flags&EV_DELETE)w->ports[slot].used=0;
++    if(e->flags&EV_DELETE)w->native_notes[slot].used=0;
+     else {
+-        uint32_t qos=pp?pp:(w->ports[slot].used?w->ports[slot].qos:0x8ff);
+-        w->ports[slot].used=1;w->ports[slot].ident=e->ident;
+-        w->ports[slot].udata=e->udata;w->ports[slot].qos=qos;
++        uint32_t qos=pp?pp:(w->native_notes[slot].used?w->native_notes[slot].qos:0x8ff);
++        w->native_notes[slot].used=1;w->native_notes[slot].ident=e->ident;w->native_notes[slot].filter=e->filter;
++        w->native_notes[slot].udata=e->udata;w->native_notes[slot].qos=qos;
+     }
+     return 0;
+ }
+@@ -553,7 +564,7 @@
+     struct kevent_qos_s input[CHANGE_LIMIT],output[CHANGE_LIMIT];
+     if(nchanges && wl_copy(input,(void *)changes,nchanges*sizeof(*input),0))return -EFAULT;
+     if(data_out || data_size)for(int i=0;i<nchanges;i++)
+-        if(input[i].filter!=EVFILT_WORKLOOP && input[i].filter!=EVFILT_MACHPORT)return -ENOTSUP;
++        if(input[i].filter!=EVFILT_WORKLOOP && input[i].filter!=EVFILT_MACHPORT && input[i].filter!=EVFILT_TIMER)return -ENOTSUP;
+     /* A blocking registration is the final change, as in kevent_register's
+      * continuation path. Reject unsupported multi-wait batches before changes. */
+     for(int i=0;i<nchanges;i++)if(input[i].filter==EVFILT_WORKLOOP &&
+@@ -575,7 +586,7 @@
+         pthread_detach(thread);wl_pump_started=1;
+     }
+     for(int i=0;i<nchanges;i++) {
+-        int err=input[i].filter==EVFILT_MACHPORT?wl_port_change(id,&input[i]):wl_change(id,&input[i],&waiter);
++        int err=(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER)?wl_native_change(id,&input[i]):wl_change(id,&input[i],&waiter);
+         if(err || (input[i].flags&EV_RECEIPT)) {
+             if(count==nevents) {failure=err?err:ENOBUFS;goto unlock;}
+             output[count]=input[i];output[count].flags=EV_ERROR;output[count++].data=err;
