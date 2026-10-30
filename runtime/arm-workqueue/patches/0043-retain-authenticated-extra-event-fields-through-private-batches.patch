@@ -1,0 +1,61 @@
+--- a/src/linux/machport.c
++++ b/src/linux/machport.c
+@@ -36,12 +36,20 @@
+ 
+ /* A per-call, per-thread forward-growing data arena. The actual receiver
+  * copies messages here; no payload or successful receive is manufactured. */
+-static __thread struct { unsigned char *next; size_t remaining; int active; } data_arena;
++/* The legacy kevent64 ABI has only two ext words. Keep the additional
++ * genuine reply metadata in the same thread/call until its modern consumer
++ * decodes the returned legacy batch. No cross-call or message-ID cache. */
++struct darling_event_metadata { struct kevent64_s event; uint64_t ext[2]; unsigned used; };
++static __thread struct {
++    unsigned char *next;size_t remaining;int active,completed;
++    unsigned count;struct darling_event_metadata metadata[64];
++} data_arena;
+ __attribute__((visibility("hidden"))) int
+ darling_kqueue_data_begin(void *base, size_t bytes)
+ {
+     if (data_arena.active || (!base && bytes) || (uintptr_t)base>UINTPTR_MAX-bytes) return -1;
+     data_arena.next=base;data_arena.remaining=bytes;data_arena.active=1;
++    data_arena.completed=0;data_arena.count=0;
+     return 0;
+ }
+ __attribute__((visibility("hidden"))) size_t
+@@ -49,9 +57,23 @@
+ {
+     if (!data_arena.active) return (size_t)-1;
+     size_t left=data_arena.remaining;
+-    data_arena.next=NULL;data_arena.remaining=0;data_arena.active=0;
++    data_arena.next=NULL;data_arena.remaining=0;data_arena.active=0;data_arena.completed=1;
+     return left;
+ }
++__attribute__((visibility("hidden"))) int
++darling_kqueue_event_metadata(const struct kevent64_s *event,uint64_t extra[2]) {
++    if(data_arena.active || !data_arena.completed)return -1;
++    for(unsigned i=0;i<data_arena.count;i++) {
++        struct darling_event_metadata *m=&data_arena.metadata[i];const struct kevent64_s *e=&m->event;
++        if(!m->used && e->ident==event->ident && e->filter==event->filter &&
++            e->udata==event->udata && e->fflags==event->fflags && e->data==event->data &&
++            e->ext[0]==event->ext[0] && e->ext[1]==event->ext[1]) {
++            extra[0]=m->ext[0];extra[1]=m->ext[1];m->used=1;return 0;
++        }
++    }
++    return -1;
++}
++
+ 
+ int
+ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+@@ -133,6 +155,11 @@
+     /* MACH_RCV_TOO_LARGE retains the real message and consumes no arena bytes.
+      * Explicit per-knote receive buffers are separate and leave this arena alone. */
+ 
++    if(data_arena.active) {
++        if(data_arena.count>=64) {errno=EOVERFLOW;return -1;}
++        struct darling_event_metadata *m=&data_arena.metadata[data_arena.count++];
++        m->event=*dst;m->ext[0]=reply.kev.ext[2];m->ext[1]=reply.kev.ext[3];m->used=0;
++    }
+     return (0);
+ }
+ 

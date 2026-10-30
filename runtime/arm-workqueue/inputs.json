@@ -259,6 +259,18 @@
       "repo": "src/external/libkqueue",
       "sha256": "5823528b5476ed5e1a6db4d72897144058cf7f973be22f2fc6baa02bcbcc2aae",
       "reason": "Bounded genuine auxiliary send and linear kqueue receive: message-owned allocation, original rights/strict/sync/queueing, exact payload and ext3/capacity accounting. Modern direct auxiliary receive remains unsupported."
+    },
+    {
+      "file": "patches/0043-retain-authenticated-extra-event-fields-through-private-batches.patch",
+      "repo": "src/external/libkqueue",
+      "sha256": "73c009a1437a22ce8ae4b3e1c41a27f5efd21de645b546f8a8484f6f22ac06c2",
+      "reason": "Keep actual extra Mach-port event words in a bounded per-thread/per-call batch and restore them after exact returned-event matching. The public kevent64 ABI stays unchanged; no fabricated metadata or cross-call message cache."
+    },
+    {
+      "file": "patches/0044-restore-full-workloop-event-metadata-from-real-replies.patch",
+      "repo": "src/external/xnu",
+      "sha256": "ec0625e7786ebb519053d387ac53a95731f4978d19abc3496700b90c33c67ff8",
+      "reason": "Keep actual extra Mach-port event words in a bounded per-thread/per-call batch and restore them after exact returned-event matching. The public kevent64 ABI stays unchanged; no fabricated metadata or cross-call message cache."
     }
   ],
   "source_headers": [
@@ -342,7 +354,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "9fae693d6208e967ed98499bd0a46a2597ee46fbd7bcdbd0737c4863f585b360"
+      "after_sha256": "d5b107bc2e7b77df51030fe62896b6f5b3a763ad01e3fdee99fa8fa1477c8302"
     },
     {
       "repo": "src/external/libpthread",
@@ -468,7 +480,7 @@
       "repo": "src/external/libkqueue",
       "path": "src/linux/machport.c",
       "before_sha256": "5a3f919d0d2e4752fb01dc2ed70523d8e543ec2b5b9c84168dc35b39ac87661f",
-      "after_sha256": "16eee1a2ece9cc72f9cee07195f84e309bb1508e23ec5b1b80552b3f9cb7ee93"
+      "after_sha256": "2a05dd7b2e38492e9a28c5a9583a32605813485d479e231bab4f656c56957c8d"
     },
     {
       "repo": "src/external/darlingserver",

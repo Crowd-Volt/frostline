@@ -17,18 +17,29 @@ _Static_assert(sizeof(struct vector)==24 && sizeof(struct auxiliary)==40,"pinned
 static uint64_t pack(uint32_t a,uint32_t b){return a|((uint64_t)b<<32);}
 static mach_msg_return_t send_aux(struct packet *p,struct auxiliary *aux,uint32_t n,uint64_t low) {
  struct vector v[2]={{(uintptr_t)p,0,sizeof(*p),0},{(uintptr_t)aux,0,n,0}};
- return mach_msg2_internal(v,(1ULL<<32)|(1ULL<<34)|MACH_SEND_MSG|MACH_SEND_TIMEOUT|low,
+ return mach_msg2_internal(v,(1ULL<<32)|(1ULL<<34)|MACH_SEND_MSG|MACH_SEND_TIMEOUT|MACH_SEND_OVERRIDE|low,
   pack(p->h.msgh_bits,2),pack(p->h.msgh_remote_port,p->h.msgh_local_port),
   pack(p->h.msgh_voucher_port,p->h.msgh_id),0,pack(0,0x44ff00),0);
 }
-static int poll_packet(int kq,mach_port_t port,void *buffer,unsigned capacity,int strict,struct kevent64_s *event) {
- struct kevent64_s change={.ident=port,.filter=EVFILT_MACHPORT,.flags=EV_ADD|EV_ENABLE|EV_CLEAR,
-  .fflags=MACH_RCV_MSG|MACH_RCV_LARGE|MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AV),
-  .ext={(uintptr_t)buffer,capacity}};
+struct qevent {uint64_t ident;int16_t filter;uint16_t flags;int32_t qos;uint64_t udata;uint32_t fflags,xflags;int64_t data;uint64_t ext[4];};
+_Static_assert(sizeof(struct qevent)==72,"actual kevent_qos ABI");
+extern int runtime_kevent_id(uint64_t,const struct qevent*,int,struct qevent*,int,void*,size_t*,unsigned) __asm__("_kevent_id");
+struct config {uint32_t flags,version;void(*kevent_cb)(void**,int*);void(*workloop_cb)(uint64_t*,void**,int*);void(*workq_cb)(unsigned long);uint64_t queue_serialno_offs,queue_label_offs;};
+extern int pthread_workqueue_setup(struct config*,size_t);
+static void wrong_k(void **p,int *n){_exit(70);}static void wrong_q(unsigned long p){_exit(71);}
+static void unexpected(uint64_t *id,void **p,int *n){_exit(72);}
+static uint64_t workloop_id,token;
+static int poll_packet(int unused,mach_port_t port,void *buffer,unsigned capacity,int strict,struct qevent *event) {
+ (void)unused;
+ struct qevent change={.ident=port,.filter=EVFILT_MACHPORT,.flags=EV_ENABLE|EV_DISPATCH|0x100,
+  .qos=0x8ff,.udata=token,
+  .fflags=MACH_RCV_MSG|MACH_RCV_LARGE|MACH_RCV_LARGE_IDENTITY|MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AV)};
  if(strict)change.fflags|=MACH_RCV_VOUCHER|MACH_MSG_STRICT_REPLY;
- struct timespec zero={0};return kevent64(kq,&change,1,event,1,KEVENT_FLAG_IMMEDIATE,&zero);
+ size_t left=capacity;int n=runtime_kevent_id(workloop_id,&change,1,event,1,buffer,&left,0x20401);
+ if(n==1 && event->fflags==0 && (event->ext[1]+event->ext[3]>capacity || left!=capacity-event->ext[1]-event->ext[3]))return -99;
+ return n;
 }
-static int valid_aux(struct packet *p,const struct kevent64_s *event,const struct auxiliary *sent) {
+static int valid_aux(struct packet *p,const struct qevent *event,const struct auxiliary *sent) {
  mach_msg_trailer_t *trailer=(void*)((char*)p+((p->h.msgh_size+3)&~3U));
  if(event->ext[1]!=p->h.msgh_size+trailer->msgh_trailer_size || event->ext[3]!=sizeof(*sent))return 0;
  struct auxiliary aux;memcpy(&aux,(char*)p+event->ext[1],sizeof(aux));
@@ -36,11 +47,16 @@ static int valid_aux(struct packet *p,const struct kevent64_s *event,const struc
 }
 int main(int argc,char **argv) {
  if(argc!=3)return 2;setbuf(stdout,NULL);uint64_t value=strtoull(argv[2],NULL,16);mach_port_t port=0;
+ token=value;workloop_id=value|0x100000000ULL;
+ struct config cfg={.version=2,.kevent_cb=wrong_k,.workloop_cb=unexpected,.workq_cb=wrong_q};
+ if(pthread_workqueue_setup(&cfg,sizeof(cfg)))return 18;
  if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port) || mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND))return 10;
  struct packet p={{MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0),sizeof(p),port,0,0,0x4a70},value};
  struct auxiliary aux={0xdeadbeef,0xfeedbeef,{value,value^0x1234,value+1,~value}};
- _Alignas(16) unsigned char buffer[2048];memset(buffer,0x5a,sizeof(buffer));int kq=kqueue();struct kevent64_s event={0};
- if(kq<0 || poll_packet(kq,port,buffer,sizeof(buffer),0,&event)!=0)return 11;
+ _Alignas(16) unsigned char buffer[2048];memset(buffer,0x5a,sizeof(buffer));int kq=0;struct qevent event={0};
+ struct qevent change={.ident=port,.filter=EVFILT_MACHPORT,.flags=EV_ADD|EV_DISABLE|EV_DISPATCH|0x300,
+  .qos=0x8ff,.udata=token,.fflags=MACH_RCV_MSG|MACH_RCV_LARGE|MACH_RCV_LARGE_IDENTITY|MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AV)};
+ if(runtime_kevent_id(workloop_id,&change,1,&event,1,NULL,NULL,0x403))return 11;
  mach_msg_return_t kr=send_aux(&p,&aux,sizeof(aux),0);printf("aux-send nonce=%s kr=%x\n",argv[2],kr);if(kr)return 3;
  int n=poll_packet(kq,port,buffer,64,0,&event);
  printf("aux-small-buffer nonce=%s n=%d status=%x ext1=%llu ext3=%llu\n",argv[2],n,event.fflags,(unsigned long long)event.ext[1],(unsigned long long)event.ext[3]);
@@ -69,11 +85,13 @@ int main(int argc,char **argv) {
  printf("aux-refusals nonce=%s bad=%x small=%x large=%x\n",argv[2],bad,small,large);
  if(bad!=MACH_SEND_INVALID_DATA || small!=(mach_msg_return_t)0x10000018 || large!=(mach_msg_return_t)0x10000013 || memcmp(&p,&saved,sizeof(p)))return 8;
  if(poll_packet(kq,port,buffer,sizeof(buffer),1,&event)!=0)return 15;
- close(kq);
+
  /* A legacy receiver has no aux destination: canonical backward compatibility. */
- p.h.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0);p.h.msgh_local_port=0;p.h.msgh_voucher_port=0;p.nonce=value+3;
+ mach_port_t legacy=0;
+ if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&legacy) || mach_port_insert_right(mach_task_self(),legacy,legacy,MACH_MSG_TYPE_MAKE_SEND))return 19;
+ p.h.msgh_remote_port=legacy;p.h.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0);p.h.msgh_local_port=0;p.h.msgh_voucher_port=0;p.nonce=value+3;
  if(send_aux(&p,&aux,sizeof(aux),0))return 16;
- memset(buffer,0x5a,sizeof(buffer));kr=mach_msg((void*)buffer,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof(buffer),port,1000,0);
+ memset(buffer,0x5a,sizeof(buffer));kr=mach_msg((void*)buffer,MACH_RCV_MSG|MACH_RCV_TIMEOUT,0,sizeof(buffer),legacy,1000,0);
  if(kr || ((struct packet*)buffer)->nonce!=value+3)return 17;
  printf("aux-complete nonce=%s strict-sync-voucher-real-reply=1 invalid-inputs-refused=1 queue-not-consumed-by-refusals=1 legacy-receiver-contract=1\n",argv[2]);return 0;
 }
