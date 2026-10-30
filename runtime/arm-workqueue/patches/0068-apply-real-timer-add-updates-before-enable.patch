@@ -1,0 +1,24 @@
+--- a/src/common/kevent.c
++++ b/src/common/kevent.c
+@@ -170,6 +170,21 @@
+         }
+     }
+ 
++    /* EV_ADD|EV_ENABLE updates an existing ordinary timer before enabling;
++     * an enable-only branch would silently retain its old deadline and udata.
++     * Keep the complete original request and publish udata only on success. */
++    if (src->filter == EVFILT_TIMER && (src->flags & EV_ADD) &&
++        !(src->flags & EV_DELETE) && !(kn->kn_flags & KNFL_DEFER_DELETE)) {
++        rv = filt->kn_modify(filt, kn, src);
++        if (rv < 0) return rv;
++        kn->kev.udata = src->udata;
++        if (src->flags & EV_DISABLE) {
++            kn->kev.flags |= EV_DISABLE;
++            return filt->kn_disable(filt, kn);
++        }
++        return 0; /* kn_modify armed the actual timerfd at the new deadline */
++    }
++
+     /* XNU filt_machporttouch updates the saved receive parameters on an
+      * enable/disable as well as EV_ADD. Apply the real modification before
+      * changing epoll readiness; errors remain errors with no fabricated event. */

@@ -26,11 +26,11 @@ static void delivered(uint64_t *id,void **p,int *n){
    .ext={0,(uintptr_t)&actual_word,UINT64_MAX,actual_word^1}};
   printf("workloop-return-change nonce=%s kind=stale expected=%llx actual=%llx\n",nonce,(unsigned long long)e->ext[3],(unsigned long long)actual_word);
  }else if(step==1){
-  if(!(e->flags&EV_ERROR)||e->data!=ESTALE||e->ext[3]!=actual_word||e->ext[1]!=(uintptr_t)&actual_word)_exit(74);
+  if(!(e->flags&EV_ERROR)||!(e->flags&EV_DISABLE)||e->data!=ESTALE||e->ext[3]!=actual_word||e->ext[1]!=(uintptr_t)&actual_word)_exit(74);
   printf("workloop-return-error nonce=%s kind=stale errno=%lld actual=%llx\n",nonce,(long long)e->data,(unsigned long long)e->ext[3]);
   *e=(struct event){.ident=loop,.filter=-17,.flags=EV_DISABLE,.qos=0x8ff,.udata=token,.fflags=0x80000001U};
  }else if(step==2){
-  if(!(e->flags&EV_ERROR)||e->data!=ENOTSUP||e->fflags!=0x80000001U)_exit(75);
+  if(!(e->flags&EV_ERROR)||!(e->flags&EV_DISABLE)||e->data!=ENOTSUP||e->fflags!=0x80000001U)_exit(75);
   printf("workloop-return-error nonce=%s kind=unsupported errno=%lld\n",nonce,(long long)e->data);*n=0;
  }else _exit(76);
  fflush(stdout);atomic_store(&stage,step+1);

@@ -1,0 +1,60 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -387,20 +387,27 @@
+     struct wq_kevent_data delivery={.events=batch.events,.nevents=n,
+         .capacity=DARLING_WQ_KEVENT_MAX,.workloop_id=w->id};
+     os_unfair_lock_lock(&wl_lock);w->delivery=&delivery;os_unfair_lock_unlock(&wl_lock);
+-    long rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,priority);
+-    if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
+-    sem_down(&delivery.sem,-1);
+-    if(delivery.nevents) {
++    /* kevent_workq_internal returns actual registration errors to the
++     * workloop callback. In particular ESTALE carries the newly read word;
++     * userspace must decide how to reactivate, rather than us hiding it. */
++    for(unsigned round=0;;round++) {
++        if(round==32) {__simple_printf("workloop callback error continuation limit\n");__simple_abort();}
++        __atomic_store_n(&delivery.servicer,0,__ATOMIC_RELEASE);
++        long rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,priority);
++        if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
++        sem_down(&delivery.sem,-1);
++        if(!delivery.nevents)break;
+         struct kevent_qos_s errors[DARLING_WQ_KEVENT_MAX];
+         rc=sys_kevent_id(w->id,batch.events,delivery.nevents,errors,DARLING_WQ_KEVENT_MAX,NULL,NULL,WL_FLAGS);
+-        if(rc) {
+-            __simple_printf("workloop callback changes refused: %ld\n",rc);
+-            if(rc>0 && rc<=DARLING_WQ_KEVENT_MAX)for(int i=0;i<rc;i++)
+-                __simple_printf("workloop error id=%llx ident=%llx flags=%x fflags=%x error=%ld addr=%llx value=%llx\n",
+-                    w->id,errors[i].ident,errors[i].flags,errors[i].fflags,
+-                    errors[i].data,errors[i].ext[1],errors[i].ext[3]);
+-            __simple_abort();
+-        }
++        if(rc<0 || rc>DARLING_WQ_KEVENT_MAX) {
++            __simple_printf("workloop callback changes failed: %ld\n",rc);__simple_abort();
++        }
++        if(!rc)break;
++        for(int i=0;i<rc;i++) {
++            if(!(errors[i].flags&EV_ERROR))__simple_abort();
++            batch.events[i]=errors[i];
++        }
++        delivery.nevents=(int)rc;
+     }
+     os_unfair_lock_lock(&wl_lock);
+     w->delivery=NULL;w->active=0;
+@@ -589,7 +596,7 @@
+         int err=(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER)?wl_native_change(id,&input[i]):wl_change(id,&input[i],&waiter);
+         if(err || (input[i].flags&EV_RECEIPT)) {
+             if(count==nevents) {failure=err?err:ENOBUFS;goto unlock;}
+-            output[count]=input[i];output[count].flags=EV_ERROR;output[count++].data=err;
++            output[count]=input[i];output[count].flags|=EV_ERROR;output[count++].data=err;
+         }
+     }
+     w=wl_find(id);
+@@ -627,7 +634,7 @@
+         } else error=wl_sync_wait(waiter);
+         if(error) {
+             if(count==nevents)return -error;
+-            output[count]=input[nchanges-1];output[count].flags=EV_ERROR;
++            output[count]=input[nchanges-1];output[count].flags|=EV_ERROR;
+             output[count++].data=error;
+         }
+     }

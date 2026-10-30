@@ -397,6 +397,24 @@
       "file": "patches/0065-observe-returned-kevent-error-records.patch",
       "sha256": "bd0fc9a487f62ab6b60e89d1bcf32f78b3293ea67679e285580132140d2dd42c",
       "reason": "Opt-in bounded postcall tracing also records genuine returned EV_ERROR records, not only negative syscall results. Original arguments/call/result unchanged; aliased records are explicitly postcall observations."
+    },
+    {
+      "repo": "src/external/xnu",
+      "file": "patches/0066-forward-real-workloop-callback-return-errors.patch",
+      "sha256": "6cbf4f542220b896ef255bf4ede780073840d647409265227628f4f89eaefe2b",
+      "reason": "Return genuine callback change EV_ERROR records, including ESTALE and its actual current word, to the real libpthread/libdispatch callback. Preserve original flags; no error swallowed or converted to success. Serialize up to32 real continuation rounds before explicit fatal refusal."
+    },
+    {
+      "repo": "src/external/xnu",
+      "file": "patches/0067-update-ordinary-workloop-timer-bindings.patch",
+      "sha256": "1936db6c7978eb199a2ee101d40a8b5933ab7d6188e25406fea290a23c88dcac",
+      "reason": "A successful ordinary timer EV_ADD may replace udata, matching the actual native knote update. Timer udata-specific multiplexing and other unsupported binding changes still refuse; optional bounded trace retains both values. Decode real received-event bindings while holding the shared native gate, so concurrent rearm cannot substitute metadata after the read; no inverse wl_lock acquisition."
+    },
+    {
+      "repo": "src/external/libkqueue",
+      "file": "patches/0068-apply-real-timer-add-updates-before-enable.patch",
+      "sha256": "6d1b424c9b9536306371f72b36d1d8a1eb6acd51d3b5cedb904eb9451b2c14d8",
+      "reason": "Apply full existing-timer EV_ADD|EV_ENABLE through its real modification, preserving original flags/deadline/udata; update udata only after successful native modification. EV_DISABLE still disarms the actual timerfd. Other filters unchanged."
     }
   ],
   "source_headers": [
@@ -480,7 +498,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "832f7e96b3fb1acbf89424726d08107b522b89ca3225513d5305176f484195ea"
+      "after_sha256": "05ebc8ce3b11cde2c78fd141460b822a25e184260c2bc06f7294eabaed56e707"
     },
     {
       "repo": "src/external/libpthread",
@@ -672,7 +690,7 @@
       "repo": "src/external/libkqueue",
       "path": "src/common/kevent.c",
       "before_sha256": "4c34ea1e894580dc80e8f4430d2f2910554cfca195d6848e603478ef7d4a100a",
-      "after_sha256": "e2db6b713dba42240c59b08db4c3b45790a6f94fc8186a5af1bf0df232ea0521"
+      "after_sha256": "d0bdcdeedb92ca696b59b6c2f105af77f461fbe693e875f4e57aa678a0af84af"
     },
     {
       "repo": "src/external/darlingserver",
@@ -755,12 +773,20 @@
     "observed_flags": "EV_ADD | EV_ENABLE | EV_ONESHOT",
     "clocks": "mach_absolute_time with Linux MONOTONIC; mach_continuous_time with Linux BOOTTIME; converted relative intervals at arming",
     "leeway": "Original flag and ext[1] retained; exact-deadline delivery chooses zero of the permitted leeway; no coalescing/power parity claim",
-    "binding": "Real native knote indexed by filter, identifier and unchanged udata; source QoS retained",
-    "refused": "Unknown modifiers/filters, nononeshot or non-Mach absolute additions, unbound udata replacement, active clock-domain replacement; unsupported contracts remain errors",
+    "binding": "Ordinary timer EV_ADD updates the real native deadline and udata; table follows that successful update. Mach-port and unsupported non-ADD binding replacement restrictions retained.",
+    "refused": "Unknown modifiers/filters, timer udata-specific multiplexing, nononeshot or non-Mach absolute additions, unsupported non-ADD udata replacement and active clock-domain replacement.",
     "tests": [
       "workloop_timer_native.py",
-      "workloop_timer.py"
+      "workloop_timer.py",
+      "workloop_timer_rebind.py"
     ],
     "unpassed": "Host suspend/resume and power-management behavior, general Darwin timer parity, and any app/UI qualification"
+  },
+  "workloop_return_contract": {
+    "kind": "genuine-registration-error-continuation",
+    "max_rounds": 32,
+    "errors": "Original actual errno, flags and current debounce word returned to the next genuine workloop callback; negative syscall errors remain fatal; no fabricated readiness or retry success.",
+    "test": "workloop_return_error.py",
+    "reference": "Pinned XNU bsd/kern/kern_event.c kevent_workq_internal / kevent_internal registration error copyout."
   }
 }

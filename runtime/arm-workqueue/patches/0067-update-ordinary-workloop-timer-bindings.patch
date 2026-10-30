@@ -1,0 +1,51 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -442,6 +442,11 @@
+         if(darling_kqueue_data_begin(w->native_data,WL_NATIVE_DATA_BYTES))__simple_abort();
+         long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,&tick);
+         size_t left=darling_kqueue_data_end();
++        /* Native-note updates also take this gate. Snapshot the actual event
++         * binding before a concurrent rearm can replace its current udata.
++         * Do not take wl_lock here: changes acquire wl_lock before the gate. */
++        int error=0;
++        if(n>0 && n<=DARLING_WQ_KEVENT_MAX)error=wl_decode_events(w,raw,events,(int)n);
+         os_unfair_lock_unlock(&w->native_gate);
+         if(left>WL_NATIVE_DATA_BYTES)__simple_abort();
+         if(n==-EINTR)continue;
+@@ -449,9 +454,6 @@
+             __simple_printf("workloop Mach event pump failed: %ld\n",n);__simple_abort();
+         }
+         if(!n) {__linux_syscall(__NR_sched_yield,0,0,0,0,0,0);continue;}
+-        os_unfair_lock_lock(&wl_lock);
+-        int error=wl_decode_events(w,raw,events,(int)n);
+-        os_unfair_lock_unlock(&wl_lock);
+         if(error) {__simple_printf("workloop event has no bound port registration\n");__simple_abort();}
+         wl_deliver(w,events,(int)n,0);
+     }
+@@ -466,7 +468,9 @@
+          * uptime or continuous clock, with optional leeway. Exact-deadline
+          * delivery uses zero of the allowed leeway; no coalescing/power claim. */
+         unsigned timer_flags=NOTE_ABSOLUTE|NOTE_MACHTIME|NOTE_MACH_CONTINUOUS_TIME|NOTE_LEEWAY;
+-        if(e->fflags&~timer_flags || e->ext[0] || e->ext[2] || e->ext[3])return ENOTSUP;
++        /* Ordinary timer EV_ADD replaces its udata; parallel udata-specific
++         * timer knotes are a distinct backend contract and remain refused. */
++        if((e->flags&EV_UDATA_SPECIFIC) || e->fflags&~timer_flags || e->ext[0] || e->ext[2] || e->ext[3])return ENOTSUP;
+         if((e->flags&EV_ADD) && (!(e->flags&EV_ONESHOT) ||
+            (e->fflags&(NOTE_ABSOLUTE|NOTE_MACHTIME))!=(NOTE_ABSOLUTE|NOTE_MACHTIME)))return ENOTSUP;
+     }
+@@ -484,7 +488,14 @@
+         if(!w->native_notes[i].used && empty<0)empty=i;
+         if(w->native_notes[i].used && w->native_notes[i].ident==e->ident && w->native_notes[i].filter==e->filter)slot=i;
+     }
+-    if(slot>=0 && w->native_notes[slot].udata!=e->udata)return ENOTSUP;
++    if(slot>=0 && w->native_notes[slot].udata!=e->udata) {
++        if(e->filter!=EVFILT_TIMER || !(e->flags&EV_ADD))return ENOTSUP;
++        static unsigned updates;
++        if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&updates,1)<32)
++            __simple_fprintf(2,"darling: ordinary-timer-update id=%llx ident=%llx old-udata=%llx new-udata=%llx\n",
++                (unsigned long long)id,(unsigned long long)e->ident,
++                (unsigned long long)w->native_notes[slot].udata,(unsigned long long)e->udata);
++    }
+     if(slot<0) {
+         if(!(e->flags&EV_ADD))return ENOENT;
+         if(empty<0)return ENOSPC;slot=empty;
