@@ -53,6 +53,8 @@ def prepared_source(private, path, expected, patches):
     assert src.is_relative_to(private/'src') and src.resolve()==src
     receipt=Path(prior.get('patch_receipt') or prior['prepared_source']['patch_receipt'])
     assert receipt.is_relative_to(private/'runs') and receipt.name=='hello-patches.json'
+    if prior.get('patch_receipt_sha256'):assert sha(receipt)==prior['patch_receipt_sha256']
+    elif prior.get('prepared_source',{}).get('patch_receipt')==str(receipt):assert sha(receipt)==prior['prepared_source']['patch_receipt_sha256']
     r=json.loads(receipt.read_text());assert r['source_tree']==str(src)
     identity=lambda rows:[(p['repo'],p['sha256']) for p in rows]
     assert identity(prior['effective_patches'])==identity(patches[:len(prior['effective_patches'])])==identity(r['applied_after_core_build_source'])
@@ -161,6 +163,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             before=source_snapshot(src)
             source_proof=run/'prepared-source-files.json';source_proof.write_text(json.dumps(before,indent=2)+'\n')
             prepared['files_proof']={'path':str(source_proof),'sha256':sha(source_proof),'entries':len(before)}
+        if record.get('patch_receipt'):record['patch_receipt_sha256']=sha(record['patch_receipt'])
         for item in inputs['source_headers']:
             p=src/item.get('repo','src/external/xnu')/item['path'];assert sha(p)==item['after_sha256'], 'patched source pin mismatch: '+str(p)
         record['source_repositories']={}

@@ -1,0 +1,188 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -7,6 +7,7 @@
+ #include <sys/errno.h>
+ #include <sys/fcntl.h>
+ #include <pthread.h>
++#include <stdlib.h>
+ #include <os/lock.h>
+ #include <stdint.h>
+ #include <stddef.h>
+@@ -161,11 +162,16 @@
+ #define KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST 0x040000
+ #endif
+ #define WL_LOOKUP_FLAGS (KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST|KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST)
++#define WL_NATIVE_DATA_BYTES (DARLING_WQ_KEVENT_MAX*16384UL)
++extern int darling_kqueue_data_begin(void *,size_t) __attribute__((visibility("hidden")));
++extern size_t darling_kqueue_data_end(void) __attribute__((visibility("hidden")));
+ struct wl_record {
+     uint64_t id;
+     int used,present,enabled,pending,active;
+     struct kevent_qos_s event;
+-    int native_kq,native_started,delivery_ready;
++    int native_kq,native_created,native_started,delivery_ready;
++    os_unfair_lock native_gate;
++    unsigned char *native_data;
+     struct {int used;uint64_t ident,udata;uint32_t qos;} ports[32];
+ };
+ static struct wl_record workloops[WL_LIMIT];
+@@ -257,28 +263,41 @@
+     if(w->pending)sem_up(&wl_ready);
+     os_unfair_lock_unlock(&wl_lock);sem_up(&w->delivery_ready);
+ }
++static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
++        struct kevent_qos_s *events,int n) {
++    for(int i=0;i<n;i++) {
++        from64(&raw[i],&events[i]);int found=0;
++        for(int j=0;j<32;j++)if(w->ports[j].used && w->ports[j].ident==raw[i].ident && w->ports[j].udata==raw[i].udata) {
++            events[i].qos=w->ports[j].qos;found=1;break;
++        }
++        if(!found || events[i].filter!=EVFILT_MACHPORT)return EIO;
++    }
++    return 0;
++}
+ static void *wl_native_pump(void *context) {
+     struct wl_record *w=context;
+     struct kevent64_s raw[DARLING_WQ_KEVENT_MAX];
+     struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];
++    struct timespec tick={0,10000000};
+     for(;;) {
+-        long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,NULL);
++        /* A finite wait lets a synchronous rearm+poll acquire the same gate.
++         * The arena belongs to this pump until its real callback returns. */
++        os_unfair_lock_lock(&w->native_gate);
++        if(darling_kqueue_data_begin(w->native_data,WL_NATIVE_DATA_BYTES))__simple_abort();
++        long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,&tick);
++        size_t left=darling_kqueue_data_end();
++        os_unfair_lock_unlock(&w->native_gate);
++        if(left>WL_NATIVE_DATA_BYTES)__simple_abort();
+         if(n==-EINTR)continue;
+         if(n<0 || n>DARLING_WQ_KEVENT_MAX) {
+             __simple_printf("workloop Mach event pump failed: %ld\n",n);__simple_abort();
+         }
+-        if(!n)continue;
++        if(!n) {__linux_syscall(__NR_sched_yield,0,0,0,0,0,0);continue;}
+         os_unfair_lock_lock(&wl_lock);
+-        for(int i=0;i<n;i++) {
+-            from64(&raw[i],&events[i]);int found=0;
+-            for(int j=0;j<32;j++)if(w->ports[j].used && w->ports[j].ident==raw[i].ident && w->ports[j].udata==raw[i].udata) {
+-                events[i].qos=w->ports[j].qos;found=1;break;
+-            }
+-            if(!found || events[i].filter!=EVFILT_MACHPORT) {
+-                __simple_printf("workloop event has no bound port registration\n");__simple_abort();
+-            }
+-        }
+-        os_unfair_lock_unlock(&wl_lock);wl_deliver(w,events,(int)n,0);
++        int error=wl_decode_events(w,raw,events,(int)n);
++        os_unfair_lock_unlock(&wl_lock);
++        if(error) {__simple_printf("workloop event has no bound port registration\n");__simple_abort();}
++        wl_deliver(w,events,(int)n,0);
+     }
+ }
+ /* Called with wl_lock. This does not turn an error into a readiness event. */
+@@ -305,12 +324,13 @@
+         if(!(e->flags&EV_ADD))return ENOENT;
+         if(empty<0)return ENOSPC;slot=empty;
+     }
+-    if(!w->native_started) {
+-        int fd=sys_kqueue();if(fd<0)return -fd;
+-        w->native_kq=fd;sys_fcntl(fd,F_SETFD,FD_CLOEXEC);
+-        pthread_t thread;int err=pthread_create(&thread,NULL,wl_native_pump,w);
+-        if(err)return err;
+-        pthread_detach(thread);w->native_started=1;
++    if(!w->native_created) {
++        unsigned char *data=calloc(1,WL_NATIVE_DATA_BYTES);
++        if(!data)return ENOMEM;
++        int fd=sys_kqueue();if(fd<0) {free(data);return -fd;}
++        w->native_data=data;w->native_kq=fd;sys_fcntl(fd,F_SETFD,FD_CLOEXEC);
++        w->native_created=1;
++        /* The caller starts the pump only after its atomic rearm+poll. */
+     }
+     struct kevent64_s in,out;struct timespec zero={0,0};to64(e,&in);
+     long ret=sys_kevent64(w->native_kq,&in,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+@@ -356,38 +376,67 @@
+     unsigned long data_size=0;
+     if(available && wl_copy(&data_size,available,sizeof(data_size),0))return -EFAULT;
+     if(data_out && !available)return -EINVAL;
+-    if(data_size && (!data_out || (uintptr_t)data_out>UINTPTR_MAX-data_size))return -EINVAL;
++    if(data_size && (!data_out || (uintptr_t)data_out>UINTPTR_MAX-data_size || data_size>UINT32_MAX))return -EINVAL;
++    if(data_out && data_size) {
++        unsigned char byte;
++        if(wl_copy(&byte,data_out,1,0) || wl_copy(&byte,data_out,1,1) ||
++           wl_copy(&byte,(char*)data_out+data_size-1,1,0) || wl_copy(&byte,(char*)data_out+data_size-1,1,1))return -EFAULT;
++    }
++    if(available && wl_copy(&data_size,available,sizeof(data_size),1))return -EFAULT;
+     struct kevent_qos_s input[CHANGE_LIMIT],output[CHANGE_LIMIT];
+     if(nchanges && wl_copy(input,(void *)changes,nchanges*sizeof(*input),0))return -EFAULT;
+-    /* This bounded entry point delivers native Mach events via its real worker
+-     * pump. Thread-request updates return only change-error receipts, which do
+-     * not consume data_out storage. Preserve the supplied size and bytes rather
+-     * than rejecting the genuine libdispatch update merely for supplying them.
+-     * Synchronous Mach-message data copyout and STACK_DATA remain unsupported. */
+-    if(data_out || data_size) {
+-        if(!nchanges)return -ENOTSUP;
+-        for(int i=0;i<nchanges;i++)if(input[i].filter!=EVFILT_WORKLOOP)return -ENOTSUP;
+-    }
+-    int count=0;
++    if(data_out || data_size)for(int i=0;i<nchanges;i++)
++        if(input[i].filter!=EVFILT_WORKLOOP && input[i].filter!=EVFILT_MACHPORT)return -ENOTSUP;
++    int count=0,failure=0;
++    unsigned long left=data_size;
++    struct wl_record *gated=NULL;
+     os_unfair_lock_lock(&wl_lock);
+-    struct wl_record *existing=wl_find(id);
+-    if(((flags&KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST) && !existing) ||
+-       ((flags&KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST) && existing)) {
+-        os_unfair_lock_unlock(&wl_lock);return existing?-EEXIST:-ENOENT;
+-    }
++    struct wl_record *w=wl_find(id);
++    if(((flags&KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST) && !w) ||
++       ((flags&KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST) && w)) {
++        failure=w?EEXIST:ENOENT;goto unlock;
++    }
++    if(w && w->native_created) {os_unfair_lock_lock(&w->native_gate);gated=w;}
+     if(!wl_pump_started) {
+         pthread_t thread;int err=pthread_create(&thread,NULL,wl_pump,NULL);
+-        if(err) {os_unfair_lock_unlock(&wl_lock);return -err;}
++        if(err) {failure=err;goto unlock;}
+         pthread_detach(thread);wl_pump_started=1;
+     }
+     for(int i=0;i<nchanges;i++) {
+         int err=input[i].filter==EVFILT_MACHPORT?wl_port_change(id,&input[i]):wl_change(id,&input[i]);
+         if(err || (input[i].flags&EV_RECEIPT)) {
+-            if(count==nevents) {os_unfair_lock_unlock(&wl_lock);return -(err?err:ENOBUFS);}
++            if(count==nevents) {failure=err?err:ENOBUFS;goto unlock;}
+             output[count]=input[i];output[count].flags=EV_ERROR;output[count++].data=err;
+         }
+     }
++    w=wl_find(id);
++    if(w && w->native_created) {
++        if(!gated) {os_unfair_lock_lock(&w->native_gate);gated=w;}
++        if(!(flags&KEVENT_FLAG_ERROR_EVENTS) && count<nevents) {
++            struct kevent64_s raw[DARLING_WQ_KEVENT_MAX];struct timespec zero={0,0};
++            int capacity=nevents-count;
++            if(capacity>DARLING_WQ_KEVENT_MAX)capacity=DARLING_WQ_KEVENT_MAX;
++            if(darling_kqueue_data_begin(data_out,data_size)) {failure=EBUSY;goto unlock;}
++            long n=sys_kevent64(w->native_kq,NULL,0,raw,capacity,KEVENT_FLAG_IMMEDIATE,&zero);
++            left=darling_kqueue_data_end();
++            if(left>data_size) {failure=EIO;goto unlock;}
++            if(n<0) {failure=(int)-n;goto unlock;}
++            if(n>capacity) {failure=EIO;goto unlock;}
++            failure=wl_decode_events(w,raw,output+count,(int)n);
++            if(failure)goto unlock;
++            count+=(int)n;
++        }
++        if(!w->native_started) {
++            pthread_t thread;int err=pthread_create(&thread,NULL,wl_native_pump,w);
++            if(err) {failure=err;goto unlock;}
++            pthread_detach(thread);w->native_started=1;
++        }
++    }
++unlock:
++    if(gated)os_unfair_lock_unlock(&gated->native_gate);
+     os_unfair_lock_unlock(&wl_lock);
++    if(left!=data_size && wl_copy(&left,available,sizeof(left),1))return -EFAULT;
++    if(failure)return -failure;
+     if(count && wl_copy(output,events,count*sizeof(*output),1))return -EFAULT;
+     return count;
+ #endif

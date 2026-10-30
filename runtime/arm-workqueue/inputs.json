@@ -193,6 +193,18 @@
       "repo": "src/external/darlingserver",
       "sha256": "63c12f2934f95d2ab08ddaf818d9c426b8bbfe9423c9456a6eeab40b22f3f850",
       "reason": "Original strict receive links actual voucher context. Read explicit no-persona state only for authenticated current-task BANK metadata; retain original strict checks and reject unsupported ledger/group/foreign/assigned-persona contexts."
+    },
+    {
+      "file": "patches/0032-forward-real-kevent-data-arenas-to-Mach-copyout.patch",
+      "repo": "src/external/libkqueue",
+      "sha256": "8f3a3338eff9726951e13d11759265bfc3ec8ccfa773e8b38e6230730872cc6b",
+      "reason": "Genuine forward-growing receive-data arena and serialized native Mach rearm+poll; original message copyout and too-large retention; no stack-data/QoS/kernel-parity claim."
+    },
+    {
+      "file": "patches/0033-poll-real-workloop-Mach-events-into-caller-data.patch",
+      "repo": "src/external/xnu",
+      "sha256": "a50cc19fa4940efded26c479ef3668c2935c185df53eb1e60439d3b9d3559e6d",
+      "reason": "Genuine forward-growing receive-data arena and serialized native Mach rearm+poll; original message copyout and too-large retention; no stack-data/QoS/kernel-parity claim."
     }
   ],
   "source_headers": [
@@ -276,7 +288,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "aea23d7c571677e13af7747042a06194a3f22c92728407203f8de9045d51fe4a"
+      "after_sha256": "9fae693d6208e967ed98499bd0a46a2597ee46fbd7bcdbd0737c4863f585b360"
     },
     {
       "repo": "src/external/libpthread",
@@ -397,9 +409,15 @@
       "path": "duct-tape/src/stubs.c",
       "before_sha256": "6d55c67bcc497406e125fc04c070e2e0cec930f1a4efdf0f998b0fd401f282ce",
       "after_sha256": "b4825d631c5c6ec58e4a3eabab7b82d38728022cd72e6ebc5d350947f6e9233d"
+    },
+    {
+      "repo": "src/external/libkqueue",
+      "path": "src/linux/machport.c",
+      "before_sha256": "5a3f919d0d2e4752fb01dc2ed70523d8e543ec2b5b9c84168dc35b39ac87661f",
+      "after_sha256": "58418c38fe20add6f8250d789c369d4194297e73170d2f8221ea165ec6e50d92"
     }
   ],
-  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity.",
+  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },

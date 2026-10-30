@@ -26,7 +26,7 @@ int main(int argc,char**argv){if(argc!=3)return 2;setbuf(stdout,0);tag=strtoull(
  if(!refused(loop,&e,storage,0,flags|0x20000,EINVAL)||!refused(loop,&e,storage,(void*)8,flags|0x20000,EFAULT))return 7;
  rc=runtime_kevent_id(loop,&e,1,&out,1,storage,&available,0x20401);if(rc||!wait_for(2))return 8;
  int untouched=available==sizeof(storage);for(size_t i=0;i<sizeof(storage);i++)untouched&=storage[i]==0x5a;
- struct qevent port=e;port.filter=EVFILT_MACHPORT;if(!refused(loop,&port,storage,&available,0x20401,ENOTSUP))return 9;
+ struct qevent port=e;port.filter=EVFILT_USER;if(!refused(loop,&port,storage,&available,0x20401,ENOTSUP))return 9;
  if(!refused(loop,&e,storage,&available,0x20409,ENOTSUP))return 10;
  e.flags=EV_ADD|EV_DELETE;rc=runtime_kevent_id(loop,&e,1,&out,1,storage,&available,0x20401);usleep(50000);
  ok=untouched&&!rc&&atomic_load(&seen)==2;printf("workloop-receipts-complete nonce=%s callbacks=%u buffer-unchanged=%d size=%zu ok=%d\n",argv[2],atomic_load(&seen),untouched,available,ok);return ok?0:11;}
