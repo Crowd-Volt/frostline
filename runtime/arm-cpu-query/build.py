@@ -44,6 +44,38 @@ def source_snapshot(root):
     return sorted(rows,key=lambda row:row['path'])
 
 
+def configure_output_storage(private, label, root):
+    """Only new mutable outputs move; authenticated historical sources stay put."""
+    if root not in workspace.allowed_roots() or root==workspace.LAB or root==workspace.output_root():
+        raise ValueError('build output root must be another validated private memory workspace')
+    relative=private.relative_to(workspace.output_root())
+    physical=root/relative/'build'/label
+    proofs=root/relative/'source-proofs'/label
+    if physical.exists() or physical.is_symlink() or proofs.exists() or proofs.is_symlink():
+        raise ValueError('existing external output label refused')
+    proofs.mkdir(parents=True,mode=0o700)
+    physical.parent.mkdir(parents=True,exist_ok=True)
+    assert proofs.resolve()==proofs and physical.parent.resolve()==physical.parent
+    return {'root':str(root),'physical_build':str(physical),'proof_directory':str(proofs),
+            'historical_data_modified':False,'compiler_objects_reused':False}
+
+
+def relocate_new_configuration(logical, storage):
+    """Bind the just-created configuration before activating its owned copy."""
+    physical=Path(storage['physical_build'])
+    assert not logical.is_symlink() and logical.is_dir()
+    before=source_snapshot(logical)
+    shutil.copytree(logical,physical,symlinks=True)
+    assert source_snapshot(physical)==before, 'new configuration copy differs'
+    backup=logical.with_name(logical.name+'.configuration-only')
+    assert not backup.exists()
+    logical.rename(backup)
+    logical.symlink_to(physical,target_is_directory=True)
+    assert source_snapshot(logical)==before and source_snapshot(backup)==before
+    storage.update(physical_build_active=True,logical_build=str(logical),
+                   preserved_configuration=str(backup),configuration=before)
+
+
 def prepared_source(private, path, expected, patches):
     path=Path(path).resolve();assert path.is_relative_to(private/'runs') and path.name=='core.json'
     assert sha(path)==expected, 'prepared source producer receipt hash'
@@ -120,7 +152,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
     here=Path(here).resolve();private=workspace.redirect_private(private)
     assert private.is_relative_to(workspace.output_root())
     ap=argparse.ArgumentParser(description=__doc__);ap.add_argument('--label',required=True)
-    ap.add_argument('--prepared-source-record',type=Path);ap.add_argument('--prepared-source-sha256');args=ap.parse_args()
+    ap.add_argument('--build-output-root',type=Path);ap.add_argument('--prepared-source-record',type=Path);ap.add_argument('--prepared-source-sha256');args=ap.parse_args()
     if (args.prepared_source_record is None)!=(args.prepared_source_sha256 is None):ap.error('prepared source record and hash are required together')
     if not re.fullmatch(r'[A-Za-z0-9_-]+',args.label):ap.error('invalid label')
     inputs=json.loads((here/'inputs.json').read_text());old=here.parent/'arm-hello'
@@ -143,6 +175,8 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
     record={'kind':kind,'inputs':inputs,'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=here).decode().strip(),'effective_patches':hb.LOCK['patches'],'status':'building','passed':False}
     (run/'effective-inputs.json').write_text(json.dumps(record,indent=2)+'\n')
     try:
+        if args.build_output_root:record['output_storage']=configure_output_storage(private,args.label,args.build_output_root)
+        proof_dir=Path(record['output_storage']['proof_directory']) if args.build_output_root else run
         hb.check_bootstrap();links=hb.link_shared()
         if args.prepared_source_record is None:
             assert hb.core_build('source','--label',args.label,'--patched')==0
@@ -153,7 +187,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             record['prepared_source']=prepared
             old_source=src;old_before=source_snapshot(old_source)
             if prepared['extension']:
-                prior_proof=run/'prior-source-files.json';prior_proof.write_text(json.dumps(old_before,indent=2)+'\n')
+                prior_proof=proof_dir/'prior-source-files.json';prior_proof.write_text(json.dumps(old_before,indent=2)+'\n')
                 prepared['prior_files_proof']={'path':str(prior_proof),'sha256':sha(prior_proof)}
                 receipt=run/'hello-patches.json'
                 src=extend_prepared_source(src,private/'src'/('darling-'+args.label),prepared['extension'],receipt,json.loads(Path(prepared['patch_receipt']).read_text()))
@@ -161,7 +195,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
                 prepared['derived_source_tree']=str(src)
                 assert source_snapshot(old_source)==old_before, 'extension modified historical source'
             before=source_snapshot(src)
-            source_proof=run/'prepared-source-files.json';source_proof.write_text(json.dumps(before,indent=2)+'\n')
+            source_proof=proof_dir/'prepared-source-files.json';source_proof.write_text(json.dumps(before,indent=2)+'\n')
             prepared['files_proof']={'path':str(source_proof),'sha256':sha(source_proof),'entries':len(before)}
         if record.get('patch_receipt'):record['patch_receipt_sha256']=sha(record['patch_receipt'])
         for item in inputs['source_headers']:
@@ -181,7 +215,8 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
         def build_step(*argv):
             if not args.prepared_source_record:return hb.core_build(*argv)
             guard=Path(__file__).parent/'source_guard.py'
-            allowed=[private/'build',private/'runs',Path(os.environ['TMPDIR'])]
+            build_output=Path(record['output_storage']['physical_build']) if record.get('output_storage',{}).get('physical_build_active') else private/'build'
+            allowed=[build_output,run,Path(os.environ['TMPDIR'])]
             for root in allowed:root.mkdir(exist_ok=True)
             record['prepared_source']['write_guard']={'source':str(guard),'sha256':sha(guard),'allowed_outputs':list(map(str,allowed))}
             command=[sys.executable,'-B','-I',str(guard)]
@@ -190,6 +225,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             return subprocess.run(command,env=dict(os.environ,ARM_BOOTSTRAP_PRIVATE=str(private))).returncode
         assert build_step('configure','--label',args.label,*(['--source-label',record['prepared_source']['source_label']] if args.prepared_source_record and not record['prepared_source']['extension'] else []))==0
         build_dir=private/'build'/args.label
+        if args.build_output_root:relocate_new_configuration(build_dir,record['output_storage'])
         record['source_consumers']=[]
         for item in inputs.get('source_consumers',[]):
             canonical=src/item['canonical'];compiled=src/item['compiled'];resolved=src/item['resolved']
