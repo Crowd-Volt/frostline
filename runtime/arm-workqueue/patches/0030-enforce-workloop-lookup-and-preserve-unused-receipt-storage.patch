@@ -1,0 +1,50 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -156,6 +156,11 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #define WL_LIMIT 128
+ #define WL_FLAGS (KEVENT_FLAG_WORKLOOP|KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS)
++#ifndef KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST
++#define KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST 0x020000
++#define KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST 0x040000
++#endif
++#define WL_LOOKUP_FLAGS (KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST|KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST)
+ struct wl_record {
+     uint64_t id;
+     int used,present,enabled,pending,active;
+@@ -344,15 +349,32 @@
+     return -ENOSYS;
+ #else
+     if(!id || !(flags&KEVENT_FLAG_WORKLOOP))return -EINVAL;
+-    if(flags&~WL_FLAGS || !(flags&(KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS)))return -ENOTSUP;
+-    if(data_out)return -ENOTSUP;
++    if(flags&~(WL_FLAGS|WL_LOOKUP_FLAGS) || !(flags&(KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS)))return -ENOTSUP;
++    if((flags&WL_LOOKUP_FLAGS)==WL_LOOKUP_FLAGS)return -EINVAL;
+     if(nchanges<0 || nevents<0 || nchanges>CHANGE_LIMIT || nevents>CHANGE_LIMIT)return -EINVAL;
+     if((nchanges && !changes) || (nevents && !events))return -EFAULT;
+-    if(available) {unsigned long n;if(wl_copy(&n,available,sizeof(n),0))return -EFAULT;if(n)return -ENOTSUP;}
++    unsigned long data_size=0;
++    if(available && wl_copy(&data_size,available,sizeof(data_size),0))return -EFAULT;
++    if(data_out && !available)return -EINVAL;
++    if(data_size && (!data_out || (uintptr_t)data_out>UINTPTR_MAX-data_size))return -EINVAL;
+     struct kevent_qos_s input[CHANGE_LIMIT],output[CHANGE_LIMIT];
+     if(nchanges && wl_copy(input,(void *)changes,nchanges*sizeof(*input),0))return -EFAULT;
++    /* This bounded entry point delivers native Mach events via its real worker
++     * pump. Thread-request updates return only change-error receipts, which do
++     * not consume data_out storage. Preserve the supplied size and bytes rather
++     * than rejecting the genuine libdispatch update merely for supplying them.
++     * Synchronous Mach-message data copyout and STACK_DATA remain unsupported. */
++    if(data_out || data_size) {
++        if(!nchanges)return -ENOTSUP;
++        for(int i=0;i<nchanges;i++)if(input[i].filter!=EVFILT_WORKLOOP)return -ENOTSUP;
++    }
+     int count=0;
+     os_unfair_lock_lock(&wl_lock);
++    struct wl_record *existing=wl_find(id);
++    if(((flags&KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST) && !existing) ||
++       ((flags&KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST) && existing)) {
++        os_unfair_lock_unlock(&wl_lock);return existing?-EEXIST:-ENOENT;
++    }
+     if(!wl_pump_started) {
+         pthread_t thread;int err=pthread_create(&thread,NULL,wl_pump,NULL);
+         if(err) {os_unfair_lock_unlock(&wl_lock);return -err;}

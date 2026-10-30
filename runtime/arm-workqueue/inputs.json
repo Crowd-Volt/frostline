@@ -181,6 +181,12 @@
       "repo": "src/external/darlingserver",
       "sha256": "aa6ff33ecfc005d3eab5e9f99ffdcd9b6e830d33afa55c15888167c3c5648e95",
       "reason": "The pinned XNU kn_status is a bitfield, so atomics cannot take its address. Only the real processing-lock owner changes status bits. Concurrent port-locked vanish publishes a separate atomic sticky flag, checked before peeking and consumed at the next locked fill. No port-lock/processing-lock inversion, no dropped vanish, no original assertion removal."
+    },
+    {
+      "file": "patches/0030-enforce-workloop-lookup-and-preserve-unused-receipt-storage.patch",
+      "repo": "src/external/xnu",
+      "sha256": "3f3141f857cdeec38a9742524b0dc8a20287dc53b8b35a4154a54743c4419109",
+      "reason": "Honor actual dynamic workloop lookup predicates; thread-request error receipts do not consume supplied data storage; synchronous message/stack copyout remains unsupported."
     }
   ],
   "source_headers": [
