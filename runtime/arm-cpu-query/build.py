@@ -82,7 +82,9 @@ def relocate_new_configuration(logical, storage):
 
 
 def prepared_source(private, path, expected, patches):
-    path=Path(path).resolve();assert path.is_relative_to(private/'runs') and path.name=='core.json'
+    path=Path(path).resolve()
+    run_roots=[root/private.name/'runs' for root in workspace.allowed_roots()]
+    assert any(path.is_relative_to(root) for root in run_roots) and path.name=='core.json'
     assert sha(path)==expected, 'prepared source producer receipt hash'
     prior=json.loads(path.read_text());label=path.parent.name
     assert re.fullmatch(r'[A-Za-z0-9_-]+',label)
@@ -90,6 +92,7 @@ def prepared_source(private, path, expected, patches):
     assert src.is_relative_to(private/'src') and src.resolve()==src
     receipt=Path(prior.get('patch_receipt') or prior['prepared_source']['patch_receipt'])
     assert receipt.is_relative_to(private/'runs') and receipt.name=='hello-patches.json'
+    assert any(receipt.resolve().is_relative_to(root) for root in run_roots)
     if prior.get('patch_receipt_sha256'):assert sha(receipt)==prior['patch_receipt_sha256']
     elif prior.get('prepared_source',{}).get('patch_receipt')==str(receipt):assert sha(receipt)==prior['prepared_source']['patch_receipt_sha256']
     r=json.loads(receipt.read_text());assert r['source_tree']==str(src)
@@ -190,7 +193,18 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
     for data in prior.values():assert sha(data['path'])==data['sha256']
     for p in (private/'src'/('darling-'+args.label),private/'build'/args.label,private/'runs'/args.label):
         if p.exists():raise SystemExit('existing label output refused: '+str(p))
-    run=private/'runs'/args.label;run.mkdir(parents=True)
+    run=private/'runs'/args.label
+    physical_run=None
+    if args.build_output_root:
+        assert args.build_output_root in workspace.allowed_roots() and args.build_output_root not in (workspace.LAB,workspace.output_root())
+        physical_run=args.build_output_root/private.name/'runs'/args.label
+        assert not physical_run.exists() and not physical_run.is_symlink()
+        physical_run.parent.mkdir(parents=True,exist_ok=True)
+        assert physical_run.parent.resolve()==physical_run.parent
+        physical_run.mkdir(mode=0o700)
+        run.parent.mkdir(parents=True,exist_ok=True)
+        run.symlink_to(physical_run,target_is_directory=True)
+    else:run.mkdir(parents=True)
     spec=importlib.util.spec_from_file_location('frozen_hello_build',old/'hello_build.py')
     hb=importlib.util.module_from_spec(spec);spec.loader.exec_module(hb)
     hb.PRIVATE=str(private);hb.LOCK=copy.deepcopy(hb.LOCK)
@@ -199,7 +213,10 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
     record={'kind':kind,'inputs':inputs,'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=here).decode().strip(),'effective_patches':hb.LOCK['patches'],'status':'building','passed':False}
     (run/'effective-inputs.json').write_text(json.dumps(record,indent=2)+'\n')
     try:
-        if args.build_output_root:record['output_storage']=configure_output_storage(private,args.label,args.build_output_root)
+        if args.build_output_root:
+            record['output_storage']=configure_output_storage(private,args.label,args.build_output_root)
+            record['output_storage'].update(logical_run=str(run),physical_run=str(physical_run),
+                run_storage_scope='Only this newly created label; earlier source/evidence paths remain unchanged.')
         proof_dir=Path(record['output_storage']['proof_directory']) if args.build_output_root else run
         hb.check_bootstrap();links=hb.link_shared()
         if args.prepared_source_record is None:
