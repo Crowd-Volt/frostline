@@ -1,0 +1,94 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -170,75 +170,26 @@
+ 	}
+ }
+ 
+-static char fakeuuid[16];
+-
+ static long _proc_pidonfo_uniqinfo(int32_t pid, void* buffer, int32_t bufsize)
+ {
+ #ifndef VARIANT_DYLD
+-	char path[64], stat[1024];
+-	char *statptr;
+-	const char* elem;
+-	unsigned long long starttime;
+-	int32_t ppid;
+-
+-	struct proc_uniqidentifierinfo* info = (struct proc_uniqidentifierinfo*) buffer;
+-
+-	if (bufsize < sizeof(*info))
+-		return -ENOSPC;
+-
+-	memset(buffer, 0, bufsize);
+-
+-#warning Get UUID from kernel
+-	memcpy(info->p_uuid, fakeuuid, sizeof(info->p_uuid));
+-
+-	//////////////////////////
+-	// Read info for pid    //
+-	//////////////////////////
+-
+-	__simple_sprintf(path, "/proc/%d/stat", pid);
+-	if (!read_string(path, stat, sizeof(stat)))
+-		return -ESRCH;
+-
+-	statptr = stat;
+-	skip_stat_elems(&statptr, 3); // skip until ppid
+-
+-	elem = next_stat_elem(&statptr);
+-	if (!elem)
+-		return -EINVAL;
+-
+-	ppid = __simple_atoi(elem, NULL);
+-
+-	skip_stat_elems(&statptr, 17); // skip until starttime
+-	elem = next_stat_elem(&statptr);
+-
+-	if (!elem)
+-		return -EINVAL;
+-
+-	starttime = __simple_atoi(elem, NULL);
+-	info->p_uniqueid = starttime << 16;
+-	info->p_uniqueid |= (pid & 0xffff);
+-
+-	//////////////////////////
+-	// Read info for ppid   //
+-	//////////////////////////
+-
+-	__simple_sprintf(path, "/proc/%d/stat", ppid);
+-	if (!read_string(path, stat, sizeof(stat)))
+-		return -ESRCH;
+-
+-	statptr = stat;
+-	skip_stat_elems(&statptr, 21); // skip until starttime
+-	elem = next_stat_elem(&statptr);
+-
+-	if (!elem)
+-		return -EINVAL;
+-
+-	starttime = __simple_atoi(elem, NULL);
+-	info->p_puniqueid = starttime << 16;
+-	info->p_puniqueid |= (ppid & 0xffff);
+-
++    struct proc_uniqidentifierinfo info={0};
++    uint64_t uuid_low=0,uuid_high=0;
++    if (bufsize<(int32_t)sizeof(info)) return -ENOSPC;
++    if (!buffer) return -EFAULT;
++    int ret=dserver_rpc_proc_identity_self(pid,&info.p_uniqueid,&info.p_puniqueid,
++            &info.p_idversion,&uuid_low,&uuid_high);
++    if (ret<0) return errno_linux_to_bsd(ret);
++    if (ret) return -EIO;
++    memcpy(info.p_uuid,&uuid_low,8);memcpy(info.p_uuid+8,&uuid_high,8);
++    /* A checked, exact-size copyout: errors and oversized buffers never cause
++     * an unchecked memset or overwrite bytes beyond the public structure. */
++    struct {void *base;unsigned long length;} local={&info,sizeof(info)},remote={buffer,sizeof(info)};
++    long copied=LINUX_SYSCALL(__NR_process_vm_writev,LINUX_SYSCALL(__NR_getpid),&local,1,&remote,1,0);
++    return copied==(long)sizeof(info)?(long)sizeof(info):-EFAULT;
++#else
++    return -ENOTSUP;
+ #endif
+-	return 1;
+ }
+ 
+ // glibc bits/confname.h

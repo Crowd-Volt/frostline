@@ -1,0 +1,71 @@
+--- a/scripts/generate-rpc-wrappers.py
++++ b/scripts/generate-rpc-wrappers.py
+@@ -651,6 +651,11 @@
+ 		('count', 'int32_t'),
+ 		('activity_id', 'uint64_t*', 'uint64_t'),
+ 	], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX | XNU_TRAP_NOSUFFIX_ARGS),
++
++	('proc_identity_self', [('pid', 'int32_t')], [
++		('uniqueid', 'uint64_t'), ('parent_uniqueid', 'uint64_t'),
++		('generation', 'uint32_t'), ('uuid_low', 'uint64_t'), ('uuid_high', 'uint64_t'),
++	]),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+--- a/src/call.cpp
++++ b/src/call.cpp
+@@ -21,6 +21,8 @@
+ #include <darlingserver/call.hpp>
+ #include <darlingserver/server.hpp>
+ #include <sys/uio.h>
++#include <fstream>
++#include <cstring>
+ 
+ #include <darlingserver/logging.hpp>
+ #include <darlingserver/duct-tape.h>
+@@ -1187,3 +1189,45 @@
+ };
+ 
+ DSERVER_CLASS_SOURCE_DEFS;
++
++/* Read the genuine executable's LC_UUID. Identity itself comes from the
++ * server registry, not from a truncated PID or a virtual /proc pathname. */
++static bool process_identity_uuid(const std::string& path, uint64_t& low, uint64_t& high) {
++    std::ifstream file(path, std::ios::binary);
++    uint32_t header[8];
++    if (!file.read(reinterpret_cast<char*>(header), sizeof(header)) ||
++        header[0]!=0xfeedfacf || header[3]!=2 || header[4]>4096 || header[5]>1048576) return false;
++    std::vector<unsigned char> commands(header[5]);
++    if (!file.read(reinterpret_cast<char*>(commands.data()), commands.size())) return false;
++    size_t offset=0;bool found=false;low=0;high=0;
++    for (uint32_t i=0;i<header[4];i++) {
++        if (offset+8>commands.size()) return false;
++        uint32_t cmd,size;std::memcpy(&cmd,commands.data()+offset,4);std::memcpy(&size,commands.data()+offset+4,4);
++        if (size<8 || size%8 || size>commands.size()-offset) return false;
++        if (cmd==0x1b) {
++            if (found || size!=24) return false;
++            std::memcpy(&low,commands.data()+offset+8,8);
++            std::memcpy(&high,commands.data()+offset+16,8);found=true;
++        }
++        offset+=size;
++    }
++    return offset==commands.size(); /* A valid image can genuinely omit LC_UUID. */
++}
++void DarlingServer::Call::ProcIdentitySelf::processCall() {
++    int code=-ESRCH;uint64_t uniqueid=0,parent_uniqueid=0,uuid_low=0,uuid_high=0;uint32_t generation=0;
++    if (auto thread=_thread.lock()) {
++        if (auto process=thread->process()) {
++            if (auto target=processRegistry().lookupEntryByNSID(_body.pid)) {
++                if (*target!=process) code=-ENOTSUP; /* No new foreign-process policy. */
++                else if (!process_identity_uuid(process->executablePath(),uuid_low,uuid_high)) code=-ENOEXEC;
++                else {
++                    /* Registration already rejects generation overflow before publication. */
++                    uniqueid=process->eternalID()+1;generation=static_cast<uint32_t>(uniqueid);
++                    if (auto parent=process->parentProcess()) parent_uniqueid=parent->eternalID()+1;
++                    code=0;
++                }
++            }
++        }
++    }
++    _sendReply(code,uniqueid,parent_uniqueid,generation,uuid_low,uuid_high);
++}
