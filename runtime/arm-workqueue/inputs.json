@@ -337,6 +337,12 @@
       "repo": "src/external/xnu",
       "sha256": "fae19e4b17e3c2eb5fd859467841d6b585f2e4cbbbde725b25081b0efb27a569",
       "reason": "H43 normal-speed app measurements expose genuine non-pinned SIGSEGVs in libdispatch source cleanup as well as the earlier SIGTRAP. Record the same bounded read-only context for the first declined SIGSEGV; still refuse it and continue the exact original signal path. No extra emulated site or context write."
+    },
+    {
+      "file": "patches/0056-dispatch-independent-workloops-without-global-callback-blocking.patch",
+      "repo": "src/external/xnu",
+      "sha256": "3186d7b1e49ef375f50d76d7128d01a287c0ed9a3775ff96c39d08826dbbcf94",
+      "reason": "Actual public two-workloop test on h44: A waits for a nonce from independent B; B is never submitted and A times out (exit48). The single wl_pump waits for A callback completion. Use bounded per-workloop dispatchers; the global manager only starts them outside the state lock. Preserve one active callback per loop across real Mach events and requests, owner gates and existing worker limits. No Darwin scheduler/QoS parity."
     }
   ],
   "source_headers": [
@@ -420,7 +426,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "5f0df46ed7488d85bb3428e27bcd0611c61bdaa96af4ce0898d29f93fd62bc3a"
+      "after_sha256": "4b4b2152882150414c6fd8515172487bac2c40da8079ca2e2d93186a01d9f45c"
     },
     {
       "repo": "src/external/libpthread",

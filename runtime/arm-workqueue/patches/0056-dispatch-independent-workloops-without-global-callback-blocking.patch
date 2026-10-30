@@ -1,0 +1,96 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -176,6 +176,7 @@
+     struct wq_kevent_data *delivery;
+     struct kevent_qos_s event;
+     int native_kq,native_created,native_started,delivery_ready;
++    int request_ready,request_started;
+     os_unfair_lock native_gate;
+     unsigned char *native_data;
+     struct {int used;uint64_t ident,udata;uint32_t qos;} ports[32];
+@@ -183,6 +184,12 @@
+ static struct wl_record workloops[WL_LIMIT];
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+ static int wl_pump_started,wl_ready;
++/* Call under wl_lock. The global manager only starts bounded per-workloop
++ * dispatchers; it never waits for a user callback while another loop waits. */
++static void wl_request_signal(struct wl_record *w) {
++    sem_up(&w->request_ready);
++    if(!w->request_started)sem_up(&wl_ready);
++}
+ struct wl_iovec { void *base; unsigned long length; };
+ static int wl_copy(void *local,void *remote,unsigned long bytes,int writing) {
+     struct wl_iovec a={local,bytes},b={remote,bytes};
+@@ -230,7 +237,7 @@
+         mach_port_t previous=w->owner;w->owner=next;
+         if(previous)mach_port_deallocate(mach_task_self(),previous);
+         if(!next) {
+-            if(w->pending)sem_up(&wl_ready);
++            if(w->pending)wl_request_signal(w);
+             sem_up(&w->delivery_ready);
+         }
+     }
+@@ -358,7 +365,7 @@
+         if(qos)w->event.qos=qos;
+     }
+     w->event.flags=EV_CLEAR;w->event.data=0;
+-    if(w->enabled) {w->pending=1;sem_up(&wl_ready);}
++    if(w->enabled) {w->pending=1;wl_request_signal(w);}
+     return 0;
+ }
+ /* Every event is obtained from the existing Mach-port filter. A workloop has
+@@ -397,7 +404,7 @@
+     }
+     os_unfair_lock_lock(&wl_lock);
+     w->delivery=NULL;w->active=0;
+-    if(w->pending)sem_up(&wl_ready);
++    if(w->pending)wl_request_signal(w);
+     os_unfair_lock_unlock(&wl_lock);sem_up(&w->delivery_ready);
+ }
+ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+@@ -485,20 +492,40 @@
+     }
+     return 0;
+ }
++/* One dispatcher per used async workloop, bounded by WL_LIMIT. Each waits
++ * for its own callback, so A may wait for independent B without preventing B
++ * from being submitted. The existing active/owner gate still serializes this
++ * loop's Mach events and async requests. No Darwin QoS/inheritance claim. */
++static void *wl_request_pump(void *context) {
++    struct wl_record *w=context;
++    for(;;) {
++        sem_down(&w->request_ready,-1);
++        struct kevent_qos_s event;int claimed=0;
++        os_unfair_lock_lock(&wl_lock);
++        if(w->present && w->enabled && w->pending && !w->active && !w->owner) {
++            w->pending=0;w->active=1;event=w->event;claimed=1;
++        }
++        os_unfair_lock_unlock(&wl_lock);
++        if(claimed)wl_deliver(w,&event,1,1);
++    }
++}
+ static void *wl_pump(void *unused) {
++    (void)unused;
+     for(;;) {
+         sem_down(&wl_ready,-1);
+         for(;;) {
+-            struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];
+             struct wl_record *selected=NULL;
+             os_unfair_lock_lock(&wl_lock);
+-            for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].pending && !workloops[i].active && !workloops[i].owner) {
+-                selected=&workloops[i];selected->pending=0;selected->active=1;
+-                events[0]=selected->event;break;
++            for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].enabled &&
++                workloops[i].pending && !workloops[i].request_started) {
++                selected=&workloops[i];selected->request_started=1;break;
+             }
+             os_unfair_lock_unlock(&wl_lock);
+             if(!selected)break;
+-            wl_deliver(selected,events,1,1);
++            /* pthread creation never holds the workloop state lock. */
++            pthread_t thread;int error=pthread_create(&thread,NULL,wl_request_pump,selected);
++            if(error) {__simple_printf("workloop dispatcher creation failed: %d\n",error);__simple_abort();}
++            pthread_detach(thread);
+         }
+     }
+ }
