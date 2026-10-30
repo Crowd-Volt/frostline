@@ -26,12 +26,22 @@ static void delivered(uint64_t *id,void **p,int *n){
    .ext={0,(uintptr_t)&actual_word,UINT64_MAX,actual_word^1}};
   printf("workloop-return-change nonce=%s kind=stale expected=%llx actual=%llx\n",nonce,(unsigned long long)e->ext[3],(unsigned long long)actual_word);
  }else if(step==1){
-  if(!(e->flags&EV_ERROR)||!(e->flags&EV_DISABLE)||e->data!=ESTALE||e->ext[3]!=actual_word||e->ext[1]!=(uintptr_t)&actual_word)_exit(74);
-  printf("workloop-return-error nonce=%s kind=stale errno=%lld actual=%llx\n",nonce,(long long)e->data,(unsigned long long)e->ext[3]);
+  /* The stale record must stay attributed to the returned change: its note
+   * bits, lane and mask echo the request, while ext[3] intentionally reports
+   * the actual current word rather than the expected value that was sent. */
+  if(!(e->flags&EV_ERROR)||!(e->flags&EV_DISABLE)||e->data!=ESTALE||e->fflags!=1
+   ||e->ext[0]||e->ext[2]!=UINT64_MAX||e->ext[1]!=(uintptr_t)&actual_word||e->ext[3]!=actual_word)_exit(74);
+  printf("workloop-return-error nonce=%s kind=stale errno=%lld fflags=%x lane=%llx mask=%llx actual=%llx\n",nonce,(long long)e->data,e->fflags,(unsigned long long)e->ext[0],(unsigned long long)e->ext[2],(unsigned long long)e->ext[3]);
   *e=(struct event){.ident=loop,.filter=-17,.flags=EV_DISABLE,.qos=0x8ff,.udata=token,.fflags=0x80000001U};
  }else if(step==2){
-  if(!(e->flags&EV_ERROR)||!(e->flags&EV_DISABLE)||e->data!=ENOTSUP||e->fflags!=0x80000001U)_exit(75);
-  printf("workloop-return-error nonce=%s kind=unsupported errno=%lld\n",nonce,(long long)e->data);*n=0;
+  /* The unsupported refusal echoes the request exactly; it must not
+   * fabricate ext values the returned change never carried. */
+  if(!(e->flags&EV_ERROR)||!(e->flags&EV_DISABLE)||e->data!=ENOTSUP||e->fflags!=0x80000001U
+   ||e->ext[0]||e->ext[1]||e->ext[2]||e->ext[3])_exit(75);
+  printf("workloop-return-error nonce=%s kind=unsupported errno=%lld fflags=%x ext=%llx,%llx,%llx,%llx\n",nonce,(long long)e->data,e->fflags,(unsigned long long)e->ext[0],(unsigned long long)e->ext[1],(unsigned long long)e->ext[2],(unsigned long long)e->ext[3]);
+  /* Returning no changes only ends this callback round; the note itself
+   * stays present until main's explicit delete below. */
+  *n=0;
  }else _exit(76);
  fflush(stdout);atomic_store(&stage,step+1);
 }

@@ -30,8 +30,14 @@ int main(int argc,char **argv){
   if(dispatch_semaphore_wait(t.fired,dispatch_time(DISPATCH_TIME_NOW,2000000000)))return 53;
   if(atomic_load(&t.callbacks)!=i+1)return 54;
  }
+ /* Cancellation must beat a genuinely pending deadline: arm a third ~200ms
+  * one-shot, cancel it while pending, require the cancel handler to complete,
+  * then wait past that deadline and require no third callback. */
+ t.earliest=mach_absolute_time()+(uint64_t)(((__uint128_t)200000000*tb.denom)/tb.numer);
+ printf("workloop-timer-arm nonce=%s index=2 delay_ns=200000000 leeway_ns=5000000\n",t.nonce);
+ dispatch_source_set_timer(t.source,dispatch_time(DISPATCH_TIME_NOW,200000000),DISPATCH_TIME_FOREVER,5000000);
  dispatch_source_cancel(t.source);
  if(dispatch_semaphore_wait(t.cancelled,dispatch_time(DISPATCH_TIME_NOW,2000000000)))return 55;
- usleep(100000);if(atomic_load(&t.callbacks)!=2)return 56;
- printf("workloop-timer-complete nonce=%s callbacks=2 rearm=1 cancellation=1 no-early-delivery=1\n",t.nonce);return 0;
+ usleep(600000);if(atomic_load(&t.callbacks)!=2)return 56;
+ printf("workloop-timer-complete nonce=%s callbacks=2 rearm=1 cancellation=1 pending-cancel=1 no-early-delivery=1\n",t.nonce);return 0;
 }

@@ -7,7 +7,8 @@ s=importlib.util.spec_from_file_location('runner',HERE.parent/'arm-cpu-query/pro
 def verify(executions):
  for row in executions:
   nonce=row['nonce'];out=row['stdout']
-  assert f'workloop-timer-complete nonce={nonce} callbacks=2 rearm=1 cancellation=1 no-early-delivery=1' in out
+  assert f'workloop-timer-complete nonce={nonce} callbacks=2 rearm=1 cancellation=1 pending-cancel=1 no-early-delivery=1' in out
   assert out.count(f'workloop-timer-callback nonce={nonce} ')==2
- return {'callbacks':2,'rearm':True,'cancellation':True,'scope':__doc__}
+  assert f'workloop-timer-arm nonce={nonce} index=2 delay_ns=200000000' in out
+ return {'callbacks':2,'rearm':True,'cancellation':True,'pending_cancel':True,'scope':__doc__}
 if __name__=='__main__':raise SystemExit(r.main(here=HERE,sources=('workloop_timer.c',),entrypoint='workloop_timer.py',private=r.LAB/'arm-workqueue',scope=__doc__,verify_executions=verify))

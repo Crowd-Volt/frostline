@@ -19,8 +19,12 @@ static const char *nonce;static uint64_t loop;static _Atomic uint64_t expected,d
 static void wrong_k(void**p,int*n){(void)p;(void)n;_exit(70);}static void wrong_q(unsigned long p){(void)p;_exit(71);}
 static void delivered(uint64_t *id,void **p,int *n){
  struct event *e=*p;uint64_t now=mach_continuous_time();
- if(*id!=loop||*n!=1||e->filter!=EVFILT_TIMER||e->ident!=(uint64_t)-253||e->udata!=atomic_load(&expected)||e->data<1||now<atomic_load(&deadline))_exit(72);
- printf("timer-rebind-delivery nonce=%s udata=%llx deadline=%llx now=%llx\n",nonce,(unsigned long long)e->udata,(unsigned long long)atomic_load(&deadline),(unsigned long long)now);fflush(stdout);*n=0;atomic_fetch_add(&deliveries,1);
+ /* Genuine bounded one-shot expiry only: an EV_ERROR/EV_EOF record with a
+  * positive errno in data, stray xflags, or foreign note bits must not
+  * masquerade as this timer's real deadline firing. */
+ if(*id!=loop||*n!=1||e->filter!=EVFILT_TIMER||e->ident!=(uint64_t)-253||e->udata!=atomic_load(&expected)||e->data<1||now<atomic_load(&deadline)
+  ||(e->flags&(EV_ERROR|EV_EOF))||e->xflags||e->fflags!=0x198)_exit(72);
+ printf("timer-rebind-delivery nonce=%s udata=%llx flags=%x xflags=%x fflags=%x deadline=%llx now=%llx\n",nonce,(unsigned long long)e->udata,e->flags,e->xflags,e->fflags,(unsigned long long)atomic_load(&deadline),(unsigned long long)now);fflush(stdout);*n=0;atomic_fetch_add(&deliveries,1);
 }
 static int apply(struct event *e,int error){
  struct event out[16]={{0}},saved=*e;_Alignas(16) unsigned char bytes[32768];memset(bytes,0x5a,sizeof(bytes));size_t left=sizeof(bytes);errno=0;
@@ -28,7 +32,14 @@ static int apply(struct event *e,int error){
  printf("timer-rebind-change nonce=%s flags=%x udata=%llx n=%d errno=%d event_error=%lld\n",nonce,e->flags,(unsigned long long)e->udata,n,errno,n>0?(long long)out[0].data:0);
  if(memcmp(e,&saved,sizeof(saved))||left!=sizeof(bytes))return 0;
  for(size_t i=0;i<sizeof(bytes);i++)if(bytes[i]!=0x5a)return 0;
- return error?(n==1&&(out[0].flags&EV_ERROR)&&out[0].data==error):(n==0);
+ /* A refused direct change must be attributed to this exact request: the
+  * error record repeats the note identity and udata, the request flags with
+  * only EV_ERROR added, the refused note bits, and the bounded timer ext
+  * (leeway in ext[1], zeros the contract requires elsewhere). */
+ return error?(n==1&&(out[0].flags&EV_ERROR)&&out[0].data==error
+  &&out[0].ident==e->ident&&out[0].filter==e->filter&&out[0].udata==e->udata
+  &&out[0].flags==(e->flags|EV_ERROR)&&out[0].fflags==e->fflags
+  &&out[0].ext[0]==e->ext[0]&&out[0].ext[1]==e->ext[1]&&out[0].ext[2]==e->ext[2]&&out[0].ext[3]==e->ext[3]):(n==0);
 }
 static int wait_count(unsigned n){for(unsigned i=0;i<2000&&atomic_load(&deliveries)<n;i++)usleep(1000);return atomic_load(&deliveries)==n;}
 int main(int argc,char **argv){
