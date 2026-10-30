@@ -22,7 +22,7 @@ def main():
  a=argparse.ArgumentParser();a.add_argument('--core',type=Path,required=True);a.add_argument('--core-sha256',required=True);args=a.parse_args()
  resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
  w=Path('/run/user/1000/ios-linux-lab-1000');r=w/'arm-display/r'/(time.strftime('%Y%m%dT%H%M%SZ',time.gmtime())+'-'+secrets.token_hex(2));r.mkdir(parents=True);print(r,flush=True)
- rec={'kind':'experimental-process-local-software-display-probe','passed':False,'ui_passed':False,'steps':[], 'source_files':{p.name:sha(p) for p in [HERE/'display.c',HERE/'linux_child.c',HERE/'probe.m',HERE/'run.py']}}
+ rec={'kind':'experimental-process-local-software-display-probe','passed':False,'ui_passed':False,'steps':[], 'source_files':{p.name:sha(p) for p in [HERE/'display.c',HERE/'bootstrap_wire.h',HERE/'linux_child.c',HERE/'probe.m',HERE/'run.py']}}
  def save():(r/'result.json').write_text(json.dumps(rec,indent=2)+'\n')
  limits=['taskset','-c','4,5','prlimit','--as=12884901888','--','nice','-n','10']
  def command(name,argv):

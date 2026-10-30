@@ -1,0 +1,78 @@
+"""Owned host-C controls against the production decoder and a genuine capture.
+
+These exercise wire parsing only; the real BKS probe supplies IPC evidence.
+"""
+import ctypes
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+
+
+class BootstrapWire(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory(prefix='display-wire-')
+        source = Path(cls.tmp.name) / 'check.c'
+        source.write_text('#include "bootstrap_wire.h"\n'
+                          'int check(const void *b,size_t n){struct bootstrap_lookup r;'
+                          'if(bootstrap_decode_lookup(b,n,&r))return -1;'
+                          'if(!bootstrap_lookup_supported(&r))return -2;'
+                          'return !strcmp(r.name,"com.apple.backboard.display.services")?1:0;}\n')
+        lib = Path(cls.tmp.name) / 'check.so'
+        subprocess.run(['cc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
+                        '-I', str(HERE.parent), str(source), '-o', str(lib)], check=True)
+        cls.lib = ctypes.CDLL(str(lib))
+        cls.lib.check.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        cls.lib.check.restype = ctypes.c_int
+        cls.body = bytes.fromhex(''.join(line for line in
+            (HERE / 'bootstrap-lookup.hex').read_text().splitlines() if not line.startswith('#')))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def check(self, body):
+        return self.lib.check(bytes(body), len(body))
+
+    def changed(self, offset, value):
+        data = bytearray(self.body)
+        data[offset:offset + len(value)] = value
+        return data
+
+    def test_genuine_capture(self):
+        self.assertEqual(self.check(self.body), 1)
+
+    def test_every_truncation_and_trailing_byte(self):
+        for n in range(len(self.body)):
+            with self.subTest(n=n):
+                self.assertEqual(self.check(self.body[:n]), -1)
+        self.assertEqual(self.check(self.body + b'\0'), -1)
+
+    def test_header_lengths_count_and_each_value_type(self):
+        for offset in [0, 4, 8, 12, 16, 28, 52, 80, 100, 156, 180]:
+            with self.subTest(offset=offset):
+                self.assertEqual(self.check(self.changed(offset, b'\xff')), -1)
+
+    def test_keys_padding_and_string_boundaries(self):
+        for offset in [20, 27, 48, 79, 99, 147, 151, 155, 179]:
+            with self.subTest(offset=offset):
+                self.assertEqual(self.check(self.changed(offset, b'\xff')), -1)
+        self.assertEqual(self.check(self.changed(108, b'\0')), -1)
+        self.assertEqual(self.check(self.changed(104, (500).to_bytes(4, 'little'))), -1)
+        # Replace an equal-width key with a duplicate, retaining valid framing.
+        self.assertEqual(self.check(self.changed(148, b'name\0\0\0\0')), -1)
+
+    def test_nondefault_policy_values_refused(self):
+        for offset in [32, 56, 84, 160, 184]:
+            with self.subTest(offset=offset):
+                self.assertEqual(self.check(self.changed(offset, b'\x01')), -2)
+
+    def test_unknown_service_is_not_provided(self):
+        self.assertEqual(self.check(self.changed(108, b'x')), 0)
+
+
+if __name__ == '__main__':
+    unittest.main()
