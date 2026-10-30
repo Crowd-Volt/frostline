@@ -22,7 +22,7 @@ class BootstrapWire(unittest.TestCase):
                           'if(!bootstrap_lookup_supported(&r))return -2;'
                           'return !strcmp(r.name,"com.apple.backboard.display.services")?1:0;}\n'
                           'int policy(unsigned routine,const void *b,size_t n){struct bootstrap_lookup r;'
-                          'int decoded=bootstrap_decode_lookup(b,n,&r)==0;'
+                          'int decoded=bootstrap_decode_request(b,n,routine,&r)==0;'
                           'return bootstrap_lookup_error(routine,decoded?&r:0);}\n')
         lib = Path(cls.tmp.name) / 'check.so'
         subprocess.run(['cc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
@@ -84,6 +84,15 @@ class BootstrapWire(unittest.TestCase):
         self.assertEqual(self.lib.policy(207, self.body, 12), 45)
         unknown = bytes(self.changed(108, b'x'))
         self.assertEqual(self.lib.policy(207, unknown, len(unknown)), 124)
+
+    def test_genuine_diagnostic_lookup_is_missing_not_supported(self):
+        body = bytes.fromhex(''.join(line for line in
+            (HERE / 'diagnostic-lookup.hex').read_text().splitlines() if not line.startswith('#')))
+        self.assertEqual(self.lib.policy(804, body, len(body)), 124)
+        self.assertEqual(self.lib.policy(207, body, len(body)), 45)
+        for n in range(len(body)):
+            with self.subTest(n=n):
+                self.assertEqual(self.lib.policy(804, body[:n], n), 45)
 
 
 if __name__ == '__main__':

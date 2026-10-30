@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <string.h>
 struct bootstrap_lookup {
- uint64_t handle,flags,type;
+ uint64_t handle,flags,type,lookup_handle;
  int64_t targetpid;
  unsigned char instance[16];
  char name[129];
@@ -37,12 +37,13 @@ static int bootstrap_key(struct bootstrap_cursor *c,char key[16]) {
  }
  return -1;
 }
-static int bootstrap_decode_lookup(const void *bytes,size_t n,struct bootstrap_lookup *out) {
+static int bootstrap_decode_request(const void *bytes,size_t n,uint32_t routine,struct bootstrap_lookup *out) {
  struct bootstrap_cursor c={bytes,n,0};uint32_t magic,version,tag,length,count,seen=0;
  memset(out,0,sizeof(*out));
+ if(routine!=207&&routine!=804)return -1;
  if(bootstrap_u32(&c,&magic)||magic!=0x7870633f||bootstrap_u32(&c,&version)||version!=5||
     bootstrap_u32(&c,&tag)||tag!=0xf000||bootstrap_u32(&c,&length)||length!=n-c.offset||
-    bootstrap_u32(&c,&count)||count!=6)return -1;
+    bootstrap_u32(&c,&count)||count!=(routine==207?6U:5U))return -1;
  for(uint32_t i=0;i<count;i++) {
   char key[16];uint32_t bit=0,expected=0;uint64_t value;
   if(bootstrap_key(&c,key)||bootstrap_u32(&c,&tag))return -1;
@@ -52,6 +53,7 @@ static int bootstrap_decode_lookup(const void *bytes,size_t n,struct bootstrap_l
   else if(!strcmp(key,"name")){bit=8;expected=0x9000;}
   else if(!strcmp(key,"type")){bit=16;expected=0x4000;}
   else if(!strcmp(key,"targetpid")){bit=32;expected=0x3000;}
+  else if(!strcmp(key,"lookup-handle")){bit=64;expected=0x4000;}
   else return -1;
   if((seen&bit)||tag!=expected)return -1;
   seen|=bit;
@@ -66,18 +68,26 @@ static int bootstrap_decode_lookup(const void *bytes,size_t n,struct bootstrap_l
    if(bit==1)out->handle=value;
    else if(bit==4)out->flags=value;
    else if(bit==16)out->type=value;
-   else memcpy(&out->targetpid,&value,sizeof(value));
+   else if(bit==32)memcpy(&out->targetpid,&value,sizeof(value));
+   else out->lookup_handle=value;
   }
  }
- return seen==63&&c.offset==n?0:-1;
+ return seen==(routine==207?63U:93U)&&c.offset==n?0:-1;
+}
+static inline int bootstrap_decode_lookup(const void *bytes,size_t n,struct bootstrap_lookup *out) {
+ return bootstrap_decode_request(bytes,n,207,out);
 }
 static int bootstrap_lookup_supported(const struct bootstrap_lookup *r) {
- if(r->handle||r->flags||r->type!=7||r->targetpid)return 0;
+ if(r->handle||r->flags||r->type!=7||r->targetpid||r->lookup_handle)return 0;
  for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])return 0;
  return 1;
 }
 static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup *r) {
- if(routine!=207||!r||!bootstrap_lookup_supported(r))return 45;
- return strcmp(r->name,"com.apple.backboard.display.services")?124:0;
+ if((routine!=207&&routine!=804)||!r)return 45;
+ /* No service exists at these other names, regardless of lookup policy.
+  * Returning service-not-found neither admits the policy nor grants a right. */
+ if(strcmp(r->name,"com.apple.backboard.display.services"))return 124;
+ if(routine!=207||!bootstrap_lookup_supported(r))return 45;
+ return 0;
 }
 #endif

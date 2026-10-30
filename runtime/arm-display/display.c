@@ -51,7 +51,7 @@ static void *registry_main(void *unused) {
   if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("bootstrap-evidence-write",1);
   uint64_t routine=(uint32_t)raw.h.msgh_id&0xffffU;
   struct bootstrap_lookup request;
-  int decoded=routine==207&&!bootstrap_decode_lookup(raw.bytes+24,raw.h.msgh_size-24,&request);
+  int decoded=!bootstrap_decode_request(raw.bytes+24,raw.h.msgh_size-24,(uint32_t)routine,&request);
   const char *name=decoded?request.name:"<unsupported-interface>";
   int error=bootstrap_lookup_error((uint32_t)routine,decoded?&request:NULL);
   int known=error==0;
