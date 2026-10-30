@@ -11,6 +11,8 @@
 #include <unistd.h>
 
 static void complete(xpc_object_t reply,uint64_t nonce) {
+ char *description=reply?xpc_copy_description(reply):NULL;
+ fprintf(stderr,"display-xpc-client-reply %.1024s\n",description?description:"<null>");free(description);
  int ok=reply&&xpc_get_type(reply)==XPC_TYPE_DICTIONARY&&
    xpc_get_type(xpc_dictionary_get_value(reply,"nonce"))==XPC_TYPE_UINT64&&
    xpc_dictionary_get_uint64(reply,"nonce")==nonce;
