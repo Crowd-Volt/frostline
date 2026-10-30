@@ -1,0 +1,14 @@
+--- a/duct-tape/xnu/osfmk/ipc/ipc_kmsg.h
++++ b/duct-tape/xnu/osfmk/ipc/ipc_kmsg.h
+@@ -154,7 +154,10 @@
+  *	IKM_SAVED_KMSG_SIZE includes overhead; IKM_SAVED_MSG_SIZE doesn't.
+  */
+ extern zone_t ipc_kmsg_zone;
+-#define IKM_SAVED_KMSG_SIZE     256
++/* Preserve the original inline message capacity when adding message-owned
++ * auxiliary bookkeeping. Timer preallocations rely on that payload capacity;
++ * the union must remain NULL rather than becoming an external data pointer. */
++#define IKM_SAVED_KMSG_SIZE     (256 + sizeof(struct ipc_kmsg) - offsetof(struct ipc_kmsg, ikm_aux_data))
+ #define IKM_SAVED_MSG_SIZE      ikm_less_overhead(IKM_SAVED_KMSG_SIZE)
+ 
+ #define ikm_prealloc_inuse_port(kmsg)                                   \

@@ -1,0 +1,22 @@
+--- a/src/common/kevent.c
++++ b/src/common/kevent.c
+@@ -170,6 +170,19 @@
+         }
+     }
+ 
++    /* XNU filt_machporttouch updates the saved receive parameters on an
++     * enable/disable as well as EV_ADD. Apply the real modification before
++     * changing epoll readiness; errors remain errors with no fabricated event. */
++    if (src->filter == EVFILT_MACHPORT &&
++        (src->flags & (EV_ENABLE | EV_DISABLE)) &&
++        !(src->flags & EV_DELETE) && !(kn->kn_flags & KNFL_DEFER_DELETE)) {
++        rv = filt->kn_modify(filt, kn, src);
++        if (rv < 0) return rv;
++        kn->kev.fflags = src->fflags;
++        kn->kev.ext[0] = src->ext[0];
++        kn->kev.ext[1] = src->ext[1];
++    }
++
+     if ((src->flags & EV_DELETE) || ((kn->kn_flags & KNFL_DEFER_DELETE) && (src->flags & EV_ENABLE))) {
+         rv = knote_delete(filt, kn);
+         dbg_printf("knote_delete returned %d", rv);

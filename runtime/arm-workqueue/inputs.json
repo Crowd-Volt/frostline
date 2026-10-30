@@ -271,6 +271,18 @@
       "repo": "src/external/xnu",
       "sha256": "ec0625e7786ebb519053d387ac53a95731f4978d19abc3496700b90c33c67ff8",
       "reason": "Keep actual extra Mach-port event words in a bounded per-thread/per-call batch and restore them after exact returned-event matching. The public kevent64 ABI stays unchanged; no fabricated metadata or cross-call message cache."
+    },
+    {
+      "file": "patches/0045-preserve-inline-message-capacity-for-timer-preallocation.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "57459beaeab2c019c002420023c155460b8d2aaf1d726763d2528e8f1e4caa1a",
+      "reason": "Preserve the original saved payload capacity after appended auxiliary fields; genuine mk_timer preallocation must remain inline and retain its original ownership invariant."
+    },
+    {
+      "file": "patches/0046-update-Mach-receive-parameters-before-rearming-events.patch",
+      "repo": "src/external/libkqueue",
+      "sha256": "422947772763416c13e6af53c43c79bc0343a58ea82936b564e6b819fc365f21",
+      "reason": "Forward changed Mach receive flags/buffers on actual enable/disable as pinned filt_machporttouch does; test changes voucher+strict options between two genuine queued requests."
     }
   ],
   "source_headers": [
@@ -510,7 +522,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/xnu/osfmk/ipc/ipc_kmsg.h",
       "before_sha256": "b02b1a086c79269ee2aaf0394354f94b0a822f2f49676677aa875b7b5780e26a",
-      "after_sha256": "abc7cc2fcb64ac8112d2c07d7f077e5970797d2d99d783605279c90258e9dd88"
+      "after_sha256": "9a14a11e2ebe89f29294379929f172c2afa7aaadc9271cdad9473c4b558011c8"
     },
     {
       "repo": "src/external/darlingserver",
@@ -541,6 +553,12 @@
       "path": "duct-tape/xnu/osfmk/kern/thread.h",
       "before_sha256": "dd7b4eb95ad63d94b1538f977bdcf7a8edbe87d5212b3127432067e0b2f80f49",
       "after_sha256": "89c4dd914568a5cafe3b7b55acf88466f4ef61739a21500ac235009b8790f6ef"
+    },
+    {
+      "repo": "src/external/libkqueue",
+      "path": "src/common/kevent.c",
+      "before_sha256": "4c34ea1e894580dc80e8f4430d2f2910554cfca195d6848e603478ef7d4a100a",
+      "after_sha256": "e2db6b713dba42240c59b08db4c3b45790a6f94fc8186a5af1bf0df232ea0521"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported.",

@@ -109,7 +109,7 @@ def prepared_source(private, path, expected, patches):
                  'credit':'Authenticated prepared source only; fresh configure and all six target builds; no compiler objects reused.'}
 
 
-def extend_prepared_source(source, target, patches, receipt_path, old_receipt):
+def extend_prepared_source(source, target, patches, receipt_path, old_receipt, metadata_root=None):
     """Share immutable bytes; detach every changed path before applying a patch."""
     def clone_file(src,dst):
         parts=Path(src).relative_to(source).parts
@@ -117,7 +117,25 @@ def extend_prepared_source(source, target, patches, receipt_path, old_receipt):
             return shutil.copy2(src,dst)
         os.link(src,dst)
         return dst
-    shutil.copytree(source,target,symlinks=True,copy_function=clone_file)
+    metadata=[]
+    def private_git(directory, names):
+        if metadata_root is None or '.git' not in names:return set()
+        original=Path(directory)/'.git'
+        assert original.is_dir(), 'prepared source Git metadata must be a directory'
+        relative=Path(directory).relative_to(source)
+        owned=metadata_root/relative/'.git'
+        assert not owned.exists() and not owned.is_symlink()
+        def omit_objects(parent, entries):
+            return {'objects'} if Path(parent)==original and 'objects' in entries else set()
+        shutil.copytree(original,owned,symlinks=True,ignore=omit_objects)
+        objects=original/'objects'
+        if objects.exists():(owned/'objects').symlink_to(objects.resolve(),target_is_directory=True)
+        metadata.append({'worktree':str(target/relative),'owned_git':str(owned),
+                         'immutable_objects':str(objects.resolve()) if objects.exists() else None})
+        return {'.git'}
+    shutil.copytree(source,target,symlinks=True,copy_function=clone_file,ignore=private_git)
+    for entry in metadata:
+        (Path(entry['worktree'])/'.git').symlink_to(entry['owned_git'],target_is_directory=True)
     applied=list(old_receipt['applied_after_core_build_source'])
     detached=[]
     for patch in patches:
@@ -149,6 +167,7 @@ def extend_prepared_source(source, target, patches, receipt_path, old_receipt):
     receipt={'source_tree':str(target),'applied_after_core_build_source':applied,'repos':repos,
              'derived_from':str(source),'source_sharing':'Unchanged file bytes share inodes; Git metadata and every extension target are owned copies; build data writes are guarded outside both source trees.',
              'detached_extension_paths':detached,'sharing_metadata_note':'Creating hard links changes link counts/ctime; bytes, modes, symlink text and original paths are preserved and rechecked.'}
+    if metadata_root is not None:receipt['owned_git_metadata']=metadata
     receipt_path.write_text(json.dumps(receipt,indent=2)+'\n')
     return target
 
@@ -195,7 +214,8 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
                 prior_proof=proof_dir/'prior-source-files.json';prior_proof.write_text(json.dumps(old_before,indent=2)+'\n')
                 prepared['prior_files_proof']={'path':str(prior_proof),'sha256':sha(prior_proof)}
                 receipt=run/'hello-patches.json'
-                src=extend_prepared_source(src,private/'src'/('darling-'+args.label),prepared['extension'],receipt,json.loads(Path(prepared['patch_receipt']).read_text()))
+                src=extend_prepared_source(src,private/'src'/('darling-'+args.label),prepared['extension'],receipt,json.loads(Path(prepared['patch_receipt']).read_text()),
+                                           proof_dir/'git' if args.build_output_root else None)
                 record['patch_receipt']=str(receipt)
                 prepared['derived_source_tree']=str(src)
                 assert source_snapshot(old_source)==old_before, 'extension modified historical source'
