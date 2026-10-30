@@ -1,0 +1,75 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -334,36 +334,48 @@
+ #endif
+ }
+ 
++/* A nonnegative token count. EAGAIN/EINTR are retry conditions, never a
++ * completed handoff: callers keep stack-owned event batches live until this
++ * function has actually consumed a release token. */
+ int sem_down(int* sem, int timeout)
+ {
+-	int result;
+-	struct timespec ts = { timeout, 0 };
+-
+-try_again:
+-	result = __sync_add_and_fetch(sem, -1);
+-	if (result < 0)
+-	{
+-		*sem = -1;
+-		result = __linux_futex(sem, FUTEX_WAIT, -1, (timeout != -1) ? &ts : NULL, 0, 0);
+-
+-		if (result == -1)
+-			return 0;
+-
+-		goto try_again;
+-	}
+-
+-	return 1;
++    struct timespec deadline;
++    if(timeout < -1)return 0;
++    if(timeout >= 0) {
++        /* Linux FUTEX_WAIT_BITSET uses an absolute CLOCK_MONOTONIC deadline. */
++        if(__linux_syscall(__NR_clock_gettime,1,&deadline,0,0,0,0)<0)return 0;
++        deadline.tv_sec+=timeout;
++    }
++    for(;;) {
++        int value=__atomic_load_n(sem,__ATOMIC_ACQUIRE);
++        if(value<0) {__simple_printf("negative workqueue semaphore\n");__simple_abort();}
++        while(value>0) {
++            if(__atomic_compare_exchange_n(sem,&value,value-1,1,
++                __ATOMIC_ACQUIRE,__ATOMIC_RELAXED))return 1;
++        }
++        /* reterr preserves the actual error without requiring initialized
++         * Darwin errno/TSD on an owned native pump thread. */
++        int result=__linux_futex_reterr(sem,timeout<0?FUTEX_WAIT:9,0,
++            timeout<0?NULL:&deadline,NULL,-1);
++        if(result==0 || result==-EAGAIN || result==-EINTR)continue;
++        return 0;
++    }
+ }
+ 
+ void sem_up(int* sem)
+ {
+-	int result;
+-	result = __sync_add_and_fetch(sem, 1);
+-	if (result == 0)
+-	{
+-		*sem = 1;
+-		__linux_futex(sem, FUTEX_WAKE, 1, NULL, 0, 0);
+-	}
++    int value=__atomic_load_n(sem,__ATOMIC_RELAXED);
++    do {
++        if(value<0 || value==0x7fffffff) {
++            __simple_printf("invalid workqueue semaphore release\n");__simple_abort();
++        }
++    } while(!__atomic_compare_exchange_n(sem,&value,value+1,1,
++        __ATOMIC_RELEASE,__ATOMIC_RELAXED));
++    /* Every release can make a different waiter runnable, even when another
++     * token is outstanding. Wake does not itself grant or consume a token. */
++    if(__linux_futex_reterr(sem,FUTEX_WAKE,1,NULL,NULL,0)<0) {
++        __simple_printf("workqueue semaphore wake failed\n");__simple_abort();
++    }
+ }
+ 
+ #define __PTHREAD_PRIORITY_CBIT_USER_INTERACTIVE 0x20

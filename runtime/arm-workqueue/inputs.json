@@ -349,6 +349,12 @@
       "repo": "src/external/libkqueue",
       "sha256": "f5456f2b0a102e7dd5f6bc0d4d34196988f3577bc9b86e1ed9e5a038280c06bd",
       "reason": "Opt-in bounded diagnostics of genuine Mach-port filter registrations, received events and deletes. No payload, flags, rights or outcomes changed."
+    },
+    {
+      "file": "patches/0058-preserve-real-semaphore-tokens-across-futex-races.patch",
+      "repo": "src/external/xnu",
+      "sha256": "8983facac10f531f24b5b3d2f6d9721955db6d468b1b47d37129e4cd3e4ae700",
+      "reason": "Consume actual nonnegative release tokens with atomic acquire/release, retry real EAGAIN/EINTR, preserve bounded monotonic deadlines, and never end an event-batch lifetime on an unsuccessful futex wait."
     }
   ],
   "source_headers": [
@@ -375,7 +381,7 @@
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c",
       "before_sha256": "10d853778288c1faa6ca24d7859207f90d279b456c02b7842b41b0b2ddcae47e",
-      "after_sha256": "b7a75ada7b446bd813b475473dad2b00d032c2517ba782a594b41cc25d30dd3e"
+      "after_sha256": "a9f38f55aad2c3cd1044bbff91ffafa85e437921ae361370d83935e53a8c823c"
     },
     {
       "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h",
@@ -558,7 +564,7 @@
       "repo": "src/external/libkqueue",
       "path": "src/linux/machport.c",
       "before_sha256": "5a3f919d0d2e4752fb01dc2ed70523d8e543ec2b5b9c84168dc35b39ac87661f",
-      "after_sha256": "b66aeb7948139341d6c22fa5cad11176be78eeda3713e374babc354ec3f2621b"
+      "after_sha256": "690acbaec3ea243ac9e51c5497e16bb063436877c410b16a68b32124d75dfe77"
     },
     {
       "repo": "src/external/darlingserver",
