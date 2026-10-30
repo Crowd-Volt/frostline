@@ -1,0 +1,199 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -143,3 +143,133 @@
+     return ret;
+ #endif
+ }
++
++/* Experimental bounded asynchronous EVFILT_WORKLOOP thread requests.
++ * The pinned kern_event.c debounce and explicit-reactivation contract is
++ * implemented with real userspace workers. Sync wait/wake, owner discovery,
++ * native-filter workloops, stack data and QoS inheritance are unsupported.
++ * This does not advertise PTHREAD_FEATURE_WORKLOOP. */
++#ifndef VARIANT_DYLD
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#define WL_LIMIT 128
++#define WL_FLAGS (KEVENT_FLAG_WORKLOOP|KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS)
++struct wl_record {
++    uint64_t id;
++    int used,present,enabled,pending,active;
++    struct kevent_qos_s event;
++};
++static struct wl_record workloops[WL_LIMIT];
++static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
++static int wl_pump_started,wl_ready;
++struct wl_iovec { void *base; unsigned long length; };
++static int wl_copy(void *local,void *remote,unsigned long bytes,int writing) {
++    struct wl_iovec a={local,bytes},b={remote,bytes};
++    long pid=__linux_syscall(__NR_getpid,0,0,0,0,0,0);
++    long n=__linux_syscall(writing?__NR_process_vm_writev:__NR_process_vm_readv,
++        pid,&a,1,&b,1,0);
++    return n==(long)bytes?0:EFAULT;
++}
++static struct wl_record *wl_find(uint64_t id) {
++    for(int i=0;i<WL_LIMIT;i++)if(workloops[i].used && workloops[i].id==id)return &workloops[i];
++    return NULL;
++}
++static int wl_change(uint64_t id,struct kevent_qos_s *e) {
++    const unsigned allowed=NOTE_WL_THREAD_REQUEST|NOTE_WL_UPDATE_QOS|NOTE_WL_IGNORE_ESTALE;
++    if(e->filter!=EVFILT_WORKLOOP || e->fflags&~allowed ||
++        !(e->fflags&NOTE_WL_THREAD_REQUEST) || e->xflags || e->ext[0])return ENOTSUP;
++    if(e->ident!=id || e->flags&~(EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT))return EINVAL;
++    if((e->flags&EV_DELETE) && (e->flags&EV_ADD))return EINVAL;
++    if((e->flags&EV_ENABLE) && (e->flags&EV_DISABLE))return EINVAL;
++    unsigned pp=e->qos,bits=pp&_PTHREAD_PRIORITY_QOS_CLASS_MASK;
++    if((e->flags&EV_ADD) && (!_pthread_priority_has_qos(pp) || (bits&(bits-1))))return ERANGE;
++    if(e->ext[1]) {
++        uint64_t actual;
++        if(e->ext[1]&7)return EINVAL;
++        if(wl_copy(&actual,(void *)(uintptr_t)e->ext[1],sizeof(actual),0))return EFAULT;
++        uint64_t expected=e->ext[3];e->ext[3]=actual;
++        if((actual&e->ext[2])!=(expected&e->ext[2]))
++            return (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:ESTALE;
++    }
++    struct wl_record *w=wl_find(id);
++    if(!w || !w->present) {
++        if(!(e->flags&EV_ADD))return ENOENT;
++        if(!w)for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {
++            w=&workloops[i];w->used=1;w->id=id;break;
++        }
++        if(!w)return ENOSPC;
++        w->present=1;w->enabled=1;
++    }
++    if(e->flags&EV_DELETE) {w->present=0;w->pending=0;return 0;}
++    if(e->flags&EV_DISABLE)w->enabled=0;
++    if(e->flags&(EV_ADD|EV_ENABLE))w->enabled=!(e->flags&EV_DISABLE);
++    int qos=w->event.qos;
++    w->event=*e;
++    if(!(e->flags&EV_ADD) || !(e->fflags&NOTE_WL_UPDATE_QOS)) {
++        if(qos)w->event.qos=qos;
++    }
++    w->event.flags=EV_CLEAR;w->event.data=0;
++    if(w->enabled) {w->pending=1;sem_up(&wl_ready);}
++    return 0;
++}
++static void *wl_pump(void *unused) {
++    for(;;) {
++        sem_down(&wl_ready,-1);
++        for(;;) {
++            struct {uint64_t id;struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];} batch;
++            struct wl_record *selected=NULL;
++            os_unfair_lock_lock(&wl_lock);
++            for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].pending && !workloops[i].active) {
++                selected=&workloops[i];selected->pending=0;selected->active=1;
++                batch.id=selected->id;batch.events[0]=selected->event;break;
++            }
++            os_unfair_lock_unlock(&wl_lock);
++            if(!selected)break;
++            struct wq_kevent_data delivery={.events=batch.events,.nevents=1,
++                .capacity=DARLING_WQ_KEVENT_MAX,.workloop_id=batch.id};
++            long rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,batch.events[0].qos);
++            if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
++            sem_down(&delivery.sem,-1);
++            if(delivery.nevents) {
++                struct kevent_qos_s errors[DARLING_WQ_KEVENT_MAX];
++                rc=sys_kevent_id(batch.id,batch.events,delivery.nevents,errors,DARLING_WQ_KEVENT_MAX,NULL,NULL,WL_FLAGS);
++                /* Unsupported callback changes must remain fatal, not be lost. */
++                if(rc) {__simple_printf("workloop callback changes refused: %ld\n",rc);__simple_abort();}
++            }
++            os_unfair_lock_lock(&wl_lock);selected->active=0;os_unfair_lock_unlock(&wl_lock);
++        }
++    }
++}
++#endif
++long sys_kevent_id(uint64_t id,const struct kevent_qos_s *changes,int nchanges,
++        struct kevent_qos_s *events,int nevents,void *data_out,unsigned long *available,unsigned int flags) {
++#ifdef VARIANT_DYLD
++    return -ENOSYS;
++#else
++    if(!id || !(flags&KEVENT_FLAG_WORKLOOP))return -EINVAL;
++    if(flags&~WL_FLAGS || !(flags&(KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS)))return -ENOTSUP;
++    if(data_out)return -ENOTSUP;
++    if(nchanges<0 || nevents<0 || nchanges>CHANGE_LIMIT || nevents>CHANGE_LIMIT)return -EINVAL;
++    if((nchanges && !changes) || (nevents && !events))return -EFAULT;
++    if(available) {unsigned long n;if(wl_copy(&n,available,sizeof(n),0))return -EFAULT;if(n)return -ENOTSUP;}
++    struct kevent_qos_s input[CHANGE_LIMIT],output[CHANGE_LIMIT];
++    if(nchanges && wl_copy(input,(void *)changes,nchanges*sizeof(*input),0))return -EFAULT;
++    int count=0;
++    os_unfair_lock_lock(&wl_lock);
++    if(!wl_pump_started) {
++        pthread_t thread;int err=pthread_create(&thread,NULL,wl_pump,NULL);
++        if(err) {os_unfair_lock_unlock(&wl_lock);return -err;}
++        pthread_detach(thread);wl_pump_started=1;
++    }
++    for(int i=0;i<nchanges;i++) {
++        int err=wl_change(id,&input[i]);
++        if(err || (input[i].flags&EV_RECEIPT)) {
++            if(count==nevents) {os_unfair_lock_unlock(&wl_lock);return -(err?err:ENOBUFS);}
++            output[count]=input[i];output[count].flags=EV_ERROR;output[count++].data=err;
++        }
++    }
++    os_unfair_lock_unlock(&wl_lock);
++    if(count && wl_copy(output,events,count*sizeof(*output),1))return -EFAULT;
++    return count;
++#endif
++}
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/kqueue/kevent_qos.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/kqueue/kevent_qos.h
+@@ -8,4 +8,8 @@
+ 			struct	kevent_qos_s *eventlist, int nevents,
+ 			void* data_out, unsigned long* data_available, unsigned int flags);
+ 
++long sys_kevent_id(uint64_t id, const struct kevent_qos_s *changelist, int nchanges,
++        struct kevent_qos_s *eventlist, int nevents, void *data_out,
++        unsigned long *data_available, unsigned int flags);
++
+ #endif // LINUX_KEVENT_QOS_H
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -428,6 +428,7 @@
+ 	[369] = sys_kevent64,
+ 	[372] = sys_thread_selfid,
+ 	[374] = sys_kevent_qos,
++	[375] = sys_kevent_id,
+ 	[394] = sys_pselect,
+ 	[395] = sys_pselect_nocancel,
+ 	[396] = sys_read_nocancel,
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h
+@@ -15,6 +15,7 @@
+ 	int nevents;
+ 	int capacity;
+ 	int sem;
++	uint64_t workloop_id;
+ };
+ 
+ struct timespec;
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -34,6 +34,7 @@
+ #define WQOPS_THREAD_RETURN 4
+ #define WQOPS_THREAD_SETCONC  8
+ #define WQOPS_THREAD_KEVENT_RETURN 0x40
++#define WQOPS_THREAD_WORKLOOP_RETURN 0x100
+ #define WQOPS_QUEUE_NEWSPISUPP  0x10
+ #define WQOPS_QUEUE_REQTHREADS  0x20
+ #define WQOPS_QUEUE_REQTHREADS2    0x30
+@@ -156,10 +157,11 @@
+ 			*slot = delivery->events;
+ 			return 0;
+ 		}
++		case WQOPS_THREAD_WORKLOOP_RETURN:
+ 		case WQOPS_THREAD_KEVENT_RETURN:
+ 		{
+ 			struct wq_kevent_data *delivery = current_kevent;
+-			if (!delivery || affinity < 0 || affinity > delivery->capacity || (affinity && !item)) return -EINVAL;
++			if (!delivery || (!!delivery->workloop_id != (options == WQOPS_THREAD_WORKLOOP_RETURN)) || affinity < 0 || affinity > delivery->capacity || (affinity && !item)) return -EINVAL;
+ 			if (affinity && item != delivery->events) memmove(delivery->events, item, affinity * sizeof(struct kevent_qos_s));
+ 			delivery->nevents = affinity;
+ 			current_kevent = NULL;
+@@ -260,7 +262,7 @@
+ 				  ((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) - 1)))) return -EINVAL;
+ 
+ 			if (wq_event != NULL)
+-				flags |= WQ_FLAG_THREAD_KEVENT;
++				flags |= wq_event->workloop_id ? WQ_FLAG_THREAD_WORKLOOP : WQ_FLAG_THREAD_KEVENT;
+ 			
+ 			// __simple_printf("Thread requested with prio %d\n", prio & WQ_FLAG_THREAD_PRIOMASK);
+ 

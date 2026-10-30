@@ -1,0 +1,14 @@
+--- a/src/pthread.c
++++ b/src/pthread.c
+@@ -2454,6 +2454,11 @@
+ 	if (os_unlikely(nkevents == WORKQ_EXIT_THREAD_NKEVENT)) {
+ 		_pthread_wqthread_exit(self);
+ 	} else if (flags & WQ_FLAG_THREAD_WORKLOOP) {
++#ifdef DARLING
++		if (__workq_kernreturn(0x100021, &keventlist, 0, 0) == -1) {
++			PTHREAD_INTERNAL_CRASH(self->err_no, "Cannot bind workloop delivery");
++		}
++#endif
+ 		kqueue_id_t *kqidptr = (kqueue_id_t *)keventlist - 1;
+ 		self->fun = (void *(*)(void*))__libdispatch_workloopfunction;
+ 		self->arg = keventlist;
