@@ -37,7 +37,7 @@ static void workloop(uint64_t *id,void **buffer,int *count) {
    packed==((slot?0x10ff:0x8ff)|0x01000000);
  printf("workloop-callback nonce=%s slot=%u id=%llx ident=%llx self=%p main=%p flags=%x fflags=%x qos=%u packed=%lx tag=%llx ok=%d\n",nonce,slot,*id,e->ident,(void *)pthread_self(),(void *)main_thread,e->flags,e->fflags,qos,packed,e->udata,ok);
  if(!ok)all_ok=0;
- if(slot==1) {*e=(struct qevent){.ident=loop_id,.filter=-17,.flags=EV_DELETE,.fflags=1};*count=1;}
+ if(slot==1) {*e=(struct qevent){.ident=loop_id,.filter=-17,.flags=EV_ADD|EV_DELETE|EV_ENABLE,.fflags=1};*count=1;}
  else *count=0;
  atomic_store_explicit(&callbacks,slot+1,memory_order_release);
 }
@@ -80,6 +80,14 @@ int main(int argc,char **argv) {
  e=(struct qevent){.ident=loop_id,.filter=-17,.flags=EV_DELETE,.fflags=1};
  int deleted=error_is(e,ENOENT);
  if(!deleted)return 11;
+ /* The genuine callback's combined flags also delete an absent registration
+  * without creating it; DISABLE similarly overrules ENABLE on registration. */
+ e.flags=EV_ADD|EV_DELETE|EV_ENABLE;
+ int soft_deleted=call(&e,&out)==0;
+ e=(struct qevent){.ident=loop_id+1,.filter=-17,.flags=EV_ADD|EV_ENABLE|EV_DISABLE,.qos=0x8ff,.fflags=1};
+ int disabled=call(&e,&out)==0;
+ usleep(50000);disabled &= atomic_load(&callbacks)==2;
+ e.flags=EV_DELETE;disabled &= call(&e,&out)==0;
  e=(struct qevent){.ident=loop_id+1,.filter=-17,.flags=EV_ADD,.qos=0x8ff,.fflags=0x81};
  int refused=error_is(e,ENOTSUP);e.fflags=4;refused &=error_is(e,ENOTSUP);
  e.fflags=1;e.filter=EVFILT_USER;refused &=error_is(e,ENOTSUP);
@@ -87,6 +95,6 @@ int main(int argc,char **argv) {
  /* The direct-request feature selects the genuine registered callback.
   * Unsupported per-operation semantics still refuse above. */
  int feature_honest=!!(_pthread_workqueue_supported()&0x80);
- printf("workloop-complete nonce=%s callbacks=%u returned_delete=%d unsupported_refused=%d feature_honest=%d all_ok=%d\n",nonce,atomic_load(&callbacks),deleted,refused,feature_honest,all_ok);
- return all_ok && deleted && refused && feature_honest && atomic_load(&callbacks)==2?0:12;
+ printf("workloop-complete nonce=%s callbacks=%u returned_delete=%d soft_delete=%d disable_precedence=%d unsupported_refused=%d feature_honest=%d all_ok=%d\n",nonce,atomic_load(&callbacks),deleted,soft_deleted,disabled,refused,feature_honest,all_ok);
+ return all_ok && deleted && soft_deleted && disabled && refused && feature_honest && atomic_load(&callbacks)==2?0:12;
 }

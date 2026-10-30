@@ -73,6 +73,12 @@
       "repo": "src/external/xnu",
       "sha256": "b63ee50cf5bc3f649b90a66116ac5777e43fa1f6e0ee60ce85c35c2616bd433a",
       "reason": "The implemented direct workloop requests require clients to register their real workloop callback. Observed libdispatch leaves it NULL with feature0x80 absent. Announce direct-request support after real callback/debounce/delete tests; sync/owner/native-filter requests still return explicit errors, no full Darwin parity."
+    },
+    {
+      "file": "patches/0012-match-workloop-soft-delete-and-disable-precedence.patch",
+      "repo": "src/external/xnu",
+      "sha256": "834fe553e7a43d15f391c4394e70b211b9210c5f6c88912b43e0ef0e0e5bc165",
+      "reason": "Actual libdispatch callback returned flags7 ADD|DELETE|ENABLE with qos0. Match pinned kern_event.c kevent_register delete/disable precedence and workloop soft-delete ENOENT suppression; no input string/native code normalization."
     }
   ],
   "source_headers": [
@@ -156,7 +162,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "870b2d5ee0f595ac272dfa3a3503ee0a0c74873f535ceb7a0be7257400424702"
+      "after_sha256": "969169b083471c1533fff08509fb0406aa44fe627bf093eea578cd344150041e"
     },
     {
       "repo": "src/external/libpthread",

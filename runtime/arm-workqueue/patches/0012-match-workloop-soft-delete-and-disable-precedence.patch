@@ -1,0 +1,27 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -180,8 +180,14 @@
+     if(e->filter!=EVFILT_WORKLOOP || e->fflags&~allowed ||
+         !(e->fflags&NOTE_WL_THREAD_REQUEST) || e->xflags || e->ext[0])return ENOTSUP;
+     if(e->ident!=id || e->flags&~(EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT))return EINVAL;
+-    if((e->flags&EV_DELETE) && (e->flags&EV_ADD))return EINVAL;
+-    if((e->flags&EV_ENABLE) && (e->flags&EV_DISABLE))return EINVAL;
++    /* kern_event.c kevent_register: delete/disable overrule add/enable.
++     * On workloops ADD|DELETE is a soft delete: ENOENT is harmless. */
++    unsigned original_flags=e->flags;
++    if(e->flags&EV_DELETE)e->flags &= ~EV_ADD;
++    if(e->flags&EV_DISABLE)e->flags &= ~EV_ENABLE;
++    struct wl_record *w=wl_find(id);
++    if((!w || !w->present) && !(e->flags&EV_ADD))
++        return (original_flags&(EV_ADD|EV_DELETE))==(EV_ADD|EV_DELETE)?0:ENOENT;
+     unsigned pp=e->qos,bits=pp&_PTHREAD_PRIORITY_QOS_CLASS_MASK;
+     if((e->flags&EV_ADD) && (!_pthread_priority_has_qos(pp) || (bits&(bits-1))))return ERANGE;
+     if(e->ext[1]) {
+@@ -192,7 +198,6 @@
+         if((actual&e->ext[2])!=(expected&e->ext[2]))
+             return (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:ESTALE;
+     }
+-    struct wl_record *w=wl_find(id);
+     if(!w || !w->present) {
+         if(!(e->flags&EV_ADD))return ENOENT;
+         if(!w)for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {
