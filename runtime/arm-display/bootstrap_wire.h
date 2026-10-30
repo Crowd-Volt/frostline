@@ -76,4 +76,8 @@ static int bootstrap_lookup_supported(const struct bootstrap_lookup *r) {
  for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])return 0;
  return 1;
 }
+static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup *r) {
+ if(routine!=207||!r||!bootstrap_lookup_supported(r))return 45;
+ return strcmp(r->name,"com.apple.backboard.display.services")?124:0;
+}
 #endif

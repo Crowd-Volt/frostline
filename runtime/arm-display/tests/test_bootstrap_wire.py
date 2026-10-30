@@ -20,13 +20,18 @@ class BootstrapWire(unittest.TestCase):
                           'int check(const void *b,size_t n){struct bootstrap_lookup r;'
                           'if(bootstrap_decode_lookup(b,n,&r))return -1;'
                           'if(!bootstrap_lookup_supported(&r))return -2;'
-                          'return !strcmp(r.name,"com.apple.backboard.display.services")?1:0;}\n')
+                          'return !strcmp(r.name,"com.apple.backboard.display.services")?1:0;}\n'
+                          'int policy(unsigned routine,const void *b,size_t n){struct bootstrap_lookup r;'
+                          'int decoded=bootstrap_decode_lookup(b,n,&r)==0;'
+                          'return bootstrap_lookup_error(routine,decoded?&r:0);}\n')
         lib = Path(cls.tmp.name) / 'check.so'
         subprocess.run(['cc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
                         '-I', str(HERE.parent), str(source), '-o', str(lib)], check=True)
         cls.lib = ctypes.CDLL(str(lib))
         cls.lib.check.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         cls.lib.check.restype = ctypes.c_int
+        cls.lib.policy.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t]
+        cls.lib.policy.restype = ctypes.c_int
         cls.body = bytes.fromhex(''.join(line for line in
             (HERE / 'bootstrap-lookup.hex').read_text().splitlines() if not line.startswith('#')))
 
@@ -72,6 +77,13 @@ class BootstrapWire(unittest.TestCase):
 
     def test_unknown_service_is_not_provided(self):
         self.assertEqual(self.check(self.changed(108, b'x')), 0)
+
+    def test_other_interfaces_reply_error_without_admission(self):
+        self.assertEqual(self.lib.policy(207, self.body, len(self.body)), 0)
+        self.assertEqual(self.lib.policy(804, self.body, len(self.body)), 45)
+        self.assertEqual(self.lib.policy(207, self.body, 12), 45)
+        unknown = bytes(self.changed(108, b'x'))
+        self.assertEqual(self.lib.policy(207, unknown, len(unknown)), 124)
 
 
 if __name__ == '__main__':

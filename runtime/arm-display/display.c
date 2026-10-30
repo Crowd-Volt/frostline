@@ -49,19 +49,19 @@ static void *registry_main(void *unused) {
   FILE *evidence=fopen(path,"wbx");if(!evidence)die("bootstrap-evidence-open",errno);
   size_t length=raw.h.msgh_size+52;
   if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("bootstrap-evidence-write",1);
-  struct bootstrap_lookup request;
-  if(bootstrap_decode_lookup(raw.bytes+24,raw.h.msgh_size-24,&request))die("bootstrap-interface-serialization",1);
-  const char *name=request.name;
   uint64_t routine=(uint32_t)raw.h.msgh_id&0xffffU;
-  int supported=routine==207&&bootstrap_lookup_supported(&request);
-  int known=supported&&!strcmp(name,"com.apple.backboard.display.services");
+  struct bootstrap_lookup request;
+  int decoded=routine==207&&!bootstrap_decode_lookup(raw.bytes+24,raw.h.msgh_size-24,&request);
+  const char *name=decoded?request.name:"<unsupported-interface>";
+  int error=bootstrap_lookup_error((uint32_t)routine,decoded?&request:NULL);
+  int known=error==0;
   xpc_object_t reply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
   if(!reply)die("bootstrap-reply-context",1);
   raw.h.msgh_remote_port=MACH_PORT_NULL; /* the reply object owns this actual right */
-  xpc_dictionary_set_int64(reply,"error",known?0:supported?124:45);
+  xpc_dictionary_set_int64(reply,"error",error);
   if(known)xpc_dictionary_set_mach_send(reply,"port",display);
   rc=xpc_pipe_routine_reply(reply);
-  fprintf(stderr,"linux-display bootstrap-reply routine=%llu service=%s supported=%d provided=%d rc=%d\n",(unsigned long long)routine,name?name:"none",supported,known,rc);
+  fprintf(stderr,"linux-display bootstrap-reply routine=%llu service=%s decoded=%d error=%d provided=%d rc=%d\n",(unsigned long long)routine,name,decoded,error,known,rc);
   xpc_release(reply);mach_msg_destroy(&raw.h);
   if(rc)die("bootstrap-reply",rc);
  }
