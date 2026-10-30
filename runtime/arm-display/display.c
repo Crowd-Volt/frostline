@@ -45,10 +45,11 @@ static void *registry_main(void *unused) {
      MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits)!=MACH_MSG_TYPE_MOVE_SEND_ONCE||
      ((uint32_t)raw.h.msgh_id&0xffff0000U)!=0x40000000U)die("unsupported-bootstrap-framing",1);
   char path[96];snprintf(path,sizeof(path),"/frames/bootstrap-%u.msg",request_index++);
-  /* The full app emits more than 64 real startup diagnostic lookups. Retain
-   * every request within this finite budget; the harness also limits runtime.
+  /* The measured preferences read completes despite hundreds of diagnostic
+   * lookups; the full app exceeds 1024 during startup. Retain every request
+   * within this finite budget; the harness also limits runtime.
    * This changes storage/work accounting, not service admission or replies. */
-  if(request_index>1024)die("bootstrap-request-bound",1);
+  if(request_index>16384)die("bootstrap-request-bound",1);
   FILE *evidence=fopen(path,"wbx");if(!evidence)die("bootstrap-evidence-open",errno);
   size_t length=raw.h.msgh_size+52;
   if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("bootstrap-evidence-write",1);
