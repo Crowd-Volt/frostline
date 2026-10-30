@@ -301,6 +301,12 @@
       "repo": "src/external/xnu",
       "sha256": "9c1e8e881ff298a622f8e1236b2081b7654054cb449c4de4982ffc130e8101e6",
       "reason": "Genuine UIKit backtraces repeat workq-return/start frames until stack guard fault. A reused ARM64 worker must discard its previous callback stack. Preserve low-stack ABI argument, actual thread/TSD/QoS/event/flags and tail-transfer at the established pthread stack HIGH address."
+    },
+    {
+      "file": "patches/0050-initialize-the-real-inherited-bootstrap-port-before-XPC.patch",
+      "repo": "src/external/xnu",
+      "sha256": "b504747cbb9c1e2db05eae523c9ddbc8fb481dbfe2ccedf8f37ba33d3688579c",
+      "reason": "Actual h38 child kernel bootstrap port2307 is a valid send right while exported bootstrap_port remains0. Publish the real inherited right during host Mach initialization, before genuine libxpc snapshots it; empty namespaces remain empty."
     }
   ],
   "source_headers": [
