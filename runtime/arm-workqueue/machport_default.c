@@ -24,9 +24,10 @@ int main(int argc,char**argv){if(argc!=3)return 2;nonce=argv[2];setbuf(stdout,NU
   struct packet packet={{MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0),sizeof(packet),p,0,0,0x7100+(int)i},val+i};
   check("send-real-message",mach_msg(&packet.h,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof(packet),0,0,0,0)==0);
   memset(&event,0,sizeof(event));struct timespec wait={1,0};n=kevent64(kq,NULL,0,&event,1,0,&wait);
-  printf("machport-event nonce=%s iteration=%u n=%d errno=%d filter=%d flags=%x ident=%llu data=%lld ext0=%llx ext1=%llu\n",nonce,i,n,errno,event.filter,event.flags,event.ident,(long long)event.data,event.ext[0],event.ext[1]);
+  printf("machport-event nonce=%s iteration=%u n=%d errno=%d filter=%d flags=%x fflags=%x ident=%llu data=%lld ext0=%llx ext1=%llu\n",nonce,i,n,errno,event.filter,event.flags,event.fflags,event.ident,(long long)event.data,event.ext[0],event.ext[1]);
   check("event-from-actual-queue",n==1 && event.filter==EVFILT_MACHPORT && event.ident==p && event.udata==val && !(event.flags&EV_ERROR));
   struct packet*got=event.ext[0]?(void*)(uintptr_t)event.ext[0]:(void*)buffer;
+  printf("machport-actual nonce=%s header-id=%x value=%llx expected=%llx\n",nonce,got->h.msgh_id,(unsigned long long)got->value,(unsigned long long)(val+i));
   check("actual-message-received",n==1 && got->h.msgh_id==0x7100+(int)i && got->value==val+i);
   memset(buffer,0,sizeof(buffer));
  }

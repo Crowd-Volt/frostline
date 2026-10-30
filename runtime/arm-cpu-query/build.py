@@ -60,7 +60,12 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             repo=src/relative;assert repo.resolve().is_relative_to(src.resolve())
             actual=subprocess.check_output(['git','rev-parse','HEAD'],cwd=repo).decode().strip()
             assert actual==expected
-            subprocess.run(['git','diff','--exit-code','HEAD','--'],cwd=repo,check=True)
+            bound_changes={item['path'] for item in inputs['source_headers']
+                           if item.get('repo','src/external/xnu')==relative
+                           and item['before_sha256']!=item['after_sha256']}
+            actual_changes=set(subprocess.check_output(['git','diff','--name-only','HEAD','--'],cwd=repo).decode().splitlines())
+            assert actual_changes==bound_changes, 'repository changes differ from individually hash-bound patched files'
+            assert not subprocess.check_output(['git','ls-files','--others','--exclude-standard'],cwd=repo).strip()
             record['source_repositories'][relative]=actual
         assert hb.core_build('configure','--label',args.label)==0
         build_dir=private/'build'/args.label

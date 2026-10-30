@@ -151,6 +151,12 @@
       "repo": "src/external/darlingserver",
       "sha256": "29af6651b29f0f65fd26f191a94d104232eae6ef2b5a8c7e65b5e4ab560c1010",
       "reason": "Use the actual pinned kern/ipc_tt.h task-port conversion declaration; ipc/ipc_tt.h does not exist. Preserve the failed h18 build."
+    },
+    {
+      "file": "patches/0025-provide-a-bounded-Mach-message-copyout-buffer.patch",
+      "repo": "src/external/libkqueue",
+      "sha256": "8681965cc82e71942f0da378bfbf5ea6de4990b4584f57b5fa29e4deb66a9322",
+      "reason": "Real dispatch-shaped Mach receive asks for an audit/AV trailer with default buffer. The existing64B buffer is smaller than a32B request plus trailer, yields MACH_RCV_TOO_LARGE without receiving. Provide bounded16KiB actual storage; larger messages still return the actual error."
     }
   ],
   "source_headers": [
@@ -331,6 +337,12 @@
       "path": "duct-tape/xnu/osfmk/ipc/mach_debug.c",
       "before_sha256": "926b5fba8e266f04efcb7f497e135ae5a42371a02c7c354ad6034288db5b8738",
       "after_sha256": "39dace676b1c08929d68ac5f8fcc290bf244052813261e4894ef18cd1b643293"
+    },
+    {
+      "repo": "src/external/libkqueue",
+      "path": "src/linux/platform.h",
+      "before_sha256": "ab9986258f2063df745361555da5c8f84dc4c10fbe640378c64ffdee98218a63",
+      "after_sha256": "14221a43a3dc2259cfb76c4102d76538cc2522009d3df3c35fc5f2be1231374d"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim.",
