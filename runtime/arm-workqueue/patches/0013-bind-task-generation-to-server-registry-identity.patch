@@ -1,0 +1,52 @@
+--- a/src/process.cpp
++++ b/src/process.cpp
+@@ -124,6 +124,11 @@
+ };
+ 
+ void DarlingServer::Process::_setEternalID(EternalID eid) {
++	// Registry assigns a fresh identity before publishing this process.
++	// Bind Mach task/trailer generation to that identity, not a constant.
++	if (!dtape_task_assign_eternal_id(_dtapeTask, eid)) {
++		throw std::overflow_error("Process identity does not fit the audit-token generation");
++	}
+ 	_eid = eid;
+ };
+ 
+--- a/duct-tape/src/task.c
++++ b/duct-tape/src/task.c
+@@ -135,6 +135,24 @@
+ 	}
+ 
+ 	return task;
++};
++
++/* The registry serializes identity assignment and calls this before publishing
++ * the process. Its zero-based server identity maps injectively to a one-based task generation.
++ * Reject overflow rather than truncating/reusing a nonzero generation. This does
++ * not change credentials or implement Darwin audit-session/security semantics. */
++bool dtape_task_assign_eternal_id(dtape_task_t* task, dtape_eternal_id_t eid) {
++	if (!task || eid == (dtape_eternal_id_t)-1 ||
++	    (task->saved_pid && eid >= UINT32_MAX)) {
++		return false;
++	}
++	task_lock(&task->xnu_task);
++	task->p_ident.eid = eid;
++	if (task->saved_pid) {
++		task->xnu_task.audit_token.val[7] = (uint32_t)(eid + 1);
++	}
++	task_unlock(&task->xnu_task);
++	return true;
+ };
+ 
+ void dtape_task_destroy(dtape_task_t* task) {
+--- a/duct-tape/include/darlingserver/duct-tape.h
++++ b/duct-tape/include/darlingserver/duct-tape.h
+@@ -52,6 +52,8 @@
+  * An @p nsid value of `0` indicates the task being created is the kernel task.
+  */
+ dtape_task_t* dtape_task_create(dtape_task_t* parent_task, uint32_t nsid, void* context, dserver_rpc_architecture_t architecture);
++/* Assign the registry identity before publishing the process. */
++bool dtape_task_assign_eternal_id(dtape_task_t* task, dtape_eternal_id_t eid);
+ dtape_thread_t* dtape_thread_create(dtape_task_t* task, uint64_t nsid, void* context);
+ dtape_kqchan_mach_port_t* dtape_kqchan_mach_port_create(dtape_task_t* owning_task, uint32_t port, uint64_t receive_buffer, uint64_t receive_buffer_size, uint64_t saved_filter_flags, dtape_kqchan_mach_port_notification_callback_f notification_callback, void* context);
+ dtape_semaphore_t* dtape_semaphore_create(dtape_task_t* owning_task, int initial_value);

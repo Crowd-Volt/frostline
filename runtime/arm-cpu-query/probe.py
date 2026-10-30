@@ -26,7 +26,8 @@ def sha(path):
     return h.hexdigest()
 
 
-def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-query', scope='CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification', entrypoint='probe.py'):
+def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-query', scope='CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification', entrypoint='probe.py', executions_per_server=1, verify_executions=None):
+    assert executions_per_server in (1,2)
     here = Path(here).resolve()
     private = Path(private).resolve()
     assert private.is_relative_to(LAB)
@@ -86,12 +87,24 @@ def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-
         env = h.base_env(prefix, runtime, {h.PROFILE_VARIABLE:'experimental-darwin23', h.EMULATION_VARIABLE:h.EMULATION})
         nonce = secrets.token_hex(8)
         record['nonce'] = nonce; record['env'] = env
+        record['executions'] = []
         with h.Server(str(run), build, prefix) as server:
-            record['exit'] = command('execute', [build['artifacts'][h.MLDR]['path'], prefix+'/bin/hello', args.cpu, nonce], env, 30)
+            for index in range(executions_per_server):
+                name = 'execute' if index == 0 else 'execute-'+str(index)
+                current_nonce = nonce if index == 0 else secrets.token_hex(8)
+                code = command(name, [build['artifacts'][h.MLDR]['path'], prefix+'/bin/hello', args.cpu, current_nonce], env, 30)
+                record['executions'].append({'nonce':current_nonce,'exit':code,
+                    'stdout':(run/(name+'.stdout')).read_text(),
+                    'stderr':(run/(name+'.stderr')).read_text()})
+                if code: break
+        record['exit'] = next((row['exit'] for row in record['executions'] if row['exit']), 0)
         record['server'] = server.record
         record['stdout'] = (run/'execute.stdout').read_text()
         record['stderr'] = (run/'execute.stderr').read_text()
-        record['passed'] = record['exit'] == 0 and ('nonce='+nonce) in record['stdout']
+        record['passed'] = len(record['executions']) == executions_per_server and all(
+            row['exit'] == 0 and ('nonce='+row['nonce']) in row['stdout'] for row in record['executions'])
+        if record['passed'] and verify_executions:
+            record['execution_verification'] = verify_executions(record['executions'])
     except Exception as exc:
         record['passed'] = False; record['error'] = repr(exc)
     finally:

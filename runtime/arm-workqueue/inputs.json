@@ -79,6 +79,12 @@
       "repo": "src/external/xnu",
       "sha256": "834fe553e7a43d15f391c4394e70b211b9210c5f6c88912b43e0ef0e0e5bc165",
       "reason": "Actual libdispatch callback returned flags7 ADD|DELETE|ENABLE with qos0. Match pinned kern_event.c kevent_register delete/disable precedence and workloop soft-delete ENOENT suppression; no input string/native code normalization."
+    },
+    {
+      "file": "patches/0013-bind-task-generation-to-server-registry-identity.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "eef391c06482eb9ca93aab38c56ac14cf2852b1a0032565c2235946b852ea78d",
+      "reason": "Observed task_info succeeds with correct PID but audit generation0, causing genuine libxpc self-token validation to trap. Bind generation to the actual serialized server process registry identity before publication; no constant token, credentials unchanged, overflow refuses. Virtual server identity only, not Darwin audit/security parity."
     }
   ],
   "source_headers": [
@@ -181,9 +187,27 @@
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c",
       "before_sha256": "9ff236d8e21625d8d5c4167493a699f4c16b3c17da4b3ce588e344de8b6a3e94",
       "after_sha256": "851cde604d29880cd0147bb6ea4b14ed1cd8f6b471e3daa8448bab2e4239aaca"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "src/process.cpp",
+      "before_sha256": "ad42b4297130d6887f44aab87f3e79b48ce0ae6a847db307ed2b75c92dfe3ea5",
+      "after_sha256": "61f890e4fa6016c3a3f0c5a4fb2cab560f296f34c41a05c6c06204f074e8f4cb"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/src/task.c",
+      "before_sha256": "2b1f524a7e6922a74bfd853078c60e668c05519e4e9a4defcc3eecbfb49f1d8f",
+      "after_sha256": "bb72263785d52c5d0f6fdedbf36d44a72bf72334805aa31619bb589c50f61fe6"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/include/darlingserver/duct-tape.h",
+      "before_sha256": "8013a87de522e25180c33eebbb86def5f085bcf7919cd2a0692348ed741a819f",
+      "after_sha256": "feaa9ebc2b1ba33ca1ae71d6bad22bf0b1b44f8d4626096904993fe051268d7a"
     }
   ],
-  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, vouchers and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed.",
+  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, vouchers and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed. Task generation is bound to the actual server process registry identity; credentials/audit sessions/authentication parity remain unqualified and unchanged. No strict-reply/sync-override protocol work.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
