@@ -1,6 +1,6 @@
 /* Owned Linux ancestor observer. Never writes a tracee's memory or registers.
- * Signals are forwarded unchanged until the first actual trap snapshot. Stops
- * SIGTRAP snapshot, or its finite deadline; grants no execution/UI pass.
+ * Signals are forwarded unchanged until the first actual SIGTRAP snapshot.
+ * Then it stops this diagnostic; a finite deadline also applies. No UI pass.
  */
 #define _GNU_SOURCE
 #include <sys/ptrace.h>
@@ -25,19 +25,23 @@ static int snapshot(const char *out,pid_t tid,pid_t app,unsigned stops){
  if(ptrace(PTRACE_GETREGSET,tid,(void*)(uintptr_t)NT_PRSTATUS,&v)<0||v.iov_len!=sizeof(r))return -1;
  char name[4096];snprintf(name,sizeof(name),"%s/trap.json",out);FILE *f=fopen(name,"wx");if(!f)return -1;
  fprintf(f,"{\"kind\":\"actual-Linux-SIGTRAP-register-snapshot\",\"tid\":%d,\"app_pid\":%d,\"stops\":%u,\"regs\":[",tid,app,stops);
- for(unsigned i=0;i<34;i++)fprintf(f,"%s%llu",i?",":"",(unsigned long long)r[i]);fprintf(f,"],\"frames\":[");
+ for(unsigned i=0;i<34;i++)fprintf(f,"%s%llu",i?",":"",(unsigned long long)r[i]);
+ fprintf(f,"],\"frames\":[");
  uint64_t fp=r[29];unsigned frames=0;
  while(fp && !(fp&15) && frames<48){uint64_t pair[2];struct iovec a={pair,sizeof(pair)},b={(void*)(uintptr_t)fp,sizeof(pair)};if(process_vm_readv(tid,&a,1,&b,1,0)!=sizeof(pair))break;fprintf(f,"%s{\"fp\":%llu,\"lr\":%llu}",frames?",":"",(unsigned long long)fp,(unsigned long long)pair[1]);frames++;if(pair[0]<=fp)break;fp=pair[0];}
  fprintf(f,"],\"ui_passed\":false,\"stopped_after_trap\":true}\n");fclose(f);
  unsigned char stack[8192];struct iovec local={stack,sizeof(stack)},remote={(void*)(uintptr_t)r[31],sizeof(stack)};ssize_t n=process_vm_readv(tid,&local,1,&remote,1,0);
  if(n>0){snprintf(name,sizeof(name),"%s/trap-stack.bin",out);int fd=open(name,O_WRONLY|O_CREAT|O_EXCL,0600);if(fd<0||write_all(fd,stack,n)<0)return -1;close(fd);}
  snprintf(name,sizeof(name),"/proc/%d/maps",app);int src=open(name,O_RDONLY);snprintf(name,sizeof(name),"%s/trap-maps.txt",out);int dst=open(name,O_WRONLY|O_CREAT|O_EXCL,0600);
- if(src<0||dst<0)return -1;char buf[8192];while((n=read(src,buf,sizeof(buf)))>0)if(write_all(dst,buf,n)<0)return -1;close(src);close(dst);
+ if(src<0||dst<0)return -1;
+ char buf[8192];while((n=read(src,buf,sizeof(buf)))>0)if(write_all(dst,buf,n)<0)return -1;close(src);close(dst);
  return 0;
 }
 int main(int argc,char **argv){
- if(argc<5)return 2;const char *out=argv[1],*pidfile=argv[2];double start=now();pid_t root=fork();
- if(root<0)return 3;if(root==0){setpgid(0,0);execvp(argv[3],argv+3);_exit(127);}
+ if(argc<5)return 2;
+ const char *out=argv[1],*pidfile=argv[2];double start=now();pid_t root=fork();
+ if(root<0)return 3;
+ if(root==0){setpgid(0,0);execvp(argv[3],argv+3);_exit(127);}
  pid_t app=0;unsigned attached=0,stops=0;int status=0,result=4,root_reaped=0;
  while(now()-start<85){
   if(!app){FILE *f=fopen(pidfile,"r");if(f){int p=0;if(fscanf(f,"%d",&p)==1&&p>0)app=p;fclose(f);}
@@ -53,7 +57,8 @@ int main(int argc,char **argv){
   if(got<0){if(errno==EINTR)continue;if(errno==ECHILD){result=7;break;}result=8;break;}
   if(got==0){usleep(100);continue;}
   if(got==root&&(WIFEXITED(status)||WIFSIGNALED(status))){root_reaped=1;result=9;break;}
-  if(!WIFSTOPPED(status))continue;stops++;unsigned event=(unsigned)status>>16;int sig=WSTOPSIG(status);
+  if(!WIFSTOPPED(status))continue;
+  stops++;unsigned event=(unsigned)status>>16;int sig=WSTOPSIG(status);
   if(event==PTRACE_EVENT_CLONE){unsigned long child=0;if(ptrace(PTRACE_GETEVENTMSG,got,NULL,&child)==0)attached++;}
   if(event==0&&sig==SIGTRAP){result=snapshot(out,got,app,stops)==0?0:10;goto done;}
   int forward=event?0:sig;
