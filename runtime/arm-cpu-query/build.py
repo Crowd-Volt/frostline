@@ -53,11 +53,16 @@ def configure_output_storage(private, label, root):
     proofs=root/relative/'source-proofs'/label
     if physical.exists() or physical.is_symlink() or proofs.exists() or proofs.is_symlink():
         raise ValueError('existing external output label refused')
+    for parent in (proofs.parent,physical.parent):
+        for ancestor in (parent,*parent.parents):
+            if ancestor==root:break
+            if ancestor.exists() and ancestor.resolve()!=ancestor:
+                raise ValueError('external output parent is a symlink')
     proofs.mkdir(parents=True,mode=0o700)
     physical.parent.mkdir(parents=True,exist_ok=True)
     assert proofs.resolve()==proofs and physical.parent.resolve()==physical.parent
     return {'root':str(root),'physical_build':str(physical),'proof_directory':str(proofs),
-            'historical_data_modified':False,'compiler_objects_reused':False}
+            'historical_data_modified':False,'core_target_objects_reused':False}
 
 
 def relocate_new_configuration(logical, storage):
@@ -251,6 +256,9 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
         build_dir=private/'build'/args.label
         artifacts={str(Path(a['path']).relative_to(build_dir)):a for a in data['artifacts']}
         assert set(artifacts)==set(prior)
+        if args.build_output_root:
+            for a in artifacts.values():
+                a['logical_build_path']=a['path'];a['path']=str(Path(a['path']).resolve())
         for a in artifacts.values():assert sha(a['path'])==a['sha256']
         for a in prior.values():assert sha(a['path'])==a['sha256']
         if args.prepared_source_record:
@@ -258,7 +266,7 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             assert source_snapshot(old_source)==old_before, 'historical prepared source changed during fresh build'
             assert sha(args.prepared_source_record)==args.prepared_source_sha256
             record['prepared_source']['unchanged_after_build']=True
-        record.update(status='built_not_executed',passed=True,build={'label':args.label,'source_tree':str(src),'build_tree':str(build_dir),'artifacts':artifacts},inspection={'path':str(inspection[0]),'sha256':sha(inspection[0])},old_core_unchanged=True)
+        record.update(status='built_not_executed',passed=True,build={'label':args.label,'source_tree':str(src),'build_tree':str(build_dir.resolve()),'artifacts':artifacts},inspection={'path':str(inspection[0]),'sha256':sha(inspection[0])},old_core_unchanged=True)
     except BaseException as exc:
         record.update(status='failed',passed=False,error=repr(exc));raise
     finally:
