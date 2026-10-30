@@ -97,7 +97,6 @@ int main(int argc, char **argv) {
   @autoreleasepool {
     phase("UIApplication-init-enter");
     UIApplication *application = [UIApplication sharedApplication];
-    if (!application) application = [[UIApplication alloc] init];
     fprintf(stderr, "ui-frame-application %p singleton=%p\n", (__bridge void *)application,
             (__bridge void *)[UIApplication sharedApplication]);
     phase("UIApplication-init-return");
