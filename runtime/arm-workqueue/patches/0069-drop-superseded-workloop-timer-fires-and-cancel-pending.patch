@@ -1,0 +1,293 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -169,6 +169,20 @@
+ extern int darling_kqueue_data_begin(void *,size_t) __attribute__((visibility("hidden")));
+ extern size_t darling_kqueue_data_end(void) __attribute__((visibility("hidden")));
+ extern int darling_kqueue_event_metadata(const struct kevent64_s *,uint64_t[2]) __attribute__((visibility("hidden")));
++/* One real native registration. The out-of-band generation is stamped from a
++ * single monotonic counter on every successful mutation and is never exposed
++ * through the Apple event ABI; a captured record can only match the exact
++ * registration generation that produced it, including across slot reuse.
++ * pending_generation marks a real expiry already copied out of the native
++ * kqueue but not yet delivered to (or cancelled by) its client. */
++struct wl_native_note {
++    int used;
++    uint64_t ident,udata;
++    uint32_t qos;
++    int16_t filter;
++    uint64_t generation;
++    uint64_t pending_generation;
++};
+ struct wl_record {
+     uint64_t id;
+     int used,present,enabled,pending,active;
+@@ -179,11 +193,12 @@
+     int request_ready,request_started;
+     os_unfair_lock native_gate;
+     unsigned char *native_data;
+-    struct {int used;uint64_t ident,udata;uint32_t qos;int16_t filter;} native_notes[32];
++    struct wl_native_note native_notes[32];
+ };
+ static struct wl_record workloops[WL_LIMIT];
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+ static int wl_pump_started,wl_ready;
++static uint64_t wl_next_generation;
+ /* Call under wl_lock. The global manager only starts bounded per-workloop
+  * dispatchers; it never waits for a user callback while another loop waits. */
+ static void wl_request_signal(struct wl_record *w) {
+@@ -367,14 +382,72 @@
+     w->event.flags=EV_CLEAR;w->event.data=0;
+     if(w->enabled) {w->pending=1;wl_request_signal(w);}
+     return 0;
++}
++/* Call with wl_lock held while claiming a native delivery. A captured timer
++ * record is genuine only while the exact registration generation that
++ * produced it is still current; a successful re-arm, removal or slot reuse
++ * since the capture retires it and the superseded record is dropped (the
++ * pinned XNU f_timerprocess cancels a fire superseded by a touch before
++ * processing it). Mach-port records carry real messages and are never
++ * dropped. A dropped capture consumes its pending marker; a kept record
++ * keeps its marker until the delivery is committed, so a removal arriving
++ * while the delivery waits can still cancel it. The single native pump
++ * decodes and claims its own batch sequentially, and changes mutate these
++ * fields under wl_lock, so wl_lock synchronizes this pass without acquiring
++ * the native gate here. */
++static int wl_claim_events(struct wl_record *w,struct kevent_qos_s *events,
++        uint64_t *generations,int n) {
++    int keep=0;
++    for(int i=0;i<n;i++) {
++        int valid=1;
++        if(generations && events[i].filter==EVFILT_TIMER) {
++            valid=0;
++            for(int j=0;j<32;j++)
++                if(w->native_notes[j].used && w->native_notes[j].generation==generations[i]) {valid=1;break;}
++            if(!valid) {
++                static unsigned dropped;
++                if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&dropped,1)<32)
++                    __simple_fprintf(2,"darling: superseded-timer-record-dropped ident=%llx generation=%llx\n",
++                        (unsigned long long)events[i].ident,(unsigned long long)generations[i]);
++                for(int j=0;j<32;j++)
++                    if(w->native_notes[j].pending_generation==generations[i])
++                        w->native_notes[j].pending_generation=0;
++            }
++        }
++        if(!valid)continue;
++        if(keep!=i) {events[keep]=events[i];if(generations)generations[keep]=generations[i];}
++        keep++;
++    }
++    return keep;
+ }
++/* Call with wl_lock held when a native delivery is committed to its client.
++ * The captured real expiries are consumed here; a later removal is then a
++ * genuine error rather than the cancellation of an undelivered capture. */
++static void wl_commit_events(struct wl_record *w,const struct kevent_qos_s *events,
++        const uint64_t *generations,int n) {
++    if(!generations)return;
++    for(int i=0;i<n;i++) {
++        if(events[i].filter!=EVFILT_TIMER)continue;
++        for(int j=0;j<32;j++)
++            if(w->native_notes[j].pending_generation==generations[i])
++                w->native_notes[j].pending_generation=0;
++    }
++}
+ /* Every event is obtained from a real Mach-port or bounded timer filter. A workloop has
+  * one active callback across its thread requests and native-port event pump;
+- * received-message storage therefore remains live until callback return. */
+-static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,int n,int claimed) {
++ * received-message storage therefore remains live until callback return.
++ * A native batch is re-validated against the current registrations after
++ * every wake; if all its timer records were superseded, it returns without
++ * an empty callback and without latching the active gate. */
++static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,uint64_t *generations,int n,int claimed) {
+     if(!claimed)for(;;) {
+         os_unfair_lock_lock(&wl_lock);
+-        if(!w->active && !w->owner) {w->active=1;os_unfair_lock_unlock(&wl_lock);break;}
++        n=wl_claim_events(w,events,generations,n);
++        if(!n) {os_unfair_lock_unlock(&wl_lock);return;}
++        if(!w->active && !w->owner) {
++            wl_commit_events(w,events,generations,n);
++            w->active=1;os_unfair_lock_unlock(&wl_lock);break;
++        }
+         os_unfair_lock_unlock(&wl_lock);sem_down(&w->delivery_ready,-1);
+     }
+     unsigned priority=events[0].qos;
+@@ -415,11 +488,24 @@
+     os_unfair_lock_unlock(&wl_lock);sem_up(&w->delivery_ready);
+ }
+ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+-        struct kevent_qos_s *events,int n) {
++        struct kevent_qos_s *events,uint64_t *generations,int n) {
+     for(int i=0;i<n;i++) {
+         from64(&raw[i],&events[i]);int found=0;
++        if(generations)generations[i]=0;
+         for(int j=0;j<32;j++)if(w->native_notes[j].used && w->native_notes[j].ident==raw[i].ident && w->native_notes[j].filter==raw[i].filter && w->native_notes[j].udata==raw[i].udata) {
+-            events[i].qos=w->native_notes[j].qos;found=1;break;
++            events[i].qos=w->native_notes[j].qos;
++            /* Capture the registration generation with the real record while
++             * the shared native gate still excludes concurrent changes, and
++             * mark a timer expiry that has left the backend but is not yet in
++             * a client callback. Only the asynchronous pump path (generations
++             * non-NULL) does this; a synchronous copyout hands its records to
++             * the caller under the same lock and needs no pending state. */
++            if(generations) {
++                generations[i]=w->native_notes[j].generation;
++                if(events[i].filter==EVFILT_TIMER)
++                    w->native_notes[j].pending_generation=w->native_notes[j].generation;
++            }
++            found=1;break;
+         }
+         if(!found || (events[i].filter!=EVFILT_MACHPORT && events[i].filter!=EVFILT_TIMER))return EIO;
+         if(events[i].filter==EVFILT_MACHPORT) {
+@@ -434,6 +520,7 @@
+     struct wl_record *w=context;
+     struct kevent64_s raw[DARLING_WQ_KEVENT_MAX];
+     struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];
++    uint64_t generations[DARLING_WQ_KEVENT_MAX];
+     struct timespec tick={0,10000000};
+     for(;;) {
+         /* A finite wait lets a synchronous rearm+poll acquire the same gate.
+@@ -442,11 +529,12 @@
+         if(darling_kqueue_data_begin(w->native_data,WL_NATIVE_DATA_BYTES))__simple_abort();
+         long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,&tick);
+         size_t left=darling_kqueue_data_end();
+-        /* Native-note updates also take this gate. Snapshot the actual event
+-         * binding before a concurrent rearm can replace its current udata.
+-         * Do not take wl_lock here: changes acquire wl_lock before the gate. */
++        /* Native-note updates also take this gate. Capture the actual event
++         * binding and its registration generation before a concurrent rearm
++         * can replace it. Do not take wl_lock here: changes acquire wl_lock
++         * before the gate. */
+         int error=0;
+-        if(n>0 && n<=DARLING_WQ_KEVENT_MAX)error=wl_decode_events(w,raw,events,(int)n);
++        if(n>0 && n<=DARLING_WQ_KEVENT_MAX)error=wl_decode_events(w,raw,events,generations,(int)n);
+         os_unfair_lock_unlock(&w->native_gate);
+         if(left>WL_NATIVE_DATA_BYTES)__simple_abort();
+         if(n==-EINTR)continue;
+@@ -455,10 +543,40 @@
+         }
+         if(!n) {__linux_syscall(__NR_sched_yield,0,0,0,0,0,0);continue;}
+         if(error) {__simple_printf("workloop event has no bound port registration\n");__simple_abort();}
+-        wl_deliver(w,events,(int)n,0);
++        wl_deliver(w,events,generations,(int)n,0);
+     }
+ }
+-/* Called with wl_lock. This does not turn an error into a readiness event. */
++/* Call with wl_lock held. Reserve the registration generation before any
++ * registration state or backend mutation; on counter exhaustion nothing is
++ * published and the counter never wraps into a live generation. */
++static int wl_generation_reserve(uint64_t *generation) {
++    if(wl_next_generation==UINT64_MAX)return EOVERFLOW;
++    *generation=++wl_next_generation;
++    return 0;
++}
++/* Call with wl_lock held after the backend refused a removal with ENOENT.
++ * A one-shot expiry the native kqueue already copied out has no backend
++ * registration left, so ENOENT is the acknowledgement of that capture; only
++ * the exact current registration with a known captured-but-undelivered
++ * expiry may be cancelled this way and its captured record dropped. Missing
++ * or unrelated removals keep their real error. */
++static int wl_pending_cancel(struct wl_record *w,int slot) {
++    if(slot<0 || !w->native_notes[slot].used)return 0;
++    uint64_t pending=w->native_notes[slot].pending_generation;
++    if(!pending || pending!=w->native_notes[slot].generation)return 0;
++    w->native_notes[slot]=(struct wl_native_note){0};
++    return 1;
++}
++/* Call with wl_lock held after a change retired a captured timer generation.
++ * A delivery waiter parked on delivery_ready re-validates under wl_lock on
++ * its next wake; wake it now instead of waiting for an unrelated transition. */
++static void wl_notify_superseded(struct wl_record *w) {
++    sem_up(&w->delivery_ready);
++}
++/* Called with wl_lock and the shared native gate held. This does not turn an
++ * error into a readiness event. Every successful mutation stamps an
++ * out-of-band generation so a captured timer record can later be matched
++ * against the exact registration that produced it. */
+ static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+         EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
+@@ -473,6 +591,12 @@
+         if((e->flags&EV_UDATA_SPECIFIC) || e->fflags&~timer_flags || e->ext[0] || e->ext[2] || e->ext[3])return ENOTSUP;
+         if((e->flags&EV_ADD) && (!(e->flags&EV_ONESHOT) ||
+            (e->fflags&(NOTE_ABSOLUTE|NOTE_MACHTIME))!=(NOTE_ABSOLUTE|NOTE_MACHTIME)))return ENOTSUP;
++        /* Only a genuine addition (arming or re-arming) and removal are
++         * implemented; a standalone enable/disable/data update cannot rewrite
++         * the real deadline, so it is refused explicitly instead of reporting
++         * success while the old deadline stays live. The app uses
++         * EV_ADD|EV_ENABLE. */
++        if(!(e->flags&(EV_ADD|EV_DELETE)))return ENOTSUP;
+     }
+     if(e->flags&~allowed)return EINVAL;
+     unsigned pp=e->qos,bits=pp&_PTHREAD_PRIORITY_QOS_CLASS_MASK;
+@@ -500,6 +624,12 @@
+         if(!(e->flags&EV_ADD))return ENOENT;
+         if(empty<0)return ENOSPC;slot=empty;
+     }
++    /* Reserve the fresh registration identity before any further mutation. */
++    uint64_t generation=0;
++    if(!(e->flags&EV_DELETE)) {
++        int error=wl_generation_reserve(&generation);
++        if(error)return error;
++    }
+     if(!w->native_created) {
+         unsigned char *data=calloc(1,WL_NATIVE_DATA_BYTES);
+         if(!data)return ENOMEM;
+@@ -510,15 +640,33 @@
+     }
+     struct kevent64_s in,out;struct timespec zero={0,0};to64(e,&in);
+     long ret=sys_kevent64(w->native_kq,&in,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
+-    if(ret<0)return -ret;
++    if(ret<0) {
++        if((e->flags&EV_DELETE) && -ret==ENOENT && wl_pending_cancel(w,slot)) {
++            wl_notify_superseded(w);return 0;
++        }
++        return -ret;
++    }
+     if(ret && (!(out.flags&EV_ERROR) || out.ident!=in.ident || out.filter!=in.filter))return EIO;
+-    if(ret && out.data)return (int)out.data;
+-    if(e->flags&EV_DELETE)w->native_notes[slot].used=0;
+-    else {
+-        uint32_t qos=pp?pp:(w->native_notes[slot].used?w->native_notes[slot].qos:0x8ff);
+-        w->native_notes[slot].used=1;w->native_notes[slot].ident=e->ident;w->native_notes[slot].filter=e->filter;
+-        w->native_notes[slot].udata=e->udata;w->native_notes[slot].qos=qos;
++    if(ret && out.data) {
++        if((e->flags&EV_DELETE) && (int64_t)out.data==ENOENT && wl_pending_cancel(w,slot)) {
++            wl_notify_superseded(w);return 0;
++        }
++        return (int)out.data;
+     }
++    if(e->flags&EV_DELETE) {
++        int had_pending=w->native_notes[slot].pending_generation!=0;
++        w->native_notes[slot]=(struct wl_native_note){0};
++        if(had_pending)wl_notify_superseded(w);
++        return 0;
++    }
++    uint32_t qos=pp?pp:(w->native_notes[slot].used?w->native_notes[slot].qos:0x8ff);
++    uint64_t pending=w->native_notes[slot].pending_generation;
++    w->native_notes[slot]=(struct wl_native_note){.used=1,.ident=e->ident,
++        .udata=e->udata,.qos=qos,.filter=e->filter,.generation=generation,
++        .pending_generation=pending};
++    /* A successful addition retires any earlier captured-but-undelivered
++     * expiry of this registration; wake a parked delivery to revalidate. */
++    if(pending)wl_notify_superseded(w);
+     return 0;
+ }
+ /* One dispatcher per used async workloop, bounded by WL_LIMIT. Each waits
+@@ -535,7 +683,7 @@
+             w->pending=0;w->active=1;event=w->event;claimed=1;
+         }
+         os_unfair_lock_unlock(&wl_lock);
+-        if(claimed)wl_deliver(w,&event,1,1);
++        if(claimed)wl_deliver(w,&event,NULL,1,1);
+     }
+ }
+ static void *wl_pump(void *unused) {
+@@ -623,7 +771,7 @@
+             if(left>data_size) {failure=EIO;goto unlock;}
+             if(n<0) {failure=(int)-n;goto unlock;}
+             if(n>capacity) {failure=EIO;goto unlock;}
+-            failure=wl_decode_events(w,raw,output+count,(int)n);
++            failure=wl_decode_events(w,raw,output+count,NULL,(int)n);
+             if(failure)goto unlock;
+             count+=(int)n;
+         }
