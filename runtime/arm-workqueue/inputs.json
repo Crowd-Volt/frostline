@@ -61,6 +61,12 @@
       "repo": "src/external/libpthread",
       "sha256": "3e0e63994cb2c218e59d8b0ac46ad341d510afcbc372b9b13b91159c6333ac3b",
       "reason": "Real bounded async EVFILT_WORKLOOP thread requests with safe debounce/ESTALE, actual libpthread workloop callbacks and returned deletion; unsupported ownership/sync/native-filter workloop operations refuse, full workloop feature remains unadvertised."
+    },
+    {
+      "file": "patches/0010-preserve-kevent-role-on-workloop-workers.patch",
+      "repo": "src/external/xnu",
+      "sha256": "259325705dc9a71a1d8e79cd645c3c97ecaa6274df36ed3f9f79bc77f8d39a37",
+      "reason": "Match pinned pthread_workqueue.c: workloop workers carry both WORKLOOP and KEVENT, so real libpthread marks NEEDS_UNBIND on initial and reused deliveries."
     }
   ],
   "source_headers": [
@@ -87,7 +93,7 @@
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c",
       "before_sha256": "10d853778288c1faa6ca24d7859207f90d279b456c02b7842b41b0b2ddcae47e",
-      "after_sha256": "49775532ed212f71a13b3f9e61900824c9925ab9dfcbff8ddeca5ea6caab8543"
+      "after_sha256": "2d3d058da017a0e875508be796cd13c0de371a635a50c63b413024f590719a43"
     },
     {
       "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h",
