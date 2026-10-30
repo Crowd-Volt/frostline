@@ -178,7 +178,7 @@ def main():
             assert actual_chain in allowed_chains[candidate['kind']]
             build = candidate['build']
             component = 'arm-cpu-query' if candidate['kind'] == 'arm-cpu-query-core-build' else 'arm-workqueue'
-            allowed_build_roots = {LAB / component / 'build', workspace.output_root() / component / 'build'}
+            allowed_build_roots = {root / component / 'build' for root in workspace.allowed_roots()}
             assert any(Path(build['build_tree']).resolve().is_relative_to(root) for root in allowed_build_roots), 'core build is outside the historical or explicit owned output workspace'
             assert set(build['artifacts']) == set(ARTIFACTS)
             for entry in build['artifacts'].values():

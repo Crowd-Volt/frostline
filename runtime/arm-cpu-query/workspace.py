@@ -6,18 +6,28 @@ import stat
 LAB = Path('/home/user/work/ios-linux-lab')
 
 
-def output_root():
-    value = os.environ.get('ARM_RUNTIME_OUTPUT_ROOT')
-    if value is None:
-        return LAB
-    p = Path(value)
-    expected = Path('/dev/shm') / ('ios-linux-lab-' + str(os.getuid()))
-    if p != expected or p.resolve() != expected:
+def _private_roots():
+    name = 'ios-linux-lab-' + str(os.getuid())
+    return (Path('/dev/shm') / name, Path('/run/user') / str(os.getuid()) / name)
+
+
+def _checked_private_root(p):
+    if p not in _private_roots() or p.resolve() != p:
         raise ValueError('unexpected runtime output root')
     st = p.lstat()
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
         raise ValueError('runtime scratch root must be an owned private directory')
     return p
+
+
+def allowed_roots():
+    """Known input/output namespaces, each private memory root checked before use."""
+    return (LAB, *(_checked_private_root(p) for p in _private_roots() if p.exists()))
+
+
+def output_root():
+    value = os.environ.get('ARM_RUNTIME_OUTPUT_ROOT')
+    return LAB if value is None else _checked_private_root(Path(value))
 
 
 def redirect_private(private):
