@@ -313,6 +313,12 @@
       "repo": "src/external/xnu",
       "sha256": "ed271a5ad467c74d8b8cd79d2d06b7f46a34a5bf9833615e0d26cf6ce0d11890",
       "reason": "The actual public serial-queue/workloop dispatch_sync repro traps on ENOTSUP. Implement bounded separate wait/wake notes with persistent wake-before-wait state, real futex sleep/wake outside all workloop/native gates, same-thread waiter binding, debounce/ESTALE and delete-wakes-before-reuse. DISCOVER_OWNER, SYNC_IPC and turnstile priority inheritance still refuse; no Apple input edits or invented successful replies."
+    },
+    {
+      "file": "patches/0052-bind-workloop-owners-to-real-threads-and-release-on-handoff.patch",
+      "repo": "src/external/xnu",
+      "sha256": "3a33072042c852cd1cc1a650261fc034d88eabf6b656cc6167791a0711df70ff",
+      "reason": "After actual blocking/wake succeeds, the genuine dispatch callback returns SYNC_WAKE|DISCOVER_OWNER (0x88), captured as error45 in the native returned-event array. Bind discovered owner names to actual current-task libpthread threads with genuine Mach send references; track the actual post-TSD servicer, suppress async callbacks while owned, and release only the real caller on END_OWNERSHIP including stale state. SYNC_IPC and Darwin turnstile/QoS parity remain unsupported."
     }
   ],
   "source_headers": [
@@ -339,7 +345,7 @@
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c",
       "before_sha256": "10d853778288c1faa6ca24d7859207f90d279b456c02b7842b41b0b2ddcae47e",
-      "after_sha256": "2d3d058da017a0e875508be796cd13c0de371a635a50c63b413024f590719a43"
+      "after_sha256": "b7a75ada7b446bd813b475473dad2b00d032c2517ba782a594b41cc25d30dd3e"
     },
     {
       "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h",
@@ -390,13 +396,13 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h",
       "before_sha256": "d759d09b432336c2d80a67e1401fd0781c2ed79f011225a5aa1ffcda5857fe43",
-      "after_sha256": "ef2fb6bb6a1eb5eef499ff0aff2f9e2c126ab23322bd7586d85f7ef6222d0b3f"
+      "after_sha256": "b48b3285b18e7777cc2f257fa39ea5f5888cb1050c700aed2882120f5126452b"
     },
     {
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "a44a6343de9d8a03bea1850867bc20036299826e103f2d073c43711df6497583"
+      "after_sha256": "b18992e382c80000a7ec1bee70e539f19c0833d56f4dd27085b33c12a54fd61f"
     },
     {
       "repo": "src/external/libpthread",

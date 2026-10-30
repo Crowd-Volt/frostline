@@ -1,0 +1,230 @@
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h
+@@ -16,6 +16,7 @@
+ 	int capacity;
+ 	int sem;
+ 	uint64_t workloop_id;
++	uint32_t servicer; /* actual worker Mach thread, set after TSD binding */
+ };
+ 
+ struct timespec;
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -153,6 +153,7 @@
+ 			struct wq_kevent_data *delivery = *slot;
+ 			if (!delivery->events || delivery->capacity < 0 || delivery->capacity > DARLING_WQ_KEVENT_MAX ||
+ 				delivery->nevents < 0 || delivery->nevents > delivery->capacity) return -EINVAL;
++			__atomic_store_n(&delivery->servicer, (uint32_t)(uintptr_t)_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_MACH_THREAD_SELF), __ATOMIC_RELEASE);
+ 			current_kevent = delivery;
+ 			*slot = delivery->events;
+ 			return 0;
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -7,6 +7,7 @@
+ #include <sys/errno.h>
+ #include <sys/fcntl.h>
+ #include <pthread.h>
++#include <mach/mach.h>
+ #include <stdlib.h>
+ #include <os/lock.h>
+ #include <stdint.h>
+@@ -148,7 +149,8 @@
+ /* Experimental bounded asynchronous EVFILT_WORKLOOP thread requests.
+  * The pinned kern_event.c debounce and explicit-reactivation contract is
+  * implemented with real userspace workers. Bounded sync wait/wake blocks and
+- * wakes actual native threads; owner discovery and QoS inheritance refuse.
++ * wakes actual native threads; owner discovery binds real current-task threads.
++ * Darwin turnstile priority inheritance remains unsupported.
+  * Mach-port filters use an actual per-workloop kqueue and serialized worker
+  * delivery. Other native filters, stack data and QoS inheritance are unsupported.
+  * PTHREAD_FEATURE_WORKLOOP announces these direct requests, so clients register
+@@ -170,6 +172,8 @@
+ struct wl_record {
+     uint64_t id;
+     int used,present,enabled,pending,active;
++    mach_port_t owner;
++    struct wq_kevent_data *delivery;
+     struct kevent_qos_s event;
+     int native_kq,native_created,native_started,delivery_ready;
+     os_unfair_lock native_gate;
+@@ -191,11 +195,60 @@
+     for(int i=0;i<WL_LIMIT;i++)if(workloops[i].used && workloops[i].id==id)return &workloops[i];
+     return NULL;
+ }
++/* Pinned kern_event.c filt_wlupdate: compare the actual userspace word,
++ * learn a current-task thread from its port name, and end only the caller's
++ * ownership (including on ESTALE). The low two borrowed bits are restored
++ * using the pinned ipc_entry_name_mask rule. Current-task pthread membership
++ * and a genuine Mach send reference bind the owner; no constant thread ID.
++ * Servicers are tracked by the actual post-TSD worker binding and are not
++ * also recorded as owners. This is not turnstile priority inheritance. */
++static int wl_owner_update(struct wl_record *w,struct kevent_qos_s *e) {
++    uint64_t actual=0;int error=0;
++    mach_port_t next=w->owner;
++    if(e->fflags&NOTE_WL_DISCOVER_OWNER) {
++        if(!e->ext[1] || (e->flags&EV_DELETE))return EINVAL;
++    }
++    if(e->ext[1]) {
++        if(e->ext[1]&7)return EINVAL;
++        if(wl_copy(&actual,(void *)(uintptr_t)e->ext[1],sizeof(actual),0))return EFAULT;
++        uint64_t expected=e->ext[3];e->ext[3]=actual;
++        if((actual&e->ext[2])!=(expected&e->ext[2]))error=ESTALE;
++        else if(e->fflags&NOTE_WL_DISCOVER_OWNER) {
++            mach_port_t name=(mach_port_t)actual&~3U;
++            if(name) {
++                name|=3U;
++                if(!pthread_from_mach_thread_np(name))return EOWNERDEAD;
++                next=name;
++            }
++        }
++    }
++    if((e->fflags&NOTE_WL_END_OWNERSHIP) &&
++        next==pthread_mach_thread_np(pthread_self()))next=MACH_PORT_NULL;
++    if(w->delivery && next==__atomic_load_n(&w->delivery->servicer,__ATOMIC_ACQUIRE))next=MACH_PORT_NULL;
++    if(next!=w->owner) {
++        if(next && mach_port_mod_refs(mach_task_self(),next,MACH_PORT_RIGHT_SEND,1)!=KERN_SUCCESS)return EOWNERDEAD;
++        mach_port_t previous=w->owner;w->owner=next;
++        if(previous)mach_port_deallocate(mach_task_self(),previous);
++        if(!next) {
++            if(w->pending)sem_up(&wl_ready);
++            sem_up(&w->delivery_ready);
++        }
++    }
++    return error;
++}
++static struct wl_record *wl_get(uint64_t id) {
++    struct wl_record *w=wl_find(id);
++    if(!w)for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {
++        w=&workloops[i];w->used=1;w->id=id;break;
++    }
++    return w;
++}
+ /* Sync notes are distinct from the async thread-request note. A wake is
+  * persistent until deletion, so wake-before-wait cannot be lost. The blocking
+  * thread owns its note until it returns; deletion wakes it before reuse.
+  * This implements the pinned wait/wake subset, not turnstile QoS inheritance,
+- * DISCOVER_OWNER or SYNC_IPC. Unknown modifiers still refuse explicitly.
++ * or SYNC_IPC. Owner discovery uses the actual checked thread above; unknown
++ * modifiers still refuse explicitly.
+  * All state changes use wl_lock; a futex wait never holds that lock or a
+  * native event gate, so the actual owner can submit its wake concurrently. */
+ #define WL_SYNC_LIMIT 1024
+@@ -208,7 +261,7 @@
+ static int wl_sync_change(uint64_t id,struct kevent_qos_s *e,
+         struct wl_sync_record **waiter) {
+     const unsigned allowed=NOTE_WL_SYNC_WAIT|NOTE_WL_SYNC_WAKE|
+-        NOTE_WL_END_OWNERSHIP|NOTE_WL_IGNORE_ESTALE;
++        NOTE_WL_END_OWNERSHIP|NOTE_WL_DISCOVER_OWNER|NOTE_WL_IGNORE_ESTALE;
+     unsigned command=e->fflags&NOTE_WL_COMMANDS_MASK;
+     if(e->fflags&~allowed || e->xflags || e->data)return ENOTSUP;
+     if(command!=NOTE_WL_SYNC_WAIT && command!=NOTE_WL_SYNC_WAKE)return EINVAL;
+@@ -229,32 +282,20 @@
+     if(r && r->lane!=e->ext[0])return EINVAL;
+     long tid=__linux_syscall(__NR_gettid,0,0,0,0,0,0);
+     if(command==NOTE_WL_SYNC_WAIT && r && r->thread && r->thread!=tid)return EXDEV;
+-    if(e->ext[1]) {
+-        uint64_t actual;
+-        if(e->ext[1]&7)return EINVAL;
+-        if(wl_copy(&actual,(void *)(uintptr_t)e->ext[1],sizeof(actual),0))return EFAULT;
+-        uint64_t expected=e->ext[3];e->ext[3]=actual;
+-        if((actual&e->ext[2])!=(expected&e->ext[2]))
+-            return (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:ESTALE;
+-    }
++    struct wl_record *w=wl_get(id);if(!w)return ENOSPC;
++    int state=wl_owner_update(w,e);
++    if(state)return state==ESTALE && (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:state;
+     if(!r) {
+         if(!free_slot)return ENOSPC;
+         r=free_slot;*r=(struct wl_sync_record){.id=id,.ident=e->ident,
+             .lane=e->ext[0],.used=1};
+-        if(!wl_find(id)) {
+-            struct wl_record *w=NULL;
+-            for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used){w=&workloops[i];break;}
+-            if(!w){r->used=0;return ENOSPC;}
+-            w->used=1;w->id=id;
+-        }
++
+     }
+     if(e->flags&EV_DELETE)r->deleted=1;
+     if(command==NOTE_WL_SYNC_WAKE || r->deleted) {
+         __atomic_store_n(&r->woken,1,__ATOMIC_RELEASE);
+         if(r->blocked)__linux_syscall(__NR_futex,(long)&r->woken,129,1,0,0,0);
+         if(r->deleted && !r->blocked)r->used=0;
+-        /* No owner can be installed in this subset: DISCOVER_OWNER refuses.
+-         * END_OWNERSHIP therefore releases the genuinely empty owner slot. */
+         return 0;
+     }
+     r->thread=tid;
+@@ -278,7 +319,7 @@
+ static int wl_change(uint64_t id,struct kevent_qos_s *e,struct wl_sync_record **waiter) {
+     if(e->filter==EVFILT_WORKLOOP && (e->fflags&(NOTE_WL_SYNC_WAIT|NOTE_WL_SYNC_WAKE)))
+         return wl_sync_change(id,e,waiter);
+-    const unsigned allowed=NOTE_WL_THREAD_REQUEST|NOTE_WL_UPDATE_QOS|NOTE_WL_IGNORE_ESTALE;
++    const unsigned allowed=NOTE_WL_THREAD_REQUEST|NOTE_WL_UPDATE_QOS|NOTE_WL_IGNORE_ESTALE|NOTE_WL_END_OWNERSHIP|NOTE_WL_DISCOVER_OWNER;
+     if(e->filter!=EVFILT_WORKLOOP || e->fflags&~allowed ||
+         !(e->fflags&NOTE_WL_THREAD_REQUEST) || e->xflags || e->ext[0])return ENOTSUP;
+     if(e->ident!=id || e->flags&~(EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT))return EINVAL;
+@@ -292,14 +333,10 @@
+         return (original_flags&(EV_ADD|EV_DELETE))==(EV_ADD|EV_DELETE)?0:ENOENT;
+     unsigned pp=e->qos,bits=pp&_PTHREAD_PRIORITY_QOS_CLASS_MASK;
+     if((e->flags&EV_ADD) && (!_pthread_priority_has_qos(pp) || (bits&(bits-1))))return ERANGE;
+-    if(e->ext[1]) {
+-        uint64_t actual;
+-        if(e->ext[1]&7)return EINVAL;
+-        if(wl_copy(&actual,(void *)(uintptr_t)e->ext[1],sizeof(actual),0))return EFAULT;
+-        uint64_t expected=e->ext[3];e->ext[3]=actual;
+-        if((actual&e->ext[2])!=(expected&e->ext[2]))
+-            return (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:ESTALE;
+-    }
++    if(!w)w=wl_get(id);
++    if(!w)return ENOSPC;
++    int state=wl_owner_update(w,e);
++    if(state)return state==ESTALE && (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:state;
+     if(!w || !w->present) {
+         if(!(e->flags&EV_ADD))return ENOENT;
+         if(!w)for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {
+@@ -326,7 +363,7 @@
+ static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,int n,int claimed) {
+     if(!claimed)for(;;) {
+         os_unfair_lock_lock(&wl_lock);
+-        if(!w->active) {w->active=1;os_unfair_lock_unlock(&wl_lock);break;}
++        if(!w->active && !w->owner) {w->active=1;os_unfair_lock_unlock(&wl_lock);break;}
+         os_unfair_lock_unlock(&wl_lock);sem_down(&w->delivery_ready,-1);
+     }
+     unsigned priority=events[0].qos;
+@@ -338,16 +375,24 @@
+     for(int i=0;i<n;i++)batch.events[i]=events[i];
+     struct wq_kevent_data delivery={.events=batch.events,.nevents=n,
+         .capacity=DARLING_WQ_KEVENT_MAX,.workloop_id=w->id};
++    os_unfair_lock_lock(&wl_lock);w->delivery=&delivery;os_unfair_lock_unlock(&wl_lock);
+     long rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,priority);
+     if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
+     sem_down(&delivery.sem,-1);
+     if(delivery.nevents) {
+         struct kevent_qos_s errors[DARLING_WQ_KEVENT_MAX];
+         rc=sys_kevent_id(w->id,batch.events,delivery.nevents,errors,DARLING_WQ_KEVENT_MAX,NULL,NULL,WL_FLAGS);
+-        if(rc) {__simple_printf("workloop callback changes refused: %ld\n",rc);__simple_abort();}
++        if(rc) {
++            __simple_printf("workloop callback changes refused: %ld\n",rc);
++            if(rc>0 && rc<=DARLING_WQ_KEVENT_MAX)for(int i=0;i<rc;i++)
++                __simple_printf("workloop error id=%llx ident=%llx flags=%x fflags=%x error=%ld addr=%llx value=%llx\n",
++                    w->id,errors[i].ident,errors[i].flags,errors[i].fflags,
++                    errors[i].data,errors[i].ext[1],errors[i].ext[3]);
++            __simple_abort();
++        }
+     }
+     os_unfair_lock_lock(&wl_lock);
+-    w->active=0;
++    w->delivery=NULL;w->active=0;
+     if(w->pending)sem_up(&wl_ready);
+     os_unfair_lock_unlock(&wl_lock);sem_up(&w->delivery_ready);
+ }
+@@ -443,7 +488,7 @@
+             struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];
+             struct wl_record *selected=NULL;
+             os_unfair_lock_lock(&wl_lock);
+-            for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].pending && !workloops[i].active) {
++            for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].pending && !workloops[i].active && !workloops[i].owner) {
+                 selected=&workloops[i];selected->pending=0;selected->active=1;
+                 events[0]=selected->event;break;
+             }
