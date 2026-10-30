@@ -115,7 +115,17 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             assert actual_changes==bound_changes, 'repository changes differ from individually hash-bound patched files'
             assert not subprocess.check_output(['git','ls-files','--others','--exclude-standard'],cwd=repo).strip()
             record['source_repositories'][relative]=actual
-        assert hb.core_build('configure','--label',args.label,*(['--source-label',record['prepared_source']['source_label']] if args.prepared_source_record else []))==0
+        def build_step(*argv):
+            if not args.prepared_source_record:return hb.core_build(*argv)
+            guard=Path(__file__).parent/'source_guard.py'
+            allowed=[private/'build',private/'runs',Path(os.environ['TMPDIR'])]
+            for root in allowed:root.mkdir(exist_ok=True)
+            record['prepared_source']['write_guard']={'source':str(guard),'sha256':sha(guard),'allowed_outputs':list(map(str,allowed))}
+            command=[sys.executable,'-B','-I',str(guard)]
+            for root in allowed:command+=['--allow-output',str(root)]
+            command+=['--',sys.executable,'-I',str(Path(hb.BOOTSTRAP)/'core_build.py'),*argv]
+            return subprocess.run(command,env=dict(os.environ,ARM_BOOTSTRAP_PRIVATE=str(private))).returncode
+        assert build_step('configure','--label',args.label,*(['--source-label',record['prepared_source']['source_label']] if args.prepared_source_record else []))==0
         build_dir=private/'build'/args.label
         record['source_consumers']=[]
         for item in inputs.get('source_consumers',[]):
@@ -129,14 +139,14 @@ def main(*, here=HERE, private=PRIVATE, kind='arm-cpu-query-core-build'):
             assert len(lines)==1
             obj=build_dir/lines[0][6:].split(': ',1)[0]
             record['source_consumers'].append({'binding':item,'ninja_sha256':sha(ninja),'producer_line':lines[0],'object':str(obj)})
-        assert hb.core_build('build','--label',args.label)==0
+        assert build_step('build','--label',args.label)==0
         for consumer in record['source_consumers']:
             item=consumer['binding']
             assert sha(src/item['canonical'])==item['canonical_sha256']
             assert sha(src/item['compiled'])==item['compiled_sha256']
             assert sha(build_dir/'build.ninja')==consumer['ninja_sha256']
             consumer['object_sha256']=sha(consumer['object'])
-        assert hb.core_build('inspect','--label',args.label)==0
+        assert build_step('inspect','--label',args.label)==0
         inspection=sorted(run.glob('inspect-*.json'));assert len(inspection)==1
         data=json.loads(inspection[0].read_text());assert not data['missing']
         build_dir=private/'build'/args.label
