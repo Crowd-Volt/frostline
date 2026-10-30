@@ -1,0 +1,111 @@
+--- a/libsyscall/wrappers/arm_hello_unimplemented.c
++++ b/libsyscall/wrappers/arm_hello_unimplemented.c
+@@ -6,7 +6,9 @@
+  * referenced from libdispatch). The names are the static gate's missing host
+  * symbols, less the five this patch set implements from upstream sources.
+  *
+- * None of these is an implementation. Each stops the process with
++ * mach_msg2_internal now lives in the bounded ordinary-message adapter in
++ * mach_traps.c. The remaining names below are not implementations.
++ * None of these remaining entries is an implementation. Each stops the process with
+  * abort_with_reason, naming itself, as soon as anything calls it, so no caller can
+  * take it for working support. They take no arguments and read none.
+  */
+@@ -25,7 +27,6 @@
+ ARM_HELLO_UNIMPLEMENTED(mach_eventlink_create)
+ ARM_HELLO_UNIMPLEMENTED(mach_eventlink_destroy)
+ ARM_HELLO_UNIMPLEMENTED(mach_eventlink_disassociate)
+-ARM_HELLO_UNIMPLEMENTED(mach_msg2_internal)
+ ARM_HELLO_UNIMPLEMENTED(mkfifoat)
+ ARM_HELLO_UNIMPLEMENTED(mknodat)
+ ARM_HELLO_UNIMPLEMENTED(openat_authenticated_np)
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -850,3 +850,87 @@
+ 
+ 	return code;
+ }
++
++/* Experimental ordinary-message subset of the modern packed/vector ABI.
++ * Contract reference: apple-oss-distributions/xnu f6217f891ac0bb64f3d375211650a4c1ff8ca1ea,
++ * osfmk/mach/message.h and ipc/mach_msg.c. No strict-reply, sync override,
++ * nonempty auxiliary data, modern policy/CFI or voucher transfer support.
++ * Admitted bytes/flags/priority go to the existing real Mach backend unchanged;
++ * unsupported combinations fail before port consumption or any buffer writes. */
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#define MSG2_VECTOR (1ULL << 32)
++#define MSG2_MQ_CALL (1ULL << 34)
++#define MSG2_INVALID_OPTIONS ((mach_msg_return_t)0x10000013)
++struct msg2_vector { uint64_t data, receive; uint32_t send_size, receive_size; };
++struct msg2_iovec { void *base; unsigned long length; };
++static int msg2_copyin(void *local, const void *remote, unsigned long bytes)
++{
++    struct msg2_iovec a={local,bytes},b={(void *)remote,bytes};
++    long pid=__linux_syscall(__NR_getpid,0,0,0,0,0,0);
++    return __linux_syscall(__NR_process_vm_readv,pid,&a,1,&b,1,0)==(long)bytes;
++}
++
++mach_msg_return_t mach_msg2_internal(void *data, uint64_t options,
++    uint64_t bits_size, uint64_t remote_local, uint64_t voucher_id,
++    uint64_t descriptors_receive, uint64_t receive_priority, uint64_t timeout)
++{
++    const uint64_t low_allowed=MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|
++        MACH_RCV_TIMEOUT|MACH_SEND_INTERRUPT|MACH_RCV_INTERRUPT|MACH_RCV_LARGE|
++        MACH_RCV_LARGE_IDENTITY|MACH_SEND_OVERRIDE;
++    const uint64_t allowed=low_allowed|MSG2_VECTOR|MSG2_MQ_CALL;
++    if ((options & ~allowed) || !(options & (MACH_SEND_MSG|MACH_RCV_MSG)) ||
++        timeout > UINT32_MAX) return MSG2_INVALID_OPTIONS;
++    mach_msg_header_t *send=data,*receive=data;
++    uint32_t send_size=bits_size>>32,receive_size=receive_priority;
++    if (options & MSG2_VECTOR) {
++        uint32_t sn=(options&MACH_SEND_MSG)?send_size:0;
++        uint32_t rn=(options&MACH_RCV_MSG)?receive_size:0;
++        if (((options&MACH_SEND_MSG) && (sn<1 || sn>2)) ||
++            ((options&MACH_RCV_MSG) && (rn<1 || rn>2))) return MSG2_INVALID_OPTIONS;
++        struct msg2_vector v[2]={{0}};
++        unsigned count=sn>rn?sn:rn;
++        if (!msg2_copyin(v,data,count*sizeof(v[0])))
++            return (options&MACH_SEND_MSG)?MACH_SEND_INVALID_DATA:MACH_RCV_INVALID_DATA;
++        if (count>1 && (v[1].send_size || v[1].receive_size)) return MSG2_INVALID_OPTIONS;
++        send=(void *)(uintptr_t)v[0].data;
++        receive=(void *)(uintptr_t)(v[0].receive?v[0].receive:v[0].data);
++        send_size=v[0].send_size;receive_size=v[0].receive_size;
++    }
++    if (options&MACH_SEND_MSG) {
++        if (send_size<sizeof(mach_msg_header_t) || (send_size&3)) return MACH_SEND_MSG_TOO_SMALL;
++        if (send_size>1024*1024) return MACH_SEND_TOO_LARGE;
++        mach_msg_header_t header;
++        if (!msg2_copyin(&header,send,sizeof(header))) return MACH_SEND_INVALID_DATA;
++        /* This subset requires a consistent in-memory and packed header;
++         * do not silently ignore differing register fields. */
++        if (header.msgh_bits!=(uint32_t)bits_size || header.msgh_size!=send_size ||
++            header.msgh_remote_port!=(uint32_t)remote_local ||
++            header.msgh_local_port!=(uint32_t)(remote_local>>32) ||
++            header.msgh_voucher_port!=(uint32_t)voucher_id ||
++            header.msgh_id!=(int32_t)(voucher_id>>32)) return MACH_SEND_INVALID_HEADER;
++        if (header.msgh_voucher_port || MACH_MSGH_BITS_VOUCHER(header.msgh_bits))
++            return MSG2_INVALID_OPTIONS; /* never skip required BANK preprocessing */
++        uint32_t count=0;
++        if (header.msgh_bits&MACH_MSGH_BITS_COMPLEX) {
++            if (send_size<sizeof(header)+sizeof(count)) return MACH_SEND_MSG_TOO_SMALL;
++            if (!msg2_copyin(&count,(char *)send+sizeof(header),sizeof(count))) return MACH_SEND_INVALID_DATA;
++        }
++        if (count!=(uint32_t)descriptors_receive) return MACH_SEND_INVALID_HEADER;
++    }
++    /* Ordinary trailer/receive options not enumerated above, strict replies,
++     * sync overrides and new policy classes remain refused, not discarded. */
++    mach_msg_return_t mr;
++    mach_msg_option_t legacy=(mach_msg_option_t)options;
++retry_msg2:
++    mr=mach_msg_overwrite_trap_impl(send,legacy,
++        send_size,receive_size,(mach_port_name_t)(descriptors_receive>>32),
++        (mach_msg_timeout_t)timeout,(mach_port_name_t)(receive_priority>>32),
++        receive,0);
++    if (mr==MACH_SEND_INTERRUPTED && !(options&MACH_SEND_INTERRUPT)) goto retry_msg2;
++    if (mr==MACH_RCV_INTERRUPTED && !(options&MACH_RCV_INTERRUPT)) {
++        legacy &= ~MACH_SEND_MSG;
++        send_size=0;
++        goto retry_msg2;
++    }
++    return mr;
++}

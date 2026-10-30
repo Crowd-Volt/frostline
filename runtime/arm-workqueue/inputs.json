@@ -97,6 +97,12 @@
       "repo": "src/external/darlingserver",
       "sha256": "a58835bbbab93ad2275d5b16bd522fd172ba5a90ba7535edcbf69f9ab2cb804d",
       "reason": "Real public voucher APIs use existing MIG storage/port lifecycle; only the pinned persistent default-task BANK_CREATE sentinel and current-task debug extraction are supported. Transfer/preprocessing, redemption, accounting and persona operations explicitly refuse; no security or accounting parity."
+    },
+    {
+      "file": "patches/0016-route-bounded-msg2-ordinary-messages-to-real-backend.patch",
+      "repo": "src/external/xnu",
+      "sha256": "2578f12ca99a8ec051638d5c20c961b22b5511317817a094ff67c03cd6e477b5",
+      "reason": "Measured UIKit async vector send reaches fatal mach_msg2 export. Implement bounded scalar/empty-aux-vector ordinary messaging through actual existing backend; preserve bytes/rights/errors/priority. Strict reply, sync override, policy flags, nonempty aux and voucher transfer refuse before consumption. No paused protocol implementation or Mach2 parity."
     }
   ],
   "source_headers": [
@@ -253,9 +259,21 @@
       "path": "duct-tape/xnu/osfmk/bank/bank_types.h",
       "before_sha256": "4e0517b8fda19e0b8de26619044246348824079b4719ddf7aaebabeda22ad220",
       "after_sha256": "4e0517b8fda19e0b8de26619044246348824079b4719ddf7aaebabeda22ad220"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "libsyscall/wrappers/arm_hello_unimplemented.c",
+      "before_sha256": "b16afe99f7bde9fd4063c30453ccea8e7a0adb05ef29b54db674fcc6d43d62af",
+      "after_sha256": "f20986aaf2c69ebb1b7df7b86976bead4785a252af026e50a63c3e8414d27b0b"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
+      "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
+      "after_sha256": "6af1aaf338cdcd4ce3b16f398ad6146a2b700572c050c365451e6f6950c34de3"
     }
   ],
-  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, voucher transfers/accounting/personas and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed. Task generation is bound to the actual server process registry identity; credentials/audit sessions/authentication parity remain unqualified and unchanged. No strict-reply/sync-override protocol work. Optional voucher fast traps decline with MACH_SEND_INVALID_DEST to activate pinned real MIG consumers. Bounded BANK_CREATE returns the genuine upstream persistent default sentinel, with no bank account creation. Required send/receive preprocessing flags retained and unsupported processing refuses.",
+  "limits": "Experimental Linux QoS policies, direct native kevent delivery and bounded asynchronous EVFILT_WORKLOOP thread requests, with actual initial/reused worker callbacks. Feature0x80 advertises direct workloop requests so clients register the real callback; it does not claim full Darwin workloop semantics. Sync wait/wake, owner discovery/inheritance, workloop native filters, stack-data/message-copyout, voucher transfers/accounting/personas and overrides remain unsupported/refused. Event-manager is serialized with Linux SCHED_OTHER, not Darwin scheduling-priority parity. No Apple images, host kernel, stopped protocol work or historical outputs changed. Task generation is bound to the actual server process registry identity; credentials/audit sessions/authentication parity remain unqualified and unchanged. No strict-reply/sync-override protocol work. Optional voucher fast traps decline with MACH_SEND_INVALID_DEST to activate pinned real MIG consumers. Bounded BANK_CREATE returns the genuine upstream persistent default sentinel, with no bank account creation. Required send/receive preprocessing flags retained and unsupported processing refuses. Bounded mach_msg2 ordinary-message bridge only: no modern IPC security/policy/CFI parity. Voucher transfer, strict reply, sync override, trailers and nonempty auxiliary data are explicitly unsupported.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
@@ -273,5 +291,22 @@
     "path": "/home/user/work/ios-linux-lab/arm-workqueue/r/20261029T234516Z-native-epoll-af74f4/result.json",
     "scope": "Native Linux ABI only; no Apple/runtime qualification",
     "sha256": "9ee2f95256d576cfdf7757032ee1a8ddabdd2274dee2bdf61b5db67a7d7e93dd"
+  },
+  "msg2_contract": {
+    "commit": "f6217f891ac0bb64f3d375211650a4c1ff8ca1ea",
+    "files": {
+      "osfmk/mach/message.h": {
+        "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/mach/message.h",
+        "sha256": "ad64b7b413b42e196dc43a54a5978aa049b9133db1fe9369893f12ad4718c615"
+      },
+      "osfmk/ipc/mach_msg.c": {
+        "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/osfmk/ipc/mach_msg.c",
+        "sha256": "85a96ee426f6a2efb5eb12b5747e77315091d22ea330a26a88abf67883569609"
+      },
+      "libsyscall/mach/mach_msg.c": {
+        "url": "https://raw.githubusercontent.com/apple-oss-distributions/xnu/f6217f891ac0bb64f3d375211650a4c1ff8ca1ea/libsyscall/mach/mach_msg.c",
+        "sha256": "d2b9f677f8ed2e3338c23ace865a889208a5d2a0147f05d6e0b82115703b5cfa"
+      }
+    }
   }
 }
