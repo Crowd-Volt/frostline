@@ -76,7 +76,7 @@
 +    if (bufsize<(int32_t)sizeof(info)) return -ENOSPC;
 +    if (!buffer) return -EFAULT;
 +    int ret=dserver_rpc_proc_identity_self(pid,&info.p_uniqueid,&info.p_puniqueid,
-+            &info.p_idversion,&uuid_low,&uuid_high);
++            (uint32_t*)&info.p_idversion,&uuid_low,&uuid_high);
 +    if (ret<0) return errno_linux_to_bsd(ret);
 +    if (ret) return -EIO;
 +    memcpy(info.p_uuid,&uuid_low,8);memcpy(info.p_uuid+8,&uuid_high,8);

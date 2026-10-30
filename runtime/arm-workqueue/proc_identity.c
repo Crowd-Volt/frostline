@@ -3,13 +3,26 @@
 #include <mach/mach.h>
 #include <mach/task_info.h>
 #include <mach-o/loader.h>
-#include <sys/proc_info.h>
+
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+/* Private ABI declaration from the pinned XNU bsd/sys/proc_info.h
+ * SHA256 7773ddaccec1956ab289ffa23ab9e4827d7e6f38d1513f1797b0e208502dd06a; absent from the public simulator SDK. */
+#define PROC_PIDUNIQIDENTIFIERINFO 17
+struct proc_uniqidentifierinfo {
+	uint8_t                 p_uuid[16];             /* UUID of the main executable */
+	uint64_t                p_uniqueid;             /* 64 bit unique identifier for process */
+	uint64_t                p_puniqueid;            /* unique identifier for process's parent */
+	int32_t                 p_idversion;            /* pid version */
+	uint32_t                p_reserve2;             /* reserved for future use */
+	uint64_t                p_reserve3;             /* reserved for future use */
+	uint64_t                p_reserve4;             /* reserved for future use */
+};
+_Static_assert(sizeof(struct proc_uniqidentifierinfo)==56,"pinned unique-info ABI");
 extern int proc_pidinfo(int,int,uint64_t,void*,int);
 extern const struct mach_header_64 _mh_execute_header;
 static struct proc_uniqidentifierinfo initial;
@@ -27,7 +40,7 @@ int main(int argc,char **argv) {
     errno=0;int n=query(&initial,sizeof(initial));
     printf("proc-identity nonce=%s returned=%d errno=%d uniqueid=%llu generation=%u audit-generation=%u\n",argv[2],n,errno,(unsigned long long)initial.p_uniqueid,initial.p_idversion,audit.val[7]);
     if(n!=(int)sizeof(initial))return 3;
-    if(!initial.p_uniqueid || initial.p_uniqueid!=audit.val[7] || initial.p_idversion!=audit.val[7])return 4;
+    if(!initial.p_uniqueid || initial.p_uniqueid!=audit.val[7] || (uint32_t)initial.p_idversion!=audit.val[7])return 4;
     const struct mach_header_64 *header=&_mh_execute_header;
     const unsigned char *commands=(const void*)(header+1);int uuid_ok=0;
     for(uint32_t i=0,off=0;i<header->ncmds;i++) {

@@ -233,7 +233,7 @@
     {
       "file": "patches/0038-return-checked-exact-size-self-process-identity.patch",
       "repo": "src/external/xnu",
-      "sha256": "0617f48d1eaeae0971c3d9d076364ec67d9554eeab9c16b5df421cf5dff4b292",
+      "sha256": "0868ecb62ab74bfc5a9dbe003b28803e887ac1e34abc7df523be79e64cb8162b",
       "reason": "Self-process identity uses the real server registry generation and registered parent, plus genuine executable LC_UUID. Exact public-size checked copyout; no foreign-process or host-global/Darwin parity claim."
     }
   ],
@@ -462,7 +462,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c",
       "before_sha256": "fc4583157a6a11b159cacc141ef5742da82b1ad503fcbce625c750330a1977c5",
-      "after_sha256": "bd092c609dc2e28cb8ef79e2ec70586a8c637bc6734fcc029e2d054c39a033b5"
+      "after_sha256": "fcb65e4e055353c755c683612f42436845ff82732276590df518fb6656b2d8f3"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, nonempty auxiliary buffers, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported.",
