@@ -22,10 +22,27 @@ extern int xpc_pipe_routine_reply(xpc_object_t);
 extern void xpc_dictionary_set_mach_send(xpc_object_t, const char *, mach_port_t);
 static mach_port_t registry, display;
 static void *framebuffer;
-static const uint32_t width=320, height=640;
+static const uint32_t width=320, height=640, scale=1;
 static pthread_t registry_thread, display_thread;
 static void die(const char *name, int rc) {
  fprintf(stderr,"linux-display fatal %s=%d\n",name,rc);fflush(stderr);_exit(90);
+}
+/* The sim variant of MobileGestalt reads its geometry from these ordinary
+ * CoreSimulator inputs. Derive them from this actual allocated display;
+ * UIKit/GraphicsServices then compute their own screen and window bounds.
+ * A conflicting inherited device configuration is refused, not overwritten. */
+static int configure_simulator_screen(void) {
+ const char *names[]={"SIMULATOR_MAINSCREEN_WIDTH","SIMULATOR_MAINSCREEN_HEIGHT","SIMULATOR_MAINSCREEN_SCALE"};
+ uint32_t dimensions[]={width,height,scale};char values[3][16];
+ if(!width||!height||width>=65536||height>=65536||!scale||scale>255)return EINVAL;
+ for(unsigned i=0;i<3;i++) {
+  snprintf(values[i],sizeof(values[i]),"%u",dimensions[i]);
+  const char *inherited=getenv(names[i]);
+  if(inherited&&strcmp(inherited,values[i]))return EINVAL;
+ }
+ for(unsigned i=0;i<3;i++)if(setenv(names[i],values[i],1))return errno;
+ fprintf(stderr,"linux-display simulator-screen width=%u height=%u scale=%u source=allocated-framebuffer\n",width,height,scale);
+ return 0;
 }
 static void *registry_main(void *unused) {
  (void)unused;unsigned request_index=0;
@@ -84,7 +101,7 @@ static void *display_main(void *unused) {
   struct info_reply reply={0};reply.h.msgh_bits=MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(request.h.msgh_bits),0);
   reply.h.msgh_size=known?sizeof(reply):36;reply.h.msgh_remote_port=request.h.msgh_remote_port;
   reply.h.msgh_id=request.h.msgh_id+100;reply.ndr=NDR_record;reply.rc=known?0:-303;
-  if(known){reply.w=(float)width;reply.hgt=(float)height;reply.scale=1;reply.reserved=0;}
+  if(known){reply.w=(float)width;reply.hgt=(float)height;reply.scale=(float)scale;reply.reserved=0;}
   rc=mach_msg(&reply.h,MACH_SEND_MSG|MACH_SEND_TIMEOUT,reply.h.msgh_size,0,0,1000,0);
   fprintf(stderr,"linux-display mach-reply known=%d rc=%d dimensions=%ux%u framebuffer=%p\n",known,rc,width,height,framebuffer);
   request.h.msgh_remote_port=MACH_PORT_NULL;mach_msg_destroy(&request.h);
@@ -98,7 +115,8 @@ int linux_display_start(const char *path) {
  if(ftruncate(fd,bytes)){int e=errno;close(fd);return e;}
  framebuffer=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);close(fd);
  if(framebuffer==MAP_FAILED){framebuffer=NULL;return errno;}
- int rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&registry);if(rc)return rc;
+ int rc=configure_simulator_screen();if(rc)return rc;
+ rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&registry);if(rc)return rc;
  rc=mach_port_insert_right(mach_task_self(),registry,registry,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
  rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&display);if(rc)return rc;
  rc=mach_port_insert_right(mach_task_self(),display,display,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
@@ -106,6 +124,6 @@ int linux_display_start(const char *path) {
  rc=pthread_create(&registry_thread,NULL,registry_main,NULL);if(rc)return rc;
  rc=task_set_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,registry);if(rc)return rc;
  bootstrap_port=registry;
- fprintf(stderr,"linux-display started registry=%u display=%u framebuffer=%s bytes=%zu %ux%u scale=1\n",registry,display,path,bytes,width,height);
+ fprintf(stderr,"linux-display started registry=%u display=%u framebuffer=%s bytes=%zu %ux%u scale=%u\n",registry,display,path,bytes,width,height,scale);
  return 0;
 }
