@@ -191,6 +191,7 @@ def main():
             allowed_chains['arm-workqueue-core-build'].append(allowed_chains['arm-workqueue-core-build'][-1]+['b504747cbb9c1e2db05eae523c9ddbc8fb481dbfe2ccedf8f37ba33d3688579c'])
             allowed_chains['arm-workqueue-core-build'].append(allowed_chains['arm-workqueue-core-build'][-1]+['ed271a5ad467c74d8b8cd79d2d06b7f46a34a5bf9833615e0d26cf6ce0d11890'])
             allowed_chains['arm-workqueue-core-build'].append(allowed_chains['arm-workqueue-core-build'][-1]+['3a33072042c852cd1cc1a650261fc034d88eabf6b656cc6167791a0711df70ff'])
+            allowed_chains['arm-workqueue-core-build'].append(allowed_chains['arm-workqueue-core-build'][-1]+['a8fa0861683506a35e46ff6abf9ad05c2ecc00a466fd90b3c02f5ae5a8c641a3'])
             assert actual_chain in allowed_chains[candidate['kind']]
             build = candidate['build']
             component = 'arm-cpu-query' if candidate['kind'] == 'arm-cpu-query-core-build' else 'arm-workqueue'

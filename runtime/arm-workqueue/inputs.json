@@ -319,6 +319,12 @@
       "repo": "src/external/xnu",
       "sha256": "3a33072042c852cd1cc1a650261fc034d88eabf6b656cc6167791a0711df70ff",
       "reason": "After actual blocking/wake succeeds, the genuine dispatch callback returns SYNC_WAKE|DISCOVER_OWNER (0x88), captured as error45 in the native returned-event array. Bind discovered owner names to actual current-task libpthread threads with genuine Mach send references; track the actual post-TSD servicer, suppress async callbacks while owned, and release only the real caller on END_OWNERSHIP including stale state. SYNC_IPC and Darwin turnstile/QoS parity remain unsupported."
+    },
+    {
+      "file": "patches/0053-apply-delete-precedence-to-genuine-sync-waiter-cleanup.patch",
+      "repo": "src/external/xnu",
+      "sha256": "a8fa0861683506a35e46ff6abf9ad05c2ecc00a466fd90b3c02f5ae5a8c641a3",
+      "reason": "Actual dispatch wait/wake and owner handoff reaches end-ownership, whose genuine DELETE|ENABLE flags6 were rejected as EINVAL. Apply the pinned kevent delete-over-enable rule to sync notes; enabled non-deletes still refuse. Reject unavailable sync-note storage before an owner state update."
     }
   ],
   "source_headers": [
@@ -402,7 +408,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "b18992e382c80000a7ec1bee70e539f19c0833d56f4dd27085b33c12a54fd61f"
+      "after_sha256": "5f0df46ed7488d85bb3428e27bcd0611c61bdaa96af4ce0898d29f93fd62bc3a"
     },
     {
       "repo": "src/external/libpthread",

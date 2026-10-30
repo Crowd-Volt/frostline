@@ -1,0 +1,31 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -265,7 +265,10 @@
+     unsigned command=e->fflags&NOTE_WL_COMMANDS_MASK;
+     if(e->fflags&~allowed || e->xflags || e->data)return ENOTSUP;
+     if(command!=NOTE_WL_SYNC_WAIT && command!=NOTE_WL_SYNC_WAKE)return EINVAL;
+-    if(e->ident==id || e->flags&~(EV_ADD|EV_DELETE|EV_DISABLE|EV_RECEIPT))return EINVAL;
++    if(e->ident==id || e->flags&~(EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT))return EINVAL;
++    /* kevent_register and filt_wlvalidate_kev_flags: delete overrules enable.
++     * Genuine libdispatch end/cancel changes use DELETE|ENABLE (flags 6). */
++    if((e->flags&(EV_ENABLE|EV_DELETE))==EV_ENABLE)return EINVAL;
+     if(command==NOTE_WL_SYNC_WAIT && (e->fflags&NOTE_WL_END_OWNERSHIP))return EINVAL;
+     struct wl_sync_record *r=NULL,*free_slot=NULL;
+     for(int i=0;i<WL_SYNC_LIMIT;i++) {
+@@ -274,7 +277,7 @@
+            wl_sync_notes[i].ident==e->ident)r=&wl_sync_notes[i];
+     }
+     unsigned original=e->flags;
+-    if(e->flags&EV_DELETE)e->flags&=~EV_ADD;
++    if(e->flags&EV_DELETE)e->flags&=~(EV_ADD|EV_ENABLE);
+     if((!r || r->deleted) && !(e->flags&EV_ADD))
+         return (original&(EV_ADD|EV_DELETE))==(EV_ADD|EV_DELETE)?0:ENOENT;
+     if(r && r->deleted)return EBUSY;
+@@ -282,6 +285,7 @@
+     if(r && r->lane!=e->ext[0])return EINVAL;
+     long tid=__linux_syscall(__NR_gettid,0,0,0,0,0,0);
+     if(command==NOTE_WL_SYNC_WAIT && r && r->thread && r->thread!=tid)return EXDEV;
++    if(!r && !free_slot)return ENOSPC;
+     struct wl_record *w=wl_get(id);if(!w)return ENOSPC;
+     int state=wl_owner_update(w,e);
+     if(state)return state==ESTALE && (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:state;
