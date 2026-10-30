@@ -12,7 +12,7 @@ _Static_assert(sizeof(struct event)==72,"actual kevent_qos ABI");
 extern int kevent_id(uint64_t,const struct event*,int,struct event*,int,void*,size_t*,unsigned);
 enum {WAIT=4,WAKE=8,END=0x20,DISCOVER=0x80,IGNORE_STALE=0x100,FILTER=-17};
 static unsigned checks,failures;
-#define CHECK(name,ok) do {checks++;if(!(ok))failures++;printf("workloop-sync-check %s %s\n",name,(ok)?"ok":"FAIL");}while(0)
+#define CHECK(name,ok) do {int actual=(ok);checks++;if(!actual)failures++;printf("workloop-sync-check %s %s\n",name,actual?"ok":"FAIL");}while(0)
 static struct event note(uint64_t ident,unsigned command){return(struct event){.ident=ident,.filter=FILTER,.flags=EV_ADD|EV_DISABLE,.qos=0x8ff,.fflags=command};}
 static int apply(uint64_t loop,struct event *e,int expected){struct event out={0};errno=0;int n=kevent_id(loop,e,1,&out,1,NULL,NULL,0x403);return expected?(n==1&&(out.flags&EV_ERROR)&&out.data==expected):(n==0);}
 struct waiting {uint64_t loop,ident;_Atomic int entered,done;int result;};
