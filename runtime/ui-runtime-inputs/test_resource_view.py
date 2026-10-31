@@ -164,7 +164,8 @@ class ResourceViewTests(unittest.TestCase):
             view = Path(record['view_root'])
             canonical, alias = view / resource_view.GLYPH_RELATIVE, view / resource_view.GLYPH_ALIAS
             self.assertTrue(canonical.is_symlink())
-            self.assertEqual(os.readlink(canonical), str(self.glyph / 'bundle'))
+            self.assertEqual(os.readlink(canonical), os.path.relpath(self.glyph / 'bundle', canonical.parent))
+            self.assertFalse(os.path.isabs(os.readlink(canonical)))
             self.assertEqual(os.readlink(alias), resource_view.GLYPH_ALIAS_TARGET)
             self.assertEqual(canonical.resolve(), alias.resolve())
             self.assertEqual((canonical / 'Assets.car').read_bytes(), (self.glyph / 'bundle/Assets.car').read_bytes())
@@ -174,6 +175,10 @@ class ResourceViewTests(unittest.TestCase):
             self.assertEqual(framework_binary.resolve(), framework_binary)
             self.assertTrue((view / 'usr/lib/libExisting.dylib').is_symlink())
             self.assertTrue((framework_binary.parent / 'Info.plist').is_symlink())
+            for link in record['symlinks']:
+                path = view / link['relative']
+                self.assertFalse(os.path.isabs(os.readlink(path)))
+                self.assertEqual(path.resolve(), Path(link['source']).resolve())
             self.assertEqual(resource_view.after(record), record)
             self.assertEqual(resource_view.after(record), record)
         self.assertEqual(snapshot(self.base), base_before)

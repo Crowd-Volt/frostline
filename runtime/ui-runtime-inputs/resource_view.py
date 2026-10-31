@@ -153,8 +153,12 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             if p.name in selected:
                 continue
             q = destination / p.name
-            q.symlink_to(p, target_is_directory=p.is_dir())
-            links.append({'relative': str(q.relative_to(root)), 'target': str(p),
+            # Relative links resolve identically on Linux and through Darwin's
+            # /Volumes/SystemRoot namespace. Bare absolute Linux targets are
+            # otherwise interpreted relative to the Darwin virtual root.
+            target = os.path.relpath(p, q.parent)
+            q.symlink_to(target, target_is_directory=p.is_dir())
+            links.append({'relative': str(q.relative_to(root)), 'target': target, 'source': str(p),
                           'resolved': str(p.resolve(strict=True))})
         for name in sorted(selected):
             children = [(parts, kind) for parts, kind in additions if parts[depth] == name]
@@ -182,7 +186,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     q.chmod(0o444)
                     assert sha(q) == FONT_SHA
                 else:
-                    q.symlink_to(glyph['source'], target_is_directory=True)
+                    q.symlink_to(os.path.relpath(glyph['source'], q.parent), target_is_directory=True)
 
     branch(base, root, 0, additions)
     r.update(view_root=str(root), base_runtime_root=str(base), symlinks=links,
@@ -226,7 +230,8 @@ def after(r):
         p = root / link['relative']
         assert p.is_symlink() and os.readlink(p) == link['target']
         assert str(p.resolve(strict=True)) == link['resolved']
-        assert Path(link['target']).is_relative_to(base)
+        assert Path(link['source']).is_relative_to(base)
+        assert link['target'] == os.path.relpath(link['source'], p.parent)
     if glyph:
         for image in r['image_copies']:
             relative = image['relative']
@@ -238,7 +243,7 @@ def after(r):
             assert (metadata.st_dev, metadata.st_ino) != (image['source_device'], image['source_inode']), 'image copy aliases its source'
             assert metadata.st_size == image['size'] and sha(destination) == image['sha256'], 'image copy bytes changed'
             assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'image copy realpath escaped loader root'
-        for relative, target in ((GLYPH_RELATIVE, glyph['source']), (GLYPH_ALIAS, GLYPH_ALIAS_TARGET)):
+        for relative, target in ((GLYPH_RELATIVE, os.path.relpath(glyph['source'], (root / GLYPH_RELATIVE).parent)), (GLYPH_ALIAS, GLYPH_ALIAS_TARGET)):
             p = root / relative
             assert p.is_symlink() and os.readlink(p) == target, 'CoreGlyphs overlay link changed'
             assert str(p.resolve(strict=True)) == glyph['source'], 'CoreGlyphs overlay escaped its input'
