@@ -8,6 +8,8 @@
 #include <mach/mach.h>
 #include <mach/ndr.h>
 #include <mach/mig_errors.h>
+#include <objc/runtime.h>
+#include <objc/message.h>
 extern mach_port_t bootstrap_port;
 /* Simulator SDK omits the legacy bootstrap header; the real libSystem
  * export uses a Mach port, a service-name pointer and an output port. */
@@ -18,20 +20,43 @@ extern int linux_display_xpc_probe(int,int);
 extern int linux_display_xpc_lifecycle_probe(void);
 extern int linux_display_workloop_probe(void);
 extern int linux_display_workloop_cross_probe(void);
-/* The real QuartzCore function at 0x13f84c in the pinned image is C++
- * CARenderServerCopyDictionaries(unsigned), hence its mangled dlsym name.
- * It receives OOL bytes, copies them into CFData, deallocates the receive
- * mapping and parses the property list itself. Two calls exercise re-send. */
+/* Genuine QuartzCore enumeration is exposed through +[CADisplay displays].
+ * Its internal C++ CopyDictionaries helper is not a dynamic export. Raw Mach
+ * controls below independently test OOL transfer and the actual CF parser. */
+static id ca_object_getter(id object,SEL selector) {
+ Method method=class_getInstanceMethod(object_getClass(object),selector);
+ char *type=method?method_copyReturnType(method):NULL;
+ int valid=type&&type[0]=='@'&&method_getNumberOfArguments(method)==2;free(type);
+ return valid?((id(*)(id,SEL))objc_msgSend)(object,selector):nil;
+}
 static int ca_enumeration_probe(void) {
  void *image=dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore",RTLD_NOW);
  if(!image){fprintf(stderr,"CA dlopen: %s\n",dlerror());return 40;}
- CFArrayRef (*copy)(unsigned)=dlsym(image,"_Z30CARenderServerCopyDictionariesj");
- if(!copy){fprintf(stderr,"CA symbol: %s\n",dlerror());return 41;}
- Dl_info origin={0};if(!dladdr((void *)copy,&origin)||!origin.dli_fname)return 42;
- printf("display-ca-enum-enter image=%s\n",origin.dli_fname);
+ mach_port_t port=MACH_PORT_NULL;int rc=bootstrap_look_up(bootstrap_port,"com.apple.CARenderServer",&port);
+ if(rc||port==MACH_PORT_NULL)return 44;
  for(unsigned i=0;i<2;i++) {
-  CFArrayRef array=copy(0);
-  BOOL valid=array&&CFGetTypeID(array)==CFArrayGetTypeID()&&CFArrayGetCount(array)==1;
+  mach_port_t reply=MACH_PORT_NULL;
+  if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&reply))return 45;
+  union {struct {mach_msg_header_t head;NDR_record_t ndr;uint32_t arg;} request;
+   struct {mach_msg_header_t head;mach_msg_body_t body;mach_msg_ool_descriptor_t ool;NDR_record_t ndr;uint32_t count;} response;
+   unsigned char bytes[128];} message={0};
+  _Static_assert(offsetof(typeof(message.response),ool)==28,"real SDK OOL layout");
+  message.request.head.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,MACH_MSG_TYPE_MAKE_SEND_ONCE);
+  message.request.head.msgh_size=36;message.request.head.msgh_remote_port=port;
+  message.request.head.msgh_local_port=reply;message.request.head.msgh_id=0x9d27;
+  message.request.ndr=NDR_record;
+  rc=mach_msg(&message.request.head,MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|MACH_RCV_TIMEOUT,36,sizeof(message),reply,1000,MACH_PORT_NULL);
+  BOOL valid=!rc&&message.response.head.msgh_size==56&&
+   (message.response.head.msgh_bits&MACH_MSGH_BITS_COMPLEX)&&message.response.head.msgh_id==0x9d8b&&
+   message.response.head.msgh_remote_port==MACH_PORT_NULL&&message.response.body.msgh_descriptor_count==1&&
+   message.response.ool.type==MACH_MSG_OOL_DESCRIPTOR&&message.response.ool.address&&
+   message.response.count==message.response.ool.size&&message.response.count>0&&message.response.count<=256;
+  if(!valid){printf("display-ca-enum-wire index=%u rc=%d valid=0\n",i,rc);return 43;}
+  CFDataRef data=CFDataCreate(kCFAllocatorDefault,message.response.ool.address,message.response.ool.size);
+  kern_return_t release=vm_deallocate(mach_task_self(),(vm_address_t)(uintptr_t)message.response.ool.address,message.response.ool.size);
+  CFPropertyListRef array=data?CFPropertyListCreateWithData(kCFAllocatorDefault,data,kCFPropertyListImmutable,NULL,NULL):NULL;
+  if(data)CFRelease(data);
+  valid=!release&&array&&CFGetTypeID(array)==CFArrayGetTypeID()&&CFArrayGetCount(array)==1;
   CFDictionaryRef entry=valid?CFArrayGetValueAtIndex(array,0):NULL;
   valid=valid&&entry&&CFGetTypeID(entry)==CFDictionaryGetTypeID();
   CFTypeRef name=valid?CFDictionaryGetValue(entry,CFSTR("kCADisplayName")):NULL;
@@ -40,15 +65,28 @@ static int ca_enumeration_probe(void) {
   int number=0;
   valid=valid&&name&&device&&identity&&CFEqual(name,CFSTR("LCD"))&&CFEqual(device,CFSTR("primary"))&&
    CFGetTypeID(identity)==CFNumberGetTypeID()&&CFNumberGetValue(identity,kCFNumberIntType,&number)&&number==1;
-  printf("display-ca-enum-received index=%u valid=%d id=%d\n",i,(int)valid,number);
+  printf("display-ca-enum-received index=%u valid=%d id=%d released=%d\n",i,(int)valid,number,release);
   if(array)CFRelease(array);
+  if(mach_port_mod_refs(mach_task_self(),reply,MACH_PORT_RIGHT_RECEIVE,-1))return 47;
   if(!valid)return 43;
  }
- mach_port_t port=MACH_PORT_NULL;int rc=bootstrap_look_up(bootstrap_port,"com.apple.CARenderServer",&port);
- if(rc||port==MACH_PORT_NULL)return 44;
- /* Owned boundary controls: unsupported display-info and unknown calls must
+ Class displayClass=objc_getClass("CADisplay");
+ Method displays=displayClass?class_getClassMethod(displayClass,@selector(displays)):NULL;
+ char *returns=displays?method_copyReturnType(displays):NULL;
+ BOOL signature=returns&&returns[0]=='@'&&method_getNumberOfArguments(displays)==2;free(returns);
+ if(!signature)return 41;
+ Dl_info origin={0};if(!dladdr((void *)(uintptr_t)method_getImplementation(displays),&origin)||!origin.dli_fname)return 42;
+ id collection=((id(*)(id,SEL))objc_msgSend)((id)displayClass,@selector(displays));
+ NSArray *list=[collection isKindOfClass:NSArray.class]?collection:([collection isKindOfClass:NSSet.class]?[collection allObjects]:nil);
+ id display=list.count==1?list[0]:nil;
+ id name=display?ca_object_getter(display,@selector(name)):nil;
+ id device=display?ca_object_getter(display,@selector(deviceName)):nil;
+ BOOL genuine=[name isKindOfClass:NSString.class]&&[device isKindOfClass:NSString.class]&&[name isEqualToString:@"LCD"]&&[device isEqualToString:@"primary"];
+ printf("display-ca-genuine image=%s count=%lu valid=%d\n",origin.dli_fname,(unsigned long)list.count,(int)genuine);
+ if(!genuine)return 48;
+ /* Owned boundary controls: unknown calls must
   * return real errors, and nonzero GetDisplays arguments must be refused. */
- const uint32_t ids[]={0x9d28,0x9dff,0x9d27};
+ const uint32_t ids[]={0x9dfe,0x9dff,0x9d27};
  const int errors[]={MIG_BAD_ID,MIG_BAD_ID,5};
  for(unsigned i=0;i<3;i++) {
   mach_port_t reply=MACH_PORT_NULL;
@@ -63,11 +101,11 @@ static int ca_enumeration_probe(void) {
    message.reply.Head.msgh_remote_port==MACH_PORT_NULL&&message.reply.Head.msgh_id==(mach_msg_id_t)(ids[i]+100)&&
    message.reply.RetCode==errors[i]&&memcmp(&message.reply.NDR,&NDR_record,sizeof(NDR_record_t))==0;
   printf("display-ca-refusal id=%u rc=%d error=%d valid=%d\n",ids[i],rc,rc?0:message.reply.RetCode,(int)valid);
-  mach_port_destroy(mach_task_self(),reply);
+  if(mach_port_mod_refs(mach_task_self(),reply,MACH_PORT_RIGHT_RECEIVE,-1))return 47;
   if(!valid)return 46;
  }
  mach_port_deallocate(mach_task_self(),port);
- printf("display-ca-enum-complete replies=2 refusals=3 ui-credit=0\n");return 0;
+ printf("display-ca-enum-complete replies=2 genuine=1 refusals=3 ui-credit=0\n");return 0;
 }
 int main(int argc,char **argv) {
  setbuf(stdout,NULL);setbuf(stderr,NULL);
