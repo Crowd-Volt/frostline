@@ -3,9 +3,12 @@
  * compilation/execution against an explicitly pinned emulation core. */
 #include <mach/mach.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 /* The pinned iOS SDK deliberately rejects mach_vm.h. These genuine libSystem
  * interfaces use the exact declarations in the matching Mac SDK's MIG header;
@@ -158,6 +161,43 @@ static int fixed_owned_hole(void)
     return ok;
 }
 
+static int guard_read_faults(mach_vm_address_t address)
+{
+    int ready[2];
+    if (pipe(ready) != 0)
+        return 0;
+    pid_t child = fork();
+    if (child == 0) {
+        close(ready[0]);
+        /* Readiness prevents a fork/startup fault from impersonating the
+         * intentional read. No runtime/emulation success is synthesized. */
+        if (write(ready[1], "r", 1) != 1)
+            _exit(80);
+        volatile unsigned char value = *(const volatile unsigned char *)(uintptr_t)address;
+        (void)value;
+        _exit(81);
+    }
+    close(ready[1]);
+    if (child < 0) {
+        close(ready[0]);
+        return 0;
+    }
+    char marker = 0;
+    ssize_t count;
+    do {
+        count = read(ready[0], &marker, 1);
+    } while (count < 0 && errno == EINTR);
+    close(ready[0]);
+    int status = 0;
+    pid_t reaped;
+    do {
+        reaped = waitpid(child, &status, 0);
+    } while (reaped < 0 && errno == EINTR);
+    return count == 1 && marker == 'r' && reaped == child
+        && WIFSIGNALED(status)
+        && (WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS);
+}
+
 static int maximum_none_guard(void)
 {
     const mach_vm_size_t page = VM_RANGE_PAGE_MASK + 1;
@@ -178,6 +218,9 @@ static int maximum_none_guard(void)
      * naming an unmapped hole. It neither reads nor writes the guard pages. */
     ok &= check("guard-none-pages-mapped",
         mincore((void *)(uintptr_t)address, 3 * page, (char *)resident) == 0);
+    if (!ok)
+        goto release;
+    ok &= check("guard-none-actual-read-faults", guard_read_faults(address));
     errno = 0;
     int rc = mprotect((void *)(uintptr_t)address, page, PROT_READ);
     ok &= check("guard-none-bsd-elevation-refused", rc == -1 && errno == EACCES);
