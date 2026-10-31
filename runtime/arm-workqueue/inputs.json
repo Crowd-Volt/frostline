@@ -571,6 +571,12 @@
       "repo": "src/external/xnu",
       "sha256": "f738f0ecae5375ac33db3446a90a12d7cdd4c7c9e88363b70c53c07aa9f824bd",
       "reason": "Each workloop's dispatcher parked for 5s after its work, and parked dispatchers serve only their own workloop. The h78 app (app-h78-N-DNS-20261031T213710Z-1db8fb) gave work to about 190 distinct workloops within 10s; 192 threads waited on per-record request semaphores, the unit reached TasksMax=256 (pids.events max 1) and dispatcher creation failed with EAGAIN ('workloop dispatcher creation failed: 35'), which aborts. Darwin parks idle workqueue threads in one shared pool. At most 16 dispatchers park at once; another dispatcher with no waiting request retires at once by the existing timeout path. The manager report adds parked=. Red control workloop_burst_live on h78 (burst-h78-20261031T214717Z-7fefe5): peak 305, settled 305, baseline 2."
+    },
+    {
+      "file": "patches/0095-implement-share-mode-memory-entries-for-shared-buffers.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "7b29416d0c14093d1504a3af4643b64175c741dcf35b03926c6c093482533fa3",
+      "reason": "QuartzCore's CA::Render::Shmem::port makes a share-mode memory entry (VM_PROT_READ|VM_PROT_WRITE|MAP_MEM_USE_DATA_ADDR|MAP_MEM_VM_SHARE) for each render buffer and the importer maps it with mach_vm_map(ANYWHERE|RETURN_DATA_ADDR). darlingserver's _mach_make_memory_entry was dtape_stub_unsafe: the h79 genuine CA fixture (ca-fixture-20261031T222406Z-c2553c) reached consumer_render_enter, darlingserver aborted (dserver.log 'stub (unsafe): _mach_make_memory_entry', status -6) and the next RPC failed with ECONNREFUSED. A share-mode entry now backs its range with a shared memfd, as mach_vm_remap_external_shared does, or reuses a recorded shared entry only while the live region at its address is still a shared mapping at its memfd offset (the process unmaps without telling the server); stale entries are dropped. The entry is an IKOT_NAMED_ENTRY port holding a memfd descriptor reference released when it is destroyed. mach_vm_map_external maps such an entry shared anywhere, honouring the alignment mask, RETURN_DATA_ADDR and protection checks; copies, fixed placement, parent entries and other modes stay refused. Red control memory_entry on h79 (mementry-h79-20261031T223421Z-d99d65): darlingserver died, RPC -111."
     }
   ],
   "source_headers": [
@@ -870,7 +876,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/src/memory.c",
       "before_sha256": "e07ec8edbb1b7dae248fa9b11a3d7e03a55f0162be01b52f05bcaaea4efff70a",
-      "after_sha256": "a8b3617ea237d5046453ede3a4427f1adc4e115afdc90e610de9272bb6a7e286"
+      "after_sha256": "01a2ebdd0a5490c8ae42f70f4d2ec251e44a951a64ba6c2bdc5847f54cdaaa4d"
     },
     {
       "repo": ".",
@@ -1077,6 +1083,12 @@
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_create.c",
       "before_sha256": "4d4ccc465a40deb3395196cee4a003a05d7ac829f059074b310f0d2982bebaca",
       "after_sha256": "a7b75d9177936d96d05229b4dadb40255b0b66d1ad9152b97b0d0503c15481d6"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/xnu/osfmk/vm/vm_map.h",
+      "before_sha256": "6a497d1ac2a50d3463ae22a3d05ed5b7d99bd2b3ee3a514c70937faa2897e84f",
+      "after_sha256": "b6f36ba33f3bbb45f43faf517d067d6e3912f6cdf2df167649c47702e46521ef"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden. Read-only IPv4 PF_ROUTE query translation is an experimental single-PID-bound-descriptor subset; route notifications/mutations, IPv6, alternate route I/O and full Network policy/parity remain unpassed.",
@@ -1515,6 +1527,19 @@
     "red_h78": "syncreclaim-h78-20261031T214721Z-8e3521 receipt cf57a129: phase=prewoken index=1024 event_error=28",
     "unpassed": [
       "IPC failure cleanup path not injected"
+    ]
+  },
+  "memory_entry_contract": {
+    "files": [
+      "memory_entry.c",
+      "memory_entry.py"
+    ],
+    "red_h79": "mementry-h79-20261031T223421Z-d99d65 receipt 390d91a8: dserver_rpc_interrupt_enter failed with code -111",
+    "ca_fixture_red_h79": "ca-fixture-20261031T222406Z-c2553c consumer_render_enter; dserver.log stub (unsafe): _mach_make_memory_entry",
+    "unpassed": [
+      "inode identity of a reused shared entry is not compared (shared+offset only)",
+      "copy/fixed/parent/purgable/named-create modes refused",
+      "max protection and inheritance not tracked"
     ]
   }
 }
