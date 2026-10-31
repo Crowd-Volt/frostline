@@ -3,7 +3,9 @@
  * Mach send rights: one for the bounded BKS screen-info endpoint describing
  * the actually allocated RGBA framebuffer below, and a separate one for the
  * bounded com.apple.CARenderServer responder. Unknown services and CA
- * operations return genuine errors; no Apple code is rewritten.
+ * operations return genuine errors; no Apple code is rewritten. An explicit
+ * diagnostic switch can add a capture-only FrontBoard endpoint, never a
+ * FrontBoard implementation or a successful lifecycle reply.
  */
 #include <mach/mach.h>
 #include <mach/ndr.h>
@@ -25,10 +27,10 @@ extern mach_port_t bootstrap_port;
 extern xpc_object_t xpc_pipe_create_reply_from_port(mach_port_t);
 extern int xpc_pipe_routine_reply(xpc_object_t);
 extern void xpc_dictionary_set_mach_send(xpc_object_t, const char *, mach_port_t);
-static mach_port_t registry, display, ca;
+static mach_port_t registry, display, ca, frontboard_observer;
 static void *framebuffer;
 static const uint32_t width=320, height=640, scale=1;
-static pthread_t registry_thread, display_thread, ca_thread;
+static pthread_t registry_thread, display_thread, ca_thread, frontboard_observer_thread;
 /* The provider-owned out-of-line page: page-aligned vm_allocate region kept
  * by the sender (deallocate false on send), holding the verified binary
  * plist enumeration blob and a canonical copy for post-send comparison. */
@@ -87,14 +89,17 @@ static void *registry_main(void *unused) {
   struct bootstrap_lookup request;
   int decoded=!bootstrap_decode_request(raw.bytes+24,raw.h.msgh_size-24,(uint32_t)routine,&request);
   const char *name=decoded?request.name:"<unsupported-interface>";
+  /* Snapshot the real right before the policy check. The optional observer
+   * only retires its admission; its right remains alive until process exit. */
+  mach_port_t service=decoded?(mach_port_t)bootstrap_lookup_port(&request):MACH_PORT_NULL;
   int error=bootstrap_lookup_error((uint32_t)routine,decoded?&request:NULL);
   int known=error==0;
+  if(!known)service=MACH_PORT_NULL;
   xpc_object_t reply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
   if(!reply)die("bootstrap-reply-context",1);
   raw.h.msgh_remote_port=MACH_PORT_NULL; /* the reply object owns this actual right */
   xpc_dictionary_set_int64(reply,"error",error);
   /* Each exact admitted name routes to its own separately allocated right. */
-  mach_port_t service=known?(mach_port_t)bootstrap_lookup_port(&request):MACH_PORT_NULL;
   if(known&&!service)die("bootstrap-service-port",1);
   if(known)xpc_dictionary_set_mach_send(reply,"port",service);
   rc=xpc_pipe_routine_reply(reply);
@@ -102,6 +107,79 @@ static void *registry_main(void *unused) {
   xpc_release(reply);mach_msg_destroy(&raw.h);
   if(rc)die("bootstrap-reply",rc);
  }
+}
+
+/* Validate only inline descriptor bounds/types before asking genuine
+ * mach_msg_destroy to release received rights/OOL. No attached address is
+ * dereferenced by this observer. Unknown layouts remain owned by this finite
+ * provider until process exit rather than guessing how to walk them. */
+static int frontboard_destroyable(const unsigned char *bytes,size_t size,uint32_t *count) {
+ const mach_msg_header_t *head=(const mach_msg_header_t *)bytes;*count=0;
+ if(!(head->msgh_bits&MACH_MSGH_BITS_COMPLEX))return 1;
+ size_t offset=sizeof(*head)+sizeof(mach_msg_body_t);
+ if(size<offset)return 0;
+ mach_msg_body_t body;memcpy(&body,bytes+sizeof(*head),sizeof(body));
+ *count=body.msgh_descriptor_count;
+ if(*count>(size-offset)/sizeof(mach_msg_type_descriptor_t))return 0;
+ for(uint32_t i=0;i<*count;i++) {
+  mach_msg_type_descriptor_t descriptor;
+  if(size-offset<sizeof(descriptor))return 0;
+  memcpy(&descriptor,bytes+offset,sizeof(descriptor));
+  size_t length;
+  switch(descriptor.type) {
+   case MACH_MSG_PORT_DESCRIPTOR:length=sizeof(mach_msg_port_descriptor_t);break;
+   case MACH_MSG_OOL_DESCRIPTOR:
+   case MACH_MSG_OOL_VOLATILE_DESCRIPTOR:length=sizeof(mach_msg_ool_descriptor_t);break;
+   case MACH_MSG_OOL_PORTS_DESCRIPTOR:length=sizeof(mach_msg_ool_ports_descriptor_t);break;
+   case MACH_MSG_GUARDED_PORT_DESCRIPTOR:length=sizeof(mach_msg_guarded_port_descriptor_t);break;
+   default:return 0;
+  }
+  if(length>size-offset)return 0;
+  offset+=length;
+ }
+ return 1;
+}
+static void *frontboard_observer_main(void *unused) {
+ (void)unused;unsigned index=0;
+ /* At most 32 consumed requests and 120 one-second receive attempts. The
+  * harness additionally bounds the whole app. No semantic reply is sent. */
+ for(unsigned attempt=0;attempt<120&&index<32;attempt++) {
+  union {mach_msg_header_t h;unsigned char bytes[16384];} raw={0};
+  int rc=mach_msg(&raw.h,0x03000a06U|MACH_RCV_TIMEOUT,0,sizeof(raw),frontboard_observer,1000,0);
+  if(rc==MACH_RCV_INTERRUPTED||rc==MACH_RCV_TIMED_OUT)continue;
+  if(rc) {
+   /* TOO_LARGE is not dequeued: its attached resources remain kernel-owned.
+    * Retire admission and retain this receive right until provider exit. */
+   fprintf(stderr,"linux-display frontboard-observation receive-error=%d required-size=%u cap=%zu no-reply=1\n",rc,raw.h.msgh_size,sizeof(raw));
+   break;
+  }
+  if(raw.h.msgh_size<sizeof(raw.h)||raw.h.msgh_size>sizeof(raw)-sizeof(mach_msg_trailer_t)) {
+   fprintf(stderr,"linux-display frontboard-observation unsupported-framing size=%u retained-until-exit=1\n",raw.h.msgh_size);
+   break;
+  }
+  mach_msg_header_t head=raw.h;
+  size_t offset=(head.msgh_size+3u)&~(size_t)3u;
+  mach_msg_trailer_t trailer={0};memcpy(&trailer,raw.bytes+offset,sizeof(trailer));
+  int trailer_valid=trailer.msgh_trailer_size>=sizeof(trailer)&&trailer.msgh_trailer_size<=sizeof(raw)-offset;
+  size_t length=trailer_valid?offset+trailer.msgh_trailer_size:head.msgh_size;
+  uint32_t descriptors=0;
+  int destroyable=frontboard_destroyable(raw.bytes,head.msgh_size,&descriptors);
+  char path[96];snprintf(path,sizeof(path),"/frames/frontboard-request-%u.msg",index);
+  FILE *file=fopen(path,"wbx");if(!file)die("frontboard-evidence-open",errno);
+  if(fwrite(raw.bytes,1,length,file)!=length||fclose(file))die("frontboard-evidence-write",1);
+  fprintf(stderr,"linux-display frontboard-observation index=%u id=%d bits=%x size=%u captured=%zu descriptors=%u destroyable=%d no-reply=1 activation-qualified=0\n",index,head.msgh_id,head.msgh_bits,head.msgh_size,length,descriptors,destroyable);
+  if(destroyable)mach_msg_destroy(&raw.h);
+  snprintf(path,sizeof(path),"/frames/frontboard-request-%u.json",index++);
+  file=fopen(path,"wbx");if(!file)die("frontboard-metadata-open",errno);
+  int written=fprintf(file,"{\"id\":%d,\"bits\":%u,\"message_size\":%u,\"captured_bytes\":%zu,\"complex\":%s,\"descriptor_count\":%u,\"trailer_valid\":%s,\"trailer_size\":%u,\"message_destroyed\":%s,\"retained_until_provider_exit\":%s,\"capture_scope\":\"received-inline-and-trailer-only\",\"attached_addresses_dereferenced\":false,\"semantic_reply_sent\":false,\"activation_qualified\":false,\"ui_passed\":false,\"actual_input\":false}\n",
+   head.msgh_id,head.msgh_bits,head.msgh_size,length,(head.msgh_bits&MACH_MSGH_BITS_COMPLEX)?"true":"false",descriptors,
+   trailer_valid?"true":"false",trailer_valid?trailer.msgh_trailer_size:0,destroyable?"true":"false",destroyable?"false":"true");
+  int closed=fclose(file);if(written<0||closed)die("frontboard-metadata-write",1);
+  if(!destroyable||!trailer_valid)break;
+ }
+ bootstrap_admit_frontboard_observer(0);
+ fprintf(stderr,"linux-display frontboard-observation retired requests=%u semantic-replies=0 endpoint-right-retained-until-exit=1\n",index);
+ return NULL;
 }
 
 struct info_reply {mach_msg_header_t h;NDR_record_t ndr;int32_t rc;float w,hgt,scale,reserved;uint32_t external,disabled;};
@@ -277,6 +355,11 @@ static void *ca_main(void *unused) {
 }
 int linux_display_start(const char *path) {
  if(framebuffer)return EALREADY;
+ const char *observe=getenv("LINUX_DISPLAY_OBSERVE_FRONTBOARD");
+ int observe_frontboard=observe!=NULL;
+ if(observe_frontboard&&strcmp(observe,"1"))return EINVAL;
+ /* This provider-only switch is not part of the app's launch environment. */
+ if(observe_frontboard&&unsetenv("LINUX_DISPLAY_OBSERVE_FRONTBOARD"))return errno;
  int fd=open(path,O_RDWR|O_CREAT|O_EXCL,0600);if(fd<0)return errno;
  size_t bytes=(size_t)width*height*4;
  if(ftruncate(fd,bytes)){int e=errno;close(fd);return e;}
@@ -300,6 +383,14 @@ int linux_display_start(const char *path) {
   * here, after its real rights, responder and owned OOL buffer exist. */
  bootstrap_admit_backboard_display_services(display);
  bootstrap_admit_carender_server(ca);
+ if(observe_frontboard) {
+  rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&frontboard_observer);if(rc)return rc;
+  rc=mach_port_insert_right(mach_task_self(),frontboard_observer,frontboard_observer,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
+  rc=pthread_create(&frontboard_observer_thread,NULL,frontboard_observer_main,NULL);if(rc)return rc;
+  rc=pthread_detach(frontboard_observer_thread);if(rc)return rc;
+  bootstrap_admit_frontboard_observer(frontboard_observer);
+  fprintf(stderr,"linux-display frontboard-observation started port=%u capture-only=1 semantic-replies=0\n",frontboard_observer);
+ }
  rc=pthread_create(&registry_thread,NULL,registry_main,NULL);if(rc)return rc;
  rc=task_set_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,registry);if(rc)return rc;
  bootstrap_port=registry;
