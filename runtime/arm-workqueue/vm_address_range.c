@@ -2,13 +2,21 @@
  * No fabricated mappings or Swift/library patches. The bounded runner owns
  * compilation/execution against an explicitly pinned emulation core. */
 #include <mach/mach.h>
-#include <mach/mach_vm.h>
 #include <stdint.h>
 #include <stdio.h>
 
+/* The pinned iOS SDK deliberately rejects mach_vm.h. These genuine libSystem
+ * interfaces use the exact declarations in the matching Mac SDK's MIG header;
+ * strict linking and the real runtime remain the authority for availability. */
+extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
+extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);
+extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t *, mach_vm_size_t,
+        mach_vm_offset_t, int, mem_entry_name_port_t, memory_object_offset_t,
+        boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
+
 #define VM_LOW UINT64_C(0x100000000)
 #define VM_LIMIT UINT64_C(0x800000000000)
-#define PAGE_MASK UINT64_C(0xfff)
+#define VM_RANGE_PAGE_MASK UINT64_C(0xfff)
 #define CASES 12
 #define CAPACITY (CASES + 1)
 
@@ -54,11 +62,11 @@ static int held_content_matches(void)
 static int add_region(mach_vm_address_t address, mach_vm_size_t size,
         mach_vm_offset_t mask)
 {
-    mach_vm_size_t span = (size + PAGE_MASK) & ~PAGE_MASK;
+    mach_vm_size_t span = (size + VM_RANGE_PAGE_MASK) & ~VM_RANGE_PAGE_MASK;
     int bounded = address >= VM_LOW && address < VM_LIMIT
         && span <= VM_LIMIT - address;
     if (!check("whole-page-rounded-range", bounded)
-            || !check("native-page-alignment", (address & PAGE_MASK) == 0)
+            || !check("native-page-alignment", (address & VM_RANGE_PAGE_MASK) == 0)
             || !check("requested-mask", (address & mask) == 0)) {
         if (check("deallocate-refused-result", mach_vm_deallocate(
                 mach_task_self(), address, size) == KERN_SUCCESS))
