@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Genuine local Mach VM ANYWHERE spans in [4 GiB, 2^47), alignment, bytes and owned-hole FIXED placement; measured ARM64 Linux 4 KiB lane only. Maximum-NONE guards require real mapped pages, refused protection elevation and correct split/reuse lifetime. Maximum-RW MIG maps must still refuse. REALLOC and other-process VM are outside this probe."""
+"""Genuine local Mach VM ANYWHERE spans in [4 GiB, 2^47), alignment, bytes and owned-hole FIXED placement; measured ARM64 Linux 4 KiB lane only. Maximum-NONE zero-hint guards require real mapped pages, refused protection elevation and correct split/reuse lifetime. Maximum-RW MIG maps must still refuse. REALLOC and other-process VM are outside this probe."""
 import importlib.util
 from pathlib import Path
 import re
@@ -24,6 +24,8 @@ def verify(executions):
         assert complete and int(complete.group(1)) == len(checks)
         assert re.search(rf"^vm-range-unsupported-map nonce={re.escape(nonce)} "
                          r"max=3 kr=46 address=10010000$", output, re.MULTILINE)
+        assert re.search(rf"^vm-range-unsupported-guard-hint nonce={re.escape(nonce)} "
+                         r"kr=46 address=10010000$", output, re.MULTILINE)
         guard = re.search(rf"^vm-range-guard nonce={re.escape(nonce)} "
                           r"kr=0 address=([0-9a-f]+) size=12288$", output, re.MULTILINE)
         assert guard and 0x100000000 <= int(guard.group(1), 16) <= 0x800000000000 - 12288

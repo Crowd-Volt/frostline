@@ -346,6 +346,14 @@ int main(int argc, char **argv)
             nonce, VM_PROT_READ | VM_PROT_WRITE, kr, (unsigned long long)address);
         check("unimplemented-mig-map-refuses-without-false-success",
             kr == KERN_NOT_SUPPORTED && address == hints[0]);
+        address = hints[0];
+        kr = mach_vm_map(mach_task_self(), &address, UINT64_C(0x3000),
+            0, VM_FLAGS_ANYWHERE, MACH_PORT_NULL, 0, FALSE,
+            VM_PROT_NONE, VM_PROT_NONE, VM_INHERIT_DEFAULT);
+        printf("vm-range-unsupported-guard-hint nonce=%s kr=%d address=%llx\n",
+            nonce, kr, (unsigned long long)address);
+        check("nonzero-guard-hint-not-silently-discarded",
+            kr == KERN_NOT_SUPPORTED && address == hints[0]);
     }
     check("all-live-bytes-survive-fixtures", held_content_matches());
 cleanup:
