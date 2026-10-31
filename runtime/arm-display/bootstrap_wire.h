@@ -1,6 +1,11 @@
 /* Bounded decoder for the measured bootstrap lookup interface (routine 207).
  * This is an explicit local service protocol, not the generic XPC decoder.
  * Port-bearing/complex requests and other routines are refused by the caller.
+ * Exact admitted service names are kept below with the real allocated Mach
+ * right each one resolves to; every other name is refused. The com.apple.
+ * CARenderServer entry only exists after the provider registers its real
+ * separately allocated receive/send right pair; until then that name is
+ * refused exactly like any unknown service.
  */
 #ifndef LINUX_DISPLAY_BOOTSTRAP_WIRE_H
 #define LINUX_DISPLAY_BOOTSTRAP_WIRE_H
@@ -82,12 +87,34 @@ static int bootstrap_lookup_supported(const struct bootstrap_lookup *r) {
  for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])return 0;
  return 1;
 }
+/* Admitted exact names, each bound to its own real Mach right (0 = not set
+ * up yet). The caller registers a right only after it is actually allocated
+ * and its responder exists; lookups never fabricate a port. */
+static uint32_t bootstrap_admitted_backboard = 0, bootstrap_admitted_carender = 0;
+static inline void bootstrap_admit_backboard_display_services(uint32_t port) {
+ bootstrap_admitted_backboard = port;
+}
+static inline void bootstrap_admit_carender_server(uint32_t port) {
+ bootstrap_admitted_carender = port;
+}
 static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup *r) {
  if((routine!=207&&routine!=804)||!r)return 45;
+ if(!strcmp(r->name,"com.apple.CARenderServer")) {
+  if(routine!=207||!bootstrap_lookup_supported(r))return 45;
+  /* No right exists at this exact name until the real CA endpoint setup. */
+  return bootstrap_admitted_carender?0:124;
+ }
  /* No service exists at these other names, regardless of lookup policy.
   * Returning service-not-found neither admits the policy nor grants a right. */
  if(strcmp(r->name,"com.apple.backboard.display.services"))return 124;
  if(routine!=207||!bootstrap_lookup_supported(r))return 45;
+ return 0;
+}
+/* The real right bound to an exact admitted name; 0 when none exists. */
+static inline uint32_t bootstrap_lookup_port(const struct bootstrap_lookup *r) {
+ if(!r)return 0;
+ if(!strcmp(r->name,"com.apple.CARenderServer"))return bootstrap_admitted_carender;
+ if(!strcmp(r->name,"com.apple.backboard.display.services"))return bootstrap_admitted_backboard;
  return 0;
 }
 #endif

@@ -1,7 +1,9 @@
-/* Process-local experimental software-display provider. It is not backboardd.
- * Real XPC bootstrap lookup transfers a real Mach send right. The bounded MIG
- * screen-info endpoint describes the actual allocated RGBA framebuffer below.
- * Unknown services and operations return errors; no Apple code is rewritten.
+/* Process-local experimental software-display provider. It is not backboardd
+ * and it is not the CARenderServer. Real XPC bootstrap lookup transfers real
+ * Mach send rights: one for the bounded BKS screen-info endpoint describing
+ * the actually allocated RGBA framebuffer below, and a separate one for the
+ * bounded com.apple.CARenderServer responder. Unknown services and CA
+ * operations return genuine errors; no Apple code is rewritten.
  */
 #include <mach/mach.h>
 #include <mach/ndr.h>
@@ -16,14 +18,22 @@
 #include <unistd.h>
 #include <errno.h>
 #include "bootstrap_wire.h"
+#define CA_DISPLAY_WIRE_MACH
+#include "ca_display_wire.h"
 extern mach_port_t bootstrap_port;
 extern xpc_object_t xpc_pipe_create_reply_from_port(mach_port_t);
 extern int xpc_pipe_routine_reply(xpc_object_t);
 extern void xpc_dictionary_set_mach_send(xpc_object_t, const char *, mach_port_t);
-static mach_port_t registry, display;
+static mach_port_t registry, display, ca;
 static void *framebuffer;
 static const uint32_t width=320, height=640, scale=1;
-static pthread_t registry_thread, display_thread;
+static pthread_t registry_thread, display_thread, ca_thread;
+/* The provider-owned out-of-line page: page-aligned vm_allocate region kept
+ * by the sender (deallocate false on send), holding the verified binary
+ * plist enumeration blob and a canonical copy for post-send comparison. */
+static vm_address_t ca_ool_page;
+static unsigned char ca_ool_canonical[CA_BPLIST_MAX];
+static mach_msg_size_t ca_ool_len;
 static void die(const char *name, int rc) {
  fprintf(stderr,"linux-display fatal %s=%d\n",name,rc);fflush(stderr);_exit(90);
 }
@@ -80,9 +90,12 @@ static void *registry_main(void *unused) {
   if(!reply)die("bootstrap-reply-context",1);
   raw.h.msgh_remote_port=MACH_PORT_NULL; /* the reply object owns this actual right */
   xpc_dictionary_set_int64(reply,"error",error);
-  if(known)xpc_dictionary_set_mach_send(reply,"port",display);
+  /* Each exact admitted name routes to its own separately allocated right. */
+  mach_port_t service=known?(mach_port_t)bootstrap_lookup_port(&request):MACH_PORT_NULL;
+  if(known&&!service)die("bootstrap-service-port",1);
+  if(known)xpc_dictionary_set_mach_send(reply,"port",service);
   rc=xpc_pipe_routine_reply(reply);
-  fprintf(stderr,"linux-display bootstrap-reply routine=%llu service=%s decoded=%d error=%d provided=%d rc=%d\n",(unsigned long long)routine,name,decoded,error,known,rc);
+  fprintf(stderr,"linux-display bootstrap-reply routine=%llu service=%s decoded=%d error=%d provided=%d port=%u rc=%d\n",(unsigned long long)routine,name,decoded,error,known,service,rc);
   xpc_release(reply);mach_msg_destroy(&raw.h);
   if(rc)die("bootstrap-reply",rc);
  }
@@ -108,6 +121,112 @@ static void *display_main(void *unused) {
   if(rc)die("display-reply",rc);
  }
 }
+
+/* Encode and verify the enumeration blob once, then keep it in a page-aligned
+ * Mach-allocated region the provider owns for the process lifetime. The
+ * encoding is pure C and re-checked by an independent structural walk; a
+ * failure refuses to start the endpoint instead of sending bad bytes. */
+static int ca_prepare_display_blob(void) {
+ size_t n=ca_display_bplist_encode(ca_ool_canonical,sizeof(ca_ool_canonical),CA_DISPLAY_ID,CA_DISPLAY_NAME,CA_DISPLAY_DEVICE_NAME);
+ if(!n||!ca_display_bplist_verify(ca_ool_canonical,n,CA_DISPLAY_ID,CA_DISPLAY_NAME,CA_DISPLAY_DEVICE_NAME))return EINVAL;
+ vm_address_t page=0;
+ kern_return_t rc=vm_allocate(mach_task_self(),&page,CA_BPLIST_MAX,VM_FLAGS_ANYWHERE);
+ if(rc)return (int)rc;
+ memcpy((void *)(uintptr_t)page,ca_ool_canonical,n);
+ ca_ool_page=page;ca_ool_len=(mach_msg_size_t)n;
+ fprintf(stderr,"linux-display ca-bplist bytes=%zu page=%p verified=1\n",n,(void *)(uintptr_t)page);
+ return 0;
+}
+/* com.apple.CARenderServer responder: a real separately allocated receive
+ * right with its own bounded thread, distinct from the BKS endpoint above.
+ * The validation ladder mirrors the pinned __XGetDisplays exactly: complex
+ * bit, exact 36-byte size, format-0 trailer type and a trailer larger than
+ * 0x1f, then the scalar arg (the pinned client always sends zero; the pinned
+ * server answers any other value with RetCode 5). The NDR equality check is
+ * an extra strict gate on top. Every failure, and every request id other
+ * than CASGetDisplays — including GetDisplayInfo 0x9d28, whose full modeset
+ * reply is not implemented — gets a genuine mig_reply_error_t with the
+ * proper reply id, NDR and a nonzero RetCode. No fabricated mode data, no
+ * zero-filled success, is ever returned. */
+static void *ca_main(void *unused) {
+ (void)unused;unsigned request_index=0;
+ for(;;) {
+  union {mach_msg_header_t h;unsigned char bytes[8192];} raw={0};
+  /* Receive with the same measured options as the bootstrap boundary:
+   * message/large/voucher plus the format-0 audit trailer (52 bytes
+   * observed). The pinned server validates that trailer, so the mirrored
+   * checks below need it present. */
+  int rc=mach_msg(&raw.h,0x03000a06U,0,sizeof(raw),ca,0,0);
+  if(rc==MACH_RCV_INTERRUPTED)continue;
+  if(rc)die("ca-mach-receive",rc);
+  if(raw.h.msgh_size<24||raw.h.msgh_size>sizeof(raw)-52)die("ca-request-bound",1);
+  if(request_index>=16384)die("ca-request-bound",1);
+  unsigned index=request_index++;
+  /* Preserve the raw bounded request bytes plus the actual received trailer. */
+  size_t trailer_offset=(raw.h.msgh_size+3u)&~(size_t)3u;
+  mach_msg_trailer_t *trailer=(mach_msg_trailer_t *)(raw.bytes+trailer_offset);
+  size_t trailer_bytes=trailer->msgh_trailer_size>=8&&trailer->msgh_trailer_size<=sizeof(raw)-trailer_offset?trailer->msgh_trailer_size:8;
+  char path[96];snprintf(path,sizeof(path),"/frames/ca-request-%u.msg",index);
+  FILE *evidence=fopen(path,"wbx");if(!evidence)die("ca-evidence-open",errno);
+  size_t length=trailer_offset+trailer_bytes;
+  if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("ca-evidence-write",1);
+  uint32_t id=(uint32_t)raw.h.msgh_id,arg=0;
+  int ndr_ok=raw.h.msgh_size>=CA_GETDISPLAYS_REQUEST_SIZE&&memcmp(raw.bytes+24,&NDR_record,sizeof(NDR_record_t))==0;
+  kern_return_t retcode=MIG_BAD_ID;
+  if(id==CA_GETDISPLAYS_REQUEST_ID) {
+   if(raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)retcode=MIG_BAD_ARGUMENTS;
+   else if(raw.h.msgh_size!=CA_GETDISPLAYS_REQUEST_SIZE)retcode=MIG_BAD_ARGUMENTS;
+   else if(trailer->msgh_trailer_type!=0||trailer->msgh_trailer_size<=0x1f)retcode=MIG_ARRAY_TOO_LARGE;
+   else {memcpy(&arg,raw.bytes+32,4);if(arg)retcode=5;else if(!ndr_ok)retcode=MIG_TYPE_ERROR;else retcode=0;}
+  }
+  if(id==CA_GETDISPLAYS_REQUEST_ID&&retcode==0) {
+   struct ca_getdisplays_reply reply;memset(&reply,0,sizeof(reply));
+   reply.head.msgh_bits=MACH_MSGH_BITS_COMPLEX|MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits),0);
+   reply.head.msgh_size=CA_GETDISPLAYS_REPLY_SIZE;
+   reply.head.msgh_remote_port=raw.h.msgh_remote_port;
+   reply.head.msgh_local_port=MACH_PORT_NULL; /* the pinned client requires a null received remote port */
+   reply.head.msgh_voucher_port=MACH_PORT_NULL;
+   reply.head.msgh_id=(mach_msg_id_t)CA_GETDISPLAYS_REPLY_ID;
+   reply.body.msgh_descriptor_count=1;
+   /* Out-of-line ownership: the page-aligned vm_allocate region is kept by
+    * the provider (deallocate false) and never written again, so it can be
+    * re-sent. The pinned server instead deallocates a fresh page per call;
+    * the pinned client accepts both since it only checks the descriptor
+    * type byte, the size and the byte count. */
+   reply.displays.address=(void *)(uintptr_t)ca_ool_page;
+   reply.displays.size=ca_ool_len;
+   reply.displays.deallocate=0;
+   reply.displays.copy=MACH_MSG_VIRTUAL_COPY;
+   reply.displays.pad1=0;
+   reply.displays.type=MACH_MSG_OOL_DESCRIPTOR;
+   reply.ndr=NDR_record;
+   reply.count=ca_ool_len; /* the pinned client requires count == descriptor size */
+   rc=mach_msg(&reply.head,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof(reply),0,MACH_PORT_NULL,1000,MACH_PORT_NULL);
+   if(rc)die("ca-reply",rc);
+   /* The kept owned page must still hold exactly the emitted bytes. */
+   if(memcmp((const void *)(uintptr_t)ca_ool_page,ca_ool_canonical,ca_ool_len)!=0)die("ca-ool-unchanged",1);
+   snprintf(path,sizeof(path),"/frames/ca-request-%u.bplist",index);
+   FILE *blob=fopen(path,"wbx");if(!blob)die("ca-evidence-open",errno);
+   if(fwrite((const void *)(uintptr_t)ca_ool_page,1,ca_ool_len,blob)!=ca_ool_len||fclose(blob))die("ca-evidence-write",1);
+   fprintf(stderr,"linux-display ca-reply getdisplays index=%u arg=%u ool=%u page=%p rc=%d unchanged=1\n",index,arg,(unsigned)ca_ool_len,(void *)(uintptr_t)ca_ool_page,rc);
+  } else {
+   mig_reply_error_t reply;memset(&reply,0,sizeof(reply));
+   reply.Head.msgh_bits=MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits),0);
+   reply.Head.msgh_size=sizeof(reply);
+   reply.Head.msgh_remote_port=raw.h.msgh_remote_port;
+   reply.Head.msgh_local_port=MACH_PORT_NULL;
+   reply.Head.msgh_voucher_port=MACH_PORT_NULL;
+   reply.Head.msgh_id=(mach_msg_id_t)(id+100);
+   reply.NDR=NDR_record;
+   reply.RetCode=retcode;
+   rc=mach_msg(&reply.Head,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof(reply),0,MACH_PORT_NULL,1000,MACH_PORT_NULL);
+   if(rc)die("ca-reply",rc);
+   fprintf(stderr,"linux-display ca-reply error id=%u reply-id=%u retcode=%d size=%u\n",id,id+100,(int)retcode,(unsigned)sizeof(reply));
+  }
+  fprintf(stderr,"linux-display ca-request index=%u id=%u size=%u bits=%x voucher=%u arg=%u ndr=%d trailer=%u trailer-type=%u retcode=%d\n",index,id,raw.h.msgh_size,raw.h.msgh_bits,raw.h.msgh_voucher_port,arg,ndr_ok,(unsigned)trailer_bytes,trailer->msgh_trailer_type,(int)retcode);
+  raw.h.msgh_remote_port=MACH_PORT_NULL;mach_msg_destroy(&raw.h);
+ }
+}
 int linux_display_start(const char *path) {
  if(framebuffer)return EALREADY;
  int fd=open(path,O_RDWR|O_CREAT|O_EXCL,0600);if(fd<0)return errno;
@@ -120,10 +239,21 @@ int linux_display_start(const char *path) {
  rc=mach_port_insert_right(mach_task_self(),registry,registry,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
  rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&display);if(rc)return rc;
  rc=mach_port_insert_right(mach_task_self(),display,display,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
+ /* A real separately allocated receive/send right pair for the exact
+  * com.apple.CARenderServer name, with its own bounded responder and its
+  * verified out-of-line enumeration blob. */
+ rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&ca);if(rc)return rc;
+ rc=mach_port_insert_right(mach_task_self(),ca,ca,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
+ rc=ca_prepare_display_blob();if(rc)return rc;
  rc=pthread_create(&display_thread,NULL,display_main,NULL);if(rc)return rc;
+ rc=pthread_create(&ca_thread,NULL,ca_main,NULL);if(rc)return rc;
+ /* The bootstrap allowlist expands to the exact CARenderServer name only
+  * here, after its real rights, responder and owned OOL buffer exist. */
+ bootstrap_admit_backboard_display_services(display);
+ bootstrap_admit_carender_server(ca);
  rc=pthread_create(&registry_thread,NULL,registry_main,NULL);if(rc)return rc;
  rc=task_set_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,registry);if(rc)return rc;
  bootstrap_port=registry;
- fprintf(stderr,"linux-display started registry=%u display=%u framebuffer=%s bytes=%zu %ux%u scale=%u\n",registry,display,path,bytes,width,height,scale);
+ fprintf(stderr,"linux-display started registry=%u display=%u ca=%u ool=%u framebuffer=%s bytes=%zu %ux%u scale=%u\n",registry,display,ca,(unsigned)ca_ool_len,path,bytes,width,height,scale);
  return 0;
 }

@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <mach/mach.h>
+#include <mach/ndr.h>
+#include <mach/mig_errors.h>
+#include <servers/bootstrap.h>
 extern mach_port_t bootstrap_port;
 extern int linux_display_start(const char *);
 extern int linux_display_child(const char *,const char *,const char *);
@@ -13,6 +16,57 @@ extern int linux_display_xpc_probe(int,int);
 extern int linux_display_xpc_lifecycle_probe(void);
 extern int linux_display_workloop_probe(void);
 extern int linux_display_workloop_cross_probe(void);
+/* The real QuartzCore function at 0x13f84c in the pinned image is C++
+ * CARenderServerCopyDictionaries(unsigned), hence its mangled dlsym name.
+ * It receives OOL bytes, copies them into CFData, deallocates the receive
+ * mapping and parses the property list itself. Two calls exercise re-send. */
+static int ca_enumeration_probe(void) {
+ void *image=dlopen("/System/Library/Frameworks/QuartzCore.framework/QuartzCore",RTLD_NOW);
+ if(!image){fprintf(stderr,"CA dlopen: %s\n",dlerror());return 40;}
+ CFArrayRef (*copy)(unsigned)=dlsym(image,"_Z30CARenderServerCopyDictionariesj");
+ if(!copy){fprintf(stderr,"CA symbol: %s\n",dlerror());return 41;}
+ Dl_info origin={0};if(!dladdr((void *)copy,&origin)||!origin.dli_fname)return 42;
+ printf("display-ca-enum-enter image=%s\n",origin.dli_fname);
+ for(unsigned i=0;i<2;i++) {
+  CFArrayRef array=copy(0);
+  BOOL valid=array&&CFGetTypeID(array)==CFArrayGetTypeID()&&CFArrayGetCount(array)==1;
+  CFDictionaryRef entry=valid?CFArrayGetValueAtIndex(array,0):NULL;
+  valid=valid&&entry&&CFGetTypeID(entry)==CFDictionaryGetTypeID();
+  CFTypeRef name=valid?CFDictionaryGetValue(entry,CFSTR("kCADisplayName")):NULL;
+  CFTypeRef device=valid?CFDictionaryGetValue(entry,CFSTR("kCADisplayDeviceName")):NULL;
+  CFTypeRef identity=valid?CFDictionaryGetValue(entry,CFSTR("kCADisplayId")):NULL;
+  int number=0;
+  valid=valid&&name&&device&&identity&&CFEqual(name,CFSTR("LCD"))&&CFEqual(device,CFSTR("primary"))&&
+   CFGetTypeID(identity)==CFNumberGetTypeID()&&CFNumberGetValue(identity,kCFNumberIntType,&number)&&number==1;
+  printf("display-ca-enum-received index=%u valid=%d id=%d\n",i,(int)valid,number);
+  if(array)CFRelease(array);
+  if(!valid)return 43;
+ }
+ mach_port_t port=MACH_PORT_NULL;int rc=bootstrap_look_up(bootstrap_port,"com.apple.CARenderServer",&port);
+ if(rc||port==MACH_PORT_NULL)return 44;
+ /* Owned boundary controls: unsupported display-info and unknown calls must
+  * return real errors, and nonzero GetDisplays arguments must be refused. */
+ const uint32_t ids[]={0x9d28,0x9dff,0x9d27};
+ const int errors[]={MIG_BAD_ID,MIG_BAD_ID,5};
+ for(unsigned i=0;i<3;i++) {
+  mach_port_t reply=MACH_PORT_NULL;
+  if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&reply))return 45;
+  union {struct {mach_msg_header_t head;NDR_record_t ndr;uint32_t arg;} request; mig_reply_error_t reply;unsigned char bytes[128];} message={0};
+  message.request.head.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,MACH_MSG_TYPE_MAKE_SEND_ONCE);
+  message.request.head.msgh_size=36;message.request.head.msgh_remote_port=port;
+  message.request.head.msgh_local_port=reply;message.request.head.msgh_id=(mach_msg_id_t)ids[i];
+  message.request.ndr=NDR_record;message.request.arg=1;
+  rc=mach_msg(&message.request.head,MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|MACH_RCV_TIMEOUT,36,sizeof(message),reply,1000,MACH_PORT_NULL);
+  BOOL valid=!rc&&message.reply.Head.msgh_size==36&&!(message.reply.Head.msgh_bits&MACH_MSGH_BITS_COMPLEX)&&
+   message.reply.Head.msgh_remote_port==MACH_PORT_NULL&&message.reply.Head.msgh_id==(mach_msg_id_t)(ids[i]+100)&&
+   message.reply.RetCode==errors[i]&&memcmp(&message.reply.NDR,&NDR_record,sizeof(NDR_record_t))==0;
+  printf("display-ca-refusal id=%u rc=%d error=%d valid=%d\n",ids[i],rc,rc?0:message.reply.RetCode,(int)valid);
+  mach_port_destroy(mach_task_self(),reply);
+  if(!valid)return 46;
+ }
+ mach_port_deallocate(mach_task_self(),port);
+ printf("display-ca-enum-complete replies=2 refusals=3 ui-credit=0\n");return 0;
+}
 int main(int argc,char **argv) {
  setbuf(stdout,NULL);setbuf(stderr,NULL);
  @autoreleasepool {
@@ -29,6 +83,7 @@ int main(int argc,char **argv) {
   int brc=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&kernel_bootstrap);
   int trc=mach_port_type(mach_task_self(),kernel_bootstrap,&type);
   printf("display-client-start pid=%d ppid=%d argc=%d bootstrap-global=%u kernel=%u get-rc=%d type-rc=%d type=%x\n",getpid(),getppid(),argc,bootstrap_port,kernel_bootstrap,brc,trc,type);
+  if(argc==2&&!strcmp(argv[1],"--ca-enumeration-client"))return ca_enumeration_probe();
   if(argc==2&&!strcmp(argv[1],"--workloop-cross-client"))return linux_display_workloop_cross_probe();
   if(argc==2&&!strcmp(argv[1],"--workloop-sync-client"))return linux_display_workloop_probe();
   if(argc==2&&!strcmp(argv[1],"--xpc-async-lifecycle-client"))return linux_display_xpc_lifecycle_probe();
