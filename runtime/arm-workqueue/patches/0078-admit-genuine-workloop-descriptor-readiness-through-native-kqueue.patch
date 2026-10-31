@@ -1,0 +1,148 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -403,15 +403,21 @@
+     int keep=0;
+     for(int i=0;i<n;i++) {
+         int valid=1;
+-        if(generations && events[i].filter==EVFILT_TIMER) {
++        if(generations && (events[i].filter==EVFILT_TIMER || events[i].filter==EVFILT_READ ||
++           events[i].filter==EVFILT_WRITE)) {
+             valid=0;
+             for(int j=0;j<32;j++)
+                 if(w->native_notes[j].used && w->native_notes[j].generation==generations[i]) {valid=1;break;}
+             if(!valid) {
+                 static unsigned dropped;
+-                if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&dropped,1)<32)
+-                    __simple_fprintf(2,"darling: superseded-timer-record-dropped ident=%llx generation=%llx\n",
+-                        (unsigned long long)events[i].ident,(unsigned long long)generations[i]);
++                if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&dropped,1)<32) {
++                    if(events[i].filter==EVFILT_TIMER)
++                        __simple_fprintf(2,"darling: superseded-timer-record-dropped ident=%llx generation=%llx\n",
++                            (unsigned long long)events[i].ident,(unsigned long long)generations[i]);
++                    else
++                        __simple_fprintf(2,"darling: superseded-fd-record-dropped ident=%llx filter=%d generation=%llx\n",
++                            (unsigned long long)events[i].ident,events[i].filter,(unsigned long long)generations[i]);
++                }
+                 for(int j=0;j<32;j++)
+                     if(w->native_notes[j].pending_generation==generations[i])
+                         w->native_notes[j].pending_generation=0;
+@@ -510,7 +516,8 @@
+             }
+             found=1;break;
+         }
+-        if(!found || (events[i].filter!=EVFILT_MACHPORT && events[i].filter!=EVFILT_TIMER))return EIO;
++        if(!found || (events[i].filter!=EVFILT_MACHPORT && events[i].filter!=EVFILT_TIMER &&
++            events[i].filter!=EVFILT_READ && events[i].filter!=EVFILT_WRITE))return EIO;
+         if(events[i].filter==EVFILT_MACHPORT) {
+             uint64_t extra[2];
+             if(darling_kqueue_event_metadata(&raw[i],extra))return EIO;
+@@ -578,12 +585,13 @@
+ }
+ /* Called with wl_lock and the shared native gate held. This does not turn an
+  * error into a readiness event. Every successful mutation stamps an
+- * out-of-band generation so a captured timer record can later be matched
+- * against the exact registration that produced it. */
++ * out-of-band generation so a captured record can later be matched against the
++ * exact registration that produced it. */
+ static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+         EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
+-    if((e->filter!=EVFILT_MACHPORT && e->filter!=EVFILT_TIMER) || e->xflags)return ENOTSUP;
++    int is_fd=(e->filter==EVFILT_READ || e->filter==EVFILT_WRITE);
++    if((e->filter!=EVFILT_MACHPORT && e->filter!=EVFILT_TIMER && !is_fd) || e->xflags)return ENOTSUP;
+     if(e->filter==EVFILT_TIMER) {
+         /* Measured workloop timer subset: one-shot absolute Mach deadlines,
+          * uptime or continuous clock, with optional leeway. Exact-deadline
+@@ -601,6 +609,30 @@
+          * EV_ADD|EV_ENABLE. */
+         if(!(e->flags&(EV_ADD|EV_DELETE)))return ENOTSUP;
+     }
++    if(is_fd) {
++        /* Measured workloop descriptor-readiness subset. A genuine EVFILT_READ
++         * or EVFILT_WRITE registration is admitted onto the real per-workloop
++         * native kqueue, which maps it to actual epoll readiness on a private
++         * dup of the registered descriptor. Readiness, byte counts, udata and
++         * EV_DISPATCH disable/re-enable are the backend's real behaviour, not
++         * synthesized. Only NOTE_LOWAT is a defined read/write fflag; the
++         * pinned backend reports at the first available byte, so a low water
++         * mark other than the default one byte cannot be honoured and is
++         * refused rather than silently ignored. EV_ONESHOT is refused because
++         * the backend auto-deletes the knote, which this shim does not track.
++         * EV_VANISHED is accepted but vanish delivery is not provided by the
++         * pinned backend (it strips the flag and the private dup keeps the file
++         * description alive); the gap is recorded, never fabricated. */
++        if(e->flags&EV_ONESHOT)return ENOTSUP;
++        if(e->fflags&~NOTE_LOWAT)return ENOTSUP;
++        if((e->fflags&NOTE_LOWAT) && e->data!=1)return ENOTSUP;
++        if(e->flags&EV_VANISHED) {
++            static unsigned vanished;
++            if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&vanished,1)<32)
++                __simple_fprintf(2,"darling: fd-vanish-request-accepted ident=%llx filter=%d delivery-unsupported-by-pinned-backend\n",
++                    (unsigned long long)e->ident,e->filter);
++        }
++    }
+     if(e->flags&~allowed)return EINVAL;
+     unsigned pp=e->qos,bits=pp&_PTHREAD_PRIORITY_QOS_CLASS_MASK;
+     if(pp && (!_pthread_priority_has_qos(pp) || (bits&(bits-1))))return ERANGE;
+@@ -616,12 +648,20 @@
+         if(w->native_notes[i].used && w->native_notes[i].ident==e->ident && w->native_notes[i].filter==e->filter)slot=i;
+     }
+     if(slot>=0 && w->native_notes[slot].udata!=e->udata) {
+-        if(e->filter!=EVFILT_TIMER || !(e->flags&EV_ADD))return ENOTSUP;
+-        static unsigned updates;
+-        if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&updates,1)<32)
+-            __simple_fprintf(2,"darling: ordinary-timer-update id=%llx ident=%llx old-udata=%llx new-udata=%llx\n",
+-                (unsigned long long)id,(unsigned long long)e->ident,
+-                (unsigned long long)w->native_notes[slot].udata,(unsigned long long)e->udata);
++        if(is_fd) {
++            /* The pinned backend keys knotes by ident alone, so a second
++             * udata value for the same ident/filter cannot be represented.
++             * Refuse the conflicting registration honestly; a non-add change
++             * (enable/disable/delete) keeps the existing identity. */
++            if(e->flags&EV_ADD)return ENOTSUP;
++        } else {
++            if(e->filter!=EVFILT_TIMER || !(e->flags&EV_ADD))return ENOTSUP;
++            static unsigned updates;
++            if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&updates,1)<32)
++                __simple_fprintf(2,"darling: ordinary-timer-update id=%llx ident=%llx old-udata=%llx new-udata=%llx\n",
++                    (unsigned long long)id,(unsigned long long)e->ident,
++                    (unsigned long long)w->native_notes[slot].udata,(unsigned long long)e->udata);
++        }
+     }
+     if(slot<0) {
+         if(!(e->flags&EV_ADD))return ENOENT;
+@@ -664,8 +704,11 @@
+     }
+     uint32_t qos=pp?pp:(w->native_notes[slot].used?w->native_notes[slot].qos:0x8ff);
+     uint64_t pending=w->native_notes[slot].pending_generation;
++    /* A non-add fd change does not rewrite the registered udata. */
++    uint64_t note_udata=(is_fd && !(e->flags&EV_ADD) && w->native_notes[slot].used)?
++        w->native_notes[slot].udata:e->udata;
+     w->native_notes[slot]=(struct wl_native_note){.used=1,.ident=e->ident,
+-        .udata=e->udata,.qos=qos,.filter=e->filter,.generation=generation,
++        .udata=note_udata,.qos=qos,.filter=e->filter,.generation=generation,
+         .pending_generation=pending};
+     /* A successful addition retires any earlier captured-but-undelivered
+      * expiry of this registration; wake a parked delivery to revalidate. */
+@@ -733,7 +776,9 @@
+     struct kevent_qos_s input[CHANGE_LIMIT],output[CHANGE_LIMIT];
+     if(nchanges && wl_copy(input,(void *)changes,nchanges*sizeof(*input),0))return -EFAULT;
+     if(data_out || data_size)for(int i=0;i<nchanges;i++)
+-        if(input[i].filter!=EVFILT_WORKLOOP && input[i].filter!=EVFILT_MACHPORT && input[i].filter!=EVFILT_TIMER)return -ENOTSUP;
++        if(input[i].filter!=EVFILT_WORKLOOP && input[i].filter!=EVFILT_MACHPORT &&
++           input[i].filter!=EVFILT_TIMER && input[i].filter!=EVFILT_READ &&
++           input[i].filter!=EVFILT_WRITE)return -ENOTSUP;
+     /* A blocking registration is the final change, as in kevent_register's
+      * continuation path. Reject unsupported multi-wait batches before changes. */
+     for(int i=0;i<nchanges;i++)if(input[i].filter==EVFILT_WORKLOOP &&
+@@ -755,7 +800,9 @@
+         pthread_detach(thread);wl_pump_started=1;
+     }
+     for(int i=0;i<nchanges;i++) {
+-        int err=(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER)?wl_native_change(id,&input[i]):wl_change(id,&input[i],&waiter);
++        int err=(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER ||
++            input[i].filter==EVFILT_READ || input[i].filter==EVFILT_WRITE)?
++            wl_native_change(id,&input[i]):wl_change(id,&input[i],&waiter);
+         if(err || (input[i].flags&EV_RECEIPT)) {
+             if(count==nevents) {failure=err?err:ENOBUFS;goto unlock;}
+             output[count]=input[i];output[count].flags|=EV_ERROR;output[count++].data=err;

@@ -1,0 +1,139 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -185,6 +185,7 @@
+     int16_t filter;
+     uint64_t generation;
+     uint64_t pending_generation;
++    int closed;
+ };
+ struct wl_record {
+     uint64_t id;
+@@ -407,7 +408,8 @@
+            events[i].filter==EVFILT_WRITE)) {
+             valid=0;
+             for(int j=0;j<32;j++)
+-                if(w->native_notes[j].used && w->native_notes[j].generation==generations[i]) {valid=1;break;}
++                if(w->native_notes[j].used && !w->native_notes[j].closed &&
++                   w->native_notes[j].generation==generations[i]) {valid=1;break;}
+             if(!valid) {
+                 static unsigned dropped;
+                 if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&dropped,1)<32) {
+@@ -563,6 +565,48 @@
+     if(wl_next_generation==UINT64_MAX)return EOVERFLOW;
+     *generation=++wl_next_generation;
+     return 0;
++}
++/* Darwin detaches descriptor knotes inside close() (knote_fdclose). Darling's
++ * close() already deletes the backend READ/WRITE knotes of that number in every
++ * kqueue, including each per-workloop native kqueue, and closes their private
++ * duplicates. Mirror that in the workloop records: a capture taken before the
++ * deletion is never delivered, and a later EV_ADD on a reused number is a fresh
++ * registration rather than a udata conflict. Only records registered before
++ * the close began are affected, so a new registration on a number reused by
++ * another thread is never marked. A requested EV_VANISHED event is not
++ * delivered (libdispatch treats one as a client bug); that gap is recorded
++ * under DARLING_TRACE_KEVENT, never fabricated. dup2 over a registered number
++ * does not pass through close() and remains unhandled. */
++static void wl_notify_superseded(struct wl_record *w);
++static int wl_fd_notes_seen;
++__attribute__((visibility("hidden"))) uint64_t darling_workloop_fd_close_begin(void) {
++    if(!__atomic_load_n(&wl_fd_notes_seen,__ATOMIC_ACQUIRE))return 0;
++    os_unfair_lock_lock(&wl_lock);
++    uint64_t before=wl_next_generation;
++    os_unfair_lock_unlock(&wl_lock);
++    return before;
++}
++__attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uint64_t before) {
++    if(!before || fd<0)return;
++    os_unfair_lock_lock(&wl_lock);
++    for(int i=0;i<WL_LIMIT;i++) {
++        struct wl_record *w=&workloops[i];
++        if(!w->used || !w->native_created)continue;
++        int closed=0;
++        for(int j=0;j<32;j++) {
++            struct wl_native_note *n=&w->native_notes[j];
++            if(!n->used || n->closed || n->ident!=(uint64_t)fd || n->generation>before ||
++               (n->filter!=EVFILT_READ && n->filter!=EVFILT_WRITE))continue;
++            n->closed=1;closed=1;
++            static unsigned reports;
++            if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&reports,1)<32)
++                __simple_fprintf(2,"darling: fd-closed-with-live-workloop-note id=%llx ident=%d filter=%d udata=%llx vanish-delivered=0\n",
++                    (unsigned long long)w->id,fd,n->filter,(unsigned long long)n->udata);
++        }
++        /* A parked delivery revalidates its claim against the closed record. */
++        if(closed)wl_notify_superseded(w);
++    }
++    os_unfair_lock_unlock(&wl_lock);
+ }
+ /* Call with wl_lock held after the backend refused a removal with ENOENT.
+  * A one-shot expiry the native kqueue already copied out has no backend
+@@ -620,11 +664,13 @@
+          * mark other than the default one byte cannot be honoured and is
+          * refused rather than silently ignored. EV_ONESHOT is refused because
+          * the backend auto-deletes the knote, which this shim does not track.
+-         * EV_VANISHED is accepted but vanish delivery is not provided by the
+-         * pinned backend (it strips the flag and the private dup keeps the file
+-         * description alive); the gap is recorded, never fabricated. */
++         * EV_VANISHED is accepted but vanish delivery is not provided: close()
++         * deletes the backend knote and its private duplicate, and the workloop
++         * record is retired (darling_workloop_fd_closed); the gap is recorded,
++         * never fabricated. */
+         if(e->flags&EV_ONESHOT)return ENOTSUP;
+         if(e->fflags&~NOTE_LOWAT)return ENOTSUP;
++        __atomic_store_n(&wl_fd_notes_seen,1,__ATOMIC_RELEASE);
+         if((e->fflags&NOTE_LOWAT) && e->data!=1)return ENOTSUP;
+         if(e->flags&EV_VANISHED) {
+             static unsigned vanished;
+@@ -644,9 +690,17 @@
+     }
+     int slot=-1,empty=-1;
+     for(int i=0;i<32;i++) {
+-        if(!w->native_notes[i].used && empty<0)empty=i;
++        if((!w->native_notes[i].used || w->native_notes[i].closed) && empty<0)empty=i;
+         if(w->native_notes[i].used && w->native_notes[i].ident==e->ident && w->native_notes[i].filter==e->filter)slot=i;
+     }
++    if(slot>=0 && w->native_notes[slot].closed) {
++        /* close() already removed the backend knote; only an addition can
++         * register this number again, exactly as after Darwin's fdclose. */
++        if(!(e->flags&EV_ADD)) {w->native_notes[slot]=(struct wl_native_note){0};return ENOENT;}
++        w->native_notes[slot]=(struct wl_native_note){0};
++        if(empty<0)empty=slot;
++        slot=-1;
++    }
+     if(slot>=0 && w->native_notes[slot].udata!=e->udata) {
+         if(is_fd) {
+             /* The pinned backend keys knotes by ident alone, so a second
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+@@ -16,6 +16,15 @@
+ __attribute__((visibility("default")))
+ void kqueue_closed_fd(int fd) {}
+ 
++/* Workloop descriptor records (kevent_qos.c); absent from the dyld variant. */
++__attribute__((weak))
++__attribute__((visibility("hidden")))
++unsigned long long darling_workloop_fd_close_begin(void) { return 0; }
++
++__attribute__((weak))
++__attribute__((visibility("hidden")))
++void darling_workloop_fd_closed(int fd, unsigned long long before) {}
++
+ long sys_close(int fd)
+ {
+ 	CANCELATION_POINT();
+@@ -38,11 +47,14 @@
+ 		return 0;
+ 	}
+ 
++	unsigned long long workloop_before = darling_workloop_fd_close_begin();
+ 	ret = LINUX_SYSCALL1(__NR_close, fd);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+-	else
++	else {
+ 		kqueue_closed_fd(fd);
++		darling_workloop_fd_closed(fd, workloop_before);
++	}
+ 
+ 	return ret;
+ }

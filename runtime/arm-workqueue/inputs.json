@@ -469,6 +469,24 @@
       "repo": "src/external/darlingserver",
       "sha256": "5dfea27480a0086bd7546749a9960625754c4237364e7efd17282bcaef0ccccd",
       "reason": "Actual h63 server first-fault trace reaches knote_detach while destroying a Mach-port channel after the receive-right mqueue has vanished and its old klist was cleared or reused. Synchronize the existing DTape sticky vanish publication into KN_VANISHED at the original filter detach decision while both the processing lifecycle lock and mqueue lock are held. Preserve normal live-note unlinking, waitq teardown, kn_mqueue clearing and the original exactly-once IPC object release; no null-list bypass, skipped release, fabricated event, semaphore change or UI/activation qualification."
+    },
+    {
+      "file": "patches/0078-admit-genuine-workloop-descriptor-readiness-through-native-kqueue.patch",
+      "repo": "src/external/xnu",
+      "sha256": "105dc23590179d4160e467bafd377ca6ef17f6ed0f9853a8569963ed1792404c",
+      "reason": "Actual h65 workloop kevent_id trace shows the genuine Network read source registering EVFILT_READ ident15 with EV_ADD|EV_ENABLE|EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED, NOTE_LOWAT data1, refused ENOTSUP because the workloop shim admitted only WORKLOOP/MACHPORT/TIMER. Admit genuine EVFILT_READ and EVFILT_WRITE on the existing per-workloop native kqueue: readiness, byte counts, udata and EV_DISPATCH disable-after-delivery plus EV_ENABLE re-arm are the pinned libkqueue epoll backend's real behaviour on a private dup of the registered descriptor, not synthesized. Capture the real registration generation for fd records so a superseded/removed capture is dropped (same provenance rule as timers), preserving lock order wl_lock->native_gate and leaving the Mach/timer data arena untouched. Single udata per ident/filter is enforced because the pinned backend keys knotes by ident alone; a conflicting udata-specific EV_ADD is refused with an exactly attributed ENOTSUP and the original note is left intact. Only NOTE_LOWAT is a defined read/write fflag and the backend reports at the first available byte, so any low water mark other than the default one byte is refused rather than silently ignored. EV_ONESHOT is refused because the backend auto-deletes the knote, which this shim does not track. EV_VANISHED is accepted but vanish delivery is not provided (the pinned backend strips the flag); descriptor close lifetime is handled by 0080 and the gap is recorded under DARLING_TRACE_KEVENT, never fabricated. EVFILT_SOCK and all other native filters remain honest refusals. No UI/network/activation credit."
+    },
+    {
+      "file": "patches/0079-report-real-socket-readiness-data-from-the-knote-descriptor.patch",
+      "repo": "src/external/libkqueue",
+      "sha256": "ce20ce4f001772aafef73f3e012c1a91843ad5c7bb15751bc41b2a63e2f29510",
+      "reason": "Pinned libkqueue reported EVFILT_WRITE socket data as TIOCOUTQ, the bytes still queued (0 for an idle socket), while Darwin defines it as the space remaining in the send buffer. Report the real Linux SO_SNDBUF less TIOCOUTQ. Read and write copyout queried the registered number rather than the knote's private duplicate, so a closed or reused number could substitute another descriptor's state; query the duplicate, and stop FIONREAD from writing only part of the 64-bit data. Non-socket write descriptors keep the previous result (pipe space unpassed). No readiness is synthesized; no UI/network credit."
+    },
+    {
+      "file": "patches/0080-retire-workloop-descriptor-records-when-close-removes-their-knotes.patch",
+      "repo": "src/external/xnu",
+      "sha256": "fcc15e48d59413538191e796599419a5e06baa26adc01868c13d415dd310017a",
+      "reason": "Darling close() already deletes the backend READ/WRITE knotes of a number in every kqueue, including each per-workloop native kqueue, and closes their private duplicates, but the workloop records kept the old registration: a capture taken before deletion could still be delivered and a fresh EV_ADD on the reused number was refused as a udata conflict. Mark records registered before the close began as closed (never records created after it), drop their captures at claim, let an addition register the number afresh and return ENOENT for other changes, as after Darwin knote_fdclose. EV_VANISHED delivery for clients that close before cancelling is not provided (libdispatch treats it as a client bug) and is recorded under DARLING_TRACE_KEVENT; dup2 over a registered number does not pass through close() and remains unhandled. No UI/network credit."
     }
   ],
   "source_headers": [
@@ -552,7 +570,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "3d9f5807aaffff229ca405090b81c868f554cef232eab75b29306622fc0a0a37"
+      "after_sha256": "21055b950fe8ab8afc7ab7584c0f32902963b8b3df636c035255e938757bf6c8"
     },
     {
       "repo": "src/external/libpthread",
@@ -891,6 +909,24 @@
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c",
       "before_sha256": "d2ffae731de4bd558aa87f1c90b2c13fcc78b0a2c14494b5d3953148d0d7c4c4",
       "after_sha256": "1010e4729cfb7de3d6e1864c96d930b6e72b3a152dd569d5e68ee60d615fd470"
+    },
+    {
+      "repo": "src/external/libkqueue",
+      "path": "src/linux/read.c",
+      "before_sha256": "5891a53d802815a01de25c3d5ae59735db184ac7bce13a7e1e3ad7d4bc2acb67",
+      "after_sha256": "9d9cdf8410a3a3ab31b3facb0ed6533724859ec40efc34978e6efa7d84931d81"
+    },
+    {
+      "repo": "src/external/libkqueue",
+      "path": "src/linux/write.c",
+      "before_sha256": "0300359a79502687d06758aaa37ebb65060c40712f4a5e78161b3307f60cf3d0",
+      "after_sha256": "4951b92a66b8a6939e0fe9c37e1088994cc69c7f4e4b9788c2b6812ea0099285"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c",
+      "before_sha256": "fc21ad4bc2a6b88d3a7fd06ff8890dd63a70548734a2e00b473876f440d1e03d",
+      "after_sha256": "2334545eb9c6c7bcb35de0cfa90c9f3dba65e5b37bfa8d87f1f19af2f5a11a6e"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden. Read-only IPv4 PF_ROUTE query translation is an experimental single-PID-bound-descriptor subset; route notifications/mutations, IPv6, alternate route I/O and full Network policy/parity remain unpassed.",
@@ -1089,5 +1125,30 @@
     ],
     "native_status": "Source-only pin. Old h63 genuine consumer compiled and failed with EINVAL/nativeexit65; h64 build/query/unchanged URLSession acceptance not yet run.",
     "performance_qualified": false
+  },
+  "workloop_fd_contract": {
+    "scope": "Experimental workloop EVFILT_READ/EVFILT_WRITE subset on the per-workloop native kqueue (pinned libkqueue epoll backend, private duplicate per knote). No Darwin parity, QoS inheritance or network/UI claim.",
+    "flags": "EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR",
+    "udata": "One udata per (ident,filter); READ and WRITE on one descriptor are independent knotes. A conflicting udata-specific EV_ADD is refused with an exactly attributed ENOTSUP, original note intact.",
+    "data": "READ: FIONREAD bytes on the knote duplicate. WRITE (sockets): SO_SNDBUF less TIOCOUTQ, the remaining send space.",
+    "lifetime": "close() deletes backend knotes and duplicates; workloop records registered before the close are retired, captures dropped, the reused number registers afresh, other changes ENOENT.",
+    "refused": [
+      "EV_ONESHOT",
+      "NOTE_LOWAT other than one byte",
+      "fflags other than NOTE_LOWAT",
+      "EVFILT_SOCK and other native filters"
+    ],
+    "unpassed": [
+      "EV_VANISHED delivery",
+      "dup2 over a registered number",
+      "pipe/FIFO write space",
+      "EV_DISPATCH2 delete deferral",
+      "scheduler/QoS parity",
+      "app network/UI"
+    ],
+    "tests": [
+      "arm-workqueue/workloop_fd.py",
+      "arm-workqueue/workloop_fd_lifetime.py"
+    ]
   }
 }

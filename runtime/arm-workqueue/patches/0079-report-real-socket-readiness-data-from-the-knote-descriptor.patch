@@ -1,0 +1,48 @@
+--- a/src/linux/read.c
++++ b/src/linux/read.c
+@@ -126,11 +126,17 @@
+         /* On return, data contains the number of bytes of protocol
+            data available to read.
+          */
+-        if (ioctl(dst->ident, FIONREAD, &dst->data) < 0) {
++        /* Query this knote's own duplicate: the registered number may
++           already be closed or reused by another descriptor. FIONREAD
++           writes an int, so do not let it fill only part of data. */
++        int fd = src->kdata.kn_dupfd >= 0 ? src->kdata.kn_dupfd : (int) dst->ident;
++        int available = 0;
++        if (ioctl(fd, FIONREAD, &available) < 0) {
+             /* race condition with socket close, so ignore this error */
+             dbg_puts("ioctl(2) of socket failed");
+             dst->data = 0;
+         } else {
++            dst->data = available;
+             if (dst->data == 0)
+                 dst->flags |= EV_EOF;
+         }
+--- a/src/linux/write.c
++++ b/src/linux/write.c
+@@ -49,11 +49,21 @@
+     if (ev->events & EPOLLERR)
+         dst->fflags = 1; /* FIXME: Return the actual socket error */
+           
+-    /* On return, data contains the the amount of space remaining in the write buffer */
+-    if (ioctl(dst->ident, TIOCOUTQ, &dst->data) < 0) {
++    /* On return, data contains the amount of space remaining in the write
++       buffer. TIOCOUTQ alone is the number of bytes still queued, which is 0
++       for an idle socket; the remaining space is the real send buffer size
++       less those queued bytes. Query this knote's own duplicate so a closed
++       or reused registration number cannot substitute another descriptor. */
++    int fd = src->kdata.kn_dupfd >= 0 ? src->kdata.kn_dupfd : (int) dst->ident;
++    int size = 0, queued = 0;
++    socklen_t length = sizeof(size);
++    if (getsockopt(fd, SOL_SOCKET, SO_SNDBUF, &size, &length) < 0 ||
++        ioctl(fd, TIOCOUTQ, &queued) < 0) {
+             /* race condition with socket close, so ignore this error */
+-            dbg_puts("ioctl(2) of socket failed");
++            dbg_puts("send buffer query of socket failed");
+             dst->data = 0;
++    } else {
++            dst->data = size > queued ? size - queued : 0;
+     }
+ 
+     return (0);
