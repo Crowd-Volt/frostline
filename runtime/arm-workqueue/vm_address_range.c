@@ -4,6 +4,7 @@
 #include <mach/mach.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
@@ -163,37 +164,33 @@ static int fixed_owned_hole(void)
 
 static int guard_read_faults(mach_vm_address_t address)
 {
-    int ready[2];
-    if (pipe(ready) != 0)
+    atomic_int *stage = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+        MAP_ANON | MAP_SHARED, -1, 0);
+    if (stage == MAP_FAILED)
         return 0;
+    atomic_store(stage, 0);
     pid_t child = fork();
     if (child == 0) {
-        close(ready[0]);
-        /* Readiness prevents a fork/startup fault from impersonating the
-         * intentional read. No runtime/emulation success is synthesized. */
-        if (write(ready[1], "r", 1) != 1)
-            _exit(80);
+        /* No runtime call lies between the two shared stage stores. A fork
+         * fault leaves 0; a successful read leaves 2, even if _exit faults. */
+        atomic_store(stage, 1);
         volatile unsigned char value = *(const volatile unsigned char *)(uintptr_t)address;
         (void)value;
+        atomic_store(stage, 2);
         _exit(81);
     }
-    close(ready[1]);
     if (child < 0) {
-        close(ready[0]);
+        munmap(stage, 4096);
         return 0;
     }
-    char marker = 0;
-    ssize_t count;
-    do {
-        count = read(ready[0], &marker, 1);
-    } while (count < 0 && errno == EINTR);
-    close(ready[0]);
     int status = 0;
     pid_t reaped;
     do {
         reaped = waitpid(child, &status, 0);
     } while (reaped < 0 && errno == EINTR);
-    return count == 1 && marker == 'r' && reaped == child
+    int observed_stage = atomic_load(stage);
+    int released = munmap(stage, 4096) == 0;
+    return released && observed_stage == 1 && reaped == child
         && WIFSIGNALED(status)
         && (WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS);
 }

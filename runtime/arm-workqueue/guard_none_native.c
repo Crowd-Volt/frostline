@@ -78,24 +78,23 @@ static int child_status(pid_t child)
 
 static int child_read_faults(void *address)
 {
-    int fds[2];
-    if (pipe(fds)) return 0;
+    atomic_int *stage = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+        MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (stage == MAP_FAILED) return 0;
+    atomic_store(stage, 0);
     pid_t child = fork();
     if (!child) {
-        close(fds[0]);
-        if (write(fds[1], "r", 1) != 1) _exit(80);
+        atomic_store(stage, 1);
         volatile unsigned char byte = *(volatile unsigned char *)address;
         (void)byte;
+        atomic_store(stage, 2);
         _exit(81);
     }
-    close(fds[1]);
-    if (child < 0) { close(fds[0]); return 0; }
-    char ready = 0;
-    ssize_t n;
-    do { n = read(fds[0], &ready, 1); } while (n < 0 && errno == EINTR);
-    close(fds[0]);
+    if (child < 0) { munmap(stage, 4096); return 0; }
     int s = child_status(child);
-    return n == 1 && ready == 'r' && s >= 0 && WIFSIGNALED(s)
+    int observed_stage = atomic_load(stage);
+    int released = munmap(stage, 4096) == 0;
+    return released && observed_stage == 1 && s >= 0 && WIFSIGNALED(s)
         && WTERMSIG(s) == SIGSEGV;
 }
 
