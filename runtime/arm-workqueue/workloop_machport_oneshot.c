@@ -5,7 +5,8 @@
  * knote; an EV_ONESHOT knote is delivered exactly once and dropped, so a later
  * delete is ENOENT; without MACH_RCV_MSG the message stays queued. Case
  * "idle" fires with no callback active; case "captured" fires while another
- * callback keeps the workloop active, so the native pump must hold it. The h68
+ * callback keeps the workloop active, so the native pump must hold it; case
+ * "destroyed" destroys the port after its single delivery. The h68
  * app crash (_dispatch_kevent_merge on a freed reply unote, event flags 0x390)
  * is the motivating observation; this control records the delivered flags and
  * counts. No UI/QoS/Darwin-parity credit. */
@@ -28,8 +29,8 @@ enum {UDATA_SPECIFIC=0x100,VANISHED=0x200,LOOP_FLAGS=0x403,APP_QOS=(int32_t)0x84
       REPLY_FLAGS=EV_ADD|EV_ENABLE|EV_DISPATCH|EV_ONESHOT|UDATA_SPECIFIC|VANISHED,
       CHANNEL_FLAGS=EV_ADD|EV_ENABLE|EV_DISPATCH|UDATA_SPECIFIC|VANISHED,REMOVE=EV_DELETE|UDATA_SPECIFIC};
 static const char *nonce;static uint64_t loop,token;
-static mach_port_t trigger,idle_port,captured_port;
-static _Atomic int idle_count,captured_count,trigger_count,vanished_flag,foreign,posted_inside;
+static mach_port_t trigger,idle_port,captured_port,destroyed_port;
+static _Atomic int idle_count,captured_count,destroyed_count,trigger_count,vanished_flag,foreign,posted_inside;
 static _Atomic unsigned idle_flags,captured_flags;
 static void wrong_k(void**p,int*n){(void)p;(void)n;_exit(70);}static void wrong_q(unsigned long p){(void)p;_exit(71);}
 static mach_port_t new_port(void){
@@ -65,6 +66,7 @@ static void delivered(uint64_t *id,void **p,int *n){
   if(e[i].flags&VANISHED)atomic_fetch_add(&vanished_flag,1);
   if(e[i].ident==idle_port&&e[i].udata==(token|0x31)){atomic_fetch_add(&idle_count,1);atomic_store(&idle_flags,e[i].flags);}
   if(e[i].ident==captured_port&&e[i].udata==(token|0x32)){atomic_fetch_add(&captured_count,1);atomic_store(&captured_flags,e[i].flags);}
+  if(e[i].ident==destroyed_port&&e[i].udata==(token|0x33))atomic_fetch_add(&destroyed_count,1);
   if(e[i].ident==trigger&&e[i].udata==(token|0x30)&&!atomic_exchange(&trigger_count,1)){
    if(!post(captured_port,0x802)){atomic_store(&posted_inside,1);usleep(300000);}
   }
@@ -75,7 +77,7 @@ int main(int argc,char **argv){
  if(argc!=3)return 2;nonce=argv[2];setbuf(stdout,NULL);alarm(25);signal(SIGPIPE,SIG_IGN);
  token=strtoull(nonce,NULL,16)&~0xffULL;loop=(token>>8)|0x600000000ULL;
  struct config cfg={.version=2,.kevent_cb=wrong_k,.workloop_cb=delivered,.workq_cb=wrong_q};if(pthread_workqueue_setup(&cfg,sizeof(cfg)))return 3;
- trigger=new_port();idle_port=new_port();captured_port=new_port();if(!trigger||!idle_port||!captured_port)return 4;
+ trigger=new_port();idle_port=new_port();captured_port=new_port();destroyed_port=new_port();if(!trigger||!idle_port||!captured_port||!destroyed_port)return 4;
  /* idle */
  if(change(note(idle_port,REPLY_FLAGS,0x31)))return 10;
  if(post(idle_port,0x801))return 11;
@@ -91,9 +93,18 @@ int main(int argc,char **argv){
  printf("workloop-machport-oneshot-case nonce=%s case=captured posted-inside=%d deliveries=%d flags=%x delete=%d message-still-queued=%d\n",nonce,
   atomic_load(&posted_inside),atomic_load(&captured_count),atomic_load(&captured_flags),captured_delete,captured_queued);
  change(note(trigger,REMOVE,0x30));
- int ok=atomic_load(&idle_count)==1&&atomic_load(&captured_count)==1&&atomic_load(&posted_inside)&&!atomic_load(&vanished_flag)&&
+ /* destroyed: after its single delivery the reply port is destroyed, as
+  * libdispatch does with a consumed reply port; nothing may follow. */
+ if(change(note(destroyed_port,REPLY_FLAGS,0x33)))return 14;
+ if(post(destroyed_port,0x803))return 15;
+ for(unsigned i=0;i<2000&&!atomic_load(&destroyed_count);i++)usleep(1000);
+ if(mach_port_mod_refs(mach_task_self(),destroyed_port,MACH_PORT_RIGHT_RECEIVE,-1))return 16;
+ usleep(600000);
+ printf("workloop-machport-oneshot-case nonce=%s case=destroyed deliveries=%d vanished-flag-deliveries=%d\n",nonce,
+  atomic_load(&destroyed_count),atomic_load(&vanished_flag));
+ int ok=atomic_load(&destroyed_count)==1&&atomic_load(&idle_count)==1&&atomic_load(&captured_count)==1&&atomic_load(&posted_inside)&&!atomic_load(&vanished_flag)&&
   idle_delete==ENOENT&&captured_delete==ENOENT&&idle_queued&&captured_queued&&!atomic_load(&foreign);
  if(!ok){printf("workloop-machport-oneshot-refused nonce=%s vanished-flag-deliveries=%d\n",nonce,atomic_load(&vanished_flag));return 20;}
- printf("workloop-machport-oneshot-complete nonce=%s cases=2 delivered-once=2 vanished-flag=0 delete-after-delivery-enoent=2 messages-preserved=2\n",nonce);
+ printf("workloop-machport-oneshot-complete nonce=%s cases=3 delivered-once=3 vanished-flag=0 delete-after-delivery-enoent=2 messages-preserved=2\n",nonce);
  return 0;
 }
