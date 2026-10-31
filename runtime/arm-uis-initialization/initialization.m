@@ -1,6 +1,9 @@
 #import "initialization.h"
 #import <math.h>
 #import <string.h>
+#import <mach/mach.h>
+/* Declared by the pinned libSystem bootstrap API; absent from the iOS SDK headers. */
+extern kern_return_t bootstrap_look_up(mach_port_t bp, const char *service_name, mach_port_t *sp);
 
 /* Declarations only: every implementation below is in the receipt-pinned
  * Apple framework. No replacement class, method, ivar or wire encoder is added.
@@ -10,6 +13,13 @@
 @interface NSObject (ArmUISPinnedAPI)
 + (id)defaultContext;
 + (id)currentContext;
++ (id)displays;
++ (id)mainDisplay;
+- (id)name;
+- (unsigned int)displayId;
+- (CGRect)bounds;
+- (unsigned long)width;
+- (unsigned long)height;
 + (id)interfaceWithIdentifier:(NSString *)identifier;
 + (id)protocolForProtocol:(Protocol *)protocol;
 + (id)queueWithName:(NSString *)name;
@@ -66,6 +76,53 @@ static NSData *auditOfProcess(id process, NSError **error) {
     return [NSData dataWithBytes:&token length:sizeof(token)];
 }
 
+/* Diagnostic only (label: provider-display-context-observation). Reads the
+ * genuine provider-process state behind a failed main-display context with the
+ * same typed-return checks as the producer; it constructs nothing, changes no
+ * decision and is recorded only on the refusal path. */
+static NSDictionary *displayObservation(id context) {
+    NSMutableDictionary *o = [NSMutableDictionary dictionary];
+    o[@"label"] = @"provider-display-context-observation";
+    o[@"default_context"] = context ? NSStringFromClass([context class]) : [NSNull null];
+    if (context && returns(context, @selector(displayConfiguration), @encode(id))) {
+        id config = [context displayConfiguration];
+        o[@"display_configuration"] = config ? NSStringFromClass([config class]) : [NSNull null];
+    } else {
+        o[@"display_configuration_getter"] = @NO;
+    }
+    Class caDisplay = NSClassFromString(@"CADisplay");
+    o[@"cadisplay_class"] = @(caDisplay != nil);
+    if (caDisplay && returns(caDisplay, @selector(displays), @encode(id))) {
+        id displays = [caDisplay displays];
+        o[@"cadisplay_displays"] = [displays isKindOfClass:[NSArray class]] ? @([displays count]) : [NSNull null];
+    }
+    if (caDisplay && returns(caDisplay, @selector(mainDisplay), @encode(id))) {
+        id main = [caDisplay mainDisplay];
+        o[@"cadisplay_main"] = main ? NSStringFromClass([main class]) : [NSNull null];
+        if (main) {
+            if (returns(main, @selector(name), @encode(id))) o[@"main_name"] = [[main name] description] ?: [NSNull null];
+            if (returns(main, @selector(displayId), @encode(unsigned int))) o[@"main_display_id"] = @([main displayId]);
+            if (returns(main, @selector(bounds), @encode(CGRect))) {
+                CGRect b = [main bounds];
+                o[@"main_bounds"] = @[@(b.origin.x), @(b.origin.y), @(b.size.width), @(b.size.height)];
+            }
+            if (returns(main, @selector(currentMode), @encode(id))) {
+                id mode = [main currentMode];
+                o[@"main_mode"] = mode ? NSStringFromClass([mode class]) : [NSNull null];
+                if (mode && returns(mode, @selector(width), @encode(unsigned long)) && returns(mode, @selector(height), @encode(unsigned long)))
+                    o[@"main_mode_pixels"] = @[@([mode width]), @([mode height])];
+            }
+        }
+    }
+    for (NSString *service in @[@"com.apple.backboard.display.services", @"com.apple.CARenderServer"]) {
+        mach_port_t port = MACH_PORT_NULL;
+        kern_return_t kr = bootstrap_look_up(bootstrap_port, service.UTF8String, &port);
+        o[[@"provider_lookup:" stringByAppendingString:service]] = @(kr);
+        if (kr == KERN_SUCCESS && MACH_PORT_VALID(port)) mach_port_deallocate(mach_task_self(), port);
+    }
+    return o;
+}
+
 static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
     Class displayClass = NSClassFromString(@"UISDisplayContext");
     Class deviceClass = NSClassFromString(@"UISDeviceContext");
@@ -83,7 +140,9 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
     id display = [displayClass defaultContext];
     if (![display isKindOfClass:displayClass] ||
         !returns(display, @selector(displayConfiguration), @encode(id))) {
-        if (error) *error = failure(4, @"No genuine main-display context was produced.");
+        if (error) *error = [NSError errorWithDomain:@"org.ios-linux-lab.UISInitialization" code:4
+            userInfo:@{NSLocalizedDescriptionKey: @"No genuine main-display context was produced.",
+                       @"ArmUISDisplayObservation": displayObservation(display)}];
         return nil;
     }
     id config = [display displayConfiguration];

@@ -177,7 +177,10 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
             scale:_inputs.framebuffer_scale freshProviderNamespace:YES
             evidence:^(NSDictionary *record) { [weakSelf record:record]; } error:&error];
         if (!target || ![target configureAcceptedConnection:connection error:&error]) {
-            [self record:@{@"event": @"connection-refused", @"reason": error.localizedDescription ?: @"genuine-context-or-connection-unavailable"}];
+            NSMutableDictionary *refusal = [@{@"event": @"connection-refused", @"reason": error.localizedDescription ?: @"genuine-context-or-connection-unavailable"} mutableCopy];
+            id observation = error.userInfo[@"ArmUISDisplayObservation"];
+            if ([observation isKindOfClass:[NSDictionary class]]) refusal[@"display_observation"] = observation;
+            [self record:refusal];
             [target invalidate];
             [connection invalidate];
             return;
