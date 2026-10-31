@@ -517,6 +517,12 @@
       "repo": "src/external/xnu",
       "sha256": "bfd3c475ab816c97eb950a064c7b9ee3c2e6f0aa7eb4440041ad8d84789d5240",
       "reason": "Diagnostic only. The h72 app (app-h72-N-DNS-20261031T191608Z-6b25d2) left through sys_exit(139) at 217s, after the real Metro bundle was read and the Hermes runtime was live; its os_log/RCTLog output goes to the unavailable diagnosticd, the TPIDRRO counters show no declined SIGSEGV (no hardware fault reached sigexc_handler before exit), and it then died by SIGSEGV during ELF exit teardown. On a signal-shaped exit status (>=128), record the calling tid and frame-pointer chain with process_vm_readv reads so the caller can be named against the image map. Exit behaviour is unchanged."
+    },
+    {
+      "file": "patches/0086-keep-sigsegv-deliverable-for-tpidrro-emulation.patch",
+      "repo": "src/external/xnu",
+      "sha256": "8da2040397117703ec56d203935b0ade7f720441d83e4622f8f08b010e7c96ac",
+      "reason": "The h73 app (app-h73-N-DNS-20261031T193945Z-19ec68) died by SIGSEGV at 220s with Hermes live and no tpidrro-emulation decline or native-fault line; the exit-trace lines of that run came from the display provider stages, not the app. Every __tlv_get_addr read of TPIDRRO_EL0 faults and is emulated in sigexc_handler (382384 hits in that run). Linux kills a thread whose fault arrives while SIGSEGV is blocked, without running a handler, so a Darwin thread that blocks SIGSEGV (sigprocmask/pthread_sigmask, a handler sa_mask, sigsuspend or pselect) dies at its next thread-local read; on Darwin the read never faults. Red control tlv_blocked_signals on h73: the main thread with all signals blocked died by SIGSEGV at its first thread-local read, silently. While the emulation is on, a Darwin request to block SIGSEGV now sets the blocked bit of unused Linux real-time signal 64 instead of SIGSEGV, and that bit reads back as SIGSEGV (sigprocmask oldset and the ucontext mask passed to a Darwin handler); the Linux mask is per thread, inherited and restored by rt_sigreturn like the Darwin one. A genuine fault (si_code > 0) taken while the Darwin mask blocks SIGSEGV restores SIG_DFL and refaults, as XNU and Linux do for a blocked synchronous fault. The first 16 mask requests that block SIGSEGV are traced with a frame-pointer chain. Unchanged: SIGSEGV sent with kill/tgkill while blocked is delivered rather than left pending; the sigexc_handler forwarding mask keeps its existing BSD-bits-as-Linux-bits use (SIGSEGV is 11 in both); with the emulation off nothing changes."
     }
   ],
   "source_headers": [
@@ -1299,5 +1305,29 @@
       },
       "rev2": "decode moved to cerror_nocancel; ulock_wait.c unchanged"
     }
+  },
+  "tlv_blocked_signals_contract": {
+    "reference": "XNU bsd/uxkern/ux_exception.c handle_ux_exception and Linux force_sig_fault: a synchronous fault on a blocked SIGSEGV restores the default action; a Darwin thread-local read never faults whatever the signal mask (sigprocmask(2), pthread_sigmask(3))",
+    "app_fault": {
+      "run": "app-h73-N-DNS-20261031T193945Z-19ec68",
+      "app_run": "r/20261031T193946Z-e1fd",
+      "status": "0x8b (SIGSEGV, core)",
+      "seconds": 220.3,
+      "native_fault_lines": 0,
+      "tlv_hits_provider_stage": 382384
+    },
+    "control": {
+      "files": [
+        "tlv_blocked_signals.c",
+        "tlv_blocked_signals.py"
+      ],
+      "commit": "bd5a9586",
+      "red_h73": "tlv-blocked-h73-20261031T195314Z-8d103f receipt c48575e6: exit -11 after case=main-blocked, no native-fault line"
+    },
+    "unpassed": [
+      "kill/tgkill SIGSEGV to a thread that blocks it is delivered, not left pending",
+      "handler forwarding mask uses BSD bit numbers as Linux bits (pre-existing)",
+      "causal link to the app death is not established until the app survives past 220s or a segv-mask trace names its caller"
+    ]
   }
 }

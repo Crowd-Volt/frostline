@@ -1,0 +1,222 @@
+--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tpidrro_emulation.h
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/machdep/impl/tpidrro_emulation.h
+@@ -15,4 +15,16 @@
+ // Writes the mode's counters to stderr; does nothing when the mode is off.
+ void tpidrro_emulation_report_exit(int status);
+ 
++// While the mode is on, Linux SIGSEGV is never blocked in a Darwin thread: an emulated load would
++// otherwise kill the process. A Darwin request to block SIGSEGV is kept in the blocked bit of an
++// unused Linux real-time signal instead. mask_to_linux converts a Linux mask about to be applied
++// (where names the caller for a bounded trace); mask_from_linux converts a mask read back.
++unsigned long long tpidrro_emulation_mask_to_linux(unsigned long long set, const char* where);
++unsigned long long tpidrro_emulation_mask_from_linux(unsigned long long set);
++
++// Called by sigexc_handler after tpidrro_emulation_handle declined: returns 1 for a fault the
++// thread took while its Darwin mask blocked SIGSEGV. As XNU and Linux do for a synchronous fault
++// that is blocked, the caller restores the default action and lets the load fault again.
++int tpidrro_emulation_blocked_fault(int linux_signum, void* info, void* ucontext);
++
+ #endif // _TPIDRRO_EMULATION_H
+--- a/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c
++++ b/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c
+@@ -5,6 +5,7 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/signal/duct_signals.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigaction.h>
++#include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ 
+ extern void* memset(void* dest, int v, __SIZE_TYPE__ len);
+ 
+@@ -84,7 +85,8 @@
+ 	bc->uc_mcsize = sizeof(struct bsd_mcontext);
+ 	bc->uc_mcontext = bm;
+ 	
+-	sigset_linux_to_bsd(&lc->uc_sigmask, &bc->uc_sigmask);
++	linux_sigset_t interrupted = tpidrro_emulation_mask_from_linux(lc->uc_sigmask);
++	sigset_linux_to_bsd(&interrupted, &bc->uc_sigmask);
+ 	
+ 	bc->uc_stack.ss_flags = lc->uc_stack.ss_flags;
+ 	bc->uc_stack.ss_size = lc->uc_stack.ss_size;
+--- a/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
++++ b/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+@@ -290,7 +290,19 @@
+ 	// any RPC. It returns 1 only when it emulated the fault at one of its pinned sites; the load
+ 	// then runs again. Otherwise the signal is handled below exactly as before.
+ 	if (tpidrro_emulation_handle(linux_signum, info, ctxt))
++		return;
++	// A fault the thread took while its Darwin mask blocked SIGSEGV: restore the default action
++	// and return, so the load faults again and ends the process as a blocked fault does.
++	if (tpidrro_emulation_blocked_fault(linux_signum, info, ctxt))
++	{
++		struct linux_sigaction sa;
++		sa.sa_sigaction = (linux_sig_handler*) NULL; // SIG_DFL
++		sa.sa_mask = 0x7fffffff;
++		sa.sa_flags = LINUX_SA_RESTORER | LINUX_SA_SIGINFO | LINUX_SA_RESTART | LINUX_SA_ONSTACK;
++		sa.sa_restorer = sig_restorer;
++		LINUX_SYSCALL(__NR_rt_sigaction, linux_signum, &sa, NULL, sizeof(sa.sa_mask));
+ 		return;
++	}
+ 
+ 	int status = dserver_rpc_interrupt_enter();
+ 
+@@ -358,6 +370,8 @@
+ 			if (!(sig_flags[linux_signum] & LINUX_SA_NODEFER))
+ 				set |= (1ull << (linux_signum-1));
+ 
++			set = tpidrro_emulation_mask_to_linux(set, "handler");
++
+ 			LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */,
+ 				&set, NULL, sizeof(linux_sigset_t));
+ 
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
+@@ -5,6 +5,7 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ 
+ long sys_pselect(int nfds, void* rfds, void* wfds, void* efds, struct bsd_timeval* timeout, const sigset_t* mask)
+@@ -33,6 +34,7 @@
+ 		linux_sigset_t lmask;
+ 
+ 		sigset_bsd_to_linux(mask, &lmask);
++		lmask = tpidrro_emulation_mask_to_linux(lmask, "pselect");
+ 
+ 		data[0] = (long)lmask;
+ 		data[1] = 65/8; // _NSIG / 8
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigprocmask.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigprocmask.c
+@@ -6,6 +6,7 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/signal/duct_signals.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ 
+ static inline int spchow_bsd_to_linux(int how) { return how-1; }
+ 
+@@ -17,14 +18,20 @@
+ 	linux_how = spchow_bsd_to_linux(how);
+ 
+ 	if (set != NULL)
++	{
+ 		sigset_bsd_to_linux(set, &in);
++		in = tpidrro_emulation_mask_to_linux(in, "sigprocmask");
++	}
+ 
+ 	ret = LINUX_SYSCALL(__NR_rt_sigprocmask, linux_how,
+ 			(set != NULL) ? &in : NULL, &out, sizeof(linux_sigset_t));
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 	else if (oldset != NULL)
++	{
++		out = tpidrro_emulation_mask_from_linux(out);
+ 		sigset_linux_to_bsd(&out, oldset);
++	}
+ 
+ 	return ret;
+ }
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigsuspend.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigsuspend.c
+@@ -6,6 +6,7 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/signal/duct_signals.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ 
+ long sys_sigsuspend(sigset_t set)
+@@ -20,6 +21,7 @@
+ 	int ret;
+ 
+ 	sigset_bsd_to_linux(&set, &set_linux);
++	set_linux = tpidrro_emulation_mask_to_linux(set_linux, "sigsuspend");
+ 
+ 	ret = LINUX_SYSCALL(__NR_rt_sigsuspend, &set_linux, 8);
+ 
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -426,8 +426,62 @@
+ 			decline_names[reason], info->si_signo, info->si_code, (unsigned long long) uc->uc_mcontext.pc,
+ 			(unsigned long long) info->si_addr);
+ 	return 0;
++}
++
++// Linux real-time signal 64 is not used by Darling (it uses LINUX_SIGRTMIN and LINUX_SIGRTMIN + 1)
++// nor sent to a Darwin process; its blocked bit stands for SIGSEGV in the thread's Darwin mask. The
++// Linux mask is per thread, inherited by new threads and by fork, kept across execve and restored
++// by rt_sigreturn, as the Darwin mask is.
++#define SEGV_BIT (1ull << (K_SIGSEGV - 1))
++#define SEGV_MARKER_BIT (1ull << (64 - 1))
++#define MAX_MASK_LINES 16
++static uint32_t mask_lines;
++
++unsigned long long tpidrro_emulation_mask_to_linux(unsigned long long set, const char* where)
++{
++	if (!enabled || !(set & SEGV_BIT))
++		return set;
++	if (__atomic_fetch_add(&mask_lines, 1, __ATOMIC_RELAXED) < MAX_MASK_LINES)
++	{
++		long tid = LINUX_SYSCALL(__NR_gettid);
++		uint64_t fp = (uint64_t) __builtin_frame_address(0);
++		__simple_fprintf(2, "darling: tpidrro-emulation segv-mask where=%s tid=%ld set=0x%llx\n", where, tid, set);
++		for (unsigned i = 0; fp && !(fp & 15) && i < 8; i++)
++		{
++			uint64_t pair[2];
++			if (!read_self(fp, pair, sizeof(pair)))
++				break;
++			__simple_fprintf(2, "darling: tpidrro-emulation segv-mask-frame tid=%ld frame=%u lr=0x%llx\n",
++				tid, i, (unsigned long long) pair[1]);
++			if (pair[0] <= fp)
++				break;
++			fp = pair[0];
++		}
++	}
++	return (set & ~SEGV_BIT) | SEGV_MARKER_BIT;
+ }
+ 
++unsigned long long tpidrro_emulation_mask_from_linux(unsigned long long set)
++{
++	if (set & SEGV_MARKER_BIT)
++		set = (set & ~SEGV_MARKER_BIT) | SEGV_BIT;
++	return set;
++}
++
++int tpidrro_emulation_blocked_fault(int linux_signum, void* info_v, void* uc_v)
++{
++	struct k_siginfo* info = info_v;
++	struct k_ucontext* uc = uc_v;
++
++	if (!enabled || linux_signum != K_SIGSEGV || info == NULL || uc == NULL
++			|| !(uc->uc_sigmask & SEGV_MARKER_BIT) || info->si_code <= 0)
++		return 0;
++	__simple_fprintf(2, "darling: tpidrro-emulation blocked-fault tid=%ld code=%d pc=0x%llx addr=0x%llx: "
++		"SIGSEGV blocked by the thread, default action restored\n", (long) LINUX_SYSCALL(__NR_gettid),
++		info->si_code, (unsigned long long) uc->uc_mcontext.pc, (unsigned long long) info->si_addr);
++	return 1;
++}
++
+ void tpidrro_emulation_from_applep(const char** applep)
+ {
+ 	const char* value = NULL;
+@@ -540,4 +594,19 @@
+ {
+ }
+ 
++unsigned long long tpidrro_emulation_mask_to_linux(unsigned long long set, const char* where)
++{
++	return set;
++}
++
++unsigned long long tpidrro_emulation_mask_from_linux(unsigned long long set)
++{
++	return set;
++}
++
++int tpidrro_emulation_blocked_fault(int linux_signum, void* info, void* ucontext)
++{
++	return 0;
++}
++
+ #endif
