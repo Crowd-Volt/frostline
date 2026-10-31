@@ -1,0 +1,12 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -463,6 +463,9 @@
+ 
+ unsigned long long tpidrro_emulation_mask_from_linux(unsigned long long set)
+ {
++	// with the mode off nothing sets the marker; leave such a mask exactly as Linux reports it
++	if (!enabled)
++		return set;
+ 	if (set & SEGV_MARKER_BIT)
+ 		set = (set & ~SEGV_MARKER_BIT) | SEGV_BIT;
+ 	return set;
