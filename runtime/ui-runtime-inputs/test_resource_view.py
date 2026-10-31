@@ -20,6 +20,7 @@ spec = importlib.util.spec_from_file_location('resource_view', Path(__file__).wi
 resource_view = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(resource_view)
 PRODUCTION_GLYPH_RECEIPT = resource_view.GLYPH_RECEIPT
+PRODUCTION_IMAGE_HASHES = dict(resource_view.GLYPH_IMAGE_HASHES)
 
 
 def digest(data):
@@ -45,7 +46,7 @@ def snapshot(directory):
             path = Path(parent) / name
             mode = path.lstat().st_mode
             value = os.readlink(path) if stat.S_ISLNK(mode) else digest(path.read_bytes()) if stat.S_ISREG(mode) else None
-            result[str(path.relative_to(directory))] = (mode, value)
+            result[str(path.relative_to(directory))] = (mode, value, path.lstat().st_nlink)
     return result
 
 
@@ -62,9 +63,15 @@ class ResourceViewTests(unittest.TestCase):
             'System/Library/PrivateFrameworks/Other.framework/Other',
             'System/Library/CoreServices/Other.bundle/Info.plist',
             'System/Library/Fonts/Core/Existing.ttf',
+            'usr/lib/dyld_sim',
+            'usr/lib/system/libdyld.dylib',
             'usr/lib/libExisting.dylib',
         ):
             write(self.base / relative, ('SYNTHETIC BASE ' + relative).encode())
+        for relative in PRODUCTION_IMAGE_HASHES:
+            (self.base / relative).chmod(0o555)
+        self.image_hashes = {relative: digest((self.base / relative).read_bytes())
+                             for relative in PRODUCTION_IMAGE_HASHES}
         self.font_bytes = b'SYNTHETIC FONT, NOT AN APPLE FONT\n'
         self.font = self.work / 'font-input'
         write(self.font / 'SFUI.ttf', self.font_bytes)
@@ -113,7 +120,7 @@ class ResourceViewTests(unittest.TestCase):
         pins = patch.multiple(resource_view, FONT_SHA=digest(self.font_bytes), FONT_SIZE=len(self.font_bytes),
                               FULL_MANIFEST=common['source_full_manifest_sha256'],
                               FULL_RECEIPT=common['source_full_receipt_sha256'],
-                              GLYPH_RECEIPT=self.glyph_digest)
+                              GLYPH_RECEIPT=self.glyph_digest, GLYPH_IMAGE_HASHES=self.image_hashes)
         pins.start()
         self.addCleanup(pins.stop)
 
@@ -142,7 +149,10 @@ class ResourceViewTests(unittest.TestCase):
         self.assertEqual((view / resource_view.RELATIVE).read_bytes(), self.font_bytes)
         self.assertEqual((view / resource_view.RELATIVE).lstat().st_mode, 0o100444)
         self.assertTrue((view / 'System/Library/PrivateFrameworks').is_symlink())
+        self.assertTrue((view / 'usr').is_symlink())
         self.assertNotIn('glyph_input', record)
+        self.assertNotIn('image_copies', record)
+        self.assertNotIn('dyld_root', record)
         self.assertEqual(resource_view.after(record), record)
         self.assertEqual(resource_view.after(record), record)
         self.assertEqual(snapshot(self.base), before)
@@ -160,8 +170,10 @@ class ResourceViewTests(unittest.TestCase):
             self.assertEqual((canonical / 'Assets.car').read_bytes(), (self.glyph / 'bundle/Assets.car').read_bytes())
             self.assertEqual((alias / 'Assets.car').stat().st_ino, (self.glyph / 'bundle/Assets.car').stat().st_ino)
             framework_binary = view / 'System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols'
-            self.assertTrue(framework_binary.is_symlink())
-            self.assertEqual(framework_binary.resolve(), self.base / framework_binary.relative_to(view))
+            self.assertFalse(framework_binary.is_symlink())
+            self.assertEqual(framework_binary.resolve(), framework_binary)
+            self.assertTrue((view / 'usr/lib/libExisting.dylib').is_symlink())
+            self.assertTrue((framework_binary.parent / 'Info.plist').is_symlink())
             self.assertEqual(resource_view.after(record), record)
             self.assertEqual(resource_view.after(record), record)
         self.assertEqual(snapshot(self.base), base_before)
@@ -174,6 +186,143 @@ class ResourceViewTests(unittest.TestCase):
         record = self.install()
         self.assertTrue((Path(record['view_root']) / resource_view.GLYPH_ALIAS).is_dir())
         self.assertEqual(snapshot(self.base), before)
+
+    def test_three_pinned_images_are_real_independent_read_only_copies(self):
+        originals = snapshot(self.base)
+        font_before, glyph_before = snapshot(self.font), snapshot(self.glyph)
+        first, second = self.install(), self.install()
+        for record in (first, second):
+            view = Path(record['view_root'])
+            self.assertEqual(record['dyld_root'], str(view))
+            self.assertEqual(len(record['image_copies']), 3)
+            self.assertEqual({image['relative'] for image in record['image_copies']}, set(PRODUCTION_IMAGE_HASHES))
+            for image in record['image_copies']:
+                source, destination = self.base / image['relative'], view / image['relative']
+                self.assertEqual(image['source'], str(source))
+                self.assertEqual(image['destination'], str(destination))
+                self.assertEqual(image['sha256'], self.image_hashes[image['relative']])
+                self.assertEqual(image['size'], source.stat().st_size)
+                self.assertEqual(image['mode'], 0o100444)
+                self.assertEqual(image['source_mode'], source.stat().st_mode)
+                self.assertEqual(image['source_nlink'], source.stat().st_nlink)
+                self.assertEqual(destination.lstat().st_mode, 0o100444)
+                self.assertEqual(destination.stat().st_nlink, 1)
+                self.assertEqual(destination.read_bytes(), source.read_bytes())
+                self.assertFalse(os.path.samefile(source, destination))
+                self.assertEqual(destination.resolve(), destination)
+                other = Path(second['view_root']) / image['relative']
+                if record is first:
+                    self.assertFalse(os.path.samefile(destination, other))
+            self.assertEqual(resource_view.after(record), record)
+        self.assertEqual(snapshot(self.base), originals)
+        self.assertEqual(snapshot(self.font), font_before)
+        self.assertEqual(snapshot(self.glyph), glyph_before)
+
+    def test_image_sources_must_exist_be_real_files_and_match_pins(self):
+        def wrong_bytes(path):
+            data = path.read_bytes()
+            path.chmod(0o644)
+            path.write_bytes(b'X' + data[1:])
+
+        def directory(path):
+            path.unlink()
+            path.mkdir()
+
+        def symlink(path):
+            original = path.with_name(path.name + '-original')
+            path.rename(original)
+            path.symlink_to(original)
+
+        for relative in PRODUCTION_IMAGE_HASHES:
+            for name, mutate in (('missing', lambda p: p.unlink()), ('bytes', wrong_bytes),
+                                 ('directory', directory), ('symlink_same_bytes', symlink)):
+                with self.subTest(relative=relative, mutation=name):
+                    self.counter += 1
+                    base = self.work / ('bad-base-' + str(self.counter))
+                    shutil.copytree(self.base, base)
+                    mutate(base / relative)
+                    prefix = self.prefix()
+                    with self.assertRaises((AssertionError, OSError)):
+                        resource_view.install(self.font, self.font_digest, prefix, base,
+                                              glyph_directory=self.glyph, glyph_digest=self.glyph_digest)
+                    self.assertFalse((prefix / 'runtime-resources').exists())
+        with patch.object(resource_view, 'GLYPH_IMAGE_HASHES', PRODUCTION_IMAGE_HASHES):
+            with self.assertRaises(AssertionError):
+                self.install()
+        escaped_base = self.work / 'image-parent-escape'
+        shutil.copytree(self.base, escaped_base)
+        system = escaped_base / 'usr/lib/system'
+        outside = self.work / 'outside-system'
+        system.rename(outside)
+        system.symlink_to(outside, target_is_directory=True)
+        prefix = self.prefix()
+        with self.assertRaises(AssertionError):
+            resource_view.install(self.font, self.font_digest, prefix, escaped_base,
+                                  glyph_directory=self.glyph, glyph_digest=self.glyph_digest)
+        self.assertFalse((prefix / 'runtime-resources').exists())
+        for relative in PRODUCTION_IMAGE_HASHES:
+            (self.base / relative).unlink()
+        self.assertNotIn('image_copies', self.install(glyph=False))
+
+    def test_after_rejects_modified_or_linked_image_copies(self):
+        def bytes_changed(destination):
+            data = destination.read_bytes()
+            destination.chmod(0o644)
+            destination.write_bytes(b'X' + data[1:])
+            destination.chmod(0o444)
+
+        for relative in PRODUCTION_IMAGE_HASHES:
+            for mutation in ('bytes', 'mode', 'source_symlink', 'outside_hardlink'):
+                with self.subTest(relative=relative, mutation=mutation):
+                    record = self.install()
+                    destination = Path(record['view_root']) / relative
+                    if mutation == 'bytes':
+                        bytes_changed(destination)
+                    elif mutation == 'mode':
+                        destination.chmod(0o555)
+                    elif mutation == 'source_symlink':
+                        destination.unlink()
+                        destination.symlink_to(self.base / relative)
+                    else:
+                        os.link(destination, self.work / ('linked-copy-' + str(self.counter)))
+                    with self.assertRaises((AssertionError, OSError)):
+                        resource_view.after(record)
+
+    def test_after_reauthenticates_image_source_bytes_modes_and_link_counts(self):
+        for relative in PRODUCTION_IMAGE_HASHES:
+            with self.subTest(relative=relative):
+                record = self.install()
+                source = self.base / relative
+                original_bytes, original_mode = source.read_bytes(), source.stat().st_mode
+                source.chmod(0o644)
+                source.write_bytes(b'X' + original_bytes[1:])
+                source.chmod(stat.S_IMODE(original_mode))
+                with self.assertRaises(AssertionError):
+                    resource_view.after(record)
+                source.chmod(0o644)
+                source.write_bytes(original_bytes)
+                source.chmod(stat.S_IMODE(original_mode))
+                self.assertEqual(resource_view.after(record), record)
+                source.chmod(0o444)
+                with self.assertRaises(AssertionError):
+                    resource_view.after(record)
+                source.chmod(stat.S_IMODE(original_mode))
+                extra_link = self.work / ('linked-source-' + str(self.counter))
+                os.link(source, extra_link)
+                with self.assertRaises(AssertionError):
+                    resource_view.after(record)
+                extra_link.unlink()
+                self.assertEqual(resource_view.after(record), record)
+
+    def test_after_requires_exact_image_record_set_and_loader_root(self):
+        record = self.install()
+        record['image_copies'].pop()
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+        record = self.install()
+        record['dyld_root'] = str(self.base)
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
 
     def test_existing_bundle_or_different_base_alias_is_never_masked(self):
         canonical = self.base / resource_view.GLYPH_RELATIVE
@@ -313,11 +462,11 @@ class ResourceViewTests(unittest.TestCase):
             view.symlink_to(outside, target_is_directory=True)
 
         def retarget_base_link(view):
-            link = view / 'usr'
+            link = view / 'usr/lib/libExisting.dylib'
             outside = self.work / ('base-copy-' + str(self.counter))
-            shutil.copytree(self.base / 'usr', outside)
+            shutil.copy2(self.base / 'usr/lib/libExisting.dylib', outside)
             link.unlink()
-            link.symlink_to(outside, target_is_directory=True)
+            link.symlink_to(outside)
 
         mutations = {
             'font_symlink_same_bytes': replace_font,

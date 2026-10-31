@@ -1,8 +1,10 @@
-"""An explicit resource-only view over an authenticated runtime.
+"""An authenticated font/resource view with optional byte-identical image copies.
 
-DYLD_ROOT_PATH remains the original image tree. This view supplies the measured
-missing font and, optionally, the pinned CoreGlyphs data bundle. It never writes
-the base tree, replaces code, or copies the shared bundle into a run prefix.
+Font-only views leave DYLD_ROOT_PATH on the original image tree. CoreGlyphs views
+copy exactly dyld_sim, libdyld, and SFSymbols so the loader's real paths and genuine
+framework bundle discovery can use this view. These copies retain pinned Apple
+bytes; all other images remain base symlinks. The shared bundle is never copied,
+and neither the base tree nor the resource inputs are changed.
 """
 import hashlib
 import json
@@ -20,6 +22,11 @@ GLYPH_RECEIPT = 'c55b877eccf21cf315308226bd56c37a9c2a76accf4fd5b5ace23c497e67965
 GLYPH_RELATIVE = 'System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle'
 GLYPH_ALIAS = 'System/Library/CoreServices/CoreGlyphs.bundle'
 GLYPH_ALIAS_TARGET = '../PrivateFrameworks/SFSymbols.framework//CoreGlyphs.bundle'
+GLYPH_IMAGE_HASHES = {
+    'usr/lib/dyld_sim': '13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf',
+    'usr/lib/system/libdyld.dylib': '4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674',
+    'System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols': '27d6f05d8cd6e4ec645807d0be1a7f41cb55c2d4fe5041d821a6105689b827d2',
+}
 RUNTIME_PREFIX = 'Contents/Resources/RuntimeRoot/'
 
 
@@ -110,17 +117,33 @@ def verify_glyph(directory, digest):
             'alias_path': GLYPH_ALIAS, 'alias_target': GLYPH_ALIAS_TARGET}
 
 
+def _image_source(base, relative):
+    """Authenticate only one of the three fixed images needed by this view."""
+    expected = GLYPH_IMAGE_HASHES[relative]
+    source = base / relative
+    metadata = source.lstat()
+    assert stat.S_ISREG(metadata.st_mode), 'image source is not a regular file'
+    assert source.resolve(strict=True) == source, 'image source path contains a symlink'
+    assert sha(source) == expected, 'image source differs from pinned Apple bytes'
+    return {'relative': relative, 'source': str(source), 'sha256': expected,
+            'size': metadata.st_size, 'source_mode': metadata.st_mode,
+            'source_nlink': metadata.st_nlink, 'source_device': metadata.st_dev,
+            'source_inode': metadata.st_ino}
+
+
 def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, glyph_digest=None):
     assert (glyph_directory is None) == (glyph_digest is None), 'CoreGlyphs input and receipt must be paired'
     r = verify(directory, digest)
     glyph = verify_glyph(glyph_directory, glyph_digest) if glyph_directory is not None else None
     base = Path(runtime_root).resolve(strict=True)
+    images = {relative: _image_source(base, relative) for relative in GLYPH_IMAGE_HASHES} if glyph else {}
     root = Path(prefix) / 'runtime-resources'
     root.mkdir(mode=0o700)
     links = []
     additions = [(Path(RELATIVE).parts, 'font')]
     if glyph:
         additions += [(Path(GLYPH_RELATIVE).parts, 'glyph'), (Path(GLYPH_ALIAS).parts, 'alias')]
+        additions += [(Path(relative).parts, 'image') for relative in GLYPH_IMAGE_HASHES]
 
     def branch(source, destination, depth, additions):
         destination.mkdir(mode=0o700, exist_ok=depth == 0)
@@ -145,6 +168,12 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     original.is_symlink() and os.readlink(original) == GLYPH_ALIAS_TARGET
                 ), 'CoreGlyphs alias differs in base runtime'
                 q.symlink_to(GLYPH_ALIAS_TARGET, target_is_directory=True)
+            elif kind == 'image':
+                image = images[str(q.relative_to(root))]
+                with open(image['source'], 'rb') as f, q.open('xb') as out:
+                    shutil.copyfileobj(f, out)
+                q.chmod(0o444)
+                image.update(destination=str(q), mode=0o100444)
             else:
                 assert not os.path.lexists(original), kind + ' already exists in base runtime'
                 if kind == 'font':
@@ -163,7 +192,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     if glyph:
         r.update(glyph_input=glyph, installed_glyph_bundle=str(root / GLYPH_RELATIVE),
                  installed_glyph_alias=str(root / GLYPH_ALIAS),
-                 scope='Resource-only view: one genuine font, the verified shared CoreGlyphs data bundle and its genuine alias, plus explicit symlinks to the authenticated base. DYLD_ROOT_PATH and runtime image authentication remain unchanged.')
+                 image_copies=list(images.values()), dyld_root=str(root),
+                 scope='Genuine resource discovery view: one genuine font, the verified shared CoreGlyphs data bundle and its genuine alias, plus byte-identical pinned copies of exactly dyld_sim, libdyld, and SFSymbols. All other images remain base symlinks. DYLD_ROOT_PATH uses this view; original runtime images and authentication remain unchanged. No code implementation is substituted.')
     return after(r)
 
 
@@ -179,7 +209,12 @@ def after(r):
     if 'glyph_input' in r:
         glyph = verify_glyph(r['glyph_input']['directory'], r['glyph_input']['receipt_sha256'])
         assert glyph == r['glyph_input'], 'CoreGlyphs input identity changed'
-        expected |= {GLYPH_RELATIVE, GLYPH_ALIAS}
+        assert r['dyld_root'] == str(root), 'image view loader root changed'
+        assert len(r['image_copies']) == 3
+        assert {image['relative'] for image in r['image_copies']} == set(GLYPH_IMAGE_HASHES), 'image copy set changed'
+        expected |= {GLYPH_RELATIVE, GLYPH_ALIAS} | set(GLYPH_IMAGE_HASHES)
+    else:
+        assert 'image_copies' not in r and 'dyld_root' not in r, 'font-only view unexpectedly contains image copies'
     directories = {str(parent) for leaf in expected for parent in Path(leaf).parents if str(parent) != '.'}
     actual = inventory(root)
     assert set(actual) == expected | directories, 'resource view inventory changed'
@@ -193,6 +228,16 @@ def after(r):
         assert str(p.resolve(strict=True)) == link['resolved']
         assert Path(link['target']).is_relative_to(base)
     if glyph:
+        for image in r['image_copies']:
+            relative = image['relative']
+            destination = root / relative
+            assert image == dict(_image_source(base, relative), destination=str(destination), mode=0o100444), 'image source identity changed'
+            assert actual[relative] == 0o100444, 'image copy type or mode changed'
+            metadata = destination.stat()
+            assert metadata.st_nlink == 1, 'image copy has hardlinks'
+            assert (metadata.st_dev, metadata.st_ino) != (image['source_device'], image['source_inode']), 'image copy aliases its source'
+            assert metadata.st_size == image['size'] and sha(destination) == image['sha256'], 'image copy bytes changed'
+            assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'image copy realpath escaped loader root'
         for relative, target in ((GLYPH_RELATIVE, glyph['source']), (GLYPH_ALIAS, GLYPH_ALIAS_TARGET)):
             p = root / relative
             assert p.is_symlink() and os.readlink(p) == target, 'CoreGlyphs overlay link changed'
