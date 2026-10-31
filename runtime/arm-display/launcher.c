@@ -41,13 +41,17 @@ static int bootstrap_stage_one(int argc,char **argv) {
  if(setenv("LINUX_DISPLAY_BOOTSTRAP_STAGE","2",1)||setenv("__mldr_sockpath",argv[3],1)||setenv("__mldr_vchroot",argv[4],1)||
     setenv("__mldr_host_profile","experimental-darwin23",1)||
     setenv("__mldr_tpidrro_emulation","experimental-tpidrro-fault-emulation",1))return 11;
+ /* mldr opens a host path; this image's own argv[0] is relative to the exact
+  * vchroot prefix it was started under (measured: "/bin/DisplayHost"). */
+ char self[4096];
+ if(argv[0][0]!='/'||snprintf(self,sizeof(self),"%s%s",argv[4],argv[0])>=(int)sizeof(self))return 12;
  char **image=calloc((size_t)argc+2,sizeof(char *));if(!image)return 12;
- image[0]=argv[1];for(int i=0;i<argc;i++)image[i+1]=argv[i];
+ image[0]=argv[1];image[1]=self;for(int i=1;i<argc;i++)image[i+1]=argv[i];
  long child=linux_display_clone_image(argv[1],image);free(image);
  if(child<=0){fprintf(stderr,"linux-display bootstrap-stage clone failed %ld\n",child);return 13;}
  int fd=open("/frames/provider-stage-pid.txt",O_WRONLY|O_CREAT|O_EXCL,0600);
  if(fd<0||dprintf(fd,"%ld\n",child)<=0||close(fd))return linux_display_wait_image(child,1),14;
- fprintf(stderr,"linux-display bootstrap-stage one registry=%u image=%s child=%ld\n",registry,argv[0],child);
+ fprintf(stderr,"linux-display bootstrap-stage one registry=%u image=%s host-image=%s child=%ld\n",registry,argv[0],self,child);
  union {mach_msg_header_t h;unsigned char bytes[4096];} raw={0};
  kr=mach_msg(&raw.h,MACH_RCV_MSG|MACH_RCV_TIMEOUT|MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0)|
              MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT),0,sizeof(raw),registry,STAGE_TIMEOUT_MS,MACH_PORT_NULL);
