@@ -511,6 +511,12 @@
       "repo": "src/external/xnu",
       "sha256": "5d49e64bc643c52b95f2dd411a250508a5b6c684b7718a9a6910554bc5d217fd",
       "reason": "The ulock emulation returned 1 after every futex wake or value mismatch (\"make userspace believe there are other waiters\"), but pinned sys_ulock.c ulock_wait_cleanup returns --ull_nwaiters, the waiters still on the address; the iOS 26 libdispatch single-waiter wait (__ulock_wait UL_UNFAIR_LOCK|ULF_NO_ERRNO) accepts only 0, -EINTR, -EFAULT or -EOWNERDEAD and the h69 app trapped with \"BUG IN LIBDISPATCH: Unexpected __ulock_wait error\" (x0=1). Count this process's ulock waiters per address in a bounded table (a full table keeps the old 1; reset in a forked child) and return the remaining count. The emulation's ULF_NO_ERRNO marker (errno|0x800) never reached the caller because the generic wrapper sends it to cerror, which set errno 2108 and returned -1; cerror_nocancel (the generated __ulock_wait/__ulock_wait2/__ulock_wake wrappers branch there; cerror reaches it too) now returns -errno for that marker without setting errno, as XNU munge_retval does. No turnstile/priority-inheritance or shared (cross-process) ulock parity."
+    },
+    {
+      "file": "patches/0085-trace-signal-shaped-exit-callers.patch",
+      "repo": "src/external/xnu",
+      "sha256": "bfd3c475ab816c97eb950a064c7b9ee3c2e6f0aa7eb4440041ad8d84789d5240",
+      "reason": "Diagnostic only. The h72 app (app-h72-N-DNS-20261031T191608Z-6b25d2) left through sys_exit(139) at 217s, after the real Metro bundle was read and the Hermes runtime was live; its os_log/RCTLog output goes to the unavailable diagnosticd, the TPIDRRO counters show no declined SIGSEGV (no hardware fault reached sigexc_handler before exit), and it then died by SIGSEGV during ELF exit teardown. On a signal-shaped exit status (>=128), record the calling tid and frame-pointer chain with process_vm_readv reads so the caller can be named against the image map. Exit behaviour is unchanged."
     }
   ],
   "source_headers": [
@@ -798,7 +804,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c",
       "before_sha256": "aef2a196dd8cf4887458b4cb9862a44034989b939c98a1896f4cc9143176d4de",
-      "after_sha256": "9e663faaa831724df2f1da4562f4433de7e9d27cd44ecae794ca58f670a1edab"
+      "after_sha256": "bf81ae5e7b6560666d2bf695e7f4d451dce0b6190a3a603c1ca265294719400f"
     },
     {
       "repo": "src/external/libkqueue",

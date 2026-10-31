@@ -1,0 +1,39 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -470,11 +470,36 @@
+ 		"signal is handled as before\n", prebound);
+ }
+ 
++// Diagnostic only: a process that leaves with a signal-shaped status (128 + n) records
++// which thread called exit and its frame-pointer chain, read with read_self, so a caller
++// whose own logging is unavailable (no diagnosticd) can still be named against the
++// image map. Nothing is modified; exit proceeds exactly as before.
++static void report_signal_shaped_exit(int status)
++{
++	long tid = LINUX_SYSCALL(__NR_gettid);
++	uint64_t fp = (uint64_t) __builtin_frame_address(0);
++	__simple_fprintf(2, "darling: exit-trace status=%d tid=%ld pc=0x%llx\n", status, tid,
++		(unsigned long long) __builtin_return_address(0));
++	for (unsigned i = 0; fp && !(fp & 15) && i < 32; i++)
++	{
++		uint64_t pair[2];
++		if (!read_self(fp, pair, sizeof(pair)))
++			break;
++		__simple_fprintf(2, "darling: exit-trace-frame tid=%ld frame=%u fp=0x%llx lr=0x%llx\n",
++			tid, i, (unsigned long long) fp, (unsigned long long) pair[1]);
++		if (pair[0] <= fp)
++			break;
++		fp = pair[0];
++	}
++}
++
+ void tpidrro_emulation_report_exit(int status)
+ {
+ 	uint64_t frequency, declined = 0;
+ 	int nthreads = 0;
+ 
++	if (status >= 128)
++		report_signal_shaped_exit(status);
+ 	if (!enabled)
+ 		return;
+ 	__asm__ volatile("mrs %0, CNTFRQ_EL0" : "=r"(frequency));
