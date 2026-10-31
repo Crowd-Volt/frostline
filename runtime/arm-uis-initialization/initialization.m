@@ -114,12 +114,28 @@ static NSDictionary *displayObservation(id context) {
             }
         }
     }
+    mach_port_t special = MACH_PORT_NULL;
+    kern_return_t special_kr = task_get_special_port(mach_task_self(), TASK_BOOTSTRAP_PORT, &special);
+    mach_port_type_t global_type = 0, special_type = 0;
+    o[@"pid"] = @(getpid());
+    o[@"bootstrap_port_global"] = @(bootstrap_port);
+    o[@"bootstrap_port_global_type_kr"] = @(mach_port_type(mach_task_self(), bootstrap_port, &global_type));
+    o[@"bootstrap_port_global_type"] = @(global_type);
+    o[@"task_bootstrap_special_kr"] = @(special_kr);
+    o[@"task_bootstrap_special"] = @(special);
+    o[@"task_bootstrap_special_type_kr"] = @(mach_port_type(mach_task_self(), special, &special_type));
+    o[@"task_bootstrap_special_type"] = @(special_type);
     for (NSString *service in @[@"com.apple.backboard.display.services", @"com.apple.CARenderServer"]) {
         mach_port_t port = MACH_PORT_NULL;
         kern_return_t kr = bootstrap_look_up(bootstrap_port, service.UTF8String, &port);
         o[[@"provider_lookup:" stringByAppendingString:service]] = @(kr);
         if (kr == KERN_SUCCESS && MACH_PORT_VALID(port)) mach_port_deallocate(mach_task_self(), port);
+        port = MACH_PORT_NULL;
+        kr = special_kr == KERN_SUCCESS ? bootstrap_look_up(special, service.UTF8String, &port) : special_kr;
+        o[[@"provider_special_lookup:" stringByAppendingString:service]] = @(kr);
+        if (kr == KERN_SUCCESS && MACH_PORT_VALID(port)) mach_port_deallocate(mach_task_self(), port);
     }
+    if (special_kr == KERN_SUCCESS && MACH_PORT_VALID(special)) mach_port_deallocate(mach_task_self(), special);
     return o;
 }
 
