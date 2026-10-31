@@ -1,0 +1,282 @@
+#import "initialization.h"
+#import <math.h>
+#import <string.h>
+
+/* Declarations only: every implementation below is in the receipt-pinned
+ * Apple framework. No replacement class, method, ivar or wire encoder is added.
+ * These ordinary ObjC selectors are demonstrated in UIKitServices a06f3f3e...
+ * (context producer +0x1b938, constructor +0x13920, interface +0x1d06c).
+ */
+@interface NSObject (ArmUISPinnedAPI)
++ (id)defaultContext;
++ (id)currentContext;
++ (id)interfaceWithIdentifier:(NSString *)identifier;
++ (id)protocolForProtocol:(Protocol *)protocol;
++ (id)queueWithName:(NSString *)name;
+- (id)initWithMainDisplayContext:(id)main
+           launchDisplayContext:(nullable id)launch
+                  deviceContext:(id)device
+      persistedSceneIdentifiers:(NSSet<NSString *> *)identifiers
+        supportAppSceneRequests:(BOOL)support;
+- (id)displayConfiguration;
+- (id)currentMode;
+- (id)remoteProcess;
+- (id)auditToken;
+- (audit_token_t)realToken;
+- (void)setServer:(id)protocol;
+- (void)configureConnection:(void (^)(id configuration))configure;
+- (void)setInterface:(id)interface;
+- (void)setInterfaceTarget:(id)target;
+- (void)setQueue:(id)queue;
+- (void)setInterruptionHandler:(void (^)(id connection))handler;
+- (void)setInvalidationHandler:(void (^)(id connection))handler;
+@end
+
+@protocol ArmUISDisplayConfiguration <NSObject>
+- (CGRect)bounds;
+- (CGSize)pixelSize;
+- (CGFloat)scale;
+@end
+
+static NSError *failure(NSInteger code, NSString *reason) {
+    return [NSError errorWithDomain:@"org.ios-linux-lab.UISInitialization"
+                               code:code
+                           userInfo:@{NSLocalizedDescriptionKey: reason}];
+}
+
+static BOOL returns(id object, SEL selector, const char *encoding) {
+    if (!object || ![object respondsToSelector:selector]) return NO;
+    NSMethodSignature *signature = [object methodSignatureForSelector:selector];
+    return signature && !strcmp(signature.methodReturnType, encoding);
+}
+
+static NSData *auditOfProcess(id process, NSError **error) {
+    if (!returns(process, @selector(auditToken), @encode(id))) {
+        if (error) *error = failure(1, @"The genuine remote process has no typed audit-token getter.");
+        return nil;
+    }
+    id tokenObject = [process auditToken];
+    Class tokenClass = NSClassFromString(@"BSAuditToken");
+    if (!tokenClass || ![tokenObject isKindOfClass:tokenClass] ||
+        !returns(tokenObject, @selector(realToken), @encode(audit_token_t))) {
+        if (error) *error = failure(2, @"The remote audit identity is missing or has an unsupported ABI.");
+        return nil;
+    }
+    audit_token_t token = [tokenObject realToken];
+    return [NSData dataWithBytes:&token length:sizeof(token)];
+}
+
+static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
+    Class displayClass = NSClassFromString(@"UISDisplayContext");
+    Class deviceClass = NSClassFromString(@"UISDeviceContext");
+    Class contextClass = NSClassFromString(@"UISApplicationInitializationContext");
+    Class configClass = NSClassFromString(@"FBSDisplayConfiguration");
+    Class modeClass = NSClassFromString(@"FBSDisplayMode");
+    if (!displayClass || !deviceClass || !contextClass || !configClass || !modeClass ||
+        !returns(displayClass, @selector(defaultContext), @encode(id)) ||
+        !returns(deviceClass, @selector(defaultContext), @encode(id))) {
+        if (error) *error = failure(3, @"The pinned context producers are unavailable.");
+        return nil;
+    }
+    /* The real producer asks CADisplay.mainDisplay, then constructs the real
+     * FBSDisplayConfiguration. Refuse an empty/mismatched mode, never fill it. */
+    id display = [displayClass defaultContext];
+    if (![display isKindOfClass:displayClass] ||
+        !returns(display, @selector(displayConfiguration), @encode(id))) {
+        if (error) *error = failure(4, @"No genuine main-display context was produced.");
+        return nil;
+    }
+    id config = [display displayConfiguration];
+    if (![config isKindOfClass:configClass] ||
+        !returns(config, @selector(bounds), @encode(CGRect)) ||
+        !returns(config, @selector(pixelSize), @encode(CGSize)) ||
+        !returns(config, @selector(scale), @encode(CGFloat)) ||
+        !returns(config, @selector(currentMode), @encode(id)) ||
+        ![[config currentMode] isKindOfClass:modeClass]) {
+        if (error) *error = failure(5, @"The genuine display configuration has no supported typed mode.");
+        return nil;
+    }
+    id<ArmUISDisplayConfiguration> typedConfig = config;
+    CGRect bounds = [typedConfig bounds];
+    CGSize measuredPixels = [typedConfig pixelSize];
+    CGFloat measuredScale = [typedConfig scale];
+    if (!isfinite(measuredPixels.width) || !isfinite(measuredPixels.height) ||
+        !isfinite(bounds.origin.x) || !isfinite(bounds.origin.y) ||
+        !isfinite(bounds.size.width) || !isfinite(bounds.size.height) ||
+        !isfinite(measuredScale) || measuredScale != scale ||
+        measuredPixels.width != pixels.width || measuredPixels.height != pixels.height ||
+        bounds.origin.x != 0 || bounds.origin.y != 0 ||
+        bounds.size.width != pixels.width / scale || bounds.size.height != pixels.height / scale) {
+        if (error) *error = failure(6, @"The genuine display configuration does not match the owned framebuffer.");
+        return nil;
+    }
+    id device = [deviceClass defaultContext];
+    if (![device isKindOfClass:deviceClass]) {
+        if (error) *error = failure(7, @"The genuine device-context producer failed.");
+        return nil;
+    }
+    /* No launch-display override, compatibility override or default-scene token
+     * is manufactured. Fresh namespace means no persisted scene identifiers;
+     * this bounded provider does not implement application scene requests. */
+    id context = [[contextClass alloc] initWithMainDisplayContext:display
+                                          launchDisplayContext:nil
+                                                 deviceContext:device
+                                     persistedSceneIdentifiers:[NSSet set]
+                                       supportAppSceneRequests:NO];
+    if (![context isKindOfClass:contextClass]) {
+        if (error) *error = failure(8, @"The genuine initialization-context constructor failed.");
+        return nil;
+    }
+    return context;
+}
+
+@interface ArmUISInitializationTarget () {
+    NSData *_expectedAudit;
+    id _context;
+    id _connection;
+    id _queue;
+    void (^_evidence)(NSDictionary *);
+    NSUInteger _requestCount;
+    NSUInteger _evidenceCount;
+    BOOL _invalidated;
+}
+@end
+
+@implementation ArmUISInitializationTarget
+
+- (void)record:(NSDictionary *)details {
+    @synchronized (self) {
+        if (_evidence && _evidenceCount++ < 16) {
+            NSMutableDictionary *record = [details mutableCopy];
+            [record addEntriesFromDictionary:@{@"scope": @"owned-child-initialization-configuration",
+                @"ui_passed": @NO, @"input_performed": @NO, @"foreground_assertion_created": @NO,
+                @"rbs_identity_created": @NO, @"scene_created": @NO}];
+            _evidence(record);
+        }
+    }
+}
+
+- (instancetype)initWithOwnedChildAuditToken:(audit_token_t)token
+                          framebufferPixels:(CGSize)pixels
+                                      scale:(CGFloat)scale
+                     freshProviderNamespace:(BOOL)fresh
+                                   evidence:(void (^)(NSDictionary *))evidence
+                                      error:(NSError **)error {
+    /* audit_token_t's eight words include PID and PID version. Require the
+     * independently captured identity, then compare every byte on admission.
+     * No PID/euid/asid is taken from a caller-controlled message dictionary. */
+    if (!fresh || !evidence || token.val[5] == 0 || token.val[5] > INT32_MAX || token.val[7] == 0 ||
+        !isfinite(pixels.width) || !isfinite(pixels.height) ||
+        pixels.width <= 0 || pixels.height <= 0 || !isfinite(scale) || scale <= 0) {
+        if (error) *error = failure(9, @"A fresh owned namespace, full child audit identity and real framebuffer facts are required.");
+        return nil;
+    }
+    self = [super init];
+    if (!self) return nil;
+    _expectedAudit = [NSData dataWithBytes:&token length:sizeof(token)];
+    _evidence = [evidence copy];
+    @try {
+        _context = initializationContext(pixels, scale, error);
+    } @catch (NSException *exception) {
+        if (error) *error = failure(10, [NSString stringWithFormat:@"Context producer raised %@.", exception.name]);
+        return nil;
+    }
+    if (!_context) return nil;
+    [self record:@{@"event": @"configuration-produced", @"pixel_width": @(pixels.width),
+                  @"pixel_height": @(pixels.height), @"scale": @(scale),
+                  @"device_source": @"UISDeviceContext.defaultContext",
+                  @"display_source": @"UISDisplayContext.defaultContext/CADisplay",
+                  @"supports_app_scene_requests": @NO, @"persisted_scene_identifiers": @0}];
+    return self;
+}
+
+- (BOOL)configureAcceptedConnection:(id)connection error:(NSError **)error {
+    @synchronized (self) {
+        Class connectionClass = NSClassFromString(@"BSServiceConnection");
+        if (_invalidated || _connection || !connectionClass ||
+            ![connection isKindOfClass:connectionClass] ||
+            !returns(connection, @selector(remoteProcess), @encode(id))) {
+            if (error) *error = failure(11, @"A single genuine server-side BS connection is required.");
+            return NO;
+        }
+        NSError *auditError = nil;
+        NSData *audit = auditOfProcess([connection remoteProcess], &auditError);
+        if (![audit isEqualToData:_expectedAudit]) {
+            if (error) *error = auditError ?: failure(12, @"The library's remote process is not the independently authenticated child.");
+            return NO;
+        }
+        Class interfaceClass = NSClassFromString(@"BSMutableServiceInterface");
+        Class protocolClass = NSClassFromString(@"BSObjCProtocol");
+        Class queueClass = NSClassFromString(@"BSServiceDispatchQueue");
+        Protocol *protocol = NSProtocolFromString(@"UISApplicationSupportXPCServerInterface");
+        if (!interfaceClass || !protocolClass || !queueClass || !protocol) {
+            if (error) *error = failure(13, @"The genuine BS service protocol/coder configuration is unavailable.");
+            return NO;
+        }
+        id interface = [interfaceClass interfaceWithIdentifier:@"com.apple.uis.applicationSupportService"];
+        [interface setServer:[protocolClass protocolForProtocol:protocol]];
+        _queue = [queueClass queueWithName:@"linux-owned-child-ui-initialization"];
+        if (!interface || !_queue) {
+            if (error) *error = failure(14, @"The genuine BS interface or target queue could not be constructed.");
+            return NO;
+        }
+        _connection = connection;
+        __weak ArmUISInitializationTarget *weakSelf = self;
+        [connection configureConnection:^(id configuration) {
+            [configuration setInterface:interface];
+            [configuration setInterfaceTarget:self];
+            [configuration setQueue:self->_queue];
+            [configuration setInterruptionHandler:^(id ignored) {
+                (void)ignored;
+                [weakSelf record:@{@"event": @"connection-interrupted"}];
+            }];
+            [configuration setInvalidationHandler:^(id ignored) {
+                (void)ignored;
+                [weakSelf invalidate];
+            }];
+        }];
+        [self record:@{@"event": @"connection-configured", @"audit_token_base64": [audit base64EncodedStringWithOptions:0],
+                      @"connection_class": NSStringFromClass([connection class]),
+                      @"activation_owned_by_caller": @YES}];
+        return YES;
+    }
+}
+
+- (void)initializeClientWithParameters:(id)parameters
+                           completion:(void (^)(id, NSError *))completion {
+    id context = nil;
+    NSError *error = nil;
+    @synchronized (self) {
+        Class connectionClass = NSClassFromString(@"BSServiceConnection");
+        id current = [connectionClass currentContext];
+        NSData *audit = auditOfProcess([current remoteProcess], &error);
+        if (_invalidated || !_connection || ![audit isEqualToData:_expectedAudit]) {
+            if (!error) error = failure(15, @"The current BS call has no matching owned-child audit context.");
+        } else if (++_requestCount > 8) {
+            error = failure(16, @"The finite per-child initialization request bound was exceeded.");
+        } else if (parameters) {
+            error = failure(17, @"This bounded provider supports the observed nil-parameter initialization request only.");
+        } else {
+            context = _context;
+        }
+        [self record:@{@"event": @"initialization-request", @"request_count": @(_requestCount),
+                      @"parameters_nil": @(parameters == nil), @"configuration_returned": @(context != nil),
+                      @"error": error ? error.localizedDescription : [NSNull null]}];
+    }
+    /* The genuine BS proxy wraps this block, encodes the actual context/error
+     * with its protocol metadata, and sends the original XPC request's reply.
+     * There is no hand-built dictionary, empty ack, activation or scene edit. */
+    if (completion) completion(context, error);
+}
+
+- (void)invalidate {
+    @synchronized (self) {
+        _invalidated = YES;
+        _connection = nil;
+        _queue = nil;
+        _context = nil;
+        [self record:@{@"event": @"target-invalidated"}];
+    }
+}
+
+@end

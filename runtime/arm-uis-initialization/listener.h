@@ -1,0 +1,53 @@
+#ifndef ARM_UIS_INITIALIZATION_LISTENER_H
+#define ARM_UIS_INITIALIZATION_LISTENER_H
+
+#include <mach/mach.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+#include <xpc/xpc.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct arm_uis_listener_inputs {
+    const char *board_services_path, *uikit_services_path;
+    uint32_t framebuffer_width, framebuffer_height, framebuffer_scale;
+    int fresh_provider_namespace;
+    /* Return zero and copy the frozen independently observed kernel token.
+     * The owner must check its real still-owned Linux child PID/lifetime when
+     * capturing it, and never obtain it from an RPC dictionary or this peer. */
+    int (*read_owned_child_audit)(void *owner, audit_token_t *token);
+    /* Existing root-owned dlsym/dladdr/code-byte-pinned 4sim export. Returns
+     * its owned send right, or MACH_PORT_NULL. The wrapper never substitutes
+     * another endpoint/port when the real library endpoint is unavailable. */
+    mach_port_t (*copy_listener_port)(xpc_endpoint_t endpoint);
+    void (*record_json)(void *owner, const char *bytes, size_t length);
+    void *owner;
+};
+
+/* Call after the actual provider bootstrap/CA endpoints are live, before the
+ * app is launched. On success retain owner_out until the finite provider ends,
+ * and publish send_right_out only under the exact supported bootstrap name.
+ * The returned send right is owned by the opaque owner: do not deallocate it.
+ * Root owns mode exclusivity and must retire bootstrap admission before stop.
+ */
+int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
+                           void **owner_out, mach_port_t *send_right_out);
+void arm_uis_listener_stop(void *owner);
+
+/* Pure capture helper for the existing registry's successfully decoded exact
+ * routine-804 FrontBoard lookup. Pass the actual complete received buffer
+ * including the kernel audit trailer and the actual child PID published by
+ * linux_child's parent. Freeze the first token per owned-child lifetime;
+ * later differing tokens must refuse. Does not read any attached address.
+ */
+int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
+                                   uint32_t decoded_routine, const char *decoded_name,
+                                   pid_t actual_owned_child, audit_token_t *token_out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

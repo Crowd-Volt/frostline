@@ -92,8 +92,9 @@ static int bootstrap_lookup_supported(const struct bootstrap_lookup *r) {
  * up yet). The caller registers a right only after it is actually allocated
  * and its responder exists; lookups never fabricate a port. */
 static uint32_t bootstrap_admitted_backboard = 0, bootstrap_admitted_carender = 0;
-/* Observation only: this route retires when its bounded receiver stops. The
- * provider retains the real right until process exit for in-flight lookups. */
+/* The mutually exclusive raw observer, transport listener or owned-child UIS
+ * initialization service binds its own actual right at this exact name.
+ * Admission retires before that selected owner stops. */
 static _Atomic uint32_t bootstrap_admitted_frontboard_observer = 0;
 static inline void bootstrap_admit_frontboard_observer(uint32_t port) {
  atomic_store_explicit(&bootstrap_admitted_frontboard_observer,port,memory_order_release);
