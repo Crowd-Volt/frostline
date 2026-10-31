@@ -91,6 +91,10 @@ static int bootstrap_stage_two(void) {
  kr=mach_msg(&request.h,MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|MACH_RCV_TIMEOUT,sizeof(request),sizeof(in),reply,
              STAGE_TIMEOUT_MS,MACH_PORT_NULL);
  if(kr){fprintf(stderr,"linux-display bootstrap-stage two kr=%d\n",kr);return kr;}
+ mach_port_type_t received_type=0;mach_port_type(task,in.r.port.name,&received_type);
+ fprintf(stderr,"linux-display bootstrap-stage two reply id=%d bits=%x size=%u descriptors=%u type=%u disposition=%u name=%u inherited=%u name-type=%x\n",
+  in.r.h.msgh_id,in.r.h.msgh_bits,in.r.h.msgh_size,in.r.body.msgh_descriptor_count,in.r.port.type,in.r.port.disposition,
+  in.r.port.name,inherited,received_type);
  if(in.r.h.msgh_id!=STAGE_REQUEST_ID+100||!(in.r.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)||in.r.h.msgh_size!=sizeof(struct stage_reply)||
     in.r.body.msgh_descriptor_count!=1||in.r.port.type!=MACH_MSG_PORT_DESCRIPTOR||
     in.r.port.disposition!=MACH_MSG_TYPE_PORT_RECEIVE||in.r.port.name!=inherited)return EPROTO;

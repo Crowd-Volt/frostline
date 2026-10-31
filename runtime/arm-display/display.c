@@ -676,8 +676,11 @@ static int registry_adopted;
 int linux_display_adopt_registry(mach_port_t port) {
  mach_port_t special=MACH_PORT_NULL;mach_port_type_t type=0;
  if(framebuffer||registry_adopted||!MACH_PORT_VALID(port))return EINVAL;
- if(task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&special)||special!=port)return EPROTO;
- if(mach_port_type(mach_task_self(),port,&type)||!(type&MACH_PORT_TYPE_RECEIVE)||!(type&MACH_PORT_TYPE_SEND))return EPROTO;
+ kern_return_t special_kr=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&special);
+ kern_return_t type_kr=mach_port_type(mach_task_self(),port,&type);
+ fprintf(stderr,"linux-display registry adoption port=%u special-kr=%d special=%u type-kr=%d type=%x\n",port,special_kr,special,type_kr,type);
+ if(special_kr||special!=port)return EPROTO;
+ if(type_kr||!(type&MACH_PORT_TYPE_RECEIVE)||!(type&MACH_PORT_TYPE_SEND))return EPROTO;
  registry=port;registry_adopted=1;
  fprintf(stderr,"linux-display registry adopted port=%u type=%x source=pre-initialization-bootstrap\n",port,type);
  return 0;
