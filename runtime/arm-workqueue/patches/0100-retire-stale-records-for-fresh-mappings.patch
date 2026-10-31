@@ -1,0 +1,50 @@
+--- a/duct-tape/src/memory.c
++++ b/duct-tape/src/memory.c
+@@ -194,6 +194,29 @@
+ 	return count;
+ };
+ 
++/* Record a range this call has just mapped afresh at an address the host chose. A recorded entry overlapping it
++ * describes pages the process has unmapped since, because the process unmaps without telling us (see below), so it
++ * is dropped first; a port or alias that still names it keeps its own descriptor reference. Without this, an import
++ * landing where an earlier import was unmapped collided with the stale record and failed (h82: memory_entry_size,
++ * memory_entry_bounds and memory_entry_coherence, kr=5). The same collision is a candidate, unproven explanation for
++ * the second synchronous CA render returning false on h82. Only whole overlapping records are retired: an intact
++ * remainder of a partially overlapped shared mapping is left unrecorded, so re-exporting it is refused. */
++static bool dtape_map_record_fresh_mapping(dtape_map_t* map, dtape_map_shared_entry_t* shared_entry) {
++	dtape_map_shared_entry_t* stale[8];
++	size_t count;
++	dtape_mutex_lock(&map->shared_entry_lock);
++	do {
++		count = dtape_map_find_shared_entries_locked(map, shared_entry->address, shared_entry->size, stale, sizeof(stale) / sizeof(*stale));
++		for (size_t i = 0; i < count; ++i) {
++			RB_REMOVE(dtape_map_shared_entry_head, &map->shared_entries, stale[i]);
++			dtape_map_shared_entry_destroy(stale[i]);
++		}
++	} while (count == sizeof(stale) / sizeof(*stale));
++	bool inserted = dtape_map_insert_shared_entry_locked(map, shared_entry);
++	dtape_mutex_unlock(&map->shared_entry_lock);
++	return inserted;
++};
++
+ // TODO: we should have the process inform us when it unmaps a shared entry that we remapped;
+ //       right now, we only close the memfd when the process dies (so the memory is potentially in-use needlessly).
+ 
+@@ -968,7 +991,7 @@
+ 		dtape_hooks->task_free_pages(context, mapped, map_size / page_size);
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+-	if (!dtape_map_insert_shared_entry(target_map, shared_entry)) {
++	if (!dtape_map_record_fresh_mapping(target_map, shared_entry)) {
+ 		dtape_map_shared_entry_destroy(shared_entry);
+ 		dtape_hooks->task_free_pages(context, mapped, map_size / page_size);
+ 		return KERN_FAILURE;
+@@ -1320,7 +1343,7 @@
+ 		goto out;
+ 	}
+ 
+-	if (!dtape_map_insert_shared_entry(target_map, target_shared_entry)) {
++	if (!dtape_map_record_fresh_mapping(target_map, target_shared_entry)) {
+ 		dtape_hooks->task_free_pages(target_map->dtape_task->context, target_addr, dtape_byte_count_to_page_count_round_up(map_size));
+ 		kr = KERN_FAILURE;
+ 		goto out;

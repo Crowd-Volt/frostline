@@ -601,6 +601,18 @@
       "repo": "src/external/darlingserver",
       "sha256": "fb20d60fcc64febcb3c88dda198b4a00d34493aebd3117e0131461e2d1528531",
       "reason": "Sol-authored, root-reviewed (h80-memory-coherence-sol-fix, bindings 20957ef4), reviewed by the native owner; Sol review R1-R3 of 0095. A recorded shared entry was reused when only its first page was still a shared mapping at its offset, so a different MAP_SHARED replacement (whole or tail) exported the old pages; an untracked MAP_SHARED source was copied into a new memfd and remapped, disconnecting its existing aliases; two first exports could publish different backings. Carry the Linux backing identity (dev major/minor, inode) from a native fstat hook and from /proc/<pid>/maps; reuse only one verified shared VMA covering the whole recorded range with matching identity and offset; refuse shared replacement, split or partial ranges and unknown shared sources before any copy or remap; reserve exports per map with a short-held lock (concurrent or nested exports refused, never held across copyinmap/S2C); preallocate and check every shared-entry insertion. Combined with 0098 memory.c 83ffbff2. Red control memory_entry_coherence on h80 (mecoherence-h80-20261031T231016Z-5630af): whole 17, tail 17, untracked 14. Unpassed: full per-map concurrency, arbitrary shared sources, atomic client write/mmap races during the copy, broader pre-existing remap semantics."
+    },
+    {
+      "file": "patches/0100-retire-stale-records-for-fresh-mappings.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "269866a4a8464232aa3368c93895089ea02d10e40d6924b6a43ffed31fa63799",
+      "reason": "Root-reviewed (h83-fresh-mapping-root-review findings b6a5c24e; reviewed candidate after a9a976fa, patch e9dbdbef; this copy differs only in the function comment). The process unmaps without telling darlingserver, so a target map kept shared-entry records for pages it had unmapped; 0099's checked insertion then refused a fresh import landing at the same address with KERN_FAILURE. Red on h82: memory_entry_size (mesize-h82-20261031T231825Z-ca220c, second share after reuse step=map kr=5), memory_entry_bounds (mebounds-h82-20261031T231827Z-85832c, valid final-byte alias kr=5), memory_entry_coherence (mecoherence-h82-20261031T231829Z-73ccde, old-port re-import kr=5). When mach_vm_map_external or the legacy remap records a range the host has just chosen and mapped, retire every overlapping record under shared_entry_lock in eight-entry batches, then insert; ports and aliases keep their own descriptor references. The second synchronous CA render returning false on h82 (ca-fixture-20261031T231904Z-646106, with 'Unimplemented mach trap (95)' = mk_timer_arm_leeway) is a candidate explanation only, unproven. Unpassed: arbitrary client mmap/munmap races; an intact remainder of a partially overlapped record is left unrecorded, so re-exporting split shared mappings stays unsupported; no full VM metadata parity."
+    },
+    {
+      "file": "patches/0101-refuse-gettid-without-thread-identity.patch",
+      "repo": "src/external/xnu",
+      "sha256": "c8d5600ccab3eae2c99e7a41bf0b61edb6e4762f71e6915ad5c72a1de14ffc3e",
+      "reason": "Darling's sys_gettid stored the process uid/gid through its two pointer arguments and returned 0. glog's GetTID (ReactNativeDependencies +0x19224) calls syscall(SYS_gettid) with no arguments, so Darwin's variadic syscall took the pointers from whatever the caller's stack slots held; on h82 (app-h82-N-DNS-20261031T232228Z-265582) the Demoapp JS thread, after reaching ReactInstance::loadScript, crashed in glog LogMessage::Init calling through LogStream vptr 0x0000000500000000. Pinned XNU bsd/kern/kern_prot.c gettid returns ESRCH and stores nothing unless the thread has a settid override identity (UT_SETUID); Darling keeps none (its settid changes process credentials), so return ESRCH. Red control gettid_identity on h82 (gettid-h82-20261031T234059Z-d44e28, receipt 6da0a708): shape=direct result=0 errno=0 uid=0 gid=0. Unpassed: settid/gettid per-thread override pairing; that the vptr corruption came from these stores is inferred from the static call sequence, not yet shown by a run."
     }
   ],
   "source_headers": [
@@ -900,7 +912,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/src/memory.c",
       "before_sha256": "e07ec8edbb1b7dae248fa9b11a3d7e03a55f0162be01b52f05bcaaea4efff70a",
-      "after_sha256": "83ffbff2a2bac4a307135632df50a7b6d9d359d13f25fb141f071690d014deb8"
+      "after_sha256": "3385fd4d8b6059ef01b5bbd06add30d0b728fcd3496b3a04da4995d8aaa08a54"
     },
     {
       "repo": ".",
@@ -1143,6 +1155,12 @@
       "path": "src/server.cpp",
       "before_sha256": "da6aa94ee42579c81ec3978fd0a19e275317afe1a4cc3d494d9b8e1555e6cb21",
       "after_sha256": "263af667713fb3adfc1575de1e186a44d95899720e20cd50c117c5f24cdd0df1"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/gettid.c",
+      "before_sha256": "7314d9ca705f5535fae49bed6008ecb79fc3656f4199b1d65f671a4ed107e758",
+      "after_sha256": "ff9a46d5ac056c7d96d0451bbb3232c73cc342f6d721b88c90a88f0947ad3a37"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden. Read-only IPv4 PF_ROUTE query translation is an experimental single-PID-bound-descriptor subset; route notifications/mutations, IPv6, alternate route I/O and full Network policy/parity remain unpassed.",
@@ -1631,5 +1649,17 @@
       "qos_parallelism.py"
     ],
     "red_h80": "qospar-h80-20261031T224934Z-404f46 receipt 330f9280: no output, crash in pthread_qos_max_parallelism"
+  },
+  "gettid_identity_contract": {
+    "files": [
+      "gettid_identity.c",
+      "gettid_identity.py"
+    ],
+    "red_h82": "gettid-h82-20261031T234059Z-d44e28 receipt 6da0a708: shape=direct result=0 errno=0 uid=0 gid=0 (exit 11)",
+    "note": "the stack shape compiles to the same [sp]/[sp+8] pointer slots as the direct call; it records glog's argument-less call, not a different ABI path",
+    "unpassed": [
+      "settid/gettid per-thread override identity",
+      "genuine glog/Demoapp JS execution"
+    ]
   }
 }
