@@ -206,13 +206,20 @@ static void *registry_main(void *unused) {
   }
   char path[96];snprintf(path,sizeof(path),"/frames/bootstrap-%u.msg",request_index++);
   /* The measured preferences read completes despite hundreds of diagnostic
-   * lookups; the full app exceeds 1024 during startup. Retain every request
-   * within this finite budget; the harness also limits runtime.
+   * lookups; the full app exceeds 1024 during startup and its repeated
+   * diagnosticd lookups reached 16384 after 122s on h71. Retain the raw bytes
+   * of the first 16384 requests; later requests are still decoded, answered
+   * and logged below, only without a per-request evidence file. The harness
+   * limits runtime and the request count stays finite.
    * This changes storage/work accounting, not service admission or replies. */
-  if(request_index>16384)die("bootstrap-request-bound",1);
-  FILE *evidence=fopen(path,"wbx");if(!evidence)die("bootstrap-evidence-open",errno);
+  if(request_index>1048576)die("bootstrap-request-bound",1);
   size_t length=raw.h.msgh_size+52;
-  if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("bootstrap-evidence-write",1);
+  if(request_index<=16384) {
+   FILE *evidence=fopen(path,"wbx");if(!evidence)die("bootstrap-evidence-open",errno);
+   if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("bootstrap-evidence-write",1);
+  } else if(request_index==16385) {
+   fprintf(stderr,"linux-display bootstrap-evidence-retention-complete files=16384 later-requests-logged-only=1\n");
+  }
   uint64_t routine=(uint32_t)raw.h.msgh_id&0xffffU;
   struct bootstrap_lookup request;
   int decoded=!bootstrap_decode_request(raw.bytes+24,raw.h.msgh_size-24,(uint32_t)routine,&request);
