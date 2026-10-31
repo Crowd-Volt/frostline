@@ -505,6 +505,12 @@
       "repo": "src/external/xnu",
       "sha256": "76dfcc5ed57b1f2552fb2ecf23198a41f90b0508f9c9e273ce0f99b4d4c11b2d",
       "reason": "A Mach-port workloop activation captured by the native pump while another callback keeps the workloop busy was delivered even after its client removed the registration with libdispatch's workloop delete shape (EV_DELETE|EV_ENABLE, which succeeds): the h68 app freed the dispatch_mach reply unote and then received the captured vanish record (flags 0x390) in _dispatch_kevent_merge. Pinned kern_event.c knote_drop dequeues the pending activation of a dropped knote, while a touch (filt_machporttouch) keeps it. Stamp each Mach-port registration with the generation of the addition that created it, keep it across touches, capture it with the record and drop a record whose registration was removed or re-registered at claim. A dropped record that already received a message into the arena is destroyed with mach_msg_destroy instead of being delivered (Darwin would leave it queued; recorded under DARLING_TRACE_KEVENT, not exercised by the control). Timer/fd generation rules unchanged. No UI/network/QoS credit."
+    },
+    {
+      "file": "patches/0084-return-remaining-ulock-waiters-and-no-errno-results.patch",
+      "repo": "src/external/xnu",
+      "sha256": "d0a5a0954d4057a72173a52c7146bdc0ce488081e77e9e2ab152921021676b0a",
+      "reason": "The ulock emulation returned 1 after every futex wake or value mismatch (\"make userspace believe there are other waiters\"), but pinned sys_ulock.c ulock_wait_cleanup returns --ull_nwaiters, the waiters still on the address; the iOS 26 libdispatch single-waiter wait (__ulock_wait UL_UNFAIR_LOCK|ULF_NO_ERRNO) accepts only 0, -EINTR, -EFAULT or -EOWNERDEAD and the h69 app trapped with \"BUG IN LIBDISPATCH: Unexpected __ulock_wait error\" (x0=1). Count this process's ulock waiters per address in a bounded table (a full table keeps the old 1; reset in a forked child) and return the remaining count. The emulation's ULF_NO_ERRNO marker (errno|0x800) never reached the caller because the generic wrapper sends it to cerror, which set errno 2108 and returned -1; cerror now returns -errno for that marker without setting errno, as XNU munge_retval does. No turnstile/priority-inheritance or shared (cross-process) ulock parity."
     }
   ],
   "source_headers": [
@@ -951,6 +957,18 @@
       "path": "duct-tape/src/traps.c",
       "before_sha256": "4aae21c562c2e13699eb6d3575bbf187c5b3e281d39c193eda8d35d874250c72",
       "after_sha256": "a1d0d26d0dc8039e8b99fab45423b2a8e360646a7d2afc383268c6d0157639ee"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "libsyscall/custom/errno.c",
+      "before_sha256": "49d3e1f7f46875b559bfcc2d932ca28923bac8bdceaabc7728b5377034c0c044",
+      "after_sha256": "bc7c7bcace75f5ddfbd065d0245bb0a240b53ff562385c42c605c623b56368a0"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c",
+      "before_sha256": "37a3f12902f94ce1b0be52a908d7a1c6102bd9955312b43d7b186a814a2813a3",
+      "after_sha256": "21ecb3f03b1790f293061475116f0f86a7d9e098bff9a08a6058f790c7d36c94"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden. Read-only IPv4 PF_ROUTE query translation is an experimental single-PID-bound-descriptor subset; route notifications/mutations, IPv6, alternate route I/O and full Network policy/parity remain unpassed.",
@@ -1239,6 +1257,32 @@
       "delete without EV_ENABLE after a delivered DISPATCH2 oneshot returns 0 rather than Darwin EINPROGRESS defer-delete (workloop_machport_oneshot control asserted ENOENT, an incorrect reference; not a gate)",
       "a rearm (EV_ENABLE) of a disabled DISPATCH knote while its capture is parked may yield a second delivery of a still-queued message",
       "received-message captures of removed registrations are destroyed instead of left queued"
+    ]
+  },
+  "ulock_waiters_contract": {
+    "reference": "pinned xnu bsd/kern/sys_ulock.c ulock_wait2 756-767 (ESTALE->0; ULF_NO_ERRNO error -> *retval=-ret), ulock_wait_cleanup 780 (*retval=--ull_nwaiters)",
+    "app_fault": {
+      "run": "app-h69-N-DNS-20261031T181411Z-947187",
+      "app_run": "r/20261031T181412Z-49ea",
+      "signal": 5,
+      "pc": "libdispatch.dylib+0x3697C _dispatch_thread_main_event_wait_slow.cold.1 (brk #1)",
+      "message": "BUG IN LIBDISPATCH: Unexpected __ulock_wait error",
+      "x0": 1,
+      "seconds": 33.6
+    },
+    "control": {
+      "files": [
+        "ulock_waiters.c",
+        "ulock_waiters.py"
+      ],
+      "commit": "fd247369",
+      "red_h69": "ulock-waiters-h69-20261031T181940Z-c51627 sha 8d48b2b1: unfair-single 1, two-waiters 1,1, stale 1, timeout -1"
+    },
+    "unpassed": [
+      "waiters are counted per process only (no ULF_SHARED cross-process count)",
+      "signal handler re-entering ulock_wait while its thread holds the brief table lock would spin",
+      "full table (256 distinct addresses) keeps the old conservative 1",
+      "no turnstile/owner priority inheritance; UL_UNFAIR_LOCK owner validity (EOWNERDEAD) not checked"
     ]
   }
 }

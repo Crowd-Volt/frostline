@@ -1,0 +1,110 @@
+--- a/libsyscall/custom/errno.c
++++ b/libsyscall/custom/errno.c
+@@ -74,6 +74,14 @@
+ cerror_return_t
+ cerror(int err)
+ {
++#ifdef DARLING
++	/* The ulock emulation marks a ULF_NO_ERRNO error as errno|0x800 (no real
++	 * errno reaches 0x800). XNU returns -errno there as the successful result
++	 * and leaves errno alone (sys_ulock.c munge_retval). */
++	if (err & 0x800) {
++		return (cerror_return_t)(int64_t)-(err & ~0x800);
++	}
++#endif
+ 	_pthread_exit_if_canceled(err);
+ 	return cerror_nocancel(err);
+ }
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+@@ -15,6 +15,69 @@
+ 	long tv_nsec;
+ };
+ 
++/* Pinned xnu sys_ulock.c: ulock_wait_cleanup returns --ull_nwaiters, the
++ * threads still waiting on the address after this one leaves, also after a
++ * value mismatch; a single waiter therefore gets 0, and the iOS 26 libdispatch
++ * single-waiter wait traps on any positive result. futex(FUTEX_WAIT) does not
++ * report waiters, so count this process's ulock waiters per address. A full
++ * table keeps the old conservative 1 for that wait. The table is reset in a
++ * forked child, which has no waiters. */
++#define ULOCK_WAITER_SLOTS 256
++static struct { void* addr; int32_t count; } ulock_waiters[ULOCK_WAITER_SLOTS];
++static int ulock_waiters_lock;
++static int ulock_waiters_pid;
++
++static void ulock_waiters_acquire(void)
++{
++	int pid = LINUX_SYSCALL(__NR_getpid);
++	if (__atomic_load_n(&ulock_waiters_pid, __ATOMIC_ACQUIRE) != pid)
++	{
++		for (int i = 0; i < ULOCK_WAITER_SLOTS; i++)
++			ulock_waiters[i].addr = NULL, ulock_waiters[i].count = 0;
++		__atomic_store_n(&ulock_waiters_lock, 0, __ATOMIC_RELEASE);
++		__atomic_store_n(&ulock_waiters_pid, pid, __ATOMIC_RELEASE);
++	}
++	while (__atomic_exchange_n(&ulock_waiters_lock, 1, __ATOMIC_ACQUIRE))
++		LINUX_SYSCALL(__NR_sched_yield);
++}
++
++static void ulock_waiters_release(void)
++{
++	__atomic_store_n(&ulock_waiters_lock, 0, __ATOMIC_RELEASE);
++}
++
++// Returns the slot counting this waiter, or -1 when the table is full.
++static int ulock_waiter_enter(void* addr)
++{
++	int slot = -1;
++	ulock_waiters_acquire();
++	for (int i = 0; i < ULOCK_WAITER_SLOTS; i++)
++	{
++		if (ulock_waiters[i].addr == addr) { slot = i; break; }
++		if (slot < 0 && ulock_waiters[i].addr == NULL) slot = i;
++	}
++	if (slot >= 0)
++	{
++		ulock_waiters[slot].addr = addr;
++		ulock_waiters[slot].count++;
++	}
++	ulock_waiters_release();
++	return slot;
++}
++
++// Returns the waiters still on the address after this one leaves.
++static int ulock_waiter_leave(int slot)
++{
++	if (slot < 0)
++		return 1;
++	ulock_waiters_acquire();
++	int remaining = --ulock_waiters[slot].count;
++	if (remaining == 0)
++		ulock_waiters[slot].addr = NULL;
++	ulock_waiters_release();
++	return remaining;
++}
++
+ // timeout is in us
+ long sys_ulock_wait(uint32_t operation, void* addr, uint64_t value, uint32_t timeout)
+ {
+@@ -36,17 +99,13 @@
+ 	op = operation & XNU_UL_OPCODE_MASK;
+ 	if (op == XNU_UL_COMPARE_AND_WAIT || op == XNU_UL_UNFAIR_LOCK)
+ 	{
++		int slot = ulock_waiter_enter(addr);
+ 		ret = LINUX_SYSCALL(__NR_futex, addr, FUTEX_WAIT | FUTEX_PRIVATE_FLAG,
+ 			value, (timeout != 0) ? & ts : NULL);
++		int remaining = ulock_waiter_leave(slot);
+ 
+-		// unlike ulock_wait(), futex(FUTEX_WAIT) does not return how many
+-		// other threads are now (still) waiting for the lock.
+-		//
+-		// This hack makes userspace believe that there are other pending threads
+-		// and always take the slow path, which is the safe thing to do if
+-		// we are unsure.
+ 		if (ret == 0 || ret == -LINUX_EAGAIN)
+-			ret = 1;
++			ret = remaining;
+ 	}
+ 	else
+ 		return no_errno ? -(EINVAL | 0x800) : -EINVAL;
