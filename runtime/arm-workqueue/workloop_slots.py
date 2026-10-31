@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Workloop slots: three waves of 360 workloops (1080, beyond the shim's 1024 records) each complete, are released and idle; no UI/Hermes credit."""
+"""Workloop slots: three waves of 360 workloops (1080, beyond the shim's 1024 records) each complete and idle while all stay alive (distinct ids); no UI/Hermes credit."""
 import importlib.util
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
