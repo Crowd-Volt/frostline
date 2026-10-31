@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Genuine local Mach VM ANYWHERE spans in [4 GiB, 2^47), alignment, bytes and owned-hole FIXED placement; measured ARM64 Linux 4 KiB lane only. REALLOC and other-process VM are outside this probe."""
+"""Genuine local Mach VM ANYWHERE spans in [4 GiB, 2^47), alignment, bytes and owned-hole FIXED placement; measured ARM64 Linux 4 KiB lane only. Positive anonymous maps use the supported maximum-ALL trap with current RW. The unimplemented non-default-maximum MIG path must refuse. REALLOC and other-process VM are outside this probe."""
 import importlib.util
 from pathlib import Path
 import re
@@ -22,6 +22,8 @@ def verify(executions):
             r"cases=12 low-hints=12 aligned-maps=6 occupied-hint=1 fixed-hole=1 deallocated=14$",
             output, re.MULTILINE)
         assert complete and int(complete.group(1)) == len(checks)
+        assert re.search(rf"^vm-range-unsupported-map nonce={re.escape(nonce)} "
+                         r"max=3 kr=46 address=10010000$", output, re.MULTILINE)
         rows = re.findall(
             rf"^vm-range-allocation nonce={re.escape(nonce)} case=(\d+) api=(allocate|map) "
             r"hint=([0-9a-f]+) mask=([0-9a-f]+) kr=0 address=([0-9a-f]+) size=(\d+)$",

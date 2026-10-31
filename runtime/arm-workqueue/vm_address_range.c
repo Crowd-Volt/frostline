@@ -104,7 +104,7 @@ static kern_return_t map_region(mach_vm_address_t *address,
 {
     return mach_vm_map(mach_task_self(), address, size, mask, flags,
         MACH_PORT_NULL, 0, FALSE, VM_PROT_READ | VM_PROT_WRITE,
-        VM_PROT_READ | VM_PROT_WRITE, VM_INHERIT_DEFAULT);
+        VM_PROT_ALL, VM_INHERIT_DEFAULT);
 }
 
 static int fixed_owned_hole(void)
@@ -208,6 +208,19 @@ int main(int argc, char **argv)
         address = hints[0];
         kr = map_region(&address, UINT64_C(0x10001), UINT64_MAX, VM_FLAGS_ANYWHERE);
         check("overflow-mask-refused", kr != KERN_SUCCESS && address == hints[0]);
+    }
+    {
+        /* The public wrapper takes MIG for a non-default maximum. That path
+         * is not implemented: it must refuse, never echo a success hint. */
+        mach_vm_address_t address = hints[0];
+        kern_return_t kr = mach_vm_map(mach_task_self(), &address, UINT64_C(0x10001),
+            0, VM_FLAGS_ANYWHERE, MACH_PORT_NULL, 0, FALSE,
+            VM_PROT_READ | VM_PROT_WRITE, VM_PROT_READ | VM_PROT_WRITE,
+            VM_INHERIT_DEFAULT);
+        printf("vm-range-unsupported-map nonce=%s max=%d kr=%d address=%llx\n",
+            nonce, VM_PROT_READ | VM_PROT_WRITE, kr, (unsigned long long)address);
+        check("unimplemented-mig-map-refuses-without-false-success",
+            kr == KERN_NOT_SUPPORTED && address == hints[0]);
     }
     check("all-live-bytes-survive-fixtures", held_content_matches());
 cleanup:
