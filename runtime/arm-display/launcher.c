@@ -83,12 +83,12 @@ static int bootstrap_stage_two(void) {
  kern_return_t kr=task_get_special_port(task,TASK_BOOTSTRAP_PORT,&inherited);
  if(kr||!MACH_PORT_VALID(inherited))return EPROTO;
  kr=mach_port_allocate(task,MACH_PORT_RIGHT_RECEIVE,&reply);if(kr)return kr;
- struct stage_request request={0};
- request.h.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,MACH_MSG_TYPE_MAKE_SEND_ONCE);
- request.h.msgh_size=sizeof(request);request.h.msgh_remote_port=inherited;request.h.msgh_local_port=reply;
- request.h.msgh_id=STAGE_REQUEST_ID;
- union {struct stage_reply r;unsigned char bytes[sizeof(struct stage_reply)+sizeof(mach_msg_max_trailer_t)];} in={0};
- kr=mach_msg(&request.h,MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|MACH_RCV_TIMEOUT,sizeof(request),sizeof(in),reply,
+ /* One buffer: a combined send/receive mach_msg receives into the message it sent. */
+ union {struct stage_request q;struct stage_reply r;unsigned char bytes[sizeof(struct stage_reply)+sizeof(mach_msg_max_trailer_t)];} in={0};
+ in.q.h.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,MACH_MSG_TYPE_MAKE_SEND_ONCE);
+ in.q.h.msgh_size=sizeof(in.q);in.q.h.msgh_remote_port=inherited;in.q.h.msgh_local_port=reply;
+ in.q.h.msgh_id=STAGE_REQUEST_ID;
+ kr=mach_msg(&in.q.h,MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|MACH_RCV_TIMEOUT,sizeof(in.q),sizeof(in),reply,
              STAGE_TIMEOUT_MS,MACH_PORT_NULL);
  if(kr){fprintf(stderr,"linux-display bootstrap-stage two kr=%d\n",kr);return kr;}
  mach_port_type_t received_type=0;mach_port_type(task,in.r.port.name,&received_type);
