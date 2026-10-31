@@ -1,0 +1,367 @@
+"""Owned synthetic filesystem tests; these contain no Apple resource bytes.
+
+Only this test module replaces explicit production pins with synthetic receipt
+and payload hashes. The production verifier has no unpinned test mode.
+Run with PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s runtime/ui-runtime-inputs.
+"""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location('resource_view', Path(__file__).with_name('resource_view.py'))
+resource_view = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(resource_view)
+PRODUCTION_GLYPH_RECEIPT = resource_view.GLYPH_RECEIPT
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def write(path, data, mode=0o644):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(mode)
+
+
+def receipt(path, value):
+    data = (json.dumps(value, indent=2, sort_keys=True) + '\n').encode()
+    write(path, data, 0o600)
+    return digest(data)
+
+
+def snapshot(directory):
+    result = {}
+    for parent, dirs, files in os.walk(directory, followlinks=False):
+        for name in dirs + files:
+            path = Path(parent) / name
+            mode = path.lstat().st_mode
+            value = os.readlink(path) if stat.S_ISLNK(mode) else digest(path.read_bytes()) if stat.S_ISREG(mode) else None
+            result[str(path.relative_to(directory))] = (mode, value)
+    return result
+
+
+class ResourceViewTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.work = Path(self.temporary.name).resolve()
+        self.counter = 0
+        self.base = self.work / 'base'
+        for relative in (
+            'System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols',
+            'System/Library/PrivateFrameworks/SFSymbols.framework/Info.plist',
+            'System/Library/PrivateFrameworks/Other.framework/Other',
+            'System/Library/CoreServices/Other.bundle/Info.plist',
+            'System/Library/Fonts/Core/Existing.ttf',
+            'usr/lib/libExisting.dylib',
+        ):
+            write(self.base / relative, ('SYNTHETIC BASE ' + relative).encode())
+        self.font_bytes = b'SYNTHETIC FONT, NOT AN APPLE FONT\n'
+        self.font = self.work / 'font-input'
+        write(self.font / 'SFUI.ttf', self.font_bytes)
+        common = {
+            'runtime_version': '26.5', 'runtime_build': '23F77',
+            'source_full_manifest_sha256': digest(b'SYNTHETIC FULL MANIFEST'),
+            'source_full_receipt_sha256': digest(b'SYNTHETIC FULL RECEIPT'),
+        }
+        font_receipt = dict(common, kind='pinned-runtime-additive-file-input', entry={
+            'path': resource_view.RUNTIME_PREFIX + resource_view.RELATIVE,
+            'type': 'file', 'mode': 0o100644, 'size': len(self.font_bytes),
+            'sha256': digest(self.font_bytes),
+        })
+        self.font_digest = receipt(self.font / 'receipt.json', font_receipt)
+        self.glyph = self.work / 'glyph-input'
+        bundle = self.glyph / 'bundle'
+        (bundle / '_CodeSignature').mkdir(parents=True)
+        bundle.chmod(0o755)
+        (bundle / '_CodeSignature').chmod(0o755)
+        canonical = resource_view.RUNTIME_PREFIX + resource_view.GLYPH_RELATIVE
+        entries = [dict(path=canonical, type='dir', mode=0o40755),
+                   dict(path=canonical + '/_CodeSignature', type='dir', mode=0o40755)]
+        for name in (
+            'Assets.car', 'Info.plist', '_CodeSignature/CodeDirectory',
+            '_CodeSignature/CodeRequirements', '_CodeSignature/CodeRequirements-1',
+            '_CodeSignature/CodeResources', '_CodeSignature/CodeSignature',
+            'categories.plist', 'legacy_flippable.plist', 'name_aliases.strings',
+            'name_availability.plist', 'nofill_to_fill.strings',
+            'semantic_to_descriptive_name.strings', 'symbol_categories.plist',
+            'symbol_order.plist', 'symbol_restrictions.strings', 'symbol_search.plist',
+        ):
+            data = ('SYNTHETIC COREGlyphs DATA ' + name + '\n').encode()
+            write(bundle / name, data)
+            entry = dict(path=canonical + '/' + name, type='file', mode=0o100644,
+                         size=len(data), sha256=digest(data))
+            if name in ('_CodeSignature/CodeRequirements', '_CodeSignature/CodeSignature'):
+                entry.update(type='hardlink', target='SYNTHETIC/UNMATERIALIZED/ORIGINAL/ROLE')
+            entries.append(entry)
+        glyph_receipt = dict(common, kind='pinned-runtime-additive-bundle-input',
+                             canonical_path=resource_view.GLYPH_RELATIVE, entries=entries,
+                             alias=dict(path=resource_view.RUNTIME_PREFIX + resource_view.GLYPH_ALIAS,
+                                        type='symlink', mode=0o120755,
+                                        target=resource_view.GLYPH_ALIAS_TARGET))
+        self.glyph_digest = receipt(self.glyph / 'receipt.json', glyph_receipt)
+        # Explicit synthetic pins are scoped to each test, never persisted in source.
+        pins = patch.multiple(resource_view, FONT_SHA=digest(self.font_bytes), FONT_SIZE=len(self.font_bytes),
+                              FULL_MANIFEST=common['source_full_manifest_sha256'],
+                              FULL_RECEIPT=common['source_full_receipt_sha256'],
+                              GLYPH_RECEIPT=self.glyph_digest)
+        pins.start()
+        self.addCleanup(pins.stop)
+
+    def prefix(self):
+        self.counter += 1
+        prefix = self.work / ('run-' + str(self.counter))
+        prefix.mkdir()
+        return prefix
+
+    def install(self, glyph=True):
+        kwargs = dict(glyph_directory=self.glyph, glyph_digest=self.glyph_digest) if glyph else {}
+        return resource_view.install(self.font, self.font_digest, self.prefix(), self.base, **kwargs)
+
+    def clone_glyph(self):
+        self.counter += 1
+        path = self.work / ('glyph-copy-' + str(self.counter))
+        shutil.copytree(self.glyph, path)
+        return path
+
+    def test_font_only_api_and_repeat_after_remain_compatible(self):
+        before = snapshot(self.base)
+        record = self.install(glyph=False)
+        view = Path(record['view_root'])
+        self.assertEqual(record['source'], str(self.font / 'SFUI.ttf'))
+        self.assertEqual(record['receipt_sha256'], self.font_digest)
+        self.assertEqual((view / resource_view.RELATIVE).read_bytes(), self.font_bytes)
+        self.assertEqual((view / resource_view.RELATIVE).lstat().st_mode, 0o100444)
+        self.assertTrue((view / 'System/Library/PrivateFrameworks').is_symlink())
+        self.assertNotIn('glyph_input', record)
+        self.assertEqual(resource_view.after(record), record)
+        self.assertEqual(resource_view.after(record), record)
+        self.assertEqual(snapshot(self.base), before)
+
+    def test_bundle_is_shared_by_canonical_and_genuine_alias_across_prefixes(self):
+        base_before, input_before = snapshot(self.base), snapshot(self.glyph)
+        first, second = self.install(), self.install()
+        for record in (first, second):
+            view = Path(record['view_root'])
+            canonical, alias = view / resource_view.GLYPH_RELATIVE, view / resource_view.GLYPH_ALIAS
+            self.assertTrue(canonical.is_symlink())
+            self.assertEqual(os.readlink(canonical), str(self.glyph / 'bundle'))
+            self.assertEqual(os.readlink(alias), resource_view.GLYPH_ALIAS_TARGET)
+            self.assertEqual(canonical.resolve(), alias.resolve())
+            self.assertEqual((canonical / 'Assets.car').read_bytes(), (self.glyph / 'bundle/Assets.car').read_bytes())
+            self.assertEqual((alias / 'Assets.car').stat().st_ino, (self.glyph / 'bundle/Assets.car').stat().st_ino)
+            framework_binary = view / 'System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols'
+            self.assertTrue(framework_binary.is_symlink())
+            self.assertEqual(framework_binary.resolve(), self.base / framework_binary.relative_to(view))
+            self.assertEqual(resource_view.after(record), record)
+            self.assertEqual(resource_view.after(record), record)
+        self.assertEqual(snapshot(self.base), base_before)
+        self.assertEqual(snapshot(self.glyph), input_before)
+
+    def test_exact_existing_dangling_base_alias_is_preserved(self):
+        alias = self.base / resource_view.GLYPH_ALIAS
+        alias.symlink_to(resource_view.GLYPH_ALIAS_TARGET)
+        before = snapshot(self.base)
+        record = self.install()
+        self.assertTrue((Path(record['view_root']) / resource_view.GLYPH_ALIAS).is_dir())
+        self.assertEqual(snapshot(self.base), before)
+
+    def test_existing_bundle_or_different_base_alias_is_never_masked(self):
+        canonical = self.base / resource_view.GLYPH_RELATIVE
+        canonical.mkdir()
+        with self.assertRaises(AssertionError):
+            self.install()
+        canonical.rmdir()
+        canonical.symlink_to('/SYNTHETIC-MISSING-BUNDLE')
+        with self.assertRaises(AssertionError):
+            self.install()
+        canonical.unlink()
+        alias = self.base / resource_view.GLYPH_ALIAS
+        for target in ('../Other.bundle', '/SYNTHETIC-ESCAPE'):
+            alias.symlink_to(target)
+            with self.assertRaises(AssertionError):
+                self.install()
+            alias.unlink()
+        write(alias, b'SYNTHETIC EXISTING FILE')
+        with self.assertRaises(AssertionError):
+            self.install()
+
+    def test_glyph_arguments_must_be_paired_before_view_creation(self):
+        for kwargs in (dict(glyph_directory=self.glyph), dict(glyph_digest=self.glyph_digest)):
+            prefix = self.prefix()
+            with self.assertRaises(AssertionError):
+                resource_view.install(self.font, self.font_digest, prefix, self.base, **kwargs)
+            self.assertFalse((prefix / 'runtime-resources').exists())
+
+    def test_digest_must_match_both_launch_and_source_pin(self):
+        with self.assertRaises(AssertionError):
+            resource_view.verify_glyph(self.glyph, digest(b'WRONG LAUNCH PIN'))
+        with patch.object(resource_view, 'GLYPH_RECEIPT', PRODUCTION_GLYPH_RECEIPT):
+            with self.assertRaises(AssertionError):
+                resource_view.verify_glyph(self.glyph, self.glyph_digest)
+        with (self.glyph / 'receipt.json').open('ab') as output:
+            output.write(b' ')
+        with self.assertRaises(AssertionError):
+            resource_view.verify_glyph(self.glyph, self.glyph_digest)
+
+    def test_synthetic_receipt_still_checks_provenance_and_paths(self):
+        mutations = {
+            'canonical': lambda r: r.update(canonical_path='System/Library/Elsewhere/CoreGlyphs.bundle'),
+            'full_manifest': lambda r: r.update(source_full_manifest_sha256=digest(b'WRONG MANIFEST')),
+            'full_receipt': lambda r: r.update(source_full_receipt_sha256=digest(b'WRONG RECEIPT')),
+            'runtime': lambda r: r.update(runtime_build='WRONG'),
+            'alias_target': lambda r: r['alias'].update(target='../../SYNTHETIC-ESCAPE'),
+            'alias_path': lambda r: r['alias'].update(path='System/Library/CoreGlyphs.bundle'),
+            'entry_escape': lambda r: r['entries'][2].update(path=r['entries'][0]['path'] + '/../escape'),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name):
+                directory = self.clone_glyph()
+                value = json.loads((directory / 'receipt.json').read_text())
+                mutate(value)
+                synthetic_pin = receipt(directory / 'receipt.json', value)
+                with patch.object(resource_view, 'GLYPH_RECEIPT', synthetic_pin):
+                    with self.assertRaises((AssertionError, ValueError)):
+                        resource_view.verify_glyph(directory, synthetic_pin)
+
+    def test_input_inventory_types_modes_and_bytes_are_exact(self):
+        def symlink_file(directory):
+            path = directory / 'bundle/Assets.car'
+            outside = directory.with_name(directory.name + '-outside')
+            shutil.copy2(path, outside)
+            path.unlink()
+            path.symlink_to(outside)
+
+        def symlink_directory(directory):
+            path = directory / 'bundle/_CodeSignature'
+            outside = directory.with_name(directory.name + '-outside')
+            path.rename(outside)
+            path.symlink_to(outside, target_is_directory=True)
+
+        def symlink_receipt(directory):
+            path = directory / 'receipt.json'
+            outside = directory.with_name(directory.name + '-receipt')
+            path.rename(outside)
+            path.symlink_to(outside)
+
+        def symlink_root(directory):
+            outside = directory.with_name(directory.name + '-outside')
+            directory.rename(outside)
+            directory.symlink_to(outside, target_is_directory=True)
+
+        def same_size_tamper(directory):
+            path = directory / 'bundle/Assets.car'
+            data = path.read_bytes()
+            path.write_bytes(b'X' + data[1:])
+
+        mutations = {
+            'bytes': same_size_tamper,
+            'missing': lambda d: (d / 'bundle/Info.plist').unlink(),
+            'extra_file': lambda d: write(d / 'bundle/Extra.plist', b'EXTRA'),
+            'extra_dir': lambda d: (d / 'bundle/Extra').mkdir(),
+            'extra_top': lambda d: write(d / 'unreceipted', b'EXTRA'),
+            'file_mode': lambda d: (d / 'bundle/Assets.car').chmod(0o664),
+            'directory_mode': lambda d: (d / 'bundle/_CodeSignature').chmod(0o775),
+            'receipt_mode': lambda d: (d / 'receipt.json').chmod(0o644),
+            'file_symlink_escape': symlink_file,
+            'directory_symlink_escape': symlink_directory,
+            'receipt_symlink': symlink_receipt,
+            'input_root_symlink': symlink_root,
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name):
+                directory = self.clone_glyph()
+                mutate(directory)
+                with self.assertRaises((AssertionError, OSError)):
+                    resource_view.verify_glyph(directory, self.glyph_digest)
+
+    def test_after_rechecks_input_and_all_overlay_nodes(self):
+        def replace_font(view):
+            font = view / resource_view.RELATIVE
+            font.unlink()
+            font.symlink_to(self.font / 'SFUI.ttf')
+
+        def retarget_bundle(view):
+            bundle = view / resource_view.GLYPH_RELATIVE
+            bundle.unlink()
+            bundle.symlink_to(self.clone_glyph() / 'bundle', target_is_directory=True)
+
+        def retarget_alias(view):
+            alias = view / resource_view.GLYPH_ALIAS
+            alias.unlink()
+            alias.symlink_to('../PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle')
+
+        def replace_branch(view):
+            branch = view / 'System/Library/PrivateFrameworks/SFSymbols.framework'
+            outside = self.work / ('branch-copy-' + str(self.counter))
+            shutil.copytree(branch, outside, symlinks=True)
+            shutil.rmtree(branch)
+            branch.symlink_to(outside, target_is_directory=True)
+
+        def replace_root(view):
+            outside = view.with_name('moved-resources')
+            view.rename(outside)
+            view.symlink_to(outside, target_is_directory=True)
+
+        def retarget_base_link(view):
+            link = view / 'usr'
+            outside = self.work / ('base-copy-' + str(self.counter))
+            shutil.copytree(self.base / 'usr', outside)
+            link.unlink()
+            link.symlink_to(outside, target_is_directory=True)
+
+        mutations = {
+            'font_symlink_same_bytes': replace_font,
+            'font_mode': lambda v: (v / resource_view.RELATIVE).chmod(0o644),
+            'bundle_same_bytes_elsewhere': retarget_bundle,
+            'alias_equivalent_but_not_genuine': retarget_alias,
+            'extra_empty_directory': lambda v: (v / 'unexpected-empty').mkdir(),
+            'branch_mode': lambda v: (v / 'System/Library').chmod(0o755),
+            'branch_symlink': replace_branch,
+            'root_symlink': replace_root,
+            'base_link_retarget': retarget_base_link,
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name):
+                record = self.install()
+                self.assertEqual(resource_view.after(record), record)
+                mutate(Path(record['view_root']))
+                with self.assertRaises((AssertionError, OSError)):
+                    resource_view.after(record)
+        record = self.install()
+        path = self.glyph / 'bundle/Assets.car'
+        data = path.read_bytes()
+        path.write_bytes(b'X' + data[1:])
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+        path.write_bytes(data)
+        self.assertEqual(resource_view.after(record), record)
+        write(self.glyph / 'bundle/unreceipted', b'EXTRA')
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+
+    def test_after_detects_changed_base_link_resolution(self):
+        linked = self.base / 'System/Library/Fonts/Core/Existing.ttf'
+        first = self.base / 'System/Library/Fonts/Core/first-target'
+        second = self.base / 'System/Library/Fonts/Core/second-target'
+        linked.rename(first)
+        write(second, first.read_bytes())
+        linked.symlink_to(first.name)
+        record = self.install()
+        linked.unlink()
+        linked.symlink_to(second.name)
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+
+
+if __name__ == '__main__':
+    unittest.main()
