@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Genuine local Mach VM ANYWHERE spans in [4 GiB, 2^47), alignment, bytes and owned-hole FIXED placement; measured ARM64 Linux 4 KiB lane only. REALLOC and other-process VM are outside this probe."""
+import importlib.util
+from pathlib import Path
+import re
+
+HERE = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("runner", HERE.parent / "arm-cpu-query/probe.py")
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+
+def verify(executions):
+    for execution in executions:
+        nonce = execution["nonce"]
+        output = execution["stdout"]
+        checks = re.findall(rf"^vm-range-check nonce={re.escape(nonce)} name=\S+ passed=([01])$",
+                            output, re.MULTILINE)
+        assert checks and all(value == "1" for value in checks)
+        complete = re.search(
+            rf"^vm-range-complete nonce={re.escape(nonce)} checks=(\d+) failed=0 "
+            r"cases=12 low-hints=12 aligned-maps=6 occupied-hint=1 fixed-hole=1 deallocated=14$",
+            output, re.MULTILINE)
+        assert complete and int(complete.group(1)) == len(checks)
+        rows = re.findall(
+            rf"^vm-range-allocation nonce={re.escape(nonce)} case=(\d+) api=(allocate|map) "
+            r"hint=([0-9a-f]+) mask=([0-9a-f]+) kr=0 address=([0-9a-f]+) size=(\d+)$",
+            output, re.MULTILINE)
+        assert len(rows) == 12
+        for index, (case, api, hint, mask, address, size) in enumerate(rows):
+            assert int(case) == index
+            assert api == ("allocate" if index < 3 else "map")
+            assert int(hint, 16) in (0x10010000, 0x60010000, 0xf0010000)
+            address, mask, size = int(address, 16), int(mask, 16), int(size)
+            assert mask == (0 if index < 3 else (0, 0xffff, 0x3ffffff)[(index - 3) // 3])
+            assert size == 0x10001 + index
+            assert 0x100000000 <= address < 0x800000000000
+            assert address + ((size + 0xfff) & ~0xfff) <= 0x800000000000
+            assert not address & mask
+    return {"cases": 12, "low_hints": 12, "aligned_maps": 6,
+            "occupied_hint_isolated": True, "fixed_owned_hole": True,
+            "deallocated": 14, "scope": __doc__}
+
+
+if __name__ == "__main__":
+    raise SystemExit(runner.main(
+        here=HERE, sources=("vm_address_range.c",), entrypoint="vm_address_range.py",
+        private=runner.LAB / "arm-workqueue", scope=__doc__, verify_executions=verify))
