@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Genuine local Mach VM ANYWHERE spans in [4 GiB, 2^47), alignment, bytes and owned-hole FIXED placement; measured ARM64 Linux 4 KiB lane only. Maximum-NONE zero-hint guards require real mapped pages, refused protection elevation and correct split/reuse lifetime. Maximum-RW MIG maps must still refuse. REALLOC and other-process VM are outside this probe."""
+"""Genuine local Mach VM ANYWHERE spans in [4 GiB, 2^47), alignment, bytes and owned-hole FIXED placement; measured ARM64 Linux 4 KiB lane only. Maximum-NONE zero-hint guards require real mapped pages, a nonce-bound Linux mapping/read observation of the stopped genuine process, refused protection elevation and correct split/reuse lifetime. Maximum-RW MIG maps must still refuse. REALLOC and other-process VM are outside this probe."""
 import importlib.util
 from pathlib import Path
 import re
@@ -8,9 +8,12 @@ HERE = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("runner", HERE.parent / "arm-cpu-query/probe.py")
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
+OBSERVER = None
 
 
 def verify(executions):
+    assert OBSERVER is not None, "live guard observer not installed"
+    observations = []
     for execution in executions:
         nonce = execution["nonce"]
         output = execution["stdout"]
@@ -44,12 +47,18 @@ def verify(executions):
             assert 0x100000000 <= address < 0x800000000000
             assert address + ((size + 0xfff) & ~0xfff) <= 0x800000000000
             assert not address & mask
+        observations.append(OBSERVER.verified(execution))
     return {"cases": 12, "low_hints": 12, "aligned_maps": 6,
             "occupied_hint_isolated": True, "fixed_owned_hole": True,
-            "maximum_none_guard": True, "deallocated": 15, "scope": __doc__}
+            "guard_permission_observations": observations, "maximum_none_guard": True, "deallocated": 15, "scope": __doc__}
 
 
 if __name__ == "__main__":
+    observer_spec = importlib.util.spec_from_file_location("guard_observer", HERE / "guard_observer.py")
+    observer_module = importlib.util.module_from_spec(observer_spec)
+    observer_spec.loader.exec_module(observer_module)
+    OBSERVER = observer_module.GuardObserver()
+    OBSERVER.install(runner)
     raise SystemExit(runner.main(
         here=HERE, sources=("vm_address_range.c",), entrypoint="vm_address_range.py",
         private=runner.LAB / "arm-workqueue", scope=__doc__, verify_executions=verify))

@@ -4,12 +4,9 @@
 #include <mach/mach.h>
 #include <errno.h>
 #include <signal.h>
-#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <sys/mman.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 /* The pinned iOS SDK deliberately rejects mach_vm.h. These genuine libSystem
  * interfaces use the exact declarations in the matching Mac SDK's MIG header;
@@ -162,39 +159,6 @@ static int fixed_owned_hole(void)
     return ok;
 }
 
-static int guard_read_faults(mach_vm_address_t address)
-{
-    atomic_int *stage = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-        MAP_ANON | MAP_SHARED, -1, 0);
-    if (stage == MAP_FAILED)
-        return 0;
-    atomic_store(stage, 0);
-    pid_t child = fork();
-    if (child == 0) {
-        /* No runtime call lies between the two shared stage stores. A fork
-         * fault leaves 0; a successful read leaves 2, even if _exit faults. */
-        atomic_store(stage, 1);
-        volatile unsigned char value = *(const volatile unsigned char *)(uintptr_t)address;
-        (void)value;
-        atomic_store(stage, 2);
-        _exit(81);
-    }
-    if (child < 0) {
-        munmap(stage, 4096);
-        return 0;
-    }
-    int status = 0;
-    pid_t reaped;
-    do {
-        reaped = waitpid(child, &status, 0);
-    } while (reaped < 0 && errno == EINTR);
-    int observed_stage = atomic_load(stage);
-    int released = munmap(stage, 4096) == 0;
-    return released && observed_stage == 1 && reaped == child
-        && WIFSIGNALED(status)
-        && (WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGBUS);
-}
-
 static int maximum_none_guard(void)
 {
     const mach_vm_size_t page = VM_RANGE_PAGE_MASK + 1;
@@ -217,7 +181,9 @@ static int maximum_none_guard(void)
         mincore((void *)(uintptr_t)address, 3 * page, (char *)resident) == 0);
     if (!ok)
         goto release;
-    ok &= check("guard-none-actual-read-faults", guard_read_faults(address));
+    printf("vm-range-guard-observe nonce=%s address=%llx size=%llu\n",
+        nonce, (unsigned long long)address, (unsigned long long)(3 * page));
+    ok &= check("guard-none-observer-pause", raise(SIGSTOP) == 0);
     errno = 0;
     int rc = mprotect((void *)(uintptr_t)address, page, PROT_READ);
     ok &= check("guard-none-bsd-elevation-refused", rc == -1 && errno == EACCES);
