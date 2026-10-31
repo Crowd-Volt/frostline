@@ -123,8 +123,11 @@ static int finish_chain(mach_port_name_t once,struct client *c,pthread_t t,uint6
  pthread_join(t,NULL);
  return c->kr==KERN_SUCCESS&&c->reply.r.h.msgh_id==REPLY_ID&&c->reply.r.tag==tag;
 }
-#define EXPECT(code,expr,want) do{int got_=(expr);if(got_!=(want)){ \
- printf("workloop-sync-ipc-mismatch nonce=%s step=%d got=%d want=%d\n",nonce,code,got_,want);return code;}}while(0)
+/* Every contract step is evaluated and reported; the first mismatch is the
+ * exit status. Chain setup failures (fixture infrastructure) stop at once. */
+static int first_mismatch,mismatches;
+#define EXPECT(code,expr,want) do{int got_=(expr);if(got_!=(want)){mismatches++;if(!first_mismatch)first_mismatch=code; \
+ printf("workloop-sync-ipc-mismatch nonce=%s step=%d got=%d want=%d\n",nonce,code,got_,want);}}while(0)
 int main(int argc,char **argv){
  if(argc!=3)return 2;nonce=argv[2];setbuf(stdout,NULL);alarm(25);signal(SIGPIPE,SIG_IGN);
  loop=(strtoull(nonce,NULL,16)>>12)|0x400000000ULL;atomic_store(&word,loop);
@@ -168,7 +171,7 @@ int main(int argc,char **argv){
  EXPECT(33,change("chain-touch-enable-only",begin(once,EV_ADD|EV_ENABLE,(uint32_t)WL_SYNC_IPC,w,~0ULL,loop)),EINVAL);
  EXPECT(34,change("chain-touch-stale-visible",begin(once,APP,(uint32_t)WL_SYNC_IPC,w,~0ULL,loop^0x20)),DARWIN_ESTALE);
  EXPECT(35,quiet(),1);
- EXPECT(36,finish_chain(once,&c1,t1,0x11),1);
+ if(!finish_chain(once,&c1,t1,0x11))return 36;
  EXPECT(37,change("end-after-consume",end(once,EV_ADD|EV_DELETE|EV_ENABLE)),0);
  EXPECT(38,change("end-repeat-soft",end(once,EV_ADD|EV_DELETE|EV_ENABLE)),0);
  EXPECT(39,change("delete-missing",end(once,EV_DELETE)),ENOENT);
@@ -182,8 +185,9 @@ int main(int argc,char **argv){
  EXPECT(53,change("chain-reattach",begin(once,APP,APP_F,w,~0ULL,loop)),0);
  EXPECT(54,change("chain-delete",end(once,EV_DELETE)),0);
  EXPECT(55,change("chain-delete-again",end(once,EV_DELETE)),ENOENT);
- EXPECT(56,finish_chain(once,&c2,t2,0x22),1);
+ if(!finish_chain(once,&c2,t2,0x22))return 56;
  EXPECT(57,quiet(),1);
+ if(first_mismatch){printf("workloop-sync-ipc-refused nonce=%s mismatches=%d first=%d\n",nonce,mismatches,first_mismatch);return first_mismatch;}
  printf("workloop-sync-ipc-complete nonce=%s validation=3 debounce=6 refused-rights=5 chain-attach=1 touch=1 "
         "reply-before-end=1 soft-delete=1 ignored-stale-no-knote=1 repeat=1 deliveries=0\n",nonce);
  return 0;
