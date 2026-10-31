@@ -43,6 +43,22 @@ int linux_display_argv(const char *mldr,char *const *args,const char *pid_path) 
  return WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):93;
 }
 
+/* The provider's own second image: same raw clone/execve boundary, no PID
+ * publication. The caller owns waiting and termination. */
+long linux_display_clone_image(const char *mldr,char *const *args) {
+ long child=linux_call(220,17,0,0,0,0);
+ if(child==0){linux_call(221,(long)mldr,(long)args,(long)environ,0,0);linux_call(93,127,0,0,0,0);__builtin_unreachable();}
+ return child;
+}
+int linux_display_wait_image(long child,int kill_first) {
+ if(kill_first)linux_call(129,child,9,0,0,0);
+ int status=0;long waited;
+ do{waited=linux_call(260,child,(long)&status,0,0,0);}while(waited==-4);
+ fprintf(stderr,"linux-display bootstrap-stage image pid=%ld waited=%ld status=%x killed=%d\n",child,waited,status,kill_first);
+ if(waited!=child)return 92;
+ return WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):93;
+}
+
 int linux_display_child(const char *mldr,const char *program,const char *mode) {
  char *args[]={(char *)mldr,(char *)program,(char *)mode,NULL};
  return linux_display_argv(mldr,args,NULL);

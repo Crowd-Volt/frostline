@@ -669,6 +669,19 @@ static void *ca_main(void *unused) {
   raw.h.msgh_remote_port=MACH_PORT_NULL;mach_msg_destroy(&raw.h);
  }
 }
+static int registry_adopted;
+/* A receive right already installed as this task's bootstrap special port
+ * before its libSystem initializers ran (see launcher.c). Adopting it keeps
+ * libxpc's init-time bootstrap pipe pointed at the registry served here. */
+int linux_display_adopt_registry(mach_port_t port) {
+ mach_port_t special=MACH_PORT_NULL;mach_port_type_t type=0;
+ if(framebuffer||registry_adopted||!MACH_PORT_VALID(port))return EINVAL;
+ if(task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&special)||special!=port)return EPROTO;
+ if(mach_port_type(mach_task_self(),port,&type)||!(type&MACH_PORT_TYPE_RECEIVE)||!(type&MACH_PORT_TYPE_SEND))return EPROTO;
+ registry=port;registry_adopted=1;
+ fprintf(stderr,"linux-display registry adopted port=%u type=%x source=pre-initialization-bootstrap\n",port,type);
+ return 0;
+}
 int linux_display_start(const char *path) {
  if(framebuffer)return EALREADY;
  const char *observe=getenv("LINUX_DISPLAY_OBSERVE_FRONTBOARD");
@@ -694,8 +707,10 @@ int linux_display_start(const char *path) {
  framebuffer=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);close(fd);
  if(framebuffer==MAP_FAILED){framebuffer=NULL;return errno;}
  int rc=configure_simulator_screen();if(rc)return rc;
- rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&registry);if(rc)return rc;
- rc=mach_port_insert_right(mach_task_self(),registry,registry,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
+ if(!registry_adopted) {
+  rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&registry);if(rc)return rc;
+  rc=mach_port_insert_right(mach_task_self(),registry,registry,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
+ }
  rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&display);if(rc)return rc;
  rc=mach_port_insert_right(mach_task_self(),display,display,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
  /* A real separately allocated receive/send right pair for the exact
