@@ -553,6 +553,12 @@
       "repo": "src/external/xnu",
       "sha256": "cf666aa87996a6aeb7450d9043fcafe864fdfe11af006811a65a1a82bb1d26d8",
       "reason": "The shim kept one dispatcher thread for every workloop that ever had a request, forever; Darwin workloops hold no thread while idle. A dispatcher with no request for 5s retires under wl_lock when no token is outstanding, clearing request_started so the next request signal wakes the manager to start another; a request claimable at that moment wakes the manager too. Red control workloop_idle_threads on h76 (wl-idle-h76-20261031T205342Z-e0f8bd): 200 workloops left 204 threads after 12s idle. The 0088 manager report adds the retired count."
+    },
+    {
+      "file": "patches/0092-release-unreferenced-workloop-records.patch",
+      "repo": "src/external/xnu",
+      "sha256": "0960b6f7ae0653c50bb918ce59bae0fd8d3522ddad56c6ceca7c0d7a4b24815a",
+      "reason": "The shim's 1024-entry workloop table never released a record. The h77 app (app-h77-N-DNS-20261031T211523Z-5db2d0) created its 1025th distinct workloop at 82s; the thread-request kevent returned ENOSPC and libdispatch trapped in _dispatch_event_loop_poke from dispatch_async ('BUG IN LIBDISPATCH: Unexpected error from kevent', x8=28). XNU frees a dynamic workloop once nothing references it. Release a record under wl_lock when it has no thread request, delivery, owner, dispatcher, synchronous or sync-IPC record and no native kqueue: when its thread request is deleted without a dispatcher, and when its dispatcher retires. Records with a native kqueue keep their pump thread and are not released. Red control workloop_slots on h77 (slots2-h77-20261031T212700Z-78cea0): third wave of live workloops trapped."
     }
   ],
   "source_headers": [
@@ -636,7 +642,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "d9db221c6751deaad15fae0e6523ff551804a597e32bebc45470e30b77b9acd3"
+      "after_sha256": "c71661b7cea2c8fb076ea845f8a9c11ea68b782b4970ebc670f3a07af6709720"
     },
     {
       "repo": "src/external/libpthread",
@@ -1433,6 +1439,40 @@
     "unpassed": [
       "thread-creation failure (0089/0090) not natively provoked by a control; covered only by the app run",
       "unit TasksMax=256 unchanged; app thread demand beyond it remains possible"
+    ],
+    "idle_task_threads_api_gap": "task_threads keeps exited threads listed (h77: 204 after idle although shim retired=200); unpassed Darwin API gap, separate from Linux liveness"
+  },
+  "workloop_slots_contract": {
+    "app_fault": {
+      "run": "app-h77-N-DNS-20261031T211523Z-5db2d0",
+      "seconds": 82.7,
+      "trap": "libdispatch _dispatch_event_loop_poke+1200 Unexpected error from kevent",
+      "err": 28,
+      "dispatchers": 1024,
+      "VmPeak_kB": 6035184,
+      "pids_current_max": 249
+    },
+    "control": {
+      "files": [
+        "workloop_slots.c",
+        "workloop_slots.py"
+      ],
+      "commit": "451c05c5",
+      "red_h77": "slots2-h77-20261031T212700Z-78cea0 receipt 94f1b8bd: waves 0,1 complete, exit -5 in wave 2",
+      "released_variant_h77": "passed (addresses reused; not discriminating)"
+    },
+    "unpassed": [
+      "records with a native kqueue are never released (pump thread holds them)"
     ]
+  },
+  "blocked_fault_direct_contract": {
+    "files": [
+      "blocked_fault.c",
+      "blocked_fault_verdict.py",
+      "blocked_fault.py"
+    ],
+    "commit": "19d0c513",
+    "h77": "bfault-h77-20261031T212613Z-7b4007 receipt e5074a45: raw -11, begin+armed, no handler, verdict passed",
+    "scope": "synchronous blocked fault default action only; fork/spawn child start remain unpassed"
   }
 }

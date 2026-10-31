@@ -1,0 +1,57 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -212,7 +212,7 @@
+ /* Diagnostic only: which call site signalled a request (owner cleared,
+  * thread-request change, delivery end) and how often the global manager
+  * woke without a workloop to start. Read and printed under wl_lock. */
+-static uint64_t wl_signal_sites[3],wl_ready_ups,wl_empty_wakes,wl_wait_failures,wl_dispatchers,wl_retired;
++static uint64_t wl_signal_sites[3],wl_ready_ups,wl_empty_wakes,wl_wait_failures,wl_dispatchers,wl_retired,wl_released;
+ static unsigned wl_empty_reports;
+ /* Call under wl_lock. The global manager only starts bounded per-workloop
+  * dispatchers; it never waits for a user callback while another loop waits. */
+@@ -462,6 +462,17 @@
+     *slot=(struct wl_sync_ipc_record){.used=1,.id=id,.ident=(uint32_t)e->ident,
+         .udata=e->udata};
+     return 0;
++}
++/* Call under wl_lock. XNU frees a dynamic workloop once nothing references it: no thread request,
++ * servicer, owner, registration or synchronous waiter remains. Reuse the record in that state, so
++ * the table bounds the workloops live at once rather than every workloop the process ever created
++ * (the h77 app's 1025th workloop got ENOSPC). A record with a native kqueue keeps its pump thread,
++ * which holds the record, and is not released. */
++static void wl_release_if_unused(struct wl_record *w) {
++    if(w->present || w->pending || w->active || w->owner || w->delivery || w->request_started || w->native_created)return;
++    for(int i=0;i<WL_SYNC_LIMIT;i++)if(wl_sync_notes[i].used && wl_sync_notes[i].id==w->id)return;
++    for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==w->id)return;
++    *w=(struct wl_record){0};wl_released++;
+ }
+ static int wl_change(uint64_t id,struct kevent_qos_s *e,struct wl_sync_record **waiter) {
+     if(e->filter==EVFILT_WORKLOOP && (e->fflags&(NOTE_WL_SYNC_WAIT|NOTE_WL_SYNC_WAKE)))
+@@ -495,7 +506,7 @@
+         if(!w)return ENOSPC;
+         w->present=1;w->enabled=1;
+     }
+-    if(e->flags&EV_DELETE) {w->present=0;w->pending=0;return 0;}
++    if(e->flags&EV_DELETE) {w->present=0;w->pending=0;wl_release_if_unused(w);return 0;}
+     if(e->flags&EV_DISABLE)w->enabled=0;
+     if(e->flags&(EV_ADD|EV_ENABLE))w->enabled=!(e->flags&EV_DISABLE);
+     int qos=w->event.qos;
+@@ -930,6 +941,7 @@
+             if(!__atomic_load_n(&w->request_ready,__ATOMIC_ACQUIRE)) {
+                 w->request_started=0;wl_retired++;
+                 if(w->present && w->enabled && w->pending && !w->active && !w->owner)sem_up(&wl_ready);
++                else wl_release_if_unused(w);
+                 os_unfair_lock_unlock(&wl_lock);
+                 return NULL;
+             }
+@@ -953,8 +965,8 @@
+ static void wl_report_manager(const char *reason) {
+     if(wl_empty_reports>=16)return;
+     wl_empty_reports++;
+-    __simple_fprintf(2,"darling: wl-pump reason=%s empty-wakes=%llu wait-failures=%llu dispatchers=%llu retired=%llu ready=%d ready-ups=%llu signals=%llu,%llu,%llu\n",
+-        reason,(unsigned long long)wl_empty_wakes,(unsigned long long)wl_wait_failures,(unsigned long long)wl_dispatchers,(unsigned long long)wl_retired,
++    __simple_fprintf(2,"darling: wl-pump reason=%s empty-wakes=%llu wait-failures=%llu dispatchers=%llu retired=%llu released=%llu ready=%d ready-ups=%llu signals=%llu,%llu,%llu\n",
++        reason,(unsigned long long)wl_empty_wakes,(unsigned long long)wl_wait_failures,(unsigned long long)wl_dispatchers,(unsigned long long)wl_retired,(unsigned long long)wl_released,
+         __atomic_load_n(&wl_ready,__ATOMIC_RELAXED),(unsigned long long)wl_ready_ups,
+         (unsigned long long)wl_signal_sites[0],(unsigned long long)wl_signal_sites[1],(unsigned long long)wl_signal_sites[2]);
+     /* Only records that can still ask for a dispatcher, at most 32 lines. */
