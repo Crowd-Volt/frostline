@@ -2,14 +2,18 @@
  * No fabricated mappings or Swift/library patches. The bounded runner owns
  * compilation/execution against an explicitly pinned emulation core. */
 #include <mach/mach.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/mman.h>
 
 /* The pinned iOS SDK deliberately rejects mach_vm.h. These genuine libSystem
  * interfaces use the exact declarations in the matching Mac SDK's MIG header;
  * strict linking and the real runtime remain the authority for availability. */
 extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
 extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);
+extern kern_return_t mach_vm_protect(vm_map_t, mach_vm_address_t, mach_vm_size_t,
+        boolean_t, vm_prot_t);
 extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t *, mach_vm_size_t,
         mach_vm_offset_t, int, mem_entry_name_port_t, memory_object_offset_t,
         boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
@@ -154,6 +158,81 @@ static int fixed_owned_hole(void)
     return ok;
 }
 
+static int maximum_none_guard(void)
+{
+    const mach_vm_size_t page = VM_RANGE_PAGE_MASK + 1;
+    mach_vm_address_t address = 0;
+    unsigned char resident[3] = {0};
+    kern_return_t kr = mach_vm_map(mach_task_self(), &address, 3 * page, 0,
+        VM_FLAGS_ANYWHERE, MACH_PORT_NULL, 0, FALSE, VM_PROT_NONE,
+        VM_PROT_NONE, VM_INHERIT_DEFAULT);
+    printf("vm-range-guard nonce=%s kr=%d address=%llx size=%llu\n",
+        nonce, kr, (unsigned long long)address, (unsigned long long)(3 * page));
+    if (!check("guard-none-real-reservation", kr == KERN_SUCCESS))
+        return 0;
+    int ok = check("guard-none-whole-range", address >= VM_LOW
+        && address < VM_LIMIT && 3 * page <= VM_LIMIT - address);
+    if (!ok)
+        goto release;
+    /* mincore distinguishes a real inaccessible mapping from a success reply
+     * naming an unmapped hole. It neither reads nor writes the guard pages. */
+    ok &= check("guard-none-pages-mapped",
+        mincore((void *)(uintptr_t)address, 3 * page, (char *)resident) == 0);
+    errno = 0;
+    int rc = mprotect((void *)(uintptr_t)address, page, PROT_READ);
+    ok &= check("guard-none-bsd-elevation-refused", rc == -1 && errno == EACCES);
+    ok &= check("guard-none-mach-elevation-refused", mach_vm_protect(
+        mach_task_self(), address, page, FALSE, VM_PROT_READ) == KERN_PROTECTION_FAILURE);
+    ok &= check("guard-none-maximum-elevation-refused", mach_vm_protect(
+        mach_task_self(), address, page, TRUE, VM_PROT_READ) == KERN_PROTECTION_FAILURE);
+    ok &= check("guard-none-protection-remains-allowed", mach_vm_protect(
+        mach_task_self(), address, 3 * page, FALSE, VM_PROT_NONE) == KERN_SUCCESS);
+    if (!ok)
+        goto release;
+    ok &= check("guard-none-release-owned-middle", mach_vm_deallocate(
+        mach_task_self(), address + page, page) == KERN_SUCCESS);
+    if (!ok)
+        goto release;
+    mach_vm_address_t middle = address + page;
+    kr = mach_vm_allocate(mach_task_self(), &middle, page, VM_FLAGS_FIXED);
+    ok &= check("guard-none-reuse-owned-middle",
+        kr == KERN_SUCCESS && middle == address + page);
+    if (!ok) {
+        if (kr == KERN_SUCCESS && middle != address + page)
+            check("guard-none-release-misplaced-middle", mach_vm_deallocate(
+                mach_task_self(), middle, page) == KERN_SUCCESS);
+        goto release;
+    }
+    volatile unsigned char *bytes = (void *)(uintptr_t)middle;
+    bytes[0] = 0x62;
+    ok &= check("guard-none-reuse-has-no-stale-maximum", mprotect(
+        (void *)(uintptr_t)middle, page, PROT_READ) == 0
+        && mprotect((void *)(uintptr_t)middle, page, PROT_READ | PROT_WRITE) == 0);
+    if (!ok)
+        goto release;
+    bytes[page - 1] = 0xb4;
+    errno = 0;
+    rc = mprotect((void *)(uintptr_t)middle, 2 * page, PROT_READ);
+    ok &= check("guard-none-cross-vma-elevation-refused", rc == -1 && errno == EACCES);
+    /* A refusal must leave the ordinary first page writable too. */
+    bytes[0] = 0xa5;
+    ok &= check("guard-none-refusal-does-not-partially-protect",
+        bytes[0] == 0xa5 && bytes[page - 1] == 0xb4);
+    errno = 0;
+    rc = mprotect((void *)(uintptr_t)address, page, PROT_WRITE);
+    ok &= check("guard-none-left-fragment-retains-maximum", rc == -1 && errno == EACCES);
+    errno = 0;
+    rc = mprotect((void *)(uintptr_t)(address + 2 * page), page, PROT_READ);
+    ok &= check("guard-none-right-fragment-retains-maximum", rc == -1 && errno == EACCES);
+release:
+    if (check("guard-none-release-entire-owned-fixture", mach_vm_deallocate(
+            mach_task_self(), address, 3 * page) == KERN_SUCCESS))
+        ++deallocated;
+    else
+        ok = 0;
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3)
@@ -164,7 +243,7 @@ int main(int argc, char **argv)
         UINT64_C(0x10010000), UINT64_C(0x60010000), UINT64_C(0xf0010000)
     };
     const mach_vm_offset_t masks[] = {0, UINT64_C(0xffff), UINT64_C(0x3ffffff)};
-    unsigned cases = 0, aligned_maps = 0, occupied_hint = 0, fixed_hole = 0;
+    unsigned cases = 0, aligned_maps = 0, occupied_hint = 0, fixed_hole = 0, guard_none = 0;
     for (unsigned i = 0; i < CASES; ++i) {
         int allocate = i < 3;
         mach_vm_address_t hint = hints[i % 3], address = hint;
@@ -200,6 +279,9 @@ int main(int argc, char **argv)
     if (!fixed_owned_hole())
         goto cleanup;
     fixed_hole = 1;
+    if (!maximum_none_guard())
+        goto cleanup;
+    guard_none = 1;
     {
         mach_vm_address_t address = hints[0];
         kern_return_t kr = mach_vm_allocate(mach_task_self(), &address,
@@ -210,8 +292,8 @@ int main(int argc, char **argv)
         check("overflow-mask-refused", kr != KERN_SUCCESS && address == hints[0]);
     }
     {
-        /* The public wrapper takes MIG for a non-default maximum. That path
-         * is not implemented: it must refuse, never echo a success hint. */
+        /* The public wrapper takes MIG for maximum RW. That case remains
+         * unsupported: it must refuse, never echo a success hint. */
         mach_vm_address_t address = hints[0];
         kern_return_t kr = mach_vm_map(mach_task_self(), &address, UINT64_C(0x10001),
             0, VM_FLAGS_ANYWHERE, MACH_PORT_NULL, 0, FALSE,
@@ -231,8 +313,8 @@ cleanup:
             ++deallocated;
     }
     printf("vm-range-complete nonce=%s checks=%u failed=%u cases=%u low-hints=%u "
-        "aligned-maps=%u occupied-hint=%u fixed-hole=%u deallocated=%u\n",
+        "aligned-maps=%u occupied-hint=%u fixed-hole=%u guard-none=%u deallocated=%u\n",
         nonce, checks, failed, cases, cases, aligned_maps, occupied_hint,
-        fixed_hole, deallocated);
+        fixed_hole, guard_none, deallocated);
     return failed ? 3 : 0;
 }

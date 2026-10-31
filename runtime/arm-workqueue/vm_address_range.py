@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Genuine local Mach VM ANYWHERE spans in [4 GiB, 2^47), alignment, bytes and owned-hole FIXED placement; measured ARM64 Linux 4 KiB lane only. Positive anonymous maps use the supported maximum-ALL trap with current RW. The unimplemented non-default-maximum MIG path must refuse. REALLOC and other-process VM are outside this probe."""
+"""Genuine local Mach VM ANYWHERE spans in [4 GiB, 2^47), alignment, bytes and owned-hole FIXED placement; measured ARM64 Linux 4 KiB lane only. Maximum-NONE guards require real mapped pages, refused protection elevation and correct split/reuse lifetime. Maximum-RW MIG maps must still refuse. REALLOC and other-process VM are outside this probe."""
 import importlib.util
 from pathlib import Path
 import re
@@ -19,11 +19,14 @@ def verify(executions):
         assert checks and all(value == "1" for value in checks)
         complete = re.search(
             rf"^vm-range-complete nonce={re.escape(nonce)} checks=(\d+) failed=0 "
-            r"cases=12 low-hints=12 aligned-maps=6 occupied-hint=1 fixed-hole=1 deallocated=14$",
+            r"cases=12 low-hints=12 aligned-maps=6 occupied-hint=1 fixed-hole=1 guard-none=1 deallocated=15$",
             output, re.MULTILINE)
         assert complete and int(complete.group(1)) == len(checks)
         assert re.search(rf"^vm-range-unsupported-map nonce={re.escape(nonce)} "
                          r"max=3 kr=46 address=10010000$", output, re.MULTILINE)
+        guard = re.search(rf"^vm-range-guard nonce={re.escape(nonce)} "
+                          r"kr=0 address=([0-9a-f]+) size=12288$", output, re.MULTILINE)
+        assert guard and 0x100000000 <= int(guard.group(1), 16) <= 0x800000000000 - 12288
         rows = re.findall(
             rf"^vm-range-allocation nonce={re.escape(nonce)} case=(\d+) api=(allocate|map) "
             r"hint=([0-9a-f]+) mask=([0-9a-f]+) kr=0 address=([0-9a-f]+) size=(\d+)$",
@@ -41,7 +44,7 @@ def verify(executions):
             assert not address & mask
     return {"cases": 12, "low_hints": 12, "aligned_maps": 6,
             "occupied_hint_isolated": True, "fixed_owned_hole": True,
-            "deallocated": 14, "scope": __doc__}
+            "maximum_none_guard": True, "deallocated": 15, "scope": __doc__}
 
 
 if __name__ == "__main__":
