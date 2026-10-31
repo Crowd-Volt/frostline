@@ -1,0 +1,62 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
+@@ -22,6 +22,7 @@
+ static int do_iflist(void* old, unsigned long* oldlen);
+ 
+ #define LINUX_SIOCGIFCONF 0x8912
++#define LINUX_SIOCGIFFLAGS 0x8913
+ #define LINUX_SIOCGIFHWADDR 0x8927
+ #define LINUX_SIOCGIFBRDADDR 0x8919
+ #define LINUX_SIOCGIFNETMASK 0x891b
+@@ -92,6 +93,37 @@
+ 	return (number + (sizeof(uint32_t) - 1)) & ~(sizeof(uint32_t) - 1);
+ }
+ 
++/* SIOCGIFFLAGS returns Linux's 16-bit flag set, not the Darwin bit set.
++ * Only flags with the same meaning are exported. In particular, Linux
++ * MASTER/SLAVE/PORTSEL/AUTOMEDIA/DYNAMIC are not Darwin OACTIVE/SIMPLEX/LINKn,
++ * and Linux MULTICAST is 0x1000 rather than Darwin's 0x8000. This does not
++ * expand the existing bounded, IPv4-only inventory or its synthetic indices. */
++static unsigned int linux_if_flags_to_bsd(unsigned short flags) {
++	static const struct {
++		unsigned short linux_flag;
++		unsigned int bsd_flag;
++	} mapping[] = {
++		{ 0x0001, IFF_UP },          /* Linux IFF_UP */
++		{ 0x0002, IFF_BROADCAST },   /* Linux IFF_BROADCAST */
++		{ 0x0004, IFF_DEBUG },       /* Linux IFF_DEBUG */
++		{ 0x0008, IFF_LOOPBACK },    /* Linux IFF_LOOPBACK */
++		{ 0x0010, IFF_POINTOPOINT }, /* Linux IFF_POINTOPOINT */
++		{ 0x0020, IFF_NOTRAILERS },  /* Linux IFF_NOTRAILERS */
++		{ 0x0040, IFF_RUNNING },     /* Linux IFF_RUNNING */
++		{ 0x0080, IFF_NOARP },       /* Linux IFF_NOARP */
++		{ 0x0100, IFF_PROMISC },     /* Linux IFF_PROMISC */
++		{ 0x0200, IFF_ALLMULTI },    /* Linux IFF_ALLMULTI */
++		{ 0x1000, IFF_MULTICAST },   /* Linux IFF_MULTICAST */
++	};
++	unsigned int result = 0;
++
++	for (size_t i = 0; i < sizeof(mapping) / sizeof(mapping[0]); i++) {
++		if (flags & mapping[i].linux_flag)
++			result |= mapping[i].bsd_flag;
++	}
++	return result;
++}
++
+ static int do_iflist(void* old, unsigned long* oldlen) {
+ 	// we only do IPv4 addresses for now
+ 	int tmp_sock;
+@@ -144,6 +176,13 @@
+ 
+ 			memcpy(dl->sdl_data, curr->lifr_name, name_len);
+ 
++			// Query the live flags; a failed query must not become invented state.
++			memset(&tmp, 0, sizeof(tmp));
++			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
++			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFFLAGS, &tmp)) < 0)
++				goto out;
++			ifm->ifm_flags = linux_if_flags_to_bsd((unsigned short)tmp.lifr_flags);
++
+ 			// grab the MAC
+ 			memcpy(tmp.lifr_name, curr->lifr_name, sizeof(curr->lifr_name));
+ 			if ((status = __real_ioctl(tmp_sock, LINUX_SIOCGIFHWADDR, &tmp)) < 0)

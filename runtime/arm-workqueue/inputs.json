@@ -445,6 +445,12 @@
       "repo": "src/external/xnu",
       "sha256": "e6429a68c97920be127901e89f15e78764bb788e3da16bde9eaa4432558bdbac",
       "reason": "The actual app returns ENOSPC on a supported 0x111 workloop request. Fresh h61 consumer controls prove 256 same-ID reuse rounds succeed but the 128th distinct ID refuses with an attributed ENOSPC, without extra dispatcher threads. Raise the finite process-lifetime ID pool from 128 to 1024; preserve callback, ownership, errno and refusal semantics. Request deletion is not claimed to destroy a dynamic workloop."
+    },
+    {
+      "file": "patches/0074-report-actual-Linux-interface-flags-in-Darwin-route-snapshots.patch",
+      "repo": "src/external/xnu",
+      "sha256": "61a57b5b7d4acf1581fcfdbe7087cafeff3f76c65c57b84ab62a321ac0dc76d5",
+      "reason": "Genuine Darwin getifaddrs reports every interface with flags0 while contemporaneous Linux SIOCGIFFLAGS reports live UP/LOOPBACK/BROADCAST/RUNNING/MULTICAST state. Query real host flags, propagate ioctl failure and explicitly translate only equivalent Linux/Darwin bits; do not invent availability or broaden interface inventory."
     }
   ],
   "source_headers": [
@@ -781,6 +787,12 @@
       "path": "darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h",
       "before_sha256": "e45fe407800c44f7cae521cede9a02b5db190d56db2f439e4dd7dfd9792284d8",
       "after_sha256": "3c04d49b3823df5d3fa63a7777c7c522ec11425cbb5b9aa369e22f6ce893c36f"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c",
+      "before_sha256": "41cb8aca3f82c28c3171bb569fee91f532fbb28898651f7f095f675efcc80b24",
+      "after_sha256": "55af63245f19d3ede3a48a85aba0ba2c4228433438ccfa0a0e037816710a5c41"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden.",
@@ -938,6 +950,17 @@
       "worker scalability",
       "Darwin scheduling/QoS parity",
       "actual app UI/JS/interaction"
+    ]
+  },
+  "network_interface_flags_contract": {
+    "source": "Actual Linux SIOCGIFFLAGS on each existing IPv4 inventory entry; failures remain errors.",
+    "mapping": "Eleven equivalent flags only; Linux MULTICAST0x1000 maps to Darwin0x8000; unrelated MASTER/SLAVE/PORTSEL/AUTOMEDIA/DYNAMIC bits are not exported as Darwin meanings.",
+    "native_baseline": "h62: genuine pinned libsystem_info getifaddrs reports lo/eth0/docker0/tailscale0 flags0; numeric resolution with all five tested flag combinations and direct loopback HTTP pass; NSURLSession remains -1003.",
+    "native_repair_qualification": "Pending fresh build and comparison with contemporaneous Linux flags by interface name.",
+    "limits": [
+      "Existing five-entry IPv4 inventory and synthetic indices unchanged.",
+      "NET_RT_IFLIST2 and IPv6 interface inventory remain unsupported.",
+      "No claim this independently fixes NSURLSession, DNS, routing, app startup or network parity."
     ]
   }
 }
