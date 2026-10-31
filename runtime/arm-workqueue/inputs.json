@@ -427,6 +427,12 @@
       "repo": "src/external/xnu",
       "sha256": "21bc1f1572c61135026d97b7e80197f141218afcfc90735021f3a19d6f2913a3",
       "reason": "Measured real Swift class single-payload Optional operations reserve the low 4 GiB as extra inhabitants; accept ordinary local ARM64 Mach VM ANYWHERE allocations only when the entire page-rounded span is in [4 GiB, 2^47). Use the existing no-replace arena for rejected Linux placements in both initial and oversized alignment mmap paths, atomically reserve arena spans, and refuse overflow/failed trims. FIXED and VM_MEMORY_REALLOC remain outside this 4 KiB lane policy."
+    },
+    {
+      "file": "patches/0071-refuse-unimplemented-public-Mach-VM-map-instead-of-false-success.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "890dcd607d4d1301206a52639f8d0f5a8407e16eb65b6b7f4f0c9ab741d972b0",
+      "reason": "Public mach_vm_map with non-default maximum protection takes the genuine MIG path. Its existing stub returned KERN_SUCCESS without allocating or changing the hint. Return KERN_NOT_SUPPORTED until mapping and protection semantics are implemented; do not widen the user wrapper fast-path guard."
     }
   ],
   "source_headers": [
@@ -721,6 +727,12 @@
       "path": "src/linux/timer.c",
       "before_sha256": "96e6c5ed52e9a0a1fab4b6d20ac91d5ef3cba1b7e4200ec60715f867a3a2ea82",
       "after_sha256": "0cf7fec1eca43a55b5aa7e3b58ede50bc212574e8e2cbcb8f9a6e4082945cbb0"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/src/memory.c",
+      "before_sha256": "e07ec8edbb1b7dae248fa9b11a3d7e03a55f0162be01b52f05bcaaea4efff70a",
+      "after_sha256": "a8b3617ea237d5046453ede3a4427f1adc4e115afdc90e610de9272bb6a7e286"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden.",
@@ -803,7 +815,7 @@
     "reference": "Pinned XNU bsd/kern/kern_event.c kevent_workq_internal / kevent_internal registration error copyout."
   },
   "arm64_mach_vm_anywhere_contract": {
-    "scope": "Current-task ordinary ARM64 Mach VM ANYWHERE allocations in the measured Linux 4 KiB lane; FIXED, VM_MEMORY_REALLOC and other-task VM retain prior behavior and are unqualified here.",
+    "scope": "Current-task ordinary ARM64 Mach VM ANYWHERE fast trap in the measured Linux 4 KiB lane, used by mach_vm_allocate and anonymous mach_vm_map with maximum ALL and default inheritance. Current protection stays as requested. Non-default-maximum public maps take MIG and are explicitly unsupported; FIXED, REALLOC and other-task VM range parity remain outside this policy.",
     "range": "The entire page-rounded allocation must fit in [0x100000000, 0x800000000000); this applies to the first mmap and the oversized alignment retry.",
     "ownership": "Rejected Linux placements are unmapped; fallback spans are reserved with atomic compare-exchange and acquired only through the existing kernel no-replace primitive. No MAP_FIXED replacement is introduced.",
     "refusals": "Overflow, non-contiguous alignment masks, exhausted range, failed mapping or failed trimming return errors before publishing an allocation.",
@@ -819,9 +831,22 @@
       "failed_check": "whole-page-rounded-range"
     },
     "unpassed": [
-      "Fresh core build and native green required; source-only checks grant no execution credit.",
+      "0070 native range/alignment/read/write/owned-fixed/overflow checks passed on h57; full fixture still failed the newly measured false-success MIG refusal. Fresh0071 core and complete green required.",
       "No claim about 16 KiB or 64 KiB host pages.",
       "FIXED/REALLOC and other-task Mach VM behavior are outside this range policy."
-    ]
+    ],
+    "unimplemented_public_map": "Server mach_vm_map_external now returns KERN_NOT_SUPPORTED without reporting a mapping or updating the address. The public wrapper fast-path guard is unchanged; no max-protection requirement is silently discarded.",
+    "h57_native_evidence": {
+      "core_sha256": "5ba728bd2bcb807f093a70e1cf4d842a25a20d19c467bbc2c9999f81dab31e71",
+      "run": "/run/user/1000/ios-linux-lab-1000/arm-workqueue/r/20261031T024301Z-4eb7cb",
+      "result_sha256": "c461489fceb16b34bd70e6e51b35c99de6707f7ab8d3ea20f8eb5f439f424759",
+      "exit": 3,
+      "checks_passed": 127,
+      "checks_failed": 1,
+      "positive_cases": 12,
+      "aligned_maps": 6,
+      "deallocations": 14,
+      "sole_failure": "unimplemented-mig-map-refuses-without-false-success: old stub returned0 with hint0x10010000 unchanged"
+    }
   }
 }
