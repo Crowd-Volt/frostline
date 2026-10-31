@@ -1,0 +1,14 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -158,7 +158,10 @@
+ #ifndef VARIANT_DYLD
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+-#define WL_LIMIT 128
++/* Stable per-process workloop IDs: a deleted request note does not retire
++ * the dynamic workloop record. Keep a finite pool large enough for the real
++ * app workload; this is capacity, not reclamation or scheduler parity. */
++#define WL_LIMIT 1024
+ #define WL_FLAGS (KEVENT_FLAG_WORKLOOP|KEVENT_FLAG_IMMEDIATE|KEVENT_FLAG_ERROR_EVENTS)
+ #ifndef KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST
+ #define KEVENT_FLAG_DYNAMIC_KQ_MUST_EXIST 0x020000

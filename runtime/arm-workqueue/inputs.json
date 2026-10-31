@@ -439,6 +439,12 @@
       "repo": ".",
       "sha256": "dce4633bba55c044caf4df009b34dfa29fb3e55ad16bdd863d1b49eb47510d85",
       "reason": "Support only the captured public current-task ARM64 anonymous ANYWHERE zero-hint, mask-zero, offset-zero, no-copy, current/max-NONE, default-inheritance guard reservation. Reuse the unchanged 0070 bounded allocator inside a distinct native transaction. Kernel VMA names carry maximum-NONE lifetime; shared mldr hooks block signals and serialize creation/protect/remap, check every intersecting VMA before elevation, refuse named-source mremap, and recover gate ownership after fork. Direct MIG, nonzero-hint maximum-NONE and maximum-RW maps remain refused."
+    },
+    {
+      "file": "patches/0073-expand-bounded-distinct-workloop-id-capacity.patch",
+      "repo": "src/external/xnu",
+      "sha256": "e6429a68c97920be127901e89f15e78764bb788e3da16bde9eaa4432558bdbac",
+      "reason": "The actual app returns ENOSPC on a supported 0x111 workloop request. Fresh h61 consumer controls prove 256 same-ID reuse rounds succeed but the 128th distinct ID refuses with an attributed ENOSPC, without extra dispatcher threads. Raise the finite process-lifetime ID pool from 128 to 1024; preserve callback, ownership, errno and refusal semantics. Request deletion is not claimed to destroy a dynamic workloop."
     }
   ],
   "source_headers": [
@@ -522,7 +528,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "2b558af774ccf02d7840ce77babc113b7fc16cc21ed037849975be8e519a910b"
+      "after_sha256": "3d9f5807aaffff229ca405090b81c868f554cef232eab75b29306622fc0a0a37"
     },
     {
       "repo": "src/external/libpthread",
@@ -911,5 +917,27 @@
       },
       "qualification": "This source catalog grants no execution credit. Acceptance requires fresh native-helper and complete genuine VM/API/core gate receipts."
     }
+  },
+  "workloop_id_capacity_contract": {
+    "records": 1024,
+    "lifetime": "Process lifetime; no dynamic-workloop destruction or record reclamation claim. Native note and worker resource bounds remain unchanged.",
+    "test": "workloop_capacity.py",
+    "required_distinct_ids": 256,
+    "same_id_reuse_rounds": 256,
+    "source_red": {
+      "core": "wq-h61",
+      "result_sha256": "e0cb0f1769895e6b8247cd145a811296c28d9fda4483af1b202ec7557a1a15be",
+      "distinct_index": 127,
+      "original_errno": 28,
+      "original_input_flags": 9,
+      "input_unchanged": true
+    },
+    "unpassed": [
+      "unbounded workloop IDs",
+      "record reclamation",
+      "worker scalability",
+      "Darwin scheduling/QoS parity",
+      "actual app UI/JS/interaction"
+    ]
   }
 }
