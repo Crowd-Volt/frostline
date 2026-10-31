@@ -107,6 +107,40 @@ static int ca_enumeration_probe(void) {
  mach_port_deallocate(mach_task_self(),port);
  printf("display-ca-enum-complete replies=2 genuine=1 refusals=3 ui-credit=0\n");return 0;
 }
+static int ca_unsigned_getter(id object,SEL selector,uint64_t *value) {
+ Method method=object?class_getInstanceMethod(object_getClass(object),selector):NULL;
+ char *type=method?method_copyReturnType(method):NULL;
+ int valid=type&&method_getNumberOfArguments(method)==2;
+ if(valid&&type[0]=='Q')*value=((unsigned long long(*)(id,SEL))objc_msgSend)(object,selector);
+ else if(valid&&type[0]=='I')*value=((unsigned int(*)(id,SEL))objc_msgSend)(object,selector);
+ else valid=0;
+ free(type);return valid;
+}
+static int ca_mode_probe(void) {
+ int rc=ca_enumeration_probe();if(rc)return rc;
+ Class displayClass=objc_getClass("CADisplay");
+ id display=displayClass?ca_object_getter((id)displayClass,@selector(mainDisplay)):nil;
+ id mode=display?ca_object_getter(display,@selector(currentMode)):nil;
+ uint64_t width=0,height=0,scale=0,bits=0;
+ if(!mode||!ca_unsigned_getter(mode,@selector(width),&width)||
+    !ca_unsigned_getter(mode,@selector(height),&height)||
+    !ca_unsigned_getter(mode,@selector(preferredScale),&scale)||
+    !ca_unsigned_getter(mode,@selector(internalRepresentation),&bits))return 60;
+ Method boundsMethod=class_getInstanceMethod(object_getClass(display),@selector(bounds));
+ char *type=boundsMethod?method_copyReturnType(boundsMethod):NULL;
+ BOOL signature=type&&!strcmp(type,"{CGRect={CGPoint=dd}{CGSize=dd}}")&&method_getNumberOfArguments(boundsMethod)==2;free(type);
+ if(!signature)return 61;
+ CGRect bounds=((CGRect(*)(id,SEL))objc_msgSend)(display,@selector(bounds));
+ BOOL valid=width==320&&height==640&&scale==1&&bits==UINT64_C(0x1087800000a00140)&&CGRectEqualToRect(bounds,CGRectMake(0,0,320,640));
+ printf("display-ca-mode width=%llu height=%llu scale=%llu bits=%llx bounds=%g,%g,%g,%g valid=%d nominal-hz=60 frame-clock-qualified=0\n",(unsigned long long)width,(unsigned long long)height,(unsigned long long)scale,(unsigned long long)bits,bounds.origin.x,bounds.origin.y,bounds.size.width,bounds.size.height,(int)valid);
+ if(!valid)return 62;
+ UIScreen *screen=UIScreen.mainScreen;
+ CGRect actual=screen.bounds,native=screen.nativeBounds;
+ valid=screen&&CGRectEqualToRect(actual,CGRectMake(0,0,320,640))&&CGRectEqualToRect(native,CGRectMake(0,0,320,640))&&screen.scale==1&&screen.nativeScale==1;
+ printf("display-ca-uikit bounds=%g,%g,%g,%g native=%g,%g,%g,%g scale=%g native-scale=%g valid=%d\n",actual.origin.x,actual.origin.y,actual.size.width,actual.size.height,native.origin.x,native.origin.y,native.size.width,native.size.height,screen.scale,screen.nativeScale,(int)valid);
+ if(!valid)return 63;
+ printf("display-ca-mode-complete genuine=1 uikit-geometry=1 rendered-frame=0 input=0 frame-clock=0\n");return 0;
+}
 int main(int argc,char **argv) {
  setbuf(stdout,NULL);setbuf(stderr,NULL);
  @autoreleasepool {
@@ -124,6 +158,7 @@ int main(int argc,char **argv) {
   int trc=mach_port_type(mach_task_self(),kernel_bootstrap,&type);
   printf("display-client-start pid=%d ppid=%d argc=%d bootstrap-global=%u kernel=%u get-rc=%d type-rc=%d type=%x\n",getpid(),getppid(),argc,bootstrap_port,kernel_bootstrap,brc,trc,type);
   if(argc==2&&!strcmp(argv[1],"--ca-enumeration-client"))return ca_enumeration_probe();
+  if(argc==2&&!strcmp(argv[1],"--ca-mode-client"))return ca_mode_probe();
   if(argc==2&&!strcmp(argv[1],"--workloop-cross-client"))return linux_display_workloop_cross_probe();
   if(argc==2&&!strcmp(argv[1],"--workloop-sync-client"))return linux_display_workloop_probe();
   if(argc==2&&!strcmp(argv[1],"--xpc-async-lifecycle-client"))return linux_display_xpc_lifecycle_probe();

@@ -20,6 +20,7 @@
 #include "bootstrap_wire.h"
 #define CA_DISPLAY_WIRE_MACH
 #include "ca_display_wire.h"
+#include "ca_display_info.h"
 extern mach_port_t bootstrap_port;
 extern xpc_object_t xpc_pipe_create_reply_from_port(mach_port_t);
 extern int xpc_pipe_routine_reply(xpc_object_t);
@@ -34,6 +35,8 @@ static pthread_t registry_thread, display_thread, ca_thread;
 static vm_address_t ca_ool_page;
 static unsigned char ca_ool_canonical[CA_BPLIST_MAX];
 static mach_msg_size_t ca_ool_len;
+static struct ca_display_info_resource ca_mode_resource;
+static char ca_display_uuid[37];
 static void die(const char *name, int rc) {
  fprintf(stderr,"linux-display fatal %s=%d\n",name,rc);fflush(stderr);_exit(90);
 }
@@ -137,17 +140,42 @@ static int ca_prepare_display_blob(void) {
  fprintf(stderr,"linux-display ca-bplist bytes=%zu page=%p verified=1\n",n,(void *)(uintptr_t)page);
  return 0;
 }
+static int ca_prepare_display_mode(void) {
+ int page_size=getpagesize();if(page_size<4096)return EINVAL;
+ vm_address_t page=0;
+ kern_return_t rc=vm_allocate(mach_task_self(),&page,(vm_size_t)page_size,VM_FLAGS_ANYWHERE);
+ if(rc)return (int)rc;
+ uint64_t mode=ca_display_info_mode(width,height);if(!mode)return EINVAL;
+ ca_display_info_put64((unsigned char *)(uintptr_t)page,mode);
+ /* This namespace owns one display. Assign its identity from the provider
+  * process and resource id; it is not an Apple hardware/device identifier. */
+ snprintf(ca_display_uuid,sizeof(ca_display_uuid),"%08x-0000-4000-8000-%012x",(unsigned)getpid(),CA_DISPLAY_ID);
+ static const char product[]="Linux software framebuffer";
+ ca_mode_resource=(struct ca_display_info_resource){
+  .width=width,.height=height,.scale=scale,.display_id=CA_DISPLAY_ID,.provider_pid=(uint32_t)getpid(),
+  .modes_address=page,.modes_allocation_bytes=(size_t)page_size,.page_size=(size_t)page_size,
+  .uuid={ca_display_uuid,sizeof(ca_display_uuid)},.container_id={ca_display_uuid,sizeof(ca_display_uuid)},
+  .product_name={product,sizeof(product)}
+ };
+ memcpy(ca_mode_resource.ndr,&NDR_record,sizeof(NDR_record_t));
+ unsigned char proof[CA_DISPLAY_INFO_MAX_REPLY_SIZE];size_t fixed=0;
+ if(!ca_display_info_encode(proof,sizeof(proof),&ca_mode_resource,&fixed))return EINVAL;
+ FILE *f=fopen("/frames/ca-mode.bin","wbx");if(!f)return errno;
+ if(fwrite((void *)(uintptr_t)page,1,8,f)!=8||fclose(f))return EIO;
+ fprintf(stderr,"linux-display ca-mode id=%u uuid=%s page=%p allocated=%d mode=%llx framebuffer=%ux%u scale=%u nominal-hz=%u frame-clock-qualified=0\n",CA_DISPLAY_ID,ca_display_uuid,(void *)(uintptr_t)page,page_size,(unsigned long long)mode,width,height,scale,CA_DISPLAY_INFO_NOMINAL_HZ);
+ return 0;
+}
 /* com.apple.CARenderServer responder: a real separately allocated receive
  * right with its own bounded thread, distinct from the BKS endpoint above.
  * The validation ladder mirrors the pinned __XGetDisplays exactly: complex
  * bit, exact 36-byte size, format-0 trailer type and a trailer larger than
  * 0x1f, then the scalar arg (the pinned client always sends zero; the pinned
  * server answers any other value with RetCode 5). The NDR equality check is
- * an extra strict gate on top. Every failure, and every request id other
- * than CASGetDisplays — including GetDisplayInfo 0x9d28, whose full modeset
- * reply is not implemented — gets a genuine mig_reply_error_t with the
- * proper reply id, NDR and a nonzero RetCode. No fabricated mode data, no
- * zero-filled success, is ever returned. */
+ * an extra strict gate on top. GetDisplayInfo describes this allocated
+ * software framebuffer and retained mode page. Optional resources are absent
+ * through the pinned server's null paths; opaque metadata remains experimental
+ * defaults. All other operations return real errors. This advertises no
+ * render submission, frame-clock, input or UIKit acceptance qualification. */
 static void *ca_main(void *unused) {
  (void)unused;unsigned request_index=0;
  for(;;) {
@@ -173,11 +201,16 @@ static void *ca_main(void *unused) {
   uint32_t id=(uint32_t)raw.h.msgh_id,arg=0;
   int ndr_ok=raw.h.msgh_size>=CA_GETDISPLAYS_REQUEST_SIZE&&memcmp(raw.bytes+24,&NDR_record,sizeof(NDR_record_t))==0;
   kern_return_t retcode=MIG_BAD_ID;
-  if(id==CA_GETDISPLAYS_REQUEST_ID) {
+  if(id==CA_GETDISPLAYS_REQUEST_ID||id==CA_GETDISPLAYINFO_REQUEST_ID) {
    if(raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)retcode=MIG_BAD_ARGUMENTS;
    else if(raw.h.msgh_size!=CA_GETDISPLAYS_REQUEST_SIZE)retcode=MIG_BAD_ARGUMENTS;
    else if(trailer->msgh_trailer_type!=0||trailer->msgh_trailer_size<=0x1f)retcode=MIG_ARRAY_TOO_LARGE;
-   else {memcpy(&arg,raw.bytes+32,4);if(arg)retcode=5;else if(!ndr_ok)retcode=MIG_TYPE_ERROR;else retcode=0;}
+   else {
+    memcpy(&arg,raw.bytes+32,4);
+    if(!ndr_ok)retcode=MIG_TYPE_ERROR;
+    else if(id==CA_GETDISPLAYS_REQUEST_ID)retcode=arg?5:0;
+    else retcode=arg==CA_DISPLAY_ID?0:KERN_INVALID_ARGUMENT;
+   }
   }
   if(id==CA_GETDISPLAYS_REQUEST_ID&&retcode==0) {
    struct ca_getdisplays_reply reply;memset(&reply,0,sizeof(reply));
@@ -209,6 +242,21 @@ static void *ca_main(void *unused) {
    FILE *blob=fopen(path,"wbx");if(!blob)die("ca-evidence-open",errno);
    if(fwrite((const void *)(uintptr_t)ca_ool_page,1,ca_ool_len,blob)!=ca_ool_len||fclose(blob))die("ca-evidence-write",1);
    fprintf(stderr,"linux-display ca-reply getdisplays index=%u arg=%u ool=%u page=%p rc=%d unchanged=1\n",index,arg,(unsigned)ca_ool_len,(void *)(uintptr_t)ca_ool_page,rc);
+  } else if(id==CA_GETDISPLAYINFO_REQUEST_ID&&retcode==0) {
+   union {mach_msg_header_t head;unsigned char bytes[CA_DISPLAY_INFO_MAX_REPLY_SIZE];} reply;
+   size_t fixed=0,size=ca_display_info_encode(reply.bytes,sizeof(reply),&ca_mode_resource,&fixed);
+   if(!size)die("ca-info-encode",1);
+   reply.head.msgh_bits=MACH_MSGH_BITS_COMPLEX|MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits),0);
+   reply.head.msgh_size=(mach_msg_size_t)size;reply.head.msgh_remote_port=raw.h.msgh_remote_port;
+   reply.head.msgh_id=CA_GETDISPLAYINFO_REPLY_ID;
+   snprintf(path,sizeof(path),"/frames/ca-request-%u.info",index);
+   FILE *f=fopen(path,"wbx");if(!f)die("ca-info-evidence-open",errno);
+   if(fwrite(reply.bytes,1,size,f)!=size||fclose(f))die("ca-info-evidence-write",1);
+   rc=mach_msg(&reply.head,MACH_SEND_MSG|MACH_SEND_TIMEOUT,(mach_msg_size_t)size,0,MACH_PORT_NULL,1000,MACH_PORT_NULL);
+   if(rc)die("ca-info-reply",rc);
+   uint64_t mode=ca_display_info_mode(width,height);unsigned char expected[8];ca_display_info_put64(expected,mode);
+   if(memcmp((void *)(uintptr_t)ca_mode_resource.modes_address,expected,8))die("ca-mode-unchanged",1);
+   fprintf(stderr,"linux-display ca-reply getdisplayinfo index=%u id=%u size=%zu fixed=%zu mode=%llx nominal-hz=%u rc=0 retained=1 frame-clock-qualified=0\n",index,arg,size,fixed,(unsigned long long)mode,CA_DISPLAY_INFO_NOMINAL_HZ);
   } else {
    mig_reply_error_t reply;memset(&reply,0,sizeof(reply));
    reply.Head.msgh_bits=MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits),0);
@@ -245,6 +293,7 @@ int linux_display_start(const char *path) {
  rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&ca);if(rc)return rc;
  rc=mach_port_insert_right(mach_task_self(),ca,ca,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
  rc=ca_prepare_display_blob();if(rc)return rc;
+ rc=ca_prepare_display_mode();if(rc)return rc;
  rc=pthread_create(&display_thread,NULL,display_main,NULL);if(rc)return rc;
  rc=pthread_create(&ca_thread,NULL,ca_main,NULL);if(rc)return rc;
  /* The bootstrap allowlist expands to the exact CARenderServer name only
