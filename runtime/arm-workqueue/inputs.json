@@ -589,6 +589,12 @@
       "repo": "src/external/xnu",
       "sha256": "4691c95a1a947325384f621f0ac8f8a7c072fb24985860ef13fb5e80a759d13c",
       "reason": "dserver_rpc_hooks_receive_message handles S2C calls in a loop and goes back to recvmsg with the msghdr the kernel wrote: after an S2C call without a descriptor msg_controllen is 0, so a later S2C mmap's SCM_RIGHTS descriptor is discarded and the client aborts ('Bad S2C call: no FD, but expected one'). 0095's aligned mach_vm_map of a memory entry makes an anonymous reservation then a memfd mapping in one RPC; memory_entry_size on h80 (mesize-h80-20261031T225029Z-e1e540) aborted there. Restore the full control length and clear msg_flags before every receive."
+    },
+    {
+      "file": "patches/0098-check-memory-entry-map-bounds.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "71f35d24929e9243ddb538ad21df5cc5913fbc1a04d78297ed42b6c8c70f59a5",
+      "reason": "Root-authored (h80-memory-bounds-root), reviewed by the native owner; Sol review R5/R6 of 0095. mach_vm_map_external added the entry's data displacement to the caller's offset before any bound check, so offset 2^64-0x40 wrapped to the first page and mapped; initial_size 0 mapped the rest of the entry, where pinned XNU vm_map_enter_mem_object_helper (osfmk/vm/vm_map.c ~4016) refuses initial_size 0; an all-ones mask passed the power-of-two test and overflowed the reservation; export page rounding could overflow. Check each step before the arithmetic it guards and refuse with KERN_INVALID_ARGUMENT before any allocation. Red control memory_entry_bounds on h80 (mebounds-h80-20261031T230303Z-b3c29a): 4 of 6 checks failed, valid aliases passed."
     }
   ],
   "source_headers": [
@@ -888,7 +894,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/src/memory.c",
       "before_sha256": "e07ec8edbb1b7dae248fa9b11a3d7e03a55f0162be01b52f05bcaaea4efff70a",
-      "after_sha256": "01a2ebdd0a5490c8ae42f70f4d2ec251e44a951a64ba6c2bdc5847f54cdaaa4d"
+      "after_sha256": "e28f356203435d37f60affe88f4117a6145db6e52debfc14eb8243c3e8743f98"
     },
     {
       "repo": ".",
@@ -1562,6 +1568,14 @@
         "memory_entry_size.py"
       ],
       "red_h80": "mesize-h80-20261031T225029Z-e1e540 receipt 5952b589: Bad S2C call: no FD, but expected one (16KiB mask reserve path)"
+    },
+    "bounds_control": {
+      "files": [
+        "memory_entry_bounds.c",
+        "memory_entry_bounds.py"
+      ],
+      "author": "root h80-memory-bounds-root",
+      "red_h80": "mebounds-h80-20261031T230303Z-b3c29a receipt 2c8c2925: wrapped-offset kr=0, zero-length kr=0, all-ones mask kr=3, export overflow kr=6; valid nonzero/final-byte aliases passed"
     }
   },
   "qos_parallelism_contract": {

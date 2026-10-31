@@ -1,0 +1,81 @@
+--- a/duct-tape/src/memory.c
++++ b/duct-tape/src/memory.c
+@@ -665,7 +665,8 @@
+ 	if (IP_VALID(parent_entry) || (mode & ~(MAP_MEM_VM_SHARE | MAP_MEM_USE_DATA_ADDR)) || !(mode & MAP_MEM_VM_SHARE)) {
+ 		return KERN_NOT_SUPPORTED;
+ 	}
+-	if (*size == 0 || offset + *size < offset) {
++	if (*size == 0 || offset > ~(uint64_t)0 - *size ||
++		offset + *size > ~(uint64_t)0 - (page_size - 1)) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
+@@ -789,13 +790,17 @@
+ 	if ((named_entry->protection & cur_protection) != cur_protection || (named_entry->protection & max_protection) != max_protection) {
+ 		return KERN_INVALID_RIGHT;
+ 	}
+-	if (mask & (mask + 1)) {
++	if (mask == ~(uint64_t)0 || (mask & (mask + 1)) || initial_size == 0) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
+ 	/* With VM_FLAGS_RETURN_DATA_ADDR the offset counts from the entry's first data byte, and the returned address is
+ 	 * that byte's, as in XNU's vm_map_enter_mem_object. */
+-	uint64_t data = offset + ((flags & VM_FLAGS_RETURN_DATA_ADDR) ? named_entry->data_offset : 0);
++	uint64_t displacement = (flags & VM_FLAGS_RETURN_DATA_ADDR) ? named_entry->data_offset : 0;
++	if (offset > named_entry->size || displacement > named_entry->size - offset) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	uint64_t data = offset + displacement;
+ 	uint64_t first_page = data & ~(page_size - 1);
+ 	uint64_t in_page = data - first_page;
+ 	if (!(flags & VM_FLAGS_RETURN_DATA_ADDR) && in_page) {
+@@ -804,19 +809,26 @@
+ 	if (data >= named_entry->size) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+-	uint64_t wanted = initial_size ? initial_size : named_entry->size - data;
+-	if (in_page + wanted < wanted) {
++	uint64_t wanted = initial_size;
++	if (wanted > named_entry->size - data || in_page > ~(uint64_t)0 - wanted ||
++		in_page + wanted > ~(uint64_t)0 - (page_size - 1)) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 	uint64_t map_size = (in_page + wanted + page_size - 1) & ~(page_size - 1);
+-	if (first_page + map_size > named_entry->size) {
++	if (first_page > named_entry->size || map_size > named_entry->size - first_page) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 
+ 	dtape_map_shared_descriptor_t* descriptor = named_entry->dtape_shared_descriptor;
+ 	void* context = target_map->dtape_task->context;
+ 	int prot = dtape_vm_prot_to_linux(cur_protection);
++	if (named_entry->offset > ~(uint64_t)0 - first_page) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	uint64_t memfd_offset = named_entry->offset + first_page;
++	if (memfd_offset > descriptor->size || map_size > descriptor->size - memfd_offset) {
++		return KERN_INVALID_ARGUMENT;
++	}
+ 	uintptr_t mapped;
+ 
+ 	if (mask < page_size) {
+@@ -826,9 +838,17 @@
+ 		}
+ 	} else {
+ 		/* Reserve enough to find an aligned start, map over it there, then free what is left on either side. */
+-		uint64_t reserved_size = map_size + mask + 1 - page_size;
++		uint64_t padding = mask + 1 - page_size;
++		if (map_size > ~(uint64_t)0 - padding) {
++			return KERN_INVALID_ARGUMENT;
++		}
++		uint64_t reserved_size = map_size + padding;
+ 		uintptr_t reserved = dtape_hooks->task_allocate_pages(context, reserved_size / page_size, 0, 0, dtape_memory_flag_none);
+ 		if (!reserved) {
++			return KERN_NO_SPACE;
++		}
++		if (reserved > ~(uintptr_t)0 - mask || reserved > ~(uintptr_t)0 - reserved_size) {
++			dtape_hooks->task_free_pages(context, reserved, reserved_size / page_size);
+ 			return KERN_NO_SPACE;
+ 		}
+ 		uintptr_t aligned = (reserved + mask) & ~(uintptr_t)mask;
