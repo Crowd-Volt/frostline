@@ -3,8 +3,10 @@
 Font-only views leave DYLD_ROOT_PATH on the original image tree. CoreGlyphs views
 copy exactly dyld_sim, libdyld, and SFSymbols so the loader's real paths and genuine
 framework bundle discovery can use this view. These copies retain pinned Apple
-bytes; all other images remain base symlinks. The shared bundle is never copied,
-and neither the base tree nor the resource inputs are changed.
+bytes; all other images remain base symlinks. The shared bundle uses Darling's
+explicit /Volumes/SystemRoot host escape so its link also works from the bare
+guest /runtime-resources path. It is never copied, and neither the base tree nor
+the resource inputs are changed.
 """
 import hashlib
 import json
@@ -22,6 +24,7 @@ GLYPH_RECEIPT = 'c55b877eccf21cf315308226bd56c37a9c2a76accf4fd5b5ace23c497e67965
 GLYPH_RELATIVE = 'System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyphs.bundle'
 GLYPH_ALIAS = 'System/Library/CoreServices/CoreGlyphs.bundle'
 GLYPH_ALIAS_TARGET = '../PrivateFrameworks/SFSymbols.framework//CoreGlyphs.bundle'
+DARLING_HOST_ROOT = '/Volumes/SystemRoot'
 GLYPH_IMAGE_HASHES = {
     'usr/lib/dyld_sim': '13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf',
     'usr/lib/system/libdyld.dylib': '4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674',
@@ -131,10 +134,19 @@ def _image_source(base, relative):
             'source_inode': metadata.st_ino}
 
 
+def _glyph_bundle_link(glyph):
+    source = glyph['source']
+    assert Path(source).is_absolute(), 'CoreGlyphs shared source is not absolute'
+    return {'namespace': 'darling-host-escape', 'namespace_prefix': DARLING_HOST_ROOT,
+            'target': DARLING_HOST_ROOT + source, 'source': source,
+            'translation': 'Strip exactly the namespace prefix to obtain the authenticated absolute native source; the guest target is not a native host path.'}
+
+
 def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, glyph_digest=None):
     assert (glyph_directory is None) == (glyph_digest is None), 'CoreGlyphs input and receipt must be paired'
     r = verify(directory, digest)
     glyph = verify_glyph(glyph_directory, glyph_digest) if glyph_directory is not None else None
+    glyph_link = _glyph_bundle_link(glyph) if glyph else None
     base = Path(runtime_root).resolve(strict=True)
     images = {relative: _image_source(base, relative) for relative in GLYPH_IMAGE_HASHES} if glyph else {}
     root = Path(prefix) / 'runtime-resources'
@@ -153,9 +165,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             if p.name in selected:
                 continue
             q = destination / p.name
-            # Relative links resolve identically on Linux and through Darwin's
-            # /Volumes/SystemRoot namespace. Bare absolute Linux targets are
-            # otherwise interpreted relative to the Darwin virtual root.
+            # Keep the loader's working relative base-image links. Their native
+            # resolution is authenticated below; this does not establish that
+            # an external relative link works from a bare guest resource path.
             target = os.path.relpath(p, q.parent)
             q.symlink_to(target, target_is_directory=p.is_dir())
             links.append({'relative': str(q.relative_to(root)), 'target': target, 'source': str(p),
@@ -186,7 +198,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     q.chmod(0o444)
                     assert sha(q) == FONT_SHA
                 else:
-                    q.symlink_to(os.path.relpath(glyph['source'], q.parent), target_is_directory=True)
+                    # A relative escape above the process vchroot is clamped
+                    # when NSBundle reopens the bare /runtime-resources path.
+                    q.symlink_to(glyph_link['target'], target_is_directory=True)
 
     branch(base, root, 0, additions)
     r.update(view_root=str(root), base_runtime_root=str(base), symlinks=links,
@@ -196,8 +210,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     if glyph:
         r.update(glyph_input=glyph, installed_glyph_bundle=str(root / GLYPH_RELATIVE),
                  installed_glyph_alias=str(root / GLYPH_ALIAS),
+                 glyph_bundle_link=glyph_link,
                  image_copies=list(images.values()), dyld_root=str(root),
-                 scope='Genuine resource discovery view: one genuine font, the verified shared CoreGlyphs data bundle and its genuine alias, plus byte-identical pinned copies of exactly dyld_sim, libdyld, and SFSymbols. All other images remain base symlinks. DYLD_ROOT_PATH uses this view; original runtime images and authentication remain unchanged. No code implementation is substituted.')
+                 scope='Genuine resource discovery view: one genuine font, the verified shared CoreGlyphs data bundle through an exact Darling host-escape link and its genuine alias, plus byte-identical pinned copies of exactly dyld_sim, libdyld, and SFSymbols. All other images remain base symlinks. DYLD_ROOT_PATH uses this view; original runtime images and authentication remain unchanged. No code implementation is substituted.')
     return after(r)
 
 
@@ -213,6 +228,7 @@ def after(r):
     if 'glyph_input' in r:
         glyph = verify_glyph(r['glyph_input']['directory'], r['glyph_input']['receipt_sha256'])
         assert glyph == r['glyph_input'], 'CoreGlyphs input identity changed'
+        assert r['glyph_bundle_link'] == _glyph_bundle_link(glyph), 'CoreGlyphs namespace binding changed'
         assert r['dyld_root'] == str(root), 'image view loader root changed'
         assert len(r['image_copies']) == 3
         assert {image['relative'] for image in r['image_copies']} == set(GLYPH_IMAGE_HASHES), 'image copy set changed'
@@ -243,8 +259,17 @@ def after(r):
             assert (metadata.st_dev, metadata.st_ino) != (image['source_device'], image['source_inode']), 'image copy aliases its source'
             assert metadata.st_size == image['size'] and sha(destination) == image['sha256'], 'image copy bytes changed'
             assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'image copy realpath escaped loader root'
-        for relative, target in ((GLYPH_RELATIVE, os.path.relpath(glyph['source'], (root / GLYPH_RELATIVE).parent)), (GLYPH_ALIAS, GLYPH_ALIAS_TARGET)):
-            p = root / relative
-            assert p.is_symlink() and os.readlink(p) == target, 'CoreGlyphs overlay link changed'
-            assert str(p.resolve(strict=True)) == glyph['source'], 'CoreGlyphs overlay escaped its input'
+        canonical = root / GLYPH_RELATIVE
+        assert canonical.is_symlink(), 'CoreGlyphs canonical link type changed'
+        target = os.readlink(canonical)
+        assert target == r['glyph_bundle_link']['target'], 'CoreGlyphs overlay link changed'
+        # This target is an absolute Darwin path, not a Linux path. Authenticate
+        # its one permitted namespace translation against the rehashed input;
+        # native resolve(canonical) cannot prove guest reachability.
+        translated = Path(target[len(DARLING_HOST_ROOT):])
+        assert str(translated) == glyph['source'], 'CoreGlyphs host escape changed its source'
+        assert translated.resolve(strict=True) == translated, 'CoreGlyphs native source identity changed'
+        alias = root / GLYPH_ALIAS
+        assert alias.is_symlink() and os.readlink(alias) == GLYPH_ALIAS_TARGET, 'CoreGlyphs alias changed'
+        assert Path(os.path.normpath(alias.parent / GLYPH_ALIAS_TARGET)) == canonical, 'CoreGlyphs alias escaped its canonical link'
     return dict(r, resource_view_unchanged=True)

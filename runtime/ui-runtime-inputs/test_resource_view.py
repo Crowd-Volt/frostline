@@ -8,7 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
 import stat
 import tempfile
@@ -48,6 +48,25 @@ def snapshot(directory):
             value = os.readlink(path) if stat.S_ISLNK(mode) else digest(path.read_bytes()) if stat.S_ISREG(mode) else None
             result[str(path.relative_to(directory))] = (mode, value, path.lstat().st_nlink)
     return result
+
+
+def guest_link_target(prefix, guest_parent, target):
+    """Synthetic model of the measured vchroot rule, not a native guest probe.
+
+    Bare guest paths clamp '..' at the guest root. Only the explicit Darling
+    host-escape prefix denotes an absolute native path outside that root.
+    """
+    namespace = '/Volumes/SystemRoot'
+    if target.startswith(namespace + '/'):
+        return Path(target[len(namespace):])
+    components = [] if target.startswith('/') else list(PurePosixPath(guest_parent).parts[1:])
+    for component in PurePosixPath(target).parts:
+        if component == '..':
+            if components:
+                components.pop()
+        elif component not in ('/', '.'):
+            components.append(component)
+    return prefix.joinpath(*components)
 
 
 class ResourceViewTests(unittest.TestCase):
@@ -151,6 +170,7 @@ class ResourceViewTests(unittest.TestCase):
         self.assertTrue((view / 'System/Library/PrivateFrameworks').is_symlink())
         self.assertTrue((view / 'usr').is_symlink())
         self.assertNotIn('glyph_input', record)
+        self.assertNotIn('glyph_bundle_link', record)
         self.assertNotIn('image_copies', record)
         self.assertNotIn('dyld_root', record)
         self.assertEqual(resource_view.after(record), record)
@@ -164,12 +184,19 @@ class ResourceViewTests(unittest.TestCase):
             view = Path(record['view_root'])
             canonical, alias = view / resource_view.GLYPH_RELATIVE, view / resource_view.GLYPH_ALIAS
             self.assertTrue(canonical.is_symlink())
-            self.assertEqual(os.readlink(canonical), os.path.relpath(self.glyph / 'bundle', canonical.parent))
-            self.assertFalse(os.path.isabs(os.readlink(canonical)))
+            self.assertEqual(os.readlink(canonical), '/Volumes/SystemRoot' + str(self.glyph / 'bundle'))
+            self.assertEqual(record['glyph_bundle_link']['namespace'], 'darling-host-escape')
+            self.assertEqual(record['glyph_bundle_link']['namespace_prefix'], '/Volumes/SystemRoot')
+            self.assertEqual(record['glyph_bundle_link']['source'], str(self.glyph / 'bundle'))
+            self.assertEqual(record['glyph_bundle_link']['target'], os.readlink(canonical))
             self.assertEqual(os.readlink(alias), resource_view.GLYPH_ALIAS_TARGET)
-            self.assertEqual(canonical.resolve(), alias.resolve())
-            self.assertEqual((canonical / 'Assets.car').read_bytes(), (self.glyph / 'bundle/Assets.car').read_bytes())
-            self.assertEqual((alias / 'Assets.car').stat().st_ino, (self.glyph / 'bundle/Assets.car').stat().st_ino)
+            guest_canonical = PurePosixPath('/runtime-resources') / resource_view.GLYPH_RELATIVE
+            guest_alias = PurePosixPath('/runtime-resources') / resource_view.GLYPH_ALIAS
+            self.assertEqual(guest_link_target(view.parent, guest_alias.parent, os.readlink(alias)), canonical)
+            source = guest_link_target(view.parent, guest_canonical.parent, os.readlink(canonical))
+            self.assertEqual(source, self.glyph / 'bundle')
+            self.assertEqual((source / 'Assets.car').read_bytes(), (self.glyph / 'bundle/Assets.car').read_bytes())
+            self.assertEqual((source / 'Assets.car').stat().st_ino, (self.glyph / 'bundle/Assets.car').stat().st_ino)
             framework_binary = view / 'System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols'
             self.assertFalse(framework_binary.is_symlink())
             self.assertEqual(framework_binary.resolve(), framework_binary)
@@ -189,8 +216,62 @@ class ResourceViewTests(unittest.TestCase):
         alias.symlink_to(resource_view.GLYPH_ALIAS_TARGET)
         before = snapshot(self.base)
         record = self.install()
-        self.assertTrue((Path(record['view_root']) / resource_view.GLYPH_ALIAS).is_dir())
+        view = Path(record['view_root'])
+        alias = view / resource_view.GLYPH_ALIAS
+        guest_parent = (PurePosixPath('/runtime-resources') / resource_view.GLYPH_ALIAS).parent
+        self.assertEqual(guest_link_target(view.parent, guest_parent, os.readlink(alias)), view / resource_view.GLYPH_RELATIVE)
         self.assertEqual(snapshot(self.base), before)
+
+    def test_guest_root_clamps_the_former_native_relative_escape(self):
+        record = self.install()
+        view = Path(record['view_root'])
+        canonical = view / resource_view.GLYPH_RELATIVE
+        guest_parent = (PurePosixPath('/runtime-resources') / resource_view.GLYPH_RELATIVE).parent
+        former_target = os.path.relpath(self.glyph / 'bundle', canonical.parent)
+        # The old host-only check succeeds while the guest interpretation fails.
+        self.assertEqual((canonical.parent / former_target).resolve(strict=True), self.glyph / 'bundle')
+        guest_destination = guest_link_target(view.parent, guest_parent, former_target)
+        self.assertNotEqual(guest_destination, self.glyph / 'bundle')
+        self.assertFalse(guest_destination.exists())
+        self.assertEqual(guest_link_target(view.parent, guest_parent, os.readlink(canonical)), self.glyph / 'bundle')
+        original_resolve = Path.resolve
+
+        def reject_native_guest_link_resolution(path, *args, **kwargs):
+            alias = view / resource_view.GLYPH_ALIAS
+            if path == canonical or canonical in path.parents or path == alias or alias in path.parents:
+                self.fail('native Path.resolve cannot authenticate a guest-only host-escape link')
+            return original_resolve(path, *args, **kwargs)
+
+        with patch.object(Path, 'resolve', reject_native_guest_link_resolution):
+            self.assertEqual(resource_view.after(record), record)
+        canonical.unlink()
+        canonical.symlink_to(former_target, target_is_directory=True)
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+
+    def test_host_escape_target_and_namespace_are_bound_to_exact_verified_input(self):
+        original = str(self.glyph / 'bundle')
+        copied = str(self.clone_glyph() / 'bundle')
+        for target in (original, '/Volumes/SystemRoots' + original,
+                       '/Volumes//SystemRoot' + original, '/Volumes/SystemRoot' + copied,
+                       '/Volumes/SystemRoot' + original + '/../bundle'):
+            with self.subTest(target=target):
+                record = self.install()
+                canonical = Path(record['view_root']) / resource_view.GLYPH_RELATIVE
+                canonical.unlink()
+                canonical.symlink_to(target, target_is_directory=True)
+                with self.assertRaises(AssertionError):
+                    resource_view.after(record)
+                # Changing the record along with the link cannot authorize it.
+                record['glyph_bundle_link']['target'] = target
+                with self.assertRaises(AssertionError):
+                    resource_view.after(record)
+        for key, value in (('namespace_prefix', '/Volumes/OtherRoot'), ('source', copied)):
+            with self.subTest(record_field=key):
+                record = self.install()
+                record['glyph_bundle_link'][key] = value
+                with self.assertRaises(AssertionError):
+                    resource_view.after(record)
 
     def test_three_pinned_images_are_real_independent_read_only_copies(self):
         originals = snapshot(self.base)
