@@ -451,6 +451,12 @@
       "repo": "src/external/xnu",
       "sha256": "61a57b5b7d4acf1581fcfdbe7087cafeff3f76c65c57b84ab62a321ac0dc76d5",
       "reason": "Genuine Darwin getifaddrs reports every interface with flags0 while contemporaneous Linux SIOCGIFFLAGS reports live UP/LOOPBACK/BROADCAST/RUNNING/MULTICAST state. Query real host flags, propagate ioctl failure and explicitly translate only equivalent Linux/Darwin bits; do not invent availability or broaden interface inventory."
+    },
+    {
+      "file": "patches/0075-preserve-transferred-BANK-provenance-through-auto-redemption.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "2e8970d6d8d1c51e9b424add3e7b7add9358d16e4da9d26c7a66354b9557a004",
+      "reason": "Actual foreign registered BANK context AUTO_REDEEM returns KERN_INVALID_CAPABILITY and asserts in receive postprocessing. Preserve audited holder, receiver merchant, secure-originator and proximate process metadata through the pinned task/account transitions, with generation-bound refcounted identity snapshots and real value-cache release synchronization. Unknown handles, wrong-merchant adoption and unsupported authority/accounting requests still refuse; voucher bits and strict reply checks remain intact."
     }
   ],
   "source_headers": [
@@ -588,7 +594,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/xnu/osfmk/ipc/ipc_voucher.c",
       "before_sha256": "b43eaa71db54ccdc545a8e51f8effedf24818dc858240c055770fc06858d1b20",
-      "after_sha256": "08007dff8de94c9b3f0c1c96280fdb9bd2c525ae752153a58eb350cd8f4cfbf3"
+      "after_sha256": "e64c108e750350842c9190786306251ed478d53b3e5449a065b4034f539fdf9e"
     },
     {
       "repo": "src/external/darlingserver",
@@ -795,7 +801,7 @@
       "after_sha256": "55af63245f19d3ede3a48a85aba0ba2c4228433438ccfa0a0e037816710a5c41"
     }
   ],
-  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden.",
+  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
@@ -961,6 +967,19 @@
       "Existing five-entry IPv4 inventory and synthetic indices unchanged.",
       "NET_RT_IFLIST2 and IPv6 interface inventory remain unsupported.",
       "No claim this independently fixes NSURLSession, DNS, routing, app startup or network parity."
+    ]
+  },
+  "bank_transfer_contract": {
+    "scope": "Experimental BANK task/account provenance metadata through genuine existing voucher objects, ports, value caches and send/receive preprocessing; no full BANK or identity-policy parity.",
+    "identity": "Immutable audit snapshots originate only from current_task and are matched by actual virtual PID plus registry generation. Role references retain snapshots without retaining dead task IPC spaces.",
+    "send": "Preserve holder; ordinary non-secure-persona sender becomes current merchant, secure originator and proximate process. Assigned-persona/entitlement propagation is outside this manager.",
+    "receive": "AUTO_REDEEM preserves holder, secure originator and proximate process, binding merchant to the actual receiving task. Collapse to persistent default only when holder/origin/proximate are all this actual receiver.",
+    "manual_adoption": "REDEEM and no-persona reads require the actual context merchant; unknown handles and generation/merchant mismatches refuse.",
+    "lifecycle": "Made-reference release synchronization is retained; role snapshots are reference-counted and freed after the final owning context. Fixed live limits:128 identities and256 contexts; allocation/overflow/exhaustion return real errors.",
+    "unchanged": "Actual voucher rights, message fields, strict-reply checks and synchronous override flags are not stripped or replaced.",
+    "unpassed": [
+      "No native IPC or fresh core build acceptance is granted by this source pin.",
+      "No CPU/energy billing ledger, thread-group donation, assigned persona, authority adoption or Darwin security/scheduling parity."
     ]
   }
 }
