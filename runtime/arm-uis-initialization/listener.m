@@ -25,7 +25,7 @@ _Static_assert(offsetof(mach_msg_audit_trailer_t, msgh_audit) == 20, "pinned aud
 + (id)registerDynamicDomainsFromPlist:(NSDictionary *)plist;
 + (id)activateManualDomain:(NSString *)domain;
 + (id)configurationWithDomain:(NSString *)domain service:(NSString *)service;
-+ (id)listenerWithConfiguration:(id)configuration handler:(void (^)(id listener, id connection))handler;
++ (id)listenerWithConfiguration:(id)configuration handler:(void (^)(id connection))handler;
 - (id)endpoint;
 - (void)encodeWithXPCDictionary:(xpc_object_t)dictionary;
 - (void)activate;
@@ -216,8 +216,10 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     id configuration = [listenerConfigurationClass configurationWithDomain:domain service:service];
     if (!configuration) return EPROTO;
     __weak ArmUISOwnedListener *weakSelf = self;
-    _listener = [listenerClass listenerWithConfiguration:configuration handler:^(id listener, id connection) {
-        (void)listener;
+    /* The internal callback receives (listener, connection), but the public
+     * factory's +0x46ed4 wrapper moves incoming x2 to x1 and tail-calls our
+     * block with ONE connection argument. x2 then holds its invoke pointer. */
+    _listener = [listenerClass listenerWithConfiguration:configuration handler:^(id connection) {
         ArmUISOwnedListener *owner = weakSelf;
         if (owner) [owner acceptedConnection:connection];
         else [connection invalidate];
