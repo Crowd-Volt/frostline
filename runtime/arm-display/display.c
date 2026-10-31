@@ -257,8 +257,8 @@ static void frontboard_xpc_value(FILE *file,xpc_object_t value) {
 static void frontboard_xpc_record(unsigned index,unsigned peer_index,xpc_object_t message) {
  char path[96];snprintf(path,sizeof(path),"/frames/frontboard-xpc-%u.json",index);
  FILE *file=fopen(path,"wbx");if(!file)die("frontboard-xpc-evidence-open",errno);
- fprintf(file,"{\"kind\":\"frontboard-xpc-transport-observation\",\"index\":%u,\"peer_index\":%u,\"peer_pid\":%d,\"listener_binding\":\"frontboard-xpc-listener.json\",\"type\":\"%s\",\"string_encoding\":\"escaped-byte-prefix\",\"retained_until_provider_exit\":true,\"semantic_reply_sent\":false,\"activation_qualified\":false,\"ui_passed\":false,\"actual_input\":false",
-  index,peer_index,(int)xpc_connection_get_pid(frontboard_xpc_peers[peer_index]),frontboard_xpc_type(message));
+ fprintf(file,"{\"kind\":\"frontboard-xpc-transport-observation\",\"index\":%u,\"peer_index\":%u,\"peer_pid_observed\":false,\"listener_binding\":\"frontboard-xpc-listener.json\",\"type\":\"%s\",\"string_encoding\":\"escaped-byte-prefix\",\"retained_until_provider_exit\":true,\"semantic_reply_sent\":false,\"activation_qualified\":false,\"ui_passed\":false,\"actual_input\":false",
+  index,peer_index,frontboard_xpc_type(message));
  char *description=xpc_copy_description(message);
  if(description) {
   size_t length=strnlen(description,8193);
@@ -289,8 +289,8 @@ static void frontboard_xpc_record(unsigned index,unsigned peer_index,xpc_object_
   fprintf(file,"],\"entries_budget_truncated\":%s",budget_truncated?"true":"false");
  } else {fputs(",\"value\":",file);frontboard_xpc_value(file,message);}
  fputs("}\n",file);int failed=ferror(file);if(fclose(file)||failed)die("frontboard-xpc-evidence-write",1);
- fprintf(stderr,"linux-display frontboard-xpc-message index=%u peer=%u pid=%d type=%s retained=1 semantic-reply=0 activation-qualified=0\n",
-  index,peer_index,(int)xpc_connection_get_pid(frontboard_xpc_peers[peer_index]),frontboard_xpc_type(message));
+ fprintf(stderr,"linux-display frontboard-xpc-message index=%u peer=%u peer-pid-unobserved=1 type=%s retained=1 semantic-reply=0 activation-qualified=0\n",
+  index,peer_index,frontboard_xpc_type(message));
 }
 static void frontboard_xpc_peer_event(unsigned peer_index,xpc_object_t message) {
  if(!message||xpc_get_type(message)==XPC_TYPE_ERROR) {
@@ -342,7 +342,7 @@ static int frontboard_xpc_start(void) {
   xpc_retain(peer);frontboard_xpc_peers[index]=peer;
   xpc_connection_set_target_queue(peer,frontboard_xpc_queue);
   xpc_connection_set_event_handler(peer,^(xpc_object_t message){frontboard_xpc_peer_event(index,message);});
-  fprintf(stderr,"linux-display frontboard-xpc-peer index=%u pid=%d retained=1 semantic-reply=0\n",index,(int)xpc_connection_get_pid(peer));
+  fprintf(stderr,"linux-display frontboard-xpc-peer index=%u peer-pid-unobserved=1 retained=1 semantic-reply=0\n",index);
   xpc_connection_resume(peer);
  });
  xpc_connection_resume(frontboard_xpc_listener);
