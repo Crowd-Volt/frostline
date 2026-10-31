@@ -34,6 +34,7 @@ extern kern_return_t bootstrap_look_up(mach_port_t bp, const char *service_name,
 - (id)auditToken;
 - (audit_token_t)realToken;
 - (void)setServer:(id)protocol;
+- (void)setClientMessagingExpectation:(NSInteger)expectation;
 - (void)configureConnection:(void (^)(id configuration))configure;
 - (void)setInterface:(id)interface;
 - (void)setInterfaceTarget:(id)target;
@@ -290,6 +291,14 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
         }
         id interface = [interfaceClass interfaceWithIdentifier:@"com.apple.uis.applicationSupportService"];
         [interface setServer:[protocolClass protocolForProtocol:protocol]];
+        /* Process-local dynamic domains must be Start=ManualSession (enum 3);
+         * for those the pinned BoardServices marks every incoming connection
+         * requiresMessagingAfterHandshake (+0x3ddc4) and -activate then
+         * asserts the interface expectation is AfterHandshake (1) (+0x16bc4,
+         * "incompatible clientMessagingExpectation"). Genuine non-launching
+         * interfaces (FBSWorkspaceServiceSpecification, FBSDisplayLayoutMonitor,
+         * BKSHIDEventDeliveryManager) declare the same value explicitly. */
+        [interface setClientMessagingExpectation:1];
         _queue = [queueClass queueWithName:@"linux-owned-child-ui-initialization"];
         if (!interface || !_queue) {
             if (error) *error = failure(14, @"The genuine BS interface or target queue could not be constructed.");
@@ -312,6 +321,7 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
         }];
         [self record:@{@"event": @"connection-configured", @"audit_token_base64": [audit base64EncodedStringWithOptions:0],
                       @"connection_class": NSStringFromClass([connection class]),
+                      @"client_messaging_expectation": @"after-handshake-required-by-manual-session-domain",
                       @"activation_owned_by_caller": @YES}];
         return YES;
     }
