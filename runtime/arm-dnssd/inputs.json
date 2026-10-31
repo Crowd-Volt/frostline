@@ -1,0 +1,86 @@
+{
+  "schema": 1,
+  "upstream": {
+    "repository": "https://github.com/apple-oss-distributions/mDNSResponder.git",
+    "tag": "mDNSResponder-2881.120.11",
+    "tag_object": "c16f1a866d44a39570f4d738688ce14a228f44bf",
+    "commit": "641cdf73ef46e1824895cbc44ad8ac7647da2479",
+    "archive_url": "https://codeload.github.com/apple-oss-distributions/mDNSResponder/tar.gz/641cdf73ef46e1824895cbc44ad8ac7647da2479",
+    "archive_sha256": "ddcb421d57df2696a7f64afdf0a77ec74836563494c28ac65cd7088b955df957",
+    "archive_bytes": 2020340,
+    "archive_root": "mDNSResponder-641cdf73ef46e1824895cbc44ad8ac7647da2479"
+  },
+  "source_files": {
+    "LICENSE": "b46276a73da6301d2dd25a45b04f1b73ccb893a8e420070f49c7afc7f3b097d5",
+    "mDNSPosix/Makefile": "ca3e69783b7a24a316b6fecf3147ef22ef08e0641fdebe02b19da4b712c34e10",
+    "mDNSPosix/PosixDaemon.c": "fc0c4aa044890bde7a902aa88b4254ad6da09d1e1318d2dcab496b6cd53ffe6d",
+    "mDNSShared/dnssd_ipc.h": "6120fc1e99b695d7f89337a78dea81f351d0a1acf839dc55123292368a9867ef",
+    "mDNSShared/dnssd_clientstub.c": "9dd25b52baa8e3b806b0844eb7a656d763475ce62b4f465f27b0f758c1b369c5"
+  },
+  "patch": {
+    "file": "patches/0001-use-upstream-client-only-address-advertisement-mode.patch",
+    "sha256": "e1d3e2a2a42b2b6083cb395b1670fad1faab3bdaeadb1c9736d54f1009fc8452",
+    "source": "mDNSPosix/PosixDaemon.c",
+    "before_sha256": "fc0c4aa044890bde7a902aa88b4254ad6da09d1e1318d2dcab496b6cd53ffe6d",
+    "after_sha256": "4b52e74b5e8530a284018c2f6c78e98ab368460628da6d5871d25eb31c5d505a",
+    "reason": "Use the upstream documented client-only initializer mode: no automatic local-host address advertising. Do not alter UDS requests, resolver answers, interfaces, client flags or TLS requirements."
+  },
+  "build": {
+    "target": "Daemon",
+    "os": "linux",
+    "tls": "no",
+    "jobs": 2,
+    "requires": [
+      "GNU make",
+      "Linux C compiler and development headers",
+      "standard C library and linker/binutils",
+      "Git (apply to the new owned source only)"
+    ],
+    "not_required_for_Daemon": [
+      "mbedTLS with tls=no",
+      "bison/flex (dnsextd only)",
+      "NSS installation",
+      "Avahi",
+      "systemd integration"
+    ],
+    "installed_targets_forbidden": true
+  },
+  "limits": {
+    "cpus": "4,5",
+    "address_space_bytes": 8589934592,
+    "build_deadline_seconds": 600,
+    "max_archive_bytes": 8388608,
+    "max_expanded_source_bytes": 67108864
+  },
+  "runtime_contract": {
+    "uid": 1000,
+    "guest_uds": "/var/run/mDNSResponder",
+    "physical_uds": "<explicit new owned prefix>/var/run/mDNSResponder",
+    "physical_uds_max_bytes_excluding_nul": 107,
+    "host_dns_source": "/etc/resolv.conf",
+    "daemon_argument": "-debug",
+    "argument_reason": "Genuine upstream foreground mode that logs to stderr instead of host syslog. No debug UDS setter is called by POSIX main.",
+    "pid_file": "<explicit new owned prefix>/var/run/mdnsd.pid",
+    "socket_port": 5353,
+    "automatic_host_address_advertising": false,
+    "network_namespace_isolation": false,
+    "multicast_sockets_still_used": true,
+    "startup_before_client_required": true,
+    "finite_root_owned_lifetime_required": true
+  },
+  "protocol_evidence": {
+    "version": 1,
+    "connection_request": 1,
+    "addrinfo_request": 15,
+    "trailing_TLVs_supported_in_upstream": true,
+    "pinned_Darwin_client_Ex": "libsystem_dnssd SHA d6451aaad560fe46e3c962eaeadd12ef4d514cf7523d299010e581f0f2c26d1d: +0xb90 tail-branches to GetAddrInfoInternal +0x3e48",
+    "live_GetAddrInfoEx_compatibility": "unpassed; actual unchanged Darwin client is required"
+  },
+  "limits_unpassed": [
+    "No Linux build or daemon execution performed for this component.",
+    "No TLS resolver transport with tls=no; no encrypted/privacy-requiring request may be downgraded, stripped or credited without real support.",
+    "Host interfaces and UDP5353 remain shared resources; root must inspect conflicts before execution.",
+    "No route, SystemConfiguration or general DNS/network parity claim.",
+    "Literal 127.0.0.1 NSURLSession is the first native acceptance; hostnames, negative answers and policy/security behavior remain separate tests."
+  ]
+}

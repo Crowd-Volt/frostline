@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Root-run finite nonroot POSIX daemon; a listening socket grants no DNS/URLSession credit."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+ROOT = Path('/run/ios-linux-lab-1000')
+GUARD_SHA = '37bb29e113e949e6f265a39649659e5621d728f4f2b5f9a3b7459591fa0df106'
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def owned(path):
+    assert path.is_absolute() and path.is_relative_to(ROOT) and '..' not in path.parts
+    for parent in (path, *path.parents):
+        if parent.exists() or parent.is_symlink():
+            assert parent.resolve() == parent and parent.stat().st_uid == os.getuid(), str(parent)
+        if parent == ROOT:
+            break
+
+
+def dns_input():
+    path = Path('/etc/resolv.conf')
+    data = path.read_bytes()
+    assert len(data) <= 65536
+    return {'path': str(path), 'resolved_path': str(path.resolve()), 'sha256': hashlib.sha256(data).hexdigest(),
+            'bytes': len(data), 'edited': False}
+
+
+def multicast_listeners():
+    result = []
+    for name in ('udp', 'udp6'):
+        path = Path('/proc/net') / name
+        if path.exists():
+            for line in path.read_text().splitlines()[1:]:
+                fields = line.split()
+                if len(fields) > 9 and int(fields[1].rsplit(':', 1)[1], 16) == 5353:
+                    result.append({'table': name, 'local_address': fields[1], 'uid': fields[7], 'inode': fields[9]})
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--build-record', type=Path, required=True)
+    parser.add_argument('--build-sha256', required=True)
+    parser.add_argument('--source-guard', type=Path, required=True)
+    parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--seconds', type=int, default=90, choices=range(1, 121))
+    args = parser.parse_args()
+    assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() == 1000
+    assert ROOT.resolve() == ROOT and stat.S_IMODE(ROOT.stat().st_mode) == 0o700
+    assert sha(args.build_record) == args.build_sha256 and sha(args.source_guard) == GUARD_SHA
+    build = json.loads(args.build_record.read_text())
+    assert build['passed'] and build['status'] == 'Linux-built-not-executed' and not build['daemon_started']
+    binary = Path(build['binary']['path'])
+    assert sha(binary) == build['binary']['sha256']
+    prefix = Path(build['prefix'])
+    socket_path, pid_path = Path(build['physical_uds']), Path(build['pid_file'])
+    assert socket_path == prefix / 'var/run/mDNSResponder' and pid_path == prefix / 'var/run/mdnsd.pid'
+    assert len(os.fsencode(socket_path)) <= 107
+    for path in (args.out, prefix, socket_path, pid_path):
+        owned(path)
+    assert args.out.is_relative_to(ROOT / 'arm-dnssd') and not args.out.exists()
+    assert not socket_path.exists() and not socket_path.is_symlink()
+    assert not pid_path.exists() and not pid_path.is_symlink()
+    args.out.mkdir(parents=True, mode=0o700)
+    record = {'kind': 'finite-owned-POSIX-DNS-SD-daemon-lifecycle', 'passed': False,
+              'native_DNS_SD_compatibility': False, 'NSURLSession_qualified': False, 'network_parity': False,
+              'build_record': str(args.build_record), 'build_sha256': args.build_sha256,
+              'prefix': str(prefix), 'physical_uds': str(socket_path), 'pid_file': str(pid_path),
+              'network_namespace_isolation': False, 'no_host_install': True, 'seconds_bound': args.seconds,
+              'source_guard': {'path': str(args.source_guard), 'sha256': GUARD_SHA}, 'errors': []}
+    child = None
+    before = dns_input()
+    try:
+        listeners = multicast_listeners()
+        record['host_udp5353_before'] = listeners
+        if listeners:
+            raise RuntimeError('existing host UDP5353 listeners; root must resolve resource scope before daemon execution')
+        (prefix / 'var/run').mkdir(parents=True, mode=0o700, exist_ok=True)
+        argv = ['taskset', '-c', '4,5', 'prlimit', '--as=8589934592', '--', 'nice', '-n', '10',
+                sys.executable, '-B', '-I', str(args.source_guard), '--allow-output', str(args.out),
+                '--allow-output', str(prefix / 'var/run'), '--', str(binary), '-debug']
+        record.update(argv=argv, host_dns_before=before)
+        with (args.out / 'stdout.log').open('xb') as out, (args.out / 'stderr.log').open('xb') as err:
+            child = subprocess.Popen(argv, env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C',
+                                     'PYTHONDONTWRITEBYTECODE': '1'}, stdin=subprocess.DEVNULL,
+                                     stdout=out, stderr=err, start_new_session=True)
+            record['pid'] = child.pid
+            start = time.monotonic()
+            startup = start + min(10, args.seconds)
+            while not socket_path.exists():
+                if child.poll() is not None or time.monotonic() >= startup:
+                    raise RuntimeError('daemon did not create its actual owned Unix socket before startup deadline')
+                time.sleep(0.05)
+            socket_stat = socket_path.lstat()
+            assert stat.S_ISSOCK(socket_stat.st_mode) and socket_stat.st_uid == 1000
+            record.update(socket_ready=True, socket_identity={'device': socket_stat.st_dev, 'inode': socket_stat.st_ino,
+                          'mode': stat.S_IMODE(socket_stat.st_mode), 'uid': socket_stat.st_uid})
+            (args.out / 'ready.json').write_text(json.dumps({'socket_ready': True, 'network_qualified': False,
+                 'pid': child.pid, 'physical_uds': str(socket_path)}, indent=2) + '\n')
+            try:
+                record['exit'] = child.wait(timeout=max(0.1, start + args.seconds - time.monotonic()))
+                record['exited_before_deadline'] = True
+            except subprocess.TimeoutExpired:
+                record['owned_deadline_reached'] = True
+    except BaseException as error:
+        record['errors'].append(repr(error))
+    finally:
+        if child is not None and child.poll() is None:
+            os.killpg(child.pid, signal.SIGTERM)
+            try:
+                record['exit'] = child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                os.killpg(child.pid, signal.SIGKILL)
+                record.update(exit=child.wait(timeout=5), required_sigkill=True)
+        try:
+            record['host_dns_after'] = dns_input()
+            record['host_dns_unchanged'] = record['host_dns_after'] == before
+            assert record['host_dns_unchanged'] and sha(binary) == build['binary']['sha256']
+            assert sha(args.build_record) == args.build_sha256 and sha(args.source_guard) == GUARD_SHA
+        except BaseException as error:
+            record['errors'].append('postcheck: ' + repr(error))
+        record.update(socket_remains=socket_path.exists(), pid_file_remains=pid_path.exists(),
+                      lifecycle_complete=record.get('socket_ready') is True and record.get('owned_deadline_reached') is True
+                      and record.get('exit') in (0, 4) and not record['errors'] and not record.get('required_sigkill'))
+        for name in ('stdout.log', 'stderr.log'):
+            if (args.out / name).is_file():
+                record[name + '_sha256'] = sha(args.out / name)
+        result = args.out / 'result.json'
+        result.write_text(json.dumps(record, indent=2) + '\n')
+        print(json.dumps({'record': str(result), 'sha256': sha(result), 'lifecycle_complete': record['lifecycle_complete'],
+                          'native_DNS_SD_compatibility': False}), flush=True)
+    return 0 if record['lifecycle_complete'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

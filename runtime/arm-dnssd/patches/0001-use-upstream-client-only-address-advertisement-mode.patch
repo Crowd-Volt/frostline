@@ -1,0 +1,11 @@
+--- a/mDNSPosix/PosixDaemon.c
++++ b/mDNSPosix/PosixDaemon.c
+@@ -202,7 +202,7 @@
+ 
+     LogMsg("%s starting", mDNSResponderVersionString);
+ 
+-    err = mDNS_Init(&mDNSStorage, &PlatformStorage, gRRCache, RR_CACHE_SIZE, mDNS_Init_AdvertiseLocalAddresses,
++    err = mDNS_Init(&mDNSStorage, &PlatformStorage, gRRCache, RR_CACHE_SIZE, mDNS_Init_DontAdvertiseLocalAddresses,
+                     mDNS_StatusCallback, mDNS_Init_NoInitCallbackContext);
+ 
+     if (mStatus_NoError == err)
