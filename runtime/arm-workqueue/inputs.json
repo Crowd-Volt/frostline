@@ -529,6 +529,12 @@
       "repo": "src/external/xnu",
       "sha256": "1e31728735931a9f961851aba1cc1546e89720599677ca143caa4108d290740a",
       "reason": "0086 decoded the real-time signal 64 marker in tpidrro_emulation_mask_from_linux whether or not the emulation was on, while mask_to_linux and blocked_fault check it; a process with the mode off that has Linux signal 64 blocked would have read SIGSEGV as blocked. Return the Linux mask unchanged when the mode is off, so 0086 changes nothing then. Source-only correction; the mode-off path is not exercised by a native control."
+    },
+    {
+      "file": "patches/0088-report-empty-workloop-manager-wakes.patch",
+      "repo": "src/external/xnu",
+      "sha256": "6504c444185a677d67f84aeabceb38f53f22bb41119295b289b6f64d544d79ac",
+      "reason": "Diagnostic only. In the h75 app (app-h75-N-DNS-20261031T201304Z-6a93f0) the workloop manager thread (tid 1802441, parked on wl_ready at libsystem_kernel+0x30A20C until t+43.6s) stayed runnable in userspace for the remaining ~300s while the JS thread and hades slept, after the 70.5MB bundle had been received (connection drained ~t+128s, closed by t+159s) and with no further app log. Count, under wl_lock, which call site signals a request (owner cleared, thread-request change, delivery end), wl_ready releases, manager wakes that find no workloop to start, failed manager waits and started dispatchers; at 2^10.. empty wakes or 2^6.. dispatchers (at most 16 reports) print those counters and the request state of present or pending workloops (at most 32 per report). Scheduling is unchanged."
     }
   ],
   "source_headers": [
@@ -612,7 +618,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "0347188687acf8bb504a7b57da10981568bc9ad403f777295d57545f535f8130"
+      "after_sha256": "b5acbe94b43cee1aa29fda6cddf67ab812661d3d0aa8022ee3a404d47835127e"
     },
     {
       "repo": "src/external/libpthread",

@@ -1,0 +1,96 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -209,11 +209,17 @@
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+ static int wl_pump_started,wl_ready;
+ static uint64_t wl_next_generation;
++/* Diagnostic only: which call site signalled a request (owner cleared,
++ * thread-request change, delivery end) and how often the global manager
++ * woke without a workloop to start. Read and printed under wl_lock. */
++static uint64_t wl_signal_sites[3],wl_ready_ups,wl_empty_wakes,wl_wait_failures,wl_dispatchers;
++static unsigned wl_empty_reports;
+ /* Call under wl_lock. The global manager only starts bounded per-workloop
+  * dispatchers; it never waits for a user callback while another loop waits. */
+-static void wl_request_signal(struct wl_record *w) {
++static void wl_request_signal(struct wl_record *w,int site) {
++    wl_signal_sites[site]++;
+     sem_up(&w->request_ready);
+-    if(!w->request_started)sem_up(&wl_ready);
++    if(!w->request_started) {wl_ready_ups++;sem_up(&wl_ready);}
+ }
+ struct wl_iovec { void *base; unsigned long length; };
+ static int wl_copy(void *local,void *remote,unsigned long bytes,int writing) {
+@@ -262,7 +268,7 @@
+         mach_port_t previous=w->owner;w->owner=next;
+         if(previous)mach_port_deallocate(mach_task_self(),previous);
+         if(!next) {
+-            if(w->pending)wl_request_signal(w);
++            if(w->pending)wl_request_signal(w,0);
+             sem_up(&w->delivery_ready);
+         }
+     }
+@@ -498,7 +504,7 @@
+         if(qos)w->event.qos=qos;
+     }
+     w->event.flags=EV_CLEAR;w->event.data=0;
+-    if(w->enabled) {w->pending=1;wl_request_signal(w);}
++    if(w->enabled) {w->pending=1;wl_request_signal(w,1);}
+     return 0;
+ }
+ /* Call with wl_lock held while claiming a native delivery. A captured timer
+@@ -629,7 +635,7 @@
+     }
+     os_unfair_lock_lock(&wl_lock);
+     w->delivery=NULL;w->active=0;
+-    if(w->pending)wl_request_signal(w);
++    if(w->pending)wl_request_signal(w,2);
+     os_unfair_lock_unlock(&wl_lock);sem_up(&w->delivery_ready);
+ }
+ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+@@ -922,19 +928,43 @@
+         }
+         os_unfair_lock_unlock(&wl_lock);
+         if(claimed)wl_deliver(w,&event,NULL,1,1);
++    }
++}
++/* Diagnostic only, called under wl_lock: at 2^10, 2^11, ... empty wakes and
++ * at 2^6, 2^7, ... started dispatchers (at most 16 reports) print the
++ * manager's counters and the request state of present or pending workloops.
++ * Nothing is modified. */
++static int wl_power_from(uint64_t n,uint64_t first) {return n>=first && !(n&(n-1));}
++static void wl_report_manager(const char *reason) {
++    if(wl_empty_reports>=16)return;
++    wl_empty_reports++;
++    __simple_fprintf(2,"darling: wl-pump reason=%s empty-wakes=%llu wait-failures=%llu dispatchers=%llu ready=%d ready-ups=%llu signals=%llu,%llu,%llu\n",
++        reason,(unsigned long long)wl_empty_wakes,(unsigned long long)wl_wait_failures,(unsigned long long)wl_dispatchers,
++        __atomic_load_n(&wl_ready,__ATOMIC_RELAXED),(unsigned long long)wl_ready_ups,
++        (unsigned long long)wl_signal_sites[0],(unsigned long long)wl_signal_sites[1],(unsigned long long)wl_signal_sites[2]);
++    /* Only records that can still ask for a dispatcher, at most 32 lines. */
++    for(int i=0,lines=0;i<WL_LIMIT && lines<32;i++)if(workloops[i].used && (workloops[i].present || workloops[i].pending)) {
++        struct wl_record *w=&workloops[i];lines++;
++        __simple_fprintf(2,"darling: wl-pump-loop id=%llx present=%d enabled=%d pending=%d active=%d owner=%x started=%d request-ready=%d delivery=%d fflags=%x qos=%x\n",
++            (unsigned long long)w->id,w->present,w->enabled,w->pending,w->active,w->owner,w->request_started,
++            __atomic_load_n(&w->request_ready,__ATOMIC_RELAXED),w->delivery!=NULL,w->event.fflags,w->event.qos);
+     }
+ }
+ static void *wl_pump(void *unused) {
+     (void)unused;
+     for(;;) {
+-        sem_down(&wl_ready,-1);
+-        for(;;) {
++        /* sem_down returns 0 only when its futex wait failed. */
++        if(!sem_down(&wl_ready,-1))__atomic_fetch_add(&wl_wait_failures,1,__ATOMIC_RELAXED);
++        for(int first=1;;first=0) {
+             struct wl_record *selected=NULL;
+             os_unfair_lock_lock(&wl_lock);
+             for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].enabled &&
+                 workloops[i].pending && !workloops[i].request_started) {
+-                selected=&workloops[i];selected->request_started=1;break;
++                selected=&workloops[i];selected->request_started=1;
++                if(wl_power_from(++wl_dispatchers,64))wl_report_manager("dispatchers");
++                break;
+             }
++            if(!selected && first && wl_power_from(++wl_empty_wakes,1024))wl_report_manager("empty-wakes");
+             os_unfair_lock_unlock(&wl_lock);
+             if(!selected)break;
+             /* pthread creation never holds the workloop state lock. */
