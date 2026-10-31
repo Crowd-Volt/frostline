@@ -1,0 +1,42 @@
+--- a/src/startup/mldr/elfcalls/threads.c
++++ b/src/startup/mldr/elfcalls/threads.c
+@@ -19,6 +19,7 @@
+ 
+ #include "threads.h"
+ #include <pthread.h>
++#include <errno.h>
+ #include <sys/mman.h>
+ #include <semaphore.h>
+ #include <string.h>
+@@ -179,8 +180,10 @@
+ 	// in those cases, just use what we're given (it also contains more information)
+ 	//
+ 	// otherwise, allocate them ourselves
++	bool allocated = false;
+ 	if (pth == NULL || args.is_workqueue) {
+ 		pth = dthread_structure_allocate(stack_size, DEFAULT_DTHREAD_GUARD_SIZE, (void**)&args.stack_addr);
++		allocated = true;
+ 	} else if (!args.is_workqueue) {
+ 		// `arg2` is `stack_addr` for normal threads
+ 		args.stack_addr = arg2;
+@@ -201,9 +204,19 @@
+ 	//pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+ 
+ 	args.pth = pth;
+-	pthread_create(&nativeLibcThread, &attr, darling_thread_entry, &args);
++	int create_error = pthread_create(&nativeLibcThread, &attr, darling_thread_entry, &args);
+ 	pthread_attr_destroy(&attr);
+ 
++	// arm-workqueue: a native thread that was never created never clears args.pth, and waiting
++	// for it spun in sched_yield forever (h76: pthread_create failed at the app unit's task
++	// limit). Report the failure instead and release the block allocated above.
++	if (create_error != 0) {
++		if (allocated)
++			munmap(((dthread_t)pth)->freeaddr, ((dthread_t)pth)->freesize);
++		errno = create_error;
++		return NULL;
++	}
++
+ 	while (args.pth != NULL)
+ 		sched_yield();
+ 

@@ -1,0 +1,39 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_create.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_create.c
+@@ -69,9 +69,13 @@
+ 	ret = darling_thread_create((void**) stack, pthread_entry_point_wrapper, thread_start,
+ 			arg, stacksize, flags);
+ #else
+-	return __darling_thread_create(((uintptr_t)stack), pthread_obj_size,
++	// arm-workqueue: as XNU's bsdthread_create, a thread that could not be created is EAGAIN
++	void* created = __darling_thread_create(((uintptr_t)stack), pthread_obj_size,
+ 			pthread_entry_point_wrapper, thread_start, arg, (uintptr_t) stack, flags,
+ 			&callbacks, pthread);
++	if (created == NULL)
++		return -EAGAIN;
++	return (long) created;
+ #endif
+ 
+ 	if (ret < 0)
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -300,10 +300,17 @@
+ 
+ 				// __simple_printf("Spawning a new thread, nevents=%d\n", (wq_event != NULL) ? wq_event->nevents : -1);
+ 
+-				__darling_thread_create(512*1024, pthread_obj_size, wqueue_entry_point_wrapper, 0,
++				// arm-workqueue: a worker that could not be created returns its running-thread
++				// token and fails the request visibly instead of losing it
++				if (__darling_thread_create(512*1024, pthread_obj_size, wqueue_entry_point_wrapper, 0,
+ 						wq_event, flags,
+ 						(wq_event != NULL) ? wq_event->nevents : 0,
+-						&callbacks, NULL);
++						&callbacks, NULL) == NULL)
++				{
++					sem_up(&workq_sem);
++					__simple_printf("workqueue thread creation failed\n");
++					return -EAGAIN;
++				}
+ 
+ 				/*if (ret < 0)
+ 				{

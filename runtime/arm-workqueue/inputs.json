@@ -535,6 +535,24 @@
       "repo": "src/external/xnu",
       "sha256": "6504c444185a677d67f84aeabceb38f53f22bb41119295b289b6f64d544d79ac",
       "reason": "Diagnostic only. In the h75 app (app-h75-N-DNS-20261031T201304Z-6a93f0) the workloop manager thread (tid 1802441, parked on wl_ready at libsystem_kernel+0x30A20C until t+43.6s) stayed runnable in userspace for the remaining ~300s while the JS thread and hades slept, after the 70.5MB bundle had been received (connection drained ~t+128s, closed by t+159s) and with no further app log. Count, under wl_lock, which call site signals a request (owner cleared, thread-request change, delivery end), wl_ready releases, manager wakes that find no workloop to start, failed manager waits and started dispatchers; at 2^10.. empty wakes or 2^6.. dispatchers (at most 16 reports) print those counters and the request state of present or pending workloops (at most 32 per report). Scheduling is unchanged."
+    },
+    {
+      "file": "patches/0089-report-native-thread-creation-failure.patch",
+      "repo": ".",
+      "sha256": "f533f8ebf3ec9960f7980a95ffda0e1bbae77439376a2a6a1fdd1196195493f7",
+      "reason": "mldr __darling_thread_create ignored pthread_create's result and then waited with sched_yield for the new thread to clear args.pth. In the h76 app (app-h76-N-DNS-20261031T204211Z-b2ef3f) the unit reached its 256-task limit at t+50s and the workloop manager thread spun there (stime 239s of 360s, never in a blocking syscall) after starting 128 dispatchers, so no later workloop was serviced. Return NULL with errno set when the native thread cannot be created, releasing the dthread block it allocated."
+    },
+    {
+      "file": "patches/0090-return-eagain-when-a-thread-cannot-be-created.patch",
+      "repo": "src/external/xnu",
+      "sha256": "ceb293c818c7c278e45656deb81ed674af2b2836fc0d7da54aa8bb2a67422ddf",
+      "reason": "With 0089, bsdthread_create returns EAGAIN for a thread that could not be created, as XNU does, so Darwin pthread_create reports it; a workqueue worker that could not be created returns its running-thread token and fails the request with EAGAIN instead of losing it silently (the workloop delivery path then aborts visibly)."
+    },
+    {
+      "file": "patches/0091-retire-idle-workloop-dispatchers.patch",
+      "repo": "src/external/xnu",
+      "sha256": "cf666aa87996a6aeb7450d9043fcafe864fdfe11af006811a65a1a82bb1d26d8",
+      "reason": "The shim kept one dispatcher thread for every workloop that ever had a request, forever; Darwin workloops hold no thread while idle. A dispatcher with no request for 5s retires under wl_lock when no token is outstanding, clearing request_started so the next request signal wakes the manager to start another; a request claimable at that moment wakes the manager too. Red control workloop_idle_threads on h76 (wl-idle-h76-20261031T205342Z-e0f8bd): 200 workloops left 204 threads after 12s idle. The 0088 manager report adds the retired count."
     }
   ],
   "source_headers": [
@@ -561,7 +579,7 @@
     {
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c",
       "before_sha256": "10d853778288c1faa6ca24d7859207f90d279b456c02b7842b41b0b2ddcae47e",
-      "after_sha256": "a9f38f55aad2c3cd1044bbff91ffafa85e437921ae361370d83935e53a8c823c"
+      "after_sha256": "d36e04bf571e04f71936d43817a73476fe2a68a00022f8cd16fc78eb4b56d75a"
     },
     {
       "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/bsdthread/bsdthread_register.h",
@@ -618,7 +636,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "b5acbe94b43cee1aa29fda6cddf67ab812661d3d0aa8022ee3a404d47835127e"
+      "after_sha256": "d9db221c6751deaad15fae0e6523ff551804a597e32bebc45470e30b77b9acd3"
     },
     {
       "repo": "src/external/libpthread",
@@ -1029,6 +1047,18 @@
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigsuspend.c",
       "before_sha256": "83e827ea418c8b16b96ce353dbe8d970f0b873eba7ff5867877422b83fd36b89",
       "after_sha256": "e479e2fe9c833a3fc66594a47d820e597f83ae97e9f2f6eb719c720d8532231c"
+    },
+    {
+      "repo": ".",
+      "path": "src/startup/mldr/elfcalls/threads.c",
+      "before_sha256": "fe2004ab39770206e8564a22f5caf64cfffb11750d9c5944e3db14a02d3756dd",
+      "after_sha256": "195d9773b9e75fe4094b2bafebb6e857ab7c1f910a97b5930fc4ed5ae0bf1415"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_create.c",
+      "before_sha256": "4d4ccc465a40deb3395196cee4a003a05d7ac829f059074b310f0d2982bebaca",
+      "after_sha256": "a7b75d9177936d96d05229b4dadb40255b0b66d1ad9152b97b0d0503c15481d6"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden. Read-only IPv4 PF_ROUTE query translation is an experimental single-PID-bound-descriptor subset; route notifications/mutations, IPv6, alternate route I/O and full Network policy/parity remain unpassed.",
@@ -1380,5 +1410,29 @@
     ],
     "green_h75": "tlv-blocked-h75-20261031T201108Z-c7aa15 receipt 25a80def: 4 cases pass, mask preserved (control commit bd5a9586, core 9f3659de)",
     "control_revision_2": "adds child-blocked-genuine-fault (forked child, SIGSEGV handler installed and blocked, unmapped load: must end by SIGSEGV without the handler); not yet run"
+  },
+  "workloop_idle_threads_contract": {
+    "reference": "Darwin workloops are kernel objects holding no thread while idle; idle workqueue threads time out",
+    "app_fault": {
+      "run": "app-h76-N-DNS-20261031T204211Z-b2ef3f",
+      "manager_tid": 1816708,
+      "stime_ticks": 23944,
+      "utime_ticks": 3442,
+      "unit_tasks": "~250 of TasksMax=256 from t+60s",
+      "dispatchers": "128 at report",
+      "mechanism": "mldr __darling_thread_create ignores pthread_create failure and sched_yield-spins"
+    },
+    "control": {
+      "files": [
+        "workloop_idle_threads.c",
+        "workloop_idle_threads.py"
+      ],
+      "commit": "1716096f",
+      "red_h76": "wl-idle-h76-20261031T205342Z-e0f8bd receipt 4ada957c: baseline=1 after-round=204 after-idle=204"
+    },
+    "unpassed": [
+      "thread-creation failure (0089/0090) not natively provoked by a control; covered only by the app run",
+      "unit TasksMax=256 unchanged; app thread demand beyond it remains possible"
+    ]
   }
 }

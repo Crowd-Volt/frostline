@@ -1,0 +1,49 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -212,7 +212,7 @@
+ /* Diagnostic only: which call site signalled a request (owner cleared,
+  * thread-request change, delivery end) and how often the global manager
+  * woke without a workloop to start. Read and printed under wl_lock. */
+-static uint64_t wl_signal_sites[3],wl_ready_ups,wl_empty_wakes,wl_wait_failures,wl_dispatchers;
++static uint64_t wl_signal_sites[3],wl_ready_ups,wl_empty_wakes,wl_wait_failures,wl_dispatchers,wl_retired;
+ static unsigned wl_empty_reports;
+ /* Call under wl_lock. The global manager only starts bounded per-workloop
+  * dispatchers; it never waits for a user callback while another loop waits. */
+@@ -917,10 +917,25 @@
+  * for its own callback, so A may wait for independent B without preventing B
+  * from being submitted. The existing active/owner gate still serializes this
+  * loop's Mach events and async requests. No Darwin QoS/inheritance claim. */
++/* An idle Darwin workloop holds no thread. A dispatcher that has had no request for this long
++ * retires: under wl_lock no token is outstanding when it clears request_started, so the next
++ * wl_request_signal wakes the manager to start another. A request it can claim at once wakes
++ * the manager too, so retirement never strands work. */
++#define WL_DISPATCHER_IDLE_SECONDS 5
+ static void *wl_request_pump(void *context) {
+     struct wl_record *w=context;
+     for(;;) {
+-        sem_down(&w->request_ready,-1);
++        if(!sem_down(&w->request_ready,WL_DISPATCHER_IDLE_SECONDS)) {
++            os_unfair_lock_lock(&wl_lock);
++            if(!__atomic_load_n(&w->request_ready,__ATOMIC_ACQUIRE)) {
++                w->request_started=0;wl_retired++;
++                if(w->present && w->enabled && w->pending && !w->active && !w->owner)sem_up(&wl_ready);
++                os_unfair_lock_unlock(&wl_lock);
++                return NULL;
++            }
++            os_unfair_lock_unlock(&wl_lock);
++            continue;
++        }
+         struct kevent_qos_s event;int claimed=0;
+         os_unfair_lock_lock(&wl_lock);
+         if(w->present && w->enabled && w->pending && !w->active && !w->owner) {
+@@ -938,8 +953,8 @@
+ static void wl_report_manager(const char *reason) {
+     if(wl_empty_reports>=16)return;
+     wl_empty_reports++;
+-    __simple_fprintf(2,"darling: wl-pump reason=%s empty-wakes=%llu wait-failures=%llu dispatchers=%llu ready=%d ready-ups=%llu signals=%llu,%llu,%llu\n",
+-        reason,(unsigned long long)wl_empty_wakes,(unsigned long long)wl_wait_failures,(unsigned long long)wl_dispatchers,
++    __simple_fprintf(2,"darling: wl-pump reason=%s empty-wakes=%llu wait-failures=%llu dispatchers=%llu retired=%llu ready=%d ready-ups=%llu signals=%llu,%llu,%llu\n",
++        reason,(unsigned long long)wl_empty_wakes,(unsigned long long)wl_wait_failures,(unsigned long long)wl_dispatchers,(unsigned long long)wl_retired,
+         __atomic_load_n(&wl_ready,__ATOMIC_RELAXED),(unsigned long long)wl_ready_ups,
+         (unsigned long long)wl_signal_sites[0],(unsigned long long)wl_signal_sites[1],(unsigned long long)wl_signal_sites[2]);
+     /* Only records that can still ask for a dispatcher, at most 32 lines. */
