@@ -95,8 +95,9 @@ static int check_replacement(int tail_only, const char **result)
 
 static int check_untracked(void) {
     const size_t page = (size_t)vm_page_size;
-    /* A fresh directory inside this run's private prefix (/tmp resolves there), removed again. */
-    char dir[] = "/tmp/memory-entry-coherence-XXXXXX";
+    /* A fresh directory inside this run's private prefix, removed again. The probe prefix has no
+     * /tmp (h80 mecoherence-h80-20261031T230923Z-340616: mkdtemp failed, code 9); /private/var exists. */
+    char dir[] = "/private/var/memory-entry-coherence-XXXXXX";
     if (!mkdtemp(dir)) return 9;
     char path[sizeof(dir) + 8];
     snprintf(path, sizeof(path), "%s/backing", dir);
