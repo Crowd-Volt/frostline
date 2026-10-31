@@ -491,8 +491,8 @@
     {
       "file": "patches/0081-admit-genuine-workloop-sync-ipc-handoff.patch",
       "repo": "src/external/xnu",
-      "sha256": "d3f749e5535b6281c006928b861949a786907232cd4af13493f157fd1717d3b7",
-      "reason": "Actual libdispatch _dispatch_sync_ipc_handoff_begin (mach.c) issues kevent_id EVFILT_WORKLOOP EV_ADD|EV_DISABLE NOTE_WL_SYNC_IPC|NOTE_WL_IGNORE_ESTALE ident=a genuine Mach port, ext[ADDR]=&dih_wlh, ext[MASK]=~0, ext[VALUE]=wlh; the shim refused ENOTSUP so libdispatch crashed. Admit the pinned subset: EV_DISABLE required, UPDATE_QOS/DISCOVER_OWNER refused EINVAL before the debounce; the actual ext[ADDR] word is copied into ext[VALUE] and a masked mismatch is ESTALE (hidden by IGNORE_ESTALE which keeps no registration); the target is confirmed by the server since rights/sync-link state are not client-visible; the disabled knote never fires. Registration state is retained so a matching delete retires it, a plain missing delete is ENOENT and EV_ADD|EV_DELETE is the workloop soft delete. No turnstile push is performed or claimed and no workloop callback is delivered. Integration revision (Opus, from producer b57b8bd8): as in kevent_register, a missing knote without EV_ADD is ENOENT or the workloop EV_ADD|EV_DELETE soft delete before any filter check; an existing knote is validated by filt_wlvalidate_kev_flags (UPDATE_QOS refused, DISCOVER_OWNER refused only with EV_DELETE); filt_wlattach checks EV_DISABLE before refusing UPDATE_QOS/DISCOVER_OWNER."
+      "sha256": "ddcf291d34498a5579c26b65e63668c49df88171af4810458dbe10decc8701b7",
+      "reason": "Actual libdispatch _dispatch_sync_ipc_handoff_begin (mach.c) issues kevent_id EVFILT_WORKLOOP EV_ADD|EV_DISABLE NOTE_WL_SYNC_IPC|NOTE_WL_IGNORE_ESTALE ident=a genuine Mach port, ext[ADDR]=&dih_wlh, ext[MASK]=~0, ext[VALUE]=wlh; the shim refused ENOTSUP so libdispatch crashed. Admit the pinned subset: EV_DISABLE required, UPDATE_QOS/DISCOVER_OWNER refused EINVAL before the debounce; the actual ext[ADDR] word is copied into ext[VALUE] and a masked mismatch is ESTALE (hidden by IGNORE_ESTALE which keeps no registration); the target is confirmed by the server since rights/sync-link state are not client-visible; the disabled knote never fires. Registration state is retained so a matching delete retires it, a plain missing delete is ENOENT and EV_ADD|EV_DELETE is the workloop soft delete. No turnstile push is performed or claimed and no workloop callback is delivered. Integration revision (Opus, from producer b57b8bd8): as in kevent_register, a missing knote without EV_ADD is ENOENT or the workloop EV_ADD|EV_DELETE soft delete before any filter check; an existing knote is validated by filt_wlvalidate_kev_flags (UPDATE_QOS refused, DISCOVER_OWNER refused only with EV_DELETE); filt_wlattach checks EV_DISABLE before refusing UPDATE_QOS/DISCOVER_OWNER. Revision 2 (measured on h67 build-wq-h67-20261031T171144Z-2180b8, workloop_return_error exit 75): only the exact NOTE_WL_SYNC_IPC command is routed here; mixed commands such as THREAD_REQUEST|SYNC_IPC keep the unchanged thread-request path and its ENOTSUP refusal."
     },
     {
       "file": "patches/0082-validate-workloop-sync-ipc-handoff-target-on-the-server.patch",
@@ -582,7 +582,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "70aa7a3b45eed4ae2eca960105f7dee12cc465b48062ff7078ed6f3926738f9d"
+      "after_sha256": "9571750b44f3d829d1feba9223b3eb5dfe5306f9cbcf10120803adc9fb1db384"
     },
     {
       "repo": "src/external/libpthread",
@@ -1177,10 +1177,19 @@
     "patches": 2,
     "integration_revision": {
       "producer_patch_sha256": "b57b8bd854809b46da72fd0ed5ccb5fc2d86fe4d5eeca0513271bf52399b7c03",
-      "revised_patch_sha256": "d3f749e5535b6281c006928b861949a786907232cd4af13493f157fd1717d3b7",
+      "revised_patch_sha256": "ddcf291d34498a5579c26b65e63668c49df88171af4810458dbe10decc8701b7",
       "producer_after_sha256": "d768512a2e7daaa91dc096755044aeb39c2e74914e6e0aaec976f39906b06a2e",
-      "revised_after_sha256": "70aa7a3b45eed4ae2eca960105f7dee12cc465b48062ff7078ed6f3926738f9d",
-      "scope": "validation order only; debounce, server check, records and delete semantics unchanged"
+      "revised_after_sha256": "9571750b44f3d829d1feba9223b3eb5dfe5306f9cbcf10120803adc9fb1db384",
+      "scope": "validation order (rev1) and exact-command routing (rev2); debounce, server check, records and delete semantics unchanged",
+      "h67_failed_build": {
+        "controller": "/run/ios-linux-lab-1000/arm-workqueue/.local/controller-runs/build-wq-h67-20261031T171144Z-2180b8",
+        "core_sha256": "9c63dbbb99c33fb15df6fa3ff30a1e1b63736a5e6382b904f0136439035fe33b",
+        "failures": {
+          "workloop_return_error": "exit 75: THREAD_REQUEST|SYNC_IPC returned EINVAL, prior ENOTSUP path required (rev2 fix)",
+          "workloop_sync": "unsupported-sync-ipc-refused: ENOTSUP expectation superseded; pinned XNU gives ENOENT for name 0x5f (fixture updated)"
+        },
+        "workloop_sync_ipc_probe_passed": true
+      }
     },
     "control": {
       "files": [

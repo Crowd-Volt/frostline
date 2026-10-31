@@ -8,7 +8,7 @@
  /* Stable per-process workloop IDs: a deleted request note does not retire
   * the dynamic workloop record. Keep a finite pool large enough for the real
   * app workload; this is capacity, not reclamation or scheduler parity. */
-@@ -345,10 +346,117 @@
+@@ -345,10 +346,118 @@
      if(r->deleted)r->used=0;
      os_unfair_lock_unlock(&wl_lock);
      return error;
@@ -42,7 +42,7 @@
 +        if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==id &&
 +           wl_sync_ipc_notes[i].ident==ident)return &wl_sync_ipc_notes[i];
 +    return NULL;
-+}
+ }
 +/* filt_wlupdate_sync_ipc debounce: read the actual word at ext[ADDR], publish
 + * it through ext[VALUE] (never synthesized), and compare the masked halves. A
 + * mismatch is ESTALE; an unreadable address is EFAULT. Called under wl_lock. */
@@ -117,11 +117,12 @@
 +    *slot=(struct wl_sync_ipc_record){.used=1,.id=id,.ident=(uint32_t)e->ident,
 +        .udata=e->udata};
 +    return 0;
- }
++}
  static int wl_change(uint64_t id,struct kevent_qos_s *e,struct wl_sync_record **waiter) {
      if(e->filter==EVFILT_WORKLOOP && (e->fflags&(NOTE_WL_SYNC_WAIT|NOTE_WL_SYNC_WAKE)))
          return wl_sync_change(id,e,waiter);
-+    if(e->filter==EVFILT_WORKLOOP && (e->fflags&NOTE_WL_SYNC_IPC))
++    /* Only the exact SYNC_IPC command; mixed commands keep their prior paths. */
++    if(e->filter==EVFILT_WORKLOOP && (e->fflags&NOTE_WL_COMMANDS_MASK)==NOTE_WL_SYNC_IPC)
 +        return wl_sync_ipc_change(id,e);
      const unsigned allowed=NOTE_WL_THREAD_REQUEST|NOTE_WL_UPDATE_QOS|NOTE_WL_IGNORE_ESTALE|NOTE_WL_END_OWNERSHIP|NOTE_WL_DISCOVER_OWNER;
      if(e->filter!=EVFILT_WORKLOOP || e->fflags&~allowed ||
