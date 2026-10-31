@@ -18,6 +18,16 @@ import stat
 RELATIVE = 'System/Library/Fonts/Core/SFUI.ttf'
 FONT_SHA = '0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea'
 FONT_SIZE = 7921268
+EXTRA_FONTS = {
+    'System/Library/Fonts/Core/Helvetica.ttc': {
+        'size': 1195996,
+        'sha256': 'e5af39f85fa200eb0dfe5783c21de76139d76edeee6f3cebbe795b9d2f6cd5a1',
+    },
+    'System/Library/Fonts/Core/LastResort.otf': {
+        'size': 2532,
+        'sha256': '31eee5cd991e615fa7c8288555ace70b1170b4c18e35cbd18cf49428aa41838c',
+    },
+}
 FULL_MANIFEST = '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9'
 FULL_RECEIPT = 'a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231'
 GLYPH_RECEIPT = 'c55b877eccf21cf315308226bd56c37a9c2a76accf4fd5b5ace23c497e67965b'
@@ -72,6 +82,59 @@ def verify(directory, digest):
     assert f.stat().st_size == FONT_SIZE and sha(f) == FONT_SHA
     return {'directory': str(directory), 'receipt_sha256': digest,
             'source': str(f), 'entry': e}
+
+
+def _metadata_identity(metadata):
+    return {'device': metadata.st_dev, 'inode': metadata.st_ino,
+            'mode': metadata.st_mode, 'size': metadata.st_size,
+            'nlink': metadata.st_nlink}
+
+
+def _identity(path):
+    return _metadata_identity(Path(path).lstat())
+
+
+def verify_extra_fonts(directory, digest):
+    directory = Path(directory)
+    assert stat.S_ISDIR(directory.lstat().st_mode), 'extra-font input root is not a real directory'
+    directory = directory.resolve(strict=True)
+    receipt = directory / 'receipt.json'
+    assert stat.S_ISREG(receipt.lstat().st_mode), 'extra-font receipt is not a regular file'
+    with os.fdopen(os.open(receipt, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
+        receipt_identity = _metadata_identity(os.fstat(source.fileno()))
+        payload = source.read()
+    assert hashlib.sha256(payload).hexdigest() == digest, 'extra-font receipt differs from launch pin'
+    r = json.loads(payload)
+    assert r['kind'] == 'pinned-runtime-additive-font-input'
+    assert r['runtime_version'] == '26.5' and r['runtime_build'] == '23F77'
+    assert r['source_full_manifest_sha256'] == FULL_MANIFEST
+    assert r['source_full_receipt_sha256'] == FULL_RECEIPT
+    entries = {}
+    assert len(r['entries']) == len(EXTRA_FONTS), 'extra-font entry count changed'
+    for entry in r['entries']:
+        path = PurePosixPath(entry['path'])
+        assert path.as_posix() == entry['path'] and '..' not in path.parts
+        relative = str(path.relative_to(RUNTIME_PREFIX))
+        assert relative in EXTRA_FONTS and relative not in entries, 'extra-font entry set changed'
+        expected = EXTRA_FONTS[relative]
+        assert entry['type'] == 'file' and entry['mode'] == 0o100644
+        assert entry['size'] == expected['size'] and entry['sha256'] == expected['sha256']
+        entries[relative] = entry
+    expected_inventory = {'receipt.json': receipt.lstat().st_mode}
+    expected_inventory.update({Path(relative).name: 0o100644 for relative in EXTRA_FONTS})
+    assert inventory(directory) == expected_inventory, 'extra-font input inventory, types, or modes changed'
+    fonts = []
+    for relative in sorted(EXTRA_FONTS):
+        source = directory / Path(relative).name
+        identity = _identity(source)
+        assert identity['size'] == EXTRA_FONTS[relative]['size'], 'extra-font input size changed'
+        assert sha(source) == EXTRA_FONTS[relative]['sha256'], 'extra-font input bytes changed'
+        assert _identity(source) == identity, 'extra-font source identity changed while hashing'
+        fonts.append({'relative': relative, 'source': str(source),
+                      'entry': entries[relative], 'identity': identity})
+    return {'directory': str(directory), 'receipt_sha256': digest,
+            'directory_identity': _identity(directory), 'receipt_identity': receipt_identity,
+            'fonts': fonts}
 
 
 def verify_glyph(directory, digest):
@@ -142,9 +205,14 @@ def _glyph_bundle_link(glyph):
             'translation': 'Strip exactly the namespace prefix to obtain the authenticated absolute native source; the guest target is not a native host path.'}
 
 
-def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, glyph_digest=None):
+def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, glyph_digest=None,
+            extra_font_directory=None, extra_font_digest=None):
     assert (glyph_directory is None) == (glyph_digest is None), 'CoreGlyphs input and receipt must be paired'
+    assert (extra_font_directory is None) == (extra_font_digest is None), 'extra-font input and receipt must be paired'
     r = verify(directory, digest)
+    extra_fonts = verify_extra_fonts(extra_font_directory, extra_font_digest) if extra_font_directory is not None else None
+    extra_sources = {font['relative']: font for font in extra_fonts['fonts']} if extra_fonts else {}
+    extra_copies = []
     glyph = verify_glyph(glyph_directory, glyph_digest) if glyph_directory is not None else None
     glyph_link = _glyph_bundle_link(glyph) if glyph else None
     base = Path(runtime_root).resolve(strict=True)
@@ -153,6 +221,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     root.mkdir(mode=0o700)
     links = []
     additions = [(Path(RELATIVE).parts, 'font')]
+    additions += [(Path(relative).parts, 'extra_font') for relative in extra_sources]
     if glyph:
         additions += [(Path(GLYPH_RELATIVE).parts, 'glyph'), (Path(GLYPH_ALIAS).parts, 'alias')]
         additions += [(Path(relative).parts, 'image') for relative in GLYPH_IMAGE_HASHES]
@@ -192,7 +261,17 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 image.update(destination=str(q), mode=0o100444)
             else:
                 assert not os.path.lexists(original), kind + ' already exists in base runtime'
-                if kind == 'font':
+                if kind == 'extra_font':
+                    font = extra_sources[str(q.relative_to(root))]
+                    with os.fdopen(os.open(font['source'], os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f, q.open('xb') as out:
+                        assert _metadata_identity(os.fstat(f.fileno())) == font['identity'], 'extra-font source identity changed before copy'
+                        shutil.copyfileobj(f, out)
+                    q.chmod(0o444)
+                    extra_copies.append({'relative': font['relative'], 'source': font['source'],
+                        'source_identity': font['identity'], 'destination': str(q),
+                        'installed_identity': _identity(q), 'size': font['entry']['size'],
+                        'sha256': font['entry']['sha256']})
+                elif kind == 'font':
                     with open(r['source'], 'rb') as f, q.open('xb') as out:
                         shutil.copyfileobj(f, out)
                     q.chmod(0o444)
@@ -213,6 +292,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                  glyph_bundle_link=glyph_link,
                  image_copies=list(images.values()), dyld_root=str(root),
                  scope='Genuine resource discovery view: one genuine font, the verified shared CoreGlyphs data bundle through an exact Darling host-escape link and its genuine alias, plus byte-identical pinned copies of exactly dyld_sim, libdyld, and SFSymbols. All other images remain base symlinks. DYLD_ROOT_PATH uses this view; original runtime images and authentication remain unchanged. No code implementation is substituted.')
+    if extra_fonts:
+        r.update(extra_font_input=extra_fonts, extra_font_copies=extra_copies,
+                 scope=r['scope'] + ' Two optional genuine Helvetica and LastResort font files are independent read-only copies; no rendering or UI qualification is granted.')
     return after(r)
 
 
@@ -224,6 +306,15 @@ def after(r):
     base = Path(r['base_runtime_root'])
     assert base.is_dir() and str(base.resolve(strict=True)) == str(base), 'base runtime root moved'
     expected = {x['relative'] for x in r['symlinks']} | {RELATIVE}
+    extra_fonts = None
+    if 'extra_font_input' in r:
+        extra_fonts = verify_extra_fonts(r['extra_font_input']['directory'], r['extra_font_input']['receipt_sha256'])
+        assert extra_fonts == r['extra_font_input'], 'extra-font source identity changed'
+        assert len(r['extra_font_copies']) == len(EXTRA_FONTS)
+        assert {font['relative'] for font in r['extra_font_copies']} == set(EXTRA_FONTS), 'extra-font copy set changed'
+        expected |= set(EXTRA_FONTS)
+    else:
+        assert 'extra_font_copies' not in r, 'extra-font copies lack their authenticated input'
     glyph = None
     if 'glyph_input' in r:
         glyph = verify_glyph(r['glyph_input']['directory'], r['glyph_input']['receipt_sha256'])
@@ -242,6 +333,23 @@ def after(r):
         assert actual[directory] == 0o40700, 'resource view branch type or mode changed'
     assert actual[RELATIVE] == 0o100444, 'installed font type or mode changed'
     assert sha(root / RELATIVE) == FONT_SHA
+    if extra_fonts:
+        copies = {font['relative']: font for font in r['extra_font_copies']}
+        for font in extra_fonts['fonts']:
+            relative = font['relative']
+            copy = copies[relative]
+            destination = root / relative
+            assert copy == {'relative': relative, 'source': font['source'],
+                'source_identity': font['identity'], 'destination': str(destination),
+                'installed_identity': copy['installed_identity'], 'size': font['entry']['size'],
+                'sha256': font['entry']['sha256']}, 'extra-font copy binding changed'
+            assert actual[relative] == 0o100444, 'extra-font copy type or mode changed'
+            identity = _identity(destination)
+            assert identity == copy['installed_identity'], 'extra-font installed identity changed'
+            assert identity['nlink'] == 1, 'extra-font copy has hardlinks'
+            assert (identity['device'], identity['inode']) != (font['identity']['device'], font['identity']['inode']), 'extra-font copy aliases its source'
+            assert identity['size'] == font['entry']['size'] and sha(destination) == font['entry']['sha256'], 'extra-font copy bytes changed'
+            assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'extra-font copy escaped the view'
     for link in r['symlinks']:
         p = root / link['relative']
         assert p.is_symlink() and os.readlink(p) == link['target']

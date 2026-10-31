@@ -5,12 +5,15 @@ and payload hashes. The production verifier has no unpinned test mode.
 Run with PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s runtime/ui-runtime-inputs.
 """
 import hashlib
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -21,6 +24,7 @@ resource_view = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(resource_view)
 PRODUCTION_GLYPH_RECEIPT = resource_view.GLYPH_RECEIPT
 PRODUCTION_IMAGE_HASHES = dict(resource_view.GLYPH_IMAGE_HASHES)
+PRODUCTION_EXTRA_FONTS = dict(resource_view.EXTRA_FONTS)
 
 
 def digest(data):
@@ -105,6 +109,20 @@ class ResourceViewTests(unittest.TestCase):
             'sha256': digest(self.font_bytes),
         })
         self.font_digest = receipt(self.font / 'receipt.json', font_receipt)
+        self.extra_fonts = self.work / 'extra-font-input'
+        self.extra_font_bytes = {
+            relative: ('SYNTHETIC EXTRA FONT ' + relative).encode()
+            for relative in PRODUCTION_EXTRA_FONTS
+        }
+        self.extra_font_pins = {relative: {'size': len(data), 'sha256': digest(data)}
+                                for relative, data in self.extra_font_bytes.items()}
+        extra_entries = []
+        for relative, data in self.extra_font_bytes.items():
+            write(self.extra_fonts / Path(relative).name, data)
+            extra_entries.append(dict(path=resource_view.RUNTIME_PREFIX + relative,
+                                      type='file', mode=0o100644, size=len(data), sha256=digest(data)))
+        self.extra_font_digest = receipt(self.extra_fonts / 'receipt.json',
+            dict(common, kind='pinned-runtime-additive-font-input', entries=extra_entries))
         self.glyph = self.work / 'glyph-input'
         bundle = self.glyph / 'bundle'
         (bundle / '_CodeSignature').mkdir(parents=True)
@@ -137,6 +155,7 @@ class ResourceViewTests(unittest.TestCase):
         self.glyph_digest = receipt(self.glyph / 'receipt.json', glyph_receipt)
         # Explicit synthetic pins are scoped to each test, never persisted in source.
         pins = patch.multiple(resource_view, FONT_SHA=digest(self.font_bytes), FONT_SIZE=len(self.font_bytes),
+                              EXTRA_FONTS=self.extra_font_pins,
                               FULL_MANIFEST=common['source_full_manifest_sha256'],
                               FULL_RECEIPT=common['source_full_receipt_sha256'],
                               GLYPH_RECEIPT=self.glyph_digest, GLYPH_IMAGE_HASHES=self.image_hashes)
@@ -149,9 +168,17 @@ class ResourceViewTests(unittest.TestCase):
         prefix.mkdir()
         return prefix
 
-    def install(self, glyph=True):
+    def install(self, glyph=True, extra=False):
         kwargs = dict(glyph_directory=self.glyph, glyph_digest=self.glyph_digest) if glyph else {}
+        if extra:
+            kwargs.update(extra_font_directory=self.extra_fonts, extra_font_digest=self.extra_font_digest)
         return resource_view.install(self.font, self.font_digest, self.prefix(), self.base, **kwargs)
+
+    def clone_extra_fonts(self):
+        self.counter += 1
+        path = self.work / ('extra-font-copy-' + str(self.counter))
+        shutil.copytree(self.extra_fonts, path)
+        return path
 
     def clone_glyph(self):
         self.counter += 1
@@ -173,6 +200,8 @@ class ResourceViewTests(unittest.TestCase):
         self.assertNotIn('glyph_bundle_link', record)
         self.assertNotIn('image_copies', record)
         self.assertNotIn('dyld_root', record)
+        self.assertNotIn('extra_font_input', record)
+        self.assertNotIn('extra_font_copies', record)
         self.assertEqual(resource_view.after(record), record)
         self.assertEqual(resource_view.after(record), record)
         self.assertEqual(snapshot(self.base), before)
@@ -596,6 +625,232 @@ class ResourceViewTests(unittest.TestCase):
         linked.symlink_to(second.name)
         with self.assertRaises(AssertionError):
             resource_view.after(record)
+
+    def test_extra_fonts_are_independent_read_only_copies_with_and_without_glyphs(self):
+        before = {str(p): snapshot(p) for p in (self.base, self.font, self.glyph, self.extra_fonts)}
+        for glyph in (False, True):
+            first, second = self.install(glyph=glyph, extra=True), self.install(glyph=glyph, extra=True)
+            for record in (first, second):
+                self.assertEqual(record['extra_font_input'],
+                                 resource_view.verify_extra_fonts(self.extra_fonts, self.extra_font_digest))
+                self.assertEqual(len(record['extra_font_copies']), 2)
+                for font in record['extra_font_copies']:
+                    source = self.extra_fonts / Path(font['relative']).name
+                    destination = Path(record['view_root']) / font['relative']
+                    self.assertEqual(destination.read_bytes(), self.extra_font_bytes[font['relative']])
+                    self.assertEqual(destination.lstat().st_mode, 0o100444)
+                    self.assertEqual(destination.stat().st_nlink, 1)
+                    self.assertEqual(font['installed_identity'], resource_view._identity(destination))
+                    self.assertEqual(font['source_identity'], resource_view._identity(source))
+                    self.assertFalse(os.path.samefile(source, destination))
+                    if record is first:
+                        self.assertFalse(os.path.samefile(destination, Path(second['view_root']) / font['relative']))
+                self.assertEqual(resource_view.after(record), record)
+                self.assertEqual(resource_view.after(record), record)
+        self.assertEqual({str(p): snapshot(p) for p in (self.base, self.font, self.glyph, self.extra_fonts)}, before)
+
+    def test_extra_font_pairs_fail_before_view_creation(self):
+        for kwargs in (dict(extra_font_directory=self.extra_fonts),
+                       dict(extra_font_digest=self.extra_font_digest)):
+            prefix = self.prefix()
+            with self.assertRaisesRegex(AssertionError, 'must be paired'):
+                resource_view.install(self.font, self.font_digest, prefix, self.base, **kwargs)
+            self.assertFalse((prefix / 'runtime-resources').exists())
+
+    def test_app_cli_rejects_unpaired_extra_fonts_and_missing_font_view(self):
+        spec = importlib.util.spec_from_file_location('extra_font_app_cli',
+            Path(__file__).parent.parent / 'demoapp-launch/run.py')
+        app_cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(app_cli)
+        required = ['run.py', '--core-record', 'unused', '--core-sha256', 'unused',
+                    '--app-directory', 'unused', '--runtime-composition', 'unused', '--runtime-receipt', 'unused']
+        cases = [(['--extra-font-input', str(self.extra_fonts)], 'required together'),
+                 (['--extra-font-receipt', self.extra_font_digest], 'required together'),
+                 (['--extra-font-input', str(self.extra_fonts), '--extra-font-receipt', self.extra_font_digest],
+                  'require the font resource view')]
+        for args, message in cases:
+            with self.subTest(args=args), patch.object(sys, 'argv', required + args), \
+                    patch.object(app_cli.platform, 'system', return_value='SYNTHETIC-NO-NATIVE-RUN'), \
+                    contextlib.redirect_stderr(io.StringIO()) as errors:
+                with self.assertRaises(SystemExit) as stopped:
+                    app_cli.main()
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn(message, errors.getvalue())
+
+    def test_extra_font_receipt_pin_provenance_and_exact_entry_set(self):
+        with self.assertRaises(AssertionError):
+            resource_view.verify_extra_fonts(self.extra_fonts, digest(b'WRONG LAUNCH PIN'))
+        mutations = {
+            'kind': lambda r: r.update(kind='pinned-runtime-additive-file-input'),
+            'runtime': lambda r: r.update(runtime_build='WRONG'),
+            'manifest': lambda r: r.update(source_full_manifest_sha256=digest(b'WRONG')),
+            'receipt': lambda r: r.update(source_full_receipt_sha256=digest(b'WRONG')),
+            'missing': lambda r: r['entries'].pop(),
+            'duplicate': lambda r: r['entries'].__setitem__(1, dict(r['entries'][0])),
+            'extra': lambda r: r['entries'].append(dict(r['entries'][0])),
+            'path': lambda r: r['entries'][0].update(path=resource_view.RUNTIME_PREFIX + 'Other/Helvetica.ttc'),
+            'escape': lambda r: r['entries'][0].update(path=resource_view.RUNTIME_PREFIX + '../Helvetica.ttc'),
+            'type': lambda r: r['entries'][0].update(type='hardlink'),
+            'mode': lambda r: r['entries'][0].update(mode=0o100444),
+            'size': lambda r: r['entries'][0].update(size=r['entries'][0]['size'] + 1),
+            'sha256': lambda r: r['entries'][0].update(sha256=digest(b'WRONG')),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(mutation=name):
+                directory = self.clone_extra_fonts()
+                value = json.loads((directory / 'receipt.json').read_text())
+                mutate(value)
+                launch_pin = receipt(directory / 'receipt.json', value)
+                with self.assertRaises((AssertionError, ValueError)):
+                    resource_view.verify_extra_fonts(directory, launch_pin)
+        with patch.object(resource_view, 'EXTRA_FONTS', PRODUCTION_EXTRA_FONTS):
+            with self.assertRaises(AssertionError):
+                resource_view.verify_extra_fonts(self.extra_fonts, self.extra_font_digest)
+
+    def test_extra_font_verifier_rejects_changed_input_nodes(self):
+        name = 'Helvetica.ttc'
+
+        def symlink_file(directory):
+            path = directory / name
+            outside = directory.with_name(directory.name + '-outside')
+            path.rename(outside)
+            path.symlink_to(outside)
+
+        def symlink_receipt(directory):
+            path = directory / 'receipt.json'
+            outside = directory.with_name(directory.name + '-receipt')
+            path.rename(outside)
+            path.symlink_to(outside)
+
+        def symlink_root(directory):
+            outside = directory.with_name(directory.name + '-root')
+            directory.rename(outside)
+            directory.symlink_to(outside, target_is_directory=True)
+
+        def wrong_bytes(directory):
+            path = directory / name
+            data = path.read_bytes()
+            path.write_bytes(b'X' + data[1:])
+
+        mutations = {
+            'bytes': wrong_bytes,
+            'missing': lambda d: (d / name).unlink(),
+            'extra_file': lambda d: write(d / 'unreceipted', b'EXTRA'),
+            'extra_directory': lambda d: (d / 'unreceipted').mkdir(),
+            'font_mode': lambda d: (d / name).chmod(0o444),
+            'font_symlink': symlink_file,
+            'receipt_symlink': symlink_receipt,
+            'root_symlink': symlink_root,
+            'receipt_bytes': lambda d: (d / 'receipt.json').write_bytes(b'CHANGED'),
+        }
+        for mutation, change in mutations.items():
+            with self.subTest(mutation=mutation):
+                directory = self.clone_extra_fonts()
+                change(directory)
+                prefix = self.prefix()
+                with self.assertRaises((AssertionError, OSError)):
+                    resource_view.install(self.font, self.font_digest, prefix, self.base,
+                        extra_font_directory=directory, extra_font_digest=self.extra_font_digest)
+                self.assertFalse((prefix / 'runtime-resources').exists())
+
+    def test_extra_fonts_never_mask_a_base_font(self):
+        relative = next(iter(self.extra_font_bytes))
+        write(self.base / relative, self.extra_font_bytes[relative])
+        before = snapshot(self.base)
+        with self.assertRaisesRegex(AssertionError, 'already exists'):
+            self.install(extra=True)
+        self.assertEqual(snapshot(self.base), before)
+
+    def test_extra_font_copy_checks_the_open_descriptor_identity(self):
+        source = self.extra_fonts / 'Helvetica.ttc'
+        outside = self.work / 'same-bytes-different-font-inode'
+        write(outside, source.read_bytes())
+        original_open, calls = os.open, []
+
+        def replaced_descriptor(path, *args, **kwargs):
+            if Path(path) == source:
+                calls.append(path)
+                # First open authenticates its bytes. The second is the copy
+                # source: identical bytes at another inode cannot impersonate it.
+                if len(calls) == 2:
+                    return original_open(outside, *args, **kwargs)
+            return original_open(path, *args, **kwargs)
+
+        with patch.object(resource_view.os, 'open', replaced_descriptor):
+            with self.assertRaisesRegex(AssertionError, 'source identity changed before copy'):
+                self.install(extra=True)
+        self.assertEqual(len(calls), 2)
+
+    def test_extra_font_after_checks_installed_bytes_identity_and_complete_inventory(self):
+        relative = next(iter(self.extra_font_bytes))
+        for mutation in ('bytes', 'mode', 'missing', 'same_byte_replacement', 'source_symlink', 'hardlink', 'extra_node'):
+            with self.subTest(mutation=mutation):
+                record = self.install(extra=True)
+                view = Path(record['view_root'])
+                font = view / relative
+                if mutation == 'bytes':
+                    data = font.read_bytes()
+                    font.chmod(0o644)
+                    font.write_bytes(b'X' + data[1:])
+                    font.chmod(0o444)
+                elif mutation == 'mode':
+                    font.chmod(0o644)
+                elif mutation == 'missing':
+                    font.unlink()
+                elif mutation == 'same_byte_replacement':
+                    outside = self.work / ('old-font-' + str(self.counter))
+                    font.rename(outside)
+                    write(font, outside.read_bytes(), 0o444)
+                elif mutation == 'source_symlink':
+                    font.unlink()
+                    font.symlink_to(self.extra_fonts / Path(relative).name)
+                elif mutation == 'hardlink':
+                    os.link(font, self.work / ('linked-font-' + str(self.counter)))
+                else:
+                    write(view / 'System/Library/Fonts/Core/Unreceipted.ttf', b'EXTRA')
+                with self.assertRaises((AssertionError, OSError)):
+                    resource_view.after(record)
+
+    def test_extra_font_after_rechecks_source_and_receipt_identities(self):
+        relative = next(iter(self.extra_font_bytes))
+        for mutation in ('font_bytes', 'font_mode', 'font_replacement', 'font_hardlink', 'receipt_replacement'):
+            with self.subTest(mutation=mutation):
+                original = self.extra_fonts
+                self.extra_fonts = self.clone_extra_fonts()
+                record = self.install(extra=True)
+                path = self.extra_fonts / (Path(relative).name if mutation.startswith('font') else 'receipt.json')
+                outside = self.work / ('source-copy-' + str(self.counter))
+                if mutation == 'font_bytes':
+                    data = path.read_bytes()
+                    path.write_bytes(b'X' + data[1:])
+                elif mutation == 'font_mode':
+                    path.chmod(0o600)
+                elif mutation == 'font_hardlink':
+                    os.link(path, outside)
+                else:
+                    mode = stat.S_IMODE(path.stat().st_mode)
+                    path.rename(outside)
+                    write(path, outside.read_bytes(), mode)
+                with self.assertRaises(AssertionError):
+                    resource_view.after(record)
+                self.extra_fonts = original
+
+    def test_extra_font_after_requires_complete_copy_bindings(self):
+        for mutation in ('missing', 'duplicate', 'destination', 'source', 'sha256', 'input_only', 'copies_only'):
+            with self.subTest(mutation=mutation):
+                record = self.install(extra=True)
+                if mutation == 'missing':
+                    record['extra_font_copies'].pop()
+                elif mutation == 'duplicate':
+                    record['extra_font_copies'][1] = dict(record['extra_font_copies'][0])
+                elif mutation in ('destination', 'source', 'sha256'):
+                    record['extra_font_copies'][0][mutation] = 'WRONG'
+                elif mutation == 'input_only':
+                    del record['extra_font_copies']
+                else:
+                    del record['extra_font_input']
+                with self.assertRaises((AssertionError, KeyError)):
+                    resource_view.after(record)
 
 
 if __name__ == '__main__':
