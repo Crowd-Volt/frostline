@@ -499,6 +499,12 @@
       "repo": "src/external/darlingserver",
       "sha256": "7d0c69a791c638eb1cc8a8ad47c091e7933613cdf6e754c6497e00f2aba45cbc",
       "reason": "The genuine NOTE_WL_SYNC_IPC target check (ipc_pset.c filt_wlattach_sync_ipc) needs the server port space and sync-link state, which are not client-visible. Add an append-only dserver RPC workloop_sync_ipc_check and a duct-tape helper that mirrors the eligibility rules (only a send-once right to a special reply port, or a non-special receive right, whose sync link is not PORT_SYNC_LINK_ANY) without performing the turnstile push. Existing wire call numbers are preserved."
+    },
+    {
+      "file": "patches/0083-drop-removed-workloop-mach-port-captures.patch",
+      "repo": "src/external/xnu",
+      "sha256": "76dfcc5ed57b1f2552fb2ecf23198a41f90b0508f9c9e273ce0f99b4d4c11b2d",
+      "reason": "A Mach-port workloop activation captured by the native pump while another callback keeps the workloop busy was delivered even after its client removed the registration with libdispatch's workloop delete shape (EV_DELETE|EV_ENABLE, which succeeds): the h68 app freed the dispatch_mach reply unote and then received the captured vanish record (flags 0x390) in _dispatch_kevent_merge. Pinned kern_event.c knote_drop dequeues the pending activation of a dropped knote, while a touch (filt_machporttouch) keeps it. Stamp each Mach-port registration with the generation of the addition that created it, keep it across touches, capture it with the record and drop a record whose registration was removed or re-registered at claim. A dropped record that already received a message into the arena is destroyed with mach_msg_destroy instead of being delivered (Darwin would leave it queued; recorded under DARLING_TRACE_KEVENT, not exercised by the control). Timer/fd generation rules unchanged. No UI/network/QoS credit."
     }
   ],
   "source_headers": [
@@ -582,7 +588,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "9571750b44f3d829d1feba9223b3eb5dfe5306f9cbcf10120803adc9fb1db384"
+      "after_sha256": "0347188687acf8bb504a7b57da10981568bc9ad403f777295d57545f535f8130"
     },
     {
       "repo": "src/external/libpthread",
@@ -1203,5 +1209,36 @@
       "red_h66_receipt_sha256": "72c009a21d1e68983a3dc3bf34da715eff185c64ecb76bc3b2b89cd5cca53aeb",
       "cases": 24
     }
+  },
+  "workloop_machport_capture_contract": {
+    "reference": "pinned xnu bsd/kern/kern_event.c: kevent_register EV_DELETE (3880-3912, EV_DELETE|EV_ENABLE drops a disabled EV_DISPATCH2 knote; without EV_ENABLE EINPROGRESS defer-delete), knote_process oneshot defer (4123-4130), fake defer-delete/vanish event (4063-4077); libdispatch _dispatch_unote_unregister_direct EV_DELETE|EV_ENABLE on its workloop and _dispatch_kq_unote_update frees on any result but EINPROGRESS",
+    "origin": "darlingserver dtape_kqchan_mach_port_fill builds the vanish record EV_DISPATCH2|EV_ONESHOT|EV_VANISHED (0x390); libkqueue evfilt_machport_copyout adopts the server flags",
+    "identity": "generation of the creating addition; kept across touches, replaced by delete+add",
+    "dropped": "removed or re-registered captures; received arena messages destroyed (Darwin keeps them queued: unpassed)",
+    "unchanged": "timer/fd generation and pending-cancel rules, sync-IPC, thread request, SYNC_WAIT/WAKE",
+    "control": {
+      "files": [
+        "workloop_machport_capture.c",
+        "workloop_machport_capture.py"
+      ],
+      "commit": "efc7c006",
+      "cases": 4,
+      "red_h68_receipt": "machport-capture-h68-20261031T175700Z-2ca8c4",
+      "red_h68_receipt_sha256": "12879a1bfa28e2c7f90800d79c1a9c531a8a7e10a399dd51beaf0be6df7144f2",
+      "red_h68_result": "removed-ok=3 stale-deliveries=3 (reply 0x191, vanish 0x390, channel 0x181) live-once=1"
+    },
+    "regression_control": {
+      "files": [
+        "workloop_machport_delete.c",
+        "workloop_machport_delete.py"
+      ],
+      "commit": "813ccddd",
+      "h68": "passed (pump-delivered trigger callback; does not exercise a parked capture)"
+    },
+    "unpassed": [
+      "delete without EV_ENABLE after a delivered DISPATCH2 oneshot returns 0 rather than Darwin EINPROGRESS defer-delete (workloop_machport_oneshot control asserted ENOENT, an incorrect reference; not a gate)",
+      "a rearm (EV_ENABLE) of a disabled DISPATCH knote while its capture is parked may yield a second delivery of a still-queued message",
+      "received-message captures of removed registrations are destroyed instead of left queued"
+    ]
   }
 }

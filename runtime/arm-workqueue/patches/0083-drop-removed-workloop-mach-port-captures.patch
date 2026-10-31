@@ -1,0 +1,111 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -178,7 +178,11 @@
+  * through the Apple event ABI; a captured record can only match the exact
+  * registration generation that produced it, including across slot reuse.
+  * pending_generation marks a real expiry already copied out of the native
+- * kqueue but not yet delivered to (or cancelled by) its client. */
++ * kqueue but not yet delivered to (or cancelled by) its client. identity is
++ * the generation of the addition that created the registration and survives
++ * its later touches; a Mach-port record is matched against it, because an XNU
++ * touch (filt_machporttouch) keeps a pending activation while knote_drop
++ * dequeues it. */
+ struct wl_native_note {
+     int used;
+     uint64_t ident,udata;
+@@ -186,6 +190,7 @@
+     int16_t filter;
+     uint64_t generation;
+     uint64_t pending_generation;
++    uint64_t identity;
+     int closed;
+ };
+ struct wl_record {
+@@ -501,13 +506,18 @@
+  * produced it is still current; a successful re-arm, removal or slot reuse
+  * since the capture retires it and the superseded record is dropped (the
+  * pinned XNU f_timerprocess cancels a fire superseded by a touch before
+- * processing it). Mach-port records carry real messages and are never
+- * dropped. A dropped capture consumes its pending marker; a kept record
+- * keeps its marker until the delivery is committed, so a removal arriving
+- * while the delivery waits can still cancel it. The single native pump
+- * decodes and claims its own batch sequentially, and changes mutate these
+- * fields under wl_lock, so wl_lock synchronizes this pass without acquiring
+- * the native gate here. */
++ * processing it). A Mach-port record is genuine while the registration that
++ * produced it still exists: a touch keeps it, a removal or re-registration
++ * drops it, as the pinned knote_drop dequeues the pending activation of the
++ * dropped knote. A dropped record that already received a message into the
++ * arena is destroyed with mach_msg_destroy rather than delivered to a removed
++ * registration; Darwin would leave that message queued, and that gap is
++ * recorded under DARLING_TRACE_KEVENT. A dropped capture consumes its
++ * pending marker; a kept record keeps its marker until the delivery is
++ * committed, so a removal arriving while the delivery waits can still cancel
++ * it. The single native pump decodes and claims its own batch sequentially,
++ * and changes mutate these fields under wl_lock, so wl_lock synchronizes this
++ * pass without acquiring the native gate here. */
+ static int wl_claim_events(struct wl_record *w,struct kevent_qos_s *events,
+         uint64_t *generations,int n) {
+     int keep=0;
+@@ -533,6 +543,21 @@
+                     if(w->native_notes[j].pending_generation==generations[i])
+                         w->native_notes[j].pending_generation=0;
+             }
++        } else if(generations && events[i].filter==EVFILT_MACHPORT) {
++            valid=0;
++            for(int j=0;j<32;j++)
++                if(w->native_notes[j].used && w->native_notes[j].filter==EVFILT_MACHPORT &&
++                   w->native_notes[j].identity==generations[i]) {valid=1;break;}
++            if(!valid) {
++                int received=!(events[i].flags&EV_VANISHED) && events[i].fflags==MACH_MSG_SUCCESS &&
++                    events[i].ext[0] && events[i].ext[1]>=sizeof(mach_msg_header_t);
++                if(received)mach_msg_destroy((mach_msg_header_t *)(uintptr_t)events[i].ext[0]);
++                static unsigned dropped;
++                if(getenv("DARLING_TRACE_KEVENT") && __sync_fetch_and_add(&dropped,1)<32)
++                    __simple_fprintf(2,"darling: removed-machport-record-dropped ident=%llx flags=%x udata=%llx identity=%llx received-destroyed=%d\n",
++                        (unsigned long long)events[i].ident,events[i].flags,(unsigned long long)events[i].udata,
++                        (unsigned long long)generations[i],received);
++            }
+         }
+         if(!valid)continue;
+         if(keep!=i) {events[keep]=events[i];if(generations)generations[keep]=generations[i];}
+@@ -621,7 +646,8 @@
+              * non-NULL) does this; a synchronous copyout hands its records to
+              * the caller under the same lock and needs no pending state. */
+             if(generations) {
+-                generations[i]=w->native_notes[j].generation;
++                generations[i]=raw[i].filter==EVFILT_MACHPORT?w->native_notes[j].identity:
++                    w->native_notes[j].generation;
+                 if(events[i].filter==EVFILT_TIMER)
+                     w->native_notes[j].pending_generation=w->native_notes[j].generation;
+             }
+@@ -826,6 +852,7 @@
+                     (unsigned long long)w->native_notes[slot].udata,(unsigned long long)e->udata);
+         }
+     }
++    int fresh=slot<0;
+     if(slot<0) {
+         if(!(e->flags&EV_ADD))return ENOENT;
+         if(empty<0)return ENOSPC;slot=empty;
+@@ -862,17 +889,19 @@
+     if(e->flags&EV_DELETE) {
+         int had_pending=w->native_notes[slot].pending_generation!=0;
+         w->native_notes[slot]=(struct wl_native_note){0};
+-        if(had_pending)wl_notify_superseded(w);
++        /* A parked delivery may hold a capture of this removed Mach port. */
++        if(had_pending || e->filter==EVFILT_MACHPORT)wl_notify_superseded(w);
+         return 0;
+     }
+     uint32_t qos=pp?pp:(w->native_notes[slot].used?w->native_notes[slot].qos:0x8ff);
+     uint64_t pending=w->native_notes[slot].pending_generation;
++    uint64_t identity=fresh?generation:w->native_notes[slot].identity;
+     /* A non-add fd change does not rewrite the registered udata. */
+     uint64_t note_udata=(is_fd && !(e->flags&EV_ADD) && w->native_notes[slot].used)?
+         w->native_notes[slot].udata:e->udata;
+     w->native_notes[slot]=(struct wl_native_note){.used=1,.ident=e->ident,
+         .udata=note_udata,.qos=qos,.filter=e->filter,.generation=generation,
+-        .pending_generation=pending};
++        .pending_generation=pending,.identity=identity};
+     /* A successful addition retires any earlier captured-but-undelivered
+      * expiry of this registration; wake a parked delivery to revalidate. */
+     if(pending)wl_notify_superseded(w);
