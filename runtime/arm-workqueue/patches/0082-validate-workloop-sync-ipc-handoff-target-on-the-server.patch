@@ -1,0 +1,96 @@
+--- a/scripts/generate-rpc-wrappers.py
++++ b/scripts/generate-rpc-wrappers.py
+@@ -662,6 +662,13 @@
+         ('timeout','uint32_t'), ('priority','uint32_t'),
+         ('aux_addr','uint64_t'), ('aux_size','uint32_t'),
+     ], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX),
++
++    # Append-only RPC: validate a workloop sync IPC (NOTE_WL_SYNC_IPC) handoff
++    # target against the genuine ipc_pset.c port and sync-link rules. Performs
++    # no turnstile push. Appended so all existing wire call numbers are kept.
++    ('workloop_sync_ipc_check', [
++        ('name', 'uint32_t'),
++    ], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX | XNU_TRAP_NO_DTAPE_DEF),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+--- a/duct-tape/xnu/osfmk/ipc/ipc_pset.c
++++ b/duct-tape/xnu/osfmk/ipc/ipc_pset.c
+@@ -723,6 +723,56 @@
+ 
+ 	return 0;
+ }
++
++#ifdef __DARLING__
++/*
++ * Validate a workloop sync IPC (NOTE_WL_SYNC_IPC) handoff target without
++ * furthering the chain. This mirrors the eligibility checks of
++ * filt_wlattach_sync_ipc above (which also links the port to its knote): only a
++ * send-once right to a special reply port, or a non-special receive right,
++ * whose sync link is not PORT_SYNC_LINK_ANY may further an existing sync IPC
++ * chain. The turnstile push itself is not performed here and is not claimed.
++ */
++int
++filt_wlcheck_sync_ipc(mach_port_name_t name)
++{
++	ipc_space_t space = current_space();
++	ipc_entry_t entry;
++	ipc_port_t port = IP_NULL;
++	int error = 0;
++
++	if (ipc_right_lookup_read(space, name, &entry) != KERN_SUCCESS) {
++		return ENOENT;
++	}
++
++	if (entry->ie_bits & MACH_PORT_TYPE_RECEIVE) {
++		port = ip_object_to_port(entry->ie_object);
++		if (port->ip_specialreply) {
++			error = ENOENT;
++		}
++	} else if (entry->ie_bits & MACH_PORT_TYPE_SEND_ONCE) {
++		port = ip_object_to_port(entry->ie_object);
++		if (!port->ip_specialreply) {
++			error = ENOENT;
++		}
++	} else {
++		error = ENOENT;
++	}
++	if (error) {
++		is_read_unlock(space);
++		return error;
++	}
++
++	ip_lock(port);
++	is_read_unlock(space);
++	if (port->ip_sync_link_state == PORT_SYNC_LINK_ANY) {
++		ip_unlock(port);
++		return ENOENT;
++	}
++	ip_unlock(port);
++	return 0;
++}
++#endif /* __DARLING__ */
+ 
+ #ifdef __DARLING__
+ int
+--- a/duct-tape/src/traps.c
++++ b/duct-tape/src/traps.c
+@@ -26,4 +26,18 @@
+ 	return mk_timer_create_trap(NULL);
+ };
+ 
++#ifdef __DARLING__
++/*
++ * Validate a workloop sync IPC (NOTE_WL_SYNC_IPC) handoff target. The genuine
++ * eligibility rules live in ipc_pset.c (filt_wlattach_sync_ipc); this reports
++ * whether the name may further an existing sync IPC chain and performs no
++ * turnstile push.
++ */
++extern int filt_wlcheck_sync_ipc(uint32_t name);
++
++int dtape_workloop_sync_ipc_check(uint32_t name) {
++	return filt_wlcheck_sync_ipc(name);
++};
++#endif /* __DARLING__ */
++
+ DSERVER_DTAPE_DEFS;

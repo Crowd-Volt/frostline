@@ -487,6 +487,18 @@
       "repo": "src/external/xnu",
       "sha256": "fcc15e48d59413538191e796599419a5e06baa26adc01868c13d415dd310017a",
       "reason": "Darling close() already deletes the backend READ/WRITE knotes of a number in every kqueue, including each per-workloop native kqueue, and closes their private duplicates, but the workloop records kept the old registration: a capture taken before deletion could still be delivered and a fresh EV_ADD on the reused number was refused as a udata conflict. Mark records registered before the close began as closed (never records created after it), drop their captures at claim, let an addition register the number afresh and return ENOENT for other changes, as after Darwin knote_fdclose. EV_VANISHED delivery for clients that close before cancelling is not provided (libdispatch treats it as a client bug) and is recorded under DARLING_TRACE_KEVENT; dup2 over a registered number does not pass through close() and remains unhandled. No UI/network credit."
+    },
+    {
+      "file": "patches/0081-admit-genuine-workloop-sync-ipc-handoff.patch",
+      "repo": "src/external/xnu",
+      "sha256": "d3f749e5535b6281c006928b861949a786907232cd4af13493f157fd1717d3b7",
+      "reason": "Actual libdispatch _dispatch_sync_ipc_handoff_begin (mach.c) issues kevent_id EVFILT_WORKLOOP EV_ADD|EV_DISABLE NOTE_WL_SYNC_IPC|NOTE_WL_IGNORE_ESTALE ident=a genuine Mach port, ext[ADDR]=&dih_wlh, ext[MASK]=~0, ext[VALUE]=wlh; the shim refused ENOTSUP so libdispatch crashed. Admit the pinned subset: EV_DISABLE required, UPDATE_QOS/DISCOVER_OWNER refused EINVAL before the debounce; the actual ext[ADDR] word is copied into ext[VALUE] and a masked mismatch is ESTALE (hidden by IGNORE_ESTALE which keeps no registration); the target is confirmed by the server since rights/sync-link state are not client-visible; the disabled knote never fires. Registration state is retained so a matching delete retires it, a plain missing delete is ENOENT and EV_ADD|EV_DELETE is the workloop soft delete. No turnstile push is performed or claimed and no workloop callback is delivered. Integration revision (Opus, from producer b57b8bd8): as in kevent_register, a missing knote without EV_ADD is ENOENT or the workloop EV_ADD|EV_DELETE soft delete before any filter check; an existing knote is validated by filt_wlvalidate_kev_flags (UPDATE_QOS refused, DISCOVER_OWNER refused only with EV_DELETE); filt_wlattach checks EV_DISABLE before refusing UPDATE_QOS/DISCOVER_OWNER."
+    },
+    {
+      "file": "patches/0082-validate-workloop-sync-ipc-handoff-target-on-the-server.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "7d0c69a791c638eb1cc8a8ad47c091e7933613cdf6e754c6497e00f2aba45cbc",
+      "reason": "The genuine NOTE_WL_SYNC_IPC target check (ipc_pset.c filt_wlattach_sync_ipc) needs the server port space and sync-link state, which are not client-visible. Add an append-only dserver RPC workloop_sync_ipc_check and a duct-tape helper that mirrors the eligibility rules (only a send-once right to a special reply port, or a non-special receive right, whose sync link is not PORT_SYNC_LINK_ANY) without performing the turnstile push. Existing wire call numbers are preserved."
     }
   ],
   "source_headers": [
@@ -570,7 +582,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "21055b950fe8ab8afc7ab7584c0f32902963b8b3df636c035255e938757bf6c8"
+      "after_sha256": "70aa7a3b45eed4ae2eca960105f7dee12cc465b48062ff7078ed6f3926738f9d"
     },
     {
       "repo": "src/external/libpthread",
@@ -702,7 +714,7 @@
       "repo": "src/external/darlingserver",
       "path": "scripts/generate-rpc-wrappers.py",
       "before_sha256": "69cee0369a5361c59db5dfa4c8bbbec12097ce67db3b04fbcbfe9cc722602ebc",
-      "after_sha256": "6fa13b0258f383d99fbe499f3bfea7ec986bbf807d4b58ef6c62dd068f2d6f40"
+      "after_sha256": "83c6e6d1365c21f4793b261d1aafe8f3faeec1c74241a7f1f50e09c94c255d4b"
     },
     {
       "repo": "src/external/darlingserver",
@@ -750,7 +762,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/xnu/osfmk/ipc/ipc_pset.c",
       "before_sha256": "7f634b1aad7b87fe0ba29c1e5e1a0dbca51a9cba6c99a218da6eaf1689dc0be0",
-      "after_sha256": "3f54256e56bd12d199f82fce5bc124e44c315ada81c02a5d26cd1b1d1d90fd13"
+      "after_sha256": "45c5fbb6f3a5f57e443ca995e38679343e6862c433834c9e7b6ff01dd4070ed6"
     },
     {
       "repo": "src/external/darlingserver",
@@ -927,6 +939,12 @@
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c",
       "before_sha256": "fc21ad4bc2a6b88d3a7fd06ff8890dd63a70548734a2e00b473876f440d1e03d",
       "after_sha256": "2334545eb9c6c7bcb35de0cfa90c9f3dba65e5b37bfa8d87f1f19af2f5a11a6e"
+    },
+    {
+      "repo": "src/external/darlingserver",
+      "path": "duct-tape/src/traps.c",
+      "before_sha256": "4aae21c562c2e13699eb6d3575bbf187c5b3e281d39c193eda8d35d874250c72",
+      "after_sha256": "a1d0d26d0dc8039e8b99fab45423b2a8e360646a7d2afc383268c6d0157639ee"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden. Read-only IPv4 PF_ROUTE query translation is an experimental single-PID-bound-descriptor subset; route notifications/mutations, IPv6, alternate route I/O and full Network policy/parity remain unpassed.",
@@ -1150,5 +1168,31 @@
       "arm-workqueue/workloop_fd.py",
       "arm-workqueue/workloop_fd_lifetime.py"
     ]
+  },
+  "workloop_sync_ipc_contract": {
+    "note": "NOTE_WL_SYNC_IPC is an advisory sync-IPC turnstile push; the knote is EV_DISABLE and never activates, so no workloop callback is delivered. This catalog admits the pinned subset only.",
+    "xnu": "src/external/xnu darling/.../kqueue/kevent_qos.c",
+    "darlingserver": "scripts/generate-rpc-wrappers.py + duct-tape ipc_pset.c/traps.c",
+    "files": 4,
+    "patches": 2,
+    "integration_revision": {
+      "producer_patch_sha256": "b57b8bd854809b46da72fd0ed5ccb5fc2d86fe4d5eeca0513271bf52399b7c03",
+      "revised_patch_sha256": "d3f749e5535b6281c006928b861949a786907232cd4af13493f157fd1717d3b7",
+      "producer_after_sha256": "d768512a2e7daaa91dc096755044aeb39c2e74914e6e0aaec976f39906b06a2e",
+      "revised_after_sha256": "70aa7a3b45eed4ae2eca960105f7dee12cc465b48062ff7078ed6f3926738f9d",
+      "scope": "validation order only; debounce, server check, records and delete semantics unchanged"
+    },
+    "control": {
+      "files": [
+        "workloop_sync_ipc.c",
+        "workloop_sync_ipc.py"
+      ],
+      "commits": [
+        "cb00a759",
+        "861d9356"
+      ],
+      "red_h66_receipt_sha256": "72c009a21d1e68983a3dc3bf34da715eff185c64ecb76bc3b2b89cd5cca53aeb",
+      "cases": 24
+    }
   }
 }

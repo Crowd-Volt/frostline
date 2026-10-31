@@ -1,0 +1,128 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -158,6 +158,7 @@
+ #ifndef VARIANT_DYLD
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darlingserver/rpc.h>
+ /* Stable per-process workloop IDs: a deleted request note does not retire
+  * the dynamic workloop record. Keep a finite pool large enough for the real
+  * app workload; this is capacity, not reclamation or scheduler parity. */
+@@ -345,10 +346,117 @@
+     if(r->deleted)r->used=0;
+     os_unfair_lock_unlock(&wl_lock);
+     return error;
++}
++/* NOTE_WL_SYNC_IPC (pinned kern_event.c filt_wlattach / filt_wlupdate_sync_ipc
++ * and ipc_pset.c filt_wlattach_sync_ipc): a sync IPC redirected turnstile push.
++ * The knote is EV_DISABLE and its filter never activates, so the request never
++ * delivers a workloop callback; it only furthers an existing sync IPC chain for
++ * priority propagation. Eligibility depends on rights and sync-link state that
++ * live only in the server, so it is confirmed by a dserver RPC rather than
++ * inferred from the numeric port name. The debounce word is read from the
++ * caller before that lookup and a masked mismatch is ESTALE, hidden by
++ * NOTE_WL_IGNORE_ESTALE which then keeps no registration. Registration state is
++ * retained so a matching delete retires it, a plain missing delete is ENOENT,
++ * and EV_ADD|EV_DELETE stays the workloop soft delete. The turnstile push is
++ * neither performed nor claimed. */
++#define WL_SYNC_IPC_LIMIT 1024
++struct wl_sync_ipc_record {
++    int used;
++    uint64_t id;
++    uint32_t ident;
++    uint64_t udata;
++};
++static struct wl_sync_ipc_record wl_sync_ipc_notes[WL_SYNC_IPC_LIMIT];
++/* EV_EXTIDX_WL_{LANE,ADDR,MASK,VALUE} from the pinned bsd/sys/event.h. */
++#define WL_EXT_ADDR 1
++#define WL_EXT_MASK 2
++#define WL_EXT_VALUE 3
++static struct wl_sync_ipc_record *wl_sync_ipc_find(uint64_t id,uint32_t ident) {
++    for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)
++        if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==id &&
++           wl_sync_ipc_notes[i].ident==ident)return &wl_sync_ipc_notes[i];
++    return NULL;
++}
++/* filt_wlupdate_sync_ipc debounce: read the actual word at ext[ADDR], publish
++ * it through ext[VALUE] (never synthesized), and compare the masked halves. A
++ * mismatch is ESTALE; an unreadable address is EFAULT. Called under wl_lock. */
++static int wl_sync_ipc_debounce(struct kevent_qos_s *e) {
++    if(!e->ext[WL_EXT_ADDR])return 0;
++    uint64_t actual=0;
++    if(wl_copy(&actual,(void *)(uintptr_t)e->ext[WL_EXT_ADDR],sizeof(actual),0))
++        return EFAULT;
++    uint64_t wanted=e->ext[WL_EXT_VALUE];
++    e->ext[WL_EXT_VALUE]=actual;
++    if((actual&e->ext[WL_EXT_MASK])!=(wanted&e->ext[WL_EXT_MASK]))return ESTALE;
++    return 0;
++}
++static int wl_sync_ipc_change(uint64_t id,struct kevent_qos_s *e) {
++    /* filt_wlattach: SYNC_IPC requires EV_DISABLE and refuses UPDATE_QOS and
++     * DISCOVER_OWNER before the debounce and the port lookup. */
++    if(e->xflags)return EINVAL;
++    if((e->fflags&NOTE_WL_COMMANDS_MASK)!=NOTE_WL_SYNC_IPC)return EINVAL;
++    if(e->flags&~((unsigned)(EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT)))
++        return EINVAL;
++    unsigned original=e->flags;
++    /* kevent_register: delete and disable overrule add and enable. */
++    if(e->flags&EV_DELETE)e->flags&=~EV_ADD;
++    if(e->flags&EV_DISABLE)e->flags&=~EV_ENABLE;
++    struct wl_sync_ipc_record *r=wl_sync_ipc_find(id,(uint32_t)e->ident);
++    /* A missing knote without EV_ADD is decided before any filter check. */
++    if(!r && !(e->flags&EV_ADD))
++        return (original&(EV_ADD|EV_DELETE))==(EV_ADD|EV_DELETE)?0:ENOENT;
++    /* filt_wlvalidate_kev_flags, reached by both f_touch and f_allow_drop: the
++     * saved command is SYNC_IPC, so UPDATE_QOS is refused, and DISCOVER_OWNER
++     * only together with a delete. */
++    if(r && ((e->fflags&NOTE_WL_UPDATE_QOS) ||
++             ((e->fflags&NOTE_WL_DISCOVER_OWNER) && (e->flags&EV_DELETE))))return EINVAL;
++    if(e->flags&EV_DELETE) {
++        /* filt_wlallow_drop -> filt_wlupdate_sync_ipc(op=DROP): with no addr it
++         * returns 0; otherwise it debounces first, and a hidden ESTALE refuses
++         * the drop while reporting success. */
++        if(e->ext[WL_EXT_ADDR]) {
++            int state=wl_sync_ipc_debounce(e);
++            if(state) {
++                if(state==ESTALE && (e->fflags&NOTE_WL_IGNORE_ESTALE))return 0;
++                return state;
++            }
++        }
++        if(r)r->used=0;
++        return 0;
++    }
++    if(r) {
++        /* filt_wlvalidate_kev_flags: enable without delete is refused; a touch
++         * with no debounce address is a no-op success, otherwise it debounces
++         * only (op != FILT_WLATTACH never re-checks the port). */
++        if((e->flags&(EV_ENABLE|EV_DELETE))==EV_ENABLE)return EINVAL;
++        if(e->ext[WL_EXT_ADDR]) {
++            int state=wl_sync_ipc_debounce(e);
++            if(state)return (state==ESTALE && (e->fflags&NOTE_WL_IGNORE_ESTALE))?0:state;
++        }
++        return 0;
++    }
++    /* filt_wlattach: EV_DISABLE, then no UPDATE_QOS/DISCOVER_OWNER. */
++    if(!(e->flags&EV_DISABLE))return EINVAL;
++    if(e->fflags&(NOTE_WL_UPDATE_QOS|NOTE_WL_DISCOVER_OWNER))return EINVAL;
++    int state=wl_sync_ipc_debounce(e);
++    if(state)return (state==ESTALE && (e->fflags&NOTE_WL_IGNORE_ESTALE))?0:state;
++    /* The server confirms the name may further an existing sync IPC chain. */
++    int check=dserver_rpc_workloop_sync_ipc_check((uint32_t)e->ident);
++    if(check<0)return EIO;
++    if(check)return check;
++    struct wl_sync_ipc_record *slot=NULL;
++    for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)
++        if(!wl_sync_ipc_notes[i].used){slot=&wl_sync_ipc_notes[i];break;}
++    if(!slot)return ENOSPC;
++    *slot=(struct wl_sync_ipc_record){.used=1,.id=id,.ident=(uint32_t)e->ident,
++        .udata=e->udata};
++    return 0;
+ }
+ static int wl_change(uint64_t id,struct kevent_qos_s *e,struct wl_sync_record **waiter) {
+     if(e->filter==EVFILT_WORKLOOP && (e->fflags&(NOTE_WL_SYNC_WAIT|NOTE_WL_SYNC_WAKE)))
+         return wl_sync_change(id,e,waiter);
++    if(e->filter==EVFILT_WORKLOOP && (e->fflags&NOTE_WL_SYNC_IPC))
++        return wl_sync_ipc_change(id,e);
+     const unsigned allowed=NOTE_WL_THREAD_REQUEST|NOTE_WL_UPDATE_QOS|NOTE_WL_IGNORE_ESTALE|NOTE_WL_END_OWNERSHIP|NOTE_WL_DISCOVER_OWNER;
+     if(e->filter!=EVFILT_WORKLOOP || e->fflags&~allowed ||
+         !(e->fflags&NOTE_WL_THREAD_REQUEST) || e->xflags || e->ext[0])return ENOTSUP;
