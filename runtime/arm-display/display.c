@@ -190,7 +190,7 @@ static void *registry_main(void *unused) {
   if(rc==MACH_RCV_INTERRUPTED)continue;
   if(rc)die("bootstrap-mach-receive",rc);
   if(raw.h.msgh_size<32||raw.h.msgh_size>sizeof(raw)-52||
-     (raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)||raw.h.msgh_voucher_port||
+     ((raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)&&!bootstrap_complex_refusal(raw.bytes,raw.h.msgh_size))||raw.h.msgh_voucher_port||
      MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits)!=MACH_MSG_TYPE_MOVE_SEND_ONCE||
      ((uint32_t)raw.h.msgh_id&0xffff0000U)!=0x40000000U) {
    /* Preserve the receive buffer before refusing an unknown frame. It was

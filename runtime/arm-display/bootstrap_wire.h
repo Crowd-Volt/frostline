@@ -20,6 +20,22 @@ struct bootstrap_lookup {
  char name[129];
 };
 struct bootstrap_cursor {const unsigned char *p;size_t n,offset;};
+/* The genuine libxpc client also sends this one port-bearing interface.
+ * Recognizing its bounded receive layout permits an honest unsupported error
+ * and normal destruction of the received SEND right. It never admits a
+ * service, adopts that right, or claims the operation succeeded. */
+static int bootstrap_complex_refusal(const void *bytes,size_t n) {
+ if(!bytes||n<80)return 0;
+ const unsigned char *b=bytes;
+ uint32_t h[7];memcpy(h,b,sizeof(h));
+ if(h[0]!=0x80001112U||h[1]!=80||!h[2]||!h[3]||h[4]||h[5]!=0x400002c8U||h[6]!=1)return 0;
+ uint32_t port,padding;memcpy(&port,b+28,4);memcpy(&padding,b+32,4);
+ if(!port||padding||b[36]||b[37]||b[38]!=17||b[39])return 0;
+ static const unsigned char payload[40]={
+  0x3f,0x63,0x70,0x78,5,0,0,0,0,0xf0,0,0,24,0,0,0,1,0,0,0,
+  's','e','r','v','i','c','e','-','p','o','r','t',0,0,0,0,0,0xd0,0,0};
+ return !memcmp(b+40,payload,sizeof(payload));
+}
 static int bootstrap_take(struct bootstrap_cursor *c,void *out,size_t n) {
  if(n>c->n-c->offset)return -1;
  memcpy(out,c->p+c->offset,n);c->offset+=n;return 0;

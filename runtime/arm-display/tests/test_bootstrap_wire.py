@@ -23,7 +23,8 @@ class BootstrapWire(unittest.TestCase):
                           'return !strcmp(r.name,"com.apple.backboard.display.services")?1:0;}\n'
                           'int policy(unsigned routine,const void *b,size_t n){struct bootstrap_lookup r;'
                           'int decoded=bootstrap_decode_request(b,n,routine,&r)==0;'
-                          'return bootstrap_lookup_error(routine,decoded?&r:0);}\n')
+                          'return bootstrap_lookup_error(routine,decoded?&r:0);}\n'
+                          'int complex_refusal(const void *b,size_t n){return bootstrap_complex_refusal(b,n);}\n')
         lib = Path(cls.tmp.name) / 'check.so'
         subprocess.run(['cc', '-shared', '-fPIC', '-Wall', '-Wextra', '-Werror',
                         '-I', str(HERE.parent), str(source), '-o', str(lib)], check=True)
@@ -32,6 +33,8 @@ class BootstrapWire(unittest.TestCase):
         cls.lib.check.restype = ctypes.c_int
         cls.lib.policy.argtypes = [ctypes.c_uint, ctypes.c_void_p, ctypes.c_size_t]
         cls.lib.policy.restype = ctypes.c_int
+        cls.lib.complex_refusal.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        cls.lib.complex_refusal.restype = ctypes.c_int
         cls.body = bytes.fromhex(''.join(line for line in
             (HERE / 'bootstrap-lookup.hex').read_text().splitlines() if not line.startswith('#')))
 
@@ -49,6 +52,27 @@ class BootstrapWire(unittest.TestCase):
 
     def test_genuine_capture(self):
         self.assertEqual(self.check(self.body), 1)
+
+    def test_port_bearing_interface_is_only_recognized_for_refusal(self):
+        # First 80 bytes of owned h63-L's actual routine-712 receive. The
+        # attached right is not dereferenced by this pure parsing control.
+        frame = bytes.fromhex(
+            '121100805000000013530000030a000000000000c802004001000000'
+            '0322000000000000000011003f6370780500000000f0000018000000'
+            '01000000736572766963652d706f72740000000000d00000')
+        self.assertEqual(len(frame), 80)
+        self.assertEqual(self.lib.complex_refusal(frame, len(frame)), 1)
+        self.assertEqual(self.lib.policy(712, frame[40:], 40), 45)
+        for n in range(len(frame)):
+            self.assertEqual(self.lib.complex_refusal(frame[:n], n), 0)
+        for offset in [0, 4, 16, 20, 24, 32, 36, 37, 38, 39, *range(40, 80)]:
+            changed = bytearray(frame)
+            changed[offset] ^= 1
+            self.assertEqual(self.lib.complex_refusal(bytes(changed), len(changed)), 0, offset)
+        for offset in [8, 12, 28]:
+            changed = bytearray(frame)
+            changed[offset:offset+4] = bytes(4)
+            self.assertEqual(self.lib.complex_refusal(bytes(changed), len(changed)), 0, offset)
 
     def test_every_truncation_and_trailing_byte(self):
         for n in range(len(self.body)):
