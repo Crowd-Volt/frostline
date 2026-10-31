@@ -1,0 +1,40 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_ctl.c
+@@ -5,9 +5,37 @@
+ #include <stdint.h>
+ #define __PTHREAD_EXPOSE_INTERNALS__ 1
+ #include <pthread/priority_private.h>
++#include <mach/host_info.h>
++#include <mach/mach_init.h>
+ 
++extern kern_return_t mach_port_deallocate(ipc_space_t task, mach_port_name_t name);
++extern kern_return_t host_info(mach_port_name_t host, int itype, void* hinfo, mach_msg_type_number_t* count);
++
++/* BSDTHREAD_CTL_QOS_MAX_PARALLELISM(qos, flags), as XNU's bsdthread_get_max_parallelism and
++ * sched_qos_max_parallelism: the host's logical CPU count with QOS_PARALLELISM_COUNT_LOGICAL (1),
++ * its physical CPU count otherwise, from the same host_info(HOST_BASIC_INFO) that answers
++ * hw.logicalcpu and hw.physicalcpu. QOS_PARALLELISM_REALTIME (2) takes no QoS. */
++static long darling_qos_max_parallelism(unsigned long qos, unsigned long flags)
++{
++	if (flags & ~3UL) return -EINVAL;
++	if (flags & 2) {
++		if (qos) return -EINVAL;
++	} else if (qos == 0 || qos >= 7 /* THREAD_QOS_LAST */) return -EINVAL;
++	struct host_basic_info info;
++	mach_msg_type_number_t count = HOST_BASIC_INFO_COUNT;
++	mach_port_t host = mach_host_self();
++	kern_return_t kr = host_info(host, HOST_BASIC_INFO, &info, &count);
++	mach_port_deallocate(mach_task_self(), host);
++	if (kr != KERN_SUCCESS) return -ENOTSUP;
++	return (flags & 1) ? info.logical_cpu : info.physical_cpu;
++}
++
+ long sys_bsdthread_ctl(long command, void* arg1, void* arg2, void* arg3)
+ {
++	/* QuartzCore's software rasterizer reaches this through dispatch_apply ->
++	 * _pthread_qos_max_parallelism, which crashes on any error but EINVAL. */
++	if (command == 0x800 /* BSDTHREAD_CTL_QOS_MAX_PARALLELISM */)
++		return arg3 ? -EINVAL : darling_qos_max_parallelism((uintptr_t)arg1, (uintptr_t)arg2);
+ 	/* BSDTHREAD_CTL_SET_SELF(priority, voucher, flags).  Only QoS is
+ 	 * implemented. Unsupported commands/flags must not report success. */
+ 	if (command != 0x100) return -ENOTSUP;

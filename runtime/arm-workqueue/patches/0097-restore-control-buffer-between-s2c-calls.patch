@@ -1,0 +1,16 @@
+--- a/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -89,8 +89,13 @@
+ 
+ static long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
+ 	long int ret = 0;
++	// recvmsg writes back the control length it used; an S2C call without a descriptor leaves it 0,
++	// and a later S2C call's descriptor would then be discarded. Each receive gets the full buffer.
++	__typeof__(out_message->msg_controllen) control_length = out_message->msg_controllen;
+ 
+ retry:
++	out_message->msg_controllen = control_length;
++	out_message->msg_flags = 0;
+ #ifdef __NR_socketcall
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVMSG, ((long[6]) { socket, out_message, 0 }));
+ #else
