@@ -1,20 +1,21 @@
 --- a/libsyscall/custom/errno.c
 +++ b/libsyscall/custom/errno.c
-@@ -74,6 +74,14 @@
+@@ -62,6 +62,15 @@
  cerror_return_t
- cerror(int err)
+ cerror_nocancel(int err)
  {
 +#ifdef DARLING
 +	/* The ulock emulation marks a ULF_NO_ERRNO error as errno|0x800 (no real
 +	 * errno reaches 0x800). XNU returns -errno there as the successful result
-+	 * and leaves errno alone (sys_ulock.c munge_retval). */
++	 * and leaves errno alone (sys_ulock.c munge_retval). The generated
++	 * __ulock_wait/__ulock_wait2/__ulock_wake wrappers branch here. */
 +	if (err & 0x800) {
 +		return (cerror_return_t)(int64_t)-(err & ~0x800);
 +	}
 +#endif
- 	_pthread_exit_if_canceled(err);
- 	return cerror_nocancel(err);
- }
+ 	errno = err;
+ 	int *tsderrno = (int*)_os_tsd_get_direct(__TSD_ERRNO);
+ 	if (tsderrno) {
 --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
 +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
 @@ -15,6 +15,69 @@

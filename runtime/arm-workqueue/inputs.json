@@ -509,8 +509,8 @@
     {
       "file": "patches/0084-return-remaining-ulock-waiters-and-no-errno-results.patch",
       "repo": "src/external/xnu",
-      "sha256": "d0a5a0954d4057a72173a52c7146bdc0ce488081e77e9e2ab152921021676b0a",
-      "reason": "The ulock emulation returned 1 after every futex wake or value mismatch (\"make userspace believe there are other waiters\"), but pinned sys_ulock.c ulock_wait_cleanup returns --ull_nwaiters, the waiters still on the address; the iOS 26 libdispatch single-waiter wait (__ulock_wait UL_UNFAIR_LOCK|ULF_NO_ERRNO) accepts only 0, -EINTR, -EFAULT or -EOWNERDEAD and the h69 app trapped with \"BUG IN LIBDISPATCH: Unexpected __ulock_wait error\" (x0=1). Count this process's ulock waiters per address in a bounded table (a full table keeps the old 1; reset in a forked child) and return the remaining count. The emulation's ULF_NO_ERRNO marker (errno|0x800) never reached the caller because the generic wrapper sends it to cerror, which set errno 2108 and returned -1; cerror now returns -errno for that marker without setting errno, as XNU munge_retval does. No turnstile/priority-inheritance or shared (cross-process) ulock parity."
+      "sha256": "5d49e64bc643c52b95f2dd411a250508a5b6c684b7718a9a6910554bc5d217fd",
+      "reason": "The ulock emulation returned 1 after every futex wake or value mismatch (\"make userspace believe there are other waiters\"), but pinned sys_ulock.c ulock_wait_cleanup returns --ull_nwaiters, the waiters still on the address; the iOS 26 libdispatch single-waiter wait (__ulock_wait UL_UNFAIR_LOCK|ULF_NO_ERRNO) accepts only 0, -EINTR, -EFAULT or -EOWNERDEAD and the h69 app trapped with \"BUG IN LIBDISPATCH: Unexpected __ulock_wait error\" (x0=1). Count this process's ulock waiters per address in a bounded table (a full table keeps the old 1; reset in a forked child) and return the remaining count. The emulation's ULF_NO_ERRNO marker (errno|0x800) never reached the caller because the generic wrapper sends it to cerror, which set errno 2108 and returned -1; cerror_nocancel (the generated __ulock_wait/__ulock_wait2/__ulock_wake wrappers branch there; cerror reaches it too) now returns -errno for that marker without setting errno, as XNU munge_retval does. No turnstile/priority-inheritance or shared (cross-process) ulock parity."
     }
   ],
   "source_headers": [
@@ -962,7 +962,7 @@
       "repo": "src/external/xnu",
       "path": "libsyscall/custom/errno.c",
       "before_sha256": "49d3e1f7f46875b559bfcc2d932ca28923bac8bdceaabc7728b5377034c0c044",
-      "after_sha256": "bc7c7bcace75f5ddfbd065d0245bb0a240b53ff562385c42c605c623b56368a0"
+      "after_sha256": "b62f0df8a5b3ccf9bab091bbc0068ecd8afcc3b37ef8170e5b725d4b34b6101c"
     },
     {
       "repo": "src/external/xnu",
@@ -1283,6 +1283,15 @@
       "signal handler re-entering ulock_wait while its thread holds the brief table lock would spin",
       "full table (256 distinct addresses) keeps the old conservative 1",
       "no turnstile/owner priority inheritance; UL_UNFAIR_LOCK owner validity (EOWNERDEAD) not checked"
-    ]
+    ],
+    "integration_revision": {
+      "rev1_patch_sha256": "d0a5a0954d4057a72173a52c7146bdc0ce488081e77e9e2ab152921021676b0a",
+      "h70_failed_build": {
+        "controller": "/run/ios-linux-lab-1000/arm-workqueue/.local/controller-runs/build-wq-h70-20261031T182429Z-9c70cd",
+        "core_sha256": "0acf2a198c7d3b2d705fbb525f8924a07143d6a20b96a3a47063bb2a38401574",
+        "ulock_waiters": "unfair-single 0, two-waiters 0,1, stale 0 (waiter count fixed); timeout -1: marker decode was in cerror but ___ulock_wait/___ulock_wait2 branch to _cerror_nocancel"
+      },
+      "rev2": "decode moved to cerror_nocancel; ulock_wait.c unchanged"
+    }
   }
 }
