@@ -1,0 +1,677 @@
+--- a/darling/src/libsystem_kernel/emulation/CMakeLists.txt
++++ b/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+@@ -108,6 +108,7 @@
+ 	src/xnu_syscall/bsd/helper/misc/sysctl_unspec.c
+ 	src/xnu_syscall/bsd/helper/misc/sysctl_vm.c
+ 	src/xnu_syscall/bsd/helper/network/duct.c
++	src/xnu_syscall/bsd/helper/network/route.c
+ 
+ 	src/xnu_syscall/bsd/impl/audit/audit_addr.c
+ 	src/xnu_syscall/bsd/impl/audit/audit_session_join.c
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
+@@ -0,0 +1,16 @@
++#ifndef DARLING_ROUTE_QUERY_H
++#define DARLING_ROUTE_QUERY_H
++
++/* IPv4 RTM_GET_SILENT subset using the existing five-entry IPv4 inventory.
++ * Kernel socket identity owns its lifetime;
++ * there is no fd-number registry. One PID-bound route socket may be open per
++ * process. General route notifications and route mutation are unsupported. */
++int darling_route_socket_attach(int fd);
++/* 0: ordinary fd; 1: our current-PID NETLINK_ROUTE socket; negative: BSD error. */
++int darling_route_socket_check(int fd);
++long darling_route_socket_reject_other_io(int fd);
++long darling_route_socket_read(int fd, void* buffer, unsigned long length);
++long darling_route_socket_write(int fd, const void* buffer, unsigned long length);
++int darling_route_if_index(int fd, const char* name, unsigned short* index);
++
++#endif
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/filio.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/filio.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/ioctl/filio.h>
+ 
+ #include <sys/errno.h>
+@@ -113,6 +114,12 @@
+ 		}
+ 		case BSD_FIONREAD:
+ 		{
++			/* Native queue bytes are Netlink bytes, not Darwin reply bytes. */
++			long route = darling_route_socket_reject_other_io(fd);
++			if (route) {
++				*retval = route;
++				return IOCTL_HANDLED;
++			}
+ 			*retval = __real_ioctl(fd, 0x541B, arg);
+ 			if (*retval < 0)
+ 				*retval = errno_linux_to_bsd(*retval);
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_net.h>
+ 
+ #include <sys/errno.h>
+@@ -97,7 +98,8 @@
+  * Only flags with the same meaning are exported. In particular, Linux
+  * MASTER/SLAVE/PORTSEL/AUTOMEDIA/DYNAMIC are not Darwin OACTIVE/SIMPLEX/LINKn,
+  * and Linux MULTICAST is 0x1000 rather than Darwin's 0x8000. This does not
+- * expand the existing bounded, IPv4-only inventory or its synthetic indices. */
++ * expand the existing bounded, IPv4-only inventory. Its indices are queried
++ * separately using SIOCGIFINDEX, shared with the route-query adapter. */
+ static unsigned int linux_if_flags_to_bsd(unsigned short flags) {
+ 	static const struct {
+ 		unsigned short linux_flag;
+@@ -149,9 +151,9 @@
+ 		additional_sockaddr_len = (additional_sockaddr_len <= sizeof(((struct sockaddr_dl*)NULL)->sdl_data)) ? 0 : (additional_sockaddr_len - sizeof(((struct sockaddr_dl*)NULL)->sdl_data));
+ 		size_t ifm_length = sizeof(struct if_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr_dl) + additional_sockaddr_len);
+ 		size_t ifam_length = sizeof(struct ifa_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr)) * 3;
+-		// technically not correct; SIOCGIFCONF could return the same interfaces in a different order on each call
+-		// but this is enough for our purposes
+-		size_t iface_idx = (i / sizeof(struct linux_ifreq)) + 1;
++		unsigned short iface_idx;
++		if ((status = darling_route_if_index(tmp_sock, curr->lifr_name, &iface_idx)) < 0)
++			goto out;
+ 
+ 		if (old && *oldlen >= total_len + ifm_length) {
+ 			struct if_msghdr* ifm = (void*)old_ptr;
+--- /dev/null
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
+@@ -0,0 +1,393 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <sys/errno.h>
++#include <sys/socket.h>
++#include <net/route.h>
++#include <net/if_dl.h>
++#include <netinet/in.h>
++#include <stdint.h>
++#include <stddef.h>
++
++extern void* memcpy(void*, const void*, size_t);
++extern void* memset(void*, int, size_t);
++extern int memcmp(const void*, const void*, size_t);
++extern size_t strnlen(const char*, size_t);
++
++#ifndef RTM_GET_SILENT
++#define RTM_GET_SILENT 0x11 /* pinned XNU private read-only reachability query */
++#endif
++
++/* Linux wire definitions are private here, separate from Darwin's headers. */
++enum {
++    R_AF_NETLINK = 16, R_AF_INET = 2, R_SOCK_RAW = 3, R_SOCK_DGRAM = 2,
++    R_SOL_SOCKET = 1, R_SO_TYPE = 3, R_SO_PROTOCOL = 38, R_SO_DOMAIN = 39,
++    R_NETLINK_ROUTE = 0, R_NL_REQUEST = 1, R_NL_MULTI = 2,
++    R_NL_ERROR = 2, R_NEWROUTE = 24, R_GETROUTE = 26,
++    R_ATTR_DST = 1, R_ATTR_OIF = 4, R_MSG_TRUNC = 0x20,
++    R_SIOCGIFNAME = 0x8910, R_SIOCGIFCONF = 0x8912, R_SIOCGIFINDEX = 0x8933,
++    R_IFNAMSIZ = 16, R_IFC_MAX = 5, R_INPUT_MAX = 256, R_REPLY_MAX = 4096,
++};
++
++#ifdef __NR_socketcall
++#define R_CALL(name, op, a, b, c, d, e, f) \
++    LINUX_SYSCALL(__NR_socketcall, op, ((long[6]){(long)(a), (long)(b), (long)(c), (long)(d), (long)(e), (long)(f)}))
++#else
++#define R_CALL(name, op, a, b, c, d, e, f) \
++    LINUX_SYSCALL(__NR_##name, a, b, c, d, e, f)
++#endif
++
++struct r_sockaddr_nl { uint16_t family, pad; uint32_t pid, groups; };
++struct r_nlh { uint32_t length; uint16_t type, flags; uint32_t seq, pid; };
++struct r_rtmsg { uint8_t family, dst_len, src_len, tos, table, protocol, scope, type; uint32_t flags; };
++struct r_attr { uint16_t length, type; };
++struct r_iov { void* base; unsigned long length; };
++struct r_msghdr {
++    void* name; unsigned int namelen;
++    struct r_iov* iov; unsigned long iovlen;
++    void* control; unsigned long controllen; unsigned int flags;
++};
++struct r_ifmap {
++    unsigned long mem_start, mem_end; unsigned short base_addr;
++    unsigned char irq, dma, port;
++};
++struct r_ifreq {
++    char name[R_IFNAMSIZ];
++    union { char address[16]; int index; struct r_ifmap map; } value;
++};
++struct r_ifconf { int length; struct r_ifreq* requests; };
++struct r_request {
++    struct r_nlh h; struct r_rtmsg route;
++    struct r_attr destination; uint32_t address;
++    struct r_attr interface; uint32_t index;
++};
++
++_Static_assert(sizeof(struct rt_msghdr) == 92, "pinned Darwin route header");
++_Static_assert(sizeof(struct r_nlh) == 16 && sizeof(struct r_rtmsg) == 12, "Linux route wire");
++_Static_assert(sizeof(struct sockaddr_in) == 16, "Darwin IPv4 route address");
++_Static_assert(sizeof(struct r_request) == 44 && offsetof(struct r_request, interface) == 36, "Linux query framing");
++_Static_assert(sizeof(void*) != 8 || (sizeof(struct r_ifreq) == 40 && sizeof(struct r_msghdr) == 56), "Linux64 socket/ioctl ABI");
++
++static unsigned long aligned(unsigned long size) { return (size + 3) & ~3UL; }
++
++/* Match existing fault-safe user-memory reads in the workloop/Mach adapters.
++ * A malformed application pointer is EFAULT, not an emulation SIGSEGV. */
++static int user_copy(void* local, const void* remote, unsigned long size, int writing)
++{
++    struct r_iov a = { local, size }, b = { (void*)remote, size };
++    long pid = LINUX_SYSCALL(__NR_getpid);
++    long n = writing ? LINUX_SYSCALL(__NR_process_vm_writev, pid, &a, 1, &b, 1, 0)
++                     : LINUX_SYSCALL(__NR_process_vm_readv, pid, &a, 1, &b, 1, 0);
++    return n == (long)size ? 0 : -EFAULT;
++}
++
++int darling_route_socket_attach(int fd)
++{
++    struct r_sockaddr_nl local = { R_AF_NETLINK, 0, (uint32_t)LINUX_SYSCALL(__NR_getpid), 0 };
++    struct r_sockaddr_nl kernel = { R_AF_NETLINK, 0, 0, 0 };
++    long n = R_CALL(bind, 2, fd, &local, sizeof(local), 0, 0, 0);
++    if (n >= 0)
++        n = R_CALL(connect, 3, fd, &kernel, sizeof(kernel), 0, 0, 0);
++    return n < 0 ? errno_linux_to_bsd(n) : 0;
++}
++
++static long socket_option(int fd, int option, int* value)
++{
++    unsigned int size = sizeof(*value);
++    return R_CALL(getsockopt, 15, fd, R_SOL_SOCKET, option, value, &size, 0);
++}
++
++int darling_route_socket_check(int fd)
++{
++    int domain, protocol, type;
++    struct r_sockaddr_nl local;
++    unsigned int size = sizeof(local);
++    long n;
++    /* Ordinary and invalid descriptors retain their original syscall errors. */
++    if (socket_option(fd, R_SO_DOMAIN, &domain) < 0 || domain != R_AF_NETLINK)
++        return 0;
++    if ((n = socket_option(fd, R_SO_PROTOCOL, &protocol)) < 0)
++        return errno_linux_to_bsd(n);
++    if (protocol != R_NETLINK_ROUTE)
++        return 0;
++    if ((n = socket_option(fd, R_SO_TYPE, &type)) < 0)
++        return errno_linux_to_bsd(n);
++    if (type != R_SOCK_RAW)
++        return 0;
++    n = R_CALL(getsockname, 6, fd, &local, &size, 0, 0, 0);
++    if (n < 0)
++        return errno_linux_to_bsd(n);
++    /* Also declines route fds inherited by another PID. No stale fd cache. */
++    if (size != sizeof(local) || local.family != R_AF_NETLINK || local.groups ||
++        local.pid != (uint32_t)LINUX_SYSCALL(__NR_getpid))
++        return -EOPNOTSUPP;
++    return 1;
++}
++
++long darling_route_socket_reject_other_io(int fd)
++{
++    int kind = darling_route_socket_check(fd);
++    return kind < 0 ? kind : kind ? -EOPNOTSUPP : 0;
++}
++
++int darling_route_if_index(int fd, const char* name, unsigned short* index)
++{
++    struct r_ifreq request;
++    long n;
++    memset(&request, 0, sizeof(request));
++    memcpy(request.name, name, R_IFNAMSIZ);
++    n = LINUX_SYSCALL(__NR_ioctl, fd, R_SIOCGIFINDEX, &request);
++    if (n < 0)
++        return errno_linux_to_bsd(n);
++    if (request.value.index <= 0 || request.value.index > UINT16_MAX)
++        return -EOVERFLOW;
++    *index = request.value.index;
++    return 0;
++}
++
++/* Resolve the actual egress index, then require its name to occur in the same
++ * bounded IPv4 inventory that getifaddrs receives from sysctl_net.c. */
++static int interface_name(uint32_t index, char name[R_IFNAMSIZ])
++{
++    struct r_ifreq request, inventory[R_IFC_MAX];
++    struct r_ifconf list = { sizeof(inventory), inventory };
++    unsigned short checked = 0;
++    int status = -ENXIO;
++    long fd, n;
++    if (!index || index > UINT16_MAX)
++        return -EOVERFLOW;
++    fd = R_CALL(socket, 1, R_AF_INET, R_SOCK_DGRAM, 0, 0, 0, 0);
++    if (fd < 0)
++        return errno_linux_to_bsd(fd);
++    memset(&request, 0, sizeof(request));
++    request.value.index = index;
++    if ((n = LINUX_SYSCALL(__NR_ioctl, fd, R_SIOCGIFNAME, &request)) < 0) {
++        status = errno_linux_to_bsd(n); goto out;
++    }
++    if (!strnlen(request.name, R_IFNAMSIZ) || strnlen(request.name, R_IFNAMSIZ) == R_IFNAMSIZ) {
++        status = -EIO; goto out;
++    }
++    memcpy(name, request.name, R_IFNAMSIZ);
++    if ((n = LINUX_SYSCALL(__NR_ioctl, fd, R_SIOCGIFCONF, &list)) < 0) {
++        status = errno_linux_to_bsd(n); goto out;
++    }
++    if (list.length < 0 || (unsigned int)list.length > sizeof(inventory) || list.length % sizeof(inventory[0])) {
++        status = -EIO; goto out;
++    }
++    for (unsigned int i = 0; i < list.length / sizeof(inventory[0]); i++) {
++        size_t size = strnlen(name, R_IFNAMSIZ);
++        if (strnlen(inventory[i].name, R_IFNAMSIZ) != size || memcmp(inventory[i].name, name, size))
++            continue;
++        status = darling_route_if_index(fd, name, &checked);
++        if (!status && checked != index)
++            status = -EIO;
++        goto out;
++    }
++out:
++    LINUX_SYSCALL(__NR_close, fd);
++    return status;
++}
++
++static int parse_query(const unsigned char* bytes, unsigned long length, struct r_request* query)
++{
++    struct rt_msghdr header;
++    struct sockaddr_in destination;
++    unsigned long offset;
++    const unsigned char* link;
++    if (length < sizeof(header) || length > R_INPUT_MAX)
++        return -EINVAL;
++    memcpy(&header, bytes, sizeof(header));
++    if (header.rtm_msglen != length || header.rtm_version != RTM_VERSION)
++        return -EINVAL;
++    if (header.rtm_type != RTM_GET_SILENT)
++        return -EOPNOTSUPP;
++    if (header.rtm_addrs != (RTA_DST | RTA_IFP) ||
++        length < sizeof(header) + sizeof(destination) + 8)
++        return -EINVAL;
++    memcpy(&destination, bytes + sizeof(header), sizeof(destination));
++    if (destination.sin_family != AF_INET)
++        return -EAFNOSUPPORT;
++    if (destination.sin_len != sizeof(destination))
++        return -EINVAL;
++    offset = sizeof(header) + aligned(destination.sin_len);
++    link = bytes + offset;
++    if (link[0] < 8 || link[1] != AF_LINK || offset + aligned(link[0]) != length)
++        return -EINVAL;
++    /* The pinned consumer uses 0x807; its only additional supported hint is
++     * RTF_IFSCOPE with rtm_index. No routing mutation/metrics are performed. */
++    if ((header.rtm_flags & ~(0x807 | RTF_IFSCOPE)) ||
++        (header.rtm_index && !(header.rtm_flags & RTF_IFSCOPE)))
++        return -EOPNOTSUPP;
++    memset(query, 0, sizeof(*query));
++    query->h.length = offsetof(struct r_request, interface);
++    query->h.type = R_GETROUTE;
++    query->h.flags = R_NL_REQUEST;
++    query->h.seq = header.rtm_seq;
++    /* Like XNU route_output, the reply PID is the caller's actual PID, not an
++     * identity supplied in the application's request. This is also the bound
++     * Netlink port ID; another PID's inherited descriptor is declined. */
++    query->h.pid = LINUX_SYSCALL(__NR_getpid);
++    query->route.family = R_AF_INET;
++    query->route.dst_len = 32;
++    query->destination.length = 8;
++    query->destination.type = R_ATTR_DST;
++    query->address = destination.sin_addr.s_addr;
++    if ((header.rtm_flags & RTF_IFSCOPE) && header.rtm_index) {
++        query->interface.length = 8;
++        query->interface.type = R_ATTR_OIF;
++        query->index = header.rtm_index;
++        query->h.length = sizeof(*query);
++    }
++    return 0;
++}
++
++long darling_route_socket_write(int fd, const void* buffer, unsigned long length)
++{
++    unsigned char bytes[R_INPUT_MAX];
++    struct r_request query;
++    int status;
++    long n;
++    if (length < sizeof(struct rt_msghdr) || length > sizeof(bytes))
++        return -EINVAL;
++    if ((status = user_copy(bytes, buffer, length, 0)) < 0 ||
++        (status = parse_query(bytes, length, &query)) < 0)
++        return status;
++    n = LINUX_SYSCALL(__NR_write, fd, &query, query.h.length);
++    if (n < 0)
++        return errno_linux_to_bsd(n);
++    return n == query.h.length ? (long)length : -EIO;
++}
++
++/* Kernel route-query replies are single messages. Extra Linux route attributes
++ * are ignored only after their complete framing is validated. */
++static int route_attributes(const unsigned char* bytes, unsigned long length, uint32_t* destination, uint32_t* index)
++{
++    struct r_rtmsg route;
++    unsigned long offset = sizeof(route);
++    int found_destination = 0, found_index = 0;
++    if (length < sizeof(route))
++        return -EIO;
++    memcpy(&route, bytes, sizeof(route));
++    if (route.family != R_AF_INET)
++        return -EAFNOSUPPORT;
++    while (offset < length) {
++        struct r_attr attribute;
++        if (length - offset < sizeof(attribute))
++            return -EIO;
++        memcpy(&attribute, bytes + offset, sizeof(attribute));
++        if (attribute.length < sizeof(attribute) || aligned(attribute.length) > length - offset)
++            return -EIO;
++        if (attribute.type == R_ATTR_DST || attribute.type == R_ATTR_OIF) {
++            if (attribute.length != 8)
++                return -EIO;
++            if (attribute.type == R_ATTR_DST) {
++                if (found_destination++) return -EIO;
++                memcpy(destination, bytes + offset + sizeof(attribute), 4);
++            } else {
++                if (found_index++) return -EIO;
++                memcpy(index, bytes + offset + sizeof(attribute), 4);
++            }
++        }
++        offset += aligned(attribute.length);
++    }
++    return found_destination ? found_index : -EIO;
++}
++
++long darling_route_socket_read(int fd, void* buffer, unsigned long length)
++{
++    union { uint64_t alignment; unsigned char bytes[R_REPLY_MAX]; } packet;
++    union { uint64_t alignment; unsigned char bytes[sizeof(struct rt_msghdr) + sizeof(struct sockaddr_in) + 32]; } result;
++    unsigned char* output = result.bytes;
++    struct r_sockaddr_nl sender;
++    struct r_iov iov = { packet.bytes, sizeof(packet.bytes) };
++    struct r_msghdr message = { &sender, sizeof(sender), &iov, 1, NULL, 0, 0 };
++    struct r_nlh header;
++    struct rt_msghdr* reply = (void*)output;
++    struct sockaddr_in* destination = (void*)(output + sizeof(*reply));
++    struct sockaddr_dl* link = (void*)(destination + 1);
++    uint32_t address = 0, index = 0;
++    char name[R_IFNAMSIZ];
++    unsigned long output_length;
++    int status, error = 0, have_destination = 1;
++    long n;
++    if (!length)
++        return 0;
++    n = R_CALL(recvmsg, 17, fd, &message, 0, 0, 0, 0);
++    if (n < 0)
++        return errno_linux_to_bsd(n);
++    if (message.namelen != sizeof(sender) || sender.family != R_AF_NETLINK || sender.pid || sender.groups ||
++        (message.flags & R_MSG_TRUNC) || (unsigned long)n < sizeof(header))
++        return -EIO;
++    memcpy(&header, packet.bytes, sizeof(header));
++    if (header.length < sizeof(header) || aligned(header.length) != (unsigned long)n ||
++        (header.flags & R_NL_MULTI) || header.pid != (uint32_t)LINUX_SYSCALL(__NR_getpid))
++        return -EIO;
++    if (header.type == R_NL_ERROR) {
++        struct r_nlh original;
++        int32_t linux_error;
++        if (header.length < sizeof(header) + sizeof(linux_error))
++            return -EIO;
++        memcpy(&linux_error, packet.bytes + sizeof(header), sizeof(linux_error));
++        if (linux_error >= 0 || linux_error < -4095)
++            return -EIO;
++        error = -errno_linux_to_bsd(linux_error);
++        /* Preserve the genuine kernel errno even when its acknowledgement
++         * omits the original attributes. Never replace it with success/index. */
++        have_destination = 0;
++        if (header.length >= sizeof(header) + sizeof(linux_error) + sizeof(original)) {
++            memcpy(&original, packet.bytes + sizeof(header) + sizeof(linux_error), sizeof(original));
++            if (original.type == R_GETROUTE && original.seq == header.seq &&
++                original.length >= sizeof(original) &&
++                original.length <= header.length - sizeof(header) - sizeof(linux_error)) {
++                status = route_attributes(packet.bytes + sizeof(header) + sizeof(linux_error) + sizeof(original),
++                                          original.length - sizeof(original), &address, &index);
++                have_destination = status >= 0;
++            }
++        }
++    } else if (header.type == R_NEWROUTE) {
++        status = route_attributes(packet.bytes + sizeof(header), header.length - sizeof(header), &address, &index);
++        if (status < 0)
++            return status;
++        if (!status)
++            return -EIO;
++        if ((status = interface_name(index, name)) < 0)
++            return status;
++    } else {
++        return -EOPNOTSUPP;
++    }
++    memset(output, 0, sizeof(result.bytes));
++    reply->rtm_version = RTM_VERSION;
++    reply->rtm_type = RTM_GET;
++    reply->rtm_pid = LINUX_SYSCALL(__NR_getpid);
++    reply->rtm_seq = header.seq;
++    reply->rtm_errno = error;
++    reply->rtm_addrs = have_destination ? RTA_DST : 0;
++    reply->rtm_flags = error ? 0 : RTF_DONE;
++    output_length = sizeof(*reply);
++    if (have_destination) {
++        destination->sin_len = sizeof(*destination);
++        destination->sin_family = AF_INET;
++        destination->sin_addr.s_addr = address;
++        output_length += sizeof(*destination);
++    }
++    if (!error) {
++        size_t name_length = strnlen(name, sizeof(name));
++        size_t link_length = sizeof(*link);
++        if (name_length > sizeof(link->sdl_data))
++            link_length += name_length - sizeof(link->sdl_data);
++        reply->rtm_index = index;
++        reply->rtm_addrs |= RTA_IFP;
++        link->sdl_len = link_length;
++        link->sdl_family = AF_LINK;
++        link->sdl_index = index;
++        link->sdl_nlen = name_length;
++        memcpy(link->sdl_data, name, name_length);
++        output_length += aligned(link_length);
++    }
++    reply->rtm_msglen = output_length;
++    if (length > output_length)
++        length = output_length;
++    status = user_copy(output, buffer, length, 1);
++    return status < 0 ? status : (long)length;
++}
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/recvfrom.h>
+ 
+ #include <stddef.h>
+@@ -23,6 +24,9 @@
+ 		int flags, void* from, int* socklen)
+ {
+ 	int ret, linux_flags;
++	long route = darling_route_socket_reject_other_io(fd);
++	if (route)
++		return route;
+ 	struct sockaddr_fixup* fixed;
+ 
+ 	linux_flags = msgflags_bsd_to_linux(flags);
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/recvmsg.h>
+ 
+ #include <stddef.h>
+@@ -26,6 +27,9 @@
+ long sys_recvmsg_nocancel(int socket, struct bsd_msghdr* msg, int flags)
+ {
+ 	int ret, linux_flags;
++	long route = darling_route_socket_reject_other_io(socket);
++	if (route)
++		return route;
+ 	struct linux_msghdr lmsg;
+ 	struct linux_cmsghdr* lchdr = NULL;
+ 
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/sendmsg.h>
+ 
+ #include <stddef.h>
+@@ -22,6 +23,9 @@
+ long sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
+ {
+ 	int ret, linux_flags;
++	long route = darling_route_socket_reject_other_io(socket);
++	if (route)
++		return route;
+ 	struct linux_msghdr lmsg;
+ 	struct linux_cmsghdr* lchdr = NULL;
+ 	struct bsd_sockaddr* xname;
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/sendto.h>
+ 
+ #include <sys/errno.h>
+@@ -23,6 +24,9 @@
+ 		int flags, const void* sockaddr, int socklen)
+ {
+ 	int ret, linux_flags;
++	long route = darling_route_socket_reject_other_io(fd);
++	if (route)
++		return route;
+ 
+ 	struct sockaddr_fixup* fixed = NULL;
+ 
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/socket.h>
+ 
+ #include <sys/socket.h>
+@@ -14,9 +15,16 @@
+ {
+ 	int ret;
+ 	int linux_domain;
++	int linux_protocol = protocol;
+ 
+ 	switch (domain)
+ 	{
++		case PF_ROUTE:
++			if (type != SOCK_RAW || protocol != PF_ROUTE)
++				return -EPROTONOSUPPORT;
++			linux_domain = 16; /* Linux AF_NETLINK */
++			linux_protocol = 0; /* Linux NETLINK_ROUTE */
++			break;
+ 		case PF_LOCAL:
+ 			linux_domain = LINUX_PF_LOCAL; break;
+ 		case PF_INET:
+@@ -31,9 +39,9 @@
+ 
+ #ifdef __NR_socketcall
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SOCKET,
+-			((long[6]) { linux_domain, type, protocol }));
++			((long[6]) { linux_domain, type, linux_protocol }));
+ #else
+-	ret = LINUX_SYSCALL(__NR_socket, linux_domain, type, protocol);
++	ret = LINUX_SYSCALL(__NR_socket, linux_domain, type, linux_protocol);
+ #endif
+ 
+ 	if (ret == -24 /*-EMFILE*/) {
+@@ -48,14 +56,21 @@
+ 		LINUX_SYSCALL(__NR_prlimit64, 0, 7, &newrlim, 0);
+ 
+ #ifdef __NR_socketcall
+-		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SOCKET, ((long[6]){ linux_domain, type, protocol }));
++		ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SOCKET, ((long[6]){ linux_domain, type, linux_protocol }));
+ #else
+-		ret = LINUX_SYSCALL(__NR_socket, linux_domain, type, protocol);
++		ret = LINUX_SYSCALL(__NR_socket, linux_domain, type, linux_protocol);
+ #endif
+ 	}
+ 
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
++	else if (domain == PF_ROUTE) {
++		int status = darling_route_socket_attach(ret);
++		if (status < 0) {
++			LINUX_SYSCALL(__NR_close, ret);
++			return status;
++		}
++	}
+ 
+ 	return ret;
+ }
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
+@@ -1,3 +1,5 @@
++#include <sys/errno.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
+ 
+ #include <darling/emulation/common/base.h>
+@@ -18,6 +20,11 @@
+ long sys_read_nocancel(int fd, void* mem, int len)
+ {
+ 	int ret;
++	int route = darling_route_socket_check(fd);
++	if (route < 0)
++		return route;
++	if (route)
++		return len < 0 ? -EINVAL : darling_route_socket_read(fd, mem, (unsigned long)len);
+ 
+ 	ret = LINUX_SYSCALL3(__NR_read, fd, mem, len);
+ 	if (ret < 0)
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readv.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readv.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readv.h>
+ 
+ #include <darling/emulation/common/base.h>
+@@ -14,6 +15,9 @@
+ long sys_readv_nocancel(int fd, struct iovec* iovp, unsigned int len)
+ {
+ 	int ret;
++	long route = darling_route_socket_reject_other_io(fd);
++	if (route)
++		return route;
+ 
+ 	ret = LINUX_SYSCALL3(__NR_readv, fd, iovp, len);
+ 	if (ret < 0)
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
+@@ -1,3 +1,5 @@
++#include <sys/errno.h>
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
+ 
+ #include <darling/emulation/common/base.h>
+@@ -21,6 +23,11 @@
+ long sys_write_nocancel(int fd, const void* mem, int len)
+ {
+ 	int ret;
++	int route = darling_route_socket_check(fd);
++	if (route < 0)
++		return route;
++	if (route)
++		return len < 0 ? -EINVAL : darling_route_socket_write(fd, mem, (unsigned long)len);
+ 
+ 	ret = LINUX_SYSCALL3(__NR_write, fd, mem, len);
+ 	if (ret < 0)
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/writev.h>
+ 
+ #include <darling/emulation/common/base.h>
+@@ -14,6 +15,9 @@
+ long sys_writev_nocancel(int fd, struct iovec* iovp, unsigned int len)
+ {
+ 	int ret;
++	long route = darling_route_socket_reject_other_io(fd);
++	if (route)
++		return route;
+ 
+ 	ret = LINUX_SYSCALL3(__NR_writev, fd, iovp, len);
+ 	if (ret < 0)

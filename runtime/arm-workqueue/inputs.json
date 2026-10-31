@@ -457,6 +457,12 @@
       "repo": "src/external/darlingserver",
       "sha256": "2e8970d6d8d1c51e9b424add3e7b7add9358d16e4da9d26c7a66354b9557a004",
       "reason": "Actual foreign registered BANK context AUTO_REDEEM returns KERN_INVALID_CAPABILITY and asserts in receive postprocessing. Preserve audited holder, receiver merchant, secure-originator and proximate process metadata through the pinned task/account transitions, with generation-bound refcounted identity snapshots and real value-cache release synchronization. Unknown handles, wrong-merchant adoption and unsupported authority/accounting requests still refuse; voucher bits and strict reply checks remain intact."
+    },
+    {
+      "file": "patches/0076-query-real-Linux-routes-through-bounded-Darwin-route-sockets.patch",
+      "repo": "src/external/xnu",
+      "sha256": "42f1bab79b36bc6a2817a29bbb10f2a23945f051d4f01417c235611feeeb5c10",
+      "reason": "Measured genuine Simulator Network route lookup calls socket(PF_ROUTE,SOCK_RAW,PF_ROUTE), receives EINVAL and propagates route index0 despite direct loopback HTTP success. Translate the observed IPv4 RTM_GET_SILENT query through a real PID-bound Linux NETLINK_ROUTE descriptor and return actual kernel route/interface identity, with shared SIOCGIFINDEX inventory indices. Preserve real kernel errors, descriptor lifetime/readiness and request fields; unsupported route operations/I/O stay honest refusals."
     }
   ],
   "source_headers": [
@@ -798,10 +804,90 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c",
       "before_sha256": "41cb8aca3f82c28c3171bb569fee91f532fbb28898651f7f095f675efcc80b24",
-      "after_sha256": "55af63245f19d3ede3a48a85aba0ba2c4228433438ccfa0a0e037816710a5c41"
+      "after_sha256": "524bd0bf98aef710a89e452b6deef8defb9ee38c5aad412f3839087cdb52f1a3"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/CMakeLists.txt",
+      "before_sha256": "5c382490e085eb92f1bf2598f688e980d6dcb43edca21d86155df520d9fba126",
+      "after_sha256": "ff79bcb9735536d1c35ea5e1500ac002006942771ed0e4ca3e0e44f0557552d5"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h",
+      "before_sha256": null,
+      "after_sha256": "48c87313e0e82a3059c5cc086b6aeca11269ed87d245bcdd420e529b2a42f1f4",
+      "before_file_absent": true
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/filio.c",
+      "before_sha256": "c86800104c74270666a457fad316e2a85f331aa0c31fd5535fad24197ca12ec0",
+      "after_sha256": "6329781d470a4cb304fcbf5af8af7c885349c51d2d7aec73a7629c4561d9c4d8"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c",
+      "before_sha256": null,
+      "after_sha256": "e7d6aabaa99baeba2f6d69a40e9cda4f12a0adce600d91e6dcc3642544eef647",
+      "before_file_absent": true
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c",
+      "before_sha256": "979f747a171aff876f22f062b34d0789c4708ce875be6819d6b7eb7da5f80880",
+      "after_sha256": "6b58f05517182836a0e4f27270a593a894847d135fe8bc72ea668c999edb7dea"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c",
+      "before_sha256": "a0f4d5e975c2ffa06cb8cb1a6cfb641c3b534e343ed25b20dc872a93f51dd5bb",
+      "after_sha256": "c9ad3ae7bbdf6638e1d81e5b4609f068ca191842338f17d8278d96601a80e882"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c",
+      "before_sha256": "ad8078fb8ab300f5fc93ae813f6900e8dedde81e9e69fcfb7fdcb862844f000f",
+      "after_sha256": "778c4f051ee03c92476657394dea46b96604e4adfa6e35d34ca4b31e9bbabb97"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c",
+      "before_sha256": "cd8d0c93ba7f2f21c89123beb23a767e34d55f9f81d1ccaa60f7a652447a47ee",
+      "after_sha256": "2fa325d51085adc879c40c11c1c0e59c606d44767831930f946911f44cf3fc76"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c",
+      "before_sha256": "26c2151fadbdd73097f5c162a03659f76e3f6d9e4fbf4cfc030568f4fa36b44f",
+      "after_sha256": "f6eaa2b7c43d3200b188743c1983066b75fe444d205de140370563329532056e"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c",
+      "before_sha256": "2d843f0fd31b0a53e02e6e197dad0dcef4db62aea7da48b7a8654b71129c92c0",
+      "after_sha256": "01954a66ccbcafb0c8806b9f2254f7bdc657716a613b34c0f21da8e94c63cc6b"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readv.c",
+      "before_sha256": "6cb58b455efab8c62483cd89c00a2248d65df59d5f3454a753a649180bf29e70",
+      "after_sha256": "3ba77a653fcedb692004d95173ac6f41afb2032f7782a4afde20c0eea0367cf0"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c",
+      "before_sha256": "9713d946c999161e192b09eb7c00d7485d69ad7fe0f0d4ee760c0d9e4c397ad2",
+      "after_sha256": "12c2e5f68487213051edbea735f5d597d598ef83710cb485618dfdd8a71c2120"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c",
+      "before_sha256": "d2ffae731de4bd558aa87f1c90b2c13fcc78b0a2c14494b5d3953148d0d7c4c4",
+      "after_sha256": "1010e4729cfb7de3d6e1864c96d930b6e72b3a152dd569d5e68ee60d615fd470"
     }
   ],
-  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden.",
+  "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden. Read-only IPv4 PF_ROUTE query translation is an experimental single-PID-bound-descriptor subset; route notifications/mutations, IPv6, alternate route I/O and full Network policy/parity remain unpassed.",
   "source_repositories": {
     "src/external/libkqueue": "f673c801cbc4011d3ae35301bb8b5073eb41c103"
   },
@@ -981,5 +1067,21 @@
       "No native IPC or fresh core build acceptance is granted by this source pin.",
       "No CPU/energy billing ledger, thread-group donation, assigned persona, authority adoption or Darwin security/scheduling parity."
     ]
+  },
+  "route_query_contract": {
+    "scope": "Experimental read-only IPv4 RTM_GET_SILENT version5/DST+IFP query subset, matching the pinned Simulator Network consumer. No route mutation or general PF_ROUTE/NWPath/URLSession parity claim.",
+    "fd": "Real Linux NETLINK_ROUTE raw socket, port ID bound to actual current process PID/groups0; kernel SO_DOMAIN/PROTOCOL/TYPE and getsockname identify it without a userspace fd cache. One active PID-bound route socket per process; another bind returns real EADDRINUSE. Cross-PID inherited use is refused.",
+    "wire": "Bounded fault-safe Darwin copyin\u2192validated native RTM_GETROUTE. Read validates real kernel sender0, bounded nonmultipart/full framing and recipientPID; the actual kernel reply sequence is preserved for the client to match. Actual kernel NLMSG_ERROR remains an error, never a fabricated route.",
+    "interface": "Actual RTA_OIF mapped to a name in the existing bounded IPv4 inventory; both route reply and sysctl inventory use real SIOCGIFINDEX. No fixed lo/name/index or invented default route.",
+    "io": "read/write query translation; Linux owns close/dup/fcntl/FIONBIO/poll. Other data-I/O and FIONREAD on route descriptors refuse rather than exposing Linux message bytes.",
+    "limits": [
+      "IPv4 RTM_GET_SILENT version5/DST+IFP only",
+      "one current-PID-bound Netlink route socket per process; concurrent second bind returns real EADDRINUSE",
+      "route notifications, mutations, alternative payload IO and FIONREAD unsupported",
+      "existing bounded IPv4 inventory retained; actual SIOCGIFINDEX now shared",
+      "no full PF_ROUTE, NWPath or URLSession qualification from source checks"
+    ],
+    "native_status": "Source-only pin. Old h63 genuine consumer compiled and failed with EINVAL/nativeexit65; h64 build/query/unchanged URLSession acceptance not yet run.",
+    "performance_qualified": false
   }
 }
