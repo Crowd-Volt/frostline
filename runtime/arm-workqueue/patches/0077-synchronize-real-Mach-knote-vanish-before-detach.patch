@@ -1,0 +1,58 @@
+--- a/duct-tape/src/kqchan.c
++++ b/duct-tape/src/kqchan.c
+@@ -50,6 +50,19 @@
+ 	}
+ 
+ 	return kqchan;
++};
++
++/* ipc_mqueue_changed() publishes vanished while holding the mqueue lock,
++ * then makes the old klist reusable. Consume that publication at the original
++ * filter's locked detach decision, including destruction before any fill.
++ * Sampling before filt_machportdetach() takes imq_lock would leave a race. */
++void dtape_kqchan_mach_port_sync_vanish(struct knote* kn) {
++	dtape_kqchan_mach_port_t* kqchan = __container_of(kn, dtape_kqchan_mach_port_t, knote);
++	lck_mtx_assert(&kqchan->processing_lock, LCK_ASSERT_OWNED);
++	imq_held(kn->kn_mqueue);
++	if (__atomic_load_n(&kqchan->vanished, __ATOMIC_ACQUIRE)) {
++		kn->kn_status |= KN_VANISHED;
++	}
+ };
+ 
+ void dtape_kqchan_mach_port_destroy(dtape_kqchan_mach_port_t* kqchan) {
+--- a/duct-tape/internal-include/darlingserver/duct-tape/kqchan.h
++++ b/duct-tape/internal-include/darlingserver/duct-tape/kqchan.h
+@@ -28,4 +28,7 @@
+ 	dtape_semaphore_t* waiter_read_semaphore;
+ };
+ 
++/* Called only by the processing owner while the attached mqueue is locked. */
++void dtape_kqchan_mach_port_sync_vanish(struct knote* kn);
++
+ #endif // _DARLINGSERVER_DUCT_TAPE_KQCHAN_H_
+--- a/duct-tape/xnu/osfmk/ipc/ipc_pset.c
++++ b/duct-tape/xnu/osfmk/ipc/ipc_pset.c
+@@ -78,6 +78,10 @@
+ #include <vm/vm_map.h>
+ #include <libkern/section_keywords.h>
+ #include <pthread/priority_private.h>
++
++#ifdef __DARLING__
++#include <darlingserver/duct-tape/kqchan.h>
++#endif
+ 
+ #if DSERVER_EXTENDED_DEBUG
+ 	#include <darlingserver/duct-tape/hooks.internal.h>
+@@ -943,6 +947,12 @@
+ 	filt_machport_turnstile_complete(kn);
+ 
+ 	imq_lock(mqueue);
++#ifdef __DARLING__
++	/* DTape publishes vanish separately from XNU bitfields. Merge it under
++	 * both lifecycle and mqueue locks before testing whether XNU already
++	 * unhooked this note; retain the original object-release path below. */
++	dtape_kqchan_mach_port_sync_vanish(kn);
++#endif
+ 	if ((kn->kn_status & KN_VANISHED) || (kn->kn_flags & EV_EOF)) {
+ 		/*
+ 		 * ipc_mqueue_changed() already unhooked this knote from the mqueue,

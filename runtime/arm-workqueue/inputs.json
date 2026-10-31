@@ -463,6 +463,12 @@
       "repo": "src/external/xnu",
       "sha256": "42f1bab79b36bc6a2817a29bbb10f2a23945f051d4f01417c235611feeeb5c10",
       "reason": "Measured genuine Simulator Network route lookup calls socket(PF_ROUTE,SOCK_RAW,PF_ROUTE), receives EINVAL and propagates route index0 despite direct loopback HTTP success. Translate the observed IPv4 RTM_GET_SILENT query through a real PID-bound Linux NETLINK_ROUTE descriptor and return actual kernel route/interface identity, with shared SIOCGIFINDEX inventory indices. Preserve real kernel errors, descriptor lifetime/readiness and request fields; unsupported route operations/I/O stay honest refusals."
+    },
+    {
+      "file": "patches/0077-synchronize-real-Mach-knote-vanish-before-detach.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "5dfea27480a0086bd7546749a9960625754c4237364e7efd17282bcaef0ccccd",
+      "reason": "Actual h63 server first-fault trace reaches knote_detach while destroying a Mach-port channel after the receive-right mqueue has vanished and its old klist was cleared or reused. Synchronize the existing DTape sticky vanish publication into KN_VANISHED at the original filter detach decision while both the processing lifecycle lock and mqueue lock are held. Preserve normal live-note unlinking, waitq teardown, kn_mqueue clearing and the original exactly-once IPC object release; no null-list bypass, skipped release, fabricated event, semaphore change or UI/activation qualification."
     }
   ],
   "source_headers": [
@@ -654,13 +660,13 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/src/kqchan.c",
       "before_sha256": "15665d07632020eef5ef65f7fd4995ddf05a63eee69aa67864d74364d8c8e62e",
-      "after_sha256": "542c601d79b3fc6d2478c8c0367a2cb513c0bcc7bb92ece90e33ac34087feadc"
+      "after_sha256": "b3478e6a7e2275470649b4c358e36fa60edf3c658daa496e10a3a239efa448df"
     },
     {
       "repo": "src/external/darlingserver",
       "path": "duct-tape/internal-include/darlingserver/duct-tape/kqchan.h",
       "before_sha256": "38e3641e8674d6f88944c31b96dd87bbb85298ee54f4b419fefb02927ab938e8",
-      "after_sha256": "dd3d5b1a6a49ab601b9b000ec0797fa1b3428f09709f66de80b798b60d190a32"
+      "after_sha256": "f38ad53860fe590a9715344db5835feb2bc16eb283cea07f500d3482cfc8f92f"
     },
     {
       "repo": "src/external/darlingserver",
@@ -726,7 +732,7 @@
       "repo": "src/external/darlingserver",
       "path": "duct-tape/xnu/osfmk/ipc/ipc_pset.c",
       "before_sha256": "7f634b1aad7b87fe0ba29c1e5e1a0dbca51a9cba6c99a218da6eaf1689dc0be0",
-      "after_sha256": "257e271d452374bcffc665eb2db7a0694d0e94c51504f8dfb5e0ed24a8621939"
+      "after_sha256": "3f54256e56bd12d199f82fce5bc124e44c315ada81c02a5d26cd1b1d1d90fd13"
     },
     {
       "repo": "src/external/darlingserver",
