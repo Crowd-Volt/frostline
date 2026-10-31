@@ -156,7 +156,11 @@ static inline size_t ca_display_info_encode(unsigned char *out, size_t capacity,
  for(size_t p = 0x9c; p <= 0xac; p += 8)
   ca_display_info_put64(f + p, UINT64_C(0x3f91111111111111));
  ca_display_info_put32(f + 0xb4, 1); /* minimum interval in nominal frames */
- ca_display_info_put32(f + 0xf4, 1);
+ /* Display::update loads wire F+0x100 @0x12c94 and stores it in the
+  * display's preferred UI scale @0x12138; create_mode copies that value
+  * into CADisplayMode @0x16954. Leaving it zero invokes a device heuristic
+  * (which selects 2 for this provider name), rather than resource scale 1. */
+ ca_display_info_put32(f + 0x100, r->scale);
  /* Empty PerModeInfo vector is supported @0x2aaf98..0x2ab014; missing
   * info initializes to zero @0xba354..0xba35c with @0x168b0/@0x168d4.
   * F+0xcc is zero with the null Shmem. Physical size, orientations and

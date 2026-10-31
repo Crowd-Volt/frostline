@@ -116,7 +116,10 @@ class CADisplayInfo(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<iiII', data, fixed + 0x84), (320, 640, 0, 0))
         self.assertEqual(struct.unpack_from('<3d', data, fixed + 0x9c), (1 / 60,) * 3)
         self.assertEqual(struct.unpack_from('<Q', data, fixed + 0xcc)[0], 0)
-        self.assertEqual(struct.unpack_from('<I', data, fixed + 0xf4)[0], 1)
+        # Genuine client: wire +0x310 relative to its relocated base,
+        # fixed payload +0x100 -> display +0x1b8 -> mode preferredScale.
+        self.assertEqual(struct.unpack_from('<I', data, fixed + 0x100)[0], 1)
+        self.assertEqual(struct.unpack_from('<I', data, fixed + 0xf4)[0], 0)
         self.assertEqual(storage[:16], b'Z' * 16)
         self.assertEqual(storage[16 + length:], b'Z' * (len(storage) - 16 - length))
 
