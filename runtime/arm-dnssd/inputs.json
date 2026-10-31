@@ -15,7 +15,8 @@
     "mDNSPosix/Makefile": "ca3e69783b7a24a316b6fecf3147ef22ef08e0641fdebe02b19da4b712c34e10",
     "mDNSPosix/PosixDaemon.c": "fc0c4aa044890bde7a902aa88b4254ad6da09d1e1318d2dcab496b6cd53ffe6d",
     "mDNSShared/dnssd_ipc.h": "6120fc1e99b695d7f89337a78dea81f351d0a1acf839dc55123292368a9867ef",
-    "mDNSShared/dnssd_clientstub.c": "9dd25b52baa8e3b806b0844eb7a656d763475ce62b4f465f27b0f758c1b369c5"
+    "mDNSShared/dnssd_clientstub.c": "9dd25b52baa8e3b806b0844eb7a656d763475ce62b4f465f27b0f758c1b369c5",
+    "mDNSShared/uds_daemon.c": "de61cb00b9f0dfddf2deed36ef240697901af2f3b0e7d026c76f62ce9cf7cddd"
   },
   "patch": {
     "file": "patches/0001-use-upstream-client-only-address-advertisement-mode.patch",
@@ -82,5 +83,15 @@
     "Host interfaces and UDP5353 remain shared resources; root must inspect conflicts before execution.",
     "No route, SystemConfiguration or general DNS/network parity claim.",
     "Literal 127.0.0.1 NSURLSession is the first native acceptance; hostnames, negative answers and policy/security behavior remain separate tests."
+  ],
+  "additional_patches": [
+    {
+      "file": "patches/0002-keep-AWDL-diagnostics-out-of-the-Linux-resolver-build.patch",
+      "sha256": "9aad16d96fe0470d01e6f23898c290e957caf4ebb1389470b32fcb325651fc4d",
+      "source": "mDNSShared/uds_daemon.c",
+      "before_sha256": "de61cb00b9f0dfddf2deed36ef240697901af2f3b0e7d026c76f62ce9cf7cddd",
+      "after_sha256": "c9fc185f82f18b7907c0c7f28e4db69b8b5e511c2d01ed165b710ad73a42b3f0",
+      "reason": "First actual Linux build fails because a logging-only expression references resolve_awdl and AWDLInterfaceID absent from the pinned POSIX source. Linux reports that diagnostic as false; actual query selection, client flags and reply generation stay unchanged."
+    }
   ]
 }

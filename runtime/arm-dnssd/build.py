@@ -74,8 +74,10 @@ def main():
         checked_path(path)
         assert not path.exists() and not path.is_symlink(), 'existing daemon socket/PID path refused'
     inputs = json.loads((HERE / 'inputs.json').read_text())
-    upstream, limits, patch = inputs['upstream'], inputs['limits'], inputs['patch']
-    assert sha(HERE / patch['file']) == patch['sha256']
+    upstream, limits = inputs['upstream'], inputs['limits']
+    patches = [inputs['patch'], *inputs.get('additional_patches', [])]
+    for patch in patches:
+        assert sha(HERE / patch['file']) == patch['sha256']
     args.out.mkdir(parents=True, mode=0o700)
     (args.out / 'tmp').mkdir(mode=0o700)
     source = args.out / 'source'
@@ -153,10 +155,11 @@ def main():
                     destination.chmod(item.mode & 0o777)
         for relative, expected in inputs['source_files'].items():
             assert sha(source / relative) == expected, relative
-        assert sha(source / patch['source']) == patch['before_sha256']
-        command('patch-check', ['/usr/bin/git', 'apply', '--check', HERE / patch['file']], source)
-        command('patch-apply', ['/usr/bin/git', 'apply', HERE / patch['file']], source)
-        assert sha(source / patch['source']) == patch['after_sha256']
+        for index, patch in enumerate(patches):
+            assert sha(source / patch['source']) == patch['before_sha256']
+            command('patch-check-' + str(index), ['/usr/bin/git', 'apply', '--check', HERE / patch['file']], source)
+            command('patch-apply-' + str(index), ['/usr/bin/git', 'apply', HERE / patch['file']], source)
+            assert sha(source / patch['source']) == patch['after_sha256']
         before = tree(source)
         record['source_files'] = before
         common = ('-I../mDNSCore -I../mDNSShared -I../mDNSShared/utilities -I../DSO '
@@ -181,7 +184,8 @@ def main():
         assert tree(source) == before, 'source mutated during build'
         assert sha(archive) == upstream['archive_sha256']
         assert sha(HERE / 'inputs.json') == record['inputs_sha256'] and sha(__file__) == record['adapter_sha256']
-        assert sha(HERE / patch['file']) == patch['sha256']
+        for patch in patches:
+            assert sha(HERE / patch['file']) == patch['sha256']
         assert all(sha(path) == expected for path, expected in record['host_tools'].items())
         record['source_unchanged_after_build'] = True
     except BaseException as error:
