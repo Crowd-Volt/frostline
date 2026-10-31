@@ -4,12 +4,15 @@
  * the actually allocated RGBA framebuffer below, and a separate one for the
  * bounded com.apple.CARenderServer responder. Unknown services and CA
  * operations return genuine errors; no Apple code is rewritten. An explicit
- * diagnostic switch can add a capture-only FrontBoard endpoint, never a
- * FrontBoard implementation or a successful lifecycle reply.
+ * diagnostic switch can add a capture-only FrontBoard endpoint or a genuine
+ * XPC transport listener, never a FrontBoard implementation or lifecycle reply.
  */
 #include <mach/mach.h>
 #include <mach/ndr.h>
 #include <xpc/xpc.h>
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -31,6 +34,16 @@ static mach_port_t registry, display, ca, frontboard_observer;
 static void *framebuffer;
 static const uint32_t width=320, height=640, scale=1;
 static pthread_t registry_thread, display_thread, ca_thread, frontboard_observer_thread;
+enum { FRONTBOARD_XPC_MAX_PEERS=4, FRONTBOARD_XPC_MAX_MESSAGES=8 };
+static dispatch_queue_t frontboard_xpc_queue;
+static xpc_connection_t frontboard_xpc_listener, frontboard_xpc_peers[FRONTBOARD_XPC_MAX_PEERS];
+static xpc_endpoint_t frontboard_xpc_endpoint;
+static mach_port_t frontboard_xpc_port;
+static xpc_object_t frontboard_xpc_messages[FRONTBOARD_XPC_MAX_MESSAGES];
+static unsigned frontboard_xpc_peer_count, frontboard_xpc_message_count;
+static unsigned frontboard_xpc_listener_errors, frontboard_xpc_peer_overflows;
+static unsigned frontboard_xpc_peer_errors[FRONTBOARD_XPC_MAX_PEERS];
+static int frontboard_xpc_peer_cancelled[FRONTBOARD_XPC_MAX_PEERS];
 /* The provider-owned out-of-line page: page-aligned vm_allocate region kept
  * by the sender (deallocate false on send), holding the verified binary
  * plist enumeration blob and a canonical copy for post-send comparison. */
@@ -180,6 +193,184 @@ static void *frontboard_observer_main(void *unused) {
  bootstrap_admit_frontboard_observer(0);
  fprintf(stderr,"linux-display frontboard-observation retired requests=%u semantic-replies=0 endpoint-right-retained-until-exit=1\n",index);
  return NULL;
+}
+
+/* Transport observation only. Genuine libxpc owns the check-in receive/send
+ * rights and constructs peers. Retaining the first messages also retains their
+ * unanswered reply resources until this finite provider exits. No semantic
+ * reply, empty acknowledgement, activation or application-state change occurs.
+ * All peer handlers target the same serial queue, which owns these bounds. */
+static const char *frontboard_xpc_type(xpc_object_t value) {
+ if(!value)return "null-input";
+ xpc_type_t type=xpc_get_type(value);
+ if(type==XPC_TYPE_DICTIONARY)return "dictionary";
+ if(type==XPC_TYPE_CONNECTION)return "connection";
+ if(type==XPC_TYPE_ERROR)return "error";
+ if(type==XPC_TYPE_STRING)return "string";
+ if(type==XPC_TYPE_UINT64)return "uint64";
+ if(type==XPC_TYPE_INT64)return "int64";
+ if(type==XPC_TYPE_BOOL)return "bool";
+ if(type==XPC_TYPE_DOUBLE)return "double";
+ if(type==XPC_TYPE_DATA)return "data";
+ if(type==XPC_TYPE_ARRAY)return "array";
+ if(type==XPC_TYPE_ENDPOINT)return "endpoint";
+ if(type==XPC_TYPE_UUID)return "uuid";
+ if(type==XPC_TYPE_NULL)return "null";
+ return "other";
+}
+static void frontboard_json_string(FILE *file,const char *bytes,size_t length,size_t bound) {
+ fputc('"',file);
+ if(bytes)for(size_t i=0;i<length&&i<bound;i++) {
+  unsigned char c=(unsigned char)bytes[i];
+  if(c=='"'||c=='\\')fprintf(file,"\\%c",c);
+  else if(c<0x20||c>=0x7f)fprintf(file,"\\u%04x",c);
+  else fputc(c,file);
+ }
+ fputc('"',file);
+}
+static void frontboard_xpc_value(FILE *file,xpc_object_t value) {
+ fprintf(file,"{\"type\":\"%s\"",frontboard_xpc_type(value));
+ if(value) {
+  xpc_type_t type=xpc_get_type(value);
+  if(type==XPC_TYPE_UINT64)fprintf(file,",\"value\":%llu",(unsigned long long)xpc_uint64_get_value(value));
+  else if(type==XPC_TYPE_INT64)fprintf(file,",\"value\":%lld",(long long)xpc_int64_get_value(value));
+  else if(type==XPC_TYPE_BOOL)fprintf(file,",\"value\":%s",xpc_bool_get_value(value)?"true":"false");
+  else if(type==XPC_TYPE_DOUBLE) {
+   double number=xpc_double_get_value(value);uint64_t bits;memcpy(&bits,&number,sizeof(bits));
+   if(isfinite(number))fprintf(file,",\"value\":%.17g",number);
+   else fprintf(file,",\"nonfinite_bits\":\"%016llx\"",(unsigned long long)bits);
+  } else if(type==XPC_TYPE_STRING) {
+   size_t length=xpc_string_get_length(value);const char *bytes=xpc_string_get_string_ptr(value);
+   fprintf(file,",\"bytes\":%zu,\"truncated\":%s,\"value\":",length,length>256?"true":"false");
+   frontboard_json_string(file,bytes,bytes?length:0,256);
+  } else if(type==XPC_TYPE_DATA)fprintf(file,",\"bytes\":%zu",xpc_data_get_length(value));
+  else if(type==XPC_TYPE_ARRAY)fprintf(file,",\"count\":%zu",xpc_array_get_count(value));
+  else if(type==XPC_TYPE_DICTIONARY)fprintf(file,",\"count\":%zu",xpc_dictionary_get_count(value));
+  else if(type==XPC_TYPE_UUID) {
+   const unsigned char *bytes=xpc_uuid_get_bytes(value);fputs(",\"hex\":\"",file);
+   if(bytes)for(unsigned i=0;i<16;i++)fprintf(file,"%02x",bytes[i]);
+   fputc('"',file);
+  }
+ }
+ fputc('}',file);
+}
+static void frontboard_xpc_record(unsigned index,unsigned peer_index,xpc_object_t message) {
+ char path[96];snprintf(path,sizeof(path),"/frames/frontboard-xpc-%u.json",index);
+ FILE *file=fopen(path,"wbx");if(!file)die("frontboard-xpc-evidence-open",errno);
+ fprintf(file,"{\"kind\":\"frontboard-xpc-transport-observation\",\"index\":%u,\"peer_index\":%u,\"peer_pid\":%d,\"listener_binding\":\"frontboard-xpc-listener.json\",\"type\":\"%s\",\"string_encoding\":\"escaped-byte-prefix\",\"retained_until_provider_exit\":true,\"semantic_reply_sent\":false,\"activation_qualified\":false,\"ui_passed\":false,\"actual_input\":false",
+  index,peer_index,(int)xpc_connection_get_pid(frontboard_xpc_peers[peer_index]),frontboard_xpc_type(message));
+ char *description=xpc_copy_description(message);
+ if(description) {
+  size_t length=strnlen(description,8193);
+  char raw_path[112];snprintf(raw_path,sizeof(raw_path),"/frames/frontboard-xpc-%u.description.txt",index);
+  FILE *raw=fopen(raw_path,"wbx");if(!raw)die("frontboard-xpc-description-open",errno);
+  size_t raw_length=length>8192?8192:length;
+  int raw_failed=fwrite(description,1,raw_length,raw)!=raw_length;
+  if(fclose(raw)||raw_failed)die("frontboard-xpc-description-write",1);
+  fprintf(file,",\"description_truncated\":%s,\"description\":",length>8192?"true":"false");
+  frontboard_json_string(file,description,length,1024);
+  fprintf(file,",\"description_json_prefix_truncated\":%s,\"description_file\":\"frontboard-xpc-%u.description.txt\"",length>1024?"true":"false",index);
+  free(description);
+ } else fputs(",\"description_unavailable\":true",file);
+ if(xpc_get_type(message)==XPC_TYPE_DICTIONARY) {
+  size_t count=xpc_dictionary_get_count(message);__block unsigned entries=0;__block int budget_truncated=0;
+  fprintf(file,",\"dictionary_count\":%zu,\"entries_truncated\":%s,\"entries\":[",count,count>64?"true":"false");
+  xpc_dictionary_apply(message,^bool(const char *key,xpc_object_t value) {
+   if(entries>=64)return false;
+   long position=ftell(file);if(position<0)die("frontboard-xpc-evidence-position",errno);
+   /* Worst-case byte escaping for one key/value stays below the 16 KiB
+    * record cap. The separate raw description has its own 8 KiB cap. */
+   if(position>11000){budget_truncated=1;return false;}
+   if(entries++)fputc(',',file);
+   size_t length=strnlen(key,257);fputs("{\"key\":",file);frontboard_json_string(file,key,length,256);
+   fprintf(file,",\"key_truncated\":%s,\"value\":",length>256?"true":"false");
+   frontboard_xpc_value(file,value);fputc('}',file);return true;
+  });
+  fprintf(file,"],\"entries_budget_truncated\":%s",budget_truncated?"true":"false");
+ } else {fputs(",\"value\":",file);frontboard_xpc_value(file,message);}
+ fputs("}\n",file);int failed=ferror(file);if(fclose(file)||failed)die("frontboard-xpc-evidence-write",1);
+ fprintf(stderr,"linux-display frontboard-xpc-message index=%u peer=%u pid=%d type=%s retained=1 semantic-reply=0 activation-qualified=0\n",
+  index,peer_index,(int)xpc_connection_get_pid(frontboard_xpc_peers[peer_index]),frontboard_xpc_type(message));
+}
+static void frontboard_xpc_peer_event(unsigned peer_index,xpc_object_t message) {
+ if(!message||xpc_get_type(message)==XPC_TYPE_ERROR) {
+  if(frontboard_xpc_peer_errors[peer_index]++<4)
+   fprintf(stderr,"linux-display frontboard-xpc-peer-event peer=%u type=%s semantic-reply=0\n",peer_index,frontboard_xpc_type(message));
+  return;
+ }
+ if(frontboard_xpc_peer_cancelled[peer_index])return;
+ if(frontboard_xpc_message_count>=FRONTBOARD_XPC_MAX_MESSAGES) {
+  frontboard_xpc_peer_cancelled[peer_index]=1;
+  bootstrap_admit_frontboard_observer(0);
+  fprintf(stderr,"linux-display frontboard-xpc-refused peer=%u error=%d reason=message-retention-bound semantic-reply=0\n",peer_index,ENOSPC);
+  xpc_connection_cancel(frontboard_xpc_peers[peer_index]);return;
+ }
+ unsigned index=frontboard_xpc_message_count++;
+ xpc_retain(message);frontboard_xpc_messages[index]=message;
+ frontboard_xpc_record(index,peer_index,message);
+}
+static int frontboard_xpc_start(void) {
+ typedef mach_port_t (*copy_listener_port_fn)(xpc_endpoint_t);
+ void *symbol=dlsym(RTLD_DEFAULT,"xpc_endpoint_copy_listener_port_4sim");
+ Dl_info binding={0},anchor={0};
+ static const unsigned char pinned_code[32]={0xc1,0xfe,0xff,0x17,0x71,0x8d,0xff,0x17,0x08,0x0c,0x40,0xf9,0x29,0x0c,0x40,0xf9,0x1f,0x01,0x09,0xeb,0xe0,0x17,0x9f,0x1a,0xc0,0x03,0x5f,0xd6,0x00,0x60,0x00,0x91};
+ if(!symbol||!dladdr(symbol,&binding)||!dladdr((const void *)xpc_endpoint_create,&anchor)||
+    !binding.dli_fname||binding.dli_fbase!=anchor.dli_fbase||
+    (uintptr_t)symbol-(uintptr_t)binding.dli_fbase!=0x22e04||
+    memcmp(symbol,pinned_code,sizeof(pinned_code)))return ENOTSUP;
+ const char *suffix="/usr/lib/system/libxpc.dylib";size_t path_length=strlen(binding.dli_fname),suffix_length=strlen(suffix);
+ if(path_length<suffix_length||strcmp(binding.dli_fname+path_length-suffix_length,suffix))return ENOTSUP;
+ frontboard_xpc_queue=dispatch_queue_create("com.rowan.display.frontboard-xpc",DISPATCH_QUEUE_SERIAL);
+ if(!frontboard_xpc_queue)return ENOMEM;
+ int rc=0;
+ frontboard_xpc_listener=xpc_connection_create(NULL,frontboard_xpc_queue);
+ if(!frontboard_xpc_listener){rc=ENOMEM;goto failed;}
+ xpc_connection_set_event_handler(frontboard_xpc_listener,^(xpc_object_t event) {
+  if(!event||xpc_get_type(event)!=XPC_TYPE_CONNECTION) {
+   if(frontboard_xpc_listener_errors++<4)
+    fprintf(stderr,"linux-display frontboard-xpc-listener-event type=%s semantic-reply=0\n",frontboard_xpc_type(event));
+   return;
+  }
+  xpc_connection_t peer=(xpc_connection_t)event;
+  if(frontboard_xpc_peer_count>=FRONTBOARD_XPC_MAX_PEERS) {
+   bootstrap_admit_frontboard_observer(0);
+   if(!frontboard_xpc_peer_overflows++)
+    fprintf(stderr,"linux-display frontboard-xpc-refused error=%d reason=peer-retention-bound semantic-reply=0\n",ENOSPC);
+   xpc_connection_cancel(peer);return;
+  }
+  unsigned index=frontboard_xpc_peer_count++;
+  xpc_retain(peer);frontboard_xpc_peers[index]=peer;
+  xpc_connection_set_target_queue(peer,frontboard_xpc_queue);
+  xpc_connection_set_event_handler(peer,^(xpc_object_t message){frontboard_xpc_peer_event(index,message);});
+  fprintf(stderr,"linux-display frontboard-xpc-peer index=%u pid=%d retained=1 semantic-reply=0\n",index,(int)xpc_connection_get_pid(peer));
+  xpc_connection_resume(peer);
+ });
+ xpc_connection_resume(frontboard_xpc_listener);
+ frontboard_xpc_endpoint=xpc_endpoint_create(frontboard_xpc_listener);
+ if(!frontboard_xpc_endpoint){rc=EIO;goto failed;}
+ frontboard_xpc_port=((copy_listener_port_fn)symbol)(frontboard_xpc_endpoint);
+ if(!MACH_PORT_VALID(frontboard_xpc_port)){rc=EIO;goto failed;}
+ mach_port_type_t type=0;rc=mach_port_type(mach_task_self(),frontboard_xpc_port,&type);
+ if(rc)goto failed;
+ if(!(type&MACH_PORT_TYPE_SEND)){rc=EPROTO;goto failed;}
+ FILE *file=fopen("/frames/frontboard-xpc-listener.json","wbx");if(!file){rc=errno;goto failed;}
+ fprintf(file,"{\"kind\":\"frontboard-xpc-transport-listener\",\"image\":");frontboard_json_string(file,binding.dli_fname,path_length,1024);
+ fputs(",\"symbol\":",file);frontboard_json_string(file,binding.dli_sname,binding.dli_sname?strlen(binding.dli_sname):0,128);
+ fprintf(file,",\"expected_image_sha256\":\"881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b\",\"image_base\":\"%p\",\"export_address\":\"%p\",\"export_offset\":\"0x22e04\",\"live_code32_matched\":true,\"listener_port\":%u,\"send_right_verified\":true,\"max_retained_peers\":%u,\"max_retained_messages\":%u,\"retained_until_provider_exit\":true,\"semantic_reply_sent\":false,\"activation_qualified\":false,\"ui_passed\":false,\"actual_input\":false}\n",
+  binding.dli_fbase,symbol,frontboard_xpc_port,FRONTBOARD_XPC_MAX_PEERS,FRONTBOARD_XPC_MAX_MESSAGES);
+ int write_failed=ferror(file);if(fclose(file)||write_failed){rc=EIO;goto failed;}
+ bootstrap_admit_frontboard_observer(frontboard_xpc_port);
+ fprintf(stderr,"linux-display frontboard-xpc-listener started port=%u peers-bound=%u messages-bound=%u transport-only=1 semantic-replies=0\n",frontboard_xpc_port,FRONTBOARD_XPC_MAX_PEERS,FRONTBOARD_XPC_MAX_MESSAGES);
+ return 0;
+failed:
+ if(MACH_PORT_VALID(frontboard_xpc_port))mach_port_deallocate(mach_task_self(),frontboard_xpc_port);
+ frontboard_xpc_port=MACH_PORT_NULL;
+ if(frontboard_xpc_endpoint)xpc_release(frontboard_xpc_endpoint);
+ frontboard_xpc_endpoint=NULL;
+ if(frontboard_xpc_listener){xpc_connection_cancel(frontboard_xpc_listener);xpc_release(frontboard_xpc_listener);}
+ frontboard_xpc_listener=NULL;
+ dispatch_release(frontboard_xpc_queue);frontboard_xpc_queue=NULL;
+ return rc;
 }
 
 struct info_reply {mach_msg_header_t h;NDR_record_t ndr;int32_t rc;float w,hgt,scale,reserved;uint32_t external,disabled;};
@@ -356,10 +547,14 @@ static void *ca_main(void *unused) {
 int linux_display_start(const char *path) {
  if(framebuffer)return EALREADY;
  const char *observe=getenv("LINUX_DISPLAY_OBSERVE_FRONTBOARD");
+ const char *listener=getenv("LINUX_DISPLAY_FRONTBOARD_LISTENER");
  int observe_frontboard=observe!=NULL;
- if(observe_frontboard&&strcmp(observe,"1"))return EINVAL;
+ int listen_frontboard=listener!=NULL;
+ if((observe_frontboard&&strcmp(observe,"1"))||(listen_frontboard&&strcmp(listener,"1"))||
+    (observe_frontboard&&listen_frontboard))return EINVAL;
  /* This provider-only switch is not part of the app's launch environment. */
  if(observe_frontboard&&unsetenv("LINUX_DISPLAY_OBSERVE_FRONTBOARD"))return errno;
+ if(listen_frontboard&&unsetenv("LINUX_DISPLAY_FRONTBOARD_LISTENER"))return errno;
  int fd=open(path,O_RDWR|O_CREAT|O_EXCL,0600);if(fd<0)return errno;
  size_t bytes=(size_t)width*height*4;
  if(ftruncate(fd,bytes)){int e=errno;close(fd);return e;}
@@ -391,6 +586,7 @@ int linux_display_start(const char *path) {
   bootstrap_admit_frontboard_observer(frontboard_observer);
   fprintf(stderr,"linux-display frontboard-observation started port=%u capture-only=1 semantic-replies=0\n",frontboard_observer);
  }
+ if(listen_frontboard) {rc=frontboard_xpc_start();if(rc)return rc;}
  rc=pthread_create(&registry_thread,NULL,registry_main,NULL);if(rc)return rc;
  rc=task_set_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,registry);if(rc)return rc;
  bootstrap_port=registry;
