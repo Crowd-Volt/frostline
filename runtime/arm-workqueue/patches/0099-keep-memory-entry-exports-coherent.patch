@@ -1,0 +1,501 @@
+--- a/duct-tape/src/memory.c
++++ b/duct-tape/src/memory.c
+@@ -93,11 +93,17 @@
+ 
+ 	RB_INIT(&map->shared_entries);
+ 	dtape_mutex_init(&map->shared_entry_lock);
++	lck_mtx_init(&map->memory_entry_export_lock, LCK_GRP_NULL, LCK_ATTR_NULL);
++	map->memory_entry_export_active = false;
+ 
+ 	return map;
+ };
+ 
+ static dtape_map_shared_descriptor_t* dtape_map_shared_descriptor_create(int memfd, uint64_t size) {
++	dtape_memory_backing_identity_t identity;
++	if (!dtape_hooks->get_file_identity || !dtape_hooks->get_file_identity(memfd, &identity)) {
++		return NULL;
++	}
+ 	dtape_map_shared_descriptor_t* desc = malloc(sizeof(dtape_map_shared_descriptor_t));
+ 	if (!desc) {
+ 		return NULL;
+@@ -107,6 +113,7 @@
+ 
+ 	desc->memfd = memfd;
+ 	desc->size = size;
++	desc->backing_identity = identity;
+ 
+ 	return desc;
+ };
+@@ -145,14 +152,16 @@
+ 	free(shared_entry);
+ };
+ 
+-static void dtape_map_insert_shared_entry_locked(dtape_map_t* map, dtape_map_shared_entry_t* shared_entry) {
+-	RB_INSERT(dtape_map_shared_entry_head, &map->shared_entries, shared_entry);
+-};
+-
+-static void dtape_map_insert_shared_entry(dtape_map_t* map, dtape_map_shared_entry_t* shared_entry) {
++/* Ownership transfers only on success; callers must handle a duplicate address. */
++static bool dtape_map_insert_shared_entry_locked(dtape_map_t* map, dtape_map_shared_entry_t* shared_entry) {
++	return RB_INSERT(dtape_map_shared_entry_head, &map->shared_entries, shared_entry) == NULL;
++};
++
++static bool dtape_map_insert_shared_entry(dtape_map_t* map, dtape_map_shared_entry_t* shared_entry) {
+ 	dtape_mutex_lock(&map->shared_entry_lock);
+-	dtape_map_insert_shared_entry_locked(map, shared_entry);
++	bool inserted = dtape_map_insert_shared_entry_locked(map, shared_entry);
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
++	return inserted;
+ };
+ 
+ /**
+@@ -170,7 +179,8 @@
+ 	}
+ 
+ 	RB_FOREACH(entry, dtape_map_shared_entry_head, &map->shared_entries) {
+-		if (entry->address + entry->size < address || entry->address > address + size) {
++		/* Half-open ranges; subtraction also avoids overflow in the range ends. */
++		if (entry->address <= address ? address - entry->address >= entry->size : entry->address - address >= size) {
+ 			continue;
+ 		}
+ 
+@@ -202,6 +212,10 @@
+ 	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+ 
++	if (map->memory_entry_export_active) {
++		panic("VM map destroyed during memory-entry export");
++	}
++	lck_mtx_destroy(&map->memory_entry_export_lock, LCK_GRP_NULL);
+ 	free(map);
+ };
+ 
+@@ -539,109 +553,193 @@
+ 	return ((protection & VM_PROT_READ) ? PROT_READ : 0) | ((protection & VM_PROT_WRITE) ? PROT_WRITE : 0) | ((protection & VM_PROT_EXECUTE) ? PROT_EXEC : 0);
+ };
+ 
+-/*
+- * Back [start, start + size) of `map` with a shared memfd, the way mach_vm_remap_external_shared does, or find the live
+- * shared entry that already backs all of it. Returns a descriptor reference and the range's byte offset in the memfd.
+- *
+- * The process unmaps memory without telling us, so a recorded shared entry may be stale. One is kept only while the
+- * live region at its address is a shared mapping at its own memfd offset; any other recorded entry here is dropped.
+- * The same race as the remap path applies while the pages are copied into the memfd.
+- */
++/* One VMA must cover the complete recorded range, not only its first page. */
++static bool dtape_memory_region_covers(const dtape_memory_region_info_t* region, uint64_t start, uint64_t size) {
++	uint64_t page_size = dtape_page_size();
++	if (region->start_address > start || region->page_count > ~(uint64_t)0 / page_size) {
++		return false;
++	}
++	uint64_t length = region->page_count * page_size;
++	uint64_t displacement = start - region->start_address;
++	return displacement <= length && size <= length - displacement;
++};
++
++static bool dtape_memory_backing_equal(const dtape_memory_backing_identity_t* first, const dtape_memory_backing_identity_t* second) {
++	return first->inode != 0 && first->inode == second->inode &&
++		first->device_major == second->device_major && first->device_minor == second->device_minor;
++};
++
++static bool dtape_memory_entry_is_live(const dtape_map_shared_entry_t* entry, const dtape_memory_region_info_t* region) {
++	uint64_t page_size = dtape_page_size();
++	if (!region->shared || !dtape_memory_region_covers(region, entry->address, entry->size) ||
++		!dtape_memory_backing_equal(&region->backing_identity, &entry->descriptor->backing_identity) ||
++		entry->page_offset > entry->descriptor->size / page_size) {
++		return false;
++	}
++	uint64_t offset = entry->page_offset * page_size;
++	uint64_t displacement = entry->address - region->start_address;
++	return entry->size <= entry->descriptor->size - offset &&
++		region->map_offset <= ~(uint64_t)0 - displacement && region->map_offset + displacement == offset;
++};
++
++/* The actual mutex is never held across copyinmap, an S2C callback or a yield. A nested or concurrent export of this
++ * map is explicitly unsupported until the owner clears the reservation; even unrelated ranges are refused for now. */
++static bool dtape_memory_entry_export_begin(vm_map_t map) {
++	lck_mtx_lock(&map->memory_entry_export_lock);
++	bool available = !map->memory_entry_export_active;
++	if (available) {
++		map->memory_entry_export_active = true;
++	}
++	lck_mtx_unlock(&map->memory_entry_export_lock);
++	return available;
++};
++
++static void dtape_memory_entry_export_end(vm_map_t map) {
++	lck_mtx_lock(&map->memory_entry_export_lock);
++	map->memory_entry_export_active = false;
++	lck_mtx_unlock(&map->memory_entry_export_lock);
++};
++
++/* Export a private fresh range, or retain one verified shared backing. Untracked shared ranges and ambiguous stale
++ * overlaps are refused before copying/remapping: replacing one would disconnect surviving aliases. The existing
++ * copy-versus-client-write (and client mmap/munmap) window is not made atomic by the export reservation. */
+ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start, uint64_t size, int prot, dtape_map_shared_descriptor_t** out_descriptor, uint64_t* out_offset) {
+-	uint64_t page_size = dtape_page_size();
++	if (!dtape_memory_entry_export_begin(map)) {
++		return KERN_NOT_SUPPORTED;
++	}
++
++	kern_return_t kr = KERN_NOT_SUPPORTED;
++	dtape_map_shared_descriptor_t* descriptor = NULL;
++	dtape_map_shared_entry_t* shared_entry = NULL;
++	void* mapped_addr = NULL;
++	int memfd = -1;
++	dtape_memory_region_info_t source_region, region_info;
+ 	dtape_map_shared_entry_t* entries[8];
+ 	dtape_map_shared_entry_t* live = NULL;
+ 	size_t live_count = 0;
+-	dtape_memory_region_info_t region_info;
+-
++	uint64_t page_size = dtape_page_size();
++
++	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &source_region)) {
++		kr = KERN_INVALID_ADDRESS;
++		goto out;
++	}
++	if (!dtape_memory_region_covers(&source_region, start, size) || (int)source_region.protection != prot) {
++		goto out;
++	}
++
++	/* This hook only reads /proc/<pid>/maps; unlike task_map_file it does not issue an S2C or yield. */
+ 	dtape_mutex_lock(&map->shared_entry_lock);
+ 	size_t count = dtape_map_find_shared_entries_locked(map, start, size, entries, sizeof(entries) / sizeof(*entries));
+ 	if (count == sizeof(entries) / sizeof(*entries)) {
+-		dtape_mutex_unlock(&map->shared_entry_lock);
+-		return KERN_NOT_SUPPORTED;
++		goto cache_out;
+ 	}
+ 	for (size_t i = 0; i < count; ++i) {
+ 		dtape_map_shared_entry_t* entry = entries[i];
+-		if (entry->address >= start + size || entry->address + entry->size <= start) {
+-			continue;
+-		}
+-		if (dtape_hooks->task_get_memory_region_info(map->dtape_task->context, entry->address, &region_info) && region_info.shared &&
+-			region_info.start_address <= entry->address &&
+-			region_info.map_offset + (entry->address - region_info.start_address) == entry->page_offset * page_size) {
++		if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, entry->address, &region_info)) {
++			goto cache_out;
++		}
++		if (dtape_memory_entry_is_live(entry, &region_info)) {
+ 			live = entry;
+ 			++live_count;
+-		} else {
++		} else if (!region_info.shared && dtape_memory_region_covers(&region_info, entry->address, entry->size)) {
++			/* A whole recorded range was replaced privately. Old ports/aliases retain their own descriptor refs. */
+ 			RB_REMOVE(dtape_map_shared_entry_head, &map->shared_entries, entry);
+ 			dtape_map_shared_entry_destroy(entry);
+-		}
+-	}
+-	if (live_count == 1 && live->address <= start && live->address + live->size >= start + size) {
++		} else {
++			/* Shared replacement, split VMA, partial replacement or unverifiable backing. */
++			goto cache_out;
++		}
++	}
++	if (live_count == 1 && live->address <= start && start - live->address <= live->size &&
++		size <= live->size - (start - live->address)) {
+ 		dtape_map_shared_descriptor_retain(live->descriptor);
+ 		*out_descriptor = live->descriptor;
+ 		*out_offset = live->page_offset * page_size + (start - live->address);
+-		dtape_mutex_unlock(&map->shared_entry_lock);
+-		return KERN_SUCCESS;
++		kr = KERN_SUCCESS;
++		goto cache_out;
++	}
++	if (live_count != 0 || source_region.shared) {
++		goto cache_out;
+ 	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+-	if (live_count != 0) {
+-		return KERN_NOT_SUPPORTED;
+-	}
+-
+-	kern_return_t kr = KERN_SUCCESS;
+-	dtape_map_shared_descriptor_t* descriptor = NULL;
+-	dtape_map_shared_entry_t* shared_entry = NULL;
+-	void* mapped_addr = NULL;
+-	int memfd = memfd_create("darling-memory-entry", MFD_CLOEXEC);
++
++	memfd = memfd_create("darling-memory-entry", MFD_CLOEXEC);
+ 	if (memfd < 0 || ftruncate(memfd, size) < 0) {
+ 		kr = KERN_RESOURCE_SHORTAGE;
+ 		goto out;
+ 	}
+-
+ 	mapped_addr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, 0);
+ 	if (mapped_addr == MAP_FAILED) {
+ 		mapped_addr = NULL;
+ 		kr = KERN_RESOURCE_SHORTAGE;
+ 		goto out;
+ 	}
+-
+ 	descriptor = dtape_map_shared_descriptor_create(memfd, size);
+ 	if (!descriptor) {
+ 		kr = KERN_RESOURCE_SHORTAGE;
+ 		goto out;
+ 	}
+ 	memfd = -1; // the descriptor now owns the memfd
+-
+-	kr = copyinmap(map, start, mapped_addr, size);
+-	if (kr != KERN_SUCCESS) {
+-		goto out;
+-	}
+-
+-	if (dtape_hooks->task_map_file(map->dtape_task->context, descriptor->memfd, dtape_byte_count_to_page_count_round_up(size), prot, start, 0, dtape_memory_flag_fixed | dtape_memory_flag_overwrite) != start) {
+-		kr = KERN_FAILURE;
+-		goto out;
+-	}
+-
++	/* Preallocate the cache record before overwriting any source pages. */
+ 	shared_entry = dtape_map_shared_entry_create(start, size, 0, descriptor);
+ 	if (!shared_entry) {
+ 		kr = KERN_RESOURCE_SHORTAGE;
+ 		goto out;
+ 	}
+-	dtape_map_insert_shared_entry(map, shared_entry);
+-
++
++	kr = copyinmap(map, start, mapped_addr, size);
++	if (kr != KERN_SUCCESS) {
++		goto out;
++	}
++	kr = KERN_NOT_SUPPORTED;
++	/* Recheck after copying, before MAP_FIXED. Client writes/unmaps are still outside this reservation. */
++	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &region_info) || region_info.shared ||
++		!dtape_memory_region_covers(&region_info, start, size) || region_info.start_address != source_region.start_address ||
++		region_info.page_count != source_region.page_count || region_info.map_offset != source_region.map_offset ||
++		region_info.protection != source_region.protection ||
++		region_info.backing_identity.device_major != source_region.backing_identity.device_major ||
++		region_info.backing_identity.device_minor != source_region.backing_identity.device_minor ||
++		region_info.backing_identity.inode != source_region.backing_identity.inode) {
++		goto out;
++	}
++	dtape_mutex_lock(&map->shared_entry_lock);
++	count = dtape_map_find_shared_entries_locked(map, start, size, entries, sizeof(entries) / sizeof(*entries));
++	dtape_mutex_unlock(&map->shared_entry_lock);
++	if (count != 0) {
++		goto out;
++	}
++	if (dtape_hooks->task_map_file(map->dtape_task->context, descriptor->memfd, dtape_byte_count_to_page_count_round_up(size), prot, start, 0, dtape_memory_flag_fixed | dtape_memory_flag_overwrite) != start) {
++		kr = KERN_FAILURE;
++		goto out;
++	}
++	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &region_info) ||
++		!dtape_memory_entry_is_live(shared_entry, &region_info) || !dtape_map_insert_shared_entry(map, shared_entry)) {
++		kr = KERN_FAILURE;
++		goto out;
++	}
++	shared_entry = NULL; // the map owns the record
+ 	*out_descriptor = descriptor;
+ 	*out_offset = 0;
+-	descriptor = NULL; // the caller now owns the creation reference
+-
++	descriptor = NULL; // the caller owns the creation reference
++	kr = KERN_SUCCESS;
++	goto out;
++
++cache_out:
++	dtape_mutex_unlock(&map->shared_entry_lock);
+ out:
+ 	if (mapped_addr && munmap(mapped_addr, size) < 0) {
+ 		dtape_log_error("failed to unmap memfd");
+ 	}
++	if (shared_entry) {
++		dtape_map_shared_entry_destroy(shared_entry);
++	}
+ 	if (descriptor) {
+ 		dtape_map_shared_descriptor_release(descriptor);
+ 	}
+ 	if (memfd >= 0) {
+ 		close(memfd);
+ 	}
++	dtape_memory_entry_export_end(map);
+ 	return kr;
+ };
+ 
+@@ -850,7 +948,11 @@
+ 		dtape_hooks->task_free_pages(context, mapped, map_size / page_size);
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+-	dtape_map_insert_shared_entry(target_map, shared_entry);
++	if (!dtape_map_insert_shared_entry(target_map, shared_entry)) {
++		dtape_map_shared_entry_destroy(shared_entry);
++		dtape_hooks->task_free_pages(context, mapped, map_size / page_size);
++		return KERN_FAILURE;
++	}
+ 
+ 	*address = mapped + ((flags & VM_FLAGS_RETURN_DATA_ADDR) ? in_page : 0);
+ 	return KERN_SUCCESS;
+@@ -1179,7 +1281,10 @@
+ 		goto out;
+ 	}
+ 
+-	dtape_map_insert_shared_entry(src_map, src_shared_entry);
++	if (!dtape_map_insert_shared_entry(src_map, src_shared_entry)) {
++		kr = KERN_FAILURE;
++		goto out;
++	}
+ 	src_shared_entry = NULL; // the map now owns the shared entry
+ 
+ src_setup_done:
+@@ -1195,7 +1300,11 @@
+ 		goto out;
+ 	}
+ 
+-	dtape_map_insert_shared_entry(target_map, target_shared_entry);
++	if (!dtape_map_insert_shared_entry(target_map, target_shared_entry)) {
++		dtape_hooks->task_free_pages(target_map->dtape_task->context, target_addr, dtape_byte_count_to_page_count_round_up(map_size));
++		kr = KERN_FAILURE;
++		goto out;
++	}
+ 	target_shared_entry = NULL; // the map now owns the shared entry
+ 
+ 	*max_protection = VM_PROT_ALL;
+--- a/duct-tape/internal-include/darlingserver/duct-tape/memory.h
++++ b/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+@@ -2,6 +2,8 @@
+ #define _DARLINGSERVER_DUCT_TAPE_MEMORY_H_
+ 
+ #include <stdint.h>
++#include <stdbool.h>
++#include <darlingserver/duct-tape/types.h>
+ #include <mach/vm_types.h>
+ #include <os/refcnt.h>
+ #include <sys/tree.h>
+@@ -14,6 +16,7 @@
+ 	os_refcnt_t refcount;
+ 	int memfd;
+ 	uint64_t size;
++	dtape_memory_backing_identity_t backing_identity;
+ } dtape_map_shared_descriptor_t;
+ 
+ typedef struct dtape_map_shared_entry {
+@@ -33,6 +36,9 @@
+ 	struct dtape_task* dtape_task;
+ 	dtape_map_shared_entry_head_t shared_entries;
+ 	dtape_mutex_t shared_entry_lock;
++	/* Only held while reserving/releasing an export, never across an S2C call. */
++	lck_mtx_t memory_entry_export_lock;
++	bool memory_entry_export_active;
+ };
+ 
+ typedef struct _vm_map dtape_map_t;
+--- a/duct-tape/include/darlingserver/duct-tape/types.h
++++ b/duct-tape/include/darlingserver/duct-tape/types.h
+@@ -43,10 +43,18 @@
+ 	dtape_memory_protection_execute = 1 << 2,
+ } __attribute__((flag_enum)) dtape_memory_protection_t;
+ 
++/* Native-host fstat and /proc/<pid>/maps use the same Linux backing identity. */
++typedef struct dtape_memory_backing_identity {
++	uint64_t device_major;
++	uint64_t device_minor;
++	uint64_t inode;
++} dtape_memory_backing_identity_t;
++
+ typedef struct dtape_memory_region_info {
+ 	uintptr_t start_address;
+ 	uint64_t page_count;
+ 	uint64_t map_offset;
++	dtape_memory_backing_identity_t backing_identity;
+ 	dtape_memory_protection_t protection;
+ 	bool shared;
+ } dtape_memory_region_info_t;
+--- a/duct-tape/include/darlingserver/duct-tape/hooks.h
++++ b/duct-tape/include/darlingserver/duct-tape/hooks.h
+@@ -29,6 +29,8 @@
+ 
+ typedef void (*dtape_hook_log_f)(dtape_log_level_t level, const char* message);
+ typedef void (*dtape_hook_get_load_info_f)(dtape_load_info_t* load_info);
++/* Runs on the native host: duct-tape must not guess the host struct stat layout. */
++typedef bool (*dtape_hook_get_file_identity_f)(int fd, dtape_memory_backing_identity_t* identity);
+ 
+ typedef void (*dtape_hook_thread_suspend_f)(void* thread_context, dtape_thread_continuation_callback_f continuation_callback, void* continuation_contex, libsimple_lock_t* unlock_me);
+ typedef void (*dtape_hook_thread_resume_f)(void* thread_context);
+@@ -80,6 +82,7 @@
+ 
+ 	dtape_hook_log_f log;
+ 	dtape_hook_get_load_info_f get_load_info;
++	dtape_hook_get_file_identity_f get_file_identity;
+ 
+ 	dtape_hook_thread_suspend_f thread_suspend;
+ 	dtape_hook_thread_resume_f thread_resume;
+--- a/internal-include/darlingserver/process.hpp
++++ b/internal-include/darlingserver/process.hpp
+@@ -80,6 +80,7 @@
+ 			uint64_t pageCount;
+ 			int protection;
+ 			uint64_t mapOffset;
++			dtape_memory_backing_identity_t backingIdentity;
+ 			bool shared;
+ 		};
+ 
+--- a/src/process.cpp
++++ b/src/process.cpp
+@@ -470,7 +470,7 @@
+ 	return info;
+ };
+ 
+-static const std::regex memoryRegionEntryRegex("([0-9a-fA-F]+)\\-([0-9a-fA-F]+)\\s+((?:r|w|x|p|s|\\-)+)\\s+([0-9a-fA-F]+)");
++static const std::regex memoryRegionEntryRegex("^([0-9a-fA-F]+)\\-([0-9a-fA-F]+)\\s+((?:r|w|x|p|s|\\-)+)\\s+([0-9a-fA-F]+)\\s+([0-9a-fA-F]+):([0-9a-fA-F]+)\\s+([0-9]+)(?:\\s|$)");
+ 
+ DarlingServer::Process::MemoryRegionInfo DarlingServer::Process::memoryRegionInfo(uintptr_t address) const {
+ 	if (isDead()) {
+@@ -500,7 +500,10 @@
+ 
+ 		info.pageCount = (endAddress - info.startAddress) / sysconf(_SC_PAGESIZE);
+ 
+-		info.mapOffset = std::stoul(match[4].str(), nullptr, 16);
++		info.mapOffset = std::stoull(match[4].str(), nullptr, 16);
++		info.backingIdentity.device_major = std::stoull(match[5].str(), nullptr, 16);
++		info.backingIdentity.device_minor = std::stoull(match[6].str(), nullptr, 16);
++		info.backingIdentity.inode = std::stoull(match[7].str(), nullptr, 10);
+ 
+ 		auto perms = match[3].str();
+ 
+--- a/src/server.cpp
++++ b/src/server.cpp
+@@ -36,6 +36,7 @@
+ #include <sys/timerfd.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
++#include <sys/sysmacros.h>
+ #include <sys/wait.h>
+ 
+ #include <darlingserver/logging.hpp>
+@@ -43,6 +44,17 @@
+ static DarlingServer::Server* sharedInstancePointer = nullptr;
+ 
+ struct DTapeHooks {
++	static bool dtape_hook_get_file_identity(int fd, dtape_memory_backing_identity_t* identity) {
++		struct stat status;
++		if (fstat(fd, &status) < 0 || status.st_ino == 0) {
++			return false;
++		}
++		identity->device_major = major(status.st_dev);
++		identity->device_minor = minor(status.st_dev);
++		identity->inode = status.st_ino;
++		return true;
++	};
++
+ 	static void dtape_hook_thread_suspend(void* thread_context, dtape_thread_continuation_callback_f continuationCallback, void* continuationContext, libsimple_lock_t* unlockMe) {
+ 		if (auto thread = DarlingServer::Thread::currentThread()) {
+ 			if (auto fakeThread = thread->impersonatingThread()) {
+@@ -285,6 +297,7 @@
+ 			memory_region_info->start_address = info.startAddress;
+ 			memory_region_info->page_count = info.pageCount;
+ 			memory_region_info->map_offset = info.mapOffset;
++			memory_region_info->backing_identity = info.backingIdentity;
+ 			protection = info.protection;
+ 			memory_region_info->shared = info.shared;
+ 		} catch (...) {
+@@ -393,6 +406,7 @@
+ 
+ 		.log = dtape_hook_log,
+ 		.get_load_info = dtape_hook_get_load_info,
++		.get_file_identity = dtape_hook_get_file_identity,
+ 
+ 		.thread_suspend = dtape_hook_thread_suspend,
+ 		.thread_resume = dtape_hook_thread_resume,
