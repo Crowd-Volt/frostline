@@ -1,0 +1,71 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -296,6 +296,9 @@
+     long thread;
+ };
+ static struct wl_sync_record wl_sync_notes[WL_SYNC_LIMIT];
++/* Called only while wl_lock is held; retry after a final synchronous reference retires. */
++static void wl_release_if_unused(struct wl_record *w);
++static void wl_release_id_if_unused(uint64_t id);
+ static int wl_sync_change(uint64_t id,struct kevent_qos_s *e,
+         struct wl_sync_record **waiter) {
+     const unsigned allowed=NOTE_WL_SYNC_WAIT|NOTE_WL_SYNC_WAKE|
+@@ -326,7 +329,10 @@
+     if(!r && !free_slot)return ENOSPC;
+     struct wl_record *w=wl_get(id);if(!w)return ENOSPC;
+     int state=wl_owner_update(w,e);
+-    if(state)return state==ESTALE && (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:state;
++    if(state) {
++        wl_release_if_unused(w);
++        return state==ESTALE && (e->fflags&NOTE_WL_IGNORE_ESTALE)?0:state;
++    }
+     if(!r) {
+         if(!free_slot)return ENOSPC;
+         r=free_slot;*r=(struct wl_sync_record){.id=id,.ident=e->ident,
+@@ -337,7 +343,7 @@
+     if(command==NOTE_WL_SYNC_WAKE || r->deleted) {
+         __atomic_store_n(&r->woken,1,__ATOMIC_RELEASE);
+         if(r->blocked)__linux_syscall(__NR_futex,(long)&r->woken,129,1,0,0,0);
+-        if(r->deleted && !r->blocked)r->used=0;
++        if(r->deleted && !r->blocked) {r->used=0;wl_release_if_unused(w);}
+         return 0;
+     }
+     r->thread=tid;
+@@ -354,7 +360,7 @@
+     }
+     os_unfair_lock_lock(&wl_lock);
+     r->blocked=0;
+-    if(r->deleted)r->used=0;
++    if(r->deleted) {r->used=0;wl_release_id_if_unused(r->id);}
+     os_unfair_lock_unlock(&wl_lock);
+     return error;
+ }
+@@ -432,7 +438,7 @@
+                 return state;
+             }
+         }
+-        if(r)r->used=0;
++        if(r) {r->used=0;wl_release_id_if_unused(id);}
+         return 0;
+     }
+     if(r) {
+@@ -473,6 +479,10 @@
+     for(int i=0;i<WL_SYNC_LIMIT;i++)if(wl_sync_notes[i].used && wl_sync_notes[i].id==w->id)return;
+     for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==w->id)return;
+     *w=(struct wl_record){0};wl_released++;
++}
++static void wl_release_id_if_unused(uint64_t id) {
++    struct wl_record *w=wl_find(id);
++    if(w)wl_release_if_unused(w);
+ }
+ static int wl_change(uint64_t id,struct kevent_qos_s *e,struct wl_sync_record **waiter) {
+     if(e->filter==EVFILT_WORKLOOP && (e->fflags&(NOTE_WL_SYNC_WAIT|NOTE_WL_SYNC_WAKE)))
+@@ -1087,7 +1097,7 @@
+         int error;
+         if(failure) {
+             os_unfair_lock_lock(&wl_lock);waiter->blocked=0;
+-            if(waiter->deleted)waiter->used=0;
++            if(waiter->deleted) {waiter->used=0;wl_release_id_if_unused(waiter->id);}
+             os_unfair_lock_unlock(&wl_lock);error=0;
+         } else error=wl_sync_wait(waiter);
+         if(error) {

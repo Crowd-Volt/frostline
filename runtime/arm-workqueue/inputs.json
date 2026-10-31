@@ -559,6 +559,18 @@
       "repo": "src/external/xnu",
       "sha256": "0960b6f7ae0653c50bb918ce59bae0fd8d3522ddad56c6ceca7c0d7a4b24815a",
       "reason": "The shim's 1024-entry workloop table never released a record. The h77 app (app-h77-N-DNS-20261031T211523Z-5db2d0) created its 1025th distinct workloop at 82s; the thread-request kevent returned ENOSPC and libdispatch trapped in _dispatch_event_loop_poke from dispatch_async ('BUG IN LIBDISPATCH: Unexpected error from kevent', x8=28). XNU frees a dynamic workloop once nothing references it. Release a record under wl_lock when it has no thread request, delivery, owner, dispatcher, synchronous or sync-IPC record and no native kqueue: when its thread request is deleted without a dispatcher, and when its dispatcher retires. Records with a native kqueue keep their pump thread and are not released. Red control workloop_slots on h77 (slots2-h77-20261031T212700Z-78cea0): third wave of live workloops trapped."
+    },
+    {
+      "file": "patches/0093-release-workloop-records-after-final-sync-references.patch",
+      "repo": "src/external/xnu",
+      "sha256": "48e847eec993b6577200868593525947850588e4780d783b88b3a66404dbc7cd",
+      "reason": "0092 released a record only on thread-request delete and dispatcher retirement, so a record whose last reference was a synchronous note stayed used (root Sol review H78-SOL-1). Retry the release under wl_lock when an unblocked sync note is deleted, when a deleted blocked waiter returns or its failure cleanup runs, when a sync-IPC note is dropped, and after a sync owner/debounce refusal on a newly allocated record. The id helper never allocates; existing guards are unchanged. Root-authored candidate (h78-final-sync-release-root, patch 48e847ee), reviewed by the native owner. Red control workloop_sync_reclaim on h78 (syncreclaim-h78-20261031T214721Z-8e3521): event error 28 at index 1024."
+    },
+    {
+      "file": "patches/0094-bound-parked-workloop-dispatchers.patch",
+      "repo": "src/external/xnu",
+      "sha256": "f738f0ecae5375ac33db3446a90a12d7cdd4c7c9e88363b70c53c07aa9f824bd",
+      "reason": "Each workloop's dispatcher parked for 5s after its work, and parked dispatchers serve only their own workloop. The h78 app (app-h78-N-DNS-20261031T213710Z-1db8fb) gave work to about 190 distinct workloops within 10s; 192 threads waited on per-record request semaphores, the unit reached TasksMax=256 (pids.events max 1) and dispatcher creation failed with EAGAIN ('workloop dispatcher creation failed: 35'), which aborts. Darwin parks idle workqueue threads in one shared pool. At most 16 dispatchers park at once; another dispatcher with no waiting request retires at once by the existing timeout path. The manager report adds parked=. Red control workloop_burst_live on h78 (burst-h78-20261031T214717Z-7fefe5): peak 305, settled 305, baseline 2."
     }
   ],
   "source_headers": [
@@ -642,7 +654,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c",
       "before_sha256": "c718ee0632f39555e32b780cee007e1bb88407b9669fa534b8254b0014f21fb4",
-      "after_sha256": "c71661b7cea2c8fb076ea845f8a9c11ea68b782b4970ebc670f3a07af6709720"
+      "after_sha256": "7a9f3836510a44f5677d751b7330b1c9cb418e9fff7ef57da6acf47f1d342664"
     },
     {
       "repo": "src/external/libpthread",
@@ -1482,5 +1494,27 @@
     "commit": "19d0c513",
     "h77": "bfault-h77-20261031T212613Z-7b4007 receipt e5074a45: raw -11, begin+armed, no handler, verdict passed",
     "scope": "synchronous blocked fault default action only; fork/spawn child start remain unpassed"
+  },
+  "workloop_burst_contract": {
+    "files": [
+      "workloop_burst_live.c",
+      "workloop_burst_live.py"
+    ],
+    "red_h78": "burst-h78-20261031T214717Z-7fefe5 receipt 741a8185: baseline=2 peak=305 settled=305",
+    "app_fault": "app-h78-N-DNS-20261031T213710Z-1db8fb: pids 256/256 events max 1 at 40.7s; stdout workloop dispatcher creation failed: 35; native exit -6 at 50s",
+    "unpassed": [
+      "parked limit 16 is an owned bound, not a measured Darwin pool size"
+    ]
+  },
+  "workloop_sync_reclaim_contract": {
+    "files": [
+      "workloop_sync_reclaim.c",
+      "workloop_sync_reclaim.py"
+    ],
+    "author": "root (h78-final-sync-release-root), fixture e5db4f86, verifier 77cc8a96",
+    "red_h78": "syncreclaim-h78-20261031T214721Z-8e3521 receipt cf57a129: phase=prewoken index=1024 event_error=28",
+    "unpassed": [
+      "IPC failure cleanup path not injected"
+    ]
   }
 }
