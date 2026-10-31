@@ -1,0 +1,461 @@
+--- a/src/startup/mldr/elfcalls/elfcalls.c
++++ b/src/startup/mldr/elfcalls/elfcalls.c
+@@ -12,6 +12,10 @@
+ #include <sys/un.h>
+ #include <sys/socket.h>
+ #include <fcntl.h>
++#include <limits.h>
++#include <signal.h>
++#include <sys/syscall.h>
++#include <linux/futex.h>
+ 
+ #include <darlingserver/rpc.h>
+ 
+@@ -103,6 +107,230 @@
+ 	return t_darwin_tsd_base;
+ }
+ 
++#if defined(__aarch64__) || defined(__arm64__)
++/* Public anonymous current-task MAX_NONE reservations only. Names are kernel
++ * VMA metadata, so splitting, unmapping and replacing a mapping do not leave
++ * an address cache behind. Naming is not a Linux permission restriction:
++ * every Darwin protection path must use vm_guard_mprotect below. */
++#define VM_GUARD_MIN UINT64_C(0x100000000)
++#define VM_GUARD_LIMIT UINT64_C(0x800000000000)
++#define VM_GUARD_PAGE_MASK UINT64_C(0xfff)
++#define VM_GUARD_PR_SET_VMA 0x53564d41
++#define VM_GUARD_QUERY 0xc0686611UL
++#define VM_GUARD_QUERY_NEXT 0x10
++static const char vm_guard_name[] = "darling-vm-max-none";
++static const char vm_guard_query_name[] = "[anon:darling-vm-max-none]";
++
++/* Linux v6.11 include/uapi/linux/fs.h PROCMAP_QUERY ABI, also measured on
++ * this ARM64 host. The installed userspace fs.h predates this interface.
++ * https://github.com/torvalds/linux/blob/v6.11/include/uapi/linux/fs.h */
++struct vm_guard_query {
++	uint64_t size, query_flags, query_addr, vma_start, vma_end, vma_flags;
++	uint64_t vma_page_size, vma_offset, inode;
++	uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
++	uint64_t vma_name_addr, build_id_addr;
++};
++_Static_assert(sizeof(struct vm_guard_query) == 104, "PROCMAP_QUERY size");
++_Static_assert(offsetof(struct vm_guard_query, query_addr) == 16, "query address offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_start) == 24, "VMA start offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_end) == 32, "VMA end offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_flags) == 40, "VMA flags offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_name_size) == 80, "VMA name size offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_name_addr) == 88, "VMA name pointer offset");
++_Static_assert(offsetof(struct vm_guard_query, build_id_addr) == 96, "build ID pointer offset");
++
++/* mldr is native ELF state shared by host dyld and libsystem_kernel. Block
++ * all maskable signals before taking the gate, including native cancellation
++ * signals. No malloc, RPC, or cancellation-point wrapper is used while held.
++ * A fork child has a private copy and a different native PID: it can replace
++ * an inherited owner without relying on libc atfork (Darwin uses raw clone).
++ * A same-TID recursive call is refused, never allowed to unlock its caller. */
++static uint64_t vm_guard_owner;
++struct vm_guard_gate { uint64_t owner, old_signals; };
++
++static long vm_guard_enter(struct vm_guard_gate* gate)
++{
++	uint64_t all_signals = UINT64_MAX;
++	if (syscall(SYS_rt_sigprocmask, SIG_BLOCK, &all_signals,
++			&gate->old_signals, sizeof(all_signals)) < 0)
++		return -errno;
++	long pid = syscall(SYS_getpid), tid = syscall(SYS_gettid);
++	if (pid <= 0 || tid <= 0 || (uint64_t)pid > UINT32_MAX || (uint64_t)tid > UINT32_MAX) {
++		syscall(SYS_rt_sigprocmask, SIG_SETMASK, &gate->old_signals, NULL, sizeof(all_signals));
++		return -EIO;
++	}
++	gate->owner = ((uint64_t)(uint32_t)pid << 32) | (uint32_t)tid;
++	uint64_t seen = __atomic_load_n(&vm_guard_owner, __ATOMIC_RELAXED);
++	for (;;) {
++		if (!seen || (uint32_t)(seen >> 32) != (uint32_t)pid) {
++			if (__atomic_compare_exchange_n(&vm_guard_owner, &seen, gate->owner,
++					0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++				return 0;
++			continue;
++		}
++		if (seen == gate->owner) {
++			syscall(SYS_rt_sigprocmask, SIG_SETMASK, &gate->old_signals, NULL, sizeof(all_signals));
++			return -EDEADLK;
++		}
++		/* ARM64 is little-endian: the low owner word is the native TID. */
++		if (syscall(SYS_futex, (uint32_t*)&vm_guard_owner, FUTEX_WAIT_PRIVATE,
++				(uint32_t)seen, NULL, NULL, 0) < 0 && errno != EAGAIN && errno != EINTR) {
++			long error = -errno;
++			syscall(SYS_rt_sigprocmask, SIG_SETMASK, &gate->old_signals, NULL, sizeof(all_signals));
++			return error;
++		}
++		seen = __atomic_load_n(&vm_guard_owner, __ATOMIC_RELAXED);
++	}
++}
++
++static long vm_guard_leave(struct vm_guard_gate* gate, long result)
++{
++	uint64_t owner = gate->owner;
++	if (!__atomic_compare_exchange_n(&vm_guard_owner, &owner, 0,
++			0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
++		if (result >= 0) result = -EDEADLK;
++	} else {
++		syscall(SYS_futex, (uint32_t*)&vm_guard_owner, FUTEX_WAKE_PRIVATE,
++				INT_MAX, NULL, NULL, 0);
++	}
++	if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &gate->old_signals, NULL,
++			sizeof(gate->old_signals)) < 0 && result >= 0)
++		result = -errno;
++	return result;
++}
++
++static long vm_guard_range(void* address, size_t length, uint64_t* end)
++{
++	uint64_t start = (uintptr_t)address;
++	if (start & VM_GUARD_PAGE_MASK) return -EINVAL;
++	if (length > UINT64_MAX - VM_GUARD_PAGE_MASK) return -EINVAL;
++	uint64_t span = (length + VM_GUARD_PAGE_MASK) & ~VM_GUARD_PAGE_MASK;
++	if (span > UINT64_MAX - start) return -EINVAL;
++	*end = start + span;
++	return 0;
++}
++
++/* Call with the shared gate held. Verify every intersecting VMA before any
++ * protection syscall: an ordinary prefix must not change before a later
++ * guard is found. verify_none additionally requires complete named PROT_NONE
++ * coverage, for the newly allocated span before its address is published.
++ * Query/open/name-buffer errors fail closed, with no protection fallback. */
++static long vm_guard_inspect(uint64_t start, uint64_t end, int verify_none)
++{
++	long fd = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
++	if (fd < 0) return -errno;
++	long result = 0;
++	uint64_t cursor = start;
++	while (cursor < end) {
++		char name[4096];
++		name[0] = 0;
++		struct vm_guard_query query = {
++			.size = sizeof(query), .query_flags = VM_GUARD_QUERY_NEXT,
++			.query_addr = cursor, .vma_name_size = sizeof(name),
++			.vma_name_addr = (uintptr_t)name,
++		};
++		if (syscall(SYS_ioctl, fd, VM_GUARD_QUERY, &query) < 0) {
++			result = errno == ENOENT && !verify_none ? 0 : -errno;
++			break;
++		}
++		if (query.vma_start >= query.vma_end || query.vma_end <= cursor
++				|| query.vma_name_size > sizeof(name)) {
++			result = -EIO;
++			break;
++		}
++		if (query.vma_start >= end) {
++			if (verify_none) result = -EFAULT;
++			break;
++		}
++		int named = query.vma_name_size == sizeof(vm_guard_query_name);
++		for (size_t i = 0; named && i < sizeof(vm_guard_query_name); i++)
++			if (name[i] != vm_guard_query_name[i]) named = 0;
++		if (verify_none) {
++			if (query.vma_start > cursor || !named || (query.vma_flags & 7)) {
++				result = -EACCES;
++				break;
++			}
++		} else if (named) {
++			result = -EACCES;
++			break;
++		}
++		cursor = query.vma_end;
++	}
++	if (syscall(SYS_close, fd) < 0 && result == 0) result = -errno;
++	return result;
++}
++
++static long vm_guard_reserve_none(size_t length, void* (*allocate)(size_t), void** out)
++{
++	if (!allocate || !out || !length || (length & VM_GUARD_PAGE_MASK)
++			|| length > VM_GUARD_LIMIT - VM_GUARD_MIN)
++		return -EINVAL;
++	struct vm_guard_gate gate;
++	long result = vm_guard_enter(&gate);
++	if (result < 0) return result;
++	void* address = allocate(length); /* bounded local mmap only; no RPC */
++	if (address == MAP_FAILED) return vm_guard_leave(&gate, -ENOMEM);
++	uint64_t start = (uintptr_t)address;
++	if (start < VM_GUARD_MIN || start >= VM_GUARD_LIMIT
++			|| length > VM_GUARD_LIMIT - start) {
++		result = -EFAULT;
++	} else if (syscall(SYS_prctl, VM_GUARD_PR_SET_VMA, 0, address, length, vm_guard_name) < 0) {
++		result = -errno;
++	} else {
++		result = vm_guard_inspect(start, start + length, 1);
++	}
++	if (result < 0) {
++		/* Ownership has not escaped. Roll back while still excluding protect. */
++		if (syscall(SYS_munmap, address, length) < 0) result = -errno;
++		return vm_guard_leave(&gate, result);
++	}
++	result = vm_guard_leave(&gate, 0);
++	if (result < 0) {
++		syscall(SYS_munmap, address, length);
++		return result;
++	}
++	*out = address;
++	return 0;
++}
++
++static long vm_guard_mprotect(void* address, size_t length, int protection)
++{
++	/* Linux growth modifiers can affect pages outside the inspected span;
++	 * Darwin callers here only express the three ordinary permission bits. */
++	if (protection & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) return -EINVAL;
++	uint64_t end;
++	long result = vm_guard_range(address, length, &end);
++	if (result < 0) return result;
++	struct vm_guard_gate gate;
++	result = vm_guard_enter(&gate);
++	if (result < 0) return result;
++	if (protection != PROT_NONE)
++		result = vm_guard_inspect((uintptr_t)address, end, 0);
++	if (result == 0 && syscall(SYS_mprotect, address, length, protection) < 0)
++		result = -errno;
++	return vm_guard_leave(&gate, result);
++}
++
++static long vm_guard_mremap(void* address, size_t old_size, size_t new_size,
++		int flags, void* new_address)
++{
++	uint64_t end;
++	long result = vm_guard_range(address, old_size ? old_size : 1, &end);
++	if (result < 0) return result;
++	struct vm_guard_gate gate;
++	result = vm_guard_enter(&gate);
++	if (result < 0) return result;
++	/* A named source cannot move/clone/resize through this Linux extension.
++	 * This also excludes introducing a guard between query and mprotect. */
++	result = vm_guard_inspect((uintptr_t)address, end, 0);
++	if (result == 0) {
++		result = syscall(SYS_mremap, address, old_size, new_size, flags, new_address);
++		if (result == -1) result = -errno;
++	}
++	return vm_guard_leave(&gate, result);
++}
++#endif
++
+ void elfcalls_make(struct elf_calls* calls)
+ {
+ 	calls->dlopen = dlopen_simple;
+@@ -153,4 +381,13 @@
+ 
+ 	calls->tpidrro_prebind = tpidrro_prebind;
+ 	calls->tpidrro_site_at = tpidrro_site_at;
+-}
++#if defined(__aarch64__) || defined(__arm64__)
++	calls->vm_guard_reserve_none = vm_guard_reserve_none;
++	calls->vm_guard_mprotect = vm_guard_mprotect;
++	calls->vm_guard_mremap = vm_guard_mremap;
++#else
++	calls->vm_guard_reserve_none = NULL;
++	calls->vm_guard_mprotect = NULL;
++	calls->vm_guard_mremap = NULL;
++#endif
++}
+--- a/src/startup/mldr/elfcalls/elfcalls.h
++++ b/src/startup/mldr/elfcalls/elfcalls.h
+@@ -132,6 +132,15 @@
+ 	int (*tpidrro_prebind)(const struct tpidrro_pin_image* images, int nimages,
+ 		const struct tpidrro_pin_site* sites, int nsites);
+ 	int (*tpidrro_site_at)(uint64_t pc, struct tpidrro_bound_site* out);
++
++	/* ARM64: one native transaction shared by both libkernel copies. These
++	 * return zero/a syscall result or a negative Linux errno, never Darwin
++	 * errno. The reservation callback only makes an anonymous PROT_NONE
++	 * mapping through the existing bounded allocator; it must not do RPC. */
++	long (*vm_guard_reserve_none)(size_t length, void* (*allocate)(size_t), void** out);
++	long (*vm_guard_mprotect)(void* address, size_t length, int protection);
++	long (*vm_guard_mremap)(void* address, size_t old_size, size_t new_size,
++			int flags, void* new_address);
+ };
+ 
+ #endif
+--- a/src/external/xnu/libsyscall/mach/mach_vm.c
++++ b/src/external/xnu/libsyscall/mach/mach_vm.c
+@@ -41,6 +41,14 @@
+ 
+ #include "stack_logging_internal.h"
+ 
++#if defined(DARLING) && (defined(__aarch64__) || defined(__arm64__))
++#include <mach/vm_statistics.h>
++/* Owned public-API subset, separate from the maximum-ALL trap contract.
++ * Direct MIG maps remain explicitly unsupported on this host. */
++extern kern_return_t darling_mach_vm_reserve_max_none(mach_vm_address_t*, mach_vm_size_t)
++    __attribute__((visibility("hidden")));
++#endif
++
+ malloc_logger_t *__syscall_logger = NULL;   // This may get set by Libc's malloc stack logging initialization code.
+ 
+ kern_return_t
+@@ -173,6 +181,16 @@
+ {
+ 	kern_return_t rv = MACH_SEND_INVALID_DEST;
+ 
++#if defined(DARLING) && (defined(__aarch64__) || defined(__arm64__))
++	if (target == mach_task_self() && object == MEMORY_OBJECT_NULL && offset == 0
++	    && !copy && cur_protection == VM_PROT_NONE && max_protection == VM_PROT_NONE
++	    && inheritance == VM_INHERIT_DEFAULT && mask == 0 && *address == 0
++	    && (flags & VM_FLAGS_ANYWHERE)
++	    && !((unsigned)flags & ~((unsigned)VM_FLAGS_ANYWHERE | (unsigned)VM_FLAGS_ALIAS_MASK))
++	    && ((unsigned)flags >> 24) != VM_MEMORY_REALLOC) {
++		rv = darling_mach_vm_reserve_max_none(address, size);
++	} else
++#endif
+ 	if (object == MEMORY_OBJECT_NULL && max_protection == VM_PROT_ALL &&
+ 	    inheritance == VM_INHERIT_DEFAULT) {
+ 		rv = _kernelrpc_mach_vm_map_trap(target, address, size, mask, flags,
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -16,6 +16,10 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/mman/mman.h>
+ 
+ #include <darlingserver/rpc.h>
++#if defined(__aarch64__) || defined(__arm64__)
++#include <elfcalls.h>
++extern struct elf_calls* _elfcalls;
++#endif
+ 
+ #define UNIMPLEMENTED_TRAP() { char msg[] = "Called unimplemented Mach trap: "; write(2, msg, sizeof(msg)-1); write(2, __FUNCTION__, sizeof(__FUNCTION__)-1); write(2, "\n", 1); }
+ 
+@@ -302,8 +306,17 @@
+ 	if (new_protection & VM_PROT_EXECUTE)
+ 		prot |= PROT_EXEC;
+ 
++#if defined(__aarch64__) || defined(__arm64__)
++	/* Use the same checked native operation as BSD and S2C protect. Its BSD
++	 * errno result must be tested as negative, not only the libc -1 value. */
++	ret = sys_mprotect((void*)address, size, prot);
++	if (ret == -LINUX_EACCES)
++		return KERN_PROTECTION_FAILURE;
++	if (ret < 0)
++#else
+ 	ret = mprotect((void*)address, size, prot);
+ 	if (ret == -1)
++#endif
+ 		return KERN_FAILURE;
+ 
+ 	return KERN_SUCCESS;
+@@ -360,6 +373,31 @@
+ 			return MAP_FAILED;
+ 		candidate = __atomic_load_n(&next_low_vm_addr, __ATOMIC_RELAXED);
+ 	}
++}
++
++static void* arm64_mach_vm_allocate_guard_none(size_t size)
++{
++	/* This callback is executed with signals blocked and mldr's gate held.
++	 * The ordinary local bounded allocator performs no server RPC. */
++	return arm64_mach_vm_mmap_anywhere(NULL, size, PROT_NONE);
++}
++
++/* Internal helper for the public mach_vm_map NONE/NONE subset. No change to
++ * the old trap's maximum-ALL contract and no direct-MIG implementation. */
++__attribute__((visibility("hidden")))
++kern_return_t darling_mach_vm_reserve_max_none(mach_vm_address_t* address, mach_vm_size_t size)
++{
++	if (!size || size > ARM64_MACH_VM_LIMIT - ARM64_MACH_VM_MIN)
++		return KERN_INVALID_ARGUMENT;
++	size = (size + ARM64_MACH_VM_PAGE_MASK) & ~ARM64_MACH_VM_PAGE_MASK;
++	if (!_elfcalls || !_elfcalls->vm_guard_reserve_none)
++		return KERN_NOT_SUPPORTED;
++	void* result;
++	long status = _elfcalls->vm_guard_reserve_none(size, arm64_mach_vm_allocate_guard_none, &result);
++	if (status < 0)
++		return KERN_FAILURE;
++	*address = (uintptr_t)result;
++	return KERN_SUCCESS;
+ }
+ #endif
+ 
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
+@@ -5,6 +5,10 @@
+ #include <darling/emulation/conversion/duct_errno.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#if defined(__aarch64__) || defined(__arm64__)
++#include <elfcalls.h>
++extern struct elf_calls* _elfcalls;
++#endif
+ 
+ static int prot_bsd_to_linux(int prot)
+ {
+@@ -96,7 +100,14 @@
+ 
+ 	linux_prot = prot_bsd_to_linux(prot);
+ 
++#if defined(__aarch64__) || defined(__arm64__)
++	/* The hook returns raw negative Linux errno; preserve this function's
++	 * existing Linux-to-BSD conversion. No unchecked fallback is safe. */
++	ret = _elfcalls && _elfcalls->vm_guard_mprotect
++		? _elfcalls->vm_guard_mprotect(addr, len, linux_prot) : -LINUX_ENOSYS;
++#else
+ 	ret = LINUX_SYSCALL3(__NR_mprotect, addr, len, linux_prot);
++#endif
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/mremap.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/mremap.c
+@@ -3,6 +3,11 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#if defined(__aarch64__) || defined(__arm64__)
++#include <darling/emulation/conversion/duct_errno.h>
++#include <elfcalls.h>
++extern struct elf_calls* _elfcalls;
++#endif
+ 
+ extern long cerror(int __err);
+ 
+@@ -11,7 +16,15 @@
+ {
+ 	long rv;
+ 
++#if defined(__aarch64__) || defined(__arm64__)
++	/* Moving a named source could introduce a guard after a protect query.
++	 * The shared native gate inspects/refuses it before any Linux mutation. */
++	rv = _elfcalls && _elfcalls->vm_guard_mremap
++		? _elfcalls->vm_guard_mremap(old_addr, old_size, new_size, flags, new_address)
++		: -LINUX_ENOSYS;
++#else
+ 	rv = LINUX_SYSCALL(__NR_mremap, old_addr, old_size, new_size, flags, new_address);
++#endif
+ 	if (rv < 0 && rv >= -4095)
+ 	{
+ 		cerror(errno_linux_to_bsd(-rv));
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -16,6 +16,10 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+ #include <darlingserver/rpc-supplement.h>
++#if defined(__aarch64__) || defined(__arm64__)
++#include <elfcalls.h>
++extern struct elf_calls* _elfcalls;
++#endif
+ 
+ #include <rtsig.h>
+ 
+@@ -201,7 +205,15 @@
+ 						.errno_result = 0,
+ 					};
+ 
++#if defined(__aarch64__) || defined(__arm64__)
++					/* S2C uses Linux protection/errno values directly. Share
++					 * the native policy with both Darwin protection APIs. */
++					call_ret = _elfcalls && _elfcalls->vm_guard_mprotect
++						? _elfcalls->vm_guard_mprotect((void*)(uintptr_t)mprotect_call->address,
++							mprotect_call->length, mprotect_call->protection) : -LINUX_ENOSYS;
++#else
+ 					call_ret = LINUX_SYSCALL3(__NR_mprotect, mprotect_call->address, mprotect_call->length, mprotect_call->protection);
++#endif
+ 
+ 					if (call_ret < 0) {
+ 						reply.return_value = -1;

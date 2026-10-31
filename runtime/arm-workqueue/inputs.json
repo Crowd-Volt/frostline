@@ -433,6 +433,12 @@
       "repo": "src/external/darlingserver",
       "sha256": "890dcd607d4d1301206a52639f8d0f5a8407e16eb65b6b7f4f0c9ab741d972b0",
       "reason": "Public mach_vm_map with non-default maximum protection takes the genuine MIG path. Its existing stub returned KERN_SUCCESS without allocating or changing the hint. Return KERN_NOT_SUPPORTED until mapping and protection semantics are implemented; do not widen the user wrapper fast-path guard."
+    },
+    {
+      "file": "patches/0072-support-public-Mach-VM-max-none-guard-reservations.patch",
+      "repo": ".",
+      "sha256": "dce4633bba55c044caf4df009b34dfa29fb3e55ad16bdd863d1b49eb47510d85",
+      "reason": "Support only the captured public current-task ARM64 anonymous ANYWHERE zero-hint, mask-zero, offset-zero, no-copy, current/max-NONE, default-inheritance guard reservation. Reuse the unchanged 0070 bounded allocator inside a distinct native transaction. Kernel VMA names carry maximum-NONE lifetime; shared mldr hooks block signals and serialize creation/protect/remap, check every intersecting VMA before elevation, refuse named-source mremap, and recover gate ownership after fork. Direct MIG, nonzero-hint maximum-NONE and maximum-RW maps remain refused."
     }
   ],
   "source_headers": [
@@ -600,7 +606,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
       "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
-      "after_sha256": "c426ab8bc9ba1e89224969ae10712e85e0763829ae8a1d6ad1453d9ac4902d0f"
+      "after_sha256": "c5e0c511622a59d65c76ca8f5080cd0d04df1ae4a249bcf1a8f3eccc8883dab8"
     },
     {
       "repo": "src/external/darlingserver",
@@ -733,6 +739,42 @@
       "path": "duct-tape/src/memory.c",
       "before_sha256": "e07ec8edbb1b7dae248fa9b11a3d7e03a55f0162be01b52f05bcaaea4efff70a",
       "after_sha256": "a8b3617ea237d5046453ede3a4427f1adc4e115afdc90e610de9272bb6a7e286"
+    },
+    {
+      "repo": ".",
+      "path": "src/startup/mldr/elfcalls/elfcalls.c",
+      "before_sha256": "62841a720f59a94f7dda9404d6edd9ace686d0633bca8910a06e8df573a8adfc",
+      "after_sha256": "bb2c8cbe2805693d2eaf0e66fe9c52c5f955a3e8ec5d7f350bd12a894c316787"
+    },
+    {
+      "repo": ".",
+      "path": "src/startup/mldr/elfcalls/elfcalls.h",
+      "before_sha256": "dc3f07aec529d641075c1c3eb4578d6a46b419550a9515c23ae63dbc6717791a",
+      "after_sha256": "f22596be9906d439499d58985030890eb81e861da7cb52c2886a12d746635335"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "libsyscall/mach/mach_vm.c",
+      "before_sha256": "d3a3bbda04b5502ddf49515a127fc46c29fe8a7d1eb77be6da14bec9a3e6afe5",
+      "after_sha256": "8c24f862c2a52405553b32fb4179354a2db2eb8726c8985f88741eb4e6b57331"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c",
+      "before_sha256": "32407342e100e7b6e4a14bd5b079d436275e651d9cdffe0d5cd600a07bb6638c",
+      "after_sha256": "51b2cb4a7456fd35bf28fee0c19c9d3459a0697816adf98d76d9f8641a329110"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/mremap.c",
+      "before_sha256": "247b35ce37725c0071149e0c7923de6a1153664a0b8d58c7e17d6136720d68fb",
+      "after_sha256": "abbed5b911a4f2fcaf7b615bb751d11348850e0562237cc84ae7b8063dba7158"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h",
+      "before_sha256": "e45fe407800c44f7cae521cede9a02b5db190d56db2f439e4dd7dfd9792284d8",
+      "after_sha256": "3c04d49b3823df5d3fa63a7777c7c522ec11425cbb5b9aa369e22f6ce893c36f"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real self-task BANK metadata loopback. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, cross-process BANK accounts, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. No foreign BANK redemption, authority/accounting or modern CFI policy parity claim. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-task metadata. Assigned personas, foreign BANK contexts, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden.",
@@ -815,7 +857,7 @@
     "reference": "Pinned XNU bsd/kern/kern_event.c kevent_workq_internal / kevent_internal registration error copyout."
   },
   "arm64_mach_vm_anywhere_contract": {
-    "scope": "Current-task ordinary ARM64 Mach VM ANYWHERE fast trap in the measured Linux 4 KiB lane, used by mach_vm_allocate and anonymous mach_vm_map with maximum ALL and default inheritance. Current protection stays as requested. Non-default-maximum public maps take MIG and are explicitly unsupported; FIXED, REALLOC and other-task VM range parity remain outside this policy.",
+    "scope": "Current-task ordinary ARM64 Mach VM ANYWHERE fast trap in the measured Linux 4 KiB lane, used by mach_vm_allocate and anonymous mach_vm_map with maximum ALL/default inheritance. A distinct public zero-hint anonymous ANYWHERE mask-zero/offset-zero/no-copy current/max-NONE/default-inheritance subset reserves real guard pages with maximum enforcement. Direct MIG and other maximum-protection subsets remain unsupported. FIXED/REALLOC and other-task VM range parity are outside this policy.",
     "range": "The entire page-rounded allocation must fit in [0x100000000, 0x800000000000); this applies to the first mmap and the oversized alignment retry.",
     "ownership": "Rejected Linux placements are unmapped; fallback spans are reserved with atomic compare-exchange and acquired only through the existing kernel no-replace primitive. No MAP_FIXED replacement is introduced.",
     "refusals": "Overflow, non-contiguous alignment masks, exhausted range, failed mapping or failed trimming return errors before publishing an allocation.",
@@ -831,11 +873,11 @@
       "failed_check": "whole-page-rounded-range"
     },
     "unpassed": [
-      "0070 native range/alignment/read/write/owned-fixed/overflow checks passed on h57; full fixture still failed the newly measured false-success MIG refusal. Fresh0071 core and complete green required.",
+      "0070 range/alignment/read/write/owned-fixed/overflow checks passed on h57, whose fixture still failed the false-success MIG control. Fresh h60 with0071 built but aborted in genuine malloc maximum-NONE guarded-range initialization. 0072 requires fresh native-helper and complete genuine VM/API/core checks; implementation alone grants no execution credit.",
       "No claim about 16 KiB or 64 KiB host pages.",
       "FIXED/REALLOC and other-task Mach VM behavior are outside this range policy."
     ],
-    "unimplemented_public_map": "Server mach_vm_map_external now returns KERN_NOT_SUPPORTED without reporting a mapping or updating the address. The public wrapper fast-path guard is unchanged; no max-protection requirement is silently discarded.",
+    "unimplemented_public_map": "Direct MIG mach_vm_map_external still returns KERN_NOT_SUPPORTED. The old maximum-ALL fast-path guard is unchanged. Only the separately enforced public maximum-NONE zero-hint subset is newly admitted; unsupported hints/flags/objects/protections do not gain fake success.",
     "h57_native_evidence": {
       "core_sha256": "5ba728bd2bcb807f093a70e1cf4d842a25a20d19c467bbc2c9999f81dab31e71",
       "run": "/run/user/1000/ios-linux-lab-1000/arm-workqueue/r/20261031T024301Z-4eb7cb",
@@ -847,6 +889,27 @@
       "aligned_maps": 6,
       "deallocations": 14,
       "sole_failure": "unimplemented-mig-map-refuses-without-false-success: old stub returned0 with hint0x10010000 unchanged"
+    },
+    "maximum_none_guard": {
+      "scope": "Public current-task ARM64 anonymous ANYWHERE, zero hint, mask zero, offset zero, no copy, current/max NONE, default inheritance; measured 4 KiB lane only.",
+      "metadata": "Exact kernel anonymous VMA name; Linux splits, unmaps and replacements carry or remove it. The name is not itself a Linux permission restriction.",
+      "enforcement": "Shared native mldr gate across both libkernel copies. Every intersecting VMA is inspected before BSD/Mach/S2C mprotect; elevation across a named guard refuses before ordinary prefix changes. Named-source Linux mremap refuses. Creation uses0070 bounded allocation, names/verifies PROT_NONE before publishing and rolls back on failure.",
+      "fork_and_reentrancy": "Signals blocked during native transaction; PID-aware inherited-owner recovery and same-TID reentry refusal. Native acceptance pending. A concurrent fork can inherit a transient CLOEXEC maps descriptor; no descriptor cache or whole fork-descriptor accounting claim.",
+      "baseline_startup_red": {
+        "core": "wq-h60",
+        "core_sha256": "afaadb6c6ab3967b5805a60cb3d04ead1b76511aced6eb9e7e202f451a3ce129",
+        "gdb_directory": "/run/ios-linux-lab-1000/recovery/h60-map-arguments2-20261031T041739Z-2a83c9",
+        "request": {
+          "size": 4444160,
+          "flags": "0x01000001",
+          "hint": 0,
+          "current_protection": 0,
+          "maximum_protection": 0,
+          "inheritance": 1
+        },
+        "observed": "Genuine _mvm_guarded_range_init calls mach_vm_map then malloc_zone_error/abort after0071 refuses."
+      },
+      "qualification": "This source catalog grants no execution credit. Acceptance requires fresh native-helper and complete genuine VM/API/core gate receipts."
     }
   }
 }
