@@ -894,7 +894,7 @@
       "scope": "Public current-task ARM64 anonymous ANYWHERE, zero hint, mask zero, offset zero, no copy, current/max NONE, default inheritance; measured 4 KiB lane only.",
       "metadata": "Exact kernel anonymous VMA name; Linux splits, unmaps and replacements carry or remove it. The name is not itself a Linux permission restriction.",
       "enforcement": "Shared native mldr gate across both libkernel copies. Every intersecting VMA is inspected before BSD/Mach/S2C mprotect; elevation across a named guard refuses before ordinary prefix changes. Named-source Linux mremap refuses. Creation uses0070 bounded allocation, names/verifies PROT_NONE before publishing and rolls back on failure.",
-      "fork_and_reentrancy": "Signals blocked during native transaction; PID-aware inherited-owner recovery and same-TID reentry refusal. Native acceptance pending. A concurrent fork can inherit a transient CLOEXEC maps descriptor; no descriptor cache or whole fork-descriptor accounting claim.",
+      "fork_and_reentrancy": "Signals blocked during native transaction; PID-aware inherited-owner recovery and same-TID reentry refusal. Native acceptance is required. Fork is not serialized with an in-flight reservation: a concurrent child can inherit a transient CLOEXEC maps descriptor or an unpublished mapping before it is named. Published guards retain kernel metadata. No whole fork/descriptor/unpublished-reservation cleanup claim.",
       "baseline_startup_red": {
         "core": "wq-h60",
         "core_sha256": "afaadb6c6ab3967b5805a60cb3d04ead1b76511aced6eb9e7e202f451a3ce129",

@@ -230,13 +230,17 @@ int main(void)
     check("same-thread-recursion-refused", vm_guard_reserve_none(
         4096, recursive_allocate, &out) == 0 && recursive_result == -EDEADLK);
     check("release-recursion-fixture", munmap(out, 4096) == 0);
+    void *published_guard = NULL;
+    if (!check("publish-before-fork", vm_guard_reserve_none(
+            4096, allocate_none, &published_guard) == 0)) return 1;
     atomic_store(&entered, 0); atomic_store(&release_allocation, 0);
     pthread_t reserver, protector;
     out = (void *)0x1234;
     if (!check("start-reservation-thread", pthread_create(&reserver, NULL, reserve_thread, &out) == 0)) return 1;
     while (!atomic_load(&entered)) sched_yield();
     pid_t child = fork();
-    if (!child) _exit(vm_guard_mprotect(ordinary, 4096, PROT_READ) == 0 ? 0 : 84);
+    if (!child) _exit(vm_guard_mprotect(ordinary, 4096, PROT_READ) == 0
+        && vm_guard_mprotect(published_guard, 4096, PROT_READ) == -EACCES ? 0 : 84);
     int status = child_status(child);
     check("fork-resets-inherited-held-gate", status >= 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     if (!check("start-protection-thread", pthread_create(&protector, NULL,
@@ -252,6 +256,7 @@ int main(void)
     check("creation-and-protection-serialized", reserved_result == NULL
         && out != (void *)0x1234 && protector_result == -EACCES);
     check("release-concurrency-fixture", munmap(out, 4096) == 0);
+    check("release-published-fork-fixture", munmap(published_guard, 4096) == 0);
     *(volatile unsigned char *)ordinary = 0x37;
     long remapped = vm_guard_mremap(ordinary, 4096, 8192, MREMAP_MAYMOVE, NULL);
     if (check("ordinary-remap-still-works", remapped > 0)) {
