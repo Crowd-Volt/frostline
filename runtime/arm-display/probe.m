@@ -8,8 +8,10 @@
 #include <mach/mach.h>
 #include <mach/ndr.h>
 #include <mach/mig_errors.h>
-#include <servers/bootstrap.h>
 extern mach_port_t bootstrap_port;
+/* Simulator SDK omits the legacy bootstrap header; the real libSystem
+ * export uses a Mach port, a service-name pointer and an output port. */
+extern kern_return_t bootstrap_look_up(mach_port_t,const char *,mach_port_t *);
 extern int linux_display_start(const char *);
 extern int linux_display_child(const char *,const char *,const char *);
 extern int linux_display_xpc_probe(int,int);
