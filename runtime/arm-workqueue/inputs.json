@@ -421,6 +421,12 @@
       "file": "patches/0069-drop-superseded-workloop-timer-fires-and-cancel-pending.patch",
       "sha256": "2d2e80c09210f95387234891be98badac90ae29145e9fece431272b88129d7e4",
       "reason": "Captured real timer records now carry an out-of-band per-registration generation and are claimed for delivery only while the exact registration that produced them is still current, so a fire superseded by a successful re-arm, removal or slot reuse is dropped instead of delivered to the client (pinned XNU f_timerprocess semantics); Mach-port records are never dropped. A known captured-but-undelivered one-shot expiry may be cancelled by its matching removal even though the backend no longer has the knote (ENOENT is then the acknowledgement); unrelated or missing removals keep their real error. A parked delivery re-validates after every wake, an all-superseded batch emits no empty callback and does not latch the active gate, and standalone non-ADD/non-DELETE timer enable/disable/data updates refuse explicitly instead of retaining the old deadline. Generation state stays out-of-band (never in the Apple ABI/ext fields), reservation is overflow-checked before any registration/backend mutation, and the wl_lock->native_gate order is preserved. Real expiry flags/errno, Mach-port delivery and data arenas are unchanged."
+    },
+    {
+      "file": "patches/0070-bound-arm64-Mach-VM-anywhere-spans-to-the-Darwin-pointer-range.patch",
+      "repo": "src/external/xnu",
+      "sha256": "21bc1f1572c61135026d97b7e80197f141218afcfc90735021f3a19d6f2913a3",
+      "reason": "Measured real Swift class single-payload Optional operations reserve the low 4 GiB as extra inhabitants; accept ordinary local ARM64 Mach VM ANYWHERE allocations only when the entire page-rounded span is in [4 GiB, 2^47). Use the existing no-replace arena for rejected Linux placements in both initial and oversized alignment mmap paths, atomically reserve arena spans, and refuse overflow/failed trims. FIXED and VM_MEMORY_REALLOC remain outside this 4 KiB lane policy."
     }
   ],
   "source_headers": [
@@ -588,7 +594,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
       "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
-      "after_sha256": "1913633d1636e6d82ff5ccb4e452d7b1ff8561b7a00f8bb76c32dfbe256e378b"
+      "after_sha256": "c426ab8bc9ba1e89224969ae10712e85e0763829ae8a1d6ad1453d9ac4902d0f"
     },
     {
       "repo": "src/external/darlingserver",
@@ -795,5 +801,27 @@
     "errors": "Original actual errno, flags and current debounce word returned to the next genuine workloop callback; negative syscall errors remain fatal; no fabricated readiness or retry success.",
     "test": "workloop_return_error.py",
     "reference": "Pinned XNU bsd/kern/kern_event.c kevent_workq_internal / kevent_internal registration error copyout."
+  },
+  "arm64_mach_vm_anywhere_contract": {
+    "scope": "Current-task ordinary ARM64 Mach VM ANYWHERE allocations in the measured Linux 4 KiB lane; FIXED, VM_MEMORY_REALLOC and other-task VM retain prior behavior and are unqualified here.",
+    "range": "The entire page-rounded allocation must fit in [0x100000000, 0x800000000000); this applies to the first mmap and the oversized alignment retry.",
+    "ownership": "Rejected Linux placements are unmapped; fallback spans are reserved with atomic compare-exchange and acquired only through the existing kernel no-replace primitive. No MAP_FIXED replacement is introduced.",
+    "refusals": "Overflow, non-contiguous alignment masks, exhausted range, failed mapping or failed trimming return errors before publishing an allocation.",
+    "reason": "Pinned libswiftCore class extra-inhabitant predicate treats pointers with zero high 32 bits as non-payload Optional encodings. Actual-app GDB showed the low-address object copied without generic payload ownership; no Apple code was changed.",
+    "baseline_red": {
+      "core": "wq-h56",
+      "core_sha256": "ee04c69a38711ca4b79e6d724a624b6af9b550ab16fcdbb93060640feb029db3",
+      "run": "/run/user/1000/ios-linux-lab-1000/arm-workqueue/r/20261031T022710Z-36389f",
+      "result_sha256": "132dcaa78249cbabdf44a05402e811fc0a2b3c9ab42864a696164b4ca80a242b",
+      "exit": 3,
+      "actual_address": "0x10010000",
+      "size": 65537,
+      "failed_check": "whole-page-rounded-range"
+    },
+    "unpassed": [
+      "Fresh core build and native green required; source-only checks grant no execution credit.",
+      "No claim about 16 KiB or 64 KiB host pages.",
+      "FIXED/REALLOC and other-task Mach VM behavior are outside this range policy."
+    ]
   }
 }
