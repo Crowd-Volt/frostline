@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TLV with signals blocked: a thread-local read succeeds and the thread's own signal mask reads back unchanged with all signals blocked on the main thread, in a thread created blocked, and in a handler with a full sa_mask; no UI/Hermes credit."""
+"""TLV with signals blocked: a thread-local read succeeds and the thread's own signal mask reads back unchanged with all signals blocked on the main thread, in a thread created blocked, and in a handler with a full sa_mask; a genuine fault while SIGSEGV is blocked ends a forked child by SIGSEGV without its handler; no UI/Hermes credit."""
 import importlib.util
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
@@ -7,7 +7,9 @@ s=importlib.util.spec_from_file_location('runner',HERE.parent/'arm-cpu-query/pro
 def verify(executions):
  for row in executions:
   nonce=row['nonce'];out=row['stdout']
-  assert out.count(f'tlv-blocked-complete nonce={nonce} cases=4 mask-preserved=1\n')==1
-  assert out.count(f'tlv-blocked-begin nonce={nonce} ')==4
+  assert out.count(f'tlv-blocked-complete nonce={nonce} cases=5 mask-preserved=1 blocked-fault-default=1\n')==1
+  assert out.count(f'tlv-blocked-begin nonce={nonce} ')==5
+  assert out.count(f'tlv-blocked-child nonce={nonce} signaled=1 signal=11 exited=-1\n')==1
+  assert 'tlv-blocked-child-handler-ran' not in out
  return {'executions':len(executions),'scope':__doc__}
 if __name__=='__main__':raise SystemExit(r.main(here=HERE,sources=('tlv_blocked_signals.c',),entrypoint='tlv_blocked_signals.py',private=r.LAB/'arm-workqueue',scope=__doc__,verify_executions=verify))

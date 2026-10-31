@@ -9,12 +9,16 @@
  * thread set is the mask it reads back (sigprocmask(2), pthread_sigmask(3)).
  * Cases: unblocked baseline; main thread with all signals blocked; a thread
  * created while all signals are blocked (it inherits the mask); an app
- * signal handler installed with a full sa_mask. */
+ * signal handler installed with a full sa_mask; and a genuine fault in a
+ * forked child that blocks SIGSEGV with its own SIGSEGV handler installed:
+ * XNU (handle_ux_exception) and Linux (force_sig_fault) end a thread whose
+ * synchronous fault is blocked with the default action, without its handler. */
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 static const char *nonce;
 static __thread volatile long slot;
@@ -29,6 +33,22 @@ static void *blocked_thread(void *p){
 }
 static volatile int handler_ok;
 static void on_usr1(int sig){(void)sig;handler_ok=segv_blocked()&&touch(5)&&touch(6);}
+static void on_segv(int sig){(void)sig;static const char m[]="tlv-blocked-child-handler-ran\n";write(1,m,sizeof(m)-1);_exit(40);}
+/* Child: SIGSEGV handler installed, SIGSEGV blocked, then a load from an unmapped page.
+ * The child reads no thread-local: Darling never emulates TPIDRRO in a forked child. */
+static int blocked_fault_status(void){
+ pid_t pid=fork();
+ if(pid<0)return -1;
+ if(pid==0){
+  struct sigaction sa;memset(&sa,0,sizeof(sa));sa.sa_handler=on_segv;
+  sigset_t segv;sigemptyset(&segv);sigaddset(&segv,SIGSEGV);
+  if(sigaction(SIGSEGV,&sa,NULL)||pthread_sigmask(SIG_BLOCK,&segv,NULL)||!segv_blocked())_exit(41);
+  volatile long *bad=(volatile long*)16;(void)*bad;
+  _exit(42);
+ }
+ int status=0;if(waitpid(pid,&status,0)!=pid)return -1;
+ return status;
+}
 int main(int argc,char **argv){
  if(argc!=3)return 2;nonce=argv[2];setbuf(stdout,NULL);alarm(20);
  sigset_t all,old;sigfillset(&all);
@@ -45,6 +65,10 @@ int main(int argc,char **argv){
  struct sigaction sa;memset(&sa,0,sizeof(sa));sa.sa_handler=on_usr1;sigfillset(&sa.sa_mask);
  if(sigaction(SIGUSR1,&sa,NULL)||raise(SIGUSR1)||!handler_ok)return 16;reads++;
  if(segv_blocked())return 17;
- printf("tlv-blocked-complete nonce=%s cases=%d mask-preserved=1\n",nonce,reads);
+ begin("child-blocked-genuine-fault");
+ int status=blocked_fault_status();
+ printf("tlv-blocked-child nonce=%s signaled=%d signal=%d exited=%d\n",nonce,WIFSIGNALED(status),WIFSIGNALED(status)?WTERMSIG(status):0,WIFEXITED(status)?WEXITSTATUS(status):-1);
+ if(!WIFSIGNALED(status)||WTERMSIG(status)!=SIGSEGV)return 18;reads++;
+ printf("tlv-blocked-complete nonce=%s cases=%d mask-preserved=1 blocked-fault-default=1\n",nonce,reads);
  return 0;
 }
