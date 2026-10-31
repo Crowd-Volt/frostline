@@ -192,7 +192,18 @@ static void *registry_main(void *unused) {
   if(raw.h.msgh_size<32||raw.h.msgh_size>sizeof(raw)-52||
      (raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)||raw.h.msgh_voucher_port||
      MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits)!=MACH_MSG_TYPE_MOVE_SEND_ONCE||
-     ((uint32_t)raw.h.msgh_id&0xffff0000U)!=0x40000000U)die("unsupported-bootstrap-framing",1);
+     ((uint32_t)raw.h.msgh_id&0xffff0000U)!=0x40000000U) {
+   /* Preserve the receive buffer before refusing an unknown frame. It was
+    * zero-initialized above; no descriptor address is followed or admitted. */
+   FILE *unknown=fopen("/frames/bootstrap-unsupported.msg","wbx");
+   if(!unknown)die("unsupported-bootstrap-evidence-open",errno);
+   if(fwrite(raw.bytes,1,sizeof(raw),unknown)!=sizeof(raw)||fclose(unknown))
+    die("unsupported-bootstrap-evidence-write",EIO);
+   fprintf(stderr,"linux-display unsupported-bootstrap id=%u size=%u bits=%x remote=%u local=%u voucher=%u buffer=%zu\n",
+    (unsigned)raw.h.msgh_id,raw.h.msgh_size,raw.h.msgh_bits,raw.h.msgh_remote_port,
+    raw.h.msgh_local_port,raw.h.msgh_voucher_port,sizeof(raw));
+   die("unsupported-bootstrap-framing",1);
+  }
   char path[96];snprintf(path,sizeof(path),"/frames/bootstrap-%u.msg",request_index++);
   /* The measured preferences read completes despite hundreds of diagnostic
    * lookups; the full app exceeds 1024 during startup. Retain every request
