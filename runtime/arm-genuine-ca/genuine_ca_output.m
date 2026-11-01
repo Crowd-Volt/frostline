@@ -78,6 +78,8 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     CVRenderBuffer _buffer; mach_port_t _port;
     uint32_t _width,_height; NSDictionary *_geometry; NSData *_previous;
     CALayer *_root; BOOL _busy;
+    BOOL _firstHostedAttempted,_firstHostedCalling,_firstHostedPending,_firstHostedReadbackPending;
+    CVSceneLayerRecord _firstHostedRecord; CALayer *_firstHostedRoot;
     uint64_t _generation; audit_token_t _child;
 }
 - (instancetype)initWithPinnedQuartzCore:(NSString *)path width:(uint32_t)w
@@ -216,12 +218,78 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     (void)settings;return fail(error,ENOTSUP,
         @"Unmeasured FBS renderID/root binding, geometry and remote commit/seed fence; no attachment or completion ACK.");
 }
+- (NSDictionary *)renderFirstHostedSceneFrame:(const CVSceneLayerRecord *)records
+    count:(NSUInteger)count enabled:(BOOL)enabled
+    expected:(const struct cv_provider_resource *)r child:(audit_token_t)child
+    withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error {
+    if(!enabled){fail(error,ENOTSUP,@"First hosted scene frame is default-off; explicit trusted-scope opt-in required.");return nil;}
+    if(!records || !count){fail(error,EINVAL,@"Need actual decoded scene records.");return nil;}
+    if(count!=1){fail(error,ENOTSUP,@"Only one viewport layer is supported; no records are dropped or reordered.");return nil;}
+    const CVSceneLayerRecord record=records[0];
+    if(!record.context_id || !isfinite(record.level)) {
+        fail(error,EINVAL,@"Need nonzero full32 contextID and finite level.");return nil;}
+    if(record.level!=0){fail(error,ENOTSUP,@"Only level zero is supported; no level-to-zPosition mapping.");return nil;}
+    CALayer *root=nil;
+    @synchronized(self) {
+        if(_busy || _firstHostedCalling || (_firstHostedAttempted && !_firstHostedPending) ||
+            (!_firstHostedAttempted && (_root || _context || _buffer || _previous))) {
+            fail(error,EBUSY,@"First hosted frame needs a serial unused or readback-pending output; no second visible copy.");return nil;}
+        if(_firstHostedAttempted && (record.context_id!=_firstHostedRecord.context_id ||
+            record.render_id!=_firstHostedRecord.render_id || record.level!=_firstHostedRecord.level)) {
+            _firstHostedPending=NO;
+            fail(error,ESTALE,@"Pending first frame cannot rebind context/root provenance.");return nil;}
+        /* Reserve the lane before any Apple work. renderOwnedRoot refuses other
+         * roots while this attempt prepares and after it finishes/fails. */
+        _firstHostedAttempted=YES;_firstHostedCalling=YES;_firstHostedPending=NO;_firstHostedReadbackPending=NO;
+        _firstHostedRecord=record;root=_firstHostedRoot;
+    }
+    @try {
+        CGRect bounds=[(id)_display bounds];CGFloat scale=[(id<CVGCAScale>)_display scale];
+        if(!isfinite(bounds.origin.x) || !isfinite(bounds.origin.y) ||
+            !isfinite(bounds.size.width) || !isfinite(bounds.size.height) || !isfinite(scale) ||
+            !CGRectEqualToRect(bounds,CGRectMake(0,0,_width,_height)) || scale!=1 ||
+            ![_display.name isEqual:_geometry[@"name"]] ||
+            [(id)_display displayId]!=[_geometry[@"display_id"] unsignedIntValue]) {
+            fail(error,ENOTSUP,@"Actual retained display must remain a finite origin-zero scale-one viewport.");return nil;}
+        if(!root) {
+            NSArray<NSDictionary *> *references=[self prepareNumericReferences:&record count:1 error:error];
+            if(!references)return nil;
+            CALayer *host=references[0][@"layer"];root=[CALayer layer];
+            /* No backgroundColor, contents, opaque fill or diagnostic pixels. The only
+             * source of visible content is the genuine foreign numeric host. */
+            [CATransaction begin];
+            @try {
+                [CATransaction setDisableActions:YES];
+                root.frame=bounds;root.contentsScale=scale;
+                host.frame=root.bounds;host.contentsScale=scale;
+                [root addSublayer:host];
+            } @finally {[CATransaction commit];}
+            @synchronized(self) {_firstHostedRoot=root;}
+        }
+        NSDictionary *copy=[self renderOwnedRoot:root expected:r child:child withLease:withLease
+            requireChanged:NO deadlineNS:deadline error:error];
+        if(!copy) {
+            @synchronized(self) {_firstHostedPending=_firstHostedReadbackPending;}
+            return nil;
+        }
+        NSMutableDictionary *result=[copy mutableCopy];
+        [result addEntriesFromDictionary:@{@"first_hosted_frame_copied":@YES,
+            @"scene_layer":@{@"context":@(record.context_id),@"render":@(record.render_id),
+                @"level":@(record.level),@"ordinal":@0},@"display":self.displaySnapshot,
+            @"scope":@"trusted_private_provider_authenticated_child_scene_first_frame_only",
+            @"producer_root_render_id_verified":@NO,@"foreign_commit_fence_established":@NO,
+            @"server_pid_ownership_proved":@NO}];
+        return [result copy];
+    } @finally {@synchronized(self) {_firstHostedCalling=NO;}}
+}
 - (NSDictionary *)renderOwnedRoot:(CALayer *)root expected:(const struct cv_provider_resource *)r
     child:(audit_token_t)child withLease:(CVGCAWithLease)withLease requireChanged:(BOOL)requireChanged
     deadlineNS:(uint64_t)deadline error:(NSError **)error {
     if(!root || !r || !withLease || ![root isKindOfClass:CALayer.class]) {
         fail(error,EINVAL,@"Missing real provider tree/resource/lease gate.");return nil;}
-    @synchronized(self){if(_busy){fail(error,EBUSY,@"Single serial render lane required.");return nil;}_busy=YES;}
+    @synchronized(self){if(_busy || (_firstHostedAttempted && root!=_firstHostedRoot)) {
+        fail(error,EBUSY,@"Single serial render lane required; first hosted root is reserved.");return nil;}
+        _busy=YES;_firstHostedReadbackPending=NO;}
     struct cv_provider_resource frozen=*r;r=&frozen;
     NSDictionary *result=nil;
     @try {
@@ -238,7 +306,9 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         uint64_t now=nowNS();
         if(now>=deadline || deadline-now>25000000000ull){fail(error,ETIMEDOUT,@"Need live deadline within 25 seconds before flush.");return nil;}
         if(![self prepareOwnedOutput:error])return nil;
-        _root=root;_context.layer=root;
+        /* Freeze scope even if the first readback is blank; later event-driven
+         * first-frame attempts may not reuse this tree across child/generation. */
+        _generation=r->generation;_child=child;_root=root;_context.layer=root;
         [CATransaction flush];
         Method sync=class_getClassMethod(CATransaction.class,sel_registerName("synchronize"));
         if(!method(CATransaction.class,"synchronize","v16@0:8",YES,_base,0x267480)) {
@@ -256,16 +326,20 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         for(NSUInteger i=0;i<actual.length;i++)if(p[i]){nonzero=YES;break;}
         BOOL changed=_previous && ![actual isEqualToData:_previous];
         if(!nonzero || (_previous && !changed) || (requireChanged && !_previous)) {
+            _firstHostedReadbackPending=_firstHostedAttempted && root==_firstHostedRoot && !_previous;
             fail(error,nonzero?EAGAIN:ENODATA,@"No changed actual nonblank readback; framebuffer untouched.");return nil;}
-        NSMutableData *rgba=[NSMutableData dataWithLength:actual.length];unsigned char *q=rgba.mutableBytes;
+        __attribute__((objc_precise_lifetime)) NSMutableData *rgba=[NSMutableData dataWithLength:actual.length];
+        unsigned char *q=rgba.mutableBytes;
         for(NSUInteger i=0;i<actual.length;i+=4){q[i]=p[i+2];q[i+1]=p[i+1];q[i+2]=p[i];q[i+3]=p[i+3];}
+        /* Resolve NSData getters before the owner acquires its copy lock. */
+        const void *rgbaBytes=rgba.bytes;const NSUInteger rgbaLength=rgba.length;
         __block unsigned calls=0;
         int e=withLease(r,child,^int(const struct cv_provider_resource *live){
             if(calls++)return EPROTO;
             if(!live || !same(live,r))return ESTALE;
             if(nowNS()>=deadline)return ETIMEDOUT;
-            memcpy(live->framebuffer_address,rgba.bytes,rgba.length);
-            if(memcmp(live->framebuffer_address,rgba.bytes,rgba.length))return EIO;
+            memcpy(live->framebuffer_address,rgbaBytes,rgbaLength);
+            if(memcmp(live->framebuffer_address,rgbaBytes,rgbaLength))return EIO;
             return nowNS()>=deadline?ETIMEDOUT:0;
         });
         if(e || calls!=1){fail(error,e?:EPROTO,@"Owner lease gate/copy failed; stop this run, no frame credit.");return nil;}

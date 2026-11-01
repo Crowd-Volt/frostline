@@ -39,6 +39,34 @@ typedef int (^CVGCAWithLease)(const struct cv_provider_resource *expected,
 /* Deliberately unimplemented: root/renderID, geometry and remote commit/seed
  * completion are unmeasured. Caller must propagate ENOTSUP, never nil ACK. */
 - (BOOL)attachSceneLayers:(id)genuineSettings error:(NSError **)error;
+/* Default OFF: caller must explicitly opt in for this first visible frame in a
+ * fresh, trusted private provider and authenticated child/scene scope. Pass the
+ * ordered C records AFTER genuine audited FBS settings decode, never diagnostic
+ * JSON. The caller must establish that this is one viewport-aligned CA layer:
+ * CVSceneLayerRecord alone carries no layer type, transform or scene identity.
+ * Accepts exactly one nonzero contextID at finite level 0; preserves full32/64
+ * IDs and ordinal 0. All other counts/levels are refused, never filtered.
+ *
+ * Builds only an unpainted provider root + genuine numeric CALayerHost using
+ * actual retained display bounds/scale. The existing renderOwnedRoot method
+ * owns context, render, buffer, validation and lease-protected RGBA copy.
+ * One first nonblank readback can establish the baseline; this method supplies
+ * no producer freshness/fence proof. Host synchronize orders our context only.
+ * Caller retains producer root/readiness through copy; renderID is provenance,
+ * not a seed/fence or a parameter to CALayerHost. No arbitrary server PID/context
+ * ownership, routing/security parity, FBS completion, app presentation, mutation,
+ * continuous presentation or input support is established. After a no-copy
+ * blank/unchanged readback (ENODATA/EAGAIN), only a LATER accepted genuine FBS
+ * diff may trigger another call with the SAME immutable tuple/child/generation.
+ * The module cannot authenticate that event: the caller owns that admission.
+ * No polling, blind retries, rebinding or synthetic ACK. One successful copy is
+ * terminal; other failures require provider retirement.
+ * The owner invokes this OUTSIDE its copy/retirement lock; withLease acquires
+ * that lock only for the existing synchronous C copy callback. */
+- (nullable NSDictionary *)renderFirstHostedSceneFrame:(const CVSceneLayerRecord *)records
+    count:(NSUInteger)count enabled:(BOOL)enabled
+    expected:(const struct cv_provider_resource *)resource child:(audit_token_t)child
+    withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error;
 /* Only a genuine provider-owned CALayer tree, or independent fixture tree.
  * Uses its own remote CAContext. Never pass an app object/snapshot or foreign
  * contextId to renderLayer. Caller supplies a fixed monotonic deadline; native
