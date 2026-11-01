@@ -148,10 +148,12 @@ static int producer(const char *qc) {
         !method(context,"layer","@16@0:8",NO,base,0x28fb0c)) {
         fprintf(stderr,"producer: pinned QuartzCore ABI refused\n");return 65;}
     mach_port_t control=MACH_PORT_NULL,special=MACH_PORT_NULL;
-    if(task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&special) || !MACH_PORT_VALID(special) ||
-        bootstrap_look_up(bootstrap_port,ControlService,&control) || !MACH_PORT_VALID(control) ||
-        mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&producerReply)) {
-        fprintf(stderr,"producer: inherited registry/control lookup refused\n");return 69;}
+    kern_return_t specialKr=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&special);
+    kern_return_t lookupKr=MACH_PORT_VALID(special)?bootstrap_look_up(bootstrap_port,ControlService,&control):KERN_INVALID_NAME;
+    kern_return_t replyKr=MACH_PORT_VALID(control)?mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&producerReply):KERN_INVALID_NAME;
+    if(specialKr || !MACH_PORT_VALID(special) || lookupKr || !MACH_PORT_VALID(control) || replyKr) {
+        fprintf(stderr,"producer: inherited registry/control lookup refused special-kr=%d special=%u bootstrap_port=%u lookup-kr=%d control=%u reply-kr=%d\n",
+            specialKr,special,bootstrap_port,lookupKr,control,replyKr);return 69;}
     if(row(@{@"role":@"producer",@"stage":@"exec",@"pid":@(getpid()),@"audit_words":words(&audit),
         @"ca_force_local_server_absent":@YES,@"quartzcore_sha256":QCPin,@"fixture_sha256":@CVGCA_FIXTURE_SHA256,
         @"server_started_here":@NO}))return 74;
