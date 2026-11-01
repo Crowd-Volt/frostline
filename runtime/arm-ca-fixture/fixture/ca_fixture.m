@@ -203,7 +203,15 @@ static int run(NSString *bindingPath, NSString *prefix) {
         event(@"consumer_render_returned", @{@"pass": @(pass), @"completed": @(completed)});
         if (!completed) return refuse(@"consumer_render", @"genuine synchronous render RPC returned false; trace notification 0x14, MemorySurface, SWContext");
         NSData *actual = readConsumer(&a,buffer);
-        if (!matches(actual,pass != 0)) return refuse(@"consumer_readback", @"actual BGRA region bytes do not match committed fixture");
+        if (!matches(actual,pass != 0)) {
+            /* Keep the actual bytes of a mismatching pass for diagnosis; the pass still fails. */
+            NSString *path = [prefix stringByAppendingFormat:@"-pass%u-mismatch.bgra",pass];
+            BOOL written = actual && writeNew(path,actual);
+            event(@"consumer_readback_mismatch", @{@"pass": @(pass), @"bytes": @(actual.length),
+                @"path": written ? path : [NSNull null], @"sha256": actual ? digest(actual) : [NSNull null],
+                @"equals_previous_pass": @(pass && [actual isEqualToData:baseline])});
+            return refuse(@"consumer_readback", @"actual BGRA region bytes do not match committed fixture");
+        }
         if (pass && [actual isEqualToData:baseline]) return refuse(@"mutation", @"real consumer output did not change");
         NSString *path = [prefix stringByAppendingFormat:@"-pass%u.bgra",pass];
         if (!writeNew(path,actual)) return refuse(@"output", @"refused existing/unwritable byte artifact");
