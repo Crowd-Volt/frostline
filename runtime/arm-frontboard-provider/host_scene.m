@@ -21,7 +21,7 @@
 + (id)defaultContext;
 + (id)mainDisplay;
 + (id)specification;
-+ (id)identityForIdentifier:(NSString *)identifier;
++ (id)identityForIdentifier:(NSString *)identifier workspaceIdentifier:(NSString *)workspaceIdentifier;
 + (id)parametersForSpecification:(id)specification;
 - (void)setSettings:(id)settings;
 - (void)setDisplayConfiguration:(id)configuration;
@@ -260,13 +260,19 @@ static NSData *peerAudit(id connection) {
         Class identities=NSClassFromString(@"FBSSceneIdentity");
         Class specifications=NSClassFromString(@"UIApplicationSceneSpecification");
         Class parameters=NSClassFromString(@"FBSMutableSceneParameters");
-        if (!signature(identities,@selector(identityForIdentifier:),"@24@0:8@16") ||
+        if (!signature(identities,@selector(identityForIdentifier:workspaceIdentifier:),"@32@0:8@16@24") ||
             !signature(specifications,@selector(specification),"@16@0:8") ||
             !signature(parameters,@selector(parametersForSpecification:),"@24@0:8@16")) {
             if(error)*error=fail(EPROTO,@"Genuine identity/specification/parameter factory ABI unavailable.");return NO;
         }
         @try {
-            id identity=[identities identityForIdentifier:identifier];
+            /* Genuine FrontBoard names every scene identity's workspace: FBSceneWorkspace calls
+             * identityForIdentifier:workspaceIdentifier: with its identifier, and legacy app scenes
+             * belong to FBLegacySceneWorkspaceIdentifier = @"FBSceneManager" (23F77 FrontBoard
+             * __DATA_CONST 0xb9c58). Without it the app's FBSWorkspaceScenesClientIdentifier
+             * tokenWithIdentity: passes a nil workspace and FBSSceneIdentityToken asserts
+             * (app-h84-N-DNS-20261101T023236Z-4dbc26, FrontBoardServices +0x7331c). */
+            id identity=[identities identityForIdentifier:identifier workspaceIdentifier:@"FBSceneManager"];
             id spec=[specifications specification];
             id params=[parameters parametersForSpecification:spec];
             if (!signature(params,@selector(settings),"@16@0:8") ||
