@@ -28,7 +28,7 @@ SOURCES = {'genuine_ca_output.m': '8b14c16fd80325a8f5e8aef706bc346ca6eef6db6959f
            'provider_buffer_fixture.m': '4c86dc23c9b3663c20e2d49e9027b66254d79960bac88df1ac3083f7ab0f8d87',
            'genuine_ca_output.h': '04530eecb2c1cb934648936cde535177feca3644671317bce3f565fde6681f57',
            'genuine_ca_startup.h': '85ee3906ea8916518a000c64b6cfa3c6b51269e4d5bcc224acf9e2a5abe2b57d'}
-INCLUDED = {'arm-frontboard-provider/provider_bridge.h': 'bfb5d0b769c74bd3992fb00160671fda76a670837a77b99b8c476339124b2af2',
+INCLUDED = {'arm-frontboard-provider/provider_bridge.h': 'ac03c59f41f6a92a488ecc964d7ecef071b77d68072c06fffb0418f190c52646',
             'arm-frontboard-provider/cv_client_settings_consumer.h': '6470ea2c717f9165c6625370b59be90793fb8a6cb46391f73a51b8d7e0a3c737',
             'arm-ca-fixture/fixture/ca_fixture_api.h': 'c22253a986537ac7ec4dda12c88a58d811c626fd708ab44526a75b5bf8c0a6b3'}
 # BGRA and RGBA hashes swap between passes: R/B conversion maps one fixture image onto the other.

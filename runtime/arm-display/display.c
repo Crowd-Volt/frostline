@@ -33,6 +33,9 @@
 #include "../arm-uis-initialization/listener.h"
 #ifdef ARM_FRONTBOARD_PROVIDER
 #include "../arm-frontboard-provider/provider_bridge.h"
+#ifdef ARM_GENUINE_CA
+#include "../arm-genuine-ca/genuine_ca_startup.h"
+#endif
 #endif
 #endif
 extern mach_port_t bootstrap_port;
@@ -63,6 +66,13 @@ static _Atomic unsigned uis_record_count;
 #ifdef ARM_FRONTBOARD_PROVIDER
 static int frontboard_provider_enabled, frontboard_framebuffer_fd=-1;
 static void *frontboard_provider_owner;
+#ifdef ARM_GENUINE_CA
+/* Opt-in genuine QuartzCore render server: its returned right is the published
+ * com.apple.CARenderServer and the owner stays retained until process exit. */
+static int genuine_ca_enabled;
+static void *genuine_ca_owner;
+static struct cv_gca_startup_result genuine_ca;
+#endif
 static _Atomic uint64_t frontboard_resource_generation;
 static _Atomic int frontboard_resource_live, frontboard_self_init_refused;
 /* Exactly one allocation in this provider process. Generation 1 is assigned
@@ -734,8 +744,16 @@ static int frontboard_read_resource(void *unused,struct cv_provider_resource *ou
  uint64_t generation=atomic_load_explicit(&frontboard_resource_generation,memory_order_acquire);
  mach_port_t workspace=atomic_load_explicit(&bootstrap_admitted_frontboard_observer,memory_order_acquire);
  if(!generation || !workspace || !framebuffer || framebuffer==MAP_FAILED || frontboard_framebuffer_fd<0 ||
-    bootstrap_admitted_backboard!=display || bootstrap_admitted_carender!=ca ||
-    ca_mode_resource.display_id!=CA_DISPLAY_ID || ca_mode_resource.provider_pid!=(uint32_t)getpid() ||
+    bootstrap_admitted_backboard!=display || bootstrap_admitted_carender!=ca)return ESTALE;
+#ifdef ARM_GENUINE_CA
+ /* Genuine server: the published right is the one the genuine receiver returned,
+  * still held SEND+RECEIVE below, and the display is its registered virtual display. */
+ if(genuine_ca_enabled){
+  if(!genuine_ca_owner || ca!=genuine_ca.server_port || !genuine_ca.display_id ||
+     genuine_ca.width!=width || genuine_ca.height!=height || genuine_ca.scale!=(double)scale)return ESTALE;
+ } else
+#endif
+ if(ca_mode_resource.display_id!=CA_DISPLAY_ID || ca_mode_resource.provider_pid!=(uint32_t)getpid() ||
     ca_mode_resource.width!=width || ca_mode_resource.height!=height || ca_mode_resource.scale!=scale ||
     !ca_mode_resource.modes_address || ca_mode_resource.modes_allocation_bytes<4096)return ESTALE;
  struct stat st;
@@ -747,6 +765,17 @@ static int frontboard_read_resource(void *unused,struct cv_provider_resource *ou
   mach_port_type_t type=0;kern_return_t kr=mach_port_type(mach_task_self(),rights[i],&type);
   if(kr || !(type&MACH_PORT_TYPE_SEND) || (i<3 && !(type&MACH_PORT_TYPE_RECEIVE)))return ESTALE;
  }
+#ifdef ARM_GENUINE_CA
+ if(genuine_ca_enabled){
+  /* No synthetic mode page or UUID exists in this mode; genuine_ca names the server and display. */
+  *out=(struct cv_provider_resource){.framebuffer_fd=frontboard_framebuffer_fd,
+   .framebuffer_address=framebuffer,.framebuffer_bytes=(size_t)width*height*4,.row_bytes=(size_t)width*4,
+   .width=width,.height=height,.scale=scale,.display_id=genuine_ca.display_id,
+   .provider_pid=(uint32_t)getpid(),.generation=generation,.registry=registry,.bks=display,.ca=ca,.workspace=workspace,
+   .genuine_ca_server=1};
+  memcpy(out->genuine_display_name,genuine_ca.name,sizeof(out->genuine_display_name));
+ } else {
+#endif
  uint64_t actual_mode=0;memcpy(&actual_mode,(const void *)(uintptr_t)ca_mode_resource.modes_address,sizeof(actual_mode));
  if(actual_mode!=ca_display_info_mode(width,height))return ESTALE;
  *out=(struct cv_provider_resource){.framebuffer_fd=frontboard_framebuffer_fd,
@@ -755,6 +784,9 @@ static int frontboard_read_resource(void *unused,struct cv_provider_resource *ou
   .provider_pid=(uint32_t)getpid(),.generation=generation,.registry=registry,.bks=display,.ca=ca,.workspace=workspace,
   .mode_address=(uintptr_t)ca_mode_resource.modes_address,.mode_allocation_bytes=ca_mode_resource.modes_allocation_bytes};
  memcpy(out->display_uuid,ca_display_uuid,sizeof(out->display_uuid));
+#ifdef ARM_GENUINE_CA
+ }
+#endif
  if(!atomic_load_explicit(&frontboard_resource_live,memory_order_acquire) ||
     generation!=atomic_load_explicit(&frontboard_resource_generation,memory_order_acquire) ||
     workspace!=atomic_load_explicit(&bootstrap_admitted_frontboard_observer,memory_order_acquire) ||
@@ -795,6 +827,14 @@ int linux_display_start(const char *path) {
 #else
  frontboard_provider_enabled=enable_host_scene;
 #endif
+ const char *genuine=getenv("LINUX_DISPLAY_GENUINE_CA");
+ if(genuine && (strcmp(genuine,"1") || !enable_host_scene))return EINVAL;
+#ifndef ARM_GENUINE_CA
+ if(genuine)return ENOTSUP;
+#else
+ genuine_ca_enabled=genuine!=NULL;
+ if(genuine_ca_enabled&&unsetenv("LINUX_DISPLAY_GENUINE_CA"))return errno;
+#endif
  if((observe_frontboard&&strcmp(observe,"1"))||(listen_frontboard&&strcmp(listener,"1"))||
     (initialize_uis&&strcmp(uis,"1"))||observe_frontboard+listen_frontboard+initialize_uis>1)return EINVAL;
 #ifndef ARM_UIS_INITIALIZATION
@@ -830,12 +870,31 @@ int linux_display_start(const char *path) {
  /* A real separately allocated receive/send right pair for the exact
   * com.apple.CARenderServer name, with its own bounded responder and its
   * verified out-of-line enumeration blob. */
+#ifdef ARM_GENUINE_CA
+ if(genuine_ca_enabled){
+  /* QuartzCore's own render server and a registered virtual display, before any
+   * BoardServices/UIKit load or app exists. Its receiver alone serves the right;
+   * no owned CA receive right, enumeration page, mode page or ca_main exists. */
+  rc=cv_gca_provider_startup(getenv("LINUX_DISPLAY_FB_QUARTZCORE"),width,height,&genuine_ca_owner,&genuine_ca);
+  fprintf(stderr,"linux-display genuine-ca-startup rc=%d port=%u display-id=%u name=%s %ux%u scale=%g bounds=%g,%g,%g,%g\n",
+   rc,genuine_ca.server_port,genuine_ca.display_id,genuine_ca.name,genuine_ca.width,genuine_ca.height,
+   genuine_ca.scale,genuine_ca.bounds[0],genuine_ca.bounds[1],genuine_ca.bounds[2],genuine_ca.bounds[3]);
+  if(rc)return rc;
+  ca=genuine_ca.server_port;
+ } else {
+#endif
  rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&ca);if(rc)return rc;
  rc=mach_port_insert_right(mach_task_self(),ca,ca,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
  rc=ca_prepare_display_blob();if(rc)return rc;
  rc=ca_prepare_display_mode();if(rc)return rc;
+#ifdef ARM_GENUINE_CA
+ }
+#endif
  rc=pthread_create(&display_thread,NULL,display_main,NULL);if(rc)return rc;
- rc=pthread_create(&ca_thread,NULL,ca_main,NULL);if(rc)return rc;
+#ifdef ARM_GENUINE_CA
+ if(!genuine_ca_enabled)
+#endif
+ {rc=pthread_create(&ca_thread,NULL,ca_main,NULL);if(rc)return rc;}
  /* The bootstrap allowlist expands to the exact CARenderServer name only
   * here, after its real rights, responder and owned OOL buffer exist. */
  bootstrap_admit_backboard_display_services(display);

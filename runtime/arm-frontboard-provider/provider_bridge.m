@@ -12,6 +12,7 @@
 @interface NSObject (CVProviderAPI)
 + (id)defaultContext;
 + (id)mainDisplay;
++ (id)displays;
 - (id)displayConfiguration;
 - (unsigned int)displayId;
 - (id)name;
@@ -69,7 +70,9 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
         a->generation==b->generation && a->registry==b->registry && a->bks==b->bks &&
         a->ca==b->ca && a->workspace==b->workspace && a->mode_address==b->mode_address &&
         a->mode_allocation_bytes==b->mode_allocation_bytes &&
-        !memcmp(a->display_uuid,b->display_uuid,sizeof(a->display_uuid));
+        !memcmp(a->display_uuid,b->display_uuid,sizeof(a->display_uuid)) &&
+        a->genuine_ca_server==b->genuine_ca_server &&
+        !strncmp(a->genuine_display_name,b->genuine_display_name,sizeof(a->genuine_display_name));
 }
 
 @interface CVProviderLease : NSObject {
@@ -109,7 +112,13 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
                 !signature(display,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8") ||
                 !signature(display,@selector(pixelSize),"{CGSize=dd}16@0:8") ||
                 !signature(display,@selector(scale),"d16@0:8"))e=EPROTO;
-            if (!e && ([main displayId]!=resource.display_id || ![[main name] isEqual:@"LCD"] ||
+            /* Synthetic CA service: its enumeration names LCD. Genuine server: the name its own
+             * registered virtual display reported at startup, compared, never relabeled. */
+            NSString *expectedName=resource.genuine_ca_server ?
+                [[NSString alloc] initWithBytes:resource.genuine_display_name
+                    length:strnlen(resource.genuine_display_name,sizeof(resource.genuine_display_name))
+                    encoding:NSUTF8StringEncoding] : @"LCD";
+            if (!e && ([main displayId]!=resource.display_id || !expectedName.length || ![[main name] isEqual:expectedName] ||
                 ![[context displayConfiguration] isEqual:display] ||
                 !CGSizeEqualToSize([display pixelSize],CGSizeMake(resource.width,resource.height)) ||
                 !CGRectEqualToRect([display bounds],CGRectMake(0,0,resource.width/resource.scale,resource.height/resource.scale)) ||
@@ -176,7 +185,34 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
     }
     @synchronized(self){loading=NO;if(!e && !closed)loaded=YES;else if(!e)e=ECANCELED;}
     [self record:@{@"event":e?@"closure-load-refused":@"closure-load-complete",@"errno":@(e)}];
+    if(!e)[self recordDisplayStateBeforeAdmission:&resource];
     return e;
+}
+/* Observation only, before any app admission: what CADisplay and the UIS default
+ * context report under this provider's CA service. Nothing here gates or changes state. */
+- (void)recordDisplayStateBeforeAdmission:(const struct cv_provider_resource *)r {
+    NSMutableDictionary *row=[@{@"event":@"display-state-before-admission",
+        @"genuine_ca_server":@(r->genuine_ca_server),@"resource_display_id":@(r->display_id),
+        @"resource_genuine_display_name":@(r->genuine_display_name)} mutableCopy];
+    @try {
+        Class ca=NSClassFromString(@"CADisplay"),uis=NSClassFromString(@"UISDisplayContext");
+        id (^describe)(id)=^id(id d){
+            if(!d)return (id)[NSNull null];
+            NSMutableDictionary *x=[@{@"class":NSStringFromClass([d class])} mutableCopy];
+            if(signature(d,@selector(displayId),"I16@0:8"))x[@"display_id"]=@([d displayId]);
+            if(signature(d,@selector(name),"@16@0:8"))x[@"name"]=[d name] ?: [NSNull null];
+            if(signature(d,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8")){CGRect b=[d bounds];
+                x[@"bounds"]=@[@(b.origin.x),@(b.origin.y),@(b.size.width),@(b.size.height)];}
+            if(signature(d,@selector(pixelSize),"{CGSize=dd}16@0:8")){CGSize p=[d pixelSize];x[@"pixel_size"]=@[@(p.width),@(p.height)];}
+            if(signature(d,@selector(scale),"d16@0:8"))x[@"scale"]=@([(id<CVProviderScale>)d scale]);
+            return x;};
+        if(signature(ca,@selector(displays),"@16@0:8")){NSMutableArray *all=[NSMutableArray array];
+            for(id d in [ca displays]){if(all.count>=8)break;[all addObject:describe(d)];}row[@"ca_displays"]=all;}
+        if(signature(ca,@selector(mainDisplay),"@16@0:8"))row[@"ca_main_display"]=describe([ca mainDisplay]);
+        if(signature(uis,@selector(defaultContext),"@16@0:8")){id context=[uis defaultContext];
+            if(signature(context,@selector(displayConfiguration),"@16@0:8"))row[@"uis_display_configuration"]=describe([context displayConfiguration]);}
+    } @catch (NSException *exception) {row[@"exception"]=exception.name ?: @"?";}
+    [self record:row];
 }
 - (int)configure:(id)connection child:(audit_token_t)child {
     @synchronized(self){if(closed||!loaded||claimed)return EBUSY;claimed=YES;}
@@ -187,8 +223,10 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
     struct cv_provider_resource *r=&candidate->resource;
     if(!e && (r->provider_pid!=(uint32_t)getpid() || r->framebuffer_fd<0 || !r->framebuffer_address ||
         !r->generation || r->width!=320 || r->height!=640 || r->scale!=1 || r->display_id!=1 ||
-        r->row_bytes!=1280 || r->framebuffer_bytes!=819200 || !r->mode_address ||
-        r->mode_allocation_bytes<4096 || !MACH_PORT_VALID(r->workspace)))e=ENODEV;
+        r->row_bytes!=1280 || r->framebuffer_bytes!=819200 ||
+        (r->genuine_ca_server ? (r->mode_address || r->mode_allocation_bytes || !r->genuine_display_name[0]) :
+                                (!r->mode_address || r->mode_allocation_bytes<4096)) ||
+        !MACH_PORT_VALID(r->workspace)))e=ENODEV;
     struct stat st={0};
     if(!e){candidate->retainedFD=dup(r->framebuffer_fd);if(candidate->retainedFD<0)e=errno;}
     if(!e && fstat(candidate->retainedFD,&st))e=errno;

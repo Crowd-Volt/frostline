@@ -22,6 +22,10 @@ struct cv_provider_resource {
     uintptr_t mode_address;
     size_t mode_allocation_bytes;
     char display_uuid[37];
+    /* Genuine QuartzCore server mode: no synthetic mode page/UUID; the server's
+     * own registered virtual display name is the expected main-display name. */
+    int genuine_ca_server;
+    char genuine_display_name[128];
 };
 enum cv_provider_image {
     CV_IMAGE_BASEBOARD, CV_IMAGE_BOARDSERVICES, CV_IMAGE_FRONTBOARDSERVICES,
