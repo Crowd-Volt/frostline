@@ -291,12 +291,14 @@ static NSData *renderOwn(mach_port_t server,CVCAContext *own,CALayer *root,uint6
     [CATransaction flush];
     uint64_t entry=nowNS();synchronize(CATransaction.class,sel_registerName("synchronize"));uint64_t returned=nowNS();
     log[@"provider_synchronize_entry_ns"]=@(entry);log[@"provider_synchronize_return_ns"]=@(returned);
-    if(returned>=deadline || own.layer!=root)return nil;
+    log[@"own_layer_is_root"]=@(own.layer==root);
+    if(returned>=deadline || own.layer!=root){log[@"refusal"]=@"deadline-or-own-layer";return nil;}
     BOOL ok=api.renderLayer(server,own.contextId,root,buffer,0,0);log[@"render_layer_returned"]=@(ok);
-    if(!ok || nowNS()>=deadline)return nil;
     log[@"buffer"]=@{@"width":@(api.width(buffer)),@"height":@(api.height(buffer)),@"row_bytes":@(api.rowBytes(buffer)),
-        @"data_size":@(api.dataSize(buffer))};
-    return packed();
+        @"data_size":@(api.dataSize(buffer)),@"data_nonnull":@(api.data(buffer)!=NULL)};
+    if(!ok || nowNS()>=deadline){log[@"refusal"]=ok?@"deadline":@"render-layer";return nil;}
+    NSData *d=packed();if(!d)log[@"refusal"]=@"packed-bounds";
+    return d;
 }
 static void expectedFrame(unsigned pass,unsigned char *bgra) {
     for(unsigned i=0;i<1024;i++) {
@@ -348,7 +350,7 @@ static int provider(const char *qc,const char *destination,const char *mldr,cons
     NSMutableDictionary *log=[@{@"role":@"provider",@"stage":@"baseline",@"own_context_id":@(own.contextId),
         @"own_root_render_id":@(renderId(root)),@"display":display,@"foreign_credit":@NO} mutableCopy];
     NSData *baseline=renderOwn(server,own,root,deadline,log);
-    if(!baseline){fprintf(stderr,"provider: baseline render refused\n");return 65;}
+    if(!baseline){row(log);fprintf(stderr,"provider: baseline render refused\n");return 65;}
     log[@"actual_bgra_sha256"]=sha(baseline.bytes,baseline.length);
     if(row(log))return 74;
 
@@ -403,7 +405,7 @@ static int provider(const char *qc,const char *destination,const char *mldr,cons
         log[@"hosted_context_id"]=@(hostedId);
         if(hostedId!=cid)refuseExit("host-context",(int)hostedId);
         NSData *actual=renderOwn(server,own,root,deadline,log);
-        if(!actual)refuseExit("render",(int)pass);
+        if(!actual){row(log);refuseExit("render",(int)pass);}
         unsigned char expected[4096];expectedFrame(pass,expected);
         NSString *bgra=sha(actual.bytes,actual.length);
         BOOL full=!memcmp(actual.bytes,expected,4096),changed=![actual isEqualToData:prior],fromBaseline=![actual isEqualToData:baseline];
