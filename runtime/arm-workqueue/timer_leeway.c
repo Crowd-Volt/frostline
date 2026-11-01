@@ -9,7 +9,7 @@
  * "symbol present but trap unhandled" instead of failing the link.
  *
  * Exit 0 only when ordinary arm AND leeway (zero and nonzero) deliver without preceding
- * their real deadline, cancel reports the armed deadline and suppresses
+ * their real deadline, cancel reports a valid coalesced deadline and suppresses
  * delivery, and a destroyed port is refused. */
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -83,21 +83,35 @@ int main(int argc,char **argv) {
   printf("leeway-arm95-leeway nonce=%s flags=critical kr=skip delivered=0 ontime=0 late_ticks=-1 leeway_ticks=%llu\n",nonce,(unsigned long long)leeway);
  }
 
- /* C: armed leeway timer must be cancellable; report its armed deadline and
-  * suppress delivery. Only meaningful once B1 armed successfully. */
+ /* C: XNU cancellation reports the hard/coalesced deadline, not the
+  * requested soft deadline: hard = saturating_add(soft,max(slop,leeway)).
+  * Check the observable lower bound and wait past the REPORTED hard deadline.
+  * Coalescing policy is dynamic; do not invent an exact platform slop here.
+  * A deadline beyond this finite 3 s observation budget is explicitly unpassed. */
  int c_ok=0;
  if(have && kr_b1==KERN_SUCCESS){
   uint64_t dcancel=mach_absolute_time()+ticks*50,remaining=0;
   kern_return_t kc=mk_timer_arm_leeway(port,MK_TIMER_CRITICAL,dcancel,leeway);
   kern_return_t kx=(kc==KERN_SUCCESS)?mk_timer_cancel(port,&remaining):kc;
-  /* Observe past the original 1 s deadline plus 5 ms leeway. */
-  int g2=receive(port,1100);uint64_t observed=mach_absolute_time();
-  int checked_past_deadline=observed>=dcancel+leeway;
-  c_ok=(kc==KERN_SUCCESS)&&(kx==KERN_SUCCESS)&&(remaining==dcancel)&&(g2==1)&&checked_past_deadline;
-  printf("leeway-cancel nonce=%s arm_kr=%d cancel_kr=%d remaining_eq_armed=%d no_delivery=%d checked_past_deadline=%d\n",
-         nonce,(int)kc,(int)kx,remaining==dcancel,g2==1,checked_past_deadline);
+  uint64_t before=mach_absolute_time(),observed=before;
+  int covers=(remaining>=dcancel && remaining-dcancel>=leeway);
+  uint64_t slop=remaining>=dcancel?remaining-dcancel:0;
+  uint64_t delay=remaining>before?remaining-before:0;
+  int bounded=(kc==KERN_SUCCESS && kx==KERN_SUCCESS && covers && delay<=ticks*150);
+  int g2=-1;
+  if(bounded){
+   __uint128_t ns=((__uint128_t)delay*tb.numer+tb.denom-1)/tb.denom;
+   unsigned wait_ms=(unsigned)((ns+999999)/1000000)+50;
+   g2=receive(port,wait_ms);observed=mach_absolute_time();
+  }
+  int checked_past_deadline=bounded && observed>=remaining;
+  c_ok=(kc==KERN_SUCCESS)&&(kx==KERN_SUCCESS)&&covers&&(g2==1)&&checked_past_deadline;
+  printf("leeway-cancel nonce=%s arm_kr=%d cancel_kr=%d requested=%llu remaining=%llu leeway=%llu slop_ticks=%llu remaining_covers_leeway=%d no_delivery=%d checked_past_deadline=%d observation_clock=%llu bounded_observation=%d\n",
+         nonce,(int)kc,(int)kx,(unsigned long long)dcancel,(unsigned long long)remaining,
+         (unsigned long long)leeway,(unsigned long long)slop,covers,g2==1,checked_past_deadline,
+         (unsigned long long)observed,bounded);
  }else{
-  printf("leeway-cancel nonce=%s arm_kr=skip cancel_kr=skip remaining_eq_armed=0 no_delivery=0 checked_past_deadline=0\n",nonce);
+  printf("leeway-cancel nonce=%s arm_kr=skip cancel_kr=skip requested=0 remaining=0 leeway=0 slop_ticks=0 remaining_covers_leeway=0 no_delivery=0 checked_past_deadline=0 observation_clock=0 bounded_observation=0\n",nonce);
  }
 
  /* D: a destroyed timer port must refuse a leeway arm. */
