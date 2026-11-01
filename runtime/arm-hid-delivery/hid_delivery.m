@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <unistd.h>
+#import "hid_rule_inspector.inc"
 
 @class BKSHIDEventDeliveryRuleChangeTransaction, _BKSHIDEventDeferringRuleIdentity;
 @class BKSHIDEventDescriptor, BKSHIDEventSenderDescriptor, BKSHIDEventKeyCommand;
@@ -204,6 +205,13 @@ static NSData *peerAudit(id connection) {
     uint64_t now=0;int e=closed?ECANCELED:_in.read_live_lease(_in.owner,&child,&now);
     BOOL peer=[peerAudit([objc_getClass("BSServiceConnection") currentContext]) isEqual:audit];
     if(!e && (!peer || now!=generation))e=EACCES;
+    /* Observation only, strictly after existing full-audit/live-lease checks.
+     * Original refusal/close below always runs, including snapshot failure. */
+    if(!e && selector==@selector(submitRuleChanges:)) {
+        @try { [self record:@{@"event":@"hid-rule-transaction-snapshot",
+            @"snapshot":CVHIDRuleTransactionSnapshot(argument,_paths[2].fileSystemRepresentation)}]; }
+        @catch(id ignored) { (void)ignored; } /* Observation cannot bypass refusal. */
+    }
     [self record:@{@"event":@"hid-semantic-refused",@"selector":NSStringFromSelector(selector),
         @"errno":@(e?:ENOTSUP),@"generation":@(generation),@"full_audit_matched":@(peer),
         @"argument_class":argument?NSStringFromClass([argument class]):@"nil",
