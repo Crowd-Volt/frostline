@@ -28,6 +28,10 @@
 @property(nonatomic, readonly) id hostingToken;
 @end
 static NSString *const QCPin=@"674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51";
+/* Same typed named-display export as foreign_layer_fixture.m, pinned 23F77.
+ * RenderLayer hardcodes defaultDisplay; the retained display is named LCD. */
+typedef bool (*CVRenderDisplayLayer)(mach_port_t,CFStringRef,uint32_t,CALayer *,CFTypeRef,int,int,
+    const CATransform3D *,double,uint32_t);
 static atomic_bool claimed;
 static BOOL fail(NSError **error,int code,NSString *why) {
     if(error)*error=[NSError errorWithDomain:@"org.ios-linux-lab.GenuineCAOutput"
@@ -68,7 +72,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         !memcmp(a->display_uuid,b->display_uuid,sizeof(a->display_uuid));
 }
 @implementation CVGenuineCAOutput {
-    CVCAAPI _api;
+    CVCAAPI _api; CVRenderDisplayLayer _renderDisplayLayer;
     void *_image; const void *_base;
     CVWindowServer *_server; CVVirtualDisplay *_display; CVCAContext *_context;
     CVRenderBuffer _buffer; mach_port_t _port;
@@ -109,8 +113,10 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     LOAD(bufferType,"CARenderServerBufferGetTypeID",0x13da14);LOAD(width,"CARenderServerGetBufferWidth",0x13db18);
     LOAD(height,"CARenderServerGetBufferHeight",0x13db24);LOAD(rowBytes,"CARenderServerGetBufferRowBytes",0x13db30);
     LOAD(dataSize,"CARenderServerGetBufferDataSize",0x13db4c);LOAD(data,"CARenderServerGetBufferData",0x13db3c);
-    LOAD(renderLayer,"CARenderServerRenderLayer",0x142538);
 #undef LOAD
+    _renderDisplayLayer=(CVRenderDisplayLayer)dlsym(_image,"CARenderServerRenderDisplayLayerWithTransformTimeOffsetAndFlags");
+    if(!at((const void *)_renderDisplayLayer,_base,0x142590) || !at(&CATransform3DIdentity,_base,0x2d1060))
+        return fail(error,EPROTO,@"Pinned named-display render ABI mismatch.");
 #define M(c,s,t,k,o) if(!method(NSClassFromString(@c),s,t,k,_base,o))return fail(error,EPROTO,@c @" " @s)
     M("CAContext","remoteContextWithOptions:","@24@0:8@16",YES,0x2917b4);
     M("CAContext","contextId","I16@0:8",NO,0x28f2e8);
@@ -239,8 +245,11 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
             fail(error,EPROTO,@"Synchronize origin changed.");return nil;}
         ((void (*)(id,SEL))method_getImplementation(sync))(CATransaction.class,sel_registerName("synchronize"));
         if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after synchronize; no render/copy.");return nil;}
-        if([(id)_context layer]!=root || !_api.renderLayer(_port,_context.contextId,root,_buffer,0,0)) {
-            fail(error,EIO,@"Genuine synchronous RenderLayer failed.");return nil;}
+        NSString *displayName=_display.name;
+        if(![displayName isEqual:_geometry[@"name"]] || [(id)_context layer]!=root ||
+            !_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
+                0,0,&CATransform3DIdentity,0.0,0)) {
+            fail(error,EIO,@"Genuine synchronous named-display render failed.");return nil;}
         if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after render; no copy.");return nil;}
         NSData *actual=[self packed:error];if(!actual)return nil;
         const unsigned char *p=actual.bytes;BOOL nonzero=NO;
