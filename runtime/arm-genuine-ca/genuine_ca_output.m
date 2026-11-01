@@ -146,13 +146,18 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     CGRect bounds=[(id)_display bounds];CGSize native=[(id)_display nativeSize];
     CGFloat scale=[(id<CVGCAScale>)_display scale];uint32_t did=[(id)_display displayId];
     if(![_server.displays containsObject:_display] || ![_display.name isEqual:@"defaultDisplay"] ||
-        !CGRectEqualToRect(bounds,CGRectMake(0,0,w,h)) || !CGSizeEqualToSize(native,CGSizeMake(w,h)) ||
+        !CGRectEqualToRect(bounds,CGRectMake(0,0,w,h)) ||
+        /* Genuine -[CAWindowServerDisplay nativeSize] (QC 0x20ae64) returns the record's native-mode size,
+         * {0,0} for this virtual display with no native mode (genuine-ca-20261101T025625Z-629ffc); bounds
+         * (0x20ad8c) is the authoritative geometry. Accept only exactly that zero size or the requested size. */
+        !(CGSizeEqualToSize(native,CGSizeMake(w,h)) || CGSizeEqualToSize(native,CGSizeZero)) ||
         scale!=1 || !did)return fail(error,ENODEV,[NSString stringWithFormat:
             @"Actual display getter geometry/scale/id refused; no synthetic replacement. actual: contained=%d name=%@ "
             @"bounds={%g,%g,%g,%g} nativeSize={%g,%g} scale=%g displayId=%u requested=%ux%u",
             (int)[_server.displays containsObject:_display],_display.name,bounds.origin.x,bounds.origin.y,
             bounds.size.width,bounds.size.height,native.width,native.height,(double)scale,did,w,h]);
     _geometry=@{@"name":_display.name,@"display_id":@(did),@"width":@(w),@"height":@(h),
+        @"native_size":@[@(native.width),@(native.height)],
         @"scale":@(scale),@"bounds":@[@(bounds.origin.x),@(bounds.origin.y),@(bounds.size.width),@(bounds.size.height)]};
     return YES;
 }
