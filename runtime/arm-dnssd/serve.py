@@ -55,7 +55,7 @@ def main():
     parser.add_argument('--build-sha256', required=True)
     parser.add_argument('--source-guard', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
-    parser.add_argument('--seconds', type=int, default=90, choices=range(1, 381))
+    parser.add_argument('--seconds', type=int, default=90, choices=range(1, 621))
     args = parser.parse_args()
     assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() == 1000
     assert ROOT.resolve() == ROOT and stat.S_IMODE(ROOT.stat().st_mode) == 0o700
