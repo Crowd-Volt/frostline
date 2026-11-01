@@ -278,6 +278,14 @@ static int sendCommand(mach_port_t reply,uint32_t command) {
 }
 
 static CVCAAPI api;static CVRenderBuffer buffer;static CVSynchronize synchronize;
+/* Pinned export 0x142590. CARenderServerRenderLayer (0x142538) is this call with the
+ * literal display name @"defaultDisplay" (cfstring 0x34f310), &CATransform3DIdentity
+ * (0x2d1060), flags 0 and time offset 0.0; since the provider's display is the
+ * actual LCD main display, that literal names no display and the wrapper returns
+ * false (genuine-ca-20261101T033316Z-04f3d1). x5/x6 are signed render offsets. */
+typedef bool (*CVRenderDisplayLayer)(mach_port_t,CFStringRef,uint32_t,CALayer *,CFTypeRef,int,int,
+    const CATransform3D *,double,uint32_t);
+static CVRenderDisplayLayer renderDisplayLayer;static NSString *displayName;
 static NSData *packed(void) {
     size_t r=api.rowBytes(buffer),size=api.dataSize(buffer);const unsigned char *p=api.data(buffer);
     if(api.width(buffer)!=32 || api.height(buffer)!=32 || !p || r<128 || r>SIZE_MAX/32 || size<r*32 || size>256*1024*1024)return nil;
@@ -286,14 +294,15 @@ static NSData *packed(void) {
     return d;
 }
 /* Explicit fixture render of the provider's OWN root through its OWN context:
- * flush, provider synchronize, genuine RenderLayer, bounded packed readback. */
+ * flush, provider synchronize, genuine render on the actual display, bounded readback. */
 static NSData *renderOwn(mach_port_t server,CVCAContext *own,CALayer *root,uint64_t deadline,NSMutableDictionary *log) {
     [CATransaction flush];
     uint64_t entry=nowNS();synchronize(CATransaction.class,sel_registerName("synchronize"));uint64_t returned=nowNS();
     log[@"provider_synchronize_entry_ns"]=@(entry);log[@"provider_synchronize_return_ns"]=@(returned);
     log[@"own_layer_is_root"]=@(own.layer==root);
     if(returned>=deadline || own.layer!=root){log[@"refusal"]=@"deadline-or-own-layer";return nil;}
-    BOOL ok=api.renderLayer(server,own.contextId,root,buffer,0,0);log[@"render_layer_returned"]=@(ok);
+    BOOL ok=renderDisplayLayer(server,(__bridge CFStringRef)displayName,own.contextId,root,buffer,0,0,&CATransform3DIdentity,0.0,0);
+    log[@"render_layer_returned"]=@(ok);log[@"render_display_name"]=displayName;
     log[@"buffer"]=@{@"width":@(api.width(buffer)),@"height":@(api.height(buffer)),@"row_bytes":@(api.rowBytes(buffer)),
         @"data_size":@(api.dataSize(buffer)),@"data_nonnull":@(api.data(buffer)!=NULL)};
     if(!ok || nowNS()>=deadline){log[@"refusal"]=ok?@"deadline":@"render-layer";return nil;}
@@ -322,8 +331,12 @@ static int provider(const char *qc,const char *destination,const char *mldr,cons
     LOAD(createBuffer,"CARenderServerCreateBuffer",0x13d850);LOAD(bufferType,"CARenderServerBufferGetTypeID",0x13da14);
     LOAD(width,"CARenderServerGetBufferWidth",0x13db18);LOAD(height,"CARenderServerGetBufferHeight",0x13db24);
     LOAD(rowBytes,"CARenderServerGetBufferRowBytes",0x13db30);LOAD(dataSize,"CARenderServerGetBufferDataSize",0x13db4c);
-    LOAD(data,"CARenderServerGetBufferData",0x13db3c);LOAD(renderLayer,"CARenderServerRenderLayer",0x142538);
+    LOAD(data,"CARenderServerGetBufferData",0x13db3c);
 #undef LOAD
+    renderDisplayLayer=(CVRenderDisplayLayer)dlsym(image,"CARenderServerRenderDisplayLayerWithTransformTimeOffsetAndFlags");
+    displayName=display[@"name"];
+    if(!at((const void *)renderDisplayLayer,base,0x142590) || !at(&CATransform3DIdentity,base,0x2d1060) ||
+        ![displayName isKindOfClass:NSString.class] || !displayName.length)return 65;
     CVGetRenderId renderId=(CVGetRenderId)dlsym(image,"CALayerGetRenderId");
     Class host=NSClassFromString(@"CALayerHost"),context=NSClassFromString(@"CAContext");
     synchronize=pinnedSynchronize(base);
