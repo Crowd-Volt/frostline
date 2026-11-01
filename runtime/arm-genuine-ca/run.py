@@ -8,6 +8,11 @@ actual copy rows, its final line and the destination file's bytes. The fixture s
 CA_FORCE_LOCAL_SERVER inside its own initialization; the launch environment never carries it.
 Pinning, gate/core binding, runtime and helper checks come from the authenticated arm-ca-fixture
 adapter. Independent 32x32 fixture only: no app, foreign attachment, presentation or input credit.
+
+--fixture foreign-two-process runs foreign_layer_fixture.m instead (handoff 808249de): the provider
+runs its producer as a fresh mldr exec through arm-display/linux_child.c, serves it a registry built
+on arm-display/bootstrap_wire.h, and hosts the producer's actual context in its own root. Success is
+two audited, changed, exact foreign frames; production attachment stays ENOTSUP.
 """
 import argparse
 import importlib.util
@@ -25,9 +30,13 @@ import time
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 SOURCES = {'genuine_ca_output.m': 'dd14b7bf59a98ebbd6c25b6eadf55e0de86e884b5de1c66041a4f722907d36d2',
-           'provider_buffer_fixture.m': '4c86dc23c9b3663c20e2d49e9027b66254d79960bac88df1ac3083f7ab0f8d87',
            'genuine_ca_output.h': '04530eecb2c1cb934648936cde535177feca3644671317bce3f565fde6681f57',
            'genuine_ca_startup.h': '85ee3906ea8916518a000c64b6cfa3c6b51269e4d5bcc224acf9e2a5abe2b57d'}
+FIXTURES = {'provider-buffer': ('provider_buffer_fixture.m', '4c86dc23c9b3663c20e2d49e9027b66254d79960bac88df1ac3083f7ab0f8d87'),
+            'foreign-two-process': ('foreign_layer_fixture.m', '6d99720b0f447026b622e692d9f43b850094956b6ccbacbb8fc9f5946d56c799')}
+# Existing Linux child exec and bootstrap registry code the foreign fixture reuses unchanged.
+FOREIGN_REUSED = {'arm-display/bootstrap_wire.h': '61e6cd226b4660c94c76c95d7ec7c0e805026ef0c6cc433effc1d7eedefb45fc',
+                  'arm-display/linux_child.c': '9da6f5a2ed83842dd51a7e6f4c2c537c7d3f8416d4ba699b9e64987022cda15f'}
 INCLUDED = {'arm-frontboard-provider/provider_bridge.h': 'ac03c59f41f6a92a488ecc964d7ecef071b77d68072c06fffb0418f190c52646',
             'arm-frontboard-provider/cv_client_settings_consumer.h': '6470ea2c717f9165c6625370b59be90793fb8a6cb46391f73a51b8d7e0a3c737',
             'arm-ca-fixture/fixture/ca_fixture_api.h': 'c22253a986537ac7ec4dda12c88a58d811c626fd708ab44526a75b5bf8c0a6b3'}
@@ -35,13 +44,20 @@ INCLUDED = {'arm-frontboard-provider/provider_bridge.h': 'ac03c59f41f6a92a488ecc
 ORACLES = {0: ('d8d8c8b3a38088b93be4fbcf02aa9ef2b7383eb267ad56f2bf79e6d47afe4a39', '531b42afea4ea2a6c8dac4c2bcb69b70d38b405f2256530effad6a4deb9991b9'),
            1: ('531b42afea4ea2a6c8dac4c2bcb69b70d38b405f2256530effad6a4deb9991b9', 'd8d8c8b3a38088b93be4fbcf02aa9ef2b7383eb267ad56f2bf79e6d47afe4a39')}
 FINAL = {'fixture_passed': True, 'presentation_passed': False, 'foreign_attachment_supported': False, 'unchanged_refused': True}
+FOREIGN_FINAL = {'role': 'provider', 'stage': 'final', 'producer_exit': 0, 'registry_audit_refusals': 0, 'production_attach_enotsup': True,
+                 'two_changed_foreign_fixture_frames_passed': True, 'foreign_attachment_supported_in_production': False,
+                 'presentation_passed': False, 'Demoapp_success': False}
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--config', type=Path, required=True)
     ap.add_argument('--config-sha256', required=True)
+    ap.add_argument('--fixture', choices=sorted(FIXTURES), default='provider-buffer')
     args = ap.parse_args()
+    foreign = args.fixture == 'foreign-two-process'
+    fixture, fixture_sha = FIXTURES[args.fixture]
+    sources = dict(SOURCES, **{fixture: fixture_sha})
     c = json.loads(args.config.read_text())
     spec = importlib.util.spec_from_file_location('ca_adapter', c['adapter']['path'])
     A = importlib.util.module_from_spec(spec); spec.loader.exec_module(A)
@@ -61,7 +77,7 @@ def main():
     os.environ.clear()
     os.environ.update(PATH='/usr/bin:/bin', LANG='C', LC_ALL='C', PYTHONDONTWRITEBYTECODE='1', GIT_OPTIONAL_LOCKS='0',
                       GIT_NO_LAZY_FETCH='1', TMPDIR=str(run / 'tmp'), ARM_RUNTIME_OUTPUT_ROOT=str(root))
-    record = {'kind': 'genuine-ca-provider-buffer-fixture', 'scope': __doc__, 'steps': [], 'errors': [], 'passed': False,
+    record = {'kind': 'genuine-ca-foreign-two-process-fixture' if foreign else 'genuine-ca-provider-buffer-fixture', 'scope': __doc__, 'steps': [], 'errors': [], 'passed': False,
               'fixture_passed': False, 'presentation_passed': False, 'foreign_attachment_supported': False,
               'app_qualified': False, 'config': ref(args.config.resolve())}
     pins, h = {}, None
@@ -92,7 +108,7 @@ def main():
         remember({'path': str(args.config.resolve()), 'sha256': args.config_sha256}); remember(c['adapter'])
         remember({'path': str(A.HELPER), 'sha256': A.HELPER_SHA})
         remember({'path': str(HERE / 'run.py'), 'sha256': sha(HERE / 'run.py')})
-        for name, digest in SOURCES.items():
+        for name, digest in sources.items():
             remember({'path': str(HERE / name), 'sha256': digest})
         tool = Path(c['tool_root'])
         # The control runs from its own export; gates and inputs still bind to the core's build export.
@@ -124,24 +140,30 @@ def main():
         lane = h.LOCK['compiler']; sdk = Path(lane['root']) / lane['sdk']
         # Sources and the three included headers are copied into the run so the compiler reads only pinned bytes.
         source = run / 'src'; source.mkdir(mode=0o700)
-        for name, digest in SOURCES.items():
+        for name, digest in sources.items():
             shutil.copyfile(HERE / name, source / name); require(sha(source / name) == digest, 'source copy differs')
-        for relative, digest in INCLUDED.items():
+        for relative, digest in {**INCLUDED, **(FOREIGN_REUSED if foreign else {})}.items():
             p = remember({'path': str(tool / relative), 'sha256': digest})
             shutil.copyfile(p, source / p.name); require(sha(source / p.name) == digest, 'header copy differs')
         record['compiler'] = {'clang': ref(h.lane_path('clang')), 'ld': ref(h.lane_path('ld')), 'sdk_settings': ref(sdk / 'SDKSettings.json')}
         objects = []
-        for name in ('genuine_ca_output.m', 'provider_buffer_fixture.m'):
+        for name in ('genuine_ca_output.m', fixture):
             obj = source / (name[:-2] + '.o'); objects.append(obj)
             command('compile-' + name[:-2], [h.lane_path('clang'), '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
                     '-fobjc-arc', '-fblocks', '-O0', '-g', '-Wall', '-Wextra', '-Werror', '-I', source,
                     '-DCVGCA_MODULE_SHA256="%s"' % SOURCES['genuine_ca_output.m'],
-                    '-DCVGCA_FIXTURE_SHA256="%s"' % SOURCES['provider_buffer_fixture.m'], '-c', source / name, '-o', obj])
+                    '-DCVGCA_FIXTURE_SHA256="%s"' % fixture_sha, '-c', source / name, '-o', obj])
+        if foreign:
+            # The unchanged raw clone/execve boundary, compiled as DisplayHost compiles it.
+            obj = source / 'linux_child.o'; objects.append(obj)
+            command('compile-linux_child', [h.lane_path('clang'), '-target', 'arm64-apple-ios15.1-simulator', '-isysroot', sdk,
+                    '-fblocks', '-O0', '-g', '-Wall', '-Wextra', '-Werror', '-c', source / 'linux_child.c', '-o', obj])
+        binary = source / fixture[:-2]
         command('link', [h.lane_path('ld'), '-arch', 'arm64', '-platform_version', 'ios-simulator', '15.1', '26.5', '-syslibroot', sdk,
-                         '-undefined', 'error', '-twolevel_namespace', '-no_adhoc_codesign', '-pie', '-o', source / 'provider_buffer_fixture',
+                         '-undefined', 'error', '-twolevel_namespace', '-no_adhoc_codesign', '-pie', '-o', binary,
                          *objects, '-lSystem', '-lobjc', '-framework', 'Foundation', '-framework', 'CoreFoundation',
                          '-framework', 'QuartzCore', '-framework', 'CoreGraphics'])
-        binary = source / 'provider_buffer_fixture'; record['native_header'] = h.require_runnable(h.describe_fixture(str(binary)))
+        record['native_header'] = h.require_runnable(h.describe_fixture(str(binary)))
         prefix, files = h.make_prefix(str(run), build, str(binary))
         additions = A.load('url_additions', tool / 'ui-runtime-inputs/additions.py')
         added = additions.install(c['runtime_additions'], c['runtime_additions_receipt'], prefix, files)
@@ -172,7 +194,13 @@ def main():
         (Path(prefix) / 'frames').mkdir(mode=0o700)
         # The pinned QuartzCore by the same /Volumes/SystemRoot spelling the loader maps it under.
         quartzcore = '/Volumes/SystemRoot' + str(Path(runtime['runtime_root']) / 'System/Library/Frameworks/QuartzCore.framework/QuartzCore')
-        argv = [build['artifacts'][h.MLDR]['path'], prefix + '/bin/hello', '--fixture-only', quartzcore, '/frames/provider-buffer.rgba']
+        mldr = build['artifacts'][h.MLDR]['path']
+        if foreign:
+            # The provider re-executes its own image (/bin/hello under this prefix) as the producer.
+            require(Path(env['__mldr_sockpath']).parent == Path(prefix) and env['__mldr_vchroot'] == prefix, 'mldr socket/prefix layout')
+            argv = [mldr, prefix + '/bin/hello', '--provider', quartzcore, '/frames/foreign-layer.rgba', mldr, env['__mldr_sockpath'], prefix]
+        else:
+            argv = [mldr, prefix + '/bin/hello', '--fixture-only', quartzcore, '/frames/provider-buffer.rgba']
         record.update(prefix=prefix, native_argv=argv, native_environment=env)
         server = h.Server(str(run), build, prefix)
         try:
@@ -184,17 +212,10 @@ def main():
             record['server'] = getattr(server, 'record', {'log': str(run / 'server.log')})
         out = (run / 'native.stdout').read_text()
         rows = [json.loads(line) for line in out.splitlines() if line.startswith('{')]
-        require(len(rows) == 3, 'expected two copy rows and one final line')
-        for index in (0, 1):
-            r = rows[index]
-            require(r.get('stage') == 'actual_fixture_copy' and r.get('pass') == index and r.get('region_match') is True and
-                    r.get('module_sha256') == SOURCES['genuine_ca_output.m'] and r.get('fixture_sha256') == SOURCES['provider_buffer_fixture.m'] and
-                    (r.get('actual_bgra_sha256'), r.get('owned_rgba_sha256')) == ORACLES[index], 'copy row %d differs' % index)
-        require(rows[2] == FINAL, 'final fixture line differs')
-        destination = Path(prefix) / 'frames/provider-buffer.rgba'
-        require(destination.is_file() and not destination.is_symlink() and destination.stat().st_size == 4096, 'destination file missing')
-        require(sha(destination) == ORACLES[1][1], 'destination bytes are not the final RGBA frame')
-        record['copies'] = rows[:2]; record['final'] = rows[2]; record['destination'] = ref(destination)
+        if foreign:
+            check_foreign(rows, record, Path(prefix), require, sha, ref, sources)
+        else:
+            check_provider_buffer(rows, record, Path(prefix), require, sha, ref)
         record['fixture_passed'] = True
         record['runtime_additions'] = additions.after(added)
         if record.get('resource_view'):
@@ -223,6 +244,63 @@ def main():
                           'native_exit': [x.get('exit') for x in record['steps'] if x['name'] == 'native'],
                           'errors': record['errors']}))
     return 0 if record['passed'] else 1
+
+
+def check_provider_buffer(rows, record, prefix, require, sha, ref):
+    require(len(rows) == 3, 'expected two copy rows and one final line')
+    for index in (0, 1):
+        r = rows[index]
+        require(r.get('stage') == 'actual_fixture_copy' and r.get('pass') == index and r.get('region_match') is True and
+                r.get('module_sha256') == SOURCES['genuine_ca_output.m'] and r.get('fixture_sha256') == FIXTURES['provider-buffer'][1] and
+                (r.get('actual_bgra_sha256'), r.get('owned_rgba_sha256')) == ORACLES[index], 'copy row %d differs' % index)
+    require(rows[2] == FINAL, 'final fixture line differs')
+    destination = prefix / 'frames/provider-buffer.rgba'
+    require(destination.is_file() and not destination.is_symlink() and destination.stat().st_size == 4096, 'destination file missing')
+    require(sha(destination) == ORACLES[1][1], 'destination bytes are not the final RGBA frame')
+    record['copies'] = rows[:2]; record['final'] = rows[2]; record['destination'] = ref(destination)
+
+
+def check_foreign(rows, record, prefix, require, sha, ref, sources):
+    """Provider and producer rows share stdout; each phase must appear once, in protocol order."""
+    record['foreign_rows'] = rows
+    # The producer's exec row races the provider's launch/admission rows; every later row is
+    # written before the command that lets the other process continue, so it is ordered.
+    stages = [(r.get('role'), r.get('stage'), r.get('pass')) for r in rows]
+    require(len(stages) == 10 and stages[4:] == [('producer', 'ready', 0), ('provider', 'foreign_copy', 0), ('producer', 'ready', 1),
+            ('provider', 'foreign_copy', 1), ('producer', 'released', None), ('provider', 'final', None)] and
+            [x for x in stages[:4] if x[0] == 'provider'] == [('provider', 'baseline', None), ('provider', 'producer-exec', None),
+            ('provider', 'admitted', None)] and stages[0] == ('provider', 'baseline', None) and
+            ('producer', 'exec', None) in stages[1:4], 'foreign protocol row order differs: %r' % (stages,))
+    baseline, launched, admitted = [r for r in rows[:4] if r['role'] == 'provider']
+    exec_ = next(r for r in rows[:4] if r['role'] == 'producer')
+    ready0, copy0, ready1, copy1, released, final = rows[4:]
+    require(final.get('registry_requests', 0) >= 1 and {k: final.get(k) for k in FOREIGN_FINAL} == FOREIGN_FINAL, 'final foreign line differs')
+    child = launched['child_pid']
+    # The producer's own task audit must be the tuple the provider froze from kernel trailers.
+    require(exec_['pid'] == child and exec_['audit_words'] == admitted['audit_words'] and admitted['audit_words'][5] == child and
+            exec_['ca_force_local_server_absent'] is True and exec_['server_started_here'] is False, 'producer exec identity/audit differs')
+    require(baseline['own_context_id'] and baseline['actual_bgra_sha256'] not in (ORACLES[0][0], ORACLES[1][0]), 'baseline refused')
+    for index, ready, copy in ((0, ready0, copy0), (1, ready1, copy1)):
+        require(ready['context_id'] == copy['ready_context_id'] == copy['hosted_context_id'] == ready0['context_id'] and
+                ready['root_render_id'] == copy['ready_root_render_id'] == ready0['root_render_id'] and ready['commit_flush_returned'] is True and
+                ready['synchronize_entry_ns'] <= ready['synchronize_return_ns'] and copy['own_context_id'] == baseline['own_context_id'] and
+                copy['own_context_id'] != ready['context_id'] and copy['audit_words'] == admitted['audit_words'] and
+                copy['provider_synchronize_entry_ns'] <= copy['provider_synchronize_return_ns'] and copy['render_layer_returned'] is True and
+                copy['full_frame_match'] is True and copy['changed_from_prior'] is True and copy['changed_from_baseline'] is True and
+                copy['lease_revalidated'] is True and copy['module_sha256'] == SOURCES['genuine_ca_output.m'] and
+                copy['fixture_sha256'] == sources['foreign_layer_fixture.m'] and
+                (copy['actual_bgra_sha256'], copy['owned_rgba_sha256']) == ORACLES[index] and copy['destination_rgba_sha256'] == ORACLES[index][1] and
+                copy['buffer'] == {'width': 32, 'height': 32, 'row_bytes': copy['buffer']['row_bytes'], 'data_size': copy['buffer']['data_size']},
+                'foreign pass %d differs' % index)
+    # Producer synchronize returned before the provider began hosting that pass.
+    require(ready0['synchronize_return_ns'] < copy0['provider_synchronize_entry_ns'] and
+            ready1['synchronize_return_ns'] < copy1['provider_synchronize_entry_ns'], 'producer synchronize did not precede hosting')
+    require(released['context_id'] == ready0['context_id'], 'producer release identity differs')
+    destination = prefix / 'frames/foreign-layer.rgba'
+    require(destination.is_file() and not destination.is_symlink() and destination.stat().st_size == 4096, 'destination file missing')
+    require(sha(destination) == ORACLES[1][1], 'destination bytes are not the final RGBA frame')
+    record['copies'] = [copy0, copy1]; record['final'] = final; record['destination'] = ref(destination)
+    record['two_changed_foreign_fixture_frames_passed'] = True
 
 
 if __name__ == '__main__':
