@@ -123,7 +123,9 @@ static NSString *boundedName(Class cls) {
     NSData *_audit;
     audit_token_t _child;
     uint64_t _generation;
+    /* Only unsupported refusal claims _semanticClaimed; success never does. */
     BOOL _loaded, _loading, _closed, _reserved, _semanticClaimed;
+    BOOL _observesDeferringResolutions, _subscriptionInFlight;
     unsigned _events;
 }
 - (instancetype)initWithInputs:(const struct cv_hid_delivery_inputs *)inputs;
@@ -144,7 +146,7 @@ static NSString *boundedName(Class cls) {
 - (void)record:(NSDictionary *)details {
     @synchronized(self){if(_events>=24)return;_events++;}
     NSMutableDictionary *r=[details mutableCopy];
-    [r addEntriesFromDictionary:@{@"scope":@"owned-hid-observer-transport-refusal",
+    [r addEntriesFromDictionary:@{@"scope":@"owned-hid-observer-boolean-subscription-only",
         @"service":@"BKHIDEventDeliveryObserver",@"hid_delivery_implemented":@NO,
         @"rules_applied":@NO,@"actual_input":@NO,@"ui_passed":@NO,@"client_callbacks_delivered":@NO}];
     NSData *json=[NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingSortedKeys error:NULL];
@@ -232,6 +234,19 @@ static NSString *boundedName(Class cls) {
         @"full_audit_matched_before_and_after":@YES,@"activation_owned_by_listener":@YES,
         @"client_messaging_expectation":@1,@"semantic_startup_reply_sent":@NO}];return 0;
 }
+- (int)validateSubscriptionConnection:(id)connection child:(audit_token_t)child audit:(NSData *)audit
+                          generation:(uint64_t)generation contextMatched:(BOOL *)same peerMatched:(BOOL *)peer {
+    uint64_t live=0;int e=_in.read_live_lease(_in.owner,&child,&live);
+    id context=[objc_getClass("BSServiceConnection") currentContext];
+    *same=context && context==connection;
+    *peer=audit && [peerAudit(context) isEqual:audit];
+    if(!e && (!*same || !*peer || !generation || live!=generation))e=EACCES;
+    @synchronized(self){
+        if(!e && (_closed || !_loaded || _connection!=connection || _generation!=generation ||
+                  ![_audit isEqual:audit]))e=ECANCELED;
+    }
+    return e;
+}
 - (void)refuse:(SEL)selector argument:(id)argument resultKind:(NSString *)kind {
     audit_token_t child;uint64_t generation;NSData *audit;id connection;BOOL closed;
     @synchronized(self){
@@ -254,9 +269,85 @@ static NSString *boundedName(Class cls) {
     [self close];
 }
 - (NSSet *)setObservesDeferringResolutions:(NSNumber *)observes {
-    [self refuse:_cmd argument:observes resultKind:@"synchronous-object-NSSet"];
-    @throw [NSException exceptionWithName:@"CVHIDObserverUnsupportedSemanticOperation"
-        reason:NSStringFromSelector(_cmd) userInfo:nil];
+    audit_token_t child={0};uint64_t generation=0;NSData *audit=nil;id connection=nil;
+    int e=0;BOOL beforeContext=NO,beforePeer=NO,afterContext=NO,afterPeer=NO;
+    BOOL enabled=NO,inputValid=NO,beforeValid=NO,afterValid=NO,committed=NO;
+    NSSet *snapshot=nil;void *retainedSnapshot=NULL;
+    @synchronized(self){
+        if(_closed || !_loaded || !_connection)e=ECANCELED;
+        else if(_subscriptionInFlight || _semanticClaimed)e=EBUSY;
+        else{
+            _subscriptionInFlight=YES;
+            child=_child;generation=_generation;audit=_audit;connection=_connection;
+        }
+    }
+    @try {
+        if(!e){
+            e=[self validateSubscriptionConnection:connection child:child audit:audit generation:generation
+                contextMatched:&beforeContext peerMatched:&beforePeer];beforeValid=!e;
+        }
+        if(!e){
+            inputValid=[observes isKindOfClass:[NSNumber class]];
+            if(!inputValid)e=EINVAL;else enabled=[observes boolValue];
+        }
+        if(!e){
+            if(!_in.copy_policy_observations)e=ENOTSUP;
+            else e=_in.copy_policy_observations(_in.owner,&child,generation,&retainedSnapshot);
+            /* Callback transfers +1 ownership, even on an erroneous error+object.
+             * Do not copy/create an Observer-local replacement on any failure. */
+            id result=(__bridge_transfer id)retainedSnapshot;retainedSnapshot=NULL;
+            if(!e){
+                if(![result isKindOfClass:[NSSet class]] || [result isKindOfClass:[NSMutableSet class]])e=EPROTO;
+                else if([result count])e=ENOTSUP; /* Only the refusal-only Manager model is qualified. */
+                else snapshot=result;
+            }
+        }
+        if(!e){
+            e=[self validateSubscriptionConnection:connection child:child audit:audit generation:generation
+                contextMatched:&afterContext peerMatched:&afterPeer];afterValid=!e;
+        }
+        if(!e){
+            @synchronized(self){
+                if(_closed || !_loaded || _connection!=connection || _generation!=generation ||
+                   ![_audit isEqual:audit] || !_subscriptionInFlight || _semanticClaimed)e=ECANCELED;
+                else{
+                    _observesDeferringResolutions=enabled;_subscriptionInFlight=NO;committed=YES;
+                }
+            }
+        }
+        if(!e){
+            [self record:@{@"event":@"hid-observer-subscription-committed",@"selector":NSStringFromSelector(_cmd),
+                @"generation":@(generation),@"enabled":@(enabled),@"argument_valid_number":@(inputValid),
+                @"argument_class":boundedName(object_getClass(observes)),@"snapshot_count":@(snapshot.count),
+                @"snapshot_source":@"provider-actual-manager-owned-policy-observations",
+                @"model_scope":@"fresh-refusal-only-manager-no-applied-routing-state",
+                @"validation_before_passed":@(beforeValid),@"validation_after_passed":@(afterValid),
+                @"full_audit_matched_before_and_after":@(beforePeer && afterPeer),
+                @"current_context_is_observer_connection_before_and_after":@(beforeContext && afterContext),
+                @"subscription_committed":@YES,@"result_kind":@"synchronous-object-NSSet",
+                @"result_produced":@YES,@"result_scope":@"method-result-only-wire-reply-unobserved",
+                @"wire_reply_observed":@NO,@"oneway":@NO}];
+            return snapshot;
+        }
+    } @catch(NSException *exception){(void)exception;e=EPROTO;}
+    @finally {
+        /* Also balance a callback which threw after setting its +1 out pointer. */
+        if(retainedSnapshot){id discarded=(__bridge_transfer id)retainedSnapshot;retainedSnapshot=NULL;(void)discarded;}
+    }
+    @try {
+        [self record:@{@"event":@"hid-observer-subscription-refused",@"selector":NSStringFromSelector(_cmd),
+            @"errno":@(e?:EPROTO),@"generation":@(generation),@"argument_valid_number":@(inputValid),
+            @"argument_class":boundedName(observes?object_getClass(observes):Nil),
+            @"validation_before_passed":@(beforeValid),@"validation_after_passed":@(afterValid),
+            @"full_audit_matched_before":@(beforePeer),@"full_audit_matched_after":@(afterPeer),
+            @"current_context_is_observer_connection_before":@(beforeContext),
+            @"current_context_is_observer_connection_after":@(afterContext),
+            @"subscription_committed_before_failure":@(committed),@"result_produced":@NO,
+            @"wire_reply_observed":@NO,@"exception":@"CVHIDObserverSubscriptionRefused"}];
+    } @catch(NSException *exception){(void)exception;} /* Logging cannot turn refusal into success. */
+    @finally {[self close];}
+    @throw [NSException exceptionWithName:@"CVHIDObserverSubscriptionRefused"
+        reason:NSStringFromSelector(_cmd) userInfo:@{@"errno":@(e?:EPROTO)}];
 }
 - (void)setObservesDeferringChainIdentities:(NSArray *)identities {
     [self refuse:_cmd argument:identities resultKind:@"synchronous-void"];
@@ -266,7 +357,8 @@ static NSString *boundedName(Class cls) {
 }
 - (void)close {
     id connection;
-    @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;}
+    @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;
+        _observesDeferringResolutions=NO;_subscriptionInFlight=NO;}
     _in.retire_admission(_in.owner);[connection invalidate];
     [self record:@{@"event":@"hid-observer-admission-retired",@"semantic_reply_sent":@NO}];
 }

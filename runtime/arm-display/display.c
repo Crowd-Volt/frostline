@@ -78,6 +78,9 @@ static void *frontboard_provider_owner;
 #ifdef ARM_HID_DELIVERY_REFUSAL
 static void *hid_delivery_owner;
 static int hid_delivery_enabled;
+/* Snapshot readers and final release share this handle-lifetime guard. */
+static pthread_mutex_t hid_policy_owner_lock=PTHREAD_MUTEX_INITIALIZER;
+static void hid_release_delivery_owner(void);
 #endif
 #ifdef ARM_HID_OBSERVER_REFUSAL
 static void *hid_observer_owner;
@@ -234,7 +237,7 @@ void linux_display_finish(void) {
 #endif
  if(!uis_listener_owner){
 #ifdef ARM_HID_DELIVERY_REFUSAL
-  cv_hid_delivery_release(hid_delivery_owner);hid_delivery_owner=NULL;
+  hid_release_delivery_owner();
 #endif
 #ifdef ARM_HID_OBSERVER_REFUSAL
  cv_hid_observer_release(hid_observer_owner);hid_observer_owner=NULL;
@@ -249,7 +252,7 @@ void linux_display_finish(void) {
  atomic_store_explicit(&uis_audit_state,2,memory_order_release);
  arm_uis_listener_stop(uis_listener_owner);uis_listener_owner=NULL;
 #ifdef ARM_HID_DELIVERY_REFUSAL
- cv_hid_delivery_release(hid_delivery_owner);hid_delivery_owner=NULL;
+ hid_release_delivery_owner();
 #endif
 #ifdef ARM_HID_OBSERVER_REFUSAL
  cv_hid_observer_release(hid_observer_owner);hid_observer_owner=NULL;
@@ -837,6 +840,25 @@ static int frontboard_read_resource(void *unused,struct cv_provider_resource *ou
 }
 #endif
 #ifdef ARM_HID_DELIVERY_REFUSAL
+static void hid_release_delivery_owner(void) {
+ pthread_mutex_lock(&hid_policy_owner_lock);
+ void *owner=hid_delivery_owner;hid_delivery_owner=NULL;
+ pthread_mutex_unlock(&hid_policy_owner_lock);
+ cv_hid_delivery_release(owner);
+}
+#ifdef ARM_HID_OBSERVER_REFUSAL
+/* Borrowed callback inputs; success transfers a +1 immutable real-store NSSet
+ * through out. Mutex prevents Manager release while the readonly API runs.
+ * Observer calls this without its own lock; Manager performs no rule changes. */
+static int hid_copy_policy_observations(void *unused,const audit_token_t *child,
+                                       uint64_t generation,void **out) {
+ (void)unused;if(!out)return EINVAL;*out=NULL;
+ pthread_mutex_lock(&hid_policy_owner_lock);
+ int e=hid_delivery_owner?cv_hid_delivery_copy_policy_observations(hid_delivery_owner,child,generation,out):ECANCELED;
+ pthread_mutex_unlock(&hid_policy_owner_lock);
+ return e;
+}
+#endif
 static void hid_retire_admission(void *unused){(void)unused;bootstrap_admit_hid_delivery(0);}
 static int hid_read_live_lease(void *unused,const audit_token_t *child,uint64_t *generation) {
  (void)unused;if(!child||!generation)return EINVAL;
@@ -1020,8 +1042,9 @@ int linux_display_start(const char *path) {
    rc=cv_hid_delivery_create(&hid_inputs,&hid_delivery_owner);if(rc){linux_display_finish();return rc;}
    inputs.hid_configure=cv_hid_delivery_configure;inputs.hid_close=cv_hid_delivery_close;inputs.hid_owner=hid_delivery_owner;
 #ifdef ARM_HID_OBSERVER_REFUSAL
-   /* Same inputs: same pinned frameworks, child audit, provider lease and HID
-    * admission retirement; its own role connection, queue and refusal. */
+   /* Same independently authenticated lease and actual Manager store; own
+    * Observer connection and per-client subscription. No rules are applied. */
+   hid_inputs.copy_policy_observations=hid_copy_policy_observations;
    rc=cv_hid_observer_create(&hid_inputs,&hid_observer_owner);if(rc){linux_display_finish();return rc;}
    inputs.hid_observer_configure=cv_hid_observer_configure;inputs.hid_observer_close=cv_hid_observer_close;
    inputs.hid_observer_owner=hid_observer_owner;

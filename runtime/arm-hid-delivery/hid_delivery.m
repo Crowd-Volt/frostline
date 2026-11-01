@@ -100,6 +100,12 @@ static NSData *peerAudit(id connection) {
     NSArray<NSString *> *_paths;
     id _providerOwner, _connection, _queue;
     NSData *_audit;
+    /* Authoritative applied-policy observations. This refusal-only Manager
+     * has no apply path: initialize once, never add incoming inspected rules.
+     * Nonempty/unqualified state is unsupported, never replaced with empty. */
+    NSSet *_policyObservations;
+    NSData *_policyObservationAudit;
+    uint64_t _policyObservationGeneration;
     audit_token_t _child;
     uint64_t _generation;
     BOOL _loaded, _closed, _reserved;
@@ -109,6 +115,8 @@ static NSData *peerAudit(id connection) {
 - (void)record:(NSDictionary *)record;
 - (int)load;
 - (int)configure:(id)connection child:(audit_token_t)child;
+- (int)readPolicyObservationsForChild:(audit_token_t)child generation:(uint64_t)generation
+                            snapshot:(NSSet *__strong *)out;
 - (void)close;
 @end
 @implementation CVHIDDeliveryRefusal
@@ -116,6 +124,7 @@ static NSData *peerAudit(id connection) {
     self=[super init];if(self){_in=*in;
         _paths=@[@(in->base_board_path),@(in->board_services_path),@(in->back_board_services_path)];
         _providerOwner=(__bridge id)in->retained_provider_owner;
+        _policyObservations=[[NSSet alloc] init];
     }return self;
 }
 - (void)record:(NSDictionary *)details {
@@ -199,6 +208,40 @@ static NSData *peerAudit(id connection) {
         @"full_audit_matched":@YES,@"activation_owned_by_listener":@YES,
         @"client_messaging_expectation":@1,@"semantic_registration_reply_required":@NO}];return 0;
 }
+- (int)readPolicyObservationsForChild:(audit_token_t)child generation:(uint64_t)generation
+                            snapshot:(NSSet *__strong *)out {
+    *out=nil;
+    if(!generation || !child.val[5] || !child.val[7])return EINVAL;
+    uint64_t live=0;int e=_in.read_live_lease(_in.owner,&child,&live);
+    if(e)return e;if(live!=generation)return ESTALE;
+    NSData *audit=[NSData dataWithBytes:&child length:sizeof(child)];
+    NSSet *snapshot;
+    @synchronized(self){
+        if(_closed || !_loaded)return ECANCELED;
+        if(_audit && (![_audit isEqual:audit] || _generation!=generation))return EACCES;
+        if(!_policyObservations || ![_policyObservations isKindOfClass:[NSSet class]] ||
+           [_policyObservations isKindOfClass:[NSMutableSet class]] || _policyObservations.count)return ENOTSUP;
+        if(_policyObservationAudit){
+            if(![_policyObservationAudit isEqual:audit] || _policyObservationGeneration!=generation)return ESTALE;
+        }else{
+            _policyObservationAudit=audit;_policyObservationGeneration=generation;
+        }
+        snapshot=[_policyObservations copy];
+    }
+    /* Provider callouts never run under the store lock. The store is immutable
+     * for this model; close is the only possible lifetime transition. */
+    live=0;e=_in.read_live_lease(_in.owner,&child,&live);
+    if(e)return e;if(live!=generation)return ESTALE;
+    @synchronized(self){
+        if(_closed || !_loaded)return ECANCELED;
+        if(![_policyObservationAudit isEqual:audit] || _policyObservationGeneration!=generation ||
+           (_audit && (![_audit isEqual:audit] || _generation!=generation)))return ESTALE;
+        if(!snapshot || !_policyObservations || _policyObservations.count ||
+           [snapshot isKindOfClass:[NSMutableSet class]])return ENOTSUP;
+        *out=snapshot;
+    }
+    return 0;
+}
 - (void)refuse:(SEL)selector argument:(id)argument {
     audit_token_t child;uint64_t generation;NSData *audit;BOOL closed;
     @synchronized(self){child=_child;generation=_generation;audit=_audit;closed=_closed;}
@@ -239,7 +282,8 @@ static NSData *peerAudit(id connection) {
 }
 - (void)close {
     id connection;
-    @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;}
+    @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;
+        _policyObservations=nil;_policyObservationAudit=nil;_policyObservationGeneration=0;}
     _in.retire_admission(_in.owner);[connection invalidate];
     [self record:@{@"event":@"hid-admission-retired",@"semantic_reply_sent":@NO}];
 }
@@ -268,6 +312,20 @@ int cv_hid_delivery_configure(void *p,void *connection,const audit_token_t *chil
         @try{int e=[(__bridge CVHIDDeliveryRefusal *)p configure:(__bridge id)connection child:*child];
             if(e)cv_hid_delivery_close(p);return e;}
         @catch(NSException *e){[(__bridge CVHIDDeliveryRefusal *)p record:@{@"event":@"hid-configure-refused",@"exception":e.name}];cv_hid_delivery_close(p);return EPROTO;}
+    }
+}
+int cv_hid_delivery_copy_policy_observations(void *p,const audit_token_t *child,
+                                            uint64_t generation,void **out) {
+    if(!out)return EINVAL;*out=NULL;
+    if(!p || !child || !generation)return EINVAL;
+    @autoreleasepool {
+        @try {
+            NSSet *snapshot=nil;
+            int e=[(__bridge CVHIDDeliveryRefusal *)p readPolicyObservationsForChild:*child
+                generation:generation snapshot:&snapshot];
+            if(e)return e;if(!snapshot)return EPROTO;
+            *out=(__bridge_retained void *)snapshot;return 0;
+        } @catch(NSException *exception){(void)exception;return EPROTO;}
     }
 }
 void cv_hid_delivery_close(void *p){if(p){@autoreleasepool {[(__bridge CVHIDDeliveryRefusal *)p close];}}}
