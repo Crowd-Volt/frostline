@@ -1,0 +1,289 @@
+#import "genuine_ca_output.h"
+#include "genuine_ca_startup.h"
+#import "ca_fixture_api.h"
+#import <objc/runtime.h>
+#include <CommonCrypto/CommonDigest.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <math.h>
+
+@interface NSObject (CVGCAGetters)
+- (CGRect)bounds;
+- (CGSize)nativeSize;
+- (uint32_t)displayId;
+- (CALayer *)layer;
+@end
+@protocol CVGCAScale
+- (CGFloat)scale;
+@end
+@interface CVGCANumericHost : CALayer
+@property(nonatomic) uint32_t contextId;
+@property(nonatomic, readonly) id hostingToken;
+@end
+static NSString *const QCPin=@"674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51";
+static atomic_bool claimed;
+static BOOL fail(NSError **error,int code,NSString *why) {
+    if(error)*error=[NSError errorWithDomain:@"org.ios-linux-lab.GenuineCAOutput"
+        code:code userInfo:@{NSLocalizedDescriptionKey:why}];
+    return NO;
+}
+static NSString *sha(NSData *data) {
+    if(!data || data.length>UINT32_MAX)return nil;
+    unsigned char digest[32];CC_SHA256(data.bytes,(CC_LONG)data.length,digest);
+    NSMutableString *s=[NSMutableString stringWithCapacity:64];
+    for(unsigned i=0;i<32;i++)[s appendFormat:@"%02x",digest[i]];return s;
+}
+static NSString *readableImage(const char *path) {
+    if(!path)return nil;NSString *s=@(path);
+    if(access(path,R_OK) && [s hasPrefix:@"/"])s=[@"/Volumes/SystemRoot" stringByAppendingString:s];return s;
+}
+static BOOL at(const void *function,const void *base,uintptr_t offset) {
+    Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base &&
+        (uintptr_t)function-(uintptr_t)base==offset;
+}
+static BOOL method(Class c,const char *sel,const char *types,BOOL cls,
+                   const void *base,uintptr_t offset) {
+    Method m=cls?class_getClassMethod(c,sel_registerName(sel)):class_getInstanceMethod(c,sel_registerName(sel));
+    return m && !strcmp(method_getTypeEncoding(m),types) && at((const void *)method_getImplementation(m),base,offset);
+}
+static uint64_t nowNS(void) {
+    struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return UINT64_MAX;
+    return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;
+}
+static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_resource *b) {
+    return a->framebuffer_fd==b->framebuffer_fd && a->framebuffer_address==b->framebuffer_address &&
+        a->framebuffer_bytes==b->framebuffer_bytes && a->row_bytes==b->row_bytes &&
+        a->width==b->width && a->height==b->height && a->scale==b->scale &&
+        a->display_id==b->display_id && a->provider_pid==b->provider_pid &&
+        a->generation==b->generation && a->registry==b->registry && a->bks==b->bks &&
+        a->ca==b->ca && a->workspace==b->workspace && a->mode_address==b->mode_address &&
+        a->mode_allocation_bytes==b->mode_allocation_bytes &&
+        !memcmp(a->display_uuid,b->display_uuid,sizeof(a->display_uuid));
+}
+@implementation CVGenuineCAOutput {
+    CVCAAPI _api;
+    void *_image; const void *_base;
+    CVWindowServer *_server; CVVirtualDisplay *_display; CVCAContext *_context;
+    CVRenderBuffer _buffer; mach_port_t _port;
+    uint32_t _width,_height; NSDictionary *_geometry; NSData *_previous;
+    CALayer *_root; BOOL _busy;
+    uint64_t _generation; audit_token_t _child;
+}
+- (instancetype)initWithPinnedQuartzCore:(NSString *)path width:(uint32_t)w
+                                 height:(uint32_t)h error:(NSError **)error {
+    self=[super init];if(!self)return nil;
+    if(!path.isAbsolutePath || !w || !h || w>4096 || h>4096 || getenv("CA_FORCE_LOCAL_SERVER")) {
+        fail(error,EINVAL,@"Need bounded geometry and fresh provider without inherited local-server flag.");return nil;}
+    if(![sha([NSData dataWithContentsOfFile:path]) isEqual:QCPin]) {
+        fail(error,EACCES,@"QuartzCore file pin mismatch before initialization.");return nil;}
+    bool expected=false;
+    if(!atomic_compare_exchange_strong(&claimed,&expected,true)) {
+        fail(error,EBUSY,@"One init attempt per fresh provider process.");return nil;}
+    BOOL ok=NO;
+    if(setenv("CA_FORCE_LOCAL_SERVER","1",1)) {fail(error,errno,@"Provider-only local selection failed.");return nil;}
+    @try {ok=[self initializeImage:path width:w height:h error:error];}
+    @finally {if(unsetenv("CA_FORCE_LOCAL_SERVER")) {
+        ok=NO;fail(error,errno,@"Flag removal failed; terminate provider before child creation.");}}
+    return ok?self:nil;
+}
+- (BOOL)initializeImage:(NSString *)path width:(uint32_t)w height:(uint32_t)h error:(NSError **)error {
+    _width=w;_height=h;
+    _image=dlopen(path.fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
+    if(!_image)return fail(error,ENOENT,@"Pinned QuartzCore dlopen failed.");
+    Dl_info origin={0};void *anchor=dlsym(_image,"CARenderServerStart");
+    if(!anchor || !dladdr(anchor,&origin) ||
+        ![sha([NSData dataWithContentsOfFile:readableImage(origin.dli_fname)]) isEqual:QCPin])
+        return fail(error,EACCES,@"Mapped QuartzCore origin/hash mismatch.");
+    _base=origin.dli_fbase;
+#define LOAD(field,symbol,offset) do { *(void **)(&_api.field)=dlsym(_image,symbol); \
+    if(!at((const void *)_api.field,_base,offset))return fail(error,EPROTO,@symbol); } while(0)
+    LOAD(start,"CARenderServerStart",0x1431e0);LOAD(isRunning,"CARenderServerIsRunning",0x1431cc);
+    LOAD(serverPort,"CARenderServerGetServerPort",0x13db5c);LOAD(createBuffer,"CARenderServerCreateBuffer",0x13d850);
+    LOAD(bufferType,"CARenderServerBufferGetTypeID",0x13da14);LOAD(width,"CARenderServerGetBufferWidth",0x13db18);
+    LOAD(height,"CARenderServerGetBufferHeight",0x13db24);LOAD(rowBytes,"CARenderServerGetBufferRowBytes",0x13db30);
+    LOAD(dataSize,"CARenderServerGetBufferDataSize",0x13db4c);LOAD(data,"CARenderServerGetBufferData",0x13db3c);
+    LOAD(renderLayer,"CARenderServerRenderLayer",0x142538);
+#undef LOAD
+#define M(c,s,t,k,o) if(!method(NSClassFromString(@c),s,t,k,_base,o))return fail(error,EPROTO,@c @" " @s)
+    M("CAContext","remoteContextWithOptions:","@24@0:8@16",YES,0x2917b4);
+    M("CAContext","contextId","I16@0:8",NO,0x28f2e8);
+    M("CAContext","setLayer:","v24@0:8@16",NO,0x28fb18);
+    M("CAContext","layer","@16@0:8",NO,0x28fb0c);
+    M("CAContext","invalidate","v16@0:8",NO,0x28f250);
+    M("CAWindowServer","serverWithOptions:","@24@0:8@16",YES,0x214ebc);
+    M("CAWindowServer","serverIfRunning","@16@0:8",YES,0x214f14);
+    M("CAWindowServer","addDisplay:","v24@0:8@16",NO,0x208e9c);
+    M("CAWindowServer","displays","@16@0:8",NO,0x20988c);
+    M("CAWindowServerVirtualDisplay","initWithOptions:","@24@0:8@16",NO,0x215304);
+    M("CAWindowServerDisplay","setDisablesUpdates:","v20@0:8B16",NO,0x2104e8);
+    M("CAWindowServerDisplay","bounds","{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",NO,0x20ad8c);
+    M("CAWindowServerDisplay","nativeSize","{CGSize=dd}16@0:8",NO,0x20ae64);
+    M("CAWindowServerDisplay","scale","d16@0:8",NO,0x20aee4);
+    M("CAWindowServerDisplay","name","@16@0:8",NO,0x20b248);
+    M("CAWindowServerDisplay","displayId","I16@0:8",NO,0x20b284);
+    M("CATransaction","synchronize","v16@0:8",YES,0x267480);
+#undef M
+    Class ws=NSClassFromString(@"CAWindowServer"),vd=NSClassFromString(@"CAWindowServerVirtualDisplay");
+    if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
+    if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");
+    _port=_api.serverPort(NULL);mach_port_type_t type=0;
+    if(!MACH_PORT_VALID(_port) || mach_port_type(mach_task_self(),_port,&type) ||
+        !(type&MACH_PORT_TYPE_SEND) || !(type&MACH_PORT_TYPE_RECEIVE))
+        return fail(error,EPROTO,@"No genuine in-process receive/send endpoint.");
+    _server=[(id)ws serverWithOptions:@{@"local":@YES}];
+    if(!_server || _server.displays.count)return fail(error,EBUSY,@"Need empty genuine window server.");
+    _display=[(CVVirtualDisplay *)[vd alloc] initWithOptions:@{@"kCAVirtualDisplayWidth":@(w),
+        @"kCAVirtualDisplayHeight":@(h),@"kCAVirtualDisplayName":@"defaultDisplay"}];
+    if(!_display)return fail(error,ENODEV,@"No genuine virtual display.");
+    _display.disablesUpdates=YES;[_server addDisplay:_display];
+    CGRect bounds=[(id)_display bounds];CGSize native=[(id)_display nativeSize];
+    CGFloat scale=[(id<CVGCAScale>)_display scale];uint32_t did=[(id)_display displayId];
+    if(![_server.displays containsObject:_display] || ![_display.name isEqual:@"defaultDisplay"] ||
+        !CGRectEqualToRect(bounds,CGRectMake(0,0,w,h)) || !CGSizeEqualToSize(native,CGSizeMake(w,h)) ||
+        scale!=1 || !did)return fail(error,ENODEV,@"Actual display getter geometry/scale/id refused; no synthetic replacement.");
+    _geometry=@{@"name":_display.name,@"display_id":@(did),@"width":@(w),@"height":@(h),
+        @"scale":@(scale),@"bounds":@[@(bounds.origin.x),@(bounds.origin.y),@(bounds.size.width),@(bounds.size.height)]};
+    return YES;
+}
+- (BOOL)prepareOwnedOutput:(NSError **)error {
+    if(_context && _buffer)return YES;
+    _context=[(id)NSClassFromString(@"CAContext") remoteContextWithOptions:@{}];
+    if(!_context || !_context.contextId)return fail(error,EIO,@"Host remote RegisterClient failed.");
+    _buffer=_api.createBuffer(_width,_height);
+    if(!_buffer || CFGetTypeID(_buffer)!=_api.bufferType() || ![self packed:error])
+        return fail(error,EIO,@"Genuine buffer allocation/accessor validation failed.");
+    return YES;
+}
+- (mach_port_t)borrowedServerPort {return _port;}
+- (NSDictionary *)displaySnapshot {return [_geometry copy];}
+- (NSData *)packed:(NSError **)error {
+    size_t row=_api.rowBytes(_buffer),size=_api.dataSize(_buffer);
+    const unsigned char *p=_api.data(_buffer);
+    if(_api.width(_buffer)!=_width || _api.height(_buffer)!=_height || !p ||
+        row<(size_t)_width*4 || row>SIZE_MAX/_height || size<row*_height || size>256*1024*1024) {
+        fail(error,EOVERFLOW,@"Genuine buffer dimensions/stride/allocation bounds.");return nil;}
+    NSMutableData *d=[NSMutableData dataWithLength:(size_t)_width*_height*4];
+    for(size_t y=0;y<_height;y++)memcpy((unsigned char *)d.mutableBytes+y*_width*4,p+y*row,_width*4);
+    return d;
+}
+- (NSArray<NSDictionary *> *)prepareNumericReferences:(const CVSceneLayerRecord *)records
+                                                  count:(NSUInteger)count error:(NSError **)error {
+    if(!records || !count || count>64) {fail(error,EINVAL,@"Need bounded actual ordered FBS records.");return nil;}
+    Class host=NSClassFromString(@"CALayerHost"),token=NSClassFromString(@"CAHostingToken");
+    if(!method(host,"init","@16@0:8",NO,_base,0x2496d4) ||
+        !method(host,"setContextId:","v20@0:8I16",NO,_base,0x249eac) ||
+        !method(host,"contextId","I16@0:8",NO,_base,0x249e30) ||
+        !method(host,"hostingToken","@16@0:8",NO,_base,0x249f80) || !token) {
+        fail(error,EPROTO,@"Pinned numeric CALayerHost ABI mismatch.");return nil;}
+    NSMutableArray *out=[NSMutableArray arrayWithCapacity:count];
+    for(NSUInteger i=0;i<count;i++) {
+        CVSceneLayerRecord r=records[i];
+        if(!r.context_id || !isfinite(r.level)) {fail(error,EINVAL,@"Invalid actual FBS record.");return nil;}
+        CVGCANumericHost *node=(CVGCANumericHost *)[[host alloc] init];node.contextId=r.context_id;
+        if(node.contextId!=r.context_id || ![node.hostingToken isKindOfClass:token]) {
+            fail(error,EPROTO,@"Genuine numeric token construction failed.");return nil;}
+        [out addObject:@{@"layer":node,@"context":@(r.context_id),@"render":@(r.render_id),
+            @"level":@(r.level),@"ordinal":@(i),@"attached":@NO}];
+    }
+    return [out copy];
+}
+- (BOOL)attachSceneLayers:(id)settings error:(NSError **)error {
+    (void)settings;return fail(error,ENOTSUP,
+        @"Unmeasured FBS renderID/root binding, geometry and remote commit/seed fence; no attachment or completion ACK.");
+}
+- (NSDictionary *)renderOwnedRoot:(CALayer *)root expected:(const struct cv_provider_resource *)r
+    child:(audit_token_t)child withLease:(CVGCAWithLease)withLease requireChanged:(BOOL)requireChanged
+    deadlineNS:(uint64_t)deadline error:(NSError **)error {
+    if(!root || !r || !withLease || ![root isKindOfClass:CALayer.class]) {
+        fail(error,EINVAL,@"Missing real provider tree/resource/lease gate.");return nil;}
+    @synchronized(self){if(_busy){fail(error,EBUSY,@"Single serial render lane required.");return nil;}_busy=YES;}
+    struct cv_provider_resource frozen=*r;r=&frozen;
+    NSDictionary *result=nil;
+    @try {
+        struct stat st={0};
+        if(r->provider_pid!=(uint32_t)getpid() || !r->generation || child.val[5]==0 ||
+            r->ca!=_port || r->width!=_width || r->height!=_height || r->scale!=1 ||
+            r->display_id!=[_geometry[@"display_id"] unsignedIntValue] ||
+            r->row_bytes!=(size_t)_width*4 || r->framebuffer_bytes!=r->row_bytes*_height ||
+            r->framebuffer_fd<0 || !r->framebuffer_address || r->framebuffer_address==MAP_FAILED ||
+            fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || st.st_size!=(off_t)r->framebuffer_bytes) {
+            fail(error,ESTALE,@"Owned RGBA lease identity/geometry/FD mismatch.");return nil;}
+        if((_generation && (_generation!=r->generation || memcmp(&_child,&child,sizeof(child)))) ||
+            (_root && _root!=root)) {fail(error,ESTALE,@"No cross-generation/child/tree baseline reuse.");return nil;}
+        uint64_t now=nowNS();
+        if(now>=deadline || deadline-now>25000000000ull){fail(error,ETIMEDOUT,@"Need live deadline within 25 seconds before flush.");return nil;}
+        if(![self prepareOwnedOutput:error])return nil;
+        _root=root;_context.layer=root;
+        [CATransaction flush];
+        Method sync=class_getClassMethod(CATransaction.class,sel_registerName("synchronize"));
+        if(!method(CATransaction.class,"synchronize","v16@0:8",YES,_base,0x267480)) {
+            fail(error,EPROTO,@"Synchronize origin changed.");return nil;}
+        ((void (*)(id,SEL))method_getImplementation(sync))(CATransaction.class,sel_registerName("synchronize"));
+        if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after synchronize; no render/copy.");return nil;}
+        if([(id)_context layer]!=root || !_api.renderLayer(_port,_context.contextId,root,_buffer,0,0)) {
+            fail(error,EIO,@"Genuine synchronous RenderLayer failed.");return nil;}
+        if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after render; no copy.");return nil;}
+        NSData *actual=[self packed:error];if(!actual)return nil;
+        const unsigned char *p=actual.bytes;BOOL nonzero=NO;
+        for(NSUInteger i=0;i<actual.length;i++)if(p[i]){nonzero=YES;break;}
+        BOOL changed=_previous && ![actual isEqualToData:_previous];
+        if(!nonzero || (_previous && !changed) || (requireChanged && !_previous)) {
+            fail(error,nonzero?EAGAIN:ENODATA,@"No changed actual nonblank readback; framebuffer untouched.");return nil;}
+        NSMutableData *rgba=[NSMutableData dataWithLength:actual.length];unsigned char *q=rgba.mutableBytes;
+        for(NSUInteger i=0;i<actual.length;i+=4){q[i]=p[i+2];q[i+1]=p[i+1];q[i+2]=p[i];q[i+3]=p[i+3];}
+        __block unsigned calls=0;
+        int e=withLease(r,child,^int(const struct cv_provider_resource *live){
+            if(calls++)return EPROTO;
+            if(!live || !same(live,r))return ESTALE;
+            if(nowNS()>=deadline)return ETIMEDOUT;
+            memcpy(live->framebuffer_address,rgba.bytes,rgba.length);
+            if(memcmp(live->framebuffer_address,rgba.bytes,rgba.length))return EIO;
+            return nowNS()>=deadline?ETIMEDOUT:0;
+        });
+        if(e || calls!=1){fail(error,e?:EPROTO,@"Owner lease gate/copy failed; stop this run, no frame credit.");return nil;}
+        _previous=[actual copy];_generation=r->generation;_child=child;
+        result=@{@"actual_bgra_sha256":sha(actual),@"owned_rgba_sha256":sha(rgba),@"bytes":@(actual.length),
+            @"changed_from_prior_copy":@(changed),@"host_context":@(_context.contextId),
+            @"generation":@(_generation),@"presentation_passed":@NO,@"foreign_attachment_supported":@NO};
+    } @finally {@synchronized(self){_busy=NO;}}
+    return result;
+}
+- (void)dealloc {
+    /* Owner retires admission and finishes all render calls before release.
+     * Genuine server/display and image stay process-owned. Never destroy port,
+     * stop the receiver or dlclose an ObjC image. Task exit reclaims them. */
+    if(_buffer)CFRelease(_buffer);
+    if(MACH_PORT_VALID(_port))mach_port_deallocate(mach_task_self(),_port);
+}
+@end
+
+/* C entry point for display.c. Returns only genuine server/display readiness.
+ * The owner publishes the port AFTER this succeeds and before UIS/UIKit loads. */
+int cv_gca_provider_startup(const char *path,uint32_t width,uint32_t height,
+    void **retained_owner,struct cv_gca_startup_result *out) {
+    if(!path || !retained_owner || !out || *retained_owner)return EINVAL;
+    memset(out,0,sizeof(*out));
+    @autoreleasepool {
+        NSError *error=nil;
+        CVGenuineCAOutput *backend=[[CVGenuineCAOutput alloc]
+            initWithPinnedQuartzCore:@(path) width:width height:height error:&error];
+        if(!backend)return (int)(error.code?:EPROTO);
+        NSDictionary *g=backend.displaySnapshot;const char *name=[g[@"name"] UTF8String];
+        if(!name || strlen(name)>=sizeof(out->name) || getenv("CA_FORCE_LOCAL_SERVER"))return EPROTO;
+        out->server_port=backend.borrowedServerPort;
+        out->display_id=[g[@"display_id"] unsignedIntValue];
+        out->width=[g[@"width"] unsignedIntValue];out->height=[g[@"height"] unsignedIntValue];
+        out->scale=[g[@"scale"] doubleValue];
+        for(unsigned i=0;i<4;i++)out->bounds[i]=[g[@"bounds"][i] doubleValue];
+        memcpy(out->name,name,strlen(name)+1);
+        *retained_owner=(__bridge_retained void *)backend;
+        return 0;
+    }
+}
