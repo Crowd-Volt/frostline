@@ -30,10 +30,12 @@ EXTRA_FONTS = {
 }
 ICU_FILES = {
     'usr/share/icu/icudt78l.dat': {
+        'mode': 0o100444,
         'size': 35444704,
         'sha256': 'e95268c396c0ea5cfa122f754afbebebb631028a9451ed81c122e45028afed4b',
     },
     'usr/share/icu/icutzformat.txt': {
+        'mode': 0o100644,
         'size': 3,
         'sha256': '327d09f9e798492441b2a7839e2ce11498c64ae4c36ea98e248b89c5fc3172fe',
     },
@@ -174,7 +176,8 @@ def verify_icu(directory, digest):
         relative = str(path.relative_to(RUNTIME_PREFIX))
         assert relative in ICU_FILES and relative not in entries, 'ICU entry set changed'
         expected = ICU_FILES[relative]
-        assert entry['type'] == 'file' and entry['mode'] == 0o100644
+        # The genuine manifest mode (icudt78l.dat is read-only in the runtime); input copies are 0644.
+        assert entry['type'] == 'file' and entry['mode'] == expected['mode']
         assert entry['size'] == expected['size'] and entry['sha256'] == expected['sha256']
         entries[relative] = entry
     expected_inventory = {'receipt.json': receipt.lstat().st_mode}

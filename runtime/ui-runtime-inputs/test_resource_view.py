@@ -126,12 +126,13 @@ class ResourceViewTests(unittest.TestCase):
             dict(common, kind='pinned-runtime-additive-font-input', entries=extra_entries))
         self.icu = self.work / 'icu-input'
         self.icu_bytes = {relative: ('SYNTHETIC ICU DATA ' + relative).encode() for relative in PRODUCTION_ICU_FILES}
-        self.icu_pins = {relative: {'size': len(data), 'sha256': digest(data)} for relative, data in self.icu_bytes.items()}
+        self.icu_pins = {relative: {'mode': PRODUCTION_ICU_FILES[relative]['mode'], 'size': len(data), 'sha256': digest(data)}
+                         for relative, data in self.icu_bytes.items()}
         icu_entries = []
         for relative, data in self.icu_bytes.items():
             write(self.icu / Path(relative).name, data)
-            icu_entries.append(dict(path=resource_view.RUNTIME_PREFIX + relative,
-                                    type='file', mode=0o100644, size=len(data), sha256=digest(data)))
+            icu_entries.append(dict(path=resource_view.RUNTIME_PREFIX + relative, type='file',
+                                    mode=PRODUCTION_ICU_FILES[relative]['mode'], size=len(data), sha256=digest(data)))
         self.icu_digest = receipt(self.icu / 'receipt.json',
             dict(common, kind='pinned-runtime-additive-icu-input', entries=icu_entries,
                  consumer=dict(resource_view.ICU_CONSUMER)))
