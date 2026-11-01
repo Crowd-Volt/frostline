@@ -54,7 +54,7 @@ extern int linux_display_wait_image(long,int);
 
 static NSString *const QCPin=@"674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51";
 static const char *const ControlService="org.ios-linux-lab.foreign-layer-fixture.control";
-enum { HELLO_ID=0x4c464c31, READY_ID=0x4c464c32, COMMAND_ID=0x4c464c33,
+enum { PROBE_ID=0x4c464c30, HELLO_ID=0x4c464c31, READY_ID=0x4c464c32, COMMAND_ID=0x4c464c33,
        PRODUCE_FRAME0=1, PRODUCE_FRAME1=2, RELEASE=3, BUDGET_NS=25000000000ull };
 struct fixture_hello { mach_msg_header_t h; };
 /* Readiness payload: only the actual contextId and full 64-bit root render id. */
@@ -149,6 +149,16 @@ static int producer(const char *qc) {
         fprintf(stderr,"producer: pinned QuartzCore ABI refused\n");return 65;}
     mach_port_t control=MACH_PORT_NULL,special=MACH_PORT_NULL;
     kern_return_t specialKr=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&special);
+    /* Diagnostic: the inherited right's type and one raw send to it (launcher.c
+     * stage-two style, no reply expected) separate a wrong/dead inherited right
+     * from an init-time libxpc latch. The registry logs and drops the probe. */
+    mach_port_type_t specialType=0;kern_return_t typeKr=mach_port_type(mach_task_self(),special,&specialType);
+    struct fixture_hello probe={{0}};
+    probe.h.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0);probe.h.msgh_size=sizeof(probe);
+    probe.h.msgh_remote_port=special;probe.h.msgh_id=PROBE_ID;
+    kern_return_t probeKr=mach_msg(&probe.h,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof(probe),0,MACH_PORT_NULL,5000,MACH_PORT_NULL);
+    fprintf(stderr,"producer: inherited special-kr=%d special=%u type-kr=%d type=%x bootstrap_port=%u raw-probe-kr=%d\n",
+        specialKr,special,typeKr,specialType,bootstrap_port,probeKr);
     kern_return_t lookupKr=MACH_PORT_VALID(special)?bootstrap_look_up(bootstrap_port,ControlService,&control):KERN_INVALID_NAME;
     kern_return_t replyKr=MACH_PORT_VALID(control)?mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&producerReply):KERN_INVALID_NAME;
     if(specialKr || !MACH_PORT_VALID(special) || lookupKr || !MACH_PORT_VALID(control) || replyKr) {
@@ -224,6 +234,12 @@ static void *registryMain(void *unused) {
         if(rc)refuseExit("bootstrap-receive",rc);
         unsigned index=registryRequests++;
         if(index>=4096)refuseExit("bootstrap-request-bound",(int)index);
+        if((uint32_t)raw.h.msgh_id==PROBE_ID && raw.h.msgh_size==sizeof(struct fixture_hello) &&
+            !(raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)) {
+            mach_msg_audit_trailer_t t;memcpy(&t,raw.bytes+sizeof(struct fixture_hello),sizeof(t));
+            fprintf(stderr,"provider: registry raw-probe received index=%u audit-pid=%u admitted=%d\n",index,t.msgh_audit.val[5],admit(&t)==0);
+            mach_msg_destroy(&raw.h);continue;
+        }
         if(raw.h.msgh_size<32 || raw.h.msgh_size>sizeof(raw)-52 ||
             ((raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX) && !bootstrap_complex_refusal(raw.bytes,raw.h.msgh_size)) ||
             raw.h.msgh_voucher_port || MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits)!=MACH_MSG_TYPE_MOVE_SEND_ONCE ||
@@ -376,7 +392,13 @@ static int provider(const char *qc,const char *destination,const char *mldr,cons
         mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&control) ||
         mach_port_insert_right(mach_task_self(),control,control,MACH_MSG_TYPE_MAKE_SEND))return 69;
     carender=server;bootstrap_admit_carender_server(carender);
+    mach_port_t before=MACH_PORT_NULL,after=MACH_PORT_NULL;mach_port_type_t beforeType=0;
+    kern_return_t beforeKr=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&before);
+    if(MACH_PORT_VALID(before))mach_port_type(mach_task_self(),before,&beforeType);
     if(task_set_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,registry))return 69;
+    kern_return_t afterKr=task_get_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,&after);
+    fprintf(stderr,"provider: bootstrap special before-kr=%d before=%u before-type=%x global=%u registry=%u after-kr=%d after=%u\n",
+        beforeKr,before,beforeType,bootstrap_port,registry,afterKr,after);
     /* launcher.c's exact mldr environment; the local-server flag stays absent. */
     if(setenv("__mldr_sockpath",sock,1) || setenv("__mldr_vchroot",prefix,1) ||
         setenv("__mldr_host_profile","experimental-darwin23",1) ||
