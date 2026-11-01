@@ -296,7 +296,8 @@ def check_foreign(rows, record, prefix, require, sha, ref, sources):
                 copy['lease_revalidated'] is True and copy['module_sha256'] == SOURCES['genuine_ca_output.m'] and
                 copy['fixture_sha256'] == sources['foreign_layer_fixture.m'] and
                 (copy['actual_bgra_sha256'], copy['owned_rgba_sha256']) == ORACLES[index] and copy['destination_rgba_sha256'] == ORACLES[index][1] and
-                copy['buffer'] == {'width': 32, 'height': 32, 'row_bytes': copy['buffer']['row_bytes'], 'data_size': copy['buffer']['data_size']},
+                (copy['buffer']['width'], copy['buffer']['height'], copy['buffer']['data_nonnull']) == (32, 32, 1) and
+                copy['render_display_name'] == baseline['render_display_name'] == 'LCD',
                 'foreign pass %d differs' % index)
     # Producer synchronize returned before the provider began hosting that pass.
     require(ready0['synchronize_return_ns'] < copy0['provider_synchronize_entry_ns'] and
