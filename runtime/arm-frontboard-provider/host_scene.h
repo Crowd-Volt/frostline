@@ -1,0 +1,60 @@
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <mach/message.h>
+
+NS_ASSUME_NONNULL_BEGIN
+/* Source candidate, NOT integrated. No library constructors are guessed here.
+ * The native owner supplies actual genuine host objects only after it has
+ * bound the actual host resource. This class supplies a genuine minimal
+ * legacy parameter factory, authenticated transport and finite host record.
+ */
+typedef BOOL (^CVHostResourceCheck)(id retainedResourceLease, audit_token_t child,
+    id genuineDisplayConfiguration, NSError * _Nullable * _Nullable error);
+
+@interface CVFrontBoardHostScene : NSObject
+/* Call after authenticating/loading the receipt-pinned framework closure.
+ * This implementation rehashes the actual mapped framework files. The child
+ * token must come from the existing independent kernel capture, never an RPC.
+ * ResourceCheck must verify the still-owned child PID/version, registered CA
+ * display/framebuffer generation and actual allocated framebuffer reservation
+ * for this child. It certifies a real host target reservation, not attachment
+ * of app layers (those arrive after scene creation). An offscreen snapshot
+ * result is not a registered display-resource reservation.
+ */
+- (nullable instancetype)initWithOwnedChildAuditToken:(audit_token_t)child
+                                  displayConfiguration:(id)configuration
+                                          resourceLease:(id)resourceLease
+                                        resourceCheck:(CVHostResourceCheck)resourceCheck
+                                             evidence:(void (^)(NSDictionary *record))evidence
+                                                error:(NSError * _Nullable * _Nullable)error;
+
+/* Minimal owned-host policy, not a claim of SpringBoard's production defaults.
+ * After resourceCheck verifies the real foreground grant, creates genuine
+ * FBSSceneIdentity/UIApplicationSceneSpecification/FBSMutableSceneParameters,
+ * sets the actual display/frame/foreground/nonoccluded host settings through
+ * the pinned FBSSceneSettings protocol, copies immutable parameters and binds.
+ * It leaves optional FBSceneClientProcess and transition payload unspecified.
+ */
+- (BOOL)bindMinimalLegacySceneWithHostIdentifier:(NSString *)identifier
+                                         error:(NSError * _Nullable * _Nullable)error;
+
+/* Supply a genuine FBSSceneIdentity and immutable FBSSceneParameters made by
+ * a fuller decoded legacy recipe. Settings must already represent
+ * the actual granted foreground host state and owned display. No setters on
+ * UIApplication, app windows or UIKit lifecycle delegates are used here.
+ * Must be called before connection activation; freezes one scene per child.
+ * A transition context is deliberately not fabricated or accepted yet.
+ */
+- (BOOL)bindInitialIdentity:(id)identity parameters:(id)parameters
+                     error:(NSError * _Nullable * _Nullable)error;
+
+/* Genuine accepted BSServiceConnection, unactivated and independently bound.
+ * Installs FBSWorkspaceServiceSpecification.interface and this target.
+ * Caller retains the listener, calls activate, retires admission before stop.
+ */
+- (BOOL)configureAcceptedConnection:(id)connection
+                             error:(NSError * _Nullable * _Nullable)error;
+- (NSDictionary *)snapshot;
+- (void)invalidate;
+@end
+NS_ASSUME_NONNULL_END

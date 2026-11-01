@@ -25,6 +25,13 @@ struct arm_uis_listener_inputs {
     mach_port_t (*copy_listener_port)(xpc_endpoint_t endpoint);
     void (*record_json)(void *owner, const char *bytes, size_t length);
     void *owner;
+    /* Optional same-domain workspace service; all-zero preserves UIS mode.
+     * Invoked with no listener monitor held. frontboard_owner is a retained
+     * Objective-C bridge object, additionally retained by this listener until
+     * deallocation so concurrent close cannot dangle an in-flight callback. */
+    int (*frontboard_configure)(void *, void *, const audit_token_t *);
+    void (*frontboard_close)(void *);
+    void *frontboard_owner;
 };
 
 /* Call after the actual provider bootstrap/CA endpoints are live, before the
@@ -36,6 +43,9 @@ struct arm_uis_listener_inputs {
 int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
                            void **owner_out, mach_port_t *send_right_out);
 void arm_uis_listener_stop(void *owner);
+/* Host-scene opt-in only: start defers UIKitServices until domain publication.
+ * Invoke after bootstrap admission and before provider_bridge_load/app exec. */
+int arm_uis_listener_load_uikit_services(void *owner);
 
 /* Pure capture helper for the existing registry's successfully decoded exact
  * routine-804 FrontBoard lookup. Pass the actual complete received buffer

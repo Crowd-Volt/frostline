@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -30,6 +31,9 @@
 #include "ca_display_info.h"
 #ifdef ARM_UIS_INITIALIZATION
 #include "../arm-uis-initialization/listener.h"
+#ifdef ARM_FRONTBOARD_PROVIDER
+#include "../arm-frontboard-provider/provider_bridge.h"
+#endif
 #endif
 extern mach_port_t bootstrap_port;
 extern xpc_object_t xpc_pipe_create_reply_from_port(mach_port_t);
@@ -56,6 +60,15 @@ static _Atomic long uis_actual_child;
 static _Atomic int uis_child_alive,uis_audit_state;
 static audit_token_t uis_expected_audit; /* immutable after release publication */
 static _Atomic unsigned uis_record_count;
+#ifdef ARM_FRONTBOARD_PROVIDER
+static int frontboard_provider_enabled, frontboard_framebuffer_fd=-1;
+static void *frontboard_provider_owner;
+static _Atomic uint64_t frontboard_resource_generation;
+static _Atomic int frontboard_resource_live, frontboard_self_init_refused;
+/* Exactly one allocation in this provider process. Generation 1 is assigned
+ * at registration; retirement makes it permanently unavailable, never reused. */
+static int frontboard_read_resource(void *unused,struct cv_provider_resource *out);
+#endif
 #endif
 /* The provider-owned out-of-line page: page-aligned vm_allocate region kept
  * by the sender (deallocate false on send), holding the verified binary
@@ -73,7 +86,11 @@ static void uis_record_json(void *unused,const char *bytes,size_t length) {
  (void)unused;
  if(!bytes||!length||length>8192)die("uis-evidence-size",EINVAL);
  unsigned index=atomic_fetch_add_explicit(&uis_record_count,1,memory_order_relaxed);
- if(index>=64)die("uis-evidence-bound",ENOSPC);
+ unsigned bound=64;
+#ifdef ARM_FRONTBOARD_PROVIDER
+ if(frontboard_provider_enabled)bound=160;
+#endif
+ if(index>=bound)die("uis-evidence-bound",ENOSPC);
  char path[96];snprintf(path,sizeof(path),"/frames/uis-initialization-%u.json",index);
  FILE *file=fopen(path,"wbx");if(!file)die("uis-evidence-open",errno);
  if(fwrite(bytes,1,length,file)!=length||fputc('\n',file)==EOF||fclose(file))die("uis-evidence-write",EIO);
@@ -93,6 +110,13 @@ void linux_display_child_exited(long child) {
  if(child!=atomic_load_explicit(&uis_actual_child,memory_order_acquire))die("uis-child-exit-owner",EINVAL);
  atomic_store_explicit(&uis_child_alive,0,memory_order_release);
  atomic_store_explicit(&uis_audit_state,2,memory_order_release);
+#ifdef ARM_FRONTBOARD_PROVIDER
+ if(frontboard_provider_enabled){
+  atomic_store_explicit(&frontboard_resource_live,0,memory_order_release);
+  atomic_store_explicit(&frontboard_resource_generation,0,memory_order_release);
+  bootstrap_admit_frontboard_observer(0);
+ }
+#endif
 }
 static int uis_read_owned_child_audit(void *unused,audit_token_t *out) {
  (void)unused;
@@ -106,6 +130,15 @@ static int uis_read_owned_child_audit(void *unused,audit_token_t *out) {
 static int uis_capture_child_audit(const void *bytes,size_t length,const struct bootstrap_lookup *request,
                                   uint32_t routine,unsigned bootstrap_index) {
  if(!uis_initialization||routine!=804||strcmp(request->name,"com.apple.frontboard.systemappservices"))return 0;
+#ifdef ARM_FRONTBOARD_PROVIDER
+ if(frontboard_provider_enabled){
+  audit_token_t self;
+  if(!arm_uis_capture_bootstrap_audit(bytes,length,routine,request->name,getpid(),&self)){
+   atomic_store_explicit(&frontboard_self_init_refused,1,memory_order_release);
+   return EACCES; /* Provider is never admitted as its own application. */
+  }
+ }
+#endif
  /* The raw child can reach exec before its parent gets scheduled. Wait only
   * for the real parent publication; never infer a PID or substitute a token. */
  for(unsigned i=0;i<1000&&!atomic_load_explicit(&uis_child_alive,memory_order_acquire);i++)usleep(1000);
@@ -152,11 +185,28 @@ static mach_port_t uis_copy_listener_port(xpc_endpoint_t endpoint) {
  uis_record_json(NULL,record,(size_t)n);return port;
 }
 void linux_display_finish(void) {
- if(!uis_listener_owner)return;
+#ifdef ARM_FRONTBOARD_PROVIDER
+ if(frontboard_provider_enabled){
+  bootstrap_admit_frontboard_observer(0);
+  atomic_store_explicit(&frontboard_resource_live,0,memory_order_release);
+  atomic_store_explicit(&frontboard_resource_generation,0,memory_order_release);
+ }
+#endif
+ if(!uis_listener_owner){
+#ifdef ARM_FRONTBOARD_PROVIDER
+  cv_provider_bridge_release(frontboard_provider_owner);frontboard_provider_owner=NULL;
+#endif
+  return;
+ }
  bootstrap_admit_frontboard_observer(0);
  atomic_store_explicit(&uis_child_alive,0,memory_order_release);
  atomic_store_explicit(&uis_audit_state,2,memory_order_release);
  arm_uis_listener_stop(uis_listener_owner);uis_listener_owner=NULL;
+#ifdef ARM_FRONTBOARD_PROVIDER
+ cv_provider_bridge_release(frontboard_provider_owner);frontboard_provider_owner=NULL;
+ /* Mapping and original fd intentionally retained until finite process exit,
+  * so an already executing resource check can never touch unmapped storage. */
+#endif
 }
 #endif
 /* The sim variant of MobileGestalt reads its geometry from these ordinary
@@ -676,6 +726,42 @@ static void *ca_main(void *unused) {
   raw.h.msgh_remote_port=MACH_PORT_NULL;mach_msg_destroy(&raw.h);
  }
 }
+#ifdef ARM_FRONTBOARD_PROVIDER
+static int frontboard_read_resource(void *unused,struct cv_provider_resource *out) {
+ (void)unused;
+ if(!out || !frontboard_provider_enabled || !atomic_load_explicit(&frontboard_resource_live,memory_order_acquire) ||
+    atomic_load_explicit(&frontboard_self_init_refused,memory_order_acquire))return ECANCELED;
+ uint64_t generation=atomic_load_explicit(&frontboard_resource_generation,memory_order_acquire);
+ mach_port_t workspace=atomic_load_explicit(&bootstrap_admitted_frontboard_observer,memory_order_acquire);
+ if(!generation || !workspace || !framebuffer || framebuffer==MAP_FAILED || frontboard_framebuffer_fd<0 ||
+    bootstrap_admitted_backboard!=display || bootstrap_admitted_carender!=ca ||
+    ca_mode_resource.display_id!=CA_DISPLAY_ID || ca_mode_resource.provider_pid!=(uint32_t)getpid() ||
+    ca_mode_resource.width!=width || ca_mode_resource.height!=height || ca_mode_resource.scale!=scale ||
+    !ca_mode_resource.modes_address || ca_mode_resource.modes_allocation_bytes<4096)return ESTALE;
+ struct stat st;
+ if(fstat(frontboard_framebuffer_fd,&st))return errno;
+ if(!S_ISREG(st.st_mode) || st.st_size!=(off_t)((size_t)width*height*4))return ESTALE;
+ /* All four rights are the existing owned receive/send pairs. */
+ mach_port_t rights[]={registry,display,ca,workspace};
+ for(unsigned i=0;i<4;i++){
+  mach_port_type_t type=0;kern_return_t kr=mach_port_type(mach_task_self(),rights[i],&type);
+  if(kr || !(type&MACH_PORT_TYPE_SEND) || (i<3 && !(type&MACH_PORT_TYPE_RECEIVE)))return ESTALE;
+ }
+ uint64_t actual_mode=0;memcpy(&actual_mode,(const void *)(uintptr_t)ca_mode_resource.modes_address,sizeof(actual_mode));
+ if(actual_mode!=ca_display_info_mode(width,height))return ESTALE;
+ *out=(struct cv_provider_resource){.framebuffer_fd=frontboard_framebuffer_fd,
+  .framebuffer_address=framebuffer,.framebuffer_bytes=(size_t)width*height*4,.row_bytes=(size_t)width*4,
+  .width=width,.height=height,.scale=scale,.display_id=ca_mode_resource.display_id,
+  .provider_pid=(uint32_t)getpid(),.generation=generation,.registry=registry,.bks=display,.ca=ca,.workspace=workspace,
+  .mode_address=(uintptr_t)ca_mode_resource.modes_address,.mode_allocation_bytes=ca_mode_resource.modes_allocation_bytes};
+ memcpy(out->display_uuid,ca_display_uuid,sizeof(out->display_uuid));
+ if(!atomic_load_explicit(&frontboard_resource_live,memory_order_acquire) ||
+    generation!=atomic_load_explicit(&frontboard_resource_generation,memory_order_acquire) ||
+    workspace!=atomic_load_explicit(&bootstrap_admitted_frontboard_observer,memory_order_acquire) ||
+    atomic_load_explicit(&frontboard_self_init_refused,memory_order_acquire))return ECANCELED;
+ return 0;
+}
+#endif
 static int registry_adopted;
 /* A receive right already installed as this task's bootstrap special port
  * before its libSystem initializers ran (see launcher.c). Adopting it keeps
@@ -700,6 +786,15 @@ int linux_display_start(const char *path) {
  int observe_frontboard=observe!=NULL;
  int listen_frontboard=listener!=NULL;
  int initialize_uis=uis!=NULL;
+ const char *host_scene=getenv("LINUX_DISPLAY_FRONTBOARD_HOST_SCENE");
+ int enable_host_scene=host_scene!=NULL;
+ if(enable_host_scene && (strcmp(host_scene,"1") || !initialize_uis ||
+    getenv("LINUX_UI_OBSERVER_DRIVE_LAUNCH")))return EINVAL;
+#if !defined(ARM_FRONTBOARD_PROVIDER) || !defined(ARM_UIS_INITIALIZATION)
+ if(enable_host_scene)return ENOTSUP;
+#else
+ frontboard_provider_enabled=enable_host_scene;
+#endif
  if((observe_frontboard&&strcmp(observe,"1"))||(listen_frontboard&&strcmp(listener,"1"))||
     (initialize_uis&&strcmp(uis,"1"))||observe_frontboard+listen_frontboard+initialize_uis>1)return EINVAL;
 #ifndef ARM_UIS_INITIALIZATION
@@ -711,10 +806,19 @@ int linux_display_start(const char *path) {
  if(observe_frontboard&&unsetenv("LINUX_DISPLAY_OBSERVE_FRONTBOARD"))return errno;
  if(listen_frontboard&&unsetenv("LINUX_DISPLAY_FRONTBOARD_LISTENER"))return errno;
  if(initialize_uis&&unsetenv("LINUX_DISPLAY_UIS_INITIALIZATION"))return errno;
+ if(enable_host_scene&&unsetenv("LINUX_DISPLAY_FRONTBOARD_HOST_SCENE"))return errno;
  int fd=open(path,O_RDWR|O_CREAT|O_EXCL,0600);if(fd<0)return errno;
  size_t bytes=(size_t)width*height*4;
  if(ftruncate(fd,bytes)){int e=errno;close(fd);return e;}
- framebuffer=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);close(fd);
+ framebuffer=mmap(NULL,bytes,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+#ifdef ARM_FRONTBOARD_PROVIDER
+ if(enable_host_scene && framebuffer!=MAP_FAILED){
+  if(fcntl(fd,F_SETFD,FD_CLOEXEC)){int e=errno;close(fd);return e;}
+  frontboard_framebuffer_fd=fd;
+ }else close(fd);
+#else
+ close(fd);
+#endif
  if(framebuffer==MAP_FAILED){framebuffer=NULL;return errno;}
  int rc=configure_simulator_screen();if(rc)return rc;
  if(!registry_adopted) {
@@ -758,12 +862,44 @@ int linux_display_start(const char *path) {
    .framebuffer_width=width,.framebuffer_height=height,.framebuffer_scale=scale,
    .fresh_provider_namespace=1,.read_owned_child_audit=uis_read_owned_child_audit,
    .copy_listener_port=uis_copy_listener_port,.record_json=uis_record_json,.owner=NULL};
+#ifdef ARM_FRONTBOARD_PROVIDER
+  if(enable_host_scene){
+   const char *keys[CV_IMAGE_COUNT]={"LINUX_DISPLAY_FB_BASEBOARD","LINUX_DISPLAY_UIS_BOARD_SERVICES",
+    "LINUX_DISPLAY_FB_FRONTBOARDSERVICES","LINUX_DISPLAY_FB_QUARTZCORE",
+    "LINUX_DISPLAY_UIS_UIKIT_SERVICES","LINUX_DISPLAY_FB_UIKITCORE"};
+   struct cv_provider_bridge_inputs bridge={.read_resource=frontboard_read_resource,
+    .read_owned_child_audit=uis_read_owned_child_audit,.record_json=uis_record_json,.owner=NULL};
+   for(unsigned i=0;i<CV_IMAGE_COUNT;i++)bridge.image_paths[i]=getenv(keys[i]);
+   rc=cv_provider_bridge_create(&bridge,&frontboard_provider_owner);if(rc)return rc;
+   /* Bridge copied all paths; do not mutate getenv storage before listener start. */
+   inputs.frontboard_configure=cv_provider_bridge_configure;
+   inputs.frontboard_close=cv_provider_bridge_close;inputs.frontboard_owner=frontboard_provider_owner;
+  }
+#endif
   mach_port_t port=MACH_PORT_NULL;
   rc=arm_uis_listener_start(&inputs,&uis_listener_owner,&port);
   int unset_failed=unsetenv("LINUX_DISPLAY_UIS_BOARD_SERVICES")||unsetenv("LINUX_DISPLAY_UIS_UIKIT_SERVICES");
-  if(rc)return rc;
+  if(rc){linux_display_finish();return rc;}
+#ifdef ARM_FRONTBOARD_PROVIDER
+  if(enable_host_scene){
+   const char *keys[]={"LINUX_DISPLAY_FB_BASEBOARD","LINUX_DISPLAY_FB_FRONTBOARDSERVICES",
+    "LINUX_DISPLAY_FB_QUARTZCORE","LINUX_DISPLAY_FB_UIKITCORE"};
+   for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++)if(unsetenv(keys[i]))unset_failed=1;
+  }
+#endif
   if(unset_failed){int error=errno;linux_display_finish();return error;}
   bootstrap_admit_frontboard_observer(port);
+#ifdef ARM_FRONTBOARD_PROVIDER
+  if(enable_host_scene){
+   atomic_store_explicit(&frontboard_resource_generation,1,memory_order_relaxed);
+   atomic_store_explicit(&frontboard_resource_live,1,memory_order_release);
+   /* UIS domain and CA/bootstrap are published BEFORE any explicit UIKitCore
+    * load. No listener monitor held; reentrant self-calls still fail audit. */
+   rc=arm_uis_listener_load_uikit_services(uis_listener_owner);
+   if(!rc)rc=cv_provider_bridge_load(frontboard_provider_owner);
+   if(rc){linux_display_finish();return rc;}
+  }
+#endif
   fprintf(stderr,"linux-display uis-initialization started real-port=%u scope=owned-child-configuration ui-qualified=0\n",port);
  }
 #endif

@@ -1,0 +1,274 @@
+#import "provider_bridge.h"
+#import "host_scene.h"
+#import <objc/runtime.h>
+#include <CommonCrypto/CommonDigest.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+@interface NSObject (CVProviderAPI)
++ (id)defaultContext;
++ (id)mainDisplay;
+- (id)displayConfiguration;
+- (unsigned int)displayId;
+- (id)name;
+- (CGRect)bounds;
+- (CGSize)pixelSize;
+@end
+@protocol CVProviderScale
+- (CGFloat)scale;
+@end
+static const char *const imageClasses[CV_IMAGE_COUNT] = {
+    "BSAuditToken", "BSServiceConnection", "FBSWorkspaceServiceSpecification",
+    "CADisplay", "UISDisplayContext", "UIApplicationSceneSettings"
+};
+static NSString *const imageHashes[CV_IMAGE_COUNT] = {
+    @"e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+    @"2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+    @"a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152",
+    @"674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51",
+    @"a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e",
+    @"f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295"
+};
+static NSError *bridgeError(int code, NSString *why) {
+    return [NSError errorWithDomain:@"org.ios-linux-lab.ProviderBridge" code:code
+                          userInfo:@{NSLocalizedDescriptionKey:why}];
+}
+static BOOL signature(id obj, SEL sel, const char *types) {
+    if (!obj || ![obj respondsToSelector:sel]) return NO;
+    NSMethodSignature *a=[obj methodSignatureForSelector:sel];
+    NSMethodSignature *b=[NSMethodSignature signatureWithObjCTypes:types];
+    if (!a || a.numberOfArguments!=b.numberOfArguments || strcmp(a.methodReturnType,b.methodReturnType)) return NO;
+    for (NSUInteger i=0;i<a.numberOfArguments;i++)
+        if (strcmp([a getArgumentTypeAtIndex:i],[b getArgumentTypeAtIndex:i])) return NO;
+    return YES;
+}
+static int hashFile(NSString *path, NSString *expected) {
+    int fd=open(path.fileSystemRepresentation,O_RDONLY);
+    if (fd<0) return errno;
+    struct stat st;
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode)) { int e=errno ?: EINVAL;close(fd);return e; }
+    CC_SHA256_CTX ctx; CC_SHA256_Init(&ctx);
+    unsigned char bytes[65536],digest[32];ssize_t n;
+    while ((n=read(fd,bytes,sizeof(bytes)))>0) CC_SHA256_Update(&ctx,bytes,(CC_LONG)n);
+    int e=n<0 ? errno : 0;close(fd);if(e)return e;
+    CC_SHA256_Final(digest,&ctx);
+    NSMutableString *hex=[NSMutableString stringWithCapacity:64];
+    for(unsigned i=0;i<sizeof(digest);i++)[hex appendFormat:@"%02x",digest[i]];
+    return [hex isEqual:expected] ? 0 : EACCES;
+}
+static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_provider_resource *b) {
+    /* Field comparisons avoid padding/indeterminate-byte comparisons. */
+    return a->framebuffer_fd==b->framebuffer_fd && a->framebuffer_address==b->framebuffer_address &&
+        a->framebuffer_bytes==b->framebuffer_bytes && a->row_bytes==b->row_bytes &&
+        a->width==b->width && a->height==b->height && a->scale==b->scale &&
+        a->display_id==b->display_id && a->provider_pid==b->provider_pid &&
+        a->generation==b->generation && a->registry==b->registry && a->bks==b->bks &&
+        a->ca==b->ca && a->workspace==b->workspace && a->mode_address==b->mode_address &&
+        a->mode_allocation_bytes==b->mode_allocation_bytes &&
+        !memcmp(a->display_uuid,b->display_uuid,sizeof(a->display_uuid));
+}
+
+@interface CVProviderLease : NSObject {
+@public
+    struct cv_provider_bridge_inputs inputs;
+    struct cv_provider_resource resource;
+    audit_token_t child;
+    NSString *sceneIdentifier;
+    int retainedFD;
+    dev_t device;
+    ino_t inode;
+}
+- (BOOL)validate:(audit_token_t)token display:(id)display error:(NSError **)error;
+@end
+@implementation CVProviderLease
+- (instancetype)init {self=[super init];if(self)retainedFD=-1;return self;}
+- (void)dealloc {if(retainedFD>=0)close(retainedFD);}
+- (BOOL)validate:(audit_token_t)token display:(id)display error:(NSError **)error {
+    struct cv_provider_resource now={0};audit_token_t independentlyRead={{0}};
+    int e=inputs.read_resource(inputs.owner,&now);
+    if (!e)e=inputs.read_owned_child_audit(inputs.owner,&independentlyRead);
+    struct stat held={0},original={0};
+    if (!e && (memcmp(&token,&child,sizeof(child)) || memcmp(&independentlyRead,&child,sizeof(child))))e=EACCES;
+    if (!e && (!sameResource(&now,&resource) || fstat(retainedFD,&held) ||
+               fstat(now.framebuffer_fd,&original) || held.st_dev!=device || held.st_ino!=inode ||
+               original.st_dev!=device || original.st_ino!=inode ||
+               held.st_size!=(off_t)resource.framebuffer_bytes || original.st_size!=held.st_size))e=ESTALE;
+    if (!e) {
+        Class ca=NSClassFromString(@"CADisplay"),uis=NSClassFromString(@"UISDisplayContext");
+        if (!signature(ca,@selector(mainDisplay),"@16@0:8") ||
+            !signature(uis,@selector(defaultContext),"@16@0:8"))e=EPROTO;
+        if (!e) {
+            id main=[ca mainDisplay],context=[uis defaultContext];
+            if (!signature(main,@selector(displayId),"I16@0:8") ||
+                !signature(main,@selector(name),"@16@0:8") ||
+                !signature(context,@selector(displayConfiguration),"@16@0:8") ||
+                !signature(display,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8") ||
+                !signature(display,@selector(pixelSize),"{CGSize=dd}16@0:8") ||
+                !signature(display,@selector(scale),"d16@0:8"))e=EPROTO;
+            if (!e && ([main displayId]!=resource.display_id || ![[main name] isEqual:@"LCD"] ||
+                ![[context displayConfiguration] isEqual:display] ||
+                !CGSizeEqualToSize([display pixelSize],CGSizeMake(resource.width,resource.height)) ||
+                !CGRectEqualToRect([display bounds],CGRectMake(0,0,resource.width/resource.scale,resource.height/resource.scale)) ||
+                [(id<CVProviderScale>)display scale]!=resource.scale))e=ENODEV;
+        }
+    }
+    /* Re-read after synchronous CADisplay/UIS producer callouts. The C owner
+     * cannot unmap/reuse its resources before process exit; expiry refuses. */
+    struct cv_provider_resource after={0};audit_token_t afterChild={{0}};
+    if (!e)e=inputs.read_resource(inputs.owner,&after);
+    if (!e)e=inputs.read_owned_child_audit(inputs.owner,&afterChild);
+    if (!e && (!sameResource(&after,&resource) || memcmp(&afterChild,&child,sizeof(child))))e=ESTALE;
+    if(e && error)*error=bridgeError(e,@"Owned framebuffer/CA generation, admission or full child audit lifetime changed.");
+    return e==0;
+}
+@end
+
+@interface CVProviderBridge : NSObject {
+@public
+    struct cv_provider_bridge_inputs inputs;
+    NSArray<NSString *> *paths;
+    CVFrontBoardHostScene *scene;
+    CVProviderLease *lease;
+    BOOL loaded,loading,claimed,closed;
+    unsigned events;
+}
+- (void)record:(NSDictionary *)details;
+- (int)load;
+- (int)configure:(id)connection child:(audit_token_t)child;
+- (void)close;
+@end
+@implementation CVProviderBridge
+- (void)record:(NSDictionary *)details {
+    @synchronized(self){if(events++>=80)return;}
+    NSMutableDictionary *r=[details mutableCopy];
+    [r addEntriesFromDictionary:@{@"scope":@"owned-provider-frontboard-bridge",@"ui_passed":@NO,
+        @"presentation_observed":@NO,@"actual_input":@NO}];
+    NSData *json=[NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingSortedKeys error:nil];
+    if(json && json.length<=8192)inputs.record_json(inputs.owner,json.bytes,json.length);
+}
+- (int)load {
+    @synchronized(self){if(closed||loaded||loading)return EBUSY;loading=YES;}
+    /* No listener/bridge monitor held during dlopen or producer calls. All
+     * six source files were prehashed before even the UIS listener started. */
+    struct cv_provider_resource resource={0};
+    int e=inputs.read_resource(inputs.owner,&resource);
+    for(unsigned i=0;!e && i<CV_IMAGE_COUNT;i++) {
+        e=hashFile(paths[i],imageHashes[i]);if(e)break;
+        void *handle=dlopen(paths[i].fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);
+        if(!handle){e=ENOENT;break;} /* ObjC images deliberately remain loaded. */
+        NSString *symbol=[@"OBJC_CLASS_$_" stringByAppendingString:@(imageClasses[i])];
+        Class cls=(__bridge Class)dlsym(handle,symbol.UTF8String);Dl_info info={0};
+        if(!cls || cls!=objc_getClass(imageClasses[i]) ||
+            !dladdr((__bridge const void *)cls,&info) || !info.dli_fname){e=EPROTO;break;}
+        NSString *mapped=@(info.dli_fname);
+        if(access(mapped.fileSystemRepresentation,R_OK) && [mapped hasPrefix:@"/"])
+            mapped=[@"/Volumes/SystemRoot" stringByAppendingString:mapped];
+        e=hashFile(mapped,imageHashes[i]);
+        if(!e)[self record:@{@"event":@"closure-image-authenticated",@"class":@(imageClasses[i]),
+            @"mapped_path":mapped,@"sha256":imageHashes[i]}];
+        /* display.c refuses a provider's self-lookup; do not relabel it as the
+         * future app or continue after a detected self-initialization failure. */
+        if(!e)e=inputs.read_resource(inputs.owner,&resource);
+    }
+    @synchronized(self){loading=NO;if(!e && !closed)loaded=YES;else if(!e)e=ECANCELED;}
+    [self record:@{@"event":e?@"closure-load-refused":@"closure-load-complete",@"errno":@(e)}];
+    return e;
+}
+- (int)configure:(id)connection child:(audit_token_t)child {
+    @synchronized(self){if(closed||!loaded||claimed)return EBUSY;claimed=YES;}
+    /* Failures consume this exclusive private launch; no second child,
+     * connection or fabricated RBS/process identity is allowed. */
+    CVProviderLease *candidate=[CVProviderLease new];candidate->inputs=inputs;candidate->child=child;
+    int e=inputs.read_resource(inputs.owner,&candidate->resource);
+    struct cv_provider_resource *r=&candidate->resource;
+    if(!e && (r->provider_pid!=(uint32_t)getpid() || r->framebuffer_fd<0 || !r->framebuffer_address ||
+        !r->generation || r->width!=320 || r->height!=640 || r->scale!=1 || r->display_id!=1 ||
+        r->row_bytes!=1280 || r->framebuffer_bytes!=819200 || !r->mode_address ||
+        r->mode_allocation_bytes<4096 || !MACH_PORT_VALID(r->workspace)))e=ENODEV;
+    struct stat st={0};
+    if(!e){candidate->retainedFD=dup(r->framebuffer_fd);if(candidate->retainedFD<0)e=errno;}
+    if(!e && fstat(candidate->retainedFD,&st))e=errno;
+    if(!e && (!S_ISREG(st.st_mode)||st.st_size!=(off_t)r->framebuffer_bytes))e=EINVAL;
+    candidate->device=st.st_dev;candidate->inode=st.st_ino;
+    /* This string identifies OUR scene record, never an Apple process. */
+    if(!e)candidate->sceneIdentifier=[NSString stringWithFormat:@"org.ios-linux-lab.host.%u.%llu.legacy",
+        r->provider_pid,(unsigned long long)r->generation];
+    id display=nil;
+    if(!e){
+        Class uis=NSClassFromString(@"UISDisplayContext");
+        if(!signature(uis,@selector(defaultContext),"@16@0:8"))e=EPROTO;
+        else {id context=[uis defaultContext];
+            if(!signature(context,@selector(displayConfiguration),"@16@0:8"))e=EPROTO;
+            else display=[context displayConfiguration];}
+    }
+    NSError *error=nil;
+    if(!e && ![candidate validate:child display:display error:&error])e=(int)(error.code ?: ENODEV);
+    __weak CVProviderBridge *weakSelf=self;
+    CVFrontBoardHostScene *target=nil;
+    if(!e)target=[[CVFrontBoardHostScene alloc] initWithOwnedChildAuditToken:child displayConfiguration:display
+        resourceLease:candidate resourceCheck:^BOOL(id value,audit_token_t token,id configuration,NSError **outError){
+            if(![value isKindOfClass:[CVProviderLease class]]){
+                if(outError)*outError=bridgeError(EINVAL,@"Wrong retained resource lease class.");return NO;}
+            return [(CVProviderLease *)value validate:token display:configuration error:outError];
+        } evidence:^(NSDictionary *record){[weakSelf record:record];} error:&error];
+    if(!e && (!target || ![target bindMinimalLegacySceneWithHostIdentifier:candidate->sceneIdentifier error:&error] ||
+        ![target configureAcceptedConnection:connection error:&error]))e=(int)(error.code ?: EPROTO);
+    @synchronized(self){if(!e && closed)e=ECANCELED;if(!e){scene=target;lease=candidate;}}
+    if(e)[target invalidate];
+    [self record:@{@"event":e?@"host-lease-refused":@"host-lease-reserved",@"errno":@(e),
+        @"reason":error.localizedDescription ?: [NSNull null],@"scene_identifier":candidate->sceneIdentifier ?: [NSNull null],
+        @"provider_pid":@(r->provider_pid),@"generation":@(r->generation),@"display_id":@(r->display_id),
+        @"framebuffer_fd":@(r->framebuffer_fd),@"retained_fd":@(candidate->retainedFD),
+        @"framebuffer_address":[NSString stringWithFormat:@"%p",r->framebuffer_address],
+        @"bytes":@(r->framebuffer_bytes),@"row_bytes":@(r->row_bytes),
+        @"child_pid":@(child.val[5]),@"child_pidversion":@(child.val[7]),
+        @"full_child_audit_revalidated":@(e==0),@"attachment_supported":@NO}];
+    return e;
+}
+- (void)close {
+    CVFrontBoardHostScene *target;
+    @synchronized(self){if(closed)return;closed=YES;loaded=NO;target=scene;scene=nil;lease=nil;}
+    [target invalidate];
+}
+@end
+
+int cv_provider_bridge_create(const struct cv_provider_bridge_inputs *in,void **out) {
+    if(!in||!out||!in->read_resource||!in->read_owned_child_audit||!in->record_json)return EINVAL;
+    *out=NULL;
+    @autoreleasepool {
+        NSMutableArray<NSString *> *paths=[NSMutableArray array];
+        for(unsigned i=0;i<CV_IMAGE_COUNT;i++){
+            const char *p=in->image_paths[i];
+            if(!p || p[0]!='/' || strnlen(p,4097)>4096)return EINVAL;
+            NSString *path=[NSString stringWithUTF8String:p];if(!path)return EINVAL;
+            int e=hashFile(path,imageHashes[i]);if(e)return e;[paths addObject:path];
+        }
+        CVProviderBridge *bridge=[CVProviderBridge new];bridge->inputs=*in;
+        memset(bridge->inputs.image_paths,0,sizeof(bridge->inputs.image_paths));
+        bridge->paths=[paths copy];
+        [bridge record:@{@"event":@"six-image-inputs-authenticated-before-listener-load"}];
+        *out=(__bridge_retained void *)bridge;return 0;
+    }
+}
+int cv_provider_bridge_load(void *opaque) {
+    if(!opaque)return EINVAL;
+    @autoreleasepool {CVProviderBridge *bridge=(__bridge CVProviderBridge *)opaque;
+        @try{return [bridge load];}@catch(NSException *exception){
+            [bridge record:@{@"event":@"closure-exception",@"name":exception.name}];[bridge close];return EPROTO;}}
+}
+int cv_provider_bridge_configure(void *opaque,void *connection,const audit_token_t *child) {
+    if(!opaque||!connection||!child)return EINVAL;
+    @autoreleasepool {CVProviderBridge *bridge=(__bridge CVProviderBridge *)opaque;
+        @try{return [bridge configure:(__bridge id)connection child:*child];}@catch(NSException *exception){
+            [bridge record:@{@"event":@"configure-exception",@"name":exception.name}];[bridge close];return EPROTO;}}
+}
+void cv_provider_bridge_close(void *opaque) {
+    if(opaque){@autoreleasepool { [(__bridge CVProviderBridge *)opaque close]; }}
+}
+void cv_provider_bridge_release(void *opaque) {
+    if(opaque){@autoreleasepool { CVProviderBridge *bridge=(__bridge_transfer CVProviderBridge *)opaque;[bridge close]; }}
+}

@@ -59,14 +59,17 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 
 @interface ArmUISOwnedListener : NSObject {
     struct arm_uis_listener_inputs _inputs;
-    id _registration, _listener, _activation, _endpoint;
+    NSString *_boardServicesPath, *_uikitServicesPath; /* Own deferred getenv-backed paths. */
+    id _registration, _listener, _sceneListener, _activation, _endpoint;
     ArmUISInitializationTarget *_target;
+    id _frontboardOwner; /* Keeps callback owner alive through all in-flight handlers and close. */
     mach_port_t _sendRight;
     unsigned _events;
-    BOOL _accepted, _closed;
+    BOOL _accepted, _accepting, _sceneAccepted, _sceneAccepting, _closed;
 }
 - (instancetype)initWithInputs:(const struct arm_uis_listener_inputs *)inputs;
 - (int)start;
+- (int)loadUIKitServices;
 - (mach_port_t)sendRight;
 - (void)close;
 @end
@@ -138,60 +141,91 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 
 - (instancetype)initWithInputs:(const struct arm_uis_listener_inputs *)inputs {
     self = [super init];
-    if (self) _inputs = *inputs;
+    if (self) {
+        _inputs = *inputs;
+        /* display.c removes these environment variables before the deferred
+         * UIKitServices load. Retain independent strings for the listener's
+         * entire lifetime rather than borrowing getenv storage across unsetenv. */
+        const char *board=inputs->board_services_path, *uikit=inputs->uikit_services_path;
+        if(board && board[0]=='/' && strnlen(board,4097)<=4096)
+            _boardServicesPath=[[NSString alloc] initWithUTF8String:board];
+        if(uikit && uikit[0]=='/' && strnlen(uikit,4097)<=4096)
+            _uikitServicesPath=[[NSString alloc] initWithUTF8String:uikit];
+        _inputs.board_services_path=_boardServicesPath.UTF8String;
+        _inputs.uikit_services_path=_uikitServicesPath.UTF8String;
+        _frontboardOwner=(__bridge id)inputs->frontboard_owner;
+    }
     return self;
 }
 
 - (void)record:(NSDictionary *)details {
-    @synchronized (self) {
-        if (_events++ >= 32) return;
-        NSMutableDictionary *record = [details mutableCopy];
-        [record addEntriesFromDictionary:@{@"scope": @"owned-anonymous-bs-ui-initialization",
-            @"ui_passed": @NO, @"actual_input": @NO, @"foreground_assertion_created": @NO,
-            @"rbs_application_identity_created": @NO}];
-        NSData *json = [NSJSONSerialization dataWithJSONObject:record options:NSJSONWritingSortedKeys error:nil];
-        if (json && json.length <= 8192) _inputs.record_json(_inputs.owner, json.bytes, json.length);
+    @synchronized(self) { if (_events++>=32) return; }
+    NSMutableDictionary *record=[details mutableCopy];
+    [record addEntriesFromDictionary:@{@"scope":@"owned-anonymous-bs-ui-initialization",
+        @"ui_passed":@NO,@"actual_input":@NO,@"foreground_assertion_created":@NO,
+        @"rbs_application_identity_created":@NO}];
+    NSData *json=[NSJSONSerialization dataWithJSONObject:record options:NSJSONWritingSortedKeys error:nil];
+    if(json && json.length<=8192)_inputs.record_json(_inputs.owner,json.bytes,json.length);
+}
+- (void)acceptedConnection:(id)connection {
+    BOOL reserved=NO;
+    @synchronized(self) { if(!_closed && !_accepted && !_accepting){_accepting=YES;reserved=YES;} }
+    if(!reserved){[connection invalidate];return;}
+    audit_token_t expected={{0}};
+    int status=_inputs.read_owned_child_audit(_inputs.owner,&expected);
+    NSError *error=nil;ArmUISInitializationTarget *target=nil;
+    __weak ArmUISOwnedListener *weakSelf=self;
+    /* Context producers/configuration/activation can synchronously call back
+     * into the same listener. No @synchronized spans these callouts. */
+    @try {
+        if(!status)target=[[ArmUISInitializationTarget alloc] initWithOwnedChildAuditToken:expected
+            framebufferPixels:CGSizeMake(_inputs.framebuffer_width,_inputs.framebuffer_height)
+            scale:_inputs.framebuffer_scale freshProviderNamespace:YES
+            evidence:^(NSDictionary *r){[weakSelf record:r];} error:&error];
+        if(!status && (!target || ![target configureAcceptedConnection:connection error:&error]))status=EPROTO;
+    } @catch(NSException *exception) {status=EPROTO;[self record:@{@"event":@"uis-configuration-exception",@"name":exception.name}];}
+    @synchronized(self) {
+        _accepting=NO;if(!status && _closed)status=ECANCELED;
+        if(!status){_target=target;_accepted=YES;}
     }
+    if(status){
+        NSMutableDictionary *r=[@{@"event":@"connection-refused",@"errno":@(status),
+            @"reason":error.localizedDescription ?: @"independent-child-or-context-unavailable"} mutableCopy];
+        id observation=error.userInfo[@"ArmUISDisplayObservation"];if(observation)r[@"display_observation"]=observation;
+        [self record:r];[target invalidate];[connection invalidate];
+        /* A UIKit self-initialization/context failure in this exclusive opt-in
+         * poisons the bridge; never continue by admitting the provider as app. */
+        if(_inputs.frontboard_close)_inputs.frontboard_close(_inputs.frontboard_owner);
+        return;
+    }
+    [connection activate];
+    [self record:@{@"event":@"owned-bs-connection-activated",@"semantic_scope":@"initialization-configuration-only"}];
+}
+- (void)acceptedSceneConnection:(id)connection {
+    BOOL reserved=NO;
+    @synchronized(self) {if(!_closed && !_sceneAccepted && !_sceneAccepting && _inputs.frontboard_configure){_sceneAccepting=YES;reserved=YES;}}
+    if(!reserved){[connection invalidate];return;}
+    audit_token_t child={{0}};int status=_inputs.read_owned_child_audit(_inputs.owner,&child);
+    if(!status)status=_inputs.frontboard_configure(_inputs.frontboard_owner,(__bridge void *)connection,&child);
+    @synchronized(self) {
+        _sceneAccepting=NO;if(!status && _closed)status=ECANCELED;
+        if(!status)_sceneAccepted=YES;
+    }
+    if(status){
+        [self record:@{@"event":@"scene-connection-refused",@"errno":@(status)}];[connection invalidate];
+        if(_inputs.frontboard_close)_inputs.frontboard_close(_inputs.frontboard_owner);
+        return;
+    }
+    [connection activate];
+    [self record:@{@"event":@"scene-connection-activated",@"scene_created":@NO}];
 }
 
-- (void)acceptedConnection:(id)connection {
-    @synchronized (self) {
-        if (_closed || _accepted) {
-            [self record:@{@"event": @"connection-refused", @"reason": @"one-owned-child-bound"}];
-            [connection invalidate];
-            return;
-        }
-        audit_token_t expected;
-        memset(&expected, 0, sizeof(expected));
-        int status = _inputs.read_owned_child_audit(_inputs.owner, &expected);
-        if (status) {
-            [self record:@{@"event": @"connection-refused", @"reason": @"independent-kernel-audit-unavailable", @"error": @(status)}];
-            [connection invalidate];
-            return;
-        }
-        __weak ArmUISOwnedListener *weakSelf = self;
-        NSError *error = nil;
-        ArmUISInitializationTarget *target = [[ArmUISInitializationTarget alloc]
-            initWithOwnedChildAuditToken:expected
-            framebufferPixels:CGSizeMake(_inputs.framebuffer_width, _inputs.framebuffer_height)
-            scale:_inputs.framebuffer_scale freshProviderNamespace:YES
-            evidence:^(NSDictionary *record) { [weakSelf record:record]; } error:&error];
-        if (!target || ![target configureAcceptedConnection:connection error:&error]) {
-            NSMutableDictionary *refusal = [@{@"event": @"connection-refused", @"reason": error.localizedDescription ?: @"genuine-context-or-connection-unavailable"} mutableCopy];
-            id observation = error.userInfo[@"ArmUISDisplayObservation"];
-            if ([observation isKindOfClass:[NSDictionary class]]) refusal[@"display_observation"] = observation;
-            [self record:refusal];
-            [target invalidate];
-            [connection invalidate];
-            return;
-        }
-        _target = target;
-        _accepted = YES;
-        /* Genuine BS activation processes the actual connect/child/proxy
-         * messages and invokes our target through its own secure coder. */
-        [connection activate];
-        [self record:@{@"event": @"owned-bs-connection-activated", @"semantic_scope": @"initialization-configuration-only"}];
-    }
+- (int)loadUIKitServices {
+    return [self loadPinnedFramework:_inputs.uikit_services_path
+        digest:@"a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e"
+        class:"UISApplicationInitializationContext"
+        selector:@selector(initWithMainDisplayContext:launchDisplayContext:deviceContext:persistedSceneIdentifiers:supportAppSceneRequests:)
+        classMethod:NO offset:0x13920];
 }
 
 - (int)start {
@@ -200,20 +234,20 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         class:"BSServiceConnectionListener" selector:@selector(listenerWithConfiguration:handler:)
         classMethod:YES offset:0x46cac];
     if (status) return status;
-    status = [self loadPinnedFramework:_inputs.uikit_services_path
-        digest:@"a06f3f3e1d34bdfc48c962ff0142a08255b9367042ae9a331e84d19d19a7f24e"
-        class:"UISApplicationInitializationContext"
-        selector:@selector(initWithMainDisplayContext:launchDisplayContext:deviceContext:persistedSceneIdentifiers:supportAppSceneRequests:)
-        classMethod:NO offset:0x13920];
-    if (status) return status;
+    /* Host-scene mode defers even UIKitServices until the SAME domain's
+     * endpoint is published by display.c. No UIKit-dependent load may race
+     * its own bootstrap/UIS producer. UIS-only mode keeps its old order. */
+    if(!_inputs.frontboard_configure){status=[self loadUIKitServices];if(status)return status;}
     Class configurationClass = NSClassFromString(@"BSServicesConfiguration");
     Class listenerClass = NSClassFromString(@"BSServiceConnectionListener");
     Class listenerConfigurationClass = NSClassFromString(@"BSServiceConnectionListenerConfiguration");
     if (!configurationClass || !listenerClass || !listenerConfigurationClass) return ENOSYS;
     NSString *domain = @"org.ios-linux-lab.owned-ui-initialization";
     NSString *service = @"com.apple.uis.applicationSupportService";
+    NSMutableDictionary *services=[@{service:@{}} mutableCopy];
+    if(_inputs.frontboard_configure)services[@"com.apple.frontboard.workspace-service"]=@{};
     NSDictionary *plist = @{domain: @{@"Start": @"ManualSession", @"Multiplexing": @"Default",
-                                      @"Services": @{service: @{}}}};
+                                      @"Services": services}};
     _registration = [configurationClass registerDynamicDomainsFromPlist:plist];
     if (!_registration) return EPROTO;
     id configuration = [listenerConfigurationClass configurationWithDomain:domain service:service];
@@ -232,6 +266,15 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
      * BSServiceDomain._activate enforces its service registrations. Retain
      * both genuine tokens so neither registration nor session ends early. */
     [_listener activate];
+    if(_inputs.frontboard_configure){
+        id config=[listenerConfigurationClass configurationWithDomain:domain service:@"com.apple.frontboard.workspace-service"];
+        if(!config)return EPROTO;
+        _sceneListener=[listenerClass listenerWithConfiguration:config handler:^(id connection){
+            ArmUISOwnedListener *owner=weakSelf;
+            if(owner)[owner acceptedSceneConnection:connection];else [connection invalidate];
+        }];
+        if(!_sceneListener)return EPROTO;[_sceneListener activate];
+    }
     _activation = [configurationClass activateManualDomain:domain];
     if (!_activation) return EPROTO;
     _endpoint = [_listener endpoint];
@@ -260,17 +303,19 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 - (mach_port_t)sendRight { return _sendRight; }
 
 - (void)close {
-    @synchronized (self) {
-        if (_closed) return;
-        _closed = YES;
-        [_target invalidate];
-        [_listener invalidate];
-        [_activation invalidate];
-        [_registration invalidate];
-        if (MACH_PORT_VALID(_sendRight)) mach_port_deallocate(mach_task_self(), _sendRight);
-        _sendRight = MACH_PORT_NULL;
-        _target = nil; _listener = nil; _activation = nil; _registration = nil; _endpoint = nil;
+    ArmUISInitializationTarget *target;id listener,sceneListener,activation,registration;
+    __attribute__((objc_precise_lifetime)) id endpoint;mach_port_t port;
+    @synchronized(self){
+        if(_closed)return;_closed=YES;
+        target=_target;listener=_listener;sceneListener=_sceneListener;activation=_activation;registration=_registration;
+        endpoint=_endpoint;port=_sendRight;
+        _target=nil;_listener=nil;_sceneListener=nil;_activation=nil;_registration=nil;_endpoint=nil;_sendRight=MACH_PORT_NULL;
     }
+    [target invalidate];
+    if(_inputs.frontboard_close)_inputs.frontboard_close(_inputs.frontboard_owner);
+    [sceneListener invalidate];[listener invalidate];[activation invalidate];[registration invalidate];
+    if(MACH_PORT_VALID(port))mach_port_deallocate(mach_task_self(),port);
+    (void)endpoint; /* Keep endpoint alive through listener invalidation. */
 }
 
 @end
@@ -282,6 +327,8 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
         !inputs->framebuffer_height || !inputs->framebuffer_scale ||
         !inputs->fresh_provider_namespace || !inputs->read_owned_child_audit ||
         !inputs->copy_listener_port || !inputs->record_json) return EINVAL;
+    if((inputs->frontboard_configure || inputs->frontboard_close || inputs->frontboard_owner) &&
+       (!inputs->frontboard_configure || !inputs->frontboard_close || !inputs->frontboard_owner))return EINVAL;
     *owner_out = NULL; *send_right_out = MACH_PORT_NULL;
     @autoreleasepool {
         ArmUISOwnedListener *owner = [[ArmUISOwnedListener alloc] initWithInputs:inputs];
@@ -303,5 +350,16 @@ void arm_uis_listener_stop(void *opaque) {
     @autoreleasepool {
         ArmUISOwnedListener *owner = (__bridge_transfer ArmUISOwnedListener *)opaque;
         [owner close];
+    }
+}
+
+/* Called only after the existing bootstrap name points at this same-domain
+ * endpoint. No monitor held while loading an image that may call back. */
+int arm_uis_listener_load_uikit_services(void *opaque) {
+    if(!opaque)return EINVAL;
+    @autoreleasepool {
+        ArmUISOwnedListener *owner=(__bridge ArmUISOwnedListener *)opaque;
+        @try{return [owner loadUIKitServices];}
+        @catch(NSException *exception){[owner record:@{@"event":@"uis-load-exception",@"name":exception.name}];return EPROTO;}
     }
 }
