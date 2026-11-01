@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <mach/message.h>
+#import "cv_client_settings_consumer.h"
 
 NS_ASSUME_NONNULL_BEGIN
 /* Source candidate, NOT integrated. No library constructors are guessed here.
@@ -56,6 +57,21 @@ typedef BOOL (^CVHostResourceCheck)(id retainedResourceLease, audit_token_t chil
  */
 - (BOOL)configureAcceptedConnection:(id)connection
                              error:(NSError * _Nullable * _Nullable)error;
+/* Opt-in first-frame consumer (default OFF: without one, the one-diff
+ * diagnostic bound and every record are unchanged). Install once, before
+ * configureAcceptedConnection. It is called synchronously on the BS queue,
+ * outside the host monitor, only for a diff that passed the full caller audit,
+ * the identity check and the resource check, and whose genuine settings were
+ * applied; it receives that diff's full-width FBSSceneLayer records in their
+ * original order (index = ordinal) and the bound child. YES = one genuine frame
+ * was copied to the owned display. NO + EAGAIN/ENODATA (no changed nonblank
+ * genuine output) lets a LATER valid diff attempt again, within a fixed attempt
+ * bound; any other error ends attempts. It never alters the diff's transport
+ * refusal: the BS reply/no-reply semantics and ENOTSUP (no attachment ACK) stay. */
+typedef BOOL (^CVHostFirstFrameConsumer)(const CVSceneLayerRecord *records, NSUInteger count,
+    audit_token_t child, NSError * _Nullable * _Nullable error);
+- (BOOL)setFirstFrameConsumer:(CVHostFirstFrameConsumer)consumer
+                        error:(NSError * _Nullable * _Nullable)error;
 - (NSDictionary *)snapshot;
 /* Read-only HID binding for the ONE created scene of this exact child: copies
  * of the frozen identity's genuine identifier/internalWorkspaceIdentifier and

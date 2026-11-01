@@ -57,6 +57,9 @@
 - (id)internalWorkspaceIdentifier;
 - (id)hardwareIdentifier;
 - (id)stringRepresentation;
+- (id)layers;
+- (BOOL)isCAContextLayer;
+- (BOOL)isKeyboardLayer;
 + (id)tokenWithHostEndpoint:(id)endpoint workspace:(id)workspace identifier:(id)identifier;
 @end
 @protocol CVPinnedDisplayScale
@@ -105,6 +108,20 @@
 @end
 
 _Static_assert(sizeof(audit_token_t)==32, "full eight-word kernel token");
+/* Opt-in first-frame attempts: Off unless a consumer is installed. Only a later
+ * VALID diff can re-attempt, and only after EAGAIN/ENODATA, within this bound. */
+enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameCopied, CVFirstFrameEnded };
+#define CV_FIRST_FRAME_MAX_ATTEMPTS 4
+#define CV_FIRST_FRAME_MAX_LAYERS 8
+static NSString *firstFrameStateName(int state) {
+    switch (state) {
+    case CVFirstFramePending: return @"pending";
+    case CVFirstFrameInFlight: return @"in-flight";
+    case CVFirstFrameCopied: return @"copied";
+    case CVFirstFrameEnded: return @"ended";
+    default: return @"off";
+    }
+}
 static NSError *fail(NSInteger code, NSString *reason) {
     return [NSError errorWithDomain:@"org.ios-linux-lab.FrontBoardHostScene"
         code:code userInfo:@{NSLocalizedDescriptionKey:reason}];
@@ -360,6 +377,10 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     NSData *_audit;
     id _display, _caDisplay, _uisDisplay, _lease, _identity, _parameters, _connection, _queue, _clientSettings;
     NSDictionary *_incoming;
+    CVHostFirstFrameConsumer _firstFrameConsumer;
+    NSUInteger _firstFrameAttempts;
+    int _firstFrameState;
+    CVSceneLayerRecord _firstFrameTuple; /* immutable after the first attempt */
     CVHostResourceCheck _check;
     void (^_evidence)(NSDictionary *);
     NSString *_phase;
@@ -627,13 +648,51 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     NSError *error=[self liveCallError:callError] ?: fail(ENOTSUP,@"Operation unsupported by the finite legacy host.");
     [self record:@{@"event":@"operation-refused",@"selector":NSStringFromSelector(selector),@"error":error.localizedDescription}];return error;
 }
+/* The first-frame API needs ONE viewport CA layer; CVSceneLayerRecord carries
+ * no kind. Read it from the same genuine retained settings: exactly one
+ * FBSSceneLayer whose pinned type getter (FrontBoardServices a24a988d) says CA
+ * context and not keyboard. The host scene frame is the display viewport
+ * (0,0,320x640 at scale 1, enforced at bind). Called under the host monitor. */
+- (NSError *)singleContextLayerError {
+    if (!methodOrigin("FBSSceneLayer",@selector(isCAContextLayer),NO,0x4ea98) ||
+        !methodOrigin("FBSSceneLayer",@selector(isKeyboardLayer),NO,0x4eaa8) ||
+        !signature(_clientSettings,@selector(layers),"@16@0:8")) return fail(EPROTO,@"Pinned scene-layer kind ABI differs.");
+    id layers=[_clientSettings layers];
+    if (![layers isKindOfClass:[NSOrderedSet class]] || [layers count]!=1)
+        return fail(ENOTSUP,@"First-frame scope is exactly one scene layer.");
+    id layer=[layers firstObject];
+    if (![layer isKindOfClass:NSClassFromString(@"FBSSceneLayer")] ||
+        !signature(layer,@selector(isCAContextLayer),"B16@0:8") || !signature(layer,@selector(isKeyboardLayer),"B16@0:8"))
+        return fail(EPROTO,@"Scene layer is not a pinned FBSSceneLayer.");
+    if (![layer isCAContextLayer] || [layer isKeyboardLayer])
+        return fail(ENOTSUP,@"First-frame scope is one non-keyboard CA-context layer.");
+    return nil;
+}
+static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord *b) {
+    /* Field comparison (struct padding is indeterminate). */
+    return a->context_id==b->context_id && a->render_id==b->render_id && a->level==b->level;
+}
+- (BOOL)setFirstFrameConsumer:(CVHostFirstFrameConsumer)consumer error:(NSError **)error {
+    @synchronized(self) {
+        if (!consumer || _closed || _connection || _firstFrameConsumer) {
+            if(error)*error=fail(EBUSY,@"Install one first-frame consumer before connection configuration.");return NO;
+        }
+        _firstFrameConsumer=[consumer copy]; _firstFrameState=CVFirstFramePending;
+        [self record:@{@"event":@"first-frame-consumer-installed",@"max_attempts":@(CV_FIRST_FRAME_MAX_ATTEMPTS),
+            @"max_layers":@(CV_FIRST_FRAME_MAX_LAYERS),@"attachment_supported":@NO}];
+        return YES;
+    }
+}
 - (NSError *)settingsDiffForIdentity:(id)identity diff:(id)diff callError:(NSError *)callError {
-    NSError *e=nil;
+    NSError *e=nil; CVHostFirstFrameConsumer consumer=nil; audit_token_t child={{0}};
+    CVSceneLayerRecord records[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger count=0, attempt=0;
     @synchronized(self) {
         e=[self liveCallError:callError];
         if (!e && (!_createSent || ![identity isKindOfClass:NSClassFromString(@"FBSSceneIdentity")] || ![identity isEqual:_identity]))
             e=fail(EACCES,@"Settings identity differs from the one host-assigned scene.");
-        if (!e && _diffObserved)e=fail(ENOTSUP,@"First-diff diagnostic bound reached; attachment remains unsupported.");
+        /* Without a consumer (_firstFrameState Off) this is the unchanged one-diff bound. */
+        BOOL retry=_firstFrameState==CVFirstFramePending && _firstFrameAttempts>0;
+        if (!e && _diffObserved && !retry)e=fail(ENOTSUP,@"First-diff diagnostic bound reached; attachment remains unsupported.");
         if (!e) {
             _diffObserved=YES;
             /* ARC's writeback slot is autoreleasing. Never pass &_clientSettings. */
@@ -644,9 +703,57 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
                 [self record:@{@"event":@"client-settings-diff-applied",@"settings_retained":@YES,
                     @"layers":layers ?: [NSNull null],@"layer_read_error":e.localizedDescription ?: [NSNull null],
                     @"attachment_supported":@NO,@"presentation_observed":@NO}];
+                if (!e && _firstFrameState==CVFirstFramePending) {
+                    /* Event-driven only: this call is admitted by THIS accepted diff.
+                     * A retry must carry the same immutable tuple; any change ends it. */
+                    NSError *copyError=[self singleContextLayerError];
+                    if (!copyError && (!CVClientSettingsCopyLayerRecords(_clientSettings,records,CV_FIRST_FRAME_MAX_LAYERS,&count,&copyError) || count!=1))
+                        copyError=copyError ?: fail(ENOTSUP,@"First-frame scope is exactly one scene layer.");
+                    if (!copyError && _firstFrameAttempts && !sameLayerTuple(&records[0],&_firstFrameTuple))
+                        copyError=fail(ESTALE,@"Scene-layer tuple changed after a pending first frame; attempts end.");
+                    if (!copyError) {
+                        if (!_firstFrameAttempts) _firstFrameTuple=records[0];
+                        consumer=_firstFrameConsumer; child=_child; attempt=++_firstFrameAttempts;
+                        _firstFrameState=CVFirstFrameInFlight;
+                    } else {
+                        _firstFrameState=CVFirstFrameEnded;
+                        [self record:@{@"event":@"first-frame-not-attempted",@"errno":@(copyError.code),
+                            @"error":copyError.localizedDescription ?: [NSNull null]}];
+                    }
+                }
             }
         }
-        if (!e)e=fail(ENOTSUP,@"Client settings retained; no real layer attachment/presentation consumer exists.");
+        if (!consumer) {
+            if (!e)e=fail(ENOTSUP,@"Client settings retained; no real layer attachment/presentation consumer exists.");
+            [self record:@{@"event":@"client-settings-resource-action-refused",@"errno":@(e.code),@"error":e.localizedDescription}];
+            return e;
+        }
+    }
+    /* Outside the monitor, like the handshake callouts: the consumer validates
+     * the owner lease itself and copies at most once. Exceptions end attempts. */
+    NSError *frameError=nil; BOOL copied=NO;
+    @try { copied=consumer(records,count,child,&frameError); }
+    @catch(NSException *exception) { copied=NO; frameError=fail(EPROTO,exception.name ?: @"NSException"); }
+    @synchronized(self) {
+        NSError *resourceError=nil;
+        BOOL live=[self liveCallError:nil]==nil && [self resources:&resourceError];
+        NSInteger code=copied ? 0 : (frameError.code ?: EPROTO);
+        if (!live) _firstFrameState=CVFirstFrameEnded;
+        else if (copied) _firstFrameState=CVFirstFrameCopied;
+        else if ((code==EAGAIN || code==ENODATA) && _firstFrameAttempts<CV_FIRST_FRAME_MAX_ATTEMPTS) _firstFrameState=CVFirstFramePending;
+        else _firstFrameState=CVFirstFrameEnded;
+        NSMutableArray *rows=[NSMutableArray arrayWithCapacity:count];
+        for (NSUInteger i=0;i<count;i++) [rows addObject:@{@"ordinal":@(i),@"context":@(records[i].context_id),
+            @"render_id":[NSString stringWithFormat:@"%llu",(unsigned long long)records[i].render_id],@"level":@(records[i].level)}];
+        [self record:@{@"event":@"first-frame-attempt",@"attempt":@(attempt),@"layers":rows,@"copied":@(copied),
+            @"frame_errno":@(code),@"frame_error":copied ? [NSNull null] : (frameError.localizedDescription ?: [NSNull null]),
+            @"resource_live_after":@(live),@"resource_error":resourceError.localizedDescription ?: [NSNull null],
+            @"state":firstFrameStateName(_firstFrameState),@"render_id_is_seed":@NO,@"context_ownership_proven":@NO,
+            @"attachment_supported":@NO,@"presentation_observed":@NO}];
+        /* The transport refusal is unchanged in kind: ENOTSUP, never an attachment ACK. */
+        e=fail(ENOTSUP,copied && live ?
+            @"One genuine frame copied to the owned display; scene attachment/presentation remain unsupported." :
+            @"Client settings retained; no real layer attachment/presentation consumer exists.");
         [self record:@{@"event":@"client-settings-resource-action-refused",@"errno":@(e.code),@"error":e.localizedDescription}];
     }
     return e;
@@ -812,7 +919,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
         id connection=_connection; _connection=nil;
         if (signature(connection,@selector(invalidate),"v16@0:8")) [connection invalidate];
         [self record:@{@"event":@"host-invalidated"}];
-        _incoming=nil;_clientSettings=nil;_parameters=nil;_identity=nil;_display=nil;_caDisplay=nil;_uisDisplay=nil;_queue=nil;_lease=nil;_check=nil;
+        _incoming=nil;_firstFrameConsumer=nil;_clientSettings=nil;_parameters=nil;_identity=nil;_display=nil;_caDisplay=nil;_uisDisplay=nil;_queue=nil;_lease=nil;_check=nil;
     }
 }
 @end

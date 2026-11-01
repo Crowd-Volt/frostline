@@ -50,6 +50,11 @@
 #endif
 #endif
 #endif
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+#if !defined(ARM_GENUINE_CA) || !defined(ARM_FRONTBOARD_PROVIDER) || !defined(ARM_UIS_INITIALIZATION)
+#error "the first-frame lease needs the genuine CA server, the host scene and the full child audit"
+#endif
+#endif
 extern mach_port_t bootstrap_port;
 extern xpc_object_t xpc_pipe_create_reply_from_port(mach_port_t);
 extern int xpc_pipe_routine_reply(xpc_object_t);
@@ -102,6 +107,16 @@ static struct cv_gca_startup_result genuine_ca;
 #endif
 static _Atomic uint64_t frontboard_resource_generation;
 static _Atomic int frontboard_resource_live, frontboard_self_init_refused;
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+/* Lease and retirement share this lock: a copy into the framebuffer and the
+ * retirement of its generation never overlap. File identity is captured at
+ * mmap time; the mapping and fd are never unmapped/closed before exit. */
+static pthread_mutex_t frontboard_lease_lock=PTHREAD_MUTEX_INITIALIZER;
+static dev_t frontboard_framebuffer_dev;
+static ino_t frontboard_framebuffer_ino;
+static int frontboard_with_lease(void *unused,const struct cv_provider_resource *expected,const audit_token_t *child,
+ int (*copy)(void *,const struct cv_provider_resource *),void *context);
+#endif
 /* Exactly one allocation in this provider process. Generation 1 is assigned
  * at registration; retirement makes it permanently unavailable, never reused. */
 static int frontboard_read_resource(void *unused,struct cv_provider_resource *out);
@@ -156,8 +171,14 @@ void linux_display_child_exited(long child) {
 #endif
 #ifdef ARM_FRONTBOARD_PROVIDER
  if(frontboard_provider_enabled){
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+  pthread_mutex_lock(&frontboard_lease_lock);
+#endif
   atomic_store_explicit(&frontboard_resource_live,0,memory_order_release);
   atomic_store_explicit(&frontboard_resource_generation,0,memory_order_release);
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+  pthread_mutex_unlock(&frontboard_lease_lock);
+#endif
   bootstrap_admit_frontboard_observer(0);
  }
 #endif
@@ -239,8 +260,14 @@ void linux_display_finish(void) {
 #ifdef ARM_FRONTBOARD_PROVIDER
  if(frontboard_provider_enabled){
   bootstrap_admit_frontboard_observer(0);
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+  pthread_mutex_lock(&frontboard_lease_lock);
+#endif
   atomic_store_explicit(&frontboard_resource_live,0,memory_order_release);
   atomic_store_explicit(&frontboard_resource_generation,0,memory_order_release);
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+  pthread_mutex_unlock(&frontboard_lease_lock);
+#endif
  }
 #endif
  if(!uis_listener_owner){
@@ -846,6 +873,88 @@ static int frontboard_read_resource(void *unused,struct cv_provider_resource *ou
     atomic_load_explicit(&frontboard_self_init_refused,memory_order_acquire))return ECANCELED;
  return 0;
 }
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+static int frontboard_same_resource(const struct cv_provider_resource *a,const struct cv_provider_resource *b) {
+ /* Field comparisons: no padding bytes compared. */
+ return a->framebuffer_fd==b->framebuffer_fd && a->framebuffer_address==b->framebuffer_address &&
+  a->framebuffer_bytes==b->framebuffer_bytes && a->row_bytes==b->row_bytes && a->width==b->width &&
+  a->height==b->height && a->scale==b->scale && a->display_id==b->display_id &&
+  a->provider_pid==b->provider_pid && a->generation==b->generation && a->registry==b->registry &&
+  a->bks==b->bks && a->ca==b->ca && a->workspace==b->workspace && a->mode_address==b->mode_address &&
+  a->mode_allocation_bytes==b->mode_allocation_bytes &&
+  !memcmp(a->display_uuid,b->display_uuid,sizeof(a->display_uuid)) &&
+  a->genuine_ca_server==b->genuine_ca_server &&
+  !strncmp(a->genuine_display_name,b->genuine_display_name,sizeof(a->genuine_display_name));
+}
+/* FIRST_FRAME_KERNEL_WATCHDOG_BEGIN
+ * Linux process-owned monotonic timer, independent of Darwin RPC and queues.
+ * SIGKILL cannot be blocked by the framework/RPC signal masks. Timer lifetime
+ * is owned by this process, so no numeric PID reuse or helper process exists.
+ * ARM64 Linux UAPI: timer_create=107, timer_settime=110, timer_delete=111;
+ * CLOCK_MONOTONIC=1, SIGEV_SIGNAL=0, SIGKILL=9. Native ELF control authenticates
+ * the UAPI layouts/constants against this lab's headers and exercises the
+ * exact functions with blocked signals and the production 25-second arm.
+ */
+struct cv_ff_linux_sigevent { uint64_t value; int32_t signo,notify; uint64_t pad[6]; };
+struct cv_ff_linux_itimerspec { int64_t interval_s,interval_ns,value_s,value_ns; };
+_Static_assert(sizeof(struct cv_ff_linux_sigevent)==64,"Linux ARM64 sigevent size");
+_Static_assert(__builtin_offsetof(struct cv_ff_linux_sigevent,signo)==8,"Linux ARM64 signo offset");
+_Static_assert(__builtin_offsetof(struct cv_ff_linux_sigevent,notify)==12,"Linux ARM64 notify offset");
+_Static_assert(sizeof(struct cv_ff_linux_itimerspec)==32,"Linux ARM64 itimerspec size");
+static long frontboard_watchdog_linux_call(long number,long a,long b,long c,long d) {
+ register long x8 __asm__("x8")=number,x0 __asm__("x0")=a,x1 __asm__("x1")=b,
+  x2 __asm__("x2")=c,x3 __asm__("x3")=d;
+ __asm__ volatile("svc #0":"+r"(x0):"r"(x8),"r"(x1),"r"(x2),"r"(x3):"memory","cc");
+ return x0;
+}
+static void frontboard_disarm_render_watchdog(void *unused,int timer) {
+ (void)unused;
+ if(timer<0 || frontboard_watchdog_linux_call(111,timer,0,0,0)<0) {
+  /* A failed cancel cannot leave a live timer around after frame credit. */
+  static const char message[]="linux-display fatal first-frame-watchdog-disarm\n";
+  frontboard_watchdog_linux_call(64,2,(long)message,sizeof(message)-1,0);
+  frontboard_watchdog_linux_call(94,90,0,0,0);__builtin_unreachable();
+ }
+}
+static int frontboard_arm_render_watchdog(void *unused,uint32_t seconds,int *out) {
+ (void)unused;
+ if(!out || !seconds || seconds>25)return EINVAL;
+ *out=-1;
+ struct cv_ff_linux_sigevent event={.signo=9,.notify=0};
+ int timer=-1;
+ long rc=frontboard_watchdog_linux_call(107,1,(long)&event,(long)&timer,0);
+ if(rc<0)return (int)-rc;
+ struct cv_ff_linux_itimerspec spec={.value_s=seconds};
+ rc=frontboard_watchdog_linux_call(110,timer,0,(long)&spec,0);
+ if(rc<0) {frontboard_disarm_render_watchdog(NULL,timer);return (int)-rc;}
+ *out=timer;return 0;
+}
+/* FIRST_FRAME_KERNEL_WATCHDOG_END */
+/* The REAL linearized framebuffer lease: the existing MAP_SHARED mapping of
+ * /frames/display.rgba (width*4 rows, no padding). Under the retirement lock it
+ * revalidates the live generation/rights (frontboard_read_resource), the full
+ * eight-word child audit, exact equality with the caller's expected snapshot and
+ * the fd's dev/ino/size captured at mmap, then calls copy exactly once and
+ * returns its result. Nothing here calls into an Apple framework. */
+static int frontboard_with_lease(void *unused,const struct cv_provider_resource *expected,const audit_token_t *child,
+ int (*copy)(void *,const struct cv_provider_resource *),void *context) {
+ (void)unused;
+ if(!expected||!child||!copy||!genuine_ca_enabled)return EINVAL;
+ pthread_mutex_lock(&frontboard_lease_lock);
+ struct cv_provider_resource live;audit_token_t actual;struct stat st;
+ int e=frontboard_read_resource(NULL,&live);
+ if(!e)e=uis_read_owned_child_audit(NULL,&actual);
+ if(!e&&memcmp(&actual,child,sizeof(actual)))e=EACCES;
+ if(!e&&(!live.genuine_ca_server||!frontboard_same_resource(&live,expected)||
+    live.framebuffer_address!=framebuffer||live.framebuffer_fd!=frontboard_framebuffer_fd||
+    live.row_bytes!=(size_t)width*4||live.framebuffer_bytes!=live.row_bytes*height))e=ESTALE;
+ if(!e&&(fstat(frontboard_framebuffer_fd,&st)||st.st_dev!=frontboard_framebuffer_dev||
+    st.st_ino!=frontboard_framebuffer_ino||st.st_size!=(off_t)live.framebuffer_bytes))e=ESTALE;
+ if(!e)e=copy(context,&live);
+ pthread_mutex_unlock(&frontboard_lease_lock);
+ return e;
+}
+#endif
 #endif
 #ifdef ARM_HID_DELIVERY_REFUSAL
 static void hid_release_delivery_owner(void) {
@@ -969,6 +1078,11 @@ int linux_display_start(const char *path) {
 #ifdef ARM_FRONTBOARD_PROVIDER
  if(enable_host_scene && framebuffer!=MAP_FAILED){
   if(fcntl(fd,F_SETFD,FD_CLOEXEC)){int e=errno;close(fd);return e;}
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+  struct stat identity;
+  if(fstat(fd,&identity)){int e=errno;close(fd);return e;}
+  frontboard_framebuffer_dev=identity.st_dev;frontboard_framebuffer_ino=identity.st_ino;
+#endif
   frontboard_framebuffer_fd=fd;
  }else close(fd);
 #else
@@ -1053,6 +1167,12 @@ int linux_display_start(const char *path) {
     "LINUX_DISPLAY_UIS_UIKIT_SERVICES","LINUX_DISPLAY_FB_UIKITCORE"};
    struct cv_provider_bridge_inputs bridge={.read_resource=frontboard_read_resource,
     .read_owned_child_audit=uis_read_owned_child_audit,.record_json=uis_record_json,.owner=NULL};
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+   /* Opt-in only with the genuine server; the owner object stays retained here
+    * until process exit, so the bridge's borrowed reference cannot dangle. */
+   if(genuine_ca_enabled){bridge.with_lease=frontboard_with_lease;bridge.genuine_ca_owner=genuine_ca_owner;
+    bridge.arm_render_watchdog=frontboard_arm_render_watchdog;bridge.disarm_render_watchdog=frontboard_disarm_render_watchdog;}
+#endif
    for(unsigned i=0;i<CV_IMAGE_COUNT;i++)bridge.image_paths[i]=getenv(keys[i]);
    rc=cv_provider_bridge_create(&bridge,&frontboard_provider_owner);if(rc)return rc;
    /* Bridge copied all paths; do not mutate getenv storage before listener start. */

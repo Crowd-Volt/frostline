@@ -1,5 +1,8 @@
 #import "provider_bridge.h"
 #import "host_scene.h"
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+#import "genuine_ca_output.h" /* reviewed module header; needs -I arm-genuine-ca */
+#endif
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
@@ -8,6 +11,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 
 @interface NSObject (CVProviderAPI)
 + (id)defaultContext;
@@ -73,6 +77,42 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
         !memcmp(a->display_uuid,b->display_uuid,sizeof(a->display_uuid)) &&
         a->genuine_ca_server==b->genuine_ca_server &&
         !strncmp(a->genuine_display_name,b->genuine_display_name,sizeof(a->genuine_display_name));
+}
+
+/* Same shape as CVGCAWithLease (arm-genuine-ca/genuine_ca_output.h). */
+typedef int (^CVBridgeWithLease)(const struct cv_provider_resource *expected,
+    audit_token_t child, int (^copy)(const struct cv_provider_resource *live));
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+_Static_assert(__builtin_types_compatible_p(CVBridgeWithLease, CVGCAWithLease), "owner lease gate must be CVGCAWithLease");
+#endif
+/* C owner calls this exactly once under its lease lock; it only invokes the
+ * renderer's copy block (memcpy/compare inside it, no Apple call). */
+static int bridgeLeaseCopy(void *context, const struct cv_provider_resource *live) {
+    int (^copy)(const struct cv_provider_resource *)=(__bridge int (^)(const struct cv_provider_resource *))context;
+    return copy(live);
+}
+static uint64_t bridgeNowNS(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+    return (uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
+}
+/* The reviewed genuine first-frame API (arm-genuine-ca module; not duplicated
+ * here). Called outside every bridge/host/owner lock; the owner lock is taken
+ * only inside withLease for the synchronous C copy. Without the opt-in build
+ * the entry refuses, so no render can be reached. */
+static NSDictionary *bridgePresentFirstFrame(id genuineOwner, const CVSceneLayerRecord *records, NSUInteger count,
+    const struct cv_provider_resource *expected, audit_token_t child, CVBridgeWithLease withLease,
+    uint64_t deadlineNS, NSError **error) {
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+    if (![genuineOwner isKindOfClass:[CVGenuineCAOutput class]]) {
+        if(error)*error=bridgeError(EPROTO,@"Retained owner is not the genuine CA output.");return nil;
+    }
+    return [(CVGenuineCAOutput *)genuineOwner renderFirstHostedSceneFrame:records count:count enabled:YES
+        expected:expected child:child withLease:withLease deadlineNS:deadlineNS error:error];
+#else
+    (void)genuineOwner;(void)records;(void)count;(void)expected;(void)child;(void)withLease;(void)deadlineNS;
+    if(error)*error=bridgeError(ENOTSUP,@"First-hosted-frame integration is not built in.");
+    return nil;
+#endif
 }
 
 @interface CVProviderLease : NSObject {
@@ -142,6 +182,7 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
     NSArray<NSString *> *paths;
     CVFrontBoardHostScene *scene;
     CVProviderLease *lease;
+    id genuineOwner; /* retained genuine CA owner; nil unless the opt-in lease exists */
     BOOL loaded,loading,claimed,closed;
     unsigned events;
 }
@@ -253,8 +294,16 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
                 if(outError)*outError=bridgeError(EINVAL,@"Wrong retained resource lease class.");return NO;}
             return [(CVProviderLease *)value validate:token display:configuration error:outError];
         } evidence:^(NSDictionary *record){[weakSelf record:record];} error:&error];
-    if(!e && (!target || ![target bindMinimalLegacySceneWithHostIdentifier:candidate->sceneIdentifier error:&error] ||
-        ![target configureAcceptedConnection:connection error:&error]))e=(int)(error.code ?: EPROTO);
+    if(!e && (!target || ![target bindMinimalLegacySceneWithHostIdentifier:candidate->sceneIdentifier error:&error]))
+        e=(int)(error.code ?: EPROTO);
+    /* Opt-in only: the C owner supplied its real lease and genuine CA owner. */
+    if(!e && inputs.with_lease && (!r->genuine_ca_server || !genuineOwner ||
+        ![target setFirstFrameConsumer:^BOOL(const CVSceneLayerRecord *records,NSUInteger count,audit_token_t token,NSError **outError){
+            CVProviderBridge *owner=weakSelf;
+            if(!owner){if(outError)*outError=bridgeError(ECANCELED,@"Provider bridge released.");return NO;}
+            return [owner presentFirstFrame:records count:count child:token error:outError];
+        } error:&error]))e=(int)(error.code ?: EPROTO);
+    if(!e && ![target configureAcceptedConnection:connection error:&error])e=(int)(error.code ?: EPROTO);
     @synchronized(self){if(!e && closed)e=ECANCELED;if(!e){scene=target;lease=candidate;}}
     if(e)[target invalidate];
     [self record:@{@"event":e?@"host-lease-refused":@"host-lease-reserved",@"errno":@(e),
@@ -266,6 +315,59 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
         @"child_pid":@(child.val[5]),@"child_pidversion":@(child.val[7]),
         @"full_child_audit_revalidated":@(e==0),@"attachment_supported":@NO}];
     return e;
+}
+/* Called by the host scene, outside its monitor, for an authenticated applied
+ * diff. Validates the retained child/scene lease before and after, freezes the
+ * lease snapshot, and hands the renderer a gate into the C owner's real lease.
+ * The deadline is fixed once (20 s, inside the renderer's 25 s limit). */
+- (BOOL)presentFirstFrame:(const CVSceneLayerRecord *)records count:(NSUInteger)count
+                    child:(audit_token_t)child error:(NSError **)error {
+    CVProviderLease *held; id owner;
+    @synchronized(self){
+        if(closed || !loaded){if(error)*error=bridgeError(ECANCELED,@"Bridge closed.");return NO;}
+        held=lease; owner=genuineOwner;
+    }
+    if(!records || !count || !owner || !inputs.with_lease){if(error)*error=bridgeError(EINVAL,@"No records, genuine owner or owner lease.");return NO;}
+    if(!held){if(error)*error=bridgeError(EAGAIN,@"No retained child/scene lease yet.");return NO;}
+    if(memcmp(&held->child,&child,sizeof(child))){if(error)*error=bridgeError(EACCES,@"First frame requested for a different child.");return NO;}
+    int watchdog=-1;
+    int watchdogError=inputs.arm_render_watchdog(inputs.owner,25,&watchdog);
+    if(watchdogError){if(error)*error=bridgeError(watchdogError,@"Linux first-frame hard watchdog could not arm; no render.");return NO;}
+    @try {
+    id display=nil; Class uis=NSClassFromString(@"UISDisplayContext");
+    if(signature(uis,@selector(defaultContext),"@16@0:8")){id context=[uis defaultContext];
+        if(signature(context,@selector(displayConfiguration),"@16@0:8"))display=[context displayConfiguration];}
+    if(!display){if(error)*error=bridgeError(EPROTO,@"Genuine display configuration unavailable.");return NO;}
+    if(![held validate:child display:display error:error])return NO;
+    struct cv_provider_resource expected=held->resource;
+    int (*withLease)(void *,const struct cv_provider_resource *,const audit_token_t *,
+        int (*)(void *,const struct cv_provider_resource *),void *)=inputs.with_lease;
+    void *leaseOwner=inputs.owner;
+    __block unsigned gateCalls=0;
+    CVBridgeWithLease gate=^int(const struct cv_provider_resource *live,audit_token_t token,
+                                int (^copy)(const struct cv_provider_resource *)){
+        if(gateCalls++)return EPROTO;
+        if(!live || !copy || !sameResource(live,&expected))return ESTALE;
+        if(memcmp(&token,&child,sizeof(token)))return EACCES;
+        return withLease(leaseOwner,live,&token,bridgeLeaseCopy,(__bridge void *)copy);
+    };
+    uint64_t deadline=bridgeNowNS()+20000000000ull;
+    NSError *frameError=nil;
+    NSDictionary *frame=bridgePresentFirstFrame(owner,records,count,&expected,child,gate,deadline,&frameError);
+    NSError *afterError=nil; BOOL after=[held validate:child display:display error:&afterError];
+    @synchronized(self){if(closed || lease!=held)after=NO;}
+    NSMutableDictionary *row=[@{@"event":frame && after ? @"first-frame-copied" : @"first-frame-refused",
+        @"gate_calls":@(gateCalls),@"layer_count":@(count),@"generation":@(expected.generation),
+        @"lease_valid_after":@(after),@"render_id_is_seed":@NO,@"context_ownership_proven":@NO,
+        @"attachment_supported":@NO,@"kernel_hard_watchdog_seconds":@25} mutableCopy];
+    if(frame)row[@"frame"]=[NSJSONSerialization isValidJSONObject:frame] ? frame : @{@"keys":frame.allKeys};
+    if(!frame){row[@"errno"]=@(frameError.code ?: EPROTO);row[@"error"]=frameError.localizedDescription ?: [NSNull null];}
+    else if(!after){row[@"errno"]=@(afterError.code ?: ESTALE);row[@"error"]=afterError.localizedDescription ?: [NSNull null];}
+    [self record:row];
+    if(!frame){if(error)*error=frameError ?: bridgeError(EPROTO,@"First-frame API returned no result.");return NO;}
+    if(!after){if(error)*error=afterError ?: bridgeError(ESTALE,@"Lease changed during first frame; no frame credit.");return NO;}
+    return YES;
+    } @finally {inputs.disarm_render_watchdog(inputs.owner,watchdog);}
 }
 - (int)copyHIDBinding:(audit_token_t)child generation:(uint64_t)generation
              endpoint:(id)endpoint binding:(NSDictionary **)out {
@@ -283,13 +385,19 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
 }
 - (void)close {
     CVFrontBoardHostScene *target;
-    @synchronized(self){if(closed)return;closed=YES;loaded=NO;target=scene;scene=nil;lease=nil;}
+    @synchronized(self){if(closed)return;closed=YES;loaded=NO;target=scene;scene=nil;lease=nil;genuineOwner=nil;}
     [target invalidate];
 }
 @end
 
 int cv_provider_bridge_create(const struct cv_provider_bridge_inputs *in,void **out) {
     if(!in||!out||!in->read_resource||!in->read_owned_child_audit||!in->record_json)return EINVAL;
+    if(!in->with_lease!=!in->genuine_ca_owner)return EINVAL;
+    if(in->with_lease && (!in->arm_render_watchdog || !in->disarm_render_watchdog))return EINVAL;
+    if(!in->with_lease && (in->arm_render_watchdog || in->disarm_render_watchdog))return EINVAL;
+#ifndef ARM_GENUINE_CA_FIRST_FRAME
+    if(in->with_lease)return ENOTSUP;
+#endif
     *out=NULL;
     @autoreleasepool {
         NSMutableArray<NSString *> *paths=[NSMutableArray array];
@@ -300,6 +408,11 @@ int cv_provider_bridge_create(const struct cv_provider_bridge_inputs *in,void **
             int e=hashFile(path,imageHashes[i]);if(e)return e;[paths addObject:path];
         }
         CVProviderBridge *bridge=[CVProviderBridge new];bridge->inputs=*in;
+        if(in->genuine_ca_owner){
+            id owner=(__bridge id)in->genuine_ca_owner;Class gca=NSClassFromString(@"CVGenuineCAOutput");
+            if(!gca || ![owner isKindOfClass:gca])return EPROTO;
+            bridge->genuineOwner=owner;bridge->inputs.genuine_ca_owner=NULL; /* retained via ivar only */
+        }
         memset(bridge->inputs.image_paths,0,sizeof(bridge->inputs.image_paths));
         bridge->paths=[paths copy];
         [bridge record:@{@"event":@"six-image-inputs-authenticated-before-listener-load"}];

@@ -38,6 +38,26 @@ struct cv_provider_bridge_inputs {
     int (*read_owned_child_audit)(void *, audit_token_t *);
     void (*record_json)(void *, const char *, size_t);
     void *owner;
+    /* Optional first-frame lease (both NULL = off; both or neither). The owner
+     * takes the lease/retirement lock, validates the full independently
+     * captured child audit, live generation and framebuffer FD/mmap identity
+     * against expected, calls copy EXACTLY ONCE synchronously and returns its
+     * result. copy makes no Apple call. Never retained or scheduled. Retirement
+     * of the generation serializes against copy through the same lock. */
+    int (*with_lease)(void *owner, const struct cv_provider_resource *expected,
+                      const audit_token_t *child,
+                      int (*copy)(void *context, const struct cv_provider_resource *live),
+                      void *context);
+    /* Borrowed +0 genuine CA owner (CVGenuineCAOutput) retained by the C owner
+     * until process exit. The bridge retains it again for its own lifetime. */
+    void *genuine_ca_owner;
+    /* Required with the first-frame lease: independently arm an unblockable
+     * process hard stop before private calls, then disarm on EVERY return or
+     * exception. seconds is 1..25; production uses 25 (inside the <=30s
+     * module contract). Arm failure forbids rendering. Cancel failure
+     * terminates only this owned provider; it cannot grant frame credit. */
+    int (*arm_render_watchdog)(void *owner, uint32_t seconds, int *timer);
+    void (*disarm_render_watchdog)(void *owner, int timer);
 };
 /* Hash all six inputs before the listener loads BoardServices/UIKitServices.
  * Copies paths, retains a real owner object, loads no Apple framework. */
