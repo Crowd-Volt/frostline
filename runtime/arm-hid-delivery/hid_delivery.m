@@ -8,6 +8,7 @@
 #include <string.h>
 #include <unistd.h>
 #import "hid_rule_inspector.inc"
+#import "hid_rule_registration.inc"
 
 @class BKSHIDEventDeliveryRuleChangeTransaction, _BKSHIDEventDeferringRuleIdentity;
 @class BKSHIDEventDescriptor, BKSHIDEventSenderDescriptor, BKSHIDEventKeyCommand;
@@ -106,6 +107,13 @@ static NSData *peerAudit(id connection) {
     NSSet *_policyObservations;
     NSData *_policyObservationAudit;
     uint64_t _policyObservationGeneration;
+    /* Per-client PENDING deferring category: the actual immutable rule objects
+     * and their complete validated records. Not observations, not routing,
+     * not resolution; replaced only by a fully valid category snapshot and
+     * retired with this connection. */
+    NSArray *_pendingDeferringRules;
+    NSArray<NSDictionary *> *_pendingDeferringRecords;
+    uint64_t _registrationSequence;
     audit_token_t _child;
     uint64_t _generation;
     BOOL _loaded, _closed, _reserved;
@@ -130,7 +138,7 @@ static NSData *peerAudit(id connection) {
 - (void)record:(NSDictionary *)details {
     @synchronized(self){if(_events++>=24)return;}
     NSMutableDictionary *r=[details mutableCopy];
-    [r addEntriesFromDictionary:@{@"scope":@"owned-hid-delivery-transport-refusal",
+    [r addEntriesFromDictionary:@{@"scope":_in.copy_host_binding?@"owned-hid-delivery-pending-registration":@"owned-hid-delivery-transport-refusal",
         @"hid_delivery_implemented":@NO,@"rules_applied":@NO,@"actual_input":@NO,@"ui_passed":@NO}];
     NSData *json=[NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingSortedKeys error:NULL];
     if(json && json.length<=8192)_in.record_json(_in.owner,json.bytes,json.length);
@@ -261,8 +269,75 @@ static NSData *peerAudit(id connection) {
         @"argument_retained_as_delivery_state":@NO,@"semantic_reply_sent":@NO}];
     [self close];
 }
+/* Pending registration of one complete deferring-category snapshot. Authority
+ * is the stored kernel audit, the actual current connection and the live lease
+ * generation; payload PIDs, tokens and strings are only compared against those
+ * and against the provider's actual owned binding. Callouts run unlocked. */
+- (int)registerDeferringCategory:(id)transaction stage:(NSString **)stage {
+    audit_token_t child;uint64_t generation;NSData *audit;id connection;BOOL closed;
+    @synchronized(self){child=_child;generation=_generation;audit=_audit;connection=_connection;closed=_closed;}
+    if(closed){*stage=@"closed";return ECANCELED;}
+    if(!audit || !generation || !connection){*stage=@"not-configured";return EACCES;}
+    id context=[objc_getClass("BSServiceConnection") currentContext];
+    if(context!=connection){*stage=@"current-context-not-manager-connection";return EACCES;}
+    if(![peerAudit(context) isEqual:audit]){*stage=@"peer-audit";return EACCES;}
+    uint64_t now=0;int e=_in.read_live_lease(_in.owner,&child,&now);
+    if(e || now!=generation){*stage=@"live-lease-before";return e?:ESTALE;}
+    void *raw=NULL;e=_in.copy_host_binding((__bridge void *)_providerOwner,&child,generation,&raw);
+    NSDictionary *binding=raw?(__bridge_transfer NSDictionary *)raw:nil;
+    if(e || ![binding isKindOfClass:[NSDictionary class]]){*stage=@"host-binding";return e?:EPROTO;}
+    if(![binding[CV_HID_BINDING_GENERATION] isEqual:@(generation)]){*stage=@"host-binding-generation";return ESTALE;}
+    NSString *hardware=binding[CV_HID_BINDING_DISPLAY_HARDWARE_IDENTIFIER];
+    if(![hardware isKindOfClass:[NSString class]] || !hardware.length){*stage=@"actual-display-hardware-identifier-absent";return ENODEV;}
+    NSString *canonical=binding[CV_HID_BINDING_CANONICAL_SCENE_TOKEN];
+    if(canonical && ![canonical isKindOfClass:[NSString class]]){*stage=@"canonical-scene-token-type";return EPROTO;}
+    NSArray *rules=nil;NSArray<NSDictionary *> *records=nil;
+    e=CVHIDDeferringCategoryExtract(transaction,_paths[2].fileSystemRepresentation,(pid_t)child.val[5],&rules,&records,stage);
+    if(e)return e;
+    NSMutableArray *bound=[NSMutableArray array];
+    for(NSDictionary *record in records){
+        /* Display: actual retained FBSDisplayConfiguration.hardwareIdentifier. */
+        if(![record[@"display_hardware_identifier"] isEqualToString:hardware]){*stage=@"display-hardware-identifier-mismatch";return ENODEV;}
+        NSMutableDictionary *m=[record mutableCopy];
+        /* Scene: genuine canonical token from the provider's own workspace
+         * endpoint + frozen identity. Not proven equal to the client's
+         * endpoint representation; any result is recorded, never assumed. */
+        BOOL matched=canonical && [canonical isEqualToString:record[@"predicate_scene_token"]];
+        m[@"scene_token_binding"]=!canonical?@"canonical-token-unavailable":
+            matched?@"matched-genuine-canonical-token":@"mismatched-genuine-canonical-token";
+        if(canonical)m[@"canonical_scene_token"]=canonical;
+        else m[@"canonical_scene_token_errno"]=binding[CV_HID_BINDING_CANONICAL_SCENE_TOKEN_ERRNO]?:[NSNull null];
+        m[@"context_binding"]=@"pending-no-independent-fbs-layer-or-render-server-namespace-proof";
+        m[@"state"]=matched?@"accepted-pending":@"accepted-pending-scene-unverified";
+        m[@"routed"]=@NO;m[@"resolved"]=@NO;
+        [bound addObject:[m copy]];
+    }
+    now=0;e=_in.read_live_lease(_in.owner,&child,&now);
+    if(e || now!=generation){*stage=@"live-lease-after";return e?:ESTALE;}
+    NSUInteger previous;uint64_t sequence;
+    @synchronized(self){
+        if(_closed){*stage=@"closed-before-commit";return ECANCELED;}
+        if(_connection!=connection || ![_audit isEqual:audit] || _generation!=generation){*stage=@"identity-changed-before-commit";return ESTALE;}
+        previous=_pendingDeferringRecords.count;
+        _pendingDeferringRules=[rules copy];_pendingDeferringRecords=[bound copy];sequence=++_registrationSequence;
+    }
+    [self record:@{@"event":@"hid-deferring-category-registered-pending",@"category":@"deferringRules",
+        @"contents_mask":@(CV_REG_DEFERRING_RULES_BIT),@"other_categories":@"unchanged",
+        @"sequence":@(sequence),@"replaced_previous_count":@(previous),@"count":@(bound.count),@"rules":bound,
+        @"generation":@(generation),@"full_audit_matched":@YES,@"current_context_is_manager_connection":@YES,
+        @"policy_observations_changed":@NO,@"client_callbacks_sent":@NO,@"semantic_reply_sent":@NO,
+        @"oneway_unanswered":@YES,@"input_routed":@NO,@"rule_resolved":@NO}];
+    return 0;
+}
 - (oneway void)submitRuleChanges:(BKSHIDEventDeliveryRuleChangeTransaction *)transaction {
-    [self refuse:_cmd argument:transaction]; /* Oneway: no application reply exists. */
+    if(!_in.copy_host_binding){[self refuse:_cmd argument:transaction];return;} /* Oneway: no reply exists. */
+    NSString *stage=nil;int e;
+    @try{e=[self registerDeferringCategory:transaction stage:&stage];}
+    @catch(id ignored){(void)ignored;e=EPROTO;stage=@"registration-exception";}
+    if(!e)return; /* Pending only; the genuine oneway submit has no acknowledgement. */
+    [self record:@{@"event":@"hid-deferring-registration-refused",@"stage":stage?:@"unknown",@"errno":@(e),
+        @"partial_replacement":@NO}];
+    [self refuse:_cmd argument:transaction];
 }
 - (NSException *)queryRefusal:(SEL)sel argument:(id)arg {
     [self refuse:sel argument:arg];
@@ -281,11 +356,13 @@ static NSData *peerAudit(id connection) {
     (void)sender;@throw [self queryRefusal:_cmd argument:command];
 }
 - (void)close {
-    id connection;
+    id connection;NSUInteger retired;
     @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;
-        _policyObservations=nil;_policyObservationAudit=nil;_policyObservationGeneration=0;}
+        _policyObservations=nil;_policyObservationAudit=nil;_policyObservationGeneration=0;
+        retired=_pendingDeferringRecords.count;_pendingDeferringRules=nil;_pendingDeferringRecords=nil;}
     _in.retire_admission(_in.owner);[connection invalidate];
-    [self record:@{@"event":@"hid-admission-retired",@"semantic_reply_sent":@NO}];
+    [self record:@{@"event":@"hid-admission-retired",@"semantic_reply_sent":@NO,
+        @"pending_deferring_rules_retired":@(retired)}];
 }
 @end
 

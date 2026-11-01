@@ -50,6 +50,13 @@ int cv_provider_bridge_load(void *);
  * Borrowed connection is an unactivated genuine BSServiceConnection. */
 int cv_provider_bridge_configure(void *, void *, const audit_token_t *);
 void cv_provider_bridge_close(void *);
+/* Read-only HID binding of the bound host scene (host_scene.h). Borrowed
+ * bridge, child and provider-owned workspace listener endpoint (may be NULL:
+ * the canonical token is then reported unavailable). Requires the bridge's
+ * retained lease to hold exactly this child and generation before and after.
+ * Success (0) returns a +1 immutable NSDictionary through out; failure NULL. */
+int cv_provider_bridge_copy_hid_binding(void *bridge, const audit_token_t *child, uint64_t generation,
+                                        void *workspace_endpoint, void **out);
 void cv_provider_bridge_release(void *);
 #ifdef __cplusplus
 }

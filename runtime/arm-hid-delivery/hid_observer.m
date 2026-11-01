@@ -320,7 +320,7 @@ static NSString *boundedName(Class cls) {
                 @"generation":@(generation),@"enabled":@(enabled),@"argument_valid_number":@(inputValid),
                 @"argument_class":boundedName(object_getClass(observes)),@"snapshot_count":@(snapshot.count),
                 @"snapshot_source":@"provider-actual-manager-owned-policy-observations",
-                @"model_scope":@"fresh-refusal-only-manager-no-applied-routing-state",
+                @"model_scope":@"manager-policy-store-no-applied-routing-state-pending-registrations-are-not-observations",
                 @"validation_before_passed":@(beforeValid),@"validation_after_passed":@(afterValid),
                 @"full_audit_matched_before_and_after":@(beforePeer && afterPeer),
                 @"current_context_is_observer_connection_before_and_after":@(beforeContext && afterContext),

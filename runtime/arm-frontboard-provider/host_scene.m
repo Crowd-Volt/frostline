@@ -52,6 +52,11 @@
 - (CGFloat)scale;
 - (BOOL)isForeground;
 - (BOOL)isOccluded;
+- (id)identifier;
+- (id)internalWorkspaceIdentifier;
+- (id)hardwareIdentifier;
+- (id)stringRepresentation;
++ (id)tokenWithHostEndpoint:(id)endpoint workspace:(id)workspace identifier:(id)identifier;
 @end
 @protocol CVPinnedDisplayScale
 - (CGFloat)scale;
@@ -465,6 +470,58 @@ static NSData *peerAudit(id connection) {
 }
 - (void)sceneID:(id)identity invalidateWithContext:(id)context clientError:(id)clientError {
     (void)identity;(void)context;(void)clientError; @synchronized(self){[self unsupported:_cmd];[self invalidate];}
+}
+- (NSDictionary *)copyHIDBindingForChild:(audit_token_t)child workspaceEndpoint:(id)endpoint error:(NSError **)error {
+    id identity, display;
+    @synchronized(self) {
+        if (![self resources:error]) return nil;
+        if (memcmp(&child,&_child,sizeof(child))) {
+            if(error)*error=fail(EACCES,@"HID binding requested for a different child.");return nil;
+        }
+        if (!_identity || !_display || !_createSent) {
+            if(error)*error=fail(EAGAIN,@"No host-created scene exists for this child yet.");return nil;
+        }
+        identity=_identity; display=_display;
+    }
+    /* Exact genuine plain-ivar getters (FrontBoardServices a24a988d). */
+    if (!methodOrigin("FBSSceneIdentity",@selector(identifier),NO,0x46ffc) ||
+        !methodOrigin("FBSSceneIdentity",@selector(internalWorkspaceIdentifier),NO,0x46be8) ||
+        !methodOrigin("FBSDisplayConfiguration",@selector(hardwareIdentifier),NO,0x2ac28) ||
+        !signature(identity,@selector(identifier),"@16@0:8") ||
+        !signature(identity,@selector(internalWorkspaceIdentifier),"@16@0:8") ||
+        !signature(display,@selector(hardwareIdentifier),"@16@0:8")) {
+        if(error)*error=fail(EPROTO,@"Genuine identity/display getter ABI or origin differs.");return nil;
+    }
+    id identifier=[identity identifier], workspace=[identity internalWorkspaceIdentifier], hardware=[display hardwareIdentifier];
+    if (![identifier isKindOfClass:[NSString class]] || ![workspace isKindOfClass:[NSString class]] ||
+        (hardware && ![hardware isKindOfClass:[NSString class]])) {
+        if(error)*error=fail(EPROTO,@"Genuine identity/display getters returned unexpected types.");return nil;
+    }
+    NSMutableDictionary *out=[@{@"scene_identifier":[identifier copy],
+        @"internal_workspace_identifier":[workspace copy]} mutableCopy];
+    if (hardware) out[@"display_hardware_identifier"]=[hardware copy];
+    /* Same factory and arguments the genuine client uses (FBSWorkspaceScenesClientIdentifier
+     * tokenWithIdentity: 0x7a244..0x7a278): endpoint, internalWorkspaceIdentifier, identifier. */
+    Class tokens=NSClassFromString(@"FBSSceneIdentityToken"); int tokenErrno=0; NSString *token=nil;
+    SEL factory=@selector(tokenWithHostEndpoint:workspace:identifier:);
+    if (!endpoint) tokenErrno=EAGAIN;
+    else if (!methodOrigin("FBSSceneIdentityToken",factory,YES,0x261d0) ||
+             !methodOrigin("FBSSceneIdentityToken",@selector(stringRepresentation),NO,0x26890) ||
+             !signature(tokens,factory,"@40@0:8@16@24@32")) tokenErrno=EPROTO;
+    else @try {
+        id value=[tokens tokenWithHostEndpoint:endpoint workspace:workspace identifier:identifier];
+        if (![value isKindOfClass:tokens] || !signature(value,@selector(stringRepresentation),"@16@0:8")) tokenErrno=EPROTO;
+        else { id text=[value stringRepresentation];
+            if ([text isKindOfClass:[NSString class]] && [text length]) token=[text copy]; else tokenErrno=EPROTO; }
+    } @catch(NSException *exception) { (void)exception; tokenErrno=EPROTO; }
+    if (token) out[@"canonical_scene_token"]=token; else out[@"canonical_scene_token_errno"]=@(tokenErrno);
+    @synchronized(self) {
+        if (![self resources:error]) return nil;
+        if (_identity!=identity || _display!=display || memcmp(&child,&_child,sizeof(child))) {
+            if(error)*error=fail(ESTALE,@"Host identity/display changed during HID binding copy.");return nil;
+        }
+    }
+    return [out copy];
 }
 - (NSDictionary *)snapshot {
     @synchronized(self) {return @{@"phase":_phase ?: @"new",@"handshake_received":@(_handshake),

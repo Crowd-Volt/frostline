@@ -267,6 +267,20 @@ static BOOL sameResource(const struct cv_provider_resource *a,const struct cv_pr
         @"full_child_audit_revalidated":@(e==0),@"attachment_supported":@NO}];
     return e;
 }
+- (int)copyHIDBinding:(audit_token_t)child generation:(uint64_t)generation
+             endpoint:(id)endpoint binding:(NSDictionary **)out {
+    *out=nil;CVFrontBoardHostScene *target;CVProviderLease *held;
+    @synchronized(self){if(closed || !loaded)return ECANCELED;target=scene;held=lease;}
+    if(!target || !held)return EAGAIN;
+    if(memcmp(&held->child,&child,sizeof(child)))return EACCES;
+    if(held->resource.generation!=generation)return ESTALE;
+    NSError *error=nil;
+    NSDictionary *binding=[target copyHIDBindingForChild:child workspaceEndpoint:endpoint error:&error];
+    if(!binding)return (int)(error.code ?: EPROTO);
+    @synchronized(self){if(closed || scene!=target || lease!=held)return ESTALE;}
+    NSMutableDictionary *m=[binding mutableCopy];m[@"generation"]=@(generation);
+    *out=[m copy];return 0;
+}
 - (void)close {
     CVFrontBoardHostScene *target;
     @synchronized(self){if(closed)return;closed=YES;loaded=NO;target=scene;scene=nil;lease=nil;}
@@ -303,6 +317,19 @@ int cv_provider_bridge_configure(void *opaque,void *connection,const audit_token
     @autoreleasepool {CVProviderBridge *bridge=(__bridge CVProviderBridge *)opaque;
         @try{return [bridge configure:(__bridge id)connection child:*child];}@catch(NSException *exception){
             [bridge record:@{@"event":@"configure-exception",@"name":exception.name}];[bridge close];return EPROTO;}}
+}
+int cv_provider_bridge_copy_hid_binding(void *opaque,const audit_token_t *child,uint64_t generation,
+                                        void *endpoint,void **out) {
+    if(!out)return EINVAL;*out=NULL;if(!opaque || !child || !generation)return EINVAL;
+    @autoreleasepool {
+        @try {
+            NSDictionary *binding=nil;
+            int e=[(__bridge CVProviderBridge *)opaque copyHIDBinding:*child generation:generation
+                endpoint:(__bridge id)endpoint binding:&binding];
+            if(e)return e;if(!binding)return EPROTO;
+            *out=(__bridge_retained void *)binding;return 0;
+        } @catch(NSException *exception){(void)exception;return EPROTO;}
+    }
 }
 void cv_provider_bridge_close(void *opaque) {
     if(opaque){@autoreleasepool { [(__bridge CVProviderBridge *)opaque close]; }}

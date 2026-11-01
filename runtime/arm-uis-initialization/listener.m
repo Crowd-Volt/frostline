@@ -436,6 +436,14 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 
 - (mach_port_t)sendRight { return _sendRight; }
 - (mach_port_t)hidSendRight { return _hidSendRight; }
+- (id)sceneEndpoint {
+    id listener;@synchronized(self){if(_closed)return nil;listener=_sceneListener;}
+    if(!listener || ![listener respondsToSelector:@selector(endpoint)])return nil;
+    NSMethodSignature *m=[listener methodSignatureForSelector:@selector(endpoint)];
+    if(!m || m.numberOfArguments!=2 || strcmp(m.methodReturnType,"@"))return nil;
+    id endpoint=[listener endpoint];
+    return [endpoint isKindOfClass:NSClassFromString(@"BSServiceConnectionEndpoint")]?endpoint:nil;
+}
 
 - (void)close {
     ArmUISInitializationTarget *target;id listener,sceneListener,activation,registration;
@@ -501,6 +509,13 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
 
 mach_port_t arm_uis_listener_hid_port(void *opaque) {
     return opaque?[(__bridge ArmUISOwnedListener *)opaque hidSendRight]:MACH_PORT_NULL;
+}
+void *arm_uis_listener_copy_scene_endpoint(void *opaque) {
+    if(!opaque)return NULL;
+    @autoreleasepool {
+        id endpoint=[(__bridge ArmUISOwnedListener *)opaque sceneEndpoint];
+        return endpoint?(__bridge_retained void *)endpoint:NULL;
+    }
 }
 void arm_uis_listener_stop(void *opaque) {
     if (!opaque) return;

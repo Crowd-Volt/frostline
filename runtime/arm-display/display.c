@@ -16,6 +16,9 @@
 #include <dlfcn.h>
 #include <math.h>
 #include <pthread.h>
+#ifdef ARM_HID_DELIVERY_REFUSAL
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,7 +83,12 @@ static void *hid_delivery_owner;
 static int hid_delivery_enabled;
 /* Snapshot readers and final release share this handle-lifetime guard. */
 static pthread_mutex_t hid_policy_owner_lock=PTHREAD_MUTEX_INITIALIZER;
+/* +1 genuine workspace listener endpoint for the HID scene-token binding;
+ * guarded so final release cannot race a binding read. */
+static pthread_mutex_t hid_binding_lock=PTHREAD_MUTEX_INITIALIZER;
+static void *hid_scene_endpoint;
 static void hid_release_delivery_owner(void);
+static int hid_read_live_lease(void *unused,const audit_token_t *child,uint64_t *generation);
 #endif
 #ifdef ARM_HID_OBSERVER_REFUSAL
 static void *hid_observer_owner;
@@ -845,6 +853,26 @@ static void hid_release_delivery_owner(void) {
  void *owner=hid_delivery_owner;hid_delivery_owner=NULL;
  pthread_mutex_unlock(&hid_policy_owner_lock);
  cv_hid_delivery_release(owner);
+ pthread_mutex_lock(&hid_binding_lock);
+ void *endpoint=hid_scene_endpoint;hid_scene_endpoint=NULL;
+ pthread_mutex_unlock(&hid_binding_lock);
+ if(endpoint)CFRelease(endpoint);
+}
+/* Manager input: actual owned host binding for pending rule registration.
+ * provider is the Manager's retained bridge owner. Lease checked before and
+ * after; the bridge/host recheck their own identity and resources. */
+static int hid_copy_host_binding(void *provider,const audit_token_t *child,uint64_t generation,void **out) {
+ if(!out)return EINVAL;*out=NULL;
+ if(!provider || !child || !generation)return EINVAL;
+ uint64_t live=0;int e=hid_read_live_lease(NULL,child,&live);
+ if(e)return e;if(live!=generation)return ESTALE;
+ pthread_mutex_lock(&hid_binding_lock);
+ e=cv_provider_bridge_copy_hid_binding(provider,child,generation,hid_scene_endpoint,out);
+ pthread_mutex_unlock(&hid_binding_lock);
+ if(e)return e;
+ live=0;e=hid_read_live_lease(NULL,child,&live);
+ if(e || live!=generation){if(*out)CFRelease(*out);*out=NULL;return e?:ESTALE;}
+ return 0;
 }
 #ifdef ARM_HID_OBSERVER_REFUSAL
 /* Borrowed callback inputs; success transfers a +1 immutable real-store NSSet
@@ -1038,7 +1066,8 @@ int linux_display_start(const char *path) {
     .base_board_path=getenv("LINUX_DISPLAY_FB_BASEBOARD"),.board_services_path=board,
     .back_board_services_path=getenv("LINUX_DISPLAY_HID_BACKBOARDSERVICES"),
     .read_live_lease=hid_read_live_lease,.retire_admission=hid_retire_admission,
-    .record_json=uis_record_json,.owner=NULL,.retained_provider_owner=frontboard_provider_owner};
+    .record_json=uis_record_json,.owner=NULL,.retained_provider_owner=frontboard_provider_owner,
+    .copy_host_binding=hid_copy_host_binding};
    rc=cv_hid_delivery_create(&hid_inputs,&hid_delivery_owner);if(rc){linux_display_finish();return rc;}
    inputs.hid_configure=cv_hid_delivery_configure;inputs.hid_close=cv_hid_delivery_close;inputs.hid_owner=hid_delivery_owner;
 #ifdef ARM_HID_OBSERVER_REFUSAL
@@ -1081,6 +1110,11 @@ int linux_display_start(const char *path) {
     if(!rc)rc=cv_hid_observer_load(hid_observer_owner);
 #endif
     if(rc){linux_display_finish();return rc;}
+    /* Absent endpoint leaves the canonical scene token unavailable; it is
+     * reported per rule, never replaced by the UIS endpoint or payload text. */
+    pthread_mutex_lock(&hid_binding_lock);
+    if(!hid_scene_endpoint)hid_scene_endpoint=arm_uis_listener_copy_scene_endpoint(uis_listener_owner);
+    pthread_mutex_unlock(&hid_binding_lock);
    }
 #endif
    rc=arm_uis_listener_load_uikit_services(uis_listener_owner);

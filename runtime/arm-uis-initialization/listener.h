@@ -57,6 +57,11 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
 void arm_uis_listener_stop(void *owner);
 /* Borrowed owner-bound send right; publish ONLY at the exact HID Mach name. */
 mach_port_t arm_uis_listener_hid_port(void *owner);
+/* +1 genuine endpoint of the same-domain WORKSPACE service listener
+ * (com.apple.frontboard.workspace-service), never the UIS endpoint, or NULL
+ * when host-scene mode is off/closed. Release with CFRelease. Read-only use:
+ * the genuine FBSSceneIdentityToken factory input for HID scene binding. */
+void *arm_uis_listener_copy_scene_endpoint(void *owner);
 /* Host-scene opt-in only: start defers UIKitServices until domain publication.
  * Invoke after bootstrap admission and before provider_bridge_load/app exec. */
 int arm_uis_listener_load_uikit_services(void *owner);

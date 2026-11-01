@@ -55,6 +55,16 @@ typedef BOOL (^CVHostResourceCheck)(id retainedResourceLease, audit_token_t chil
 - (BOOL)configureAcceptedConnection:(id)connection
                              error:(NSError * _Nullable * _Nullable)error;
 - (NSDictionary *)snapshot;
+/* Read-only HID binding for the ONE created scene of this exact child: copies
+ * of the frozen identity's genuine identifier/internalWorkspaceIdentifier and
+ * the retained display configuration's genuine hardwareIdentifier, plus the
+ * genuine FBSSceneIdentityToken stringRepresentation made by the genuine factory
+ * from the supplied provider-owned workspace listener endpoint (absent/failed
+ * token is reported by errno, never synthesized). Resources and identity are
+ * checked before and after; no state changes. Keys match hid_delivery.h. */
+- (nullable NSDictionary *)copyHIDBindingForChild:(audit_token_t)child
+                                workspaceEndpoint:(nullable id)endpoint
+                                            error:(NSError * _Nullable * _Nullable)error;
 - (void)invalidate;
 @end
 NS_ASSUME_NONNULL_END

@@ -32,7 +32,27 @@ struct cv_hid_delivery_inputs {
      * Missing callback refuses the operation; it never supplies a fallback. */
     int (*copy_policy_observations)(void *owner, const audit_token_t *child,
                                     uint64_t generation, void **retained_snapshot);
+    /* Optional Manager input enabling pending deferring-rule registration.
+     * Called with retained_provider_owner, the live full child audit and its
+     * generation, never under the Manager lock. Success (0): *retained_binding
+     * is a +1 immutable NSDictionary copied from the provider's ACTUAL owned
+     * host scene and display (CV_HID_BINDING_* keys below), with full audit and
+     * lease generation rechecked before and after the copy. Failure leaves it
+     * NULL. Missing callback keeps the original submitRuleChanges: refusal. */
+    int (*copy_host_binding)(void *provider, const audit_token_t *child,
+                             uint64_t generation, void **retained_binding);
 };
+/* Binding keys. Strings are copies of genuine getter results; absent values
+ * are omitted, never defaulted. canonical_scene_token is the genuine
+ * FBSSceneIdentityToken stringRepresentation made by the genuine factory from
+ * the provider's own workspace listener endpoint and the frozen host identity;
+ * when it cannot be made, canonical_scene_token_errno says why. */
+#define CV_HID_BINDING_GENERATION @"generation"
+#define CV_HID_BINDING_SCENE_IDENTIFIER @"scene_identifier"
+#define CV_HID_BINDING_WORKSPACE_IDENTIFIER @"internal_workspace_identifier"
+#define CV_HID_BINDING_DISPLAY_HARDWARE_IDENTIFIER @"display_hardware_identifier"
+#define CV_HID_BINDING_CANONICAL_SCENE_TOKEN @"canonical_scene_token"
+#define CV_HID_BINDING_CANONICAL_SCENE_TOKEN_ERRNO @"canonical_scene_token_errno"
 
 /* create borrows inputs, hashes/copies all paths and retains the real provider;
  * on success returns a +1 opaque handle, balanced by release; loads nothing.
@@ -46,6 +66,13 @@ int cv_hid_delivery_load(void *);
  * invalidates this connection; oneway has no reply. Sync queries throw after
  * invalidation so they cannot manufacture a nil/string answer. */
 int cv_hid_delivery_configure(void *, void *, const audit_token_t *);
+/* Pending deferring-rule registration (only when copy_host_binding is set):
+ * after the existing full peer audit + live generation checks, a complete
+ * contentsMask==2 transaction replaces THIS client's deferring category with
+ * validated actual immutable rules, stored PENDING. Nothing is routed, no
+ * observation/resolution/callback is produced, oneway submit stays unanswered,
+ * and close retires the per-client registry. Every unsupported shape keeps
+ * the original refusal and close. Policy observations are not changed. */
 /* Borrowed Manager handle and child. Caller must protect handle lifetime
  * against release. Requires loaded/notclosed Manager + live full-child lease
  * before/after copy; binds the fresh store to that child/generation on first
