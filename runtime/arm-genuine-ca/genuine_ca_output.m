@@ -140,12 +140,15 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     _server=[(id)ws serverWithOptions:@{@"local":@YES}];
     if(!_server || _server.displays.count)return fail(error,EBUSY,@"Need empty genuine window server.");
     _display=[(CVVirtualDisplay *)[vd alloc] initWithOptions:@{@"kCAVirtualDisplayWidth":@(w),
-        @"kCAVirtualDisplayHeight":@(h),@"kCAVirtualDisplayName":@"defaultDisplay"}];
+        /* Pinned customer-build QuartzCore query_displays (0x17f00..0x1816c) makes only a display
+         * named "LCD" main ("CAVirtualMainDisplay" only on internal builds); our display is created
+         * with that name (app-h84-N-DNS-20261101T030823Z-a6c6a1: "defaultDisplay" left mainDisplay nil). */
+        @"kCAVirtualDisplayHeight":@(h),@"kCAVirtualDisplayName":@"LCD"}];
     if(!_display)return fail(error,ENODEV,@"No genuine virtual display.");
     _display.disablesUpdates=YES;[_server addDisplay:_display];
     CGRect bounds=[(id)_display bounds];CGSize native=[(id)_display nativeSize];
     CGFloat scale=[(id<CVGCAScale>)_display scale];uint32_t did=[(id)_display displayId];
-    if(![_server.displays containsObject:_display] || ![_display.name isEqual:@"defaultDisplay"] ||
+    if(![_server.displays containsObject:_display] || ![_display.name isEqual:@"LCD"] ||
         !CGRectEqualToRect(bounds,CGRectMake(0,0,w,h)) ||
         /* Genuine -[CAWindowServerDisplay nativeSize] (QC 0x20ae64) returns the record's native-mode size,
          * {0,0} for this virtual display with no native mode (genuine-ca-20261101T025625Z-629ffc); bounds
