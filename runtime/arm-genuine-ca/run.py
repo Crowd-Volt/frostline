@@ -190,6 +190,12 @@ def main():
                 env['DYLD_ROOT_PATH'] = '/Volumes/SystemRoot' + record['resource_view']['dyld_root']
         record['icu_requested'] = bool(view and 'icu' in view)
         record['effective_roots'] = {k: env.get(k) for k in ('SIMULATOR_ROOT', 'IPHONE_SIMULATOR_ROOT', 'DYLD_ROOT_PATH')}
+        if foreign:
+            # demoapp-launch's software-display input naming the owned registry. The sim libxpc
+            # initializer latches services unavailable without it (getenv at 0x1be84) before
+            # consulting the inherited right (genuine-ca-20261101T034314Z-e1fa80); with it, the
+            # actual inherited right decides.
+            env['XPC_SIMULATOR_LAUNCHD_NAME'] = 'com.rowan.ios-linux.display.bootstrap'
         require('CA_FORCE_LOCAL_SERVER' not in env, 'launch environment must not carry the local-server flag')
         (Path(prefix) / 'frames').mkdir(mode=0o700)
         # The pinned QuartzCore by the same /Volumes/SystemRoot spelling the loader maps it under.
