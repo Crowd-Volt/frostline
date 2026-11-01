@@ -147,7 +147,11 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     CGFloat scale=[(id<CVGCAScale>)_display scale];uint32_t did=[(id)_display displayId];
     if(![_server.displays containsObject:_display] || ![_display.name isEqual:@"defaultDisplay"] ||
         !CGRectEqualToRect(bounds,CGRectMake(0,0,w,h)) || !CGSizeEqualToSize(native,CGSizeMake(w,h)) ||
-        scale!=1 || !did)return fail(error,ENODEV,@"Actual display getter geometry/scale/id refused; no synthetic replacement.");
+        scale!=1 || !did)return fail(error,ENODEV,[NSString stringWithFormat:
+            @"Actual display getter geometry/scale/id refused; no synthetic replacement. actual: contained=%d name=%@ "
+            @"bounds={%g,%g,%g,%g} nativeSize={%g,%g} scale=%g displayId=%u requested=%ux%u",
+            (int)[_server.displays containsObject:_display],_display.name,bounds.origin.x,bounds.origin.y,
+            bounds.size.width,bounds.size.height,native.width,native.height,(double)scale,did,w,h]);
     _geometry=@{@"name":_display.name,@"display_id":@(did),@"width":@(w),@"height":@(h),
         @"scale":@(scale),@"bounds":@[@(bounds.origin.x),@(bounds.origin.y),@(bounds.size.width),@(bounds.size.height)]};
     return YES;
