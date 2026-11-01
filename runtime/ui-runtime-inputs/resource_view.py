@@ -8,11 +8,16 @@ explicit /Volumes/SystemRoot host escape so its link also works from the bare
 guest /runtime-resources path. It is never copied, and neither the base tree nor
 the resource inputs are changed.
 
+The default-off TextInputUI branch copies one exact 240-node framework and uses
+the same three fixed loader image copies. It authenticates the UIKit consumer,
+permits only a byte-identical base subset, and never changes the base.
+
 ICU data remains independently copied by default. Explicit shared ICU mode needs
 the CoreGlyphs namespace view and enforces the pinned inherited Landlock write
 boundary before creating any shared link; unsupported confinement is refused.
 """
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -62,6 +67,9 @@ GLYPH_IMAGE_HASHES = {
     'System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols': '27d6f05d8cd6e4ec645807d0be1a7f41cb55c2d4fe5041d821a6105689b827d2',
 }
 RUNTIME_PREFIX = 'Contents/Resources/RuntimeRoot/'
+_textinputui_spec = importlib.util.spec_from_file_location('pinned_textinputui', Path(__file__).with_name('textinputui.py'))
+textinputui = importlib.util.module_from_spec(_textinputui_spec)
+_textinputui_spec.loader.exec_module(textinputui)
 
 
 def sha(path):
@@ -352,7 +360,9 @@ def _icu_data_link(item, root):
 
 def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, glyph_digest=None,
             extra_font_directory=None, extra_font_digest=None, icu_directory=None, icu_digest=None,
-            icu_shared=False, icu_shared_outputs=None):
+            icu_shared=False, icu_shared_outputs=None, textinputui_directory=None, textinputui_digest=None):
+    assert (textinputui_directory is None) == (textinputui_digest is None), 'TextInputUI input and receipt must be paired'
+    assert textinputui_directory is None or not icu_shared, 'TextInputUI with shared ICU is not qualified'
     assert (glyph_directory is None) == (glyph_digest is None), 'CoreGlyphs input and receipt must be paired'
     assert (extra_font_directory is None) == (extra_font_digest is None), 'extra-font input and receipt must be paired'
     assert (icu_directory is None) == (icu_digest is None), 'ICU input and receipt must be paired'
@@ -379,7 +389,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         assert _icu_protection(icu, prefix, icu_shared_outputs) == protection, 'shared ICU namespace changed during confinement'
         protection['abi'] = abi
     base = Path(runtime_root).resolve(strict=True)
-    images = {relative: _image_source(base, relative) for relative in GLYPH_IMAGE_HASHES} if glyph else {}
+    tui = textinputui.prepare(textinputui_directory, textinputui_digest, base) if textinputui_directory is not None else None
+    tui_copy = None
+    images = {relative: _image_source(base, relative) for relative in GLYPH_IMAGE_HASHES} if glyph or tui else {}
     root = Path(prefix) / 'runtime-resources'
     root.mkdir(mode=0o700)
     links = []
@@ -388,9 +400,13 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     additions += [(Path(relative).parts, 'icu') for relative in icu_sources]
     if glyph:
         additions += [(Path(GLYPH_RELATIVE).parts, 'glyph'), (Path(GLYPH_ALIAS).parts, 'alias')]
+    if images:
         additions += [(Path(relative).parts, 'image') for relative in GLYPH_IMAGE_HASHES]
+    if tui:
+        additions += [(Path(textinputui.FRAMEWORK).parts, 'textinputui')]
 
     def branch(source, destination, depth, additions):
+        nonlocal tui_copy
         destination.mkdir(mode=0o700, exist_ok=depth == 0)
         assert not os.path.lexists(source) or source.is_dir(), 'resource branch is not a base directory'
         selected = {parts[depth] for parts, _ in additions}
@@ -412,7 +428,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             if depth + 1 < len(parts):
                 branch(original, q, depth + 1, children)
                 continue
-            if kind == 'alias':
+            if kind == 'textinputui':
+                tui_copy = textinputui.install(tui, q)
+            elif kind == 'alias':
                 assert not os.path.lexists(original) or (
                     original.is_symlink() and os.readlink(original) == GLYPH_ALIAS_TARGET
                 ), 'CoreGlyphs alias differs in base runtime'
@@ -471,6 +489,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                  glyph_bundle_link=glyph_link,
                  image_copies=list(images.values()), dyld_root=str(root),
                  scope='Genuine resource discovery view: one genuine font, the verified shared CoreGlyphs data bundle through an exact Darling host-escape link and its genuine alias, plus byte-identical pinned copies of exactly dyld_sim, libdyld, and SFSymbols. All other images remain base symlinks. DYLD_ROOT_PATH uses this view; original runtime images and authentication remain unchanged. No code implementation is substituted.')
+    if tui:
+        r.update(textinputui_bundle=tui_copy, image_copies=list(images.values()), dyld_root=str(root),
+                 scope=(r['scope'] if glyph else 'Genuine resource discovery view: one genuine font and byte-identical pinned copies of exactly dyld_sim, libdyld and SFSymbols; other base images remain symlinks.') + ' The exact pinned TextInputUI framework is an independent read-only bundle copy; all three runtime roots use this view. No app or keyboard qualification is granted.')
     if extra_fonts:
         r.update(extra_font_input=extra_fonts, extra_font_copies=extra_copies,
                  scope=r['scope'] + ' Two optional genuine Helvetica and LastResort font files are independent read-only copies; no rendering or UI qualification is granted.')
@@ -534,10 +555,23 @@ def after(r):
         assert {image['relative'] for image in r['image_copies']} == set(GLYPH_IMAGE_HASHES), 'image copy set changed'
         expected |= {GLYPH_RELATIVE, GLYPH_ALIAS} | set(GLYPH_IMAGE_HASHES)
     else:
-        assert 'image_copies' not in r and 'dyld_root' not in r, 'font-only view unexpectedly contains image copies'
+        if 'textinputui_bundle' not in r:
+            assert 'image_copies' not in r and 'dyld_root' not in r, 'font-only view unexpectedly contains image copies'
+    tui_inventory = {}
+    if 'textinputui_bundle' in r:
+        assert not icu_shared, 'TextInputUI with shared ICU is not qualified'
+        tui = r['textinputui_bundle']
+        assert tui['destination'] == str(root / textinputui.FRAMEWORK), 'TextInputUI destination escaped view'
+        assert tui['base']['base'] == str(base), 'TextInputUI base binding changed'
+        tui_inventory = textinputui.expected_inventory(tui)
+        expected |= set(tui_inventory) | set(GLYPH_IMAGE_HASHES)
+        assert r['dyld_root'] == str(root), 'TextInputUI loader root changed'
+        assert len(r['image_copies']) == len(GLYPH_IMAGE_HASHES)
+        assert {i['relative'] for i in r['image_copies']} == set(GLYPH_IMAGE_HASHES), 'TextInputUI image copy set changed'
     directories = {str(parent) for leaf in expected for parent in Path(leaf).parents if str(parent) != '.'}
     actual = inventory(root)
     assert set(actual) == expected | directories, 'resource view inventory changed'
+    assert all(actual[p] == mode for p, mode in tui_inventory.items()), 'TextInputUI view inventory changed'
     for directory in directories:
         assert actual[directory] == 0o40700, 'resource view branch type or mode changed'
     assert actual[RELATIVE] == 0o100444, 'installed font type or mode changed'
@@ -596,7 +630,7 @@ def after(r):
         assert str(p.resolve(strict=True)) == link['resolved']
         assert Path(link['source']).is_relative_to(base)
         assert link['target'] == os.path.relpath(link['source'], p.parent)
-    if glyph:
+    if glyph or tui_inventory:
         for image in r['image_copies']:
             relative = image['relative']
             destination = root / relative
@@ -607,6 +641,7 @@ def after(r):
             assert (metadata.st_dev, metadata.st_ino) != (image['source_device'], image['source_inode']), 'image copy aliases its source'
             assert metadata.st_size == image['size'] and sha(destination) == image['sha256'], 'image copy bytes changed'
             assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'image copy realpath escaped loader root'
+    if glyph:
         canonical = root / GLYPH_RELATIVE
         assert canonical.is_symlink(), 'CoreGlyphs canonical link type changed'
         target = os.readlink(canonical)
