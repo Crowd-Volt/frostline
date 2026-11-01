@@ -18,6 +18,12 @@ two audited, changed, exact foreign frames; production attachment stays ENOTSUP.
 controlled READY/producer flush-sync frame then RELEASE. No colored provider
 baseline, custom renderer/copy, real FBS settings decode, app or presentation
 qualification. Native owner only; this candidate is not executed by the author.
+
+--fixture later-hosted-frame uses the SAME producer/root for first red-green
+then later blue-green via the public first/next APIs. Accepted audited READY
+precedes every API request; unchanged snapshots are refused without copying,
+first stays terminal and a changed full64 provenance retires updates. Only this
+controlled protocol is driven here; real app later-clock scheduling is owner work.
 """
 import argparse
 import importlib.util
@@ -34,16 +40,17 @@ import time
 
 sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
-SOURCES = {'genuine_ca_output.m': 'dffc72be4e8a24997d75861ab7f2711decce26e095e21added6dee65e0ab005f',
-           'genuine_ca_output.h': '3996ce1563dd83e2dc3ad0bc599ec8a0ca11477c2ca6cfd095c4a3b22a8d9178',
+SOURCES = {'genuine_ca_output.m': '3d2dc74554f6aace49b74c37a187c6bc3335211e249314e92e2d9214f29c2eb1',
+           'genuine_ca_output.h': 'c9b3e086ec2aa6491d41a6599c7f1e14949ea120790842615a5c2f252a571107',
            'genuine_ca_startup.h': '85ee3906ea8916518a000c64b6cfa3c6b51269e4d5bcc224acf9e2a5abe2b57d'}
 FIXTURES = {'provider-buffer': ('provider_buffer_fixture.m', '4c86dc23c9b3663c20e2d49e9027b66254d79960bac88df1ac3083f7ab0f8d87'),
             'foreign-two-process': ('foreign_layer_fixture.m', 'edb10bce9f6939774a8cbfd7baad9fa5bdfc10f51cf994f32789a353b6813de3'),
-            'first-hosted-frame': ('first_hosted_frame_fixture.m', '2160aff508da369d64679378bdba15589bfe5c610e673f76c926eef53d0f2264')}
+            'first-hosted-frame': ('first_hosted_frame_fixture.m', '2160aff508da369d64679378bdba15589bfe5c610e673f76c926eef53d0f2264'),
+            'later-hosted-frame': ('later_hosted_frame_fixture.m', '9bbb85a957715d9589c7482534ff80800c49140dfd6f446e469602333d64086c')}
 # Existing Linux child exec and bootstrap registry code the foreign fixture reuses unchanged.
 FOREIGN_REUSED = {'arm-display/bootstrap_wire.h': '6cfa61f01de070be70c39bb459aa62cba6bed51383ee1b28e2a74ffea026d63b',
                   'arm-display/linux_child.c': '9da6f5a2ed83842dd51a7e6f4c2c537c7d3f8416d4ba699b9e64987022cda15f'}
-INCLUDED = {'arm-frontboard-provider/provider_bridge.h': '69f0cf797907a57071bfe1538a591418c2e48930e659e95380820d7578f0d98a',
+INCLUDED = {'arm-frontboard-provider/provider_bridge.h': '3bcca103334a2ef4ae57c40cadad930565fa5bdbc63d63a501d9f31b43440430',
             'arm-frontboard-provider/cv_client_settings_consumer.h': '6470ea2c717f9165c6625370b59be90793fb8a6cb46391f73a51b8d7e0a3c737',
             'arm-ca-fixture/fixture/ca_fixture_api.h': 'c22253a986537ac7ec4dda12c88a58d811c626fd708ab44526a75b5bf8c0a6b3'}
 # BGRA and RGBA hashes swap between passes: R/B conversion maps one fixture image onto the other.
@@ -62,7 +69,8 @@ def main():
     ap.add_argument('--fixture', choices=sorted(FIXTURES), default='provider-buffer')
     args = ap.parse_args()
     first_hosted = args.fixture == 'first-hosted-frame'
-    foreign = args.fixture in ('foreign-two-process', 'first-hosted-frame')
+    later_hosted = args.fixture == 'later-hosted-frame'
+    foreign = args.fixture in ('foreign-two-process', 'first-hosted-frame', 'later-hosted-frame')
     fixture, fixture_sha = FIXTURES[args.fixture]
     sources = dict(SOURCES, **{fixture: fixture_sha})
     c = json.loads(args.config.read_text())
@@ -84,7 +92,7 @@ def main():
     os.environ.clear()
     os.environ.update(PATH='/usr/bin:/bin', LANG='C', LC_ALL='C', PYTHONDONTWRITEBYTECODE='1', GIT_OPTIONAL_LOCKS='0',
                       GIT_NO_LAZY_FETCH='1', TMPDIR=str(run / 'tmp'), ARM_RUNTIME_OUTPUT_ROOT=str(root))
-    record = {'kind': 'genuine-ca-first-hosted-frame-fixture' if first_hosted else ('genuine-ca-foreign-two-process-fixture' if foreign else 'genuine-ca-provider-buffer-fixture'), 'scope': __doc__, 'steps': [], 'errors': [], 'passed': False,
+    record = {'kind': 'genuine-ca-later-hosted-frame-fixture' if later_hosted else ('genuine-ca-first-hosted-frame-fixture' if first_hosted else ('genuine-ca-foreign-two-process-fixture' if foreign else 'genuine-ca-provider-buffer-fixture')), 'scope': __doc__, 'steps': [], 'errors': [], 'passed': False,
               'fixture_passed': False, 'presentation_passed': False, 'foreign_attachment_supported': False,
               'app_qualified': False, 'config': ref(args.config.resolve())}
     pins, h = {}, None
@@ -211,7 +219,7 @@ def main():
         if foreign:
             # The provider re-executes its own image (/bin/hello under this prefix) as the producer.
             require(Path(env['__mldr_sockpath']).parent == Path(prefix) and env['__mldr_vchroot'] == prefix, 'mldr socket/prefix layout')
-            argv = [mldr, prefix + '/bin/hello', '--provider', quartzcore, '/frames/first-hosted-frame.rgba' if first_hosted else '/frames/foreign-layer.rgba', mldr, env['__mldr_sockpath'], prefix]
+            argv = [mldr, prefix + '/bin/hello', '--provider', quartzcore, '/frames/later-hosted-frame.rgba' if later_hosted else ('/frames/first-hosted-frame.rgba' if first_hosted else '/frames/foreign-layer.rgba'), mldr, env['__mldr_sockpath'], prefix]
         else:
             argv = [mldr, prefix + '/bin/hello', '--fixture-only', quartzcore, '/frames/provider-buffer.rgba']
         record.update(prefix=prefix, native_argv=argv, native_environment=env)
@@ -225,8 +233,8 @@ def main():
             record['server'] = getattr(server, 'record', {'log': str(run / 'server.log')})
         out = (run / 'native.stdout').read_text()
         rows = [json.loads(line) for line in out.splitlines() if line.startswith('{')]
-        if first_hosted:
-            check_first_hosted(rows, record, Path(prefix), require, sha, ref, sources)
+        if first_hosted or later_hosted:
+            check_first_hosted(rows, record, Path(prefix), require, sha, ref, sources, later=later_hosted)
         elif foreign:
             check_foreign(rows, record, Path(prefix), require, sha, ref, sources)
         else:
@@ -319,26 +327,32 @@ def check_foreign(rows, record, prefix, require, sha, ref, sources):
     record['two_changed_foreign_fixture_frames_passed'] = True
 
 
-def check_first_hosted(rows, record, prefix, require, sha, ref, sources):
-    """NEW API only: one controlled foreign frame, no synthetic provider baseline."""
-    record['first_hosted_rows'] = rows
+def check_first_hosted(rows, record, prefix, require, sha, ref, sources, later=False):
+    """Public hosted APIs only; producer READY, no synthetic provider baseline."""
+    name = 'later_hosted_frame' if later else 'first_hosted_frame'
+    fixture = name + '_fixture.m'
+    record['later_hosted_rows' if later else 'first_hosted_rows'] = rows
     stages = [(r.get('role'), r.get('stage'), r.get('pass')) for r in rows]
-    require(len(stages) == 7 and stages[3:] == [('producer', 'ready', 0), ('provider', 'first_hosted_copy', 0),
-            ('producer', 'released', None), ('provider', 'final', None)] and
+    tail = [('producer', 'ready', 0), ('provider', 'first_hosted_copy', 0)]
+    if later:
+        tail += [('producer', 'ready', 1), ('provider', 'next_hosted_copy', 1)]
+    tail += [('producer', 'released', None), ('provider', 'final', None)]
+    require(len(stages) == 3 + len(tail) and stages[3:] == tail and
             [s for s in stages[:3] if s[0] == 'provider'] == [('provider', 'producer-exec', None), ('provider', 'admitted', None)] and
-            ('producer', 'exec', None) in stages[:3], 'first-hosted protocol order differs: %r' % (stages,))
+            ('producer', 'exec', None) in stages[:3], 'hosted protocol order differs: %r' % (stages,))
     launched, admitted = [r for r in rows[:3] if r['role'] == 'provider']
     exec_ = next(r for r in rows[:3] if r['role'] == 'producer')
-    ready, copy, released, final = rows[3:]
+    ready, copy = rows[3:5]
+    released, final = rows[-2:]
     child = launched['child_pid']
     require(exec_['pid'] == child and exec_['audit_words'] == admitted['audit_words'] == copy['audit_words'] and
             admitted['audit_words'][5] == child and exec_['ca_force_local_server_absent'] is True and
             launched['ca_force_local_server_absent'] is True and exec_['server_started_here'] is False,
             'first-hosted producer identity/audit differs')
     require(exec_['quartzcore_sha256'] == '674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51' and
-            exec_['fixture_sha256'] == sources['first_hosted_frame_fixture.m'] and
+            exec_['fixture_sha256'] == sources[fixture] and
             copy['module_sha256'] == SOURCES['genuine_ca_output.m'] and
-            copy['fixture_sha256'] == sources['first_hosted_frame_fixture.m'], 'first-hosted source binding differs')
+            copy['fixture_sha256'] == sources[fixture], 'first-hosted source binding differs')
     require(ready['context_id'] != 0 and ready['root_render_id'] != 0 and copy['scene_layer'] ==
             {'context': ready['context_id'], 'render': ready['root_render_id'], 'level': 0, 'ordinal': 0} and
             copy['ready_context_id'] == released['context_id'] == ready['context_id'] and
@@ -359,14 +373,40 @@ def check_first_hosted(rows, record, prefix, require, sha, ref, sources):
             'producer_root_render_id_verified', 'foreign_commit_fence_established', 'server_pid_ownership_proved')),
             'first-hosted claims exceeded measured scope')
     require(final['producer_exit'] == 0 and final['registry_requests'] >= 1 and final['registry_audit_refusals'] == 0 and
-            final['production_attach_enotsup'] is True and final['first_hosted_frame_fixture_passed'] is True and
+            final['production_attach_enotsup'] is True and final[name + '_fixture_passed'] is True and
             final['presentation_passed'] is False and final['Demoapp_success'] is False, 'first-hosted final differs')
-    destination = prefix / 'frames/first-hosted-frame.rgba'
+    copies = [copy]
+    if later:
+        ready1, next_ = rows[5:7]
+        require(ready1['context_id'] == ready['context_id'] == next_['ready_context_id'] and
+                ready1['root_render_id'] == ready['root_render_id'] == next_['ready_root_render_id'] and
+                next_['scene_layer'] == copy['scene_layer'] and next_['host_context'] == copy['host_context'] and
+                next_['generation'] == copy['generation'] and next_['display'] == copy['display'] and
+                next_['audit_words'] == copy['audit_words'], 'later snapshot changed identity/root/viewport')
+        require(ready1['commit_flush_returned'] is True and
+                ready1['synchronize_entry_ns'] <= ready1['synchronize_return_ns'] < next_['ready_accepted_ns'] <=
+                next_['call_entry_ns'] <= next_['call_return_ns'] and
+                ready['synchronize_return_ns'] < copy['ready_accepted_ns'] <= copy['call_entry_ns'] and
+                copy['call_return_ns'] < ready1['synchronize_entry_ns'], 'later snapshot preceded accepted producer READY')
+        require(next_['next_hosted_frame_copied'] is True and next_['changed_from_prior_copy'] is True and
+                next_['bytes'] == 4096 and next_['full_frame_match'] is True and next_['lease_revalidated'] is True and
+                next_['module_sha256'] == SOURCES['genuine_ca_output.m'] and next_['fixture_sha256'] == sources[fixture] and
+                (next_['actual_bgra_sha256'], next_['owned_rgba_sha256']) == ORACLES[1] and
+                next_['destination_rgba_sha256'] == ORACLES[1][1], 'later exact changed readback differs')
+        require(all(r['unchanged_next_refused'] is True and r['unchanged_destination_untouched'] is True and
+                    r['lease_calls'] == r['copy_calls'] == index + 1 for index, r in enumerate((copy, next_))) and
+                next_['full64_rebind_retired'] is True and next_['first_api_remains_terminal'] is True,
+                'unchanged no-copy or terminal/retirement checks differ')
+        require(all(next_[k] is False for k in ('presentation_passed', 'foreign_attachment_supported',
+                'producer_root_render_id_verified', 'foreign_commit_fence_established', 'server_pid_ownership_proved')),
+                'later snapshot claims exceeded measured scope')
+        copies.append(next_)
+    destination = prefix / ('frames/later-hosted-frame.rgba' if later else 'frames/first-hosted-frame.rgba')
     require(destination.is_file() and not destination.is_symlink() and destination.stat().st_size == 4096,
-            'first-hosted destination missing')
-    require(sha(destination) == ORACLES[0][1], 'first-hosted destination differs')
-    record['copies'] = [copy]; record['final'] = final; record['destination'] = ref(destination)
-    record['first_hosted_frame_fixture_passed'] = True
+            'hosted destination missing')
+    require(sha(destination) == ORACLES[1 if later else 0][1], 'hosted destination differs')
+    record['copies'] = copies; record['final'] = final; record['destination'] = ref(destination)
+    record[name + '_fixture_passed'] = True
 
 
 if __name__ == '__main__':

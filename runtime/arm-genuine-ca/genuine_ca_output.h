@@ -67,6 +67,29 @@ typedef int (^CVGCAWithLease)(const struct cv_provider_resource *expected,
     count:(NSUInteger)count enabled:(BOOL)enabled
     expected:(const struct cv_provider_resource *)resource child:(audit_token_t)child
     withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error;
+/* Default OFF: one finite later snapshot, ONLY after this object's genuine
+ * renderFirstHostedSceneFrame succeeded. The first API remains one-copy terminal.
+ * Same exactly-one ordered CID/full64 renderID/level-0 record, full child audit,
+ * generation, resource/viewport and retained own root/context; no new namespace,
+ * rebinding or root creation. renderID stays provenance, never a fence: numeric
+ * CALayerHost follows that context's current server root, which is not verified
+ * against the supplied renderID. Caller retains the latest accepted genuine FBS
+ * snapshot, authenticates the scene and live audit/lease, and schedules only a
+ * finite set of later samples. Pass the SAME actual owner lease/retirement gate;
+ * callback object identity is not evidence of ownership. No timer/retry/loop.
+ * Existing renderOwnedRoot(requireChanged:YES) alone renders/validates/copies.
+ * Its blank/unchanged readback gate returns ENODATA/EAGAIN with no destination
+ * copy; only a later owner-scheduled sample may try again. Every other admitted
+ * failure/exception retires this update path. Disabled/busy calls do not consume
+ * it. Concurrent first/update calls are refused. No foreign commit fence, PID
+ * ownership, producer-root renderID verification, app presentation, continuous
+ * display or input claim follows from changed readback. Owner calls outside its
+ * lease lock and spans ALL private calls with its existing 25s kernel watchdog;
+ * cooperative deadline must be live and <=25s, external hard stop <=30s. */
+- (nullable NSDictionary *)renderNextHostedSceneFrame:(const CVSceneLayerRecord *)records
+    count:(NSUInteger)count enabled:(BOOL)enabled
+    expected:(const struct cv_provider_resource *)resource child:(audit_token_t)child
+    withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error;
 /* Only a genuine provider-owned CALayer tree, or independent fixture tree.
  * Uses its own remote CAContext. Never pass an app object/snapshot or foreign
  * contextId to renderLayer. Caller supplies a fixed monotonic deadline; native
