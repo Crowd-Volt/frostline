@@ -36,6 +36,12 @@
 #ifdef ARM_HID_DELIVERY_REFUSAL
 #include "../arm-hid-delivery/hid_delivery.h"
 #endif
+#ifdef ARM_HID_OBSERVER_REFUSAL
+#ifndef ARM_HID_DELIVERY_REFUSAL
+#error "the HID Observer service shares the HID delivery domain"
+#endif
+#include "../arm-hid-delivery/hid_observer.h"
+#endif
 #ifdef ARM_GENUINE_CA
 #include "../arm-genuine-ca/genuine_ca_startup.h"
 #endif
@@ -72,6 +78,9 @@ static void *frontboard_provider_owner;
 #ifdef ARM_HID_DELIVERY_REFUSAL
 static void *hid_delivery_owner;
 static int hid_delivery_enabled;
+#endif
+#ifdef ARM_HID_OBSERVER_REFUSAL
+static void *hid_observer_owner;
 #endif
 #ifdef ARM_GENUINE_CA
 /* Opt-in genuine QuartzCore render server: its returned right is the published
@@ -128,6 +137,9 @@ void linux_display_child_exited(long child) {
  bootstrap_admit_hid_delivery(0);
  atomic_store_explicit(&uis_child_alive,0,memory_order_release);
  atomic_store_explicit(&uis_audit_state,2,memory_order_release);
+#ifdef ARM_HID_OBSERVER_REFUSAL
+ cv_hid_observer_close(hid_observer_owner);
+#endif
 #ifdef ARM_HID_DELIVERY_REFUSAL
  cv_hid_delivery_close(hid_delivery_owner);
 #endif
@@ -207,6 +219,9 @@ static mach_port_t uis_copy_listener_port(xpc_endpoint_t endpoint) {
 }
 void linux_display_finish(void) {
  bootstrap_admit_hid_delivery(0);
+#ifdef ARM_HID_OBSERVER_REFUSAL
+ cv_hid_observer_close(hid_observer_owner);
+#endif
 #ifdef ARM_HID_DELIVERY_REFUSAL
  cv_hid_delivery_close(hid_delivery_owner);
 #endif
@@ -221,6 +236,9 @@ void linux_display_finish(void) {
 #ifdef ARM_HID_DELIVERY_REFUSAL
   cv_hid_delivery_release(hid_delivery_owner);hid_delivery_owner=NULL;
 #endif
+#ifdef ARM_HID_OBSERVER_REFUSAL
+ cv_hid_observer_release(hid_observer_owner);hid_observer_owner=NULL;
+#endif
 #ifdef ARM_FRONTBOARD_PROVIDER
   cv_provider_bridge_release(frontboard_provider_owner);frontboard_provider_owner=NULL;
 #endif
@@ -232,6 +250,9 @@ void linux_display_finish(void) {
  arm_uis_listener_stop(uis_listener_owner);uis_listener_owner=NULL;
 #ifdef ARM_HID_DELIVERY_REFUSAL
  cv_hid_delivery_release(hid_delivery_owner);hid_delivery_owner=NULL;
+#endif
+#ifdef ARM_HID_OBSERVER_REFUSAL
+ cv_hid_observer_release(hid_observer_owner);hid_observer_owner=NULL;
 #endif
 #ifdef ARM_FRONTBOARD_PROVIDER
  cv_provider_bridge_release(frontboard_provider_owner);frontboard_provider_owner=NULL;
@@ -998,6 +1019,13 @@ int linux_display_start(const char *path) {
     .record_json=uis_record_json,.owner=NULL,.retained_provider_owner=frontboard_provider_owner};
    rc=cv_hid_delivery_create(&hid_inputs,&hid_delivery_owner);if(rc){linux_display_finish();return rc;}
    inputs.hid_configure=cv_hid_delivery_configure;inputs.hid_close=cv_hid_delivery_close;inputs.hid_owner=hid_delivery_owner;
+#ifdef ARM_HID_OBSERVER_REFUSAL
+   /* Same inputs: same pinned frameworks, child audit, provider lease and HID
+    * admission retirement; its own role connection, queue and refusal. */
+   rc=cv_hid_observer_create(&hid_inputs,&hid_observer_owner);if(rc){linux_display_finish();return rc;}
+   inputs.hid_observer_configure=cv_hid_observer_configure;inputs.hid_observer_close=cv_hid_observer_close;
+   inputs.hid_observer_owner=hid_observer_owner;
+#endif
    if(unsetenv("LINUX_DISPLAY_HID_BACKBOARDSERVICES")){int e=errno;linux_display_finish();return e;}
   }
 #endif
@@ -1026,6 +1054,9 @@ int linux_display_start(const char *path) {
     if(!MACH_PORT_VALID(hid_port)){linux_display_finish();return EPROTO;}
     bootstrap_admit_hid_delivery(hid_port);
     rc=cv_hid_delivery_load(hid_delivery_owner);
+#ifdef ARM_HID_OBSERVER_REFUSAL
+    if(!rc)rc=cv_hid_observer_load(hid_observer_owner);
+#endif
     if(rc){linux_display_finish();return rc;}
    }
 #endif

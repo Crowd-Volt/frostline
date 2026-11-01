@@ -57,6 +57,11 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     return 0;
 }
 
+/* BSServiceConnectionEndpoint's public read-only accessor, guarded by respondsToSelector. */
+@protocol ArmBSEndpointService
+- (id)service;
+@end
+
 @interface ArmUISOwnedListener : NSObject {
     struct arm_uis_listener_inputs _inputs;
     NSString *_boardServicesPath, *_uikitServicesPath; /* Own deferred getenv-backed paths. */
@@ -65,6 +70,9 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     id _hidOwner, _hidRegistration, _hidActivation, _hidListener, _hidEndpoint;
     mach_port_t _hidSendRight;
     BOOL _hidAccepted, _hidAccepting;
+    id _hidObserverOwner, _hidObserverListener, _hidObserverEndpoint;
+    mach_port_t _hidObserverSendRight;
+    BOOL _hidObserverAccepted, _hidObserverAccepting;
     id _frontboardOwner; /* Keeps callback owner alive through all in-flight handlers and close. */
     mach_port_t _sendRight;
     unsigned _events;
@@ -158,6 +166,7 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         _inputs.uikit_services_path=_uikitServicesPath.UTF8String;
         _frontboardOwner=(__bridge id)inputs->frontboard_owner;
         _hidOwner=(__bridge id)inputs->hid_owner;
+        _hidObserverOwner=(__bridge id)inputs->hid_observer_owner;
     }
     return self;
 }
@@ -247,6 +256,34 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     [connection activate];
     [self record:@{@"event":@"hid-bs-connection-activated",@"semantic_scope":@"transport-only-first-operation-refusal"}];
 }
+/* Second genuine service listener of the same HID domain. Own reservation and
+ * close; same actual child audit and provider lease guards inside its target. */
+- (void)acceptedHIDObserverConnection:(id)connection {
+    BOOL reserve=NO;
+    @synchronized(self){if(!_closed && !_hidObserverAccepted && !_hidObserverAccepting){_hidObserverAccepting=YES;reserve=YES;}}
+    if(!reserve){[connection invalidate];return;}
+    audit_token_t child={{0}};int e=_inputs.read_owned_child_audit(_inputs.owner,&child);
+    @try{if(!e)e=_inputs.hid_observer_configure(_inputs.hid_observer_owner,(__bridge void *)connection,&child);}
+    @catch(NSException *ex){e=EPROTO;[self record:@{@"event":@"hid-observer-connection-exception",@"name":ex.name}];}
+    @synchronized(self){_hidObserverAccepting=NO;if(_closed && !e)e=ECANCELED;if(!e)_hidObserverAccepted=YES;}
+    if(e){_inputs.hid_observer_close(_inputs.hid_observer_owner);[connection invalidate];
+        [self record:@{@"event":@"hid-observer-connection-refused",@"errno":@(e)}];return;}
+    [connection activate];
+    [self record:@{@"event":@"hid-observer-bs-connection-activated",@"service":@"BKHIDEventDeliveryObserver",
+        @"semantic_scope":@"transport-only-first-operation-refusal"}];
+}
+- (int)hidObserverStage:(NSString *)stage details:(NSDictionary *)details {
+    NSMutableDictionary *r=[@{@"event":@"hid-observer-listener-stage-failed",@"stage":stage,
+        @"service":@"BKHIDEventDeliveryObserver"} mutableCopy];
+    if(details)[r addEntriesFromDictionary:details];
+    [self record:r];return EPROTO;
+}
+/* The genuine endpoint's own service, read only through its public accessor. */
+- (NSString *)endpointService:(id)endpoint {
+    if(![endpoint respondsToSelector:@selector(service)])return nil;
+    id value=[(id<ArmBSEndpointService>)endpoint service];
+    return [value isKindOfClass:[NSString class]]?value:nil;
+}
 - (int)startHIDListener {
     if(!_inputs.hid_configure)return 0;
     Class domains=NSClassFromString(@"BSServicesConfiguration");
@@ -254,8 +291,12 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     Class listeners=NSClassFromString(@"BSServiceConnectionListener");
     NSString *domain=@"org.ios-linux-lab.owned-hid-delivery-refusal";
     NSString *service=@"BKHIDEventDeliveryManager";
+    NSString *observerService=@"BKHIDEventDeliveryObserver";
+    BOOL observer=_inputs.hid_observer_configure!=NULL;
+    NSMutableDictionary *services=[@{service:@{}} mutableCopy];
+    if(observer)services[observerService]=@{};
     _hidRegistration=[domains registerDynamicDomainsFromPlist:@{domain:@{
-        @"Start":@"ManualSession",@"Multiplexing":@"Default",@"Services":@{service:@{}}}}];
+        @"Start":@"ManualSession",@"Multiplexing":@"Default",@"Services":services}}];
     if(!_hidRegistration)return EPROTO;
     id config=[configurations configurationWithDomain:domain service:service];if(!config)return EPROTO;
     __weak ArmUISOwnedListener *weakSelf=self;
@@ -263,6 +304,15 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         ArmUISOwnedListener *owner=weakSelf;if(owner)[owner acceptedHIDConnection:connection];else [connection invalidate];
     }];
     if(!_hidListener)return EPROTO;[_hidListener activate];
+    if(observer){
+        id observerConfig=[configurations configurationWithDomain:domain service:observerService];
+        if(!observerConfig)return [self hidObserverStage:@"listener-configuration" details:nil];
+        _hidObserverListener=[listeners listenerWithConfiguration:observerConfig handler:^(id connection){
+            ArmUISOwnedListener *owner=weakSelf;if(owner)[owner acceptedHIDObserverConnection:connection];else [connection invalidate];
+        }];
+        if(!_hidObserverListener)return [self hidObserverStage:@"listener-create" details:nil];
+        [_hidObserverListener activate];
+    }
     _hidActivation=[domains activateManualDomain:domain];if(!_hidActivation)return EPROTO;
     _hidEndpoint=[_hidListener endpoint];if(!_hidEndpoint)return EPROTO;
     xpc_object_t dictionary=xpc_dictionary_create(NULL,NULL,0);if(!dictionary)return ENOMEM;
@@ -273,9 +323,44 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     mach_port_type_t type=0;
     if(!MACH_PORT_VALID(_hidSendRight) || mach_port_type(mach_task_self(),_hidSendRight,&type) ||
        !(type&MACH_PORT_TYPE_SEND))return EPROTO;
-    [self record:@{@"event":@"hid-anonymous-bs-listener-ready",@"domain":domain,@"service":service,
-        @"mach_name":@"com.apple.backboard.hid-services.xpc",@"port":@(_hidSendRight),
-        @"start":@"ManualSession",@"mach_name_absent_from_dynamic_configuration":@YES}];return 0;
+    NSMutableDictionary *ready=[@{@"event":@"hid-anonymous-bs-listener-ready",@"domain":domain,@"service":service,
+        @"services":services.allKeys,@"mach_name":@"com.apple.backboard.hid-services.xpc",@"port":@(_hidSendRight),
+        @"start":@"ManualSession",@"mach_name_absent_from_dynamic_configuration":@YES} mutableCopy];
+    if(observer){
+        /* One app Mach name carries ONE root endpoint; BS carries the service.
+         * The Observer endpoint must be the genuine framework's own object whose
+         * exported "e" names, in this task, the same port as the Manager's. A
+         * send right to one port has one name per task, so name equality is
+         * port identity. Distinct roots are surfaced, never routed around. */
+        _hidObserverEndpoint=[_hidObserverListener endpoint];
+        if(!_hidObserverEndpoint || ![_hidObserverEndpoint respondsToSelector:@selector(encodeWithXPCDictionary:)])
+            return [self hidObserverStage:@"listener-endpoint" details:nil];
+        NSString *managerEndpointService=[self endpointService:_hidEndpoint];
+        NSString *observerEndpointService=[self endpointService:_hidObserverEndpoint];
+        NSDictionary *carried=@{@"manager_endpoint_service":managerEndpointService?:[NSNull null],
+            @"observer_endpoint_service":observerEndpointService?:[NSNull null]};
+        if((managerEndpointService && ![managerEndpointService isEqualToString:service]) ||
+           (observerEndpointService && ![observerEndpointService isEqualToString:observerService]))
+            return [self hidObserverStage:@"endpoint-service-mismatch" details:carried];
+        xpc_object_t observerDictionary=xpc_dictionary_create(NULL,NULL,0);if(!observerDictionary)return ENOMEM;
+        [_hidObserverEndpoint encodeWithXPCDictionary:observerDictionary];
+        xpc_object_t observerEndpoint=xpc_dictionary_get_value(observerDictionary,"e");
+        if(!observerEndpoint || xpc_get_type(observerEndpoint)!=XPC_TYPE_ENDPOINT)
+            return [self hidObserverStage:@"endpoint-encode" details:carried];
+        _hidObserverSendRight=_inputs.copy_listener_port((xpc_endpoint_t)observerEndpoint);
+        mach_port_type_t observerType=0;
+        if(!MACH_PORT_VALID(_hidObserverSendRight) || mach_port_type(mach_task_self(),_hidObserverSendRight,&observerType) ||
+           !(observerType&MACH_PORT_TYPE_SEND))
+            return [self hidObserverStage:@"endpoint-port-copy" details:carried];
+        if(_hidObserverSendRight!=_hidSendRight){
+            NSMutableDictionary *d=[carried mutableCopy];
+            [d addEntriesFromDictionary:@{@"manager_port":@(_hidSendRight),@"observer_port":@(_hidObserverSendRight)}];
+            return [self hidObserverStage:@"endpoint-distinct-root" details:d];
+        }
+        [ready addEntriesFromDictionary:carried];
+        ready[@"observer_root_port_same_task_name"]=@YES;
+    }
+    [self record:ready];return 0;
 }
 - (int)start {
     int status = [self loadPinnedFramework:_inputs.board_services_path
@@ -354,8 +439,9 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 
 - (void)close {
     ArmUISInitializationTarget *target;id listener,sceneListener,activation,registration;
-    id hidListener,hidActivation,hidRegistration;
+    id hidListener,hidActivation,hidRegistration,hidObserverListener;
     __attribute__((objc_precise_lifetime)) id hidEndpoint;mach_port_t hidPort;
+    __attribute__((objc_precise_lifetime)) id hidObserverEndpoint;mach_port_t hidObserverPort;
     __attribute__((objc_precise_lifetime)) id endpoint;mach_port_t port;
     @synchronized(self){
         if(_closed)return;_closed=YES;
@@ -364,12 +450,16 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         hidListener=_hidListener;hidActivation=_hidActivation;hidRegistration=_hidRegistration;
         hidEndpoint=_hidEndpoint;hidPort=_hidSendRight;
         _hidListener=nil;_hidActivation=nil;_hidRegistration=nil;_hidEndpoint=nil;_hidSendRight=MACH_PORT_NULL;
+        hidObserverListener=_hidObserverListener;hidObserverEndpoint=_hidObserverEndpoint;hidObserverPort=_hidObserverSendRight;
+        _hidObserverListener=nil;_hidObserverEndpoint=nil;_hidObserverSendRight=MACH_PORT_NULL;
         _target=nil;_listener=nil;_sceneListener=nil;_activation=nil;_registration=nil;_endpoint=nil;_sendRight=MACH_PORT_NULL;
     }
+    if(_inputs.hid_observer_close)_inputs.hid_observer_close(_inputs.hid_observer_owner);
     if(_inputs.hid_close)_inputs.hid_close(_inputs.hid_owner);
-    [hidListener invalidate];[hidActivation invalidate];[hidRegistration invalidate];
+    [hidObserverListener invalidate];[hidListener invalidate];[hidActivation invalidate];[hidRegistration invalidate];
+    if(MACH_PORT_VALID(hidObserverPort))mach_port_deallocate(mach_task_self(),hidObserverPort);
     if(MACH_PORT_VALID(hidPort))mach_port_deallocate(mach_task_self(),hidPort);
-    (void)hidEndpoint;
+    (void)hidEndpoint;(void)hidObserverEndpoint;
     [target invalidate];
     if(_inputs.frontboard_close)_inputs.frontboard_close(_inputs.frontboard_owner);
     [sceneListener invalidate];[listener invalidate];[activation invalidate];[registration invalidate];
@@ -390,6 +480,9 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
        (!inputs->frontboard_configure || !inputs->frontboard_close || !inputs->frontboard_owner))return EINVAL;
     if((inputs->hid_configure || inputs->hid_close || inputs->hid_owner) &&
        (!inputs->hid_configure || !inputs->hid_close || !inputs->hid_owner || !inputs->frontboard_configure))return EINVAL;
+    if((inputs->hid_observer_configure || inputs->hid_observer_close || inputs->hid_observer_owner) &&
+       (!inputs->hid_observer_configure || !inputs->hid_observer_close || !inputs->hid_observer_owner ||
+        !inputs->hid_configure))return EINVAL;
     *owner_out = NULL; *send_right_out = MACH_PORT_NULL;
     @autoreleasepool {
         ArmUISOwnedListener *owner = [[ArmUISOwnedListener alloc] initWithInputs:inputs];

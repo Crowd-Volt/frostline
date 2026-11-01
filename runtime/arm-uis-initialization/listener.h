@@ -37,6 +37,13 @@ struct arm_uis_listener_inputs {
     int (*hid_configure)(void *, void *, const audit_token_t *);
     void (*hid_close)(void *);
     void *hid_owner;
+    /* Optional second service of that SAME HID domain: BKHIDEventDeliveryObserver.
+     * Requires the hid_* triple. Its own role target/accept state/close; the
+     * genuine BS endpoint must name the Manager's root port in this task or
+     * start refuses with the named stage. Owner retained until listener release. */
+    int (*hid_observer_configure)(void *, void *, const audit_token_t *);
+    void (*hid_observer_close)(void *);
+    void *hid_observer_owner;
 };
 
 /* Call after the actual provider bootstrap/CA endpoints are live, before the
