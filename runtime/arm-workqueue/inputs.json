@@ -613,6 +613,18 @@
       "repo": "src/external/xnu",
       "sha256": "c8d5600ccab3eae2c99e7a41bf0b61edb6e4762f71e6915ad5c72a1de14ffc3e",
       "reason": "Darling's sys_gettid stored the process uid/gid through its two pointer arguments and returned 0. glog's GetTID (ReactNativeDependencies +0x19224) calls syscall(SYS_gettid) with no arguments, so Darwin's variadic syscall took the pointers from whatever the caller's stack slots held; on h82 (app-h82-N-DNS-20261031T232228Z-265582) the Demoapp JS thread, after reaching ReactInstance::loadScript, crashed in glog LogMessage::Init calling through LogStream vptr 0x0000000500000000. Pinned XNU bsd/kern/kern_prot.c gettid returns ESRCH and stores nothing unless the thread has a settid override identity (UT_SETUID); Darling keeps none (its settid changes process credentials), so return ESRCH. Red control gettid_identity on h82 (gettid-h82-20261031T234059Z-d44e28, receipt 6da0a708): shape=direct result=0 errno=0 uid=0 gid=0. Unpassed: settid/gettid per-thread override pairing; that the vptr corruption came from these stores is inferred from the static call sequence, not yet shown by a run."
+    },
+    {
+      "file": "patches/0102-dispatch-leeway-mach-timer-trap.patch",
+      "repo": "src/external/xnu",
+      "sha256": "8ff396a4008d2806405430c42ed5c3828511d608e6da32b384fcdd2c51af4914",
+      "reason": "DeepSeek source-only candidate (demoapp-timer-leeway-deepseek, combined candidate.patch 8ff3659b), root-reviewed (generator AST/wire 85, exact replay), split per repository; native owner checked call.cpp DSERVER_CLASS_SOURCE_DEFS and traps.c DSERVER_DTAPE_DEFS (a1d0d26d) expand the generated handler. Darling's client Mach trap table had 91-94 but no 95, so mk_timer_arm_leeway reached __unknown_mach_syscall and returned KERN_FAILURE. Add [95] = mk_timer_arm_leeway_impl, forwarding name, flags, expire time and leeway unchanged over darlingserver call 85 (0103) to the duct-tape XNU mk_timer_arm_leeway_trap (osfmk/kern/mk_timer.c), as mk_timer_arm already reaches mk_timer_arm_trap. Red on h83 (core 2f5d1e7a): timer_leeway (timerleeway-h83-20261101T002150Z-f0fe2f) symbol present, trap 93 delivered on time, trap 95 'Unimplemented mach trap (95)' kr=5 with no delivery for normal and critical; mk_timer_leeway (mktimer-h83-20261101T000722Z-710dde) kr=5; timer.py green. Trap 95 was also printed during the CA fixture's second render, whose bytes equalled the first pass; that is NOT established as caused by trap 95. Unpassed: downstream thread-call leeway coalescing and MK_TIMER_CRITICAL priority parity."
+    },
+    {
+      "file": "patches/0103-generate-leeway-mach-timer-call.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "c497e21250f337ae3ff62bd2f4e5c0dcf9ea6319363e4708d5374596e1ba7464",
+      "reason": "DeepSeek source-only candidate (demoapp-timer-leeway-deepseek, combined candidate.patch 8ff3659b), root-reviewed (generator AST/wire 85, exact replay), split per repository; native owner checked call.cpp DSERVER_CLASS_SOURCE_DEFS and traps.c DSERVER_DTAPE_DEFS (a1d0d26d) expand the generated handler. Append RPC call 85 mk_timer_arm_leeway(name, mk_timer_flags, expire_time, mk_leeway) with XNU_TRAP_CALL|XNU_TRAP_NOPREFIX and no NO_DTAPE_DEF, so the generator emits the client wrapper, Call::MkTimerArmLeeway::processCall and the dtape function building mk_timer_arm_leeway_trap_args; existing call numbers unchanged. Companion of 0102."
     }
   ],
   "source_headers": [
@@ -738,7 +750,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/mach_syscall_table.c",
       "before_sha256": "91950b8f846da8177b3b62f4bb1eb011399ed208e3f323f3a539702711076825",
-      "after_sha256": "f1c0a34e40a6bf2a56ae65615129a9b42001bbf85006c0db5d03a6856c3ff804"
+      "after_sha256": "7499b3d60041c430d410bd3c829dc49c6a0cbede3242dc26a4fda775f4978557"
     },
     {
       "repo": "src/external/darlingserver",
@@ -780,7 +792,7 @@
       "repo": "src/external/xnu",
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c",
       "before_sha256": "5657ffb1e6b543826921743769e25fb1216c73c553b796195b8ca064c03eb3ad",
-      "after_sha256": "c5e0c511622a59d65c76ca8f5080cd0d04df1ae4a249bcf1a8f3eccc8883dab8"
+      "after_sha256": "8ab13b2a49b7f29cb9114bce1d228956af56bb012ab523758c38470fc3496c36"
     },
     {
       "repo": "src/external/darlingserver",
@@ -828,7 +840,7 @@
       "repo": "src/external/darlingserver",
       "path": "scripts/generate-rpc-wrappers.py",
       "before_sha256": "69cee0369a5361c59db5dfa4c8bbbec12097ce67db3b04fbcbfe9cc722602ebc",
-      "after_sha256": "83c6e6d1365c21f4793b261d1aafe8f3faeec1c74241a7f1f50e09c94c255d4b"
+      "after_sha256": "926471ca6002437147dab07b89339bb1b90257d3204b4638c4c4b31f6ee869f0"
     },
     {
       "repo": "src/external/darlingserver",
@@ -1161,6 +1173,12 @@
       "path": "darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/gettid.c",
       "before_sha256": "7314d9ca705f5535fae49bed6008ecb79fc3656f4199b1d65f671a4ed107e758",
       "after_sha256": "ff9a46d5ac056c7d96d0451bbb3232c73cc342f6d721b88c90a88f0947ad3a37"
+    },
+    {
+      "repo": "src/external/xnu",
+      "path": "darling/src/libsystem_kernel/emulation/include/xnu_syscall/mach/impl/mach_traps.h",
+      "before_sha256": "51229731d6a685c7ca3ab902c28ef81faea27106cfae58998451d17a6fc943ed",
+      "after_sha256": "cc1161d3aa55d442ca9661298868b2d600b478e63ba64c98aac28d5e31b2e132"
     }
   ],
   "limits": "Experimental Linux QoS/async workqueue and workloop subset, public voucher/MIG consumers and real BANK task/account provenance metadata for transferred vouchers. Bounded send-side strict reply and synchronous current-thread SRP operations now preserve flags and use original XNU locked validation/turnstile linkage. No receive-side strict persona policy, modern IPC policy/CFI, modern direct auxiliary receive, BANK accounting ledgers, CPU/energy accounting, Darwin priority scheduling or Apple/kernel parity claimed. Unknown/unsupported combinations refuse, never synthesize successful messages. Actual server registry task generation is bound; credentials remain virtual profile. No Apple files or host kernel changed. MQ calls now validate actual kernel-object class through the real namespace-locked lookup, with no kernel address disclosure, so ordinary queues remain usable while their receive right is in transit. This replaces the overly restrictive receive-right-only predicate. Transferred BANK AUTO_REDEEM retains actual holder/origin/proximate identities and binds the merchant to the real receiver; this metadata subset does not claim authority/accounting or modern CFI policy parity. Workloops now admit bounded actual Mach-port filters through per-workloop real kqueues with serialized callbacks. Other native filter types and stack-data arenas remain unsupported; no Darwin QoS/inheritance parity. Receive-side strict RPC now reads explicit no-persona state only for the bounded manager's authenticated current-merchant metadata. Assigned personas, foreign-merchant adoption, ledgers and thread groups remain unsupported; no general persona-policy parity. Workloop forward-growing data arenas now use original Mach copyout and real per-call residuals, serialized with the asynchronous reader. Stack-data arenas and full workloop ownership/scheduling remain unsupported. Self-process unique-info queries now expose namespace-unique registry identity/generation, registered parent identity (zero for namespace roots), and genuine executable UUID; foreign-process queries remain unsupported. Auxiliary sends up to128B are carried by the actual kernel message and copied linearly to genuine kevent receivers with ext3 size and queue-capacity retention. Direct msg2 auxiliary receive and larger auxiliary sends remain unsupported. Workloop timer claims now carry an out-of-band registration generation: only a still-current registration's captured expiry is delivered, a known captured-but-undelivered expiry may be cancelled by its matching removal, and standalone non-ADD/non-DELETE timer updates refuse. A backend re-arm completing between a real timerfd expiry and its copyout can still surface a stale count; that rare transactional limit is recorded, not hidden. Read-only IPv4 PF_ROUTE query translation is an experimental single-PID-bound-descriptor subset; route notifications/mutations, IPv6, alternate route I/O and full Network policy/parity remain unpassed.",
@@ -1660,6 +1678,24 @@
     "unpassed": [
       "settid/gettid per-thread override identity",
       "genuine glog/Demoapp JS execution"
+    ]
+  },
+  "timer_leeway_contract": {
+    "files": [
+      "timer_leeway.c",
+      "timer_leeway.py",
+      "mk_timer_leeway.c",
+      "mk_timer_leeway.py"
+    ],
+    "author": "timer_leeway: DeepSeek, root-adjusted (validation 66adeb4c); mk_timer_leeway: native owner",
+    "red_h83": {
+      "timer_leeway": "timerleeway-h83-20261101T002150Z-f0fe2f exit 8 arm95 kr=5 no delivery",
+      "mk_timer_leeway": "mktimer-h83-20261101T000722Z-710dde step=arm kr=5",
+      "timer.py": "timer-h83-20261101T002155Z-3094c8 green"
+    },
+    "unpassed": [
+      "leeway coalescing and critical priority parity",
+      "CA pass1 causality"
     ]
   }
 }

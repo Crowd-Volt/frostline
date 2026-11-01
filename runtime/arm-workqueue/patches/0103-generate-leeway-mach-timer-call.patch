@@ -1,0 +1,21 @@
+--- a/scripts/generate-rpc-wrappers.py
++++ b/scripts/generate-rpc-wrappers.py
+@@ -669,6 +669,18 @@
+     ('workloop_sync_ipc_check', [
+         ('name', 'uint32_t'),
+     ], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX | XNU_TRAP_NO_DTAPE_DEF),
++
++    # Append-only RPC: forward Mach trap 95 (mk_timer_arm_leeway) to the
++    # original server-side mk_timer_arm_leeway_trap, which already honours the
++    # real flags/leeway semantics. Appended so all existing wire call numbers
++    # are kept; the trap's client dispatch slot (95) is only consulted by a
++    # client that also carries the matching mach_syscall_table entry.
++    ('mk_timer_arm_leeway', [
++        ('name', 'uint32_t'),
++        ('mk_timer_flags', 'uint64_t'),
++        ('expire_time', 'uint64_t'),
++        ('mk_leeway', 'uint64_t'),
++    ], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
