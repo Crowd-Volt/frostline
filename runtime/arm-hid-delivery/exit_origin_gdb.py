@@ -169,6 +169,28 @@ def wait_provider():
     return {'pid': pid, 'exited': False, 'note': 'still running at bounded wait end'}
 
 
+def live_stop():
+    """(pid, thread) for a stop with a live selected thread; None once the app is gone. A stop
+    reported for a thread that has since exited (ctl34: the leader LWP gone while the process
+    was being torn down) is recorded instead of reading its registers."""
+    inferior = gdb.selected_inferior()
+    if not inferior.pid:
+        return None
+    thread = gdb.selected_thread()
+    if thread is None or not thread.is_valid():
+        RESULT.setdefault('stops_without_live_thread', []).append(
+            {'kind': 'selected-thread-gone', 'pid': inferior.pid,
+             'threads': [list(t.ptid) for t in inferior.threads() if t.is_valid()]})
+        return inferior.pid, None
+    try:
+        gdb.selected_frame().read_register('pc')
+    except gdb.error as error:
+        RESULT.setdefault('stops_without_live_thread', []).append(
+            {'kind': 'registers-unavailable', 'pid': inferior.pid, 'error': str(error)})
+        return inferior.pid, None
+    return inferior.pid, thread
+
+
 def on_exit(event):
     if hasattr(event, 'exit_code'):
         RESULT['app_exit_code'] = event.exit_code
@@ -213,9 +235,12 @@ def main():
     emit('armed', app_pid=gdb.selected_inferior().pid, **RESULT['hardware_breakpoints'])
     for _ in range(STOP_CAP):
         command('continue')
-        if not gdb.selected_inferior().pid:
+        stop = live_stop()
+        if stop is None:
             RESULT['status'] = 'app-exited'
             return
+        if stop[1] is None:
+            continue
         pc = reg('pc')
         hits = [k for k, p in points.items() if pc == BASE + SITES[k] and p.hit_count > SEEN[k]]
         if len(hits) != 1:
