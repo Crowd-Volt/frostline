@@ -871,17 +871,8 @@ int linux_display_start(const char *path) {
   * com.apple.CARenderServer name, with its own bounded responder and its
   * verified out-of-line enumeration blob. */
 #ifdef ARM_GENUINE_CA
- if(genuine_ca_enabled){
-  /* QuartzCore's own render server and a registered virtual display, before any
-   * BoardServices/UIKit load or app exists. Its receiver alone serves the right;
-   * no owned CA receive right, enumeration page, mode page or ca_main exists. */
-  rc=cv_gca_provider_startup(getenv("LINUX_DISPLAY_FB_QUARTZCORE"),width,height,&genuine_ca_owner,&genuine_ca);
-  fprintf(stderr,"linux-display genuine-ca-startup rc=%d port=%u display-id=%u name=%s %ux%u scale=%g bounds=%g,%g,%g,%g\n",
-   rc,genuine_ca.server_port,genuine_ca.display_id,genuine_ca.name,genuine_ca.width,genuine_ca.height,
-   genuine_ca.scale,genuine_ca.bounds[0],genuine_ca.bounds[1],genuine_ca.bounds[2],genuine_ca.bounds[3]);
-  if(rc)return rc;
-  ca=genuine_ca.server_port;
- } else {
+ /* Genuine mode starts QuartzCore's server after the registry serves (below). */
+ if(!genuine_ca_enabled){
 #endif
  rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&ca);if(rc)return rc;
  rc=mach_port_insert_right(mach_task_self(),ca,ca,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
@@ -898,6 +889,9 @@ int linux_display_start(const char *path) {
  /* The bootstrap allowlist expands to the exact CARenderServer name only
   * here, after its real rights, responder and owned OOL buffer exist. */
  bootstrap_admit_backboard_display_services(display);
+#ifdef ARM_GENUINE_CA
+ if(!genuine_ca_enabled)
+#endif
  bootstrap_admit_carender_server(ca);
  if(observe_frontboard) {
   rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&frontboard_observer);if(rc)return rc;
@@ -911,6 +905,22 @@ int linux_display_start(const char *path) {
  rc=pthread_create(&registry_thread,NULL,registry_main,NULL);if(rc)return rc;
  rc=task_set_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,registry);if(rc)return rc;
  bootstrap_port=registry;
+#ifdef ARM_GENUINE_CA
+ if(genuine_ca_enabled){
+  /* QuartzCore's own render server and a registered virtual display, after the
+   * registry serves (its startup reads preferences through bootstrap: cfprefsd
+   * against an unserved registry trapped in libxpc, app-h84-N-DNS-20261101T030327Z-cc024d)
+   * and before any BoardServices/UIKit load or app exists. Its receiver alone serves
+   * the right; no owned CA receive right, enumeration page, mode page or ca_main exists. */
+  rc=cv_gca_provider_startup(getenv("LINUX_DISPLAY_FB_QUARTZCORE"),width,height,&genuine_ca_owner,&genuine_ca);
+  fprintf(stderr,"linux-display genuine-ca-startup rc=%d port=%u display-id=%u name=%s %ux%u scale=%g bounds=%g,%g,%g,%g\n",
+   rc,genuine_ca.server_port,genuine_ca.display_id,genuine_ca.name,genuine_ca.width,genuine_ca.height,
+   genuine_ca.scale,genuine_ca.bounds[0],genuine_ca.bounds[1],genuine_ca.bounds[2],genuine_ca.bounds[3]);
+  if(rc)return rc;
+  ca=genuine_ca.server_port;
+  bootstrap_admit_carender_server(ca);
+ }
+#endif
 #ifdef ARM_UIS_INITIALIZATION
  if(initialize_uis) {
   const char *board=getenv("LINUX_DISPLAY_UIS_BOARD_SERVICES");
