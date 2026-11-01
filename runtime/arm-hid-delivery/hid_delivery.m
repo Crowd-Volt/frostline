@@ -1,0 +1,266 @@
+#import "hid_delivery.h"
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#include <CommonCrypto/CommonDigest.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <unistd.h>
+
+@class BKSHIDEventDeliveryRuleChangeTransaction, _BKSHIDEventDeferringRuleIdentity;
+@class BKSHIDEventDescriptor, BKSHIDEventSenderDescriptor, BKSHIDEventKeyCommand;
+/* These are the exact pinned protocol ABIs, not implementations of Apple
+ * classes. Genuine BSObjCProtocol receives the genuine BKS runtime protocols. */
+@protocol CVHIDDeliveryServerABI
+- (oneway void)submitRuleChanges:(BKSHIDEventDeliveryRuleChangeTransaction *)transaction;
+- (NSString *)deliveryGraphDescription;
+- (NSString *)deliveryChainsDescription;
+- (NSString *)connectionDescriptionForDeferringRuleIdentity:(_BKSHIDEventDeferringRuleIdentity *)identity;
+- (NSString *)resolutionDescriptionForEventDescriptor:(BKSHIDEventDescriptor *)event
+                                   senderDescriptor:(BKSHIDEventSenderDescriptor *)sender;
+- (NSString *)resolutionDescriptionForKeyCommand:(BKSHIDEventKeyCommand *)command
+                              senderDescriptor:(BKSHIDEventSenderDescriptor *)sender;
+@end
+@interface NSObject (CVHIDPinnedAPI)
++ (id)currentContext;
++ (id)interfaceWithIdentifier:(NSString *)identifier;
++ (id)protocolForProtocol:(Protocol *)protocol;
++ (id)queueWithName:(NSString *)name;
+- (id)remoteProcess;
+- (id)auditToken;
+- (audit_token_t)realToken;
+- (void)setServer:(id)protocol;
+- (void)setClient:(id)protocol;
+- (void)setClientMessagingExpectation:(NSInteger)value;
+- (void)configureConnection:(void (^)(id configuration))block;
+- (void)setInterface:(id)interface;
+- (void)setInterfaceTarget:(id)target;
+- (void)setQueue:(id)queue;
+- (void)setInvalidationHandler:(void (^)(id connection))block;
+- (void)setInterruptionHandler:(void (^)(id connection))block;
+- (void)invalidate;
+@end
+
+_Static_assert(sizeof(audit_token_t)==32, "complete kernel identity");
+static NSString *const hashes[] = {
+    @"e4c4e2f5db9db66a2882114ae27fe0cb1dd330ff6eaaab03838a27160c1c35bc",
+    @"2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260",
+    @"3e8daebef2f1dc470543210f9c4f60d71849da81afc03bc89abf37a0a891b5ab"
+};
+static int hashFile(NSString *path, NSString *expected) {
+    int fd=open(path.fileSystemRepresentation,O_RDONLY);
+    if(fd<0)return errno;
+    CC_SHA256_CTX h;CC_SHA256_Init(&h);unsigned char b[65536],d[32];ssize_t n;
+    while((n=read(fd,b,sizeof(b)))>0)CC_SHA256_Update(&h,b,(CC_LONG)n);
+    int e=n<0?errno:0;close(fd);if(e)return e;CC_SHA256_Final(d,&h);
+    NSMutableString *s=[NSMutableString stringWithCapacity:64];
+    for(unsigned i=0;i<32;i++)[s appendFormat:@"%02x",d[i]];
+    return [s isEqual:expected]?0:EACCES;
+}
+static BOOL signature(id obj, SEL sel, const char *types) {
+    if(!obj || ![obj respondsToSelector:sel])return NO;
+    NSMethodSignature *a=[obj methodSignatureForSelector:sel];
+    NSMethodSignature *b=[NSMethodSignature signatureWithObjCTypes:types];
+    if(!a || a.numberOfArguments!=b.numberOfArguments || strcmp(a.methodReturnType,b.methodReturnType))return NO;
+    for(NSUInteger i=0;i<a.numberOfArguments;i++)
+        if(strcmp([a getArgumentTypeAtIndex:i],[b getArgumentTypeAtIndex:i]))return NO;
+    return YES;
+}
+static BOOL methodOrigin(Class cls, SEL sel, BOOL isClass, uintptr_t offset, NSString *path) {
+    Method m=isClass?class_getClassMethod(cls,sel):class_getInstanceMethod(cls,sel);
+    IMP imp=m?method_getImplementation(m):NULL;Dl_info a={0},b={0};
+    if(!imp || !dladdr((const void *)imp,&a) || !dladdr((__bridge const void *)cls,&b) ||
+       !a.dli_fname || a.dli_fbase!=b.dli_fbase ||
+       (uintptr_t)imp-(uintptr_t)a.dli_fbase!=offset)return NO;
+    unsigned char code[32];int fd=open(path.fileSystemRepresentation,O_RDONLY);
+    if(fd<0)return NO;ssize_t n=pread(fd,code,sizeof(code),(off_t)offset);close(fd);
+    if(n!=sizeof(code) || memcmp(code,(const void *)imp,sizeof(code)))return NO;
+    NSString *mapped=@(a.dli_fname);
+    if(access(mapped.fileSystemRepresentation,R_OK) && [mapped hasPrefix:@"/"] &&
+       ![mapped hasPrefix:@"/Volumes/SystemRoot/"])
+        mapped=[@"/Volumes/SystemRoot" stringByAppendingString:mapped];
+    NSString *expected=cls==objc_getClass("BSAuditToken")?hashes[0]:
+        cls==objc_getClass("BKSHIDEventDeliveryManager")?hashes[2]:hashes[1];
+    return hashFile(mapped,expected)==0;
+}
+static NSData *peerAudit(id connection) {
+    if(!signature(connection,@selector(remoteProcess),"@16@0:8"))return nil;
+    id process=[connection remoteProcess];
+    if(!signature(process,@selector(auditToken),"@16@0:8"))return nil;
+    id audit=[process auditToken];
+    if(![audit isKindOfClass:objc_getClass("BSAuditToken")] ||
+       !signature(audit,@selector(realToken),"{?=[8I]}16@0:8"))return nil;
+    audit_token_t token=[audit realToken];return [NSData dataWithBytes:&token length:sizeof(token)];
+}
+
+@interface CVHIDDeliveryRefusal : NSObject <CVHIDDeliveryServerABI> {
+    struct cv_hid_delivery_inputs _in;
+    NSArray<NSString *> *_paths;
+    id _providerOwner, _connection, _queue;
+    NSData *_audit;
+    audit_token_t _child;
+    uint64_t _generation;
+    BOOL _loaded, _closed, _reserved;
+    unsigned _events;
+}
+- (instancetype)initWithInputs:(const struct cv_hid_delivery_inputs *)inputs;
+- (void)record:(NSDictionary *)record;
+- (int)load;
+- (int)configure:(id)connection child:(audit_token_t)child;
+- (void)close;
+@end
+@implementation CVHIDDeliveryRefusal
+- (instancetype)initWithInputs:(const struct cv_hid_delivery_inputs *)in {
+    self=[super init];if(self){_in=*in;
+        _paths=@[@(in->base_board_path),@(in->board_services_path),@(in->back_board_services_path)];
+        _providerOwner=(__bridge id)in->retained_provider_owner;
+    }return self;
+}
+- (void)record:(NSDictionary *)details {
+    @synchronized(self){if(_events++>=24)return;}
+    NSMutableDictionary *r=[details mutableCopy];
+    [r addEntriesFromDictionary:@{@"scope":@"owned-hid-delivery-transport-refusal",
+        @"hid_delivery_implemented":@NO,@"rules_applied":@NO,@"actual_input":@NO,@"ui_passed":@NO}];
+    NSData *json=[NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingSortedKeys error:NULL];
+    if(json && json.length<=8192)_in.record_json(_in.owner,json.bytes,json.length);
+}
+- (int)load {
+    @synchronized(self){if(_closed || _loaded)return EALREADY;}
+    /* All three are authenticated before any explicit load. dlopen handles
+     * stay until finite provider exit, as in the existing UIS listener. */
+    for(unsigned i=0;i<3;i++){int e=hashFile(_paths[i],hashes[i]);if(e)return e;}
+    const char *names[]={"BSAuditToken","BSServiceConnection","BKSHIDEventDeliveryManager"};
+    const SEL sels[]={@selector(realToken),@selector(currentContext),@selector(_initWithConnectionFactory:forTesting:)};
+    const uintptr_t offsets[]={0x88be8,0x168d8,0x53554};
+    for(unsigned i=0;i<3;i++){
+        void *h=dlopen(_paths[i].fileSystemRepresentation,RTLD_NOW|RTLD_LOCAL);if(!h)return ENOENT;
+        NSString *symbol=[@"OBJC_CLASS_$_" stringByAppendingString:@(names[i])];
+        Class c=(__bridge Class)dlsym(h,symbol.UTF8String);
+        if(!c || c!=objc_getClass(names[i]) || !methodOrigin(c,sels[i],i==1,offsets[i],_paths[i]))return EPROTO;
+    }
+    Protocol *server=NSProtocolFromString(@"BKSHIDEventDeliveryManagerServerInterface");
+    Protocol *client=NSProtocolFromString(@"BKSHIDEventDeliveryManagerClientInterface");
+    const char *selectors[]={"submitRuleChanges:","deliveryGraphDescription","deliveryChainsDescription",
+        "connectionDescriptionForDeferringRuleIdentity:","resolutionDescriptionForEventDescriptor:senderDescriptor:",
+        "resolutionDescriptionForKeyCommand:senderDescriptor:"};
+    const char *types[]={"Vv24@0:8@16","@16@0:8","@16@0:8","@24@0:8@16","@32@0:8@16@24","@32@0:8@16@24"};
+    if(!server || !client)return ENOSYS;
+    for(unsigned i=0;i<6;i++){
+        struct objc_method_description m=protocol_getMethodDescription(server,sel_registerName(selectors[i]),YES,YES);
+        if(!m.types || strcmp(m.types,types[i]))return EPROTO;
+    }
+    unsigned count=0;struct objc_method_description *methods=protocol_copyMethodDescriptionList(server,YES,YES,&count);
+    free(methods);if(count!=6)return EPROTO;
+    methods=protocol_copyMethodDescriptionList(client,YES,YES,&count);free(methods);if(count)return EPROTO;
+    Class bs=objc_getClass("BSServiceConnection"),iface=objc_getClass("BSMutableServiceInterface");
+    if(!signature(bs,@selector(currentContext),"@16@0:8") ||
+       !signature(iface,@selector(interfaceWithIdentifier:),"@24@0:8@16") ||
+       !signature(objc_getClass("BSObjCProtocol"),@selector(protocolForProtocol:),"@24@0:8@16") ||
+       !signature(objc_getClass("BSServiceDispatchQueue"),@selector(queueWithName:),"@24@0:8@16"))return EPROTO;
+    @synchronized(self){if(_closed)return ECANCELED;_loaded=YES;}
+    [self record:@{@"event":@"hid-pinned-protocols-loaded",@"server_selectors":@6,@"client_selectors":@0}];return 0;
+}
+- (int)configure:(id)connection child:(audit_token_t)child {
+    @synchronized(self){if(_closed || !_loaded || _reserved)return EALREADY;_reserved=YES;}
+    uint64_t generation=0;int e=_in.read_live_lease(_in.owner,&child,&generation);
+    NSData *audit=[NSData dataWithBytes:&child length:sizeof(child)];
+    if(e || !generation || !child.val[5] || !child.val[7] ||
+       ![connection isKindOfClass:objc_getClass("BSServiceConnection")] ||
+       ![peerAudit(connection) isEqual:audit] ||
+       !signature(connection,@selector(configureConnection:),"v24@0:8@?16") ||
+       !signature(connection,@selector(activate),"v16@0:8") ||
+       !signature(connection,@selector(invalidate),"v16@0:8"))return e?:EACCES;
+    id interface=[objc_getClass("BSMutableServiceInterface") interfaceWithIdentifier:@"BKHIDEventDeliveryManager"];
+    if(!signature(interface,@selector(setServer:),"v24@0:8@16") ||
+       !signature(interface,@selector(setClient:),"v24@0:8@16") ||
+       !signature(interface,@selector(setClientMessagingExpectation:),"v24@0:8q16"))return EPROTO;
+    [interface setServer:[objc_getClass("BSObjCProtocol") protocolForProtocol:NSProtocolFromString(@"BKSHIDEventDeliveryManagerServerInterface")]];
+    [interface setClient:[objc_getClass("BSObjCProtocol") protocolForProtocol:NSProtocolFromString(@"BKSHIDEventDeliveryManagerClientInterface")]];
+    [interface setClientMessagingExpectation:1];
+    id queue=[objc_getClass("BSServiceDispatchQueue") queueWithName:@"owned-hid-delivery-refusal"];
+    if(!queue)return ENOMEM;
+    @synchronized(self){if(_closed)return ECANCELED;_child=child;_audit=audit;_generation=generation;_queue=queue;_connection=connection;}
+    __weak CVHIDDeliveryRefusal *weakSelf=self;__block BOOL configured=NO;
+    [connection configureConnection:^(id c){
+        if(!signature(c,@selector(setInterface:),"v24@0:8@16") ||
+           !signature(c,@selector(setInterfaceTarget:),"v24@0:8@16") ||
+           !signature(c,@selector(setQueue:),"v24@0:8@16") ||
+           !signature(c,@selector(setInterruptionHandler:),"v24@0:8@?16") ||
+           !signature(c,@selector(setInvalidationHandler:),"v24@0:8@?16"))return;
+        [c setInterface:interface];[c setInterfaceTarget:self];[c setQueue:queue];
+        [c setInterruptionHandler:^(id ignored){(void)ignored;[weakSelf close];}];
+        [c setInvalidationHandler:^(id ignored){(void)ignored;[weakSelf close];}];configured=YES;
+    }];
+    uint64_t after=0;e=_in.read_live_lease(_in.owner,&child,&after);
+    if(!configured || e || after!=generation){[self close];return e?:ESTALE;}
+    [self record:@{@"event":@"hid-connection-configured",@"generation":@(generation),
+        @"full_audit_matched":@YES,@"activation_owned_by_listener":@YES,
+        @"client_messaging_expectation":@1,@"semantic_registration_reply_required":@NO}];return 0;
+}
+- (void)refuse:(SEL)selector argument:(id)argument {
+    audit_token_t child;uint64_t generation;NSData *audit;BOOL closed;
+    @synchronized(self){child=_child;generation=_generation;audit=_audit;closed=_closed;}
+    uint64_t now=0;int e=closed?ECANCELED:_in.read_live_lease(_in.owner,&child,&now);
+    BOOL peer=[peerAudit([objc_getClass("BSServiceConnection") currentContext]) isEqual:audit];
+    if(!e && (!peer || now!=generation))e=EACCES;
+    [self record:@{@"event":@"hid-semantic-refused",@"selector":NSStringFromSelector(selector),
+        @"errno":@(e?:ENOTSUP),@"generation":@(generation),@"full_audit_matched":@(peer),
+        @"argument_class":argument?NSStringFromClass([argument class]):@"nil",
+        @"argument_retained_as_delivery_state":@NO,@"semantic_reply_sent":@NO}];
+    [self close];
+}
+- (oneway void)submitRuleChanges:(BKSHIDEventDeliveryRuleChangeTransaction *)transaction {
+    [self refuse:_cmd argument:transaction]; /* Oneway: no application reply exists. */
+}
+- (NSException *)queryRefusal:(SEL)sel argument:(id)arg {
+    [self refuse:sel argument:arg];
+    return [NSException exceptionWithName:@"CVHIDDeliveryUnsupportedSemanticOperation"
+        reason:NSStringFromSelector(sel) userInfo:nil];
+}
+- (NSString *)deliveryGraphDescription {@throw [self queryRefusal:_cmd argument:nil];}
+- (NSString *)deliveryChainsDescription {@throw [self queryRefusal:_cmd argument:nil];}
+- (NSString *)connectionDescriptionForDeferringRuleIdentity:(_BKSHIDEventDeferringRuleIdentity *)identity {
+    @throw [self queryRefusal:_cmd argument:identity];
+}
+- (NSString *)resolutionDescriptionForEventDescriptor:(BKSHIDEventDescriptor *)event senderDescriptor:(BKSHIDEventSenderDescriptor *)sender {
+    (void)sender;@throw [self queryRefusal:_cmd argument:event];
+}
+- (NSString *)resolutionDescriptionForKeyCommand:(BKSHIDEventKeyCommand *)command senderDescriptor:(BKSHIDEventSenderDescriptor *)sender {
+    (void)sender;@throw [self queryRefusal:_cmd argument:command];
+}
+- (void)close {
+    id connection;
+    @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;}
+    _in.retire_admission(_in.owner);[connection invalidate];
+    [self record:@{@"event":@"hid-admission-retired",@"semantic_reply_sent":@NO}];
+}
+@end
+
+int cv_hid_delivery_create(const struct cv_hid_delivery_inputs *in,void **out) {
+    if(!in || !out || !in->read_live_lease || !in->retire_admission || !in->record_json ||
+       !in->retained_provider_owner)return EINVAL;
+    *out=NULL;
+    const char *paths[]={in->base_board_path,in->board_services_path,in->back_board_services_path};
+    for(unsigned i=0;i<3;i++)if(!paths[i] || paths[i][0]!='/' || strnlen(paths[i],4097)>4096)return EINVAL;
+    @autoreleasepool {
+        CVHIDDeliveryRefusal *owner=[[CVHIDDeliveryRefusal alloc] initWithInputs:in];
+        for(unsigned i=0;i<3;i++){int e=hashFile(@(paths[i]),hashes[i]);if(e)return e;}
+        *out=(__bridge_retained void *)owner;return 0;
+    }
+}
+int cv_hid_delivery_load(void *p) {
+    if(!p)return EINVAL;@autoreleasepool {
+        @try{return [(__bridge CVHIDDeliveryRefusal *)p load];}
+        @catch(NSException *e){[(__bridge CVHIDDeliveryRefusal *)p record:@{@"event":@"hid-load-refused",@"exception":e.name}];return EPROTO;}
+    }
+}
+int cv_hid_delivery_configure(void *p,void *connection,const audit_token_t *child) {
+    if(!p || !connection || !child)return EINVAL;@autoreleasepool {
+        @try{int e=[(__bridge CVHIDDeliveryRefusal *)p configure:(__bridge id)connection child:*child];
+            if(e)cv_hid_delivery_close(p);return e;}
+        @catch(NSException *e){[(__bridge CVHIDDeliveryRefusal *)p record:@{@"event":@"hid-configure-refused",@"exception":e.name}];cv_hid_delivery_close(p);return EPROTO;}
+    }
+}
+void cv_hid_delivery_close(void *p){if(p){@autoreleasepool {[(__bridge CVHIDDeliveryRefusal *)p close];}}}
+void cv_hid_delivery_release(void *p){if(p){@autoreleasepool {CVHIDDeliveryRefusal *o=(__bridge_transfer CVHIDDeliveryRefusal *)p;[o close];}}}

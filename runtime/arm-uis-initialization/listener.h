@@ -32,6 +32,11 @@ struct arm_uis_listener_inputs {
     int (*frontboard_configure)(void *, void *, const audit_token_t *);
     void (*frontboard_close)(void *);
     void *frontboard_owner;
+    /* Optional separate-domain HID transport/refusal target. All zero preserves
+     * existing UIS/workspace setup. Owner is retained until listener release. */
+    int (*hid_configure)(void *, void *, const audit_token_t *);
+    void (*hid_close)(void *);
+    void *hid_owner;
 };
 
 /* Call after the actual provider bootstrap/CA endpoints are live, before the
@@ -43,6 +48,8 @@ struct arm_uis_listener_inputs {
 int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
                            void **owner_out, mach_port_t *send_right_out);
 void arm_uis_listener_stop(void *owner);
+/* Borrowed owner-bound send right; publish ONLY at the exact HID Mach name. */
+mach_port_t arm_uis_listener_hid_port(void *owner);
 /* Host-scene opt-in only: start defers UIKitServices until domain publication.
  * Invoke after bootstrap admission and before provider_bridge_load/app exec. */
 int arm_uis_listener_load_uikit_services(void *owner);

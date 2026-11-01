@@ -112,6 +112,11 @@ static uint32_t bootstrap_admitted_backboard = 0, bootstrap_admitted_carender = 
  * initialization service binds its own actual right at this exact name.
  * Admission retires before that selected owner stops. */
 static _Atomic uint32_t bootstrap_admitted_frontboard_observer = 0;
+/* Separate exact-name admission. No aliases to UIS/workspace/CA rights. */
+static _Atomic uint32_t bootstrap_admitted_hid_delivery = 0;
+static inline void bootstrap_admit_hid_delivery(uint32_t port) {
+ atomic_store_explicit(&bootstrap_admitted_hid_delivery,port,memory_order_release);
+}
 static inline void bootstrap_admit_frontboard_observer(uint32_t port) {
  atomic_store_explicit(&bootstrap_admitted_frontboard_observer,port,memory_order_release);
 }
@@ -123,6 +128,14 @@ static inline void bootstrap_admit_carender_server(uint32_t port) {
 }
 static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup *r) {
  if((routine!=207&&routine!=804)||!r)return 45;
+ if(!strcmp(r->name,"com.apple.backboard.hid-services.xpc")) {
+  if(!atomic_load_explicit(&bootstrap_admitted_hid_delivery,memory_order_acquire))return 124;
+  /* Same genuine BS named endpoint API as FrontBoard: routine804, flags512,
+   * zero handles/instance/target, type7. Other shapes get no right. */
+  if(routine!=804||r->handle||r->flags!=512||r->type!=7||r->lookup_handle||r->targetpid)return 45;
+  for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])return 45;
+  return 0;
+ }
  if(!strcmp(r->name,"com.apple.frontboard.systemappservices")) {
   if(!atomic_load_explicit(&bootstrap_admitted_frontboard_observer,memory_order_acquire))return 124;
   /* Exact B captures bootstrap-81/135: named endpoint lookup, not the
@@ -145,6 +158,8 @@ static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup
 /* The real right bound to an exact admitted name; 0 when none exists. */
 static inline uint32_t bootstrap_lookup_port(const struct bootstrap_lookup *r) {
  if(!r)return 0;
+ if(!strcmp(r->name,"com.apple.backboard.hid-services.xpc"))
+  return atomic_load_explicit(&bootstrap_admitted_hid_delivery,memory_order_acquire);
  if(!strcmp(r->name,"com.apple.frontboard.systemappservices"))
   return atomic_load_explicit(&bootstrap_admitted_frontboard_observer,memory_order_acquire);
  if(!strcmp(r->name,"com.apple.CARenderServer"))return bootstrap_admitted_carender;

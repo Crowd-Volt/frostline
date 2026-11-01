@@ -62,6 +62,9 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     NSString *_boardServicesPath, *_uikitServicesPath; /* Own deferred getenv-backed paths. */
     id _registration, _listener, _sceneListener, _activation, _endpoint;
     ArmUISInitializationTarget *_target;
+    id _hidOwner, _hidRegistration, _hidActivation, _hidListener, _hidEndpoint;
+    mach_port_t _hidSendRight;
+    BOOL _hidAccepted, _hidAccepting;
     id _frontboardOwner; /* Keeps callback owner alive through all in-flight handlers and close. */
     mach_port_t _sendRight;
     unsigned _events;
@@ -154,6 +157,7 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         _inputs.board_services_path=_boardServicesPath.UTF8String;
         _inputs.uikit_services_path=_uikitServicesPath.UTF8String;
         _frontboardOwner=(__bridge id)inputs->frontboard_owner;
+        _hidOwner=(__bridge id)inputs->hid_owner;
     }
     return self;
 }
@@ -228,6 +232,51 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         classMethod:NO offset:0x13920];
 }
 
+/* The same genuine anonymous BS transport and existing pinned endpoint
+ * exporter as UIS, in its OWN domain. No raw transport/wire is reimplemented. */
+- (void)acceptedHIDConnection:(id)connection {
+    BOOL reserve=NO;
+    @synchronized(self){if(!_closed && !_hidAccepted && !_hidAccepting){_hidAccepting=YES;reserve=YES;}}
+    if(!reserve){[connection invalidate];return;}
+    audit_token_t child={{0}};int e=_inputs.read_owned_child_audit(_inputs.owner,&child);
+    @try{if(!e)e=_inputs.hid_configure(_inputs.hid_owner,(__bridge void *)connection,&child);}
+    @catch(NSException *ex){e=EPROTO;[self record:@{@"event":@"hid-connection-exception",@"name":ex.name}];}
+    @synchronized(self){_hidAccepting=NO;if(_closed && !e)e=ECANCELED;if(!e)_hidAccepted=YES;}
+    if(e){_inputs.hid_close(_inputs.hid_owner);[connection invalidate];
+        [self record:@{@"event":@"hid-connection-refused",@"errno":@(e)}];return;}
+    [connection activate];
+    [self record:@{@"event":@"hid-bs-connection-activated",@"semantic_scope":@"transport-only-first-operation-refusal"}];
+}
+- (int)startHIDListener {
+    if(!_inputs.hid_configure)return 0;
+    Class domains=NSClassFromString(@"BSServicesConfiguration");
+    Class configurations=NSClassFromString(@"BSServiceConnectionListenerConfiguration");
+    Class listeners=NSClassFromString(@"BSServiceConnectionListener");
+    NSString *domain=@"org.ios-linux-lab.owned-hid-delivery-refusal";
+    NSString *service=@"BKHIDEventDeliveryManager";
+    _hidRegistration=[domains registerDynamicDomainsFromPlist:@{domain:@{
+        @"Start":@"ManualSession",@"Multiplexing":@"Default",@"Services":@{service:@{}}}}];
+    if(!_hidRegistration)return EPROTO;
+    id config=[configurations configurationWithDomain:domain service:service];if(!config)return EPROTO;
+    __weak ArmUISOwnedListener *weakSelf=self;
+    _hidListener=[listeners listenerWithConfiguration:config handler:^(id connection){
+        ArmUISOwnedListener *owner=weakSelf;if(owner)[owner acceptedHIDConnection:connection];else [connection invalidate];
+    }];
+    if(!_hidListener)return EPROTO;[_hidListener activate];
+    _hidActivation=[domains activateManualDomain:domain];if(!_hidActivation)return EPROTO;
+    _hidEndpoint=[_hidListener endpoint];if(!_hidEndpoint)return EPROTO;
+    xpc_object_t dictionary=xpc_dictionary_create(NULL,NULL,0);if(!dictionary)return ENOMEM;
+    [_hidEndpoint encodeWithXPCDictionary:dictionary];
+    xpc_object_t endpoint=xpc_dictionary_get_value(dictionary,"e");
+    if(!endpoint || xpc_get_type(endpoint)!=XPC_TYPE_ENDPOINT)return EPROTO;
+    _hidSendRight=_inputs.copy_listener_port((xpc_endpoint_t)endpoint);
+    mach_port_type_t type=0;
+    if(!MACH_PORT_VALID(_hidSendRight) || mach_port_type(mach_task_self(),_hidSendRight,&type) ||
+       !(type&MACH_PORT_TYPE_SEND))return EPROTO;
+    [self record:@{@"event":@"hid-anonymous-bs-listener-ready",@"domain":domain,@"service":service,
+        @"mach_name":@"com.apple.backboard.hid-services.xpc",@"port":@(_hidSendRight),
+        @"start":@"ManualSession",@"mach_name_absent_from_dynamic_configuration":@YES}];return 0;
+}
 - (int)start {
     int status = [self loadPinnedFramework:_inputs.board_services_path
         digest:@"2ab610ba99967721484670e56439b251ab81a698c91986dcfb433cbe4a9a6260"
@@ -297,20 +346,30 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
                   @"mach_name_absent": @YES, @"start": @"ManualSession",
                   @"registration_and_session_retained": @YES,
                   @"launchd_check_in_implemented": @NO}];
-    return 0;
+    return [self startHIDListener];
 }
 
 - (mach_port_t)sendRight { return _sendRight; }
+- (mach_port_t)hidSendRight { return _hidSendRight; }
 
 - (void)close {
     ArmUISInitializationTarget *target;id listener,sceneListener,activation,registration;
+    id hidListener,hidActivation,hidRegistration;
+    __attribute__((objc_precise_lifetime)) id hidEndpoint;mach_port_t hidPort;
     __attribute__((objc_precise_lifetime)) id endpoint;mach_port_t port;
     @synchronized(self){
         if(_closed)return;_closed=YES;
         target=_target;listener=_listener;sceneListener=_sceneListener;activation=_activation;registration=_registration;
         endpoint=_endpoint;port=_sendRight;
+        hidListener=_hidListener;hidActivation=_hidActivation;hidRegistration=_hidRegistration;
+        hidEndpoint=_hidEndpoint;hidPort=_hidSendRight;
+        _hidListener=nil;_hidActivation=nil;_hidRegistration=nil;_hidEndpoint=nil;_hidSendRight=MACH_PORT_NULL;
         _target=nil;_listener=nil;_sceneListener=nil;_activation=nil;_registration=nil;_endpoint=nil;_sendRight=MACH_PORT_NULL;
     }
+    if(_inputs.hid_close)_inputs.hid_close(_inputs.hid_owner);
+    [hidListener invalidate];[hidActivation invalidate];[hidRegistration invalidate];
+    if(MACH_PORT_VALID(hidPort))mach_port_deallocate(mach_task_self(),hidPort);
+    (void)hidEndpoint;
     [target invalidate];
     if(_inputs.frontboard_close)_inputs.frontboard_close(_inputs.frontboard_owner);
     [sceneListener invalidate];[listener invalidate];[activation invalidate];[registration invalidate];
@@ -329,6 +388,8 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
         !inputs->copy_listener_port || !inputs->record_json) return EINVAL;
     if((inputs->frontboard_configure || inputs->frontboard_close || inputs->frontboard_owner) &&
        (!inputs->frontboard_configure || !inputs->frontboard_close || !inputs->frontboard_owner))return EINVAL;
+    if((inputs->hid_configure || inputs->hid_close || inputs->hid_owner) &&
+       (!inputs->hid_configure || !inputs->hid_close || !inputs->hid_owner || !inputs->frontboard_configure))return EINVAL;
     *owner_out = NULL; *send_right_out = MACH_PORT_NULL;
     @autoreleasepool {
         ArmUISOwnedListener *owner = [[ArmUISOwnedListener alloc] initWithInputs:inputs];
@@ -345,6 +406,9 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
     }
 }
 
+mach_port_t arm_uis_listener_hid_port(void *opaque) {
+    return opaque?[(__bridge ArmUISOwnedListener *)opaque hidSendRight]:MACH_PORT_NULL;
+}
 void arm_uis_listener_stop(void *opaque) {
     if (!opaque) return;
     @autoreleasepool {

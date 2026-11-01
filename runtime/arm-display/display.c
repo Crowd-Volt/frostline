@@ -33,6 +33,9 @@
 #include "../arm-uis-initialization/listener.h"
 #ifdef ARM_FRONTBOARD_PROVIDER
 #include "../arm-frontboard-provider/provider_bridge.h"
+#ifdef ARM_HID_DELIVERY_REFUSAL
+#include "../arm-hid-delivery/hid_delivery.h"
+#endif
 #ifdef ARM_GENUINE_CA
 #include "../arm-genuine-ca/genuine_ca_startup.h"
 #endif
@@ -66,6 +69,10 @@ static _Atomic unsigned uis_record_count;
 #ifdef ARM_FRONTBOARD_PROVIDER
 static int frontboard_provider_enabled, frontboard_framebuffer_fd=-1;
 static void *frontboard_provider_owner;
+#ifdef ARM_HID_DELIVERY_REFUSAL
+static void *hid_delivery_owner;
+static int hid_delivery_enabled;
+#endif
 #ifdef ARM_GENUINE_CA
 /* Opt-in genuine QuartzCore render server: its returned right is the published
  * com.apple.CARenderServer and the owner stays retained until process exit. */
@@ -118,8 +125,12 @@ void linux_display_publish_child(long child) {
 void linux_display_child_exited(long child) {
  if(!uis_initialization)return;
  if(child!=atomic_load_explicit(&uis_actual_child,memory_order_acquire))die("uis-child-exit-owner",EINVAL);
+ bootstrap_admit_hid_delivery(0);
  atomic_store_explicit(&uis_child_alive,0,memory_order_release);
  atomic_store_explicit(&uis_audit_state,2,memory_order_release);
+#ifdef ARM_HID_DELIVERY_REFUSAL
+ cv_hid_delivery_close(hid_delivery_owner);
+#endif
 #ifdef ARM_FRONTBOARD_PROVIDER
  if(frontboard_provider_enabled){
   atomic_store_explicit(&frontboard_resource_live,0,memory_order_release);
@@ -195,6 +206,10 @@ static mach_port_t uis_copy_listener_port(xpc_endpoint_t endpoint) {
  uis_record_json(NULL,record,(size_t)n);return port;
 }
 void linux_display_finish(void) {
+ bootstrap_admit_hid_delivery(0);
+#ifdef ARM_HID_DELIVERY_REFUSAL
+ cv_hid_delivery_close(hid_delivery_owner);
+#endif
 #ifdef ARM_FRONTBOARD_PROVIDER
  if(frontboard_provider_enabled){
   bootstrap_admit_frontboard_observer(0);
@@ -203,6 +218,9 @@ void linux_display_finish(void) {
  }
 #endif
  if(!uis_listener_owner){
+#ifdef ARM_HID_DELIVERY_REFUSAL
+  cv_hid_delivery_release(hid_delivery_owner);hid_delivery_owner=NULL;
+#endif
 #ifdef ARM_FRONTBOARD_PROVIDER
   cv_provider_bridge_release(frontboard_provider_owner);frontboard_provider_owner=NULL;
 #endif
@@ -212,6 +230,9 @@ void linux_display_finish(void) {
  atomic_store_explicit(&uis_child_alive,0,memory_order_release);
  atomic_store_explicit(&uis_audit_state,2,memory_order_release);
  arm_uis_listener_stop(uis_listener_owner);uis_listener_owner=NULL;
+#ifdef ARM_HID_DELIVERY_REFUSAL
+ cv_hid_delivery_release(hid_delivery_owner);hid_delivery_owner=NULL;
+#endif
 #ifdef ARM_FRONTBOARD_PROVIDER
  cv_provider_bridge_release(frontboard_provider_owner);frontboard_provider_owner=NULL;
  /* Mapping and original fd intentionally retained until finite process exit,
@@ -794,6 +815,20 @@ static int frontboard_read_resource(void *unused,struct cv_provider_resource *ou
  return 0;
 }
 #endif
+#ifdef ARM_HID_DELIVERY_REFUSAL
+static void hid_retire_admission(void *unused){(void)unused;bootstrap_admit_hid_delivery(0);}
+static int hid_read_live_lease(void *unused,const audit_token_t *child,uint64_t *generation) {
+ (void)unused;if(!child||!generation)return EINVAL;
+ audit_token_t actual;struct cv_provider_resource resource;
+ int e=uis_read_owned_child_audit(NULL,&actual);if(e)return e;
+ if(memcmp(&actual,child,sizeof(actual)))return EACCES;
+ e=frontboard_read_resource(NULL,&resource);if(e)return e;
+ if(!resource.genuine_ca_server || !resource.generation)return ESTALE;
+ e=uis_read_owned_child_audit(NULL,&actual);if(e)return e;
+ if(memcmp(&actual,child,sizeof(actual)))return EACCES;
+ *generation=resource.generation;return 0;
+}
+#endif
 static int registry_adopted;
 /* A receive right already installed as this task's bootstrap special port
  * before its libSystem initializers ran (see launcher.c). Adopting it keeps
@@ -827,7 +862,16 @@ int linux_display_start(const char *path) {
 #else
  frontboard_provider_enabled=enable_host_scene;
 #endif
+ const char *hid=getenv("LINUX_DISPLAY_HID_DELIVERY_REFUSAL");
+ if(hid && (strcmp(hid,"1") || !enable_host_scene))return EINVAL;
+#ifndef ARM_HID_DELIVERY_REFUSAL
+ if(hid)return ENOTSUP;
+#else
+ hid_delivery_enabled=hid!=NULL;
+ if(hid_delivery_enabled && unsetenv("LINUX_DISPLAY_HID_DELIVERY_REFUSAL"))return errno;
+#endif
  const char *genuine=getenv("LINUX_DISPLAY_GENUINE_CA");
+ if(hid && !genuine)return EINVAL;
  if(genuine && (strcmp(genuine,"1") || !enable_host_scene))return EINVAL;
 #ifndef ARM_GENUINE_CA
  if(genuine)return ENOTSUP;
@@ -945,6 +989,18 @@ int linux_display_start(const char *path) {
    inputs.frontboard_close=cv_provider_bridge_close;inputs.frontboard_owner=frontboard_provider_owner;
   }
 #endif
+#ifdef ARM_HID_DELIVERY_REFUSAL
+  if(hid_delivery_enabled){
+   struct cv_hid_delivery_inputs hid_inputs={
+    .base_board_path=getenv("LINUX_DISPLAY_FB_BASEBOARD"),.board_services_path=board,
+    .back_board_services_path=getenv("LINUX_DISPLAY_HID_BACKBOARDSERVICES"),
+    .read_live_lease=hid_read_live_lease,.retire_admission=hid_retire_admission,
+    .record_json=uis_record_json,.owner=NULL,.retained_provider_owner=frontboard_provider_owner};
+   rc=cv_hid_delivery_create(&hid_inputs,&hid_delivery_owner);if(rc){linux_display_finish();return rc;}
+   inputs.hid_configure=cv_hid_delivery_configure;inputs.hid_close=cv_hid_delivery_close;inputs.hid_owner=hid_delivery_owner;
+   if(unsetenv("LINUX_DISPLAY_HID_BACKBOARDSERVICES")){int e=errno;linux_display_finish();return e;}
+  }
+#endif
   mach_port_t port=MACH_PORT_NULL;
   rc=arm_uis_listener_start(&inputs,&uis_listener_owner,&port);
   int unset_failed=unsetenv("LINUX_DISPLAY_UIS_BOARD_SERVICES")||unsetenv("LINUX_DISPLAY_UIS_UIKIT_SERVICES");
@@ -964,6 +1020,15 @@ int linux_display_start(const char *path) {
    atomic_store_explicit(&frontboard_resource_live,1,memory_order_release);
    /* UIS domain and CA/bootstrap are published BEFORE any explicit UIKitCore
     * load. No listener monitor held; reentrant self-calls still fail audit. */
+#ifdef ARM_HID_DELIVERY_REFUSAL
+   if(hid_delivery_enabled){
+    mach_port_t hid_port=arm_uis_listener_hid_port(uis_listener_owner);
+    if(!MACH_PORT_VALID(hid_port)){linux_display_finish();return EPROTO;}
+    bootstrap_admit_hid_delivery(hid_port);
+    rc=cv_hid_delivery_load(hid_delivery_owner);
+    if(rc){linux_display_finish();return rc;}
+   }
+#endif
    rc=arm_uis_listener_load_uikit_services(uis_listener_owner);
    if(!rc)rc=cv_provider_bridge_load(frontboard_provider_owner);
    if(rc){linux_display_finish();return rc;}
