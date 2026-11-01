@@ -10,6 +10,12 @@
 /* The reviewed genuine_ca_output.h supplies the actual later-frame API. */
 
 #endif
+#ifdef ARM_GENUINE_CA_FOLLOW_SCENE
+#ifndef ARM_GENUINE_CA_LATE_FRAMES
+#error "follow-scene sampling requires the later hosted frames build"
+#endif
+/* Actual reviewed module header supplies the current-scene selector. */
+#endif
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
@@ -127,7 +133,16 @@ static NSDictionary *bridgePresentFirstFrame(id genuineOwner, const CVSceneLayer
 static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayerRecord *records, NSUInteger count,
     const struct cv_provider_resource *expected, audit_token_t child, CVBridgeWithLease withLease,
     uint64_t deadlineNS, NSError **error) {
-#ifdef ARM_GENUINE_CA_LATE_FRAMES
+#ifdef ARM_GENUINE_CA_FOLLOW_SCENE
+    /* Follow-scene: the latest actual single-layer tuple (a new genuine
+     * CID/renderID is allowed; the module rebinds within the same lease). */
+    if (![genuineOwner isKindOfClass:[CVGenuineCAOutput class]] ||
+        ![genuineOwner respondsToSelector:@selector(renderCurrentSceneSnapshot:count:enabled:expected:child:withLease:deadlineNS:error:)]) {
+        if(error)*error=bridgeError(EPROTO,@"Retained genuine owner lacks the reviewed current-scene API.");return nil;
+    }
+    return [(CVGenuineCAOutput *)genuineOwner renderCurrentSceneSnapshot:records count:count enabled:YES
+        expected:expected child:child withLease:withLease deadlineNS:deadlineNS error:error];
+#elif defined(ARM_GENUINE_CA_LATE_FRAMES)
     if (![genuineOwner isKindOfClass:[CVGenuineCAOutput class]] ||
         ![genuineOwner respondsToSelector:@selector(renderNextHostedSceneFrame:count:enabled:expected:child:withLease:deadlineNS:error:)]) {
         if(error)*error=bridgeError(EPROTO,@"Retained genuine owner lacks the reviewed later-frame API.");return nil;
@@ -224,7 +239,22 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     [r addEntriesFromDictionary:@{@"scope":@"owned-provider-frontboard-bridge",@"ui_passed":@NO,
         @"presentation_observed":@NO,@"actual_input":@NO}];
     NSData *json=[NSJSONSerialization dataWithJSONObject:r options:NSJSONWritingSortedKeys error:nil];
-    if(json && json.length<=8192)inputs.record_json(inputs.owner,json.bytes,json.length);
+#ifdef ARM_GENUINE_CA_FOLLOW_SCENE
+    const NSUInteger evidenceLimit=65536;
+#else
+    const NSUInteger evidenceLimit=8192;
+#endif
+    if(json && json.length<=evidenceLimit)inputs.record_json(inputs.owner,json.bytes,json.length);
+#ifdef ARM_GENUINE_CA_FOLLOW_SCENE
+    else if (json) {
+        /* An explicit refusal replaces the WHOLE oversized row, never a prefix
+         * of the genuine layer array. Metadata itself reserves envelope space. */
+        NSData *failure=[NSJSONSerialization dataWithJSONObject:@{@"event":@"evidence-serialization-refused",
+            @"source_event":details[@"event"] ?: [NSNull null],@"errno":@(ENOSPC),
+            @"actual_bytes":@(json.length),@"limit":@(evidenceLimit)} options:0 error:nil];
+        if(failure)inputs.record_json(inputs.owner,failure.bytes,failure.length);
+    }
+#endif
 }
 - (int)load {
     @synchronized(self){if(closed||loaded||loading)return EBUSY;loading=YES;}
@@ -336,6 +366,9 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
             if(!owner){if(outError)*outError=bridgeError(ECANCELED,@"Provider bridge released.");return NO;}
             return [owner presentHostedFrame:YES records:records count:count child:token error:outError];
         } error:&error])e=(int)(error.code ?: EPROTO);
+#endif
+#ifdef ARM_GENUINE_CA_FOLLOW_SCENE
+    if(!e && inputs.with_lease && ![target enableFollowScene:&error])e=(int)(error.code ?: EPROTO);
 #endif
     if(!e && ![target configureAcceptedConnection:connection error:&error])e=(int)(error.code ?: EPROTO);
     @synchronized(self){if(!e && closed)e=ECANCELED;if(!e){scene=target;lease=candidate;}}

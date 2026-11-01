@@ -136,7 +136,12 @@ static void die(const char *name, int rc) {
 #ifdef ARM_UIS_INITIALIZATION
 static void uis_record_json(void *unused,const char *bytes,size_t length) {
  (void)unused;
- if(!bytes||!length||length>8192)die("uis-evidence-size",EINVAL);
+#ifdef ARM_GENUINE_CA_FOLLOW_SCENE
+ const size_t evidence_limit=65536;
+#else
+ const size_t evidence_limit=8192;
+#endif
+ if(!bytes||!length||length>evidence_limit)die("uis-evidence-size",EINVAL);
  unsigned index=atomic_fetch_add_explicit(&uis_record_count,1,memory_order_relaxed);
  unsigned bound=64;
 #ifdef ARM_FRONTBOARD_PROVIDER

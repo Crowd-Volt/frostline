@@ -74,6 +74,18 @@
                            completion:(void (^)(NSError * _Nullable))completion;
 @end
 
+/* Pinned FBSSceneLayer plain getters (FrontBoardServices a24a988d), typed so
+ * no NSObject-wide selector collides with SDK declarations. */
+@protocol CVPinnedSceneLayerMetadata
+- (long long)type;
+- (long long)alignment;
+- (BOOL)isCAContextLayer;
+- (BOOL)isKeyboardLayer;
+- (unsigned int)contextID;
+- (unsigned long long)renderID;
+- (double)level;
+@end
+
 /* Typed inbound BS message seam. Every selector below is called only on a
  * receiver whose class resolves it to the pinned genuine IMP (CVAdapterPins). */
 @protocol CVPinnedIncomingMessage
@@ -118,6 +130,10 @@ enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameC
 /* Later diagnostic samples, seconds after the first successful copy. */
 static const uint64_t CVLaterFrameOffsets[]={300,420,540};
 #define CV_LATER_FRAME_SAMPLES (sizeof(CVLaterFrameOffsets)/sizeof(*CVLaterFrameOffsets))
+#define CV_FOLLOW_SHAPE_RECORDS 8
+/* Whole metadata arrays are admitted or explicitly refused, never truncated.
+ * Leave 4 KiB for the clock/bridge envelopes within the 64 KiB follow record. */
+#define CV_FOLLOW_METADATA_BYTES (60u * 1024u)
 static uint64_t hostNowNS(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
     return (uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
@@ -394,6 +410,13 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     uint64_t _firstCopyNS;         /* CLOCK_MONOTONIC at the first successful copy */
     NSUInteger _laterEpoch, _laterSamples, _laterDiffsApplied, _reservedEvents;
     BOOL _laterEnded, _laterInFlight;
+    BOOL _followScene;            /* opt-in: retain every accepted diff, sample the latest */
+    BOOL _followRenderEnded;      /* independent of live settings authority / _laterEnded */
+    NSError *_followRenderError;
+    NSUInteger _followLayerCount; /* actual count, even when whole metadata is refused */
+    BOOL _followLayerCountKnown;
+    NSUInteger _shapeEvents;      /* finite follow-scene shape records */
+    NSString *_lastShape;
     CVHostResourceCheck _check;
     void (^_evidence)(NSDictionary *);
     NSString *_phase;
@@ -423,6 +446,18 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
         [r addEntriesFromDictionary:@{@"scope":@"owned-child-frontboard-host-scene",
             @"phase":_phase ?: @"new",@"foreground_observed":@NO,@"presentation_observed":@NO,
             @"ui_passed":@NO,@"actual_input":@NO,@"continuous_presentation":@NO}];
+    }
+    if(evidence)evidence(r);
+}
+/* Follow-scene shape evidence: at most CV_FOLLOW_SHAPE_RECORDS, outside both the
+ * per-host cap and the later-sample reservation. */
+- (void)recordShape:(NSDictionary *)record {
+    void (^evidence)(NSDictionary *);NSMutableDictionary *r;
+    @synchronized(self) {
+        if (_shapeEvents++>=CV_FOLLOW_SHAPE_RECORDS) return;
+        r=[record mutableCopy];evidence=_evidence;
+        [r addEntriesFromDictionary:@{@"scope":@"owned-child-frontboard-host-scene",@"phase":_phase ?: @"new",
+            @"foreground_observed":@NO,@"presentation_observed":@NO,@"ui_passed":@NO,@"actual_input":@NO}];
     }
     if(evidence)evidence(r);
 }
@@ -734,9 +769,12 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
             id updated=_clientSettings; NSError *applyError=nil;
             if (CVClientSettingsApplyDiff(diff,&updated,&applyError)) {
                 _clientSettings=updated; _laterDiffsApplied++;
-                CVSceneLayerRecord latest[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger latestCount=0;
-                NSError *shape=[self laterTuple:latest count:&latestCount];
-                if (shape) [self endLaterSampling:@"later-diff-changed-scene-layer" error:shape];
+                if (_followScene) [self recordShapeIfChanged];
+                else {
+                    CVSceneLayerRecord latest[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger latestCount=0;
+                    NSError *shape=[self laterTuple:latest count:&latestCount];
+                    if (shape) [self endLaterSampling:@"later-diff-changed-scene-layer" error:shape];
+                }
             } else {
                 e=applyError ?: fail(EPROTO,@"Later genuine diff did not apply.");
                 [self endLaterSampling:@"later-diff-apply-failed" error:e];
@@ -834,6 +872,88 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
         @"errno":error ? @(error.code) : [NSNull null],@"error":error.localizedDescription ?: [NSNull null],
         @"samples_done":@(_laterSamples),@"later_diffs_applied":@(_laterDiffsApplied)}];
 }
+- (BOOL)enableFollowScene:(NSError **)error {
+    @synchronized(self) {
+        if (_closed || _connection || !_laterFrameConsumer || _followScene) {
+            if(error)*error=fail(EBUSY,@"Enable follow-scene once, after the later consumer, before connection configuration.");return NO;
+        }
+        _followScene=YES;
+        [self record:@{@"event":@"follow-scene-enabled",@"offsets_after_first_copy_s":@[@300,@420,@540],
+            @"shape_records_max":@(CV_FOLLOW_SHAPE_RECORDS),@"attachment_supported":@NO}];
+        return YES;
+    }
+}
+/* One pinned plain getter of FBSSceneLayer (FrontBoardServices a24a988d) on this
+ * actual element: base-class origin + identical resolved IMP + exact types. */
+static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t offset) {
+    Class base=NSClassFromString(@"FBSSceneLayer");Method method=base ? class_getInstanceMethod(base,selector) : NULL;
+    return method && [layer isKindOfClass:base] && signature(layer,selector,types) &&
+        methodOrigin("FBSSceneLayer",selector,NO,offset) &&
+        class_getMethodImplementation(object_getClass(layer),selector)==method_getImplementation(method);
+}
+/* Under the monitor: every retained layer in genuine order with its actual
+ * class, raw type and raw alignment (NOT interpreted), kind flags and full IDs. */
+- (NSArray *)layerMetadata:(NSError **)error {
+    _followLayerCountKnown=NO; _followLayerCount=0;
+    if (!signature(_clientSettings,@selector(layers),"@16@0:8")) { if(error)*error=fail(EPROTO,@"Client settings layers ABI differs.");return nil; }
+    id layers=[_clientSettings layers];
+    if (!layers) { _followLayerCountKnown=YES;return @[]; }
+    if (![layers isKindOfClass:[NSOrderedSet class]]) { if(error)*error=fail(EPROTO,@"layers is not an ordered set.");return nil; }
+    _followLayerCount=[layers count]; _followLayerCountKnown=YES;
+    NSMutableArray *out=[NSMutableArray array];NSUInteger ordinal=0;
+    for (id layer in layers) {
+        if (!layerGetter(layer,@selector(type),"q16@0:8",0x4ea64) || !layerGetter(layer,@selector(alignment),"q16@0:8",0x4ea6c) ||
+            !layerGetter(layer,@selector(isCAContextLayer),"B16@0:8",0x4ea98) || !layerGetter(layer,@selector(isKeyboardLayer),"B16@0:8",0x4eaa8) ||
+            !layerGetter(layer,@selector(contextID),"I16@0:8",0x4ea54) || !layerGetter(layer,@selector(renderID),"Q16@0:8",0x4ea5c) ||
+            !layerGetter(layer,@selector(level),"d16@0:8",0x4eaf0)) {
+            if(error)*error=fail(EPROTO,@"Pinned FBSSceneLayer getter ABI differs.");return nil;
+        }
+        id<CVPinnedSceneLayerMetadata> typed=layer; double level=[typed level];
+        [out addObject:@{@"ordinal":@(ordinal++),@"class":NSStringFromClass([layer class]),@"type_raw":@([typed type]),
+            @"alignment_raw":@([typed alignment]),@"is_ca_context":@([typed isCAContextLayer]),@"is_keyboard":@([typed isKeyboardLayer]),
+            @"context":@([typed contextID]),@"render_id":[NSString stringWithFormat:@"%llu",[typed renderID]],
+            @"level":isfinite(level) ? @(level) : @"non-finite"}];
+    }
+    NSError *encodingError=nil;
+    NSData *encoded=[NSJSONSerialization dataWithJSONObject:out options:NSJSONWritingSortedKeys error:&encodingError];
+    if (!encoded || encoded.length>CV_FOLLOW_METADATA_BYTES) {
+        if(error)*error=encodingError ?: fail(ENOSPC,@"Complete scene metadata exceeds the finite follow evidence bound; no shortened array recorded.");
+        return nil;
+    }
+    return out;
+}
+/* Under the monitor, after an applied follow-mode diff: record the actual layer
+ * set when it differs from the last recorded one. EPROTO (pinned ABI) ends. */
+- (void)recordShapeIfChanged {
+    NSError *error=nil; NSArray *meta=[self layerMetadata:&error];
+    if (!meta) {
+        if(error.code==EPROTO) [self endLaterSampling:@"follow-layer-metadata-abi" error:error];
+        else { _followRenderEnded=YES; _followRenderError=error; }
+        [self recordShape:@{@"event":@"follow-scene-shape",@"count":_followLayerCountKnown ? @(_followLayerCount) : [NSNull null],@"layers":[NSNull null],
+            @"metadata_complete":@NO,@"errno":@(error.code),@"error":error.localizedDescription ?: [NSNull null]}];
+        return;
+    }
+    NSData *json=[NSJSONSerialization dataWithJSONObject:meta options:NSJSONWritingSortedKeys error:nil];
+    NSString *shape=json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"?";
+    if ([shape isEqualToString:_lastShape]) return;
+    _lastShape=shape;
+    [self recordShape:@{@"event":@"follow-scene-shape",@"later_diffs_applied":@(_laterDiffsApplied),
+        @"count":@(_followLayerCount),@"layers":meta,@"metadata_complete":@YES,@"alignment_interpreted":@NO}];
+}
+/* Under the monitor: the latest genuine target. 0 layers -> ENODATA, any shape
+ * other than one non-keyboard level-0 CA-context layer -> ENOTSUP (nothing filtered). */
+- (NSError *)followTarget:(CVSceneLayerRecord *)records count:(NSUInteger *)count metadata:(NSArray **)meta {
+    NSError *error=nil; *count=0; *meta=[self layerMetadata:&error];
+    if (!*meta) return error;
+    if (!(*meta).count) return fail(ENODATA,@"no-current-layer: latest genuine settings carry no scene layer.");
+    error=[self singleContextLayerError];
+    if (error) return error.code==EPROTO ? error : fail(ENOTSUP,@"Latest genuine scene shape is not one non-keyboard CA-context layer; no copy.");
+    if (!CVClientSettingsCopyLayerRecords(_clientSettings,records,CV_FIRST_FRAME_MAX_LAYERS,count,&error) || *count!=1)
+        return error ?: fail(ENOTSUP,@"Latest genuine scene shape is not exactly one layer; no copy.");
+    /* Level 0 exactly, as the ctl41 genuine target; type_raw is recorded, never interpreted. */
+    if (records[0].level!=0.0) { *count=0;return fail(ENOTSUP,@"Latest genuine CA-context layer is not at level 0; no copy."); }
+    return nil;
+}
 /* Under the monitor, once, at first success. The genuine BS queue owns
  * both accepted diff application and the entire later sample callout. Pinned
  * performAfter enqueues on that SAME serial queue; no independent render queue
@@ -854,6 +974,7 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
  * incoming message: callError/currentContext are not consulted or forged; the
  * host's own resource lease check and the bridge's lease/audit checks apply. */
 - (void)laterSample:(NSUInteger)index epoch:(NSUInteger)epoch {
+    if (_followScene) { [self followSample:index epoch:epoch];return; }
     CVHostFirstFrameConsumer consumer=nil; audit_token_t child={{0}};
     CVSceneLayerRecord records[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger count=0, sample=0;
     uint64_t fired=hostNowNS(), firstCopy=0;
@@ -898,6 +1019,70 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
             @"resource_live_after":@(live),@"resource_error":resourceError.localizedDescription ?: [NSNull null],
             @"sampling_ended":@(ends),@"later_diffs_applied":@(_laterDiffsApplied),
             @"render_id_is_seed":@NO,@"context_ownership_proven":@NO,@"attachment_supported":@NO}];
+    }
+}
+/* Follow-scene clock: same queue/epoch/guards as laterSample, but it reads the
+ * LATEST actual records each time. Every clock consumes one of the three
+ * samples whether or not it renders; there are no retries. */
+- (void)followSample:(NSUInteger)index epoch:(NSUInteger)epoch {
+    CVHostFirstFrameConsumer consumer=nil; audit_token_t child={{0}};
+    CVSceneLayerRecord records[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger count=0; __block NSUInteger sample=0;
+    uint64_t fired=hostNowNS(); __block uint64_t firstCopy=0; NSArray *meta=nil;
+    const char *queueLabel=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
+    NSDictionary *(^row)(NSArray *)=^NSDictionary *(NSArray *layers){
+        return @{@"event":@"later-frame-sample",@"mode":@"follow-scene",@"sample":@(sample),
+            @"queue":queueLabel ? @(queueLabel) : [NSNull null],@"scheduled_offset_s":@(CVLaterFrameOffsets[index]),
+            @"fired_offset_ms":@((fired-firstCopy)/1000000ull),@"layers":layers ?: [NSNull null],
+            @"count":layers ? @(layers.count) : (self->_followLayerCountKnown ? @(self->_followLayerCount) : [NSNull null]),@"metadata_complete":@(layers!=nil),
+            @"render_lane_retired":@(self->_followRenderEnded),
+            @"later_diffs_applied":@(self->_laterDiffsApplied),@"alignment_interpreted":@NO,
+            @"render_id_is_seed":@NO,@"context_ownership_proven":@NO,@"attachment_supported":@NO};
+    };
+    @synchronized(self) {
+        if (_closed || _laterEnded || epoch!=_laterEpoch || !_laterFrameConsumer || _laterInFlight ||
+            _laterSamples>=CV_LATER_FRAME_SAMPLES) return;
+        if (!_connection || _firstFrameState!=CVFirstFrameCopied || _calls>64) {
+            [self endLaterSampling:@"host-authority-retired" error:fail(ECANCELED,@"Host sampling authority retired.")];return;
+        }
+        sample=++_laterSamples; firstCopy=_firstCopyNS;
+        NSError *shape=[self followTarget:records count:&count metadata:&meta];
+        if (shape || _followRenderEnded) {
+            BOOL ends=shape.code==EPROTO;
+            if (ends) { _laterEnded=YES; _laterEpoch++; }
+            if (shape && !meta && !ends) { _followRenderEnded=YES; _followRenderError=shape; }
+            NSError *reason=shape ?: _followRenderError ?: fail(ESTALE,@"Current-scene render lane already retired; live FBS retention continues.");
+            NSMutableDictionary *r=[row(meta) mutableCopy];
+            [r addEntriesFromDictionary:@{@"consumer_called":@NO,@"copied":@NO,@"frame_errno":@(reason.code),
+                @"frame_error":reason.localizedDescription ?: [NSNull null],@"sampling_ended":@(ends)}];
+            [self recordReserved:r];return;
+        }
+        consumer=_laterFrameConsumer; child=_child; _laterInFlight=YES;
+    }
+    NSError *frameError=nil; BOOL copied=NO;
+    @try { copied=consumer(records,count,child,&frameError); }
+    @catch(NSException *exception) { copied=NO; frameError=fail(EPROTO,exception.name ?: @"NSException"); }
+    @synchronized(self) {
+        _laterInFlight=NO;
+        BOOL authority=!_closed && _connection && !_laterEnded && epoch==_laterEpoch && _calls<=64;
+        CVSceneLayerRecord latest[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger latestCount=0; NSArray *latestMeta=nil;
+        NSError *after=authority ? [self followTarget:latest count:&latestCount metadata:&latestMeta] : nil;
+        BOOL sameTarget=authority && !after && latestCount==1 && sameLayerTuple(&latest[0],&records[0]);
+        BOOL credited=copied && sameTarget;
+        NSInteger code=credited ? 0 : (!authority ? ECANCELED : (copied ? ESTALE : (frameError.code ?: EPROTO)));
+        /* Only the module's explicit disposition permits another render call:
+         * an ENODATA/EAGAIN from the copy lease can be fatal. Render retirement
+         * never retires the independently live FBS settings authority or clocks. */
+        BOOL retryable=!copied && [frameError.userInfo[@"current_scene_snapshot_retryable"] isEqual:@YES] &&
+            [frameError.userInfo[@"current_scene_snapshot_lane_retired"] isEqual:@NO];
+        if (!copied && !retryable) { _followRenderEnded=YES; _followRenderError=frameError ?: fail(EPROTO,@"Current-scene renderer failed without disposition."); }
+        BOOL ends=!authority || after.code==EPROTO;
+        if (ends) { _laterEnded=YES; _laterEpoch++; }
+        NSMutableDictionary *r=[row(meta) mutableCopy];
+        [r addEntriesFromDictionary:@{@"consumer_called":@YES,@"copied":@(credited),@"copy_completed_before_host_recheck":@(copied),
+            @"frame_errno":@(code),@"frame_error":credited ? [NSNull null] :
+                ((!sameTarget && copied) ? @"Latest target changed during the sample; no credit." : (frameError.localizedDescription ?: [NSNull null])),
+            @"host_authority_after":@(authority),@"same_target_after":@(sameTarget),@"sampling_ended":@(ends)}];
+        [self recordReserved:r];
     }
 }
 - (void)closeIncoming:(NSString *)reason selector:(id)name error:(NSError *)error {

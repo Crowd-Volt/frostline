@@ -87,6 +87,18 @@ typedef BOOL (^CVHostFirstFrameConsumer)(const CVSceneLayerRecord *records, NSUI
  * any other error ends sampling. Transport refusals stay unchanged. */
 - (BOOL)setLaterFrameConsumer:(CVHostFirstFrameConsumer)consumer
                         error:(NSError * _Nullable * _Nullable)error;
+/* Opt-in follow-scene mode for the later consumer (default OFF; after
+ * setLaterFrameConsumer:, before configureAcceptedConnection). Authenticated
+ * genuine diffs keep being applied after the first copy WHATEVER their layer
+ * shape (0, >1, keyboard, other kinds or a new contextID/renderID are honest
+ * no-render periods, never a reason to stop retaining settings); sampling ends
+ * only on apply failure, the request cap, host retirement or a module retirement
+ * error. Each of the same three clocks reads the LATEST genuine ordered records:
+ * exactly one non-keyboard level-0 CA-context layer -> the consumer gets that
+ * actual record; zero layers -> ENODATA "no-current-layer" without a call; any
+ * other shape -> ENOTSUP without a call (nothing filtered). Shape changes are
+ * recorded with every layer's actual kind/alignment/IDs/level. */
+- (BOOL)enableFollowScene:(NSError * _Nullable * _Nullable)error;
 - (NSDictionary *)snapshot;
 /* Read-only HID binding for the ONE created scene of this exact child: copies
  * of the frozen identity's genuine identifier/internalWorkspaceIdentifier and
