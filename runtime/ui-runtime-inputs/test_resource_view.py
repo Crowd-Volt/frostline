@@ -25,6 +25,7 @@ spec.loader.exec_module(resource_view)
 PRODUCTION_GLYPH_RECEIPT = resource_view.GLYPH_RECEIPT
 PRODUCTION_IMAGE_HASHES = dict(resource_view.GLYPH_IMAGE_HASHES)
 PRODUCTION_EXTRA_FONTS = dict(resource_view.EXTRA_FONTS)
+PRODUCTION_ICU_FILES = dict(resource_view.ICU_FILES)
 
 
 def digest(data):
@@ -123,6 +124,17 @@ class ResourceViewTests(unittest.TestCase):
                                       type='file', mode=0o100644, size=len(data), sha256=digest(data)))
         self.extra_font_digest = receipt(self.extra_fonts / 'receipt.json',
             dict(common, kind='pinned-runtime-additive-font-input', entries=extra_entries))
+        self.icu = self.work / 'icu-input'
+        self.icu_bytes = {relative: ('SYNTHETIC ICU DATA ' + relative).encode() for relative in PRODUCTION_ICU_FILES}
+        self.icu_pins = {relative: {'size': len(data), 'sha256': digest(data)} for relative, data in self.icu_bytes.items()}
+        icu_entries = []
+        for relative, data in self.icu_bytes.items():
+            write(self.icu / Path(relative).name, data)
+            icu_entries.append(dict(path=resource_view.RUNTIME_PREFIX + relative,
+                                    type='file', mode=0o100644, size=len(data), sha256=digest(data)))
+        self.icu_digest = receipt(self.icu / 'receipt.json',
+            dict(common, kind='pinned-runtime-additive-icu-input', entries=icu_entries,
+                 consumer=dict(resource_view.ICU_CONSUMER)))
         self.glyph = self.work / 'glyph-input'
         bundle = self.glyph / 'bundle'
         (bundle / '_CodeSignature').mkdir(parents=True)
@@ -155,7 +167,7 @@ class ResourceViewTests(unittest.TestCase):
         self.glyph_digest = receipt(self.glyph / 'receipt.json', glyph_receipt)
         # Explicit synthetic pins are scoped to each test, never persisted in source.
         pins = patch.multiple(resource_view, FONT_SHA=digest(self.font_bytes), FONT_SIZE=len(self.font_bytes),
-                              EXTRA_FONTS=self.extra_font_pins,
+                              EXTRA_FONTS=self.extra_font_pins, ICU_FILES=self.icu_pins,
                               FULL_MANIFEST=common['source_full_manifest_sha256'],
                               FULL_RECEIPT=common['source_full_receipt_sha256'],
                               GLYPH_RECEIPT=self.glyph_digest, GLYPH_IMAGE_HASHES=self.image_hashes)
@@ -168,10 +180,12 @@ class ResourceViewTests(unittest.TestCase):
         prefix.mkdir()
         return prefix
 
-    def install(self, glyph=True, extra=False):
+    def install(self, glyph=True, extra=False, icu=False):
         kwargs = dict(glyph_directory=self.glyph, glyph_digest=self.glyph_digest) if glyph else {}
         if extra:
             kwargs.update(extra_font_directory=self.extra_fonts, extra_font_digest=self.extra_font_digest)
+        if icu:
+            kwargs.update(icu_directory=self.icu, icu_digest=self.icu_digest)
         return resource_view.install(self.font, self.font_digest, self.prefix(), self.base, **kwargs)
 
     def clone_extra_fonts(self):
@@ -648,6 +662,50 @@ class ResourceViewTests(unittest.TestCase):
                 self.assertEqual(resource_view.after(record), record)
                 self.assertEqual(resource_view.after(record), record)
         self.assertEqual({str(p): snapshot(p) for p in (self.base, self.font, self.glyph, self.extra_fonts)}, before)
+
+    def test_icu_files_are_independent_read_only_copies_with_and_without_glyphs(self):
+        before = {str(p): snapshot(p) for p in (self.base, self.font, self.glyph, self.icu)}
+        for glyph in (False, True):
+            first, second = self.install(glyph=glyph, icu=True), self.install(glyph=glyph, icu=True)
+            for record in (first, second):
+                self.assertEqual(record['icu_input'], resource_view.verify_icu(self.icu, self.icu_digest))
+                self.assertEqual({item['relative'] for item in record['icu_copies']}, set(PRODUCTION_ICU_FILES))
+                for item in record['icu_copies']:
+                    source = self.icu / Path(item['relative']).name
+                    destination = Path(record['view_root']) / item['relative']
+                    self.assertEqual(destination.read_bytes(), self.icu_bytes[item['relative']])
+                    self.assertEqual(destination.lstat().st_mode, 0o100444)
+                    self.assertEqual(destination.stat().st_nlink, 1)
+                    self.assertFalse(os.path.samefile(source, destination))
+                self.assertEqual((Path(record['view_root']) / 'usr/share/icu').lstat().st_mode, 0o40700)
+                self.assertEqual(resource_view.after(record), record)
+            plain = self.install(glyph=glyph)
+            self.assertNotIn('icu_input', plain)
+            self.assertFalse(os.path.lexists(Path(plain['view_root']) / 'usr/share/icu'))
+        self.assertEqual({str(p): snapshot(p) for p in (self.base, self.font, self.glyph, self.icu)}, before)
+
+    def test_icu_pairs_inventory_consumer_and_copies_are_exact(self):
+        for kwargs in (dict(icu_directory=self.icu), dict(icu_digest=self.icu_digest)):
+            prefix = self.prefix()
+            with self.assertRaisesRegex(AssertionError, 'must be paired'):
+                resource_view.install(self.font, self.font_digest, prefix, self.base, **kwargs)
+            self.assertFalse((prefix / 'runtime-resources').exists())
+        extra = self.work / 'icu-extra'
+        shutil.copytree(self.icu, extra)
+        write(extra / 'unexpected.dat', b'x')
+        with self.assertRaisesRegex(AssertionError, 'inventory'):
+            resource_view.verify_icu(extra, self.icu_digest)
+        with patch.object(resource_view, 'ICU_CONSUMER', dict(resource_view.ICU_CONSUMER, sha256='0' * 64)):
+            with self.assertRaisesRegex(AssertionError, 'consumer'):
+                resource_view.verify_icu(self.icu, self.icu_digest)
+        record = self.install(glyph=False, icu=True)
+        destination = Path(record['view_root']) / sorted(PRODUCTION_ICU_FILES)[0]
+        destination.chmod(0o644); destination.write_bytes(b'changed'); destination.chmod(0o444)
+        with self.assertRaises(AssertionError):
+            resource_view.after(record)
+        write(self.base / 'usr/share/icu/icudt78l.dat', b'base already has it')
+        with self.assertRaisesRegex(AssertionError, 'already exists in base runtime'):
+            self.install(glyph=False, icu=True)
 
     def test_extra_font_pairs_fail_before_view_creation(self):
         for kwargs in (dict(extra_font_directory=self.extra_fonts),

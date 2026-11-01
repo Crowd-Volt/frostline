@@ -28,6 +28,18 @@ EXTRA_FONTS = {
         'sha256': '31eee5cd991e615fa7c8288555ace70b1170b4c18e35cbd18cf49428aa41838c',
     },
 }
+ICU_FILES = {
+    'usr/share/icu/icudt78l.dat': {
+        'size': 35444704,
+        'sha256': 'e95268c396c0ea5cfa122f754afbebebb631028a9451ed81c122e45028afed4b',
+    },
+    'usr/share/icu/icutzformat.txt': {
+        'size': 3,
+        'sha256': '327d09f9e798492441b2a7839e2ce11498c64ae4c36ea98e248b89c5fc3172fe',
+    },
+}
+ICU_CONSUMER = {'path': 'Contents/Resources/RuntimeRoot/usr/lib/libicucore.A.dylib',
+                'sha256': 'f8d22e1bbfd036f5e6b5bfdbe42a2452e5ab2499abc246739b4dc585e94cb269'}
 FULL_MANIFEST = '0bd90aa92eb39b568660ac9878b064740f8d26c52a7b67590e4e3a811880bcb9'
 FULL_RECEIPT = 'a33d16727f7a2c041e16f80b71f6e6cebc4de5ac88ba9b33536d172daa62b231'
 GLYPH_RECEIPT = 'c55b877eccf21cf315308226bd56c37a9c2a76accf4fd5b5ace23c497e67965b'
@@ -137,6 +149,51 @@ def verify_extra_fonts(directory, digest):
             'fonts': fonts}
 
 
+def verify_icu(directory, digest):
+    """The two genuine ICU data files libicucore opens under IPHONE_SIMULATOR_ROOT/usr/share/icu."""
+    directory = Path(directory)
+    assert stat.S_ISDIR(directory.lstat().st_mode), 'ICU input root is not a real directory'
+    directory = directory.resolve(strict=True)
+    receipt = directory / 'receipt.json'
+    assert stat.S_ISREG(receipt.lstat().st_mode), 'ICU receipt is not a regular file'
+    with os.fdopen(os.open(receipt, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
+        receipt_identity = _metadata_identity(os.fstat(source.fileno()))
+        payload = source.read()
+    assert hashlib.sha256(payload).hexdigest() == digest, 'ICU receipt differs from launch pin'
+    r = json.loads(payload)
+    assert r['kind'] == 'pinned-runtime-additive-icu-input'
+    assert r['runtime_version'] == '26.5' and r['runtime_build'] == '23F77'
+    assert r['source_full_manifest_sha256'] == FULL_MANIFEST
+    assert r['source_full_receipt_sha256'] == FULL_RECEIPT
+    assert r['consumer'] == ICU_CONSUMER, 'ICU consumer image changed'
+    entries = {}
+    assert len(r['entries']) == len(ICU_FILES), 'ICU entry count changed'
+    for entry in r['entries']:
+        path = PurePosixPath(entry['path'])
+        assert path.as_posix() == entry['path'] and '..' not in path.parts
+        relative = str(path.relative_to(RUNTIME_PREFIX))
+        assert relative in ICU_FILES and relative not in entries, 'ICU entry set changed'
+        expected = ICU_FILES[relative]
+        assert entry['type'] == 'file' and entry['mode'] == 0o100644
+        assert entry['size'] == expected['size'] and entry['sha256'] == expected['sha256']
+        entries[relative] = entry
+    expected_inventory = {'receipt.json': receipt.lstat().st_mode}
+    expected_inventory.update({Path(relative).name: 0o100644 for relative in ICU_FILES})
+    assert inventory(directory) == expected_inventory, 'ICU input inventory, types, or modes changed'
+    files = []
+    for relative in sorted(ICU_FILES):
+        source = directory / Path(relative).name
+        identity = _identity(source)
+        assert identity['size'] == ICU_FILES[relative]['size'], 'ICU input size changed'
+        assert sha(source) == ICU_FILES[relative]['sha256'], 'ICU input bytes changed'
+        assert _identity(source) == identity, 'ICU source identity changed while hashing'
+        files.append({'relative': relative, 'source': str(source),
+                      'entry': entries[relative], 'identity': identity})
+    return {'directory': str(directory), 'receipt_sha256': digest,
+            'directory_identity': _identity(directory), 'receipt_identity': receipt_identity,
+            'files': files}
+
+
 def verify_glyph(directory, digest):
     assert digest == GLYPH_RECEIPT, 'CoreGlyphs receipt differs from source pin'
     directory = Path(directory)
@@ -206,13 +263,17 @@ def _glyph_bundle_link(glyph):
 
 
 def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, glyph_digest=None,
-            extra_font_directory=None, extra_font_digest=None):
+            extra_font_directory=None, extra_font_digest=None, icu_directory=None, icu_digest=None):
     assert (glyph_directory is None) == (glyph_digest is None), 'CoreGlyphs input and receipt must be paired'
     assert (extra_font_directory is None) == (extra_font_digest is None), 'extra-font input and receipt must be paired'
+    assert (icu_directory is None) == (icu_digest is None), 'ICU input and receipt must be paired'
     r = verify(directory, digest)
     extra_fonts = verify_extra_fonts(extra_font_directory, extra_font_digest) if extra_font_directory is not None else None
     extra_sources = {font['relative']: font for font in extra_fonts['fonts']} if extra_fonts else {}
     extra_copies = []
+    icu = verify_icu(icu_directory, icu_digest) if icu_directory is not None else None
+    icu_sources = {item['relative']: item for item in icu['files']} if icu else {}
+    icu_copies = []
     glyph = verify_glyph(glyph_directory, glyph_digest) if glyph_directory is not None else None
     glyph_link = _glyph_bundle_link(glyph) if glyph else None
     base = Path(runtime_root).resolve(strict=True)
@@ -222,6 +283,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     links = []
     additions = [(Path(RELATIVE).parts, 'font')]
     additions += [(Path(relative).parts, 'extra_font') for relative in extra_sources]
+    additions += [(Path(relative).parts, 'icu') for relative in icu_sources]
     if glyph:
         additions += [(Path(GLYPH_RELATIVE).parts, 'glyph'), (Path(GLYPH_ALIAS).parts, 'alias')]
         additions += [(Path(relative).parts, 'image') for relative in GLYPH_IMAGE_HASHES]
@@ -271,6 +333,16 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                         'source_identity': font['identity'], 'destination': str(q),
                         'installed_identity': _identity(q), 'size': font['entry']['size'],
                         'sha256': font['entry']['sha256']})
+                elif kind == 'icu':
+                    item = icu_sources[str(q.relative_to(root))]
+                    with os.fdopen(os.open(item['source'], os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f, q.open('xb') as out:
+                        assert _metadata_identity(os.fstat(f.fileno())) == item['identity'], 'ICU source identity changed before copy'
+                        shutil.copyfileobj(f, out)
+                    q.chmod(0o444)
+                    icu_copies.append({'relative': item['relative'], 'source': item['source'],
+                        'source_identity': item['identity'], 'destination': str(q),
+                        'installed_identity': _identity(q), 'size': item['entry']['size'],
+                        'sha256': item['entry']['sha256']})
                 elif kind == 'font':
                     with open(r['source'], 'rb') as f, q.open('xb') as out:
                         shutil.copyfileobj(f, out)
@@ -295,6 +367,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     if extra_fonts:
         r.update(extra_font_input=extra_fonts, extra_font_copies=extra_copies,
                  scope=r['scope'] + ' Two optional genuine Helvetica and LastResort font files are independent read-only copies; no rendering or UI qualification is granted.')
+    if icu:
+        r.update(icu_input=icu, icu_copies=icu_copies,
+                 scope=r['scope'] + ' The two genuine ICU data files libicucore opens under the simulator root are independent read-only copies; no Foundation, URL, app or parity qualification is granted.')
     return after(r)
 
 
@@ -315,6 +390,15 @@ def after(r):
         expected |= set(EXTRA_FONTS)
     else:
         assert 'extra_font_copies' not in r, 'extra-font copies lack their authenticated input'
+    icu = None
+    if 'icu_input' in r:
+        icu = verify_icu(r['icu_input']['directory'], r['icu_input']['receipt_sha256'])
+        assert icu == r['icu_input'], 'ICU source identity changed'
+        assert len(r['icu_copies']) == len(ICU_FILES)
+        assert {item['relative'] for item in r['icu_copies']} == set(ICU_FILES), 'ICU copy set changed'
+        expected |= set(ICU_FILES)
+    else:
+        assert 'icu_copies' not in r, 'ICU copies lack their authenticated input'
     glyph = None
     if 'glyph_input' in r:
         glyph = verify_glyph(r['glyph_input']['directory'], r['glyph_input']['receipt_sha256'])
@@ -350,6 +434,23 @@ def after(r):
             assert (identity['device'], identity['inode']) != (font['identity']['device'], font['identity']['inode']), 'extra-font copy aliases its source'
             assert identity['size'] == font['entry']['size'] and sha(destination) == font['entry']['sha256'], 'extra-font copy bytes changed'
             assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'extra-font copy escaped the view'
+    if icu:
+        copies = {item['relative']: item for item in r['icu_copies']}
+        for item in icu['files']:
+            relative = item['relative']
+            copy = copies[relative]
+            destination = root / relative
+            assert copy == {'relative': relative, 'source': item['source'],
+                'source_identity': item['identity'], 'destination': str(destination),
+                'installed_identity': copy['installed_identity'], 'size': item['entry']['size'],
+                'sha256': item['entry']['sha256']}, 'ICU copy binding changed'
+            assert actual[relative] == 0o100444, 'ICU copy type or mode changed'
+            identity = _identity(destination)
+            assert identity == copy['installed_identity'], 'ICU installed identity changed'
+            assert identity['nlink'] == 1, 'ICU copy has hardlinks'
+            assert (identity['device'], identity['inode']) != (item['identity']['device'], item['identity']['inode']), 'ICU copy aliases its source'
+            assert identity['size'] == item['entry']['size'] and sha(destination) == item['entry']['sha256'], 'ICU copy bytes changed'
+            assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'ICU copy escaped the view'
     for link in r['symlinks']:
         p = root / link['relative']
         assert p.is_symlink() and os.readlink(p) == link['target']
