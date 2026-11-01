@@ -40,6 +40,7 @@
 - (void)setQueue:(id)queue;
 - (void)setInvalidationHandler:(void (^)(id connection))block;
 - (void)setInterruptionHandler:(void (^)(id connection))block;
+- (void)setMessageHandler:(void (^)(id invalidatable, id message))block;
 - (void)invalidate;
 - (BOOL)isValid;
 - (id)specification;
@@ -66,6 +67,41 @@
 - (oneway void)createSceneWithIdentity:(id)identity parameters:(id)parameters
                     transitionContext:(nullable id)context
                            completion:(void (^)(NSError * _Nullable))completion;
+@end
+
+/* Typed inbound BS message seam. Every selector below is called only on a
+ * receiver whose class resolves it to the pinned genuine IMP (CVAdapterPins). */
+@protocol CVPinnedIncomingMessage
+- (BOOL)expectsReply;
+- (nullable id)createReply;
+- (BOOL)send;
+- (void)invalidate;
+- (BOOL)containsValueForKey:(NSString *)key;
+- (nullable id)decodeStringForKey:(NSString *)key;
+- (nullable id)decodeObjectOfClass:(Class)cls forKey:(NSString *)key;
+- (nullable id)decodeCollectionOfClass:(Class)cls containingClass:(Class)contained forKey:(NSString *)key;
+- (nullable id)decodeDictionaryOfClass:(Class)cls forKey:(NSString *)key;
+- (void)encodeObject:(nullable id)object forKey:(NSString *)key;
+- (nullable id)_finishCoding;
+@end
+@protocol CVPinnedServiceInterface
+- (nullable id)server;
+@end
+@protocol CVPinnedObjCProtocol
+- (nullable id)methodForSelector:(SEL)selector;
+@end
+@protocol CVPinnedObjCMethod
+- (nullable NSArray *)arguments;
+@end
+@protocol CVPinnedObjCValue
+- (long long)argumentIndex;
+- (char)type;
+- (nullable Class)objectClass;
+- (nullable NSArray *)objectContainedClasses;
+- (BOOL)isObjectNonnull;
+- (BOOL)isXPCObject;
+- (BOOL)isBlock;
+- (nullable NSArray *)blockArguments;
 @end
 
 _Static_assert(sizeof(audit_token_t)==32, "full eight-word kernel token");
@@ -168,10 +204,162 @@ static NSData *peerAudit(id connection) {
     return [NSData dataWithBytes:&token length:sizeof(token)];
 }
 
+/* Inbound message adapter ABI. Each owner is checked in its pinned image via an
+ * anchor class already hash-pinned at init: BoardServices 2ab610ba
+ * (BSServiceConnection) and BaseBoard e4c4e2f5 (BSAuditToken). Offsets/types are
+ * from demoapp-bs-diff-completion-sol metadata. No direct IMP call is made. */
+typedef struct { const char *owner, *selector, *types, *anchor; uintptr_t offset; } CVPinnedMethod;
+static const CVPinnedMethod CVAdapterPins[]={
+    {"_BSServiceConnectionConfiguration","setMessageHandler:","v24@0:8@?16","BSServiceConnection",0x14eac},
+    {"BSServiceInterface","server","@16@0:8","BSServiceConnection",0x2fa48},
+    {"BSXPCServiceConnectionMessage","expectsReply","B16@0:8","BSServiceConnection",0x4adb0},
+    {"BSXPCServiceConnectionMessage","createReply","@16@0:8","BSServiceConnection",0x4adcc},
+    {"BSXPCServiceConnectionMessage","send","B16@0:8","BSServiceConnection",0x49c30},
+    {"BSXPCServiceConnectionMessage","invalidate","v16@0:8","BSServiceConnection",0x4afe4},
+    {"BSXPCCoder","containsValueForKey:","B24@0:8@16","BSAuditToken",0x8c88c},
+    {"BSXPCCoder","decodeStringForKey:","@24@0:8@16","BSAuditToken",0x8ccb8},
+    {"BSXPCCoder","decodeObjectOfClass:forKey:","@32@0:8#16@24","BSAuditToken",0x8c9ec},
+    {"BSXPCCoder","decodeCollectionOfClass:containingClass:forKey:","@40@0:8#16#24@32","BSAuditToken",0x8cc28},
+    {"BSXPCCoder","decodeDictionaryOfClass:forKey:","@32@0:8#16@24","BSAuditToken",0x8cc30},
+    {"BSXPCCoder","encodeObject:forKey:","v32@0:8@16@24","BSAuditToken",0x8b79c},
+    {"BSXPCCoder","_finishCoding","@16@0:8","BSAuditToken",0x8efbc},
+    {"BSObjCProtocol","methodForSelector:","@24@0:8:16","BSAuditToken",0x294c0},
+    {"BSObjCMethod","arguments","@16@0:8","BSAuditToken",0x27f18},
+    {"BSObjCValue","argumentIndex","q16@0:8","BSAuditToken",0x2c1b8},
+    {"BSObjCValue","type","c16@0:8","BSAuditToken",0x255b8},
+    {"BSObjCValue","objectClass","#16@0:8","BSAuditToken",0x2c03c},
+    {"BSObjCValue","objectContainedClasses","@16@0:8","BSAuditToken",0x2c084},
+    {"BSObjCValue","isObjectNonnull","B16@0:8","BSAuditToken",0x2c1a8},
+    {"BSObjCValue","isXPCObject","B16@0:8","BSAuditToken",0x2c0a8},
+    {"BSObjCValue","isBlock","B16@0:8","BSAuditToken",0x2bf7c},
+    {"BSObjCValue","blockArguments","@16@0:8","BSAuditToken",0x2bfa8},
+};
+#define CV_ADAPTER_PIN_COUNT (sizeof(CVAdapterPins)/sizeof(*CVAdapterPins))
+static BOOL adapterPinsMatch(void) {
+    for (size_t i=0;i<CV_ADAPTER_PIN_COUNT;i++) {
+        const CVPinnedMethod *p=&CVAdapterPins[i];
+        Class owner=objc_getClass(p->owner), anchor=objc_getClass(p->anchor);
+        SEL selector=sel_registerName(p->selector); Dl_info ownerInfo={0}, anchorInfo={0};
+        Method method=owner ? class_getInstanceMethod(owner,selector) : NULL;
+        const char *types=method ? method_getTypeEncoding(method) : NULL;
+        if (!types || strcmp(types,p->types) || !anchor ||
+            !dladdr((__bridge const void *)owner,&ownerInfo) || !dladdr((__bridge const void *)anchor,&anchorInfo) ||
+            ownerInfo.dli_fbase!=anchorInfo.dli_fbase || !methodOrigin(p->owner,selector,NO,p->offset)) return NO;
+    }
+    return YES;
+}
+/* The live receiver must be a kind of the pinned owner and resolve EVERY pinned
+ * selector of that owner to the same genuine IMP (no override, no forwarding). */
+static BOOL pinnedRole(id object, const char *owner) {
+    Class cls=objc_getClass(owner); BOOL any=NO;
+    if (!object || !cls || ![object isKindOfClass:cls]) return NO;
+    for (size_t i=0;i<CV_ADAPTER_PIN_COUNT;i++) {
+        if (strcmp(CVAdapterPins[i].owner,owner)) continue;
+        SEL selector=sel_registerName(CVAdapterPins[i].selector);
+        Method method=class_getInstanceMethod(cls,selector);
+        if (!method || class_getMethodImplementation(object_getClass(object),selector)!=method_getImplementation(method)) return NO;
+        any=YES;
+    }
+    return any;
+}
+
+/* Finite FBSWorkspaceServiceClientInterface (the accepted server side). concrete
+ * = object arguments before the trailing completion block; replyArity = that
+ * block's object arguments (0: no completion block, never a reply). */
+typedef struct { const char *name; NSUInteger concrete, replyArity; } CVIncomingSpec;
+enum { CVInHandshake, CVInWorkspaceActions, CVInCreateScene, CVInRequestScene, CVInSettingsDiff,
+       CVInReceiveActions, CVInHandleInvocation, CVInSendMessage, CVInInvalidate, CVInCount };
+static const CVIncomingSpec CVIncoming[CVInCount]={
+    {"handshakeWithRemnants:",1,0},
+    {"workspaceID:sendActions:completion:",2,1},
+    {"createSceneWithOptions:completion:",1,1},
+    {"requestSceneWithOptions:completion:",1,2},
+    {"sceneID:didUpdateClientSettingsWithDiff:transitionContext:completion:",3,1},
+    {"sceneID:didReceiveActions:forExtension:",3,0},
+    {"sceneID:handleInvocation:completion:",2,2},
+    {"sceneID:sendMessage:withResponse:",2,2},
+    {"sceneID:invalidateWithContext:clientError:",3,0}};
+/* Genuine BS wire keys (BoardServices 0x84c20 table): argument i -> @"i+1", i<=9. */
+static NSString *argumentKey(NSUInteger index) {
+    return index<=9 ? [NSString stringWithFormat:@"%lu",(unsigned long)index+1] : nil;
+}
+static BOOL objectValue(id value, NSUInteger index) {
+    if (!pinnedRole(value,"BSObjCValue")) return NO;
+    id<CVPinnedObjCValue> v=value; Class cls=[v objectClass]; Class connection=objc_getClass("BSXPCServiceConnection");
+    if ([v argumentIndex]!=(long long)index || [v type]!='@' || [v isBlock] || [v isXPCObject] ||
+        !cls || !connection || [cls isSubclassOfClass:connection]) return NO;
+    NSArray *contained=[v objectContainedClasses];
+    if (contained && ![contained isKindOfClass:[NSArray class]]) return NO;
+    for (id element in contained) if (!object_isClass(element)) return NO;
+    return !contained.count || ![cls isSubclassOfClass:[NSDictionary class]] || contained.count>=2;
+}
+/* Resolves the genuine server protocol schema once, before activation. Result:
+ * selector name -> {index, arguments (BSObjCValue), error_key or NSNull}. */
+static NSDictionary *incomingSchema(id interface, NSError **error) {
+    @try {
+        if (!pinnedRole(interface,"BSServiceInterface")) { if(error)*error=fail(EPROTO,@"Genuine BSServiceInterface ABI differs.");return nil; }
+        id protocol=[(id<CVPinnedServiceInterface>)interface server];
+        if (!pinnedRole(protocol,"BSObjCProtocol")) { if(error)*error=fail(EPROTO,@"Genuine server BSObjCProtocol ABI differs.");return nil; }
+        NSMutableDictionary *schema=[NSMutableDictionary dictionary];
+        for (unsigned i=0;i<CVInCount;i++) {
+            const CVIncomingSpec *spec=&CVIncoming[i];
+            id method=[(id<CVPinnedObjCProtocol>)protocol methodForSelector:sel_registerName(spec->name)];
+            NSArray *arguments=pinnedRole(method,"BSObjCMethod") ? [(id<CVPinnedObjCMethod>)method arguments] : nil;
+            NSUInteger total=spec->concrete+(spec->replyArity?1:0);
+            if (![arguments isKindOfClass:[NSArray class]] || arguments.count!=total) {
+                if(error)*error=fail(EPROTO,[NSString stringWithFormat:@"Server schema arity differs for %s.",spec->name]);return nil;
+            }
+            for (NSUInteger a=0;a<spec->concrete;a++) if (!objectValue(arguments[a],a)) {
+                if(error)*error=fail(EPROTO,[NSString stringWithFormat:@"Server argument %lu schema differs for %s.",(unsigned long)a,spec->name]);return nil;
+            }
+            id errorKey=[NSNull null];
+            if (spec->replyArity) {
+                id<CVPinnedObjCValue> block=arguments.lastObject; NSArray *reply=nil;
+                if (pinnedRole(block,"BSObjCValue") && [block isBlock] && [block argumentIndex]==(long long)spec->concrete)
+                    reply=[block blockArguments];
+                id<CVPinnedObjCValue> last=[reply isKindOfClass:[NSArray class]] && reply.count==spec->replyArity ? reply.lastObject : nil;
+                BOOL valid=pinnedRole(last,"BSObjCValue") && [last type]=='@' && [last objectClass]==[NSError class] &&
+                    [last argumentIndex]==(long long)(spec->replyArity-1);
+                for (id value in reply) valid=valid && pinnedRole(value,"BSObjCValue");
+                if (!valid) { if(error)*error=fail(EPROTO,[NSString stringWithFormat:@"Completion schema differs for %s.",spec->name]);return nil; }
+                errorKey=argumentKey(spec->replyArity-1);
+            }
+            schema[@(spec->name)]=@{@"index":@(i),@"arguments":[arguments subarrayWithRange:NSMakeRange(0,spec->concrete)],@"error_key":errorKey};
+        }
+        return [schema copy];
+    } @catch(NSException *exception) {
+        if(error)*error=fail(EPROTO,[NSString stringWithFormat:@"Genuine server schema raised %@.",exception.name]);return nil;
+    }
+}
+/* Mirrors +[BSXPCServiceConnectionProxy decodeArguments:...] (BS 0x75d0) for
+ * object arguments: contained classes select object/dictionary/collection
+ * decoding; a missing nonnull argument is malformed. Decoder exceptions propagate
+ * to the adapter, which closes the owned connection. NSNull marks absent nil. */
+static NSArray *decodeArguments(id<CVPinnedIncomingMessage> message, NSArray *values, NSError **error) {
+    NSMutableArray *out=[NSMutableArray arrayWithCapacity:values.count];
+    for (NSUInteger i=0;i<values.count;i++) {
+        id<CVPinnedObjCValue> value=values[i]; NSString *key=argumentKey(i);
+        Class cls=[value objectClass]; NSArray *contained=[value objectContainedClasses]; id object;
+        if (!contained.count) object=[message decodeObjectOfClass:cls forKey:key];
+        else if ([cls isSubclassOfClass:[NSDictionary class]]) object=[message decodeDictionaryOfClass:contained[1] forKey:key];
+        else object=[message decodeCollectionOfClass:cls containingClass:contained.firstObject forKey:key];
+        if ((!object && [value isObjectNonnull]) || (object && ![object isKindOfClass:cls])) {
+            if(error)*error=fail(EPROTO,[NSString stringWithFormat:@"Argument %@ absent or not the schema class.",key]);return nil;
+        }
+        [out addObject:object ?: [NSNull null]];
+    }
+    return out;
+}
+static id argumentAt(NSArray *arguments, NSUInteger index) {
+    id value=index<arguments.count ? arguments[index] : nil;
+    return value==[NSNull null] ? nil : value;
+}
+
 @interface CVFrontBoardHostScene () {
     audit_token_t _child;
     NSData *_audit;
     id _display, _caDisplay, _uisDisplay, _lease, _identity, _parameters, _connection, _queue, _clientSettings;
+    NSDictionary *_incoming;
     CVHostResourceCheck _check;
     void (^_evidence)(NSDictionary *);
     NSString *_phase;
@@ -214,7 +402,7 @@ static NSData *peerAudit(id connection) {
         !methodOrigin("BSServiceConnection",@selector(remoteTarget),NO,0x18d90) ||
         !methodOrigin("BSProcessHandle",@selector(auditToken),NO,0x545bc) ||
         !methodOrigin("BSAuditToken",@selector(realToken),NO,0x88be8) ||
-        !protocolsMatch() || ![display isKindOfClass:NSClassFromString(@"FBSDisplayConfiguration")]) {
+        !protocolsMatch() || !adapterPinsMatch() || ![display isKindOfClass:NSClassFromString(@"FBSDisplayConfiguration")]) {
         if (error) *error=fail(EPROTO,@"Mapped framework pins or complete live FBS protocol ABI differ."); return nil;
     }
     Class uiDisplay=NSClassFromString(@"UISDisplayContext"), caDisplay=NSClassFromString(@"CADisplay");
@@ -355,6 +543,8 @@ static NSData *peerAudit(id connection) {
         }
         id interface=[spec interface]; _queue=[queue queueWithName:@"linux-owned-frontboard-host-scene"];
         if (!interface || !_queue) {if(error)*error=fail(EPROTO,@"Genuine interface/queue unavailable.");return NO;}
+        NSDictionary *incoming=incomingSchema(interface,error);
+        if (!incoming) return NO;
         __block BOOL configured=NO;
         __weak CVFrontBoardHostScene *weakSelf=self;
         [connection configureConnection:^(id configuration) {
@@ -362,16 +552,22 @@ static NSData *peerAudit(id connection) {
                 !signature(configuration,@selector(setInterfaceTarget:),"v24@0:8@16") ||
                 !signature(configuration,@selector(setQueue:),"v24@0:8@16") ||
                 !signature(configuration,@selector(setInvalidationHandler:),"v24@0:8@?16") ||
-                !signature(configuration,@selector(setInterruptionHandler:),"v24@0:8@?16")) return;
+                !signature(configuration,@selector(setInterruptionHandler:),"v24@0:8@?16") ||
+                !signature(configuration,@selector(setMessageHandler:),"v24@0:8@?16") ||
+                !pinnedRole(configuration,"_BSServiceConnectionConfiguration")) return;
+            /* Interface and queue still define the peer protocol and remoteTarget.
+             * The message handler replaces default incoming dispatch (BS 0x20b8c)
+             * for every enumerated submessage; the interface target is unreached. */
             [configuration setInterface:interface]; [configuration setInterfaceTarget:self];
             [configuration setQueue:self->_queue];
+            [configuration setMessageHandler:^(id invalidatable, id message){(void)invalidatable;[weakSelf receiveIncomingMessage:message];}];
             [configuration setInvalidationHandler:^(id c){(void)c;[weakSelf invalidate];}];
             [configuration setInterruptionHandler:^(id c){(void)c;[weakSelf invalidate];}];
             configured=YES;
         }];
         if (!configured) {if(error)*error=fail(EPROTO,@"Configuration block not synchronous or wrong ABI.");return NO;}
-        _connection=connection; _phase=@"connection-configured";
-        [self record:@{@"event":@"connection-configured",@"activation_owned_by_caller":@YES}];return YES;
+        _connection=connection; _incoming=incoming; _phase=@"connection-configured";
+        [self record:@{@"event":@"connection-configured",@"activation_owned_by_caller":@YES,@"typed_message_adapter":@YES}];return YES;
     }
 }
 - (NSError *)callError {
@@ -382,10 +578,16 @@ static NSData *peerAudit(id connection) {
     NSError *error=nil; if (![self resources:&error]) return error ?: fail(ENODEV,@"Owned display-resource reservation is no longer available.");
     return nil;
 }
-- (void)handshakeWithRemnants:(id)remnants {
+/* callError ran exactly once at message entry, in its own monitor section. If the
+ * host closed before this section, report the same EACCES callError would. */
+- (NSError *)liveCallError:(NSError *)callError {
+    if (callError) return callError;
+    return (_closed || !_connection) ? fail(EACCES,@"Current genuine BS caller is not the owned child.") : nil;
+}
+- (void)handshakeWithRemnants:(id)remnants callError:(NSError *)callError {
     id connection=nil,identity=nil,parameters=nil;
     @synchronized(self) {
-        NSError *error=[self callError];
+        NSError *error=[self liveCallError:callError];
         if (!error && (_handshake || (remnants && (![remnants isKindOfClass:[NSSet class]] || [remnants count]))))
             error=fail(ENOTSUP,@"Fresh one-scene host accepts one empty/nil remnant handshake only.");
         if (error) { [self record:@{@"event":@"handshake-refused",@"error":error.localizedDescription}];[self invalidate];return; }
@@ -419,25 +621,16 @@ static NSData *peerAudit(id connection) {
     [self record:@{@"event":@"host-create-callout-returned",@"scene_delivered":@NO,
         @"scope_note":@"One-way secure-coder send returned; actual app creation requires client evidence."}];
 }
-/* All remaining incoming methods are genuine client-interface selectors.
- * Replies use the exact extended schema, always with an explicit error. */
-- (NSError *)unsupported:(SEL)selector {
-    NSError *error=[self callError] ?: fail(ENOTSUP,@"Operation unsupported by the finite legacy host.");
+/* All remaining incoming methods are genuine client-interface selectors. Their
+ * refusal travels only as an actual reply when the received message has one. */
+- (NSError *)unsupported:(SEL)selector callError:(NSError *)callError {
+    NSError *error=[self liveCallError:callError] ?: fail(ENOTSUP,@"Operation unsupported by the finite legacy host.");
     [self record:@{@"event":@"operation-refused",@"selector":NSStringFromSelector(selector),@"error":error.localizedDescription}];return error;
 }
-- (void)workspaceID:(id)workspace sendActions:(id)actions completion:(void (^)(NSError *))completion {
-    (void)workspace;(void)actions; @synchronized(self){NSError *e=[self unsupported:_cmd];if(completion)completion(e);}
-}
-- (void)createSceneWithOptions:(id)options completion:(void (^)(NSError *))completion {
-    (void)options; @synchronized(self){NSError *e=[self unsupported:_cmd];if(completion)completion(e);}
-}
-- (void)requestSceneWithOptions:(id)options completion:(void (^)(id,NSError *))completion {
-    (void)options; @synchronized(self){NSError *e=[self unsupported:_cmd];if(completion)completion(nil,e);}
-}
-- (void)sceneID:(id)identity didUpdateClientSettingsWithDiff:(id)diff transitionContext:(id)context completion:(void (^)(NSError *))completion {
-    (void)context; NSError *e=nil;
+- (NSError *)settingsDiffForIdentity:(id)identity diff:(id)diff callError:(NSError *)callError {
+    NSError *e=nil;
     @synchronized(self) {
-        e=[self callError];
+        e=[self liveCallError:callError];
         if (!e && (!_createSent || ![identity isKindOfClass:NSClassFromString(@"FBSSceneIdentity")] || ![identity isEqual:_identity]))
             e=fail(EACCES,@"Settings identity differs from the one host-assigned scene.");
         if (!e && _diffObserved)e=fail(ENOTSUP,@"First-diff diagnostic bound reached; attachment remains unsupported.");
@@ -456,20 +649,105 @@ static NSData *peerAudit(id connection) {
         if (!e)e=fail(ENOTSUP,@"Client settings retained; no real layer attachment/presentation consumer exists.");
         [self record:@{@"event":@"client-settings-resource-action-refused",@"errno":@(e.code),@"error":e.localizedDescription}];
     }
-    /* Completion is outside the monitor, always an explicit error. */
-    if(completion)completion(e);
+    return e;
+}
+- (void)closeIncoming:(NSString *)reason selector:(id)name error:(NSError *)error {
+    [self record:@{@"event":@"incoming-message-closed",@"reason":reason,
+        @"selector":[name isKindOfClass:[NSString class]] ? name : [NSNull null],
+        @"errno":error ? @(error.code) : [NSNull null],@"error":error.localizedDescription ?: [NSNull null]}];
+    [self invalidate];
+}
+/* BS message handler: synchronous on the configured BS queue inside BS's
+ * callout context (BS 0x20784), once per enumerated submessage. BS performs
+ * batch sentinel accounting after return; the incoming message is never retained,
+ * invalidated or answered here except through its own createReply. */
+- (void)receiveIncomingMessage:(id)object {
+    @try { [self dispatchIncomingMessage:object]; }
+    @catch(NSException *exception) { [self closeIncoming:@"exception" selector:nil error:fail(EPROTO,exception.name ?: @"NSException")]; }
+}
+- (void)dispatchIncomingMessage:(id)object {
+    if (!pinnedRole(object,"BSXPCServiceConnectionMessage") || !pinnedRole(object,"BSXPCCoder")) {
+        [self closeIncoming:@"message-abi" selector:nil error:nil];return;
+    }
+    id<CVPinnedIncomingMessage> message=object;
+    BOOL replyBearing=[message expectsReply];
+    NSError *callError; NSDictionary *schemas;
+    @synchronized(self) { callError=[self callError]; schemas=_incoming; }
+    id name=[message decodeStringForKey:@"bsxpc_SEL"];
+    NSDictionary *schema=[name isKindOfClass:[NSString class]] ? schemas[name] : nil;
+    if (!schema) { [self closeIncoming:@"unknown-selector" selector:name error:nil];return; }
+    if ([message containsValueForKey:@"BSXPCReturnError"]) { [self closeIncoming:@"return-error-in-request" selector:name error:nil];return; }
+    NSArray *arguments=nil;
+    if (!callError) {
+        NSError *decodeError=nil; arguments=decodeArguments(message,schema[@"arguments"],&decodeError);
+        if (!arguments) { [self closeIncoming:@"malformed-arguments" selector:name error:decodeError];return; }
+    }
+    SEL selector=NSSelectorFromString(name); NSError *refusal=nil;
+    switch ([schema[@"index"] intValue]) {
+    case CVInHandshake: [self handshakeWithRemnants:argumentAt(arguments,0) callError:callError];break;
+    case CVInSettingsDiff:
+        refusal=[self settingsDiffForIdentity:argumentAt(arguments,0) diff:argumentAt(arguments,1) callError:callError];break;
+    case CVInReceiveActions: case CVInInvalidate:
+        @synchronized(self){[self unsupported:selector callError:callError];[self invalidate];}break;
+    default: @synchronized(self){refusal=[self unsupported:selector callError:callError];}break;
+    }
+    id errorKey=schema[@"error_key"];
+    const char *queue=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
+    NSMutableDictionary *transport=[@{@"event":@"incoming-refusal-transport",@"selector":name,
+        @"reply_bearing":@(replyBearing),@"has_completion":@(errorKey!=[NSNull null]),
+        @"errno":refusal ? @(refusal.code) : [NSNull null],@"domain":refusal.domain ?: [NSNull null],
+        @"reply_created":@NO,@"reply_sent":@NO,@"transport_completion_called":@NO,
+        @"attachment_supported":@NO,@"presentation_observed":@NO,
+        @"queue":@(queue ?: ""),@"main_thread":@([NSThread isMainThread])} mutableCopy];
+    if (errorKey==[NSNull null]) {
+        /* No completion in the schema: never invent a reply. Record only an anomaly. */
+        if (replyBearing) [self record:transport];
+        return;
+    }
+    if (!replyBearing) { [self record:transport];return; }
+    id reply=[message createReply];
+    if (!pinnedRole(reply,"BSXPCServiceConnectionMessage") || !pinnedRole(reply,"BSXPCCoder")) {
+        [self record:transport];[self closeIncoming:@"reply-unavailable" selector:name error:refusal];return;
+    }
+    id<CVPinnedIncomingMessage> response=reply;
+    /* Exact completion schema: void(^)(NSError*) -> key "1"; (id,NSError*) -> nil
+     * object omitted, error at key "2". */
+    [response encodeObject:refusal forKey:errorKey];
+    (void)[response _finishCoding];
+    BOOL sent=[response send];
+    [response invalidate];
+    transport[@"reply_created"]=@YES; transport[@"reply_sent"]=@(sent);
+    [self record:transport];
+}
+/* Default interface-target dispatch is replaced by the message handler above.
+ * If it is ever reached, refuse closed: no completion, no reply, no fallback. */
+- (void)defaultDispatchReached:(SEL)selector {
+    [self record:@{@"event":@"default-dispatch-refused",@"selector":NSStringFromSelector(selector)}];[self invalidate];
+}
+- (void)handshakeWithRemnants:(id)remnants { (void)remnants;[self defaultDispatchReached:_cmd]; }
+- (void)workspaceID:(id)workspace sendActions:(id)actions completion:(void (^)(NSError *))completion {
+    (void)workspace;(void)actions;(void)completion;[self defaultDispatchReached:_cmd];
+}
+- (void)createSceneWithOptions:(id)options completion:(void (^)(NSError *))completion {
+    (void)options;(void)completion;[self defaultDispatchReached:_cmd];
+}
+- (void)requestSceneWithOptions:(id)options completion:(void (^)(id,NSError *))completion {
+    (void)options;(void)completion;[self defaultDispatchReached:_cmd];
+}
+- (void)sceneID:(id)identity didUpdateClientSettingsWithDiff:(id)diff transitionContext:(id)context completion:(void (^)(NSError *))completion {
+    (void)identity;(void)diff;(void)context;(void)completion;[self defaultDispatchReached:_cmd];
 }
 - (void)sceneID:(id)identity didReceiveActions:(id)actions forExtension:(id)extension {
-    (void)identity;(void)actions;(void)extension; @synchronized(self){[self unsupported:_cmd];[self invalidate];}
+    (void)identity;(void)actions;(void)extension;[self defaultDispatchReached:_cmd];
 }
 - (void)sceneID:(id)identity handleInvocation:(id)invocation completion:(void (^)(id,NSError *))completion {
-    (void)identity;(void)invocation; @synchronized(self){NSError *e=[self unsupported:_cmd];if(completion)completion(nil,e);}
+    (void)identity;(void)invocation;(void)completion;[self defaultDispatchReached:_cmd];
 }
 - (void)sceneID:(id)identity sendMessage:(id)message withResponse:(void (^)(id,NSError *))completion {
-    (void)identity;(void)message; @synchronized(self){NSError *e=[self unsupported:_cmd];if(completion)completion(nil,e);}
+    (void)identity;(void)message;(void)completion;[self defaultDispatchReached:_cmd];
 }
 - (void)sceneID:(id)identity invalidateWithContext:(id)context clientError:(id)clientError {
-    (void)identity;(void)context;(void)clientError; @synchronized(self){[self unsupported:_cmd];[self invalidate];}
+    (void)identity;(void)context;(void)clientError;[self defaultDispatchReached:_cmd];
 }
 - (NSDictionary *)copyHIDBindingForChild:(audit_token_t)child workspaceEndpoint:(id)endpoint error:(NSError **)error {
     id identity, display;
@@ -534,7 +812,7 @@ static NSData *peerAudit(id connection) {
         id connection=_connection; _connection=nil;
         if (signature(connection,@selector(invalidate),"v16@0:8")) [connection invalidate];
         [self record:@{@"event":@"host-invalidated"}];
-        _clientSettings=nil;_parameters=nil;_identity=nil;_display=nil;_caDisplay=nil;_uisDisplay=nil;_queue=nil;_lease=nil;_check=nil;
+        _incoming=nil;_clientSettings=nil;_parameters=nil;_identity=nil;_display=nil;_caDisplay=nil;_uisDisplay=nil;_queue=nil;_lease=nil;_check=nil;
     }
 }
 @end

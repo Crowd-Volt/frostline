@@ -49,7 +49,9 @@ typedef BOOL (^CVHostResourceCheck)(id retainedResourceLease, audit_token_t chil
                      error:(NSError * _Nullable * _Nullable)error;
 
 /* Genuine accepted BSServiceConnection, unactivated and independently bound.
- * Installs FBSWorkspaceServiceSpecification.interface and this target.
+ * Installs FBSWorkspaceServiceSpecification.interface and this target, plus a
+ * typed BS message handler that decodes the finite nine-selector server schema
+ * and replies to a refusal only when the received message expects a reply.
  * Caller retains the listener, calls activate, retires admission before stop.
  */
 - (BOOL)configureAcceptedConnection:(id)connection
