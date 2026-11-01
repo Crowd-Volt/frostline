@@ -29,6 +29,28 @@ def owned(path):
             break
 
 
+def preallocated_out_identity(path):
+    """Exact private leaf only; no grant to its runs/ parent is needed."""
+    owned(path)
+    assert path.parent == ROOT / 'arm-dnssd/runs', 'preallocated daemon output outside exact runs leaf'
+    s = path.lstat()
+    assert s.st_mode == 0o40700 and s.st_uid == os.getuid(), 'daemon output must be a real owned private directory'
+    return dict(device=s.st_dev, inode=s.st_ino, uid=s.st_uid, gid=s.st_gid, mode=s.st_mode)
+
+
+def check_preallocated_out(path, expected, *, empty=True, finished=False):
+    assert preallocated_out_identity(path) == expected, 'preallocated daemon output identity changed'
+    if empty:
+        assert not any(path.iterdir()), 'preallocated daemon output is not empty'
+    else:
+        allowed = {'stdout.log', 'stderr.log', 'ready.json'} | ({'result.json'} if finished else set())
+        actual = {p.name for p in path.iterdir()}
+        assert actual <= allowed and (not finished or actual == allowed), 'daemon output inventory changed'
+        for p in path.iterdir():
+            s = p.lstat()
+            assert s.st_mode == 0o100600 and s.st_uid == os.getuid() and s.st_nlink == 1, 'daemon output file type, ownership, mode or alias changed'
+
+
 def dns_input():
     path = Path('/etc/resolv.conf')
     data = path.read_bytes()
@@ -55,6 +77,8 @@ def main():
     parser.add_argument('--build-sha256', required=True)
     parser.add_argument('--source-guard', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--preallocated-out-identity', type=json.loads,
+                        help='Default-off exact empty output directory identity from the confined parent; never accepts a parent-tree grant.')
     parser.add_argument('--seconds', type=int, default=90, choices=range(1, 621))
     args = parser.parse_args()
     assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() == 1000
@@ -70,16 +94,24 @@ def main():
     assert len(os.fsencode(socket_path)) <= 107
     for path in (args.out, prefix, socket_path, pid_path):
         owned(path)
-    assert args.out.is_relative_to(ROOT / 'arm-dnssd') and not args.out.exists()
+    if args.preallocated_out_identity is None:
+        assert args.out.is_relative_to(ROOT / 'arm-dnssd') and not args.out.exists()
+    else:
+        guard = Path(__file__).resolve().parent.parent / 'arm-cpu-query/source_guard.py'
+        assert args.source_guard == guard and guard.resolve(strict=True) == guard, 'preallocated mode requires the same-export canonical pinned guard'
+        check_preallocated_out(args.out, args.preallocated_out_identity)
     assert not socket_path.exists() and not socket_path.is_symlink()
     assert not pid_path.exists() and not pid_path.is_symlink()
-    args.out.mkdir(parents=True, mode=0o700)
+    if args.preallocated_out_identity is None:
+        args.out.mkdir(parents=True, mode=0o700)
     record = {'kind': 'finite-owned-POSIX-DNS-SD-daemon-lifecycle', 'passed': False,
               'native_DNS_SD_compatibility': False, 'NSURLSession_qualified': False, 'network_parity': False,
               'build_record': str(args.build_record), 'build_sha256': args.build_sha256,
               'prefix': str(prefix), 'physical_uds': str(socket_path), 'pid_file': str(pid_path),
               'network_namespace_isolation': False, 'no_host_install': True, 'seconds_bound': args.seconds,
               'source_guard': {'path': str(args.source_guard), 'sha256': GUARD_SHA}, 'errors': []}
+    if args.preallocated_out_identity is not None:
+        record['preallocated_out_identity'] = args.preallocated_out_identity
     child = None
     before = dns_input()
     try:
@@ -137,6 +169,8 @@ def main():
         for name in ('stdout.log', 'stderr.log'):
             if (args.out / name).is_file():
                 record[name + '_sha256'] = sha(args.out / name)
+        if args.preallocated_out_identity is not None:
+            check_preallocated_out(args.out, args.preallocated_out_identity, empty=False)
         result = args.out / 'result.json'
         result.write_text(json.dumps(record, indent=2) + '\n')
         print(json.dumps({'record': str(result), 'sha256': sha(result), 'lifecycle_complete': record['lifecycle_complete'],

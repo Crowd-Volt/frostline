@@ -7,6 +7,10 @@ bytes; all other images remain base symlinks. The shared bundle uses Darling's
 explicit /Volumes/SystemRoot host escape so its link also works from the bare
 guest /runtime-resources path. It is never copied, and neither the base tree nor
 the resource inputs are changed.
+
+ICU data remains independently copied by default. Explicit shared ICU mode needs
+the CoreGlyphs namespace view and enforces the pinned inherited Landlock write
+boundary before creating any shared link; unsupported confinement is refused.
 """
 import hashlib
 import json
@@ -14,6 +18,7 @@ import os
 from pathlib import Path, PurePosixPath
 import shutil
 import stat
+import types
 
 RELATIVE = 'System/Library/Fonts/Core/SFUI.ttf'
 FONT_SHA = '0916a44449b8303315b6ce681ad43ade2dae7890afaed85469fd5a4e45c545ea'
@@ -49,6 +54,8 @@ GLYPH_RELATIVE = 'System/Library/PrivateFrameworks/SFSymbols.framework/CoreGlyph
 GLYPH_ALIAS = 'System/Library/CoreServices/CoreGlyphs.bundle'
 GLYPH_ALIAS_TARGET = '../PrivateFrameworks/SFSymbols.framework//CoreGlyphs.bundle'
 DARLING_HOST_ROOT = '/Volumes/SystemRoot'
+# Existing owned Landlock helper: ABI >= 3 handles writes, replacement and truncate.
+ICU_WRITE_GUARD_SHA = '37bb29e113e949e6f265a39649659e5621d728f4f2b5f9a3b7459591fa0df106'
 GLYPH_IMAGE_HASHES = {
     'usr/lib/dyld_sim': '13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf',
     'usr/lib/system/libdyld.dylib': '4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674',
@@ -265,11 +272,96 @@ def _glyph_bundle_link(glyph):
             'translation': 'Strip exactly the namespace prefix to obtain the authenticated absolute native source; the guest target is not a native host path.'}
 
 
+def _canonical_directory(path):
+    path = Path(path)
+    assert path.is_absolute() and '..' not in path.parts, 'shared ICU needs canonical absolute paths'
+    assert path.resolve(strict=True) == path, 'shared ICU path contains a symlink'
+    assert stat.S_ISDIR(path.lstat().st_mode), 'shared ICU path is not a real directory'
+    return path
+
+
+def _path_binding(path):
+    """Pin ancestors too; ignore changing directory sizes/link counts in run roots."""
+    result = []
+    for node in reversed((path, *path.parents)):
+        s = node.lstat()
+        result.append(dict(path=str(node), device=s.st_dev, inode=s.st_ino,
+                           uid=s.st_uid, gid=s.st_gid, mode=s.st_mode))
+    return result
+
+
+def _shared_icu_input(icu):
+    directory = _canonical_directory(icu['directory'])
+    assert verify_icu(directory, icu['receipt_sha256']) == icu, 'shared ICU input identity changed'
+    identities = {}
+    for path in [directory / 'receipt.json', *(Path(item['source']) for item in icu['files'])]:
+        assert path.resolve(strict=True) == path, 'shared ICU source path contains a symlink'
+        s = path.lstat()
+        assert stat.S_ISREG(s.st_mode) and s.st_nlink == 1, 'shared ICU source must be an unaliased regular file'
+        identities[str(path)] = dict(_metadata_identity(s), uid=s.st_uid, gid=s.st_gid)
+    return dict(ancestors=_path_binding(directory), files=identities)
+
+
+def _icu_guard_source():
+    path = Path(__file__).resolve().parent.parent / 'arm-cpu-query/source_guard.py'
+    assert path.resolve(strict=True) == path, 'shared ICU guard path contains a symlink'
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
+        assert stat.S_ISREG(os.fstat(source.fileno()).st_mode), 'shared ICU guard is not a regular file'
+        payload = source.read()
+    assert hashlib.sha256(payload).hexdigest() == ICU_WRITE_GUARD_SHA, 'shared ICU write guard differs from pin'
+    return path, payload
+
+
+def _restrict_icu_writes(outputs):
+    """Restrict this runner BEFORE creating links, servers or app children.
+
+    This is an enforced inherited boundary, not a caller-supplied safety claim.
+    The existing helper fails on non-Linux/aarch64 or missing Landlock ABI 3.
+    Execute the authenticated bytes, avoiding a hash-then-import path race.
+    """
+    path, payload = _icu_guard_source()
+    guard = types.ModuleType('shared_icu_write_guard')
+    exec(compile(payload, str(path), 'exec'), guard.__dict__)
+    return guard.restrict(outputs)
+
+
+def _icu_protection(icu, prefix, outputs):
+    assert outputs, 'shared ICU requires explicit confined output directories'
+    source = _canonical_directory(icu['directory'])
+    prefix = _canonical_directory(prefix)
+    allowed = [_canonical_directory(p) for p in outputs]
+    assert len(set(allowed)) == len(allowed), 'shared ICU output roots are duplicated'
+    for output in allowed:
+        assert not source.is_relative_to(output) and not output.is_relative_to(source), 'shared ICU input overlaps a writable root'
+    assert any(prefix.is_relative_to(p) for p in allowed), 'shared ICU view is outside confined outputs'
+    return dict(mechanism='Landlock', guard_sha256=ICU_WRITE_GUARD_SHA,
+                allowed_outputs=[str(p) for p in allowed],
+                output_bindings=[_path_binding(p) for p in allowed],
+                prefix_binding=_path_binding(prefix), input_binding=_shared_icu_input(icu))
+
+
+def _icu_data_link(item, root):
+    # Same exact host-escape translation as the qualified CoreGlyphs bundle.
+    source = Path(item['source'])
+    assert source.is_absolute() and source.resolve(strict=True) == source, 'shared ICU native source changed'
+    return dict(_glyph_bundle_link(item), relative=item['relative'],
+                destination=str(root / item['relative']), source_identity=item['identity'],
+                parent_binding=_path_binding((root / item['relative']).parent),
+                size=item['entry']['size'], sha256=item['entry']['sha256'])
+
+
 def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, glyph_digest=None,
-            extra_font_directory=None, extra_font_digest=None, icu_directory=None, icu_digest=None):
+            extra_font_directory=None, extra_font_digest=None, icu_directory=None, icu_digest=None,
+            icu_shared=False, icu_shared_outputs=None):
     assert (glyph_directory is None) == (glyph_digest is None), 'CoreGlyphs input and receipt must be paired'
     assert (extra_font_directory is None) == (extra_font_digest is None), 'extra-font input and receipt must be paired'
     assert (icu_directory is None) == (icu_digest is None), 'ICU input and receipt must be paired'
+    assert type(icu_shared) is bool, 'shared ICU option must be boolean'
+    assert icu_shared or icu_shared_outputs is None, 'shared ICU output roots require shared mode'
+    if icu_shared:
+        assert icu_directory is not None, 'shared ICU requires paired ICU input and receipt'
+        assert glyph_directory is not None, 'shared ICU requires the qualified CoreGlyphs namespace view'
+        _canonical_directory(icu_directory)
     r = verify(directory, digest)
     extra_fonts = verify_extra_fonts(extra_font_directory, extra_font_digest) if extra_font_directory is not None else None
     extra_sources = {font['relative']: font for font in extra_fonts['fonts']} if extra_fonts else {}
@@ -279,6 +371,13 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     icu_copies = []
     glyph = verify_glyph(glyph_directory, glyph_digest) if glyph_directory is not None else None
     glyph_link = _glyph_bundle_link(glyph) if glyph else None
+    icu_links = []
+    if icu_shared:
+        protection = _icu_protection(icu, prefix, icu_shared_outputs)
+        abi = _restrict_icu_writes(protection['allowed_outputs'])
+        assert type(abi) is int and abi >= 3, 'shared ICU requires enforced Landlock ABI >= 3'
+        assert _icu_protection(icu, prefix, icu_shared_outputs) == protection, 'shared ICU namespace changed during confinement'
+        protection['abi'] = abi
     base = Path(runtime_root).resolve(strict=True)
     images = {relative: _image_source(base, relative) for relative in GLYPH_IMAGE_HASHES} if glyph else {}
     root = Path(prefix) / 'runtime-resources'
@@ -338,6 +437,11 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                         'sha256': font['entry']['sha256']})
                 elif kind == 'icu':
                     item = icu_sources[str(q.relative_to(root))]
+                    if icu_shared:
+                        link = _icu_data_link(item, root)
+                        q.symlink_to(link['target'])
+                        icu_links.append(dict(link, installed_identity=_identity(q)))
+                        continue
                     with os.fdopen(os.open(item['source'], os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f, q.open('xb') as out:
                         assert _metadata_identity(os.fstat(f.fileno())) == item['identity'], 'ICU source identity changed before copy'
                         shutil.copyfileobj(f, out)
@@ -371,8 +475,13 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         r.update(extra_font_input=extra_fonts, extra_font_copies=extra_copies,
                  scope=r['scope'] + ' Two optional genuine Helvetica and LastResort font files are independent read-only copies; no rendering or UI qualification is granted.')
     if icu:
-        r.update(icu_input=icu, icu_copies=icu_copies,
-                 scope=r['scope'] + ' The two genuine ICU data files libicucore opens under the simulator root are independent read-only copies; no Foundation, URL, app or parity qualification is granted.')
+        if icu_shared:
+            r.update(icu_input=icu, icu_mode='shared', icu_links=icu_links,
+                     icu_shared_protection=protection,
+                     scope=r['scope'] + ' The two authenticated ICU data files use exact Darling host-escape links. The runner, server and app descendants inherit the pinned Landlock write boundary before links are installed; original inputs are outside every writable root. No Foundation, URL, app or parity qualification is granted.')
+        else:
+            r.update(icu_input=icu, icu_copies=icu_copies,
+                     scope=r['scope'] + ' The two genuine ICU data files libicucore opens under the simulator root are independent read-only copies; no Foundation, URL, app or parity qualification is granted.')
     return after(r)
 
 
@@ -394,14 +503,27 @@ def after(r):
     else:
         assert 'extra_font_copies' not in r, 'extra-font copies lack their authenticated input'
     icu = None
+    icu_shared = r.get('icu_mode', 'copy') == 'shared'
+    assert r.get('icu_mode', 'copy') in ('copy', 'shared'), 'unknown ICU mode'
     if 'icu_input' in r:
         icu = verify_icu(r['icu_input']['directory'], r['icu_input']['receipt_sha256'])
         assert icu == r['icu_input'], 'ICU source identity changed'
-        assert len(r['icu_copies']) == len(ICU_FILES)
-        assert {item['relative'] for item in r['icu_copies']} == set(ICU_FILES), 'ICU copy set changed'
+        if icu_shared:
+            assert 'glyph_input' in r and 'icu_copies' not in r, 'shared ICU requires glyph mode and explicit links only'
+            protection = r['icu_shared_protection']
+            _icu_guard_source()
+            assert type(protection['abi']) is int and protection['abi'] >= 3, 'shared ICU confinement missing'
+            assert protection == dict(_icu_protection(icu, root.parent, protection['allowed_outputs']),
+                                      abi=protection['abi']), 'shared ICU source or namespace identity changed'
+            assert len(r['icu_links']) == len(ICU_FILES)
+            assert {item['relative'] for item in r['icu_links']} == set(ICU_FILES), 'shared ICU link set changed'
+        else:
+            assert 'icu_links' not in r and 'icu_shared_protection' not in r, 'ICU copy mode contains shared bindings'
+            assert len(r['icu_copies']) == len(ICU_FILES)
+            assert {item['relative'] for item in r['icu_copies']} == set(ICU_FILES), 'ICU copy set changed'
         expected |= set(ICU_FILES)
     else:
-        assert 'icu_copies' not in r, 'ICU copies lack their authenticated input'
+        assert not icu_shared and not {'icu_copies', 'icu_links', 'icu_shared_protection'} & r.keys(), 'ICU resources lack their authenticated input'
     glyph = None
     if 'glyph_input' in r:
         glyph = verify_glyph(r['glyph_input']['directory'], r['glyph_input']['receipt_sha256'])
@@ -437,7 +559,21 @@ def after(r):
             assert (identity['device'], identity['inode']) != (font['identity']['device'], font['identity']['inode']), 'extra-font copy aliases its source'
             assert identity['size'] == font['entry']['size'] and sha(destination) == font['entry']['sha256'], 'extra-font copy bytes changed'
             assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'extra-font copy escaped the view'
-    if icu:
+    if icu_shared:
+        links = {item['relative']: item for item in r['icu_links']}
+        for item in icu['files']:
+            relative = item['relative']
+            link = links[relative]
+            destination = root / relative
+            assert link == dict(_icu_data_link(item, root), installed_identity=link['installed_identity']), 'shared ICU link binding changed'
+            assert stat.S_ISLNK(actual[relative]), 'shared ICU node is not a link'
+            assert _identity(destination) == link['installed_identity'], 'shared ICU installed link identity changed'
+            target = os.readlink(destination)
+            assert target == link['target'], 'shared ICU link target changed'
+            # Never resolve this Darwin guest target as a native host path.
+            translated = Path(target[len(DARLING_HOST_ROOT):])
+            assert str(translated) == item['source'] and translated.resolve(strict=True) == translated, 'shared ICU host escape changed its source'
+    elif icu:
         copies = {item['relative']: item for item in r['icu_copies']}
         for item in icu['files']:
             relative = item['relative']
