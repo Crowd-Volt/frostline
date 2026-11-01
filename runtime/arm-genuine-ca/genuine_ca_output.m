@@ -82,6 +82,8 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     CVSceneLayerRecord _firstHostedRecord; CALayer *_firstHostedRoot;
     BOOL _nextHostedReady,_nextHostedCalling,_nextHostedReadbackPending;
     struct cv_provider_resource _hostedResource;
+    BOOL _hostedFirstSucceeded,_currentMode,_currentCalling,_currentRetired,_currentReadbackPending;
+    CVSceneLayerRecord _currentRecord; CALayer *_currentRoot,*_currentPendingRoot;
     uint64_t _generation; audit_token_t _child;
 }
 - (instancetype)initWithPinnedQuartzCore:(NSString *)path width:(uint32_t)w
@@ -230,6 +232,36 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         fail(error,ENOTSUP,@"Actual retained display must remain a finite origin-zero scale-one viewport.");return NO;}
     return YES;
 }
+- (CALayer *)newHostedRootForRecord:(CVSceneLayerRecord)record bounds:(CGRect)bounds
+    scale:(CGFloat)scale error:(NSError **)error {
+    NSArray<NSDictionary *> *references=[self prepareNumericReferences:&record count:1 error:error];
+    if(!references)return nil;
+    CALayer *host=references[0][@"layer"],*root=[CALayer layer];
+    /* Transparent provider container: only the genuine foreign numeric host
+     * supplies pixels. No provider contents/background/opaque fill. */
+    [CATransaction begin];
+    @try {
+        [CATransaction setDisableActions:YES];
+        root.frame=bounds;root.contentsScale=scale;
+        host.frame=root.bounds;host.contentsScale=scale;
+        [root addSublayer:host];
+    } @finally {[CATransaction commit];}
+    return root;
+}
+/* Private binding is reachable only with current mode's reserved lane, SAME
+ * resource/child/generation already validated and existing own context/buffer.
+ * Retain the candidate on an uncertain setter/getter failure; no rollback claim.
+ * The caller retains the old root through the entire bind+render+copy call. */
+- (BOOL)bindCurrentRoot:(CALayer *)root record:(CVSceneLayerRecord)record error:(NSError **)error {
+    if(!_currentCalling || !_currentMode || !_busy || _currentRetired || !root ||
+        !_context || !_buffer || _root!=_currentRoot || _context.layer!=_root)
+        return fail(error,ESTALE,@"Current root binding lost its private reserved scope.");
+    _currentPendingRoot=root;
+    _context.layer=root;
+    if(_context.layer!=root)return fail(error,EIO,@"Own context did not retain the requested genuine host root; retire.");
+    _root=root;_currentRoot=root;_currentRecord=record;_currentPendingRoot=nil;
+    return YES;
+}
 - (NSDictionary *)renderFirstHostedSceneFrame:(const CVSceneLayerRecord *)records
     count:(NSUInteger)count enabled:(BOOL)enabled
     expected:(const struct cv_provider_resource *)r child:(audit_token_t)child
@@ -244,7 +276,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     struct cv_provider_resource frozen={0};if(r){frozen=*r;r=&frozen;}
     CALayer *root=nil;
     @synchronized(self) {
-        if(_busy || _firstHostedCalling || _nextHostedCalling || (_firstHostedAttempted && !_firstHostedPending) ||
+        if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || _currentMode || (_firstHostedAttempted && !_firstHostedPending) ||
             (!_firstHostedAttempted && (_root || _context || _buffer || _previous))) {
             fail(error,EBUSY,@"First hosted frame needs a serial unused or readback-pending output; no second visible copy.");return nil;}
         if(_firstHostedAttempted && (record.context_id!=_firstHostedRecord.context_id ||
@@ -260,18 +292,8 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         if(![self validateHostedViewport:error])return nil;
         CGRect bounds=[(id)_display bounds];CGFloat scale=[(id<CVGCAScale>)_display scale];
         if(!root) {
-            NSArray<NSDictionary *> *references=[self prepareNumericReferences:&record count:1 error:error];
-            if(!references)return nil;
-            CALayer *host=references[0][@"layer"];root=[CALayer layer];
-            /* No backgroundColor, contents, opaque fill or diagnostic pixels. The only
-             * source of visible content is the genuine foreign numeric host. */
-            [CATransaction begin];
-            @try {
-                [CATransaction setDisableActions:YES];
-                root.frame=bounds;root.contentsScale=scale;
-                host.frame=root.bounds;host.contentsScale=scale;
-                [root addSublayer:host];
-            } @finally {[CATransaction commit];}
+            root=[self newHostedRootForRecord:record bounds:bounds scale:scale error:error];
+            if(!root)return nil;
             @synchronized(self) {_firstHostedRoot=root;}
         }
         NSDictionary *copy=[self renderOwnedRoot:root expected:r child:child withLease:withLease
@@ -288,7 +310,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
             @"producer_root_render_id_verified":@NO,@"foreign_commit_fence_established":@NO,
             @"server_pid_ownership_proved":@NO}];
         NSDictionary *finished=[result copy];
-        @synchronized(self) {_hostedResource=*r;_nextHostedReady=YES;}
+        @synchronized(self) {_hostedResource=*r;_nextHostedReady=YES;_hostedFirstSucceeded=YES;}
         return finished;
     } @finally {@synchronized(self) {_firstHostedCalling=NO;}}
 }
@@ -299,7 +321,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     if(!enabled){fail(error,ENOTSUP,@"Later hosted snapshot is default-off; explicit trusted-scope opt-in required.");return nil;}
     CALayer *root=nil;
     @synchronized(self) {
-        if(_busy || _firstHostedCalling || _nextHostedCalling || !_nextHostedReady) {
+        if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || _currentMode || !_nextHostedReady) {
             fail(error,EBUSY,@"Need completed first hosted copy and a serial, unretired update lane.");return nil;}
         /* Reserve BEFORE validation/private calls. Only success or the existing
          * no-copy readback gate can rearm; exceptions/other failures retire. */
@@ -339,73 +361,167 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         return finished;
     } @finally {@synchronized(self) {_nextHostedCalling=NO;}}
 }
+- (NSDictionary *)renderCurrentSceneSnapshot:(const CVSceneLayerRecord *)records
+    count:(NSUInteger)count enabled:(BOOL)enabled
+    expected:(const struct cv_provider_resource *)r child:(audit_token_t)child
+    withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error {
+    if(!enabled){fail(error,ENOTSUP,@"Current scene snapshots are default-off.");return nil;}
+    @synchronized(self) {
+        if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || !_hostedFirstSucceeded) {
+            fail(error,EBUSY,@"Need completed first hosted copy and a serial current-scene lane.");return nil;}
+        if(_currentRetired){fail(error,ESTALE,@"Current-scene lane is retired; no revival.");return nil;}
+        _currentCalling=YES;_busy=YES;_currentReadbackPending=NO;
+    }
+    if(error)*error=nil;
+    BOOL keep=NO;
+    /* Both previous and candidate roots survive the full transition; on failure
+     * the lane retires with its observed binding, without a rollback assertion. */
+    __attribute__((objc_precise_lifetime)) CALayer *priorRoot=_root;
+    @try {
+        if(!r || !withLease){fail(error,EINVAL,@"Missing original resource or live owner lease.");return nil;}
+        struct cv_provider_resource frozen=*r;r=&frozen;
+        struct stat st={0};
+        if(!same(r,&_hostedResource) || r->genuine_ca_server!=_hostedResource.genuine_ca_server ||
+            memcmp(r->genuine_display_name,_hostedResource.genuine_display_name,sizeof(r->genuine_display_name)) ||
+            memcmp(&_child,&child,sizeof(child)) || r->generation!=_generation ||
+            fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || st.st_size!=(off_t)r->framebuffer_bytes) {
+            fail(error,ESTALE,@"Current snapshot changed original full child/generation/resource/FD scope.");return nil;}
+        uint64_t now=nowNS();
+        if(now>=deadline || deadline-now>20000000000ull){fail(error,ETIMEDOUT,@"Need live current-snapshot deadline within 20 seconds.");return nil;}
+        if(!priorRoot || priorRoot!=(_currentMode?_currentRoot:_firstHostedRoot) ||
+            !_context || !_buffer || !_previous || _context.layer!=priorRoot) {
+            fail(error,ESTALE,@"Original own context/buffer/root/baseline no longer bound.");return nil;}
+        if(![self validateHostedViewport:NULL]) {
+            fail(error,ESTALE,@"Actual owned display viewport changed; retire current mode.");return nil;}
+        if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after current-scope validation; no render/copy.");return nil;}
+        @synchronized(self) {
+            if(!_currentMode){_currentMode=YES;_nextHostedReady=NO;_currentRoot=priorRoot;_currentRecord=_firstHostedRecord;}
+        }
+        /* Count is checked BEFORE records access: no filtering/sorting, including
+         * NULL for the actual zero-layer snapshot. Shape failures are recoverable
+         * only through a later finite owner clock with actual accepted settings. */
+        if(!count){keep=YES;fail(error,ENODATA,@"Actual current scene has no layers; no render/copy.");return nil;}
+        if(count!=1){keep=YES;fail(error,ENOTSUP,@"Current snapshot supports zero or one actual ordered layer; no composition.");return nil;}
+        if(!records){fail(error,EINVAL,@"Missing actual current record.");return nil;}
+        const CVSceneLayerRecord record=records[0];
+        if(!record.context_id || !isfinite(record.level) || record.level!=0) {
+            keep=YES;fail(error,ENOTSUP,@"Current snapshot needs one nonzero CID at finite level zero.");return nil;}
+        CALayer *root=_currentRoot;
+        BOOL replaced=record.context_id!=_currentRecord.context_id || record.render_id!=_currentRecord.render_id ||
+            record.level!=_currentRecord.level;
+        if(replaced) {
+            CGRect bounds=[(id)_display bounds];CGFloat scale=[(id<CVGCAScale>)_display scale];
+            root=[self newHostedRootForRecord:record bounds:bounds scale:scale error:error];
+            if(!root || ![self bindCurrentRoot:root record:record error:error])return nil;
+        }
+        NSError *readbackError=nil;
+        NSDictionary *copy=[self renderReservedRoot:root expected:r child:child withLease:withLease
+            requireChanged:YES deadlineNS:deadline error:&readbackError];
+        if(!copy){keep=_currentReadbackPending;if(error)*error=readbackError;return nil;}
+        NSMutableDictionary *result=[copy mutableCopy];
+        [result addEntriesFromDictionary:@{@"current_scene_snapshot_copied":@YES,@"host_root_replaced":@(replaced),
+            @"scene_layer":@{@"context":@(record.context_id),@"render":@(record.render_id),@"level":@(record.level),@"ordinal":@0},
+            @"display":self.displaySnapshot,@"scope":@"trusted_private_provider_authenticated_current_scene_finite_snapshot",
+            @"producer_root_render_id_verified":@NO,@"foreign_commit_fence_established":@NO,
+            @"server_pid_ownership_proved":@NO,@"numeric_host_namespace_only":@YES}];
+        NSDictionary *finished=[result copy];keep=YES;return finished;
+    } @catch(id exception) {(void)exception;keep=NO;@throw;}
+    @finally {
+        /* Keep the lane reserved through error annotation as well as copy. An
+         * exception while reporting a recoverable result must still retire. */
+        @try {
+            if(error && *error) {
+                NSError *cause=*error;
+                NSMutableDictionary *info=[NSMutableDictionary dictionaryWithDictionary:cause.userInfo?:@{}];
+                info[@"current_scene_snapshot_retryable"]=@(keep);
+                info[@"current_scene_snapshot_lane_retired"]=@(!keep);
+                *error=[NSError errorWithDomain:cause.domain code:cause.code userInfo:info];
+            }
+        } @catch(id exception) {(void)exception;keep=NO;@throw;}
+        @finally {
+            @synchronized(self) {if(!keep)_currentRetired=YES;_currentCalling=NO;_busy=NO;}
+        }
+    }
+}
 - (NSDictionary *)renderOwnedRoot:(CALayer *)root expected:(const struct cv_provider_resource *)r
     child:(audit_token_t)child withLease:(CVGCAWithLease)withLease requireChanged:(BOOL)requireChanged
     deadlineNS:(uint64_t)deadline error:(NSError **)error {
     if(!root || !r || !withLease || ![root isKindOfClass:CALayer.class]) {
         fail(error,EINVAL,@"Missing real provider tree/resource/lease gate.");return nil;}
-    @synchronized(self){if(_busy || (_firstHostedAttempted && root!=_firstHostedRoot)) {
+    @synchronized(self){if(_busy || _currentCalling || _currentMode || (_firstHostedAttempted && root!=_firstHostedRoot)) {
         fail(error,EBUSY,@"Single serial render lane required; first hosted root is reserved.");return nil;}
         _busy=YES;_firstHostedReadbackPending=NO;_nextHostedReadbackPending=NO;}
+    @try {return [self renderReservedRoot:root expected:r child:child withLease:withLease
+        requireChanged:requireChanged deadlineNS:deadline error:error];}
+    @finally {@synchronized(self){_busy=NO;}}
+}
+/* Shared mechanics, private: callers own the serial lane. Generic cross-child,
+ * generation and root checks below are unchanged. Current mode explicitly binds
+ * its root in bindCurrentRoot BEFORE entering this renderer, never via public
+ * first/next/renderOwnedRoot. No second server/display/context/buffer. */
+- (NSDictionary *)renderReservedRoot:(CALayer *)root expected:(const struct cv_provider_resource *)r
+    child:(audit_token_t)child withLease:(CVGCAWithLease)withLease requireChanged:(BOOL)requireChanged
+    deadlineNS:(uint64_t)deadline error:(NSError **)error {
+    if(!_busy || (_currentMode && (!_currentCalling || _currentRetired || root!=_currentRoot))) {
+        fail(error,EBUSY,@"Private renderer requires its bound reserved lane.");return nil;}
     struct cv_provider_resource frozen=*r;r=&frozen;
     NSDictionary *result=nil;
-    @try {
-        struct stat st={0};
-        if(r->provider_pid!=(uint32_t)getpid() || !r->generation || child.val[5]==0 ||
-            r->ca!=_port || r->width!=_width || r->height!=_height || r->scale!=1 ||
-            r->display_id!=[_geometry[@"display_id"] unsignedIntValue] ||
-            r->row_bytes!=(size_t)_width*4 || r->framebuffer_bytes!=r->row_bytes*_height ||
-            r->framebuffer_fd<0 || !r->framebuffer_address || r->framebuffer_address==MAP_FAILED ||
-            fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || st.st_size!=(off_t)r->framebuffer_bytes) {
-            fail(error,ESTALE,@"Owned RGBA lease identity/geometry/FD mismatch.");return nil;}
-        if((_generation && (_generation!=r->generation || memcmp(&_child,&child,sizeof(child)))) ||
-            (_root && _root!=root)) {fail(error,ESTALE,@"No cross-generation/child/tree baseline reuse.");return nil;}
-        uint64_t now=nowNS();
-        if(now>=deadline || deadline-now>25000000000ull){fail(error,ETIMEDOUT,@"Need live deadline within 25 seconds before flush.");return nil;}
-        if(![self prepareOwnedOutput:error])return nil;
-        /* Freeze scope even if the first readback is blank; later event-driven
-         * first-frame attempts may not reuse this tree across child/generation. */
-        _generation=r->generation;_child=child;_root=root;_context.layer=root;
-        [CATransaction flush];
-        Method sync=class_getClassMethod(CATransaction.class,sel_registerName("synchronize"));
-        if(!method(CATransaction.class,"synchronize","v16@0:8",YES,_base,0x267480)) {
-            fail(error,EPROTO,@"Synchronize origin changed.");return nil;}
-        ((void (*)(id,SEL))method_getImplementation(sync))(CATransaction.class,sel_registerName("synchronize"));
-        if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after synchronize; no render/copy.");return nil;}
-        NSString *displayName=_display.name;
-        if(![displayName isEqual:_geometry[@"name"]] || [(id)_context layer]!=root ||
-            !_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
-                0,0,&CATransform3DIdentity,0.0,0)) {
-            fail(error,EIO,@"Genuine synchronous named-display render failed.");return nil;}
-        if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after render; no copy.");return nil;}
-        NSData *actual=[self packed:error];if(!actual)return nil;
-        const unsigned char *p=actual.bytes;BOOL nonzero=NO;
-        for(NSUInteger i=0;i<actual.length;i++)if(p[i]){nonzero=YES;break;}
-        BOOL changed=_previous && ![actual isEqualToData:_previous];
-        if(!nonzero || (_previous && !changed) || (requireChanged && !_previous)) {
-            _firstHostedReadbackPending=_firstHostedAttempted && root==_firstHostedRoot && !_previous;
-            _nextHostedReadbackPending=_nextHostedCalling && root==_firstHostedRoot && _previous!=nil;
-            fail(error,nonzero?EAGAIN:ENODATA,@"No changed actual nonblank readback; framebuffer untouched.");return nil;}
-        __attribute__((objc_precise_lifetime)) NSMutableData *rgba=[NSMutableData dataWithLength:actual.length];
-        unsigned char *q=rgba.mutableBytes;
-        for(NSUInteger i=0;i<actual.length;i+=4){q[i]=p[i+2];q[i+1]=p[i+1];q[i+2]=p[i];q[i+3]=p[i+3];}
-        /* Resolve NSData getters before the owner acquires its copy lock. */
-        const void *rgbaBytes=rgba.bytes;const NSUInteger rgbaLength=rgba.length;
-        __block unsigned calls=0;
-        int e=withLease(r,child,^int(const struct cv_provider_resource *live){
-            if(calls++)return EPROTO;
-            if(!live || !same(live,r))return ESTALE;
-            if(nowNS()>=deadline)return ETIMEDOUT;
-            memcpy(live->framebuffer_address,rgbaBytes,rgbaLength);
-            if(memcmp(live->framebuffer_address,rgbaBytes,rgbaLength))return EIO;
-            return nowNS()>=deadline?ETIMEDOUT:0;
-        });
-        if(e || calls!=1){fail(error,e?:EPROTO,@"Owner lease gate/copy failed; stop this run, no frame credit.");return nil;}
-        _previous=[actual copy];_generation=r->generation;_child=child;
-        result=@{@"actual_bgra_sha256":sha(actual),@"owned_rgba_sha256":sha(rgba),@"bytes":@(actual.length),
-            @"changed_from_prior_copy":@(changed),@"host_context":@(_context.contextId),
-            @"generation":@(_generation),@"presentation_passed":@NO,@"foreign_attachment_supported":@NO};
-    } @finally {@synchronized(self){_busy=NO;}}
+    struct stat st={0};
+    if(r->provider_pid!=(uint32_t)getpid() || !r->generation || child.val[5]==0 ||
+        r->ca!=_port || r->width!=_width || r->height!=_height || r->scale!=1 ||
+        r->display_id!=[_geometry[@"display_id"] unsignedIntValue] ||
+        r->row_bytes!=(size_t)_width*4 || r->framebuffer_bytes!=r->row_bytes*_height ||
+        r->framebuffer_fd<0 || !r->framebuffer_address || r->framebuffer_address==MAP_FAILED ||
+        fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || st.st_size!=(off_t)r->framebuffer_bytes) {
+        fail(error,ESTALE,@"Owned RGBA lease identity/geometry/FD mismatch.");return nil;}
+    if((_generation && (_generation!=r->generation || memcmp(&_child,&child,sizeof(child)))) ||
+        (_root && _root!=root)) {fail(error,ESTALE,@"No cross-generation/child/tree baseline reuse.");return nil;}
+    uint64_t now=nowNS();
+    if(now>=deadline || deadline-now>25000000000ull){fail(error,ETIMEDOUT,@"Need live deadline within 25 seconds before flush.");return nil;}
+    if(![self prepareOwnedOutput:error])return nil;
+    /* Freeze scope even if the first readback is blank; later event-driven
+     * first-frame attempts may not reuse this tree across child/generation. */
+    _generation=r->generation;_child=child;_root=root;_context.layer=root;
+    [CATransaction flush];
+    Method sync=class_getClassMethod(CATransaction.class,sel_registerName("synchronize"));
+    if(!method(CATransaction.class,"synchronize","v16@0:8",YES,_base,0x267480)) {
+        fail(error,EPROTO,@"Synchronize origin changed.");return nil;}
+    ((void (*)(id,SEL))method_getImplementation(sync))(CATransaction.class,sel_registerName("synchronize"));
+    if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after synchronize; no render/copy.");return nil;}
+    NSString *displayName=_display.name;
+    if(![displayName isEqual:_geometry[@"name"]] || [(id)_context layer]!=root ||
+        !_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
+            0,0,&CATransform3DIdentity,0.0,0)) {
+        fail(error,EIO,@"Genuine synchronous named-display render failed.");return nil;}
+    if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after render; no copy.");return nil;}
+    NSData *actual=[self packed:error];if(!actual)return nil;
+    const unsigned char *p=actual.bytes;BOOL nonzero=NO;
+    for(NSUInteger i=0;i<actual.length;i++)if(p[i]){nonzero=YES;break;}
+    BOOL changed=_previous && ![actual isEqualToData:_previous];
+    if(!nonzero || (_previous && !changed) || (requireChanged && !_previous)) {
+        _firstHostedReadbackPending=_firstHostedAttempted && root==_firstHostedRoot && !_previous;
+        _nextHostedReadbackPending=_nextHostedCalling && root==_firstHostedRoot && _previous!=nil;
+        _currentReadbackPending=_currentCalling && _currentMode;
+        fail(error,nonzero?EAGAIN:ENODATA,@"No changed actual nonblank readback; framebuffer untouched.");return nil;}
+    __attribute__((objc_precise_lifetime)) NSMutableData *rgba=[NSMutableData dataWithLength:actual.length];
+    unsigned char *q=rgba.mutableBytes;
+    for(NSUInteger i=0;i<actual.length;i+=4){q[i]=p[i+2];q[i+1]=p[i+1];q[i+2]=p[i];q[i+3]=p[i+3];}
+    /* Resolve NSData getters before the owner acquires its copy lock. */
+    const void *rgbaBytes=rgba.bytes;const NSUInteger rgbaLength=rgba.length;
+    __block unsigned calls=0;
+    int e=withLease(r,child,^int(const struct cv_provider_resource *live){
+        if(calls++)return EPROTO;
+        if(!live || !same(live,r))return ESTALE;
+        if(nowNS()>=deadline)return ETIMEDOUT;
+        memcpy(live->framebuffer_address,rgbaBytes,rgbaLength);
+        if(memcmp(live->framebuffer_address,rgbaBytes,rgbaLength))return EIO;
+        return nowNS()>=deadline?ETIMEDOUT:0;
+    });
+    if(e || calls!=1){fail(error,e?:EPROTO,@"Owner lease gate/copy failed; stop this run, no frame credit.");return nil;}
+    _previous=[actual copy];_generation=r->generation;_child=child;
+    result=@{@"actual_bgra_sha256":sha(actual),@"owned_rgba_sha256":sha(rgba),@"bytes":@(actual.length),
+        @"changed_from_prior_copy":@(changed),@"host_context":@(_context.contextId),
+        @"generation":@(_generation),@"presentation_passed":@NO,@"foreign_attachment_supported":@NO};
     return result;
 }
 - (void)dealloc {

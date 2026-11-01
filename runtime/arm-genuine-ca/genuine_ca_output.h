@@ -90,6 +90,41 @@ typedef int (^CVGCAWithLease)(const struct cv_provider_resource *expected,
     count:(NSUInteger)count enabled:(BOOL)enabled
     expected:(const struct cv_provider_resource *)resource child:(audit_token_t)child
     withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error;
+/* Default OFF. One current-scene snapshot per finite owner clock, after a
+ * successful first API copy on this output and the ORIGINAL resource/full child
+ * audit/generation/viewport. A validated enabled call irreversibly enters current
+ * scene mode and retires immutable-next mode; first stays terminal. Current mode
+ * alone can privately bind a new transparent provider root + numeric CALayerHost
+ * for the latest actual CID/full64 renderID/level-0 tuple, using the SAME server,
+ * display, own CAContext, buffer and last-copied BGRA baseline. Public generic
+ * root/generation guards remain enforced; no first/next replacement backdoor.
+ *
+ * Caller MUST run on the SAME actual BS queue that applies genuine audited FBS
+ * diffs, keep applying them through empty/unsupported periods, retain the latest
+ * accepted snapshot/epoch, and validate it before/after rendering and inside the
+ * live owner lease. Caller rejects non-CA, keyboard or non-viewport geometry with
+ * ENOTSUP: CVSceneLayerRecord contains NO kind/geometry/epoch proof. No HID token
+ * is rendering input. Pass all actual ordered records, never filter/sort.
+ * count 0 (records may be NULL): ENODATA, no render/lease/copy. count >1, zero CID,
+ * nonfinite/nonzero level: ENOTSUP, no render/lease/copy. These absence/shape
+ * results permit ONLY a later finite owner clock observing actual new settings.
+ * Actual blank/unchanged readback ENODATA/EAGAIN also makes no destination copy.
+ * Other admitted errors/exceptions (including child/resource/lease/deadline/bind
+ * failures) retire current mode. Admitted NSError.userInfo records
+ * current_scene_snapshot_retryable / current_scene_snapshot_lane_retired, so an
+ * owner-lease ENODATA/EAGAIN cannot masquerade as a recoverable readback gate.
+ * Disabled/busy/before-first refusals do not enter
+ * it. On bind failure retain both roots, retire, never claim rollback or copy.
+ * No loop/retry/timer here. Changed raw bytes and namespace presence prove no
+ * latest foreign commit fence, server PID ownership, foreign root renderID,
+ * app presentation, continuous display, ACK or input support. The copy result
+ * retains those false claims. Invoke outside the copy/retirement lock with a
+ * live <=20s monotonic deadline; owner spans ALL private calls with its existing
+ * 25s kernel hard watchdog and independently enforces <=30s process hard stop. */
+- (nullable NSDictionary *)renderCurrentSceneSnapshot:(const CVSceneLayerRecord * _Nullable)records
+    count:(NSUInteger)count enabled:(BOOL)enabled
+    expected:(const struct cv_provider_resource *)resource child:(audit_token_t)child
+    withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error;
 /* Only a genuine provider-owned CALayer tree, or independent fixture tree.
  * Uses its own remote CAContext. Never pass an app object/snapshot or foreign
  * contextId to renderLayer. Caller supplies a fixed monotonic deadline; native
