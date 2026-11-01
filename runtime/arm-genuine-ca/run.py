@@ -234,6 +234,14 @@ def main():
         if current_scene:
             argv.append(args.current_retirement_case)
             record['retirement_case'] = args.current_retirement_case
+            # Host Linux watchdog, independent of all Darling signal masks/private
+            # calls. One whole-fixture 25s SIGKILL group deadline, under the
+            # existing 29s controller cleanup. No old fixture recipe is changed.
+            timeout = remember(c['native_timeout'])
+            require(timeout == Path('/usr/bin/timeout'), 'only the pinned GNU timeout tool is admitted')
+            record['native_hard_stop'] = dict(c['native_timeout'], seconds=25, signal='SIGKILL',
+                                             scope='whole new provider/producer fixture process group')
+            argv = [str(timeout), '--signal=KILL', '25s', *argv]
         record.update(prefix=prefix, native_argv=argv, native_environment=env)
         server = h.Server(str(run), build, prefix)
         try:
