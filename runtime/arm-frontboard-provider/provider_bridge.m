@@ -3,6 +3,13 @@
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
 #import "genuine_ca_output.h" /* reviewed module header; needs -I arm-genuine-ca */
 #endif
+#ifdef ARM_GENUINE_CA_LATE_FRAMES
+#ifndef ARM_GENUINE_CA_FIRST_FRAME
+#error "later hosted frames require the first hosted frame"
+#endif
+/* The reviewed genuine_ca_output.h supplies the actual later-frame API. */
+
+#endif
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
@@ -111,6 +118,25 @@ static NSDictionary *bridgePresentFirstFrame(id genuineOwner, const CVSceneLayer
 #else
     (void)genuineOwner;(void)records;(void)count;(void)expected;(void)child;(void)withLease;(void)deadlineNS;
     if(error)*error=bridgeError(ENOTSUP,@"First-hosted-frame integration is not built in.");
+    return nil;
+#endif
+}
+
+/* Later diagnostic readback (module: only after the first copy, same
+ * tuple/child/generation/root, requireChanged:YES, no module retries). */
+static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayerRecord *records, NSUInteger count,
+    const struct cv_provider_resource *expected, audit_token_t child, CVBridgeWithLease withLease,
+    uint64_t deadlineNS, NSError **error) {
+#ifdef ARM_GENUINE_CA_LATE_FRAMES
+    if (![genuineOwner isKindOfClass:[CVGenuineCAOutput class]] ||
+        ![genuineOwner respondsToSelector:@selector(renderNextHostedSceneFrame:count:enabled:expected:child:withLease:deadlineNS:error:)]) {
+        if(error)*error=bridgeError(EPROTO,@"Retained genuine owner lacks the reviewed later-frame API.");return nil;
+    }
+    return [(CVGenuineCAOutput *)genuineOwner renderNextHostedSceneFrame:records count:count enabled:YES
+        expected:expected child:child withLease:withLease deadlineNS:deadlineNS error:error];
+#else
+    (void)genuineOwner;(void)records;(void)count;(void)expected;(void)child;(void)withLease;(void)deadlineNS;
+    if(error)*error=bridgeError(ENOTSUP,@"Later-hosted-frame integration is not built in.");
     return nil;
 #endif
 }
@@ -303,6 +329,14 @@ static NSDictionary *bridgePresentFirstFrame(id genuineOwner, const CVSceneLayer
             if(!owner){if(outError)*outError=bridgeError(ECANCELED,@"Provider bridge released.");return NO;}
             return [owner presentFirstFrame:records count:count child:token error:outError];
         } error:&error]))e=(int)(error.code ?: EPROTO);
+#ifdef ARM_GENUINE_CA_LATE_FRAMES
+    if(!e && inputs.with_lease &&
+        ![target setLaterFrameConsumer:^BOOL(const CVSceneLayerRecord *records,NSUInteger count,audit_token_t token,NSError **outError){
+            CVProviderBridge *owner=weakSelf;
+            if(!owner){if(outError)*outError=bridgeError(ECANCELED,@"Provider bridge released.");return NO;}
+            return [owner presentHostedFrame:YES records:records count:count child:token error:outError];
+        } error:&error])e=(int)(error.code ?: EPROTO);
+#endif
     if(!e && ![target configureAcceptedConnection:connection error:&error])e=(int)(error.code ?: EPROTO);
     @synchronized(self){if(!e && closed)e=ECANCELED;if(!e){scene=target;lease=candidate;}}
     if(e)[target invalidate];
@@ -322,6 +356,12 @@ static NSDictionary *bridgePresentFirstFrame(id genuineOwner, const CVSceneLayer
  * The deadline is fixed once (20 s, inside the renderer's 25 s limit). */
 - (BOOL)presentFirstFrame:(const CVSceneLayerRecord *)records count:(NSUInteger)count
                     child:(audit_token_t)child error:(NSError **)error {
+    return [self presentHostedFrame:NO records:records count:count child:child error:error];
+}
+/* Same owner/lease/watchdog path for the first frame and the later samples. */
+- (BOOL)presentHostedFrame:(BOOL)later records:(const CVSceneLayerRecord *)records count:(NSUInteger)count
+                     child:(audit_token_t)child error:(NSError **)error {
+    NSString *kind=later ? @"later" : @"first", *Kind=later ? @"Later" : @"First";
     CVProviderLease *held; id owner;
     @synchronized(self){
         if(closed || !loaded){if(error)*error=bridgeError(ECANCELED,@"Bridge closed.");return NO;}
@@ -329,10 +369,10 @@ static NSDictionary *bridgePresentFirstFrame(id genuineOwner, const CVSceneLayer
     }
     if(!records || !count || !owner || !inputs.with_lease){if(error)*error=bridgeError(EINVAL,@"No records, genuine owner or owner lease.");return NO;}
     if(!held){if(error)*error=bridgeError(EAGAIN,@"No retained child/scene lease yet.");return NO;}
-    if(memcmp(&held->child,&child,sizeof(child))){if(error)*error=bridgeError(EACCES,@"First frame requested for a different child.");return NO;}
+    if(memcmp(&held->child,&child,sizeof(child))){if(error)*error=bridgeError(EACCES,[NSString stringWithFormat:@"%@ frame requested for a different child.",Kind]);return NO;}
     int watchdog=-1;
     int watchdogError=inputs.arm_render_watchdog(inputs.owner,25,&watchdog);
-    if(watchdogError){if(error)*error=bridgeError(watchdogError,@"Linux first-frame hard watchdog could not arm; no render.");return NO;}
+    if(watchdogError){if(error)*error=bridgeError(watchdogError,[NSString stringWithFormat:@"Linux %@-frame hard watchdog could not arm; no render.",kind]);return NO;}
     @try {
     id display=nil; Class uis=NSClassFromString(@"UISDisplayContext");
     if(signature(uis,@selector(defaultContext),"@16@0:8")){id context=[uis defaultContext];
@@ -353,10 +393,11 @@ static NSDictionary *bridgePresentFirstFrame(id genuineOwner, const CVSceneLayer
     };
     uint64_t deadline=bridgeNowNS()+20000000000ull;
     NSError *frameError=nil;
-    NSDictionary *frame=bridgePresentFirstFrame(owner,records,count,&expected,child,gate,deadline,&frameError);
+    NSDictionary *frame=(later ? bridgePresentLaterFrame : bridgePresentFirstFrame)(owner,records,count,&expected,child,gate,deadline,&frameError);
     NSError *afterError=nil; BOOL after=[held validate:child display:display error:&afterError];
     @synchronized(self){if(closed || lease!=held)after=NO;}
-    NSMutableDictionary *row=[@{@"event":frame && after ? @"first-frame-copied" : @"first-frame-refused",
+    NSMutableDictionary *row=[@{@"event":later ? (frame && after ? @"later-frame-copied" : @"later-frame-refused") :
+        (frame && after ? @"first-frame-copied" : @"first-frame-refused"),
         @"gate_calls":@(gateCalls),@"layer_count":@(count),@"generation":@(expected.generation),
         @"lease_valid_after":@(after),@"render_id_is_seed":@NO,@"context_ownership_proven":@NO,
         @"attachment_supported":@NO,@"kernel_hard_watchdog_seconds":@25} mutableCopy];
@@ -364,8 +405,8 @@ static NSDictionary *bridgePresentFirstFrame(id genuineOwner, const CVSceneLayer
     if(!frame){row[@"errno"]=@(frameError.code ?: EPROTO);row[@"error"]=frameError.localizedDescription ?: [NSNull null];}
     else if(!after){row[@"errno"]=@(afterError.code ?: ESTALE);row[@"error"]=afterError.localizedDescription ?: [NSNull null];}
     [self record:row];
-    if(!frame){if(error)*error=frameError ?: bridgeError(EPROTO,@"First-frame API returned no result.");return NO;}
-    if(!after){if(error)*error=afterError ?: bridgeError(ESTALE,@"Lease changed during first frame; no frame credit.");return NO;}
+    if(!frame){if(error)*error=frameError ?: bridgeError(EPROTO,[NSString stringWithFormat:@"%@-frame API returned no result.",Kind]);return NO;}
+    if(!after){if(error)*error=afterError ?: bridgeError(ESTALE,[NSString stringWithFormat:@"Lease changed during %@ frame; no frame credit.",kind]);return NO;}
     return YES;
     } @finally {inputs.disarm_render_watchdog(inputs.owner,watchdog);}
 }

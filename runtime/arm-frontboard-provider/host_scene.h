@@ -72,6 +72,21 @@ typedef BOOL (^CVHostFirstFrameConsumer)(const CVSceneLayerRecord *records, NSUI
     audit_token_t child, NSError * _Nullable * _Nullable error);
 - (BOOL)setFirstFrameConsumer:(CVHostFirstFrameConsumer)consumer
                         error:(NSError * _Nullable * _Nullable)error;
+/* Opt-in later diagnostic samples (default OFF; requires the first-frame
+ * consumer, installed once before configureAcceptedConnection). After the first
+ * successful copy, authenticated genuine diffs keep being applied to the retained
+ * settings, and the SAME genuine serial BS queue samples the LATEST retained settings at
+ * exactly 300, 420 and 540 s after that copy (at most three calls, no retries,
+ * sleeps or polling). A sample is not an incoming message: no caller context,
+ * message, reply or diff is forged. It is skipped for good once the scene-layer
+ * shape or full (context, render, level) tuple changes, a later diff fails to
+ * apply, the request cap prevents further updates, resources retire or the host
+ * closes. Private producer/resource checks run inside the bridge kernel
+ * watchdog, outside the host monitor. YES = one changed genuine readback
+ * copied; NO + EAGAIN/ENODATA = no copy (the next scheduled sample still runs);
+ * any other error ends sampling. Transport refusals stay unchanged. */
+- (BOOL)setLaterFrameConsumer:(CVHostFirstFrameConsumer)consumer
+                        error:(NSError * _Nullable * _Nullable)error;
 - (NSDictionary *)snapshot;
 /* Read-only HID binding for the ONE created scene of this exact child: copies
  * of the frozen identity's genuine identifier/internalWorkspaceIdentifier and

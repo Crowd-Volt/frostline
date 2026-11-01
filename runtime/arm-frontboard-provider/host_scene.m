@@ -9,6 +9,7 @@
 #include <math.h>
 #include <errno.h>
 #include <stdint.h>
+#include <time.h>
 
 /* Declaration encodings and block schemas are retained in *-metadata.json.
  * +interface sets server=FBSWorkspaceServiceClientInterface (host methods),
@@ -30,6 +31,7 @@
 - (void)setOccluded:(BOOL)occluded;
 + (id)currentContext;
 + (id)queueWithName:(NSString *)name;
+- (void)performAfter:(double)seconds withBlock:(void (^)(void))block;
 - (id)remoteProcess;
 - (id)auditToken;
 - (audit_token_t)realToken;
@@ -113,6 +115,13 @@ _Static_assert(sizeof(audit_token_t)==32, "full eight-word kernel token");
 enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameCopied, CVFirstFrameEnded };
 #define CV_FIRST_FRAME_MAX_ATTEMPTS 4
 #define CV_FIRST_FRAME_MAX_LAYERS 8
+/* Later diagnostic samples, seconds after the first successful copy. */
+static const uint64_t CVLaterFrameOffsets[]={300,420,540};
+#define CV_LATER_FRAME_SAMPLES (sizeof(CVLaterFrameOffsets)/sizeof(*CVLaterFrameOffsets))
+static uint64_t hostNowNS(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+    return (uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
+}
 static NSString *firstFrameStateName(int state) {
     switch (state) {
     case CVFirstFramePending: return @"pending";
@@ -381,6 +390,10 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     NSUInteger _firstFrameAttempts;
     int _firstFrameState;
     CVSceneLayerRecord _firstFrameTuple; /* immutable after the first attempt */
+    CVHostFirstFrameConsumer _laterFrameConsumer;
+    uint64_t _firstCopyNS;         /* CLOCK_MONOTONIC at the first successful copy */
+    NSUInteger _laterEpoch, _laterSamples, _laterDiffsApplied, _reservedEvents;
+    BOOL _laterEnded, _laterInFlight;
     CVHostResourceCheck _check;
     void (^_evidence)(NSDictionary *);
     NSString *_phase;
@@ -397,6 +410,19 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
         [r addEntriesFromDictionary:@{@"scope":@"owned-child-frontboard-host-scene",
             @"phase":_phase ?: @"new",@"foreground_observed":@NO,@"presentation_observed":@NO,
             @"ui_passed":@NO,@"actual_input":@NO}];
+    }
+    if(evidence)evidence(r);
+}
+/* Later-frame evidence (at most three samples + one end record) bypasses the
+ * per-host 48-event cap so busy diff traffic cannot silently drop it. */
+- (void)recordReserved:(NSDictionary *)record {
+    void (^evidence)(NSDictionary *);NSMutableDictionary *r;
+    @synchronized(self) {
+        if (_reservedEvents++>=CV_LATER_FRAME_SAMPLES+1) return;
+        r=[record mutableCopy];evidence=_evidence;
+        [r addEntriesFromDictionary:@{@"scope":@"owned-child-frontboard-host-scene",
+            @"phase":_phase ?: @"new",@"foreground_observed":@NO,@"presentation_observed":@NO,
+            @"ui_passed":@NO,@"actual_input":@NO,@"continuous_presentation":@NO}];
     }
     if(evidence)evidence(r);
 }
@@ -595,7 +621,15 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     Class cls=NSClassFromString(@"BSServiceConnection");
     if (_closed || !_connection || !signature(cls,@selector(currentContext),"@16@0:8") ||
         ![peerAudit([cls currentContext]) isEqual:_audit]) return fail(EACCES,@"Current genuine BS caller is not the owned child.");
-    if (++_calls>64) return fail(EOVERFLOW,@"Finite per-child request bound exceeded.");
+    if (++_calls>64) {
+        NSError *overflow=fail(EOVERFLOW,@"Finite per-child request bound exceeded.");
+        /* The independently audited caller was checked above. No further diff
+         * can be consumed past this bound, so retained settings cease to be a
+         * current sampling authority even if the lease itself is still live. */
+        if (_laterFrameConsumer && !_laterEnded)
+            [self endLaterSampling:@"host-request-bound-exceeded" error:overflow];
+        return overflow;
+    }
     NSError *error=nil; if (![self resources:&error]) return error ?: fail(ENODEV,@"Owned display-resource reservation is no longer available.");
     return nil;
 }
@@ -692,8 +726,22 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
             e=fail(EACCES,@"Settings identity differs from the one host-assigned scene.");
         /* Without a consumer (_firstFrameState Off) this is the unchanged one-diff bound. */
         BOOL retry=_firstFrameState==CVFirstFramePending && _firstFrameAttempts>0;
-        if (!e && _diffObserved && !retry)e=fail(ENOTSUP,@"First-diff diagnostic bound reached; attachment remains unsupported.");
-        if (!e) {
+        /* Opt-in later sampling keeps applying authenticated genuine diffs after
+         * the first copy, so a sample always reads the latest actual settings. */
+        BOOL later=_laterFrameConsumer && _firstFrameState==CVFirstFrameCopied && !_laterEnded;
+        if (!e && _diffObserved && !retry && !later)e=fail(ENOTSUP,@"First-diff diagnostic bound reached; attachment remains unsupported.");
+        if (!e && later) {
+            id updated=_clientSettings; NSError *applyError=nil;
+            if (CVClientSettingsApplyDiff(diff,&updated,&applyError)) {
+                _clientSettings=updated; _laterDiffsApplied++;
+                CVSceneLayerRecord latest[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger latestCount=0;
+                NSError *shape=[self laterTuple:latest count:&latestCount];
+                if (shape) [self endLaterSampling:@"later-diff-changed-scene-layer" error:shape];
+            } else {
+                e=applyError ?: fail(EPROTO,@"Later genuine diff did not apply.");
+                [self endLaterSampling:@"later-diff-apply-failed" error:e];
+            }
+        } else if (!e) {
             _diffObserved=YES;
             /* ARC's writeback slot is autoreleasing. Never pass &_clientSettings. */
             id updated=_clientSettings;
@@ -739,7 +787,7 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
         BOOL live=[self liveCallError:nil]==nil && [self resources:&resourceError];
         NSInteger code=copied ? 0 : (frameError.code ?: EPROTO);
         if (!live) _firstFrameState=CVFirstFrameEnded;
-        else if (copied) _firstFrameState=CVFirstFrameCopied;
+        else if (copied) { _firstFrameState=CVFirstFrameCopied; if (_laterFrameConsumer) [self scheduleLaterSamples]; }
         else if ((code==EAGAIN || code==ENODATA) && _firstFrameAttempts<CV_FIRST_FRAME_MAX_ATTEMPTS) _firstFrameState=CVFirstFramePending;
         else _firstFrameState=CVFirstFrameEnded;
         NSMutableArray *rows=[NSMutableArray arrayWithCapacity:count];
@@ -757,6 +805,100 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
         [self record:@{@"event":@"client-settings-resource-action-refused",@"errno":@(e.code),@"error":e.localizedDescription}];
     }
     return e;
+}
+- (BOOL)setLaterFrameConsumer:(CVHostFirstFrameConsumer)consumer error:(NSError **)error {
+    @synchronized(self) {
+        if (!consumer || _closed || _connection || !_firstFrameConsumer || _laterFrameConsumer) {
+            if(error)*error=fail(EBUSY,@"Install one later-frame consumer after the first-frame consumer, before connection configuration.");return NO;
+        }
+        _laterFrameConsumer=[consumer copy];
+        [self record:@{@"event":@"later-frame-consumer-installed",@"offsets_after_first_copy_s":@[@300,@420,@540],
+            @"max_samples":@(CV_LATER_FRAME_SAMPLES),@"attachment_supported":@NO}];
+        return YES;
+    }
+}
+/* Under the monitor. Latest retained genuine settings must still carry exactly
+ * one CA-context layer with the first copy's full tuple. */
+- (NSError *)laterTuple:(CVSceneLayerRecord *)records count:(NSUInteger *)count {
+    NSError *error=[self singleContextLayerError];
+    if (!error && (!CVClientSettingsCopyLayerRecords(_clientSettings,records,CV_FIRST_FRAME_MAX_LAYERS,count,&error) || *count!=1))
+        error=error ?: fail(ENOTSUP,@"Later-frame scope is exactly one scene layer.");
+    if (!error && !sameLayerTuple(&records[0],&_firstFrameTuple))
+        error=fail(ESTALE,@"Scene-layer tuple changed since the first copy; later sampling ends.");
+    return error;
+}
+- (void)endLaterSampling:(NSString *)reason error:(NSError *)error {
+    if (_laterEnded) return;
+    _laterEnded=YES; _laterEpoch++;
+    [self recordReserved:@{@"event":@"later-frame-sampling-ended",@"reason":reason,
+        @"errno":error ? @(error.code) : [NSNull null],@"error":error.localizedDescription ?: [NSNull null],
+        @"samples_done":@(_laterSamples),@"later_diffs_applied":@(_laterDiffsApplied)}];
+}
+/* Under the monitor, once, at first success. The genuine BS queue owns
+ * both accepted diff application and the entire later sample callout. Pinned
+ * performAfter enqueues on that SAME serial queue; no independent render queue
+ * can race a newly accepted scene change. The monitor is released for rendering. */
+- (void)scheduleLaterSamples {
+    if (![_queue isKindOfClass:NSClassFromString(@"BSServiceDispatchQueue")] ||
+        !signature(_queue,@selector(performAfter:withBlock:),"v32@0:8d16@?24") ||
+        !methodOrigin(class_getName(object_getClass(_queue)),@selector(performAfter:withBlock:),NO,0x2ab6c)) {
+        [self endLaterSampling:@"same-BS-queue-timer-ABI-differs" error:fail(EPROTO,@"Need genuine serial BS performAfter.")];return;
+    }
+    _firstCopyNS=hostNowNS();
+    NSUInteger epoch=_laterEpoch; id queue=_queue;
+    __weak CVFrontBoardHostScene *weakSelf=self;
+    for (NSUInteger i=0;i<CV_LATER_FRAME_SAMPLES;i++)
+        [queue performAfter:(double)CVLaterFrameOffsets[i] withBlock:^{[weakSelf laterSample:i epoch:epoch];}];
+}
+/* Owned clock sample of the latest previously accepted genuine settings. Not an
+ * incoming message: callError/currentContext are not consulted or forged; the
+ * host's own resource lease check and the bridge's lease/audit checks apply. */
+- (void)laterSample:(NSUInteger)index epoch:(NSUInteger)epoch {
+    CVHostFirstFrameConsumer consumer=nil; audit_token_t child={{0}};
+    CVSceneLayerRecord records[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger count=0, sample=0;
+    uint64_t fired=hostNowNS(), firstCopy=0;
+    const char *queueLabel=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
+    @synchronized(self) {
+        if (_closed || _laterEnded || epoch!=_laterEpoch || !_laterFrameConsumer || _laterInFlight ||
+            _laterSamples>=CV_LATER_FRAME_SAMPLES) return;
+        /* Host-local lifetime/immutable metadata only here. Genuine CADisplay,
+         * UIS and live independent child/resource validation are performed by
+         * the bridge BEFORE/AFTER rendering, inside its ONE kernel watchdog. */
+        if (!_connection || _firstFrameState!=CVFirstFrameCopied || _calls>64) {
+            [self endLaterSampling:@"host-authority-retired" error:fail(ECANCELED,@"Host sampling authority retired.")];return;
+        }
+        NSError *error=[self laterTuple:records count:&count];
+        if (error) { [self endLaterSampling:@"latest-settings-changed-scene-layer" error:error];return; }
+        consumer=_laterFrameConsumer; child=_child; sample=++_laterSamples; _laterInFlight=YES; firstCopy=_firstCopyNS;
+    }
+    NSError *frameError=nil; BOOL copied=NO;
+    @try { copied=consumer(records,count,child,&frameError); }
+    @catch(NSException *exception) { copied=NO; frameError=fail(EPROTO,exception.name ?: @"NSException"); }
+    @synchronized(self) {
+        _laterInFlight=NO;
+        NSError *resourceError=nil;
+        BOOL live=!_closed && _connection && !_laterEnded && epoch==_laterEpoch && _calls<=64;
+        CVSceneLayerRecord latest[CV_FIRST_FRAME_MAX_LAYERS];NSUInteger latestCount=0;
+        if(live) {
+            resourceError=[self laterTuple:latest count:&latestCount];
+            live=!resourceError && latestCount==count && sameLayerTuple(&latest[0],&records[0]);
+        }
+        if(!live && !resourceError)resourceError=fail(ESTALE,@"Host epoch/scene changed during sample; no frame credit.");
+        BOOL credited=copied && live;
+        NSInteger code=!live ? resourceError.code : (copied ? 0 : (frameError.code ?: EPROTO));
+        BOOL ends=!live || (!copied && code!=EAGAIN && code!=ENODATA);
+        if (ends) { _laterEnded=YES; _laterEpoch++; }
+        [self recordReserved:@{@"event":@"later-frame-sample",@"sample":@(sample),
+            @"queue":queueLabel ? @(queueLabel) : [NSNull null],
+            @"scheduled_offset_s":@(CVLaterFrameOffsets[index]),@"fired_offset_ms":@((fired-firstCopy)/1000000ull),
+            @"layers":@[@{@"ordinal":@0,@"context":@(records[0].context_id),
+                @"render_id":[NSString stringWithFormat:@"%llu",(unsigned long long)records[0].render_id],@"level":@(records[0].level)}],
+            @"copied":@(credited),@"copy_completed_before_host_recheck":@(copied),@"frame_errno":@(code),
+            @"frame_error":credited ? [NSNull null] : (resourceError.localizedDescription ?: frameError.localizedDescription ?: [NSNull null]),
+            @"resource_live_after":@(live),@"resource_error":resourceError.localizedDescription ?: [NSNull null],
+            @"sampling_ended":@(ends),@"later_diffs_applied":@(_laterDiffsApplied),
+            @"render_id_is_seed":@NO,@"context_ownership_proven":@NO,@"attachment_supported":@NO}];
+    }
 }
 - (void)closeIncoming:(NSString *)reason selector:(id)name error:(NSError *)error {
     [self record:@{@"event":@"incoming-message-closed",@"reason":reason,
@@ -919,6 +1061,7 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
         id connection=_connection; _connection=nil;
         if (signature(connection,@selector(invalidate),"v16@0:8")) [connection invalidate];
         [self record:@{@"event":@"host-invalidated"}];
+        _laterEpoch++;_laterFrameConsumer=nil;
         _incoming=nil;_firstFrameConsumer=nil;_clientSettings=nil;_parameters=nil;_identity=nil;_display=nil;_caDisplay=nil;_uisDisplay=nil;_queue=nil;_lease=nil;_check=nil;
     }
 }
