@@ -485,6 +485,11 @@ static int provider(const char *qc,const char *destination,const char *mldr,cons
 int main(int argc,char **argv) {
     /* Checked before any QuartzCore use in this image. */
     if(getenv("CA_FORCE_LOCAL_SERVER"))return 66;
+    /* libxpc's initializer folds a null bootstrap into its flags and rewrites an
+     * existing XPC_FLAGS with them; a child parses that first. Record both. */
+    const char *flags=getenv("XPC_FLAGS"),*null=getenv("XPC_NULL_BOOTSTRAP"),*off=getenv("XPC_SERVICES_UNAVAILABLE");
+    fprintf(stderr,"%s: environment XPC_FLAGS=%s XPC_NULL_BOOTSTRAP=%s XPC_SERVICES_UNAVAILABLE=%s bootstrap_port=%u\n",
+        argc>1?argv[1]:"?",flags?flags:"(absent)",null?null:"(absent)",off?off:"(absent)",bootstrap_port);
     if(argc==3 && !strcmp(argv[1],"--producer") && argv[2][0]=='/') {
         alarm(27);
         @autoreleasepool {return producer(argv[2]);}

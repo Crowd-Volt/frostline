@@ -33,7 +33,7 @@ SOURCES = {'genuine_ca_output.m': 'dd14b7bf59a98ebbd6c25b6eadf55e0de86e884b5de1c
            'genuine_ca_output.h': '04530eecb2c1cb934648936cde535177feca3644671317bce3f565fde6681f57',
            'genuine_ca_startup.h': '85ee3906ea8916518a000c64b6cfa3c6b51269e4d5bcc224acf9e2a5abe2b57d'}
 FIXTURES = {'provider-buffer': ('provider_buffer_fixture.m', '4c86dc23c9b3663c20e2d49e9027b66254d79960bac88df1ac3083f7ab0f8d87'),
-            'foreign-two-process': ('foreign_layer_fixture.m', '351d6f2fa2f8118966acb0a41c4e338af41cda25548fe227bde10228ec472602')}
+            'foreign-two-process': ('foreign_layer_fixture.m', 'edb10bce9f6939774a8cbfd7baad9fa5bdfc10f51cf994f32789a353b6813de3')}
 # Existing Linux child exec and bootstrap registry code the foreign fixture reuses unchanged.
 FOREIGN_REUSED = {'arm-display/bootstrap_wire.h': '61e6cd226b4660c94c76c95d7ec7c0e805026ef0c6cc433effc1d7eedefb45fc',
                   'arm-display/linux_child.c': '9da6f5a2ed83842dd51a7e6f4c2c537c7d3f8416d4ba699b9e64987022cda15f'}
