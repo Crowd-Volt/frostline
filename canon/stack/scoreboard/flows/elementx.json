@@ -15,20 +15,121 @@
   "min_interactive": 1
  },
  "core": {
-  "gate": "backend",
-  "validated": "Linux: alive, but opens an app-lock 'Enter your PIN' screen on a fresh install (Mac frame covered by an alert)",
-  "why": "needs a Matrix homeserver with sliding sync (conduwuit/continuwuity: BACKENDS.md)",
+  "gate": null,
+  "validated": "lab 4 turn 31: the fixture passes its server-side selftest (account, room, message, has-message). The app stops at its app-lock PIN screen before any of these steps (unsigned build: keychain group 7J4U792NQT.io.element.elementx, lab 3 v39); \"Forgot PIN?\" -> OK leaves it on the PIN screen. Steps unvalidated.",
+  "why": "sign in to the local Matrix server (fixture `conduwuit`: https://localhost:8448, lab CA trusted for the run) -> create a room -> send a message -> it appears in the timeline and on the server",
   "steps": [
    {
-    "screenshot": "first"
+    "tap_label": "Sign in manually",
+    "until": "Change account provider",
+    "until_wait": 10,
+    "optional": true
    },
    {
-    "expect_any": [
-     "Sign in manually",
-     "Create account"
+    "tap_label": "Change account provider",
+    "until": "Other",
+    "until_wait": 10,
+    "optional": true
+   },
+   {
+    "tap_label": "Other",
+    "wait": 5,
+    "optional": true
+   },
+   {
+    "type": "https://localhost:8448",
+    "no_verify": true
+   },
+   {
+    "tap_label": "Continue",
+    "until": "Password",
+    "until_wait": 20
+   },
+   {
+    "type": {
+     "secret": "conduwuit.username"
+    },
+    "focus": "Username",
+    "no_verify": true
+   },
+   {
+    "tap_label": "Password",
+    "index": 0
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": {
+     "secret": "conduwuit.password"
+    },
+    "no_verify": true
+   },
+   {
+    "tap_label": "Continue",
+    "wait": 20
+   },
+   {
+    "tap_any": [
+     "Skip",
+     "Not now",
+     "Maybe later",
+     "Continue"
     ],
-    "wait": 10
+    "repeat": 3,
+    "wait": 20,
+    "optional": true
+   },
+   {
+    "tap_label": "Start chat",
+    "contains": true,
+    "until": "New room",
+    "until_wait": 15
+   },
+   {
+    "tap_label": "New room",
+    "until": "Room name",
+    "until_wait": 10,
+    "contains": true
+   },
+   {
+    "type": "Frostline fixture room",
+    "focus": "Room name",
+    "no_verify": true
+   },
+   {
+    "tap_label": "Create",
+    "wait": 15
+   },
+   {
+    "type": "Frostline fixture message",
+    "no_verify": true
+   },
+   {
+    "tap_label": "Send",
+    "wait": 5
+   },
+   {
+    "expect": "Frostline fixture message",
+    "wait": 15
+   },
+   {
+    "screenshot": "room"
+   },
+   {
+    "fixture_cmd": "conduwuit",
+    "args": [
+     "has-message",
+     "Frostline fixture message"
+    ]
    }
   ]
- }
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/conduwuit/backend.py",
+   "name": "conduwuit",
+   "timeout_s": 180
+  }
+ ]
 }

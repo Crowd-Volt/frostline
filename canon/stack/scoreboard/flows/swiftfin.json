@@ -13,19 +13,95 @@
   "min_interactive": 1
  },
  "core": {
-  "gate": "backend",
-  "validated": "lab 4 turn 29b on canon4.16 + L4-0123 (live: the start screen matches the Mac)",
-  "why": "needs a Jellyfin server (BACKENDS.md)",
+  "gate": null,
+  "validated": "lab 4 turn 31 on canon4.16 + L4-0120/0123 (live, local Jellyfin 12.4): steps 1-3 as written; the app exits at step 3 (UIDevice.swift:14 identifierForVendor! is nil: the host does not serve com.apple.lsd.advertisingidentifiers). With a test-only identifierForVendor stopgap inserted, steps 4-9 pass and the server logs the sign-in; the app then aborts in -[UILocalizedIndexedCollation initWithDictionary:] (Missing locale identifier). Steps 10-14 are unvalidated.",
+  "why": "connect to the local Jellyfin (fixture `jellyfin`: 127.0.0.1:8096, two generated clips) -> sign in with the throwaway user (typed as secrets) -> the library lists the clips -> play one for a few seconds -> the server records the playback",
   "steps": [
    {
     "tap_label": "Connect",
-    "until": "Server",
-    "until_wait": 10,
-    "optional": true
+    "until": "URL",
+    "until_wait": 10
    },
    {
-    "screenshot": "connect"
+    "type": "http://127.0.0.1:8096",
+    "focus": "URL"
+   },
+   {
+    "tap_label": "Connect",
+    "index": 1,
+    "until": "Add user",
+    "until_wait": 20,
+    "note": "the sheet's Connect (index 0 is the start screen's, behind the sheet)"
+   },
+   {
+    "tap_label": "Add user",
+    "index": 1,
+    "until": "Username",
+    "until_wait": 10
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": {
+     "secret": "jellyfin.username"
+    },
+    "focus": "Username",
+    "no_verify": true
+   },
+   {
+    "tap_label": "Password",
+    "index": 0
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": {
+     "secret": "jellyfin.password"
+    },
+    "no_verify": true
+   },
+   {
+    "tap_label": "Sign in",
+    "until": "Frostline Test Pattern",
+    "until_wait": 30,
+    "note": "the home screen lists the library"
+   },
+   {
+    "screenshot": "library"
+   },
+   {
+    "tap_label": "Frostline Test Pattern",
+    "contains": true,
+    "until": "Play",
+    "until_wait": 15
+   },
+   {
+    "tap_label": "Play",
+    "wait": 5
+   },
+   {
+    "wait": 8,
+    "note": "let it play a few seconds"
+   },
+   {
+    "screenshot": "playing"
+   },
+   {
+    "fixture_cmd": "jellyfin",
+    "args": [
+     "has-played"
+    ],
+    "note": "the server saw this account start playback (activity log or session)"
    }
   ]
- }
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/jellyfin/backend.py",
+   "name": "jellyfin",
+   "timeout_s": 300
+  }
+ ]
 }

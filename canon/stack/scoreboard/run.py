@@ -308,6 +308,12 @@ def usable_check(dev, u, adir, deadline):
             why.append('%s colours < %d (splash-like)' % (px.get('colors'), u['min_colors']))
         detail = {'pixels': px, 'tree': ts, 'polls': k, 'why': '; '.join(why) or None}
         if not why:
+            # L4-0126: the verdict is the tree's, but the kept frame should not be mid-transition (a fade-in or a splash
+            # cross-fade caught 1 poll in: Bluesky, Bitwarden). Wait up to 4 s for 1.2 s without a frame change, then
+            # re-take usable.png. An animated screen (a game) just times out and keeps the later frame.
+            ws = fl(dev, ['wait-stable', 1200, '--timeout', 4], 15)
+            s2 = fl(dev, ['screenshot', shot], 60)
+            detail['frame'] = ('settled' if ws.get('ok') else 'unsettled') if s2.get('ok') else 'poll'
             return True, detail
         if time.time() + 3 >= end:
             return False, detail
@@ -843,6 +849,13 @@ def fixture_secrets():
             vals |= {str(v) for v in json.loads(Path(fx['secrets']).read_text()).values() if str(v)}
         except (OSError, ValueError, KeyError, TypeError):
             pass
+    # L4-0126: an app may show a handle or email without its domain (Bluesky's "fl-xxxx" for "fl-xxxx.test", turn 30
+    # run e2e3), which an exact match misses. Also redact the local part when it is long enough to be specific.
+    # L4-0127: only handle- or email-shaped values (no scheme, port or path: T3's pairing URL made "http://127" a "local
+    # part" and every loopback URL in the app logs was redacted, turn 31), and a local part with a letter in it.
+    shaped = re.compile(r'^[A-Za-z0-9_%+-][A-Za-z0-9._%+-]*[.@][A-Za-z0-9.-]+$')
+    vals |= {l for l in (re.split(r'[.@]', v, 1)[0] for v in list(vals) if shaped.match(v))
+             if len(l) >= 8 and re.search(r'[A-Za-z]', l)}
     return vals
 
 
@@ -861,7 +874,7 @@ def scrub_secrets(paths, secrets):
             except OSError:
                 continue
             new = b
-            for v in secrets:
+            for v in sorted(secrets, key=len, reverse=True):   # whole values before their local parts
                 new = new.replace(v.encode(), b'<redacted>')
             if new != b:
                 hits += 1
@@ -1008,7 +1021,11 @@ def main():
             for k in range(tries):
                 try:
                     r = attempt(dev, app, fl_, out_dir, a.devices, variant, a.cpus, k, a.label)
-                except Exception as e:   # noqa: BLE001  (a runner bug must not take the device's queue down)
+                except BaseException as e:   # noqa: BLE001  (a runner bug must not take the device's queue down)
+                    # L4-0126: BaseException, not Exception: a SystemExit raised inside attempt() (canon_variant() on a
+                    # wrong launcher, turn 29 run A) ended the worker thread silently and dropped its apps without a row.
+                    if isinstance(e, KeyboardInterrupt):
+                        raise
                     fl(dev, ['down', '--timeout', 120], 180)
                     r = {'app': app['name'], 'device': dev, 'attempt': k, 'launch': 'runner-error', 'usable': False,
                          'usable_detail': {'why': 'runner error: %r' % e}, 'core': 'not-run', 'faults': None}
