@@ -84,7 +84,10 @@ def entry(run_json, kit):
     return {'ts': ts, 'date': date, 'host': d.get('host'), 'devices': d.get('devices'), 'wall_s': d.get('wall_s'), 'kit': kit,
             'apps': s.get('apps'), 'usable': s.get('usable'), 'usable_pct': s.get('usable_pct'),
             'core': s.get('core_pass'), 'core_pct': s.get('core_pct_all'), 'core_pct_excl_all_gated': s.get('core_pct_excl_all_gated'),
-            'fixtures_up': fx or None, 'secret_scrub': d.get('secret_scrub'), 'per_app': per}
+            'fixtures_up': fx or None, 'secret_scrub': d.get('secret_scrub'), 'per_app': per,
+            # L4-0128: how cold launches were scheduled, and the disk the run saw (run.py's 1 Hz sampler)
+            'sched': {k: (d.get('scheduler') or {}).get(k) for k in ('order', 'cold_max', 'io_some_max')} if d.get('scheduler') else None,
+            'disk': d.get('io')}
 
 
 def read_history(p):
@@ -115,9 +118,15 @@ def cmd_append(a):
 IO_END_MAX = 30   # % "full" avg60 at the end of a run: above this the run saturated the disk itself (turn 30: 70-90%)
 
 
+SATURATED_MAX_S = 60   # L4-0128: seconds with IO full avg10 >= 50% (run.py's sampler) above which the run was IO-bound
+
+
 def io_flag(e):
     """Why this run's host was IO-bound, or ''."""
     hio = e.get('host_io') or {}
+    sat = (e.get('disk') or {}).get('saturated_s')
+    if sat is not None and sat > SATURATED_MAX_S:
+        return 'the disk was saturated for %s s of the run (IO full avg10 >= 50%%)' % sat
     if not hio:
         return ''
     if not hio.get('quiet', True):

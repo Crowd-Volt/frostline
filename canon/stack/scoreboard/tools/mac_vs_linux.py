@@ -253,6 +253,8 @@ buttons.forEach(b=>b.addEventListener('click',()=>{
 
 
 def pill_html(st, r):
+    if r is None:   # L4-0128: an app in the registry but not in this run is not "not usable"
+        return '<span class="pill p-info">Not in this run</span>'
     u, c = STATE_TXT[st]
     ucls = 'p-good' if st != 'down' else 'p-bad'
     ccls = {'works': 'p-good', 'gated': 'p-info', 'core-fail': 'p-warn', 'down': 'p-bad'}[st]
@@ -315,7 +317,8 @@ def render_html(run, cards, a):
             cells.append(fig(p['mac'], E(p.get('mac_cap') or 'Mac simulator'), c['title'] + ' on the Mac simulator')
                          or '<div class="none">No Mac screen. %s</div>' % E(c.get('mac_why') or 'No Mac capture of this screen.'))
             cells.append(fig(p['linux'], E(p.get('linux_cap') or 'Linux (ours)'), c['title'] + ' on Linux')
-                         or '<div class="none">No Linux screen: the app exits before its first frame.</div>')
+                         or ('<div class="none">No Linux screen: the app exits before its first frame.</div>' if c['row'] is not None
+                             else '<div class="none">Not in this run.</div>'))
             if three:
                 cells.append(fig(p['device'], "Founder's iPhone", c['title'] + " on the founder's iPhone"))
             out.append('<div class="shots%s">%s</div>' % (' three' if three else '', ''.join(cells)))
@@ -367,7 +370,8 @@ def render_png(run, cards, path):
         y = head + (i // cols) * chh
         d.rounded_rectangle([x, y, x + cw - 10, y + chh - 10], 12, fill='#fbfaf6')
         d.text((x + 10, y + 8), c['title'][:28], font=f13b, fill='#171816')
-        d.text((x + 10, y + 28), '%s, %s' % STATE_TXT[c['state']], font=f12, fill=col[c['state']])
+        d.text((x + 10, y + 28), '%s, %s' % STATE_TXT[c['state']] if c['row'] is not None else 'Not in this run', font=f12,
+               fill=col[c['state']] if c['row'] is not None else '#1d5fa8')
         p = c['pairs'][0]
         for j, (img, alt) in enumerate(((p['_mac_im'], 'no Mac screen'), (p['_lin_im'], 'no Linux screen'))):
             bx = x + 10 + j * (tw + 8)

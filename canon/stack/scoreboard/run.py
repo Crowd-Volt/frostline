@@ -30,7 +30,8 @@ flows/<name>.json:
 Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_label": L, "contains", "wait", "index"}
   {"tap_text": TEXT, "wait": S}  (L4-0124: OCR tap for text with no ui-tree node)
   {"expect": L, "wait": S, "contains": bool} {"expect_any": [L, ...], "wait": S} {"expect_gone": L, "wait": S}
-  {"swipe": [X1, Y1, X2, Y2, MS]} {"type": TEXT, "via": "hid"|"text"} {"key": NAME} {"wait_stable": MS} {"back": true}
+  {"swipe": [X1, Y1, X2, Y2, MS]} {"type": TEXT, "via": "hid"|"text"} {"key": NAME, "count": N} {"wait_stable": MS} {"back": true}
+  {"tap_any": [L, ...], "repeat": N, "gap": S, "wait": S, "settle": S}  (L4-0128: after a tap, a miss polls up to "settle" s, default 4)
   {"type": {"secret": "FIXTURE.KEY"}}  (L4-0107: a value from that fixture's secrets file, typed with `frostline type
   --secret` from stdin: never in argv, results or the CLI transcript; reported as "<FIXTURE.KEY>")
   {"fixture_cmd": "FIXTURE", "args": [...]}  (L4-0107: `EXEC ARGS...` must exit 0, e.g. a server-side check)
@@ -43,6 +44,11 @@ Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_la
   "usable": {"before": [step, ...]} runs those steps (all optional: a first-run prompt) before the usable polls (L4-0103).
   Any step may carry "optional": true (reported, never fails the flow) and "note".
 
+Disk-aware scheduling (lab 4 L4-0128, tools/diskaware.py): --cold-max K lets at most K cold launches (add/up) run at once;
+  --io-some-max P admits one only when /proc/pressure/io some avg10 <= P (bounded by --cold-wait-max-s, then flagged); a slot
+  is freed when up returns or after --cold-hold-max-s; --order flow (the default with the gate) queues long flows first,
+  timed from --order-from RUN.json. Every run writes OUT/<ts>/io.jsonl (1 Hz disk samples); tools/iophase.py splits them by phase.
+
 Per app: up (fair CPU block, --slots N) -> app_run -> usable check -> core steps -> native faults -> last screenshot and
 tree -> down. Launch failures and launch timeouts are retried (harness noise); app exits are not. Failure reasons are
 classified from the app's own stderr (uncaught exception, assertion, Swift fatal error, dyld, exit signal).
@@ -51,6 +57,7 @@ import argparse, html, json, os, queue, re, signal, subprocess, sys, threading, 
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
 import label_coverage   # lab 4 L4-0105
+import diskaware   # lab 4 L4-0128: cold-launch gate, flow-first order, IO sampler
 
 R = Path('/run/ios-linux-lab-1000')
 ENV = dict(os.environ, OS_ACTIVITY_MODE='disable')
@@ -98,6 +105,7 @@ STATUS_BAR_PX = 54   # points; screenshots are 402x874
 
 
 ADDED = {}   # canon4.16: installed-block apps added this run (name -> add result)
+GATE = diskaware.ColdGate()   # L4-0128: off unless --cold-max
 
 
 def fl(dev, args, timeout, stdin=None):
@@ -351,6 +359,18 @@ def run_step(dev, st, adir, remaining):
     return _run_step(dev, st, adir, remaining)
 
 
+def redact_png(path):
+    """Overwrite PATH with a flat placeholder of the same size (L4-0128)."""
+    from PIL import Image, ImageDraw
+    try:
+        w, h = Image.open(path).size
+    except Exception:   # noqa: BLE001
+        w, h = 402, 874
+    im = Image.new('RGB', (w, h), (128, 128, 128))
+    ImageDraw.Draw(im).text((10, h // 2), 'redacted: the flow failed after typing a fixture value', fill=(255, 255, 255))
+    im.save(path)
+
+
 def color_blob(png, region, rgb, tol=30, min_px=12):
     """The centre (points) of the largest 4-connected blob of colour rgb (+-tol) inside region, on a 1/4-scale grid."""
     from PIL import Image
@@ -411,8 +431,12 @@ def _run_step(dev, st, adir, remaining):
         return dict(row, ok=ok, diff_pct=pct, error=None if ok else 'screen unchanged vs %s (%s%% < %s%%)' % (v, pct, need))
     if k == 'tap_any':   # lab 4 L4-0105: {"tap_any": [LABEL, ...], "repeat": N, "gap": S, "wait": S}: tap the first visible
         # label of the list (list order = preference), repeated while any is shown; for randomized multi-page first-run flows
+        # L4-0128: after a tap, a miss keeps polling up to "settle" s (default 4) before it ends the loop: at N = 4 (2 CPUs a
+        # device) DuckDuckGo's next onboarding page came later than the gap, the loop stopped after 2 of 4 pages and the
+        # address bar was never reached (lab 4 turn 32 runs t32-n4a/b; N = 1 found all 4)
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
-        taps = []
+        settle = float(st.get('settle', 4))
+        taps, miss_end = [], None
         while len(taps) < int(st.get('repeat', 1)):
             nodes = tree(dev).get('nodes') or []
             hit = None
@@ -421,10 +445,13 @@ def _run_step(dev, st, adir, remaining):
                 if hit:
                     break
             if not hit:
-                if taps or time.time() >= end:
+                if taps and miss_end is None:
+                    miss_end = time.time() + settle
+                if time.time() >= end or (miss_end is not None and time.time() >= miss_end):
                     break
-                time.sleep(1.5)
+                time.sleep(1.0 if taps else 1.5)
                 continue
+            miss_end = None
             fl(dev, ['tap', hit['c'][0], hit['c'][1]], 30)
             taps.append(hit.get('label'))
             time.sleep(float(st.get('gap', 2.5)))
@@ -554,8 +581,8 @@ def _run_step(dev, st, adir, remaining):
     elif k == 'type':
         r = fl(dev, ['type', v] + (['--via', st['via']] if st.get('via') else []) + (['--no-verify'] if st.get('no_verify') else []),
                min(60, remaining))
-    elif k == 'key':
-        r = fl(dev, ['key', v], min(30, remaining))
+    elif k == 'key':   # L4-0128: "count": N repeats it (clear a prefilled field with backspace)
+        r = fl(dev, ['key', v] + (['--count', int(st['count'])] if st.get('count') else []), min(30, remaining))
     elif k == 'wait_stable':
         r = fl(dev, ['wait-stable', v, '--timeout', '15'], min(30, remaining))
     elif k == 'back':
@@ -587,12 +614,24 @@ def run_core(dev, steps, adir, deadline):
 
 # ---- one app --------------------------------------------------------------------------------------------------
 def attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label):
+    """L4-0128: the cold part (`add`, `up`) runs under the cold-launch gate; the slot is released as soon as `up` returns
+    (or at the gate's hold cap), so the flow steps overlap other devices' cold launches. Gate time is not launch time."""
+    ticket, cold = GATE.admit(dev, app['name'])
+    try:
+        return _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket, cold)
+    finally:
+        ticket.release('attempt ended')
+
+
+def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket, cold):
     launch = dict({'timeout_s': 240, 'minutes': 10}, **flow.get('launch', {}))
     t0 = time.time()
     deadline = t0 + launch['timeout_s'] + float(flow.get('budget_s', 240))
     adir = out_dir / app['name']
     adir.mkdir(parents=True, exist_ok=True)
     row = {'app': app['name'], 'device': dev, 'attempt': k, 't0': round(t0, 1)}
+    if cold:
+        row['cold_gate'] = cold
     args = ['up', '--name', 'sb-%s-%s-%s-%d' % (label, re.sub(r'[^0-9A-Za-z.-]', '', app['name'])[:20], dev, t0 * 1000 % 1e9),
             '--minutes', launch['minutes'], '--timeout', int(launch['timeout_s']), '--ui-timeout', int(launch['timeout_s'])]
     if not CLI['single']:
@@ -616,6 +655,9 @@ def attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label):
     for x in launch.get('app_args', []):
         args += ['--app-arg=%s' % x]
     up = fl(dev, args, launch['timeout_s'] + 60)
+    if GATE.on:
+        row['cold_released_by'] = ticket.released_by or 'up returned'
+    ticket.release()
     sess = session(dev)
     row.update(up_s=up.get('_s'), first_ui_s=(up.get('boot') or {}).get('first_ui'), cpus=(up.get('cpu_budget') or {}).get('cpus'),
                run=up.get('run'), app_run=own_app_run(up.get('run')) or (newest_app_run(t0) if CLI['single'] else None),
@@ -663,6 +705,12 @@ def attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label):
             row['core'] = 'gated' if core.get('gate') else ('not-run' if not ok else 'no-flow')
         s = fl(dev, ['screenshot', adir / 'last.png'], 30)
         row['last_png'] = 'last.png' if s.get('ok') else ('usable.png' if (adir / 'usable.png').exists() else None)
+        if row.get('core') != 'pass' and s.get('ok') and any(x.get('ok') and str(x.get('arg', '')).startswith('<') and x.get('step') == 'type'
+                                                               for x in row.get('steps') or []):
+            # L4-0128: a flow that failed after typing a fixture value may show it as pixels (TapLedger, turn 32: the password
+            # went into the plain email field); the text scrub cannot reach a PNG, so the last frame is not kept
+            redact_png(adir / 'last.png')
+            row['last_png_redacted'] = True
         lt = tree(dev, adir, 'last', 30)
         row['alive_at_end'] = bool(lt.get('ok'))
     row['app_run'] = row.get('app_run') or own_app_run(row.get('run')) or (newest_app_run(t0) if CLI['single'] else None)
@@ -679,8 +727,16 @@ def attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label):
     if row.get('core') == 'pass' and not row.get('alive_at_end'):
         row['core'] = 'fail'
         row['core_why'] = 'app not alive at the end'
+    if GATE.on and GATE.gate_down:   # L4-0128: teardown deletes the session's prefix view (ext4 online discard): IO-heavy too
+        dticket, dcold = GATE.admit(dev, app['name'] + ':down')
+        row['down_gate'] = dcold
+    else:
+        dticket = None
     d = fl(dev, ['down', '--timeout', 120], 180)
+    if dticket:
+        dticket.release()
     row['down_ok'] = bool(d.get('ok'))
+    row['down_s'] = d.get('_s')
     row['seconds'] = round(time.time() - t0, 1)
     return row
 
@@ -753,6 +809,13 @@ def write_reports(out_dir, ts, meta, rows, final, registry, summary):
         md += ['Local backends: %s.' % '; '.join('%s %s %s (%.1f s)' % (f['name'], f['stage'], 'ok' if f.get('ok') else 'FAILED: %s' % f.get('error'),
                                                                       f.get('seconds') or 0) for f in meta['fixtures']) +
                (' Fixture values found and redacted: %s.' % meta['secret_scrub'] if meta.get('secret_scrub') else ''), '']
+    if meta.get('io'):   # L4-0128: the disk this run saw, and how cold launches were scheduled
+        io, sc = meta['io'], meta.get('scheduler') or {}
+        md += ['Disk (%s, 1 Hz): mean %s IOPS, p95 %s; IO pressure some avg10 mean %s%%, full avg60 max %s%%, %s s saturated (full avg10 >= 50%%). '
+               'Scheduler: order %s, cold launches at most %s%s.' % (
+                   io.get('disk'), io.get('iops_mean'), io.get('iops_p95'), io.get('psi_some10_mean'), io.get('psi_full60_max'), io.get('saturated_s'),
+                   sc.get('order'), sc.get('cold_max') or 'unlimited',
+                   ' when IO some avg10 <= %s%%' % sc['io_some_max'] if sc.get('io_some_max') is not None else ''), '']
     md += ['| App | Class | Framework | First UI (s) | Usable | Core | Steps | Faults | Reason | Last screenshot |', '|---|---|---|---|---|---|---|---|---|---|']
     for a in registry:
         r = final.get(a['name'])
@@ -957,6 +1020,15 @@ def main():
     ap.add_argument('--cli-device', action='store_true', help='with --cli: the binary has device mode (--device dK, --cpus, --slots): '
                     'run --devices N workers, each session under STATE/frostline-agent/devices/dK (lab 4 L4-0105)')
     ap.add_argument('--gallery', help='the "latest run" gallery file (default scoreboard/gallery.html)')
+    # L4-0128: disk-aware scheduling (tools/diskaware.py). Off by default; nightly.py turns it on.
+    ap.add_argument('--cold-max', type=int, default=0, help='at most this many cold launches (add/up) at once; 0 = no gate')
+    ap.add_argument('--io-some-max', type=float, help='with --cold-max: admit a cold launch only when /proc/pressure/io some avg10 <= this (%%)')
+    ap.add_argument('--cold-wait-max-s', type=float, default=180, help='admit anyway (flagged) after waiting this long for the IO threshold')
+    ap.add_argument('--cold-hold-max-s', type=float, default=60, help='release a cold slot after this long even if up has not returned')
+    ap.add_argument('--gate-down', action='store_true', help='with --cold-max: teardowns (down) take a cold slot too')
+    ap.add_argument('--order', choices=('expect', 'flow'), help='queue order: expect = longest expected launch first (default without '
+                    '--cold-max), flow = longest flow first so cold launches overlap flows (default with --cold-max)')
+    ap.add_argument('--order-from', help='with --order flow: a previous run.py result JSON whose per-app flow times set the order')
     a = ap.parse_args()
     if a.gallery:
         CLI['gallery'] = a.gallery
@@ -981,7 +1053,7 @@ def main():
         registry = json.loads(Path(a.apps).read_text())['apps']
         final = {r['app']: r for r in doc['final']}
         meta = {k: doc[k] for k in ('ts', 'host', 'devices', 'wall_s', 'variant', 'recipe', 'apps_per_hour', 'registry', 'cli', 'cli_mode', 'cli_state',
-                                    'fixtures', 'secret_scrub') if k in doc}
+                                    'fixtures', 'secret_scrub', 'scheduler', 'io') if k in doc}
         summary = summarise(list(final.values()), registry)
         write_reports(Path(a.render).parent / meta['ts'], meta['ts'], meta, doc['attempts'], final, registry, summary)
         print(json.dumps(summary))
@@ -1003,10 +1075,24 @@ def main():
     fixture_log = []
     fixtures = start_fixtures(flows, here, fixture_log)
     secrets = fixture_secrets()
+    global GATE
+    GATE = diskaware.ColdGate(a.cold_max, a.io_some_max, a.cold_wait_max_s, a.cold_hold_max_s, gate_down=a.gate_down)
+    order = a.order or ('flow' if GATE.on else 'expect')
     q = queue.Queue()
-    # longest launches first so the tail is short
-    for x in sorted(registry, key=lambda x: -float(flows[x['name']].get('launch', {}).get('expect_s', 60))):
+    if order == 'flow':   # L4-0128: long flows first, so later cold launches overlap earlier apps' flow steps
+        prior = None
+        if a.order_from:
+            try:
+                prior = json.loads(Path(a.order_from).read_text())
+            except (OSError, ValueError):
+                prior = None
+        queued = diskaware.order_apps(registry, flows, prior)
+    else:   # longest launches first so the tail is short
+        queued = sorted(registry, key=lambda x: -float(flows[x['name']].get('launch', {}).get('expect_s', 60)))
+    for x in queued:
         q.put(x)
+    sampler = diskaware.IOSampler(out_dir / 'io.jsonl', GATE)
+    sampler.start()
     rows, final, lock = [], {}, threading.Lock()
     t_start = time.time()
 
@@ -1033,7 +1119,8 @@ def main():
                     rows.append(r)
                     final[app['name']] = r
                 print(json.dumps({x: r.get(x) for x in ('app', 'device', 'attempt', 'launch', 'first_ui_s', 'usable', 'core', 'preview',
-                                                        'steps_ok', 'steps_total', 'faults', 'cpus', 'seconds')} | {'why': reason(r)[:160]}), flush=True)
+                                                        'steps_ok', 'steps_total', 'faults', 'cpus', 'seconds')} |
+                                 {'cold_wait_s': (r.get('cold_gate') or {}).get('cold_wait_s'), 'why': reason(r)[:160]}), flush=True)
                 if r.get('launch') in ('ui', 'no-ui'):
                     break
 
@@ -1051,12 +1138,17 @@ def main():
             except OSError:
                 pass
         stop_fixtures(fixture_log)
+        io_summary = sampler.stop()
     wall = time.time() - t_start
     recipes = sorted({r.get('recipe') for r in rows if r.get('recipe')})
     meta = {'ts': ts, 'host': os.uname().nodename, 'devices': a.devices, 'wall_s': round(wall, 1), 'variant': variant,
             'cli': CLI['path'], 'cli_mode': CLI['mode'] or 'lab', 'cli_state': CLI['state'],
             'recipe': ','.join(recipes) or None, 'apps_per_hour': round(len(final) / (wall / 3600), 1) if wall else None,
-            'registry': str(Path(a.apps).resolve()), 'fixtures': fixture_log, 'variant_dropped': variant_dropped, 'apps_missing': [x['name'] for x in registry if x.get('app_missing')]}
+            'registry': str(Path(a.apps).resolve()), 'fixtures': fixture_log, 'variant_dropped': variant_dropped, 'apps_missing': [x['name'] for x in registry if x.get('app_missing')],
+            'scheduler': {'order': order, 'queue': [x['name'] for x in queued], 'cold_max': a.cold_max, 'io_some_max': a.io_some_max,
+                          'cold_wait_max_s': a.cold_wait_max_s, 'cold_hold_max_s': a.cold_hold_max_s, 'gate_down': a.gate_down,
+                          'cold_events': [list(e) for e in GATE.events]},
+            'io': io_summary}
     if secrets:   # L4-0107: redact any fixture value from this run's outputs and the apps' own logs (counted, never shown)
         meta['secret_scrub'] = {'results_files': scrub_secrets([out_dir], secrets),
                                 'app_logs_files': scrub_secrets([r[k] for r in rows for k in ('app_run', 'run') if r.get(k) and any(

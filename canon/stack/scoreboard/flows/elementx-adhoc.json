@@ -1,0 +1,132 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Sign in manually",
+   "Create account",
+   "Continue",
+   "Sign in with QR code"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 32: usable (past the PIN lock: the ad-hoc keychain-access-groups work on Frostline); steps 1-4 validated live; step 5 stops at the OAuth sheet (SafariViewService). Later steps unvalidated. The Mac simulator refuses to launch this build, so there is no Mac run of the flow.",
+  "why": "sign in to the local Matrix server (fixture `conduwuit`: https://localhost:8448, lab CA trusted for the run) -> create a room -> send a message -> it appears in the timeline and on the server",
+  "steps": [
+   {
+    "tap_label": "Sign in manually",
+    "until": "Account provider",
+    "until_wait": 15
+   },
+   {
+    "tap_label": "matrix.org",
+    "wait": 10,
+    "note": "the account-provider field, prefilled with matrix.org (lab 4 turn 32, MEASURED)"
+   },
+   {
+    "key": "backspace",
+    "count": 24
+   },
+   {
+    "type": "https://localhost:8448"
+   },
+   {
+    "tap_label": "Continue",
+    "until": "Password",
+    "until_wait": 30,
+    "note": "lab 4 turn 32 (MEASURED): the app reaches the fixture (TLS to the lab CA ok) and selects it, but continuwuity 26.9.1 advertises its own OAuth 2.0 issuer, so Element X takes the OAuth authorization-code path and asks FrontBoard to open com.apple.SafariViewService, which Frostline cannot open yet (the Mastodon and Ice Cubes blocker). The flow stops here until that, or a fixture without the OAuth issuer."
+   },
+   {
+    "type": {
+     "secret": "conduwuit.username"
+    },
+    "focus": "Username",
+    "no_verify": true
+   },
+   {
+    "tap_label": "Password",
+    "index": 0
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": {
+     "secret": "conduwuit.password"
+    },
+    "no_verify": true
+   },
+   {
+    "tap_label": "Continue",
+    "wait": 20
+   },
+   {
+    "tap_any": [
+     "Skip",
+     "Not now",
+     "Maybe later",
+     "Continue"
+    ],
+    "repeat": 3,
+    "wait": 20,
+    "optional": true
+   },
+   {
+    "tap_label": "Start chat",
+    "contains": true,
+    "until": "New room",
+    "until_wait": 15
+   },
+   {
+    "tap_label": "New room",
+    "until": "Room name",
+    "until_wait": 10,
+    "contains": true
+   },
+   {
+    "type": "Frostline fixture room",
+    "focus": "Room name",
+    "no_verify": true
+   },
+   {
+    "tap_label": "Create",
+    "wait": 15
+   },
+   {
+    "type": "Frostline fixture message",
+    "no_verify": true
+   },
+   {
+    "tap_label": "Send",
+    "wait": 5
+   },
+   {
+    "expect": "Frostline fixture message",
+    "wait": 15
+   },
+   {
+    "screenshot": "room"
+   },
+   {
+    "fixture_cmd": "conduwuit",
+    "args": [
+     "has-message",
+     "Frostline fixture message"
+    ]
+   }
+  ]
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/conduwuit/backend.py",
+   "name": "conduwuit",
+   "timeout_s": 180
+  }
+ ]
+}
