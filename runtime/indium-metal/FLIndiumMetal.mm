@@ -1,0 +1,1211 @@
+// FLIndiumMetal: an app-scoped Metal device for Frostline over upstream Indium (0BSD) and Mesa lavapipe (MIT).
+// lab 3 v41 (patch 0244), successor of the 0235 CPU prototype (FLSoftMetal.m), whose activation, selector reporter
+// and CAMetalLayer presentation it keeps.
+//
+// * MTLCreateSystemDefaultDevice() / MTLCopyAllDevices() return this device in app images (not /System, /usr/lib)
+//   when the simulator's own driver yields none. Apple's Metal.framework stays loaded and keeps serving the runtime.
+// * The ObjC objects are thin: they read Apple's own descriptor objects through public properties and forward to
+//   Indium's C++ runtime, whose API mirrors Metal (enum values are Metal's own, so they cast directly).
+// * Presentation: CAMetalLayer -nextDrawable is swizzled only for this device; a presented drawable is read back
+//   once its last writer completed and shown as a CGImage on a private sublayer (0235's path).
+//   FlutterMetalLayer (IOSurface front buffers) is turned off for this device so Flutter takes the CAMetalLayer path.
+// * Every protocol selector that is not implemented answers 0/nil and is logged once (missing-API log);
+//   FROSTLINE_INDIUM_TRACE=1 also logs the first call of every implemented selector (the coverage trace).
+// Own code; no third-party or Apple source. FROSTLINE_INDIUM_METAL=0 disables everything.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/nlist.h>
+#include <sys/mman.h>
+#include <atomic>
+#include <string.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <stdarg.h>
+#include <thread>
+#include <mutex>
+#include <unordered_map>
+#include <indium/indium.hpp>
+
+#define FLLOG(...) do { fprintf(stderr, "FLIndiumMetal: " __VA_ARGS__); fputc('\n', stderr); } while (0)
+
+static int fl_scope_all = 0, fl_trace = 0, fl_syslog_copy = 0;
+static std::atomic<long> fl_draws{0}, fl_frames{0}, fl_cb_n{0};
+static std::atomic<double> fl_cb_ms{0};
+static double fl_now_ms(void) { return CACurrentMediaTime() * 1000.0; }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Selector reporter (0235) plus the implemented-selector trace.
+static NSMutableSet *fl_logged;
+static void fl_note(const char *kind, Class c, SEL s) {
+    NSString *key = [NSString stringWithFormat:@"%s -[%@ %@]", kind, NSStringFromClass(c), NSStringFromSelector(s)];
+    @synchronized ([NSObject class]) {
+        if (!fl_logged) fl_logged = [NSMutableSet set];
+        if ([fl_logged containsObject:key]) return;
+        [fl_logged addObject:key];
+    }
+    FLLOG("%s", key.UTF8String);
+}
+#define FLHIT() do { if (fl_trace) fl_note("called", [self class], _cmd); } while (0)
+
+static struct objc_method_description fl_find_desc(Protocol *p, SEL s, int depth) {
+    struct objc_method_description d = {0};
+    if (!p || depth > 8) return d;
+    for (int req = 1; req >= 0; req--)
+        for (int inst = 1; inst >= 0; inst--) { d = protocol_getMethodDescription(p, s, req, inst); if (d.name) return d; }
+    unsigned n = 0; Protocol * __unsafe_unretained *ps = protocol_copyProtocolList(p, &n);
+    for (unsigned i = 0; i < n && !d.name; i++) d = fl_find_desc(ps[i], s, depth + 1);
+    free(ps);
+    return d;
+}
+
+@interface FLIObject : NSObject
+@property (copy) NSString *label;
+@end
+@implementation FLIObject
++ (Protocol *)fl_protocol { return nil; }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)s {
+    NSMethodSignature *m = [super methodSignatureForSelector:s];
+    if (m) return m;
+    struct objc_method_description d = fl_find_desc([[self class] fl_protocol], s, 0);
+    if (!d.types) d = fl_find_desc(@protocol(MTLResource), s, 0);
+    if (!d.types) return [NSMethodSignature signatureWithObjCTypes:"@@:"];
+    return [NSMethodSignature signatureWithObjCTypes:d.types];
+}
+- (void)forwardInvocation:(NSInvocation *)inv {
+    fl_note("unimplemented->0", [self class], inv.selector);
+    NSUInteger n = inv.methodSignature.methodReturnLength;
+    if (n) { void *z = calloc(1, n); [inv setReturnValue:z]; free(z); }
+}
+@end
+
+// ---------------------------------------------------------------------------------------------------------------
+@class FLIDevice, FLICommandBuffer;
+static std::shared_ptr<Indium::Device> fl_idev;
+// Indium is driven from several app threads (Impeller compiles pipelines on workers while the raster thread submits);
+// object creation and submission are serialised here (a lavapipe fault without it, lab 3 v41 ls10).
+static std::recursive_mutex fl_gpu_lock;
+#define FLLOCK std::lock_guard<std::recursive_mutex> fl_guard(fl_gpu_lock)
+static FLIDevice *fl_shared;
+static const void *kFLPoolKey = &kFLPoolKey, *kFLTexKey = &kFLTexKey, *kFLIdKey = &kFLIdKey;
+
+template <typename T, typename M> static T fl_cast(M v) { return static_cast<T>(static_cast<size_t>(v)); }
+
+static Indium::ResourceOptions fl_res_options(MTLResourceOptions o) {
+    size_t storage = (o & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift;
+    if (storage == 1 /* managed */) storage = MTLStorageModeShared;
+    if (storage == MTLStorageModeMemoryless) storage = MTLStorageModePrivate;
+    return static_cast<Indium::ResourceOptions>((o & MTLResourceCPUCacheModeMask) | (storage << 4));
+}
+
+static NSError *fl_err(NSInteger code, NSString *what) {
+    return [NSError errorWithDomain:MTLLibraryErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: what}];
+}
+
+// Buffers ---------------------------------------------------------------------------------------------------------
+@interface FLIBuffer : FLIObject <MTLBuffer>
+@end
+@implementation FLIBuffer {
+    @public std::shared_ptr<Indium::Buffer> _b; NSUInteger _length; MTLResourceOptions _options; void *_noCopy; void (^_dealloc)(void *, NSUInteger);
+}
++ (Protocol *)fl_protocol { return @protocol(MTLBuffer); }
+- (void)dealloc { if (_dealloc) _dealloc(_noCopy, _length); }
+- (void *)contents { FLHIT(); return _b->contents(); }
+- (NSUInteger)length { return _length; }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (MTLResourceOptions)resourceOptions { return _options; }
+- (MTLStorageMode)storageMode { return (MTLStorageMode)((_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift); }
+- (MTLCPUCacheMode)cpuCacheMode { return (MTLCPUCacheMode)(_options & MTLResourceCPUCacheModeMask); }
+- (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeTracked; }
+- (NSUInteger)allocatedSize { return _length; }
+- (uint64_t)gpuAddress { return _b->gpuAddress(); }
+- (void)didModifyRange:(NSRange)r { FLHIT(); _b->didModifyRange({r.location, r.length}); }
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
+- (BOOL)isAliasable { return NO; }
+- (id<MTLHeap>)heap { return nil; }
+- (NSUInteger)heapOffset { return 0; }
+- (void)makeAliasable {}
+- (void)addDebugMarker:(NSString *)marker range:(NSRange)range {}
+- (void)removeAllDebugMarkers {}
+@end
+
+// Textures --------------------------------------------------------------------------------------------------------
+static NSUInteger fl_bpp(MTLPixelFormat f) {
+    switch (f) {
+        case MTLPixelFormatA8Unorm: case MTLPixelFormatR8Unorm: case MTLPixelFormatR8Unorm_sRGB: case MTLPixelFormatR8Snorm:
+        case MTLPixelFormatR8Uint: case MTLPixelFormatR8Sint: case MTLPixelFormatStencil8: return 1;
+        case MTLPixelFormatR16Unorm: case MTLPixelFormatR16Snorm: case MTLPixelFormatR16Uint: case MTLPixelFormatR16Sint:
+        case MTLPixelFormatR16Float: case MTLPixelFormatRG8Unorm: case MTLPixelFormatRG8Unorm_sRGB: case MTLPixelFormatRG8Snorm:
+        case MTLPixelFormatRG8Uint: case MTLPixelFormatRG8Sint: case MTLPixelFormatDepth16Unorm: return 2;
+        case MTLPixelFormatRGBA16Float: case MTLPixelFormatRGBA16Unorm: case MTLPixelFormatRG32Float: case MTLPixelFormatDepth32Float_Stencil8: return 8;
+        case MTLPixelFormatRGBA32Float: return 16;
+        default: return 4;
+    }
+}
+
+@interface FLITexture : FLIObject <MTLTexture>
+@end
+@implementation FLITexture {
+    @public std::shared_ptr<Indium::Texture> _t; MTLTextureType _type; MTLPixelFormat _fmt; NSUInteger _w, _h, _d, _mips, _array, _samples;
+    MTLTextureUsage _usage; MTLStorageMode _storage; BOOL _framebufferOnly; FLITexture *_parent; IOSurfaceRef _surface;
+    FLICommandBuffer *_lastWriter;
+}
++ (Protocol *)fl_protocol { return @protocol(MTLTexture); }
+- (void)dealloc { if (_surface) CFRelease(_surface); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (NSUInteger)width { return _w; }
+- (NSUInteger)height { return _h; }
+- (NSUInteger)depth { return _d; }
+- (NSUInteger)arrayLength { return _array; }
+- (NSUInteger)mipmapLevelCount { return _mips; }
+- (NSUInteger)sampleCount { return _samples; }
+- (MTLPixelFormat)pixelFormat { return _fmt; }
+- (MTLTextureType)textureType { return _type; }
+- (MTLTextureUsage)usage { return _usage; }
+- (MTLStorageMode)storageMode { return _storage; }
+- (MTLCPUCacheMode)cpuCacheMode { return MTLCPUCacheModeDefaultCache; }
+- (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeTracked; }
+- (MTLResourceOptions)resourceOptions { return (MTLResourceOptions)(_storage << MTLResourceStorageModeShift); }
+- (NSUInteger)allocatedSize { return _w * _h * _d * _array * fl_bpp(_fmt); }
+- (BOOL)isFramebufferOnly { return _framebufferOnly; }
+- (BOOL)allowGPUOptimizedContents { return YES; }
+- (BOOL)isShareable { return NO; }
+- (BOOL)isSparse { return NO; }
+- (BOOL)isAliasable { return NO; }
+- (id<MTLTexture>)parentTexture { return _parent; }
+- (id<MTLTexture>)rootResource { return _parent; }
+- (id<MTLBuffer>)buffer { return nil; }
+- (NSUInteger)bufferBytesPerRow { return 0; }
+- (IOSurfaceRef)iosurface { return _surface; }
+- (NSUInteger)iosurfacePlane { return 0; }
+- (MTLTextureSwizzleChannels)swizzle { return MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue, MTLTextureSwizzleAlpha); }
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
+- (void)makeAliasable {}
+- (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)src
+          bytesPerRow:(NSUInteger)bpr bytesPerImage:(NSUInteger)bpi {
+    FLHIT();
+    Indium::Region ir { { r.origin.x, r.origin.y, r.origin.z }, { r.size.width, r.size.height, r.size.depth } };
+    if (_storage == MTLStorageModeShared && !_parent) {
+        try { _t->replaceRegion(ir, level, slice, src, bpr, bpi ? bpi : bpr * r.size.height); return; }
+        catch (const std::exception& e) { FLLOG("replaceRegion: %s; uploading through a blit", e.what()); }
+    }
+    // private storage: stage through a shared buffer and a blit (synchronous, like Metal's replaceRegion)
+    FLLOCK;
+    size_t image = bpi ? bpi : bpr * r.size.height, total = image * r.size.depth;
+    auto staging = fl_idev->newBuffer(src, total, Indium::ResourceOptions::StorageModeShared);
+    static std::shared_ptr<Indium::CommandQueue> q = fl_idev->newCommandQueue();
+    auto cb = q->commandBuffer(); auto bl = cb->blitCommandEncoder();
+    bl->copy(staging, 0, bpr, image, Indium::Size { r.size.width, r.size.height, r.size.depth }, _t, slice, level, ir.origin);
+    bl->endEncoding(); cb->commit(); cb->waitUntilCompleted();
+}
+- (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level withBytes:(const void *)src bytesPerRow:(NSUInteger)bpr {
+    [self replaceRegion:r mipmapLevel:level slice:0 withBytes:src bytesPerRow:bpr bytesPerImage:bpr * r.size.height];
+}
+- (void)getBytes:(void *)dst bytesPerRow:(NSUInteger)bpr bytesPerImage:(NSUInteger)bpi fromRegion:(MTLRegion)r
+     mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice {
+    FLHIT();
+    Indium::Region ir { { r.origin.x, r.origin.y, r.origin.z }, { r.size.width, r.size.height, r.size.depth } };
+    try { _t->getBytes(ir, level, slice, dst, bpr, bpi ? bpi : bpr * r.size.height); }
+    catch (const std::exception& e) { FLLOG("getBytes: %s", e.what()); }
+}
+- (void)getBytes:(void *)dst bytesPerRow:(NSUInteger)bpr fromRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level {
+    [self getBytes:dst bytesPerRow:bpr bytesPerImage:bpr * r.size.height fromRegion:r mipmapLevel:level slice:0];
+}
+- (FLITexture *)fl_view:(std::shared_ptr<Indium::Texture>)v format:(MTLPixelFormat)f type:(MTLTextureType)type {
+    FLITexture *t = [FLITexture new];
+    t->_t = v; t->_type = type; t->_fmt = f; t->_w = _w; t->_h = _h; t->_d = _d; t->_mips = _mips; t->_array = _array;
+    t->_samples = _samples; t->_usage = _usage; t->_storage = _storage; t->_parent = self;
+    return t;
+}
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)f {
+    FLHIT();
+    try { return [self fl_view:_t->newTextureView(fl_cast<Indium::PixelFormat>(f)) format:f type:_type]; }
+    catch (const std::exception& e) { FLLOG("texture view: %s", e.what()); return nil; }
+}
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)f textureType:(MTLTextureType)type levels:(NSRange)levels slices:(NSRange)slices {
+    FLHIT();
+    try { return [self fl_view:_t->newTextureView(fl_cast<Indium::PixelFormat>(f), fl_cast<Indium::TextureType>(type), { levels.location, levels.length }, { slices.location, slices.length }) format:f type:type]; }
+    catch (const std::exception& e) { FLLOG("texture view: %s", e.what()); return nil; }
+}
+@end
+
+static FLITexture *fl_new_texture(MTLTextureDescriptor *d) {
+    Indium::TextureDescriptor td {};
+    td.textureType = fl_cast<Indium::TextureType>(d.textureType);
+    td.pixelFormat = fl_cast<Indium::PixelFormat>(d.pixelFormat);
+    // Vulkan has no A8 format (lavapipe lacks VK_FORMAT_A8_UNORM_KHR): store R8 (same 1-byte texel, so uploads and
+    // blits are unchanged) and read it as Metal reads A8, (0, 0, 0, r). Impeller's glyph atlas is A8.
+    if (d.pixelFormat == MTLPixelFormatA8Unorm) {
+        td.pixelFormat = Indium::PixelFormat::R8Unorm;
+        td.swizzle = { Indium::TextureSwizzle::Zero, Indium::TextureSwizzle::Zero, Indium::TextureSwizzle::Zero, Indium::TextureSwizzle::Red };
+    }
+    td.width = d.width; td.height = MAX(d.height, 1); td.depth = MAX(d.depth, 1);
+    td.mipmapLevelCount = MAX(d.mipmapLevelCount, 1); td.sampleCount = MAX(d.sampleCount, 1); td.arrayLength = MAX(d.arrayLength, 1);
+    MTLStorageMode sm = d.storageMode;
+    // Indium: multisample textures must be private; memoryless is private storage here
+    if (sm == MTLStorageModeMemoryless || td.sampleCount > 1) sm = MTLStorageModePrivate;
+    if ((NSUInteger)sm == 1 /* managed */) sm = MTLStorageModeShared;
+    td.resourceOptions = static_cast<Indium::ResourceOptions>((size_t)sm << 4);
+    MTLTextureUsage u = d.usage;
+    if (u == MTLTextureUsageUnknown) u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+    td.usage = static_cast<Indium::TextureUsage>(u & (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView));
+    FLITexture *t = [FLITexture new];
+    try { FLLOCK; t->_t = fl_idev->newTexture(td); }
+    catch (const std::exception& e) {
+        FLLOG("newTexture fmt=%lu %lux%lu samples=%lu usage=%lu storage=%lu: %s", (unsigned long)d.pixelFormat, (unsigned long)d.width,
+              (unsigned long)d.height, (unsigned long)td.sampleCount, (unsigned long)u, (unsigned long)sm, e.what());
+        return nil;
+    }
+    if (!t->_t) return nil;
+    t->_type = d.textureType; t->_fmt = d.pixelFormat; t->_w = td.width; t->_h = td.height; t->_d = td.depth; t->_mips = td.mipmapLevelCount;
+    t->_array = td.arrayLength; t->_samples = td.sampleCount; t->_usage = d.usage; t->_storage = d.storageMode;
+    return t;
+}
+
+// Samplers, depth/stencil, functions, pipelines -----------------------------------------------------------------
+@interface FLISampler : FLIObject <MTLSamplerState>
+@end
+@implementation FLISampler { @public std::shared_ptr<Indium::SamplerState> _s; }
++ (Protocol *)fl_protocol { return @protocol(MTLSamplerState); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+@end
+
+@interface FLIDepthStencil : FLIObject <MTLDepthStencilState>
+@end
+@implementation FLIDepthStencil { @public std::shared_ptr<Indium::DepthStencilState> _s; }
++ (Protocol *)fl_protocol { return @protocol(MTLDepthStencilState); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+@end
+
+@interface FLIFunction : FLIObject <MTLFunction>
+@end
+@implementation FLIFunction { @public std::shared_ptr<Indium::Function> _f; NSString *_name; MTLFunctionType _type; }
++ (Protocol *)fl_protocol { return @protocol(MTLFunction); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (NSString *)name { return _name; }
+- (MTLFunctionType)functionType { return _type; }
+- (MTLFunctionOptions)options { return MTLFunctionOptionNone; }
+- (NSDictionary *)functionConstantsDictionary { return @{}; }
+- (NSArray *)vertexAttributes { return @[]; }
+- (NSArray *)stageInputAttributes { return @[]; }
+- (NSInteger)patchControlPointCount { return 0; }
+- (MTLPatchType)patchType { return MTLPatchTypeNone; }
+@end
+
+// MTLFunctionConstantValues has no public getters: record what the app sets (calls Apple's implementation too).
+static const void *kFLConstKey = &kFLConstKey;
+static NSUInteger fl_data_type_size(MTLDataType t) {
+    switch (t) {
+        case MTLDataTypeBool: case MTLDataTypeChar: case MTLDataTypeUChar: return 1;
+        case MTLDataTypeShort: case MTLDataTypeUShort: case MTLDataTypeHalf: case MTLDataTypeBool2: return 2;
+        case MTLDataTypeHalf2: case MTLDataTypeShort2: case MTLDataTypeUShort2: case MTLDataTypeBool4: return 4;
+        case MTLDataTypeHalf3: case MTLDataTypeShort3: case MTLDataTypeUShort3: return 6;
+        case MTLDataTypeFloat2: case MTLDataTypeInt2: case MTLDataTypeUInt2: case MTLDataTypeHalf4: case MTLDataTypeShort4: case MTLDataTypeUShort4: return 8;
+        case MTLDataTypeFloat3: case MTLDataTypeInt3: case MTLDataTypeUInt3: return 12;
+        case MTLDataTypeFloat4: case MTLDataTypeInt4: case MTLDataTypeUInt4: return 16;
+        default: return 4;
+    }
+}
+static NSMutableArray *fl_consts(id values) {
+    NSMutableArray *a = objc_getAssociatedObject(values, kFLConstKey);
+    if (!a) { a = [NSMutableArray array]; objc_setAssociatedObject(values, kFLConstKey, a, OBJC_ASSOCIATION_RETAIN); }
+    return a;
+}
+static void (*fl_fcv_index)(id, SEL, const void *, MTLDataType, NSUInteger);
+static void (*fl_fcv_name)(id, SEL, const void *, MTLDataType, NSString *);
+static void (*fl_fcv_range)(id, SEL, const void *, MTLDataType, NSRange);
+static void fl_fcv_set_index(id self, SEL _cmd, const void *v, MTLDataType t, NSUInteger i) {
+    @synchronized (self) { [fl_consts(self) addObject:@[@(i), @"", [NSData dataWithBytes:v length:fl_data_type_size(t)]]]; }
+    fl_fcv_index(self, _cmd, v, t, i);
+}
+static void fl_fcv_set_name(id self, SEL _cmd, const void *v, MTLDataType t, NSString *n) {
+    @synchronized (self) { [fl_consts(self) addObject:@[@(NSNotFound), n ?: @"", [NSData dataWithBytes:v length:fl_data_type_size(t)]]]; }
+    fl_fcv_name(self, _cmd, v, t, n);
+}
+static void fl_fcv_set_range(id self, SEL _cmd, const void *v, MTLDataType t, NSRange r) {
+    NSUInteger sz = fl_data_type_size(t);
+    @synchronized (self) { for (NSUInteger k = 0; k < r.length; k++) [fl_consts(self) addObject:@[@(r.location + k), @"", [NSData dataWithBytes:(const uint8_t *)v + k * sz length:sz]]]; }
+    fl_fcv_range(self, _cmd, v, t, r);
+}
+static void fl_record_constants(void) {
+    Class c = [[MTLFunctionConstantValues new] class];   // the concrete class of the cluster
+    FLLOG("recording function constants on %s", class_getName(c));
+    Method a = class_getInstanceMethod(c, @selector(setConstantValue:type:atIndex:)); if (a) fl_fcv_index = (void (*)(id, SEL, const void *, MTLDataType, NSUInteger))method_setImplementation(a, (IMP)fl_fcv_set_index);
+    Method b = class_getInstanceMethod(c, @selector(setConstantValue:type:withName:)); if (b) fl_fcv_name = (void (*)(id, SEL, const void *, MTLDataType, NSString *))method_setImplementation(b, (IMP)fl_fcv_set_name);
+    Method d = class_getInstanceMethod(c, @selector(setConstantValues:type:withRange:)); if (d) fl_fcv_range = (void (*)(id, SEL, const void *, MTLDataType, NSRange))method_setImplementation(d, (IMP)fl_fcv_set_range);
+}
+
+@interface FLILibrary : FLIObject <MTLLibrary>
+@end
+@implementation FLILibrary { @public std::shared_ptr<Indium::Library> _l; NSArray<NSString *> *_names; NSMutableDictionary *_specialised; }
++ (Protocol *)fl_protocol { return @protocol(MTLLibrary); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (NSArray<NSString *> *)functionNames { FLHIT(); return _names; }
+- (MTLLibraryType)type { return MTLLibraryTypeExecutable; }
+- (NSString *)installName { return nil; }
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name {
+    FLHIT();
+    std::shared_ptr<Indium::Function> f;
+    try { f = _l->newFunction(name.UTF8String); } catch (const std::exception& e) { FLLOG("newFunction %s: %s", name.UTF8String, e.what()); }
+    if (!f) { if (fl_trace) FLLOG("newFunctionWithName:%s -> nil (absent or not translated)", name.UTF8String); return nil; }
+    FLIFunction *fn = [FLIFunction new]; fn->_f = f; fn->_name = [name copy];
+    switch (f->functionType()) {
+        case Indium::FunctionType::Vertex: fn->_type = MTLFunctionTypeVertex; break;
+        case Indium::FunctionType::Fragment: fn->_type = MTLFunctionTypeFragment; break;
+        default: fn->_type = MTLFunctionTypeKernel; break;
+    }
+    return fn;
+}
+- (FLIFunction *)fl_wrap:(std::shared_ptr<Indium::Function>)f name:(NSString *)name {
+    FLIFunction *fn = [FLIFunction new]; fn->_f = f; fn->_name = [name copy];
+    switch (f->functionType()) {
+        case Indium::FunctionType::Vertex: fn->_type = MTLFunctionTypeVertex; break;
+        case Indium::FunctionType::Fragment: fn->_type = MTLFunctionTypeFragment; break;
+        default: fn->_type = MTLFunctionTypeKernel; break;
+    }
+    return fn;
+}
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)v error:(NSError **)e {
+    FLHIT();
+    NSArray *consts = nil; if (v) @synchronized (v) { consts = [objc_getAssociatedObject(v, kFLConstKey) copy]; }
+    id<MTLFunction> f = nil;
+    if (consts.count) {
+        std::vector<Indium::FunctionConstantValue> values;
+        NSMutableString *key = [NSMutableString stringWithString:name];
+        for (NSArray *c in consts) {
+            Indium::FunctionConstantValue cv; NSUInteger i = [c[0] unsignedIntegerValue]; NSData *d = c[2];
+            cv.index = i == NSNotFound ? SIZE_MAX : i; cv.name = [c[1] UTF8String]; cv.bytes.assign((const uint8_t *)d.bytes, (const uint8_t *)d.bytes + d.length);
+            values.push_back(cv); [key appendFormat:@"|%lu:%@:%@", (unsigned long)i, c[1], d];
+        }
+        @synchronized (self) { if (!_specialised) _specialised = [NSMutableDictionary dictionary]; f = _specialised[key]; }
+        if (!f) {
+            std::shared_ptr<Indium::Function> sf; double t0 = fl_now_ms();
+            try { FLLOCK; sf = _l->newFunction(name.UTF8String, values); } catch (const std::exception& ex) { FLLOG("specialise %s: %s", name.UTF8String, ex.what()); }
+            if (sf) { f = [self fl_wrap:sf name:name]; @synchronized (self) { _specialised[key] = f; } }
+            if (fl_trace) FLLOG("specialised %s with %lu constants: %s (%.0f ms)", name.UTF8String, (unsigned long)consts.count, sf ? "ok" : "nil", fl_now_ms() - t0);
+        }
+    } else {
+        f = [self newFunctionWithName:name];
+    }
+    if (!f && e) *e = fl_err(MTLLibraryErrorFunctionNotFound, [NSString stringWithFormat:@"function %@ was not translated", name]);
+    return f;
+}
+- (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)v completionHandler:(void (^)(id<MTLFunction>, NSError *))h {
+    NSError *e = nil; id<MTLFunction> f = [self newFunctionWithName:name constantValues:v error:&e]; h(f, e);
+}
+- (id<MTLFunction>)newFunctionWithDescriptor:(MTLFunctionDescriptor *)d error:(NSError **)e {
+    FLHIT();
+    return [self newFunctionWithName:d.name constantValues:d.constantValues error:e];
+}
+- (void)newFunctionWithDescriptor:(MTLFunctionDescriptor *)d completionHandler:(void (^)(id<MTLFunction>, NSError *))h {
+    NSError *e = nil; id<MTLFunction> f = [self newFunctionWithDescriptor:d error:&e]; h(f, e);
+}
+@end
+
+@interface FLIRenderPipeline : FLIObject <MTLRenderPipelineState>
+@end
+@implementation FLIRenderPipeline { @public std::shared_ptr<Indium::RenderPipelineState> _p; NSString *_names; }
++ (Protocol *)fl_protocol { return @protocol(MTLRenderPipelineState); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (MTLResourceID)gpuResourceID { return (MTLResourceID){ (uint64_t)(uintptr_t)_p.get() }; }
+- (BOOL)supportIndirectCommandBuffers { return NO; }
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return 256; }
+@end
+
+@interface FLIComputePipeline : FLIObject <MTLComputePipelineState>
+@end
+@implementation FLIComputePipeline { @public std::shared_ptr<Indium::ComputePipelineState> _p; }
++ (Protocol *)fl_protocol { return @protocol(MTLComputePipelineState); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return 256; }
+- (NSUInteger)threadExecutionWidth { return 32; }
+- (NSUInteger)staticThreadgroupMemoryLength { return 0; }
+@end
+
+// Command buffers and encoders ---------------------------------------------------------------------------------
+@interface FLICommandBuffer : FLIObject <MTLCommandBuffer>
+- (void)fl_wait;
+- (void)fl_retain:(id)o;
+@end
+// Metal command buffers retain the resources their commands reference until they complete (Impeller frees
+// textures and buffers right after commit). Encoders record what they touch into their command buffer.
+#define REF(o) do { id fl_o = (o); if (fl_o) [_cb fl_retain:fl_o]; } while (0)
+
+static std::shared_ptr<Indium::Texture> T(id<MTLTexture> t) { return t ? ((FLITexture *)t)->_t : nullptr; }
+static std::shared_ptr<Indium::Buffer> B(id<MTLBuffer> b) { return b ? ((FLIBuffer *)b)->_b : nullptr; }
+static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s ? ((FLISampler *)s)->_s : nullptr; }
+
+@interface FLIRenderEncoder : FLIObject <MTLRenderCommandEncoder>
+@end
+@implementation FLIRenderEncoder { @public std::shared_ptr<Indium::RenderCommandEncoder> _e; __unsafe_unretained FLICommandBuffer *_cb; NSMutableOrderedSet *_used; }
++ (Protocol *)fl_protocol { return @protocol(MTLRenderCommandEncoder); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (void)endEncoding {
+    FLHIT();
+    static std::atomic<long> n{0};
+    if (fl_trace && ++n <= 40) FLLOG("render pass #%ld pipelines=[%s]", n.load(), [[_used.array componentsJoinedByString:@","] UTF8String] ?: "");
+    _e->endEncoding();
+    if (fl_trace && getenv("FROSTLINE_INDIUM_SYNC")) fflush(stderr);
+}
+- (void)pushDebugGroup:(NSString *)s {}
+- (void)popDebugGroup {}
+- (void)insertDebugSignpost:(NSString *)s {}
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)s {
+    FLHIT(); if (fl_trace) { if (!_used) _used = [NSMutableOrderedSet orderedSet]; [_used addObject:((FLIRenderPipeline *)s)->_names ?: @"?"]; }
+    REF(s); _e->setRenderPipelineState(((FLIRenderPipeline *)s)->_p);
+}
+- (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); REF(b); _e->setVertexBuffer(B(b), o, i); }
+- (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); REF(b); _e->setFragmentBuffer(B(b), o, i); }
+- (void)setVertexBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); _e->setVertexBufferOffset(o, i); }
+- (void)setFragmentBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); _e->setFragmentBufferOffset(o, i); }
+- (void)setVertexBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT(); _e->setVertexBytes(b, l, i); }
+- (void)setFragmentBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT(); _e->setFragmentBytes(b, l, i); }
+- (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t); _e->setVertexTexture(T(t), i); }
+- (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t); _e->setFragmentTexture(T(t), i); }
+- (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setVertexSamplerState(S(s), i); }
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setFragmentSamplerState(S(s), i); }
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setFragmentSamplerState(S(s), a, b, i); }
+- (void)setViewport:(MTLViewport)v { FLHIT(); _e->setViewport({ v.originX, v.originY, v.width, v.height, v.znear, v.zfar }); }
+- (void)setScissorRect:(MTLScissorRect)r { FLHIT(); Indium::ScissorRect s {}; s.x = r.x; s.y = r.y; s.width = r.width; s.height = r.height; _e->setScissorRect(s); }
+- (void)setCullMode:(MTLCullMode)m { FLHIT(); _e->setCullMode(fl_cast<Indium::CullMode>(m)); }
+- (void)setFrontFacingWinding:(MTLWinding)w { FLHIT(); _e->setFrontFacingWinding(fl_cast<Indium::Winding>(w)); }
+- (void)setTriangleFillMode:(MTLTriangleFillMode)m { FLHIT(); _e->setTriangleFillMode(fl_cast<Indium::TriangleFillMode>(m)); }
+- (void)setDepthClipMode:(MTLDepthClipMode)m { FLHIT(); _e->setDepthClipMode(fl_cast<Indium::DepthClipMode>(m)); }
+- (void)setDepthBias:(float)b slopeScale:(float)s clamp:(float)c { FLHIT(); _e->setDepthBias(b, s, c); }
+- (void)setDepthStencilState:(id<MTLDepthStencilState>)s { FLHIT(); REF(s); _e->setDepthStencilState(s ? ((FLIDepthStencil *)s)->_s : nullptr); }
+- (void)setStencilReferenceValue:(uint32_t)v { FLHIT(); _e->setStencilReferenceValue(v); }
+- (void)setStencilFrontReferenceValue:(uint32_t)f backReferenceValue:(uint32_t)b { FLHIT(); _e->setStencilReferenceValue(f, b); }
+- (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a { FLHIT(); _e->setBlendColor(r, g, b, a); }
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u {}
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)s {}
+- (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c {
+    FLHIT(); fl_draws++; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c);
+}
+- (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n {
+    FLHIT(); fl_draws++; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n);
+}
+- (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n baseInstance:(NSUInteger)bi {
+    FLHIT(); fl_draws++; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n, bi);
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o {
+    FLHIT(); REF(b); fl_draws++; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o);
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o instanceCount:(NSUInteger)n {
+    FLHIT(); REF(b); fl_draws++; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n);
+}
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
+                instanceCount:(NSUInteger)n baseVertex:(NSInteger)bv baseInstance:(NSUInteger)bi {
+    FLHIT(); REF(b); fl_draws++; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n, bv, bi);
+}
+@end
+
+@interface FLIBlitEncoder : FLIObject <MTLBlitCommandEncoder>
+@end
+#define FLBLIT(...) do { static std::atomic<long> bn{0}; if (fl_trace && getenv("FROSTLINE_INDIUM_SYNC") && ++bn <= 12) { FLLOG(__VA_ARGS__); fflush(stderr); } } while (0)
+@implementation FLIBlitEncoder { @public std::shared_ptr<Indium::BlitCommandEncoder> _e; __unsafe_unretained FLICommandBuffer *_cb; }
++ (Protocol *)fl_protocol { return @protocol(MTLBlitCommandEncoder); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (void)endEncoding { FLHIT(); _e->endEncoding(); }
+- (void)pushDebugGroup:(NSString *)s {}
+- (void)popDebugGroup {}
+- (void)insertDebugSignpost:(NSString *)s {}
+- (void)synchronizeResource:(id<MTLResource>)r {}
+- (void)synchronizeTexture:(id<MTLTexture>)t slice:(NSUInteger)s level:(NSUInteger)l {}
+- (void)optimizeContentsForGPUAccess:(id<MTLTexture>)t {}
+- (void)optimizeContentsForGPUAccess:(id<MTLTexture>)t slice:(NSUInteger)s level:(NSUInteger)l {}
+- (void)generateMipmapsForTexture:(id<MTLTexture>)t { FLBLIT("blit %s", sel_getName(_cmd)); FLHIT(); REF(t); _e->generateMipmapsForTexture(T(t)); }
+- (void)fillBuffer:(id<MTLBuffer>)b range:(NSRange)r value:(uint8_t)v { FLBLIT("blit %s", sel_getName(_cmd)); FLHIT(); REF(b); _e->fillBuffer(B(b), { r.location, r.length }, v); }
+- (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)so toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)dof size:(NSUInteger)n {
+    FLHIT(); REF(s); REF(d); _e->copy(B(s), so, B(d), dof, n);
+}
+- (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)so sourceBytesPerRow:(NSUInteger)bpr sourceBytesPerImage:(NSUInteger)bpi
+            sourceSize:(MTLSize)sz toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)o {
+    FLBLIT("blit buf(len=%lu off=%lu bpr=%lu bpi=%lu) -> tex fmt=%lu %lux%lu storage=%lu region %lu,%lu %lux%lu", (unsigned long)s.length, (unsigned long)so, (unsigned long)bpr, (unsigned long)bpi,
+           (unsigned long)d.pixelFormat, (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.storageMode, (unsigned long)o.x, (unsigned long)o.y, (unsigned long)sz.width, (unsigned long)sz.height);
+    FLHIT(); REF(s); REF(d); _e->copy(B(s), so, bpr, bpi ? bpi : bpr * sz.height, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { o.x, o.y, o.z });
+}
+- (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)so sourceBytesPerRow:(NSUInteger)bpr sourceBytesPerImage:(NSUInteger)bpi
+            sourceSize:(MTLSize)sz toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)o options:(MTLBlitOption)opt {
+    FLHIT(); REF(s); REF(d); _e->copy(B(s), so, bpr, bpi ? bpi : bpr * sz.height, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { o.x, o.y, o.z }, fl_cast<Indium::BlitOption>(opt));
+}
+- (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so
+             sourceSize:(MTLSize)sz toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)dof destinationBytesPerRow:(NSUInteger)bpr destinationBytesPerImage:(NSUInteger)bpi {
+    FLHIT(); REF(s); REF(d); FLBLIT("blit tex fmt=%lu -> buffer bpr=%lu", (unsigned long)s.pixelFormat, (unsigned long)bpr); _e->copy(T(s), ss, sl, { so.x, so.y, so.z }, { sz.width, sz.height, sz.depth }, B(d), dof, bpr, bpi ? bpi : bpr * sz.height);
+}
+- (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so
+             sourceSize:(MTLSize)sz toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dorg {
+    FLHIT(); REF(s); REF(d); FLBLIT("blit tex fmt=%lu -> tex fmt=%lu %lux%lu", (unsigned long)s.pixelFormat, (unsigned long)d.pixelFormat, (unsigned long)sz.width, (unsigned long)sz.height); _e->copy(T(s), ss, sl, { so.x, so.y, so.z }, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { dorg.x, dorg.y, dorg.z });
+}
+- (void)copyFromTexture:(id<MTLTexture>)s toTexture:(id<MTLTexture>)d { FLBLIT("blit %s", sel_getName(_cmd)); FLHIT(); REF(s); REF(d); _e->copy(T(s), T(d)); }
+@end
+
+@interface FLIComputeEncoder : FLIObject <MTLComputeCommandEncoder>
+@end
+@implementation FLIComputeEncoder { @public std::shared_ptr<Indium::ComputeCommandEncoder> _e; __unsafe_unretained FLICommandBuffer *_cb; }
++ (Protocol *)fl_protocol { return @protocol(MTLComputeCommandEncoder); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (void)endEncoding { FLHIT(); _e->endEncoding(); }
+- (void)pushDebugGroup:(NSString *)s {}
+- (void)popDebugGroup {}
+- (void)insertDebugSignpost:(NSString *)s {}
+- (MTLDispatchType)dispatchType { return (MTLDispatchType)_e->dispatchType(); }
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)s { FLHIT(); REF(s); _e->setComputePipelineState(((FLIComputePipeline *)s)->_p); }
+- (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); REF(b); _e->setBuffer(B(b), o, i); }
+- (void)setBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); _e->setBufferOffset(o, i); }
+- (void)setBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT(); _e->setBytes(b, l, i); }
+- (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t); _e->setTexture(T(t), i); }
+- (void)setSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setSamplerState(S(s), i); }
+- (void)setThreadgroupMemoryLength:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT(); _e->setThreadgroupMemoryLength(l, i); }
+- (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); _e->dispatchThreadgroups({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
+- (void)dispatchThreads:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); _e->dispatchThreads({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
+- (void)memoryBarrierWithScope:(MTLBarrierScope)s {}
+- (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u {}
+@end
+
+// Drawables -----------------------------------------------------------------------------------------------------
+@interface FLIDrawable : FLIObject <CAMetalDrawable>
+- (void)fl_presentNow;
+@end
+
+static dispatch_queue_t fl_present_queue(void) {
+    static dispatch_queue_t q; static dispatch_once_t once;
+    dispatch_once(&once, ^{ q = dispatch_queue_create("frostline.indium.present", DISPATCH_QUEUE_SERIAL); });
+    return q;
+}
+
+@implementation FLICommandBuffer {
+    @public std::shared_ptr<Indium::CommandBuffer> _cb; id<MTLCommandQueue> _queue; NSMutableArray *_completed, *_scheduled, *_present;
+    MTLCommandBufferStatus _status; BOOL _committed; dispatch_group_t _done; double _commitMs; NSMutableSet *_refs;
+}
+- (void)fl_retain:(id)o { @synchronized (self) { if (!_refs) _refs = [NSMutableSet set]; [_refs addObject:o]; } }
++ (Protocol *)fl_protocol { return @protocol(MTLCommandBuffer); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (id<MTLCommandQueue>)commandQueue { return _queue; }
+- (BOOL)retainedReferences { return YES; }
+- (MTLCommandBufferErrorOption)errorOptions { return MTLCommandBufferErrorOptionNone; }
+- (MTLCommandBufferStatus)status { return _status; }
+- (NSError *)error { return nil; }
+- (id<MTLLogContainer>)logs { return nil; }
+- (CFTimeInterval)kernelStartTime { return 0; }
+- (CFTimeInterval)kernelEndTime { return 0; }
+- (CFTimeInterval)GPUStartTime { return 0; }
+- (CFTimeInterval)GPUEndTime { return 0; }
+- (void)pushDebugGroup:(NSString *)s {}
+- (void)popDebugGroup {}
+- (void)enqueue { if (_status == MTLCommandBufferStatusNotEnqueued) _status = MTLCommandBufferStatusEnqueued; }
+- (void)addScheduledHandler:(MTLCommandBufferHandler)h { FLHIT(); @synchronized (self) { [_scheduled addObject:[h copy]]; } }
+- (void)addCompletedHandler:(MTLCommandBufferHandler)h { FLHIT(); @synchronized (self) { [_completed addObject:[h copy]]; } }
+- (void)presentDrawable:(id<MTLDrawable>)d { FLHIT(); [_present addObject:d]; }
+- (void)presentDrawable:(id<MTLDrawable>)d atTime:(CFTimeInterval)t { [self presentDrawable:d]; }
+- (void)presentDrawable:(id<MTLDrawable>)d afterMinimumDuration:(CFTimeInterval)t { [self presentDrawable:d]; }
+- (void)encodeWaitForEvent:(id<MTLEvent>)e value:(uint64_t)v {}
+- (void)encodeSignalEvent:(id<MTLEvent>)e value:(uint64_t)v {}
+- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)p {
+    FLHIT();
+    Indium::RenderPassDescriptor rp {};
+    int last = -1;
+    for (int i = 0; i < 8; i++) if (p.colorAttachments[i].texture) last = i;
+    for (int i = 0; i <= last; i++) {
+        MTLRenderPassColorAttachmentDescriptor *a = p.colorAttachments[i];
+        Indium::RenderPassColorAttachmentDescriptor c {};
+        c.texture = T(a.texture); c.level = a.level; c.slice = a.slice; c.depthPlane = a.depthPlane;
+        c.resolveTexture = T(a.resolveTexture); c.resolveLevel = a.resolveLevel; c.resolveSlice = a.resolveSlice; c.resolveDepthPlane = a.resolveDepthPlane;
+        c.loadAction = fl_cast<Indium::LoadAction>(a.loadAction); c.storeAction = fl_cast<Indium::StoreAction>(a.storeAction);
+        c.clearColor = Indium::ClearColor(a.clearColor.red, a.clearColor.green, a.clearColor.blue, a.clearColor.alpha);
+        rp.colorAttachments.push_back(c);
+        if (a.texture) ((FLITexture *)a.texture)->_lastWriter = self;
+        if (a.resolveTexture) ((FLITexture *)a.resolveTexture)->_lastWriter = self;
+    }
+    if (p.depthAttachment.texture) {
+        MTLRenderPassDepthAttachmentDescriptor *a = p.depthAttachment; Indium::RenderPassDepthAttachmentDescriptor d {};
+        d.texture = T(a.texture); d.level = a.level; d.slice = a.slice; d.resolveTexture = T(a.resolveTexture);
+        d.loadAction = fl_cast<Indium::LoadAction>(a.loadAction); d.storeAction = fl_cast<Indium::StoreAction>(a.storeAction); d.clearDepth = a.clearDepth;
+        rp.depthAttachment = d;
+    }
+    if (p.stencilAttachment.texture) {
+        MTLRenderPassStencilAttachmentDescriptor *a = p.stencilAttachment; Indium::RenderPassStencilAttachmentDescriptor s {};
+        s.texture = T(a.texture); s.level = a.level; s.slice = a.slice; s.resolveTexture = T(a.resolveTexture);
+        s.loadAction = fl_cast<Indium::LoadAction>(a.loadAction); s.storeAction = fl_cast<Indium::StoreAction>(a.storeAction); s.clearStencil = a.clearStencil;
+        rp.stencilAttachment = s;
+    }
+    rp.renderTargetWidth = p.renderTargetWidth; rp.renderTargetHeight = p.renderTargetHeight; rp.renderTargetArrayLength = p.renderTargetArrayLength;
+    rp.defaultRasterSampleCount = p.defaultRasterSampleCount;
+    FLIRenderEncoder *e = [FLIRenderEncoder new]; e->_cb = self;
+    for (int i = 0; i <= last; i++) { if (p.colorAttachments[i].texture) [self fl_retain:p.colorAttachments[i].texture]; if (p.colorAttachments[i].resolveTexture) [self fl_retain:p.colorAttachments[i].resolveTexture]; }
+    if (p.depthAttachment.texture) [self fl_retain:p.depthAttachment.texture];
+    if (p.stencilAttachment.texture) [self fl_retain:p.stencilAttachment.texture];
+    try { e->_e = _cb->renderCommandEncoder(rp); }
+    catch (const std::exception& ex) { FLLOG("renderCommandEncoder: %s", ex.what()); return nil; }
+    return e;
+}
+- (id<MTLBlitCommandEncoder>)blitCommandEncoder { FLHIT(); FLIBlitEncoder *e = [FLIBlitEncoder new]; e->_cb = self; e->_e = _cb->blitCommandEncoder(); return e; }
+- (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)d { return [self blitCommandEncoder]; }
+- (id<MTLComputeCommandEncoder>)computeCommandEncoder { FLHIT(); FLIComputeEncoder *e = [FLIComputeEncoder new]; e->_cb = self; e->_e = _cb->computeCommandEncoder(); return e; }
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)t {
+    FLHIT(); FLIComputeEncoder *e = [FLIComputeEncoder new]; e->_cb = self; e->_e = _cb->computeCommandEncoder(fl_cast<Indium::DispatchType>(t)); return e;
+}
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)d { return [self computeCommandEncoderWithDispatchType:d.dispatchType]; }
+- (void)fl_finish {
+    static std::atomic<long> done{0}; long dn = ++done;
+    { double d = fl_now_ms() - _commitMs; double cur = fl_cb_ms.load(); while (!fl_cb_ms.compare_exchange_weak(cur, cur + d)) {} fl_cb_n++; }
+    if (dn <= 2 || (fl_trace && (dn & (dn - 1)) == 0)) FLLOG("command buffer completed #%ld (%.1f ms after commit)", dn, fl_now_ms() - _commitMs);
+    _status = MTLCommandBufferStatusCompleted;
+    NSArray *present, *hs;
+    @synchronized (self) { present = [_present copy]; hs = [_completed copy]; [_completed removeAllObjects]; }
+    NSSet *refs; @synchronized (self) { refs = _refs; _refs = nil; }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ (void)refs; });   // released after completion
+    for (id d in present) {
+        if ([d isKindOfClass:[FLIDrawable class]]) dispatch_async(fl_present_queue(), ^{ [(FLIDrawable *)d fl_presentNow]; });
+        else [d present];
+    }
+    for (MTLCommandBufferHandler h in hs) h(self);
+    dispatch_group_leave(_done);
+}
+- (void)commit {
+    FLHIT();
+    @synchronized (self) { if (_committed) return; _committed = YES; }
+    _status = MTLCommandBufferStatusCommitted; _commitMs = fl_now_ms();
+    dispatch_group_enter(_done);
+    NSArray *sched; @synchronized (self) { sched = [_scheduled copy]; }
+    FLICommandBuffer *me = self;   // retained until completion
+    _cb->addCompletedHandler([me](std::shared_ptr<Indium::CommandBuffer>) { [me fl_finish]; });
+    try { FLLOCK; _cb->commit(); }
+    catch (const std::exception& e) { FLLOG("commit: %s", e.what()); [self fl_finish]; return; }
+    _status = MTLCommandBufferStatusScheduled;
+    for (MTLCommandBufferHandler h in sched) h(self);
+    if (fl_trace && getenv("FROSTLINE_INDIUM_SYNC")) { static std::atomic<long> n{0}; long k = ++n; [self fl_wait]; if (k <= 40) FLLOG("command buffer #%ld done (sync)", k); }
+}
+- (void)fl_wait { if (_committed) dispatch_group_wait(_done, DISPATCH_TIME_FOREVER); }
+- (void)waitUntilScheduled { FLHIT(); }
+- (void)waitUntilCompleted { FLHIT(); [self fl_wait]; }
+@end
+
+@interface FLICommandQueue : FLIObject <MTLCommandQueue>
+@end
+@implementation FLICommandQueue { @public std::shared_ptr<Indium::CommandQueue> _q; }
++ (Protocol *)fl_protocol { return @protocol(MTLCommandQueue); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (id<MTLCommandBuffer>)commandBuffer {
+    FLHIT();
+    FLICommandBuffer *c = [FLICommandBuffer new];
+    c->_cb = _q->commandBuffer(); c->_queue = self; c->_completed = [NSMutableArray array]; c->_scheduled = [NSMutableArray array];
+    c->_present = [NSMutableArray array]; c->_done = dispatch_group_create(); c->_status = MTLCommandBufferStatusNotEnqueued;
+    return c;
+}
+- (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences { return [self commandBuffer]; }
+- (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)d { FLHIT(); return [self commandBuffer]; }
+- (void)insertDebugCaptureBoundary {}
+- (void)addResidencySet:(id<MTLResidencySet>)r {}
+- (void)removeResidencySet:(id<MTLResidencySet>)r {}
+@end
+
+@implementation FLIDrawable {
+    @public FLITexture *_texture; __weak CAMetalLayer *_layer; NSUInteger _id; CFTimeInterval _presentedTime;
+    NSMutableArray *_presentedHandlers; dispatch_semaphore_t _pool; BOOL _returned;
+}
++ (Protocol *)fl_protocol { return @protocol(CAMetalDrawable); }
+- (id<MTLTexture>)texture { return _texture; }
+- (CAMetalLayer *)layer { return _layer; }
+- (NSUInteger)drawableID { return _id; }
+- (CFTimeInterval)presentedTime { return _presentedTime; }
+- (void)addPresentedHandler:(MTLDrawablePresentedHandler)h { @synchronized (self) { [_presentedHandlers addObject:[h copy]]; } }
+- (void)fl_return { @synchronized (self) { if (_returned) return; _returned = YES; } dispatch_semaphore_signal(_pool); }
+- (void)dealloc { if (!_returned) dispatch_semaphore_signal(_pool); }
+- (void)fl_presentNow {
+    FLITexture *t = _texture; CAMetalLayer *layer = _layer;
+    if (!t || !layer) { [self fl_return]; return; }
+    double t0 = fl_now_ms();
+    [t->_lastWriter fl_wait];
+    size_t rb = t->_w * 4, n = rb * t->_h;
+    // read back through a shared buffer (the drawable texture is private storage)
+    static std::shared_ptr<Indium::CommandQueue> q = fl_idev->newCommandQueue();
+    static std::shared_ptr<Indium::Buffer> staging; static size_t stagingSize;
+    std::unique_lock<std::recursive_mutex> guard(fl_gpu_lock);
+    if (stagingSize < n) { staging = fl_idev->newBuffer(n, Indium::ResourceOptions::StorageModeShared); stagingSize = n; }
+    auto cb = q->commandBuffer(); auto bl = cb->blitCommandEncoder();
+    bl->copy(t->_t, 0, 0, { 0, 0, 0 }, { t->_w, t->_h, 1 }, staging, 0, rb, n); bl->endEncoding(); cb->commit(); cb->waitUntilCompleted();
+    uint8_t *copy = (uint8_t *)malloc(n); memcpy(copy, staging->contents(), n);
+    guard.unlock();
+    [self fl_return];
+    BOOL bgra = t->_fmt == MTLPixelFormatBGRA8Unorm || t->_fmt == MTLPixelFormatBGRA8Unorm_sRGB;
+    CGBitmapInfo info = bgra ? (kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : (kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, copy, n, kCFAllocatorMalloc);
+    CGDataProviderRef dp = CGDataProviderCreateWithCFData(data); CFRelease(data);
+    CGColorSpaceRef cs = layer.colorspace ? CGColorSpaceRetain(layer.colorspace) : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef img = CGImageCreate(t->_w, t->_h, 8, 32, rb, cs, info, dp, NULL, false, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(cs); CGDataProviderRelease(dp);
+    NSArray *handlers; @synchronized (self) { handlers = [_presentedHandlers copy]; [_presentedHandlers removeAllObjects]; }
+    id obj = (__bridge_transfer id)img;
+    long frame = ++fl_frames;
+    double readMs = fl_now_ms() - t0;
+    if (frame <= 3 || (frame & (frame - 1)) == 0) {
+        long n = fl_cb_n.exchange(0); double ms = fl_cb_ms.exchange(0);
+        FLLOG("present frame=%ld %lux%lu t_ms=%.0f readback_ms=%.1f draws_total=%ld cb_mean_ms=%.1f (n=%ld)", frame, (unsigned long)t->_w, (unsigned long)t->_h,
+              fl_now_ms(), readMs, fl_draws.load(), n ? ms / n : 0.0, n);
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [CATransaction begin]; [CATransaction setDisableActions:YES];
+        CALayer *sl = objc_getAssociatedObject(layer, kFLTexKey);
+        if (!sl) { sl = [CALayer layer]; sl.name = @"FLIndiumPresent"; sl.contentsGravity = kCAGravityResize;
+                   objc_setAssociatedObject(layer, kFLTexKey, sl, OBJC_ASSOCIATION_RETAIN); [layer addSublayer:sl]; }
+        if (!CGRectEqualToRect(sl.frame, layer.bounds)) sl.frame = layer.bounds;
+        sl.contentsScale = layer.contentsScale; sl.contents = obj;
+        [CATransaction commit];
+        self->_presentedTime = CACurrentMediaTime();
+        for (MTLDrawablePresentedHandler h in handlers) h(self);
+    });
+}
+- (void)present { FLHIT(); FLIDrawable *me = self; dispatch_async(fl_present_queue(), ^{ [me fl_presentNow]; }); }
+- (void)presentAtTime:(CFTimeInterval)t { [self present]; }
+- (void)presentAfterMinimumDuration:(CFTimeInterval)d { [self present]; }
+@end
+
+// Device ----------------------------------------------------------------------------------------------------------
+@interface FLIDevice : FLIObject <MTLDevice>
+@end
+@implementation FLIDevice
++ (Protocol *)fl_protocol { return @protocol(MTLDevice); }
+- (NSString *)name { return [NSString stringWithFormat:@"Frostline Indium (%s)", fl_idev->name().c_str()]; }
+- (uint64_t)registryID { return 0x46524f53544dULL; }
+- (BOOL)isLowPower { return NO; }
+- (BOOL)isHeadless { return NO; }
+- (BOOL)isRemovable { return NO; }
+- (BOOL)hasUnifiedMemory { return YES; }
+- (uint64_t)recommendedMaxWorkingSetSize { return fl_idev->recommendedMaxWorkingSetSize(); }
+- (NSUInteger)currentAllocatedSize { return 0; }
+- (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(256, 256, 64); }
+- (NSUInteger)maxThreadgroupMemoryLength { return 32768; }
+- (NSUInteger)maxBufferLength { return fl_idev->maxBufferLength(); }
+- (NSUInteger)maxArgumentBufferSamplerCount { return 16; }
+- (BOOL)areProgrammableSamplePositionsSupported { return NO; }
+- (BOOL)areRasterOrderGroupsSupported { return NO; }
+- (BOOL)isDepth24Stencil8PixelFormatSupported { return fl_idev->supportsDepth24Stencil8PixelFormat(); }
+// No Apple GPU family's whole feature set is implemented, so families answer NO (Impeller then avoids framebuffer
+// fetch, which needs Apple2, and compute subgroups). Flutter enables Metal on iOS on GPUFamily1_v3; the subset it
+// needs (textures, render pipelines, blits) is what this device provides.
+- (BOOL)supportsFamily:(MTLGPUFamily)f { FLHIT(); return f == MTLGPUFamilyCommon1; }
+- (BOOL)supportsFeatureSet:(MTLFeatureSet)fs { FLHIT(); return fs == MTLFeatureSet_iOS_GPUFamily1_v1 || fs == MTLFeatureSet_iOS_GPUFamily1_v2 || fs == MTLFeatureSet_iOS_GPUFamily1_v3; }
+- (BOOL)supportsTextureSampleCount:(NSUInteger)n { return fl_idev->supportsTextureSampleCount((uint32_t)n); }
+- (BOOL)supportsRaytracing { return NO; }
+- (BOOL)supportsFunctionPointers { return NO; }
+- (BOOL)supportsDynamicLibraries { return NO; }
+- (BOOL)supports32BitFloatFiltering { return NO; }
+- (BOOL)supports32BitMSAA { return NO; }
+- (BOOL)supportsBCTextureCompression { return NO; }
+- (BOOL)supportsPullModelInterpolation { return NO; }
+- (BOOL)supportsShaderBarycentricCoordinates { return NO; }
+- (BOOL)supportsQueryTextureLOD { return NO; }
+- (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)p { return NO; }
+- (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier1; }
+- (MTLReadWriteTextureTier)readWriteTextureSupport { return MTLReadWriteTextureTierNone; }
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)f { return 16; }
+- (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)f { return 16; }
+- (id<MTLCommandQueue>)newCommandQueue { FLHIT(); FLICommandQueue *q = [FLICommandQueue new]; q->_q = fl_idev->newCommandQueue(); return q; }
+- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)n { return [self newCommandQueue]; }
+- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d { return [self newCommandQueue]; }
+- (FLIBuffer *)fl_buffer:(const void *)p length:(NSUInteger)len options:(MTLResourceOptions)o {
+    FLIBuffer *b = [FLIBuffer new];
+    try { FLLOCK; b->_b = p ? fl_idev->newBuffer(p, len ? len : 1, fl_res_options(o)) : fl_idev->newBuffer(len ? len : 1, fl_res_options(o)); }
+    catch (const std::exception& e) { FLLOG("newBuffer %lu: %s", (unsigned long)len, e.what()); return nil; }
+    if (!b->_b) return nil;
+    b->_length = len; b->_options = o; return b;
+}
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)len options:(MTLResourceOptions)o { FLHIT(); return [self fl_buffer:NULL length:len options:o]; }
+- (id<MTLBuffer>)newBufferWithBytes:(const void *)p length:(NSUInteger)len options:(MTLResourceOptions)o { FLHIT(); return [self fl_buffer:p length:len options:o]; }
+- (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)p length:(NSUInteger)len options:(MTLResourceOptions)o deallocator:(void (^)(void *, NSUInteger))d {
+    // Indium cannot wrap foreign host memory: copy once (later CPU writes to `p` are not seen; logged once).
+    FLHIT(); fl_note("copying", [self class], _cmd);
+    FLIBuffer *b = [self fl_buffer:p length:len options:o]; if (b) { b->_noCopy = p; b->_dealloc = [d copy]; } return b;
+}
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d { FLHIT(); return fl_new_texture(d); }
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)s plane:(NSUInteger)plane {
+    FLHIT(); FLITexture *t = fl_new_texture(d); if (t && s) t->_surface = (IOSurfaceRef)CFRetain(s); return t;
+}
+- (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)d { return (MTLSizeAndAlign){ d.width * MAX(d.height, 1) * fl_bpp(d.pixelFormat), 256 }; }
+- (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)l options:(MTLResourceOptions)o { return (MTLSizeAndAlign){ (l + 255) & ~255UL, 256 }; }
+- (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)d {
+    FLHIT();
+    Indium::SamplerDescriptor sd {};
+    sd.minFilter = fl_cast<Indium::SamplerMinMagFilter>(d.minFilter); sd.magFilter = fl_cast<Indium::SamplerMinMagFilter>(d.magFilter);
+    sd.mipFilter = fl_cast<Indium::SamplerMipFilter>(d.mipFilter); sd.maxAnisotropy = MAX(d.maxAnisotropy, 1);
+    sd.sAddressMode = fl_cast<Indium::SamplerAddressMode>(d.sAddressMode); sd.tAddressMode = fl_cast<Indium::SamplerAddressMode>(d.tAddressMode);
+    sd.rAddressMode = fl_cast<Indium::SamplerAddressMode>(d.rAddressMode); sd.borderColor = fl_cast<Indium::SamplerBorderColor>(d.borderColor);
+    sd.normalizedCoordinates = d.normalizedCoordinates; sd.lodMinClamp = d.lodMinClamp; sd.lodMaxClamp = d.lodMaxClamp;
+    sd.compareFunction = fl_cast<Indium::CompareFunction>(d.compareFunction);
+    FLISampler *s = [FLISampler new];
+    try { FLLOCK; s->_s = fl_idev->newSamplerState(sd); } catch (const std::exception& e) { FLLOG("sampler: %s", e.what()); return nil; }
+    return s;
+}
+static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
+    Indium::StencilDescriptor d {};
+    d.stencilCompareFunction = fl_cast<Indium::CompareFunction>(s.stencilCompareFunction);
+    d.stencilFailureOperation = fl_cast<Indium::StencilOperation>(s.stencilFailureOperation);
+    d.depthFailureOperation = fl_cast<Indium::StencilOperation>(s.depthFailureOperation);
+    d.depthStencilPassOperation = fl_cast<Indium::StencilOperation>(s.depthStencilPassOperation);
+    d.readMask = s.readMask; d.writeMask = s.writeMask;
+    return d;
+}
+- (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)d {
+    FLHIT();
+    Indium::DepthStencilDescriptor dd {};
+    dd.depthCompareFunction = fl_cast<Indium::CompareFunction>(d.depthCompareFunction); dd.depthWriteEnabled = d.depthWriteEnabled;
+    if (d.frontFaceStencil) dd.frontFaceStencil = fl_stencil(d.frontFaceStencil);
+    if (d.backFaceStencil) dd.backFaceStencil = fl_stencil(d.backFaceStencil);
+    FLIDepthStencil *s = [FLIDepthStencil new];
+    try { FLLOCK; s->_s = fl_idev->newDepthStencilState(dd); } catch (const std::exception& e) { FLLOG("depth/stencil: %s", e.what()); return nil; }
+    return s;
+}
+- (id<MTLFence>)newFence { return (id<MTLFence>)[FLIObject new]; }
+- (id<MTLEvent>)newEvent { return (id<MTLEvent>)[FLIObject new]; }
+- (id<MTLLibrary>)fl_library:(const void *)bytes length:(size_t)len error:(NSError **)e {
+    double t0 = fl_now_ms();
+    std::shared_ptr<Indium::Library> l;
+    try { FLLOCK; l = fl_idev->newLibrary(bytes, len); } catch (const std::exception& ex) { FLLOG("newLibrary: %s", ex.what()); }
+    if (!l) { if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: library could not be translated"); FLLOG("newLibrary %zu bytes -> nil", len); return nil; }
+    FLILibrary *lib = [FLILibrary new]; lib->_l = l;
+    // function names from the metallib's function list (MTLB header: list offset at 24)
+    NSMutableArray *names = [NSMutableArray array];
+    const uint8_t *d = (const uint8_t *)bytes;
+    if (len > 88 && !memcmp(d, "MTLB", 4)) {
+        uint64_t fl; memcpy(&fl, d + 24, 8); uint32_t n; memcpy(&n, d + fl, 4); const uint8_t *p = d + fl + 4;
+        for (uint32_t i = 0; i < n && p < d + len; i++) {
+            uint32_t gs; memcpy(&gs, p, 4); const uint8_t *q = p + 4, *end = p + gs;
+            while (q + 6 <= end && memcmp(q, "ENDT", 4)) { uint16_t ts; memcpy(&ts, q + 4, 2);
+                if (!memcmp(q, "NAME", 4)) [names addObject:[NSString stringWithUTF8String:(const char *)q + 6]];
+                q += 6 + ts; }
+            p = end;
+        }
+    }
+    lib->_names = names;
+    FLLOG("newLibrary %zu bytes, %lu functions, %.0f ms", len, (unsigned long)names.count, fl_now_ms() - t0);
+    return lib;
+}
+- (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)e {
+    FLHIT();
+    const void *bytes = NULL; size_t len = 0;
+    dispatch_data_t map = dispatch_data_create_map(data, &bytes, &len);
+    id<MTLLibrary> l = [self fl_library:bytes length:len error:e];
+    (void)map;
+    return l;
+}
+- (id<MTLLibrary>)newLibraryWithURL:(NSURL *)u error:(NSError **)e {
+    FLHIT(); NSData *d = [NSData dataWithContentsOfURL:u];
+    if (!d) { if (e) *e = fl_err(MTLLibraryErrorFileNotFound, u.path ?: @"?"); return nil; }
+    return [self fl_library:d.bytes length:d.length error:e];
+}
+- (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)e { return [self newLibraryWithURL:[NSURL fileURLWithPath:path] error:e]; }
+- (id<MTLLibrary>)newDefaultLibraryWithBundle:(NSBundle *)b error:(NSError **)e {
+    FLHIT(); NSURL *u = [b URLForResource:@"default" withExtension:@"metallib"];
+    if (!u) { if (e) *e = fl_err(MTLLibraryErrorFileNotFound, @"default.metallib"); return nil; }
+    return [self newLibraryWithURL:u error:e];
+}
+- (id<MTLLibrary>)newDefaultLibrary { return [self newDefaultLibraryWithBundle:[NSBundle mainBundle] error:NULL]; }
+- (id<MTLLibrary>)newLibraryWithSource:(NSString *)s options:(MTLCompileOptions *)o error:(NSError **)e {
+    FLHIT(); if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"Frostline Indium: MSL source compilation is not supported"); return nil;
+}
+- (void)newLibraryWithSource:(NSString *)s options:(MTLCompileOptions *)o completionHandler:(MTLNewLibraryCompletionHandler)h {
+    NSError *e = nil; id<MTLLibrary> l = [self newLibraryWithSource:s options:o error:&e]; h(l, e);
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)e {
+    FLHIT();
+    Indium::RenderPipelineDescriptor pd {};
+    if (![(id)d.vertexFunction isKindOfClass:[FLIFunction class]] || (d.fragmentFunction && ![(id)d.fragmentFunction isKindOfClass:[FLIFunction class]])) {
+        if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"pipeline functions are not from this device"); return nil;
+    }
+    pd.vertexFunction = ((FLIFunction *)d.vertexFunction)->_f;
+    if (d.fragmentFunction) pd.fragmentFunction = ((FLIFunction *)d.fragmentFunction)->_f;
+    if (MTLVertexDescriptor *vd = d.vertexDescriptor) {
+        Indium::VertexDescriptor ivd; bool any = false;
+        for (NSUInteger i = 0; i < 31; i++) {
+            MTLVertexAttributeDescriptor *a = vd.attributes[i];
+            if (a.format != MTLVertexFormatInvalid) { ivd.attributes[i] = { fl_cast<Indium::VertexFormat>(a.format), a.offset, a.bufferIndex }; any = true; }
+            MTLVertexBufferLayoutDescriptor *l = vd.layouts[i];
+            if (l.stride) ivd.layouts[i] = { l.stride, fl_cast<Indium::VertexStepFunction>(l.stepFunction), l.stepRate };
+        }
+        if (any) pd.vertexDescriptor = ivd;
+    }
+    int last = -1;
+    for (int i = 0; i < 8; i++) if (d.colorAttachments[i].pixelFormat != MTLPixelFormatInvalid) last = i;
+    for (int i = 0; i <= last; i++) {
+        MTLRenderPipelineColorAttachmentDescriptor *a = d.colorAttachments[i]; Indium::RenderPipelineColorAttachmentDescriptor c {};
+        c.pixelFormat = fl_cast<Indium::PixelFormat>(a.pixelFormat); c.writeMask = fl_cast<Indium::ColorWriteMask>(a.writeMask);
+        c.blendingEnabled = a.blendingEnabled;
+        c.sourceRGBBlendFactor = fl_cast<Indium::BlendFactor>(a.sourceRGBBlendFactor); c.destinationRGBBlendFactor = fl_cast<Indium::BlendFactor>(a.destinationRGBBlendFactor);
+        c.rgbBlendOperation = fl_cast<Indium::BlendOperation>(a.rgbBlendOperation);
+        c.sourceAlphaBlendFactor = fl_cast<Indium::BlendFactor>(a.sourceAlphaBlendFactor); c.destinationAlphaBlendFactor = fl_cast<Indium::BlendFactor>(a.destinationAlphaBlendFactor);
+        c.alphaBlendOperation = fl_cast<Indium::BlendOperation>(a.alphaBlendOperation);
+        pd.colorAttachments.push_back(c);
+    }
+    pd.depthAttachmentPixelFormat = fl_cast<Indium::PixelFormat>(d.depthAttachmentPixelFormat);
+    pd.stencilAttachmentPixelFormat = fl_cast<Indium::PixelFormat>(d.stencilAttachmentPixelFormat);
+    pd.rasterSampleCount = MAX(d.rasterSampleCount, 1);
+    pd.alphaToCoverageEnabled = d.alphaToCoverageEnabled; pd.alphaToOneEnabled = d.alphaToOneEnabled;
+    pd.rasterizationEnabled = d.rasterizationEnabled;
+    pd.inputPrimitiveTopology = fl_cast<Indium::PrimitiveTopologyClass>(d.inputPrimitiveTopology);
+    std::shared_ptr<Indium::RenderPipelineState> p;
+    double t0 = fl_now_ms();
+    try { FLLOCK; p = fl_idev->newRenderPipelineState(pd); }
+    catch (const std::exception& ex) { FLLOG("pipeline %s/%s: %s", d.vertexFunction.name.UTF8String, d.fragmentFunction.name.UTF8String, ex.what()); }
+    if (!p) { if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: pipeline creation failed"); return nil; }
+    if (fl_trace) FLLOG("pipeline %s + %s samples=%lu %.1f ms", d.vertexFunction.name.UTF8String, d.fragmentFunction.name.UTF8String, (unsigned long)pd.rasterSampleCount, fl_now_ms() - t0);
+    FLIRenderPipeline *r = [FLIRenderPipeline new]; r->_p = p; r.label = d.label;
+    r->_names = [NSString stringWithFormat:@"%@+%@", [d.vertexFunction.name stringByReplacingOccurrencesOfString:@"_vertex_main" withString:@""], [d.fragmentFunction.name stringByReplacingOccurrencesOfString:@"_fragment_main" withString:@""]];
+    return r;
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+                                                        reflection:(MTLAutoreleasedRenderPipelineReflection *)r error:(NSError **)e {
+    if (r) *r = nil; return [self newRenderPipelineStateWithDescriptor:d error:e];
+}
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(MTLNewRenderPipelineStateCompletionHandler)h {
+    FLHIT(); MTLRenderPipelineDescriptor *c = [d copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSError *e = nil; id<MTLRenderPipelineState> p = [self newRenderPipelineStateWithDescriptor:c error:&e]; h(p, e); });
+}
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)h {
+    FLHIT(); MTLRenderPipelineDescriptor *c = [d copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSError *e = nil; id<MTLRenderPipelineState> p = [self newRenderPipelineStateWithDescriptor:c error:&e]; h(p, nil, e); });
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f error:(NSError **)e {
+    FLHIT();
+    if (![(id)f isKindOfClass:[FLIFunction class]]) { if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"function is not from this device"); return nil; }
+    std::shared_ptr<Indium::ComputePipelineState> p;
+    try { FLLOCK; p = fl_idev->newComputePipelineState(((FLIFunction *)f)->_f); } catch (const std::exception& ex) { FLLOG("compute pipeline %s: %s", f.name.UTF8String, ex.what()); }
+    if (!p) { if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: compute pipeline creation failed"); return nil; }
+    FLIComputePipeline *c = [FLIComputePipeline new]; c->_p = p; return c;
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o
+                                                          reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)e {
+    if (r) *r = nil; return [self newComputePipelineStateWithFunction:d.computeFunction error:e];
+}
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)h {
+    FLHIT(); NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:d.computeFunction error:&e]; h(p, nil, e);
+}
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)f completionHandler:(MTLNewComputePipelineStateCompletionHandler)h {
+    NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:f error:&e]; h(p, e);
+}
+@end
+
+// ---------------------------------------------------------------------------------------------------------------
+// CAMetalLayer: drawables for this device. Apple's -nextDrawable is kept for any other device.
+static id (*fl_orig_nextDrawable)(id, SEL);
+static std::atomic<long> fl_next_calls{0};
+static id fl_nextDrawable(CAMetalLayer *self, SEL _cmd) {
+    id<MTLDevice> dev = self.device;
+    long nc = ++fl_next_calls;
+    if (nc <= 3) FLLOG("nextDrawable #%ld layer=%s device=%s size=%.0fx%.0f", nc, object_getClassName(self), dev ? object_getClassName(dev) : "nil", self.drawableSize.width, self.drawableSize.height);
+    // A CAMetalLayer's default device is the system default device. Apple's QuartzCore asks Apple's Metal (nil here),
+    // so a layer without a device adopts this one, as it would the system device on a Mac or a phone.
+    if (!dev && fl_shared) { dev = fl_shared; self.device = dev; if (nc <= 3) FLLOG("nextDrawable: layer had no device; using this device"); }
+    if (![(id)dev isKindOfClass:[FLIDevice class]]) return fl_orig_nextDrawable ? fl_orig_nextDrawable(self, _cmd) : nil;
+    dispatch_semaphore_t pool;
+    @synchronized (self) {
+        pool = objc_getAssociatedObject(self, kFLPoolKey);
+        if (!pool) { pool = dispatch_semaphore_create(MAX(self.maximumDrawableCount, 2)); objc_setAssociatedObject(self, kFLPoolKey, pool, OBJC_ASSOCIATION_RETAIN); }
+    }
+    if (dispatch_semaphore_wait(pool, self.allowsNextDrawableTimeout ? dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC) : DISPATCH_TIME_FOREVER)) return nil;
+    CGSize sz = self.drawableSize;
+    if (sz.width < 1 || sz.height < 1) sz = CGSizeMake(self.bounds.size.width * self.contentsScale, self.bounds.size.height * self.contentsScale);
+    if (sz.width < 1 || sz.height < 1) { dispatch_semaphore_signal(pool); return nil; }
+    MTLPixelFormat pf = self.pixelFormat ? self.pixelFormat : MTLPixelFormatBGRA8Unorm;
+    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:(NSUInteger)sz.width height:(NSUInteger)sz.height mipmapped:NO];
+    d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate;
+    FLITexture *t = fl_new_texture(d);
+    if (!t) { dispatch_semaphore_signal(pool); return nil; }
+    t->_framebufferOnly = self.framebufferOnly; t->_usage = self.framebufferOnly ? MTLTextureUsageRenderTarget : d.usage;
+    FLIDrawable *dr = [FLIDrawable new];
+    dr->_texture = t; dr->_layer = self; dr->_pool = pool; dr->_presentedHandlers = [NSMutableArray array];
+    @synchronized (self) {
+        NSNumber *n = objc_getAssociatedObject(self, kFLIdKey); dr->_id = n.unsignedIntegerValue + 1;
+        objc_setAssociatedObject(self, kFLIdKey, @(dr->_id), OBJC_ASSOCIATION_RETAIN);
+    }
+    return dr;
+}
+
+static void (*fl_orig_setDevice)(id, SEL, id);
+static void fl_setDevice(CAMetalLayer *self, SEL _cmd, id dev) {
+    static std::atomic<long> n{0};
+    if (++n <= 4) FLLOG("setDevice: layer=%s device=%s", object_getClassName(self), dev ? object_getClassName(dev) : "nil");
+    fl_orig_setDevice(self, _cmd, dev);
+}
+
+static IMP fl_fml_next, fl_fml_surface, fl_fml_enabled_orig;
+static id fl_fml_nextDrawable(id self, SEL _cmd) {
+    id r = ((id (*)(id, SEL))fl_fml_next)(self, _cmd);
+    static std::atomic<long> n{0}; if (++n <= 3) FLLOG("FlutterMetalLayer nextDrawable -> %s", r ? object_getClassName(r) : "nil");
+    return r;
+}
+static id fl_fml_createIOSurface(id self, SEL _cmd) {
+    id r = ((id (*)(id, SEL))fl_fml_surface)(self, _cmd);
+    static std::atomic<long> n{0}; if (++n <= 3) FLLOG("FlutterMetalLayer createIOSurface -> %p", (__bridge void *)r);
+    return r;
+}
+
+// trace: Flutter's surface lifecycle (FROSTLINE_INDIUM_TRACE=1)
+static IMP fl_fvc_surface, fl_fvc_layout, fl_fvc_appear;
+static void fl_fvc_surfaceUpdated(id self, SEL _cmd, BOOL appeared) {
+    long st = (long)[[UIApplication sharedApplication] applicationState];
+    UIView *v = [(UIViewController *)self viewIfLoaded];
+    FLLOG("FlutterViewController surfaceUpdated:%d appState=%ld view=%s layer=%s bounds=%.0fx%.0f window=%p", appeared, st, v ? object_getClassName(v) : "nil",
+          v ? object_getClassName(v.layer) : "nil", v.bounds.size.width, v.bounds.size.height, (__bridge void *)v.window);
+    ((void (*)(id, SEL, BOOL))fl_fvc_surface)(self, _cmd, appeared);
+}
+static void fl_fvc_viewDidLayoutSubviews(id self, SEL _cmd) {
+    static std::atomic<long> n{0};
+    if (++n <= 3) { UIView *v = [(UIViewController *)self viewIfLoaded]; FLLOG("FlutterViewController viewDidLayoutSubviews #%ld appState=%ld bounds=%.0fx%.0f layer=%s", n.load(),
+        (long)[[UIApplication sharedApplication] applicationState], v.bounds.size.width, v.bounds.size.height, v ? object_getClassName(v.layer) : "nil"); }
+    ((void (*)(id, SEL))fl_fvc_layout)(self, _cmd);
+}
+static void fl_fvc_viewDidAppear(id self, SEL _cmd, BOOL a) {
+    FLLOG("FlutterViewController viewDidAppear appState=%ld", (long)[[UIApplication sharedApplication] applicationState]);
+    ((void (*)(id, SEL, BOOL))fl_fvc_appear)(self, _cmd, a);
+}
+static IMP fl_vsync_orig, fl_dl_orig;
+static void fl_vsync(id self, SEL _cmd, double a, double b) {
+    static std::atomic<long> n{0}; long k = ++n; if (k <= 2 || (k & (k - 1)) == 0) FLLOG("vsync #%ld", k);
+    ((void (*)(id, SEL, double, double))fl_vsync_orig)(self, _cmd, a, b);
+}
+static id fl_dl(id self, SEL _cmd, id target, SEL sel) {
+    FLLOG("CADisplayLink displayLinkWithTarget:%s selector:%s", object_getClassName(target), sel_getName(sel));
+    return ((id (*)(id, SEL, id, SEL))fl_dl_orig)(self, _cmd, target, sel);
+}
+static void fl_trace_flutter(void) {
+    if (Class t = objc_getClass("FlutterTracing")) { Method m = class_getClassMethod(t, sel_registerName("tracePlatformVsyncWithStartTime:targetTime:")); if (m) fl_vsync_orig = method_setImplementation(m, (IMP)fl_vsync); }
+    { Method m = class_getClassMethod([CADisplayLink class], @selector(displayLinkWithTarget:selector:)); if (m) fl_dl_orig = method_setImplementation(m, (IMP)fl_dl); }
+    Class c = objc_getClass("FlutterViewController"); if (!c) return;
+    Method a = class_getInstanceMethod(c, sel_registerName("surfaceUpdated:")); if (a) fl_fvc_surface = method_setImplementation(a, (IMP)fl_fvc_surfaceUpdated);
+    Method b = class_getInstanceMethod(c, sel_registerName("viewDidLayoutSubviews")); if (b) fl_fvc_layout = method_setImplementation(b, (IMP)fl_fvc_viewDidLayoutSubviews);
+    Method d = class_getInstanceMethod(c, sel_registerName("viewDidAppear:")); if (d) fl_fvc_appear = method_setImplementation(d, (IMP)fl_fvc_viewDidAppear);
+    FLLOG("tracing FlutterViewController (surfaceUpdated %d, layout %d, appear %d)", a != NULL, b != NULL, d != NULL);
+}
+
+// FlutterMetalLayer presents IOSurfaces this device does not write; with this device, Flutter uses CAMetalLayer.
+static BOOL fl_flutter_metal_layer_enabled(id self, SEL _cmd) { return NO; }
+static void fl_patch_flutter(void) {
+    static bool done = false; if (done) return;
+    Class c = objc_getClass("FlutterMetalLayer"); if (!c) return;
+    if (fl_trace) {
+        fl_trace_flutter();
+        Method a = class_getInstanceMethod(c, sel_registerName("nextDrawable")); if (a) fl_fml_next = method_setImplementation(a, (IMP)fl_fml_nextDrawable);
+        Method b = class_getInstanceMethod(c, sel_registerName("createIOSurface")); if (b) fl_fml_surface = method_setImplementation(b, (IMP)fl_fml_createIOSurface);
+    }
+    if (getenv("FROSTLINE_INDIUM_KEEP_FML")) { done = true; FLLOG("FlutterMetalLayer kept"); return; }
+    Method m = class_getClassMethod(c, sel_registerName("enabled")); if (!m) return;
+    method_setImplementation(m, (IMP)fl_flutter_metal_layer_enabled); done = true;
+    FLLOG("FlutterMetalLayer disabled for this device (CAMetalLayer path)");
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+static id<MTLDevice> fl_device(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        double t0 = fl_now_ms();
+        try { Indium::init(nullptr, 0, false); fl_idev = Indium::createSystemDefaultDevice(); }
+        catch (const std::exception& e) { FLLOG("Indium init failed: %s", e.what()); }
+        if (!fl_idev) { FLLOG("no Vulkan device; not providing Metal"); return; }
+        std::thread([] { for (;;) fl_idev->pollEvents(50000000); }).detach();
+        fl_shared = [FLIDevice new];
+        FLLOG("created device \"%s\" in %.0f ms", fl_shared.name.UTF8String, fl_now_ms() - t0);
+    });
+    return fl_shared;
+}
+static id<MTLDevice> fl_system_device(void) {
+    static id<MTLDevice> sys; static dispatch_once_t once;
+    dispatch_once(&once, ^{ sys = MTLCreateSystemDefaultDevice(); FLLOG("system default device: %s", sys ? [[sys description] UTF8String] : "nil"); });
+    return sys;
+}
+static void *fl_MTLCreateSystemDefaultDevice(void) {
+    id<MTLDevice> d = fl_system_device() ?: fl_device();
+    if (d == fl_shared) fl_patch_flutter();
+    return (__bridge_retained void *)d;
+}
+static void *fl_MTLCopyAllDevices(void) {
+    NSArray *a = fl_system_device() ? MTLCopyAllDevices() : (fl_device() ? @[fl_device()] : @[]);
+    return (__bridge_retained void *)a;
+}
+
+// trace: the engine's FML_LOG and Dart print() go to syslog; copy them to stderr (capped)
+static std::atomic<long> fl_syslog_n{0};
+static void fl_syslog(int pri, const char *fmt, ...) {
+    if (++fl_syslog_n > 400) return;
+    va_list ap; va_start(ap, fmt); char buf[1024]; vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    fprintf(stderr, "FLIndiumMetal: syslog[%d] %s\n", pri, buf);
+}
+struct fl_rebind { const char *name; void *replacement; };
+static const struct fl_rebind fl_rebinds[] = {
+    {"_MTLCreateSystemDefaultDevice", (void *)fl_MTLCreateSystemDefaultDevice},
+    {"_MTLCopyAllDevices", (void *)fl_MTLCopyAllDevices},
+    {"_syslog", (void *)fl_syslog},
+};
+static void fl_rebind_section(intptr_t slide, const struct section_64 *sect, const struct nlist_64 *symtab, const char *strtab,
+                              const uint32_t *indirect, const char *path) {
+    const uint32_t *ind = indirect + sect->reserved1;
+    void **slots = (void **)((uintptr_t)slide + sect->addr);
+    for (uint64_t i = 0; i < sect->size / sizeof(void *); i++) {
+        uint32_t si = ind[i];
+        if (si == INDIRECT_SYMBOL_ABS || si == INDIRECT_SYMBOL_LOCAL || si == (INDIRECT_SYMBOL_LOCAL | INDIRECT_SYMBOL_ABS)) continue;
+        const char *nm = strtab + symtab[si].n_un.n_strx;
+        for (size_t k = 0; k < sizeof fl_rebinds / sizeof fl_rebinds[0]; k++) {
+            if (strcmp(nm, fl_rebinds[k].name)) continue;
+            if (fl_rebinds[k].replacement == (void *)fl_syslog && !fl_trace && !fl_syslog_copy) continue;
+            uintptr_t page = (uintptr_t)&slots[i] & ~(uintptr_t)(getpagesize() - 1);
+            mprotect((void *)page, getpagesize() * 2, PROT_READ | PROT_WRITE);
+            slots[i] = fl_rebinds[k].replacement;
+            if (fl_rebinds[k].replacement != (void *)fl_syslog) FLLOG("rebound %s in %s", nm, strrchr(path, '/') ? strrchr(path, '/') + 1 : path);
+        }
+    }
+}
+static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
+    Dl_info info; if (!dladdr(mh, &info) || !info.dli_fname) return;
+    const char *path = info.dli_fname;
+    if (strstr(path, "libFrostlineIndiumMetal")) return;
+    if (!fl_scope_all && (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/"))) return;
+    const struct segment_command_64 *linkedit = NULL; const struct symtab_command *st = NULL; const struct dysymtab_command *dst = NULL;
+    const uint8_t *p = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++, p += ((const struct load_command *)p)->cmdsize) {
+        const struct load_command *lc = (const struct load_command *)p;
+        if (lc->cmd == LC_SEGMENT_64 && !strcmp(((const struct segment_command_64 *)lc)->segname, SEG_LINKEDIT)) linkedit = (const struct segment_command_64 *)lc;
+        else if (lc->cmd == LC_SYMTAB) st = (const struct symtab_command *)lc;
+        else if (lc->cmd == LC_DYSYMTAB) dst = (const struct dysymtab_command *)lc;
+    }
+    if (!linkedit || !st || !dst || !dst->nindirectsyms) return;
+    uintptr_t base = (uintptr_t)slide + linkedit->vmaddr - linkedit->fileoff;
+    const struct nlist_64 *symtab = (const struct nlist_64 *)(base + st->symoff);
+    const char *strtab = (const char *)(base + st->stroff);
+    const uint32_t *indirect = (const uint32_t *)(base + dst->indirectsymoff);
+    p = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++, p += ((const struct load_command *)p)->cmdsize) {
+        const struct segment_command_64 *seg = (const struct segment_command_64 *)p;
+        if (seg->cmd != LC_SEGMENT_64) continue;
+        if (strcmp(seg->segname, SEG_DATA) && strcmp(seg->segname, "__DATA_CONST") && strcmp(seg->segname, "__AUTH_CONST") && strcmp(seg->segname, "__AUTH")) continue;
+        const struct section_64 *s = (const struct section_64 *)(seg + 1);
+        for (uint32_t j = 0; j < seg->nsects; j++) {
+            uint32_t type = s[j].flags & SECTION_TYPE;
+            if (type == S_LAZY_SYMBOL_POINTERS || type == S_NON_LAZY_SYMBOL_POINTERS) fl_rebind_section(slide, &s[j], symtab, strtab, indirect, path);
+        }
+    }
+}
+
+__attribute__((constructor)) static void fl_init(void) {
+    const char *on = getenv("FROSTLINE_INDIUM_METAL");
+    if (on && !strcmp(on, "0")) { FLLOG("disabled (FROSTLINE_INDIUM_METAL=0)"); return; }
+    const char *scope = getenv("FROSTLINE_INDIUM_METAL_SCOPE"); fl_scope_all = scope && !strcmp(scope, "all");
+    const char *tr = getenv("FROSTLINE_INDIUM_TRACE"); fl_trace = tr && !strcmp(tr, "1");
+    const char *sl = getenv("FROSTLINE_INDIUM_SYSLOG"); fl_syslog_copy = sl && !strcmp(sl, "1");
+    Method m = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
+    if (m) fl_orig_nextDrawable = (id (*)(id, SEL))method_setImplementation(m, (IMP)fl_nextDrawable);
+    if (fl_trace) { Method sd = class_getInstanceMethod([CAMetalLayer class], @selector(setDevice:));
+        if (sd) fl_orig_setDevice = (void (*)(id, SEL, id))method_setImplementation(sd, (IMP)fl_setDevice); }
+    fl_record_constants();
+    _dyld_register_func_for_add_image(fl_image_added);
+    FLLOG("loaded (scope=%s trace=%d)", fl_scope_all ? "all" : "app", fl_trace);
+}
+
+extern "C" __attribute__((visibility("default"))) id<MTLDevice> FLIndiumMetalCreateDevice(void) { return fl_device(); }
+extern "C" __attribute__((visibility("default"))) long FLIndiumMetalFrames(void) { return fl_frames.load(); }

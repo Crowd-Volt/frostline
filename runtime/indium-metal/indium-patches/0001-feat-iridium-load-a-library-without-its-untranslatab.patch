@@ -1,0 +1,115 @@
+From 9aa9a3a7f481723dbbe17b2422555df496c690ba Mon Sep 17 00:00:00 2001
+From: lab3-frostline <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 15:48:59 +0000
+Subject: [PATCH 1/6] feat(iridium): load a library without its untranslatable
+ functions
+
+When Iridium::translate fails on a library, find the functions that fail alone (each analysed in a scratch module), build the module again without them, and return nil from newFunction for exactly those. Before, one untranslatable entry point made every pipeline of the library fail (Impeller's entity library: 10 of 59).
+
+---
+ private-include/iridium/air.hpp |  7 +++++++
+ src/iridium/air.cpp             | 36 +++++++++++++++++++++++++++++++++
+ src/iridium/iridium.cpp         | 22 ++++++++++++++++++++
+ 3 files changed, 65 insertions(+)
+
+diff --git a/private-include/iridium/air.hpp b/private-include/iridium/air.hpp
+index 9569f95..c231213 100644
+--- a/private-include/iridium/air.hpp
++++ b/private-include/iridium/air.hpp
+@@ -64,6 +64,13 @@ namespace Iridium {
+ 			const Function* getFunction(const std::string& name) const;
+ 
+ 			void buildModule(SPIRV::Builder& builder, OutputInfo& outputInfo);
++
++			// lab 3 0240: the same module without the functions named in `skip` (functions that cannot be translated)
++			void buildModule(SPIRV::Builder& builder, OutputInfo& outputInfo, const std::vector<std::string>& skip);
++
++			// lab 3 0240: names of the functions Iridium cannot translate, each tried alone in a scratch module;
++			// a reason per function in `reasons`
++			std::vector<std::string> untranslatableFunctions(std::vector<std::string>* reasons = nullptr);
+ 		};
+ 	};
+ };
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 0762a7f..892dd1c 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -3189,6 +3189,42 @@ const Iridium::AIR::Function* Iridium::AIR::Library::getFunction(const std::stri
+ 	return &it->second;
+ };
+ 
++static void iridiumModulePreamble(Iridium::SPIRV::Builder& builder) {
++	builder.requireCapability(Iridium::SPIRV::Capability::Shader);
++	builder.requireCapability(Iridium::SPIRV::Capability::PhysicalStorageBufferAddresses);
++	builder.setAddressingModel(Iridium::SPIRV::AddressingModel::PhysicalStorageBuffer64);
++	builder.setMemoryModel(Iridium::SPIRV::MemoryModel::GLSL450);
++	builder.setVersion(1, 5);
++}
++
++std::vector<std::string> Iridium::AIR::Library::untranslatableFunctions(std::vector<std::string>* reasons) {
++	std::vector<std::string> out;
++	for (auto& [name, func]: _functions) {
++		try {
++			SPIRV::Builder scratch;
++			OutputInfo info;
++			iridiumModulePreamble(scratch);
++			func.analyze(scratch, info);
++			size_t size = 0;
++			free(scratch.finalize(size));
++		} catch (const std::exception& e) {
++			out.push_back(name);
++			if (reasons) reasons->push_back(e.what());
++		}
++	}
++	return out;
++}
++
++void Iridium::AIR::Library::buildModule(SPIRV::Builder& builder, OutputInfo& outputInfo, const std::vector<std::string>& skip) {
++	iridiumModulePreamble(builder);
++	for (auto& [name, func]: _functions) {
++		bool skipped = false;
++		for (auto& s: skip) if (s == name) { skipped = true; break; }
++		if (!skipped) func.analyze(builder, _outputInfo);
++	}
++	outputInfo = _outputInfo;
++}
++
+ void Iridium::AIR::Library::buildModule(SPIRV::Builder& builder, OutputInfo& outputInfo) {
+ 	builder.requireCapability(SPIRV::Capability::Shader);
+ 	builder.requireCapability(SPIRV::Capability::PhysicalStorageBufferAddresses);
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index 5fa544e..cf7753b 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -30,6 +30,28 @@ void* Iridium::translate(const void* inputData, size_t inputSize, size_t& output
+ 		return builder.finalize(outputSize);
+ 	} catch (const std::exception& e) {
+ 		fprintf(stderr, "Iridium: translation failed: %s\n", e.what());
++	}
++
++	// lab 3 0240: a library is many independent entry points (Impeller's entity library has 59). One function Iridium
++	// cannot translate yet made the whole library nil, so every pipeline of the app failed. Translate the library
++	// without the functions that fail alone; Metal's newFunctionWithName: then returns nil for exactly those.
++	try {
++		AIR::Library lib(inputData, inputSize);
++		std::vector<std::string> reasons;
++		auto skip = lib.untranslatableFunctions(&reasons);
++		for (size_t i = 0; i < skip.size(); ++i) {
++			fprintf(stderr, "Iridium: leaving out %s: %s\n", skip[i].c_str(), reasons[i].c_str());
++		}
++		// a fresh parse: analyze() leaves the probe builders' result IDs in each Function
++		AIR::Library clean(inputData, inputSize);
++		SPIRV::Builder builder;
++		OutputInfo partialInfo;
++		clean.buildModule(builder, partialInfo, skip);
++		void* out = builder.finalize(outputSize);
++		outputInfo = partialInfo;
++		return out;
++	} catch (const std::exception& e) {
++		fprintf(stderr, "Iridium: partial translation failed too: %s\n", e.what());
+ 		outputSize = 0;
+ 		return nullptr;
+ 	}
+-- 
+2.43.0
+

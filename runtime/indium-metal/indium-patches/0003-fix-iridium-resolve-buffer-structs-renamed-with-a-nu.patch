@@ -1,0 +1,185 @@
+From b8051e05bc927a03cf0be90c540abbb177ff4003 Mon Sep 17 00:00:00 2001
+From: lab3-frostline <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 15:48:47 +0000
+Subject: [PATCH 3/6] fix(iridium): resolve buffer structs renamed with a
+ numeric suffix
+
+Linking several shader sources into one library renames colliding struct types ("struct.StopPairsInfo.86"), so air.arg_type_name no longer matches a module type. Take the type from the GEPs that access the buffer parameter, and describe a buffer whose struct left no trace by its air.arg_type_size. Every access computes its own address, so the pointee type is only the UBO member's description.
+
+Impeller (Flutter 3.47.9): 7 entry points translate that failed with 'neither a Metal scalar nor a module type named'.
+
+---
+ private-include/iridium/dynamic-llvm.hpp      |  5 ++
+ src/iridium/air.cpp                           | 35 ++++++++++++-
+ test/CMakeLists.txt                           |  2 +
+ test/suffixed-struct-buffer/README.md         |  6 +++
+ .../suffixed-struct-buffer.cpp                | 52 +++++++++++++++++++
+ 5 files changed, 98 insertions(+), 2 deletions(-)
+ create mode 100644 test/suffixed-struct-buffer/README.md
+ create mode 100644 test/suffixed-struct-buffer/suffixed-struct-buffer.cpp
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index bae3391..2ea084a 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -138,6 +138,11 @@ namespace Iridium {
+ 			_macro(LLVMRunPasses) \
+ 			_macro(LLVMSetTarget) \
+ 			_macro(LLVMStructGetTypeAtIndex) \
++			_macro(LLVMGetFirstUse) \
++			_macro(LLVMGetNextUse) \
++			_macro(LLVMGetUser) \
++			_macro(LLVMIsAGetElementPtrInst) \
++			_macro(LLVMGetStructName) \
+ 			_macro(LLVMTypeOf)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 8dd5552..62fc5ff 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -358,7 +358,7 @@ static bool isFloatWidthConversion(std::string_view name) {
+ // struct declared in the module ("Uniforms", "AAPLVertex"). Struct names are
+ // resolved against the module, since the opaque pointer parameter no longer
+ // carries the type. LLVM prefixes named struct types with "struct.".
+-static Iridium::SPIRV::ResultID spirvTypeForAIRTypeName(Iridium::SPIRV::Builder& builder, LLVMModuleRef module, std::string_view name) {
++static Iridium::SPIRV::ResultID spirvTypeForAIRTypeName(Iridium::SPIRV::Builder& builder, LLVMModuleRef module, std::string_view name, LLVMValueRef parameter = nullptr, size_t byteSize = 0) {
+ 	using Iridium::SPIRV::Type;
+ 
+ 	std::string_view base;
+@@ -390,9 +390,36 @@ static Iridium::SPIRV::ResultID spirvTypeForAIRTypeName(Iridium::SPIRV::Builder&
+ 	if (!named) {
+ 		named = DynamicLLVM::LLVMGetTypeByName(module, ("struct." + owned).c_str());
+ 	}
++	// Linking several shader sources into one library renames colliding struct types with a numeric suffix
++	// ("struct.StopPairsInfo.86"). The buffer's own accesses name the type, so take it from their GEPs.
++	if (!named && parameter) {
++		std::string prefix = "struct." + owned;
++		for (auto use = DynamicLLVM::LLVMGetFirstUse(parameter); use && !named; use = DynamicLLVM::LLVMGetNextUse(use)) {
++			auto user = DynamicLLVM::LLVMGetUser(use);
++			if (!DynamicLLVM::LLVMIsAGetElementPtrInst(user)) {
++				continue;
++			}
++			auto source = DynamicLLVM::LLVMGetGEPSourceElementType(user);
++			if (DynamicLLVM::LLVMGetTypeKind(source) != LLVMStructTypeKind) {
++				continue;
++			}
++			const char* structName = DynamicLLVM::LLVMGetStructName(source);
++			std::string_view candidate = structName ? structName : "";
++			if (candidate.size() > prefix.size() + 1 && candidate.substr(0, prefix.size()) == prefix && candidate[prefix.size()] == '.' &&
++				std::all_of(candidate.begin() + prefix.size() + 1, candidate.end(), [](char c) { return c >= '0' && c <= '9'; })) {
++				named = source;
++			}
++		}
++	}
+ 	if (named) {
+ 		return llvmTypeToSPIRVType(builder, named);
+ 	}
++	// Every access computes its own address from the LLVM types it uses, so a buffer whose struct type left no
++	// trace in the module (never accessed through a GEP) can be described by its size alone.
++	if (parameter && byteSize > 0) {
++		auto byteType = builder.declareType(Type(Type::IntegerTag {}, 8, false));
++		return builder.declareType(Type(Type::ArrayTag {}, byteType, byteSize, byteSize, 1));
++	}
+ 
+ 	throw ImpossibleResultID("neither a Metal scalar nor a module type named \"" + std::string(name) + "\"");
+ }
+@@ -1564,7 +1591,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					throw ImpossibleResultID("air.buffer descriptor has no air.arg_type_name");
+ 				}
+ 				auto typeName = llvmMDStringToStringView(typeNameNode);
+-				auto type = spirvTypeForAIRTypeName(builder, _module.get(), typeName);
++				size_t argTypeSize = 0;
++				if (auto sizeNode = findAIMDValue(parameterOperand, "air.arg_type_size"); sizeNode && DynamicLLVM::LLVMIsAConstantInt(sizeNode)) {
++					argTypeSize = DynamicLLVM::LLVMConstIntGetZExtValue(sizeNode);
++				}
++				auto type = spirvTypeForAIRTypeName(builder, _module.get(), typeName, DynamicLLVM::LLVMGetParam(_function, i), argTypeSize);
+ 				std::string_view base;
+ 				size_t count = 0;
+ 				if (typeName.substr(0, 7) == "packed_" && splitMetalTypeName(typeName, base, count) && count == 3) {
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 64b623e..5ffe4a6 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -62,6 +62,8 @@ add_iridium_check(indium-test-interface-locations interface-locations/interface-
+ add_test(NAME interface-locations COMMAND indium-test-interface-locations)
+ add_iridium_check(indium-test-half-interface half-interface/half-interface.cpp)
+ add_test(NAME half-interface COMMAND indium-test-half-interface)
++add_iridium_check(indium-test-suffixed-struct-buffer suffixed-struct-buffer/suffixed-struct-buffer.cpp)
++add_test(NAME suffixed-struct-buffer COMMAND indium-test-suffixed-struct-buffer)
+ 
+ # init() must report a libLLVM major mismatch with a false return, not an exception (Metal calls it
+ # from a library constructor); the library the test loads claims to be LLVM 1.
+diff --git a/test/suffixed-struct-buffer/README.md b/test/suffixed-struct-buffer/README.md
+new file mode 100644
+index 0000000..8839519
+--- /dev/null
++++ b/test/suffixed-struct-buffer/README.md
+@@ -0,0 +1,6 @@
++Authored through LLVM's C API or the SPIR-V builder; no metallib or Apple input.
++
++From the Indium root on Linux:
++
++    c++ -std=c++17 -ffunction-sections -fdata-sections '-DHOST_LLVM_LIBNAME="libLLVM.so"' -Iinclude -Iprivate-include test/suffixed-struct-buffer/suffixed-struct-buffer.cpp src/iridium/spirv.cpp src/iridium/dynamic-llvm.cpp -Wl,--gc-sections -lLLVM -ldl -o /tmp/suffixed-struct-buffer
++    /tmp/suffixed-struct-buffer
+diff --git a/test/suffixed-struct-buffer/suffixed-struct-buffer.cpp b/test/suffixed-struct-buffer/suffixed-struct-buffer.cpp
+new file mode 100644
+index 0000000..fde2d67
+--- /dev/null
++++ b/test/suffixed-struct-buffer/suffixed-struct-buffer.cpp
+@@ -0,0 +1,52 @@
++// A buffer argument's air.arg_type_name names a struct that linking renamed with a numeric suffix
++// ("struct.StopPairsInfo.86"). The type is recovered from the GEPs that access the parameter; a buffer
++// whose struct left no trace in the module is described by its byte size. Authored through LLVM's C API.
++#include "../../src/iridium/air.cpp"
++#include <cstdio>
++static unsigned failures;
++static void expect(bool value, const char* name) { std::printf("%s %s\n", value ? "PASS" : "FAIL", name); if (!value) ++failures; }
++int main() {
++	if (!Iridium::DynamicLLVM::init()) return 2;
++	LLVMContextRef context = LLVMContextCreate();
++	LLVMModuleRef module = LLVMModuleCreateWithNameInContext("suffixed", context);
++	LLVMTypeRef f4 = LLVMVectorType(LLVMFloatTypeInContext(context), 4);
++	LLVMTypeRef info = LLVMStructCreateNamed(context, "struct.StopPairsInfo.86");
++	LLVMTypeRef members[] = { LLVMArrayType2(f4, 128) };
++	LLVMStructSetBody(info, members, 1, false);
++	LLVMTypeRef ptr = LLVMPointerTypeInContext(context, 2);
++	LLVMTypeRef params[] = { ptr, ptr };
++	LLVMValueRef fn = LLVMAddFunction(module, "entry", LLVMFunctionType(LLVMVoidTypeInContext(context), params, 2, false));
++	LLVMBuilderRef b = LLVMCreateBuilderInContext(context);
++	LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(context, fn, "entry"));
++	LLVMValueRef zero = LLVMConstInt(LLVMInt32TypeInContext(context), 0, false);
++	LLVMValueRef idx[] = { zero, zero, zero };
++	LLVMValueRef gep = LLVMBuildInBoundsGEP2(b, info, LLVMGetParam(fn, 0), idx, 3, "stop");
++	LLVMBuildLoad2(b, f4, gep, "v");
++	LLVMBuildRetVoid(b);
++	{
++		Iridium::SPIRV::Builder builder;
++		auto fromUses = spirvTypeForAIRTypeName(builder, module, "StopPairsInfo", LLVMGetParam(fn, 0), 2048);
++		auto direct = llvmTypeToSPIRVType(builder, info);
++		expect(fromUses == direct, "suffixed struct resolved from the parameter's GEP");
++		expect(builder.reverseLookupType(fromUses)->size == 2048, "resolved struct keeps its 2048-byte layout");
++	}
++	{
++		Iridium::SPIRV::Builder builder;
++		auto opaque = spirvTypeForAIRTypeName(builder, module, "BoundInfo", LLVMGetParam(fn, 1), 64);
++		auto type = builder.reverseLookupType(opaque);
++		expect(type->backingType == Iridium::SPIRV::Type::BackingType::Array && type->entryCount == 64 && type->size == 64, "untraced struct described as 64 bytes");
++	}
++	{
++		bool rejected = false;
++		try { Iridium::SPIRV::Builder builder; spirvTypeForAIRTypeName(builder, module, "BoundInfo"); } catch (const std::exception&) { rejected = true; }
++		expect(rejected, "unknown name without a parameter is still rejected");
++	}
++	{
++		bool rejected = false;
++		try { Iridium::SPIRV::Builder builder; spirvTypeForAIRTypeName(builder, module, "StopPairs", LLVMGetParam(fn, 0), 0); } catch (const std::exception&) { rejected = true; }
++		expect(rejected, "a name that is only a prefix of the struct does not match");
++	}
++	LLVMDisposeBuilder(b); LLVMDisposeModule(module); LLVMContextDispose(context);
++	std::printf("RESULT failures=%u\n", failures);
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+

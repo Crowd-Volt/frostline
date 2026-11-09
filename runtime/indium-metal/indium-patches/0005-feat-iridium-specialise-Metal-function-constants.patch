@@ -1,0 +1,353 @@
+From c10fca37df6d15afe973248de04dbc17c98c1710 Mon Sep 17 00:00:00 2001
+From: lab3-frostline <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 16:36:35 +0000
+Subject: [PATCH 5/6] feat(iridium): specialise Metal function constants
+
+Metal emits each function constant as an externally initialised global (x_tmp.MTL_FC_INIT_<n>_<type>, listed in !air.function_constants), and the shader's derived values (x = is_function_constant_defined(x_tmp) ? x_tmp : default) are computed by an air.static_init function that Metal runs at pipeline creation. Iridium ran neither, so every derived constant kept its 0 initializer: Impeller's porter-duff blend coefficients were all 0 (images drew transparent) and its glyph shader read the wrong channel.
+
+Set each constant from the supplied values (by index, or by name), give undefined ones a null initializer, fold air.is_function_constant_defined, and call the static initialisers at the start of the entry point so the always-inline step inlines them. Add Iridium::translateFunction(), which translates one function of a library with constants, parsing only that function.
+
+---
+ include/iridium/iridium.hpp                   | 16 ++++
+ private-include/iridium/air.hpp               |  7 +-
+ private-include/iridium/dynamic-llvm.hpp      | 15 +++
+ src/iridium/air.cpp                           | 93 ++++++++++++++++++-
+ src/iridium/iridium.cpp                       | 14 +++
+ test/CMakeLists.txt                           |  2 +
+ test/function-constants/README.md             |  6 ++
+ .../function-constants/function-constants.cpp | 71 ++++++++++++++
+ 8 files changed, 219 insertions(+), 5 deletions(-)
+ create mode 100644 test/function-constants/README.md
+ create mode 100644 test/function-constants/function-constants.cpp
+
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index 0e033cf..e030554 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -126,4 +126,20 @@ namespace Iridium {
+ 	 * @returns A pointer allocated with `malloc`, or `nullptr` if translation failed.
+ 	 */
+ 	void* translate(const void* inputData, size_t inputSize, size_t& outputSize, OutputInfo& outputInfo);
++
++	/**
++	 * A Metal function constant value (MTLFunctionConstantValues): matched by `index`, or by `name` when the
++	 * index is SIZE_MAX. `bytes` holds the value in the constant's own type (bool: 1 byte, half: 2, float/int: 4).
++	 */
++	struct FunctionConstant {
++		size_t index = SIZE_MAX;
++		std::string name;
++		std::vector<uint8_t> bytes;
++	};
++
++	/**
++	 * Translates the one function `name` of a library into its own SPIR-V module, with the given function
++	 * constants specialised (constants not given are undefined, as in Metal). Returns nullptr on failure.
++	 */
++	void* translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo);
+ };
+diff --git a/private-include/iridium/air.hpp b/private-include/iridium/air.hpp
+index c231213..9ddcc03 100644
+--- a/private-include/iridium/air.hpp
++++ b/private-include/iridium/air.hpp
+@@ -46,7 +46,7 @@ namespace Iridium {
+ 			std::vector<SPIRV::ResultID> _parameterIDs;
+ 
+ 		public:
+-			Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize);
++			Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants = nullptr);
+ 
+ 			void analyze(SPIRV::Builder& builder, OutputInfo& outputInfo);
+ 		};
+@@ -59,7 +59,10 @@ namespace Iridium {
+ 			OutputInfo _outputInfo;
+ 
+ 		public:
+-			Library(const void* data, size_t size);
++			// `only`: parse just that function (translating one function does not need the others)
++			Library(const void* data, size_t size, const std::vector<FunctionConstant>* constants = nullptr, const std::string* only = nullptr);
++
++			std::vector<std::string> functionNames() const;
+ 
+ 			const Function* getFunction(const std::string& name) const;
+ 
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 8102139..41fea83 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -151,6 +151,21 @@ namespace Iridium {
+ 			_macro(LLVMGetUser) \
+ 			_macro(LLVMIsAGetElementPtrInst) \
+ 			_macro(LLVMGetStructName) \
++			_macro(LLVMGetSection) \
++			_macro(LLVMSetInitializer) \
++			_macro(LLVMSetExternallyInitialized) \
++			_macro(LLVMConstReal) \
++			_macro(LLVMConstInt) \
++			_macro(LLVMReplaceAllUsesWith) \
++			_macro(LLVMInstructionEraseFromParent) \
++			_macro(LLVMIsACallInst) \
++			_macro(LLVMCreateBuilderInContext) \
++			_macro(LLVMPositionBuilderBefore) \
++			_macro(LLVMBuildCall2) \
++			_macro(LLVMDisposeBuilder) \
++			_macro(LLVMGetEntryBasicBlock) \
++			_macro(LLVMInt1TypeInContext) \
++			_macro(LLVMConstNull) \
+ 			_macro(LLVMTypeOf)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index a450cd8..2135f37 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -16,7 +16,85 @@ namespace DynamicLLVM = Iridium::DynamicLLVM;
+ 
+ // we use LLVM's C API because it's much more stable than the C++ API and it's good enough for our needs
+ 
+-Iridium::AIR::Function::Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize):
++static std::string_view llvmMDStringToStringView(LLVMValueRef value);
++
++// Metal function constants. The compiler emits each as an externally initialised constant global
++// ("x_tmp.MTL_FC_INIT_<n>_<type>", listed in !air.function_constants as {global, type, name, index, required}),
++// and the shader's own derived globals ("x = is_function_constant_defined(x_tmp) ? x_tmp : default") are computed
++// by an air.static_init function that Metal runs when it builds the pipeline. Give each constant the value supplied
++// for it, fold air.is_function_constant_defined, and call the static initialisers at the start of the entry point so
++// that they are inlined with it.
++static void specializeFunctionConstants(LLVMModuleRef module, LLVMValueRef entry, const std::vector<Iridium::FunctionConstant>* constants) {
++	auto context = DynamicLLVM::LLVMGetModuleContext(module);
++	auto bool1 = DynamicLLVM::LLVMInt1TypeInContext(context);
++	if (auto node = DynamicLLVM::LLVMGetNamedMetadata(module, "air.function_constants", 22)) {
++		std::vector<LLVMValueRef> entries(DynamicLLVM::LLVMGetNamedMetadataNumOperands(module, "air.function_constants"));
++		DynamicLLVM::LLVMGetNamedMetadataOperands(module, "air.function_constants", entries.data());
++		(void)node;
++		for (auto entryNode: entries) {
++			std::vector<LLVMValueRef> info(DynamicLLVM::LLVMGetMDNodeNumOperands(entryNode));
++			DynamicLLVM::LLVMGetMDNodeOperands(entryNode, info.data());
++			if (info.size() < 4 || !info[0]) continue;
++			LLVMValueRef global = info[0];
++			std::string_view constName = DynamicLLVM::LLVMIsAMDString(info[2]) ? llvmMDStringToStringView(info[2]) : std::string_view {};
++			size_t index = DynamicLLVM::LLVMConstIntGetZExtValue(info[3]);
++			const Iridium::FunctionConstant* supplied = nullptr;
++			if (constants) for (auto& c: *constants) {
++				std::string_view wanted = c.name;
++				if ((c.index != SIZE_MAX && c.index == index) || (c.index == SIZE_MAX && !wanted.empty() && (wanted == constName || std::string(wanted) + "_tmp" == constName))) { supplied = &c; break; }
++			}
++			if (supplied) {
++				auto type = DynamicLLVM::LLVMGlobalGetValueType(global);
++				LLVMValueRef value = nullptr;
++				const auto& b = supplied->bytes;
++				switch (DynamicLLVM::LLVMGetTypeKind(type)) {
++					case LLVMFloatTypeKind: if (b.size() >= 4) { float f; memcpy(&f, b.data(), 4); value = DynamicLLVM::LLVMConstReal(type, f); } break;
++					case LLVMHalfTypeKind: if (b.size() >= 2) { uint16_t h; memcpy(&h, b.data(), 2); value = DynamicLLVM::LLVMConstReal(type, (double)*reinterpret_cast<const __fp16*>(&h)); } break;
++					case LLVMIntegerTypeKind: {
++						size_t width = DynamicLLVM::LLVMGetIntTypeWidth(type), bytes = width <= 8 ? 1 : width / 8;
++						if (b.size() >= bytes) { uint64_t v = 0; memcpy(&v, b.data(), bytes); value = DynamicLLVM::LLVMConstInt(type, width == 1 ? (v != 0) : v, false); }
++					} break;
++					default: break;
++				}
++				if (value) {
++					DynamicLLVM::LLVMSetInitializer(global, value);
++					DynamicLLVM::LLVMSetExternallyInitialized(global, false);
++				} else {
++					supplied = nullptr;
++				}
++			}
++			if (!supplied) {
++				// an undefined constant is never read (is_function_constant_defined folds to false); give it a
++				// constant initializer, since SPIR-V rejects OpUndef as one
++				DynamicLLVM::LLVMSetInitializer(global, DynamicLLVM::LLVMConstNull(DynamicLLVM::LLVMGlobalGetValueType(global)));
++				DynamicLLVM::LLVMSetExternallyInitialized(global, false);
++			}
++			for (auto use = DynamicLLVM::LLVMGetFirstUse(global); use; ) {
++				auto user = DynamicLLVM::LLVMGetUser(use);
++				use = DynamicLLVM::LLVMGetNextUse(use);
++				if (!DynamicLLVM::LLVMIsACallInst(user)) continue;
++				size_t length = 0;
++				const char* callee = DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(user), &length);
++				if (std::string_view(callee, length) != "air.is_function_constant_defined") continue;
++				DynamicLLVM::LLVMReplaceAllUsesWith(user, DynamicLLVM::LLVMConstInt(bool1, supplied ? 1 : 0, false));
++				DynamicLLVM::LLVMInstructionEraseFromParent(user);
++			}
++		}
++	}
++	std::vector<LLVMValueRef> initializers;
++	for (auto func = DynamicLLVM::LLVMGetFirstFunction(module); func; func = DynamicLLVM::LLVMGetNextFunction(func)) {
++		const char* section = DynamicLLVM::LLVMGetSection(func);
++		if (!DynamicLLVM::LLVMIsDeclaration(func) && section && std::string_view(section) == "air.static_init") initializers.push_back(func);
++	}
++	if (!initializers.empty() && entry) {
++		auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++		DynamicLLVM::LLVMPositionBuilderBefore(builder, DynamicLLVM::LLVMGetFirstInstruction(DynamicLLVM::LLVMGetEntryBasicBlock(entry)));
++		for (auto init: initializers) DynamicLLVM::LLVMBuildCall2(builder, DynamicLLVM::LLVMGlobalGetValueType(init), init, nullptr, 0, "");
++		DynamicLLVM::LLVMDisposeBuilder(builder);
++	}
++}
++
++Iridium::AIR::Function::Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants):
+ 	_name(name),
+ 	_type(type)
+ {
+@@ -50,6 +128,8 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	std::string triple = DynamicLLVM::LLVMGetTarget(moduleRef);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, "spirv64-unknown-unknown");
+ 	auto passOptions = DynamicLLVM::LLVMCreatePassBuilderOptions();
++	specializeFunctionConstants(moduleRef, DynamicLLVM::LLVMGetNamedFunction(moduleRef, _name.c_str()), constants);
++
+ 	// Metal shaders cannot recurse, and the translation emits a single SPIR-V function per entry point, so every
+ 	// call to a function defined in the module (helpers such as `mod` that the Metal compiler kept out of line)
+ 	// is inlined first.
+@@ -3165,7 +3245,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	builder.endFunction();
+ };
+ 
+-Iridium::AIR::Library::Library(const void* data, size_t size) {
++Iridium::AIR::Library::Library(const void* data, size_t size, const std::vector<FunctionConstant>* constants, const std::string* only) {
+ 	ByteReader reader(data, size);
+ 
+ 	// the header has a minimum length of 88 bytes
+@@ -3251,10 +3331,17 @@ Iridium::AIR::Library::Library(const void* data, size_t size) {
+ 			}
+ 		}
+ 
+-		_functions.try_emplace(funcName, funcType, funcName, bitcode, bitcodeSize);
++		if (only && funcName != *only) continue;
++		_functions.try_emplace(funcName, funcType, funcName, bitcode, bitcodeSize, constants);
+ 	}
+ };
+ 
++std::vector<std::string> Iridium::AIR::Library::functionNames() const {
++	std::vector<std::string> names;
++	for (auto& [name, func]: _functions) names.push_back(name);
++	return names;
++};
++
+ const Iridium::AIR::Function* Iridium::AIR::Library::getFunction(const std::string& name) const {
+ 	auto it = _functions.find(name);
+ 	if (it == _functions.end()) {
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index cf7753b..d5e7b44 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -56,3 +56,17 @@ void* Iridium::translate(const void* inputData, size_t inputSize, size_t& output
+ 		return nullptr;
+ 	}
+ };
++
++void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo) {
++	try {
++		AIR::Library lib(inputData, inputSize, &constants, &name);
++		if (lib.functionNames().empty()) throw std::runtime_error("no function named " + name);
++		SPIRV::Builder builder;
++		lib.buildModule(builder, outputInfo, {});
++		return builder.finalize(outputSize);
++	} catch (const std::exception& e) {
++		fprintf(stderr, "Iridium: translating %s with function constants failed: %s\n", name.c_str(), e.what());
++		outputSize = 0;
++		return nullptr;
++	}
++};
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 5ffe4a6..89225ee 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -64,6 +64,8 @@ add_iridium_check(indium-test-half-interface half-interface/half-interface.cpp)
+ add_test(NAME half-interface COMMAND indium-test-half-interface)
+ add_iridium_check(indium-test-suffixed-struct-buffer suffixed-struct-buffer/suffixed-struct-buffer.cpp)
+ add_test(NAME suffixed-struct-buffer COMMAND indium-test-suffixed-struct-buffer)
++add_iridium_check(indium-test-function-constants function-constants/function-constants.cpp)
++add_test(NAME function-constants COMMAND indium-test-function-constants)
+ 
+ # init() must report a libLLVM major mismatch with a false return, not an exception (Metal calls it
+ # from a library constructor); the library the test loads claims to be LLVM 1.
+diff --git a/test/function-constants/README.md b/test/function-constants/README.md
+new file mode 100644
+index 0000000..74df4d4
+--- /dev/null
++++ b/test/function-constants/README.md
+@@ -0,0 +1,6 @@
++Authored through LLVM's C API or the SPIR-V builder; no metallib or Apple input.
++
++From the Indium root on Linux:
++
++    c++ -std=c++17 -ffunction-sections -fdata-sections '-DHOST_LLVM_LIBNAME="libLLVM.so"' -Iinclude -Iprivate-include test/function-constants/function-constants.cpp src/iridium/spirv.cpp src/iridium/dynamic-llvm.cpp -Wl,--gc-sections -lLLVM -ldl -o /tmp/function-constants
++    /tmp/function-constants
+diff --git a/test/function-constants/function-constants.cpp b/test/function-constants/function-constants.cpp
+new file mode 100644
+index 0000000..1fd463e
+--- /dev/null
++++ b/test/function-constants/function-constants.cpp
+@@ -0,0 +1,71 @@
++// Metal function constants: the shader's derived global is computed by an air.static_init function from
++// "x_tmp.MTL_FC_INIT_0_f" and air.is_function_constant_defined. Specialising sets the constant's value, folds
++// is_function_constant_defined, and calls the static initialiser from the entry point. Authored through LLVM's C API.
++#include "../../src/iridium/air.cpp"
++#include <cstdio>
++static unsigned failures;
++static void expect(bool value, const char* name) { std::printf("%s %s\n", value ? "PASS" : "FAIL", name); if (!value) ++failures; }
++struct Authored { LLVMContextRef context; LLVMModuleRef module; LLVMValueRef constant, entry, init; };
++static Authored author() {
++	Authored a;
++	a.context = LLVMContextCreate(); a.module = LLVMModuleCreateWithNameInContext("fc", a.context);
++	LLVMTypeRef f32 = LLVMFloatTypeInContext(a.context), i1 = LLVMInt1TypeInContext(a.context), ptr = LLVMPointerTypeInContext(a.context, 2), v = LLVMVoidTypeInContext(a.context);
++	a.constant = LLVMAddGlobalInAddressSpace(a.module, f32, "_Z9coeff_tmp.MTL_FC_INIT_0_f", 2);
++	LLVMSetInitializer(a.constant, LLVMGetUndef(f32)); LLVMSetGlobalConstant(a.constant, true); LLVMSetExternallyInitialized(a.constant, true);
++	LLVMValueRef derived = LLVMAddGlobalInAddressSpace(a.module, f32, "_ZL5coeff", 2); LLVMSetInitializer(derived, LLVMConstReal(f32, 0));
++	LLVMTypeRef definedType = LLVMFunctionType(i1, &ptr, 1, false);
++	LLVMValueRef defined = LLVMAddFunction(a.module, "air.is_function_constant_defined", definedType);
++	a.init = LLVMAddFunction(a.module, "_GLOBAL__sub_I_fc", LLVMFunctionType(v, nullptr, 0, false)); LLVMSetSection(a.init, "air.static_init");
++	LLVMBuilderRef b = LLVMCreateBuilderInContext(a.context);
++	LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(a.context, a.init, ""));
++	LLVMValueRef value = LLVMBuildLoad2(b, f32, a.constant, "");
++	LLVMValueRef args[] = { a.constant };
++	LLVMValueRef isDefined = LLVMBuildCall2(b, definedType, defined, args, 1, "");
++	LLVMBuildStore(b, LLVMBuildSelect(b, isDefined, value, LLVMConstReal(f32, 7), ""), derived);
++	LLVMBuildRetVoid(b);
++	a.entry = LLVMAddFunction(a.module, "entry", LLVMFunctionType(f32, nullptr, 0, false));
++	LLVMPositionBuilderAtEnd(b, LLVMAppendBasicBlockInContext(a.context, a.entry, ""));
++	LLVMBuildRet(b, LLVMBuildLoad2(b, f32, derived, ""));
++	LLVMDisposeBuilder(b);
++	LLVMMetadataRef md[] = { LLVMValueAsMetadata(a.constant), LLVMMDStringInContext2(a.context, "float", 5), LLVMMDStringInContext2(a.context, "coeff_tmp", 9),
++		LLVMValueAsMetadata(LLVMConstInt(LLVMInt32TypeInContext(a.context), 0, false)), LLVMValueAsMetadata(LLVMConstInt(i1, 0, false)) };
++	LLVMAddNamedMetadataOperand(a.module, "air.function_constants", LLVMMetadataAsValue(a.context, LLVMMDNodeInContext2(a.context, md, 5)));
++	return a;
++}
++static size_t definedCalls(LLVMModuleRef m) {
++	auto f = LLVMGetNamedFunction(m, "air.is_function_constant_defined"); size_t n = 0;
++	for (auto u = LLVMGetFirstUse(f); u; u = LLVMGetNextUse(u)) ++n;
++	return n;
++}
++int main() {
++	if (!Iridium::DynamicLLVM::init()) return 2;
++	{
++		Authored a = author();
++		std::vector<Iridium::FunctionConstant> values { { 0, "", { 0, 0, 0x60, 0x40 } } };   // 3.5f
++		specializeFunctionConstants(a.module, a.entry, &values);
++		LLVMBool lossy; double v = LLVMConstRealGetDouble(LLVMGetInitializer(a.constant), &lossy);
++		expect(v == 3.5, "supplied value becomes the constant's initializer");
++		expect(!LLVMIsExternallyInitialized(a.constant), "constant is no longer externally initialised");
++		expect(definedCalls(a.module) == 0, "is_function_constant_defined folded");
++		auto first = LLVMGetFirstInstruction(LLVMGetEntryBasicBlock(a.entry));
++		expect(LLVMIsACallInst(first) && LLVMGetCalledValue(first) == a.init, "entry point calls the static initialiser first");
++		LLVMDisposeModule(a.module); LLVMContextDispose(a.context);
++	}
++	{
++		Authored a = author();
++		std::vector<Iridium::FunctionConstant> byName { { SIZE_MAX, "coeff", { 0, 0, 0x80, 0x3f } } };   // 1.0f, matched by name
++		specializeFunctionConstants(a.module, a.entry, &byName);
++		LLVMBool lossy;
++		expect(LLVMConstRealGetDouble(LLVMGetInitializer(a.constant), &lossy) == 1.0, "constant matched by name");
++		LLVMDisposeModule(a.module); LLVMContextDispose(a.context);
++	}
++	{
++		Authored a = author();
++		specializeFunctionConstants(a.module, a.entry, nullptr);
++		expect(LLVMIsNull(LLVMGetInitializer(a.constant)), "an undefined constant gets a constant (null) initializer");
++		expect(definedCalls(a.module) == 0, "is_function_constant_defined folded to false");
++		LLVMDisposeModule(a.module); LLVMContextDispose(a.context);
++	}
++	std::printf("RESULT failures=%u\n", failures);
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+

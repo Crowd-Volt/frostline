@@ -1,0 +1,181 @@
+From 71cb1adca9bfe0cc9dcd1439685277f0c1fd0341 Mon Sep 17 00:00:00 2001
+From: lab3-frostline <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 15:49:10 +0000
+Subject: [PATCH 2/6] fix(iridium): widen half stage inputs and outputs to
+ float
+
+Iridium declared Metal half interface values as 16-bit Input/Output variables, which Vulkan only accepts with the optional StorageInputOutput16 feature, and which lavapipe wrote out as garbage for a half4 colour output (Impeller texture fill: saturated middle row, near-black top and bottom). Declare them as 32-bit float and convert at the load or store; the conversion is exact.
+
+Impeller texture fill now matches the source texture texel for texel at 1206x2622 on lavapipe.
+
+---
+ src/iridium/air.cpp                    | 42 +++++++++++++++++++++-----
+ test/CMakeLists.txt                    |  2 ++
+ test/half-interface/README.md          |  6 ++++
+ test/half-interface/half-interface.cpp | 25 +++++++++++++++
+ 4 files changed, 67 insertions(+), 8 deletions(-)
+ create mode 100644 test/half-interface/README.md
+ create mode 100644 test/half-interface/half-interface.cpp
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 892dd1c..8dd5552 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -799,6 +799,22 @@ static Iridium::SPIRV::ResultID llvmGEPToResultID(Iridium::SPIRV::Builder& build
+ 	return resID;
+ }
+ 
++// Vulkan needs StorageInputOutput16 (an optional feature) for 16-bit stage inputs and outputs, and a driver may
++// still mishandle them (lavapipe wrote garbage for a half4 color output). Metal's half interface values are
++// widened to 32-bit float in the interface and converted at the load or store; this is exact.
++static Iridium::SPIRV::ResultID interfaceTypeFor(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID typeID) {
++	using namespace Iridium::SPIRV;
++	auto type = *builder.reverseLookupType(typeID);
++	if (type.backingType == Type::BackingType::Vector) {
++		auto component = interfaceTypeFor(builder, type.targetType);
++		return component == type.targetType ? typeID : builder.declareType(Type(Type::VectorTag {}, type.entryCount, component));
++	}
++	if (type.backingType == Type::BackingType::FloatingPoint && type.scalarWidth == 16) {
++		return builder.declareType(Type(Type::FloatTag {}, 32));
++	}
++	return typeID;
++}
++
+ // The same integer type, scalar or vector, with the given signedness. LLVM integers have no sign, while
+ // some SPIR-V instructions require their operands or result to be unsigned.
+ static Iridium::SPIRV::ResultID integerTypeWithSign(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID typeID, bool isSigned) {
+@@ -1469,7 +1485,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			}
+ 
+ 			if (!isSpecial) {
+-				auto type = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMStructGetTypeAtIndex(funcRetType, i));
++				auto type = interfaceTypeFor(builder, llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMStructGetTypeAtIndex(funcRetType, i)));
+ 				auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Output, type, 8));
+ 				auto var = builder.addGlobalVariable(ptrType, SPIRV::StorageClass::Output);
+ 				builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Location, { airInterfaceLocation(returnValueOperand, location) } });
+@@ -1487,7 +1503,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			_positionOutputIndex = 0;
+ 			_outputValueIDs.push_back(SPIRV::ResultIDInvalid);
+ 		} else {
+-			auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Output, type, 8));
++			auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Output, interfaceTypeFor(builder, type), 8));
+ 			auto var = builder.addGlobalVariable(ptrType, SPIRV::StorageClass::Output);
+ 			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Location, { returnValueOperands.empty() ? 0 : airInterfaceLocation(returnValueOperands[0], 0) } });
+ 			_outputValueIDs.push_back(var);
+@@ -1679,9 +1695,13 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			builder.setResultType(load, vec4Type);
+ 		} else if (kind == "air.fragment_input") {
+ 			auto type = airArgumentType(parameterOperand);
+-			auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Input, type, 8));
++			auto ioType = interfaceTypeFor(builder, type);
++			auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Input, ioType, 8));
+ 			auto var = builder.addGlobalVariable(ptrType, SPIRV::StorageClass::Input);
+-			auto load = builder.encodeLoad(type, var);
++			auto load = builder.encodeLoad(ioType, var);
++			if (ioType != type) {
++				load = builder.encodeFConvert(type, load);
++			}
+ 
+ 			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Location, { airInterfaceLocation(parameterOperand, paramLocation) } });
+ 			++paramLocation;
+@@ -1696,7 +1716,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			auto type = llvmTypeToSPIRVType(builder, funcParamTypes[i]);
+ 			// Vulkan matches an input's numeric type against the vertex attribute format, so an unsigned
+ 			// attribute needs an unsigned input. LLVM integers have no sign; the AIR type name keeps it.
+-			auto inputType = type;
++			auto inputType = interfaceTypeFor(builder, type);
+ 			if (auto typeNameNode = findAIMDValue(parameterOperand, "air.arg_type_name")) {
+ 				auto typeName = llvmMDStringToStringView(typeNameNode);
+ 				if (typeName.substr(0, 4) == "uint" || typeName.substr(0, 6) == "ushort" || typeName.substr(0, 5) == "uchar" || typeName.substr(0, 5) == "ulong") {
+@@ -1707,7 +1727,10 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			auto var = builder.addGlobalVariable(ptrType, SPIRV::StorageClass::Input);
+ 			auto load = builder.encodeLoad(inputType, var);
+ 			if (inputType != type) {
+-				load = builder.encodeBitcast(type, load);
++				auto inputInfo = *builder.reverseLookupType(inputType);
++				bool widenedFloat = inputInfo.backingType == SPIRV::Type::BackingType::FloatingPoint ||
++					(inputInfo.backingType == SPIRV::Type::BackingType::Vector && builder.reverseLookupType(inputInfo.targetType)->backingType == SPIRV::Type::BackingType::FloatingPoint);
++				load = widenedFloat ? builder.encodeFConvert(type, load) : builder.encodeBitcast(type, load);
+ 			}
+ 
+ 			// find the location index info
+@@ -2882,7 +2905,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 									auto ptr = builder.encodeAccessChain(ptrType, perVertexVar, { builder.declareConstantScalar<int32_t>(0) });
+ 									builder.encodeStore(ptr, elm);
+ 								} else {
+-									builder.encodeStore(_outputValueIDs[i], elm);
++									auto ioType = interfaceTypeFor(builder, type);
++									builder.encodeStore(_outputValueIDs[i], ioType == type ? elm : builder.encodeFConvert(ioType, elm));
+ 								}
+ 							}
+ 						} else if (_positionOutputIndex == 0) {
+@@ -2890,7 +2914,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 							auto ptr = builder.encodeAccessChain(ptrType, perVertexVar, { builder.declareConstantScalar<int32_t>(0) });
+ 							builder.encodeStore(ptr, val);
+ 						} else {
+-							builder.encodeStore(_outputValueIDs[0], val);
++							auto valType = llvmTypeToSPIRVType(builder, type);
++							auto ioType = interfaceTypeFor(builder, valType);
++							builder.encodeStore(_outputValueIDs[0], ioType == valType ? val : builder.encodeFConvert(ioType, val));
+ 						}
+ 					}
+ 
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 690db0e..64b623e 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -60,6 +60,8 @@ add_iridium_check(indium-test-vector-splat vector-splat/vector-splat.cpp)
+ add_test(NAME vector-splat COMMAND indium-test-vector-splat)
+ add_iridium_check(indium-test-interface-locations interface-locations/interface-locations.cpp)
+ add_test(NAME interface-locations COMMAND indium-test-interface-locations)
++add_iridium_check(indium-test-half-interface half-interface/half-interface.cpp)
++add_test(NAME half-interface COMMAND indium-test-half-interface)
+ 
+ # init() must report a libLLVM major mismatch with a false return, not an exception (Metal calls it
+ # from a library constructor); the library the test loads claims to be LLVM 1.
+diff --git a/test/half-interface/README.md b/test/half-interface/README.md
+new file mode 100644
+index 0000000..18e6feb
+--- /dev/null
++++ b/test/half-interface/README.md
+@@ -0,0 +1,6 @@
++Authored through LLVM's C API or the SPIR-V builder; no metallib or Apple input.
++
++From the Indium root on Linux:
++
++    c++ -std=c++17 -ffunction-sections -fdata-sections '-DHOST_LLVM_LIBNAME="libLLVM.so"' -Iinclude -Iprivate-include test/half-interface/half-interface.cpp src/iridium/spirv.cpp src/iridium/dynamic-llvm.cpp -Wl,--gc-sections -lLLVM -ldl -o /tmp/half-interface
++    /tmp/half-interface
+diff --git a/test/half-interface/half-interface.cpp b/test/half-interface/half-interface.cpp
+new file mode 100644
+index 0000000..d87a786
+--- /dev/null
++++ b/test/half-interface/half-interface.cpp
+@@ -0,0 +1,25 @@
++// Metal half stage inputs and outputs are widened to 32-bit float in the SPIR-V interface (Vulkan needs the
++// optional StorageInputOutput16 feature for 16-bit interface variables; lavapipe wrote garbage for a half4 color
++// output). Only floating-point 16-bit types widen.
++#include "../../src/iridium/air.cpp"
++#include <cstdio>
++static unsigned failures;
++static void expect(bool value, const char* name) { std::printf("%s %s\n", value ? "PASS" : "FAIL", name); if (!value) ++failures; }
++int main() {
++	using Iridium::SPIRV::Type;
++	Iridium::SPIRV::Builder builder;
++	auto half = builder.declareType(Type(Type::FloatTag {}, 16));
++	auto f32 = builder.declareType(Type(Type::FloatTag {}, 32));
++	auto half4 = builder.declareType(Type(Type::VectorTag {}, 4, half));
++	auto float4 = builder.declareType(Type(Type::VectorTag {}, 4, f32));
++	auto half2 = builder.declareType(Type(Type::VectorTag {}, 2, half));
++	auto float2 = builder.declareType(Type(Type::VectorTag {}, 2, f32));
++	auto short2 = builder.declareType(Type(Type::VectorTag {}, 2, builder.declareType(Type(Type::IntegerTag {}, 16, true))));
++	expect(interfaceTypeFor(builder, half4) == float4, "half4 -> float4");
++	expect(interfaceTypeFor(builder, half2) == float2, "half2 -> float2");
++	expect(interfaceTypeFor(builder, half) == f32, "half -> float");
++	expect(interfaceTypeFor(builder, float4) == float4, "float4 unchanged");
++	expect(interfaceTypeFor(builder, short2) == short2, "short2 unchanged");
++	std::printf("RESULT failures=%u\n", failures);
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+

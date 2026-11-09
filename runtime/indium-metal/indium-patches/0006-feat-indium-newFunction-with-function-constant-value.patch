@@ -1,0 +1,127 @@
+From 4f54a73c5d61cbdd45cfccfa8bda8b084f6961f9 Mon Sep 17 00:00:00 2001
+From: lab3-frostline <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 16:36:35 +0000
+Subject: [PATCH 6/6] feat(indium): newFunction with function constant values
+
+Library::newFunction(name, constants) returns the function specialised with the given constants. A library made from AIR keeps its input and translates that one function again into its own shader module; a library given SPIR-V returns the unspecialised function.
+
+---
+ include/indium/library.hpp                 | 17 +++++++++++++++++
+ private-include/indium/library.private.hpp |  4 ++++
+ src/indium/device.cpp                      |  6 ++++++
+ src/indium/library.cpp                     | 20 ++++++++++++++++++++
+ 4 files changed, 47 insertions(+)
+
+diff --git a/include/indium/library.hpp b/include/indium/library.hpp
+index 0e4d486..5cdfea1 100644
+--- a/include/indium/library.hpp
++++ b/include/indium/library.hpp
+@@ -217,12 +217,29 @@ namespace Indium {
+ 		INDIUM_PROPERTY_READONLY(std::string, n, N,ame);
+ 	};
+ 
++	/**
++	 * A function constant value (Metal's MTLFunctionConstantValues entry): matched by `index`, or by `name` when
++	 * `index` is SIZE_MAX. `bytes` holds the value in the constant's own type (bool 1 byte, half 2, float/int 4).
++	 */
++	struct FunctionConstantValue {
++		size_t index = SIZE_MAX;
++		std::string name;
++		std::vector<uint8_t> bytes;
++	};
++
+ 	class Library {
+ 	public:
+ 		virtual ~Library() = 0;
+ 
+ 		virtual std::shared_ptr<Function> newFunction(const std::string& name) = 0;
+ 
++		/**
++		 * The function `name` specialised with function constants. A library made from AIR translates the
++		 * function again with the values folded in; constants not given are undefined, as in Metal. Libraries
++		 * that cannot specialise (SPIR-V given directly) return the unspecialised function.
++		 */
++		virtual std::shared_ptr<Function> newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants) { return newFunction(name); }
++
+ 		virtual std::shared_ptr<Device> device() = 0;
+ 	};
+ };
+diff --git a/private-include/indium/library.private.hpp b/private-include/indium/library.private.hpp
+index 4f39526..83c3c40 100644
+--- a/private-include/indium/library.private.hpp
++++ b/private-include/indium/library.private.hpp
+@@ -57,8 +57,12 @@ namespace Indium {
+ 		~PrivateLibrary();
+ 
+ 		virtual std::shared_ptr<Function> newFunction(const std::string& name) override;
++		virtual std::shared_ptr<Function> newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants) override;
+ 		virtual std::shared_ptr<Device> device() override;
+ 
++		// the AIR library this one was translated from, kept to specialise functions with constants
++		std::vector<char> airData;
++
+ 		INDIUM_PROPERTY_READONLY_OBJECT(PrivateDevice, p, P,rivateDevice);
+ 
+ 		INDIUM_PROPERTY(VkShaderModule, s, S,haderModule) = VK_NULL_HANDLE;
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index f1fd0a7..057adcc 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -124,6 +124,11 @@ namespace {
+ 	}
+ }
+ 
++// the library specialises functions with constants through the same mapping (lab 3 v41)
++namespace Indium {
++	PrivateLibrary::FunctionInfoMap functionInfosFromIridium(const Iridium::OutputInfo& outputInfo) { return ::functionInfosFromIridium(outputInfo); }
++}
++
+ std::vector<std::shared_ptr<Indium::PrivateDevice>> Indium::globalDeviceList;
+ 
+ void Indium::initGlobalDeviceList() {
+@@ -767,6 +772,7 @@ std::shared_ptr<Indium::Library> Indium::PrivateDevice::newLibrary(const void* d
+ 
+ 	auto lib = std::make_shared<PrivateLibrary>(shared_from_this(), static_cast<const char*>(translatedData), translatedSize, functionInfosFromIridium(outputInfo));
+ 	free(translatedData);
++	lib->airData.assign(static_cast<const char*>(data), static_cast<const char*>(data) + length);
+ 	return lib;
+ };
+ 
+diff --git a/src/indium/library.cpp b/src/indium/library.cpp
+index d5bcb06..cea58f3 100644
+--- a/src/indium/library.cpp
++++ b/src/indium/library.cpp
+@@ -2,6 +2,9 @@
+ #include <indium/device.private.hpp>
+ #include <indium/sampler.hpp>
+ #include <indium/dynamic-vk.hpp>
++#include <iridium/iridium.hpp>
++
++namespace Indium { PrivateLibrary::FunctionInfoMap functionInfosFromIridium(const Iridium::OutputInfo& outputInfo); }
+ 
+ Indium::Function::~Function() {};
+ Indium::Library::~Library() {};
+@@ -162,3 +165,20 @@ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std:
+ 
+ 	return std::make_shared<PrivateFunction>(shared_from_this(), name, info->second);
+ };
++
++std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants) {
++	if (constants.empty() || airData.empty() || _functionInfos.find(name) == _functionInfos.end()) {
++		return newFunction(name);
++	}
++	std::vector<Iridium::FunctionConstant> values;
++	for (auto& c: constants) values.push_back({ c.index, c.name, c.bytes });
++	size_t size = 0;
++	Iridium::OutputInfo info;
++	void* spirv = Iridium::translateFunction(airData.data(), airData.size(), name, values, size, info);
++	if (!spirv) {
++		return nullptr;
++	}
++	auto specialised = std::make_shared<PrivateLibrary>(_privateDevice, static_cast<const char*>(spirv), size, functionInfosFromIridium(info));
++	free(spirv);
++	return specialised->newFunction(name);
++};
+-- 
+2.43.0
+

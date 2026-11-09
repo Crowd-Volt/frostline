@@ -1,0 +1,67 @@
+From cb30b14db1395237e501ecdced0ba55078dffa35 Mon Sep 17 00:00:00 2001
+From: lab3-frostline <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 15:48:47 +0000
+Subject: [PATCH 4/6] feat(iridium): inline calls to functions defined in the
+ module
+
+The translation emits one SPIR-V function per entry point and stopped at the first non-intrinsic call ("TODO: support actual function calls"). Metal shaders cannot recurse, so mark every defined function other than the entry point alwaysinline (dropping noinline) and run always-inline before the existing normalisation pipeline.
+
+Impeller: 3 entry points (uber_sdf, complex_rse, tiled_texture_fill_external) that kept an out-of-line mod() now translate and validate.
+
+---
+ private-include/iridium/dynamic-llvm.hpp |  8 ++++++++
+ src/iridium/air.cpp                      | 19 ++++++++++++++++++-
+ 2 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 2ea084a..8102139 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -138,6 +138,14 @@ namespace Iridium {
+ 			_macro(LLVMRunPasses) \
+ 			_macro(LLVMSetTarget) \
+ 			_macro(LLVMStructGetTypeAtIndex) \
++			_macro(LLVMGetFirstFunction) \
++			_macro(LLVMGetNextFunction) \
++			_macro(LLVMIsDeclaration) \
++			_macro(LLVMGetEnumAttributeKindForName) \
++			_macro(LLVMCreateEnumAttribute) \
++			_macro(LLVMAddAttributeAtIndex) \
++			_macro(LLVMRemoveEnumAttributeAtIndex) \
++			_macro(LLVMGetModuleContext) \
+ 			_macro(LLVMGetFirstUse) \
+ 			_macro(LLVMGetNextUse) \
+ 			_macro(LLVMGetUser) \
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 62fc5ff..a450cd8 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -50,7 +50,24 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	std::string triple = DynamicLLVM::LLVMGetTarget(moduleRef);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, "spirv64-unknown-unknown");
+ 	auto passOptions = DynamicLLVM::LLVMCreatePassBuilderOptions();
+-	auto passError = DynamicLLVM::LLVMRunPasses(moduleRef, "function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,structurizecfg)", nullptr, passOptions);
++	// Metal shaders cannot recurse, and the translation emits a single SPIR-V function per entry point, so every
++	// call to a function defined in the module (helpers such as `mod` that the Metal compiler kept out of line)
++	// is inlined first.
++	{
++		auto context = DynamicLLVM::LLVMGetModuleContext(moduleRef);
++		auto alwaysInline = DynamicLLVM::LLVMGetEnumAttributeKindForName("alwaysinline", 12);
++		auto noInline = DynamicLLVM::LLVMGetEnumAttributeKindForName("noinline", 8);
++		for (auto func = DynamicLLVM::LLVMGetFirstFunction(moduleRef); func; func = DynamicLLVM::LLVMGetNextFunction(func)) {
++			size_t nameLength = 0;
++			const char* funcName = DynamicLLVM::LLVMGetValueName2(func, &nameLength);
++			if (DynamicLLVM::LLVMIsDeclaration(func) || std::string_view(funcName, nameLength) == _name) {
++				continue;
++			}
++			DynamicLLVM::LLVMRemoveEnumAttributeAtIndex(func, LLVMAttributeFunctionIndex, noInline);
++			DynamicLLVM::LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, DynamicLLVM::LLVMCreateEnumAttribute(context, alwaysInline, 0));
++		}
++	}
++	auto passError = DynamicLLVM::LLVMRunPasses(moduleRef, "always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,structurizecfg)", nullptr, passOptions);
+ 	DynamicLLVM::LLVMDisposePassBuilderOptions(passOptions);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, triple.c_str());
+ 
+-- 
+2.43.0
+
