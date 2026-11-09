@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 20:29:55 +0000
+Subject: [PATCH 105/110] D108: workloop changelist retry without round limit
+
+What: A workloop callback changelist is retried without a round limit (XNU/libpthread semantics).
+
+Why: ESTALE from ASYNC_LEAVE under re-enqueue hit the 32-round abort: lab 4 Ice Cubes SIGTRAP (kevent_qos.c:744).
+
+Evidence: lab 3 v33 wlr33
+Origin: lab 3 v33 0222
+Canon3-Id: D108
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c   | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 20787ca..55b3ad1 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -745,7 +745,19 @@ static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,uint64_t
+     /* Frostline D37: the worker stays bound (sync_return) while its returned changelist is applied
+      * here; error events go back to that same worker, as XNU's WQOPS_THREAD_WORKLOOP_RETURN does. */
+     for(unsigned round=0;;round++) {
+-        if(round==32) {__simple_printf("workloop callback error continuation limit\n");__simple_abort();}
++        /* lab 3 0222: no round limit. XNU returns a returned changelist's errors to the same worker
++         * (WQOPS_THREAD_WORKLOOP_RETURN -> kevent errors), and libpthread repeats callback + return while errors come
++         * back (do { ... } while (errors_out > 0)); there is no bound. The 32-round abort here killed busy apps:
++         * libdispatch answers ESTALE on its DISPATCH_WORKLOOP_ASYNC_LEAVE (EV_ADD|EV_DELETE, mask
++         * DISPATCH_QUEUE_ENQUEUED) by draining the queue again ("retry drain") and leaving again with its new state, so a
++         * producer that re-enqueues during each drain gives one ESTALE per round with the same "enqueued" word
++         * (MEASURED lab 3 v33 kqtrace: expect 0x1FFE2000000000, live word 0x1FFEA500000001, 0.1-0.45 ms per round,
++         * up to 5 rounds in a 9-min iSH session; lab 4 s19: Ice Cubes reached 32 and took __simple_abort, twice).
++         * Each round is a real drain, so the loop makes progress; after 64 rounds the bound worker yields each round so
++         * a producer on the same CPU runs. Bounded log at 32, 64, 128... rounds. */
++        if(round>=32 && !(round&(round-1)))
++            __simple_fprintf(2,"darling: wl-return-rounds id=%llx round=%u (lab 3 0222)\n",(unsigned long long)w->id,round);
++        if(round>=64)__linux_syscall(__NR_sched_yield,0,0,0,0,0,0);
+         long rc;
+         if(round==0) {
+             __atomic_store_n(&dp->servicer,0,__ATOMIC_RELEASE);

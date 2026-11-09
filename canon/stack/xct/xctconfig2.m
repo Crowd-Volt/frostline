@@ -1,0 +1,160 @@
+// lab 3 verdict24 (0174): XCTest configuration for app-hosted bundles without testmanagerd or an IDE, plus the runner
+// relaunch inputs xcodebuild gives a restarted runner.
+//  1. Hosted (XCTestBundlePath set, no XCTestConfigurationFilePath/XCTestSessionIdentifier): -[XCTestDriver
+//     _prepareTestConfigurationAndIDESession] otherwise gets nil from XCTestConfigurationLoader and the host exits 78
+//     (M: l3-267/269/270; exit backtrace l3-272). A genuine XCTestConfiguration (XCTestCore's class) is archived into
+//     $TMPDIR: testBundleURL = XCTestBundlePath, productModuleName = FROSTLINE_XCT_MODULE, reportResultsToIDE = NO,
+//     testsMustRunOnMainThread = YES; XCTestConfigurationFilePath names it.
+//  2. Relaunch (both modes): FROSTLINE_XCT_SKIP_FILE (one "Class/method" or "Module.Class/method" per line) is added to
+//     -[XCTestConfiguration testsToSkip], as xcodebuild skips the tests a restarted runner already ran;
+//     FROSTLINE_XCT_TIMEOUT (seconds) turns on test timeouts with that default/maximum allowance
+//     (xcodebuild -test-timeouts-enabled YES -default-test-execution-time-allowance N). The getters are overridden when
+//     XCTestCore's class first appears, so the xctest agent's own configuration is covered too.
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <mach-o/dyld.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+/* l3-285-r1: init methods sent through a cast objc_msgSend made ARC over-release the alloc result; declared here so ARC
+ * applies init ownership. */
+@interface NSObject (FrostlineXCTInit)
+- (instancetype)initWithClassName:(NSString *)className methodName:(NSString *)methodName;
+- (instancetype)initWithArray:(NSArray *)array;
+@end
+static id frostline_skip_set;           // XCTTestIdentifierSet of the relaunch skip list
+static double frostline_timeout;        // 0 = unchanged
+static IMP orig_skip, orig_tt, orig_def, orig_max;
+static int installed;
+
+static void frostline_build_skip(void);
+static int frostline_skip_built;
+static id frostline_testsToSkip(id self, SEL _cmd) {
+    if (!frostline_skip_built) { frostline_skip_built = 1; @autoreleasepool { frostline_build_skip(); } }  /* lazy: classes realized by now (l3-282-r1) */
+    id base = orig_skip ? ((id (*)(id, SEL))orig_skip)(self, _cmd) : nil;
+    if (!frostline_skip_set) return base;
+    if (!base) return frostline_skip_set;
+    return ((id (*)(id, SEL, id))objc_msgSend)(base, sel_registerName("setByAddingTestIdentifiersFromSet:"), frostline_skip_set);
+}
+static BOOL frostline_tt(id self, SEL _cmd) { return frostline_timeout > 0 ? YES : ((BOOL (*)(id, SEL))orig_tt)(self, _cmd); }
+static double frostline_def(id self, SEL _cmd) { return frostline_timeout > 0 ? frostline_timeout : ((double (*)(id, SEL))orig_def)(self, _cmd); }
+static double frostline_max(id self, SEL _cmd) { return frostline_timeout > 0 ? frostline_timeout : ((double (*)(id, SEL))orig_max)(self, _cmd); }
+static id frostline_def_obj(id self, SEL _cmd) { return frostline_timeout > 0 ? @(frostline_timeout) : ((id (*)(id, SEL))orig_def)(self, _cmd); }
+static id frostline_max_obj(id self, SEL _cmd) { return frostline_timeout > 0 ? @(frostline_timeout) : ((id (*)(id, SEL))orig_max)(self, _cmd); }
+static IMP frostline_pick(Method m, IMP scalar, IMP object) {   /* l3-280: the allowance getters return NSNumber */
+    const char *t = method_getTypeEncoding(m);
+    return (t && t[0] == 64) ? object : scalar;  /* 64 = type encoding of an object */
+}
+
+static void frostline_build_skip(void) {
+    const char *f = getenv("FROSTLINE_XCT_SKIP_FILE");
+    if (!f || !*f) return;
+    NSString *text = [NSString stringWithContentsOfFile:@(f) encoding:NSUTF8StringEncoding error:nil];
+    Class ident = objc_getClass("XCTTestIdentifier"), set = objc_getClass("XCTTestIdentifierSet");
+    if (!text || !ident || !set) { fprintf(stderr, "frostline-xctconfig skip list unavailable file=%s\n", f); return; }
+    NSMutableArray *ids = [NSMutableArray array];
+    for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
+        NSArray *p = [line componentsSeparatedByString:@"/"];
+        if (p.count != 2 || ![p[0] length] || ![p[1] length]) continue;
+        NSString *cls = p[0];
+        id a = [[ident alloc] initWithClassName:cls methodName:p[1]];
+        if (a) [ids addObject:a];
+        NSRange dot = [cls rangeOfString:@"." options:NSBackwardsSearch];
+        if (dot.location != NSNotFound) {   // also the module-less form
+            id b = [[ident alloc] initWithClassName:[cls substringFromIndex:dot.location + 1] methodName:p[1]];
+            if (b) [ids addObject:b];
+        }
+    }
+    if (!ids.count) { fprintf(stderr, "frostline-xctconfig skip identifiers=0\n"); return; }
+    frostline_skip_set = ids;   /* NSArray of XCTTestIdentifier; merged into an XCTTestIdentifierSet when applied */
+    fprintf(stderr, "frostline-xctconfig skip identifiers=%lu\n", (unsigned long)ids.count);
+}
+
+static IMP orig_set_active;
+static void frostline_set_active(id self, SEL _cmd, id cfg) {
+    /* l3-283: XCTest does not read testsToSkip through its getter; the configuration being installed is changed with its
+     * own setters instead, before XCTest uses it (both the xctest agent's and the hosted one). */
+    if (cfg) @autoreleasepool {
+        if (!frostline_skip_built) { frostline_skip_built = 1; frostline_build_skip(); }
+        if (frostline_skip_set) {
+            id base = ((id (*)(id, SEL))objc_msgSend)(cfg, sel_registerName("testsToSkip"));
+            NSMutableArray *all = [NSMutableArray arrayWithArray:frostline_skip_set];
+            if (base && [base conformsToProtocol:@protocol(NSFastEnumeration)]) for (id x in (id<NSFastEnumeration>)base) [all addObject:x];
+            id merged = [[objc_getClass("XCTTestIdentifierSet") alloc] initWithArray:all];
+            ((void (*)(id, SEL, id))objc_msgSend)(cfg, sel_registerName("setTestsToSkip:"), merged);
+        }
+        if (frostline_timeout > 0) {
+            ((void (*)(id, SEL, BOOL))objc_msgSend)(cfg, sel_registerName("setTestTimeoutsEnabled:"), YES);
+            Method g = class_getInstanceMethod(object_getClass(cfg), sel_registerName("defaultTestExecutionTimeAllowance"));
+            const char *t = g ? method_getTypeEncoding(g) : NULL;
+            if (t && t[0] == 64) {
+                ((void (*)(id, SEL, id))objc_msgSend)(cfg, sel_registerName("setDefaultTestExecutionTimeAllowance:"), @(frostline_timeout));
+                ((void (*)(id, SEL, id))objc_msgSend)(cfg, sel_registerName("setMaximumTestExecutionTimeAllowance:"), @(frostline_timeout));
+            } else {
+                ((void (*)(id, SEL, double))objc_msgSend)(cfg, sel_registerName("setDefaultTestExecutionTimeAllowance:"), frostline_timeout);
+                ((void (*)(id, SEL, double))objc_msgSend)(cfg, sel_registerName("setMaximumTestExecutionTimeAllowance:"), frostline_timeout);
+            }
+        }
+        fprintf(stderr, "frostline-xctconfig active-configuration skip=%d timeout=%.0f\n", frostline_skip_set != nil, frostline_timeout);
+    }
+    ((void (*)(id, SEL, id))orig_set_active)(self, _cmd, cfg);
+}
+
+static void frostline_install(void) {
+    if (installed) return;
+    Class cfg = objc_getClass("XCTestConfiguration");
+    if (!cfg) return;
+    installed = 1;
+    const char *t = getenv("FROSTLINE_XCT_TIMEOUT");
+    frostline_timeout = t ? atof(t) : 0;
+    const char *sf = getenv("FROSTLINE_XCT_SKIP_FILE");
+    if ((sf && *sf) || frostline_timeout > 0) {
+        Method m = class_getClassMethod(cfg, sel_registerName("setActiveTestConfiguration:"));
+        if (m) orig_set_active = method_setImplementation(m, (IMP)frostline_set_active);
+    }
+    fprintf(stderr, "frostline-xctconfig hooked=%d skipfile=%s timeout=%.0f\n", orig_set_active != NULL, sf ? sf : "-", frostline_timeout);
+}
+
+static void frostline_image_added(const struct mach_header *mh, intptr_t slide) { (void)mh; (void)slide; @autoreleasepool { frostline_install(); } }
+
+static void frostline_hosted_config(void) {
+    const char *bundle = getenv("XCTestBundlePath");
+    if (!bundle || getenv("XCTestConfigurationFilePath") || getenv("XCTestSessionIdentifier")) return;
+    Class cls = objc_getClass("XCTestConfiguration");
+    if (!cls) { fprintf(stderr, "frostline-xctconfig no XCTestConfiguration class\n"); return; }
+    id cfg = [[cls alloc] init];
+    @try {
+        [cfg setValue:[NSURL fileURLWithPath:@(bundle) isDirectory:YES] forKey:@"testBundleURL"];
+        [cfg setValue:[NSUUID UUID] forKey:@"sessionIdentifier"];
+        [cfg setValue:@NO forKey:@"reportResultsToIDE"];
+        [cfg setValue:@YES forKey:@"testsMustRunOnMainThread"];
+        [cfg setValue:@NO forKey:@"treatMissingBaselinesAsFailures"];
+        [cfg setValue:@NO forKey:@"initializeForUITesting"];
+        const char *module = getenv("FROSTLINE_XCT_MODULE");
+        if (module && *module) [cfg setValue:@(module) forKey:@"productModuleName"];
+    } @catch (NSException *e) {
+        fprintf(stderr, "frostline-xctconfig set failed: %s\n", e.reason.UTF8String);
+        return;
+    }
+    NSError *err = nil;
+    NSData *data = [NSKeyedArchiver archivedDataWithRootObject:cfg requiringSecureCoding:NO error:&err];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                      [NSString stringWithFormat:@"frostline-%d.xctestconfiguration", getpid()]];
+    if (!data || ![data writeToFile:path options:NSDataWritingAtomic error:&err]) {
+        fprintf(stderr, "frostline-xctconfig archive failed: %s\n", err.localizedDescription.UTF8String);
+        return;
+    }
+    setenv("XCTestConfigurationFilePath", path.fileSystemRepresentation, 1);
+    fprintf(stderr, "frostline-xctconfig wrote %s bytes=%lu module=%s\n", path.fileSystemRepresentation, (unsigned long)data.length,
+            getenv("FROSTLINE_XCT_MODULE") ?: "-");
+}
+
+__attribute__((constructor)) static void frostline_xct_config(void) {
+    @autoreleasepool {
+        frostline_install();
+        frostline_hosted_config();
+        if (!installed) _dyld_register_func_for_add_image(frostline_image_added);
+    }
+}

@@ -1,0 +1,47 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "usable": {
+  "wait_s": 30,
+  "min_colors": 20
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 23 on canon4.13 (live)",
+  "why": "the game runs and the ship follows the joystick",
+  "steps": [
+   {
+    "wait": 2
+   },
+   {
+    "screenshot": "title"
+   },
+   {
+    "swipe": [
+     60,
+     806,
+     60,
+     600,
+     900
+    ],
+    "note": "the virtual joystick, bottom left"
+   },
+   {
+    "changed": "title",
+    "region": [
+     100,
+     360,
+     150,
+     80
+    ],
+    "min_pct": 10,
+    "note": "the ship left its start position (sprites alone move ~1% of the screen)"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

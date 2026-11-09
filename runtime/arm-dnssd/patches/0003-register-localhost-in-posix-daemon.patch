@@ -1,0 +1,36 @@
+--- a/mDNSPosix/PosixDaemon.c
++++ b/mDNSPosix/PosixDaemon.c
+@@ -60,6 +60,23 @@
+ #define RR_CACHE_SIZE 500
+ static CacheEntity gRRCache[RR_CACHE_SIZE];
+ static mDNS_PlatformSupport PlatformStorage;
++static AuthRecord gLocalhostA;
++
++// The Darwin DNS-SD client resolves localhost through mDNSResponder rather
++// than libc's /etc/hosts path. The POSIX daemon has no /etc/hosts loader, so
++// install the RFC 6761 IPv4 localhost record in the core's LocalOnly store.
++mDNSlocal mStatus RegisterLocalhostA(mDNS *const m)
++{
++    static const mDNSv4Addr loopback = { { 127, 0, 0, 1 } };
++
++    mDNS_SetupResourceRecord(&gLocalhostA, mDNSNULL, mDNSInterface_LocalOnly,
++                             kDNSType_A, 120, kDNSRecordTypeKnownUnique,
++                             AuthRecordLocalOnly, mDNSNULL, mDNSNULL);
++    if (!MakeDomainNameFromDNSNameString(&gLocalhostA.namestorage, "localhost."))
++        return mStatus_BadParamErr;
++    gLocalhostA.resrec.rdata->u.ipv4 = loopback;
++    return mDNS_Register(m, &gLocalhostA);
++}
+ 
+ mDNSlocal void mDNS_StatusCallback(mDNS *const m, mStatus result)
+ {
+@@ -206,6 +223,9 @@
+                     mDNS_StatusCallback, mDNS_Init_NoInitCallbackContext);
+ 
+     if (mStatus_NoError == err)
++        err = RegisterLocalhostA(&mDNSStorage);
++
++    if (mStatus_NoError == err)
+         err = udsserver_init(mDNSNULL, 0);
+ 
+     Reconfigure(&mDNSStorage);

@@ -1,0 +1,32 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Welcome!",
+   "Continue"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "Mac ground truth only (apps/wave3/<app>/*-mac-ios26.5.png); on Linux the app exits before first UI, so these steps are unvalidated there",
+  "why": "onboarding: Welcome -> Continue -> the next onboarding page (no account, no scan)",
+  "steps": [
+   {
+    "tap_label": "Continue"
+   },
+   {
+    "expect_gone": "Welcome!",
+    "wait": 10
+   },
+   {
+    "screenshot": "next"
+   }
+  ]
+ }
+}

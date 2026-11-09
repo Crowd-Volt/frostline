@@ -2,6 +2,7 @@
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
 #import "provider_bridge.h"
+#include "owned_portrait_policy.h"
 #import "cv_client_settings_consumer.h"
 NS_ASSUME_NONNULL_BEGIN
 /* The native owner holds its actual lease/admission retirement lock, validates
@@ -13,6 +14,9 @@ typedef int (^CVGCAWithLease)(const struct cv_provider_resource *expected,
     audit_token_t child, int (^copy)(const struct cv_provider_resource *live));
 @interface CVGenuineCAOutput : NSObject
 - (instancetype)init NS_UNAVAILABLE;
+/* L4-0027 frame pacing (FROSTLINE_FRAME_PACING=damage|diag): YES when the next hosted sample should render: a hosted
+ * or host CA context has a new changed seed, the last render changed pixels (animations settle), or 1 s passed. */
+- (BOOL)pacingWantsFrame;
 + (instancetype)new NS_UNAVAILABLE;
 /* Fresh dedicated provider only; before child creation and any concurrent CA
  * use. Process-private cached local selection forbids a fork-only app child:
@@ -123,6 +127,55 @@ typedef int (^CVGCAWithLease)(const struct cv_provider_resource *expected,
  * 25s kernel hard watchdog and independently enforces <=30s process hard stop. */
 - (nullable NSDictionary *)renderCurrentSceneSnapshot:(const CVSceneLayerRecord * _Nullable)records
     count:(NSUInteger)count enabled:(BOOL)enabled
+    expected:(const struct cv_provider_resource *)resource child:(audit_token_t)child
+    withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error;
+/* Default OFF. NEW explicit provider policy owned_portrait_identity_v1, not an
+ * inherited UIKit/SpringBoard presentation policy or parity claim. Enter only
+ * after this object's REAL first hosted copy, on the same original resource,
+ * full child audit/generation, own CAContext/buffer/display and copied baseline.
+ * An admitted enabled call irreversibly reserves the existing current lane for
+ * this API, including recoverable unsupported/empty sets. Legacy current/next/
+ * first/public generic root calls cannot escape it. No public root backdoor.
+ *
+ * Caller supplies BOTH current actual FBS scene frame/bounds/orientation and
+ * every typed ordered record at the SAME nonzero settings/snapshot epoch. No
+ * display-to-scene geometry substitution is performed. For actual app admission,
+ * owner independently observes genuine getters/provenance, authenticates scene
+ * identity + full audit + original FD/inode/mmap/generation under its actual
+ * lease, and compares ALL records and geometry/epoch before/after rendering and
+ * INSIDE the one C copy gate. No Apple calls under that lock. Epoch is an owner
+ * sequence value, NOT producer freshness or a fence. Fixture geometry is explicit
+ * controlled test data and establishes no app geometry. Never use diagnostic
+ * JSON/historical CIDs as input. Caller retains producer roots through copy.
+ *
+ * v1 requires policy=1, flags=0, scene frame AND bounds=(0,0,width,height),
+ * orientation1, scale1 and explicit scene/layer identity transforms. Every
+ * actual layer must be type1, CA, nonkeyboard, alignment0, nonzero CID, finite
+ * level and ordinal=index. count<=8, no sorting/truncation/filtering, levels
+ * remain provenance. Full64 RID remains provenance: numeric CALayerHost follows
+ * current context root without validating RID against it. Empty valid geometry
+ * -> recoverable ENODATA; unsupported/missing geometry or set -> recoverable
+ * ENOTSUP; neither binds/renders/leases/copies. Later finite owner calls only.
+ *
+ * Transparent provider root and ALL numeric hosts use the explicit scene
+ * geometry. v1 defines clipping enabled, opacity1, identity transforms, all
+ * sibling zPositions0, inheritsTiming/ inheritsSecurity/ resizesHostedContext NO
+ * through pinned genuine APIs. No pixel/background painting. Whole-root binding
+ * removes omitted hosts. Previous + uncertain candidate roots remain retained on
+ * failure. At most one own flush/synchronize/render/readback/lease-copy path.
+ * Raw unchanged/zero readback makes no copy; compares only last COPIED baseline,
+ * so returning to an older historical frame can succeed. No retry/timer here.
+ *
+ * Admitted errors include owned_portrait_snapshot_retryable and
+ * owned_portrait_snapshot_lane_retired. Only shape/absence/raw-readback gates
+ * recover; scope/deadline/epoch/bind/lease/exception failures retire permanently.
+ * Call OUTSIDE owner lock on actual BS queue, compile with ARC exceptions, live
+ * <=20s monotonic deadline, existing independent 25s kernel watchdog covering
+ * ALL private work, external process stop<=30s. Unproven producer-root/fence/ownership/
+ * presentation/ACK/input claims remain false. */
+- (nullable NSDictionary *)renderOwnedPortraitSceneSnapshot:(const CVGCAOwnedPortraitLayer * _Nullable)records
+    count:(NSUInteger)count geometry:(const CVGCAOwnedPortraitGeometry * _Nullable)geometry
+    snapshotEpoch:(uint64_t)epoch enabled:(BOOL)enabled
     expected:(const struct cv_provider_resource *)resource child:(audit_token_t)child
     withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error;
 /* Only a genuine provider-owned CALayer tree, or independent fixture tree.

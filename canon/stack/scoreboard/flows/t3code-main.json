@@ -1,0 +1,115 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Add environment",
+   "New chat"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 29 on canon4.16 + L4-0123 (live, by hand then in the runner)",
+  "why": "pair with the local T3 Code server (fixture `t3`: upstream t3 serve on 127.0.0.1:3773, pairing code from t3 pair typed as a secret) -> the environment is connected -> the server's project is listed and opens a thread on that environment -> the server holds the app's paired session. Sending a task needs an AI provider (Codex/Claude sign-in): out of scope.",
+  "steps": [
+   {
+    "tap_label": "Dismiss",
+    "optional": true
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "tap_label": "Dismiss",
+    "optional": true
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "tap_label": "Add environment",
+    "until": "Pairing code",
+    "until_wait": 8
+   },
+   {
+    "tap_label": "192.168.1.100:3773"
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": "127.0.0.1:3773"
+   },
+   {
+    "tap_label": "Pairing code"
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": {
+     "secret": "t3.pairing_code"
+    },
+    "no_verify": true
+   },
+   {
+    "wait": 1
+   },
+   {
+    "tap_label": "Add environment",
+    "index": 2,
+    "until": "Environments, 1",
+    "until_wait": 25,
+    "note": "paired: Connections lists one environment"
+   },
+   {
+    "tap": [
+     69,
+     821
+    ],
+    "note": "the Chats tab (an unlabelled icon in the bottom bar)"
+   },
+   {
+    "tap_label": "New chat",
+    "wait": 10,
+    "until": "Choose project",
+    "until_wait": 10
+   },
+   {
+    "expect": "Frostline fixture project",
+    "wait": 15,
+    "note": "the server's project, pushed to the app"
+   },
+   {
+    "tap_label": "Frostline fixture project",
+    "index": 0
+   },
+   {
+    "expect": "Connected",
+    "contains": true,
+    "wait": 10,
+    "note": "a new thread on the connected environment"
+   },
+   {
+    "screenshot": "thread"
+   },
+   {
+    "fixture_cmd": "t3",
+    "args": [
+     "has-session"
+    ]
+   }
+  ]
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/t3/backend.py",
+   "name": "t3",
+   "timeout_s": 180
+  }
+ ]
+}

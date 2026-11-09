@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 01:28:50 +0000
+Subject: [PATCH 081/110] D81: darwin interface names
+
+What: Darwin interface names (lo0, en0) for the host interfaces in the network emulation.
+
+Why: apps and frameworks that look up Darwin interface names found none.
+
+Evidence: lab 3 verdict32 (apps/wave1/XCTEST-RESULTS.md); a private note
+Origin: lab 3 verdict32 0210
+Canon3-Id: D81
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/helper/network/route.h    |  4 ++
+ .../xnu_syscall/bsd/helper/misc/sysctl_net.c  |  8 ++-
+ .../xnu_syscall/bsd/helper/network/route.c    | 67 ++++++++++++++++++-
+ 3 files changed, 76 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
+index 1fd953b..cd5ddb3 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/network/route.h
+@@ -12,5 +12,9 @@ long darling_route_socket_reject_other_io(int fd);
+ long darling_route_socket_read(int fd, void* buffer, unsigned long length);
+ long darling_route_socket_write(int fd, const void* buffer, unsigned long length);
+ int darling_route_if_index(int fd, const char* name, unsigned short* index);
++/* lab 3 0210: the Darwin name of a Linux interface, as apps see it (getifaddrs, if_nametoindex/if_indextoname, route
++ * replies): the loopback interface is lo0 and the interface of the IPv4 default route is en0; every other name is kept.
++ * out gets a NUL-terminated name of at most 15 characters; returns its length. */
++unsigned long darling_ifname_to_bsd(const char* linux_name, char out[16]);
+ 
+ #endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
+index daae8d1..29a99c9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_net.c
+@@ -126,6 +126,9 @@ static unsigned int linux_if_flags_to_bsd(unsigned short flags) {
+ 	return result;
+ }
+ 
++// lab 3 0210 (route.c; declared here too so the unit does not depend on an updated route.h being on its include path)
++unsigned long darling_ifname_to_bsd(const char* linux_name, char out[16]);
++
+ static int do_iflist(void* old, unsigned long* oldlen) {
+ 	// we only do IPv4 addresses for now
+ 	int tmp_sock;
+@@ -146,7 +149,8 @@ static int do_iflist(void* old, unsigned long* oldlen) {
+ 
+ 	for (int i = 0; i < lifc.lifc_len; i += sizeof(struct linux_ifreq)) {
+ 		struct linux_ifreq* curr = &lifc.lifc_req[i / sizeof(struct linux_ifreq)];
+-		size_t name_len = strnlen(curr->lifr_name, sizeof(curr->lifr_name));
++		char bsd_name[16];
++		size_t name_len = darling_ifname_to_bsd(curr->lifr_name, bsd_name);   // lab 3 0210: lo0 / en0 as on Darwin
+ 		size_t additional_sockaddr_len = name_len + MAC_LENGTH;
+ 		additional_sockaddr_len = (additional_sockaddr_len <= sizeof(((struct sockaddr_dl*)NULL)->sdl_data)) ? 0 : (additional_sockaddr_len - sizeof(((struct sockaddr_dl*)NULL)->sdl_data));
+ 		size_t ifm_length = sizeof(struct if_msghdr) + round_up_sizeof_u32(sizeof(struct sockaddr_dl) + additional_sockaddr_len);
+@@ -176,7 +180,7 @@ static int do_iflist(void* old, unsigned long* oldlen) {
+ 			dl->sdl_alen = MAC_LENGTH;
+ 			dl->sdl_slen = 0; // ???
+ 
+-			memcpy(dl->sdl_data, curr->lifr_name, name_len);
++			memcpy(dl->sdl_data, bsd_name, name_len);
+ 
+ 			// Query the live flags; a failed query must not become invented state.
+ 			memset(&tmp, 0, sizeof(tmp));
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
+index d5f6dc5..204e629 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/network/route.c
+@@ -131,6 +131,69 @@ long darling_route_socket_reject_other_io(int fd)
+     return kind < 0 ? kind : kind ? -EOPNOTSUPP : 0;
+ }
+ 
++/* lab 3 0210: Darwin interface names. Linux names leaked through getifaddrs (lo, eth0, docker0; MEASURED CompatProbe
++ * darwin.sysinfo "no lo0 in [docker0, eth0, lo]"); Darwin code looks for lo0 (loopback) and en0 (the primary interface, e.g.
++ * to find the device's address). The default-route interface comes from the host's /proc/net/route (the first up route with
++ * destination 0), read once per process; without one, only lo is renamed. A host interface already named en0 is left alone. */
++static int r_default_route_ifname(char out[R_IFNAMSIZ])
++{
++    static char cached[R_IFNAMSIZ];
++    static int state; /* 0 unknown, 1 found, 2 none */
++    if (state == 1) { memcpy(out, cached, R_IFNAMSIZ); return 0; }
++    if (state == 2) return -1;
++    char buf[2048];
++    long fd = LINUX_SYSCALL(__NR_openat, -100 /*AT_FDCWD*/, "/proc/net/route", 0x80000 /*O_RDONLY|O_CLOEXEC*/, 0);
++    long n = fd < 0 ? -1 : LINUX_SYSCALL(__NR_read, fd, buf, sizeof(buf) - 1);
++    if (fd >= 0) LINUX_SYSCALL(__NR_close, fd);
++    if (n <= 0) { state = 2; return -1; }
++    buf[n] = 0;
++    /* lines: Iface \t Destination \t Gateway \t Flags ... (hex) */
++    for (long i = 0; i < n; ) {
++        long start = i, f = 0, fs[4] = {0}, fe[4] = {0};
++        while (i < n && buf[i] != '\n') i++;
++        long end = i++;
++        for (long j = start; j < end && f < 4; ) {
++            while (j < end && (buf[j] == ' ' || buf[j] == '\t')) j++;
++            fs[f] = j;
++            while (j < end && buf[j] != ' ' && buf[j] != '\t') j++;
++            fe[f++] = j;
++        }
++        if (f < 4 || fe[0] - fs[0] <= 0 || fe[0] - fs[0] >= R_IFNAMSIZ) continue;
++        if (fe[1] - fs[1] != 8 || memcmp(buf + fs[1], "00000000", 8)) continue;
++        unsigned long flags = 0;
++        for (long j = fs[3]; j < fe[3]; j++) {
++            char c = buf[j]; int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
++            if (v < 0) { flags = 0; break; }
++            flags = flags * 16 + v;
++        }
++        if (!(flags & 1 /*RTF_UP*/)) continue;
++        memset(cached, 0, sizeof(cached));
++        memcpy(cached, buf + fs[0], fe[0] - fs[0]);
++        state = 1;
++        memcpy(out, cached, R_IFNAMSIZ);
++        return 0;
++    }
++    state = 2;
++    return -1;
++}
++
++unsigned long darling_ifname_to_bsd(const char* linux_name, char out[16])
++{
++    char def[R_IFNAMSIZ];
++    unsigned long len = strnlen(linux_name, R_IFNAMSIZ - 1);
++    memset(out, 0, 16);
++    if (len == 2 && linux_name[0] == 'l' && linux_name[1] == 'o') {
++        memcpy(out, "lo0", 3);
++        return 3;
++    }
++    if (r_default_route_ifname(def) == 0 && strnlen(def, R_IFNAMSIZ) == len && !memcmp(def, linux_name, len)) {
++        memcpy(out, "en0", 3);
++        return 3;
++    }
++    memcpy(out, linux_name, len);
++    return len;
++}
++
+ int darling_route_if_index(int fd, const char* name, unsigned short* index)
+ {
+     struct r_ifreq request;
+@@ -372,7 +435,9 @@ long darling_route_socket_read(int fd, void* buffer, unsigned long length)
+         output_length += sizeof(*destination);
+     }
+     if (!error) {
+-        size_t name_length = strnlen(name, sizeof(name));
++        char linux_name[R_IFNAMSIZ];
++        memcpy(linux_name, name, R_IFNAMSIZ);
++        size_t name_length = darling_ifname_to_bsd(linux_name, name);   /* lab 3 0210 */
+         size_t link_length = sizeof(*link);
+         if (name_length > sizeof(link->sdl_data))
+             link_length += name_length - sizeof(link->sdl_data);

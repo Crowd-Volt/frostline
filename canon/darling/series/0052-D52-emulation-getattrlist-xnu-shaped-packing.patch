@@ -1,0 +1,388 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 01:37:53 +0000
+Subject: [PATCH 052/110] D52: emulation getattrlist xnu shaped packing
+
+What: getattrlist packs XNU-shaped results: ATTR_CMN_RETURNED_ATTRS, FSOPT_PACK_INVAL_ATTRS, common/dir/file groups from stat, ENTRYCOUNT without . and ..
+
+Why: resource-value lookups with RETURNED_ATTRS/PACK_INVAL failed (NetNewsWire isDirectory, A4).
+
+Evidence: lab 3 verdict24 0175 (core-l3j)
+Origin: lab 3 0175 (lab 3 verdict23/24 new-series (mirror apps/wave1/_lab3-xctest/patches, v24/patches)), applied unchanged
+Canon3-Id: D52
+Applied: applied with git apply
+---
+ .../bsd/helper/xattr/getattrlist_generic.c    | 337 ++++++++++--------
+ 1 file changed, 190 insertions(+), 147 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+index 3c0895e..cfd7fc7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+@@ -16,6 +16,9 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+ #define ATTR_BIT_MAP_COUNT 5
++#ifndef __NR_faccessat
++#define __NR_faccessat 48
++#endif
+ 
+ #define COMMON_SUPPORTED (ATTR_CMN_OBJTYPE | ATTR_CMN_OBJTAG | ATTR_CMN_FNDRINFO | ATTR_CMN_ACCESSMASK | ATTR_CMN_FULLPATH)
+ #define VOLUME_SUPPORTED 0
+@@ -135,169 +138,209 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 	if (rv < 0)
+ 		return rv;
+ 
+-	if ((alist->commonattr & COMMON_SUPPORTED) != alist->commonattr
+-	    || (alist->volattr & VOLUME_SUPPORTED) != alist->volattr || (alist->dirattr & DIR_SUPPORTED) != alist->dirattr
+-	    || (alist->fileattr & FILE_SUPPORTED) != alist->fileattr || (alist->forkattr & FORK_SUPPORTED) != alist->forkattr) {
+-		/* lab 3 verdict23 (0168): name the refused request (first 32 per process), so the missing attributes are known */
+-		static int refused_logged;
+-		if (refused_logged < 32) {
+-			refused_logged++;
+-			__simple_printf("darling: getattrlist-refused common=0x%x vol=0x%x dir=0x%x file=0x%x fork=0x%x options=0x%lx\n",
+-				alist->commonattr, alist->volattr, alist->dirattr, alist->fileattr, alist->forkattr, options);
+-		}
+-	}
+-	if ((alist->commonattr & COMMON_SUPPORTED) != alist->commonattr)
+-		return -EINVAL;
+-	if ((alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
+-		return -EINVAL;
+-	if ((alist->dirattr & DIR_SUPPORTED) != alist->dirattr)
+-		return -EINVAL;
+-	if ((alist->fileattr & FILE_SUPPORTED) != alist->fileattr)
+-		return -EINVAL;
+-	if ((alist->forkattr & FORK_SUPPORTED) != alist->forkattr)
+-		return -EINVAL;
+-
+-	if (alist->commonattr & ATTR_CMN_OBJTYPE)
+-		spaceNeeded += sizeof(uint32_t);
+-	if (alist->commonattr & ATTR_CMN_OBJTAG)
+-		spaceNeeded += sizeof(uint32_t); // fsobj_tag_t
+-	if (alist->commonattr & ATTR_CMN_FNDRINFO)
+-		spaceNeeded += 32;
+-	if (alist->commonattr & ATTR_CMN_ACCESSMASK)
+-		spaceNeeded += sizeof(uint32_t);
+-	if (alist->commonattr & ATTR_CMN_FULLPATH) {
++	/* lab 3 verdict24 (0175): XNU-shaped packing for the common, directory and file groups.
++	 * Attributes are packed in ascending bit order within each group (common, volume, directory, file, fork/extended),
++	 * every fixed field 4-byte aligned, variable data (attrreference targets) after the fixed region. Valid but
++	 * unsupported bits are omitted (zero-filled with FSOPT_PACK_INVAL_ATTRS); ATTR_CMN_RETURNED_ATTRS, when asked for,
++	 * is packed first and names exactly the attributes that carry data. Bits outside XNU's valid masks stay EINVAL, and
++	 * without RETURNED_ATTRS/PACK_INVAL an unsupported request is EINVAL as before, so callers that probe get the old
++	 * answer. Directory attributes apply to directories only, file attributes to the rest (XNU vfs_attrlist.c). */
++	{
++		const uint32_t req_cmn = alist->commonattr, req_vol = alist->volattr, req_dir = alist->dirattr,
++			req_file = alist->fileattr, req_fork = alist->forkattr;
++		const int returned = (req_cmn & 0x80000000u) != 0, pack_inval = (options & 0x8) != 0;
++		const int extended = (options & 0x20) != 0;  /* FSOPT_ATTR_CMN_EXTENDED: forkattr holds ATTR_CMNEXT_* */
++		const int is_dir = (st.st_mode & 0170000) == 0040000;
++		if ((req_dir & ~0x3fu) || (req_file & ~0x7fffu) || (extended ? (req_fork & ~0x1ffcu) : (req_fork & ~0x3u)))
++			return -EINVAL;
++		/* supported sets */
++		const uint32_t sup_cmn = 0x80000000u | 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x80 | 0x100 | 0x200 | 0x400 | 0x800 |
++			0x1000 | 0x2000 | 0x4000 | 0x8000 | 0x10000 | 0x20000 | 0x40000 | 0x80000 | 0x100000 | 0x200000 | 0x2000000 |
++			0x4000000 | 0x8000000;
++		const int legacy = !returned && !pack_inval;  /* old Darling contract: both groups packed from stat, unsupported = EINVAL */
++		const uint32_t file_mask = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x200 | 0x400 | 0x1000 | 0x2000;
++		const uint32_t sup_dir = (is_dir || legacy) ? 0x3fu : 0, sup_file = (!is_dir || legacy) ? file_mask : 0;
++		if (legacy && ((req_cmn & ~sup_cmn) || req_vol || req_fork || (req_file & ~sup_file)))
++			return -EINVAL;
++		const uint32_t got_cmn = req_cmn & sup_cmn, got_dir = req_dir & sup_dir, got_file = req_file & sup_file;
++		/* sizes in packing order */
++		static const struct { uint32_t bit; uint8_t size; uint8_t ref; } cmn_tab[] = {
++			{0x80000000u, 20, 0}, {0x1, 8, 1}, {0x2, 4, 0}, {0x4, 8, 0}, {0x8, 4, 0}, {0x10, 4, 0}, {0x20, 8, 0}, {0x40, 8, 0},
++			{0x80, 8, 0}, {0x100, 4, 0}, {0x200, 16, 0}, {0x400, 16, 0}, {0x800, 16, 0}, {0x1000, 16, 0}, {0x2000, 16, 0},
++			{0x4000, 32, 0}, {0x8000, 4, 0}, {0x10000, 4, 0}, {0x20000, 4, 0}, {0x40000, 4, 0}, {0x80000, 4, 0}, {0x100000, 4, 0},
++			{0x200000, 4, 0}, {0x400000, 8, 1}, {0x800000, 16, 0}, {0x1000000, 16, 0}, {0x2000000, 8, 0}, {0x4000000, 8, 0},
++			{0x8000000, 8, 1}, {0x10000000, 16, 0}, {0x20000000, 4, 0}, {0x40000000, 4, 0}};
++		static const struct { uint32_t bit; uint8_t size; } dir_tab[] = {{0x1, 4}, {0x2, 4}, {0x4, 4}, {0x8, 8}, {0x10, 4}, {0x20, 8}};
++		static const struct { uint32_t bit; uint8_t size; } file_tab[] = {{0x1, 4}, {0x2, 8}, {0x4, 8}, {0x8, 4}, {0x10, 4}, {0x20, 4},
++			{0x40, 4}, {0x80, 4}, {0x100, 8}, {0x200, 8}, {0x400, 8}, {0x800, 4}, {0x1000, 8}, {0x2000, 8}, {0x4000, 4}};
++		/* names and paths */
++		char namebuf[1024]; __SIZE_TYPE__ name_len = 0;
++		int have_parent = 0; struct linux_stat pst;
++		{
+ #if HAS_PATH
+-		struct vchroot_unexpand_args unexpand;
+-		strcpy(unexpand.path, vc.path);
+-		rv = vchroot_unexpand(&unexpand);
+-		if (rv < 0)
+-			return rv;
+-		strcpy(fullPath, unexpand.path);
++			const char *src = path;
+ #else
+-		struct vchroot_fdpath_args fdpath;
+-		fdpath.fd = fd;
+-		fdpath.path = fullPath;
+-		fdpath.maxlen = sizeof(fullPath);
+-		rv = vchroot_fdpath(&fdpath);
+-		if (rv < 0)
+-			return rv;
++			struct vchroot_fdpath_args fp; fp.fd = fd; fp.path = fullPath; fp.maxlen = sizeof(fullPath);
++			const char *src = (vchroot_fdpath(&fp) >= 0) ? fullPath : "";
+ #endif
+-		fullPathLength = strlen(fullPath) + 1;
+-		spaceNeeded += sizeof(struct attrreference_compat);
+-	}
+-	if (alist->dirattr & ATTR_DIR_ENTRYCOUNT)
+-		spaceNeeded += sizeof(uint32_t);
+-	if (alist->fileattr & ATTR_FILE_LINKCOUNT)
+-		spaceNeeded += sizeof(uint32_t);
+-	if (alist->fileattr & ATTR_FILE_RSRCLENGTH)
+-		spaceNeeded += sizeof(int64_t); // off_t
+-
+-	__SIZE_TYPE__ fixedSize = spaceNeeded;
+-	if (fullPathLength)
+-		spaceNeeded += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
+-
+-	ourBuffer = (char*) __builtin_alloca(spaceNeeded);
+-	memset(ourBuffer, 0, spaceNeeded);
+-	next = ourBuffer + 4;
+-	variable = ourBuffer + fixedSize;
+-
+-	/* XNU packs fixed fields in ascending bitmap order, with all common
+-	 * attributes before directory/file attributes. Variable data follows the
+-	 * complete fixed region and attrreference offsets are relative to the
+-	 * attrreference field itself. */
+-	if (alist->commonattr & ATTR_CMN_OBJTYPE) {
+-		*((uint32_t*)next) = vnode_type_from_mode(st.st_mode);
+-		next += sizeof(uint32_t);
+-	}
+-	if (alist->commonattr & ATTR_CMN_OBJTAG) {
+-		// pretend we're always on HFS
+-		*((uint32_t*)next) = VT_HFS;
+-		next += sizeof(uint32_t);
+-	}
+-	if (alist->commonattr & ATTR_CMN_FNDRINFO)
+-	{
++			__SIZE_TYPE__ n = strlen(src);
++			while (n > 1 && src[n - 1] == '/') n--;
++			__SIZE_TYPE__ b = n;
++			while (b > 0 && src[b - 1] != '/') b--;
++			name_len = n - b;
++			if (name_len == 0 && n > 0) { b = 0; name_len = 1; }  /* "/" */
++			if (name_len >= sizeof(namebuf)) name_len = sizeof(namebuf) - 1;
++			memcpy(namebuf, src + b, name_len); namebuf[name_len] = 0;
++		}
++		if (got_cmn & (0x80 | 0x4000000)) {
+ #if HAS_PATH
+-		rv = LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_FINDER_INFO, next, 32);
++			char pp[4200]; __SIZE_TYPE__ l = strlen(vc.path);
++			if (l + 4 < sizeof(pp)) {
++				memcpy(pp, vc.path, l); memcpy(pp + l, "/..", 4);
++				have_parent = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, pp, &pst, 0) >= 0;
++			}
+ #else
+-		rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_FINDER_INFO, next, 32);
++			have_parent = LINUX_SYSCALL(__NR_newfstatat, fd, "..", &pst, 0) >= 0;  /* directory fds; files: not packed */
+ #endif
+-		if (rv < 0)
+-			memset(next, 0, 32);
+-		next += 32;
+-	}
+-	if (alist->commonattr & ATTR_CMN_ACCESSMASK) {
+-		*((uint32_t*)next) = st.st_mode;
+-		next += sizeof(uint32_t);
+-	}
+-	if (alist->commonattr & ATTR_CMN_FULLPATH) {
+-		struct attrreference_compat *reference = (struct attrreference_compat*)next;
+-		reference->attr_dataoffset = (int32_t)(variable - next);
+-		reference->attr_length = (uint32_t)fullPathLength;
+-		memcpy(variable, fullPath, fullPathLength);
+-		variable += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
+-		next += sizeof(*reference);
+-	}
+-
+-	if (alist->dirattr & ATTR_DIR_ENTRYCOUNT) {
+-		char buf[1024]; // maybe this should be smaller?
+-		int tmp_fd;
+-
+-		*((uint32_t*)next) = 0;
+-
+-#if HAS_PATH
+-		tmp_fd = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path, LINUX_O_RDONLY | LINUX_O_DIRECTORY, 0);
+-		if (tmp_fd < 0) {
+-			rv = -EIO; // translate all errors into EIO (to avoid confusing our caller)
+-			goto attr_dir_entrycount_out_no_fd;
+ 		}
++		uint32_t ret_cmn = got_cmn, ret_dir = got_dir, ret_file = got_file;
++		if (!have_parent) ret_cmn &= ~(0x80u | 0x4000000u);
++		if (got_cmn & 0x8000000) {  /* FULLPATH */
++#if HAS_PATH
++			struct vchroot_unexpand_args unexpand; strcpy(unexpand.path, vc.path);
++			if (vchroot_unexpand(&unexpand) >= 0) { strcpy(fullPath, unexpand.path); fullPathLength = strlen(fullPath) + 1; }
+ #else
+-		// dupe it to avoid advancing the internal `getdents` position if our caller is using that
+-		tmp_fd = sys_dup(fd);
+-		if (tmp_fd < 0) {
+-			rv = -EIO; // see above
+-			goto attr_dir_entrycount_out_no_fd;
++			struct vchroot_fdpath_args fp2; fp2.fd = fd; fp2.path = fullPath; fp2.maxlen = sizeof(fullPath);
++			if (vchroot_fdpath(&fp2) >= 0) fullPathLength = strlen(fullPath) + 1;
++#endif
++			if (!fullPathLength) ret_cmn &= ~0x8000000u;
+ 		}
++		if (!returned && !pack_inval && ((got_cmn & ~ret_cmn) || (req_dir & ~ret_dir) || (req_file & ~ret_file)))
++			return -EINVAL;
++		/* layout */
++		__SIZE_TYPE__ fixed = 4, var = 0;
++		const int packall = pack_inval;
++		for (unsigned i = 0; i < sizeof(cmn_tab) / sizeof(cmn_tab[0]); i++)
++			if ((req_cmn & cmn_tab[i].bit) && ((ret_cmn & cmn_tab[i].bit) || packall)) fixed += cmn_tab[i].size;
++		for (unsigned i = 0; i < sizeof(dir_tab) / sizeof(dir_tab[0]); i++)
++			if ((req_dir & dir_tab[i].bit) && ((ret_dir & dir_tab[i].bit) || packall)) fixed += dir_tab[i].size;
++		for (unsigned i = 0; i < sizeof(file_tab) / sizeof(file_tab[0]); i++)
++			if ((req_file & file_tab[i].bit) && ((ret_file & file_tab[i].bit) || packall)) fixed += file_tab[i].size;
++		if (ret_cmn & 0x1) var += (name_len + 1 + 3) & ~(__SIZE_TYPE__)3;
++		if (ret_cmn & 0x8000000) var += (fullPathLength + 3) & ~(__SIZE_TYPE__)3;
++		spaceNeeded = fixed + var;
++		ourBuffer = (char *)__builtin_alloca(spaceNeeded);
++		memset(ourBuffer, 0, spaceNeeded);
++		next = ourBuffer + 4; variable = ourBuffer + fixed;
++#define PUT32(v) do { uint32_t _v = (uint32_t)(v); memcpy(next, &_v, 4); } while (0)
++#define PUT64(v) do { uint64_t _v = (uint64_t)(v); memcpy(next, &_v, 8); } while (0)
++#define PUTTS(s, ns) do { int64_t _t[2] = {(int64_t)(s), (int64_t)(ns)}; memcpy(next, _t, 16); } while (0)
++		for (unsigned i = 0; i < sizeof(cmn_tab) / sizeof(cmn_tab[0]); i++) {
++			uint32_t bit = cmn_tab[i].bit;
++			if (!(req_cmn & bit) || !((ret_cmn & bit) || packall)) continue;
++			if (ret_cmn & bit) switch (bit) {
++			case 0x80000000u: { uint32_t s[5] = {ret_cmn | 0x80000000u, 0, ret_dir, ret_file, 0}; memcpy(next, s, 20); break; }
++			case 0x1: { struct attrreference_compat *r = (struct attrreference_compat *)next;
++				r->attr_dataoffset = (int32_t)(variable - next); r->attr_length = (uint32_t)(name_len + 1);
++				memcpy(variable, namebuf, name_len + 1); variable += (name_len + 1 + 3) & ~(__SIZE_TYPE__)3; break; }
++			case 0x2: PUT32(st.st_dev); break;
++			case 0x4: { uint32_t f[2] = {(uint32_t)st.st_dev, 0}; memcpy(next, f, 8); break; }
++			case 0x8: PUT32(vnode_type_from_mode(st.st_mode)); break;
++			case 0x10: PUT32(VT_HFS); break;
++			case 0x20: case 0x40: { uint32_t f[2] = {(uint32_t)st.st_ino, 0}; memcpy(next, f, 8); break; }
++			case 0x80: { uint32_t f[2] = {(uint32_t)pst.st_ino, 0}; memcpy(next, f, 8); break; }
++			case 0x100: PUT32(0); break;
++			case 0x200: PUTTS(st.st_mtime, st.st_mtime_nsec); break;  /* no birth time in struct stat: modification time */
++			case 0x400: PUTTS(st.st_mtime, st.st_mtime_nsec); break;
++			case 0x800: PUTTS(st.st_ctime, st.st_ctime_nsec); break;
++			case 0x1000: PUTTS(st.st_atime, st.st_atime_nsec); break;
++			case 0x2000: PUTTS(0, 0); break;
++			case 0x4000:
++#if HAS_PATH
++				if (LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_FINDER_INFO, next, 32) < 0) memset(next, 0, 32);
++#else
++				if (LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_FINDER_INFO, next, 32) < 0) memset(next, 0, 32);
+ #endif
+-
+-		while (1) {
+-			// there's basically no other way to do this (at least none that either i or the internet know of)
+-			rv = LINUX_SYSCALL(__NR_getdents64, tmp_fd, buf, sizeof(buf));
+-			if (rv < 0) {
+-				rv = -EIO; // same as before: avoid confusing our caller with unexepected errnos
+-				goto attr_dir_entrycount_out;
+-			} else if (rv == 0) {
+ 				break;
++			case 0x8000: PUT32(st.st_uid); break;
++			case 0x10000: PUT32(st.st_gid); break;
++			case 0x20000: PUT32(st.st_mode); break;
++			case 0x40000: PUT32(0); break;
++			case 0x80000: PUT32(0); break;
++			case 0x100000: PUT32(0); break;
++			case 0x200000: {
++				uint32_t a = 0;
++#if HAS_PATH
++				for (int m = 4; m; m >>= 1) if (LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, m, 0) == 0) a |= m;
++#else
++				a = 7;
++#endif
++				PUT32(a); break; }
++			case 0x2000000: PUT64(st.st_ino); break;
++			case 0x4000000: PUT64(pst.st_ino); break;
++			case 0x8000000: { struct attrreference_compat *r = (struct attrreference_compat *)next;
++				r->attr_dataoffset = (int32_t)(variable - next); r->attr_length = (uint32_t)fullPathLength;
++				memcpy(variable, fullPath, fullPathLength); variable += (fullPathLength + 3) & ~(__SIZE_TYPE__)3; break; }
+ 			}
+-
+-			for (char* iter = buf; iter < buf + rv; iter += ((struct linux_dirent64*)iter)->d_reclen) {
+-				++(*((uint32_t*)next));
++			next += cmn_tab[i].size;
++		}
++		for (unsigned i = 0; i < sizeof(dir_tab) / sizeof(dir_tab[0]); i++) {
++			uint32_t bit = dir_tab[i].bit;
++			if (!(req_dir & bit) || !((ret_dir & bit) || packall)) continue;
++			if (ret_dir & bit) switch (bit) {
++			case 0x1: PUT32(st.st_nlink); break;
++			case 0x2: {
++				uint32_t count = 0; char dbuf[1024];
++#if HAS_PATH
++				int tfd = LINUX_SYSCALL(__NR_openat, vc.dfd, vc.path, LINUX_O_RDONLY | LINUX_O_DIRECTORY, 0);
++#else
++				int tfd = LINUX_SYSCALL(__NR_openat, fd, ".", LINUX_O_RDONLY | LINUX_O_DIRECTORY, 0);
++#endif
++				if (tfd >= 0) {
++					for (;;) {
++						int n = LINUX_SYSCALL(__NR_getdents64, tfd, dbuf, sizeof(dbuf));
++						if (n <= 0) break;
++						for (char *it = dbuf; it < dbuf + n; it += ((struct linux_dirent64 *)it)->d_reclen) {
++							const char *nm = ((struct linux_dirent64 *)it)->d_name;
++							if (!(nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0)))) count++;  /* XNU excludes . and .. */
++						}
++					}
++					close_internal(tfd);
++				}
++				PUT32(count); break; }
++			case 0x4: PUT32(0); break;
++			case 0x8: PUT64((uint64_t)st.st_blocks * 512); break;
++			case 0x10: PUT32(st.st_blksize); break;
++			case 0x20: PUT64(st.st_size); break;
+ 			}
++			next += dir_tab[i].size;
+ 		}
+-
+-attr_dir_entrycount_out:
+-		close_internal(tmp_fd);
+-attr_dir_entrycount_out_no_fd:
+-		next += 4;
+-	}
+-
+-	if (alist->fileattr & ATTR_FILE_LINKCOUNT) {
+-		*((uint32_t*)next) = st.st_nlink;
+-		next += sizeof(uint32_t);
+-	}
+-	if (alist->fileattr & ATTR_FILE_RSRCLENGTH)
+-	{
++		for (unsigned i = 0; i < sizeof(file_tab) / sizeof(file_tab[0]); i++) {
++			uint32_t bit = file_tab[i].bit;
++			if (!(req_file & bit) || !((ret_file & bit) || packall)) continue;
++			if (ret_file & bit) switch (bit) {
++			case 0x1: PUT32(st.st_nlink); break;
++			case 0x2: case 0x200: PUT64(st.st_size); break;
++			case 0x4: case 0x400: PUT64((uint64_t)st.st_blocks * 512); break;
++			case 0x8: case 0x10: PUT32(st.st_blksize); break;
++			case 0x20: PUT32(((st.st_mode & 0170000) == 0020000 || (st.st_mode & 0170000) == 0060000) ? st.st_rdev : 0); break;
++			case 0x40: PUT32(0); break;
++			case 0x1000: case 0x2000: {
+ #if HAS_PATH
+-		rv = LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
++				long r = LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
+ #else
+-		rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
++				long r = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
+ #endif
+-		*((int64_t*)next) = (rv < 0) ? 0 : rv;
+-		next += sizeof(int64_t);
++				PUT64(r < 0 ? 0 : (bit == 0x2000 ? ((r + 4095) & ~4095L) : r)); break; }
++			}
++			next += file_tab[i].size;
++		}
++#undef PUT32
++#undef PUT64
++#undef PUTTS
++		uint32_t total = (uint32_t)spaceNeeded;
++		memcpy(ourBuffer, &total, 4);
++		memcpy(attributeBuffer, ourBuffer, min(bufferSize, spaceNeeded));
++		return 0;
+ 	}
+-
+-	*((uint32_t*) ourBuffer) = spaceNeeded;
+-
+-	memcpy(attributeBuffer, ourBuffer, min(bufferSize, spaceNeeded));
+-	
+-	return 0;
+ }

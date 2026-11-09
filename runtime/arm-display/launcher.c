@@ -1,8 +1,16 @@
 /* Explicit experimental display-host launcher for an unchanged app input.
  * A normal child exec inherits the real registered bootstrap service. */
 #include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <fcntl.h>
+#include <ctype.h>
+#include <pthread.h>
+extern long linux_display_clone_image_redirect(const char *,char *const *,const char *,const char *);
+#include <sys/wait.h>
+#include <unistd.h>
 extern int linux_display_start(const char *);
 extern int linux_display_argv(const char *,char *const *,const char *);
 #ifdef ARM_UIS_INITIALIZATION
@@ -13,6 +21,8 @@ extern int linux_display_argv(const char *,char *const *,const char *);
 extern void linux_display_finish(void);
 extern int linux_display_adopt_registry(mach_port_t);
 extern long linux_display_clone_image(const char *,char *const *);
+extern long linux_display_clone_image_redirect(const char *,char *const *,const char *,const char *);
+#include <pthread.h>
 extern int linux_display_wait_image(long,int);
 /* The sim libxpc initializer reads TASK_BOOTSTRAP_PORT once, during libSystem
  * initialization, and latches "services unavailable" when it is null; every
@@ -32,8 +42,15 @@ static int stage_refuse(const void *bytes,size_t length,const char *reason) {
  fprintf(stderr,"linux-display bootstrap-stage refused reason=%s preserved=%zu\n",reason,length);
  return 1;
 }
+struct stage_reply2 { mach_msg_header_t h; mach_msg_body_t body; mach_msg_port_descriptor_t port; mach_msg_port_descriptor_t parent; };
 static int bootstrap_stage_one(int argc,char **argv) {
  mach_port_t task=mach_task_self(),registry=MACH_PORT_NULL;
+ /* lab 2 C55: a generation started by the device host inherits the device registry as its bootstrap port. Keep a send
+  * right to it (the parent registry: names this generation does not serve are looked up there, as in a launchd subset
+  * bootstrap) and hand it to stage two with the registry receive right. */
+ mach_port_t parent=MACH_PORT_NULL; const char *dhe=getenv("LINUX_DISPLAY_DEVICE_HOST"),*dce=getenv("LINUX_DISPLAY_DEVICE_CHILD");
+ int device_host=dhe&&!strcmp(dhe,"1");
+ if(dce&&!strcmp(dce,"1")&&(task_get_special_port(task,TASK_BOOTSTRAP_PORT,&parent)||!MACH_PORT_VALID(parent)))parent=MACH_PORT_NULL;
  kern_return_t kr=mach_port_allocate(task,MACH_PORT_RIGHT_RECEIVE,&registry);
  if(!kr)kr=mach_port_insert_right(task,registry,registry,MACH_MSG_TYPE_MAKE_SEND);
  if(!kr)kr=task_set_special_port(task,TASK_BOOTSTRAP_PORT,registry);
@@ -49,7 +66,7 @@ static int bootstrap_stage_one(int argc,char **argv) {
  image[0]=argv[1];image[1]=self;for(int i=1;i<argc;i++)image[i+1]=argv[i];
  long child=linux_display_clone_image(argv[1],image);free(image);
  if(child<=0){fprintf(stderr,"linux-display bootstrap-stage clone failed %ld\n",child);return 13;}
- int fd=open("/frames/provider-stage-pid.txt",O_WRONLY|O_CREAT|O_EXCL,0600);
+ int fd=open(device_host?"/device/host-stage-pid.txt":"/frames/provider-stage-pid.txt",O_WRONLY|O_CREAT|O_EXCL,0600);   /* lab 2 C55 */
  if(fd<0||dprintf(fd,"%ld\n",child)<=0||close(fd))return linux_display_wait_image(child,1),14;
  fprintf(stderr,"linux-display bootstrap-stage one registry=%u image=%s host-image=%s child=%ld\n",registry,argv[0],self,child);
  union {mach_msg_header_t h;unsigned char bytes[4096];} raw={0};
@@ -67,13 +84,15 @@ static int bootstrap_stage_one(int argc,char **argv) {
     trailer.msgh_audit.val[5]!=(uint32_t)child) {
   stage_refuse(raw.bytes,offset+sizeof(trailer),"identity");linux_display_wait_image(child,1);return 17;
  }
- struct stage_reply reply={0};
+ struct stage_reply2 reply={0};   /* lab 2 C55: a second descriptor (the parent registry) only for a device generation */
+ mach_msg_size_t reply_size=MACH_PORT_VALID(parent)?sizeof(struct stage_reply2):sizeof(struct stage_reply);
  reply.h.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE,0)|MACH_MSGH_BITS_COMPLEX;
- reply.h.msgh_size=sizeof(reply);reply.h.msgh_remote_port=raw.h.msgh_remote_port;
- reply.h.msgh_id=STAGE_REQUEST_ID+100;reply.body.msgh_descriptor_count=1;
+ reply.h.msgh_size=reply_size;reply.h.msgh_remote_port=raw.h.msgh_remote_port;
+ reply.h.msgh_id=STAGE_REQUEST_ID+100;reply.body.msgh_descriptor_count=MACH_PORT_VALID(parent)?2:1;
  reply.port.name=registry;reply.port.disposition=MACH_MSG_TYPE_MOVE_RECEIVE;reply.port.type=MACH_MSG_PORT_DESCRIPTOR;
- kr=mach_msg(&reply.h,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof(reply),0,MACH_PORT_NULL,STAGE_TIMEOUT_MS,MACH_PORT_NULL);
- fprintf(stderr,"linux-display bootstrap-stage receive-right-moved kr=%d audit-pid=%u\n",kr,trailer.msgh_audit.val[5]);
+ if(MACH_PORT_VALID(parent)){reply.parent.name=parent;reply.parent.disposition=MACH_MSG_TYPE_MOVE_SEND;reply.parent.type=MACH_MSG_PORT_DESCRIPTOR;}
+ kr=mach_msg(&reply.h,MACH_SEND_MSG|MACH_SEND_TIMEOUT,reply_size,0,MACH_PORT_NULL,STAGE_TIMEOUT_MS,MACH_PORT_NULL);
+ fprintf(stderr,"linux-display bootstrap-stage receive-right-moved kr=%d audit-pid=%u parent-registry=%u\n",kr,trailer.msgh_audit.val[5],parent);
  if(kr){linux_display_wait_image(child,1);return 18;}
  return linux_display_wait_image(child,0);
 }
@@ -84,7 +103,7 @@ static int bootstrap_stage_two(void) {
  if(kr||!MACH_PORT_VALID(inherited))return EPROTO;
  kr=mach_port_allocate(task,MACH_PORT_RIGHT_RECEIVE,&reply);if(kr)return kr;
  /* One buffer: a combined send/receive mach_msg receives into the message it sent. */
- union {struct stage_request q;struct stage_reply r;unsigned char bytes[sizeof(struct stage_reply)+sizeof(mach_msg_max_trailer_t)];} in={0};
+ union {struct stage_request q;struct stage_reply r;struct stage_reply2 r2;unsigned char bytes[sizeof(struct stage_reply2)+sizeof(mach_msg_max_trailer_t)];} in={0};
  in.q.h.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,MACH_MSG_TYPE_MAKE_SEND_ONCE);
  in.q.h.msgh_size=sizeof(in.q);in.q.h.msgh_remote_port=inherited;in.q.h.msgh_local_port=reply;
  in.q.h.msgh_id=STAGE_REQUEST_ID;
@@ -95,16 +114,687 @@ static int bootstrap_stage_two(void) {
  fprintf(stderr,"linux-display bootstrap-stage two reply id=%d bits=%x size=%u descriptors=%u type=%u disposition=%u name=%u inherited=%u name-type=%x\n",
   in.r.h.msgh_id,in.r.h.msgh_bits,in.r.h.msgh_size,in.r.body.msgh_descriptor_count,in.r.port.type,in.r.port.disposition,
   in.r.port.name,inherited,received_type);
- if(in.r.h.msgh_id!=STAGE_REQUEST_ID+100||!(in.r.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)||in.r.h.msgh_size!=sizeof(struct stage_reply)||
-    in.r.body.msgh_descriptor_count!=1||in.r.port.type!=MACH_MSG_PORT_DESCRIPTOR||
+ int two=in.r.body.msgh_descriptor_count==2;   /* lab 2 C55: device generation (parent registry) */
+ if(in.r.h.msgh_id!=STAGE_REQUEST_ID+100||!(in.r.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)||
+    in.r.h.msgh_size!=(two?sizeof(struct stage_reply2):sizeof(struct stage_reply))||
+    (in.r.body.msgh_descriptor_count!=1&&!two)||in.r.port.type!=MACH_MSG_PORT_DESCRIPTOR||
     in.r.port.disposition!=MACH_MSG_TYPE_PORT_RECEIVE||in.r.port.name!=inherited)return EPROTO;
+ if(two){ extern void linux_display_set_parent_registry(mach_port_t);
+   if(in.r2.parent.type!=MACH_MSG_PORT_DESCRIPTOR||in.r2.parent.disposition!=MACH_MSG_TYPE_PORT_SEND||!MACH_PORT_VALID(in.r2.parent.name))return EPROTO;
+   linux_display_set_parent_registry(in.r2.parent.name); }
  mach_port_mod_refs(task,reply,MACH_PORT_RIGHT_RECEIVE,-1);
  fprintf(stderr,"linux-display bootstrap-stage two received registry=%u inherited-before-initializers=1\n",inherited);
  return linux_display_adopt_registry(inherited);
 }
 #endif
+/* Owned second Darwin child: a service named by its plist. It inherits this
+ * image's registered bootstrap (the provider registry) and publishes its
+ * MachServices there. Lifetime is tied to the provider. */
+extern long linux_display_clone_image(const char *,char *const *);
+static long trustd_pid;
+static void trustd_stop(void) {
+ if(trustd_pid>0) {
+  fprintf(stderr,"linux-display trustd-stop pid=%ld\n",trustd_pid);
+  kill((pid_t)trustd_pid,SIGKILL);
+  trustd_pid=0;
+ }
+}
+extern void linux_display_reserve_service(const char *);
+extern void linux_display_reserve_owner(const char *,long);
+static int reserve_plist_impl(const char *plist,long owner) {
+ FILE *f=fopen(plist,"r"); if(!f)return -1;
+ static char buf[65536]; size_t n=fread(buf,1,sizeof(buf)-1,f); fclose(f);
+ int count=0;
+ /* Binary plists contain NUL bytes, so scan by length, never by strstr. */
+ for(size_t off=0; off+10<=n; ) {
+  size_t k=off; int found=0;
+  for(;k+10<=n;k++) if(!memcmp(buf+k,"com.apple.",10)){found=1;break;}
+  if(!found)break;
+  size_t i=0; char name[128];
+  while(k+i<n && i<sizeof(name)-1 &&
+        (isalnum((unsigned char)buf[k+i])||buf[k+i]=='.'||buf[k+i]=='_'||buf[k+i]=='-')){name[i]=buf[k+i];i++;}
+  name[i]=0;
+  if(i>10){
+   if(owner>0)linux_display_reserve_owner(name,owner);
+   else linux_display_reserve_service(name);
+   count++;
+  }
+  off=k+(i>0?i:1);
+ }
+ return count;
+}
+static int reserve_plist(const char *plist){return reserve_plist_impl(plist,0);}
+/* "=a,b,c": reserve exactly these MachServices names. The byte scan above also picks up
+ * LaunchEvents / activity names (e.g. com.apple.xpc.activity), which would then answer
+ * lookups with a right nobody ever services, so a daemon spec can name its services. */
+static int reserve_names(const char *list,long owner) {
+ char nb[2048]; int count=0; char *save=NULL;
+ if(snprintf(nb,sizeof(nb),"%s",list)>=(int)sizeof(nb))return -1;
+ for(char *nm=strtok_r(nb,",",&save);nm;nm=strtok_r(NULL,",",&save)) {
+  if(!*nm)continue;
+  if(owner>0)linux_display_reserve_owner(nm,owner); else linux_display_reserve_service(nm);
+  count++;
+ }
+ return count;
+}
+#define MAX_DAEMONS 24   /* lab 2 L2-LS-0002: was 8; the hosted LaunchServices stack adds lsd, pkd, containermanagerd(_system), installd; lab 2 C16: 24 (demand jobs) */
+static long daemon_pids[MAX_DAEMONS];
+static int daemon_count;
+static char daemon_status_paths[MAX_DAEMONS][4096];
+static int daemons_stopping;   /* lab 2 L2-LS-0018 */
+#define DAEMON_DEMAND_PLACEHOLDER 0x7f000000L   /* lab 2 C16: owner of a never-started demand job's names */
+static void daemons_stop(void) {
+ daemons_stopping=1;
+ for(int i=0;i<daemon_count;i++) if(daemon_pids[i]>0&&daemon_pids[i]<DAEMON_DEMAND_PLACEHOLDER) {
+  fprintf(stderr,"linux-display daemon-stop idx=%d pid=%ld\n",i,daemon_pids[i]);
+  kill((pid_t)daemon_pids[i],SIGKILL); daemon_pids[i]=0;
+ }
+}
+/* lab 2 L2-LS-0018: one hosted daemon spawn from its stored spec (first launch and relaunches share it). */
+static const char *daemon_image, *daemon_prefix;
+struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char tag[128]; char plist[4096]; char d_out[4096]; char d_err[4096];
+                     int relaunch, relaunches, state; };   /* state: 0 running/idle, 1 demand (exited cleanly), 2 launching */
+static struct daemon_spec daemon_specs[MAX_DAEMONS];
+extern int linux_display_job_watch_owner(long);
+extern int linux_display_job_reclaim(long,int,int);
+extern void (*linux_display_job_demand_hook)(long);
+static void *daemon_reaper(void *arg);
+static void daemon_demand(long old_owner);   /* lab 2 C50: companions */
+/* lab 2 C16: the daemons' environment snapshot and an explicit envp builder (see daemon_spawn). */
+extern long linux_display_clone_image_redirect_envp(const char *,char *const *,const char *,const char *,char *const *);
+static pthread_mutex_t daemon_env_lock=PTHREAD_MUTEX_INITIALIZER;
+static char **daemon_env_snapshot; static int daemon_env_n;
+static void daemon_env_capture_locked(void) {
+ extern char **environ;
+ if(daemon_env_snapshot)return;
+ int n=0; while(environ[n])n++;
+ char **v=calloc((size_t)n+1,sizeof(char *)); if(!v)return;
+ for(int i=0;i<n;i++){ v[i]=strdup(environ[i]); if(!v[i]){ n=i; break; } }
+ daemon_env_snapshot=v; daemon_env_n=n;
+}
+static void daemon_env_capture(void){ pthread_mutex_lock(&daemon_env_lock); daemon_env_capture_locked(); pthread_mutex_unlock(&daemon_env_lock); }
+struct denv { char **v; int n, cap; };
+static const char *denv_get(const struct denv *e,const char *k) {
+ size_t kl=strlen(k);
+ for(int i=0;i<e->n;i++) if(!strncmp(e->v[i],k,kl)&&e->v[i][kl]=='=')return e->v[i]+kl+1;
+ return NULL;
+}
+static void denv_unset(struct denv *e,const char *k) {
+ size_t kl=strlen(k);
+ for(int i=0;i<e->n;i++) if(!strncmp(e->v[i],k,kl)&&e->v[i][kl]=='='){ e->v[i]=e->v[--e->n]; e->v[e->n]=NULL; i--; }
+}
+static int denv_set(struct denv *e,const char *k,const char *val) {
+ denv_unset(e,k);
+ if(e->n+1>=e->cap)return -1;
+ size_t n=strlen(k)+strlen(val)+2; char *s=malloc(n); if(!s)return -1;
+ snprintf(s,n,"%s=%s",k,val); e->v[e->n++]=s; e->v[e->n]=NULL; return 0;
+}
+static long daemon_spawn(int idx) {
+    struct daemon_spec *sp=&daemon_specs[idx];
+    const char *tag=sp->tag, *plist=sp->plist, *d_out=sp->d_out, *d_err=sp->d_err;
+    long pid;
+    /* lab 2 C16: every hosted daemon starts from the provider environment as it was when the daemons were set up (the
+     * snapshot), with its per-daemon changes applied to an explicit envp. Before, the daemon got the live environment: a
+     * daemon started after the app (a relaunch, and now every demand start) inherited the app child's DYLD_INSERT_LIBRARIES
+     * (UI observer, TLS/map guards) and XPC_SERVICE_NAME=<app bundle id> (MEASURED fe2: the relaunched lsd loaded
+     * LinuxUIObserver). The process environment is never modified here, so the main thread's child preparation cannot race. */
+    pthread_mutex_lock(&daemon_env_lock);
+    daemon_env_capture_locked();
+    struct denv e={0};
+    e.cap=daemon_env_n+16; e.v=calloc((size_t)e.cap,sizeof(char *));
+    if(!e.v){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+    for(int i=0;i<daemon_env_n;i++)e.v[e.n++]=daemon_env_snapshot[i];
+    {
+      denv_unset(&e,"OS_ACTIVITY_MODE");
+      /* lab 4 L4-0005 (canon P164): cfprefsd is the preferences daemon itself; it never runs CF's in-process direct mode. */
+      if(!strcmp(tag,"cfprefsd"))denv_unset(&e,"__CFPREFERENCES_AVOID_DAEMON");
+      /* lab 2 C16: launchd's XPC_SERVICE_NAME = the job's Label (LINUX_DISPLAY_JOB_LABELS=<tag>=<label>,...); a daemon with no
+       * label gets none (never the provider's or the app's). */
+      denv_unset(&e,"XPC_SERVICE_NAME");
+      { const char *jl=denv_get(&e,"LINUX_DISPLAY_JOB_LABELS"); size_t tl=strlen(tag); char lab[256]={0};
+        for(const char *q=jl;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q); const char *eq=memchr(q,'=',n);
+          if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(lab)){ memcpy(lab,eq+1,n-tl-1); lab[n-tl-1]=0; }
+          q=qe?qe+1:NULL; }
+        if(lab[0]&&denv_set(&e,"XPC_SERVICE_NAME",lab)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }
+      /* canon4.3 (lab 3 verdict16 0132): the receipt-bound KCSharing engine-init adapter is securityd-only; it is
+       * never inherited by trustd, DisplayHost itself or the app. */
+      const char *insert=denv_get(&e,"LINUX_DISPLAY_SECURITYD_INSERT");
+      int add_insert=insert && !strcmp(tag,"securityd");
+      if(add_insert && strcmp(insert,"/usr/lib/libFrostlineSecuritydInitGuard.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      /* lab 2 L2-SS-0005 (diagnostic, opt-in): the daemon crash-reason dylib, every provider-spawned daemon. */
+      const char *diag=denv_get(&e,"LINUX_DISPLAY_DAEMON_DIAG");
+      if(diag && strcmp(diag,"/bin/LinuxDaemonDiag.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      /* lab 2 L2-SS-0010: the extension registry in every provider-spawned daemon too (the genuine sharingd runs ExtensionKit
+       * discovery itself: -[SHQuickNoteActivity init] -> _EXQueryController, which aborts without extensionkitservice). */
+      const char *extreg=denv_get(&e,"LINUX_DISPLAY_DAEMON_EXT_REGISTRY");
+      if(extreg && strcmp(extreg,"/bin/LinuxExtRegistry.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      /* lab 2 C17: a hosted framework XPC service (LINUX_DISPLAY_XPCSERVICE_TAGS=<tag>=<service name>,...) gets the XPC-service
+       * role library (lab 4 L4-0025/0033 port) and FROSTLINE_XPC_SERVICE=<service name>, that daemon only. */
+      const char *xsrole=NULL; char xsname[256]={0};
+      { const char *xt=denv_get(&e,"LINUX_DISPLAY_XPCSERVICE_TAGS"); size_t tl=strlen(tag);
+        for(const char *q=xt;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q); const char *eq=memchr(q,'=',n);
+          if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(xsname)){ memcpy(xsname,eq+1,n-tl-1); xsname[n-tl-1]=0; }
+          q=qe?qe+1:NULL; }
+        if(xsname[0]){ xsrole=denv_get(&e,"LINUX_DISPLAY_XPCSERVICE_INSERT");
+          if(!xsrole||strcmp(xsrole,"/bin/FrostlineXPCServiceRole.dylib")||denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){
+            pthread_mutex_unlock(&daemon_env_lock);return -15; } } }
+      /* lab 2 C31: lab 3's receipt-provisioned TLV-getter guard (canon P61, libFrostlineTLS19.dylib) in every provider-spawned
+       * daemon when the launch has it for the app child (LINUX_DISPLAY_DAEMON_TLS_GUARD, set by run.py --tls-fast-guard). Without
+       * it every TLV access in a daemon is a TPIDRRO_EL0 fault and an emulation (MEASURED lab 2 turn 8: ~1,000/s per busy daemon).
+       * The guard checks the pinned libdyld itself and leaves a daemon whose image differs on the emulation. */
+      const char *tlsg=denv_get(&e,"LINUX_DISPLAY_DAEMON_TLS_GUARD");
+      if(tlsg && strcmp(tlsg,"/usr/lib/libFrostlineTLS19.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      /* lab 2 C56: the UIKit marker (display.c uis_process_maps_uikit) in every provider-spawned job */
+      const char *ukm=denv_get(&e,"LINUX_DISPLAY_DAEMON_UIKIT_MARK");
+      if(ukm && strcmp(ukm,"/bin/LinuxUIKitMark.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(add_insert||diag||extreg||xsrole||tlsg||ukm){ char ins[1024]; const char *parts[6]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm};
+        size_t used=0; ins[0]=0;
+        for(int k=0;k<6;k++){ if(!parts[k])continue;
+          int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
+          if(w<0||(size_t)w>=sizeof(ins)-used){pthread_mutex_unlock(&daemon_env_lock);return -15;} used+=(size_t)w; }
+        if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }
+      /* lab 2 L2-SS-0012 (diagnostic): LINUX_DISPLAY_DAEMON_LOGS=<tag,...> mirrors those daemons' os_log to their stderr
+       * (libsystem_trace OS_ACTIVITY_DT_MODE, as under Xcode); every other daemon is unchanged. */
+      int dt_mode=0; { const char *dl=denv_get(&e,"LINUX_DISPLAY_DAEMON_LOGS"); size_t tl=strlen(tag);
+        for(const char *q=dl;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q);
+          if(n==tl&&!strncmp(q,tag,n))dt_mode=1; q=qe?qe+1:NULL; } }
+      if(dt_mode)denv_set(&e,"OS_ACTIVITY_DT_MODE","YES");
+      /* lab 2 L2-LS-0009: runtime launchd jobs (LINUX_DISPLAY_JOB_ROOT_TAGS) see the genuine RuntimeRoot as their simulator root
+       * (LINUX_DISPLAY_JOB_SIMULATOR_ROOT, the sealed base layer), as CoreSimulator gives every simulator process; dyld keeps the
+       * resource view (DYLD_ROOT_PATH). MEASURED ls10: the view's merged directories are links, and lsd's MobileInstallation
+       * scanner refuses them ("Failed to open .../runtime-resources/Applications/ ... 20", MobileCoreTypes.bundle -43). */
+      { const char *jr=denv_get(&e,"LINUX_DISPLAY_JOB_SIMULATOR_ROOT"),*jt=denv_get(&e,"LINUX_DISPLAY_JOB_ROOT_TAGS"); size_t tl=strlen(tag); int job_root=0;
+        for(const char *q=jt;jr&&*jr&&q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q);
+          if(n==tl&&!strncmp(q,tag,n))job_root=1; q=qe?qe+1:NULL; }
+        if(job_root){ char jrb[4096]; snprintf(jrb,sizeof(jrb),"%s",jr); denv_set(&e,"SIMULATOR_ROOT",jrb); denv_set(&e,"IPHONE_SIMULATOR_ROOT",jrb); } }
+      /* lab 4 L4-0074 (canon P150): with LINUX_DAEMON_DYLD_CACHE=1 the provider's daemons map the same admitted simulator shared
+       * cache as the app child; set in this daemon's envp only (also a relaunch or demand start). */
+      const char *dcache=denv_get(&e,"LINUX_CHILD_DYLD_CACHE_DIR"),*don=denv_get(&e,"LINUX_DAEMON_DYLD_CACHE");
+      int add_cache=dcache && *dcache && don && !strcmp(don,"1");
+      char dcbuf[4096]={0}; if(add_cache)snprintf(dcbuf,sizeof(dcbuf),"%s",dcache);
+      if(add_cache && (strncmp(dcbuf,"/Volumes/SystemRoot/",20) || denv_set(&e,"DYLD_SHARED_CACHE_DIR",dcbuf) ||
+         denv_set(&e,"DYLD_SHARED_REGION","private"))){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      pid=linux_display_clone_image_redirect_envp(daemon_image,sp->dargv,d_out,d_err,e.v);
+      if(add_cache)fprintf(stderr,"linux-display daemon-dyld-cache tag=%s dir=%s\n",tag,dcbuf);
+      for(int i=0;i<e.n;i++){ int shared=0; for(int k=0;k<daemon_env_n&&!shared;k++)shared=e.v[i]==daemon_env_snapshot[k]; if(!shared)free(e.v[i]); }
+      free(e.v);
+      pthread_mutex_unlock(&daemon_env_lock);
+      daemon_pids[idx]=pid; }
+    fprintf(stderr,"linux-display daemon-spawn tag=%s pid=%ld program=%s host=%s\n",tag,pid,sp->prog,sp->ppath);
+    /* lab 2 C50: companions. LINUX_DISPLAY_JOB_COMPANIONS=<job tag>=<helper tag>,... starts the helper (a demand-armed
+     * provider helper with no names) each time that job is spawned, through the demand path (as a prewarm), so the helper
+     * runs only when, and every time, the job runs: the simulated-location helper follows locationd. */
+    if(pid>0){ const char *ct=getenv("LINUX_DISPLAY_JOB_COMPANIONS"); size_t tl=strlen(tag);
+      for(const char *q=ct;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q); const char *eq=memchr(q,'=',n);
+        if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)){ size_t cl=n-tl-1;
+          for(int j=0;j<daemon_count;j++) if(j!=idx&&strlen(daemon_specs[j].tag)==cl&&!strncmp(daemon_specs[j].tag,eq+1,cl)) {
+            int before=daemon_specs[j].state; if(before==1&&!daemons_stopping)daemon_demand(daemon_pids[j]);
+            fprintf(stderr,"linux-display job-companion job=%s helper=%s state_before=%d\n",tag,daemon_specs[j].tag,before); } }
+        q=qe?qe+1:NULL; } }
+    if(pid>0){ char plbuf2[4096]; const char *pl=NULL;
+      if(plist[0]&&snprintf(plbuf2,sizeof(plbuf2),"/Volumes/SystemRoot%s/runtime-resources%s",daemon_prefix,plist)<(int)sizeof(plbuf2))pl=plbuf2;
+      if(plist[0]=='=')reserve_names(plist+1,pid); else if(pl)reserve_plist_impl(pl,pid); }
+    if(pid>0){pthread_t th;int pr=pthread_create(&th,NULL,daemon_reaper,(void *)(long)idx);
+      fprintf(stderr,"linux-display daemon-reaper tag=%s pthread_create=%d out=%s err=%s status=%s\n",tag,pr,d_out,d_err,daemon_status_paths[idx]);
+      if(!pr)pthread_detach(th);}
+    if(pid>0&&sp->relaunch)linux_display_job_watch_owner(pid);
+    return pid;
+}
+#define DAEMON_RELAUNCH_MAX 5          /* crash relaunches per job and launch */
+#define DAEMON_RELAUNCH_THROTTLE_S 1   /* launchd's ThrottleInterval is 10 s; a launch here lasts minutes */
+static void *daemon_relaunch_main(void *arg) {
+ long idx=(long)arg; struct daemon_spec *sp=&daemon_specs[idx];
+ int first=daemon_pids[idx]>=DAEMON_DEMAND_PLACEHOLDER;   /* lab 2 C16: first on-demand start */
+ long pid=daemon_spawn((int)idx);
+ fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=%s\n",sp->tag,idx,pid,sp->relaunches,first?"first-demand":"demand");
+ sp->state=0;
+ return NULL;
+}
+static void daemon_demand(long old_owner) {
+ for(int i=0;i<daemon_count;i++) if(daemon_specs[i].relaunch&&daemon_pids[i]==old_owner&&daemon_specs[i].relaunches<2*DAEMON_RELAUNCH_MAX) {
+  /* lab 2 C44: atomic 1 -> 2, so a prewarm start and a real first lookup cannot both launch the job */
+  int idle=1; if(!__atomic_compare_exchange_n(&daemon_specs[i].state,&idle,2,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))continue;
+  daemon_specs[i].relaunches++;
+  pthread_t th; if(!pthread_create(&th,NULL,daemon_relaunch_main,(void *)(long)i))pthread_detach(th); else daemon_specs[i].state=1;
+ }
+}
+/* lab 2 C44 (prewarm): LINUX_DISPLAY_JOB_PREWARM="tag@0,tag@+N,...". A demand job (C16) listed here is started without
+ * waiting for its first lookup: "@0" when the jobs are armed (in parallel with launch preparation; for a job the app's
+ * launch path itself waits on, e.g. lsd before the LaunchServices registration), "@+N" N ms after the app launch begins
+ * (warm before the app first uses it, after its own critical start: filecoordinationd's ~600 ms start otherwise lands on
+ * the first coordinated read). The start goes through daemon_demand, as a lookup would, so launchd semantics (relaunch,
+ * idle-on-clean-exit, the placeholder's queued messages) are unchanged; a lookup that comes first simply wins. */
+struct daemon_prewarm { int idx; int delay_ms; };
+static struct daemon_prewarm daemon_prewarm_after[MAX_DAEMONS]; static int daemon_prewarm_after_n;
+static void *daemon_prewarm_main(void *arg) {
+ struct daemon_prewarm *pw=arg; if(pw->delay_ms>0)usleep((useconds_t)pw->delay_ms*1000);
+ struct daemon_spec *sp=&daemon_specs[pw->idx]; long owner=daemon_pids[pw->idx];
+ int before=__atomic_load_n(&sp->state,__ATOMIC_ACQUIRE);
+ if(before==1&&!daemons_stopping)daemon_demand(owner);
+ fprintf(stderr,"linux-display job-prewarm tag=%s idx=%d delay_ms=%d state_before=%d %s\n",sp->tag,pw->idx,pw->delay_ms,before,
+         before==1?"started":"already-running");
+ return NULL;
+}
+static void daemon_prewarm_start(int idx,int delay_ms) {
+ static struct daemon_prewarm now[MAX_DAEMONS]; static int nn;
+ if(nn>=MAX_DAEMONS)return; now[nn]=(struct daemon_prewarm){idx,delay_ms};
+ pthread_t th; if(!pthread_create(&th,NULL,daemon_prewarm_main,&now[nn]))pthread_detach(th); nn++;
+}
+/* Parse once, after the jobs are armed: "@0" entries start now, "@+N" entries wait for daemon_prewarm_app_launch(). */
+static void daemon_prewarm_arm(void) {
+ const char *pw=getenv("LINUX_DISPLAY_JOB_PREWARM"); if(!pw||!*pw)return;
+ for(const char *q=pw;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q); char ent[96];
+  if(n&&n<sizeof(ent)){ memcpy(ent,q,n); ent[n]=0; char *at=strchr(ent,'@'); int after=0,ms=0;
+   if(at){ *at++=0; if(*at=='+'){after=1;at++;} ms=atoi(at); if(ms<0||ms>600000)ms=0; }
+   int found=0;
+   for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,ent)&&daemon_pids[i]>=DAEMON_DEMAND_PLACEHOLDER) {
+    found=1;
+    if(after){ if(daemon_prewarm_after_n<MAX_DAEMONS)daemon_prewarm_after[daemon_prewarm_after_n++]=(struct daemon_prewarm){i,ms}; }
+    else daemon_prewarm_start(i,ms); }
+   fprintf(stderr,"linux-display job-prewarm-armed tag=%s when=%s%d found=%d\n",ent,after?"app+":"arm+",ms,found); }
+  q=e?e+1:NULL; }
+}
+static void daemon_prewarm_app_launch(void) {
+ for(int i=0;i<daemon_prewarm_after_n;i++)daemon_prewarm_start(daemon_prewarm_after[i].idx,daemon_prewarm_after[i].delay_ms);
+}
+static void *daemon_reaper(void *arg) {
+ long idx=(long)arg; pid_t pid=(pid_t)daemon_pids[idx];
+ int status=0;
+ pid_t w=waitpid(pid,&status,0);
+ int fd=daemon_status_paths[idx][0]?open(daemon_status_paths[idx],O_WRONLY|O_CREAT|O_EXCL,0600):-1;
+ if(fd<0&&daemon_status_paths[idx][0]){ char alt[4200]; snprintf(alt,sizeof(alt),"%s.%d",daemon_status_paths[idx],(int)pid); fd=open(alt,O_WRONLY|O_CREAT|O_EXCL,0600); }
+ if(fd>=0){dprintf(fd,"pid=%d waited=%d exit=%d signaled=%d signal=%d code=%d\n",(int)pid,(int)w,
+  WIFEXITED(status)?WEXITSTATUS(status):-1,WIFSIGNALED(status),WIFSIGNALED(status)?WTERMSIG(status):0,
+  WIFEXITED(status)?WEXITSTATUS(status):-1);close(fd);}
+ fprintf(stderr,"linux-display daemon-reaped idx=%ld waited=%d status=%x\n",idx,(int)w,status);
+ struct daemon_spec *sp=&daemon_specs[idx];
+ if(sp->relaunch&&!daemons_stopping&&w==pid) {
+  int crashed=!WIFEXITED(status)||WEXITSTATUS(status)!=0;
+  int demand=!crashed||sp->relaunches>=DAEMON_RELAUNCH_MAX;
+  linux_display_job_reclaim((long)pid,2000,demand);
+  if(!demand) {
+   sleep(DAEMON_RELAUNCH_THROTTLE_S);
+   if(!daemons_stopping){ sp->relaunches++; long np=daemon_spawn((int)idx);
+    fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=crash status=%x\n",sp->tag,idx,np,sp->relaunches,status); }
+  } else { sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d (next lookup launches it)\n",sp->tag,idx,sp->relaunches); }
+ }
+ return NULL;
+}
+/* canon4.7 (P72): every complete stderr line this process writes through stdio that starts with "linux-display "
+ * gets " mono_us=N" (CLOCK_MONOTONIC) before its newline, so the doctor can time DisplayHost/FrontBoard host lines.
+ * Lines are assembled under a lock and written with one write(2); a writer that cannot take the lock quickly (a
+ * raw clone child, a signal path) writes its bytes through unchanged. FROSTLINE_LD_MONO=0 keeps the old stream. */
+static int ld_stamp_lock;
+static char ld_stamp_line[4096];
+static size_t ld_stamp_len;
+static unsigned long long ld_mono_us(void) {
+ struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+ return (unsigned long long)ts.tv_sec*1000000ull+(unsigned long long)ts.tv_nsec/1000ull;
+}
+static void ld_stamp_flush(void) {
+ if(!ld_stamp_len)return;
+ if(ld_stamp_line[ld_stamp_len-1]=='\n'&&ld_stamp_len>=14&&!memcmp(ld_stamp_line,"linux-display ",14)&&ld_stamp_len+40<sizeof(ld_stamp_line)) {
+  ld_stamp_len--;
+  ld_stamp_len+=(size_t)snprintf(ld_stamp_line+ld_stamp_len,sizeof(ld_stamp_line)-ld_stamp_len," mono_us=%llu\n",ld_mono_us());
+ }
+ (void)write(2,ld_stamp_line,ld_stamp_len);ld_stamp_len=0;
+}
+static int ld_stamp_write(void *cookie,const char *buf,int n) {
+ (void)cookie;
+ int spins=0;
+ while(__atomic_exchange_n(&ld_stamp_lock,1,__ATOMIC_ACQUIRE)) {
+  if(++spins>100000) {(void)write(2,buf,(size_t)n);return n;}
+ }
+ for(int i=0;i<n;i++) {
+  ld_stamp_line[ld_stamp_len++]=buf[i];
+  if(buf[i]=='\n'||ld_stamp_len==sizeof(ld_stamp_line)-48)ld_stamp_flush();
+ }
+ __atomic_store_n(&ld_stamp_lock,0,__ATOMIC_RELEASE);
+ return n;
+}
+static void ld_stamp_atexit(void) {
+ while(__atomic_exchange_n(&ld_stamp_lock,1,__ATOMIC_ACQUIRE));
+ ld_stamp_flush();
+ __atomic_store_n(&ld_stamp_lock,0,__ATOMIC_RELEASE);
+}
+static void ld_stamp_init(void) {
+ const char *v=getenv("FROSTLINE_LD_MONO");
+ if(v&&v[0]=='0')return;
+ FILE *f=funopen(NULL,NULL,ld_stamp_write,NULL,NULL);
+ if(!f)return;
+ setvbuf(f,NULL,_IONBF,0);
+ stderr=f;
+ atexit(ld_stamp_atexit);
+}
+
+/* lab 4 L4-0056: the child-preparation steps of main(), unchanged, as functions so the early-children flow below can
+ * run them before linux_display_start(). Each returns main()'s exit code for its failure, or 0. */
+static int device_host, device_child;   /* lab 2 C55 (canon4.16 port): set by main(), read by the helpers below */
+
+static int child_service_environment(void) {
+#ifdef ARM_UIS_INITIALIZATION
+ /* This is the real child's bundle/service name, not a provider identity.
+  * BoardServices' owned anonymous domain is initialized before installing the
+  * unchanged app input for its ordinary exec. Remove the provider-only key. */
+ const char *child_service=device_host?NULL:getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");   /* lab 2 C55: the generation sets it */
+ if(child_service) {
+  if(!*child_service||strlen(child_service)>255||setenv("XPC_SERVICE_NAME",child_service,1)||
+     unsetenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME"))return 7;
+ }
+#endif
+ return 0;
+}
+static int mldr_environment(char **argv) {
+ if(setenv("__mldr_sockpath",argv[3],1)||setenv("__mldr_vchroot",argv[4],1)||
+    setenv("__mldr_host_profile","experimental-darwin23",1)||
+    setenv("__mldr_tpidrro_emulation","experimental-tpidrro-fault-emulation",1))return 4;
+ return 0;
+}
+static int spawn_daemons(char **argv) {
+ {
+  const char *list=getenv("LINUX_DISPLAY_DAEMONS");
+  if(list&&*list) {
+   static char lbuf[8192];   /* lab 2 L2-LS-0018: relaunch specs point into it */
+   if(snprintf(lbuf,sizeof(lbuf),"%s",list)>=(int)sizeof(lbuf))return 13;
+   daemon_image=argv[1]; daemon_prefix=argv[4]; linux_display_job_demand_hook=daemon_demand;
+   char *save=NULL;
+   for(char *ent=strtok_r(lbuf,":",&save);ent;ent=strtok_r(NULL,":",&save)) {
+    if(daemon_count>=MAX_DAEMONS)return 13;
+    char *prog=ent; char *plist=strchr(ent,'|'); if(!plist)continue; *plist++=0;
+    char *tag=strchr(plist,'|'); if(tag)*tag++=0; else tag="daemon";
+    char *darg=strchr(tag,'|'); if(darg)*darg++=0;
+    /* lab 2 C55: device jobs run in the device host only; a device generation looks their names up there */
+    if(device_host||device_child){ const char *dt=getenv("LINUX_DISPLAY_DEVICE_TAGS"); size_t tl=strlen(tag); int dev=0;
+      for(const char *q=dt;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q);
+        if(n==tl&&!strncmp(q,tag,n))dev=1; q=qe?qe+1:NULL; }
+      if(dev!=device_host){ fprintf(stderr,"linux-display device-split tag=%s here=0 (%s)\n",tag,dev?"device host":"generation"); continue; } }
+    char ppath[4096];
+    /* lab 2 L2-SS-0011: "//<host path>" names a job program by its resolved host path (a launchd job whose program lies
+     * inside a resource-view bundle reached through a Darling host-escape link, which only the guest can follow). */
+    if(prog[0]=='/'&&prog[1]=='/'){ char guest[4200];   /* this provider runs in the vchroot: the host path is /Volumes/SystemRoot<path> */
+      if(snprintf(ppath,sizeof(ppath),"%s",prog+1)>=(int)sizeof(ppath)||
+         snprintf(guest,sizeof(guest),"/Volumes/SystemRoot%s",ppath)>=(int)sizeof(guest)||access(guest,X_OK))return 13; }
+    else if(snprintf(ppath,sizeof(ppath),"%s/runtime-resources%s",argv[4],prog)>=(int)sizeof(ppath))return 13;
+    /* lab 2 L2-LS-0002: a launchd job's further ProgramArguments follow as more '|' fields (run.py --launchd-job). */
+    char *dargv[12]; int dn=0; dargv[dn++]=argv[1]; dargv[dn++]=ppath;
+    for(char *a=darg;a&&*a&&dn<11;){ char *nx=strchr(a,'|'); if(nx)*nx++=0; dargv[dn++]=a; a=nx; }
+    dargv[dn]=NULL;
+    char d_out[4096],d_err[4096];
+    if(snprintf(d_out,sizeof(d_out),"%s/frames/%s.stdout",argv[4],tag)>=(int)sizeof(d_out)||
+       snprintf(d_err,sizeof(d_err),"%s/frames/%s.stderr",argv[4],tag)>=(int)sizeof(d_err)||
+       snprintf(daemon_status_paths[daemon_count],sizeof(daemon_status_paths[0]),"%s/frames/%s-status.txt",argv[4],tag)>=(int)sizeof(daemon_status_paths[0]))return 13;
+    { char plbuf[4096]; const char *pl=NULL;
+      if(plist[0]=='=')fprintf(stderr,"linux-display reserve-names tag=%s names=%s count=%d\n",tag,plist+1,reserve_names(plist+1,0));
+      else {
+      if(plist[0]&&snprintf(plbuf,sizeof(plbuf),"/Volumes/SystemRoot%s/runtime-resources%s",argv[4],plist)<(int)sizeof(plbuf))pl=plbuf;
+      fprintf(stderr,"linux-display reserve-plist tag=%s path=%s count=%d\n",tag,pl?pl:"(null)",pl?reserve_plist(pl):-2); } }
+    { char rr[4096]; snprintf(rr,sizeof(rr),"/Volumes/SystemRoot%s/runtime-resources",argv[4]);
+      if(!getenv("SIMULATOR_SHARED_RESOURCES_DIRECTORY"))setenv("SIMULATOR_SHARED_RESOURCES_DIRECTORY","/shared-resources",1);
+      if(!getenv("SIMULATOR_ROOT"))setenv("SIMULATOR_ROOT",rr,1);
+      if(!getenv("IPHONE_SIMULATOR_ROOT"))setenv("IPHONE_SIMULATOR_ROOT",rr,1);
+      if(!getenv("DYLD_ROOT_PATH"))setenv("DYLD_ROOT_PATH",rr,1); }
+    { struct daemon_spec *sp=&daemon_specs[daemon_count];
+      snprintf(sp->prog,sizeof(sp->prog),"%s",prog); snprintf(sp->ppath,sizeof(sp->ppath),"%s",ppath);
+      snprintf(sp->tag,sizeof(sp->tag),"%s",tag); snprintf(sp->plist,sizeof(sp->plist),"%s",plist);
+      snprintf(sp->d_out,sizeof(sp->d_out),"%s",d_out); snprintf(sp->d_err,sizeof(sp->d_err),"%s",d_err);
+      for(int k=0;k<12;k++){ sp->dargv[k]=dargv[k]; if(!dargv[k])break; } sp->dargv[1]=sp->ppath;
+      /* lab 2 L2-LS-0018: LINUX_DISPLAY_JOB_RELAUNCH_TAGS lists the hosted launchd jobs that get launchd's relaunch semantics. */
+      { const char *rt=getenv("LINUX_DISPLAY_JOB_RELAUNCH_TAGS"); size_t tl=strlen(tag);
+        for(const char *q=rt;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q);
+          if(n==tl&&!strncmp(q,tag,n))sp->relaunch=1; q=e?e+1:NULL; } }
+      /* lab 2 C16: launchd's on-demand start. LINUX_DISPLAY_JOB_DEMAND_TAGS lists hosted jobs whose plist asks for neither
+       * RunAtLoad nor KeepAlive (run.py decides from the job's own plist). launchd reserves such a job's MachServices and
+       * starts it on the first lookup of one of them; nothing runs until a client asks. The names are reserved under a
+       * placeholder owner above any Linux pid (pid_max <= 2^22) and marked demand-launched (owner < 0), so the first
+       * lookup goes through the L2-LS-0018 demand path; the lookup is answered at once with the provider-held send right
+       * and messages queue on the receive right until the job checks in. Demand jobs always get relaunch semantics. */
+      int demand_start=0;
+      { const char *dt=getenv("LINUX_DISPLAY_JOB_DEMAND_TAGS"); size_t tl=strlen(tag);
+        for(const char *q=dt;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q);
+          if(n==tl&&!strncmp(q,tag,n))demand_start=1; q=e?e+1:NULL; } }
+      if(demand_start) {
+        long placeholder=DAEMON_DEMAND_PLACEHOLDER+daemon_count; char plbuf3[4096]; const char *pl3=NULL;
+        sp->relaunch=1; sp->state=1; daemon_pids[daemon_count]=placeholder;
+        if(plist[0]&&plist[0]!='='&&snprintf(plbuf3,sizeof(plbuf3),"/Volumes/SystemRoot%s/runtime-resources%s",argv[4],plist)<(int)sizeof(plbuf3))pl3=plbuf3;
+        int reserved=plist[0]=='='?reserve_names(plist+1,placeholder):pl3?reserve_plist_impl(pl3,placeholder):0;
+        linux_display_job_reclaim(placeholder,0,1);
+        fprintf(stderr,"linux-display job-demand-armed tag=%s idx=%d names=%d (first lookup launches it)\n",tag,daemon_count,reserved);
+      } else
+      if(daemon_spawn(daemon_count)==-15)return 15; }
+    daemon_count++;
+   }
+   if(daemon_count>0){ atexit(daemons_stop); daemon_env_capture(); }   /* lab 2 C16: before any child-only environment */
+   if(daemon_count>0)daemon_prewarm_arm();   /* lab 2 C44 */
+  }
+ }
+ return 0;
+}
+static int app_child_environment(void) {
+ /* lab 2 L2-LS-0024: install before launch. LINUX_DISPLAY_WAIT_READY=<guest path>:<seconds>: the app starts once a provider
+  * install helper (the LaunchServices registration helper, as installd finishes an install before a launch) wrote that file,
+  * or after the bound. */
+ { const char *w=getenv("LINUX_DISPLAY_WAIT_READY");
+   if(w&&*w){ char wp[512]; int secs=30; const char *c=strchr(w+1,':');   /* lab 2 C57: path:secs[:tag] (guest paths have no ':') */ size_t n=c?(size_t)(c-w):strlen(w); if(c)secs=atoi(c+1);
+     if(secs<1||secs>120)secs=30;
+     if(n<sizeof(wp)){ memcpy(wp,w,n); wp[n]=0; int t=0; for(;t<secs*10&&access(wp,F_OK);t++)usleep(100000);
+       fprintf(stderr,"linux-display wait-ready path=%s ready=%d waited_ms=%d\n",wp,!access(wp,F_OK),t*100);
+       /* lab 2 C57: <path>:<seconds>:<job tag>: when the install helper has not finished at the bound, restart it once (and a
+        * local lsd, whose boot it waits on) and wait again, instead of launching an unregistered app. An unregistered app has
+        * no LaunchServices identity: pasted then treats the app's own copy as a paste from another app and puts up the paste
+        * permission alert, which blocks the app's main thread until answered (canon4.15 services CompatProbe, 1 in 3-6 runs;
+        * lab 2 t19 pbS1 reproduced it with the helper stalled). */
+       const char *rt=c?strchr(c+1,':'):NULL;
+       if(rt&&rt[1]&&access(wp,F_OK)) {
+         int hi=-1; for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,rt+1)) hi=i;
+         long hp=hi>=0?daemon_pids[hi]:0, lp=0;
+         for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,"lsd")&&daemon_pids[i]>0&&daemon_pids[i]<DAEMON_DEMAND_PLACEHOLDER){ lp=daemon_pids[i]; kill((pid_t)lp,SIGKILL); }
+         if(hi>=0&&hp>0&&hp<DAEMON_DEMAND_PLACEHOLDER){ kill((pid_t)hp,SIGKILL); usleep(300000); long np=daemon_spawn(hi);
+           fprintf(stderr,"linux-display wait-ready-retry tag=%s killed=%ld lsd_killed=%ld new=%ld\n",rt+1,hp,lp,np);
+           for(t=0;t<secs*10&&access(wp,F_OK);t++)usleep(100000);
+           fprintf(stderr,"linux-display wait-ready path=%s ready=%d waited_ms=%d retry=1\n",wp,!access(wp,F_OK),t*100); }
+         else fprintf(stderr,"linux-display wait-ready-retry tag=%s skipped (no running job, idx=%d pid=%ld)\n",rt+1,hi,hp);
+       } }
+     unsetenv("LINUX_DISPLAY_WAIT_READY"); } }
+ daemon_prewarm_app_launch();   /* lab 2 C44: the app launch begins now */
+ { const char *d=getenv("LINUX_DISPLAY_APP_DELAY");
+   if(d&&*d){ int sec=atoi(d); if(sec>0&&sec<300) sleep(sec); } }
+ /* lab 4 L4-0066: the runner admitted a locally generated simulator shared cache for this launch (every image
+  * identity matched the view). The app child, and processes it starts, map it privately; the provider and its
+  * daemons, spawned above, keep their pinned on-disk images. Absent: no change. */
+ { const char *cache=getenv("LINUX_CHILD_DYLD_CACHE_DIR");
+   if(cache&&*cache){
+    if(strncmp(cache,"/Volumes/SystemRoot/",20)||setenv("DYLD_SHARED_CACHE_DIR",cache,1)||setenv("DYLD_SHARED_REGION","private",1))return 6;
+    fprintf(stderr,"linux-display app-child dyld-cache=%s\n",cache);
+   }
+   unsetenv("LINUX_CHILD_DYLD_CACHE_DIR"); }
+ /* This is set only after the provider has initialized, and takes effect in
+  * the child's ordinary dyld launch. Never inject UIKit into the provider. */
+ const char *observer=getenv("LINUX_CHILD_UI_OBSERVER");
+ if(observer) {
+  if(strcmp(observer,"/bin/LinuxUIObserver.dylib")||
+     setenv("DYLD_INSERT_LIBRARIES",observer,1))return 6;
+  /* canon4.3 (lab 3 0145): the receipt-provisioned nil-Metal MapLibre gate, app child only. */
+  const char *map_guard=getenv("LINUX_CHILD_MAP_GUARD");
+  if(map_guard){
+   if(strcmp(map_guard,"/usr/lib/libFrostlineNoMetalMap.dylib") ||
+      setenv("DYLD_INSERT_LIBRARIES","/bin/LinuxUIObserver.dylib:/usr/lib/libFrostlineNoMetalMap.dylib",1))return 6;
+  }
+  unsetenv("LINUX_CHILD_MAP_GUARD");
+  /* canon4.4 (lab 3 verdict19 0149): the receipt-provisioned native-TSD bridge for dyld's TLV getter, app child only. */
+  const char *tls_guard=getenv("LINUX_CHILD_TLS_GUARD");
+  char inserts[1024];
+  if(snprintf(inserts,sizeof(inserts),"%s",getenv("DYLD_INSERT_LIBRARIES"))>=(int)sizeof(inserts))return 6;
+  if(tls_guard){
+   if(strcmp(tls_guard,"/usr/lib/libFrostlineTLS19.dylib"))return 6;
+   strcat(inserts,":/usr/lib/libFrostlineTLS19.dylib");
+  }
+
+  /* lab 4 L4-0002/L4-0003: the receipt-provisioned WKWebView extension-launch bridge, app child only. */
+  const char *wk_bridge=getenv("LINUX_CHILD_WEBKIT_BRIDGE");
+  if(wk_bridge){
+   if(strcmp(wk_bridge,"/bin/FrostlineWebKitBridge.dylib")||strlen(inserts)+strlen(wk_bridge)+2>sizeof(inserts))return 6;
+   strcat(inserts,":"); strcat(inserts,wk_bridge);
+  }
+  unsetenv("LINUX_CHILD_WEBKIT_BRIDGE");
+  /* lab 3 0235 (experimental, opt-in): the receipt-provisioned CPU Metal device, app child only. */
+  const char *soft_metal=getenv("LINUX_CHILD_SOFT_METAL");
+  if(soft_metal){
+   if(strcmp(soft_metal,"/usr/lib/libFrostlineSoftMetal.dylib")||strlen(inserts)+strlen(soft_metal)+2>sizeof(inserts))return 6;
+   strcat(inserts,":"); strcat(inserts,soft_metal);
+  }
+  unsetenv("LINUX_CHILD_SOFT_METAL");
+  if(setenv("DYLD_INSERT_LIBRARIES",inserts,1))return 6;
+  unsetenv("LINUX_CHILD_TLS_GUARD");
+
+ }
+ /* lab 4 L4-0005: with the genuine cfprefsd daemon, the app child (and the WebKit helpers it spawns) use it instead of
+  * CoreFoundation's in-process direct mode. The provider and its daemons above keep direct mode. */
+ { const char *cp=getenv("LINUX_CHILD_CFPREFS_DAEMON");
+   if(cp&&!strcmp(cp,"1")){unsetenv("__CFPREFERENCES_AVOID_DAEMON");fprintf(stderr,"linux-display app-child cfprefs=daemon\n");}
+   unsetenv("LINUX_CHILD_CFPREFS_DAEMON"); }
+ /* lab 3 verdict23 (0166): child-only environment for hosted XCTest runs (xcodebuild test-without-building's
+  * TestingEnvironmentVariables). FROSTLINE_CHILD_ENV_<NAME>=<value> becomes <NAME>=<value> in the app child only, after
+  * the provider and its daemons have started; DYLD_INSERT_LIBRARIES is prepended to the child's inserts above
+  * (libXCTestBundleInject first, as xcodebuild orders it). Absent variables: no change. */
+ { extern char **environ; char *pending[64]; int n=0;
+   for(char **e=environ;*e&&n<64;e++) if(!strncmp(*e,"FROSTLINE_CHILD_ENV_",20)) pending[n++]=strdup(*e);
+   for(int i=0;i<n;i++){
+     if(!pending[i])return 16;
+     char *kv=pending[i]+20,*eq=strchr(kv,'='); if(!eq||eq==kv){free(pending[i]);continue;} *eq=0;
+     char full[512]; if(snprintf(full,sizeof(full),"FROSTLINE_CHILD_ENV_%s",kv)>=(int)sizeof(full))return 16;
+     unsetenv(full);
+     if(!strcmp(kv,"DYLD_INSERT_LIBRARIES")){ const char *cur=getenv("DYLD_INSERT_LIBRARIES"); char buf[4096];
+       if(snprintf(buf,sizeof(buf),cur&&*cur?"%s:%s":"%s",eq+1,cur)>=(int)sizeof(buf))return 16;
+       if(setenv(kv,buf,1))return 16; }
+     else if(setenv(kv,eq+1,1))return 16;
+     fprintf(stderr,"frostline-child-env %s\n",kv);
+     free(pending[i]); } }
+ return 0;
+}
+static char **app_child_argv(int argc,char **argv) {
+ char **child=calloc((size_t)argc+1,sizeof(char *));if(!child)return NULL;
+ child[0]=argv[1];child[1]=argv[2];
+ for(int i=5;i<argc;i++)child[i-3]=argv[i];
+ return child;
+}
+#ifdef ARM_UIS_INITIALIZATION
+/* This process's own environment, saved before the child steps change it and put back before linux_display_start():
+ * the provider initializes exactly as it did when the children came after it (XPC_SERVICE_NAME, the cfprefs mode and
+ * the simulator roots are child inputs, set only after its frameworks initialized). */
+extern char **environ;
+static char **env_snapshot(void) {
+ size_t n=0;while(environ[n])n++;
+ char **copy=calloc(n+1,sizeof(char *));if(!copy)return NULL;
+ for(size_t i=0;i<n;i++)if(!(copy[i]=strdup(environ[i])))return NULL;
+ return copy;
+}
+static int env_restore(char **snapshot) {
+ for(;;) {   /* drop every current variable, then set the saved ones in their saved order */
+  if(!environ[0])break;
+  char key[1024];const char *eq=strchr(environ[0],'=');size_t k=eq?(size_t)(eq-environ[0]):strlen(environ[0]);
+  if(!k||k>=sizeof(key))return EINVAL;
+  memcpy(key,environ[0],k);key[k]=0;if(unsetenv(key))return errno;
+ }
+ for(size_t i=0;snapshot[i];i++) {
+  char *eq=strchr(snapshot[i],'=');if(!eq)continue;
+  *eq=0;int rc=setenv(snapshot[i],eq+1,1);*eq='=';if(rc)return errno;
+ }
+ return 0;
+}
+extern void linux_display_gate_hold(void);
+extern void linux_display_gate_release(void);
+extern int linux_display_early_child_environment(void);
+extern void linux_display_publish_child(long);
+extern long linux_display_spawn_child(const char *,char *const *,const char *,int);
+extern int linux_display_wait_child(long);
+/* lab 4 L4-0056 early children: daemons and app start now; their bootstrap requests are held by the registry gate
+ * (display.c) until this provider has initialized and published the child, then answered in arrival order. */
+static int early_children_main(int argc,char **argv) {
+ char **own=env_snapshot();if(!own)return 5;
+ linux_display_gate_hold();
+ const char *ds=getenv("LINUX_DISPLAY_DIAGNOSTICD_STUB");int stub=ds&&!strcmp(ds,"1");
+ if(stub&&unsetenv("LINUX_DISPLAY_DIAGNOSTICD_STUB"))return 14;   /* the late flow removes it before any child */
+ int rc=linux_display_early_child_environment();
+ if(rc){fprintf(stderr,"linux-display early-children environment failed %d\n",rc);return 3;}
+ if((rc=child_service_environment())||(rc=mldr_environment(argv))||(rc=spawn_daemons(argv))||(rc=app_child_environment()))return rc;
+ char **child_argv=app_child_argv(argc,argv);if(!child_argv)return 5;
+ long child=linux_display_spawn_child(argv[1],child_argv,"/frames/client-pid.txt",0);
+ free(child_argv);
+ if(child<0)return (int)-child;
+ char **children=env_snapshot();
+ if(!children||(rc=env_restore(own))){fprintf(stderr,"linux-display early-children restore failed %d\n",rc);kill((pid_t)child,SIGKILL);return 3;}
+ fprintf(stderr,"linux-display early-children spawned app=%ld daemons=%d before-start=1\n",child,daemon_count);
+ rc=linux_display_start("/frames/display.rgba");
+ if(rc){fprintf(stderr,"linux-display startup failed %d\n",rc);kill((pid_t)child,SIGKILL);return 3;}
+ if(stub){ extern int linux_display_start_diagnosticd_stub(void);
+   int dr=linux_display_start_diagnosticd_stub(); unsetenv("LINUX_DISPLAY_DIAGNOSTICD_STUB");
+   if(dr){kill((pid_t)child,SIGKILL);return 14;} }
+ if((rc=env_restore(children))){kill((pid_t)child,SIGKILL);return 3;}   /* as after the late flow's child steps */
+ linux_display_publish_child(child);
+ linux_display_gate_release();
+ rc=linux_display_wait_child(child);
+ linux_display_finish();
+ return rc;
+}
+#endif
+
+/* lab 2 C55: the device host. With LINUX_DISPLAY_DEVICE_HOST=1 this provider image serves only the bootstrap registry and the
+ * hosted jobs named in LINUX_DISPLAY_DEVICE_TAGS (lsd, the container managers, pkd, ...: the daemons a simulator keeps
+ * running while apps come and go). It has no display, scene host or app. Each app generation is a fresh DisplayHost chain
+ * that it starts as its own child when the runner writes /device/gen-<n>.req; the chain inherits this registry as its
+ * parent, serves its own per-app names (display, FrontBoard host, per-app jobs) and looks every other name up here. Request
+ * lines: "env\tK=V", "unset\tK", "argv\t<i>\t<value>", "argc\t<n>" (applied to this image's own argv/environment). The
+ * generation's pid goes to /device/gen-<n>.pid (its own session), its exit status to /device/gen-<n>.exit. */
+extern long linux_display_clone_image_envp_session(const char *,char *const *,char *const *);
+extern void linux_display_device_set_generation(long);
+extern int linux_display_wait_image(long,int);
+static int env_is(const char *k,const char *v){ const char *e=getenv(k); return e&&!strcmp(e,v); }
+static int device_host_loop(int argc,char **argv) {
+ extern char **environ;
+ char self[4096];
+ if(!strncmp(argv[0],argv[4],strlen(argv[4])))snprintf(self,sizeof(self),"%s",argv[0]);
+ else if(snprintf(self,sizeof(self),"%s%s",argv[4],argv[0])>=(int)sizeof(self))return 21;
+ char hostpid[32]; snprintf(hostpid,sizeof(hostpid),"%d",(int)getpid());
+ for(unsigned gen=1;;gen++) {
+  char req[96],tmp[112]; snprintf(req,sizeof(req),"/device/gen-%u.req",gen);
+  while(access(req,R_OK))usleep(20000);
+  int n=0; while(environ[n])n++;
+  struct denv e={0}; e.cap=n+64; e.v=calloc((size_t)e.cap,sizeof(char *)); if(!e.v)return 22;
+  for(int i=0;i<n;i++)e.v[e.n++]=environ[i];
+  denv_unset(&e,"LINUX_DISPLAY_DEVICE_HOST"); denv_set(&e,"LINUX_DISPLAY_DEVICE_CHILD","1");
+  denv_set(&e,"LINUX_DISPLAY_DEVICE_HOST_PID",hostpid);
+  char *av[64]; int ac=0; av[ac++]=argv[1]; av[ac++]=self; for(int i=1;i<argc&&ac<62;i++)av[ac++]=argv[i]; av[ac]=NULL;
+  static char lines[65536]; size_t got=0; { FILE *f=fopen(req,"r"); if(f){ got=fread(lines,1,sizeof(lines)-1,f); fclose(f); } } lines[got]=0;
+  int napplied=0;
+  for(char *save=NULL,*l=strtok_r(lines,"\n",&save);l;l=strtok_r(NULL,"\n",&save)) {
+   char *t=strchr(l,'\t'); if(!t)continue; *t++=0;
+   if(!strcmp(l,"env")){ char *eq=strchr(t,'='); if(!eq)continue; *eq=0; denv_set(&e,t,eq+1); napplied++; }
+   else if(!strcmp(l,"unset")){ denv_unset(&e,t); napplied++; }
+   else if(!strcmp(l,"argv")){ char *t2=strchr(t,'\t'); if(!t2)continue; *t2++=0; int i=atoi(t); if(i>=1&&i<61){ while(ac<=i+1)av[ac++]=(char *)""; av[i+1]=strdup(t2); av[ac]=NULL; napplied++; } }
+   else if(!strcmp(l,"argc")){ int c=atoi(t); if(c>=5&&c+1<ac){ ac=c+1; av[ac]=NULL; napplied++; } }
+  }
+  long child=linux_display_clone_image_envp_session(argv[1],av,e.v);
+  linux_display_device_set_generation(child);
+  snprintf(tmp,sizeof(tmp),"/device/.gen-%u.pid",gen); snprintf(req,sizeof(req),"/device/gen-%u.pid",gen);
+  { int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0600); if(fd>=0){ dprintf(fd,"%ld\n",child); close(fd); rename(tmp,req); } }
+  fprintf(stderr,"linux-display device-generation gen=%u pid=%ld request-lines=%d\n",gen,child,napplied);
+  int st=child>0?linux_display_wait_image(child,0):-1;
+  linux_display_device_set_generation(0);
+  snprintf(tmp,sizeof(tmp),"/device/.gen-%u.exit",gen); snprintf(req,sizeof(req),"/device/gen-%u.exit",gen);
+  { int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0600); if(fd>=0){ dprintf(fd,"%d\n",st); close(fd); rename(tmp,req); } }
+  fprintf(stderr,"linux-display device-generation-exit gen=%u pid=%ld status=%d\n",gen,child,st);
+  free(e.v);
+ }
+}
+
 int main(int argc,char **argv) {
  setbuf(stdout,NULL);setbuf(stderr,NULL);
+ ld_stamp_init();
+ /* Frostline reliability: the provider never dies of SIGPIPE; a write to a peer-closed pipe or
+  * socket returns EPIPE to its caller. linux_child.c restores SIG_DFL in every raw clone child
+  * before execve (SIG_IGN would otherwise survive the exec into the app or a daemon). */
+ {struct sigaction ign;memset(&ign,0,sizeof(ign));ign.sa_handler=SIG_IGN;sigemptyset(&ign.sa_mask);
+  int sr=sigaction(SIGPIPE,&ign,NULL);fprintf(stderr,"linux-display sigpipe ignored rc=%d\n",sr);}
  /* mldr, program, exact private socket, exact prefix, optional app arguments */
  if(argc<5)return 2;
 #ifdef ARM_UIS_INITIALIZATION
@@ -118,31 +808,29 @@ int main(int argc,char **argv) {
   }
  }
 #endif
- int rc=linux_display_start("/frames/display.rgba");
- if(rc){fprintf(stderr,"linux-display startup failed %d\n",rc);return 3;}
 #ifdef ARM_UIS_INITIALIZATION
- /* This is the real child's bundle/service name, not a provider identity.
-  * BoardServices' owned anonymous domain is initialized before installing the
-  * unchanged app input for its ordinary exec. Remove the provider-only key. */
- const char *child_service=getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");
- if(child_service) {
-  if(!*child_service||strlen(child_service)>255||setenv("XPC_SERVICE_NAME",child_service,1)||
-     unsetenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME"))return 7;
+ {
+  /* lab 4 L4-0056: the runner asks for early children (LINUX_DISPLAY_EARLY_CHILDREN=1) only on this stage-two path,
+   * where the registry this image serves already exists. The switch never reaches a child. */
+  const char *early=getenv("LINUX_DISPLAY_EARLY_CHILDREN");int want=early&&!strcmp(early,"1");
+  if(early&&unsetenv("LINUX_DISPLAY_EARLY_CHILDREN"))return 2;
+  const char *uis=getenv("LINUX_DISPLAY_UIS_INITIALIZATION");
+  if(want&&uis&&!strcmp(uis,"1"))return early_children_main(argc,argv);
  }
 #endif
- if(setenv("__mldr_sockpath",argv[3],1)||setenv("__mldr_vchroot",argv[4],1)||
-    setenv("__mldr_host_profile","experimental-darwin23",1)||
-    setenv("__mldr_tpidrro_emulation","experimental-tpidrro-fault-emulation",1))return 4;
- /* This is set only after the provider has initialized, and takes effect in
-  * the child's ordinary dyld launch. Never inject UIKit into the provider. */
- const char *observer=getenv("LINUX_CHILD_UI_OBSERVER");
- if(observer) {
-  if(strcmp(observer,"/bin/LinuxUIObserver.dylib")||
-     setenv("DYLD_INSERT_LIBRARIES",observer,1))return 6;
- }
- char **child=calloc((size_t)argc+1,sizeof(char *));if(!child)return 5;
- child[0]=argv[1];child[1]=argv[2];
- for(int i=5;i<argc;i++)child[i-3]=argv[i];
+ /* lab 2 C55: the device host serves the registry and its jobs only; a device generation registers its registry with it */
+ device_host=env_is("LINUX_DISPLAY_DEVICE_HOST","1"); device_child=env_is("LINUX_DISPLAY_DEVICE_CHILD","1");
+ extern int linux_display_start_registry_only(void); extern void linux_display_device_register_child(void);
+ int rc=device_host?linux_display_start_registry_only():linux_display_start("/frames/display.rgba");
+ if(rc){fprintf(stderr,"linux-display startup failed %d\n",rc);return 3;}
+ if(device_child)linux_display_device_register_child();
+ { extern int linux_display_start_diagnosticd_stub(void);
+   const char *ds=getenv("LINUX_DISPLAY_DIAGNOSTICD_STUB");
+   if(ds&&!strcmp(ds,"1")){ int dr=linux_display_start_diagnosticd_stub(); unsetenv("LINUX_DISPLAY_DIAGNOSTICD_STUB"); if(dr)return 14; } }
+ if((rc=child_service_environment())||(rc=mldr_environment(argv))||(rc=spawn_daemons(argv)))return rc;
+ if(device_host)return device_host_loop(argc,argv);   /* lab 2 C55: the device host serves its registry and jobs from here on */
+ if((rc=app_child_environment()))return rc;
+ char **child=app_child_argv(argc,argv);if(!child)return 5;
  rc=linux_display_argv(argv[1],child,"/frames/client-pid.txt");
 #ifdef ARM_UIS_INITIALIZATION
  linux_display_finish();

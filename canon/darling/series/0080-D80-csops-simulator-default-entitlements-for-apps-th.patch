@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 01:28:50 +0000
+Subject: [PATCH 080/110] D80: csops simulator default entitlements for apps
+ that carry none
+
+What: CS_OPS_ENTITLEMENTS_BLOB: when the target is the main executable of an .app/.appex and carries no entitlements, serve the set Xcode simulator signing would generate from its own Info.plist (application-identifier, keychain-access-groups); anything that carries entitlements gets exactly them.
+
+Why: apps built without entitlements had no keychain access group: every keychain call -34018 (lab 3 v31 l3-700).
+
+Evidence: lab 3 verdict32 (apps/wave1/XCTEST-RESULTS.md); a private note
+Origin: lab 3 verdict32 0208, lab 3 part only (its lab 2 0038b csops hunk = D69)
+Canon3-Id: D80
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/misc/csops.c     | 141 +++++++++++++++++-
+ 1 file changed, 140 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+index 1b0e216..cf93afd 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+@@ -233,6 +233,133 @@ static long cs_cdhash_of_pid(int pid, unsigned char out[20]) {
+ 	return best ? 0 : -ENOENT;
+ }
+ 
++// lab 3 0208: default simulator entitlements for an app that carries none. An Xcode simulator build embeds generated entitlements
++// (application-identifier and keychain-access-groups from the app identifier) in __TEXT,__entitlements, so the genuine simulator
++// securityd finds a default keychain access group. A build without any (no section, no code-signature entitlements; MEASURED
++// lab 3 v31 l3-700: T3 Code) got none here, and every keychain call failed with errSecMissingEntitlement (-34018). Such an app or
++// app extension main executable (CFBundleExecutable of the .app/.appex it is in) is answered with what that generated set would
++// hold, derived from its own Info.plist: application-identifier = [AppIdentifierPrefix]CFBundleIdentifier and
++// keychain-access-groups = [application-identifier]. Anything that carries entitlements (every runtime daemon, any signed or
++// Xcode-built app) is served exactly what it carries (L2-SS-0015 above); nothing else changes.
++static int cs_streq(const char *a, const char *b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
++static uint64_t cs_beN(const unsigned char *p, int n) { uint64_t v = 0; for (int i = 0; i < n; i++) v = (v << 8) | p[i]; return v; }
++struct cs_bp { const unsigned char *d; uint64_t len; int osz, rsz; uint64_t nobj, top, otab; };
++static int cs_bp_off(struct cs_bp *b, uint64_t ref, uint64_t *off) {
++	if (ref >= b->nobj) return -1;
++	*off = cs_beN(b->d + b->otab + ref * b->osz, b->osz);
++	return *off < b->len - 32 ? 0 : -1;
++}
++static int cs_bp_count(struct cs_bp *b, uint64_t off, uint64_t *count, uint64_t *start) {
++	unsigned m = b->d[off] & 0xf;
++	if (m != 0xf) { *count = m; *start = off + 1; return 0; }
++	if (off + 2 >= b->len - 32 || (b->d[off + 1] & 0xf0) != 0x10) return -1;
++	int n = 1 << (b->d[off + 1] & 0xf);
++	if (n > 8 || off + 2 + n > b->len - 32) return -1;
++	*count = cs_beN(b->d + off + 2, n); *start = off + 2 + n;
++	return 0;
++}
++static int cs_bp_ascii(struct cs_bp *b, uint64_t ref, char *out, unsigned long outsz) {
++	uint64_t off, count, start;
++	if (cs_bp_off(b, ref, &off) < 0 || (b->d[off] & 0xf0) != 0x50 || cs_bp_count(b, off, &count, &start) < 0) return -1;
++	if (count >= outsz || start + count > b->len - 32) return -1;
++	cs_copy(out, b->d + start, (unsigned long)count); out[count] = 0;
++	return 0;
++}
++// the string value of a top-level key of a binary or XML property list (a bundle's Info.plist)
++static int cs_plist_string(const unsigned char *d, uint64_t len, const char *key, char *out, unsigned long outsz) {
++	if (len > 40 && d[0] == 'b' && d[1] == 'p' && d[2] == 'l' && d[3] == 'i' && d[4] == 's' && d[5] == 't' && d[6] == '0' && d[7] == '0') {
++		struct cs_bp b = { d, len };
++		const unsigned char *t = d + len - 32;
++		b.osz = t[6]; b.rsz = t[7]; b.nobj = cs_beN(t + 8, 8); b.top = cs_beN(t + 16, 8); b.otab = cs_beN(t + 24, 8);
++		if (b.osz < 1 || b.osz > 8 || b.rsz < 1 || b.rsz > 8 || b.nobj > len || b.otab > len - 32 || b.nobj * b.osz > len - 32 - b.otab) return -1;
++		uint64_t off, count, start;
++		if (cs_bp_off(&b, b.top, &off) < 0 || (d[off] & 0xf0) != 0xd0 || cs_bp_count(&b, off, &count, &start) < 0) return -1;
++		if (count > len || start + 2 * count * b.rsz > len - 32) return -1;
++		for (uint64_t i = 0; i < count; i++) {
++			char k[64];
++			if (cs_bp_ascii(&b, cs_beN(d + start + i * b.rsz, b.rsz), k, sizeof(k)) == 0 && cs_streq(k, key))
++				return cs_bp_ascii(&b, cs_beN(d + start + (count + i) * b.rsz, b.rsz), out, outsz);
++		}
++		return -1;
++	}
++	// XML: <key>KEY</key> then (whitespace) <string>VALUE</string>
++	long kl = cs_strlen(key);
++	for (uint64_t i = 0; i + 11 + kl < len; i++) {
++		if (d[i] != '<' || d[i + 1] != 'k' || d[i + 2] != 'e' || d[i + 3] != 'y' || d[i + 4] != '>') continue;
++		uint64_t j = i + 5; long m = 0;
++		while (m < kl && j < len && d[j] == (unsigned char)key[m]) { j++; m++; }
++		if (m != kl || j + 6 > len || d[j] != '<' || d[j + 1] != '/') continue;
++		j += 6;   // </key>
++		while (j < len && (d[j] == ' ' || d[j] == '\t' || d[j] == '\n' || d[j] == '\r')) j++;
++		if (j + 8 > len || d[j] != '<' || d[j + 1] != 's' || d[j + 2] != 't' || d[j + 7] != '>') return -1;
++		j += 8; unsigned long n = 0;
++		while (j < len && d[j] != '<' && n + 1 < outsz) out[n++] = (char)d[j++];
++		if (j >= len || d[j] != '<') return -1;
++		out[n] = 0;
++		return 0;
++	}
++	return -1;
++}
++static int cs_bundle_id_ok(const char *s) {
++	if (!*s) return 0;
++	for (; *s; s++) if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || *s == '.' || *s == '-')) return 0;
++	return 1;
++}
++// fills out (the XML plist) for pid when its executable is the main executable of an .app/.appex bundle; returns its length or < 0
++static long cs_default_entitlements(int pid, char *out, unsigned long outsize) {
++	char path[1024];
++	if (pid <= 0) pid = (int)sys_getpid();
++	long n = sys_proc_info(2 /*PROC_INFO_CALL_PIDINFO*/, pid, 11 /*PROC_PIDPATHINFO*/, 0, path, sizeof(path) - 16);
++	if (n <= 0 || n >= (long)sizeof(path) - 16) return -ESRCH;
++	path[n] = 0;
++	long slash = -1; for (long i = 0; i < n; i++) if (path[i] == '/') slash = i;
++	if (slash < 5) return -ENOENT;
++	int app = (slash >= 4 && path[slash - 4] == '.' && path[slash - 3] == 'a' && path[slash - 2] == 'p' && path[slash - 1] == 'p')
++		|| (slash >= 6 && path[slash - 6] == '.' && path[slash - 5] == 'a' && path[slash - 4] == 'p' && path[slash - 3] == 'p' && path[slash - 2] == 'e' && path[slash - 1] == 'x');
++	if (!app) return -ENOENT;
++	char exe[256]; long el = n - slash - 1; if (el <= 0 || el >= (long)sizeof(exe)) return -ENOENT;
++	cs_copy(exe, path + slash + 1, (unsigned long)el); exe[el] = 0;
++	cs_copy(path + slash + 1, "Info.plist", 11);
++	int fd = -1;
++	{ struct vchroot_expand_args xa; int k = 0; while (path[k] && k < (int)sizeof(xa.path) - 1) { xa.path[k] = path[k]; k++; } xa.path[k] = 0;
++	  xa.flags = 0; xa.dfd = -100 /*AT_FDCWD*/;
++	  if (vchroot_expand(&xa) == 0) fd = (int)LINUX_SYSCALL(__NR_openat, -100 /*AT_FDCWD*/, xa.path, 0x80000 /*O_CLOEXEC*/, 0); }
++	if (fd < 0) fd = (int)sys_open(path, 0 /*O_RDONLY*/, 0);
++	if (fd < 0) return fd;
++	long long size = LINUX_SYSCALL(__NR_lseek, fd, 0, 2 /*SEEK_END*/);
++	long ret = -ENOENT;
++	if (size > 0 && size <= (4 << 20)) {
++		long map = LINUX_SYSCALL6(__NR_mmap, 0, size, 1 /*PROT_READ*/, 2 /*MAP_PRIVATE*/, fd, 0);
++		if (map > 0 || map < -4095) {
++			const unsigned char *d = (const unsigned char *)map;
++			char bid[256], bexe[256], prefix[64];
++			if (cs_plist_string(d, (uint64_t)size, "CFBundleIdentifier", bid, sizeof(bid)) == 0 && cs_bundle_id_ok(bid)
++			    && cs_plist_string(d, (uint64_t)size, "CFBundleExecutable", bexe, sizeof(bexe)) == 0 && cs_streq(bexe, exe)) {
++				char appid[320]; long al = 0;
++				// a team prefix the app itself declares (Info.plist AppIdentifierPrefix, "TEAMID.") is kept, as Xcode's generated set has it
++				if (cs_plist_string(d, (uint64_t)size, "AppIdentifierPrefix", prefix, sizeof(prefix)) == 0 && cs_bundle_id_ok(prefix)
++				    && prefix[cs_strlen(prefix) - 1] == '.') { al = cs_strlen(prefix); cs_copy(appid, prefix, (unsigned long)al); }
++				cs_copy(appid + al, bid, (unsigned long)cs_strlen(bid) + 1);
++				static const char *parts[] = { "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
++					"\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>application-identifier</key>\n\t<string>",
++					"</string>\n\t<key>keychain-access-groups</key>\n\t<array>\n\t\t<string>", "</string>\n\t</array>\n</dict>\n</plist>\n" };
++				unsigned long o = 0, need = cs_strlen(parts[0]) + cs_strlen(parts[1]) + cs_strlen(parts[2]) + 2 * cs_strlen(appid);
++				if (need < outsize) {
++					for (int i = 0; i < 3; i++) {
++						cs_copy(out + o, parts[i], cs_strlen(parts[i])); o += cs_strlen(parts[i]);
++						if (i < 2) { cs_copy(out + o, appid, cs_strlen(appid)); o += cs_strlen(appid); }
++					}
++					out[o] = 0; ret = (long)o;
++				}
++			}
++			LINUX_SYSCALL(__NR_munmap, map, size);
++		}
++	}
++	sys_close(fd);
++	return ret;
++}
++
++
+ // TODO: actually implement this
+ // this is just a dummy implementation for now that returns no actual data for any operation
+ long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+@@ -290,7 +417,19 @@ long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+ 				sys_close(fd);
+ 				break;
+ 			}
+-			if (cs_open_slot(pid, der ? 7 : 5, der ? 0xfade7172 : 0xfade7171, &fd, &bo, &bl) < 0) { memset(useraddr, 0, 8); break; }
++			if (cs_open_slot(pid, der ? 7 : 5, der ? 0xfade7172 : 0xfade7171, &fd, &bo, &bl) < 0) {
++				// lab 3 0208: an app/appex that carries no entitlements gets the simulator's generated default set (XML only)
++				char dflt[1024];
++				long dl = der ? -EINVAL : cs_default_entitlements(pid, dflt, sizeof(dflt));
++				if (dl > 0) {
++					uint32_t total = (uint32_t)dl + 8;
++					unsigned char hdr[8] = {0xfa, 0xde, 0x71, 0x71, (unsigned char)(total >> 24), (unsigned char)(total >> 16), (unsigned char)(total >> 8), (unsigned char)total};
++					if (usersize < total) { hdr[0] = hdr[1] = hdr[2] = hdr[3] = 0; cs_copy(useraddr, hdr, 8); ret = -ERANGE; }
++					else { cs_copy(useraddr, hdr, 8); cs_copy((char *)useraddr + 8, dflt, (unsigned long)dl); }
++					break;
++				}
++				memset(useraddr, 0, 8); break;
++			}
+ 			if (usersize < bl) {
+ 				unsigned char hdr[8] = {0, 0, 0, 0, (unsigned char)(bl >> 24), (unsigned char)(bl >> 16), (unsigned char)(bl >> 8), (unsigned char)bl};
+ 				cs_copy(useraddr, hdr, 8); ret = -ERANGE;

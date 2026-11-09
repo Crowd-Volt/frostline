@@ -1,0 +1,289 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 017/110] D17: darlingserver reap dead threads
+
+What: task_threads snapshots the thread list with os_ref_retain_try and, with no duct-tape lock held, checks each thread against /proc/<pid>/task (tid plus the start time recorded at registration) and the server's death state; threads gone from Linux and dead to the server leave the list (XNU thread_terminate). task_threads_internal and task_findtid use the same retain-try rule.
+
+Why: Dead threads were never dequeued: task_threads reached 10k-29k within minutes in canon3 runs.
+
+Evidence: lab3 verdict11 sec. 2 (run 26: 5152 task_threads entries, 99.6% dead -> runs 27-30: 99-116, at most 18 dead)
+Origin: lab 3 (ui-canon2 darling series 0115; core-sbx16 darlingserver 2e31e395, stage_reap.py)
+Canon3-Id: D17
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/task.c        | 106 +++++++++++++++++-
+ .../darlingserver/duct-tape/src/thread.c      |  11 +-
+ src/external/darlingserver/src/thread.cpp     |  83 ++++++++++++++
+ 3 files changed, 193 insertions(+), 7 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 81b4310..1e3e892 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -1125,9 +1125,9 @@ task_findtid(task_t task, uint64_t tid)
+ 	task_lock(task);
+ 
+ 	queue_iterate(&task->threads, iter_thread, thread_t, task_threads) {
+-		if (iter_thread->thread_id == tid) {
++		/* never resurrect a thread whose last reference is gone (see dtape_task_reap_dead_threads) */
++		if (iter_thread->thread_id == tid && os_ref_retain_try(&iter_thread->ref_count)) {
+ 			found_thread = iter_thread;
+-			thread_reference(found_thread);
+ 			break;
+ 		}
+ 	}
+@@ -1173,6 +1173,100 @@ task_info_from_user(
+ 	return ret;
+ }
+ 
++/* Dead-thread reap (ui-canon2). darlingserver keeps a terminated thread on task->threads until
++ * its last dtape reference drops, and references (thread ports, kernel holds) outlive the Linux
++ * thread, so task_threads() returned every thread the process ever had: tens of thousands within
++ * minutes (lab 3 ui-canon2 runs 9-11). The simulator libobjc cache collector
++ * (_collecting_in_critical) walks that list with one thread_get_state and one port deallocate
++ * per entry on every collection, which starved the main thread. XNU takes a thread off its
++ * task's list when it terminates (thread_terminate_daemon), whatever references remain.
++ *
++ * Before every enumeration, reconcile against Linux: snapshot the active threads (with a
++ * reference) under task_lock, classify them with the lock dropped (the classifier reads
++ * /proc/<pid>/task/<tid>/stat and takes server-side C++ locks, which must never be taken under a
++ * duct-tape lock), then dequeue under task_lock every thread that is gone from Linux (missing,
++ * or a different start time: tid reuse) AND already dead to the server (Checkout ran
++ * notifyDead). A Linux-dead thread the server still thinks is alive is only counted: its death
++ * belongs to the server's own path, not to a foreign thread's MIG call. */
++extern int dserver_thread_reap_state(void* thread_context);
++extern void dserver_thread_reap_report(unsigned int scanned, unsigned int dequeued, unsigned int unchecked);
++static void dtape_task_reap_dead_threads(task_t task) {
++	thread_t* snap = NULL;
++	vm_size_t size = 0;
++	unsigned int count = 0, dead = 0, unchecked = 0;
++	thread_t thread;
++
++	for (;;) {
++		task_lock(task);
++		if (!task->active) {
++			task_unlock(task);
++			if (size != 0) {
++				kfree(snap, size);
++			}
++			return;
++		}
++		vm_size_t needed = (vm_size_t)task->thread_count * sizeof(thread_t);
++		if (needed <= size) {
++			break;
++		}
++		task_unlock(task);
++		if (size != 0) {
++			kfree(snap, size);
++		}
++		size = needed + 16 * sizeof(thread_t);
++		snap = kalloc(size);
++		if (snap == NULL) {
++			return;
++		}
++	}
++	queue_iterate(&task->threads, thread, thread_t, task_threads) {
++		/* task->threads holds no reference: a thread whose count already reached zero is being
++		 * destroyed (dtape_thread_destroy dequeues it once it gets task_lock) and must not be
++		 * resurrected, or the second release destroys it twice (freed wait_timer left on the
++		 * duct-tape timer queue: lab 3 ui-canon2 run 23, every timed wait in the server hung). */
++		if (thread->active && dtape_thread_for_xnu_thread(thread)->context && os_ref_retain_try(&thread->ref_count)) {
++			snap[count++] = thread;
++		}
++	}
++	task_unlock(task);
++
++	for (unsigned int i = 0; i < count; i++) {
++		int state = dserver_thread_reap_state(dtape_thread_for_xnu_thread(snap[i])->context);
++		if (state == 1) {
++			snap[dead++] = snap[i];
++		} else {
++			if (state == 2) {
++				unchecked++;
++			}
++			thread_deallocate(snap[i]);
++		}
++	}
++
++	if (dead != 0) {
++		task_lock(task);
++		for (unsigned int i = 0; i < dead; i++) {
++			thread = snap[i];
++			if (thread->active) {
++				thread->active = false;
++				queue_remove(&task->threads, thread, thread_t, task_threads);
++				task->thread_count--;
++				os_atomic_dec(&task->active_thread_count, relaxed);
++			}
++		}
++		task_unlock(task);
++		for (unsigned int i = 0; i < dead; i++) {
++			thread_deallocate(snap[i]);
++		}
++	}
++
++	if (size != 0) {
++		kfree(snap, size);
++	}
++	if (dead != 0 || unchecked != 0) {
++		dserver_thread_reap_report(count, dead, unchecked);
++	}
++}
++
+ static kern_return_t
+ task_threads_internal(
+ 	task_t                      task,
+@@ -1195,6 +1289,8 @@ task_threads_internal(
+ 
+ 	assert(flavor <= THREAD_FLAVOR_INSPECT);
+ 
++	dtape_task_reap_dead_threads(task);
++
+ 	for (;;) {
+ 		task_lock(task);
+ 		if (!task->active) {
+@@ -1238,8 +1334,10 @@ task_threads_internal(
+ 
+ 	for (thread = (thread_t)queue_first(&task->threads); i < actual;
+ 	    ++i, thread = (thread_t)queue_next(&thread->task_threads)) {
+-		thread_reference_internal(thread);
+-		thread_list[j++] = thread;
++		/* never resurrect a thread whose last reference is gone (see dtape_task_reap_dead_threads) */
++		if (os_ref_retain_try(&thread->ref_count)) {
++			thread_list[j++] = thread;
++		}
+ 	}
+ 
+ 	assert(queue_end(&task->threads, (queue_entry_t)thread));
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 8235161..c474083 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -178,10 +178,15 @@ void dtape_thread_destroy(dtape_thread_t* thread) {
+ 
+ 	lck_mtx_destroy(&thread->xnu_thread.mutex, LCK_GRP_NULL);
+ 
+-	// remove this thread from the task's thread list
++	// remove this thread from the task's thread list, unless the dead-thread reap
++	// (task.c dtape_task_reap_dead_threads) already dequeued it
+ 	task_lock(thread->xnu_thread.task);
+-	queue_remove(&thread->xnu_thread.task->threads, &thread->xnu_thread, thread_t, task_threads);
+-	thread->xnu_thread.task->thread_count--;
++	if (thread->xnu_thread.active) {
++		thread->xnu_thread.active = false;
++		queue_remove(&thread->xnu_thread.task->threads, &thread->xnu_thread, thread_t, task_threads);
++		thread->xnu_thread.task->thread_count--;
++		os_atomic_dec(&thread->xnu_thread.task->active_thread_count, relaxed);
++	}
+ 	task_unlock(thread->xnu_thread.task);
+ 
+ 	task_deallocate(thread->xnu_thread.task);
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index c5001af..d3076b6 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -23,6 +23,78 @@
+ #include <darlingserver/call.hpp>
+ #include <darlingserver/server.hpp>
+ #include <darlingserver/logging.hpp>
++#include <atomic>
++#include <fcntl.h>
++#include <mutex>
++#include <unordered_map>
++
++/* Dead-thread reap support (duct-tape task.c dtape_task_reap_dead_threads): the Linux start time
++ * (stat field 22) recorded when a thread registers distinguishes it from a later thread that
++ * reuses its tid. Kept beside Thread rather than in it so the class layout is unchanged. */
++static std::mutex linuxStartTimesLock;
++static std::unordered_map<const DarlingServer::Thread*, unsigned long long> linuxStartTimes;
++
++static bool readLinuxStartTime(pid_t pid, pid_t tid, unsigned long long& out) {
++	char path[96];
++	snprintf(path, sizeof(path), "/proc/%d/task/%d/stat", pid, tid);
++	int fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0) {
++		return false;
++	}
++	char buf[1024];
++	ssize_t n = read(fd, buf, sizeof(buf) - 1);
++	close(fd);
++	if (n <= 0) {
++		return false;
++	}
++	buf[n] = '\0';
++	char* p = strrchr(buf, ')');
++	if (!p || p[1] != ' ') {
++		return false;
++	}
++	p += 2; // field 3 (state)
++	for (int field = 3; field < 22; ++field) {
++		p = strchr(p, ' ');
++		if (!p) {
++			return false;
++		}
++		++p;
++	}
++	out = strtoull(p, nullptr, 10);
++	return true;
++}
++
++/* 0: alive on Linux (or not checkable); 1: gone from Linux and already dead to the server;
++ * 2: gone from Linux but the server never saw it die. Never called under a duct-tape lock. */
++extern "C" int dserver_thread_reap_state(void* thread_context) {
++	auto thread = static_cast<DarlingServer::Thread*>(thread_context);
++	auto process = thread->process();
++	if (!process || thread->id() < 0) {
++		return 0;
++	}
++	unsigned long long start = 0;
++	bool linuxAlive = false;
++	if (readLinuxStartTime(process->id(), thread->id(), start)) {
++		std::unique_lock lock(linuxStartTimesLock);
++		auto it = linuxStartTimes.find(thread);
++		linuxAlive = it == linuxStartTimes.end() || it->second == start;
++	}
++	if (linuxAlive) {
++		return 0;
++	}
++	return thread->isDead() ? 1 : 2;
++}
++
++extern "C" void dserver_thread_reap_report(unsigned int scanned, unsigned int dequeued, unsigned int unchecked) {
++	static DarlingServer::Log reapLog("reap");
++	static std::atomic<unsigned long long> passes{0}, totalDequeued{0}, totalUnchecked{0};
++	auto pass = ++passes;
++	auto dq = (totalDequeued += dequeued);
++	auto uc = (totalUnchecked += unchecked);
++	if (pass <= 20 || (pass & 255) == 0) {
++		reapLog.error() << "dead-thread reap pass " << pass << ": scanned " << scanned << ", dequeued " << dequeued << ", linux-dead-not-checked-out " << unchecked << " (totals " << dq << "/" << uc << ")" << reapLog.endLog;
++	}
++}
+ #include <filesystem>
+ #include <fstream>
+ 
+@@ -194,6 +266,12 @@ DarlingServer::Thread::Thread(std::shared_ptr<Process> process, NSID nsid, void*
+ 	_s2cInterruptExitSemaphore = dtape_semaphore_create(process->_dtapeTask, 0);
+ 
+ 	threadLog.info() << "New thread created with ID " << _tid << " and NSID " << _nstid << " for process with ID " << (process ? process->id() : -1) << " and NSID " << (process ? process->nsid() : -1);
++
++	unsigned long long start = 0;
++	if (process && readLinuxStartTime(process->id(), _tid, start)) {
++		std::unique_lock lock(linuxStartTimesLock);
++		linuxStartTimes[this] = start;
++	}
+ };
+ 
+ DarlingServer::Thread::Thread(KernelThreadConstructorTag tag):
+@@ -221,6 +299,11 @@ void DarlingServer::Thread::registerWithProcess() {
+ DarlingServer::Thread::~Thread() noexcept(false) {
+ 	threadLog.info() << *this << ": thread being destroyed" << threadLog.endLog;
+ 
++	{
++		std::unique_lock lock(linuxStartTimesLock);
++		linuxStartTimes.erase(this);
++	}
++
+ 	if (_stack.isValid()) {
+ 		stackPool.free(_stack);
+ 	}

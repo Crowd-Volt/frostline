@@ -1,0 +1,8 @@
+{
+ "dylib": "libFrostlineXCTConfig2.dylib",
+ "sha256": "57fd34d8ed237a16637e3d8ec6a1494846612e1d2e43a17c234c8cfbef5aa9b4",
+ "source": "xctconfig2.m",
+ "source_sha256": "4087c4d20d5b1595ca937175b7f5a105a8237fe12dacf9457a2c8fc22dcb0648",
+ "origin": "lab 3 verdict24 0174 (v24/xctconfig/xctconfig2.m, built by lab 3); Frostline code, not an Apple file",
+ "what": "hosted: archives a genuine XCTestCore XCTestConfiguration and sets XCTestConfigurationFilePath (no testmanagerd: exit 78 without it); +[XCTestConfiguration setActiveTestConfiguration:] adds FROSTLINE_XCT_SKIP_FILE to testsToSkip and the optional FROSTLINE_XCT_TIMEOUT"
+}

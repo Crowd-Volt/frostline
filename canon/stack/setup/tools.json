@@ -1,0 +1,30 @@
+{
+ "comment": "Pinned tools for frostline setup. Archives are the upstream release artefacts; archive and binary sha256 are both checked before use. MEASURED 2026-11-05 (canon4.8).",
+ "tools": {
+  "ipsw": {
+   "version": "3.1.742", "commit": "9d9a57ce9189ba2043f9aeca9f0dba323c29cd84", "license": "MIT", "upstream": "https://github.com/blacktop/ipsw",
+   "use": "AEA1 decryption only (fw aea); key via --config file, never argv",
+   "linux-arm64": {"url": "https://github.com/blacktop/ipsw/releases/download/v3.1.742/ipsw_3.1.742_linux_arm64.tar.gz",
+     "archive_name": "ipsw_3.1.742_linux_arm64.tar.gz",
+     "archive_sha256": "18be07f5ffb3496a99226d9b7a9741951eb68b7f59b7cc9d2c198f22a3be9f33", "archive_member": "ipsw", "binary": "ipsw",
+     "binary_sha256": "4448d8d7a1129910252ae81621e7693c1ea36de5ff58f217d5ee6f1eca51863e", "linkage": "static"},
+   "linux-amd64": {"url": "https://github.com/blacktop/ipsw/releases/download/v3.1.742/ipsw_3.1.742_linux_x86_64.tar.gz",
+     "archive_name": "ipsw_3.1.742_linux_x86_64.tar.gz",
+     "archive_sha256": "be3f3b843757d0a52db53faedbeac72bf896ec80878ced217c727a7c81a3ac7a", "archive_member": "ipsw", "binary": "ipsw",
+     "binary_sha256": "d8b74ce10c4edbe64c5dd0074c8842ae96355358b243617b2aada974019ea30b", "linkage": "static"}
+  },
+  "7zip": {
+   "version": "23.01", "license": "LGPL-2.1 (+ unRAR restriction; RAR code unused)", "upstream": "https://www.7-zip.org/",
+   "use": "DMG (LZFSE) + APFS RuntimeRoot subtree extraction",
+   "linux-arm64": {"url": "https://www.7-zip.org/a/7z2301-linux-arm64.tar.xz", "archive_name": "7z2301-linux-arm64.tar.xz",
+     "archive_sha256": "34e938fc4ba8ca6a835239733d9c1542ad8442cc037f43ca143a119bdf322b63", "archive_member": "7zzs", "binary": "7zzs",
+     "binary_sha256": "68e7b4df7c7890a9b0a87c525d08049cd507b09d60cf1e97db4bd35b89adee80", "linkage": "static"},
+   "linux-amd64": {"url": "https://www.7-zip.org/a/7z2301-linux-x64.tar.xz", "archive_name": "7z2301-linux-x64.tar.xz",
+     "archive_sha256": "23babcab045b78016e443f862363e4ab63c77d75bc715c0b3463f6134cbcf318", "archive_member": "7zzs", "binary": "7zzs",
+     "binary_sha256": "b81c37aca9b7af945916d84235dcb27beaef519417130a594915b6583a5b1710", "linkage": "static"}
+  },
+  "apple_root_ca": {"file": "AppleIncRootCertificate.cer", "url": "https://www.apple.com/appleca/AppleIncRootCertificate.cer",
+   "sha256": "b0b1730ecbc7ff4505142c49f1295e6eda6bcaed7e2c68c5be91b5a11001f024",
+   "use": "trust anchor for gdmf.apple.com only (its chain is not in Linux trust stores)"}
+ }
+}

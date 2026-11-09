@@ -1,0 +1,95 @@
+#include <arm_neon.h>
+#include <libkern/OSCacheControl.h>
+static __attribute__((naked)) void *cv18_fill(void *b,int c,size_t n) {
+    __asm__ volatile(
+        "dup v0.16b, w1\n"
+        "mov x8, x0\n"
+        "cmp x2, #64\n"
+        "b.lo 2f\n"
+        "1: stp q0, q0, [x8]\n"
+        "stp q0, q0, [x8, #32]\n"
+        "add x8, x8, #64\n"
+        "sub x2, x2, #64\n"
+        "cmp x2, #64\n"
+        "b.hs 1b\n"
+        "2: cmp x2, #16\n"
+        "b.lo 4f\n"
+        "3: str q0, [x8], #16\n"
+        "sub x2, x2, #16\n"
+        "cmp x2, #16\n"
+        "b.hs 3b\n"
+        "4: cbz x2, 6f\n"
+        "5: strb w1, [x8], #1\n"
+        "subs x2, x2, #1\n"
+        "b.ne 5b\n"
+        "6: ret\n");
+}
+static void cv18_zero(void *p,size_t n){cv18_fill(p,0,n);}
+static void cv18_pattern(void *b,const void *pattern,size_t n,size_t k){
+    unsigned char *p=b;const unsigned char *s=pattern;
+    uintptr_t d=(uintptr_t)p,a=(uintptr_t)s;
+    if(n<k || (a>=d && a-d<n) || (d>a && d-a<k)){
+        while(n>=k){memmove(p,s,k);p+=k;n-=k;}
+        if(n)memmove(p,s,n);return;
+    }
+    unsigned char seed[16];for(size_t i=0;i<16;i++)seed[i]=s[i%k];
+    uint8x16_t v=vld1q_u8(seed);
+    while(n>=64){vst1q_u8(p,v);vst1q_u8(p+16,v);vst1q_u8(p+32,v);vst1q_u8(p+48,v);p+=64;n-=64;}
+    while(n>=16){vst1q_u8(p,v);p+=16;n-=16;}
+    for(size_t i=0;i<n;i++)*(volatile unsigned char *)(p+i)=seed[i];
+}
+static void cv18_pattern4(void*p,const void*s,size_t n){cv18_pattern(p,s,n,4);}
+static void cv18_pattern8(void*p,const void*s,size_t n){cv18_pattern(p,s,n,8);}
+static void cv18_pattern16(void*p,const void*s,size_t n){cv18_pattern(p,s,n,16);}
+static BOOL cv18_patch(void *entry,void *island,const unsigned char expected[16]){
+    if(!entry || memcmp(entry,expected,16))return NO;
+    intptr_t delta=(intptr_t)island-(intptr_t)entry;
+    if((delta&3) || delta<-(1ll<<27) || delta>=(1ll<<27))return NO;
+    uintptr_t page=(uintptr_t)entry&~((uintptr_t)getpagesize()-1);
+    if(mprotect((void *)page,getpagesize(),PROT_READ|PROT_WRITE|PROT_EXEC))return NO;
+    uint32_t branch=0x14000000|((uint32_t)(delta>>2)&0x03ffffff);
+    __atomic_store_n((uint32_t *)entry,branch,__ATOMIC_RELEASE);
+    sys_icache_invalidate(entry,4);
+    return !mprotect((void *)page,getpagesize(),PROT_READ|PROT_EXEC);
+}
+static int cv18_install_fill(void){
+    const char *mode=getenv("FROSTLINE_SW_FILL");if(!mode)return 0;int m=atoi(mode);if(m<1 || m>2)return EINVAL;
+    struct {const char *name;uintptr_t offset;void *fn;unsigned char bytes[16];int group;} hooks[]={
+        {"_platform_memset",0xa7a8,cv18_fill,{0xff,0xc3,0x0,0xd1,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91},1},
+        {"_platform_bzero",0xa7e8,cv18_zero,{0xff,0x83,0x0,0xd1,0xfd,0x7b,0x1,0xa9,0xfd,0x43,0x0,0x91,0xe2,0x3,0x1,0xaa},1},
+        {"_platform_memset_pattern4",0xaf48,cv18_pattern4,{0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91},2},
+        {"_platform_memset_pattern8",0xafc4,cv18_pattern8,{0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91},2},
+        {"_platform_memset_pattern16",0xb040,cv18_pattern16,{0xf6,0x57,0xbd,0xa9,0xf4,0x4f,0x1,0xa9,0xfd,0x7b,0x2,0xa9,0xfd,0x83,0x0,0x91},2}
+    };
+    const size_t count=sizeof(hooks)/sizeof(hooks[0]);void *entries[5]={0};uintptr_t base=0;
+    for(unsigned i=0;i<count;i++){
+        if(hooks[i].group>m)continue;
+        entries[i]=dlsym(RTLD_DEFAULT,hooks[i].name);Dl_info di={0};
+        if(!entries[i] || !dladdr(entries[i],&di) || (uintptr_t)entries[i]-(uintptr_t)di.dli_fbase!=hooks[i].offset ||
+            (base && base!=(uintptr_t)di.dli_fbase) || memcmp(entries[i],hooks[i].bytes,16))return EPROTO;
+        base=(uintptr_t)di.dli_fbase;
+        if(i==0 && ![sha([NSData dataWithContentsOfFile:readableImage(di.dli_fname)]) isEqual:@"0cd3361794fa14c3d222bf664585181ee293df6af4861714debd72e88d181418"])return EACCES;
+    }
+    void *islands=MAP_FAILED;size_t page=getpagesize();
+    for(unsigned i=1;i<=8 && islands==MAP_FAILED;i++){
+        uintptr_t hint=base+(uintptr_t)i*0x400000;
+        void *candidate=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+        if(candidate==MAP_FAILED)continue;
+        BOOL near=YES;
+        for(unsigned j=0;j<count;j++)if(entries[j]){
+            intptr_t d=(intptr_t)candidate+j*16-(intptr_t)entries[j];
+            if((d&3) || d<-(1ll<<27) || d>=(1ll<<27))near=NO;
+        }
+        if(near)islands=candidate;else munmap(candidate,page);
+    }
+    if(islands==MAP_FAILED)return ENOMEM;
+    for(unsigned i=0;i<count;i++)if(entries[i]){
+        uint32_t code[4]={0x58000050,0xd61f0200,0,0};memcpy(code+2,&hooks[i].fn,8);
+        memcpy((unsigned char *)islands+i*16,code,16);
+    }
+    sys_icache_invalidate(islands,page);
+    if(mprotect(islands,page,PROT_READ|PROT_EXEC))return errno;
+    for(unsigned i=0;i<count;i++)if(entries[i] &&
+        !cv18_patch(entries[i],(unsigned char *)islands+i*16,hooks[i].bytes))return EPROTO;
+    fprintf(stderr,"MEASURED cv18-sw-fill installed mode=%d provider=%d\n",m,getpid());return 0;
+}

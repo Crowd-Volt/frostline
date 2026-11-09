@@ -1,0 +1,57 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Create account",
+   "Log in",
+   "Security, prioritized"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 29b on canon4.16 + L4-0123 (live)",
+  "why": "no login: the onboarding, then the account form filled in and cancelled (Continue would create an account on bitwarden.com: never pressed)",
+  "steps": [
+   {
+    "tap_label": "Create account",
+    "until": "Email address",
+    "until_wait": 10
+   },
+   {
+    "expect": "Creating on: bitwarden.com",
+    "wait": 5
+   },
+   {
+    "wait": 2.5,
+    "note": "the account sheet finishes presenting before its field is tapped"
+   },
+   {
+    "tap_label": "Name"
+   },
+   {
+    "wait": 2.5
+   },
+   {
+    "type": "Frostline Fixture"
+   },
+   {
+    "expect": "Continue",
+    "wait": 5
+   },
+   {
+    "screenshot": "form"
+   },
+   {
+    "tap_label": "Cancel",
+    "until": "Log in",
+    "until_wait": 10
+   }
+  ]
+ }
+}

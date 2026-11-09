@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 023/110] D23: xnu emulation retry thread create eagain
+
+What: The three workqueue thread-request sites in kevent_qos.c (manager worker, workloop worker, workloop dispatcher pthread_create) retry EAGAIN after a short sleep, 1 ms doubling to 32 ms, instead of aborting; retry counts are logged at powers of two (darling: thread-create-eagain).
+
+Why: XNU leaves a thread request pending until a thread can run it; Darling aborted the whole app when a thread could not be created at that instant (unit task limit or address space), although exiting threads free the slot moments later.
+
+Evidence: lab3 verdict12 STATE.md finding 2: run 48 hit the unit task cap 19 times, 10 retries logged, the app survived; canon3 c3-31/c3-32: "workloop dispatcher creation failed: 11" aborts at pids peak 255-256 of TasksMax 256. Defense in depth: canon3 raised TasksMax to 4096 (c3-38+).
+Origin: lab 3 (ui-canon2 darling series 0117, verdict12 handoff new-series/0117.patch sha256 c29a33f8; core-sbx21)
+Canon3-Id: D23
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 26 ++++++++++++++++---
+ 1 file changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 351bf23..dcfd3a8 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -19,6 +19,20 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darlingserver/rpc.h>
++/* A worker or dispatcher thread that cannot be created right now (EAGAIN: the
++ * task limit of the app's unit, or address space) is not a reason to abort:
++ * XNU leaves the thread request pending until a thread can run it. The caller
++ * keeps its request (and its stack-owned batch) and retries after a short
++ * sleep, 1 ms doubling to 32 ms; exiting threads free the slot. Diagnostic
++ * counts per site at 1, 2, 4, ... retries. */
++static uint64_t wl_eagain_retries[3];
++static void wl_eagain_backoff(int site,unsigned attempt) {
++    uint64_t n=__atomic_add_fetch(&wl_eagain_retries[site],1,__ATOMIC_RELAXED);
++    if(!(n&(n-1)))__simple_fprintf(2,"darling: thread-create-eagain site=%s retries=%llu attempt=%u\n",
++        site==0?"manager-worker":site==1?"workloop-worker":"workloop-dispatcher",(unsigned long long)n,attempt);
++    struct timespec ts={0,(long)(1000000L<<(attempt<5?attempt:5))};
++    LINUX_SYSCALL(__NR_nanosleep,&ts,NULL);
++}
+ /* A process-wide VM S2C target must not inherit a transiently blocked S2C
+  * signal or depend on any Darwin wait/RPC. The only RPC this thread performs
+  * is its one-time explicit registration; afterwards it parks forever in a raw
+@@ -121,7 +135,9 @@ static void *pump(void *unused) {
+         }
+         os_unfair_lock_unlock(&state_lock);
+         struct wq_kevent_data delivery={.events=events,.nevents=(int)n,.capacity=EVENT_LIMIT,.sem=0};
+-        long ret=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,1,priority);
++        long ret;
++        for(unsigned attempt=0;(ret=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,1,priority))==-EAGAIN;attempt++)
++            wl_eagain_backoff(0,attempt);
+         if (ret<0) {__simple_printf("workqueue kevent request failed: %ld\n",ret);__simple_abort();}
+         sem_down(&delivery.sem,-1);
+         /* The callback may return a batch of real kevent changes. Apply those
+@@ -697,7 +713,9 @@ static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,uint64_t
+     for(unsigned round=0;;round++) {
+         if(round==32) {__simple_printf("workloop callback error continuation limit\n");__simple_abort();}
+         __atomic_store_n(&delivery.servicer,0,__ATOMIC_RELEASE);
+-        long rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,priority);
++        long rc;
++        for(unsigned attempt=0;(rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,priority))==-EAGAIN;attempt++)
++            wl_eagain_backoff(1,attempt);
+         if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
+         sem_down(&delivery.sem,-1);
+         if(!delivery.nevents)break;
+@@ -1085,7 +1103,9 @@ static void *wl_pump(void *unused) {
+             os_unfair_lock_unlock(&wl_lock);
+             if(!selected)break;
+             /* pthread creation never holds the workloop state lock. */
+-            pthread_t thread;int error=pthread_create(&thread,NULL,wl_request_pump,selected);
++            pthread_t thread;int error;
++            for(unsigned attempt=0;(error=pthread_create(&thread,NULL,wl_request_pump,selected))==EAGAIN;attempt++)
++                wl_eagain_backoff(2,attempt);
+             if(error) {__simple_printf("workloop dispatcher creation failed: %d\n",error);__simple_abort();}
+             pthread_detach(thread);
+         }

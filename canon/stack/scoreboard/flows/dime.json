@@ -1,0 +1,29 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "usable": {
+  "wait_s": 30,
+  "min_interactive": 1,
+  "min_labels": 3
+ },
+ "core": {
+  "gate": null,
+  "validated": "not yet (CloudKit exception at launch, app build)",
+  "why": "add an expense",
+  "steps": [
+   {
+    "tap_label": "Add",
+    "contains": true,
+    "wait": 5
+   },
+   {
+    "type": "12"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

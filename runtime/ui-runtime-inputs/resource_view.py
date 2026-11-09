@@ -16,6 +16,7 @@ ICU data remains independently copied by default. Explicit shared ICU mode needs
 the CoreGlyphs namespace view and enforces the pinned inherited Landlock write
 boundary before creating any shared link; unsupported confinement is refused.
 """
+import errno
 import hashlib
 import importlib.util
 import json
@@ -66,6 +67,33 @@ GLYPH_IMAGE_HASHES = {
     'usr/lib/system/libdyld.dylib': '4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674',
     'System/Library/PrivateFrameworks/SFSymbols.framework/SFSymbols': '27d6f05d8cd6e4ec645807d0be1a7f41cb55c2d4fe5041d821a6105689b827d2',
 }
+# lab 2 wave 1 (P76): CoreUI finds DesignLibrary-iOS.bundle (the named system colour .car repositories) next to its own
+# image. A view symlink makes dyld map the base path, where the composed runtime has no bundle; so when the runtime
+# additions carry that bundle, the view also holds a byte-identical pinned copy of the CoreUI image (as SFSymbols for
+# CoreGlyphs). Without the bundle in the additions nothing changes.
+COREUI_IMAGE_HASHES = {
+    'System/Library/PrivateFrameworks/CoreUI.framework/CoreUI': '38df5b9b0642ded24f10bd88f96ad9939a12b0a52b2855dfaac3ff1323290513',
+}
+COREUI_BUNDLE = 'System/Library/PrivateFrameworks/CoreUI.framework/DesignLibrary-iOS.bundle/'
+# lab 2 glass phase K (P83): the same for UIKitCore. UIKit's artwork manager opens Artwork.bundle next to the UIKitCore image
+# (MEASURED, parity probe sheet scene: NSInternalInconsistencyException "The UIKit artwork manager should never be nil ...
+# UIKit_Artwork.bundle inside UIKitCore.framework is missing" from -[_UIRoundedRectShadowView _loadImageIfNecessary]). The
+# composed runtime has no Artwork.bundle; the base layer does. So with the base layer the view also holds a byte-identical
+# pinned copy of the UIKitCore image (the same 23F77 bytes in the composed runtime and the base layer). Without the base
+# layer nothing changes.
+UIKITCORE_IMAGE_HASHES = {
+    'System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore': 'f5177ba651c3b539f77626b97f78473a6ea173a96349959b9e697ed322c03295',
+}
+
+
+def image_set(relatives, base_layer=False):
+    """the pinned image copies for a view whose runtime additions are `relatives` (and with the base layer or not)"""
+    s = set(GLYPH_IMAGE_HASHES)
+    if any(r.startswith(COREUI_BUNDLE) for r in relatives):
+        s |= set(COREUI_IMAGE_HASHES)
+    if base_layer:
+        s |= set(UIKITCORE_IMAGE_HASHES)
+    return s
 RUNTIME_PREFIX = 'Contents/Resources/RuntimeRoot/'
 _textinputui_spec = importlib.util.spec_from_file_location('pinned_textinputui', Path(__file__).with_name('textinputui.py'))
 textinputui = importlib.util.module_from_spec(_textinputui_spec)
@@ -85,11 +113,41 @@ def inventory(directory):
     """Include directories and link nodes without following any link."""
     assert stat.S_ISDIR(directory.lstat().st_mode), 'resource directory is not a real directory'
     result = {}
+    cut = len(str(directory)) + 1   # canon4.9 P83: string paths (same keys as Path.relative_to, without its parsing cost)
     for parent, dirs, files in os.walk(directory, followlinks=False):
         for name in dirs + files:
-            path = Path(parent) / name
-            result[str(path.relative_to(directory))] = path.lstat().st_mode
+            path = os.path.join(parent, name)
+            result[path[cut:]] = os.lstat(path).st_mode
     return result
+
+
+# canon4.9 P83: the launch-time view build with the full base layer resolved ~58k paths component by component
+# (Path.resolve: one lstat per path component; 978k lstat calls in install + after, MEASURED offline). The view's
+# 29k links share a few thousand canonical parent directories, so the parent's canonical path is memoized and only the
+# last component is checked (and followed when it is a link). Same result as str(Path(p).resolve(strict=True)) for the
+# absolute paths used here; the memo is cleared at the start of install() and of after().
+_CANONICAL_DIRS = {}
+
+
+def _resolved(path, depth=0):
+    p = os.fspath(path)
+    parent, name = os.path.split(p)
+    if not parent or not name or name in ('.', '..') or not p.startswith('/') or depth > 40:
+        return str(Path(p).resolve(strict=True))
+    d = _CANONICAL_DIRS.get(parent)
+    if d is None:
+        d = _CANONICAL_DIRS[parent] = str(Path(parent).resolve(strict=True))
+    full = d + '/' + name if d != '/' else '/' + name
+    if not stat.S_ISLNK(os.lstat(full).st_mode):   # strict: a missing entry raises FileNotFoundError
+        return full
+    target = os.readlink(full)
+    return _resolved(target if target.startswith('/') else d + '/' + target, depth + 1)
+
+
+def _within(path, root):
+    """PurePath(path).is_relative_to(root) for normalized absolute path strings."""
+    root = root.rstrip('/') or '/'
+    return path == root or path.startswith(root + '/' if root != '/' else '/')
 
 
 def verify(directory, digest):
@@ -260,7 +318,7 @@ def verify_glyph(directory, digest):
 
 def _image_source(base, relative):
     """Authenticate only one of the three fixed images needed by this view."""
-    expected = GLYPH_IMAGE_HASHES[relative]
+    expected = dict(GLYPH_IMAGE_HASHES, **COREUI_IMAGE_HASHES, **UIKITCORE_IMAGE_HASHES)[relative]   # at call time (tests patch GLYPH_IMAGE_HASHES)
     source = base / relative
     metadata = source.lstat()
     assert stat.S_ISREG(metadata.st_mode), 'image source is not a regular file'
@@ -358,9 +416,244 @@ def _icu_data_link(item, root):
                 size=item['entry']['size'], sha256=item['entry']['sha256'])
 
 
+# lab 2 wave 1b (P77): a sealed read-only base layer of the genuine 23F77 RuntimeRoot (base_layer.py) below the composed
+# runtime. The view serves every layer entry the composed runtime lacks; the composed runtime, the runtime additions and
+# the pinned image copies keep precedence. A directory both trees have becomes a real view directory when the layer adds
+# a name to it (merge); a layer-only entry is a relative link to the layer, except that symlinks are recreated in the
+# view with their manifest target (absolute targets made relative to the view root, so they resolve against the
+# simulator root, not the host) and layer-only directories on the path of such a symlink are expanded. Without a base
+# layer nothing in the view changes.
+def _parent(rel):
+    parent = str(PurePosixPath(rel).parent)
+    return '' if parent == '.' else parent
+
+
+def _view_symlink_target(rel, target):
+    """the layer symlink target as a link that stays inside the view root"""
+    if target.startswith('/'):
+        target = os.path.relpath(target.lstrip('/') or '.', _parent(rel) or '.')
+    resolved = os.path.normpath(os.path.join(_parent(rel), target))
+    assert resolved != '..' and not resolved.startswith('../') and not os.path.isabs(resolved), \
+        'base layer symlink escapes the view root: ' + rel
+    return target, resolved
+
+
+# canon4.8 (P79): the simulator's /private/var is the device data area (the prefix), never the runtime's: a complete
+# RuntimeRoot (frostline setup) carries private/var as 21 empty directories; served from the read-only layer they made
+# darlingserver's prefix setup fail (c4.8-b1/d1/d2: 'cannot create directories: Permission denied .../private/var/log').
+# The Mac-copied layer (lab 2 full-1) has no private/var, so this is the configuration lab 2 validated.
+LAYER_EXCLUDED = ('private/var',)
+
+
+def _file_sha(path):   # canon4.10 P102
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 22), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+# lab 2 L2-LS-0019: LaunchServices' system scan roots (what the genuine lsd/MobileInstallation enumerate when they seed the
+# runtime's system store: MEASURED lab 2 ls13, 158 apps, 16 CoreServices apps, 28 + 124 framework items, 172 ExtensionKit
+# items). The scanner opens each directory it walks without following a final link and lists it with getattrlistbulk,
+# so a directory link (the view's layer-only and composed entries) answers ENOTDIR (MEASURED ls10: "Failed to open
+# .../runtime-resources/Applications/ ... 20") and a bundle link is not a bundle. With ls_bundles every directory from a
+# scan root down to each .app / .appex bundle is a real view directory (a merge when the composed runtime has it, else an
+# expanded layer directory); the bundles' contents stay links, as everywhere else in the view.
+LS_SCAN_ROOTS = ('Applications', 'System/Library/CoreServices', 'System/Library/ExtensionKit', 'System/Library/Frameworks',
+                 'System/Library/PrivateFrameworks')
+LS_BUNDLE_SUFFIXES = ('.app', '.appex')
+# lab 2 C19: directories whose plain files LaunchServices registers as definitions: ExtensionKit extension points (*.appexpt,
+# EXExtensionPointDefinition plists). The scanner opens them as it opens bundle containers, so a directory link was skipped:
+# MEASURED lab 2 turn 6, the seeded store had 0 .appexpt records while it held QuickLookUIExtension.appex, and every ExtensionKit
+# query came back empty (QLPreviewController: "No extensions could be found matching ... com.apple.quicklook.UIExtensionPoint").
+# With ls_bundles they are real view directories and their files hard links, like a bundle's own files.
+# lab 2 C46: directories whose readers open files with O_NOFOLLOW (libsystem_featureflags): materialised as files, never links
+NOFOLLOW_DIRS = ('System/Library/FeatureFlags',)
+# canon4.12 r18: only these domain files (every domain readable doubled cold-launch CPU, darlingserver x5; see the verdict)
+NOFOLLOW_FILES = {'System/Library/FeatureFlags/Domain/TextInputUI.plist', 'System/Library/FeatureFlags/Domain/UIKit.plist',
+                  'System/Library/FeatureFlags/Domain/Keyboards.plist'}
+
+
+def _nofollow_dir(rel):
+    return any(rel == d or rel.startswith(d + '/') for d in NOFOLLOW_DIRS)
+
+
+def _nofollow_file(rel):
+    return rel in NOFOLLOW_FILES   # canon4.12 r18
+
+
+LS_DEFINITION_DIRS = ('System/Library/ExtensionKit/ExtensionPoints',)
+LS_VIEW_RULES = 'bundles+definition-dirs+framework-plugins/3'   # lab 2 C19: enters the LaunchServices content key (a rule change reseeds)
+
+
+def _is_framework_plugins(rel):
+    """lab 2 C30: a framework's PlugIns directory under a scan root. MobileInstallation walks every framework's PlugIns without
+    following a final link; a directory link there answered ENOTDIR (MEASURED lab 2 fs7b: MessageUI, QuickLook, EmailCore,
+    DataDetectorsCore, InAppMessages, PromotedContentProxy). On a Mac it is a real directory, so it is one in the view too; its
+    entries stay links (bundles inside are expanded by the bundle rule above)."""
+    return (PurePosixPath(rel).name == 'PlugIns' and _parent(rel).endswith('.framework')
+            and any(rel.startswith(r + '/') for r in LS_SCAN_ROOTS))
+LS_HARDLINK_SUFFIXES = LS_BUNDLE_SUFFIXES + ('.framework', '.bundle')   # a framework that carries scanned bundles is scanned itself
+
+
+def _macho_identity(path):
+    """lab 2 C14 (L2-SS-0006 in P116): (size, LC_UUID) of a thin 64-bit Mach-O regular file, else None; load commands only"""
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            head = f.read(32)
+            if len(head) < 32 or head[:4] != b'\xcf\xfa\xed\xfe':
+                return None
+            ncmds, sizeofcmds = int.from_bytes(head[16:20], 'little'), int.from_bytes(head[20:24], 'little')
+            cmds = f.read(min(sizeofcmds, 1 << 20))
+    except OSError:
+        return None
+    off = 0
+    for _ in range(ncmds):
+        if off + 8 > len(cmds):
+            return None
+        cmd, size = int.from_bytes(cmds[off:off + 4], 'little'), int.from_bytes(cmds[off + 4:off + 8], 'little')
+        if cmd == 0x1b and size >= 24:
+            return (st.st_size, cmds[off + 8:off + 24].hex())
+        if size < 8:
+            return None
+        off += size
+    return None
+
+
+def _layer_plan(base, layer, branches=(), ls_bundles=False):
+    entries = {k: v for k, v in layer['entries'].items()
+               if not any(k == x or k.startswith(x + '/') for x in LAYER_EXCLUDED)}
+    children = {}
+    for rel in entries:
+        children.setdefault(_parent(rel), set()).add(PurePosixPath(rel).name)
+    base_modes = {'': base.lstat().st_mode}
+    for parent, dirs, files in os.walk(base, followlinks=False):
+        for name in dirs + files:
+            path = Path(parent) / name
+            base_modes[str(path.relative_to(base))] = path.lstat().st_mode
+    merge, shadowed = set(), []
+    for rel in sorted(entries):
+        if rel in base_modes:
+            continue
+        parent = _parent(rel)
+        if parent not in base_modes:
+            continue    # below a layer-only node: installed with it
+        if not stat.S_ISDIR(base_modes[parent]):
+            shadowed.append(rel)    # the composed runtime has a non-directory there; it keeps precedence
+            continue
+        node = parent
+        while node:
+            merge.add(node)
+            node = _parent(node)
+    expand = set()
+    for rel, (kind, target) in entries.items():
+        if kind != 'l':
+            continue
+        _, resolved = _view_symlink_target(rel, target)
+        if target.startswith('/'):
+            common = ''
+        else:
+            a, b = PurePosixPath(_parent(rel)).parts, PurePosixPath(resolved).parts
+            k = 0
+            while k < len(a) and k < len(b) and a[k] == b[k]:
+                k += 1
+            common = '/'.join(a[:k])
+        node = _parent(rel)
+        while node and node != common:
+            expand.add(node)
+            node = _parent(node)
+    for x in LAYER_EXCLUDED:   # canon4.8 P79: a linked ancestor would expose the excluded subtree; expand it instead
+        if x in layer['entries']:
+            node = _parent(x)
+            while node:
+                expand.add(node)
+                node = _parent(node)
+    # lab 2 glass phase K (P83b): a layer-only resource bundle directly inside a framework the composed runtime has (a merge
+    # directory) is a real view directory of links, not a directory link: NSBundle lstat()s the bundle path, reads the link
+    # and gives up (MEASURED: UIKitCore.framework/Artwork.bundle, artwork manager nil -> sheet presentation abort).
+    # Its regular files are hard links to the layer's bytes (the same file system), not relative links that climb out of the
+    # view: CoreFoundation reads such a link (Artwork.bundle/Info.plist, MEASURED: readlinkat, then the abort) and gives up.
+    hardlink_dirs = set()
+    for rel, (kind, target) in entries.items():
+        parent = _parent(rel)
+        if kind == 'd' and rel.endswith('.bundle') and parent.endswith('.framework') and parent in merge:
+            expand.add(rel)
+            hardlink_dirs.add(rel)
+    ls_dirs = set()
+    if ls_bundles:   # lab 2 L2-LS-0019
+        for rel, (kind, target) in entries.items():
+            # also the bundles lsd registers by path at boot (CoreServices' own .bundle children: MobileCoreTypes.bundle holds
+            # the system UTType declarations; MEASURED lsa12: a link there is "Error -43 registering path")
+            if kind == 'd' and (rel.endswith(LS_BUNDLE_SUFFIXES) and any(rel.startswith(r + '/') for r in LS_SCAN_ROOTS)
+                                or rel.endswith('.bundle') and _parent(rel) == 'System/Library/CoreServices'
+                                or _is_framework_plugins(rel) and children.get(rel)):   # lab 2 C30 (an empty one stays a link)
+                node = rel
+                while node and node not in ls_dirs:
+                    ls_dirs.add(node)
+                    node = _parent(node)
+        for rel in LS_DEFINITION_DIRS:   # lab 2 C19
+            if entries.get(rel, ('',))[0] == 'd' or (rel in base_modes and stat.S_ISDIR(base_modes[rel])):
+                node = rel
+                while node and node not in ls_dirs:
+                    ls_dirs.add(node)
+                    node = _parent(node)
+        for rel in sorted(ls_dirs):
+            if rel in base_modes:
+                if stat.S_ISDIR(base_modes[rel]):
+                    node = rel
+                    while node:
+                        merge.add(node)
+                        node = _parent(node)
+            else:
+                expand.add(rel)
+        # MobileInstallation lstat()s a bundle's Info.plist and refuses a link ("Expected Info.plist file ... found mode
+        # 0120777", MEASURED lab 2 lsa2: 0 apps scanned), so a bundle's own regular files are hard links, as P83b's
+        # framework resource bundles: layer-only bundles from the layer, composed bundles from the composed runtime (P116 record).
+        hardlink_dirs |= {d for d in ls_dirs if (d.endswith(LS_HARDLINK_SUFFIXES) or d in LS_DEFINITION_DIRS) and d not in base_modes}
+    ls_composed = {d for d in ls_dirs if d.endswith(LS_HARDLINK_SUFFIXES) and d in base_modes and stat.S_ISDIR(base_modes[d])}
+    if ls_bundles:
+        # the scanner also opens every other framework the view materialises (a merge directory) and lstat()s its Info.plist
+        # (MEASURED lsa4: 62 merge frameworks, e.g. PDFKit, refused); on a Mac every framework is a real bundle
+        for d in merge:
+            if d.endswith('.framework') and any(_parent(d) == r for r in LS_SCAN_ROOTS):
+                ls_composed.add(d)
+                hardlink_dirs.add(d)
+    return {'entries': entries, 'ls_composed_bundles': ls_composed, 'ls_bundles': bool(ls_bundles), 'children': children, 'merge': merge, 'expand': expand, 'shadowed': shadowed,
+            'ls_bundle_dirs': len(ls_dirs),
+            'excluded': len(layer['entries']) - len(entries),
+            'hardlink_dirs': hardlink_dirs, 'root': Path(layer['root'])}
+
+
+def _link_target(source, parent, memo):
+    source = os.fspath(source)
+    parent = os.fspath(parent)
+    directory, name = os.path.split(source)
+    key = (directory, parent)
+    if key not in memo:
+        memo[key] = os.path.relpath(directory, parent)
+    relative = memo[key]
+    return name if relative == '.' else relative + '/' + name
+
+
+def _ancestor_directories(leaves):
+    result = set()
+    for leaf in leaves:
+        parent = os.path.dirname(leaf)
+        while parent and parent not in result:
+            result.add(parent)
+            parent = os.path.dirname(parent)
+    return result
+
+
 def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, glyph_digest=None,
             extra_font_directory=None, extra_font_digest=None, icu_directory=None, icu_digest=None,
-            icu_shared=False, icu_shared_outputs=None, textinputui_directory=None, textinputui_digest=None):
+            icu_shared=False, icu_shared_outputs=None, textinputui_directory=None, textinputui_digest=None,
+            runtime_additions=None, base_layer=None, keep_composed_images=(), ls_bundles=False):
     assert (textinputui_directory is None) == (textinputui_digest is None), 'TextInputUI input and receipt must be paired'
     assert textinputui_directory is None or not icu_shared, 'TextInputUI with shared ICU is not qualified'
     assert (glyph_directory is None) == (glyph_digest is None), 'CoreGlyphs input and receipt must be paired'
@@ -372,6 +665,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         assert icu_directory is not None, 'shared ICU requires paired ICU input and receipt'
         assert glyph_directory is not None, 'shared ICU requires the qualified CoreGlyphs namespace view'
         _canonical_directory(icu_directory)
+    _CANONICAL_DIRS.clear()
     r = verify(directory, digest)
     extra_fonts = verify_extra_fonts(extra_font_directory, extra_font_digest) if extra_font_directory is not None else None
     extra_sources = {font['relative']: font for font in extra_fonts['fonts']} if extra_fonts else {}
@@ -391,7 +685,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     base = Path(runtime_root).resolve(strict=True)
     tui = textinputui.prepare(textinputui_directory, textinputui_digest, base) if textinputui_directory is not None else None
     tui_copy = None
-    images = {relative: _image_source(base, relative) for relative in GLYPH_IMAGE_HASHES} if glyph or tui else {}
+    image_names = image_set([res['relative'] for res in (runtime_additions or {}).get('resources', [])], base_layer is not None)
+    images = {relative: _image_source(base, relative) for relative in sorted(image_names)} if glyph or tui else {}
     root = Path(prefix) / 'runtime-resources'
     root.mkdir(mode=0o700)
     links = []
@@ -401,28 +696,296 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
     if glyph:
         additions += [(Path(GLYPH_RELATIVE).parts, 'glyph'), (Path(GLYPH_ALIAS).parts, 'alias')]
     if images:
-        additions += [(Path(relative).parts, 'image') for relative in GLYPH_IMAGE_HASHES]
+        additions += [(Path(relative).parts, 'image') for relative in sorted(image_names)]
     if tui:
         additions += [(Path(textinputui.FRAMEWORK).parts, 'textinputui')]
+    addition_sources = {item['relative']: item for item in (runtime_additions or {}).get('resources', [])}
+    addition_copies = []
+    taken = {tuple(parts) for parts, _ in additions}
+    for relative in addition_sources:
+        assert tuple(Path(relative).parts) not in taken, 'runtime addition collides with a view entry'
+    additions += [(Path(relative).parts, 'addition') for relative in sorted(addition_sources)]
+
+    branches = {'/'.join(parts[:i]) for parts, _ in additions for i in range(len(parts))}
+    plan = _layer_plan(base, base_layer, branches, ls_bundles) if base_layer is not None else None
+    layer_links, layer_symlinks, layer_dirs, layer_hardlinks = [], [], [], []
+    relative_parents = {}
+
+    def layer_node(rel, q):
+        kind, target = plan['entries'][rel]
+        source = plan['root'] / rel
+        if kind == 'l':
+            view_target, _ = _view_symlink_target(rel, target)
+            q.symlink_to(view_target)
+            layer_symlinks.append({'relative': rel, 'target': view_target, 'layer_target': target})
+        elif kind == 'd' and rel in plan['expand']:
+            q.mkdir(mode=0o700)
+            layer_dirs.append(rel)
+            for name in sorted(plan['children'].get(rel, ())):
+                layer_node(rel + '/' + name, q / name)
+        elif kind != 'd' and (_parent(rel) in plan['hardlink_dirs'] or _nofollow_file(rel)) and stat.S_ISREG(source.lstat().st_mode):   # lab 2 C46
+            m = source.lstat()
+            try:
+                os.link(source, q, follow_symlinks=False)
+                layer_hardlinks.append({'relative': rel, 'source': str(source), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
+            except OSError as error:   # canon4.10 P102: the layer on another mount (EXDEV): a checked copy instead of a link
+                if error.errno != errno.EXDEV:
+                    raise
+                shutil.copyfile(source, q)
+                os.chmod(q, stat.S_IMODE(m.st_mode))
+                layer_hardlinks.append({'relative': rel, 'source': str(source), 'size': m.st_size, 'copied': True,
+                                        'sha256': _file_sha(q), 'source_inode': m.st_ino})
+        else:
+            link, escape = sibling_link(q, source, _link_target(source, q.parent, relative_parents))   # lab 2 C14
+            if not escape and q.parent in resource_sibling_dirs:   # canon4.13 P192
+                link, escape = DARLING_HOST_ROOT + _resolved(source), True
+            q.symlink_to(link, target_is_directory=kind == 'd')
+            layer_links.append({'relative': rel, 'target': link, 'source': str(source),
+                                'resolved': _resolved(source), **({'escape': True} if escape else {})})
+
+    root_cut = len(str(root)) + 1
+    # canon4.11 P116 (audit rank 2): one rule instead of per-framework image copies or rebase allowlists. A framework
+    # directory the view materialises (a layer merge or a runtime addition inside it) is the bundle its code must see:
+    # CFBundle/NSBundle locate a framework's resources from its image path, and a symlinked executable realpaths into the
+    # composed runtime, whose bundle lacks the layer's resources (MEASURED: UIKitCore Artwork.bundle, P83; CoreUI
+    # DesignLibrary, P76; ManagedConfiguration defaultRestrictions.plist, lab 3 0190 strace ENOENT). So the executable is a
+    # hard link of the composed file: the same inode and bytes (dyld matches an already-loaded image by file identity),
+    # with its path in the view. Different file system or no link permission: the old symlink, recorded as degraded.
+    bundle_links, bundle_degraded = [], []
+    ls_copies = []   # lab 2 L2-LS-0019
+    layer_exec_dirs = {}   # lab 2 C14: view framework directory -> its layer executable (decided when the directory is made)
+
+    def layer_executable(destination, source):
+        """lab 2 C14: the base layer file this framework directory's executable is linked from, when the composed image cannot be
+        linked (another file system) and the layer holds the same build (size and LC_UUID); None otherwise"""
+        if plan is None or not destination.name.endswith('.framework'):
+            return None
+        stem = destination.name[:-len('.framework')]
+        p = source / stem
+        rel = str(destination / stem)[root_cut:]
+        if stem in keep_composed_images or plan['entries'].get(rel, ('',))[0] != 'f':
+            return None
+        try:
+            m = p.lstat()
+        except OSError:
+            return None
+        if not stat.S_ISREG(m.st_mode) or m.st_dev == root.stat().st_dev:
+            return None   # same file system: P116's own link of the composed file
+        ident = _macho_identity(p)
+        layer_file = plan['root'] / rel
+        if ident is None or _macho_identity(layer_file) != ident or layer_file.lstat().st_dev != root.stat().st_dev:
+            return None
+        # a bundle that carries other images (dylibs, nested bundles) keeps its links: dyld loads those by install name
+        # through the view, and an escape link would give them a second path identity (MEASURED lab 2 ice2: with
+        # FontServices.framework's libFontParser/libGSFont and CorePrivate fonts behind escape links, Ice Cubes drew CJK as
+        # missing glyphs)
+        for d in (source, plan['root'] / str(destination)[root_cut:]):
+            try:
+                names = [e for e in os.scandir(d)]
+            except OSError:
+                continue
+            for e in names:
+                if e.name == stem:
+                    continue
+                if e.name.endswith(('.dylib', '.framework', '.bundle', '.appex', '.app', '.xpc')):
+                    return None
+                try:
+                    if e.is_file(follow_symlinks=True):
+                        with open(e.path, 'rb') as f:
+                            if f.read(4) in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
+                                return None
+                except OSError:
+                    pass
+        return (layer_file, ident)
+
+    def sibling_link(q, source, default):
+        """lab 2 C14: in a directory whose image is a layer link, dyld reports the bundle at its guest view path, where the
+        view's relative links climb out of the vchroot and are clamped (MEASURED turn 2 sd5), so each sibling is the exact
+        Darling host escape of its resolved source instead"""
+        if q.parent in layer_exec_dirs:
+            return DARLING_HOST_ROOT + _resolved(source), True
+        return default, False
+
+    def framework_executable(destination, p):
+        if not destination.name.endswith('.framework') or p.name != destination.name[:-len('.framework')]:
+            return False
+        if destination in layer_exec_dirs:   # lab 2 C14
+            layer_file, ident = layer_exec_dirs[destination]
+            q = destination / p.name
+            os.link(layer_file, q, follow_symlinks=False)
+            lm = layer_file.lstat()
+            bundle_links.append({'relative': str(q)[root_cut:], 'source': str(layer_file), 'composed': str(p), 'layer': True,
+                                 'uuid': ident[1], 'device': lm.st_dev, 'inode': lm.st_ino, 'size': lm.st_size})
+            return True
+        m = p.lstat()
+        if not stat.S_ISREG(m.st_mode):
+            return False
+        q = destination / p.name
+        try:
+            os.link(p, q, follow_symlinks=False)
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES):
+                raise
+            # lab 2 C14 (turn 2 L2-SS-0006 folded into this rule): the composed runtime on another file system (the lab layout:
+            # tmpfs) cannot be linked, and the old symlink realpaths back into the composed bundle, which has no layer resources
+            # (MEASURED lab 2 cvb4: sharingd aborts in PeopleSuggester +[_PSConfig _loadPlistNamed:abortOnFailure:], so the
+            # system share sheet never answers). The base layer, on the view's file system, holds the same Apple build of the
+            # image when its size and LC_UUID match: that file is linked instead. Images the provider itself maps by their
+            # composed path (keep_composed_images, DisplayHost's pinned frameworks) keep the symlink: two identities of one
+            # image in one process broke CA startup (MEASURED turn 2 sd4).
+            rel = str(q)[root_cut:]
+            layer_file = plan['root'] / rel if plan is not None else None
+            if (error.errno == errno.EXDEV and layer_file is not None and p.name not in keep_composed_images
+                    and plan['entries'].get(rel, ('',))[0] == 'f'):
+                ident = _macho_identity(p)
+                if ident is not None and _macho_identity(layer_file) == ident:
+                    try:
+                        os.link(layer_file, q, follow_symlinks=False)
+                    except OSError as error2:
+                        if error2.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES):
+                            raise
+                    else:
+                        lm = layer_file.lstat()
+                        bundle_links.append({'relative': rel, 'source': str(layer_file), 'composed': str(p), 'layer': True,
+                                             'uuid': ident[1], 'device': lm.st_dev, 'inode': lm.st_ino, 'size': lm.st_size})
+                        return True
+            bundle_degraded.append({'relative': rel, 'errno': error.errno})
+            return False
+        bundle_links.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
+        return True
+
+    def ls_bundle_file(destination, p):
+        here = str(destination)[root_cut:] if destination != root else ''
+        # also every framework the view materialises for any reason (merge, runtime additions inside it) under a scan root
+        if here not in plan['ls_composed_bundles'] and not (plan.get('ls_bundles') and here.endswith('.framework')
+                                                            and _parent(here) in LS_SCAN_ROOTS):
+            return False
+        m = p.lstat()
+        if not stat.S_ISREG(m.st_mode):
+            return False
+        q = destination / p.name
+        try:
+            os.link(p, q, follow_symlinks=False)
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES):
+                raise
+            if p.name == 'Info.plist' and m.st_size <= (1 << 20):
+                # the composed runtime on another file system (the lab's tmpfs runtime): the one file the scanner lstat()s
+                # becomes a checked read-only copy (as P102 for the layer); images stay links, never a second identity
+                shutil.copyfile(p, q)
+                os.chmod(q, 0o444)
+                ls_copies.append({'relative': str(q)[root_cut:], 'source': str(p), 'size': m.st_size, 'sha256': _file_sha(q)})
+                return True
+            bundle_degraded.append({'relative': str(q)[root_cut:], 'errno': error.errno})
+            return False
+        bundle_links.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
+        return True
+
+    nofollow_copies = []   # lab 2 C46
+
+    def nofollow_file(destination, p):
+        """lab 2 C46: libsystem_featureflags opens every flag plist with O_NOFOLLOW (MEASURED: open flags 0x1000104), so a
+        view symlink reads as a missing file and every flag in it falls back to off. In a FeatureFlags directory the view
+        materialises (any runtime addition inside it), each regular file is the composed file itself: a hard link, or a
+        checked read-only copy when the composed runtime is on another file system (plists, at most 1 MiB)."""
+        here = str(destination)[root_cut:] if destination != root else ''
+        if not _nofollow_dir(here) or not _nofollow_file((here + '/' if here else '') + p.name):   # canon4.12 r18: allowlist
+            return False
+        m = p.lstat()
+        if not stat.S_ISREG(m.st_mode):
+            return False
+        q = destination / p.name
+        try:
+            os.link(p, q, follow_symlinks=False)
+            nofollow_copies.append({'relative': str(q)[root_cut:], 'source': str(p), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES) or m.st_size > (1 << 20):
+                raise
+            shutil.copyfile(p, q)
+            os.chmod(q, 0o444)
+            nofollow_copies.append({'relative': str(q)[root_cut:], 'source': str(p), 'size': m.st_size, 'copied': True, 'sha256': _file_sha(q)})
+        return True
+
+    resource_sibling_dirs = set()   # canon4.13 P192: view directories whose layer-only entries are host escapes
+
+    def layer_sibling_candidate(destination, p):
+        """canon4.13 (P192): the base-layer file layer_sibling_image would link for p, or None"""
+        if p.name in keep_composed_images or p.is_symlink() or not p.is_file():
+            return None
+        rel = str(destination / p.name)[root_cut:]
+        if plan['entries'].get(rel, ('',))[0] != 'f':
+            return None
+        layer_file = plan['root'] / rel
+        ident = _macho_identity(p)
+        return (layer_file, ident) if ident is not None and _macho_identity(layer_file) == ident else None
+
+    def layer_sibling_image(destination, p):
+        """canon4.13 (P192): in a view directory where the base layer adds entries the composed runtime lacks (resources an
+        image finds beside itself, e.g. usr/lib/usd/usd/plugInfo.json), a regular Mach-O whose base-layer copy is the same
+        build (size and LC_UUID) is a hard link of the base-layer file, so its real path has those siblings."""
+        if destination not in resource_sibling_dirs:
+            return False
+        cand = layer_sibling_candidate(destination, p)
+        if cand is None:
+            return False
+        layer_file, ident = cand
+        rel = str(destination / p.name)[root_cut:]
+        q = destination / p.name
+        try:
+            os.link(layer_file, q, follow_symlinks=False)
+        except OSError:
+            return False
+        lm = layer_file.lstat()
+        bundle_links.append({'relative': rel, 'source': str(layer_file), 'composed': str(p), 'layer': True, 'sibling_resources': True,
+                             'uuid': ident[1], 'device': lm.st_dev, 'inode': lm.st_ino, 'size': lm.st_size})
+        return True
 
     def branch(source, destination, depth, additions):
         nonlocal tui_copy
         destination.mkdir(mode=0o700, exist_ok=depth == 0)
+        le = layer_executable(destination, source) if source.is_dir() else None   # lab 2 C14
+        if le is not None:
+            layer_exec_dirs[destination] = le
         assert not os.path.lexists(source) or source.is_dir(), 'resource branch is not a base directory'
         selected = {parts[depth] for parts, _ in additions}
+        if plan is not None:
+            here = '' if destination == root else str(destination.relative_to(root))
+            merged = {n for n in plan['children'].get(here, ()) if (here + '/' + n if here else n) in plan['merge']}
+            base_names = {p.name for p in source.iterdir()} if source.exists() else set()
+            for name in sorted(merged - selected):
+                branch(source / name, destination / name, depth + 1, [])
+            layer_only = sorted(plan['children'].get(here, set()) - base_names - selected - merged)
+            regular = [x for x in (sorted(source.iterdir()) if source.exists() else []) if x.name not in selected and x.is_file() and not x.is_symlink()]
+            if layer_only and len(regular) == 1 and layer_sibling_candidate(destination, regular[0]):   # one image + its resources
+                resource_sibling_dirs.add(destination)   # canon4.13 P192
+            for name in layer_only:
+                layer_node(here + '/' + name if here else name, destination / name)
+            selected = selected | merged
+        else:
+            layer_only = []
         for p in sorted(source.iterdir()) if source.exists() else []:
             if p.name in selected:
+                continue
+            if framework_executable(destination, p):   # canon4.11 P116
+                continue
+            if plan is not None and plan.get('ls_bundles') and ls_bundle_file(destination, p):   # lab 2 L2-LS-0019
+                continue
+            if nofollow_file(destination, p):   # lab 2 C46
+                continue
+            if layer_only and layer_sibling_image(destination, p):   # canon4.13 P192
                 continue
             q = destination / p.name
             # Keep the loader's working relative base-image links. Their native
             # resolution is authenticated below; this does not establish that
             # an external relative link works from a bare guest resource path.
-            target = os.path.relpath(p, q.parent)
+            target, escape = sibling_link(q, p, _link_target(p, q.parent, relative_parents))   # lab 2 C14
             q.symlink_to(target, target_is_directory=p.is_dir())
-            links.append({'relative': str(q.relative_to(root)), 'target': target, 'source': str(p),
-                          'resolved': str(p.resolve(strict=True))})
+            links.append({'relative': str(q)[root_cut:], 'target': target, 'source': str(p),
+                          'resolved': _resolved(p), **({'escape': True} if escape else {})})
         for name in sorted(selected):
             children = [(parts, kind) for parts, kind in additions if parts[depth] == name]
+            if not children:
+                continue    # a base-layer merge directory, branched above
             q, original = destination / name, source / name
             parts, kind = children[0]
             if depth + 1 < len(parts):
@@ -430,6 +993,17 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 continue
             if kind == 'textinputui':
                 tui_copy = textinputui.install(tui, q)
+            elif kind == 'addition':
+                item = addition_sources[str(q.relative_to(root))]
+                if os.path.lexists(original):
+                    assert original.is_file() and sha(original) == item['sha256'], 'runtime addition differs from base file'
+                with open(item['source'], 'rb') as f, q.open('xb') as out:
+                    shutil.copyfileobj(f, out)
+                q.chmod(item.get('mode', 0o444))
+                assert sha(q) == item['sha256'], 'runtime addition copy bytes differ'
+                addition_copies.append({'relative': item['relative'], 'source': item['source'],
+                                        'destination': str(q), 'sha256': item['sha256'], 'size': item['size'],
+                                        'mode': item.get('mode', 0o444)})
             elif kind == 'alias':
                 assert not os.path.lexists(original) or (
                     original.is_symlink() and os.readlink(original) == GLYPH_ALIAS_TARGET
@@ -479,6 +1053,21 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     q.symlink_to(glyph_link['target'], target_is_directory=True)
 
     branch(base, root, 0, additions)
+    if plan is not None:
+        r.update(base_layer={k: v for k, v in base_layer.items() if k != 'entries'},
+                 base_layer_links=layer_links, base_layer_symlinks=layer_symlinks, base_layer_hardlinks=layer_hardlinks,
+                 base_layer_dirs=sorted(layer_dirs), base_layer_merge_dirs=sorted(plan['merge']),
+                 base_layer_shadowed=plan['shadowed'], base_layer_excluded=plan['excluded'],
+                 ls_bundle_dirs=plan['ls_bundle_dirs'])   # lab 2 L2-LS-0019
+    if addition_sources:
+        assert len(addition_copies) == len(addition_sources), 'runtime additions not all installed'
+        r.update(addition_copies=sorted(addition_copies, key=lambda c: c['relative']),
+                 runtime_additions_receipt_sha256=runtime_additions['receipt_sha256'])
+    r.update(bundle_executable_links=bundle_links, bundle_executable_degraded=bundle_degraded)   # canon4.11 P116
+    if ls_copies:
+        r.update(ls_info_plist_copies=ls_copies)   # lab 2 L2-LS-0019
+    if nofollow_copies:
+        r.update(nofollow_files=nofollow_copies)   # lab 2 C46
     r.update(view_root=str(root), base_runtime_root=str(base), symlinks=links,
              view_root_resolved=str(root.resolve(strict=True)),
              installed_font=str(root / RELATIVE),
@@ -507,13 +1096,16 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
 
 
 def after(r):
+    _CANONICAL_DIRS.clear()
     verify(r['directory'], r['receipt_sha256'])
     root = Path(r['view_root'])
     assert root.lstat().st_mode == 0o40700, 'resource view root type or mode changed'
     assert str(root.resolve(strict=True)) == r['view_root_resolved'], 'resource view root moved'
     base = Path(r['base_runtime_root'])
     assert base.is_dir() and str(base.resolve(strict=True)) == str(base), 'base runtime root moved'
+    relative_parents = {}
     expected = {x['relative'] for x in r['symlinks']} | {RELATIVE}
+    view_images = image_set([c['relative'] for c in r.get('addition_copies', [])], 'base_layer' in r)
     extra_fonts = None
     if 'extra_font_input' in r:
         extra_fonts = verify_extra_fonts(r['extra_font_input']['directory'], r['extra_font_input']['receipt_sha256'])
@@ -551,9 +1143,9 @@ def after(r):
         assert glyph == r['glyph_input'], 'CoreGlyphs input identity changed'
         assert r['glyph_bundle_link'] == _glyph_bundle_link(glyph), 'CoreGlyphs namespace binding changed'
         assert r['dyld_root'] == str(root), 'image view loader root changed'
-        assert len(r['image_copies']) == 3
-        assert {image['relative'] for image in r['image_copies']} == set(GLYPH_IMAGE_HASHES), 'image copy set changed'
-        expected |= {GLYPH_RELATIVE, GLYPH_ALIAS} | set(GLYPH_IMAGE_HASHES)
+        assert len(r['image_copies']) == len(view_images)
+        assert {image['relative'] for image in r['image_copies']} == view_images, 'image copy set changed'
+        expected |= {GLYPH_RELATIVE, GLYPH_ALIAS} | view_images
     else:
         if 'textinputui_bundle' not in r:
             assert 'image_copies' not in r and 'dyld_root' not in r, 'font-only view unexpectedly contains image copies'
@@ -564,13 +1156,61 @@ def after(r):
         assert tui['destination'] == str(root / textinputui.FRAMEWORK), 'TextInputUI destination escaped view'
         assert tui['base']['base'] == str(base), 'TextInputUI base binding changed'
         tui_inventory = textinputui.expected_inventory(tui)
-        expected |= set(tui_inventory) | set(GLYPH_IMAGE_HASHES)
+        expected |= set(tui_inventory) | view_images
         assert r['dyld_root'] == str(root), 'TextInputUI loader root changed'
-        assert len(r['image_copies']) == len(GLYPH_IMAGE_HASHES)
-        assert {i['relative'] for i in r['image_copies']} == set(GLYPH_IMAGE_HASHES), 'TextInputUI image copy set changed'
-    directories = {str(parent) for leaf in expected for parent in Path(leaf).parents if str(parent) != '.'}
+        assert len(r['image_copies']) == len(view_images)
+        assert {i['relative'] for i in r['image_copies']} == view_images, 'TextInputUI image copy set changed'
+    if 'addition_copies' in r:
+        expected |= {c['relative'] for c in r['addition_copies']}
+    if 'base_layer' in r:
+        expected |= {x['relative'] for x in r['base_layer_links']} | {x['relative'] for x in r['base_layer_symlinks']}
+        layer_root = Path(r['base_layer']['root'])
+        for link in r['base_layer_links']:
+            p = root / link['relative']
+            if link.get('escape'):   # lab 2 C14: exact host escape of the resolved layer source
+                assert p.is_symlink() and os.readlink(p) == link['target'] == DARLING_HOST_ROOT + link['resolved'], 'base layer escape link changed'
+                assert _within(link['source'], str(layer_root)) and os.path.lexists(link['resolved']), 'base layer escape link source missing'
+                continue
+            assert p.is_symlink() and os.readlink(p) == link['target'], 'base layer link changed'
+            assert _resolved(p) == link['resolved'], 'base layer link target moved'
+            assert _within(link['source'], str(layer_root)) and link['target'] == _link_target(link['source'], p.parent, relative_parents)
+        for link in r['base_layer_symlinks']:
+            p = root / link['relative']
+            assert p.is_symlink() and os.readlink(p) == link['target'], 'base layer symlink changed'
+            assert _view_symlink_target(link['relative'], link['layer_target'])[0] == link['target']
+        for link in r.get('base_layer_hardlinks', []):
+            p, m = root / link['relative'], (root / link['relative']).lstat()
+            if link.get('copied'):   # canon4.10 P102
+                assert stat.S_ISREG(m.st_mode) and m.st_size == link['size'] and _file_sha(p) == link['sha256'], 'base layer copy changed'
+                assert Path(link['source']).is_relative_to(layer_root) and Path(link['source']).lstat().st_ino == link['source_inode'], 'base layer copy source moved'
+                continue
+            assert stat.S_ISREG(m.st_mode) and (m.st_dev, m.st_ino, m.st_size) == (link['device'], link['inode'], link['size']), 'base layer hard link changed'
+            assert Path(link['source']).is_relative_to(layer_root) and Path(link['source']).lstat().st_ino == link['inode'], 'base layer hard link source moved'
+        expected |= {x['relative'] for x in r.get('base_layer_hardlinks', [])}
+        for d in r['base_layer_dirs'] + r['base_layer_merge_dirs']:
+            assert stat.S_ISDIR((root / d).lstat().st_mode), 'base layer view directory changed'
+    for link in r.get('bundle_executable_links', []):   # canon4.11 P116: same inode, size and composed source
+        q, m = root / link['relative'], (root / link['relative']).lstat()
+        assert stat.S_ISREG(m.st_mode) and (m.st_dev, m.st_ino, m.st_size) == (link['device'], link['inode'], link['size']), 'framework executable link changed'
+        if link.get('layer'):   # lab 2 C14: a base layer file with the composed image's size and LC_UUID
+            assert r.get('base_layer') and _within(link['source'], r['base_layer']['root']), 'framework executable layer source outside the layer'
+            assert Path(link['source']).lstat().st_ino == link['inode'] and _macho_identity(q) == (link['size'], link['uuid']), 'framework executable layer link changed'
+            continue
+        assert _within(link['source'], str(base)) and Path(link['source']).lstat().st_ino == link['inode'], 'framework executable source moved'
+    expected |= {x['relative'] for x in r.get('bundle_executable_links', [])}
+    for c in r.get('ls_info_plist_copies', []):   # lab 2 L2-LS-0019: checked Info.plist copies (composed runtime on another mount)
+        q, m = root / c['relative'], (root / c['relative']).lstat()
+        assert stat.S_ISREG(m.st_mode) and m.st_size == c['size'] and _file_sha(q) == c['sha256'], 'scanner Info.plist copy changed'
+    expected |= {x['relative'] for x in r.get('ls_info_plist_copies', [])}
+    directories = _ancestor_directories(expected)
     actual = inventory(root)
-    assert set(actual) == expected | directories, 'resource view inventory changed'
+    for copy in r.get('addition_copies', []):
+        destination = root / copy['relative']
+        assert actual[copy['relative']] == 0o100000 | copy.get('mode', 0o444), 'runtime addition type or mode changed'
+        assert sha(destination) == copy['sha256'], 'runtime addition bytes changed'
+        assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / copy['relative'], 'runtime addition escaped the view'
+    assert set(actual) == expected | directories, 'resource view inventory changed: missing %s extra %s' % (
+        sorted((expected | directories) - set(actual))[:4], sorted(set(actual) - (expected | directories))[:4])
     assert all(actual[p] == mode for p, mode in tui_inventory.items()), 'TextInputUI view inventory changed'
     for directory in directories:
         assert actual[directory] == 0o40700, 'resource view branch type or mode changed'
@@ -626,10 +1266,14 @@ def after(r):
             assert destination.resolve(strict=True) == Path(r['view_root_resolved']) / relative, 'ICU copy escaped the view'
     for link in r['symlinks']:
         p = root / link['relative']
+        if link.get('escape'):   # lab 2 C14
+            assert p.is_symlink() and os.readlink(p) == link['target'] == DARLING_HOST_ROOT + link['resolved']
+            assert _within(link['source'], str(base)) and os.path.lexists(link['resolved'])
+            continue
         assert p.is_symlink() and os.readlink(p) == link['target']
-        assert str(p.resolve(strict=True)) == link['resolved']
-        assert Path(link['source']).is_relative_to(base)
-        assert link['target'] == os.path.relpath(link['source'], p.parent)
+        assert _resolved(p) == link['resolved']
+        assert _within(link['source'], str(base))
+        assert link['target'] == _link_target(link['source'], p.parent, relative_parents)
     if glyph or tui_inventory:
         for image in r['image_copies']:
             relative = image['relative']

@@ -9,6 +9,13 @@
 #include <unistd.h>
 #import "hid_rule_inspector.inc"
 #import "hid_rule_registration.inc"
+#if CV_HID_TOLERANT
+#include <stdio.h>
+/* lab 3 0177c: bounded stderr log of tolerant HID decisions (the JSON evidence rows are capped per component). */
+static unsigned cv_tolerant_log_count;
+#define CV_TOL_LOG(...) do { if (__atomic_fetch_add(&cv_tolerant_log_count, 1, __ATOMIC_RELAXED) < 256) { \
+    fprintf(stderr, "frostline-hid-tolerant " __VA_ARGS__); fputc('\n', stderr); } } while (0)
+#endif
 
 @class BKSHIDEventDeliveryRuleChangeTransaction, _BKSHIDEventDeferringRuleIdentity;
 @class BKSHIDEventDescriptor, BKSHIDEventSenderDescriptor, BKSHIDEventKeyCommand;
@@ -207,8 +214,13 @@ static NSData *peerAudit(id connection) {
            !signature(c,@selector(setInterruptionHandler:),"v24@0:8@?16") ||
            !signature(c,@selector(setInvalidationHandler:),"v24@0:8@?16"))return;
         [c setInterface:interface];[c setInterfaceTarget:self];[c setQueue:queue];
+#if CV_HID_TOLERANT
+        [c setInterruptionHandler:^(id ignored){(void)ignored;CV_TOL_LOG("manager-peer-interrupted");[weakSelf close];}];
+        [c setInvalidationHandler:^(id ignored){(void)ignored;CV_TOL_LOG("manager-peer-invalidated");[weakSelf close];}];configured=YES;
+#else
         [c setInterruptionHandler:^(id ignored){(void)ignored;[weakSelf close];}];
         [c setInvalidationHandler:^(id ignored){(void)ignored;[weakSelf close];}];configured=YES;
+#endif
     }];
     uint64_t after=0;e=_in.read_live_lease(_in.owner,&child,&after);
     if(!configured || e || after!=generation){[self close];return e?:ESTALE;}
@@ -330,6 +342,10 @@ static NSData *peerAudit(id connection) {
     return 0;
 }
 - (oneway void)submitRuleChanges:(BKSHIDEventDeliveryRuleChangeTransaction *)transaction {
+#if CV_HID_TOLERANT
+    if(!_in.copy_host_binding){[self record:@{@"event":@"hid-tolerant-submit-dropped",@"errno":@(ENOTSUP),
+        @"connection_kept":@YES}];return;}
+#endif
     if(!_in.copy_host_binding){[self refuse:_cmd argument:transaction];return;} /* Oneway: no reply exists. */
     NSString *stage=nil;int e;
     @try{e=[self registerDeferringCategory:transaction stage:&stage];}
@@ -337,8 +353,36 @@ static NSData *peerAudit(id connection) {
     if(!e)return; /* Pending only; the genuine oneway submit has no acknowledgement. */
     [self record:@{@"event":@"hid-deferring-registration-refused",@"stage":stage?:@"unknown",@"errno":@(e),
         @"partial_replacement":@NO}];
+#if CV_HID_TOLERANT
+    /* lab 3 0177: backboardd never drops a client for a rule submission it cannot
+     * apply. The submit is oneway (no reply exists), so the tolerant Manager
+     * leaves this transaction unapplied and keeps the connection: invalidating it
+     * makes BackBoardServices call exit() (BKS +0x5b188). */
+    [self record:@{@"event":@"hid-tolerant-submit-dropped",@"errno":@(e),@"connection_kept":@YES}];
+    CV_TOL_LOG("manager-submit-dropped errno=%d stage=%s", e, stage.UTF8String ?: "-");
+#else
     [self refuse:_cmd argument:transaction];
+#endif
 }
+#if CV_HID_TOLERANT
+/* lab 3 0177: diagnostic description queries answer an empty description and
+ * keep the connection (backboardd answers them; an exception or invalidation is fatal to BKS). */
+- (NSString *)tolerantQuery:(SEL)sel {
+    [self record:@{@"event":@"hid-tolerant-query-empty",@"selector":NSStringFromSelector(sel),@"connection_kept":@YES}];
+    return @"";
+}
+- (NSString *)deliveryGraphDescription {return [self tolerantQuery:_cmd];}
+- (NSString *)deliveryChainsDescription {return [self tolerantQuery:_cmd];}
+- (NSString *)connectionDescriptionForDeferringRuleIdentity:(_BKSHIDEventDeferringRuleIdentity *)identity {
+    (void)identity;return [self tolerantQuery:_cmd];
+}
+- (NSString *)resolutionDescriptionForEventDescriptor:(BKSHIDEventDescriptor *)event senderDescriptor:(BKSHIDEventSenderDescriptor *)sender {
+    (void)event;(void)sender;return [self tolerantQuery:_cmd];
+}
+- (NSString *)resolutionDescriptionForKeyCommand:(BKSHIDEventKeyCommand *)command senderDescriptor:(BKSHIDEventSenderDescriptor *)sender {
+    (void)command;(void)sender;return [self tolerantQuery:_cmd];
+}
+#else
 - (NSException *)queryRefusal:(SEL)sel argument:(id)arg {
     [self refuse:sel argument:arg];
     return [NSException exceptionWithName:@"CVHIDDeliveryUnsupportedSemanticOperation"
@@ -355,12 +399,20 @@ static NSData *peerAudit(id connection) {
 - (NSString *)resolutionDescriptionForKeyCommand:(BKSHIDEventKeyCommand *)command senderDescriptor:(BKSHIDEventSenderDescriptor *)sender {
     (void)sender;@throw [self queryRefusal:_cmd argument:command];
 }
+#endif
 - (void)close {
     id connection;NSUInteger retired;
     @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;
         _policyObservations=nil;_policyObservationAudit=nil;_policyObservationGeneration=0;
         retired=_pendingDeferringRecords.count;_pendingDeferringRules=nil;_pendingDeferringRecords=nil;}
-    _in.retire_admission(_in.owner);[connection invalidate];
+#if CV_HID_TOLERANT
+    /* lab 3 0177c: the bootstrap name stays admitted, so later BKS connections reach the listener (inert) instead of a
+     * failed lookup, which BKS also treats as fatal. */
+    CV_TOL_LOG("manager-close had_connection=%d pending=%lu", connection!=nil, (unsigned long)retired);
+#else
+    _in.retire_admission(_in.owner);
+#endif
+    [connection invalidate];
     [self record:@{@"event":@"hid-admission-retired",@"semantic_reply_sent":@NO,
         @"pending_deferring_rules_retired":@(retired)}];
 }

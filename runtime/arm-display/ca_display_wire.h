@@ -47,7 +47,7 @@
 #define CA_DISPLAY_KEY_DEVICE_NAME "kCADisplayDeviceName"
 #define CA_DISPLAY_KEY_ID "kCADisplayId"
 /* Metadata of this provider's actual single software display: one allocated
- * 320x640 framebuffer. Stable provider-owned id; no hardware, parity or UI
+ * framebuffer (screen_geometry.h). Stable provider-owned id; no hardware, parity or UI
  * qualification is implied. */
 #define CA_DISPLAY_NAME "LCD"
 #define CA_DISPLAY_DEVICE_NAME "primary"

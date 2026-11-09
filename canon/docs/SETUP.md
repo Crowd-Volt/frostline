@@ -1,0 +1,129 @@
+# frostline setup: the genuine iOS runtime on Linux (canon4.8)
+
+`frostline setup` gets the real iOS 26.5 (23F77) simulator runtime onto a Linux machine. It downloads it from Apple
+anonymously, decrypts and extracts it, verifies every file, and seals it as Frostline's runtime base layer. No Mac, no
+Apple ID and no root are needed. The tool is `stack/tools/frostline_setup.py` (harness H10); `frostline setup ...` runs it.
+
+```sh
+frostline setup                 # download + verify + seal into ~/.cache/frostline (about 10-15 min, 28-39 GB peak)
+frostline setup --status        # what is installed / in progress
+frostline setup --verify [--deep]   # re-check the sealed layer (metadata; --deep rehashes all 524,052 files)
+frostline setup --import-from DIR   # use a runtime you already have (Xcode / Mac export), no download
+frostline setup --list          # pinned builds
+```
+
+Every claim below is marked MEASURED (main lab, arm64, 2026-11-05) or INFERRED.
+
+## What it does
+
+| step | how | MEASURED (main lab, 23F77 arm64) |
+|---|---|---|
+| 1. resolve | Anonymous `POST https://gdmf.apple.com/v2/assets` (AssetType `com.apple.MobileAsset.iOSSimulatorRuntime`, audience `02d8e57e-…`, `RequestedBuild` from the pinned table). The TLS chain is checked against Apple's root CA (vendored, pinned sha256 `b0b1730e…`); Linux trust stores lack it. The record must match the pin: build, arch, `_DownloadSize` 8,522,825,728 and `_Measurement-SHA256` = the pinned archive sha256. | the record's measurement equals the pin |
+| 2. download | Single-stream HTTPS from `updates.cdn-apple.com` into `archive.aar.part`, with `Range` + `If-Range` (ETag) resume, strict `Content-Range` checks, retries with backoff, and re-resolving the URL on 403/404/410. SHA-256 is computed while streaming; on resume the existing prefix is re-hashed first. The archive must equal the pin `a0872c9d…`. | 8.52 GB in ~40 s (~200-250 MB/s); killed at 3.44 GB and resumed: 5.08 GB more in 47.8 s, sha OK |
+| 3. decrypt | Vendored `ipsw fw aea` (bounded memory: 32 MiB segment budget). The anonymous `ArchiveDecryptionKey` lives only in memory and in a mode-0600 config file inside a mode-0700 dir, deleted in `finally`; never argv, env or logs (the log is scanned, and the key would be redacted). | 46.9 s, ipsw max RSS 377 MB, key file removed, key never in the log |
+| 4. unpack | Built-in streaming AppleArchive/PBZX reader (AA01 → LZMA blocks, ≤ 2×jobs blocks of ≤ 64 MiB in flight); writes only the pinned DMG member `AssetData/Restore/094-56039-099.dmg` (8,494,282,293 bytes). The encrypted archive is deleted after decrypt (`--keep-archive` keeps it); the decrypted AA01 after unpack. | 82.7 s, RSS 435 MB |
+| 5. extract | Vendored 7-Zip 23.01 (`7zzs`, static) extracts only `…/iOS 26.5.simruntime/Contents/Resources/RuntimeRoot/*` from the LZFSE DMG's APFS volume; no FUSE, no mount. Then the DMG is deleted. | 286 s; 7-Zip max RSS 1.1 GB |
+| 6. repair | 7-Zip refuses 4 relative links it deems "dangerous" and rewrites 178 absolute links as `<output dir>/target`. Both are restored to Apple's exact link text from the pinned manifest (structured metadata, not parsed warnings). | 4 restored, 178 un-prefixed |
+| 7. verify | Every entry against the pinned full manifest `0bd90aa9…` (non-Apple metadata: path, type, size, sha256, link text, exec bit): missing/extra/type/size/sha256/link mismatches must all be 0. SystemVersion must say 26.5/23F77, key binaries (Foundation, UIKitCore, libSystem, dyld_sim) must be arm64 Mach-O, and the census must show no non-arm64 thin or fat-without-arm64 binaries. | 727,770 entries (524,052 files, 317 symlinks, 203,401 dirs, 16,907,322,654 bytes), all 524,052 sha256 equal, 0 mismatches; Mach-O 5,311 thin arm64 + 3 fat-with-arm64, 0 other; 112 s |
+| 8. seal | lab 2's `base_layer.py make` (P76 format): read-only tree (dirs 0555, files 0444/0555), `inventory.jsonl.xz`, `receipt.json` with a stat digest. The receipt's sha256 is the pin the recipe records. | `complete: true`; 196 s |
+| 9. publish | Atomic `rename` of the staging dir into `runtimes/<key>/` + `runtimes/<key>.setup.json` (provenance, no key) + logs; `work/` removed. | run 2 receipt `8c6c2498…` |
+
+Total (MEASURED): run 1 about 11.6 + 5.0 min (it stopped once at verify, fixed and resumed); run 2 13.6 min with the
+download interrupted on purpose and resumed, while another 17 GB job ran beside it. Peak cache disk was 27.4 GB
+allocated (external `du` sampler every 2 s) and `/` never went below 183 GB free. The setup process's max RSS was 3.66 GB
+(manifest + inventory in memory during verify/seal).
+
+## Requirements
+
+- Linux arm64 or x86_64, Python ≥ 3.10 (stdlib only), GNU `find`, outbound HTTPS to `gdmf.apple.com`,
+  `updates.cdn-apple.com`, `github.com` and `www.7-zip.org` (the last two only when the tools are not vendored).
+- Disk: about 40 GB free during setup (peaks MEASURED: 27.4 GB main lab, 27.9 GB fresh VM, 38.5 GB lab 4), then 17 GB for the runtime. Each stage checks free space
+  first and refuses to leave less than `--min-free-gb` (default 10; the lab uses 50).
+- Memory: about 4 GB (3.66 GB MEASURED).
+
+## Pinned tools (`stack/setup/tools.json`)
+
+Each tool is the upstream release artefact. Both the archive's sha256 and the binary's sha256 are checked before every use.
+`frostline setup --fetch-tools` fetches and verifies them into the cache; a kit ships them in `stack/setup/vendor/`
+(`--tools-dir`).
+
+| tool | version | linux-arm64 binary sha256 | linux-amd64 binary sha256 | use |
+|---|---|---|---|---|
+| ipsw (blacktop, MIT) | 3.1.742, commit 9d9a57ce | `4448d8d7…` (static) | `d8b74ce1…` (static) | AEA decryption only |
+| 7-Zip (LGPL) | 23.01 `7zzs` | `68e7b4df…` (static) | `b81c37ac…` (static) | DMG + APFS extraction |
+| Apple Inc. Root CA | `AppleIncRootCertificate.cer` | sha256 `b0b1730e…` | | trust anchor for gdmf only |
+
+The pinned manifest `stack/setup/manifests/ios-26.5-23F77-arm64.manifest.jsonl.xz` holds Apple's file metadata and
+hashes, not Apple binaries. Frostline hosts no Apple runtime, archive or key.
+
+## Cache layout
+
+`$FROSTLINE_CACHE`, else on an installed kit `$FROSTLINE_STATE/cache` (default `/var/lib/frostline/cache`; the only location the installed docs use), else `$XDG_CACHE_HOME/frostline`, else `~/.cache/frostline`; or `--cache-dir`. canon4.10: after sealing, an installed kit derives its launch inputs from the layer (`frostline setup --derive`, `--xctest-platform DIR`; QUICKSTART.md). One `flock` per cache.
+
+```
+runtimes/ios-26.5-23F77-arm64/{RuntimeRoot/, inventory.jsonl.xz, receipt.json}   sealed base layer (read-only)
+runtimes/ios-26.5-23F77-arm64.setup.json                                          provenance, receipt sha256, timings, checks
+runtimes/ios-26.5-23F77-arm64.setup-logs/{decrypt,extract}.log                    capped tool logs
+tools/<tool>-<version>-<platform>/                                                fetched tools
+work/ios-26.5-23F77-arm64/                                                        only while running (resume state)
+```
+
+Resume is per stage: `work/<key>/state.json` records `download → decrypt → unpack → extract → verify`, and rerunning
+`frostline setup` continues from the last completed stage. An already published runtime is re-verified and reused
+unless you pass `--force`.
+
+## Using an existing runtime (`--import-from`)
+
+The source can be a `RuntimeRoot`, an `iOS 26.5.simruntime` bundle, a directory containing one, or a `.dmg` exported by
+Xcode. On a Mac, `xcodebuild -downloadPlatform iOS -buildVersion 23F77 -architectureVariant arm64 -exportPath DIR`
+produces one (INFERRED; check `xcodebuild -help` on that Mac). The tree is copied (`cp -a --reflink=auto`) and goes
+through the same repair, verify and seal steps. Empty manifest directories missing from the source are created; they
+carry no content.
+
+MEASURED: importing the Mac-copied runtime (`/home/user/work/ios-linux-lab/runtime-full-23F77/RuntimeRoot`) took
+13.7 min under contention. It created 30 empty directories the Mac's delta copy had omitted (including `private/var`,
+unreadable on the Mac), all 524,052 files matched, and the receipt was `b778243f…`.
+
+## Downloaded vs the Mac-copied runtime (MEASURED)
+
+`valtools/c48/compare_runtime.py` compared setup run 1 with `runtime-full-23F77`:
+
+- 524,052 files, 317 symlinks and 16,907,322,654 bytes on both sides;
+- 0 type, size, symlink-text or exec-bit differences;
+- all 3,005 sampled sha256 equal (seed 48, including SystemVersion `9c44df04…`, dyld_sim, libSystem, Foundation and UIKitCore);
+- the only difference: 30 empty directories present only in the download (in the manifest; the Mac copy omitted them).
+
+Setup's own verify also matched all 524,052 files against the pinned manifest.
+
+## Using it in canon
+
+`stack/runtime-base.json` names the layer (`{"path": …/runtimes/ios-26.5-23F77-arm64, "setup": ….setup.json}`).
+`seal.py seal` records it as `runtime_base` in the recipe: receipt pin, build, counts, inventory sha256, stat digest
+and the setup provenance sha256. `launch.py` passes `--runtime-base-layer` by default for `frostline up --app`
+launches and for DemoApp only with `--variant rtbase`. DemoApp needs nothing from the layer and its frames are the same with
+it (MEASURED), so it skips the layer's ~20 s launch cost by default. `nortbase` turns the layer off.
+
+The resource view (P76, lab 2) never serves the layer's `private/var` (P79): that is the simulator's per-device data
+area. A launch-time cache (P80, `/run/ios-linux-lab-1000/tmp/frostline-canon3-layercache`, variant `nolc` turns it off)
+keys lab 2's full verify and the view plan by a metadata fingerprint of every layer entry.
+
+## Adding a build
+
+Add a row to `BUILDS` in `frostline_setup.py` with:
+
+- platform, version, build and arch;
+- the DVT identifier, the asset type and the audience;
+- the archive bytes and sha256 (equal to the Pallas `_Measurement-SHA256`);
+- the DMG member and its bytes;
+- the volume's `RuntimeRoot` path;
+- the Mach-O cpu type.
+
+Then add the build's full manifest (made once from a verified tree, for example a first `--import-from`) to
+`stack/setup/manifests/` with its decompressed sha256, and the matching `FULL_MANIFEST` pin in `base_layer.py` (lab 2
+pins one manifest today). INFERRED: the x86_64+arm64 23F77 variant (10.6 GB) needs only a new row and its manifest.
+
+## Licensing (INFERRED)
+
+Anonymous access is not a license grant. Apple's Xcode and SDK agreement limits simulator use to Apple-branded
+hardware. Each user downloads their own copy; Frostline ships no Apple files or keys. Legal review is pending (setup
+spike REPORT).

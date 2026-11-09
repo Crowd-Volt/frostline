@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 012/110] D12: darlingserver cancel stale wait timer
+
+What: dtape_wait_timer_cancel_locked(): cancel a pending wait timer as XNU thread_unblock() does, so a timer callback already dequeued only drops the count and never touches a later wait.
+
+Why: A stale wait-timer expiry woke a later, unrelated wait. NOTE: lab 3's core-sbx2..6 darlingserver was built from h84 thread.c without this fix; canon3 carries it; lab 3's terminate change (pending D91, superseded) was merged on top of it.
+
+Evidence: lab2 waitfix receipt (core-v1 "canonical candidate"); carried in every core-sbx launch on labs 2 and main
+Origin: lab 2 (waitfix stale-timer.patch 3c8bb4d1; core-v1/core-sbx darlingserver)
+Canon3-Id: D12
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/thread.c      | 33 +++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 4f6a2d8..8235161 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -56,6 +56,23 @@ kern_return_t thread_get_state(thread_t thread, int flavor, thread_state_t state
+ 
+ thread_t current_thread(void);
+ 
++/*
++ * Caller holds the XNU thread lock.
++ *
++ * Cancel a pending wait timer, exactly as upstream XNU's thread_unblock() does.
++ * If the timer callback has already been dequeued (timer_call_cancel() returns
++ * FALSE), wait_timer_active stays raised and wait_timer_is_set is now FALSE, so
++ * thread_timer_expire() only drops the count and does not touch a later wait.
++ */
++static void dtape_wait_timer_cancel_locked(thread_t thread) {
++	if (thread->wait_timer_is_set) {
++		thread->wait_timer_is_set = FALSE;
++		if (timer_call_cancel(&thread->wait_timer)) {
++			thread->wait_timer_active--;
++		}
++	}
++}
++
+ dtape_thread_t* dtape_thread_create(dtape_task_t* task, uint64_t nsid, void* context) {
+ 	dtape_thread_t* thread = malloc(sizeof(dtape_thread_t));
+ 	if (!thread) {
+@@ -604,6 +621,15 @@ wait_result_t thread_block(thread_continue_t continuation) {
+ boolean_t thread_unblock(thread_t xthread, wait_result_t wresult) {
+ 	dtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);
+ 	thread->xnu_thread.wait_result = wresult;
++	/*
++	 * Upstream thread_unblock(): cancel the wait timer and leave the wait state.
++	 * Without this, a deadline armed for this (already satisfied) wait stays
++	 * queued and later delivers THREAD_TIMED_OUT to whatever wait the thread is
++	 * in by then, including an untimed semaphore_wait() (kr=49 ->
++	 * "Failed to lower up-count of duct-taped XNU semaphore").
++	 */
++	dtape_wait_timer_cancel_locked(xthread);
++	xthread->state = (xthread->state & ~(TH_WAIT | TH_UNINT)) | TH_RUN;
+ 	dtape_hooks->thread_resume(thread->context);
+ 	return TRUE;
+ };
+@@ -615,6 +641,13 @@ kern_return_t thread_go(thread_t thread, wait_result_t wresult, waitq_options_t
+ 
+ wait_result_t thread_mark_wait_locked(thread_t thread, wait_interrupt_t interruptible_orig) {
+ 	dtape_stub_safe();
++	/*
++	 * Some paths leave a wait without thread_unblock() (dtape_thread_entering,
++	 * dtape_thread_sigexc_enter, dtape_thread_dying). A new wait must never
++	 * inherit a deadline armed for an earlier one; waitq_assert_wait64_locked()
++	 * arms a fresh timer after this when the new wait has a deadline.
++	 */
++	dtape_wait_timer_cancel_locked(thread);
+ 	thread->state = TH_WAIT;
+ 	thread->wait_result = THREAD_WAITING;
+ 	thread->block_hint = thread->pending_block_hint;

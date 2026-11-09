@@ -1,0 +1,910 @@
+/* Frostline CPU Liquid Glass (glass-parity phase B). See glass_cpu.h and glass-parity/spec.md §4.
+ *
+ * Per shape group, per frame:
+ *  1 capture   region = union bbox grown by m = 0.2h, clipped; sharp copy + 2x2 box downsample (0.5 px/pt)
+ *  2 blur      3-pass running-sum box blur on the downsample (float32x4 per pixel; NEON on arm64)
+ *  3 lens      SDF (capsule union) + outward normal tables cached per geometry; inner refraction over the
+ *              0.25h band, outer refraction over 0.125h; bilinear sampling of blurred / sharp backdrop
+ *  4 face      lab 2 glass phase N: the app's own glassBackground inputs (saturation, levels on the luma, fill colour), adapted
+ *              to the backdrop luma (§3.3: 1/31 quantized, re-measured every 250 ms, eased over 250 ms); fg_material
+ *  5 tint      drawn by glass_ca.c from the group's own tint matrix (fg_tint_over)
+ *  6 rim       two diagonal specular lobes (upper-left, lower-right on screen) + thin backdrop-coloured rim
+ *  7 shadow    SDR 0.08, offset (0, 8 pt down), gaussian radius 24
+ *  8 reuse     64-bit hash of the captured backdrop + face state; unchanged -> copy the cached tile
+ */
+#include "glass_cpu.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
+static double fg_ms(void) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+}
+
+void fg_default_tuning(fg_tuning *t) {
+    /* Geometry (lens, rim, shadow): calibrated in phase B (lab 2, 2026-11-04) against the iOS 26.5 references; generic per shape.
+     * Shadow stays at the MEASURED inputSDRShadowOpacity (0.08). */
+    t->blur_sigma_pt = 0.f;    /* unused since phase N (the blur comes from the material's BlurRadius, pm_sig0/pm_sigk) */
+    t->inner_scale = 1.5f;     /* x (0.8h * 0.3), in proportion to inputRefractionOpacity / 0.3 */
+    t->lens_exp = 1.0f;        /* linear falloff over the 0.25h band (spec start: quadratic) */
+    t->outer_scale = 0.5f;     /* x (0.2h * 0.3) */
+    t->rim_intensity = 0.20f;
+    t->rim_band_pt = 1.5f;
+    t->rim_color_mix = 0.60f;
+    t->shadow_opacity = 0.08f;
+    t->sharp_band_pt = 2.0f;   /* blur-opacity ramp: last 2 pt inside the edge mix 50/50 sharp/blurred */
+    t->bgra = 1.f; t->half_res = 1.f; t->half_band_pt = 6.f;
+    t->tint_on = 1.f; t->smooth_on = 1.f; t->smooth_scale = 1.f;
+    t->morph_match = 1.f; t->devout_on = 1.f; t->smooth_lattice = 1.f;
+    /* lab 2 glass phase N: the one material model (see fg_tuning). The dark adaptation is the spec 3.3 luma model MEASURED on the
+     * genuine UIKit in the iOS 26.5 sim (14 glassBackground instances: white = 0.45 + L, black = max(0.10, white - 0.60),
+     * fill = 0.25 + 5/14 L, L <= 0.45), written relative to the app's own inputs. The rest is fit to the parity probe (phase N). */
+    /* Fit (Nelder-Mead, offline on 55 DisplayHost backdrop dumps vs the sim, median |diff| inside the glass; light 27 elements 14.0 -> 8.7,
+     * dark 28 elements 14.1 -> 10.1 against the phase M renderer on the same dumps). Dark-range face: relative adaptation (0.87 of the
+     * way to the app's own level), the light-range face: a cap on black and a floor on the fill alpha. */
+    t->pm_sig0 = 0.f; t->pm_sigk = 2.754f; t->pm_sigk_l = 4.124f; t->pm_sigk_n = 3.f;
+    t->pm_chan = 0.016f; t->pm_chan_l = 0.725f; t->pm_chan_n = 1.f; t->pm_mk = 0.f; t->pm_mk_l = 0.f;
+    t->ad_lmax = 0.411f; t->ad_rel = 0.8665f; t->ad_w0 = 0.517f; t->ad_w = 1.212f; t->ad_span = 0.591f; t->ad_f0 = 0.272f; t->ad_f = 0.771f;
+    t->native_highlight = 1.f;
+    t->native_face = 0.f;   /* Diagnostic only: affine chroma has not passed the device no-regression gate. */
+    t->ch_cap = 2.f;   /* lab 2 glass phase P (see fg_tuning): the largest gain the parity probe keeps (fit cases: 0.00 change at 2, +0.24 mean at 1) */
+    t->ad_lmax_l = 1.f; t->ad_rel_l = 0.f; t->ad_lb0 = 0.485f; t->ad_bl = 0.106f; t->ad_lf0 = -0.052f; t->ad_fl = 0.780f;
+}
+
+/* lab 2 glass phase N: the face levels and fill of one material at backdrop luma L (see fg_tuning ad_*). Without the app's inputs
+ * (pm = 0) the default is the regular glass of the scene's appearance as UIKit sets it (MEASURED, parity probe P lines): dark
+ * black 0.1 / white 0.45 / black fill 0.25, light 0.85 / 1.03 / white fill 0.25; the fill is off for the fill-less bar material. */
+void fg_material(const fg_shape *s, const fg_tuning *t, float L, float *black, float *white, float fill[4]) {
+    float b, w, f[4];
+    if (s->pm) { b = s->pm_black; w = s->pm_white; memcpy(f, s->pm_fill, sizeof(f)); }
+    else if (s->style == 1) { b = 0.85f; w = 1.03f; f[0] = f[1] = f[2] = 1.f; f[3] = s->fill_alpha > 0 ? 0.25f : 0.f; }
+    else { b = 0.10f; w = 0.45f; f[0] = f[1] = f[2] = 0.f; f[3] = s->fill_alpha > 0 ? 0.25f : 0.f; }
+    float La = L < 0 ? 0 : L > t->ad_lmax ? t->ad_lmax : L;
+    if (w < 0.75f) {   /* dark-range face */
+        float wa = t->ad_rel * w + (1.f - t->ad_rel) * t->ad_w0 + t->ad_w * La; if (wa > w) w = wa;
+        float bb = w - t->ad_span; if (bb > b) b = bb;
+        float fa = t->ad_rel * f[3] + (1.f - t->ad_rel) * t->ad_f0 + t->ad_f * La; if (f[3] > 0.001f && fa > f[3]) f[3] = fa;
+    } else if (b > 0.4f) {   /* light-range face */
+        La = L < 0 ? 0 : L > t->ad_lmax_l ? t->ad_lmax_l : L;
+        float ba = t->ad_rel_l * b + (1.f - t->ad_rel_l) * t->ad_lb0 - t->ad_bl * La; if (ba < b) b = ba < 0 ? 0 : ba;
+        float fa = t->ad_rel_l * f[3] + (1.f - t->ad_rel_l) * t->ad_lf0 + t->ad_fl * La; if (f[3] > 0.001f && fa > f[3]) f[3] = fa;
+    }
+    if (f[3] > 1) f[3] = 1;
+    *black = b; *white = w; memcpy(fill, f, sizeof(f));
+}
+
+/* capsule (rounded rect, r = half the short side) signed distance and outward normal */
+static inline float fg_capsule(float px, float py, float x, float y, float w, float h, float *nx, float *ny) {
+    float hw = w * 0.5f, hh = h * 0.5f, r = hw < hh ? hw : hh;
+    float cx = x + hw, cy = y + hh;
+    float dx = px - cx, dy = py - cy;
+    float ax = fabsf(dx) - (hw - r), ay = fabsf(dy) - (hh - r);
+    float sx = dx < 0 ? -1.f : 1.f, sy = dy < 0 ? -1.f : 1.f;
+    if (ax > 0 && ay > 0) {
+        float l = sqrtf(ax * ax + ay * ay);
+        *nx = sx * ax / l; *ny = sy * ay / l;
+        return l - r;
+    }
+    if (ax > ay) { *nx = sx; *ny = 0; } else { *nx = 0; *ny = sy; }
+    float m = ax > ay ? ax : ay;
+    return (ax > 0 ? ax : (ay > 0 ? ay : m)) - r;
+}
+
+/* lab 2 phase I: rounded rectangle with per-corner radius (corner mask) and circular or continuous corners.
+ * Continuous (CALayer cornerCurve "continuous"): UIKit's smooth corner leaves the straight edge 1.5287 r before the
+ * corner and meets the 45 degree point 0.2915 r in from each edge (UIBezierPath continuous corner, as published by
+ * PaintCode; a circular corner: 0.2929 r). Drawn as the p-norm corner |u|^p + |v|^p = R^p with R = 1.5287 r and
+ * p = 3.276, which passes through that 45 degree point; its distance is the p-norm excess over the gradient length
+ * (exact on the edges, within 2 % of R elsewhere in the corner). If 1.5287 r does not fit (r near half the short side,
+ * a capsule) the corner is circular, as UIKit draws it. */
+#define FG_CONT_K 1.52866483f
+#define FG_CONT_P 3.276f
+static inline float fg_rrect(float px, float py, float x, float y, float w, float h, const float rad[4], int cont,
+                             float *nx, float *ny) {
+    float hw = w * 0.5f, hh = h * 0.5f, m = hw < hh ? hw : hh;
+    float cx = x + hw, cy = y + hh, dx = px - cx, dy = py - cy;
+    float sx = dx < 0 ? -1.f : 1.f, sy = dy < 0 ? -1.f : 1.f;
+    float r = rad[(dy < 0 ? 0 : 2) + (dx < 0 ? 0 : 1)];   /* this quadrant's corner */
+    if (r < 0) r = 0;
+    if (r > m) r = m;
+    float R = r; int pn = 0;
+    if (cont && r > 0 && r * FG_CONT_K <= m) { R = r * FG_CONT_K; pn = 1; }
+    float ax = fabsf(dx) - (hw - R), ay = fabsf(dy) - (hh - R);
+    if (ax > 0 && ay > 0 && R > 0) {
+        if (!pn) {
+            float l = sqrtf(ax * ax + ay * ay);
+            *nx = sx * ax / l; *ny = sy * ay / l;
+            return l - R;
+        }
+        float u = ax / R, v = ay / R, up = powf(u, FG_CONT_P), vp = powf(v, FG_CONT_P);
+        float nrm = powf(up + vp, 1.f / FG_CONT_P);           /* |(u,v)|_p */
+        float gx = powf(u / nrm, FG_CONT_P - 1.f), gy = powf(v / nrm, FG_CONT_P - 1.f), gl = sqrtf(gx * gx + gy * gy);
+        *nx = sx * gx / gl; *ny = sy * gy / gl;
+        return R * (nrm - 1.f) / gl;
+    }
+    if (ax > ay) { *nx = sx; *ny = 0; } else { *nx = 0; *ny = sy; }
+    float mm = ax > ay ? ax : ay;
+    if (ax > 0) return ax - R;
+    if (ay > 0) return ay - R;
+    return mm - R;
+}
+
+float fg_shape_sdf(const fg_shape *s, int i, float px, float py, float *nx, float *ny) {
+    if (s->cr[i][0] > 0 || s->cr[i][1] > 0 || s->cr[i][2] > 0 || s->cr[i][3] > 0)
+        return fg_rrect(px, py, s->x[i], s->y[i], s->w[i], s->h[i], s->cr[i], s->ccont[i], nx, ny);
+    return fg_capsule(px, py, s->x[i], s->y[i], s->w[i], s->h[i], nx, ny);
+}
+
+static inline void fg_put(uint8_t *p, const float *o, int ri, int bi);
+static int fg_sdf_i;   /* index of the nearest shape of the last fg_sdf call */
+static float fg_sdf(const fg_shape *s, float px, float py, float *nx, float *ny) {
+    float best = 1e9f, bnx = 0, bny = 1; fg_sdf_i = 0;
+    if (s->smooth > 0.5f && s->n > 1) {
+        /* lab 2 glass phase M: GlassEffectContainer's merge, the polynomial smooth minimum of the shape SDFs over k = smoothness
+         * (d = mix(b, a, h) - k h (1 - h), h = clamp(1/2 + (b - a) / 2k)); the normal is the same blend of the two normals. */
+        float k = s->smooth, bd = 1e9f;
+        for (int i = 0; i < s->n; i++) {
+            float tx, ty, d = fg_shape_sdf(s, i, px, py, &tx, &ty);
+            if (d < bd) { bd = d; fg_sdf_i = i; }
+            if (i == 0) { best = d; bnx = tx; bny = ty; continue; }
+            float hh = 0.5f + 0.5f * (best - d) / k; hh = hh < 0 ? 0 : hh > 1 ? 1 : hh;
+            best = best * (1 - hh) + d * hh - k * hh * (1 - hh);
+            bnx = bnx * (1 - hh) + tx * hh; bny = bny * (1 - hh) + ty * hh;
+            float l = sqrtf(bnx * bnx + bny * bny); if (l > 1e-6f) { bnx /= l; bny /= l; } else { bnx = tx; bny = ty; }
+        }
+        *nx = bnx; *ny = bny;
+        return best;
+    }
+    for (int i = 0; i < s->n; i++) {
+        float tx, ty, d = fg_shape_sdf(s, i, px, py, &tx, &ty);
+        if (d < best) { best = d; bnx = tx; bny = ty; fg_sdf_i = i; }
+    }
+    *nx = bnx; *ny = bny;
+    return best;
+}
+float fg_union_sdf(const fg_shape *s, float px, float py, float *nx, float *ny) { return fg_sdf(s, px, py, nx, ny); }
+
+void fg_tint_over(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh, const fg_shape *s, const float Mt[20], float opacity, fg_stats *stats) {
+    double t0 = fg_ms();
+    if (s->n <= 0 || opacity <= 0.f) return;
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (int i = 0; i < s->n; i++) {
+        bx0 = fminf(bx0, s->x[i]); by0 = fminf(by0, s->y[i]); bx1 = fmaxf(bx1, s->x[i] + s->w[i]); by1 = fmaxf(by1, s->y[i] + s->h[i]);
+    }
+    int rx = (int)floorf(bx0) - 1, ry = (int)floorf(by0) - 1, rx1 = (int)ceilf(bx1) + 1, ry1 = (int)ceilf(by1) + 1;
+    if (rx < dx0) rx = dx0; if (ry < dy0) ry = dy0; if (rx1 > dx0 + dw) rx1 = dx0 + dw; if (ry1 > dy0 + dh) ry1 = dy0 + dh;
+    const int ri = s->bgra ? 2 : 0, bi = s->bgra ? 0 : 2;
+    for (int y = ry; y < ry1; y++) {
+        uint8_t *row = dst + (ptrdiff_t)(y - dy0) * stride + (ptrdiff_t)(rx - dx0) * 4;
+        for (int x = rx; x < rx1; x++, row += 4) {
+            float nx, ny, S = fg_sdf(s, x + 0.5f, y + 0.5f, &nx, &ny);
+            float a = 0.5f - S; if (a <= 0) continue; if (a > 1) a = 1; a *= opacity;
+            float A = row[3] * (1.f / 255); if (A <= 0) continue;
+            float c[3] = {row[ri] / (255.f * A), row[1] / (255.f * A), row[bi] / (255.f * A)}, o[3];   /* un-premultiply */
+            for (int k = 0; k < 3; k++) {
+                float v = Mt[k * 5] * c[0] + Mt[k * 5 + 1] * c[1] + Mt[k * 5 + 2] * c[2] + Mt[k * 5 + 3] * A + Mt[k * 5 + 4];
+                v = v < 0 ? 0 : v > 1 ? 1 : v;
+                o[k] = (c[k] * (1 - a) + v * a) * A;
+            }
+            fg_put(row, o, ri, bi);
+        }
+    }
+    if (stats) stats->shade_ms += fg_ms() - t0;
+}
+
+/* ---- per-geometry tables (SDF, normal), cached in a small global table keyed by geometry ---- */
+/* Per geometry (+ tuning) tables. Everything in the shade loop that depends only on the shape and the tuning is
+ * computed once here: SDF S, normal, sample displacement d (inner lens, edge or outer lens), coverage alpha, the
+ * specular lobe add, the backdrop-coloured ring weight and the shadow multiplier. The per-frame loop then does
+ * only bilinear taps and the face colour math (no transcendental calls). */
+typedef struct { uint32_t key; int w, h; float *S, *nx, *ny, *d, *a, *rim, *ring, *shadow, *round; uint8_t *cls; } fg_geo;
+#define FG_GEO_SLOTS 16
+static fg_geo fg_geos[FG_GEO_SLOTS];
+static unsigned fg_geo_next;
+
+static uint32_t fg_hash32(const void *p, size_t n, uint32_t h) {
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 16777619u; }
+    return h;
+}
+
+static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry, int rw, int rh) {
+    int q[4 + 4 * FG_MAX_SHAPES + 2 + 5 * FG_MAX_SHAPES];
+    q[0] = rx; q[1] = ry; q[2] = rw; q[3] = rh;
+    for (int i = 0; i < FG_MAX_SHAPES; i++) {
+        q[4 + 4 * i] = i < s->n ? (int)lrintf(s->x[i] * 16) : 0; q[5 + 4 * i] = i < s->n ? (int)lrintf(s->y[i] * 16) : 0;
+        q[6 + 4 * i] = i < s->n ? (int)lrintf(s->w[i] * 16) : 0; q[7 + 4 * i] = i < s->n ? (int)lrintf(s->h[i] * 16) : 0;
+    }
+    q[4 + 4 * FG_MAX_SHAPES] = s->y_up; q[5 + 4 * FG_MAX_SHAPES] = s->n;
+    for (int i = 0; i < FG_MAX_SHAPES; i++) {   /* phase I: corner geometry */
+        for (int c = 0; c < 4; c++) q[6 + 4 * FG_MAX_SHAPES + 5 * i + c] = i < s->n ? (int)lrintf(s->cr[i][c] * 16) : 0;
+        q[10 + 4 * FG_MAX_SHAPES + 5 * i] = i < s->n ? s->ccont[i] : 0;
+    }
+    uint32_t key = fg_hash32(q, sizeof(q), fg_hash32(t, sizeof(*t), fg_hash32(&s->hh, sizeof(s->hh), fg_hash32(&s->smooth, sizeof(s->smooth), 2166136261u))));
+    key = fg_hash32(&s->highlight_curvature, sizeof(s->highlight_curvature), key);
+    key = fg_hash32(&s->highlight, sizeof(s->highlight), fg_hash32(s->lights, sizeof(s->lights), key));
+    for (int i = 0; i < FG_GEO_SLOTS; i++) if (fg_geos[i].S && fg_geos[i].key == key && fg_geos[i].w == rw && fg_geos[i].h == rh) return &fg_geos[i];
+    fg_geo *g = &fg_geos[fg_geo_next++ % FG_GEO_SLOTS];
+    free(g->S); free(g->cls);
+    size_t n = (size_t)rw * rh;
+    g->S = malloc(n * 9 * sizeof(float)); g->cls = malloc(n);
+    if (!g->S || !g->cls) { free(g->S); free(g->cls); g->S = NULL; g->cls = NULL; return NULL; }
+    g->nx = g->S + n; g->ny = g->nx + n; g->d = g->ny + n; g->a = g->d + n;
+    g->rim = g->a + n; g->ring = g->rim + n; g->shadow = g->ring + n; g->round = g->shadow + n;
+    g->key = key; g->w = rw; g->h = rh;
+    float off = s->y_up ? -8.f : 8.f; /* shadow 8 pt down on screen */
+    float H = s->hh, band = 0.25f * H, inner = t->inner_scale * 0.8f * H * 0.30f;
+    float oband = 0.125f * H, outer = t->outer_scale * 0.2f * H * 0.30f;
+    const float key_a = 2.35619449f, fill_a = -0.78539816f; /* screen y-up: upper-left, lower-right */
+    float sh2 = 2.f * 12.f * 12.f;
+    /* lab 2 glass phase M (cost of morphs, where these tables are rebuilt every frame): the SDF pass first, so the shadow (the SDF
+     * 8 px up the screen) is read from the table instead of a second evaluation (exact: the same function at a pixel centre) */
+    int ioff = (int)lrintf(off);
+    if (s->smooth > 0.5f && s->n > 1 && t->smooth_lattice >= 0.5f) {
+        /* lab 2 glass phase M (morph cost): a smooth union is smooth, so it is evaluated exactly on the even lattice and wherever
+         * |S| < 3 px (the AA edge, rim and sharp band), and interpolated (S and the normal, bilinear) elsewhere */
+        for (int y = 0; y < rh; y += 2)
+            for (int x = 0; x < rw; x += 2) {
+                size_t i = (size_t)y * rw + x;
+                g->S[i] = fg_sdf(s, rx + x + 0.5f, ry + y + 0.5f, &g->nx[i], &g->ny[i]);
+                g->round[i] = fabsf(s->w[fg_sdf_i] - s->h[fg_sdf_i]) < 1.f ? 1.f : 0.f;
+            }
+        for (int y = 0; y < rh; y++)
+            for (int x = 0; x < rw; x++) {
+                if (!(y & 1) && !(x & 1)) continue;
+                size_t i = (size_t)y * rw + x;
+                int x0 = x & ~1, y0 = y & ~1, x1 = x0 + 2 < rw ? x0 + 2 : x0, y1 = y0 + 2 < rh ? y0 + 2 : y0;
+                size_t a = (size_t)y0 * rw + x0, b = (size_t)y0 * rw + x1, cc = (size_t)y1 * rw + x0, d = (size_t)y1 * rw + x1;
+                float fx = x1 > x0 ? (x - x0) * 0.5f : 0.f, fy = y1 > y0 ? (y - y0) * 0.5f : 0.f;
+                float w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy), w01 = (1 - fx) * fy, w11 = fx * fy;
+                float S = g->S[a] * w00 + g->S[b] * w10 + g->S[cc] * w01 + g->S[d] * w11;
+                if (fabsf(S) < 3.f + 1.5f || fabsf(g->S[a] - g->S[d]) > 6.f) {
+                    g->S[i] = fg_sdf(s, rx + x + 0.5f, ry + y + 0.5f, &g->nx[i], &g->ny[i]);
+                    g->round[i] = fabsf(s->w[fg_sdf_i] - s->h[fg_sdf_i]) < 1.f ? 1.f : 0.f;
+                    continue;
+                }
+                float nx = g->nx[a] * w00 + g->nx[b] * w10 + g->nx[cc] * w01 + g->nx[d] * w11;
+                float ny = g->ny[a] * w00 + g->ny[b] * w10 + g->ny[cc] * w01 + g->ny[d] * w11, l = sqrtf(nx * nx + ny * ny);
+                g->S[i] = S; g->nx[i] = l > 1e-6f ? nx / l : 0.f; g->ny[i] = l > 1e-6f ? ny / l : 1.f; g->round[i] = g->round[a];
+            }
+    } else
+    for (int y = 0; y < rh; y++)
+        for (int x = 0; x < rw; x++) {
+            size_t i = (size_t)y * rw + x;
+            g->S[i] = fg_sdf(s, rx + x + 0.5f, ry + y + 0.5f, &g->nx[i], &g->ny[i]);
+            g->round[i] = s->n > 1 && fabsf(s->w[fg_sdf_i] - s->h[fg_sdf_i]) < 1.f ? 1.f : 0.f;
+        }
+    for (int y = 0; y < rh; y++)
+        for (int x = 0; x < rw; x++) {
+            size_t i = (size_t)y * rw + x;
+            float px = rx + x + 0.5f, py = ry + y + 0.5f, a, b;
+            float S = g->S[i];
+            float d = 0, al = 0, rim = 0, ring = 0, shadow = 1;
+            if (S < 0.5f) {
+                float tt = -S / band; if (tt < 0) tt = 0; if (tt > 1) tt = 1;
+                d = S < 0 ? inner * (t->lens_exp == 1.f ? 1.f - tt : powf(1.f - tt, t->lens_exp)) : inner;
+                al = 0.5f - S; if (al > 1) al = 1; if (al < 0) al = 0;
+                if (s->highlight && t->native_highlight >= 0.5f) {
+                    /* Phase Q: equations decoded from 23F77 QuartzCore's sdf_key_fill_highlight shader.
+                     * Radial curvature and derivative AA, cosine spread, then the amount's rational response.
+                     * Unit-distance gradients make fwidth = |nx| + |ny|. No fitted rim parameters. */
+                    float weights[2] = {0, 0};
+                    float p = -S, fw = fmaxf(fabsf(g->nx[i]) + fabsf(g->ny[i]), 1e-4f);
+                    for (int j = 0; j < 2; j++) {
+                        const fg_highlight *h = &s->lights[j];
+                        float height = h->height * h->height_scale + h->height_offset;
+                        float spread = h->spread * h->spread_scale + h->spread_offset;
+                        if (height <= 0 || spread <= 0 || h->amount <= 0 || p > height + fw * 0.5f) continue;
+                        float ny = s->y_up ? -g->ny[i] : g->ny[i];
+                        float dot = g->nx[i] * cosf(h->angle) - ny * sinf(h->angle), cutoff = cosf(spread);
+                        float angular = fminf(1.f, fmaxf(0.f, (dot - cutoff) / fmaxf(1.f - cutoff, 1e-6f)));
+                        float u = fminf(1.f, fmaxf(0.f, p / height));
+                        float radial = (u < 1.f ? 1.f : 0.f) * (1.f - s->highlight_curvature) + (1.f - u) * s->highlight_curvature;
+                        radial *= fminf(1.f, fmaxf(0.f, p / fw + 0.5f)) * fminf(1.f, fmaxf(0.f, (height - p) / fw + 0.5f));
+                        float v = radial * angular;
+                        weights[j] = v / fmaxf(1.f + (1.f - v) * (1.f / h->amount - 2.f), 1e-6f) * h->color[3];
+                    }
+                    rim = weights[0]; ring = weights[1];
+                } else if (S > -t->rim_band_pt) {
+                    float wr = 1.f + S / t->rim_band_pt; if (wr > 1) wr = 1; if (wr < 0) wr = 0;
+                    float ny = g->ny[i], th = atan2f(s->y_up ? ny : -ny, g->nx[i]), lobe = 0;
+                    const float ang[2] = {key_a, fill_a};
+                    for (int j = 0; j < 2; j++) {
+                        float dd = th - ang[j];
+                        while (dd > 3.14159265f) dd -= 6.2831853f;
+                        while (dd < -3.14159265f) dd += 6.2831853f;
+                        if (fabsf(dd) < 0.78539816f) { float cs = cosf(2.f * dd); lobe += cs * cs; }
+                    }
+                    rim = t->rim_intensity * lobe * wr;
+                    ring = t->rim_color_mix * wr * wr;
+                }
+            } else if (S < oband) {
+                float f = 1.f - S / oband; d = outer * f * f;
+            }
+            if (S > 0) {
+                int ys = y - ioff; float so;
+                if (ys >= 0 && ys < rh && (float)ioff == off) so = g->S[(size_t)ys * rw + x];
+                else so = fg_sdf(s, px, py - off, &a, &b);
+                if (so < 0) so = 0;
+                shadow = 1.f - t->shadow_opacity * expf(-so * so / sh2);
+                /* lab 2 glass phase N: the region is only the shape grown by 0.2h, while the shadow (sigma 12 pt, 8 pt down) reaches
+                 * further; cut at the region edge it drew a visible square around small glass on a bright backdrop (MEASURED: MapProbe's
+                 * 44 pt plates over a white map, 6 % step). The shadow now fades out over the outer 0.2h of the region. */
+                float ed = fminf(fminf((float)x, (float)y), fminf((float)(rw - 1 - x), (float)(rh - 1 - y))), fade = 0.2f * H;
+                if (fade > 0.f && ed < fade) { float u = ed / fade; shadow = 1.f - (1.f - shadow) * u * u * (3.f - 2.f * u); }
+            }
+            g->d[i] = d; g->a[i] = al; g->rim[i] = rim; g->ring[i] = ring; g->shadow[i] = shadow;
+            /* phase L pixel class (the fast panel path): 0 untouched (outside, no refraction or shadow), 1 interior (face grid
+             * at the pixel), 2 lens band (face grid at the refracted position), 3 rim / sharp band / AA edge and 4 outside with
+             * refraction (full path), 5 outside with the shadow only */
+            if (S < 0.5f) g->cls[i] = (S <= -t->sharp_band_pt && rim == 0.f && ring == 0.f && al >= 1.f) ? (d > 0.f ? 2 : 1) : 3;
+            else g->cls[i] = d > 0.f ? 4 : (shadow != 1.f ? 5 : 0);   /* 5: outside, the shadow only */
+        }
+    return g;
+}
+
+/* ---- 3-pass box blur on float4 pixels (running sums); radius per pass from the target sigma ---- */
+static void fg_box_pass(float *dst, const float *src, int w, int h, int r, int horiz) {
+    int len = horiz ? w : h, lines = horiz ? h : w;
+    ptrdiff_t step = horiz ? 4 : (ptrdiff_t)w * 4, lstep = horiz ? (ptrdiff_t)w * 4 : 4;
+    float inv = 1.f / (2 * r + 1);
+    for (int l = 0; l < lines; l++) {
+        const float *s = src + l * lstep; float *d = dst + l * lstep;
+#if defined(__aarch64__)
+        float32x4_t acc = vmulq_n_f32(vld1q_f32(s), (float)(r + 1));
+        for (int i = 1; i <= r; i++) acc = vaddq_f32(acc, vld1q_f32(s + (i < len ? i : len - 1) * step));
+        for (int i = 0; i < len; i++) {
+            vst1q_f32(d + i * step, vmulq_n_f32(acc, inv));
+            int a = i + r + 1; if (a > len - 1) a = len - 1;
+            int b = i - r; if (b < 0) b = 0;
+            acc = vaddq_f32(acc, vsubq_f32(vld1q_f32(s + a * step), vld1q_f32(s + b * step)));
+        }
+#else
+        float acc[4];
+        for (int c = 0; c < 4; c++) acc[c] = s[c] * (r + 1);
+        for (int i = 1; i <= r; i++) for (int c = 0; c < 4; c++) acc[c] += s[(i < len ? i : len - 1) * step + c];
+        for (int i = 0; i < len; i++) {
+            for (int c = 0; c < 4; c++) d[i * step + c] = acc[c] * inv;
+            int a = i + r + 1; if (a > len - 1) a = len - 1;
+            int b = i - r; if (b < 0) b = 0;
+            for (int c = 0; c < 4; c++) acc[c] += s[a * step + c] - s[b * step + c];
+        }
+#endif
+    }
+}
+
+static void fg_blur(float *img, float *tmp, int w, int h, float sigma) {
+    if (sigma <= 0.05f) return;
+    /* three boxes approximating a gaussian (Kovesi): ideal width sqrt(12 sigma^2 / 3 + 1) */
+    float wi = sqrtf(12.f * sigma * sigma / 3.f + 1.f);
+    int wl = (int)floorf(wi); if (wl % 2 == 0) wl--;
+    int wu = wl + 2;
+    float mi = (12.f * sigma * sigma - 3 * wl * wl - 4 * 3 * wl - 3 * 3) / (-4.f * wl - 4);
+    int m = (int)lrintf(mi);
+    for (int p = 0; p < 3; p++) {
+        int r = ((p < m ? wl : wu) - 1) / 2;
+        if (r < 1) continue;
+        fg_box_pass(tmp, img, w, h, r, 1);
+        fg_box_pass(img, tmp, w, h, r, 0);
+    }
+}
+
+static inline void fg_bilinear(const float *img, int w, int h, float u, float v, float out[4]) {
+    if (u < 0) u = 0; if (v < 0) v = 0;
+    if (u > w - 1) u = (float)(w - 1); if (v > h - 1) v = (float)(h - 1);
+    int x0 = (int)u, y0 = (int)v, x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+    float fx = u - x0, fy = v - y0;
+    const float *a = img + ((size_t)y0 * w + x0) * 4, *b = img + ((size_t)y0 * w + x1) * 4;
+    const float *c = img + ((size_t)y1 * w + x0) * 4, *d = img + ((size_t)y1 * w + x1) * 4;
+#if defined(__aarch64__)
+    float32x4_t top = vmlaq_n_f32(vmulq_n_f32(vld1q_f32(a), 1 - fx), vld1q_f32(b), fx);
+    float32x4_t bot = vmlaq_n_f32(vmulq_n_f32(vld1q_f32(c), 1 - fx), vld1q_f32(d), fx);
+    vst1q_f32(out, vmlaq_n_f32(vmulq_n_f32(top, 1 - fy), bot, fy));
+#else
+    for (int k = 0; k < 4; k++) {
+        float t = a[k] * (1 - fx) + b[k] * fx, bt = c[k] * (1 - fx) + d[k] * fx;
+        out[k] = t * (1 - fy) + bt * fy;
+    }
+#endif
+}
+
+/* phase L: bilinear tap of an 8-bit region (ri/bi channel order) as floats in RGB order, 0..1 */
+static inline void fg_bilinear_u8(const uint8_t *img, int w, int h, float u, float v, int ri, int bi, float out[4]) {
+    if (u < 0) u = 0; if (v < 0) v = 0;
+    if (u > w - 1) u = (float)(w - 1); if (v > h - 1) v = (float)(h - 1);
+    int x0 = (int)u, y0 = (int)v, x1 = x0 + 1 < w ? x0 + 1 : x0, y1 = y0 + 1 < h ? y0 + 1 : y0;
+    float fx = u - x0, fy = v - y0, w00 = (1 - fx) * (1 - fy) * (1.f / 255), w10 = fx * (1 - fy) * (1.f / 255), w01 = (1 - fx) * fy * (1.f / 255), w11 = fx * fy * (1.f / 255);
+    const uint8_t *a = img + ((size_t)y0 * w + x0) * 4, *b = img + ((size_t)y0 * w + x1) * 4, *c = img + ((size_t)y1 * w + x0) * 4, *d = img + ((size_t)y1 * w + x1) * 4;
+    out[0] = a[ri] * w00 + b[ri] * w10 + c[ri] * w01 + d[ri] * w11;
+    out[1] = a[1] * w00 + b[1] * w10 + c[1] * w01 + d[1] * w11;
+    out[2] = a[bi] * w00 + b[bi] * w10 + c[bi] * w01 + d[bi] * w11;
+    out[3] = a[3] * w00 + b[3] * w10 + c[3] * w01 + d[3] * w11;
+}
+/* phase L: 2x2 box downsample of an 8-bit region into float RGBA (RGB order); returns the luma sum */
+static double fg_down_u8(const uint8_t *src, ptrdiff_t sst, int rw, int rh, int ri, int bi, float *small, int sw, int sh) {
+    double ysum = 0;
+    for (int y = 0; y < sh; y++) {
+        const uint8_t *r0 = src + (ptrdiff_t)(2 * y) * sst, *r1 = 2 * y + 1 < rh ? r0 + sst : r0;
+        float *o = small + (size_t)y * sw * 4; float ry = 2 * y + 1 < rh ? 1.f : 0.f;
+        int x = 0;
+#if defined(__aarch64__)
+        if (2 * y + 1 < rh) {   /* two output pixels (four source pixels, 2 rows) per step, channels to RGB order by a table lookup */
+            static const uint8_t tb_bgra[16] = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15}, tb_rgba[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+            uint8x16_t tb = vld1q_u8(ri == 2 ? tb_bgra : tb_rgba);
+            float32x4_t yw = {0.2126f, 0.7152f, 0.0722f, 0.f}, yacc = vdupq_n_f32(0.f);
+            const float k = 1.f / (4.f * 255.f);
+            for (; 2 * x + 3 < rw && x + 1 < sw; x += 2) {
+                uint8x16_t a = vqtbl1q_u8(vld1q_u8(r0 + 8 * x), tb), b = vqtbl1q_u8(vld1q_u8(r1 + 8 * x), tb);
+                uint16x8_t lo = vaddl_u8(vget_low_u8(a), vget_low_u8(b)), hi = vaddl_u8(vget_high_u8(a), vget_high_u8(b));
+                uint16x4_t s0 = vadd_u16(vget_low_u16(lo), vget_high_u16(lo)), s1 = vadd_u16(vget_low_u16(hi), vget_high_u16(hi));
+                float32x4_t f0 = vmulq_n_f32(vcvtq_f32_u32(vmovl_u16(s0)), k), f1 = vmulq_n_f32(vcvtq_f32_u32(vmovl_u16(s1)), k);
+                vst1q_f32(o, f0); vst1q_f32(o + 4, f1); o += 8;
+                yacc = vfmaq_f32(yacc, vaddq_f32(f0, f1), yw);
+            }
+            ysum += vaddvq_f32(yacc);
+        }
+#endif
+        for (; x < sw; x++) {
+            int x1 = 2 * x + 1 < rw ? 2 * x + 1 : 2 * x; const uint8_t *a = r0 + 8 * x, *b = r0 + 4 * x1, *cc = r1 + 8 * x, *d = r1 + 4 * x1;
+            float k = 1.f / (255.f * (x1 > 2 * x ? 2.f : 1.f) * (1.f + ry)), kx = x1 > 2 * x ? 1.f : 0.f;
+            o[0] = (a[ri] + kx * b[ri] + ry * (cc[ri] + kx * d[ri])) * k; o[1] = (a[1] + kx * b[1] + ry * (cc[1] + kx * d[1])) * k;
+            o[2] = (a[bi] + kx * b[bi] + ry * (cc[bi] + kx * d[bi])) * k; o[3] = (a[3] + kx * b[3] + ry * (cc[3] + kx * d[3])) * k;
+            ysum += 0.2126f * o[0] + 0.7152f * o[1] + 0.0722f * o[2]; o += 4;
+        }
+    }
+    return ysum;
+}
+
+/* the glass face of one blurred backdrop colour, in place (lab 2 glass phase N: one model, spec 3.3): saturation, then levels on
+ * the luma with the chroma following it (rgb x Y'/Y, UIKit's luma model), then the fill colour at its alpha; optionally the
+ * group's SDF-layer matrix M mixed over it at pm_mk */
+typedef struct { float sat, black, ws, mk, chan, ch_cap, native_face; float A[3][4]; float fill[4]; } fg_facep;
+static inline void fg_face(const fg_facep *f, float *c, int round) {
+    (void)round;
+    float L = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+    float r = L > 1e-4f ? (f->black + f->ws * L) / L : 0.f;
+    /* lab 2 glass phase P: the same face written as luma + chroma gain, v = (black + ws L) + g (cs - L), g = r (1 - chan) + ws chan
+     * (exactly the phase N expression); g is capped at ch_cap, which bounds how far the lift amplifies the backdrop chroma over a
+     * near-black backdrop (Y'/Y about 3 there); luma is unchanged, and bright backdrops (g < ch_cap) are unaffected */
+    float g = r * (1.f - f->chan) + f->ws * f->chan;
+    if (f->ch_cap > 0.f && g > f->ch_cap) g = f->ch_cap;
+    /* Phase Q: CA::ColorMatrix::set_ycc_composite applies levels to Y and saturation to Cb/Cr independently.
+     * The native glass_background shader applies that affine matrix directly. Y'/Y is not a chroma gain. */
+    if (f->native_face >= 0.5f) g = 1.f;
+    float vl = f->black + f->ws * L;
+    for (int k = 0; k < 3; k++) {
+        float cs = L + f->sat * (c[k] - L);
+        float v = L > 1e-4f ? vl + g * (cs - L) : f->black * (1.f - f->chan) + (f->black + f->ws * cs) * f->chan;
+        v = v * (1.f - f->fill[3]) + f->fill[k] * f->fill[3];
+        c[k] = v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+    if (f->mk > 0) {
+        float c0 = c[0], c1 = c[1], c2 = c[2];
+        for (int k = 0; k < 3; k++) {
+            float v = f->A[k][0] * c0 + f->A[k][1] * c1 + f->A[k][2] * c2 + f->A[k][3];
+            v = v < 0 ? 0 : (v > 1 ? 1 : v);
+            c[k] = c[k] * (1.f - f->mk) + v * f->mk;
+        }
+    }
+}
+static inline void fg_put(uint8_t *p, const float *o, int ri, int bi) {
+    int v;
+    v = (int)(o[0] * 255.f + 0.5f); p[ri] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    v = (int)(o[1] * 255.f + 0.5f); p[1] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    v = (int)(o[2] * 255.f + 0.5f); p[bi] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+}
+
+/* scratch buffers (single render thread) */
+static uint8_t *fg_snap; static size_t fg_snap_cap;
+static float *fg_quart, *fg_face_g, *fg_vrow, *fg_hfx; static int *fg_hx0; static size_t fg_quart_cap, fg_face_cap, fg_vrow_cap, fg_hx_cap;
+static float *fg_sharp, *fg_small, *fg_tmp;
+static size_t fg_sharp_cap, fg_small_cap;
+fg_xray *fg_xray_req;   /* SHOWCASE-1 x-ray, see glass_cpu.h; NULL in ordinary frames */
+
+int fg_cpu_freeze;   /* lab 4 L4-0086, see the luma adaptation below */
+void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
+               const fg_shape *s, const fg_tuning *t, fg_state *st, uint64_t now_ns, fg_stats *stats) {
+    double t0 = fg_ms();
+    if (stats) memset(stats, 0, sizeof(*stats));
+    fg_xray *xr = fg_xray_req;
+    if (s->n <= 0 || s->hh <= 1) return;
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (int i = 0; i < s->n; i++) {
+        if (s->x[i] < bx0) bx0 = s->x[i]; if (s->y[i] < by0) by0 = s->y[i];
+        if (s->x[i] + s->w[i] > bx1) bx1 = s->x[i] + s->w[i]; if (s->y[i] + s->h[i] > by1) by1 = s->y[i] + s->h[i];
+    }
+    float m = 0.2f * s->hh;
+    int rx = (int)floorf(bx0 - m), ry = (int)floorf(by0 - m), rx1 = (int)ceilf(bx1 + m), ry1 = (int)ceilf(by1 + m);
+    if (rx < dx0) rx = dx0; if (ry < dy0) ry = dy0; if (rx1 > dx0 + dw) rx1 = dx0 + dw; if (ry1 > dy0 + dh) ry1 = dy0 + dh;
+    int rw = rx1 - rx, rh = ry1 - ry;
+    if (rw < 2 || rh < 2) return;
+    if (stats) stats->region_px = rw * rh;
+    const int ri = s->bgra ? 2 : 0, bi = s->bgra ? 0 : 2;
+
+    /* 1 capture: sharp float copy and a 2x2 downsample; hash and luma */
+    size_t n = (size_t)rw * rh;
+    /* phase L cost: a panel (one rounded-rectangle shape whose short side is above h: sheets, menus) is large; geometry only */
+    int panel = s->n == 1 && (s->cr[0][0] > 0 || s->cr[0][1] > 0 || s->cr[0][2] > 0 || s->cr[0][3] > 0) &&
+                (s->w[0] < s->h[0] ? s->w[0] : s->h[0]) > s->hh + 4;   /* phase I: sheets, menus */
+    /* phase L cost: large panels take the fast path (u8 snapshot, 4-lane hash, face grid; see the shade loop) */
+    int fast = t->half_res >= 0.5f && panel && n >= 20000;
+    int sw = (rw + 1) / 2, sh = (rh + 1) / 2;
+    size_t ns = (size_t)sw * sh;
+    if (ns * 4 > fg_small_cap) {
+        free(fg_small); free(fg_tmp);
+        fg_small = malloc(ns * 4 * sizeof(float)); fg_tmp = malloc(ns * 4 * sizeof(float));
+        fg_small_cap = (fg_small && fg_tmp) ? ns * 4 : 0;
+    }
+    if (fast && n * 4 > fg_snap_cap) { free(fg_snap); fg_snap = malloc(n * 4); fg_snap_cap = fg_snap ? n * 4 : 0; }
+    if (fast && !fg_snap_cap) fast = 0;
+    if (!fast && n * 4 > fg_sharp_cap) { free(fg_sharp); fg_sharp = malloc(n * 4 * sizeof(float)); fg_sharp_cap = fg_sharp ? n * 4 : 0; }
+    if ((!fast && !fg_sharp_cap) || !fg_small_cap) return;
+    uint64_t hash = 1469598103934665603ull;
+    double ysum = 0; int have_small = 0;
+    const uint8_t *reg = dst + (ptrdiff_t)(ry - dy0) * stride + (ptrdiff_t)(rx - dx0) * 4;
+    if (fast) {   /* one pass: the snapshot row, then its hash from L1 */
+        for (int y = 0; y < rh; y++) {
+            memcpy(fg_snap + (size_t)y * rw * 4, reg + (ptrdiff_t)y * stride, (size_t)rw * 4);
+            const uint32_t *row = (const uint32_t *)(fg_snap + (size_t)y * rw * 4);
+            uint64_t h0 = 0, h1 = 0, h2 = 0, h3 = 0; int x = 0;
+            for (; x + 3 < rw; x += 4) { h0 = h0 * 31 + row[x]; h1 = h1 * 31 + row[x + 1]; h2 = h2 * 31 + row[x + 2]; h3 = h3 * 31 + row[x + 3]; }
+            for (; x < rw; x++) h0 = h0 * 31 + row[x];
+            hash = (hash ^ (h0 ^ (h1 * 0x9e3779b97f4a7c15ull) ^ (h2 * 0xc2b2ae3d27d4eb4full) ^ (h3 * 0x165667b19e3779f9ull))) * 1099511628211ull;
+        }
+        if (!st->used || now_ns - st->last_luma_ns >= 250000000ull) { ysum = fg_down_u8(fg_snap, (ptrdiff_t)rw * 4, rw, rh, ri, bi, fg_small, sw, sh); have_small = 1; }
+    } else {
+    for (int y = 0; y < rh; y++) {
+        const uint8_t *row = dst + (ptrdiff_t)(ry - dy0 + y) * stride + (ptrdiff_t)(rx - dx0) * 4;
+        float *o = fg_sharp + (size_t)y * rw * 4;
+        uint64_t rs = 0;
+        for (int x = 0; x < rw; x++) {
+            o[x * 4 + 0] = row[x * 4 + ri] * (1.f / 255); o[x * 4 + 1] = row[x * 4 + 1] * (1.f / 255);
+            o[x * 4 + 2] = row[x * 4 + bi] * (1.f / 255); o[x * 4 + 3] = row[x * 4 + 3] * (1.f / 255);
+            rs = rs * 31 + ((const uint32_t *)row)[x];
+        }
+        hash = (hash ^ rs) * 1099511628211ull;
+    }
+    for (int y = 0; y < sh; y++)
+        for (int x = 0; x < sw; x++) {
+            float acc[4] = {0, 0, 0, 0}; int k = 0;
+            for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+                int xx = 2 * x + i, yy = 2 * y + j;
+                if (xx >= rw || yy >= rh) continue;
+                const float *p = fg_sharp + ((size_t)yy * rw + xx) * 4;
+                acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2]; acc[3] += p[3]; k++;
+            }
+            float *o = fg_small + ((size_t)y * sw + x) * 4;
+            for (int c = 0; c < 4; c++) o[c] = acc[c] / k;
+            ysum += 0.2126f * o[0] + 0.7152f * o[1] + 0.0722f * o[2];
+        }
+    have_small = 1;
+    }
+    double t1 = fg_ms();
+    if (xr && (size_t)xr->rw * xr->rh < n) xr = NULL;   /* the caller sized the planes for a smaller region */
+    if (xr) {
+        xr->rx = rx; xr->ry = ry; xr->rw = rw; xr->rh = rh; xr->fast = fast;
+        for (size_t i = 0; i < n; i++) {
+            if (fast) { const uint8_t *q = fg_snap + i * 4; xr->backdrop[i * 4] = q[ri] * (1.f / 255); xr->backdrop[i * 4 + 1] = q[1] * (1.f / 255); xr->backdrop[i * 4 + 2] = q[bi] * (1.f / 255); xr->backdrop[i * 4 + 3] = q[3] * (1.f / 255); }
+            else memcpy(xr->backdrop + i * 4, fg_sharp + i * 4, 4 * sizeof(float));
+        }
+    }
+
+    /* 4 luma adaptation: measure at 4 Hz, quantize to 1/31 (floor), ease over 250 ms.
+     * lab 3 0185: a new quantized level becomes the target only when two consecutive measurements agree (250 ms
+     * persistence). A backdrop whose mean luma sits on a 1/31 boundary (MEASURED DemoApp home, l3-352/l3-356 dumps:
+     * L 0.0323 <-> 0.0645 on an unchanged screen) otherwise flips the whole face by one level at 4 Hz. */
+    float Y = (float)(ysum / ns);
+    if (fg_cpu_freeze && st->used) goto luma_done;   /* lab 4 L4-0086: a same-frame comparison render holds the state */
+    if (!st->used || now_ns - st->last_luma_ns >= 250000000ull) {
+        float q = floorf(31.f * Y) / 31.f;
+        st->last_luma_ns = now_ns;
+        if (!st->used) { st->L_target = q; st->L_pending = q; st->L_cur = q; st->last_ease_ns = now_ns; }
+        else if (q == st->L_target || q == st->L_pending) { st->L_target = q; st->L_pending = q; }
+        else st->L_pending = q;
+    }
+    float dt = st->used ? (now_ns - st->last_ease_ns) / 1e9f : 1.f;
+    st->last_ease_ns = now_ns;
+    float stepL = dt / 0.25f * 0.45f;
+    if (st->L_cur < st->L_target) { st->L_cur += stepL; if (st->L_cur > st->L_target) st->L_cur = st->L_target; }
+    else if (st->L_cur > st->L_target) { st->L_cur -= stepL; if (st->L_cur < st->L_target) st->L_cur = st->L_target; }
+    st->used = 1;
+luma_done:;
+    float black, white, fillc[4];
+    fg_material(s, t, st->L_cur, &black, &white, fillc);   /* lab 2 glass phase N: the app's own inputs, adapted to the backdrop luma */
+
+    /* 8 reuse: same backdrop, geometry and face state -> cached tile */
+    uint32_t key = fg_hash32(s, sizeof(*s), fg_hash32(t, sizeof(*t), 2166136261u));
+    uint64_t full = hash ^ ((uint64_t)key << 32) ^ (uint64_t)(uint32_t)lrintf(st->L_cur * 1e6f);
+    if (!xr && st->cache && st->last_hash == full && st->cache_w == rw && st->cache_h == rh && st->cache_x == rx && st->cache_y == ry) {
+        for (int y = 0; y < rh; y++)
+            memcpy(dst + (ptrdiff_t)(ry - dy0 + y) * stride + (ptrdiff_t)(rx - dx0) * 4, st->cache + (size_t)y * rw * 4, (size_t)rw * 4);
+        if (stats) { stats->reused = 1; stats->capture_ms = fg_ms() - t0; }
+        return;
+    }
+
+    if (fast) {   /* the snapshot holds the region as it was (the shade loop writes in place); the 0.5 grid if the luma did not need it */
+        if (!have_small) fg_down_u8(fg_snap, (ptrdiff_t)rw * 4, rw, rh, ri, bi, fg_small, sw, sh);
+        t1 = fg_ms();
+    }
+    /* 2 blur on the 0.5 px/pt image. lab 2 glass phase N: sigma from the material's own BlurRadius (one global scale); refraction in
+     * proportion to inputRefractionOpacity (0.3: the regular glass the phase B geometry was fit on; 0 for .clear) */
+    float br = s->pm ? s->pm_blur : 0.027f * s->hh, refr = s->pm ? s->pm_refr : 0.3f;
+    float b_in = s->pm ? s->pm_black : s->style == 1 ? 0.85f : 0.10f, w_in = s->pm ? s->pm_white : s->style == 1 ? 1.03f : 0.45f;
+    int range = w_in < 0.75f ? 0 : b_in > 0.4f ? 1 : 2;   /* the face's range (see fg_material): 0 dark, 1 light, 2 neutral */
+    float sigma = t->pm_sig0 + (range == 1 ? t->pm_sigk_l : range == 2 ? t->pm_sigk_n : t->pm_sigk) * br; if (sigma < 0.5f) sigma = 0.5f;
+    fg_tuning trf = *t; trf.inner_scale *= refr / 0.3f; t = &trf;
+    /* phase L cost: large panels shade from a face grid (fast path); a wide blur (>= 10 px on the 0.5 grid) runs on the
+     * 0.25 px/pt grid */
+    const float *G = fg_small; int gw = sw, gh = sh; float gs = 0.5f;
+    if (fast && sigma * 0.5f >= 5.f) {   /* lab 2 glass phase N: >= 10 pt (was 12; the BlurRadius blur of a 4-radius sheet is 11 pt: 1.6 -> 2.3 ms) */
+        int qw = (sw + 1) / 2, qh = (sh + 1) / 2; size_t nq = (size_t)qw * qh * 4;
+        if (nq > fg_quart_cap) { free(fg_quart); fg_quart = malloc(nq * sizeof(float)); fg_quart_cap = fg_quart ? nq : 0; }
+        if (fg_quart_cap) {
+            for (int y = 0; y < qh; y++) for (int x = 0; x < qw; x++) {
+                float acc[4] = {0, 0, 0, 0}; int k = 0;
+                for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
+                    int xx = 2 * x + i, yy = 2 * y + j; if (xx >= sw || yy >= sh) continue;
+                    const float *p = fg_small + ((size_t)yy * sw + xx) * 4; for (int q = 0; q < 4; q++) acc[q] += p[q]; k++;
+                }
+                float *o = fg_quart + ((size_t)y * qw + x) * 4; for (int q = 0; q < 4; q++) o[q] = acc[q] / k;
+            }
+            fg_blur(fg_quart, fg_tmp, qw, qh, sigma * 0.25f);
+            G = fg_quart; gw = qw; gh = qh; gs = 0.25f;
+        } else fg_blur(fg_small, fg_tmp, sw, sh, sigma * 0.5f);
+    } else fg_blur(fg_small, fg_tmp, sw, sh, sigma * 0.5f);
+    double t2 = fg_ms();
+    if (xr) {
+        xr->gw = gw; xr->gh = gh; xr->gs = gs; xr->sigma = sigma; xr->L = st->L_cur; xr->black = black; xr->white = white;
+        memcpy(xr->fill, fillc, sizeof(xr->fill)); xr->sat = s->pm ? s->pm_sat : s->saturation; xr->refr_op = refr;
+        if (xr->blur && (size_t)gw * gh <= (size_t)((xr->rw + 1) / 2) * ((xr->rh + 1) / 2)) memcpy(xr->blur, G, (size_t)gw * gh * 4 * sizeof(float));
+    }
+
+    /* 3-7 shade */
+    /* phase I: the geometry tables cover the shape's whole (unclipped) region in coordinates relative to it, quantized to
+     * 1/4 px, so a panel that moves (a sheet sliding in, clipped by the screen edge) reuses its tables instead of
+     * rebuilding them every frame (MEASURED offline, 386x350 sheet at h 80: 8.9-11.2 ms with a rebuild, 2.9-3.2 ms with
+     * cached tables). Mostly-offscreen shapes keep tables over the clipped region only. */
+    int fx0 = (int)floorf(bx0 - m), fy0 = (int)floorf(by0 - m);
+    int fw = (int)ceilf(bx1 - bx0 + 2 * m) + 1, fh = (int)ceilf(by1 - by0 + 2 * m) + 1;   /* independent of the sub-pixel phase */
+    if (fx0 > rx) fx0 = rx; if (fy0 > ry) fy0 = ry;
+    if (fx0 + fw < rx + rw) fw = rx + rw - fx0; if (fy0 + fh < ry + rh) fh = ry + rh - fy0;
+    if ((double)fw * fh > 400000.0) { fx0 = rx; fy0 = ry; fw = rw; fh = rh; }   /* > ~14 MB of tables: clipped region only */
+    fg_shape rel = *s;
+    for (int q = 0; q < s->n; q++) {
+        rel.x[q] = roundf((s->x[q] - fx0) * 4.f) / 4.f; rel.y[q] = roundf((s->y[q] - fy0) * 4.f) / 4.f;
+        rel.w[q] = roundf(s->w[q] * 4.f) / 4.f; rel.h[q] = roundf(s->h[q] * 4.f) / 4.f;
+    }
+    fg_geo *g = fg_geometry(&rel, t, 0, 0, fw, fh);
+    if (!g) return;
+    const int gox = rx - fx0, goy = ry - fy0;
+    fg_facep fp; memset(&fp, 0, sizeof(fp));
+    fp.sat = s->pm ? s->pm_sat : s->saturation; fp.black = black; fp.ws = white - black; memcpy(fp.fill, fillc, sizeof(fp.fill));
+    fp.mk = s->sdfm && range != 2 ? (range == 1 ? t->pm_mk_l : t->pm_mk) : 0.f; fp.chan = range == 1 ? t->pm_chan_l : range == 2 ? t->pm_chan_n : t->pm_chan; fp.ch_cap = t->ch_cap; fp.native_face = t->native_face;
+    for (int k = 0; k < 3; k++) for (int j = 0; j < 4; j++) fp.A[k][j] = j < 3 ? s->M[k * 5 + j] : s->M[k * 5 + 3] + s->M[k * 5 + 4];
+    float outer = t->outer_scale * 0.2f * s->hh * 0.30f, sharp = -t->sharp_band_pt;
+    if (xr) xr->outer_px = outer;
+    if (st->cache_cap < n * 4) { free(st->cache); st->cache = malloc(n * 4); st->cache_cap = st->cache ? n * 4 : 0; }
+    if (fast) {   /* the face grid F = face(G), and the interior's horizontal taps */
+        size_t ng = (size_t)gw * gh * 4;
+        if (ng > fg_face_cap) { free(fg_face_g); fg_face_g = malloc(ng * sizeof(float)); fg_face_cap = fg_face_g ? ng : 0; }
+        if ((size_t)(gw + 1) * 4 > fg_vrow_cap) { free(fg_vrow); fg_vrow = malloc((size_t)(gw + 1) * 4 * sizeof(float)); fg_vrow_cap = fg_vrow ? (size_t)(gw + 1) * 4 : 0; }
+        if ((size_t)rw > fg_hx_cap) { free(fg_hx0); free(fg_hfx); fg_hx0 = malloc(rw * sizeof(int)); fg_hfx = malloc(rw * sizeof(float)); fg_hx_cap = fg_hx0 && fg_hfx ? (size_t)rw : 0; }
+        if (!fg_face_cap || !fg_vrow_cap || !fg_hx_cap) return;   /* out of memory: the backdrop stays plain this frame */
+    }
+    if (fast) {
+        for (size_t i = 0; i < (size_t)gw * gh; i++) { float *o = fg_face_g + i * 4; memcpy(o, G + i * 4, 4 * sizeof(float)); fg_face(&fp, o, 0); }
+        for (int x = 0; x < rw; x++) {
+            float u = (x + 0.5f) * gs - 0.5f; if (u < 0) u = 0; if (u > gw - 1) u = (float)(gw - 1);
+            fg_hx0[x] = (int)u; fg_hfx[x] = u - (int)u;
+        }
+    }
+    for (int y = 0; y < rh; y++) {
+        uint8_t *row = dst + (ptrdiff_t)(ry - dy0 + y) * stride + (ptrdiff_t)(rx - dx0) * 4;
+        int vrow_y = 0;
+        for (int x = 0; x < rw; x++) {
+            size_t i = (size_t)y * rw + x, gi = (size_t)(y + goy) * fw + (x + gox);
+            if (fast) {
+                uint8_t cl = g->cls[gi];
+                if (cl == 0) continue;   /* the backdrop, unchanged */
+                if (cl == 1) {
+                    if (!vrow_y) {   /* this row's vertical interpolation of the face grid (+1 column for the right tap) */
+                        float v = (y + 0.5f) * gs - 0.5f; if (v < 0) v = 0; if (v > gh - 1) v = (float)(gh - 1);
+                        int j0 = (int)v, j1 = j0 + 1 < gh ? j0 + 1 : j0; float fy = v - j0;
+                        const float *r0 = fg_face_g + (size_t)j0 * gw * 4, *r1 = fg_face_g + (size_t)j1 * gw * 4;
+                        /* stored in the destination's byte order (r at ri, b at bi), scaled to 0..255 */
+                        for (int k = 0; k < gw; k++) {
+                            const float *p0 = r0 + k * 4, *p1 = r1 + k * 4; float *o = fg_vrow + k * 4;
+                            o[ri] = (p0[0] + (p1[0] - p0[0]) * fy) * 255.f; o[1] = (p0[1] + (p1[1] - p0[1]) * fy) * 255.f;
+                            o[bi] = (p0[2] + (p1[2] - p0[2]) * fy) * 255.f; o[3] = 0.f;
+                        }
+                        memcpy(fg_vrow + gw * 4, fg_vrow + (gw - 1) * 4, 4 * sizeof(float));
+                        vrow_y = 1;
+                    }
+                    /* the whole run of interior pixels in this row */
+                    const uint8_t *cr = g->cls + gi; int xe = x;
+                    while (xe < rw && cr[xe - x] == 1) xe++;
+                    for (int xx = x; xx < xe; xx++) {
+                        const float *a0 = fg_vrow + fg_hx0[xx] * 4; float fx = fg_hfx[xx];
+                        uint32_t *pp = (uint32_t *)(row + xx * 4);
+#if defined(__aarch64__)
+                        float32x4_t va = vld1q_f32(a0), vb = vld1q_f32(a0 + 4);
+                        uint32x4_t vu = vcvtnq_u32_f32(vfmaq_n_f32(va, vsubq_f32(vb, va), fx));
+                        uint16x4_t v16 = vqmovn_u32(vu); uint8x8_t v8 = vqmovn_u16(vcombine_u16(v16, v16));
+                        uint32_t px = vget_lane_u32(vreinterpret_u32_u8(v8), 0);
+                        *pp = (px & 0x00ffffffu) | (*pp & 0xff000000u);
+#else
+                        uint8_t *p = (uint8_t *)pp;
+                        for (int k = 0; k < 3; k++) { int v = (int)(a0[k] + (a0[4 + k] - a0[k]) * fx + 0.5f); p[k] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+#endif
+                    }
+                    x = xe - 1;
+                    continue;
+                }
+                if (cl == 5) {
+                    float shd = g->shadow[gi]; uint8_t *p = row + x * 4;
+                    p[0] = (uint8_t)(p[0] * shd + 0.5f); p[1] = (uint8_t)(p[1] * shd + 0.5f); p[2] = (uint8_t)(p[2] * shd + 0.5f);
+                    continue;
+                }
+                if (cl == 2) {
+                    float d = g->d[gi], qx = x + 0.5f + g->nx[gi] * d, qy = y + 0.5f + g->ny[gi] * d, o[4];
+                    fg_bilinear(fg_face_g, gw, gh, qx * gs - 0.5f, qy * gs - 0.5f, o);
+                    fg_put(row + x * 4, o, ri, bi);
+                    continue;
+                }
+            }
+            float S = g->S[gi], nx = g->nx[gi], ny = g->ny[gi], d = g->d[gi];
+            float b0f[4]; const float *b0 = b0f;
+            if (fast) { const uint8_t *q = fg_snap + i * 4; b0f[0] = q[ri] * (1.f / 255); b0f[1] = q[1] * (1.f / 255); b0f[2] = q[bi] * (1.f / 255); b0f[3] = q[3] * (1.f / 255); }
+            else b0 = fg_sharp + i * 4;
+#define FG_SHARP_TAP(u, v, o) do { if (fast) fg_bilinear_u8(fg_snap, rw, rh, (u), (v), ri, bi, (o)); else fg_bilinear(fg_sharp, rw, rh, (u), (v), (o)); } while (0)
+            float out[4] = {b0[0], b0[1], b0[2], b0[3]};
+            float lx = x + 0.5f, ly = y + 0.5f;   /* region-local pixel centre */
+            if (S < 0.5f) {
+                float qx = lx + nx * d, qy = ly + ny * d;
+                float c[4], sp[4];
+                fg_bilinear(G, gw, gh, qx * gs - 0.5f, qy * gs - 0.5f, c);
+                if (S > sharp) {
+                    FG_SHARP_TAP(qx - 0.5f, qy - 0.5f, sp);
+                    for (int k = 0; k < 3; k++) c[k] = 0.5f * (c[k] + sp[k]);
+                }
+                if (xr) { float *q = xr->refr + i * 4; q[0] = c[0]; q[1] = c[1]; q[2] = c[2]; q[3] = 1.f; }
+                fg_face(&fp, c, g->round[gi] > 0);
+                if (xr) { float *q = xr->face + i * 4; q[0] = c[0]; q[1] = c[1]; q[2] = c[2]; q[3] = 1.f; }
+                float ring = g->ring[gi];
+                if (s->highlight && t->native_highlight >= 0.5f && (ring > 0 || g->rim[gi] > 0)) {
+                    float ka = g->rim[gi], fa = ring, a = fminf(1.f, ka + fa);
+                    float base[3] = {c[0], c[1], c[2]};
+                    for (int k = 0; k < 3; k++) {
+                        /* The SDF effect emits a mask into vibrantColorMatrix. Its colour is the matrix of the
+                         * backdrop, not a white additive lobe (native vibrant_color_matrix shader). */
+                        float v = s->sdfm ? s->M[k * 5] * base[0] + s->M[k * 5 + 1] * base[1] + s->M[k * 5 + 2] * base[2] + s->M[k * 5 + 4] : 1.f;
+                        v = fminf(1.f, fmaxf(0.f, v));
+                        c[k] = base[k] * (1.f - a) + v * (s->lights[0].color[k] * ka + s->lights[1].color[k] * fa);
+                        if (xr) xr->hl[i * 4 + k] = v * (s->lights[0].color[k] * ka + s->lights[1].color[k] * fa);
+                    }
+                    if (xr) xr->hl[i * 4 + 3] = a;
+                } else if (ring > 0 || g->rim[gi] > 0) {
+                    float add = g->rim[gi], rc[4];
+                    FG_SHARP_TAP(lx + nx * 1.5f - 0.5f, ly + ny * 1.5f - 0.5f, rc);
+                    for (int k = 0; k < 3; k++) { float v = c[k] + add + ring * rc[k]; c[k] = v > 1 ? 1 : v; }
+                    if (xr) { for (int k = 0; k < 3; k++) xr->hl[i * 4 + k] = fminf(1.f, add + ring * rc[k]); xr->hl[i * 4 + 3] = 1.f; }   /* legacy additive rim */
+                }
+                if (xr) { float *q = xr->rim + i * 4; q[0] = c[0]; q[1] = c[1]; q[2] = c[2]; q[3] = 1.f; }
+                float a = g->a[gi];
+                float o[4] = {b0[0], b0[1], b0[2], b0[3]};
+                if (S > -0.5f) FG_SHARP_TAP(lx + nx * outer - 0.5f, ly + ny * outer - 0.5f, o);
+                for (int k = 0; k < 3; k++) out[k] = c[k] * a + o[k] * (1 - a);
+                if (xr) { float *q = xr->edge + i * 4; q[0] = out[0]; q[1] = out[1]; q[2] = out[2]; q[3] = 1.f; }
+            } else if (d > 0) {
+                FG_SHARP_TAP(lx + nx * d - 0.5f, ly + ny * d - 0.5f, out);
+                out[3] = b0[3];
+                if (xr) { float *q = xr->refr + i * 4; q[0] = out[0]; q[1] = out[1]; q[2] = out[2]; q[3] = 1.f; memcpy(xr->edge + i * 4, q, 4 * sizeof(float)); }
+            }
+            float shd = g->shadow[gi];
+            if (shd != 1.f) for (int k = 0; k < 3; k++) out[k] *= shd;
+            fg_put(row + x * 4, out, ri, bi);
+        }
+        if (st->cache) memcpy(st->cache + (size_t)y * rw * 4, row, (size_t)rw * 4);
+        if (xr) for (int x = 0; x < rw; x++) {
+            float *q = xr->out + ((size_t)y * rw + x) * 4;
+            q[0] = row[x * 4 + ri] * (1.f / 255); q[1] = row[x * 4 + 1] * (1.f / 255); q[2] = row[x * 4 + bi] * (1.f / 255); q[3] = row[x * 4 + 3] * (1.f / 255);
+        }
+    }
+#undef FG_SHARP_TAP
+    st->last_hash = full; st->cache_w = rw; st->cache_h = rh; st->cache_x = rx; st->cache_y = ry;
+    double t3 = fg_ms();
+    if (stats) { stats->capture_ms = t1 - t0; stats->blur_ms = t2 - t1; stats->shade_ms = t3 - t2; }
+}
+
+/* ---- progressive header blur (variableBlur) ---- */
+static float *fg_vb[4], *fg_vbt;
+static size_t fg_vb_cap;
+
+void fg_vblur(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
+              float x, float y, float w, float h, float sigma_max, float mask_start, fg_stats *stats) {
+    double t0 = fg_ms();
+    int rx = (int)floorf(x), ry = (int)floorf(y), rx1 = (int)ceilf(x + w), ry1 = (int)ceilf(y + h);
+    if (rx < dx0) rx = dx0; if (ry < dy0) ry = dy0; if (rx1 > dx0 + dw) rx1 = dx0 + dw; if (ry1 > dy0 + dh) ry1 = dy0 + dh;
+    int rw = rx1 - rx, rh = ry1 - ry;
+    if (rw < 2 || rh < 2 || sigma_max <= 0.05f) return;
+    size_t n = (size_t)rw * rh;
+    if (n * 4 > fg_vb_cap) {
+        for (int k = 0; k < 4; k++) { free(fg_vb[k]); fg_vb[k] = malloc(n * 4 * sizeof(float)); }
+        free(fg_vbt); fg_vbt = malloc(n * 4 * sizeof(float));
+        fg_vb_cap = n * 4;
+        for (int k = 0; k < 4; k++) if (!fg_vb[k]) fg_vb_cap = 0;
+        if (!fg_vbt) fg_vb_cap = 0;
+    }
+    if (!fg_vb_cap) return;
+    for (int yy = 0; yy < rh; yy++) {
+        const uint8_t *row = dst + (ptrdiff_t)(ry - dy0 + yy) * stride + (ptrdiff_t)(rx - dx0) * 4;
+        float *o = fg_vb[0] + (size_t)yy * rw * 4;
+        for (int xx = 0; xx < rw * 4; xx++) o[xx] = row[xx] * (1.f / 255);
+    }
+    for (int k = 1; k < 4; k++) {
+        memcpy(fg_vb[k], fg_vb[0], n * 4 * sizeof(float));
+        fg_blur(fg_vb[k], fg_vbt, rw, rh, sigma_max * k / 3.f);
+    }
+    for (int yy = 0; yy < rh; yy++) {
+        float t = (ry + yy + 0.5f - y) / h;           /* 0 at the top edge, 1 at the bottom */
+        float m;
+        if (t <= mask_start) m = 1.f;
+        else { float u = (t - mask_start) / (1.f - mask_start); if (u > 1) u = 1; m = 1.f - u * u * (3.f - 2.f * u); }
+        float lv = m * 3.f; int k0 = (int)floorf(lv); if (k0 > 2) k0 = 2; float f = lv - k0;
+        const float *a = fg_vb[k0] + (size_t)yy * rw * 4, *b = fg_vb[k0 + 1] + (size_t)yy * rw * 4;
+        uint8_t *row = dst + (ptrdiff_t)(ry - dy0 + yy) * stride + (ptrdiff_t)(rx - dx0) * 4;
+        for (int xx = 0; xx < rw * 4; xx++) {
+            if ((xx & 3) == 3) continue;
+            int v = (int)lrintf((a[xx] * (1 - f) + b[xx] * f) * 255);
+            row[xx] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
+    }
+    if (stats) { stats->region_px = rw * rh; stats->blur_ms = fg_ms() - t0; }
+}
+
+/* ---- tab-bar selected lens (spec §4 item 8; phase C): inside the capsule x,y,w,h the destination (the tab bar
+ * glass already drawn, B around it) is blurred (gaussian sigma) and lifted by the lens colorMatrix
+ * rgb' = Y + sat (rgb - Y) + bias (premultiplied: bias * a); 1 px AA edge. Reads and writes dst in place. ---- */
+static float *fg_ln, *fg_lnt; static size_t fg_ln_cap;
+void fg_lens(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
+             float x, float y, float w, float h, float sigma, float sat, float bias, fg_stats *stats) {
+    double t0 = fg_ms();
+    int m = (int)ceilf(3 * sigma) + 1;
+    int rx = (int)floorf(x) - m, ry = (int)floorf(y) - m, rx1 = (int)ceilf(x + w) + m, ry1 = (int)ceilf(y + h) + m;
+    if (rx < dx0) rx = dx0; if (ry < dy0) ry = dy0; if (rx1 > dx0 + dw) rx1 = dx0 + dw; if (ry1 > dy0 + dh) ry1 = dy0 + dh;
+    int rw = rx1 - rx, rh = ry1 - ry;
+    if (rw < 4 || rh < 4 || w < 2 || h < 2) return;
+    size_t n = (size_t)rw * rh * 4;
+    if (n > fg_ln_cap) {
+        free(fg_ln); free(fg_lnt); fg_ln = malloc(n * sizeof(float)); fg_lnt = malloc(n * sizeof(float));
+        fg_ln_cap = fg_ln && fg_lnt ? n : 0;
+    }
+    if (!fg_ln_cap) return;
+    for (int yy = 0; yy < rh; yy++) {
+        const uint8_t *row = dst + (ptrdiff_t)(ry - dy0 + yy) * stride + (ptrdiff_t)(rx - dx0) * 4;
+        float *o = fg_ln + (size_t)yy * rw * 4;
+        for (int xx = 0; xx < rw * 4; xx++) o[xx] = row[xx] * (1.f / 255);
+    }
+    fg_blur(fg_ln, fg_lnt, rw, rh, sigma);
+    for (int yy = 0; yy < rh; yy++) {
+        uint8_t *row = dst + (ptrdiff_t)(ry - dy0 + yy) * stride + (ptrdiff_t)(rx - dx0) * 4;
+        const float *b = fg_ln + (size_t)yy * rw * 4;
+        for (int xx = 0; xx < rw; xx++) {
+            float nx, ny, d = fg_capsule(rx + xx + 0.5f, ry + yy + 0.5f, x, y, w, h, &nx, &ny);
+            float cov = 0.5f - d; if (cov <= 0) continue; if (cov > 1) cov = 1;
+            const float *p = b + xx * 4; float a = p[3];
+            float Y = 0.2126f * p[0] + 0.7152f * p[1] + 0.0722f * p[2];
+            for (int c = 0; c < 3; c++) {
+                float v = Y + sat * (p[c] - Y) + bias * a; if (v < 0) v = 0; if (v > a) v = a;
+                float o = row[xx * 4 + c] * (1 - cov) + v * 255 * cov;
+                row[xx * 4 + c] = (uint8_t)(o < 0 ? 0 : o > 255 ? 255 : lrintf(o));
+            }
+        }
+    }
+    if (stats) { stats->region_px = rw * rh; stats->blur_ms = fg_ms() - t0; }
+}

@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# Frostline installer (canon4.11 + devx). Target: a fresh Ubuntu 24.04 LTS arm64 machine (VM or bare metal).
+#
+#   sudo ./install.sh                      show what it will do, ask once, install (finds the kit next to this script)
+#   sudo ./install.sh --yes                the same without the question (CI, scripts, agents)
+#   ./install.sh --check                   report only; changes nothing (no sudo needed)
+#
+# Options:
+#   --kit FILE        the kit tarball (default: the newest frostline-kit-*.tar next to this script)
+#   --prefix DIR      code root, FROSTLINE_HOME (default /opt/frostline; root-owned, read-only)
+#   --state DIR       state root, FROSTLINE_STATE (default /var/lib/frostline; never under /run or /tmp)
+#   --user NAME       service user (default frostline)
+#   --no-setup        skip `frostline setup` (the iOS runtime from Apple, about 12 min) at the end
+#   --no-admin-rule   do not let the installing admin run frostline without a password
+#   -v, --verbose     every check and every command's output (the log always has them)
+#   --force           continue although a platform check failed (unsupported; for experiments)
+#   --lab-validation  Frostline developers only: install beside a Frostline lab tree
+#
+# What it does: checks the machine (arm64, Ubuntu 24.04, kernel >= 6.8, 4 KiB pages, >= 2 CPUs, >= 15 GiB RAM,
+# >= 80 GB free), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
+# binutils; build-essential is optional), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
+# drop-in (PID-scoped teardown helpers for the service user; `frostline` for the admin), unpacks the kit, adds the
+# `frostline` command and the daily cleanup timer, then runs `frostline setup` and `frostline selftest`.
+set -euo pipefail
+
+LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0
+VERBOSE=0; ADMIN_RULE=1; ASK=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) MODE=check ;;
+    --yes|-y) MODE=install ;;
+    --prefix) PREFIX="$2"; shift ;;
+    --state) STATE="$2"; shift ;;
+    --user) SVC_USER="$2"; shift ;;
+    --kit) KIT="$2"; shift ;;
+    --no-setup) RUN_SETUP=0 ;;
+    --no-admin-rule) ADMIN_RULE=0 ;;
+    --force) FORCE=1 ;;
+    -v|--verbose) VERBOSE=1 ;;
+    --lab-validation) LABVAL=1 ;;
+    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "install.sh: unknown option $1 (see --help)" >&2; exit 2 ;;
+  esac
+  shift
+done
+if [ -z "$MODE" ]; then
+  if [ -t 0 ] && [ -t 1 ]; then MODE=install; ASK=1
+  else echo "install.sh: pass --yes to install without a terminal (or --check to only report)" >&2; exit 2; fi
+fi
+case "$STATE" in (/run/*|/tmp/*|/dev/shm/*) echo "install.sh: --state $STATE is a tmpfs here and empties on reboot; use a disk path (default /var/lib/frostline)" >&2; exit 2;; esac
+if [ -z "$KIT" ]; then   # the newest kit next to this script, then in the current directory
+  KIT=$(ls -t "$(dirname "$0")"/frostline-kit-*.tar ./frostline-kit-*.tar 2>/dev/null | head -1 || true)
+fi
+
+# ---- output: one line per step; details in the log ----------------------------------------------------------------
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then G=$'\e[32m'; R=$'\e[31m'; Y=$'\e[33m'; D=$'\e[2m'; B=$'\e[1m'; N=$'\e[0m'; else G=; R=; Y=; D=; B=; N=; fi
+case "${LANG:-}${LC_ALL:-}" in (*UTF-8*|*utf8*) OKM='✓'; BADM='✗'; WARNM='!';; (*) OKM='+'; BADM='x'; WARNM='!';; esac
+LOG=/var/log/frostline-install.log
+if [ "$MODE" = install ] && [ "$(id -u)" -ne 0 ]; then echo "install.sh: run it with sudo: sudo $0 $*" >&2; exit 2; fi
+if [ "$MODE" = install ]; then : > "$LOG" 2>/dev/null || LOG=/tmp/frostline-install.log; else LOG=/dev/null; fi
+T0=$(date +%s)
+FAIL=0; WOULD=0; WARNS=()
+log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
+say()  { # say STATUS NAME DETAIL: OK lines only with -v or --check; WARN/FAIL always
+  log "$1 $2 ${3:-}"
+  case "$1" in
+    OK)   [ "$VERBOSE" = 1 ] || [ "$MODE" = check ] && printf '  %s%s%s %-30s %s%s%s\n' "$G" "$OKM" "$N" "$2" "$D" "${3:-}" "$N"; true ;;
+    INFO) [ "$VERBOSE" = 1 ] || [ "$MODE" = check ] && printf '  %s·%s %-30s %s%s%s\n' "$D" "$N" "$2" "$D" "${3:-}" "$N"; true ;;
+    WARN) printf '  %s%s%s %-30s %s\n' "$Y" "$WARNM" "$N" "$2" "${3:-}"; WARNS+=("$2") ;;
+    FAIL) printf '  %s%s%s %-30s %s\n' "$R" "$BADM" "$N" "$2" "${3:-}" ;;
+    WOULD) printf '  %s→%s %-30s %s%s%s\n' "$D" "$N" "$2" "$D" "${3:-}" "$N" ;;
+  esac
+}
+ok()   { say OK "$1" "${2:-}"; }
+bad()  { say FAIL "$1" "${2:-}"; FAIL=$((FAIL+1)); }
+would(){ say WOULD "$1" "${2:-}"; WOULD=$((WOULD+1)); }
+warn() { say WARN "$1" "${2:-}"; }
+PHASE=preflight
+doit() { # doit "what" cmd...: in the install phase run it (output to the log) and print one line; else report
+  local d="$1"; shift
+  if [ "$PHASE" != apply ]; then would "$d" "$*"; return 0; fi
+  local t=$(date +%s); log "RUN $d: $*"
+  if [ "$VERBOSE" = 1 ]; then "$@" 2>&1 | tee -a "$LOG"; rc=${PIPESTATUS[0]}; else "$@" >> "$LOG" 2>&1; rc=$?; fi
+  if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
+  else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "$LOG" | sed 's/^/      /'
+       printf '    %sLog:%s %s\n    %sNext:%s fix the error above, then run this installer again (it resumes)\n' "$D" "$N" "$LOG" "$D" "$N"; exit 1; fi
+}
+set +e   # doit handles exit codes itself
+trap 'printf "\n  %sStopped.%s Run the installer again to resume.\n" "$Y" "$N"; exit 130' INT
+
+echo "${B}Frostline installer${N} ${D}($([ "$MODE" = check ] && echo 'check only: nothing will change' || echo "log: $LOG"))${N}"
+
+# ---- 0. kit and machine identity -------------------------------------------------------------------------------------
+if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/frostline/lab ]; then
+  if [ "$MODE" = install ] && [ "$LABVAL" = 1 ]; then warn "not a Frostline lab" "lab tree detected; --lab-validation: installing beside it"
+  elif [ "$MODE" = install ]; then bad "not a Frostline lab" "lab tree detected: refusing to install here"; exit 1
+  else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
+else ok "not a Frostline lab"; fi
+KIT_SHA=""; KIT_VER=""
+if [ -n "$KIT" ]; then
+  if [ -f "$KIT" ]; then
+    members=$(tar -tf "$KIT" 2>/dev/null) || { bad "kit" "$KIT is not a readable tar"; members=""; }
+    missing_k=()
+    for m in ./bin/frostline ./stack/tools/frostline.py ./stack/tools/kit_verify.py ./stack/tools/frostline_derive.py \
+             ./stack/KIT-FILES.json ./stack/core.json ./install/systemd/frostline-gc.service ./install/systemd/frostline-gc.timer; do
+      grep -qxF -- "$m" <<< "$members" || missing_k+=("$m")
+    done
+    grep -q '^\./stack/setup/manifests/' <<< "$members" || missing_k+=("./stack/setup/manifests/*")
+    if [ ${#missing_k[@]} -eq 0 ]; then
+      KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
+      KIT_VER=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))')
+      ok "kit" "$(basename "$KIT") ($(du -h "$KIT" | cut -f1), version $KIT_VER, content ${KIT_SHA:0:12})"
+    else bad "kit" "$KIT lacks: ${missing_k[*]}"; fi
+  else bad "kit" "$KIT not found"; fi
+else
+  [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
+fi
+RESUME=0
+if [ -e "$PREFIX" ]; then
+  cur=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
+  if [ -n "$cur" ] && [ "$cur" = "$KIT_SHA" ]; then RESUME=1; ok "prefix" "$PREFIX holds this kit: resuming"
+  else bad "prefix" "$PREFIX holds another install (remove it, or pass --prefix DIR)"; fi
+else ok "prefix" "$PREFIX (new)"; fi
+
+WRAP=/usr/local/bin/frostline
+ours(){ [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "$PREFIX/" "$1" && grep -qF 'frostline (install.sh)' "$1"; }
+ours_old(){ [ -f "$1" ] && [ ! -L "$1" ] && grep -qF "exec $PREFIX/bin/frostline" "$1"; }
+if [ -e "$WRAP" ] || [ -L "$WRAP" ]; then
+  if ours "$WRAP" || ours_old "$WRAP"; then ok "command" "$WRAP (this install's)"
+  elif [ "$LABVAL" = 1 ]; then WRAP=/usr/local/sbin/frostline
+    if { [ -e "$WRAP" ] || [ -L "$WRAP" ]; } && ! ours "$WRAP" && ! ours_old "$WRAP"; then bad "command" "$WRAP exists and is not this install's"
+    else warn "command" "/usr/local/bin/frostline is the lab's; --lab-validation: $WRAP"; fi
+  else bad "command" "$WRAP exists and is not Frostline's ($(readlink "$WRAP" 2>/dev/null || echo file)): remove it first"; fi
+else ok "command" "$WRAP (new)"; fi
+
+# ---- 1. platform -----------------------------------------------------------------------------------------------------
+arch=$(uname -m); [ "$arch" = aarch64 ] && ok "arch" "$arch" || bad "arch" "$arch (Frostline runs on arm64 Linux only)"
+. /etc/os-release 2>/dev/null || true
+[ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] && ok "os" "$PRETTY_NAME" || warn "os" "${PRETTY_NAME:-unknown} (tested: Ubuntu 24.04 LTS)"
+kv=$(uname -r); kmaj=${kv%%.*}; krest=${kv#*.}; kmin=${krest%%.*}
+{ [ "$kmaj" -gt 6 ] || { [ "$kmaj" -eq 6 ] && [ "$kmin" -ge 8 ]; }; } && ok "kernel" "$kv" || bad "kernel" "$kv (needs 6.8 or newer)"
+ps=$(getconf PAGESIZE); [ "$ps" = 4096 ] && ok "page size" "$ps" || bad "page size" "$ps (needs 4 KiB pages; 16K/64K kernels can't run Darling arm64)"
+ncpu=$(nproc --all)
+if [ "$ncpu" -ge 4 ]; then ok "cpus" "$ncpu"
+elif [ "$ncpu" -ge 2 ]; then warn "cpus" "$ncpu (works; launches are faster with 4+)"
+else bad "cpus" "$ncpu (needs 2 or more)"; fi
+mem=$(awk '/MemTotal/{print int($2/1048576)}' /proc/meminfo); [ "$mem" -ge 15 ] && ok "memory" "${mem} GiB" || bad "memory" "${mem} GiB (needs 15 GiB)"
+free_gb=$(df --output=avail -BG "$(dirname "$STATE")" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
+if [ -d "$STATE/cache/runtimes/ios-26.5-23F77-arm64" ]; then need_gb=20; why_gb="the runtime is already here; launches need about 5 GB each"
+else need_gb=80; why_gb="17 GB runtime, about 30 GB while setting up, plus launches"; fi
+[ "$free_gb" -ge "$need_gb" ] && ok "disk" "${free_gb} GB free for $STATE" || bad "disk" "${free_gb} GB free for $STATE (needs $need_gb: $why_gb)"
+command -v systemctl >/dev/null && [ -d /run/systemd/system ] && ok "systemd" "$(systemctl --version | head -1)" || bad "systemd" "systemd must be PID 1 (launches are systemd --user units)"
+
+# ---- 2. packages -----------------------------------------------------------------------------------------------------
+# canon4.15 (lab 3 v34 0223): the kit carries prebuilt DNS-SD and LZFSE helpers, so a C compiler is optional (local fallbacks only)
+PKGS=(python3 git xz-utils zstd curl ca-certificates iproute2 util-linux binutils)
+OPT=(gdb strace bpftrace build-essential)
+missing=(); for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
+pyv=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
+mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
+[ ${#mo[@]} -eq 0 ] && ok "diagnostics (optional)" "${OPT[*]}" || say INFO "diagnostics (optional)" "not installed: ${mo[*]} (frostline snapshot / doctor --sigtrace)"
+
+# ---- 3. kernel settings ----------------------------------------------------------------------------------------------
+SYSCTL_FILE=/etc/sysctl.d/60-frostline.conf; want=()
+chk(){ local k=$1 min=$2 cur; cur=$(sysctl -n "$k" 2>/dev/null || echo 0)
+  if [ "$cur" -ge "$min" ]; then ok "sysctl $k" "$cur"; else want+=("$k = $min"); fi; }
+chk fs.inotify.max_user_watches 262144
+chk vm.max_map_count 1048576
+chk kernel.pid_max 4194304
+
+# ---- preflight result: stop before any change ---------------------------------------------------------------------------
+if [ "$FAIL" -gt 0 ]; then
+  echo; echo "  ${R}${BADM}${N} ${B}This machine can't run Frostline yet${N} ($FAIL problem$([ $FAIL = 1 ] || echo s) above). Nothing was changed."
+  [ "$MODE" = install ] && [ "$FORCE" = 0 ] && { echo "    ${D}Next:${N} fix them and run the installer again (or --force for an unsupported experiment)"; exit 1; }
+fi
+CPU_MODEL=$(lscpu 2>/dev/null | awk -F: '/Model name/{gsub(/^ +/,"",$2);print $2;exit}')
+[ "$FAIL" = 0 ] && echo "  ${G}${OKM}${N} This machine is ready  ${D}(arm64 · ${PRETTY_NAME:-Linux} · kernel ${kv%%-*} · ${ncpu} CPUs · ${mem} GiB · ${free_gb} GB free)${N}"
+if [ "$MODE" = install ] && [ "$ASK" = 1 ]; then
+  echo
+  echo "  It will install Frostline ${KIT_VER} into $PREFIX, keep its state in $STATE (service user \"$SVC_USER\"),"
+  [ "$RUN_SETUP" = 1 ] && echo "  then download Apple's iOS 26.5 simulator runtime (8.5 GB, anonymous) and check every file, then build this machine's shared cache once. About 12 minutes."
+  printf "  Go ahead? [Y/n] "; read -r ans || ans=n
+  case "$ans" in (''|y|Y|yes|YES) ;; (*) echo "  Nothing was changed."; exit 0;; esac
+fi
+[ "$MODE" = install ] && PHASE=apply
+echo
+export DEBIAN_FRONTEND=noninteractive
+[ ${#missing[@]} -eq 0 ] && ok "packages" "${PKGS[*]}" || doit "Packages (${missing[*]})" apt-get install -y -qq --no-install-recommends "${missing[@]}"
+if [ ${#want[@]} -gt 0 ]; then
+  doit "Kernel setting (inotify watches)" sh -c "printf '%s\n' '# Frostline (install.sh)' $(printf "'%s' " "${want[@]}") > $SYSCTL_FILE && sysctl --system >/dev/null"
+fi
+
+# ---- 4. user and lingering --------------------------------------------------------------------------------------------
+if id "$SVC_USER" >/dev/null 2>&1; then ok "user" "$SVC_USER exists ($(id -u "$SVC_USER"))"
+else doit "Service user $SVC_USER" useradd --system --home-dir "$STATE/home" --shell /usr/sbin/nologin "$SVC_USER"; fi
+lg=$(loginctl show-user "$SVC_USER" -p Linger --value 2>/dev/null || echo no)
+[ "$lg" = yes ] && ok "lingering" "$SVC_USER" || doit "Lingering for $SVC_USER (systemd --user)" loginctl enable-linger "$SVC_USER"
+
+# ---- 5. sudo drop-in --------------------------------------------------------------------------------------------------
+ADMIN="${SUDO_USER:-}"; [ "$ADMIN" = root ] && ADMIN=""
+SUDOERS=/etc/sudoers.d/frostline
+{
+  printf '%s\n' "# Frostline (install.sh). The service user's PID-scoped teardown and diagnostics helpers:"
+  printf '%s\n' "$SVC_USER ALL=(root) NOPASSWD: /usr/bin/python3 -B $PREFIX/stack/tools/killrun.py *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py *, /usr/bin/python3 -B $PREFIX/stack/tools/stallsnap.py *, /usr/bin/bash $PREFIX/stack/tools/sigtrace.sh *"
+  printf '%s\n' "# The frostline command keeps these when it hands a command to the service user:"
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_OUTPUT FROSTLINE_CALLER NO_COLOR COLUMNS\""
+  if [ "$ADMIN_RULE" = 1 ] && [ -n "$ADMIN" ]; then
+    printf '%s\n' "# The admin who installed Frostline runs it without a password (only this command, only as $SVC_USER):"
+    printf '%s\n' "$ADMIN ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline"
+  fi
+} > /tmp/frostline-sudoers.$$
+if [ -e "$SUDOERS" ] && cmp -s "$SUDOERS" /tmp/frostline-sudoers.$$; then ok "sudoers" "$SUDOERS"; rm -f /tmp/frostline-sudoers.$$
+else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c "chmod 0440 /tmp/frostline-sudoers.$$ && visudo -cf /tmp/frostline-sudoers.$$ >/dev/null && mv /tmp/frostline-sudoers.$$ $SUDOERS"; fi
+
+# ---- 6. files ---------------------------------------------------------------------------------------------------------
+if [ "$RESUME" = 0 ]; then
+  doit "Files in $PREFIX" sh -c "mkdir -p '$PREFIX' && tar -xf '$KIT' -C '$PREFIX' --no-same-owner && chown -R root:root '$PREFIX' && chmod -R a+rX,go-w '$PREFIX'"
+fi
+doit "State in $STATE" sh -c "mkdir -p /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user && install -d -o '$SVC_USER' -g '$SVC_USER' -m 0700 '$STATE' '$STATE/home' '$STATE/cache' '$STATE/apps' '$STATE/logs'"
+WRAPPER="#!/bin/sh
+# frostline (install.sh): the CLI runs as the service user; from any other account it is handed over with sudo
+export FROSTLINE_HOME=$PREFIX FROSTLINE_STATE=$STATE
+if [ \"\$(id -un)\" = $SVC_USER ]; then exec $PREFIX/bin/frostline \"\$@\"; fi
+exec python3 -B $PREFIX/stack/tools/frostline_client.py \"\$@\"
+"
+doit "The frostline command" sh -c "printf '%s' '$WRAPPER' > '$WRAP.tmp.$$' && chmod 0755 '$WRAP.tmp.$$' && mv -f '$WRAP.tmp.$$' '$WRAP'"
+
+# ---- 7. systemd housekeeping -----------------------------------------------------------------------------------------
+if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-gc.timer" ]; then
+  doit "Daily cleanup timer" sh -c "cp '$PREFIX/install/systemd/frostline-gc.service' '$PREFIX/install/systemd/frostline-gc.timer' /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now frostline-gc.timer"
+else warn "systemd" "the kit has no install/systemd units: daily cleanup skipped"; fi
+
+# ---- 8. runtime: setup prints its own progress (one line per stage) ----------------------------------------------------
+if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
+  echo
+  log "RUN frostline setup"
+  if ! sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb 30 $([ "$VERBOSE" = 1 ] && echo -v); then
+    printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
+  fi
+  doit "Self-test" sudo -u "$SVC_USER" -H "$WRAP" selftest --json
+elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + selftest"
+else say INFO "runtime" "skipped (--no-setup); later: frostline setup"; fi
+
+echo
+if [ "$MODE" = check ]; then
+  echo "  ${D}$WOULD change$([ $WOULD = 1 ] || echo s) would be made. Nothing was changed.${N}"; [ "$FAIL" -eq 0 ]; exit $?
+fi
+ELAPSED=$(( $(date +%s) - T0 ))
+HOSTIP=$(hostname -I 2>/dev/null | awk '{print $1}')
+echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
+[ -n "$ADMIN" ] && [ "$ADMIN_RULE" = 1 ] && echo "  ${D}$ADMIN can run frostline directly; it runs as the $SVC_USER user.${N}"
+cat <<EOF
+
+  Next:
+    frostline add MyApp.app      ${D}install your iOS simulator build (.app, .zip or .tar.gz)${N}
+    frostline up MyApp           ${D}launch it and wait for its first screen${N}
+    frostline up settings        ${D}no app handy? open iOS Settings${N}
+
+  Agents:  claude mcp add frostline -- ssh ${ADMIN:-you}@${HOSTIP:-this-host} frostline mcp
+EOF

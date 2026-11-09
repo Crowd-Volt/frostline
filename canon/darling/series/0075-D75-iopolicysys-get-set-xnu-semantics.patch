@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 23:25:56 +0000
+Subject: [PATCH 075/110] D75: iopolicysys get set xnu semantics
+
+What: iopolicysys(2) stores and returns per-(scope, type) policies with xnu command numbers (GET 1, SET 2) and validation; thread scope in TLS.
+
+Why: the stub returned 0 without writing; NSFileCoordinator asserted materializationOffState (lab 2 fp5).
+
+Evidence: lab 2 REPORT turn 5 (a private note)
+Origin: lab 2 canon-port C10
+Canon3-Id: D75
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/misc/iopolicysys.c   | 75 ++++++++++++++++++-
+ 1 file changed, 74 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/iopolicysys.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/iopolicysys.c
+index f48899c..95575fe 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/iopolicysys.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/iopolicysys.c
+@@ -7,7 +7,80 @@
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/conversion/errno.h>
+ 
++/* lab 2 C10: iopolicysys(2) (BSD 322) with xnu's semantics (bsd/kern/kern_resource.c iopolicysys): IOPOL_CMD_SET stores a
++ * policy per (scope, type) and IOPOL_CMD_GET returns it. Darling answered 0 without touching the argument, so a GET left the
++ * caller's own initial value and a SET was forgotten. Foundation's NSFileCoordinator sets the thread's
++ * IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES policy to OFF and asserts that getiopolicy_np reads OFF back (MEASURED lab 2
++ * fp5: "Assertion failed: (materializationOffState == IOPOL_MATERIALIZE_DATALESS_FILES_OFF)" in every pasteboard read of a
++ * file-backed item). Linux has none of these VFS policies, so they are kept, validated and reported, not enforced; the disk
++ * (I/O tier) policy is likewise recorded only. Thread scope is per thread (TLS); process scope is per process (inherited by
++ * fork, reset by exec, as on xnu). */
++#define IOPOL_CMD_GET 1   /* xnu bsd/sys/resource.h (PRIVATE) */
++#define IOPOL_CMD_SET 2
++#define IOPOL_SCOPE_PROCESS 0
++#define IOPOL_SCOPE_THREAD 1
++#define IOPOL_SCOPE_DARWIN_BG 2
++#define IOPOL_TYPE_DISK 0
++#define IOPOL_NTYPES 16
++
++struct iopol_param { int iop_scope; int iop_iotype; int iop_policy; };
++
++static int process_policy[IOPOL_NTYPES];
++static int darwin_bg_policy;
++#ifndef VARIANT_DYLD
++static __thread int thread_policy[IOPOL_NTYPES];
++#endif
++
++/* highest valid policy value and the scopes xnu accepts for each type (bit 1 << scope); 0 = unknown type (EINVAL) */
++static int policy_max(int type)
++{
++	switch (type) {
++	case 0: return 5;    /* IOPOL_TYPE_DISK: DEFAULT, IMPORTANT, PASSIVE, THROTTLE, UTILITY, STANDARD */
++	case 3: return 2;    /* VFS_MATERIALIZE_DATALESS_FILES: DEFAULT, OFF, ON */
++	case 2: case 4: case 5: case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 13: case 14: case 15:
++		return 1;        /* the other VFS types: DEFAULT/OFF or OFF/ON pairs */
++	default: return -1;
++	}
++}
++
++static int scope_ok(int type, int scope)
++{
++	if (type == IOPOL_TYPE_DISK)
++		return scope == IOPOL_SCOPE_PROCESS || scope == IOPOL_SCOPE_THREAD || scope == IOPOL_SCOPE_DARWIN_BG;
++	return scope == IOPOL_SCOPE_PROCESS || scope == IOPOL_SCOPE_THREAD;
++}
++
++static int* slot(int type, int scope)
++{
++	if (scope == IOPOL_SCOPE_DARWIN_BG) return &darwin_bg_policy;
++#ifndef VARIANT_DYLD
++	if (scope == IOPOL_SCOPE_THREAD) return &thread_policy[type];
++#else
++	if (scope == IOPOL_SCOPE_THREAD) return NULL;   /* dyld runs before thread-local storage exists */
++#endif
++	return &process_policy[type];
++}
++
+ long sys_iopolicysys(int cmd, void* arg)
+ {
+-	return 0;
++	struct iopol_param* p = (struct iopol_param*) arg;
++	if (!p)
++		return -EFAULT;
++	int type = p->iop_iotype, scope = p->iop_scope;
++	int max = (type >= 0 && type < IOPOL_NTYPES) ? policy_max(type) : -1;
++	if (max < 0 || !scope_ok(type, scope))
++		return -EINVAL;
++	int* s = slot(type, scope);
++	switch (cmd) {
++	case IOPOL_CMD_SET:
++		if (p->iop_policy < 0 || p->iop_policy > max)
++			return -EINVAL;
++		if (s) *s = p->iop_policy;
++		return 0;
++	case IOPOL_CMD_GET:
++		p->iop_policy = s ? *s : 0;
++		return 0;
++	default:
++		return -EINVAL;
++	}
+ }

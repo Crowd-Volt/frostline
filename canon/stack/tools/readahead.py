@@ -1,0 +1,792 @@
+#!/usr/bin/env python3
+"""lab 4 L4-0051: page working-set record and replay for launches after a page-cache drop.
+
+Once verification stopped reading the whole runtime (L4-0047/0048), a launch after a cache drop pages its libraries in
+on demand: darlingserver -> first UI 5.8 s warm, 11.8 s cold (MEASURED Bluesky). Random 16-64 KiB faults run at a
+fraction of the disk's sequential rate, so the launch is replayed ahead of the app:
+
+  record OUT PREFIX  at first UI: every file-backed mapping of the processes that map a file below PREFIX (the launch's
+                  Darling processes) and their descendants, and the pages
+                  of it each process has present in its page tables (/proc/PID/pagemap bit 63) = pages the launch
+                  touched (plus kernel fault-around neighbours), independent of what else is in the page cache.
+                  Stored as (path, dev, inode, size, mtime_ns, merged ranges) in STATE/readahead/<key>.marshal.
+  replay KEY      issues posix_fadvise(WILLNEED) for the recorded ranges of KEY first, then of the other records
+                  (shared system frameworks), bounded by BUDGET bytes and DEADLINE seconds, at nice 19. Files whose
+                  identity changed are skipped. Started detached at the very beginning of `frostline up`.
+
+Advisory only: replay reads files into the page cache and produces no output; no verification decision uses it.
+A record never names files the user could not already read. Keys are content digests (the app input receipt), not
+app identities; no per-app logic.
+
+lab 4 L4-0081 (turn 15): first-touch order. `replay` above reads the set largest file first, so after a page-cache drop
+the 3.25 GB shared cache's ranges flood the disk queue while the CLI's own synchronous reads (seal verify, git) wait
+(MEASURED: CLI phase 4.8 s without replay, 7.9 s with it). Three more commands:
+
+  trace OUT STOP [SEED...]  run during a recording launch (prewarm). Every SAMPLE ms, for every process of this user that
+                  started after the tracer: newly present pages of its file mappings (pagemap bit 63) and the files it
+                  has open (/proc/PID/fd); plus IN_OPEN events (inotify) in the directories of every file seen so far
+                  and of the SEED records' files. Files opened for read are watched with mincore(): pages that become
+                  resident get the sample time. After the STOP file appears (the supervisor creates it at first UI)
+                  the tracer runs TAIL more seconds and writes STATE/readahead/<key>.order.marshal: (t_ms, path, dev,
+                  inode, size, mtime_ns, ranges) in first-touch order. Files only mapped (never opened for read) keep
+                  pagemap pages only, so kernel read-around that no process mapped is not recorded.
+  evict SEED...   posix_fadvise(DONTNEED) for every file the SEED records name (clean, unmapped pages only; no root),
+                  so the next recording launch reads them in first-touch order instead of finding them resident.
+  replay-order DIR KEY V1KEY  read the order record ahead in record order, QD reader threads each with one synchronous
+                  pread() outstanding (bounded queue depth; the launch's own reads are never queued behind gigabytes of
+                  readahead), FADV_RANDOM on the reader's own descriptors (exactly the recorded ranges are read).
+                  Without an order record it runs the v1 `replay`.
+Advisory as before: nothing reads the record to decide anything but what to prefetch; identity-changed files are skipped.
+"""
+import ctypes
+import json
+import marshal
+import os
+import stat
+import threading
+from pathlib import Path
+import struct
+import sys
+import time
+
+PAGE = os.sysconf('SC_PAGE_SIZE')
+BUDGET = int(os.environ.get('FROSTLINE_READAHEAD_BUDGET', 1536 << 20))
+DEADLINE = float(os.environ.get('FROSTLINE_READAHEAD_DEADLINE_S', 60))
+MERGE_GAP = 32 * PAGE
+
+
+def _children():
+    kids = {}
+    for p in os.listdir('/proc'):
+        if p.isdigit():
+            try:
+                ppid = int(open('/proc/%s/stat' % p).read().rsplit(')', 1)[1].split()[1])
+            except (OSError, IndexError, ValueError):
+                continue
+            kids.setdefault(ppid, []).append(int(p))
+    return kids
+
+
+def descendants(pids):
+    kids, out, stack = _children(), set(), list(pids)
+    while stack:
+        p = stack.pop()
+        if p in out:
+            continue
+        out.add(p)
+        stack += kids.get(p, [])
+    return out
+
+
+def _merge(ranges):
+    out = []
+    for start, end in sorted(ranges):
+        if out and start <= out[-1][1] + MERGE_GAP:
+            out[-1][1] = max(out[-1][1], end)
+        else:
+            out.append([start, end])
+    return out
+
+
+def launch_processes(prefix):
+    prefix = os.path.realpath(prefix) + '/'
+    out = []
+    for p in os.listdir('/proc'):
+        if p.isdigit():
+            try:
+                with open('/proc/%s/maps' % p) as f:
+                    if any(prefix in line for line in f):
+                        out.append(int(p))
+            except OSError:
+                pass
+    return out
+
+
+def record(pids, path):
+    files = {}
+    for pid in descendants(pids):
+        try:
+            maps = open('/proc/%d/maps' % pid).read().splitlines()
+            pm = os.open('/proc/%d/pagemap' % pid, os.O_RDONLY)
+        except OSError:
+            continue
+        try:
+            for line in maps:
+                f = line.split(None, 5)
+                if len(f) < 6 or not f[5].startswith('/') or f[5].endswith(' (deleted)'):
+                    continue
+                lo, hi = (int(x, 16) for x in f[0].split('-'))
+                offset = int(f[2], 16)
+                pages = (hi - lo) // PAGE
+                try:
+                    raw = os.pread(pm, pages * 8, (lo // PAGE) * 8)
+                except OSError:
+                    continue
+                present = [i for i, (v,) in enumerate(struct.iter_unpack('<Q', raw)) if v >> 63]
+                if not present:
+                    continue
+                entry = files.setdefault(f[5], [])
+                entry += [(offset + i * PAGE, offset + (i + 1) * PAGE) for i in present]
+        finally:
+            os.close(pm)
+    out = []
+    for name, ranges in files.items():
+        try:
+            s = os.stat(name)
+        except OSError:
+            continue
+        merged = [(a, min(b, s.st_size) - a) for a, b in _merge(ranges) if a < s.st_size]
+        out.append((name, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, merged))
+    out.sort(key=lambda e: -sum(n for _, n in e[5]))
+    tmp = Path(path).with_name('.%s.%d.tmp' % (Path(path).name, os.getpid()))
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
+        marshal.dump({'version': 1, 'recorded': time.time(), 'files': out}, f)
+    os.replace(tmp, path)
+    return {'files': len(out), 'bytes': sum(n for e in out for _, n in e[5]), 'processes': len(descendants(pids))}
+
+
+def _load(path):
+    try:
+        with open(path, 'rb') as f:
+            data = marshal.load(f)
+        return data['files'] if data.get('version') == 1 else []
+    except (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError):
+        return []
+
+
+def replay(directory, key):
+    t0 = time.monotonic()
+    directory = Path(directory)
+    first = _load(directory / (key + '.marshal'))
+    others = [e for p in sorted(directory.glob('*.marshal'), key=lambda p: -p.stat().st_mtime)
+              if p.name != key + '.marshal' for e in _load(p)]
+    done, budget, issued, skipped = set(), BUDGET, 0, 0
+    for name, dev, ino, size, mtime_ns, ranges in first + others:
+        if time.monotonic() - t0 > DEADLINE or budget <= 0:
+            break
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC)
+        except OSError:
+            skipped += 1
+            continue
+        try:
+            s = os.fstat(fd)
+            if (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) != (dev, ino, size, mtime_ns):
+                skipped += 1
+                continue
+            for start, length in ranges:
+                if (name, start) in done or budget <= 0:
+                    continue
+                done.add((name, start))
+                os.posix_fadvise(fd, start, length, os.POSIX_FADV_WILLNEED)
+                budget -= length
+                issued += length
+        finally:
+            os.close(fd)
+    return {'issued_bytes': issued, 'skipped_files': skipped, 'seconds': round(time.monotonic() - t0, 3)}
+
+
+# ---- lab 4 L4-0081: first-touch order record and ordered replay -------------------------------------------------------
+
+SAMPLE = float(os.environ.get('FROSTLINE_READAHEAD_SAMPLE_MS', 40)) / 1000
+TAIL = float(os.environ.get('FROSTLINE_READAHEAD_TAIL_S', 2))
+TRACE_DEADLINE = float(os.environ.get('FROSTLINE_READAHEAD_TRACE_DEADLINE_S', 240))
+QD = max(1, int(os.environ.get('FROSTLINE_READAHEAD_QD', 2)))   # MEASURED: 2 x 256 KiB keeps the disk at its sequential rate; more queue depth only delays the launch's own reads
+CHUNK = max(PAGE, int(os.environ.get('FROSTLINE_READAHEAD_CHUNK_KB', 256)) << 10)
+IOPRIO = os.environ.get('FROSTLINE_READAHEAD_IOPRIO', 'idle')
+META_THREADS = max(0, int(os.environ.get('FROSTLINE_READAHEAD_META_THREADS', 4)))
+META_LEAD_MS = int(os.environ.get('FROSTLINE_READAHEAD_META_LEAD_MS', 500))
+BUCKET_MS = 200
+_SKIP = ('/proc/', '/sys/', '/dev/', '/run/user/', '/memfd:')
+_libc = ctypes.CDLL(None, use_errno=True)
+_libc.mmap.restype = ctypes.c_void_p
+_libc.mmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long)
+_libc.munmap.argtypes = (ctypes.c_void_p, ctypes.c_size_t)
+_libc.mincore.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_char_p)
+_MAP_FAILED = ctypes.c_void_p(-1).value
+
+
+class _Resident:
+    """mincore() view of one file: PROT_READ shared mapping, never touched (no faults)."""
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        st = os.fstat(self.fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
+            os.close(self.fd)
+            raise OSError('not a regular non-empty file')
+        self.ident = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        self.pages = (st.st_size + PAGE - 1) // PAGE
+        self.addr = _libc.mmap(None, st.st_size, 1, 1, self.fd, 0)   # PROT_READ, MAP_SHARED
+        os.close(self.fd)   # the mapping keeps the file; no descriptor per watched file
+        if self.addr in (None, _MAP_FAILED):
+            raise OSError('mmap failed')
+        self.vec = ctypes.create_string_buffer(self.pages)
+        self.prev = bytes(self.pages)
+
+    def delta(self):
+        """page indices that became resident since the previous call"""
+        if _libc.mincore(self.addr, self.ident[2], self.vec) != 0:
+            return []
+        cur = self.vec.raw.translate(_LOWBIT)
+        new = _new_bits(self.prev, cur, 1)
+        self.prev = cur
+        return new
+
+    def close(self):
+        _libc.munmap(self.addr, self.ident[2])
+
+
+_LOWBIT = bytes(i & 1 for i in range(256))
+_HIGHBIT = bytes(1 if i & 0x80 else 0 for i in range(256))
+
+
+def _new_bits(prev, cur, one):
+    """indices i where cur[i] is set and prev[i] is not (both 0/1 byte strings), compared in 4 KiB blocks"""
+    out, n, step = [], len(cur), 4096
+    for b in range(0, n, step):
+        c, p = cur[b:b + step], prev[b:b + step]
+        if c == p or not c.count(one):
+            continue
+        for i, (x, y) in enumerate(zip(c, p)):
+            if x and not y:
+                out.append(b + i)
+    return out
+
+
+class _Inotify:
+    """IN_OPEN in watched directories (children only); unprivileged."""
+    IN_OPEN, IN_ONLYDIR, IN_NONBLOCK = 0x20, 0x01000000, 0o4000
+
+    def __init__(self):
+        _libc.inotify_init1.argtypes = (ctypes.c_int,)
+        _libc.inotify_add_watch.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+        self.fd = _libc.inotify_init1(self.IN_NONBLOCK | 0o2000000)
+        self.wd, self.dirs, self.now = {}, {}, 0   # dir -> first-seen ms (insertion order = first-seen order)
+
+    def watch(self, d):
+        if self.fd < 0 or d in self.dirs or len(self.dirs) >= 20000:
+            return
+        self.dirs[d] = self.now
+        w = _libc.inotify_add_watch(self.fd, d.encode(), self.IN_OPEN | self.IN_ONLYDIR)
+        if w >= 0:
+            self.wd[w] = d
+
+    def opened(self):
+        out = []
+        while self.fd >= 0:
+            try:
+                buf = os.read(self.fd, 1 << 16)
+            except (BlockingIOError, OSError):
+                break
+            i = 0
+            while i + 16 <= len(buf):
+                wd, mask, _, ln = struct.unpack_from('iIII', buf, i)
+                name = buf[i + 16:i + 16 + ln].split(b'\0', 1)[0].decode(errors='surrogateescape')
+                i += 16 + ln
+                if name and wd in self.wd and not mask & 0x40000000:   # not IN_ISDIR
+                    out.append(os.path.join(self.wd[wd], name))
+        return out
+
+
+def _start_ticks(pid):
+    with open('/proc/%d/stat' % pid) as f:
+        return int(f.read().rsplit(')', 1)[1].split()[19])
+
+
+def _ok_path(p):
+    return p.startswith('/') and not p.startswith(_SKIP) and not p.endswith(' (deleted)')
+
+
+def _seed_files(paths):
+    out = []
+    for p in paths:
+        data = _load_any(p)
+        out += [e[1] if len(e) == 7 else e[0] for e in data]
+    return list(dict.fromkeys(out))
+
+
+def _load_any(path):
+    try:
+        with open(path, 'rb') as f:
+            data = marshal.load(f)
+        if data.get('version') == 1:
+            return data['files']
+        if data.get('version') == 2:
+            return data['order']
+    except (OSError, EOFError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return []
+
+
+HEADER_WINDOW = 1 << 20
+
+
+def _bind_roots():
+    """lab 4 L4-0112: (mount point, source path) of bind mounts of a directory of the root filesystem's device, from
+    mountinfo: a launch maps its resource view through <prefix>/runtime-resources, a per-launch path no replay can open."""
+    out = []
+    try:
+        with open('/proc/self/mountinfo') as f:
+            rows = [line.split() for line in f]
+    except OSError:
+        return out
+    top = {r[2]: r[4] for r in rows if len(r) > 4 and r[3] == '/'}   # device -> where its filesystem root is mounted
+    for r in rows:
+        if len(r) > 4 and r[3] != '/' and r[2] in top:
+            base = top[r[2]].rstrip('/')
+            out.append((r[4].replace('\\040', ' '), base + r[3].replace('\\040', ' ')))
+    out.sort(key=lambda x: -len(x[0]))
+    return out
+
+
+def _stable_paths(order, seen=()):
+    """rewrite a recorded path under a bind mount to the same file at its source, when (dev, inode) agree"""
+    # lab 4 L4-0117: plus the bind mounts seen while tracing. A launch's view mount can be gone by the time the record is
+    # written (its `down` ran during the tail), and its images were then recorded at the per-launch path, which no replay
+    # can open (MEASURED c415p: 954 MB under <state>/dn-*/p/runtime-resources in an Ice Cubes record).
+    roots = sorted(set(_bind_roots()) | set(seen), key=lambda x: -len(x[0]))
+    if not roots:
+        return order
+    memo, out = {}, []
+    for e in order:
+        path = e[1]
+        if path not in memo:
+            memo[path] = path
+            for mp, src in roots:
+                if path.startswith(mp + '/'):
+                    cand = src + path[len(mp):]
+                    try:
+                        s = os.stat(cand)
+                        if (s.st_dev, s.st_ino) == (e[2], e[3]):
+                            memo[path] = cand
+                    except OSError:
+                        pass
+                    break
+        out.append((e[0], memo[path]) + tuple(e[2:]))
+    return out
+
+
+def trace(out, stop, seeds):
+    """first-touch recorder (see module doc). FROSTLINE_READAHEAD_TRACE_PID (the `up` process that started the tracer) is
+    tracked too: its own reads (app staging, verdicts) are part of the launch."""
+    t0 = time.monotonic()
+    me, uid = os.getpid(), os.getuid()
+    with open('/proc/self/stat') as f:
+        t0_ticks = int(f.read().rsplit(')', 1)[1].split()[19])
+    mapped_first = {}     # path -> {page: t_ms} from page tables
+    resident_first = {}   # path -> {page: t_ms} from mincore (files opened for read, and seeds)
+    t_mapped = {}         # path -> first sample that saw the file mapped
+    ident = {}            # path -> (dev, ino, size, mtime_ns)
+    watched = {}          # path -> _Resident or None
+    vma_prev = {}         # (pid, lo, hi, offset, path) -> bytes of 0/1
+    tracked, dead = set(), set()
+    try:
+        parent = int(os.environ.get('FROSTLINE_READAHEAD_TRACE_PID', '0'))
+        if parent > 0 and os.stat('/proc/%d' % parent).st_uid == uid:
+            tracked.add(parent)
+    except (OSError, ValueError):
+        pass
+    ino = _Inotify()
+    seed_files = _seed_files(seeds)
+    stats = {'samples': 0, 'max_sample_ms': 0.0}
+
+    def note(table, path, pages, t):
+        d = table.setdefault(path, {})
+        for pg in pages:
+            d.setdefault(pg, t)
+
+    def watch_read(path, t, baseline=False):
+        if path in watched or not _ok_path(path) or len(watched) >= 20000:
+            return
+        try:
+            r = _Resident(path)
+        except OSError:
+            watched[path] = None
+            return
+        watched[path] = r
+        ident.setdefault(path, r.ident)
+        new = r.delta()   # a seed's pages resident before the launch are the baseline; a newly opened file's are its reads
+        if not baseline:
+            note(resident_first, path, new, t)
+        ino.watch(os.path.dirname(path))
+
+    for p in seed_files:
+        watch_read(p, 0, baseline=True)
+    stop_seen = None
+    binds, binds_at = set(), -1.0
+    while True:
+        ts = time.monotonic()
+        t = int((ts - t0) * 1000)
+        ino.now = t
+        if ts - binds_at >= 0.5:   # lab 4 L4-0117: the launch's bind mounts, while they exist
+            binds.update(_bind_roots())
+            binds_at = ts
+        if stop_seen is None and os.path.exists(stop):
+            stop_seen = ts
+        if (stop_seen is not None and ts - stop_seen >= TAIL) or ts - t0 > TRACE_DEADLINE:
+            break
+        for name in os.listdir('/proc'):
+            if not name.isdigit():
+                continue
+            pid = int(name)
+            if pid == me or pid in tracked or pid in dead:
+                continue
+            try:
+                if os.stat('/proc/%d' % pid).st_uid != uid or _start_ticks(pid) < t0_ticks:
+                    dead.add(pid)
+                    continue
+            except (OSError, ValueError, IndexError):
+                continue
+            tracked.add(pid)
+            stats['processes'] = stats.get('processes', 0) + 1
+        for pid in list(tracked):
+            try:
+                with open('/proc/%d/maps' % pid) as f:
+                    maps = f.read().splitlines()
+                pm = os.open('/proc/%d/pagemap' % pid, os.O_RDONLY)
+            except OSError:
+                tracked.discard(pid)
+                dead.add(pid)
+                continue
+            try:
+                for line in maps:
+                    f = line.split(None, 5)
+                    if len(f) < 6 or f[4] == '0' or not _ok_path(f[5]):
+                        continue
+                    path = f[5]
+                    lo, hi = (int(x, 16) for x in f[0].split('-'))
+                    off = int(f[2], 16)
+                    if path not in ident:
+                        try:
+                            st = os.stat(path)
+                        except OSError:
+                            continue
+                        if st.st_ino != int(f[4]):
+                            continue
+                        ident[path] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+                        ino.watch(os.path.dirname(path))
+                    t_mapped.setdefault(path, t)
+                    try:
+                        raw = os.pread(pm, (hi - lo) // PAGE * 8, (lo // PAGE) * 8)
+                    except OSError:
+                        continue
+                    cur = raw[7::8].translate(_HIGHBIT)
+                    key = (pid, lo, hi, off, path)
+                    prev = vma_prev.get(key) or bytes(len(cur))
+                    new = _new_bits(prev, cur, 1)
+                    vma_prev[key] = cur
+                    if new:
+                        base = off // PAGE
+                        note(mapped_first, path, [base + i for i in new], t)
+            finally:
+                os.close(pm)
+            try:
+                for fd in os.listdir('/proc/%d/fd' % pid):
+                    try:
+                        target = os.readlink('/proc/%d/fd/%s' % (pid, fd))
+                    except OSError:
+                        continue
+                    if target.startswith('/') and target not in watched:
+                        watch_read(target, t)
+            except OSError:
+                pass
+        for path in ino.opened():
+            watch_read(path, t)
+        for path, r in watched.items():
+            if r is not None:
+                new = r.delta()
+                if new:
+                    note(resident_first, path, new, t)
+        stats['samples'] += 1
+        el = (time.monotonic() - ts) * 1000
+        stats['max_sample_ms'] = max(stats['max_sample_ms'], round(el, 1))
+        time.sleep(max(0.0, SAMPLE - el / 1000))
+    t_stop = int(((stop_seen or time.monotonic()) - t0) * 1000) + int(TAIL * 1000)
+    order = []
+    # lab 4 L4-0112: when a file is first mapped is a property of the file, not of the path: DisplayHost maps a view image
+    # through the launch's <prefix>/runtime-resources while its open() is seen at the view's own path. Keyed by path, the
+    # second name had no mapping time and every resident page (kernel read-around included) was recorded: MEASURED c414p
+    # Wikipedia, 818 view images recorded in full.
+    tm_ino = {}
+    for p, tt in t_mapped.items():
+        if p in ident:
+            k = ident[p][:2]
+            tm_ino[k] = min(tt, tm_ino.get(k, tt))
+    for path in set(mapped_first) | set(resident_first):
+        if path not in ident:
+            continue
+        dev, inode, size, mtime_ns = ident[path]
+        pages = dict(mapped_first.get(path, {}))
+        tm = tm_ino.get((dev, inode))
+        for pg, tt in resident_first.get(path, {}).items():
+            # a mapped file: only pages read before it was mapped (headers); later residency is kernel read-around
+            # lab 4 L4-0112: and only within HEADER_WINDOW. A one-time full read before the first mapping (a cache admission
+            # hashing the new shared cache) otherwise recorded the whole file: MEASURED c414p, 2.81 GB of the 3.25 GB cache
+            # in the Ice Cubes order record after a prewarm that built the cache, ahead of every page the app maps.
+            if tm is None or (tt < tm and pg * PAGE < HEADER_WINDOW):
+                pages[pg] = min(tt, pages.get(pg, tt))
+        runs = {}
+        for pg, tt in pages.items():
+            if tt <= t_stop and pg * PAGE < size:
+                runs.setdefault(tt, []).append(pg)
+        for tt, pgs in runs.items():
+            ranges = _merge([(pg * PAGE, (pg + 1) * PAGE) for pg in pgs])
+            order.append((tt, path, dev, inode, size, mtime_ns, [(a, min(b, size) - a) for a, b in ranges]))
+    order = _stable_paths(order, binds)
+    order.sort(key=lambda e: (e[0], e[1]))
+    for r in watched.values():
+        if r is not None:
+            r.close()
+    stats.update(processes=stats.get('processes', 0), inotify_dirs=len(ino.dirs), watched=len(watched),
+                 files=len({e[1] for e in order}), bytes=sum(n for e in order for _, n in e[6]),
+                 mapped_files=len(t_mapped), stop_ms=t_stop, seeds=len(seed_files))
+    tmp = Path(out).with_name('.%s.%d.tmp' % (Path(out).name, os.getpid()))
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
+        marshal.dump({'version': 2, 'recorded': time.time(), 'stats': stats, 'order': order, 'dirs': list(ino.dirs.items())}, f)
+    os.replace(tmp, out)
+    try:
+        os.unlink(stop)
+    except OSError:
+        pass
+    return stats
+
+
+def coverage(record, seeds):
+    """lab 4 L4-0117: how much of an order record lies in files the SEED records did not name (so the recording launch found
+    them as some earlier process left them in the page cache, not as a cold launch reads them)."""
+    known = {(os.path.realpath(p)) for p in _seed_files(seeds)}
+    total = unc = 0
+    for e in _load_any(record):
+        if len(e) != 7:
+            continue
+        n = sum(length for _, length in e[6])
+        total += n
+        if os.path.realpath(e[1]) not in known:
+            unc += n
+    return {'bytes': total, 'uncovered_bytes': unc, 'uncovered_frac': round(unc / total, 3) if total else 1.0}
+
+
+def evict(seeds):
+    n = b = 0
+    for path in _seed_files(seeds):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode):
+                try:
+                    os.fdatasync(fd)   # DONTNEED keeps dirty pages
+                except OSError:
+                    pass
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
+                n += 1
+                b += st.st_size
+        finally:
+            os.close(fd)
+    return {'evicted_files': n, 'file_bytes': b}
+
+
+_IOPRIO_SET = {'aarch64': 30, 'arm64': 30, 'x86_64': 251}
+
+
+def _io_idle():
+    """IOPRIO_CLASS_IDLE for this process (no privilege needed): the block layer dispatches the launch's own reads first"""
+    nr = _IOPRIO_SET.get(os.uname().machine)
+    if IOPRIO != 'idle' or nr is None:
+        return False
+    return _libc.syscall(nr, 1, 0, 3 << 13) == 0   # IOPRIO_WHO_PROCESS, self, IOPRIO_CLASS_IDLE
+
+
+class _CacheStat:
+    """cachestat(2) (Linux 6.5+, syscall 451 on every architecture): whether a range is already in the page cache, without
+    reading it. On a warm machine the replay then copies nothing; ENOSYS falls back to reading."""
+    def __init__(self):
+        self.ok = True
+        self.rng = (ctypes.c_uint64 * 2)()
+        self.out = (ctypes.c_uint64 * 5)()
+
+    def resident(self, fd, start, n):
+        if not self.ok:
+            return False
+        self.rng[0], self.rng[1] = start, n
+        if _libc.syscall(451, fd, ctypes.byref(self.rng), ctypes.byref(self.out), 0) != 0:
+            if ctypes.get_errno() in (38, 22, 1):   # ENOSYS, EINVAL, EPERM: unsupported here
+                self.ok = False
+            return False
+        return self.out[0] >= (n + PAGE - 1) // PAGE
+
+
+def _name_thread(name):
+    try:
+        _libc.prctl(15, name.encode()[:15], 0, 0, 0)   # PR_SET_NAME: readahead I/O is attributable in traces
+    except (AttributeError, OSError):
+        pass
+
+
+def replay_order(directory, key, v1key):
+    t0 = time.monotonic()
+    idle = _io_idle()
+    order = _load_any(Path(directory) / (key + '.order.marshal'))
+    if not order:
+        return dict(replay(directory, v1key), mode='v1')
+    # time buckets keep first-touch order; inside a bucket, file and offset order (fewer seeks)
+    order = sorted(order, key=lambda e: (e[0] // BUCKET_MS, e[1], e[6][0][0] if e[6] else 0))
+    jobs = []
+    for tt, path, dev, inode, size, mtime_ns, ranges in order:
+        for start, length in ranges:
+            while length > 0:
+                n = min(length, CHUNK)
+                jobs.append((path, (dev, inode, size, mtime_ns), start, n, tt))
+                start += n
+                length -= n
+    lock = threading.Lock()
+    state = {'next': 0, 'bytes': 0, 'skipped': set(), 'fds': {}, 'budget': BUDGET, 'uncached': 0, 'resident': 0}
+    import resource
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    try:   # this helper's own limit (one descriptor per recorded file); never another process's
+        want = hard if hard != resource.RLIM_INFINITY else 65536
+        if soft != resource.RLIM_INFINITY and soft < want:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (min(want, 65536), hard))
+            soft = min(want, 65536)
+    except (ValueError, OSError):
+        pass
+    cap = max(16, (soft if soft != resource.RLIM_INFINITY else 65536) - 64)
+
+    def fd_for(path, ident):
+        """(fd, cached); an uncached fd is closed by the caller after its one read"""
+        with lock:
+            if path in state['skipped']:
+                return None, False
+            fd = state['fds'].get(path)
+            if fd is not None:
+                return fd, True
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+                s = os.fstat(fd)
+                if (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) != ident:
+                    os.close(fd)
+                    state['skipped'].add(path)
+                    return None, False
+                os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_RANDOM)   # read exactly the recorded ranges
+            except OSError:
+                state['skipped'].add(path)
+                return None, False
+            if len(state['fds']) < cap:
+                state['fds'][path] = fd
+                return fd, True
+            state['uncached'] += 1
+            return fd, False
+
+    def worker():
+        _name_thread('fl-readahead')
+        buf = bytearray(CHUNK)
+        cs = _CacheStat()
+        while True:
+            with lock:
+                i = state['next']
+                if i >= len(jobs) or state['budget'] <= 0 or time.monotonic() - t0 > DEADLINE:
+                    return
+                state['next'] = i + 1
+            path, ident, start, n, _ = jobs[i]
+            fd, cached = fd_for(path, ident)
+            if fd is None:
+                continue
+            try:
+                if cs.resident(fd, start, n):
+                    with lock:
+                        state['resident'] += n
+                    got = 0
+                else:
+                    got = os.preadv(fd, [memoryview(buf)[:n]], start)
+            except OSError:
+                got = 0
+            if not cached:
+                os.close(fd)
+            with lock:
+                state['bytes'] += got
+                state['budget'] -= got
+
+    # lab 4 L4-0081: filesystem metadata. After a drop the launch's own stat()/readdir() walks (verdicts, view and cache
+    # admission, git) read inode tables and directory blocks one 4 KiB block at a time (MEASURED: ~130 MB of block-device
+    # cache in run.py's preparation). A few threads lstat every entry of the directories the recording launch touched, in
+    # first-seen order, so those blocks arrive at queue depth > 1. Metadata only: no file content is read here.
+    try:
+        with open(Path(directory) / (key + '.order.marshal'), 'rb') as f:
+            dirs = marshal.load(f).get('dirs') or []
+    except (OSError, EOFError, ValueError, TypeError, AttributeError):
+        dirs = []
+    dirs = sorted(((d, 0) if isinstance(d, str) else (d[0], d[1] or 0) for d in dirs), key=lambda x: x[1])
+    meta = {'next': 0, 'entries': 0}
+    # a directory is walked once the data replay has reached its first-seen time (MEASURED: walking them all at once
+    # competes with the CLI phase's own reads)
+    job_t = [j[4] for j in jobs]
+
+    def meta_worker():
+        _name_thread('fl-readahead-md')
+        while True:
+            with lock:
+                i = meta['next']
+                if i >= len(dirs) or time.monotonic() - t0 > DEADLINE:
+                    return
+                done = state['next'] >= len(jobs)
+                reached = job_t[min(state['next'], len(jobs) - 1)] if jobs else 1 << 62
+                if not done and dirs[i][1] > reached + META_LEAD_MS:
+                    wait = True
+                else:
+                    wait = False
+                    meta['next'] = i + 1
+            if wait:
+                time.sleep(0.01)
+                continue
+            n = 0
+            try:
+                with os.scandir(dirs[i][0]) as it:
+                    for e in it:
+                        try:
+                            e.stat(follow_symlinks=False)
+                            n += 1
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+            with lock:
+                meta['entries'] += n
+
+    threads = [threading.Thread(target=meta_worker, daemon=True) for _ in range(META_THREADS)]
+    threads += [threading.Thread(target=worker, daemon=True) for _ in range(QD)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    for fd in state['fds'].values():
+        os.close(fd)
+    return {'mode': 'order', 'read_bytes': state['bytes'], 'jobs': len(jobs), 'skipped_files': len(state['skipped']),
+            'qd': QD, 'chunk': CHUNK, 'io_idle': idle, 'uncached_opens': state['uncached'], 'already_resident_bytes': state['resident'], 'meta_dirs': len(dirs), 'meta_entries': meta['entries'], 'seconds': round(time.monotonic() - t0, 3)}
+
+
+def main():
+    cmd = sys.argv[1]
+    if cmd == 'record':
+        os.nice(19)
+        print(json.dumps(record(launch_processes(sys.argv[3]), sys.argv[2])))
+    elif cmd == 'replay':
+        os.nice(19)
+        print(json.dumps(replay(sys.argv[2], sys.argv[3])), flush=True)
+    elif cmd == 'replay-order':   # L4-0081
+        os.nice(int(os.environ.get('FROSTLINE_READAHEAD_NICE', 10)))
+        print(json.dumps(replay_order(sys.argv[2], sys.argv[3], sys.argv[4])), flush=True)
+    elif cmd == 'trace':   # L4-0081
+        os.nice(19)
+        print(json.dumps(trace(sys.argv[2], sys.argv[3], sys.argv[4:])), flush=True)
+    elif cmd == 'coverage':   # L4-0117
+        print(json.dumps(coverage(sys.argv[2], sys.argv[3:])), flush=True)
+    elif cmd == 'evict':   # L4-0081
+        print(json.dumps(evict(sys.argv[2:])), flush=True)
+    else:
+        raise SystemExit(__doc__)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 23:25:56 +0000
+Subject: [PATCH 078/110] D78: sandbox extension calls stopgap
+
+What: STOPGAP (as D02 call 2): __mac_syscall("Sandbox") extension calls 5, 6, 7, 8, 0x50: issue writes an xnu-shaped token, consume returns a handle, the rest succeed; nothing is enforced.
+
+Why: pasted: "Could not create sandbox extension ... ENOSYS" (lab 2 fp17). Removal: a sandbox policy model.
+
+Evidence: lab 2 REPORT turn 5 (a private note)
+Origin: lab 2 canon-port C13
+Canon3-Id: D78
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   | 60 ++++++++++++++++++-
+ 1 file changed, 57 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 934992c..3cb123a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -243,13 +243,67 @@ static long sys_ffsctl(int fd, unsigned long cmd, void* data, unsigned int optio
+ // Without this, CFPreferences' in-process daemon (direct mode) denies every
+ // read of a domain outside the app ("user-preference-read"), so e.g.
+ // com.apple.assistant.support is always nil.
++// lab 2 C13: Sandbox extensions (libsystem_sandbox 23F77: issue = call 5, consume = 6, release = 7, update_file = 8,
++// release_and_detect_last_reference = 0x50). Darling enforces no sandbox (call 2 above allows every check), so an extension
++// grants nothing that was denied; what callers need is the protocol: issue writes a token into the caller's buffer
++// (libsystem_sandbox allocates 0x3ff0 bytes and returns that string), consume returns a handle, release/update succeed.
++// Without it every sandbox_extension_issue_file() failed with ENOSYS, and pasted, which hands each pasteboard item to the
++// reader as a file URL plus a read-only extension, delivered no data ("Could not create sandbox extension ... Function not
++// implemented"; the same-app paste read back nil: MEASURED lab 2 fp12). The token keeps XNU's shape (hash;flags;...;class;
++// ...;subject) so code that splits it finds the subject last. STOPGAP in the same sense as call 2: replace both with a real
++// sandbox policy model; until then extensions are bookkeeping only.
++struct darling_sb_issue_args { const char* ext_class; uint64_t type; const char* subject; uint64_t flags; char* token;
++	int64_t pid; uint64_t pidversion; };
++struct darling_sb_consume_args { const char* token; uint64_t len; int64_t* handle; };
++static int64_t darling_sb_next_handle;
++static void darling_sb_hex(char** p, uint64_t v, int digits)
++{
++	for (int i = digits - 1; i >= 0; i--) { int d = (v >> (i * 4)) & 0xf; *(*p)++ = d < 10 ? '0' + d : 'a' + d - 10; }
++}
+ static long sys___mac_syscall(const char* policy, int call, void* arg)
+ {
+-	(void)arg;
+-	if (policy && policy[0] == 'S' && policy[1] == 'a' && policy[2] == 'n'
++	int sandbox = policy && policy[0] == 'S' && policy[1] == 'a' && policy[2] == 'n'
+ 		&& policy[3] == 'd' && policy[4] == 'b' && policy[5] == 'o'
+-		&& policy[6] == 'x' && policy[7] == '\0' && call == 2)
++		&& policy[6] == 'x' && policy[7] == '\0';
++	if (sandbox && call == 2)
++		return 0;
++	if (sandbox && call == 5) {
++		struct darling_sb_issue_args* a = (struct darling_sb_issue_args*) arg;
++		if (!a || !a->token || !a->ext_class || !a->subject)
++			return -14; /* EFAULT */
++		const unsigned long cap = 0x3ff0;
++		unsigned long cl = 0, sl = 0;
++		while (a->ext_class[cl]) cl++;
++		while (a->subject[sl]) sl++;
++		if (cl + sl + 160 >= cap)
++			return -63; /* BSD ENAMETOOLONG */
++		uint64_t h = 0xcbf29ce484222325ull;
++		for (unsigned long i = 0; i < cl; i++) h = (h ^ (unsigned char)a->ext_class[i]) * 0x100000001b3ull;
++		for (unsigned long i = 0; i < sl; i++) h = (h ^ (unsigned char)a->subject[i]) * 0x100000001b3ull;
++		char* p = a->token;
++		for (int k = 0; k < 5; k++) { darling_sb_hex(&p, h, 16); h = (h ^ (h >> 31)) * 0x9E3779B97F4A7C15ull; }   /* 80 hex digits */
++		*p++ = ';'; darling_sb_hex(&p, a->flags & 0xff, 2);
++		for (int k = 0; k < 3; k++) { *p++ = ';'; darling_sb_hex(&p, 0, 8); }
++		*p++ = ';'; darling_sb_hex(&p, cl, 16);
++		*p++ = ';'; for (unsigned long i = 0; i < cl; i++) *p++ = a->ext_class[i];
++		*p++ = ';'; darling_sb_hex(&p, a->type, 2);
++		*p++ = ';'; for (unsigned long i = 0; i <= sl; i++) *p++ = a->subject[i];
++		return 0;
++	}
++	if (sandbox && call == 6) {
++		struct darling_sb_consume_args* a = (struct darling_sb_consume_args*) arg;
++		if (!a || !a->token || !a->handle)
++			return -14; /* EFAULT */
++		*a->handle = __sync_add_and_fetch(&darling_sb_next_handle, 1);
+ 		return 0;
++	}
++	if (sandbox && (call == 7 || call == 8))
++		return 0;
++	if (sandbox && call == 0x50) {
++		uint64_t* a = (uint64_t*) arg;   /* {handle, 0, 0, bool* last} */
++		if (a && a[3]) *(unsigned char*) a[3] = 1;
++		return 0;
++	}
+ 	return __unknown_syscall(381);
+ }
+ 

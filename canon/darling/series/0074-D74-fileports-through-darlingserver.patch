@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 23:25:56 +0000
+Subject: [PATCH 074/110] D74: fileports through darlingserver
+
+What: fileport_makeport/fileport_makefd go through two appended darlingserver RPCs (86 s2c_helper_register restored, 87, 88) with a genuine IKOT_FILEPORT kobject.
+
+Why: the stubs called the removed LKM API; pasteboard reads arrive as file ports (lab 2: paste read-back SIGABRT).
+
+Evidence: lab 2 REPORT turn 5 (a private note)
+Origin: lab 2 canon-port C09 = lab 4 L4-0019 = lab 3 WebKit canon-port darling/0003 (one copy)
+Canon3-Id: D74
+Applied: applied with git apply
+---
+ .../include/darlingserver/duct-tape.h         |  5 ++
+ .../darlingserver/duct-tape/src/stubs.c       | 50 ++++++++++++++++++-
+ .../scripts/generate-rpc-wrappers.py          | 20 ++++++++
+ src/external/darlingserver/src/call.cpp       | 29 +++++++++++
+ .../bsd/impl/misc/fileport_makefd.c           | 15 ++++--
+ .../bsd/impl/misc/fileport_makeport.c         | 15 +++---
+ 6 files changed, 121 insertions(+), 13 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 961eccc..8b74ec9 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -22,6 +22,11 @@ void dtape_init_in_thread(void);
+ void dtape_deinit(void);
+ 
+ uint32_t dtape_task_self_trap(void);
++
++/* lab 4 L4-D03: fileports (stubs.c). makeport takes ownership of fd; returns the port name in the current task (0 on failure).
++ * fileport_fd returns the descriptor held by the current task's fileport send right `name` (not a dup), or -1. */
++uint32_t dtape_fileport_makeport(int fd);
++int dtape_fileport_fd(uint32_t name);
+ uint32_t dtape_host_self_trap(void);
+ uint32_t dtape_thread_self_trap(void);
+ uint32_t dtape_mach_reply_port(void);
+diff --git a/src/external/darlingserver/duct-tape/src/stubs.c b/src/external/darlingserver/duct-tape/src/stubs.c
+index f68fde3..ee03403 100644
+--- a/src/external/darlingserver/duct-tape/src/stubs.c
++++ b/src/external/darlingserver/duct-tape/src/stubs.c
+@@ -2,6 +2,10 @@
+ #include <darlingserver/duct-tape/log.h>
+ 
+ #include <kern/thread.h>
++#include <ipc/ipc_port.h>
++#include <ipc/ipc_object.h>
++#include <kern/kalloc.h>
++#include <kern/task.h>
+ #include <kern/policy_internal.h>
+ 
+ #include <sys/file_internal.h>
+@@ -97,8 +101,52 @@ int cpu_number(void) {
+ 	return 0;
+ };
+ 
++/* lab 4 L4-D03: a fileport's kobject is this stand-in for struct fileglob: the darlingserver-side dup of the
++ * descriptor the client passed. The genuine osfmk code (ipc_misc.c fileport_alloc / fileport_port_to_fileglob /
++ * fileport_notify) owns the port; its no-senders notification lands here. */
++struct dtape_fileglob { int fd; };
++extern int close(int);
++extern ipc_port_t fileport_alloc(struct fileglob*);
++extern struct fileglob* fileport_port_to_fileglob(ipc_port_t);
++
+ void fileport_releasefg(struct fileglob* fg) {
+-	dtape_stub();
++	struct dtape_fileglob* g = (struct dtape_fileglob*)fg;
++	if (g) {
++		if (g->fd >= 0) close(g->fd);
++		kfree(g, sizeof(*g));
++	}
++};
++
++uint32_t dtape_fileport_makeport(int fd) {
++	struct dtape_fileglob* g = kalloc(sizeof(*g));
++	if (!g) {
++		close(fd);
++		return 0;
++	}
++	g->fd = fd;
++	ipc_port_t port = fileport_alloc((struct fileglob*)g);   /* one send right, no-senders armed */
++	if (!IP_VALID(port)) {
++		fileport_releasefg((struct fileglob*)g);
++		return 0;
++	}
++	/* as xnu sys_fileport_makeport: the send right is copied out to the caller (consumed); on failure the port loses its
++	 * last send right and the no-senders notification releases g */
++	mach_port_name_t name = ipc_port_copyout_send(port, current_task()->itk_space);
++	return MACH_PORT_VALID(name) ? name : 0;
++};
++
++int dtape_fileport_fd(uint32_t name) {
++	ipc_port_t port = IP_NULL;
++	/* as xnu sys_fileport_makefd */
++	kern_return_t kr = ipc_object_copyin(current_task()->itk_space, name, MACH_MSG_TYPE_COPY_SEND, (ipc_object_t*)&port, 0, NULL,
++		IPC_OBJECT_COPYIN_FLAGS_ALLOW_IMMOVABLE_SEND);
++	if (kr != KERN_SUCCESS) {
++		return -1;
++	}
++	struct dtape_fileglob* g = (struct dtape_fileglob*)fileport_port_to_fileglob(port);
++	int fd = g ? g->fd : -1;
++	ipc_port_release_send(port);   /* the caller's own send right keeps g alive */
++	return fd;
+ };
+ 
+ void workq_deallocate_safe(struct workqueue* wq) {
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index cd83c92..c9e8bf0 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -681,6 +681,26 @@ calls = [
+         ('expire_time', 'uint64_t'),
+         ('mk_leeway', 'uint64_t'),
+     ], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX),
++
++	# The o2 core's generated wrappers carry this call as number 86 (its server side is S2CHelperRegister in call.cpp);
++	# restored here so regenerating from this script reproduces o2's files byte for byte (MEASURED lab 4).
++	('s2c_helper_register', [], []),
++
++	# lab 4 L4-D03 (append-only): fileports. makeport sends the descriptor (SCM_RIGHTS); darlingserver keeps that dup
++	# behind a genuine IKOT_FILEPORT kobject port (osfmk ipc_misc.c fileport_alloc) and copies a send right out to the
++	# caller, as xnu's sys_fileport_makeport does. makefd copies the send right in and returns a dup of the held
++	# descriptor. The port's no-senders notification closes it (fileport_releasefg).
++	('fileport_makeport', [
++		('fd', '@fd'),
++	], [
++		('port', 'uint32_t'),
++	]),
++
++	('fileport_makefd', [
++		('port', 'uint32_t'),
++	], [
++		('fd', '@fd'),
++	]),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 21b2dcf..b3c91f7 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -322,6 +322,35 @@ void DarlingServer::Call::S2CHelperRegister::processCall() {
+ 	_sendReply(code);
+ };
+ 
++/* lab 4 L4-D03: fileports */
++void DarlingServer::Call::FileportMakeport::processCall() {
++	int code = 0;
++	uint32_t port = 0;
++	if (_body.fd < 0) {
++		code = -EBADF;
++	} else {
++		int fd = _body.fd;
++		_body.fd = -1; // the fileport owns it now (also on failure: dtape closes it)
++		port = dtape_fileport_makeport(fd);
++		if (port == 0) {
++			code = -ENOMEM;
++		}
++	}
++	_sendReply(code, port);
++};
++
++void DarlingServer::Call::FileportMakefd::processCall() {
++	int code = 0;
++	int fd = -1;
++	int held = dtape_fileport_fd(_body.port);
++	if (held < 0) {
++		code = -EINVAL;
++	} else if ((fd = dup(held)) < 0) {
++		code = -errno;
++	}
++	_sendReply(code, fd); // the reply message owns fd (closed after it is sent)
++};
++
+ void DarlingServer::Call::Checkout::processCall() {
+ 	int code = 0;
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fileport_makefd.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
+index d1aba85..372bee2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
+@@ -3,17 +3,24 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+-#include <darling/emulation/other/mach/lkm.h>
++
++#include <darlingserver/rpc.h>
++#include <sys/errno.h>
+ 
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_adopt(int fd) { (void)fd; }
+ 
++/* lab 4 L4-D03: the descriptor held by a fileport, as a new close-on-exec descriptor (xnu fileport_makefd: UF_EXCLOSE). */
+ long sys_fileport_makefd(int port)
+ {
+-	int ret = lkm_call(NR_fileport_makefd, (void*)(unsigned long) port);
++	int fd = -1;
++	int ret = dserver_rpc_fileport_makefd((uint32_t)port, &fd);
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
++	if (fd < 0)
++		return -EBADF;
+ 
+-	darling_nosigpipe_adopt(ret); /* canon3 D18: the socket keeps SO_NOSIGPIPE across fileports */
+-	return ret;
++	LINUX_SYSCALL(__NR_fcntl, fd, 2 /* F_SETFD */, 1 /* FD_CLOEXEC */);
++	darling_nosigpipe_adopt(fd); /* canon3 D18: the socket keeps SO_NOSIGPIPE across fileports */
++	return fd;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fileport_makeport.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
+index be2926c..d007d71 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
+@@ -3,20 +3,19 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+-#include <darling/emulation/other/mach/lkm.h>
+ 
++#include <darlingserver/rpc.h>
++
++/* lab 4 L4-D03: a real fileport. The descriptor goes to darlingserver (SCM_RIGHTS), which holds it behind an
++ * IKOT_FILEPORT port and returns a send right in this task (the old lkm_call route trapped: MEASURED lab 4 l4-wk5). */
+ long sys_fileport_makeport(int fd, int* port)
+ {
+-	struct fileport_makeport_args args;
+-
+-	args.fd = fd;
+-	args.port_out = 0;
+-
+-	int ret = lkm_call(NR_fileport_makeport, &args);
++	uint32_t name = 0;
++	int ret = dserver_rpc_fileport_makeport(fd, &name);
+ 
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+-	*port = args.port_out;
++	*port = name;
+ 	return 0;
+ }

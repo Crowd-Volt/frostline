@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 15:00:28 +0000
+Subject: [PATCH 040/110] D40: close removes knotes before fd release
+
+What: close(): kqueue_closed_fd(fd) runs before the Linux close, while the number still belongs to this descriptor (errno preserved as before); it no longer runs after the close.
+
+Why: kqueue_closed_fd deletes knotes by descriptor number. After the close another thread could already own the number (a new socket) and have registered its read knote; the late delete removed that knote and closed its dup, so the new socket's response was never read and NSURLSession failed the request after 60 s.
+
+Evidence: lab 3 verdict22 (in progress): tab-icon request timeouts with one fd, no dup, unread data in CLOSE-WAIT; canon4.7 c4.7-d1/d2 (D36 adds workloop epoll-fd closes) app idle ~100 s waiting on network before home; canon4.7 A/B c4.7-d3
+Origin: lab 3 verdict22 work in progress (ui-canon2 build/v22/close-fix.diff sha256 2922b973, = its 0163 'close-time knote removal before fd release' in core-sbx53); taken read-only before lab 3's verdict, paths rewritten from stage-wl21b/tree to the canon tree
+Canon3-Id: D40
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/unistd/close.c    | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+index d1ab6ff..f6e22c2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+@@ -62,6 +62,23 @@ long sys_close_nocancel(int fd)
+ 	}
+ 
+ 	unsigned long long workloop_before = darling_workloop_fd_close_begin();
++	/* Frostline 0163 (lab 3 verdict22): remove this descriptor's knotes from every kqueue BEFORE the number is
++	 * released. kqueue_closed_fd() deletes by number (EV_DELETE of EVFILT_READ/WRITE ident=fd, closing each
++	 * knote's private dup). Done after the close, another thread could already own the number again (a new
++	 * socket from socket()/connect()) and have registered its own read knote on it; the late delete then
++	 * removed that new knote and closed its dup, so the new socket's response was never read and NSURLSession
++	 * failed the request after 60 s (tab-icon timeouts; measured: one fd, no dup, unread data in CLOSE-WAIT).
++	 * While the number is still ours, only this descriptor's knotes can match. errno is preserved as before. */
++	{
++#ifndef VARIANT_DYLD
++		int *errno_slot = __error();
++		int saved_errno = *errno_slot;
++#endif
++		kqueue_closed_fd(fd);
++#ifndef VARIANT_DYLD
++		*errno_slot = saved_errno;
++#endif
++	}
+ 	ret = LINUX_SYSCALL1(__NR_close, fd);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+@@ -77,7 +94,6 @@ long sys_close_nocancel(int fd)
+ 		int *errno_slot = __error();
+ 		int saved_errno = *errno_slot;
+ #endif
+-		kqueue_closed_fd(fd);
+ 		darling_workloop_fd_closed(fd, workloop_before);
+ #ifndef VARIANT_DYLD
+ 		*errno_slot = saved_errno;

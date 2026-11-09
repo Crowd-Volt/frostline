@@ -1,0 +1,53 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Get Started",
+   "Track your finances"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 29b on canon4.16 + L4-0123 (live)",
+  "why": "offline budget app: onboarding -> add a suggested category -> the log",
+  "steps": [
+   {
+    "tap_label": "Get Started",
+    "until": "SUGGESTED",
+    "until_wait": 10
+   },
+   {
+    "tap": [
+     356,
+     464
+    ],
+    "note": "the + of the first suggestion (Food)"
+   },
+   {
+    "expect_gone": "No expense categories found, click the 'New' button to add some",
+    "wait": 8,
+    "note": "the category moved to EXPENSE CATEGORIES"
+   },
+   {
+    "tap_label": "Right"
+   },
+   {
+    "expect_gone": "SUGGESTED",
+    "wait": 10
+   },
+   {
+    "expect": "Your Log is Empty",
+    "wait": 5
+   },
+   {
+    "screenshot": "log"
+   }
+  ]
+ }
+}

@@ -1,0 +1,14 @@
+// main-visual: attribute every SIGKILL on the box, plus SIGPIPE/SIGABRT
+// (SIGSEGV is not traced: Darling uses it routinely for tpidrro fault emulation; k7 logged ~thousands.)
+// delivered to Darling processes (comm mldr / darlingserver). One tracepoint, filtered in-kernel.
+// code: 0 SI_USER (kill), -6 SI_TKILL (tgkill), 128 SI_KERNEL (OOM, fatal fault, ...)
+tracepoint:signal:signal_generate
+/args->sig == 9 || ((args->sig == 13 || args->sig == 6) &&
+  (args->comm == "mldr" || args->comm == "darlingserver"))/
+{
+  printf("SIG%d t=%s sender_pid=%d sender_tid=%d sender_comm=%s sender_ppid=%d sender_parent_comm=%s target_pid=%d target_comm=%s code=%d group=%d result=%d\n",
+         args->sig, strftime("%H:%M:%S", nsecs), pid, tid, comm, curtask->real_parent->tgid, curtask->real_parent->comm,
+         args->pid, args->comm, args->code, args->group, args->result);
+  printf("kstack:%s\n", kstack(14));
+  printf("ustack:%s\n", ustack(10));
+}

@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 06:59:07 +0000
+Subject: [PATCH 033/110] D33: darlingserver lost microthread wakeup
+
+What: duct-tape thread_block_parameter() opens a wait window (dserver_thread_wait_window_enter) under the XNU thread lock once TH_WAIT is seen; Thread::resume() on a not-yet-suspended thread inside its window marks it woken, and Thread::suspend() closes the window under _rwlock and returns at once if it was woken; impersonating kernel microthreads publish their wake routing at the same point and retire it if the suspension was skipped.
+
+Why: thread_block_parameter() dropped the thread lock between deciding to sleep and Thread::suspend(); an S2C reply handled on the epoll thread inside that gap found _suspended false and was lost, so the DisplayHost CA render-server thread slept until the 25 s render watchdog killed DisplayHost (canon4.3 c4.3-3; lab 2 about 1 session in 17).
+
+Evidence: lab 2 verdict-impl.md section G: with the stressor (30 ms sleep inside the window every 200th S2C reply wait) stalls 3/3 without the fix, 0/10 with it; full 600 s glass-on sessions 0 deaths in 6; 17 natural races caught (2-5 per session); canon4.4 c4.4 runs (render-watchdog kills)
+Origin: lab 2 (glass-parity patches/0012-darlingserver-lost-microthread-wakeup.patch sha256 f7a9f335; the 0012-debug stressor is not taken)
+Canon3-Id: D33
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/thread.c      | 10 +++
+ src/external/darlingserver/src/server.cpp     | 55 +++++++++++---
+ src/external/darlingserver/src/thread.cpp     | 71 +++++++++++++++++++
+ 3 files changed, 128 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 4ba841b..df36a97 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -589,6 +589,9 @@ static void thread_continuation_callback(void* context) {
+ 	thread_terminate_self();
+ };
+ 
++// darlingserver server.cpp (Frostline 0012)
++extern void dserver_thread_wait_window_enter(void);
++
+ wait_result_t thread_block_parameter(thread_continue_t continuation, void* parameter) {
+ 	dtape_thread_t* thread = dtape_hooks->current_thread();
+ 
+@@ -599,6 +602,13 @@ wait_result_t thread_block_parameter(thread_continue_t continuation, void* param
+ 
+ 	bool waiting = thread->xnu_thread.state & TH_WAIT;
+ 
++	if (waiting) {
++		// a waker (thread_unblock -> thread_resume hook) may run as soon as we drop the thread lock,
++		// before thread_suspend has actually suspended us. Tell darlingserver now, while the lock still
++		// orders us before any waker, so that such a wakeup is kept for the suspension instead of lost.
++		dserver_thread_wait_window_enter();
++	}
++
+ 	thread_unlock(&thread->xnu_thread);
+ 
+ 	if (waiting) {
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 288eb66..1071246 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -49,6 +49,27 @@ static DarlingServer::Server* sharedInstancePointer = nullptr;
+ static std::mutex impersonatedWaitMutex;
+ static std::unordered_map<void*, std::weak_ptr<DarlingServer::Thread>> impersonatedWaitOwners;
+ 
++// thread.cpp (Frostline 0012): opens the wait window of a microthread that is about to suspend
++void dserverThreadWaitWindowOpen(const DarlingServer::Thread* thread);
++
++static void publishImpersonatedWaitOwner(void* thread_context, const std::shared_ptr<DarlingServer::Thread>& owner) {
++	std::lock_guard<std::mutex> lock(impersonatedWaitMutex);
++	auto existing = impersonatedWaitOwners.find(thread_context);
++	if (existing != impersonatedWaitOwners.end()) {
++		auto current = existing->second.lock();
++		if (current && current != owner)
++			throw std::runtime_error("Impersonated XNU thread already has a pending wait owner");
++	}
++	impersonatedWaitOwners[thread_context] = owner;
++}
++
++static void retireImpersonatedWaitOwner(void* thread_context, const std::shared_ptr<DarlingServer::Thread>& owner) {
++	std::lock_guard<std::mutex> lock(impersonatedWaitMutex);
++	auto existing = impersonatedWaitOwners.find(thread_context);
++	if (existing != impersonatedWaitOwners.end() && existing->second.lock() == owner)
++		impersonatedWaitOwners.erase(existing);
++}
++
+ struct DTapeHooks {
+ 	static bool dtape_hook_get_file_identity(int fd, dtape_memory_backing_identity_t* identity) {
+ 		struct stat status;
+@@ -69,14 +90,14 @@ struct DTapeHooks {
+                     // but the cooperative stack that suspends belongs to this
+                     // kernel microthread. Publish the same routing for wakeup
+                     // before suspend releases the XNU wait interlock.
+-                    {
+-                        std::lock_guard<std::mutex> lock(impersonatedWaitMutex);
+-                        auto existing = impersonatedWaitOwners.find(thread_context);
+-                        if (existing != impersonatedWaitOwners.end() && !existing->second.expired())
+-                            throw std::runtime_error("Impersonated XNU thread already has a pending wait owner");
+-                        impersonatedWaitOwners[thread_context] = thread;
+-                    }
+-					return dtape_hook_thread_suspend(thread.get(), continuationCallback, continuationContext, unlockMe);
++                    // (thread_block_parameter() already published it under the
++                    // XNU thread lock, see dtape_hook_thread_wait_window_enter.)
++                    publishImpersonatedWaitOwner(thread_context, thread);
++					dtape_hook_thread_suspend(thread.get(), continuationCallback, continuationContext, unlockMe);
++                    // a wake that came before the suspension (0012 wait window) makes suspend()
++                    // return without one; the routing is then no longer needed
++                    retireImpersonatedWaitOwner(thread_context, thread);
++                    return;
+ 				}
+ 			}
+ 		}
+@@ -121,6 +142,19 @@ struct DTapeHooks {
+ 		return process->_dtapeTask;
+ 	};
+ 
++	// Frostline 0012: duct-tape thread_block_parameter() calls this under the XNU thread lock once it has seen
++	// TH_WAIT and is about to suspend, so that a wakeup arriving before the suspension is not lost (thread.cpp)
++	static void dtape_hook_thread_wait_window_enter(void) {
++		auto thread = DarlingServer::Thread::currentThread();
++		if (!thread) {
++			return;
++		}
++		if (auto fakeThread = thread->impersonatingThread()) {
++			publishImpersonatedWaitOwner(fakeThread.get(), thread);
++		}
++		dserverThreadWaitWindowOpen(thread.get());
++	};
++
+ 	static dtape_thread_t* dtape_hook_current_thread(void) {
+ 		auto thread = DarlingServer::Thread::currentThread();
+ 		if (!thread) {
+@@ -537,6 +571,11 @@ struct DTapeHooks {
+ 	};
+ };
+ 
++// Frostline 0012: called directly by duct-tape thread.c (thread_block_parameter), like dserver_thread_reap_state
++extern "C" void dserver_thread_wait_window_enter(void) {
++	DTapeHooks::dtape_hook_thread_wait_window_enter();
++};
++
+ DarlingServer::Server::Server(std::string prefix):
+ 	_prefix(prefix),
+ 	_socketPath(_prefix + "/.darlingserver.sock"),
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index d3076b6..34db560 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -103,6 +103,8 @@ extern "C" void dserver_thread_reap_report(unsigned int scanned, unsigned int de
+ 
+ #include <darlingserver/duct-tape.h>
+ #include <atomic>
++#include <mutex>
++#include <unordered_map>
+ 
+ #include <sys/syscall.h>
+ 
+@@ -153,6 +155,59 @@ static thread_local uint64_t interruptDisableCount = 0;
+ 
+ static DarlingServer::Log threadLog("thread");
+ 
++/*
++ * Lost microthread wakeup (Frostline 0012).
++ *
++ * duct-tape's thread_block_parameter() checks TH_WAIT under the XNU thread lock, drops that lock and only then
++ * suspends the microthread through the thread_suspend hook. A waker running on another native thread can run in
++ * that gap; the S2C reply handler is one (epoll thread: Call::callFromMessage -> dtape_semaphore_up ->
++ * thread_unblock -> resume()). resume() used to find `_suspended == false` and return, so the wakeup was dropped
++ * and the microthread slept for good once it suspended (render-watchdog freeze g89: CA's server thread stranded
++ * in a darlingserver receive after an S2C round trip whose reply it had already sent).
++ *
++ * thread_block_parameter() now opens a wait window for the microthread that is about to suspend
++ * (dserver_thread_wait_window_enter(), server.cpp, called under the XNU thread lock). A resume() that finds the
++ * thread inside its window marks it woken; the next suspend() closes the window and, if it was woken, returns at
++ * once. That is exactly what the resume() would have caused had it arrived just after the suspension.
++ * The window state is kept beside Thread rather than in it, so the class layout is unchanged.
++ */
++namespace {
++	enum : uint8_t {
++		waitWindowOpen = 1,
++		waitWindowWoken = 2,
++	};
++	std::mutex waitWindowLock;
++	std::unordered_map<const DarlingServer::Thread*, uint8_t> waitWindows;
++};
++
++void dserverThreadWaitWindowOpen(const DarlingServer::Thread* thread) {
++	std::lock_guard guard(waitWindowLock);
++	waitWindows[thread] = waitWindowOpen;
++};
++
++// caller holds `thread->_rwlock` (shared is enough: suspend() closes the window under the exclusive lock)
++static bool waitWindowWakeLocked(const DarlingServer::Thread* thread) {
++	std::lock_guard guard(waitWindowLock);
++	auto it = waitWindows.find(thread);
++	if (it == waitWindows.end()) {
++		return false;
++	}
++	it->second = waitWindowWoken;
++	return true;
++};
++
++// caller holds `thread->_rwlock` exclusively; returns whether the window was woken
++static bool waitWindowCloseLocked(const DarlingServer::Thread* thread) {
++	std::lock_guard guard(waitWindowLock);
++	auto it = waitWindows.find(thread);
++	if (it == waitWindows.end()) {
++		return false;
++	}
++	bool woken = it->second == waitWindowWoken;
++	waitWindows.erase(it);
++	return woken;
++};
++
+ DarlingServer::StackPool DarlingServer::Thread::stackPool(IDLE_THREAD_STACK_COUNT, THREAD_STACK_SIZE, USE_THREAD_GUARD_PAGES);
+ 
+ DarlingServer::Thread::Thread(std::shared_ptr<Process> process, NSID nsid, void* stackHint):
+@@ -304,6 +359,11 @@ DarlingServer::Thread::~Thread() noexcept(false) {
+ 		linuxStartTimes.erase(this);
+ 	}
+ 
++	{
++		std::lock_guard guard(waitWindowLock);
++		waitWindows.erase(this);
++	}
++
+ 	if (_stack.isValid()) {
+ 		stackPool.free(_stack);
+ 	}
+@@ -691,6 +751,14 @@ void DarlingServer::Thread::suspend(std::function<void()> continuationCallback,
+ 	}
+ 
+ 	_rwlock.lock();
++	if (waitWindowCloseLocked(this)) {
++		// woken between thread_block_parameter()'s TH_WAIT check and here (see waitWindows): don't sleep
++		_rwlock.unlock();
++		if (unlockMe) {
++			libsimple_lock_unlock(unlockMe);
++		}
++		return;
++	}
+ 	_suspended = true;
+ 	_rwlock.unlock();
+ 
+@@ -736,6 +804,9 @@ void DarlingServer::Thread::resume() {
+ 	{
+ 		std::shared_lock lock(_rwlock);
+ 		if (!_suspended) {
++			// if it has committed to suspending (thread_block_parameter() opened its wait window),
++			// the coming suspend() sees this wake and returns at once instead of sleeping (see waitWindows)
++			waitWindowWakeLocked(this);
+ 			// maybe we should throw an error here?
+ 			return;
+ 		}

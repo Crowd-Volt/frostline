@@ -1,0 +1,47 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 30,
+  "before": [
+   {
+    "tap_label": "OK",
+    "wait": 8,
+    "note": "the Metal-renderer alert"
+   }
+  ],
+  "any_label": [
+   "Start recording",
+   "VIDEO",
+   "PHOTO"
+  ],
+  "min_interactive": 5,
+  "note": "lab 4 turn 24: with the AX runtime the SwiftUI camera UI is in the tree (28 nodes)"
+ },
+ "core": {
+  "gate": "hardware",
+  "validated": "lab 4 turn 24 on canon4.13 + L4-0104/0105 (live, axrt): camera UI by label",
+  "why": "camera capture needs a camera and a Metal device (MTLCreateSystemDefaultDevice is nil here)",
+  "steps": [
+   {
+    "tap_label": "PHOTO"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "alive": true
+   },
+   {
+    "expect": "Start recording",
+    "wait": 5
+   },
+   {
+    "screenshot": "camera"
+   }
+  ]
+ }
+}

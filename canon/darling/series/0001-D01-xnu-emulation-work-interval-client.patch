@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 001/110] D01: xnu emulation work interval client
+
+What: work_interval_ctl(2) (BSD 499) answered locally (create/destroy/notify/join), the libsyscall work_interval wrapper kept on the real syscall, arm_hello_unimplemented updated; work_interval_ctl.c added to the emulation CMake sources.
+
+Why: UIKit/QuartzCore create work intervals on every frame source; the unimplemented path logged and returned ENOSYS.
+
+Evidence: lab3 verdict6 (work_interval_ctl unimplemented-syscall storm); core-v1 receipt client_sources work-interval.patch 7bce583a
+Origin: lab 3 (canon-client3; core-v1 client, adopted by lab 2 core-sbx)
+Canon3-Id: D01
+Applied: applied with git apply; edited src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+---
+ .../libsystem_kernel/emulation/CMakeLists.txt |  1 +
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   |  6 ++
+ .../bsd/impl/misc/work_interval_ctl.c         | 64 ++++++++++++
+ .../wrappers/arm_hello_unimplemented.c        |  4 +-
+ .../xnu/libsyscall/wrappers/work_interval.c   | 98 ++++++++++++++-----
+ 5 files changed, 149 insertions(+), 24 deletions(-)
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/work_interval_ctl.c
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt b/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+index 48f833a..12a2ead 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/CMakeLists.txt
+@@ -146,6 +146,7 @@ set(xnu_syscall_bsd_sources
+ 	src/xnu_syscall/bsd/impl/misc/clonefile.c
+ 	src/xnu_syscall/bsd/impl/misc/csops.c
+ 	src/xnu_syscall/bsd/impl/misc/csrctl.c
++	src/xnu_syscall/bsd/impl/misc/work_interval_ctl.c
+ 	src/xnu_syscall/bsd/impl/misc/fileport_makefd.c
+ 	src/xnu_syscall/bsd/impl/misc/fileport_makeport.c
+ 	src/xnu_syscall/bsd/impl/misc/fsgetpath.c
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index bb066a0..d579600 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -1,5 +1,10 @@
+ #include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
+ 
++#include <stdint.h>
++
++/* Frostline lab3: work_interval_ctl(2), syscall 499, implemented locally below. */
++long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id, void* arg, uint64_t len);
++
+ #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_addr.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_session_join.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_session_port.h>
+@@ -482,6 +487,7 @@ void* __bsd_syscall_table[600] = {
+ 	[476] = sys_getattrlistat,
+ 	[478] = sys_bsdthread_ctl,
+ 	[483] = sys_csrctl,
++	[499] = sys_work_interval_ctl,
+ 	[500] = sys_getentropy,
+ 	[515] = sys_ulock_wait,
+ 	[516] = sys_ulock_wake,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/work_interval_ctl.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/work_interval_ctl.c
+new file mode 100644
+index 0000000..68d8982
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/work_interval_ctl.c
+@@ -0,0 +1,64 @@
++/*
++ * work_interval_ctl(2) -- Darwin syscall 499 -- client-side emulation.
++ *
++ * Frostline lab3. UIKit's scroll QOS path (_UIQOSManagedCommitsBegin, reached
++ * from -[UIScrollView _scrollViewWillBeginDragging]) calls
++ * work_interval_create() -> __work_interval_ctl(); without this handler the
++ * syscall is unknown and UIKit aborts the app with "Failed to create work
++ * interval". The host has no work-interval facility and the interval is only an
++ * advisory scheduling hint, so this emulation owns valid handles (a stable id)
++ * and accepts the lifecycle calls with no scheduling effect.
++ */
++#include <stdint.h>
++#include <string.h>
++
++#define WORK_INTERVAL_OPERATION_CREATE     0x00000001
++#define WORK_INTERVAL_OPERATION_DESTROY    0x00000002
++#define WORK_INTERVAL_OPERATION_NOTIFY     0x00000003
++#define WORK_INTERVAL_OPERATION_CREATE2    0x00000004
++#define WORK_INTERVAL_OPERATION_JOIN       0x00000005
++#define WORK_INTERVAL_OPERATION_GET_FLAGS  0x00000009
++
++#define FROSTLINE_EINVAL   22
++#define FROSTLINE_ENOTSUP  45
++
++/* Must match struct work_interval_create_params in <sys/work_interval.h>:
++ * { uint64_t wicp_id; mach_port_name_t wicp_port; uint32_t wicp_create_flags; } */
++struct frostline_work_interval_create_params {
++	uint64_t wicp_id;
++	uint32_t wicp_port;
++	uint32_t wicp_create_flags;
++};
++
++static uint64_t frostline_work_interval_next_id = 0x4657000000000000ull;
++
++long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id, void* arg, uint64_t len)
++{
++	switch (operation) {
++		case WORK_INTERVAL_OPERATION_CREATE2: {
++			struct frostline_work_interval_create_params params;
++			if (!arg || work_interval_id || len < sizeof(params))
++				return -FROSTLINE_EINVAL;
++			memcpy(&params, arg, sizeof(params));
++			params.wicp_id = __atomic_add_fetch(&frostline_work_interval_next_id, 1, __ATOMIC_RELAXED);
++			params.wicp_port = 0; /* no port: the interval is not joinable */
++			memcpy(arg, &params, sizeof(params));
++			return 0;
++		}
++		case WORK_INTERVAL_OPERATION_GET_FLAGS: {
++			struct frostline_work_interval_create_params params;
++			if (!arg || len < sizeof(params))
++				return -FROSTLINE_EINVAL;
++			memset(&params, 0, sizeof(params));
++			params.wicp_port = (uint32_t)work_interval_id;
++			memcpy(arg, &params, sizeof(params));
++			return 0;
++		}
++		case WORK_INTERVAL_OPERATION_DESTROY:
++		case WORK_INTERVAL_OPERATION_NOTIFY:
++		case WORK_INTERVAL_OPERATION_JOIN:
++			return 0;
++		default:
++			return -FROSTLINE_ENOTSUP;
++	}
++}
+diff --git a/src/external/xnu/libsyscall/wrappers/arm_hello_unimplemented.c b/src/external/xnu/libsyscall/wrappers/arm_hello_unimplemented.c
+index cdac752..2cdf0db 100644
+--- a/src/external/xnu/libsyscall/wrappers/arm_hello_unimplemented.c
++++ b/src/external/xnu/libsyscall/wrappers/arm_hello_unimplemented.c
+@@ -44,4 +44,6 @@ ARM_HELLO_UNIMPLEMENTED(os_channel_rx_ring)
+ ARM_HELLO_UNIMPLEMENTED(os_channel_set_slot_properties)
+ ARM_HELLO_UNIMPLEMENTED(os_channel_sync)
+ ARM_HELLO_UNIMPLEMENTED(os_channel_tx_ring)
+-ARM_HELLO_UNIMPLEMENTED(work_interval_instance_set_complexity)
++/* Frostline lab3: work_interval_instance_set_complexity is implemented for real in
++ * libsyscall/wrappers/work_interval.c (it aborted here, killing UIScrollView's
++ * managed commits); it is no longer an unimplemented entry point. */
+diff --git a/src/external/xnu/libsyscall/wrappers/work_interval.c b/src/external/xnu/libsyscall/wrappers/work_interval.c
+index 49a18b6..8ba25b7 100644
+--- a/src/external/xnu/libsyscall/wrappers/work_interval.c
++++ b/src/external/xnu/libsyscall/wrappers/work_interval.c
+@@ -274,45 +274,97 @@ work_interval_copy_port(work_interval_t interval_handle, mach_port_t *port)
+ }
+ 
+ #ifdef DARLING
+-#include <stdio.h>
++/*
++ * Frostline lab3: real local work-interval instance objects.
++ *
++ * The previous stubs called puts() for visibility. That is a libc import from
++ * libsystem_kernel, and in the simulator's dylib chain the call leaves the image
++ * through a lazy pointer that this dyld never patches: the first instance call
++ * (UIKitCore's __beginInterval -> work_interval_instance_clear, reached from
++ * -[UIScrollView _scrollViewWillBeginDragging]) jumps to an unmapped address and
++ * the app dies with SIGSEGV. These implementations touch no import at all.
++ *
++ * The work interval is an advisory scheduling hint; there is no host facility,
++ * so every call is bookkeeping only and returns success.
++ */
++struct work_interval_instance {
++	uint64_t id;
++	uint64_t start;
++	uint64_t finish;
++	uint64_t deadline;
++	uint64_t complexity;
++};
++
++#define DARLING_WORK_INTERVAL_INSTANCES 32
++static struct work_interval_instance darling_work_interval_instances[DARLING_WORK_INTERVAL_INSTANCES];
++static unsigned darling_work_interval_next_instance;
+ 
+-work_interval_instance_t work_interval_instance_alloc(work_interval_t wi) {
+-    puts("STUB: work_interval_instance_alloc called");
+-    return (work_interval_instance_t)0;
++work_interval_instance_t
++work_interval_instance_alloc(work_interval_t wi)
++{
++	struct work_interval_instance *instance =
++	    &darling_work_interval_instances[darling_work_interval_next_instance++ %
++	        DARLING_WORK_INTERVAL_INSTANCES];
++	instance->id = wi ? wi->work_interval_id : 0;
++	instance->start = instance->finish = instance->deadline = instance->complexity = 0;
++	return instance;
++}
++
++void
++work_interval_instance_clear(work_interval_instance_t wii)
++{
++	if (!wii) return;
++	wii->start = wii->finish = wii->deadline = wii->complexity = 0;
+ }
+ 
+-void work_interval_instance_clear(work_interval_instance_t wii) {
+-    puts("STUB: work_interval_instance_clear called");
++int
++work_interval_instance_finish(work_interval_instance_t wii)
++{
++	(void)wii;
++	return 0;
+ }
+ 
+-int work_interval_instance_finish(work_interval_instance_t wii) {
+-    puts("STUB: work_interval_instance_finish called");
+-    return 0;
++void
++work_interval_instance_free(work_interval_instance_t wii)
++{
++	(void)wii;
+ }
+ 
+-void work_interval_instance_free(work_interval_instance_t wii) {
+-    puts("STUB: work_interval_instance_free called");
++void
++work_interval_instance_set_deadline(work_interval_instance_t wii, uint64_t deadline)
++{
++	if (wii) wii->deadline = deadline;
+ }
+ 
+-void work_interval_instance_set_deadline(work_interval_instance_t wii, uint64_t deadline) {
+-    puts("STUB: work_interval_instance_set_deadline called");
++void
++work_interval_instance_set_finish(work_interval_instance_t wii, uint64_t current_finish)
++{
++	if (wii) wii->finish = current_finish;
+ }
+ 
+-void work_interval_instance_set_finish(work_interval_instance_t wii, uint64_t current_finish) {
+-    puts("STUB: work_interval_instance_set_finish called");
++void
++work_interval_instance_set_start(work_interval_instance_t wii, uint64_t start)
++{
++	if (wii) wii->start = start;
+ }
+ 
+-void work_interval_instance_set_start(work_interval_instance_t wii, uint64_t start) {
+-    puts("STUB: work_interval_instance_set_start called");
++void
++work_interval_instance_set_complexity(work_interval_instance_t wii, uint64_t complexity)
++{
++	if (wii) wii->complexity = complexity;
+ }
+ 
+-int work_interval_instance_start(work_interval_instance_t wii) {
+-    puts("STUB: work_interval_instance_start called");
+-    return 0;
++int
++work_interval_instance_start(work_interval_instance_t wii)
++{
++	(void)wii;
++	return 0;
+ }
+ 
+-int work_interval_instance_update(work_interval_instance_t wii) {
+-    puts("STUB: work_interval_instance_update called");
+-    return 0;
++int
++work_interval_instance_update(work_interval_instance_t wii)
++{
++	(void)wii;
++	return 0;
+ }
+ #endif

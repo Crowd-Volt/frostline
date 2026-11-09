@@ -1,0 +1,128 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Sign in",
+   "Create account"
+  ],
+  "min_interactive": 2
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 29 on canon4.16 + L4-0123 (live, by hand then in the runner)",
+  "why": "sign in to the local PDS (fixture `bluesky`: @atproto/dev-env, throwaway account, custom hosting provider http://localhost:2583) -> Following timeline -> post -> the post is on the timeline and in the PDS",
+  "steps": [
+   {
+    "tap_label": "Sign in",
+    "until": "Username or email address",
+    "until_wait": 10
+   },
+   {
+    "tap_label": "Change hosting provider",
+    "until": "Choose your hosting provider",
+    "until_wait": 8
+   },
+   {
+    "tap_label": "Manual",
+    "until": "Server address",
+    "until_wait": 8
+   },
+   {
+    "tap_label": "my-server.com"
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": "http://localhost:2583"
+   },
+   {
+    "tap_label": "Done"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "tap_label": "Username or email address"
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": {
+     "secret": "bluesky.identifier"
+    },
+    "no_verify": true
+   },
+   {
+    "tap_label": "Password"
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": {
+     "secret": "bluesky.password"
+    },
+    "no_verify": true
+   },
+   {
+    "tap_label": "Sign in",
+    "index": 1,
+    "until": "New post",
+    "until_wait": 40,
+    "note": "the second 'Sign in' is the button (the first is the title)"
+   },
+   {
+    "screenshot": "home"
+   },
+   {
+    "tap_label": "New post",
+    "until": "Publish post",
+    "until_wait": 10
+   },
+   {
+    "type": "Frostline fixture post"
+   },
+   {
+    "wait": 2,
+    "note": "the composer takes the text before Publish enables (a tap 0.25 s after typing did nothing)"
+   },
+   {
+    "tap_label": "Publish post"
+   },
+   {
+    "expect_gone": "Publish post",
+    "wait": 40,
+    "note": "the composer closed: the post was accepted"
+   },
+   {
+    "expect": "Frostline fixture post",
+    "contains": true,
+    "wait": 40,
+    "note": "the post on the Following timeline"
+   },
+   {
+    "screenshot": "posted"
+   },
+   {
+    "fixture_cmd": "bluesky",
+    "args": [
+     "has-post",
+     "Frostline fixture post"
+    ]
+   }
+  ]
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/bluesky/backend.py",
+   "name": "bluesky",
+   "timeout_s": 300
+  }
+ ]
+}

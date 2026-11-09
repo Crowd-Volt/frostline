@@ -1,0 +1,675 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 12:57:37 +0000
+Subject: [PATCH 096/110] D99: darlingserver zero copy out of line transport
+ opt in
+
+What: OPT-IN (dormant unless <prefix>/private/var/run/frostline-dserver-zerocopy exists; run.py --darlingserver-zerocopy, token dszc): regions of 64 KiB or more travel as pages of a sealed memfd; copyin references a sealed memfd the range still maps unmodified, else reads once into a new one; copyout maps MAP_PRIVATE; sealed snapshot entries map copy-on-write.
+
+Why: LaunchServices store copies: 26.3 GB copied per 40 s Simplenote launch (3,342 reads + 2,229 writes of 4-8 MB); with it 5.3 GB / 0.9 MB, all-process CPU 24.8 -> 19.0 s (lab 2).
+
+Evidence: lab 2 REPORT turn 9 (zc4 vs vm9-sn2)
+Origin: lab 2 canon-port C36 (turn 9; canon412 form: one call site moved for D84)
+Canon3-Id: D99
+Applied: applied with git apply
+---
+ .../include/darlingserver/duct-tape/hooks.h   |   4 +
+ .../include/darlingserver/duct-tape/types.h   |   1 +
+ .../darlingserver/duct-tape/memory.h          |  10 +
+ .../darlingserver/duct-tape/src/memory.c      | 368 +++++++++++++++++-
+ src/external/darlingserver/src/server.cpp     |  54 ++-
+ src/external/darlingserver/src/thread.cpp     |   5 +-
+ 6 files changed, 434 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+index 4e9a36d..d5af76b 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+@@ -68,6 +68,9 @@ typedef dtape_eternal_id_t (*dtape_hook_task_eternal_id_f)(void* thread_context)
+ /* Calls callback once per shared file-backed region of the task (one /proc/<pid>/maps read); no S2C, no yield. */
+ typedef void (*dtape_hook_shared_region_callback_f)(void* arg, const dtape_memory_region_info_t* region);
+ typedef bool (*dtape_hook_task_iterate_shared_regions_f)(void* task_context, dtape_hook_shared_region_callback_f callback, void* arg);
++/* lab 2 C36: true when no page of the range holds private (anonymous / copy-on-write) data: every page is absent or a file
++ * page, read from /proc/<pid>/pagemap. A private file mapping that passes still shows only its file's contents. */
++typedef bool (*dtape_hook_task_range_unmodified_f)(void* task_context, uintptr_t address, size_t page_count);
+ 
+ #if DSERVER_EXTENDED_DEBUG
+ 	typedef void (*dtape_hook_task_register_name_f)(void* task_context, uint32_t name, uintptr_t pointer);
+@@ -131,6 +134,7 @@ typedef struct dtape_hooks {
+ 
+ 	/* Appended last: memory-entry record sweep (memory.c). */
+ 	dtape_hook_task_iterate_shared_regions_f task_iterate_shared_regions;
++	dtape_hook_task_range_unmodified_f task_range_unmodified;   /* lab 2 C36 */
+ } dtape_hooks_t;
+ 
+ #ifdef __cplusplus
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h
+index 3b9f3ce..4c69897 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/types.h
+@@ -63,6 +63,7 @@ typedef enum dtape_memory_flags {
+ 	dtape_memory_flag_none = 0,
+ 	dtape_memory_flag_fixed = 1ULL << 0,
+ 	dtape_memory_flag_overwrite = 1ULL << 1,
++	dtape_memory_flag_private = 1ULL << 2,   /* lab 2 C36: task_map_file maps MAP_PRIVATE (copy-on-write) */
+ } dtape_memory_flags_t;
+ 
+ #if DSERVER_EXTENDED_DEBUG
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+index 627ae00..09635a6 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+@@ -17,6 +17,7 @@ typedef struct dtape_map_shared_descriptor {
+ 	int memfd;
+ 	uint64_t size;
+ 	dtape_memory_backing_identity_t backing_identity;
++	bool sealed;   /* lab 2 C36: F_SEAL_WRITE|SHRINK|GROW applied: the pages never change, so private maps of it are copies */
+ } dtape_map_shared_descriptor_t;
+ 
+ typedef struct dtape_map_shared_entry {
+@@ -42,6 +43,10 @@ struct _vm_map {
+ 	/* Records in shared_entries, and the count at which the next liveness sweep runs (shared_entry_lock). */
+ 	size_t shared_entry_count;
+ 	size_t shared_entry_sweep_at;
++	/* lab 2 C36: recent private (copy-on-write) mappings of sealed memfds made by darlingserver, oldest first (shared_entry_lock).
++	 * Each holds a descriptor reference (one fd), so the list is short and the oldest is dropped when it is full. */
++	dtape_map_shared_entry_t* private_entries[16];
++	unsigned private_entry_count;
+ };
+ 
+ typedef struct _vm_map dtape_map_t;
+@@ -72,6 +77,11 @@ struct vm_map_copy {
+ #define VM_MAP_COPY_ENTRY_LIST 1
+ #define VM_MAP_COPY_OBJECT 2
+ #define VM_MAP_COPY_KERNEL_BUFFER 3
++/* lab 2 C36: the copy's bytes are pages of a sealed memfd (dtape_copy_data holds the descriptor and the page-aligned memfd
++ * offset; copy->offset is the data's offset within its first page) */
++#define DTAPE_VM_MAP_COPY_MEMFD 0x4c32
++
++extern bool dtape_ool_zerocopy;
+ 
+ void dtape_memory_init(void);
+ vm_map_t dtape_vm_map_create(struct dtape_task* task);
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 1c85321..6ec07e2 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -56,6 +56,13 @@ long pwrite(int fd, const void* buf, size_t count, off_t offset);
+ #define _SC_PAGESIZE 30
+ 
+ #define MFD_CLOEXEC 0x1
++/* lab 2 C36 */
++int fcntl(int fd, int cmd, ...);
++#define DT_MFD_ALLOW_SEALING 0x2
++#define DT_F_ADD_SEALS 1033
++#define DT_F_SEAL_SHRINK 0x2
++#define DT_F_SEAL_GROW 0x4
++#define DT_F_SEAL_WRITE 0x8
+ 
+ void dtape_memory_init(void) {
+ 
+@@ -104,6 +111,7 @@ vm_map_t dtape_vm_map_create(struct dtape_task* task) {
+ 	map->memory_entry_export_active = false;
+ 	map->shared_entry_count = 0;
+ 	map->shared_entry_sweep_at = DTAPE_SHARED_ENTRY_SWEEP_SLACK;
++	map->private_entry_count = 0;   /* lab 2 C36 */
+ 
+ 	return map;
+ };
+@@ -123,6 +131,7 @@ static dtape_map_shared_descriptor_t* dtape_map_shared_descriptor_create(int mem
+ 	desc->memfd = memfd;
+ 	desc->size = size;
+ 	desc->backing_identity = identity;
++	desc->sealed = false;   /* lab 2 C36 */
+ 
+ 	return desc;
+ };
+@@ -354,6 +363,10 @@ void dtape_vm_map_destroy(vm_map_t map) {
+ 		dtape_map_remove_shared_entry_locked(map, entry);
+ 		dtape_map_shared_entry_destroy(entry);
+ 	}
++	for (unsigned i = 0; i < map->private_entry_count; ++i) {   /* lab 2 C36 */
++		dtape_map_shared_entry_destroy(map->private_entries[i]);
++	}
++	map->private_entry_count = 0;
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+ 
+ 	if (map->memory_entry_export_active) {
+@@ -545,10 +558,309 @@ boolean_t vm_kernel_map_is_kernel(vm_map_t map) {
+ 	return map == kernel_map || map == ipc_kernel_map;
+ };
+ 
++
++/*
++ * lab 2 C36: zero-copy out-of-line transport (opt-in: <prefix>/private/var/run/frostline-dserver-zerocopy).
++ *
++ * darlingserver copied every out-of-line region twice (process_vm_readv into a kernel buffer, then an S2C anonymous mmap in
++ * the receiver and process_vm_writev), snapshotted memory entries into a fresh memfd, copied a copy-mapping of an entry
++ * into another memfd, and mach_vm_copy read and wrote the same bytes again (MEASURED lab 2 turn 9 vm9-sn1/vm9-sn2: 3,342
++ * reads and 2,229 writes of 4-8 MB in a 40 s Simplenote launch, 26 GB, all LaunchServices' 4.5 MB store: lsd snapshots it,
++ * pkd maps it and vm_copies it, once per context init).
++ *
++ * Here a region of DTAPE_OOL_ZEROCOPY_MIN or more travels as pages of a sealed memfd:
++ *  - copyin: if the source range is mapped from a sealed memfd and holds only that file's pages (a read-only shared
++ *    mapping, or a private one whose pages /proc/<pid>/pagemap shows as file pages or absent), the copy references that
++ *    memfd: no bytes move. Otherwise the range is read once into a new memfd, which is then sealed.
++ *  - copyout: the receiver maps the pages MAP_PRIVATE (copy-on-write): no write of the bytes, no zero-filled anonymous
++ *    pages. An overwrite (vm_copy's destination, MACH_RCV_OVERWRITE) is mapped MAP_FIXED|MAP_PRIVATE when it is whole
++ *    pages of a private writable region; anything else gets the bytes written as before.
++ * Mach semantics: the sender keeps its pages (private mapping or kept-alive memfd), later sender writes go to its own
++ * copy-on-write pages, receiver writes to its own; neither sees the other's later writes, which is a copy. The
++ * deallocate flag unmaps the sender's range as before. Sealing makes the memfd immutable for every holder, so a
++ * private mapping of it can never observe a later change.
++ */
++bool dtape_ool_zerocopy = false;
++#define DTAPE_OOL_ZEROCOPY_MIN (64 * 1024)
++#define DTAPE_PRIVATE_RECORD_MIN (256 * 1024)
++
++typedef struct dtape_copy_memfd {
++	dtape_map_shared_descriptor_t* descriptor;
++	uint64_t memfd_offset;   /* page-aligned offset of the copy's first page */
++} dtape_copy_memfd_t;
++
++static struct {
++	uint64_t referenced, copied_once, bytes_referenced, bytes_copied_once;
++	uint64_t mapped_private, overwrite_mapped, overwrite_written, kernel_copyouts;
++	uint64_t snapshots_sealed, private_entry_maps, events, snapshots_referenced;
++	uint64_t miss_region, miss_record, miss_backing, miss_modified;
++} dtape_zc_stats;
++
++static void dtape_zc_event(void) {
++	if ((++dtape_zc_stats.events & 255) == 1) {
++		dtape_log_error("zerocopy: misses region=%llu record=%llu backing=%llu modified=%llu",
++			(unsigned long long)dtape_zc_stats.miss_region, (unsigned long long)dtape_zc_stats.miss_record,
++			(unsigned long long)dtape_zc_stats.miss_backing, (unsigned long long)dtape_zc_stats.miss_modified);
++		dtape_log_error("zerocopy: referenced=%llu (%llu MB) copied_once=%llu (%llu MB) mapped_private=%llu overwrite_mapped=%llu overwrite_written=%llu kernel=%llu snapshots_sealed=%llu private_entry_maps=%llu snapshots_referenced=%llu",
++			(unsigned long long)dtape_zc_stats.referenced, (unsigned long long)(dtape_zc_stats.bytes_referenced >> 20),
++			(unsigned long long)dtape_zc_stats.copied_once, (unsigned long long)(dtape_zc_stats.bytes_copied_once >> 20),
++			(unsigned long long)dtape_zc_stats.mapped_private, (unsigned long long)dtape_zc_stats.overwrite_mapped,
++			(unsigned long long)dtape_zc_stats.overwrite_written, (unsigned long long)dtape_zc_stats.kernel_copyouts,
++			(unsigned long long)dtape_zc_stats.snapshots_sealed, (unsigned long long)dtape_zc_stats.private_entry_maps, (unsigned long long)dtape_zc_stats.snapshots_referenced);
++	}
++}
++
++static uint64_t dtape_page_size(void);
++static bool dtape_memory_region_covers(const dtape_memory_region_info_t* region, uint64_t start, uint64_t size);
++boolean_t vm_kernel_map_is_kernel(vm_map_t map);
++
++static bool dtape_descriptor_seal(dtape_map_shared_descriptor_t* descriptor) {
++	if (!descriptor->sealed && fcntl(descriptor->memfd, DT_F_ADD_SEALS, DT_F_SEAL_SHRINK | DT_F_SEAL_GROW | DT_F_SEAL_WRITE) == 0) {
++		descriptor->sealed = true;
++	}
++	return descriptor->sealed;
++}
++
++/* Remember a private mapping of a sealed memfd made by darlingserver (only large ones: each record holds an fd). */
++static void dtape_map_record_private(vm_map_t map, uint64_t address, uint64_t size, uint64_t page_offset, dtape_map_shared_descriptor_t* descriptor) {
++	if (size < DTAPE_PRIVATE_RECORD_MIN || !descriptor->sealed) {
++		return;
++	}
++	dtape_map_shared_entry_t* record = dtape_map_shared_entry_create(address, size, page_offset, descriptor);
++	if (!record) {
++		return;
++	}
++	const unsigned capacity = sizeof(map->private_entries) / sizeof(*map->private_entries);
++	dtape_mutex_lock(&map->shared_entry_lock);
++	for (unsigned i = 0; i < map->private_entry_count;) {
++		dtape_map_shared_entry_t* old = map->private_entries[i];
++		bool overlaps = old->address <= address ? address - old->address < old->size : old->address - address < size;
++		if (overlaps) {
++			dtape_map_shared_entry_destroy(old);
++			memmove(&map->private_entries[i], &map->private_entries[i + 1], (map->private_entry_count - i - 1) * sizeof(*map->private_entries));
++			--map->private_entry_count;
++		} else {
++			++i;
++		}
++	}
++	if (map->private_entry_count == capacity) {
++		dtape_map_shared_entry_destroy(map->private_entries[0]);
++		memmove(&map->private_entries[0], &map->private_entries[1], (capacity - 1) * sizeof(*map->private_entries));
++		--map->private_entry_count;
++	}
++	map->private_entries[map->private_entry_count++] = record;
++	dtape_mutex_unlock(&map->shared_entry_lock);
++}
++
++/* The sealed memfd (and its byte offset) that [start, start+size) of the task maps, provided the task's pages there are
++ * still exactly that file's pages. start and size are page-aligned. Returns a descriptor reference. */
++static bool dtape_find_sealed_backing(vm_map_t map, uint64_t start, uint64_t size, dtape_map_shared_descriptor_t** out_descriptor, uint64_t* out_offset) {
++	uint64_t page_size = dtape_page_size();
++	dtape_memory_region_info_t region;
++	void* context = map->dtape_task->context;
++	if (!dtape_hooks->task_get_memory_region_info(context, start, &region) || !dtape_memory_region_covers(&region, start, size)) {
++		if (dtape_zc_stats.miss_region++ < 4) {
++			dtape_log_error("zerocopy: miss-region start=%llx size=%llx region=%llx pages=%llx shared=%d",
++				(unsigned long long)start, (unsigned long long)size, (unsigned long long)region.start_address,
++				(unsigned long long)region.page_count, (int)region.shared);
++		}
++		return false;
++	}
++	dtape_map_shared_descriptor_t* found = NULL;
++	uint64_t offset = 0;
++	dtape_mutex_lock(&map->shared_entry_lock);
++	for (unsigned i = 0; i < map->private_entry_count && !found; ++i) {
++		dtape_map_shared_entry_t* e = map->private_entries[i];
++		if (e->address <= start && start - e->address < e->size && size <= e->size - (start - e->address)) {
++			found = e->descriptor;
++			offset = e->page_offset * page_size + (start - e->address);
++		}
++	}
++	if (!found && region.shared) {
++		dtape_map_shared_entry_t* entries[2];
++		size_t count = dtape_map_find_shared_entries_locked(map, start, size, entries, 2);
++		if (count == 1 && entries[0]->descriptor->sealed && entries[0]->address <= start &&
++			size <= entries[0]->size - (start - entries[0]->address)) {
++			found = entries[0]->descriptor;
++			offset = entries[0]->page_offset * page_size + (start - entries[0]->address);
++		}
++	}
++	if (found) {
++		dtape_map_shared_descriptor_retain(found);
++	}
++	dtape_mutex_unlock(&map->shared_entry_lock);
++	if (!found) {
++		if (dtape_zc_stats.miss_record++ < 6) {
++			dtape_log_error("zerocopy: miss-record start=%llx size=%llx shared=%d private_records=%u first=%llx+%llx",
++				(unsigned long long)start, (unsigned long long)size, (int)region.shared, map->private_entry_count,
++				(unsigned long long)(map->private_entry_count ? map->private_entries[0]->address : 0),
++				(unsigned long long)(map->private_entry_count ? map->private_entries[0]->size : 0));
++		}
++		return false;
++	}
++	bool ok = found->sealed && dtape_memory_backing_equal(&region.backing_identity, &found->backing_identity) &&
++		region.map_offset + (start - region.start_address) == offset && offset <= found->size && size <= found->size - offset;
++	if (!ok && dtape_zc_stats.miss_backing++ < 6) {
++		dtape_log_error("zerocopy: miss-backing start=%llx region=%llx off=%llx want=%llx sealed=%d",
++			(unsigned long long)start, (unsigned long long)region.start_address, (unsigned long long)region.map_offset,
++			(unsigned long long)offset, (int)found->sealed);
++	}
++	if (ok && !region.shared) {
++		ok = dtape_hooks->task_range_unmodified && dtape_hooks->task_range_unmodified(context, start, size / page_size);
++		if (!ok) dtape_zc_stats.miss_modified++;
++	}
++	if (!ok) {
++		dtape_map_shared_descriptor_release(found);
++		return false;
++	}
++	*out_descriptor = found;
++	*out_offset = offset;
++	return true;
++}
++
++static kern_return_t dtape_copyin_memfd(vm_map_t src_map, vm_map_address_t src_addr, vm_map_size_t len, vm_map_copy_t* out_copy) {
++	uint64_t page_size = dtape_page_size();
++	uint64_t first = src_addr & ~(page_size - 1);
++	uint64_t in_page = src_addr - first;
++	if (len > ~(uint64_t)0 - in_page - page_size) {
++		return KERN_NOT_SUPPORTED;
++	}
++	uint64_t span = (in_page + len + page_size - 1) & ~(page_size - 1);
++	vm_map_copy_t copy = malloc(sizeof(struct vm_map_copy) + sizeof(dtape_copy_memfd_t));
++	if (!copy) {
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	dtape_copy_memfd_t* m = (dtape_copy_memfd_t*)(void*)copy->dtape_copy_data;
++	copy->type = DTAPE_VM_MAP_COPY_MEMFD;
++	copy->size = len;
++	copy->offset = in_page;
++	copy->cpy_kdata = NULL;
++
++	if (dtape_find_sealed_backing(src_map, first, span, &m->descriptor, &m->memfd_offset)) {
++		dtape_zc_stats.referenced++;
++		dtape_zc_stats.bytes_referenced += len;
++		dtape_zc_event();
++		*out_copy = copy;
++		return KERN_SUCCESS;
++	}
++
++	int memfd = memfd_create("darling-ool", MFD_CLOEXEC | DT_MFD_ALLOW_SEALING);
++	if (memfd < 0 || ftruncate(memfd, span) < 0) {
++		if (memfd >= 0) close(memfd);
++		free(copy);
++		return KERN_NOT_SUPPORTED;   /* the kernel buffer path takes it */
++	}
++	void* mapped = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_SHARED, memfd, 0);
++	if (mapped == MAP_FAILED) {
++		close(memfd);
++		free(copy);
++		return KERN_NOT_SUPPORTED;
++	}
++	kern_return_t kr = copyinmap(src_map, src_addr, (char*)mapped + in_page, (vm_size_t)len);
++	if (munmap(mapped, span) < 0) {
++		dtape_log_error("failed to unmap ool memfd");
++	}
++	if (kr != KERN_SUCCESS) {
++		close(memfd);
++		free(copy);
++		return kr;
++	}
++	dtape_map_shared_descriptor_t* descriptor = dtape_map_shared_descriptor_create(memfd, span);
++	if (!descriptor) {
++		close(memfd);
++		free(copy);
++		return KERN_RESOURCE_SHORTAGE;
++	}
++	dtape_descriptor_seal(descriptor);   /* no writable mapping exists: it is immutable either way; the seal makes it checkable */
++	m->descriptor = descriptor;
++	m->memfd_offset = 0;
++	dtape_zc_stats.copied_once++;
++	dtape_zc_stats.bytes_copied_once += len;
++	dtape_zc_event();
++	*out_copy = copy;
++	return KERN_SUCCESS;
++}
++
++kern_return_t vm_map_remove(vm_map_t map, vm_map_offset_t start, vm_map_offset_t end, boolean_t flags);
++void vm_map_copy_discard(vm_map_copy_t copy);
++
++static kern_return_t dtape_copyout_memfd(vm_map_t map, vm_map_address_t* addr, vm_map_copy_t copy, vm_map_size_t copy_size, boolean_t overwrite, boolean_t consume_on_success) {
++	uint64_t page_size = dtape_page_size();
++	dtape_copy_memfd_t* m = (dtape_copy_memfd_t*)(void*)copy->dtape_copy_data;
++	dtape_map_shared_descriptor_t* descriptor = m->descriptor;
++	uint64_t in_page = copy->offset;
++	uint64_t span = (in_page + copy_size + page_size - 1) & ~(page_size - 1);
++	kern_return_t kr = KERN_SUCCESS;
++
++	if (copy_size > copy->size) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	if (vm_kernel_map_is_kernel(map)) {
++		dtape_zc_stats.kernel_copyouts++;
++		if (overwrite) {
++			if (pread(descriptor->memfd, (void*)*addr, copy_size, (off_t)(m->memfd_offset + in_page)) != (long)copy_size) {
++				return KERN_FAILURE;
++			}
++		} else {
++			void* p = mmap(NULL, span, PROT_READ | PROT_WRITE, MAP_PRIVATE, descriptor->memfd, (long)m->memfd_offset);
++			if (p == MAP_FAILED) {
++				return KERN_RESOURCE_SHORTAGE;
++			}
++			*addr = (uintptr_t)p + in_page;
++		}
++	} else if (!overwrite) {
++		void* context = map->dtape_task->context;
++		uintptr_t mapped = dtape_hooks->task_map_file(context, descriptor->memfd, span / page_size, PROT_READ | PROT_WRITE, 0, m->memfd_offset / page_size, dtape_memory_flag_private);
++		if (!mapped) {
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		dtape_map_record_private(map, mapped, span, m->memfd_offset / page_size, descriptor);
++		*addr = mapped + in_page;
++		dtape_zc_stats.mapped_private++;
++	} else {
++		void* context = map->dtape_task->context;
++		uint64_t dst = *addr;
++		dtape_memory_region_info_t region;
++		bool mapped_ok = false;
++		if (in_page == 0 && (dst & (page_size - 1)) == 0 && (copy_size & (page_size - 1)) == 0 &&
++			dtape_hooks->task_get_memory_region_info(context, dst, &region) && !region.shared &&
++			dtape_memory_region_covers(&region, dst, span) && (region.protection & dtape_memory_protection_write)) {
++			int prot = ((region.protection & dtape_memory_protection_read) ? PROT_READ : 0) | PROT_WRITE |
++				((region.protection & dtape_memory_protection_execute) ? PROT_EXEC : 0);
++			mapped_ok = dtape_hooks->task_map_file(context, descriptor->memfd, span / page_size, prot, dst, m->memfd_offset / page_size,
++				dtape_memory_flag_fixed | dtape_memory_flag_overwrite | dtape_memory_flag_private) == dst;
++			if (mapped_ok) {
++				dtape_map_record_private(map, dst, span, m->memfd_offset / page_size, descriptor);
++				dtape_zc_stats.overwrite_mapped++;
++			}
++		}
++		if (!mapped_ok) {
++			void* buffer = malloc(copy_size ? copy_size : 1);
++			if (!buffer) {
++				return KERN_RESOURCE_SHORTAGE;
++			}
++			if (pread(descriptor->memfd, buffer, copy_size, (off_t)(m->memfd_offset + in_page)) != (long)copy_size ||
++				copyoutmap(map, buffer, dst, (vm_size_t)copy_size) != KERN_SUCCESS) {
++				kr = KERN_INVALID_ADDRESS;
++			}
++			free(buffer);
++			dtape_zc_stats.overwrite_written++;
++		}
++	}
++	dtape_zc_event();
++	if (kr == KERN_SUCCESS && consume_on_success) {
++		vm_map_copy_discard(copy);
++	}
++	return kr;
++}
++
+ void vm_map_copy_discard(vm_map_copy_t copy) {
+ 	if (copy == VM_MAP_COPY_NULL) {
+ 		return;
+ 	}
++	if (copy->type == DTAPE_VM_MAP_COPY_MEMFD) {   /* lab 2 C36 */
++		dtape_map_shared_descriptor_release(((dtape_copy_memfd_t*)(void*)copy->dtape_copy_data)->descriptor);
++	}
+ 	free(copy);
+ };
+ 
+@@ -560,6 +872,23 @@ kern_return_t vm_map_copyin_common(vm_map_t src_map, vm_map_address_t src_addr,
+ 
+ 	kern_return_t kr;
+ 
++	/* lab 2 C36: a large range becomes pages of a sealed memfd (referenced when the range already maps one, else copied once
++	 * into a new one), which the receiver maps copy-on-write; see dtape_copyin_memfd. */
++	if (dtape_ool_zerocopy && !vm_kernel_map_is_kernel(src_map) && len >= DTAPE_OOL_ZEROCOPY_MIN) {
++		vm_map_copy_t mcopy = NULL;
++		kr = dtape_copyin_memfd(src_map, src_addr, len, &mcopy);
++		if (kr == KERN_SUCCESS) {
++			if (src_destroy) {
++				vm_map_remove(src_map, vm_map_trunc_page(src_addr, VM_MAP_PAGE_MASK(src_map)), vm_map_round_page(src_addr + len, VM_MAP_PAGE_MASK(src_map)), 0);
++			}
++			*copy_result = mcopy;
++			return KERN_SUCCESS;
++		}
++		if (kr != KERN_NOT_SUPPORTED) {
++			return kr;
++		}
++	}
++
+ 	vm_map_copy_t copy = malloc(sizeof(struct vm_map_copy) + len);
+ 	if (copy == NULL) {
+ 		return KERN_RESOURCE_SHORTAGE;
+@@ -587,6 +916,10 @@ kern_return_t vm_map_copyin_common(vm_map_t src_map, vm_map_address_t src_addr,
+ static kern_return_t vm_map_copyout_kernel_buffer(vm_map_t map, vm_map_address_t* addr, vm_map_copy_t copy, vm_map_size_t copy_size, boolean_t overwrite, boolean_t consume_on_success) {
+ 	kern_return_t kr = KERN_SUCCESS;
+ 
++	if (copy->type == DTAPE_VM_MAP_COPY_MEMFD) {   /* lab 2 C36 */
++		return dtape_copyout_memfd(map, addr, copy, copy_size, overwrite, consume_on_success);
++	}
++
+ 	if (!overwrite) {
+ 		// we need to allocate memory for this copy
+ 
+@@ -892,8 +1225,15 @@ out:
+  * string's own malloc buffer this way; remapping those heap pages in place (the share path's copy + MAP_FIXED) races
+  * with other threads writing neighbouring heap objects and lost their writes (NetNewsWire: libobjc / libmalloc faults
+  * right after the first WKWebView). A read-only entry cannot be written through, and the shared string is immutable. */
+-static kern_return_t dtape_memory_entry_snapshot_range(vm_map_t map, uint64_t start, uint64_t size, dtape_map_shared_descriptor_t** out_descriptor) {
+-	int memfd = memfd_create("darling-memory-entry-ro", MFD_CLOEXEC);
++static kern_return_t dtape_memory_entry_snapshot_range(vm_map_t map, uint64_t start, uint64_t size, dtape_map_shared_descriptor_t** out_descriptor, uint64_t* out_offset) {
++	*out_offset = 0;
++	/* lab 2 C36: a range that still maps a sealed memfd unmodified is that memfd's pages already: the snapshot names them */
++	if (dtape_ool_zerocopy && size >= DTAPE_OOL_ZEROCOPY_MIN && dtape_find_sealed_backing(map, start, size, out_descriptor, out_offset)) {
++		dtape_zc_stats.snapshots_referenced++;
++		dtape_zc_event();
++		return KERN_SUCCESS;
++	}
++	int memfd = memfd_create("darling-memory-entry-ro", MFD_CLOEXEC | (dtape_ool_zerocopy ? DT_MFD_ALLOW_SEALING : 0));
+ 	if (memfd < 0) {
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+@@ -919,6 +1259,12 @@ static kern_return_t dtape_memory_entry_snapshot_range(vm_map_t map, uint64_t st
+ 		close(memfd);
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
++	/* lab 2 C36: a snapshot (MAP_MEM_VM_COPY, or a read-only mask) never changes after this copy. Sealed, it can back
++	 * copy-on-write mappings directly: XNU maps a copy entry as a copy for every mapping (vm_map_enter_mem_object of an
++	 * is_copy entry), which is what a private mapping of an immutable file is. */
++	if (dtape_ool_zerocopy && dtape_descriptor_seal(descriptor)) {
++		dtape_zc_stats.snapshots_sealed++;
++	}
+ 	*out_descriptor = descriptor;
+ 	return KERN_SUCCESS;
+ };
+@@ -998,7 +1344,7 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 		}
+ 	}
+ 	kern_return_t kr = snapshot ?
+-		dtape_memory_entry_snapshot_range(target_map, start, end - start, &descriptor) :
++		dtape_memory_entry_snapshot_range(target_map, start, end - start, &descriptor, &memfd_offset) :
+ 		dtape_memory_entry_share_range(target_map, start, end - start, dtape_vm_prot_to_linux(region_protection), &descriptor, &memfd_offset);
+ 	if (kr != KERN_SUCCESS) {
+ 		return kr;
+@@ -1158,7 +1504,12 @@ kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* addres
+ 	/* lab 2 L2-LS-0017: copy == TRUE maps a private copy of the entry's pages (XNU: copy-on-write of the object): a fresh
+ 	 * memfd holding them, owned by this mapping alone. */
+ 	dtape_map_shared_descriptor_t* own_copy = NULL;
+-	if (copy) {
++	/* lab 2 C36: a sealed (immutable) entry is mapped copy-on-write for a copy or for a writable mapping, without copying
++	 * its pages first (XNU maps a copy entry as a copy for every mapping); read-only shared mappings stay shared. */
++	bool private_map = dtape_ool_zerocopy && descriptor->sealed && (copy || (cur_protection & VM_PROT_WRITE));
++	if (private_map) {
++		dtape_zc_stats.private_entry_maps++;
++	} else if (copy) {
+ 		int cfd = memfd_create("darling-vm-map-copy", MFD_CLOEXEC);
+ 		if (cfd < 0) {
+ 			return KERN_RESOURCE_SHORTAGE;
+@@ -1191,7 +1542,7 @@ kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* addres
+ 	}
+ 
+ 	if (mask < page_size) {
+-		mapped = dtape_hooks->task_map_file(context, descriptor->memfd, map_size / page_size, prot, 0, memfd_offset / page_size, dtape_memory_flag_none);
++		mapped = dtape_hooks->task_map_file(context, descriptor->memfd, map_size / page_size, prot, 0, memfd_offset / page_size, private_map ? dtape_memory_flag_private : dtape_memory_flag_none);
+ 		if (!mapped) {
+ 			if (own_copy) dtape_map_shared_descriptor_release(own_copy);
+ 			return KERN_NO_SPACE;
+@@ -1215,7 +1566,7 @@ kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* addres
+ 			return KERN_NO_SPACE;
+ 		}
+ 		uintptr_t aligned = (reserved + mask) & ~(uintptr_t)mask;
+-		mapped = dtape_hooks->task_map_file(context, descriptor->memfd, map_size / page_size, prot, aligned, memfd_offset / page_size, dtape_memory_flag_fixed | dtape_memory_flag_overwrite);
++		mapped = dtape_hooks->task_map_file(context, descriptor->memfd, map_size / page_size, prot, aligned, memfd_offset / page_size, dtape_memory_flag_fixed | dtape_memory_flag_overwrite | (private_map ? dtape_memory_flag_private : dtape_memory_flag_none));
+ 		if (mapped != aligned) {
+ 			dtape_hooks->task_free_pages(context, reserved, reserved_size / page_size);
+ 			if (own_copy) dtape_map_shared_descriptor_release(own_copy);
+@@ -1229,6 +1580,11 @@ kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* addres
+ 		}
+ 	}
+ 
++	if (private_map) {   /* lab 2 C36: not a shared alias; remembered for zero-copy re-sends of its unmodified pages */
++		dtape_map_record_private(target_map, mapped, map_size, memfd_offset / page_size, descriptor);
++		*address = mapped + ((flags & VM_FLAGS_RETURN_DATA_ADDR) ? in_page : 0);
++		return KERN_SUCCESS;
++	}
+ 	dtape_map_shared_entry_t* shared_entry = dtape_map_shared_entry_create(mapped, map_size, memfd_offset / page_size, descriptor);
+ 	if (!shared_entry) {
+ 		dtape_hooks->task_free_pages(context, mapped, map_size / page_size);
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 07eb93e..b7634d9 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -43,6 +43,8 @@
+ #include <malloc.h>
+ #include <time.h>
+ #include <cstdio> /* Frostline D39 */
++#include <algorithm>   /* lab 2 C36 */
++extern "C" bool dtape_ool_zerocopy;   /* lab 2 C36: duct-tape memory.c */
+ 
+ #include <darlingserver/logging.hpp>
+ 
+@@ -385,6 +387,48 @@ struct DTapeHooks {
+ 		return true;
+ 	};
+ 
++	/* lab 2 C36: /proc/<pid>/pagemap bits 63 (present), 62 (swapped), 61 (file page or shared anonymous). A private file
++	 * mapping's copy-on-write page is present and anonymous (61 clear); a swapped page is anonymous too. */
++	static bool dtape_hook_task_range_unmodified(void* task_context, uintptr_t address, size_t page_count) {
++		pid_t pid;
++		try {
++			auto process = static_cast<DarlingServer::Process*>(task_context);
++			if (process->isDead()) {
++				return false;
++			}
++			pid = process->id();
++		} catch (...) {
++			return false;
++		}
++		char path[64];
++		snprintf(path, sizeof(path), "/proc/%d/pagemap", (int)pid);
++		int fd = open(path, O_RDONLY | O_CLOEXEC);
++		if (fd < 0) {
++			return false;
++		}
++		const uint64_t pageSize = sysconf(_SC_PAGESIZE);
++		uint64_t entries[512];
++		bool unmodified = true;
++		for (size_t done = 0; unmodified && done < page_count;) {
++			size_t n = std::min<size_t>(512, page_count - done);
++			ssize_t got = pread(fd, entries, n * sizeof(uint64_t), (off_t)((address / pageSize + done) * sizeof(uint64_t)));
++			if (got != (ssize_t)(n * sizeof(uint64_t))) {
++				unmodified = false;
++				break;
++			}
++			for (size_t i = 0; i < n; ++i) {
++				uint64_t e = entries[i];
++				if (((e >> 62) & 1) || (((e >> 63) & 1) && !((e >> 61) & 1))) {
++					unmodified = false;
++					break;
++				}
++			}
++			done += n;
++		}
++		close(fd);
++		return unmodified;
++	};
++
+ 	static bool dtape_hook_task_iterate_shared_regions(void* task_context, dtape_hook_shared_region_callback_f callback, void* arg) {
+ 		pid_t pid;
+ 		try {
+@@ -457,7 +501,8 @@ struct DTapeHooks {
+ 
+ 	static uintptr_t dtape_hook_task_map_file(void* task_context, int fd, size_t page_count, int protection, uintptr_t address_hint, size_t page_offset, dtape_memory_flags_t flags) {
+ 		try {
+-			return static_cast<DarlingServer::Process*>(task_context)->mapFile(fd, page_count, protection, address_hint, page_offset, flags & dtape_memory_flag_fixed, flags & dtape_memory_flag_overwrite);
++			// lab 2 C36: dtape_memory_flag_private travels to Thread::mapFile as bit 30 of the protection (DSERVER_MAP_FILE_PRIVATE)
++			return static_cast<DarlingServer::Process*>(task_context)->mapFile(fd, page_count, protection | ((flags & dtape_memory_flag_private) ? 0x40000000 : 0), address_hint, page_offset, flags & dtape_memory_flag_fixed, flags & dtape_memory_flag_overwrite);
+ 		} catch (std::system_error e) {
+ 			return 0;
+ 		}
+@@ -571,6 +616,7 @@ struct DTapeHooks {
+ #endif
+ 
+ 		.task_iterate_shared_regions = dtape_hook_task_iterate_shared_regions,
++		.task_range_unmodified = dtape_hook_task_range_unmodified,   // lab 2 C36
+ 	};
+ };
+ 
+@@ -586,6 +632,12 @@ DarlingServer::Server::Server(std::string prefix):
+ {
+ 	sharedInstancePointer = this;
+ 
++	// lab 2 C36: the zero-copy out-of-line transport is opt-in per launch (run.py --darlingserver-zerocopy writes the file)
++	if (access((_prefix + "/private/var/run/frostline-dserver-zerocopy").c_str(), F_OK) == 0) {
++		dtape_ool_zerocopy = true;
++		fprintf(stderr, "darlingserver: zerocopy-ool on\n");
++	}
++
+ 	// remove the old socket (if it exists)
+ 	unlink(_socketPath.c_str());
+ 
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 2e3e993..db5bcc2 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -1553,7 +1553,10 @@ void DarlingServer::Thread::freePages(uintptr_t address, size_t pageCount) {
+ 
+ uintptr_t DarlingServer::Thread::mapFile(int fd, size_t pageCount, int protection, uintptr_t addressHint, size_t pageOffset, bool fixed, bool overwrite) {
+ 	int err = 0;
+-	int flags = MAP_SHARED;
++	// lab 2 C36: DSERVER_MAP_FILE_PRIVATE in the protection asks for a copy-on-write mapping of a sealed memfd (server.cpp hook)
++	bool privateMapping = (protection & 0x40000000) != 0;
++	protection &= ~0x40000000;
++	int flags = privateMapping ? MAP_PRIVATE : MAP_SHARED;
+ 	if (fixed && overwrite) {
+ 		flags |= MAP_FIXED;
+ 	} else if (fixed) {

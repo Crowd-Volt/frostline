@@ -1,0 +1,97 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Add Account",
+   "Timeline",
+   "Instance URL"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 29 on canon4.16 + L4-0123 (live): steps 1-3 (GET /api/v2/instance 200 over the lab CA; Sign in and the instance info shown; POST /api/v1/apps 200); step 4 fails: ASWebAuthenticationSession -> com.apple.SafariViewService is not hosted. Steps 5-11 are unvalidated (blocked).",
+  "why": "sign in to the local GoToSocial (fixture `gotosocial`, throwaway account) -> home timeline -> post -> the post is on the timeline and in the server",
+  "steps": [
+   {
+    "type": "127.0.0.1",
+    "note": "Add Account opens with the Instance URL field focused; a server name with a dot is fetched (/api/v2/instance)"
+   },
+   {
+    "tap_text": "Sign in",
+    "wait": 15,
+    "note": "the button is SwiftUI text with no ui-tree node: OCR"
+   },
+   {
+    "screenshot": "signin"
+   },
+   {
+    "expect_any": [
+     "Email address",
+     "Password",
+     "Allow"
+    ],
+    "wait": 25,
+    "note": "GoToSocial's sign-in page inside the OAuth web sheet"
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "type": {
+     "secret": "gotosocial.email"
+    },
+    "no_verify": true
+   },
+   {
+    "tap_label": "Password"
+   },
+   {
+    "type": {
+     "secret": "gotosocial.password"
+    },
+    "no_verify": true
+   },
+   {
+    "tap_label": "Sign in",
+    "until": "Allow",
+    "until_wait": 15
+   },
+   {
+    "tap_label": "Allow",
+    "until": "Timeline",
+    "until_wait": 30
+   },
+   {
+    "tap_label": "square.and.pencil",
+    "wait": 10
+   },
+   {
+    "type": "Frostline fixture post"
+   },
+   {
+    "tap_label": "Post",
+    "until": "Frostline fixture post",
+    "until_wait": 20
+   },
+   {
+    "fixture_cmd": "gotosocial",
+    "args": [
+     "has-status",
+     "Frostline fixture post"
+    ]
+   }
+  ]
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/gotosocial/backend.py",
+   "name": "gotosocial",
+   "timeout_s": 300
+  }
+ ]
+}

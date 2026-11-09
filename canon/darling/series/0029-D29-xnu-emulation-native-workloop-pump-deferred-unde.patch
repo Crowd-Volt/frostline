@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 23:54:43 +0000
+Subject: [PATCH 029/110] D29: xnu emulation native workloop pump deferred
+ under thread pressure
+
+What: kevent_id no longer creates the native workloop pump thread itself: it marks the pump pending (native_started 2) and wakes the workloop manager, which creates it outside every event lock and retries EAGAIN with the existing 1-32 ms backoff (site "native-workloop-pump").
+
+Why: Under thread pressure pthread_create(wl_native_pump) failed with EAGAIN inside kevent_id, which returned the error to libdispatch; libdispatch traps on an unexpected kevent error (_dispatch_kq_poll).
+
+Evidence: lab 3 verdict17: forced thread-pressure runs, native faults 1/1 -> 0/3 (the libdispatch _dispatch_kq_poll SIGTRAP with Darwin EAGAIN of the verdict16 50 ms trials)
+Origin: lab 3 (ui-canon2 verdict17 handoff new-series/0133 sha256 e7121543)
+Canon3-Id: D29
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 31 +++++++++++++------
+ 1 file changed, 21 insertions(+), 10 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 6a10bba..43dd8fc 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -25,11 +25,11 @@
+  * keeps its request (and its stack-owned batch) and retries after a short
+  * sleep, 1 ms doubling to 32 ms; exiting threads free the slot. Diagnostic
+  * counts per site at 1, 2, 4, ... retries. */
+-static uint64_t wl_eagain_retries[3];
++static uint64_t wl_eagain_retries[4];
+ static void wl_eagain_backoff(int site,unsigned attempt) {
+     uint64_t n=__atomic_add_fetch(&wl_eagain_retries[site],1,__ATOMIC_RELAXED);
+     if(!(n&(n-1)))__simple_fprintf(2,"darling: thread-create-eagain site=%s retries=%llu attempt=%u\n",
+-        site==0?"manager-worker":site==1?"workloop-worker":"workloop-dispatcher",(unsigned long long)n,attempt);
++        site==0?"manager-worker":site==1?"workloop-worker":site==2?"workloop-dispatcher":"native-workloop-pump",(unsigned long long)n,attempt);
+     struct timespec ts={0,(long)(1000000L<<(attempt<5?attempt:5))};
+     LINUX_SYSCALL(__NR_nanosleep,&ts,NULL);
+ }
+@@ -1111,9 +1111,18 @@ static void *wl_pump(void *unused) {
+         /* sem_down returns 0 only when its futex wait failed. */
+         if(!sem_down(&wl_ready,-1))__atomic_fetch_add(&wl_wait_failures,1,__ATOMIC_RELAXED);
+         for(int first=1;;first=0) {
+-            struct wl_record *selected=NULL;
++            struct wl_record *selected=NULL;int native=0;
+             os_unfair_lock_lock(&wl_lock);
+-            for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].enabled &&
++            /* A native registration is valid before its helper can run. Keep
++             * the request pending on this existing manager when Linux refuses
++             * another thread. No syscall caller waits with wl_lock/native_gate
++             * held and no successful registration is replayed. Native records
++             * are pinned for process life, so the selected pointer is stable. */
++            for(int i=0;i<WL_LIMIT;i++)if(workloops[i].native_created &&
++                workloops[i].native_started==2) {
++                selected=&workloops[i];selected->native_started=1;native=1;break;
++            }
++            if(!selected)for(int i=0;i<WL_LIMIT;i++)if(workloops[i].present && workloops[i].enabled &&
+                 workloops[i].pending && !workloops[i].request_started) {
+                 selected=&workloops[i];selected->request_started=1;
+                 if(wl_power_from(++wl_dispatchers,64))wl_report_manager("dispatchers");
+@@ -1124,9 +1133,9 @@ static void *wl_pump(void *unused) {
+             if(!selected)break;
+             /* pthread creation never holds the workloop state lock. */
+             pthread_t thread;int error;
+-            for(unsigned attempt=0;(error=pthread_create(&thread,NULL,wl_request_pump,selected))==EAGAIN;attempt++)
+-                wl_eagain_backoff(2,attempt);
+-            if(error) {__simple_printf("workloop dispatcher creation failed: %d\n",error);__simple_abort();}
++            for(unsigned attempt=0;(error=pthread_create(&thread,NULL,native?wl_native_pump:wl_request_pump,selected))==EAGAIN;attempt++)
++                wl_eagain_backoff(native?3:2,attempt);
++            if(error) {__simple_printf("workloop helper creation failed: %d\n",error);__simple_abort();}
+             pthread_detach(thread);
+         }
+     }
+@@ -1227,9 +1236,11 @@ retry_locked:
+             count+=(int)n;
+         }
+         if(!w->native_started) {
+-            pthread_t thread;int err=pthread_create(&thread,NULL,wl_native_pump,w);
+-            if(err) {failure=err;goto unlock;}
+-            pthread_detach(thread);w->native_started=1;
++            /* 0 = unrequested, 2 = pending, 1 = claimed by the manager.
++             * Thread pressure is scheduling, not a kevent registration error.
++             * The existing manager retries EAGAIN outside every event lock. */
++            w->native_started=2;
++            sem_up(&wl_ready);
+         }
+     }
+ unlock:

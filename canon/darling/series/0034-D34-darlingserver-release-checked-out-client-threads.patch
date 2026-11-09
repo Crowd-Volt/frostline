@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 11:25:26 +0000
+Subject: [PATCH 034/110] D34: darlingserver release checked out client threads
+
+What: After a call runs, a thread that is dead and still holds that finished call (and is not interrupted for a signal) drops it, so doneWorking can schedule its release.
+
+Why: A checkout call kills its own thread and replies through the server, so the dead thread kept _activeCall and was never released: every checked-out client thread kept its Thread, duct-taped XNU thread and Checkout call for the server's life.
+
+Evidence: lab 3 verdict21 runs 157/158: Threads constructed/checked out/disposed 4,272/4,246/0 in 5 min before, 1,067/1,056/1,056 after; server heap at 120 s 67 -> 9 MB; canon4.6 runs
+Origin: lab 3 (ui-canon2 verdict21 handoff new-series/0157, sha256 06da583e)
+Canon3-Id: D34
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/thread.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 34db560..d9916e4 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -499,6 +499,21 @@ void DarlingServer::Thread::microthreadWorker() {
+ 	currentThreadVar->makePendingCallActive();
+ 	currentThreadVar->_activeCall->processCall();
+ 
++	/* verdict21: a call that kills its own thread (Checkout: notifyDead, then Call::_thread.reset() so the reply goes
++	 * directly through the server) never deactivates itself on that thread. The dead thread kept `_activeCall`, so
++	 * doneWorking's `_dead && !_activeCall` never held, _scheduleRelease() never ran, and every checked-out client
++	 * thread kept its Thread, duct-taped XNU thread and Checkout call (with its request Message) for the life of the
++	 * server: soak run 157 constructed 4,272 client threads in 5 min, checked out 4,246 and disposed 0, and
++	 * darlingserver's heap grew ~8 MB/min. Nothing replies to a dead thread any more, so retire its finished call here.
++	 * Live threads are untouched: their replies deactivate their calls as before. */
++	{
++		auto self = currentThreadVar;
++		std::unique_lock lock(self->_rwlock);
++		if (self->_dead && self->_activeCall && !self->_interruptedForSignal) {
++			self->_activeCall = nullptr;
++		}
++	}
++
+ 	if (currentThreadVar->_handlingInterruptedCall) {
+ 		currentThreadVar->_didSyscallReturnDuringInterrupt = true;
+ #if DSERVER_ASAN

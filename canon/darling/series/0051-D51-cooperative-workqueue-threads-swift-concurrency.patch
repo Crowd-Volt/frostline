@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 01:37:53 +0000
+Subject: [PATCH 051/110] D51: cooperative workqueue threads swift concurrency
+
+What: workq_kernreturn REQTHREADS2 workers carry WQ_FLAG_THREAD_COOPERATIVE and libpthread maps it to _PTHREAD_PRIORITY_COOPERATIVE_FLAG, so libdispatch drains the cooperative root queues (Swift concurrency global executor).
+
+Why: Swift Task work (XCTest execution-extension future, every async test) never ran: generic workers drained the plain root queue.
+
+Evidence: lab 3 verdict24 0172: probe 0/5 cooperative before, 5/5 after; XCTest reaches Test Suite All tests started
+Origin: lab 3 0172 part 2 (lab 3 verdict23/24 new-series (mirror apps/wave1/_lab3-xctest/patches, v24/patches)), applied unchanged
+Canon3-Id: D51
+Applied: applied with git apply
+---
+ src/external/libpthread/src/pthread.c            | 16 ++++++++++++++++
+ .../bsd/impl/bsdthread/workq_kernreturn.c        | 10 ++++++++++
+ 2 files changed, 26 insertions(+)
+
+diff --git a/src/external/libpthread/src/pthread.c b/src/external/libpthread/src/pthread.c
+index 6053a4f..9ec2e59 100644
+--- a/src/external/libpthread/src/pthread.c
++++ b/src/external/libpthread/src/pthread.c
+@@ -2371,6 +2371,22 @@ _pthread_wqthread_priority(int flags)
+ 	if (flags & WQ_FLAG_THREAD_OVERCOMMIT) {
+ 		pp |= _PTHREAD_PRIORITY_OVERCOMMIT_FLAG;
+ 	}
++#ifdef DARLING
++	/* Frostline lab 3 verdict24 (0172): a worker of the cooperative pool carries _PTHREAD_PRIORITY_COOPERATIVE_FLAG, as
++	 * upstream libpthread-539 does for WQ_FLAG_THREAD_COOPERATIVE. The genuine 23F77 libdispatch picks the cooperative
++	 * root queue in _dispatch_worker_thread2 only from that bit (ands x22, x19, #0x8000000). Without it, threads
++	 * requested by _pthread_workqueue_add_cooperativethreads drained the plain root queue of their QoS and every item on
++	 * a cooperative queue (Swift concurrency's global executor) waited forever. */
++#ifndef WQ_FLAG_THREAD_COOPERATIVE
++#define WQ_FLAG_THREAD_COOPERATIVE 0x01000000
++#endif
++#ifndef _PTHREAD_PRIORITY_COOPERATIVE_FLAG
++#define _PTHREAD_PRIORITY_COOPERATIVE_FLAG 0x08000000
++#endif
++	if (flags & WQ_FLAG_THREAD_COOPERATIVE) {
++		pp |= _PTHREAD_PRIORITY_COOPERATIVE_FLAG;
++	}
++#endif
+ 	if (flags & WQ_FLAG_THREAD_PRIO_QOS) {
+ 		qos = (thread_qos_t)(flags & WQ_FLAG_THREAD_PRIO_MASK);
+ 		pp = _pthread_priority_make_from_thread_qos(qos, 0, pp);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+index 32de565..9cf169d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -59,6 +59,7 @@
+ #define WQ_FLAG_THREAD_TSD_BASE_SET  0x00200000
+ #define WQ_FLAG_THREAD_WORKLOOP      0x00400000
+ #define WQ_FLAG_THREAD_OUTSIDEQOS    0x00800000
++#define WQ_FLAG_THREAD_COOPERATIVE   0x01000000  /* Frostline 0172: XNU bsd/pthread/workqueue_syscalls.h */
+ 
+ #define WORKQ_EXIT_THREAD_NKEVENT (-1)
+ 
+@@ -284,6 +285,15 @@ resume_thread: // we want the thread to resume, but it might be just to die
+ 			// affinity contains thread count
+ 
+ 			int i, flags = extract_wq_flags(prio);
++			/* Frostline lab 3 verdict24 (0172): WQOPS_QUEUE_REQTHREADS2 is libpthread's _pthread_workqueue_add_cooperativethreads,
++			 * i.e. a request for the cooperative pool (XNU workq_reqthreads(..., cooperative = true)). XNU hands such a thread
++			 * WQ_FLAG_THREAD_COOPERATIVE so libpthread marks its priority cooperative and libdispatch drains the cooperative root
++			 * queue. Without the flag the worker drained the plain root queue of the same QoS: Swift concurrency jobs (the
++			 * cooperative global executor) never ran (probe l3-245: 1/1 plain items, 0/5 cooperative items after 6 s), and
++			 * XCTest's execution-extension future, created by _runTaskForBridgedAsyncMethod, never completed. The pool size is
++			 * not narrowed to the CPU count here; libdispatch bounds its own requests. */
++			if (options == WQOPS_QUEUE_REQTHREADS2 && wq_event == NULL)
++				flags |= WQ_FLAG_THREAD_COOPERATIVE;
+ 			if (!(wq_event && prio == _PTHREAD_PRIORITY_EVENT_MANAGER_FLAG) &&
+ 				(!_pthread_priority_has_qos(prio) ||
+ 				 ((prio & _PTHREAD_PRIORITY_QOS_CLASS_MASK) &

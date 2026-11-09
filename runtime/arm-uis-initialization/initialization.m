@@ -1,4 +1,8 @@
 #import "initialization.h"
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <stdio.h>
+#include <stdlib.h>
 #import <math.h>
 #import <string.h>
 #import <mach/mach.h>
@@ -186,6 +190,88 @@ static id initializationContext(CGSize pixels, CGFloat scale, NSError **error) {
         if (error) *error = failure(6, @"The genuine display configuration does not match the owned framebuffer.");
         return nil;
     }
+    /* canon4.4 (FROSTLINE_UIS_DISPLAY_EDGE="subtype,x,y,w,h", runner --uis-display-edge): on a device SpringBoard sends
+     * the app a main-display context that carries the display edge info (safe-area insets, periphery insets, the
+     * home-affordance overlay allowance), the sensor-housing exclusion area and the artwork subtype.
+     * +[UISDisplayContext defaultContext] (the CADisplay-only producer used here) carries none of them, and
+     * -[UIScreen _displayInfoProvider] (UIKitCore 23F77 +0xd5cce4) then falls back to UIKit's null provider when the
+     * loader's initialDisplayContext has no displayEdgeInfo (MEASURED by disassembly). With the null provider the bar
+     * layout's home-affordance allowance (__UIBackgroundExtensionForBarWithMaxYAndInsetFromHomeAffordanceAllowance:
+     * homeAffordanceOverlayAllowance - safeAreaInsetsPortrait.bottom) is 0 instead of 21 - 34 = -13 pt, so the floating
+     * tab bar sat 13 pt high (canon4.3), and -[UIScreen _exclusionArea] was nil (the status bar's island).
+     * The edge info is UIKitServices' own +[UISApplicationSupportDisplayEdgeInfo defaultDisplayEdgeInfoForceInsets:YES]
+     * (its MobileGestalt ArtworkDeviceSubType table; 2622 = iPhone 17: safe area 62/34, allowance 21). When this host
+     * process's MobileGestalt answers another subtype, a copy of that genuine object gets the same table's 2622 values
+     * (safe area 62/0/34/0, periphery 32/0/0/0, allowance 21) through its genuine setters, and the log says so.
+     * ABI-checked: a malformed value is error 9; an ABI difference is logged and leaves the context as before. */
+    {   const char *edge = getenv("FROSTLINE_UIS_DISPLAY_EDGE");
+        if (edge && *edge) {
+            unsigned long long subtype = 0; double sx = -1, sy = -1, sw = -1, sh = -1;
+            if (sscanf(edge, "%llu,%lf,%lf,%lf,%lf", &subtype, &sx, &sy, &sw, &sh) != 5 || subtype != 2622 || sx < 0 || sy < 0 ||
+                sw <= 0 || sh <= 0 || sx + sw > pixels.width / scale || sy + sh > pixels.height / scale) {
+                if (error) *error = failure(9, @"FROSTLINE_UIS_DISPLAY_EDGE must be 2622,x,y,w,h inside the screen.");
+                return nil;
+            }
+            Class edgeClass = NSClassFromString(@"UISApplicationSupportDisplayEdgeInfo");
+            Class wrapClass = NSClassFromString(@"UISApplicationSupportDisplayEdgeInsetsWrapper");
+            Class rectShape = NSClassFromString(@"UISDisplaySingleRectShape");
+            SEL defSel = sel_registerName("defaultDisplayEdgeInfoForceInsets:"), initRect = sel_registerName("initWithRect:"),
+                wrapInit = sel_registerName("initWithTop:left:bottom:right:"), setEdge = sel_registerName("setDisplayEdgeInfo:"),
+                setArea = sel_registerName("setExclusionArea:"), setSubtype = sel_registerName("setArtworkSubtype:"),
+                getSafe = sel_registerName("safeAreaInsetsPortrait"), getAllow = sel_registerName("homeAffordanceOverlayAllowance"),
+                setSafe = sel_registerName("setSafeAreaInsetsPortrait:"), setPeri = sel_registerName("setPeripheryInsets:"),
+                setAllow = sel_registerName("setHomeAffordanceOverlayAllowance:"), getTop = sel_registerName("topInset"),
+                getBottom = sel_registerName("bottomInset");
+            Method def = edgeClass ? class_getClassMethod(edgeClass, defSel) : NULL;
+            Method wi = wrapClass ? class_getInstanceMethod(wrapClass, wrapInit) : NULL;
+            Method wt = wrapClass ? class_getInstanceMethod(wrapClass, getTop) : NULL;
+            Method init = rectShape ? class_getInstanceMethod(rectShape, initRect) : NULL;
+            id mutableDisplay = [display mutableCopy];
+            Class md = mutableDisplay ? object_getClass(mutableDisplay) : Nil;
+            Method me = md ? class_getInstanceMethod(md, setEdge) : NULL, ma = md ? class_getInstanceMethod(md, setArea) : NULL,
+                   ms = md ? class_getInstanceMethod(md, setSubtype) : NULL;
+            if (!def || strcmp(method_getTypeEncoding(def), "@20@0:8B16") || !wi || strcmp(method_getTypeEncoding(wi), "@48@0:8d16d24d32d40") ||
+                !wt || strcmp(method_getTypeEncoding(wt), "d16@0:8") ||
+                !init || strcmp(method_getTypeEncoding(init), "@48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16") ||
+                !me || strcmp(method_getTypeEncoding(me), "v24@0:8@16") || !ma || strcmp(method_getTypeEncoding(ma), "v24@0:8@16") ||
+                !ms || strcmp(method_getTypeEncoding(ms), "v24@0:8Q16")) {
+                fprintf(stderr, "frostline-uis-display-edge abi-differs def=%s wrap=%s top=%s rect=%s edge=%s area=%s subtype=%s\n",
+                        def ? method_getTypeEncoding(def) : "(none)", wi ? method_getTypeEncoding(wi) : "(none)",
+                        wt ? method_getTypeEncoding(wt) : "(none)", init ? method_getTypeEncoding(init) : "(none)",
+                        me ? method_getTypeEncoding(me) : "(none)", ma ? method_getTypeEncoding(ma) : "(none)", ms ? method_getTypeEncoding(ms) : "(none)");
+                goto edge_done;   /* not fatal: the app keeps UIKit's null provider (canon4.3 behaviour) */
+            }
+            id info = ((id (*)(id, SEL, BOOL))objc_msgSend)(edgeClass, defSel, YES);
+            id safe = info ? ((id (*)(id, SEL))objc_msgSend)(info, getSafe) : nil;
+            id allow = info ? ((id (*)(id, SEL))objc_msgSend)(info, getAllow) : nil;
+            double top = safe ? ((double (*)(id, SEL))objc_msgSend)(safe, getTop) : -1;
+            double bottom = safe ? ((double (*)(id, SEL))objc_msgSend)(safe, getBottom) : -1;
+            double allowance = [allow respondsToSelector:@selector(doubleValue)] ? [allow doubleValue] : -1;
+            const char *source = "genuine-default";
+            if (!info || top != 62 || bottom != 34 || allowance != 21) {
+                id copy = info ? [info copy] : [[edgeClass alloc] init];
+                if (!copy || ![copy respondsToSelector:setSafe] || ![copy respondsToSelector:setPeri] || ![copy respondsToSelector:setAllow]) {
+                    fprintf(stderr, "frostline-uis-display-edge refused: genuine edge-info setters unavailable\n");
+                    goto edge_done;
+                }
+                id (*mk)(id, SEL, double, double, double, double) = (id (*)(id, SEL, double, double, double, double))objc_msgSend;
+                ((void (*)(id, SEL, id))objc_msgSend)(copy, setSafe, mk([wrapClass alloc], wrapInit, 62, 0, 34, 0));
+                ((void (*)(id, SEL, id))objc_msgSend)(copy, setPeri, mk([wrapClass alloc], wrapInit, 32, 0, 0, 0));
+                ((void (*)(id, SEL, id))objc_msgSend)(copy, setAllow, @21.0);
+                fprintf(stderr, "frostline-uis-display-edge host-default top=%g bottom=%g allowance=%g: set the 2622 table values\n", top, bottom, allowance);
+                info = copy; source = "2622-table-values";
+            }
+            id exclusion = ((id (*)(id, SEL, CGRect))objc_msgSend)([rectShape alloc], initRect, CGRectMake(sx, sy, sw, sh));
+            ((void (*)(id, SEL, id))objc_msgSend)(mutableDisplay, setEdge, info);
+            ((void (*)(id, SEL, id))objc_msgSend)(mutableDisplay, setArea, exclusion);
+            ((void (*)(id, SEL, unsigned long long))objc_msgSend)(mutableDisplay, setSubtype, subtype);
+            display = [mutableDisplay copy];
+            fprintf(stderr, "frostline-uis-display-edge set source=%s artworkSubtype=%llu exclusionArea=%g,%g %gx%g edge=%s\n",
+                    source, subtype, sx, sy, sw, sh,
+                    [[[info description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String] ?: "?");
+        }
+    }
+edge_done:;
     id device = [deviceClass defaultContext];
     if (![device isKindOfClass:deviceClass]) {
         if (error) *error = failure(7, @"The genuine device-context producer failed.");

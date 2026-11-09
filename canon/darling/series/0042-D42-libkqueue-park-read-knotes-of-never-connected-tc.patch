@@ -1,0 +1,299 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 17:00:48 +0000
+Subject: [PATCH 042/110] D42: libkqueue park read knotes of never connected
+ tcp sockets
+
+What: libkqueue linux/read.c: an EPOLLHUP without EPOLLERR on a non-listening TCP socket that has never connected is not delivered as EV_EOF; the knote is parked (KNFL_AWAIT_CONNECT). sys_connect calls kqueue_fd_connected(fd), which re-adds the parked knotes.
+
+Why: Linux reports EPOLLHUP for a never-connected TCP socket where XNU raises nothing, so read sources armed before connect() saw an immediate EOF.
+
+Evidence: lab 3 verdict22: 111-115 of ~280-305 sockets per launch armed their read knote before connect() and got a bogus EV_EOF at once; with 0164 (run 175) 111 parked, 111 re-added, 0 lost; 0 stuck sockets in 12 launches with 0163+0164; canon4.7 relaunch A/B
+Origin: lab 3 (ui-canon2 verdict22 handoff new-series/0164, sha256 b81e380b)
+Canon3-Id: D42
+Applied: applied with git apply
+---
+ src/external/libkqueue/src/common/kqueue.c    |  46 ++++++
+ src/external/libkqueue/src/linux/read.c       | 136 ++++++++++++++++++
+ .../xnu_syscall/bsd/impl/network/connect.c    |  22 +++
+ 3 files changed, 204 insertions(+)
+
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index 61cc9dc..4694250 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -201,6 +201,52 @@ static void kqueue_close_ref_cb(int kqfd, void* kqptr, void* private) {
+ 	kqueue_addref(kq);
+ };
+ 
++#ifdef DARLING
++/* Frostline 0164: connect() hook. Re-arm EVFILT_READ knotes on fd that were parked while the socket had never
++ * connected (linux/read.c). Cheap when nothing is parked; otherwise walks the kqueues like kqueue_closed_fd(). */
++__attribute__((visibility("hidden"))) int darling_read_knotes_parked(void);
++__attribute__((visibility("hidden"))) int darling_read_knote_connected(struct knote *kn);
++
++void VISIBLE
++kqueue_fd_connected(int fd)
++{
++	if (kqmap == NULL || darling_read_knotes_parked() == 0)
++		return;
++
++	struct kqueue_close_context context;
++	context.kqs_to_check = context.kqs_to_check_buffer;
++	context.buffer_size = sizeof(context.kqs_to_check_buffer) / sizeof(*context.kqs_to_check_buffer);
++	context.kq_count = 0;
++	context.dynamic_buffer = false;
++
++	pthread_mutex_lock(&kq_mtx);
++	map_foreach(kqmap, kqueue_close_ref_cb, &context);
++	pthread_mutex_unlock(&kq_mtx);
++
++	for (size_t i = 0; i < context.kq_count; ++i) {
++		struct kqueue* kq = context.kqs_to_check[i];
++		struct filter* filt;
++
++		kqueue_lock(kq);
++		if (filter_lookup(&filt, kq, EVFILT_READ) == 0) {
++			struct knote* kn = knote_lookup(filt, fd);
++			if (kn != NULL)
++				(void) darling_read_knote_connected(kn);
++		}
++		kqueue_unlock(kq);
++	}
++
++	pthread_mutex_lock(&kq_mtx);
++	for (size_t i = 0; i < context.kq_count; ++i) {
++		kqueue_delref(context.kqs_to_check[i]);
++	}
++	pthread_mutex_unlock(&kq_mtx);
++
++	if (context.dynamic_buffer)
++		free(context.kqs_to_check);
++}
++#endif
++
+ // this function is too expensive for how often it can be called (which is every time an FD is closed).
+ // if possible, this should be optimized or, better yet, we should just completely refactor libkqueue so that
+ // some of the things this function needs to do are no longer necessary (like walking through every single kqueue).
+diff --git a/src/external/libkqueue/src/linux/read.c b/src/external/libkqueue/src/linux/read.c
+index edc754e..8715e19 100644
+--- a/src/external/libkqueue/src/linux/read.c
++++ b/src/external/libkqueue/src/linux/read.c
+@@ -55,6 +55,114 @@ get_eof_offset(int fd)
+     return (sb.st_size - curpos); //FIXME: can overflow
+ }
+ 
++#ifdef DARLING
++/*
++ * Frostline 0164 (lab 3 verdict22): a TCP socket that has never connected.
++ *
++ * Linux epoll reports EPOLLHUP for a stream socket in TCP_CLOSE that has never connected, whatever events were
++ * asked for. XNU reports nothing for EVFILT_READ on such a socket. Network.framework arms its read source right
++ * after socket() and before connect(), so every such registration fired at once with a bogus EV_EOF (measured:
++ * 115 of 305 sockets in one launch). Usually the consumer only disabled and later re-enabled the knote, but when it
++ * deleted it instead, nothing re-armed the read side: the HTTP response sat unread in Recv-Q and NSURLSession failed
++ * the request after 60 s (tab-icon timeouts; 1 of 1 stuck sockets in run 169 was exactly that case).
++ *
++ * Now such a HUP is not delivered. If the socket is connecting or connected by the time it is copied out, the HUP
++ * was captured before connect(): it is dropped and the one-shot registration re-armed. If it is still a
++ * never-connected TCP_CLOSE socket (no segment ever sent or received), the registration is removed and the knote
++ * parked; connect() calls kqueue_fd_connected(), which adds parked enabled knotes back. Delete/disable/enable/
++ * modify of a parked knote touch no epoll registration.
++ */
++#ifndef KNFL_AWAIT_CONNECT
++#define KNFL_AWAIT_CONNECT   (0x40)  /* never-connected socket: registration removed until connect() */
++#endif
++#include <string.h>
++extern int __linux_syscall(int nr, long a1, long a2, long a3, long a4, long a5, long a6);
++static int darling_parked_read_knotes;
++
++/* Linux TCP_INFO tcpi_state of fd (TCP_ESTABLISHED 1, SYN_SENT 2, SYN_RECV 3, CLOSE 7), or -1 if fd is not TCP.
++ * *segs = tcpi_segs_out + tcpi_segs_in (struct tcp_info offsets 136/140, Linux >= 4.2). */
++static int
++darling_tcp_state(int fd, unsigned int *segs)
++{
++    unsigned char ti[192];
++    unsigned int len = sizeof(ti);
++    unsigned int so = 0, si = 0;
++#if defined(__aarch64__)
++    const int nr_getsockopt = 209;
++#else
++    const int nr_getsockopt = 55;
++#endif
++    memset(ti, 0, sizeof(ti));
++    if (__linux_syscall(nr_getsockopt, fd, 6 /* SOL_TCP */, 11 /* TCP_INFO */, (long) ti, (long) &len, 0) < 0 || len < 1)
++        return -1;
++    if (len >= 144) {
++        memcpy(&so, ti + 136, sizeof(so));
++        memcpy(&si, ti + 140, sizeof(si));
++    } else {
++        so = 1; /* cannot tell: treat as having traffic, never park */
++    }
++    *segs = so + si;
++    return ti[0];
++}
++
++/* Called from copyout, kqueue locked. 0 = deliver; 1 = dropped, re-armed; 2 = dropped, parked until connect(). */
++static int
++darling_preconnect_hup(struct knote *kn)
++{
++    unsigned int segs = 1;
++    int st, verdict = 0;
++    struct epoll_event e;
++
++    /* announce a possible park before reading the state (pairs with darling_read_knotes_parked() after connect) */
++    __atomic_add_fetch(&darling_parked_read_knotes, 1, __ATOMIC_SEQ_CST);
++    st = darling_tcp_state(kn->kdata.kn_dupfd, &segs);
++    if (st == 1 || st == 2 || st == 3) {
++        memset(&e, 0, sizeof(e));
++        e.events = kn->data.events;
++        e.data.ptr = kn;
++        (void) epoll_ctl(kn->kn_epollfd, EPOLL_CTL_MOD, kn->kdata.kn_dupfd, &e);
++        verdict = 1;
++    } else if (st == 7 && segs == 0) {
++        if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_DEL, kn->kdata.kn_dupfd, NULL) == 0) {
++            kn->kn_flags |= KNFL_AWAIT_CONNECT;
++            return 2; /* keeps its count until unparked */
++        }
++    }
++    __atomic_sub_fetch(&darling_parked_read_knotes, 1, __ATOMIC_SEQ_CST);
++    return verdict;
++}
++
++static int
++darling_unpark(struct knote *kn)
++{
++    if (!(kn->kn_flags & KNFL_AWAIT_CONNECT))
++        return 0;
++    kn->kn_flags &= ~KNFL_AWAIT_CONNECT;
++    __atomic_sub_fetch(&darling_parked_read_knotes, 1, __ATOMIC_SEQ_CST);
++    return 1;
++}
++
++int __attribute__((visibility("hidden")))
++darling_read_knotes_parked(void)
++{
++    return __atomic_load_n(&darling_parked_read_knotes, __ATOMIC_SEQ_CST);
++}
++
++/* kqueue_fd_connected(), kqueue locked: add a parked knote back now that its socket has connected. */
++int __attribute__((visibility("hidden")))
++darling_read_knote_connected(struct knote *kn)
++{
++    struct epoll_event e;
++
++    if (!darling_unpark(kn) || (kn->kev.flags & EV_DISABLE))
++        return 0;
++    memset(&e, 0, sizeof(e));
++    e.events = kn->data.events;
++    e.data.ptr = kn;
++    return epoll_ctl(kn->kn_epollfd, EPOLL_CTL_ADD, kn->kdata.kn_dupfd, &e);
++}
++#endif /* DARLING */
++
+ int
+ evfilt_read_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ {
+@@ -105,6 +213,14 @@ evfilt_read_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+         return (0);
+     }
+ 
++#ifdef DARLING
++    if ((ev->events & EPOLLHUP) && !(ev->events & EPOLLERR) &&
++        !(src->kn_flags & KNFL_PASSIVE_SOCKET) && src->kdata.kn_dupfd >= 0 &&
++        darling_preconnect_hup(src)) {
++        dst->filter = EVFILT_DROP; /* Linux-only pre-connect HUP: not an XNU read event (0164) */
++        return (0);
++    }
++#endif
+     dbg_printf("epoll: %s", epoll_event_dump(ev));
+     kevent_int_to_64(&src->kev, dst);
+ #if defined(HAVE_EPOLLRDHUP)
+@@ -225,6 +341,10 @@ evfilt_read_knote_modify(struct filter *filt, struct knote *kn,
+     ev.events = kn->data.events;
+     ev.data.ptr = kn;
+     
++#ifdef DARLING
++    if (kn->kn_flags & KNFL_AWAIT_CONNECT)
++        return 0; /* parked (0164): connect() adds it with these events */
++#endif
+     if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_MOD, kn->kdata.kn_dupfd, &ev) < 0) {
+         dbg_printf("epoll_ctl(2): %s", strerror(errno));
+         return (-1);
+@@ -235,6 +355,14 @@ evfilt_read_knote_modify(struct filter *filt, struct knote *kn,
+ int
+ evfilt_read_knote_delete(struct filter *filt, struct knote *kn)
+ {
++#ifdef DARLING
++    if (darling_unpark(kn)) {
++        /* parked (0164): no epoll registration left to remove */
++        (void) __close_for_kqueue(kn->kdata.kn_dupfd);
++        kn->kdata.kn_dupfd = -1;
++        return 0;
++    }
++#endif
+     if (kn->kev.flags & EV_DISABLE)
+     {
+         (void) __close_for_kqueue(kn->kdata.kn_dupfd);
+@@ -270,6 +398,10 @@ evfilt_read_knote_enable(struct filter *filt, struct knote *kn)
+     ev.events = kn->data.events;
+     ev.data.ptr = kn;
+ 
++#ifdef DARLING
++    if (kn->kn_flags & KNFL_AWAIT_CONNECT)
++        return (0); /* parked (0164): connect() adds it */
++#endif
+     if (kn->kn_flags & KNFL_REGULAR_FILE) {
+         if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_ADD, kn->kdata.kn_eventfd, &ev) < 0) {
+             dbg_perror("epoll_ctl(2)");
+@@ -288,6 +420,10 @@ evfilt_read_knote_enable(struct filter *filt, struct knote *kn)
+ int
+ evfilt_read_knote_disable(struct filter *filt, struct knote *kn)
+ {
++#ifdef DARLING
++    if (kn->kn_flags & KNFL_AWAIT_CONNECT)
++        return (0); /* parked (0164): nothing registered; connect() keeps a disabled knote out */
++#endif
+     if (kn->kn_flags & KNFL_REGULAR_FILE) {
+         if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_DEL, kn->kdata.kn_eventfd, NULL) < 0) {
+             dbg_perror("epoll_ctl(2)");
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
+index 4c9a88c..375b6f4 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
+@@ -18,6 +18,15 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+ 
++/* libkqueue (0164): re-arms read knotes parked while this socket had never connected; absent from the dyld variant. */
++__attribute__((weak))
++__attribute__((visibility("default")))
++void kqueue_fd_connected(int fd) { (void) fd; }
++
++#ifndef VARIANT_DYLD
++extern int *__error(void);
++#endif
++
+ long sys_connect(int fd, const void* name, int socklen)
+ {
+ 	CANCELATION_POINT();
+@@ -61,6 +70,19 @@ long sys_connect_nocancel(int fd, const void* name, int socklen)
+ 		LINUX_SYSCALL(__NR_fcntl, fd, 4 /*F_SETFL*/, flags);  // restore O_NONBLOCK
+ 	}
+ 
++	/* Frostline 0164: the socket is connected (or the attempt failed); read knotes parked because Linux reported
++	 * EPOLLHUP for it while unconnected are registered again. errno is left as the connect left it. */
++	{
++#ifndef VARIANT_DYLD
++		int *errno_slot = __error();
++		int saved_errno = *errno_slot;
++#endif
++		kqueue_fd_connected(fd);
++#ifndef VARIANT_DYLD
++		*errno_slot = saved_errno;
++#endif
++	}
++
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 

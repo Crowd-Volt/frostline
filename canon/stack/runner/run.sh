@@ -1,0 +1,243 @@
+#!/bin/bash
+# One fully instrumented Frostline launch: fresh DNS-SD build, Metro precheck,
+# monitor+perf, launcher, bounded stop. Args: RUNDIR BOUND [CACHE]
+# frostline-canon3 (main lab) variant of run.sh: the launcher reads the core record, runner and runtime
+# additions from the canon3 recipe ($RECIPE, verified against $RECIPE_SHA). APP_SECONDS (600|1380),
+# CANON3_VARIANT and CANON3_CENSUS come from drive.py.
+# canon4 H01: a per-run Metro front (stack/tools/metro-ws-front.py, lab 3 0120) on a free main-lab loopback port relays
+# HTTP to the unchanged shared 18081 proxy and holds WebSocket upgrades; the precheck and the app (--js-location /
+# --initial-url via launch.py --metro-front-port) go through it. It is stopped by its pid when the launch returns.
+set -u
+RUN="$1"; BOUND="${2:-600}"; CACHE="${3:-off}"
+: "${RECIPE:?RECIPE must name the canon3 recipe}"; : "${RECIPE_SHA:?RECIPE_SHA must name its digest}"
+# canon4.10 H13: installed mode (FROSTLINE_HOME = the kit, FROSTLINE_STATE = writable state, FROSTLINE_CACHE = setup cache)
+R="${FROSTLINE_STATE:-/run/ios-linux-lab-1000}"
+if [ -n "${FROSTLINE_HOME:-}" ]; then
+  STACK="$FROSTLINE_HOME/stack"; cd "$R" || exit 2
+  DNS_BUILD_PY="$FROSTLINE_HOME/frostline/runtime/arm-dnssd/build.py"
+  DNS_ARCHIVE="${FROSTLINE_CACHE:-$R/cache}/upstream/mDNSResponder-641cdf73ef46e1824895cbc44ad8ac7647da2479.tar.gz"
+  export ARM_RUNTIME_OUTPUT_ROOT="$R"
+  KILLRUN="sudo -n python3 -B $STACK/tools/killrun.py --state $R"
+else
+  STACK=/run/ios-linux-lab-1000/frostline-canon3/stack; cd "$R/fastloop-speed" || exit 2
+  DNS_BUILD_PY="$R/tool/fastloop-app5-taskBfix/runtime-verdict10/arm-dnssd/build.py"
+  DNS_ARCHIVE="$R/arm-dnssd/verdict10-fresh2/product/upstream.tar.gz"
+  KILLRUN="sudo -n python3 -B $STACK/tools/killrun.py"
+fi
+mkdir -p "$RUN"; rm -f "$RUN/timeline.jsonl" "$RUN/wrapper-phase.jsonl" "$RUN/phases.jsonl"
+NS="dn-$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
+PREFIX="$R/$NS/p"
+mkdir -m 700 "$R/$NS"; mkdir -m 700 "$PREFIX"
+# canon4.11 (lab 4 L4-0039): a fresh private tmpfs on this launch's prefix, bounded to 1/8 of MemAvailable (>= 256 MiB), owned by
+# the launching uid, nosuid,nodev; disk when the mount is refused (an installed service user has no mount right) or
+# FROSTLINE_PREFIX_TMPFS=off. Receipt checks, fingerprints, resource-view after() checks and Landlock are unchanged; the prefix
+# disappears at unmount (no per-launch disk growth). STOPGAP (lab 4's label): this shell owns the mount lifecycle and SIGKILL
+# skips its EXIT trap; removal plan: the launch unit's private mount namespace or the supervisor owns the mount.
+PREFIX_TMPFS=0
+# canon4.11: an installed kit mounts through its path-checked helper (sudoers); the lab keeps sudo -n mount/umount
+if [ -n "${FROSTLINE_HOME:-}" ]; then
+  MNT_HELPER=(sudo -n /usr/bin/python3 -B "$FROSTLINE_HOME/stack/tools/frostline_mount.py")
+  do_tmpfs(){ "${MNT_HELPER[@]}" tmpfs "$PREFIX" "$PREFIX_BYTES" 2>/dev/null; }
+  do_umount(){ "${MNT_HELPER[@]}" umount "$1" 2>/dev/null; }
+else
+  do_tmpfs(){ sudo -n mount -t tmpfs -o "size=$PREFIX_BYTES,mode=0700,uid=$(id -u),gid=$(id -g),nosuid,nodev" tmpfs "$PREFIX" 2>/dev/null; }
+  do_umount(){ sudo -n umount -l -- "$1"; }
+fi
+cleanup_launch_storage(){
+  type stop_front >/dev/null 2>&1 && stop_front
+  # lab 4 L4-0052/0053 STOPGAP: the read-only generation view the runner bind-mounted at the prefix (exact path only);
+  # removal: the launch unit's mount namespace owns prefix mounts
+  if mountpoint -q -- "$PREFIX/runtime-resources" 2>/dev/null; then do_umount "$PREFIX/runtime-resources"; fi
+  if [ "$PREFIX_TMPFS" = 1 ]; then do_umount "$PREFIX"; fi
+  # lab 4 L4-0095 (canon4.12 r18; replaces r16's block, same order): remove this launch's namespace and DNS-SD build output.
+  # nsprune.py refuses while anything is mounted below them, a process names them in argv or has its cwd/root inside;
+  # frostline up prunes those later (stale, 30 min).
+  FROSTLINE_STATE="$R" python3 -B "$STACK/tools/nsprune.py" own "$R/$NS" ${BUILD_OUT:+"$BUILD_OUT"} > "$RUN/ns-prune.json" 2>&1 || true
+}
+trap cleanup_launch_storage EXIT
+PREFIX_BYTES=$(awk '/MemAvailable:/ {printf "%.0f", $2 * 1024 / 8}' /proc/meminfo)
+if [ "${FROSTLINE_PREFIX_TMPFS:-auto}" != off ] && [ "${PREFIX_BYTES:-0}" -ge 268435456 ]; then
+  if do_tmpfs; then
+    PREFIX_TMPFS=1
+  fi
+fi
+BUILD_OUT="$R/arm-dnssd/task7-$NS"
+phase(){ printf '{"phase":"%s","t":%s}\n' "$1" "$(date +%s.%N)" >> "$RUN/phases.jsonl"; }
+
+# Preflight: a private DNS-SD daemon still holding host UDP/5353 would make this fresh build refuse to start.
+# canon4.1 H03: this run never kills another run's processes; the previous run's own cleanup (below) stops its
+# daemon by its private paths. Wait for that, else report the holder and refuse.
+# lab 4 L4-0097: a device launch (FROSTLINE_DEVICE) shares the host with other devices' DNS-SD daemons, which hold UDP/5353
+# with SO_REUSEPORT for their whole session; serve.py refuses only a listener that is not a Frostline mdnsd. The solo
+# path keeps this wait unchanged.
+# canon4.15: FROSTLINE_SHARE_5353 (set by frostline up while the background shared-cache build is live) = the device rule
+if [ -z "${FROSTLINE_DEVICE:-}${FROSTLINE_SHARE_5353:-}" ]; then
+for i in $(seq 1 30); do
+  ss -lun 2>/dev/null | grep -q ':5353 ' || break
+  sleep 1
+done
+if ss -lun 2>/dev/null | grep -q ':5353 '; then echo "UDP/5353 still held:"; sudo -n ss -lunp 2>/dev/null | grep ':5353 '; exit 6; fi
+fi
+
+# canon4.6 H08: the DNS-SD build runs while the front starts and the precheck runs (it only needs PREFIX); the launch
+# waits for it below.
+# canon4.11 H13 (fresh-VM K2): helper steps (DNS-SD build and daemon) run on the host app set, never a literal list
+export FROSTLINE_APP_CPUS="${FROSTLINE_APP_CPUS:-$(python3 -B "$STACK/tools/frostline_config.py" --app-cpus "${CANON3_VARIANT:-}")}"
+phase dns-build-start
+# canon4.11 (lab 4 L4-0054): one DNS-SD template build per input generation in the protected state root, relocated to
+# this prefix (same-length path substitution, counts checked); FROSTLINE_DNSSD_REUSE=off = the per-launch build.
+# STOPGAP: binary relocation; removal: mDNSResponder takes its socket/PID paths at run time.
+if [ "${FROSTLINE_DNSSD_REUSE:-on}" != off ]; then
+  # lab 3 0223: an installed kit's prebuilt template (kit_native_prebuilt.py) is used first: no compiler on the user's box
+  KITDNS=(); [ -n "${FROSTLINE_HOME:-}" ] && [ -d "$FROSTLINE_HOME/prebuilt-dnssd" ] && KITDNS=(--kit-store "$FROSTLINE_HOME/prebuilt-dnssd")
+  ( python3 -B "$STACK/tools/dnssd_reuse.py" --build-py "$DNS_BUILD_PY" \
+        --archive "$DNS_ARCHIVE" --out "$BUILD_OUT/product" --prefix "$PREFIX" \
+        --state "${FROSTLINE_STATE_DIR:-$R/frostline-state}" "${KITDNS[@]}" \
+        > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; echo $? > "$RUN/dns-build.exit" ) &
+else
+( python3 -B "$DNS_BUILD_PY" \
+      --out "$BUILD_OUT/product" --prefix "$PREFIX" \
+      --archive "$DNS_ARCHIVE" \
+      > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; echo $? > "$RUN/dns-build.exit" ) &
+fi
+DPID=$!
+echo "prefix=$PREFIX"
+
+FPORT=""
+APPARGS=()
+stop_front(){ :; }   # canon4.10 (lab 4 gap 10): defined on every path; the Metro branch redefines it
+printf '{"prefix_tmpfs":%s,"limit_bytes":%s}\n' "$PREFIX_TMPFS" "${PREFIX_BYTES:-0}" > "$RUN/prefix-storage.json"
+if [ -n "${APP_DIR:-}" ]; then APPARGS=(--app-directory "$APP_DIR" --app-receipt-sha256 "$APP_RECEIPT_SHA"); fi
+# canon4.9 H11 frostline test: the XCTest run config (launch.py --xct)
+if [ -n "${XCT_CONFIG:-}" ]; then APPARGS+=(--xct "$XCT_CONFIG"); fi
+# canon4.11 H13: the Metro route is per app (frostline.py: --metro-url, --metro-bundle-sha256; the lab DemoApp product:
+# stack/harness/demoapp.py METRO). drive.py (lab validation) sets none of it: the lab fixture's route.
+if [ "${NO_METRO:-0}" != 1 ] && [ -z "${METRO_UPSTREAM:-}" ]; then
+  if [ -z "${FROSTLINE_HOME:-}" ] && [ -f "$STACK/harness/demoapp.py" ]; then
+    eval "$(python3 -B "$STACK/harness/demoapp.py" --metro-env)"; export FROSTLINE_FIXTURE="$STACK/harness/demoapp.py"
+  else
+    echo "no Metro upstream (frostline up --app X --metro-url HOST:PORT)"; exit 4
+  fi
+fi
+if [ "${NO_METRO:-0}" = 1 ]; then
+  # lab 2 wave 1 (H11): the app embeds its JS bundle (or has none): no Metro front, no bundle precheck, no DemoApp
+  # backend precheck. The launch gets --no-metro (no packager arguments).
+  APPARGS+=(--no-metro)
+  echo '{"no_metro":true}' > "$RUN/readiness.json"
+  phase precheck-done
+else
+# lab 4 L4-0101: the front binds the first free port of 18471-18479 itself and reports it (bind, then use). The old
+# check-then-bind loop let two concurrent launches pick the same port; the loser's front then failed to bind and its app
+# used the other launch's front (and lost it when that launch ended). canon: $STACK path, the app's Metro upstream.
+rm -f "$RUN/metro-front.port"
+FRONT_PORT_FILE="$RUN/metro-front.port" python3 -B "$STACK/tools/metro-ws-front.py" 18471-18479 "$METRO_UPSTREAM" \
+    "$RUN/metro-front.log" "$(( ${APP_SECONDS:-600} + 600 ))" > "$RUN/metro-front.stdout" 2>&1 < /dev/null &
+FPID=$!
+stop_front(){ [ -n "${FPID:-}" ] && kill "$FPID" 2>/dev/null; FPID=""; }
+trap cleanup_launch_storage EXIT
+for i in $(seq 1 50); do [ -s "$RUN/metro-front.port" ] && break; kill -0 "$FPID" 2>/dev/null || break; sleep 0.1; done
+FPORT=$(tr -dc 0-9 < "$RUN/metro-front.port" 2>/dev/null)
+[ -n "$FPORT" ] || { echo "no free Metro front port"; exit 8; }
+printf '{"port":%s,"pid":%s,"upstream":"%s"}\n' "$FPORT" "$FPID" "$METRO_UPSTREAM" > "$RUN/metro-front.json"
+echo "metro-front port=$FPORT pid=$FPID"
+phase precheck-start
+if [ "${METRO_PRECHECK:-expo}" = expo ]; then
+remote="$R/metro-precheck-$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
+mkdir -m 700 "$remote"
+code=$(curl -sS --max-time 120 -H 'Expo-Platform: ios' -H 'Expo-Protocol-Version: 1' -o "$remote/manifest" -w '%{http_code}' http://127.0.0.1:$FPORT/)
+if [ "$code" != 200 ]; then echo "manifest $code"; exit 4; fi
+url=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["launchAsset"]["url"])' "$remote/manifest")
+curl -sS --max-time 600 -o "$remote/bundle" -w '%{http_code}' "$url" > "$RUN/bundle-code"
+sha=$(sha256sum "$remote/bundle" | awk '{print $1}')
+bytes=$(wc -c < "$remote/bundle")
+cp "$remote/manifest" "$RUN/manifest-response.bin"
+python3 - "$RUN" "$code" "$sha" "$bytes" "$url" <<'PY'
+import json,sys,hashlib,os
+run,mc,sha,size,url=sys.argv[1:]
+rec={'manifest_status':int(mc),'bundle_sha256':sha,'bundle_bytes':int(size),
+ 'launch_asset_url':url,'manifest_sha256':hashlib.sha256(open(run+'/manifest-response.bin','rb').read()).hexdigest(),
+ 'expected_bundle_sha256':os.environ.get('EXPECT_BUNDLE_SHA') or None,
+ 'expected_sha_match':(sha==os.environ['EXPECT_BUNDLE_SHA']) if os.environ.get('EXPECT_BUNDLE_SHA') else None}
+open(run+'/readiness.json','w').write(json.dumps(rec,indent=2)+'\n')
+print(json.dumps(rec))
+PY
+rm -rf "$remote"
+if [ -n "${EXPECT_BUNDLE_SHA:-}" ] && [ "$sha" != "$EXPECT_BUNDLE_SHA" ]; then
+  echo "PRECHECK FAILED sha=$sha expected=$EXPECT_BUNDLE_SHA"; wait "$DPID"; exit 5
+fi
+fi
+if [ -n "${BACKEND_PRECHECK_URL:-}" ]; then
+feed=$(curl -sS --max-time 30 -o "$RUN/feed.json" -w '%{http_code}' "$BACKEND_PRECHECK_URL")
+echo "$feed" > "$RUN/feed-code"
+if [ "$feed" != 200 ]; then echo "backend precheck failed ($feed)"; exit 7; fi
+fi
+phase precheck-done
+fi
+wait "$DPID"
+if [ "$(cat "$RUN/dns-build.exit" 2>/dev/null)" != 0 ]; then echo "DNS build failed"; tail -5 "$RUN/dns-build.stderr"; exit 3; fi
+phase dns-build-done
+BUILD_RECORD="$BUILD_OUT/product/build.json"
+BUILD_SHA=$(sha256sum "$BUILD_RECORD" | awk '{print $1}')
+echo "prefix=$PREFIX build_sha=$BUILD_SHA"
+
+# canon4.2 H04: the canon copy of lab 2's frame monitor (402x874 frames)
+python3 -B "$STACK/tools/monitor.py" "$PREFIX" "$RUN" "$BOUND" > "$RUN/monitor.stdout" 2> "$RUN/monitor.stderr" &
+MPID=$!
+# canon4.6 H08: wait for the monitor's first row (was a fixed 1 s sleep)
+for i in $(seq 1 40); do grep -q monitor-start "$RUN/timeline.jsonl" 2>/dev/null && break; sleep 0.05; done
+phase launch-start
+EXTRA=""
+[ "$CACHE" = "on" ] && EXTRA="--cache"
+CENSUS=""; [ "${CANON3_CENSUS:-0}" = 1 ] && CENSUS="--census"
+python3 -B "$STACK/runner/launch.py" --build-record "$BUILD_RECORD" --build-sha256 "$BUILD_SHA" \
+    --recipe "$RECIPE" --recipe-sha256 "$RECIPE_SHA" --variant "${CANON3_VARIANT:-}" --app-seconds "${APP_SECONDS:-600}" $CENSUS \
+    ${FPORT:+--metro-front-port "$FPORT"} "${APPARGS[@]}" --log "$RUN/wrapper-phase.jsonl" $EXTRA > "$RUN/launch.stdout" 2> "$RUN/launch.stderr"
+WEXIT=$?
+echo "wrapper-exit=$WEXIT"
+# canon4.9 H11: a failed launch (launch.py refused or crashed) ends the run now instead of at the monitor bound
+[ "$WEXIT" != 0 ] && kill "$MPID" 2>/dev/null
+phase launch-returned
+wait "$MPID"
+echo "monitor-exit=$?"
+# the launcher returns once the app unit is started; the app uses the front until the monitor bound ends
+stop_front
+
+# Stop the instrumented run (measurement already captured). canon4.1 H03: only this launch's processes, selected by
+# their argv tokens under this run's private paths ($PREFIX, $R/$NS, $BUILD_OUT) and their descendants
+# (stack/tools/killrun.py); no pkill by name or pattern. (canon4 also stopped a fastloop "perf record" and "sleep 420"
+# that canon's run.sh never starts; dropped.)
+# canon4.9 H11 + P81: tell the runner this is a teardown, so it skips its 60 s wait for a relaunch request
+: > "$PREFIX/.frostline-teardown" 2>/dev/null || true
+$KILLRUN KILL "$PREFIX" "$R/$NS" 2>&1 | tail -3
+# canon4.9 H11: stop this run's private DNS-SD daemon next. The runner inside the app unit waits for it to exit (its
+# record), so waiting for the unit first was a circular wait that only the 60 s timeout broke (every down took ~80 s).
+# TERM first so serve.py can finish its lifecycle record, then KILL. It also holds host UDP/5353, which the next
+# fresh build refuses to share.
+$KILLRUN TERM "$BUILD_OUT" 2>&1 | tail -3
+[ -n "${FROSTLINE_DEVICE:-}${FROSTLINE_SHARE_5353:-}" ] || for i in $(seq 1 10); do ss -lun 2>/dev/null | grep -q ':5353 ' || break; sleep 0.5; done   # L4-0097: solo only
+$KILLRUN KILL "$BUILD_OUT" "$PREFIX" "$R/$NS" 2>&1 | tail -3
+# Then wait only while THIS run's app unit is still active (its name is in launch.stdout) and clear its failed state.
+# The old loop waited for any listed ios-linux-app-h85 unit; a killed unit stays listed (failed) until reset.
+UNIT=$(grep -o '"unit": "ios-linux-app-h85[^"]*"' "$RUN/launch.stdout" 2>/dev/null | head -1 | cut -d'"' -f4)
+for i in $(seq 1 120); do
+  if [ -n "$UNIT" ]; then
+    case "$(systemctl --user is-active "$UNIT" 2>/dev/null)" in (active|activating|deactivating|reloading) ;; (*) break;; esac
+  else
+    systemctl --user list-units --state=active,activating,deactivating --no-legend 2>/dev/null | grep -q 'ios-linux-app-h85' || break
+  fi
+  sleep 0.5
+done
+[ -n "$UNIT" ] && systemctl --user reset-failed "$UNIT" 2>/dev/null
+[ -n "${FROSTLINE_DEVICE:-}${FROSTLINE_SHARE_5353:-}" ] || for i in $(seq 1 120); do   # L4-0097: solo only (other devices keep 5353 held)
+  ss -lun 2>/dev/null | grep -q ':5353 ' || break
+  sleep 0.5
+done
+# canon4.10 (lab 4 gap 11): the lab launcher's read-only observers for THIS launch (unit names derived from the paths it
+# printed) end with the launch instead of at their own 680/690 s bound. Exact unit names only.
+for o in $(awk '$1=="OBSERVER"{print "ios-linux-obs-" substr($2, match($2, /[^/]+$/))} $1=="OWNED_PORTRAIT_FRAME_OBSERVER"{print "ios-linux-opobs85-" substr($2, match($2, /[^/]+$/))}' "$RUN/launch.stdout" 2>/dev/null); do
+  systemctl --user stop "$o" 2>/dev/null || true
+done
+phase cleanup-done
+echo "--- leftover processes"
+$KILLRUN --list LIST "$PREFIX" "$R/$NS" "$BUILD_OUT"; true
+echo "prefix=$PREFIX"

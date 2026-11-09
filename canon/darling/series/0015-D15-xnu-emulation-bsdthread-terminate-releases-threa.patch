@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 015/110] D15: xnu emulation bsdthread terminate releases
+ thread port
+
+What: sys_bsdthread_terminate deallocates the exiting thread's kernel thread port before signalling the join semaphore, as XNU _bsdthread_terminate does.
+
+Why: Darling leaked one thread send right per exiting pthread, so dead threads stayed referenced in task->threads.
+
+Evidence: lab3 verdict11 sec. 2 (core-sbx16 runs 27-30: task_threads 99-116); handoff-core-sbx16 HANDOFF.json 51a4e9fc
+Origin: lab 3 (ui-canon2 darling series 0112; core-sbx16 libsystem_kernel source bsdthread_terminate.c 515a3de0)
+Canon3-Id: D15
+Applied: applied with git apply
+---
+ .../bsd/impl/bsdthread/bsdthread_terminate.c          | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
+index 14a8238..d94f5dc 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
+@@ -11,6 +11,9 @@
+ #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+ #include <darling/emulation/common/guarded/table.h>
+ #include <darling/emulation/other/mach/lkm.h>
++#include <mach/mach_init.h>
++
++extern kern_return_t mach_port_deallocate(ipc_space_t task, mach_port_name_t name);
+ 
+ int bsdthread_terminate_trap(
+                 uintptr_t stackaddr,
+@@ -30,6 +33,14 @@ long sys_bsdthread_terminate(void* stackaddr, unsigned long freesize, int port,
+ 	extern int __darling_thread_terminate(void* stackaddr,
+ 			unsigned long freesize, unsigned long pthobj_size);
+ 
++	// As XNU's _bsdthread_terminate: release the exiting thread's own port name (libpthread
++	// passes _pthread_kernel_thread(t) and relies on the kernel to drop it). Without this every
++	// thread exit leaked one send right on its thread port, so darlingserver never released the
++	// thread and task_threads() kept listing it: thousands of dead threads per minute, which the
++	// simulator libobjc cache collector (_collecting_in_critical) walks on every collection.
++	if (port != 0)
++		mach_port_deallocate(mach_task_self(), port);
++
+ 	semaphore_signal_trap_impl(join_sem);
+ 
+ 	// point of no return; let xtrace know

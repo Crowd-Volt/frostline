@@ -1,0 +1,43 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 150
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Log In",
+   "Sign Up"
+  ],
+  "min_interactive": 2
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 23 on canon4.13 (live) (passed unchanged in runs 1 and 2)",
+  "why": "founder's flow: the Log In screen is reachable and typing works (no sign-in)",
+  "steps": [
+   {
+    "tap_label": "Log In"
+   },
+   {
+    "expect_any": [
+     "Email",
+     "Log in with email"
+    ],
+    "contains": true,
+    "wait": 10
+   },
+   {
+    "tap_label": "Email",
+    "contains": true
+   },
+   {
+    "type": "scoreboard@example.com"
+   },
+   {
+    "expect": "scoreboard@example.com",
+    "wait": 5
+   }
+  ]
+ }
+}

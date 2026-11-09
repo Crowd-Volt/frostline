@@ -1,0 +1,637 @@
+#import "iohid_touch_injector.h"
+
+#import <CoreFoundation/CoreFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <Foundation/Foundation.h>
+#import <objc/runtime.h>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <mach/mach_time.h>
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <dlfcn.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include "../arm-display/screen_geometry.h"
+
+typedef struct __IOHIDEvent *CVTouchEventRef;
+extern CVTouchEventRef IOHIDEventCreateDigitizerEvent(const void *, uint64_t,
+    uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, double, double, double,
+    double, double, uint32_t, uint32_t, uint32_t);
+extern CVTouchEventRef IOHIDEventCreateDigitizerFingerEventWithQuality(const void *, uint64_t,
+    uint32_t, uint32_t, uint32_t, double, double, double, double, double,
+    double, double, double, double, double, uint32_t, uint32_t, uint32_t);
+extern CVTouchEventRef IOHIDEventCreateKeyboardEvent(const void *, uint64_t,
+    uint32_t, uint32_t, Boolean, uint32_t);
+extern void IOHIDEventAppendEvent(CVTouchEventRef, CVTouchEventRef, uint32_t);
+extern void IOHIDEventSetIntegerValue(CVTouchEventRef, uint32_t, int64_t);
+extern void IOHIDEventSetTimeStamp(CVTouchEventRef, uint64_t);
+extern void IOHIDEventSetSenderID(CVTouchEventRef, uint64_t);
+typedef void (*CVSetDigitizerAttributes)(CVTouchEventRef, id);
+
+@protocol CVTouchTokenFactory
++ (id)tokenForIdentifierOfCAContext:(uint32_t)context;
+@end
+@protocol CVTouchDisplayFactory
++ (id)builtinDisplay;
+@end
+@protocol CVTouchDigitizerAttributes
+- (void)setToken:(id)value;
+- (void)setSource:(int32_t)value;
+- (void)setDisplay:(id)value;
+- (void)setOptions:(uint16_t)value;
+- (void)setPathAttributes:(id)value;
+- (void)setInitialTouchTimestamp:(double)value;
+- (void)setTouchStreamIdentifier:(uint8_t)value;
+- (void)setSystemGesturesPossible:(BOOL)value;
+- (void)setSystemGestureStateChange:(BOOL)value;
+- (void)setMaximumForce:(float)value;
+- (void)setDigitizerSurfaceSize:(CGSize)value;
+@end
+@protocol CVTouchPathAttributes
+- (void)setPathIndex:(int64_t)value;
+- (void)setTouchIdentifier:(uint32_t)value;
+- (void)setUserIdentifier:(uint32_t)value;
+- (void)setLocus:(uint8_t)value;
+- (void)setHitTestLocation:(CGPoint)value;
+- (void)setPreciseLocation:(CGPoint)value;
+@end
+
+/* A plan file is a bounded, fully framed sequence of input steps. It replaces
+ * the single fixed down/up request: a swipe is one down, N moves and one up,
+ * published through the same genuine IOHID queue path with realistic spacing.
+ * Files are consumed in order plan-1, plan-2, ... so the observer can capture a
+ * stable frame between gestures. */
+enum {
+    CV_PLAN_MAGIC = 0x4652504c,   /* "FRPL" */
+    CV_PLAN_VERSION = 2,
+    CV_PLAN_MAX_STEPS = 512,
+    CV_PLAN_POLL_MS = 8,     /* reliability: no plan-count cap and no give-up; canon4.5: 25 ms (was 100); lab 4 L4-0096: 8 ms idle */
+    CV_PLAN_POLL_ACTIVE_MS = 2,      /* lab 4 L4-0096: for CV_PLAN_ACTIVE_MS after a plan (gestures come in bursts) */
+    CV_PLAN_ACTIVE_MS = 3000,
+    CV_PLAN_PARTIAL_RETRY_MS = 200,  /* lab 4 L4-0096: a plan file still being written is re-read for up to 200 ms */
+};
+enum {
+    CV_STEP_DOWN = 1,
+    CV_STEP_MOVE = 2,
+    CV_STEP_UP = 3,
+    CV_STEP_SLEEP = 4,
+    CV_STEP_KEY_DOWN = 5,
+    CV_STEP_KEY_UP = 6,
+    /* lab 2 glass phase N: multi-finger touch. A TOUCH_FRAME step (arg = n, 1..CV_MAX_FINGERS; delay_ms after the frame) is
+     * followed by n FINGER steps (x, y; arg = finger slot 0..CV_MAX_FINGERS-1; reserved = phase 0 down, 1 move, 2 up,
+     * 3 stationary). The frame is published as ONE digitizer hand event with one finger child per finger (every finger in
+     * contact is in every frame, as on a device), so UIKit sees n simultaneous UITouches (pinch, rotate, two-finger pan). */
+    CV_STEP_TOUCH_FRAME = 7,
+    CV_STEP_FINGER = 8,
+};
+enum { CV_MAX_FINGERS = 5 };
+struct cv_plan_header {
+    uint32_t magic, version, context_id, step_count;
+};
+struct cv_plan_step {
+    uint32_t kind, delay_ms;
+    double x, y;
+    uint32_t arg, reserved;
+};
+struct cv_plan {
+    struct cv_plan_header header;
+    struct cv_plan_step steps[CV_PLAN_MAX_STEPS];
+};
+
+struct injector {
+    struct cv_iohid_transport *transport;
+    int (*read_live_lease)(void *, audit_token_t *, uint64_t *);
+    void *lease_context;
+    void (*record_json)(void *, const char *, size_t);
+    void *record_context;
+};
+
+static void record(struct injector *i, const char *format, ...) __attribute__((format(printf, 2, 3)));
+static void record(struct injector *i, const char *format, ...) {
+    if (!i->record_json) return;
+    char line[1536];
+    va_list args;
+    va_start(args, format);
+    int length = vsnprintf(line, sizeof(line), format, args);
+    va_end(args);
+    if (length > 0 && (size_t)length < sizeof(line))
+        i->record_json(i->record_context, line, (size_t)length);
+}
+
+static BOOL signature(Class cls, SEL selector, const char *encoding, BOOL factory) {
+    Method method = cls ? (factory ? class_getClassMethod(cls, selector) :
+                           class_getInstanceMethod(cls, selector)) : NULL;
+    const char *actual = method ? method_getTypeEncoding(method) : NULL;
+    return actual && !strcmp(actual, encoding);
+}
+
+static id attributes(uint32_t context, double x, double y, double initial_seconds, char *stage, size_t capacity) {
+    Class attrsClass = NSClassFromString(@"BKSHIDEventDigitizerAttributes");
+    Class pathClass = NSClassFromString(@"BKSHIDEventDigitizerPathAttributes");
+    Class tokenClass = NSClassFromString(@"BKSHIDEventDeferringToken");
+    Class displayClass = NSClassFromString(@"BKSHIDEventDisplay");
+    if (!attrsClass || !pathClass || !tokenClass || !displayClass ||
+        !signature(tokenClass, @selector(tokenForIdentifierOfCAContext:), "@20@0:8I16", YES) ||
+        !signature(displayClass, @selector(builtinDisplay), "@16@0:8", YES)) {
+        snprintf(stage, capacity, "bks-classes-or-factories");
+        return nil;
+    }
+    @try {
+        id<CVTouchDigitizerAttributes> attrs = [[attrsClass alloc] init];
+        id<CVTouchPathAttributes> path = [[pathClass alloc] init];
+        id token = [(id<CVTouchTokenFactory>)tokenClass tokenForIdentifierOfCAContext:context];
+        id display = [(id<CVTouchDisplayFactory>)displayClass builtinDisplay];
+        if (!attrs || !path || !token || !display) {
+            snprintf(stage, capacity, "bks-object-allocation");
+            return nil;
+        }
+        [attrs setToken:token];
+        [attrs setSource:0];
+        [attrs setDisplay:display];
+        [attrs setOptions:0];
+        [path setPathIndex:0];
+        [path setTouchIdentifier:1];
+        [path setUserIdentifier:1];
+        [path setLocus:0];
+        [path setHitTestLocation:CGPointMake(x, y)];
+        [path setPreciseLocation:CGPointMake(x, y)];
+        [attrs setPathAttributes:@[path]];
+        [attrs setInitialTouchTimestamp:initial_seconds];
+        [attrs setTouchStreamIdentifier:1];
+        [attrs setSystemGesturesPossible:NO];
+        [attrs setSystemGestureStateChange:NO];
+        [attrs setMaximumForce:1.0f];
+        [attrs setDigitizerSurfaceSize:CGSizeMake(FL_SCREEN_PT_W, FL_SCREEN_PT_H)];
+        snprintf(stage, capacity, "attached");
+        return attrs;
+    } @catch (NSException *exception) {
+        snprintf(stage, capacity, "bks-exception-%s", exception.name.UTF8String ?: "unknown");
+        return nil;
+    }
+}
+
+/* phase: 0 down, 1 move, 2 up. A move keeps the touch in range and touching, so
+ * UIKit sees it as the same touch at a new location (UITouchPhaseMoved). */
+static CVTouchEventRef make_touch(uint32_t context, double x, double y, int phase,
+                                  uint64_t ticks, double initial_seconds, uint64_t sender_id,
+                                  char *attribute_stage, size_t attribute_stage_capacity) {
+    BOOL active = phase != 2;
+    /* A move marks only the position (kIOHIDDigitizerEventPosition); range and
+     * touch are unchanged, so their bits must not be set. Down keeps the
+     * previously qualified Range|Touch|Identity mask, up keeps the
+     * Range|Touch|Position|Identity mask that ends the touch. */
+    uint32_t mask = phase == 0 ? 0x23 : (phase == 1 ? 0x04 : 0x27);
+    CVTouchEventRef hand = IOHIDEventCreateDigitizerEvent(NULL, ticks, 3, 1, 1, mask, 0,
+        x, y, 0, active ? 0.5 : 0, 0, active, active, 0);
+    /* pathIndex 2: the value every lab flow (lab 3 flow35-53, canon1-14; lab 2 r/s/agent; main lab
+     * k/f runs) validated. The working tree's 0 ("raw digitizer index") has no run behind it. */
+    CVTouchEventRef finger = IOHIDEventCreateDigitizerFingerEventWithQuality(NULL, ticks,
+        2, 2, mask, x, y, 0, active ? 0.5 : 0, 0,
+        5, 7, 1, 1, 0, active, active, 0);
+    if (!hand || !finger) {
+        if (finger) CFRelease(finger);
+        if (hand) CFRelease(hand);
+        snprintf(attribute_stage, attribute_stage_capacity, "iohid-constructor");
+        return NULL;
+    }
+    IOHIDEventSetTimeStamp(hand, ticks);
+    IOHIDEventSetTimeStamp(finger, ticks);
+    IOHIDEventSetIntegerValue(hand, 0xb0019, 1);
+    IOHIDEventSetIntegerValue(finger, 0xb0019, 1);
+    IOHIDEventAppendEvent(hand, finger, 0);
+    IOHIDEventSetSenderID(hand, sender_id);
+    id attrs = attributes(context, x, y, initial_seconds, attribute_stage, attribute_stage_capacity);
+    CVSetDigitizerAttributes attach = (CVSetDigitizerAttributes)dlsym(RTLD_DEFAULT,
+        "BKSHIDEventSetDigitizerAttributes");
+    if (attrs && attach) attach(hand, attrs);
+    else if (attrs) snprintf(attribute_stage, attribute_stage_capacity, "bks-attach-export");
+    CFRelease(finger);
+    return hand;
+}
+
+/* lab 2 glass phase N: one multi-finger frame. fingers[i] = {x, y, slot, phase}; phase 0 down, 1 move, 2 up, 3 stationary. The
+ * hand (collection) event carries the union of the fingers' change masks and the centroid of the fingers in contact; each finger
+ * child has its own index/identity (2 + slot, so the single-finger path's index 2 is slot 0) and its own range/touch, and the
+ * BKS digitizer attributes list one path per finger (pathIndex = the finger's index), all with the hit-test location of the
+ * finger. */
+struct cv_finger { double x, y; uint32_t slot, phase; };
+static CVTouchEventRef make_multitouch(uint32_t context, const struct cv_finger *fingers, uint32_t n, uint64_t ticks,
+                                       double initial_seconds, uint64_t sender_id, char *stage, size_t capacity) {
+    uint32_t hand_mask = 0; double cx = 0, cy = 0; int active = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t ph = fingers[i].phase;
+        hand_mask |= ph == 0 ? 0x23 : ph == 1 ? 0x04 : ph == 2 ? 0x27 : 0;
+        if (ph != 2) { cx += fingers[i].x; cy += fingers[i].y; ++active; }
+    }
+    if (active) { cx /= active; cy /= active; } else { cx = fingers[0].x; cy = fingers[0].y; }
+    CVTouchEventRef hand = IOHIDEventCreateDigitizerEvent(NULL, ticks, 3, 1, 1, hand_mask, 0,
+        cx, cy, 0, active ? 0.5 : 0, 0, active > 0, active > 0, 0);
+    if (!hand) { snprintf(stage, capacity, "iohid-constructor"); return NULL; }
+    IOHIDEventSetTimeStamp(hand, ticks);
+    IOHIDEventSetIntegerValue(hand, 0xb0019, 1);
+    NSMutableArray *paths = [NSMutableArray array];
+    Class pathClass = NSClassFromString(@"BKSHIDEventDigitizerPathAttributes");
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t ph = fingers[i].phase, idx = 2 + fingers[i].slot; BOOL on = ph != 2;
+        uint32_t mask = ph == 0 ? 0x23 : ph == 1 ? 0x04 : ph == 2 ? 0x27 : 0;
+        CVTouchEventRef finger = IOHIDEventCreateDigitizerFingerEventWithQuality(NULL, ticks,
+            idx, idx, mask, fingers[i].x, fingers[i].y, 0, on ? 0.5 : 0, 0, 5, 7, 1, 1, 0, on, on, 0);
+        if (!finger) { CFRelease(hand); snprintf(stage, capacity, "iohid-finger-constructor"); return NULL; }
+        IOHIDEventSetTimeStamp(finger, ticks);
+        IOHIDEventSetIntegerValue(finger, 0xb0019, 1);
+        IOHIDEventAppendEvent(hand, finger, 0);
+        CFRelease(finger);
+        if (pathClass) {
+            id<CVTouchPathAttributes> path = [[pathClass alloc] init];
+            [path setPathIndex:idx];
+            [path setTouchIdentifier:idx];
+            [path setUserIdentifier:1];
+            [path setLocus:0];
+            [path setHitTestLocation:CGPointMake(fingers[i].x, fingers[i].y)];
+            [path setPreciseLocation:CGPointMake(fingers[i].x, fingers[i].y)];
+            [paths addObject:path];
+        }
+    }
+    IOHIDEventSetSenderID(hand, sender_id);
+    id attrs = attributes(context, fingers[0].x, fingers[0].y, initial_seconds, stage, capacity);
+    if (attrs && paths.count) [(id<CVTouchDigitizerAttributes>)attrs setPathAttributes:paths];
+    CVSetDigitizerAttributes attach = (CVSetDigitizerAttributes)dlsym(RTLD_DEFAULT, "BKSHIDEventSetDigitizerAttributes");
+    if (attrs && attach) attach(hand, attrs);
+    else if (attrs) snprintf(stage, capacity, "bks-attach-export");
+    return hand;
+}
+
+/* Keyboard events carry the keyboard's own BKSHID attributes: the deferring
+ * environment (keyboard) and the scene token, so UIKit can route the key to the
+ * focused responder the way the real keyboard path does. */
+static CVTouchEventRef make_key(uint32_t context, uint32_t usage_page, uint32_t usage, BOOL down,
+                                uint64_t ticks, uint64_t sender_id, char *stage, size_t capacity) {
+    CVTouchEventRef event = IOHIDEventCreateKeyboardEvent(NULL, ticks, usage_page, usage, down, 0);
+    if (!event) return NULL;
+    IOHIDEventSetTimeStamp(event, ticks);
+    IOHIDEventSetSenderID(event, sender_id);
+    typedef void (*CVSetKeyboardAttributes)(CVTouchEventRef, id);
+    typedef void (*CVSetAttributes)(CVTouchEventRef, id);
+    Class attrsClass = NSClassFromString(@"BKSHIDEventKeyboardAttributes");
+    Class envClass = NSClassFromString(@"BKSHIDEventDeferringEnvironment");
+    Class tokenClass = NSClassFromString(@"BKSHIDEventDeferringToken");
+    CVSetKeyboardAttributes set_keyboard = (CVSetKeyboardAttributes)dlsym(RTLD_DEFAULT, "BKSHIDEventSetKeyboardAttributes");
+    CVSetAttributes set_attributes = (CVSetAttributes)dlsym(RTLD_DEFAULT, "BKSHIDEventSetAttributes");
+    snprintf(stage, capacity, "no-bks");
+    if (!attrsClass || !set_keyboard) return event;
+    @try {
+        id attrs = [[attrsClass alloc] init];
+        if (!attrs) { snprintf(stage, capacity, "no-attrs"); return event; }
+        if (tokenClass && context && [attrs respondsToSelector:@selector(setToken:)]) {
+            id token = ((id (*)(id, SEL, uint32_t))objc_msgSend)((id)tokenClass,
+                @selector(tokenForIdentifierOfCAContext:), context);
+            if (token) ((void (*)(id, SEL, id))objc_msgSend)(attrs, @selector(setToken:), token);
+        }
+        id environment = nil;
+        if (envClass && [envClass respondsToSelector:@selector(keyboardEnvironment)])
+            environment = ((id (*)(id, SEL))objc_msgSend)((id)envClass, @selector(keyboardEnvironment));
+        if (environment && [attrs respondsToSelector:@selector(setEnvironment:)])
+            ((void (*)(id, SEL, id))objc_msgSend)(attrs, @selector(setEnvironment:), environment);
+        if ([attrs respondsToSelector:@selector(setSource:)])
+            ((void (*)(id, SEL, int32_t))objc_msgSend)(attrs, @selector(setSource:), 0);
+        if ([attrs respondsToSelector:@selector(setOptions:)])
+            ((void (*)(id, SEL, uint16_t))objc_msgSend)(attrs, @selector(setOptions:), 0);
+        set_keyboard(event, attrs);
+        if (set_attributes) set_attributes(event, attrs);
+        snprintf(stage, capacity, "keyboard-attached%s", environment ? "-env" : "");
+        /* no CFRelease(attrs): this file is ARC (-fobjc-arc), which already releases it; the extra
+         * release left the event holding a freed attrs object and crashed CFRelease(event) in
+         * run_plan after publish (flow35/flow36, DisplayHost, signal 11). */
+    } @catch (NSException *exception) {
+        snprintf(stage, capacity, "keyboard-bks-exception");
+    }
+    return event;
+}
+
+/* Reads /frames/frostline-input-plan-<plan>.bin exactly once. */
+static int read_plan(int plan, struct cv_plan *out) {
+    if (!out || plan < 1) return EINVAL;
+    char path[96];
+    snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.bin", plan);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno;
+    size_t want = sizeof(struct cv_plan_header);
+    size_t offset = 0;
+    while (offset < want) {
+        ssize_t count = read(fd, (char *)out + offset, want - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) { close(fd); return count == 0 ? EAGAIN : EIO; }   /* L4-0096: EOF = the writer is not done yet */
+        offset += (size_t)count;
+    }
+    if (out->header.magic != CV_PLAN_MAGIC || out->header.version != CV_PLAN_VERSION ||
+        !out->header.context_id || out->header.step_count > CV_PLAN_MAX_STEPS) {
+        close(fd);
+        return EINVAL;
+    }
+    size_t steps = sizeof(struct cv_plan_step) * (size_t)out->header.step_count;
+    offset = 0;
+    while (offset < steps) {
+        ssize_t count = read(fd, (char *)out->steps + offset, steps - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) { close(fd); return count == 0 ? EAGAIN : EIO; }   /* L4-0096: EOF = the writer is not done yet */
+        offset += (size_t)count;
+    }
+    char extra;
+    ssize_t trailing = read(fd, &extra, 1);
+    int close_error = close(fd) ? errno : 0;
+    if (trailing != 0 || close_error) return trailing < 0 ? errno : (close_error ?: EBADMSG);
+    for (uint32_t k = 0; k < out->header.step_count; ++k) {
+        struct cv_plan_step *s = &out->steps[k];
+        if (s->kind < CV_STEP_DOWN || s->kind > CV_STEP_FINGER) return EINVAL;
+        if ((s->kind == CV_STEP_DOWN || s->kind == CV_STEP_MOVE || s->kind == CV_STEP_UP || s->kind == CV_STEP_FINGER) &&
+            (s->x < 0 || s->x >= FL_SCREEN_PT_W || s->y < 0 || s->y >= FL_SCREEN_PT_H)) return EINVAL;
+        if (s->kind == CV_STEP_TOUCH_FRAME) {   /* exactly arg FINGER steps follow, distinct slots, valid phases */
+            if (s->arg < 1 || s->arg > CV_MAX_FINGERS || k + s->arg >= out->header.step_count) return EINVAL;
+            unsigned seen = 0;
+            for (uint32_t j = 1; j <= s->arg; ++j) {
+                const struct cv_plan_step *f = &out->steps[k + j];
+                if (f->kind != CV_STEP_FINGER || f->arg >= CV_MAX_FINGERS || f->reserved > 3 || (seen & (1u << f->arg))) return EINVAL;
+                seen |= 1u << f->arg;
+            }
+        } else if (s->kind == CV_STEP_FINGER && (k == 0 || (out->steps[k - 1].kind != CV_STEP_TOUCH_FRAME && out->steps[k - 1].kind != CV_STEP_FINGER)))
+            return EINVAL;
+    }
+    return 0;
+}
+
+__attribute__((unused)) static void sleep_ms(uint32_t ms) {
+    if (!ms) return;
+    if (ms >= 1000) sleep(ms / 1000);
+    usleep((useconds_t)((ms % 1000) * 1000));
+}
+
+/* Lab 4 L4-0073: step delays are kept on an absolute schedule. Sleeping delay_ms AFTER building and publishing each
+ * event added that work to every step (MEASURED lab 4: a 300 ms swipe plan of 19 x 17 ms steps took 351-366 ms, i.e.
+ * touches at ~51 Hz against 60 Hz frames, which repeats a frame every few frames while dragging). Each step is now
+ * due at plan start + the sum of the earlier delays, so per-step work no longer stretches the gesture; after a late step the
+ * following ones sleep less (or not at all) until the schedule is met again. */
+static void sleep_until_ticks(uint64_t due, const mach_timebase_info_data_t *tb) {
+    uint64_t now = mach_absolute_time();
+    if (due <= now || !tb->numer) return;
+    uint64_t ns = (due - now) * tb->numer / tb->denom;
+    struct timespec ts = {(time_t)(ns / 1000000000ull), (long)(ns % 1000000000ull)};
+    nanosleep(&ts, NULL);
+}
+
+
+
+/* canon4.12: tell the display's damage pacing that input is in flight (genuine_ca_output.m, same image; absent = no-op) */
+static void input_activity(void) {
+    static void (*fn)(void); static int looked;
+    if (!looked) { looked = 1; fn = (void (*)(void))dlsym(RTLD_MAIN_ONLY, "cv_gca_pacing_input"); }
+    if (fn) fn();
+}
+
+/* Publishes the whole plan. Returns 0 only when every step reached the ring. */
+static int run_plan(struct injector *i, int plan_index, const struct cv_plan *plan) {
+    uint32_t context = plan->header.context_id;
+    audit_token_t audit = {{0}};
+    uint64_t generation = 0;
+    int lease_error = i->read_live_lease(i->lease_context, &audit, &generation);
+    if (lease_error || !generation) {
+        record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"live-lease\",\"errno\":%d}",
+               plan_index, lease_error ?: ESTALE);
+        return lease_error ?: ESTALE;
+    }
+    mach_timebase_info_data_t timebase = {0};
+    mach_timebase_info(&timebase);
+    double initial_seconds = 0;
+    uint64_t published = 0, errors = 0, moves = 0;
+    double from_x = 0, from_y = 0, to_x = 0, to_y = 0;
+    int in_gesture = 0;
+    uint64_t gesture_start = mach_absolute_time();
+    uint64_t step_due = gesture_start;   /* L4-0073 */
+    input_activity();   /* canon4.12 */
+    record(i, "{\"event\":\"frostline-plan-start\",\"plan\":%d,\"steps\":%u,\"context_id\":%u}",
+           plan_index, plan->header.step_count, context);
+    for (uint32_t k = 0; k < plan->header.step_count; ++k) {
+        const struct cv_plan_step *s = &plan->steps[k];
+        uint64_t sender_id = cv_iohid_transport_registry_id(i->transport);
+        if (!sender_id) {
+            record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"registry-id\",\"errno\":%d}",
+                   plan_index, ESTALE);
+            return ESTALE;
+        }
+        if (s->kind == CV_STEP_SLEEP) {
+            step_due += (uint64_t)s->delay_ms * 1000000ull * (timebase.numer ? timebase.denom : 1) / (timebase.numer ? timebase.numer : 1);
+            sleep_until_ticks(step_due, &timebase); continue;
+        }
+        if (s->kind == CV_STEP_FINGER) continue;   /* consumed by its TOUCH_FRAME */
+        uint64_t ticks = mach_absolute_time();
+        int phase = -1;
+        CVTouchEventRef event = NULL;
+        if (s->kind == CV_STEP_TOUCH_FRAME) {
+            struct cv_finger f[CV_MAX_FINGERS]; uint32_t n = s->arg; int downs = 0, ups = 0;
+            for (uint32_t j = 0; j < n; ++j) {
+                const struct cv_plan_step *q = &plan->steps[k + 1 + j];
+                f[j] = (struct cv_finger){q->x, q->y, q->arg, q->reserved};
+                downs += q->reserved == 0; ups += q->reserved == 2;
+            }
+            if (!in_gesture && downs) {
+                initial_seconds = (double)ticks * (double)timebase.numer / (double)timebase.denom / 1e9;
+                in_gesture = 1; moves = 0; gesture_start = ticks; from_x = f[0].x; from_y = f[0].y;
+            }
+            char stage[96] = {0};
+            event = make_multitouch(context, f, n, ticks, initial_seconds, sender_id, stage, sizeof(stage));
+            if (!event) {
+                record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"multitouch-construct\",\"detail\":\"%s\"}", plan_index, stage);
+                return EIO;
+            }
+            struct cv_iohid_publish_result result = {0};
+            int error = cv_iohid_transport_publish(i->transport, event, &audit, generation, &result);
+            CFRelease(event);
+            if (error) {
+                record(i, "{\"event\":\"frostline-publish-error\",\"plan\":%d,\"step\":%u,\"errno\":%d}", plan_index, k, error);
+                return error;
+            }
+            ++published; ++moves;
+            int active = 0; for (uint32_t j = 0; j < n; ++j) active += f[j].phase != 2;
+            if (ups && !active && in_gesture) {
+                double ms = (double)(ticks - gesture_start) * (double)timebase.numer / (double)timebase.denom / 1e6;
+                record(i, "{\"event\":\"frostline-multitouch\",\"plan\":%d,\"frames\":%llu,\"fingers\":%u,\"ms\":%.1f,\"stage\":\"%s\"}",
+                       plan_index, (unsigned long long)moves, n, ms, stage);
+                in_gesture = 0;
+            }
+            /* canon4.12: multi-finger frames (lab 2 P119) on the same absolute schedule as L4-0073 */
+            step_due += (uint64_t)s->delay_ms * 1000000ull * (timebase.numer ? timebase.denom : 1) / (timebase.numer ? timebase.numer : 1);
+            sleep_until_ticks(step_due, &timebase);
+            continue;
+        }
+        if (s->kind == CV_STEP_KEY_DOWN || s->kind == CV_STEP_KEY_UP) {
+            /* keyboard events carry the keyboard service's sender id */
+            uint64_t keyboard_id = cv_iohid_transport_keyboard_registry_id(i->transport);
+            if (keyboard_id) sender_id = keyboard_id;
+            char key_stage[96] = {0};
+            event = make_key(context, s->arg, s->reserved, s->kind == CV_STEP_KEY_DOWN, ticks, sender_id,
+                             key_stage, sizeof(key_stage));
+            if (event) record(i, "{\"event\":\"frostline-key\",\"plan\":%d,\"page\":%u,\"usage\":%u,"
+                              "\"down\":%d,\"stage\":\"%s\"}", plan_index, s->arg, s->reserved,
+                              s->kind == CV_STEP_KEY_DOWN, key_stage);
+        } else {
+            phase = s->kind == CV_STEP_DOWN ? 0 : s->kind == CV_STEP_MOVE ? 1 : 2;
+            if (phase == 0) {
+                initial_seconds = (double)ticks * (double)timebase.numer / (double)timebase.denom / 1e9;
+                in_gesture = 1; moves = 0;
+                from_x = s->x; from_y = s->y;
+                gesture_start = ticks;
+            }
+            char attribute_stage[96] = {0};
+            event = make_touch(context, s->x, s->y, phase, ticks, initial_seconds, sender_id,
+                               attribute_stage, sizeof(attribute_stage));
+            if (phase == 1) ++moves;
+            if (phase == 2) { to_x = s->x; to_y = s->y; }
+            if (!event) {
+                record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"construct\","
+                       "\"detail\":\"%s\"}", plan_index, attribute_stage);
+                return EIO;
+            }
+        }
+        if (!event) {
+            record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"key-construct\"}",
+                   plan_index);
+            return EIO;
+        }
+        struct cv_iohid_publish_result result = {0};
+        int error = cv_iohid_transport_publish(i->transport, event, &audit, generation, &result);
+        CFRelease(event);
+        /* lab 4 L4-0096: a touch-down or key-down asks DisplayHost's pacing clock to sample every 2 ms until the response is
+         * presented (genuine_ca_output.m cv_gca_input_boost, same process; looked up once, absent = no boost) */
+        if (!error && (phase == 0 || s->kind == CV_STEP_KEY_DOWN)) {
+            static void (*boost)(void); static int looked;
+            if (!looked) { looked = 1; boost = (void (*)(void))dlsym(RTLD_DEFAULT, "cv_gca_input_boost"); }
+            if (boost) boost();
+        }
+        if (error) {
+            ++errors;
+            record(i, "{\"event\":\"frostline-publish-error\",\"plan\":%d,\"step\":%u,\"errno\":%d}",
+                   plan_index, k, error);
+            return error;
+        }
+        ++published;
+        input_activity();   /* canon4.12 */
+        if (phase == 2 && in_gesture) {
+            double ms = (double)(ticks - gesture_start) * (double)timebase.numer /
+                        (double)timebase.denom / 1e6;
+            record(i, "{\"event\":\"frostline-gesture\",\"plan\":%d,\"moves\":%llu,"
+                   "\"from\":[%.1f,%.1f],\"to\":[%.1f,%.1f],\"ms\":%.1f,\"published\":%llu}",
+                   plan_index, (unsigned long long)moves, from_x, from_y, to_x, to_y, ms,
+                   (unsigned long long)published);
+            in_gesture = 0;
+        }
+        step_due += (uint64_t)s->delay_ms * 1000000ull * (timebase.numer ? timebase.denom : 1) / (timebase.numer ? timebase.numer : 1);
+        sleep_until_ticks(step_due, &timebase);
+    }
+    record(i, "{\"event\":\"frostline-plan-done\",\"plan\":%d,\"published\":%llu,\"errors\":%llu}",
+           plan_index, (unsigned long long)published, (unsigned long long)errors);
+    return 0;
+}
+
+/* Outcome file for the driver: /frames/frostline-plan-result-<n>.json (tmp + rename). */
+static void write_result(int plan_index, const char *status, int error) {
+    char tmp[96], path[96], body[160];
+    snprintf(tmp, sizeof(tmp), "/frames/.frostline-plan-result-%d.tmp", plan_index);
+    snprintf(path, sizeof(path), "/frames/frostline-plan-result-%d.json", plan_index);
+    int n = snprintf(body, sizeof(body), "{\"plan\":%d,\"status\":\"%s\",\"errno\":%d}\n", plan_index, status, error);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return;
+    if (write(fd, body, (size_t)n) != n) { close(fd); unlink(tmp); return; }
+    close(fd);
+    rename(tmp, path);
+}
+
+/* lab 2 C47: a system alert hosted by DisplayHost (arm-display/system_alert.m) is modal: while one is up it takes every
+ * plan (a tap on one of its buttons answers it) and nothing reaches the app. Weak default: no alert module linked. */
+__attribute__((weak)) int cv_system_alert_consume(double down_x, double down_y, double up_x, double up_y) {
+    (void)down_x; (void)down_y; (void)up_x; (void)up_y; return 0;
+}
+static int system_alert_takes(const struct cv_plan *plan) {
+    double dx = -1, dy = -1, ux = -1, uy = -1;
+    for (uint32_t k = 0; k < plan->header.step_count; ++k) {
+        const struct cv_plan_step *s = &plan->steps[k];
+        int down = s->kind == CV_STEP_DOWN || (s->kind == CV_STEP_FINGER && s->reserved == 0);
+        int up = s->kind == CV_STEP_UP || (s->kind == CV_STEP_FINGER && s->reserved == 2);
+        if (down && dx < 0) { dx = s->x; dy = s->y; }
+        if (up) { ux = s->x; uy = s->y; }
+    }
+    if (ux < 0) { ux = dx; uy = dy; }
+    return cv_system_alert_consume(dx, dy, ux, uy);
+}
+
+static void *run(void *context) {
+    struct injector *i = context;
+    struct cv_plan *plan = calloc(1, sizeof(*plan));
+    if (!plan) return NULL;
+    /* Plans 1, 2, 3, ... for the whole session: no count cap, no give-up while waiting for
+     * the next plan, and a failed plan does not end input. */
+    /* lab 4 L4-0096: the plan file is the input channel, so its pickup is part of every touch's latency (MEASURED: a 25 ms
+     * poll added 0-25 ms, 12.5 ms on average, before the HID event existed). Poll every 2 ms for 3 s after a plan (gestures and
+     * taps come in bursts) and every 8 ms otherwise: an open() that fails with ENOENT, 125-500 per second. A file found before
+     * frostline.py finished writing it (O_EXCL create, then one write) reads short: it is re-read for up to 200 ms instead of
+     * being consumed as an abort-read. */
+    struct timespec last_plan = {0, 0};
+    for (int index = 1; index > 0; ++index) {
+        int pending = ENOENT;
+        unsigned partial = 0;
+        while (pending == ENOENT || pending == EAGAIN) {
+            memset(plan, 0, sizeof(*plan));
+            pending = read_plan(index, plan);
+            if (pending == EAGAIN) {
+                if (++partial > CV_PLAN_PARTIAL_RETRY_MS) { pending = EIO; break; }
+                usleep(1000); continue;
+            }
+            if (pending == ENOENT) {
+                struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);
+                long long since = (long long)(now.tv_sec - last_plan.tv_sec) * 1000 + (now.tv_nsec - last_plan.tv_nsec) / 1000000;
+                usleep((last_plan.tv_sec && since < CV_PLAN_ACTIVE_MS ? CV_PLAN_POLL_ACTIVE_MS : CV_PLAN_POLL_MS) * 1000);
+            }
+        }
+        clock_gettime(CLOCK_MONOTONIC, &last_plan);
+        char path[96];
+        snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.bin", index);
+        unlink(path);   /* consumed exactly once; keeps /frames bounded */
+        if (pending) {
+            record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"read\",\"errno\":%d}",
+                   index, pending);
+            write_result(index, "abort-read", pending);
+            continue;
+        }
+        if (system_alert_takes(plan)) {   /* lab 2 C47 */
+            record(i, "{\"event\":\"frostline-plan-system-alert\",\"plan\":%d}", index);
+            write_result(index, "done", 0);
+            continue;
+        }
+        int error = run_plan(i, index, plan);
+        write_result(index, error ? "abort" : "done", error);
+        if (error) usleep(500000);   /* e.g. a lease mid-renewal: back off, keep serving plans */
+    }
+    free(plan);
+    return NULL;
+}
+
+int cv_iohid_touch_injector_start(struct cv_iohid_transport *transport,
+    int (*read_live_lease)(void *, audit_token_t *, uint64_t *), void *lease_context,
+    void (*record_json)(void *, const char *, size_t), void *record_context) {
+    if (!transport || !read_live_lease || !record_json) return EINVAL;
+    struct injector *i = calloc(1, sizeof(*i));
+    if (!i) return ENOMEM;
+    *i = (struct injector){.transport=transport, .read_live_lease=read_live_lease,
+        .lease_context=lease_context, .record_json=record_json, .record_context=record_context};
+    pthread_t thread;
+    int error = pthread_create(&thread, NULL, run, i);
+    if (!error) error = pthread_detach(thread);
+    if (error) free(i);
+    return error;
+}

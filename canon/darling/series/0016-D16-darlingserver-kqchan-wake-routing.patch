@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 016/110] D16: darlingserver kqchan wake routing
+
+What: Route a wakeup for an impersonated client thread to the suspended kernel microthread that waits for it.
+
+Why: Without it a kqchan Mach-port read never woke after S2C, its reply never came and libkqueue kept its mutex; main, dispatch and every close() then parked behind kqueue_closed_fd. h84's server.cpp was edited in place with this patch after the h84/o2 builds, so the arm-workqueue series alone does not carry it.
+
+Evidence: lab3 verdict11 sec. 3 (runs 20-30); canon3 c3-1/3/5 (core-v1 without it: close -> kqueue_closed_fd stall, no artwork) vs c3-9..13 (server rebuilt with it); a private note
+Origin: lab 3 (ui-canon2 darling series 0113 = kqchan wake-routing.patch; server.cpp 79d750b2)
+Canon3-Id: D16
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/server.cpp | 32 ++++++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 1e7f7c1..288eb66 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -1,3 +1,5 @@
++#include <unordered_map>
++#include <mutex>
+ /**
+  * This file is part of Darling.
+  *
+@@ -43,6 +45,10 @@
+ 
+ static DarlingServer::Server* sharedInstancePointer = nullptr;
+ 
++
++static std::mutex impersonatedWaitMutex;
++static std::unordered_map<void*, std::weak_ptr<DarlingServer::Thread>> impersonatedWaitOwners;
++
+ struct DTapeHooks {
+ 	static bool dtape_hook_get_file_identity(int fd, dtape_memory_backing_identity_t* identity) {
+ 		struct stat status;
+@@ -59,6 +65,17 @@ struct DTapeHooks {
+ 		if (auto thread = DarlingServer::Thread::currentThread()) {
+ 			if (auto fakeThread = thread->impersonatingThread()) {
+ 				if (thread_context == fakeThread.get()) {
++                    // XNU records the impersonated client's identity in its waitq,
++                    // but the cooperative stack that suspends belongs to this
++                    // kernel microthread. Publish the same routing for wakeup
++                    // before suspend releases the XNU wait interlock.
++                    {
++                        std::lock_guard<std::mutex> lock(impersonatedWaitMutex);
++                        auto existing = impersonatedWaitOwners.find(thread_context);
++                        if (existing != impersonatedWaitOwners.end() && !existing->second.expired())
++                            throw std::runtime_error("Impersonated XNU thread already has a pending wait owner");
++                        impersonatedWaitOwners[thread_context] = thread;
++                    }
+ 					return dtape_hook_thread_suspend(thread.get(), continuationCallback, continuationContext, unlockMe);
+ 				}
+ 			}
+@@ -73,7 +90,20 @@ struct DTapeHooks {
+ 	};
+ 
+ 	static void dtape_hook_thread_resume(void* thread_context) {
+-		static_cast<DarlingServer::Thread*>(thread_context)->resume();
++        std::shared_ptr<DarlingServer::Thread> owner;
++        {
++            std::lock_guard<std::mutex> lock(impersonatedWaitMutex);
++            auto it = impersonatedWaitOwners.find(thread_context);
++            if (it != impersonatedWaitOwners.end()) {
++                owner = it->second.lock();
++                impersonatedWaitOwners.erase(it);
++            }
++        }
++        if (owner) {
++            owner->resume();
++        } else {
++		    static_cast<DarlingServer::Thread*>(thread_context)->resume();
++        }
+ 	};
+ 
+ 	static dtape_task_t* dtape_hook_current_task(void) {

@@ -1,0 +1,315 @@
+"""frostline_ui.py (devx DX-0003): how frostline talks to people and to agents.
+
+Rules (COPY.md has the words):
+  * stdout carries the result. When stdout is not a terminal, or with --json / FROSTLINE_OUTPUT=json, it is exactly
+    one JSON object (the agent contract, unchanged). On a terminal it is a few plain lines.
+  * stderr carries progress. On a terminal: one line per stage, redrawn in place (spinner, bar, rate, time left),
+    then a check mark. Not on a terminal: plain lines, no colour, no carriage returns, at most one every 15 s.
+  * -q prints only the result and errors; -v adds the detail lines; the full log is always written to a file whose
+    path is printed when something goes wrong.
+  * NO_COLOR, TERM=dumb and a non-UTF-8 locale are respected (ASCII marks, no colour).
+"""
+import json
+import os
+import sys
+import threading
+import time
+
+SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+SPIN_ASCII = '-\\|/'
+
+
+def _utf8(stream):
+    enc = (getattr(stream, 'encoding', None) or '').lower().replace('-', '')
+    return enc in ('utf8', 'utf8mb4')
+
+
+def human_bytes(n):
+    n = float(n)
+    for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
+        if abs(n) < 1000 or unit == 'TB':
+            return ('%d %s' % (n, unit)) if unit in ('B', 'KB') else ('%.1f %s' % (n, unit) if n < 100 else '%.0f %s' % (n, unit))
+        n /= 1000.0
+
+
+def byte_pair(done, total):
+    """'3.1 / 8.5 GB': both in the total's unit."""
+    units = (('TB', 1e12), ('GB', 1e9), ('MB', 1e6), ('KB', 1e3))
+    for u, f in units:
+        if total >= f:
+            return '%.1f / %.1f %s' % (done / f, total / f, u)
+    return '%d / %d B' % (done, total)
+
+
+def human_time(s):
+    s = max(0, int(round(s)))
+    if s < 60:
+        return '%d s' % s
+    m, s = divmod(s, 60)
+    if m < 60:
+        return '%dm %02ds' % (m, s)
+    h, m = divmod(m, 60)
+    return '%dh %02dm' % (h, m)
+
+
+class Rate:
+    """Throughput over a sliding window (default 8 s) and the time left at that rate."""
+
+    def __init__(self, window=8.0):
+        self.window, self.samples = window, []
+
+    def add(self, done):
+        now = time.monotonic()
+        self.samples.append((now, done))
+        while len(self.samples) > 2 and now - self.samples[0][0] > self.window:
+            self.samples.pop(0)
+
+    def per_s(self):
+        if len(self.samples) < 2:
+            return None
+        (t0, d0), (t1, d1) = self.samples[0], self.samples[-1]
+        return (d1 - d0) / (t1 - t0) if t1 - t0 >= 0.5 else None
+
+    def left(self, done, total):
+        r = self.per_s()
+        if not r or r <= 0 or total is None:
+            return None
+        return (total - done) / r
+
+
+class UI:
+    def __init__(self, json_out=None, verbose=False, quiet=False, log_path=None, out=None, err=None):
+        self.out, self.err = out or sys.stdout, err or sys.stderr
+        mode = os.environ.get('FROSTLINE_OUTPUT', '').lower()
+        if json_out is None:
+            json_out = mode == 'json' or (mode not in ('human', 'plain') and not self.out.isatty())
+        self.json = bool(json_out)
+        self.live = self.err.isatty() and mode != 'plain' and os.environ.get('TERM') != 'dumb'
+        self.color = self.live and not os.environ.get('NO_COLOR')
+        self.uni = _utf8(self.err)
+        self.verbose, self.quiet = verbose, quiet
+        self.log_path = log_path
+        self._log = None
+        if log_path:
+            os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            self._log = open(log_path, 'a', buffering=1)
+        self.t0 = time.monotonic()
+        self.stage_open = None
+        self.lock = threading.RLock()
+
+    # ------------------------------------------------------------------ primitives
+    def c(self, code, text):
+        return '\033[%sm%s\033[0m' % (code, text) if self.color else text
+
+    def mark(self, kind):
+        u = {'ok': '✓', 'fail': '✗', 'warn': '!', 'dot': '·', 'arrow': '→'}
+        a = {'ok': '+', 'fail': 'x', 'warn': '!', 'dot': '-', 'arrow': '->'}
+        m = (u if self.uni else a)[kind]
+        return self.c({'ok': '32', 'fail': '31', 'warn': '33', 'dot': '2', 'arrow': '36'}[kind], m)
+
+    def log(self, msg):
+        if self._log:
+            self._log.write('%s %7.1f %s\n' % (time.strftime('%H:%M:%S'), time.monotonic() - self.t0, msg))
+
+    def _line(self, text, stream=None):
+        stream = stream or self.err
+        with self.lock:
+            if self.stage_open is not None and self.live:
+                stream.write('\r\033[K')
+            stream.write(text + '\n')
+            stream.flush()
+            if self.stage_open is not None and self.live:
+                self.stage_open._draw(force=True)
+
+    def say(self, text):
+        """A plain human line on stderr (never in JSON mode's stdout)."""
+        self.log(text)
+        if not self.quiet:
+            self._line(text)
+
+    def detail(self, text):
+        self.log('  ' + text)
+        if self.verbose and not self.quiet:
+            self._line('    ' + self.c('2', text))
+
+    def intro(self, text):
+        self.log(text)
+        if not self.quiet and not self.json:
+            self._line(text)
+
+    def stage(self, name, total=None, unit=None):
+        return Stage(self, name, total, unit)
+
+    # ------------------------------------------------------------------ endings
+    def result(self, obj, human=None):
+        """The command's outcome: one JSON object (agents) or the human lines."""
+        self.log('result ' + json.dumps(obj, sort_keys=True, default=str)[:4000])
+        if self.json:
+            self.out.write(json.dumps(obj, ensure_ascii=False, separators=(',', ':'), default=str) + '\n')
+            self.out.flush()
+        elif human:
+            for line in ([human] if isinstance(human, str) else human):
+                self.out.write(line + '\n')
+            self.out.flush()
+
+    def fail(self, what, why=None, next_cmd=None, log=True, obj=None):
+        """what went wrong, why, and the exact next command. Human: on stderr. JSON: in the result object."""
+        self.log('FAIL %s | %s | %s' % (what, why, next_cmd))
+        if self.json:
+            o = dict(obj or {}, ok=False, message=what)
+            if why:
+                o['why'] = why
+            if next_cmd:
+                o['next'] = next_cmd
+            if self.log_path and log:
+                o['log'] = self.log_path
+            self.out.write(json.dumps(o, ensure_ascii=False, separators=(',', ':'), default=str) + '\n')
+            self.out.flush()
+            return
+        lines = ['%s %s' % (self.mark('fail'), self.c('1', what))]
+        if why:
+            lines.append('  ' + why)
+        if next_cmd:
+            lines.append('  %s  %s' % (self.c('2', 'Next:'), self.c('1', next_cmd)))
+        if self.log_path and log:
+            lines.append('  %s  %s' % (self.c('2', 'Log: '), self.log_path))
+        for l in lines:
+            self._line(l)
+
+    def elapsed(self):
+        return time.monotonic() - self.t0
+
+
+class Stage:
+    """One line per stage. Live: redrawn ~8 times a second. Plain: a start line, a progress line at most every 15 s, a
+    done line."""
+
+    def __init__(self, ui, name, total=None, unit=None):
+        self.ui, self.name, self.total, self.unit = ui, name, total, unit
+        self.done_n, self.rate, self.t0 = 0, Rate(), time.monotonic()
+        self.extra = ''
+        self.closed = False
+        self._last_plain = 0.0
+        self._last_draw = 0.0
+        self._spin = 0
+        self._stop = threading.Event()
+        self._t = None
+
+    def __enter__(self):
+        self.ui.log('stage %s start' % self.name)
+        with self.ui.lock:
+            self.ui.stage_open = self
+        if self.ui.quiet:
+            return self
+        if self.ui.live:
+            self._draw(force=True)
+            self._t = threading.Thread(target=self._tick, daemon=True)
+            self._t.start()
+        else:
+            self.ui.err.write('frostline: %s ...\n' % self.name)
+            self.ui.err.flush()
+        return self
+
+    def __exit__(self, et, ev, tb):
+        if not self.closed:
+            if et is None:
+                self.ok()
+            else:
+                self.failed()
+        return False
+
+    def _tick(self):
+        while not self._stop.wait(0.12):
+            self._spin += 1
+            self._draw()
+
+    def _status(self):
+        parts = []
+        if self.total:
+            if self.unit == 'bytes':
+                parts.append(byte_pair(self.done_n, self.total))
+            else:
+                parts.append('%s / %s %s' % ('{:,}'.format(int(self.done_n)), '{:,}'.format(int(self.total)), self.unit or ''))
+            r = self.rate.per_s()
+            if r and self.unit == 'bytes':
+                parts.append('%s/s' % human_bytes(r))
+            left = self.rate.left(self.done_n, self.total)
+            if left is not None and time.monotonic() - self.t0 > 3:
+                parts.append('%s left' % human_time(left))
+        if self.extra:
+            parts.append(self.extra)
+        return '  '.join(parts)
+
+    def _bar(self, width=18):
+        if not self.total:
+            return ''
+        f = max(0.0, min(1.0, self.done_n / float(self.total)))
+        n = int(round(f * width))
+        if self.ui.uni:
+            return self.ui.c('36', '█' * n) + self.ui.c('2', '░' * (width - n))
+        return '[' + '#' * n + '.' * (width - n) + ']'
+
+    def _draw(self, force=False):
+        if self.closed or self.ui.quiet or not self.ui.live:
+            return
+        now = time.monotonic()
+        if not force and now - self._last_draw < 0.1:
+            return
+        self._last_draw = now
+        spin = (SPIN if self.ui.uni else SPIN_ASCII)[self._spin % len(SPIN if self.ui.uni else SPIN_ASCII)]
+        import shutil
+        cols = shutil.get_terminal_size((100, 30)).columns or 100   # honours COLUMNS; a 0-column pty counts as 100
+        status = self._status()
+        bar = self._bar()
+        line = '  %s %-22s %s %s' % (self.ui.c('36', spin), self.name, bar, self.ui.c('2', status) if status else '')
+        with self.ui.lock:
+            self.ui.err.write('\r\033[K' + (line if cols > 60 else ('  %s %s' % (spin, self.name))))
+            self.ui.err.flush()
+
+    def progress(self, done, total=None, extra=None):
+        if total is not None:
+            self.total = total
+        self.done_n = done
+        self.rate.add(done)
+        if extra is not None:
+            self.extra = extra
+        if self.ui.quiet:
+            return
+        if not self.ui.live and time.monotonic() - self._last_plain >= 15:
+            self._last_plain = time.monotonic()
+            st = self._status()
+            if st:
+                self.ui.err.write('frostline: %s  %s\n' % (self.name, st))
+                self.ui.err.flush()
+            self.ui.log('stage %s %s' % (self.name, st))
+
+    def note(self, text):
+        self.ui.detail(text)
+
+    def _close(self, mark, summary):
+        self.closed = True
+        self._stop.set()
+        if self._t:
+            self._t.join(timeout=1)
+        secs = time.monotonic() - self.t0
+        text = summary if summary is not None else human_time(secs)
+        self.ui.log('stage %s %s (%.1f s) %s' % (self.name, mark, secs, text))
+        with self.ui.lock:
+            self.ui.stage_open = None
+            if self.ui.quiet and mark != 'fail':
+                return
+            if self.ui.live:
+                self.ui.err.write('\r\033[K  %s %-22s %s\n' % (self.ui.mark(mark), self.name, self.ui.c('2', text)))
+            else:
+                self.ui.err.write('frostline: %s  %s%s\n' % (self.name, {'ok': 'done', 'fail': 'FAILED', 'warn': 'warning'}[mark],
+                                                              (', ' + text) if text else ''))
+            self.ui.err.flush()
+
+    def ok(self, summary=None):
+        self._close('ok', summary)
+
+    def warn(self, summary=None):
+        self._close('warn', summary)
+
+    def failed(self, summary=None):
+        self._close('fail', summary or '')

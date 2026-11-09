@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 20:29:55 +0000
+Subject: [PATCH 103/110] D106: darlingserver kqchan in order reply push
+ recoverable
+
+What: darlingserver: Mach port kqchan requests run in order (no dropped events); reply-push collisions are recoverable (no terminate).
+
+Why: Lab 4 s17 death chain; the lost notification behind lab 2 C39.
+
+Evidence: lab 3 v33 (lab 4 s17 death chain)
+Origin: lab 3 v33 0220
+Canon3-Id: D106
+Applied: applied with git apply
+---
+ .../internal-include/darlingserver/kqchan.hpp |   9 ++
+ src/external/darlingserver/src/call.cpp       |  33 ++++-
+ src/external/darlingserver/src/kqchan.cpp     | 118 ++++++++++++------
+ src/external/darlingserver/src/thread.cpp     |  43 +++++--
+ 4 files changed, 150 insertions(+), 53 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp b/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
+index a6847a4..4e59f93 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/kqchan.hpp
+@@ -4,6 +4,7 @@
+ #include <memory>
+ #include <optional>
+ #include <deque>
++#include <functional>
+ 
+ #include <darlingserver/monitor.hpp>
+ #include <darlingserver/message.hpp>
+@@ -56,6 +57,14 @@ namespace DarlingServer {
+ 		void _sendNotification();
+ 		void _sendDeferredNotification();
+ 
++		/* lab 3 0220: a kqchan's client requests (Mach port modify/read) run one at a time, in arrival order; notifications
++		 * stay deferred until no request is outstanding. Guarded by _notificationMutex. */
++		std::deque<std::function<void()>> _requestQueue;
++		bool _requestRunning = false;
++		void _enqueueRequest(std::function<void()> job, bool acknowledgesNotification);
++		void _startNextRequest();
++		void _requestFinished();
++
+ 	public:
+ 		virtual ~Kqchan();
+ 
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 34d358b..155d498 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -31,6 +31,21 @@
+ #include <sys/syscall.h>
+ #include <darlingserver/kqchan.hpp>
+ 
++/* lab 3 0220: which of two replies belongs to an interrupted call. A reply's header carries its call number; on a collision
++ * the reply matching the frame's interrupted call is kept and the other dropped (logged), instead of throwing (an uncaught
++ * throw terminated darlingserver, and every RPC of every process then failed with -111). */
++static bool lab3ReplyMatchesCall(DarlingServer::Message& reply, const std::shared_ptr<DarlingServer::Call>& call) {
++	if (!call || reply.data().size() < sizeof(dserver_rpc_replyhdr_t)) {
++		return false;
++	}
++	auto header = reinterpret_cast<const dserver_rpc_replyhdr_t*>(reply.data().data());
++	return static_cast<unsigned int>(header->number) == static_cast<unsigned int>(call->number());
++}
++
++static unsigned int lab3ReplyNumber(DarlingServer::Message& reply) {
++	return reply.data().size() < sizeof(dserver_rpc_replyhdr_t) ? 0u : static_cast<unsigned int>(reinterpret_cast<const dserver_rpc_replyhdr_t*>(reply.data().data())->number);
++}
++
+ static DarlingServer::Log callLog("calls");
+ 
+ DarlingServer::Log DarlingServer::Call::rpcReplyLog("replies");
+@@ -182,12 +197,20 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 				thread->_pendingSavedReply = std::move(replyToSave);
+ 			} else {
+ 				if (thread->_interrupts.empty()) {
+-					throw std::runtime_error("Client tried to push reply outside of interrupt");
+-				}
+-				if (thread->_interrupts.top().savedReply) {
+-					throw std::runtime_error("Client-pushed reply overwriting existing saved reply");
++					// lab 3 0220: no interrupted call for this reply to belong to; drop it (the client's current call gets
++					// its own reply) instead of terminating the server
++					callLog.warning() << *thread << ": dropped a client-pushed reply (number " << lab3ReplyNumber(replyToSave) << ") outside of any interrupt (lab 3 0220)" << callLog.endLog;
++				} else if (thread->_interrupts.top().savedReply) {
++					auto& frame = thread->_interrupts.top();
++					bool newMatches = lab3ReplyMatchesCall(replyToSave, frame.interruptedCall);
++					bool oldMatches = lab3ReplyMatchesCall(*frame.savedReply, frame.interruptedCall);
++					callLog.warning() << *thread << ": client-pushed reply (number " << lab3ReplyNumber(replyToSave) << ") collides with the saved reply (number " << lab3ReplyNumber(*frame.savedReply) << "); keeping the " << ((newMatches && !oldMatches) ? "pushed" : "saved") << " one (lab 3 0220)" << callLog.endLog;
++					if (newMatches && !oldMatches) {
++						frame.savedReply = std::move(replyToSave);
++					}
++				} else {
++					thread->_interrupts.top().savedReply = std::move(replyToSave);
+ 				}
+-				thread->_interrupts.top().savedReply = std::move(replyToSave);
+ 			}
+ 		}
+ 
+diff --git a/src/external/darlingserver/src/kqchan.cpp b/src/external/darlingserver/src/kqchan.cpp
+index 939027a..04b1761 100644
+--- a/src/external/darlingserver/src/kqchan.cpp
++++ b/src/external/darlingserver/src/kqchan.cpp
+@@ -284,6 +284,76 @@ int DarlingServer::Kqchan::MachPort::setup() {
+ 	return fd;
+ };
+ 
++/*
++ * lab 3 0220: in-order Mach port kqchan requests.
++ *
++ * The client (libkqueue evfilt_machport, inside libsystem_kernel) sends a modify or a read request on the knote's channel
++ * and takes the next channel message as the reply. Each request used to run in its own kernel microthread, and each one set
++ * and then cleared the single notification-deferral flag when it finished. With two requests outstanding, replies could
++ * leave in completion order rather than request order, and the first one to finish re-enabled notifications while the
++ * other's reply was still pending, so a notification could overtake it. Either way the client read the wrong message as its
++ * reply and dropped the event ("libkqueue: knote_copyout failed filter=-8 ... (event dropped)"); the port then stopped
++ * draining, its senders timed out and the session ended in a darlingserver abort (MEASURED lab 3 v33 wk33f-ish-1: 64 drops,
++ * then "terminate called", then every RPC -111; lab 4 turn 17: the same on Wikipedia).
++ *
++ * Now requests queue per kqchan and run strictly one after another; deferral is set when a request is queued and cleared,
++ * with the deferred notification sent, only once the queue is empty, all under _notificationMutex.
++ */
++void DarlingServer::Kqchan::_enqueueRequest(std::function<void()> job, bool acknowledgesNotification) {
++	bool start = false;
++	{
++		std::unique_lock lock(_notificationMutex);
++		if (acknowledgesNotification) {
++			kqchanLog.debug() << *this << ": received acknowledgement (implicitly via read) for notification " << _notificationCount++ << "; notifications may now be sent" << kqchanLog.endLog;
++		}
++		_canSendNotification = true;
++		_deferNotification = true;
++		_requestQueue.push_back(std::move(job));
++		if (!_requestRunning) {
++			_requestRunning = true;
++			start = true;
++		}
++	}
++	if (start) {
++		_startNextRequest();
++	}
++};
++
++void DarlingServer::Kqchan::_startNextRequest() {
++	std::function<void()> job;
++	{
++		std::unique_lock lock(_notificationMutex);
++		job = std::move(_requestQueue.front());
++		_requestQueue.pop_front();
++	}
++	auto self = sharedFromRoot();
++	Thread::kernelAsync([self, job = std::move(job)]() {
++		job();
++		self->_requestFinished();
++	});
++};
++
++void DarlingServer::Kqchan::_requestFinished() {
++	std::optional<Message> deferred;
++	{
++		std::unique_lock lock(_notificationMutex);
++		if (!_requestQueue.empty()) {
++			lock.unlock();
++			_startNextRequest();
++			return;
++		}
++		_requestRunning = false;
++		_deferNotification = false;
++		if (_deferredNotification) {
++			deferred = std::move(*_deferredNotification);
++			_deferredNotification = std::nullopt;
++		}
++	}
++	if (deferred) {
++		_outbox.push(std::move(*deferred));   // the outbox has its own lock
++	}
++};
++
+ void DarlingServer::Kqchan::MachPort::_processMessages() {
+ 	while (auto msg = _inbox.pop()) {
+ 		if (msg->data().size() < sizeof(dserver_kqchan_callhdr_t)) {
+@@ -322,14 +392,8 @@ void DarlingServer::Kqchan::MachPort::_processMessages() {
+ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t receiveBufferSize, uint64_t savedFilterFlags, pid_t nstid) {
+ 	kqchanMachPortLog.debug() << *this << ": Received modification request with {receiveBuffer=" << receiveBuffer << ",receiveBufferSize=" << receiveBufferSize << ",savedFilterFlags=" << savedFilterFlags << "}" << kqchanMachPortLog.endLog;
+ 
+-    /* The client drains earlier readiness packets while waiting for this
+-     * acknowledgement. Preserve new notifications behind the reply, then
+-     * re-check the genuine queue; no message is received by a modification. */
+-    {
+-        std::unique_lock lock(_notificationMutex);
+-        _canSendNotification = true;
+-        _deferNotification = true;
+-    }
++    /* The client drains earlier readiness packets while waiting for this acknowledgement. New notifications stay behind the
++     * reply (deferred by _enqueueRequest), then the genuine queue is re-checked; no message is received by a modification. */
+ 
+ 	auto maybeThread = threadRegistry().lookupEntryByNSID(nstid);
+ 
+@@ -340,7 +404,7 @@ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t r
+ 	auto thread = *maybeThread;
+ 
+ 	auto self = shared_from_this();
+-	Thread::kernelAsync([self, thread, receiveBuffer, receiveBufferSize, savedFilterFlags]() {
++	_enqueueRequest([self, thread, receiveBuffer, receiveBufferSize, savedFilterFlags]() {
+ 		kqchanMachPortLog.debug() << *self << ": Handling modification request in microthread" << kqchanMachPortLog.endLog;
+ 
+ 		Thread::currentThread()->impersonate(thread);
+@@ -357,37 +421,14 @@ void DarlingServer::Kqchan::MachPort::_modify(uint64_t receiveBuffer, uint64_t r
+ 		kqchanMachPortLog.debug() << *self << ": Sending modification reply/acknowledgement" << kqchanMachPortLog.endLog;
+ 
+ 		self->_outbox.push(std::move(msg));
+-        self->_sendDeferredNotification();
+-	});
++	}, false);
+ };
+ 
+ void DarlingServer::Kqchan::MachPort::_read(uint64_t defaultBuffer, uint64_t defaultBufferSize, pid_t nstid) {
+ 	kqchanMachPortLog.debug() << *this << ": received read request with {defaultBuffer=" << defaultBuffer << ",defaultBufferSize=" << defaultBufferSize << "}" << kqchanMachPortLog.endLog;
+ 
+-	{
+-		// our peer has acknowledged our notification by asking for the pending messages;
+-		// we can now send a notification again if we receive more data
+-		std::unique_lock lock(_notificationMutex);
+-		kqchanMachPortLog.debug() << *this << ": received acknowledgement (implicitly via read) for notification " << _notificationCount++ << "; notifications may now be sent" << kqchanMachPortLog.endLog;
+-		_canSendNotification = true;
+-
+-		// defer future notifications until we send our reply.
+-		// we do it this way because:
+-		// 1) if we don't defer them and just send them right now,
+-		//    a notification may be sent before we send our reply,
+-		//    leading to out-of-order messages in the channel (which
+-		//    causes an abort on the client side).
+-		// 2) if we instead move the `_canSendNotification` update to after
+-		//    we send the reply, we may miss a notification for an event
+-		//    that occurred right after we generated the reply but before
+-		//    we updated `_canSendNotification`.
+-		// with this approach (notification deferral), channel messages are kept in-order
+-		// and we don't miss any notifications. worst case scenario, we might send
+-		// a duplicate notification for an event that occurred right after this update
+-		// but before we generate the reply; in that case, the client will simply try to read
+-		// the duplicate event but we won't have anything and we'll tell it to drop the event.
+-		_deferNotification = true;
+-	}
++	// our peer has acknowledged our notification by asking for the pending messages: notifications may be sent again, but
++	// they stay deferred until this read's reply (and any request queued behind it) has been sent; see _enqueueRequest.
+ 
+ 	auto maybeThread = threadRegistry().lookupEntryByNSID(nstid);
+ 
+@@ -398,7 +439,7 @@ void DarlingServer::Kqchan::MachPort::_read(uint64_t defaultBuffer, uint64_t def
+ 	auto thread = *maybeThread;
+ 
+ 	auto self = shared_from_this();
+-	Thread::kernelAsync([self, thread, defaultBuffer, defaultBufferSize]() {
++	_enqueueRequest([self, thread, defaultBuffer, defaultBufferSize]() {
+ 		Message msg(sizeof(dserver_kqchan_reply_mach_port_read_t), 0, self->_checkForEventsAsyncFactory());
+ 
+ 		kqchanMachPortLog.debug() << *self << ": handling read request in microthread" << kqchanMachPortLog.endLog;
+@@ -416,10 +457,7 @@ void DarlingServer::Kqchan::MachPort::_read(uint64_t defaultBuffer, uint64_t def
+ 		Thread::currentThread()->impersonate(nullptr);
+ 
+ 		self->_outbox.push(std::move(msg));
+-
+-		// now let's send any deferred notifications we might have
+-		self->_sendDeferredNotification();
+-	});
++	}, true);
+ };
+ 
+ void DarlingServer::Kqchan::MachPort::_notify() {
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index db5bcc2..e25fb79 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -221,6 +221,21 @@ extern "C" void dserver_thread_reap_report(unsigned int scanned, unsigned int de
+ #if defined(__aarch64__)
+ #include <sys/uio.h>
+ #include <elf.h>
++
++/* lab 3 0220: which of two replies belongs to an interrupted call. A reply's header carries its call number; on a collision
++ * the reply matching the frame's interrupted call is kept and the other dropped (logged), instead of throwing (an uncaught
++ * throw terminated darlingserver, and every RPC of every process then failed with -111). */
++static bool lab3ReplyMatchesCall(DarlingServer::Message& reply, const std::shared_ptr<DarlingServer::Call>& call) {
++	if (!call || reply.data().size() < sizeof(dserver_rpc_replyhdr_t)) {
++		return false;
++	}
++	auto header = reinterpret_cast<const dserver_rpc_replyhdr_t*>(reply.data().data());
++	return static_cast<unsigned int>(header->number) == static_cast<unsigned int>(call->number());
++}
++
++static unsigned int lab3ReplyNumber(DarlingServer::Message& reply) {
++	return reply.data().size() < sizeof(dserver_rpc_replyhdr_t) ? 0u : static_cast<unsigned int>(reinterpret_cast<const dserver_rpc_replyhdr_t*>(reply.data().data())->number);
++}
+ #endif
+ 
+ // 64KiB should be enough for us
+@@ -1646,11 +1661,17 @@ void DarlingServer::Thread::pushCallReply(std::shared_ptr<Call> expectedCall, Me
+ 	}
+ 
+ 	if (_interruptedForSignal) {
+-		if (_interrupts.top().savedReply) {
+-			throw std::runtime_error("New reply would overwrite existing saved reply");
++		auto& frame = _interrupts.top();
++		if (frame.savedReply) {
++			bool newMatches = lab3ReplyMatchesCall(reply, frame.interruptedCall);
++			bool oldMatches = lab3ReplyMatchesCall(*frame.savedReply, frame.interruptedCall);
++			threadLog.warning() << *this << ": new reply (number " << lab3ReplyNumber(reply) << ") collides with the saved reply (number " << lab3ReplyNumber(*frame.savedReply) << "); keeping the " << ((newMatches && !oldMatches) ? "new" : "saved") << " one (lab 3 0220)" << threadLog.endLog;
++			if (newMatches && !oldMatches) {
++				frame.savedReply = std::move(reply);
++			}
++		} else {
++			frame.savedReply = std::move(reply);
+ 		}
+-
+-		_interrupts.top().savedReply = std::move(reply);
+ 	} else if (_deferReplyForS2C) {
+ 		_deferredReply = std::move(reply);
+ 	} else if (!_dead) {
+@@ -1806,11 +1827,17 @@ void DarlingServer::Thread::_handleInterruptEnterForCurrentThread() {
+ 		std::unique_lock lock(currentThreadVar->_rwlock);
+ 
+ 		if (currentThreadVar->_pendingSavedReply) {
+-			if (currentThreadVar->_interrupts.top().savedReply) {
+-				throw std::runtime_error("Pending saved reply would overwrite saved reply");
++			auto& frame = currentThreadVar->_interrupts.top();
++			if (frame.savedReply) {
++				bool newMatches = lab3ReplyMatchesCall(*currentThreadVar->_pendingSavedReply, frame.interruptedCall);
++				bool oldMatches = lab3ReplyMatchesCall(*frame.savedReply, frame.interruptedCall);
++				threadLog.warning() << *currentThreadVar << ": pending saved reply (number " << lab3ReplyNumber(*currentThreadVar->_pendingSavedReply) << ") collides with the saved reply (number " << lab3ReplyNumber(*frame.savedReply) << "); keeping the " << ((newMatches && !oldMatches) ? "pending" : "saved") << " one (lab 3 0220)" << threadLog.endLog;
++				if (newMatches && !oldMatches) {
++					frame.savedReply = std::move(*currentThreadVar->_pendingSavedReply);
++				}
++			} else {
++				frame.savedReply = std::move(*currentThreadVar->_pendingSavedReply);
+ 			}
+-
+-			currentThreadVar->_interrupts.top().savedReply = std::move(*currentThreadVar->_pendingSavedReply);
+ 			currentThreadVar->_pendingSavedReply = std::nullopt;
+ 		}
+ 

@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 06:45:30 +0000
+Subject: [PATCH 089/110] D89: darlingserver per call counters diagnostic
+
+What: DIAGNOSTIC: per-(pid, call) RPC counters, on and dumped by touching <prefix>/private/var/run/frostline-dserver-stats.req; one load per call while off.
+
+Why: lab 2 attributed the launch RPC load with it.
+
+Evidence: lab 2 REPORT turn 7 (a private note)
+Origin: lab 2 canon-port C24 (turn 7)
+Canon3-Id: D89
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/call.cpp   |  4 +++
+ src/external/darlingserver/src/server.cpp | 35 +++++++++++++++++++++++
+ 2 files changed, 39 insertions(+)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index b3c91f7..34d358b 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -35,6 +35,8 @@ static DarlingServer::Log callLog("calls");
+ 
+ DarlingServer::Log DarlingServer::Call::rpcReplyLog("replies");
+ 
++extern "C" void dserver_frostline_count_call(int pid, unsigned int number);   // lab 2 C24 (server.cpp)
++
+ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Message&& requestMessage) {
+ 	if (requestMessage.data().size() < sizeof(dserver_rpc_callhdr_t)) {
+ 		throw std::invalid_argument("Message buffer was too small for call header");
+@@ -56,6 +58,8 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			throw std::invalid_argument("Invalid call number");
+ 	}
+ 
++	dserver_frostline_count_call(requestMessage.pid(), header->number);   // lab 2 C24 (diagnostic counters, off by default)
++
+ 	if ((header->number & DSERVER_CALL_UNMANAGED_FLAG) == 0) {
+ 		// now let's lookup (and possibly create) the process and thread making this call
+ 		process = processRegistry().registerIfAbsent(header->pid, [&]() {
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index aaa28e1..0055623 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -662,6 +662,19 @@ DarlingServer::Server::~Server() {
+ 	unlink(_socketPath.c_str());
+ };
+ 
++/* lab 2 C24 (diagnostic): per-(process, call number) RPC counters. Off until the harness creates
++ * <prefix>/private/var/run/frostline-dserver-stats.req; that request turns counting on and every later request dumps the
++ * counters since then to stderr (the run's server.log), one line per (pid, call). Only the epoll thread decodes calls
++ * and dumps, so the table needs no lock. Cost while off: one load per call. */
++#include <unordered_map>
++static bool frostlineCallStatsOn = false;
++static std::unordered_map<unsigned long long, unsigned long long> frostlineCallStats;
++extern "C" void dserver_frostline_count_call(int pid, unsigned int number) {
++	if (frostlineCallStatsOn) {
++		frostlineCallStats[((unsigned long long)(unsigned int)pid << 32) | number]++;
++	}
++}
++
+ void DarlingServer::Server::start() {
+ 	Thread::interruptDisable();
+ 	dtape_init(&DTapeHooks::dtape_hooks);
+@@ -743,6 +756,28 @@ void DarlingServer::Server::start() {
+ 			}
+ 		}
+ 
++		// lab 2 C24: per-call counters (see dserver_frostline_count_call)
++		{
++			static struct timespec lastCheck = {0, 0};
++			struct timespec now;
++			if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec != lastCheck.tv_sec) {
++				lastCheck = now;
++				static const std::string request = _prefix + "/private/var/run/frostline-dserver-stats.req";
++				if (access(request.c_str(), F_OK) == 0 && unlink(request.c_str()) == 0) {
++					unsigned long long mono = (unsigned long long)now.tv_sec * 1000000ull + (unsigned long long)now.tv_nsec / 1000ull;
++					if (!frostlineCallStatsOn) {
++						frostlineCallStatsOn = true;
++						dprintf(2, "darlingserver: call-stats-on mono_us=%llu\n", mono);
++					} else {
++						for (const auto& [key, n]: frostlineCallStats) {
++							dprintf(2, "darlingserver: call-stats pid=%u call=%u n=%llu\n", (unsigned)(key >> 32), (unsigned)(key & 0xffffffffu), n);
++						}
++						dprintf(2, "darlingserver: call-stats-end entries=%zu mono_us=%llu\n", frostlineCallStats.size(), mono);
++					}
++				}
++			}
++		}
++
+ 		struct epoll_event events[16];
+ 		int ret = epoll_wait(_epollFD, events, 16, 1000);
+ 

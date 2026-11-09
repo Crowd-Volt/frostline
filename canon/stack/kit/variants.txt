@@ -1,0 +1,24 @@
+# canon4.11: the variant sets a user can select by default (frostline up --variant/--appearance/--status-bar-941, MCP up).
+# build.sh --record-prebuilt records each one; make_kit411.py refuses a store that misses one.
+default
+swkbd
+uisdark
+uislight
+sb941
+diagverbs
+# notifyd: canon4.11 probe launch stalls after observer-installed (opt-in diagnostic, not documented)
+keepserver
+nokbhost
+noappgroup
+nol3v27
+nol3v25
+norbstub
+nopace
+pace120
+# canon4.12 r10: the WebKit bridge (default-on for apps that link WebKit.framework): its compile/link are prebuilt
+webkit
+# canon4.13: opt-in hosted services (lab 2 C22..C48): their compile steps (ls-register, xpc-service-role) are prebuilt
+services
+# lab 3 0232: frostline test (logic: the xctest agent; hosted: a test host app). Recorded by build.sh --record-xct, not `up` variants
+xct.logic
+xct.hosted

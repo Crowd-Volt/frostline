@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 022/110] D22: xnu emulation workloop native notes 256
+
+What: A workloop's native kqueue registrations live in a 256-entry array (was 32 inline entries), allocated at the workloop's first native change and never moved; the array is freed when the workloop record is released.
+
+Why: The app's networking workloop registers one read source per socket; past 32 every new socket read source got ENOSPC and never fired. XNU has no per-workloop bound. 256 is a raised bound, not a fix for the growth.
+
+Evidence: lab3 verdict12 STATE.md finding 5: run 48 refused 46 EV_ADD EVFILT_READ socket read sources with ENOSPC ("no space") on the networking workloop; the app held 120 TCP sockets, 105 ESTAB to Metro (run 51). With 0118, runs 50/52 still reach 256 by about 270 s (lab 3 0119, in progress, is not in canon3)
+Origin: lab 3 (ui-canon2 darling series 0118, verdict12 handoff new-series/0118.patch sha256 745ec742; core-sbx23)
+Canon3-Id: D22
+Applied: applied with git apply; lab 3 generated 0118 on top of 0117; canon3 applies it before D23 (0117), which touches other hunks of kevent_qos.c (hunks 4-9 land 16-18 lines earlier without 0117)
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 27 ++++++++++++-------
+ 1 file changed, 18 insertions(+), 9 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index e26a95e..351bf23 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -229,6 +229,11 @@ extern int darling_kqueue_event_metadata(const struct kevent64_s *,uint64_t[2])
+  * its later touches; a Mach-port record is matched against it, because an XNU
+  * touch (filt_machporttouch) keeps a pending activation while knote_drop
+  * dequeues it. */
++/* Native registrations per workloop. XNU has no per-workloop bound; 32 inline entries filled up on the app's
++ * networking workloop (every later socket read source got ENOSPC and never fired). The array is allocated at the
++ * workloop's first native change and never moved: a record with a native kqueue is never released, so readers
++ * under either wl_lock or native_gate see the same storage for the record's life. */
++#define WL_NATIVE_NOTES 256
+ struct wl_native_note {
+     int used;
+     uint64_t ident,udata;
+@@ -249,7 +254,7 @@ struct wl_record {
+     int request_ready,request_started;
+     os_unfair_lock native_gate;
+     unsigned char *native_data;
+-    struct wl_native_note native_notes[32];
++    struct wl_native_note *native_notes; /* WL_NATIVE_NOTES entries from the first native change; stable */
+ };
+ static struct wl_record workloops[WL_LIMIT];
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+@@ -532,7 +537,7 @@ static void wl_release_if_unused(struct wl_record *w) {
+     if(w->present || w->pending || w->active || w->owner || w->delivery || w->request_started || w->native_created)return;
+     for(int i=0;i<WL_SYNC_LIMIT;i++)if(wl_sync_notes[i].used && wl_sync_notes[i].id==w->id)return;
+     for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==w->id)return;
+-    *w=(struct wl_record){0};wl_released++;
++    free(w->native_notes);*w=(struct wl_record){0};wl_released++;
+ }
+ static void wl_release_id_if_unused(uint64_t id) {
+     struct wl_record *w=wl_find(id);
+@@ -607,7 +612,7 @@ static int wl_claim_events(struct wl_record *w,struct kevent_qos_s *events,
+         if(generations && (events[i].filter==EVFILT_TIMER || events[i].filter==EVFILT_READ ||
+            events[i].filter==EVFILT_WRITE)) {
+             valid=0;
+-            for(int j=0;j<32;j++)
++            for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
+                 if(w->native_notes[j].used && !w->native_notes[j].closed &&
+                    w->native_notes[j].generation==generations[i]) {valid=1;break;}
+             if(!valid) {
+@@ -620,13 +625,13 @@ static int wl_claim_events(struct wl_record *w,struct kevent_qos_s *events,
+                         __simple_fprintf(2,"darling: superseded-fd-record-dropped ident=%llx filter=%d generation=%llx\n",
+                             (unsigned long long)events[i].ident,events[i].filter,(unsigned long long)generations[i]);
+                 }
+-                for(int j=0;j<32;j++)
++                for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
+                     if(w->native_notes[j].pending_generation==generations[i])
+                         w->native_notes[j].pending_generation=0;
+             }
+         } else if(generations && events[i].filter==EVFILT_MACHPORT) {
+             valid=0;
+-            for(int j=0;j<32;j++)
++            for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
+                 if(w->native_notes[j].used && w->native_notes[j].filter==EVFILT_MACHPORT &&
+                    w->native_notes[j].identity==generations[i]) {valid=1;break;}
+             if(!valid) {
+@@ -654,7 +659,7 @@ static void wl_commit_events(struct wl_record *w,const struct kevent_qos_s *even
+     if(!generations)return;
+     for(int i=0;i<n;i++) {
+         if(events[i].filter!=EVFILT_TIMER)continue;
+-        for(int j=0;j<32;j++)
++        for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
+             if(w->native_notes[j].pending_generation==generations[i])
+                 w->native_notes[j].pending_generation=0;
+     }
+@@ -718,7 +723,7 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+     for(int i=0;i<n;i++) {
+         from64(&raw[i],&events[i]);int found=0;
+         if(generations)generations[i]=0;
+-        for(int j=0;j<32;j++)if(w->native_notes[j].used && w->native_notes[j].ident==raw[i].ident && w->native_notes[j].filter==raw[i].filter && w->native_notes[j].udata==raw[i].udata) {
++        for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)if(w->native_notes[j].used && w->native_notes[j].ident==raw[i].ident && w->native_notes[j].filter==raw[i].filter && w->native_notes[j].udata==raw[i].udata) {
+             events[i].qos=w->native_notes[j].qos;
+             /* Capture the registration generation with the real record while
+              * the shared native gate still excludes concurrent changes, and
+@@ -809,7 +814,7 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+         struct wl_record *w=&workloops[i];
+         if(!w->used || !w->native_created)continue;
+         int closed=0;
+-        for(int j=0;j<32;j++) {
++        for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++) {
+             struct wl_native_note *n=&w->native_notes[j];
+             if(!n->used || n->closed || n->ident!=(uint64_t)fd || n->generation>before ||
+                (n->filter!=EVFILT_READ && n->filter!=EVFILT_WRITE))continue;
+@@ -904,8 +909,12 @@ static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+         for(int i=0;i<WL_LIMIT;i++)if(!workloops[i].used) {w=&workloops[i];w->used=1;w->id=id;break;}
+         if(!w)return ENOSPC;
+     }
++    if(!w->native_notes) {
++        w->native_notes=calloc(WL_NATIVE_NOTES,sizeof(struct wl_native_note));
++        if(!w->native_notes)return ENOMEM;
++    }
+     int slot=-1,empty=-1;
+-    for(int i=0;i<32;i++) {
++    for(int i=0;i<WL_NATIVE_NOTES;i++) {
+         if((!w->native_notes[i].used || w->native_notes[i].closed) && empty<0)empty=i;
+         if(w->native_notes[i].used && w->native_notes[i].ident==e->ident && w->native_notes[i].filter==e->filter)slot=i;
+     }

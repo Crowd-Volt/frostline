@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 04:55:53 +0000
+Subject: [PATCH 068/110] D68: vchroot host path symlinks after the exit path
+
+What: vchroot_userspace.c clears unknown_component when the walk enters /Volumes/SystemRoot.
+
+Why: a host-path symlink resolved after the exit path kept the unknown-component state and failed lookups in a prefix without /Volumes.
+
+Evidence: lab 4 turn 10: Ice Cubes and NetNewsWire CoreGlyphs bundle traps gone (libsystem_kernel rebuilt; the emulation_dyld copy compile-checked only, as every canon core)
+Origin: lab 4 L4-0068
+Canon3-Id: D68
+Applied: applied with git apply
+---
+ .../emulation/src/linux_premigration/vchroot_userspace.c    | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+index 2b72ad9..8f5c7d1 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -453,6 +453,12 @@ ignore_symlink:
+ 						ctxt->current_path_len = 0;
+ 						ctxt->current_root = "";
+ 						ctxt->current_root_len = 0;
++						// lab 4 L4-0068: what follows is a fresh walk of a host path. A prefix without a Volumes
++						// directory made the case-insensitive lookup of the virtual exit path mark it unknown, and
++						// that disabled symlink resolution for the whole host path: an absolute /Volumes/SystemRoot
++						// link reached from a /Volumes/SystemRoot path (a cached image's rooted path, the CoreGlyphs
++						// bundle) was left to Linux, where it dangles. The exit path itself is never a real component.
++						ctxt->unknown_component = false;
+ 					}
+ 				}
+ 			}

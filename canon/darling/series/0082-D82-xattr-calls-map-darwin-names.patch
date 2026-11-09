@@ -1,0 +1,425 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 01:28:50 +0000
+Subject: [PATCH 082/110] D82: xattr calls map darwin names
+
+What: every xattr call maps Darwin attribute names onto the Linux user. namespace and back.
+
+Why: xattr reads and writes of Darwin names failed on Linux.
+
+Evidence: lab 3 verdict32 (apps/wave1/XCTEST-RESULTS.md); a private note
+Origin: lab 3 verdict32 0212
+Canon3-Id: D82
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/xattr/fgetxattr.c    | 17 ++--
+ .../xnu_syscall/bsd/impl/xattr/flistxattr.c   | 22 +++--
+ .../xnu_syscall/bsd/impl/xattr/fremovexattr.c | 15 ++--
+ .../xnu_syscall/bsd/impl/xattr/fsetxattr.c    | 15 ++--
+ .../src/xnu_syscall/bsd/impl/xattr/getxattr.c | 13 +--
+ .../xnu_syscall/bsd/impl/xattr/listxattr.c    | 21 +++--
+ .../xnu_syscall/bsd/impl/xattr/removexattr.c  | 24 +++--
+ .../src/xnu_syscall/bsd/impl/xattr/setxattr.c | 24 ++---
+ .../xnu_syscall/bsd/impl/xattr/xattr_linux.h  | 89 +++++++++++++++++++
+ 9 files changed, 171 insertions(+), 69 deletions(-)
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/xattr_linux.h
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetxattr.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetxattr.c
+index 6dca738..a1b1d6b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetxattr.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetxattr.c
+@@ -6,18 +6,19 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
++#include "xattr_linux.h"   // lab 3 0212
++
+ long sys_fgetxattr(int fd, const char* name, char* value,
+ 		unsigned long size, unsigned int pos, int options)
+ {
+-	int ret;
+-	
++	char lname[XL_NAME_MAX];
++	long ret;
++
+ 	if (pos != 0)
+ 		return -ERANGE;
++	if ((ret = xl_name(name, lname)) < 0)
++		return ret;
+ 
+-	ret = LINUX_SYSCALL(__NR_fgetxattr, fd, name, value, size);
+-
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
+-
+-	return ret;
++	ret = LINUX_SYSCALL(__NR_fgetxattr, fd, lname, value, size);
++	return ret < 0 ? xl_err(ret) : ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/flistxattr.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/flistxattr.c
+index e3c303a..02830c2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/flistxattr.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/flistxattr.c
+@@ -19,6 +19,15 @@
+ #	define MAXPATHLEN 1024
+ #endif
+ 
++#include "xattr_linux.h"   // lab 3 0212
++
++struct xl_fd_ctx { int fd; const char* path; };
++static long xl_fd_get(void* c, char* buf, unsigned long size)
++{
++	struct xl_fd_ctx* x = c;
++	return x->path ? LINUX_SYSCALL(__NR_llistxattr, x->path, buf, size) : LINUX_SYSCALL(__NR_flistxattr, x->fd, buf, size);
++}
++
+ long sys_flistxattr(int fd, char* namebuf, unsigned long size, int options)
+ {
+ 	int ret;
+@@ -28,11 +37,12 @@ long sys_flistxattr(int fd, char* namebuf, unsigned long size, int options)
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
++	char path[4096] = {0};
++	struct xl_fd_ctx x = { fd, 0 };
+ 	if (S_ISLNK(st.st_mode)) {
+ 		// for links, we need to use `llistxattr`
+ 		// so translate the fd to a Linux path
+ 		char buf[64] = {0};
+-		char path[4096] = {0};
+ 		__simple_sprintf(buf, "/proc/self/fd/%d", fd);
+ 		#if defined(__NR_readlink)
+ 			ret = LINUX_SYSCALL(__NR_readlink, buf, path, sizeof(path) - 1);
+@@ -42,13 +52,7 @@ long sys_flistxattr(int fd, char* namebuf, unsigned long size, int options)
+ 		if (ret < 0)
+ 			return errno_linux_to_bsd(ret);
+ 		path[ret] = '\0';
+-		ret = LINUX_SYSCALL(__NR_llistxattr, path, namebuf, size);
+-	} else {
+-		ret = LINUX_SYSCALL(__NR_flistxattr, fd, namebuf, size);
++		x.path = path;
+ 	}
+-
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
+-
+-	return ret;
++	return xl_list(xl_fd_get, &x, namebuf, size);   // lab 3 0212: Darwin names only
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fremovexattr.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fremovexattr.c
+index adaff44..1f84761 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fremovexattr.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fremovexattr.c
+@@ -4,14 +4,15 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
++#include "xattr_linux.h"   // lab 3 0212
++
+ long sys_fremovexattr(int fd, const char* name, int options)
+ {
+-	int ret;
+-
+-	ret = LINUX_SYSCALL(__NR_fremovexattr, fd, name);
+-
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
++	char lname[XL_NAME_MAX];
++	long ret;
+ 
+-	return ret;
++	if ((ret = xl_name(name, lname)) < 0)
++		return ret;
++	ret = LINUX_SYSCALL(__NR_fremovexattr, fd, lname);
++	return ret < 0 ? xl_err(ret) : 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fsetxattr.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fsetxattr.c
+index 9aaef2c..b3e460e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fsetxattr.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fsetxattr.c
+@@ -6,18 +6,19 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
++#include "xattr_linux.h"   // lab 3 0212
++
+ long sys_fsetxattr(int fd, const char* name, const void* value,
+ 		unsigned long size, unsigned int pos, int options)
+ {
+-	int ret;
++	char lname[XL_NAME_MAX];
++	long ret;
+ 
+ 	if (pos != 0)
+ 		return -ERANGE;
++	if ((ret = xl_name(name, lname)) < 0)
++		return ret;
+ 
+-	ret = LINUX_SYSCALL(__NR_fsetxattr, fd, name, value, size);
+-
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
+-
+-	return ret;
++	ret = LINUX_SYSCALL(__NR_fsetxattr, fd, lname, value, size, xl_flags(options));   // lab 3 0212: flags were missing
++	return ret < 0 ? xl_err(ret) : 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getxattr.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getxattr.c
+index daca861..cef0dab 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getxattr.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getxattr.c
+@@ -11,13 +11,18 @@ extern char* strcpy(char* dst, const char* src);
+ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
++#include "xattr_linux.h"   // lab 3 0212
++
+ long sys_getxattr(const char* path, const char* name, char* value,
+ 		unsigned long size, unsigned int pos, int options)
+ {
+ 	int ret;
++	char lname[XL_NAME_MAX];
+ 
+ 	if (pos != 0)
+ 		return -ERANGE;
++	if ((ret = xl_name(name, lname)) < 0)
++		return ret;
+ 
+ 	struct vchroot_expand_args vc;
+ 	vc.flags = (options & XATTR_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
+@@ -29,10 +34,6 @@ long sys_getxattr(const char* path, const char* name, char* value,
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+-	ret = LINUX_SYSCALL(__NR_getxattr, vc.path, name, value, size);
+-
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
+-
+-	return 0;
++	long r = LINUX_SYSCALL((options & XATTR_NOFOLLOW) ? __NR_lgetxattr : __NR_getxattr, vc.path, lname, value, size);
++	return r < 0 ? xl_err(r) : r;   // lab 3 0212: the value's size (was 0)
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/listxattr.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/listxattr.c
+index f4740ec..98c751f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/listxattr.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/listxattr.c
+@@ -8,6 +8,15 @@
+ 
+ #define XATTR_NOFOLLOW	1
+ 
++#include "xattr_linux.h"   // lab 3 0212
++
++struct xl_path_ctx { const char* path; int nofollow; };
++static long xl_path_get(void* c, char* buf, unsigned long size)
++{
++	struct xl_path_ctx* x = c;
++	return LINUX_SYSCALL(x->nofollow ? __NR_llistxattr : __NR_listxattr, x->path, buf, size);
++}
++
+ long sys_listxattr(const char* path, char* namebuf, unsigned long size, int options)
+ {
+ 	int ret;
+@@ -22,13 +31,7 @@ long sys_listxattr(const char* path, char* namebuf, unsigned long size, int opti
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+-	if (options & XATTR_NOFOLLOW)
+-		ret = LINUX_SYSCALL(__NR_llistxattr, path, namebuf, size);
+-	else
+-		ret = LINUX_SYSCALL(__NR_listxattr, path, namebuf, size);
+-
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
+-
+-	return ret;
++	// lab 3 0212: the expanded path (the guest path was passed before), Darwin names only
++	struct xl_path_ctx x = { vc.path, (options & XATTR_NOFOLLOW) != 0 };
++	return xl_list(xl_path_get, &x, namebuf, size);
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c
+index 628a4f7..a84a985 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c
+@@ -3,20 +3,30 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/linux_premigration/vchroot_expand.h>
++#include <darling/emulation/common/bsdthread/per_thread_wd.h>
+ 
+ #define XATTR_NOFOLLOW	1
+ 
++#include "xattr_linux.h"   // lab 3 0212
++
+ long sys_removexattr(const char* path, const char* name, int options)
+ {
+-	int ret;
+-
+-	if (options & XATTR_NOFOLLOW)
+-		ret = LINUX_SYSCALL(__NR_lremovexattr, path, name);
+-	else
+-		ret = LINUX_SYSCALL(__NR_removexattr, path, name);
++	char lname[XL_NAME_MAX];
++	struct vchroot_expand_args vc;
++	long ret;
+ 
++	if (!path)
++		return -14; /* EFAULT */
++	if ((ret = xl_name(name, lname)) < 0)
++		return ret;
++	vc.flags = (options & XATTR_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;   // lab 3 0212: the path was never expanded
++	vc.dfd = get_perthread_wd();
++	__builtin_strcpy(vc.path, path);
++	ret = vchroot_expand(&vc);
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+-	return ret;
++	ret = LINUX_SYSCALL((options & XATTR_NOFOLLOW) ? __NR_lremovexattr : __NR_removexattr, vc.path, lname);
++	return ret < 0 ? xl_err(ret) : 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c
+index 09ad54b..18bf58b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c
+@@ -10,22 +10,21 @@
+ 
+ #define XATTR_NOFOLLOW 1
+ 
++#include "xattr_linux.h"   // lab 3 0212
++
+ long sys_setxattr(const char* path, const char* name, const void* value,
+ 		unsigned long size, unsigned int pos, int options)
+ {
+ 	int ret;
+ 	struct vchroot_expand_args vc;
+-	char linux_name[256];
++	char linux_name[XL_NAME_MAX];
+ 
+-	if (!path || !name)
++	if (!path)
+ 		return -EFAULT;
+ 	if (pos != 0)
+ 		return -ERANGE;
+-	__SIZE_TYPE__ name_length = __builtin_strlen(name);
+-	if (name_length > sizeof(linux_name) - 6)
+-		return -ERANGE;
+-	__builtin_memcpy(linux_name, "user.", 5);
+-	__builtin_memcpy(linux_name + 5, name, name_length + 1);
++	if ((ret = xl_name(name, linux_name)) < 0)
++		return ret;
+ 
+ 	vc.flags = (options & XATTR_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
+ 	vc.dfd = get_perthread_wd();
+@@ -34,13 +33,6 @@ long sys_setxattr(const char* path, const char* name, const void* value,
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+-	if (options & XATTR_NOFOLLOW)
+-		ret = LINUX_SYSCALL(__NR_lsetxattr, vc.path, linux_name, value, size, 0);
+-	else
+-		ret = LINUX_SYSCALL(__NR_setxattr, vc.path, linux_name, value, size, 0);
+-
+-	if (ret < 0)
+-		return errno_linux_to_bsd(ret);
+-
+-	return ret;
++	long r = LINUX_SYSCALL((options & XATTR_NOFOLLOW) ? __NR_lsetxattr : __NR_setxattr, vc.path, linux_name, value, size, xl_flags(options));
++	return r < 0 ? xl_err(r) : 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/xattr_linux.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/xattr_linux.h
+new file mode 100644
+index 0000000..1f2fab3
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/xattr_linux.h
+@@ -0,0 +1,89 @@
++// lab 3 0212: one Darwin <-> Linux mapping for every extended-attribute call.
++// Darwin attribute names have no namespace; Linux needs one. Every Darwin name N is the Linux "user.N" (setxattr already did
++// this; getxattr/fgetxattr/fsetxattr/removexattr/fremovexattr used N as is, so Linux refused it with EOPNOTSUPP or looked up
++// another name, and listxattr returned Linux names). listxattr returns exactly the "user." names, without the prefix, so the
++// mapping round-trips. Darwin XATTR_CREATE/XATTR_REPLACE become the Linux flags; Linux ENODATA (absent attribute) is Darwin
++// ENOATTR and EOPNOTSUPP is ENOTSUP; getxattr returns the value's size (it returned 0). MEASURED before (lab 3 v32 p32 l3-721):
++// set 0, get EOPNOTSUPP/ENODATA, list -1; NSURLIsExcludedFromBackupKey (com.apple.metadata:com_apple_backup_excludeItem)
++// never read back (CompatProbe fs.resource-values).
++#ifndef FROSTLINE_XATTR_LINUX_H
++#define FROSTLINE_XATTR_LINUX_H
++
++#define XL_NOFOLLOW 0x0001
++#define XL_CREATE   0x0002
++#define XL_REPLACE  0x0004
++#define XL_ENOATTR  93
++#define XL_ENOTSUP  45
++#define XL_NAME_MAX 256
++
++static inline long xl_name(const char* name, char out[XL_NAME_MAX])
++{
++	if (!name)
++		return -14; /* EFAULT */
++	unsigned long n = 0;
++	while (name[n]) n++;
++	if (n == 0)
++		return -22; /* EINVAL */
++	if (n + 6 > XL_NAME_MAX)
++		return -63; /* ENAMETOOLONG */
++	out[0] = 'u'; out[1] = 's'; out[2] = 'e'; out[3] = 'r'; out[4] = '.';
++	for (unsigned long i = 0; i <= n; i++) out[5 + i] = name[i];
++	return 0;
++}
++
++static inline int xl_flags(int options)
++{
++	return ((options & XL_CREATE) ? 1 : 0) | ((options & XL_REPLACE) ? 2 : 0);
++}
++
++static inline long xl_err(long linux_ret)
++{
++	if (linux_ret == -61) /* Linux ENODATA */
++		return -XL_ENOATTR;
++	if (linux_ret == -95) /* Linux EOPNOTSUPP */
++		return -XL_ENOTSUP;
++	return errno_linux_to_bsd(linux_ret);
++}
++
++/* Linux name list -> Darwin name list ("user." entries only, prefix dropped). out NULL or size 0: the size needed. */
++static inline long xl_filter(const char* in, long inlen, char* out, unsigned long size)
++{
++	long need = 0;
++	for (long i = 0; i < inlen; ) {
++		long j = i;
++		while (j < inlen && in[j]) j++;
++		long len = j - i;
++		if (len > 5 && in[i] == 'u' && in[i + 1] == 's' && in[i + 2] == 'e' && in[i + 3] == 'r' && in[i + 4] == '.') {
++			if (out && size) {
++				if ((unsigned long)(need + len - 5 + 1) > size)
++					return -34; /* ERANGE */
++				for (long k = 0; k < len - 5; k++) out[need + k] = in[i + 5 + k];
++				out[need + len - 5] = 0;
++			}
++			need += len - 5 + 1;
++		}
++		i = j + 1;
++	}
++	return need;
++}
++
++/* list with `get` (a Linux *listxattr on one object): fetch the whole Linux list into a private mapping, then filter */
++static inline long xl_list(long (*get)(void* ctx, char* buf, unsigned long size), void* ctx, char* out, unsigned long size)
++{
++	long total = get(ctx, 0, 0);
++	if (total < 0)
++		return xl_err(total);
++	if (total == 0)
++		return 0;
++	if (total > (1 << 20))
++		return -7; /* E2BIG */
++	long map = LINUX_SYSCALL6(__NR_mmap, 0, total + 1, 3 /*PROT_READ|PROT_WRITE*/, 0x22 /*MAP_PRIVATE|MAP_ANONYMOUS*/, -1, 0);
++	if (map < 0 && map > -4096)
++		return errno_linux_to_bsd(map);
++	long got = get(ctx, (char*)map, total);
++	long ret = got < 0 ? xl_err(got) : xl_filter((const char*)map, got, out, size);
++	LINUX_SYSCALL(__NR_munmap, map, total + 1);
++	return ret;
++}
++
++#endif

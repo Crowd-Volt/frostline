@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 024/110] D24: xnu emulation workloop drop note after enoent
+ delete
+
+What: When the backend refuses EV_DELETE of a workloop native registration with ENOENT (and no pending cancel explains it), retry a plain EV_DELETE (keeping EV_UDATA_SPECIFIC) and then clear the shim's note record either way; a dropped record that had a pending event or was a Mach-port note notifies the workloop as superseded. Returns 0 if the plain delete removed a knote, else ENOENT.
+
+Why: XNU has no registration left after a refused delete; the shim kept its record, which held one of the 256 note slots for ever and leaked toward the D22 bound.
+
+Evidence: lab3 verdict12/13 STATE.md finding 5: ENOENT deletes (flags 0x186 = DELETE|ENABLE|DISPATCH|UDATA_SPECIFIC) mean the backend knote is already gone (libkqueue kqueue_closed_fd runs after the Linux close, >= 1,024 per run); the shim kept the record, so the slot stayed taken. lab 3 run 57 (core-sbx27 = 0116-0119 + canon3 D10/D18/D19/D20, Metro front): note high-water < 32
+Origin: lab 3 (ui-canon2 darling series 0119, verdict13 handoff new-series/0119.patch sha256 1e1559bc; core-sbx24/25, in core-sbx26/27)
+Canon3-Id: D24
+Applied: applied with git apply; same file as D22/D23 (kevent_qos.c), different function (wl_native_change ENOENT paths)
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index dcfd3a8..6a10bba 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -870,6 +870,24 @@ static void wl_notify_superseded(struct wl_record *w) {
+  * error into a readiness event. Every successful mutation stamps an
+  * out-of-band generation so a captured record can later be matched against the
+  * exact registration that produced it. */
++/* Call with wl_lock (and the native gate) held: the backend refused EV_DELETE of this registration with
++ * ENOENT. Its flags may carry more than the delete (libdispatch sends DELETE|ENABLE|DISPATCH|UDATA_SPECIFIC);
++ * try a plain delete so a knote that still exists is removed, then drop the shim's record either way: XNU
++ * has no registration left after this call, and a kept record holds a slot for ever. */
++static uint64_t wl_native_enoent_deletes[2];
++static int wl_native_delete_after_enoent(struct wl_record *w,int slot,const struct kevent64_s *in) {
++    struct kevent64_s plain=*in,out;struct timespec zero={0,0};
++    plain.flags=EV_DELETE|(in->flags&EV_UDATA_SPECIFIC);
++    long ret=sys_kevent64(w->native_kq,&plain,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
++    int removed=(ret==0) || (ret==1 && (out.flags&EV_ERROR) && out.data==0);
++    int had_pending=w->native_notes[slot].pending_generation!=0;
++    int16_t filter=w->native_notes[slot].filter;
++    w->native_notes[slot]=(struct wl_native_note){0};
++    if(had_pending || filter==EVFILT_MACHPORT)wl_notify_superseded(w);
++    uint64_t n=++wl_native_enoent_deletes[removed];
++    (void)n;
++    return removed?0:ENOENT;
++}
+ static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+         EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
+@@ -985,6 +1003,7 @@ static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+         if((e->flags&EV_DELETE) && -ret==ENOENT && wl_pending_cancel(w,slot)) {
+             wl_notify_superseded(w);return 0;
+         }
++        if((e->flags&EV_DELETE) && -ret==ENOENT && slot>=0)return wl_native_delete_after_enoent(w,slot,&in);
+         return -ret;
+     }
+     if(ret && (!(out.flags&EV_ERROR) || out.ident!=in.ident || out.filter!=in.filter))return EIO;
+@@ -992,6 +1011,7 @@ static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+         if((e->flags&EV_DELETE) && (int64_t)out.data==ENOENT && wl_pending_cancel(w,slot)) {
+             wl_notify_superseded(w);return 0;
+         }
++        if((e->flags&EV_DELETE) && (int64_t)out.data==ENOENT && slot>=0)return wl_native_delete_after_enoent(w,slot,&in);
+         return (int)out.data;
+     }
+     if(e->flags&EV_DELETE) {

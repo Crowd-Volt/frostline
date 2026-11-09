@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 08:05:16 +0000
+Subject: [PATCH 055/110] D55: emulation fcntl darwin ofd record locks
+
+What: fcntl translates the Darwin OFD record-lock commands (F_OFD_SETLK/SETLKW/GETLK and the timeout forms) to Linux OFD locks (36/37/38).
+
+Why: Apple libsqlite3 selects its locking style with F_OFD_GETLK; Darling answered EINVAL, so SQLite fell back to dot-file locking (no inode record: NULL pInode crash) or failed with SQLITE_IOERR_LOCK.
+
+Evidence: lab 3 verdict25 gap 2 (SQLite NULL pInode / SQLITE_IOERR_LOCK 3850); verdict26 l3-352 OFD trace (no contention), l3-358/359/370 DemoApp with 0185
+Origin: lab 3 verdict25 0178 (cleared by verdict26)
+Canon3-Id: D55
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/fcntl/fcntl.c    | 121 ++++++++++++++++++
+ 1 file changed, 121 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+index 7cf7e92..bfd10dd 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+@@ -137,6 +137,119 @@ __attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) {
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
+ 
++/* lab 3 verdict25: the Darwin record-lock commands Darling did not translate. Apple's libsqlite3 (23F77) probes
++ * F_OFD_GETLK (92) in autolockIoFinderImpl and falls back to F_GETLK only on ENOTSUP/ENOTTY; everything else
++ * selects dot-file locking, whose unixFile has no inode record (pInode NULL -> SIGSEGV in
++ * unixInvalidateSupportFiles under CFNetwork). Its posix style locks with F_OFD_SETLK/F_OFD_SETLKWTIMEOUT
++ * (EINVAL here -> SQLITE_IOERR_LOCK). Linux has OFD locks natively (36/37/38), with the same per-open-file-
++ * description owner XNU uses (fp_glob). The *TIMEOUT forms take struct flocktimeout { struct flock fl;
++ * struct timespec timeout; } and fail with ETIMEDOUT (XNU kern_descrip.c, fcntl(2)); they are polled here.
++ * F_GETLKPID/F_OFD_GETLKPID (test as l_pid) are answered as F_GETLK/F_OFD_GETLK. */
++#ifndef F_GETLKPID
++#	define F_GETLKPID 66
++#endif
++#ifndef F_SETLKWTIMEOUT
++#	define F_SETLKWTIMEOUT 10
++#endif
++#ifndef F_OFD_SETLK
++#	define F_OFD_SETLK 90
++#	define F_OFD_SETLKW 91
++#	define F_OFD_GETLK 92
++#	define F_OFD_SETLKWTIMEOUT 93
++#	define F_OFD_GETLKPID 94
++#endif
++#define LINUX_F_OFD_GETLK 36
++#define LINUX_F_OFD_SETLK 37
++#define LINUX_F_OFD_SETLKW 38
++#define DARLING_LINUX_EAGAIN 11 /* Linux generic errno values (arm64) */
++#define DARLING_LINUX_EACCES 13
++
++struct darling_bsd_flocktimeout { struct bsd_flock fl; long long tv_sec; long tv_nsec; };
++struct darling_linux_ts { long tv_sec; long tv_nsec; };
++
++static long linux_fcntl_raw(int fd, int cmd, void* arg)
++{
++#ifdef __NR_fcntl64
++	return LINUX_SYSCALL(__NR_fcntl64, fd, cmd, arg);
++#else
++	return LINUX_SYSCALL(__NR_fcntl, fd, cmd, arg);
++#endif
++}
++
++static long long mono_ns(void)
++{
++	struct darling_linux_ts ts = {0, 0};
++	LINUX_SYSCALL(__NR_clock_gettime, 1 /* CLOCK_MONOTONIC */, &ts);
++	return (long long)ts.tv_sec * 1000000000LL + ts.tv_nsec;
++}
++
++static long fcntl_record_lock_ext(int fd, int cmd, long arg)
++{
++	struct bsd_flock* bsd = (struct bsd_flock*) arg;
++	int ofd = cmd == F_OFD_SETLK || cmd == F_OFD_SETLKW || cmd == F_OFD_GETLK ||
++		cmd == F_OFD_SETLKWTIMEOUT || cmd == F_OFD_GETLKPID;
++	int get = cmd == F_OFD_GETLK || cmd == F_OFD_GETLKPID || cmd == F_GETLKPID;
++	int timed = cmd == F_SETLKWTIMEOUT || cmd == F_OFD_SETLKWTIMEOUT;
++	int lcmd;
++	struct linux_flock l;
++	long ret;
++
++	switch (cmd) {
++		case F_OFD_SETLK:         lcmd = LINUX_F_OFD_SETLK; break;
++		case F_OFD_SETLKW:        lcmd = LINUX_F_OFD_SETLKW; break;
++		case F_OFD_GETLK:
++		case F_OFD_GETLKPID:      lcmd = LINUX_F_OFD_GETLK; break;
++		case F_GETLKPID:          lcmd = LINUX_F_GETLK; break;
++		case F_SETLKWTIMEOUT:     lcmd = LINUX_F_SETLK; break;
++		default: /* F_OFD_SETLKWTIMEOUT */ lcmd = LINUX_F_OFD_SETLK; break;
++	}
++	if (!bsd)
++		return -EFAULT;
++	l.l_type = flock_type_bsd_to_linux(bsd->l_type);
++	if (l.l_type == -1)
++		return -EINVAL;
++	l.l_whence = bsd->l_whence;
++	l.l_start = bsd->l_start;
++	l.l_len = bsd->l_len;
++	l.l_pid = ofd ? 0 : bsd->l_pid; /* Linux OFD commands require l_pid == 0 */
++
++	if (timed) {
++		const struct darling_bsd_flocktimeout* ft = (const struct darling_bsd_flocktimeout*) arg;
++		if (ft->tv_sec < 0 || ft->tv_nsec < 0 || ft->tv_nsec >= 1000000000L)
++			return -EINVAL;
++		long long deadline = mono_ns() + (ft->tv_sec > 86400LL * 365 ? 86400LL * 365 : ft->tv_sec) * 1000000000LL + ft->tv_nsec;
++		unsigned attempt = 0;
++		for (;;) {
++			ret = linux_fcntl_raw(fd, lcmd, &l);
++			if (ret >= 0)
++				return 0;
++			if (ret != -DARLING_LINUX_EAGAIN && ret != -DARLING_LINUX_EACCES)
++				return errno_linux_to_bsd(ret);
++			long long left = deadline - mono_ns();
++			if (left <= 0)
++				return -ETIMEDOUT;
++			long long step = 1000000LL << (attempt < 4 ? attempt : 4); /* 1 ms doubling to 16 ms */
++			if (step > left)
++				step = left;
++			struct darling_linux_ts ts = { (long)(step / 1000000000LL), (long)(step % 1000000000LL) };
++			LINUX_SYSCALL(__NR_nanosleep, &ts, NULL);
++			attempt++;
++		}
++	}
++
++	ret = linux_fcntl_raw(fd, lcmd, &l);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	if (get) {
++		bsd->l_type = flock_type_linux_to_bsd(l.l_type);
++		bsd->l_whence = l.l_whence;
++		bsd->l_start = l.l_start;
++		bsd->l_len = l.l_len;
++		bsd->l_pid = l.l_pid;
++	}
++	return 0;
++}
++
+ long sys_fcntl(int fd, int cmd, long arg)
+ {
+ 	CANCELATION_POINT();
+@@ -150,6 +263,14 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+ 
+ 	switch (cmd)
+ 	{
++		case F_OFD_SETLK:
++		case F_OFD_SETLKW:
++		case F_OFD_GETLK:
++		case F_OFD_SETLKWTIMEOUT:
++		case F_OFD_GETLKPID:
++		case F_GETLKPID:
++		case F_SETLKWTIMEOUT:
++			return fcntl_record_lock_ext(fd, cmd, arg);
+ 		case F_CHECK_LV:
+ 			return 0;
+ 		case F_ADDFILESIGS:

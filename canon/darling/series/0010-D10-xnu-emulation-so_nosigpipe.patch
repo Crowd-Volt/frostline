@@ -1,0 +1,455 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 010/110] D10: xnu emulation so_nosigpipe
+
+What: SO_NOSIGPIPE emulated: per-fd flag (set/getsockopt round-trip, EINVAL/ENOTSOCK), flagged and MSG_NOSIGNAL sends use Linux MSG_NOSIGNAL, write/writev on a flagged socket become send(MSG_NOSIGNAL), close clears, dup/dup2/F_DUPFD copy.
+
+Why: setsockopt(SO_NOSIGPIPE) was a silent no-op and getsockopt never wrote optval, so Darwin code that relies on the flag got SIGPIPE (DisplayHost exit -13).
+
+Evidence: lab2 verdict-reliability.md 1.1 (nstest 2/16 -> 16/16; r2-r9 0 SIGPIPE/EPIPE from run processes)
+Origin: lab 2 (reliability/nosigpipe.patch 0f58f5ee)
+Canon3-Id: D10
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/fcntl/fcntl.c    |  6 ++
+ .../src/xnu_syscall/bsd/impl/network/accept.c |  6 ++
+ .../xnu_syscall/bsd/impl/network/getsockopt.c | 16 +++++
+ .../xnu_syscall/bsd/impl/network/sendmsg.c    | 11 ++++
+ .../src/xnu_syscall/bsd/impl/network/sendto.c | 11 ++++
+ .../xnu_syscall/bsd/impl/network/setsockopt.c | 58 +++++++++++++++++++
+ .../src/xnu_syscall/bsd/impl/network/socket.c |  7 +++
+ .../xnu_syscall/bsd/impl/network/socketpair.c | 10 ++++
+ .../src/xnu_syscall/bsd/impl/unistd/close.c   |  6 ++
+ .../src/xnu_syscall/bsd/impl/unistd/dup.c     |  8 +++
+ .../src/xnu_syscall/bsd/impl/unistd/dup2.c    |  8 +++
+ .../src/xnu_syscall/bsd/impl/unistd/write.c   | 19 ++++++
+ .../src/xnu_syscall/bsd/impl/unistd/writev.c  | 24 ++++++++
+ 13 files changed, 190 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+index ebd8325..7cf7e92 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+@@ -132,6 +132,11 @@ static long code_signature_end(int fd, const fsignatures_t* fs, long long* end)
+ 	return 0;
+ }
+ 
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
++
+ long sys_fcntl(int fd, int cmd, long arg)
+ {
+ 	CANCELATION_POINT();
+@@ -229,6 +234,7 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+ 		case F_DUPFD:
+ 		case F_DUPFD_CLOEXEC:
+ 			kqueue_dup(fd, ret);
++			darling_nosigpipe_dup(fd, ret);
+ 			break;
+ 	}
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c
+index 4daa631..713c235 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c
+@@ -13,6 +13,11 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
+ 
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
++
+ long sys_accept(int fd, void* from, int* socklen)
+ {
+ 	CANCELATION_POINT();
+@@ -34,6 +39,7 @@ long sys_accept_nocancel(int fd, void* from, int* socklen)
+ 		ret = errno_linux_to_bsd(ret);
+ 	else
+ 	{
++		darling_nosigpipe_set(ret, 0);
+ 		fixed = (struct sockaddr_fixup*) from;
+ 		fixed->bsd_family = sfamily_linux_to_bsd(fixed->linux_family);
+ 		fixed->bsd_length = *socklen;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+index 941c0e6..f06a1cf 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+@@ -1,6 +1,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/getsockopt.h>
+ 
+ #include <stddef.h>
++#include <sys/errno.h>
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+@@ -9,9 +10,24 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/time/gettimeofday.h>
+ 
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) long darling_nosigpipe_check_socket(int fd) { (void)fd; return 0; }
++
+ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
+ {
+ 	int ret, linux_level, linux_optname;
++
++	if (level == BSD_SOL_SOCKET && optname == BSD_SO_NOSIGNAL)
++	{
++		if (optval == NULL || optlen == NULL || *optlen < (int) sizeof(int))
++			return -EINVAL;
++		long check = darling_nosigpipe_check_socket(fd);
++		if (check != 0)
++			return check;
++		*(int*) optval = darling_nosigpipe_get(fd);
++		*optlen = sizeof(int);
++		return 0;
++	}
+ 	
+ 	linux_level = level;
+ 	linux_optname = optname;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+index 79552c0..435a1cc 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+@@ -13,6 +13,15 @@
+ extern void *malloc(__SIZE_TYPE__ size);
+ extern void free(void* ptr);
+ extern void* memcpy(void* dest, const void* src, __SIZE_TYPE__ len);
++#ifndef LINUX_MSG_NOSIGNAL
++#define LINUX_MSG_NOSIGNAL 0x4000
++#endif
++#define DARLING_BSD_MSG_NOSIGNAL 0x80000 /* Darwin MSG_NOSIGNAL */
++
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
+ 
+ long sys_sendmsg(int socket, const struct bsd_msghdr* msg, int flags)
+ {
+@@ -79,6 +88,8 @@ long sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
+ 	lmsg.msg_flags = 0; // ignored
+ 
+ 	linux_flags = msgflags_bsd_to_linux(flags);
++	if ((flags & DARLING_BSD_MSG_NOSIGNAL) || darling_nosigpipe_get(socket))
++		linux_flags |= LINUX_MSG_NOSIGNAL;
+ 
+ #ifdef __NR_socketcall
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDMSG,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
+index 8639580..96ffe3e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendto.c
+@@ -12,6 +12,15 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ 
+ extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
++#ifndef LINUX_MSG_NOSIGNAL
++#define LINUX_MSG_NOSIGNAL 0x4000
++#endif
++#define DARLING_BSD_MSG_NOSIGNAL 0x80000 /* Darwin MSG_NOSIGNAL */
++
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
+ 
+ long sys_sendto(int fd, const void* buffer, unsigned long length,
+ 		int flags, const void* sockaddr, int socklen)
+@@ -41,6 +50,8 @@ long sys_sendto_nocancel(int fd, const void* buffer, unsigned long length,
+ 	}
+ 
+ 	linux_flags = msgflags_bsd_to_linux(flags);
++	if ((flags & DARLING_BSD_MSG_NOSIGNAL) || darling_nosigpipe_get(fd))
++		linux_flags |= LINUX_MSG_NOSIGNAL;
+ 
+ #ifdef __NR_socketcall
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+index 6070082..2f76882 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+@@ -13,10 +13,68 @@
+ 
+ #define LINGER_TICKS_PER_SEC	100 // Is this the right number of ticks per sec?
+ 
++/*
++ * SO_NOSIGPIPE: Linux has no socket-level equivalent (only per-call MSG_NOSIGNAL), so the flag is
++ * recorded per descriptor here and applied by sendto/sendmsg/write/writev. close clears it,
++ * dup/dup2/F_DUPFD copy it, socket/accept/socketpair clear new descriptors.
++ */
++#define DARLING_NOSIGPIPE_MAX_FD 65536
++#define DARLING_NOSIGPIPE_WORD_BITS (8 * sizeof(unsigned long))
++static unsigned long darling_nosigpipe_bits[DARLING_NOSIGPIPE_MAX_FD / DARLING_NOSIGPIPE_WORD_BITS];
++
++__attribute__((visibility("hidden")))
++int darling_nosigpipe_get(int fd)
++{
++	if (fd < 0 || fd >= DARLING_NOSIGPIPE_MAX_FD)
++		return 0;
++	unsigned long word = __atomic_load_n(&darling_nosigpipe_bits[fd / DARLING_NOSIGPIPE_WORD_BITS], __ATOMIC_RELAXED);
++	return (word >> (fd % DARLING_NOSIGPIPE_WORD_BITS)) & 1;
++}
++
++__attribute__((visibility("hidden")))
++void darling_nosigpipe_set(int fd, int on)
++{
++	if (fd < 0 || fd >= DARLING_NOSIGPIPE_MAX_FD)
++		return;
++	unsigned long mask = 1UL << (fd % DARLING_NOSIGPIPE_WORD_BITS);
++	unsigned long* word = &darling_nosigpipe_bits[fd / DARLING_NOSIGPIPE_WORD_BITS];
++	if (on)
++		__atomic_fetch_or(word, mask, __ATOMIC_RELAXED);
++	else if (__atomic_load_n(word, __ATOMIC_RELAXED) & mask)
++		__atomic_fetch_and(word, ~mask, __ATOMIC_RELAXED);
++}
++
++__attribute__((visibility("hidden")))
++void darling_nosigpipe_dup(int from, int to)
++{
++	if (from != to)
++		darling_nosigpipe_set(to, darling_nosigpipe_get(from));
++}
++
++/* 0 when fd is a socket; otherwise the BSD errno (ENOTSOCK, EBADF) as a negative value. */
++__attribute__((visibility("hidden")))
++long darling_nosigpipe_check_socket(int fd)
++{
++	int type = 0, len = sizeof(type);
++	long ret = LINUX_SYSCALL(__NR_getsockopt, fd, LINUX_SOL_SOCKET, LINUX_SO_TYPE, &type, &len);
++	return ret < 0 ? errno_linux_to_bsd(ret) : 0;
++}
++
+ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optlen)
+ {
+ 	int ret, linux_level, linux_optname;
+ 	char buf[100];
++
++	if (level == BSD_SOL_SOCKET && optname == BSD_SO_NOSIGNAL)
++	{
++		if (optval == NULL || optlen < (int) sizeof(int))
++			return -EINVAL;
++		long check = darling_nosigpipe_check_socket(fd);
++		if (check != 0)
++			return check;
++		darling_nosigpipe_set(fd, *(const int*) optval != 0);
++		return 0;
++	}
+ 	
+ 	linux_level = level;
+ 	linux_optname = optname;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
+index c3c6a0e..28b6794 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
+@@ -11,6 +11,11 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+ 
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
++
+ long sys_socket(int domain, int type, int protocol)
+ {
+ 	int ret;
+@@ -62,6 +67,8 @@ long sys_socket(int domain, int type, int protocol)
+ #endif
+ 	}
+ 
++	if (ret >= 0)
++		darling_nosigpipe_set(ret, 0);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 	else if (domain == PF_ROUTE) {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socketpair.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socketpair.c
+index 9d9d019..ff40cfb 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socketpair.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socketpair.c
+@@ -9,6 +9,11 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+ 
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
++
+ long sys_socketpair(int domain, int type, int protocol, int sv[2])
+ {
+ 	int ret;
+@@ -37,6 +42,11 @@ long sys_socketpair(int domain, int type, int protocol, int sv[2])
+ 
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
++	else
++	{
++		darling_nosigpipe_set(sv[0], 0);
++		darling_nosigpipe_set(sv[1], 0);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+index 241f08e..3e65da2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+@@ -25,6 +25,11 @@ __attribute__((weak))
+ __attribute__((visibility("hidden")))
+ void darling_workloop_fd_closed(int fd, unsigned long long before) {}
+ 
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
++
+ long sys_close(int fd)
+ {
+ 	CANCELATION_POINT();
+@@ -54,6 +59,7 @@ long sys_close_nocancel(int fd)
+ 	else {
+ 		kqueue_closed_fd(fd);
+ 		darling_workloop_fd_closed(fd, workloop_before);
++		darling_nosigpipe_set(fd, 0);
+ 	}
+ 
+ 	return ret;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup.c
+index 88aff18..9000a20 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup.c
+@@ -8,6 +8,11 @@ __attribute__((weak))
+ __attribute__((visibility("default")))
+ void kqueue_dup(int oldfd, int newfd) { }
+ 
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
++
+ long sys_dup(int fd)
+ {
+ 	int ret;
+@@ -16,7 +21,10 @@ long sys_dup(int fd)
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 	else
++	{
+ 		kqueue_dup(fd, ret);
++		darling_nosigpipe_dup(fd, ret);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+index 62c0a2a..4500c28 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/dup2.c
+@@ -10,6 +10,11 @@
+ 
+ extern void kqueue_dup(int oldfd, int newfd);
+ 
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
++
+ long sys_dup2(int fd_from, int fd_to)
+ {
+ 	int ret;
+@@ -32,7 +37,10 @@ long sys_dup2(int fd_from, int fd_to)
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 	else
++	{
+ 		kqueue_dup(fd_from, fd_to);
++		darling_nosigpipe_dup(fd_from, fd_to);
++	}
+ 
+ 	return ret;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
+index 66cfc1c..34ed302 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
+@@ -6,6 +6,16 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#ifndef LINUX_MSG_NOSIGNAL
++#define LINUX_MSG_NOSIGNAL 0x4000
++#endif
++#define DARLING_BSD_MSG_NOSIGNAL 0x80000 /* Darwin MSG_NOSIGNAL */
++
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
+ 
+ long sys_write(int fd, const void* mem, int len)
+ {
+@@ -29,6 +39,15 @@ long sys_write_nocancel(int fd, const void* mem, int len)
+ 	if (route)
+ 		return len < 0 ? -EINVAL : darling_route_socket_write(fd, mem, (unsigned long)len);
+ 
++	if (len >= 0 && darling_nosigpipe_get(fd))
++	{
++		/* SO_NOSIGPIPE socket: write(2) == send(2) with no flags; add MSG_NOSIGNAL. */
++		ret = LINUX_SYSCALL(__NR_sendto, fd, mem, (unsigned long) len, LINUX_MSG_NOSIGNAL, 0, 0);
++		if (ret != -LINUX_ENOTSOCK)
++			return ret < 0 ? errno_linux_to_bsd(ret) : ret;
++		darling_nosigpipe_set(fd, 0); /* stale flag on a reused descriptor */
++	}
++
+ 	ret = LINUX_SYSCALL3(__NR_write, fd, mem, len);
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
+index a244468..50f6ff1 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/writev.c
+@@ -5,6 +5,18 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/conversion/network/duct.h>
++#include <darling/emulation/conversion/network/recvmsg.h>
++#ifndef LINUX_MSG_NOSIGNAL
++#define LINUX_MSG_NOSIGNAL 0x4000
++#endif
++#define DARLING_BSD_MSG_NOSIGNAL 0x80000 /* Darwin MSG_NOSIGNAL */
++
++/* SO_NOSIGPIPE per-fd state lives in setsockopt.c; weak no-op fallbacks keep variants without it linkable. */
++__attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_set(int fd, int on) { (void)fd; (void)on; }
++__attribute__((weak, visibility("hidden"))) void darling_nosigpipe_dup(int from, int to) { (void)from; (void)to; }
+ 
+ long sys_writev(int fd, struct iovec* iovp, unsigned int len)
+ {
+@@ -19,6 +31,18 @@ long sys_writev_nocancel(int fd, struct iovec* iovp, unsigned int len)
+ 	if (route)
+ 		return route;
+ 
++	if (darling_nosigpipe_get(fd))
++	{
++		/* SO_NOSIGPIPE socket: writev(2) == sendmsg(2) with only an iovec; add MSG_NOSIGNAL. */
++		struct linux_msghdr lmsg = { 0 };
++		lmsg.msg_iov = iovp;
++		lmsg.msg_iovlen = len;
++		ret = LINUX_SYSCALL(__NR_sendmsg, fd, &lmsg, LINUX_MSG_NOSIGNAL);
++		if (ret != -LINUX_ENOTSOCK)
++			return ret < 0 ? errno_linux_to_bsd(ret) : ret;
++		darling_nosigpipe_set(fd, 0); /* stale flag on a reused descriptor */
++	}
++
+ 	ret = LINUX_SYSCALL3(__NR_writev, fd, iovp, len);
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);

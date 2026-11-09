@@ -1,4 +1,11 @@
 #import "hid_observer.h"
+#if CV_HID_TOLERANT
+#include <stdio.h>
+/* lab 3 0177c: bounded stderr log of tolerant HID decisions (the JSON evidence rows are capped per component). */
+static unsigned cv_tolerant_log_count;
+#define CV_TOL_LOG(...) do { if (__atomic_fetch_add(&cv_tolerant_log_count, 1, __ATOMIC_RELAXED) < 256) { \
+    fprintf(stderr, "frostline-hid-tolerant " __VA_ARGS__); fputc('\n', stderr); } } while (0)
+#endif
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -223,8 +230,13 @@ static NSString *boundedName(Class cls) {
            !signature(c,@selector(setInterruptionHandler:),"v24@0:8@?16") ||
            !signature(c,@selector(setInvalidationHandler:),"v24@0:8@?16"))return;
         [c setInterface:interface];[c setInterfaceTarget:self];[c setQueue:queue];
+#if CV_HID_TOLERANT
+        [c setInterruptionHandler:^(id ignored){(void)ignored;CV_TOL_LOG("observer-peer-interrupted");[weakSelf close];}];
+        [c setInvalidationHandler:^(id ignored){(void)ignored;CV_TOL_LOG("observer-peer-invalidated");[weakSelf close];}];configured=YES;
+#else
         [c setInterruptionHandler:^(id ignored){(void)ignored;[weakSelf close];}];
         [c setInvalidationHandler:^(id ignored){(void)ignored;[weakSelf close];}];configured=YES;
+#endif
     }];
     uint64_t after=0;e=_in.read_live_lease(_in.owner,&child,&after);
     BOOL peerAfter=[peerAudit(connection) isEqual:audit];
@@ -345,11 +357,25 @@ static NSString *boundedName(Class cls) {
             @"subscription_committed_before_failure":@(committed),@"result_produced":@NO,
             @"wire_reply_observed":@NO,@"exception":@"CVHIDObserverSubscriptionRefused"}];
     } @catch(NSException *exception){(void)exception;} /* Logging cannot turn refusal into success. */
+#if CV_HID_TOLERANT
+    /* lab 3 0177: answer "no deferring observations" and keep the connection, as
+     * backboardd does for an observer it has nothing to report to. */
+    @synchronized(self){_subscriptionInFlight=NO;}
+    [self record:@{@"event":@"hid-observer-tolerant-empty-snapshot",@"errno":@(e?:EPROTO),@"connection_kept":@YES}];
+    CV_TOL_LOG("observer-empty-snapshot errno=%d", e?:EPROTO);
+    return [NSSet set];
+#else
     @finally {[self close];}
     @throw [NSException exceptionWithName:@"CVHIDObserverSubscriptionRefused"
         reason:NSStringFromSelector(_cmd) userInfo:@{@"errno":@(e?:EPROTO)}];
+#endif
 }
 - (void)setObservesDeferringChainIdentities:(NSArray *)identities {
+#if CV_HID_TOLERANT
+    [self record:@{@"event":@"hid-observer-tolerant-void-accepted",@"selector":NSStringFromSelector(_cmd),
+        @"argument_class":boundedName(identities?object_getClass(identities):Nil),@"connection_kept":@YES}];
+    return;
+#endif
     [self refuse:_cmd argument:identities resultKind:@"synchronous-void"];
     /* Plain void is not oneway. Do not return a completed setter/ack. */
     @throw [NSException exceptionWithName:@"CVHIDObserverUnsupportedSemanticOperation"
@@ -359,7 +385,12 @@ static NSString *boundedName(Class cls) {
     id connection;
     @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;
         _observesDeferringResolutions=NO;_subscriptionInFlight=NO;}
-    _in.retire_admission(_in.owner);[connection invalidate];
+#if CV_HID_TOLERANT
+    CV_TOL_LOG("observer-close had_connection=%d", connection!=nil); /* lab 3 0177c: bootstrap name stays admitted */
+#else
+    _in.retire_admission(_in.owner);
+#endif
+    [connection invalidate];
     [self record:@{@"event":@"hid-observer-admission-retired",@"semantic_reply_sent":@NO}];
 }
 @end

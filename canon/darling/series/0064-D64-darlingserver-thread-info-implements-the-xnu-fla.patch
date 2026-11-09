@@ -1,0 +1,119 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 03:11:07 +0000
+Subject: [PATCH 064/110] D64: darlingserver thread info implements the xnu
+ flavors
+
+What: duct-tape thread_info: THREAD_EXTENDED_INFO (basic + priorities), THREAD_SCHED_TIMESHARE_INFO, FIFO/RR -> KERN_INVALID_POLICY, anything else KERN_INVALID_ARGUMENT (logged once).
+
+Why: every flavor but BASIC and IDENTIFIER was dtape_stub_unsafe() = abort(): one thread_info call killed darlingserver and every Darling process aborted on its next RPC (ECONNREFUSED -111).
+
+Evidence: lab 3 v31: CompatProbe avfoundation.session-engine, uikit.document-picker, photosui.picker, quicklook.preview-controller crash -> PASS 2/2; Ice Cubes with the AX runtime 0 faults; darlingserver abort attributed with bpftrace (l3-580)
+Origin: lab 3 verdict31 0202
+Canon3-Id: D64
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/thread.c      | 83 ++++++++++++++++++-
+ 1 file changed, 81 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index df36a97..e33187e 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -18,6 +18,7 @@
+ #include <sys/ux_exception.h>
+ 
+ #include <stdlib.h>
++#include <string.h>
+ 
+ // On ARM64, arm/cpu_data.h defines current_thread() as a macro expanding to
+ // current_thread_fast(). We need to undef it because Darling defines its own
+@@ -1490,8 +1491,86 @@ kern_return_t thread_info(thread_t xthread, thread_flavor_t flavor, thread_info_
+ 			return KERN_SUCCESS;
+ 		};
+ 
+-		default:
+-			dtape_stub_unsafe("Unimplemented flavor");
++		// Frostline lab 3 0202 (verdict31): the flavors below were dtape_stub_unsafe(), which abort()s darlingserver, so one
++		// thread_info() call from any process took down every Darling process (each one's next RPC got ECONNREFUSED and
++		// aborted). Measured lab 3 v31 l3-580: AVAudioSession/AVAudioEngine setup (CompatProbe avfoundation.session-engine,
++		// 6 of 6) and Ice Cubes with the accessibility runtime on (l3-575). XNU semantics (osfmk/kern/thread.c
++		// thread_info_internal): EXTENDED = basic info + priorities + name; SCHED_TIMESHARE for a timeshare thread;
++		// SCHED_FIFO/RR on a non-FIFO/RR thread = KERN_INVALID_POLICY; any other flavor = KERN_INVALID_ARGUMENT.
++		case THREAD_EXTENDED_INFO: {
++			if (*thread_info_count < THREAD_EXTENDED_INFO_COUNT) {
++				return KERN_INVALID_ARGUMENT;
++			}
++			thread_basic_info_data_t basic_info;
++			mach_msg_type_number_t basic_count = THREAD_BASIC_INFO_COUNT;
++			kern_return_t kr = thread_info(xthread, THREAD_BASIC_INFO, (thread_info_t)&basic_info, &basic_count);
++			if (kr != KERN_SUCCESS) {
++				return kr;
++			}
++			thread_extended_info_t extended_info = (thread_extended_info_t)thread_info_out;
++			memset(extended_info, 0, sizeof(*extended_info));
++			extended_info->pth_user_time = ((uint64_t)basic_info.user_time.seconds * NSEC_PER_SEC) + ((uint64_t)basic_info.user_time.microseconds * NSEC_PER_USEC);
++			extended_info->pth_system_time = ((uint64_t)basic_info.system_time.seconds * NSEC_PER_SEC) + ((uint64_t)basic_info.system_time.microseconds * NSEC_PER_USEC);
++			extended_info->pth_cpu_usage = basic_info.cpu_usage;
++			extended_info->pth_policy = basic_info.policy;
++			extended_info->pth_run_state = basic_info.run_state;
++			extended_info->pth_flags = basic_info.flags;
++			extended_info->pth_sleep_time = basic_info.sleep_time;
++			thread_lock(xthread);
++			extended_info->pth_curpri = xthread->sched_pri;
++			extended_info->pth_priority = xthread->base_pri;
++			extended_info->pth_maxpriority = xthread->max_priority;
++			thread_unlock(xthread);
++			// pth_name stays empty: the duct-tape thread keeps no BSD name (I: callers treat "" as unnamed)
++			*thread_info_count = THREAD_EXTENDED_INFO_COUNT;
++			return KERN_SUCCESS;
++		};
++
++		case THREAD_SCHED_TIMESHARE_INFO: {
++			if (*thread_info_count < POLICY_TIMESHARE_INFO_COUNT) {
++				return KERN_INVALID_ARGUMENT;
++			}
++			policy_timeshare_info_t ts_info = (policy_timeshare_info_t)thread_info_out;
++			thread_lock(xthread);
++			if (xthread->sched_mode != TH_MODE_TIMESHARE) {
++				thread_unlock(xthread);
++				return KERN_INVALID_POLICY;
++			}
++			ts_info->depressed = (xthread->sched_flags & TH_SFLAG_DEPRESSED_MASK) != 0;
++			if (ts_info->depressed) {
++				ts_info->base_priority = DEPRESSPRI;
++				ts_info->depress_priority = xthread->base_pri;
++			} else {
++				ts_info->base_priority = xthread->base_pri;
++				ts_info->depress_priority = -1;
++			}
++			ts_info->cur_priority = xthread->sched_pri;
++			ts_info->max_priority = xthread->max_priority;
++			thread_unlock(xthread);
++			*thread_info_count = POLICY_TIMESHARE_INFO_COUNT;
++			return KERN_SUCCESS;
++		};
++
++		case THREAD_SCHED_FIFO_INFO:
++			if (*thread_info_count < POLICY_FIFO_INFO_COUNT) {
++				return KERN_INVALID_ARGUMENT;
++			}
++			return KERN_INVALID_POLICY;
++
++		case THREAD_SCHED_RR_INFO:
++			if (*thread_info_count < POLICY_RR_INFO_COUNT) {
++				return KERN_INVALID_ARGUMENT;
++			}
++			// I: no thread here runs under the RR policy (thread_policy_set keeps them timeshare)
++			return KERN_INVALID_POLICY;
++
++		default: {
++			static int reported;
++			if (!__atomic_exchange_n(&reported, 1, __ATOMIC_RELAXED)) {
++				dtape_log_warning("thread_info: unsupported flavor %d: KERN_INVALID_ARGUMENT (lab 3 0202)", flavor);
++			}
++			return KERN_INVALID_ARGUMENT;
++		};
+ 	}
+ };
+ 

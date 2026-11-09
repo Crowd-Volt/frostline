@@ -6,15 +6,23 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import signal
 import stat
 import subprocess
 import sys
 import time
 
-ROOT = Path('/run/ios-linux-lab-1000')
+ROOT = Path(os.environ.get('ARM_RUNTIME_OUTPUT_ROOT') or '/run/ios-linux-lab-1000')   # canon4.10 P100: an installed box's state root
 GUARD_SHA = '37bb29e113e949e6f265a39649659e5621d728f4f2b5f9a3b7459591fa0df106'
 
+
+
+def host_cpus():
+    """canon4.11 P118 (fresh-VM K2): the CPU list for helper steps: FROSTLINE_APP_CPUS (run.sh exports launch.py's app set),
+    else this process's allowed CPUs. Never a literal: a 4-CPU box has no CPU 4 or 5."""
+    v = os.environ.get('FROSTLINE_APP_CPUS', '').strip()
+    return v or ','.join(str(c) for c in sorted(os.sched_getaffinity(0)))
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -71,6 +79,29 @@ def multicast_listeners():
     return result
 
 
+def frostline_mdnsd_sockets():
+    """lab 4 L4-0097: socket inodes held by other Frostline DNS-SD daemons (this uid's processes whose executable is a
+    per-launch build, ROOT/arm-dnssd/task7-dn-<8 hex>/product/bin/mdnsd). With concurrent devices each device's daemon holds
+    UDP/5353 (mDNSPosix binds it with SO_REUSEPORT); only a listener outside this set is a foreign responder."""
+    out = {}
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat('/proc/' + pid).st_uid != os.getuid():
+                continue
+            exe = os.readlink('/proc/%s/exe' % pid)
+            if not re.fullmatch(re.escape(str(ROOT)) + r'/arm-dnssd/task7-dn-[0-9a-f]{8}/product/bin/mdnsd', exe):
+                continue
+            for fd in os.listdir('/proc/%s/fd' % pid):
+                link = os.readlink('/proc/%s/fd/%s' % (pid, fd))
+                if link.startswith('socket:['):
+                    out[link[8:-1]] = int(pid)
+        except OSError:
+            continue
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-record', type=Path, required=True)
@@ -79,9 +110,9 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--preallocated-out-identity', type=json.loads,
                         help='Default-off exact empty output directory identity from the confined parent; never accepts a parent-tree grant.')
-    parser.add_argument('--seconds', type=int, default=90, choices=range(1, 621))
+    parser.add_argument('--seconds', type=int, default=90, choices=range(1, 3621))  # canon4.6: 60-minute sessions
     args = parser.parse_args()
-    assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() == 1000
+    assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() != 0   # canon4.11 P118 (K1)
     assert ROOT.resolve() == ROOT and stat.S_IMODE(ROOT.stat().st_mode) == 0o700
     assert sha(args.build_record) == args.build_sha256 and sha(args.source_guard) == GUARD_SHA
     build = json.loads(args.build_record.read_text())
@@ -117,10 +148,14 @@ def main():
     try:
         listeners = multicast_listeners()
         record['host_udp5353_before'] = listeners
-        if listeners:
+        # lab 4 L4-0097: other devices' Frostline daemons share UDP/5353 (SO_REUSEPORT); anything else is refused as before
+        ours = frostline_mdnsd_sockets() if listeners else {}
+        foreign = [x for x in listeners if x['inode'] not in ours]
+        record['host_udp5353_frostline_daemons'] = sorted({ours[x['inode']] for x in listeners if x['inode'] in ours})
+        if foreign:
             raise RuntimeError('existing host UDP5353 listeners; root must resolve resource scope before daemon execution')
         (prefix / 'var/run').mkdir(parents=True, mode=0o700, exist_ok=True)
-        argv = ['taskset', '-c', '4,5', 'prlimit', '--as=8589934592', '--', 'nice', '-n', '10',
+        argv = ['taskset', '-c', host_cpus(), 'prlimit', '--as=8589934592', '--', 'nice', '-n', '10',
                 sys.executable, '-B', '-I', str(args.source_guard), '--allow-output', str(args.out),
                 '--allow-output', str(prefix / 'var/run'), '--', str(binary), '-debug']
         record.update(argv=argv, host_dns_before=before)
@@ -136,7 +171,7 @@ def main():
                     raise RuntimeError('daemon did not create its actual owned Unix socket before startup deadline')
                 time.sleep(0.05)
             socket_stat = socket_path.lstat()
-            assert stat.S_ISSOCK(socket_stat.st_mode) and socket_stat.st_uid == 1000
+            assert stat.S_ISSOCK(socket_stat.st_mode) and socket_stat.st_uid == os.getuid()   # canon4.11 P118 (K1)
             record.update(socket_ready=True, socket_identity={'device': socket_stat.st_dev, 'inode': socket_stat.st_ino,
                           'mode': stat.S_IMODE(socket_stat.st_mode), 'uid': socket_stat.st_uid})
             (args.out / 'ready.json').write_text(json.dumps({'socket_ready': True, 'network_qualified': False,

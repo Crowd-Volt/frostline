@@ -29,15 +29,55 @@
 #include <unistd.h>
 #include <errno.h>
 #include "bootstrap_wire.h"
+
+/* The reserved MachService's owner is the spawned job; the process that actually
+ * checks in is that job or a descendant of it (mldr execs the real binary), so
+ * walk the parent chain through the vchroot /proc, bounded, and cache a hit. */
+static int pid_owner_match(long pid,long owner) {
+	static long cached_pid, cached_owner;
+	static int cached_ok;
+	char path[160], buf[512];
+	if(cached_ok&&cached_owner==owner&&cached_pid==pid) return 1;
+	for(int depth=0; depth<8 && pid>1; depth++) {
+		if(pid==owner) { cached_ok=1; cached_owner=owner; cached_pid=pid; return 1; }
+		snprintf(path,sizeof(path),"/Volumes/SystemRoot/proc/%ld/stat",pid);
+		FILE *f=fopen(path,"r");
+		if(!f) { fprintf(stderr,"linux-display pidmatch-fail pid=%ld depth=%d errno=%d path=%s\n",pid,depth,errno,path); return 0; }
+		if(!fgets(buf,sizeof(buf),f)) { fclose(f); return 0; }
+		fclose(f);
+		char *p=strrchr(buf,')');
+		if(!p) return 0;
+		long ppid=0;
+		if(sscanf(p+2,"%*c %ld",&ppid)!=1) { fprintf(stderr,"linux-display pidmatch-parse-fail pid=%ld buf=%.40s\n",pid,buf); return 0; }
+		pid=ppid;
+	}
+	fprintf(stderr,"linux-display pidmatch-chain-ended pid=%ld owner=%ld\n",pid,owner);
+	return 0;
+}
+
+/* lab 2 C55: device host state (see linux_display_start_registry_only). A device generation keeps a send right to the device
+ * registry (registry_parent) and the device host's pid; the device host keeps the current generation's registry
+ * (registry_child, registered by that generation's DisplayHost) and the generation's pid. */
+static mach_port_t registry_parent=MACH_PORT_NULL, registry_child=MACH_PORT_NULL;
+static long device_host_pid, device_gen_pid, registry_child_pid;
+static int device_host_mode;
+static pthread_mutex_t device_lock=PTHREAD_MUTEX_INITIALIZER;
 #define CA_DISPLAY_WIRE_MACH
 #include "ca_display_wire.h"
 #include "ca_display_info.h"
+#include "screen_geometry.h"
 #ifdef ARM_UIS_INITIALIZATION
 #include "../arm-uis-initialization/listener.h"
 #ifdef ARM_FRONTBOARD_PROVIDER
 #include "../arm-frontboard-provider/provider_bridge.h"
 #ifdef ARM_HID_DELIVERY_REFUSAL
 #include "../arm-hid-delivery/hid_delivery.h"
+#endif
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+#ifndef ARM_HID_DELIVERY_REFUSAL
+#error "BKKeyboardService requires the existing HID domain"
+#endif
+#include "../arm-keyboard-service/keyboard_service.h"
 #endif
 #ifdef ARM_HID_OBSERVER_REFUSAL
 #ifndef ARM_HID_DELIVERY_REFUSAL
@@ -48,11 +88,66 @@
 #ifdef ARM_GENUINE_CA
 #include "../arm-genuine-ca/genuine_ca_startup.h"
 #endif
+#ifdef ARM_IOHID_TRANSPORT
+#include "../arm-iohid-transport/iohid_transport.h"
+#ifdef ARM_IOHID_TRANSPORT_PUBLISH
+#include "../arm-iohid-transport/iohid_scratch_serializer.h"
+#include "../arm-iohid-transport/iohid_touch_injector.h"
 #endif
 #endif
+#endif
+#endif
+#ifdef ARM_IOHID_TRANSPORT
+#if !defined(ARM_GENUINE_CA) || !defined(ARM_FRONTBOARD_PROVIDER) || !defined(ARM_UIS_INITIALIZATION)
+#error "the IOHID transport lease needs the genuine CA server, the host scene and the full child audit"
+#endif
+/* Opt-in owned com.apple.iohideventsystem transport. Separate from the BS HID
+ * policy domain: own service right, own admission, own retirement. */
+static struct cv_iohid_transport *iohid_transport;
+static int iohid_transport_enabled;
+static _Atomic unsigned iohid_record_count;
+#endif
+/* The IOHID commit holds this owner gate after private serialization.
+ * Owner state stores/admission withdrawal use the same gate. Lock order is
+ * transport -> owner; retirement releases owner before entering transport. */
+#ifdef ARM_IOHID_TRANSPORT
+static pthread_mutex_t iohid_owner_lease_lock=PTHREAD_MUTEX_INITIALIZER;
+#define IOHID_LEASE_STORE(field,value,order) do { \
+ pthread_mutex_lock(&iohid_owner_lease_lock); \
+ atomic_store_explicit(&(field),(value),(order)); \
+ pthread_mutex_unlock(&iohid_owner_lease_lock); \
+} while(0)
+#else
+#define IOHID_LEASE_STORE(field,value,order) atomic_store_explicit(&(field),(value),(order))
+#endif
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* All admission revocation and owned final-copy eligibility share this outer
+ * lock. IOHID's owner lock is nested after it, never the reverse. */
+static pthread_mutex_t frontboard_lease_lock=PTHREAD_MUTEX_INITIALIZER;
+#endif
+static inline void frontboard_admit_service(mach_port_t port) {
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+ pthread_mutex_lock(&frontboard_lease_lock);
+#endif
+#ifdef ARM_IOHID_TRANSPORT
+ pthread_mutex_lock(&iohid_owner_lease_lock);
+#endif
+ bootstrap_admit_frontboard_observer(port);
+#ifdef ARM_IOHID_TRANSPORT
+ pthread_mutex_unlock(&iohid_owner_lease_lock);
+#endif
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+ pthread_mutex_unlock(&frontboard_lease_lock);
+#endif
+}
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
 #if !defined(ARM_GENUINE_CA) || !defined(ARM_FRONTBOARD_PROVIDER) || !defined(ARM_UIS_INITIALIZATION)
 #error "the first-frame lease needs the genuine CA server, the host scene and the full child audit"
+#endif
+#endif
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+#ifndef ARM_GENUINE_CA_FOLLOW_SCENE
+#error "the owned portrait compositor requires the follow-scene build"
 #endif
 #endif
 extern mach_port_t bootstrap_port;
@@ -61,7 +156,8 @@ extern int xpc_pipe_routine_reply(xpc_object_t);
 extern void xpc_dictionary_set_mach_send(xpc_object_t, const char *, mach_port_t);
 static mach_port_t registry, display, ca, frontboard_observer;
 static void *framebuffer;
-static const uint32_t width=320, height=640, scale=1;
+/* canon4.2: the owned screen is screen_geometry.h (iPhone 17 class, 402x874 pt at 1x). */
+static const uint32_t width=FL_SCREEN_PX_W, height=FL_SCREEN_PX_H, scale=FL_SCREEN_SCALE;
 static pthread_t registry_thread, display_thread, ca_thread, frontboard_observer_thread;
 enum { FRONTBOARD_XPC_MAX_PEERS=4, FRONTBOARD_XPC_MAX_MESSAGES=8 };
 static dispatch_queue_t frontboard_xpc_queue;
@@ -83,9 +179,22 @@ static _Atomic unsigned uis_record_count;
 #ifdef ARM_FRONTBOARD_PROVIDER
 static int frontboard_provider_enabled, frontboard_framebuffer_fd=-1;
 static void *frontboard_provider_owner;
+/* lab 2 C51: scene actions for the hosted app (notification_settings.m: willPresent / notification responses). */
+__attribute__((visibility("default"))) int cv_display_send_scene_actions(void *actions) {
+#ifdef ARM_FRONTBOARD_PROVIDER
+ void *owner=frontboard_provider_owner;
+ return owner?cv_provider_bridge_send_actions(owner,actions):EAGAIN;
+#else
+ (void)actions;return ENOSYS;
+#endif
+}
 #ifdef ARM_HID_DELIVERY_REFUSAL
 static void *hid_delivery_owner;
 static int hid_delivery_enabled;
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+static void *keyboard_service_owner;
+static int keyboard_service_enabled;
+#endif
 /* Snapshot readers and final release share this handle-lifetime guard. */
 static pthread_mutex_t hid_policy_owner_lock=PTHREAD_MUTEX_INITIALIZER;
 /* +1 genuine workspace listener endpoint for the HID scene-token binding;
@@ -111,7 +220,9 @@ static _Atomic int frontboard_resource_live, frontboard_self_init_refused;
 /* Lease and retirement share this lock: a copy into the framebuffer and the
  * retirement of its generation never overlap. File identity is captured at
  * mmap time; the mapping and fd are never unmapped/closed before exit. */
+#ifndef ARM_GENUINE_CA_OWNED_PORTRAIT
 static pthread_mutex_t frontboard_lease_lock=PTHREAD_MUTEX_INITIALIZER;
+#endif
 static dev_t frontboard_framebuffer_dev;
 static ino_t frontboard_framebuffer_ino;
 static int frontboard_with_lease(void *unused,const struct cv_provider_resource *expected,const audit_token_t *child,
@@ -134,6 +245,49 @@ static void die(const char *name, int rc) {
  fprintf(stderr,"linux-display fatal %s=%d\n",name,rc);fflush(stderr);_exit(90);
 }
 #ifdef ARM_UIS_INITIALIZATION
+/* Frostline reliability: per-kind evidence cap. Each distinct "event" kind keeps its first
+ * UIS_KIND_FILES rows as files; later rows of that kind are count-only (frostline-uis-counts.json
+ * plus one stderr echo), so routine per-gesture rows cannot exhaust the finite bound. The
+ * injector's plan control rows (frostline-plan-start/-done) keep UIS_PLAN_KIND_FILES each: the
+ * driver also reads /frames/frostline-plan-result-<n>.json, so a long session degrades to
+ * result files instead of ending at the bound (2*256 + 96*4 = 896 < 1024 rows). */
+enum { UIS_KIND_FILES=4, UIS_PLAN_KIND_FILES=256, UIS_KIND_SLOTS=96, UIS_KIND_NAME=48 };
+static struct { char kind[UIS_KIND_NAME]; unsigned files; unsigned long long counted; } uis_kinds[UIS_KIND_SLOTS];
+static unsigned uis_kind_used;
+static unsigned long long uis_counted_total;
+static pthread_mutex_t uis_kind_lock=PTHREAD_MUTEX_INITIALIZER;
+static void uis_kind_of(const char *bytes,size_t length,char *out) {
+ static const char key[]="\"event\":\"";const size_t klen=sizeof(key)-1;
+ snprintf(out,UIS_KIND_NAME,"(no-event)");
+ for(size_t i=0;i+klen<length;i++){
+  if(memcmp(bytes+i,key,klen))continue;
+  size_t j=i+klen,n=0;while(j<length&&bytes[j]!='"'&&n<UIS_KIND_NAME-1)out[n++]=bytes[j++];
+  out[n]=0;return;
+ }
+}
+/* Returns 1 when the row should be written as an evidence file, 0 when it was counted. */
+static int uis_kind_admit(const char *bytes,size_t length) {
+ char kind[UIS_KIND_NAME];uis_kind_of(bytes,length,kind);
+ unsigned cap=strncmp(kind,"frostline-plan-",15)?UIS_KIND_FILES:UIS_PLAN_KIND_FILES;
+ pthread_mutex_lock(&uis_kind_lock);
+ unsigned k=0;while(k<uis_kind_used&&strcmp(uis_kinds[k].kind,kind))k++;
+ if(k==uis_kind_used){
+  if(uis_kind_used==UIS_KIND_SLOTS){pthread_mutex_unlock(&uis_kind_lock);return 1;}
+  snprintf(uis_kinds[k].kind,UIS_KIND_NAME,"%s",kind);uis_kind_used++;
+ }
+ if(uis_kinds[k].files<cap){uis_kinds[k].files++;pthread_mutex_unlock(&uis_kind_lock);return 1;}
+ unsigned long long n=++uis_kinds[k].counted;uis_counted_total++;
+ char summary[8192];size_t off=0;
+ off+=(size_t)snprintf(summary+off,sizeof(summary)-off,"{\"event\":\"frostline-uis-counts\",\"files_per_kind\":%d,\"counted_total\":%llu,\"kinds\":{",UIS_KIND_FILES,uis_counted_total);
+ for(unsigned q=0;q<uis_kind_used&&off<sizeof(summary)-128;q++)
+  off+=(size_t)snprintf(summary+off,sizeof(summary)-off,"%s\"%s\":[%u,%llu]",q?",":"",uis_kinds[q].kind,uis_kinds[q].files,uis_kinds[q].counted);
+ if(off<sizeof(summary)-4)off+=(size_t)snprintf(summary+off,sizeof(summary)-off,"}}\n");
+ pthread_mutex_unlock(&uis_kind_lock);
+ int fd=open("/frames/.frostline-uis-counts.tmp",O_WRONLY|O_CREAT|O_TRUNC,0600);
+ if(fd>=0){if(write(fd,summary,off)!=(ssize_t)off){}close(fd);rename("/frames/.frostline-uis-counts.tmp","/frames/frostline-uis-counts.json");}
+ fprintf(stderr,"linux-display uis-row-counted kind=%s n=%llu %.*s\n",kind,n,(int)(length>512?512:length),bytes);
+ return 0;
+}
 static void uis_record_json(void *unused,const char *bytes,size_t length) {
  (void)unused;
 #ifdef ARM_GENUINE_CA_FOLLOW_SCENE
@@ -142,22 +296,198 @@ static void uis_record_json(void *unused,const char *bytes,size_t length) {
  const size_t evidence_limit=8192;
 #endif
  if(!bytes||!length||length>evidence_limit)die("uis-evidence-size",EINVAL);
+ if(!uis_kind_admit(bytes,length))return;
  unsigned index=atomic_fetch_add_explicit(&uis_record_count,1,memory_order_relaxed);
  unsigned bound=64;
 #ifdef ARM_FRONTBOARD_PROVIDER
  if(frontboard_provider_enabled)bound=160;
+#endif
+#ifdef ARM_UIS_EVIDENCE_BOUND
+ /* Text-field focus churn writes 4 rows per keyboard change; 160 rows ended text-input
+  * runs (lab 3 flow32). The UI recipe raises the bound (runner: ARM_UIS_EVIDENCE_BOUND=1024). */
+ bound=ARM_UIS_EVIDENCE_BOUND;
 #endif
  if(index>=bound)die("uis-evidence-bound",ENOSPC);
  char path[96];snprintf(path,sizeof(path),"/frames/uis-initialization-%u.json",index);
  FILE *file=fopen(path,"wbx");if(!file)die("uis-evidence-open",errno);
  if(fwrite(bytes,1,length,file)!=length||fputc('\n',file)==EOF||fclose(file))die("uis-evidence-write",EIO);
 }
+
+
+
+/* lab 2 L2-LS-0018: launchd semantics for hosted jobs (relaunch on crash, demand launch after a clean exit).
+ * launchd keeps every MachServices receive right across the job's lifetime: before a job checks in, it asks the
+ * kernel for a port-destroyed notification on each right, so when the job dies its receive rights (with the messages
+ * queued on them) come back to launchd, and clients' send rights stay valid. Then it launches the job again: at
+ * once for a crash (throttled), or on the next demand for a job that exited by itself. MEASURED (lab 2 ls19): the
+ * genuine lsd asked containermanagerd for its system container during containermanagerd's own startup, aborted, and
+ * was never started again, so LaunchServices stayed down for the whole launch. Opt-in per job (the launcher arms only
+ * the tags it is told to relaunch); every other reserved name is unchanged. */
+#include <mach/notify.h>
+static mach_port_t job_notify_port;
+static pthread_once_t job_notify_once=PTHREAD_ONCE_INIT;
+void (*linux_display_job_demand_hook)(long old_owner);
+static void *job_notify_main(void *unused) {
+ (void)unused;
+ for(;;) {
+  union { mach_msg_header_t h; unsigned char b[1024]; } m;
+  memset(&m.h,0,sizeof(m.h));
+  kern_return_t kr=mach_msg(&m.h,MACH_RCV_MSG,0,(mach_msg_size_t)sizeof(m),job_notify_port,MACH_MSG_TIMEOUT_NONE,MACH_PORT_NULL);
+  if(kr==MACH_RCV_INTERRUPTED)continue;
+  if(kr){ fprintf(stderr,"linux-display job-notify receive kr=%#x\n",kr); usleep(200000); continue; }
+  if(m.h.msgh_id==MACH_NOTIFY_PORT_DESTROYED&&(m.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)&&m.h.msgh_size>=sizeof(mach_port_destroyed_notification_t)-sizeof(mach_msg_trailer_t)) {
+   mach_port_t p=((mach_port_destroyed_notification_t *)(void *)&m)->not_port.name;
+   int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),found=0;
+   for(int i=0;i<n;i++) if(bootstrap_reserved[i].recv_port==p||bootstrap_reserved[i].send_port==p) {
+    bootstrap_reserved[i].recv_port=p; bootstrap_reserved[i].moved=0; found=1;
+    fprintf(stderr,"linux-display job-port-returned name=%s owner=%ld\n",bootstrap_reserved[i].name,bootstrap_reserved[i].owner);
+    break;
+   }
+   if(!found){ fprintf(stderr,"linux-display job-port-returned unknown port=%u\n",p); mach_port_mod_refs(mach_task_self(),p,MACH_PORT_RIGHT_RECEIVE,-1); }
+  } else mach_msg_destroy(&m.h);
+ }
+ return NULL;
+}
+static void job_notify_init(void) {
+ if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&job_notify_port)){ job_notify_port=MACH_PORT_NULL; return; }
+ pthread_t th; if(pthread_create(&th,NULL,job_notify_main,NULL)){ job_notify_port=MACH_PORT_NULL; return; }
+ pthread_detach(th);
+}
+/* Arm every reserved right of this job (owner pid) that the provider still holds. Returns how many were armed. */
+int linux_display_job_watch_owner(long pid) {
+ pthread_once(&job_notify_once,job_notify_init);
+ if(!job_notify_port)return -1;
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),armed=0;
+ for(int i=0;i<n;i++) if(bootstrap_reserved[i].owner==pid&&!bootstrap_reserved[i].moved) {
+  mach_port_t prev=MACH_PORT_NULL;
+  kern_return_t kr=mach_port_request_notification(mach_task_self(),bootstrap_reserved[i].recv_port,MACH_NOTIFY_PORT_DESTROYED,0,
+                                                  job_notify_port,MACH_MSG_TYPE_MAKE_SEND_ONCE,&prev);
+  if(prev)mach_port_deallocate(mach_task_self(),prev);
+  if(!kr)armed++;
+  else fprintf(stderr,"linux-display job-watch-refused name=%s kr=%#x\n",bootstrap_reserved[i].name,kr);
+ }
+ fprintf(stderr,"linux-display job-watch owner=%ld armed=%d\n",pid,armed);
+ return armed;
+}
+/* After the job (owner pid) died: wait up to wait_ms for its receive rights to come back; a right that did not
+ * (no notification) is replaced by a fresh one, so later lookups still name a live service. demand>0 marks the
+ * job's names as demand-launched (owner = -pid) until the launcher starts it again. Returns rights recovered. */
+int linux_display_job_reclaim(long pid,int wait_ms,int demand) {
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),back=0,fresh=0;
+ for(int t=0;t<=wait_ms;t+=50) {
+  int pending=0;
+  for(int i=0;i<n;i++) if(bootstrap_reserved[i].owner==pid&&bootstrap_reserved[i].moved)pending++;
+  if(!pending)break;
+  usleep(50000);
+ }
+ for(int i=0;i<n;i++) if(bootstrap_reserved[i].owner==pid) {
+  if(bootstrap_reserved[i].moved) {
+   uint32_t port=0;
+   if(!mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port)&&!mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND)) {
+    mach_port_deallocate(mach_task_self(),bootstrap_reserved[i].send_port);
+    bootstrap_reserved[i].recv_port=port; bootstrap_reserved[i].send_port=port; bootstrap_reserved[i].moved=0; fresh++;
+   }
+  } else back++;
+  if(demand)bootstrap_reserved[i].owner=-pid;
+ }
+ fprintf(stderr,"linux-display job-reclaim owner=%ld returned=%d fresh=%d demand=%d\n",pid,back,fresh,demand);
+ return back;
+}
+/* Called by the launcher (same image) before a job is spawned. */
+void linux_display_reserve_service(const char *name) {
+ if(bootstrap_reserve_name(name))fprintf(stderr,"linux-display reserve-refused name=%s\n",name);
+ else fprintf(stderr,"linux-display reserved-service name=%s\n",name);
+}
+/* canon4.2 (lab 3 verdict15 0124) diagnosticd stub (LINUX_DISPLAY_DIAGNOSTICD_STUB=1, launcher.c). No diagnosticd
+ * runs under Frostline. The simulator's libsystem_trace streams every os_log of a daemon that has OS_ACTIVITY_MODE unset
+ * (securityd, trustd) through _os_trace_diagnosticd_pipe: xpc_pipe_create("com.apple.diagnosticd") and one-way
+ * xpc_pipe_simpleroutine sends. A failed lookup is not cached, so every log line repeated the bootstrap lookup
+ * (about 2,000/s from securityd, lab 3 run 64). The provider reserves the name (it owns the receive right, exactly
+ * like a reserved job name before check-in) and this thread receives and destroys each message: libtrace keeps its
+ * pipe and stops looking the name up. Messages are dropped unread (no os_log stream consumer exists); one that
+ * does not fit the buffer is dequeued and destroyed by the kernel (MACH_RCV_TOO_LARGE). Counts go to stderr. */
+/* lab 2 C34: libxpc's pipe checks in on first use with a complex message whose port descriptors carry a fresh receive
+ * right (MOVE_RECEIVE, with a port-destroyed notification armed) and a send right made from the pipe's own port; the
+ * pipe's later sends go to that receive right. mach_msg_destroy() of the check-in handed the receive right back to the
+ * client, libxpc marked the pipe dead, the next os_log send failed with EPIPE and libtrace looked the name up, checked in
+ * again and resent: every log line of a daemon cost a bootstrap lookup, a check-in and two sends (MEASURED lab 2 turn 9
+ * st9-sn2: pkd 92k, lsd 78k, DisplayHost 136k darlingserver calls in the first 40 s, all on this path). A service keeps a
+ * checked-in peer's rights for the connection's life, so the stub keeps them: receive rights join the stub's port set
+ * (their messages are drained like the service port's), send rights are held. Bounded: one pair per pipe, at most
+ * DIAGNOSTICD_STUB_PEERS; past that a check-in is destroyed as before. */
+#define DIAGNOSTICD_STUB_PEERS 4096
+static int diagnosticd_stub_keep_checkin(mach_msg_header_t *h, mach_port_t set, unsigned *peers) {
+ if(!(h->msgh_bits&MACH_MSGH_BITS_COMPLEX)) return 0;
+ mach_msg_body_t *body=(mach_msg_body_t *)(h+1);
+ unsigned char *p=(unsigned char *)(body+1), *end=(unsigned char *)h+h->msgh_size;
+ unsigned n=body->msgh_descriptor_count, receives=0;
+ if(n>8) return 0;
+ unsigned char *walk=p;
+ for(unsigned i=0;i<n;i++){
+  if(walk+12>end) return 0;
+  unsigned type=walk[11];
+  if(type==MACH_MSG_PORT_DESCRIPTOR){ if(((mach_msg_port_descriptor_t *)walk)->disposition==MACH_MSG_TYPE_PORT_RECEIVE) receives++; walk+=sizeof(mach_msg_port_descriptor_t); }
+  else return 0;   /* a check-in carries port descriptors only */
+ }
+ if(!receives||*peers>=DIAGNOSTICD_STUB_PEERS) return 0;
+ for(unsigned i=0;i<n;i++,p+=sizeof(mach_msg_port_descriptor_t)){
+  mach_msg_port_descriptor_t *d=(mach_msg_port_descriptor_t *)p;
+  if(d->name==MACH_PORT_NULL||d->name==MACH_PORT_DEAD) continue;
+  if(d->disposition==MACH_MSG_TYPE_PORT_RECEIVE){
+   mach_port_limits_t lim={.mpl_qlimit=MACH_PORT_QLIMIT_LARGE};
+   mach_port_set_attributes(mach_task_self(),d->name,MACH_PORT_LIMITS_INFO,(mach_port_info_t)&lim,MACH_PORT_LIMITS_INFO_COUNT);
+   if(mach_port_move_member(mach_task_self(),d->name,set)!=KERN_SUCCESS) continue;   /* left in the message: destroyed below */
+  }
+  d->name=MACH_PORT_NULL;   /* kept: not destroyed with the message */
+ }
+ (*peers)++;
+ return 1;
+}
+static void *diagnosticd_stub_main(void *arg) {
+ mach_port_t port=(mach_port_t)(uintptr_t)arg, set=MACH_PORT_NULL;
+ static union { mach_msg_header_t h; unsigned char bytes[65536+256]; } m;
+ unsigned long long received=0,too_large=0,failed=0,bytes=0,next_report=1;
+ unsigned peers=0;
+ if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_PORT_SET,&set)!=KERN_SUCCESS||
+    mach_port_move_member(mach_task_self(),port,set)!=KERN_SUCCESS){
+  fprintf(stderr,"linux-display diagnosticd-stub port-set unavailable: check-ins are destroyed\n"); set=MACH_PORT_NULL;
+ }
+ for(;;) {
+  memset(&m.h,0,sizeof(m.h));
+  kern_return_t kr=mach_msg(&m.h,MACH_RCV_MSG,0,(mach_msg_size_t)sizeof(m),set?set:port,MACH_MSG_TIMEOUT_NONE,MACH_PORT_NULL);
+  if(kr==MACH_MSG_SUCCESS){ received++; bytes+=m.h.msgh_size; if(set) diagnosticd_stub_keep_checkin(&m.h,set,&peers); mach_msg_destroy(&m.h); }
+  else if(kr==MACH_RCV_TOO_LARGE) too_large++;
+  else if(kr==MACH_RCV_INTERRUPTED) continue;
+  else { failed++; if(failed>64){ fprintf(stderr,"linux-display diagnosticd-stub stop kr=%#x\n",kr); return NULL; } continue; }
+  unsigned long long total=received+too_large;
+  if(total>=next_report){
+   fprintf(stderr,"linux-display diagnosticd-stub received=%llu too_large=%llu bytes=%llu failed=%llu peers=%u\n",received,too_large,bytes,failed,peers);
+   next_report=next_report<4096?next_report*2:next_report+65536;
+  }
+ }
+}
+int linux_display_start_diagnosticd_stub(void) {
+ if(bootstrap_reserve_name("com.apple.diagnosticd"))return -1;
+ struct bootstrap_reserved_entry *e=bootstrap_reserved_find("com.apple.diagnosticd");
+ if(!e||e->owner)return -2;
+ mach_port_limits_t lim={.mpl_qlimit=MACH_PORT_QLIMIT_LARGE};
+ kern_return_t kq=mach_port_set_attributes(mach_task_self(),e->recv_port,MACH_PORT_LIMITS_INFO,(mach_port_info_t)&lim,MACH_PORT_LIMITS_INFO_COUNT);
+ pthread_t th; int rc=pthread_create(&th,NULL,diagnosticd_stub_main,(void *)(uintptr_t)e->recv_port);
+ if(!rc)pthread_detach(th);
+ fprintf(stderr,"linux-display diagnosticd-stub reserved port=%u qlimit_kr=%#x thread=%d\n",e->recv_port,kq,rc);
+ return rc;
+}
+void linux_display_reserve_owner(const char *name,long pid) {
+ bootstrap_reserve_owner(name,pid);
+ fprintf(stderr,"linux-display reserved-owner name=%s pid=%ld\n",name,pid);
+}
+
 void linux_display_publish_child(long child) {
  if(!uis_initialization)return;
  if(child<=0||child>INT32_MAX||atomic_load_explicit(&uis_actual_child,memory_order_relaxed))
   die("uis-child-publication",EINVAL);
  atomic_store_explicit(&uis_actual_child,child,memory_order_relaxed);
- atomic_store_explicit(&uis_child_alive,1,memory_order_release);
+ IOHID_LEASE_STORE(uis_child_alive,1,memory_order_release);
  char record[256];int n=snprintf(record,sizeof(record),
   "{\"event\":\"actual-linux-child-published\",\"pid\":%ld,\"source\":\"parent-clone-return\",\"ui_passed\":false,\"actual_input\":false}",child);
  uis_record_json(NULL,record,(size_t)n);
@@ -166,10 +496,43 @@ void linux_display_child_exited(long child) {
  if(!uis_initialization)return;
  if(child!=atomic_load_explicit(&uis_actual_child,memory_order_acquire))die("uis-child-exit-owner",EINVAL);
  bootstrap_admit_hid_delivery(0);
- atomic_store_explicit(&uis_child_alive,0,memory_order_release);
- atomic_store_explicit(&uis_audit_state,2,memory_order_release);
+#ifdef ARM_IOHID_TRANSPORT
+ bootstrap_admit_iohid_event_system(0);
+#endif
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+ /* Owned compositor: child/audit AND resource authority retire in ONE outer
+  * framebuffer-lease section, so no gated owned copy (which nests the C
+  * snapshot mutex inside this lock) can overlap child death. Same lock order
+  * as before (framebuffer -> IOHID owner); each field is written once. */
+ if(frontboard_provider_enabled){
+  pthread_mutex_lock(&frontboard_lease_lock);
+  IOHID_LEASE_STORE(uis_child_alive,0,memory_order_release);
+  IOHID_LEASE_STORE(uis_audit_state,2,memory_order_release);
+  IOHID_LEASE_STORE(frontboard_resource_live,0,memory_order_release);
+  IOHID_LEASE_STORE(frontboard_resource_generation,0,memory_order_release);
+  pthread_mutex_unlock(&frontboard_lease_lock);
+ } else {
+  IOHID_LEASE_STORE(uis_child_alive,0,memory_order_release);
+  IOHID_LEASE_STORE(uis_audit_state,2,memory_order_release);
+ }
 #ifdef ARM_HID_OBSERVER_REFUSAL
  cv_hid_observer_close(hid_observer_owner);
+#endif
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+ cv_keyboard_service_close(keyboard_service_owner);
+#endif
+#ifdef ARM_HID_DELIVERY_REFUSAL
+ cv_hid_delivery_close(hid_delivery_owner);
+#endif
+ if(frontboard_provider_enabled)frontboard_admit_service(0);
+#else
+ IOHID_LEASE_STORE(uis_child_alive,0,memory_order_release);
+ IOHID_LEASE_STORE(uis_audit_state,2,memory_order_release);
+#ifdef ARM_HID_OBSERVER_REFUSAL
+ cv_hid_observer_close(hid_observer_owner);
+#endif
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+ cv_keyboard_service_close(keyboard_service_owner);
 #endif
 #ifdef ARM_HID_DELIVERY_REFUSAL
  cv_hid_delivery_close(hid_delivery_owner);
@@ -179,13 +542,18 @@ void linux_display_child_exited(long child) {
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
   pthread_mutex_lock(&frontboard_lease_lock);
 #endif
-  atomic_store_explicit(&frontboard_resource_live,0,memory_order_release);
-  atomic_store_explicit(&frontboard_resource_generation,0,memory_order_release);
+  IOHID_LEASE_STORE(frontboard_resource_live,0,memory_order_release);
+  IOHID_LEASE_STORE(frontboard_resource_generation,0,memory_order_release);
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
   pthread_mutex_unlock(&frontboard_lease_lock);
 #endif
-  bootstrap_admit_frontboard_observer(0);
+  frontboard_admit_service(0);
  }
+#endif
+#endif
+#ifdef ARM_IOHID_TRANSPORT
+ /* After the generation retired above; destroys the service and connection. */
+ cv_iohid_transport_retire(iohid_transport,"child-exited");
 #endif
 }
 static int uis_read_owned_child_audit(void *unused,audit_token_t *out) {
@@ -197,14 +565,88 @@ static int uis_read_owned_child_audit(void *unused,audit_token_t *out) {
     !atomic_load_explicit(&uis_child_alive,memory_order_acquire))return EACCES;
  return 0;
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+static void frontboard_refuse_self_initialization(void) {
+ pthread_mutex_lock(&frontboard_lease_lock);
+ IOHID_LEASE_STORE(frontboard_self_init_refused,1,memory_order_release);
+ pthread_mutex_unlock(&frontboard_lease_lock);
+}
+static void frontboard_revoke_child_audit(void) {
+ pthread_mutex_lock(&frontboard_lease_lock);
+ IOHID_LEASE_STORE(uis_audit_state,2,memory_order_release);
+ pthread_mutex_unlock(&frontboard_lease_lock);
+}
+#endif
+/* lab 2 L2-SS-0009: the audit pid of a routine-804 request (its format-0 audit trailer), or -1. */
+#define UIS_FOREIGN_PEER (-1)
+static long uis_bootstrap_sender_pid(const void *bytes,size_t length) {
+ mach_msg_header_t header;
+ if(!bytes||length<sizeof(header))return -1;
+ memcpy(&header,bytes,sizeof(header));
+ size_t off=((size_t)header.msgh_size+3)&~(size_t)3;
+ if(header.msgh_size<sizeof(header)||off>length||length-off<sizeof(mach_msg_audit_trailer_t))return -1;
+ mach_msg_audit_trailer_t trailer;memcpy(&trailer,(const unsigned char *)bytes+off,sizeof(trailer));
+ if(trailer.msgh_trailer_type!=MACH_MSG_TRAILER_FORMAT_0||trailer.msgh_trailer_size<sizeof(trailer))return -1;
+ return (long)trailer.msgh_audit.val[5];
+}
+/* lab 2 C18: a process of the launch's hosted jobs (it or an ancestor owns a reserved job name). */
+static int uis_sender_is_hosted_job(long pid) {
+ if(pid<=1)return 0;
+ if(device_host_pid>0&&pid==device_host_pid)return 1;   /* lab 2 C55: a lookup the device host forwards for one of its jobs */
+ int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
+ for(int i=0;i<rn;i++) if(bootstrap_reserved[i].owner>0&&pid_owner_match(pid,bootstrap_reserved[i].owner))return 1;
+ return 0;
+}
+/* lab 2 C18: whether a process has UIKitCore mapped (its /proc maps through the host escape). Such a daemon's UIKit asks the
+ * systemappservices endpoint for the app-scene services (UIS application support); the open-application endpoint cannot serve
+ * them, and UIKit then blocked in _UIApplicationConfigurationLoader (MEASURED fh1/fh2: sharingd, the app's share sheet waiting
+ * on it), so it keeps the unserved-name answer (124) it had before (L2-SS-0009). */
+static int uis_process_maps_uikit(long pid) {
+ char path[96];
+ /* lab 2 C56: the process's own dyld add-image callback (/bin/LinuxUIKitMark.dylib, inserted into every hosted job) marks
+  * /.frostline-uikit/<pid> when UIKitCore is added: it sees shared-cache images and dlopen()ed bundles, which the maps test
+  * below cannot once the shared dyld cache is admitted (lab 4 L4-0110). The marker is per pid; the job pid or its exec'd
+  * image (same pid) is what reaches here. LINUX_DISPLAY_UIKIT_TEST=mark (DIAGNOSTIC) skips the maps and .appex tests, so a
+  * tree without the cache can be checked the way a cache-admitted one sees processes. */
+ snprintf(path,sizeof(path),"/.frostline-uikit/%ld",pid);
+ if(!access(path,F_OK))return 1;
+ { static int mark_only=-1; if(mark_only<0){ const char *t=getenv("LINUX_DISPLAY_UIKIT_TEST"); mark_only=t&&!strcmp(t,"mark"); }
+   if(mark_only)return 0; }
+ snprintf(path,sizeof(path),"/Volumes/SystemRoot/proc/%ld/maps",pid);
+ FILE *f=fopen(path,"r"); if(!f)return 0;
+ char line[1024]; int found=0;
+ while(!found&&fgets(line,sizeof(line),f)) if(strstr(line,"/UIKitCore.framework/UIKitCore"))found=1;
+ fclose(f);
+ /* lab 4 L4-0110: with the shared dyld cache admitted, UIKitCore is a range of the cache file, not a mapped path of its own,
+  * so the line above finds nothing for any process. An app extension (its executable inside an .appex: WebKit's WebContent,
+  * Networking and GPU helpers, share and other ExtensionKit extensions) is always a UIKit process. MEASURED (lab 4 turn 26,
+  * DuckDuckGo with the AX runtime): WebContent's accessibility bundles initialized UIScreen, UIKit's application-support
+  * client got the open-application endpoint, could not use it and looked the name up again 73,505 times inside
+  * _UIApplicationConfigurationLoader's dispatch_once while the main thread waited on that once: no script, no new paint. */
+ if(!found){
+  snprintf(path,sizeof(path),"/Volumes/SystemRoot/proc/%ld/cmdline",pid);
+  FILE *c=fopen(path,"r");
+  if(c){ char cmd[1024]; size_t n=fread(cmd,1,sizeof(cmd)-1,c); fclose(c); cmd[n]=0; if(strstr(cmd,".appex/"))found=1; }
+ }
+ return found;
+}
 static int uis_capture_child_audit(const void *bytes,size_t length,const struct bootstrap_lookup *request,
                                   uint32_t routine,unsigned bootstrap_index) {
  if(!uis_initialization||routine!=804||strcmp(request->name,"com.apple.frontboard.systemappservices"))return 0;
+ /* lab 2 C18: a hosted job's lookup is a foreign peer whether or not the app child is published yet. MEASURED fs2 (fresh
+  * LaunchServices seed: the app waits up to 30 s for its install): sharingd looked the name up before the child existed, the
+  * 1 s publication wait below expired, the refusal path (EACCES -> error 45, frontboard_admit_service(0)) revoked the service,
+  * and the app's own lookup then failed ("Failed to resolve default shell endpoint"): no scene, no first frame in 300 s. */
+ if(uis_sender_is_hosted_job(uis_bootstrap_sender_pid(bytes,length)))return UIS_FOREIGN_PEER;
 #ifdef ARM_FRONTBOARD_PROVIDER
  if(frontboard_provider_enabled){
   audit_token_t self;
   if(!arm_uis_capture_bootstrap_audit(bytes,length,routine,request->name,getpid(),&self)){
-   atomic_store_explicit(&frontboard_self_init_refused,1,memory_order_release);
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+   frontboard_refuse_self_initialization();
+#else
+   IOHID_LEASE_STORE(frontboard_self_init_refused,1,memory_order_release);
+#endif
    return EACCES; /* Provider is never admitted as its own application. */
   }
  }
@@ -214,6 +656,12 @@ static int uis_capture_child_audit(const void *bytes,size_t length,const struct 
  for(unsigned i=0;i<1000&&!atomic_load_explicit(&uis_child_alive,memory_order_acquire);i++)usleep(1000);
  long child=atomic_load_explicit(&uis_actual_child,memory_order_acquire);
  if(!atomic_load_explicit(&uis_child_alive,memory_order_acquire)||child<=0)return EACCES;
+ /* lab 2 L2-SS-0009: the app child is this service's only client, but another process of the prefix may look the name up too
+  * (MEASURED: the genuine sharingd's FrontBoardServices, before or after the app; runs sd16-sd18). Its request is answered as an
+  * unserved name and changes nothing: before, it froze/refused the audit and revoked the service for the app, which then never
+  * got its scene (no first UI in 300 s, cv5/sd12/sd16-sd18; the app won the race in sd14). */
+ { long sender=uis_bootstrap_sender_pid(bytes,length);
+   if(sender>0&&sender!=child&&sender!=(long)getpid())return UIS_FOREIGN_PEER; }
  audit_token_t token;
  int rc=arm_uis_capture_bootstrap_audit(bytes,length,routine,request->name,(pid_t)child,&token);
  if(rc)return rc;
@@ -221,7 +669,12 @@ static int uis_capture_child_audit(const void *bytes,size_t length,const struct 
  if(state==2)return EACCES;
  if(state==1) {
   if(memcmp(&token,&uis_expected_audit,sizeof(token))) {
-   atomic_store_explicit(&uis_audit_state,2,memory_order_release);return EACCES;
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+   frontboard_revoke_child_audit();
+#else
+   IOHID_LEASE_STORE(uis_audit_state,2,memory_order_release);
+#endif
+   return EACCES;
   }
   return 0;
  }
@@ -235,7 +688,7 @@ static int uis_capture_child_audit(const void *bytes,size_t length,const struct 
  uis_record_json(NULL,record,(size_t)n);
  /* Publish only after both independent raw evidence and all immutable token
   * words exist, before the successful port reply allows library adoption. */
- atomic_store_explicit(&uis_audit_state,1,memory_order_release);
+ IOHID_LEASE_STORE(uis_audit_state,1,memory_order_release);
  return 0;
 }
 static mach_port_t uis_copy_listener_port(xpc_endpoint_t endpoint) {
@@ -256,20 +709,27 @@ static mach_port_t uis_copy_listener_port(xpc_endpoint_t endpoint) {
 }
 void linux_display_finish(void) {
  bootstrap_admit_hid_delivery(0);
+#ifdef ARM_IOHID_TRANSPORT
+ bootstrap_admit_iohid_event_system(0);
+ cv_iohid_transport_retire(iohid_transport,"provider-finish");
+#endif
 #ifdef ARM_HID_OBSERVER_REFUSAL
  cv_hid_observer_close(hid_observer_owner);
+#endif
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+ cv_keyboard_service_close(keyboard_service_owner);
 #endif
 #ifdef ARM_HID_DELIVERY_REFUSAL
  cv_hid_delivery_close(hid_delivery_owner);
 #endif
 #ifdef ARM_FRONTBOARD_PROVIDER
  if(frontboard_provider_enabled){
-  bootstrap_admit_frontboard_observer(0);
+  frontboard_admit_service(0);
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
   pthread_mutex_lock(&frontboard_lease_lock);
 #endif
-  atomic_store_explicit(&frontboard_resource_live,0,memory_order_release);
-  atomic_store_explicit(&frontboard_resource_generation,0,memory_order_release);
+  IOHID_LEASE_STORE(frontboard_resource_live,0,memory_order_release);
+  IOHID_LEASE_STORE(frontboard_resource_generation,0,memory_order_release);
 #ifdef ARM_GENUINE_CA_FIRST_FRAME
   pthread_mutex_unlock(&frontboard_lease_lock);
 #endif
@@ -282,20 +742,26 @@ void linux_display_finish(void) {
 #ifdef ARM_HID_OBSERVER_REFUSAL
  cv_hid_observer_release(hid_observer_owner);hid_observer_owner=NULL;
 #endif
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+ cv_keyboard_service_release(keyboard_service_owner);keyboard_service_owner=NULL;
+#endif
 #ifdef ARM_FRONTBOARD_PROVIDER
   cv_provider_bridge_release(frontboard_provider_owner);frontboard_provider_owner=NULL;
 #endif
   return;
  }
- bootstrap_admit_frontboard_observer(0);
- atomic_store_explicit(&uis_child_alive,0,memory_order_release);
- atomic_store_explicit(&uis_audit_state,2,memory_order_release);
+ frontboard_admit_service(0);
+ IOHID_LEASE_STORE(uis_child_alive,0,memory_order_release);
+ IOHID_LEASE_STORE(uis_audit_state,2,memory_order_release);
  arm_uis_listener_stop(uis_listener_owner);uis_listener_owner=NULL;
 #ifdef ARM_HID_DELIVERY_REFUSAL
  hid_release_delivery_owner();
 #endif
 #ifdef ARM_HID_OBSERVER_REFUSAL
  cv_hid_observer_release(hid_observer_owner);hid_observer_owner=NULL;
+#endif
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+ cv_keyboard_service_release(keyboard_service_owner);keyboard_service_owner=NULL;
 #endif
 #ifdef ARM_FRONTBOARD_PROVIDER
  cv_provider_bridge_release(frontboard_provider_owner);frontboard_provider_owner=NULL;
@@ -321,23 +787,467 @@ static int configure_simulator_screen(void) {
  fprintf(stderr,"linux-display simulator-screen width=%u height=%u scale=%u source=allocated-framebuffer\n",width,height,scale);
  return 0;
 }
+/* canon4.7 (P72): bootstrap replies were one stderr line each (c4.1-4: 727k identical lines, 84 MB). Now one line per
+ * (routine, service, error) at its 1st, 10th, 100th, ... reply, with the running count n= and the requesting pid
+ * (audit trailer) of that reply; the line keeps its old fields first. 1024 distinct keys, then a shared counter. */
+#define LD_REPLY_KEYS 1024
+static struct { unsigned long long routine; int error; unsigned long long n; char name[128]; } ld_replies[LD_REPLY_KEYS];
+static unsigned long long ld_reply_overflow;
+static int ld_reply_lock;
+static unsigned long long ld_reply_count(unsigned long long routine,const char *name,int error) {
+ unsigned long long h=1469598103934665603ull^routine^((unsigned long long)(unsigned)error<<32);
+ for(const char *p=name?name:"";*p;p++)h=(h^(unsigned char)*p)*1099511628211ull;
+ unsigned long long n=0;
+ while(__atomic_exchange_n(&ld_reply_lock,1,__ATOMIC_ACQUIRE));
+ for(unsigned i=0;i<LD_REPLY_KEYS;i++) {
+  unsigned k=(unsigned)((h+i)%LD_REPLY_KEYS);
+  if(!ld_replies[k].n) {
+   ld_replies[k].routine=routine;ld_replies[k].error=error;
+   snprintf(ld_replies[k].name,sizeof(ld_replies[k].name),"%s",name?name:"");
+  }
+  if(ld_replies[k].routine==routine&&ld_replies[k].error==error&&!strncmp(ld_replies[k].name,name?name:"",sizeof(ld_replies[k].name)-1)) {
+   n=++ld_replies[k].n;break;
+  }
+ }
+ if(!n)n=++ld_reply_overflow;
+ __atomic_store_n(&ld_reply_lock,0,__ATOMIC_RELEASE);
+ return n;
+}
+static int ld_reply_due(unsigned long long n) {
+ while(n>=10&&n%10==0)n/=10;
+ return n==1;
+}
+
+/* lab 4 L4-0029: libxpc's _xpc_init_pid_domain (23F77 libxpc +0x1d2fc) registers the process's XPC service bundles (main
+ * bundle and the XPCServices of its loaded frameworks, e.g. ExtensionFoundation's extensionkitservice) with launchd before the
+ * first connection to a bundled service name: interface routine 802 carrying the serialized dictionary out of line plus one
+ * send right ("simhack"). launchd records the pid domain and answers error 0. The provider answered nothing and ended the
+ * display ("unsupported-bootstrap-framing"): every app whose code touches a framework XPC service lost DisplayHost (MEASURED:
+ * ExtensionKit discovery, then the client's cast abort). The caller tolerates any reply but error 32 (libxpc +0x1d458).
+ * Returns 1 when the frame was this routine and has been answered and destroyed. */
+extern xpc_object_t xpc_create_from_serialization(const void *data, size_t length);
+/* lab 2 C18: launchd routine 712, the job attributes of a process (libxpc _xpc_connection_copy_attrs: request {"pid" or
+ * "token.pid", ...}, reply {"attrs": {...}}), read by xpc_connection_copy_bundle_id / xpc_connection_is_extension /
+ * launch_copy_extension_properties. It fell through to the unknown-routine reply (45), so every service saw its peers with no
+ * bundle id (MEASURED fq4: extensionkitservice "Could not get attrs using token.pid ... 45: Operation not supported", and
+ * ExtensionKit discovery for the app then matched nothing: QLPreviewController "No extensions could be found"). launchd_sim
+ * answers the app's job attributes with its bundle identifier; here the app child is answered with the launch's receipt bundle
+ * id, any other process with empty attributes (as for a plain daemon). Returns 1 when answered. */
+static int bootstrap_answer_job_attrs(unsigned char *bytes,size_t length) {
+ mach_msg_header_t *h=(mach_msg_header_t *)bytes;
+ if(((uint32_t)h->msgh_id&0xffffU)!=712||(h->msgh_bits&MACH_MSGH_BITS_COMPLEX)||h->msgh_size<=24||h->msgh_size>length||
+    MACH_MSGH_BITS_REMOTE(h->msgh_bits)!=MACH_MSG_TYPE_MOVE_SEND_ONCE||!h->msgh_remote_port)return 0;
+ /* The xpc wire dictionary ("?cpx", version 5, type 0xf000, length, count, then NUL-terminated keys padded to 4 bytes, each
+  * followed by a typed value; int64 = 0x3000 + 8 bytes). Only the int64 "token.pid" / "pid" are read. */
+ const unsigned char *w=bytes+24; size_t n=h->msgh_size-24;
+ if(n<20||memcmp(w,"?cpx",4)||*(const uint32_t *)(w+8)!=0xf000)return 0;
+ int64_t pid=-1,tpid=-1;
+ for(size_t off=20;off+4<=n;){
+  const char *key=(const char *)w+off; size_t kl=strnlen(key,n-off); if(kl>=n-off)break;
+  size_t voff=(off+kl+1+3)&~(size_t)3; if(voff+4>n)break;
+  uint32_t type=*(const uint32_t *)(w+voff);
+  if(type!=0x3000)break;   /* any other value type ends the scan (the request carries ints only in what is read) */
+  if(voff+12>n)break;
+  int64_t v; memcpy(&v,w+voff+4,8);
+  if(!strcmp(key,"pid"))pid=v; else if(!strcmp(key,"token.pid"))tpid=v;
+  off=voff+12;
+ }
+ if(tpid>0)pid=tpid;
+ long child=0;
+#ifdef ARM_UIS_INITIALIZATION
+ child=atomic_load_explicit(&uis_actual_child,memory_order_acquire);
+#endif
+ static char bid[256];
+ if(!bid[0]){ const char *b=getenv("LINUX_DISPLAY_APP_BUNDLE_ID"); if(!b)b=getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");
+  if(b&&strlen(b)<sizeof(bid))snprintf(bid,sizeof(bid),"%s",b); }
+ xpc_object_t attrs=xpc_dictionary_create(NULL,NULL,0);
+ int app=child>0&&pid==child&&bid[0];
+ if(app)xpc_dictionary_set_string(attrs,"bundle-id",bid);
+ xpc_object_t reply=xpc_pipe_create_reply_from_port(h->msgh_remote_port);
+ if(!reply){ xpc_release(attrs); return 0; }
+ h->msgh_remote_port=MACH_PORT_NULL;
+ xpc_dictionary_set_int64(reply,"error",0);
+ xpc_dictionary_set_value(reply,"attrs",attrs);
+ int rc=xpc_pipe_routine_reply(reply);
+ xpc_release(reply); xpc_release(attrs);
+ { static unsigned seen; if(seen<64){ seen++; fprintf(stderr,"linux-display job-attrs pid=%lld app=%d bundle=%s rc=%d\n",(long long)pid,app,app?bid:"-",rc); } }
+ mach_msg_destroy(h);
+ return 1;
+}
+/* lab 2 C34: launchd's event-stream routines for an xpc_event_publisher (libxpc _xpc_event_publisher_fetch_subscriptions /
+ * _xpc_event_publisher_arm_poll). 403 {"stream": name} asks for the stream's current subscriptions: launchd answers
+ * {"error": 0, "events": [token, descriptor, ...], "initial-load-completed": true}. 406 arms a poll: launchd keeps the
+ * request and answers only when a subscription changes. No LaunchEvents subscriber exists under the provider, so 403 gets an
+ * empty "events" array and each 406 is held, unanswered (its rights kept). Both fell through to the unknown-routine reply (45)
+ * and libxpc's publisher error handler trapped ("BUG IN LIBNOTIFY: Event publisher error", MEASURED lab 2 turn 9 vm9-sn6n:
+ * the runtime's notifyd, the only provider of com.apple.system.notification_center). Returns 1 when answered or held. */
+static int bootstrap_answer_event_stream(unsigned char *bytes,size_t length) {
+ mach_msg_header_t *h=(mach_msg_header_t *)bytes;
+ uint32_t routine=(uint32_t)h->msgh_id&0xffffU;
+ if((routine!=403&&routine!=406)||((uint32_t)h->msgh_id&0xffff0000U)!=0x40000000U||(h->msgh_bits&MACH_MSGH_BITS_COMPLEX)||
+    h->msgh_size<=24||h->msgh_size>length||!h->msgh_remote_port)return 0;
+ const unsigned char *w=bytes+24; size_t n=h->msgh_size-24;
+ if(n<20||memcmp(w,"?cpx",4)||*(const uint32_t *)(w+8)!=0xf000)return 0;
+ if(routine==406){
+  static mach_port_t held[256]; static unsigned nheld;
+  if(nheld>=sizeof(held)/sizeof(*held))return 0;   /* bound reached: the unknown-routine path answers it */
+  held[nheld++]=h->msgh_remote_port; h->msgh_remote_port=MACH_PORT_NULL;   /* kept: the poll stays armed */
+  fprintf(stderr,"linux-display event-stream-poll-held n=%u bits=%x\n",nheld,h->msgh_bits);
+  mach_msg_destroy(h);
+  return 1;
+ }
+ if(MACH_MSGH_BITS_REMOTE(h->msgh_bits)!=MACH_MSG_TYPE_MOVE_SEND_ONCE)return 0;
+ xpc_object_t reply=xpc_pipe_create_reply_from_port(h->msgh_remote_port);
+ if(!reply)return 0;
+ h->msgh_remote_port=MACH_PORT_NULL;
+ xpc_object_t events=xpc_array_create(NULL,0);
+ xpc_dictionary_set_int64(reply,"error",0);
+ xpc_dictionary_set_value(reply,"events",events);
+ xpc_dictionary_set_bool(reply,"initial-load-completed",true);
+ int rc=xpc_pipe_routine_reply(reply);
+ xpc_release(events); xpc_release(reply);
+ { static unsigned seen; if(seen<64){ seen++; fprintf(stderr,"linux-display event-stream-subscriptions events=0 rc=%d\n",rc); } }
+ mach_msg_destroy(h);
+ return 1;
+}
+static int bootstrap_pid_domain_init(unsigned char *bytes,size_t cap) {
+ mach_msg_header_t *h=(mach_msg_header_t *)(void *)bytes;
+ if((uint32_t)h->msgh_id!=0x40000322U||!(h->msgh_bits&MACH_MSGH_BITS_COMPLEX)||h->msgh_voucher_port||
+    MACH_MSGH_BITS_REMOTE(h->msgh_bits)!=MACH_MSG_TYPE_MOVE_SEND_ONCE||!h->msgh_remote_port||h->msgh_size<28||
+    h->msgh_size>cap-52)return 0;
+ uint32_t nd=*(uint32_t *)(bytes+24),off=28;const void *ool=NULL;uint32_t ool_size=0;unsigned ports=0;
+ for(uint32_t i=0;i<nd&&i<8;i++) {
+  if(off+12>h->msgh_size)return 0;
+  uint8_t type=bytes[off+11];
+  if(type==MACH_MSG_PORT_DESCRIPTOR){ports++;off+=12;continue;}
+  if(type==MACH_MSG_OOL_DESCRIPTOR||type==MACH_MSG_OOL_VOLATILE_DESCRIPTOR) {
+   if(off+16>h->msgh_size)return 0;
+   uint64_t a;memcpy(&a,bytes+off,8);memcpy(&ool_size,bytes+off+12,4);ool=(const void *)(uintptr_t)a;off+=16;continue;
+  }
+  return 0;   /* any other descriptor: not this routine's shape */
+ }
+ mach_msg_audit_trailer_t tr;memset(&tr,0,sizeof(tr));
+ memcpy(&tr,bytes+(((size_t)h->msgh_size+3)&~(size_t)3),sizeof(tr));
+ /* evidence only: the dictionary's top-level keys and the XPC service names it lists (ports are not unpacked here) */
+ char keys[512]="";char *kp=keys;__block size_t kn=0;__block unsigned services=0;
+ xpc_object_t d=ool&&ool_size&&ool_size<(32u<<20)?xpc_create_from_serialization(ool,ool_size):NULL;
+ if(d&&xpc_get_type(d)==XPC_TYPE_DICTIONARY) {
+  xpc_dictionary_apply(d,^bool(const char *k,xpc_object_t v){
+   int w=snprintf(kp+kn,512-kn,"%s%s",kn?",":"",k);if(w>0&&(size_t)w<512-kn)kn+=(size_t)w;
+   if(xpc_get_type(v)==XPC_TYPE_DICTIONARY)services+=(unsigned)xpc_dictionary_get_count(v);
+   return true;});
+ }
+ if(d)xpc_release(d);
+ xpc_object_t reply=xpc_pipe_create_reply_from_port(h->msgh_remote_port);
+ int rc=-1;
+ if(reply){h->msgh_remote_port=MACH_PORT_NULL;xpc_dictionary_set_int64(reply,"error",0);rc=xpc_pipe_routine_reply(reply);xpc_release(reply);}
+ { static unsigned logged; if(logged++<32)
+   fprintf(stderr,"linux-display pid-domain-init pid=%u ool=%u ports=%u parsed=%d keys=%s nested_entries=%u reply_rc=%d\n",
+    tr.msgh_audit.val[5],ool_size,ports,d!=NULL,keys,services,rc); }
+ mach_msg_destroy(h);   /* frees the out-of-line region and the send right */
+ return 1;
+}
+
+/* lab 4 L4-0056: early children. launcher.c may start the provider's daemons and the app child as soon as this
+ * stage-two image owns the registry, before linux_display_start(), so their dyld work (no shared cache: dependency
+ * matching, binding, ObjC/Swift registration, 2-3 CPU s) overlaps this provider's own initialization. Until the
+ * launcher releases the gate, every bootstrap request whose audit PID is not this process is held exactly as
+ * received (bytes, trailer and reply right) and answered in arrival order after initialization, so a child can
+ * never observe a partly initialized registry. This process's own requests are served at once, as before. */
+static _Atomic int bootstrap_gate_closed;
+static _Atomic unsigned bootstrap_gate_held;
+struct bootstrap_gate_item { struct bootstrap_gate_item *next; unsigned char *bytes; size_t length; int large; };
+static struct bootstrap_gate_item *bootstrap_gate_head, **bootstrap_gate_tail=&bootstrap_gate_head;   /* registry thread only */
+enum { BOOTSTRAP_GATE_WAKE_ID=0x46474154, BOOTSTRAP_GATE_HELD_MAX=4096 };
+static int bootstrap_gate_sender(const unsigned char *bytes,size_t length,uint32_t *pid) {
+ const mach_msg_header_t *h=(const mach_msg_header_t *)(const void *)bytes;
+ size_t offset=((size_t)h->msgh_size+3)&~(size_t)3;mach_msg_audit_trailer_t tr;
+ if(h->msgh_size<sizeof(*h)||offset+sizeof(tr)>length)return 0;
+ memcpy(&tr,bytes+offset,sizeof(tr));
+ if(tr.msgh_trailer_type!=MACH_MSG_TRAILER_FORMAT_0||tr.msgh_trailer_size<sizeof(tr))return 0;
+ *pid=tr.msgh_audit.val[5];return 1;
+}
+/* Takes ownership of a large buffer when it holds it; copies an inline one. */
+static int bootstrap_gate_defer(unsigned char *bytes,size_t length,int large) {
+ uint32_t pid=0;
+ if(!atomic_load_explicit(&bootstrap_gate_closed,memory_order_acquire))return 0;
+ if(!bootstrap_gate_sender(bytes,length,&pid)||pid==(uint32_t)getpid())return 0;
+ unsigned held=atomic_load_explicit(&bootstrap_gate_held,memory_order_relaxed);
+ if(held>=BOOTSTRAP_GATE_HELD_MAX)die("bootstrap-gate-held-bound",(int)held);
+ struct bootstrap_gate_item *item=calloc(1,sizeof(*item));if(!item)die("bootstrap-gate-alloc",ENOMEM);
+ if(large)item->bytes=bytes; else {item->bytes=malloc(length);if(!item->bytes)die("bootstrap-gate-alloc",ENOMEM);memcpy(item->bytes,bytes,length);}
+ item->length=length;item->large=large;*bootstrap_gate_tail=item;bootstrap_gate_tail=&item->next;
+ atomic_store_explicit(&bootstrap_gate_held,held+1,memory_order_relaxed);
+ if(held<8)fprintf(stderr,"linux-display early-children held pid=%u id=%x size=%u n=%u\n",pid,
+  (unsigned)((const mach_msg_header_t *)(const void *)bytes)->msgh_id,((const mach_msg_header_t *)(const void *)bytes)->msgh_size,held+1);
+ return 1;
+}
+static struct bootstrap_gate_item *bootstrap_gate_next(void) {
+ if(atomic_load_explicit(&bootstrap_gate_closed,memory_order_acquire)||!bootstrap_gate_head)return NULL;
+ struct bootstrap_gate_item *item=bootstrap_gate_head;bootstrap_gate_head=item->next;
+ if(!bootstrap_gate_head)bootstrap_gate_tail=&bootstrap_gate_head;
+ return item;
+}
+void linux_display_gate_hold(void) {atomic_store_explicit(&bootstrap_gate_closed,1,memory_order_release);}
+void linux_display_gate_release(void) {
+ atomic_store_explicit(&bootstrap_gate_closed,0,memory_order_release);
+ /* Wake the registry thread so it answers the held requests before any later one. */
+ mach_msg_header_t wake={0};
+ wake.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0);wake.msgh_size=sizeof(wake);
+ wake.msgh_remote_port=registry;wake.msgh_id=BOOTSTRAP_GATE_WAKE_ID;
+ kern_return_t kr=mach_msg(&wake,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof(wake),0,MACH_PORT_NULL,1000,MACH_PORT_NULL);
+ fprintf(stderr,"linux-display early-children gate-released held=%u wake-kr=%d\n",
+  atomic_load_explicit(&bootstrap_gate_held,memory_order_relaxed),kr);
+}
+/* The provider-only switches linux_display_start() removes before any child exists, under the same conditions, and
+ * the screen inputs it exports, so an early child's environment equals a late child's (launcher.c restores this
+ * process's own environment before linux_display_start()). */
+static const char *const provider_only_names[]={"LINUX_DISPLAY_HID_DELIVERY_REFUSAL","LINUX_DISPLAY_BKS_KEYBOARD_SERVICE",
+ "LINUX_DISPLAY_GENUINE_CA","LINUX_DISPLAY_IOHID_TRANSPORT","LINUX_DISPLAY_OBSERVE_FRONTBOARD","LINUX_DISPLAY_FRONTBOARD_LISTENER",
+ "LINUX_DISPLAY_UIS_INITIALIZATION","LINUX_DISPLAY_FRONTBOARD_HOST_SCENE","LINUX_DISPLAY_HID_BACKBOARDSERVICES",
+ "LINUX_DISPLAY_UIS_BOARD_SERVICES","LINUX_DISPLAY_UIS_UIKIT_SERVICES","LINUX_DISPLAY_FB_BASEBOARD",
+ "LINUX_DISPLAY_FB_FRONTBOARDSERVICES","LINUX_DISPLAY_FB_QUARTZCORE","LINUX_DISPLAY_FB_UIKITCORE"};
+enum { PROVIDER_ONLY_COUNT=sizeof(provider_only_names)/sizeof(provider_only_names[0]) };
+int linux_display_early_child_environment(void) {
+ int uis=getenv("LINUX_DISPLAY_UIS_INITIALIZATION")!=NULL,scene=getenv("LINUX_DISPLAY_FRONTBOARD_HOST_SCENE")!=NULL;
+ int hid=getenv("LINUX_DISPLAY_HID_DELIVERY_REFUSAL")!=NULL,removed[PROVIDER_ONLY_COUNT];
+ for(unsigned i=0;i<PROVIDER_ONLY_COUNT;i++)
+  removed[i]=i<8 ? 1 :            /* each is removed whenever present (start fails otherwise) */
+             i==8 ? uis&&hid :    /* LINUX_DISPLAY_HID_BACKBOARDSERVICES */
+             i<11 ? uis :         /* the UIS listener inputs */
+             uis&&scene;          /* the four FrontBoard provider image inputs */
+ for(unsigned i=0;i<PROVIDER_ONLY_COUNT;i++)
+  if(removed[i]&&getenv(provider_only_names[i])&&unsetenv(provider_only_names[i]))return errno;
+ return configure_simulator_screen();   /* start() sets the same values again; an equal inherited value is accepted */
+}
+
+/* lab 2 C55: forwarded lookups. A name this registry does not serve (124) is looked up in the other registry of the device:
+ * a generation asks the device host (its parent), the device host asks the current generation (a hosted daemon looking up a
+ * per-app name, e.g. lsd and com.apple.frontboard.open). Never back to the forwarder (no loops). The lookup runs on its own
+ * thread and answers the client's reply right from there, so neither registry thread ever waits on the other. */
+#define DEVICE_CHILD_REGISTER_ID 0x4c445332
+struct registry_forward { mach_port_t target, reply; uint32_t routine; long sender; int down; char name[128]; uint32_t size; unsigned char msg[8192+sizeof(mach_msg_max_trailer_t)]; };
+static unsigned long long registry_forwarded[2], registry_forward_failed[2];
+/* Names the other registry does not serve are remembered (under device_lock): the device host's names are fixed when its jobs
+ * are armed, a generation's when its DisplayHost has started, so a miss stays a miss (down entries are dropped with the
+ * generation). Without it every os_log line of a process retried com.apple.logd through a forward (MEASURED t18d2: 8k+
+ * forwards in 200 s, DisplayHost startup stalled). At most REGISTRY_FORWARD_MAX forwards run at once; past that, 124. */
+#define REGISTRY_NEG_MAX 512
+#define REGISTRY_FORWARD_MAX 64
+static struct { char name[128]; int down; } registry_neg[REGISTRY_NEG_MAX];
+static int registry_neg_n, registry_forward_live;
+static int registry_neg_find_locked(const char *name,int down) {
+ for(int i=0;i<registry_neg_n;i++) if(registry_neg[i].down==down&&!strcmp(registry_neg[i].name,name))return 1;
+ return 0;
+}
+/* The client's own request bytes go to the other registry unchanged (a private reply right), and that registry's reply message,
+ * with its port descriptor, is moved to the client's reply right: the client gets exactly what the serving registry answers.
+ * (libxpc's bootstrap_look_up() cannot be used: it sends to the caller's own bootstrap pipe, MEASURED t18d3/t18d5.) */
+static void *registry_forward_main(void *arg) {
+ struct registry_forward *f=arg; mach_port_t rp=MACH_PORT_NULL; kern_return_t kr;
+ mach_msg_header_t *q=(mach_msg_header_t *)(void *)f->msg; int served=0, relayed=0;
+ kr=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&rp);
+ if(!kr) {
+  q->msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,MACH_MSG_TYPE_MAKE_SEND_ONCE);
+  q->msgh_remote_port=f->target; q->msgh_local_port=rp; q->msgh_voucher_port=MACH_PORT_NULL; q->msgh_size=f->size;
+  /* one buffer: the combined send/receive receives the reply into the request it sent */
+  kr=mach_msg(q,MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|MACH_RCV_TIMEOUT,f->size,(mach_msg_size_t)sizeof(f->msg),rp,10000,MACH_PORT_NULL);
+  if(!kr) {
+   served=(q->msgh_bits&MACH_MSGH_BITS_COMPLEX)!=0;
+   q->msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE,0)|(q->msgh_bits&MACH_MSGH_BITS_COMPLEX);
+   q->msgh_remote_port=f->reply; q->msgh_local_port=MACH_PORT_NULL; q->msgh_voucher_port=MACH_PORT_NULL;
+   kern_return_t sk=mach_msg(q,MACH_SEND_MSG|MACH_SEND_TIMEOUT,q->msgh_size,0,MACH_PORT_NULL,5000,MACH_PORT_NULL);
+   if(!sk)relayed=1; else { mach_msg_destroy(q); kr=sk; }
+  }
+  mach_port_mod_refs(mach_task_self(),rp,MACH_PORT_RIGHT_RECEIVE,-1);
+ }
+ mach_port_deallocate(mach_task_self(),f->target);
+ if(!relayed) {   /* answer the client ourselves: unknown */
+  xpc_object_t reply=xpc_pipe_create_reply_from_port(f->reply);
+  if(reply){ xpc_dictionary_set_int64(reply,"error",124); xpc_pipe_routine_reply(reply); xpc_release(reply); }
+  else mach_port_deallocate(mach_task_self(),f->reply);
+ }
+ pthread_mutex_lock(&device_lock);
+ registry_forward_live--;
+ if(!served&&!kr&&registry_neg_n<REGISTRY_NEG_MAX&&!registry_neg_find_locked(f->name,f->down)){
+  snprintf(registry_neg[registry_neg_n].name,sizeof(registry_neg[0].name),"%s",f->name); registry_neg[registry_neg_n++].down=f->down; }
+ pthread_mutex_unlock(&device_lock);
+ unsigned long long n=__atomic_add_fetch(served?&registry_forwarded[f->down]:&registry_forward_failed[f->down],1,__ATOMIC_RELAXED);
+ if(n<=64||!(n&(n-1)))fprintf(stderr,"linux-display device-forward %s name=%s routine=%u sender=%ld served=%d kr=%#x relayed=%d n=%llu\n",
+  f->down?"down":"up",f->name,f->routine,f->sender,served,kr,relayed,n);
+ free(f); return NULL;
+}
+static int registry_try_forward(mach_msg_header_t *h,const char *name,uint32_t routine,long sender) {
+ mach_port_t target=MACH_PORT_NULL; int down=0;
+ if(strlen(name)>=sizeof(((struct registry_forward *)0)->name)||(h->msgh_bits&MACH_MSGH_BITS_COMPLEX)||h->msgh_size>8192)return 0;
+ pthread_mutex_lock(&device_lock);
+ if(MACH_PORT_VALID(registry_parent)&&sender!=device_host_pid)target=registry_parent;
+ else if(device_host_mode&&MACH_PORT_VALID(registry_child)&&sender!=registry_child_pid){target=registry_child;down=1;}
+ if(target&&(registry_neg_find_locked(name,down)||registry_forward_live>=REGISTRY_FORWARD_MAX))target=MACH_PORT_NULL;
+#ifdef ARM_UIS_INITIALIZATION
+ /* C18 / L2-SS-0009 kept across the relay: a device job with UIKit mapped never gets a FrontBoard name from the generation (the
+  * generation only sees the device host as the sender, so the rule is applied here, where the real sender is known) */
+ if(target&&down&&!strncmp(name,"com.apple.frontboard.",21)&&uis_process_maps_uikit(sender))target=MACH_PORT_NULL;
+#endif
+ if(target&&mach_port_mod_refs(mach_task_self(),target,MACH_PORT_RIGHT_SEND,1))target=MACH_PORT_NULL;
+ if(target)registry_forward_live++;
+ pthread_mutex_unlock(&device_lock);
+ if(!target)return 0;
+ struct registry_forward *f=calloc(1,sizeof(*f));
+ if(!f){mach_port_deallocate(mach_task_self(),target);pthread_mutex_lock(&device_lock);registry_forward_live--;pthread_mutex_unlock(&device_lock);return 0;}
+ f->target=target;f->reply=h->msgh_remote_port;f->routine=routine;f->sender=sender;f->down=down;snprintf(f->name,sizeof(f->name),"%s",name);
+ f->size=h->msgh_size; memcpy(f->msg,h,h->msgh_size);
+ pthread_t th; if(pthread_create(&th,NULL,registry_forward_main,f)){mach_port_deallocate(mach_task_self(),target);free(f);
+  pthread_mutex_lock(&device_lock);registry_forward_live--;pthread_mutex_unlock(&device_lock);return 0;}
+ pthread_detach(th); h->msgh_remote_port=MACH_PORT_NULL;   /* the forward thread owns the reply right now */
+ return 1;
+}
+/* The device host: a generation's DisplayHost registers its registry (one COPY_SEND descriptor). Only a process of the
+ * current generation (a descendant of the generation pid) is accepted; the previous generation's right is dropped. */
+static void device_child_register(unsigned char *bytes,size_t cap) {
+ mach_msg_header_t *h=(mach_msg_header_t *)(void *)bytes;
+ struct { mach_msg_header_t h; mach_msg_body_t b; mach_msg_port_descriptor_t p; } m;
+ if(h->msgh_size!=sizeof(m)||!(h->msgh_bits&MACH_MSGH_BITS_COMPLEX)||((size_t)h->msgh_size+sizeof(mach_msg_audit_trailer_t))>cap){mach_msg_destroy(h);return;}
+ memcpy(&m,bytes,sizeof(m)); mach_msg_audit_trailer_t tr; memcpy(&tr,bytes+(((size_t)h->msgh_size+3)&~(size_t)3),sizeof(tr));
+ long sender=(long)tr.msgh_audit.val[5];
+ pthread_mutex_lock(&device_lock);
+ int ok=m.b.msgh_descriptor_count==1&&m.p.type==MACH_MSG_PORT_DESCRIPTOR&&m.p.disposition==MACH_MSG_TYPE_PORT_SEND&&MACH_PORT_VALID(m.p.name)&&
+        device_gen_pid>0&&pid_owner_match(sender,device_gen_pid);
+ if(ok){ if(MACH_PORT_VALID(registry_child))mach_port_deallocate(mach_task_self(),registry_child); registry_child=m.p.name; registry_child_pid=sender; }
+ pthread_mutex_unlock(&device_lock);
+ fprintf(stderr,"linux-display device-child-registry sender=%ld generation=%ld accepted=%d port=%u\n",sender,device_gen_pid,ok,ok?m.p.name:0);
+ if(!ok)mach_msg_destroy(h);
+}
+void linux_display_set_parent_registry(mach_port_t parent) {
+ const char *hp=getenv("LINUX_DISPLAY_DEVICE_HOST_PID");
+ pthread_mutex_lock(&device_lock); registry_parent=parent; device_host_pid=hp?atol(hp):0; pthread_mutex_unlock(&device_lock);
+ fprintf(stderr,"linux-display device-parent-registry port=%u device-host=%ld\n",parent,device_host_pid);
+}
+void linux_display_device_set_generation(long pid) {
+ pthread_mutex_lock(&device_lock);
+ device_gen_pid=pid;
+ if(!pid&&MACH_PORT_VALID(registry_child)){ mach_port_deallocate(mach_task_self(),registry_child); registry_child=MACH_PORT_NULL; registry_child_pid=0; }
+ { int k=0; for(int i=0;i<registry_neg_n;i++) if(!registry_neg[i].down)registry_neg[k++]=registry_neg[i]; registry_neg_n=k; }
+ pthread_mutex_unlock(&device_lock);
+}
+void linux_display_device_register_child(void) {
+ if(!MACH_PORT_VALID(registry_parent))return;
+ struct { mach_msg_header_t h; mach_msg_body_t b; mach_msg_port_descriptor_t p; } m; memset(&m,0,sizeof(m));
+ m.h.msgh_bits=MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND,0)|MACH_MSGH_BITS_COMPLEX; m.h.msgh_size=sizeof(m);
+ m.h.msgh_remote_port=registry_parent; m.h.msgh_id=DEVICE_CHILD_REGISTER_ID; m.b.msgh_descriptor_count=1;
+ m.p.name=registry; m.p.disposition=MACH_MSG_TYPE_MAKE_SEND; m.p.type=MACH_MSG_PORT_DESCRIPTOR;
+ kern_return_t kr=mach_msg(&m.h,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof(m),0,MACH_PORT_NULL,5000,MACH_PORT_NULL);
+ fprintf(stderr,"linux-display device-register-child registry=%u parent=%u kr=%#x\n",registry,registry_parent,kr);
+}
 static void *registry_main(void *unused) {
  (void)unused;unsigned request_index=0;
  for (;;) {
   union {mach_msg_header_t h;unsigned char bytes[8192];} raw={0};
+  struct bootstrap_gate_item *replay=bootstrap_gate_next();   /* lab 4 L4-0056 */
   /* Exact receive options observed at the genuine xpc_pipe_receive boundary:
    * message/large/interrupt/voucher plus the format-0 audit trailer. Bootstrap
    * interface messages have ID 0x40000000|routine; the ordinary XPC receive
    * helper intentionally refuses that framing. Decode the untouched inline
    * serialization with the bounded measured-interface decoder below.
    */
-  int rc=mach_msg(&raw.h,0x03000a06U,0,sizeof(raw),registry,0,0);
+  int rc;
+  if(replay&&!replay->large){memcpy(raw.bytes,replay->bytes,replay->length<sizeof(raw)?replay->length:sizeof(raw));rc=0;}
+  else if(replay)rc=MACH_RCV_TOO_LARGE;
+  else rc=mach_msg(&raw.h,0x03000a06U,0,sizeof(raw),registry,0,0);
   if(rc==MACH_RCV_INTERRUPTED)continue;
+  if(rc==MACH_RCV_TOO_LARGE&&replay) {
+   /* lab 4 L4-0056: a held large request, answered as the receive path below answers it. */
+   unsigned char *big=replay->bytes;size_t need=replay->length;free(replay);replay=NULL;
+   mach_msg_header_t *bh=(mach_msg_header_t *)(void *)big;
+   if(!bootstrap_pid_domain_init(big,need)) {
+    int replied=-1;
+    if(MACH_MSGH_BITS_REMOTE(bh->msgh_bits)==MACH_MSG_TYPE_MOVE_SEND_ONCE&&bh->msgh_remote_port&&
+       ((uint32_t)bh->msgh_id&0xffff0000U)==0x40000000U) {
+     xpc_object_t r=xpc_pipe_create_reply_from_port(bh->msgh_remote_port);
+     if(r){bh->msgh_remote_port=MACH_PORT_NULL;xpc_dictionary_set_int64(r,"error",45);replied=xpc_pipe_routine_reply(r);xpc_release(r);}
+    }
+    fprintf(stderr,"linux-display bootstrap-large-request held=1 id=%x size=%u replied=%d error=45\n",(unsigned)bh->msgh_id,bh->msgh_size,replied);
+    mach_msg_destroy(bh);
+   }
+   free(big);continue;
+  }
+  if(replay){free(replay->bytes);free(replay);replay=NULL;}
+  else if(!rc&&bootstrap_gate_defer(raw.bytes,sizeof(raw),0))continue;
+  if(!rc&&(uint32_t)raw.h.msgh_id==BOOTSTRAP_GATE_WAKE_ID) {
+   uint32_t wpid=0;
+   if(bootstrap_gate_sender(raw.bytes,sizeof(raw),&wpid)&&wpid==(uint32_t)getpid()&&!(raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX))continue;
+  }
+  if(rc==MACH_RCV_TOO_LARGE) {
+   /* lab 4 L4-0029: a request larger than this buffer stays queued (MACH_RCV_LARGE); launchd answers what it does not
+    * implement with an error reply. Take it into a buffer of the reported size, answer error 45 (an interface routine:
+    * the 802 pid-domain registration is handled as above) and keep serving. Ending the display here took every app down. */
+   size_t need=(size_t)raw.h.msgh_size+64;
+   if(need<sizeof(raw)||need>(64u<<20))die("bootstrap-mach-receive-size",rc);
+   unsigned char *big=calloc(1,need);if(!big)die("bootstrap-large-alloc",ENOMEM);
+   int brc=mach_msg((mach_msg_header_t *)(void *)big,0x03000a06U,0,(mach_msg_size_t)need,registry,0,0);
+   if(brc){free(big);if(brc==MACH_RCV_INTERRUPTED)continue;die("bootstrap-mach-receive-large",brc);}
+   if(bootstrap_gate_defer(big,need,1))continue;   /* lab 4 L4-0056: held, owned by the gate queue */
+   mach_msg_header_t *bh=(mach_msg_header_t *)(void *)big;
+   if(!bootstrap_pid_domain_init(big,need)) {
+    int replied=-1;
+    if(MACH_MSGH_BITS_REMOTE(bh->msgh_bits)==MACH_MSG_TYPE_MOVE_SEND_ONCE&&bh->msgh_remote_port&&
+       ((uint32_t)bh->msgh_id&0xffff0000U)==0x40000000U) {
+     xpc_object_t r=xpc_pipe_create_reply_from_port(bh->msgh_remote_port);
+     if(r){bh->msgh_remote_port=MACH_PORT_NULL;xpc_dictionary_set_int64(r,"error",45);replied=xpc_pipe_routine_reply(r);xpc_release(r);}
+    }
+    mach_msg_audit_trailer_t btr;memset(&btr,0,sizeof(btr));
+    memcpy(&btr,big+(((size_t)bh->msgh_size+3)&~(size_t)3),sizeof(btr));
+    { static unsigned logged; if(logged++<32)
+      fprintf(stderr,"linux-display bootstrap-large-request pid=%u id=%x size=%u bits=%x replied=%d error=45\n",
+       btr.msgh_audit.val[5],(unsigned)bh->msgh_id,bh->msgh_size,bh->msgh_bits,replied); }
+    mach_msg_destroy(bh);
+   }
+   free(big);continue;
+  }
   if(rc)die("bootstrap-mach-receive",rc);
+  if(device_host_mode&&(uint32_t)raw.h.msgh_id==DEVICE_CHILD_REGISTER_ID){device_child_register(raw.bytes,sizeof(raw));continue;}   /* lab 2 C55 */
+  if(bootstrap_pid_domain_init(raw.bytes,sizeof(raw)))continue;   /* lab 4 L4-0029 */
+  if(bootstrap_answer_event_stream(raw.bytes,sizeof(raw)))continue;   /* lab 2 C34 */
+  if(bootstrap_answer_job_attrs(raw.bytes,sizeof(raw)))continue;   /* lab 2 C18 */
   if(raw.h.msgh_size<32||raw.h.msgh_size>sizeof(raw)-52||
      ((raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)&&!bootstrap_complex_refusal(raw.bytes,raw.h.msgh_size))||raw.h.msgh_voucher_port||
      MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits)!=MACH_MSG_TYPE_MOVE_SEND_ONCE||
      ((uint32_t)raw.h.msgh_id&0xffff0000U)!=0x40000000U) {
+   /* A provider-spawned daemon (LINUX_DISPLAY_DAEMONS) may send launchd routines
+    * this provider does not implement, e.g. securityd's routine 802 with an
+    * out-of-line dictionary. launchd answers an unknown routine with an error
+    * reply; do the same for a daemon instead of ending the app's display. Frames
+    * from any other sender keep the fatal policy below. */
+   if(raw.h.msgh_size>=24&&raw.h.msgh_size<=sizeof(raw)-52) {
+    mach_msg_audit_trailer_t dtr; memset(&dtr,0,sizeof(dtr));
+    memcpy(&dtr,raw.bytes+(((size_t)raw.h.msgh_size+3)&~(size_t)3),sizeof(dtr));
+    long dpid=(long)dtr.msgh_audit.val[5]; int is_daemon=0;
+    int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
+    for(int i=0;i<rn&&!is_daemon;i++)
+     if(bootstrap_reserved[i].owner>0&&pid_owner_match(dpid,bootstrap_reserved[i].owner))is_daemon=1;
+#ifdef ARM_BOOTSTRAP_UNKNOWN_ROUTINE_REPLY
+    /* lab 3 0181: launchd answers an unknown routine from ANY client with an error reply; it does not end the
+     * session. A well-formed xpc pipe request (MOVE_SEND_ONCE reply right, 0x4000xxxx id) from the app or another
+     * child gets the same error-45 reply as a daemon (descriptors destroyed, nothing admitted). Other framings
+     * keep the fatal policy below. Measured: DuckDuckGo/NetNewsWire send routine 802 (complex, OOL dictionary)
+     * and DisplayHost ended, invalidating every BS connection it serves (BKS then exit()s). */
+    if(!is_daemon&&MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits)==MACH_MSG_TYPE_MOVE_SEND_ONCE&&raw.h.msgh_remote_port&&
+       ((uint32_t)raw.h.msgh_id&0xffff0000U)==0x40000000U&&!raw.h.msgh_voucher_port)is_daemon=2;
+#endif
+    if(is_daemon) {
+     int replied=-1;
+     if(MACH_MSGH_BITS_REMOTE(raw.h.msgh_bits)==MACH_MSG_TYPE_MOVE_SEND_ONCE&&raw.h.msgh_remote_port&&
+        ((uint32_t)raw.h.msgh_id&0xffff0000U)==0x40000000U) {
+      xpc_object_t dreply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
+      if(dreply) { raw.h.msgh_remote_port=MACH_PORT_NULL; xpc_dictionary_set_int64(dreply,"error",45);
+       replied=xpc_pipe_routine_reply(dreply); xpc_release(dreply); }
+     }
+     fprintf(stderr,"linux-display %s-unsupported-bootstrap pid=%ld routine=%u size=%u bits=%x replied=%d error=45\n",
+      is_daemon==2?"client":"daemon",dpid,(unsigned)raw.h.msgh_id&0xffffU,raw.h.msgh_size,raw.h.msgh_bits,replied);
+     mach_msg_destroy(&raw.h);
+     continue;
+    }
+   }
    /* Preserve the receive buffer before refusing an unknown frame. It was
     * zero-initialized above; no descriptor address is followed or admitted. */
    FILE *unknown=fopen("/frames/bootstrap-unsupported.msg","wbx");
@@ -349,7 +1259,7 @@ static void *registry_main(void *unused) {
     raw.h.msgh_local_port,raw.h.msgh_voucher_port,sizeof(raw));
    die("unsupported-bootstrap-framing",1);
   }
-  char path[96];snprintf(path,sizeof(path),"/frames/bootstrap-%u.msg",request_index++);
+  char path[96];snprintf(path,sizeof(path),device_host_mode?"/device/bootstrap-%u.msg":"/frames/bootstrap-%u.msg",request_index++);   /* lab 2 C55 */
   /* The measured preferences read completes despite hundreds of diagnostic
    * lookups; the full app exceeds 1024 during startup and its repeated
    * diagnosticd lookups reached 16384 after 122s on h71. Retain the raw bytes
@@ -357,43 +1267,143 @@ static void *registry_main(void *unused) {
    * and logged below, only without a per-request evidence file. The harness
    * limits runtime and the request count stays finite.
    * This changes storage/work accounting, not service admission or replies. */
-  if(request_index>1048576)die("bootstrap-request-bound",1);
+  /* P33: securityd (which needs OS_ACTIVITY_MODE unset; with it disabled it aborts in its workloop) looks up the
+   * absent com.apple.diagnosticd about 900 times a second, about 1.05M requests in a 20-minute session. The bound only
+   * keeps the count finite (evidence files stop at 16384 above), so it is raised past any harness session. */
+  if(request_index>8388608)die("bootstrap-request-bound",1);
   size_t length=raw.h.msgh_size+52;
+#ifndef ARM_BOOTSTRAP_EVIDENCE_MAX_FILES
   if(request_index<=16384) {
    FILE *evidence=fopen(path,"wbx");if(!evidence)die("bootstrap-evidence-open",errno);
    if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("bootstrap-evidence-write",1);
   } else if(request_index==16385) {
    fprintf(stderr,"linux-display bootstrap-evidence-retention-complete files=16384 later-requests-logged-only=1\n");
   }
+#else
+  /* Optional diagnostic-storage bound (demoapp-launch --bootstrap-evidence-files):
+   * keep raw bytes of only the first N requests. Every request is still decoded,
+   * admitted or refused, answered and logged exactly as above; the request bound,
+   * the unsupported-framing file and the UIS audit file are unchanged. */
+  _Static_assert(ARM_BOOTSTRAP_EVIDENCE_MAX_FILES>=1&&ARM_BOOTSTRAP_EVIDENCE_MAX_FILES<=16384,"bootstrap evidence files must be 1..16384");
+  if(request_index<=ARM_BOOTSTRAP_EVIDENCE_MAX_FILES) {
+   FILE *evidence=fopen(path,"wbx");if(!evidence)die("bootstrap-evidence-open",errno);
+   if(fwrite(raw.bytes,1,length,evidence)!=length||fclose(evidence))die("bootstrap-evidence-write",1);
+  } else if(request_index==ARM_BOOTSTRAP_EVIDENCE_MAX_FILES+1) {
+   fprintf(stderr,"linux-display bootstrap-evidence-retention-complete files=%u configured=1 later-requests-logged-only=1\n",
+    (unsigned)ARM_BOOTSTRAP_EVIDENCE_MAX_FILES);
+  }
+#endif
   uint64_t routine=(uint32_t)raw.h.msgh_id&0xffffU;
+  audit_token_t sender; { mach_msg_audit_trailer_t tr0; memset(&tr0,0,sizeof(tr0)); memcpy(&tr0,raw.bytes+(((size_t)raw.h.msgh_size+3)&~(size_t)3),sizeof(tr0)); sender=tr0.msgh_audit; }
+  { static unsigned msg_seen; if(msg_seen<400) { msg_seen++;
+     fprintf(stderr,"linux-display bootstrap-msg pid=%u routine=%llu size=%u\n",sender.val[5],(unsigned long long)routine,raw.h.msgh_size); } }
+  if(routine!=207&&routine!=804) {
+   unsigned n=raw.h.msgh_size<512?raw.h.msgh_size:512;
+   { mach_msg_audit_trailer_t tr; memset(&tr,0,sizeof(tr));
+    memcpy(&tr,raw.bytes+(((size_t)raw.h.msgh_size+3)&~(size_t)3),sizeof(tr));
+    fprintf(stderr,"linux-display bootstrap-unknown-routine pid=%u routine=%llu size=%u bits=%x descriptors=%u hex=",tr.msgh_audit.val[5],
+    (unsigned long long)routine,raw.h.msgh_size,raw.h.msgh_bits,
+    (raw.h.msgh_bits&MACH_MSGH_BITS_COMPLEX)&&raw.h.msgh_size>=28?((uint32_t *)raw.bytes)[6]:0); }
+   for(unsigned i=24;i<n;i++)fprintf(stderr,"%02x",((unsigned char *)raw.bytes)[i]);
+   fprintf(stderr,"\n");
+  }
   struct bootstrap_lookup request;
   int decoded=!bootstrap_decode_request(raw.bytes+24,raw.h.msgh_size-24,(uint32_t)routine,&request);
   const char *name=decoded?request.name:"<unsupported-interface>";
   /* Snapshot the real right before the policy check. The optional observer
    * only retires its admission; its right remains alive until process exit. */
+  if(decoded&&(routine==804||routine==805)&&bootstrap_webkit_dynamic(request.name)&&!bootstrap_reserved_find(request.name)) {
+   int rr=bootstrap_reserve_name(request.name);   /* lab 4 L4-0002 */
+   fprintf(stderr,"linux-display webkit-dynamic-reserve name=%s routine=%llu pid=%u rc=%d\n",request.name,
+    (unsigned long long)routine,sender.val[5],rr);
+  }
   mach_port_t service=decoded?(mach_port_t)bootstrap_lookup_port(&request):MACH_PORT_NULL;
-  int error=bootstrap_lookup_error((uint32_t)routine,decoded?&request:NULL);
+  extern void xpc_dictionary_set_mach_recv(xpc_object_t, const char *, mach_port_t);
+  int checkin=0, error;
+  if(routine==805||routine==206) {   /* lab 4 L4-0009: 206 = legacy check-in, same reply */
+   /* launchd check-in: the owner's first check-in takes the reserved receive
+    * right (MOVE_RECEIVE) and the provider keeps its send right for lookups. */
+   struct bootstrap_reserved_entry *re=decoded?bootstrap_reserved_find(request.name):NULL;
+   if(re&&re->owner==0&&bootstrap_webkit_dynamic(re->name)) {   /* lab 4 L4-0002: first checker owns it */
+    re->owner=(long)sender.val[5];
+    fprintf(stderr,"linux-display webkit-dynamic-owner name=%s pid=%ld\n",re->name,re->owner);
+   }
+   if(!decoded) error=45;
+   else if(re&&re->owner>0&&pid_owner_match((long)sender.val[5],re->owner)) {
+    if(!re->moved) {
+     re->moved=1; service=re->recv_port; checkin=1;
+     fprintf(stderr,"linux-display reserved-move name=%s pid=%ld\n",re->name,re->owner);
+    }
+    error=0;
+   } else error=re?124:124;
+  } else {
+   /* v10 behaviour for undecoded routines: no body scan, no name guess. */
+   error=bootstrap_lookup_error((uint32_t)routine,decoded?&request:NULL);
+   /* lab 2 C53: routine 720 is libxpc's service-instance query (xpc_get_instance -> _xpc_get_service_instance, request {pid}).
+    * launchd answers 113 for a job that is not a multi-instance service; libxpc reads 0 as "instance UUID in the reply", 113 as "no
+    * instance" and traps on anything else (MEASURED, 23F77 libxpc). The 45 below made every caller trap: assistantd
+    * (AFProcessIsRunningAsInstance) died on each start. Frostline hosts no multi-instance jobs, so the answer is always 113. */
+   if(routine==720) error=113;
+   /* lab 2 L2-LS-0018: a lookup of a demand-launched job's name starts the job again (the lookup is answered at once
+    * with the provider-held send right; messages queue on the returned receive right until the job checks in). */
+   if(decoded&&(routine==207||routine==804)&&linux_display_job_demand_hook) {
+    struct bootstrap_reserved_entry *de=bootstrap_reserved_find(request.name);
+    if(de&&de->owner<0){ long old=-de->owner; fprintf(stderr,"linux-display job-demand name=%s old_owner=%ld\n",de->name,old);
+     linux_display_job_demand_hook(old); }
+   }
+  }
 #ifdef ARM_UIS_INITIALIZATION
   if(!error&&uis_initialization) {
    int audit_error=uis_capture_child_audit(raw.bytes,length,&request,(uint32_t)routine,request_index-1);
-   if(audit_error) {
-    error=45;bootstrap_admit_frontboard_observer(0);
+   if(audit_error==UIS_FOREIGN_PEER) {
+    /* lab 2 C18: a hosted daemon (a provider-reserved job owner, e.g. lsd opening a URL) gets the separate open-application
+     * endpoint (com.apple.frontboard.open only); the app's own endpoint and audit are untouched. Any other foreign peer: 124. */
+    long fsender=uis_bootstrap_sender_pid(raw.bytes,length); int hosted=0;
+    mach_port_t open_port=uis_listener_owner?arm_uis_listener_open_port(uis_listener_owner):MACH_PORT_NULL;
+    if(open_port)hosted=uis_sender_is_hosted_job(fsender)&&!uis_process_maps_uikit(fsender);
+    if(hosted){ service=open_port; error=0; }
+    else error=124;
+    fprintf(stderr,"linux-display uis-foreign-peer service=%s sender=%ld child=%ld answered=%s\n",request.name,fsender,
+     atomic_load_explicit(&uis_actual_child,memory_order_acquire),hosted?"open-application-endpoint":"124");
+   } else if(audit_error) {
+    error=45;frontboard_admit_service(0);
     fprintf(stderr,"linux-display uis-independent-audit-refused error=%d child=%ld\n",audit_error,
      atomic_load_explicit(&uis_actual_child,memory_order_acquire));
    }
   }
 #endif
+#ifdef ARM_IOHID_TRANSPORT
+  if(!error&&decoded&&!strcmp(request.name,"com.apple.iohideventsystem")) {
+   /* Only the owned app child's frozen full audit gets the transport right;
+    * lookups by this provider (UIKit is loaded here) or before the freeze do not. */
+   audit_token_t expected;mach_msg_audit_trailer_t trailer;
+   memcpy(&trailer,raw.bytes+(((size_t)raw.h.msgh_size+3)&~(size_t)3),sizeof(trailer));
+   if(uis_read_owned_child_audit(NULL,&expected)||trailer.msgh_trailer_type!=MACH_MSG_TRAILER_FORMAT_0||
+      trailer.msgh_trailer_size<sizeof(trailer)||memcmp(&expected,&trailer.msgh_audit,sizeof(expected))) {
+    error=45;
+    fprintf(stderr,"linux-display iohid-lookup-audit-refused audit-pid=%u\n",trailer.msgh_audit.val[5]);
+   }
+  }
+#endif
+  /* lab 2 C55: a name nobody serves here is looked up in the other registry of the device (generation <-> device host) */
+  if(error==124&&decoded&&(routine==207||routine==804)&&(MACH_PORT_VALID(registry_parent)||device_host_mode)&&
+     registry_try_forward(&raw.h,request.name,(uint32_t)routine,(long)sender.val[5])){mach_msg_destroy(&raw.h);continue;}
   int known=error==0;
   if(!known)service=MACH_PORT_NULL;
   xpc_object_t reply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
   if(!reply)die("bootstrap-reply-context",1);
   raw.h.msgh_remote_port=MACH_PORT_NULL; /* the reply object owns this actual right */
+  /* routine 904 arrives with an empty dictionary (a libxpc start-up handshake);
+   * answer it with an empty dictionary rather than an error dictionary. */
   xpc_dictionary_set_int64(reply,"error",error);
   /* Each exact admitted name routes to its own separately allocated right. */
   if(known&&!service)die("bootstrap-service-port",1);
-  if(known)xpc_dictionary_set_mach_send(reply,"port",service);
+  if(known&&checkin)xpc_dictionary_set_mach_recv(reply,"port",service);
+  else if(known)xpc_dictionary_set_mach_send(reply,"port",service);
   rc=xpc_pipe_routine_reply(reply);
-  fprintf(stderr,"linux-display bootstrap-reply routine=%llu service=%s decoded=%d error=%d provided=%d port=%u rc=%d\n",(unsigned long long)routine,name,decoded,error,known,service,rc);
+  { unsigned long long reply_n=ld_reply_count(routine,name,error); /* canon4.7 (P72): deduplicated, counted */
+    if(rc||ld_reply_due(reply_n))
+     fprintf(stderr,"linux-display bootstrap-reply routine=%llu service=%s decoded=%d error=%d provided=%d port=%u rc=%d n=%llu sender=%u\n",(unsigned long long)routine,name,decoded,error,known,service,rc,reply_n,sender.val[5]); }
   xpc_release(reply);mach_msg_destroy(&raw.h);
   if(rc)die("bootstrap-reply",rc);
  }
@@ -467,7 +1477,7 @@ static void *frontboard_observer_main(void *unused) {
   int closed=fclose(file);if(written<0||closed)die("frontboard-metadata-write",1);
   if(!destroyable||!trailer_valid)break;
  }
- bootstrap_admit_frontboard_observer(0);
+ frontboard_admit_service(0);
  fprintf(stderr,"linux-display frontboard-observation retired requests=%u semantic-replies=0 endpoint-right-retained-until-exit=1\n",index);
  return NULL;
 }
@@ -578,7 +1588,7 @@ static void frontboard_xpc_peer_event(unsigned peer_index,xpc_object_t message) 
  if(frontboard_xpc_peer_cancelled[peer_index])return;
  if(frontboard_xpc_message_count>=FRONTBOARD_XPC_MAX_MESSAGES) {
   frontboard_xpc_peer_cancelled[peer_index]=1;
-  bootstrap_admit_frontboard_observer(0);
+  frontboard_admit_service(0);
   fprintf(stderr,"linux-display frontboard-xpc-refused peer=%u error=%d reason=message-retention-bound semantic-reply=0\n",peer_index,ENOSPC);
   xpc_connection_cancel(frontboard_xpc_peers[peer_index]);return;
  }
@@ -610,7 +1620,7 @@ static int frontboard_xpc_start(void) {
   }
   xpc_connection_t peer=(xpc_connection_t)event;
   if(frontboard_xpc_peer_count>=FRONTBOARD_XPC_MAX_PEERS) {
-   bootstrap_admit_frontboard_observer(0);
+   frontboard_admit_service(0);
    if(!frontboard_xpc_peer_overflows++)
     fprintf(stderr,"linux-display frontboard-xpc-refused error=%d reason=peer-retention-bound semantic-reply=0\n",ENOSPC);
    xpc_connection_cancel(peer);return;
@@ -636,7 +1646,7 @@ static int frontboard_xpc_start(void) {
  fprintf(file,",\"expected_image_sha256\":\"881bf664546a48e7a3ad84da34c794f76e2557ff5cd96ce8f987aa7baac22c5b\",\"image_base\":\"%p\",\"export_address\":\"%p\",\"export_offset\":\"0x22e04\",\"live_code32_matched\":true,\"listener_port\":%u,\"send_right_verified\":true,\"max_retained_peers\":%u,\"max_retained_messages\":%u,\"retained_until_provider_exit\":true,\"semantic_reply_sent\":false,\"activation_qualified\":false,\"ui_passed\":false,\"actual_input\":false}\n",
   binding.dli_fbase,symbol,frontboard_xpc_port,FRONTBOARD_XPC_MAX_PEERS,FRONTBOARD_XPC_MAX_MESSAGES);
  int write_failed=ferror(file);if(fclose(file)||write_failed){rc=EIO;goto failed;}
- bootstrap_admit_frontboard_observer(frontboard_xpc_port);
+ frontboard_admit_service(frontboard_xpc_port);
  fprintf(stderr,"linux-display frontboard-xpc-listener started port=%u peers-bound=%u messages-bound=%u transport-only=1 semantic-replies=0\n",frontboard_xpc_port,FRONTBOARD_XPC_MAX_PEERS,FRONTBOARD_XPC_MAX_MESSAGES);
  return 0;
 failed:
@@ -1014,6 +2024,42 @@ static int hid_read_live_lease(void *unused,const audit_token_t *child,uint64_t 
  *generation=resource.generation;return 0;
 }
 #endif
+#ifdef ARM_IOHID_TRANSPORT
+/* The same independent authorities as hid_read_live_lease: frozen full child
+ * audit read twice around the live genuine-CA resource generation. Lock-free. */
+static int iohid_read_live_lease(void *unused,audit_token_t *audit,uint64_t *generation) {
+ (void)unused;if(!audit||!generation)return EINVAL;
+ audit_token_t again;struct cv_provider_resource resource;
+ int e=uis_read_owned_child_audit(NULL,audit);if(e)return e;
+ e=frontboard_read_resource(NULL,&resource);if(e)return e;
+ if(!resource.genuine_ca_server || !resource.generation)return ESTALE;
+ e=uis_read_owned_child_audit(NULL,&again);if(e)return e;
+ if(memcmp(&again,audit,sizeof(again)))return EACCES;
+ *generation=resource.generation;return 0;
+}
+static int iohid_with_live_lease(void *unused,const audit_token_t *expected,uint64_t generation,
+ int (*commit)(void *),void *context) {
+ (void)unused;
+ if(!expected||!generation||!commit)return EINVAL;
+ pthread_mutex_lock(&iohid_owner_lease_lock);
+ audit_token_t actual;uint64_t current=0;
+ int e=iohid_read_live_lease(NULL,&actual,&current);
+ if(!e&&(current!=generation||memcmp(&actual,expected,sizeof(actual))))e=ESTALE;
+ if(!e)e=commit(context);
+ pthread_mutex_unlock(&iohid_owner_lease_lock);
+ return e;
+}
+static void iohid_retire_admission(void *unused){(void)unused;bootstrap_admit_iohid_event_system(0);}
+/* Bounded share of the UIS evidence files; later transport rows go to stderr only. */
+static void iohid_record_json(void *unused,const char *bytes,size_t length) {
+ /* Plan start/done rows are control records the driver waits on; they always go to the
+  * UIS evidence. Only per-key/per-publish rows share the 48-row cap (lab 3 flow41: a dropped
+  * plan-done row read as PLAN.TIMEOUT for a plan that had published every step). */
+ if(length<4096&&memmem(bytes,length,"\"event\":\"frostline-plan-",sizeof("\"event\":\"frostline-plan-")-1)){uis_record_json(unused,bytes,length);return;}
+ if(atomic_fetch_add_explicit(&iohid_record_count,1,memory_order_relaxed)<48)uis_record_json(unused,bytes,length);
+ else fprintf(stderr,"linux-display iohid-evidence-row-not-retained %.*s\n",(int)(length>512?512:length),bytes);
+}
+#endif
 static int registry_adopted;
 /* A receive right already installed as this task's bootstrap special port
  * before its libSystem initializers ran (see launcher.c). Adopting it keeps
@@ -1028,6 +2074,16 @@ int linux_display_adopt_registry(mach_port_t port) {
  if(type_kr||!(type&MACH_PORT_TYPE_RECEIVE)||!(type&MACH_PORT_TYPE_SEND))return EPROTO;
  registry=port;registry_adopted=1;
  fprintf(stderr,"linux-display registry adopted port=%u type=%x source=pre-initialization-bootstrap\n",port,type);
+ return 0;
+}
+/* lab 2 C55: the device host's start: the adopted registry and its thread only (no framebuffer, CA, scene host or UIS). */
+int linux_display_start_registry_only(void) {
+ if(framebuffer||!registry_adopted)return EINVAL;
+ device_host_mode=1;
+ int rc=pthread_create(&registry_thread,NULL,registry_main,NULL);if(rc)return rc;
+ rc=task_set_special_port(mach_task_self(),TASK_BOOTSTRAP_PORT,registry);if(rc)return rc;
+ bootstrap_port=registry;
+ fprintf(stderr,"linux-display device-host started registry=%u pid=%d\n",registry,(int)getpid());
  return 0;
 }
 int linux_display_start(const char *path) {
@@ -1055,6 +2111,14 @@ int linux_display_start(const char *path) {
  hid_delivery_enabled=hid!=NULL;
  if(hid_delivery_enabled && unsetenv("LINUX_DISPLAY_HID_DELIVERY_REFUSAL"))return errno;
 #endif
+ const char *keyboard=getenv("LINUX_DISPLAY_BKS_KEYBOARD_SERVICE");
+ if(keyboard && (strcmp(keyboard,"1") || !hid))return EINVAL;
+#ifndef ARM_BKS_KEYBOARD_SERVICE
+ if(keyboard)return ENOTSUP;
+#else
+ keyboard_service_enabled=keyboard!=NULL;
+ if(keyboard_service_enabled && unsetenv("LINUX_DISPLAY_BKS_KEYBOARD_SERVICE"))return errno;
+#endif
  const char *genuine=getenv("LINUX_DISPLAY_GENUINE_CA");
  if(hid && !genuine)return EINVAL;
  if(genuine && (strcmp(genuine,"1") || !enable_host_scene))return EINVAL;
@@ -1063,6 +2127,14 @@ int linux_display_start(const char *path) {
 #else
  genuine_ca_enabled=genuine!=NULL;
  if(genuine_ca_enabled&&unsetenv("LINUX_DISPLAY_GENUINE_CA"))return errno;
+#endif
+ const char *iohid=getenv("LINUX_DISPLAY_IOHID_TRANSPORT");
+ if(iohid && (strcmp(iohid,"1") || !enable_host_scene || !genuine))return EINVAL;
+#ifndef ARM_IOHID_TRANSPORT
+ if(iohid)return ENOTSUP;
+#else
+ iohid_transport_enabled=iohid!=NULL;
+ if(iohid_transport_enabled&&unsetenv("LINUX_DISPLAY_IOHID_TRANSPORT"))return errno;
 #endif
  if((observe_frontboard&&strcmp(observe,"1"))||(listen_frontboard&&strcmp(listener,"1"))||
     (initialize_uis&&strcmp(uis,"1"))||observe_frontboard+listen_frontboard+initialize_uis>1)return EINVAL;
@@ -1132,7 +2204,7 @@ int linux_display_start(const char *path) {
   rc=mach_port_insert_right(mach_task_self(),frontboard_observer,frontboard_observer,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
   rc=pthread_create(&frontboard_observer_thread,NULL,frontboard_observer_main,NULL);if(rc)return rc;
   rc=pthread_detach(frontboard_observer_thread);if(rc)return rc;
-  bootstrap_admit_frontboard_observer(frontboard_observer);
+  frontboard_admit_service(frontboard_observer);
   fprintf(stderr,"linux-display frontboard-observation started port=%u capture-only=1 semantic-replies=0\n",frontboard_observer);
  }
  if(listen_frontboard) {rc=frontboard_xpc_start();if(rc)return rc;}
@@ -1183,6 +2255,7 @@ int linux_display_start(const char *path) {
    /* Bridge copied all paths; do not mutate getenv storage before listener start. */
    inputs.frontboard_configure=cv_provider_bridge_configure;
    inputs.frontboard_close=cv_provider_bridge_close;inputs.frontboard_owner=frontboard_provider_owner;
+   inputs.frontboard_open_url=cv_provider_bridge_open_url;   /* lab 2 C18 */
   }
 #endif
 #ifdef ARM_HID_DELIVERY_REFUSAL
@@ -1203,6 +2276,13 @@ int linux_display_start(const char *path) {
    inputs.hid_observer_configure=cv_hid_observer_configure;inputs.hid_observer_close=cv_hid_observer_close;
    inputs.hid_observer_owner=hid_observer_owner;
 #endif
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+   if(keyboard_service_enabled){
+    rc=cv_keyboard_service_create(&hid_inputs,&keyboard_service_owner);if(rc){linux_display_finish();return rc;}
+    inputs.keyboard_configure=cv_keyboard_service_configure;inputs.keyboard_close=cv_keyboard_service_close;
+    inputs.keyboard_owner=keyboard_service_owner;
+   }
+#endif
    if(unsetenv("LINUX_DISPLAY_HID_BACKBOARDSERVICES")){int e=errno;linux_display_finish();return e;}
   }
 #endif
@@ -1218,11 +2298,101 @@ int linux_display_start(const char *path) {
   }
 #endif
   if(unset_failed){int error=errno;linux_display_finish();return error;}
-  bootstrap_admit_frontboard_observer(port);
+  frontboard_admit_service(port);
 #ifdef ARM_FRONTBOARD_PROVIDER
   if(enable_host_scene){
-   atomic_store_explicit(&frontboard_resource_generation,1,memory_order_relaxed);
-   atomic_store_explicit(&frontboard_resource_live,1,memory_order_release);
+   IOHID_LEASE_STORE(frontboard_resource_generation,1,memory_order_relaxed);
+   IOHID_LEASE_STORE(frontboard_resource_live,1,memory_order_release);
+#ifdef ARM_IOHID_TRANSPORT
+   if(iohid_transport_enabled){
+    struct cv_iohid_transport_inputs iohid_inputs={.read_live_lease=iohid_read_live_lease,.with_live_lease=iohid_with_live_lease,
+     .retire_admission=iohid_retire_admission,.record_json=iohid_record_json,.context=NULL};
+    rc=cv_iohid_transport_create(&iohid_inputs,&iohid_transport);
+#ifdef ARM_IOHID_TRANSPORT_PUBLISH
+    /* Grounded serializer for a later builder join; nothing publishes here. */
+    if(!rc){
+     struct cv_iohid_scratch *scratch=NULL;struct cv_iohid_scratch_setup setup;
+     rc=cv_iohid_scratch_create(0x20000,&scratch,&setup);
+     struct cv_iohid_event_serializer serializer={.serialize=cv_iohid_scratch_serialize_entry,.context=scratch,
+      .provenance=cv_iohid_scratch_provenance};
+     if(!rc)rc=cv_iohid_transport_set_serializer(iohid_transport,&serializer);
+     if(!rc)rc=cv_iohid_touch_injector_start(iohid_transport,iohid_read_live_lease,NULL,
+      iohid_record_json,NULL);
+    }
+#endif
+    if(rc){linux_display_finish();return rc;}
+    bootstrap_admit_iohid_event_system(cv_iohid_transport_service_port(iohid_transport));
+   }
+#endif
+#ifdef ARM_KEYBOARD_ARBITER
+   { /* com.apple.UIKit.KeyboardManagement.hosted, normally SpringBoard (keyboard_arbiter.m) */
+    extern int cv_keyboard_arbiter_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *);
+    mach_port_t arbiter=MACH_PORT_NULL;
+    int arbiter_rc=cv_keyboard_arbiter_start(uis_copy_listener_port,&arbiter);
+    if(arbiter_rc)fprintf(stderr,"linux-display kb-arbiter start-failed rc=%d\n",arbiter_rc);
+    else bootstrap_admit_keyboard_arbiter(arbiter);
+   }
+#endif
+#ifdef ARM_SYSTEM_ALERT
+   { /* lab 2 C47: com.apple.SBUserNotification, normally SpringBoard (system_alert.m): CFUserNotification alerts above the app */
+    extern int cv_system_alert_start(mach_port_t *);
+    mach_port_t alerts=MACH_PORT_NULL;
+    int alert_rc=cv_system_alert_start(&alerts);
+    if(alert_rc||bootstrap_registry_add("com.apple.SBUserNotification",alerts))
+     fprintf(stderr,"linux-display system-alert start-failed rc=%d\n",alert_rc);
+    /* lab 2 C51: com.apple.usernotifications.usernotificationsettingsservice, normally SpringBoard (notification_settings.m):
+     * per-app notification settings and authorization for usernotificationsd, through UserNotificationsServer's own classes */
+    extern int cv_notification_settings_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
+    if(cv_notification_settings_start) {
+     mach_port_t nset=MACH_PORT_NULL;
+     int nset_rc=cv_notification_settings_start(uis_copy_listener_port,&nset);
+     if(nset_rc||bootstrap_registry_add("com.apple.usernotifications.usernotificationsettingsservice",nset))
+      fprintf(stderr,"linux-display notification-settings start-failed rc=%d\n",nset_rc);
+     extern int cv_user_notification_service_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
+     mach_port_t nsvc=MACH_PORT_NULL;
+     int nsvc_rc=nset_rc||!cv_user_notification_service_start?-1:cv_user_notification_service_start(uis_copy_listener_port,&nsvc);
+     if(nsvc_rc||bootstrap_registry_add("com.apple.usernotifications.usernotificationservice",nsvc))
+      fprintf(stderr,"linux-display user-notification-service start-failed rc=%d\n",nsvc_rc);
+    }
+   }
+#endif
+#ifdef ARM_RUNNINGBOARD_STUB
+   { /* lab 3 0184: com.apple.runningboard, normally runningboardd (runningboard_stub.m); env-gated, never inherited */
+    const char *rbs=getenv("LINUX_DISPLAY_RUNNINGBOARD_STUB");
+    if(rbs&&!strcmp(rbs,"1")) {
+     extern int cv_runningboard_stub_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *);
+     mach_port_t rb=MACH_PORT_NULL;
+     int rb_rc=cv_runningboard_stub_start(uis_copy_listener_port,&rb);
+     if(rb_rc)fprintf(stderr,"linux-display runningboard start-failed rc=%d\n",rb_rc);
+     else bootstrap_admit_runningboard(rb);
+    }
+    unsetenv("LINUX_DISPLAY_RUNNINGBOARD_STUB");
+   }
+#endif
+#ifdef ARM_TCCD_STUB
+   { /* lab 3 0189: com.apple.tccd / com.apple.tccd.system, normally tccd (tccd_stub.c); env-gated, never inherited */
+    const char *tcs=getenv("LINUX_DISPLAY_TCCD_STUB");
+    if(tcs&&!strcmp(tcs,"1")) {
+     extern int cv_tccd_stub_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *);
+     mach_port_t tc=MACH_PORT_NULL;
+     int tc_rc=cv_tccd_stub_start(uis_copy_listener_port,&tc);
+     if(tc_rc)fprintf(stderr,"linux-display tccd start-failed rc=%d\n",tc_rc);
+     else bootstrap_admit_tccd(tc);
+    }
+    unsetenv("LINUX_DISPLAY_TCCD_STUB");
+   }
+#endif
+#ifdef ARM_MC_SEED
+   { /* lab 3 0190: ManagedConfiguration effective user settings from the genuine defaults (mc_seed.c), normally profiled */
+    const char *mcs=getenv("LINUX_DISPLAY_MC_SEED");
+    if(mcs&&!strcmp(mcs,"1")) {
+     extern int cv_mc_seed_effective_settings(void);
+     int mc_rc=cv_mc_seed_effective_settings();
+     if(mc_rc)fprintf(stderr,"linux-display mc-seed failed rc=%d\n",mc_rc);
+    }
+    unsetenv("LINUX_DISPLAY_MC_SEED");
+   }
+#endif
    /* UIS domain and CA/bootstrap are published BEFORE any explicit UIKitCore
     * load. No listener monitor held; reentrant self-calls still fail audit. */
 #ifdef ARM_HID_DELIVERY_REFUSAL
@@ -1233,6 +2403,9 @@ int linux_display_start(const char *path) {
     rc=cv_hid_delivery_load(hid_delivery_owner);
 #ifdef ARM_HID_OBSERVER_REFUSAL
     if(!rc)rc=cv_hid_observer_load(hid_observer_owner);
+#endif
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+    if(!rc && keyboard_service_enabled)rc=cv_keyboard_service_load(keyboard_service_owner);
 #endif
     if(rc){linux_display_finish();return rc;}
     /* Absent endpoint leaves the canonical scene token unavailable; it is

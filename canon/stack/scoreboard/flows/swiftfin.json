@@ -1,0 +1,31 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Connect",
+   "Connect to a Jellyfin server to get started"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": "backend",
+  "validated": "lab 4 turn 29b on canon4.16 + L4-0123 (live: the start screen matches the Mac)",
+  "why": "needs a Jellyfin server (BACKENDS.md)",
+  "steps": [
+   {
+    "tap_label": "Connect",
+    "until": "Server",
+    "until_wait": 10,
+    "optional": true
+   },
+   {
+    "screenshot": "connect"
+   }
+  ]
+ }
+}

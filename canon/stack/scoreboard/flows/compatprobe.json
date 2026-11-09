@@ -1,0 +1,30 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40,
+  "retries": 0
+ },
+ "usable": {
+  "wait_s": 20,
+  "any_label": [
+   "PASS",
+   "Running"
+  ],
+  "min_labels": 3
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 22 (discovery)",
+  "why": "probes run and report",
+  "steps": [
+   {
+    "expect": "PASS",
+    "contains": true,
+    "wait": 10
+   },
+   {
+    "screenshot": "report"
+   }
+  ]
+ }
+}

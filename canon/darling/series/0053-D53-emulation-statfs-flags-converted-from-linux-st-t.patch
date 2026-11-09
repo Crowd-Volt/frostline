@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 01:37:53 +0000
+Subject: [PATCH 053/110] D53: emulation statfs flags converted from linux st
+ to darwin mnt
+
+What: statfs/fstatfs/getfsstat convert Linux ST_* f_flags to Darwin MNT_* (+MNT_LOCAL for local fs); 0176b keeps the Linux f_fstypename (the hfs name broke CoreData locking).
+
+Why: ST_NOSUID read as MNT_SYNCHRONOUS, ST_NODEV as MNT_NOEXEC; MNT_LOCAL depended on ST_RELATIME.
+
+Evidence: lab 3 verdict24 0176 bisect: flags only = Mastodon CoreData opens and runs tests (l3-310)
+Origin: lab 3 0176 + 0176b (lab 3 verdict23/24 new-series (mirror apps/wave1/_lab3-xctest/patches, v24/patches)), applied unchanged
+Canon3-Id: D53
+Applied: applied with git apply
+---
+ .../emulation/src/conversion/stat/common.c    | 36 +++++++++++++++++--
+ .../src/xnu_syscall/bsd/impl/stat/fstatfs.c   |  1 +
+ .../src/xnu_syscall/bsd/impl/stat/getfsstat.c |  1 +
+ .../src/xnu_syscall/bsd/impl/stat/statfs.c    |  1 +
+ 4 files changed, 37 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
+index ad1fada..46b030f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/stat/common.c
+@@ -58,6 +58,38 @@ void stat_linux_to_bsd64(const struct linux_stat* lstat, struct stat64* stat)
+ 	stat->st_flags = 0;
+ }
+ 
++
++/* Frostline lab 3 verdict24 (0176): Linux statfs f_flags are ST_* bits, not Darwin MNT_* bits (they were copied raw: ST_NOSUID landed
++ * on MNT_SYNCHRONOUS, ST_NODEV on MNT_NOEXEC, and MNT_LOCAL was set only by the accident ST_RELATIME == 0x1000). A local Linux
++ * filesystem gets MNT_LOCAL, as every volume of a Mac simulator does. */
++static unsigned long statfs_flags_linux_to_bsd(unsigned long f, long type)
++{
++	unsigned long r = 0;
++	if (f & 0x0001) r |= 0x00000001;   /* ST_RDONLY      -> MNT_RDONLY */
++	if (f & 0x0002) r |= 0x00000008;   /* ST_NOSUID      -> MNT_NOSUID */
++	if (f & 0x0004) r |= 0x00000010;   /* ST_NODEV       -> MNT_NODEV */
++	if (f & 0x0008) r |= 0x00000004;   /* ST_NOEXEC      -> MNT_NOEXEC */
++	if (f & 0x0010) r |= 0x00000002;   /* ST_SYNCHRONOUS -> MNT_SYNCHRONOUS */
++	if (f & 0x0400) r |= 0x10000000;   /* ST_NOATIME     -> MNT_NOATIME */
++	unsigned long t = (unsigned long)type & 0xffffffffUL;
++	if (t != 0x6969 && t != 0xFF534D42UL && t != 0xFE534D42UL && t != 0x517B && t != 0x65735546UL)
++		r |= 0x00001000;               /* MNT_LOCAL unless NFS / CIFS / SMB2 / SMB / FUSE */
++	return r;
++}
++
++/* Frostline lab 3 verdict24 (0176): Darwin code keys behaviour on f_fstypename. Apple SQLite's locking-style finder knows hfs/ufs
++ * (POSIX locks) and probes anything else; Darling's getattrlist already reports VT_HFS. Local Linux filesystems are named "hfs"
++ * (Wikipedia's CFNetwork cache crashed in sqlite unixInvalidateSupportFiles with a NULL inode, l3-296-r3..r7). */
++void statfs_fstypename_linux_to_bsd(char *name, unsigned long size)
++{
++	static const char *const local[] = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "overlay", "zfs", "ramfs", 0};
++	for (int i = 0; local[i]; i++) {
++		const char *a = local[i]; const char *b = name;
++		while (*a && *a == *b) { a++; b++; }
++		if (!*a && !*b) { if (size > 3) { name[0] = 'h'; name[1] = 'f'; name[2] = 's'; name[3] = 0; } return; }
++	}
++}
++
+ void statfs_linux_to_bsd(const struct linux_statfs64* lstat, struct bsd_statfs* stat)
+ {
+ 	stat->f_type = lstat->f_type;
+@@ -68,7 +100,7 @@ void statfs_linux_to_bsd(const struct linux_statfs64* lstat, struct bsd_statfs*
+ 	stat->f_files = lstat->f_files;
+ 	stat->f_ffree = lstat->f_ffree;
+ 	stat->f_fsid = lstat->f_fsid;
+-	stat->f_flags = lstat->f_flags; /* FIXME: convert flags */
++	stat->f_flags = statfs_flags_linux_to_bsd(lstat->f_flags, lstat->f_type); /* 0176 */
+ }
+ 
+ void statfs_linux_to_bsd64(const struct linux_statfs64* lstat, struct bsd_statfs64* stat)
+@@ -81,5 +113,5 @@ void statfs_linux_to_bsd64(const struct linux_statfs64* lstat, struct bsd_statfs
+ 	stat->f_files = lstat->f_files;
+ 	stat->f_ffree = lstat->f_ffree;
+ 	stat->f_fsid = lstat->f_fsid;
+-	stat->f_flags = lstat->f_flags; /* FIXME: convert flags */
++	stat->f_flags = statfs_flags_linux_to_bsd(lstat->f_flags, lstat->f_type); /* 0176 */
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
+index bbc8e7c..a2b81de 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
+@@ -4,6 +4,7 @@
+ #include <sys/fcntl.h>
+ 
+ #include <darling/emulation/conversion/stat/common.h>
++void statfs_fstypename_linux_to_bsd(char *name, unsigned long size); /* 0176, conversion/stat/common.c */
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/common/simple.h>
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
+index b90dd0c..c689741 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
+@@ -4,6 +4,7 @@
+ #include <sys/fcntl.h>
+ 
+ #include <darling/emulation/conversion/stat/common.h>
++void statfs_fstypename_linux_to_bsd(char *name, unsigned long size); /* 0176, conversion/stat/common.c */
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/common/simple.h>
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
+index 533dad9..5a90924 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
+@@ -4,6 +4,7 @@
+ #include <sys/fcntl.h>
+ 
+ #include <darling/emulation/conversion/stat/common.h>
++void statfs_fstypename_linux_to_bsd(char *name, unsigned long size); /* 0176, conversion/stat/common.c */
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/common/simple.h>

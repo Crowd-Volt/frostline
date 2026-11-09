@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 014/110] D14: darlingserver procmap query region lookups
+
+What: Process region lookups (getRegionInfo, getNextRegion) use the PROCMAP_QUERY ioctl on /proc/<pid>/maps, falling back to the text reader when the kernel lacks it.
+
+Why: Each lookup regex-scanned 40k-93k map lines.
+
+Evidence: lab2 verdict-reliability.md map-scan cost (-12% darlingserver CPU in the first 300 s; r19)
+Origin: lab 2 (reliability/memfix/mapq.patch)
+Canon3-Id: D14
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/process.cpp | 99 ++++++++++++++++++++++
+ 1 file changed, 99 insertions(+)
+
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index 5edd724..6a4ccaf 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -25,9 +25,70 @@
+ #include <darlingserver/logging.hpp>
+ 
+ #include <fstream>
++#include <atomic>
++#include <cstring>
+ #include <regex>
+ 
+ #include <sys/mman.h>
++#include <sys/ioctl.h>
++#include <fcntl.h>
++
++/* PROCMAP_QUERY (uapi linux/fs.h, Linux 6.11+); defined here because the build's host headers predate it. */
++struct dserver_procmap_query {
++	uint64_t size;
++	uint64_t query_flags;
++	uint64_t query_addr;
++	uint64_t vma_start;
++	uint64_t vma_end;
++	uint64_t vma_flags;
++	uint64_t vma_page_size;
++	uint64_t vma_offset;
++	uint64_t inode;
++	uint32_t dev_major;
++	uint32_t dev_minor;
++	uint32_t vma_name_size;
++	uint32_t build_id_size;
++	uint64_t vma_name_addr;
++	uint64_t build_id_addr;
++};
++static_assert(sizeof(struct dserver_procmap_query) == 104, "procmap_query ABI");
++#define DSERVER_PROCMAP_QUERY _IOWR('f', 17, struct dserver_procmap_query)
++#define DSERVER_PROCMAP_VMA_READABLE 0x01
++#define DSERVER_PROCMAP_VMA_WRITABLE 0x02
++#define DSERVER_PROCMAP_VMA_EXECUTABLE 0x04
++#define DSERVER_PROCMAP_VMA_SHARED 0x08
++#define DSERVER_PROCMAP_COVERING_OR_NEXT_VMA 0x10
++
++/* 1: found, 0: no such VMA (ENOENT), -1: query unsupported or failed (use the text reader). */
++static int dserverProcmapQuery(pid_t pid, uintptr_t address, uint64_t queryFlags, struct dserver_procmap_query* out) {
++	static std::atomic<bool> unsupported{false};
++	if (unsupported.load(std::memory_order_relaxed)) {
++		return -1;
++	}
++	char path[64];
++	snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
++	int fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0) {
++		return -1;
++	}
++	memset(out, 0, sizeof(*out));
++	out->size = sizeof(*out);
++	out->query_flags = queryFlags;
++	out->query_addr = address;
++	int rc = ioctl(fd, DSERVER_PROCMAP_QUERY, out);
++	int err = errno;
++	close(fd);
++	if (rc == 0) {
++		return 1;
++	}
++	if (err == ENOENT) {
++		return 0;
++	}
++	if (err == ENOTTY || err == EINVAL || err == EOPNOTSUPP) {
++		unsupported.store(true, std::memory_order_relaxed);
++	}
++	return -1;
++};
+ 
+ static DarlingServer::Log processLog("process");
+ 
+@@ -478,6 +539,29 @@ DarlingServer::Process::MemoryRegionInfo DarlingServer::Process::memoryRegionInf
+ 	}
+ 
+ 	MemoryRegionInfo info;
++
++	{
++		struct dserver_procmap_query query;
++		int found = dserverProcmapQuery(_pid, address, 0, &query);
++		if (found == 1) {
++			info.startAddress = query.vma_start;
++			info.pageCount = (query.vma_end - query.vma_start) / sysconf(_SC_PAGESIZE);
++			info.mapOffset = query.vma_offset;
++			info.backingIdentity.device_major = query.dev_major;
++			info.backingIdentity.device_minor = query.dev_minor;
++			info.backingIdentity.inode = query.inode;
++			info.protection = ((query.vma_flags & DSERVER_PROCMAP_VMA_READABLE) ? PROT_READ : 0) |
++				((query.vma_flags & DSERVER_PROCMAP_VMA_WRITABLE) ? PROT_WRITE : 0) |
++				((query.vma_flags & DSERVER_PROCMAP_VMA_EXECUTABLE) ? PROT_EXEC : 0);
++			info.shared = (query.vma_flags & DSERVER_PROCMAP_VMA_SHARED) != 0;
++			return info;
++		}
++		if (found == 0) {
++			processLog.warning() << *this << ": Address 0x" << std::hex << address << " not found in \"/proc/" << std::dec << _pid << "/maps\"" << processLog.endLog;
++			throw std::system_error(EFAULT, std::generic_category());
++		}
++	}
++
+ 	std::ifstream file("/proc/" + std::to_string(_pid) + "/maps");
+ 	std::string line;
+ 
+@@ -707,6 +791,21 @@ uintptr_t DarlingServer::Process::getNextRegion(uintptr_t address) const {
+ 		throw std::system_error(ESRCH, std::generic_category(), "dead process; can't call getNextRegion");
+ 	}
+ 
++	{
++		/* First VMA starting above `address`: the VMA at or after address + 1, skipping one that covers it. */
++		struct dserver_procmap_query query;
++		int found = address == UINTPTR_MAX ? 0 : dserverProcmapQuery(_pid, address + 1, DSERVER_PROCMAP_COVERING_OR_NEXT_VMA, &query);
++		if (found == 1 && query.vma_start <= address) {
++			found = dserverProcmapQuery(_pid, query.vma_end, DSERVER_PROCMAP_COVERING_OR_NEXT_VMA, &query);
++		}
++		if (found == 1) {
++			return query.vma_start;
++		}
++		if (found == 0) {
++			return 0;
++		}
++	}
++
+ 	std::ifstream file("/proc/" + std::to_string(_pid) + "/maps");
+ 	std::string line;
+ 

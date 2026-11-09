@@ -1,0 +1,414 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 23:25:56 +0000
+Subject: [PATCH 076/110] D76: statfs family guest mount names and fsid
+
+What: statfs/fstatfs/getfsstat: f_fsid = {st_dev, 0} (as getattrlist ATTR_CMN_FSID); f_mntonname is the guest name of the mount.
+
+Why: no volume matched a file, LaunchServices returned -43 for bundle containers and registration -10661 (lab 2 fp8/fp9).
+
+Evidence: lab 2 REPORT turn 5 (a private note)
+Origin: lab 2 canon-port C11
+Canon3-Id: D76
+Applied: applied with git apply
+---
+ .../linux_premigration/vchroot_userspace.c    | 92 +++++++++++++++++++
+ .../src/xnu_syscall/bsd/impl/stat/fstatfs.c   | 83 +++++++----------
+ .../src/xnu_syscall/bsd/impl/stat/getfsstat.c | 33 ++++++-
+ .../src/xnu_syscall/bsd/impl/stat/statfs.c    | 61 ++++--------
+ 4 files changed, 171 insertions(+), 98 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+index 8f5c7d1..a426c9a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -41,6 +41,7 @@ typedef struct stat stat_t;
+ #	include <darling/emulation/conversion/stat/common.h>
+ #	include <darling/emulation/xnu_syscall/bsd/impl/dirent/getdirentries.h>
+ #	include <darling/emulation/conversion/common_at.h>
++#	include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ 
+ #include <darlingserver/rpc.h>
+ 
+@@ -549,6 +550,97 @@ int vchroot_unexpand(struct vchroot_unexpand_args* args)
+ 	return 0;
+ }
+ 
++#ifndef TEST
++/* lab 2 C11: the mount that holds a host path, named as the guest sees it. Darling's statfs family reads the host mount table
++ * (canon D07) and used to hand the guest the host mount point, a path that does not exist inside the vchroot. CoreFoundation's
++ * NSURLVolumeURLKey is statfs()'s f_mntonname, and LaunchServices registers every bundle in a container made from that volume
++ * URL ([FSNode volumeNodeWithFlags:error:] -> _LSContainerFindOrRegisterWithNode), so every bundle under a host-escape path
++ * failed with NSFileNoSuchFileError -> -43 (MEASURED lab 2 fp6, gdb on lsd: _LSGetOSStatusFromNSError code 4 right after
++ * _LSContainerFindOrRegisterWithNode for MobileCoreTypes.bundle). Rules, as XNU would answer for the guest's namespace:
++ *  - a mount inside the vchroot is named by its guest path;
++ *  - the deepest mount that holds the vchroot root is the guest's root volume, "/", for paths inside the vchroot;
++ *  - any other mount is reached through the host escape: /Volumes/SystemRoot<mount point> (host "/" = /Volumes/SystemRoot).
++ * Mount points are matched on whole path components (the old prefix compare matched /run/a for /run/ab) and the mount
++ * table's octal escapes (\040 etc.) are decoded. */
++#undef strlcpy
++extern char *strtok_r(char *str, const char *delim, char **saveptr);
++extern __SIZE_TYPE__ strlcpy(char* dst, const char* src, __SIZE_TYPE__ size);
++
++static int vchroot_path_within(const char* p, const char* root, int len)
++{
++	if (len == 1 && root[0] == '/')
++		return p[0] == '/';
++	return strncmp(p, root, len) == 0 && (p[len] == '/' || p[len] == '\0');
++}
++
++static void vchroot_unescape_mount(char* s)
++{
++	char* o = s;
++	for (char* i = s; *i; ) {
++		if (i[0] == '\\' && i[1] >= '0' && i[1] <= '3' && i[2] >= '0' && i[2] <= '7' && i[3] >= '0' && i[3] <= '7') {
++			*o++ = (char)(((i[1] - '0') << 6) | ((i[2] - '0') << 3) | (i[3] - '0'));
++			i += 4;
++		} else
++			*o++ = *i++;
++	}
++	*o = '\0';
++}
++
++void vchroot_guest_mount_name(const char* host_mount, int file_inside, char* out, unsigned long outsz)
++{
++	if (prefix_path_len == -1)
++		init_vchroot_path();
++	int mlen = strlen(host_mount);
++	if (vchroot_path_within(host_mount, prefix_path, prefix_path_len)) {
++		strlcpy(out, host_mount[prefix_path_len] ? host_mount + prefix_path_len : "/", outsz);
++	} else if (file_inside && vchroot_path_within(prefix_path, host_mount, mlen)) {
++		strlcpy(out, "/", outsz);
++	} else if (mlen == 1 && host_mount[0] == '/') {
++		strlcpy(out, EXIT_PATH, outsz);
++	} else {
++		strlcpy(out, EXIT_PATH, outsz);
++		strlcpy(out + sizeof(EXIT_PATH) - 1, host_mount, outsz > sizeof(EXIT_PATH) ? outsz - (sizeof(EXIT_PATH) - 1) : 0);
++	}
++}
++
++/* host_path: a host (expanded) path. Fills the guest mount point, the mount source and the Linux fs type name of the mount that
++ * holds it. Returns 0, or a negative Linux errno. */
++int vchroot_mount_for_host_path(const char* host_path, char* mnton, unsigned long onsz, char* mntfrom, unsigned long fromsz,
++	char* fstype, unsigned long typesz)
++{
++	struct simple_readline_buf rbuf;
++	char line[1024], best[1024];
++	int best_len = -1;
++	if (prefix_path_len == -1)
++		init_vchroot_path();
++	int fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/mounts", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
++	if (fd < 0)
++		return fd;
++	mnton[0] = mntfrom[0] = fstype[0] = '\0';
++	best[0] = '\0';
++	__simple_readline_init(&rbuf);
++	while (__simple_readline(fd, &rbuf, line, sizeof(line))) {
++		char *saveptr, *from, *on, *type;
++		if (!(from = strtok_r(line, " ", &saveptr)) || !(on = strtok_r(NULL, " ", &saveptr)) || !(type = strtok_r(NULL, " ", &saveptr)))
++			continue;
++		vchroot_unescape_mount(on);
++		int len = strlen(on);
++		if (len < best_len || !vchroot_path_within(host_path, on, len))
++			continue;   /* a later, equally deep entry (mounted over) wins, as the kernel's view does */
++		best_len = len;
++		strlcpy(best, on, sizeof(best));
++		vchroot_unescape_mount(from);
++		strlcpy(mntfrom, from, fromsz);
++		strlcpy(fstype, type, typesz);
++	}
++	close_internal(fd);
++	if (best_len < 0)
++		return 0;
++	vchroot_guest_mount_name(best, vchroot_path_within(host_path, prefix_path, prefix_path_len), mnton, onsz);
++	return 0;
++}
++#endif
++
+ #ifdef TEST
+ int main(int argc, const char** argv)
+ {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
+index a2b81de..63cc5dd 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
+@@ -5,6 +5,9 @@
+ 
+ #include <darling/emulation/conversion/stat/common.h>
+ void statfs_fstypename_linux_to_bsd(char *name, unsigned long size); /* 0176, conversion/stat/common.c */
++int vchroot_mount_for_host_path(const char* host_path, char* mnton, unsigned long onsz, char* mntfrom, unsigned long fromsz,
++	char* fstype, unsigned long typesz);   /* lab 2 C11, linux_premigration/vchroot_userspace.c */
++void vchroot_guest_mount_name(const char* host_mount, int file_inside, char* out, unsigned long outsz);
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/common/simple.h>
+@@ -32,12 +35,9 @@ long sys_fstatfs(int fd, struct bsd_statfs* buf)
+ 
+ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
+ {
+-	int fd_m, ret;
+-	struct simple_readline_buf rbuf;
++	int ret;
+ 	struct linux_statfs64 lbuf;
+-	char line[512];
+ 	char path[1024];
+-	int max_len = 0;
+ 
+ #ifdef __NR_fstatfs64
+ 	ret = LINUX_SYSCALL3(__NR_fstatfs64, fd, sizeof(lbuf), &lbuf);
+@@ -49,55 +49,38 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
+ 		return errno_linux_to_bsd(ret);
+ 
+ 	statfs_linux_to_bsd64(&lbuf, buf);
++	/* lab 2 C11: f_fsid is the volume identity XNU also reports as getattrlist ATTR_CMN_FSID ({dev, ...}); Darling packs
++	 * ATTR_CMN_FSID as {st_dev, 0} but returned Linux f_fsid here (an ext4 UUID hash), so no mount ever matched a file's
++	 * FSID and CoreFoundation could not find any file's volume (NSURLVolumeURLKey -> NSFileNoSuchFileError; LaunchServices
++	 * -43 for every bundle container: MEASURED lab 2 fp8). Both now carry the Linux st_dev in the first word. */
++	{
++		struct linux_stat st;
++		if (LINUX_SYSCALL(__NR_fstat, fd, &st) >= 0)
++			buf->f_fsid = (unsigned int) st.st_dev;
++	}
+ 
+-	ret = fdpath(fd, path, sizeof(path));
+-
+-	if (ret < 0)
+-		return ret;
+-
+-	/* Frostline: the host mount table, not <prefix>/proc/self/mounts -- sys_open goes through vchroot. */
+-	fd_m = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/mounts", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
+-	if (fd_m < 0)
+-		return errno_linux_to_bsd(fd_m);
+-	
+-	__simple_readline_init(&rbuf);
+-
+-	buf->f_mntonname[0] = 0;
+-	buf->f_fstypename[0] = 0;
+-	buf->f_mntfromname[0] = 0;
++	/* lab 2 C11: match the mount table against the descriptor's host path (the guest fdpath never matched a host mount point
++	 * except "/"), and name the mount as the guest sees it */
+ 	buf->f_iosize = 512;
+-
+-	while (__simple_readline(fd_m, &rbuf, line, sizeof(line)))
+ 	{
+-		char* p;
+-		char* saveptr;
+-		char* mntfrom;
+-		int len;
+-
+-		p = strtok_r(line, " ", &saveptr);
+-		if (p == NULL)
+-			continue;
+-
+-		mntfrom = p;
+-		p = strtok_r(NULL, " ", &saveptr);
+-		if (p == NULL)
+-			continue;
+-		
+-		len = strlen(p);
+-		if (strncmp(p, path, len) != 0 || len < max_len)
+-			continue;
+-
+-		max_len = len;
+-		strlcpy(buf->f_mntonname, p, sizeof(buf->f_mntonname));
+-
+-		p = strtok_r(NULL, " ", &saveptr);
+-		if (p == NULL)
+-			continue;
+-
+-		strlcpy(buf->f_fstypename, p, sizeof(buf->f_fstypename));
+-		strlcpy(buf->f_mntfromname, mntfrom, sizeof(buf->f_mntfromname));
++		char link[40];
++		__simple_sprintf(link, "/proc/self/fd/%d", fd);
++#if defined(__NR_readlink)
++		ret = LINUX_SYSCALL(__NR_readlink, link, path, sizeof(path) - 1);
++#else
++		ret = LINUX_SYSCALL(__NR_readlinkat, -100 /* AT_FDCWD */, link, path, sizeof(path) - 1);
++#endif
++		if (ret < 0)
++			return errno_linux_to_bsd(ret);
++		path[ret] = '\0';
+ 	}
+-
+-	close_internal(fd_m);
++	if (path[0] != '/') {   /* sockets, pipes, anonymous inodes: no mount point */
++		buf->f_mntonname[0] = buf->f_mntfromname[0] = buf->f_fstypename[0] = 0;
++		return 0;
++	}
++	ret = vchroot_mount_for_host_path(path, buf->f_mntonname, sizeof(buf->f_mntonname), buf->f_mntfromname,
++		sizeof(buf->f_mntfromname), buf->f_fstypename, sizeof(buf->f_fstypename));
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
+ 	return 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
+index c689741..628d322 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
+@@ -5,6 +5,9 @@
+ 
+ #include <darling/emulation/conversion/stat/common.h>
+ void statfs_fstypename_linux_to_bsd(char *name, unsigned long size); /* 0176, conversion/stat/common.c */
++int vchroot_mount_for_host_path(const char* host_path, char* mnton, unsigned long onsz, char* mntfrom, unsigned long fromsz,
++	char* fstype, unsigned long typesz);   /* lab 2 C11, linux_premigration/vchroot_userspace.c */
++void vchroot_guest_mount_name(const char* host_mount, int file_inside, char* out, unsigned long outsz);
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/common/simple.h>
+@@ -12,6 +15,7 @@ void statfs_fstypename_linux_to_bsd(char *name, unsigned long size); /* 0176, co
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
++extern __SIZE_TYPE__ strlen(const char* str);
+ extern char *strtok_r(char *str, const char *delim, char **saveptr);
+ extern unsigned long strlcpy(char* dst, const char* src, unsigned long size);
+ 
+@@ -31,6 +35,8 @@ long sys_getfsstat64(struct bsd_statfs64* buf, int bufsize, int flags)
+ 	struct simple_readline_buf rbuf;
+ 	char line[512];
+ 	int count = 0;
++	int root_index = -1;
++	unsigned long root_len = 0;
+ 
+ 	/* Frostline: the host mount table, not <prefix>/proc/self/mounts -- sys_open goes through vchroot.
+ 	 * (The raw call returns a Linux errno, which the existing errno_linux_to_bsd below now converts correctly.) */
+@@ -61,7 +67,8 @@ long sys_getfsstat64(struct bsd_statfs64* buf, int bufsize, int flags)
+ 			if (p == NULL)
+ 				continue;
+ 
+-			strlcpy(buf[count].f_mntonname, p, sizeof(buf[count].f_mntonname));
++			char host_on[1024];
++			strlcpy(host_on, p, sizeof(host_on));
+ 
+ 			p = strtok_r(NULL, " ", &saveptr);
+ 			if (p == NULL)
+@@ -70,18 +77,38 @@ long sys_getfsstat64(struct bsd_statfs64* buf, int bufsize, int flags)
+ 			strlcpy(buf[count].f_fstypename, p, sizeof(buf[count].f_fstypename));
+ 
+ #ifdef __NR_statfs64
+-			if (LINUX_SYSCALL2(__NR_statfs64, (char*)buf[count].f_mntonname, &lbuf) < 0)
++			if (LINUX_SYSCALL2(__NR_statfs64, host_on, &lbuf) < 0)
+ #else
+-			if (LINUX_SYSCALL2(__NR_statfs, (char*)buf[count].f_mntonname, &lbuf) < 0)
++			if (LINUX_SYSCALL2(__NR_statfs, host_on, &lbuf) < 0)
+ #endif
+ 				continue;
+ 
+ 			statfs_linux_to_bsd64(&lbuf, &buf[count]);
++			/* lab 2 C11: f_fsid is the volume identity XNU also reports as getattrlist ATTR_CMN_FSID ({dev, ...}); Darling packs
++			 * ATTR_CMN_FSID as {st_dev, 0} but returned Linux f_fsid here (an ext4 UUID hash), so no mount ever matched a file's
++			 * FSID and CoreFoundation could not find any file's volume (NSURLVolumeURLKey -> NSFileNoSuchFileError; LaunchServices
++			 * -43 for every bundle container: MEASURED lab 2 fp8). Both now carry the Linux st_dev in the first word. */
++			{
++				struct linux_stat st;
++				if (LINUX_SYSCALL(__NR_newfstatat, -100 /* AT_FDCWD */, host_on, &st, 0) >= 0)
++					buf[count].f_fsid = (unsigned int) st.st_dev;
++			}
++			/* lab 2 C11: the guest's name for this mount (the mount holding the vchroot root is renamed "/" below) */
++			vchroot_guest_mount_name(host_on, 0, buf[count].f_mntonname, sizeof(buf[count].f_mntonname));
++			{
++				char guest_root[1024];
++				vchroot_guest_mount_name(host_on, 1, guest_root, sizeof(guest_root));
++				if (guest_root[0] == '/' && guest_root[1] == '\0' && (root_index < 0 || strlen(host_on) >= root_len)) {
++					root_index = count; root_len = strlen(host_on);
++				}
++			}
+ 		}
+ 
+ 		count++;
+ 	}
+ 
++	if (buf != NULL && root_index >= 0)
++		strlcpy(buf[root_index].f_mntonname, "/", sizeof(buf[root_index].f_mntonname));
+ 	close_internal(fd);
+ 	return count;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
+index 5a90924..6f027c5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
+@@ -5,6 +5,9 @@
+ 
+ #include <darling/emulation/conversion/stat/common.h>
+ void statfs_fstypename_linux_to_bsd(char *name, unsigned long size); /* 0176, conversion/stat/common.c */
++int vchroot_mount_for_host_path(const char* host_path, char* mnton, unsigned long onsz, char* mntfrom, unsigned long fromsz,
++	char* fstype, unsigned long typesz);   /* lab 2 C11, linux_premigration/vchroot_userspace.c */
++void vchroot_guest_mount_name(const char* host_mount, int file_inside, char* out, unsigned long outsz);
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/common/simple.h>
+@@ -33,11 +36,8 @@ long sys_statfs(const char* path, struct bsd_statfs* buf)
+ 
+ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
+ {
+-	int fd, ret;
+-	struct simple_readline_buf rbuf;
++	int ret;
+ 	struct linux_statfs64 lbuf;
+-	char line[512];
+-	int max_len = 0;
+ 
+ 	struct vchroot_expand_args vc;
+ 	vc.flags = 0;
+@@ -58,49 +58,20 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
+ 		return errno_linux_to_bsd(ret);
+ 
+ 	statfs_linux_to_bsd64(&lbuf, buf);
+-
+-	/* Frostline: the host mount table, not <prefix>/proc/self/mounts -- sys_open goes through vchroot. */
+-	fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/mounts", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
+-	if (fd < 0)
+-		return errno_linux_to_bsd(fd);
+-	
+-	__simple_readline_init(&rbuf);
+-
+-	buf->f_mntonname[0] = 0;
+-	buf->f_fstypename[0] = 0;
+-	buf->f_mntfromname[0] = 0;
+-
+-	while (__simple_readline(fd, &rbuf, line, sizeof(line)))
++	/* lab 2 C11: f_fsid is the volume identity XNU also reports as getattrlist ATTR_CMN_FSID ({dev, ...}); Darling packs
++	 * ATTR_CMN_FSID as {st_dev, 0} but returned Linux f_fsid here (an ext4 UUID hash), so no mount ever matched a file's
++	 * FSID and CoreFoundation could not find any file's volume (NSURLVolumeURLKey -> NSFileNoSuchFileError; LaunchServices
++	 * -43 for every bundle container: MEASURED lab 2 fp8). Both now carry the Linux st_dev in the first word. */
+ 	{
+-		char* p;
+-		char* saveptr;
+-		char* mntfrom;
+-		int len;
+-
+-		p = strtok_r(line, " ", &saveptr);
+-		if (p == NULL)
+-			continue;
+-
+-		mntfrom = p;
+-		p = strtok_r(NULL, " ", &saveptr);
+-		if (p == NULL)
+-			continue;
+-		
+-		len = strlen(p);
+-		if (strncmp(p, vc.path, len) != 0 || len < max_len)
+-			continue;
+-
+-		max_len = len;
+-		strlcpy(buf->f_mntonname, p, sizeof(buf->f_mntonname));
+-
+-		p = strtok_r(NULL, " ", &saveptr);
+-		if (p == NULL)
+-			continue;
+-
+-		strlcpy(buf->f_fstypename, p, sizeof(buf->f_fstypename));
+-		strlcpy(buf->f_mntfromname, mntfrom, sizeof(buf->f_mntfromname));
++		struct linux_stat st;
++		if (LINUX_SYSCALL(__NR_newfstatat, -100 /* AT_FDCWD */, vc.path, &st, 0) >= 0)
++			buf->f_fsid = (unsigned int) st.st_dev;
+ 	}
+ 
+-	close_internal(fd);
++	/* Frostline: the host mount table (canon D07); lab 2 C11: the mount point named as the guest sees it */
++	ret = vchroot_mount_for_host_path(vc.path, buf->f_mntonname, sizeof(buf->f_mntonname), buf->f_mntfromname,
++		sizeof(buf->f_mntfromname), buf->f_fstypename, sizeof(buf->f_fstypename));
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
+ 	return 0;
+ }

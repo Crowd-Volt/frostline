@@ -1,0 +1,108 @@
+// lab 3 0213 (observer, app child): Swift concurrency deadlines in this host's Mach time units.
+//
+// libswift_Concurrency's dispatch executor turns an absolute Task.sleep / Clock.sleep deadline (seconds + nanoseconds on the
+// continuous or suspending clock) into Mach ticks with a hard-coded Apple-silicon timebase, ticks = ns * 3 / 125, and hands the
+// result to dispatch_after_f or dispatch_source_set_timer (MEASURED, 23F77 libswift_Concurrency swift_dispatchEnqueueWithDeadline:
+// the 0x0624dd2f1a9fbe77 reciprocal of 1000 and *3, no mach_timebase_info call; those two calls are the image's only uses of
+// either function, both in that routine). Every Apple-silicon device and simulator has the 125/3 timebase, so this is exact
+// there. Darling's Mach time is in nanoseconds (timebase 1/1; libdispatch, kevent timers and dispatch_after all agree,
+// MEASURED p32 l3-721), so each deadline landed 1/41.7 of the way to now, in the past, and every Swift sleep returned at once
+// (MEASURED CompatProbe swift.concurrency-observation: a 50 ms Task.sleep took 2.4-3.8 ms).
+//
+// When this process's timebase is not 125/3, libswift_Concurrency's two imports are rebound (its GOT slots holding those
+// functions) to wrappers that convert an uptime or monotonic dispatch time from 125/3 ticks to this host's ticks. Wall-clock
+// times (dispatch_walltime encoding), DISPATCH_TIME_NOW/FOREVER, intervals and leeways (nanoseconds) pass unchanged. Every
+// other image's dispatch calls are untouched. Done at observer load, or when libswift_Concurrency is loaded (add-image).
+#include <dispatch/dispatch.h>
+#include <dlfcn.h>
+#include <mach/mach_time.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+static uint32_t fl_numer, fl_denom;
+static atomic_int fl_done;
+static void (*fl_real_set_timer)(dispatch_source_t, dispatch_time_t, uint64_t, uint64_t);
+static void (*fl_real_after_f)(dispatch_time_t, dispatch_queue_t, void *, dispatch_function_t);
+
+// a dispatch time from the Swift runtime's 125/3 ticks to this host's ticks (uptime: ticks; monotonic: ticks | 1<<63;
+// wall: the top two bits set)
+static dispatch_time_t fl_convert(dispatch_time_t t) {
+    if (t == DISPATCH_TIME_NOW || t == DISPATCH_TIME_FOREVER || (t >> 62) == 3)
+        return t;
+    uint64_t flag = t & (1ULL << 63), ticks = t & ~(3ULL << 62);
+    unsigned __int128 ns = (unsigned __int128)ticks * 125 / 3;                 // Apple ticks -> nanoseconds
+    unsigned __int128 host = ns * fl_denom / fl_numer;                         // -> this host's ticks
+    if (host >= (1ULL << 62))
+        host = (1ULL << 62) - 1;
+    return (dispatch_time_t)host | flag;
+}
+
+static void fl_set_timer(dispatch_source_t s, dispatch_time_t start, uint64_t interval, uint64_t leeway) {
+    fl_real_set_timer(s, fl_convert(start), interval, leeway);
+}
+
+static void fl_after_f(dispatch_time_t when, dispatch_queue_t q, void *ctx, dispatch_function_t f) {
+    fl_real_after_f(fl_convert(when), q, ctx, f);
+}
+
+// rewrite every pointer slot in the image's __got / __la_symbol_ptr sections that holds `from`
+static int fl_rebind(const struct mach_header_64 *mh, intptr_t slide, void *from, void *to) {
+    int n = 0;
+    const struct load_command *lc = (const struct load_command *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++, lc = (const struct load_command *)((const char *)lc + lc->cmdsize)) {
+        if (lc->cmd != LC_SEGMENT_64)
+            continue;
+        const struct segment_command_64 *sg = (const struct segment_command_64 *)lc;
+        const struct section_64 *se = (const struct section_64 *)(sg + 1);
+        for (uint32_t j = 0; j < sg->nsects; j++, se++) {
+            if (strncmp(se->sectname, "__got", 16) && strncmp(se->sectname, "__la_symbol_ptr", 16))
+                continue;
+            void **slot = (void **)(se->addr + slide);
+            size_t count = se->size / sizeof(void *);
+            for (size_t k = 0; k < count; k++) {
+                if (slot[k] != from)
+                    continue;
+                uintptr_t page = (uintptr_t)&slot[k] & ~(uintptr_t)(getpagesize() - 1);
+                if (mprotect((void *)page, getpagesize(), PROT_READ | PROT_WRITE) == 0) {
+                    slot[k] = to;
+                    mprotect((void *)page, getpagesize(), PROT_READ);
+                    n++;
+                }
+            }
+        }
+    }
+    return n;
+}
+
+static void fl_try(const struct mach_header *mh, intptr_t slide, const char *name) {
+    if (!name || !strstr(name, "/libswift_Concurrency.dylib") || atomic_exchange(&fl_done, 1))
+        return;
+    int a = fl_rebind((const struct mach_header_64 *)mh, slide, (void *)fl_real_set_timer, (void *)fl_set_timer);
+    int b = fl_rebind((const struct mach_header_64 *)mh, slide, (void *)fl_real_after_f, (void *)fl_after_f);
+    fprintf(stderr, "frostline-swift-deadline timebase=%u/%u (runtime assumes 125/3) rebound set_timer=%d after_f=%d in %s\n",
+            fl_numer, fl_denom, a, b, name);
+}
+
+static void fl_image_added(const struct mach_header *mh, intptr_t slide) {
+    Dl_info info;
+    if (!atomic_load(&fl_done) && dladdr(mh, &info))
+        fl_try(mh, slide, info.dli_fname);
+}
+
+__attribute__((constructor)) static void frostline_swift_deadline_install(void) {
+    mach_timebase_info_data_t tb;
+    if (mach_timebase_info(&tb) != KERN_SUCCESS || !tb.numer || !tb.denom || (uint64_t)tb.numer * 3 == (uint64_t)tb.denom * 125)
+        return;   // Apple's timebase: the runtime's conversion is exact
+    fl_numer = tb.numer; fl_denom = tb.denom;
+    fl_real_set_timer = dlsym(RTLD_DEFAULT, "dispatch_source_set_timer");
+    fl_real_after_f = dlsym(RTLD_DEFAULT, "dispatch_after_f");
+    if (!fl_real_set_timer || !fl_real_after_f)
+        return;
+    _dyld_register_func_for_add_image(fl_image_added);   // called at once for every image already loaded
+}

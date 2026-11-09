@@ -1,0 +1,4776 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 21:51:59 +0000
+Subject: [PATCH 059/110] D59: import the h84 mldr sources unchanged
+
+What: src/startup/mldr: the h84 mldr sources as the o2 plan builds them, imported unchanged so the series can patch mldr.
+
+Why: mldr is built from sources outside the canon Darling tree; lab 3 0197 fixes mldr itself.
+
+Evidence: lab 4: the imported sources equal the wq-h84 sources the o2 plan compiles (no behaviour change); canon builder: unchanged imported files are no-ops
+Origin: lab 4 L4-0016 (L4-D00), prerequisite of lab 3 0197
+Canon3-Id: D59
+Applied: applied with git apply
+---
+ src/startup/mldr/CMakeLists.txt               |   56 +
+ src/startup/mldr/commpage.c                   |  206 +++
+ src/startup/mldr/commpage.h                   |  155 +++
+ src/startup/mldr/darling.conf.in              |    3 +
+ src/startup/mldr/elfcalls/dthreads.h          |  130 ++
+ src/startup/mldr/elfcalls/elfcalls.c          |  393 ++++++
+ src/startup/mldr/elfcalls/elfcalls.h          |  147 +++
+ src/startup/mldr/elfcalls/threads.c           |  475 +++++++
+ src/startup/mldr/elfcalls/threads.h           |   47 +
+ src/startup/mldr/elfcalls/tpidrro.c           |  525 ++++++++
+ src/startup/mldr/elfcalls/tpidrro.h           |   15 +
+ .../mldr/include/architecture/byte_order.h    |    1 +
+ .../mldr/include/arm/cpu_capabilities.h       |  129 ++
+ src/startup/mldr/include/i386/_types.h        |    6 +
+ .../mldr/include/i386/cpu_capabilities.h      |    1 +
+ .../mldr/include/libkern/OSByteOrder.h        |    1 +
+ .../mldr/include/libkern/_OSByteOrder.h       |    1 +
+ .../mldr/include/libkern/arm/OSByteOrder.h    |   81 ++
+ .../mldr/include/libkern/arm/_OSByteOrder.h   |   43 +
+ .../mldr/include/libkern/i386/OSByteOrder.h   |    1 +
+ .../mldr/include/libkern/i386/_OSByteOrder.h  |    1 +
+ .../include/libkern/machine/OSByteOrder.h     |    1 +
+ src/startup/mldr/include/mach-o               |    1 +
+ src/startup/mldr/include/mach/arm/boolean.h   |    6 +
+ src/startup/mldr/include/mach/boolean.h       |    1 +
+ src/startup/mldr/include/mach/i386/boolean.h  |    1 +
+ src/startup/mldr/include/mach/i386/vm_param.h |    6 +
+ src/startup/mldr/include/mach/i386/vm_types.h |    1 +
+ src/startup/mldr/include/mach/machine.h       |    1 +
+ .../mldr/include/mach/machine/boolean.h       |    1 +
+ .../mldr/include/mach/machine/thread_status.h |    6 +
+ .../mldr/include/mach/machine/vm_types.h      |    1 +
+ src/startup/mldr/include/mach/vm_prot.h       |    1 +
+ src/startup/mldr/include/sys/_types.h         |    6 +
+ .../mldr/include/sys/_types/_os_inline.h      |    1 +
+ src/startup/mldr/include/sys/commpage.h       |    1 +
+ src/startup/mldr/loader.c                     |  412 ++++++
+ src/startup/mldr/loader.h                     |   40 +
+ src/startup/mldr/mldr.c                       | 1161 +++++++++++++++++
+ src/startup/mldr/resources/dserver-rpc-defs.h |  110 ++
+ src/startup/mldr/stack.c                      |  240 ++++
+ 41 files changed, 4415 insertions(+)
+ create mode 100644 src/startup/mldr/CMakeLists.txt
+ create mode 100644 src/startup/mldr/commpage.c
+ create mode 100644 src/startup/mldr/commpage.h
+ create mode 100644 src/startup/mldr/darling.conf.in
+ create mode 100644 src/startup/mldr/elfcalls/dthreads.h
+ create mode 100644 src/startup/mldr/elfcalls/elfcalls.c
+ create mode 100644 src/startup/mldr/elfcalls/elfcalls.h
+ create mode 100644 src/startup/mldr/elfcalls/threads.c
+ create mode 100644 src/startup/mldr/elfcalls/threads.h
+ create mode 100644 src/startup/mldr/elfcalls/tpidrro.c
+ create mode 100644 src/startup/mldr/elfcalls/tpidrro.h
+ create mode 120000 src/startup/mldr/include/architecture/byte_order.h
+ create mode 100644 src/startup/mldr/include/arm/cpu_capabilities.h
+ create mode 100644 src/startup/mldr/include/i386/_types.h
+ create mode 120000 src/startup/mldr/include/i386/cpu_capabilities.h
+ create mode 120000 src/startup/mldr/include/libkern/OSByteOrder.h
+ create mode 120000 src/startup/mldr/include/libkern/_OSByteOrder.h
+ create mode 100644 src/startup/mldr/include/libkern/arm/OSByteOrder.h
+ create mode 100644 src/startup/mldr/include/libkern/arm/_OSByteOrder.h
+ create mode 120000 src/startup/mldr/include/libkern/i386/OSByteOrder.h
+ create mode 120000 src/startup/mldr/include/libkern/i386/_OSByteOrder.h
+ create mode 120000 src/startup/mldr/include/libkern/machine/OSByteOrder.h
+ create mode 120000 src/startup/mldr/include/mach-o
+ create mode 100644 src/startup/mldr/include/mach/arm/boolean.h
+ create mode 120000 src/startup/mldr/include/mach/boolean.h
+ create mode 120000 src/startup/mldr/include/mach/i386/boolean.h
+ create mode 100644 src/startup/mldr/include/mach/i386/vm_param.h
+ create mode 120000 src/startup/mldr/include/mach/i386/vm_types.h
+ create mode 120000 src/startup/mldr/include/mach/machine.h
+ create mode 120000 src/startup/mldr/include/mach/machine/boolean.h
+ create mode 100644 src/startup/mldr/include/mach/machine/thread_status.h
+ create mode 120000 src/startup/mldr/include/mach/machine/vm_types.h
+ create mode 120000 src/startup/mldr/include/mach/vm_prot.h
+ create mode 100644 src/startup/mldr/include/sys/_types.h
+ create mode 120000 src/startup/mldr/include/sys/_types/_os_inline.h
+ create mode 120000 src/startup/mldr/include/sys/commpage.h
+ create mode 100644 src/startup/mldr/loader.c
+ create mode 100644 src/startup/mldr/loader.h
+ create mode 100644 src/startup/mldr/mldr.c
+ create mode 100644 src/startup/mldr/resources/dserver-rpc-defs.h
+ create mode 100644 src/startup/mldr/stack.c
+
+diff --git a/src/startup/mldr/CMakeLists.txt b/src/startup/mldr/CMakeLists.txt
+new file mode 100644
+index 0000000..b67706e
+--- /dev/null
++++ b/src/startup/mldr/CMakeLists.txt
+@@ -0,0 +1,56 @@
++project(mldr)
++
++cmake_minimum_required(VERSION 3.13)
++
++include_directories(include)
++
++set_source_files_properties(${CMAKE_BINARY_DIR}/src/external/darlingserver/src/rpc.c PROPERTIES
++	GENERATED TRUE
++)
++
++add_library(mldr_dserver_rpc STATIC ${CMAKE_BINARY_DIR}/src/external/darlingserver/src/rpc.c)
++
++add_dependencies(mldr_dserver_rpc generate_dserver_rpc_wrappers)
++
++target_compile_options(mldr_dserver_rpc PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/resources/dserver-rpc-defs.h)
++add_dependencies(mldr_dserver_rpc rtsig_h)
++target_include_directories(mldr_dserver_rpc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/..)
++
++set(mldr_sources
++	mldr.c
++	commpage.c
++	elfcalls/elfcalls.c
++	elfcalls/threads.c
++	elfcalls/tpidrro.c
++)
++
++add_executable(mldr ${mldr_sources})
++
++target_compile_options(mldr PRIVATE -pthread)
++target_link_options(mldr PRIVATE -pthread)
++
++target_link_libraries(mldr PRIVATE -lrt -ldl mldr_dserver_rpc -lm)
++
++install(TARGETS mldr DESTINATION libexec/darling/usr/libexec/darling)
++
++configure_file(darling.conf.in darling.conf @ONLY)
++install(FILES "${CMAKE_CURRENT_BINARY_DIR}/darling.conf" DESTINATION lib/binfmt.d)
++
++if (BUILD_TARGET_32BIT)
++	add_library(mldr32_dserver_rpc STATIC ${CMAKE_BINARY_DIR}/src/external/darlingserver/src/rpc.c)
++	add_dependencies(mldr32_dserver_rpc generate_dserver_rpc_wrappers)
++	target_compile_options(mldr32_dserver_rpc PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/resources/dserver-rpc-defs.h)
++	target_compile_options(mldr32_dserver_rpc PRIVATE -m32)
++	target_link_options(mldr32_dserver_rpc PRIVATE -m32)
++	add_dependencies(mldr32_dserver_rpc rtsig_h)
++	target_include_directories(mldr32_dserver_rpc PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/..)
++
++	add_executable(mldr32 ${mldr_sources})
++	target_compile_options(mldr32 PRIVATE -m32)
++	target_link_options(mldr32 PRIVATE -m32)
++	target_compile_options(mldr32 PRIVATE -pthread)
++	target_link_options(mldr32 PRIVATE -pthread)
++	target_link_libraries(mldr32 PRIVATE -lrt -ldl mldr32_dserver_rpc)
++
++	install(TARGETS mldr32 DESTINATION libexec/darling/usr/libexec/darling)
++endif()
+diff --git a/src/startup/mldr/commpage.c b/src/startup/mldr/commpage.c
+new file mode 100644
+index 0000000..37308bb
+--- /dev/null
++++ b/src/startup/mldr/commpage.c
+@@ -0,0 +1,206 @@
++#include "commpage.h"
++#include <sys/mman.h>
++#include <stdio.h>
++#include <errno.h>
++#include <tgmath.h>
++#include <string.h>
++#include <stdlib.h>
++#if defined(__i386__) || defined(__x86_64__)
++#include <cpuid.h>
++#endif
++#include <unistd.h>
++#include <sys/sysinfo.h>
++#if defined(__aarch64__)
++#include <sys/auxv.h>
++#include <asm/hwcap.h>
++#endif
++
++// Include commpage definitions
++#define PRIVATE
++#if defined(__aarch64__)
++#include <arm/cpu_capabilities.h>
++#else
++#include <i386/cpu_capabilities.h>
++#endif
++
++static const char* SIGNATURE32 = "commpage 32-bit";
++static const char* SIGNATURE64 = "commpage 64-bit";
++
++static uint64_t get_cpu_caps(void);
++
++#define CGET(p) (commpage + ((p)-_COMM_PAGE_START_ADDRESS))
++
++void commpage_setup(bool _64bit)
++{
++	uint8_t* commpage;
++	uint64_t* cpu_caps64;
++	uint32_t* cpu_caps;
++	uint16_t* version;
++	char* signature;
++	uint64_t my_caps;
++	uint8_t *ncpus, *nactivecpus;
++	uint8_t *physcpus, *logcpus;
++	uint8_t *user_page_shift, *kernel_page_shift;
++	struct sysinfo si;
++
++	commpage = (uint8_t*) mmap((void*)(_64bit ? _COMM_PAGE64_BASE_ADDRESS : _COMM_PAGE32_BASE_ADDRESS),
++			_64bit ? _COMM_PAGE64_AREA_LENGTH : _COMM_PAGE32_AREA_LENGTH, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
++	if (commpage == MAP_FAILED)
++	{
++		fprintf(stderr, "Cannot mmap commpage: %s\n", strerror(errno));
++		exit(1);
++	}
++
++	signature = (char*)CGET(_COMM_PAGE_SIGNATURE);
++	version = (uint16_t*)CGET(_COMM_PAGE_VERSION);
++	cpu_caps64 = (uint64_t*)CGET(_COMM_PAGE_CPU_CAPABILITIES64);
++   	cpu_caps = (uint32_t*)CGET(_COMM_PAGE_CPU_CAPABILITIES);
++
++	strcpy(signature, _64bit ? SIGNATURE64 : SIGNATURE32);
++	*version = _COMM_PAGE_THIS_VERSION;
++
++	ncpus = (uint8_t*)CGET(_COMM_PAGE_NCPUS);
++	*ncpus = sysconf(_SC_NPROCESSORS_CONF);
++
++	nactivecpus = (uint8_t*)CGET(_COMM_PAGE_ACTIVE_CPUS);
++	*nactivecpus = sysconf(_SC_NPROCESSORS_ONLN);
++
++	// Better imprecise information than no information
++	physcpus = (uint8_t*)CGET(_COMM_PAGE_PHYSICAL_CPUS);
++	logcpus = (uint8_t*)CGET(_COMM_PAGE_LOGICAL_CPUS);
++	*physcpus = *logcpus = *ncpus;
++
++	// I'm not sure if Linux has separate page sizes for kernel and user space.
++	// Apple's code uses left shift logical (1 << user_page_shift) to get the page size value.
++	// Since it's very unlikely that the page size won't be a power of 2, we can use __builtin_ctzl()
++	// as a substitute for log2().
++	user_page_shift = (uint8_t*)CGET(_64bit ? _COMM_PAGE_USER_PAGE_SHIFT_64 : _COMM_PAGE_USER_PAGE_SHIFT_32);
++	kernel_page_shift = (uint8_t*)CGET(_COMM_PAGE_KERNEL_PAGE_SHIFT);
++	*kernel_page_shift = *user_page_shift = (uint8_t)__builtin_ctzl(sysconf(_SC_PAGESIZE));
++
++	my_caps = get_cpu_caps();
++	if (*ncpus == 1)
++		my_caps |= kUP;
++
++	*cpu_caps = (uint32_t) my_caps;
++	*cpu_caps64 = my_caps;
++
++	if (sysinfo(&si) == 0)
++	{
++		uint64_t* memsize = (uint64_t*)CGET(_COMM_PAGE_MEMORY_SIZE);
++		*memsize = si.totalram * si.mem_unit;
++	}
++}
++
++uint64_t get_cpu_caps(void)
++{
++	uint64_t caps = 0;
++
++#if defined(__aarch64__)
++	unsigned long hwcap = getauxval(AT_HWCAP);
++
++	// NEON/Advanced SIMD is always present on ARM64
++	caps |= kHasNeon;
++	caps |= kHasVfp;
++	caps |= kHasFMA;
++
++	if (hwcap & HWCAP_FP)
++		caps |= kHasVfp;
++	if (hwcap & HWCAP_FPHP)
++		caps |= kHasNeonFP16;
++	if (hwcap & HWCAP_ASIMDHP)
++		caps |= kHasNeonHPFP;
++	if (hwcap & HWCAP_ATOMICS)
++		caps |= kHasARMv81Atomics;
++	if (hwcap & HWCAP_CRC32)
++		caps |= kHasARMv8Crc32;
++	if (hwcap & HWCAP_AES)
++		caps |= kHasARMv8Crypto;
++	if (hwcap & HWCAP_SHA2)
++		caps |= kHasARMv8Crypto;
++#ifdef HWCAP_SHA512
++	if (hwcap & HWCAP_SHA512)
++		caps |= kHasARMv82SHA512;
++#endif
++#ifdef HWCAP_SHA3
++	if (hwcap & HWCAP_SHA3)
++		caps |= kHasARMv82SHA3;
++#endif
++	if (hwcap & HWCAP_EVTSTRM)
++		caps |= kHasEvent;
++
++#else /* x86 */
++	{
++		union cpu_flags1 eax;
++		union cpu_flags2 ecx;
++		union cpu_flags3 edx;
++		uint32_t ebx;
++
++		eax.reg = ecx.reg = edx.reg = 0;
++		__cpuid(1, eax.reg, ebx, ecx.reg, edx.reg);
++
++		if (ecx.mmx)
++			caps |= kHasMMX;
++		if (ecx.sse)
++			caps |= kHasSSE;
++		if (ecx.sse2)
++			caps |= kHasSSE2;
++		if (edx.sse3)
++			caps |= kHasSSE3;
++		if (ecx.ia64)
++			caps |= k64Bit;
++		if (edx.ssse3)
++			caps |= kHasSupplementalSSE3;
++		if (edx.sse41)
++			caps |= kHasSSE4_1;
++		if (edx.sse42)
++			caps |= kHasSSE4_2;
++		if (edx.aes)
++			caps |= kHasAES;
++		if (edx.avx)
++			caps |= kHasAVX1_0;
++		if (edx.rdrnd)
++			caps |= kHasRDRAND;
++		if (edx.fma)
++			caps |= kHasFMA;
++		if (edx.f16c)
++			caps |= kHasF16C;
++	}
++	{
++		union cpu_flags4 ebx;
++		union cpu_flags5 ecx;
++		uint32_t edx = 0, eax = 7;
++
++		__cpuid(7, eax, ebx.reg, ecx.reg, edx);
++
++		if (ebx.erms)
++			caps |= kHasENFSTRG;
++		if (ebx.avx2)
++			caps |= kHasAVX2_0;
++		if (ebx.bmi1)
++			caps |= kHasBMI1;
++		if (ebx.bmi2)
++			caps |= kHasBMI2;
++		if (ebx.rtm)
++			caps |= kHasRTM;
++		if (ebx.hle)
++			caps |= kHasHLE;
++		if (ebx.rdseed)
++			caps |= kHasRDSEED;
++		if (ebx.adx)
++			caps |= kHasADX;
++		if (ebx.mpx)
++			caps |= kHasMPX;
++		if (ebx.sgx)
++			caps |= kHasSGX;
++	}
++#endif /* __aarch64__ */
++
++	return caps;
++}
++
++unsigned long commpage_address(bool _64bit)
++{
++	return _64bit ? _COMM_PAGE64_BASE_ADDRESS : _COMM_PAGE32_BASE_ADDRESS;
++}
++
+diff --git a/src/startup/mldr/commpage.h b/src/startup/mldr/commpage.h
+new file mode 100644
+index 0000000..4d9558c
+--- /dev/null
++++ b/src/startup/mldr/commpage.h
+@@ -0,0 +1,155 @@
++#ifndef _COMMPAGE_H
++#define _COMMPAGE_H
++#include <stdbool.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++void commpage_setup(bool _64bit);
++unsigned long commpage_address(bool _64bit);
++
++union cpu_flags1 {
++  struct {
++	uint8_t step: 4;
++	uint8_t model: 4;
++	uint8_t family: 4;
++	uint8_t type: 2;
++	uint8_t pad1: 2;
++	uint8_t emodel: 4;
++	uint8_t efamily: 8;
++	uint8_t pad2: 4;
++  };
++  uint32_t reg;
++};
++
++union cpu_flags2 {
++  struct {
++	uint8_t fpu: 1;
++	uint8_t vme: 1;
++	uint8_t de: 1;
++	uint8_t pse: 1;
++	uint8_t tsc: 1;
++	uint8_t msr: 1;
++	uint8_t pae: 1;
++	uint8_t mce: 1;
++	uint8_t cx8: 1;
++	uint8_t apic: 1;
++	uint8_t reserved1: 1;
++	uint8_t sep: 1;
++	uint8_t mtrr: 1;
++	uint8_t pge: 1;
++	uint8_t mca: 1;
++	uint8_t cmov: 1;
++	uint8_t pat: 1;
++	uint8_t pse36: 1;
++	uint8_t psn: 1;
++	uint8_t clfsh: 1;
++	uint8_t reserved2: 1;
++	uint8_t ds: 1;
++	uint8_t acpi: 1;
++	uint8_t mmx: 1;
++	uint8_t fxsr: 1;
++	uint8_t sse: 1;
++	uint8_t sse2: 1;
++	uint8_t ss: 1;
++	uint8_t htt: 1;
++	uint8_t tm: 1;
++	uint8_t ia64: 1;
++	uint8_t pbe: 1;
++  };
++  uint32_t reg;
++};
++
++union cpu_flags3 {
++  struct {
++	uint32_t sse3: 1;
++	uint32_t pclmulqdq: 1;
++	uint32_t dtes64: 1;
++	uint32_t monitor: 1;
++	uint32_t dscpl: 1;
++	uint32_t vmx: 1;
++	uint32_t smx: 1;
++	uint32_t est: 1;
++	uint32_t tm2: 1;
++	uint32_t ssse3: 1;
++	uint32_t cntxid: 1;
++	uint32_t sdbg: 1;
++	uint32_t fma: 1;
++	uint32_t cx16: 1;
++	uint32_t xtpr: 1;
++	uint32_t pdcm: 1;
++	uint32_t reserved1: 1;
++	uint32_t pcid: 1;
++	uint32_t dca: 1;
++	uint32_t sse41: 1;
++	uint32_t sse42: 1;
++	uint32_t x2apic: 1;
++	uint32_t movbe: 1;
++	uint32_t popcnt: 1;
++	uint32_t tscdadline: 1;
++	uint32_t aes: 1;
++	uint32_t xsave: 1;
++	uint32_t osxsave: 1;
++	uint32_t avx: 1;
++	uint32_t f16c: 1;
++	uint32_t rdrnd: 1;
++	uint32_t hypervisor: 1;      
++  };
++  uint32_t reg;
++};
++
++union cpu_flags4 {
++  struct {
++	uint8_t fsgsbase: 1;
++	uint8_t ia32tscadjust: 1;
++	uint8_t sgx: 1;
++	uint8_t bmi1: 1;
++	uint8_t hle: 1;
++	uint8_t avx2: 1;
++	uint8_t reserved1: 1;
++	uint8_t smep: 1;
++	uint8_t bmi2: 1;
++	uint8_t erms: 1;
++	uint8_t invpcid: 1;
++	uint8_t rtm: 1;
++	uint8_t pqm: 1;
++	uint8_t fpucsdsdeprecated: 1;
++	uint8_t mpx: 1;
++	uint8_t pqe: 1;
++	uint8_t avx512f: 1;
++	uint8_t avx512dq: 1;
++	uint8_t rdseed: 1;
++	uint8_t adx: 1;
++	uint8_t smap: 1;
++	uint8_t avx512ifma: 1;
++	uint8_t pcommit: 1;
++	uint8_t clflushopt: 1;
++	uint8_t clwb: 1;
++	uint8_t intelproctrace: 1;
++	uint8_t avx512pf: 1;
++	uint8_t avx512er: 1;
++	uint8_t avx512cd: 1;
++	uint8_t sha: 1;
++	uint8_t avx512bw: 1;
++	uint8_t avx512vl: 1;
++  };
++  uint32_t reg;
++};
++
++union cpu_flags5 {
++  struct {
++	uint8_t prefetchwt1: 1;
++	uint8_t avx512vbmi: 1;
++	uint32_t reserved: 30;
++  };
++  uint32_t reg;
++};
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
++
+diff --git a/src/startup/mldr/darling.conf.in b/src/startup/mldr/darling.conf.in
+new file mode 100644
+index 0000000..d3f1c38
+--- /dev/null
++++ b/src/startup/mldr/darling.conf.in
+@@ -0,0 +1,3 @@
++:Mach-O-64-bit:M::\xcf\xfa\xed\xfe::@CMAKE_INSTALL_PREFIX@/libexec/darling/bin/mldr:P
++:Mach-O-32-bit:M::\xce\xfa\xed\xfe::@CMAKE_INSTALL_PREFIX@/libexec/darling/bin/mldr32:P
++:Fat-Mach-O:M::\xca\xfe\xba\xbe::@CMAKE_INSTALL_PREFIX@/libexec/darling/bin/mldr:P
+diff --git a/src/startup/mldr/elfcalls/dthreads.h b/src/startup/mldr/elfcalls/dthreads.h
+new file mode 100644
+index 0000000..5be5be3
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/dthreads.h
+@@ -0,0 +1,130 @@
++#ifndef _ELFLOADER_DTHREADS_H_
++#define _ELFLOADER_DTHREADS_H_
++
++// Darwin + pthreads = dthreads ;)
++// also: "dwq" stands for "Darwin workqueue"
++
++#include <stdint.h>
++
++#define DARWIN_TAILQ_ENTRY(type)      \
++	struct {                            \
++		struct type* tqe_next;            \
++		struct type** tqe_prev;           \
++	}
++
++typedef struct darwin_os_unfair_lock_s {
++	uint32_t _os_unfair_lock_opaque;
++} darwin_os_unfair_lock;
++
++typedef darwin_os_unfair_lock dthread_lock;
++
++typedef int darwin_errno_t;
++
++struct __darwin_pthread_handler_rec;
++struct dthread_join_context_s;
++
++struct darwin_sched_param {
++	int sched_priority;
++	int quantum;
++};
++
++#define DARWIN_MAXTHREADNAMESIZE 64
++
++// remember to change this as necessary depending on our target Darwin-based OS (e.g. if we ever add support for iOS)
++#if 0 /* TARGET_OS_EMBEDDED */
++#define DARWIN_EXTERNAL_POSIX_THREAD_KEYS_MAX 256
++#define DARWIN_INTERNAL_POSIX_THREAD_KEYS_MAX 256
++#define DARWIN_INTERNAL_POSIX_THREAD_KEYS_END 512
++#else
++#define DARWIN_EXTERNAL_POSIX_THREAD_KEYS_MAX 512
++#define DARWIN_INTERNAL_POSIX_THREAD_KEYS_MAX 256
++#define DARWIN_INTERNAL_POSIX_THREAD_KEYS_END 768
++#endif
++
++#define DTHREAD_TSD_SLOT_PTHREAD_SELF       0
++#define DTHREAD_TSD_SLOT_ERRNO              1
++#define DTHREAD_TSD_SLOT_MIG_REPLY          2
++#define DTHREAD_TSD_SLOT_MACH_THREAD_SELF   3
++#define DTHREAD_TSD_SLOT_PTHREAD_QOS_CLASS  4
++#define DTHREAD_TSD_SLOT_RETURN_TO_KERNEL   5
++#define DTHREAD_TSD_SLOT_PTR_MUNGE          7
++#define DTHREAD_TSD_SLOT_MACH_SPECIAL_REPLY 8
++
++#define DTHREAD_START_TSD_BASE_SET 0x10000000
++
++#define DTHREAD_CANCEL_ENABLE   0x01
++#define DTHREAD_CANCEL_DEFERRED 0x02
++
++#define DTHREAD_INHERIT_SCHED 1
++
++#define DARWIN_POLICY_TIMESHARE 1
++
++#define DARWIN_THREAD_QOS_LEGACY 4
++
++#define DTHREAD_PRIORITY_QOS_CLASS_SHIFT 8ULL
++
++#define DTHREAD_PRIORITY_PRIORITY_MASK 0x000000ff
++
++#define DTHREAD_DEFAULT_PRIORITY (1U << (DARWIN_THREAD_QOS_LEGACY - 1 + DTHREAD_PRIORITY_QOS_CLASS_SHIFT)) | ((uint8_t)-1 & DTHREAD_PRIORITY_PRIORITY_MASK)
++
++#define DWQ_FLAG_THREAD_TSD_BASE_SET  0x00200000
++
++// ***
++// KEEP IN SYNC WITH THE DEFINITION OF `struct _pthread` IN libpthread's `internal.h`
++// ***
++//
++// that also means that we have to remember to account for changes in some of the things it depends on,
++// like `os_unfair_lock`, `TAILQ_ENTRY`, `sched_param`, and more
++//
++// (although, i doubt that the total size of the structure will ever change; there's a comment in the real
++// structure definition that says that they have to keep the TSD offset stable to not break older software)
++typedef struct _dthread {
++	long sig;
++	struct __darwin_pthread_handler_rec* __cleanup_stack;
++
++	DARWIN_TAILQ_ENTRY(_pthread) tl_plist;
++	struct dthread_join_context_s* tl_join_ctx;
++	void* tl_exit_value;
++	uint32_t tl_policy:8,
++			tl_joinable:1,
++			tl_joiner_cleans_up:1,
++			tl_has_custom_stack:1,
++			__tl_pad:21;
++	uint32_t tl_exit_gate;
++	struct darwin_sched_param tl_param;
++	void* __unused_padding;
++
++	dthread_lock lock;
++	uint16_t max_tsd_key;
++	uint16_t inherit:8,
++			kernalloc:1,
++			schedset:1,
++			wqthread:1,
++			wqkillset:1,
++			__flags_pad:4;
++
++	char pthread_name[DARWIN_MAXTHREADNAMESIZE];
++
++	void* (*fun)(void*);
++	void* arg;
++	int wq_nevents;
++	bool wq_outsideqos;
++	uint8_t canceled;
++	uint16_t cancel_state;
++	darwin_errno_t cancel_error;
++	darwin_errno_t err_no;
++
++	void* stackaddr;
++	void* stackbottom;
++	void* freeaddr;
++	size_t freesize;
++	size_t guardsize;
++
++	__attribute__((aligned(8)))
++	uint64_t thread_id;
++
++	__attribute__((aligned(16)))
++	void* tsd[DARWIN_EXTERNAL_POSIX_THREAD_KEYS_MAX + DARWIN_INTERNAL_POSIX_THREAD_KEYS_MAX];
++}* dthread_t;
++
++#endif // _ELFLOADER_DTHREADS_H_
+diff --git a/src/startup/mldr/elfcalls/elfcalls.c b/src/startup/mldr/elfcalls/elfcalls.c
+new file mode 100644
+index 0000000..8c65f12
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/elfcalls.c
+@@ -0,0 +1,393 @@
++#include <dlfcn.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <errno.h>
++#include <sys/mman.h>
++#include <semaphore.h>
++#include <locale.h>
++#include <unistd.h>
++#include "elfcalls.h"
++#include "threads.h"
++#include "tpidrro.h"
++#include <sys/un.h>
++#include <sys/socket.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <signal.h>
++#include <sys/syscall.h>
++#include <linux/futex.h>
++
++#include <darlingserver/rpc.h>
++
++static void* dlopen_simple(const char* name)
++{
++	return dlopen(name, RTLD_LAZY);
++}
++
++static void* dlopen_fatal(const char* name)
++{
++	void* rv = dlopen_simple(name);
++	if (!rv)
++	{
++		fprintf(stderr, "Cannot load %s (ELF): %s\n", name, dlerror());
++		abort();
++	}
++	return rv;
++}
++
++static void* dlsym_fatal(void* handle, const char* sym)
++{
++	void* addr = dlsym(handle, sym);
++	if (!addr)
++	{
++		fprintf(stderr, "Failed to lookup symbol %s (ELF): %s\n", sym, dlerror());
++		abort();
++	}
++	return addr;
++}
++
++static int dlclose_fatal(void* handle)
++{
++	if (dlclose(handle) != 0)
++	{
++		fprintf(stderr, "Cannot dlclose library (ELF): %s\n", dlerror());
++		abort();
++	}
++	return 0;
++}
++
++static int get_errno(void)
++{
++	return errno;
++}
++
++extern struct sockaddr_un __dserver_socket_address_data[];
++
++static const void* __dserver_socket_address(void) {
++	return &__dserver_socket_address_data;
++};
++
++extern void __mldr_close_rpc_socket(int socket);
++
++extern int __mldr_create_process_lifetime_pipe(int* fds);
++extern void __mldr_close_process_lifetime_pipe(int fd);
++extern int __dserver_process_lifetime_pipe_fd;
++
++static int __dserver_get_process_lifetime_pipe() {
++	return __dserver_process_lifetime_pipe_fd;
++}
++
++static int __dserver_process_lifetime_pipe_refresh() {
++	int pipe[2];
++
++	if (__mldr_create_process_lifetime_pipe(pipe) == -1) {
++		fprintf(stderr, "Failed to create process lifetime pipe: %d (%s)\n", errno, strerror(errno));
++		abort();
++	}
++
++	__dserver_process_lifetime_pipe_fd = pipe[1];
++	return pipe[0];
++}
++
++// arm-hello: the calling thread's Darwin TSD base. Linux keeps TPIDRRO_EL0 zero for 64-bit tasks
++// and user space cannot set it, so on arm64 libsystem_kernel stores the base here instead of in a
++// table of its own. Host dyld's static copy of libsystem_kernel and libsystem_kernel.dylib then
++// share one value per thread, as the x86_64 copies share the GS base. A new thread starts with
++// NULL. mldr is a position-independent executable, so each access is a load or store relative to
++// TPIDR_EL0: no lock, no allocation and no system call, safe in a signal handler.
++static __thread void* t_darwin_tsd_base;
++
++static void darwin_tsd_set(void* base)
++{
++	t_darwin_tsd_base = base;
++}
++
++static void* darwin_tsd_get(void)
++{
++	return t_darwin_tsd_base;
++}
++
++#if defined(__aarch64__) || defined(__arm64__)
++/* Public anonymous current-task MAX_NONE reservations only. Names are kernel
++ * VMA metadata, so splitting, unmapping and replacing a mapping do not leave
++ * an address cache behind. Naming is not a Linux permission restriction:
++ * every Darwin protection path must use vm_guard_mprotect below. */
++#define VM_GUARD_MIN UINT64_C(0x100000000)
++#define VM_GUARD_LIMIT UINT64_C(0x800000000000)
++#define VM_GUARD_PAGE_MASK UINT64_C(0xfff)
++#define VM_GUARD_PR_SET_VMA 0x53564d41
++#define VM_GUARD_QUERY 0xc0686611UL
++#define VM_GUARD_QUERY_NEXT 0x10
++static const char vm_guard_name[] = "darling-vm-max-none";
++static const char vm_guard_query_name[] = "[anon:darling-vm-max-none]";
++
++/* Linux v6.11 include/uapi/linux/fs.h PROCMAP_QUERY ABI, also measured on
++ * this ARM64 host. The installed userspace fs.h predates this interface.
++ * https://github.com/torvalds/linux/blob/v6.11/include/uapi/linux/fs.h */
++struct vm_guard_query {
++	uint64_t size, query_flags, query_addr, vma_start, vma_end, vma_flags;
++	uint64_t vma_page_size, vma_offset, inode;
++	uint32_t dev_major, dev_minor, vma_name_size, build_id_size;
++	uint64_t vma_name_addr, build_id_addr;
++};
++_Static_assert(sizeof(struct vm_guard_query) == 104, "PROCMAP_QUERY size");
++_Static_assert(offsetof(struct vm_guard_query, query_addr) == 16, "query address offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_start) == 24, "VMA start offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_end) == 32, "VMA end offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_flags) == 40, "VMA flags offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_name_size) == 80, "VMA name size offset");
++_Static_assert(offsetof(struct vm_guard_query, vma_name_addr) == 88, "VMA name pointer offset");
++_Static_assert(offsetof(struct vm_guard_query, build_id_addr) == 96, "build ID pointer offset");
++
++/* mldr is native ELF state shared by host dyld and libsystem_kernel. Block
++ * all maskable signals before taking the gate, including native cancellation
++ * signals. No malloc, RPC, or cancellation-point wrapper is used while held.
++ * A fork child has a private copy and a different native PID: it can replace
++ * an inherited owner without relying on libc atfork (Darwin uses raw clone).
++ * A same-TID recursive call is refused, never allowed to unlock its caller. */
++static uint64_t vm_guard_owner;
++struct vm_guard_gate { uint64_t owner, old_signals; };
++
++static long vm_guard_enter(struct vm_guard_gate* gate)
++{
++	uint64_t all_signals = UINT64_MAX;
++	if (syscall(SYS_rt_sigprocmask, SIG_BLOCK, &all_signals,
++			&gate->old_signals, sizeof(all_signals)) < 0)
++		return -errno;
++	long pid = syscall(SYS_getpid), tid = syscall(SYS_gettid);
++	if (pid <= 0 || tid <= 0 || (uint64_t)pid > UINT32_MAX || (uint64_t)tid > UINT32_MAX) {
++		syscall(SYS_rt_sigprocmask, SIG_SETMASK, &gate->old_signals, NULL, sizeof(all_signals));
++		return -EIO;
++	}
++	gate->owner = ((uint64_t)(uint32_t)pid << 32) | (uint32_t)tid;
++	uint64_t seen = __atomic_load_n(&vm_guard_owner, __ATOMIC_RELAXED);
++	for (;;) {
++		if (!seen || (uint32_t)(seen >> 32) != (uint32_t)pid) {
++			if (__atomic_compare_exchange_n(&vm_guard_owner, &seen, gate->owner,
++					0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++				return 0;
++			continue;
++		}
++		if (seen == gate->owner) {
++			syscall(SYS_rt_sigprocmask, SIG_SETMASK, &gate->old_signals, NULL, sizeof(all_signals));
++			return -EDEADLK;
++		}
++		/* ARM64 is little-endian: the low owner word is the native TID. */
++		if (syscall(SYS_futex, (uint32_t*)&vm_guard_owner, FUTEX_WAIT_PRIVATE,
++				(uint32_t)seen, NULL, NULL, 0) < 0 && errno != EAGAIN && errno != EINTR) {
++			long error = -errno;
++			syscall(SYS_rt_sigprocmask, SIG_SETMASK, &gate->old_signals, NULL, sizeof(all_signals));
++			return error;
++		}
++		seen = __atomic_load_n(&vm_guard_owner, __ATOMIC_RELAXED);
++	}
++}
++
++static long vm_guard_leave(struct vm_guard_gate* gate, long result)
++{
++	uint64_t owner = gate->owner;
++	if (!__atomic_compare_exchange_n(&vm_guard_owner, &owner, 0,
++			0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
++		if (result >= 0) result = -EDEADLK;
++	} else {
++		syscall(SYS_futex, (uint32_t*)&vm_guard_owner, FUTEX_WAKE_PRIVATE,
++				INT_MAX, NULL, NULL, 0);
++	}
++	if (syscall(SYS_rt_sigprocmask, SIG_SETMASK, &gate->old_signals, NULL,
++			sizeof(gate->old_signals)) < 0 && result >= 0)
++		result = -errno;
++	return result;
++}
++
++static long vm_guard_range(void* address, size_t length, uint64_t* end)
++{
++	uint64_t start = (uintptr_t)address;
++	if (start & VM_GUARD_PAGE_MASK) return -EINVAL;
++	if (length > UINT64_MAX - VM_GUARD_PAGE_MASK) return -EINVAL;
++	uint64_t span = (length + VM_GUARD_PAGE_MASK) & ~VM_GUARD_PAGE_MASK;
++	if (span > UINT64_MAX - start) return -EINVAL;
++	*end = start + span;
++	return 0;
++}
++
++/* Call with the shared gate held. Verify every intersecting VMA before any
++ * protection syscall: an ordinary prefix must not change before a later
++ * guard is found. verify_none additionally requires complete named PROT_NONE
++ * coverage, for the newly allocated span before its address is published.
++ * Query/open/name-buffer errors fail closed, with no protection fallback. */
++static long vm_guard_inspect(uint64_t start, uint64_t end, int verify_none)
++{
++	long fd = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC, 0);
++	if (fd < 0) return -errno;
++	long result = 0;
++	uint64_t cursor = start;
++	while (cursor < end) {
++		char name[4096];
++		name[0] = 0;
++		struct vm_guard_query query = {
++			.size = sizeof(query), .query_flags = VM_GUARD_QUERY_NEXT,
++			.query_addr = cursor, .vma_name_size = sizeof(name),
++			.vma_name_addr = (uintptr_t)name,
++		};
++		if (syscall(SYS_ioctl, fd, VM_GUARD_QUERY, &query) < 0) {
++			result = errno == ENOENT && !verify_none ? 0 : -errno;
++			break;
++		}
++		if (query.vma_start >= query.vma_end || query.vma_end <= cursor
++				|| query.vma_name_size > sizeof(name)) {
++			result = -EIO;
++			break;
++		}
++		if (query.vma_start >= end) {
++			if (verify_none) result = -EFAULT;
++			break;
++		}
++		int named = query.vma_name_size == sizeof(vm_guard_query_name);
++		for (size_t i = 0; named && i < sizeof(vm_guard_query_name); i++)
++			if (name[i] != vm_guard_query_name[i]) named = 0;
++		if (verify_none) {
++			if (query.vma_start > cursor || !named || (query.vma_flags & 7)) {
++				result = -EACCES;
++				break;
++			}
++		} else if (named) {
++			result = -EACCES;
++			break;
++		}
++		cursor = query.vma_end;
++	}
++	if (syscall(SYS_close, fd) < 0 && result == 0) result = -errno;
++	return result;
++}
++
++static long vm_guard_reserve_none(size_t length, void* (*allocate)(size_t), void** out)
++{
++	if (!allocate || !out || !length || (length & VM_GUARD_PAGE_MASK)
++			|| length > VM_GUARD_LIMIT - VM_GUARD_MIN)
++		return -EINVAL;
++	struct vm_guard_gate gate;
++	long result = vm_guard_enter(&gate);
++	if (result < 0) return result;
++	void* address = allocate(length); /* bounded local mmap only; no RPC */
++	if (address == MAP_FAILED) return vm_guard_leave(&gate, -ENOMEM);
++	uint64_t start = (uintptr_t)address;
++	if (start < VM_GUARD_MIN || start >= VM_GUARD_LIMIT
++			|| length > VM_GUARD_LIMIT - start) {
++		result = -EFAULT;
++	} else if (syscall(SYS_prctl, VM_GUARD_PR_SET_VMA, 0, address, length, vm_guard_name) < 0) {
++		result = -errno;
++	} else {
++		result = vm_guard_inspect(start, start + length, 1);
++	}
++	if (result < 0) {
++		/* Ownership has not escaped. Roll back while still excluding protect. */
++		if (syscall(SYS_munmap, address, length) < 0) result = -errno;
++		return vm_guard_leave(&gate, result);
++	}
++	result = vm_guard_leave(&gate, 0);
++	if (result < 0) {
++		syscall(SYS_munmap, address, length);
++		return result;
++	}
++	*out = address;
++	return 0;
++}
++
++static long vm_guard_mprotect(void* address, size_t length, int protection)
++{
++	/* Linux growth modifiers can affect pages outside the inspected span;
++	 * Darwin callers here only express the three ordinary permission bits. */
++	if (protection & ~(PROT_READ | PROT_WRITE | PROT_EXEC)) return -EINVAL;
++	uint64_t end;
++	long result = vm_guard_range(address, length, &end);
++	if (result < 0) return result;
++	struct vm_guard_gate gate;
++	result = vm_guard_enter(&gate);
++	if (result < 0) return result;
++	if (protection != PROT_NONE)
++		result = vm_guard_inspect((uintptr_t)address, end, 0);
++	if (result == 0 && syscall(SYS_mprotect, address, length, protection) < 0)
++		result = -errno;
++	return vm_guard_leave(&gate, result);
++}
++
++static long vm_guard_mremap(void* address, size_t old_size, size_t new_size,
++		int flags, void* new_address)
++{
++	uint64_t end;
++	long result = vm_guard_range(address, old_size ? old_size : 1, &end);
++	if (result < 0) return result;
++	struct vm_guard_gate gate;
++	result = vm_guard_enter(&gate);
++	if (result < 0) return result;
++	/* A named source cannot move/clone/resize through this Linux extension.
++	 * This also excludes introducing a guard between query and mprotect. */
++	result = vm_guard_inspect((uintptr_t)address, end, 0);
++	if (result == 0) {
++		result = syscall(SYS_mremap, address, old_size, new_size, flags, new_address);
++		if (result == -1) result = -errno;
++	}
++	return vm_guard_leave(&gate, result);
++}
++#endif
++
++void elfcalls_make(struct elf_calls* calls)
++{
++	calls->dlopen = dlopen_simple;
++	calls->dlclose = dlclose;
++	calls->dlsym = dlsym;
++	calls->dlerror = dlerror;
++
++	calls->dlopen_fatal = dlopen_fatal;
++	calls->dlsym_fatal = dlsym_fatal;
++	calls->dlclose_fatal = dlclose_fatal;
++
++	calls->darling_thread_create = __darling_thread_create;
++	calls->darling_thread_terminate = __darling_thread_terminate;
++	calls->darling_thread_get_stack = __darling_thread_get_stack;
++
++	calls->get_errno = get_errno;
++	calls->exit = exit;
++
++	calls->malloc = malloc;
++	calls->free = free;
++	calls->realloc = realloc;
++
++	calls->sysconf = sysconf;
++
++	*((void**)&calls->sem_open) = sem_open;
++	*((void**)&calls->sem_wait) = sem_wait;
++	*((void**)&calls->sem_trywait) = sem_trywait;
++	*((void**)&calls->sem_post) = sem_post;
++	*((void**)&calls->sem_close) = sem_close;
++	*((void**)&calls->sem_unlink) = sem_unlink;
++
++	*((void**)&calls->shm_open) = shm_open;
++	*((void**)&calls->shm_unlink) = shm_unlink;
++
++	calls->dserver_socket_address = __dserver_socket_address;
++	calls->dserver_per_thread_socket = __darling_thread_rpc_socket;
++	calls->dserver_per_thread_socket_refresh = __darling_thread_rpc_socket_refresh;
++	calls->dserver_close_socket = __mldr_close_rpc_socket;
++
++	calls->dserver_get_process_lifetime_pipe = __dserver_get_process_lifetime_pipe;
++	calls->dserver_process_lifetime_pipe_refresh = __dserver_process_lifetime_pipe_refresh;
++	calls->dserver_close_process_lifetime_pipe = __mldr_close_process_lifetime_pipe;
++
++	calls->darwin_tsd_set = darwin_tsd_set;
++	calls->darwin_tsd_get = darwin_tsd_get;
++
++	calls->darwin_thread_established = __darling_thread_established;
++
++	calls->tpidrro_prebind = tpidrro_prebind;
++	calls->tpidrro_site_at = tpidrro_site_at;
++#if defined(__aarch64__) || defined(__arm64__)
++	calls->vm_guard_reserve_none = vm_guard_reserve_none;
++	calls->vm_guard_mprotect = vm_guard_mprotect;
++	calls->vm_guard_mremap = vm_guard_mremap;
++#else
++	calls->vm_guard_reserve_none = NULL;
++	calls->vm_guard_mprotect = NULL;
++	calls->vm_guard_mremap = NULL;
++#endif
++}
+diff --git a/src/startup/mldr/elfcalls/elfcalls.h b/src/startup/mldr/elfcalls/elfcalls.h
+new file mode 100644
+index 0000000..31e407e
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/elfcalls.h
+@@ -0,0 +1,147 @@
++#ifndef _ELFCALLS_H_
++#define _ELFCALLS_H_
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++
++struct darling_thread_create_callbacks {
++	unsigned int (*thread_self_trap)(void);
++	void (*thread_set_tsd_base)(void*, int);
++	void (*rpc_guard)(int);
++	void (*rpc_unguard)(int);
++};
++
++typedef const struct darling_thread_create_callbacks* darling_thread_create_callbacks_t;
++
++// arm-hello: the experimental TPIDRRO emulation's pins (libsystem_kernel tpidrro_emulation.c owns
++// them) and a pinned site mldr has bound to its image's live mapping; see tpidrro.c
++struct tpidrro_pin_image
++{
++	const char* name;
++	const char* root_path; // under the runtime root DYLD_ROOT_PATH names
++	uint8_t sha256[32];
++	uint8_t uuid[16];
++	uint32_t filetype;
++};
++
++struct tpidrro_pin_site
++{
++	int image;
++	uint64_t first;        // image offset of words[0]; __TEXT is at vmaddr 0 and file offset 0
++	uint32_t words[4];     // the last is the faulting load
++	int nwords;
++};
++
++struct tpidrro_bound_site
++{
++	int site;
++	uint64_t pc;           // the faulting load's address
++	uint64_t image_base;
++	uint64_t vma_start, vma_end, vma_offset, inode;
++	uint32_t dev_major, dev_minor;
++};
++
++// tpidrro_site_at's refusals. UNMAPPED, MAPPING_CHANGED and WORDS_CHANGED also revoke the image's
++// binding; REVOKED is every later lookup of that image's sites
++enum
++{
++	TPIDRRO_SITE_NOT_PREBOUND = -1,
++	TPIDRRO_SITE_OTHER_PROCESS = -2,
++	TPIDRRO_SITE_UNMAPPED = -3,
++	TPIDRRO_SITE_MAPPING_CHANGED = -4,
++	TPIDRRO_SITE_REVOKED = -5,
++	TPIDRRO_SITE_WORDS_CHANGED = -6,
++};
++
++struct elf_calls
++{
++	// ELF dynamic loader access
++	void* (*dlopen)(const char* name);
++	int (*dlclose)(void* lib);
++	void* (*dlsym)(void* lib, const char* name);
++	char* (*dlerror)(void);
++
++	// pthread wrapping
++	void* (*darling_thread_create)(unsigned long stack_size, unsigned long pthobj_size,
++                void* entry_point, uintptr_t arg3,
++                uintptr_t arg4, uintptr_t arg5, uintptr_t arg6,
++                darling_thread_create_callbacks_t callbacks, void* dthread);
++	int (*darling_thread_terminate)(void* stackaddr,
++				unsigned long freesize, unsigned long pthobj_size);
++
++	// this returns the address of the main thread's stack
++	void* (*darling_thread_get_stack)(void);
++
++	// The same as above, except they abort() in case of failure
++	void* (*dlopen_fatal)(const char* name);
++	int (*dlclose_fatal)(void* lib);
++	void* (*dlsym_fatal)(void* lib, const char* name);
++
++	// POSIX semaphore APIs
++	int (*get_errno)(void);
++	int* (*sem_open)(const char* name, int oflag, unsigned short mode, unsigned int value);
++	int (*sem_wait)(int* sem);
++	int (*sem_trywait)(int* sem);
++	int (*sem_post)(int* sem);
++	int (*sem_close)(int* sem);
++	int (*sem_unlink)(const char* name);
++
++	// POSIX SHM APIs
++	int (*shm_open)(const char* name, int oflag, unsigned short mode);
++	int (*shm_unlink)(const char* name);
++
++	void (*exit)(int ec);
++
++	// Memory allocation
++	void* (*malloc)(size_t size);
++	void (*free)(void *ptr);
++	void* (*realloc)(void *ptr, size_t size);
++
++	// POSIX sysconf
++	long (*sysconf)(int name);
++
++	// darlingserver RPC info
++	const void* (*dserver_socket_address)(void);
++	int (*dserver_per_thread_socket)(void);
++	void (*dserver_per_thread_socket_refresh)(void);
++	void (*dserver_close_socket)(int socket);
++
++	// darlingserver process lifetime pipe info
++	int (*dserver_get_process_lifetime_pipe)(void);
++	int (*dserver_process_lifetime_pipe_refresh)(void);
++	void (*dserver_close_process_lifetime_pipe)(int fd);
++
++	// arm-hello: the calling thread's Darwin TSD base, which XNU keeps in TPIDRRO_EL0. Held in
++	// mldr's thread-local storage so that every copy of libsystem_kernel sees one value per
++	// thread; libsystem_kernel uses these on arm64 only (see elfcalls.c)
++	void (*darwin_tsd_set)(void* base);
++	void* (*darwin_tsd_get)(void);
++
++	// arm-hello: the Darwin thread mldr established for the calling native thread when it created
++	// it (the main thread's: host dyld's _main_thread) and that thread's own TSD base; 0 when
++	// there is none. Signal-safe; the experimental TPIDRRO emulation's identity check (threads.c)
++	int (*darwin_thread_established)(void** pthread, void** tsd);
++
++	// arm-hello: the experimental TPIDRRO emulation's pinned images. tpidrro_prebind runs once,
++	// outside any signal handler, before the emulation is on: it authenticates each pinned file
++	// and binds the sites to the image's live mapping, returning how many sites it bound.
++	// tpidrro_site_at is signal-safe: 1 and *out when pc is a bound site whose image binding is
++	// not revoked, whose mapping the kernel still reports as bound and whose pinned words still
++	// end at pc, otherwise a TPIDRRO_SITE_* refusal (see tpidrro.c for what it cannot tell apart)
++	int (*tpidrro_prebind)(const struct tpidrro_pin_image* images, int nimages,
++		const struct tpidrro_pin_site* sites, int nsites);
++	int (*tpidrro_site_at)(uint64_t pc, struct tpidrro_bound_site* out);
++
++	/* ARM64: one native transaction shared by both libkernel copies. These
++	 * return zero/a syscall result or a negative Linux errno, never Darwin
++	 * errno. The reservation callback only makes an anonymous PROT_NONE
++	 * mapping through the existing bounded allocator; it must not do RPC. */
++	long (*vm_guard_reserve_none)(size_t length, void* (*allocate)(size_t), void** out);
++	long (*vm_guard_mprotect)(void* address, size_t length, int protection);
++	long (*vm_guard_mremap)(void* address, size_t old_size, size_t new_size,
++			int flags, void* new_address);
++};
++
++#endif
++
+diff --git a/src/startup/mldr/elfcalls/threads.c b/src/startup/mldr/elfcalls/threads.c
+new file mode 100644
+index 0000000..b240d80
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/threads.c
+@@ -0,0 +1,475 @@
++/*
++This file is part of Darling.
++
++Copyright (C) 2015-2018 Lubos Dolezel
++
++Darling is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++Darling is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++#include "threads.h"
++#include <pthread.h>
++#include <errno.h>
++#include <sys/mman.h>
++#include <semaphore.h>
++#include <string.h>
++#include <stdbool.h>
++#include <stdlib.h>
++#include <signal.h>
++#include <unistd.h>
++#include <sys/syscall.h>
++#include <setjmp.h>
++#include <sys/syscall.h>
++#include <sys/socket.h>
++#include <stdio.h>
++#include <fcntl.h>
++
++#include "dthreads.h"
++
++#include <darlingserver/rpc.h>
++
++extern int __mldr_create_rpc_socket(void);
++extern void __mldr_close_rpc_socket(int socket);
++
++// The point of this file is build macOS threads on top of native libc's threads,
++// otherwise it would not be possible to make native calls from these threads.
++
++static __thread jmp_buf t_jmpbuf;
++static __thread void* t_freeaddr;
++static __thread size_t t_freesize;
++static __thread int t_server_socket = -1;
++static __thread darling_thread_create_callbacks_t t_callbacks = NULL;
++
++// arm-hello: the Darwin thread (libpthread's pthread_t) this native thread was created to run, for
++// the experimental TPIDRRO emulation's identity check. mldr sets it where it acts as the kernel:
++// for a new thread in darling_thread_entry, before the thread's TSD base is first set, and for
++// the main thread from host dyld's symbol table before dyld runs (__darling_thread_establish_main).
++// thread_set_tsd_base can later point the TSD base anywhere; this stays the thread's own pthread_t
++// until the thread terminates.
++static __thread dthread_t t_established = NULL;
++
++typedef void (*thread_ep)(void**, int, ...);
++struct arg_struct
++{
++	thread_ep entry_point;
++	uintptr_t real_entry_point;
++	uintptr_t arg1; // `user_arg` for normal threads; `keventlist` for workqueues
++	uintptr_t arg2; // `stack_addr` for normal threads; `flags` for workqueues
++	uintptr_t arg3; // `flags` for normal threads; `nkevents` for workqueues
++	union {
++		void* _backwards_compat; // kept around to avoid modifying assembly
++		int port;
++	};
++	unsigned long pth_obj_size;
++	void* pth;
++	darling_thread_create_callbacks_t callbacks;
++	uintptr_t stack_bottom;
++	uintptr_t stack_addr;
++	bool is_workqueue;
++};
++
++static void* darling_thread_entry(void* p);
++
++#ifndef PTHREAD_STACK_MIN
++#	define PTHREAD_STACK_MIN 16384
++#endif
++
++#define DEFAULT_DTHREAD_GUARD_SIZE 0x1000
++
++static inline void *align_16(uintptr_t ptr) {
++	return (void *) ((uintptr_t) ptr & ~(uintptr_t) 15);
++}
++
++static dthread_t dthread_structure_init(dthread_t dthread, size_t guard_size, void* stack_addr, size_t stack_size, void* base_addr, size_t total_size) {
++	// the pthread signature is the address of the pthread XORed with the "pointer munge" token passed in by the kernel
++	// since the LKM doesn't pass in a token, it's always zero, so the signature is equal to just the address
++	dthread->sig = (uintptr_t)dthread;
++
++	dthread->tsd[DTHREAD_TSD_SLOT_PTHREAD_SELF] = dthread;
++	dthread->tsd[DTHREAD_TSD_SLOT_ERRNO] = &dthread->err_no;
++	dthread->tsd[DTHREAD_TSD_SLOT_PTHREAD_QOS_CLASS] = (void*)(uintptr_t)(DTHREAD_DEFAULT_PRIORITY);
++	dthread->tsd[DTHREAD_TSD_SLOT_PTR_MUNGE] = 0;
++	dthread->tl_has_custom_stack = 0;
++	dthread->lock = (darwin_os_unfair_lock){0};
++
++	dthread->stackaddr = stack_addr;
++	dthread->stackbottom = (char*)stack_addr - stack_size;
++	dthread->freeaddr = base_addr;
++	dthread->freesize = total_size;
++	dthread->guardsize = guard_size;
++
++	dthread->cancel_state = DTHREAD_CANCEL_ENABLE | DTHREAD_CANCEL_DEFERRED;
++
++	// technically, these next values are defaults; we don't have a way to get more info from the user
++	//
++	// it's not too important since the only cases where we initialize the dthread structure ourselves is when we're working with workqueues,
++	// and those initialize their own dthread structures when they get them
++
++	dthread->tl_joinable = 1;
++	dthread->inherit = DTHREAD_INHERIT_SCHED;
++	dthread->tl_policy = DARWIN_POLICY_TIMESHARE;
++
++	return dthread;
++};
++
++static dthread_t dthread_structure_allocate(size_t stack_size, size_t guard_size, void** stack_addr) {
++	size_t total_size = guard_size + stack_size + sizeof(struct _dthread);
++
++	// allocate our stack, guard page, and dthread structure
++	void* base_addr = mmap(NULL, total_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++
++	// protect our guard page
++	mprotect(base_addr, guard_size, PROT_NONE);
++
++	/**
++	 * memory layout of newly allocated block:
++	 *
++	 * [base_addr]         [base_addr + total_size]
++	 * --------------------------------------------
++	 * | guard page |       stack       | dthread |
++	 */
++
++	// stack_addr points to the top of the stack (i.e. the highest address)
++	*stack_addr = ((char*)base_addr) + stack_size + guard_size;
++
++	// the dthread sits above the stack
++	// (and by "above", i mean the lowest address of the dthread is the highest address of the stack)
++	dthread_t dthread = (dthread_t)*stack_addr;
++	// zero-out the entrire dthread structure
++	memset(dthread, 0, sizeof(struct _dthread));
++
++	return dthread_structure_init(dthread, guard_size, *stack_addr, stack_size, base_addr, total_size);
++};
++
++void* __darling_thread_create(unsigned long stack_size, unsigned long pth_obj_size,
++				void* entry_point, uintptr_t real_entry_point,
++				uintptr_t arg1, uintptr_t arg2, uintptr_t arg3,
++				darling_thread_create_callbacks_t callbacks, void* pth)
++{
++	struct arg_struct args = {
++		.entry_point      = (thread_ep)entry_point,
++		.real_entry_point = real_entry_point,
++		.arg1             = arg1,
++		.arg2             = arg2,
++		.arg3             = arg3,
++		.port             = 0,
++		.pth_obj_size     = pth_obj_size,
++		.pth              = NULL, // set later on
++		.callbacks        = callbacks,
++		.stack_addr       = 0, // set later on
++		.is_workqueue     = real_entry_point == 0, // our `workq_kernreturn` sets `real_entry_point` to NULL; `bsdthread_create` actually passes a value
++	};
++	pthread_attr_t attr;
++	pthread_t nativeLibcThread;
++
++	pthread_attr_init(&attr);
++	//pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++	// pthread_attr_setstacksize(&attr, stack_size);
++
++	// in some cases, we're already given a pthread object, stack, and guard page;
++	// in those cases, just use what we're given (it also contains more information)
++	//
++	// otherwise, allocate them ourselves
++	bool allocated = false;
++	if (pth == NULL || args.is_workqueue) {
++		pth = dthread_structure_allocate(stack_size, DEFAULT_DTHREAD_GUARD_SIZE, (void**)&args.stack_addr);
++		allocated = true;
++	} else if (!args.is_workqueue) {
++		// `arg2` is `stack_addr` for normal threads
++		args.stack_addr = arg2;
++	}
++
++	args.stack_bottom = args.stack_addr - stack_size;
++
++	// pthread_attr_setstack is buggy. The documentation states we should provide the lowest
++	// address of the stack, yet some versions regard it as the highest address instead.
++	// Therefore it's better to just make the pthread stack as small as possible and then switch
++	// to our own stack instead.
++	//pthread_attr_setstack(&attr, ((char*)pth) + pth_obj_size, stack_size - pth_obj_size - 0x1000);
++
++	// std::cout << "Allocated stack at " << pth << ", size " << stack_size << std::endl;
++
++	pthread_attr_setstacksize(&attr, 4096);
++
++	//pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
++
++	args.pth = pth;
++	int create_error = pthread_create(&nativeLibcThread, &attr, darling_thread_entry, &args);
++	pthread_attr_destroy(&attr);
++
++	// arm-workqueue: a native thread that was never created never clears args.pth, and waiting
++	// for it spun in sched_yield forever (h76: pthread_create failed at the app unit's task
++	// limit). Report the failure instead and release the block allocated above.
++	if (create_error != 0) {
++		if (allocated)
++			munmap(((dthread_t)pth)->freeaddr, ((dthread_t)pth)->freesize);
++		errno = create_error;
++		return NULL;
++	}
++
++	while (args.pth != NULL)
++		sched_yield();
++
++	return pth;
++}
++
++static void* darling_thread_entry(void* p)
++{
++	struct arg_struct* in_args = (struct arg_struct*) p;
++	struct arg_struct args;
++
++	memcpy(&args, in_args, sizeof(args));
++
++	dthread_t dthread = args.pth;
++	uintptr_t* flags = args.is_workqueue ? &args.arg2 : &args.arg3;
++
++	// create a new dserver RPC socket
++	int new_rpc_fd = __mldr_create_rpc_socket();
++	if (new_rpc_fd < 0) {
++		// we can't do anything if we don't get our own separate connection to darlingserver
++		fprintf(stderr, "Failed to create socket\n");
++		abort();
++	}
++
++	// guard the new RPC FD
++	args.callbacks->rpc_guard(new_rpc_fd);
++
++	// the socket is ready; assign it now
++	t_server_socket = new_rpc_fd;
++	t_callbacks = args.callbacks;
++
++	// libpthread now expects the kernel to set the TSD
++	// so, since we're pretending to be the kernel handling threads...
++	t_established = dthread;
++	args.callbacks->thread_set_tsd_base(&dthread->tsd[0], 0);
++	*flags |= args.is_workqueue ? DWQ_FLAG_THREAD_TSD_BASE_SET : DTHREAD_START_TSD_BASE_SET;
++
++	// let's check-in with darlingserver on this new thread
++	int dummy_stack_variable;
++	// the lifetime pipe fd is ignored as the process should already have been registered
++	if (dserver_rpc_explicit_checkin(t_server_socket, false, &dummy_stack_variable, -1) < 0) {
++		// we can't do ANYTHING if darlingserver doesn't acknowledge us successfully
++		abort();
++	}
++
++	int thread_self_port = args.callbacks->thread_self_trap();
++	dthread->tsd[DTHREAD_TSD_SLOT_MACH_THREAD_SELF] = (void*)(intptr_t)thread_self_port;
++	args.port = thread_self_port;
++
++	in_args->pth = NULL;
++
++	if (setjmp(t_jmpbuf))
++	{
++		// Terminate the Linux thread
++		munmap(t_freeaddr, t_freesize);
++		pthread_detach(pthread_self());
++		return NULL;
++	}
++
++	void *stack_ptr = align_16(args.stack_addr);
++
++	// No additional function calls should occur beyond this point. Otherwise, we will risk our
++	// registers being call-clobbered. I recommend reading the following doc for more details:
++	// https://gcc.gnu.org/onlinedocs/gcc/Local-Register-Variables.html
++#if __x86_64__
++	register void*     arg1 asm("rdi") = args.pth;
++	register int       arg2 asm("esi") = args.port;
++	register uintptr_t arg3 asm("rdx") = args.real_entry_point;
++	register uintptr_t arg4 asm("rcx") = args.arg1;
++	register uintptr_t arg5 asm("r8")  = args.arg2;
++	register uintptr_t arg6 asm("r9")  = args.arg3;
++#elif __aarch64__
++	register void*     arg1 asm("x0") = args.pth;
++	register int       arg2 asm("w1") = args.port;
++	register uintptr_t arg3 asm("x2") = args.real_entry_point;
++	register uintptr_t arg4 asm("x3") = args.arg1;
++	register uintptr_t arg5 asm("x4") = args.arg2;
++	register uintptr_t arg6 asm("x5") = args.arg3;
++#elif __i386__
++	uintptr_t arg3 = args.real_entry_point;
++#endif
++
++	if (arg3 == 0) {
++		arg3 = (long) args.stack_bottom;
++	}
++
++#ifdef __x86_64__
++	asm volatile(
++		// Zero out the frame base register.
++		"xorq %%rbp, %%rbp\n"
++		// Switch to the new stack.
++		"movq %[stack_ptr], %%rsp\n"
++		// Push a fake return address.
++		"pushq $0\n"
++		// Jump to the entry point.
++		"jmp *%[entry_point]" ::
++
++		// Function arguments
++		"r"(arg1),"r"(arg2),"r"(arg3),"r"(arg4),"r"(arg5),"r"(arg6),
++
++		[entry_point] "r"(args.entry_point),
++		[stack_ptr] "r"(stack_ptr)
++	);
++#elif defined(__aarch64__)
++	asm volatile(
++		// Zero out the frame pointer.
++		"mov x29, #0\n"
++		// Switch to the new stack.
++		"mov sp, %[stack_ptr]\n"
++		// Jump to the entry point.
++		"br %[entry_point]" ::
++
++		// Function arguments in x0-x5
++		"r"(arg1),"r"(arg2),"r"(arg3),"r"(arg4),"r"(arg5),"r"(arg6),
++
++		[entry_point] "r"(args.entry_point),
++		[stack_ptr] "r"(stack_ptr)
++	);
++#elif defined(__i386__) // args in eax, ebx, ecx, edx, edi, esi
++	__asm__ __volatile__ (
++		// Zero out the frame base register.
++		"xorl %%ebp, %%ebp\n"
++		// Switch to the new stack.
++		"movl %[stack_ptr], %%esp\n"
++		// Make sure stack is 16 aligned (before we push the fake return address)
++		"sub $8, %%esp\n"
++		// Unlike x86_64, all function arguments must be stored in the stack
++		"pushl   16(%[args])\n"		// 6th argument | args.arg3
++		"pushl   12(%[args])\n"		// 5th argument | args.arg2
++		"pushl   8(%[args])\n"		// 4th argument | args.arg1
++		"pushl   %[arg3]\n"			// 3rd argument | args3
++		"pushl   20(%[args])\n"		// 2nd argument | args.port
++		"pushl   28(%[args])\n"		// 1st argument | args.pth
++		// Push a fake return address.
++		"pushl $0\n"
++		// Jump to the entry point.
++		"jmp *%[entry_point]" ::
++
++		// Function arguments to push to the stack.
++		[args] "r"(&args), [arg3]"r"(arg3),
++
++		[entry_point] "r"(args.entry_point),
++		[stack_ptr] "r"(stack_ptr)
++	);
++#else
++	#error Not implemented
++	// args.entry_point(args.pth, args.port, args.real_entry_point, args.arg1, args.arg2, args.arg3);
++#endif
++	__builtin_unreachable();
++}
++
++void __darling_thread_establish_main(void* pthread)
++{
++	t_established = pthread;
++}
++
++// arm-hello: the calling native thread's established Darwin thread and the TSD base it was
++// established with (&pthread->tsd[0]); 0 when there is none. One load relative to TPIDR_EL0:
++// no lock, no allocation and no system call, safe in a signal handler.
++int __darling_thread_established(void** pthread, void** tsd)
++{
++	dthread_t thread = t_established;
++
++	if (thread == NULL)
++		return 0;
++	*pthread = thread;
++	*tsd = &thread->tsd[0];
++	return 1;
++}
++
++int __darling_thread_terminate(void* stackaddr,
++				unsigned long freesize, unsigned long pthobj_size)
++{
++	int checkout_result = 0;
++
++	// arm-hello: the Darwin thread is ending; nothing on this native thread is established any more
++	t_established = NULL;
++
++	if (t_server_socket != -1) {
++		checkout_result = dserver_rpc_explicit_checkout(t_server_socket, -1, false);
++	} else {
++		checkout_result = dserver_rpc_checkout(-1, false);
++	}
++
++	if (checkout_result < 0) {
++		// failing to check-out is not fatal.
++		// it's not ideal, but it's not fatal.
++		#define CHECKOUT_FAILURE_MESSAGE "Failed to checkout"
++		if (t_server_socket != -1) {
++			dserver_rpc_explicit_kprintf(t_server_socket, CHECKOUT_FAILURE_MESSAGE, sizeof(CHECKOUT_FAILURE_MESSAGE) - 1);
++		} else {
++			dserver_rpc_kprintf(CHECKOUT_FAILURE_MESSAGE, sizeof(CHECKOUT_FAILURE_MESSAGE) - 1);
++		}
++	}
++
++	// close the RPC FD (if necessary)
++	// it should already have been unguarded by our caller
++	if (t_server_socket != -1) {
++		__mldr_close_rpc_socket(t_server_socket);
++	}
++
++	if (getpid() == syscall(SYS_gettid))
++	{
++		// dispatch_main() calls pthread_exit(NULL) on the main thread,
++		// which turns our process into a zombie on Linux.
++		// Let's just hang around forever.
++		sigset_t mask;
++		memset(&mask, 0, sizeof(mask));
++
++		while (1)
++			sigsuspend(&mask);
++	}
++
++	t_freeaddr = stackaddr;
++	t_freesize = freesize;
++
++	longjmp(t_jmpbuf, 1);
++
++	__builtin_unreachable();
++}
++
++extern void* __mldr_main_stack_top;
++
++void* __darling_thread_get_stack(void)
++{
++	return __mldr_main_stack_top;
++}
++
++extern int __dserver_main_thread_socket_fd;
++
++int __darling_thread_rpc_socket(void) {
++	if (t_server_socket == -1) {
++		if (getpid() == syscall(SYS_gettid)) {
++			// this is the main thread
++			t_server_socket = __dserver_main_thread_socket_fd;
++		} else {
++			// threads should already have a per-thread socket assigned when they're created
++			abort();
++		}
++	}
++	return t_server_socket;
++};
++
++void __darling_thread_rpc_socket_refresh(void) {
++	int new_rpc_fd = __mldr_create_rpc_socket();
++	if (new_rpc_fd < 0) {
++		abort();
++	}
++
++	t_server_socket = new_rpc_fd;
++
++	// if this is the main thread, also update the socket used by mldr
++	if (getpid() == syscall(SYS_gettid)) {
++		__dserver_main_thread_socket_fd = t_server_socket;
++	}
++};
+diff --git a/src/startup/mldr/elfcalls/threads.h b/src/startup/mldr/elfcalls/threads.h
+new file mode 100644
+index 0000000..41aaf61
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/threads.h
+@@ -0,0 +1,47 @@
++/*
++This file is part of Darling.
++
++Copyright (C) 2015 Lubos Dolezel
++
++Darling is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++Darling is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++#ifndef DYLD_THREADS_H
++#define DYLD_THREADS_H
++#include <stdint.h>
++#include "elfcalls.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++void* __darling_thread_create(unsigned long stack_size, unsigned long pthobj_size,
++				void* entry_point, uintptr_t arg3,
++				uintptr_t arg4, uintptr_t arg5, uintptr_t arg6,
++				darling_thread_create_callbacks_t, void* dthread);
++int __darling_thread_terminate(void* stackaddr,
++				unsigned long freesize, unsigned long pthobj_size);
++void* __darling_thread_get_stack(void);
++int __darling_thread_rpc_socket(void);
++void __darling_thread_rpc_socket_refresh(void);
++// arm-hello: the experimental TPIDRRO emulation's thread identity; see threads.c
++void __darling_thread_establish_main(void* pthread);
++int __darling_thread_established(void** pthread, void** tsd);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
++
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+new file mode 100644
+index 0000000..edcc59f
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -0,0 +1,525 @@
++// arm-hello: the experimental TPIDRRO emulation's pinned runtime images, authenticated and bound to
++// their live mappings by mldr, outside any signal handler.
++//
++// libsystem_kernel owns the pins (tpidrro_emulation.c). It calls tpidrro_prebind once, in
++// mach_driver_init, before it turns the emulation on and so before any fault is handled. For each
++// pinned image, tpidrro_prebind:
++//   - opens <runtime root>/<root path>, the runtime root being the Linux path of the
++//     DYLD_ROOT_PATH mldr started with, which must be one path under /Volumes/SystemRoot. It
++//     requires a regular file whose SHA-256 is the pinned one, with the pinned arm64 Mach-O file
++//     type and UUID, __TEXT at vmaddr 0 and file offset 0, and every pinned site's words in __TEXT;
++//   - reads /proc/self/maps and requires exactly one mapping of that file (device and inode) at
++//     file offset 0 that is private, readable and executable and not writable: the image's
++//     __TEXT, as the loader mapped it. In that mapping the header, file type, UUID and every
++//     site's words must again be the pinned ones;
++//   - binds each of its sites: the site's address, and that mapping's start, end, offset,
++//     device and inode, which the kernel must report for the address too (PROCMAP_QUERY).
++// An image that fails any of these binds nothing, and the reason is written to stderr.
++//
++// tpidrro_site_at, which the SIGSEGV handler calls for every fault, accepts a pc only when it is a
++// bound site's address, in the process that bound it, while that image's binding is not revoked,
++// the kernel reports exactly the bound mapping there (one PROCMAP_QUERY ioctl on a /proc/self/maps
++// descriptor tpidrro_prebind opened: the same start, end, file offset 0, device and inode,
++// readable and executable, neither writable nor shared), and the site's pinned words still end at
++// pc (read with process_vm_readv). A lookup that finds no mapping there, any other mapping, or
++// other words revokes the image's binding: every later lookup of its sites is refused, whatever is
++// mapped there by then. Nothing is bound again in this process.
++//
++// What a lookup tells apart, and what it cannot:
++//   - refused at any time: every address that is not a bound site's, including the same file
++//     mapped again elsewhere, copies of it (another inode) and anonymous or writable copies;
++//   - refused, and the binding revoked: a bound site whose mapping is gone, belongs to another
++//     file or offset, has another extent or protection, or holds other words;
++//   - not told apart: the genuine file mapped again over exactly the bound range, with the same
++//     protection, when that happens between two lookups that both find the bound mapping. The
++//     query reports range, offset, device, inode and protection, which such a replacement leaves
++//     as they were, and no mapping generation; the words read at each lookup are then the genuine
++//     ones. Once a lookup has seen the mapping gone or changed, the replacement is refused.
++// A forked child never emulates (its getpid is not the binding's). tpidrro_site_at allocates
++// nothing and takes no lock; a revocation is one atomic store.
++
++#include "tpidrro.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
++#include <sys/types.h>
++#include <sys/uio.h>
++#include <unistd.h>
++
++#define SYSTEM_ROOT "/Volumes/SystemRoot"
++#define MAX_IMAGES 2
++#define MAX_SITES 3
++
++// Linux 6.11 UAPI (include/uapi/linux/fs.h); the build's kernel headers predate it
++struct procmap_query
++{
++	uint64_t size;
++	uint64_t query_flags;
++	uint64_t query_addr;
++	uint64_t vma_start;
++	uint64_t vma_end;
++	uint64_t vma_flags;
++	uint64_t vma_page_size;
++	uint64_t vma_offset;
++	uint64_t inode;
++	uint32_t dev_major;
++	uint32_t dev_minor;
++	uint32_t vma_name_size;
++	uint32_t build_id_size;
++	uint64_t vma_name_addr;
++	uint64_t build_id_addr;
++};
++#define PROCMAP_QUERY _IOWR('f', 17, struct procmap_query)
++enum { VMA_READABLE = 1, VMA_WRITABLE = 2, VMA_EXECUTABLE = 4, VMA_SHARED = 8 };
++
++static char runtime_root[PATH_MAX];
++static const char* runtime_root_problem = "the emulation is off";
++static struct tpidrro_bound_site bound[MAX_SITES];
++static int bound_count; // published with a release store once bound[] and the arrays below are written
++static int bound_image[MAX_SITES];         // the pinned image each bound site is in
++static uint32_t bound_words[MAX_SITES][4]; // its pinned words, the last one at the site's address
++static int bound_nwords[MAX_SITES];
++static int revoked[MAX_IMAGES];            // set, never cleared, once a lookup saw the image's binding broken
++static int maps_fd = -1;
++static pid_t bound_pid;
++static int prebind_done;
++static int prebind_result;
++
++void tpidrro_set_runtime_root(const char* dyld_root_path)
++{
++	runtime_root[0] = '\0';
++	if (dyld_root_path == NULL)
++		runtime_root_problem = "DYLD_ROOT_PATH is not set";
++	else if (strchr(dyld_root_path, ':') != NULL)
++		runtime_root_problem = "DYLD_ROOT_PATH names more than one path";
++	else if (strncmp(dyld_root_path, SYSTEM_ROOT "/", sizeof(SYSTEM_ROOT)) != 0)
++		runtime_root_problem = "DYLD_ROOT_PATH is not under " SYSTEM_ROOT;
++	else if (realpath(dyld_root_path + sizeof(SYSTEM_ROOT) - 1, runtime_root) == NULL)
++	{
++		runtime_root[0] = '\0';
++		runtime_root_problem = "DYLD_ROOT_PATH does not resolve";
++	}
++	else
++		runtime_root_problem = NULL;
++}
++
++// ---- SHA-256 (FIPS 180-4) ------------------------------------------------------------------------
++static const uint32_t sha256_k[64] = {
++	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
++	0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
++	0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
++	0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
++	0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
++	0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
++	0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
++	0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
++};
++
++static uint32_t ror32(uint32_t x, int n)
++{
++	return (x >> n) | (x << (32 - n));
++}
++
++static void sha256_block(uint32_t h[8], const uint8_t* p)
++{
++	uint32_t w[64], a, b, c, d, e, f, g, k;
++
++	for (int i = 0; i < 16; i++)
++		w[i] = (uint32_t) p[4 * i] << 24 | (uint32_t) p[4 * i + 1] << 16 | (uint32_t) p[4 * i + 2] << 8 | p[4 * i + 3];
++	for (int i = 16; i < 64; i++)
++	{
++		uint32_t s0 = ror32(w[i - 15], 7) ^ ror32(w[i - 15], 18) ^ (w[i - 15] >> 3);
++		uint32_t s1 = ror32(w[i - 2], 17) ^ ror32(w[i - 2], 19) ^ (w[i - 2] >> 10);
++		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
++	}
++	a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4]; f = h[5]; g = h[6]; k = h[7];
++	for (int i = 0; i < 64; i++)
++	{
++		uint32_t t1 = k + (ror32(e, 6) ^ ror32(e, 11) ^ ror32(e, 25)) + ((e & f) ^ (~e & g)) + sha256_k[i] + w[i];
++		uint32_t t2 = (ror32(a, 2) ^ ror32(a, 13) ^ ror32(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
++		k = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
++	}
++	h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
++}
++
++static void sha256(const uint8_t* data, size_t len, uint8_t out[32])
++{
++	uint32_t h[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
++	uint8_t tail[128] = { 0 };
++	size_t full = len - len % 64, rest = len - full, tail_len = rest < 56 ? 64 : 128;
++	uint64_t bits = (uint64_t) len * 8;
++
++	for (size_t off = 0; off < full; off += 64)
++		sha256_block(h, data + off);
++	memcpy(tail, data + full, rest);
++	tail[rest] = 0x80;
++	for (int i = 0; i < 8; i++)
++		tail[tail_len - 1 - i] = (uint8_t) (bits >> (8 * i));
++	for (size_t off = 0; off < tail_len; off += 64)
++		sha256_block(h, tail + off);
++	for (int i = 0; i < 8; i++)
++	{
++		out[4 * i] = (uint8_t) (h[i] >> 24);
++		out[4 * i + 1] = (uint8_t) (h[i] >> 16);
++		out[4 * i + 2] = (uint8_t) (h[i] >> 8);
++		out[4 * i + 3] = (uint8_t) h[i];
++	}
++}
++
++// ---- outside the handler -------------------------------------------------------------------------
++static uint8_t* read_all(int fd, size_t* size)
++{
++	size_t cap = 1 << 16, len = 0;
++	uint8_t* buf = malloc(cap);
++
++	while (buf != NULL)
++	{
++		ssize_t n;
++
++		if (len == cap)
++		{
++			uint8_t* bigger = realloc(buf, cap * 2);
++			if (bigger == NULL)
++				break;
++			buf = bigger;
++			cap *= 2;
++		}
++		n = read(fd, buf + len, cap - len);
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n < 0)
++			break;
++		if (n == 0)
++		{
++			*size = len;
++			return buf;
++		}
++		len += (size_t) n;
++	}
++	free(buf);
++	return NULL;
++}
++
++// Whether the 64-bit arm64 Mach-O image whose first size bytes are at p has the pinned file type
++// and UUID and a __TEXT segment at vmaddr 0 and file offset 0; *text_size gets __TEXT's file size
++static int macho_matches(const uint8_t* p, uint64_t size, const struct tpidrro_pin_image* pin, uint64_t* text_size)
++{
++	uint32_t magic, cputype, filetype, ncmds, sizeofcmds, off = 32;
++	int uuid_ok = 0;
++
++	*text_size = 0;
++	if (size < 32)
++		return 0;
++	memcpy(&magic, p, 4);
++	memcpy(&cputype, p + 4, 4);
++	memcpy(&filetype, p + 12, 4);
++	memcpy(&ncmds, p + 16, 4);
++	memcpy(&sizeofcmds, p + 20, 4);
++	if (magic != 0xfeedfacf || cputype != 0x0100000c || filetype != pin->filetype || sizeofcmds > size - 32)
++		return 0;
++	for (uint32_t i = 0; i < ncmds; i++)
++	{
++		uint32_t cmd, cmdsize;
++
++		if ((uint64_t) off + 8 > 32 + (uint64_t) sizeofcmds)
++			return 0;
++		memcpy(&cmd, p + off, 4);
++		memcpy(&cmdsize, p + off + 4, 4);
++		if (cmdsize < 8 || (uint64_t) off + cmdsize > 32 + (uint64_t) sizeofcmds)
++			return 0;
++		if (cmd == 0x1b /* LC_UUID */ && cmdsize == 24)
++			uuid_ok = memcmp(p + off + 8, pin->uuid, 16) == 0;
++		else if (cmd == 0x19 /* LC_SEGMENT_64 */ && cmdsize >= 72 && memcmp(p + off + 8, "__TEXT\0\0\0\0\0\0\0\0\0", 16) == 0)
++		{
++			uint64_t vmaddr, fileoff, filesize;
++
++			memcpy(&vmaddr, p + off + 24, 8);
++			memcpy(&fileoff, p + off + 40, 8);
++			memcpy(&filesize, p + off + 48, 8);
++			if (vmaddr != 0 || fileoff != 0)
++				return 0;
++			*text_size = filesize;
++		}
++		off += cmdsize;
++	}
++	return uuid_ok && *text_size != 0;
++}
++
++// Whether every site of image has its pinned words in the first text_size bytes at text
++static int sites_match(const uint8_t* text, uint64_t text_size, int image, const struct tpidrro_pin_site* sites, int nsites)
++{
++	for (int s = 0; s < nsites; s++)
++	{
++		uint64_t len = 4 * (uint64_t) sites[s].nwords;
++
++		if (sites[s].image != image)
++			continue;
++		if (sites[s].nwords < 1 || sites[s].nwords > 4 || sites[s].first > text_size || len > text_size - sites[s].first
++				|| memcmp(text + sites[s].first, sites[s].words, len) != 0)
++			return 0;
++	}
++	return 1;
++}
++
++static void hex(const uint8_t* p, int n, char* out)
++{
++	for (int i = 0; i < n; i++)
++		snprintf(out + 2 * i, 3, "%02x", p[i]);
++}
++
++// The file of one pinned image: authenticated, or the reason it is not
++static const char* authenticate(const struct tpidrro_pin_image* pin, int image, const struct tpidrro_pin_site* sites,
++		int nsites, char* path, struct stat* st, uint64_t* text_size)
++{
++	char joined[PATH_MAX];
++	uint8_t digest[32];
++	uint8_t* data;
++	size_t size;
++	int fd, ok;
++
++	if (snprintf(joined, sizeof(joined), "%s/%s", runtime_root, pin->root_path) >= (int) sizeof(joined))
++		return "path_too_long";
++	if (realpath(joined, path) == NULL)
++		return "no_file";
++	if (strncmp(path, runtime_root, strlen(runtime_root)) != 0 || path[strlen(runtime_root)] != '/')
++		return "outside_runtime_root";
++	fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0)
++		return "open";
++	if (fstat(fd, st) != 0 || !S_ISREG(st->st_mode))
++	{
++		close(fd);
++		return "not_a_regular_file";
++	}
++	data = read_all(fd, &size);
++	close(fd);
++	if (data == NULL)
++		return "read";
++	sha256(data, size, digest);
++	if (memcmp(digest, pin->sha256, 32) != 0)
++		ok = 0;
++	else
++		ok = (uint64_t) size == (uint64_t) st->st_size;
++	if (!ok)
++	{
++		free(data);
++		return "sha256";
++	}
++	ok = macho_matches(data, size, pin, text_size) && sites_match(data, *text_size, image, sites, nsites);
++	free(data);
++	return ok ? NULL : "file_header_or_words";
++}
++
++// The one loader mapping of the authenticated file's __TEXT, or the reason there is none
++static const char* find_mapping(const char* maps, const struct stat* st, uint64_t* start, uint64_t* end)
++{
++	int found = 0;
++
++	for (const char* line = maps; *line != '\0'; )
++	{
++		const char* next = strchr(line, '\n');
++		uint64_t s, e, off, inode;
++		unsigned major_dev, minor_dev;
++		char perms[5];
++
++		if (sscanf(line, "%" SCNx64 "-%" SCNx64 " %4s %" SCNx64 " %x:%x %" SCNu64, &s, &e, perms, &off,
++				&major_dev, &minor_dev, &inode) == 7
++				&& major_dev == major(st->st_dev) && minor_dev == minor(st->st_dev) && inode == (uint64_t) st->st_ino
++				&& off == 0 && strcmp(perms, "r-xp") == 0)
++		{
++			*start = s;
++			*end = e;
++			found++;
++		}
++		if (next == NULL)
++			break;
++		line = next + 1;
++	}
++	if (found == 0)
++		return "not_mapped";
++	return found == 1 ? NULL : "mapped_more_than_once";
++}
++
++static int query(uint64_t addr, struct procmap_query* q)
++{
++	memset(q, 0, sizeof(*q));
++	q->size = sizeof(*q);
++	q->query_addr = addr;
++	return ioctl(maps_fd, PROCMAP_QUERY, q);
++}
++
++static int same_mapping(const struct procmap_query* q, const struct tpidrro_bound_site* b)
++{
++	return q->vma_start == b->vma_start && q->vma_end == b->vma_end && q->vma_offset == b->vma_offset
++		&& q->inode == b->inode && q->dev_major == b->dev_major && q->dev_minor == b->dev_minor
++		&& (q->vma_flags & (VMA_READABLE | VMA_WRITABLE | VMA_EXECUTABLE | VMA_SHARED)) == (VMA_READABLE | VMA_EXECUTABLE);
++}
++
++// Whether the nwords pinned words end at pc in this process's memory. Read with process_vm_readv,
++// which fails where a load would fault: another thread can remove the mapping at any time.
++static int words_at(uint64_t pc, const uint32_t* pinned, int nwords)
++{
++	uint32_t words[4];
++	struct iovec local = { words, 4 * (size_t) nwords };
++	struct iovec remote = { (void*) (uintptr_t) (pc - 4 * (uint64_t) (nwords - 1)), 4 * (size_t) nwords };
++
++	if (process_vm_readv(bound_pid, &local, 1, &remote, 1, 0) != (ssize_t) (4 * nwords))
++		return 0;
++	for (int i = 0; i < nwords; i++)
++		if (words[i] != pinned[i])
++			return 0;
++	return 1;
++}
++
++int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const struct tpidrro_pin_site* sites, int nsites)
++{
++	struct tpidrro_bound_site staged[MAX_SITES];
++	int staged_image[MAX_SITES], nstaged = 0, fd;
++	uint8_t* maps;
++	size_t maps_size;
++
++	// once, from mach_driver_init on the main thread before any other thread exists
++	if (prebind_done)
++		return prebind_result;
++	prebind_done = 1;
++	if (nimages < 0 || nimages > MAX_IMAGES || nsites < 0 || nsites > MAX_SITES)
++	{
++		fprintf(stderr, "darling: tpidrro-emulation not prebound: more pins than mldr holds\n");
++		return 0;
++	}
++	if (runtime_root_problem != NULL)
++	{
++		fprintf(stderr, "darling: tpidrro-emulation not prebound: %s\n", runtime_root_problem);
++		return 0;
++	}
++	fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
++	maps = fd < 0 ? NULL : read_all(fd, &maps_size);
++	if (fd >= 0)
++		close(fd);
++	maps_fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
++	if (maps == NULL || maps_fd < 0)
++	{
++		fprintf(stderr, "darling: tpidrro-emulation not prebound: cannot read /proc/self/maps\n");
++		free(maps);
++		return 0;
++	}
++	maps[maps_size > 0 ? maps_size - 1 : 0] = '\0'; // the last byte is the final newline
++	bound_pid = getpid();
++
++	for (int i = 0; i < nimages; i++)
++	{
++		const struct tpidrro_pin_image* pin = &images[i];
++		char path[PATH_MAX], digest[65];
++		struct stat st;
++		uint64_t text_size, start = 0, end = 0, mem_text_size;
++		struct procmap_query q;
++		int first = nstaged;
++		const char* why = authenticate(pin, i, sites, nsites, path, &st, &text_size);
++
++		if (why == NULL)
++			why = find_mapping((const char*) maps, &st, &start, &end);
++		if (why == NULL && (!macho_matches((const uint8_t*) start, end - start, pin, &mem_text_size)
++				|| mem_text_size != text_size
++				|| !sites_match((const uint8_t*) start, text_size < end - start ? text_size : end - start, i, sites, nsites)))
++			why = "mapped_header_or_words";
++		for (int s = 0; why == NULL && s < nsites; s++)
++		{
++			struct tpidrro_bound_site* b = &staged[nstaged];
++
++			if (sites[s].image != i)
++				continue;
++			b->site = s;
++			b->pc = start + sites[s].first + 4 * (uint64_t) (sites[s].nwords - 1);
++			b->image_base = start;
++			b->vma_start = start;
++			b->vma_end = end;
++			b->vma_offset = 0;
++			b->inode = (uint64_t) st.st_ino;
++			b->dev_major = major(st.st_dev);
++			b->dev_minor = minor(st.st_dev);
++			if (b->pc + 4 > end)
++				why = "site_outside_mapping";
++			else if (query(b->pc, &q) != 0)
++				why = "procmap_query";
++			else if (!same_mapping(&q, b))
++				why = "procmap_query_disagrees";
++			// as tpidrro_site_at reads them, which also binds process_vm_readv's lazy PLT slot
++			// here rather than in the signal handler
++			else if (!words_at(b->pc, sites[s].words, sites[s].nwords))
++				why = "process_vm_readv_disagrees";
++			else
++				staged_image[nstaged++] = i;
++		}
++		if (why != NULL)
++		{
++			nstaged = first;
++			fprintf(stderr, "darling: tpidrro-emulation not prebound image=%s reason=%s\n", pin->name, why);
++			continue;
++		}
++		hex(pin->sha256, 32, digest);
++		fprintf(stderr, "darling: tpidrro-emulation prebound image=%s path=%s sha256=%s dev=%u:%u inode=%" PRIu64
++			" base=0x%" PRIx64 " vma=0x%" PRIx64 "-0x%" PRIx64 " offset=0x0 perms=r-xp\n", pin->name, path, digest,
++			major(st.st_dev), minor(st.st_dev), (uint64_t) st.st_ino, start, start, end);
++		for (int s = first; s < nstaged; s++)
++			fprintf(stderr, "darling: tpidrro-emulation prebound site=%d image=%s pc=0x%" PRIx64 "\n", staged[s].site,
++				pin->name, staged[s].pc);
++	}
++	free(maps);
++
++	memcpy(bound, staged, sizeof(staged[0]) * (size_t) nstaged);
++	for (int s = 0; s < nstaged; s++)
++	{
++		bound_image[s] = staged_image[s];
++		bound_nwords[s] = sites[staged[s].site].nwords;
++		memcpy(bound_words[s], sites[staged[s].site].words, sizeof(bound_words[s]));
++	}
++	__atomic_store_n(&bound_count, nstaged, __ATOMIC_RELEASE);
++	prebind_result = nstaged;
++	return nstaged;
++}
++
++// ---- in the handler ------------------------------------------------------------------------------
++// Revokes image's binding for the rest of the process and returns why
++static int revoke_binding(int image, int why)
++{
++	__atomic_store_n(&revoked[image], 1, __ATOMIC_SEQ_CST);
++	return why;
++}
++
++int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out)
++{
++	int n = __atomic_load_n(&bound_count, __ATOMIC_ACQUIRE);
++	struct procmap_query q;
++	int i, image;
++
++	for (i = 0; i < n && bound[i].pc != pc; i++)
++		;
++	if (i == n)
++		return TPIDRRO_SITE_NOT_PREBOUND;
++	// a fork child inherits the descriptor, which still reads its parent's mappings
++	if (getpid() != bound_pid)
++		return TPIDRRO_SITE_OTHER_PROCESS;
++	image = bound_image[i];
++	if (__atomic_load_n(&revoked[image], __ATOMIC_SEQ_CST))
++		return TPIDRRO_SITE_REVOKED;
++	// a query that fails, whatever the reason, leaves nothing to compare: as if unmapped
++	if (query(pc, &q) != 0)
++		return revoke_binding(image, TPIDRRO_SITE_UNMAPPED);
++	if (!same_mapping(&q, &bound[i]))
++		return revoke_binding(image, TPIDRRO_SITE_MAPPING_CHANGED);
++	if (!words_at(pc, bound_words[i], bound_nwords[i]))
++		return revoke_binding(image, TPIDRRO_SITE_WORDS_CHANGED);
++	// again, so that no lookup accepts after another thread's lookup has revoked the binding
++	if (__atomic_load_n(&revoked[image], __ATOMIC_SEQ_CST))
++		return TPIDRRO_SITE_REVOKED;
++	*out = bound[i];
++	return 1;
++}
+diff --git a/src/startup/mldr/elfcalls/tpidrro.h b/src/startup/mldr/elfcalls/tpidrro.h
+new file mode 100644
+index 0000000..ce17fbf
+--- /dev/null
++++ b/src/startup/mldr/elfcalls/tpidrro.h
+@@ -0,0 +1,15 @@
++#ifndef _MLDR_TPIDRRO_H_
++#define _MLDR_TPIDRRO_H_
++
++// arm-hello: the experimental TPIDRRO emulation's authenticated, prebound runtime images; see tpidrro.c
++
++#include "elfcalls.h"
++
++// Records the runtime root from DYLD_ROOT_PATH as mldr starts; called only with the emulation on
++void tpidrro_set_runtime_root(const char* dyld_root_path);
++
++int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages,
++	const struct tpidrro_pin_site* sites, int nsites);
++int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out);
++
++#endif
+diff --git a/src/startup/mldr/include/architecture/byte_order.h b/src/startup/mldr/include/architecture/byte_order.h
+new file mode 120000
+index 0000000..efebd0a
+--- /dev/null
++++ b/src/startup/mldr/include/architecture/byte_order.h
+@@ -0,0 +1 @@
++../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/architecture/byte_order.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/arm/cpu_capabilities.h b/src/startup/mldr/include/arm/cpu_capabilities.h
+new file mode 100644
+index 0000000..2722378
+--- /dev/null
++++ b/src/startup/mldr/include/arm/cpu_capabilities.h
+@@ -0,0 +1,129 @@
++/*
++ * Copyright (c) 2007 Apple Inc. All rights reserved.
++ *
++ * @APPLE_OSREFERENCE_LICENSE_HEADER_START@
++ *
++ * This file contains Original Code and/or Modifications of Original Code
++ * as defined in and that are subject to the Apple Public Source License
++ * Version 2.0 (the 'License'). You may not use this file except in
++ * compliance with the License. The rights granted to you under the License
++ * may not be used to create, or enable the creation or redistribution of,
++ * unlawful or unlicensed copies of an Apple operating system, or to
++ * circumvent, violate, or enable the circumvention or violation of, any
++ * terms of an Apple operating system software license agreement.
++ *
++ * Please obtain a copy of the License at
++ * http://www.opensource.apple.com/apsl/ and read it before using this file.
++ *
++ * The Original Code and all software distributed under the License are
++ * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
++ * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,
++ * INCLUDING WITHOUT LIMITATION, ANY WARRANTIES OF MERCHANTABILITY,
++ * FITNESS FOR A PARTICULAR PURPOSE, QUIET ENJOYMENT OR NON-INFRINGEMENT.
++ * Please see the License for the specific language governing rights and
++ * limitations under the License.
++ *
++ * @APPLE_OSREFERENCE_LICENSE_HEADER_END@
++ */
++#ifdef	PRIVATE
++
++#ifndef _ARM_CPU_CAPABILITIES_H
++#define _ARM_CPU_CAPABILITIES_H
++
++#ifndef __ASSEMBLER__
++#include <stdint.h>
++#endif
++
++/*
++ * Bit definitions for _cpu_capabilities:
++ */
++#define kHasNeonFP16                    0x00000008      // ARM v8.2 NEON FP16 supported
++#define kCache32                        0x00000010      // cache line size is 32 bytes
++#define kCache64                        0x00000020      // cache line size is 64 bytes
++#define kCache128                       0x00000040      // cache line size is 128 bytes
++#define kFastThreadLocalStorage         0x00000080      // TLS ptr is kept in a user-mode-readable register
++#define kHasNeon                        0x00000100      // Advanced SIMD is supported
++#define kHasNeonHPFP                    0x00000200      // Advanced SIMD half-precision
++#define kHasVfp                         0x00000400      // VFP is supported
++#define kHasUCNormalMemory              0x00000800      // Uncacheable normal memory type supported
++#define kHasEvent                       0x00001000      // WFE/SVE and period event wakeup
++#define kHasFMA                         0x00002000      // Fused multiply add is supported
++#define kHasARMv82FHM                   0x00004000      // Optional ARMv8.2 FMLAL/FMLSL instructions
++#define kUP                             0x00008000      // set if (kNumCPUs == 1)
++#define kNumCPUs                        0x00FF0000      // number of CPUs (see _NumCPUs() below)
++#define kHasARMv8Crypto                 0x01000000      // Optional ARMv8 Crypto extensions
++#define kHasARMv81Atomics               0x02000000      // ARMv8.1 Atomic instructions supported
++#define kHasARMv8Crc32                  0x04000000      // Optional ARMv8 crc32 instructions
++#define kHasARMv82SHA512                0x80000000      // Optional ARMv8.2 SHA512 instructions
++/* Extending into 64-bits from here: */
++#define kHasARMv82SHA3          0x0000000100000000ULL    // Optional ARMv8.2 SHA3 instructions
++
++#define kNumCPUsShift                   16              // see _NumCPUs() below
++
++/*
++ * The shared kernel/user "comm page(s)":
++ */
++
++#define _COMM_PAGE32_BASE_ADDRESS               (0xFFFF4000)
++#define _COMM_PAGE32_AREA_LENGTH                (4096)
++#define _COMM_PAGE32_TEXT_START                  (-1)
++
++#define _COMM_PAGE64_BASE_ADDRESS               (0x0000000FFFFFC000ULL)
++#define _COMM_PAGE64_AREA_LENGTH                (4096)
++
++#define _COMM_PAGE32_OBJC_SIZE                  0ULL
++#define _COMM_PAGE32_OBJC_BASE                  0ULL
++#define _COMM_PAGE64_OBJC_SIZE                  0ULL
++#define _COMM_PAGE64_OBJC_BASE                  0ULL
++
++#define _COMM_PAGE_AREA_LENGTH                  (4096)
++#define _COMM_PAGE_BASE_ADDRESS                 _COMM_PAGE64_BASE_ADDRESS
++#define _COMM_PAGE_START_ADDRESS                _COMM_PAGE64_BASE_ADDRESS
++
++/*
++ * data in the comm pages
++ */
++#define _COMM_PAGE_SIGNATURE                    (_COMM_PAGE_START_ADDRESS+0x000)
++#define _COMM_PAGE_SIGNATURELEN                 (0x10)
++#define _COMM_PAGE_CPU_CAPABILITIES64           (_COMM_PAGE_START_ADDRESS+0x010)
++#define _COMM_PAGE_UNUSED                       (_COMM_PAGE_START_ADDRESS+0x018)
++#define _COMM_PAGE_VERSION                      (_COMM_PAGE_START_ADDRESS+0x01E)
++#define _COMM_PAGE_THIS_VERSION                 3
++
++#define _COMM_PAGE_CPU_CAPABILITIES             (_COMM_PAGE_START_ADDRESS+0x020)
++#define _COMM_PAGE_NCPUS                        (_COMM_PAGE_START_ADDRESS+0x022)
++#define _COMM_PAGE_USER_PAGE_SHIFT_32           (_COMM_PAGE_START_ADDRESS+0x024)
++#define _COMM_PAGE_USER_PAGE_SHIFT_64           (_COMM_PAGE_START_ADDRESS+0x025)
++#define _COMM_PAGE_CACHE_LINESIZE               (_COMM_PAGE_START_ADDRESS+0x026)
++#define _COMM_PAGE_UNUSED4                      (_COMM_PAGE_START_ADDRESS+0x028)
++#define _COMM_PAGE_UNUSED3                      (_COMM_PAGE_START_ADDRESS+0x02C)
++#define _COMM_PAGE_MEMORY_PRESSURE              (_COMM_PAGE_START_ADDRESS+0x030)
++#define _COMM_PAGE_ACTIVE_CPUS                  (_COMM_PAGE_START_ADDRESS+0x034)
++#define _COMM_PAGE_PHYSICAL_CPUS                (_COMM_PAGE_START_ADDRESS+0x035)
++#define _COMM_PAGE_LOGICAL_CPUS                 (_COMM_PAGE_START_ADDRESS+0x036)
++#define _COMM_PAGE_KERNEL_PAGE_SHIFT            (_COMM_PAGE_START_ADDRESS+0x037)
++#define _COMM_PAGE_MEMORY_SIZE                  (_COMM_PAGE_START_ADDRESS+0x038)
++#define _COMM_PAGE_TIMEOFDAY_DATA               (_COMM_PAGE_START_ADDRESS+0x040)
++#define _COMM_PAGE_CPUFAMILY                    (_COMM_PAGE_START_ADDRESS+0x080)
++#define _COMM_PAGE_DEV_FIRM                     (_COMM_PAGE_START_ADDRESS+0x084)
++#define _COMM_PAGE_TIMEBASE_OFFSET              (_COMM_PAGE_START_ADDRESS+0x088)
++#define _COMM_PAGE_USER_TIMEBASE                (_COMM_PAGE_START_ADDRESS+0x090)
++#define _COMM_PAGE_CONT_HWCLOCK                 (_COMM_PAGE_START_ADDRESS+0x091)
++#define _COMM_PAGE_DTRACE_DOF_ENABLED           (_COMM_PAGE_START_ADDRESS+0x092)
++#define _COMM_PAGE_CONT_TIMEBASE                (_COMM_PAGE_START_ADDRESS+0x098)
++#define _COMM_PAGE_BOOTTIME_USEC                (_COMM_PAGE_START_ADDRESS+0x0A0)
++
++#define _COMM_PAGE_APPROX_TIME                  (_COMM_PAGE_START_ADDRESS+0x0C0)
++#define _COMM_PAGE_APPROX_TIME_SUPPORTED        (_COMM_PAGE_START_ADDRESS+0x0C8)
++
++#define _COMM_PAGE_KDEBUG_ENABLE                (_COMM_PAGE_START_ADDRESS+0x100)
++#define _COMM_PAGE_ATM_DIAGNOSTIC_CONFIG        (_COMM_PAGE_START_ADDRESS+0x104)
++#define _COMM_PAGE_MULTIUSER_CONFIG             (_COMM_PAGE_START_ADDRESS+0x108)
++
++#define _COMM_PAGE_NEWTIMEOFDAY_DATA            (_COMM_PAGE_START_ADDRESS+0x120)
++#define _COMM_PAGE_DYLD_FLAGS                   (_COMM_PAGE_START_ADDRESS+0x160)
++
++#define _COMM_PAGE_END                          (_COMM_PAGE_START_ADDRESS+0xfff)
++
++#endif /* _ARM_CPU_CAPABILITIES_H */
++#endif /* PRIVATE */
+diff --git a/src/startup/mldr/include/i386/_types.h b/src/startup/mldr/include/i386/_types.h
+new file mode 100644
+index 0000000..4cf4ec7
+--- /dev/null
++++ b/src/startup/mldr/include/i386/_types.h
+@@ -0,0 +1,6 @@
++#ifndef _MLDR_I386__TYPES_SHIM_H_
++#define _MLDR_I386__TYPES_SHIM_H_
++
++typedef unsigned int __darwin_natural_t;
++
++#endif // _MLDR_I386__TYPES_SHIM_H_
+diff --git a/src/startup/mldr/include/i386/cpu_capabilities.h b/src/startup/mldr/include/i386/cpu_capabilities.h
+new file mode 120000
+index 0000000..9c3140a
+--- /dev/null
++++ b/src/startup/mldr/include/i386/cpu_capabilities.h
+@@ -0,0 +1 @@
++../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/i386/cpu_capabilities.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/libkern/OSByteOrder.h b/src/startup/mldr/include/libkern/OSByteOrder.h
+new file mode 120000
+index 0000000..9ceedf0
+--- /dev/null
++++ b/src/startup/mldr/include/libkern/OSByteOrder.h
+@@ -0,0 +1 @@
++../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/libkern/OSByteOrder.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/libkern/_OSByteOrder.h b/src/startup/mldr/include/libkern/_OSByteOrder.h
+new file mode 120000
+index 0000000..1341ca0
+--- /dev/null
++++ b/src/startup/mldr/include/libkern/_OSByteOrder.h
+@@ -0,0 +1 @@
++../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/libkern/_OSByteOrder.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/libkern/arm/OSByteOrder.h b/src/startup/mldr/include/libkern/arm/OSByteOrder.h
+new file mode 100644
+index 0000000..cfc9f38
+--- /dev/null
++++ b/src/startup/mldr/include/libkern/arm/OSByteOrder.h
+@@ -0,0 +1,81 @@
++#ifndef _OS_OSBYTEORDERARM_H
++#define _OS_OSBYTEORDERARM_H
++
++#include <stdint.h>
++#include <libkern/arm/_OSByteOrder.h>
++#include <sys/_types/_os_inline.h>
++
++/* Functions for byte reversed loads. */
++
++OS_INLINE
++uint16_t
++OSReadSwapInt16(
++	const volatile void   * base,
++	uintptr_t       byteOffset
++	)
++{
++	uint16_t result;
++	result = *(volatile uint16_t *)((uintptr_t)base + byteOffset);
++	return _OSSwapInt16(result);
++}
++
++OS_INLINE
++uint32_t
++OSReadSwapInt32(
++	const volatile void   * base,
++	uintptr_t       byteOffset
++	)
++{
++	uint32_t result;
++	result = *(volatile uint32_t *)((uintptr_t)base + byteOffset);
++	return _OSSwapInt32(result);
++}
++
++OS_INLINE
++uint64_t
++OSReadSwapInt64(
++	const volatile void   * base,
++	uintptr_t       byteOffset
++	)
++{
++	uint64_t result;
++	result = *(volatile uint64_t *)((uintptr_t)base + byteOffset);
++	return _OSSwapInt64(result);
++}
++
++/* Functions for byte reversed stores. */
++
++OS_INLINE
++void
++OSWriteSwapInt16(
++	volatile void   * base,
++	uintptr_t       byteOffset,
++	uint16_t        data
++	)
++{
++	*(volatile uint16_t *)((uintptr_t)base + byteOffset) = _OSSwapInt16(data);
++}
++
++OS_INLINE
++void
++OSWriteSwapInt32(
++	volatile void   * base,
++	uintptr_t       byteOffset,
++	uint32_t        data
++	)
++{
++	*(volatile uint32_t *)((uintptr_t)base + byteOffset) = _OSSwapInt32(data);
++}
++
++OS_INLINE
++void
++OSWriteSwapInt64(
++	volatile void    * base,
++	uintptr_t        byteOffset,
++	uint64_t         data
++	)
++{
++	*(volatile uint64_t *)((uintptr_t)base + byteOffset) = _OSSwapInt64(data);
++}
++
++#endif /* ! _OS_OSBYTEORDERARM_H */
+diff --git a/src/startup/mldr/include/libkern/arm/_OSByteOrder.h b/src/startup/mldr/include/libkern/arm/_OSByteOrder.h
+new file mode 100644
+index 0000000..e554171
+--- /dev/null
++++ b/src/startup/mldr/include/libkern/arm/_OSByteOrder.h
+@@ -0,0 +1,43 @@
++#ifndef _OS__OSBYTEORDERARM_H
++#define _OS__OSBYTEORDERARM_H
++
++#if !defined(__DARWIN_OS_INLINE)
++# if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
++#        define __DARWIN_OS_INLINE static inline
++# elif defined(__MWERKS__) || defined(__cplusplus)
++#        define __DARWIN_OS_INLINE static inline
++# else
++#        define __DARWIN_OS_INLINE static __inline__
++# endif
++#endif
++
++/* Generic byte swapping functions. */
++
++__DARWIN_OS_INLINE
++__uint16_t
++_OSSwapInt16(
++	__uint16_t        _data
++	)
++{
++	return (__uint16_t)((_data << 8) | (_data >> 8));
++}
++
++__DARWIN_OS_INLINE
++__uint32_t
++_OSSwapInt32(
++	__uint32_t        _data
++	)
++{
++	return __builtin_bswap32(_data);
++}
++
++__DARWIN_OS_INLINE
++__uint64_t
++_OSSwapInt64(
++	__uint64_t        _data
++	)
++{
++	return __builtin_bswap64(_data);
++}
++
++#endif /* ! _OS__OSBYTEORDERARM_H */
+diff --git a/src/startup/mldr/include/libkern/i386/OSByteOrder.h b/src/startup/mldr/include/libkern/i386/OSByteOrder.h
+new file mode 120000
+index 0000000..f9f2f44
+--- /dev/null
++++ b/src/startup/mldr/include/libkern/i386/OSByteOrder.h
+@@ -0,0 +1 @@
++../../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/libkern/i386/OSByteOrder.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/libkern/i386/_OSByteOrder.h b/src/startup/mldr/include/libkern/i386/_OSByteOrder.h
+new file mode 120000
+index 0000000..78527ec
+--- /dev/null
++++ b/src/startup/mldr/include/libkern/i386/_OSByteOrder.h
+@@ -0,0 +1 @@
++../../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/libkern/i386/_OSByteOrder.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/libkern/machine/OSByteOrder.h b/src/startup/mldr/include/libkern/machine/OSByteOrder.h
+new file mode 120000
+index 0000000..080b57d
+--- /dev/null
++++ b/src/startup/mldr/include/libkern/machine/OSByteOrder.h
+@@ -0,0 +1 @@
++../../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/libkern/machine/OSByteOrder.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/mach-o b/src/startup/mldr/include/mach-o
+new file mode 120000
+index 0000000..0366ea6
+--- /dev/null
++++ b/src/startup/mldr/include/mach-o
+@@ -0,0 +1 @@
++../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/mach-o
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/mach/arm/boolean.h b/src/startup/mldr/include/mach/arm/boolean.h
+new file mode 100644
+index 0000000..5e3f99c
+--- /dev/null
++++ b/src/startup/mldr/include/mach/arm/boolean.h
+@@ -0,0 +1,6 @@
++#ifndef _MACH_ARM_BOOLEAN_H_
++#define _MACH_ARM_BOOLEAN_H_
++
++typedef unsigned int    boolean_t;
++
++#endif  /* _MACH_ARM_BOOLEAN_H_ */
+diff --git a/src/startup/mldr/include/mach/boolean.h b/src/startup/mldr/include/mach/boolean.h
+new file mode 120000
+index 0000000..16055ac
+--- /dev/null
++++ b/src/startup/mldr/include/mach/boolean.h
+@@ -0,0 +1 @@
++../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/mach/boolean.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/mach/i386/boolean.h b/src/startup/mldr/include/mach/i386/boolean.h
+new file mode 120000
+index 0000000..84112c2
+--- /dev/null
++++ b/src/startup/mldr/include/mach/i386/boolean.h
+@@ -0,0 +1 @@
++../../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/mach/i386/boolean.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/mach/i386/vm_param.h b/src/startup/mldr/include/mach/i386/vm_param.h
+new file mode 100644
+index 0000000..d8d3220
+--- /dev/null
++++ b/src/startup/mldr/include/mach/i386/vm_param.h
+@@ -0,0 +1,6 @@
++#ifndef _MLDR_MACH_I386_VM_PARAM_SHIM_H_
++#define _MLDR_MACH_I386_VM_PARAM_SHIM_H_
++
++
++
++#endif // _MLDR_MACH_I386_VM_PARAM_SHIM_H_
+diff --git a/src/startup/mldr/include/mach/i386/vm_types.h b/src/startup/mldr/include/mach/i386/vm_types.h
+new file mode 120000
+index 0000000..fd16180
+--- /dev/null
++++ b/src/startup/mldr/include/mach/i386/vm_types.h
+@@ -0,0 +1 @@
++../../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/mach/i386/vm_types.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/mach/machine.h b/src/startup/mldr/include/mach/machine.h
+new file mode 120000
+index 0000000..1fc06aa
+--- /dev/null
++++ b/src/startup/mldr/include/mach/machine.h
+@@ -0,0 +1 @@
++../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/mach/machine.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/mach/machine/boolean.h b/src/startup/mldr/include/mach/machine/boolean.h
+new file mode 120000
+index 0000000..6d9646a
+--- /dev/null
++++ b/src/startup/mldr/include/mach/machine/boolean.h
+@@ -0,0 +1 @@
++../../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/mach/machine/boolean.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/mach/machine/thread_status.h b/src/startup/mldr/include/mach/machine/thread_status.h
+new file mode 100644
+index 0000000..76cf666
+--- /dev/null
++++ b/src/startup/mldr/include/mach/machine/thread_status.h
+@@ -0,0 +1,6 @@
++#ifndef _MLDR_MACH_MACHINE_THREAD_STATUS_SHIM_H_
++#define _MLDR_MACH_MACHINE_THREAD_STATUS_SHIM_H_
++
++
++
++#endif // _MLDR_MACH_MACHINE_THREAD_STATUS_SHIM_H_
+diff --git a/src/startup/mldr/include/mach/machine/vm_types.h b/src/startup/mldr/include/mach/machine/vm_types.h
+new file mode 120000
+index 0000000..fd16180
+--- /dev/null
++++ b/src/startup/mldr/include/mach/machine/vm_types.h
+@@ -0,0 +1 @@
++../../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/mach/i386/vm_types.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/mach/vm_prot.h b/src/startup/mldr/include/mach/vm_prot.h
+new file mode 120000
+index 0000000..99f5212
+--- /dev/null
++++ b/src/startup/mldr/include/mach/vm_prot.h
+@@ -0,0 +1 @@
++../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/mach/vm_prot.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/sys/_types.h b/src/startup/mldr/include/sys/_types.h
+new file mode 100644
+index 0000000..eb510cc
+--- /dev/null
++++ b/src/startup/mldr/include/sys/_types.h
+@@ -0,0 +1,6 @@
++#ifndef _MLDR_SYS__TYPES_SHIM_H_
++#define _MLDR_SYS__TYPES_SHIM_H_
++
++
++
++#endif // _MLDR_SYS__TYPES_SHIM_H_
+diff --git a/src/startup/mldr/include/sys/_types/_os_inline.h b/src/startup/mldr/include/sys/_types/_os_inline.h
+new file mode 120000
+index 0000000..627bd5f
+--- /dev/null
++++ b/src/startup/mldr/include/sys/_types/_os_inline.h
+@@ -0,0 +1 @@
++../../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/sys/_types/_os_inline.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/include/sys/commpage.h b/src/startup/mldr/include/sys/commpage.h
+new file mode 120000
+index 0000000..82ff517
+--- /dev/null
++++ b/src/startup/mldr/include/sys/commpage.h
+@@ -0,0 +1 @@
++../../../../../Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/sys/commpage.h
+\ No newline at end of file
+diff --git a/src/startup/mldr/loader.c b/src/startup/mldr/loader.c
+new file mode 100644
+index 0000000..595eaeb
+--- /dev/null
++++ b/src/startup/mldr/loader.c
+@@ -0,0 +1,412 @@
++#include <stdint.h>
++#include <mach-o/loader.h>
++#include <mach-o/fat.h>
++#include <stdlib.h>
++#include <unistd.h>
++#include <stdio.h>
++#include <stdbool.h>
++#include <sys/mman.h>
++#include <errno.h>
++#include <string.h>
++
++#include "loader.h"
++
++static int native_prot(int prot);
++static void load(const char* path, cpu_type_t cpu, bool expect_dylinker, char** argv, struct load_results* lr);
++static void setup_space(struct load_results* lr, bool is_64_bit);
++static void* compatible_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
++
++#ifndef PAGE_SIZE
++#	define PAGE_SIZE	4096
++#endif
++#define PAGE_ALIGN(x) (x & ~(PAGE_SIZE-1))
++#define PAGE_ROUNDUP(x) (((((x)-1) / PAGE_SIZE)+1) * PAGE_SIZE)
++
++// Definitions:
++// FUNCTION_NAME (load32/load64)
++// SEGMENT_STRUCT (segment_command/SEGMENT_STRUCT)
++// SEGMENT_COMMAND (LC_SEGMENT/SEGMENT_COMMAND)
++// MACH_HEADER_STRUCT (mach_header/MACH_HEADER_STRUCT)
++// SECTION_STRUCT (section/SECTION_STRUCT)
++
++#if defined(GEN_64BIT)
++#   define FUNCTION_NAME load64
++#   define SEGMENT_STRUCT segment_command_64
++#   define SEGMENT_COMMAND LC_SEGMENT_64
++#   define MACH_HEADER_STRUCT mach_header_64
++#   define SECTION_STRUCT section_64
++#	define MAP_EXTRA 0
++#elif defined(GEN_32BIT)
++#   define FUNCTION_NAME load32
++#   define SEGMENT_STRUCT segment_command
++#   define SEGMENT_COMMAND LC_SEGMENT
++#   define MACH_HEADER_STRUCT mach_header
++#   define SECTION_STRUCT section
++#	ifdef MAP_32BIT
++#		define MAP_EXTRA MAP_32BIT
++#	else
++#		define MAP_EXTRA 0
++#	endif
++#else
++#   error See above
++#endif
++
++void FUNCTION_NAME(int fd, bool expect_dylinker, struct load_results* lr)
++{
++	struct MACH_HEADER_STRUCT header;
++	uint8_t* cmds;
++	uintptr_t entryPoint = 0, entryPointDylinker = 0;
++	struct MACH_HEADER_STRUCT* mappedHeader = NULL;
++	uintptr_t slide = 0;
++	uintptr_t mmapSize = 0;
++	bool pie = false;
++	uint32_t fat_offset;
++	void* tmp_map_base = NULL;
++#ifdef GEN_64BIT
++	struct symtab_command* symtab = NULL;
++#endif
++
++	if (!expect_dylinker)
++	{
++#if defined(GEN_64BIT)
++		setup_space(lr, true);
++#elif defined(GEN_32BIT)
++		lr->_32on64 = true;
++		setup_space(lr, false);
++#else
++		#error Unsupported architecture
++#endif
++	}
++
++	fat_offset = lseek(fd, 0, SEEK_CUR);
++
++	if (read(fd, &header, sizeof(header)) != sizeof(header))
++	{
++		fprintf(stderr, "Cannot read the mach header.\n");
++		exit(1);
++	}
++
++	if (header.filetype != (expect_dylinker ? MH_DYLINKER : MH_EXECUTE))
++	{
++		fprintf(stderr, "Found unexpected Mach-O file type: %u\n", header.filetype);
++		exit(1);
++	}
++
++	tmp_map_base = mmap(NULL, PAGE_ROUNDUP(sizeof(header) + header.sizeofcmds), PROT_READ, MAP_PRIVATE, fd, fat_offset);
++	if (tmp_map_base == MAP_FAILED) {
++		fprintf(stderr, "Failed to mmap header + commands\n");
++		exit(1);
++	}
++
++	cmds = (void*)((char*)tmp_map_base + sizeof(header));
++
++	if ((header.filetype == MH_EXECUTE && header.flags & MH_PIE) || header.filetype == MH_DYLINKER)
++	{
++		uintptr_t base = -1;
++
++		// Go through all SEGMENT_COMMAND commands to get the total continuous range required.
++		for (uint32_t i = 0, p = 0; i < header.ncmds; i++)
++		{
++			struct SEGMENT_STRUCT* seg = (struct SEGMENT_STRUCT*) &cmds[p];
++
++			// Load commands are always sorted, so this will get us the maximum address.
++			if (seg->cmd == SEGMENT_COMMAND && strcmp(seg->segname, "__PAGEZERO") != 0)
++			{
++				if (base == -1)
++				{
++					base = seg->vmaddr;
++					//if (base != 0 && header.filetype == MH_DYLINKER)
++					//	goto no_slide;
++				}
++				mmapSize = seg->vmaddr + seg->vmsize - base;
++			}
++
++			p += seg->cmdsize;
++		}
++
++		void* mmap_hint = (void*) base;
++#if defined(__aarch64__) || defined(__arm64__)
++		/* macOS ObjC FAST_DATA_MASK is 0x00007ffffffffff8 — only 47 bits of
++		 * data pointer. On Linux ARM64 the kernel happily returns 48-bit VAs
++		 * (e.g. 0xfe..) which then get truncated by the mask to a bogus
++		 * address, crashing readClass() with SIGSEGV. Force the mapping into
++		 * a low-VA window we control. We hand out distinct slots so dyld and
++		 * subsequently-loaded dylibs don't collide with the main executable
++		 * (which typically wants 0x100000000). */
++		static uintptr_t next_low_addr = 0x200000000ULL; /* 8 GiB; leave 4GiB+ for main exe */
++		if (base == 0)
++			mmap_hint = (void*)next_low_addr;
++#endif
++		slide = (uintptr_t) mmap(mmap_hint, mmapSize, PROT_NONE, MAP_ANONYMOUS | MAP_PRIVATE | MAP_EXTRA, -1, 0);
++		if (slide == (uintptr_t)MAP_FAILED)
++		{
++			fprintf(stderr, "Cannot mmap anonymous memory range: %s\n", strerror(errno));
++			exit(1);
++		}
++#if defined(__aarch64__) || defined(__arm64__)
++		/* If we ended up above 2^47 anyway, retry with MAP_FIXED in the low
++		 * range so the slid address stays reachable through FAST_DATA_MASK. */
++		if (slide >= 0x800000000000ULL) {
++			munmap((void*)slide, mmapSize);
++			slide = (uintptr_t)mmap((void*)next_low_addr, mmapSize, PROT_NONE,
++			                         MAP_ANONYMOUS | MAP_PRIVATE | MAP_EXTRA | MAP_FIXED,
++			                         -1, 0);
++			if (slide == (uintptr_t)MAP_FAILED) {
++				fprintf(stderr, "Cannot mmap low-VA range: %s\n", strerror(errno));
++				exit(1);
++			}
++		}
++		/* Bump the slot for the next allocation, leaving headroom. */
++		if (base == 0 && slide >= next_low_addr)
++			next_low_addr = (slide + mmapSize + 0xffffff) & ~0xffffffULL;
++#endif
++
++		// unmap it so we can map the actual segments later using MAP_FIXED_NOREPLACE;
++		// we're the only thread running, so there's no chance this memory range will become occupied from now until then
++		munmap((void*)slide, mmapSize);
++
++		if (slide + mmapSize > lr->vm_addr_max)
++			lr->vm_addr_max = lr->base = slide + mmapSize;
++		slide -= base;
++
++		pie = true;
++	}
++no_slide:
++
++	for (uint32_t i = 0, p = 0; i < header.ncmds && p < header.sizeofcmds; i++)
++	{
++		struct load_command* lc;
++
++		lc = (struct load_command*) &cmds[p];
++
++		switch (lc->cmd)
++		{
++			case SEGMENT_COMMAND:
++			{
++				struct SEGMENT_STRUCT* seg = (struct SEGMENT_STRUCT*) lc;
++				void* rv;
++
++				// This logic is wrong and made up. But it's the only combination where
++				// some apps stop crashing (TBD why) and LLDB recognized the memory layout
++				// of processes started as suspended.
++				int maxprot = native_prot(seg->maxprot);
++				int initprot = native_prot(seg->initprot);
++				int useprot = (initprot & PROT_EXEC) ? maxprot : initprot;
++
++				if (seg->filesize < seg->vmsize)
++				{
++					unsigned long map_addr;
++					if (slide != 0)
++					{
++						unsigned long addr = seg->vmaddr;
++
++						if (addr != 0)
++							addr += slide;
++
++						// Some segments' filesize != vmsize, thus this mprotect().
++						rv = compatible_mmap((void*)addr, seg->vmsize, useprot, MAP_ANONYMOUS | MAP_PRIVATE | MAP_FIXED_NOREPLACE, -1, 0);
++						if (rv == (void*)MAP_FAILED)
++						{
++							if (seg->vmaddr == 0 && useprot == 0) {
++								// this is the PAGEZERO segment;
++								// if we can't map it, assume everything is fine and the system has already made that area inaccessible
++								rv = 0;
++							} else {
++								fprintf(stderr, "Cannot mmap segment %s at %p: %s\n", seg->segname, (void*)(uintptr_t)seg->vmaddr, strerror(errno));
++								exit(1);
++							}
++						}
++					}
++					else
++					{
++						size_t size = seg->vmsize - seg->filesize;
++						rv = compatible_mmap((void*) PAGE_ALIGN(seg->vmaddr + seg->vmsize - size), PAGE_ROUNDUP(size), useprot,
++								MAP_ANONYMOUS | MAP_PRIVATE | MAP_FIXED_NOREPLACE, -1, 0);
++						if (rv == (void*)MAP_FAILED)
++						{
++							if (seg->vmaddr == 0 && useprot == 0) {
++								// this is the PAGEZERO segment;
++								// if we can't map it, assume everything is fine and the system has already made that area inaccessible
++								rv = 0;
++							} else {
++								fprintf(stderr, "Cannot mmap segment %s at %p: %s\n", seg->segname, (void*)(uintptr_t)seg->vmaddr, strerror(errno));
++								exit(1);
++							}
++						}
++					}
++				}
++
++				if (seg->filesize > 0)
++				{
++					unsigned long addr = seg->vmaddr + slide;
++					int flag = MAP_FIXED_NOREPLACE;
++					if (seg->filesize < seg->vmsize) {
++						flag = MAP_FIXED;
++					}
++					rv = compatible_mmap((void*)addr, seg->filesize, useprot,
++							flag | MAP_PRIVATE, fd, seg->fileoff + fat_offset);
++					if (rv == (void*)MAP_FAILED)
++					{
++						if (seg->vmaddr == 0 && useprot == 0) {
++							// this is the PAGEZERO segment;
++							// if we can't map it, assume everything is fine and the system has already made that area inaccessible
++							rv = 0;
++						} else {
++							fprintf(stderr, "Cannot mmap segment %s at %p: %s\n", seg->segname, (void*)(uintptr_t)seg->vmaddr, strerror(errno));
++							exit(1);
++						}
++					}
++
++					if (seg->fileoff == 0)
++						mappedHeader = (struct MACH_HEADER_STRUCT*) (seg->vmaddr + slide);
++				}
++
++				if (seg->vmaddr + slide + seg->vmsize > lr->vm_addr_max)
++					lr->vm_addr_max = seg->vmaddr + slide + seg->vmsize;
++
++				if (strcmp(SEG_DATA, seg->segname) == 0)
++				{
++					// Look for section named __all_image_info for GDB integration
++					struct SECTION_STRUCT* sect = (struct SECTION_STRUCT*) (seg+1);
++					struct SECTION_STRUCT* end = (struct SECTION_STRUCT*) (&cmds[p + lc->cmdsize]);
++
++					while (sect < end)
++					{
++						if (strncmp(sect->sectname, "__all_image_info", 16) == 0)
++						{
++							lr->dyld_all_image_location = slide + sect->addr;
++							lr->dyld_all_image_size = sect->size;
++							break;
++						}
++						sect++;
++					}
++				}
++				break;
++			}
++			case LC_UNIXTHREAD:
++			{
++#ifdef GEN_64BIT
++#if defined(__x86_64__)
++				// x86_64: RIP at offset 18 uint64_t's from LC start
++				entryPoint = ((uint64_t*) lc)[18];
++#elif defined(__aarch64__)
++				// ARM64: pc at offset 34 uint64_t's from LC start
++				// LC header (16 bytes) + x[29] + fp + lr + sp + pc = index 2 + 32 = 34
++				entryPoint = ((uint64_t*) lc)[34];
++#else
++#error Unsupported 64-bit architecture
++#endif
++#endif
++#ifdef GEN_32BIT
++				entryPoint = ((uint32_t*) lc)[14];
++#endif
++				entryPoint += slide;
++				break;
++			}
++			case LC_LOAD_DYLINKER:
++			{
++				if (header.filetype != MH_EXECUTE)
++				{
++					// dylinker can't reference another dylinker
++					fprintf(stderr, "Dynamic linker can't reference another dynamic linker\n");
++					exit(1);
++				}
++
++				struct dylinker_command* dy = (struct dylinker_command*) lc;
++				char* path;
++				size_t length;
++				static char path_buffer[4096];
++
++				if (lr->root_path != NULL)
++				{
++					const size_t root_len = strlen(lr->root_path);
++					const size_t linker_len = dy->cmdsize - dy->name.offset;
++
++					length = linker_len + root_len;
++					if (length > sizeof(path_buffer) - 1) {
++						fprintf(stderr, "Dynamic loader path too long");
++						exit(1);
++					}
++					path = path_buffer;
++
++					// Concat root path and linker path
++					memcpy(path, lr->root_path, root_len);
++					memcpy(path + root_len, ((char*) dy) + dy->name.offset, linker_len);
++					path[length] = '\0';
++				}
++
++				if (path == NULL)
++				{
++					length = dy->cmdsize - dy->name.offset;
++					if (length > sizeof(path_buffer) - 1) {
++						fprintf(stderr, "Dynamic loader path too long");
++						exit(1);
++					}
++					path = path_buffer;
++
++					memcpy(path, ((char*) dy) + dy->name.offset, length);
++					path[length] = '\0';
++				}
++
++				if (path == NULL)
++				{
++					fprintf(stderr, "Failed to load dynamic linker for executable\n");
++					exit(1);
++				}
++
++				load(path, header.cputype, true, NULL, lr);
++
++				break;
++			}
++			case LC_MAIN:
++			{
++				struct entry_point_command* ee = (struct entry_point_command*) lc;
++				if (ee->stacksize > lr->stack_size)
++					lr->stack_size = ee->stacksize;
++				break;
++			}
++			case LC_UUID:
++			{
++				if (header.filetype == MH_EXECUTE)
++				{
++					struct uuid_command* ue = (struct uuid_command*) lc;
++					memcpy(lr->uuid, ue->uuid, sizeof(ue->uuid));
++				}
++				break;
++			}
++#ifdef GEN_64BIT
++			case LC_SYMTAB:
++			{
++				if (expect_dylinker)
++					symtab = (struct symtab_command*) lc;
++				break;
++			}
++#endif
++		}
++
++		p += lc->cmdsize;
++	}
++
++#ifdef GEN_64BIT
++	// arm-hello: the experimental TPIDRRO emulation's main-thread identity, before dyld runs
++	if (expect_dylinker && lr->tpidrro_emulation != NULL)
++		lr->dyld_main_thread = symtab != NULL ? dylinker_symbol(fd, fat_offset, symtab, "__main_thread", slide) : 0;
++#endif
++
++	if (header.filetype == MH_EXECUTE)
++		lr->mh = (uintptr_t) mappedHeader;
++	if (entryPoint && !lr->entry_point)
++		lr->entry_point = entryPoint;
++
++	if (tmp_map_base)
++		munmap(tmp_map_base, PAGE_ROUNDUP(sizeof(header) + header.sizeofcmds));
++}
++
++
++#undef FUNCTION_NAME
++#undef SEGMENT_STRUCT
++#undef SEGMENT_COMMAND
++#undef MACH_HEADER_STRUCT
++#undef SECTION_STRUCT
++#undef MAP_EXTRA
++
+diff --git a/src/startup/mldr/loader.h b/src/startup/mldr/loader.h
+new file mode 100644
+index 0000000..e8077b6
+--- /dev/null
++++ b/src/startup/mldr/loader.h
+@@ -0,0 +1,40 @@
++#ifndef _MLDR_LOADER_H_
++#define _MLDR_LOADER_H_
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++
++struct load_results {
++	unsigned long mh;
++	unsigned long entry_point;
++	unsigned long stack_size;
++	unsigned long dyld_all_image_location;
++	unsigned long dyld_all_image_size;
++	uint8_t uuid[16];
++
++	unsigned long vm_addr_max;
++	bool _32on64;
++	unsigned long base;
++	uint32_t bprefs[4];
++	char* root_path;
++	size_t root_path_length;
++	unsigned long stack_top;
++	char* socket_path;
++	int kernfd;
++	int lifetime_pipe;
++	// arm-hello: host profile from __mldr_host_profile, passed on in applep; NULL for the default
++	const char* host_profile;
++	// arm-hello: experimental mode from __mldr_tpidrro_emulation, passed on in applep; NULL when off
++	const char* tpidrro_emulation;
++	// arm-hello: with that mode, where host dyld's _main_thread (its libpthread's main thread
++	// structure) is mapped, from dyld's symbol table; 0 when not exactly one such symbol
++	unsigned long dyld_main_thread;
++
++	size_t argc;
++	size_t envc;
++	char** argv;
++	char** envp;
++};
++
++#endif // _MLDR_LOADER_H_
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+new file mode 100644
+index 0000000..fd72f5a
+--- /dev/null
++++ b/src/startup/mldr/mldr.c
+@@ -0,0 +1,1161 @@
++/*
++This file is part of Darling.
++
++Copyright (C) 2017 Lubos Dolezel
++
++Darling is free software: you can redistribute it and/or modify
++it under the terms of the GNU General Public License as published by
++the Free Software Foundation, either version 3 of the License, or
++(at your option) any later version.
++
++Darling is distributed in the hope that it will be useful,
++but WITHOUT ANY WARRANTY; without even the implied warranty of
++MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++GNU General Public License for more details.
++
++You should have received a copy of the GNU General Public License
++along with Darling.  If not, see <http://www.gnu.org/licenses/>.
++*/
++
++#include <sys/types.h>
++#include <sys/stat.h>
++#include <fcntl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++#include <stdio.h>
++#include <string.h>
++#include <errno.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include <stdbool.h>
++#include <mach-o/loader.h>
++#include <mach-o/fat.h>
++#include <dlfcn.h>
++#include <endian.h>
++#include "commpage.h"
++#include "loader.h"
++#include "elfcalls/threads.h"
++#include "elfcalls/tpidrro.h"
++#include <sys/resource.h>
++#include <sys/prctl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <darlingserver/rpc.h>
++#include <sys/ptrace.h>
++#include <pthread.h>
++#include <sys/utsname.h>
++
++#ifndef PAGE_SIZE
++#	define PAGE_SIZE	4096
++#endif
++#define PAGE_ALIGN(x) (x & ~(PAGE_SIZE-1))
++
++static const char* dyld_path = INSTALL_PREFIX "/libexec/usr/lib/dyld";
++// arm-hello: directory named by __mldr_vchroot, registered as this process's vchroot before dyld is loaded
++static char vchroot_dir[4096];
++// arm-hello: the only value __mldr_host_profile accepts. mldr passes it on in applep as
++// "darling_host_profile=experimental-darwin23"; libsystem_kernel then answers kern.osrelease with
++// 23.0.0 instead of EMULATED_RELEASE. Opt-in and experimental: nothing of Darwin 23 is implemented.
++// Without the variable applep carries no entry and the process keeps the default identity. The
++// variable is not passed down, so a program this process execs gets the default again.
++#define EXPERIMENTAL_DARWIN23_PROFILE "experimental-darwin23"
++// arm-hello: the only value __mldr_tpidrro_emulation accepts. mldr passes it on in applep as
++// "darling_tpidrro_emulation=experimental-tpidrro-fault-emulation", and libsystem_kernel then
++// emulates TPIDRRO_EL0 at three pinned instruction sites of the iOS 26.5 simulator runtime
++// (xnu_syscall/machdep/impl/tpidrro_emulation.c). Off without the variable; not passed down.
++#define EXPERIMENTAL_TPIDRRO_EMULATION "experimental-tpidrro-fault-emulation"
++
++struct sockaddr_un __dserver_socket_address_data = {
++	.sun_family = AF_UNIX,
++	.sun_path = "\0",
++};
++
++int __dserver_main_thread_socket_fd = -1;
++int __dserver_process_lifetime_pipe_fd = -1;
++
++// The idea of mldr is to load dyld_path into memory and set up the stack
++// as described in dyldStartup.S.
++// After that, we pass control over to dyld.
++//
++// Additionally, mldr providers access to native platforms libdl.so APIs (ELF loader).
++
++#if defined(__x86_64__) || defined(__aarch64__)
++static void load64(int fd, bool expect_dylinker, struct load_results* lr);
++#endif
++#ifdef __x86_64__
++static void reexec32(char** argv);
++#endif
++static void load32(int fd, bool expect_dylinker, struct load_results* lr);
++static void load_fat(int fd, cpu_type_t cpu, bool expect_dylinker, char** argv, struct load_results* lr);
++static void load(const char* path, cpu_type_t cpu, bool expect_dylinker, char** argv, struct load_results* lr);
++static int native_prot(int prot);
++static void setup_space(struct load_results* lr, bool is_64_bit);
++static void process_special_env(struct load_results* lr);
++static void start_thread(struct load_results* lr);
++static bool is_kernel_at_least(int major, int minor);
++static void* compatible_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
++#if defined(__x86_64__) || defined(__aarch64__)
++static void setup_stack64(const char* filepath, struct load_results* lr);
++static unsigned long dylinker_symbol(int fd, uint32_t fat_offset, const struct symtab_command* symtab,
++		const char* name, uintptr_t slide);
++#endif
++static void setup_stack32(const char* filepath, struct load_results* lr);
++
++// this is called when argv[0] specifies an interpreter and we need to "unexpand" it (i.e. convert it from a Linux path to a vchrooted path)
++static void vchroot_unexpand_interpreter(struct load_results* lr);
++
++// UUID of the main executable
++uint8_t exe_uuid[16];
++
++// globally visible for debugging/core-dumping purposes
++// however, this should not be relied on; a pointer to this should passed around to whoever needs the load_results structure
++__attribute__((used))
++struct load_results mldr_load_results = {0};
++
++static uint32_t stack_size = 0;
++
++static const char* const skip_env_vars[] = {
++	"__mldr_bprefs=",
++	"__mldr_sockpath=",
++	"__mldr_lifetime_pipe",
++};
++
++void* __mldr_main_stack_top = NULL;
++
++static int kernel_major = -1;
++static int kernel_minor = -1;
++
++int main(int argc, char** argv, char** envp)
++{
++	void** sp;
++	int pushCount = 0;
++	char *filename, *p = NULL;
++	size_t arg_strings_total_size_after = 0;
++	size_t orig_argv0_len = 0;
++	const char* orig_argv1 = NULL;
++
++	mldr_load_results.kernfd = -1;
++	mldr_load_results.argc = argc;
++	mldr_load_results.argv = argv;
++
++	while (envp[mldr_load_results.envc] != NULL) {
++		++mldr_load_results.envc;
++	}
++	mldr_load_results.envp = envp;
++
++	// sys_execve() passes the original file path appended to the mldr path in argv[0].
++	if (argc > 0)
++		p = strchr(argv[0], '!');
++
++	if (argc <= 1)
++	{
++		if (p == NULL) {
++			fprintf(stderr, "mldr is part of Darling. It is not to be executed directly.\n");
++			return 1;
++		}
++		else
++		{
++			fprintf(stderr, "mldr: warning: Executing with no argv[0]. Continuing anyway, but this is probably a bug.\n");
++		}
++	}
++
++	if (p != NULL)
++	{
++		filename = (char*) __builtin_alloca(strlen(argv[0])+1);
++		strcpy(filename, p + 1);
++	}
++	else
++	{
++		filename = (char*) __builtin_alloca(strlen(argv[1])+1);
++		strcpy(filename, argv[1]);
++	}
++
++	// allow any process to ptrace us
++	// the only process we really care about being able to do this is the server,
++	// but we can't just use the server's PID, since it lies outside our PID namespace.
++	prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);
++
++	process_special_env(&mldr_load_results);
++
++#ifdef __i386__
++	load(filename, CPU_TYPE_X86, false, argv, &mldr_load_results); // accept i386 only
++#else
++	load(filename, 0, false, argv, &mldr_load_results);
++#endif
++
++	// this was previously necessary when we were loading the binary from the LKM
++	// (presumably because the break was detected incorrectly)
++	// but this shouldn't be necessary for loading Mach-O's from userspace (the heap space should already be set up properly).
++	// see https://github.com/darlinghq/darling/issues/469 for the issue this originally fixed in the LKM
++#if 0
++	if (prctl(PR_SET_MM, PR_SET_MM_BRK, PAGE_ALIGN(mldr_load_results.vm_addr_max), 0, 0) < 0) {
++		fprintf(stderr, "Failed to set BRK value\n");
++		return 1;
++	}
++
++	if (prctl(PR_SET_MM, PR_SET_MM_START_BRK, PAGE_ALIGN(mldr_load_results.vm_addr_max), 0, 0) < 0) {
++		fprintf(stderr, "Failed to set BRK start\n");
++		return 1;
++	}
++#endif
++
++	// adjust argv (remove mldr's argv[0])
++	// NOTE: this code assumes that the current argv array points to contiguous strings.
++	//       this is not necessarily true, although AFAIK this is always true on Linux.
++	// also note: we do it this way (moving the string contents in addition to the pointers)
++	//            so that Linux sees our modified argv array without having to use PR_SET_MM_ARG_START
++	//            and PR_SET_MM_ARG_END (since those require CAP_SYS_RESOURCE)
++
++	--mldr_load_results.argc;
++
++	orig_argv0_len = strlen(mldr_load_results.argv[0]) + 1;
++	orig_argv1 = mldr_load_results.argv[1];
++
++	for (size_t i = 0; i < mldr_load_results.argc; ++i) {
++		mldr_load_results.argv[i] = mldr_load_results.argv[0] + arg_strings_total_size_after;
++		arg_strings_total_size_after += strlen(mldr_load_results.argv[i + 1]) + 1;
++	}
++	mldr_load_results.argv[mldr_load_results.argc] = NULL;
++
++	memmove(mldr_load_results.argv[0], orig_argv1, arg_strings_total_size_after);
++	memset(mldr_load_results.argv[0] + arg_strings_total_size_after, 0, orig_argv0_len);
++
++	if (p == NULL) {
++		vchroot_unexpand_interpreter(&mldr_load_results);
++	}
++
++	// adjust envp (remove special mldr variables)
++	// NOTE: same as for argv; here we assume the envp strings are contiguous
++	for (size_t i = 0; i < mldr_load_results.envc; ++i) {
++		if (!mldr_load_results.envp[i]) {
++			mldr_load_results.envc = i;
++			break;
++		}
++
++		size_t len = strlen(mldr_load_results.envp[i]) + 1;
++
++		#define ENV_VAR_MATCHES(_name) \
++			(len > sizeof(_name) - 1 && strncmp(mldr_load_results.envp[i], _name, sizeof(_name) - 1) == 0)
++
++		// Don't pass these special env vars down to userland
++		if (
++			ENV_VAR_MATCHES("__mldr_bprefs=")   ||
++			ENV_VAR_MATCHES("__mldr_sockpath=") ||
++			ENV_VAR_MATCHES("__mldr_vchroot=") ||
++			ENV_VAR_MATCHES("__mldr_host_profile=") ||
++			ENV_VAR_MATCHES("__mldr_tpidrro_emulation=")
++		) {
++			size_t len_after = 0;
++			const char* orig_envp_i_plus_one = mldr_load_results.envp[i + 1];
++
++			--mldr_load_results.envc;
++
++			for (size_t j = i; j < mldr_load_results.envc; ++j) {
++				mldr_load_results.envp[j] = mldr_load_results.envp[i] + len_after;
++				len_after += strlen(mldr_load_results.envp[j + 1]) + 1;
++			}
++			mldr_load_results.envp[mldr_load_results.envc] = NULL;
++
++			memmove(mldr_load_results.envp[i], orig_envp_i_plus_one, len_after);
++			memset(mldr_load_results.envp[i] + len_after, 0, len);
++
++			// we have to check this index again because it now points to a different string
++			--i;
++			continue;
++		}
++		// If we were passed __mldr_DYLD_ROOT_PATH, it is a special case of DYLD_ROOT_PATH needing to be set,
++		// so we remove the prefix, so dyld reads it as DYLD_ROOT_PATH
++		else if (ENV_VAR_MATCHES("__mldr_DYLD_ROOT_PATH=")) {
++			const char* env_p = mldr_load_results.envp[i];
++			env_p += (sizeof("__mldr_") - 1);
++			size_t len_remaining = strlen(env_p) + 1;
++			memmove(mldr_load_results.envp[i], env_p, len_remaining);
++		}
++	}
++
++	if (mldr_load_results._32on64)
++		setup_stack32(filename, &mldr_load_results);
++	else
++#if defined(__x86_64__) || defined(__aarch64__)
++		setup_stack64(filename, &mldr_load_results);
++#else
++		abort();
++#endif
++
++	int status = dserver_rpc_set_dyld_info(mldr_load_results.dyld_all_image_location, mldr_load_results.dyld_all_image_size);
++	if (status < 0) {
++		fprintf(stderr, "Failed to tell darlingserver about our dyld info\n");
++		exit(1);
++	}
++
++	if (dserver_rpc_set_executable_path(filename, strlen(filename)) < 0) {
++		fprintf(stderr, "Failed to tell darlingserver about our executable path\n");
++		exit(1);
++	}
++
++	__mldr_main_stack_top = (void*)mldr_load_results.stack_top;
++
++	// arm-hello: the main thread's Darwin thread is host dyld's _main_thread. dyld's libpthread
++	// makes it the first TSD base (_pthread_set_self_dyld) and libSystem's libpthread adopts it
++	// (__pthread_init: "libpthread.a in dyld owns the main thread structure itself").
++	if (mldr_load_results.tpidrro_emulation != NULL)
++	{
++		// arm-hello: where the pinned runtime images are authenticated from (elfcalls/tpidrro.c)
++		tpidrro_set_runtime_root(getenv("DYLD_ROOT_PATH"));
++
++		if (mldr_load_results.dyld_main_thread != 0)
++			__darling_thread_establish_main((void*) mldr_load_results.dyld_main_thread);
++		else
++			fprintf(stderr, "darling: tpidrro-emulation: host dyld has no single __main_thread symbol; "
++				"the main thread has no established Darwin thread\n");
++	}
++
++	start_thread(&mldr_load_results);
++
++	__builtin_unreachable();
++}
++
++void load(const char* path, cpu_type_t forced_arch, bool expect_dylinker, char** argv, struct load_results* lr)
++{
++	int fd;
++	uint32_t magic;
++
++	fd = open(path, O_RDONLY);
++	if (fd == -1)
++	{
++		fprintf(stderr, "Cannot open %s: %s\n", path, strerror(errno));
++		exit(1);
++	}
++
++	// We need to read argv[1] and detect whether it's a 32 or 64-bit application.
++	// Then load the appropriate version of dyld from the fat file.
++	// In case the to-be-executed executable contains both, we prefer the 64-bit version,
++	// unless a special property has been passed to sys_posix_spawn() to force the 32-bit
++	// version. See posix_spawnattr_setbinpref_np().
++
++	if (read(fd, &magic, sizeof(magic)) != sizeof(magic))
++	{
++		fprintf(stderr, "Cannot read the file header of %s.\n", path);
++		exit(1);
++	}
++
++	if (magic == MH_MAGIC_64 || magic == MH_CIGAM_64)
++	{
++#if defined(__x86_64__) || defined(__aarch64__)
++		lseek(fd, 0, SEEK_SET);
++		load64(fd, expect_dylinker, lr);
++#else
++		abort();
++#endif
++	}
++	else if (magic == MH_MAGIC || magic == MH_CIGAM)
++	{
++#if !__x86_64__
++		lseek(fd, 0, SEEK_SET);
++		load32(fd, expect_dylinker, lr);
++#else
++		// Re-run self as mldr32
++		reexec32(argv);
++#endif
++	}
++	else if (magic == FAT_MAGIC || magic == FAT_CIGAM)
++	{
++		lseek(fd, 0, SEEK_SET);
++		load_fat(fd, forced_arch, expect_dylinker, argv, lr);
++	}
++	else
++	{
++		fprintf(stderr, "Unknown file format: %s.\n", path);
++		exit(1);
++	}
++
++	close(fd);
++}
++
++static void load_fat(int fd, cpu_type_t forced_arch, bool expect_dylinker, char** argv, struct load_results* lr) {
++	struct fat_header fhdr;
++	struct fat_arch best_arch = {0};
++	int bpref_index = -1;
++
++	best_arch.cputype = CPU_TYPE_ANY;
++
++	if (read(fd, &fhdr, sizeof(fhdr)) != sizeof(fhdr))
++	{
++		fprintf(stderr, "Cannot read fat file header.\n");
++		exit(1);
++	}
++
++	const bool swap = fhdr.magic == FAT_CIGAM;
++
++#define SWAP32(x) x = __bswap_32(x)
++
++	if (swap)
++		SWAP32(fhdr.nfat_arch);
++
++	uint32_t i;
++	for (i = 0; i < fhdr.nfat_arch; i++)
++	{
++		struct fat_arch arch;
++
++		if (read(fd, &arch, sizeof(arch)) != sizeof(arch))
++		{
++			fprintf(stderr, "Cannot read fat_arch header.\n");
++			exit(1);
++		}
++
++		if (swap)
++		{
++			SWAP32(arch.cputype);
++			SWAP32(arch.cpusubtype);
++			SWAP32(arch.offset);
++			SWAP32(arch.size);
++			SWAP32(arch.align);
++		}
++
++		if (!forced_arch)
++		{
++			int j;
++			for (j = 0; j < 4; j++)
++			{
++				if (lr->bprefs[j] && arch.cputype == lr->bprefs[j])
++				{
++					if (bpref_index == -1 || bpref_index > j)
++					{
++						best_arch = arch;
++						bpref_index = j;
++						break;
++					}
++				}
++			}
++
++			if (bpref_index == -1)
++			{
++#if defined(__x86_64__)
++				if (arch.cputype == CPU_TYPE_X86_64)
++					best_arch = arch;
++				else if (best_arch.cputype == CPU_TYPE_ANY && arch.cputype == CPU_TYPE_X86)
++					best_arch = arch;
++#elif defined(__i386__)
++				if (arch.cputype == CPU_TYPE_X86)
++					best_arch = arch;
++#elif defined(__aarch64__)
++				if (arch.cputype == CPU_TYPE_ARM64)
++					best_arch = arch;
++				else if (best_arch.cputype == CPU_TYPE_ANY && arch.cputype == CPU_TYPE_ARM)
++					best_arch = arch;
++#else
++	#error Unsupported CPU architecture
++#endif
++			}
++		}
++		else
++		{
++			if (arch.cputype == forced_arch)
++				best_arch = arch;
++		}
++	}
++
++	if (best_arch.cputype == CPU_TYPE_ANY)
++	{
++		fprintf(stderr, "No supported architecture found in fat binary.\n");
++		exit(1);
++	}
++
++	if (lseek(fd, best_arch.offset, SEEK_SET) == -1)
++	{
++		fprintf(stderr, "Cannot seek to selected arch in fat binary.\n");
++		exit(1);
++	}
++
++	if (best_arch.cputype & CPU_ARCH_ABI64) {
++#if defined(__x86_64__) || defined(__aarch64__)
++		load64(fd, expect_dylinker, lr);
++#else
++		abort();
++#endif
++	} else {
++#if !__x86_64__
++		load32(fd, expect_dylinker, lr);
++#else
++		// Re-run self as mldr32
++		reexec32(argv);
++#endif
++	}
++};
++
++#if defined(__x86_64__) || defined(__aarch64__)
++#define GEN_64BIT
++#include "loader.c"
++#include "stack.c"
++#undef GEN_64BIT
++#endif
++
++#define GEN_32BIT
++#include "loader.c"
++#include "stack.c"
++#undef GEN_32BIT
++
++#if defined(__x86_64__) || defined(__aarch64__)
++// arm-hello: where one symbol of the dynamic linker being loaded is mapped, from the linker's own
++// symbol table (nlist_64 entries and string table read from the file); 0 unless exactly one
++// defined, non-debugging symbol has that name
++static unsigned long dylinker_symbol(int fd, uint32_t fat_offset, const struct symtab_command* symtab,
++		const char* name, uintptr_t slide)
++{
++	struct nlist_64_entry
++	{
++		uint32_t n_strx;
++		uint8_t n_type;
++		uint8_t n_sect;
++		uint16_t n_desc;
++		uint64_t n_value;
++	};
++	enum { NLIST_N_STAB = 0xe0, NLIST_N_TYPE = 0x0e, NLIST_N_SECT = 0x0e };
++
++	const size_t name_size = strlen(name) + 1;
++	struct nlist_64_entry* symbols = malloc((size_t) symtab->nsyms * sizeof(*symbols));
++	char* strings = malloc(symtab->strsize);
++	unsigned long found = 0;
++	int matches = 0;
++
++	if (symbols == NULL || strings == NULL
++			|| pread(fd, symbols, (size_t) symtab->nsyms * sizeof(*symbols), fat_offset + symtab->symoff)
++				!= (ssize_t) ((size_t) symtab->nsyms * sizeof(*symbols))
++			|| pread(fd, strings, symtab->strsize, fat_offset + symtab->stroff) != (ssize_t) symtab->strsize)
++		goto out;
++
++	for (uint32_t i = 0; i < symtab->nsyms; i++)
++	{
++		const struct nlist_64_entry* s = &symbols[i];
++
++		if ((s->n_type & NLIST_N_STAB) != 0 || (s->n_type & NLIST_N_TYPE) != NLIST_N_SECT)
++			continue;
++		if (s->n_strx >= symtab->strsize || symtab->strsize - s->n_strx < name_size
++				|| memcmp(strings + s->n_strx, name, name_size) != 0)
++			continue;
++		found = s->n_value + slide;
++		matches++;
++	}
++
++out:
++	free(symbols);
++	free(strings);
++	return matches == 1 ? found : 0;
++}
++#endif
++
++int native_prot(int prot)
++{
++	int protOut = 0;
++
++	if (prot & VM_PROT_READ)
++		protOut |= PROT_READ;
++	if (prot & VM_PROT_WRITE)
++		protOut |= PROT_WRITE;
++	if (prot & VM_PROT_EXECUTE)
++		protOut |= PROT_EXEC;
++
++	return protOut;
++}
++
++static void reexec32(char** argv)
++{
++	char selfpath[1024];
++	ssize_t len;
++
++	len = readlink("/proc/self/exe", selfpath, sizeof(selfpath)-3);
++	if (len == -1)
++	{
++		perror("Cannot readlink /proc/self/exe");
++		abort();
++	}
++
++	selfpath[len] = '\0';
++	strcat(selfpath, "32");
++
++	execv(selfpath, argv);
++
++	perror("Cannot re-execute as 32-bit process");
++	abort();
++}
++
++// Given that there's no proper way of passing special parameters to the binary loader
++// via execve(), we must do this via env variables
++static void process_special_env(struct load_results* lr) {
++	const char* str;
++	static char root_path[4096];
++
++	lr->bprefs[0] = lr->bprefs[1] = lr->bprefs[2] = lr->bprefs[3] = 0;
++	str = getenv("__mldr_bprefs");
++
++	if (str != NULL) {
++		sscanf(str, "%x,%x,%x,%x", &lr->bprefs[0], &lr->bprefs[1], &lr->bprefs[2], &lr->bprefs[3]);
++	}
++
++	str = getenv("__mldr_sockpath");
++
++	if (str != NULL) {
++		if (strlen(str) > sizeof(__dserver_socket_address_data.sun_path) - 1) {
++			fprintf(stderr, "darlingserver socket path is too long\n");
++			exit(1);
++		}
++		strncpy(__dserver_socket_address_data.sun_path, str, sizeof(__dserver_socket_address_data.sun_path) - 1);
++		__dserver_socket_address_data.sun_path[sizeof(__dserver_socket_address_data.sun_path) - 1] = '\0';
++
++		lr->socket_path = __dserver_socket_address_data.sun_path;
++	}
++
++	lr->lifetime_pipe = -1;
++	str = getenv("__mldr_lifetime_pipe");
++
++	if (str != NULL) {
++		sscanf(str, "%i", &lr->lifetime_pipe);
++	}
++
++	str = getenv("__mldr_vchroot");
++
++	if (str != NULL) {
++		if (strlen(str) > sizeof(vchroot_dir) - 1) {
++			fprintf(stderr, "vchroot directory path is too long\n");
++			exit(1);
++		}
++		strcpy(vchroot_dir, str);
++	}
++
++	str = getenv("__mldr_host_profile");
++
++	if (str != NULL) {
++		if (strcmp(str, EXPERIMENTAL_DARWIN23_PROFILE) != 0) {
++			fprintf(stderr, "Unknown host profile '%s'; the only one is " EXPERIMENTAL_DARWIN23_PROFILE "\n", str);
++			exit(1);
++		}
++		lr->host_profile = EXPERIMENTAL_DARWIN23_PROFILE;
++	}
++
++	str = getenv("__mldr_tpidrro_emulation");
++
++	if (str != NULL) {
++		if (strcmp(str, EXPERIMENTAL_TPIDRRO_EMULATION) != 0) {
++			fprintf(stderr, "Unknown TPIDRRO emulation mode '%s'; the only one is " EXPERIMENTAL_TPIDRRO_EMULATION "\n", str);
++			exit(1);
++		}
++		lr->tpidrro_emulation = EXPERIMENTAL_TPIDRRO_EMULATION;
++	}
++
++	str = getenv("__mldr_DYLD_ROOT_PATH");
++
++	if (str != NULL && lr->root_path == NULL) {
++		strncpy(root_path, str, sizeof(root_path) - 1);
++		root_path[sizeof(root_path) - 1] = '\0';
++		lr->root_path = root_path;
++		lr->root_path_length = strlen(lr->root_path);
++	}
++};
++
++static void unset_special_env() {
++	unsetenv("__mldr_bprefs");
++	unsetenv("__mldr_sockpath");
++	unsetenv("__mldr_lifetime_pipe");
++	unsetenv("__mldr_vchroot");
++	unsetenv("__mldr_host_profile");
++	unsetenv("__mldr_tpidrro_emulation");
++};
++
++typedef struct socket_bitmap {
++	pthread_mutex_t mutex;
++	/**
++	 * This is always next lowest available index.
++	 * If this is equal to #bit_length, then the bitmap is full.
++	 */
++	size_t next_index;
++	uint8_t* bits;
++	size_t bit_length;
++	int highest;
++} socket_bitmap_t;
++
++static socket_bitmap_t socket_bitmap = {
++	.mutex = PTHREAD_MUTEX_INITIALIZER,
++	.next_index = 0,
++	.bits = NULL,
++	.bit_length = 0,
++	.highest = -1,
++};
++
++static int socket_bitmap_get(socket_bitmap_t* bitmap) {
++	int fd = -1;
++	bool updated = false;
++
++	pthread_mutex_lock(&bitmap->mutex);
++
++	if (bitmap->highest == -1) {
++		// we need to initialize this bitmap
++		struct rlimit limit;
++
++		if (getrlimit(RLIMIT_NOFILE, &limit) < 0) {
++			goto out;
++		}
++
++		if (limit.rlim_cur == RLIM_INFINITY) {
++			// just default to 1024
++			limit.rlim_cur = 1024;
++		}
++
++		bitmap->highest = limit.rlim_cur - 1;
++	}
++
++	if (bitmap->next_index >= bitmap->bit_length) {
++		// we need to grow the bitmap
++
++		if ((bitmap->bit_length % 8) == 0) {
++			// we need to allocate an additional byte
++
++			void* ptr = realloc(bitmap->bits, (bitmap->bit_length / 8) + 1);
++			if (!ptr) {
++				goto out;
++			}
++
++			bitmap->bits = ptr;
++
++			bitmap->bits[bitmap->bit_length / 8] = 0;
++		} else {
++			// we just need to increment the bit length
++		}
++
++		++bitmap->bit_length;
++	}
++
++	fd = bitmap->highest - bitmap->next_index;
++
++	bitmap->bits[bitmap->next_index / 8] |= 1 << (bitmap->next_index % 8);
++
++	// update the next available index
++	for (size_t i = bitmap->next_index + 1; i < bitmap->bit_length; ++i) {
++		size_t byte = i / 8;
++		uint8_t bit = i % 8;
++
++		if (bit == 0) {
++			// check the entire byte at once so we can avoid unnecessary iteration
++			if (bitmap->bits[byte] == 0xff) {
++				// this byte is full, skip it
++				i += 7;
++				continue;
++			}
++		}
++
++		if ((bitmap->bits[byte] & (1 << bit)) == 0) {
++			// this index is unused
++			bitmap->next_index = i;
++			updated = true;
++			break;
++		}
++	}
++
++	if (!updated) {
++		// all of our entries are currently in-use
++		bitmap->next_index = bitmap->bit_length;
++	}
++
++out:
++	pthread_mutex_unlock(&bitmap->mutex);
++
++	return fd;
++};
++
++static void socket_bitmap_put(socket_bitmap_t* bitmap, int socket) {
++	size_t index;
++
++	pthread_mutex_lock(&bitmap->mutex);
++
++	index = bitmap->highest - socket;
++
++	bitmap->bits[index / 8] &= ~(1 << (index % 8));
++
++	if (index < bitmap->next_index) {
++		bitmap->next_index = index;
++	}
++
++	if (index == bitmap->bit_length - 1) {
++		// we can shrink the bitmap
++		size_t old_byte_size = (bitmap->bit_length + 7) / 8;
++		size_t new_byte_size = old_byte_size;
++
++		while (bitmap->bit_length > 0) {
++			size_t index = bitmap->bit_length - 1;
++
++			if ((bitmap->bit_length % 8) == 0) {
++				// check the entire byte at once to avoid unnecessary iteration
++				if (bitmap->bits[(bitmap->bit_length / 8) - 1] == 0) {
++					// remove this entire byte
++					bitmap->bit_length -= 8;
++					continue;
++				}
++			}
++
++			if ((bitmap->bits[index / 8] & (1 << (index % 8))) == 0) {
++				// this bit is in-use, so we can't shrink any further
++				break;
++			}
++
++			--bitmap->bit_length;
++		}
++
++		new_byte_size = (bitmap->bit_length + 7) / 8;
++
++		if (old_byte_size != new_byte_size) {
++			// we can free one or more bytes from the bitmap
++			void* ptr = realloc(bitmap->bits, new_byte_size);
++			if (!ptr) {
++				goto out;
++			}
++
++			bitmap->bits = ptr;
++		}
++	}
++
++out:
++	pthread_mutex_unlock(&bitmap->mutex);
++};
++
++int __mldr_create_rpc_socket(void) {
++	int pre_fd = -1;
++	int fd = -1;
++
++	pre_fd = socket(AF_UNIX, SOCK_DGRAM, 0);
++	if (pre_fd < 0) {
++		goto err_out;
++	}
++
++	fd = socket_bitmap_get(&socket_bitmap);
++	if (fd < 0) {
++		goto err_out;
++	}
++
++	if (dup2(pre_fd, fd) < 0) {
++		// we have to put it away ourselves here because `fd` is not yet valid, so we can't close() it in the error handler
++		socket_bitmap_put(&socket_bitmap, fd);
++		fd = -1;
++		goto err_out;
++	}
++
++	close(pre_fd);
++	pre_fd = -1;
++
++	// `fd` now contains the socket with the desired FD number returned by `socket_bitmap_get`
++
++	int fd_flags = fcntl(fd, F_GETFD);
++	if (fd_flags < 0) {
++		goto err_out;
++	}
++	if (fcntl(fd, F_SETFD, fd_flags | FD_CLOEXEC) < 0) {
++		goto err_out;
++	}
++
++	sa_family_t family = AF_UNIX;
++	if (bind(fd, (const struct sockaddr*)&family, sizeof(family)) < 0) {
++		goto err_out;
++	}
++
++out:
++	return fd;
++
++err_out:
++	if (fd >= 0) {
++		socket_bitmap_put(&socket_bitmap, fd);
++		close(fd);
++	}
++
++	if (pre_fd >= 0) {
++		close(pre_fd);
++	}
++
++	return -1;
++};
++
++void __mldr_close_rpc_socket(int socket) {
++	close(socket);
++	socket_bitmap_put(&socket_bitmap, socket);
++};
++
++int __mldr_create_process_lifetime_pipe(int* fds) {
++	// These pipes are not required for Linux 5.3 or newer,
++	// we already have pidfd_open.
++	if (is_kernel_at_least(5, 3)) {
++		fds[0] = fds[1] = -1;
++		return 0;
++	}
++
++	int pre_fds[2];
++	if (pipe(pre_fds) == -1) {
++		goto err_out;
++	}
++
++	for (int i = 0; i < 2; ++i) {
++		fds[i] = socket_bitmap_get(&socket_bitmap);
++		if (fds[i] < 0) {
++			goto err_out;
++		}
++
++		if (dup2(pre_fds[i], fds[i]) < 0) {
++			socket_bitmap_put(&socket_bitmap, fds[i]);
++			fds[i] = -1;
++			goto err_out;
++		}
++
++		close(pre_fds[i]);
++		pre_fds[i] = -1;
++	}
++
++	return 0;
++
++err_out:
++	for (int i = 0; i < 2; ++i) {
++		if (fds[i] >= 0) {
++			socket_bitmap_put(&socket_bitmap, fds[i]);
++			close(fds[i]);
++		}
++
++		if (pre_fds[i] >= 0) {
++			close(pre_fds[i]);
++		}
++	}
++
++	return -1;
++}
++
++void __mldr_close_process_lifetime_pipe(int fd) {
++	if (fd != -1) {
++		close(fd);
++		socket_bitmap_put(&socket_bitmap, fd);
++	}
++}
++
++static void setup_space(struct load_results* lr, bool is_64_bit) {
++	commpage_setup(is_64_bit);
++
++	// Using the default stack top would cause the stack to be placed just above the commpage
++	// and would collide with it eventually.
++	// Instead, we manually allocate a new stack below the commpage.
++#if __x86_64__ || __aarch64__
++	lr->stack_top = commpage_address(true);
++#elif __i386__
++	lr->stack_top = commpage_address(false);
++#else
++	#error Unsupported architecture
++#endif
++
++	struct rlimit limit;
++	getrlimit(RLIMIT_STACK, &limit);
++	// allocate a few pages 16 pages if it's less than the limit; otherwise, allocate the limit
++	unsigned long size = PAGE_SIZE * 16;
++	if (limit.rlim_cur != RLIM_INFINITY && limit.rlim_cur < size) {
++		size = limit.rlim_cur;
++	}
++
++	if (compatible_mmap((void*)(lr->stack_top - size), size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE | MAP_GROWSDOWN, -1, 0) == MAP_FAILED) {
++		fprintf(stderr, "Failed to allocate stack of %lu bytes: %d (%s)\n", size, errno, strerror(errno));
++		exit(1);
++	}
++
++	unset_special_env();
++
++	lr->kernfd = __mldr_create_rpc_socket();
++	if (lr->kernfd < 0) {
++		fprintf(stderr, "Failed to create socket\n");
++		exit(1);
++	}
++
++	__dserver_main_thread_socket_fd = lr->kernfd;
++
++	int lifetime_pipe[2];
++
++	// this process is created using exec from another Darling process.
++	// darlingserver should already have the read pipe, so we don't need
++	// to check that in.
++	if (lr->lifetime_pipe != -1) {
++		lifetime_pipe[1] = socket_bitmap_get(&socket_bitmap);
++
++		if (lr->lifetime_pipe != lifetime_pipe[1]) {
++			// move the existing pipe to a higher fd number, and invalidate
++			// the old fd to prevent interfering with fds provided by
++			// socket_bitmap_get
++			if (dup2(lr->lifetime_pipe, lifetime_pipe[1]) == -1) {
++				fprintf(stderr, "Failed to dup process lifetime pipe: %d (%s)\n", errno, strerror(errno));
++				exit(1);
++			}
++			close(lr->lifetime_pipe);
++		}
++
++		lifetime_pipe[0] = -1;
++	} else {
++		if (__mldr_create_process_lifetime_pipe(lifetime_pipe) == -1) {
++			fprintf(stderr, "Failed to create process lifetime pipe: %d (%s)\n", errno, strerror(errno));
++			exit(1);
++		}
++	}
++
++	lr->lifetime_pipe = lifetime_pipe[1];
++
++	// store the write end of the pipe; the read end is sent to darlingserver.
++	__dserver_process_lifetime_pipe_fd = lifetime_pipe[1];
++
++	int dummy_stack_variable;
++	if (dserver_rpc_checkin(false, &dummy_stack_variable, lifetime_pipe[0]) < 0) {
++		fprintf(stderr, "Failed to checkin with darlingserver\n");
++		exit(1);
++	}
++
++	// keep our write end while closing the unused read end.
++	__mldr_close_process_lifetime_pipe(lifetime_pipe[0]);
++
++	// arm-hello: a process that an unprivileged single-session server did not spawn from another
++	// Darling process has no parent to inherit a vchroot from, and the core build has no vchroot
++	// helper (src/vchroot/vchroot.c), which is how upstream gives launchd its root. Do what that
++	// helper does, before dyld is loaded: open the directory, make it the working directory and
++	// register it with the server.
++	if (vchroot_dir[0] != '\0') {
++		int dfd = open(vchroot_dir, O_RDONLY | O_DIRECTORY);
++		if (dfd < 0) {
++			fprintf(stderr, "Cannot open vchroot directory %s: %s\n", vchroot_dir, strerror(errno));
++			exit(1);
++		}
++		if (fchdir(dfd) < 0) {
++			fprintf(stderr, "Cannot enter vchroot directory %s: %s\n", vchroot_dir, strerror(errno));
++			exit(1);
++		}
++		int code = dserver_rpc_vchroot(dfd);
++		if (code < 0) {
++			fprintf(stderr, "darlingserver refused vchroot %s: %d\n", vchroot_dir, code);
++			exit(1);
++		}
++		close(dfd);
++	}
++
++	if (!lr->root_path) {
++		static char vchroot_buffer[4096];
++		uint64_t vchroot_path_length = 0;
++
++		int code = dserver_rpc_vchroot_path(vchroot_buffer, sizeof(vchroot_buffer), &vchroot_path_length);
++		if (code < 0) {
++			fprintf(stderr, "Failed to retrieve vchroot path from darlingserver: %d\n", code);
++			exit(1);
++		}
++
++		if (vchroot_path_length >= sizeof(vchroot_buffer)) {
++			fprintf(stderr, "Vchroot path is too large for buffer\n");
++			exit(1);
++		} else if (vchroot_path_length > 0) {
++			lr->root_path = vchroot_buffer;
++			lr->root_path_length = vchroot_path_length;
++		}
++	}
++};
++
++static void start_thread(struct load_results* lr) {
++#ifdef __x86_64__
++	__asm__ volatile(
++		"mov %1, %%rsp\n"
++		"jmpq *%0"
++		::
++		"m"(lr->entry_point),
++		"r"(lr->stack_top)
++		:
++	);
++#elif defined(__i386__)
++	__asm__ volatile(
++		"mov %1, %%esp\n"
++		"jmp *%0"
++		::
++		"m"(lr->entry_point),
++		"r"(lr->stack_top)
++		:
++	);
++#elif defined(__aarch64__)
++	__asm__ volatile(
++		"mov sp, %1\n"
++		"br %0"
++		::
++		"r"(lr->entry_point),
++		"r"(lr->stack_top)
++		:
++	);
++#elif defined(__arm__)
++	__asm__ volatile(
++		"mov sp, %1\n"
++		"bx %0"
++		::
++		"r"(lr->entry_point),
++		"r"(lr->stack_top)
++		:
++	);
++#else
++#       error Unsupported platform!
++#endif
++};
++
++static bool is_kernel_at_least(int major, int minor) {
++	if (kernel_major == -1) {
++		struct utsname uname_info;
++		if (uname(&uname_info) == -1) {
++			return false;
++		}
++		kernel_major = 0;
++		kernel_minor = 0;
++		size_t pos = 0;
++		while (uname_info.release[pos] != '\0' && uname_info.release[pos] != '.') {
++			kernel_major = kernel_major * 10 + uname_info.release[pos] - '0';
++			++pos;
++		}
++		++pos;
++		while (uname_info.release[pos] != '\0' && uname_info.release[pos] != '.') {
++			kernel_minor = kernel_minor * 10 + uname_info.release[pos] - '0';
++			++pos;
++		}
++	}
++
++	if (major != kernel_major) {
++		return kernel_major > major;
++	}
++
++	return kernel_minor >= minor;
++}
++
++void* compatible_mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
++	// MAP_FIXED_NOREPLACE is not supported on WSL1 (Linux < 4.17).
++	bool fixed_noreplace_hack = false;
++	if ((flags & MAP_FIXED_NOREPLACE) && !is_kernel_at_least(4, 17)) {
++		flags &= ~MAP_FIXED_NOREPLACE;
++		fixed_noreplace_hack = true;
++	}
++	void* result = mmap(addr, length, prot, flags, fd, offset);
++	// MAP_GROWSDOWN is not supported on WSL1. See https://github.com/microsoft/WSL/issues/8095.
++	if ((result == (void*)MAP_FAILED) && (flags & MAP_GROWSDOWN) && (errno == EOPNOTSUPP)) {
++		result = mmap(addr, length, prot, (flags & ~MAP_GROWSDOWN), fd, offset);
++	}
++	if (fixed_noreplace_hack) {
++		if (result != addr && result != (void*)MAP_FAILED) {
++			errno = ESRCH;
++			munmap(addr, length);
++			return MAP_FAILED;
++		}
++	}
++	return result;
++}
++
++static void vchroot_unexpand_interpreter(struct load_results* lr) {
++	static char unexpanded[4096];
++	size_t length;
++
++	if (lr->root_path) {
++		length = strlen(lr->argv[0]);
++
++		if (strncmp(lr->argv[0], lr->root_path, lr->root_path_length) == 0) {
++			memmove(unexpanded, lr->argv[0] + lr->root_path_length, length - lr->root_path_length + 1);
++		} else {
++			// FIXME: potential buffer overflow
++			memmove(unexpanded + sizeof(SYSTEM_ROOT) - 1, lr->argv[0], length + 1);
++			memcpy(unexpanded, SYSTEM_ROOT, sizeof(SYSTEM_ROOT) - 1);
++		}
++
++		lr->argv[0] = unexpanded;
++	}
++};
+diff --git a/src/startup/mldr/resources/dserver-rpc-defs.h b/src/startup/mldr/resources/dserver-rpc-defs.h
+new file mode 100644
+index 0000000..cd7196c
+--- /dev/null
++++ b/src/startup/mldr/resources/dserver-rpc-defs.h
+@@ -0,0 +1,110 @@
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++#include <sys/syscall.h>
++#include <stdlib.h>
++#include <string.h>
++#include <errno.h>
++#include <stdio.h>
++#include <signal.h>
++
++#include <darlingserver/rpc-supplement.h>
++
++#include <rtsig.h>
++
++#define dserver_rpc_hooks_msghdr_t struct msghdr
++#define dserver_rpc_hooks_iovec_t struct iovec
++#define dserver_rpc_hooks_cmsghdr_t struct cmsghdr
++#define DSERVER_RPC_HOOKS_CMSG_SPACE CMSG_SPACE
++#define DSERVER_RPC_HOOKS_CMSG_FIRSTHDR CMSG_FIRSTHDR
++#define DSERVER_RPC_HOOKS_SOL_SOCKET SOL_SOCKET
++#define DSERVER_RPC_HOOKS_SCM_RIGHTS SCM_RIGHTS
++#define DSERVER_RPC_HOOKS_CMSG_LEN CMSG_LEN
++#define DSERVER_RPC_HOOKS_CMSG_DATA CMSG_DATA
++#define DSERVER_RPC_HOOKS_ATTRIBUTE static
++
++#define dserver_rpc_hooks_get_pid getpid
++
++#define dserver_rpc_hooks_get_tid() ((pid_t)syscall(SYS_gettid))
++
++#if __x86_64__
++	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_x86_64
++#elif __i386__
++	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_i386
++#elif __aarch64__
++	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_arm64
++#elif __arm__
++	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_arm32
++#else
++	#define dserver_rpc_hooks_get_architecture() dserver_rpc_architecture_invalid
++#endif
++
++extern struct sockaddr_un __dserver_socket_address_data;
++
++#define dserver_rpc_hooks_get_server_address() ((void*)&__dserver_socket_address_data)
++
++#define dserver_rpc_hooks_get_server_address_length() sizeof(__dserver_socket_address_data)
++
++#define dserver_rpc_hooks_memcpy memcpy
++
++static long int dserver_rpc_hooks_send_message(int socket, const dserver_rpc_hooks_msghdr_t* message) {
++	ssize_t ret = sendmsg(socket, message, 0);
++	if (ret < 0) {
++		return -errno;
++	}
++	return ret;
++};
++
++static long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
++	ssize_t ret = recvmsg(socket, out_message, 0);
++	if (ret < 0) {
++		return -errno;
++	}
++
++	if (ret >= sizeof(dserver_s2c_callhdr_t)) {
++		dserver_s2c_callhdr_t* callhdr = out_message->msg_iov->iov_base;
++		if (callhdr->call_number == 0x52cca11) {
++			// this is an S2C call
++			// mldr shouldn't need to be doing S2C calls
++			fprintf(stderr, "mldr darlingserver RPC hooks received S2C call\n");
++			abort();
++		}
++	}
++
++	return ret;
++};
++
++#define dserver_rpc_hooks_get_bad_message_status() (-EBADMSG)
++
++#define dserver_rpc_hooks_get_communication_error_status() (-ECOMM)
++
++#define dserver_rpc_hooks_get_broken_pipe_status() (-EPIPE)
++
++#define dserver_rpc_hooks_close_fd close
++
++extern int __dserver_main_thread_socket_fd;
++
++#define dserver_rpc_hooks_get_socket() __dserver_main_thread_socket_fd
++
++#define dserver_rpc_hooks_printf(...) fprintf(stderr, ## __VA_ARGS__)
++
++#define dserver_rpc_hooks_atomic_save_t sigset_t
++
++static void dserver_rpc_hooks_atomic_begin(dserver_rpc_hooks_atomic_save_t* atomic_save) {
++	sigset_t set;
++	sigfillset(&set);
++	sigdelset(&set, LINUX_SIGRTMIN);
++	sigdelset(&set, LINUX_SIGRTMIN + 1);
++	pthread_sigmask(SIG_BLOCK, &set, atomic_save);
++};
++
++static void dserver_rpc_hooks_atomic_end(dserver_rpc_hooks_atomic_save_t* atomic_save) {
++	pthread_sigmask(SIG_SETMASK, atomic_save, NULL);
++};
++
++#define dserver_rpc_hooks_get_interrupt_status() (-EINTR)
++
++static void dserver_rpc_hooks_push_reply(int socket, const dserver_rpc_hooks_msghdr_t* reply, size_t size) {
++	// we shouldn't need to push any replies in mldr
++	abort();
++};
+diff --git a/src/startup/mldr/stack.c b/src/startup/mldr/stack.c
+new file mode 100644
+index 0000000..0d84f74
+--- /dev/null
++++ b/src/startup/mldr/stack.c
+@@ -0,0 +1,240 @@
++/*
++ * This file is part of Darling.
++ * Copyright (C) 2021 Darling developers
++ *
++ * Originally part of the Darling Mach Linux Kernel Module
++ * Copyright (C) 2017 Lubos Dolezel
++ * 
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License
++ * as published by the Free Software Foundation; either version 2
++ * of the License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA  02110-1301, USA.
++ */
++
++#include <stddef.h>
++#include <string.h>
++#include <unistd.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include "loader.h"
++#include <darling-config.h>
++#include "elfcalls/elfcalls.h"
++
++#if defined(GEN_64BIT)
++#define FUNCTION_NAME setup_stack64
++#define user_long_t unsigned long
++#elif defined(GEN_32BIT)
++#define FUNCTION_NAME setup_stack32
++#define user_long_t unsigned int
++#else
++#error See above
++#endif
++
++#define __user
++
++#define EXECUTABLE_PATH "executable_path="
++// arm-hello: applep entry naming the opt-in host profile (mldr.c, __mldr_host_profile)
++#define HOST_PROFILE "darling_host_profile="
++// arm-hello: applep entry naming the experimental TPIDRRO emulation (mldr.c, __mldr_tpidrro_emulation)
++#define TPIDRRO_EMULATION "darling_tpidrro_emulation="
++
++#define __put_user(value, pointer) ({ \
++		__typeof__(value) _tmpval = (value); \
++		memcpy((pointer), &_tmpval, sizeof(_tmpval)); \
++		0; \
++	})
++
++void elfcalls_make(struct elf_calls* calls);
++
++static struct elf_calls _elfcalls;
++
++void FUNCTION_NAME(const char* filepath, struct load_results* lr)
++{
++	int err = 0;
++	// unsigned char rand_bytes[16];
++	char *executable_path;
++	static char executable_buf[4096];
++	user_long_t __user* argv;
++	user_long_t __user* envp;
++	user_long_t __user* applep;
++	user_long_t __user* sp;
++	char __user* exepath_user;
++	size_t exepath_len;
++	char __user* kernfd_user;
++	char kernfd[12];
++	char __user* elfcalls_user;
++	char elfcalls[27];
++	char __user* profile_user = NULL;
++	size_t profile_size = lr->host_profile ? sizeof(HOST_PROFILE) + strlen(lr->host_profile) : 0;
++	char __user* emulation_user = NULL;
++	size_t emulation_size = lr->tpidrro_emulation ? sizeof(TPIDRRO_EMULATION) + strlen(lr->tpidrro_emulation) : 0;
++	char __user* applep_contents[6];
++
++#define user_long_count(_val) (((_val) + (sizeof(user_long_t) - 1)) / sizeof(user_long_t))
++
++	elfcalls_make(&_elfcalls);
++
++	// Produce executable_path=... for applep
++	executable_buf[sizeof(executable_buf) - 1] = '\0';
++	strncpy(executable_buf, filepath, 4096);
++	if (executable_buf[sizeof(executable_buf) - 1] != '\0')
++	{
++		fprintf(stderr, "File path was too big\n");
++		exit(1);
++	}
++
++	executable_path = executable_buf;
++
++	if (lr->root_path)
++	{
++		exepath_len = strlen(executable_path);
++
++		if (strncmp(executable_path, lr->root_path, lr->root_path_length) == 0)
++		{
++			memmove(executable_buf, executable_path + lr->root_path_length, exepath_len - lr->root_path_length + 1);
++		}
++		else
++		{
++			// FIXME: potential buffer overflow
++			memmove(executable_buf + sizeof(SYSTEM_ROOT) - 1, executable_path, exepath_len + 1);
++			memcpy(executable_buf, SYSTEM_ROOT, sizeof(SYSTEM_ROOT) - 1);
++		}
++		executable_path = executable_buf;
++	}
++
++	// printk(KERN_NOTICE "Stack top: %p\n", bprm->p);
++	exepath_len = strlen(executable_path);
++	sp = (user_long_t*) (lr->stack_top & ~(sizeof(user_long_t)-1));
++
++	// 1 pointer for the mach header
++	// 1 user_long_t for the argument count
++	// `argc`-count pointers for arguments (+1 for NULL)
++	// `envc`-count pointers for env vars (+1 for NULL)
++	// `sizeof(applep_contents) / sizeof(*applep_contents)`-count pointers for applep arguments (already includes NULL)
++	// space for exepath, kernfd, elfcalls, the host profile and the TPIDRRO emulation mode (if any)
++	sp -= 1 + 1 + (lr->argc + 1) + (lr->envc + 1) + (sizeof(applep_contents) / sizeof(*applep_contents)) + user_long_count(exepath_len + sizeof(EXECUTABLE_PATH) + sizeof(kernfd) + sizeof(elfcalls) + profile_size + emulation_size);
++
++	exepath_user = (char __user*) lr->stack_top - exepath_len - sizeof(EXECUTABLE_PATH);
++	memcpy(exepath_user, EXECUTABLE_PATH, sizeof(EXECUTABLE_PATH)-1);
++	memcpy(exepath_user + sizeof(EXECUTABLE_PATH)-1, executable_path, exepath_len + 1);
++
++	snprintf(kernfd, sizeof(kernfd), "kernfd=%d", lr->kernfd);
++	kernfd_user = exepath_user - sizeof(kernfd);
++	memcpy(kernfd_user, kernfd, sizeof(kernfd));
++
++#if defined(GEN_64BIT)
++	#define POINTER_FORMAT "%lx"
++#elif defined(GEN_32BIT)
++	#define POINTER_FORMAT "%x"
++#endif
++
++	snprintf(elfcalls, sizeof(elfcalls), "elf_calls=" POINTER_FORMAT, (unsigned long)(uintptr_t)&_elfcalls);
++	elfcalls_user = kernfd_user - sizeof(elfcalls);
++	memcpy(elfcalls_user, elfcalls, sizeof(elfcalls));
++
++	if (lr->host_profile)
++	{
++		profile_user = elfcalls_user - profile_size;
++		memcpy(profile_user, HOST_PROFILE, sizeof(HOST_PROFILE) - 1);
++		memcpy(profile_user + sizeof(HOST_PROFILE) - 1, lr->host_profile, strlen(lr->host_profile) + 1);
++	}
++
++	if (lr->tpidrro_emulation)
++	{
++		emulation_user = elfcalls_user - profile_size - emulation_size;
++		memcpy(emulation_user, TPIDRRO_EMULATION, sizeof(TPIDRRO_EMULATION) - 1);
++		memcpy(emulation_user + sizeof(TPIDRRO_EMULATION) - 1, lr->tpidrro_emulation, strlen(lr->tpidrro_emulation) + 1);
++	}
++
++	applep_contents[0] = exepath_user;
++	applep_contents[1] = kernfd_user;
++	applep_contents[2] = elfcalls_user;
++	// the optional entries follow without a gap; the first NULL ends applep
++	applep_contents[3] = profile_user ? profile_user : emulation_user;
++	applep_contents[4] = profile_user ? emulation_user : NULL;
++	applep_contents[5] = NULL;
++
++	lr->stack_top = (unsigned long) sp;
++
++	// XXX: skip this for static executables, but we don't support them anyway...
++	if (__put_user((user_long_t) lr->mh, sp++))
++	{
++		fprintf(stderr, "Failed to copy mach header address to stack\n");
++		exit(1);
++	}
++	if (__put_user((user_long_t) lr->argc, sp++))
++	{
++		fprintf(stderr, "Failed to copy argument count to stack\n");
++		exit(1);
++	}
++
++	// Fill in argv pointers
++	argv = sp;
++	for (int i = 0; i < lr->argc; ++i)
++	{
++		if (!lr->argv[i]) {
++			lr->argc = i;
++			break;
++		}
++		if (__put_user((user_long_t) lr->argv[i], argv++))
++		{
++			fprintf(stderr, "Failed to copy an argument pointer to stack\n");
++			exit(1);
++		}
++	}
++	if (__put_user((user_long_t) 0, argv++))
++	{
++		fprintf(stderr, "Failed to null-terminate the argument pointer array\n");
++		exit(1);
++	}
++
++	// Fill in envp pointers
++	envp = argv;
++	for (int i = 0; i < lr->envc; ++i)
++	{
++		if (!lr->envp[i]) {
++			lr->envc = i;
++			break;
++		}
++
++		if (__put_user((user_long_t) lr->envp[i], envp++))
++		{
++			fprintf(stderr, "Failed to copy an environment variable pointer to stack\n");
++			exit(1);
++		}
++	}
++	if (__put_user((user_long_t) 0, envp++))
++	{
++		fprintf(stderr, "Failed to null-terminate the environment variable pointer array\n");
++		exit(1);
++	}
++
++	applep = envp; // envp is now at the end of env pointers
++
++	for (int i = 0; i < sizeof(applep_contents)/sizeof(applep_contents[0]); i++)
++	{
++		if (__put_user((user_long_t)(unsigned long) applep_contents[i], applep++))
++		{
++			fprintf(stderr, "Failed to copy an applep value to stack\n");
++			exit(1);
++		}
++	}
++
++	// get_random_bytes(rand_bytes, sizeof(rand_bytes));
++
++	// TODO: produce stack_guard, e.g. stack_guard=0xcdd5c48c061b00fd (must contain 00 somewhere!)
++	// TODO: produce malloc_entropy, e.g. malloc_entropy=0x9536cc569d9595cf,0x831942e402da316b
++	// TODO: produce main_stack?
++}
++
++#undef FUNCTION_NAME
++#undef user_long_t

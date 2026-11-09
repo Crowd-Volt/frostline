@@ -44,6 +44,16 @@ struct arm_uis_listener_inputs {
     int (*hid_observer_configure)(void *, void *, const audit_token_t *);
     void (*hid_observer_close)(void *);
     void *hid_observer_owner;
+    /* Optional BKKeyboardService on the SAME HID root. Own registry/peers;
+     * requires existing HID triple. Owner retained through listener close. */
+    int (*keyboard_configure)(void *, void *, const audit_token_t *);
+    void (*keyboard_close)(void *);
+    void *keyboard_owner;
+    /* lab 2 C18: optional FrontBoard open-application service (com.apple.frontboard.open, FBSOpenApplicationService) in its own
+     * process-local domain, for hosted daemons (lsd opens URLs and apps through it). Invoked with the frontboard_owner and the URL
+     * text of an open request for the hosted application's own bundle; returns 0 when an open-URL action was sent to its scene.
+     * NULL = no open-application listener. */
+    int (*frontboard_open_url)(void *, const char *);
 };
 
 /* Call after the actual provider bootstrap/CA endpoints are live, before the
@@ -65,6 +75,8 @@ void *arm_uis_listener_copy_scene_endpoint(void *owner);
 /* Host-scene opt-in only: start defers UIKitServices until domain publication.
  * Invoke after bootstrap admission and before provider_bridge_load/app exec. */
 int arm_uis_listener_load_uikit_services(void *owner);
+/* lab 2 C18: send right of the open-application listener's root endpoint, or MACH_PORT_NULL. */
+mach_port_t arm_uis_listener_open_port(void *owner);
 
 /* Pure capture helper for the existing registry's successfully decoded exact
  * routine-804 FrontBoard lookup. Pass the actual complete received buffer

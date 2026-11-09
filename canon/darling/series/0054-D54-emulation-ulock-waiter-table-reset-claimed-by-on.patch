@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 01:37:53 +0000
+Subject: [PATCH 054/110] D54: emulation ulock waiter table reset claimed by
+ one thread
+
+What: the ulock waiter table reset (first use in the process, or a forked child) is claimed by exactly one thread (pid -> -pid) and published before anyone takes the spinlock.
+
+Why: the reset ran outside the spinlock: at DisplayHost bootstrap a late first-time caller wiped the table after a waiter registered, the next woken waiter got remaining 0, took the lock without the waiters bit, and its fast-path unlock never woke the registered waiter: the workloop manager slept forever on a free wl_lock (the DisplayHost startup hang).
+
+Evidence: canon4.9 c4.9-r2 hang-23/hang-50 (wl_lock word 0, manager in __ulock_wait, table empty); A/B c4.9-r2 vs r3
+Origin: canon4.9 (main lab)
+Canon3-Id: D54
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/psynch/ulock_wait.c  | 27 +++++++++++++++----
+ 1 file changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+index 73b182e..5cd235e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+@@ -27,15 +27,32 @@ static struct { void* addr; int32_t count; } ulock_waiters[ULOCK_WAITER_SLOTS];
+ static int ulock_waiters_lock;
+ static int ulock_waiters_pid;
+ 
++/* Frostline D54 (canon4.9): the table reset (first use in this process, or a forked child, whose copy of the table and
++ * of the spinlock belongs to the parent) ran outside the spinlock and was not claimed. At DisplayHost bootstrap several
++ * threads made their first ulock call at once: each saw ulock_waiters_pid == 0 and a late one wiped the table (and
++ * cleared a held spinlock) after an earlier waiter had registered. The next woken waiter then got remaining == 0,
++ * libplatform took the lock without the waiters bit, its unlock took the fast path without a wake, and the registered
++ * waiter slept forever on a free lock word (MEASURED c4.9-r2 hang-23: wl_lock 0x0, the workloop manager in
++ * __ulock_wait expecting 0x1a02, the table empty). Now exactly one thread claims the reset (pid -> -pid), the others
++ * wait until it is published, and only then does anyone take the spinlock. A forked child still resets: its pid differs
++ * from the stored one, whatever state the parent's threads left. */
+ static void ulock_waiters_acquire(void)
+ {
+ 	int pid = LINUX_SYSCALL(__NR_getpid);
+-	if (__atomic_load_n(&ulock_waiters_pid, __ATOMIC_ACQUIRE) != pid)
++	int seen = __atomic_load_n(&ulock_waiters_pid, __ATOMIC_ACQUIRE);
++	while (seen != pid)
+ 	{
+-		for (int i = 0; i < ULOCK_WAITER_SLOTS; i++)
+-			ulock_waiters[i].addr = NULL, ulock_waiters[i].count = 0;
+-		__atomic_store_n(&ulock_waiters_lock, 0, __ATOMIC_RELEASE);
+-		__atomic_store_n(&ulock_waiters_pid, pid, __ATOMIC_RELEASE);
++		if (seen != -pid && __atomic_compare_exchange_n(&ulock_waiters_pid, &seen, -pid, 0,
++				__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++		{
++			for (int i = 0; i < ULOCK_WAITER_SLOTS; i++)
++				ulock_waiters[i].addr = NULL, ulock_waiters[i].count = 0;
++			__atomic_store_n(&ulock_waiters_lock, 0, __ATOMIC_RELEASE);
++			__atomic_store_n(&ulock_waiters_pid, pid, __ATOMIC_RELEASE);
++			break;
++		}
++		LINUX_SYSCALL(__NR_sched_yield);
++		seen = __atomic_load_n(&ulock_waiters_pid, __ATOMIC_ACQUIRE);
+ 	}
+ 	while (__atomic_exchange_n(&ulock_waiters_lock, 1, __ATOMIC_ACQUIRE))
+ 		LINUX_SYSCALL(__NR_sched_yield);

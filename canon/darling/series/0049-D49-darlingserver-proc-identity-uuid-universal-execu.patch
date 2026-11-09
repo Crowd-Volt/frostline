@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 01:37:52 +0000
+Subject: [PATCH 049/110] D49: darlingserver proc identity uuid universal
+ executable
+
+What: proc_identity_self reads LC_UUID from the arm64 slice of a universal (fat) executable.
+
+Why: the universal xctest agent got ENOEXEC, proc_pidinfo(PROC_PIDUNIQIDENTIFIERINFO) failed and libdispatch trapped ("Unable to get the unique pid") at the first signpost of every logic bundle.
+
+Evidence: lab 3 XCTEST-RESULTS A5 (trap gone l3-227..235)
+Origin: lab 3 0170 (lab 3 verdict23/24 new-series (mirror apps/wave1/_lab3-xctest/patches, v24/patches)), applied unchanged
+Canon3-Id: D49
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/call.cpp | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 7cac7f8..21b2dcf 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -1205,6 +1205,29 @@ DSERVER_CLASS_SOURCE_DEFS;
+  * server registry, not from a truncated PID or a virtual /proc pathname. */
+ static bool process_identity_uuid(const std::string& path, uint64_t& low, uint64_t& high) {
+     std::ifstream file(path, std::ios::binary);
++    /* lab 3 verdict23 (0170): a universal (fat) executable, such as Xcode's xctest agent, is read at its arm64 slice.
++     * Before, it failed with ENOEXEC, proc_pidinfo(PROC_PIDUNIQIDENTIFIERINFO) failed, and libdispatch trapped in
++     * _firehose_task_buffer_init ("Unable to get the unique pid") at the first os_log/signpost use. */
++    uint32_t fat_magic = 0;
++    if (!file.read(reinterpret_cast<char*>(&fat_magic), 4)) return false;
++    uint64_t slice = 0;
++    if (fat_magic == 0xbebafeca || fat_magic == 0xbfbafeca) {   /* FAT_MAGIC / FAT_MAGIC_64, big-endian on disk */
++        const bool fat64 = fat_magic == 0xbfbafeca;
++        uint32_t nfat = 0;
++        if (!file.read(reinterpret_cast<char*>(&nfat), 4)) return false;
++        nfat = __builtin_bswap32(nfat);
++        if (nfat == 0 || nfat > 64) return false;
++        bool picked = false;
++        for (uint32_t i = 0; i < nfat && !picked; i++) {
++            uint32_t arch[8] = {0};   /* fat_arch: 5 x u32; fat_arch_64: cputype, cpusubtype, u64 offset, u64 size, align, reserved */
++            if (!file.read(reinterpret_cast<char*>(arch), fat64 ? 32 : 20)) return false;
++            if (__builtin_bswap32(arch[0]) != 0x0100000c) continue;   /* CPU_TYPE_ARM64 */
++            slice = fat64 ? ((uint64_t)__builtin_bswap32(arch[2]) << 32 | __builtin_bswap32(arch[3])) : __builtin_bswap32(arch[2]);
++            picked = true;
++        }
++        if (!picked) return false;
++    }
++    if (!file.seekg(static_cast<std::streamoff>(slice))) return false;
+     uint32_t header[8];
+     if (!file.read(reinterpret_cast<char*>(header), sizeof(header)) ||
+         header[0]!=0xfeedfacf || header[3]!=2 || header[4]>4096 || header[5]>1048576) return false;

@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 09:51:40 +0000
+Subject: [PATCH 093/110] D96: fsgetpath file id table
+
+What: fsgetpath(2) answers for every (fsid, object id) this process was given by getattrlist (a per-process file-id table noted at getattrlist time); other ids ENOENT. Was ENOTSUP for everything.
+
+Why: taken now as C30 prerequisite: C30 advertises VOL_CAP_FMT_PATH_FROM_ID, which promises fsgetpath can turn a reported id back into its path (lab 2 tested C30 on a tree with C04 since core-l2c2). Not taken in r8 (no consumer then).
+
+Evidence: lab 2 REPORT turns 1-8 (a private note)
+Origin: lab 2 canon-port C04
+Canon3-Id: D96
+Applied: applied with git apply
+---
+ .../bsd/helper/xattr/getattrlist_generic.c    |  8 +++
+ .../xnu_syscall/bsd/impl/misc/fsgetpath.h     |  2 +
+ .../src/xnu_syscall/bsd/impl/misc/fsgetpath.c | 54 ++++++++++++++++++-
+ 3 files changed, 63 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+index 1f336e3..0bae412 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+@@ -14,6 +14,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/misc/fsgetpath.h>
+ 
+ #define ATTR_BIT_MAP_COUNT 5
+ #ifndef __NR_faccessat
+@@ -142,6 +143,13 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ #endif
+ 	if (rv < 0)
+ 		return rv;
++#if HAS_PATH
++	/* lab 2 L2-LS-0021: a reported file id can be turned back into this path by fsgetpath (CoreServices nodes) */
++	if (alist->commonattr & (0x20u | 0x40u | 0x2000000u)) {
++		struct vchroot_unexpand_args fid; strcpy(fid.path, vc.path);
++		if (vchroot_unexpand(&fid) >= 0) darling_fileid_note((unsigned long)st.st_dev, (unsigned long long)st.st_ino, fid.path);
++	}
++#endif
+ 
+ 	/* lab 3 verdict24 (0175): XNU-shaped packing for the common, directory and file groups.
+ 	 * Attributes are packed in ascending bit order within each group (common, volume, directory, file, fork/extended),
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/fsgetpath.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/fsgetpath.h
+index 295f036..63547dc 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/fsgetpath.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/fsgetpath.h
+@@ -2,5 +2,7 @@
+ #define LINUX_FSGETPATH_H
+ 
+ long sys_fsgetpath(const char* buf, unsigned long size, void* fsid, unsigned long long objid);
++/* lab 2 L2-LS-0021: remember the guest path of a node whose file id getattrlist reported */
++void darling_fileid_note(unsigned long dev, unsigned long long ino, const char *guest_path);
+ 
+ #endif // LINUX_FSGETPATH_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fsgetpath.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fsgetpath.c
+index a5b7d0d..aad60d9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fsgetpath.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/fsgetpath.c
+@@ -4,8 +4,60 @@
+ #include <sys/errno.h>
+ 
+ #include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/common/simple.h>
++
++/* lab 2 L2-LS-0021: fsgetpath(2) (BSD 427) resolves a (volume, file id) pair to a path. CoreServices keeps file system
++ * nodes by volume and file id (getattrlist ATTR_CMN_FSID / ATTR_CMN_FILEID / ATTR_CMN_OBJID / ATTR_CMN_FILEID64) and turns
++ * them back into paths with fsgetpath; Darling answered ENOTSUP. Linux has no unprivileged open-by-inode, so this
++ * process remembers the guest path of every node it has asked getattrlist for a file id (getattrlistat, getattrlist,
++ * getattrlistbulk, which packs through getattrlistat) and answers from that table: the path XNU would give for any node
++ * the caller has looked at, ENOENT otherwise. A stale entry is checked by the caller's own later access, as on XNU (a
++ * path can change after fsgetpath returns). */
++#define FILEID_SLOTS 8192
++#define FILEID_PATH 1024
++struct fileid_slot { volatile uint64_t key; uint64_t dev; char path[FILEID_PATH]; };
++static struct fileid_slot fileid_table[FILEID_SLOTS];
++static volatile int fileid_lock;
++
++static unsigned long fileid_hash(unsigned long dev, unsigned long long ino)
++{
++	uint64_t h = ino * 0x9E3779B97F4A7C15ull ^ (dev + 0x632BE59BD9B4E019ull);
++	return (unsigned long)(h ^ (h >> 29)) % FILEID_SLOTS;
++}
++
++void darling_fileid_note(unsigned long dev, unsigned long long ino, const char *guest_path)
++{
++	unsigned long n = 0;
++	while (guest_path[n] && n < FILEID_PATH) n++;
++	if (!ino || n == 0 || n >= FILEID_PATH || guest_path[0] != '/') return;
++	while (__sync_lock_test_and_set(&fileid_lock, 1)) {}
++	struct fileid_slot *s = &fileid_table[fileid_hash(dev, ino)];   /* one slot per hash: newest wins (bounded memory) */
++	s->key = 0;
++	s->dev = dev;
++	for (unsigned long i = 0; i <= n; i++) s->path[i] = guest_path[i];
++	__sync_synchronize();
++	s->key = ino;
++	__sync_lock_release(&fileid_lock);
++}
+ 
+ long sys_fsgetpath(const char* buf, unsigned long size, void* fsid, unsigned long long objid)
+ {
+-	return -ENOTSUP;
++	static int logged;
++	if (!buf || !fsid) return -EFAULT;
++	unsigned long dev = ((const uint32_t *)fsid)[0];
++	long rv = -ENOENT;
++	while (__sync_lock_test_and_set(&fileid_lock, 1)) {}
++	struct fileid_slot *s = &fileid_table[fileid_hash(dev, objid)];
++	if (s->key == objid && s->dev == dev) {
++		unsigned long n = 0;
++		while (s->path[n]) n++;
++		if (n + 1 > size) rv = -ENOSPC;
++		else { for (unsigned long i = 0; i <= n; i++) ((char *)buf)[i] = s->path[i]; rv = (long)(n + 1); }
++	}
++	__sync_lock_release(&fileid_lock);
++	if (logged < 64) {   /* diagnostic, capped per process */
++		logged++;
++		__simple_printf("darling: fsgetpath dev=0x%lx objid=%llu rv=%ld path=%s\n", dev, objid, rv, rv > 0 ? buf : "-");
++	}
++	return rv;
+ }

@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 011/110] D11: xnu emulation close preserves errno
+
+What: close() saves and restores errno around the libkqueue/workloop post-close hooks.
+
+Why: kqueue_closed_fd() stores ENOENT from its ignored EV_DELETE refusals; the simulator csops() ERANGE handshake then reported no entitlements and securityd aborted in CloudKit.
+
+Evidence: main-visual verdict2.md task 1 (harness A/B: header query errno 2 -> 34, CKEntitlements nil -> object, CKException gone; k3-k9)
+Origin: main lab (main-visual phase 2)
+Canon3-Id: D11
+Applied: edited src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c (re-derived from main-visual 0008 on top of SO_NOSIGPIPE)
+---
+ .../src/xnu_syscall/bsd/impl/unistd/close.c      | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+index 3e65da2..45b409c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+@@ -8,6 +8,8 @@
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/common/guarded/table.h>
+ 
++extern int *__error(void);
++
+ __attribute__((weak))
+ __attribute__((visibility("default")))
+ int kqueue_close(int kq) { return 0; }
+@@ -57,8 +59,22 @@ long sys_close_nocancel(int fd)
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 	else {
++		/* Frostline: a successful close() leaves errno alone, as the XNU syscall stubs do.
++		 * libkqueue's kqueue_closed_fd() sends EV_DELETE for this number to every live
++		 * kqueue and ignores the refusals, but each refusal stores ENOENT in errno. The
++		 * simulator's libsystem_sim_kernel csops() sets errno=ERANGE for a short
++		 * entitlements buffer and then close()s the executable, so in any process that
++		 * holds a kqueue the ERANGE became ENOENT and SecTask/CloudKit treated the process
++		 * as having no entitlements (securityd aborted with an uncaught CKException). */
++#ifndef VARIANT_DYLD
++		int *errno_slot = __error();
++		int saved_errno = *errno_slot;
++#endif
+ 		kqueue_closed_fd(fd);
+ 		darling_workloop_fd_closed(fd, workloop_before);
++#ifndef VARIANT_DYLD
++		*errno_slot = saved_errno;
++#endif
+ 		darling_nosigpipe_set(fd, 0);
+ 	}
+ 

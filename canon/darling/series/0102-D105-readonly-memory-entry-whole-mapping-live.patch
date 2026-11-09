@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 20:29:55 +0000
+Subject: [PATCH 102/110] D105: readonly memory entry whole mapping live
+
+What: A read-only masked memory entry of a range that is a whole anonymous mapping (or a shared region) shares the live pages; heap sub-ranges keep the D39b snapshot.
+
+Why: Every WebKit IPC::TransferString >= 16 KiB arrived in WebContent as NULs (snapshot taken before WebCore copied the data in).
+
+Evidence: lab 3 v33 (Ionic splash -> tutorial)
+Origin: lab 3 v33 0219 (canon form: D73 vm_copy kept)
+Canon3-Id: D105
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/memory.c        | 17 ++++++++++++++---
+ 1 file changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 6ec07e2..90dc16f 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1333,14 +1333,25 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 	 * partial tail (QuartzCore CA::Render::Shmem, WebKit SharedMemory: whole mach_vm_allocate regions) keeps the aliasing share
+ 	 * (MEASURED lab 4 l4-b5: 16/16 exports page-aligned, 12 with a partial tail). Every decision is logged (first 400). */
+ 	bool partial_pages = (offset & (page_size - 1)) != 0;
+-	bool snapshot = vm_copy || (mask_protections && !(protection & VM_PROT_WRITE)) || partial_pages;
++	/* lab 3 0219: a read-only masked entry of a range that is a whole mapping of its own (a fresh mach_vm_allocate region:
++	 * WebCore SharedMemory::allocate) shares the live pages like XNU instead of a D39b snapshot. WebCore's
++	 * SharedMemoryHandle::createCopy, which IPC::TransferString uses for every string of transferAsMappingSize (16384)
++	 * bytes or more, allocates, creates the read-only handle and only then copies the data in; the snapshot taken at
++	 * handle creation held zeros, so every such string reached the other process as NULs (MEASURED lab 3 v33: user
++	 * scripts and evaluateJavaScript sources >= 16 KiB failed with "SyntaxError: Invalid character '\0'" at 1:0 in
++	 * WebContent; Capacitor's 53 KiB native-bridge.js never ran). D39b's hazard, in-place remapping of heap pages that
++	 * neighbouring objects share, cannot arise when the range is the entire mapping: nothing else lives in it. Heap
++	 * sub-ranges (any range that is not exactly one whole anonymous mapping) keep the snapshot. */
++	bool whole_mapping = region_info.start_address == start && region_info.page_count * page_size == end - start &&
++		region_info.backing_identity.inode == 0;
++	bool snapshot = vm_copy || (mask_protections && !(protection & VM_PROT_WRITE) && !(whole_mapping || region_info.shared)) || partial_pages;   /* canon: D73 vm_copy kept */
+ 	{
+ 		static int lab4_logged;
+ 		if (lab4_logged < 400) {
+ 			++lab4_logged;
+-			dtape_log_error("lab4-memory-entry offset=0x%llx size=0x%llx pages=0x%llx-0x%llx prot=%d mask=%d copy=%d partial=%d -> %s",
++			dtape_log_error("lab4-memory-entry offset=0x%llx size=0x%llx pages=0x%llx-0x%llx prot=%d mask=%d copy=%d partial=%d whole=%d shared=%d -> %s",
+ 				(unsigned long long)offset, (unsigned long long)*size, (unsigned long long)start, (unsigned long long)end,
+-				(int)protection, (int)mask_protections, (int)vm_copy, (int)partial_pages, snapshot ? "snapshot" : "share");
++				(int)protection, (int)mask_protections, (int)vm_copy, (int)partial_pages, (int)whole_mapping, (int)region_info.shared, snapshot ? "snapshot" : "share");
+ 		}
+ 	}
+ 	kern_return_t kr = snapshot ?

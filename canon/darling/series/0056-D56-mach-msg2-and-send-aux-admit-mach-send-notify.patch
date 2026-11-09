@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 12:34:44 +0000
+Subject: [PATCH 056/110] D56: mach msg2 and send aux admit mach send notify
+
+What: MACH_SEND_NOTIFY (0x80) is admitted in libsystem_kernel's mach_msg2 front-end option mask and in darlingserver mach_msg_send_aux's mask, so the same backend semantics apply as for the legacy trap (which already honours it).
+
+Why: libdispatch ORs MACH_SEND_NOTIFY into every send it drains on the manager queue (after a full destination queue); msg2 refused it with MACH_SEND_INVALID_OPTIONS and libxpc trapped (NetNewsWire, every launch).
+
+Evidence: lab 3 verdict27 l3-384/386 (core-l3o: SIGTRAP 0x85, 25 native faults) vs l3-387/388/389/418 (core-l3v: NetNewsWire alive 150 s, 0 faults); gdb msg2 refusal block, libdispatch _dispatch_mach_msg_send x0 0x10000013
+Origin: lab 3 verdict27 0188 (core-l3v = core-l3o + 0188)
+Canon3-Id: D56
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c        | 3 ++-
+ .../emulation/src/xnu_syscall/mach/impl/mach_traps.c        | 6 +++++-
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+index ac99d39..ffda164 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+@@ -856,7 +856,8 @@ mach_msg_fetch_filter_policy(
+ mach_msg_return_t mach_msg_send_aux(struct mach_msg_send_aux_args *args) {
+     mach_msg_option_t option=args->option;
+     const mach_msg_option_t allowed=MACH_SEND_MSG|MACH_SEND_TIMEOUT|MACH_SEND_INTERRUPT|
+-        MACH_SEND_OVERRIDE|MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE|MACH_SEND_NOIMPORTANCE;
++        MACH_SEND_OVERRIDE|MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE|MACH_SEND_NOIMPORTANCE|
++        MACH_SEND_NOTIFY;   /* L3 0188: XNU MACH_SEND_USER; ipc_kmsg_copyin below arms send-possible as the legacy trap does */
+     if (!(option&MACH_SEND_MSG) || (option&~allowed) || args->aux_size>128)
+         return (mach_msg_return_t)0x10000013;
+     if (args->aux_size<8)return (mach_msg_return_t)0x10000018;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 7d27e74..ec03e3a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -999,7 +999,11 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+     const uint64_t low_allowed=MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|
+         MACH_RCV_TIMEOUT|MACH_SEND_INTERRUPT|MACH_RCV_INTERRUPT|MACH_RCV_LARGE|
+         MACH_RCV_LARGE_IDENTITY|MACH_SEND_OVERRIDE|MACH_RCV_VOUCHER|
+-        MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE|MACH_SEND_NOIMPORTANCE;
++        MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE|MACH_SEND_NOIMPORTANCE|
++        /* L3 0188: MACH_SEND_NOTIFY (arm send-possible) is in XNU MACH_SEND_USER; libdispatch sets it on every
++         * manager-queue send (_dispatch_mach_msg_send). The backend honours it in ipc_kmsg_copyin
++         * (ipc_port_request_sparm on a full queue, otherwise MACH_SEND_ALWAYS). */
++        MACH_SEND_NOTIFY;
+     const uint64_t allowed=low_allowed|MSG2_VECTOR|MSG2_MQ_CALL;
+     if ((options & ~allowed) || !(options & (MACH_SEND_MSG|MACH_RCV_MSG)) ||
+         timeout > UINT32_MAX) return MSG2_INVALID_OPTIONS;

@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#include "screen_geometry.h"
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
 #include <stdio.h>
@@ -131,12 +132,12 @@ static int ca_mode_probe(void) {
  BOOL signature=type&&!strcmp(type,"{CGRect={CGPoint=dd}{CGSize=dd}}")&&method_getNumberOfArguments(boundsMethod)==2;free(type);
  if(!signature)return 61;
  CGRect bounds=((CGRect(*)(id,SEL))objc_msgSend)(display,@selector(bounds));
- BOOL valid=width==320&&height==640&&scale==1&&bits==UINT64_C(0x1087800000a00140)&&CGRectEqualToRect(bounds,CGRectMake(0,0,320,640));
+ BOOL valid=width==FL_SCREEN_PX_W&&height==FL_SCREEN_PX_H&&scale==FL_SCREEN_SCALE&&bits==FL_SCREEN_CA_MODE&&CGRectEqualToRect(bounds,CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H));
  printf("display-ca-mode width=%llu height=%llu scale=%llu bits=%llx bounds=%g,%g,%g,%g valid=%d nominal-hz=60 frame-clock-qualified=0\n",(unsigned long long)width,(unsigned long long)height,(unsigned long long)scale,(unsigned long long)bits,bounds.origin.x,bounds.origin.y,bounds.size.width,bounds.size.height,(int)valid);
  if(!valid)return 62;
  UIScreen *screen=UIScreen.mainScreen;
  CGRect actual=screen.bounds,native=screen.nativeBounds;
- valid=screen&&CGRectEqualToRect(actual,CGRectMake(0,0,320,640))&&CGRectEqualToRect(native,CGRectMake(0,0,320,640))&&screen.scale==1&&screen.nativeScale==1;
+ valid=screen&&CGRectEqualToRect(actual,CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H))&&CGRectEqualToRect(native,CGRectMake(0,0,FL_SCREEN_PX_W,FL_SCREEN_PX_H))&&screen.scale==FL_SCREEN_SCALE&&screen.nativeScale==FL_SCREEN_SCALE;
  printf("display-ca-uikit bounds=%g,%g,%g,%g native=%g,%g,%g,%g scale=%g native-scale=%g valid=%d\n",actual.origin.x,actual.origin.y,actual.size.width,actual.size.height,native.origin.x,native.origin.y,native.size.width,native.size.height,screen.scale,screen.nativeScale,(int)valid);
  if(!valid)return 63;
  printf("display-ca-mode-complete genuine=1 uikit-geometry=1 rendered-frame=0 input=0 frame-clock=0\n");return 0;

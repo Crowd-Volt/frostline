@@ -1,0 +1,46 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "usable": {
+  "wait_s": 20,
+  "any_label": [
+   "probe-ready",
+   "Home"
+  ]
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 22 (live)",
+  "why": "switch tabs on the glass tab bar",
+  "steps": [
+   {
+    "screenshot": "home"
+   },
+   {
+    "tap_label": "Events"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "changed": "home",
+    "min_pct": 0.3
+   },
+   {
+    "screenshot": "events"
+   },
+   {
+    "tap_label": "Profile"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "changed": "events",
+    "min_pct": 0.3
+   }
+  ]
+ }
+}

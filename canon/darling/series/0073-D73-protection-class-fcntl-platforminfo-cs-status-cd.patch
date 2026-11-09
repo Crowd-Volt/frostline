@@ -1,0 +1,521 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 21:55:42 +0000
+Subject: [PATCH 073/110] D73: protection class fcntl platforminfo cs status
+ cdhash getattrlistbulk vm copy entries
+
+What: fcntl F_SETPROTECTIONCLASS/F_GETPROTECTIONCLASS answer ENOTSUP; proc_info PROC_PIDPLATFORMINFO; csops CS_OPS_STATUS and CS_OPS_CDHASH; getattrlistbulk(2) with XNU semantics through getattrlistat; MAP_MEM_VM_COPY memory entries in darlingserver.
+
+Why: Foundation/CoreFoundation directory enumeration, platform and code-signing queries and large XPC payloads failed or aborted on the stubs.
+
+Evidence: lab 2: lsd MobileInstallation enumeration (getattrlistbulk ENOTSUP before, run ls10), cross-process large XPC data; CompatProbe 69 PASS with canon defaults on core-l2c1
+Origin: lab 2 canon-port C03 (lab 2 0040 rebased on canon4.11)
+Canon3-Id: D73
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/memory.c      |  62 ++++++++-
+ .../src/xnu_syscall/bsd/impl/fcntl/fcntl.c    |  17 +++
+ .../src/xnu_syscall/bsd/impl/misc/csops.c     | 125 +++++++++++++++++-
+ .../src/xnu_syscall/bsd/impl/misc/proc_info.c |  63 +++++++++
+ .../bsd/impl/xattr/getattrlistbulk.c          |  80 ++++++++++-
+ 5 files changed, 341 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 86efefe..84db773 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -40,6 +40,8 @@ int memfd_create(const char *name, unsigned int flags);
+ 
+ int close(int fd);
+ int ftruncate(int fd, off_t length);
++long pread(int fd, void* buf, size_t count, off_t offset);   /* lab 2 L2-LS-0017 */
++long pwrite(int fd, const void* buf, size_t count, off_t offset);
+ 
+ #define MAP_ANONYMOUS 0x20
+ #define MAP_SHARED 0x01
+@@ -943,7 +945,14 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 	 * (MAP_MEM_VM_SHARE | MAP_MEM_USE_DATA_ADDR | VM_PROT_IS_MASK | prot), so every WebKit shared memory export failed. */
+ 	bool mask_protections = (mode & VM_PROT_IS_MASK) != 0;
+ 	mode &= ~(unsigned int)VM_PROT_IS_MASK;
+-	if (IP_VALID(parent_entry) || (mode & ~(MAP_MEM_VM_SHARE | MAP_MEM_USE_DATA_ADDR)) || !(mode & MAP_MEM_VM_SHARE)) {
++	/* lab 2 L2-LS-0017: MAP_MEM_VM_COPY, a copy of the range as it is now (XNU: a copy object), is a snapshot memfd.
++	 * libdispatch's _dispatch_data_make_memory_entry asks for exactly this (MAP_MEM_VM_COPY | VM_PROT_IS_MASK | RW), and libxpc
++	 * sends every xpc_data over 32 KiB through it; the refusal failed the message, so the genuine lsd's 1 MB database reply
++	 * never reached a client (MEASURED ls16-ls18: every client NSCocoaErrorDomain 4097 on com.apple.lsd.mapdb). */
++	bool vm_copy = (mode & MAP_MEM_VM_COPY) != 0;
++	mode &= ~(unsigned int)MAP_MEM_VM_COPY;
++	if (IP_VALID(parent_entry) || (mode & ~(MAP_MEM_VM_SHARE | MAP_MEM_USE_DATA_ADDR)) ||
++		(vm_copy ? (mode & MAP_MEM_VM_SHARE) != 0 : !(mode & MAP_MEM_VM_SHARE))) {
+ 		return KERN_NOT_SUPPORTED;
+ 	}
+ 	if (*size == 0 || offset > ~(uint64_t)0 - *size ||
+@@ -972,7 +981,7 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 		return KERN_PROTECTION_FAILURE;
+ 	}
+ 
+-	kern_return_t kr = (mask_protections && !(protection & VM_PROT_WRITE)) ?
++	kern_return_t kr = (vm_copy || (mask_protections && !(protection & VM_PROT_WRITE))) ?
+ 		dtape_memory_entry_snapshot_range(target_map, start, end - start, &descriptor) :
+ 		dtape_memory_entry_share_range(target_map, start, end - start, dtape_vm_prot_to_linux(region_protection), &descriptor, &memfd_offset);
+ 	if (kr != KERN_SUCCESS) {
+@@ -1076,9 +1085,14 @@ kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* addres
+ 		return KERN_NOT_SUPPORTED;
+ 	}
+ 	named_entry = (vm_named_entry_t)ip_get_kobject(port);
+-	if (!named_entry->dtape_shared_descriptor || copy) {
++	if (!named_entry->dtape_shared_descriptor) {
+ 		return KERN_NOT_SUPPORTED;
+ 	}
++	/* lab 2 L2-LS-0017: VM_PROT_IS_MASK in cur/max asks for the entry's protection masked by the request (XNU
++	 * vm_map_enter_mem_object); libxpc's _xpc_vm_map_memory_entry passes it for every received xpc_data / shmem. */
++	if (cur_protection & VM_PROT_IS_MASK) cur_protection &= named_entry->protection;
++	if (max_protection & VM_PROT_IS_MASK) max_protection &= named_entry->protection;
++	cur_protection &= VM_PROT_ALL; max_protection &= VM_PROT_ALL;
+ 	if ((flags & ~(VM_FLAGS_ANYWHERE | VM_FLAGS_RETURN_DATA_ADDR | VM_FLAGS_ALIAS_MASK)) || !(flags & VM_FLAGS_ANYWHERE)) {
+ 		return KERN_NOT_SUPPORTED;
+ 	}
+@@ -1125,31 +1139,70 @@ kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* addres
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ 	uintptr_t mapped;
++	/* lab 2 L2-LS-0017: copy == TRUE maps a private copy of the entry's pages (XNU: copy-on-write of the object): a fresh
++	 * memfd holding them, owned by this mapping alone. */
++	dtape_map_shared_descriptor_t* own_copy = NULL;
++	if (copy) {
++		int cfd = memfd_create("darling-vm-map-copy", MFD_CLOEXEC);
++		if (cfd < 0) {
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		if (ftruncate(cfd, map_size) < 0) {
++			close(cfd);
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		char* copy_buf = malloc(65536);
++		if (!copy_buf) {
++			close(cfd);
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		uint64_t done = 0;
++		while (done < map_size) {
++			size_t n = (map_size - done) > 65536 ? 65536 : (size_t)(map_size - done);
++			long r = pread(descriptor->memfd, copy_buf, n, (off_t)(memfd_offset + done));
++			if (r <= 0 || pwrite(cfd, copy_buf, (size_t)r, (off_t)done) != r) {
++				break;
++			}
++			done += (uint64_t)r;
++		}
++		free(copy_buf);
++		if (done != map_size || !(own_copy = dtape_map_shared_descriptor_create(cfd, map_size))) {
++			close(cfd);
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		descriptor = own_copy;
++		memfd_offset = 0;
++	}
+ 
+ 	if (mask < page_size) {
+ 		mapped = dtape_hooks->task_map_file(context, descriptor->memfd, map_size / page_size, prot, 0, memfd_offset / page_size, dtape_memory_flag_none);
+ 		if (!mapped) {
++			if (own_copy) dtape_map_shared_descriptor_release(own_copy);
+ 			return KERN_NO_SPACE;
+ 		}
+ 	} else {
+ 		/* Reserve enough to find an aligned start, map over it there, then free what is left on either side. */
+ 		uint64_t padding = mask + 1 - page_size;
+ 		if (map_size > ~(uint64_t)0 - padding) {
++			if (own_copy) dtape_map_shared_descriptor_release(own_copy);
+ 			return KERN_INVALID_ARGUMENT;
+ 		}
+ 		uint64_t reserved_size = map_size + padding;
+ 		uintptr_t reserved = dtape_hooks->task_allocate_pages(context, reserved_size / page_size, 0, 0, dtape_memory_flag_none);
+ 		if (!reserved) {
++			if (own_copy) dtape_map_shared_descriptor_release(own_copy);
+ 			return KERN_NO_SPACE;
+ 		}
+ 		if (reserved > ~(uintptr_t)0 - mask || reserved > ~(uintptr_t)0 - reserved_size) {
+ 			dtape_hooks->task_free_pages(context, reserved, reserved_size / page_size);
++			if (own_copy) dtape_map_shared_descriptor_release(own_copy);
+ 			return KERN_NO_SPACE;
+ 		}
+ 		uintptr_t aligned = (reserved + mask) & ~(uintptr_t)mask;
+ 		mapped = dtape_hooks->task_map_file(context, descriptor->memfd, map_size / page_size, prot, aligned, memfd_offset / page_size, dtape_memory_flag_fixed | dtape_memory_flag_overwrite);
+ 		if (mapped != aligned) {
+ 			dtape_hooks->task_free_pages(context, reserved, reserved_size / page_size);
++			if (own_copy) dtape_map_shared_descriptor_release(own_copy);
+ 			return KERN_NO_SPACE;
+ 		}
+ 		if (aligned > reserved) {
+@@ -1163,13 +1216,16 @@ kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* addres
+ 	dtape_map_shared_entry_t* shared_entry = dtape_map_shared_entry_create(mapped, map_size, memfd_offset / page_size, descriptor);
+ 	if (!shared_entry) {
+ 		dtape_hooks->task_free_pages(context, mapped, map_size / page_size);
++		if (own_copy) dtape_map_shared_descriptor_release(own_copy);
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+ 	if (!dtape_map_record_fresh_mapping(target_map, shared_entry)) {
+ 		dtape_map_shared_entry_destroy(shared_entry);
+ 		dtape_hooks->task_free_pages(context, mapped, map_size / page_size);
++		if (own_copy) dtape_map_shared_descriptor_release(own_copy);
+ 		return KERN_FAILURE;
+ 	}
++	if (own_copy) dtape_map_shared_descriptor_release(own_copy);   /* the mapping's entry holds it now */
+ 
+ 	*address = mapped + ((flags & VM_FLAGS_RETURN_DATA_ADDR) ? in_page : 0);
+ 	return KERN_SUCCESS;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+index bfd10dd..114c431 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+@@ -319,6 +319,23 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+ 				ret = errno_linux_to_bsd(ret);
+ 			return 0;
+ 		};
++		/* lab 2 L2-LS-0003: data protection classes. Darwin answers ENOTSUP on a volume without content protection (a Mac
++		 * volume under the simulator); callers treat that as "no class" (containermanagerd's -[MCMFileManager
++		 * createDirectoryAtURL:...dataProtectionClass:...] accepts only success or ENOTSUP and failed every working
++		 * directory on the old EINVAL, so LaunchServices' lsd could not get its system container). EBADF stays EBADF. */
++		case 63: /* F_GETPROTECTIONCLASS */
++		case 64: /* F_SETPROTECTIONCLASS */
++		case 79: /* F_GETDEFAULTPROTLEVEL */
++		{
++#ifdef __NR_fcntl64
++			ret = LINUX_SYSCALL(__NR_fcntl64, fd, LINUX_F_GETFD, 0);
++#else
++			ret = LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_GETFD, 0);
++#endif
++			if (ret < 0)
++				return errno_linux_to_bsd(ret);
++			return -ENOTSUP;
++		}
+ 		// TODO: implement remaining commands
+ 		default:
+ 			if (linux_cmd == -1)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+index e0b4cb0..1b0e216 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+@@ -134,6 +134,105 @@ out:
+ 	return ret;
+ }
+ 
++// lab 2 L2-LS-0006: CS_OPS_CDHASH, the CodeDirectory hash XNU records at exec (cs_blob csb_cdhash: the first 20 bytes of the
++// CodeDirectory's hash with its own hash type; with alternate CodeDirectories the best type wins, SHA-256 over SHA-1). It answered
++// ENOSYS, so container_audit_token_copy_codesign_hash() failed and the genuine containermanagerd refused every client
++// (MEASURED run ls07: "Failed to get codesign hash for pid ..." -> INVALID_CODE_SIGNATURE -> lsd abort).
++typedef struct { uint32_t h[8]; uint64_t n; unsigned char b[64]; uint32_t bl; int sha1; } cs_hash_ctx;
++static uint32_t cs_rol(uint32_t x, int k) { return (x << k) | (x >> (32 - k)); }
++static uint32_t cs_ror(uint32_t x, int k) { return (x >> k) | (x << (32 - k)); }
++static void cs_hash_block(cs_hash_ctx *c, const unsigned char *p) {
++	uint32_t w[80];
++	for (int i = 0; i < 16; i++) w[i] = cs_be32(p + 4 * i);
++	if (c->sha1) {
++		for (int i = 16; i < 80; i++) w[i] = cs_rol(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
++		uint32_t a = c->h[0], b = c->h[1], d2 = c->h[2], d = c->h[3], e = c->h[4];
++		for (int i = 0; i < 80; i++) {
++			uint32_t f, k;
++			if (i < 20) { f = (b & d2) | (~b & d); k = 0x5a827999; }
++			else if (i < 40) { f = b ^ d2 ^ d; k = 0x6ed9eba1; }
++			else if (i < 60) { f = (b & d2) | (b & d) | (d2 & d); k = 0x8f1bbcdc; }
++			else { f = b ^ d2 ^ d; k = 0xca62c1d6; }
++			uint32_t t = cs_rol(a, 5) + f + e + k + w[i];
++			e = d; d = d2; d2 = cs_rol(b, 30); b = a; a = t;
++		}
++		c->h[0] += a; c->h[1] += b; c->h[2] += d2; c->h[3] += d; c->h[4] += e;
++		return;
++	}
++	static const uint32_t K[64] = {
++		0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,
++		0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
++		0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,
++		0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
++		0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,
++		0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
++	for (int i = 16; i < 64; i++) {
++		uint32_t s0 = cs_ror(w[i - 15], 7) ^ cs_ror(w[i - 15], 18) ^ (w[i - 15] >> 3);
++		uint32_t s1 = cs_ror(w[i - 2], 17) ^ cs_ror(w[i - 2], 19) ^ (w[i - 2] >> 10);
++		w[i] = w[i - 16] + s0 + w[i - 7] + s1;
++	}
++	uint32_t v[8]; for (int i = 0; i < 8; i++) v[i] = c->h[i];
++	for (int i = 0; i < 64; i++) {
++		uint32_t S1 = cs_ror(v[4], 6) ^ cs_ror(v[4], 11) ^ cs_ror(v[4], 25), ch = (v[4] & v[5]) ^ (~v[4] & v[6]);
++		uint32_t t1 = v[7] + S1 + ch + K[i] + w[i];
++		uint32_t S0 = cs_ror(v[0], 2) ^ cs_ror(v[0], 13) ^ cs_ror(v[0], 22), mj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
++		uint32_t t2 = S0 + mj;
++		v[7] = v[6]; v[6] = v[5]; v[5] = v[4]; v[4] = v[3] + t1; v[3] = v[2]; v[2] = v[1]; v[1] = v[0]; v[0] = t1 + t2;
++	}
++	for (int i = 0; i < 8; i++) c->h[i] += v[i];
++}
++static void cs_hash_init(cs_hash_ctx *c, int sha1) {
++	static const uint32_t I256[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
++	static const uint32_t I1[5] = {0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0};
++	c->sha1 = sha1; c->n = 0; c->bl = 0;
++	for (int i = 0; i < 8; i++) c->h[i] = sha1 ? (i < 5 ? I1[i] : 0) : I256[i];
++}
++static void cs_hash_update(cs_hash_ctx *c, const unsigned char *p, unsigned long len) {
++	c->n += len;
++	while (len) {
++		unsigned long k = 64 - c->bl; if (k > len) k = len;
++		for (unsigned long i = 0; i < k; i++) c->b[c->bl + i] = p[i];
++		c->bl += (uint32_t)k; p += k; len -= k;
++		if (c->bl == 64) { cs_hash_block(c, c->b); c->bl = 0; }
++	}
++}
++static void cs_hash_final(cs_hash_ctx *c, unsigned char out[20]) {
++	uint64_t bits = c->n * 8; unsigned char pad = 0x80, z = 0, lb[8];
++	cs_hash_update(c, &pad, 1);
++	while (c->bl != 56) cs_hash_update(c, &z, 1);
++	for (int i = 0; i < 8; i++) lb[i] = (unsigned char)(bits >> (56 - 8 * i));
++	cs_hash_update(c, lb, 8);
++	for (int i = 0; i < 5; i++) { out[4 * i] = (unsigned char)(c->h[i] >> 24); out[4 * i + 1] = (unsigned char)(c->h[i] >> 16);
++		out[4 * i + 2] = (unsigned char)(c->h[i] >> 8); out[4 * i + 3] = (unsigned char)c->h[i]; }
++}
++// hash of the CodeDirectory in super-blob slot `slot` (0 or an alternate 0x1000+i); *type its hash type; 0 or < 0
++static long cs_cdhash_slot(int pid, uint32_t slot, unsigned char out[20], int *type) {
++	int fd; long long bo; uint32_t bl;
++	long r = cs_open_slot(pid, slot, 0xfade0c02, &fd, &bo, &bl);
++	if (r < 0) return r;
++	unsigned char c[40];
++	long ret = -ENOENT;
++	if (bl >= 40 && sys_pread(fd, c, 40, bo) == 40 && (c[37] == 1 || c[37] == 2 || c[37] == 3)) {
++		cs_hash_ctx h; cs_hash_init(&h, c[37] == 1);
++		unsigned char buf[4096]; long long done = 0;
++		while (done < bl) {
++			long n = (long)(bl - done > (long long)sizeof(buf) ? (long long)sizeof(buf) : bl - done);
++			if (sys_pread(fd, buf, n, bo + done) != n) break;
++			cs_hash_update(&h, buf, (unsigned long)n); done += n;
++		}
++		if (done == bl) { cs_hash_final(&h, out); *type = c[37]; ret = 0; }
++	}
++	sys_close(fd);
++	return ret;
++}
++static long cs_cdhash_of_pid(int pid, unsigned char out[20]) {
++	int type = 0, best = 0; unsigned char tmp[20];
++	if (cs_cdhash_slot(pid, 0, out, &type) == 0) best = type;
++	for (uint32_t i = 0; i < 5 && best != 2; i++)
++		if (cs_cdhash_slot(pid, 0x1000 + i, tmp, &type) == 0 && (type == 2 || !best)) { for (int k = 0; k < 20; k++) out[k] = tmp[k]; best = type; }
++	return best ? 0 : -ENOENT;
++}
++
+ // TODO: actually implement this
+ // this is just a dummy implementation for now that returns no actual data for any operation
+ long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+@@ -141,7 +240,24 @@ long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+ 
+ 	switch (ops) {
+ 		case CS_OPS_STATUS: {
+-			*(uint32_t*)useraddr = CS_VALID;
++			// lab 2 L2-LS-0005: the status flags from the target's code signature, as XNU derives them at exec: CS_VALID (Darling
++			// runs it), CS_SIGNED when it has an embedded signature, plus the CodeDirectory's own flags (CS_ADHOC, CS_RUNTIME, ...;
++			// XNU CS_ALLOWED_MACHO) and CS_PLATFORM_BINARY when the CodeDirectory names a platform. The constant CS_VALID made every
++			// process look unsigned: libcontainer's container_codesign_get_status() needs CS_SIGNED, so the genuine containermanagerd
++			// refused lsd (MEASURED run ls04: "Client pid [..] is not signed or has died" -> NOT_CODESIGNED -> lsd abort).
++			if (usersize < 4) { ret = -EINVAL; break; }
++			uint32_t st = CS_VALID;
++			int fd; long long bo; uint32_t bl;
++			if (cs_open_slot(pid, 0 /*CSSLOT_CODEDIRECTORY*/, 0xfade0c02, &fd, &bo, &bl) == 0) {
++				unsigned char c[40];
++				st |= 0x20000000; /*CS_SIGNED*/
++				if (bl >= 40 && sys_pread(fd, c, 40, bo) == 40) {
++					st |= cs_be32(c + 12) & 0x00033f02u; /* CS_ALLOWED_MACHO: ADHOC HARD KILL CHECK_EXPIRATION RESTRICT ENFORCEMENT REQUIRE_LV RUNTIME LINKER_SIGNED */
++					if (c[38]) st |= 0x04000000; /*CS_PLATFORM_BINARY*/
++				}
++				sys_close(fd);
++			}
++			*(uint32_t*)useraddr = st;
+ 		} break;
+ 
+ 		case CS_OPS_IDENTITY: {
+@@ -182,6 +298,13 @@ long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+ 			sys_close(fd);
+ 		} break;
+ 
++		case 5 /*CS_OPS_CDHASH*/: {
++			unsigned char h[20];
++			if (usersize < 20) { ret = -ERANGE; break; }
++			if (cs_cdhash_of_pid(pid, h) < 0) { ret = -EINVAL; break; }   // XNU: no code signature blob -> EINVAL
++			cs_copy(useraddr, h, 20);
++		} break;
++
+ 		case CS_OPS_BLOB: {
+ 			memset(useraddr, 0, usersize);
+ 		} break;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+index 4c8e244..0e3f8e2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -126,6 +126,7 @@ static long _proc_pidinfo_regionpath(int32_t pid, uint64_t arg, void* buffer, in
+ static long _proc_pidinfo_taskinfo(int32_t pid, void* buffer, int32_t bufsize);
+ static long _proc_pidinfo_taskallinfo(int32_t pid, void* buffer, int32_t bufsize);
+ static long _proc_pidinfo_listthreads(int32_t pid, void* buffer, int32_t bufsize);
++static long _proc_pidinfo_platforminfo(int32_t pid, void* buffer, int32_t bufsize);
+ 
+ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int32_t bufsize)
+ {
+@@ -175,6 +176,10 @@ long _proc_pidinfo(int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int
+ 		{
+ 			return _proc_pidinfo_listthreads(pid, buffer, bufsize);
+ 		}
++		case 30: /* PROC_PIDPLATFORMINFO */
++		{
++			return _proc_pidinfo_platforminfo(pid, buffer, bufsize);
++		}
+ 		default:
+ 		{
+ 			__simple_printf("sys_proc_info(): Unsupported pidinfo flavor: %d\n",
+@@ -792,3 +797,61 @@ bail:
+ 	close_internal(fd);
+ 	return count * sizeof(uint64_t);
+ }
++
++// lab 2 L2-LS-0004: PROC_PIDPLATFORMINFO (flavor 30), the target's platform (XNU proc_platform: the main executable's
++// LC_BUILD_VERSION platform, e.g. 7 = PLATFORM_IOSSIMULATOR). It answered ENOTSUP, so libcontainer's
++// container_audit_token_get_platform() failed and the genuine containermanagerd refused every client as unsigned
++// (MEASURED run ls03: "Unable to fetch platform from client for pid ...: [45: Operation not supported]" -> NOT_CODESIGNED, and
++// lsd aborted: "Error getting container url (NOT_CODESIGNED)! Cannot continue."). The executable is read by its host path
++// (darlingserver's record), thin arm64 or the arm64 slice of a fat file; no build-version command -> ENOTSUP as before.
++static uint32_t _pi_le32(const unsigned char *p) { return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0]; }
++static uint32_t _pi_be32(const unsigned char *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
++static long _pi_pread(int fd, void *buf, long n, long long off) { return LINUX_SYSCALL(__NR_pread64, fd, buf, n, off); }
++
++static long _proc_pidinfo_platforminfo(int32_t pid, void* buffer, int32_t bufsize)
++{
++	if (bufsize < 4)
++		return -EINVAL;
++	char path[4096];
++	uint64_t fullLength;
++	int rv = dserver_rpc_get_executable_path(pid, path, sizeof(path), &fullLength);
++	if (rv < 0)
++		return -ESRCH;
++	if (rv > 0)
++		return -rv;
++	if (fullLength >= sizeof(path))
++		return -ENAMETOOLONG;
++	path[fullLength] = 0;
++	int fd = (int)LINUX_SYSCALL(__NR_openat, -100 /*AT_FDCWD*/, path, 0x80000 /*O_CLOEXEC*/, 0);
++	if (fd < 0)
++		return errno_linux_to_bsd(fd);
++	long ret = -ENOTSUP;
++	unsigned char h[32];
++	long long base = 0;
++	if (_pi_pread(fd, h, 32, 0) != 32) goto out;
++	if (_pi_be32(h) == 0xcafebabe) {
++		uint32_t nfat = _pi_be32(h + 4);
++		unsigned char a[20 * 16];
++		if (nfat == 0 || nfat > 16 || _pi_pread(fd, a, 20 * nfat, 8) != (long)(20 * nfat)) goto out;
++		for (uint32_t i = 0; i < nfat; i++) if (_pi_be32(a + 20 * i) == 0x0100000c /*CPU_TYPE_ARM64*/) base = _pi_be32(a + 20 * i + 8);
++		if (!base || _pi_pread(fd, h, 32, base) != 32) goto out;
++	}
++	if (_pi_le32(h) != 0xfeedfacf) goto out;
++	uint32_t ncmds = _pi_le32(h + 16), sizeofcmds = _pi_le32(h + 20), off = 32;
++	for (uint32_t i = 0; i < ncmds && i < 4096 && off + 8 <= 32 + sizeofcmds; i++) {
++		unsigned char lc[12];
++		if (_pi_pread(fd, lc, 12, base + off) != 12) goto out;
++		uint32_t cmd = _pi_le32(lc), sz = _pi_le32(lc + 4);
++		if (cmd == 0x32 /*LC_BUILD_VERSION*/ && sz >= 24) {
++			uint32_t platform = _pi_le32(lc + 8);
++			memcpy(buffer, &platform, 4);
++			ret = 4;
++			goto out;
++		}
++		if (sz < 8) break;
++		off += sz;
++	}
++out:
++	LINUX_SYSCALL(__NR_close, fd);
++	return ret;
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistbulk.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistbulk.c
+index 6bd386b..06a5ddc 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistbulk.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistbulk.c
+@@ -1,11 +1,87 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/xattr/getattrlistbulk.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/xattr/getattrlistat.h>
+ 
++#include <stdint.h>
+ #include <sys/errno.h>
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+-long sys_getattrlistbulk()
++/* lab 2 L2-LS-0008: getattrlistbulk(2) (BSD 461), the directory enumeration every Foundation/CoreFoundation and
++ * MobileInstallation listing uses. It answered ENOTSUP, so (MEASURED run ls10) the genuine lsd's MobileInstallation scanner
++ * failed to enumerate the runtime's CoreServices, Frameworks, PrivateFrameworks and ExtensionKit directories ("getattrlistbulk
++ * failed on entry 0 ...: Operation not supported"), no system app or plug-in was registered, and seeding never completed.
++ *
++ * XNU semantics (vfs_attrlist.c getattrlistbulk/readdirattr): ATTR_CMN_RETURNED_ATTRS is required and volume attributes are
++ * refused (EINVAL); one record per directory entry, "." and ".." skipped, the object itself (never a link target, as
++ * FSOPT_NOFOLLOW); each record is the getattrlist layout (u_int32_t length, attribute_set_t, fixed part, variable part) with
++ * its length rounded up to 8 bytes; the directory offset advances past the records returned, so the next call continues and 0
++ * means the end. Each record is packed by this emulation's own getattrlistat (same attribute coverage as getattrlist). An
++ * entry that vanished between the read and the pack is skipped; any other per-entry error is returned when it is the first. */
++
++#define BULK_CMN_RETURNED_ATTRS 0x80000000u
++#define BULK_FSOPT_NOFOLLOW 0x1u
++
++struct bulk_linux_dirent64 {
++	uint64_t d_ino;
++	int64_t d_off;
++	unsigned short d_reclen;
++	unsigned char d_type;
++	char d_name[];
++};
++
++long sys_getattrlistbulk(int dirfd, struct xnu_attrlist *alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uint64_t options)
+ {
+-	return -ENOTSUP;
++	if (!alist || !attributeBuffer)
++		return -EFAULT;
++	if (!(alist->commonattr & BULK_CMN_RETURNED_ATTRS) || alist->volattr)
++		return -EINVAL;
++
++	unsigned char dents[4096];
++	unsigned char rec[8192];
++	char *out = (char *) attributeBuffer;
++	__SIZE_TYPE__ used = 0;
++	long count = 0;
++
++	for (;;) {
++		long start = LINUX_SYSCALL(__NR_lseek, dirfd, 0, 1 /*SEEK_CUR*/);
++		if (start < 0)
++			return errno_linux_to_bsd(start);
++		long n = LINUX_SYSCALL(__NR_getdents64, dirfd, dents, sizeof(dents));
++		if (n < 0)
++			return count ? count : errno_linux_to_bsd(n);
++		if (n == 0)
++			return count;
++		long pos = 0, resume = start;
++		while (pos < n) {
++			struct bulk_linux_dirent64 *d = (struct bulk_linux_dirent64 *) (dents + pos);
++			const char *nm = d->d_name;
++			pos += d->d_reclen;
++			if (nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0))) { resume = d->d_off; continue; }
++			long r = sys_getattrlistat(dirfd, nm, alist, rec, sizeof(rec), (unsigned long)(options | BULK_FSOPT_NOFOLLOW));
++			if (r == -ENOENT) { resume = d->d_off; continue; }
++			if (r < 0) {
++				if (count) { LINUX_SYSCALL(__NR_lseek, dirfd, resume, 0 /*SEEK_SET*/); return count; }
++				LINUX_SYSCALL(__NR_lseek, dirfd, d->d_off, 0);   /* XNU skips past an entry it reports as the error */
++				return r;
++			}
++			uint32_t len;
++			__builtin_memcpy(&len, rec, 4);
++			if (len < 4 || len > sizeof(rec))
++				return count ? count : -EINVAL;
++			uint32_t padded = (len + 7u) & ~7u;
++			if (used + padded > bufferSize) {
++				LINUX_SYSCALL(__NR_lseek, dirfd, resume, 0 /*SEEK_SET*/);
++				return count ? count : -ERANGE;
++			}
++			__builtin_memcpy(out + used, rec, len);
++			for (uint32_t i = len; i < padded; i++) out[used + i] = 0;
++			__builtin_memcpy(out + used, &padded, 4);
++			used += padded;
++			count++;
++			resume = d->d_off;
++		}
++		/* the whole batch was packed; the kernel offset is already past it */
++	}
+ }

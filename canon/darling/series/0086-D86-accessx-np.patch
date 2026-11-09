@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 04:56:40 +0000
+Subject: [PATCH 086/110] D86: accessx np
+
+What: accessx_np (284): XNU access_extended over the descriptor table; R/W/X and extended bits map onto faccessat; _DELETE_OK/_RMFILE_OK check the parent directory.
+
+Why: CoreServicesInternal _URLReplaceObject calls it before replaceItemAtURL:; ENOSYS failed every atomic replace (lsd CSStore saves, lab 2 fo1).
+
+Evidence: lab 2 REPORT turn 6 (a private note)
+Origin: lab 2 canon-port C20 (turn 6)
+Canon3-Id: D86
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   | 65 +++++++++++++++++++
+ 1 file changed, 65 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 3cb123a..16388ab 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -374,6 +374,70 @@ static long sys_renameatx_np(int oldfd, const char* oldpath, int newfd, const ch
+ 	return 0;
+ }
+ 
++// lab 2 C20: accessx_np (284), XNU's access_extended(): a table of accessx_descriptor entries followed by the packed
++// path names, one int result (0 or an errno) per descriptor. CoreServicesInternal's _URLReplaceObject checks the
++// destination with it before -[NSFileManager replaceItemAtURL:...] swaps the files; it was unimplemented (ENOSYS), so
++// every atomic replace failed with NSFileWriteUnknownError 512 / "Function not implemented" (MEASURED lab 2 fo1: lsd's
++// "Failed atomic move of temporary CSStore file ... Code=78", so LaunchServices never saved its database).
++// Semantics as XNU: a descriptor with ad_name_offset 0 reuses the previous name; the classic R/W/X bits and the
++// extended _READ_OK/_WRITE_OK/_EXECUTE_OK/_APPEND_OK map onto faccessat(2); _DELETE_OK/_RMFILE_OK check write+search
++// on the parent directory; the attribute/ext/perm/chown bits need only that the name exists (Linux has no ACL layer
++// here, and the caller owns the files it asks about). The uid argument is the caller's own (Frostline runs one user).
++#define FROSTLINE_ACCESSX_MAX_DESCRIPTORS 100
++#define FROSTLINE_ACCESSX_MAX_TABLESIZE (16 * 1024)
++struct frostline_accessx_descriptor { unsigned int ad_name_offset; int ad_flags; int ad_pad[2]; };
++static long sys_accessx_np(const void* table, size_t size, int* results, unsigned int uid)
++{
++	const struct frostline_accessx_descriptor* d = table;
++	const char* name = NULL;
++	size_t count, i;
++	(void)uid;
++	if (!table || !results || size < sizeof(*d) || size > FROSTLINE_ACCESSX_MAX_TABLESIZE)
++		return -FROSTLINE_EINVAL;
++	// The descriptors end where the first name begins (or at the end of the table).
++	count = size / sizeof(*d);
++	for (i = 0; i < count; i++)
++		if (d[i].ad_name_offset && d[i].ad_name_offset / sizeof(*d) < count)
++			count = d[i].ad_name_offset / sizeof(*d);
++	if (count == 0 || count > FROSTLINE_ACCESSX_MAX_DESCRIPTORS || !d[0].ad_name_offset)
++		return -FROSTLINE_EINVAL;
++	for (i = 0; i < count; i++)
++	{
++		int flags = d[i].ad_flags, mode = 0, err = 0;
++		struct vchroot_expand_args vc;
++		if (d[i].ad_name_offset)
++		{
++			if (d[i].ad_name_offset >= size || !memchr((const char*)table + d[i].ad_name_offset, 0, size - d[i].ad_name_offset))
++				return -FROSTLINE_EINVAL;
++			name = (const char*)table + d[i].ad_name_offset;
++		}
++		if (strlen(name) >= sizeof(vc.path)) { results[i] = 63 /* ENAMETOOLONG */; continue; }
++		if (flags & (4 | (1 << 9))) mode |= 4;                 // R_OK, _READ_OK
++		if (flags & (2 | (1 << 10) | (1 << 13))) mode |= 2;    // W_OK, _WRITE_OK, _APPEND_OK
++		if (flags & (1 | (1 << 11))) mode |= 1;                // X_OK, _EXECUTE_OK
++		vc.flags = 0;
++		vc.dfd = -100; // AT_FDCWD
++		strcpy(vc.path, name);
++		err = vchroot_expand(&vc);
++		if (err >= 0)
++			err = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, mode, 0);
++		if (err >= 0 && (flags & ((1 << 12) | (1 << 14))))     // _DELETE_OK, _RMFILE_OK: the parent directory
++		{
++			char parent[sizeof(vc.path)];
++			const char* slash = strrchr(name, '/');
++			if (!slash) strcpy(parent, ".");
++			else if (slash == name) strcpy(parent, "/");
++			else { memcpy(parent, name, (size_t)(slash - name)); parent[slash - name] = 0; }
++			vc.flags = 0; vc.dfd = -100; strcpy(vc.path, parent);
++			err = vchroot_expand(&vc);
++			if (err >= 0)
++				err = LINUX_SYSCALL(__NR_faccessat, vc.dfd, vc.path, 2 | 1, 0);
++		}
++		results[i] = err < 0 ? (int)-errno_linux_to_bsd(err) : 0;
++	}
++	return 0;
++}
++
+ long sys_proc_info_extended_id(int32_t callnum, int32_t pid, uint32_t flavor, uint32_t flags, uint64_t ext_id, uint64_t arg,
+ 		void* buffer, int32_t bufsize); // lab 2 L2-SS-0013, impl/misc/proc_info.c
+ void* __bsd_syscall_table[600] = {
+@@ -539,6 +603,7 @@ void* __bsd_syscall_table[600] = {
+ 	[274] = sys_sysctlbyname,
+ 	[282] = sys_chmod_extended,
+ 	[283] = sys_fchmod_extended,
++	[284] = sys_accessx_np, // lab 2 C20
+ 	[285] = sys_settid,
+ 	[286] = sys_gettid,
+ 	[294] = sys_shared_region_check_np,

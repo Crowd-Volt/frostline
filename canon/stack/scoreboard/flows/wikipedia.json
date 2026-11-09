@@ -1,0 +1,164 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 90
+ },
+ "usable": {
+  "wait_s": 20,
+  "min_colors": 40,
+  "note": "the onboarding exposes no labels; pixel check"
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 26 on canon4.14 + L4-0104/0105/0108/0109 (live): the article link by label",
+  "why": "open article -> scroll -> follow link (founder's flow)",
+  "steps": [
+   {
+    "tap": [
+     363,
+     810
+    ]
+   },
+   {
+    "wait": 2.5
+   },
+   {
+    "tap": [
+     363,
+     810
+    ]
+   },
+   {
+    "wait": 2.5
+   },
+   {
+    "tap": [
+     363,
+     810
+    ]
+   },
+   {
+    "wait": 2.5
+   },
+   {
+    "tap": [
+     363,
+     810
+    ]
+   },
+   {
+    "wait": 2.5
+   },
+   {
+    "tap": [
+     52,
+     810
+    ],
+    "note": "finish onboarding",
+    "until": "Explore View",
+    "until_wait": 25,
+    "tries": 2
+   },
+   {
+    "tap": [
+     350,
+     822
+    ],
+    "note": "Search tab",
+    "until": "Search View"
+   },
+   {
+    "type": "Linux kernel",
+    "focus": "Search Wikipedia"
+   },
+   {
+    "wait": 6
+   },
+   {
+    "tap": [
+     150,
+     136
+    ],
+    "note": "first result",
+    "until": "Article View",
+    "until_wait": 15
+   },
+   {
+    "wait": 6
+   },
+   {
+    "screenshot": "article"
+   },
+   {
+    "swipe": [
+     200,
+     650,
+     200,
+     300,
+     300
+    ]
+   },
+   {
+    "wait": 2
+   },
+   {
+    "changed": "article",
+    "min_pct": 5,
+    "note": "article scrolled"
+   },
+   {
+    "swipe": [
+     200,
+     250,
+     200,
+     750,
+     200
+    ]
+   },
+   {
+    "wait": 1
+   },
+   {
+    "swipe": [
+     200,
+     250,
+     200,
+     750,
+     200
+    ]
+   },
+   {
+    "wait": 3
+   },
+   {
+    "screenshot": "top"
+   },
+   {
+    "tap_label": "Linus Torvalds",
+    "exact": true,
+    "wait": 10,
+    "note": "the 'Linus Torvalds' link in the lead: web content, by label (L4-0109)"
+   },
+   {
+    "wait": 10
+   },
+   {
+    "changed": "top",
+    "min_pct": 5
+   },
+   {
+    "expect": "Article View",
+    "wait": 10
+   },
+   {
+    "expect": "Linus Benedict Torvalds",
+    "contains": true,
+    "wait": 15,
+    "note": "the linked article's lead, read from the web view (L4-0109)"
+   },
+   {
+    "screenshot": "linked"
+   }
+  ]
+ }
+}

@@ -13,6 +13,11 @@ import sys
 import time
 
 HERE = Path(__file__).resolve().parent
+
+# Explicit admission for the distinct, default-OFF incremental record kind.
+_incremental_spec = importlib.util.spec_from_file_location('incremental_admission', HERE.parent / 'arm-workqueue/incremental_admission.py')
+_incremental = importlib.util.module_from_spec(_incremental_spec)
+_incremental_spec.loader.exec_module(_incremental)
 _workspace_spec = importlib.util.spec_from_file_location('runtime_workspace', HERE / 'workspace.py')
 workspace = importlib.util.module_from_spec(_workspace_spec)
 _workspace_spec.loader.exec_module(workspace)
@@ -29,7 +34,7 @@ def sha(path):
     return h.hexdigest()
 
 
-def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-query', scope='CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification', entrypoint='probe.py', executions_per_server=1, verify_executions=None):
+def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-query', scope='CPU-query output and unrelated-pointer preservation only; no UIKit/runtime qualification', entrypoint='probe.py', executions_per_server=1, verify_executions=None, fixture_env=None):
     assert executions_per_server in (1,2)
     here = Path(here).resolve()
     private = workspace.redirect_private(private)
@@ -38,6 +43,7 @@ def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-
     parser.add_argument('--cpu', type=int, choices=(4, 5), required=True)
     parser.add_argument('--core-record', type=Path)
     parser.add_argument('--core-sha256')
+    _incremental.cli_opt_in(parser)
     args = parser.parse_args()
     if (args.core_record is None) != (args.core_sha256 is None):
         parser.error('--core-record and --core-sha256 are required together')
@@ -52,6 +58,9 @@ def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-
     build = formal['build']
     if args.core_record:
         assert sha(args.core_record) == args.core_sha256
+        candidate = json.loads(args.core_record.read_text())
+        if candidate.get('kind') == 'arm-workqueue-incremental-core-build':
+            _incremental.admit({'path':str(args.core_record),'sha256':args.core_sha256}, _incremental.from_cli(args))
         build = json.loads(args.core_record.read_text())['build']
     for key in formal['build']['artifacts']:
         assert sha(build['artifacts'][key]['path']) == build['artifacts'][key]['sha256']
@@ -88,6 +97,11 @@ def main(*, here=HERE, sources=('probe.c', 'live_x1.S'), private=LAB / 'arm-cpu-
         record['native_header'] = h.describe_fixture(str(run/'probe'))
         prefix, files = h.make_prefix(str(run), build, str(run/'probe'))
         env = h.base_env(prefix, runtime, {h.PROFILE_VARIABLE:'experimental-darwin23', h.EMULATION_VARIABLE:h.EMULATION})
+        if fixture_env is not None:
+            additions = fixture_env(build, prefix)
+            assert isinstance(additions, dict) and all(isinstance(k,str) and isinstance(v,str) for k,v in additions.items())
+            assert not set(additions).intersection(env), 'fixture environment replaces runner authority'
+            env.update(additions)
         nonce = secrets.token_hex(8)
         record['nonce'] = nonce; record['env'] = env
         record['executions'] = []

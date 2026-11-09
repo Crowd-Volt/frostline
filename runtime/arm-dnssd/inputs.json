@@ -47,7 +47,7 @@
     "installed_targets_forbidden": true
   },
   "limits": {
-    "cpus": "4,5",
+    "cpus": "host",
     "address_space_bytes": 8589934592,
     "build_deadline_seconds": 600,
     "max_archive_bytes": 8388608,
@@ -92,6 +92,14 @@
       "before_sha256": "de61cb00b9f0dfddf2deed36ef240697901af2f3b0e7d026c76f62ce9cf7cddd",
       "after_sha256": "c9fc185f82f18b7907c0c7f28e4db69b8b5e511c2d01ed165b710ad73a42b3f0",
       "reason": "First actual Linux build fails because a logging-only expression references resolve_awdl and AWDLInterfaceID absent from the pinned POSIX source. Linux reports that diagnostic as false; actual query selection, client flags and reply generation stay unchanged."
+    },
+    {
+      "file": "patches/0003-register-localhost-in-posix-daemon.patch",
+      "sha256": "c5413efb40b38b46bd445967158be6c372e53c0db92986a671f148590ef2e1a2",
+      "source": "mDNSPosix/PosixDaemon.c",
+      "before_sha256": "4b52e74b5e8530a284018c2f6c78e98ab368460628da6d5871d25eb31c5d505a",
+      "after_sha256": "8faf4364b65b8a85fb122c44946f4054d3c4ea72e930a1aedd42f4a8df2ab306",
+      "reason": "Darwin DNSServiceGetAddrInfo routes localhost through mDNSResponder, while the POSIX daemon has no /etc/hosts loader. Register the RFC 6761 IPv4 loopback address as an internal LocalOnly record so localhost never leaves the resolver or reaches unicast DNS."
     }
   ]
 }

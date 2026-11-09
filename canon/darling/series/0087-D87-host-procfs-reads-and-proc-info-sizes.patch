@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 04:56:40 +0000
+Subject: [PATCH 087/110] D87: host procfs reads and proc info sizes
+
+What: read_string() reads /proc and /sys through the host namespace with raw openat; PROC_PIDT_SHORTBSDINFO and PROC_PIDTHREADINFO return sizeof their struct.
+
+Why: a Frostline prefix has no /proc: proc_pidinfo SHORTBSDINFO/TBSDINFO/TASKINFO/THREADINFO and kern.proc.pid answered ESRCH for every process (lab 2 fq2); a return of 1 read as failure.
+
+Evidence: lab 2 REPORT turn 6 (a private note)
+Origin: lab 2 canon-port C21 (turn 6)
+Canon3-Id: D87
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/helper/misc/sysctl_proc.c | 22 +++++++++++++++++++
+ .../src/xnu_syscall/bsd/impl/misc/proc_info.c |  7 ++++--
+ 2 files changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
+index 6600da7..acd5f71 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
+@@ -15,6 +15,7 @@
+ #include <darling/emulation/conversion/fcntl/open.h>
+ 
+ #include <darlingserver/rpc.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>   /* lab 2 C21 */
+ 
+ #ifndef isdigit
+ #	define isdigit(c) (c >= '0' && c <= '9')
+@@ -124,10 +125,31 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
+ 	return ret;
+ }
+ 
++// lab 2 C21: procfs and sysfs are the host's. A Frostline prefix has no /proc or /sys inside its vchroot (the provider never
++// mounts them), so these reads through sys_open (vchroot) always failed: proc_pidinfo(PROC_PIDT_SHORTBSDINFO/TBSDINFO/
++// TASKINFO/THREADINFO) and kern.proc.pid answered ESRCH for every process, e.g. extensionkitservice could not identify its
++// client ("Unable to get short BSD proc info for <pid>: No such process", MEASURED lab 2 fq2) and ExtensionKit discovery
++// returned no extensions (QLPreviewController: fatal "No extensions could be found"). The process shares the host's mount and
++// pid namespaces, so the host files are the right ones; other paths keep the vchroot.
++extern int strncmp(const char* a, const char* b, __SIZE_TYPE__ n);
++static int read_string_host(const char* path, char* dst, int maxlen)
++{
++	int fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, path, 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */, 0);
++	if (fd < 0)
++		return 0;
++	long rd = LINUX_SYSCALL(__NR_read, fd, dst, maxlen - 1);
++	if (rd >= 0)
++		dst[rd] = '\0';
++	LINUX_SYSCALL(__NR_close, fd);
++	return rd >= 0;
++}
++
+ bool read_string(const char* path, char* dst, int maxlen)
+ {
+ 	int fd, rd;
+ 
++	if (!strncmp(path, "/proc/", 6) || !strncmp(path, "/sys/", 5))
++		return read_string_host(path, dst, maxlen);
+ 	fd = sys_open(path, BSD_O_RDONLY, 0);
+ 	if (fd < 0)
+ 		return false;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+index 0e3f8e2..fa1b1af 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -330,7 +330,8 @@ static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread_handle, voi
+ 	}
+ 
+ 	// TODO: Other proc_threadinfo fields
+-	return 1;
++	// lab 2 C21: proc_pidinfo answers the bytes written (XNU proc_info retval); libproc callers compare it with the struct size.
++	return sizeof(struct proc_threadinfo);
+ }
+ 
+ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize)
+@@ -407,7 +408,9 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
+ 	if (is_64_bit)
+ 		info->pbsi_flags |= P_LP64;
+ 
+-	return 1;
++	// lab 2 C21: the size, as XNU (was 1: every caller that checks "== sizeof(struct proc_bsdshortinfo)" failed, e.g.
++	// RunningBoard/ExtensionKit "Unable to get short BSD proc info for <pid>", MEASURED lab 2 fq3 once the read worked).
++	return sizeof(struct proc_bsdshortinfo);
+ reterr:
+ 	return -EINVAL;
+ }

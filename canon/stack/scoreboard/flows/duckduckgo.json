@@ -1,0 +1,103 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "fixtures": [
+  {
+   "dir": "fixtures",
+   "port": 18990
+  }
+ ],
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Search or enter address",
+   "Let’s do it!"
+  ],
+  "min_interactive": 1,
+  "note": "lab 4 turn 24: with the AX runtime the SwiftUI onboarding (OnboardingView) is in the tree"
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 26 on canon4.14 + L4-0104/0105/0108/0109 (live): page content by label",
+  "why": "finish onboarding, open a local page, see it rendered",
+  "steps": [
+   {
+    "tap_any": [
+     "Skip",
+     "Let’s do it!",
+     "Got It",
+     "Next",
+     "Start Browsing"
+    ],
+    "repeat": 10,
+    "gap": 3,
+    "wait": 40,
+    "note": "first-run onboarding, randomized (3 or 4 pages + address-bar position, MEASURED): its buttons by label"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "type": "http://127.0.0.1:18990/pages/hello.html",
+    "focus": "Search or enter address"
+   },
+   {
+    "key": "return"
+   },
+   {
+    "expect": "127.0.0.1",
+    "wait": 15
+   },
+   {
+    "tap_any": [
+     "Got it!",
+     "Got It"
+    ],
+    "repeat": 2,
+    "gap": 2,
+    "wait": 15,
+    "optional": true,
+    "note": "the randomized onboarding sometimes adds a tracker tip over the first page (MEASURED, lab 4 turn 24); it can appear 6+ s after the page (lab 4 turn 26), so it is awaited up to 15 s"
+   },
+   {
+    "color_frac": [
+     20,
+     150,
+     362,
+     500
+    ],
+    "rgb": [
+     34,
+     170,
+     102
+    ],
+    "min": 0.6,
+    "wait": 15,
+    "note": "the fixture page (#2a6 background) rendered by WebKit"
+   },
+   {
+    "expect": "Frostline fixture page",
+    "wait": 10,
+    "note": "the page's heading, read from the web view (L4-0109)"
+   },
+   {
+    "tap_label": "A local link",
+    "exact": true,
+    "wait": 5,
+    "note": "a link in the page, by label (L4-0109)"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "alive": true
+   },
+   {
+    "screenshot": "page"
+   }
+  ]
+ }
+}

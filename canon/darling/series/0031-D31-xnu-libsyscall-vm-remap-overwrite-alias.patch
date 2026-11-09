@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 03:49:38 +0000
+Subject: [PATCH 031/110] D31: xnu libsyscall vm remap overwrite alias
+
+What: mach_vm_remap()/vm_remap() first try __darling_vm_remap_alias(): a copy=FALSE VM_FLAGS_OVERWRITE remap within the own task (4 KiB aligned, non-overlapping) backs the source with a memfd and maps the same memfd at the requested address, so both ranges alias as on XNU; later growths reuse and extend the memfd. Everything else goes to darlingserver unchanged. Logs "darling: vm-remap #N ..." (64 lines per process).
+
+Why: AttributeGraph grows its attribute table with such a remap; darlingserver ignored VM_FLAGS_OVERWRITE and the address (and __linux_syscall truncated mmap's 64-bit result), so AG indexed past an old-size alias (SIGSEGV) or aborted in AG::precondition_failure (the canon4.1 event-cycle SIGABRT).
+
+Evidence: lab 2 verdict-impl.md section F: agcycle repro (Home, event, Search, Map, back) fix off 2/2 crashed, fix on 0/4 (table grew in every session, all 600 s); gate-on g90 grew the table and survived; canon4.3 c4.3-4 session
+Origin: lab 2 (glass-parity patches/0011-vm-remap-overwrite-alias.patch sha256 834fb481; supersedes 0010d)
+Canon3-Id: D31
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 186 ++++++++++++++++++
+ src/external/xnu/libsyscall/mach/mach_vm.c    |  15 ++
+ 2 files changed, 201 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index b603283..ed03b9a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1151,3 +1151,189 @@ kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+ }
++
++#ifndef VARIANT_DYLD
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++/* Darwin vm_remap/mach_vm_remap with copy=FALSE into a fixed, overwritten range of the caller's own task.
++ *
++ * AttributeGraph grows its attribute table this way (AG::data::table::grow_region): it mmaps a region 4x the old
++ * capacity, then calls vm_remap(self, &new, old_size, 0, VM_FLAGS_OVERWRITE, self, old_base, copy=FALSE, ...), keeps
++ * the old range as a live alias and continues with the new base and 4x capacity. If the call fails, AG aborts in
++ * AG::precondition_failure (SIGABRT, AttributeGraph +0x2bd64 on iOS 26.5 sim).
++ *
++ * darlingserver's mach_vm_remap (duct-tape mach_vm_remap_external_shared) ignores VM_FLAGS_OVERWRITE and the
++ * requested address: it maps an old-size alias somewhere else and returns that address, so AG indexes past the end
++ * of a mapping (SIGSEGV in AG::data::table::alloc_page / AG::Graph::attribute_modify), and remapping a partly shared
++ * range again hits its "Cannot complexly remap existing shared regions yet" stub.
++ *
++ * Here, such a call is served locally with Linux shared memory: the source range is backed by a memfd (contents
++ * copied in with pwrite, then the memfd is mapped MAP_SHARED|MAP_FIXED over the source) and the same memfd is mapped
++ * MAP_SHARED|MAP_FIXED at the requested address, so both ranges alias, as XNU's copy=FALSE remap does. When the source
++ * is itself an earlier alias (AG's next growth), its memfd is reused: the memfd is extended and the source's
++ * not-yet-shared tail is moved into it, so every earlier alias stays coherent. A recorded alias is reused only while
++ * /proc/self/maps still shows that memfd at the source (the range may have been unmapped and reused since).
++ * Everything else goes to darlingserver unchanged. Linux host pages are 4 KiB: AG's mmap'd tables are only 4 KiB
++ * aligned, so the gate is 4 KiB. Syscalls use LINUX_SYSCALL6 (long result): __linux_syscall returns int, which
++ * truncates mmap's address (the first version of this helper failed every alias that way, lab 2 g80).
++ *
++ * Every copy=FALSE overwrite call is logged ("darling: vm-remap ..."; at most 64 lines per process) with its
++ * alignment, the decision and running counters; a call passed to darlingserver also logs its result
++ * ("darling: vm-remap-server ..."). -DDARLING_VM_REMAP_ALIAS_OFF keeps the logging but always passes the
++ * call to darlingserver (the unfixed behaviour, for A/B runs). */
++struct fl_alias { unsigned long base, size; int fd; };
++static struct fl_alias fl_aliases[64];
++static int fl_alias_n;
++static volatile int fl_alias_lock;
++static int fl_n_calls, fl_n_alias, fl_n_pass, fl_n_fail, fl_n_logs;
++
++static long fl_map_fd(unsigned long addr, unsigned long size, int fd, unsigned long off)
++{
++	return LINUX_SYSCALL6(__NR_mmap, addr, size, 3 /* PROT_READ|PROT_WRITE */, 0x11 /* MAP_SHARED|MAP_FIXED */, fd, off);
++}
++
++static long fl_fill(int fd, unsigned long src, unsigned long size, unsigned long off)
++{
++	while (size) {
++		long w = LINUX_SYSCALL6(__NR_pwrite64, fd, src, size, off, 0, 0);
++		if (w <= 0) return -1;
++		src += w; off += w; size -= w;
++	}
++	return 0;
++}
++
++static unsigned long fl_fd_ino(int fd)
++{
++	unsigned long st[18]; /* Linux struct stat: 128 bytes (arm64), 144 (x86_64); st_ino at offset 8 on both */
++	if (LINUX_SYSCALL6(__NR_fstat, fd, (long)st, 0, 0, 0, 0) < 0) return 0;
++	return st[1];
++}
++
++/* inode of the mapping that contains addr, from /proc/self/maps (0: none or unreadable) */
++static unsigned long fl_maps_ino(unsigned long addr)
++{
++	char buf[4096];
++	int fd = (int)LINUX_SYSCALL6(__NR_openat, -100 /* AT_FDCWD */, (long)"/proc/self/maps", 0x80000 /* O_CLOEXEC */, 0, 0, 0);
++	if (fd < 0) return 0;
++	unsigned long result = 0;
++	int have = 0, done = 0;
++	while (!done) {
++		long r = LINUX_SYSCALL6(__NR_read, fd, (long)(buf + have), sizeof(buf) - 1 - have, 0, 0, 0);
++		if (r <= 0) break;
++		have += (int)r; buf[have] = 0;
++		int start = 0;
++		for (int i = 0; i < have; i++) {
++			if (buf[i] != '\n') continue;
++			/* line buf[start..i): "lo-hi perms off dev ino path" */
++			const char *p = buf + start;
++			unsigned long lo = 0, hi = 0, ino = 0;
++			while (*p && *p != '-') { char c = *p++; lo = lo * 16 + (c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10); }
++			if (*p == '-') p++;
++			while (*p && *p != ' ') { char c = *p++; hi = hi * 16 + (c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10); }
++			if (addr >= lo && addr < hi) {
++				for (int f = 0; f < 3 && *p; f++) { while (*p == ' ') p++; while (*p && *p != ' ') p++; }
++				while (*p == ' ') p++;
++				while (*p >= '0' && *p <= '9') ino = ino * 10 + (*p++ - '0');
++				result = ino; done = 1; break;
++			}
++			start = i + 1;
++		}
++		if (done) break;
++		/* keep the unfinished line */
++		int rest = have - start;
++		for (int k = 0; k < rest; k++) buf[k] = buf[start + k];
++		have = rest;
++		if (have >= (int)sizeof(buf) - 1) have = 0; /* absurdly long line: drop it */
++	}
++	LINUX_SYSCALL6(__NR_close, fd, 0, 0, 0, 0, 0);
++	return result;
++}
++
++static void fl_log(const char *what, unsigned long src, unsigned long dst, unsigned long size, int flags, int copy, int kr)
++{
++	if (fl_n_logs >= 64) return;
++	fl_n_logs++;
++	unsigned long a = src | dst | size;
++	__simple_printf("darling: vm-remap #%d %s src=%lx dst=%lx size=%lx flags=%x copy=%d align=%lx kr=%d alias=%d pass=%d fail=%d n=%d\n",
++		fl_n_calls, what, src, dst, size, flags, copy, a ? (a & -a) : 0, kr, fl_n_alias, fl_n_pass, fl_n_fail, fl_alias_n);
++}
++
++__attribute__((visibility("default")))
++int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, unsigned long size, int flags,
++		mach_port_name_t src_task, unsigned long src, int copy, vm_prot_t *cur, vm_prot_t *max)
++{
++	unsigned long dst = address ? *address : 0;
++	const char *why = 0;
++	int n = __sync_add_and_fetch(&fl_n_calls, 1);
++	if (copy || !(flags & VM_FLAGS_OVERWRITE) || (flags & VM_FLAGS_ANYWHERE)) {
++		if (n <= 16) fl_log("pass-other", src, dst, size, flags, copy, -1);
++		return -1;
++	}
++	if ((target != 0 && target != mach_task_self()) || (src_task != 0 && src_task != mach_task_self())) why = "pass-task";
++	else if (!size || (size & 0xfff) || (src & 0xfff) || (dst & 0xfff) || !dst || dst == src) why = "pass-align";
++	else if ((dst < src && dst + size > src) || (src < dst && src + size > dst)) why = "pass-overlap";
++#ifdef DARLING_VM_REMAP_ALIAS_OFF
++	else why = "pass-disabled";
++#endif
++	if (why) {
++		__sync_add_and_fetch(&fl_n_pass, 1);
++		fl_log(why, src, dst, size, flags, copy, -1);
++		return -1;
++	}
++	while (__sync_lock_test_and_set(&fl_alias_lock, 1)) { }
++	int kr = KERN_FAILURE, i, e = -1, fd = -1;
++	why = "fail";
++	for (i = 0; i < fl_alias_n; i++) if (fl_aliases[i].base == src) { e = i; break; }
++	if (e >= 0) {
++		unsigned long ino = fl_fd_ino(fl_aliases[e].fd);
++		if (!ino || fl_maps_ino(src) != ino) { /* stale: the range was unmapped and reused since */
++			fl_aliases[e] = fl_aliases[--fl_alias_n]; e = -1;
++		}
++	}
++	if (fl_alias_n >= 62) { why = "fail-table"; goto out; }
++	if (e >= 0) {
++		fd = fl_aliases[e].fd;
++		why = "alias-reuse";
++		if (fl_aliases[e].size < size) { /* extend the memfd; move the source's private tail into it */
++			unsigned long old = fl_aliases[e].size;
++			why = "alias-extend";
++			if (LINUX_SYSCALL6(__NR_ftruncate, fd, size, 0, 0, 0, 0) < 0) { why = "fail-ftruncate"; goto out; }
++			if (fl_fill(fd, src + old, size - old, old) < 0) { why = "fail-fill"; goto out; }
++			if (fl_map_fd(src + old, size - old, fd, old) != (long)(src + old)) { why = "fail-map-tail"; goto out; }
++			fl_aliases[e].size = size;
++		}
++	} else {
++		why = "alias-new";
++		fd = (int)LINUX_SYSCALL6(__NR_memfd_create, (long)"darling-vm-remap", 1 /* MFD_CLOEXEC */, 0, 0, 0, 0);
++		if (fd < 0) { why = "fail-memfd"; goto out; }
++		if (LINUX_SYSCALL6(__NR_ftruncate, fd, size, 0, 0, 0, 0) < 0 || fl_fill(fd, src, size, 0) < 0 ||
++		    fl_map_fd(src, size, fd, 0) != (long)src) {
++			LINUX_SYSCALL6(__NR_close, fd, 0, 0, 0, 0, 0); why = "fail-new"; goto out;
++		}
++		fl_aliases[fl_alias_n++] = (struct fl_alias){ src, size, fd };
++	}
++	if (fl_map_fd(dst, size, fd, 0) != (long)dst) { why = "fail-map-dst"; goto out; }
++	for (i = 0; i < fl_alias_n; i++) if (fl_aliases[i].base == dst) break;
++	if (i < fl_alias_n) fl_aliases[i] = (struct fl_alias){ dst, size, fd };
++	else fl_aliases[fl_alias_n++] = (struct fl_alias){ dst, size, fd };
++	if (cur) *cur = VM_PROT_READ | VM_PROT_WRITE;
++	if (max) *max = VM_PROT_ALL;
++	kr = KERN_SUCCESS;
++out:
++	if (kr == KERN_SUCCESS) fl_n_alias++; else fl_n_fail++;
++	fl_log(why, src, dst, size, flags, copy, kr);
++	__sync_lock_release(&fl_alias_lock);
++	return kr;
++}
++/* Called by libsyscall after a copy=FALSE VM_FLAGS_OVERWRITE remap was passed to darlingserver: logs what came back
++ * (at most 16 lines; "MOVED" = success at another address than the one requested, which XNU never does with OVERWRITE). */
++__attribute__((visibility("default")))
++void __darling_vm_remap_note(int flags, int copy, unsigned long src, unsigned long size, unsigned long requested,
++		unsigned long returned, int kr)
++{
++	static int n;
++	if (copy || !(flags & VM_FLAGS_OVERWRITE) || n >= 16) return;
++	n++;
++	__simple_printf("darling: vm-remap-server src=%lx size=%lx requested=%lx returned=%lx kr=%d%s\n", src, size, requested,
++		returned, kr, (kr == 0 && returned != requested) ? " MOVED" : "");
++}
++#endif
+diff --git a/src/external/xnu/libsyscall/mach/mach_vm.c b/src/external/xnu/libsyscall/mach/mach_vm.c
+index 0517ea0..b1f3dc6 100644
+--- a/src/external/xnu/libsyscall/mach/mach_vm.c
++++ b/src/external/xnu/libsyscall/mach/mach_vm.c
+@@ -211,6 +211,11 @@ mach_vm_map(
+ 	return rv;
+ }
+ 
++/* Darling: vm_remap/mach_vm_remap with copy=FALSE + VM_FLAGS_OVERWRITE within the caller's own task are aliased
++ * locally with Linux shared memory (emulation mach_traps.c, __darling_vm_remap_alias; it returns -1 to pass the call on). */
++extern int __darling_vm_remap_alias(mach_port_name_t, unsigned long *, unsigned long, int, mach_port_name_t, unsigned long, int, vm_prot_t *, vm_prot_t *);
++extern void __darling_vm_remap_note(int, int, unsigned long, unsigned long, unsigned long, unsigned long, int);
++
+ kern_return_t
+ mach_vm_remap(
+ 	mach_port_name_t target,
+@@ -227,9 +232,14 @@ mach_vm_remap(
+ {
+ 	kern_return_t rv;
+ 
++	unsigned long fl_req = address ? (unsigned long)*address : 0;
++	{ int fl = __darling_vm_remap_alias(target, (unsigned long *)address, (unsigned long)size, flags, src_task,
++	      (unsigned long)src_address, copy, cur_protection, max_protection); if (fl >= 0) return fl; }
+ 	rv = _kernelrpc_mach_vm_remap(target, address, size, mask, flags,
+ 	    src_task, src_address, copy, cur_protection, max_protection,
+ 	    inheritance);
++	__darling_vm_remap_note(flags, copy, (unsigned long)src_address, (unsigned long)size, fl_req,
++	    address ? (unsigned long)*address : 0, rv);
+ 
+ 	if (__syscall_logger && rv == KERN_SUCCESS) {
+ 		int eventTypeFlags = stack_logging_type_vm_allocate | stack_logging_type_mapped_file_or_shared_mem;
+@@ -336,9 +346,14 @@ vm_remap(
+ {
+ 	kern_return_t rv;
+ 
++	unsigned long fl_req = address ? (unsigned long)*address : 0;
++	{ int fl = __darling_vm_remap_alias(target, (unsigned long *)address, (unsigned long)size, flags, src_task,
++	      (unsigned long)src_address, copy, cur_protection, max_protection); if (fl >= 0) return fl; }
+ 	rv = _kernelrpc_vm_remap(target, address, size, mask, flags,
+ 	    src_task, src_address, copy, cur_protection, max_protection,
+ 	    inheritance);
++	__darling_vm_remap_note(flags, copy, (unsigned long)src_address, (unsigned long)size, fl_req,
++	    address ? (unsigned long)*address : 0, rv);
+ 
+ 	if (__syscall_logger) {
+ 		int eventTypeFlags = stack_logging_type_vm_allocate | stack_logging_type_mapped_file_or_shared_mem;

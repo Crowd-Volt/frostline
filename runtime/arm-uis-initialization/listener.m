@@ -8,6 +8,14 @@
 #include <sys/stat.h>
 #include <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
+#import <objc/message.h>   /* lab 2 C18 */
+#if CV_HID_TOLERANT
+#include <stdio.h>
+/* lab 3 0177c: bounded stderr log of tolerant HID decisions (the JSON evidence rows are capped per component). */
+static unsigned cv_tolerant_log_count;
+#define CV_TOL_LOG(...) do { if (__atomic_fetch_add(&cv_tolerant_log_count, 1, __ATOMIC_RELAXED) < 256) { \
+    fprintf(stderr, "frostline-hid-tolerant " __VA_ARGS__); fputc('\n', stderr); } } while (0)
+#endif
 
 _Static_assert(sizeof(audit_token_t) == 32, "pinned eight-word kernel audit identity");
 _Static_assert(sizeof(mach_msg_audit_trailer_t) == 52, "measured format-0 audit trailer");
@@ -57,9 +65,101 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     return 0;
 }
 
+
+#if CV_HID_TOLERANT
+/* lab 3 0177: backboardd serves every BKS client connection. A connection this
+ * provider cannot admit (a second one, an unleased peer, or one arriving after
+ * the owned Manager/Observer retired) is configured with the genuine interface
+ * and an inert target and activated, never invalidated: BKS treats invalidation
+ * of its HID connection as fatal and calls exit(). The inert target applies no
+ * rules, delivers no events and answers empty values. */
+@interface NSObject (ArmHIDInertPinnedAPI)
++ (id)interfaceWithIdentifier:(NSString *)identifier;
++ (id)protocolForProtocol:(Protocol *)protocol;
++ (id)queueWithName:(NSString *)name;
+- (void)setServer:(id)protocol;
+- (void)setClient:(id)protocol;
+- (void)setClientMessagingExpectation:(NSInteger)value;
+- (void)configureConnection:(void (^)(id configuration))block;
+- (void)setInterface:(id)interface;
+- (void)setInterfaceTarget:(id)target;
+- (void)setQueue:(id)queue;
+- (void)setInvalidationHandler:(void (^)(id connection))block;
+- (void)setInterruptionHandler:(void (^)(id connection))block;
+@end
+@interface ArmHIDInertTarget : NSObject
+@end
+@implementation ArmHIDInertTarget
+- (oneway void)submitRuleChanges:(id)transaction {(void)transaction;}
+- (NSString *)deliveryGraphDescription {return @"";}
+- (NSString *)deliveryChainsDescription {return @"";}
+- (NSString *)connectionDescriptionForDeferringRuleIdentity:(id)identity {(void)identity;return @"";}
+- (NSString *)resolutionDescriptionForEventDescriptor:(id)event senderDescriptor:(id)sender {(void)event;(void)sender;return @"";}
+- (NSString *)resolutionDescriptionForKeyCommand:(id)command senderDescriptor:(id)sender {(void)command;(void)sender;return @"";}
+- (NSSet *)setObservesDeferringResolutions:(NSNumber *)observes {(void)observes;return [NSSet set];}
+- (void)setObservesDeferringChainIdentities:(NSArray *)identities {(void)identities;}
+@end
+#endif
 /* BSServiceConnectionEndpoint's public read-only accessor, guarded by respondsToSelector. */
 @protocol ArmBSEndpointService
 - (id)service;
+@end
+
+/* lab 2 C18: FrontBoard's open-application service (FBSOpenApplicationServiceServerInterface, service com.apple.frontboard.open
+ * on the com.apple.frontboard.systemappservices endpoint). lsd opens a URL by asking FrontBoard to open the handling application
+ * with the URL as payload (FBSOpenApplicationOptionKeyPayloadURL "__PayloadURL"). MEASURED fo1: lsd looked up
+ * com.apple.frontboard.systemappservices, the provider answered 124 (only the app child is that endpoint's client), and
+ * UIApplication's open completion was NO. Here hosted daemons get this separate domain's endpoint; a request for the hosted
+ * application's own bundle (its receipt bundle id, the only application of the launch) with a payload URL becomes the genuine
+ * open-URL scene action. Any other request completes with an error (no other application exists to open). */
+@interface NSObject (ArmOpenApplicationPinnedAPI)   /* lab 2 C18: BoardServices selectors (as initialization.m uses them) */
++ (id)interface;
++ (id)interfaceWithIdentifier:(NSString *)identifier;
++ (id)protocolForProtocol:(Protocol *)protocol;
++ (id)queueWithName:(NSString *)name;
+- (void)setServer:(id)protocol;
+- (void)setClientMessagingExpectation:(NSInteger)value;
+- (void)configureConnection:(void (^)(id configuration))block;
+- (void)setInterface:(id)interface;
+- (void)setInterfaceTarget:(id)target;
+- (void)setQueue:(id)queue;
+- (void)setInvalidationHandler:(void (^)(id connection))block;
+@end
+@protocol ArmOpenApplicationOptions
+- (NSDictionary *)dictionary;
+@end
+@interface ArmOpenApplicationTarget : NSObject
+@property (nonatomic, copy) NSString *bundleIdentifier;
+@property (nonatomic, copy) int (^deliver)(NSURL *url);
+@property (nonatomic, copy) void (^record)(NSDictionary *row);
+@property (nonatomic) pid_t childPid;
+@end
+@implementation ArmOpenApplicationTarget
+/* The server protocol's wire method (FBSOpenApplicationServiceServerInterface, 23F77 type
+ * Vv56@0:8@"NSString"16@"FBSOpenApplicationOptions"24@"BSProcessHandle"32@"NSString"40@?48). MEASURED fo4: implementing only
+ * the client-side clientHandle: selector left the request undispatched ("InvalidResponse" in lsd). */
+- (oneway void)openApplication:(NSString *)bundleID withOptions:(id)options originator:(id)originator requestID:(NSString *)requestID
+                    completion:(void (^)(id, NSError *))completion {
+    (void)requestID;
+    [self openApplication:bundleID withOptions:options clientHandle:originator completion:completion];
+}
+- (void)openApplication:(NSString *)bundleID withOptions:(id)options clientHandle:(id)handle
+             completion:(void (^)(id, NSError *))completion {
+    (void)handle;
+    NSDictionary *dict=[options respondsToSelector:@selector(dictionary)]?[(id<ArmOpenApplicationOptions>)options dictionary]:nil;
+    id payload=[dict isKindOfClass:[NSDictionary class]]?dict[@"__PayloadURL"]:nil;
+    NSURL *url=[payload isKindOfClass:[NSURL class]]?payload:([payload isKindOfClass:[NSString class]]?[NSURL URLWithString:payload]:nil);
+    BOOL own=[bundleID isKindOfClass:[NSString class]] && [bundleID isEqualToString:self.bundleIdentifier];
+    int e=own?(url?(self.deliver?self.deliver(url):ENOSYS):0):ESRCH;
+    id process=nil;
+    if(!e){ Class ph=NSClassFromString(@"BSProcessHandle");
+        if(ph && self.childPid>0 && [ph respondsToSelector:@selector(processHandleForPID:)])
+            process=((id (*)(id,SEL,pid_t))objc_msgSend)(ph,@selector(processHandleForPID:),self.childPid); }
+    if(self.record)self.record(@{@"event":@"open-application-request",@"own_bundle":@(own),@"payload_url":@(url!=nil),
+        @"scheme":url.scheme ?: [NSNull null],@"errno":@(e),@"process_handle":@(process!=nil)});
+    if(completion)completion(process,e?[NSError errorWithDomain:@"FBSOpenApplicationServiceErrorDomain" code:(own?1:4)
+        userInfo:@{NSLocalizedDescriptionKey:own?@"open-URL delivery to the hosted scene failed":@"no such application in this launch"}]:nil);
+}
 @end
 
 @interface ArmUISOwnedListener : NSObject {
@@ -73,15 +173,27 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     id _hidObserverOwner, _hidObserverListener, _hidObserverEndpoint;
     mach_port_t _hidObserverSendRight;
     BOOL _hidObserverAccepted, _hidObserverAccepting;
+    id _keyboardOwner, _keyboardListener, _keyboardEndpoint;
+    mach_port_t _keyboardSendRight;
     id _frontboardOwner; /* Keeps callback owner alive through all in-flight handlers and close. */
+    id _openRegistration, _openListener, _openActivation, _openEndpoint; /* lab 2 C18 */
+    NSArray *_openRefusers;
+    mach_port_t _openSendRight;
+    NSMutableArray *_openConnections;
     mach_port_t _sendRight;
     unsigned _events;
+#if CV_HID_TOLERANT
+    NSMutableArray *_inertHIDConnections; /* lab 3 0177: kept until the peer invalidates or provider close */
+#endif
     BOOL _accepted, _accepting, _sceneAccepted, _sceneAccepting, _closed;
 }
 - (instancetype)initWithInputs:(const struct arm_uis_listener_inputs *)inputs;
 - (int)start;
 - (int)loadUIKitServices;
 - (mach_port_t)sendRight;
+- (mach_port_t)openSendRight;   /* lab 2 C18 */
+- (int)startOpenApplicationListener;
+- (void)acceptedOpenConnection:(id)connection;
 - (void)close;
 @end
 
@@ -167,6 +279,7 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         _frontboardOwner=(__bridge id)inputs->frontboard_owner;
         _hidOwner=(__bridge id)inputs->hid_owner;
         _hidObserverOwner=(__bridge id)inputs->hid_observer_owner;
+        _keyboardOwner=(__bridge id)inputs->keyboard_owner;
     }
     return self;
 }
@@ -243,16 +356,66 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 
 /* The same genuine anonymous BS transport and existing pinned endpoint
  * exporter as UIS, in its OWN domain. No raw transport/wire is reimplemented. */
+#if CV_HID_TOLERANT
+- (void)acceptInertHIDConnection:(id)connection service:(NSString *)service reason:(NSString *)reason code:(int)e {
+    BOOL closed;@synchronized(self){closed=_closed;}
+    if(closed){[connection invalidate];return;}
+    BOOL manager=[service isEqualToString:@"BKHIDEventDeliveryManager"];
+    NSString *serverName=manager?@"BKSHIDEventDeliveryManagerServerInterface":@"BKSHIDEventObserverServerInterface";
+    NSString *clientName=manager?@"BKSHIDEventDeliveryManagerClientInterface":@"BKSHIDEventObserverClientInterface";
+    Protocol *server=NSProtocolFromString(serverName),*client=NSProtocolFromString(clientName);
+    Class interfaces=NSClassFromString(@"BSMutableServiceInterface"),protocols=NSClassFromString(@"BSObjCProtocol");
+    Class queues=NSClassFromString(@"BSServiceDispatchQueue");
+    BOOL ok=NO;
+    @try {
+        id interface=(server && client)?[interfaces interfaceWithIdentifier:service]:nil;
+        id queue=interface?[queues queueWithName:manager?@"owned-hid-delivery-inert":@"owned-hid-observer-inert"]:nil;
+        if(interface && queue && [connection respondsToSelector:@selector(configureConnection:)]){
+            [interface setServer:[protocols protocolForProtocol:server]];
+            [interface setClient:[protocols protocolForProtocol:client]];
+            [interface setClientMessagingExpectation:1];
+            ArmHIDInertTarget *target=[ArmHIDInertTarget new];
+            __weak ArmUISOwnedListener *weakSelf=self;__weak id weakConnection=connection;
+            __block BOOL configured=NO;
+            [connection configureConnection:^(id c){
+                [c setInterface:interface];[c setInterfaceTarget:target];[c setQueue:queue];
+                void (^gone)(id)=^(id ignored){(void)ignored;ArmUISOwnedListener *owner=weakSelf;id conn=weakConnection;
+                    if(owner && conn)@synchronized(owner){[owner->_inertHIDConnections removeObjectIdenticalTo:conn];}};
+                [c setInterruptionHandler:gone];[c setInvalidationHandler:gone];configured=YES;
+            }];
+            if(configured){
+                @synchronized(self){if(!_inertHIDConnections)_inertHIDConnections=[NSMutableArray array];
+                    [_inertHIDConnections addObject:connection];}
+                [connection activate];ok=YES;
+            }
+        }
+    } @catch(NSException *exception){(void)exception;ok=NO;}
+    CV_TOL_LOG("inert service=%s reason=%s errno=%d activated=%d", service.UTF8String, reason.UTF8String, e, ok);
+    [self record:@{@"event":@"hid-inert-connection",@"service":service,@"reason":reason,@"errno":@(e),
+        @"activated":@(ok),@"invalidated":@NO,@"rules_applied":@NO,@"events_delivered":@NO}];
+}
+#endif
 - (void)acceptedHIDConnection:(id)connection {
     BOOL reserve=NO;
     @synchronized(self){if(!_closed && !_hidAccepted && !_hidAccepting){_hidAccepting=YES;reserve=YES;}}
+#if CV_HID_TOLERANT
+    if(!reserve){[self acceptInertHIDConnection:connection service:@"BKHIDEventDeliveryManager" reason:@"additional-connection" code:EALREADY];return;}
+#endif
     if(!reserve){[connection invalidate];return;}
     audit_token_t child={{0}};int e=_inputs.read_owned_child_audit(_inputs.owner,&child);
     @try{if(!e)e=_inputs.hid_configure(_inputs.hid_owner,(__bridge void *)connection,&child);}
     @catch(NSException *ex){e=EPROTO;[self record:@{@"event":@"hid-connection-exception",@"name":ex.name}];}
     @synchronized(self){_hidAccepting=NO;if(_closed && !e)e=ECANCELED;if(!e)_hidAccepted=YES;}
+#if CV_HID_TOLERANT
+    if(e){@synchronized(self){_hidAccepted=NO;} /* the owned Manager stays free for the leased child */
+        [self record:@{@"event":@"hid-connection-refused",@"errno":@(e),@"tolerant":@YES}];
+        [self acceptInertHIDConnection:connection service:@"BKHIDEventDeliveryManager" reason:@"owned-admission-refused" code:e];return;}
+#endif
     if(e){_inputs.hid_close(_inputs.hid_owner);[connection invalidate];
         [self record:@{@"event":@"hid-connection-refused",@"errno":@(e)}];return;}
+#if CV_HID_TOLERANT
+    CV_TOL_LOG("manager-owned-activated");
+#endif
     [connection activate];
     [self record:@{@"event":@"hid-bs-connection-activated",@"semantic_scope":@"transport-only-first-operation-refusal"}];
 }
@@ -261,16 +424,49 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 - (void)acceptedHIDObserverConnection:(id)connection {
     BOOL reserve=NO;
     @synchronized(self){if(!_closed && !_hidObserverAccepted && !_hidObserverAccepting){_hidObserverAccepting=YES;reserve=YES;}}
+#if CV_HID_TOLERANT
+    if(!reserve){[self acceptInertHIDConnection:connection service:@"BKHIDEventDeliveryObserver" reason:@"additional-connection" code:EALREADY];return;}
+#endif
     if(!reserve){[connection invalidate];return;}
     audit_token_t child={{0}};int e=_inputs.read_owned_child_audit(_inputs.owner,&child);
     @try{if(!e)e=_inputs.hid_observer_configure(_inputs.hid_observer_owner,(__bridge void *)connection,&child);}
     @catch(NSException *ex){e=EPROTO;[self record:@{@"event":@"hid-observer-connection-exception",@"name":ex.name}];}
     @synchronized(self){_hidObserverAccepting=NO;if(_closed && !e)e=ECANCELED;if(!e)_hidObserverAccepted=YES;}
+#if CV_HID_TOLERANT
+    if(e){[self record:@{@"event":@"hid-observer-connection-refused",@"errno":@(e),@"tolerant":@YES}];
+        [self acceptInertHIDConnection:connection service:@"BKHIDEventDeliveryObserver" reason:@"owned-admission-refused" code:e];return;}
+#endif
     if(e){_inputs.hid_observer_close(_inputs.hid_observer_owner);[connection invalidate];
         [self record:@{@"event":@"hid-observer-connection-refused",@"errno":@(e)}];return;}
+#if CV_HID_TOLERANT
+    CV_TOL_LOG("observer-owned-activated");
+#endif
     [connection activate];
     [self record:@{@"event":@"hid-observer-bs-connection-activated",@"service":@"BKHIDEventDeliveryObserver",
         @"semantic_scope":@"transport-only-first-operation-refusal"}];
+}
+/* Independent peer objects own subscription/lifetime; service enforces its
+ * explicit bound. All configure, activate, invalidate and log calls are outside
+ * the listener monitor. Exceptions here become staged close/refusals. */
+- (void)acceptedKeyboardConnection:(id)connection {
+    BOOL closed;@synchronized(self){closed=_closed;}
+    audit_token_t child={{0}};int e=closed?ECANCELED:0;
+    @try {
+        if(!e)e=_inputs.read_owned_child_audit(_inputs.owner,&child);
+        if(!e)e=_inputs.keyboard_configure(_inputs.keyboard_owner,(__bridge void *)connection,&child);
+        @synchronized(self){if(_closed && !e)e=ECANCELED;}
+        if(!e)[connection activate];
+    } @catch(NSException *exception){(void)exception;e=EPROTO;}
+    if(e){
+        @try {[connection invalidate];}@catch(NSException *exception){(void)exception;}
+        @try {[self record:@{@"event":@"keyboard-connection-refused",@"stage":@"accept-configure-activate",@"errno":@(e)}];}
+        @catch(NSException *exception){(void)exception;}
+        return;
+    }
+    @try {[self record:@{@"event":@"keyboard-bs-connection-activated",@"service":@"BKKeyboardService"}];}@catch(NSException *exception){(void)exception;}
+}
+- (int)keyboardStage:(NSString *)stage {
+    [self record:@{@"event":@"keyboard-listener-refused",@"service":@"BKKeyboardService",@"stage":stage}];return EPROTO;
 }
 - (int)hidObserverStage:(NSString *)stage details:(NSDictionary *)details {
     NSMutableDictionary *r=[@{@"event":@"hid-observer-listener-stage-failed",@"stage":stage,
@@ -295,6 +491,7 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     BOOL observer=_inputs.hid_observer_configure!=NULL;
     NSMutableDictionary *services=[@{service:@{}} mutableCopy];
     if(observer)services[observerService]=@{};
+    if(_inputs.keyboard_configure)services[@"BKKeyboardService"]=@{};
     _hidRegistration=[domains registerDynamicDomainsFromPlist:@{domain:@{
         @"Start":@"ManualSession",@"Multiplexing":@"Default",@"Services":services}}];
     if(!_hidRegistration)return EPROTO;
@@ -312,6 +509,16 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         }];
         if(!_hidObserverListener)return [self hidObserverStage:@"listener-create" details:nil];
         [_hidObserverListener activate];
+    }
+    if(_inputs.keyboard_configure){
+        id keyboardConfig=[configurations configurationWithDomain:domain service:@"BKKeyboardService"];
+        if(!keyboardConfig)return [self keyboardStage:@"configuration"];
+        _keyboardListener=[listeners listenerWithConfiguration:keyboardConfig handler:^(id connection){
+            ArmUISOwnedListener *owner=weakSelf;
+            if(owner)[owner acceptedKeyboardConnection:connection];else [connection invalidate];
+        }];
+        if(!_keyboardListener)return [self keyboardStage:@"listener-create"];
+        [_keyboardListener activate];
     }
     _hidActivation=[domains activateManualDomain:domain];if(!_hidActivation)return EPROTO;
     _hidEndpoint=[_hidListener endpoint];if(!_hidEndpoint)return EPROTO;
@@ -359,6 +566,31 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         }
         [ready addEntriesFromDictionary:carried];
         ready[@"observer_root_port_same_task_name"]=@YES;
+    }
+    if(_inputs.keyboard_configure){
+        _keyboardEndpoint=[_keyboardListener endpoint];
+        if(![_keyboardEndpoint isKindOfClass:NSClassFromString(@"BSServiceConnectionEndpoint")] ||
+           ![_keyboardEndpoint respondsToSelector:@selector(encodeWithXPCDictionary:)])
+            return [self keyboardStage:@"endpoint"];
+        NSString *description=[self endpointService:_keyboardEndpoint];
+        NSString *managerDescription=[self endpointService:_hidEndpoint];
+        /* Unlike the older optional Observer check, this candidate requires
+         * genuine endpoint self-description, including the Manager root. */
+        if(![description isEqualToString:@"BKKeyboardService"] ||
+           ![managerDescription isEqualToString:service])return [self keyboardStage:@"endpoint-service"];
+        xpc_object_t d=xpc_dictionary_create(NULL,NULL,0);if(!d)return ENOMEM;
+        [_keyboardEndpoint encodeWithXPCDictionary:d];
+        xpc_object_t e=xpc_dictionary_get_value(d,"e");
+        if(!e || xpc_get_type(e)!=XPC_TYPE_ENDPOINT)return [self keyboardStage:@"endpoint-encode"];
+        _keyboardSendRight=_inputs.copy_listener_port((xpc_endpoint_t)e);
+        mach_port_type_t keyboardType=0;
+        if(!MACH_PORT_VALID(_keyboardSendRight) ||
+           mach_port_type(mach_task_self(),_keyboardSendRight,&keyboardType) ||
+           !(keyboardType&MACH_PORT_TYPE_SEND))return [self keyboardStage:@"endpoint-port"];
+        if(_keyboardSendRight!=_hidSendRight)return [self keyboardStage:@"endpoint-distinct-root"];
+        ready[@"keyboard_endpoint_service"]=description;
+        ready[@"keyboard_port"]=@(_keyboardSendRight);
+        ready[@"keyboard_root_port_same_task_name"]=@YES;
     }
     [self record:ready];return 0;
 }
@@ -431,8 +663,103 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
                   @"mach_name_absent": @YES, @"start": @"ManualSession",
                   @"registration_and_session_retained": @YES,
                   @"launchd_check_in_implemented": @NO}];
+    if(_inputs.frontboard_open_url){ int oe=[self startOpenApplicationListener];   /* lab 2 C18: optional, never fatal */
+        if(oe)[self record:@{@"event":@"open-application-listener-unavailable",@"errno":@(oe)}]; }
     return [self startHIDListener];
 }
+- (int)startOpenApplicationListener {
+    Class domains=NSClassFromString(@"BSServicesConfiguration"),listeners=NSClassFromString(@"BSServiceConnectionListener");
+    Class configurations=NSClassFromString(@"BSServiceConnectionListenerConfiguration");
+    if(!domains||!listeners||!configurations||!NSProtocolFromString(@"FBSOpenApplicationServiceServerInterface"))return ENOSYS;
+    NSString *domain=@"org.ios-linux-lab.open-application",*service=@"com.apple.frontboard.open";
+    /* The other services a daemon's FrontBoardServices/UIKit asks this endpoint for are registered too and refused at once
+     * (their connections invalidated): an unregistered service is never answered, so a daemon's UIKit blocked forever in
+     * -[_UIApplicationConfigurationLoader _loadInitializationContext] (MEASURED fh1: sharingd, +[UIScreen initialize] from
+     * +[UIAirDropActivity _thumbnailSize], and the app's share sheet waited on sharingd). The app's own endpoint serves them. */
+    NSArray *refused=@[@"com.apple.uis.applicationSupportService",@"com.apple.frontboard.workspace-service"];
+    NSMutableDictionary *svc=[@{service:@{}} mutableCopy]; for(NSString *r in refused)svc[r]=@{};
+    _openRegistration=[domains registerDynamicDomainsFromPlist:@{domain:@{@"Start":@"ManualSession",@"Multiplexing":@"Default",
+        @"Services":svc}}];
+    if(!_openRegistration)return EPROTO;
+    id config=[configurations configurationWithDomain:domain service:service];if(!config)return EPROTO;
+    __weak ArmUISOwnedListener *weakSelf=self;
+    _openListener=[listeners listenerWithConfiguration:config handler:^(id connection){
+        ArmUISOwnedListener *owner=weakSelf;
+        if(owner)[owner acceptedOpenConnection:connection];else [connection invalidate];
+    }];
+    if(!_openListener)return EPROTO;
+    [_openListener activate];
+    NSMutableArray *refusers=[NSMutableArray array];
+    for(NSString *r in refused){
+        id rc=[configurations configurationWithDomain:domain service:r];if(!rc)return EPROTO;
+        id rl=[listeners listenerWithConfiguration:rc handler:^(id connection){
+            [connection invalidate];
+            ArmUISOwnedListener *owner=weakSelf;
+            if(owner)[owner record:@{@"event":@"open-domain-service-refused",@"service":r}];
+        }];
+        if(!rl)return EPROTO;
+        [rl activate];[refusers addObject:rl];
+    }
+    _openRefusers=refusers;
+    _openActivation=[domains activateManualDomain:domain];if(!_openActivation)return EPROTO;
+    _openEndpoint=[_openListener endpoint];
+    if(!_openEndpoint||![_openEndpoint respondsToSelector:@selector(encodeWithXPCDictionary:)])return EPROTO;
+    xpc_object_t dictionary=xpc_dictionary_create(NULL,NULL,0);if(!dictionary)return ENOMEM;
+    [_openEndpoint encodeWithXPCDictionary:dictionary];
+    xpc_object_t endpoint=xpc_dictionary_get_value(dictionary,"e");
+    if(!endpoint||xpc_get_type(endpoint)!=XPC_TYPE_ENDPOINT)return EPROTO;
+    mach_port_t port=_inputs.copy_listener_port((xpc_endpoint_t)endpoint);
+    mach_port_type_t type=0;
+    if(!MACH_PORT_VALID(port)||mach_port_type(mach_task_self(),port,&type)||!(type&MACH_PORT_TYPE_SEND))return EPROTO;
+    @synchronized(self){_openSendRight=port;_openConnections=[NSMutableArray array];}
+    [self record:@{@"event":@"open-application-listener-ready",@"domain":domain,@"service":service,@"send_right":@(port),
+        @"clients":@"hosted daemons (provider-reserved owners)"}];
+    return 0;
+}
+- (void)acceptedOpenConnection:(id)connection {
+    Class interfaceClass=NSClassFromString(@"BSMutableServiceInterface"),protocolClass=NSClassFromString(@"BSObjCProtocol");
+    Class queueClass=NSClassFromString(@"BSServiceDispatchQueue");
+    Protocol *protocol=NSProtocolFromString(@"FBSOpenApplicationServiceServerInterface");
+    BOOL ok=NO;
+    @synchronized(self){ ok=!_closed && _openConnections.count<8; if(ok)[_openConnections addObject:connection]; }
+    if(!ok||!interfaceClass||!protocolClass||!queueClass||!protocol){[connection invalidate];return;}
+    /* The genuine service interface (FBSOpenApplicationServiceSpecification, its method and argument-class schema), copied so the
+     * ManualSession domain's AfterHandshake expectation can be set (see initialization.m). A hand-built interface from the bare
+     * runtime protocol was activated but never dispatched lsd's request (MEASURED fo3: lsd "InvalidResponse", target unreached). */
+    id interface=nil; NSString *interfaceSource=@"genuine-specification-copy";
+    Class spec=NSClassFromString(@"FBSOpenApplicationServiceSpecification");
+    id genuine=[spec respondsToSelector:@selector(interface)]?[spec interface]:nil;
+    if([genuine respondsToSelector:@selector(mutableCopyWithZone:)])interface=[genuine mutableCopy];
+    if(![interface respondsToSelector:@selector(setClientMessagingExpectation:)]){
+        interface=[interfaceClass interfaceWithIdentifier:@"com.apple.frontboard.open"];
+        [interface setServer:[protocolClass protocolForProtocol:protocol]];interfaceSource=@"runtime-protocol";
+    }
+    [interface setClientMessagingExpectation:1];   /* ManualSession domains: AfterHandshake (see initialization.m) */
+    [self record:@{@"event":@"open-application-interface",@"source":interfaceSource,
+        @"interface_class":interface?NSStringFromClass([interface class]):[NSNull null]}];
+    id queue=[queueClass queueWithName:@"linux-open-application"];
+    ArmOpenApplicationTarget *target=[ArmOpenApplicationTarget new];
+    const char *bid=getenv("LINUX_DISPLAY_APP_BUNDLE_ID");   /* the receipt bundle id (run.py), the launch's app */
+    if(!bid)bid=getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");
+    target.bundleIdentifier=bid?[NSString stringWithUTF8String:bid]:@"";
+    audit_token_t child={{0}};
+    if(!_inputs.read_owned_child_audit(_inputs.owner,&child))target.childPid=(pid_t)child.val[5];
+    __weak ArmUISOwnedListener *weakSelf=self;
+    int (*openURL)(void *,const char *)=_inputs.frontboard_open_url; void *fbOwner=_inputs.frontboard_owner;
+    target.deliver=^int(NSURL *url){ return openURL?openURL(fbOwner,url.absoluteString.UTF8String):ENOSYS; };
+    target.record=^(NSDictionary *row){ [weakSelf record:row]; };
+    [connection configureConnection:^(id configuration){
+        [configuration setInterface:interface];
+        [configuration setInterfaceTarget:target];
+        [configuration setQueue:queue];
+        [configuration setInvalidationHandler:^(id c){ ArmUISOwnedListener *o=weakSelf;
+            if(o){@synchronized(o){[o->_openConnections removeObject:c];}} }];
+    }];
+    objc_setAssociatedObject(connection,(__bridge const void *)self,target,OBJC_ASSOCIATION_RETAIN);
+    [connection activate];
+    [self record:@{@"event":@"open-application-connection-activated"}];
+}
+- (mach_port_t)openSendRight { @synchronized(self){return _closed?MACH_PORT_NULL:_openSendRight;} }
 
 - (mach_port_t)sendRight { return _sendRight; }
 - (mach_port_t)hidSendRight { return _hidSendRight; }
@@ -447,12 +774,15 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 
 - (void)close {
     ArmUISInitializationTarget *target;id listener,sceneListener,activation,registration;
+    id keyboardListener;__attribute__((objc_precise_lifetime)) id keyboardEndpoint;mach_port_t keyboardPort;
     id hidListener,hidActivation,hidRegistration,hidObserverListener;
     __attribute__((objc_precise_lifetime)) id hidEndpoint;mach_port_t hidPort;
     __attribute__((objc_precise_lifetime)) id hidObserverEndpoint;mach_port_t hidObserverPort;
     __attribute__((objc_precise_lifetime)) id endpoint;mach_port_t port;
     @synchronized(self){
         if(_closed)return;_closed=YES;
+        keyboardListener=_keyboardListener;keyboardEndpoint=_keyboardEndpoint;keyboardPort=_keyboardSendRight;
+        _keyboardListener=nil;_keyboardEndpoint=nil;_keyboardSendRight=MACH_PORT_NULL;
         target=_target;listener=_listener;sceneListener=_sceneListener;activation=_activation;registration=_registration;
         endpoint=_endpoint;port=_sendRight;
         hidListener=_hidListener;hidActivation=_hidActivation;hidRegistration=_hidRegistration;
@@ -462,12 +792,26 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
         _hidObserverListener=nil;_hidObserverEndpoint=nil;_hidObserverSendRight=MACH_PORT_NULL;
         _target=nil;_listener=nil;_sceneListener=nil;_activation=nil;_registration=nil;_endpoint=nil;_sendRight=MACH_PORT_NULL;
     }
+    if(_inputs.keyboard_close)_inputs.keyboard_close(_inputs.keyboard_owner);
+    [keyboardListener invalidate];
+    if(MACH_PORT_VALID(keyboardPort))mach_port_deallocate(mach_task_self(),keyboardPort);
+    (void)keyboardEndpoint;
     if(_inputs.hid_observer_close)_inputs.hid_observer_close(_inputs.hid_observer_owner);
     if(_inputs.hid_close)_inputs.hid_close(_inputs.hid_owner);
     [hidObserverListener invalidate];[hidListener invalidate];[hidActivation invalidate];[hidRegistration invalidate];
     if(MACH_PORT_VALID(hidObserverPort))mach_port_deallocate(mach_task_self(),hidObserverPort);
     if(MACH_PORT_VALID(hidPort))mach_port_deallocate(mach_task_self(),hidPort);
     (void)hidEndpoint;(void)hidObserverEndpoint;
+#if CV_HID_TOLERANT
+    NSArray *inert;@synchronized(self){inert=[_inertHIDConnections copy];_inertHIDConnections=nil;}
+    for(id c in inert)[c invalidate];
+#endif
+    { NSArray *oc;id ol,oa,orr;mach_port_t op;   /* lab 2 C18 */
+      @synchronized(self){oc=[_openConnections copy];_openConnections=nil;ol=_openListener;oa=_openActivation;orr=_openRegistration;
+        op=_openSendRight;_openListener=nil;_openActivation=nil;_openRegistration=nil;_openSendRight=MACH_PORT_NULL;}
+      NSArray *rf; @synchronized(self){rf=_openRefusers;_openRefusers=nil;} for(id l in rf)[l invalidate];
+      for(id c in oc)[c invalidate];[ol invalidate];[oa invalidate];[orr invalidate];
+      if(MACH_PORT_VALID(op))mach_port_deallocate(mach_task_self(),op); }
     [target invalidate];
     if(_inputs.frontboard_close)_inputs.frontboard_close(_inputs.frontboard_owner);
     [sceneListener invalidate];[listener invalidate];[activation invalidate];[registration invalidate];
@@ -491,6 +835,9 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
     if((inputs->hid_observer_configure || inputs->hid_observer_close || inputs->hid_observer_owner) &&
        (!inputs->hid_observer_configure || !inputs->hid_observer_close || !inputs->hid_observer_owner ||
         !inputs->hid_configure))return EINVAL;
+    if((inputs->keyboard_configure || inputs->keyboard_close || inputs->keyboard_owner) &&
+       (!inputs->keyboard_configure || !inputs->keyboard_close || !inputs->keyboard_owner ||
+        !inputs->hid_configure))return EINVAL;
     *owner_out = NULL; *send_right_out = MACH_PORT_NULL;
     @autoreleasepool {
         ArmUISOwnedListener *owner = [[ArmUISOwnedListener alloc] initWithInputs:inputs];
@@ -507,6 +854,9 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
     }
 }
 
+mach_port_t arm_uis_listener_open_port(void *opaque) {   /* lab 2 C18 */
+    return opaque?[(__bridge ArmUISOwnedListener *)opaque openSendRight]:MACH_PORT_NULL;
+}
 mach_port_t arm_uis_listener_hid_port(void *opaque) {
     return opaque?[(__bridge ArmUISOwnedListener *)opaque hidSendRight]:MACH_PORT_NULL;
 }

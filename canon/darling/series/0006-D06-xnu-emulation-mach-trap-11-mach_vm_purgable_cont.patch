@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 006/110] D06: xnu emulation mach trap 11
+ mach_vm_purgable_control
+
+What: Mach trap 11 _kernelrpc_mach_vm_purgable_control_trap: SET_STATE validated and accepted, GET_STATE answers NONVOLATILE, PURGE_ALL succeeds, others KERN_INVALID_ARGUMENT; foreign task MACH_SEND_INVALID_DEST.
+
+Why: Network.framework VERIFYs that marking TLS buffers purgable succeeds; the NULL slot returned KERN_FAILURE and tripped nw_segment_freelist_insert.
+
+Evidence: lab3 verdict-tlstrust.md sections 1-3 (E prime: no nw_segment_freelist_insert trap, home reached, TLS live)
+Origin: lab 3 (mach_vm_purgable_control.patch 7fbf1493)
+Canon3-Id: D06
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 41 +++++++++++++++++++
+ .../src/xnu_syscall/mach/mach_syscall_table.c |  5 +++
+ 2 files changed, 46 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 2d759b0..b603283 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -3,6 +3,7 @@
+ #include <mach/mach_port.h>
+ #include <mach/vm_statistics.h>
+ #include <mach/kern_return.h>
++#include <mach/vm_purgable.h>
+ #include <sys/mman.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+@@ -1110,3 +1111,43 @@ mach_msg_return_t mach_msg2_internal(void *data,uint64_t options,
+     if(trace)__simple_printf("darling: msg2-result data=%p options=%llx result=%x\n",data,options,result);
+     return result;
+ }
++
++/* Darwin mach_vm_purgable_control (mach trap 11). XNU implements it in
++ * osfmk/vm/vm_user.c -> vm_map_purgable_control (see the duct-tape tree).
++ * The public wrapper's fast path was absent here, so the syscall table entry
++ * returned __unknown_mach_syscall() -> KERN_FAILURE, which trips Network's
++ * nw_segment_freelist_insert VERIFY(result == 0) right after the TLS
++ * handshake. Implement the user-space controls with XNU's semantics:
++ *   SET_STATE  : mark the object's pages reclaimable. The kernel MAY reclaim
++ *                them later, so not reclaiming them is conformant; validate
++ *                the requested state exactly as vm_map_purgable_control does.
++ *   GET_STATE  : report the current state.
++ *   PURGE_ALL  : purge all volatile objects (a no-op here is conformant).
++ *   SET_STATE_FROM_KERNEL : rejected for user space (XNU does the same). */
++kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(
++				mach_port_name_t target,
++				mach_vm_address_t address,
++				vm_purgable_t control,
++				int *state)
++{
++	(void)address;
++	if (target != 0 && target != mach_task_self())
++		return MACH_SEND_INVALID_DEST;
++	if (!state)
++		return KERN_INVALID_ARGUMENT;
++	switch (control) {
++	case VM_PURGABLE_SET_STATE:
++		if ((*state & ~VM_PURGABLE_ALL_MASKS) != 0 ||
++		    (*state & VM_PURGABLE_STATE_MASK) > VM_PURGABLE_STATE_MASK)
++			return KERN_INVALID_ARGUMENT;
++		return KERN_SUCCESS;
++	case VM_PURGABLE_GET_STATE:
++		*state = VM_PURGABLE_NONVOLATILE;
++		return KERN_SUCCESS;
++	case VM_PURGABLE_PURGE_ALL:
++		return KERN_SUCCESS;
++	case VM_PURGABLE_SET_STATE_FROM_KERNEL:
++	default:
++		return KERN_INVALID_ARGUMENT;
++	}
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/mach_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/mach_syscall_table.c
+index f1a6dcf..51bd132 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/mach_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/mach_syscall_table.c
+@@ -1,5 +1,7 @@
+ #include <mach/kern_return.h>
+ #include <mach/message.h>
++#include <mach/vm_types.h>
++#include <mach/vm_purgable.h>
+ 
+ #include <darling/emulation/xnu_syscall/mach/impl/mach_time.h>
+ #include <darling/emulation/xnu_syscall/mach/impl/mach_traps.h>
+@@ -12,9 +14,12 @@ static kern_return_t voucher_mig_fallback(void)
+ 	return MACH_SEND_INVALID_DEST;
+ }
+ 
++extern kern_return_t _kernelrpc_mach_vm_purgable_control_trap_impl(mach_port_name_t target, mach_vm_address_t address, vm_purgable_t control, int *state);
++
+ __attribute__((visibility("hidden")))
+ void* __mach_syscall_table[128] = {
+ 	[10] = _kernelrpc_mach_vm_allocate_trap_impl,
++	[11] = _kernelrpc_mach_vm_purgable_control_trap_impl,
+ 	[12] = _kernelrpc_mach_vm_deallocate_trap_impl,
+ 	[14] = _kernelrpc_mach_vm_protect_trap_impl,
+ 	[15] = _kernelrpc_mach_vm_map_trap_impl,

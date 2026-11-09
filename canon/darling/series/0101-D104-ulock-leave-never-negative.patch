@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 20:29:55 +0000
+Subject: [PATCH 101/110] D104: ulock leave never negative
+
+What: A leaving ulock waiter never reports a negative waiter count (conservative 1).
+
+Why: A lost count left a waiter asleep (ulkt33 catches it in ~10 s).
+
+Evidence: lab 3 v33 ulkt33
+Origin: lab 3 v33 0216 (canon form)
+Canon3-Id: D104
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/psynch/ulock_wait.c         | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+index 5cd235e..4d2b6d9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+@@ -89,8 +89,15 @@ static int ulock_waiter_leave(int slot)
+ 		return 1;
+ 	ulock_waiters_acquire();
+ 	int remaining = --ulock_waiters[slot].count;
+-	if (remaining == 0)
++	if (remaining <= 0)
++	{
+ 		ulock_waiters[slot].addr = NULL;
++		/* lab 3 0216: an underflow (a lost count) must not reach the caller: a negative result is a
++		 * plain -1 from __ulock_wait, on which libplatform and libdispatch crash. Answer the full
++		 * table's conservative 1 (the lock keeps its waiters bit; its unlock wakes once more). */
++		if (remaining < 0)
++			ulock_waiters[slot].count = 0, remaining = 1;
++	}
+ 	ulock_waiters_release();
+ 	return remaining;
+ }

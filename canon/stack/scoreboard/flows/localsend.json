@@ -1,0 +1,42 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Receive",
+   "Send",
+   "Receive via link"
+  ],
+  "min_interactive": 2
+ },
+ "core": {
+  "gate": null,
+  "validated": "Mac ground truth only (apps/wave3/<app>/*-mac-ios26.5.png); on Linux the app exits before first UI, so these steps are unvalidated there",
+  "why": "the Receive screen (device name), then the Send tab (no transfer: no second device)",
+  "steps": [
+   {
+    "expect": "Receive",
+    "wait": 10
+   },
+   {
+    "tap_label": "Send"
+   },
+   {
+    "expect_any": [
+     "File",
+     "Media",
+     "Text",
+     "Folder"
+    ],
+    "wait": 10
+   },
+   {
+    "screenshot": "send"
+   }
+  ]
+ }
+}

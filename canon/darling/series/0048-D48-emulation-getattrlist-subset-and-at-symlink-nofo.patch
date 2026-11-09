@@ -1,0 +1,402 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 01:37:52 +0000
+Subject: [PATCH 048/110] D48: emulation getattrlist subset and at symlink
+ nofollow any
+
+What: getattrlist packs the fix5 attribute subset (ATTR_CMN_OBJTYPE and friends) with a bounded request log; Darwin AT_SYMLINK_NOFOLLOW_ANY (0x0800) is accepted as NOFOLLOW.
+
+Why: URL.resourceValues / CFURLCopyResourcePropertyForKey and fstatat(AT_SYMLINK_NOFOLLOW_ANY) failed with EINVAL (NetNewsWire tests).
+
+Evidence: lab 3 XCTEST-RESULTS A7/A8 (probe fstatat rc -1/22 -> 0, getattrlist(OBJTYPE) rc 0)
+Origin: lab 3 0168 (lab 3 verdict23/24 new-series (mirror apps/wave1/_lab3-xctest/patches, v24/patches)), applied unchanged
+Canon3-Id: D48
+Applied: applied with git apply
+---
+ .../bsd/helper/xattr/getattrlist_generic.c    | 176 +++++++++++++++---
+ .../xnu_syscall/bsd/helper/misc/common_at.c   |  11 +-
+ .../src/xnu_syscall/bsd/impl/stat/fstatat.c   |  12 +-
+ .../xnu_syscall/bsd/impl/unistd/faccessat.c   |  10 +-
+ .../xnu_syscall/bsd/impl/xattr/fgetattrlist.c |   2 +
+ .../bsd/impl/xattr/getattrlistat.c            |   2 +
+ 6 files changed, 182 insertions(+), 31 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+index 8377a32..3c0895e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+@@ -2,10 +2,12 @@
+ #include <sys/errno.h>
+ 
+ #include <darling/emulation/common/base.h>
++#include <darling/emulation/common/simple.h>
+ #include <darling/emulation/conversion/dirent/getdirentries.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/fcntl/open.h>
+ #include <darling/emulation/conversion/common_at.h>
++#include <darling/emulation/conversion/stat/common.h>
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/dirent/getdirentries.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/dup.h>
+@@ -15,16 +17,20 @@
+ 
+ #define ATTR_BIT_MAP_COUNT 5
+ 
+-#define COMMON_SUPPORTED (ATTR_CMN_FNDRINFO | ATTR_CMN_OBJTAG)
++#define COMMON_SUPPORTED (ATTR_CMN_OBJTYPE | ATTR_CMN_OBJTAG | ATTR_CMN_FNDRINFO | ATTR_CMN_ACCESSMASK | ATTR_CMN_FULLPATH)
+ #define VOLUME_SUPPORTED 0
+ #define DIR_SUPPORTED (ATTR_DIR_ENTRYCOUNT)
+-#define FILE_SUPPORTED (ATTR_FILE_RSRCLENGTH)
++#define FILE_SUPPORTED (ATTR_FILE_LINKCOUNT | ATTR_FILE_RSRCLENGTH)
+ #define FORK_SUPPORTED 0
+ 
+ #define ATTR_CMN_FNDRINFO 0x4000
++#define ATTR_CMN_OBJTYPE 0x00000008
+ #define ATTR_FILE_RSRCLENGTH 0x1000
+ #define ATTR_CMN_OBJTAG 0x00000010
++#define ATTR_CMN_ACCESSMASK 0x00020000
++#define ATTR_CMN_FULLPATH 0x08000000
+ #define ATTR_DIR_ENTRYCOUNT 0x00000002
++#define ATTR_FILE_LINKCOUNT 0x00000001
+ 
+ #define XATTR_FINDER_INFO "com.apple.FinderInfo"
+ #define XATTR_RESOURCE_FORK "com.apple.ResourceFork"
+@@ -39,6 +45,26 @@
+ extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
+ extern void *memset(void *s, int c, __SIZE_TYPE__ n);
+ extern char *strcpy(char *dest, const char *src);
++extern __SIZE_TYPE__ strlen(const char *s);
++
++struct attrreference_compat {
++	int32_t attr_dataoffset;
++	uint32_t attr_length;
++};
++
++static uint32_t vnode_type_from_mode(uint32_t mode)
++{
++	switch (mode & 0170000) {
++		case 0100000: return 1; /* VREG */
++		case 0040000: return 2; /* VDIR */
++		case 0060000: return 3; /* VBLK */
++		case 0020000: return 4; /* VCHR */
++		case 0120000: return 5; /* VLNK */
++		case 0140000: return 6; /* VSOCK */
++		case 0010000: return 7; /* VFIFO */
++		default: return 0;      /* VNON */
++	}
++}
+ 
+ long
+ FUNC_NAME(int fd,
+@@ -50,7 +76,10 @@ const char* path,
+ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, unsigned long options)
+ {
+ 	int rv;
+-	char *ourBuffer, *next;
++	char *ourBuffer, *next, *variable;
++	char fullPath[4096];
++	__SIZE_TYPE__ fullPathLength = 0;
++	struct linux_stat st;
+ 	__SIZE_TYPE__ spaceNeeded = 4; // 4 bytes for the length header
+ 
+ 	if (!alist)
+@@ -71,9 +100,52 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 		return rv;
+ #endif
+ 
++	{ /* lab 3 verdict23 (0168) diagnostic: the first 32 requests per process */
++		static int calls_logged;
++		if (calls_logged < 32) {
++			calls_logged++;
++			__simple_printf("darling: getattrlist-call count=%d common=0x%x vol=0x%x dir=0x%x file=0x%x fork=0x%x options=0x%lx size=%lu path=%s\n",
++				alist->bitmapcount, alist->commonattr, alist->volattr, alist->dirattr, alist->fileattr, alist->forkattr, options,
++				(unsigned long)bufferSize,
++#if HAS_PATH
++				path
++#else
++				"(fd)"
++#endif
++				);
++		}
++	}
+ 	if (alist->bitmapcount < ATTR_BIT_MAP_COUNT)
+ 		return -EINVAL;
++	if (!attributeBuffer)
++		return -EFAULT;
++	if (bufferSize < sizeof(uint32_t))
++		return -ERANGE;
++
++	/* Test existence before rejecting attribute bits. Foundation deliberately
++	 * asks about the destination before an atomic write; a missing destination
++	 * is ENOENT, not EINVAL merely because this compatibility layer implements
++	 * only a subset of getattrlist. */
++#if HAS_PATH
++	rv = LINUX_SYSCALL(__NR_newfstatat, vc.dfd, vc.path, &st,
++		(options & FSOPT_NOFOLLOW) ? LINUX_AT_SYMLINK_NOFOLLOW : 0);
++#else
++	rv = LINUX_SYSCALL(__NR_fstat, fd, &st);
++#endif
++	if (rv < 0)
++		return rv;
+ 
++	if ((alist->commonattr & COMMON_SUPPORTED) != alist->commonattr
++	    || (alist->volattr & VOLUME_SUPPORTED) != alist->volattr || (alist->dirattr & DIR_SUPPORTED) != alist->dirattr
++	    || (alist->fileattr & FILE_SUPPORTED) != alist->fileattr || (alist->forkattr & FORK_SUPPORTED) != alist->forkattr) {
++		/* lab 3 verdict23 (0168): name the refused request (first 32 per process), so the missing attributes are known */
++		static int refused_logged;
++		if (refused_logged < 32) {
++			refused_logged++;
++			__simple_printf("darling: getattrlist-refused common=0x%x vol=0x%x dir=0x%x file=0x%x fork=0x%x options=0x%lx\n",
++				alist->commonattr, alist->volattr, alist->dirattr, alist->fileattr, alist->forkattr, options);
++		}
++	}
+ 	if ((alist->commonattr & COMMON_SUPPORTED) != alist->commonattr)
+ 		return -EINVAL;
+ 	if ((alist->volattr & VOLUME_SUPPORTED) != alist->volattr)
+@@ -85,18 +157,63 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 	if ((alist->forkattr & FORK_SUPPORTED) != alist->forkattr)
+ 		return -EINVAL;
+ 
+-	if (alist->commonattr & ATTR_CMN_FNDRINFO)
+-		spaceNeeded += 32;
+-	if (alist->fileattr & ATTR_FILE_RSRCLENGTH)
+-		spaceNeeded += 8; // off_t
++	if (alist->commonattr & ATTR_CMN_OBJTYPE)
++		spaceNeeded += sizeof(uint32_t);
+ 	if (alist->commonattr & ATTR_CMN_OBJTAG)
+ 		spaceNeeded += sizeof(uint32_t); // fsobj_tag_t
++	if (alist->commonattr & ATTR_CMN_FNDRINFO)
++		spaceNeeded += 32;
++	if (alist->commonattr & ATTR_CMN_ACCESSMASK)
++		spaceNeeded += sizeof(uint32_t);
++	if (alist->commonattr & ATTR_CMN_FULLPATH) {
++#if HAS_PATH
++		struct vchroot_unexpand_args unexpand;
++		strcpy(unexpand.path, vc.path);
++		rv = vchroot_unexpand(&unexpand);
++		if (rv < 0)
++			return rv;
++		strcpy(fullPath, unexpand.path);
++#else
++		struct vchroot_fdpath_args fdpath;
++		fdpath.fd = fd;
++		fdpath.path = fullPath;
++		fdpath.maxlen = sizeof(fullPath);
++		rv = vchroot_fdpath(&fdpath);
++		if (rv < 0)
++			return rv;
++#endif
++		fullPathLength = strlen(fullPath) + 1;
++		spaceNeeded += sizeof(struct attrreference_compat);
++	}
+ 	if (alist->dirattr & ATTR_DIR_ENTRYCOUNT)
+ 		spaceNeeded += sizeof(uint32_t);
++	if (alist->fileattr & ATTR_FILE_LINKCOUNT)
++		spaceNeeded += sizeof(uint32_t);
++	if (alist->fileattr & ATTR_FILE_RSRCLENGTH)
++		spaceNeeded += sizeof(int64_t); // off_t
++
++	__SIZE_TYPE__ fixedSize = spaceNeeded;
++	if (fullPathLength)
++		spaceNeeded += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
+ 
+ 	ourBuffer = (char*) __builtin_alloca(spaceNeeded);
++	memset(ourBuffer, 0, spaceNeeded);
+ 	next = ourBuffer + 4;
++	variable = ourBuffer + fixedSize;
+ 
++	/* XNU packs fixed fields in ascending bitmap order, with all common
++	 * attributes before directory/file attributes. Variable data follows the
++	 * complete fixed region and attrreference offsets are relative to the
++	 * attrreference field itself. */
++	if (alist->commonattr & ATTR_CMN_OBJTYPE) {
++		*((uint32_t*)next) = vnode_type_from_mode(st.st_mode);
++		next += sizeof(uint32_t);
++	}
++	if (alist->commonattr & ATTR_CMN_OBJTAG) {
++		// pretend we're always on HFS
++		*((uint32_t*)next) = VT_HFS;
++		next += sizeof(uint32_t);
++	}
+ 	if (alist->commonattr & ATTR_CMN_FNDRINFO)
+ 	{
+ #if HAS_PATH
+@@ -108,24 +225,17 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			memset(next, 0, 32);
+ 		next += 32;
+ 	}
+-	if (alist->fileattr & ATTR_FILE_RSRCLENGTH)
+-	{
+-#if HAS_PATH
+-		rv = LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_FINDER_INFO, NULL, 0);
+-#else
+-		rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_FINDER_INFO, NULL, 0);
+-#endif
+-		if (rv < 0)
+-			*((uint32_t*) next) = 0;
+-		else
+-			*((uint32_t*) next) = rv;
+-		next += 4;
++	if (alist->commonattr & ATTR_CMN_ACCESSMASK) {
++		*((uint32_t*)next) = st.st_mode;
++		next += sizeof(uint32_t);
+ 	}
+-
+-	if (alist->commonattr & ATTR_CMN_OBJTAG) {
+-		// pretend we're always on HFS
+-		*((uint32_t*)next) = VT_HFS;
+-		next += 4;
++	if (alist->commonattr & ATTR_CMN_FULLPATH) {
++		struct attrreference_compat *reference = (struct attrreference_compat*)next;
++		reference->attr_dataoffset = (int32_t)(variable - next);
++		reference->attr_length = (uint32_t)fullPathLength;
++		memcpy(variable, fullPath, fullPathLength);
++		variable += (fullPathLength + 3) & ~((__SIZE_TYPE__)3);
++		next += sizeof(*reference);
+ 	}
+ 
+ 	if (alist->dirattr & ATTR_DIR_ENTRYCOUNT) {
+@@ -170,10 +280,22 @@ attr_dir_entrycount_out_no_fd:
+ 		next += 4;
+ 	}
+ 
+-	if (!(options & FSOPT_REPORT_FULLSIZE) && bufferSize < spaceNeeded)
+-		bufferSize = spaceNeeded;
++	if (alist->fileattr & ATTR_FILE_LINKCOUNT) {
++		*((uint32_t*)next) = st.st_nlink;
++		next += sizeof(uint32_t);
++	}
++	if (alist->fileattr & ATTR_FILE_RSRCLENGTH)
++	{
++#if HAS_PATH
++		rv = LINUX_SYSCALL(__NR_getxattr, vc.path, XATTR_RESOURCE_FORK, NULL, 0);
++#else
++		rv = LINUX_SYSCALL(__NR_fgetxattr, fd, XATTR_RESOURCE_FORK, NULL, 0);
++#endif
++		*((int64_t*)next) = (rv < 0) ? 0 : rv;
++		next += sizeof(int64_t);
++	}
+ 
+-	*((uint32_t*) ourBuffer) = bufferSize;
++	*((uint32_t*) ourBuffer) = spaceNeeded;
+ 
+ 	memcpy(attributeBuffer, ourBuffer, min(bufferSize, spaceNeeded));
+ 	
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/common_at.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/common_at.c
+index 23bdfd7..b358006 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/common_at.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/common_at.c
+@@ -1,11 +1,19 @@
+ #include <darling/emulation/conversion/common_at.h>
+ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+ 
++/* lab 3 verdict23 (0168): Darwin AT_SYMLINK_NOFOLLOW_ANY (no symlink anywhere in the path). Linux *at calls have no
++ * equivalent; it is treated as AT_SYMLINK_NOFOLLOW (final component), since the vchroot and the resource view are
++ * themselves built from Linux symlinks that a Darwin caller never sees. Previously refused with EINVAL, which made
++ * every CFURL resource value (NSURLIsDirectoryKey, ...) fail. */
++#ifndef BSD_AT_SYMLINK_NOFOLLOW_ANY
++#define BSD_AT_SYMLINK_NOFOLLOW_ANY 0x0800
++#endif
++
+ int atflags_bsd_to_linux(int flags)
+ {
+ 	int linux_flags = 0;
+ 
+-	if (flags & BSD_AT_SYMLINK_NOFOLLOW)
++	if (flags & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY))
+ 		linux_flags |= LINUX_AT_SYMLINK_NOFOLLOW;
+ 	if (flags & BSD_AT_REMOVEDIR || flags & BSD_AT_REMOVEDIR_DATALESS)
+ 		linux_flags |= LINUX_AT_REMOVEDIR;
+@@ -14,6 +22,7 @@ int atflags_bsd_to_linux(int flags)
+ 	if (flags & BSD_AT_FDONLY)
+ 		linux_flags |= LINUX_AT_EMPTY_PATH;
+ 	flags &= ~BSD_AT_SYMLINK_NOFOLLOW;
++	flags &= ~BSD_AT_SYMLINK_NOFOLLOW_ANY;
+ 	flags &= ~BSD_AT_REMOVEDIR;
+ 	flags &= ~BSD_AT_REMOVEDIR_DATALESS;
+ 	flags &= ~BSD_AT_SYMLINK_FOLLOW;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c
+index 6c8e3b7..e863de6 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c
+@@ -6,6 +6,14 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/conversion/common_at.h>
++
++/* lab 3 verdict23 (0168): Darwin AT_SYMLINK_NOFOLLOW_ANY (no symlink anywhere in the path). Linux *at calls have no
++ * equivalent; it is treated as AT_SYMLINK_NOFOLLOW (final component), since the vchroot and the resource view are
++ * themselves built from Linux symlinks that a Darwin caller never sees. Previously refused with EINVAL, which made
++ * every CFURL resource value (NSURLIsDirectoryKey, ...) fail. */
++#ifndef BSD_AT_SYMLINK_NOFOLLOW_ANY
++#define BSD_AT_SYMLINK_NOFOLLOW_ANY 0x0800
++#endif
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <darling/emulation/other/mach/lkm.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+@@ -22,7 +30,7 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
+ 		return -EFAULT;
+ 
+ 	struct vchroot_expand_args vc;
+-	vc.flags = (flag & BSD_AT_SYMLINK_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
++	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+ 	vc.dfd = atfd(fd);
+ 
+ 	strcpy(vc.path, path);
+@@ -58,7 +66,7 @@ long sys_fstatat64(int fd, const char* path, struct stat64* stat, int flag)
+ 		return -EFAULT;
+ 
+ 	struct vchroot_expand_args vc;
+-	vc.flags = (flag & BSD_AT_SYMLINK_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
++	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+ 	vc.dfd = atfd(fd);
+ 
+ 	strcpy(vc.path, path);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/faccessat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/faccessat.c
+index 6eb2da8..44fc3a3 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/faccessat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/faccessat.c
+@@ -7,6 +7,14 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/conversion/common_at.h>
++
++/* lab 3 verdict23 (0168): Darwin AT_SYMLINK_NOFOLLOW_ANY (no symlink anywhere in the path). Linux *at calls have no
++ * equivalent; it is treated as AT_SYMLINK_NOFOLLOW (final component), since the vchroot and the resource view are
++ * themselves built from Linux symlinks that a Darwin caller never sees. Previously refused with EINVAL, which made
++ * every CFURL resource value (NSURLIsDirectoryKey, ...) fail. */
++#ifndef BSD_AT_SYMLINK_NOFOLLOW_ANY
++#define BSD_AT_SYMLINK_NOFOLLOW_ANY 0x0800
++#endif
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ 
+ extern char* strcpy(char* dst, const char* src);
+@@ -18,7 +26,7 @@ long sys_faccessat(int fd, const char* filename, int amode, int flag)
+ 	struct vchroot_expand_args vc;
+ 	int linux_flags;
+ 
+-	vc.flags = (flag & BSD_AT_SYMLINK_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
++	vc.flags = (flag & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)) ? 0 : VCHROOT_FOLLOW;
+ 	vc.dfd = atfd(fd);
+ 
+ 	strcpy(vc.path, filename);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetattrlist.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetattrlist.c
+index 0524f05..c4d0df5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetattrlist.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetattrlist.c
+@@ -4,3 +4,5 @@
+ #define FUNC_NAME sys_fgetattrlist
+ 
+ #include <darling/emulation/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c>
++
++/* lab 3 verdict23 (0168): includes helper/xattr/getattrlist_generic.c; recompiled with it */
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistat.c
+index 85108f5..d48012b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/getattrlistat.c
+@@ -4,3 +4,5 @@
+ #define FUNC_NAME sys_getattrlistat
+ 
+ #include <darling/emulation/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c>
++
++/* lab 3 verdict23 (0168): includes helper/xattr/getattrlist_generic.c; recompiled with it */

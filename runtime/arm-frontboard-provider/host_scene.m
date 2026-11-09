@@ -3,6 +3,7 @@
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <string.h>
@@ -10,6 +11,16 @@
 #include <errno.h>
 #include <stdint.h>
 #include <time.h>
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+#ifndef ARM_GENUINE_CA_FOLLOW_SCENE
+#error "the owned portrait policy requires the follow-scene build"
+#endif
+#include <stdlib.h>
+#include "../arm-display/screen_geometry.h"
+#import <objc/message.h>
+#include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
+#define dladdr cvMemoDladdr
+#endif
 
 /* Declaration encodings and block schemas are retained in *-metadata.json.
  * +interface sets server=FBSWorkspaceServiceClientInterface (host methods),
@@ -73,6 +84,15 @@
                     transitionContext:(nullable id)context
                            completion:(void (^)(NSError * _Nullable))completion;
 @end
+/* lab 2 C18: FBSWorkspaceServiceServerInterface (checked in protocolsMatch) and the genuine open-URL scene actions. */
+@protocol CVPinnedSceneActionSender
+- (oneway void)sceneID:(id)identity sendActions:(NSSet *)actions toExtension:(nullable id)extension
+            completion:(nullable void (^)(NSError * _Nullable))completion;
+@end
+@protocol CVPinnedOpenURLAction
+- (id)initWithURL:(NSURL *)url openURLOptions:(nullable id)options workspaceOriginatingProcess:(nullable id)process responder:(nullable id)responder;
+- (id)initWithURL:(NSURL *)url;
+@end
 
 /* Pinned FBSSceneLayer plain getters (FrontBoardServices a24a988d), typed so
  * no NSObject-wide selector collides with SDK declarations. */
@@ -125,11 +145,62 @@ _Static_assert(sizeof(audit_token_t)==32, "full eight-word kernel token");
 /* Opt-in first-frame attempts: Off unless a consumer is installed. Only a later
  * VALID diff can re-attempt, and only after EAGAIN/ENODATA, within this bound. */
 enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameCopied, CVFirstFrameEnded };
+#ifdef ARM_GENUINE_CA_FIRST_FRAME_RETRY
+/* lab 3 0182: an app whose first scene content arrives after its last startup settings diff (Kickstarter: 5 diffs, 4
+ * blank readbacks) never got a first copy, so the later clock never started and the display stayed white. Pending
+ * first frames are re-attempted from the host's own serial BS queue every 0.5 s with the SAME validated tuple. */
+#define CV_FIRST_FRAME_MAX_ATTEMPTS 124
+#define CV_FIRST_FRAME_RETRY_S 0.5
+#else
 #define CV_FIRST_FRAME_MAX_ATTEMPTS 4
+#endif
 #define CV_FIRST_FRAME_MAX_LAYERS 8
 /* Later diagnostic samples, seconds after the first successful copy. */
+#ifdef ARM_GENUINE_CA_EARLY_CLOCKS
+#ifndef ARM_GENUINE_CA_OWNED_PORTRAIT
+#error early hosted-frame clocks require the owned portrait compositor
+#endif
+static const uint64_t CVLaterFrameOffsets[]={2,4,6,8,10,12,14,16,18,20,22,24,26,28,30,32,34,36,38,40,42,44,46,48,50,52,54,56,58,60,62,64,66,68,70,72,74,76,78,80,82,84,86,88,90,92,94,96,98,100,102,104,106,108,110,112,114,116,118,120,122,124,126,128,130,132,134,136,138,140,142,144,146,148,150,152,154,156,158,160,162,164,166,168,170,172,174,176,178,180,182,184,186,188,190,192,194,196,198,200,202,204,206,208,210,212,214,216,218,220,222,224,226,228,230,232,234,236,238,240,242,244,246,248,250,252,254,256,258,260,262,264,266,268,270,272,274,276,278,280,282,284,286,288,290,292,294,296,298,300,302,304,306,308,310,312,314,316,318,320,322,324,326,328,330,332,334,336,338,340,342,344,346,348,350,352,354,356,358,360,362,364,366,368,370,372,374,376,378,380,382,384,386,388,390,392,394,396,398,400,402,404,406,408,410,412,414,416,418,420,422,424,426,428,430,432,434,436,438,440,442,444,446,448,450,452,454,456,458,460,462,464,466,468,470,472,474,476,478,480,482,484,486,488,490,492,494,496,498,500,502,504,506,508,510,512,514,516,518,520,522,524,526,528,530,532,534,536,538,540,542,544,546,548,550,552,554,556,558,560,562,564,566,568,570,572,574,576,578,580,582,584,586,588,590};
+#define CV_LATER_FRAME_OFFSETS_JSON @[@2,@4,@6,@8,@10,@12,@14,@16,@18,@20,@22,@24,@26,@28,@30,@32,@34,@36,@38,@40,@42,@44,@46,@48,@50,@52,@54,@56,@58,@60,@62,@64,@66,@68,@70,@72,@74,@76,@78,@80,@82,@84,@86,@88,@90,@92,@94,@96,@98,@100,@102,@104,@106,@108,@110,@112,@114,@116,@118,@120,@122,@124,@126,@128,@130,@132,@134,@136,@138,@140,@142,@144,@146,@148,@150,@152,@154,@156,@158,@160,@162,@164,@166,@168,@170,@172,@174,@176,@178,@180,@182,@184,@186,@188,@190,@192,@194,@196,@198,@200,@202,@204,@206,@208,@210,@212,@214,@216,@218,@220,@222,@224,@226,@228,@230,@232,@234,@236,@238,@240,@242,@244,@246,@248,@250,@252,@254,@256,@258,@260,@262,@264,@266,@268,@270,@272,@274,@276,@278,@280,@282,@284,@286,@288,@290,@292,@294,@296,@298,@300,@302,@304,@306,@308,@310,@312,@314,@316,@318,@320,@322,@324,@326,@328,@330,@332,@334,@336,@338,@340,@342,@344,@346,@348,@350,@352,@354,@356,@358,@360,@362,@364,@366,@368,@370,@372,@374,@376,@378,@380,@382,@384,@386,@388,@390,@392,@394,@396,@398,@400,@402,@404,@406,@408,@410,@412,@414,@416,@418,@420,@422,@424,@426,@428,@430,@432,@434,@436,@438,@440,@442,@444,@446,@448,@450,@452,@454,@456,@458,@460,@462,@464,@466,@468,@470,@472,@474,@476,@478,@480,@482,@484,@486,@488,@490,@492,@494,@496,@498,@500,@502,@504,@506,@508,@510,@512,@514,@516,@518,@520,@522,@524,@526,@528,@530,@532,@534,@536,@538,@540,@542,@544,@546,@548,@550,@552,@554,@556,@558,@560,@562,@564,@566,@568,@570,@572,@574,@576,@578,@580,@582,@584,@586,@588,@590]
+#else
 static const uint64_t CVLaterFrameOffsets[]={300,420,540};
+#define CV_LATER_FRAME_OFFSETS_JSON @[@300,@420,@540]
+#endif
 #define CV_LATER_FRAME_SAMPLES (sizeof(CVLaterFrameOffsets)/sizeof(*CVLaterFrameOffsets))
+/* Per-child request budget: back-pressure on hosted-frame sampling, never a permanent end. */
+#ifndef CV_HOST_REQUEST_BURST
+#define CV_HOST_REQUEST_BURST 64
+#endif
+#ifndef CV_HOST_REQUEST_REFILL_MS
+#define CV_HOST_REQUEST_REFILL_MS 1000
+#endif
+#ifndef CV_HOST_REQUEST_RESUME
+#define CV_HOST_REQUEST_RESUME 16
+#endif
+#ifdef ARM_GENUINE_CA_EARLY_CLOCKS
+/* F14 (lab 2): the early clock no longer ends with its table (first copy + 590 s). Sample i is due at the table's
+ * first offset + i periods, unbounded in count; P07's chain schedules each from the previous one. */
+static double CVLaterFramePeriodS(void) {
+    static double period=0;
+    if (period==0) {
+        const char *v=getenv("FROSTLINE_HOSTED_FRAME_PERIOD_MS"); long ms=v ? strtol(v,NULL,10) : 2000;
+        if (ms<33) ms=33; if (ms>10000) ms=10000;   /* lab 2 glass phase M (P103): 33 ms = 30 fps (variant period33); canon 50 */ period=(double)ms/1000.0;
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+        /* L4-0027: with damage pacing the period is the display refresh (run.py: 1e6/Hz us), floor 8 ms. Only the
+         * owned-portrait sample path has the damage gate, so other sampling modes keep the canon period. */
+        const char *us=getenv("FROSTLINE_FRAME_PACING") && !strcmp(getenv("FROSTLINE_FRAME_PACING"),"damage") ?
+            getenv("FROSTLINE_HOSTED_FRAME_PERIOD_US") : NULL;
+        if (us) { long u=strtol(us,NULL,10); if (u<8000) u=8000; if (u>10000000) u=10000000; period=(double)u/1e6; }
+#endif
+    }
+    return period;
+}
+#define CV_LATER_SAMPLES_EXHAUSTED(n) NO
+#define CV_LATER_OFFSET_S(i) ((double)CVLaterFrameOffsets[0]+(double)(i)*CVLaterFramePeriodS())
+#else
+#define CV_LATER_SAMPLES_EXHAUSTED(n) ((n)>=CV_LATER_FRAME_SAMPLES)
+#define CV_LATER_OFFSET_S(i) ((double)CVLaterFrameOffsets[i])
+#endif
 #define CV_FOLLOW_SHAPE_RECORDS 8
 /* Whole metadata arrays are admitted or explicitly refused, never truncated.
  * Leave 4 KiB for the clock/bridge envelopes within the 64 KiB follow record. */
@@ -158,7 +229,13 @@ static const char *unqualified(const char *type) {
     while (*type && strchr("rnNoORV", *type)) ++type;
     return type;
 }
+/* L4-0070: the full comparison below runs once per (class, selector, types, resolved IMP) */
+static BOOL signatureUncached(id object, SEL selector, const char *types);
 static BOOL signature(id object, SEL selector, const char *types) {
+    IMP imp=NULL; if (cvSigMemoHit(object,selector,types,&imp)) return YES;
+    BOOL ok=signatureUncached(object,selector,types); if (ok) cvSigMemoStore(object,selector,types,imp); return ok;
+}
+static BOOL signatureUncached(id object, SEL selector, const char *types) {
     if (!object || ![object respondsToSelector:selector]) return NO;
     NSMethodSignature *actual=[object methodSignatureForSelector:selector];
     NSMethodSignature *wanted=[NSMethodSignature signatureWithObjCTypes:types];
@@ -194,6 +271,42 @@ static BOOL methodOrigin(const char *name, SEL selector, BOOL classMethod, uintp
         dladdr((__bridge const void *)cls,&classInfo) && methodInfo.dli_fbase==classInfo.dli_fbase &&
         (uintptr_t)implementation-(uintptr_t)methodInfo.dli_fbase==offset;
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* FrontBoardServices a24a988d: FBSSceneSettingsCore -setInterfaceOrientation:
+ * types v24@0:8q16, IMP image offset 0x21450, first 32 code bytes below. */
+static const char *const CVOwnedSettingsCoreClass="FBSSceneSettingsCore";
+static NSString *const CVOwnedFBSImage=@"a24a988d18bb8b29db0bf6ddf61e1dfdd8893a91b46bdd13c4e68f3688404152";
+static const uintptr_t CVOwnedOrientationSetterOffset=0x21450;
+static const unsigned char CVOwnedOrientationSetterCode[32]={
+    0xff,0xc3,0x00,0xd1,0xf4,0x4f,0x01,0xa9,0xfd,0x7b,0x02,0xa9,0xfd,0x83,0x00,0x91,
+    0xf3,0x03,0x01,0xaa,0xf4,0x03,0x00,0xaa,0x02,0x02,0x00,0xb4,0x48,0x05,0x00,0xf0};
+@protocol CVPinnedOwnedPortraitSettings
+- (void)setInterfaceOrientation:(NSInteger)orientation;
+- (long long)interfaceOrientation;
+- (CGRect)bounds;
+- (CGRect)frame;
+@end
+/* Live dispatch on THIS object: respondsToSelector/methodSignature admit any
+ * dynamic resolution first; then the actual resolved IMP (never the forwarding
+ * trampoline) must lie in the authenticated FBS image of the known Core class.
+ * Inherited FBS methods need not live in the UIKit receiver-class image.
+ * offset!=0 also pins the exact IMP offset. Never calls a raw address. */
+static BOOL ownedFBSDispatch(id object, SEL selector, const char *types, uintptr_t offset, uintptr_t *actualOffset) {
+    if (actualOffset) *actualOffset=0;
+    Class core=objc_getClass(CVOwnedSettingsCoreClass); Dl_info coreInfo={0}, impInfo={0};
+    if (!object || !core || !signature(object,selector,types) ||
+        !dladdr((__bridge const void *)core,&coreInfo)) return NO;
+    IMP imp=class_getMethodImplementation(object_getClass(object),selector);
+    if (!imp || imp==(IMP)_objc_msgForward || !dladdr((const void *)imp,&impInfo) ||
+        impInfo.dli_fbase!=coreInfo.dli_fbase) return NO;
+    uintptr_t delta=(uintptr_t)imp-(uintptr_t)impInfo.dli_fbase;
+    if (actualOffset) *actualOffset=delta;
+    return !offset || delta==offset;
+}
+static NSArray *ownedRectArray(CGRect r) {
+    return @[@(r.origin.x),@(r.origin.y),@(r.size.width),@(r.size.height)];
+}
+#endif
 static BOOL protocolsMatch(void) {
     const char *protocols[]={"FBSWorkspaceServiceClientInterface","FBSWorkspaceServiceServerInterface"};
     const char *selectors[][9]={
@@ -404,8 +517,12 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     NSDictionary *_incoming;
     CVHostFirstFrameConsumer _firstFrameConsumer;
     NSUInteger _firstFrameAttempts;
+#ifdef ARM_GENUINE_CA_FIRST_FRAME_RETRY
+    BOOL _firstFrameRetryArmed; /* lab 3 0182 */
+#endif
     int _firstFrameState;
-    CVSceneLayerRecord _firstFrameTuple; /* immutable after the first attempt */
+    CVSceneLayerRecord _firstFrameTuple; /* records[0] of the first-frame set */
+    CVSceneLayerRecord _firstFrameSet[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger _firstFrameSetCount; /* lab 2 C42 */
     CVHostFirstFrameConsumer _laterFrameConsumer;
     uint64_t _firstCopyNS;         /* CLOCK_MONOTONIC at the first successful copy */
     NSUInteger _laterEpoch, _laterSamples, _laterDiffsApplied, _reservedEvents;
@@ -417,10 +534,20 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     BOOL _followLayerCountKnown;
     NSUInteger _shapeEvents;      /* finite follow-scene shape records */
     NSString *_lastShape;
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+    BOOL _ownedPortrait;          /* opt-in NEW owned_portrait_identity_v1 policy */
+    CVOwnedSceneAuthority *_ownedAuthority; /* one per host lifetime; freed only in dealloc */
+    uint32_t _ownedKeyboardContext; /* canon4.11: the keyboard window context folded into the current epoch */
+    uint64_t _ownedSampledEpoch;    /* canon4.11: the epoch the last before-capture published */
+    CVHostOwnedSnapshotConsumer _ownedConsumer;
+    NSDictionary *_orientationProof;
+#endif
     CVHostResourceCheck _check;
     void (^_evidence)(NSDictionary *);
     NSString *_phase;
     NSUInteger _events, _calls;
+    double _callTokens; uint64_t _callRefillNS; BOOL _callThrottled;
+    NSUInteger _callsOverBudget, _throttleEpisodes, _samplesThrottled;
     BOOL _handshake, _createSent, _closed, _diffObserved;
 }
 @end
@@ -501,9 +628,10 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     if (!signature(display,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8") ||
         !signature(display,@selector(pixelSize),"{CGSize=dd}16@0:8") ||
         !signature(display,@selector(scale),"d16@0:8") ||
-        !CGRectEqualToRect([display bounds],CGRectMake(0,0,320,640)) ||
-        !CGSizeEqualToSize([display pixelSize],CGSizeMake(320,640)) || [(id<CVPinnedDisplayScale>)display scale]!=1.0) {
-        if(error)*error=fail(ENOTSUP,@"Genuine main display must match owned 320x640 pixels at scale 1.");return nil;
+        !CGRectEqualToRect([display bounds],CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H)) ||
+        !CGSizeEqualToSize([display pixelSize],CGSizeMake(FL_SCREEN_PX_W,FL_SCREEN_PX_H)) ||
+        [(id<CVPinnedDisplayScale>)display scale]!=(CGFloat)FL_SCREEN_SCALE) {
+        if(error)*error=fail(ENOTSUP,@"Genuine main display must match the owned screen_geometry.h display.");return nil;
     }
     _child=child; _audit=[NSData dataWithBytes:&child length:sizeof(child)];
     _display=display; _lease=lease; _check=[check copy]; _evidence=[evidence copy]; _phase=@"resource-bound";
@@ -520,6 +648,58 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     if (!valid && error) *error=resourceError ?: fail(ENODEV,@"No live owned display-resource reservation.");
     return valid;
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+- (BOOL)enableOwnedPortraitPolicy:(NSError **)error {
+    @synchronized(self) {
+        if (_closed || _connection || _identity || _ownedPortrait || _ownedAuthority) {
+            if(error)*error=fail(EBUSY,@"Enable the owned portrait policy once, before the minimal scene is bound.");return NO;
+        }
+        if (![self resources:error]) return NO;
+        if (!pinnedImage(CVOwnedSettingsCoreClass,CVOwnedFBSImage) ||
+            !methodOrigin(CVOwnedSettingsCoreClass,@selector(setInterfaceOrientation:),NO,CVOwnedOrientationSetterOffset)) {
+            if(error)*error=fail(EPROTO,@"Pinned FBSSceneSettingsCore orientation setter image/origin differs.");return NO;
+        }
+        CGSize pixels=[_display pixelSize];
+        CVOwnedSceneAuthority *authority=calloc(1,sizeof(*authority));
+        int e=authority ? cv_owned_scene_init(authority,(uint32_t)pixels.width,(uint32_t)pixels.height) : ENOMEM;
+        if (e) { free(authority); if(error)*error=fail(e,@"Owned scene snapshot authority could not be initialized.");return NO; }
+        _ownedAuthority=authority; _ownedPortrait=YES;
+        [self record:@{@"event":@"owned-portrait-policy-enabled",@"policy":@"owned_portrait_identity_v1",
+            @"new_policy_definition":@YES,@"springboard_parity":@NO,@"authority_width":@((uint32_t)pixels.width),
+            @"authority_height":@((uint32_t)pixels.height),@"max_layers":@(CVGCAOwnedPortraitMaxLayers),@"attachment_supported":@NO}];
+        return YES;
+    }
+}
+/* Under the monitor, on the NEW genuine mutable settings, before the immutable
+ * parameters copy. Proves the actual live dispatch, sets orientation 1 through
+ * it, then reads orientation/frame/bounds back through FBS-image getters. */
+- (NSError *)ownedPortraitOrientation:(id)settings {
+    uintptr_t setter=0, getter=0, framed=0, bounded=0;
+    if (!ownedFBSDispatch(settings,@selector(setInterfaceOrientation:),"v24@0:8q16",CVOwnedOrientationSetterOffset,&setter))
+        return fail(EPROTO,@"Live setInterfaceOrientation: does not resolve to the pinned FBSSceneSettingsCore IMP.");
+    IMP imp=class_getMethodImplementation(object_getClass(settings),@selector(setInterfaceOrientation:));
+    if (memcmp((const void *)imp,CVOwnedOrientationSetterCode,sizeof(CVOwnedOrientationSetterCode)))
+        return fail(EPROTO,@"Live orientation setter code bytes differ from the pinned FBS image.");
+    id<CVPinnedOwnedPortraitSettings> typed=settings;
+    [typed setInterfaceOrientation:1];
+    if (!ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,&getter) ||
+        !ownedFBSDispatch(settings,@selector(frame),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21208,&framed) ||
+        !ownedFBSDispatch(settings,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21990,&bounded))
+        return fail(EPROTO,@"Orientation/frame/bounds getters do not resolve into the FBS image.");
+    long long orientation=[typed interfaceOrientation]; CGRect frame=[typed frame], bounds=[typed bounds];
+    CGSize pixels=[_display pixelSize]; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);
+    if (orientation!=1 || !CGRectEqualToRect(frame,want) || !CGRectEqualToRect(bounds,want))
+        return fail(ENOTSUP,@"Readback after the owned orientation set is not orientation 1 with full-display frame and bounds.");
+    _orientationProof=@{@"selector":@"setInterfaceOrientation:",@"types":@"v24@0:8q16",
+        @"resolved_class":NSStringFromClass(object_getClass(settings)),
+        @"setter_image_offset":[NSString stringWithFormat:@"0x%lx",(unsigned long)setter],@"setter_code32_matched":@YES,
+        @"getter_image_offsets":@{@"interfaceOrientation":[NSString stringWithFormat:@"0x%lx",(unsigned long)getter],
+            @"frame":[NSString stringWithFormat:@"0x%lx",(unsigned long)framed],@"bounds":[NSString stringWithFormat:@"0x%lx",(unsigned long)bounded]},
+        @"image_sha256":CVOwnedFBSImage,@"readback_orientation":@(orientation),
+        @"readback_frame":ownedRectArray(frame),@"readback_bounds":ownedRectArray(bounds),@"application_state_written":@NO};
+    return nil;
+}
+#endif
 - (BOOL)bindMinimalLegacySceneWithHostIdentifier:(NSString *)identifier error:(NSError **)error {
     @synchronized(self) {
         if (_connection || _identity) {
@@ -566,8 +746,72 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
              * resource lease above. They are not UIApplication state writes.
              * No optional child-process object or launch action is fabricated. */
             [settings setDisplayConfiguration:_display];
-            [settings setFrame:CGRectMake(0,0,320,640)];
+            [settings setFrame:CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H)];
             [settings setForeground:YES]; [settings setOccluded:NO];
+            /* canon4.2 fallback (FROSTLINE_SCENE_SAFE_AREA="top,bottom", runner --scene-safe-area): on a device
+             * SpringBoard grants the scene its safe area; here this host is the scene host. Portrait insets only. */
+            {   const char *sa=getenv("FROSTLINE_SCENE_SAFE_AREA");
+                if (sa && *sa) {
+                    double top=-1,bottom=-1; SEL set=@selector(setSafeAreaInsetsPortrait:);
+                    if (sscanf(sa,"%lf,%lf",&top,&bottom)!=2 || top<0 || bottom<0 || top>FL_SCREEN_PT_H/4 || bottom>FL_SCREEN_PT_H/4) {
+                        if(error)*error=fail(EINVAL,@"FROSTLINE_SCENE_SAFE_AREA must be top,bottom points.");return NO;
+                    }
+                    if (!signature(settings,set,"v48@0:8{UIEdgeInsets=dddd}16")) {
+                        Method m=class_getInstanceMethod(object_getClass(settings),set);
+                        fprintf(stderr,"frostline-scene-safe-area abi-differs encoding=%s\n",m?method_getTypeEncoding(m):"(none)");
+                        if(error)*error=fail(EPROTO,@"Scene safe-area settings ABI differs.");return NO;
+                    }
+                    typedef struct { double top,left,bottom,right; } CVSceneInsets;
+                    ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,set,(CVSceneInsets){top,0,bottom,0});
+                    fprintf(stderr,"frostline-scene-safe-area set top=%g bottom=%g\n",top,bottom);
+                }
+            }
+            /* canon4.3 (FROSTLINE_SCENE_CORNER_RADIUS=<pt>, runner --scene-corner-radius): on a device SpringBoard grants
+             * the scene its display corner radius (BaseBoard BSCornerRadiusConfiguration); Liquid Glass bars and
+             * platters are laid out concentric with it. iPhone 17: DeviceCornerRadius 62 (capabilities.plist). */
+            {   const char *cr=getenv("FROSTLINE_SCENE_CORNER_RADIUS");
+                if (cr && *cr) {
+                    double radius=-1; SEL set=@selector(setCornerRadiusConfiguration:); Class conf=NSClassFromString(@"BSCornerRadiusConfiguration");
+                    if (sscanf(cr,"%lf",&radius)!=1 || radius<0 || radius>FL_SCREEN_PT_W/2) {
+                        if(error)*error=fail(EINVAL,@"FROSTLINE_SCENE_CORNER_RADIUS must be points.");return NO;
+                    }
+                    Method init=conf?class_getInstanceMethod(conf,@selector(initWithCornerRadius:)):NULL;
+                    if (!signature(settings,set,"v24@0:8@16") || !init || strcmp(method_getTypeEncoding(init),"@24@0:8d16")) {
+                        fprintf(stderr,"frostline-scene-corner-radius abi-differs init=%s\n",init?method_getTypeEncoding(init):"(none)");
+                        if(error)*error=fail(EPROTO,@"Scene corner-radius settings ABI differs.");return NO;
+                    }
+                    id value=((id (*)(id,SEL,double))objc_msgSend)([conf alloc],@selector(initWithCornerRadius:),radius);
+                    ((void (*)(id,SEL,id))objc_msgSend)(settings,set,value);
+                    fprintf(stderr,"frostline-scene-corner-radius set %g\n",radius);
+                }
+            }
+            /* lab 2 glass phase K (P80): FROSTLINE_SCENE_USER_INTERFACE_STYLE=light|dark (runner --user-interface-style). On a
+             * device and in the simulator SpringBoard grants every app scene its appearance in the scene settings
+             * (UIMutableApplicationSceneSettings setUserInterfaceStyle:, 1 light / 2 dark); `simctl ui appearance` and
+             * Settings > Display change SpringBoard's value, which it forwards there. This host is the scene host. */
+            {   const char *ui=getenv("FROSTLINE_SCENE_USER_INTERFACE_STYLE");
+                if (ui && *ui) {
+                    long style=!strcmp(ui,"light")?1:!strcmp(ui,"dark")?2:-1; SEL set=@selector(setUserInterfaceStyle:);
+                    if (style<0) { if(error)*error=fail(EINVAL,@"FROSTLINE_SCENE_USER_INTERFACE_STYLE must be light or dark.");return NO; }
+                    if (!signature(settings,set,"v24@0:8q16")) {
+                        Method m=class_getInstanceMethod(object_getClass(settings),set);
+                        fprintf(stderr,"frostline-scene-ui-style abi-differs encoding=%s\n",m?method_getTypeEncoding(m):"(none)");
+                        if(error)*error=fail(EPROTO,@"Scene user-interface-style settings ABI differs.");return NO;
+                    }
+                    ((void (*)(id,SEL,long))objc_msgSend)(settings,set,style);
+                    long back=[settings respondsToSelector:@selector(userInterfaceStyle)]?((long (*)(id,SEL))objc_msgSend)(settings,@selector(userInterfaceStyle)):-1;
+                    fprintf(stderr,"frostline-scene-ui-style set %ld readback %ld\n",style,back);
+                }
+            }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+            /* NEW owned policy only: orientation 1 on these NEW mutable host
+             * settings before the immutable copy and scene freeze. No UIApplication
+             * or lifecycle state is written. */
+            if (_ownedPortrait) {
+                NSError *orientationError=[self ownedPortraitOrientation:settings];
+                if (orientationError) { if(error)*error=orientationError;return NO; }
+            }
+#endif
             [params setSettings:settings];
             return [self bindInitialIdentity:identity parameters:[params copy] error:error];
         } @catch(NSException *exception) {
@@ -599,14 +843,31 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
             !signature(settings,@selector(isForeground),"B16@0:8") ||
             !signature(settings,@selector(isOccluded),"B16@0:8") ||
             ![[settings displayConfiguration] isEqual:_display] || ![settings isForeground] || [settings isOccluded] ||
-            !CGRectEqualToRect([settings frame],CGRectMake(0,0,320,640))) {
-            if(error)*error=fail(ENOTSUP,@"Legacy UIKit specification, real display, 320x640 foreground nonoccluded settings required.");return NO;
+            !CGRectEqualToRect([settings frame],CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H))) {
+            if(error)*error=fail(ENOTSUP,@"Legacy UIKit specification, real display, owned-geometry foreground nonoccluded settings required.");return NO;
         }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+        if (_ownedPortrait) {
+            CGSize pixels=[_display pixelSize]; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);
+            id<CVPinnedOwnedPortraitSettings> frozen=settings;
+            if (!_orientationProof ||
+                !ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL) ||
+                !ownedFBSDispatch(settings,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21990,NULL) ||
+                [frozen interfaceOrientation]!=1 || !CGRectEqualToRect([frozen bounds],want)) {
+                if(error)*error=fail(ENOTSUP,@"Immutable owned portrait settings must read back orientation 1 and full-display bounds.");return NO;
+            }
+        }
+#endif
         /* Identity is copied to freeze mutable subclasses. Settings are owned
          * by an immutable parameters instance. No state is inferred in the app. */
         _identity=[identity copy]; _parameters=[parameters copy];
         _clientSettings=[[parameters clientSettings] copy]; _phase=@"initial-scene-bound";
-        [self record:@{@"event":@"host-record-bound",@"scene_delivered":@NO}];return YES;
+        [self record:@{@"event":@"host-record-bound",@"scene_delivered":@NO}];
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+        if (_ownedPortrait) [self record:@{@"event":@"owned-portrait-orientation-bound",@"proof":_orientationProof,
+            @"immutable_readback_orientation":@1,@"springboard_parity":@NO,@"attachment_supported":@NO}];
+#endif
+        return YES;
     }
 }
 - (BOOL)configureAcceptedConnection:(id)connection error:(NSError **)error {
@@ -652,18 +913,50 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
         [self record:@{@"event":@"connection-configured",@"activation_owned_by_caller":@YES,@"typed_message_adapter":@YES}];return YES;
     }
 }
+/* Under the host monitor. */
+- (void)refillRequestBudget {
+    uint64_t now=hostNowNS();
+    if (!_callRefillNS) { _callRefillNS=now; _callTokens=CV_HOST_REQUEST_BURST; return; }
+    double add=(double)(now-_callRefillNS)/((double)CV_HOST_REQUEST_REFILL_MS*1e6);
+    _callRefillNS=now; _callTokens+=add; if (_callTokens>CV_HOST_REQUEST_BURST) _callTokens=CV_HOST_REQUEST_BURST;
+    if (_callThrottled && _callTokens>=CV_HOST_REQUEST_RESUME) {
+        _callThrottled=NO;
+        fprintf(stderr,"frostline-host-request recovered calls=%lu over_budget=%lu episode=%lu samples_skipped=%lu tokens=%.1f\n",
+            (unsigned long)_calls,(unsigned long)_callsOverBudget,(unsigned long)_throttleEpisodes,(unsigned long)_samplesThrottled,_callTokens);
+        [self record:@{@"event":@"host-request-recovered",@"calls":@(_calls),@"over_budget":@(_callsOverBudget),
+            @"episode":@(_throttleEpisodes),@"samples_skipped":@(_samplesThrottled),@"tokens":@((int)_callTokens)}];
+    }
+}
+/* On the BS queue at each fired sample: YES while back-pressure holds (the sample is skipped, the clock continues). */
+- (BOOL)requestBudgetThrottled {
+    @synchronized(self) {
+        [self refillRequestBudget];
+        if (_callThrottled) _samplesThrottled++;
+        return _callThrottled;
+    }
+}
 - (NSError *)callError {
     Class cls=NSClassFromString(@"BSServiceConnection");
     if (_closed || !_connection || !signature(cls,@selector(currentContext),"@16@0:8") ||
         ![peerAudit([cls currentContext]) isEqual:_audit]) return fail(EACCES,@"Current genuine BS caller is not the owned child.");
-    if (++_calls>64) {
-        NSError *overflow=fail(EOVERFLOW,@"Finite per-child request bound exceeded.");
-        /* The independently audited caller was checked above. No further diff
-         * can be consumed past this bound, so retained settings cease to be a
-         * current sampling authority even if the lease itself is still live. */
-        if (_laterFrameConsumer && !_laterEnded)
-            [self endLaterSampling:@"host-request-bound-exceeded" error:overflow];
-        return overflow;
+    ++_calls;
+    /* Budget, not a bound: the audited request is still processed (so retained
+     * settings stay exact); an empty bucket only applies back-pressure to the
+     * hosted-frame clock until it refills. */
+    [self refillRequestBudget];
+    if (!(_calls%16)) fprintf(stderr,"frostline-host-request calls=%lu tokens=%.1f over_budget=%lu throttled=%d episodes=%lu samples_skipped=%lu\n",
+        (unsigned long)_calls,_callTokens,(unsigned long)_callsOverBudget,(int)_callThrottled,(unsigned long)_throttleEpisodes,(unsigned long)_samplesThrottled);
+    if (_callTokens>=1.0) _callTokens-=1.0;
+    else {
+        _callsOverBudget++;
+        if (!_callThrottled) {
+            _callThrottled=YES; _throttleEpisodes++;
+            fprintf(stderr,"frostline-host-request throttled calls=%lu over_budget=%lu episode=%lu\n",
+                (unsigned long)_calls,(unsigned long)_callsOverBudget,(unsigned long)_throttleEpisodes);
+            [self record:@{@"event":@"host-request-throttled",@"calls":@(_calls),@"over_budget":@(_callsOverBudget),
+                @"episode":@(_throttleEpisodes),@"burst":@(CV_HOST_REQUEST_BURST),@"refill_ms":@(CV_HOST_REQUEST_REFILL_MS),
+                @"resume_tokens":@(CV_HOST_REQUEST_RESUME)}];
+        }
     }
     NSError *error=nil; if (![self resources:&error]) return error ?: fail(ENODEV,@"Owned display-resource reservation is no longer available.");
     return nil;
@@ -711,35 +1004,145 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     [self record:@{@"event":@"host-create-callout-returned",@"scene_delivered":@NO,
         @"scope_note":@"One-way secure-coder send returned; actual app creation requires client evidence."}];
 }
+/* lab 2 C18: FrontBoard's open of a URL whose handler is the already-running application: SpringBoard sends the scene a
+ * UIOpenURLAction (UIKit then calls scene:openURLContexts: / application:openURL:options:). Same workspace connection and
+ * scene identity the host created; the action is the genuine class, built from the URL alone. */
+- (int)deliverOpenURL:(NSURL *)url {
+    id connection=nil,identity=nil;
+    @synchronized(self) {
+        if (_closed || !_createSent || !_connection || !_identity) return EAGAIN;
+        connection=_connection; identity=_identity;
+    }
+    if (!url || !signature(connection,@selector(remoteTarget),"@16@0:8")) return EPROTO;
+    id remote=[connection remoteTarget];
+    if (!remote || ![remote respondsToSelector:@selector(sceneID:sendActions:toExtension:completion:)]) return EPROTO;
+    id action=nil; NSString *kind=nil;
+    Class uiAction=NSClassFromString(@"UIOpenURLAction"), uisAction=NSClassFromString(@"UISOpenURLAction");
+    if (uiAction && [uiAction instancesRespondToSelector:@selector(initWithURL:openURLOptions:workspaceOriginatingProcess:responder:)]) {
+        action=[(id<CVPinnedOpenURLAction>)[uiAction alloc] initWithURL:url openURLOptions:nil workspaceOriginatingProcess:nil responder:nil];
+        kind=@"UIOpenURLAction";
+    }
+    if (!action && uisAction && [uisAction instancesRespondToSelector:@selector(initWithURL:)]) {
+        action=[(id<CVPinnedOpenURLAction>)[uisAction alloc] initWithURL:url]; kind=@"UISOpenURLAction";
+    }
+    if (!action) return ENOSYS;
+    __weak CVFrontBoardHostScene *weakSelf=self;
+    [(id<CVPinnedSceneActionSender>)remote sceneID:identity sendActions:[NSSet setWithObject:action] toExtension:nil
+        completion:^(NSError *error) {
+            CVFrontBoardHostScene *owner=weakSelf;
+            if (owner) [owner record:@{@"event":@"open-url-action-completion",@"error":error.localizedDescription ?: [NSNull null]}];
+        }];
+    [self record:@{@"event":@"open-url-action-sent",@"action_class":kind,@"scheme":url.scheme ?: [NSNull null]}];
+    return 0;
+}
+/* lab 2 C51: SpringBoard sends user-notification actions to a running app's scene the same way (UNSApplicationLauncher:
+ * UIWillPresentNotificationAction, UINotificationResponseAction). */
+- (int)deliverActions:(NSSet *)actions {
+    id connection=nil,identity=nil;
+    @synchronized(self) {
+        if (_closed || !_createSent || !_connection || !_identity) return EAGAIN;
+        connection=_connection; identity=_identity;
+    }
+    if (!actions.count || !signature(connection,@selector(remoteTarget),"@16@0:8")) return EPROTO;
+    id remote=[connection remoteTarget];
+    if (!remote || ![remote respondsToSelector:@selector(sceneID:sendActions:toExtension:completion:)]) return EPROTO;
+    NSMutableArray *kinds=[NSMutableArray array]; for (id a in actions) [kinds addObject:NSStringFromClass([a class]) ?: @"?"];
+    __weak CVFrontBoardHostScene *weakSelf=self;
+    [(id<CVPinnedSceneActionSender>)remote sceneID:identity sendActions:actions toExtension:nil completion:^(NSError *error) {
+        CVFrontBoardHostScene *owner=weakSelf;
+        if (owner) [owner record:@{@"event":@"scene-actions-completion",@"error":error.localizedDescription ?: [NSNull null]}];
+    }];
+    [self record:@{@"event":@"scene-actions-sent",@"classes":kinds}];
+    return 0;
+}
 /* All remaining incoming methods are genuine client-interface selectors. Their
  * refusal travels only as an actual reply when the received message has one. */
+#ifdef ARM_FB_TOLERANT_ACTIONS
+- (void)tolerateActions:(id)actions extension:(id)extension {
+    NSMutableArray *classes=[NSMutableArray array]; NSUInteger invalidated=0;
+    if ([actions conformsToProtocol:@protocol(NSFastEnumeration)])
+        for (id action in (id<NSFastEnumeration>)actions) {
+            [classes addObject:NSStringFromClass([action class]) ?: @"?"];
+            if ([action respondsToSelector:@selector(invalidate)]) {
+                @try { [action performSelector:@selector(invalidate)]; invalidated++; }
+                @catch(NSException *exception) { (void)exception; }
+            }
+        }
+    [self record:@{@"event":@"client-actions-tolerated",@"count":@(classes.count),@"classes":classes,
+        @"invalidated":@(invalidated),@"extension":extension ? [extension description] : [NSNull null],@"connection_kept":@YES}];
+}
+#endif
 - (NSError *)unsupported:(SEL)selector callError:(NSError *)callError {
     NSError *error=[self liveCallError:callError] ?: fail(ENOTSUP,@"Operation unsupported by the finite legacy host.");
     [self record:@{@"event":@"operation-refused",@"selector":NSStringFromSelector(selector),@"error":error.localizedDescription}];return error;
 }
-/* The first-frame API needs ONE viewport CA layer; CVSceneLayerRecord carries
- * no kind. Read it from the same genuine retained settings: exactly one
- * FBSSceneLayer whose pinned type getter (FrontBoardServices a24a988d) says CA
- * context and not keyboard. The host scene frame is the display viewport
- * (0,0,320x640 at scale 1, enforced at bind). Called under the host monitor. */
-- (NSError *)singleContextLayerError {
+/* lab 2 C42 (multi-layer scene composition; replaces the L2-SN-0001 STOPGAP base-window choice). A scene's client
+ * settings carry one FBSSceneLayer per window (and per hosted remote context). FrontBoard/SpringBoard host each
+ * CA-context layer with one CALayerHost, ordered by level; UIKit's hosted-keyboard placeholder (keyboard kind, no CA
+ * context, context 0) is filled from the separate keyboard scene. Here: every non-keyboard CA-context layer, in the
+ * received order (the renderer orders by level); the context-less keyboard placeholder is skipped (the owned clock
+ * hosts the arbiter's keyboard context there); any other kind refuses the scene (ENOTSUP, nothing filtered).
+ * Under the monitor. EPROTO = pinned ABI. */
+- (NSError *)sceneRecords:(CVSceneLayerRecord *)records count:(NSUInteger *)count {
+    *count=0;
     if (!methodOrigin("FBSSceneLayer",@selector(isCAContextLayer),NO,0x4ea98) ||
         !methodOrigin("FBSSceneLayer",@selector(isKeyboardLayer),NO,0x4eaa8) ||
         !signature(_clientSettings,@selector(layers),"@16@0:8")) return fail(EPROTO,@"Pinned scene-layer kind ABI differs.");
     id layers=[_clientSettings layers];
-    if (![layers isKindOfClass:[NSOrderedSet class]] || [layers count]!=1)
-        return fail(ENOTSUP,@"First-frame scope is exactly one scene layer.");
-    id layer=[layers firstObject];
-    if (![layer isKindOfClass:NSClassFromString(@"FBSSceneLayer")] ||
-        !signature(layer,@selector(isCAContextLayer),"B16@0:8") || !signature(layer,@selector(isKeyboardLayer),"B16@0:8"))
-        return fail(EPROTO,@"Scene layer is not a pinned FBSSceneLayer.");
-    if (![layer isCAContextLayer] || [layer isKeyboardLayer])
-        return fail(ENOTSUP,@"First-frame scope is one non-keyboard CA-context layer.");
+    if (![layers isKindOfClass:[NSOrderedSet class]] || ![layers count]) return fail(ENOTSUP,@"Scene carries no layer.");
+    if ([layers count]>CV_FIRST_FRAME_MAX_LAYERS) return fail(ENOTSUP,@"Scene layer count exceeds the composition bound.");
+    CVSceneLayerRecord all[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger n=0; NSError *copyError=nil;
+    if (!CVClientSettingsCopyLayerRecords(_clientSettings,all,CV_FIRST_FRAME_MAX_LAYERS,&n,&copyError) || n!=[layers count])
+        return copyError ?: fail(EPROTO,@"Scene-layer records differ from the retained ordered set.");
+    NSUInteger out=0;
+    for (NSUInteger i=0;i<n;i++) {
+        id layer=[layers objectAtIndex:i];
+        if (![layer isKindOfClass:NSClassFromString(@"FBSSceneLayer")] ||
+            !signature(layer,@selector(isCAContextLayer),"B16@0:8") || !signature(layer,@selector(isKeyboardLayer),"B16@0:8"))
+            return fail(EPROTO,@"Scene layer is not a pinned FBSSceneLayer.");
+        BOOL ca=[layer isCAContextLayer], keyboard=[layer isKeyboardLayer];
+        if (keyboard && !ca && !all[i].context_id) continue;            /* hosted-keyboard placeholder */
+        if (!ca || keyboard || !all[i].context_id || !isfinite(all[i].level))
+            return fail(ENOTSUP,@"Scene layer kind outside CA-context composition.");
+        records[out++]=all[i];
+    }
+    if (!out) return fail(ENOTSUP,@"Scene carries no CA-context layer.");
+    /* The base window (level 0) is what the other windows sit on; a set without it (only an overlay or status-bar window so
+     * far) is not composed yet: ENODATA = wait for a later diff, never an end. */
+    BOOL base=NO; for (NSUInteger i=0;i<out;i++) if (records[i].level==0) base=YES;
+    if (!base) return fail(ENODATA,@"No level-0 base window in the scene yet.");
+    *count=out;
     return nil;
+}
+/* The single-layer legacy lanes (later/next/current snapshot APIs take one record): the whole set must be one layer. */
+- (NSError *)singleSceneRecord:(CVSceneLayerRecord *)records count:(NSUInteger *)count {
+    NSError *error=[self sceneRecords:records count:count];
+    if (!error && *count!=1) { *count=0; error=fail(ENOTSUP,@"Single-layer lane: scene scope is exactly one CA-context layer."); }
+    return error;
+}
+static BOOL sameLayerSet(const CVSceneLayerRecord *a, NSUInteger an, const CVSceneLayerRecord *b, NSUInteger bn) {
+    if (an!=bn) return NO;
+    for (NSUInteger i=0;i<an;i++)
+        if (a[i].context_id!=b[i].context_id || a[i].render_id!=b[i].render_id || a[i].level!=b[i].level) return NO;
+    return YES;
 }
 static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord *b) {
     /* Field comparison (struct padding is indeterminate). */
     return a->context_id==b->context_id && a->render_id==b->render_id && a->level==b->level;
+}
+/* lab 2 C42, under the monitor: the first frame's layer set. While it is pending nothing has been copied, so a changed
+ * set (a window added or removed before the app's first nonblank commit) is adopted and the renderer rebinds its root;
+ * the old rule ended the first frame instead. Recorded once per change. */
+- (void)adoptFirstFrameSet:(const CVSceneLayerRecord *)records count:(NSUInteger)count {
+    BOOL changed=_firstFrameAttempts && !sameLayerSet(records,count,_firstFrameSet,_firstFrameSetCount);
+    if (!_firstFrameAttempts || changed) {
+        NSMutableArray *rows=[NSMutableArray arrayWithCapacity:count];
+        for (NSUInteger i=0;i<count;i++) [rows addObject:@{@"ordinal":@(i),@"context":@(records[i].context_id),@"level":@(records[i].level)}];
+        [self record:@{@"event":@"scene-layer-set",@"first_frame_pending":@YES,@"changed_after_attempt":@(changed),
+            @"count":@(count),@"layers":rows,@"composition":@"level-ordered CALayerHost per CA-context layer (lab 2 C42)"}];
+    }
+    for (NSUInteger i=0;i<count;i++) _firstFrameSet[i]=records[i];
+    _firstFrameSetCount=count; _firstFrameTuple=records[0];
 }
 - (BOOL)setFirstFrameConsumer:(CVHostFirstFrameConsumer)consumer error:(NSError **)error {
     @synchronized(self) {
@@ -761,14 +1164,28 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
             e=fail(EACCES,@"Settings identity differs from the one host-assigned scene.");
         /* Without a consumer (_firstFrameState Off) this is the unchanged one-diff bound. */
         BOOL retry=_firstFrameState==CVFirstFramePending && _firstFrameAttempts>0;
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+        /* A genuine initial diff may be empty before the first layer exists.
+         * Keep admitting later authenticated diffs even before attempt one. */
+        if (_ownedPortrait && _firstFrameState==CVFirstFramePending) retry=YES;
+#endif
         /* Opt-in later sampling keeps applying authenticated genuine diffs after
          * the first copy, so a sample always reads the latest actual settings. */
         BOOL later=_laterFrameConsumer && _firstFrameState==CVFirstFrameCopied && !_laterEnded;
         if (!e && _diffObserved && !retry && !later)e=fail(ENOTSUP,@"First-diff diagnostic bound reached; attachment remains unsupported.");
         if (!e && later) {
             id updated=_clientSettings; NSError *applyError=nil;
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+            [self ownedBeginUpdate];
+#endif
             if (CVClientSettingsApplyDiff(diff,&updated,&applyError)) {
                 _clientSettings=updated; _laterDiffsApplied++;
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+                /* Owned mode: no private shape extraction outside the watchdog here;
+                 * the full ordered set is measured at each clock under it. */
+                if (_ownedPortrait) {}
+                else
+#endif
                 if (_followScene) [self recordShapeIfChanged];
                 else {
                     CVSceneLayerRecord latest[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger latestCount=0;
@@ -776,6 +1193,9 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
                     if (shape) [self endLaterSampling:@"later-diff-changed-scene-layer" error:shape];
                 }
             } else {
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+                [self ownedApplyFailed];
+#endif
                 e=applyError ?: fail(EPROTO,@"Later genuine diff did not apply.");
                 [self endLaterSampling:@"later-diff-apply-failed" error:e];
             }
@@ -783,22 +1203,37 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
             _diffObserved=YES;
             /* ARC's writeback slot is autoreleasing. Never pass &_clientSettings. */
             id updated=_clientSettings;
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+            [self ownedBeginUpdate];
+            BOOL applied=CVClientSettingsApplyDiff(diff,&updated,&e);
+            if (!applied) [self ownedApplyFailed];
+            if (applied) {
+#else
             if (CVClientSettingsApplyDiff(diff,&updated,&e)) {
+#endif
                 _clientSettings=updated;
                 NSArray *layers=CVClientSettingsReadLayers(_clientSettings,&e);
                 [self record:@{@"event":@"client-settings-diff-applied",@"settings_retained":@YES,
                     @"layers":layers ?: [NSNull null],@"layer_read_error":e.localizedDescription ?: [NSNull null],
                     @"attachment_supported":@NO,@"presentation_observed":@NO}];
                 if (!e && _firstFrameState==CVFirstFramePending) {
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+                    if (_ownedPortrait && _firstFrameAttempts==0 && [layers isKindOfClass:[NSArray class]] && layers.count==0) {
+                        /* No render attempt, tuple binding or timer starts for
+                         * an empty actual scene. The existing request cap and
+                         * lease checks still bound later diff admission. */
+                        [self record:@{@"event":@"first-frame-waiting-for-layers",@"errno":@(ENODATA),
+                            @"attempts":@(_firstFrameAttempts),@"state":firstFrameStateName(_firstFrameState),
+                            @"layer_count":@0,@"copied":@NO,@"attachment_supported":@NO}];
+                    } else {
+#endif
                     /* Event-driven only: this call is admitted by THIS accepted diff.
                      * A retry must carry the same immutable tuple; any change ends it. */
-                    NSError *copyError=[self singleContextLayerError];
-                    if (!copyError && (!CVClientSettingsCopyLayerRecords(_clientSettings,records,CV_FIRST_FRAME_MAX_LAYERS,&count,&copyError) || count!=1))
-                        copyError=copyError ?: fail(ENOTSUP,@"First-frame scope is exactly one scene layer.");
-                    if (!copyError && _firstFrameAttempts && !sameLayerTuple(&records[0],&_firstFrameTuple))
-                        copyError=fail(ESTALE,@"Scene-layer tuple changed after a pending first frame; attempts end.");
-                    if (!copyError) {
-                        if (!_firstFrameAttempts) _firstFrameTuple=records[0];
+                    NSError *copyError=[self sceneRecords:records count:&count];   /* lab 2 C42 */
+                    if (copyError.code==ENODATA) {   /* lab 2 C42: no base window yet; stay pending for a later diff */
+                        [self record:@{@"event":@"first-frame-waiting-for-base-window",@"errno":@(ENODATA),@"attempts":@(_firstFrameAttempts)}];
+                    } else if (!copyError) {
+                        [self adoptFirstFrameSet:records count:count];
                         consumer=_firstFrameConsumer; child=_child; attempt=++_firstFrameAttempts;
                         _firstFrameState=CVFirstFrameInFlight;
                     } else {
@@ -806,6 +1241,9 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
                         [self record:@{@"event":@"first-frame-not-attempted",@"errno":@(copyError.code),
                             @"error":copyError.localizedDescription ?: [NSNull null]}];
                     }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+                    }
+#endif
                 }
             }
         }
@@ -828,6 +1266,9 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
         else if (copied) { _firstFrameState=CVFirstFrameCopied; if (_laterFrameConsumer) [self scheduleLaterSamples]; }
         else if ((code==EAGAIN || code==ENODATA) && _firstFrameAttempts<CV_FIRST_FRAME_MAX_ATTEMPTS) _firstFrameState=CVFirstFramePending;
         else _firstFrameState=CVFirstFrameEnded;
+#ifdef ARM_GENUINE_CA_FIRST_FRAME_RETRY
+        if (_firstFrameState==CVFirstFramePending) [self scheduleFirstFrameRetry];
+#endif
         NSMutableArray *rows=[NSMutableArray arrayWithCapacity:count];
         for (NSUInteger i=0;i<count;i++) [rows addObject:@{@"ordinal":@(i),@"context":@(records[i].context_id),
             @"render_id":[NSString stringWithFormat:@"%llu",(unsigned long long)records[i].render_id],@"level":@(records[i].level)}];
@@ -844,13 +1285,31 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
     }
     return e;
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* Under the monitor, BEFORE every authenticated genuine settings apply, even when
+ * the new shape will be unsupported: the old snapshot can never stay eligible.
+ * An already retired authority ends only the owned render lane; FBS settings
+ * retention and the clocks stay independent of it. */
+- (void)ownedBeginUpdate {
+    if (!_ownedPortrait || !_ownedAuthority) return;
+    uint64_t epoch=0; int e=cv_owned_scene_begin_update(_ownedAuthority,&epoch);
+    if (e && !_followRenderEnded) {
+        _followRenderEnded=YES;
+        _followRenderError=fail(e,@"Owned snapshot authority retired; live FBS settings retention continues.");
+    }
+}
+/* Under the monitor: a failed genuine apply retires the snapshot authority. */
+- (void)ownedApplyFailed {
+    if (_ownedPortrait && _ownedAuthority) cv_owned_scene_retire(_ownedAuthority);
+}
+#endif
 - (BOOL)setLaterFrameConsumer:(CVHostFirstFrameConsumer)consumer error:(NSError **)error {
     @synchronized(self) {
         if (!consumer || _closed || _connection || !_firstFrameConsumer || _laterFrameConsumer) {
             if(error)*error=fail(EBUSY,@"Install one later-frame consumer after the first-frame consumer, before connection configuration.");return NO;
         }
         _laterFrameConsumer=[consumer copy];
-        [self record:@{@"event":@"later-frame-consumer-installed",@"offsets_after_first_copy_s":@[@300,@420,@540],
+        [self record:@{@"event":@"later-frame-consumer-installed",@"offsets_after_first_copy_s":CV_LATER_FRAME_OFFSETS_JSON,
             @"max_samples":@(CV_LATER_FRAME_SAMPLES),@"attachment_supported":@NO}];
         return YES;
     }
@@ -858,9 +1317,7 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
 /* Under the monitor. Latest retained genuine settings must still carry exactly
  * one CA-context layer with the first copy's full tuple. */
 - (NSError *)laterTuple:(CVSceneLayerRecord *)records count:(NSUInteger *)count {
-    NSError *error=[self singleContextLayerError];
-    if (!error && (!CVClientSettingsCopyLayerRecords(_clientSettings,records,CV_FIRST_FRAME_MAX_LAYERS,count,&error) || *count!=1))
-        error=error ?: fail(ENOTSUP,@"Later-frame scope is exactly one scene layer.");
+    NSError *error=[self singleSceneRecord:records count:count];   /* lab 2 C42: legacy single-layer lane */
     if (!error && !sameLayerTuple(&records[0],&_firstFrameTuple))
         error=fail(ESTALE,@"Scene-layer tuple changed since the first copy; later sampling ends.");
     return error;
@@ -878,11 +1335,24 @@ static BOOL sameLayerTuple(const CVSceneLayerRecord *a, const CVSceneLayerRecord
             if(error)*error=fail(EBUSY,@"Enable follow-scene once, after the later consumer, before connection configuration.");return NO;
         }
         _followScene=YES;
-        [self record:@{@"event":@"follow-scene-enabled",@"offsets_after_first_copy_s":@[@300,@420,@540],
+        [self record:@{@"event":@"follow-scene-enabled",@"offsets_after_first_copy_s":CV_LATER_FRAME_OFFSETS_JSON,
             @"shape_records_max":@(CV_FOLLOW_SHAPE_RECORDS),@"attachment_supported":@NO}];
         return YES;
     }
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+- (BOOL)setOwnedSnapshotConsumer:(CVHostOwnedSnapshotConsumer)consumer error:(NSError **)error {
+    @synchronized(self) {
+        if (!consumer || _closed || _connection || !_followScene || !_ownedPortrait || _ownedConsumer) {
+            if(error)*error=fail(EBUSY,@"Install one owned snapshot consumer after follow-scene and the owned policy, before connection configuration.");return NO;
+        }
+        _ownedConsumer=[consumer copy];
+        [self record:@{@"event":@"owned-portrait-consumer-installed",@"offsets_after_first_copy_s":CV_LATER_FRAME_OFFSETS_JSON,
+            @"policy":@"owned_portrait_identity_v1",@"credit":@"host copied AND same_target_after only",@"attachment_supported":@NO}];
+        return YES;
+    }
+}
+#endif
 /* One pinned plain getter of FBSSceneLayer (FrontBoardServices a24a988d) on this
  * actual element: base-class origin + identical resolved IMP + exact types. */
 static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t offset) {
@@ -946,18 +1416,176 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     NSError *error=nil; *count=0; *meta=[self layerMetadata:&error];
     if (!*meta) return error;
     if (!(*meta).count) return fail(ENODATA,@"no-current-layer: latest genuine settings carry no scene layer.");
-    error=[self singleContextLayerError];
+    error=[self singleSceneRecord:records count:count];   /* lab 2 C42: legacy single-layer lane */
     if (error) return error.code==EPROTO ? error : fail(ENOTSUP,@"Latest genuine scene shape is not one non-keyboard CA-context layer; no copy.");
-    if (!CVClientSettingsCopyLayerRecords(_clientSettings,records,CV_FIRST_FRAME_MAX_LAYERS,count,&error) || *count!=1)
-        return error ?: fail(ENOTSUP,@"Latest genuine scene shape is not exactly one layer; no copy.");
     /* Level 0 exactly, as the ctl41 genuine target; type_raw is recorded, never interpreted. */
     if (records[0].level!=0.0) { *count=0;return fail(ENOTSUP,@"Latest genuine CA-context layer is not at level 0; no copy."); }
     return nil;
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* canon4.10 P98: the keyboard window context the DisplayHost keyboard arbiter received (keyboard_arbiter.m), or 0.
+ * FROSTLINE_KEYBOARD_HOSTING=0 keeps the old behaviour (placeholder dropped, no keyboard drawn). */
+static uint32_t cvKeyboardContext(void) {
+    /* canon4.11: default on (FROSTLINE_KEYBOARD_HOSTING=0 = off). canon4.10 P107 (250 ms age gate) and P109 (opt-in) are
+     * removed: the stall they worked around was the owned snapshot authority failing closed for good when this context
+     * changed at an unchanged scene epoch (owned_scene_snapshot.c: "settings changed without the required epoch"). The
+     * context is now a scene input folded into its own epoch (captureOwnedSnapshot). */
+    static _Atomic uint32_t *slot; static int off=-1;
+    if (off<0) { const char *v=getenv("FROSTLINE_KEYBOARD_HOSTING"); off=v && v[0]=='0';
+        slot=(_Atomic uint32_t *)dlsym(RTLD_DEFAULT,"frostline_keyboard_context_id");
+        fprintf(stderr,"frostline-keyboard hosting %s slot=%d\n",off ? "off" : "on",slot!=NULL); }
+    if (off || !slot) return 0;
+    return atomic_load(slot);
+}
+/* canon4.11 (with L4-0027 damage pacing): a scene change the renderer has not bound yet: an epoch published since the last
+ * before-capture (settings apply), or an arbiter keyboard context not yet folded (P114). The damage hash only covers the
+ * contexts of the bound layer set, so without this a new set waited for the 1 s heartbeat. */
+- (BOOL)ownedChangePending {
+    @synchronized(self) {
+        if (_closed || !_ownedPortrait || !_ownedAuthority) return NO;
+        uint64_t e=0;
+        if (cv_owned_scene_epoch(_ownedAuthority,&e)) return NO;
+        return e!=_ownedSampledEpoch || cvKeyboardContext()!=_ownedKeyboardContext;
+    }
+}
+- (int)captureOwnedSnapshot:(CVOwnedSceneSnapshot *)out after:(BOOL)after authority:(CVOwnedSceneAuthority **)authority
+                 layerCount:(NSUInteger *)layerCount error:(NSError **)error {
+    if (!out || !authority || !layerCount) { if(error)*error=fail(EINVAL,@"Snapshot, authority and count outputs required.");return EINVAL; }
+    memset(out,0,sizeof(*out)); *authority=NULL; *layerCount=0;
+    @synchronized(self) {
+        int e=0; NSError *why=nil; uint64_t epoch=0;
+        CVOwnedSceneSnapshot snap; memset(&snap,0,sizeof(snap));
+        if (_closed || !_ownedPortrait || !_ownedAuthority || !_parameters || !_display) { e=ECANCELED; why=fail(e,@"No live owned portrait host scene."); }
+        /* canon4.11 (keyboard stall root cause): the keyboard window context comes from the arbiter, not from the client
+         * settings, so a change of it is a scene change of its own: it advances the epoch here, before this sample reads
+         * the epoch, exactly as an accepted settings apply does (ownedBeginUpdate). The after-capture of the same sample
+         * reuses the folded value, so before/after compare equal unless a genuine settings apply intervened. */
+        uint32_t kc=after ? _ownedKeyboardContext : cvKeyboardContext();
+        if (!e && !after && kc!=_ownedKeyboardContext) {
+            fprintf(stderr,"frostline-keyboard context %u -> %u: new scene epoch\n",_ownedKeyboardContext,kc);
+            _ownedKeyboardContext=kc; [self ownedBeginUpdate];
+        }
+        if (!e && (e=cv_owned_scene_epoch(_ownedAuthority,&epoch))) why=fail(e,@"Owned snapshot authority retired.");
+        if (!e && !after) _ownedSampledEpoch=epoch;
+        if (!e) {
+            /* Actual retained immutable server settings of the ONE bound scene;
+             * no display-size substitution. Identity transforms are the declared
+             * NEW policy, not observed UIKit defaults. */
+            id settings=[_parameters settings];
+            if (!ownedFBSDispatch(settings,@selector(frame),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21208,NULL) ||
+                !ownedFBSDispatch(settings,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21990,NULL) ||
+                !ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL) ||
+                !signature(_display,@selector(scale),"d16@0:8")) { e=EPROTO; why=fail(e,@"Retained scene geometry getter ABI differs."); }
+            else {
+                id<CVPinnedOwnedPortraitSettings> typed=settings; CGRect f=[typed frame], b=[typed bounds];
+                snap.epoch=epoch;
+                snap.geometry=(CVGCAOwnedPortraitGeometry){.policy=CVGCAOwnedPortraitIdentityV1,.flags=0,.settings_epoch=epoch,
+                    .scene_frame={f.origin.x,f.origin.y,f.size.width,f.size.height},
+                    .scene_bounds={b.origin.x,b.origin.y,b.size.width,b.size.height},
+                    .interface_orientation=[typed interfaceOrientation],.scale=[(id<CVPinnedDisplayScale>)_display scale],
+                    .scene_to_display={1,0,0,1,0,0}};
+            }
+        }
+        if (!e) {
+            /* EVERY actual ordered layer of the latest genuine client settings. */
+            id client=_clientSettings, layers=nil;
+            if (client && !ownedFBSDispatch(client,@selector(layers),"@16@0:8",0x578f8,NULL)) { e=EPROTO; why=fail(e,@"Client settings layers ABI differs."); }
+            else layers=client ? [client layers] : nil;
+            if (!e && layers && ![layers isKindOfClass:[NSOrderedSet class]]) { e=EPROTO; why=fail(e,@"layers is not an ordered set."); }
+            NSUInteger count=(!e && layers) ? [layers count] : 0; *layerCount=count;
+            if (!e && count>CVGCAOwnedPortraitMaxLayers) {
+                e=ENOTSUP; why=fail(e,[NSString stringWithFormat:@"Actual %lu scene layers exceed the owned v1 bound of %d; no partial render.",
+                    (unsigned long)count,(int)CVGCAOwnedPortraitMaxLayers]);
+            }
+            NSUInteger i=0;
+            if (!e) for (id layer in layers) {
+                if (!layerGetter(layer,@selector(type),"q16@0:8",0x4ea64) || !layerGetter(layer,@selector(alignment),"q16@0:8",0x4ea6c) ||
+                    !layerGetter(layer,@selector(isCAContextLayer),"B16@0:8",0x4ea98) || !layerGetter(layer,@selector(isKeyboardLayer),"B16@0:8",0x4eaa8) ||
+                    !layerGetter(layer,@selector(contextID),"I16@0:8",0x4ea54) || !layerGetter(layer,@selector(renderID),"Q16@0:8",0x4ea5c) ||
+                    !layerGetter(layer,@selector(level),"d16@0:8",0x4eaf0)) { e=EPROTO; why=fail(e,@"Pinned FBSSceneLayer getter ABI differs."); break; }
+                id<CVPinnedSceneLayerMetadata> t=layer;
+                /* UIKit publishes the hosted keyboard as a placeholder scene layer (type 2, keyboard,
+                 * no CA context, ctx 0, level 1e7) that SpringBoard fills from the separate keyboard scene.
+                 * There is nothing for this provider to composite there; drop it instead of refusing the whole
+                 * scene (lab 3 flow49: tuple count=3 e=45 froze the display on every text-field focus). */
+                if ([t isKeyboardLayer] && ![t isCAContextLayer] && ![t contextID]) {
+                    /* canon4.10 P98: host the keyboard window's own context here (as SpringBoard does) when the arbiter has one;
+                     * it is an ordinary CA-context layer for the owned compositor, at the placeholder's place and level. */
+                    if (!kc) continue;   /* canon4.11: the context folded into this epoch (above) */
+                    static uint32_t logged;
+                    if (logged!=kc) { logged=kc; fprintf(stderr,"frostline-keyboard host context=%u level=%g ordinal=%lu\n",kc,[t level],(unsigned long)i); }
+                    snap.layers[i]=(CVGCAOwnedPortraitLayer){.context_id=kc,.render_id=0,.level=[t level],.ordinal=(uint32_t)i,
+                        .type_raw=1,.alignment_raw=0,.is_ca_context=1,.is_keyboard=0,.flags=0,.transform={1,0,0,1,0,0}};
+                    i++;
+                    continue;
+                }
+                snap.layers[i]=(CVGCAOwnedPortraitLayer){.context_id=[t contextID],.render_id=[t renderID],.level=[t level],
+                    .ordinal=(uint32_t)i,.type_raw=[t type],.alignment_raw=[t alignment],
+                    .is_ca_context=(uint8_t)([t isCAContextLayer] ? 1 : 0),.is_keyboard=(uint8_t)([t isKeyboardLayer] ? 1 : 0),
+                    .flags=0,.transform={1,0,0,1,0,0}};
+                i++;
+            }
+            snap.count=e ? 0 : i; /* after dropping keyboard placeholder layers */
+        }
+        if (!e && !after && (e=cv_owned_scene_publish(_ownedAuthority,&snap)))
+            why=fail(e,e==ENODATA ? @"Owned scene carries no current layer at this epoch; no render." :
+                e==ENOTSUP ? @"Actual geometry or ordered layer set is outside owned v1; no render." :
+                @"Owned snapshot authority retired or changed without a new epoch.");
+        if (!e || e==ENOTSUP || e==ENODATA) *out=snap;
+        *authority=_ownedAuthority;
+        if (e && error) *error=why ?: fail(e,@"Owned snapshot capture refused.");
+        return e;
+    }
+}
+#endif
 /* Under the monitor, once, at first success. The genuine BS queue owns
  * both accepted diff application and the entire later sample callout. Pinned
  * performAfter enqueues on that SAME serial queue; no independent render queue
  * can race a newly accepted scene change. The monitor is released for rendering. */
+#ifdef ARM_GENUINE_CA_FIRST_FRAME_RETRY
+/* lab 3 0182. Under the monitor from the diff path; the retry block runs on the same serial queue. */
+- (void)scheduleFirstFrameRetry {
+    if (_firstFrameRetryArmed || ![_queue isKindOfClass:NSClassFromString(@"BSServiceDispatchQueue")] ||
+        !signature(_queue,@selector(performAfter:withBlock:),"v32@0:8d16@?24")) return;
+    _firstFrameRetryArmed=YES;
+    __weak CVFrontBoardHostScene *weakSelf=self;
+    [_queue performAfter:CV_FIRST_FRAME_RETRY_S withBlock:^{ [weakSelf firstFrameRetry]; }];
+}
+- (void)firstFrameRetry {
+    CVHostFirstFrameConsumer consumer=nil; audit_token_t child={{0}};
+    CVSceneLayerRecord records[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger count=0, attempt=0;
+    @synchronized(self) {
+        _firstFrameRetryArmed=NO;
+        if (_closed || !_connection || _firstFrameState!=CVFirstFramePending || !_firstFrameAttempts || !_firstFrameConsumer) return;
+        NSError *copyError=[self sceneRecords:records count:&count];   /* lab 2 C42 */
+        if (copyError.code==ENODATA) return;   /* lab 2 C42: no base window yet; a later diff retries */
+        if (!copyError) [self adoptFirstFrameSet:records count:count];
+        if (copyError) {
+            _firstFrameState=CVFirstFrameEnded;
+            [self record:@{@"event":@"first-frame-retry-not-attempted",@"errno":@(copyError.code),
+                @"error":copyError.localizedDescription ?: [NSNull null]}];
+            return;
+        }
+        consumer=_firstFrameConsumer; child=_child; attempt=++_firstFrameAttempts; _firstFrameState=CVFirstFrameInFlight;
+    }
+    NSError *frameError=nil; BOOL copied=NO;
+    @try { copied=consumer(records,count,child,&frameError); }
+    @catch(NSException *exception) { copied=NO; frameError=fail(EPROTO,exception.name ?: @"NSException"); }
+    @synchronized(self) {
+        NSError *resourceError=nil;
+        BOOL live=[self liveCallError:nil]==nil && [self resources:&resourceError];
+        NSInteger code=copied ? 0 : (frameError.code ?: EPROTO);
+        if (!live) _firstFrameState=CVFirstFrameEnded;
+        else if (copied) { _firstFrameState=CVFirstFrameCopied; if (_laterFrameConsumer) [self scheduleLaterSamples]; }
+        else if ((code==EAGAIN || code==ENODATA) && _firstFrameAttempts<CV_FIRST_FRAME_MAX_ATTEMPTS) _firstFrameState=CVFirstFramePending;
+        else _firstFrameState=CVFirstFrameEnded;
+        if (_firstFrameState==CVFirstFramePending) [self scheduleFirstFrameRetry];
+        if (copied || attempt<=8 || !(attempt&15) || _firstFrameState==CVFirstFrameEnded)
+            [self record:@{@"event":@"first-frame-retry-attempt",@"attempt":@(attempt),@"copied":@(copied),@"frame_errno":@(code),
+                @"resource_live_after":@(live),@"state":firstFrameStateName(_firstFrameState),@"timer_s":@(CV_FIRST_FRAME_RETRY_S)}];
+    }
+}
+#endif
 - (void)scheduleLaterSamples {
     if (![_queue isKindOfClass:NSClassFromString(@"BSServiceDispatchQueue")] ||
         !signature(_queue,@selector(performAfter:withBlock:),"v32@0:8d16@?24") ||
@@ -966,14 +1594,55 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     }
     _firstCopyNS=hostNowNS();
     NSUInteger epoch=_laterEpoch; id queue=_queue;
+    /* Chain the samples. Queuing every offset up front gives sample T a dispatch_after leeway of ~T/10, so
+     * the timers coalesced into batches 8-24 s apart (lab 3 flow50/51: display refreshed every 8-24 s). Each
+     * link is due at its own offset from the first copy, scheduled from the previous one (<=~2 s ahead). */
+    [self chainLaterSample:0 epoch:epoch queue:queue];
+}
+- (void)chainLaterSample:(NSUInteger)i epoch:(NSUInteger)epoch queue:(id)queue {
+    if (CV_LATER_SAMPLES_EXHAUSTED(i)) return;
+    @synchronized(self) { if (_closed || _laterEnded || epoch!=_laterEpoch) return; }
+    double due=CV_LATER_OFFSET_S(i)-(double)(hostNowNS()-_firstCopyNS)/1e9;
+    /* L4-0027: with damage pacing the genuine CA output's phase-locked clock picks the delay (looked up in this image) */
+    static double (*pacedDelay)(void); static int pacedLooked;
+    if (!pacedLooked) { pacedLooked=1; if (getenv("FROSTLINE_FRAME_PACING") && !strcmp(getenv("FROSTLINE_FRAME_PACING"),"damage"))
+        pacedDelay=(double (*)(void))dlsym(RTLD_MAIN_ONLY,"cv_gca_pacing_next_delay_s"); }
+    /* lab 4 L4-0059: the first paced sample too. Sample 0 used to wait for the canon table's 2 s first offset, so after
+     * the first hosted frame the display stood still for 2 s and no scene-context frame row (input and relaunch
+     * readiness need its context id) existed until then; with damage pacing the clock is the display refresh. */
+    if (pacedDelay) { double d=pacedDelay(); if (d>=0) due=d;
+#ifdef ARM_GENUINE_CA_EARLY_CLOCKS
+        else if (i==0) due=CVLaterFramePeriodS();   /* the clock starts with the first paced render: one refresh period */
+#endif
+    }
     __weak CVFrontBoardHostScene *weakSelf=self;
-    for (NSUInteger i=0;i<CV_LATER_FRAME_SAMPLES;i++)
-        [queue performAfter:(double)CVLaterFrameOffsets[i] withBlock:^{[weakSelf laterSample:i epoch:epoch];}];
+    [queue performAfter:(due>0 ? due : 0) withBlock:^{
+        CVFrontBoardHostScene *strong=weakSelf; if (!strong) return;
+        [strong laterSample:i epoch:epoch];
+        /* canon4.2 (lab 3 verdict16): missed presentation slots are dropped. Catch-up renders on this serial
+         * scene queue would compete with pending input and settings changes. */
+        NSUInteger next=i+1;
+#ifdef ARM_GENUINE_CA_EARLY_CLOCKS
+        double elapsed=(double)(hostNowNS()-strong->_firstCopyNS)/1e9;
+        if (!pacedDelay && elapsed>CV_LATER_OFFSET_S(next))
+            /* Keep only the latest overdue slot. Queue one immediate
+             * sample behind already-pending scene work; never replay a backlog.
+             * Rounding up here added another idle period after a render that
+             * missed the next slot by even a fraction of a millisecond. */
+            next=(NSUInteger)((elapsed-(double)CVLaterFrameOffsets[0])/CVLaterFramePeriodS());
+        /* L4-0027: paced, the same rule: missed slots are dropped and one late frame runs at once (no backlog); measured on
+         * Wikipedia, waiting for the next grid slot instead locked a 17 ms frame to 30 fps */
+#endif
+        [strong chainLaterSample:next epoch:epoch queue:queue];
+    }];
 }
 /* Owned clock sample of the latest previously accepted genuine settings. Not an
  * incoming message: callError/currentContext are not consulted or forged; the
  * host's own resource lease check and the bridge's lease/audit checks apply. */
 - (void)laterSample:(NSUInteger)index epoch:(NSUInteger)epoch {
+    /* reqfix (lab 2): while the request budget is empty this sample is skipped; chainLaterSample still schedules the
+     * next link, so sampling resumes when the bucket refills. */
+    if ([self requestBudgetThrottled]) return;
     if (_followScene) { [self followSample:index epoch:epoch];return; }
     CVHostFirstFrameConsumer consumer=nil; audit_token_t child={{0}};
     CVSceneLayerRecord records[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger count=0, sample=0;
@@ -981,11 +1650,11 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     const char *queueLabel=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
     @synchronized(self) {
         if (_closed || _laterEnded || epoch!=_laterEpoch || !_laterFrameConsumer || _laterInFlight ||
-            _laterSamples>=CV_LATER_FRAME_SAMPLES) return;
+            CV_LATER_SAMPLES_EXHAUSTED(_laterSamples)) return;
         /* Host-local lifetime/immutable metadata only here. Genuine CADisplay,
          * UIS and live independent child/resource validation are performed by
          * the bridge BEFORE/AFTER rendering, inside its ONE kernel watchdog. */
-        if (!_connection || _firstFrameState!=CVFirstFrameCopied || _calls>64) {
+        if (!_connection || _firstFrameState!=CVFirstFrameCopied) {
             [self endLaterSampling:@"host-authority-retired" error:fail(ECANCELED,@"Host sampling authority retired.")];return;
         }
         NSError *error=[self laterTuple:records count:&count];
@@ -998,7 +1667,7 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     @synchronized(self) {
         _laterInFlight=NO;
         NSError *resourceError=nil;
-        BOOL live=!_closed && _connection && !_laterEnded && epoch==_laterEpoch && _calls<=64;
+        BOOL live=!_closed && _connection && !_laterEnded && epoch==_laterEpoch;
         CVSceneLayerRecord latest[CV_FIRST_FRAME_MAX_LAYERS];NSUInteger latestCount=0;
         if(live) {
             resourceError=[self laterTuple:latest count:&latestCount];
@@ -1011,7 +1680,7 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
         if (ends) { _laterEnded=YES; _laterEpoch++; }
         [self recordReserved:@{@"event":@"later-frame-sample",@"sample":@(sample),
             @"queue":queueLabel ? @(queueLabel) : [NSNull null],
-            @"scheduled_offset_s":@(CVLaterFrameOffsets[index]),@"fired_offset_ms":@((fired-firstCopy)/1000000ull),
+            @"scheduled_offset_s":@(CV_LATER_OFFSET_S(index)),@"fired_offset_ms":@((fired-firstCopy)/1000000ull),
             @"layers":@[@{@"ordinal":@0,@"context":@(records[0].context_id),
                 @"render_id":[NSString stringWithFormat:@"%llu",(unsigned long long)records[0].render_id],@"level":@(records[0].level)}],
             @"copied":@(credited),@"copy_completed_before_host_recheck":@(copied),@"frame_errno":@(code),
@@ -1025,13 +1694,16 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
  * LATEST actual records each time. Every clock consumes one of the three
  * samples whether or not it renders; there are no retries. */
 - (void)followSample:(NSUInteger)index epoch:(NSUInteger)epoch {
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+    if (_ownedPortrait) { [self ownedSample:index epoch:epoch];return; }
+#endif
     CVHostFirstFrameConsumer consumer=nil; audit_token_t child={{0}};
     CVSceneLayerRecord records[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger count=0; __block NSUInteger sample=0;
     uint64_t fired=hostNowNS(); __block uint64_t firstCopy=0; NSArray *meta=nil;
     const char *queueLabel=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
     NSDictionary *(^row)(NSArray *)=^NSDictionary *(NSArray *layers){
         return @{@"event":@"later-frame-sample",@"mode":@"follow-scene",@"sample":@(sample),
-            @"queue":queueLabel ? @(queueLabel) : [NSNull null],@"scheduled_offset_s":@(CVLaterFrameOffsets[index]),
+            @"queue":queueLabel ? @(queueLabel) : [NSNull null],@"scheduled_offset_s":@(CV_LATER_OFFSET_S(index)),
             @"fired_offset_ms":@((fired-firstCopy)/1000000ull),@"layers":layers ?: [NSNull null],
             @"count":layers ? @(layers.count) : (self->_followLayerCountKnown ? @(self->_followLayerCount) : [NSNull null]),@"metadata_complete":@(layers!=nil),
             @"render_lane_retired":@(self->_followRenderEnded),
@@ -1040,8 +1712,8 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     };
     @synchronized(self) {
         if (_closed || _laterEnded || epoch!=_laterEpoch || !_laterFrameConsumer || _laterInFlight ||
-            _laterSamples>=CV_LATER_FRAME_SAMPLES) return;
-        if (!_connection || _firstFrameState!=CVFirstFrameCopied || _calls>64) {
+            CV_LATER_SAMPLES_EXHAUSTED(_laterSamples)) return;
+        if (!_connection || _firstFrameState!=CVFirstFrameCopied) {
             [self endLaterSampling:@"host-authority-retired" error:fail(ECANCELED,@"Host sampling authority retired.")];return;
         }
         sample=++_laterSamples; firstCopy=_firstCopyNS;
@@ -1063,7 +1735,7 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     @catch(NSException *exception) { copied=NO; frameError=fail(EPROTO,exception.name ?: @"NSException"); }
     @synchronized(self) {
         _laterInFlight=NO;
-        BOOL authority=!_closed && _connection && !_laterEnded && epoch==_laterEpoch && _calls<=64;
+        BOOL authority=!_closed && _connection && !_laterEnded && epoch==_laterEpoch;
         CVSceneLayerRecord latest[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger latestCount=0; NSArray *latestMeta=nil;
         NSError *after=authority ? [self followTarget:latest count:&latestCount metadata:&latestMeta] : nil;
         BOOL sameTarget=authority && !after && latestCount==1 && sameLayerTuple(&latest[0],&records[0]);
@@ -1085,6 +1757,71 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
         [self recordReserved:r];
     }
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* Owned clock: same queue/epoch/sample guards and the same three clocks as
+ * followSample, no retries. The consumer captures the complete snapshot under
+ * its armed watchdog; this host credits a copy only when the before/after
+ * snapshots match and the authority epoch is unchanged. Render retirement never
+ * retires the live FBS settings authority or the remaining clocks. */
+- (void)ownedSample:(NSUInteger)index epoch:(NSUInteger)epoch {
+    CVHostOwnedSnapshotConsumer consumer=nil; NSUInteger sample=0;
+    uint64_t fired=hostNowNS(), firstCopy=0;
+    const char *queueLabel=dispatch_queue_get_label(DISPATCH_CURRENT_QUEUE_LABEL);
+    NSMutableDictionary *base=[@{@"event":@"later-frame-sample",@"mode":@"owned-portrait-scene",
+        @"policy":@"owned_portrait_identity_v1",@"queue":queueLabel ? @(queueLabel) : [NSNull null],
+        @"scheduled_offset_s":@(CV_LATER_OFFSET_S(index)),@"alignment_interpreted":@NO,
+        @"render_id_is_seed":@NO,@"context_ownership_proven":@NO,@"attachment_supported":@NO} mutableCopy];
+    @synchronized(self) {
+        if (_closed || _laterEnded || epoch!=_laterEpoch || !_laterFrameConsumer || _laterInFlight ||
+            CV_LATER_SAMPLES_EXHAUSTED(_laterSamples)) return;
+        if (!_connection || _firstFrameState!=CVFirstFrameCopied) {
+            [self endLaterSampling:@"host-authority-retired" error:fail(ECANCELED,@"Host sampling authority retired.")];return;
+        }
+        sample=++_laterSamples; firstCopy=_firstCopyNS;
+        base[@"sample"]=@(sample); base[@"fired_offset_ms"]=@((fired-firstCopy)/1000000ull);
+        base[@"later_diffs_applied"]=@(_laterDiffsApplied);
+        if (_followRenderEnded || !_ownedConsumer) {
+            NSError *reason=_followRenderError ?: fail(ESTALE,@"Owned render lane already retired; live FBS retention continues.");
+            [base addEntriesFromDictionary:@{@"consumer_called":@NO,@"copied":@NO,@"frame_errno":@(reason.code),
+                @"frame_error":reason.localizedDescription ?: [NSNull null],@"render_lane_retired":@YES,@"sampling_ended":@NO}];
+            [self recordReserved:base];return;
+        }
+        consumer=_ownedConsumer; _laterInFlight=YES;
+    }
+    NSDictionary *bridgeRow=nil; NSError *frameError=nil; BOOL copied=NO;
+    @try { copied=consumer(self,sample,&bridgeRow,&frameError); }
+    @catch(NSException *exception) { copied=NO; frameError=fail(EPROTO,exception.name ?: @"NSException"); }
+    /* L4-0027: a paced tick without damage is not a sample outcome; no row, no lane decision */
+    if (!copied && [frameError.userInfo[@"frostline_pacing_skip"] isEqual:@YES]) {
+        @synchronized(self) { _laterInFlight=NO; _laterSamples--; }
+        return;
+    }
+    @synchronized(self) {
+        _laterInFlight=NO;
+        BOOL authority=!_closed && _connection && !_laterEnded && epoch==_laterEpoch;
+        uint64_t epochNow=0; int epochError=_ownedAuthority ? cv_owned_scene_epoch(_ownedAuthority,&epochNow) : ESTALE;
+        BOOL sameTarget=authority && !epochError && [bridgeRow[@"same_target_after"] isEqual:@YES] &&
+            [bridgeRow[@"snapshot_epoch"] isEqual:@(epochNow)];
+        BOOL credited=copied && sameTarget;
+        NSInteger code=credited ? 0 : (!authority ? ECANCELED : (copied ? ESTALE : (frameError.code ?: EPROTO)));
+        BOOL retryable=!copied && [frameError.userInfo[@"owned_portrait_snapshot_retryable"] isEqual:@YES] &&
+            [frameError.userInfo[@"owned_portrait_snapshot_lane_retired"] isEqual:@NO];
+        if (!copied && !retryable) { _followRenderEnded=YES; _followRenderError=frameError ?: fail(EPROTO,@"Owned renderer failed without disposition."); }
+        if (copied && !sameTarget && !_followRenderEnded) {
+            _followRenderEnded=YES; _followRenderError=fail(ESTALE,@"Owned target changed during the copy; no credit.");
+        }
+        BOOL ends=!authority;
+        if (ends) { _laterEnded=YES; _laterEpoch++; }
+        [base addEntriesFromDictionary:@{@"consumer_called":@YES,@"copied":@(credited),@"copy_completed_before_host_recheck":@(copied),
+            @"frame_errno":@(code),@"frame_error":credited ? [NSNull null] :
+                ((copied && !sameTarget) ? @"Owned target changed during the sample; no credit." : (frameError.localizedDescription ?: [NSNull null])),
+            @"retryable":@(retryable),@"host_authority_after":@(authority),@"same_target_after":@(sameTarget),
+            @"authority_epoch_after":epochError ? [NSNull null] : [NSString stringWithFormat:@"%llu",(unsigned long long)epochNow],
+            @"render_lane_retired":@(_followRenderEnded),@"sampling_ended":@(ends),@"bridge":bridgeRow ?: [NSNull null]}];
+        [self recordReserved:base];
+    }
+}
+#endif
 - (void)closeIncoming:(NSString *)reason selector:(id)name error:(NSError *)error {
     [self record:@{@"event":@"incoming-message-closed",@"reason":reason,
         @"selector":[name isKindOfClass:[NSString class]] ? name : [NSNull null],
@@ -1121,7 +1858,17 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     case CVInHandshake: [self handshakeWithRemnants:argumentAt(arguments,0) callError:callError];break;
     case CVInSettingsDiff:
         refusal=[self settingsDiffForIdentity:argumentAt(arguments,0) diff:argumentAt(arguments,1) callError:callError];break;
-    case CVInReceiveActions: case CVInInvalidate:
+    case CVInReceiveActions:
+#ifdef ARM_FB_TOLERANT_ACTIONS
+        /* lab 3 0191: FrontBoard keeps the scene for client actions it does not handle (UIKit sends
+         * sceneID:didReceiveActions:forExtension: for e.g. scene-session or status actions); unhandled actions are
+         * invalidated, so a responder's handler gets BSActionErrorDomain "invalidated", and the workspace connection
+         * stays. Invalidating the host connection here made FBSWorkspaceScenesClient _queue_invalidate every scene:
+         * UISceneDidDisconnect, app background (TapLedger l3-402/l3-403). */
+        if (!callError) { @synchronized(self){[self tolerateActions:argumentAt(arguments,1) extension:argumentAt(arguments,2)];} break; }
+#endif
+        /* fall through */
+    case CVInInvalidate:
         @synchronized(self){[self unsupported:selector callError:callError];[self invalidate];}break;
     default: @synchronized(self){refusal=[self unsupported:selector callError:callError];}break;
     }
@@ -1235,6 +1982,17 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     }
     return [out copy];
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+- (void)dealloc {
+    if (_ownedAuthority) {
+        cv_owned_scene_retire(_ownedAuthority);
+        /* Quiescent: no consumer can still hold this host. A refusal leaks
+         * rather than freeing a possibly referenced authority. */
+        if (!cv_owned_scene_destroy_quiescent(_ownedAuthority)) free(_ownedAuthority);
+        _ownedAuthority=NULL;
+    }
+}
+#endif
 - (NSDictionary *)snapshot {
     @synchronized(self) {return @{@"phase":_phase ?: @"new",@"handshake_received":@(_handshake),
         @"create_sent":@(_createSent),@"foreground_observed":@NO,@"presentation_observed":@NO,
@@ -1247,6 +2005,12 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
         if (signature(connection,@selector(invalidate),"v16@0:8")) [connection invalidate];
         [self record:@{@"event":@"host-invalidated"}];
         _laterEpoch++;_laterFrameConsumer=nil;
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+        /* Retire now; the memory is destroyed only in dealloc, after every
+         * synchronous consumer/gate holding this host has returned. */
+        if (_ownedAuthority) cv_owned_scene_retire(_ownedAuthority);
+        _ownedConsumer=nil;
+#endif
         _incoming=nil;_firstFrameConsumer=nil;_clientSettings=nil;_parameters=nil;_identity=nil;_display=nil;_caDisplay=nil;_uisDisplay=nil;_queue=nil;_lease=nil;_check=nil;
     }
 }

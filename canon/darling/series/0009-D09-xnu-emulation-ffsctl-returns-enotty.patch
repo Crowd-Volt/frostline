@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 009/110] D09: xnu emulation ffsctl returns enotty
+
+What: [245] = sys_ffsctl returning ENOTTY.
+
+Why: copyfile(3) probes ffsctl on every copy; the unimplemented path logged and returned ENOSYS.
+
+Evidence: main-visual verdict2.md task 2
+Origin: main lab (main-visual phase 2)
+Canon3-Id: D09
+Applied: applied with git apply
+---
+ .../emulation/src/xnu_syscall/bsd/bsd_syscall_table.c  | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index ae73e1f..db70b99 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -39,6 +39,15 @@ long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id, void*
+ #include <darling/emulation/xnu_syscall/bsd/impl/misc/abort_with_payload.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/misc/mremap_encrypted.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/misc/clonefile.h>
++
++/* Frostline: ffsctl(2). No Linux filesystem implements Darwin fsctl selectors; answer like an XNU
++ * filesystem without the selector (ENOTTY) instead of the unimplemented-syscall path, which logs
++ * and returns ENOSYS. copyfile(3) probes it on every copy. */
++static long sys_ffsctl(int fd, unsigned long cmd, void* data, unsigned int options)
++{
++	(void)fd; (void)cmd; (void)data; (void)options;
++	return -25; /* ENOTTY */
++}
+ #include <darling/emulation/xnu_syscall/bsd/impl/misc/csops.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/misc/csrctl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/misc/fileport_makefd.h>
+@@ -457,6 +466,7 @@ void* __bsd_syscall_table[600] = {
+ 	[241] = sys_flistxattr,
+ 	[243] = sys_initgroups,
+ 	[244] = sys_posix_spawn,
++	[245] = sys_ffsctl,
+ 	[254] = sys_semctl,
+ 	[255] = sys_semget,
+ 	[256] = sys_semop,

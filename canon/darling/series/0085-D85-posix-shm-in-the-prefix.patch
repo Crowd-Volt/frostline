@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 01:28:50 +0000
+Subject: [PATCH 085/110] D85: posix shm in the prefix
+
+What: POSIX shm objects live in the prefix (/private/var/shm), outside the launch Landlock write boundary.
+
+Why: shm_open failed for WebKit under the Landlock boundary.
+
+Evidence: lab 3 verdict32 (apps/wave1/XCTEST-RESULTS.md); a private note
+Origin: lab 3 WebKit canon-port darling/0004 = lab 4 L4-D04 (L4-0020)
+Canon3-Id: D85
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/wrapped/shm_open.c   | 49 ++++++++++++++-----
+ .../xnu_syscall/bsd/impl/wrapped/shm_unlink.c | 43 +++++++++++-----
+ 2 files changed, 69 insertions(+), 23 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/wrapped/shm_open.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/wrapped/shm_open.c
+index 471c978..99d1362 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/wrapped/shm_open.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/wrapped/shm_open.c
+@@ -4,24 +4,49 @@
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+-#include <darling/emulation/conversion/fcntl/open.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
+-#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/stat/mkdir.h>
+ 
+-#include <elfcalls.h>
+-
+-extern struct elf_calls* elfcalls(void);
++/* lab 4 L4-D04: POSIX shared memory lives in the prefix, /private/var/shm/<name>, through the emulation's own vchroot
++ * path handling (sys_open_nocancel / sys_unlink). The host /dev/shm route (mldr's glibc shm_open) is outside the
++ * launch's Landlock write boundary (runner: arm-cpu-query/source_guard.py allows the run, tmp and /dev/null only), so
++ * every create failed with EACCES (MEASURED lab 4: cfprefsd "Couldn't map preferences shmem", the genuine notifyd's
++ * assert at notifyd.c:1381). A prefix file is per run, shared by every process of the run, and mmap-able. */
++#define DARLING_SHM_DIR "/private/var/shm"
++static int darling_shm_path(const char* name, char* out, unsigned long size)
++{
++	static const char dir[] = DARLING_SHM_DIR "/";
++	unsigned long n = 0;
++	if (!name)
++		return -EINVAL;
++	while (*name == '/')
++		name++;
++	if (!*name)
++		return -EINVAL;
++	for (const char* d = dir; *d; d++)
++		out[n++] = *d;
++	for (const char* p = name; *p; p++) {
++		if (n + 1 >= size)
++			return -ENAMETOOLONG;
++		out[n++] = (*p == '/') ? '_' : *p;
++	}
++	out[n] = 0;
++	return 0;
++}
+ 
+ long sys_shm_open(const char* name, int oflag, int mode)
+ {
+ #ifndef VARIANT_DYLD
+-	int ret;
+-
+-	ret = elfcalls()->shm_open(name, oflags_bsd_to_linux(oflag), mode);
+-	if (ret == -1)
+-		ret = -errno_linux_to_bsd(elfcalls()->get_errno());
+-
+-	return ret;
++	char path[256];
++	int ret = darling_shm_path(name, path, sizeof(path));
++	if (ret < 0)
++		return ret;
++	if (oflag & 0x200 /* O_CREAT */) {
++		sys_mkdir("/private/var", 0755);
++		sys_mkdir(DARLING_SHM_DIR, 01777);
++	}
++	/* shm_open descriptors are close-on-exec and never follow links (BSD O_NOFOLLOW 0x100, O_CLOEXEC 0x1000000) */
++	return sys_open_nocancel(path, oflag | 0x100 | 0x1000000, mode);
+ #else
+ 	return -ENOSYS;
+ #endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/wrapped/shm_unlink.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/wrapped/shm_unlink.c
+index 0099b62..6a74c4a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/wrapped/shm_unlink.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/wrapped/shm_unlink.c
+@@ -4,22 +4,43 @@
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+-#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/unlink.h>
+ 
+-#include <elfcalls.h>
+-
+-extern struct elf_calls* elfcalls(void);
++/* lab 4 L4-D04: POSIX shared memory lives in the prefix, /private/var/shm/<name>, through the emulation's own vchroot
++ * path handling (sys_open_nocancel / sys_unlink). The host /dev/shm route (mldr's glibc shm_open) is outside the
++ * launch's Landlock write boundary (runner: arm-cpu-query/source_guard.py allows the run, tmp and /dev/null only), so
++ * every create failed with EACCES (MEASURED lab 4: cfprefsd "Couldn't map preferences shmem", the genuine notifyd's
++ * assert at notifyd.c:1381). A prefix file is per run, shared by every process of the run, and mmap-able. */
++#define DARLING_SHM_DIR "/private/var/shm"
++static int darling_shm_path(const char* name, char* out, unsigned long size)
++{
++	static const char dir[] = DARLING_SHM_DIR "/";
++	unsigned long n = 0;
++	if (!name)
++		return -EINVAL;
++	while (*name == '/')
++		name++;
++	if (!*name)
++		return -EINVAL;
++	for (const char* d = dir; *d; d++)
++		out[n++] = *d;
++	for (const char* p = name; *p; p++) {
++		if (n + 1 >= size)
++			return -ENAMETOOLONG;
++		out[n++] = (*p == '/') ? '_' : *p;
++	}
++	out[n] = 0;
++	return 0;
++}
+ 
+ long sys_shm_unlink(const char* name)
+ {
+ #ifndef VARIANT_DYLD
+-	int ret;
+-
+-	ret = elfcalls()->shm_unlink(name);
+-	if (ret == -1)
+-		ret = -errno_linux_to_bsd(elfcalls()->get_errno());
+-
+-	return ret;
++	char path[256];
++	int ret = darling_shm_path(name, path, sizeof(path));
++	if (ret < 0)
++		return ret;
++	return sys_unlink(path);
+ #else
+ 	return -ENOSYS;
+ #endif

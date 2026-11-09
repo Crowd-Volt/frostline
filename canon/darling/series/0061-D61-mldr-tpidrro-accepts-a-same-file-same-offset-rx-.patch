@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 21:52:00 +0000
+Subject: [PATCH 061/110] D61: mldr tpidrro accepts a same file same offset rx
+ split
+
+What: the TPIDRRO emulation accepts a VMA that is a piece of the bound __TEXT extent, same file (dev, inode) and file offset for pc, private r-x; the faulting load word must still be the pinned one and libsystem_kernel still proves the genuine prefix; anything else is refused and revoked as before.
+
+Why: any protection change on part of a bound __TEXT (the TLS guard's patch of __tlv_get_addr, or a hooking library) split the VMA, mldr's exact-extent check revoked the binding and the app died SIGSEGV.
+
+Evidence: lab 3 v30: vmawatch30 saw libdyld page 0x15000 split by the stack's own TLS guard (0149) in every app child; tlv30 deterministic repro: core-l3x SIGSEGV 139 (Mastodon l3-462 signature, ~1 in 45 launches); core-l3y 1600/1600 correct TLV addresses on Ice Cubes and NetNewsWire
+Origin: lab 3 verdict30 0197
+Canon3-Id: D61
+Applied: applied with git apply
+---
+ src/startup/mldr/elfcalls/tpidrro.c | 34 +++++++++++++++++++++++++++--
+ 1 file changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index edcc59f..75d38eb 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -363,6 +363,28 @@ static int same_mapping(const struct procmap_query* q, const struct tpidrro_boun
+ 		&& (q->vma_flags & (VMA_READABLE | VMA_WRITABLE | VMA_EXECUTABLE | VMA_SHARED)) == (VMA_READABLE | VMA_EXECUTABLE);
+ }
+ 
++// lab 3 0197: a protection change on part of a bound __TEXT (mprotect of one page to write a hook or a branch island and back:
++// lab 3's own TLS guard 0149 patches __tlv_get_addr's page, and hooking libraries and crash reporters do the same to other text)
++// splits the bound VMA. The kernel then reports a smaller VMA of the same file, at the same file offset for pc, still private r-x.
++// That is not another mapping: accept it, as long as the piece lies inside the bound extent. Measured (lab 3 v30 vmawatch30): the
++// libdyld page 0x15000 went r-x -> rwx -> r-x and stayed a one-page VMA at offset 0x15000; a thread already inside the genuine
++// sequence then faulted on the load and the strict extent check revoked the binding (SIGSEGV, ~1 in 45 launches).
++static int same_file_at(const struct procmap_query* q, const struct tpidrro_bound_site* b, uint64_t pc)
++{
++	return q->vma_start <= pc && pc + 4 <= q->vma_end && q->vma_start >= b->vma_start && q->vma_end <= b->vma_end
++		&& q->vma_offset == b->vma_offset + (q->vma_start - b->vma_start)
++		&& q->inode == b->inode && q->dev_major == b->dev_major && q->dev_minor == b->dev_minor
++		&& (q->vma_flags & (VMA_READABLE | VMA_WRITABLE | VMA_EXECUTABLE | VMA_SHARED)) == (VMA_READABLE | VMA_EXECUTABLE);
++}
++
++static int split_noted;
++static void note_split(void)
++{
++	static const char msg[] = "darling: tpidrro-emulation bound mapping split by a protection change (same file, offset, r-x): accepted\n";
++	if (!__atomic_exchange_n(&split_noted, 1, __ATOMIC_RELAXED))
++		(void) !write(2, msg, sizeof(msg) - 1);
++}
++
+ // Whether the nwords pinned words end at pc in this process's memory. Read with process_vm_readv,
+ // which fails where a load would fault: another thread can remove the mapping at any time.
+ static int words_at(uint64_t pc, const uint32_t* pinned, int nwords)
+@@ -514,8 +536,16 @@ int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out)
+ 	if (query(pc, &q) != 0)
+ 		return revoke_binding(image, TPIDRRO_SITE_UNMAPPED);
+ 	if (!same_mapping(&q, &bound[i]))
+-		return revoke_binding(image, TPIDRRO_SITE_MAPPING_CHANGED);
+-	if (!words_at(pc, bound_words[i], bound_nwords[i]))
++	{
++		if (!same_file_at(&q, &bound[i], pc))
++			return revoke_binding(image, TPIDRRO_SITE_MAPPING_CHANGED);
++		note_split();
++	}
++	// lab 3 0197: the faulting load itself must still be the pinned word. The words before it may have been rewritten since
++	// (a branch to an island in place of the mrs: TLS guard 0149); a thread that faults here has already run the genuine prefix,
++	// which libsystem_kernel's emulate() proves from the registers (base register = masked TPIDRRO_EL0 = 0, index = the key at
++	// [x0 + 8], si_addr = the computed address) before it emulates anything.
++	if (!words_at(pc, &bound_words[i][bound_nwords[i] - 1], 1))
+ 		return revoke_binding(image, TPIDRRO_SITE_WORDS_CHANGED);
+ 	// again, so that no lookup accepts after another thread's lookup has revoked the binding
+ 	if (__atomic_load_n(&revoked[image], __ATOMIC_SEQ_CST))

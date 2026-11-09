@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 9 Nov 2026 06:41:00 +0000
+Subject: [PATCH 110/110] D113: dtape waits survive spurious resume
+
+What: A duct-tape condvar or mutex waiter that is resumed by something other than its signaler unlinks itself before it waits again, so it is never queued twice.
+
+Why: A spuriously resumed waiter re-added itself while still queued; the wait queue became a cycle and darlingserver died with std::bad_alloc (stock canon4.15 and D112 CompatProbe runs; canon4.16 A/B arm A ab1 r6).
+
+Evidence: lab 3 v36c: gdb caught dtape_condvar_signal(SIZE_MAX) resuming one thread 756M times; D112+0230 0 darlingserver deaths in 9 CompatProbe runs, the unlink fired in 2 of 6 services runs, tts35 5/5
+Origin: lab 3 v36c 0230
+Canon3-Id: D113
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/thread.h           |  1 +
+ .../darlingserver/duct-tape/src/condvar.c      | 18 ++++++++++++++++++
+ .../darlingserver/duct-tape/src/locks.c        | 13 +++++++++++++
+ src/external/darlingserver/src/server.cpp      |  9 +++++++++
+ 4 files changed, 41 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+index 3ea9e60..4eeca20 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+@@ -32,6 +32,7 @@ typedef LIST_HEAD(dtape_thread_user_state_head, dtape_thread_user_state) dtape_t
+ struct dtape_thread {
+ 	void* context;
+ 	dtape_mutex_link_t mutex_link;
++	void* lab3_link_queue;   /* lab 3 0230: the mutex/condvar queue mutex_link is on (NULL = on none); guarded by that queue's lock */
+ 	const char* name;
+ 	uintptr_t pthread_handle;
+ 	uintptr_t dispatch_qaddr;
+diff --git a/src/external/darlingserver/duct-tape/src/condvar.c b/src/external/darlingserver/duct-tape/src/condvar.c
+index c861e5b..242a057 100644
+--- a/src/external/darlingserver/duct-tape/src/condvar.c
++++ b/src/external/darlingserver/duct-tape/src/condvar.c
+@@ -4,6 +4,8 @@
+ 
+ // an extremely unoptimized (and honestly, half-assed) implementation of condition variables for duct-taped code
+ 
++extern void dserver_lab3_0230_spurious(int kind);   /* lab 3 0230: server.cpp (counter) */
++
+ void dtape_condvar_init(dtape_condvar_t* condvar) {
+ 	libsimple_lock_init(&condvar->queue_lock);
+ 	TAILQ_INIT(&condvar->queue_head);
+@@ -19,6 +21,7 @@ void dtape_condvar_signal(dtape_condvar_t* condvar, size_t count) {
+ 
+ 		TAILQ_REMOVE(&condvar->queue_head, link, link);
+ 		dtape_thread_t* thread = __container_of(link, dtape_thread_t, mutex_link);
++		thread->lab3_link_queue = NULL;   // lab 3 0230
+ 		dtape_hooks->thread_resume(thread->context);
+ 
+ 		--count;
+@@ -39,11 +42,26 @@ void dtape_condvar_wait(dtape_condvar_t* condvar, dtape_mutex_t* mutex) {
+ 
+ 	// add ourselves to the wait queue
+ 	TAILQ_INSERT_TAIL(&condvar->queue_head, &thread->mutex_link, link);
++	thread->lab3_link_queue = &condvar->queue_head;   // lab 3 0230
+ 
+ 	// now let's suspend ourselves to wait;
+ 	// this also drops the queue lock.
+ 	dtape_hooks->thread_suspend(thread->context, NULL, NULL, &condvar->queue_lock);
+ 
++	// lab 3 0230: a resume that did not come from dtape_condvar_signal (an interrupt_enter resuming the parked call, a
++	// rescheduled run) returns here with our link still queued. The caller loops and waits again, which inserted the same
++	// link a second time: the queue became a cycle, and the next dtape_condvar_signal(SIZE_MAX) resumed this thread hundreds
++	// of millions of times until darlingserver threw std::bad_alloc (scheduleThread's work queue; lab 3 v36, CompatProbe,
++	// canon4.15 stock and D112, thread_suspend -> thread_wait under ThreadSuspended). Unlink it: a spurious wakeup, which
++	// condvar callers (thread_wait's loop) already handle.
++	libsimple_lock_lock(&condvar->queue_lock);
++	if (thread->lab3_link_queue == &condvar->queue_head) {
++		TAILQ_REMOVE(&condvar->queue_head, &thread->mutex_link, link);
++		thread->lab3_link_queue = NULL;
++		dserver_lab3_0230_spurious(1);
++	}
++	libsimple_lock_unlock(&condvar->queue_lock);
++
+ 	// we've been awoken; reacquire the mutex
+ 	dtape_mutex_lock(mutex);
+ };
+diff --git a/src/external/darlingserver/duct-tape/src/locks.c b/src/external/darlingserver/duct-tape/src/locks.c
+index 5225a10..a597c5a 100644
+--- a/src/external/darlingserver/duct-tape/src/locks.c
++++ b/src/external/darlingserver/duct-tape/src/locks.c
+@@ -1,3 +1,4 @@
++extern void dserver_lab3_0230_spurious(int kind);   /* lab 3 0230: server.cpp (counter) */
+ #include <darlingserver/duct-tape/stubs.h>
+ #include <darlingserver/duct-tape/hooks.internal.h>
+ #include <darlingserver/duct-tape/thread.h>
+@@ -91,9 +92,20 @@ void dtape_mutex_lock(dtape_mutex_t* mutex) {
+ 
+ 		// lock not acquired; let's wait
+ 		TAILQ_INSERT_TAIL(&mutex->dtape_queue_head, &thread->mutex_link, link);
++		thread->lab3_link_queue = &mutex->dtape_queue_head;   // lab 3 0230
+ 
+ 		// this call drops the lock
+ 		dtape_hooks->thread_suspend(thread->context, NULL, NULL, &mutex->dtape_queue_lock);
++
++		// lab 3 0230: woken by something other than dtape_mutex_unlock: our link is still queued and the loop would insert it
++		// again (a cycle in the queue; see dtape_condvar_wait). Unlink before retrying.
++		libsimple_lock_lock(&mutex->dtape_queue_lock);
++		if (thread->lab3_link_queue == &mutex->dtape_queue_head) {
++			TAILQ_REMOVE(&mutex->dtape_queue_head, &thread->mutex_link, link);
++			thread->lab3_link_queue = NULL;
++			dserver_lab3_0230_spurious(2);
++		}
++		libsimple_lock_unlock(&mutex->dtape_queue_lock);
+ 	}
+ };
+ 
+@@ -154,6 +166,7 @@ void dtape_mutex_unlock(dtape_mutex_t* mutex) {
+ 	// one or more microthreads are waiting; wake the oldest waiter (the one at the head of queue).
+ 	TAILQ_REMOVE(&mutex->dtape_queue_head, link, link);
+ 	dtape_thread_t* thread = __container_of(link, dtape_thread_t, mutex_link);
++	thread->lab3_link_queue = NULL;   // lab 3 0230
+ 	dtape_hooks->thread_resume(thread->context);
+ 
+ out:
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index fc3928c..056f4c5 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -634,6 +634,15 @@ extern "C" void dserver_thread_wait_window_cancel(void) {
+ 	}
+ };
+ 
++/* lab 3 0230: a duct-tape mutex (2) or condvar (1) waiter was resumed spuriously and unlinked (first 20, then every 1000th) */
++extern "C" void dserver_lab3_0230_spurious(int kind) {
++	static unsigned long n0 = 0;
++	unsigned long n = __atomic_add_fetch(&n0, 1, __ATOMIC_RELAXED);
++	if (n <= 20 || n % 1000 == 0) {
++		dprintf(2, "darlingserver: lab3-0230 spurious-wait-unlinked n=%lu kind=%s\n", n, kind == 1 ? "condvar" : "mutex");
++	}
++};
++
+ DarlingServer::Server::Server(std::string prefix):
+ 	_prefix(prefix),
+ 	_socketPath(_prefix + "/.darlingserver.sock"),

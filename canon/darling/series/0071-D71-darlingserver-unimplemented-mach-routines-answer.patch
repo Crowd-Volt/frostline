@@ -1,0 +1,624 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 13:19:41 +0000
+Subject: [PATCH 071/110] D71: darlingserver unimplemented mach routines answer
+ kern not supported
+
+What: dtape_stub_unsupported_kr(): the 90 dtape_stub_unsafe() sites inside the 87 kern_return_t routines (host, memory, processor, task, thread, kext) answer KERN_NOT_SUPPORTED with one log line; unsafe stubs stay in void/bool/lock/pmap internals.
+
+Why: those routines are MIG-served to user messages; one legal call from any process aborted darlingserver and with it every Darling process.
+
+Evidence: lab 3 v31: Ice Cubes lost darlingserver after ~30 min on core-l31b (l3-640); core-l31d with 0206: DemoApp 7/7 incl. a 60-min soak
+Origin: lab 3 verdict31 0206 (supersedes the mach_vm_region hunk of lab 2 0038b)
+Canon3-Id: D71
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/stubs.h           |  7 +++
+ .../darlingserver/duct-tape/src/host.c        | 26 ++++-----
+ .../darlingserver/duct-tape/src/memory.c      | 56 +++++++++----------
+ .../darlingserver/duct-tape/src/processor.c   | 28 +++++-----
+ .../darlingserver/duct-tape/src/stubs.c       |  2 +-
+ .../darlingserver/duct-tape/src/task.c        | 40 ++++++-------
+ .../darlingserver/duct-tape/src/thread.c      | 28 +++++-----
+ 7 files changed, 97 insertions(+), 90 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/stubs.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/stubs.h
+index 32ebd76..f29b2db 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/stubs.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/stubs.h
+@@ -17,4 +17,11 @@ void dtape_stub_log(const char* function_name, int safety, const char* subsectio
+ 		__builtin_unreachable(); \
+ 	}) \
+ 
++// lab 3 0206 (verdict31): for kern_return_t routines served to user Mach messages: unimplemented = KERN_NOT_SUPPORTED, never abort.
++#include <darlingserver/duct-tape/log.h>
++#define dtape_stub_unsupported_kr(...) do { \
++		dtape_log_warning("%s: not supported%s (lab 3 0206: KERN_NOT_SUPPORTED; was dtape_stub_unsafe)", __FUNCTION__, " " __VA_ARGS__); \
++		return KERN_NOT_SUPPORTED; \
++	} while (0)
++
+ #endif // _DARLINGSERVER_DUCT_TAPE_STUBS_H_
+diff --git a/src/external/darlingserver/duct-tape/src/host.c b/src/external/darlingserver/duct-tape/src/host.c
+index 54634f7..a901e09 100644
+--- a/src/external/darlingserver/duct-tape/src/host.c
++++ b/src/external/darlingserver/duct-tape/src/host.c
+@@ -152,13 +152,13 @@ kern_return_t host_info(host_t host, host_flavor_t flavor, host_info_t info, mac
+ 		};
+ 
+ 		case HOST_SCHED_INFO:
+-			dtape_stub_unsafe("HOST_SCHED_INFO");
++			dtape_stub_unsupported_kr("HOST_SCHED_INFO");
+ 		case HOST_RESOURCE_SIZES:
+-			dtape_stub_unsafe("HOST_RESOURCE_SIZES");
++			dtape_stub_unsupported_kr("HOST_RESOURCE_SIZES");
+ 		case HOST_CAN_HAS_DEBUGGER:
+-			dtape_stub_unsafe("HOST_CAN_HAS_DEBUGGER");
++			dtape_stub_unsupported_kr("HOST_CAN_HAS_DEBUGGER");
+ 		case HOST_VM_PURGABLE:
+-			dtape_stub_unsafe("HOST_VM_PURGABLE");
++			dtape_stub_unsupported_kr("HOST_VM_PURGABLE");
+ 
+ 		case HOST_MACH_MSG_TRAP:
+ 		case HOST_SEMAPHORE_TRAPS:
+@@ -171,27 +171,27 @@ kern_return_t host_info(host_t host, host_flavor_t flavor, host_info_t info, mac
+ };
+ 
+ kern_return_t host_default_memory_manager(host_priv_t host_priv, memory_object_default_t* default_manager, memory_object_cluster_size_t cluster_size) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t host_get_boot_info(host_priv_t host_priv, kernel_boot_info_t boot_info) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t host_get_UNDServer(host_priv_t host_priv, UNDServerRef* serverp) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t host_set_UNDServer(host_priv_t host_priv, UNDServerRef server) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t host_lockgroup_info(host_t host, lockgroup_info_array_t* lockgroup_infop, mach_msg_type_number_t* lockgroup_infoCntp) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t host_reboot(host_priv_t host_priv, int options) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t host_security_create_task_token(host_security_t host_security, task_t parent_task, security_token_t sec_token, audit_token_t audit_token, host_priv_t host_priv, ledger_port_array_t ledger_ports, mach_msg_type_number_t num_ledger_ports, boolean_t inherit_memory, task_t* child_task) {
+@@ -200,11 +200,11 @@ kern_return_t host_security_create_task_token(host_security_t host_security, tas
+ };
+ 
+ kern_return_t host_security_set_task_token(host_security_t host_security, task_t task, security_token_t sec_token, audit_token_t audit_token, host_priv_t host_priv) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t host_virtual_physical_table_info(host_t host, hash_info_bucket_array_t* infop, mach_msg_type_number_t* countp) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t host_statistics(host_t host, host_flavor_t flavor, host_info_t info, mach_msg_type_number_t* count) {
+@@ -228,7 +228,7 @@ kern_return_t host_statistics(host_t host, host_flavor_t flavor, host_info_t inf
+ 			return KERN_INVALID_ARGUMENT;
+ 
+ 		default:
+-			dtape_stub_unsafe();
++			dtape_stub_unsupported_kr();
+ 	}
+ };
+ 
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 6f740f9..86efefe 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -999,7 +999,7 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ };
+ 
+ kern_return_t mach_memory_entry_access_tracking(ipc_port_t entry_port, int* access_tracking, uint32_t* access_tracking_reads, uint32_t* access_tracking_writes) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_memory_entry_ownership(ipc_port_t entry_port, task_t owner, int ledger_tag, int ledger_flags) {
+@@ -1014,19 +1014,19 @@ kern_return_t mach_memory_entry_ownership(ipc_port_t entry_port, task_t owner, i
+ };
+ 
+ kern_return_t mach_memory_entry_purgable_control(ipc_port_t entry_port, vm_purgable_t control, int* state) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_memory_info(host_priv_t host, mach_zone_name_array_t* namesp, mach_msg_type_number_t* namesCntp, mach_zone_info_array_t* infop, mach_msg_type_number_t* infoCntp, mach_memory_info_array_t* memoryInfop, mach_msg_type_number_t* memoryInfoCntp) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_memory_object_memory_entry(host_t host, boolean_t internal, vm_size_t size, vm_prot_t permission, memory_object_t pager, ipc_port_t* entry_handle) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_memory_object_memory_entry_64(host_t host, boolean_t internal, vm_object_offset_t size, vm_prot_t permission, memory_object_t pager, ipc_port_t* entry_handle) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ void pmap_require(pmap_t pmap) {
+@@ -1034,19 +1034,19 @@ void pmap_require(pmap_t pmap) {
+ };
+ 
+ kern_return_t vm_allocate_cpm(host_priv_t host_priv, vm_map_t map, vm_address_t* addr, vm_size_t size, int flags) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t vm32_mapped_pages_info(vm_map_t map, page_address_array_t* pages, mach_msg_type_number_t* pages_count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t vm32_region_info(vm_map_t map, vm32_offset_t address, vm_info_region_t* regionp, vm_info_object_array_t* objectsp, mach_msg_type_number_t* objectsCntp) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t vm32_region_info_64(vm_map_t map, vm32_offset_t address, vm_info_region_64_t* regionp, vm_info_object_array_t* objectsp, mach_msg_type_number_t* objectsCntp) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ memory_object_t convert_port_to_memory_object(mach_port_t port) {
+@@ -1054,15 +1054,15 @@ memory_object_t convert_port_to_memory_object(mach_port_t port) {
+ };
+ 
+ kern_return_t mach_vm_behavior_set(vm_map_t map, mach_vm_offset_t start, mach_vm_size_t size, vm_behavior_t new_behavior) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_vm_inherit(vm_map_t map, mach_vm_offset_t start, mach_vm_size_t size, vm_inherit_t new_inheritance) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_vm_machine_attribute(vm_map_t map, mach_vm_address_t addr, mach_vm_size_t size, vm_machine_attribute_t attribute, vm_machine_attribute_val_t* value) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* address, mach_vm_size_t initial_size, mach_vm_offset_t mask, int flags, ipc_port_t port, vm_object_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance) {
+@@ -1200,15 +1200,15 @@ kern_return_t mach_vm_msync(vm_map_t map, mach_vm_offset_t address, mach_vm_size
+ };
+ 
+ kern_return_t mach_vm_page_info(vm_map_t map, mach_vm_address_t address, vm_page_info_flavor_t flavor, vm_page_info_t info, mach_msg_type_number_t* count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_vm_page_query(vm_map_t map, mach_vm_offset_t offset, int* disposition, int* ref_count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_vm_page_range_query(vm_map_t map, mach_vm_offset_t address, mach_vm_size_t size, mach_vm_address_t dispositions_addr, mach_vm_size_t* dispositions_count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_vm_protect(vm_map_t map, mach_vm_offset_t start, mach_vm_size_t size, boolean_t set_maximum, vm_prot_t new_protection) {
+@@ -1238,11 +1238,11 @@ kern_return_t mach_vm_protect(vm_map_t map, mach_vm_offset_t start, mach_vm_size
+ };
+ 
+ kern_return_t mach_vm_purgable_control(vm_map_t map, mach_vm_offset_t address, vm_purgable_t control, int* state) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_vm_read_list(vm_map_t map, mach_vm_read_entry_t data_list, natural_t count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_vm_region(vm_map_t map, mach_vm_offset_t* address, mach_vm_size_t* size, vm_region_flavor_t flavor, vm_region_info_t info, mach_msg_type_number_t* count, mach_port_t* object_name) {
+@@ -1336,7 +1336,7 @@ region_info_out:
+ 			return kr;
+ 		};
+ 		default:
+-			dtape_stub_unsafe("Unimplemented flavor");
++			dtape_stub_unsupported_kr("Unimplemented flavor");
+ 	}
+ };
+ 
+@@ -1691,11 +1691,11 @@ kern_return_t mach_vm_remap_new_external(vm_map_t target_map, mach_vm_offset_t*
+ };
+ 
+ kern_return_t mach_vm_wire_external(host_priv_t host_priv, vm_map_t map, mach_vm_offset_t start, mach_vm_size_t size, vm_prot_t access) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_zone_force_gc(host_t host) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_zone_get_btlog_records(host_priv_t host, mach_zone_name_t name, zone_btrecord_array_t* recsp, mach_msg_type_number_t* recsCntp) {
+@@ -1709,31 +1709,31 @@ kern_return_t mach_zone_get_zlog_zones(host_priv_t host, mach_zone_name_array_t*
+ };
+ 
+ kern_return_t mach_zone_info(host_priv_t host, mach_zone_name_array_t* namesp, mach_msg_type_number_t* namesCntp, mach_zone_info_array_t* infop, mach_msg_type_number_t* infoCntp) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_zone_info_for_largest_zone(host_priv_t host, mach_zone_name_t* namep, mach_zone_info_t* infop) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t mach_zone_info_for_zone(host_priv_t host, mach_zone_name_t name, mach_zone_info_t* infop) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t vm_map_page_query_internal(vm_map_t target_map, vm_map_offset_t offset, int* disposition, int* ref_count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t vm_map_purgable_control(vm_map_t map, vm_map_offset_t address, vm_purgable_t control, int* state) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t vm_map_region(vm_map_t map, vm_map_offset_t* address, vm_map_size_t* size, vm_region_flavor_t flavor, vm_region_info_t info, mach_msg_type_number_t* count, mach_port_t* object_name) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t vm_map_region_recurse_64(vm_map_t map, vm_map_offset_t* address, vm_map_size_t* size, natural_t* nesting_depth, vm_region_submap_info_64_t submap_info, mach_msg_type_number_t* count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t vm_map_unwire(vm_map_t map, vm_map_offset_t start, vm_map_offset_t end, boolean_t user_wire) {
+@@ -1752,7 +1752,7 @@ kern_return_t vm32__task_wire(vm_map_t map, boolean_t must_wire) {
+ };
+ 
+ kern_return_t vm32__map_exec_lockdown(vm_map_t map) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ // <copied from="xnu://7195.141.2/osfmk/vm/vm_user.c">
+diff --git a/src/external/darlingserver/duct-tape/src/processor.c b/src/external/darlingserver/duct-tape/src/processor.c
+index 4a7c8ed..447f250 100644
+--- a/src/external/darlingserver/duct-tape/src/processor.c
++++ b/src/external/darlingserver/duct-tape/src/processor.c
+@@ -67,15 +67,15 @@ kern_return_t processor_assign(processor_t processor, processor_set_t new_pset,
+ };
+ 
+ kern_return_t processor_control(processor_t processor, processor_info_t info, mach_msg_type_number_t count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_exit_from_user(processor_t processor) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_get_assignment(processor_t processor, processor_set_t* pset) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_info(processor_t processor, processor_flavor_t flavor, host_t* host, processor_info_t raw_info, mach_msg_type_number_t* count) {
+@@ -141,31 +141,31 @@ kern_return_t processor_info(processor_t processor, processor_flavor_t flavor, h
+ };
+ 
+ kern_return_t processor_set_create(host_t host, processor_set_t* new_set, processor_set_t* new_name) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_set_destroy(processor_set_t pset) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_set_max_priority(processor_set_t pset, int max_priority, boolean_t change_threads) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_set_policy_control(processor_set_t pset, int flavor, processor_set_info_t policy_info, mach_msg_type_number_t count, boolean_t change) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_set_policy_disable(processor_set_t pset, int policy, boolean_t change_threads) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_set_policy_enable(processor_set_t pset, int policy) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_set_stack_usage(processor_set_t pset, unsigned int* totalp, vm_size_t* spacep, vm_size_t* residentp, vm_size_t* maxusagep, vm_offset_t* maxstackp) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_set_statistics(processor_set_t pset, int flavor, processor_set_info_t raw_info, mach_msg_type_number_t* count) {
+@@ -200,19 +200,19 @@ kern_return_t processor_set_statistics(processor_set_t pset, int flavor, process
+ };
+ 
+ kern_return_t processor_set_tasks(processor_set_t pset, task_array_t* task_list, mach_msg_type_number_t* count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_set_tasks_with_flavor(processor_set_t pset, mach_task_flavor_t flavor, task_array_t* task_list, mach_msg_type_number_t* count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_set_threads(processor_set_t pset, thread_array_t* thread_list, mach_msg_type_number_t* count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t processor_start_from_user(processor_t processor) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ // <copied from="xnu://7195.141.2/osfmk/kern/processor.c" modified>
+diff --git a/src/external/darlingserver/duct-tape/src/stubs.c b/src/external/darlingserver/duct-tape/src/stubs.c
+index 1782aa1..f68fde3 100644
+--- a/src/external/darlingserver/duct-tape/src/stubs.c
++++ b/src/external/darlingserver/duct-tape/src/stubs.c
+@@ -210,7 +210,7 @@ kern_return_t kmod_get_info(host_t host, kmod_info_array_t* kmod_list, mach_msg_
+ };
+ 
+ kern_return_t kext_request(host_priv_t hostPriv, uint32_t clientLogSpec, vm_offset_t requestIn, mach_msg_type_number_t requestLengthIn, vm_offset_t* responseOut, mach_msg_type_number_t* responseLengthOut, vm_offset_t* logDataOut, mach_msg_type_number_t* logDataLengthOut, kern_return_t* op_result) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ uint32_t PE_i_can_has_debugger(uint32_t* something) {
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index d975c11..64524bf 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -294,27 +294,27 @@ void task_watchport_elem_deallocate(struct task_watchport_elem* watchport_elem)
+ };
+ 
+ kern_return_t task_create_suid_cred(task_t task, suid_cred_path_t path, suid_cred_uid_t uid, suid_cred_t* sc_p) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_dyld_process_info_notify_deregister(task_t task, mach_port_name_t rcv_name) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_dyld_process_info_notify_register(task_t task, ipc_port_t sright) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_generate_corpse(task_t task, ipc_port_t* corpse_task_port) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_get_assignment(task_t task, processor_set_t* pset) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_get_state(task_t  task, int flavor, thread_state_t state, mach_msg_type_number_t* state_count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_info(task_t xtask, task_flavor_t flavor, task_info_t task_info_out, mach_msg_type_number_t* task_info_count) {
+@@ -562,11 +562,11 @@ bool task_is_driver(task_t task) {
+ };
+ 
+ kern_return_t task_map_corpse_info(task_t task, task_t corpse_task, vm_address_t* kcd_addr_begin, uint32_t* kcd_size) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_map_corpse_info_64(task_t task, task_t corpse_task, mach_vm_address_t* kcd_addr_begin, mach_vm_size_t* kcd_size) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ void task_name_deallocate(task_name_t task_name) {
+@@ -574,7 +574,7 @@ void task_name_deallocate(task_name_t task_name) {
+ };
+ 
+ kern_return_t task_policy_get(task_t task, task_policy_flavor_t flavor, task_policy_t policy_info, mach_msg_type_number_t* count, boolean_t* get_default) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ void task_policy_get_deallocate(task_policy_get_t task_policy_get) {
+@@ -591,39 +591,39 @@ void task_policy_set_deallocate(task_policy_set_t task_policy_set) {
+ };
+ 
+ kern_return_t task_purgable_info(task_t task, task_purgable_info_t* stats) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_register_dyld_image_infos(task_t task, dyld_kernel_image_info_array_t infos_copy, mach_msg_type_number_t infos_len) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_register_dyld_shared_cache_image_info(task_t task, dyld_kernel_image_info_t cache_img, boolean_t no_cache, boolean_t private_cache) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_restartable_ranges_register(task_t task, task_restartable_range_t* ranges, mach_msg_type_number_t count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_restartable_ranges_synchronize(task_t task) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_set_exc_guard_behavior(task_t task, task_exc_guard_behavior_t behavior) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_set_info(task_t task, task_flavor_t flavor, task_info_t task_info_in, mach_msg_type_number_t task_info_count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_set_phys_footprint_limit(task_t task, int new_limit_mb, int* old_limit_mb) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_set_state(task_t task, int flavor, thread_state_t state, mach_msg_type_number_t state_count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ void task_suspension_token_deallocate(task_suspension_token_t token) {
+@@ -631,11 +631,11 @@ void task_suspension_token_deallocate(task_suspension_token_t token) {
+ };
+ 
+ kern_return_t task_terminate(task_t task) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t task_unregister_dyld_image_infos(task_t task, dyld_kernel_image_info_array_t infos_copy, mach_msg_type_number_t infos_len) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ static kern_return_t task_for_pid_internal(mach_port_name_t target_tport, int pid, uintptr_t t, bool task_name) {
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index e33187e..4790f9b 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -441,7 +441,7 @@ kern_return_t handle_ux_exception(thread_t xthread, int exception, mach_exceptio
+ 	if (thread->processing_signal) {
+ 		dtape_hooks->thread_set_pending_signal(thread->context, ux_signal);
+ 	} else {
+-		dtape_stub_unsafe("handle_ux_exception(): TODO: introduce signal into thread");
++		dtape_stub_unsupported_kr("handle_ux_exception(): TODO: introduce signal into thread");
+ 	}
+ 
+ 	return KERN_SUCCESS;
+@@ -1369,15 +1369,15 @@ void thread_poll_yield(thread_t self) {
+ };
+ 
+ kern_return_t act_get_state_to_user(thread_t thread, int flavor, thread_state_t state, mach_msg_type_number_t* count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t act_set_state_from_user(thread_t thread, int flavor, thread_state_t state, mach_msg_type_number_t count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t thread_abort(thread_t thread) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t thread_abort_safely(thread_t thread) {
+@@ -1391,15 +1391,15 @@ kern_return_t thread_abort_safely(thread_t thread) {
+ };
+ 
+ kern_return_t thread_convert_thread_state(thread_t thread, int direction, thread_state_flavor_t flavor, thread_state_t in_state, mach_msg_type_number_t in_state_count, thread_state_t out_state, mach_msg_type_number_t* out_state_count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t thread_create_from_user(task_t task, thread_t* new_thread) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t thread_create_running_from_user(task_t task, int flavor, thread_state_t new_state, mach_msg_type_number_t new_state_count, thread_t* new_thread) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t thread_depress_abort_from_user(thread_t thread) {
+@@ -1491,7 +1491,7 @@ kern_return_t thread_info(thread_t xthread, thread_flavor_t flavor, thread_info_
+ 			return KERN_SUCCESS;
+ 		};
+ 
+-		// Frostline lab 3 0202 (verdict31): the flavors below were dtape_stub_unsafe(), which abort()s darlingserver, so one
++		// Frostline lab 3 0202 (verdict31): the flavors below were dtape_stub_unsupported_kr(), which abort()s darlingserver, so one
+ 		// thread_info() call from any process took down every Darling process (each one's next RPC got ECONNREFUSED and
+ 		// aborted). Measured lab 3 v31 l3-580: AVAudioSession/AVAudioEngine setup (CompatProbe avfoundation.session-engine,
+ 		// 6 of 6) and Ice Cubes with the accessibility runtime on (l3-575). XNU semantics (osfmk/kern/thread.c
+@@ -1580,7 +1580,7 @@ kern_return_t thread_policy(thread_t thread, policy_t policy, policy_base_t base
+ };
+ 
+ kern_return_t thread_policy_get(thread_t thread, thread_policy_flavor_t flavor, thread_policy_t policy_info, mach_msg_type_number_t* count, boolean_t* get_default) {
+-	// frostline glass-parity (lab 2): this was dtape_stub_unsafe(), which aborts darlingserver. With the Solarium
++	// frostline glass-parity (lab 2): this was dtape_stub_unsupported_kr(), which aborts darlingserver. With the Solarium
+ 	// (Liquid Glass) gate open the app's main thread calls thread_policy_get 60-180 s into a session, killing the
+ 	// server and with it the app and DisplayHost. darlingserver keeps no per-thread policy state (thread_policy_set
+ 	// is a safe stub), so report XNU's defaults for a timeshare thread (osfmk/kern/thread_policy.c) with
+@@ -1670,23 +1670,23 @@ kern_return_t thread_policy_set(thread_t thread, thread_policy_flavor_t flavor,
+ };
+ 
+ kern_return_t thread_set_mach_voucher(thread_t thread, ipc_voucher_t voucher) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t thread_set_policy(thread_t thread, processor_set_t pset, policy_t policy, policy_base_t base, mach_msg_type_number_t base_count, policy_limit_t limit, mach_msg_type_number_t limit_count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t thread_wire(host_priv_t host_priv, thread_t thread, boolean_t wired) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t thread_getstatus_to_user(thread_t thread, int flavor, thread_state_t tstate, mach_msg_type_number_t* count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ kern_return_t thread_setstatus_from_user(thread_t thread, int flavor, thread_state_t tstate, mach_msg_type_number_t count) {
+-	dtape_stub_unsafe();
++	dtape_stub_unsupported_kr();
+ };
+ 
+ boolean_t thread_should_abort(thread_t thread) {

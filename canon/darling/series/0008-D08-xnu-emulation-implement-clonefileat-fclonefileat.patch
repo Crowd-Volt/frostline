@@ -1,0 +1,284 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 008/110] D08: xnu emulation implement clonefileat fclonefileat
+
+What: clonefileat/fclonefileat with Darwin semantics: files, symlinks, recursive directories; FICLONE reflink, then copy_file_range, then pread/write; mode, times, user xattrs; partial clones removed.
+
+Why: Both were -ENOSYS stubs; NSFileManager copy and copyfile(CLONE) depend on them.
+
+Evidence: main-visual verdict2.md task 2 (fstest clone checks: mode/mtime, NOFOLLOW, recursive dirs, EEXIST/ENOENT/EINVAL)
+Origin: main lab (main-visual phase 2)
+Canon3-Id: D08
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/misc/clonefile.c | 252 +++++++++++++++++-
+ 1 file changed, 250 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/clonefile.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/clonefile.c
+index beae6e3..2a6b19e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/clonefile.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/clonefile.c
+@@ -2,12 +2,260 @@
+ 
+ #include <signal.h>
+ 
++#include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/common_at.h>
++#include <darling/emulation/conversion/stat/common.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/linux_premigration/vchroot_expand.h>
++
++extern int atfd(int fd);
++
++/* Frostline: clonefileat(2) / fclonefileat(2) with Darwin semantics on a Linux host.
++ *
++ * Darwin clones a regular file, a symlink, or a whole directory hierarchy; the destination must
++ * not exist (EEXIST) and gets the source's data, mode, timestamps and extended attributes.
++ * Here: a reflink (FICLONE) where the host filesystem supports it, otherwise copy_file_range,
++ * otherwise read/write. Directories are cloned recursively (symlinks inside are copied as
++ * links, never followed). A failed clone removes what it created.
++ *
++ * Flags: CLONE_NOFOLLOW (don't follow a symlink source), CLONE_NOOWNERCOPY (always: an
++ * unprivileged prefix can't chown), CLONE_ACL (accepted), CLONE_NOFOLLOW_ANY (approximated by
++ * CLONE_NOFOLLOW). Any other bit is EINVAL. */
++
++#define CLONE_NOFOLLOW_BSD      0x0001
++#define CLONE_NOOWNERCOPY_BSD   0x0002
++#define CLONE_ACL_BSD           0x0004
++#define CLONE_NOFOLLOW_ANY_BSD  0x0008
++
++#define L_O_RDONLY     0
++#define L_O_WRONLY     01
++#define L_O_CREAT      0100
++#define L_O_EXCL       0200
++#define L_O_DIRECTORY  040000
++#define L_O_NOFOLLOW   0100000
++#define L_O_CLOEXEC    02000000
++#define L_FICLONE      0x40049409
++#define L_S_IFMT   0170000
++#define L_S_IFREG  0100000
++#define L_S_IFDIR  0040000
++#define L_S_IFLNK  0120000
++#define L_EINVAL     22
++#define L_EOPNOTSUPP 95
++#define L_ELOOP      40
++#define L_ENOTSUP_BSD 45
++#define CLONE_MAX_DEPTH 48
++
++struct l_timespec { long tv_sec; long tv_nsec; };
++struct l_dirent64 { unsigned long long d_ino; long long d_off; unsigned short d_reclen; unsigned char d_type; char d_name[]; };
++
++static int is_dot(const char *n) { return n[0] == '.' && (!n[1] || (n[1] == '.' && !n[2])); }
++
++static long copy_data(int sfd, int dfd, long long size) {
++	long ret = LINUX_SYSCALL(__NR_ioctl, dfd, L_FICLONE, sfd);
++	if (ret == 0)
++		return 0;
++	long long off_in = 0;
++	while (off_in < size) {
++		ret = LINUX_SYSCALL(__NR_copy_file_range, sfd, &off_in, dfd, 0, (unsigned long)(size - off_in), 0);
++		if (ret <= 0)
++			break;
++	}
++	if (off_in >= size)
++		return 0;
++	/* copy_file_range unsupported between these files: plain pread/write from where it stopped */
++	char buf[16384];
++	while (off_in < size) {
++		long n = LINUX_SYSCALL(__NR_pread64, sfd, buf, sizeof(buf), off_in);
++		if (n < 0)
++			return n;
++		if (n == 0)
++			break;
++		long w = 0;
++		while (w < n) {
++			long k = LINUX_SYSCALL(__NR_write, dfd, buf + w, n - w);
++			if (k < 0)
++				return k;
++			w += k;
++		}
++		off_in += n;
++	}
++	return 0;
++}
++
++static void copy_xattrs(int sfd, int dfd) {
++	char names[2048];
++	long len = LINUX_SYSCALL(__NR_flistxattr, sfd, names, sizeof(names));
++	for (long off = 0; len > 0 && off < len; ) {
++		const char *name = names + off;
++		long nlen = 0;
++		while (off + nlen < len && name[nlen])
++			nlen++;
++		if (nlen > 5 && name[0] == 'u' && name[1] == 's' && name[2] == 'e' && name[3] == 'r' && name[4] == '.') {
++			char value[4096];
++			long vlen = LINUX_SYSCALL(__NR_fgetxattr, sfd, name, value, sizeof(value));
++			if (vlen >= 0)
++				LINUX_SYSCALL(__NR_fsetxattr, dfd, name, value, vlen, 0);
++		}
++		off += nlen + 1;
++	}
++}
++
++static void set_times(int dirfd, const char *name, int fd, const struct linux_stat *st) {
++	struct l_timespec ts[2] = {{(long)st->st_atime, (long)st->st_atime_nsec}, {(long)st->st_mtime, (long)st->st_mtime_nsec}};
++	if (fd >= 0)
++		LINUX_SYSCALL(__NR_utimensat, fd, 0, ts, 0);
++	else
++		LINUX_SYSCALL(__NR_utimensat, dirfd, name, ts, LINUX_AT_SYMLINK_NOFOLLOW);
++}
++
++static void remove_tree(int dirfd, const char *name, int depth) {
++	if (LINUX_SYSCALL(__NR_unlinkat, dirfd, name, 0) == 0 || depth > CLONE_MAX_DEPTH)
++		return;
++	int fd = LINUX_SYSCALL(__NR_openat, dirfd, name, L_O_RDONLY | L_O_DIRECTORY | L_O_NOFOLLOW | L_O_CLOEXEC);
++	if (fd >= 0) {
++		char buf[1024];
++		long n;
++		while ((n = LINUX_SYSCALL(__NR_getdents64, fd, buf, sizeof(buf))) > 0)
++			for (long off = 0; off < n; ) {
++				struct l_dirent64 *d = (struct l_dirent64 *)(buf + off);
++				if (!is_dot(d->d_name))
++					remove_tree(fd, d->d_name, depth + 1);
++				off += d->d_reclen;
++			}
++		LINUX_SYSCALL(__NR_close, fd);
++	}
++	LINUX_SYSCALL(__NR_unlinkat, dirfd, name, LINUX_AT_REMOVEDIR);
++}
++
++static long clone_dir_contents(int sfd, int dfd, int depth);
++
++/* Clone what (sdir, sname) names -- or the already open sfd_in when sname is NULL -- to (ddir, dname). */
++static long clone_one(int sdir, const char *sname, int sfd_in, int ddir, const char *dname, int follow, int depth) {
++	struct linux_stat st;
++	long ret;
++	if (depth > CLONE_MAX_DEPTH)
++		return -L_ELOOP;
++	if (sname)
++		ret = LINUX_SYSCALL(__NR_newfstatat, sdir, sname, &st, follow ? 0 : LINUX_AT_SYMLINK_NOFOLLOW);
++	else
++		ret = LINUX_SYSCALL(__NR_newfstatat, sfd_in, "", &st, LINUX_AT_EMPTY_PATH);
++	if (ret < 0)
++		return ret;
++
++	switch (st.st_mode & L_S_IFMT) {
++	case L_S_IFREG: {
++		int sfd = sname ? LINUX_SYSCALL(__NR_openat, sdir, sname, L_O_RDONLY | L_O_CLOEXEC | (follow ? 0 : L_O_NOFOLLOW)) : sfd_in;
++		if (sfd < 0)
++			return sfd;
++		int dfd = LINUX_SYSCALL(__NR_openat, ddir, dname, L_O_WRONLY | L_O_CREAT | L_O_EXCL | L_O_CLOEXEC, st.st_mode & 07777);
++		if (dfd < 0) {
++			if (sname) LINUX_SYSCALL(__NR_close, sfd);
++			return dfd;
++		}
++		ret = copy_data(sfd, dfd, st.st_size);
++		if (ret == 0) {
++			LINUX_SYSCALL(__NR_fchmod, dfd, st.st_mode & 07777);
++			copy_xattrs(sfd, dfd);
++			set_times(-1, 0, dfd, &st);
++		}
++		LINUX_SYSCALL(__NR_close, dfd);
++		if (sname) LINUX_SYSCALL(__NR_close, sfd);
++		if (ret < 0)
++			LINUX_SYSCALL(__NR_unlinkat, ddir, dname, 0);
++		return ret;
++	}
++	case L_S_IFLNK: {
++		char target[4096];
++		long n = LINUX_SYSCALL(__NR_readlinkat, sdir, sname, target, sizeof(target) - 1);
++		if (n < 0)
++			return n;
++		target[n] = 0;
++		ret = LINUX_SYSCALL(__NR_symlinkat, target, ddir, dname);
++		if (ret == 0)
++			set_times(ddir, dname, -1, &st);
++		return ret;
++	}
++	case L_S_IFDIR: {
++		ret = LINUX_SYSCALL(__NR_mkdirat, ddir, dname, 0700);
++		if (ret < 0)
++			return ret;
++		int sfd = sname ? LINUX_SYSCALL(__NR_openat, sdir, sname, L_O_RDONLY | L_O_DIRECTORY | L_O_CLOEXEC | (follow ? 0 : L_O_NOFOLLOW)) : sfd_in;
++		int dfd = LINUX_SYSCALL(__NR_openat, ddir, dname, L_O_RDONLY | L_O_DIRECTORY | L_O_NOFOLLOW | L_O_CLOEXEC);
++		ret = sfd < 0 ? sfd : dfd < 0 ? dfd : clone_dir_contents(sfd, dfd, depth);
++		if (ret == 0) {
++			LINUX_SYSCALL(__NR_fchmod, dfd, st.st_mode & 07777);
++			copy_xattrs(sfd, dfd);
++			set_times(-1, 0, dfd, &st);   /* after the children, so the directory mtime survives */
++		}
++		if (dfd >= 0) LINUX_SYSCALL(__NR_close, dfd);
++		if (sname && sfd >= 0) LINUX_SYSCALL(__NR_close, sfd);
++		if (ret < 0)
++			remove_tree(ddir, dname, 0);
++		return ret;
++	}
++	default:
++		return -L_EOPNOTSUPP;   /* fifos, sockets, devices: Darwin's clone refuses these too */
++	}
++}
++
++static long clone_dir_contents(int sfd, int dfd, int depth) {
++	char buf[1024];
++	long n;
++	/* getdents64 advances sfd's offset; a directory fd is always freshly opened here or by the caller */
++	while ((n = LINUX_SYSCALL(__NR_getdents64, sfd, buf, sizeof(buf))) > 0) {
++		for (long off = 0; off < n; ) {
++			struct l_dirent64 *d = (struct l_dirent64 *)(buf + off);
++			if (!is_dot(d->d_name)) {
++				long ret = clone_one(sfd, d->d_name, -1, dfd, d->d_name, 0, depth + 1);
++				if (ret < 0)
++					return ret;
++			}
++			off += d->d_reclen;
++		}
++	}
++	return n < 0 ? n : 0;
++}
++
++static long expand(int dirfd, const char *path, unsigned int vflags, struct vchroot_expand_args *vc) {
++	int i = 0;
++	for (; path[i] && i < (int)sizeof(vc->path) - 1; i++)
++		vc->path[i] = path[i];
++	vc->path[i] = 0;
++	vc->flags = vflags;
++	vc->dfd = atfd(dirfd);
++	return vchroot_expand(vc);
++}
+ 
+ long sys_clonefileat(int src_fd, const char* src_path, int dest_fd, const char* dest_path, uint32_t flags) {
+-	return -ENOSYS;
++	struct vchroot_expand_args vs, vd;
++	long ret;
++	if (!src_path || !dest_path)
++		return errno_linux_to_bsd(-LINUX_EFAULT);
++	if (flags & ~(CLONE_NOFOLLOW_BSD | CLONE_NOOWNERCOPY_BSD | CLONE_ACL_BSD | CLONE_NOFOLLOW_ANY_BSD))
++		return errno_linux_to_bsd(-LINUX_EINVAL);
++	int follow = !(flags & (CLONE_NOFOLLOW_BSD | CLONE_NOFOLLOW_ANY_BSD));
++	ret = expand(src_fd, src_path, follow ? VCHROOT_FOLLOW : 0, &vs);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	ret = expand(dest_fd, dest_path, 0, &vd);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	ret = clone_one(vs.dfd, vs.path, -1, vd.dfd, vd.path, follow, 0);
++	return ret < 0 ? errno_linux_to_bsd(ret) : 0;
+ }
+ 
+ long sys_fclonefileat(int src_fd, int dest_fd, const char* dest_path, uint32_t flags) {
+-	return -ENOSYS;
++	struct vchroot_expand_args vd;
++	long ret;
++	if (!dest_path)
++		return errno_linux_to_bsd(-LINUX_EFAULT);
++	if (flags & ~(CLONE_NOFOLLOW_BSD | CLONE_NOOWNERCOPY_BSD | CLONE_ACL_BSD | CLONE_NOFOLLOW_ANY_BSD))
++		return errno_linux_to_bsd(-LINUX_EINVAL);
++	ret = expand(dest_fd, dest_path, 0, &vd);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	ret = clone_one(-1, 0, src_fd, vd.dfd, vd.path, 1, 0);
++	return ret < 0 ? errno_linux_to_bsd(ret) : 0;
+ }

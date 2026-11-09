@@ -1,0 +1,813 @@
+#!/usr/bin/env python3
+"""frostline-canon3 launcher (main lab).
+
+The lab launcher (fastloop-fix1-stage/launch-observed-app5-3.py, same substitutions as every lab recipe), driven only
+by the canon3 recipe (stack/core.json, verified by its sha256): the frostline-canon3 core, the canon3 lab runner
+(generated from the canon3 provider tree), the canon3 additions tree. Session limits are lab 2's 1380 s soak limits
+(app unit RuntimeMaxSec 1620, MemoryMax 20 GiB and TasksMax 4096, worker 1500 s, DNS-SD serve.py from the canon3 tree, which accepts up to 1420 s).
+The canon3 runner flags are fixed here: --iohid-transport --trustd-daemon --securityd-daemon --rnskia-include.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# canon4.10 H13: installed mode. FROSTLINE_HOME = the unpacked kit (read-only code), FROSTLINE_STATE = writable state
+# (runs, prefixes, caches, derived inputs), FROSTLINE_CACHE = the frostline setup runtime cache. Unset = the main lab.
+INSTALLED = bool(os.environ.get('FROSTLINE_HOME'))
+FL_HOME = Path(os.environ.get('FROSTLINE_HOME') or '/run/ios-linux-lab-1000/frostline-canon3')
+FL_STATE = Path(os.environ.get('FROSTLINE_STATE') or ('/var/lib/frostline' if INSTALLED else '/run/ios-linux-lab-1000'))
+FL_CACHE = Path(os.environ.get('FROSTLINE_CACHE') or (FL_STATE / 'cache'))
+FL_TMP = FL_STATE / 'tmp' if INSTALLED else Path('/run/ios-linux-lab-1000/tmp')
+
+
+# canon4.15: canon's accepted variant tokens (the launcher asserts every token is one of these after the prefixed and service
+# tokens below are consumed); `launch.py --check-variant V` reports which tokens of V canon accepts (stack/scoreboard uses it).
+ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nodszc', 'nonotifyd', 'noicons', 'daemondiag', 'pasted', 'pastedlogs', 'tccdjob', 'lsd', 'jobroot', 'ffretry', 'pasteallow', 'alertallow', 'alertdeny',   # lab 2 C08, C47
+                      'demand', 'nodemand',   # lab 2 C16
+                      'noprewarm', 'pwlsd', 'nopwcm',   # lab 2 C44, C54
+                      'ntdiag',   # lab 2 C51 DIAGNOSTIC
+                      'nouikitmark', 'ukmarkonly',   # lab 2 C56 (ukmarkonly DIAGNOSTIC)
+                      'nolsretry',   # lab 2 C57
+                      'device', 'nodevice',   # lab 2 C55
+                      'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
+                      'nodevenv', 'axrt', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
+                      'noguards', 'notls', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
+                      'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
+                      'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
+                      'commitprobe', 'noophold0', 'daemoncache', 'nodaemoncache'})
+SERVICE_TOKENS = frozenset({'services', 'noservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'})
+
+
+def check_variant(variant, recipe_path=None):
+    """{'accepted': 'a+b', 'dropped': [...]}: the tokens of VARIANT this canon accepts, in order. core-<name> only when the
+    recipe's variants.json names that core; prefixed tokens (arg., job., logs., location., scrNN) by their own syntax."""
+    cores = set()
+    try:
+        r = json.loads(Path(recipe_path or (FL_HOME / 'stack/core.json')).read_text())
+        cores = set(json.loads(Path(expand(r)['variants']['path']).read_text()).get('cores', {}))
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    keep, drop = [], []
+    for tok in [x for x in (variant or '').split('+') if x]:
+        ok = (tok in ACCEPTED_TOKENS or tok in SERVICE_TOKENS or tok in ('uislight', 'uisdark', 'sb941')
+              or (tok.startswith('core-') and tok in cores)
+              or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})+', tok[4:]) is not None)
+              or re.fullmatch(r'scr[0-9]{2}', tok) is not None
+              or re.fullmatch(r'job\.[A-Za-z0-9.-]+|logs\.[a-z0-9_]+', tok) is not None
+              or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None)
+        (keep if ok else drop).append(tok)
+    return {'accepted': '+'.join(keep), 'dropped': drop}
+
+
+def expand(o):
+    """Kit recipes name paths as ${HOME}/..., ${STATE}/..., ${CACHE}/... (a lab recipe has none)."""
+    if isinstance(o, str):
+        return o.replace('${HOME}', str(FL_HOME)).replace('${STATE}', str(FL_STATE)).replace('${CACHE}', str(FL_CACHE))
+    if isinstance(o, list):
+        return [expand(x) for x in o]
+    if isinstance(o, dict):
+        return {k: expand(v) for k, v in o.items()}
+    return o
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import frostline_config as FC   # noqa: E402  canon4.11 H13: CPUs, memory and paths from one resolver
+cpu_set, app_cpus = FC.cpu_set, FC.app_cpus
+UNIT_MEMORY_MAX = FC.unit_memory_max()   # canon4.11 H13 (audit rank 10): the host's actual limit, at most 20 GiB
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def sub1(text, a, b, what):
+    assert text.count(a) == 1, 'anchor differs: ' + what
+    return text.replace(a, b, 1)
+
+
+SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
+                           # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
+                           # +4-5 s to ready, seed launches 46-89 s (see the verdict)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--build-record', required=True)
+    parser.add_argument('--build-sha256', required=True)
+    parser.add_argument('--recipe', required=True)
+    parser.add_argument('--recipe-sha256', required=True)
+    parser.add_argument('--app-seconds', type=int, choices=(600, 1380, 3600), default=600)
+    parser.add_argument('--variant', default='', help='canon4.5: tokens joined by "+"; "nocc" (no P67 compile cache), "nogz" (no gzip bundle transport at the front). canon4.4: "glassoff" closes the Solarium gate (no --glass, '
+                        'gate-closed additions); canon runs on CPUs 4-7 ("cpu45" = the canon4.3 4-5; "cpu47" accepted, same as canon); '
+                        'canon clock 50 ms ("period100" = canon4.3 100 ms); "notls" (no P61 TLS guard); "noedge" (no P63 display edge info); '
+                        '"sbdemo" (status bar with UIKit demo data, no P64 host data); "nofill" --sw-fill 0; "nostatusbar"; "noguards" (no map/securityd guards); '
+                        'diagnostic: "nosecd" omits --securityd-daemon, "notrustd" omits --trustd-daemon; '
+                        '"idonly" omits --scene-safe-area; "period2000" keeps the 2 s hosted frame clock; "core-<name>" runs on a '
+                        'bisect core from the recipe\'s variants.json')
+    parser.add_argument('--census', action='store_true', help='lab validation: link the read-only task_threads census')
+    parser.add_argument('--metro-front-port', type=int, help='canon4 H01: packager host and dev-launcher URL on the per-run '
+                        'Metro front (127.0.0.1:PORT) instead of the shared 18081 proxy')
+    parser.add_argument('--app-directory', help='lab 2 wave 1 (H11): a generic app input (DIR/receipt.json + DIR/expanded/<Name>.app, '
+                        'written by `frostline up --app`) instead of the DemoApp product of the baseline argv')
+    parser.add_argument('--app-receipt-sha256', help='with --app-directory: sha256 of DIR/receipt.json')
+    parser.add_argument('--no-metro', action='store_true', help='lab 2 wave 1 (H11): no packager/dev-launcher arguments (embedded bundle or no JS)')
+    parser.add_argument('--xct', help='canon4.9 H11 frostline test: XCTest run config (JSON); the XCTest runner and additions-xct')
+    parser.add_argument('--log')
+    parser.add_argument('--cache', action='store_true')
+    args = parser.parse_args()
+    assert sha(args.recipe) == args.recipe_sha256, 'canon3 recipe digest differs'
+    recipe = expand(json.loads(Path(args.recipe).read_text()))
+    for d in ('frostline-canon3-cc', 'frostline-canon3-layercache'):   # canon4.10 (lab 4 gap 6): a new box has neither
+        (FL_TMP / d).mkdir(parents=True, exist_ok=True)
+    if INSTALLED:   # canon4.10 H13: bind the kit recipe to this machine (core record, runtime base, derived inputs)
+        recipe = prepare_installed(recipe)
+    assert recipe.get('kind') == 'frostline-canon3-recipe', 'not a canon3 recipe'
+    # lab 2 wave 1b (H12): "core-<name>" may be combined with other tokens ("core-x+rtbase").
+    tokens = set(args.variant.split('+')) if args.variant else set()
+    core_tokens = [t for t in tokens if t.startswith('core-')]
+    assert len(core_tokens) <= 1, args.variant
+    tokens -= set(core_tokens)
+    # canon4.10 H12 (lab 2 H14): arg.<hex utf-8> = one more app argument each, in the order given (frostline up --app-arg)
+    app_args = [bytes.fromhex(t[4:]).decode() for t in (args.variant.split('+') if args.variant else []) if t.startswith('arg.')]
+    tokens -= {t for t in tokens if t.startswith('arg.')}
+    # canon4.10 H12 (lab 2 0016, P86): scrNN = --scene-corner-radius-pt NN (default 62 = the iPhone 17 simulator)
+    scr = [t for t in tokens if re.fullmatch(r'scr[0-9]{2}', t)]
+    assert len(scr) <= 1, args.variant
+    tokens -= set(scr)
+    # canon4.10 H12 (lab 2 0024 P80 = canon P87): uislight/uisdark = the scene appearance (--user-interface-style); sb941 = the
+    # Mac simulator's status-bar override (UIKit demo data + time 9:41, implies sbdemo)
+    # lab 2 C50: location.<lat>_<lon> = the simulated location handed to the hosted locationd (default: the Mac Simulator's
+    # "Apple" location preset, 37.334922,-122.009033); nolocation = no location services (below)
+    locs = [t for t in tokens if t.startswith('location.')]
+    assert len(locs) <= 1 and all(re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', t) for t in locs), args.variant
+    sim_location = locs[0][len('location.'):].replace('_', ',') if locs else '37.334922,-122.009033'
+    tokens -= set(locs)
+    uis = [t for t in tokens if t in ('uislight', 'uisdark')]
+    assert len(uis) <= 1, args.variant
+    tokens -= set(uis)
+    sb941 = 'sb941' in tokens
+    tokens -= {'sb941'}
+    # lab 2 LS (L2-LS-0001, canon port C08): generic launchd-job tokens. job.<label> = --launchd-job <label> (a runtime LaunchDaemons
+    # job from its own plist), logs.<tag> = that daemon tag's os_log mirrored to its stderr (diagnostic). Order of appearance is kept.
+    order = args.variant.split('+') if args.variant else []
+    jobs = [t[4:] for t in order if t.startswith('job.')]
+    log_tags = [t[5:] for t in order if t.startswith('logs.')]
+    assert all(re.fullmatch(r'[A-Za-z0-9.-]+', j) for j in jobs) and all(re.fullmatch(r'[a-z0-9_]+', g) for g in log_tags), args.variant
+    tokens -= {t for t in tokens if t.startswith('job.') or t.startswith('logs.')}
+    # lab 2 C22: the hosted system services, each a launchd demand job (C16: started on the first lookup of one of its names):
+    # LaunchServices (lsd stack) with ExtensionKit discovery (extkit), the pasteboard (pasted, the genuine tccd, filecoordinationd),
+    # the share sheet (sharingd + the in-process sheet, P138 STOPGAP). canon4.12 r12: SERVICES_DEFAULT (below) decides whether an
+    # --app launch gets them without a token; `services` = on, `noservices` = off; nolsd / nopaste / noshare drop one group.
+    # lab 2 C40: the same condition gates the default notifyd (below)
+    # canon4.12 r18: the default only where the runtime base layer will be present (same condition as the base-layer flags below)
+    base_layer_default = 'runtime_base' in recipe and 'nortbase' not in tokens and ('rtbase' in tokens or bool(args.app_directory))
+    services_on = bool(not args.xct and 'noservices' not in tokens and ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens))
+    if services_on:   # lab 2 C29: every app launch route
+        if 'nolsd' not in tokens:
+            tokens |= {'lsd', 'extkit'}
+        if 'nopaste' not in tokens:
+            tokens |= {'pasted', 'tccdjob'}
+            jobs = jobs + [j for j in ('com.apple.FileCoordination',) if j not in jobs]
+        if 'noshare' not in tokens:
+            tokens |= {'sharingd', 'sharesheet'}
+        # lab 2 C37: the runtime's iconservicesagent (com.apple.iconservices), demand-started on the first lookup; noicons = off
+        # lab 2 C50: the runtime's keyboard daemon kbd (com.apple.TextInput.kbd, demand-started from its own plist). Without it the
+        # keyboard's TextInput preferences and input manager never answer (lookup error 124): no auto-capitalisation, the return
+        # key never auto-disables on an empty field (MEASURED lab 2 t13 k13a vs k13b, against the Mac ground truth). nokbd = off.
+        if 'nokbd' not in tokens:
+            jobs = jobs + [j for j in ('com.apple.TextInput.kbd',) if j not in jobs]
+        # lab 2 C50: location services: locationd and the two daemons its client path waits on (nanoregistryd, systemstatusd;
+        # MEASURED lab 2 t13 lo13d: without them locationd deadlocks and the app's first CLLocationManager call blocks its main
+        # thread), each demand-started; plus the simulated location. nolocation = off.
+        if 'nolocation' not in tokens:
+            tokens |= {'location'}
+        if 'noicons' not in tokens:
+            jobs = jobs + [j for j in ('com.apple.iconservices.iconservicesagent',) if j not in jobs]
+        # lab 2 C51: the runtime's usernotificationsd (demand-started by an app's first UNUserNotificationCenter call, lookup of
+        # com.apple.usernotifications.listener). It forwards every app request to SpringBoard's notification services, which
+        # DisplayHost serves (C51 provider): authorization prompts, local notifications, banners, responses. nonotifications = off.
+        if 'nonotifications' not in tokens:
+            jobs = jobs + [j for j in ('com.apple.usernotificationsd',) if j not in jobs]
+        # lab 2 C53: the runtime's assistantd (AssistantServices: com.apple.assistant.dictation, .client, .settings, ...) as a demand job.
+        # Without it dictation and intent donations have no peer (lookup 124). Needs C53's launchd routine 720 answer (it trapped in
+        # xpc_get_instance) and C53's Darling mincore (it trapped in SQLite's fts3_tokenizer through Contacts). noassistant = off.
+        # Speech's own XPC service is on with the services too (lab 2 C54; nospeechxpc = off).
+        if 'noassistant' not in tokens:
+            tokens |= {'assistant'}
+        # lab 2 C54: Speech's own framework XPC service (localspeechrecognition.xpc) with the services; nospeechxpc = off. Turn 16 kept it
+        # opt-in after DuckDuckGo stalled before its first window in 2 of 8 launches; with C54 it ran 26 of 26 clean (MEASURED lab 2 t17
+        # dd17s1-20 defaults, dd17n1-6 nopwcm: 3 service connections each, 0 faults). The turn 16 stall's cause was not found (REPORT t17).
+        if 'nospeechxpc' not in tokens:
+            tokens |= {'speechxpc'}
+        tokens |= {'demand'}
+        # lab 2 C55: the device host with the services (the device jobs and LaunchServices stay up across relaunches and the next
+        # app); nodevice = off (each generation boots every job again, as before)
+        if 'nodevice' not in tokens and 'norelaunch' not in tokens:
+            tokens |= {'device'}
+    # lab 2 C52: the share group (the genuine sharingd as a demand job + the in-process sheet and extension registry, P138 STOPGAP) on
+    # every app launch with the runtime base layer, also while the other services are opt-in. Without it the system share sheet
+    # kills the app: MEASURED lab 2 t15 cv15B (no services): a NULL CFBundle in CoreFoundation's localization lookup, SIGSEGV; lab 4
+    # scoreboard: `as! _EXDiscoveryServiceProtocol`, SIGABRT. With it (cv15D): the sheet with More and Copy, 0 faults. sharingd
+    # starts only on the first share-sheet lookup. An explicit `noservices` or `noshare` keeps it off.
+    if not services_on and not args.xct and base_layer_default and not {'noservices', 'noshare'} & tokens:
+        tokens |= {'sharingd', 'sharesheet'}
+    tokens -= {'services', 'noservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'}
+    if 'demand' in tokens and 'nodemand' not in tokens:   # canon4.12 r12: early children (P135) hold the lookups that demand-start a job
+        tokens |= {'noearly'}
+    if sb941:
+        tokens |= {'sbdemo'}
+    variant_core = None
+    if core_tokens:
+        vpin = recipe['variants']
+        assert sha(vpin['path']) == vpin['sha256'], 'variants.json differs from the recipe'
+        variant_core = json.loads(Path(vpin['path']).read_text())['cores'][core_tokens[0]]
+    assert tokens <= ACCEPTED_TOKENS, args.variant
+    assert len(tokens & {'cpu45', 'cpu47', 'cpuall'}) <= 1 and not {'period100', 'period2000'} <= tokens, args.variant
+
+    if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
+        source_path = Path('/run/ios-linux-lab-1000/fastloop-fix1-stage/launch-observed-app5-3.py')
+        assert sha(source_path) == recipe['shared_infrastructure']['files'][str(source_path)], 'lab launcher differs'
+        source = source_path.read_text().replace('build-dnssd-url-h65-20261101T235745Z-93b7d6', 'build-dnssd-url-h65-20261102T031320Z-9b39e7')
+        source = re.sub(r"pre=subprocess\.run\(.*?print\('PREFLIGHT',pre\.stdout\.strip\(\),flush=True\)\n",
+                        "print('PREFLIGHT diagnostic-bypass: base h85 already sealed; fixed artifact receipt checked by runner',flush=True)\n",
+                        source, count=1, flags=re.S)
+        # canon4.14: the read-only /proc sampler and the owned frame observer are not started (wrong under concurrent devices:
+        # the sampler follows any launch's worker, the observer watches a fixed 2026-11-01 namespace; no reader; 39 GB of output)
+        source, n1 = re.subn(r"obs=ROOT/'arm-url-session/observe'/\('app85f-'.*?print\('OBSERVER',obs,flush=True\);time\.sleep\(1\)\n",
+                             "print('LAB-SAMPLER not started (canon4.14)',flush=True)\n", source, count=1, flags=re.S)
+        source, n2 = re.subn(r"PREFIX=json\.loads\(\(BUILD_CTRL/'launch\.json'\)\.read_text\(\)\)\['prefix'\]\n.*?print\('OWNED_PORTRAIT_FRAME_OBSERVER',fobs,flush=True\)\n",
+                             "print('LAB-FRAME-OBSERVER not started (canon4.14)',flush=True)\n", source, count=1, flags=re.S)
+        assert n1 == 1 and n2 == 1, ('lab launcher diagnostics not found', n1, n2)
+        prefix = source[:source.index('assert hashlib.sha256(LAUNCHER.encode())')]
+        definitions = {'__name__': 'fastloop_definition'}
+        exec(compile(prefix, str(source_path), 'exec'), definitions)
+        definitions['LAUNCHER'] = sub1(definitions['LAUNCHER'], "'--property=RuntimeMaxSec=840'", "'--property=RuntimeMaxSec=%d'" % max(1620, args.app_seconds + 240), 'RuntimeMaxSec')
+        # Resident-memory backstop for the whole launch unit (app, darlingserver, DisplayHost, daemons): 20 GiB. The app's
+        # address-space cap is P35's 32 GiB (APP_LIMITS); virtual reservations are not memory. (integrator decision)
+        definitions['LAUNCHER'] = sub1(definitions['LAUNCHER'], "'--property=MemoryMax=8589934592'", "'--property=MemoryMax=%d'" % UNIT_MEMORY_MAX, 'MemoryMax')
+        # TasksMax counts threads across the app, darlingserver, DisplayHost and the daemons; 256 refused clone() (EAGAIN)
+        # in workloop dispatcher bursts. MemoryMax above stays the backstop. (integrator decision)
+        definitions['LAUNCHER'] = sub1(definitions['LAUNCHER'], "'--property=TasksMax=256'", "'--property=TasksMax=4096'", 'TasksMax')
+        launcher = {'__name__': 'fastloop_launcher_definition'}
+        exec(compile(definitions['LAUNCHER'], 'launcher.py', 'exec'), launcher)
+        worker = launcher['WORKER_SOURCE']
+
+        # P35 companion: the worker starts run.py from the pinned baseline argv, whose prlimit --as=12 GiB sets the hard limit
+        # every child inherits, so run.py's APP_LIMITS (32 GiB) could not be applied (prlimit: Operation not permitted, c3-34).
+        # run.py starts with a 32 GiB hard limit; its LIMITS still lower helper steps to 12 GiB. (integrator decision)
+        worker = sub1(worker, "  app.append(word)\n", "  app.append(word)\n app[app.index('--as=12884901888')]='--as=34359738368'\n",
+                      'run.py address-space hard limit')
+        serve = recipe['dns_sd_serve']
+        assert sha(serve['path']) == serve['sha256'], 'canon3 DNS-SD serve.py differs'
+        for a, b in [("app[i+1]='600'", "app[i+1]='%d'" % args.app_seconds), ("'timeout':720", "'timeout':%d" % max(1500, args.app_seconds + 120)),
+                     ('child.wait(timeout=720)', 'child.wait(timeout=%d)' % max(1500, args.app_seconds + 120)),
+                     ("str(TOOL/'arm-dnssd/serve.py'),'--dns-sd-serve-sha256',HELPERS['arm-dnssd/serve.py']",
+                      "'%s','--dns-sd-serve-sha256','%s'" % (serve['path'], serve['sha256']))]:
+            worker = sub1(worker, a, b, a)
+
+    old_path = '/run/ios-linux-lab-1000/arm-workqueue/incremental/wq-h85-ipc-106-r2/core.json'
+    old_sha = '40d756241436d3e5ee21b2e79703d0088e80951d2437e5692c1a64a1398ac678'
+    new_path, new_sha = Path(recipe['core']['path']), recipe['core']['sha256']
+    if variant_core:
+        new_path, new_sha = Path(variant_core['path']), variant_core['sha256']
+        print('canon3 bisect core', args.variant, new_path, new_sha, flush=True)
+    assert sha(new_path) == new_sha, 'core record digest differs'
+    runner, runner_sha = recipe['runner']['path'], recipe['runner']['sha256']
+    xct = json.loads(Path(args.xct).read_text()) if args.xct else None
+    if xct:   # canon4.9 H11: frostline test
+        assert args.app_directory and xct['app_receipt_sha256'] == args.app_receipt_sha256, 'xct config and app receipt differ'
+        runner, runner_sha = recipe['xct_runner']['path'], recipe['xct_runner']['sha256']
+    assert sha(runner) == runner_sha, 'canon3 runner differs from the recipe'
+    if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
+        worker = sub1(worker, "if core_path!=Path('" + old_path + "') or core_sha!='" + old_sha + "':raise RuntimeError('only the qualified h85 incremental core admitted')",
+                      "if core_path!=Path('" + str(new_path) + "') or core_sha!='" + new_sha + "':raise RuntimeError('only frostline-canon3 admitted')", 'core admit')
+        worker = sub1(worker, "core.get('kind')!='arm-workqueue-incremental-core-build'", "core.get('kind')!='fastloop-diagnostic-incremental-core'", 'core kind')
+        worker = sub1(worker, "adm.get('core')!={'path':str(core_path),'sha256':core_sha}", "adm.get('core')!={'path':'" + old_path + "','sha256':'" + old_sha + "'}", 'adm')
+        worker = sub1(worker, "gate.get('core_record')!=str(core_path)or gate.get('core_sha256')!=core_sha",
+                      "gate.get('core_record')!='" + old_path + "'or gate.get('core_sha256')!='" + old_sha + "'", 'gate')
+        worker = sub1(worker, "native.get('core_record_sha256')!=core_sha", "native.get('core_record_sha256')!='" + old_sha + "'", 'native')
+        marker = ' # FrontBoard host-scene experiment'
+        assert worker.count(marker) == 1, 'worker insertion marker differs'
+    flags = ([] if 'notrustd' in tokens else ['--trustd-daemon']) + ([] if 'nosecd' in tokens else ['--securityd-daemon']) + \
+            ['--rnskia-include', recipe['rnskia_include']['path']] + (['--lab-census'] if args.census else [])
+    # canon4.2: P41 diagnosticd stub (with securityd), P42 frame timing, P39 scene safe area (diagnostic variant idonly =
+    # the device identity alone), P43/P44 hosted frame period 100 ms (diagnostic variant period2000 = the old 2 s clock
+    # for the A/B). On the D28 core the 100 ms clock failed in 2 of 3 runs (c4.2-d2b render-watchdog SIGKILL, c4.2-x2
+    # presentation frozen); the canon4.2 core adds D29/D30 (lab 3 verdict17 0133/0134: native workloop pump under thread
+    # pressure, stable kern.boottime). The app CPU allowance stays taskset 4,5 (P35 APP_LIMITS) in every variant.
+    flags += (['--diagnosticd-stub'] if '--securityd-daemon' in flags else []) + ['--frame-timing'] + \
+             ['--hosted-frame-period-ms', '2000' if 'period2000' in tokens else '100' if 'period100' in tokens else '50'] + \
+             ([] if 'idonly' in tokens else ['--scene-safe-area', '--scene-corner-radius'] + (['--scene-corner-radius-pt', scr[0][3:]] if scr else []))
+    # canon4.3 H05: P45-P50 NEON fills (--sw-fill 2), P49 nil-Metal map gate, P51 securityd init guard (with securityd),
+    # P55 Liquid Glass ON with the FeatureFlags additions (variant glassoff = gate closed, gate-closed additions), P56 the
+    # genuine UIKit status bar, P57 CPU list (canon 4,5; variant cpu47 = 4,5,6,7 as lab 3).
+    glass = 'glassoff' not in tokens
+    # lab 4 L4-0099: a concurrent device's CPU budget (frostline up --cpus; FROSTLINE_CPU_LIST from the supervisor) is the
+    # runner's explicit CPU list: every step, darlingserver, DisplayHost and the app run on it, and DisplayHost's raster
+    # pool is sized to it. The cpu45/cpu47/cpuall variant tokens still win (A/B); unset = auto (solo, unchanged).
+    cpu_budget = os.environ.get('FROSTLINE_CPU_LIST') or None
+    # The pool size (FROSTLINE_CPU_BUDGET: the device's fair share while its CPU list stays shared) is separate.
+    pool_budget = int(os.environ.get('FROSTLINE_CPU_BUDGET') or 0)
+    assert 0 <= pool_budget <= 1024, pool_budget
+    assert cpu_budget is None or re.fullmatch(r'[0-9]{1,4}(-[0-9]{1,4})?(,[0-9]{1,4}(-[0-9]{1,4})?){0,255}', cpu_budget), cpu_budget
+    flags += ['--sw-fill', '0' if 'nofill' in tokens else '2'] + \
+             ([] if 'noguards' in tokens else ['--map-no-metal-guard'] + (['--securityd-init-guard'] if '--securityd-daemon' in flags else [])) + \
+             (['--glass'] if glass else []) + ([] if 'nostatusbar' in tokens else ['--status-bar']) + \
+             ['--cpu-list', cpu_budget or app_cpus(tokens, FC.core_capabilities(new_path, new_sha))] + \
+             (['--cpu-budget', str(pool_budget)] if pool_budget else [])   # r5: cap only without workloop-gate-handoff; L4-0100 device budget
+    # canon4.4 H06: CPUs 4-7 and the 50 ms clock are canon (variants cpu45, period100); P61 TLS native-TSD guard (app child),
+    # P63 the genuine display edge info + island + subtype in the UIS display context, P64 status bar host data.
+    # lab 3 0235 (EXPERIMENTAL, opt-in): softmetal = the app child also loads the CPU Metal device (runtime additions
+    # /usr/lib/libFrostlineSoftMetal.dylib): MTLCreateSystemDefaultDevice/MTLCopyAllDevices answer a CPU device in the app's own
+    # images when the simulator driver has none. Clear/load/store, blits and CAMetalLayer/MTKView presentation; no shaders yet.
+    flags += ['--soft-metal'] if 'softmetal' in tokens else []
+    flags += ([] if 'notls' in tokens else ['--tls-fast-guard'] + (['--no-daemon-tls-guard'] if 'nodaemontls' in tokens else [])) + \
+             ([] if 'noedge' in tokens or 'idonly' in tokens else ['--uis-display-edge']) + \
+             ([] if 'sbdemo' in tokens or 'nostatusbar' in tokens else ['--status-bar-host'])
+    # canon4.5 H07: P67 compile cache (variant nocc = compile every UI source, as canon4.4). The cache lives under the
+    # launch unit's writable /run/ios-linux-lab-1000/tmp; a hit re-hashes every recorded input and the object. Variant nogz
+    # (run.sh / the front: FRONT_GZIP=0) relays the bundle uncompressed, as canon4.4.
+    # canon4.11 (lab 4 L4-0049): launch caches and verdicts live in the protected state root, outside every guest
+    # --allow-output root (the old tmp locations let a guest rewrite cache entries); noverdict = no verdict store
+    pcfg = FC.resolve(export=False)
+    flags += [] if 'nocc' in tokens else ['--compile-cache', str(FC.protected_dir(pcfg, 'cc'))]
+    flags += [] if 'noverdict' in tokens else ['--verdict-cache', str(FC.protected_dir(pcfg, 'verdicts'))]
+    # canon4.12 (lab 4 L4-0066, diagnostic): the caller's FROSTLINE_CHILD_ENV_<NAME> variables, app child only
+    flags += ['--child-env=%s=%s' % (k, v) for k, v in sorted(os.environ.items())
+              if k.startswith('FROSTLINE_CHILD_ENV_') and len(k) > 20 and '\0' not in v and "'" not in v and '\n' not in v]
+    flags += ['--no-device-environment'] if 'nodevenv' in tokens else []   # canon4.12: lab 3 0203 off
+    flags += ['--accessibility-runtime'] if 'axrt' in tokens else []   # canon4.12: lab 3 0200 AX runtime, opt-in
+    flags += ['--early-children', 'off'] if 'noearly' in tokens else []   # canon4.12 (lab 4 L4-0056/0058): noearly = the late child order
+    # canon4.10 H13 (P99): variant pbrec = record every toolchain step into the prebuilt store the kit ships (lab only)
+    flags += ['--prebuilt-record', str(Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or FL_TMP / 'frostline-prebuilt-record')),
+              '--prebuilt-label', xct_label(xct, '+'.join(sorted(t for t in args.variant.split('+') if t and t != 'pbrec' and not t.startswith('arg.'))) or 'default')] if 'pbrec' in tokens else []
+    # canon4.6 H08: P70 native relaunch generations (variant norelaunch = canon4.5: the launch ends with the app) and 4 compile
+    # jobs (variant nojobs = one at a time, as canon4.5; needs the compile cache).
+    flags += [] if 'norelaunch' in tokens else ['--relaunch-requests']
+    flags += ['--notification-diagnostic'] if 'ntdiag' in tokens else []   # lab 2 C51 DIAGNOSTIC harness (in-app delegate)
+    # canon4.7 H09/P73: variant keepserver = one darlingserver across relaunch generations
+    flags += ['--relaunch-keep-server'] if ('keepserver' in tokens or 'device' in tokens) and 'norelaunch' not in tokens else []
+    # lab 2 C56: the UIKit marker in hosted jobs (nouikitmark = off); ukmarkonly = DIAGNOSTIC, DisplayHost uses the markers only
+    flags += ['--no-daemon-uikit-mark'] if 'nouikitmark' in tokens else []
+    flags += ['--uikit-test-mark-only'] if 'ukmarkonly' in tokens else []
+    # lab 2 C55: variant device = the device host keeps the device jobs (lsd, container managers, pkd, ...) across generations
+    flags += ['--device-host'] if 'device' in tokens and 'norelaunch' not in tokens else []
+    flags += [] if 'nojobs' in tokens or 'nocc' in tokens else ['--compile-jobs', '4']
+    # canon4.8 H10 (lab 2 wave 1b P77 interface, token rtbase): the sealed genuine RuntimeRoot base layer below the
+    # composed runtime (frostline setup + stack/runtime-base.json). Default ON for generic apps (--app-directory), opt-in
+    # (rtbase) for DemoApp, which needs nothing from it and would pay ~20 s of launch time; nortbase = off.
+    if 'runtime_base' in recipe and 'nortbase' not in tokens and ('rtbase' in tokens or args.app_directory):
+        rb = recipe['runtime_base']
+        assert sha(Path(rb['path']) / 'receipt.json') == rb['receipt_sha256'], 'runtime base layer receipt differs from the recipe'
+        flags += ['--runtime-base-layer', rb['path'], '--runtime-base-layer-receipt', rb['receipt_sha256']]
+        # canon4.8 P80: verified layer + view plan cache (fingerprint-keyed); variant nolc = full checks every launch
+        flags += [] if 'nolc' in tokens else ['--runtime-base-layer-cache', str(FC.protected_dir(pcfg, 'layercache'))]
+        # canon4.12 (lab 4 L4-0066/0067): the locally generated simulator shared cache (protected state root 'dyld', built by
+        # `frostline prewarm` from the setup-verified runtime tools next to the layer). The runner admits it only when every
+        # check passes (core capability tpidrro-shared-cache, view, identities), else launches without it. nodyldcache = off.
+        dyld_tools = Path(rb['path'] + '.tools')
+        if 'nodyldcache' not in tokens and args.app_directory and not args.xct and dyld_tools.is_dir():
+            flags += ['--dyld-cache-root', str(FC.protected_dir(pcfg, 'dyld')), '--dyld-cache-tools', str(dyld_tools)]
+            flags += ['--dyld-cache-generate'] if os.environ.get('FROSTLINE_DYLD_CACHE_GENERATE') == '1' else []
+    else:
+        assert 'rtbase' not in tokens, 'VARIANT rtbase but the recipe names no runtime base (frostline setup)'
+    # canon4.11 H13: app group container lookups are answered for every --app launch (the interpose only serves lookups the
+    # app makes; entitled apps need them, others never call it); noappgroup = off; DemoApp keeps opt-in appgroup
+    flags += ['--app-group-containers'] if 'appgroup' in tokens or (args.app_directory and not args.xct and 'noappgroup' not in tokens) else []
+    # canon4.12 (lab 2 0036, opt-in STOPGAPs): sharesheet = in-process UIActivityViewController + extension registry (needs the
+    # runtime base layer, on for every --app launch); sharingd = the genuine sharingd for the share-sheet services (experimental)
+    if {'sharesheet', 'sharingd'} & tokens:
+        assert '--runtime-base-layer' in flags, 'VARIANT sharesheet/sharingd needs the runtime base layer (an --app launch, or rtbase)'
+    flags += ['--share-sheet-in-process', '--extension-registry'] if 'sharesheet' in tokens else []
+    # lab 2 C08: the genuine sharingd needs the host CoreFoundation link (canon P92 --host-system-cf)
+    flags += ['--sharingd-daemon'] + ([] if '--host-system-cf' in flags else ['--host-system-cf']) if 'sharingd' in tokens else []
+    # lab 2 share sheet / LaunchServices (canon port C08 of 0036/0039/0042; every token opt-in)
+    flags += ['--daemon-diag'] if 'daemondiag' in tokens else []   # lab 2 L2-SS-0005 (diagnostic)
+    jobs = (['com.apple.pasteboard.pasted'] if 'pasted' in tokens else []) + (['com.apple.tccd'] if 'tccdjob' in tokens else []) + jobs
+    # lab 2 L2-LS-0010: token lsd = the hosted LaunchServices stack, each a genuine runtime launchd job from its own plist:
+    # containermanagerd (+ .system: lsd's system container), installd (MobileInstallation enumeration for the seed), lsd, pkd
+    if 'lsd' in tokens:
+        jobs = [j for j in ('com.apple.containermanagerd', 'com.apple.containermanagerd.system', 'com.apple.mobile.installd',
+                            'com.apple.lsd', 'com.apple.pluginkit.pkd') if j not in jobs] + jobs
+    if jobs:
+        assert '--runtime-base-layer' in flags, 'launchd jobs need the runtime base layer (an --app launch, or rtbase)'
+    for j in jobs:
+        flags += ['--launchd-job', j]   # lab 2 L2-LS-0001
+    if 'location' in tokens:   # lab 2 C50 (demand jobs whatever their plists say: locationd is RunAtLoad/KeepAlive on a device)
+        for j in ('com.apple.locationd', 'com.apple.nanoregistryd', 'com.apple.systemstatusd'):
+            flags += ['--launchd-demand-job', j]
+        flags += ['--simulated-location', sim_location]
+    if 'assistant' in tokens:   # lab 2 C53 (a demand job whatever its plist says: assistantd is RunAtLoad on a device)
+        flags += ['--launchd-demand-job', 'com.apple.assistantd']
+    # lab 2 C53 (C54: on with the services, nospeechxpc = off; was opt-in) (speechxpc): Speech's own framework XPC service (com.apple.speech.localspeechrecognition), which SFSpeechRecognizer
+    # dials; without it the lookup answers 124 and the client runs its NSXPCConnection error path (the DuckDuckGo triage crash's frame).
+    # Turn 16: not a default then: hosted, DuckDuckGo's launch stalled before its first window in 2 of 8 launches (MEASURED lab 2 t16 dd16v3, ddd4).
+    if 'speechxpc' in tokens:
+        flags += ['--framework-xpc-service', '/System/Library/Frameworks/Speech.framework/XPCServices/localspeechrecognition.xpc']
+    # lab 2 C16: launchd on-demand start for hosted jobs whose plist has neither RunAtLoad nor KeepAlive (demand; nodemand = off)
+    flags += ['--launchd-demand-start'] if jobs and 'demand' in tokens and 'nodemand' not in tokens else []
+    # lab 2 C44 (prewarm; noprewarm = off): hosted demand jobs started without waiting for their first lookup (launchd semantics
+    # unchanged). filecoordinationd at arming: warm before the first coordinated read (MEASURED lab 2 t11: CompatProbe
+    # fs.handle-replace-coordinate cold 590 ms -> 133 ms; DemoApp read-back waited ~470 ms for its check-in). lsd at arming is
+    # opt-in (pwlsd): the launch waits on lsd's boot via the registration, but starting it early gave no first-UI gain with notifyd.
+    if jobs and 'demand' in tokens and 'nodemand' not in tokens and 'noprewarm' not in tokens:
+        pw = (['lsd@0'] if 'com.apple.lsd' in jobs and 'pwlsd' in tokens else []) + (['filecoordinationd@0'] if 'com.apple.FileCoordination' in jobs else [])
+        # lab 2 C54: lsd's boot asks containermanagerd_system for lsd's system container (_LSDefaultsBaseSystemContainerURL ->
+        # container_system_path_for_identifier), which in turn starts containermanagerd; as demand jobs the three booted one after
+        # another on every launch while the app waited for its registration (MEASURED lab 2 t17 sn17s1 stack samples: lsd's main thread
+        # ~3 s in that synchronous query). Both managers at arming: helper wait -0.7..-1.8 s, first UI -1.2..-2.1 s on all 4 apps
+        # (t17 timing queue, medians of 5). lsd itself stays on demand (lsd@0 too gave no further gain). nopwcm = off.
+        pw += [t + '@0' for t in ('containermanagerd', 'containermanagerd_system')] if 'com.apple.lsd' in jobs and 'nopwcm' not in tokens else []
+        flags += ['--launchd-job-prewarm', ','.join(pw)] if pw else []
+    # lab 2 L2-LS-0019/0020: lsd scans the generation view (real bundle directories) and every process shares one stable simulator
+    # root per generation; jobroot = the turn 3 genuine-RuntimeRoot jobs instead (A/B; clients refuse that store's stamp).
+    flags += ['--launchd-job-genuine-root'] if 'jobroot' in tokens else []   # lab 2 L2-LS-0009
+    flags += ['--view-ls-bundles', '--stable-simulator-root'] if 'lsd' in tokens and 'jobroot' not in tokens else []
+    flags += ['--lsd-system-store', str(FC.protected_dir(pcfg, 'lsd-store'))] if 'lsd' in tokens else []   # lab 2 L2-LS-0014
+    # lab 2 C29: the installer half of LaunchServices registration runs on every launch route that hosts lsd (run.py registers the
+    # bundle the launch receipt names, which every route has)
+    flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015
+    flags += ['--lsd-register-no-retry'] if 'lsd' in tokens and 'nolsretry' in tokens else []   # lab 2 C57: nolsretry = launch unregistered after the bound (old behaviour)
+    # lab 2 C36 + C40: darlingserver's zero-copy out-of-line transport, DEFAULT-ON (lab 2 turn 10: lab 3's XCTest bundles 0 flips,
+    # chains/apps/30-min soak clean); nodszc = off, dszc = accepted (no-op)
+    flags += ([] if 'nodszc' in tokens else ['--darlingserver-zerocopy'])
+    flags += ['--paste-from-other-apps', 'allow'] if 'pasteallow' in tokens else []   # lab 2 L2-LS-0023 (needs lsd + tccdjob)
+    flags += ['--daemon-logs', ','.join((['pasted', 'tccd'] if 'pastedlogs' in tokens else []) + log_tags)] \
+        if 'pastedlogs' in tokens or log_tags else []   # lab 2 L2-SS-0012 (diagnostic)
+    # lab 2 wave 1b P79 (canon P76; needs the base layer). lab 2 C40: the runtime's notifyd is default-on for service-enabled launches
+    # with the base layer: without it LaunchServices reads its invalid notify token as "database changed" and every client refetches
+    # the whole store per query (lab 2 turn 10: pkd ~140 fetches/s). Needs D100 (C39): without it the first notify client hangs.
+    flags += ['--notifyd-daemon'] if 'notifyd' in tokens or (services_on and 'nonotifyd' not in tokens and '--runtime-base-layer' in flags) else []
+    # lab 3 v32 WebKit on canon (lab 4 L4-0004/0006/0026): the WKWebView extension-launch bridge is on for an --app that links
+    # WebKit.framework (app_links_webkit, from the app's own load commands); webkit = on for any app, nowebkit = off. With it,
+    # the genuine cfprefsd daemon that the app and the WebKit helpers share (nocfprefsd = CF direct mode, as before); extkit =
+    # the hosted extensionkitservice (opt-in: ExtensionKit discovery answers an empty registry).
+    # lab 3 0234: a hosted XCTest launch (frostline test, mode hosted) gets the bridge by the same rule when its test host links
+    # WebKit.framework. Without it a test that loads a WKWebView waits forever: Wikipedia's Swift Testing
+    # ArticleViewControllerTests.articleVCAccessesSchemeHandler awaits the article load with no timeout, so every hosted
+    # Swift Testing run waited out the iteration bound (verdict37 1c). Logic launches (the xctest agent) stay off.
+    xct_hosted = bool(xct) and xct.get('mode') == 'hosted'
+    webkit_image = app_links_webkit(args.app_directory) if args.app_directory and (not args.xct or xct_hosted) and 'nowebkit' not in tokens else None
+    webkit = ('webkit' in tokens or webkit_image is not None) and 'nowebkit' not in tokens
+    if webkit:
+        print('canon3 webkit bridge on:', 'variant' if not webkit_image else 'the app links WebKit.framework (%s)' % webkit_image, flush=True)
+    # canon4.12 r12: one hosted extensionkitservice (lab 2 C17: XPC-service role library, no bridge needed), not tied to WebKit
+    flags += ['--extensionkit-service'] if 'extkit' in tokens and 'noextkit' not in tokens and '--runtime-base-layer' in flags else []
+    flags += ['--webkit-bridge'] if webkit else []
+    flags += ['--cfprefsd-daemon'] if ('cfprefsd' in tokens or webkit) and 'nocfprefsd' not in tokens and '--runtime-base-layer' in flags else []
+    flags += ['--no-keyboard-hosting'] if 'nokbhost' in tokens else []   # canon4.10 P106
+    flags += ['--keyboard-hosting'] if 'kbhost' in tokens else []   # canon4.10 P109 (opt-in software keyboard drawing)
+    flags += ['--diag-verbs'] if 'diagverbs' in tokens else []   # canon4.10 P108 (diagnostics only)
+    # lab 2 C47: system alerts (permission prompts) wait for a tap; alertallow / alertdeny answer them at once (CI)
+    flags += ['--system-alert-policy', 'allow'] if 'alertallow' in tokens else ['--system-alert-policy', 'deny'] if 'alertdeny' in tokens else []
+    flags += ['--software-keyboard'] if 'swkbd' in tokens else []   # canon4.9 P85: UIKit software keyboard (no forced HW mode)
+    flags += ['--user-interface-style', uis[0][3:]] if uis else []   # canon4.10 P87 (lab 2 P80)
+    flags += ['--status-bar-time', '9:41'] if sb941 and 'nostatusbar' not in tokens else []   # canon4.10 P87 (lab 2 P80)
+    for x in app_args:
+        flags += ['--app-argument=' + x]   # canon4.10 P87 (lab 2 P80)
+    # canon4.10 H12: lab 3 verdict25 (P89-P94) is on by default for generic apps and XCTest runs, as lab 3 runs them
+    # (xct_drive5.sh: XCT_HID_TOLERANT/HOST_SYSTEM_CF/BOOTSTRAP_REPLY/FF_RETRY default 1); DemoApp keeps its validated
+    # path unless l3v25 is given; nol3v25 = off.
+    if 'nol3v25' not in tokens and ('l3v25' in tokens or args.app_directory or args.xct):
+        flags += ['--hid-tolerant-connections', '--host-system-cf', '--first-frame-retry']
+    flags += ['--first-frame-retry'] if 'ffretry' in tokens and '--first-frame-retry' not in flags else []   # lab 2 C08 (= P94 for DemoApp)
+    # canon4.12: launchd answers a routine it does not implement with error 45; DisplayHost does the same for every --app/--xct
+    # launch, nol3v25 included (MEASURED: with the AX runtime on, P141, an app sends routine 204 at launch; without the reply
+    # DisplayHost ended: 'fatal unsupported-bootstrap-framing', no first UI, 2 of 2)
+    if 'l3v25' in tokens or args.app_directory or args.xct:
+        flags += ['--bootstrap-unknown-routine-reply']
+        # canon4.10 H12 (lab 3 verdict26 0184 = P104): the DisplayHost RunningBoard service, as lab 3 runs it (rbstub); norbstub = off
+        flags += [] if 'norbstub' in tokens else ['--runningboard-stub']
+    # canon4.11 H13 (lab 3 verdict27, xct_drive7.sh XCT_TCCD/XCT_MCDEF/XCT_FBACT default 1): fresh-device answers for generic
+    # apps and XCTest runs: the tccd stub (P112), ManagedConfiguration's effective settings from the genuine defaults (P117,
+    # needs the base layer: P116 serves the MC bundle) and tolerant client scene actions (P113). DemoApp keeps its validated
+    # path unless l3v27; nol3v27 = all off; notccd/nomcdef/nofbact = one off.
+    if 'nol3v27' not in tokens and ('l3v27' in tokens or args.app_directory or args.xct):
+        flags += [] if 'notccd' in tokens or 'tccdjob' in tokens else ['--tccd-stub']   # lab 2 C22: the genuine tccd job replaces the stub
+        flags += [] if 'nofbact' in tokens else ['--frontboard-tolerant-actions']
+        flags += ['--mc-effective-settings'] if '--runtime-base-layer' in flags and 'nomcdef' not in tokens else []
+    # canon4.11 (P111, lab 2 0028): maphost = the host-rendered map fallback (LABEL: not native MapLibre Metal); the renderer
+    # tree (map-host/build-renderer.sh) at FROSTLINE_MAP_HOST_RENDERER or STATE/map-host/renderer
+    if 'maphost' in tokens:
+        mh = Path(os.environ.get('FROSTLINE_MAP_HOST_RENDERER') or (FL_STATE / 'map-host/renderer'))
+        if not (mh / 'receipt.json').is_file():
+            raise SystemExit('maphost: no map host renderer at %s (build it with frostline/runtime/map-host/build-renderer.sh)' % mh)
+        flags += ['--map-host-render', str(mh), '--map-host-render-receipt', sha(mh / 'receipt.json')]
+    # canon4.11 (lab 4 L4-0027/0028, P120): damage-driven hosted frame pacing at the display refresh, default 60 Hz for every
+    # launch: a tick renders only when a hosted/host CA context has a new changed seed, an unbound scene change is pending, the
+    # last frame changed, or 1 s passed. pace120 = 120 Hz; pacediag = the canon clock + stats; nopace = the canon4.10 clock.
+    assert len(tokens & {'pace60', 'pace120', 'pacediag', 'nopace'}) <= 1, args.variant
+    flags += [] if 'nopace' in tokens else ['--frame-pacing', 'diag'] if 'pacediag' in tokens else \
+             ['--frame-pacing', 'damage', '--frame-pacing-hz', '120' if 'pace120' in tokens else '60']
+    # canon4.12 r3 (lab 4 L4-0071/0074/0076): with damage pacing (the default) DisplayHost also runs QuartzCore's software raster
+    # bands on a persistent pool and memoizes its SDF span samplers (lab 4: both whenever pace60 is on; both refuse themselves on a
+    # QuartzCore whose pinned words differ). noswpool / nosdfmemo = off; swpool / sdfmemo force them; swserial = inline diagnostic.
+    paced = 'nopace' not in tokens and 'pacediag' not in tokens
+    assert len(tokens & {'swpool', 'swserial', 'noswpool'}) <= 1 and len(tokens & {'sdfmemo', 'nosdfmemo'}) <= 1, args.variant
+    flags += ['--sw-raster', 'serial'] if 'swserial' in tokens else ['--sw-raster', 'pool'] if 'swpool' in tokens or (paced and 'noswpool' not in tokens) else []
+    flags += ['--sw-sdf-memo'] if 'sdfmemo' in tokens or (paced and 'nosdfmemo' not in tokens) else []
+    flags += ['--commit-probe'] if 'commitprobe' in tokens else []   # lab 4 L4-0071 (diagnostic)
+    # lab 4 L4-0123: roots added with `frostline trust add-root` go into the device user trust store of every launch
+    trust_dir = FL_STATE / 'trust/roots'
+    flags += ['--trust-roots', str(trust_dir)] if trust_dir.is_dir() and any(trust_dir.glob('*.der')) else []
+    flags += ['--frame-clock-probe'] if 'frameprobe' in tokens else []   # lab 4 L4-0077/0078 (diagnostic)
+    flags += ['--dyld-admission-verdict', 'off'] if 'admitfull' in tokens else []   # lab 4 L4-0090/0092 (A/B: every admission checks every image)
+    assert len(tokens & {'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff'}) <= 1, args.variant   # lab 4 L4-0083/0084 damage history (opt-in)
+    flags += ['--damage', 'probe'] if 'dmgprobe' in tokens else ['--damage', 'verify'] if 'dmgverify' in tokens else \
+             ['--damage', 'on'] if 'dmgon' in tokens else ['--damage', 'off'] if 'dmgoff' in tokens else []   # lab 4 L4-0088: dmgoff (A/B)
+    flags += ['--pacing-noop-streak', '0'] if 'noophold0' in tokens else []   # lab 4 L4-0071 STOPGAP hold off (A/B)
+    # lab 4 L4-0114/L4-0119: the provider's daemons map the admitted shared cache by default (L4-0074 was opt-in). MEASURED lab 4
+    # turn 28: cold, the C52 share group's sharingd read 669 MB of framework images from disk beside the cache; on the cache
+    # 297 MB (trustd and securityd map it too). Turn 11: -208 MB private dirty per app. 'nodaemoncache' is the A/B off switch.
+    assert len(tokens & {'daemoncache', 'nodaemoncache'}) <= 1, args.variant
+    flags += [] if 'nodaemoncache' in tokens else ['--daemon-dyld-cache']
+    # canon4.10 H12: XCTest runs get app group containers by default, as lab 3 runs them (xct_drive5.sh XCT_APPGROUP=1)
+    if args.xct and 'appgroup' not in tokens and 'noappgroup' not in tokens:
+        flags += ['--app-group-containers']
+    if args.app_directory:
+        assert args.app_receipt_sha256 and sha(Path(args.app_directory) / 'receipt.json') == args.app_receipt_sha256, 'app receipt differs'
+        flags += ['--app-receipt-sha256', args.app_receipt_sha256]
+    if args.no_metro:
+        assert not args.metro_front_port, '--no-metro with a Metro front'
+        flags += ['--no-metro-args']
+    if args.metro_front_port:
+        assert 1024 < args.metro_front_port < 65536 and args.metro_front_port not in (18081, 18082, 18092), args.metro_front_port
+        flags += ['--js-location', '127.0.0.1:%d' % args.metro_front_port,
+                  '--initial-url', 'http://127.0.0.1:%d' % args.metro_front_port]
+    if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
+        insertion = (" pin('" + runner + "','" + runner_sha + "')\n"
+                     " app[app.index(str(TOOL/'demoapp-launch/run.py'))]='" + runner + "'\n"
+                     " app[app.index('" + runner + "')+1:app.index('" + runner + "')+1]=" + repr(flags) + "\n")
+        if args.app_directory:
+            insertion += " app[app.index('--app-directory')+1]=" + repr(str(args.app_directory)) + "\n"
+        if xct:
+            insertion += " app[app.index('" + runner + "')+1:app.index('" + runner + "')+1]=['--xct'," + repr(str(Path(args.xct).resolve())) + "]\n"
+            if xct['mode'] == 'logic':   # the xctest agent takes the bundle path last: no -AppleLanguages/-AppleLocale after it
+                insertion += " for f in ('--language','--locale'):\n  i=app.index(f);del app[i:i+2]\n"
+        worker = worker.replace(marker, insertion + marker, 1)
+        iohid_marker = " app.insert(app.index('--genuine-ca-server')+1,'--hid-delivery-transport-refusal')"
+        worker = sub1(worker, iohid_marker, " app.insert(app.index('--genuine-ca-server')+1,'--iohid-transport')\n" + iohid_marker, 'iohid')
+    pick = recipe['additions_glass'] if glass else recipe['additions']
+    if xct:
+        assert glass, 'frostline test runs glass on'
+        pick = recipe.get('additions_xct')   # canon4.16: absent until setup --derive --xctest-platform DIR
+        if pick is None:
+            raise SystemExit('frostline: XCTest needs the Xcode XCTest files: frostline setup --derive --xctest-platform DIR')
+    # canon4.9 H11: generic apps (frostline up --app) get the car additions by default: without the genuine 23F77 CoreUI
+    # DesignLibrary .car repositories UIKit's system colours (labelColor, secondaryLabel, systemBlue ...) resolve to clear, so
+    # SwiftUI text, placeholders, SF Symbols and typed text draw invisibly (MEASURED: Ice Cubes c4.8-w-ic vs c4.9-ic-car2).
+    # DemoApp keeps its validated additions-glass unless asked (car); nocar turns the default off.
+    car = 'car' in tokens or (args.app_directory and not xct and glass and 'nocar' not in tokens and 'additions_car' in recipe)
+    if car and not xct:   # lab 2 wave 1: + the genuine 23F77 CoreUI DesignLibrary .car repositories (glass on only)
+        assert glass, 'car needs glass on'
+        pick = recipe['additions_car']
+    additions_dir, additions_sha = pick['path'], pick['receipt_sha256']
+    assert sha(Path(additions_dir) / 'receipt.json') == additions_sha, 'canon3 additions receipt differs'
+    if not INSTALLED:   # canon4.10 H13: the lab launcher chain (main lab only)
+        old_dir = '/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/input/addons/trampolines'
+        old_receipt = '094d473b5ea86c1632212de71462b20641146bfda403582afbc3e17eccaeab8b'
+        swap = (" i=app.index('--runtime-additions');assert app[i+1]=='" + old_dir + "' and "
+                "app[i+2]=='--runtime-additions-receipt' and app[i+3]=='" + old_receipt + "'\n"
+                " app[i+1]='" + additions_dir + "';app[i+3]='" + additions_sha + "'\n")
+        worker = worker.replace(marker, swap + marker, 1)
+        launcher['WORKER_SOURCE'] = worker
+        print('canon4.6 launch: app_seconds=%d variant=%s census=%s metro_front=%s additions=%s app=%s flags=%s' % (
+            args.app_seconds, args.variant or '-', args.census, args.metro_front_port or '-', additions_sha[:8], args.app_directory or 'demoapp', flags), flush=True)
+
+        sys.argv = [
+            'launcher.py',
+            '--core-record', str(new_path),
+            '--core-sha256', new_sha,
+            '--gate-record', '/run/ios-linux-lab-1000/arm-workqueue/incremental-gates/h85-r2-gates-20261101T150305Z-bbd80e/seal-20261101T161003Z/receipt.json',
+            '--gate-sha256', 'e638a30d330d71478eb9821c5809f68f49e1b5e5d96136910f8e78abfdd65b48',
+            '--admission-record', '/run/ios-linux-lab-1000/arm-workqueue/incremental-gates/h85-r2-gates-20261101T150305Z-bbd80e/seal-20261101T161003Z/admission-B.json',
+            '--admission-sha256', 'a7ecbad33398742f32f59f506445fe79bc97ee35d2360026a70737f03c2c8577',
+            '--build-record', args.build_record,
+            '--build-sha256', args.build_sha256,
+        ]
+        launcher['main']()
+    else:
+        installed_launch(args, recipe, flags, runner, runner_sha, new_path, new_sha, xct, additions_dir, additions_sha)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# canon4.10 H13: installed mode (an unpacked kit, FROSTLINE_HOME). No lab launcher, gate records or toolchain: the kit's
+# runner runs in a systemd --user unit with the same limits, from the kit's core artifacts, the inputs `frostline setup`
+# derived from the user's own genuine runtime (STATE/machine.json) and the kit's prebuilt tool steps.
+# ---------------------------------------------------------------------------------------------------------------------
+def machine_state():
+    m = FL_STATE / 'machine.json'
+    if not m.is_file():
+        raise SystemExit('no %s: run `frostline setup` first (it fetches the runtime and derives the inputs)' % m)
+    return json.loads(m.read_text())
+
+
+def app_links_webkit(app_directory):
+    """lab 3 v32 WebKit on canon: the app's main executable, or a framework/dylib it embeds, links WebKit.framework (its
+    LC_LOAD_DYLIB-family load commands; the arm64 slice of a fat file). Returns the first such image, or None."""
+    import plistlib, struct
+    apps = sorted((Path(app_directory) / 'expanded').glob('*.app'))
+    if not apps:
+        return None
+    app = apps[0]
+    try:
+        exe = plistlib.loads((app / 'Info.plist').read_bytes()).get('CFBundleExecutable')
+    except Exception:
+        exe = None
+    # the main executable, an Xcode debug build's <App>.debug.dylib beside it, embedded frameworks and dylibs
+    images = ([app / exe] if exe else []) + sorted(app.glob('*.dylib')) + sorted(app.glob('Frameworks/*.framework/*')) + sorted(app.glob('Frameworks/*.dylib'))
+    for img in images:
+        if not img.is_file() or img.is_symlink() or img.stat().st_size < 4096:
+            continue
+        with img.open('rb') as f:
+            head = f.read(4096 * 16)
+            base = 0
+            if head[:4] == b'\xca\xfe\xba\xbe':   # fat: the arm64 slice
+                n = struct.unpack('>I', head[4:8])[0]
+                for i in range(min(n, 16)):
+                    cpu, _, off, _, _ = struct.unpack('>5I', head[8 + 20 * i:28 + 20 * i])
+                    if cpu == 0x0100000c:
+                        base = off
+                f.seek(base)
+                head = f.read(4096 * 16)
+            if head[:4] != b'\xcf\xfa\xed\xfe':
+                continue
+            ncmds, sizeofcmds = struct.unpack('<II', head[16:24])
+            if 32 + sizeofcmds > len(head):
+                f.seek(base); head = f.read(32 + sizeofcmds)
+            off = 32
+            for _ in range(ncmds):
+                cmd, size = struct.unpack('<II', head[off:off + 8])
+                if cmd in (0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023):   # LOAD, WEAK, REEXPORT, LAZY, UPWARD
+                    name = head[off + struct.unpack('<I', head[off + 8:off + 12])[0]:off + size].split(b'\0')[0]
+                    if b'/WebKit.framework/' in name:
+                        return str(img.relative_to(app))
+                if size < 8:
+                    break
+                off += size
+    return None
+
+
+def xct_label(xct, label):
+    """lab 3 0232: the prebuilt label of a record launch. `frostline test` launches (frostline test --variant pbrec) are
+    recorded as xct.<mode> (logic: the xctest agent; hosted: a test host app), so make_kit can require them like the
+    documented `up` variants: an XCTest launch links the observer without the share-sheet objects (no services for
+    XCTest), a link no `up` variant records."""
+    if not xct:
+        return label
+    return 'xct.%s' % xct['mode'] + ('' if label == 'default' else '+' + label)
+
+
+def prepare_installed(recipe):
+    """Binds the kit recipe to this machine: the core record with this kit's artifact paths, the runtime base layer and
+    the derived inputs `frostline setup` wrote (each checked against the kit's content pins)."""
+    m = machine_state()
+    kit = recipe['kit']
+    # canon4.11 H13 (verified runtime generations): a kit runs only on the runtime generation it was built for; a mismatch
+    # is a clear refusal naming both sides, not an assertion
+    want = recipe['runtime_base']
+    gen = 'iOS %s (%s) generation %s' % (want.get('runtime_version'), want.get('runtime_build'), want['inventory_sha256'][:12])
+    if m.get('kit_recipe_sha256') != kit['recipe_content_sha256']:
+        raise SystemExit('frostline: %s was derived for kit %s (recipe %s); this kit is %s (recipe %s). Run `frostline setup --derive`.'
+                         % (FL_STATE / 'machine.json', m.get('kit_version'), (m.get('kit_recipe_sha256') or '?')[:12],
+                            recipe.get('version'), kit['recipe_content_sha256'][:12]))
+    rb = m['runtime_base']
+    if rb['inventory_sha256'] != want['inventory_sha256']:
+        raise SystemExit('frostline: this kit needs the %s runtime; %s holds generation %s. Run `frostline setup` (it fetches and '
+                         'seals the right one).' % (gen, rb['path'], rb['inventory_sha256'][:12]))
+    if sha(Path(rb['path']) / 'receipt.json') != rb['receipt_sha256']:
+        raise SystemExit('frostline: the runtime layer %s changed since setup sealed it (receipt differs): run `frostline setup` '
+                         'to re-seal the %s runtime.' % (rb['path'], gen))
+    recipe['runtime_base'] = dict(recipe['runtime_base'], path=rb['path'], receipt_sha256=rb['receipt_sha256'])
+    for key, name in (('additions', 'additions'), ('additions_glass', 'additions-glass'), ('additions_car', 'additions-car'),
+                      ('additions_xct', 'additions-xct')):
+        if key in recipe:
+            d = m['derived'].get(name)
+            if d is None:
+                recipe.pop(key)   # e.g. additions-xct without the user's Xcode XCTest files
+                continue
+            assert d['receipt_sha256'] == recipe[key]['receipt_sha256'], name + ' receipt differs from the kit pin'
+            recipe[key] = dict(recipe[key], path=d['path'])
+    # core record: the kit template with this kit's artifact paths; its receipt names the record's directory as owner
+    core_dir = FL_STATE / 'core'
+    core_dir.mkdir(parents=True, exist_ok=True)
+    template = json.loads((FL_HOME / 'core/core.template.json').read_text())
+    for rel, art in template['build']['artifacts'].items():
+        art['path'] = str(FL_HOME / 'core/artifacts' / Path(rel).name)
+        assert sha(art['path']) == art['sha256'], 'kit core artifact differs: ' + rel
+    receipt = json.loads((FL_HOME / 'core/fastloop-build-receipt.template.json').read_text())
+    receipt['owner'] = str(core_dir)
+    rtext = json.dumps(receipt, indent=2, sort_keys=True) + '\n'
+    template['diagnostic_receipt'] = hashlib.sha256(rtext.encode()).hexdigest()
+    ctext = json.dumps(template, indent=2, sort_keys=True) + '\n'
+    for name, text in (('fastloop-build-receipt.json', rtext), ('core.json', ctext)):
+        path = core_dir / name
+        if not path.exists() or path.read_text() != text:
+            tmp = path.with_name('.%s.%d' % (name, os.getpid()))
+            tmp.write_text(text)
+            os.replace(tmp, path)
+    recipe['core'] = dict(recipe['core'], path=str(core_dir / 'core.json'), sha256=hashlib.sha256(ctext.encode()).hexdigest())
+    recipe['_machine'] = m
+    return recipe
+
+
+def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sha, xct, additions_dir, additions_sha):
+    m = recipe['_machine']
+    assert args.app_directory, 'installed mode launches a generic app (frostline up --app); DemoApp + Metro are lab-only'
+    d = m['derived']
+    cpus = flags[flags.index('--cpu-list') + 1]
+    argv = ['taskset', '-c', cpus, 'prlimit', '--as=34359738368', '--', '/usr/bin/python3', '-B', '-I', runner]
+    if xct:
+        argv += ['--xct', str(Path(args.xct).resolve())]
+    argv += flags
+    argv += ['--core-record', str(core_path), '--core-sha256', core_sha, '--app-directory', str(args.app_directory),
+             '--runtime-composition', d['runtime']['path'], '--runtime-receipt', d['runtime']['receipt_sha256'],
+             '--runtime-additions', additions_dir, '--runtime-additions-receipt', additions_sha,
+             '--font-input', d['font']['path'], '--font-receipt', d['font']['receipt_sha256'],
+             '--glyph-input', d['coreglyphs']['path'], '--glyph-receipt', d['coreglyphs']['receipt_sha256'],
+             '--extra-font-input', d['extra-fonts']['path'], '--extra-font-receipt', d['extra-fonts']['receipt_sha256'],
+             '--software-display', '--ui-observer', '--late-ui-observer', '--uis-initialization', '--frontboard-host-scene',
+             '--genuine-ca-server', '--first-hosted-frame', '--late-hosted-frames', '--follow-hosted-scene', '--compose-hosted-scene',
+             '--early-hosted-frame-clocks', '--hid-delivery-transport-refusal', '--bks-keyboard-service', '--iohid-transport',
+             '--trace-native-events', '--seconds', str(args.app_seconds)]
+    if not (xct and xct['mode'] == 'logic'):   # the xctest agent takes the bundle path last
+        argv += ['--language', 'en', '--locale', 'en_US']
+    serve = recipe['dns_sd_serve']
+    assert sha(serve['path']) == serve['sha256'], 'kit DNS-SD serve.py differs'
+    argv += ['--bootstrap-evidence-files', '512',
+             '--dns-sd-build', args.build_record, '--dns-sd-sha256', args.build_sha256,
+             '--dns-sd-serve', serve['path'], '--dns-sd-serve-sha256', serve['sha256'],
+             '--icu-input', d['icu']['path'], '--icu-receipt', d['icu']['receipt_sha256'],
+             '--textinputui-input', d['textinputui']['path'], '--textinputui-receipt', d['textinputui']['receipt_sha256'],
+             '--prebuilt-store', str(FL_HOME / 'prebuilt')]
+    name = 'app-h85-I-' + time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-' + secrets.token_hex(3)
+    ctl = FL_STATE / 'demoapp-launch/.local/controller-runs' / name
+    (ctl / 'tmp').mkdir(parents=True, mode=0o700)
+    env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0',
+           'ARM_RUNTIME_OUTPUT_ROOT': str(FL_STATE), 'TMPDIR': str(ctl / 'tmp'), 'FROSTLINE_HOME': str(FL_HOME),
+           'FROSTLINE_STATE': str(FL_STATE), 'FROSTLINE_CACHE': str(FL_CACHE), 'OS_ACTIVITY_MODE': 'disable',
+           'FROSTLINE_RUNTIME_TRANSFER': str(FL_HOME / 'infra/runtime-transfer'),
+           'FROSTLINE_PROVIDER_HEAD': (FL_HOME / 'frostline/PROVIDER-HEAD').read_text().strip(),
+           # canon4.11: lab 4's read-only generation view (P131) through the kit's path-checked mount helper (sudoers)
+           'FROSTLINE_VIEW_MOUNT': json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), 'mount']),
+           'FROSTLINE_VIEW_UMOUNT': json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), 'umount'])}
+    plan = {'kind': 'frostline-installed-launch', 'argv': argv, 'env': env, 'timeout': max(1500, args.app_seconds + 120),
+            'output_root': str(FL_STATE), 'core': {'path': str(core_path), 'sha256': core_sha}}
+    (ctl / 'launch.json').write_text(json.dumps(plan, indent=2) + '\n')
+    (ctl / 'worker.py').write_text(INSTALLED_WORKER)
+    unit = 'ios-linux-app-h85-I-' + name[len('app-h85-I-'):]
+    uenv = dict(os.environ)
+    if not uenv.get('XDG_RUNTIME_DIR') and Path('/run/user/%d' % os.getuid()).is_dir():
+        uenv['XDG_RUNTIME_DIR'] = '/run/user/%d' % os.getuid()   # sudo -u frostline: no login session
+    bg = []
+    if os.environ.get('FROSTLINE_BACKGROUND_BUILD') == '1':   # canon4.16: the background shared-cache build yields to the user's apps
+        bg = ['--property=CPUWeight=idle']   # MemoryHigh measured worse (build +8%, the shared runtime pages it charged were reclaimed)
+    run_unit = lambda extra: subprocess.run(
+        ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
+         '--property=RuntimeMaxSec=%d' % max(1620, args.app_seconds + 240), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
+         '--property=TasksMax=4096', '--property=WorkingDirectory=' + str(ctl),
+         '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
+         '--property=StandardError=append:' + str(ctl / 'worker.stderr')] + extra +
+        ['/usr/bin/env', '-i', *['%s=%s' % kv for kv in env.items()], '/usr/bin/python3', '-B', '-I', str(ctl / 'worker.py')],
+        capture_output=True, text=True, timeout=30, env=uenv)
+    q = run_unit(bg)
+    if q.returncode and bg:   # a systemd without CPUWeight=idle (< 252): the build runs as before
+        q = run_unit([])
+    if q.returncode:
+        raise SystemExit('systemd-run --user failed (is lingering enabled for this user?): ' + (q.stderr or q.stdout)[-600:])
+    print(json.dumps({'controller': str(ctl), 'unit': unit, 'installed': True, 'cpus': cpus, 'core_sha256': core_sha}), flush=True)
+
+
+INSTALLED_WORKER = r'''"""frostline installed launch worker (canon4.10 H13): runs the kit runner with the recorded argv, then records completion."""
+import json, os, signal, subprocess
+from pathlib import Path
+RUN = Path.cwd()
+plan = json.loads((RUN / 'launch.json').read_text())
+with (RUN / 'app.stdout').open('xb') as out, (RUN / 'app.stderr').open('xb') as err:
+    child = subprocess.Popen(plan['argv'], stdout=out, stderr=err, env=plan['env'], start_new_session=True)
+    try:
+        code = child.wait(timeout=plan['timeout'])
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        code = child.wait(timeout=10)
+root = plan['output_root'] + '/demoapp-launch/r/'
+paths = [x for x in (RUN / 'app.stdout').read_text().splitlines() if x.startswith(root)]
+done = {'kind': plan['kind'], 'actual_native_exit': code, 'app_run': paths[0] if len(paths) == 1 else None}
+(RUN / 'completion.json').write_text(json.dumps(done, indent=2) + '\n')
+print(json.dumps(done), flush=True)
+'''
+
+
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--check-variant']:   # canon4.15
+        print(json.dumps(check_variant(sys.argv[2] if len(sys.argv) > 2 else '')))
+        sys.exit(0)
+    main()

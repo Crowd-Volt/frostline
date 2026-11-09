@@ -1,0 +1,40 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Next",
+   "Skip",
+   "Notifications"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "Mac ground truth only (apps/wave3/<app>/*-mac-ios26.5.png); on Linux the app exits before first UI, so these steps are unvalidated there",
+  "why": "offline habit tracker: dismiss the notification prompt, skip onboarding, the habit list",
+  "steps": [
+   {
+    "tap_label": "Cancel",
+    "optional": true
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "tap_label": "Skip"
+   },
+   {
+    "expect_gone": "Next",
+    "wait": 10
+   },
+   {
+    "screenshot": "habits"
+   }
+  ]
+ }
+}

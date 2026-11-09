@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 09:51:40 +0000
+Subject: [PATCH 095/110] D98: darlingserver syscall free context switch and
+ wake fd rearm
+
+What: microthread getcontext/setcontext without rt_sigprocmask (glibc aarch64 ucontext layout; the thread real mask read once and stored); the epoll loop resets and re-arms its wakeup eventfd only when its armed state changes.
+
+Why: lab 2 tp-sn-j -> k: darlingserver syscalls 5.62 M -> 2.89 M per 40 s cold launch (rt_sigprocmask 1.88 M -> 0, epoll_ctl 441k -> ~0).
+
+Evidence: lab 2 REPORT turns 1-8 (a private note)
+Origin: lab 2 canon-port C32/C33 (turn 8)
+Canon3-Id: D98
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/server.cpp | 29 ++++---
+ src/external/darlingserver/src/thread.cpp | 97 +++++++++++++++++++++++
+ 2 files changed, 117 insertions(+), 9 deletions(-)
+
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 0055623..07eb93e 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -699,20 +699,30 @@ void DarlingServer::Server::start() {
+ 			}
+ 		}
+ 
+-		// reset the eventfd by reading from it
+-		eventfd_t value;
+-		eventfd_read(_wakeupFD, &value);
+-
++		/* lab 2 C33: the wakeup eventfd is reset and re-armed only when its armed state has to change (it fired, so the
++		 * one-shot is spent, or _canWrite changed). Before, every loop pass read it and re-armed it: 2.6 of darlingserver's
++		 * 15.3 syscalls per RPC (MEASURED lab 2 tp-sn-j). An armed eventfd that has not fired holds 0, so skipping the read
++		 * loses nothing; a write that lands after a re-arm still fires it, as before. */
++		static bool wakeArmed = true;   // armed EPOLLIN|EPOLLONESHOT at setup
+ 		if (_canWrite) {
+ 			_canWrite = _outbox.sendMany(_listenerSocket);
+ 		}
+ 
+-		struct epoll_event settings;
+-		settings.data.ptr = &_wakeupFD;
+-		settings.events = (_canWrite) ? (EPOLLIN | EPOLLONESHOT) : 0;
++		if (_canWrite != wakeArmed) {
++			if (_canWrite) {
++				// reset the eventfd by reading from it before re-arming
++				eventfd_t value;
++				eventfd_read(_wakeupFD, &value);
++			}
++
++			struct epoll_event settings;
++			settings.data.ptr = &_wakeupFD;
++			settings.events = (_canWrite) ? (EPOLLIN | EPOLLONESHOT) : 0;
+ 
+-		if (epoll_ctl(_epollFD, EPOLL_CTL_MOD, _wakeupFD, &settings) < 0) {
+-			throw std::system_error(errno, std::generic_category(), "Failed to modify eventfd in epoll context");
++			if (epoll_ctl(_epollFD, EPOLL_CTL_MOD, _wakeupFD, &settings) < 0) {
++				throw std::system_error(errno, std::generic_category(), "Failed to modify eventfd in epoll context");
++			}
++			wakeArmed = _canWrite;
+ 		}
+ 
+ 		/* verdict21: return freed heap to the kernel at most every 30 s. With dead threads now released (0157) a
+@@ -801,6 +811,7 @@ void DarlingServer::Server::start() {
+ 					_canWrite = true;
+ 				}
+ 			} else if (event->data.ptr == &_wakeupFD) {
++				wakeArmed = false;   // lab 2 C33: the one-shot is spent
+ 				// we allow the loop to go back to the top and try to send some messages
+ 				// (if _canWrite is true, the eventfd will be reset; otherwise, there's no point in resetting it)
+ 			} else if (event->data.ptr == &_timerFD) {
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index cd3700e..2e3e993 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -23,6 +23,103 @@
+ #include <darlingserver/call.hpp>
+ #include <darlingserver/server.hpp>
+ #include <darlingserver/logging.hpp>
++
++/* lab 2 C32: microthread context switches without a syscall. glibc's aarch64 getcontext/setcontext save and restore the
++ * signal mask with rt_sigprocmask on every switch: 5.1 of darlingserver's 15.3 syscalls per RPC (MEASURED lab 2 tp-sn-j,
++ * 1.88 M in a 40 s cold launch). darlingserver never changes a thread's signal mask (it only installs handlers), so the mask
++ * a context would restore is always the one the thread already has. These do what glibc's do, in glibc's ucontext layout
++ * (so glibc's makecontext and __startcontext's setcontext(uc_link) keep working), minus the mask syscall; getcontext still
++ * stores the thread's real mask (read once per thread) into uc_sigmask, for any glibc setcontext that restores it. */
++#if defined(__aarch64__) && !DSERVER_ASAN
++#include <signal.h>
++#include <cstddef>
++static_assert(offsetof(ucontext_t, uc_mcontext.regs) == 184 && offsetof(ucontext_t, uc_mcontext.sp) == 432 &&
++	offsetof(ucontext_t, uc_mcontext.pc) == 440 && offsetof(ucontext_t, uc_mcontext.__reserved) == 464, "glibc aarch64 ucontext layout");
++extern "C" int dserver_getcontext_regs(ucontext_t*) __attribute__((returns_twice));
++extern "C" void dserver_setcontext(const ucontext_t*) __attribute__((noreturn));
++asm(R"(
++	.text
++	.p2align 2
++	.globl dserver_getcontext_regs
++	.type dserver_getcontext_regs, %function
++dserver_getcontext_regs:
++	str	xzr, [x0, #184]
++	stp	x18, x19, [x0, #328]
++	stp	x20, x21, [x0, #344]
++	stp	x22, x23, [x0, #360]
++	stp	x24, x25, [x0, #376]
++	stp	x26, x27, [x0, #392]
++	stp	x28, x29, [x0, #408]
++	str	x30, [x0, #424]
++	str	x30, [x0, #440]
++	mov	x2, sp
++	str	x2, [x0, #432]
++	add	x2, x0, #464
++	movz	w3, #0x8001
++	movk	w3, #0x4650, lsl #16
++	str	w3, [x2]
++	mov	w3, #528
++	str	w3, [x2, #4]
++	add	x3, x2, #144
++	stp	q8, q9, [x3], #32
++	stp	q10, q11, [x3], #32
++	stp	q12, q13, [x3], #32
++	stp	q14, q15, [x3], #32
++	mrs	x4, fpsr
++	str	w4, [x2, #8]
++	mrs	x4, fpcr
++	str	w4, [x2, #12]
++	str	xzr, [x2, #528]
++	mov	x0, #0
++	ret
++	.size dserver_getcontext_regs, .-dserver_getcontext_regs
++
++	.p2align 2
++	.globl dserver_setcontext
++	.type dserver_setcontext, %function
++dserver_setcontext:
++	ldp	x18, x19, [x0, #328]
++	ldp	x20, x21, [x0, #344]
++	ldp	x22, x23, [x0, #360]
++	ldp	x24, x25, [x0, #376]
++	ldp	x26, x27, [x0, #392]
++	ldp	x28, x29, [x0, #408]
++	ldr	x30, [x0, #424]
++	ldr	x2, [x0, #432]
++	mov	sp, x2
++	add	x2, x0, #464
++	ldr	w1, [x2]
++	movz	w3, #0x8001
++	movk	w3, #0x4650, lsl #16
++	cmp	w1, w3
++	b.ne	1f
++	add	x3, x2, #144
++	ldp	q8, q9, [x3], #32
++	ldp	q10, q11, [x3], #32
++	ldp	q12, q13, [x3], #32
++	ldp	q14, q15, [x3], #32
++	ldr	w4, [x2, #8]
++	msr	fpsr, x4
++	ldr	w4, [x2, #12]
++	msr	fpcr, x4
++1:
++	ldr	x16, [x0, #440]
++	ldp	x2, x3, [x0, #200]
++	ldp	x4, x5, [x0, #216]
++	ldp	x6, x7, [x0, #232]
++	ldp	x0, x1, [x0, #184]
++	br	x16
++	.size dserver_setcontext, .-dserver_setcontext
++)");
++static void dserver_fill_sigmask(ucontext_t* uc) {
++	static thread_local bool have = false;
++	static thread_local sigset_t mask;
++	if (!have) { pthread_sigmask(SIG_BLOCK, nullptr, &mask); have = true; }
++	uc->uc_sigmask = mask;
++}
++#define getcontext(uc) (dserver_fill_sigmask(uc), dserver_getcontext_regs(uc))
++#define setcontext(uc) dserver_setcontext(uc)
++#endif
+ #include <atomic>
+ #include <fcntl.h>
+ #include <mutex>

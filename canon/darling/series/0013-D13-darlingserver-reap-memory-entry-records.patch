@@ -1,0 +1,328 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 013/110] D13: darlingserver reap memory entry records
+
+What: Memory-entry records are swept for liveness against one /proc/<pid>/maps read per task (new hook task_iterate_shared_regions, appended to dtape_hooks_t), so an entry whose mappings are all gone releases its memfd.
+
+Why: Each MAP_MEM_VM_SHARE memory entry kept its memfd while any import record existed; records were never dropped, so darlingserver leaked about 2.5 memfds/s, hit the 1024-fd cap at about 500 s and the display froze.
+
+Evidence: lab2 verdict-reliability.md F13 (r7: 989 of 1023 fds memfd:darling-memory-entry; r14/r19: fds 337-436 for 20 min)
+Origin: lab 2 (reliability/memfix/memfix.patch)
+Canon3-Id: D13
+Applied: applied with git apply
+---
+ .../include/darlingserver/duct-tape/hooks.h   |   6 +
+ .../darlingserver/duct-tape/memory.h          |   3 +
+ .../darlingserver/duct-tape/src/memory.c      | 131 +++++++++++++++++-
+ src/external/darlingserver/src/server.cpp     |  55 ++++++++
+ 4 files changed, 189 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+index 18995c9..4e9a36d 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+@@ -65,6 +65,9 @@ typedef bool (*dtape_hook_task_change_protection_f)(void* task_context, uintptr_
+ typedef bool (*dtape_hook_task_sync_memory_f)(void* task_context, uintptr_t address, size_t size, int sync_flags);
+ typedef void (*dtape_hook_task_context_dispose_f)(void* task_context);
+ typedef dtape_eternal_id_t (*dtape_hook_task_eternal_id_f)(void* thread_context);
++/* Calls callback once per shared file-backed region of the task (one /proc/<pid>/maps read); no S2C, no yield. */
++typedef void (*dtape_hook_shared_region_callback_f)(void* arg, const dtape_memory_region_info_t* region);
++typedef bool (*dtape_hook_task_iterate_shared_regions_f)(void* task_context, dtape_hook_shared_region_callback_f callback, void* arg);
+ 
+ #if DSERVER_EXTENDED_DEBUG
+ 	typedef void (*dtape_hook_task_register_name_f)(void* task_context, uint32_t name, uintptr_t pointer);
+@@ -125,6 +128,9 @@ typedef struct dtape_hooks {
+ 	dtape_hook_task_remove_port_set_member_f task_remove_port_set_member;
+ 	dtape_hook_task_clear_port_set_f task_clear_port_set;
+ #endif
++
++	/* Appended last: memory-entry record sweep (memory.c). */
++	dtape_hook_task_iterate_shared_regions_f task_iterate_shared_regions;
+ } dtape_hooks_t;
+ 
+ #ifdef __cplusplus
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+index 8da8a30..627ae00 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+@@ -39,6 +39,9 @@ struct _vm_map {
+ 	/* Only held while reserving/releasing an export, never across an S2C call. */
+ 	lck_mtx_t memory_entry_export_lock;
+ 	bool memory_entry_export_active;
++	/* Records in shared_entries, and the count at which the next liveness sweep runs (shared_entry_lock). */
++	size_t shared_entry_count;
++	size_t shared_entry_sweep_at;
+ };
+ 
+ typedef struct _vm_map dtape_map_t;
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 78c5bbf..3c794f8 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -29,6 +29,8 @@ vm_size_t kalloc_max_prerounded = 0;
+ 
+ void* calloc(size_t count, size_t size);
+ void* aligned_alloc(size_t alignment, size_t size);
++void* realloc(void* ptr, size_t size);
++void qsort(void* base, size_t count, size_t size, int (*compare)(const void*, const void*));
+ 
+ void* mmap(void* addr, size_t length, int prot, int flags, int fd, long int offset);
+ int munmap(void* addr, size_t length);
+@@ -78,6 +80,9 @@ static int dtape_map_shared_entry_compare(dtape_map_shared_entry_t* first, dtape
+ RB_PROTOTYPE_SC(static, dtape_map_shared_entry_head, dtape_map_shared_entry, link, dtape_map_shared_entry_compare);
+ RB_GENERATE(dtape_map_shared_entry_head, dtape_map_shared_entry, link, dtape_map_shared_entry_compare);
+ 
++/* Minimum record growth between liveness sweeps of one map. */
++#define DTAPE_SHARED_ENTRY_SWEEP_SLACK 64
++
+ vm_map_t dtape_vm_map_create(struct dtape_task* task) {
+ 	vm_map_t map = malloc(sizeof(struct _vm_map));
+ 	if (!map) {
+@@ -95,6 +100,8 @@ vm_map_t dtape_vm_map_create(struct dtape_task* task) {
+ 	dtape_mutex_init(&map->shared_entry_lock);
+ 	lck_mtx_init(&map->memory_entry_export_lock, LCK_GRP_NULL, LCK_ATTR_NULL);
+ 	map->memory_entry_export_active = false;
++	map->shared_entry_count = 0;
++	map->shared_entry_sweep_at = DTAPE_SHARED_ENTRY_SWEEP_SLACK;
+ 
+ 	return map;
+ };
+@@ -154,12 +161,121 @@ static void dtape_map_shared_entry_destroy(dtape_map_shared_entry_t* shared_entr
+ 
+ /* Ownership transfers only on success; callers must handle a duplicate address. */
+ static bool dtape_map_insert_shared_entry_locked(dtape_map_t* map, dtape_map_shared_entry_t* shared_entry) {
+-	return RB_INSERT(dtape_map_shared_entry_head, &map->shared_entries, shared_entry) == NULL;
++	if (RB_INSERT(dtape_map_shared_entry_head, &map->shared_entries, shared_entry) != NULL) {
++		return false;
++	}
++	++map->shared_entry_count;
++	return true;
++};
++
++static void dtape_map_remove_shared_entry_locked(dtape_map_t* map, dtape_map_shared_entry_t* shared_entry) {
++	RB_REMOVE(dtape_map_shared_entry_head, &map->shared_entries, shared_entry);
++	--map->shared_entry_count;
++};
++
++/* Liveness sweep (XNU: a memory object lives while a send right or a mapping names it). darlingserver is not told
++ * when a process unmaps, so records are checked against one read of the task's shared regions: a record survives
++ * while any VMA overlapping its range maps the same backing inode, otherwise it is dropped and its descriptor
++ * reference released (the memfd closes once no port or record holds it). Pages a process still maps stay valid
++ * either way: the VMA holds the file. Runs with shared_entry_lock held; the hook only reads /proc. */
++typedef struct dtape_shared_region_list {
++	dtape_memory_region_info_t* regions;
++	size_t count;
++	size_t capacity;
++	bool failed;
++} dtape_shared_region_list_t;
++
++static void dtape_shared_region_collect(void* arg, const dtape_memory_region_info_t* region) {
++	dtape_shared_region_list_t* list = arg;
++	if (list->failed) {
++		return;
++	}
++	if (list->count == list->capacity) {
++		size_t capacity = list->capacity ? list->capacity * 2 : 256;
++		dtape_memory_region_info_t* grown = realloc(list->regions, capacity * sizeof(*grown));
++		if (!grown) {
++			list->failed = true;
++			return;
++		}
++		list->regions = grown;
++		list->capacity = capacity;
++	}
++	list->regions[list->count++] = *region;
++};
++
++static int dtape_shared_region_compare(const void* first, const void* second) {
++	uintptr_t a = ((const dtape_memory_region_info_t*)first)->start_address;
++	uintptr_t b = ((const dtape_memory_region_info_t*)second)->start_address;
++	return a < b ? -1 : a > b;
++};
++
++static bool dtape_memory_backing_equal(const dtape_memory_backing_identity_t* first, const dtape_memory_backing_identity_t* second);
++
++static bool dtape_shared_entry_still_mapped(const dtape_shared_region_list_t* list, const dtape_map_shared_entry_t* entry) {
++	uint64_t page_size = sysconf(_SC_PAGESIZE);
++	uint64_t entry_end = entry->address + entry->size;
++	/* First region whose end is above the record's start. */
++	size_t lo = 0, hi = list->count;
++	while (lo < hi) {
++		size_t mid = lo + (hi - lo) / 2;
++		const dtape_memory_region_info_t* r = &list->regions[mid];
++		if (r->start_address + r->page_count * page_size <= entry->address) {
++			lo = mid + 1;
++		} else {
++			hi = mid;
++		}
++	}
++	for (size_t i = lo; i < list->count && list->regions[i].start_address < entry_end; ++i) {
++		if (dtape_memory_backing_equal(&list->regions[i].backing_identity, &entry->descriptor->backing_identity)) {
++			return true;
++		}
++	}
++	return false;
++};
++
++static void dtape_map_sweep_shared_entries_locked(dtape_map_t* map) {
++	size_t before = map->shared_entry_count;
++	dtape_shared_region_list_t list = {0};
++	if (!map->dtape_task || !dtape_hooks->task_iterate_shared_regions ||
++		!dtape_hooks->task_iterate_shared_regions(map->dtape_task->context, dtape_shared_region_collect, &list) || list.failed) {
++		/* Could not read the maps: keep every record and retry after the same growth again. */
++		free(list.regions);
++		map->shared_entry_sweep_at = before + DTAPE_SHARED_ENTRY_SWEEP_SLACK;
++		return;
++	}
++	qsort(list.regions, list.count, sizeof(*list.regions), dtape_shared_region_compare);
++
++	dtape_map_shared_entry_t* entry;
++	dtape_map_shared_entry_t* tmp;
++	size_t dropped = 0;
++	RB_FOREACH_SAFE(entry, dtape_map_shared_entry_head, &map->shared_entries, tmp) {
++		if (!dtape_shared_entry_still_mapped(&list, entry)) {
++			dtape_map_remove_shared_entry_locked(map, entry);
++			dtape_map_shared_entry_destroy(entry);
++			++dropped;
++		}
++	}
++	free(list.regions);
++
++	size_t live = map->shared_entry_count;
++	size_t slack = live / 4 > DTAPE_SHARED_ENTRY_SWEEP_SLACK ? live / 4 : DTAPE_SHARED_ENTRY_SWEEP_SLACK;
++	map->shared_entry_sweep_at = live + slack;
++	dtape_log_info("memory-entry record sweep: records=%zu dropped=%zu live=%zu shared_regions=%zu next_at=%zu",
++		before, dropped, live, list.count, map->shared_entry_sweep_at);
++};
++
++static void dtape_map_maybe_sweep_shared_entries_locked(dtape_map_t* map) {
++	if (map->shared_entry_count >= map->shared_entry_sweep_at) {
++		dtape_map_sweep_shared_entries_locked(map);
++	}
+ };
+ 
+ static bool dtape_map_insert_shared_entry(dtape_map_t* map, dtape_map_shared_entry_t* shared_entry) {
+ 	dtape_mutex_lock(&map->shared_entry_lock);
+ 	bool inserted = dtape_map_insert_shared_entry_locked(map, shared_entry);
++	if (inserted) {
++		dtape_map_maybe_sweep_shared_entries_locked(map);
++	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+ 	return inserted;
+ };
+@@ -208,17 +324,20 @@ static bool dtape_map_record_fresh_mapping(dtape_map_t* map, dtape_map_shared_en
+ 	do {
+ 		count = dtape_map_find_shared_entries_locked(map, shared_entry->address, shared_entry->size, stale, sizeof(stale) / sizeof(*stale));
+ 		for (size_t i = 0; i < count; ++i) {
+-			RB_REMOVE(dtape_map_shared_entry_head, &map->shared_entries, stale[i]);
++			dtape_map_remove_shared_entry_locked(map, stale[i]);
+ 			dtape_map_shared_entry_destroy(stale[i]);
+ 		}
+ 	} while (count == sizeof(stale) / sizeof(*stale));
+ 	bool inserted = dtape_map_insert_shared_entry_locked(map, shared_entry);
++	if (inserted) {
++		dtape_map_maybe_sweep_shared_entries_locked(map);
++	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+ 	return inserted;
+ };
+ 
+-// TODO: we should have the process inform us when it unmaps a shared entry that we remapped;
+-//       right now, we only close the memfd when the process dies (so the memory is potentially in-use needlessly).
++// The process still does not tell us when it unmaps a shared entry; records whose range no longer maps their
++// memfd are retired by the liveness sweep above (previously the memfd stayed open until the process died).
+ 
+ void dtape_vm_map_destroy(vm_map_t map) {
+ 	if (os_ref_release(&map->map_refcnt) != 0) {
+@@ -230,7 +349,7 @@ void dtape_vm_map_destroy(vm_map_t map) {
+ 
+ 	dtape_mutex_lock(&map->shared_entry_lock);
+ 	RB_FOREACH_SAFE(entry, dtape_map_shared_entry_head, &map->shared_entries, tmp) {
+-		RB_REMOVE(dtape_map_shared_entry_head, &map->shared_entries, entry);
++		dtape_map_remove_shared_entry_locked(map, entry);
+ 		dtape_map_shared_entry_destroy(entry);
+ 	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+@@ -666,7 +785,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 			++live_count;
+ 		} else if (!region_info.shared && dtape_memory_region_covers(&region_info, entry->address, entry->size)) {
+ 			/* A whole recorded range was replaced privately. Old ports/aliases retain their own descriptor refs. */
+-			RB_REMOVE(dtape_map_shared_entry_head, &map->shared_entries, entry);
++			dtape_map_remove_shared_entry_locked(map, entry);
+ 			dtape_map_shared_entry_destroy(entry);
+ 		} else {
+ 			/* Shared replacement, split VMA, partial replacement or unverifiable backing. */
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 9c40ca9..1e7f7c1 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -318,6 +318,59 @@ struct DTapeHooks {
+ 		return true;
+ 	};
+ 
++	static bool dtape_hook_task_iterate_shared_regions(void* task_context, dtape_hook_shared_region_callback_f callback, void* arg) {
++		pid_t pid;
++		try {
++			auto process = static_cast<DarlingServer::Process*>(task_context);
++			if (process->isDead()) {
++				return false;
++			}
++			pid = process->id();
++		} catch (...) {
++			return false;
++		}
++		char path[64];
++		snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
++		FILE* file = fopen(path, "re");
++		if (!file) {
++			return false;
++		}
++		char line[512];
++		const long page_size = sysconf(_SC_PAGESIZE);
++		while (fgets(line, sizeof(line), file)) {
++			unsigned long start, end, offset, inode;
++			unsigned int major, minor;
++			char perms[8];
++			if (!strchr(line, '\n') && !feof(file)) {
++				/* An over-long line (long path): discard its remainder; the fields we need come first. */
++				int c;
++				while ((c = fgetc(file)) != EOF && c != '\n') {}
++			}
++			if (sscanf(line, "%lx-%lx %7s %lx %x:%x %lu", &start, &end, perms, &offset, &major, &minor, &inode) != 7) {
++				continue;
++			}
++			if (perms[3] != 's' || inode == 0) {
++				continue;
++			}
++			dtape_memory_region_info_t info = {};
++			info.start_address = start;
++			info.page_count = (end - start) / page_size;
++			info.map_offset = offset;
++			info.backing_identity.device_major = major;
++			info.backing_identity.device_minor = minor;
++			info.backing_identity.inode = inode;
++			info.shared = true;
++			int protection = dtape_memory_protection_none;
++			if (perms[0] == 'r') protection |= dtape_memory_protection_read;
++			if (perms[1] == 'w') protection |= dtape_memory_protection_write;
++			if (perms[2] == 'x') protection |= dtape_memory_protection_execute;
++			info.protection = (dtape_memory_protection_t)protection;
++			callback(arg, &info);
++		}
++		fclose(file);
++		return true;
++	};
++
+ 	static uintptr_t dtape_hook_task_allocate_pages(void* task_context, size_t page_count, int protection, uintptr_t address_hint, dtape_memory_flags_t flags) {
+ 		try {
+ 			return static_cast<DarlingServer::Process*>(task_context)->allocatePages(page_count, protection, address_hint, flags & dtape_memory_flag_fixed, flags & dtape_memory_flag_overwrite);
+@@ -449,6 +502,8 @@ struct DTapeHooks {
+ 		.task_remove_port_set_member = dtape_hook_task_remove_port_set_member,
+ 		.task_clear_port_set = dtape_hook_task_clear_port_set,
+ #endif
++
++		.task_iterate_shared_regions = dtape_hook_task_iterate_shared_regions,
+ 	};
+ };
+ 

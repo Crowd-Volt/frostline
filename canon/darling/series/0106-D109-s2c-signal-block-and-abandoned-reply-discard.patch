@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 23:07:11 +0000
+Subject: [PATCH 106/110] D109: s2c signal block and abandoned reply discard
+
+What: The client blocks signals while answering an S2C request; darlingserver discards a late (abandoned) S2C reply and a duplicate reply is no longer fatal.
+
+Why: A signal during the S2C mmap wait abandoned the reply; the late answer corrupted the next S2C call or killed darlingserver (S2C reply but thread already had one pending): every client then got -111 (NetNewsWire task_threads 0x1000440c, TapLedger). Partial: a signal can still fail the reply copyout.
+
+Evidence: lab 3 v35 tts35 (darlingserver deaths 2/3 -> 0/3; real apps 10/10)
+Origin: lab 3 v35 0226
+Canon3-Id: D109
+Applied: applied with git apply
+---
+ .../internal-include/darlingserver/thread.hpp     |  1 +
+ src/external/darlingserver/src/call.cpp           | 12 +++++++++++-
+ src/external/darlingserver/src/thread.cpp         |  9 +++++++++
+ .../resources/dserver-rpc-defs.h                  | 15 +++++++++++----
+ 4 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index 48818d8..025cff5 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -123,6 +123,7 @@ namespace DarlingServer {
+ 
+ 		friend struct ::DTapeHooks;
+ 
++		unsigned int _s2cAbandonedReplies = 0;   /* lab 3 0226: S2C calls whose wait gave up; their replies are discarded */
+ 		std::optional<Message> _s2cPerform(Message&& call, dserver_s2c_msgnum_t expectedReplyNumber, size_t expectedReplySize);
+ 
+ 		uintptr_t _mmap(uintptr_t address, size_t length, int protection, int flags, int fd, off_t offset, int& outErrno);
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 155d498..bfd9e25 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -23,6 +23,7 @@
+ #include <sys/uio.h>
+ #include <fstream>
+ #include <cstring>
++#include <stdio.h>
+ 
+ #include <darlingserver/logging.hpp>
+ #include <darlingserver/duct-tape.h>
+@@ -154,8 +155,17 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 		{
+ 			std::unique_lock lock(thread->_rwlock);
+ 
++			if (thread->_s2cAbandonedReplies > 0) {
++				// lab 3 0226: replies on one thread's socket arrive in call order, so this one answers the oldest abandoned call
++				thread->_s2cAbandonedReplies--;
++				dprintf(2, "darlingserver: s2c-abandoned-reply-discarded tid=%d (lab 3 0226)\n", (int)thread->id());
++				return nullptr;
++			}
+ 			if (thread->_s2cReply) {
+-				throw std::runtime_error("Received S2C reply but thread already had one pending");
++				// lab 3 0226: never fatal for the whole server; keep the newer reply (the semaphore already counts one)
++				dprintf(2, "darlingserver: s2c-duplicate-reply-dropped tid=%d (lab 3 0226)\n", (int)thread->id());
++				thread->_s2cReply = std::move(requestMessage);
++				return nullptr;
+ 			}
+ 
+ 			thread->_s2cReply = std::move(requestMessage);
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index e25fb79..cae2ae6 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -1352,6 +1352,15 @@ std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message
+ 	// now let's wait for the reply
+ 	if (!dtape_semaphore_down_simple(_s2cReplySempahore)) {
+ 		// got interrupted while waiting
++		// lab 3 0226: the call is already on the client's socket and the client still answers it. Record that its reply is
++		// abandoned: before, the late reply stayed in _s2cReply, where this thread's next S2C call took it as its own (an
++		// mmap returning the previous request's address, every later one shifted by one) or, colliding with that call's own
++		// reply, made darlingserver throw "Received S2C reply but thread already had one pending" and exit (every client then
++		// traps: "interrupt_enter failed with code -111").
++		{
++			std::unique_lock lock(_rwlock);
++			_s2cAbandonedReplies++;
++		}
+ 		dtape_semaphore_up(_s2cPerformSempahore);
+ 		return std::nullopt;
+ 	}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+index 0a8bca2..bed3f0b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -112,6 +112,12 @@ retry:
+ 		dserver_s2c_callhdr_t* callhdr = out_message->msg_iov->iov_base;
+ 
+ 		if (callhdr->call_number == 0x52cca11) {
++			// lab 3 0226: no signal handler may run between taking an S2C call and sending its reply. A handler's
++			// interrupt_enter would otherwise reach darlingserver before the reply: the server either fails the kernel operation
++			// waiting on it (a reply copyout: "task_threads failed (result 0x1000440c)"; the late reply then poisons the
++			// thread's next S2C call or kills darlingserver) or, deferring the interrupt, waits for a reply the handler holds up.
++			unsigned long long lab3_s2c_all = ~0ULL, lab3_s2c_oldmask = 0;
++			LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* SIG_BLOCK */, &lab3_s2c_all, &lab3_s2c_oldmask, sizeof(lab3_s2c_all));
+ 			// this is an S2C call
+ 			// handle it
+ 			switch (callhdr->s2c_number) {
+@@ -164,7 +170,7 @@ retry:
+ 					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+ #endif
+ 					if (ret < 0) {
+-						return ret;
++						{ LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask)); return ret; }
+ 					}
+ 				} break;
+ 
+@@ -196,7 +202,7 @@ retry:
+ 					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+ #endif
+ 					if (ret < 0) {
+-						return ret;
++						{ LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask)); return ret; }
+ 					}
+ 				} break;
+ 
+@@ -236,7 +242,7 @@ retry:
+ 					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+ #endif
+ 					if (ret < 0) {
+-						return ret;
++						{ LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask)); return ret; }
+ 					}
+ 				} break;
+ 
+@@ -268,7 +274,7 @@ retry:
+ 					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+ #endif
+ 					if (ret < 0) {
+-						return ret;
++						{ LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask)); return ret; }
+ 					}
+ 				} break;
+ 
+@@ -279,6 +285,7 @@ retry:
+ 
+ 			// go back and wait for another message
+ 			// we'll stop once we receive a normal message (i.e. not an S2C call)
++			LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask));
+ 			goto retry;
+ 		}
+ 	}

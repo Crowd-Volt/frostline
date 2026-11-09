@@ -1,0 +1,516 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 04:55:53 +0000
+Subject: [PATCH 067/110] D67: mldr tpidrro binds sites inside the mapped
+ shared cache
+
+What: tpidrro_set_shared_cache() admits DYLD_SHARED_CACHE_DIR (private region, one owner-only directory, owned read-only cache files on one device); an authenticated pin whose file is not mapped is looked up by install name in the mapped cache image table (same UUID, file type, __TEXT at the image address, pinned words) and bound; a cached site is checked by file identity and file offset.
+
+Why: with the shared cache the pinned images are not mapped from their own files, so the fault-time checks could not bind them and the app faulted.
+
+Evidence: lab 4 turn 10: cached libdyld TLV and pthread stack-probe sites prebound and emulated in every cache-admitted app (Bluesky, Wikipedia, Ice Cubes, T3 Code); tamper 30/30; cache-off pins unchanged
+Origin: lab 4 L4-0065
+Canon3-Id: D67
+Applied: applied with git apply
+---
+ src/startup/mldr/elfcalls/tpidrro.c | 360 +++++++++++++++++++++++++++-
+ src/startup/mldr/elfcalls/tpidrro.h |   3 +
+ src/startup/mldr/mldr.c             |   2 +
+ 3 files changed, 359 insertions(+), 6 deletions(-)
+
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index da79f65..5ad0df7 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -89,6 +89,11 @@ static int bound_count; // published with a release store once bound[] and the a
+ static int bound_image[MAX_SITES];         // the pinned image each bound site is in
+ static uint32_t bound_words[MAX_SITES][4]; // its pinned words, the last one at the site's address
+ static int bound_nwords[MAX_SITES];
++// L4-0065: a site bound in the admitted simulator shared cache rather than in its image's own file
++static int bound_cached[MAX_SITES];
++static uint64_t bound_file_pc[MAX_SITES];  // the site's offset in the cache file that backs it
++static char cache_root[PATH_MAX];          // the admitted DYLD_SHARED_CACHE_DIR (Linux path), or empty
++static const char* cache_root_problem = "DYLD_SHARED_CACHE_DIR is not set";
+ static int revoked[MAX_IMAGES];            // set, never cleared, once a lookup saw the image's binding broken
+ static int maps_fd = -1;
+ static pid_t bound_pid;
+@@ -115,6 +120,37 @@ void tpidrro_set_runtime_root(const char* dyld_root_path, const char* prefix)
+ 		runtime_root_problem = NULL;
+ }
+ 
++// L4-0065: the simulator shared cache dyld_sim maps privately (DYLD_SHARED_REGION=private) from
++// DYLD_SHARED_CACHE_DIR. It is admitted for binding only when that names one directory under
++// /Volumes/SystemRoot that resolves to a directory this user owns and nobody else can write. Each
++// cache file is checked again, where it is mapped (owned, read-only, the mapped device and inode).
++void tpidrro_set_shared_cache(const char* dir, const char* region)
++{
++	struct stat st;
++
++	cache_root[0] = '\0';
++	if (dir == NULL)
++		cache_root_problem = "DYLD_SHARED_CACHE_DIR is not set";
++	else if (region == NULL || strcmp(region, "private") != 0)
++		cache_root_problem = "DYLD_SHARED_REGION is not private";
++	else if (strchr(dir, ':') != NULL || strncmp(dir, SYSTEM_ROOT "/", sizeof(SYSTEM_ROOT)) != 0)
++		cache_root_problem = "DYLD_SHARED_CACHE_DIR is not one path under " SYSTEM_ROOT;
++	else if (realpath(dir + sizeof(SYSTEM_ROOT) - 1, cache_root) == NULL)
++		cache_root_problem = "DYLD_SHARED_CACHE_DIR does not resolve";
++	else if (stat(cache_root, &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 022) != 0)
++		cache_root_problem = "DYLD_SHARED_CACHE_DIR is not an owned directory that only its owner can write";
++	else
++		cache_root_problem = NULL;
++	if (cache_root_problem != NULL)
++		cache_root[0] = '\0';
++}
++
++static int under(const char* path, const char* root)
++{
++	size_t n = strlen(root);
++	return n != 0 && strncmp(path, root, n) == 0 && path[n] == '/';
++}
++
+ // ---- SHA-256 (FIPS 180-4) ------------------------------------------------------------------------
+ static const uint32_t sha256_k[64] = {
+ 	0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+@@ -296,9 +332,39 @@ static const char* authenticate(const struct tpidrro_pin_image* pin, int image,
+ 	if (!root[0])return "no_prefix_root";
+ 	if (snprintf(joined, sizeof(joined), "%s/%s", root, relative) >= (int) sizeof(joined))
+ 		return "path_too_long";
+-	if (realpath(joined, path) == NULL)
++	/* L4-0065: a prefix host-support library may be a link, written as Darling resolves it
++	 * (/Volumes/SystemRoot/<host path>), to a protected read-only copy outside the prefix: the copy a
++	 * simulator shared cache was built from, which dyld_sim must find again by device, inode and
++	 * mtime. The target must be one owned, read-only regular file in a directory only its owner can
++	 * write. It is then authenticated exactly as before (SHA-256, header, UUID, words, mapping). */
++	int linked = 0;
++	if (in_prefix)
++	{
++		char target[PATH_MAX], dir[PATH_MAX];
++		struct stat lst, tst, dst;
++		ssize_t tl;
++
++		if (lstat(joined, &lst) == 0 && S_ISLNK(lst.st_mode) && lst.st_uid == getuid()
++				&& (tl = readlink(joined, target, sizeof(target) - 1)) > 0)
++		{
++			target[tl] = '\0';
++			if (strncmp(target, SYSTEM_ROOT "/", sizeof(SYSTEM_ROOT)) != 0)
++				return "prefix_link_not_system_root";
++			if (realpath(target + sizeof(SYSTEM_ROOT) - 1, path) == NULL)
++				return "no_file";
++			if (stat(path, &tst) != 0 || !S_ISREG(tst.st_mode) || tst.st_uid != getuid() || (tst.st_mode & 0222) != 0)
++				return "prefix_link_target_not_protected";
++			snprintf(dir, sizeof(dir), "%s", path);
++			if (strrchr(dir, '/') != NULL)
++				*strrchr(dir, '/') = '\0';
++			if (stat(dir, &dst) != 0 || dst.st_uid != getuid() || (dst.st_mode & 022) != 0)
++				return "prefix_link_directory_not_protected";
++			linked = 1;
++		}
++	}
++	if (!linked && realpath(joined, path) == NULL)
+ 		return "no_file";
+-	if (strncmp(path, root, strlen(root)) != 0 || path[strlen(root)] != '/')
++	if (!linked && (strncmp(path, root, strlen(root)) != 0 || path[strlen(root)] != '/'))
+ 		return "outside_runtime_root";
+ 	fd = open(path, O_RDONLY | O_CLOEXEC);
+ 	if (fd < 0)
+@@ -357,6 +423,230 @@ static const char* find_mapping(const char* maps, const struct stat* st, uint64_
+ 	return found == 1 ? NULL : "mapped_more_than_once";
+ }
+ 
++// ---- L4-0065: images in the admitted simulator shared cache --------------------------------------
++// dyld_sim maps the cache before it runs libSystem's initializers, so its mappings exist when the
++// emulation prebinds. A pinned image that is not mapped from its own file is looked for there: by
++// its install path in the mapped cache's image table, with the pinned file type and UUID, __TEXT at
++// the image's cache address, and every site's pinned words in that __TEXT. The image's own file has
++// already been authenticated (authenticate). The cache's private read-execute mapping that holds
++// __TEXT must be of a file in the admitted directory: the dyld_sim_shared_cache_arm64 file or a
++// numbered sub-cache, owned by this user and not writable by anyone, at the device and inode mapped.
++#define CACHE_BASE "dyld_sim_shared_cache_arm64"
++#define MAX_CACHE_MAPS 64
++
++struct cache_map
++{
++	uint64_t start, end, offset, inode;
++	unsigned dev_major, dev_minor;
++	int main_file, executable;
++};
++
++static int cache_file_name(const char* path, int* main_file)
++{
++	size_t n = strlen(cache_root);
++	const char* name;
++
++	if (!under(path, cache_root) || strchr(path + n + 1, '/') != NULL)
++		return 0;
++	name = path + n + 1;
++	if (strncmp(name, CACHE_BASE, sizeof(CACHE_BASE) - 1) != 0)
++		return 0;
++	name += sizeof(CACHE_BASE) - 1;
++	*main_file = name[0] == '\0';
++	if (*main_file)
++		return 1;
++	// a numbered sub-cache: .01 ... .99
++	return name[0] == '.' && name[1] >= '0' && name[1] <= '9' && name[2] >= '0' && name[2] <= '9' && name[3] == '\0';
++}
++
++// Every mapping of an admitted cache file, or 0 with *why set
++static int cache_maps(const char* maps, struct cache_map* out, const char** why)
++{
++	int n = 0;
++
++	for (const char* line = maps; *line != '\0'; )
++	{
++		const char* next = strchr(line, '\n');
++		uint64_t s, e, off, inode;
++		unsigned major_dev, minor_dev;
++		char perms[5], path[PATH_MAX];
++		int consumed = 0, main_file;
++		size_t len = next ? (size_t) (next - line) : strlen(line);
++		char row[PATH_MAX + 128];
++		struct stat st;
++
++		if (len < sizeof(row))
++		{
++			memcpy(row, line, len);
++			row[len] = '\0';
++			if (sscanf(row, "%" SCNx64 "-%" SCNx64 " %4s %" SCNx64 " %x:%x %" SCNu64 " %n", &s, &e, perms, &off,
++					&major_dev, &minor_dev, &inode, &consumed) == 7 && consumed > 0 && row[consumed] == '/'
++					&& strlen(row + consumed) < sizeof(path))
++			{
++				strcpy(path, row + consumed);
++				if (cache_file_name(path, &main_file))
++				{
++					if (n == MAX_CACHE_MAPS)
++					{
++						*why = "cache_mapped_too_often";
++						return 0;
++					}
++					if (lstat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 0222) != 0
++							|| major(st.st_dev) != major_dev || minor(st.st_dev) != minor_dev || (uint64_t) st.st_ino != inode)
++					{
++						*why = "cache_file_not_protected_or_replaced";
++						return 0;
++					}
++					if (perms[3] != 'p' || perms[0] != 'r')
++					{
++						*why = "cache_mapping_shared_or_unreadable";
++						return 0;
++					}
++					out[n].start = s;
++					out[n].end = e;
++					out[n].offset = off;
++					out[n].inode = inode;
++					out[n].dev_major = major_dev;
++					out[n].dev_minor = minor_dev;
++					out[n].main_file = main_file;
++					out[n].executable = perms[1] == '-' && perms[2] == 'x';
++					n++;
++				}
++			}
++		}
++		if (next == NULL)
++			break;
++		line = next + 1;
++	}
++	if (n == 0)
++		*why = "not_mapped_and_no_cache_mapping";
++	return n;
++}
++
++// The admitted mapping that holds [addr, addr + len), or NULL
++static const struct cache_map* cache_map_at(const struct cache_map* m, int n, uint64_t addr, uint64_t len)
++{
++	for (int i = 0; i < n; i++)
++		if (addr >= m[i].start && len <= m[i].end - m[i].start && addr - m[i].start <= m[i].end - m[i].start - len)
++			return &m[i];
++	return NULL;
++}
++
++static const char* find_cached(const char* maps, const struct tpidrro_pin_image* pin, int image,
++		const struct tpidrro_pin_site* sites, int nsites, uint64_t* image_addr, struct cache_map* text_map)
++{
++	struct cache_map m[MAX_CACHE_MAPS];
++	const struct cache_map* hdr = NULL;
++	const struct cache_map* tm;
++	const char* why = NULL;
++	const uint8_t* h;
++	char install[PATH_MAX];
++	uint32_t mapping_offset, mapping_count, images_offset, images_count, platform;
++	int n, found = 0;
++	uint64_t addr = 0, text = 0;
++
++	if (cache_root[0] == '\0')
++		return "not_mapped";
++	if (pin->filetype != 6 /* MH_DYLIB */)
++		return "not_mapped";
++	n = cache_maps(maps, m, &why);
++	if (n == 0)
++		return why;
++	for (int i = 0; i < n; i++)
++		if (m[i].main_file && m[i].offset == 0 && m[i].end - m[i].start >= 0x1000)
++			hdr = &m[i];
++	if (hdr == NULL)
++		return "cache_header_not_mapped";
++	h = (const uint8_t*) (uintptr_t) hdr->start;
++	if (memcmp(h, "dyld_v1   arm64\0", 16) != 0)
++		return "cache_magic";
++	memcpy(&mapping_offset, h + 16, 4);
++	memcpy(&mapping_count, h + 20, 4);
++	memcpy(&platform, h + 0xd8, 4);
++	memcpy(&images_offset, h + 0x1c0, 4);
++	memcpy(&images_count, h + 0x1c4, 4);
++	if (platform != 7 /* PLATFORM_IOSSIMULATOR */)
++		return "cache_platform";
++	if (mapping_count == 0 || mapping_count > 64 || images_count == 0 || images_count > 100000
++			|| (uint64_t) mapping_offset + 32ull * mapping_count > hdr->end - hdr->start
++			|| (uint64_t) images_offset + 32ull * images_count > hdr->end - hdr->start)
++		return "cache_header_tables";
++	if (snprintf(install, sizeof(install), "/%s", pin->root_path + (strncmp(pin->root_path, "@prefix/", 8) == 0 ? 8 : 0))
++			>= (int) sizeof(install))
++		return "path_too_long";
++	for (uint32_t i = 0; i < images_count; i++)
++	{
++		const uint8_t* e = h + images_offset + 32ull * i;
++		uint64_t a;
++		uint32_t path_offset;
++		size_t want = strlen(install) + 1;
++
++		memcpy(&a, e, 8);
++		memcpy(&path_offset, e + 24, 4);
++		// image paths are in the main file's header region, which is mapped at offset 0
++		if ((uint64_t) path_offset + want > hdr->end - hdr->start)
++			continue;
++		if (memcmp(h + path_offset, install, want) == 0)
++		{
++			addr = a;
++			found++;
++		}
++	}
++	if (found == 0)
++		return "not_in_cache";
++	if (found != 1)
++		return "cached_more_than_once";
++	tm = cache_map_at(m, n, addr, 0x1000);
++	if (tm == NULL || !tm->executable)
++		return "cached_text_not_in_executable_cache_mapping";
++	{
++		const uint8_t* p = (const uint8_t*) (uintptr_t) addr;
++		uint32_t magic, cputype, filetype, ncmds, sizeofcmds, off = 32;
++		int uuid_ok = 0;
++
++		memcpy(&magic, p, 4);
++		memcpy(&cputype, p + 4, 4);
++		memcpy(&filetype, p + 12, 4);
++		memcpy(&ncmds, p + 16, 4);
++		memcpy(&sizeofcmds, p + 20, 4);
++		if (magic != 0xfeedfacf || cputype != 0x0100000c || filetype != pin->filetype || cache_map_at(m, n, addr, 32ull + sizeofcmds) != tm)
++			return "cached_header";
++		for (uint32_t i = 0; i < ncmds; i++)
++		{
++			uint32_t cmd, cmdsize;
++
++			if ((uint64_t) off + 8 > 32 + (uint64_t) sizeofcmds)
++				return "cached_header";
++			memcpy(&cmd, p + off, 4);
++			memcpy(&cmdsize, p + off + 4, 4);
++			if (cmdsize < 8 || (uint64_t) off + cmdsize > 32 + (uint64_t) sizeofcmds)
++				return "cached_header";
++			if (cmd == 0x1b /* LC_UUID */ && cmdsize == 24)
++				uuid_ok = memcmp(p + off + 8, pin->uuid, 16) == 0;
++			else if (cmd == 0x19 /* LC_SEGMENT_64 */ && cmdsize >= 72 && memcmp(p + off + 8, "__TEXT\0\0\0\0\0\0\0\0\0", 16) == 0)
++			{
++				uint64_t vmaddr, vmsize;
++
++				memcpy(&vmaddr, p + off + 24, 8);
++				memcpy(&vmsize, p + off + 32, 8);
++				if (vmaddr != addr)
++					return "cached_text_address";
++				text = vmsize;
++			}
++			off += cmdsize;
++		}
++		if (!uuid_ok)
++			return "cached_uuid";
++		if (text == 0 || cache_map_at(m, n, addr, text) != tm)
++			return "cached_text_extent";
++		if (!sites_match(p, text, image, sites, nsites))
++			return "cached_words";
++	}
++	*image_addr = addr;
++	*text_map = *tm;
++	return NULL;
++}
++
+ static int query(uint64_t addr, struct procmap_query* q)
+ {
+ 	memset(q, 0, sizeof(*q));
+@@ -419,6 +709,17 @@ static void note_split(void)
+ 		(void) !write(2, msg, sizeof(msg) - 1);
+ }
+ 
++// L4-0065: a cached site's mapping is the same when the kernel reports, at pc, a private
++// read-execute mapping of the same cache file in which pc is at the same file offset. The cache's
++// executable mapping is large and other code may change protections elsewhere in it, which splits
++// it; that does not change which file bytes are at pc.
++static int same_cached_mapping(const struct procmap_query* q, const struct tpidrro_bound_site* b, uint64_t pc, uint64_t file_pc)
++{
++	return pc >= q->vma_start && pc + 4 <= q->vma_end && q->vma_offset + (pc - q->vma_start) == file_pc
++		&& q->inode == b->inode && q->dev_major == b->dev_major && q->dev_minor == b->dev_minor
++		&& (q->vma_flags & (VMA_READABLE | VMA_WRITABLE | VMA_EXECUTABLE | VMA_SHARED)) == (VMA_READABLE | VMA_EXECUTABLE);
++}
++
+ // Whether the nwords pinned words end at pc in this process's memory. Read with process_vm_readv,
+ // which fails where a load would fault: another thread can remove the mapping at any time.
+ static int words_at(uint64_t pc, const uint32_t* pinned, int nwords)
+@@ -438,7 +739,8 @@ static int words_at(uint64_t pc, const uint32_t* pinned, int nwords)
+ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const struct tpidrro_pin_site* sites, int nsites)
+ {
+ 	struct tpidrro_bound_site staged[MAX_SITES];
+-	int staged_image[MAX_SITES], nstaged = 0, fd;
++	int staged_image[MAX_SITES], staged_cached[MAX_SITES] = { 0 }, nstaged = 0, fd;
++	uint64_t staged_file_pc[MAX_SITES] = { 0 };
+ 	uint8_t* maps;
+ 	size_t maps_size;
+ 
+@@ -456,6 +758,10 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 		fprintf(stderr, "darling: tpidrro-emulation not prebound: %s\n", runtime_root_problem);
+ 		return 0;
+ 	}
++	if (cache_root[0] != '\0')
++		fprintf(stderr, "darling: tpidrro-emulation shared-cache admitted dir=%s\n", cache_root);
++	else if (getenv("DYLD_SHARED_CACHE_DIR") != NULL)
++		fprintf(stderr, "darling: tpidrro-emulation shared-cache not admitted: %s\n", cache_root_problem);
+ 	fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+ 	maps = fd < 0 ? NULL : read_all(fd, &maps_size);
+ 	if (fd >= 0)
+@@ -479,10 +785,19 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 		struct procmap_query q;
+ 		int first = nstaged;
+ 		const char* why = authenticate(pin, i, sites, nsites, path, &st, &text_size);
++		struct cache_map cm;
++		uint64_t cached_addr = 0;
++		int cached = 0;
+ 
+ 		if (why == NULL)
+ 			why = find_mapping((const char*) maps, &st, &start, &end);
+-		if (why == NULL && (!macho_matches((const uint8_t*) start, end - start, pin, &mem_text_size)
++		// L4-0065: an authenticated image that is not mapped from its own file may be in the admitted cache
++		if (why != NULL && strcmp(why, "not_mapped") == 0)
++		{
++			why = find_cached((const char*) maps, pin, i, sites, nsites, &cached_addr, &cm);
++			cached = why == NULL;
++		}
++		if (why == NULL && !cached && (!macho_matches((const uint8_t*) start, end - start, pin, &mem_text_size)
+ 				|| mem_text_size != text_size
+ 				|| !sites_match((const uint8_t*) start, text_size < end - start ? text_size : end - start, i, sites, nsites)))
+ 			why = "mapped_header_or_words";
+@@ -493,6 +808,21 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 			if (sites[s].image != i)
+ 				continue;
+ 			b->site = s;
++			if (cached)
++			{
++				b->pc = cached_addr + sites[s].first + 4 * (uint64_t) (sites[s].nwords - 1);
++				b->image_base = cached_addr;
++				b->vma_start = cm.start;
++				b->vma_end = cm.end;
++				b->vma_offset = cm.offset;
++				b->inode = cm.inode;
++				b->dev_major = cm.dev_major;
++				b->dev_minor = cm.dev_minor;
++				staged_file_pc[nstaged] = cm.offset + (b->pc - cm.start);
++				staged_cached[nstaged] = 1;
++			}
++			else
++			{
+ 			b->pc = start + sites[s].first + 4 * (uint64_t) (sites[s].nwords - 1);
+ 			b->image_base = start;
+ 			b->vma_start = start;
+@@ -501,11 +831,13 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 			b->inode = (uint64_t) st.st_ino;
+ 			b->dev_major = major(st.st_dev);
+ 			b->dev_minor = minor(st.st_dev);
+-			if (b->pc + 4 > end)
++			staged_cached[nstaged] = 0;
++			}
++			if (b->pc + 4 > b->vma_end)
+ 				why = "site_outside_mapping";
+ 			else if (query(b->pc, &q) != 0)
+ 				why = "procmap_query";
+-			else if (!same_mapping(&q, b))
++			else if (cached ? !same_cached_mapping(&q, b, b->pc, staged_file_pc[nstaged]) : !same_mapping(&q, b))
+ 				why = "procmap_query_disagrees";
+ 			// as tpidrro_site_at reads them, which also binds process_vm_readv's lazy PLT slot
+ 			// here rather than in the signal handler
+@@ -521,6 +853,11 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 			continue;
+ 		}
+ 		hex(pin->sha256, 32, digest);
++		if (cached)
++			fprintf(stderr, "darling: tpidrro-emulation prebound-cached image=%s path=%s sha256=%s cache=%s address=0x%" PRIx64
++				" cache-mapping=0x%" PRIx64 "-0x%" PRIx64 " offset=0x%" PRIx64 " dev=%u:%u inode=%" PRIu64 "\n", pin->name, path, digest,
++				cache_root, cached_addr, cm.start, cm.end, cm.offset, cm.dev_major, cm.dev_minor, cm.inode);
++		else
+ 		fprintf(stderr, "darling: tpidrro-emulation prebound image=%s path=%s sha256=%s dev=%u:%u inode=%" PRIu64
+ 			" base=0x%" PRIx64 " vma=0x%" PRIx64 "-0x%" PRIx64 " offset=0x0 perms=r-xp\n", pin->name, path, digest,
+ 			major(st.st_dev), minor(st.st_dev), (uint64_t) st.st_ino, start, start, end);
+@@ -534,6 +871,8 @@ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages, const s
+ 	for (int s = 0; s < nstaged; s++)
+ 	{
+ 		bound_image[s] = staged_image[s];
++		bound_cached[s] = staged_cached[s];
++		bound_file_pc[s] = staged_file_pc[s];
+ 		bound_nwords[s] = sites[staged[s].site].nwords;
+ 		memcpy(bound_words[s], sites[staged[s].site].words, sizeof(bound_words[s]));
+ 	}
+@@ -569,6 +908,14 @@ int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out)
+ 	// a query that fails, whatever the reason, leaves nothing to compare: as if unmapped
+ 	if (query(pc, &q) != 0)
+ 		return revoke_binding(image, TPIDRRO_SITE_UNMAPPED);
++	// canon4.12 (lab 4 L4-0065): a cached site is the same file at the same file offset (the cache's large executable
++	// mapping may be split elsewhere); everything below is the on-disk-image path (D61 split, D63 re-protect wait)
++	if (bound_cached[i])
++	{
++		if (!same_cached_mapping(&q, &bound[i], pc, bound_file_pc[i]))
++			return revoke_binding(image, TPIDRRO_SITE_MAPPING_CHANGED);
++	}
++	else {
+ 	if (!same_mapping(&q, &bound[i]) && !same_file_at(&q, &bound[i], pc) && being_reprotected(&q, &bound[i], pc))
+ 	{
+ 		// lab 3 0201: wait (bounded: 50 ms) for the other thread to finish its protection change; nanosleep and the
+@@ -593,6 +940,7 @@ int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out)
+ 			return revoke_binding(image, TPIDRRO_SITE_MAPPING_CHANGED);
+ 		note_split();
+ 	}
++	}
+ 	// lab 3 0197: the faulting load itself must still be the pinned word. The words before it may have been rewritten since
+ 	// (a branch to an island in place of the mrs: TLS guard 0149); a thread that faults here has already run the genuine prefix,
+ 	// which libsystem_kernel's emulate() proves from the registers (base register = masked TPIDRRO_EL0 = 0, index = the key at
+diff --git a/src/startup/mldr/elfcalls/tpidrro.h b/src/startup/mldr/elfcalls/tpidrro.h
+index 114e2a8..5d390f9 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.h
++++ b/src/startup/mldr/elfcalls/tpidrro.h
+@@ -8,6 +8,9 @@
+ // Records the runtime root from DYLD_ROOT_PATH as mldr starts; called only with the emulation on
+ void tpidrro_set_runtime_root(const char* dyld_root_path, const char* prefix);
+ 
++// L4-0065: the simulator shared cache dyld_sim maps from DYLD_SHARED_CACHE_DIR; see tpidrro.c
++void tpidrro_set_shared_cache(const char* dir, const char* region);
++
+ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages,
+ 	const struct tpidrro_pin_site* sites, int nsites);
+ int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out);
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index 6bbf2d2..d922d5b 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -302,6 +302,8 @@ int main(int argc, char** argv, char** envp)
+ 	{
+ 		// arm-hello: where the pinned runtime images are authenticated from (elfcalls/tpidrro.c)
+ 		tpidrro_set_runtime_root(getenv("DYLD_ROOT_PATH"), vchroot_dir);
++		// L4-0065: and where an admitted simulator shared cache maps them from
++		tpidrro_set_shared_cache(getenv("DYLD_SHARED_CACHE_DIR"), getenv("DYLD_SHARED_REGION"));
+ 
+ 		if (mldr_load_results.dyld_main_thread != 0)
+ 			__darling_thread_establish_main((void*) mldr_load_results.dyld_main_thread);

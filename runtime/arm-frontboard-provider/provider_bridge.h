@@ -70,6 +70,9 @@ int cv_provider_bridge_load(void *);
  * Borrowed connection is an unactivated genuine BSServiceConnection. */
 int cv_provider_bridge_configure(void *, void *, const audit_token_t *);
 void cv_provider_bridge_close(void *);
+/* lab 2 C18: deliver an open-URL action to the hosted scene (FrontBoard's openApplication with a payload URL). */
+int cv_provider_bridge_open_url(void *, const char *);
+int cv_provider_bridge_send_actions(void *, void *);   /* lab 2 C51: (bridge, NSSet of scene actions) */
 /* Read-only HID binding of the bound host scene (host_scene.h). Borrowed
  * bridge, child and provider-owned workspace listener endpoint (may be NULL:
  * the canonical token is then reported unavailable). Requires the bridge's

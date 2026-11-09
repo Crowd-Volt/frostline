@@ -12,6 +12,9 @@ import uuid
 HERE = Path(__file__).resolve().parent
 
 
+# canon4.2: the owned screen (arm-display/screen_geometry.h): 402x874 at 1x; mode 0x1087800000da8192.
+SCREEN_W, SCREEN_H, SCREEN_MODE = 402, 874, 0x1087800000da8192
+
 class WireString(ctypes.Structure):
     _fields_ = [('bytes', ctypes.c_char_p), ('length', ctypes.c_size_t)]
 
@@ -57,11 +60,11 @@ class CADisplayInfo(unittest.TestCase):
         self.page = mmap.mmap(-1, mmap.PAGESIZE)
         self.page_view = (ctypes.c_ubyte * mmap.PAGESIZE).from_buffer(self.page)
         self.address = ctypes.addressof(self.page_view)
-        self.page[:8] = struct.pack('<Q', self.lib.mode(320, 640))
+        self.page[:8] = struct.pack('<Q', self.lib.mode(SCREEN_W, SCREEN_H))
         self.identity = (str(uuid.uuid4()) + '\0').encode()
         self.container = (str(uuid.uuid4()) + '\0').encode()
         self.product = b'Linux software framebuffer\0'
-        self.resource = Resource(320, 640, 1, 1, os.getpid(), self.address,
+        self.resource = Resource(SCREEN_W, SCREEN_H, 1, 1, os.getpid(), self.address,
                                  mmap.PAGESIZE, mmap.PAGESIZE,
                                  string(self.identity), string(self.container), string(self.product),
                                  (ctypes.c_ubyte * 8)(0, 0, 0, 0, 1, 0, 0, 0))
@@ -105,15 +108,15 @@ class CADisplayInfo(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<4I', data, fixed), (mmap.PAGESIZE, 0, 0, 1))
         actual_mode = struct.unpack_from('<Q', self.page)[0]
         self.assertEqual(struct.unpack_from('<QQ', data, fixed + 0x14), (actual_mode, actual_mode))
-        self.assertEqual(actual_mode & 0x3fff, 320)
-        self.assertEqual((actual_mode >> 14) & 0x3fff, 640)
+        self.assertEqual(actual_mode & 0x3fff, SCREEN_W)
+        self.assertEqual((actual_mode >> 14) & 0x3fff, SCREEN_H)
         self.assertEqual(((actual_mode >> 29) & 0x1ffffff) / 65536, 60)
-        self.assertEqual(actual_mode, 0x1087800000a00140)
-        self.assertEqual(struct.unpack_from('<4i', data, fixed + 0x30), (0, 0, 320, 640))
-        self.assertEqual(struct.unpack_from('<4i', data, fixed + 0x40), (0, 0, 320, 640))
+        self.assertEqual(actual_mode, SCREEN_MODE)
+        self.assertEqual(struct.unpack_from('<4i', data, fixed + 0x30), (0, 0, SCREEN_W, SCREEN_H))
+        self.assertEqual(struct.unpack_from('<4i', data, fixed + 0x40), (0, 0, SCREEN_W, SCREEN_H))
         self.assertEqual(struct.unpack_from('<III', data, fixed + 0x50), (0, 1, os.getpid()))
         self.assertEqual(struct.unpack_from('<4fI', data, fixed + 0x68), (1, 1, 1, 1, 1))
-        self.assertEqual(struct.unpack_from('<iiII', data, fixed + 0x84), (320, 640, 0, 0))
+        self.assertEqual(struct.unpack_from('<iiII', data, fixed + 0x84), (SCREEN_W, SCREEN_H, 0, 0))
         self.assertEqual(struct.unpack_from('<3d', data, fixed + 0x9c), (1 / 60,) * 3)
         self.assertEqual(struct.unpack_from('<Q', data, fixed + 0xcc)[0], 0)
         # Genuine client: wire +0x310 relative to its relocated base,

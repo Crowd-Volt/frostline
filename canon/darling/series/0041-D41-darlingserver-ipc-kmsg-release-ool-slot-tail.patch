@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 17:00:48 +0000
+Subject: [PATCH 041/110] D41: darlingserver ipc kmsg release ool slot tail
+
+What: duct-tape ipc_kmsg: an out-of-line descriptor consumes round_page(length) (16 KiB XNU pages) of ipc_kernel_copy_map and zero-fills the balance, but vm_map_copyin(src_destroy) removed only the host-page (4 KiB) rounded part; the zero-filled tail of each slot is now deallocated.
+
+Why: The tails stayed mapped and resident in darlingserver for good: about +300 MB/h of anonymous zero pages in hour-long sessions.
+
+Evidence: lab 3 verdict22: server PSS slope +309/+307 -> -0.2/-0.0 MB/h, server RSS at 60 min 318 -> 17-20 MB; canon4.7 c4.7-s1 darlingserver RSS +312 MB/h before it; canon4.7 soak 2
+Origin: lab 3 (ui-canon2 verdict22 handoff new-series/0162, sha256 4555d5cb; same changed lines as the WIP kmsg-fix.diff)
+Canon3-Id: D41
+Applied: applied with git apply
+---
+ .../duct-tape/xnu/osfmk/ipc/ipc_kmsg.c           | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+index 86b0998..726cfac 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+@@ -3476,6 +3476,22 @@ ipc_kmsg_copyin_ool_descriptor(
+ 			return NULL;
+ 		}
+ 		dsc->address = (void *)*copy;
++#ifdef __DARLING__
++		/*
++		 * Frostline 0162: this descriptor consumes round_page(length) bytes (XNU PAGE_SIZE, 16 KiB) of the
++		 * ipc_kernel_copy_map space and zero-filled the balance above, but duct-tape's vm_map_copyin(src_destroy)
++		 * removes only [*paddr, vm_map_round_page(*paddr + length)) at the map's host page size (4 KiB). The
++		 * zero-filled tail of each 16 KiB slot then stayed mapped and resident in darlingserver for good
++		 * (about +300 MB/h: one anonymous VMA of zero pages growing downward). Release that tail here.
++		 */
++		{
++			vm_map_offset_t used_end = vm_map_round_page(*paddr + length, VM_MAP_PAGE_MASK(ipc_kernel_copy_map));
++			vm_map_offset_t slot_end = *paddr + round_page(length);
++			if (slot_end > used_end) {
++				(void) vm_deallocate(ipc_kernel_copy_map, (vm_offset_t)used_end, (vm_size_t)(slot_end - used_end));
++			}
++		}
++#endif
+ 		*paddr += round_page(length);
+ 		*space_needed -= round_page(length);
+ 	} else {

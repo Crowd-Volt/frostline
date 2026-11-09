@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 23:54:43 +0000
+Subject: [PATCH 030/110] D30: xnu emulation stable kern boottime
+
+What: sysctl kern.boottime samples Linux CLOCK_REALTIME and CLOCK_BOOTTIME once at nanosecond resolution and returns that one boot timestamp (published atomically) on every query.
+
+Why: boottime was recomputed per query as realtime minus integer sysinfo.uptime with usec 0, so libc's CLOCK_MONOTONIC (boottime-based) jumped by up to about 1 s, backwards included; that corrupted timers and the host's frame scheduling.
+
+Evidence: lab 3 verdict17 (clock-regression-before/after.c: CLOCK_MONOTONIC stepped back by up to about 1 s); canon4.2 hosted render times (frostline-frame-timing) before/after
+Origin: lab 3 (ui-canon2 verdict17 handoff new-series/0134 sha256 3d7c0080)
+Canon3-Id: D30
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/helper/misc/sysctl_kern.c | 55 +++++++++++--------
+ 1 file changed, 31 insertions(+), 24 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+index c78cbc9..db9e75b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+@@ -134,32 +134,39 @@ sysctl_handler(handle_argmax)
+ 	return 0;
+ }
+ 
++/* A boot timestamp is stable for the process. Integer sysinfo.uptime is
++ * rounded independently of realtime.tv_sec; subtracting the two on every
++ * query made libc CLOCK_MONOTONIC jump by +/-1 second. Sample the real Linux
++ * realtime/boottime clocks once at nanosecond resolution and publish one
++ * winning estimate atomically. No thread waits on a Darwin lock or RPC. */
++static unsigned long long kern_boot_usec;
+ sysctl_handler(handle_boottime)
+ {
+-	// Fill in struct timeval { tv_sec, tv_usec }
+-	struct sysinfo info;
+-	struct bsd_timeval* tv;
+-
+-	if (__linux_sysinfo(&info) == -1)
+-		return -errno;
+-
+-	tv = (struct bsd_timeval*) old;
+-	if (tv != NULL)
+-	{
+-		if (*oldlen < sizeof(*tv))
+-			return -EINVAL;
+-		sys_gettimeofday(tv, NULL);
+-
+-		tv->tv_sec -= info.uptime;
+-
+-		// we don't want the microseconds to be constantly jumping around
+-		// (that actually causes an infinite loop in `_mach_boottime_usec` in libc)
+-		// but Linux doesn't give us microseconds, so just settle for 0
+-		tv->tv_usec = 0;
+-	}
+-	*oldlen = sizeof(*tv);
+-	
+-	return 0;
++    struct bsd_timeval *tv=(struct bsd_timeval *)old;
++    if(tv && *oldlen<sizeof(*tv))return -EINVAL;
++    if(tv) {
++        unsigned long long boot=__atomic_load_n(&kern_boot_usec,__ATOMIC_ACQUIRE);
++        if(!boot) {
++            struct {long sec,nsec;} real,up;
++            long rc=__linux_syscall(__NR_clock_gettime,0,&real,0,0,0,0);
++            if(rc<0)return errno_linux_to_bsd(rc);
++            /* 7 is Linux CLOCK_BOOTTIME, including suspended time. */
++            rc=__linux_syscall(__NR_clock_gettime,7,&up,0,0,0,0);
++            if(rc<0)return errno_linux_to_bsd(rc);
++            long sec=real.sec-up.sec,nsec=real.nsec-up.nsec;
++            if(nsec<0){sec--;nsec+=1000000000;}
++            if(sec<0)return -EIO;
++            unsigned long long candidate=(unsigned long long)sec*1000000ull+nsec/1000;
++            if(!candidate)return -EIO;
++            unsigned long long expected=0;
++            __atomic_compare_exchange_n(&kern_boot_usec,&expected,candidate,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
++            boot=__atomic_load_n(&kern_boot_usec,__ATOMIC_ACQUIRE);
++        }
++        tv->tv_sec=boot/1000000ull;
++        tv->tv_usec=boot%1000000ull;
++    }
++    *oldlen=sizeof(*tv);
++    return 0;
+ }
+ 
+ sysctl_handler(handle_ostype)

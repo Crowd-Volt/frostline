@@ -1,0 +1,39 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Server List",
+   "Usage Examples"
+  ],
+  "min_interactive": 2
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 29b on canon4.16 + L4-0123 (live)",
+  "why": "local settings: the server list (the default server listed) and the encryption settings; nothing is registered or sent",
+  "steps": [
+   {
+    "tap_text": "Server List",
+    "wait": 10,
+    "note": "the row's text (the cell has no ui-tree node of its own)"
+   },
+   {
+    "expect": "Add a Server",
+    "wait": 10
+   },
+   {
+    "expect": "api.day.app",
+    "contains": true,
+    "wait": 5
+   },
+   {
+    "screenshot": "servers"
+   }
+  ]
+ }
+}

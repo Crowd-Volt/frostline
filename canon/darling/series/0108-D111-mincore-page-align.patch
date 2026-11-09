@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 9 Nov 2026 00:20:08 +0000
+Subject: [PATCH 108/110] D111: mincore page align
+
+What: sys_mincore aligns the address down to the 4096-byte page and extends the length (XNU trunc_page/round_page), one vector byte per page.
+
+Why: Apple's SQLite fts3_tokenizer() validates pointers with mincore(ptr, 8, &v) and trapped on EINVAL for an unaligned address.
+
+Evidence: lab 2 turn 16 (assistantd via Contacts/SQLite, chain A intents.donations PASS)
+Origin: lab 2 C53 (turn 16)
+Canon3-Id: D111
+Applied: applied with git apply
+---
+ .../emulation/src/xnu_syscall/bsd/impl/mman/mman.c         | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
+index a94d018..4ef2486 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
+@@ -118,7 +118,12 @@ long sys_mincore(void* addr, unsigned long len, unsigned char* vec)
+ {
+ 	int ret;
+ 
+-	ret = LINUX_SYSCALL3(__NR_mincore, addr, len, vec);
++	// lab 2 C53: XNU's mincore() takes any address and reports the pages from trunc_page(addr) to round_page(addr + len);
++	// Linux refuses an address that is not page-aligned (EINVAL). Darling's page is 4096 bytes (hw.pagesize), as Linux's, so
++	// the same range and one vector byte per page follow from aligning here. MEASURED: libsqlite3's fts3_tokenizer() checks
++	// the tokenizer module's pointers with mincore(ptr, 8, &v) and traps (brk) on failure; assistantd died there.
++	unsigned long off = (unsigned long) addr & 4095UL;
++	ret = LINUX_SYSCALL3(__NR_mincore, (unsigned long) addr - off, len + off, vec);
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 

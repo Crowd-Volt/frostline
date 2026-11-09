@@ -1,0 +1,303 @@
+/* Frostline canon4.3: the iOS status bar through genuine UIKit (_UIStatusBar + _UIStatusBarData).
+ *
+ * Why it was missing (MEASURED, UIKitCore 23F77 disassembly): on iOS 13+ an app never draws its own status bar; the
+ * scene host does (SpringBoard's status-bar window over the app scene).
+ *   -[UIStatusBarManager createLocalStatusBar]           returns nil
+ *   -[UIApplication _shouldCreateStatusBarAtLaunch]      NO when the app links against iOS 13+ (dyld version check)
+ *   -[UIApplication _createStatusBarWithRequestedStyle:orientation:hidden:forWindowScene:]
+ *                                                       handleFailureInMethod for a non-SpringBoard, non-Apple bundle
+ * Frostline's scene host (the FrontBoard host in DisplayHost) has no SpringBoard, no SBStatusBarStateAggregator and
+ * no status-bar server, so nothing drew it.
+ *
+ * What this does: it plays SpringBoard's part with the same UIKit classes SpringBoard uses, inside the app process
+ * (the only process here that runs UIKit): one window at UIWindowLevelStatusBar on the app's window scene, with user
+ * interaction off (touches fall through to the app; the device's tap-to-scroll-top is not provided), holding a genuine
+ * _UIStatusBar with the visual provider UIKit chooses for the screen. Data: +[_UIStatusBarData staticDisplayData]
+ * (UIKit's own demo data: cellular 4 bars, wifi 3 bars, battery 100%) with the time entries replaced by the live local
+ * time (genuine NSDateFormatter, short time style), refreshed at each minute boundary. No pixels are painted outside
+ * UIKit/QuartzCore.
+ *
+ * Geometry inputs SpringBoard provides on a device and this module supplies: the island provider choice (MobileGestalt
+ * DeviceSupportsDynamicIsland), the island avoidance frame and, when UIKit has none, -[UIScreen _exclusionArea] (below).
+ *
+ * canon4.4 host data source: with LINUX_UI_OBSERVER_STATUS_BAR_DATA=<path> (runner --status-bar-host) the cellular,
+ * wifi and battery entries come from a JSON file the runner writes from the Linux host before launch (and anyone may
+ * rewrite during the run; it is re-read at every minute tick): {"cellular_bars": 0-4 or null (no modem: entry disabled),
+ * "wifi_bars": 0-3 or null (no link: disabled), "battery_percent": 0-100, "battery_state": 0 unplugged / 1 charging /
+ * 2 charged, "source": {...}}. The entries stay UIKit's own classes (copies of staticDisplayData's), set through their
+ * genuine setters (ABI-checked); without the file the demo values stay.
+ *
+ * Opt-in: LINUX_UI_OBSERVER_STATUS_BAR=1 (runner --status-bar). Optional LINUX_UI_OBSERVER_STATUS_BAR_PROVIDER=<class>
+ * forces a visual provider class. Log lines: "frostline-status-bar ..." (at most 96; one capped subview-frame dump after the first layout).
+ */
+#import <UIKit/UIKit.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <stdatomic.h>
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static _Atomic int fsb_logs;
+#define FSB_LOG(...) do { if (atomic_fetch_add(&fsb_logs, 1) < 96) { fprintf(stderr, "frostline-status-bar " __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+static UIWindow *fsb_window;
+static UIView *fsb_bar;
+static dispatch_source_t fsb_timer;
+static int fsb_attempts;
+
+static BOOL fsb_responds(id o, const char *sel) { return o && [o respondsToSelector:sel_registerName(sel)]; }
+
+static id fsb_string_entry(NSString *s) {
+    Class E = NSClassFromString(@"_UIStatusBarDataStringEntry");
+    if (!E || ![E respondsToSelector:sel_registerName("entryWithStringValue:")]) return nil;
+    return ((id (*)(id, SEL, id))objc_msgSend)(E, sel_registerName("entryWithStringValue:"), s);
+}
+
+/* The same formatting as +[_UIStatusBarData staticDisplayData]: long = short time style; short = AM/PM symbols empty. */
+static void fsb_set_time(id data) {
+    /* lab 2 glass phase K (P80): LINUX_UI_OBSERVER_STATUS_BAR_TIME=<text> (runner --status-bar-time) shows a fixed time,
+     * as `simctl status_bar override --time 9:41` does on the Mac simulator (the comparison ground truth). */
+    const char *fixed = getenv("LINUX_UI_OBSERVER_STATUS_BAR_TIME");
+    if (fixed && *fixed) {
+        id fe = fsb_string_entry(@(fixed));
+        if (fe && fsb_responds(data, "setTimeEntry:")) ((void (*)(id, SEL, id))objc_msgSend)(data, sel_registerName("setTimeEntry:"), fe);
+        if (fe && fsb_responds(data, "setShortTimeEntry:")) ((void (*)(id, SEL, id))objc_msgSend)(data, sel_registerName("setShortTimeEntry:"), fe);
+        return;
+    }
+    NSDate *now = [NSDate date];
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = [NSLocale currentLocale]; f.dateStyle = NSDateFormatterNoStyle; f.timeStyle = NSDateFormatterShortStyle;
+    NSString *t = [f stringFromDate:now];
+    f.AMSymbol = @""; f.PMSymbol = @"";
+    NSString *s = [[f stringFromDate:now] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    id te = fsb_string_entry(t), se = fsb_string_entry(s);
+    if (te && fsb_responds(data, "setTimeEntry:")) ((void (*)(id, SEL, id))objc_msgSend)(data, sel_registerName("setTimeEntry:"), te);
+    if (se && fsb_responds(data, "setShortTimeEntry:")) ((void (*)(id, SEL, id))objc_msgSend)(data, sel_registerName("setShortTimeEntry:"), se);
+}
+
+static BOOL fsb_typed(id o, const char *sel, const char *enc) {
+    Method m = o ? class_getInstanceMethod(object_getClass(o), sel_registerName(sel)) : NULL;
+    return m && !strcmp(method_getTypeEncoding(m), enc);
+}
+static void fsb_set_int(id e, const char *sel, NSInteger v) {
+    if (fsb_typed(e, sel, "v24@0:8q16")) ((void (*)(id, SEL, NSInteger))objc_msgSend)(e, sel_registerName(sel), v);
+}
+static void fsb_set_bool(id e, const char *sel, BOOL v) {
+    if (fsb_typed(e, sel, "v20@0:8B16")) ((void (*)(id, SEL, BOOL))objc_msgSend)(e, sel_registerName(sel), v);
+}
+static id fsb_static_data;
+static NSString *fsb_host_seen;
+/* canon4.4: the host status-bar data source (see the header). Returns YES when entries were applied. */
+static BOOL fsb_apply_host(id data) {
+    const char *path = getenv("LINUX_UI_OBSERVER_STATUS_BAR_DATA");
+    if (!path || !*path || !fsb_static_data) return NO;
+    NSData *raw = [NSData dataWithContentsOfFile:@(path)];
+    NSDictionary *j = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
+    if (![j isKindOfClass:NSDictionary.class]) { FSB_LOG("host data unreadable path=%s", path); return NO; }
+    id (*get)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+    void (*put)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
+    id cell = [get(fsb_static_data, sel_registerName("cellularEntry")) copy];
+    id wifi = [get(fsb_static_data, sel_registerName("wifiEntry")) copy];
+    id batt = [get(fsb_static_data, sel_registerName("mainBatteryEntry")) copy];
+    if (!cell || !wifi || !batt) { FSB_LOG("host data refused: no static entries"); return NO; }
+    NSNumber *cb = [j[@"cellular_bars"] isKindOfClass:NSNumber.class] ? j[@"cellular_bars"] : nil;
+    NSNumber *wb = [j[@"wifi_bars"] isKindOfClass:NSNumber.class] ? j[@"wifi_bars"] : nil;
+    NSNumber *bp = [j[@"battery_percent"] isKindOfClass:NSNumber.class] ? j[@"battery_percent"] : nil;
+    NSNumber *bs = [j[@"battery_state"] isKindOfClass:NSNumber.class] ? j[@"battery_state"] : nil;
+    fsb_set_bool(cell, "setEnabled:", cb != nil);
+    if (cb) { NSInteger v = MAX(0, MIN(4, cb.integerValue)); fsb_set_int(cell, "setRawValue:", v); fsb_set_int(cell, "setDisplayValue:", v); }
+    fsb_set_bool(wifi, "setEnabled:", wb != nil);
+    if (wb) { NSInteger v = MAX(0, MIN(3, wb.integerValue)); fsb_set_int(wifi, "setRawValue:", v); fsb_set_int(wifi, "setDisplayValue:", v); }
+    if (bp) {
+        NSInteger v = MAX(0, MIN(100, bp.integerValue));
+        fsb_set_int(batt, "setCapacity:", v);
+        if (fsb_typed(batt, "setDetailString:", "v24@0:8@16")) put(batt, sel_registerName("setDetailString:"), [NSString stringWithFormat:@"%ld%%", (long)v]);
+    }
+    if (bs) fsb_set_int(batt, "setState:", MAX(0, MIN(2, bs.integerValue)));
+    put(data, sel_registerName("setCellularEntry:"), cell);
+    put(data, sel_registerName("setWifiEntry:"), wifi);
+    put(data, sel_registerName("setMainBatteryEntry:"), batt);
+    NSString *seen = [NSString stringWithFormat:@"cellular=%@ wifi=%@ battery=%@ state=%@", cb ?: @"off", wb ?: @"off", bp ?: @"-", bs ?: @"-"];
+    if (![seen isEqualToString:fsb_host_seen]) {
+        fsb_host_seen = seen;
+        FSB_LOG("host data %s source=%s", seen.UTF8String,
+                [[[j[@"source"] description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String] ?: "-");
+    }
+    return YES;
+}
+
+static void fsb_push_time(void) {
+    if (!fsb_bar) return;
+    Class D = NSClassFromString(@"_UIStatusBarData");
+    id d = [D new];
+    fsb_set_time(d);
+    fsb_apply_host(d);
+    ((void (*)(id, SEL, id))objc_msgSend)(fsb_bar, sel_registerName("updateWithData:"), d);
+}
+
+static void fsb_arm_clock(void) {
+    fsb_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    double now = [[NSDate date] timeIntervalSince1970];
+    double first = 60.0 - fmod(now, 60.0) + 0.05;
+    dispatch_source_set_timer(fsb_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(first * NSEC_PER_SEC)), 60 * NSEC_PER_SEC, NSEC_PER_SEC / 4);
+    dispatch_source_set_event_handler(fsb_timer, ^{ fsb_push_time(); });
+    dispatch_resume(fsb_timer);
+}
+
+static UIWindowScene *fsb_scene(void) {
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (![s isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (s.activationState != UISceneActivationStateForegroundActive) continue;
+        for (UIWindow *w in ws.windows) if (!w.hidden && w.bounds.size.width > 0 && w.rootViewController) return ws;
+    }
+    return nil;
+}
+
+/* Light (white) glyphs on a dark app, as on the device; the app's own status-bar style wins when it is explicit. */
+static NSInteger fsb_style(UIWindowScene *ws) {
+    NSInteger st = ws.statusBarManager ? (NSInteger)ws.statusBarManager.statusBarStyle : 0;
+    if (st == UIStatusBarStyleLightContent || st == UIStatusBarStyleDarkContent) return st;
+    return ws.traitCollection.userInterfaceStyle == UIUserInterfaceStyleLight ? UIStatusBarStyleDarkContent : UIStatusBarStyleLightContent;
+}
+
+/* -[UIScreen _exclusionArea] (the sensor housing / Dynamic Island shape) comes from the app's display-info provider.
+ * MEASURED c4.3-d3/d4: nil on the owned screen (artworkSubtype 0) even when the host's UIS initialization display context
+ * carries it (the screen's provider is UIKit's null provider here), so the island status bar laid every region out
+ * around a zero rect. When UIKit has no exclusion area and the device identity says Dynamic Island, this answers with the
+ * genuine UISDisplaySingleRectShape of the iPhone 17 island (x 138.33, y 14.0, 125.34 x 36.67 pt; MEASURED, Mac sim
+ * iPhone 17 @3x capture). Every other screen query is untouched. */
+static IMP fsb_exclusion_orig;
+static id fsb_island;
+static id fsb_exclusion(id self, SEL cmd) {
+    id v = fsb_exclusion_orig ? ((id (*)(id, SEL))fsb_exclusion_orig)(self, cmd) : nil;
+    return v ?: fsb_island;
+}
+static BOOL fsb_answer_exclusion(void) {
+    Class S = NSClassFromString(@"UISDisplaySingleRectShape");
+    Method init = S ? class_getInstanceMethod(S, sel_registerName("initWithRect:")) : NULL;
+    Method m = class_getInstanceMethod(UIScreen.class, sel_registerName("_exclusionArea"));
+    if (!init || !m || strcmp(method_getTypeEncoding(init), "@48@0:8{CGRect={CGPoint=dd}{CGSize=dd}}16") || strcmp(method_getTypeEncoding(m), "@16@0:8")) {
+        FSB_LOG("exclusion-area answer refused: ABI differs");
+        return NO;
+    }
+    fsb_island = ((id (*)(id, SEL, CGRect))objc_msgSend)([S alloc], sel_registerName("initWithRect:"), CGRectMake(138.33, 14.0, 125.34, 36.67));
+    fsb_exclusion_orig = method_setImplementation(m, (IMP)fsb_exclusion);
+    return YES;
+}
+
+/* One capped dump of the bar's view tree (class, frame in window points, hidden/alpha) after the first layout. */
+static int fsb_dumped;
+static void fsb_dump(UIView *v, UIView *root, int depth) {
+    if (fsb_dumped >= 40 || depth > 6) return;
+    CGRect r = [v convertRect:v.bounds toView:root];
+    fsb_dumped++;
+    FSB_LOG("tree %*s%s %.1f,%.1f %.1fx%.1f hidden=%d alpha=%.2f", depth * 2, "", class_getName(v.class),
+            r.origin.x, r.origin.y, r.size.width, r.size.height, v.hidden, v.alpha);
+    for (UIView *c in v.subviews) fsb_dump(c, root, depth + 1);
+}
+
+static BOOL fsb_install(void) {
+    UIWindowScene *ws = fsb_scene();
+    if (!ws) return NO;
+    Class SB = NSClassFromString(@"_UIStatusBar"), D = NSClassFromString(@"_UIStatusBarData");
+    if (!SB || !D || ![SB instancesRespondToSelector:sel_registerName("initWithStyle:")] ||
+        ![SB instancesRespondToSelector:sel_registerName("updateWithData:")] ||
+        ![D respondsToSelector:sel_registerName("staticDisplayData")]) {
+        FSB_LOG("refused: _UIStatusBar/_UIStatusBarData API differs");
+        return YES;
+    }
+    NSInteger style = fsb_style(ws);
+    UIView *bar = ((id (*)(id, SEL, NSInteger))objc_msgSend)([SB alloc], sel_registerName("initWithStyle:"), style);
+    if (!bar) { FSB_LOG("refused: initWithStyle: returned nil"); return YES; }
+    /* _UIStatusBar prepares its visual provider lazily from its bounds: size it before anything touches the provider
+     * (c4.3-1: the provider prepared at zero bounds laid every item out around y 0, x 201). */
+    CGFloat width = ws.screen.bounds.size.width;
+    double top = ws.windows.firstObject.safeAreaInsets.top;
+    bar.frame = CGRectMake(0, 0, width, top > 0 ? top : 54);
+    /* UIKit picks the visual provider from the screen's shape (island/corner geometry), which the owned 1x screen does not
+     * carry: it chose _UIStatusBarVisualProvider_LegacyPhone (20 pt, carrier name, centred time; MEASURED c4.3-e1).
+     * The device identity does (P39: MobileGestalt DeviceSupportsDynamicIsland = 1), so the island phone provider is used,
+     * as SpringBoard on an iPhone 17 does. LINUX_UI_OBSERVER_STATUS_BAR_PROVIDER overrides. */
+    const char *forced = getenv("LINUX_UI_OBSERVER_STATUS_BAR_PROVIDER");
+    NSString *providerName = forced && *forced ? @(forced) : nil;
+    if (!providerName) {
+        BOOL (*mg)(CFStringRef) = (BOOL (*)(CFStringRef))dlsym(RTLD_DEFAULT, "MGGetBoolAnswer");
+        BOOL island = mg ? mg(CFSTR("DeviceSupportsDynamicIsland")) : NO;
+        if (island && NSClassFromString(@"_UIStatusBarVisualProvider_DynamicSplit")) providerName = @"_UIStatusBarVisualProvider_DynamicSplit";
+        FSB_LOG("MobileGestalt DeviceSupportsDynamicIsland=%d (MGGetBoolAnswer %s)", island, mg ? "found" : "missing");
+    }
+    if (providerName && [providerName hasPrefix:@"_UIStatusBarVisualProvider_DynamicSplit"]) {
+        id ex = fsb_responds(ws.screen, "_exclusionArea") ? ((id (*)(id, SEL))objc_msgSend)(ws.screen, sel_registerName("_exclusionArea")) : nil;
+        if (!ex) FSB_LOG("screen _exclusionArea nil; answered=%d", fsb_answer_exclusion());
+    }
+    if (providerName && fsb_responds(bar, "_setVisualProviderClassName:"))
+        ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("_setVisualProviderClassName:"), providerName);
+    if (fsb_responds(bar, "setTargetScreen:")) ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("setTargetScreen:"), ws.screen);
+    if (fsb_responds(bar, "setOrientation:")) ((void (*)(id, SEL, NSInteger))objc_msgSend)(bar, sel_registerName("setOrientation:"), UIInterfaceOrientationPortrait);
+    /* The island split lays its leading/trailing regions out around an avoidance frame, which SpringBoard sets to the
+     * Dynamic Island's rect (zero here: items clipped at y 0 around x 201, MEASURED c4.3-1). iPhone 17 island at 402 pt:
+     * x 138.3..263.7, y 14.0..50.7 (MEASURED, Mac sim iPhone 17 01-home-top@3x.png black pill / 3). */
+    BOOL island_provider = providerName && [providerName hasPrefix:@"_UIStatusBarVisualProvider_DynamicSplit"];
+    if (island_provider && fsb_responds(bar, "setAvoidanceFrame:"))
+        ((void (*)(id, SEL, CGRect))objc_msgSend)(bar, sel_registerName("setAvoidanceFrame:"), CGRectMake(138.33, 14.0, 125.34, 36.67));
+    if (style == UIStatusBarStyleLightContent && fsb_responds(bar, "setForegroundColor:"))
+        ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("setForegroundColor:"), UIColor.whiteColor);
+    Class providerClass = providerName ? NSClassFromString(providerName) : Nil;
+    double h = 0;
+    if (providerClass && [providerClass respondsToSelector:sel_registerName("height")])
+        h = ((double (*)(id, SEL))objc_msgSend)(providerClass, sel_registerName("height"));
+    if (!(h > 0 && h < 120)) h = top > 0 ? top : 54;
+    bar.frame = CGRectMake(0, 0, width, h);
+
+    UIWindow *w = [[UIWindow alloc] initWithWindowScene:ws];
+    w.frame = CGRectMake(0, 0, width, h);
+    w.windowLevel = UIWindowLevelStatusBar;
+    w.userInteractionEnabled = NO;
+    w.backgroundColor = UIColor.clearColor;
+    w.opaque = NO;
+    bar.userInteractionEnabled = NO;
+    [w addSubview:bar];
+    w.hidden = NO;   /* ordered front, never made key */
+
+    id data = [((id (*)(id, SEL))objc_msgSend)(D, sel_registerName("staticDisplayData")) copy];
+    fsb_static_data = [data copy];
+    fsb_set_time(data);
+    BOOL host = fsb_apply_host(data);
+    FSB_LOG("data source=%s", host ? "host" : "staticDisplayData");
+    ((void (*)(id, SEL, id))objc_msgSend)(bar, sel_registerName("updateWithData:"), data);
+    [bar setNeedsLayout]; [bar layoutIfNeeded];
+    id provider = fsb_responds(bar, "visualProvider") ? ((id (*)(id, SEL))objc_msgSend)(bar, sel_registerName("visualProvider")) : nil;
+    fsb_window = w; fsb_bar = bar;
+    fsb_arm_clock();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        UIView *root = fsb_window;
+        if (root) { [root layoutIfNeeded]; fsb_dump(fsb_bar, root, 0); }   /* one capped layout record (<= 40 lines) */
+    });
+    double corner = fsb_responds(ws.screen, "_displayCornerRadius") ? ((double (*)(id, SEL))objc_msgSend)(ws.screen, sel_registerName("_displayCornerRadius")) : -1;
+    FSB_LOG("screen _displayCornerRadius=%.1f avoidance=%d", corner, island_provider);
+    FSB_LOG("installed provider=%s height=%.1f width=%.1f style=%ld scene_safe_top=%.1f window_level=%.0f key=%d entries=%s",
+            provider ? class_getName([provider class]) : "(none)", h, width, (long)style, top, (double)w.windowLevel,
+            w.isKeyWindow, [[[data description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] substringToIndex:MIN((NSUInteger)240, [[data description] length])].UTF8String);
+    return YES;
+}
+
+static void fsb_try(void) {
+    if (fsb_window) return;
+    @try {
+        if (fsb_install()) return;
+    } @catch (NSException *x) {
+        FSB_LOG("refused: exception %s", x.reason.UTF8String ?: "?");
+        return;
+    }
+    if (++fsb_attempts < 600) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2), dispatch_get_main_queue(), ^{ fsb_try(); });
+    else FSB_LOG("refused: no active window scene after %d attempts", fsb_attempts);
+}
+
+__attribute__((constructor)) static void frostline_status_bar_install(void) {
+    const char *on = getenv("LINUX_UI_OBSERVER_STATUS_BAR");
+    if (!on || strcmp(on, "1")) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ fsb_try(); });
+}

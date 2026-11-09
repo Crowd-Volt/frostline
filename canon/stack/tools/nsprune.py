@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""lab 4 L4-0095: launch namespace cleanup (dn-XXXXXXXX under the output root, and arm-dnssd/task7-dn-XXXXXXXX).
+
+Every launch (runner/run.sh) creates R/dn-XXXXXXXX/p (the app prefix, usually a tmpfs mount) and R/arm-dnssd/task7-<ns>
+(its relocated DNS-SD build). Before L4-0095 nothing removed them: run.sh's EXIT trap only unmounted, so each launch left
+one namespace and one build directory behind (MEASURED lab 4: 2,027 namespaces; each is a guest-writable root that every
+protection check visits).
+
+  nsprune.py own NS [BUILD_OUT]   run.sh's EXIT trap: remove this launch's namespace and build output
+  nsprune.py stale                frostline up (LAUNCH.lock held): remove namespaces left by runs that died or were
+                                  killed before their trap ran
+
+A namespace is removed only when ALL hold (otherwise it is kept and counted):
+  - its name is dn-[0-9a-f]{8} (task7-dn-[0-9a-f]{8}) directly under the root, it is a directory, not a symlink, and is
+    owned by the caller's uid;
+  - no mount point is at or below it (/proc/self/mountinfo): a mounted view or tmpfs is never walked;
+  - no process has an argv token equal to it or under it (killrun.py's ownership rule), or a cwd/root under it;
+  - stale only: it and its p/ were last modified at least FROSTLINE_NS_PRUNE_MIN_AGE_S ago (default 1800), so a
+    namespace another tool has just created and not yet started anything in is never taken;
+  - stale only: it is not the prefix namespace of a frostline session whose supervisor is alive (passed with --keep).
+Removal never crosses into another file system (lstat st_dev checked per entry). FROSTLINE_NS_PRUNE=off disables both.
+stale stops starting new removals after FROSTLINE_NS_PRUNE_BUDGET_S (default 20 s), so a launch never waits on a large backlog
+(MEASURED lab 4: the first prune of 2,097 namespaces, 342 of them full ~250 MB disk prefixes, took longer than 10 min); the rest
+is taken by later launches.
+Output: one JSON line."""
+import json, os, re, stat, sys, time
+
+R = os.environ.get('FROSTLINE_STATE', '/run/ios-linux-lab-1000').rstrip('/')   # canon4.12 r18: installed boxes (lab 4 hard-coded the main lab)
+NS = re.compile(r'dn-[0-9a-f]{8}')
+TASK7 = re.compile(r'task7-(dn-[0-9a-f]{8})')
+
+
+def mounts():
+    out = []
+    with open('/proc/self/mountinfo') as f:
+        for line in f:
+            p = line.split()[4]
+            out.append(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), p))
+    return out
+
+
+def users():
+    """paths in use: every argv token, cwd and root of every process we can see"""
+    tokens, places = [], []
+    for p in os.listdir('/proc'):
+        if not p.isdigit() or int(p) == os.getpid():
+            continue
+        try:
+            tokens += [a.decode(errors='replace') for a in open('/proc/%s/cmdline' % p, 'rb').read().split(b'\0') if a]
+        except OSError:
+            continue
+        for link in ('cwd', 'root'):
+            try:
+                places.append(os.readlink('/proc/%s/%s' % (p, link)))
+            except OSError:
+                pass
+    return tokens, places
+
+
+def under(path, root):
+    return path == root or path.startswith(root + '/')
+
+
+def busy(root, mnt, tokens, places):
+    if any(under(m, root) for m in mnt):
+        return 'mounted'
+    if any(under(t, root) for t in tokens):
+        return 'process-argv'
+    if any(under(p, root) for p in places if p != '/'):
+        return 'process-cwd'
+    return None
+
+
+def remove(root):
+    """rmtree that never leaves root's file system and never follows symlinks; returns entries it could not remove"""
+    dev = os.lstat(root).st_dev
+    failed = 0
+    for dp, dns, fns in os.walk(root, topdown=False):
+        for n in fns + dns:
+            q = os.path.join(dp, n)
+            try:
+                st = os.lstat(q)
+                if st.st_dev != dev:
+                    failed += 1
+                    continue
+                (os.rmdir if stat.S_ISDIR(st.st_mode) else os.unlink)(q)
+            except FileNotFoundError:   # removed meanwhile (another prune)
+                pass
+            except OSError:
+                failed += 1
+    try:
+        os.rmdir(root)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        failed += 1
+    return failed
+
+
+def owned_dir(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+
+
+def age(path):
+    ages = []
+    for q in (path, os.path.join(path, 'p')):
+        try:
+            ages.append(time.time() - os.lstat(q).st_mtime)
+        except OSError:
+            pass
+    return min(ages) if ages else 0
+
+
+def main(argv):
+    out = {'mode': argv[0] if argv else None, 'removed': 0, 'kept': {}, 'failed_entries': 0}
+    if os.environ.get('FROSTLINE_NS_PRUNE') == 'off':
+        out['disabled'] = True
+        print(json.dumps(out)); return 0
+    t0 = time.monotonic()
+    mnt = mounts(); tokens, places = users()
+
+    def take(path, stale_age=None):
+        reason = None
+        if not owned_dir(path):
+            reason = 'not-owned-dir'
+        elif stale_age is not None and age(path) < stale_age:
+            reason = 'recent'
+        else:
+            reason = busy(path, mnt, tokens, places)
+        if reason:
+            out['kept'][reason] = out['kept'].get(reason, 0) + 1
+            return False
+        out['failed_entries'] += remove(path)
+        out['removed'] += 1
+        return True
+
+    if argv[:1] == ['own'] and len(argv) in (2, 3):
+        ns = argv[1].rstrip('/')
+        assert os.path.dirname(ns) == R and NS.fullmatch(os.path.basename(ns)), 'own: not a launch namespace'
+        take(ns)
+        if len(argv) == 3:
+            b = argv[2].rstrip('/')
+            assert os.path.dirname(b) == R + '/arm-dnssd' and TASK7.fullmatch(os.path.basename(b)) \
+                and TASK7.fullmatch(os.path.basename(b)).group(1) == os.path.basename(ns), 'own: not this launch build output'
+            take(b)
+    elif argv[:1] == ['stale']:
+        keep = set(a.rstrip('/') for a in argv[1:] if a.startswith(R + '/'))
+        min_age = float(os.environ.get('FROSTLINE_NS_PRUNE_MIN_AGE_S', '1800'))
+        names = sorted(n for n in os.listdir(R) if NS.fullmatch(n))
+        out['before'] = len(names)
+        budget = time.monotonic() + float(os.environ.get('FROSTLINE_NS_PRUNE_BUDGET_S', '20'))
+        for n in names:
+            if time.monotonic() > budget:
+                out['budget_left'] = out.get('budget_left', 0) + 1
+                continue
+            p = os.path.join(R, n)
+            if p in keep:
+                out['kept']['session'] = out['kept'].get('session', 0) + 1
+                continue
+            take(p, min_age)
+        d = os.path.join(R, 'arm-dnssd')
+        builds = sorted(n for n in (os.listdir(d) if os.path.isdir(d) else []) if TASK7.fullmatch(n))
+        out['builds_before'] = len(builds)
+        removed_ns = out['removed']
+        for n in builds:
+            if time.monotonic() > budget:
+                out['budget_left'] = out.get('budget_left', 0) + 1
+                continue
+            ns = os.path.join(R, TASK7.fullmatch(n).group(1))
+            if ns in keep or os.path.lexists(ns):   # its namespace is kept (busy, recent or a session): keep the build too
+                out['kept']['build-of-kept'] = out['kept'].get('build-of-kept', 0) + 1
+                continue
+            take(os.path.join(d, n), min_age)
+        out['builds_removed'] = out['removed'] - removed_ns
+        out['removed'] = removed_ns
+        out['after'] = len([n for n in os.listdir(R) if NS.fullmatch(n)])
+    else:
+        print('usage: nsprune.py own NS [BUILD_OUT] | stale [KEEP...]', file=sys.stderr); return 2
+    out['seconds'] = round(time.monotonic() - t0, 3)
+    print(json.dumps(out, sort_keys=True))
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main(sys.argv[1:]))

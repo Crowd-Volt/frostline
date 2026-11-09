@@ -1,0 +1,221 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 23:25:56 +0000
+Subject: [PATCH 077/110] D77: getattrlist volume group and dir mountstatus
+
+What: getattrlist packs the xnu volume group (VOLUME_SUPPORTED was 0) and ATTR_DIR_MOUNTSTATUS; a volume request without ATTR_VOL_INFO is EINVAL.
+
+Why: CoreServices volume queries saw no volume attributes.
+
+Evidence: lab 2 REPORT turn 5 (a private note)
+Origin: lab 2 canon-port C12
+Canon3-Id: D77
+Applied: applied with git apply
+---
+ .../bsd/helper/xattr/getattrlist_generic.c    | 124 +++++++++++++++++-
+ 1 file changed, 120 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+index cfd7fc7..9b35022 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+@@ -25,6 +25,10 @@
+ #define DIR_SUPPORTED (ATTR_DIR_ENTRYCOUNT)
+ #define FILE_SUPPORTED (ATTR_FILE_LINKCOUNT | ATTR_FILE_RSRCLENGTH)
+ #define FORK_SUPPORTED 0
++/* lab 2 C12: the volume group (see "volume" below) */
++int vchroot_mount_for_host_path(const char* host_path, char* mnton, unsigned long onsz, char* mntfrom, unsigned long fromsz,
++	char* fstype, unsigned long typesz);   /* lab 2 C11, linux_premigration/vchroot_userspace.c */
++void statfs_fstypename_linux_to_bsd(char *name, unsigned long size); /* 0176, conversion/stat/common.c */
+ 
+ #define ATTR_CMN_FNDRINFO 0x4000
+ #define ATTR_CMN_OBJTYPE 0x00000008
+@@ -49,6 +53,7 @@ extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
+ extern void *memset(void *s, int c, __SIZE_TYPE__ n);
+ extern char *strcpy(char *dest, const char *src);
+ extern __SIZE_TYPE__ strlen(const char *s);
++extern int strcmp(const char *a, const char *b);
+ 
+ struct attrreference_compat {
+ 	int32_t attr_dataoffset;
+@@ -160,8 +165,19 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 		const int legacy = !returned && !pack_inval;  /* old Darling contract: both groups packed from stat, unsupported = EINVAL */
+ 		const uint32_t file_mask = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x200 | 0x400 | 0x1000 | 0x2000;
+ 		const uint32_t sup_dir = (is_dir || legacy) ? 0x3fu : 0, sup_file = (!is_dir || legacy) ? file_mask : 0;
+-		if (legacy && ((req_cmn & ~sup_cmn) || req_vol || req_fork || (req_file & ~sup_file)))
++		/* lab 2 C12: XNU's volume attributes (vfs_attrlist.c getvolattrlist) from the Linux statfs of the object's file system
++		 * and the guest's name for its mount (C11). Without them CoreFoundation had no volume properties at all, so
++		 * LaunchServices' container for every bundle failed with kLSDataUnavailableErr (-10813, MEASURED lab 2 fp10:
++		 * [FSNode getResourceValue:] on the volume root after getattrlist vol=INFO|NAME|CAPABILITIES|UUID|ATTRIBUTES).
++		 * A volume request must carry ATTR_VOL_INFO (EINVAL otherwise, as XNU). */
++		const uint32_t sup_vol = 0x80000000u | 0x40000000u | 0x20000000u | 0x10000000u | 0x800000u | 0x400000u | 0x200000u |
++			0x100000u | 0x80000u | 0x40000u | 0x20000u | 0x10000u | 0x8000u | 0x4000u | 0x2000u | 0x1000u | 0x800u | 0x400u |
++			0x200u | 0x100u | 0x80u | 0x40u | 0x20u | 0x10u | 0x8u | 0x4u | 0x2u | 0x1u;
++		if (req_vol && !(req_vol & 0x80000000u))
+ 			return -EINVAL;
++		if (legacy && ((req_cmn & ~sup_cmn) || (req_vol & ~sup_vol) || req_fork || (req_file & ~sup_file)))
++			return -EINVAL;
++		const uint32_t got_vol = req_vol & sup_vol & ~0x80000000u;
+ 		const uint32_t got_cmn = req_cmn & sup_cmn, got_dir = req_dir & sup_dir, got_file = req_file & sup_file;
+ 		/* sizes in packing order */
+ 		static const struct { uint32_t bit; uint8_t size; uint8_t ref; } cmn_tab[] = {
+@@ -170,6 +186,10 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			{0x4000, 32, 0}, {0x8000, 4, 0}, {0x10000, 4, 0}, {0x20000, 4, 0}, {0x40000, 4, 0}, {0x80000, 4, 0}, {0x100000, 4, 0},
+ 			{0x200000, 4, 0}, {0x400000, 8, 1}, {0x800000, 16, 0}, {0x1000000, 16, 0}, {0x2000000, 8, 0}, {0x4000000, 8, 0},
+ 			{0x8000000, 8, 1}, {0x10000000, 16, 0}, {0x20000000, 4, 0}, {0x40000000, 4, 0}};
++		static const struct { uint32_t bit; uint8_t size; } vol_tab[] = {{0x1, 4}, {0x2, 4}, {0x4, 8}, {0x8, 8}, {0x10, 8}, {0x20, 8},
++			{0x40, 8}, {0x80, 4}, {0x100, 4}, {0x200, 4}, {0x400, 4}, {0x800, 4}, {0x1000, 8}, {0x2000, 8}, {0x4000, 4}, {0x8000, 8},
++			{0x10000, 8}, {0x20000, 32}, {0x40000, 16}, {0x80000, 4}, {0x100000, 8}, {0x200000, 4}, {0x400000, 4}, {0x800000, 8},
++			{0x10000000, 8}, {0x20000000, 8}, {0x40000000, 40}};
+ 		static const struct { uint32_t bit; uint8_t size; } dir_tab[] = {{0x1, 4}, {0x2, 4}, {0x4, 4}, {0x8, 8}, {0x10, 4}, {0x20, 8}};
+ 		static const struct { uint32_t bit; uint8_t size; } file_tab[] = {{0x1, 4}, {0x2, 8}, {0x4, 8}, {0x8, 4}, {0x10, 4}, {0x20, 4},
+ 			{0x40, 4}, {0x80, 4}, {0x100, 8}, {0x200, 8}, {0x400, 8}, {0x800, 4}, {0x1000, 8}, {0x2000, 8}, {0x4000, 4}};
+@@ -203,6 +223,45 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			have_parent = LINUX_SYSCALL(__NR_newfstatat, fd, "..", &pst, 0) >= 0;  /* directory fds; files: not packed */
+ #endif
+ 		}
++		/* lab 2 C12: volume facts (statfs + mount table) when the volume group or a directory's mount status is asked for */
++		struct linux_statfs64 vsf; int have_vsf = 0;
++		char vol_mnton[1024] = "", vol_from[1024] = "", vol_type[64] = "", vol_name[256] = "", guest_self[4096] = "";
++		__SIZE_TYPE__ vol_mnton_len = 0, vol_from_len = 0, vol_type_len = 0, vol_name_len = 0;
++		if (got_vol || (got_dir & 0x4)) {
++			char hostp[4096];
++#if HAS_PATH
++			strcpy(hostp, vc.path);
++#  ifdef __NR_statfs64
++			have_vsf = LINUX_SYSCALL2(__NR_statfs64, vc.path, &vsf) >= 0;
++#  else
++			have_vsf = LINUX_SYSCALL2(__NR_statfs, vc.path, &vsf) >= 0;
++#  endif
++#else
++			{
++				char link[40]; __simple_sprintf(link, "/proc/self/fd/%d", fd);
++				int n = LINUX_SYSCALL(__NR_readlinkat, -100 /* AT_FDCWD */, link, hostp, sizeof(hostp) - 1);
++				hostp[n > 0 ? n : 0] = 0;
++			}
++#  ifdef __NR_fstatfs64
++			have_vsf = LINUX_SYSCALL3(__NR_fstatfs64, fd, sizeof(vsf), &vsf) >= 0;
++#  else
++			have_vsf = LINUX_SYSCALL2(__NR_fstatfs, fd, &vsf) >= 0;
++#  endif
++#endif
++			if (hostp[0] == '/' && vchroot_mount_for_host_path(hostp, vol_mnton, sizeof(vol_mnton), vol_from, sizeof(vol_from),
++					vol_type, sizeof(vol_type)) >= 0 && vol_mnton[0]) {
++				struct vchroot_unexpand_args ux; strcpy(ux.path, hostp);
++				if (vchroot_unexpand(&ux) >= 0) strcpy(guest_self, ux.path);
++				statfs_fstypename_linux_to_bsd(vol_type, sizeof(vol_type));
++				vol_mnton_len = strlen(vol_mnton) + 1; vol_from_len = strlen(vol_from) + 1; vol_type_len = strlen(vol_type) + 1;
++				/* the volume name: the mount point's last component; the guest root volume is named after its file system */
++				const char *nm = vol_mnton; for (const char *c = vol_mnton; *c; c++) if (c[0] == '/' && c[1]) nm = c + 1;
++				if (vol_mnton[0] == '/' && vol_mnton[1] == 0) nm = "System";
++				vol_name_len = strlen(nm); if (vol_name_len >= sizeof(vol_name)) vol_name_len = sizeof(vol_name) - 1;
++				memcpy(vol_name, nm, vol_name_len); vol_name[vol_name_len++] = 0;
++			}
++		}
++		uint32_t ret_vol = (have_vsf && vol_mnton_len) ? got_vol : 0;
+ 		uint32_t ret_cmn = got_cmn, ret_dir = got_dir, ret_file = got_file;
+ 		if (!have_parent) ret_cmn &= ~(0x80u | 0x4000000u);
+ 		if (got_cmn & 0x8000000) {  /* FULLPATH */
+@@ -215,19 +274,25 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ #endif
+ 			if (!fullPathLength) ret_cmn &= ~0x8000000u;
+ 		}
+-		if (!returned && !pack_inval && ((got_cmn & ~ret_cmn) || (req_dir & ~ret_dir) || (req_file & ~ret_file)))
++		if (!returned && !pack_inval && ((got_cmn & ~ret_cmn) || (got_vol & ~ret_vol) || (req_dir & ~ret_dir) || (req_file & ~ret_file)))
+ 			return -EINVAL;
+ 		/* layout */
+ 		__SIZE_TYPE__ fixed = 4, var = 0;
+ 		const int packall = pack_inval;
+ 		for (unsigned i = 0; i < sizeof(cmn_tab) / sizeof(cmn_tab[0]); i++)
+ 			if ((req_cmn & cmn_tab[i].bit) && ((ret_cmn & cmn_tab[i].bit) || packall)) fixed += cmn_tab[i].size;
++		for (unsigned i = 0; i < sizeof(vol_tab) / sizeof(vol_tab[0]); i++)
++			if ((got_vol & vol_tab[i].bit) && ((ret_vol & vol_tab[i].bit) || packall)) fixed += vol_tab[i].size;
+ 		for (unsigned i = 0; i < sizeof(dir_tab) / sizeof(dir_tab[0]); i++)
+ 			if ((req_dir & dir_tab[i].bit) && ((ret_dir & dir_tab[i].bit) || packall)) fixed += dir_tab[i].size;
+ 		for (unsigned i = 0; i < sizeof(file_tab) / sizeof(file_tab[0]); i++)
+ 			if ((req_file & file_tab[i].bit) && ((ret_file & file_tab[i].bit) || packall)) fixed += file_tab[i].size;
+ 		if (ret_cmn & 0x1) var += (name_len + 1 + 3) & ~(__SIZE_TYPE__)3;
+ 		if (ret_cmn & 0x8000000) var += (fullPathLength + 3) & ~(__SIZE_TYPE__)3;
++		if (ret_vol & 0x1000) var += (vol_mnton_len + 3) & ~(__SIZE_TYPE__)3;
++		if (ret_vol & 0x2000) var += (vol_name_len + 3) & ~(__SIZE_TYPE__)3;
++		if (ret_vol & 0x8000) var += (vol_from_len + 3) & ~(__SIZE_TYPE__)3;
++		if (ret_vol & 0x100000) var += (vol_type_len + 3) & ~(__SIZE_TYPE__)3;
+ 		spaceNeeded = fixed + var;
+ 		ourBuffer = (char *)__builtin_alloca(spaceNeeded);
+ 		memset(ourBuffer, 0, spaceNeeded);
+@@ -239,7 +304,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			uint32_t bit = cmn_tab[i].bit;
+ 			if (!(req_cmn & bit) || !((ret_cmn & bit) || packall)) continue;
+ 			if (ret_cmn & bit) switch (bit) {
+-			case 0x80000000u: { uint32_t s[5] = {ret_cmn | 0x80000000u, 0, ret_dir, ret_file, 0}; memcpy(next, s, 20); break; }
++			case 0x80000000u: { uint32_t s[5] = {ret_cmn | 0x80000000u, ret_vol ? (ret_vol | 0x80000000u) : 0, ret_dir, ret_file, 0}; memcpy(next, s, 20); break; }
+ 			case 0x1: { struct attrreference_compat *r = (struct attrreference_compat *)next;
+ 				r->attr_dataoffset = (int32_t)(variable - next); r->attr_length = (uint32_t)(name_len + 1);
+ 				memcpy(variable, namebuf, name_len + 1); variable += (name_len + 1 + 3) & ~(__SIZE_TYPE__)3; break; }
+@@ -284,6 +349,55 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			}
+ 			next += cmn_tab[i].size;
+ 		}
++#define PUTREF(str, len) do { struct attrreference_compat *_r = (struct attrreference_compat *)next; \
++			_r->attr_dataoffset = (int32_t)(variable - next); _r->attr_length = (uint32_t)(len); \
++			memcpy(variable, (str), (len)); variable += ((len) + 3) & ~(__SIZE_TYPE__)3; } while (0)
++		for (unsigned i = 0; i < sizeof(vol_tab) / sizeof(vol_tab[0]); i++) {
++			uint32_t bit = vol_tab[i].bit;
++			if (!(got_vol & bit) || !((ret_vol & bit) || packall)) continue;
++			const uint64_t bs = vsf.f_bsize ? vsf.f_bsize : 4096;
++			if (ret_vol & bit) switch (bit) {
++			case 0x1: PUT32(vsf.f_type); break;                                  /* FSTYPE */
++			case 0x2: PUT32(0); break;                                           /* SIGNATURE */
++			case 0x4: PUT64(vsf.f_blocks * bs); break;                           /* SIZE */
++			case 0x8: PUT64(vsf.f_bfree * bs); break;                            /* SPACEFREE */
++			case 0x10: PUT64(vsf.f_bavail * bs); break;                          /* SPACEAVAIL */
++			case 0x20: case 0x40: PUT64(bs); break;                              /* MINALLOCATION, ALLOCATIONCLUMP */
++			case 0x80: PUT32(bs); break;                                         /* IOBLOCKSIZE */
++			case 0x100: case 0x200: PUT32(vsf.f_files - vsf.f_ffree); break;     /* OBJCOUNT, FILECOUNT */
++			case 0x400: PUT32(0); break;                                         /* DIRCOUNT */
++			case 0x800: PUT32(vsf.f_files); break;                               /* MAXOBJCOUNT */
++			case 0x1000: PUTREF(vol_mnton, vol_mnton_len); break;                /* MOUNTPOINT */
++			case 0x2000: PUTREF(vol_name, vol_name_len); break;                  /* NAME */
++			case 0x4000: { struct bsd_statfs64 b; statfs_linux_to_bsd64(&vsf, &b); PUT32(b.f_flags); break; }   /* MOUNTFLAGS */
++			case 0x8000: PUTREF(vol_from, vol_from_len); break;                  /* MOUNTEDDEVICE */
++			case 0x10000: PUT64(0); break;                                       /* ENCODINGSUSED */
++			case 0x20000: {                                                      /* CAPABILITIES: vol_capabilities_attr_t */
++				/* format: persistent object ids, symlinks, hard links, case sensitive + preserving, fast statfs, 2 TB files,
++				 * sparse files, 64-bit object ids; interfaces: attrlist, advisory + flock locks, extended attributes */
++				uint32_t c[8] = {0x1 | 0x2 | 0x4 | 0x40 | 0x100 | 0x200 | 0x400 | 0x800 | 0x20000, 0x2 | 0x80 | 0x100 | 0x4000, 0, 0,
++					0x1 | 0x2 | 0x4 | 0x8 | 0x40 | 0x100 | 0x200 | 0x400 | 0x800 | 0x20000, 0x1 | 0x2 | 0x80 | 0x100 | 0x4000, 0, 0};
++				memcpy(next, c, 32); break; }
++			case 0x40000: {                                                      /* UUID: stable per file system */
++				uint64_t h1 = 0xcbf29ce484222325ull, h2 = 0x84222325cbf29ce4ull;
++				for (const char *c = vol_from; *c; c++) { h1 = (h1 ^ (unsigned char)*c) * 0x100000001b3ull; h2 = (h2 ^ (unsigned char)*c) * 0x1000193ull; }
++				h1 ^= (uint64_t)(uint32_t)st.st_dev * 0x9E3779B97F4A7C15ull;
++				unsigned char u[16]; memcpy(u, &h1, 8); memcpy(u + 8, &h2, 8);
++				u[6] = (u[6] & 0x0f) | 0x40; u[8] = (u[8] & 0x3f) | 0x80;      /* RFC 4122 v4 layout */
++				memcpy(next, u, 16); break; }
++			case 0x80000: PUT32(0); break;                                       /* MOUNTEXTFLAGS */
++			case 0x100000: PUTREF(vol_type, vol_type_len); break;                /* FSTYPENAME */
++			case 0x200000: PUT32(0); break;                                      /* FSSUBTYPE */
++			case 0x400000: PUT32(0); break;                                      /* OWNER: root */
++			case 0x800000: PUT64((vsf.f_blocks - vsf.f_bfree) * bs); break;      /* SPACEUSED */
++			case 0x10000000: case 0x20000000: PUT64(0); break;                   /* QUOTA_SIZE, RESERVED_SIZE */
++			case 0x40000000: {                                                   /* ATTRIBUTES: what this getattrlist packs */
++				uint32_t a[10] = {sup_cmn, sup_vol, 0x3f, file_mask, 0, sup_cmn, sup_vol, 0x3f, file_mask, 0};
++				memcpy(next, a, 40); break; }
++			}
++			next += vol_tab[i].size;
++		}
++#undef PUTREF
+ 		for (unsigned i = 0; i < sizeof(dir_tab) / sizeof(dir_tab[0]); i++) {
+ 			uint32_t bit = dir_tab[i].bit;
+ 			if (!(req_dir & bit) || !((ret_dir & bit) || packall)) continue;
+@@ -308,7 +422,9 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 					close_internal(tfd);
+ 				}
+ 				PUT32(count); break; }
+-			case 0x4: PUT32(0); break;
++			case 0x4: {   /* lab 2 C12: MOUNTSTATUS: DIR_MNTSTATUS_MNTPOINT when this directory is the root of its (guest) mount */
++				int is_mp = vol_mnton[0] && guest_self[0] && !strcmp(vol_mnton, guest_self);
++				PUT32(is_mp ? 1 : 0); break; }
+ 			case 0x8: PUT64((uint64_t)st.st_blocks * 512); break;
+ 			case 0x10: PUT32(st.st_blksize); break;
+ 			case 0x20: PUT64(st.st_size); break;

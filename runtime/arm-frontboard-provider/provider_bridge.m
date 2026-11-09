@@ -16,6 +16,13 @@
 #endif
 /* Actual reviewed module header supplies the current-scene selector. */
 #endif
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+#ifndef ARM_GENUINE_CA_FOLLOW_SCENE
+#error "the owned portrait compositor requires the follow-scene build"
+#endif
+/* Reviewed module selector renderOwnedPortraitSceneSnapshot: plus the C
+ * snapshot authority (owned_scene_snapshot.h, through host_scene.h). */
+#endif
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
@@ -25,6 +32,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <time.h>
+#include "../arm-display/screen_geometry.h"
+#include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
+#define dladdr cvMemoDladdr
 
 @interface NSObject (CVProviderAPI)
 + (id)defaultContext;
@@ -55,7 +65,13 @@ static NSError *bridgeError(int code, NSString *why) {
     return [NSError errorWithDomain:@"org.ios-linux-lab.ProviderBridge" code:code
                           userInfo:@{NSLocalizedDescriptionKey:why}];
 }
+/* L4-0070: the full comparison below runs once per (class, selector, types, resolved IMP) */
+static BOOL signatureUncached(id obj, SEL sel, const char *types);
 static BOOL signature(id obj, SEL sel, const char *types) {
+    IMP imp=NULL; if (cvSigMemoHit(obj,sel,types,&imp)) return YES;
+    BOOL ok=signatureUncached(obj,sel,types); if (ok) cvSigMemoStore(obj,sel,types,imp); return ok;
+}
+static BOOL signatureUncached(id obj, SEL sel, const char *types) {
     if (!obj || ![obj respondsToSelector:sel]) return NO;
     NSMethodSignature *a=[obj methodSignatureForSelector:sel];
     NSMethodSignature *b=[NSMethodSignature signatureWithObjCTypes:types];
@@ -104,6 +120,56 @@ static int bridgeLeaseCopy(void *context, const struct cv_provider_resource *liv
     int (^copy)(const struct cv_provider_resource *)=(__bridge int (^)(const struct cv_provider_resource *))context;
     return copy(live);
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* Owned copy gate. The C owner calls bridgeOwnedLeaseCopy EXACTLY once under its
+ * framebuffer/child/resource lease lock; it nests the C-only snapshot mutex for
+ * a full snapshot/geometry/epoch comparison and the one synchronous renderer
+ * copy. No Apple/private call, allocation or other lock occurs in here. */
+struct CVOwnedGateContext {
+    CVOwnedSceneAuthority *authority;
+    CVOwnedSceneSnapshot expected;   /* independent captured value */
+    void *copy;                      /* borrowed renderer copy block */
+    const struct cv_provider_resource *live;
+    unsigned snapshot_copy_calls;
+};
+static int bridgeOwnedSnapshotCopy(void *context) {
+    struct CVOwnedGateContext *gate=context;
+    int (^copy)(const struct cv_provider_resource *)=(__bridge int (^)(const struct cv_provider_resource *))gate->copy;
+    gate->snapshot_copy_calls++;
+    return copy(gate->live);
+}
+static int bridgeOwnedLeaseCopy(void *context, const struct cv_provider_resource *live) {
+    struct CVOwnedGateContext *gate=context;
+    gate->live=live;
+    return cv_owned_scene_with_snapshot(gate->authority,&gate->expected,bridgeOwnedSnapshotCopy,gate);
+}
+static NSError *ownedDisposition(int code, NSString *why, BOOL retryable) {
+    return [NSError errorWithDomain:@"org.ios-linux-lab.ProviderBridge" code:code userInfo:@{NSLocalizedDescriptionKey:why,
+        @"owned_portrait_snapshot_retryable":@(retryable),@"owned_portrait_snapshot_lane_retired":@(!retryable)}];
+}
+/* Complete typed evidence: full RID64 as decimal strings, BOOL as JSON booleans,
+ * every ordinal, explicit transforms. Never a render input. */
+static NSDictionary *ownedSnapshotJSON(const CVOwnedSceneSnapshot *s) {
+    NSArray *(^affine)(CVGCASceneAffine)=^NSArray *(CVGCASceneAffine t){return @[@(t.a),@(t.b),@(t.c),@(t.d),@(t.tx),@(t.ty)];};
+    NSArray *(^rect)(CVGCASceneRect)=^NSArray *(CVGCASceneRect r){return @[@(r.x),@(r.y),@(r.width),@(r.height)];};
+    NSMutableArray *layers=[NSMutableArray arrayWithCapacity:s->count];
+    for (size_t i=0;i<s->count && i<CVGCAOwnedPortraitMaxLayers;i++) {
+        const CVGCAOwnedPortraitLayer *l=&s->layers[i];
+        [layers addObject:@{@"ordinal":@(l->ordinal),@"context_id":@(l->context_id),
+            @"render_id_decimal":[NSString stringWithFormat:@"%llu",(unsigned long long)l->render_id],
+            @"level":isfinite(l->level) ? @(l->level) : @"non-finite",@"type_raw":@(l->type_raw),@"alignment_raw":@(l->alignment_raw),
+            @"is_ca_context":@((BOOL)(l->is_ca_context==1)),@"is_keyboard":@((BOOL)(l->is_keyboard==1)),
+            @"flags":@(l->flags),@"transform":affine(l->transform)}];
+    }
+    const CVGCAOwnedPortraitGeometry *g=&s->geometry;
+    return @{@"epoch_decimal":[NSString stringWithFormat:@"%llu",(unsigned long long)s->epoch],@"count":@(s->count),
+        @"geometry":@{@"policy":@(g->policy),@"flags":@(g->flags),
+            @"settings_epoch_decimal":[NSString stringWithFormat:@"%llu",(unsigned long long)g->settings_epoch],
+            @"scene_frame":rect(g->scene_frame),@"scene_bounds":rect(g->scene_bounds),
+            @"interface_orientation":@(g->interface_orientation),@"scale":@(g->scale),@"scene_to_display":affine(g->scene_to_display)},
+        @"layers":layers};
+}
+#endif
 static uint64_t bridgeNowNS(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
     return (uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
@@ -231,6 +297,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
 - (int)load;
 - (int)configure:(id)connection child:(audit_token_t)child;
 - (void)close;
+- (CVFrontBoardHostScene *)openURLTarget;   /* lab 2 C18 */
 @end
 @implementation CVProviderBridge
 - (void)record:(NSDictionary *)details {
@@ -319,8 +386,8 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     int e=inputs.read_resource(inputs.owner,&candidate->resource);
     struct cv_provider_resource *r=&candidate->resource;
     if(!e && (r->provider_pid!=(uint32_t)getpid() || r->framebuffer_fd<0 || !r->framebuffer_address ||
-        !r->generation || r->width!=320 || r->height!=640 || r->scale!=1 || r->display_id!=1 ||
-        r->row_bytes!=1280 || r->framebuffer_bytes!=819200 ||
+        !r->generation || r->width!=FL_SCREEN_PX_W || r->height!=FL_SCREEN_PX_H || r->scale!=FL_SCREEN_SCALE || r->display_id!=1 ||
+        r->row_bytes!=FL_SCREEN_ROW_BYTES || r->framebuffer_bytes!=FL_SCREEN_BYTES ||
         (r->genuine_ca_server ? (r->mode_address || r->mode_allocation_bytes || !r->genuine_display_name[0]) :
                                 (!r->mode_address || r->mode_allocation_bytes<4096)) ||
         !MACH_PORT_VALID(r->workspace)))e=ENODEV;
@@ -350,8 +417,23 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
                 if(outError)*outError=bridgeError(EINVAL,@"Wrong retained resource lease class.");return NO;}
             return [(CVProviderLease *)value validate:token display:configuration error:outError];
         } evidence:^(NSDictionary *record){[weakSelf record:record];} error:&error];
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+    /* The NEW policy's dynamic getter/setter resolution and initial readback
+     * need the same independent hard stop as its later captures. Existing
+     * framework loading before this point keeps its original launch bound. */
+    int policyWatchdog=-1;
+    if(!e && inputs.with_lease){
+        int we=inputs.arm_render_watchdog(inputs.owner,25,&policyWatchdog);
+        if(we){e=we;error=bridgeError(we,@"Linux portrait-policy watchdog could not arm; no new settings calls.");}
+    }
+    @try {
+        if(!e && inputs.with_lease && (!target || ![target enableOwnedPortraitPolicy:&error]))e=(int)(error.code ?: EPROTO);
+#endif
     if(!e && (!target || ![target bindMinimalLegacySceneWithHostIdentifier:candidate->sceneIdentifier error:&error]))
         e=(int)(error.code ?: EPROTO);
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+    } @finally {if(policyWatchdog>=0)inputs.disarm_render_watchdog(inputs.owner,policyWatchdog);}
+#endif
     /* Opt-in only: the C owner supplied its real lease and genuine CA owner. */
     if(!e && inputs.with_lease && (!r->genuine_ca_server || !genuineOwner ||
         ![target setFirstFrameConsumer:^BOOL(const CVSceneLayerRecord *records,NSUInteger count,audit_token_t token,NSError **outError){
@@ -369,6 +451,14 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
 #endif
 #ifdef ARM_GENUINE_CA_FOLLOW_SCENE
     if(!e && inputs.with_lease && ![target enableFollowScene:&error])e=(int)(error.code ?: EPROTO);
+#endif
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+    if(!e && inputs.with_lease &&
+        ![target setOwnedSnapshotConsumer:^BOOL(CVFrontBoardHostScene *host,NSUInteger sample,NSDictionary **row,NSError **outError){
+            CVProviderBridge *owner=weakSelf;
+            if(!owner){if(outError)*outError=bridgeError(ECANCELED,@"Provider bridge released.");return NO;}
+            return [owner presentOwnedSnapshot:host sample:sample row:row error:outError];
+        } error:&error])e=(int)(error.code ?: EPROTO);
 #endif
     if(!e && ![target configureAcceptedConnection:connection error:&error])e=(int)(error.code ?: EPROTO);
     @synchronized(self){if(!e && closed)e=ECANCELED;if(!e){scene=target;lease=candidate;}}
@@ -443,6 +533,114 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     return YES;
     } @finally {inputs.disarm_render_watchdog(inputs.owner,watchdog);}
 }
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* One owned clock. The caller (host clock on the SAME genuine BS queue) holds the
+ * host strongly through this synchronous call. The 25 s kernel watchdog is armed
+ * BEFORE every private geometry/kind/record extraction and stays armed through
+ * render, gate and the after-capture; no lock is held across Apple calls. */
+- (BOOL)presentOwnedSnapshot:(CVFrontBoardHostScene *)host sample:(NSUInteger)sample
+                         row:(NSDictionary **)outRow error:(NSError **)error {
+    *outRow=nil;
+    CVProviderLease *held; id owner;
+    @synchronized(self){
+        if(closed || !loaded){if(error)*error=bridgeError(ECANCELED,@"Bridge closed.");return NO;}
+        held=lease; owner=genuineOwner;
+    }
+    if(!host || !owner || !inputs.with_lease){if(error)*error=bridgeError(EINVAL,@"No host, genuine owner or owner lease.");return NO;}
+    if(!held){if(error)*error=bridgeError(EAGAIN,@"No retained child/scene lease yet.");return NO;}
+    /* L4-0027: a paced tick with no damage does no capture, watchdog, render or record */
+    if([owner isKindOfClass:[CVGenuineCAOutput class]] && ![(CVGenuineCAOutput *)owner pacingWantsFrame] && ![host ownedChangePending]){
+        if(error){NSError *d=ownedDisposition(EAGAIN,@"Frame pacing: no damage since the last render.",YES);
+            NSMutableDictionary *u=[d.userInfo mutableCopy];u[@"frostline_pacing_skip"]=@YES;
+            *error=[NSError errorWithDomain:d.domain code:d.code userInfo:u];}
+        return NO;
+    }
+    if(![owner isKindOfClass:[CVGenuineCAOutput class]] ||
+        ![owner respondsToSelector:@selector(renderOwnedPortraitSceneSnapshot:count:geometry:snapshotEpoch:enabled:expected:child:withLease:deadlineNS:error:)]){
+        if(error)*error=bridgeError(EPROTO,@"Retained genuine owner lacks the reviewed owned portrait API.");return NO;
+    }
+    /* L4-0034: bounded 1-in-8 stage samples, diagnostic only. */
+    static unsigned timingFrames;
+    BOOL timed=getenv("FROSTLINE_FRAME_TIMING") && timingFrames++<16384 && (timingFrames&7)==0;
+    uint64_t begin=timed?bridgeNowNS():0,armed=0,capturedAt=0,rendered=0,validated=0;
+    audit_token_t child=held->child;
+    int watchdog=-1;
+    int watchdogError=inputs.arm_render_watchdog(inputs.owner,25,&watchdog);
+    if(watchdogError){if(error)*error=bridgeError(watchdogError,@"Linux owned-snapshot hard watchdog could not arm; no capture or render.");return NO;}
+    @try {
+    if(timed)armed=bridgeNowNS();
+    NSMutableDictionary *row=[@{@"event":@"owned-portrait-snapshot",@"sample":@(sample),@"policy":@"owned_portrait_identity_v1",
+        @"kernel_hard_watchdog_seconds":@25,@"watchdog_armed_before_capture":@YES,@"render_id_is_seed":@NO,
+        @"context_ownership_proven":@NO,@"attachment_supported":@NO,@"same_target_after":@NO} mutableCopy];
+    id display=nil; Class uis=NSClassFromString(@"UISDisplayContext");
+    if(signature(uis,@selector(defaultContext),"@16@0:8")){id context=[uis defaultContext];
+        if(signature(context,@selector(displayConfiguration),"@16@0:8"))display=[context displayConfiguration];}
+    if(!display){if(error)*error=bridgeError(EPROTO,@"Genuine display configuration unavailable.");*outRow=row;[self record:row];return NO;}
+    if(![held validate:child display:display error:error]){*outRow=row;[self record:row];return NO;}
+    CVOwnedSceneSnapshot before; CVOwnedSceneAuthority *authority=NULL; NSUInteger actualCount=0; NSError *captureError=nil;
+    int captured=[host captureOwnedSnapshot:&before after:NO authority:&authority layerCount:&actualCount error:&captureError];
+    row[@"actual_layer_count"]=@(actualCount);
+    if(!captured || captured==ENOTSUP || captured==ENODATA)row[@"snapshot"]=ownedSnapshotJSON(&before);
+    row[@"snapshot_epoch"]=@(before.epoch);
+    if(captured){
+        BOOL retryable=captured==ENOTSUP || captured==ENODATA;
+        row[@"errno"]=@(captured);row[@"error"]=captureError.localizedDescription ?: [NSNull null];row[@"renderer_called"]=@NO;
+        *outRow=row;[self record:row];
+        if(error)*error=ownedDisposition(captured,captureError.localizedDescription ?: @"Owned snapshot capture refused.",retryable);
+        return NO;
+    }
+    if(timed)capturedAt=bridgeNowNS();
+    struct cv_provider_resource expected=held->resource;
+    int (*withLease)(void *,const struct cv_provider_resource *,const audit_token_t *,
+        int (*)(void *,const struct cv_provider_resource *),void *)=inputs.with_lease;
+    void *leaseOwner=inputs.owner;
+    struct CVOwnedGateContext context={.authority=authority,.expected=before};
+    struct CVOwnedGateContext *gateContext=&context;
+    __block unsigned gateCalls=0;
+    CVBridgeWithLease gate=^int(const struct cv_provider_resource *live,audit_token_t token,
+                                int (^copy)(const struct cv_provider_resource *)){
+        if(gateCalls++)return EPROTO;
+        if(!live || !copy || !sameResource(live,&expected))return ESTALE;
+        if(memcmp(&token,&child,sizeof(token)))return EACCES;
+        gateContext->copy=(__bridge void *)copy;
+        return withLease(leaseOwner,live,&token,bridgeOwnedLeaseCopy,gateContext);
+    };
+    uint64_t deadline=bridgeNowNS()+20000000000ull;
+    NSError *frameError=nil;
+    NSDictionary *frame=[(CVGenuineCAOutput *)owner renderOwnedPortraitSceneSnapshot:before.layers count:before.count
+        geometry:&before.geometry snapshotEpoch:before.epoch enabled:YES expected:&expected child:child
+        withLease:gate deadlineNS:deadline error:&frameError];
+    if(timed)rendered=bridgeNowNS();
+    /* After-capture under the SAME watchdog: complete snapshot, geometry, epoch. */
+    CVOwnedSceneSnapshot afterSnapshot; CVOwnedSceneAuthority *afterAuthority=NULL; NSUInteger afterCount=0; NSError *afterCaptureError=nil;
+    int recaptured=[host captureOwnedSnapshot:&afterSnapshot after:YES authority:&afterAuthority layerCount:&afterCount error:&afterCaptureError];
+    BOOL sameSnapshot=!recaptured && afterAuthority==authority && cv_owned_scene_snapshots_equal(&before,&afterSnapshot);
+    NSError *afterError=nil; BOOL leaseAfter=[held validate:child display:display error:&afterError];
+    @synchronized(self){if(closed || lease!=held)leaseAfter=NO;}
+    if(timed)validated=bridgeNowNS();
+    [row addEntriesFromDictionary:@{@"renderer_called":@YES,@"gate_calls":@(gateCalls),
+        @"snapshot_copy_calls":@(context.snapshot_copy_calls),@"generation":@(expected.generation),
+        @"same_snapshot_after":@(sameSnapshot),@"after_capture_errno":@(recaptured),
+        @"lease_valid_after":@(leaseAfter),@"same_target_after":@((BOOL)(sameSnapshot && leaseAfter))}];
+    if(frame)row[@"frame"]=[NSJSONSerialization isValidJSONObject:frame] ? frame : @{@"keys":frame.allKeys};
+    if(!frame){row[@"errno"]=@(frameError.code ?: EPROTO);row[@"error"]=frameError.localizedDescription ?: [NSNull null];
+        row[@"module_retryable"]=frameError.userInfo[@"owned_portrait_snapshot_retryable"] ?: [NSNull null];
+        row[@"module_lane_retired"]=frameError.userInfo[@"owned_portrait_snapshot_lane_retired"] ?: [NSNull null];}
+    else if(!leaseAfter){row[@"errno"]=@(afterError.code ?: ESTALE);row[@"error"]=afterError.localizedDescription ?: [NSNull null];}
+    row[@"event"]=frame && leaseAfter && sameSnapshot ? @"owned-portrait-frame-copied" : @"owned-portrait-frame-refused";
+    *outRow=row;[self record:row];
+    /* The module's own disposition travels unchanged; a missing one is fatal. */
+    if(!frame){if(error)*error=frameError ?: ownedDisposition(EPROTO,@"Owned portrait API returned no result.",NO);return NO;}
+    if(!leaseAfter){if(error)*error=ownedDisposition((int)(afterError.code ?: ESTALE),@"Lease changed during the owned copy; no credit.",NO);return NO;}
+    return YES;
+    } @finally {
+        inputs.disarm_render_watchdog(inputs.owner,watchdog);
+        if(timed)fprintf(stderr,"frostline-bridge-timing begin=%llu armed=%llu captured=%llu rendered=%llu validated=%llu end=%llu\n",
+            (unsigned long long)begin,(unsigned long long)armed,(unsigned long long)capturedAt,
+            (unsigned long long)rendered,(unsigned long long)validated,(unsigned long long)bridgeNowNS());
+    }
+}
+#endif
 - (int)copyHIDBinding:(audit_token_t)child generation:(uint64_t)generation
              endpoint:(id)endpoint binding:(NSDictionary **)out {
     *out=nil;CVFrontBoardHostScene *target;CVProviderLease *held;
@@ -456,6 +654,9 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     @synchronized(self){if(closed || scene!=target || lease!=held)return ESTALE;}
     NSMutableDictionary *m=[binding mutableCopy];m[@"generation"]=@(generation);
     *out=[m copy];return 0;
+}
+- (CVFrontBoardHostScene *)openURLTarget {   /* lab 2 C18 */
+    @synchronized(self){return (closed || !loaded)?nil:scene;}
 }
 - (void)close {
     CVFrontBoardHostScene *target;
@@ -504,6 +705,32 @@ int cv_provider_bridge_configure(void *opaque,void *connection,const audit_token
     @autoreleasepool {CVProviderBridge *bridge=(__bridge CVProviderBridge *)opaque;
         @try{return [bridge configure:(__bridge id)connection child:*child];}@catch(NSException *exception){
             [bridge record:@{@"event":@"configure-exception",@"name":exception.name}];[bridge close];return EPROTO;}}
+}
+int cv_provider_bridge_open_url(void *opaque,const char *url) {   /* lab 2 C18 */
+    if(!opaque||!url||!*url||strnlen(url,8193)>8192)return EINVAL;
+    @autoreleasepool {
+        @try {
+            CVProviderBridge *bridge=(__bridge CVProviderBridge *)opaque;
+            NSURL *u=[NSURL URLWithString:[NSString stringWithUTF8String:url]];
+            if(!u)return EINVAL;
+            CVFrontBoardHostScene *target=[bridge openURLTarget];
+            if(!target)return EAGAIN;
+            int e=[target deliverOpenURL:u];
+            [bridge record:@{@"event":@"open-url-delivery",@"errno":@(e),@"scheme":u.scheme ?: [NSNull null]}];
+            return e;
+        } @catch(NSException *exception){(void)exception;return EPROTO;}
+    }
+}
+int cv_provider_bridge_send_actions(void *opaque,void *actions) {   /* lab 2 C51 */
+    if(!opaque||!actions)return EINVAL;
+    @autoreleasepool {
+        @try {
+            CVProviderBridge *bridge=(__bridge CVProviderBridge *)opaque;
+            CVFrontBoardHostScene *target=[bridge openURLTarget];
+            if(!target)return EAGAIN;
+            return [target deliverActions:(__bridge NSSet *)actions];
+        } @catch(NSException *exception){(void)exception;return EPROTO;}
+    }
 }
 int cv_provider_bridge_copy_hid_binding(void *opaque,const audit_token_t *child,uint64_t generation,
                                         void *endpoint,void **out) {

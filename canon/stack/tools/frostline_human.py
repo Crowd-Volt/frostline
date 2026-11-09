@@ -1,0 +1,506 @@
+"""frostline_human.py (devx DX-0004): what a person sees from the frostline CLI.
+
+The agent contract does not change: when stdout is not a terminal (MCP, scripts, pipes) or with --json, every command
+prints the same single JSON object as before. On a terminal, this module turns those objects into a few plain lines,
+and turns failures into: what went wrong, why, and the exact next command (COPY.md is the copy deck).
+
+Also here: the no-argument overview, `frostline add` / `frostline apps` (install a simulator build once, by name),
+and app name resolution for `frostline up NAME`.
+"""
+import json
+import os
+import plistlib
+import re
+import shutil
+import socket
+import subprocess
+import tarfile
+import time
+import zipfile
+from pathlib import Path
+
+import frostline_ui as U
+
+SETTINGS_APP = 'Applications/Preferences.app'   # Apple's Settings, from the user's own runtime (frostline up settings)
+
+
+# ---------------------------------------------------------------------------------------------------- output mode
+
+def wants_json(argv_json=False):
+    mode = os.environ.get('FROSTLINE_OUTPUT', '').lower()
+    if argv_json or mode == 'json':
+        return True
+    if mode in ('human', 'plain'):
+        return False
+    try:
+        return not os.isatty(1)
+    except OSError:
+        return True
+
+
+def strip_global_flags(argv):
+    """--json, -v/--verbose, -q/--quiet are accepted anywhere on the line. Returns (argv, flags)."""
+    flags = {'json': False, 'verbose': False, 'quiet': False}
+    out = []
+    passthrough = False
+    for x in argv:
+        if x == '--':
+            passthrough = True
+        if not passthrough and x == '--json':
+            flags['json'] = True
+        elif not passthrough and x in ('-v', '--verbose'):
+            flags['verbose'] = True
+        elif not passthrough and x in ('-q', '--quiet'):
+            flags['quiet'] = True
+        else:
+            out.append(x)
+    return out, flags
+
+
+# ---------------------------------------------------------------------------------------------------- the box
+
+def mcp_line(cfg):
+    """The one line that connects an agent (Claude Code) to this box."""
+    user = os.environ.get('FROSTLINE_CALLER') or os.environ.get('SUDO_USER') or os.environ.get('USER') or 'you'
+    host = socket.gethostname()
+    try:
+        ip = socket.gethostbyname(host)
+        if ip.startswith('127.'):
+            ip = None
+    except OSError:
+        ip = None
+    if user == 'frostline':
+        user = 'you'
+    return 'claude mcp add frostline -- ssh %s@%s frostline mcp' % (user, ip or host)
+
+
+def runtime_layer(cfg):
+    try:
+        m = json.loads((cfg.state / 'machine.json').read_text())
+        return Path(m['runtime_base']['path'])
+    except (OSError, ValueError, KeyError):
+        p = Path(cfg.cache) / 'runtimes' / 'ios-26.5-23F77-arm64'
+        return p if p.is_dir() else None
+
+
+def apps_dir(cfg):
+    return cfg.state / 'apps'
+
+
+def app_info(path):
+    try:
+        info = plistlib.loads((Path(path) / 'Info.plist').read_bytes())
+    except (OSError, ValueError, plistlib.InvalidFileException):
+        return None
+    return {'name': Path(path).stem, 'path': str(path), 'bundle_id': info.get('CFBundleIdentifier'),
+            'version': info.get('CFBundleShortVersionString'), 'display': info.get('CFBundleDisplayName') or info.get('CFBundleName') or Path(path).stem,
+            'platforms': info.get('CFBundleSupportedPlatforms'), 'executable': info.get('CFBundleExecutable')}
+
+
+def list_apps(cfg):
+    d = apps_dir(cfg)
+    out = []
+    if d.is_dir():
+        for p in sorted(d.iterdir()):
+            if p.suffix == '.app' and p.is_dir():
+                i = app_info(p)
+                if i:
+                    if launch_settings(p):   # canon4.16
+                        i['launch'] = launch_settings(p)
+                    out.append(i)
+    return out
+
+
+def norm(s):
+    return re.sub(r'[^0-9a-z]+', '', s.casefold())
+
+
+def resolve_app(cfg, name):
+    """`frostline up NAME`: a path, an added app (by name, display name or bundle id, any case/spacing), or 'settings'."""
+    p = Path(name).expanduser()
+    if p.suffix == '.app' and p.is_dir():
+        return str(p.resolve())
+    if norm(name) in ('settings', 'preferences', 'iossettings'):
+        layer = runtime_layer(cfg)
+        if layer and (layer / 'RuntimeRoot' / SETTINGS_APP / 'Info.plist').is_file():
+            return str(layer / 'RuntimeRoot' / SETTINGS_APP)
+        return None
+    want = norm(name.removesuffix('.app'))
+    apps = list_apps(cfg)
+    for key in ('name', 'display', 'bundle_id'):
+        hits = [a for a in apps if a.get(key) and norm(a[key]) == want]
+        if len(hits) == 1:
+            return hits[0]['path']
+    hits = [a for a in apps if want and want in norm(a['name'])]
+    return hits[0]['path'] if len(hits) == 1 else None
+
+
+# ---------------------------------------------------------------------------------------------------- add
+
+class AddError(Exception):
+    def __init__(self, what, why=None, nxt=None):
+        super().__init__(what)
+        self.what, self.why, self.nxt = what, why, nxt
+
+
+def _safe_members(names):
+    for n in names:
+        p = Path(n)
+        if p.is_absolute() or '..' in p.parts:
+            raise AddError('The archive has an unsafe path: %s' % n, 'Frostline refuses archives that write outside their folder.')
+
+
+def unpack_source(src, work, shown=None):
+    """A .app directory, or a .tar/.tar.gz/.tgz/.zip holding one .app (macOS AppleDouble ._* files are dropped).
+    Returns the .app directory inside work."""
+    src = Path(src)
+    if src.is_dir():
+        if src.suffix != '.app':
+            inner = [p for p in src.iterdir() if p.suffix == '.app' and p.is_dir()]
+            if len(inner) != 1:
+                raise AddError('%s is not an .app folder.' % src, 'Point at the simulator build itself, for example MyApp.app.',
+                               'frostline add path/to/MyApp.app')
+            src = inner[0]
+        dst = work / src.name
+        shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns('._*', '.DS_Store'))
+        return dst
+    shown = shown or src.name
+    name = src.name.lower()
+    if name.endswith('.zip') or zipfile.is_zipfile(src):
+        with zipfile.ZipFile(src) as z:
+            names = [n for n in z.namelist() if not Path(n).name.startswith('._') and '__MACOSX' not in Path(n).parts]
+            _safe_members(names)
+            for n in names:
+                z.extract(n, work)
+    elif name.endswith(('.tar', '.tar.gz', '.tgz', '.tar.xz', '.tar.zst')) or tarfile.is_tarfile(src):
+        with tarfile.open(src) as t:
+            members = [m for m in t.getmembers() if not Path(m.name).name.startswith('._') and Path(m.name).name != '.DS_Store']
+            _safe_members([m.name for m in members])
+            for m in members:   # Mac tar headers (LIBARCHIVE.xattr.*) are ignored quietly
+                if m.isdev() or m.isfifo():
+                    continue
+                t.extract(m, work, filter='data')
+    else:
+        raise AddError("%s isn't an app Frostline can read." % shown,
+                       'Give it MyApp.app, or a .zip / .tar.gz with one .app inside (an iOS simulator build).',
+                       'frostline add path/to/MyApp.app')
+    found = [p for p in work.rglob('*.app') if p.is_dir() and (p / 'Info.plist').is_file() and '.app' not in str(p.parent)]
+    if not found:
+        raise AddError('No .app inside %s.' % shown, 'It needs an iOS simulator build (a folder ending in .app).',
+                       'frostline add path/to/MyApp.app')
+    depth = min(len(p.relative_to(work).parts) for p in found)
+    top = [p for p in found if len(p.relative_to(work).parts) == depth]
+    if len(top) != 1:   # e.g. an app and a test host side by side: ask which
+        raise AddError('%s holds %d apps: %s.' % (shown, len(top), ', '.join(str(p.relative_to(work)) for p in top[:4])),
+                       'Frostline adds one app at a time.', 'unpack it and run: frostline add path/to/the/one.app')
+    return top[0]   # deeper copies (test hosts under tests/, embedded apps) are left out
+
+
+def check_build(app):
+    i = app_info(app)
+    if not i or not i.get('bundle_id') or not i.get('executable') or not (Path(app) / i['executable']).is_file():
+        raise AddError("%s doesn't look like a complete app." % Path(app).name,
+                       'Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside.')
+    plats = i.get('platforms') or []
+    if plats and 'iPhoneSimulator' not in plats:
+        raise AddError('%s is a device build (%s), not a simulator build.' % (Path(app).name, ', '.join(plats)),
+                       'Frostline runs iOS simulator builds for arm64.',
+                       'xcodebuild -sdk iphonesimulator -arch arm64 ... then frostline add the .app from Build/Products')
+    return i
+
+
+def launch_settings(path):
+    """canon4.16: the launch settings `frostline add` stored beside an added app (APP.launch.json), or {}."""
+    p = Path(path)
+    try:
+        d = json.loads(p.with_name(p.stem + '.launch.json').read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def add_app(cfg, src, name=None, replace=True, shown=None, launch=None):
+    """Copy a simulator build into STATE/apps (readable by the service user), checked. Returns the app info.
+    launch: canon4.16 settings kept beside the app ({'metro_url', 'metro_bundle_sha256'}); None keeps what an earlier add stored."""
+    work = cfg.state / 'tmp' / ('add-%d' % os.getpid())
+    if work.exists():
+        shutil.rmtree(work)
+    work.mkdir(parents=True)
+    try:
+        app = unpack_source(src, work, shown)
+        info = check_build(app)
+        dest = apps_dir(cfg) / ((name or app.stem) + '.app')
+        apps_dir(cfg).mkdir(parents=True, exist_ok=True)
+        if dest.exists():
+            if not replace:
+                raise AddError('%s is already added.' % dest.stem, None, 'frostline add --replace %s' % src)
+            old = dest.with_name('.old-%s-%d' % (dest.name, os.getpid()))
+            os.rename(dest, old)
+            shutil.rmtree(old, ignore_errors=True)
+        os.rename(app, dest)
+        side = dest.with_name(dest.stem + '.launch.json')
+        if launch:
+            tmp = side.with_name(side.name + '.%d' % os.getpid())
+            tmp.write_text(json.dumps(launch, sort_keys=True) + '\n')
+            os.replace(tmp, side)
+        info = app_info(dest)
+        info['bytes'] = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink())
+        if launch_settings(dest):
+            info['launch'] = launch_settings(dest)
+        return info
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------------------------------- renderers
+
+def _ok(ui, text):
+    return '%s %s' % (ui.mark('ok'), text)
+
+
+def _dim(ui, text):
+    return ui.c('2', text)
+
+
+def render(ui, cmd, o, cfg=None):
+    """Human lines for a successful result object (None: print nothing)."""
+    f = RENDER.get(cmd)
+    if f:
+        return f(ui, o, cfg)
+    keys = [k for k in o if k not in ('ok', 'cmd', 'ms')]
+    return [_ok(ui, cmd + (' · ' + ', '.join('%s %s' % (k, o[k]) for k in keys[:4] if not isinstance(o[k], (dict, list))) if keys else ''))]
+
+
+def r_up(ui, o, cfg):
+    app = (o.get('app') or {})
+    name = app.get('display') or Path(app.get('app_name') or 'the app').stem
+    first = (o.get('boot') or {}).get('first_frame')
+    lines = [_ok(ui, '%s is on screen  %s' % (name, _dim(ui, '(%s)' % U.human_time(first or o.get('up_s') or 0))))]
+    if o.get('screenshot'):
+        lines.append('  Screenshot  %s' % o['screenshot'])
+    lines += ['  Drive it    frostline tap 200 400 · frostline tap-label "Settings" · frostline ui-tree',
+              '  Agents      %s' % (o.get('mcp') or 'frostline mcp'),
+              '  Stop        frostline down']
+    return lines
+
+
+def r_down(ui, o, cfg):
+    if o.get('already'):
+        return [_ok(ui, 'Nothing was running.')]
+    left = o.get('leftover') or []
+    if left:
+        return ['%s Stopped, but %d process%s outlived the session:' % (ui.mark('warn'), len(left), '' if len(left) == 1 else 'es')] + \
+               ['  ' + l[:120] for l in left[:5]] + ['  Next:  frostline down   (again; it only ever touches this session)']
+    return [_ok(ui, 'Stopped  %s' % _dim(ui, '(%s)' % U.human_time(o.get('down_s') or 0)))]
+
+
+def r_status(ui, o, cfg):
+    st = o.get('state')
+    if st in ('none', None) or not o.get('session'):
+        return ['No app is running.  Start one: frostline up NAME   (frostline apps lists them)']
+    if st == 'ready':
+        rem = o.get('remaining_s')
+        return [_ok(ui, 'Running  %s' % _dim(ui, '(session %s, up %s%s)' % (
+            o['session'], U.human_time(o.get('uptime_s') or 0), (', %s left' % U.human_time(rem)) if rem else '')))]
+    if st in ('ended', 'failed'):
+        return ['No app is running.  Last session %s %s%s.' % (o['session'], st, (': ' + o['reason']) if o.get('reason') else '')]
+    return ['%s %s  %s' % (ui.mark('dot'), st.capitalize(), _dim(ui, '(session %s)' % o['session']))]
+
+
+def r_screenshot(ui, o, cfg):
+    return [_ok(ui, 'Saved %s  %s' % (o.get('path'), _dim(ui, '(%dx%d)' % (o.get('w', 0), o.get('h', 0)))))]
+
+
+def r_point(ui, o, cfg):
+    return [_ok(ui, '%s %s' % (o.get('cmd'), ' '.join(str(int(o[k])) for k in ('x', 'y') if k in o)))]
+
+
+def r_type(ui, o, cfg):
+    return [_ok(ui, 'Typed %s' % json.dumps(o.get('text') or o.get('typed') or ''))]
+
+
+def r_tree(ui, o, cfg):
+    nodes = o.get('nodes') or []
+    rows, seen = [], set()
+    for n in nodes:
+        name = n.get('label') or n.get('text') or n.get('id')
+        if not name or (n.get('vis') is False):
+            continue
+        c = n.get('c') or [0, 0]
+        if (name, int(c[0]), int(c[1])) in seen:   # the observer reports a control and its label at one point
+            continue
+        seen.add((name, int(c[0]), int(c[1])))
+        rows.append('  %-34s %-6s %s' % (name[:34], 'button' if n.get('button') else '', '%d,%d' % (c[0], c[1])))
+    head = '%d labelled elements on screen  %s' % (len(rows), _dim(ui, '(tap one: frostline tap-label "NAME"; all: --json)'))
+    return [head] + rows[:60] + (['  ... %d more (--json for all)' % (len(rows) - 60)] if len(rows) > 60 else [])
+
+
+def r_find(ui, o, cfg):
+    m = o.get('matches') or []
+    return [_ok(ui, 'Found %d: %s' % (len(m), ', '.join('%s at %d,%d' % (x.get('label'), x['c'][0], x['c'][1]) for x in m[:5])))]
+
+
+def r_taplabel(ui, o, cfg):
+    return [_ok(ui, 'Tapped %s' % json.dumps(o.get('label') or o.get('tapped') or ''))]
+
+
+def _selftest_summary(k, c):
+    if not c.get('ok') and c.get('error'):
+        return c['error'][:120]
+    if k == 'kit':
+        return (c.get('tail') or [''])[-1].replace('kit verify: ', '')
+    if k == 'machine':
+        return '%d launch inputs derived%s' % (len(c.get('derived') or []), ', XCTest ready' if c.get('xctest') else '')
+    if k == 'systemd_user':
+        return c.get('detail') or ''
+    if k == 'cpus':
+        return 'app CPUs %s of %s' % (c.get('app_cpus'), c.get('online'))
+    if k == 'disk':
+        return '%s GB free' % c.get('free_gb')
+    if k == 'resources':
+        return 'launch memory limit %s GiB' % c.get('unit_memory_max_gib')
+    return ''
+
+
+def r_selftest(ui, o, cfg):
+    lines = []
+    for k, c in (o.get('checks') or {}).items():
+        lines.append('%s %-14s %s' % (ui.mark('ok' if c.get('ok') else 'fail'), k.replace('_', ' '), _dim(ui, _selftest_summary(k, c))))
+    lines.append(_ok(ui, 'Everything checks out.') if o.get('ok') else '%s Something needs fixing (above).' % ui.mark('fail'))
+    return lines
+
+
+def r_add(ui, o, cfg):
+    lines = [_ok(ui, 'Added %s %s  %s' % (o.get('display') or o.get('name'), o.get('version') or '',
+                                         _dim(ui, '(%s, %s)' % (o.get('bundle_id'), U.human_bytes(o.get('bytes') or 0)))))]
+    w = o.get('warm') or {}
+    if w.get('ok'):
+        lines.append(_ok(ui, 'First launch done in %s; the next one is a normal cold start.' % U.human_time(w.get('first_frame_s') or w.get('seconds') or 0)))
+        if w.get('screenshot'):
+            lines.append('  First screen  %s' % w['screenshot'])
+    elif w.get('message'):
+        lines.append('%s The warm-up launch did not reach a first screen: %s' % (ui.mark('warn'), w['message'][:160]))
+        lines.append('  Next:  frostline up %s --doctor   (then frostline doctor)' % json.dumps(o.get('name')))
+    if (o.get('launch') or {}).get('metro_url'):   # canon4.16
+        lines.append('  Metro       %s (every launch loads its JavaScript there)' % o['launch']['metro_url'])
+    lines.append('  Launch it:  frostline up %s' % (json.dumps(o.get('name')) if ' ' in (o.get('name') or '') else o.get('name')))
+    return lines
+
+
+def r_apps(ui, o, cfg):
+    apps = o.get('apps') or []
+    if not apps:
+        return ['No apps added yet.  Add one: frostline add MyApp.app   (or try: frostline up settings)']
+    w = max(len(a['name']) for a in apps)
+    return ['%-*s  %-10s %s%s' % (w, a['name'], a.get('version') or '', _dim(ui, a.get('bundle_id') or ''),
+                                 _dim(ui, '  Metro %s' % a['launch']['metro_url']) if (a.get('launch') or {}).get('metro_url') else '') for a in apps] + \
+           [_dim(ui, 'Launch one: frostline up NAME')]
+
+
+RENDER = {'up': r_up, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
+          'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
+          'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
+          'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still')],
+          'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))]}
+
+
+# ---------------------------------------------------------------------------------------------------- failures
+
+HINTS = {   # (cmd or '*', kind) -> (why, next)
+    ('*', 'no-session'): (None, 'frostline up NAME   (frostline apps lists them)'),
+    ('*', 'busy'): ('One app runs at a time on this machine.', 'frostline down   (then try again)'),
+    ('*', 'disk'): ('Launches need free space for their working copy.', 'df -h /var/lib/frostline   (then free some space)'),
+    ('*', 'verify'): ("The installed kit or runtime isn't what this kit expects.", 'frostline doctor'),
+    ('*', 'gone'): ('The app process exited.', 'frostline logs --native --tail 40   (then: frostline up again)'),
+    ('*', 'timeout'): (None, 'frostline status   (or: frostline doctor)'),
+    ('*', 'not-found'): ('Nothing on screen has that label.', 'frostline ui-tree   (shows what is on screen)'),
+    ('up', 'launch-failed'): (None, 'frostline doctor   (explains the launch from its logs)'),
+    ('*', 'usage'): (None, None),
+}
+
+
+def failure(ui, cmd, kind, message, extra=None):
+    why, nxt = HINTS.get((cmd, kind)) or HINTS.get(('*', kind)) or (None, 'frostline doctor')
+    if kind == 'usage':
+        nxt = 'frostline %s --help' % cmd if cmd else 'frostline --help'
+    if extra and extra.get('next'):
+        nxt = extra['next']
+    if extra and extra.get('why'):
+        why = extra['why']
+    lines = ['%s %s' % (ui.mark('fail'), ui.c('1', _sentence(message)))]
+    if why and why.rstrip('.') not in message:
+        lines.append('  ' + why)
+    if nxt:
+        lines.append('  %s  %s' % (_dim(ui, 'Next:'), ui.c('1', nxt)))
+    if extra and extra.get('log'):
+        lines.append('  %s  %s' % (_dim(ui, 'Log: '), extra['log']))
+    return lines
+
+
+def _sentence(m):
+    m = (m or 'Something went wrong').strip()
+    m = m[0].upper() + m[1:]
+    return m if m.endswith(('.', '?', '!', ')')) else m + '.'
+
+
+# ---------------------------------------------------------------------------------------------------- overview
+
+def overview(ui, cfg, read_session):
+    version = '?'
+    try:
+        version = json.loads((cfg.stack / 'KIT-FILES.json').read_text()).get('version') or '?'
+    except (OSError, ValueError):
+        pass
+    layer = runtime_layer(cfg)
+    ready = bool(layer) and (cfg.state / 'machine.json').is_file()
+    apps = list_apps(cfg)
+    s = read_session()
+    lines = ['%s  %s' % (ui.c('1', 'Frostline %s' % version), _dim(ui, 'iOS simulator apps on this Linux box')), '']
+    lines.append('  Runtime   %s' % ('iOS 26.5 (23F77), ready' if ready else ui.c('33', 'not set up yet')))
+    lines.append('  Apps      %s' % (', '.join(a['name'] for a in apps[:6]) + (' …' if len(apps) > 6 else '') if apps else 'none added'))
+    lines.append('  Running   %s' % ((s.get('app') or {}).get('app_name', 'an app').removesuffix('.app') if s and s.get('state') == 'ready' else 'nothing'))
+    lines.append('')
+    if not ready:
+        steps = [('frostline setup', 'get iOS 26.5 from Apple (about 12 min)'), ('frostline add MyApp.app', 'install your simulator build'),
+                 ('frostline up MyApp', 'launch it')]
+    elif not apps:
+        steps = [('frostline add MyApp.app', 'install your simulator build'), ('frostline up settings', 'or open iOS Settings right now')]
+    else:
+        steps = [('frostline up %s' % (apps[0]['name'] if ' ' not in apps[0]['name'] else json.dumps(apps[0]['name'])), 'launch an app'),
+                 ('frostline screenshot', 'save what is on screen'), ('frostline tap-label "Settings"', 'tap by label')]
+    w = max(len(c) for c, _ in steps)
+    lines += ['  %s  %s' % (ui.c('1', c.ljust(w)), _dim(ui, d)) for c, d in steps]
+    lines += ['', _dim(ui, '  All commands: frostline help   ·   Agents: frostline mcp   ·   Something off? frostline doctor')]
+    return lines
+
+
+HELP = [
+    ('Get going', [('setup', 'get iOS 26.5 from Apple and prepare this machine (once)'),
+                   ('add APP', 'install a simulator build (.app, .zip or .tar.gz)'),
+                   ('apps', 'list installed apps'),
+                   ('up NAME', 'launch an app and wait for its first screen'),
+                   ('down', 'stop it')]),
+    ('Look and touch', [('screenshot [PATH]', 'save the screen as PNG'),
+                        ('ui-tree', 'what is on screen: labels, buttons, positions'),
+                        ('tap X Y · tap-label TEXT', 'tap a point or a labelled element'),
+                        ('type TEXT · key return', 'type into the focused field, press a key'),
+                        ('swipe X1 Y1 X2 Y2 · back', 'swipe, go back'),
+                        ('wait-stable', 'wait until the screen stops changing')]),
+    ('When things go wrong', [('doctor', 'check this machine, or explain the last launch'),
+                              ('logs [--native]', "the app's logs"),
+                              ('status', 'is something running?')]),
+    ('Agents and CI', [('mcp', 'MCP server on stdio (Claude Code: frostline mcp --connect)'),
+                       ('test DIR', 'run XCTest bundles, write JUnit XML'),
+                       ('flow FILE.yaml', 'run a Maestro flow')]),
+]
+
+
+def help_lines(ui):
+    lines = ['%s  %s' % (ui.c('1', 'frostline'), _dim(ui, 'run iOS simulator apps on Linux; drive them from a shell or an agent')), '']
+    for title, rows in HELP:
+        lines.append(ui.c('1', title))
+        w = 26
+        lines += ['  %s %s' % (c.ljust(w), _dim(ui, d)) for c, d in rows]
+        lines.append('')
+    lines += [_dim(ui, 'Every command takes --help with examples. Output is JSON when piped, or with --json.')]
+    return lines

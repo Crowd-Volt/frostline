@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 13:19:41 +0000
+Subject: [PATCH 069/110] D69: csops identity and entitlements proc info
+ extended id mach vm region flavors
+
+What: BSD 545 proc_info_extended_id -> sys_proc_info; csops CS_OPS_IDENTITY = the CodeDirectory identifier, CS_OPS_ENTITLEMENTS_BLOB = the simulator __TEXT,__entitlements section as an XML blob (else the code-signature slot), the executable opened by its host path.
+
+Why: every process reported no code-signing identity and no entitlements; an unserved region flavor aborted darlingserver and with it every process; syscall 545 was unimplemented in every daemon.
+
+Evidence: lab 2: sharingd abort after an unserved flavor (sd8-sd11); tccd proc_pidpath_audittoken ENOSYS -> resolved (cp10->cp11); tccd identifies com.frostline.compatprobe (cp14, before <ID of InvalidCode>); sharingd reads its 29,552-byte entitlements blob and stays up (nnwg)
+Origin: lab 2 sharesheet 0038b (L2-SS-0013, 0014, 0015); its thread_info part = D64, its mach_vm_region part = D71 (lab 3 0206), its lab 3 0167 part = D36/D43
+Canon3-Id: D69
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   |   3 +
+ .../src/xnu_syscall/bsd/impl/misc/csops.c     | 168 +++++++++++++++++-
+ .../src/xnu_syscall/bsd/impl/misc/proc_info.c |  14 ++
+ 3 files changed, 183 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 966ba2c..934992c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -320,6 +320,8 @@ static long sys_renameatx_np(int oldfd, const char* oldpath, int newfd, const ch
+ 	return 0;
+ }
+ 
++long sys_proc_info_extended_id(int32_t callnum, int32_t pid, uint32_t flavor, uint32_t flags, uint64_t ext_id, uint64_t arg,
++		void* buffer, int32_t bufsize); // lab 2 L2-SS-0013, impl/misc/proc_info.c
+ void* __bsd_syscall_table[600] = {
+ 	[0] = sys_syscall,
+ 	[1] = sys_exit,
+@@ -597,4 +599,5 @@ void* __bsd_syscall_table[600] = {
+ 	[521] = sys_abort_with_payload,
+ 	[524] = sys_setattrlistat,
+ 	[530] = sys_kqueue_workloop_ctl,
++	[545] = sys_proc_info_extended_id,   // lab 2 L2-SS-0013
+ };
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+index f1ce3d3..e0b4cb0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+@@ -5,6 +5,134 @@
+ #include <strings.h>
+ 
+ #include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/linux_premigration/vchroot_expand.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/misc/proc_info.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/pread.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
++
++static void cs_copy(void *dst, const void *src, unsigned long n) { for (unsigned long i = 0; i < n; i++) ((char *)dst)[i] = ((const char *)src)[i]; }
++static long cs_strlen(const char *s) { long n = 0; while (s[n]) n++; return n; }
++
++// lab 2 L2-SS-0014: CS_OPS_IDENTITY from the target's own code signature. The dummy answered an all-zero blob, so no process had
++// a signing identifier: SecTaskCopySigningIdentifier() failed in every daemon (MEASURED, genuine tccd run cp11: "FAIL:
++// SecTaskCopySigningIdentifier(): no signing identifier", identity <ID of InvalidCode>; pasted then treats an app reading its own
++// copy as a cross-app paste and denies it). The identifier is the CodeDirectory's (XNU cs_identity_get): the executable's
++// LC_CODE_SIGNATURE super blob, slot 0. Thin arm64 or the arm64 slice of a fat file. No signature: the old answer (zeros).
++static uint32_t cs_be32(const unsigned char *p) { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
++static uint32_t cs_le32(const unsigned char *p) { return ((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0]; }
++
++// lab 2 L2-SS-0015: the entitlement blobs too (CS_OPS_ENTITLEMENTS_BLOB slot 5 XML 0xfade7171, CS_OPS_DER_ENTITLEMENTS_BLOB slot 7
++// DER 0xfade7172), copied as XNU csops_copy_token does. The dummy answered "none" for every process: the genuine sharingd died
++// on its own check (MEASURED run nnwa: "FindMyLocate/Session+Internal.swift:45: Fatal error: Missing entitlement:
++// com.apple.findmy.findmylocate.settings"). Each process gets exactly what its code signature carries, as on a simulator.
++// open pid's executable and find super-blob slot `slot`: *fd_out, *blob_off (absolute) and *blob_len (its own length field)
++static long cs_open_slot(int pid, uint32_t slot, uint32_t magic, int *fd_out, long long *blob_off, uint32_t *blob_len);
++// slot (uint32_t)-1: the simulator entitlements section __TEXT,__entitlements (XML plist; *blob_len is its size, no blob header).
++// MEASURED: simulator images carry their entitlements there (sharingd 29,544 bytes, CompatProbe 1,144) and the code-signature
++// entitlement slot is empty (sharingd: 189 bytes, no keys); the simulator's own kernel shim reads the section (INFERRED).
++#define CS_SLOT_SIM_ENTITLEMENTS 0xffffffffu
++
++// identifier of pid's executable into out (NUL-terminated); returns its length, or < 0
++static long cs_identity_of_pid(int pid, char *out, unsigned long outsize) {
++	int fd; long long bo; uint32_t bl;
++	long r = cs_open_slot(pid, 0 /*CSSLOT_CODEDIRECTORY*/, 0xfade0c02, &fd, &bo, &bl);
++	if (r < 0) return r;
++	long ret = -ENOENT;
++	unsigned char c[24];
++	if (bl >= 24 && sys_pread(fd, c, 24, bo) == 24 && outsize >= 2) {
++		uint32_t ident = cs_be32(c + 20);
++		if (ident < bl) {
++			long got = sys_pread(fd, out, (int)(outsize - 1), bo + ident);
++			if (got > 0) {
++				out[got] = 0;
++				ret = cs_strlen(out);
++				if (ret == 0 || ret >= (long)outsize - 1) ret = -ENOENT;
++			}
++		}
++	}
++	sys_close(fd);
++	return ret;
++}
++
++static long cs_open_slot(int pid, uint32_t slot, uint32_t magic, int *fd_out, long long *blob_off, uint32_t *blob_len) {
++	char path[1024];
++	if (pid <= 0) pid = (int)sys_getpid();
++	long n = sys_proc_info(2 /*PROC_INFO_CALL_PIDINFO*/, pid, 11 /*PROC_PIDPATHINFO*/, 0, path, sizeof(path) - 1);
++	if (n <= 0 || n >= (long)sizeof(path)) return -ESRCH;
++	path[n] = 0;
++	// the registered executable path can be a resource-view link that climbs out of the vchroot, which the guest clamps (MEASURED:
++	// /runtime-resources/usr/libexec/sharingd -> ENOENT). Expand it to the host path without following the last component and let
++	// Linux follow that link on the host; the guest open is the fallback.
++	int fd = -1;
++	{ struct vchroot_expand_args xa; int k = 0; while (path[k] && k < (int)sizeof(xa.path) - 1) { xa.path[k] = path[k]; k++; } xa.path[k] = 0;
++	  xa.flags = 0; xa.dfd = -100 /*AT_FDCWD*/;
++	  if (vchroot_expand(&xa) == 0) fd = (int)LINUX_SYSCALL(__NR_openat, -100 /*AT_FDCWD*/, xa.path, 0x80000 /*O_CLOEXEC*/, 0); }
++	if (fd < 0) fd = (int)sys_open(path, 0 /*O_RDONLY*/, 0);
++	if (fd < 0) return fd;
++	long ret = -ENOENT;
++	unsigned char h[64];
++	long long base = 0;
++	if (sys_pread(fd, h, 32, 0) != 32) goto out;
++	if (cs_be32(h) == 0xcafebabe) { // fat: the arm64 slice
++		uint32_t nfat = cs_be32(h + 4);
++		unsigned char a[20 * 16];
++		if (nfat == 0 || nfat > 16 || sys_pread(fd, a, (int)(20 * nfat), 8) != (long)(20 * nfat)) goto out;
++		for (uint32_t i = 0; i < nfat; i++) if (cs_be32(a + 20 * i) == 0x0100000c /*CPU_TYPE_ARM64*/) base = cs_be32(a + 20 * i + 8);
++		if (!base || sys_pread(fd, h, 32, base) != 32) goto out;
++	}
++	if (cs_le32(h) != 0xfeedfacf) goto out;
++	uint32_t ncmds = cs_le32(h + 16), sizeofcmds = cs_le32(h + 20);
++	uint32_t off = 32, csoff = 0, cssize = 0;
++	// one 16-byte read per load command (the commands of a large image exceed any small buffer)
++	for (uint32_t i = 0; i < ncmds && i < 4096 && off + 8 <= 32 + sizeofcmds; i++) {
++		unsigned char lc[16];
++		if (sys_pread(fd, lc, 16, base + off) != 16) goto out;
++		uint32_t cmd = cs_le32(lc), sz = cs_le32(lc + 4);
++		if (slot == CS_SLOT_SIM_ENTITLEMENTS && cmd == 0x19 /*LC_SEGMENT_64*/ && sz >= 72) {
++			unsigned char sg[72];
++			if (sys_pread(fd, sg, 72, base + off) != 72) goto out;
++			if (sg[8] == '_' && sg[9] == '_' && sg[10] == 'T' && sg[11] == 'E' && sg[12] == 'X' && sg[13] == 'T' && sg[14] == 0) {
++				uint32_t nsect = cs_le32(sg + 64);
++				for (uint32_t j = 0; j < nsect && j < 64; j++) {
++					unsigned char se[80];
++					if (sys_pread(fd, se, 80, base + off + 72 + 80 * j) != 80) goto out;
++					static const char want[16] = "__entitlements";
++					int same = 1; for (int k = 0; k < 16; k++) if ((char)se[k] != want[k]) { same = 0; break; }
++					if (!same) continue;
++					uint32_t size = cs_le32(se + 40), fo = cs_le32(se + 48);   // 64-bit size: high word must be 0
++					if (cs_le32(se + 44) || !size || size > (1u << 20)) goto out;
++					*fd_out = fd; *blob_off = base + fo; *blob_len = size;
++					return 0;
++				}
++			}
++		}
++		if (cmd == 0x1d /*LC_CODE_SIGNATURE*/ && slot != CS_SLOT_SIM_ENTITLEMENTS) { csoff = cs_le32(lc + 8); cssize = cs_le32(lc + 12); break; }
++		if (sz < 8) break;
++		off += sz;
++	}
++	if (!csoff || cssize < 12) goto out;
++	unsigned char sb[12 + 8 * 32];
++	if (sys_pread(fd, sb, 12, base + csoff) != 12 || cs_be32(sb) != 0xfade0cc0 /*CSMAGIC_EMBEDDED_SIGNATURE*/) goto out;
++	uint32_t count = cs_be32(sb + 8); if (count > 32) count = 32;
++	if (sys_pread(fd, sb + 12, (int)(8 * count), base + csoff + 12) != (long)(8 * count)) goto out;
++	for (uint32_t i = 0; i < count; i++) {
++		if (cs_be32(sb + 12 + 8 * i) != slot) continue;
++		uint32_t bo = cs_be32(sb + 12 + 8 * i + 4);
++		unsigned char c[8];
++		if (bo >= cssize || sys_pread(fd, c, 8, base + csoff + bo) != 8 || cs_be32(c) != magic) break;
++		uint32_t bl = cs_be32(c + 4);
++		if (bl < 8 || bl > cssize - bo) break;
++		*fd_out = fd; *blob_off = base + csoff + bo; *blob_len = bl;
++		return 0;
++	}
++out:
++	sys_close(fd);
++	return ret;
++}
+ 
+ // TODO: actually implement this
+ // this is just a dummy implementation for now that returns no actual data for any operation
+@@ -16,9 +144,45 @@ long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+ 			*(uint32_t*)useraddr = CS_VALID;
+ 		} break;
+ 
+-		case CS_OPS_BLOB:
+-		case CS_OPS_ENTITLEMENTS_BLOB:
+ 		case CS_OPS_IDENTITY: {
++			// XNU: an 8-byte fake header {0, htonl(length + 8)} then the NUL-terminated identifier; ERANGE when the buffer is short
++			// (after the header, so a caller can size its buffer from it).
++			char ident[512];
++			long len = cs_identity_of_pid(pid, ident, sizeof(ident));
++			if (len <= 0) { memset(useraddr, 0, usersize); break; }
++			uint32_t total = (uint32_t)len + 1 + 8;
++			unsigned char hdr[8] = {0, 0, 0, 0, (unsigned char)(total >> 24), (unsigned char)(total >> 16), (unsigned char)(total >> 8), (unsigned char)total};
++			if (usersize < 8) { ret = -ERANGE; break; }
++			cs_copy(useraddr, hdr, 8);
++			if (usersize < total) { ret = -ERANGE; break; }
++			cs_copy((char *)useraddr + 8, ident, (unsigned long)len + 1);
++		} break;
++
++		case CS_OPS_ENTITLEMENTS_BLOB:
++		case 16 /*CS_OPS_DER_ENTITLEMENTS_BLOB*/: {
++			// XNU csops_copy_token: no blob -> an 8-byte zero header; a short buffer -> {0, htonl(length)} and ERANGE; else the blob
++			int fd; long long bo; uint32_t bl;
++			int der = ops != CS_OPS_ENTITLEMENTS_BLOB;
++			if (usersize < 8) { ret = -ERANGE; break; }
++			// the simulator entitlements section first (what a simulator process is entitled to), as an XML blob
++			if (cs_open_slot(pid, CS_SLOT_SIM_ENTITLEMENTS, 0, &fd, &bo, &bl) == 0) {
++				if (der) { sys_close(fd); ret = -EINVAL; break; }   // no DER form of the section: callers use the XML blob
++				uint32_t total = bl + 8;
++				unsigned char hdr[8] = {0xfa, 0xde, 0x71, 0x71, (unsigned char)(total >> 24), (unsigned char)(total >> 16), (unsigned char)(total >> 8), (unsigned char)total};
++				if (usersize < total) { hdr[0] = hdr[1] = hdr[2] = hdr[3] = 0; cs_copy(useraddr, hdr, 8); ret = -ERANGE; }
++				else { cs_copy(useraddr, hdr, 8); if (sys_pread(fd, (char *)useraddr + 8, (int)bl, bo) != (long)bl) ret = -EIO; }
++				sys_close(fd);
++				break;
++			}
++			if (cs_open_slot(pid, der ? 7 : 5, der ? 0xfade7172 : 0xfade7171, &fd, &bo, &bl) < 0) { memset(useraddr, 0, 8); break; }
++			if (usersize < bl) {
++				unsigned char hdr[8] = {0, 0, 0, 0, (unsigned char)(bl >> 24), (unsigned char)(bl >> 16), (unsigned char)(bl >> 8), (unsigned char)bl};
++				cs_copy(useraddr, hdr, 8); ret = -ERANGE;
++			} else if (sys_pread(fd, useraddr, (int)bl, bo) != (long)bl) ret = -EIO;
++			sys_close(fd);
++		} break;
++
++		case CS_OPS_BLOB: {
+ 			memset(useraddr, 0, usersize);
+ 		} break;
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+index 012d63f..4c8e244 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -44,6 +44,20 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
+ extern int strncmp (const char * str1, const char * str2, __SIZE_TYPE__ num);
+ extern char *strchr(char *str, int character);
+ 
++// lab 2 L2-SS-0013: proc_info_extended_id (BSD 545) is XNU's proc_info with an identity check: PIF_COMPARE_IDVERSION compares the
++// target's pid version, PIF_COMPARE_UNIQUEID its unique id, so a reused pid is refused (ESRCH). libproc's
++// proc_pidpath_audittoken() is this call; tccd resolves every TCCGetIdentityForCredential (pasted: "who is pasting") through it and
++// got ENOSYS (MEASURED, genuine tccd run cp10: "proc_pidpath_audittoken() failed (#78) Function not implemented"). Darling keeps
++// no XNU pid version, so the check is accepted and the call is answered by sys_proc_info; a pid reused between the caller's audit
++// and this call is the remaining window (documented, not verified).
++long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor, uint64_t arg, void* buffer, int32_t bufsize);
++long sys_proc_info_extended_id(int32_t callnum, int32_t pid, uint32_t flavor, uint32_t flags, uint64_t ext_id, uint64_t arg,
++		void* buffer, int32_t bufsize)
++{
++	(void)flags; (void)ext_id;
++	return sys_proc_info((uint32_t)callnum, pid, flavor, arg, buffer, bufsize);
++}
++
+ long sys_proc_info(uint32_t callnum, int32_t pid, uint32_t flavor,
+ 		uint64_t arg, void* buffer, int32_t bufsize)
+ {

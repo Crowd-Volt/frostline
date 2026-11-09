@@ -1,0 +1,157 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 14:29:27 +0000
+Subject: [PATCH 036/110] D36: retire idle native backed dynamic workloops
+
+What: kevent_qos.c: an idle native-backed dynamic workloop record (no thread request, servicer, owner, delivery, sync waiter, live native note or captured expiry) is marked for retirement; its pump re-checks about once a second and retires it under native_gate then wl_lock (closes the native kqueue, frees the note array and arena, exits the pump thread). A successful native EV_DELETE and an fd close also trigger the check.
+
+Why: A native-backed record (one epoll fd + a 10 ms pump thread) was pinned for process life, so every dynamic workloop that ever registered a Mach-port/timer/fd note leaked; hour-long sessions hit the task cap.
+
+Evidence: lab 3 verdict21 runs 152/159/161/162 (app epoll fds +270/h -> +2/h, threads +270/h -> +2/h); canon4.6 c4.6-s60 app epoll 31->69 and threads 91->120 in 21 min without it; canon4.7 soaks
+Origin: lab 3 (ui-canon2 verdict21 handoff new-series/0156 v2, sha256 67077a4f), rebased onto canon by the canon4.7 integrator: hunks 1-6 unchanged; hunk 7 (canon has no wl-native-refused diagnostic wrapper) becomes a minimal wl_native_change wrapper around the renamed wl_native_change_inner
+Canon3-Id: D36
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 78 ++++++++++++++++++-
+ 1 file changed, 76 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 43dd8fc..d452684 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -2,6 +2,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kevent64.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/kqueue/kqueue.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
+ #include <darling/emulation/common/simple.h>
+ #include <sys/errno.h>
+@@ -271,6 +272,7 @@ struct wl_record {
+     os_unfair_lock native_gate;
+     unsigned char *native_data;
+     struct wl_native_note *native_notes; /* WL_NATIVE_NOTES entries from the first native change; stable */
++    int native_retire; /* verdict21: set under wl_lock when the record is idle; its pump retires it */
+ };
+ static struct wl_record workloops[WL_LIMIT];
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+@@ -280,6 +282,7 @@ static uint64_t wl_next_generation;
+  * thread-request change, delivery end) and how often the global manager
+  * woke without a workloop to start. Read and printed under wl_lock. */
+ static uint64_t wl_signal_sites[3],wl_ready_ups,wl_empty_wakes,wl_wait_failures,wl_dispatchers,wl_retired,wl_released;
++static uint64_t wl_native_retire_marks,wl_native_retired,wl_native_idle_marks; /* verdict21 */
+ static unsigned wl_empty_reports;
+ /* Call under wl_lock. The global manager only starts bounded per-workloop
+  * dispatchers; it never waits for a user callback while another loop waits. */
+@@ -549,8 +552,30 @@ static int wl_sync_ipc_change(uint64_t id,struct kevent_qos_s *e) {
+  * the table bounds the workloops live at once rather than every workloop the process ever created
+  * (the h77 app's 1025th workloop got ENOSPC). A record with a native kqueue keeps its pump thread,
+  * which holds the record, and is not released. */
++/* verdict21: a native-backed record used to be pinned for process life ("a record with a native kqueue
++ * ... is not released"), so every dynamic workloop that ever registered a Mach-port/timer/fd note kept its
++ * native kqueue (one epoll fd), its 10 ms-tick pump thread (with its stack, Mach ports and server RPC socket),
++ * its note array and its data arena. A 60-minute UI soak (run 152) grew the app from 34 to 110+ epoll fds and
++ * 82 to 156 threads in step, about six per UI cycle; WL_LIMIT (1024) would be exhausted in hours. XNU frees a
++ * kqworkloop when nothing references it, including knotes. Idle here means the same as for the plain release
++ * below plus no live native note and no captured-but-undelivered expiry. Call under wl_lock. */
++static int wl_native_idle_locked(struct wl_record *w) {
++    if(w->present || w->pending || w->active || w->owner || w->delivery || w->request_started)return 0;
++    for(int i=0;i<WL_SYNC_LIMIT;i++)if(wl_sync_notes[i].used && wl_sync_notes[i].id==w->id)return 0;
++    for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==w->id)return 0;
++    for(int j=0;w->native_notes && j<WL_NATIVE_NOTES;j++)
++        if((w->native_notes[j].used && !w->native_notes[j].closed) || w->native_notes[j].pending_generation)return 0;
++    return 1;
++}
+ static void wl_release_if_unused(struct wl_record *w) {
+-    if(w->present || w->pending || w->active || w->owner || w->delivery || w->request_started || w->native_created)return;
++    if(w->native_created) {
++        /* The pump owns the native backend; it retires the record on its next tick after re-checking. */
++        if(w->native_started==1 && wl_native_idle_locked(w) && !w->native_retire) {
++            __atomic_store_n(&w->native_retire,1,__ATOMIC_RELEASE);wl_native_retire_marks++;
++        }
++        return;
++    }
++    if(w->present || w->pending || w->active || w->owner || w->delivery || w->request_started)return;
+     for(int i=0;i<WL_SYNC_LIMIT;i++)if(wl_sync_notes[i].used && wl_sync_notes[i].id==w->id)return;
+     for(int i=0;i<WL_SYNC_IPC_LIMIT;i++)if(wl_sync_ipc_notes[i].used && wl_sync_ipc_notes[i].id==w->id)return;
+     free(w->native_notes);*w=(struct wl_record){0};wl_released++;
+@@ -773,7 +798,45 @@ static void *wl_native_pump(void *context) {
+     struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];
+     uint64_t generations[DARLING_WQ_KEVENT_MAX];
+     struct timespec tick={0,10000000};
++    unsigned idle_checks=0;
+     for(;;) {
++        /* verdict21 (soak run 159, read from the live table): 71 of 86 retained native records were already idle
++         * but never marked, because they went idle through a path that does not call wl_release_if_unused (e.g. a
++         * native removal acknowledged after ENOENT). The pump re-checks its own record about once a second. */
++        if(++idle_checks>=100) {
++            idle_checks=0;
++            os_unfair_lock_lock(&wl_lock);
++            if(w->native_created && w->native_started==1 && !w->native_retire && wl_native_idle_locked(w)) {
++                __atomic_store_n(&w->native_retire,1,__ATOMIC_RELEASE);wl_native_retire_marks++;wl_native_idle_marks++;
++            }
++            os_unfair_lock_unlock(&wl_lock);
++        }
++        /* verdict21: retire an idle native-backed record. Same lock order as measured_kevent_id (gate, then
++         * wl_lock). Fields are cleared one by one so the held gate word is never overwritten; unlocking the
++         * gate wakes any kevent_id caller parked on it, which then re-validates wl_find(id)==w under wl_lock
++         * and retries against the released record. */
++        if(__atomic_load_n(&w->native_retire,__ATOMIC_ACQUIRE)) {
++            os_unfair_lock_lock(&w->native_gate);
++            os_unfair_lock_lock(&wl_lock);
++            if(w->native_retire && w->native_created && wl_native_idle_locked(w)) {
++                int kq=w->native_kq;unsigned char *data=w->native_data;struct wl_native_note *notes=w->native_notes;
++                w->native_retire=0;w->native_created=0;w->native_started=0;w->native_kq=0;
++                w->native_data=NULL;w->native_notes=NULL;
++                w->present=w->enabled=w->pending=w->active=0;w->owner=0;w->delivery=NULL;
++                w->event=(struct kevent_qos_s){0};w->delivery_ready=0;w->request_ready=0;w->request_started=0;
++                w->id=0;w->used=0;
++                uint64_t retired=++wl_native_retired;wl_released++;
++                os_unfair_lock_unlock(&w->native_gate);
++                os_unfair_lock_unlock(&wl_lock);
++                sys_close(kq);free(data);free(notes);
++                if(!(retired&(retired-1)))__simple_fprintf(2,"darling: wl-native-retired n=%llu marks=%llu idle-marks=%llu\n",
++                    (unsigned long long)retired,(unsigned long long)wl_native_retire_marks,(unsigned long long)wl_native_idle_marks);
++                return NULL;
++            }
++            w->native_retire=0; /* revived (new note/request) or no longer idle; a later release marks it again */
++            os_unfair_lock_unlock(&wl_lock);
++            os_unfair_lock_unlock(&w->native_gate);
++        }
+         /* A finite wait lets a synchronous rearm+poll acquire the same gate.
+          * The arena belongs to this pump until its real callback returns. */
+         os_unfair_lock_lock(&w->native_gate);
+@@ -844,6 +907,7 @@ __attribute__((visibility("hidden"))) void darling_workloop_fd_closed(int fd,uin
+         }
+         /* A parked delivery revalidates its claim against the closed record. */
+         if(closed)wl_notify_superseded(w);
++        if(closed)wl_release_if_unused(w); /* verdict21: the last fd note may have gone with this close */
+     }
+     os_unfair_lock_unlock(&wl_lock);
+ }
+@@ -888,7 +952,7 @@ static int wl_native_delete_after_enoent(struct wl_record *w,int slot,const stru
+     (void)n;
+     return removed?0:ENOENT;
+ }
+-static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
++static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+         EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
+     int is_fd=(e->filter==EVFILT_READ || e->filter==EVFILT_WRITE);
+@@ -1035,6 +1099,16 @@ static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
+     if(pending)wl_notify_superseded(w);
+     return 0;
+ }
++/* verdict21 0156 (canon4.7 rebase): removing the last native note can make a native-backed record idle;
++ * mark it so its pump retires it. Canon has no refusal-diagnostic wrapper, so this is the whole wrapper. */
++static int wl_native_change(uint64_t id,struct kevent_qos_s *e) {
++    int err=wl_native_change_inner(id,e);
++    if(!err && (e->flags&EV_DELETE)) {
++        struct wl_record *rw=wl_find(id);
++        if(rw)wl_release_if_unused(rw);
++    }
++    return err;
++}
+ /* One dispatcher per used async workloop, bounded by WL_LIMIT. Each waits
+  * for its own callback, so A may wait for independent B without preventing B
+  * from being submitted. The existing active/owner gate still serializes this

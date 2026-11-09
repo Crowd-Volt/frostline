@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 15:25:16 +0000
+Subject: [PATCH 072/110] D72: workloop native gate handoff to parked kevent id
+ callers
+
+What: kevent_id callers that block on a record's native_gate count themselves in gate_waiters first; wl_native_pump does not take the gate (50 us naps) while the count is positive, at both of its gate sites.
+
+Why: os_unfair_lock is unfair: the pump released and re-took the gate within microseconds, and with idle CPUs a parked caller (the app main thread) kept losing. A count made negative by the plain release zeroing a reused record must not park the pump, so canon tests > 0.
+
+Evidence: lab 4: 8-CPU cold launches stalled 5.9-24.4 s in 4 of 6 (main thread in __ulock_wait on workloops[7].native_gate); with L4-0079 0 of 8 and 0 of 6 with the cache; 30-min DemoApp 8 CPUs 0 faults
+Origin: lab 4 turn 12 L4-0079 (core-l4o); canon form: the handoff waits only while the count is positive
+Canon3-Id: D72
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index e47932f..334f018 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -274,6 +274,7 @@ struct wl_record {
+     unsigned char *native_data;
+     struct wl_native_note *native_notes; /* WL_NATIVE_NOTES entries from the first native change; stable */
+     int native_retire; /* verdict21: set under wl_lock when the record is idle; its pump retires it */
++    int gate_waiters; /* L4-0079: kevent_id callers parked on native_gate; the pump hands the gate over to them */
+ };
+ static struct wl_record workloops[WL_LIMIT];
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+@@ -808,6 +809,22 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+     }
+     return 0;
+ }
++/* Lab 4 L4-0079: the native pump holds native_gate across its 10 ms backend wait and, when idle, takes it again right
++ * after releasing it. os_unfair_lock is unfair: a kevent_id caller parked on the gate (MEASURED: the app's main thread
++ * registering an XPC reply port from a CA commit handler) is woken by the release only to find the gate taken again.
++ * With idle CPUs (8 on lab 4) the pump always won, and the caller starved for 1-24 s until it happened to win
++ * (MEASURED: main thread in __ulock_wait on workloops[7].native_gate, value 0x7002, every process asleep; gaps of
++ * 5.9-24.4 s in 4 of 6 cold launches; none with 4 CPUs, where the woken caller usually ran first). Callers that block
++ * on the gate now count themselves in gate_waiters first; the pump does not take the gate while any are counted, so a
++ * caller waits at most for the pump's current backend wait. (Waiting for readiness without the gate was tried and
++ * rejected: the backend's epoll fd stays readable while kevent64 drains nothing, so the pump spun, MEASURED ~2 CPUs per
++ * process.) */
++static void wl_gate_handoff(struct wl_record *w) {
++    while(__atomic_load_n(&w->gate_waiters,__ATOMIC_ACQUIRE)>0) {
++        struct timespec pause={0,50000};
++        __linux_syscall(__NR_nanosleep,(long)&pause,0,0,0,0,0);
++    }
++}
+ static void *wl_native_pump(void *context) {
+     struct wl_record *w=context;
+     struct kevent64_s raw[DARLING_WQ_KEVENT_MAX];
+@@ -832,6 +849,7 @@ static void *wl_native_pump(void *context) {
+          * gate wakes any kevent_id caller parked on it, which then re-validates wl_find(id)==w under wl_lock
+          * and retries against the released record. */
+         if(__atomic_load_n(&w->native_retire,__ATOMIC_ACQUIRE)) {
++            wl_gate_handoff(w);
+             os_unfair_lock_lock(&w->native_gate);
+             os_unfair_lock_lock(&wl_lock);
+             if(w->native_retire && w->native_created && wl_native_idle_locked(w)) {
+@@ -855,6 +873,7 @@ static void *wl_native_pump(void *context) {
+         }
+         /* A finite wait lets a synchronous rearm+poll acquire the same gate.
+          * The arena belongs to this pump until its real callback returns. */
++        wl_gate_handoff(w);   /* L4-0079 */
+         os_unfair_lock_lock(&w->native_gate);
+         if(darling_kqueue_data_begin(w->native_data,WL_NATIVE_DATA_BYTES))__simple_abort();
+         long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,&tick);
+@@ -1281,7 +1300,9 @@ retry_locked:
+          * remains allocated while wl_lock is dropped. Never make an
+          * unrelated workloop wait behind this per-record gate. */
+         os_unfair_lock_unlock(&wl_lock);
++        __atomic_add_fetch(&w->gate_waiters,1,__ATOMIC_ACQ_REL);   /* L4-0079: the pump hands the gate over */
+         os_unfair_lock_lock(&w->native_gate);
++        __atomic_sub_fetch(&w->gate_waiters,1,__ATOMIC_ACQ_REL);
+         os_unfair_lock_lock(&wl_lock);
+         if(wl_find(id)!=w || !w->native_created) {
+             os_unfair_lock_unlock(&wl_lock);

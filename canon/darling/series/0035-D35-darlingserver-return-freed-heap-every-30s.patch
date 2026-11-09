@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 11:25:26 +0000
+Subject: [PATCH 035/110] D35: darlingserver return freed heap every 30s
+
+What: darlingserver returns freed heap to the host (malloc_trim) every 30 s.
+
+Why: glibc kept the freed arena pages: server RSS grew with every churned thread and call.
+
+Evidence: lab 3 verdict21: server RSS slope 9.6-10.7 MB/min before, 5.5-6.9 with 0157, 4.7 with 0157+0158; canon4.6 runs
+Origin: lab 3 (ui-canon2 verdict21 handoff new-series/0158, sha256 27e16cd0)
+Canon3-Id: D35
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/server.cpp | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 1071246..c27db3b 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -40,6 +40,8 @@
+ #include <sys/stat.h>
+ #include <sys/sysmacros.h>
+ #include <sys/wait.h>
++#include <malloc.h>
++#include <time.h>
+ 
+ #include <darlingserver/logging.hpp>
+ 
+@@ -699,6 +701,20 @@ void DarlingServer::Server::start() {
+ 			throw std::system_error(errno, std::generic_category(), "Failed to modify eventfd in epoll context");
+ 		}
+ 
++		/* verdict21: return freed heap to the kernel at most every 30 s. With dead threads now released (0157) a
++		 * two-phase allocation profile of soak run 159 found only 0.03 MB of 60 s of darlingserver allocations still
++		 * live two minutes later, yet RSS kept rising ~6.5 MB/min: freed request/copy buffers stay resident between
++		 * long-lived chunks (glibc only trims the top of the heap on its own). malloc_trim(0) releases free pages in
++		 * every arena; it changes no allocation and no object lifetime. */
++		{
++			static time_t lastTrim = 0;
++			struct timespec now;
++			if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec - lastTrim >= 30) {
++				lastTrim = now.tv_sec;
++				malloc_trim(0);
++			}
++		}
++
+ 		struct epoll_event events[16];
+ 		int ret = epoll_wait(_epollFD, events, 16, -1);
+ 

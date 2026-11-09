@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 13:19:41 +0000
+Subject: [PATCH 070/110] D70: string sysctls report the terminating nul hw
+ machine arm64
+
+What: copyout_string reports strlen + 1 for a size query (as XNU), capped at the buffer; hw.machine maps aarch64 to arm64.
+
+Why: every string sysctl read through query-size/allocate/read lost its last character; Darwin on Apple silicon reports arm64.
+
+Evidence: lab 3 v31: CompatProbe header hw.machine = "aarch6" before, "arm64" after; 16 string-sysctl callers use the size-query pattern
+Origin: lab 3 verdict31 0205
+Canon3-Id: D70
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/helper/misc/sysctl_hw.c   |  8 ++++++-
+ .../src/xnu_syscall/bsd/impl/misc/sysctl.c    | 21 ++++++++++++-------
+ 2 files changed, 20 insertions(+), 9 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+index f273989..4741770 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+@@ -190,6 +190,12 @@ sysctl_handler(handle_cpu64bitcapable)
+ 
+ sysctl_handler(handle_machine)
+ {
+-	copyout_string(need_uname()->machine, (char*) old, oldlen);
++	// lab 3 0205: Darwin names the 64-bit Arm host "arm64" (Linux: "aarch64"); simulator processes on an Apple silicon Mac
++	// read "arm64" (CompatProbe Mac baseline header).
++	const char* machine = need_uname()->machine;
++	if (machine[0] == 'a' && machine[1] == 'a' && machine[2] == 'r' && machine[3] == 'c' && machine[4] == 'h'
++			&& machine[5] == '6' && machine[6] == '4' && machine[7] == '\0')
++		machine = "arm64";
++	copyout_string(machine, (char*) old, oldlen);
+ 	return 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c
+index 10f39a5..86a3cdb 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sysctl.c
+@@ -42,14 +42,19 @@ const struct known_sysctl sysctls_root = {
+ 
+ void copyout_string(const char* str, char* out, unsigned long* out_len)
+ {
+-	unsigned long len;
+-	if (out != NULL)
+-		len = strlcpy(out, str, *out_len);
+-	else
+-		len = strlen(str);
+-
+-	if (out_len != NULL)
+-		*out_len = len;
++	// lab 3 0205 (verdict31): XNU reports a string sysctl's size including its terminating NUL (SYSCTL_OUT of strlen + 1).
++	// Reporting strlen made the usual "query the size, allocate, read" caller pass a buffer one byte short, so strlcpy
++	// dropped the last character of every string (MEASURED: hw.machine "aarch6", CompatProbe header).
++	unsigned long need = strlen(str) + 1;
++	if (out != NULL) {
++		unsigned long cap = out_len != NULL ? *out_len : 0;
++		if (cap > 0)
++			strlcpy(out, str, cap);
++		if (out_len != NULL)
++			*out_len = need <= cap ? need : cap;
++	} else if (out_len != NULL) {
++		*out_len = need;
++	}
+ }
+ 
+ long sys_sysctl(int* name, unsigned int nlen, void* old,

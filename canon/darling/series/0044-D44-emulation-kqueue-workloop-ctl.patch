@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 19:40:05 +0000
+Subject: [PATCH 044/110] D44: emulation kqueue workloop ctl
+
+What: kqueue_workloop_ctl (syscall 530) implemented in the emulation (workloop create/destroy) instead of ENOSYS.
+
+Why: ENOSYS sent libdispatch down a simulator fallback that crashed (Bluesky dispatch source invoke SIGSEGV).
+
+Evidence: lab 2 wave 1 phase 1b (mirror a private note, sha256 103ed4c9; apps/wave1/RESULTS.md)
+Origin: lab 2 0022 patch 2/6 (lab 2 D37), applied unchanged; lab 2 D38 (= lab 3 0163/0164) skipped: already canon D40/D42 (git apply -R --check PASS)
+Canon3-Id: D44
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   |  3 +
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 80 +++++++++++++++++++
+ 2 files changed, 83 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index db70b99..966ba2c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -4,6 +4,8 @@
+ 
+ /* Frostline lab3: work_interval_ctl(2), syscall 499, implemented locally below. */
+ long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id, void* arg, uint64_t len);
++/* Darling D37: kqueue_workloop_ctl(2), syscall 530, answered by the workloop emulation (kevent_qos.c). */
++long sys_kqueue_workloop_ctl(uint64_t cmd, uint64_t options, void* addr, uint64_t sz);
+ 
+ #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_addr.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/audit/audit_session_join.h>
+@@ -594,4 +596,5 @@ void* __bsd_syscall_table[600] = {
+ 	[520] = sys_terminate_with_payload,
+ 	[521] = sys_abort_with_payload,
+ 	[524] = sys_setattrlistat,
++	[530] = sys_kqueue_workloop_ctl,
+ };
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 84b3815..e47932f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1415,3 +1415,83 @@ long sys_kevent_id(uint64_t id,const struct kevent_qos_s *changes,int nchanges,
+     trace_refused_kevent("id",id,changes,nchanges,events,nevents,data_out,available,flags,result);
+     return result;
+ }
++
++/* Darling D37: kqueue_workloop_ctl(2) (BSD 530). libdispatch activates a workloop that carries kernel attributes
++ * (dispatch_workloop_set_scheduler_priority / _policy / _cpupercent) with libpthread's _pthread_workloop_create,
++ * i.e. KQ_WORKLOOP_CREATE. The pinned 23F77 libdispatch takes ENOSYS (or ENOTSUP) as "simulator fallback": the
++ * workloop becomes a BASE_ANON queue on a private pthread root queue, its sources are then invoked with
++ * DISPATCH_INVOKE_WORKLOOP_DRAIN while the thread's wlh is DISPATCH_WLH_ANON, and _dispatch_source_invoke reads
++ * the timer heap through ((dispatch_workloop_t)-4)->dwl_timer_heap (SIGSEGV at 0x2c; Bluesky). On the Mac the
++ * simulator runs on XNU, where this call succeeds and the workloop stays a kernel workloop. Here a created ID is
++ * recorded with XNU's argument checks (kern_event.c kqueue_workloop_ctl / _internal) and the workloop is driven by
++ * the existing EVFILT_WORKLOOP emulation (records are created lazily per ID). The scheduling attributes are
++ * validated but not applied: emulated workloop threads keep their ordinary Linux scheduling. */
++struct darling_kqueue_workloop_params {
++    int kqwlp_version;
++    int kqwlp_flags;
++    uint64_t kqwlp_id;
++    int kqwlp_sched_pri;
++    int kqwlp_sched_pol;
++    int kqwlp_cpu_percent;
++    int kqwlp_cpu_refillms;
++} __attribute__((packed));
++#define DARLING_KQ_WORKLOOP_CREATE 0x01
++#define DARLING_KQ_WORKLOOP_DESTROY 0x02
++#define DARLING_KQ_WORKLOOP_CREATE_SCHED_PRI 0x01
++#define DARLING_KQ_WORKLOOP_CREATE_SCHED_POL 0x02
++#define DARLING_KQ_WORKLOOP_CREATE_CPU_PERCENT 0x04
++#define DARLING_KQ_WORKLOOP_CREATED_MAX 256
++#ifndef VARIANT_DYLD
++static uint64_t wl_created_ids[DARLING_KQ_WORKLOOP_CREATED_MAX];
++static int wl_ctl_reports;
++#endif
++
++long sys_kqueue_workloop_ctl(uint64_t cmd, uint64_t options, void *addr, uint64_t sz)
++{
++#ifdef VARIANT_DYLD
++    (void)cmd;(void)options;(void)addr;(void)sz;
++    return -ENOSYS;   /* the loader never creates workloops; the workloop emulation is not in the dyld variant */
++#else
++    struct darling_kqueue_workloop_params p={0};
++    (void)options;
++    if(sz<sizeof(p.kqwlp_version))return -EINVAL;
++    unsigned long n=sz<sizeof(p)?(unsigned long)sz:sizeof(p);
++    if(wl_copy(&p,addr,n,0))return -EFAULT;
++    if(p.kqwlp_version!=(int)sz)return -EINVAL;
++    int error=0;
++    os_unfair_lock_lock(&wl_lock);
++    if(cmd==DARLING_KQ_WORKLOOP_CREATE) {
++        /* kern_event.c: policy is valid for POLICY_TIMESHARE (1), POLICY_RR (2), POLICY_FIFO (4). */
++        int pol=p.kqwlp_sched_pol;
++        if(!p.kqwlp_flags)error=EINVAL;
++        else if((p.kqwlp_flags&DARLING_KQ_WORKLOOP_CREATE_SCHED_PRI) && (p.kqwlp_sched_pri<1 || p.kqwlp_sched_pri>63))error=EINVAL;
++        else if((p.kqwlp_flags&DARLING_KQ_WORKLOOP_CREATE_SCHED_POL) && pol!=1 && pol!=2 && pol!=4)error=EINVAL;
++        else if((p.kqwlp_flags&DARLING_KQ_WORKLOOP_CREATE_CPU_PERCENT) && (p.kqwlp_cpu_percent<=0 || p.kqwlp_cpu_percent>100 ||
++                p.kqwlp_cpu_refillms<=0 || p.kqwlp_cpu_refillms>0x00ffffff))error=EINVAL;
++        else if(!p.kqwlp_id)error=EINVAL;
++        else {
++            int empty=-1;
++            for(int i=0;i<DARLING_KQ_WORKLOOP_CREATED_MAX;i++) {
++                if(wl_created_ids[i]==p.kqwlp_id) {error=EEXIST;break;}
++                if(!wl_created_ids[i] && empty<0)empty=i;
++            }
++            /* KEVENT_FLAG_DYNAMIC_KQ_MUST_NOT_EXIST: a workloop already in use under this ID exists. */
++            if(!error) {struct wl_record *w=wl_find(p.kqwlp_id);if(w && (w->present || w->native_created))error=EEXIST;}
++            if(!error && empty<0)error=ENOMEM;
++            if(!error)wl_created_ids[empty]=p.kqwlp_id;
++        }
++    } else if(cmd==DARLING_KQ_WORKLOOP_DESTROY) {
++        error=ENOENT;
++        for(int i=0;i<DARLING_KQ_WORKLOOP_CREATED_MAX;i++)
++            if(p.kqwlp_id && wl_created_ids[i]==p.kqwlp_id) {wl_created_ids[i]=0;error=0;break;}
++    } else error=EINVAL;
++    int report=wl_ctl_reports<16;
++    if(report)wl_ctl_reports++;
++    os_unfair_lock_unlock(&wl_lock);
++    if(report)
++        __simple_fprintf(2,"darling: kqueue-workloop-ctl cmd=%llu id=%llx flags=%x pri=%d pol=%d cpu=%d/%d error=%d (scheduling attributes not applied)\n",
++            (unsigned long long)cmd,(unsigned long long)p.kqwlp_id,p.kqwlp_flags,p.kqwlp_sched_pri,p.kqwlp_sched_pol,
++            p.kqwlp_cpu_percent,p.kqwlp_cpu_refillms,error);
++    return error?-error:0;
++#endif
++}

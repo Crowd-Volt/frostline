@@ -62,10 +62,12 @@ static int bootstrap_key(struct bootstrap_cursor *c,char key[16]) {
 static int bootstrap_decode_request(const void *bytes,size_t n,uint32_t routine,struct bootstrap_lookup *out) {
  struct bootstrap_cursor c={bytes,n,0};uint32_t magic,version,tag,length,count,seen=0;
  memset(out,0,sizeof(*out));
- if(routine!=207&&routine!=804)return -1;
+ /* lab 4 L4-0009: routine 206 is libxpc's legacy bootstrap_check_in, the same four keys as 805 (handle, flags, name, type 7): the genuine notifyd's
+  * check-in (MEASURED lab 4 l4-c1: refused as an unsupported interface, notifyd exit(1), every libnotify client blocked). */
+ if(routine!=206&&routine!=207&&routine!=804&&routine!=805)return -1;
  if(bootstrap_u32(&c,&magic)||magic!=0x7870633f||bootstrap_u32(&c,&version)||version!=5||
     bootstrap_u32(&c,&tag)||tag!=0xf000||bootstrap_u32(&c,&length)||length!=n-c.offset||
-    bootstrap_u32(&c,&count)||count!=(routine==207?6U:5U))return -1;
+    bootstrap_u32(&c,&count)||(count!=(routine==207?6U:(routine==805||routine==206?4U:5U))&&!(routine==804&&count==6U)))return -1;
  for(uint32_t i=0;i<count;i++) {
   char key[16];uint32_t bit=0,expected=0;uint64_t value;
   if(bootstrap_key(&c,key)||bootstrap_u32(&c,&tag))return -1;
@@ -94,7 +96,11 @@ static int bootstrap_decode_request(const void *bytes,size_t n,uint32_t routine,
    else out->lookup_handle=value;
   }
  }
- return seen==(routine==207?63U:93U)&&c.offset==n?0:-1;
+ /* lab 4 L4-0002: WebKit's helper connections carry xpc_connection_set_oneshot_instance's UUID (an 804 lookup with
+  * "instance", 6 keys). Accepted only for the private org.frostline.webkit.* names (one helper per name, so the
+  * instance needs no fan-out); every other name keeps the exact 5-key shape. */
+ if(routine==804&&seen==95U&&c.offset==n)return !strncmp(out->name,"org.frostline.webkit.",21)?0:-1;
+ return seen==(routine==207?63U:(routine==805||routine==206?29U:93U))&&c.offset==n?0:-1;
 }
 static inline int bootstrap_decode_lookup(const void *bytes,size_t n,struct bootstrap_lookup *out) {
  return bootstrap_decode_request(bytes,n,207,out);
@@ -117,6 +123,27 @@ static _Atomic uint32_t bootstrap_admitted_hid_delivery = 0;
 static inline void bootstrap_admit_hid_delivery(uint32_t port) {
  atomic_store_explicit(&bootstrap_admitted_hid_delivery,port,memory_order_release);
 }
+/* Separate exact-name admission for the owned IOHID event-system transport
+ * (arm-iohid-transport). Distinct from the BS HID policy domain above. */
+static _Atomic uint32_t bootstrap_admitted_iohid_event_system = 0;
+static inline void bootstrap_admit_iohid_event_system(uint32_t port) {
+ atomic_store_explicit(&bootstrap_admitted_iohid_event_system,port,memory_order_release);
+}
+/* lab 3 0184: owned RunningBoard stub (runningboard_stub.m): send right to its anonymous XPC listener port. */
+static _Atomic uint32_t bootstrap_admitted_runningboard = 0;
+static inline void bootstrap_admit_runningboard(uint32_t port) {
+ atomic_store_explicit(&bootstrap_admitted_runningboard,port,memory_order_release);
+}
+/* lab 3 0189: owned TCC stub (tccd_stub.c): send right to its anonymous XPC listener port (com.apple.tccd + .system). */
+static _Atomic uint32_t bootstrap_admitted_tccd = 0;
+static inline void bootstrap_admit_tccd(uint32_t port) {
+ atomic_store_explicit(&bootstrap_admitted_tccd,port,memory_order_release);
+}
+/* Owned keyboard arbiter (keyboard_arbiter.m): send right to its NSXPC anonymous listener port. */
+static _Atomic uint32_t bootstrap_admitted_keyboard_arbiter = 0;
+static inline void bootstrap_admit_keyboard_arbiter(uint32_t port) {
+ atomic_store_explicit(&bootstrap_admitted_keyboard_arbiter,port,memory_order_release);
+}
 static inline void bootstrap_admit_frontboard_observer(uint32_t port) {
  atomic_store_explicit(&bootstrap_admitted_frontboard_observer,port,memory_order_release);
 }
@@ -126,8 +153,86 @@ static inline void bootstrap_admit_backboard_display_services(uint32_t port) {
 static inline void bootstrap_admit_carender_server(uint32_t port) {
  bootstrap_admitted_carender = port;
 }
+
+/* ---- Dynamically registered services (Darwin bootstrap register/check-in) ----
+ * A peer that owns a right for a name publishes it here; lookups consult this
+ * table before the fixed table so the six pre-existing services are unchanged. */
+#define BOOTSTRAP_REGISTRY_MAX 16
+struct bootstrap_registry_entry { char name[128]; uint32_t port; };
+static struct bootstrap_registry_entry bootstrap_registry_entries[BOOTSTRAP_REGISTRY_MAX];
+static _Atomic int bootstrap_registry_count;
+static inline int bootstrap_registry_add(const char *name,uint32_t port) {
+ int n=atomic_load_explicit(&bootstrap_registry_count,memory_order_acquire);
+ if(!name||!*name||strlen(name)>=sizeof(bootstrap_registry_entries[0].name))return -1;
+ for(int i=0;i<n;i++)if(!strcmp(bootstrap_registry_entries[i].name,name)) {
+  bootstrap_registry_entries[i].port=port;return 0;
+ }
+ if(n>=BOOTSTRAP_REGISTRY_MAX)return -1;
+ strcpy(bootstrap_registry_entries[n].name,name);
+ bootstrap_registry_entries[n].port=port;
+ atomic_store_explicit(&bootstrap_registry_count,n+1,memory_order_release);
+ return 0;
+}
+static inline uint32_t bootstrap_registry_lookup(const char *name) {
+ int n=atomic_load_explicit(&bootstrap_registry_count,memory_order_acquire);
+ if(!name)return 0;
+ for(int i=0;i<n;i++)if(!strcmp(bootstrap_registry_entries[i].name,name))return bootstrap_registry_entries[i].port;
+ return 0;
+}
+
+/* ---- launchd-style reserved MachServices -------------------------------
+ * A job's plist MachServices names are reserved before the job runs: the
+ * provider owns the receive right. The owner receives that right (MOVE) on
+ * its first check-in-style lookup; every other peer gets a send right, so
+ * messages queue until the owner services them. Independent of the six
+ * hardcoded names above. */
+#define BOOTSTRAP_RESERVED_MAX 256   /* lab 2 L2-LS-0007: was 24; lsd alone owns 14 MachServices (MEASURED ls08: 11 of them reserve-refused); covers lab 4 L4-0002 (160: + dynamic org.frostline.webkit.* helper names) */
+struct bootstrap_reserved_entry { char name[128]; uint32_t recv_port; uint32_t send_port; long owner; int moved; };
+static struct bootstrap_reserved_entry bootstrap_reserved[BOOTSTRAP_RESERVED_MAX];
+static _Atomic int bootstrap_reserved_n;
+static inline int bootstrap_reserve_name(const char *name) {
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
+ if(!name||!*name)return -1;
+ for(int i=0;i<n;i++)if(!strcmp(bootstrap_reserved[i].name,name))return 0;
+ if(n>=BOOTSTRAP_RESERVED_MAX)return -1;
+ uint32_t port=0;
+ if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port))return -1;
+ if(mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND))return -1;
+ strcpy(bootstrap_reserved[n].name,name);
+ bootstrap_reserved[n].recv_port=port;
+ bootstrap_reserved[n].send_port=port;
+ bootstrap_reserved[n].owner=0;
+ bootstrap_reserved[n].moved=0;
+ atomic_store_explicit(&bootstrap_reserved_n,n+1,memory_order_release);
+ return 0;
+}
+static inline void bootstrap_reserve_owner(const char *name,long pid) {
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
+ for(int i=0;i<n;i++)if(!strcmp(bootstrap_reserved[i].name,name))bootstrap_reserved[i].owner=pid;
+}
+static inline struct bootstrap_reserved_entry *bootstrap_reserved_find(const char *name) {
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
+ if(!name)return NULL;
+ for(int i=0;i<n;i++)if(!strcmp(bootstrap_reserved[i].name,name))return &bootstrap_reserved[i];
+ return NULL;
+}
+/* lab 4 L4-0002: WKWebView helper rendezvous. The UI-process bridge (FrostlineWebKitBridge.dylib) spawns a genuine
+ * WebKit helper with a private name; the first lookup (UI side) or check-in (helper) reserves it launchd-style, the
+ * first checker owns it and takes the receive right, and the UI's send right queues messages until then. */
+#define BOOTSTRAP_WEBKIT_PREFIX "org.frostline.webkit."
+static inline int bootstrap_webkit_dynamic(const char *name) {
+ return name&&!strncmp(name,BOOTSTRAP_WEBKIT_PREFIX,sizeof(BOOTSTRAP_WEBKIT_PREFIX)-1)&&strlen(name)<128;
+}
 static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup *r) {
  if((routine!=207&&routine!=804)||!r)return 45;
+ if(routine==207&&bootstrap_lookup_supported(r)&&bootstrap_registry_lookup(r->name))return 0;
+ /* lab 2 C51: a registered name also answers libxpc's routine 804 (xpc_connection_create_mach_service / NSXPCConnection
+  * initWithMachServiceName:) in the same plain shape: zero handle/instance/target, type 7 */
+ if(routine==804&&!r->handle&&r->type==7&&!r->lookup_handle&&!r->targetpid&&bootstrap_registry_lookup(r->name)) {
+  int zero=1; for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])zero=0;
+  if(zero)return 0;
+ }
+ { struct bootstrap_reserved_entry *e0=bootstrap_reserved_find(r->name); if(e0)return 0; }
  if(!strcmp(r->name,"com.apple.backboard.hid-services.xpc")) {
   if(!atomic_load_explicit(&bootstrap_admitted_hid_delivery,memory_order_acquire))return 124;
   /* Same genuine BS named endpoint API as FrontBoard: routine804, flags512,
@@ -141,6 +246,40 @@ static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup
   /* Exact B captures bootstrap-81/135: named endpoint lookup, not the
    * routine-207 BKS/CA lookup. This grants only the actual owned port. */
   if(routine!=804||r->handle||r->flags!=512||r->type!=7||r->lookup_handle||r->targetpid)return 45;
+  for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])return 45;
+  return 0;
+ }
+ if(!strcmp(r->name,"com.apple.iohideventsystem")) {
+  if(!atomic_load_explicit(&bootstrap_admitted_iohid_event_system,memory_order_acquire))return 124;
+  /* IOKit __IOHIDEventSystemClientRefresh 0x355c8 calls bootstrap_look_up2(bp,
+   * name,&port,0,8); libxpc bootstrap_look_up3 0x18250 sends routine 207 with
+   * that flags value unchanged, zero instance/targetpid, type 7, handle 0.
+   * Other shapes, including the per-user lookup, get no right. */
+  if(routine!=207||r->handle||r->flags!=8||r->type!=7||r->lookup_handle||r->targetpid)return 45;
+  for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])return 45;
+  return 0;
+ }
+ if(!strcmp(r->name,"com.apple.UIKit.KeyboardManagement.hosted")) {
+  if(!atomic_load_explicit(&bootstrap_admitted_keyboard_arbiter,memory_order_acquire))return 124;
+  /* NSXPCConnection initWithMachServiceName: -> libxpc routine 804; zero handle/instance/target, type 7. */
+  if(routine!=804||r->handle||r->type!=7||r->lookup_handle||r->targetpid)return 45;
+  for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])return 45;
+  return 0;
+ }
+ if(!strcmp(r->name,"com.apple.runningboard")) {
+  /* lab 3 0184: absent unless --runningboard-stub admitted it (then exactly as before: 124). RunningBoardServices
+   * -[RBSConnection _lock_connect] -> xpc_connection_create_mach_service: libxpc routine 804 (or 207 via
+   * bootstrap_look_up); zero handle/instance/target, type 7. */
+  if(!atomic_load_explicit(&bootstrap_admitted_runningboard,memory_order_acquire))return 124;
+  if((routine!=804&&routine!=207)||r->handle||r->type!=7||r->lookup_handle||r->targetpid)return 45;
+  for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])return 45;
+  return 0;
+ }
+ if(!strcmp(r->name,"com.apple.tccd")||!strcmp(r->name,"com.apple.tccd.system")) {
+  /* lab 3 0189: absent unless --tccd-stub admitted it (then exactly as before: 124). TCC tccd() ->
+   * xpc_connection_create_mach_service: libxpc routine 804 (or 207); zero handle/instance/target, type 7. */
+  if(!atomic_load_explicit(&bootstrap_admitted_tccd,memory_order_acquire))return 124;
+  if((routine!=804&&routine!=207)||r->handle||r->type!=7||r->lookup_handle||r->targetpid)return 45;
   for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])return 45;
   return 0;
  }
@@ -158,10 +297,20 @@ static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup
 /* The real right bound to an exact admitted name; 0 when none exists. */
 static inline uint32_t bootstrap_lookup_port(const struct bootstrap_lookup *r) {
  if(!r)return 0;
+ { struct bootstrap_reserved_entry *e=bootstrap_reserved_find(r->name); if(e)return e->send_port; } /* launchd: clients get the send right immediately; messages queue until the owner checks in */
+ { uint32_t registered=bootstrap_registry_lookup(r->name); if(registered)return registered; }
  if(!strcmp(r->name,"com.apple.backboard.hid-services.xpc"))
   return atomic_load_explicit(&bootstrap_admitted_hid_delivery,memory_order_acquire);
  if(!strcmp(r->name,"com.apple.frontboard.systemappservices"))
   return atomic_load_explicit(&bootstrap_admitted_frontboard_observer,memory_order_acquire);
+ if(!strcmp(r->name,"com.apple.iohideventsystem"))
+  return atomic_load_explicit(&bootstrap_admitted_iohid_event_system,memory_order_acquire);
+ if(!strcmp(r->name,"com.apple.UIKit.KeyboardManagement.hosted"))
+  return atomic_load_explicit(&bootstrap_admitted_keyboard_arbiter,memory_order_acquire);
+ if(!strcmp(r->name,"com.apple.runningboard"))
+  return atomic_load_explicit(&bootstrap_admitted_runningboard,memory_order_acquire);
+ if(!strcmp(r->name,"com.apple.tccd")||!strcmp(r->name,"com.apple.tccd.system"))
+  return atomic_load_explicit(&bootstrap_admitted_tccd,memory_order_acquire);
  if(!strcmp(r->name,"com.apple.CARenderServer"))return bootstrap_admitted_carender;
  if(!strcmp(r->name,"com.apple.backboard.display.services"))return bootstrap_admitted_backboard;
  return 0;

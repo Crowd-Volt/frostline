@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 19:40:05 +0000
+Subject: [PATCH 043/110] D43: libsyscall local anonymous mach vm map below vm
+ prot all
+
+What: mach_vm_map() of the own task with no memory object and max protection below VM_PROT_ALL is mapped locally (as for VM_PROT_ALL); VM_FLAGS_PERMANENT/RANDOM_ADDR accepted; logs darling: vm-map-local (32/process).
+
+Why: darlingserver refused every anonymous map (KERN_NOT_SUPPORTED): JavaScriptCore WTF::makePagesFreezable RELEASE_ASSERT (NetNewsWire, every WebKit/JSC user).
+
+Evidence: lab 2 wave 1 phase 1b (mirror a private note, sha256 103ed4c9; apps/wave1/RESULTS.md)
+Origin: lab 2 0022 patch 1/6 (lab 2 D36), applied unchanged; lab 2 D38 (= lab 3 0163/0164) skipped: already canon D40/D42 (git apply -R --check PASS)
+Canon3-Id: D43
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 11 ++++++++
+ src/external/xnu/libsyscall/mach/mach_vm.c    | 25 +++++++++++++++++++
+ 2 files changed, 36 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index ed03b9a..7d27e74 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1326,6 +1326,17 @@ out:
+ }
+ /* Called by libsyscall after a copy=FALSE VM_FLAGS_OVERWRITE remap was passed to darlingserver: logs what came back
+  * (at most 16 lines; "MOVED" = success at another address than the one requested, which XNU never does with OVERWRITE). */
++/* Darling D36: libsyscall mach_vm_map's local anonymous map below VM_PROT_ALL (first 32 calls per process). */
++__attribute__((visibility("default")))
++void __darling_vm_map_note(int flags, int cur, int max, unsigned long size, unsigned long address, int kr)
++{
++	static int n;
++	if (n >= 32) return;
++	n++;
++	__simple_printf("darling: vm-map-local #%d flags=%x cur=%d max=%d size=%lx addr=%lx kr=%d\n", n, flags, cur, max, size,
++		address, kr);
++}
++
+ __attribute__((visibility("default")))
+ void __darling_vm_remap_note(int flags, int copy, unsigned long src, unsigned long size, unsigned long requested,
+ 		unsigned long returned, int kr)
+diff --git a/src/external/xnu/libsyscall/mach/mach_vm.c b/src/external/xnu/libsyscall/mach/mach_vm.c
+index b1f3dc6..83321bb 100644
+--- a/src/external/xnu/libsyscall/mach/mach_vm.c
++++ b/src/external/xnu/libsyscall/mach/mach_vm.c
+@@ -165,6 +165,10 @@ vm_protect(
+ 	return rv;
+ }
+ 
++#if defined(DARLING)
++extern void __darling_vm_map_note(int, int, int, unsigned long, unsigned long, int);
++#endif
++
+ kern_return_t
+ mach_vm_map(
+ 	mach_port_name_t target,
+@@ -196,6 +200,27 @@ mach_vm_map(
+ 		rv = _kernelrpc_mach_vm_map_trap(target, address, size, mask, flags,
+ 		    cur_protection);
+ 	}
++#if defined(DARLING)
++	/* Darling D36: an anonymous map of the caller's own task with a maximum protection below VM_PROT_ALL is mapped
++	 * locally like the VM_PROT_ALL case. darlingserver's mach_vm_map maps only named memory entries and refuses
++	 * every anonymous map (KERN_NOT_SUPPORTED), so JavaScriptCore's WTF config page (FIXED|OVERWRITE|PERMANENT,
++	 * cur = max = RW), StructureMemoryManager (ANYWHERE, RW/RW) and OSAllocator reservations all failed.
++	 * Linux has no maximum protection; it is not tracked (as for VM_PROT_ALL). VM_FLAGS_PERMANENT and
++	 * VM_FLAGS_RANDOM_ADDR are accepted and not emulated. Fixed placement is taken only with VM_FLAGS_OVERWRITE
++	 * (MAP_FIXED replaces, as XNU's overwrite does) and a mask-aligned address; anything else is unchanged. */
++	else if (target == mach_task_self() && object == MEMORY_OBJECT_NULL && offset == 0 && !copy
++	    && inheritance == VM_INHERIT_DEFAULT && (cur_protection & ~max_protection) == 0
++	    && !((unsigned)max_protection & ~(unsigned)VM_PROT_ALL)
++	    && !((unsigned)flags & ~((unsigned)VM_FLAGS_ANYWHERE | (unsigned)VM_FLAGS_OVERWRITE | (unsigned)VM_FLAGS_PERMANENT
++	        | (unsigned)VM_FLAGS_RANDOM_ADDR | (unsigned)VM_FLAGS_ALIAS_MASK))
++	    && ((unsigned)flags >> 24) != VM_MEMORY_REALLOC
++	    && (((flags & VM_FLAGS_ANYWHERE) && !(flags & VM_FLAGS_OVERWRITE))
++	        || (!(flags & VM_FLAGS_ANYWHERE) && (flags & VM_FLAGS_OVERWRITE) && !(*address & mask) && !(*address & 0xfff)))) {
++		rv = _kernelrpc_mach_vm_map_trap(target, address, size, mask,
++		    flags & ~(VM_FLAGS_PERMANENT | VM_FLAGS_RANDOM_ADDR | VM_FLAGS_OVERWRITE), cur_protection);
++		__darling_vm_map_note(flags, cur_protection, max_protection, (unsigned long)size, (unsigned long)*address, rv);
++	}
++#endif
+ 
+ 	if (rv == MACH_SEND_INVALID_DEST) {
+ 		rv = _kernelrpc_mach_vm_map(target, address, size, mask, flags, object,

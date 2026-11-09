@@ -1,0 +1,79 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60
+ },
+ "fixtures": [
+  {
+   "dir": "fixtures",
+   "port": 18990
+  }
+ ],
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Feeds",
+   "On My iPhone",
+   "Today"
+  ],
+  "min_labels": 5,
+  "min_interactive": 3,
+  "note": "lab 4 turn 24: the toolbar's image-only bar buttons now have names (L4-0105: gear, text.pad.header, plus)"
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 24 on canon4.13 + L4-0104/0105 (live): toolbar and menu by label; the SwiftUI sheet Add by position",
+  "why": "add a local feed and read its article",
+  "steps": [
+   {
+    "tap_label": "plus",
+    "until": "Add Feed",
+    "note": "the image-only toolbar Add (named by its SF Symbol, L4-0105)"
+   },
+   {
+    "tap_label": "Add Feed",
+    "until": "URL",
+    "note": "the add menu (UIKit's menu, in the tree since L4-0105)"
+   },
+   {
+    "type": "http://127.0.0.1:18990/feeds/frostline.xml",
+    "focus": "URL"
+   },
+   {
+    "tap": [
+     353,
+     100
+    ],
+    "note": "the SwiftUI sheet's toolbar Add: drawn by SwiftUI, an accessibility node only with the AX runtime, which is unreliable for this app (lab 4 turn 24, 4 launches: 2 ok, 1 SIGTRAP, 1 main-queue hang); the one coordinate left"
+   },
+   {
+    "expect": "Frostline Fixture Feed",
+    "wait": 30
+   },
+   {
+    "tap_label": "Hello from the scoreboard",
+    "wait": 5
+   },
+   {
+    "expect": "Reader View",
+    "wait": 10
+   },
+   {
+    "not_blank": [
+     20,
+     180,
+     362,
+     560
+    ],
+    "wait": 15,
+    "note": "the article body (WKWebView)"
+   },
+   {
+    "expect": "A local item served on lab 4",
+    "contains": true,
+    "wait": 10,
+    "note": "the article body's text, read from the web view (L4-0109)"
+   }
+  ]
+ }
+}

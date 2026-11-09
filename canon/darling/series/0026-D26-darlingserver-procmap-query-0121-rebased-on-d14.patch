@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 026/110] D26: darlingserver procmap query 0121 rebased on d14
+
+What: process.cpp includes <cerrno> and <cstdio> itself (errno, snprintf in the PROCMAP_QUERY helper). The PROCMAP_QUERY lookups for memoryRegionInfo and getNextRegion, and their fallback to the /proc/<pid>/maps text reader, are D14's and unchanged.
+
+Why: Lab 3's 0121 is the same change as D14 made against a tree without D14 (it fails git apply on D14). Its performance gain is already in canon3/canon4 through D14 (MEASURED in c4-b1). This entry records the reconciliation and carries the only part of 0121 that D14 lacks without changing D14's semantics.
+
+Evidence: lab3 verdict14: memoryRegionInfo 10.4 ms -> 15-18 us per call, tap->Buy/Sell +6.7 s -> +4.5 s (lab 3 tree, no D14). canon4.1 c4-b1 (canon4 core, D14): 4,194 memoryRegionInfo calls, 4,194 PROCMAP_QUERY ioctls returned 0 (0 fallbacks), ioctl 0.5-8 us, call 16-64 us; valtools/mapq bench: text scan 8.4 ms/call at 10,830 map lines vs 2.6 us, forced ENOTTY latches and falls back with identical results (0/201 mismatches)
+Origin: lab 3 (ui-canon2 verdict14 handoff new-series/0121.patch sha256 bccea7b0, source build/server/stage-mri/process.cpp); re-derived on canon3 D14 by the main lab (canon4.1)
+Canon3-Id: D26
+Applied: applied with git apply; lab 3 0121 re-derived on D14: 0121 applied to the D13 tree reproduces lab 3 stage-mri/process.cpp (3419072c) byte for byte, and that file differs from D14's only in naming, the two includes carried here, and its error policy (throw on an unexpected errno), which is not taken: D14 falls back to the maps text
+---
+ src/external/darlingserver/src/process.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index 6a4ccaf..ed38157 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -26,6 +26,8 @@
+ 
+ #include <fstream>
+ #include <atomic>
++#include <cerrno>
++#include <cstdio>
+ #include <cstring>
+ #include <regex>
+ 

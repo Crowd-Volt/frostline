@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 04:55:53 +0000
+Subject: [PATCH 065/110] D65: tpidrro emulates the libpthread stack probe
+
+What: the TPIDRRO emulation's fourth site: libsystem_pthread __chkstk_darwin (+0xed28) in the prefix, hash- and UUID-pinned, with prefix-root pin lookup and own-thread TSD validation.
+
+Why: cached libpthread's stack probe reads TPIDRRO_EL0 like the other three sites; unbound it faults once the shared cache maps libpthread.
+
+Evidence: lab 4 turn 9: native 8 KiB stack-probe executable SIGSEGV before, CHKSTK_OK after; a hash-drifted pthread is refused as designed; canon pthread: same __chkstk_darwin words at file offset 0xed20 in every canon build
+Origin: lab 4 L4-0062 (pin re-made for the canon libsystem_pthread, built deterministically with ZERO_AR_DATE)
+Canon3-Id: D65
+Applied: applied with git apply
+---
+ .../machdep/impl/tpidrro_emulation.c          | 36 ++++++++++++-------
+ src/startup/mldr/elfcalls/tpidrro.c           | 18 +++++++---
+ src/startup/mldr/elfcalls/tpidrro.h           |  2 +-
+ src/startup/mldr/mldr.c                       |  2 +-
+ 4 files changed, 38 insertions(+), 20 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+index 8c86c47..635e995 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -1,4 +1,4 @@
+-// arm-hello: EXPERIMENTAL, opt-in emulation of TPIDRRO_EL0 at three pinned instruction sites.
++// arm-hello: EXPERIMENTAL, opt-in emulation of TPIDRRO_EL0 at four pinned instruction sites.
+ //
+ // Apple's arm64 code reads the thread's TSD base from TPIDRRO_EL0, which XNU loads with the value
+ // passed to thread_set_tsd_base. Linux keeps TPIDRRO_EL0 at 0 for 64-bit tasks and gives user space
+@@ -131,7 +131,7 @@ struct pinned_site
+ };
+ 
+ // The files of the iOS 26.5 (23F77) simulator runtime closure, by path under its RuntimeRoot
+-static const struct tpidrro_pin_image images[2] = {
++static const struct tpidrro_pin_image images[3] = {
+ 	{ "dyld_sim", "usr/lib/dyld_sim",
+ 	  // 13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf
+ 	  { 0x13, 0xe6, 0x18, 0x78, 0x0d, 0xee, 0xb4, 0xb3, 0xd9, 0x3d, 0x1c, 0x93, 0x06, 0xf4, 0xa9, 0x67,
+@@ -144,15 +144,24 @@ static const struct tpidrro_pin_image images[2] = {
+ 	    0xf2, 0xe4, 0x24, 0xbe, 0x97, 0x86, 0x8f, 0xb1, 0x2c, 0x51, 0x0b, 0xd8, 0x5f, 0xb2, 0x86, 0x74 },
+ 	  { 0x2b, 0x75, 0x68, 0xe6, 0x5e, 0xee, 0x33, 0xe0, 0xb4, 0x71, 0x2f, 0xda, 0xae, 0x4f, 0xf4, 0x48 },
+ 	  6 /* MH_DYLIB */ },
++	/* L4-0062: Darling's libpthread stack probe, in the prefix (not RuntimeRoot).
++	 * It reads the same established TSD base as the other sites; the load is retried unchanged. */
++	{ "libsystem_pthread.dylib", "@prefix/usr/lib/system/libsystem_pthread.dylib",
++	  { 0x5e,0xfb,0x73,0xcc,0x96,0x68,0x2f,0x20,0x60,0x35,0x52,0x68,0x2f,0x9c,0x17,0x86,
++	    0x7d,0xb3,0x60,0x32,0x64,0x40,0x48,0xf1,0xae,0xd3,0x50,0x82,0x4b,0x52,0xdf,0x1b },
++	  { 0xb9,0x58,0x74,0x7b,0xdb,0x62,0x30,0x41,0x97,0x5e,0x66,0x00,0xeb,0x26,0x1f,0xe1 },
++	  6 /* MH_DYLIB */ },
+ };
+ 
+-static const struct pinned_site sites[3] = {
++static const struct pinned_site sites[4] = {
+ 	{ "dyld_sim:_os_unfair_lock_assert_owner", 0, 0x35408, { 0xd53bd068, 0x927db108, 0xb9401908 }, 3,
+ 	  8, 0x0000fffffffffff8ull, 0x18, -1, 0, -1 },
+ 	{ "dyld_sim:_os_unfair_lock_assert_not_owner", 0, 0x35434, { 0xd53bd068, 0x927db108, 0xb9401908 }, 3,
+ 	  8, 0x0000fffffffffff8ull, 0x18, -1, 0, -1 },
+ 	{ "libdyld:__tlv_get_addr", 1, 0x15668, { 0xb9400810, 0xd53bd071, 0x927df231, 0xf8707a31 }, 4,
+ 	  17, 0xfffffffffffffff8ull, 0, 16, 3, 8 },
++	{ "libpthread:__chkstk_darwin", 2, 0xed20, { 0xd53bd06a, 0x927df14a, 0xf85d014b }, 3,
++	  10, 0xfffffffffffffff8ull, (uint64_t)-0x30, -1, 0, -1 },
+ };
+ 
+ enum
+@@ -174,13 +183,13 @@ struct thread_hits
+ 	int tid;       // Linux tid
+ 	uint64_t tsd;  // the base used at the first hit
+ 	uint64_t thread; // the established Darwin thread (pthread_t) at the first hit
+-	uint64_t hits[3];
++	uint64_t hits[4];
+ };
+ 
+ static volatile int enabled;
+-static struct tpidrro_pin_site pins[3];
++static struct tpidrro_pin_site pins[4];
+ static int prebound;
+-static uint64_t hits[3];
++static uint64_t hits[4];
+ static uint64_t declines[D_COUNT];
+ static uint64_t emulate_ticks;
+ static uint32_t lines;
+@@ -259,7 +268,7 @@ static int words_end_at(const struct pinned_site* site, uint64_t pc)
+ // cannot say which site a pc is; only the address mldr bound can (tpidrro_site_at).
+ static int any_site_words_at(uint64_t pc)
+ {
+-	for (int s = 0; s < 3; s++)
++	for (int s = 0; s < 4; s++)
+ 		if (words_end_at(&sites[s], pc))
+ 			return 1;
+ 	return 0;
+@@ -296,7 +305,7 @@ static int emulate(int signum, struct k_siginfo* info, struct k_ucontext* uc, in
+ 		return D_MAPPING_CHANGED;
+ 	if (status == TPIDRRO_SITE_WORDS_CHANGED)
+ 		return D_SITE_WORDS;
+-	if (status != 1 || bound.site < 0 || bound.site >= 3)
++	if (status != 1 || bound.site < 0 || bound.site >= 4)
+ 		return D_NOT_PREBOUND;
+ 	// the site bound at exactly this pc, whose words mldr has just read there
+ 	site = &sites[bound.site];
+@@ -534,7 +543,7 @@ void tpidrro_emulation_from_applep(const char** applep)
+ 
+ 	// mldr authenticates the pinned files and binds the sites to their live mappings now, outside
+ 	// any signal handler and before a fault can be handled; a site it does not bind is never emulated
+-	for (int s = 0; s < 3; s++)
++	for (int s = 0; s < 4; s++)
+ 	{
+ 		pins[s].image = sites[s].image;
+ 		pins[s].first = sites[s].first;
+@@ -542,12 +551,12 @@ void tpidrro_emulation_from_applep(const char** applep)
+ 		for (int i = 0; i < 4; i++)
+ 			pins[s].words[i] = sites[s].words[i];
+ 	}
+-	prebound = _elfcalls->tpidrro_prebind(images, 2, pins, 3);
++	prebound = _elfcalls->tpidrro_prebind(images, 3, pins, 4);
+ 
+ 	enabled = 1;
+-	__simple_fprintf(2, "darling: " MODE " on: TPIDRRO_EL0 is emulated only at 3 pinned sites in dyld_sim "
++	__simple_fprintf(2, "darling: " MODE " on: TPIDRRO_EL0 is emulated only at 4 pinned sites in dyld_sim "
+ 		"BA544D9A-46AB-3C59-A00F-ABA1479D2079 (+0x35410, +0x3543c) and libdyld 2B7568E6-5EEE-33E0-B471-2FDAAE4FF448 "
+-		"(+0x15674), inside sigexc_handler; %d of them prebound to authenticated runtime mappings; every other "
++		"(+0x15674) and libpthread __chkstk_darwin (+0xed28), inside sigexc_handler; %d of them prebound to authenticated runtime mappings; every other "
+ 		"signal is handled as before\n", prebound);
+ }
+ 
+@@ -590,7 +599,7 @@ void tpidrro_emulation_report_exit(int status)
+ 		if (threads[i].tp != 0)
+ 			nthreads++;
+ 	__simple_fprintf(2, "darling: tpidrro-emulation summary status=%d hits=%llu %s=%llu %s=%llu %s=%llu threads=%d untracked=%llu declined=%llu emulate_ticks=%llu cntfrq=%llu\n",
+-		status, (unsigned long long) (hits[0] + hits[1] + hits[2]),
++		status, (unsigned long long) (hits[0] + hits[1] + hits[2] + hits[3]),
+ 		sites[0].name, (unsigned long long) hits[0], sites[1].name, (unsigned long long) hits[1],
+ 		sites[2].name, (unsigned long long) hits[2], nthreads, (unsigned long long) untracked,
+ 		(unsigned long long) declined, (unsigned long long) emulate_ticks, (unsigned long long) frequency);
+@@ -600,6 +609,7 @@ void tpidrro_emulation_report_exit(int status)
+ 				threads[i].tid, (unsigned long long) threads[i].thread, (unsigned long long) threads[i].tsd,
+ 				sites[0].name, (unsigned long long) threads[i].hits[0], sites[1].name, (unsigned long long) threads[i].hits[1],
+ 				sites[2].name, (unsigned long long) threads[i].hits[2]);
++	__simple_fprintf(2, "darling: tpidrro-emulation stack-probes=%llu\n", (unsigned long long) hits[3]);
+ 	for (int r = 0; r < D_COUNT; r++)
+ 		if (declines[r] != 0)
+ 			__simple_fprintf(2, "darling: tpidrro-emulation declines reason=%s count=%llu\n",
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index 2da60b0..da79f65 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -56,8 +56,8 @@
+ #include <unistd.h>
+ 
+ #define SYSTEM_ROOT "/Volumes/SystemRoot"
+-#define MAX_IMAGES 2
+-#define MAX_SITES 3
++#define MAX_IMAGES 3
++#define MAX_SITES 4
+ 
+ // Linux 6.11 UAPI (include/uapi/linux/fs.h); the build's kernel headers predate it
+ struct procmap_query
+@@ -82,6 +82,7 @@ struct procmap_query
+ enum { VMA_READABLE = 1, VMA_WRITABLE = 2, VMA_EXECUTABLE = 4, VMA_SHARED = 8 };
+ 
+ static char runtime_root[PATH_MAX];
++static char prefix_root[PATH_MAX];
+ static const char* runtime_root_problem = "the emulation is off";
+ static struct tpidrro_bound_site bound[MAX_SITES];
+ static int bound_count; // published with a release store once bound[] and the arrays below are written
+@@ -94,8 +95,10 @@ static pid_t bound_pid;
+ static int prebind_done;
+ static int prebind_result;
+ 
+-void tpidrro_set_runtime_root(const char* dyld_root_path)
++void tpidrro_set_runtime_root(const char* dyld_root_path, const char* prefix)
+ {
++	prefix_root[0] = '\0';
++	if (prefix && prefix[0] == '/' && !realpath(prefix, prefix_root))prefix_root[0] = '\0';
+ 	runtime_root[0] = '\0';
+ 	if (dyld_root_path == NULL)
+ 		runtime_root_problem = "DYLD_ROOT_PATH is not set";
+@@ -286,11 +289,16 @@ static const char* authenticate(const struct tpidrro_pin_image* pin, int image,
+ 	size_t size;
+ 	int fd, ok;
+ 
+-	if (snprintf(joined, sizeof(joined), "%s/%s", runtime_root, pin->root_path) >= (int) sizeof(joined))
++	/* L4-0062: prefix pins keep the same file hash/header/UUID/words/mapping checks. */
++	const int in_prefix = strncmp(pin->root_path, "@prefix/", 8) == 0;
++	const char* root = in_prefix ? prefix_root : runtime_root;
++	const char* relative = pin->root_path + (in_prefix ? 8 : 0);
++	if (!root[0])return "no_prefix_root";
++	if (snprintf(joined, sizeof(joined), "%s/%s", root, relative) >= (int) sizeof(joined))
+ 		return "path_too_long";
+ 	if (realpath(joined, path) == NULL)
+ 		return "no_file";
+-	if (strncmp(path, runtime_root, strlen(runtime_root)) != 0 || path[strlen(runtime_root)] != '/')
++	if (strncmp(path, root, strlen(root)) != 0 || path[strlen(root)] != '/')
+ 		return "outside_runtime_root";
+ 	fd = open(path, O_RDONLY | O_CLOEXEC);
+ 	if (fd < 0)
+diff --git a/src/startup/mldr/elfcalls/tpidrro.h b/src/startup/mldr/elfcalls/tpidrro.h
+index ce17fbf..114e2a8 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.h
++++ b/src/startup/mldr/elfcalls/tpidrro.h
+@@ -6,7 +6,7 @@
+ #include "elfcalls.h"
+ 
+ // Records the runtime root from DYLD_ROOT_PATH as mldr starts; called only with the emulation on
+-void tpidrro_set_runtime_root(const char* dyld_root_path);
++void tpidrro_set_runtime_root(const char* dyld_root_path, const char* prefix);
+ 
+ int tpidrro_prebind(const struct tpidrro_pin_image* images, int nimages,
+ 	const struct tpidrro_pin_site* sites, int nsites);
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index dcf4d8b..6bbf2d2 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -301,7 +301,7 @@ int main(int argc, char** argv, char** envp)
+ 	if (mldr_load_results.tpidrro_emulation != NULL)
+ 	{
+ 		// arm-hello: where the pinned runtime images are authenticated from (elfcalls/tpidrro.c)
+-		tpidrro_set_runtime_root(getenv("DYLD_ROOT_PATH"));
++		tpidrro_set_runtime_root(getenv("DYLD_ROOT_PATH"), vchroot_dir);
+ 
+ 		if (mldr_load_results.dyld_main_thread != 0)
+ 			__darling_thread_establish_main((void*) mldr_load_results.dyld_main_thread);

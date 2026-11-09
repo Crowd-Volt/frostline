@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 14:39:35 +0000
+Subject: [PATCH 037/110] D37: workloop return applied before worker leaves
+
+What: WQOPS_THREAD_WORKLOOP_RETURN for a workloop delivery (sync_return) keeps the returning worker bound until the dispatcher has applied its changelist with kevent_id; error events (ESTALE etc.) are handed back to that same worker, which re-enters the workloop entry point with them, as XNU does. The event-manager path keeps its acknowledge-and-park behaviour. Returned-change errors are logged (darling: wl-return-error, first 8 then powers of two).
+
+Why: The worker parked as soon as it handed over its changelist; the dispatcher applied the thread-request poke later from another thread. In between userspace could free the workloop: kevent_id then read the ESTALE word from reused memory and the error went to a fresh worker, whose poke_drain dereferenced the freed workloop.
+
+Evidence: c4.6-s60 fault at libdispatch+0x273e4 (_dispatch_kevent_workloop_poke_drain+0x11c, EV_ERROR/ESTALE branch): ke->udata (x20 0xBF50E7C00) points at a freed workloop whose targetq word holds UTF-16 text (x9 0x6E00750072002F = '/run'), and the ESTALE word ext[3] (x21 0x6C007000700041) is UTF-16 too, so the state word was read after the workloop memory was reused; canon4.7 soaks
+Origin: canon4.7 main lab (root cause of the canon4.6 c4.6-s60 libdispatch workloop SIGSEGV)
+Canon3-Id: D37
+Applied: applied with git apply
+---
+ .../emulation/src/common/frostline_diag.h     | 25 ++++++++++++
+ .../bsd/impl/bsdthread/workq_kernreturn.c     | 29 +++++++++++++-
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 40 +++++++++++++------
+ 3 files changed, 81 insertions(+), 13 deletions(-)
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
+new file mode 100644
+index 0000000..063ff17
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
+@@ -0,0 +1,25 @@
++/* Frostline canon4.7 (D37, D38): private declarations shared by the libsystem_kernel units that use them.
++ * Included by relative path from the canon tree, so the pinned fastloop plan's -I paths (h84/o2 trees)
++ * are not involved and no installed header changes. */
++#ifndef FROSTLINE_DIAG_H
++#define FROSTLINE_DIAG_H
++
++/* D37: a workloop delivery (workloop_id != 0) is always created by kevent_qos.c wl_deliver as this wrapper;
++ * its worker stays bound until the returned changelist is applied (XNU applies WQOPS_THREAD_WORKLOOP_RETURN
++ * changes inside the returning thread's syscall and hands their error events back to that same thread). */
++#ifdef WORKQ_KERNRETURN_H /* the units that include workq_kernreturn.h first */
++struct wq_kevent_ack
++{
++	int sem;
++	int redeliver;
++};
++#define FROSTLINE_WL_SYNC_RETURN 0x46574c53
++struct wl_sync_delivery
++{
++	struct wq_kevent_data d; /* first: the generic delivery the worker binds */
++	struct wq_kevent_ack *ack; /* set by the returning worker; lives on its stack */
++	int sync_return; /* FROSTLINE_WL_SYNC_RETURN */
++};
++#endif
++
++#endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+index 7cb5cf4..32de565 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.c
+@@ -23,6 +23,7 @@
+ 
+ #include <elfcalls/threads.h>
+ #include <darlingserver/rpc.h>
++#include "../../../../common/frostline_diag.h" /* Frostline D37 */
+ 
+ // much easier to include than libpthread's `internal.h`
+ #include <darling/mldr/elfcalls/dthreads.h>
+@@ -166,7 +167,33 @@ long sys_workq_kernreturn(int options, void* item, int affinity, int prio)
+ 			if (affinity && item != delivery->events) memmove(delivery->events, item, affinity * sizeof(struct kevent_qos_s));
+ 			delivery->nevents = affinity;
+ 			current_kevent = NULL;
+-			sem_up(&delivery->sem);
++			struct wl_sync_delivery *sync = delivery->workloop_id ? (struct wl_sync_delivery *) delivery : NULL;
++			if (sync && sync->sync_return == FROSTLINE_WL_SYNC_RETURN)
++			{
++				/* Frostline D37: stay bound until the dispatcher has applied this changelist. Before,
++				 * the worker parked at once and the changes (a thread-request poke carrying the
++				 * address of the workloop state word) were applied later from the dispatcher thread;
++				 * by then userspace could have freed the workloop, the ESTALE word was read from
++				 * reused memory, and the error event sent to a fresh worker dereferenced the freed
++				 * workloop (canon4.6 c4.6-s60: SIGSEGV in _dispatch_kevent_workloop_poke_drain with
++				 * UTF-16 text in the workloop state word). Errors now come back to this thread. */
++				struct wq_kevent_ack ack = {0, 0};
++				sync->ack = &ack;
++				sem_up(&delivery->sem);
++				sem_down(&ack.sem, -1);
++				if (ack.redeliver)
++				{
++					/* delivery is still owned by its waiting dispatcher; rebind through the entry point. */
++					int rself = _pthread_getspecific_direct(_PTHREAD_TSD_SLOT_MACH_THREAD_SELF);
++					dthread_t rth = _pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_SELF);
++					int rflags = extract_wq_flags(_pthread_getspecific_direct(_PTHREAD_TSD_SLOT_PTHREAD_QOS_CLASS)) |
++						WQ_FLAG_THREAD_KEVENT | WQ_FLAG_THREAD_WORKLOOP | WQ_FLAG_THREAD_REUSE;
++					wqueue_entry_point_asm_jump(rth, rself, rth->stackbottom, delivery, rflags, delivery->nevents);
++					__builtin_unreachable();
++				}
++			}
++			else
++				sem_up(&delivery->sem);
+ 			/* Continue into the ordinary park/reuse path after acknowledging. */
+ 		}
+ 		case WQOPS_THREAD_RETURN:
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index d452684..84b3815 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -4,6 +4,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/fcntl.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/bsdthread/workq_kernreturn.h>
++#include "../../../../common/frostline_diag.h" /* Frostline D37 */
+ #include <darling/emulation/common/simple.h>
+ #include <sys/errno.h>
+ #include <sys/fcntl.h>
+@@ -729,32 +730,47 @@ static void wl_deliver(struct wl_record *w,struct kevent_qos_s *events,uint64_t
+     struct {uint64_t id;struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];} batch;
+     batch.id=w->id;
+     for(int i=0;i<n;i++)batch.events[i]=events[i];
+-    struct wq_kevent_data delivery={.events=batch.events,.nevents=n,
+-        .capacity=DARLING_WQ_KEVENT_MAX,.workloop_id=w->id};
+-    os_unfair_lock_lock(&wl_lock);w->delivery=&delivery;os_unfair_lock_unlock(&wl_lock);
++    struct wl_sync_delivery sync_delivery={.d={.events=batch.events,.nevents=n,
++        .capacity=DARLING_WQ_KEVENT_MAX,.workloop_id=w->id},.sync_return=FROSTLINE_WL_SYNC_RETURN};
++    struct wq_kevent_data *dp=&sync_delivery.d; /* Frostline D37 */
++    os_unfair_lock_lock(&wl_lock);w->delivery=dp;os_unfair_lock_unlock(&wl_lock);
+     /* kevent_workq_internal returns actual registration errors to the
+      * workloop callback. In particular ESTALE carries the newly read word;
+      * userspace must decide how to reactivate, rather than us hiding it. */
++    /* Frostline D37: the worker stays bound (sync_return) while its returned changelist is applied
++     * here; error events go back to that same worker, as XNU's WQOPS_THREAD_WORKLOOP_RETURN does. */
+     for(unsigned round=0;;round++) {
+         if(round==32) {__simple_printf("workloop callback error continuation limit\n");__simple_abort();}
+-        __atomic_store_n(&delivery.servicer,0,__ATOMIC_RELEASE);
+         long rc;
+-        for(unsigned attempt=0;(rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,&delivery,0,priority))==-EAGAIN;attempt++)
+-            wl_eagain_backoff(1,attempt);
+-        if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
+-        sem_down(&delivery.sem,-1);
+-        if(!delivery.nevents)break;
++        if(round==0) {
++            __atomic_store_n(&dp->servicer,0,__ATOMIC_RELEASE);
++            for(unsigned attempt=0;(rc=sys_workq_kernreturn(WQOPS_QUEUE_REQTHREAD_FOR_KEVENT,dp,0,priority))==-EAGAIN;attempt++)
++                wl_eagain_backoff(1,attempt);
++            if(rc<0) {__simple_printf("workloop worker request failed: %ld\n",rc);__simple_abort();}
++        }
++        sem_down(&dp->sem,-1);
++        struct wq_kevent_ack *ack=sync_delivery.ack;sync_delivery.ack=NULL;
++        if(!ack) {__simple_printf("workloop return without acknowledgement slot\n");__simple_abort();}
++        if(!dp->nevents) {ack->redeliver=0;sem_up(&ack->sem);break;}
+         struct kevent_qos_s errors[DARLING_WQ_KEVENT_MAX];
+-        rc=sys_kevent_id(w->id,batch.events,delivery.nevents,errors,DARLING_WQ_KEVENT_MAX,NULL,NULL,WL_FLAGS);
++        rc=sys_kevent_id(w->id,batch.events,dp->nevents,errors,DARLING_WQ_KEVENT_MAX,NULL,NULL,WL_FLAGS);
+         if(rc<0 || rc>DARLING_WQ_KEVENT_MAX) {
+             __simple_printf("workloop callback changes failed: %ld\n",rc);__simple_abort();
+         }
+-        if(!rc)break;
++        if(!rc) {ack->redeliver=0;sem_up(&ack->sem);break;}
+         for(int i=0;i<rc;i++) {
+             if(!(errors[i].flags&EV_ERROR))__simple_abort();
+             batch.events[i]=errors[i];
++            /* canon4.7 doctor hook: returned-change errors, first 8 then powers of two. */
++            static uint64_t wl_return_errors;
++            uint64_t ne=__atomic_add_fetch(&wl_return_errors,1,__ATOMIC_RELAXED);
++            if(ne<=8 || !(ne&(ne-1)))
++                __simple_fprintf(2,"darling: wl-return-error n=%llu id=%llx ident=%llx filter=%d fflags=%x err=%lld word=%llx round=%u\n",
++                    (unsigned long long)ne,(unsigned long long)w->id,(unsigned long long)errors[i].ident,errors[i].filter,
++                    errors[i].fflags,(long long)errors[i].data,(unsigned long long)errors[i].ext[3],round);
+         }
+-        delivery.nevents=(int)rc;
++        dp->nevents=(int)rc;
++        ack->redeliver=1;sem_up(&ack->sem);
+     }
+     os_unfair_lock_lock(&wl_lock);
+     w->delivery=NULL;w->active=0;

@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 23:52:20 +0000
+Subject: [PATCH 107/110] D110: per device active cpu counts
+
+What: The active/available CPU counts are the CPUs a process may run on (its affinity: the Frostline device's budget): host_info avail_cpus/physical_cpu/logical_cpu, commpage ACTIVE_CPUS, hw.availcpu and the new hw.activecpu. The maximum counts (hw.ncpu, host_info max_cpus and *_max, commpage NCPUS/PHYSICAL/LOGICAL) stay the host's.
+
+Why: Every device saw the host's CPU count, so apps sized libdispatch root queues and Swift/NSOperation pools for the host, not their budget. The maximum stays the host's because CPU ids index per-CPU arrays (libdispatch: hw.logicalcpu_max).
+
+Evidence: canon4.15 r1: CompatProbe darwin.sysinfo per device; v1 (every count = the device's) crashed DisplayHost on CPUs 4-7
+Origin: main lab (canon4.15 item 3; owned by canon3)
+Canon3-Id: D110
+Applied: applied with git apply
+---
+ src/external/darlingserver/duct-tape/src/host.c | 17 ++++++++++++++++-
+ .../src/xnu_syscall/bsd/helper/misc/sysctl_hw.c | 12 +++++++++++-
+ src/startup/mldr/commpage.c                     | 16 +++++++++++++++-
+ 3 files changed, 42 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/host.c b/src/external/darlingserver/duct-tape/src/host.c
+index a901e09..6656c39 100644
+--- a/src/external/darlingserver/duct-tape/src/host.c
++++ b/src/external/darlingserver/duct-tape/src/host.c
+@@ -28,6 +28,19 @@ long sysconf(int name);
+ #define _SC_NPROCESSORS_CONF 83
+ #define _SC_NPROCESSORS_ONLN 84
+ 
++// canon4.15 D110: the CPUs this darlingserver may run on. Each Frostline device runs its own darlingserver inside the device's
++// CPU budget (systemd AllowedCPUs + taskset on a re-pin), so its affinity is the device's.
++int sched_getaffinity(int pid, unsigned long cpusetsize, void* mask);
++static int frostline_allowed_cpus(void) {
++	unsigned long mask[16] = {0};
++	int n = 0;
++	if (sched_getaffinity(0, sizeof(mask), mask) == 0) {
++		for (unsigned i = 0; i < sizeof(mask) / sizeof(mask[0]); i++)
++			n += __builtin_popcountl(mask[i]);
++	}
++	return n > 0 ? n : (int)sysconf(_SC_NPROCESSORS_ONLN);
++}
++
+ static void cache_sysinfo(void* context) {
+ 	struct sysinfo* cached_sysinfo = context;
+ 
+@@ -72,7 +85,9 @@ kern_return_t host_info(host_t host, host_flavor_t flavor, host_info_t info, mac
+ 			#error Unknown CPU type
+ #endif
+ 			basic_info->max_cpus = sysconf(_SC_NPROCESSORS_CONF);
+-			basic_info->avail_cpus = sysconf(_SC_NPROCESSORS_ONLN);
++			basic_info->avail_cpus = frostline_allowed_cpus();   // canon4.15 D110: this device's CPUs (max_cpus stays the host's)
++			if (basic_info->avail_cpus > basic_info->max_cpus)
++				basic_info->avail_cpus = basic_info->max_cpus;
+ 
+ 			// if there's room for the modern structure, fill in some additional info
+ 			if (*count >= HOST_BASIC_INFO_COUNT) {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+index 4741770..319949c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+@@ -25,9 +25,11 @@ enum {
+ 	_HW_CPUTHREADTYPE,
+ 	_HW_64BITCAPABLE,
+ 	_HW_CPUFREQUENCY = 15,
++	_HW_ACTIVE_CPU = 1100,   // canon4.15 D110: hw.activecpu
+ };
+ 
+ static sysctl_handler(handle_availcpu);
++static sysctl_handler(handle_ncpu);
+ static sysctl_handler(handle_physicalcpu);
+ static sysctl_handler(handle_physicalcpu_max);
+ static sysctl_handler(handle_logicalcpu);
+@@ -43,7 +45,8 @@ static sysctl_handler(handle_cpufrequency);
+ 
+ const struct known_sysctl sysctls_hw[] = {
+ 	{ .oid = HW_AVAILCPU, .type = CTLTYPE_INT, .exttype = "", .name = "availcpu", .handler = handle_availcpu },
+-	{ .oid = HW_NCPU, .type = CTLTYPE_INT, .exttype = "", .name = "ncpu", .handler = handle_availcpu },
++	{ .oid = HW_NCPU, .type = CTLTYPE_INT, .exttype = "", .name = "ncpu", .handler = handle_ncpu },   // canon4.15 D110: the host's count
++	{ .oid = _HW_ACTIVE_CPU, .type = CTLTYPE_INT, .exttype = "", .name = "activecpu", .handler = handle_availcpu },   // canon4.15 D110
+ 	{ .oid = _HW_PHYSICAL_CPU, .type = CTLTYPE_INT, .exttype = "", .name = "physicalcpu", .handler = handle_physicalcpu },
+ 	{ .oid = _HW_PHYSICAL_CPU_MAX, .type = CTLTYPE_INT, .exttype = "", .name = "physicalcpu_max", .handler = handle_physicalcpu_max },
+ 	{ .oid = _HW_LOGICAL_CPU, .type = CTLTYPE_INT, .exttype = "", .name = "logicalcpu", .handler = handle_logicalcpu },
+@@ -83,6 +86,13 @@ sysctl_handler(handle_availcpu)
+ 	return 0;
+ }
+ 
++sysctl_handler(handle_ncpu)   // canon4.15 D110: hw.ncpu = installed CPUs (max), hw.availcpu/activecpu = this device's
++{
++	sysctl_handle_size(sizeof(int));
++	*((int*) old) = gethostinfo()->max_cpus;
++	return 0;
++}
++
+ sysctl_handler(handle_physicalcpu)
+ {
+ 	sysctl_handle_size(sizeof(int));
+diff --git a/src/startup/mldr/commpage.c b/src/startup/mldr/commpage.c
+index 37308bb..1d5f8ee 100644
+--- a/src/startup/mldr/commpage.c
++++ b/src/startup/mldr/commpage.c
+@@ -9,6 +9,7 @@
+ #include <cpuid.h>
+ #endif
+ #include <unistd.h>
++#include <sys/syscall.h>
+ #include <sys/sysinfo.h>
+ #if defined(__aarch64__)
+ #include <sys/auxv.h>
+@@ -28,6 +29,17 @@ static const char* SIGNATURE64 = "commpage 64-bit";
+ 
+ static uint64_t get_cpu_caps(void);
+ 
++// canon4.15 D110: the CPUs this process may run on (a Frostline device's budget)
++static int allowed_cpus(void)
++{
++	unsigned long mask[16] = {0};
++	int n = 0;
++	if (syscall(__NR_sched_getaffinity, 0, sizeof(mask), mask) > 0)
++		for (unsigned i = 0; i < sizeof(mask) / sizeof(mask[0]); i++)
++			n += __builtin_popcountl(mask[i]);
++	return n > 0 ? n : (int)sysconf(_SC_NPROCESSORS_ONLN);
++}
++
+ #define CGET(p) (commpage + ((p)-_COMM_PAGE_START_ADDRESS))
+ 
+ void commpage_setup(bool _64bit)
+@@ -63,7 +75,9 @@ void commpage_setup(bool _64bit)
+ 	*ncpus = sysconf(_SC_NPROCESSORS_CONF);
+ 
+ 	nactivecpus = (uint8_t*)CGET(_COMM_PAGE_ACTIVE_CPUS);
+-	*nactivecpus = sysconf(_SC_NPROCESSORS_ONLN);
++	*nactivecpus = allowed_cpus();   // canon4.15 D110: libdispatch's active-CPU width = this device's CPUs
++	if (*nactivecpus > *ncpus)
++		*nactivecpus = *ncpus;
+ 
+ 	// Better imprecise information than no information
+ 	physcpus = (uint8_t*)CGET(_COMM_PAGE_PHYSICAL_CPUS);

@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 03:11:07 +0000
+Subject: [PATCH 062/110] D62: mldr rpc socket bitmap never hands out a live
+ slot
+
+What: socket_bitmap_put stops its shrink at an in-use bit, clamps next_index and frees on a shrink to 0; socket_bitmap_get_unused never dup2s over an open descriptor (skips and keeps the slot).
+
+Why: the shrink loop's inverted test dropped in-use bits, get() handed a live thread's RPC slot to a new thread, dup2 replaced its darlingserver socket and the new owner's exit closed it: EBADF on the first thread's next RPC.
+
+Evidence: lab 3 v31: bitmap31.c (the real code) original: a deterministic collision and 4 of 2,000 simulated lifetimes with collisions; fixed: 0 and 0, ASan clean; DemoApp l3-517 EBADF (-9) on psynch_mutexdrop then interrupt_enter
+Origin: lab 3 verdict31 0199
+Canon3-Id: D62
+Applied: applied with git apply
+---
+ src/startup/mldr/mldr.c | 40 ++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 36 insertions(+), 4 deletions(-)
+
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index fd72f5a..dcf4d8b 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -791,18 +791,34 @@ static void socket_bitmap_put(socket_bitmap_t* bitmap, int socket) {
+ 				}
+ 			}
+ 
+-			if ((bitmap->bits[index / 8] & (1 << (index % 8))) == 0) {
+-				// this bit is in-use, so we can't shrink any further
++			// Frostline 0199 (lab 3 verdict31): a set bit is an in-use slot, so stop there. The original test was
++			// inverted (it stopped at a free bit and shrank over live ones). After a whole free top byte was dropped,
++			// bit_length fell below sockets that were still open; the next get() grew back into a live index and
++			// __mldr_create_rpc_socket's dup2() replaced that thread's RPC socket. When the new owner exited, its
++			// close() left the first thread with EBADF on its next RPC (DemoApp l3-517: psynch_mutexdrop and
++			// interrupt_enter -9, then __simple_abort).
++			if ((bitmap->bits[index / 8] & (1 << (index % 8))) != 0) {
+ 				break;
+ 			}
+ 
+ 			--bitmap->bit_length;
+ 		}
+ 
++		// next_index is "lowest free index, or bit_length when full"; keep it inside the shrunk bitmap
++		if (bitmap->next_index > bitmap->bit_length) {
++			bitmap->next_index = bitmap->bit_length;
++		}
++
+ 		new_byte_size = (bitmap->bit_length + 7) / 8;
+ 
+ 		if (old_byte_size != new_byte_size) {
+ 			// we can free one or more bytes from the bitmap
++			if (new_byte_size == 0) {
++				// realloc(p, 0) may free p and return NULL; never keep a freed pointer
++				free(bitmap->bits);
++				bitmap->bits = NULL;
++				goto out;
++			}
+ 			void* ptr = realloc(bitmap->bits, new_byte_size);
+ 			if (!ptr) {
+ 				goto out;
+@@ -816,6 +832,22 @@ out:
+ 	pthread_mutex_unlock(&bitmap->mutex);
+ };
+ 
++// Frostline 0199: a slot number whose descriptor is already open (a slot the bitmap lost track of, or a number the
++// process obtained some other way) is never dup2()'d over: it stays marked in use and the next slot is taken.
++static int socket_bitmap_get_unused(socket_bitmap_t* bitmap) {
++	for (int tries = 0; tries < 64; ++tries) {
++		int fd = socket_bitmap_get(bitmap);
++		if (fd < 0) {
++			return fd;
++		}
++		if (fcntl(fd, F_GETFD) == -1 && errno == EBADF) {
++			return fd;
++		}
++		fprintf(stderr, "mldr: rpc socket slot %d is already open; skipped (0199)\n", fd);
++	}
++	return -1;
++}
++
+ int __mldr_create_rpc_socket(void) {
+ 	int pre_fd = -1;
+ 	int fd = -1;
+@@ -825,7 +857,7 @@ int __mldr_create_rpc_socket(void) {
+ 		goto err_out;
+ 	}
+ 
+-	fd = socket_bitmap_get(&socket_bitmap);
++	fd = socket_bitmap_get_unused(&socket_bitmap);
+ 	if (fd < 0) {
+ 		goto err_out;
+ 	}
+@@ -890,7 +922,7 @@ int __mldr_create_process_lifetime_pipe(int* fds) {
+ 	}
+ 
+ 	for (int i = 0; i < 2; ++i) {
+-		fds[i] = socket_bitmap_get(&socket_bitmap);
++		fds[i] = socket_bitmap_get_unused(&socket_bitmap);
+ 		if (fds[i] < 0) {
+ 			goto err_out;
+ 		}

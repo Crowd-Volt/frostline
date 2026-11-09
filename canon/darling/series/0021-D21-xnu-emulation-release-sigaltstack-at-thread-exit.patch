@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 021/110] D21: xnu emulation release sigaltstack at thread exit
+
+What: sys_bsdthread_terminate calls sigexc_thread_exit, which disables the exiting thread's signal stack (Linux SS_DISABLE) and unmaps it with its guard page. The main thread's static stack, a disabled stack and a stack the thread is running on are left alone.
+
+Why: sigexc_thread_setup maps a 52 KiB signal stack (48 KiB + guard) for every Darwin thread and nothing ever unmapped it (sigexc_thread_exit had no caller), so every exited thread leaked one: the app's mappings and VmSize grew with thread churn until long sessions approached the address-space limit. Overlap with D15/D20 is textual only (same files, different functions); resolved by applying 0116 unchanged on top of them.
+
+Evidence: lab3 verdict12 STATE.md finding 3: run 48 full 1,380 s soak, DONE=1, app mappings flat at 5,490-5,650 and VmSize 7.65-7.87 GB from 241 s to 1,327 s, altstacks ~= threads (unfixed run 35: 53,838 altstacks at 542 s); canon3 c3-13: about 18.6k 48 KiB+4 KiB sigaltstack pairs after 4.5 min
+Origin: lab 3 (ui-canon2 darling series 0116, verdict12 handoff new-series/0116.patch sha256 1e3c4fb2; core-sbx21)
+Canon3-Id: D21
+Applied: applied with git apply; overlap: sigexc.c is also edited by D20 (kill(0) lines in the default-action and traced-start paths) and bsdthread_terminate.c by D15 (thread-port release); 0116 changes sigexc_thread_exit only and calls it after D15's thread-port release and the RPC-fd guard_table_remove, so both hunks apply on D15+D20 with no conflict (sigexc.c +4 lines offset from D20). No D18 file is touched.
+---
+ .../src/linux_premigration/signal/sigexc.c    | 22 ++++++++++++++-----
+ .../bsd/impl/bsdthread/bsdthread_terminate.c  |  4 ++++
+ 2 files changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+index 32aabe0..582cf9b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+@@ -714,12 +714,24 @@ void sigexc_thread_setup(void)
+ 
+ void sigexc_thread_exit(void)
+ {
+-	struct bsd_stack oldstack;
+-	sys_sigaltstack(NULL, &oldstack);
+-
++	/* Release this thread's signal stack (sigexc_thread_setup mmaps SIGEXC_STACK_SIZE + one guard page,
++	 * 52 KiB, for every Darwin thread; nothing unmapped it, so every exited thread leaked one).
++	 * Called from sys_bsdthread_terminate before the final checkout. Disable it first (Linux SS_DISABLE,
++	 * not the BSD value: sys_sigaltstack passes ss_flags through), so a signal that still arrives before
++	 * the thread leaves runs on the thread stack, which stays valid until __darling_thread_terminate.
++	 * Never touches the main thread's static stack, a disabled stack, or one we are running on. */
++	struct linux_stack old, off = { .ss_sp = NULL, .ss_flags = 2 /* Linux SS_DISABLE */, .ss_size = 0 };
++	if (LINUX_SYSCALL(__NR_sigaltstack, NULL, &old) < 0)
++		return;
++	if (old.ss_sp == NULL || (old.ss_flags & 3) != 0) // SS_ONSTACK (1) or SS_DISABLE (2)
++		return;
++	if ((char*)old.ss_sp >= sigexc_altstack && (char*)old.ss_sp < sigexc_altstack + sizeof(sigexc_altstack))
++		return;
++	if (LINUX_SYSCALL(__NR_sigaltstack, &off, NULL) < 0)
++		return;
+ #if SIGALTSTACK_GUARD
+-	sys_munmap((char*)oldstack.ss_sp - 4096, oldstack.ss_size + 4096);
++	sys_munmap((char*)old.ss_sp - 4096, old.ss_size + 4096);
+ #else
+-	sys_munmap(oldstack.ss_sp, oldstack.ss_size);
++	sys_munmap(old.ss_sp, old.ss_size);
+ #endif
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
+index d94f5dc..90cba8a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/bsdthread/bsdthread_terminate.c
+@@ -12,6 +12,7 @@
+ #include <darling/emulation/common/guarded/table.h>
+ #include <darling/emulation/other/mach/lkm.h>
+ #include <mach/mach_init.h>
++#include <darling/emulation/linux_premigration/signal/sigexc.h>
+ 
+ extern kern_return_t mach_port_deallocate(ipc_space_t task, mach_port_name_t name);
+ 
+@@ -49,6 +50,9 @@ long sys_bsdthread_terminate(void* stackaddr, unsigned long freesize, int port,
+ 	// we can also unguard the RPC FD for this thread now
+ 	guard_table_remove(mach_driver_get_fd());
+ 
++	// release this thread's 52 KiB signal stack (mapped by sigexc_thread_setup at thread start)
++	sigexc_thread_exit();
++
+ 	return __darling_thread_terminate(stackaddr, freesize, pthread_obj_size);
+ #else
+ 	return bsdthread_terminate_trap((uintptr_t) stackaddr, freesize,

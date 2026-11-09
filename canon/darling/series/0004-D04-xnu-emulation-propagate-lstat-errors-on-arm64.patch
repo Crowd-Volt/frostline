@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 004/110] D04: xnu emulation propagate lstat errors on arm64
+
+What: lstat/lstat64 keep the newfstatat result on arm64 (no lstat syscall there).
+
+Why: The result was stored in an unused local, so lstat() of a missing path returned 0 with garbage stat; every move-onto-absent-destination failed with EEXIST.
+
+Evidence: main-visual verdict.md fix 2
+Origin: main lab (main-visual phase 1)
+Canon3-Id: D04
+Applied: applied with git apply
+---
+ .../emulation/src/xnu_syscall/bsd/impl/stat/lstat.c  | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/lstat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/lstat.c
+index 0e86a81..885ddb0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/lstat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/lstat.c
+@@ -10,6 +10,10 @@
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+ 
++// Frostline: on arm64 Linux there is no lstat/lstat64 syscall, so the newfstatat branch below
++// is the one compiled. It used to store the result in an unused local, so every error was
++// dropped: lstat() of a missing path returned 0 with an uninitialised stat (NSFileManager
++// move then always failed with NSFileWriteFileExistsError/EEXIST).
+ long sys_lstat(const char* path, struct stat* stat)
+ {
+ 	int ret;
+@@ -34,9 +38,9 @@ long sys_lstat(const char* path, struct stat* stat)
+ 		ret = LINUX_SYSCALL(__NR_lstat, vc.path, &lstat);
+ 	#else
+ 		#if defined(__NR_newfstatat)
+-			int status = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
++			ret = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
+ 		#else
+-			int status = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
++			ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
+ 		#endif
+ 	#endif
+ 
+@@ -69,9 +73,9 @@ long sys_lstat64(const char* path, struct stat64* stat)
+ 		ret = LINUX_SYSCALL(__NR_lstat, vc.path, &lstat);
+ 	#else
+ 		#if defined(__NR_newfstatat)
+-			int status = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
++			ret = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
+ 		#else
+-			int status = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
++			ret = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, vc.path, &lstat, LINUX_AT_SYMLINK_NOFOLLOW);
+ 		#endif
+ 	#endif
+ 

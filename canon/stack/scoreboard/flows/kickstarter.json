@@ -1,0 +1,57 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Explore",
+   "Sign up or Log in",
+   "funded",
+   "Next"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 23 on canon4.13 (live) (passed unchanged in runs 1 and 2)",
+  "why": "browse Discover (OSS mock data) and open a project",
+  "steps": [
+   {
+    "tap_label": "FPO: Close onboarding modal.",
+    "optional": true
+   },
+   {
+    "wait": 2
+   },
+   {
+    "expect": "funded",
+    "wait": 15
+   },
+   {
+    "tap_label": "The Project",
+    "wait": 5
+   },
+   {
+    "wait": 5
+   },
+   {
+    "expect_any": [
+     "Back this project",
+     "Campaign",
+     "backers"
+    ],
+    "contains": true,
+    "wait": 15
+   },
+   {
+    "back": true
+   },
+   {
+    "expect": "Sort by Magic",
+    "wait": 10
+   }
+  ]
+ }
+}

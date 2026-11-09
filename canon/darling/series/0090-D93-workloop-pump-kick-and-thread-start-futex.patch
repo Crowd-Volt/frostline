@@ -1,0 +1,236 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 06:46:11 +0000
+Subject: [PATCH 090/110] D93: workloop pump kick and thread start futex
+
+What: each workloop native backend gets a non-blocking kick pipe (an EVFILT_READ knote in its own kqueue): a kevent_id caller counts itself and kicks under wl_lock before parking on the gate; idle pumps wait 1 s (was 10 ms) without sched_yield; retire clears the fds under wl_lock. mldr threads.c: the thread creator waits on a futex word instead of sched_yield. Builds on D72 (canon form kept: handoff while > 0).
+
+Why: timed epoll_pwait 302k and sched_yield 789k per launch window; lab 2 dp5 -> dp8: CPU of all processes 52.2 -> 26.5 s, run-queue wait 62.0 -> 10.7 s.
+
+Evidence: lab 2 REPORT turn 7 (a private note)
+Origin: lab 2 canon-port C25 (turn 7)
+Canon3-Id: D93
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 79 ++++++++++++++++++-
+ src/startup/mldr/elfcalls/threads.c           | 19 ++++-
+ 2 files changed, 92 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 334f018..bda5b0e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -21,6 +21,8 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darlingserver/rpc.h>
++#include <darling/emulation/common/guarded/table.h> /* lab 2 C25 */
++#include <darling/emulation/conversion/fcntl/open.h> /* lab 2 C25: LINUX_O_NONBLOCK, LINUX_O_CLOEXEC */
+ /* A worker or dispatcher thread that cannot be created right now (EAGAIN: the
+  * task limit of the app's unit, or address space) is not a reason to abort:
+  * XNU leaves the thread request pending until a thread can run it. The caller
+@@ -275,6 +277,8 @@ struct wl_record {
+     struct wl_native_note *native_notes; /* WL_NATIVE_NOTES entries from the first native change; stable */
+     int native_retire; /* verdict21: set under wl_lock when the record is idle; its pump retires it */
+     int gate_waiters; /* L4-0079: kevent_id callers parked on native_gate; the pump hands the gate over to them */
++    int native_kick_r,native_kick_w; /* lab 2 C25: the pump's wake-up pipe, fd + 1 (0: none); set and cleared under wl_lock */
++    int native_kick_pid;             /* lab 2 C25: the process that made it (a forked child never writes to it) */
+ };
+ static struct wl_record workloops[WL_LIMIT];
+ static os_unfair_lock wl_lock=OS_UNFAIR_LOCK_INIT;
+@@ -819,6 +823,58 @@ static int wl_decode_events(struct wl_record *w,const struct kevent64_s *raw,
+  * caller waits at most for the pump's current backend wait. (Waiting for readiness without the gate was tried and
+  * rejected: the backend's epoll fd stays readable while kevent64 drains nothing, so the pump spun, MEASURED ~2 CPUs per
+  * process.) */
++/* lab 2 C25: wake the pump out of its backend wait. L4-0079 bounds a parked kevent_id caller's wait by the pump's
++ * current backend wait, which was a 10 ms tick: every native rearm (a Mach-port receive re-enabled after each message,
++ * a reply port registered) waited for the rest of that tick, 5 ms on average, and an XPC round trip pays several of
++ * them. MEASURED on a cold app launch: a dispatch hop inside pasted took 66-72 ms, and ~6500 empty 10 ms waits per
++ * second across the processes (each followed by a sched_yield) kept ~65 idle pump threads polling at 100 Hz.
++ * Each native backend now holds a non-blocking pipe whose read end is an EVFILT_READ knote in its own kqueue. A caller
++ * that is about to park on the gate counts itself (L4-0079) and writes one byte, so the pump's kevent64 returns at
++ * once; the pump drains the pipe, drops that event, and hands the gate over as before. With a kick available, an idle
++ * pump waits up to 1 s instead of 10 ms. The kick is written under wl_lock, and a retiring pump clears the fds under
++ * wl_lock before closing them, so a kick never reaches a closed or reused descriptor. Without a pipe (creation failed)
++ * the pump keeps the 10 ms tick. */
++static void wl_native_kick_create(struct wl_record *w) {
++    int fds[2];
++    if(__linux_syscall(__NR_pipe2,(long)fds,LINUX_O_NONBLOCK|LINUX_O_CLOEXEC,0,0,0,0)<0)return;
++    guard_table_add(fds[0],guard_flag_prevent_close,NULL);
++    guard_table_add(fds[1],guard_flag_prevent_close,NULL);
++    struct kevent64_s in={.ident=(uint64_t)fds[0],.filter=EVFILT_READ,.flags=EV_ADD|EV_ENABLE},out;struct timespec zero={0,0};
++    long ret=sys_kevent64(w->native_kq,&in,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
++    if(ret<0 || (ret>0 && out.data)) {
++        guard_table_remove(fds[0]);guard_table_remove(fds[1]);
++        __linux_syscall(__NR_close,fds[0],0,0,0,0,0);__linux_syscall(__NR_close,fds[1],0,0,0,0,0);
++        return;
++    }
++    w->native_kick_pid=(int)__linux_syscall(__NR_getpid,0,0,0,0,0,0);
++    w->native_kick_r=fds[0]+1;w->native_kick_w=fds[1]+1;
++}
++/* Call under wl_lock. */
++static void wl_native_kick(struct wl_record *w) {
++    if(!w->native_kick_w || w->native_kick_pid!=(int)__linux_syscall(__NR_getpid,0,0,0,0,0,0))return;
++    char byte=1;
++    __linux_syscall(__NR_write,w->native_kick_w-1,(long)&byte,1,0,0,0); /* EAGAIN: a kick is already pending */
++}
++/* Call with native_gate held, on events just read from the native kqueue: drop the kick event, drain the pipe. */
++static long wl_native_kick_filter(struct wl_record *w,struct kevent64_s *raw,long n) {
++    if(n<=0 || !w->native_kick_r)return n;
++    long out=0;int kicked=0;
++    for(long i=0;i<n;i++) {
++        if(raw[i].filter==EVFILT_READ && raw[i].ident==(uint64_t)(w->native_kick_r-1)) {kicked=1;continue;}
++        if(out!=i)raw[out]=raw[i];
++        out++;
++    }
++    if(kicked) {
++        char buf[64];
++        while(__linux_syscall(__NR_read,w->native_kick_r-1,(long)buf,sizeof(buf),0,0,0)==(long)sizeof(buf));
++    }
++    return out;
++}
++/* Call after clearing the fields under wl_lock. */
++static void wl_native_kick_close(int r,int wr) {
++    if(r) {guard_table_remove(r-1);__linux_syscall(__NR_close,r-1,0,0,0,0,0);}
++    if(wr) {guard_table_remove(wr-1);__linux_syscall(__NR_close,wr-1,0,0,0,0,0);}
++}
+ static void wl_gate_handoff(struct wl_record *w) {
+     while(__atomic_load_n(&w->gate_waiters,__ATOMIC_ACQUIRE)>0) {
+         struct timespec pause={0,50000};
+@@ -831,12 +887,14 @@ static void *wl_native_pump(void *context) {
+     struct kevent_qos_s events[DARLING_WQ_KEVENT_MAX];
+     uint64_t generations[DARLING_WQ_KEVENT_MAX];
+     struct timespec tick={0,10000000};
++    struct timespec long_tick={1,0}; /* lab 2 C25: with a kick pipe */
+     unsigned idle_checks=0;
++    int timed_out=0; /* lab 2 C25: the last backend wait ran its whole (long) tick */
+     for(;;) {
+         /* verdict21 (soak run 159, read from the live table): 71 of 86 retained native records were already idle
+          * but never marked, because they went idle through a path that does not call wl_release_if_unused (e.g. a
+          * native removal acknowledged after ENOENT). The pump re-checks its own record about once a second. */
+-        if(++idle_checks>=100) {
++        if(++idle_checks>=100 || timed_out) {   /* lab 2 C25: a long tick that ran out is about a second idle */
+             idle_checks=0;
+             os_unfair_lock_lock(&wl_lock);
+             if(w->native_created && w->native_started==1 && !w->native_retire && wl_native_idle_locked(w)) {
+@@ -854,6 +912,8 @@ static void *wl_native_pump(void *context) {
+             os_unfair_lock_lock(&wl_lock);
+             if(w->native_retire && w->native_created && wl_native_idle_locked(w)) {
+                 int kq=w->native_kq;unsigned char *data=w->native_data;struct wl_native_note *notes=w->native_notes;
++                int kick_r=w->native_kick_r,kick_w=w->native_kick_w; /* lab 2 C25 */
++                w->native_kick_r=0;w->native_kick_w=0;w->native_kick_pid=0;
+                 w->native_retire=0;w->native_created=0;w->native_started=0;w->native_kq=0;
+                 w->native_data=NULL;w->native_notes=NULL;
+                 w->present=w->enabled=w->pending=w->active=0;w->owner=0;w->delivery=NULL;
+@@ -863,6 +923,7 @@ static void *wl_native_pump(void *context) {
+                 os_unfair_lock_unlock(&w->native_gate);
+                 os_unfair_lock_unlock(&wl_lock);
+                 sys_close(kq);free(data);free(notes);
++                wl_native_kick_close(kick_r,kick_w); /* lab 2 C25 */
+                 if(!(retired&(retired-1)))__simple_fprintf(2,"darling: wl-native-retired n=%llu marks=%llu idle-marks=%llu\n",
+                     (unsigned long long)retired,(unsigned long long)wl_native_retire_marks,(unsigned long long)wl_native_idle_marks);
+                 return NULL;
+@@ -876,8 +937,12 @@ static void *wl_native_pump(void *context) {
+         wl_gate_handoff(w);   /* L4-0079 */
+         os_unfair_lock_lock(&w->native_gate);
+         if(darling_kqueue_data_begin(w->native_data,WL_NATIVE_DATA_BYTES))__simple_abort();
+-        long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,&tick);
++        int has_kick=w->native_kick_r!=0; /* lab 2 C25 */
++        long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,has_kick?&long_tick:&tick);
+         size_t left=darling_kqueue_data_end();
++        long got=n;
++        if(n>0 && n<=DARLING_WQ_KEVENT_MAX)n=wl_native_kick_filter(w,raw,n); /* lab 2 C25 */
++        timed_out=has_kick && got==0;
+         /* Native-note updates also take this gate. Capture the actual event
+          * binding and its registration generation before a concurrent rearm
+          * can replace it. Do not take wl_lock here: changes acquire wl_lock
+@@ -890,7 +955,10 @@ static void *wl_native_pump(void *context) {
+         if(n<0 || n>DARLING_WQ_KEVENT_MAX) {
+             __simple_printf("workloop Mach event pump failed: %ld\n",n);__simple_abort();
+         }
+-        if(!n) {__linux_syscall(__NR_sched_yield,0,0,0,0,0,0);continue;}
++        if(!n) {
++            if(!has_kick)__linux_syscall(__NR_sched_yield,0,0,0,0,0,0); /* lab 2 C25: a kick or a long timeout needs no yield */
++            continue;
++        }
+         if(error) {__simple_printf("workloop event has no bound port registration\n");__simple_abort();}
+         wl_deliver(w,events,generations,(int)n,0);
+     }
+@@ -1094,6 +1162,7 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+         int fd=sys_kqueue();if(fd<0) {free(data);return -fd;}
+         w->native_data=data;w->native_kq=fd;sys_fcntl(fd,F_SETFD,FD_CLOEXEC);
+         w->native_created=1;
++        wl_native_kick_create(w); /* lab 2 C25 */
+         /* The caller starts the pump only after its atomic rearm+poll. */
+     }
+     struct kevent64_s in,out;struct timespec zero={0,0};to64(e,&in);
+@@ -1299,8 +1368,9 @@ retry_locked:
+         /* A native-created record is pinned by wl_release_if_unused, so w
+          * remains allocated while wl_lock is dropped. Never make an
+          * unrelated workloop wait behind this per-record gate. */
+-        os_unfair_lock_unlock(&wl_lock);
+         __atomic_add_fetch(&w->gate_waiters,1,__ATOMIC_ACQ_REL);   /* L4-0079: the pump hands the gate over */
++        wl_native_kick(w);   /* lab 2 C25: counted first, then the kick (under wl_lock), so the pump cannot miss it */
++        os_unfair_lock_unlock(&wl_lock);
+         os_unfair_lock_lock(&w->native_gate);
+         __atomic_sub_fetch(&w->gate_waiters,1,__ATOMIC_ACQ_REL);
+         os_unfair_lock_lock(&wl_lock);
+@@ -1339,6 +1409,7 @@ retry_locked:
+             if(darling_kqueue_data_begin(data_out,data_size)) {failure=EBUSY;goto unlock;}
+             long n=sys_kevent64(w->native_kq,NULL,0,raw,capacity,KEVENT_FLAG_IMMEDIATE,&zero);
+             left=darling_kqueue_data_end();
++            if(n>0 && n<=capacity)n=wl_native_kick_filter(w,raw,n); /* lab 2 C25 */
+             if(left>data_size) {failure=EIO;goto unlock;}
+             if(n<0) {failure=(int)-n;goto unlock;}
+             if(n>capacity) {failure=EIO;goto unlock;}
+diff --git a/src/startup/mldr/elfcalls/threads.c b/src/startup/mldr/elfcalls/threads.c
+index b240d80..998d9ae 100644
+--- a/src/startup/mldr/elfcalls/threads.c
++++ b/src/startup/mldr/elfcalls/threads.c
+@@ -35,6 +35,7 @@ along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+ #include <fcntl.h>
+ 
+ #include "dthreads.h"
++#include <linux/futex.h> // lab 2 C25
+ 
+ #include <darlingserver/rpc.h>
+ 
+@@ -76,6 +77,7 @@ struct arg_struct
+ 	uintptr_t stack_bottom;
+ 	uintptr_t stack_addr;
+ 	bool is_workqueue;
++	int started; // lab 2 C25: futex word; the new thread sets it to 1 once it no longer needs this structure
+ };
+ 
+ static void* darling_thread_entry(void* p);
+@@ -217,8 +219,13 @@ void* __darling_thread_create(unsigned long stack_size, unsigned long pth_obj_si
+ 		return NULL;
+ 	}
+ 
+-	while (args.pth != NULL)
+-		sched_yield();
++	/* lab 2 C25: wait on a futex instead of spinning. The new thread creates its darlingserver socket and checks in
++	 * (two RPCs) before it releases its creator; the creator used to spin in sched_yield for all of that. Measured on a
++	 * cold app launch (4 CPUs, CompatProbe + the hosted daemons), this loop made ~985k sched_yield calls in 25 s (37k/s,
++	 * every workqueue and bsdthread_create thread start), competing for the CPUs with the very thread and the server it
++	 * waited for. The handshake is unchanged: the new thread copies the arguments first and stores `started` last. */
++	while (__atomic_load_n(&args.started, __ATOMIC_ACQUIRE) == 0)
++		syscall(SYS_futex, &args.started, FUTEX_WAIT_PRIVATE, 0, NULL, NULL, 0);
+ 
+ 	return pth;
+ }
+@@ -267,6 +274,14 @@ static void* darling_thread_entry(void* p)
+ 	args.port = thread_self_port;
+ 
+ 	in_args->pth = NULL;
++	/* lab 2 C25: release the creator (see __darling_thread_create). The structure lives on the creator's stack and may
++	 * be gone once `started` is visible, so nothing here reads it after the store; a wake that lands on reused stack
++	 * memory is a spurious futex wakeup, which every futex waiter tolerates. */
++	{
++		int* started = &in_args->started;
++		__atomic_store_n(started, 1, __ATOMIC_RELEASE);
++		syscall(SYS_futex, started, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
++	}
+ 
+ 	if (setjmp(t_jmpbuf))
+ 	{

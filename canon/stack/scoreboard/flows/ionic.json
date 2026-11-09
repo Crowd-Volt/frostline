@@ -1,0 +1,61 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60
+ },
+ "usable": {
+  "wait_s": 40,
+  "min_colors": 40,
+  "splash_labels": [
+   "Splash",
+   "In progress"
+  ],
+  "note": "the native splash is a logo on white"
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 26 on canon4.14 + L4-0104/0105/0108/0109 (live): Skip and the session row by label",
+  "why": "skip the tutorial and open a session",
+  "steps": [
+   {
+    "screenshot": "tutorial"
+   },
+   {
+    "tap_label": "Skip",
+    "wait": 30,
+    "until": "Speakers",
+    "until_wait": 10,
+    "note": "the tutorial's Skip: web content, by label (L4-0109: the WKWebView's DOM in the ui-tree)"
+   },
+   {
+    "wait": 4
+   },
+   {
+    "changed": "tutorial",
+    "min_pct": 5
+   },
+   {
+    "screenshot": "schedule"
+   },
+   {
+    "tap_label": "Breakfast",
+    "contains": true,
+    "wait": 10,
+    "note": "the first session row (an <a> in ion-item's shadow DOM), by label (L4-0109)"
+   },
+   {
+    "wait": 4
+   },
+   {
+    "changed": "schedule",
+    "min_pct": 5
+   },
+   {
+    "expect": "Add to Calendar",
+    "contains": true,
+    "wait": 10,
+    "note": "the session page's web content (L4-0109)"
+   }
+  ]
+ }
+}

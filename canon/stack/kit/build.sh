@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# Frostline kit build (canon4.12): a reproducible linux-arm64 kit from the canon trees and pinned inputs.
+#
+#   build.sh --out DIR [--check-reproducible] [--canon /run/ios-linux-lab-1000/frostline-canon3]
+#   build.sh --record-prebuilt APP.app [--record DIR] [--record-xct PRODUCTS[:TARGET] ...]
+#                                                     (on a host with the toolchain + SDK: record the prebuilt store for
+#                                                      every variant in kit/variants.txt, one pbrec launch each; lab 3 0232:
+#                                                      each --record-xct is one `frostline test --variant pbrec` launch, the
+#                                                      xct.logic / xct.hosted entries of variants.txt; canon's inputs:
+#                                                      inputs/xct-products/icecubes (logic) and
+#                                                      inputs/xct-products/kickstarter:Library-Keychain-iOSTests (hosted))
+#
+# Inputs (all pinned; the build refuses on any difference):
+#   - the canon Darling tree (git, clean) -> core/artifacts: libsystem_kernel, darlingserver, libsystem_pthread (built by
+#     build_canon3.py from darling_series.py D01-D56) + mldr, dyld, libsystem_platform, libsystem_kernel_firstpass (the o2
+#     build, pinned by sha256 in core/core.json)
+#   - the canon provider tree (git, clean) -> frostline/runtime (git archive HEAD) and the runner
+#   - the prebuilt tool-step store: every clang/ld step a launch runs, recorded on a build host that has the pinned Swift
+#     6.3.3 toolchain, cctools and the iPhoneSimulator 26.5 SDK (run.py --prebuilt-record; variant pbrec)
+#   - the vendored launch infrastructure (runtime-verdict10 helpers, frozen arm-hello, closure receipt+manifest)
+#   - the derive layouts: built from the main lab's pinned input trees and the runtime layer inventory (52e92045...)
+# Output: DIR/frostline-kit-canon4.12.tar (+ .sha256, KIT-MANIFEST.sha256 with paths relative to the kit root) and
+# install.sh next to it. Deterministic: sorted members, owner 0:0, modes a+rX, mtime = the provider HEAD commit time.
+# --check-reproducible builds twice from scratch and compares the tar digests.
+set -euo pipefail
+OUT=""; CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; RECAPP=""; RECXCT=()
+export FROSTLINE_PREBUILT_RECORD="${FROSTLINE_PREBUILT_RECORD:-/run/ios-linux-lab-1000/tmp/frostline-prebuilt-record-c412b}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --out) OUT="$2"; shift ;;
+    --canon) CANON="$2"; shift ;;
+    --check-reproducible) TWICE=1 ;;
+    --record-prebuilt) RECAPP="$2"; shift ;;
+    --record) FROSTLINE_PREBUILT_RECORD="$2"; shift ;;
+    --record-xct) RECXCT+=("$2"); shift ;;   # lab 3 0232
+    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    *) echo "unknown option $1"; exit 2 ;;
+  esac
+  shift
+done
+HERE=$(cd "$(dirname "$0")" && pwd)
+if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per documented variant
+  F="python3 -B $CANON/stack/tools/frostline.py"
+  grep -v "^#" "$HERE/variants.txt" | sed "s/#.*//" | while read -r v; do [ -n "$v" ] || continue
+    case "$v" in xct.*) continue ;; esac   # lab 3 0232: recorded by --record-xct below
+    t=pbrec; [ "$v" = default ] || t="pbrec+$v"
+    $F up --name "kitrec-$v-$(date +%s)" --minutes 10 --app "$RECAPP" --ui-timeout 240 --timeout 380 --variant "$t" < /dev/null | cut -c1-120   # canon4.12: stdin closed (a launch read the variant list)
+    $F down < /dev/null | cut -c1-80
+  done
+  # lab 3 0232: XCTest launches run without the hosted services (launch.py: no services/share sheet for xct), so their observer
+  # link differs from every `up` variant; an installed kit without these entries refuses every `frostline test` at observer-link
+  # (MEASURED lab 3 v37 on canon4.15, logic and hosted bundles alike). launch.py labels the entries xct.logic / xct.hosted.
+  for x in ${RECXCT[@]+"${RECXCT[@]}"}; do
+    d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
+    $F test "$d" ${tg:+--target "$tg"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
+    $F down < /dev/null | cut -c1-80
+  done
+  exit 0
+fi
+[ -n "$OUT" ] || { echo "--out DIR required"; exit 2; }
+[ "$(uname -m)" = aarch64 ] || { echo "build host must be linux-arm64"; exit 2; }
+for t in git python3 tar sha256sum; do command -v $t >/dev/null || { echo "missing $t"; exit 2; }; done
+[ -z "$(git -C "$CANON/darling" status --porcelain)" ] || { echo "darling tree dirty"; exit 3; }
+[ -z "$(git -C "$CANON/frostline" status --porcelain)" ] || { echo "provider tree dirty"; exit 3; }
+( cd "$CANON/stack" && python3 -B seal.py verify | tail -1 ) | grep -q 'verify: OK' || { echo "canon recipe does not verify (seal.py verify)"; exit 3; }
+EPOCH=$(git -C "$CANON/frostline" log -1 --format=%ct)
+mkdir -p "$OUT"
+
+build_once() {   # build_once STAGE TAR
+  local stage=$1 tar=$2
+  python3 -B "$HERE/make_kit412.py" "$stage" > "$stage.log" 2>&1 || { tail -5 "$stage.log"; exit 4; }
+  ( cd "$stage" && find . -type f ! -name KIT-MANIFEST.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > KIT-MANIFEST.sha256 )
+  ( cd "$stage" && tar --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
+}
+
+build_once "$OUT/stage" "$OUT/frostline-kit-canon4.12.tar"
+sha256sum "$OUT/frostline-kit-canon4.12.tar" | tee "$OUT/frostline-kit-canon4.12.tar.sha256"
+cp "$HERE/install.sh" "$OUT/install.sh"; chmod 0755 "$OUT/install.sh"
+if [ "$TWICE" = 1 ]; then
+  build_once "$OUT/stage2" "$OUT/frostline-kit-canon4.12.again.tar"
+  a=$(sha256sum < "$OUT/frostline-kit-canon4.12.tar"); b=$(sha256sum < "$OUT/frostline-kit-canon4.12.again.tar")
+  if [ "$a" = "$b" ]; then echo "reproducible: yes (${a:0:16})"; rm -f "$OUT/frostline-kit-canon4.12.again.tar"
+  else echo "reproducible: NO"; exit 5; fi
+fi
+echo "kit: $OUT/frostline-kit-canon4.12.tar"

@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 019/110] D19: xnu emulation accept null address
+
+What: accept() converts the peer address only when the caller passed an address buffer and length.
+
+Why: sys_accept_nocancel wrote the BSD family through `from` unconditionally, so accept(fd, NULL, NULL) (valid on Darwin) crashed the process.
+
+Evidence: nstest2 on canon3 D17: accept(fd, NULL, NULL) SIGSEGV at address 0 in sys_accept_nocancel; with D19 it passes
+Origin: main lab (canon3 integration; found by nstest2)
+Canon3-Id: D19
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/network/accept.c         | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c
+index a8faef3..bb3fc7e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/accept.c
+@@ -43,9 +43,14 @@ long sys_accept_nocancel(int fd, void* from, int* socklen)
+ 	else
+ 	{
+ 		darling_nosigpipe_inherit(fd, ret); /* XNU sonewconn copies SOF_NOSIGPIPE */
+-		fixed = (struct sockaddr_fixup*) from;
+-		fixed->bsd_family = sfamily_linux_to_bsd(fixed->linux_family);
+-		fixed->bsd_length = *socklen;
++		/* canon3 D19: accept(fd, NULL, NULL) is valid (the peer address is not wanted); only convert a returned
++		 * address. */
++		if (from != 0 && socklen != 0 && *socklen > 0)
++		{
++			fixed = (struct sockaddr_fixup*) from;
++			fixed->bsd_family = sfamily_linux_to_bsd(fixed->linux_family);
++			fixed->bsd_length = *socklen;
++		}
+ 
+ 		// on macOS (and BSD), accept-ed sockets inherit O_NONBLOCK
+ 		int parent_flags = sys_fcntl_nocancel(fd, F_GETFL, 0);

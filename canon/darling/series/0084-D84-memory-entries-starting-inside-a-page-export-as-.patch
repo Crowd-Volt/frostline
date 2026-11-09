@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 01:28:50 +0000
+Subject: [PATCH 084/110] D84: memory entries starting inside a page export as
+ snapshots
+
+What: an exported memory entry whose start is not page-aligned is a snapshot (as D39b); page-aligned starts keep the aliasing share; decisions logged (first 400).
+
+Why: the share path remapped a first page that other threads were writing (malloc sub-allocations).
+
+Evidence: lab 3 verdict32 (apps/wave1/XCTEST-RESULTS.md); a private note
+Origin: lab 3 WebKit canon-port darling/0002 = lab 4 L4-D02 (L4-0018), canon form on D73 (vm_copy kept)
+Canon3-Id: D84
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/memory.c       | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 84db773..1c85321 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -981,7 +981,23 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 		return KERN_PROTECTION_FAILURE;
+ 	}
+ 
+-	kern_return_t kr = (vm_copy || (mask_protections && !(protection & VM_PROT_WRITE))) ?
++	/* lab 4 L4-D02 (canon form on D73): an export that starts inside a page is a sub-allocation (a malloc heap block): its first
++	 * page holds other objects, and the share path's copy + MAP_FIXED remap of that page races with other threads writing them
++	 * (the D39b failure mode, for writable entries). Such an entry is exported as a snapshot like D39b. A page-aligned start with a
++	 * partial tail (QuartzCore CA::Render::Shmem, WebKit SharedMemory: whole mach_vm_allocate regions) keeps the aliasing share
++	 * (MEASURED lab 4 l4-b5: 16/16 exports page-aligned, 12 with a partial tail). Every decision is logged (first 400). */
++	bool partial_pages = (offset & (page_size - 1)) != 0;
++	bool snapshot = vm_copy || (mask_protections && !(protection & VM_PROT_WRITE)) || partial_pages;
++	{
++		static int lab4_logged;
++		if (lab4_logged < 400) {
++			++lab4_logged;
++			dtape_log_error("lab4-memory-entry offset=0x%llx size=0x%llx pages=0x%llx-0x%llx prot=%d mask=%d copy=%d partial=%d -> %s",
++				(unsigned long long)offset, (unsigned long long)*size, (unsigned long long)start, (unsigned long long)end,
++				(int)protection, (int)mask_protections, (int)vm_copy, (int)partial_pages, snapshot ? "snapshot" : "share");
++		}
++	}
++	kern_return_t kr = snapshot ?
+ 		dtape_memory_entry_snapshot_range(target_map, start, end - start, &descriptor) :
+ 		dtape_memory_entry_share_range(target_map, start, end - start, dtape_vm_prot_to_linux(region_protection), &descriptor, &memfd_offset);
+ 	if (kr != KERN_SUCCESS) {

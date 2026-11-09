@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 003/110] D03: xnu emulation implement renameatx_np
+
+What: renameatx_np (488) on Linux renameat2: RENAME_EXCL -> NOREPLACE, RENAME_SWAP -> EXCHANGE, non-atomic fallback where NOREPLACE is unsupported, EINVAL for unknown bits.
+
+Why: -[NSFileManager moveItemAtURL:toURL:error:] renames with RENAME_EXCL; ENOSYS surfaced as NSFileWriteFileExistsError, so expo-asset never cached a download (no app fonts).
+
+Evidence: main-visual verdict.md fix 1 (f5-f8: 17/17 moves, 0 rejections; Ionicons reaches CoreText)
+Origin: main lab (main-visual phase 1)
+Canon3-Id: D03
+Applied: applied with patch(1): Hunk #1 succeeded at 242 with fuzz 2 (offset 24 lines).; Hunk #2 succeeded at 573 with fuzz 3 (offset 24 lines).; table entry reordered after [483]
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   | 68 +++++++++++++++++++
+ 1 file changed, 68 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index b327ae7..ae73e1f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -242,6 +242,73 @@ static long sys___mac_syscall(const char* policy, int call, void* arg)
+ 	return __unknown_syscall(381);
+ }
+ 
++// renameatx_np (488), behind renamex_np()/renameatx_np(). Foundation's
++// -[NSFileManager moveItemAtURL:toURL:error:] renames with RENAME_EXCL; without
++// this syscall every such move failed (ENOSYS, which Foundation reports as
++// NSFileWriteFileExistsError 516 / EEXIST even when the destination is absent),
++// so e.g. expo-asset never got a downloaded file into its cache and no app font
++// ever reached CoreText. Maps onto Linux renameat2(2):
++//   RENAME_EXCL -> RENAME_NOREPLACE, RENAME_SWAP -> RENAME_EXCHANGE.
++// RENAME_SECLUDE and RENAME_NOFOLLOW_ANY are accepted and not enforced; any other
++// bit, or SWAP|EXCL together, is EINVAL as on XNU. Paths go through vchroot
++// exactly like sys_renameat.
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/common_at.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/linux_premigration/vchroot_expand.h>
++
++#define FROSTLINE_RENAME_SECLUDE      0x00000001
++#define FROSTLINE_RENAME_SWAP         0x00000002
++#define FROSTLINE_RENAME_EXCL         0x00000004
++#define FROSTLINE_RENAME_NOFOLLOW_ANY 0x00000010
++#define FROSTLINE_LINUX_RENAME_NOREPLACE 1
++#define FROSTLINE_LINUX_RENAME_EXCHANGE  2
++#define FROSTLINE_EINVAL 22  /* same value on Linux and XNU */
++#define FROSTLINE_EEXIST 17  /* same value on Linux and XNU */
++
++static long sys_renameatx_np(int oldfd, const char* oldpath, int newfd, const char* newpath, unsigned int flags)
++{
++	const unsigned int known = FROSTLINE_RENAME_SECLUDE | FROSTLINE_RENAME_SWAP
++		| FROSTLINE_RENAME_EXCL | FROSTLINE_RENAME_NOFOLLOW_ANY;
++	unsigned int linux_flags = 0;
++	struct vchroot_expand_args vc, vc2;
++	int ret;
++
++	if ((flags & ~known) || ((flags & FROSTLINE_RENAME_SWAP) && (flags & FROSTLINE_RENAME_EXCL)))
++		return -FROSTLINE_EINVAL;
++	if (flags & FROSTLINE_RENAME_SWAP)
++		linux_flags |= FROSTLINE_LINUX_RENAME_EXCHANGE;
++	if (flags & FROSTLINE_RENAME_EXCL)
++		linux_flags |= FROSTLINE_LINUX_RENAME_NOREPLACE;
++	if (!linux_flags)
++		return sys_renameat(oldfd, oldpath, newfd, newpath);
++
++	vc.flags = 0;
++	vc.dfd = atfd(oldfd);
++	strcpy(vc.path, oldpath);
++	vc2.flags = 0;
++	vc2.dfd = atfd(newfd);
++	strcpy(vc2.path, newpath);
++	ret = vchroot_expand(&vc);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	ret = vchroot_expand(&vc2);
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	ret = LINUX_SYSCALL(__NR_renameat2, vc.dfd, vc.path, vc2.dfd, vc2.path, linux_flags);
++	if (ret == -FROSTLINE_EINVAL && linux_flags == FROSTLINE_LINUX_RENAME_NOREPLACE)
++	{
++		// A host filesystem without RENAME_NOREPLACE: check, then rename (not atomic).
++		if (LINUX_SYSCALL(__NR_faccessat, vc2.dfd, vc2.path, 0) == 0)
++			return -FROSTLINE_EEXIST;
++		ret = LINUX_SYSCALL(__NR_renameat, vc.dfd, vc.path, vc2.dfd, vc2.path);
++	}
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++	return 0;
++}
++
+ void* __bsd_syscall_table[600] = {
+ 	[0] = sys_syscall,
+ 	[1] = sys_exit,
+@@ -507,6 +574,7 @@ void* __bsd_syscall_table[600] = {
+ 	[476] = sys_getattrlistat,
+ 	[478] = sys_bsdthread_ctl,
+ 	[483] = sys_csrctl,
++	[488] = sys_renameatx_np,
+ 	[499] = sys_work_interval_ctl,
+ 	[500] = sys_getentropy,
+ 	[515] = sys_ulock_wait,

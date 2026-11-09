@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 21:52:00 +0000
+Subject: [PATCH 060/110] D60: rpc atomic sections save the raw linux signal
+ mask
+
+What: dserver_rpc_hooks_atomic_begin/end save and restore the raw Linux mask with rt_sigprocmask (blocked set unchanged) instead of the emulated 32-bit BSD sigset.
+
+Why: the 32-bit BSD sigset dropped the Linux RT bits, so atomic_end inside sigrt_handler unblocked SIGNAL_SIGEXC_SUSPEND; a back-to-back suspend nested a second handler and thread_get_state reported the handler frame.
+
+Evidence: lab 3 v30: core-l3w DuckDuckGo stale thread_get_state 24/3000, unpaced 600-suspend burst aborted (2/2); core-l3x 0 stale in 8000 paced + 1800 unpaced get_state calls (DuckDuckGo, NetNewsWire), sigctx28 2000 suspends x16/x17/pc bad 0
+Origin: lab 3 verdict29/30 0195 (validated in verdict30)
+Canon3-Id: D60
+Applied: applied with git apply
+---
+ .../resources/dserver-rpc-defs.h              | 29 +++++++++++++------
+ 1 file changed, 20 insertions(+), 9 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+index 37e5596..0a8bca2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -12,6 +12,8 @@
+ #include <darling/emulation/linux_premigration/elfcalls_wrapper.h>
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/signal/sigprocmask.h>
++#include <darling/emulation/conversion/signal/duct_signals.h>
++#include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ #include <darling/emulation/linux_premigration/signal/sigexc.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+@@ -298,19 +300,28 @@ __attribute__((format(printf, 1, 2)))
+ void __dserver_rpc_hooks_printf(const char* format, ...);
+ #define dserver_rpc_hooks_printf __dserver_rpc_hooks_printf
+ 
+-#define dserver_rpc_hooks_atomic_save_t sigset_t
+-
++#define dserver_rpc_hooks_atomic_save_t linux_sigset_t
++
++/* lab 3 0195: save and restore the raw Linux thread mask. sys_sigprocmask goes through the 32-bit BSD sigset_t,
++ * which cannot hold Linux real-time signals: the saved mask lost SIGNAL_SIGEXC_SUSPEND (LINUX_SIGRTMIN) and
++ * SIGNAL_S2C, so atomic_end inside sigrt_handler (whose sa_mask blocks both) UNBLOCKED them. A thread_suspend that
++ * arrived while the thread was still finishing the previous suspend handler (interrupt_exit, state_from_kernel) then
++ * nested a second sigrt_handler, which reported the handler's own context (pc in libsystem_kernel, sp on the
++ * sigaltstack) as the thread state: lab 4's stale thread_get_state, and the nested handlers that overflowed the
++ * altstack under back-to-back suspends (lab 3 l3-434).
++ * The blocked set is unchanged: BSD 1..31 converted as sys_sigprocmask did (SIGSEGV stays the TPIDRRO marker bit).
++ * The old `set |= 1ull << (SIGNAL_S2C-1)` was truncated by the 32-bit BSD sigset_t, so S2C was never blocked here;
++ * that behaviour is kept (blocking S2C in RPCs is a separate decision). */
+ static void dserver_rpc_hooks_atomic_begin(dserver_rpc_hooks_atomic_save_t* atomic_save) {
+-	/* The S2C handler performs interrupt_enter on this same per-thread socket.
+-	 * Do not let it nest a second receive inside an in-flight RPC; the signal
+-	 * remains pending and is delivered by atomic_end after the reply. */
+-	sigset_t set = 0x7fffffff;
+-	set |= (1ull << (SIGNAL_S2C-1));
+-	sys_sigprocmask(SIG_BLOCK, &set, atomic_save);
++	sigset_t bsd = 0x7fffffff;
++	linux_sigset_t set;
++	sigset_bsd_to_linux(&bsd, &set);
++	set = tpidrro_emulation_mask_to_linux(set, "rpc");
++	LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* LINUX_SIG_BLOCK */, &set, atomic_save, sizeof(linux_sigset_t));
+ };
+ 
+ static void dserver_rpc_hooks_atomic_end(dserver_rpc_hooks_atomic_save_t* atomic_save) {
+-	sys_sigprocmask(SIG_SETMASK, atomic_save, NULL);
++	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* LINUX_SIG_SETMASK */, atomic_save, NULL, sizeof(linux_sigset_t));
+ };
+ 
+ #define dserver_rpc_hooks_get_interrupt_status() (-LINUX_EINTR)

@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Fri, 6 Nov 2026 16:56:14 +0000
+Subject: [PATCH 057/110] D57: arm64 linux signal frame layout stops truncating
+ x16
+
+What: arm64-only struct linux_a64_ucontext / linux_a64_sigcontext with the Linux kernel layout (uc_sigmask 40, uc_mcontext 176, regs 8, pstate 272, __reserved 288; static asserts), used by sigexc.c state_to_kernel/state_from_kernel (incl. the FPSIMD __reserved scan) and sigaction.c ucontext_linux_to_bsd/mcontext_bsd_to_linux (cpsr into the low 32 bits of pstate).
+
+Why: the shared linux_ucontext keeps the x86 member order on arm64, so Darling read the signal frame 128 bytes early: its pstate was the real x16 and every context round trip (SIGNAL_SIGEXC_SUSPEND behind thread_suspend, sigexc_handler/sigprocess, forwarded app handlers) truncated x16 to 32 bits; thread_get_state and SA_SIGINFO handlers got garbage.
+
+Evidence: lab 3 v28 sigctx28.m: core-l3v suspend state x16/x17/pc wrong 300/300, handler 30/30 -> core-l3w 0/0; startup SIGSEGVs l3-414/422/432 (x16 upper half cleared). lab 4 turn 3 (X16.md, LAB4-STATE.md): 0193 alone, 0 x16 faults in 80 runs, 0 of 1,500 register-probe corruptions
+Origin: lab 3 verdict28 0193 (orchestrator 2026-11-06: take 0193; lab 4 L4-0030 superseded, it does not stack on 0193)
+Canon3-Id: D57
+Applied: applied with git apply
+---
+ .../src/conversion/signal/sigaction.c         | 74 +++++++++++++++----
+ .../src/linux_premigration/signal/sigexc.c    | 47 ++++++++++--
+ 2 files changed, 97 insertions(+), 24 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c
+index cf166a1..2e33924 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/signal/sigaction.c
+@@ -8,9 +8,45 @@
+ #include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ 
+ extern void* memset(void* dest, int v, __SIZE_TYPE__ len);
++#if defined(__aarch64__) || defined(__arm64__)
++/* L3 0193: the Linux arm64 signal frame (arch/arm64/include/uapi/asm/ucontext.h and sigcontext.h). The shared
++ * struct linux_ucontext in conversion/signal/sigaction.h keeps the x86 member order (uc_mcontext before uc_sigmask,
++ * fault_address after pstate), which on arm64 puts uc_mcontext at offset 48 instead of 176: its "pstate" is the
++ * interrupted thread's x16, "fault_address" is x17, "regs[17]" is x0 and "__reserved" starts at x19. Every context
++ * round trip (thread_suspend via SIGNAL_SIGEXC_SUSPEND, sigprocess, forwarded app handlers) then stored x16 through
++ * the 32-bit cpsr and wrote it back truncated, and reported garbage thread state. arm64 code uses this layout. */
++struct linux_a64_sigcontext
++{
++	unsigned long long fault_address;
++	unsigned long long regs[31]; // x0-x30
++	unsigned long long sp;
++	unsigned long long pc;
++	unsigned long long pstate;
++	unsigned char __reserved[4096] __attribute__((__aligned__(16)));
++};
++struct linux_a64_ucontext
++{
++	unsigned long uc_flags;
++	struct linux_a64_ucontext* uc_link;
++	struct { void* ss_sp; int ss_flags; unsigned long ss_size; } uc_stack;
++	unsigned long long uc_sigmask;
++	unsigned char uc_sigmask_pad[1024 / 8 - sizeof(unsigned long long)];
++	struct linux_a64_sigcontext uc_mcontext __attribute__((__aligned__(16)));
++};
++_Static_assert(offsetof(struct linux_a64_ucontext, uc_sigmask) == 40, "Linux arm64 ucontext layout");
++_Static_assert(offsetof(struct linux_a64_ucontext, uc_mcontext) == 176, "Linux arm64 ucontext layout");
++_Static_assert(offsetof(struct linux_a64_sigcontext, regs) == 8, "Linux arm64 sigcontext layout");
++_Static_assert(offsetof(struct linux_a64_sigcontext, pstate) == 272, "Linux arm64 sigcontext layout");
++_Static_assert(offsetof(struct linux_a64_sigcontext, __reserved) == 288, "Linux arm64 sigcontext layout");
++#define LINUX_UC_MCONTEXT(lc) (&((struct linux_a64_ucontext*) (void*) (lc))->uc_mcontext)
++typedef struct linux_a64_sigcontext linux_uc_mcontext_t;
++#else
++#define LINUX_UC_MCONTEXT(lc) (&(lc)->uc_mcontext)
++typedef struct linux_mcontext linux_uc_mcontext_t;
++#endif
+ 
+ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo *info, void *ctxt);
+-static void mcontext_bsd_to_linux(const struct bsd_mcontext *bm, struct linux_mcontext *lm);
++static void mcontext_bsd_to_linux(const struct bsd_mcontext *bm, linux_uc_mcontext_t *lm);
+ static void ucontext_linux_to_bsd(const struct linux_ucontext *lc, struct bsd_ucontext *bc, struct bsd_mcontext *bm);
+ 
+ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo* info, void* ctxt)
+@@ -73,7 +109,7 @@ void handler_linux_to_bsd(int linux_signum, struct linux_siginfo* info, void* ct
+ 
+ 	if (lc != NULL)
+ 	{
+-		mcontext_bsd_to_linux(bc.uc_mcontext, &lc->uc_mcontext);
++		mcontext_bsd_to_linux(bc.uc_mcontext, LINUX_UC_MCONTEXT(lc));
+ 	}
+ 	
+ 	// __simple_printf("Signal handled\n");
+@@ -85,7 +121,13 @@ static void ucontext_linux_to_bsd(const struct linux_ucontext* lc, struct bsd_uc
+ 	bc->uc_mcsize = sizeof(struct bsd_mcontext);
+ 	bc->uc_mcontext = bm;
+ 	
++#if defined(__aarch64__) || defined(__arm64__)
++	const struct linux_a64_ucontext* a64 = (const struct linux_a64_ucontext*) (const void*) lc; // L3 0193
++	const struct linux_a64_sigcontext* am = &a64->uc_mcontext;
++	linux_sigset_t interrupted = tpidrro_emulation_mask_from_linux(a64->uc_sigmask);
++#else
+ 	linux_sigset_t interrupted = tpidrro_emulation_mask_from_linux(lc->uc_sigmask);
++#endif
+ 	sigset_linux_to_bsd(&interrupted, &bc->uc_sigmask);
+ 	
+ 	bc->uc_stack.ss_flags = lc->uc_stack.ss_flags;
+@@ -96,15 +138,15 @@ static void ucontext_linux_to_bsd(const struct linux_ucontext* lc, struct bsd_uc
+ 	bm->es.trapno = 0;
+ 	bm->es.cpu = 0;
+ 	bm->es.err = 0;
+-	bm->es.faultvaddr = lc->uc_mcontext.gregs.fault_address;
++	bm->es.faultvaddr = am->fault_address;
+ 
+ 	for (int i = 0; i < 29; i++)
+-		bm->ss.x[i] = lc->uc_mcontext.gregs.regs[i];
+-	bm->ss.fp = lc->uc_mcontext.gregs.regs[29];
+-	bm->ss.lr = lc->uc_mcontext.gregs.regs[30];
+-	bm->ss.sp = lc->uc_mcontext.gregs.sp;
+-	bm->ss.pc = lc->uc_mcontext.gregs.pc;
+-	bm->ss.cpsr = (unsigned int)lc->uc_mcontext.gregs.pstate;
++		bm->ss.x[i] = am->regs[i];
++	bm->ss.fp = am->regs[29];
++	bm->ss.lr = am->regs[30];
++	bm->ss.sp = am->sp;
++	bm->ss.pc = am->pc;
++	bm->ss.cpsr = (unsigned int)am->pstate;
+ #else
+ 	bm->es.trapno = lc->uc_mcontext.gregs.trapno;
+ 	bm->es.cpu = 0;
+@@ -136,16 +178,16 @@ static void ucontext_linux_to_bsd(const struct linux_ucontext* lc, struct bsd_uc
+ #undef copyreg
+ }
+ 
+-static void mcontext_bsd_to_linux(const struct bsd_mcontext* bm, struct linux_mcontext* lm)
++static void mcontext_bsd_to_linux(const struct bsd_mcontext* bm, linux_uc_mcontext_t* lm)
+ {
+ #if defined(__aarch64__) || defined(__arm64__)
+ 	for (int i = 0; i < 29; i++)
+-		lm->gregs.regs[i] = bm->ss.x[i];
+-	lm->gregs.regs[29] = bm->ss.fp;
+-	lm->gregs.regs[30] = bm->ss.lr;
+-	lm->gregs.sp = bm->ss.sp;
+-	lm->gregs.pc = bm->ss.pc;
+-	lm->gregs.pstate = bm->ss.cpsr;
++		lm->regs[i] = bm->ss.x[i];
++	lm->regs[29] = bm->ss.fp;
++	lm->regs[30] = bm->ss.lr;
++	lm->sp = bm->ss.sp;
++	lm->pc = bm->ss.pc;
++	lm->pstate = (lm->pstate & ~0xffffffffull) | bm->ss.cpsr; // L3 0193: Darwin cpsr is 32-bit
+ #else
+ #define copyreg(__name) lm->gregs.__name = bm->ss.__name
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+index 582cf9b..1029212 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+@@ -60,9 +60,38 @@ static void float_state_to_mcontext(const x86_float_state32_t* s, linux_fpregset
+ #elif defined(__aarch64__) || defined(__arm64__)
+ #include <mach/arm/thread_status.h>
+ typedef struct { unsigned int fpsr; unsigned int fpcr; __uint128_t vregs[32]; } arm_neon_state64_t_linux;
+-static void mcontext_to_thread_state(const struct linux_gregset* regs, arm_thread_state64_t* s);
++/* L3 0193: the Linux arm64 signal frame (arch/arm64/include/uapi/asm/ucontext.h and sigcontext.h). The shared
++ * struct linux_ucontext in conversion/signal/sigaction.h keeps the x86 member order (uc_mcontext before uc_sigmask,
++ * fault_address after pstate), which on arm64 puts uc_mcontext at offset 48 instead of 176: its "pstate" is the
++ * interrupted thread's x16, "fault_address" is x17, "regs[17]" is x0 and "__reserved" starts at x19. Every context
++ * round trip (thread_suspend via SIGNAL_SIGEXC_SUSPEND, sigprocess, forwarded app handlers) then stored x16 through
++ * the 32-bit cpsr and wrote it back truncated, and reported garbage thread state. arm64 code uses this layout. */
++struct linux_a64_sigcontext
++{
++	unsigned long long fault_address;
++	unsigned long long regs[31]; // x0-x30
++	unsigned long long sp;
++	unsigned long long pc;
++	unsigned long long pstate;
++	unsigned char __reserved[4096] __attribute__((__aligned__(16)));
++};
++struct linux_a64_ucontext
++{
++	unsigned long uc_flags;
++	struct linux_a64_ucontext* uc_link;
++	struct { void* ss_sp; int ss_flags; unsigned long ss_size; } uc_stack;
++	unsigned long long uc_sigmask;
++	unsigned char uc_sigmask_pad[1024 / 8 - sizeof(unsigned long long)];
++	struct linux_a64_sigcontext uc_mcontext __attribute__((__aligned__(16)));
++};
++_Static_assert(offsetof(struct linux_a64_ucontext, uc_sigmask) == 40, "Linux arm64 ucontext layout");
++_Static_assert(offsetof(struct linux_a64_ucontext, uc_mcontext) == 176, "Linux arm64 ucontext layout");
++_Static_assert(offsetof(struct linux_a64_sigcontext, regs) == 8, "Linux arm64 sigcontext layout");
++_Static_assert(offsetof(struct linux_a64_sigcontext, pstate) == 272, "Linux arm64 sigcontext layout");
++_Static_assert(offsetof(struct linux_a64_sigcontext, __reserved) == 288, "Linux arm64 sigcontext layout");
++static void mcontext_to_thread_state(const struct linux_a64_sigcontext* regs, arm_thread_state64_t* s);
+ static void mcontext_to_float_state(const unsigned char* reserved, arm_neon_state64_t_linux* s);
+-static void thread_state_to_mcontext(const arm_thread_state64_t* s, struct linux_gregset* regs);
++static void thread_state_to_mcontext(const arm_thread_state64_t* s, struct linux_a64_sigcontext* regs);
+ static void float_state_to_mcontext(const arm_neon_state64_t_linux* s, unsigned char* reserved);
+ #endif
+ 
+@@ -261,8 +290,9 @@ static void state_to_kernel(struct linux_ucontext* ctxt, void* tstate, void* fst
+ 	mcontext_to_thread_state(&ctxt->uc_mcontext.gregs, (x86_thread_state32_t*) tstate);
+ 	mcontext_to_float_state(ctxt->uc_mcontext.fpregs, (x86_float_state32_t*) fstate);
+ #elif defined(__aarch64__) || defined(__arm64__)
+-	mcontext_to_thread_state(&ctxt->uc_mcontext.gregs, (arm_thread_state64_t*) tstate);
+-	mcontext_to_float_state(ctxt->uc_mcontext.__reserved, (arm_neon_state64_t_linux*) fstate);
++	struct linux_a64_ucontext* uc = (struct linux_a64_ucontext*) (void*) ctxt; // L3 0193
++	mcontext_to_thread_state(&uc->uc_mcontext, (arm_thread_state64_t*) tstate);
++	mcontext_to_float_state(uc->uc_mcontext.__reserved, (arm_neon_state64_t_linux*) fstate);
+ #endif
+ 
+ }
+@@ -280,8 +310,9 @@ static void state_from_kernel(struct linux_ucontext* ctxt, const void* tstate, c
+ 	thread_state_to_mcontext((const x86_thread_state32_t*) tstate, &ctxt->uc_mcontext.gregs);
+ 	float_state_to_mcontext((const x86_float_state32_t*) fstate, ctxt->uc_mcontext.fpregs);
+ #elif defined(__aarch64__) || defined(__arm64__)
+-	thread_state_to_mcontext((const arm_thread_state64_t*) tstate, &ctxt->uc_mcontext.gregs);
+-	float_state_to_mcontext((const arm_neon_state64_t_linux*) fstate, ctxt->uc_mcontext.__reserved);
++	struct linux_a64_ucontext* uc = (struct linux_a64_ucontext*) (void*) ctxt; // L3 0193
++	thread_state_to_mcontext((const arm_thread_state64_t*) tstate, &uc->uc_mcontext);
++	float_state_to_mcontext((const arm_neon_state64_t_linux*) fstate, uc->uc_mcontext.__reserved);
+ #endif
+ }
+ 
+@@ -623,7 +654,7 @@ void float_state_to_mcontext(const x86_float_state32_t* s, linux_fpregset_t fx)
+ 
+ #define FPSIMD_MAGIC 0x46508001
+ 
+-void mcontext_to_thread_state(const struct linux_gregset* regs, arm_thread_state64_t* s)
++void mcontext_to_thread_state(const struct linux_a64_sigcontext* regs, arm_thread_state64_t* s)
+ {
+ 	for (int i = 0; i < 29; i++)
+ 		s->__x[i] = regs->regs[i];
+@@ -634,7 +665,7 @@ void mcontext_to_thread_state(const struct linux_gregset* regs, arm_thread_state
+ 	s->__cpsr = (uint32_t)regs->pstate;
+ }
+ 
+-void thread_state_to_mcontext(const arm_thread_state64_t* s, struct linux_gregset* regs)
++void thread_state_to_mcontext(const arm_thread_state64_t* s, struct linux_a64_sigcontext* regs)
+ {
+ 	for (int i = 0; i < 29; i++)
+ 		regs->regs[i] = s->__x[i];

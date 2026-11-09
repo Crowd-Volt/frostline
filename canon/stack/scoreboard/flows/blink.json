@@ -1,0 +1,35 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "usable": {
+  "wait_s": 30,
+  "min_colors": 4,
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "not yet (exits before first UI on lab 4)",
+  "why": "run a local command at the blink> prompt",
+  "steps": [
+   {
+    "screenshot": "prompt"
+   },
+   {
+    "type": "help",
+    "no_verify": true
+   },
+   {
+    "key": "return"
+   },
+   {
+    "wait": 3
+   },
+   {
+    "changed": "prompt",
+    "min_pct": 0.5
+   }
+  ]
+ }
+}

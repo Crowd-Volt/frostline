@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 04:55:53 +0000
+Subject: [PATCH 066/110] D66: mldr host dyld above the simulator cache
+
+What: the low-address hint for host mappings moves from 0x200000000 to 0x300000000.
+
+Why: the simulator shared cache maps at 0x180000000 and up; host dyld helpers placed at 0x200000000 collided with it. STOPGAP: remove when the guest/host/cache ranges are allocated disjointly.
+
+Evidence: lab 4 turn 9: GDB collision reproduction (the old hint overlapped the simulator cache and its syscall helpers were overwritten during mapping); the generated cache maps and runs after the move
+Origin: lab 4 L4-0063 (STOPGAP address policy)
+Canon3-Id: D66
+Applied: applied with git apply
+---
+ src/startup/mldr/loader.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/startup/mldr/loader.c b/src/startup/mldr/loader.c
+index 595eaeb..2143bf3 100644
+--- a/src/startup/mldr/loader.c
++++ b/src/startup/mldr/loader.c
+@@ -133,7 +133,7 @@ void FUNCTION_NAME(int fd, bool expect_dylinker, struct load_results* lr)
+ 		 * a low-VA window we control. We hand out distinct slots so dyld and
+ 		 * subsequently-loaded dylibs don't collide with the main executable
+ 		 * (which typically wants 0x100000000). */
+-		static uintptr_t next_low_addr = 0x200000000ULL; /* 8 GiB; leave 4GiB+ for main exe */
++		static uintptr_t next_low_addr = 0x300000000ULL; /* L4-0064: above the simulator cache [6, 10) GiB. */
+ 		if (base == 0)
+ 			mmap_hint = (void*)next_low_addr;
+ #endif

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 002/110] D02: xnu emulation mac syscall sandbox check
+
+What: __mac_syscall (381): policy "Sandbox", call 2 (check) returns 0 (allowed); everything else still __unknown_syscall(381).
+
+Why: libsystem_sandbox treats a failed check as deny, so CFPreferences' in-process daemon withheld every cross-domain plist (com.apple.assistant.support), which drove the offline-dictation notification flood.
+
+Evidence: lab2 verdict-dictation.md (d6/d7, mf1-mf3: main thread 71.8% -> 6.8%, dictation flood 234,064 -> 5)
+Origin: lab 2
+Canon3-Id: D02
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   | 20 +++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index d579600..b327ae7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -223,6 +223,25 @@ long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id, void*
+ #include <darling/emulation/xnu_syscall/bsd/impl/xattr/setattrlistat.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/xattr/setxattr.h>
+ 
++// __mac_syscall (381). libsystem_sandbox's sandbox_check*() issue
++// __sandbox_ms("Sandbox", 2 /* check */, args) and treat any syscall failure
++// as -1 (deny). No MAC/sandbox policy is loaded under Darling, so -- like an
++// unsandboxed iOS Simulator process -- every check is "allowed": return 0 and
++// leave the caller's result slot (zero-initialised by libsystem_sandbox)
++// untouched. Every other policy/call keeps the old unimplemented behaviour.
++// Without this, CFPreferences' in-process daemon (direct mode) denies every
++// read of a domain outside the app ("user-preference-read"), so e.g.
++// com.apple.assistant.support is always nil.
++static long sys___mac_syscall(const char* policy, int call, void* arg)
++{
++	(void)arg;
++	if (policy && policy[0] == 'S' && policy[1] == 'a' && policy[2] == 'n'
++		&& policy[3] == 'd' && policy[4] == 'b' && policy[5] == 'o'
++		&& policy[6] == 'x' && policy[7] == '\0' && call == 2)
++		return 0;
++	return __unknown_syscall(381);
++}
++
+ void* __bsd_syscall_table[600] = {
+ 	[0] = sys_syscall,
+ 	[1] = sys_exit,
+@@ -434,6 +453,7 @@ void* __bsd_syscall_table[600] = {
+ 	[372] = sys_thread_selfid,
+ 	[374] = sys_kevent_qos,
+ 	[375] = sys_kevent_id,
++	[381] = sys___mac_syscall,
+ 	[394] = sys_pselect,
+ 	[395] = sys_pselect_nocancel,
+ 	[396] = sys_read_nocancel,

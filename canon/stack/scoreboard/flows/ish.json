@@ -1,0 +1,53 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Tab",
+   "Control",
+   "Escape"
+  ],
+  "min_interactive": 1,
+  "min_colors": 4
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 23 on canon4.13 (live) (passed unchanged in runs 1 and 2)",
+  "why": "run a command in the Alpine shell",
+  "steps": [
+   {
+    "wait": 10
+   },
+   {
+    "not_blank": [
+     0,
+     60,
+     402,
+     200
+    ],
+    "wait": 40,
+    "note": "the hterm terminal (WKWebView) has drawn its welcome text (run 3: it stayed blank)"
+   },
+   {
+    "screenshot": "prompt"
+   },
+   {
+    "type": "echo frostline-ok",
+    "no_verify": true
+   },
+   {
+    "key": "return"
+   },
+   {
+    "wait": 3
+   },
+   {
+    "changed": "prompt",
+    "min_pct": 0.5
+   }
+  ]
+ }
+}

@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 007/110] D07: xnu emulation statfs family host mount table
+
+What: statfs/fstatfs/getfsstat read the host /proc/self/mounts with a raw openat that bypasses vchroot.
+
+Why: sys_open went through vchroot to <prefix>/proc/self/mounts (ENOENT), so copyfile(3) failed on fstatfs(src).
+
+Evidence: main-visual verdict2.md task 2 (fstest 26/29 fail -> 29/29; in-app copyfile/NSFileManager copy rows f8 vs r1)
+Origin: main lab (main-visual phase 2)
+Canon3-Id: D07
+Applied: applied with git apply
+---
+ .../emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c        | 5 +++--
+ .../emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c      | 4 +++-
+ .../emulation/src/xnu_syscall/bsd/impl/stat/statfs.c         | 5 +++--
+ 3 files changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
+index 1098510..bbc8e7c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatfs.c
+@@ -54,9 +54,10 @@ long sys_fstatfs64(int fd, struct bsd_statfs64* buf)
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	fd_m = sys_open("/proc/self/mounts", O_RDONLY, 0);
++	/* Frostline: the host mount table, not <prefix>/proc/self/mounts -- sys_open goes through vchroot. */
++	fd_m = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/mounts", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
+ 	if (fd_m < 0)
+-		return fd_m;
++		return errno_linux_to_bsd(fd_m);
+ 	
+ 	__simple_readline_init(&rbuf);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
+index d1cdd3d..b90dd0c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
+@@ -31,7 +31,9 @@ long sys_getfsstat64(struct bsd_statfs64* buf, int bufsize, int flags)
+ 	char line[512];
+ 	int count = 0;
+ 
+-	fd = sys_open("/proc/self/mounts", O_RDONLY, 0);
++	/* Frostline: the host mount table, not <prefix>/proc/self/mounts -- sys_open goes through vchroot.
++	 * (The raw call returns a Linux errno, which the existing errno_linux_to_bsd below now converts correctly.) */
++	fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/mounts", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
+ 	if (fd < 0)
+ 		return errno_linux_to_bsd(fd);
+ 	
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
+index a6a5162..533dad9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
+@@ -58,9 +58,10 @@ long sys_statfs64(const char* path, struct bsd_statfs64* buf)
+ 
+ 	statfs_linux_to_bsd64(&lbuf, buf);
+ 
+-	fd = sys_open("/proc/self/mounts", O_RDONLY, 0);
++	/* Frostline: the host mount table, not <prefix>/proc/self/mounts -- sys_open goes through vchroot. */
++	fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/mounts", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
+ 	if (fd < 0)
+-		return fd;
++		return errno_linux_to_bsd(fd);
+ 	
+ 	__simple_readline_init(&rbuf);
+ 

@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 14:16:24 +0000
+Subject: [PATCH 097/110] D100: STOPGAP workloop machport knote reacknowledge
+
+What: STOPGAP: an idle workloop pump re-acknowledges its Mach-port knotes (libkqueue darling_kqueue_machport_resync = kn_modify with each knote's own kevent) on its first idle long wait, then every fourth; the first 25 long waits of a pump are 200 ms.
+
+Why: darlingserver can stop notifying a Mach-port kqchan with queued messages (notifyd service port 5-19 msgs queued, no notification): the genuine notifyd hung its first client in 5/5 launches. Remove when lab 3 fixes kqchan.cpp.
+
+Evidence: lab 2 REPORT turn 10 (notifyd hang 5/5 -> 0/5)
+Origin: lab 2 canon-port C39 (turn 10; lab 2 tree form, which has C25 = canon D93)
+Canon3-Id: D100
+Applied: applied with git apply
+---
+ src/external/libkqueue/src/common/knote.c     | 46 +++++++++++++++++++
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 19 +++++++-
+ 2 files changed, 64 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/libkqueue/src/common/knote.c b/src/external/libkqueue/src/common/knote.c
+index a328f80..d62800e 100644
+--- a/src/external/libkqueue/src/common/knote.c
++++ b/src/external/libkqueue/src/common/knote.c
+@@ -160,3 +160,49 @@ knote_disable(struct filter *filt, struct knote *kn)
+ 
+ //TODO: knote_enable()
+ 
++
++extern pthread_mutex_t kq_mtx;   /* lab 2 C39: the global kqueue table lock (kevent.c) */
++/* lab 2 C39 (STOPGAP, remove when darlingserver's Mach-port kqchan can no longer lose a notification; lab 3 owns
++ * kqchan.cpp): re-acknowledge every Mach-port knote of KQFD with a modification that changes nothing (its own current
++ * receive buffer and filter flags). darlingserver answers a modification by re-arming the channel's notification state
++ * and re-checking the port's queue, so a port whose notification was lost (MEASURED lab 2 turn 10: notifyd's service
++ * port with 6 queued messages, its kqchan alive with a callback, no notification ever sent) is noticed again. A knote's
++ * enabled state is untouched (no epoll change). The caller must own every use of these knotes' channels (the workloop
++ * native gate). Returns the number of knotes re-acknowledged, or -1. */
++__attribute__((visibility("hidden"))) int
++darling_kqueue_machport_resync(int kqfd)
++{
++    struct kqueue *kq;
++    struct filter *filt;
++    struct knote *kn;
++    int n = 0;
++
++    pthread_mutex_lock(&kq_mtx);
++    kq = kqueue_lookup(kqfd);
++    if (kq == NULL) {
++        pthread_mutex_unlock(&kq_mtx);
++        return (-1);
++    }
++    kqueue_addref(kq);
++    pthread_mutex_unlock(&kq_mtx);
++
++    kqueue_lock(kq);
++    if (filter_lookup(&filt, kq, EVFILT_MACHPORT) == 0) {
++        pthread_rwlock_rdlock(&filt->kf_knote_mtx);
++        RB_FOREACH(kn, knt, &filt->kf_knote) {
++            if (kn->kn_flags & KNFL_DEFER_DELETE)
++                continue;
++            struct kevent64_s cur;
++            kevent_int_to_64(&kn->kev, &cur);
++            if (filt->kn_modify(filt, kn, &cur) == 0)
++                n++;
++        }
++        pthread_rwlock_unlock(&filt->kf_knote_mtx);
++    }
++    kqueue_unlock(kq);
++
++    pthread_mutex_lock(&kq_mtx);
++    kqueue_delref(kq);
++    pthread_mutex_unlock(&kq_mtx);
++    return (n);
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index bda5b0e..cb1083b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -239,6 +239,7 @@ static long measured_kevent_qos(int kq,const struct kevent_qos_s *changes,int nc
+ extern int darling_kqueue_data_begin(void *,size_t) __attribute__((visibility("hidden")));
+ extern size_t darling_kqueue_data_end(void) __attribute__((visibility("hidden")));
+ extern int darling_kqueue_event_metadata(const struct kevent64_s *,uint64_t[2]) __attribute__((visibility("hidden")));
++extern int darling_kqueue_machport_resync(int) __attribute__((visibility("hidden")));   /* lab 2 C39 */
+ /* One real native registration. The out-of-band generation is stamped from a
+  * single monotonic counter on every successful mutation and is never exposed
+  * through the Apple event ABI; a captured record can only match the exact
+@@ -890,6 +891,9 @@ static void *wl_native_pump(void *context) {
+     struct timespec long_tick={1,0}; /* lab 2 C25: with a kick pipe */
+     unsigned idle_checks=0;
+     int timed_out=0; /* lab 2 C25: the last backend wait ran its whole (long) tick */
++    unsigned idle_ticks=0; /* lab 2 C39 */
++    unsigned early_ticks=25; /* lab 2 C39: the first 25 long waits of a pump are 200 ms (a lost notification at registration
++                              * time, MEASURED: notifyd's service port, is seen again within ~200 ms instead of seconds) */
+     for(;;) {
+         /* verdict21 (soak run 159, read from the live table): 71 of 86 retained native records were already idle
+          * but never marked, because they went idle through a path that does not call wl_release_if_unused (e.g. a
+@@ -938,7 +942,9 @@ static void *wl_native_pump(void *context) {
+         os_unfair_lock_lock(&w->native_gate);
+         if(darling_kqueue_data_begin(w->native_data,WL_NATIVE_DATA_BYTES))__simple_abort();
+         int has_kick=w->native_kick_r!=0; /* lab 2 C25 */
+-        long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,has_kick?&long_tick:&tick);
++        struct timespec early_tick={0,200000000}; /* lab 2 C39 */
++        long n=sys_kevent64(w->native_kq,NULL,0,raw,DARLING_WQ_KEVENT_MAX,0,has_kick?(early_ticks?&early_tick:&long_tick):&tick);
++        if(has_kick && early_ticks)early_ticks--;
+         size_t left=darling_kqueue_data_end();
+         long got=n;
+         if(n>0 && n<=DARLING_WQ_KEVENT_MAX)n=wl_native_kick_filter(w,raw,n); /* lab 2 C25 */
+@@ -957,8 +963,19 @@ static void *wl_native_pump(void *context) {
+         }
+         if(!n) {
+             if(!has_kick)__linux_syscall(__NR_sched_yield,0,0,0,0,0,0); /* lab 2 C25: a kick or a long timeout needs no yield */
++            /* lab 2 C39 (STOPGAP): on the first idle long wait (200 ms early in the pump's life, 1 s later), re-acknowledge this
++             * workloop's Mach-port knotes once, so a port whose darlingserver notification was lost is seen again
++             * (darling_kqueue_machport_resync). Under the native gate, like every other use of these knotes. Again every
++             * fourth idle long wait. */
++            if(timed_out && (++idle_ticks%4)==1) {
++                wl_gate_handoff(w);
++                os_unfair_lock_lock(&w->native_gate);
++                if(w->native_created && w->native_kq)darling_kqueue_machport_resync(w->native_kq);
++                os_unfair_lock_unlock(&w->native_gate);
++            }
+             continue;
+         }
++        idle_ticks=0; /* lab 2 C39 */
+         if(error) {__simple_printf("workloop event has no bound port registration\n");__simple_abort();}
+         wl_deliver(w,events,generations,(int)n,0);
+     }

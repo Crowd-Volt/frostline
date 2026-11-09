@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 19:40:05 +0000
+Subject: [PATCH 047/110] D47: darlingserver task info unknown flavors
+
+What: task_info answers unknown flavors with KERN_INVALID_ARGUMENT instead of aborting darlingserver.
+
+Why: an app asking an unimplemented task_info flavor killed darlingserver.
+
+Evidence: lab 2 wave 1 phase 1b (mirror a private note, sha256 103ed4c9; apps/wave1/RESULTS.md)
+Origin: lab 2 0022 patch 6/6 (lab 2 D40), applied unchanged; lab 2 D38 (= lab 3 0163/0164) skipped: already canon D40/D42 (git apply -R --check PASS)
+Canon3-Id: D47
+Applied: applied with git apply
+---
+ src/external/darlingserver/duct-tape/src/task.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 71cf68c..d975c11 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -538,8 +538,16 @@ kern_return_t task_info(task_t xtask, task_flavor_t flavor, task_info_t task_inf
+ 			return KERN_SUCCESS;
+ 		};
+ 
+-		default:
+-			dtape_stub_unsafe("unimplemented flavor");
++		default: {
++			/* Darling D40: XNU answers an unknown or unsupported flavor with KERN_INVALID_ARGUMENT; the unsafe stub ended
++			 * darlingserver (abort), killing every process of the session (Kickstarter, task_info_from_user). */
++			static int reports;
++			if (reports < 16) {
++				reports++;
++				dtape_log_error("task_info: unimplemented flavor %d answered KERN_INVALID_ARGUMENT", (int)flavor);
++			}
++			return KERN_INVALID_ARGUMENT;
++		}
+ 	}
+ };
+ 

@@ -1,0 +1,134 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 14:16:24 +0000
+Subject: [PATCH 098/110] D101: setattrlist xnu settable common attributes
+
+What: setattrlist accepts XNU settable common attributes up to ATTR_CMN_FLAGS: CRTIME/CHGTIME/BKUPTIME accepted and not stored, FINDERINFO via the com.apple.FinderInfo xattr, OWNERID/GRPID = chown, FLAGS only 0. The builder recompiles setattrlistat.c/fsetattrlist.c (INCLUDERS/INCLUDED).
+
+Why: EINVAL on ATTR_CMN_CRTIME made CFURLSetResourcePropertiesForKeys fail inside _URLReplaceObject: Foundation replaceItemAt and the LaunchServices store save failed with Cocoa 512.
+
+Evidence: lab 2 REPORT turn 10 (rp10b strace, rpg10 gdb; lsw10-28 vs -29)
+Origin: lab 2 canon-port C41 (turn 10; applies unchanged)
+Canon3-Id: D101
+Applied: applied with git apply
+---
+ .../bsd/helper/xattr/setattrlist_generic.c    | 64 ++++++++++++++++++-
+ .../xnu_syscall/bsd/impl/xattr/fsetattrlist.c |  1 +
+ .../bsd/impl/xattr/setattrlistat.c            |  1 +
+ 3 files changed, 64 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c
+index 543b8cf..1bd877f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c
+@@ -3,6 +3,7 @@
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>   /* lab 2 C41: LINUX_ENODATA, LINUX_EOPNOTSUPP */
+ #include <darling/emulation/conversion/common_at.h>
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+@@ -16,9 +17,24 @@ extern int do_linux_fchmodat(int fd, const char* path, int mode, int flag);
+ #define ATTR_CMN_MODTIME 0x400
+ #define ATTR_CMN_CHGTIME 0x800
+ #define ATTR_CMN_ACCTIME 0x1000
++#define ATTR_CMN_BKUPTIME 0x2000
++#define ATTR_CMN_FNDRINFO 0x4000
++#define ATTR_CMN_OWNERID 0x8000
++#define ATTR_CMN_GRPID 0x10000
+ #define ATTR_CMN_ACCESSMASK 0x20000
+-
+-#define COMMON_SUPPORTED (ATTR_CMN_MODTIME|ATTR_CMN_ACCTIME|ATTR_CMN_ACCESSMASK)
++#define ATTR_CMN_FLAGS 0x40000
++
++/* lab 2 C41: XNU's settable common attributes up to ATTR_CMN_FLAGS, as a volume that cannot store creation, change or backup
++ * times answers them: vnode_setattr leaves an attribute the file system does not support unset and setattrlist succeeds (XNU
++ * vfs_attrlist.c / vfs_subr.c vnode_setattr_fallback). Linux cannot set a birth time, so CRTIME/CHGTIME/BKUPTIME are accepted
++ * and not stored. FINDERINFO uses XNU's fallback, the com.apple.FinderInfo extended attribute (Linux user. namespace, as C28
++ * maps every Darwin name; 32 zero bytes remove it). OWNERID/GRPID are chown (EPERM for another owner, as on XNU without
++ * privilege). FLAGS: only 0 (no BSD file flags on Linux). Before, any of these made the whole call EINVAL with no syscall, and
++ * CoreServices' replace (copying the original's creation date and security to the replacement) failed: Foundation's
++ * replaceItemAt and LaunchServices' store save both ended in Cocoa 512 (MEASURED lab 2 turn 10, gdb in _URLReplaceObject:
++ * CFURLSetResourcePropertiesForKeys returned false). */
++#define COMMON_SUPPORTED (ATTR_CMN_CRTIME|ATTR_CMN_MODTIME|ATTR_CMN_CHGTIME|ATTR_CMN_ACCTIME|ATTR_CMN_BKUPTIME|ATTR_CMN_FNDRINFO|\
++                          ATTR_CMN_OWNERID|ATTR_CMN_GRPID|ATTR_CMN_ACCESSMASK|ATTR_CMN_FLAGS)
+ #define VOLUME_SUPPORTED 0
+ #define DIR_SUPPORTED 0
+ #define FILE_SUPPORTED 0
+@@ -126,6 +142,44 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			return errno_linux_to_bsd(rv);
+ 		next += sizeof(struct timespec);
+ 	}
++	if (alist->commonattr & ATTR_CMN_BKUPTIME)   /* lab 2 C41: accepted, not stored */
++	{
++		next += sizeof(struct timespec);
++	}
++	if (alist->commonattr & ATTR_CMN_FNDRINFO)   /* lab 2 C41: XNU's com.apple.FinderInfo fallback */
++	{
++		static const char name[] = "user.com.apple.FinderInfo";
++		int zero = 1;
++		for (int i = 0; i < 32; i++) if (next[i]) { zero = 0; break; }
++#if HAS_PATH
++		if (zero)
++			rv = LINUX_SYSCALL((options & FSOPT_NOFOLLOW) ? __NR_lremovexattr : __NR_removexattr, vc.path, name);
++		else
++			rv = LINUX_SYSCALL((options & FSOPT_NOFOLLOW) ? __NR_lsetxattr : __NR_setxattr, vc.path, name, next, 32, 0);
++#else
++		if (zero)
++			rv = LINUX_SYSCALL(__NR_fremovexattr, fd, name);
++		else
++			rv = LINUX_SYSCALL(__NR_fsetxattr, fd, name, next, 32, 0);
++#endif
++		/* removing an absent attribute, or a file system without user xattrs and nothing to store: no change, as on XNU */
++		if (rv < 0 && !(zero && (rv == -LINUX_ENODATA || rv == -LINUX_EOPNOTSUPP)))
++			return errno_linux_to_bsd(rv);
++		next += 32;
++	}
++	if (alist->commonattr & (ATTR_CMN_OWNERID | ATTR_CMN_GRPID))   /* lab 2 C41 */
++	{
++		int uid = -1, gid = -1;
++		if (alist->commonattr & ATTR_CMN_OWNERID) { uid = *((int*) next); next += 4; }
++		if (alist->commonattr & ATTR_CMN_GRPID) { gid = *((int*) next); next += 4; }
++#if HAS_PATH
++		rv = LINUX_SYSCALL(__NR_fchownat, LINUX_AT_FDCWD, vc.path, uid, gid, linux_at_flag);
++#else
++		rv = LINUX_SYSCALL(__NR_fchown, fd, uid, gid);
++#endif
++		if (rv < 0)
++			return errno_linux_to_bsd(rv);
++	}
+     if (alist->commonattr & ATTR_CMN_ACCESSMASK)
+ 	{
+ 		int perms = *((int*) next);
+@@ -138,6 +192,12 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			return errno_linux_to_bsd(rv);
+ 		next += 4;
+ 	}
++	if (alist->commonattr & ATTR_CMN_FLAGS)   /* lab 2 C41: no BSD file flags on Linux; clearing them is no change */
++	{
++		if (*((unsigned int*) next) != 0)
++			return -ENOTSUP;
++		next += 4;
++	}
+ 
+ 	return 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fsetattrlist.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fsetattrlist.c
+index 15fd414..65174e7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fsetattrlist.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fsetattrlist.c
+@@ -1,3 +1,4 @@
++/* lab 2 C41: includes setattrlist_generic.c (XNU settable common attributes); recompiled with it */
+ #include <darling/emulation/xnu_syscall/bsd/impl/xattr/fsetattrlist.h>
+ 
+ #define HAS_PATH 0
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setattrlistat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setattrlistat.c
+index 372deb2..827de7f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setattrlistat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setattrlistat.c
+@@ -1,3 +1,4 @@
++/* lab 2 C41: includes setattrlist_generic.c (XNU settable common attributes); recompiled with it */
+ #include <darling/emulation/xnu_syscall/bsd/impl/xattr/setattrlistat.h>
+ 
+ #define HAS_PATH 1

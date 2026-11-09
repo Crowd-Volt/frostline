@@ -1,0 +1,40 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Welcome to Loop",
+   "Let\u2019s Go!"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "Mac: 'Welcome to Loop' + a Siri permission alert (ad-hoc); Linux: exits before first UI (unsigned: INPreferences Siri entitlement, as on the Mac; ad-hoc: App Groups container from the simulated entitlements). Unvalidated past the usable check",
+  "why": "onboarding: dismiss the Siri prompt, Let's Go!, the next onboarding screen",
+  "steps": [
+   {
+    "tap_label": "Don\u2019t Allow",
+    "optional": true
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "tap_label": "Let\u2019s Go!",
+    "contains": true
+   },
+   {
+    "expect_gone": "Welcome to Loop",
+    "wait": 10
+   },
+   {
+    "screenshot": "next"
+   }
+  ]
+ }
+}

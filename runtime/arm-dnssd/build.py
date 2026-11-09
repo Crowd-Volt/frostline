@@ -17,8 +17,15 @@ import time
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
-ROOT = Path('/run/ios-linux-lab-1000')
+ROOT = Path(os.environ.get('ARM_RUNTIME_OUTPUT_ROOT') or '/run/ios-linux-lab-1000')   # canon4.10 P100: an installed box's state root
 
+
+
+def host_cpus():
+    """canon4.11 P118 (fresh-VM K2): the CPU list for helper steps: FROSTLINE_APP_CPUS (run.sh exports launch.py's app set),
+    else this process's allowed CPUs. Never a literal: a 4-CPU box has no CPU 4 or 5."""
+    v = os.environ.get('FROSTLINE_APP_CPUS', '').strip()
+    return v or ','.join(str(c) for c in sorted(os.sched_getaffinity(0)))
 
 def sha(path):
     digest = hashlib.sha256()
@@ -60,7 +67,8 @@ def main():
     parser.add_argument('--archive', type=Path)
     parser.add_argument('--prepare-only', action='store_true')
     args = parser.parse_args()
-    assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() == 1000
+    # canon4.11 P118 (fresh-VM K1): any unprivileged user (install.sh's frostline user is a system uid, e.g. 999)
+    assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() != 0
     assert ROOT.resolve() == ROOT and stat.S_IMODE(ROOT.stat().st_mode) == 0o700
     checked_path(args.out)
     checked_path(args.prefix)
@@ -93,7 +101,7 @@ def main():
         (args.out / 'build.json').write_text(json.dumps(record, indent=2) + '\n')
 
     def command(name, argv, cwd, seconds=90):
-        full = ['taskset', '-c', limits['cpus'], 'prlimit', '--as=' + str(limits['address_space_bytes']),
+        full = ['taskset', '-c', host_cpus() if limits['cpus'] == 'host' else limits['cpus'], 'prlimit', '--as=' + str(limits['address_space_bytes']),
                 '--', 'nice', '-n', '10', *map(str, argv)]
         row = {'name': name, 'argv': full, 'timeout_seconds': seconds}
         record['steps'].append(row)

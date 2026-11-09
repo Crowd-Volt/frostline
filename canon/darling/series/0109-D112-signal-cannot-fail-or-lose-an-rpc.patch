@@ -1,0 +1,896 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 9 Nov 2026 03:49:23 +0000
+Subject: [PATCH 109/110] D112: signal cannot fail or lose an rpc
+
+What: An S2C signal can no longer fail or lose an RPC: a reply that reaches the client's interrupt wait while interrupt_enter waits behind the call is kept (pushed back and promoted), not dropped; the drop path logs lab3-0228 pushed-reply-dropped.
+
+Why: On stock, call.cpp dropped such a reply at warning level and the thread waited forever (3 in 20 plain NetNewsWire launches would have been dropped); completes canon D109 (0226).
+
+Evidence: lab 3 v36: tts35 x30 on canon4.14+0228 0 task_threads failures, 0 server deaths, 0 S2C deadlocks; NetNewsWire x20 5.10 s; CompatProbe 67
+Origin: lab 3 v36 0228
+Canon3-Id: D112
+Applied: applied with git apply
+---
+ .../include/darlingserver/duct-tape.h         |   5 +
+ .../darlingserver/duct-tape/thread.h          |   1 +
+ .../darlingserver/duct-tape/src/thread.c      |  31 +-
+ .../internal-include/darlingserver/thread.hpp |   7 +-
+ src/external/darlingserver/src/call.cpp       |  10 +-
+ src/external/darlingserver/src/server.cpp     |   9 +
+ src/external/darlingserver/src/thread.cpp     | 107 ++++-
+ .../resources/dserver-rpc-defs.h              | 414 +++++++++++-------
+ .../resources/dserver-rpc-defs.c              |   3 +
+ 9 files changed, 415 insertions(+), 172 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 9dcf40e..a6a777f 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -84,6 +84,11 @@ int dtape_thread_load_state_from_user(dtape_thread_t* thread, uintptr_t thread_s
+ int dtape_thread_save_state_to_user(dtape_thread_t* thread, uintptr_t thread_state_address, uintptr_t float_state_address);
+ void dtape_thread_process_signal(dtape_thread_t* thread, int bsd_signal_number, int linux_signal_number, int code, uintptr_t signal_address);
+ void dtape_thread_wait_while_user_suspended(dtape_thread_t* thread);
++/* lab 3 0228: state of a microthread parked in thread_block_parameter() (racy reads: the caller holds darlingserver's
++ * Thread::_rwlock and wakers take the XNU thread lock before it, so a wake that resume() has seen is visible) */
++bool dtape_thread_block_wait_unsatisfied(dtape_thread_t* thread);
++bool dtape_thread_block_wait_satisfied(dtape_thread_t* thread);
++void dtape_thread_block_wait_done(dtape_thread_t* thread);
+ void dtape_thread_retain(dtape_thread_t* thread);
+ void dtape_thread_release(dtape_thread_t* thread);
+ void dtape_thread_sigexc_enter(dtape_thread_t* thread);
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+index d65e353..3ea9e60 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+@@ -41,6 +41,7 @@ struct dtape_thread {
+ 	bool processing_signal;
+ 
+ 	bool waiting_suspended;
++	bool lab3_block_wait;   /* lab 3 0228: suspended by thread_block_parameter() for a TH_WAIT wait (see dtape_thread_block_wait_*) */
+ 	dtape_mutex_t suspension_mutex;
+ 	dtape_condvar_t suspension_condvar;
+ 
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 4790f9b..e0b0221 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -197,6 +197,19 @@ void dtape_thread_destroy(dtape_thread_t* thread) {
+ 	free(thread);
+ };
+ 
++/* lab 3 0228: see duct-tape.h */
++bool dtape_thread_block_wait_unsatisfied(dtape_thread_t* thread) {
++	return __atomic_load_n(&thread->lab3_block_wait, __ATOMIC_ACQUIRE) && (__atomic_load_n(&thread->xnu_thread.state, __ATOMIC_ACQUIRE) & TH_WAIT);
++};
++
++bool dtape_thread_block_wait_satisfied(dtape_thread_t* thread) {
++	return __atomic_load_n(&thread->lab3_block_wait, __ATOMIC_ACQUIRE) && !(__atomic_load_n(&thread->xnu_thread.state, __ATOMIC_ACQUIRE) & TH_WAIT);
++};
++
++void dtape_thread_block_wait_done(dtape_thread_t* thread) {
++	__atomic_store_n(&thread->lab3_block_wait, false, __ATOMIC_RELEASE);
++};
++
+ void dtape_thread_entering(dtape_thread_t* thread) {
+ 	// if the thread is entering, it cannot be waiting
+ 	thread->xnu_thread.state &= ~(TH_WAIT | TH_UNINT);
+@@ -447,6 +460,9 @@ kern_return_t handle_ux_exception(thread_t xthread, int exception, mach_exceptio
+ 	return KERN_SUCCESS;
+ };
+ 
++extern void dserver_thread_wait_window_enter(void);
++extern void dserver_thread_wait_window_cancel(void);   /* lab 3 0227 */
++
+ void dtape_thread_wait_while_user_suspended(dtape_thread_t* thread) {
+ 	if (&thread->xnu_thread != current_thread()) {
+ 		panic("Cannot wait with non-current thread");
+@@ -472,7 +488,17 @@ void dtape_thread_wait_while_user_suspended(dtape_thread_t* thread) {
+ 	//         2. we can register the signalfd only when we receive a signal, since we only need to check for pending signals during sigprocess,
+ 	//            but this means signal processing incurs an additional delay.
+ 
+-	while (thread->xnu_thread.suspend_count > 0) {
++	while (true) {
++		// lab 3 0227: the "FIXME: possible race" below was real. thread_release() decrements suspend_count and calls the
++		// resume hook; landing between this check and the suspension, its resume() found the thread not suspended and was
++		// dropped, so the thread slept in thread_suspended with suspend_count 0 (a thread_suspend/thread_resume pair 50 us
++		// apart, lab 3 tts35). Open the wait window (Frostline 0012) *before* reading the count: a release after the read
++		// then marks the window woken and the suspension returns at once.
++		dserver_thread_wait_window_enter();
++		if (thread->xnu_thread.suspend_count <= 0) {
++			dserver_thread_wait_window_cancel();
++			break;
++		}
+ 		dtape_log_debug("sigexc: going to sleep");
+ 
+ 		dtape_mutex_lock(&thread->suspension_mutex);
+@@ -584,6 +610,7 @@ static void thread_continuation_callback(void* context) {
+ 
+ 	wait_result = thread->xnu_thread.wait_result;
+ 	thread_unlock(&thread->xnu_thread);
++	__atomic_store_n(&thread->lab3_block_wait, false, __ATOMIC_RELEASE);   // lab 3 0228
+ 
+ 	continuation(parameter, wait_result);
+ 
+@@ -608,12 +635,14 @@ wait_result_t thread_block_parameter(thread_continue_t continuation, void* param
+ 		// before thread_suspend has actually suspended us. Tell darlingserver now, while the lock still
+ 		// orders us before any waker, so that such a wakeup is kept for the suspension instead of lost.
+ 		dserver_thread_wait_window_enter();
++		__atomic_store_n(&thread->lab3_block_wait, true, __ATOMIC_RELEASE);   // lab 3 0228
+ 	}
+ 
+ 	thread_unlock(&thread->xnu_thread);
+ 
+ 	if (waiting) {
+ 		dtape_hooks->thread_suspend(thread->context, continuation ? thread_continuation_callback : NULL, thread, NULL);
++		__atomic_store_n(&thread->lab3_block_wait, false, __ATOMIC_RELEASE);   // lab 3 0228 (woken inside the wait window)
+ 	}
+ 
+ 	thread_lock(&thread->xnu_thread);
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index 025cff5..03de8cf 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -124,6 +124,11 @@ namespace DarlingServer {
+ 		friend struct ::DTapeHooks;
+ 
+ 		unsigned int _s2cAbandonedReplies = 0;   /* lab 3 0226: S2C calls whose wait gave up; their replies are discarded */
++		bool _s2cSelfWait = false;   /* lab 3 0228: the active call waits for an S2C call on its own client thread (a copyout) */
++		bool _lab3InterruptDeferred = false;   /* lab 3 0228: an interrupt_enter is held in _pendingInterrupts until that S2C completes */
++		bool _lab3DroppedRun = false;   /* lab 3 0228: doWork() was asked to run while the microthread was running */
++		void _lab3DeferInterruptLocked(std::shared_ptr<Call> interrupt);
++		bool _lab3InterruptQueuedLocked() const;   /* lab 3 0228: an interrupt_enter is queued (held, or behind a pending call) */
+ 		std::optional<Message> _s2cPerform(Message&& call, dserver_s2c_msgnum_t expectedReplyNumber, size_t expectedReplySize);
+ 
+ 		uintptr_t _mmap(uintptr_t address, size_t length, int protection, int flags, int fd, off_t offset, int& outErrno);
+@@ -171,7 +176,7 @@ namespace DarlingServer {
+ 		std::string frostlineSnapshotLine() const;
+ 
+ 		std::shared_ptr<Call> pendingCall() const;
+-		void setPendingCall(std::shared_ptr<Call> newPendingCall);
++		bool setPendingCall(std::shared_ptr<Call> newPendingCall);   /* lab 3 0228: false = held, do not schedule */
+ 
+ 		std::shared_ptr<Call> activeCall() const;
+ 		void makePendingCallActive();
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index bfd9e25..ef1a314 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -200,7 +200,10 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 
+ 		{
+ 			std::unique_lock lock(thread->_rwlock);
+-			if (thread->_pendingCall && thread->_pendingCall->number() == Call::Number::InterruptEnter) {
++			if ((thread->_pendingCall && thread->_pendingCall->number() == Call::Number::InterruptEnter) || thread->_lab3InterruptQueuedLocked()) {
++				// lab 3 0228: or the interrupt_enter is queued (held during the active call's S2C copyout, or behind a pending
++				// call) and doneWorking has not scheduled it yet: the pushed reply belongs to the call it interrupts
++				dprintf(2, "darlingserver: lab3-0228 pushed-reply-kept-pending tid=%d\n", (int)thread->id());
+ 				// this means the client got interrupted after we had already sent a reply for the interrupted call,
+ 				// the client saw this unexpected reply while waiting for interrupt_enter to respond and sent it back to us,
+ 				// and we received both calls (interrupt_enter and push_reply) at the same time
+@@ -210,6 +213,7 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 					// lab 3 0220: no interrupted call for this reply to belong to; drop it (the client's current call gets
+ 					// its own reply) instead of terminating the server
+ 					callLog.warning() << *thread << ": dropped a client-pushed reply (number " << lab3ReplyNumber(replyToSave) << ") outside of any interrupt (lab 3 0220)" << callLog.endLog;
++					dprintf(2, "darlingserver: lab3-0228 pushed-reply-dropped tid=%d number=%d\n", (int)thread->id(), (int)lab3ReplyNumber(replyToSave));   // lab 3 0228: visible
+ 				} else if (thread->_interrupts.top().savedReply) {
+ 					auto& frame = thread->_interrupts.top();
+ 					bool newMatches = lab3ReplyMatchesCall(replyToSave, frame.interruptedCall);
+@@ -254,7 +258,9 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 	#undef CALL_CASE
+ 
+ 	if (thread) {
+-		thread->setPendingCall(result);
++		if (!thread->setPendingCall(result)) {
++			return nullptr;   // lab 3 0228: interrupt_enter held during an S2C copyout; scheduling now would resume the waiting call
++		}
+ 		return result;
+ 	} else {
+ 		Thread::kernelAsync([result]() {
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index b7634d9..fc3928c 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -56,6 +56,7 @@ static std::unordered_map<void*, std::weak_ptr<DarlingServer::Thread>> impersona
+ 
+ // thread.cpp (Frostline 0012): opens the wait window of a microthread that is about to suspend
+ void dserverThreadWaitWindowOpen(const DarlingServer::Thread* thread);
++void dserverThreadWaitWindowCancel(const DarlingServer::Thread* thread);   /* lab 3 0227 */
+ 
+ static void publishImpersonatedWaitOwner(void* thread_context, const std::shared_ptr<DarlingServer::Thread>& owner) {
+ 	std::lock_guard<std::mutex> lock(impersonatedWaitMutex);
+@@ -625,6 +626,14 @@ extern "C" void dserver_thread_wait_window_enter(void) {
+ 	DTapeHooks::dtape_hook_thread_wait_window_enter();
+ };
+ 
++/* lab 3 0227: close a window the current thread opened without suspending (its condition already held) */
++extern "C" void dserver_thread_wait_window_cancel(void) {
++	auto thread = DarlingServer::Thread::currentThread();
++	if (thread) {
++		dserverThreadWaitWindowCancel(thread.get());
++	}
++};
++
+ DarlingServer::Server::Server(std::string prefix):
+ 	_prefix(prefix),
+ 	_socketPath(_prefix + "/.darlingserver.sock"),
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index cae2ae6..b074286 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -297,6 +297,12 @@ void dserverThreadWaitWindowOpen(const DarlingServer::Thread* thread) {
+ 	waitWindows[thread] = waitWindowOpen;
+ };
+ 
++/* lab 3 0227: a wait window opened by a waiter that then found it need not sleep (its condition already held) */
++void dserverThreadWaitWindowCancel(const DarlingServer::Thread* thread) {
++	std::lock_guard guard(waitWindowLock);
++	waitWindows.erase(thread);
++};
++
+ // caller holds `thread->_rwlock` (shared is enough: suspend() closes the window under the exclusive lock)
+ static bool waitWindowWakeLocked(const DarlingServer::Thread* thread) {
+ 	std::lock_guard guard(waitWindowLock);
+@@ -530,20 +536,60 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Thread::pendingCall() const
+ 	return _pendingCall;
+ };
+ 
+-void DarlingServer::Thread::setPendingCall(std::shared_ptr<Call> newPendingCall) {
++#include <stdio.h>
++#include <queue>
++
++/* lab 3 0228: counters for the S2C interrupt hold and the microthread run guard (first lines only, then every 1000th) */
++static std::atomic<unsigned long> lab3Counts[5];
++static const char* const lab3CountNames[5] = {"s2c-interrupt-held", "held-reply", "spurious-run-skipped", "dropped-run-rescheduled", "dropped-run"};
++static void lab3Count(int which, int tid) {
++	unsigned long n = ++lab3Counts[which];
++	if (n <= 20 || n % 1000 == 0) {
++		dprintf(2, "darlingserver: lab3-0228 %s n=%lu tid=%d\n", lab3CountNames[which], n, tid);
++	}
++}
++
++/* lab 3 0228: hold an interrupt_enter while the active call waits for its own S2C reply (a copyout into the client). XNU never
++ * aborts a copyout for a signal or a suspension; the client answers the S2C call from its interrupt_enter wait (0228 client
++ * side), the call completes, and doneWorking schedules the interrupt as any other deferred one. Caller holds _rwlock. */
++void DarlingServer::Thread::_lab3DeferInterruptLocked(std::shared_ptr<Call> interrupt) {
++	std::queue<std::shared_ptr<Call>> ordered;   // it arrived before any interrupt already queued
++	ordered.push(interrupt);
++	while (!_pendingInterrupts.empty()) {
++		ordered.push(_pendingInterrupts.front());
++		_pendingInterrupts.pop();
++	}
++	_pendingInterrupts.swap(ordered);
++	_lab3InterruptDeferred = true;
++	lab3Count(0, (int)_tid);
++};
++
++/* lab 3 0228: the client has sent an interrupt_enter that is not yet being processed: it is held during an S2C copyout,
++ * or queued behind the call that was pending when it arrived (setPendingCall), until doneWorking schedules it. The client
++ * is in its signal handler, waiting for interrupt_enter's reply. Caller holds _rwlock. */
++bool DarlingServer::Thread::_lab3InterruptQueuedLocked() const {
++	return _lab3InterruptDeferred || (!_pendingInterrupts.empty() && _pendingInterrupts.front() && _pendingInterrupts.front()->number() == Call::Number::InterruptEnter);
++};
++
++bool DarlingServer::Thread::setPendingCall(std::shared_ptr<Call> newPendingCall) {
+ 	std::unique_lock lock(_rwlock);
++	if (newPendingCall && newPendingCall->number() == Call::Number::InterruptEnter && _s2cSelfWait && !_pendingCall) {
++		_lab3DeferInterruptLocked(newPendingCall);
++		return false;
++	}
+ 	if (newPendingCall && _pendingCall) {
+ 		if (newPendingCall->number() == Call::Number::InterruptEnter) {
+ 			// InterruptEnter calls can occur after we receive a call but before we start processing it,
+ 			// so we need to handle this case gracefully. we do so by saving the interrupt and scheduling
+ 			// it to be processed once the pending call becomes active and suspends or exits.
+ 			_pendingInterrupts.push(newPendingCall);
+-			return;
++			return true;
+ 		} else {
+ 			throw std::runtime_error("Thread's pending call overwritten while active");
+ 		}
+ 	}
+ 	_pendingCall = newPendingCall;
++	return true;
+ };
+ 
+ std::shared_ptr<DarlingServer::Call> DarlingServer::Thread::activeCall() const {
+@@ -690,6 +736,10 @@ void DarlingServer::Thread::doWork() {
+ 	if (_running) {
+ 		// this is probably an error
+ 		microthreadLog.warning() << _tid << "(" << _nstid << "): attempt to re-run already running microthread on another thread" << microthreadLog.endLog;
++		// lab 3 0228: not an error: a wakeup (resume()) or a call arriving between a suspend() and doneWorking lands here, and
++		// was lost (the call slept until something else woke the thread). doneWorking runs us again once.
++		_lab3DroppedRun = true;
++		lab3Count(4, (int)_tid);
+ 		_rwlock.unlock();
+ 		return;
+ 	}
+@@ -704,6 +754,25 @@ void DarlingServer::Thread::doWork() {
+ 		goto doneWorking;
+ 	}
+ 
++	// lab 3 0228: an interrupt_enter that arrived while the call was still running, before it began waiting for its own S2C
++	// reply, is held like one arriving during that wait (setPendingCall)
++	if (!_pendingCallOverride && _pendingCall && _pendingCall->number() == Call::Number::InterruptEnter && _suspended && _s2cSelfWait) {
++		_lab3DeferInterruptLocked(_pendingCall);
++		_pendingCall = nullptr;
++	}
++	// lab 3 0228: resume a call parked in thread_block_parameter() only if something woke it. A run with nothing pending and
++	// the wait still unsatisfied (a held interrupt's run, a rescheduled dropped run, a second scheduling of one wakeup) used
++	// to resume it anyway: the wait returned THREAD_WAITING ("semaphore_block" panic, or a semaphore taken without a signal).
++	// Checked before dtape_thread_entering(), which clears TH_WAIT.
++	if (_suspended && !_pendingCall && !_pendingCallOverride && _dtapeThread && dtape_thread_block_wait_unsatisfied(_dtapeThread)) {
++		lab3Count(2, (int)_tid);
++		_rwlock.unlock();
++		return;
++	}
++	if (_dtapeThread) {
++		dtape_thread_block_wait_done(_dtapeThread);
++	}
++
+ 	_running = true;
+ 	currentThreadVar = shared_from_this();
+ 	dtape_thread_entering(_dtapeThread);
+@@ -844,7 +913,8 @@ doneWorking:
+ 	} else {
+ 		// if we have any pending interrupts, schedule them to be processed now
+ 		// (we've just finished or suspended a call, so now's the time to handle interrupts)
+-		if (!_terminating && !_dead && !_pendingInterrupts.empty()) {
++		bool lab3Scheduled = false;
++		if (!_terminating && !_dead && !_pendingInterrupts.empty() && !_s2cSelfWait) {   /* lab 3 0228: not during an S2C copyout */
+ 			if (_pendingCall) {
+ 				throw std::runtime_error("Need to schedule interrupt for processing, but thread has pending call");
+ 			}
+@@ -853,6 +923,15 @@ doneWorking:
+ 			_pendingInterrupts.pop();
+ 
+ 			Server::sharedInstance().scheduleThread(shared_from_this());
++			lab3Scheduled = true;
++		}
++		// lab 3 0228: run once more for a run dropped while we were running (see the top of doWork)
++		if (_lab3DroppedRun && !_terminating && !_dead) {
++			_lab3DroppedRun = false;
++			if (!lab3Scheduled) {
++				lab3Count(3, (int)_tid);
++				Server::sharedInstance().scheduleThread(shared_from_this());
++			}
+ 		}
+ 
+ 		_rwlock.unlock();
+@@ -1314,6 +1393,12 @@ std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message
+ 	{
+ 		std::unique_lock lock(_rwlock);
+ 
++		if (_activeCall && currentThread().get() == this) {
++			// lab 3 0228: a copyout into our own client thread (e.g. a reply's out-of-line memory): interrupt_enter is held
++			// until it completes (setPendingCall, doWork), as XNU never aborts a copyout for a signal or a suspension
++			_s2cSelfWait = true;
++		}
++
+ 		if (!_activeCall) {
+ 			// signal the thread that we want to perform an S2C call and wait for it to give us the green light
+ 			lock.unlock();
+@@ -1360,6 +1445,7 @@ std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message
+ 		{
+ 			std::unique_lock lock(_rwlock);
+ 			_s2cAbandonedReplies++;
++			_s2cSelfWait = false;   // lab 3 0228 (the thread is dying: only that clears this wait now)
+ 		}
+ 		dtape_semaphore_up(_s2cPerformSempahore);
+ 		return std::nullopt;
+@@ -1379,6 +1465,7 @@ std::optional<DarlingServer::Message> DarlingServer::Thread::_s2cPerform(Message
+ 
+ 		reply = std::move(_s2cReply);
+ 		_s2cReply = std::nullopt;
++		_s2cSelfWait = false;   // lab 3 0228: held interrupts run once the call suspends or finishes (doneWorking)
+ 
+ 		// if we had replies deferred, now's the time to send them
+ 		if (_deferReplyForS2C) {
+@@ -1681,6 +1768,18 @@ void DarlingServer::Thread::pushCallReply(std::shared_ptr<Call> expectedCall, Me
+ 		} else {
+ 			frame.savedReply = std::move(reply);
+ 		}
++	} else if (_lab3InterruptQueuedLocked()) {
++		// lab 3 0228: the call completed while an interrupt_enter for it was queued (held during its S2C copyout, or queued
++		// behind it in setPendingCall); the client is inside that interrupt, in its handler, waiting for interrupt_enter's
++		// reply. Deliver this reply after interrupt_exit, as for an interrupted call. Sent now, it reached the client's
++		// interrupt_enter wait, which pushed it back; the push could beat doneWorking's scheduling of the queued interrupt and
++		// was then dropped (0220: no interrupt to keep it for), leaving the thread waiting for it for good (lab 3 tts35: the
++		// tts worker stuck in mach_port_deallocate on stock canon4.14 and on 0226).
++		lab3Count(1, (int)_tid);
++		if (_pendingSavedReply) {
++			threadLog.warning() << *this << ": held reply collides with a pending saved reply; keeping the newer (lab 3 0228)" << threadLog.endLog;
++		}
++		_pendingSavedReply = std::move(reply);
+ 	} else if (_deferReplyForS2C) {
+ 		_deferredReply = std::move(reply);
+ 	} else if (!_dead) {
+@@ -1849,6 +1948,7 @@ void DarlingServer::Thread::_handleInterruptEnterForCurrentThread() {
+ 			}
+ 			currentThreadVar->_pendingSavedReply = std::nullopt;
+ 		}
++		currentThreadVar->_lab3InterruptDeferred = false;   // lab 3 0228: the held interrupt is now being entered
+ 
+ 		currentThreadVar->_interruptedForSignal = true;
+ 
+@@ -1911,5 +2011,6 @@ std::string DarlingServer::Thread::frostlineSnapshotLine() const {
+ 	line += " active=" + describe(_activeCall) + " pending=" + describe(_pendingCall);
+ 	line += " interrupts=" + std::to_string(_interrupts.size()) + " pending_interrupts=" + std::to_string(_pendingInterrupts.size());
+ 	line += " defer_s2c=" + std::to_string(_deferReplyForS2C);
++	line += " s2c_self=" + std::to_string(_s2cSelfWait) + " int_held=" + std::to_string(_lab3InterruptDeferred) + " s2c_reply=" + std::to_string(!!_s2cReply) + " dropped_run=" + std::to_string(_lab3DroppedRun);   /* lab 3 0228 diag */
+ 	return line;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+index bed3f0b..e498898 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -90,206 +90,290 @@ static long int dserver_rpc_hooks_send_message(int socket, const dserver_rpc_hoo
+ #endif
+ };
+ 
+-static long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
++/* lab 3 0228: execute one S2C call (already received into out_message) and send its reply. Returns the sendto status
++ * (< 0 on failure) or 0. Signals must be blocked by the caller (0226). */
++static long int lab3_s2c_execute(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
+ 	long int ret = 0;
+-	// recvmsg writes back the control length it used; an S2C call without a descriptor leaves it 0,
+-	// and a later S2C call's descriptor would then be discarded. Each receive gets the full buffer.
+-	__typeof__(out_message->msg_controllen) control_length = out_message->msg_controllen;
+-
+-retry:
+-	out_message->msg_controllen = control_length;
+-	out_message->msg_flags = 0;
+-#ifdef __NR_socketcall
+-	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVMSG, ((long[6]) { socket, out_message, 0 }));
+-#else
+-	ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, 0);
+-#endif
+-	if (ret < 0) {
+-		return ret;
+-	}
+-
+-	if (ret >= sizeof(dserver_s2c_callhdr_t)) {
+-		dserver_s2c_callhdr_t* callhdr = out_message->msg_iov->iov_base;
+-
+-		if (callhdr->call_number == 0x52cca11) {
+-			// lab 3 0226: no signal handler may run between taking an S2C call and sending its reply. A handler's
+-			// interrupt_enter would otherwise reach darlingserver before the reply: the server either fails the kernel operation
+-			// waiting on it (a reply copyout: "task_threads failed (result 0x1000440c)"; the late reply then poisons the
+-			// thread's next S2C call or kills darlingserver) or, deferring the interrupt, waits for a reply the handler holds up.
+-			unsigned long long lab3_s2c_all = ~0ULL, lab3_s2c_oldmask = 0;
+-			LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* SIG_BLOCK */, &lab3_s2c_all, &lab3_s2c_oldmask, sizeof(lab3_s2c_all));
+-			// this is an S2C call
+-			// handle it
+-			switch (callhdr->s2c_number) {
+-				case dserver_s2c_msgnum_mmap: {
+-					dserver_s2c_call_mmap_t* mmap_call = out_message->msg_iov->iov_base;
+-					uint64_t call_ret;
+-					dserver_s2c_reply_mmap_t reply = {
+-						.header.call_number = 0x52cca11,
+-						.header.pid = dserver_rpc_hooks_get_pid(),
+-						.header.tid = dserver_rpc_hooks_get_tid(),
+-						.header.architecture = dserver_rpc_hooks_get_architecture(),
+-						.header.s2c_number = dserver_s2c_msgnum_mmap,
+-						.address = 0,
+-						.errno_result = 0,
+-					};
+-
+-					if (mmap_call->fd == 0) {
+-						dserver_rpc_hooks_cmsghdr_t* reply_cmsg = DSERVER_RPC_HOOKS_CMSG_FIRSTHDR(out_message);
+-						if (!reply_cmsg || reply_cmsg->cmsg_level != DSERVER_RPC_HOOKS_SOL_SOCKET || reply_cmsg->cmsg_type != DSERVER_RPC_HOOKS_SCM_RIGHTS || reply_cmsg->cmsg_len != DSERVER_RPC_HOOKS_CMSG_LEN(sizeof(int))) {
+-							__simple_printf("Bad S2C call: no FD, but expected one");
+-							__simple_abort();
+-						}
+-						dserver_rpc_hooks_memcpy(&mmap_call->fd, DSERVER_RPC_HOOKS_CMSG_DATA(reply_cmsg), sizeof(int));
+-					} else if (mmap_call->fd != -1) {
+-						__simple_printf("Bad S2C call: invalid FD number");
+-						__simple_abort();
+-					}
++	dserver_s2c_callhdr_t* callhdr = out_message->msg_iov->iov_base;
++	switch (callhdr->s2c_number) {
++		case dserver_s2c_msgnum_mmap: {
++			dserver_s2c_call_mmap_t* mmap_call = out_message->msg_iov->iov_base;
++			uint64_t call_ret;
++			dserver_s2c_reply_mmap_t reply = {
++				.header.call_number = 0x52cca11,
++				.header.pid = dserver_rpc_hooks_get_pid(),
++				.header.tid = dserver_rpc_hooks_get_tid(),
++				.header.architecture = dserver_rpc_hooks_get_architecture(),
++				.header.s2c_number = dserver_s2c_msgnum_mmap,
++				.address = 0,
++				.errno_result = 0,
++			};
++
++			if (mmap_call->fd == 0) {
++				dserver_rpc_hooks_cmsghdr_t* reply_cmsg = DSERVER_RPC_HOOKS_CMSG_FIRSTHDR(out_message);
++				if (!reply_cmsg || reply_cmsg->cmsg_level != DSERVER_RPC_HOOKS_SOL_SOCKET || reply_cmsg->cmsg_type != DSERVER_RPC_HOOKS_SCM_RIGHTS || reply_cmsg->cmsg_len != DSERVER_RPC_HOOKS_CMSG_LEN(sizeof(int))) {
++					__simple_printf("Bad S2C call: no FD, but expected one");
++					__simple_abort();
++				}
++				dserver_rpc_hooks_memcpy(&mmap_call->fd, DSERVER_RPC_HOOKS_CMSG_DATA(reply_cmsg), sizeof(int));
++			} else if (mmap_call->fd != -1) {
++				__simple_printf("Bad S2C call: invalid FD number");
++				__simple_abort();
++			}
+ 
+ #ifdef __NR_mmap2
+-					call_ret = (void*)LINUX_SYSCALL(__NR_mmap2, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset / 4096);
++			call_ret = (void*)LINUX_SYSCALL(__NR_mmap2, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset / 4096);
+ #else
+-					call_ret = (void*)LINUX_SYSCALL(__NR_mmap, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset);
++			call_ret = (void*)LINUX_SYSCALL(__NR_mmap, mmap_call->address, mmap_call->length, mmap_call->protection, mmap_call->flags, mmap_call->fd, mmap_call->offset);
+ #endif
+ 
+-					if (mmap_call->fd >= 0) {
+-						close_internal(mmap_call->fd);
+-					}
++			if (mmap_call->fd >= 0) {
++				close_internal(mmap_call->fd);
++			}
+ 
+-					if ((unsigned long)call_ret > (unsigned long)-4096) {
+-						// this is actually an errno
+-						reply.errno_result = -(int)call_ret;
+-						reply.address = (void*)(-1);
+-					} else {
+-						reply.address = call_ret;
+-					}
++			if ((unsigned long)call_ret > (unsigned long)-4096) {
++				// this is actually an errno
++				reply.errno_result = -(int)call_ret;
++				reply.address = (void*)(-1);
++			} else {
++				reply.address = call_ret;
++			}
+ 
+ #ifdef __NR_socketcall
+-					ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
++			ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
+ #else
+-					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
++			ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+ #endif
+-					if (ret < 0) {
+-						{ LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask)); return ret; }
+-					}
+-				} break;
+-
+-				case dserver_s2c_msgnum_munmap: {
+-					dserver_s2c_call_munmap_t* munmap_call = out_message->msg_iov->iov_base;
+-					int call_ret;
+-					dserver_s2c_reply_munmap_t reply = {
+-						.header.call_number = 0x52cca11,
+-						.header.pid = dserver_rpc_hooks_get_pid(),
+-						.header.tid = dserver_rpc_hooks_get_tid(),
+-						.header.architecture = dserver_rpc_hooks_get_architecture(),
+-						.header.s2c_number = dserver_s2c_msgnum_munmap,
+-						.return_value = 0,
+-						.errno_result = 0,
+-					};
+-
+-					call_ret = LINUX_SYSCALL2(__NR_munmap, munmap_call->address, munmap_call->length);
+-
+-					if (call_ret < 0) {
+-						reply.return_value = -1;
+-						reply.errno_result = -call_ret;
+-					} else {
+-						reply.return_value = call_ret;
+-					}
++			if (ret < 0) {
++				return ret;
++			}
++		} break;
++
++		case dserver_s2c_msgnum_munmap: {
++			dserver_s2c_call_munmap_t* munmap_call = out_message->msg_iov->iov_base;
++			int call_ret;
++			dserver_s2c_reply_munmap_t reply = {
++				.header.call_number = 0x52cca11,
++				.header.pid = dserver_rpc_hooks_get_pid(),
++				.header.tid = dserver_rpc_hooks_get_tid(),
++				.header.architecture = dserver_rpc_hooks_get_architecture(),
++				.header.s2c_number = dserver_s2c_msgnum_munmap,
++				.return_value = 0,
++				.errno_result = 0,
++			};
++
++			call_ret = LINUX_SYSCALL2(__NR_munmap, munmap_call->address, munmap_call->length);
++
++			if (call_ret < 0) {
++				reply.return_value = -1;
++				reply.errno_result = -call_ret;
++			} else {
++				reply.return_value = call_ret;
++			}
+ 
+ #ifdef __NR_socketcall
+-					ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
++			ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
+ #else
+-					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
++			ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+ #endif
+-					if (ret < 0) {
+-						{ LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask)); return ret; }
+-					}
+-				} break;
+-
+-				case dserver_s2c_msgnum_mprotect: {
+-					dserver_s2c_call_mprotect_t* mprotect_call = out_message->msg_iov->iov_base;
+-					int call_ret;
+-					dserver_s2c_reply_mprotect_t reply = {
+-						.header.call_number = 0x52cca11,
+-						.header.pid = dserver_rpc_hooks_get_pid(),
+-						.header.tid = dserver_rpc_hooks_get_tid(),
+-						.header.architecture = dserver_rpc_hooks_get_architecture(),
+-						.header.s2c_number = dserver_s2c_msgnum_mprotect,
+-						.return_value = 0,
+-						.errno_result = 0,
+-					};
++			if (ret < 0) {
++				return ret;
++			}
++		} break;
++
++		case dserver_s2c_msgnum_mprotect: {
++			dserver_s2c_call_mprotect_t* mprotect_call = out_message->msg_iov->iov_base;
++			int call_ret;
++			dserver_s2c_reply_mprotect_t reply = {
++				.header.call_number = 0x52cca11,
++				.header.pid = dserver_rpc_hooks_get_pid(),
++				.header.tid = dserver_rpc_hooks_get_tid(),
++				.header.architecture = dserver_rpc_hooks_get_architecture(),
++				.header.s2c_number = dserver_s2c_msgnum_mprotect,
++				.return_value = 0,
++				.errno_result = 0,
++			};
+ 
+ #if defined(__aarch64__) || defined(__arm64__)
+-					/* S2C uses Linux protection/errno values directly. Share
+-					 * the native policy with both Darwin protection APIs. */
+-					call_ret = _elfcalls && _elfcalls->vm_guard_mprotect
+-						? _elfcalls->vm_guard_mprotect((void*)(uintptr_t)mprotect_call->address,
+-							mprotect_call->length, mprotect_call->protection) : -LINUX_ENOSYS;
++			/* S2C uses Linux protection/errno values directly. Share
++			 * the native policy with both Darwin protection APIs. */
++			call_ret = _elfcalls && _elfcalls->vm_guard_mprotect
++				? _elfcalls->vm_guard_mprotect((void*)(uintptr_t)mprotect_call->address,
++					mprotect_call->length, mprotect_call->protection) : -LINUX_ENOSYS;
+ #else
+-					call_ret = LINUX_SYSCALL3(__NR_mprotect, mprotect_call->address, mprotect_call->length, mprotect_call->protection);
++			call_ret = LINUX_SYSCALL3(__NR_mprotect, mprotect_call->address, mprotect_call->length, mprotect_call->protection);
+ #endif
+ 
+-					if (call_ret < 0) {
+-						reply.return_value = -1;
+-						reply.errno_result = -call_ret;
+-					} else {
+-						reply.return_value = call_ret;
+-					}
++			if (call_ret < 0) {
++				reply.return_value = -1;
++				reply.errno_result = -call_ret;
++			} else {
++				reply.return_value = call_ret;
++			}
+ 
+ #ifdef __NR_socketcall
+-					ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
++			ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
+ #else
+-					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
++			ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+ #endif
+-					if (ret < 0) {
+-						{ LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask)); return ret; }
+-					}
+-				} break;
+-
+-				case dserver_s2c_msgnum_msync: {
+-					dserver_s2c_call_msync_t* msync_call = out_message->msg_iov->iov_base;
+-					int call_ret;
+-					dserver_s2c_reply_msync_t reply = {
+-						.header.call_number = 0x52cca11,
+-						.header.pid = dserver_rpc_hooks_get_pid(),
+-						.header.tid = dserver_rpc_hooks_get_tid(),
+-						.header.architecture = dserver_rpc_hooks_get_architecture(),
+-						.header.s2c_number = dserver_s2c_msgnum_msync,
+-						.return_value = 0,
+-						.errno_result = 0,
+-					};
+-
+-					call_ret = LINUX_SYSCALL3(__NR_msync, msync_call->address, msync_call->size, msync_call->sync_flags);
+-
+-					if (call_ret < 0) {
+-						reply.return_value = -1;
+-						reply.errno_result = -call_ret;
+-					} else {
+-						reply.return_value = call_ret;
+-					}
++			if (ret < 0) {
++				return ret;
++			}
++		} break;
++
++		case dserver_s2c_msgnum_msync: {
++			dserver_s2c_call_msync_t* msync_call = out_message->msg_iov->iov_base;
++			int call_ret;
++			dserver_s2c_reply_msync_t reply = {
++				.header.call_number = 0x52cca11,
++				.header.pid = dserver_rpc_hooks_get_pid(),
++				.header.tid = dserver_rpc_hooks_get_tid(),
++				.header.architecture = dserver_rpc_hooks_get_architecture(),
++				.header.s2c_number = dserver_s2c_msgnum_msync,
++				.return_value = 0,
++				.errno_result = 0,
++			};
++
++			call_ret = LINUX_SYSCALL3(__NR_msync, msync_call->address, msync_call->size, msync_call->sync_flags);
++
++			if (call_ret < 0) {
++				reply.return_value = -1;
++				reply.errno_result = -call_ret;
++			} else {
++				reply.return_value = call_ret;
++			}
+ 
+ #ifdef __NR_socketcall
+-					ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
++			ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDTO, ((long[6]) { socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length() }));
+ #else
+-					ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
++			ret = LINUX_SYSCALL(__NR_sendto, socket, &reply, sizeof(reply), 0, dserver_rpc_hooks_get_server_address(), dserver_rpc_hooks_get_server_address_length());
+ #endif
+-					if (ret < 0) {
+-						{ LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask)); return ret; }
+-					}
+-				} break;
+-
+-				default:
+-					__simple_printf("Invalid S2C call number: %d", callhdr->s2c_number);
+-					__simple_abort();
++			if (ret < 0) {
++				return ret;
+ 			}
++		} break;
++
++		default:
++			__simple_printf("Invalid S2C call number: %d", callhdr->s2c_number);
++			__simple_abort();
++	}
++
++	return 0;
++};
+ 
+-			// go back and wait for another message
+-			// we'll stop once we receive a normal message (i.e. not an S2C call)
++/*
++ * lab 3 0228: S2C rescue. A signal can be delivered right as recvmsg returns an S2C call, before the call runs (0226 blocked
++ * signals only after that return). The handler's interrupt_enter then reaches darlingserver before the S2C reply, and
++ * darlingserver, which now holds interrupt_enter until the copyout's S2C call completes (XNU parity: a copyout is never
++ * failed by a signal), would wait for a reply that only the interrupted frame can send: v35's deadlock (16 of 19 tts35 runs).
++ * So every receive publishes its message buffer in a per-socket slot (one RPC socket per thread, so the slot is the
++ * thread's), with a marker word cleared before recvmsg. A receive that starts while the slot already holds an outer
++ * receive's buffer is nested in a signal handler on the same thread (always interrupt_enter first). If that buffer holds an
++ * S2C call the outer frame has not started, the nested receive executes it, answers it, and marks the buffer RESCUED; the
++ * outer frame skips a RESCUED buffer and receives again. The frame starts an S2C call only with every signal blocked, and
++ * clears the marker before unblocking. No syscall is added to the receive path (an earlier ppoll-gated variant cost
++ * NetNewsWire 2.3 s of first frame: 7.43 vs 5.13 s, MEASURED lab 3 v36).
++ */
++#define LAB3_S2C_MAGIC 0x52cca11u
++#define LAB3_S2C_RESCUED 0x52cca12u
++#define LAB3_RX_SLOTS 4096
++struct lab3_rx_slot {
++	int key;   /* socket + 1; 0 = free */
++	dserver_rpc_hooks_msghdr_t* msg;   /* the message buffer of the receive in progress on this socket (innermost) */
++};
++extern struct lab3_rx_slot __lab3_rx_table[LAB3_RX_SLOTS];   /* dserver-rpc-defs.c */
++
++static struct lab3_rx_slot* lab3_rx_slot_for(int socket) {
++	int key = socket + 1;
++	unsigned int start = (unsigned int)socket & (LAB3_RX_SLOTS - 1);
++	for (unsigned int i = 0; i < LAB3_RX_SLOTS; i++) {
++		struct lab3_rx_slot* slot = &__lab3_rx_table[(start + i) & (LAB3_RX_SLOTS - 1)];
++		int k = __atomic_load_n(&slot->key, __ATOMIC_ACQUIRE);
++		if (k == key)
++			return slot;
++		if (k == 0) {
++			int expected = 0;
++			if (__atomic_compare_exchange_n(&slot->key, &expected, key, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) || expected == key)
++				return slot;
++		}
++	}
++	return NULL;   /* table full: no rescue (0226 behaviour) */
++};
++
++static inline unsigned int lab3_marker(dserver_rpc_hooks_msghdr_t* msg) {
++	return __atomic_load_n((unsigned int*)msg->msg_iov->iov_base, __ATOMIC_ACQUIRE);
++};
++
++static inline void lab3_set_marker(dserver_rpc_hooks_msghdr_t* msg, unsigned int value) {
++	__atomic_store_n((unsigned int*)msg->msg_iov->iov_base, value, __ATOMIC_RELEASE);
++};
++
++static long int dserver_rpc_hooks_receive_message(int socket, dserver_rpc_hooks_msghdr_t* out_message) {
++	long int ret = 0;
++	// recvmsg writes back the control length it used; an S2C call without a descriptor leaves it 0,
++	// and a later S2C call's descriptor would then be discarded. Each receive gets the full buffer.
++	__typeof__(out_message->msg_controllen) control_length = out_message->msg_controllen;
++	struct lab3_rx_slot* slot = lab3_rx_slot_for(socket);
++	dserver_rpc_hooks_msghdr_t* outer = slot ? slot->msg : NULL;
++	unsigned long long lab3_s2c_all = ~0ULL, lab3_s2c_oldmask = 0;
++
++	if (outer && lab3_marker(outer) == LAB3_S2C_MAGIC) {
++		// nested in a handler that interrupted the outer receive right after it took an S2C call: run that call now
++		LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* SIG_BLOCK */, &lab3_s2c_all, &lab3_s2c_oldmask, sizeof(lab3_s2c_all));
++		if (lab3_marker(outer) == LAB3_S2C_MAGIC) {
++			static int lab3_rescues = 0;
++			lab3_s2c_execute(socket, outer);
++			lab3_set_marker(outer, LAB3_S2C_RESCUED);
++			if (++lab3_rescues <= 5 || lab3_rescues % 1000 == 0)
++				__simple_printf("darling: lab3-0228 s2c-rescued n=%d\n", lab3_rescues);
++		}
++		LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask));
++	}
++	lab3_set_marker(out_message, 0);
++	if (slot)
++		slot->msg = out_message;
++
++retry:
++	lab3_set_marker(out_message, 0);
++	out_message->msg_controllen = control_length;
++	out_message->msg_flags = 0;
++#ifdef __NR_socketcall
++	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVMSG, ((long[6]) { socket, out_message, 0 }));
++#else
++	ret = LINUX_SYSCALL(__NR_recvmsg, socket, out_message, 0);
++#endif
++	if (ret < 0) {
++		if (slot)
++			slot->msg = outer;
++		return ret;
++	}
++
++	if (lab3_marker(out_message) == LAB3_S2C_RESCUED) {
++		goto retry;   // a handler on this thread already executed and answered it
++	}
++
++	if (ret >= sizeof(dserver_s2c_callhdr_t) && lab3_marker(out_message) == LAB3_S2C_MAGIC) {
++		// this is an S2C call; handle it with every signal blocked (0226), unless a handler already did
++		LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* SIG_BLOCK */, &lab3_s2c_all, &lab3_s2c_oldmask, sizeof(lab3_s2c_all));
++		if (lab3_marker(out_message) == LAB3_S2C_RESCUED) {
+ 			LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask));
+ 			goto retry;
+ 		}
++		ret = lab3_s2c_execute(socket, out_message);
++		lab3_set_marker(out_message, 0);
++		LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, &lab3_s2c_oldmask, NULL, sizeof(lab3_s2c_oldmask));
++		if (ret < 0) {
++			if (slot)
++				slot->msg = outer;
++			return ret;
++		}
++		// go back and wait for another message
++		// we'll stop once we receive a normal message (i.e. not an S2C call)
++		goto retry;
+ 	}
+ 
++	if (slot)
++		slot->msg = outer;
+ 	return ret;
+ };
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c
+index db422e9..8d1f819 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/resources/dserver-rpc-defs.c
+@@ -9,6 +9,9 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 0228: per-RPC-socket receive slots for the S2C rescue (dserver-rpc-defs.h) */
++struct lab3_rx_slot __lab3_rx_table[LAB3_RX_SLOTS];
++
+ #ifndef DSERVER_RPC_USE_LOG_FILE
+ 	// CHANGE TO 0 BEFORE COMMITTING
+ 	#define DSERVER_RPC_USE_LOG_FILE 1

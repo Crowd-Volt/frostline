@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""canon4.10 kit builder (main lab; stack/kit/make_kit410.py): a self-contained installed-mode kit (fresh-VM test K1-K4, K8).
+
+  make_kit410.py STAGE_DIR
+
+The kit unpacks into FROSTLINE_HOME (install.sh: /opt/frostline) with stack/ at the top. It contains Frostline code and
+Frostline-made metadata only: no Apple file. Everything Apple comes from the user's own `frostline setup` (the genuine
+23F77 runtime layer) or, for `frostline test`, from the user's Xcode (XCTest platform files); `frostline setup` derives
+the input trees from them (derive/, frostline_derive.py) and checks every file against the pins here.
+"""
+import hashlib, json, lzma, os, re, shutil, stat, subprocess, sys
+from pathlib import Path
+
+C = Path('/run/ios-linux-lab-1000/frostline-canon3')
+S = C / 'stack'
+LABR = Path('/run/ios-linux-lab-1000')
+V10 = LABR / 'tool/fastloop-app5-taskBfix/runtime-verdict10'
+HELLO = Path('/home/user/work/ios-linux-lab/arm-hello')
+TOOLRT = HELLO / 'tool/015d75f57f53/runtime'
+TRANSFER = Path('/home/user/work/ios-linux-lab/arm-inputs/ios-26.5-23F77-arm64-r1closure-20261029T085717Z-941872')
+COMBINED = Path('/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/restore-20261031T035422Z-78225b/combined')
+RECORD = LABR / 'tmp/frostline-prebuilt-record'
+STAGE = Path(sys.argv[1])
+VERSION = '4.10.0'
+
+
+def sha(p):
+    h = hashlib.sha256()
+    with open(p, 'rb') as f:
+        for b in iter(lambda: f.read(1 << 22), b''):
+            h.update(b)
+    return h.hexdigest()
+
+
+def put(rel, src=None, text=None, mode=0o644):
+    d = STAGE / rel
+    d.parent.mkdir(parents=True, exist_ok=True)
+    if text is not None:
+        d.write_text(text)
+    else:
+        shutil.copyfile(src, d)
+    os.chmod(d, mode)
+    return d
+
+
+def sub(text, pairs, what):
+    for a, b in pairs:
+        assert text.count(a) == 1, (what, a[:90], text.count(a))
+        text = text.replace(a, b)
+    return text
+
+
+recipe_lab = json.loads((S / 'core.json').read_text())
+if STAGE.exists():
+    shutil.rmtree(STAGE)
+STAGE.mkdir(parents=True)
+
+# 1. provider runtime tree (exported at HEAD) + head
+head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=C / 'frostline', text=True).strip()
+arch = subprocess.run(['git', 'archive', '--format=tar', 'HEAD', 'runtime'], cwd=C / 'frostline', capture_output=True, check=True).stdout
+(STAGE / 'frostline').mkdir()
+subprocess.run(['tar', 'xf', '-', '-C', str(STAGE / 'frostline')], input=arch, check=True)
+put('frostline/PROVIDER-HEAD', text=head + '\n')
+
+# 2. stack: tools, runner (kit-generated), setup inputs, xct helper, rnskia headers
+TOOLS = ['frostline.py', 'frostline_mcp.py', 'frostline_test.py', 'frostline_setup.py', 'frostline_doctor.py', 'killrun.py',
+         'stallsnap.py', 'sigtrace.sh', 'sample.sh', 'monitor.py', 'metro-ws-front.py', 'make_additions_xct49.py']
+for t in TOOLS:
+    put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
+for t in ('kit_verify.py', 'frostline_derive.py'):
+    put('stack/tools/' + t, S / 'tools' / t)
+put('stack/runner/launch.py', S / 'runner/launch.py')
+put('stack/runner/run.sh', S / 'runner/run.sh', mode=0o755)
+lab_runner = (S / 'runner/run.py').read_text()
+KIT_RUNNER = [
+    ("HERE = Path('/run/ios-linux-lab-1000/tool/fastloop-app5-taskBfix/runtime-verdict10/demoapp-launch')  # canon3 lab runner\n",
+     "HERE = Path(os.environ['FROSTLINE_HOME']) / 'infra/runtime-verdict10/demoapp-launch'  # canon4.10 kit runner\n"),
+    ("SRC = Path('/run/ios-linux-lab-1000/frostline-canon3/frostline/runtime')  # canon3 lab runner\n",
+     "SRC = Path(os.environ['FROSTLINE_HOME']) / 'frostline/runtime'  # canon4.10 kit runner\n"),
+    ("LAB = Path('/home/user/work/ios-linux-lab')\n", "LAB = Path(os.environ['FROSTLINE_HOME']) / 'infra/ios-linux-lab'  # canon4.10 kit runner\n"),
+]
+kit_runner = sub(lab_runner, KIT_RUNNER, 'run.py')
+put('stack/runner/run.py', text=kit_runner)
+lab_xct = (S / 'runner/xct-run.py').read_text()
+put('stack/runner/xct-run.py', text=sub(lab_xct, KIT_RUNNER, 'xct-run.py'))
+for p in sorted((S / 'xct').rglob('*')):
+    if p.is_file() and '__pycache__' not in p.parts:
+        put('stack/xct/' + str(p.relative_to(S / 'xct')), p, mode=0o755 if os.access(p, os.X_OK) else 0o644)
+for p in sorted((S / 'setup').rglob('*')):
+    if p.is_file() and '__pycache__' not in p.parts and 'vendor' not in p.parts:
+        put('stack/setup/' + str(p.relative_to(S / 'setup')), p)
+for p in sorted((S / 'setup/vendor').rglob('*')) if (S / 'setup/vendor').exists() else []:
+    if p.is_file():
+        put('stack/setup/' + str(p.relative_to(S / 'setup')), p, mode=0o755 if os.access(p, os.X_OK) else 0o644)
+for p in sorted((S / 'rnskia').rglob('*')):
+    if p.is_file():
+        put('stack/rnskia/' + str(p.relative_to(S / 'rnskia')), p)
+put('bin/frostline', text='#!/bin/sh\n# frostline CLI (installed kit). FROSTLINE_HOME defaults to this kit.\n'
+    'HERE=$(cd "$(dirname "$0")/.." && pwd)\nexport FROSTLINE_HOME="${FROSTLINE_HOME:-$HERE}"\n'
+    'export FROSTLINE_STATE="${FROSTLINE_STATE:-$(cat /etc/frostline/state 2>/dev/null || echo /var/lib/frostline)}"\n'
+    'export OS_ACTIVITY_MODE=disable\n'
+    '# sudo -u frostline has no login session: systemd --user (launch units) is reached through the lingering user manager\n'
+    'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"\n'
+    'exec python3 -B "$FROSTLINE_HOME/stack/tools/frostline.py" "$@"\n', mode=0o755)
+# docs + the installer (also shipped next to the kit tar)
+DOCS = S / 'kit/docs'
+for d in sorted(DOCS.glob('*.md')) if DOCS.is_dir() else []:
+    put('docs/' + d.name, d)
+if (S / 'kit/install.sh').is_file():
+    put('install/install.sh', S / 'kit/install.sh', mode=0o755)
+
+# 3. core artifacts + templates (canon core record; paths are bound per machine by launch.py)
+core = json.loads((C / 'core/core.json').read_text())
+for rel, art in core['build']['artifacts'].items():
+    assert sha(art['path']) == art['sha256']
+    put('core/artifacts/' + Path(rel).name, art['path'], mode=0o755 if os.access(art['path'], os.X_OK) else 0o644)
+put('core/core.template.json', text=json.dumps(core, indent=2, sort_keys=True) + '\n')
+put('core/fastloop-build-receipt.template.json', text=(C / 'core/fastloop-build-receipt.json').read_text())
+
+# 4. vendored launch infrastructure (Frostline code + metadata, unchanged unless noted)
+V10_DIRS = ['arm-workqueue', 'arm-cpu-query', 'arm-dnssd', 'ui-frame-probe', 'ui-runtime-inputs', 'arm-inputs', 'arm-bootstrap']
+SKIP = ('.log', '.stdout', '.stderr', '.gz', '.png', '.pyc', '.rgba')
+V10_FILES = []
+for d in V10_DIRS:   # whole helper directories (Frostline code, patches, JSON pins); run artefacts skipped
+    for p in sorted((V10 / d).rglob('*')):
+        if p.is_file() and not p.name.endswith(SKIP) and '__pycache__' not in p.parts and p.name != '.gitignore':
+            V10_FILES.append(str(p.relative_to(V10)))
+for rel in V10_FILES:
+    put('infra/runtime-verdict10/' + rel, V10 / rel)
+(STAGE / 'infra/runtime-verdict10/demoapp-launch').mkdir(parents=True, exist_ok=True)
+put('infra/runtime-verdict10/demoapp-launch/README', text='canon4.10 kit: the runner\'s HERE (launch infrastructure lives in its parent).\n')
+# kitify: the private output root may be FROSTLINE_STATE (still owned and 0700); FORMAL from the kit; no git in the kit
+w = (V10 / 'arm-cpu-query/workspace.py').read_text()
+w = sub(w, [("def _private_roots():\n    name = 'ios-linux-lab-' + str(os.getuid())\n    return (",
+             "def _private_roots():\n    name = 'ios-linux-lab-' + str(os.getuid())\n"
+             "    if os.environ.get('FROSTLINE_STATE'):   # canon4.10 kit: an installed box's state root (owned, 0700)\n"
+             "        return (Path(os.environ['FROSTLINE_STATE']),)\n    return (")], 'workspace')
+put('infra/runtime-verdict10/arm-cpu-query/workspace.py', text=w)
+u = (V10 / 'ui-frame-probe/run.py').read_text()
+u = sub(u, [("LAB = Path('/home/user/work/ios-linux-lab')\n", "LAB = Path(os.environ['FROSTLINE_HOME']) / 'infra/ios-linux-lab'  # canon4.10 kit\n"),
+            ("'source_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=HERE).decode().strip(),",
+             "'source_commit': os.environ.get('FROSTLINE_PROVIDER_HEAD', 'kit'),")], 'ui-frame-probe')
+put('infra/runtime-verdict10/ui-frame-probe/run.py', text=u)
+i = (V10 / 'ui-runtime-inputs/inputs.py').read_text()
+i = sub(i, [("    commit = subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()\n",
+             "    commit = os.environ.get('FROSTLINE_PROVIDER_HEAD') or subprocess.check_output(['git', '-C', str(HERE), 'rev-parse', 'HEAD']).decode().strip()   # canon4.10 kit\n")], 'inputs')
+put('infra/runtime-verdict10/ui-runtime-inputs/inputs.py', text=i)
+for rel in ('arm-hello/hello.py', 'arm-hello/hello.lock.json', 'arm-bootstrap/macho.py', 'arm-bootstrap/inputs.lock.json',
+            'arm-bootstrap/closure.py'):
+    put('infra/ios-linux-lab/arm-hello/tool/015d75f57f53/runtime/' + rel, TOOLRT / rel)
+put('infra/ios-linux-lab/arm-hello/exec/20261029T183832Z-07be2e/result.json', HELLO / 'exec/20261029T183832Z-07be2e/result.json')
+for name in ('receipt.json', 'manifest.jsonl.xz'):
+    put('infra/runtime-transfer/' + name, TRANSFER / name)
+
+# 5. prebuilt tool steps (recorded on the lab with variant pbrec)
+index = {}
+for d in sorted(RECORD.iterdir()):
+    if not (d / 'meta.json').is_file():
+        continue
+    meta = json.loads((d / 'meta.json').read_text())
+    for k, o in enumerate(meta['outputs']):
+        assert sha(d / ('out%d' % k)) == o['sha256']
+        put('prebuilt/%s/out%d' % (d.name, k), d / ('out%d' % k), mode=0o644)
+    put('prebuilt/%s/meta.json' % d.name, d / 'meta.json')
+    index.setdefault(meta['lookup'], []).append(d.name)
+put('prebuilt/index.json', text=json.dumps(index, indent=1, sort_keys=True) + '\n')
+print('prebuilt entries', sum(len(v) for v in index.values()))
+
+# 6. derive manifests: every derived tree as a layout (layer file by sha, or a Frostline file in the kit)
+inv = {}
+B = Path(recipe_lab['runtime_base']['path'])
+for line in lzma.open(B / 'inventory.jsonl.xz', 'rt'):
+    e = json.loads(line)
+    if e.get('t') == 'f':
+        inv.setdefault(e['h'], []).append(e['p'])
+
+
+KITSET = set()
+
+
+def layout_of(root, name, xcode_ok=False):
+    rows, kit_files, xcode = [], 0, 0
+    for p in sorted(root.rglob('*')):
+        rel = str(p.relative_to(root))
+        st = p.lstat()
+        row = {'p': rel, 'm': stat.S_IMODE(st.st_mode), 't_ns': st.st_mtime_ns}
+        if stat.S_ISLNK(st.st_mode):
+            row.update(k='l', target=os.readlink(p))
+        elif stat.S_ISDIR(st.st_mode):
+            row.update(k='d')
+        else:
+            h = sha(p)
+            row.update(k='f', h=h, s=st.st_size)
+            cands = inv.get(h)
+            if rel == 'receipt.json' or not cands:
+                if xcode_ok and rel != 'receipt.json' and rel not in KITSET:
+                    row['src'] = 'xcode'   # Apple Xcode XCTest platform file: from the user's Xcode, never in the kit
+                    xcode += 1
+                else:
+                    put('derive/%s/files/%s' % (name, rel), p)
+                    row['src'] = 'kit'
+                    kit_files += 1
+                    if name == 'additions-glass':
+                        KITSET.add(rel)
+            else:
+                tail = rel.split('RuntimeRoot/', 1)[-1] if 'RuntimeRoot/' in rel else rel.split('/', 1)[-1]
+                best = [c for c in cands if c.endswith(tail)] or cands
+                row['src'] = 'layer:' + best[0]
+        rows.append(row)
+    st = root.stat()
+    put('derive/%s/layout.json' % name, text=json.dumps({'name': name, 'root_mode': stat.S_IMODE(st.st_mode),
+        'root_t_ns': st.st_mtime_ns, 'receipt_sha256': sha(root / 'receipt.json') if (root / 'receipt.json').exists() else None,
+        'entries': rows}, separators=(',', ':')) + '\n')
+    print('derive', name, len(rows), 'entries;', kit_files, 'kit files;', xcode, 'from xcode')
+
+
+args_lab = json.loads(next((LABR / 'demoapp-launch/r').glob('*/result.json')).read_text()) if False else None
+INPUTS = {   # name -> lab tree (the main lab's pinned inputs; receipts are content-only and machine-independent)
+    'font': Path('/home/user/work/ios-linux-lab/runtime-memory-20261031T033747Z-cda818/input/addons/font'),
+    'coreglyphs': LABR / 'runtime-resource-inputs/coreglyphs-23F77-20261031T013529Z-b3daf9',
+    'extra-fonts': LABR / 'runtime-resource-inputs/extra-fonts-23F77-20261031T063543Z-6e2388',
+    'icu': LABR / 'runtime-resource-inputs/icu-23F77-20261101T010210Z-be6e1e',
+    'textinputui': LABR / 'runtime-resource-inputs/textinputui-23F77-20261101T092418Z-a65ab8',
+    'additions': Path(recipe_lab['additions']['path']),
+    'additions-glass': Path(recipe_lab['additions_glass']['path']),
+    'additions-car': Path(recipe_lab['additions_car']['path']),
+}
+for name, root in INPUTS.items():
+    layout_of(root, name)
+layout_of(Path(recipe_lab['additions_xct']['path']), 'additions-xct', xcode_ok=True)
+# the composed runtime: its manifest (minus the two simruntime bundle plists, which are not in the runtime layer and not
+# read at run time) + the lab receipt as a template; frostline_derive writes this machine's receipt
+lines = (COMBINED / 'manifest.jsonl').read_text().splitlines()
+head_l, entries, trailer = json.loads(lines[0]), [json.loads(x) for x in lines[1:-1]], json.loads(lines[-1])
+DROP = {'Contents/Info.plist', 'Contents/Resources/profile.plist'}
+rows = []
+for e in entries:
+    if e['path'] in DROP:
+        continue
+    if e['type'] == 'file':
+        cands = inv.get(e['sha256'])
+        assert cands, e['path']
+        tail = e['path'].split('RuntimeRoot/', 1)[-1]
+        best = [c for c in cands if c == tail] or cands
+        e = dict(e, src='layer:' + best[0])
+    rows.append(e)
+put('derive/runtime/layout.json', text=json.dumps({'name': 'runtime', 'header': head_l, 'trailer': trailer, 'entries': rows,
+                                                   'dropped': sorted(DROP)}, separators=(',', ':')) + '\n')
+put('derive/runtime/receipt.template.json', text=(COMBINED / 'receipt.json').read_text())
+print('derive runtime', len(rows), 'entries (dropped', len(DROP), ')')
+
+# 7. install units, docs placeholder dir
+put('install/systemd/frostline-gc.service', text='[Unit]\nDescription=Frostline: remove launch prefixes and runs older than 7 days\n\n'
+    '[Service]\nType=oneshot\nUser=frostline\nExecStart=/bin/sh -c \'S=$(cat /etc/frostline/state); '
+    'find "$S" -maxdepth 1 -name "dn-*" -mtime +1 -exec rm -rf {} +; find "$S/runs" "$S/demoapp-launch/r" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} +\'\n')
+put('install/systemd/frostline-gc.timer', text='[Unit]\nDescription=Frostline daily state cleanup\n\n[Timer]\nOnCalendar=daily\nPersistent=true\n\n'
+    '[Install]\nWantedBy=timers.target\n')
+
+# 8. kit recipe: placeholders for the per-machine parts
+derived_pin = {}
+for name in list(INPUTS) + ['additions-xct']:
+    derived_pin[name] = json.loads((STAGE / 'derive' / name / 'layout.json').read_text())['receipt_sha256']
+kit = {
+    'kind': 'frostline-canon3-recipe', 'version': VERSION, 'lab': 'installed kit (built on the main lab)',
+    'core': {'name': 'frostline-canon3', 'path': '${STATE}/core/core.json', 'sha256': None,
+             'artifacts': {k: v['sha256'] for k, v in core['build']['artifacts'].items()}},
+    'runner': {'path': '${HOME}/stack/runner/run.py', 'sha256': sha(STAGE / 'stack/runner/run.py')},
+    'xct_runner': {'path': '${HOME}/stack/runner/xct-run.py', 'sha256': sha(STAGE / 'stack/runner/xct-run.py')},
+    'rnskia_include': dict(recipe_lab['rnskia_include'], path='${HOME}/stack/rnskia/cpp/skia'),
+    'runtime_base': {k: recipe_lab['runtime_base'][k] for k in ('label', 'runtime_version', 'runtime_build', 'entries', 'files',
+                     'symlinks', 'directories', 'bytes', 'manifest_sha256', 'inventory_sha256')},
+    'dns_sd_serve': {'path': '${HOME}/frostline/runtime/arm-dnssd/serve.py', 'sha256': sha(STAGE / 'frostline/runtime/arm-dnssd/serve.py')},
+    'additions': {'path': '${STATE}/derived/additions', 'receipt_sha256': derived_pin['additions']},
+    'additions_glass': {'path': '${STATE}/derived/additions-glass', 'receipt_sha256': derived_pin['additions-glass']},
+    'additions_car': {'path': '${STATE}/derived/additions-car', 'receipt_sha256': derived_pin['additions-car']},
+    'additions_xct': {'path': '${STATE}/derived/additions-xct', 'receipt_sha256': derived_pin['additions-xct']},
+    'derived': derived_pin,
+    'dns_upstream': json.loads((V10 / 'arm-dnssd/inputs.json').read_text())['upstream'],
+    'provider_head': head, 'metro_bundle_sha256': recipe_lab.get('metro_bundle_sha256'),
+}
+for k in ('additions', 'additions_glass', 'additions_car', 'additions_xct'):
+    assert kit[k]['receipt_sha256'] == recipe_lab[k]['receipt_sha256'], k   # derived trees reproduce the lab receipts
+files = {}
+for p in sorted(STAGE.rglob('*')):
+    if p.is_file():
+        files[str(p.relative_to(STAGE))] = sha(p)
+content = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+kit['kit'] = {'recipe_content_sha256': content, 'files': len(files)}
+put('stack/core.json', text=json.dumps(kit, indent=1, sort_keys=True) + '\n')
+put('stack/KIT-FILES.json', text=json.dumps({'version': VERSION, 'content_sha256': content, 'files': files}, indent=0, sort_keys=True) + '\n')
+# 9. hygiene: modes, no byte code
+for p in STAGE.rglob('__pycache__'):
+    shutil.rmtree(p)
+for p in STAGE.rglob('*'):
+    m = p.lstat().st_mode
+    if stat.S_ISDIR(m):
+        os.chmod(p, 0o755)
+    elif stat.S_ISREG(m):
+        os.chmod(p, 0o755 if m & 0o111 else 0o644)
+print('kit staged', STAGE, len(files), 'files, content', content[:12])

@@ -1,0 +1,227 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 20:29:55 +0000
+Subject: [PATCH 104/110] D107: kqueue udata registration survives recreate
+
+What: A udata-specific registration survives a cancel/recreate on the same ident (workloop shim + libkqueue copyin).
+
+Why: A MACH_RECV source created while the cancelled one still existed got ENOTSUP and never fired (ports stop draining).
+
+Evidence: lab 3 v33 kqm33 25-28/40 -> 0/140
+Origin: lab 3 v33 0221
+Canon3-Id: D107
+Applied: applied with git apply
+---
+ src/external/libkqueue/src/common/kevent.c    | 117 ++++++++++++++++++
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  |  56 +++++++++
+ 2 files changed, 173 insertions(+)
+
+diff --git a/src/external/libkqueue/src/common/kevent.c b/src/external/libkqueue/src/common/kevent.c
+index f7235bd..cd50dc3 100644
+--- a/src/external/libkqueue/src/common/kevent.c
++++ b/src/external/libkqueue/src/common/kevent.c
+@@ -115,6 +115,95 @@ kevent_dump(const struct kevent64_s *kev)
+     return ((const char *) &buf[0]);
+ }
+ 
++/*
++ * lab 3 0221: EV_UDATA_SPECIFIC.
++ *
++ * XNU keys a udata-specific knote by (ident, filter, udata), so a client may add a new registration for an ident before
++ * the old one is gone. libdispatch does exactly that whenever a source is cancelled and another source is created for the
++ * same port or descriptor: the cancel is asynchronous, so the new source's EV_ADD|EV_ENABLE often reaches the kernel
++ * before the old source's EV_DELETE. This backend keys a knote by (ident, filter) only. The new EV_ADD|EV_ENABLE used to
++ * take the enable branch on the old knote (keeping the old udata, so events went to the cancelled source), and the old
++ * EV_DELETE (or an EV_DISABLE after its last delivery) then removed or disabled the knote the new source relied on.
++ * This is the plain-kqueue path (a source whose queue has no workloop, e.g. a global queue); the workloop shim
++ * (kevent_qos.c wl_native_change) has the same rule for its own records, see "lab 3 0221" there.
++ *
++ * Now a udata-specific EV_ADD with a different udata supersedes the existing knote: the old knote is deleted and a new
++ * one is created from the request, so the new registration gets the creation path's level-triggered state (a Mach port
++ * with queued messages reports them at once). The old udata is remembered in a small table keyed by kqueue, and that
++ * registration's later changes (EV_DELETE, EV_ENABLE, EV_DISABLE) succeed without touching the live knote; EV_DELETE
++ * forgets it. Difference from XNU: while both registrations exist, only the newest receives events (this backend holds
++ * one knote per ident). If the table overflows the oldest entry is reused and that registration's later changes act on
++ * the knote as before.
++ */
++/* File-local (no struct change: every libkqueue unit includes private.h). Entries are keyed by the kqueue too. */
++#define KQ_UDATA_GHOSTS 128
++static struct kq_udata_ghost {
++    const struct kqueue *kq;
++    uint64_t ident, udata;
++    int16_t  filter;
++    int16_t  used;
++} kq_ghosts[KQ_UDATA_GHOSTS];
++static unsigned kq_ghost_next;
++static pthread_mutex_t kq_ghost_mtx = PTHREAD_MUTEX_INITIALIZER;
++
++/* Call with kq_ghost_mtx held. */
++static struct kq_udata_ghost *
++udata_ghost_find(const struct kqueue *kq, const struct kevent64_s *src)
++{
++    for (int i = 0; i < KQ_UDATA_GHOSTS; i++) {
++        struct kq_udata_ghost *g = &kq_ghosts[i];
++        if (g->used && g->kq == kq && g->filter == src->filter && g->ident == src->ident && g->udata == src->udata)
++            return g;
++    }
++    return NULL;
++}
++
++extern ssize_t write(int, const void *, size_t);
++
++static void
++udata_ghost_report(const char *what, int filter, unsigned long long ident)
++{
++    static int reported;
++    char buf[160], num[24];
++    int len = 0, k;
++    const char *parts[] = { "libkqueue: udata-specific registration ", what, " filter=", NULL, " ident=", NULL, " (lab 3 0221)\n" };
++    long long vals[2] = { filter, (long long)ident }, *v = vals;
++
++    if (reported >= 32)
++        return;
++    reported++;
++    for (unsigned i = 0; i < sizeof(parts) / sizeof(parts[0]); i++) {
++        if (parts[i] == NULL) {
++            long long x = *v++; unsigned long long u = x < 0 ? -(unsigned long long)x : (unsigned long long)x;
++            k = 0;
++            do { num[k++] = (char)('0' + u % 10); u /= 10; } while (u && k < 22);
++            if (x < 0) num[k++] = '-';
++            while (k > 0 && len < (int)sizeof(buf)) buf[len++] = num[--k];
++        } else {
++            for (const char *t = parts[i]; *t && len < (int)sizeof(buf); t++) buf[len++] = *t;
++        }
++    }
++    (void)write(2, buf, (size_t)len);
++}
++
++/* Call with kq_ghost_mtx held. */
++static void
++udata_ghost_add(const struct kqueue *kq, const struct knote *kn)
++{
++    struct kq_udata_ghost *slot = NULL;
++    for (int i = 0; i < KQ_UDATA_GHOSTS; i++)
++        if (!kq_ghosts[i].used) { slot = &kq_ghosts[i]; break; }
++    if (slot == NULL) {
++        slot = &kq_ghosts[kq_ghost_next++ % KQ_UDATA_GHOSTS];
++        udata_ghost_report("table full, oldest reused", slot->filter, slot->ident);
++    }
++    slot->kq = kq;
++    slot->ident = kn->kev.ident;
++    slot->udata = kn->kev.udata;
++    slot->filter = kn->kev.filter;
++    slot->used = 1;
++}
++
+ int
+ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+ {
+@@ -129,6 +218,34 @@ kevent_copyin_one(struct kqueue *kq, const struct kevent64_s *src)
+ 
+     kn = knote_lookup(filt, src->ident);
+     dbg_printf("knote_lookup: ident %d == %p", (int)src->ident, kn);
++
++    /* lab 3 0221: see udata_ghost_find above */
++    if (src->flags & EV_UDATA_SPECIFIC) {
++        int absorbed = 0, supersede = 0;
++        pthread_mutex_lock(&kq_ghost_mtx);
++        struct kq_udata_ghost *g = udata_ghost_find(kq, src);
++        if (g != NULL && !(src->flags & EV_ADD)) {
++            if (src->flags & EV_DELETE)
++                g->used = 0;
++            absorbed = 1;
++        } else {
++            if (g != NULL)
++                g->used = 0;    /* added again: it becomes the live registration below */
++            if (kn != NULL && kn->kev.udata != src->udata && (src->flags & EV_ADD) && !(src->flags & EV_DELETE)) {
++                udata_ghost_add(kq, kn);
++                supersede = 1;
++            }
++        }
++        pthread_mutex_unlock(&kq_ghost_mtx);
++        if (absorbed)
++            return (0);
++        if (supersede) {
++            udata_ghost_report("superseded", src->filter, src->ident);
++            knote_delete(filt, kn);
++            kn = NULL;
++        }
++    }
++
+     if (kn == NULL) {
+         if (src->flags & EV_ADD) {
+             if ((kn = knote_new()) == NULL) {
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index bda5b0e..20787ca 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1055,6 +1055,33 @@ static int wl_native_delete_after_enoent(struct wl_record *w,int slot,const stru
+     (void)n;
+     return removed?0:ENOENT;
+ }
++/* lab 3 0221: udata-specific Mach-port registrations on a workloop.
++ * XNU keys an EV_UDATA_SPECIFIC knote by (ident, filter, udata). libdispatch cancels a source asynchronously, so when an app
++ * cancels a MACH_RECV source and creates another for the same port, the new source's EV_ADD often arrives while the old
++ * registration still exists; the old EV_DELETE follows. This shim keeps one record (and one backend knote) per
++ * (ident, filter) and refused the new EV_ADD with ENOTSUP, which libdispatch does not report: the new source never fired
++ * and its port filled up (MEASURED lab 3 v33 kqm33 + kqtrace on core-l33i-diag: "wl ... flags=385 ... slot_udata=<old>
++ * result=45", then the old "flags=186" delete; 25-28 of 40 cancel/recreate trials lost every later message).
++ * Now that EV_ADD supersedes the old registration: the old backend knote is deleted and its record dropped exactly as an
++ * EV_DELETE would, and the request is added as a fresh registration. The old (workloop, port, udata) is remembered, so its
++ * own later EV_DELETE/EV_ENABLE/EV_DISABLE succeed without touching the new registration (EV_DELETE forgets it). Difference
++ * from XNU: while both exist only the newest receives events. Call with wl_lock held. */
++#define WL_UDATA_GHOSTS 128
++static struct wl_udata_ghost {int used;uint64_t id,ident,udata;} wl_udata_ghosts[WL_UDATA_GHOSTS];
++static unsigned wl_udata_ghost_next;
++static uint64_t wl_udata_superseded,wl_udata_absorbed;
++static struct wl_udata_ghost *wl_udata_ghost_find(uint64_t id,uint64_t ident,uint64_t udata) {
++    for(int i=0;i<WL_UDATA_GHOSTS;i++)
++        if(wl_udata_ghosts[i].used && wl_udata_ghosts[i].id==id && wl_udata_ghosts[i].ident==ident && wl_udata_ghosts[i].udata==udata)
++            return &wl_udata_ghosts[i];
++    return NULL;
++}
++static void wl_udata_ghost_add(uint64_t id,uint64_t ident,uint64_t udata) {
++    struct wl_udata_ghost *g=NULL;
++    for(int i=0;i<WL_UDATA_GHOSTS && !g;i++)if(!wl_udata_ghosts[i].used)g=&wl_udata_ghosts[i];
++    if(!g)g=&wl_udata_ghosts[wl_udata_ghost_next++%WL_UDATA_GHOSTS];
++    *g=(struct wl_udata_ghost){.used=1,.id=id,.ident=ident,.udata=udata};
++}
+ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+     const unsigned allowed=EV_ADD|EV_DELETE|EV_ENABLE|EV_DISABLE|EV_RECEIPT|
+         EV_DISPATCH|EV_UDATA_SPECIFIC|EV_VANISHED|EV_CLEAR|EV_ONESHOT;
+@@ -1129,6 +1156,35 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+         if(empty<0)empty=slot;
+         slot=-1;
+     }
++    /* lab 3 0221: see wl_udata_ghost_find above */
++    if(e->filter==EVFILT_MACHPORT && (e->flags&EV_UDATA_SPECIFIC)) {
++        struct wl_udata_ghost *g=wl_udata_ghost_find(id,e->ident,e->udata);
++        if(g && !(e->flags&EV_ADD)) {
++            if(e->flags&EV_DELETE)g->used=0;
++            uint64_t n=++wl_udata_absorbed;
++            if(getenv("DARLING_TRACE_KEVENT") && (n<=8 || !(n&(n-1))))
++                __simple_fprintf(2,"darling: udata-specific-superseded-change-absorbed id=%llx ident=%llx flags=%x n=%llu (lab 3 0221)\n",
++                    (unsigned long long)id,(unsigned long long)e->ident,e->flags,(unsigned long long)n);
++            return 0;
++        }
++        if(g)g->used=0;   /* added again: it becomes the live registration below */
++        if(slot>=0 && w->native_notes[slot].udata!=e->udata && (e->flags&EV_ADD) && !(e->flags&EV_DELETE) && w->native_created) {
++            struct kevent64_s del={.ident=e->ident,.filter=EVFILT_MACHPORT,.flags=EV_DELETE,.udata=w->native_notes[slot].udata},out;
++            struct timespec zero={0,0};
++            long dr=sys_kevent64(w->native_kq,&del,1,&out,1,KEVENT_FLAG_ERROR_EVENTS|KEVENT_FLAG_IMMEDIATE,&zero);
++            uint64_t n=++wl_udata_superseded;
++            if(getenv("DARLING_TRACE_KEVENT") && (n<=8 || !(n&(n-1))))
++                __simple_fprintf(2,"darling: udata-specific-mach-port-superseded id=%llx ident=%llx old-udata=%llx new-udata=%llx delete=%ld/%lld n=%llu (lab 3 0221)\n",
++                    (unsigned long long)id,(unsigned long long)e->ident,(unsigned long long)w->native_notes[slot].udata,
++                    (unsigned long long)e->udata,dr,(long long)(dr==1?out.data:0),(unsigned long long)n);
++            wl_udata_ghost_add(id,e->ident,w->native_notes[slot].udata);
++            w->native_notes[slot]=(struct wl_native_note){0};
++            /* A parked delivery may hold a capture of the removed registration (as after an EV_DELETE). */
++            wl_notify_superseded(w);
++            if(empty<0 || empty>slot)empty=slot;
++            slot=-1;
++        }
++    }
+     if(slot>=0 && w->native_notes[slot].udata!=e->udata) {
+         if(is_fd) {
+             /* The pinned backend keys knotes by ident alone, so a second

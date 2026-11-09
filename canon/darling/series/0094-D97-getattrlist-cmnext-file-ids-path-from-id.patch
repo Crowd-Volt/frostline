@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 09:51:40 +0000
+Subject: [PATCH 094/110] D97: getattrlist cmnext file ids path from id
+
+What: getattrlist packs the common-extended group (FSOPT_ATTR_CMN_EXTENDED: LINKID, REALDEVID, REALFSID, CLONEID, EXT_FLAGS, PRIVATESIZE, NOFIRMLINKPATH, RECURSIVE_GENCOUNT) after the file group; volumes report VOL_CAP_FMT_PATH_FROM_ID; CMNEXT LINKID/CLONEID ids are noted for fsgetpath.
+
+Why: CoreServicesInternal fills an FSNode file id only with PATH_FROM_ID; without it every FSNode was nil, LaunchServices never parsed a Mach-O, every bundle got platform 0 and nothing bound to its extension point (lab 2 pf3/pf7/fs9).
+
+Evidence: lab 2 REPORT turns 1-8 (a private note)
+Origin: lab 2 canon-port C30
+Canon3-Id: D97
+Applied: applied with git apply
+---
+ .../bsd/helper/xattr/getattrlist_generic.c    | 53 ++++++++++++++++---
+ 1 file changed, 45 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+index 0bae412..98b680d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/getattrlist_generic.c
+@@ -145,7 +145,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 		return rv;
+ #if HAS_PATH
+ 	/* lab 2 L2-LS-0021: a reported file id can be turned back into this path by fsgetpath (CoreServices nodes) */
+-	if (alist->commonattr & (0x20u | 0x40u | 0x2000000u)) {
++	if ((alist->commonattr & (0x20u | 0x40u | 0x2000000u)) || ((options & 0x20) && (alist->forkattr & (0x10u | 0x100u)))) {   /* + C30: CMNEXT LINKID/CLONEID */
+ 		struct vchroot_unexpand_args fid; strcpy(fid.path, vc.path);
+ 		if (vchroot_unexpand(&fid) >= 0) darling_fileid_note((unsigned long)st.st_dev, (unsigned long long)st.st_ino, fid.path);
+ 	}
+@@ -183,7 +183,15 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			0x200u | 0x100u | 0x80u | 0x40u | 0x20u | 0x10u | 0x8u | 0x4u | 0x2u | 0x1u;
+ 		if (req_vol && !(req_vol & 0x80000000u))
+ 			return -EINVAL;
+-		if (legacy && ((req_cmn & ~sup_cmn) || (req_vol & ~sup_vol) || req_fork || (req_file & ~sup_file)))
++		/* lab 2 C30: XNU's common-extended group (FSOPT_ATTR_CMN_EXTENDED: forkattr holds ATTR_CMNEXT_*), packed after the
++		 * file group. CoreFoundation's file-identity properties come from it: its core property request on every node is
++		 * getattrlist(common=0xD61F9E0D, fork=0x350 = LINKID|REALDEVID|CLONEID|EXT_FLAGS, options=EXTENDED|REPORT_FULLSIZE|
++		 * NOFOLLOW). Without LINKID, NSURL's _NSURLFileIDKey was nil for every path (MEASURED lab 2 pf3), so LaunchServices'
++		 * [FSNode initWithURL:flags:1] (checkResourceIsReachable = getFileIdentifier) failed -10813 for every executable,
++		 * its Mach-O parser never ran, and every bundle record was registered with platform 0 (extension points: 7). */
++		const uint32_t sup_ext = extended ? (0x8u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u | 0x200u | 0x400u) : 0;
++		const uint32_t got_ext = req_fork & sup_ext;
++		if (legacy && ((req_cmn & ~sup_cmn) || (req_vol & ~sup_vol) || (req_fork & ~sup_ext) || (req_file & ~sup_file)))
+ 			return -EINVAL;
+ 		const uint32_t got_vol = req_vol & sup_vol & ~0x80000000u;
+ 		const uint32_t got_cmn = req_cmn & sup_cmn, got_dir = req_dir & sup_dir, got_file = req_file & sup_file;
+@@ -199,6 +207,8 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			{0x10000, 8}, {0x20000, 32}, {0x40000, 16}, {0x80000, 4}, {0x100000, 8}, {0x200000, 4}, {0x400000, 4}, {0x800000, 8},
+ 			{0x10000000, 8}, {0x20000000, 8}, {0x40000000, 40}};
+ 		static const struct { uint32_t bit; uint8_t size; } dir_tab[] = {{0x1, 4}, {0x2, 4}, {0x4, 4}, {0x8, 8}, {0x10, 4}, {0x20, 8}};
++		static const struct { uint32_t bit; uint8_t size; } ext_tab[] = {{0x4, 8}, {0x8, 8}, {0x10, 8}, {0x20, 8}, {0x40, 4},
++			{0x80, 8}, {0x100, 8}, {0x200, 8}, {0x400, 8}, {0x800, 8}, {0x1000, 4}};
+ 		static const struct { uint32_t bit; uint8_t size; } file_tab[] = {{0x1, 4}, {0x2, 8}, {0x4, 8}, {0x8, 4}, {0x10, 4}, {0x20, 4},
+ 			{0x40, 4}, {0x80, 4}, {0x100, 8}, {0x200, 8}, {0x400, 8}, {0x800, 4}, {0x1000, 8}, {0x2000, 8}, {0x4000, 4}};
+ 		/* names and paths */
+@@ -272,7 +282,8 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 		uint32_t ret_vol = (have_vsf && vol_mnton_len) ? got_vol : 0;
+ 		uint32_t ret_cmn = got_cmn, ret_dir = got_dir, ret_file = got_file;
+ 		if (!have_parent) ret_cmn &= ~(0x80u | 0x4000000u);
+-		if (got_cmn & 0x8000000) {  /* FULLPATH */
++		uint32_t ret_ext = got_ext;
++		if ((got_cmn & 0x8000000) || (got_ext & 0x20)) {  /* FULLPATH, CMNEXT_NOFIRMLINKPATH (no firmlinks in the guest: the same path) */
+ #if HAS_PATH
+ 			struct vchroot_unexpand_args unexpand; strcpy(unexpand.path, vc.path);
+ 			if (vchroot_unexpand(&unexpand) >= 0) { strcpy(fullPath, unexpand.path); fullPathLength = strlen(fullPath) + 1; }
+@@ -280,9 +291,10 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			struct vchroot_fdpath_args fp2; fp2.fd = fd; fp2.path = fullPath; fp2.maxlen = sizeof(fullPath);
+ 			if (vchroot_fdpath(&fp2) >= 0) fullPathLength = strlen(fullPath) + 1;
+ #endif
+-			if (!fullPathLength) ret_cmn &= ~0x8000000u;
++			if (!fullPathLength) { ret_cmn &= ~0x8000000u; ret_ext &= ~0x20u; }
+ 		}
+-		if (!returned && !pack_inval && ((got_cmn & ~ret_cmn) || (got_vol & ~ret_vol) || (req_dir & ~ret_dir) || (req_file & ~ret_file)))
++		if (!returned && !pack_inval && ((got_cmn & ~ret_cmn) || (got_vol & ~ret_vol) || (req_dir & ~ret_dir) || (req_file & ~ret_file) ||
++				(got_ext & ~ret_ext)))
+ 			return -EINVAL;
+ 		/* layout */
+ 		__SIZE_TYPE__ fixed = 4, var = 0;
+@@ -295,8 +307,12 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			if ((req_dir & dir_tab[i].bit) && ((ret_dir & dir_tab[i].bit) || packall)) fixed += dir_tab[i].size;
+ 		for (unsigned i = 0; i < sizeof(file_tab) / sizeof(file_tab[0]); i++)
+ 			if ((req_file & file_tab[i].bit) && ((ret_file & file_tab[i].bit) || packall)) fixed += file_tab[i].size;
++		if (extended)
++			for (unsigned i = 0; i < sizeof(ext_tab) / sizeof(ext_tab[0]); i++)
++				if ((req_fork & ext_tab[i].bit) && ((ret_ext & ext_tab[i].bit) || packall)) fixed += ext_tab[i].size;
+ 		if (ret_cmn & 0x1) var += (name_len + 1 + 3) & ~(__SIZE_TYPE__)3;
+ 		if (ret_cmn & 0x8000000) var += (fullPathLength + 3) & ~(__SIZE_TYPE__)3;
++		if (ret_ext & 0x20) var += (fullPathLength + 3) & ~(__SIZE_TYPE__)3;
+ 		if (ret_vol & 0x1000) var += (vol_mnton_len + 3) & ~(__SIZE_TYPE__)3;
+ 		if (ret_vol & 0x2000) var += (vol_name_len + 3) & ~(__SIZE_TYPE__)3;
+ 		if (ret_vol & 0x8000) var += (vol_from_len + 3) & ~(__SIZE_TYPE__)3;
+@@ -312,7 +328,7 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			uint32_t bit = cmn_tab[i].bit;
+ 			if (!(req_cmn & bit) || !((ret_cmn & bit) || packall)) continue;
+ 			if (ret_cmn & bit) switch (bit) {
+-			case 0x80000000u: { uint32_t s[5] = {ret_cmn | 0x80000000u, ret_vol ? (ret_vol | 0x80000000u) : 0, ret_dir, ret_file, 0}; memcpy(next, s, 20); break; }
++			case 0x80000000u: { uint32_t s[5] = {ret_cmn | 0x80000000u, ret_vol ? (ret_vol | 0x80000000u) : 0, ret_dir, ret_file, ret_ext}; memcpy(next, s, 20); break; }
+ 			case 0x1: { struct attrreference_compat *r = (struct attrreference_compat *)next;
+ 				r->attr_dataoffset = (int32_t)(variable - next); r->attr_length = (uint32_t)(name_len + 1);
+ 				memcpy(variable, namebuf, name_len + 1); variable += (name_len + 1 + 3) & ~(__SIZE_TYPE__)3; break; }
+@@ -383,8 +399,12 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			case 0x20000: {                                                      /* CAPABILITIES: vol_capabilities_attr_t */
+ 				/* format: persistent object ids, symlinks, hard links, case sensitive + preserving, fast statfs, 2 TB files,
+ 				 * sparse files, 64-bit object ids; interfaces: attrlist, advisory + flock locks, extended attributes */
+-				uint32_t c[8] = {0x1 | 0x2 | 0x4 | 0x40 | 0x100 | 0x200 | 0x400 | 0x800 | 0x20000, 0x2 | 0x80 | 0x100 | 0x4000, 0, 0,
+-					0x1 | 0x2 | 0x4 | 0x8 | 0x40 | 0x100 | 0x200 | 0x400 | 0x800 | 0x20000, 0x1 | 0x2 | 0x80 | 0x100 | 0x4000, 0, 0};
++				/* lab 2 C30: + VOL_CAP_FMT_PATH_FROM_ID (0x4000): fsgetpath answers for every file id this process was given
++				 * (L2-LS-0021 table). CoreServicesInternal publishes a node's file id (_NSURLFileIDKey) only on volumes with
++				 * PATH_FROM_ID (parseAttributeBuffer: FileAttributes.fileID = LINKID/FILEID only when the mount's capabilities
++				 * carry it); LaunchServices' FSNode reachability check (flags 1) needs that id for every executable it parses. */
++				uint32_t c[8] = {0x1 | 0x2 | 0x4 | 0x40 | 0x100 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x20000, 0x2 | 0x80 | 0x100 | 0x4000, 0, 0,
++					0x1 | 0x2 | 0x4 | 0x8 | 0x40 | 0x100 | 0x200 | 0x400 | 0x800 | 0x4000 | 0x20000, 0x1 | 0x2 | 0x80 | 0x100 | 0x4000, 0, 0};
+ 				/* lab 2 C28: VOL_CAP_INT_RENAME_SWAP (0x40000) and VOL_CAP_INT_RENAME_EXCL (0x80000), valid and supported where
+ 				 * Linux renameat2 has RENAME_EXCHANGE and RENAME_NOREPLACE (what renameatx_np maps them to): ext2/3/4, tmpfs, xfs,
+ 				 * btrfs, f2fs. MEASURED (sv2): without them Foundation's replaceItemAt never tried the swap and failed Cocoa 512
+@@ -467,6 +487,23 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
+ 			}
+ 			next += file_tab[i].size;
+ 		}
++		if (extended) for (unsigned i = 0; i < sizeof(ext_tab) / sizeof(ext_tab[0]); i++) {
++			uint32_t bit = ext_tab[i].bit;
++			if (!(req_fork & bit) || !((ret_ext & bit) || packall)) continue;
++			if (ret_ext & bit) switch (bit) {
++			case 0x8: PUT64((uint64_t)st.st_blocks * 512); break;                  /* PRIVATESIZE: no clones, all blocks private */
++			case 0x10: PUT64(st.st_ino); break;                                     /* LINKID: XNU gives the file id unless a hard link */
++			case 0x20: { struct attrreference_compat *r = (struct attrreference_compat *)next;   /* NOFIRMLINKPATH */
++				r->attr_dataoffset = (int32_t)(variable - next); r->attr_length = (uint32_t)fullPathLength;
++				memcpy(variable, fullPath, fullPathLength); variable += (fullPathLength + 3) & ~(__SIZE_TYPE__)3; break; }
++			case 0x40: PUT32(st.st_dev); break;                                     /* REALDEVID */
++			case 0x80: { uint32_t f[2] = {(uint32_t)st.st_dev, 0}; memcpy(next, f, 8); break; }   /* REALFSID, as ATTR_CMN_FSID */
++			case 0x100: PUT64(st.st_ino); break;                                    /* CLONEID: not a clone, the file id (XNU) */
++			case 0x200: PUT64(0); break;                                            /* EXT_FLAGS */
++			case 0x400: PUT64(0); break;                                            /* RECURSIVE_GENCOUNT */
++			}
++			next += ext_tab[i].size;
++		}
+ #undef PUT32
+ #undef PUT64
+ #undef PUTTS

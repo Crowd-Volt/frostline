@@ -1,0 +1,40 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "usable": {
+  "wait_s": 30,
+  "min_colors": 30
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 22 (discovery: the world renders)",
+  "why": "look around the voxel world",
+  "steps": [
+   {
+    "screenshot": "world"
+   },
+   {
+    "swipe": [
+     320,
+     400,
+     120,
+     420,
+     500
+    ],
+    "note": "pan the camera"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "changed": "world",
+    "min_pct": 5
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

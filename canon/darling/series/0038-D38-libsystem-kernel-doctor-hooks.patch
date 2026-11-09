@@ -1,0 +1,513 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 14:53:41 +0000
+Subject: [PATCH 038/110] D38: libsystem kernel doctor hooks
+
+What: __unknown_syscall/__unknown_syscall_machdep: one stdout line and one stderr 'darling: unknown-syscall nr= n= caller=image+off frames=...' line per number at the 1st, 2nd, 4th, ... call. ioctl passthrough: 'darling: ioctl-passthru cmd= n= fd= ret= target= caller= frames=' per command at powers of two (the per-call stdout line is gone). darling:/Unimplemented/abort lines get ' mono_us=N' (CLOCK_MONOTONIC). abort_with_payload/terminate_with_payload reasons also go to stderr ('darling: abort-reason'). A native fault adds 'darling: native-fault-addr' (si_addr, pid, exe) and 'darling: native-fault-symbol' (pc, lr, each frame -> image+offset+path from the faulting process's own maps). Declarations in the private src/common/frostline_diag.h.
+
+Why: The doctor could not tell who calls an unimplemented syscall or ioctl, had no time for stdout-only lines, lost abort reasons in stdout, and could symbolize only app faults (maps snapshots covered the app only).
+
+Evidence: a private note 'Gaps: logging hooks to add' 1-3, 5, 10; canon4.7 c4.7 runs (doctor before/after)
+Origin: canon4.7 main lab (frostline doctor logging gaps 1, 2, 4 (abort reasons), 9)
+Canon3-Id: D38
+Applied: applied with git apply
+---
+ .../emulation/src/common/base.c               |  20 +-
+ .../emulation/src/common/frostline_diag.h     |  13 +
+ .../emulation/src/common/simple.c             | 238 ++++++++++++++++++
+ .../xnu_syscall/bsd/helper/ioctl/termios.c    |   2 +-
+ .../src/xnu_syscall/bsd/impl/ioctl/ioctl.c    |  45 +++-
+ .../bsd/impl/misc/abort_with_payload.c        |   5 +
+ .../machdep/impl/tpidrro_emulation.c          |  24 ++
+ 7 files changed, 343 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/base.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/base.c
+index d077d04..a30b246 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/base.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/base.c
+@@ -4,16 +4,32 @@
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/conversion/duct_errno.h>
+ #include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
++#include "frostline_diag.h" /* Frostline D38 */
++
++/* Frostline D38: one stdout line and one stderr site line per number at the 1st, 2nd, 4th, 8th, ...
++ * call (counter n=), instead of a line per call; the site line names the caller image+offset. */
++static unsigned long long unknown_counts[1024], machdep_counts[256];
++
++static void unknown_note(const char* kind, unsigned long long* counts, int limit, int nr, const char* legacy)
++{
++	unsigned long long n = (nr >= 0 && nr < limit) ? __atomic_add_fetch(&counts[nr], 1, __ATOMIC_RELAXED) : 1;
++	if (n & (n - 1))
++		return;
++	char head[96];
++	__simple_printf(legacy, nr);
++	__simple_snprintf(head, sizeof(head), "darling: %s nr=%d n=%llu", kind, nr, n);
++	__simple_diag_site(2, head);
++}
+ 
+ long __unknown_syscall(int nr, ...)
+ {
+-	__simple_printf("Unimplemented syscall (%d)\n", nr);
++	unknown_note("unknown-syscall", unknown_counts, 1024, nr, "Unimplemented syscall (%d)\n");
+ 	return -ENOSYS;
+ }
+ 
+ long __unknown_syscall_machdep(int nr, ...)
+ {
+-	__simple_printf("Unimplemented machdep trap (%d)\n", nr);
++	unknown_note("unknown-machdep-trap", machdep_counts, 256, nr, "Unimplemented machdep trap (%d)\n");
+ 	return -ENOSYS;
+ }
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
+index 063ff17..8f09456 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/frostline_diag.h
+@@ -22,4 +22,17 @@ struct wl_sync_delivery
+ };
+ #endif
+ 
++/* D38 (canon4.7 doctor hooks): monotonic stamp, image resolution and caller sites (simple.c). */
++unsigned long long __simple_mono_us(void);
++struct simple_image_hit
++{
++	unsigned long long base;
++	int found; /* 1 = file-backed image, 2 = anonymous mapping, 0 = unmapped */
++	char path[200];
++};
++int __simple_resolve_images(const unsigned long long* addrs, int n, struct simple_image_hit* out);
++int __simple_backtrace(unsigned long long* out, int max);
++const char* __simple_basename(const char* path);
++void __simple_diag_site(int fd, const char* head);
++
+ #endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+index c645c65..e271f7b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+@@ -11,6 +11,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
+ 
+ #include <darlingserver/rpc.h>
++#include "frostline_diag.h" /* Frostline D38 */
+ 
+ extern char* memchr(char* buf, int c, __SIZE_TYPE__ n);
+ 
+@@ -367,6 +368,239 @@ int __simple_vsprintf(char* buf, const char* format, va_list vl)
+ 	return __simple_vsnprintf(buf, SIZE_MAX, format, vl);
+ }
+ 
++/* Frostline D38: lines the doctor reads ("darling: ...", the unimplemented-call and abort lines) get a
++ * CLOCK_MONOTONIC stamp " mono_us=N" before their newline. The run's monitor records the matching
++ * wall/monotonic pair, so stdout-only lines get a time too. One clock_gettime per such line; these
++ * lines are already rate-limited at their sites. */
++__attribute__ ((visibility ("default")))
++unsigned long long __simple_mono_us(void)
++{
++	struct { long tv_sec; long tv_nsec; } ts = { 0, 0 };
++	LINUX_SYSCALL(__NR_clock_gettime, 1, &ts);
++	return (unsigned long long) ts.tv_sec * 1000000ull + (unsigned long long) ts.tv_nsec / 1000ull;
++}
++
++static int simple_prefix(const char* s, const char* p)
++{
++	while (*p)
++		if (*s++ != *p++)
++			return 0;
++	return 1;
++}
++
++static void simple_stamp(char* buffer, size_t cap)
++{
++	int len = __simple_strlen(buffer);
++	if (len < 2 || buffer[len - 1] != '\n' || (size_t) len + 34 > cap)
++		return;
++	if (!simple_prefix(buffer, "darling: ") && !simple_prefix(buffer, "Unimplemented ") &&
++		!simple_prefix(buffer, "abort_with_payload") && !simple_prefix(buffer, "terminate_with_payload"))
++		return;
++	__simple_snprintf(buffer + len - 1, cap - (len - 1), " mono_us=%llu\n", __simple_mono_us());
++}
++
++__attribute__ ((visibility ("default")))
++const char* __simple_basename(const char* path)
++{
++	const char* b = path;
++	for (const char* p = path; *p; p++)
++		if (*p == '/')
++			b = p + 1;
++	return b;
++}
++
++struct simple_maps_iter { int fd; int len; int pos; char buf[4096]; };
++
++static int simple_maps_next(struct simple_maps_iter* it, char* line, int max)
++{
++	int n = 0;
++	for (;;)
++	{
++		if (it->pos >= it->len)
++		{
++			long r = LINUX_SYSCALL(__NR_read, it->fd, it->buf, sizeof(it->buf));
++			if (r <= 0)
++			{
++				line[n] = 0;
++				return n > 0;
++			}
++			it->len = (int) r;
++			it->pos = 0;
++		}
++		char c = it->buf[it->pos++];
++		if (c == '\n')
++		{
++			line[n] = 0;
++			return 1;
++		}
++		if (n < max - 1)
++			line[n++] = c;
++	}
++}
++
++static int simple_maps_open(struct simple_maps_iter* it)
++{
++	it->len = it->pos = 0;
++	it->fd = (int) LINUX_SYSCALL(__NR_openat, -100, "/proc/self/maps", 0x80000 /* O_RDONLY|O_CLOEXEC */, 0);
++	return it->fd >= 0;
++}
++
++static const char* simple_maps_parse(const char* l, unsigned long long* start, unsigned long long* end)
++{
++	const char* p;
++	*start = __simple_atoi16(l, &p);
++	if (*p != '-')
++		return NULL;
++	*end = __simple_atoi16(p + 1, &p);
++	while (*p && *p != '/' && *p != '[')
++		p++;
++	return p;
++}
++
++/* Two passes over /proc/self/maps: which mapping holds each address, then each image's lowest mapping
++ * (its base, the rule the doctor and lab 3's symbolize.py use). Only called on rate-limited log points
++ * and once per process at a native fault. */
++__attribute__ ((visibility ("default")))
++int __simple_resolve_images(const unsigned long long* addrs, int n, struct simple_image_hit* out)
++{
++	struct simple_maps_iter it;
++	char line[512];
++	for (int i = 0; i < n; i++)
++	{
++		out[i].found = 0;
++		out[i].base = 0;
++		out[i].path[0] = 0;
++	}
++	if (!simple_maps_open(&it))
++		return -1;
++	while (simple_maps_next(&it, line, sizeof(line)))
++	{
++		unsigned long long s, e;
++		const char* path = simple_maps_parse(line, &s, &e);
++		if (!path)
++			continue;
++		for (int i = 0; i < n; i++)
++		{
++			if (out[i].found || addrs[i] < s || addrs[i] >= e)
++				continue;
++			if (*path == '/')
++			{
++				/* keep the tail of a long path: the basename is what names the image */
++				int len = __simple_strlen(path), cap = (int) sizeof(out[i].path) - 1;
++				const char* from = len > cap ? path + (len - cap) : path;
++				int k = 0;
++				while (from[k] && k < cap)
++				{
++					out[i].path[k] = from[k];
++					k++;
++				}
++				out[i].path[k] = 0;
++				out[i].found = 1;
++				out[i].base = s;
++			}
++			else
++			{
++				out[i].found = 2;
++				out[i].base = s;
++				out[i].path[0] = '-';
++				out[i].path[1] = 0;
++			}
++		}
++	}
++	LINUX_SYSCALL(__NR_close, it.fd);
++	if (!simple_maps_open(&it))
++		return 0;
++	while (simple_maps_next(&it, line, sizeof(line)))
++	{
++		unsigned long long s, e;
++		const char* path = simple_maps_parse(line, &s, &e);
++		if (!path || *path != '/')
++			continue;
++		for (int i = 0; i < n; i++)
++		{
++			if (out[i].found != 1 || s >= out[i].base)
++				continue;
++			int len = __simple_strlen(path), plen = __simple_strlen(out[i].path);
++			const char* a = len > plen ? path + (len - plen) : path;
++			const char* b = out[i].path;
++			while (*a && *a == *b)
++			{
++				a++;
++				b++;
++			}
++			if (*a == *b)
++				out[i].base = s;
++		}
++	}
++	LINUX_SYSCALL(__NR_close, it.fd);
++	return 0;
++}
++
++static int simple_read_self(unsigned long long address, void* out, unsigned long len)
++{
++	struct { void* base; unsigned long len; } local = { out, len }, remote = { (void*) address, len };
++	long pid = LINUX_SYSCALL(__NR_getpid);
++	return LINUX_SYSCALL(__NR_process_vm_readv, pid, &local, 1, &remote, 1, 0) == (long) len;
++}
++
++__attribute__ ((visibility ("default")))
++int __simple_backtrace(unsigned long long* out, int max)
++{
++	unsigned long long fp = (unsigned long long) __builtin_frame_address(0);
++	int n = 0;
++	while (fp && !(fp & 15) && n < max)
++	{
++		unsigned long long pair[2];
++		if (!simple_read_self(fp, pair, sizeof(pair)))
++			break;
++		out[n++] = pair[1];
++		if (pair[0] <= fp)
++			break;
++		fp = pair[0];
++	}
++	return n;
++}
++
++/* One line: HEAD caller=<first image outside libsystem_kernel>+off frames=img+off,... */
++__attribute__ ((visibility ("default")))
++void __simple_diag_site(int fd, const char* head)
++{
++	unsigned long long lr[8];
++	struct simple_image_hit hits[8];
++	char line[512];
++	int n = __simple_backtrace(lr, 8), o, caller = -1;
++	__simple_resolve_images(lr, n, hits);
++	__simple_snprintf(line, sizeof(line), "%s", head);
++	o = __simple_strlen(line);
++	for (int i = 1; i < n; i++)
++	{
++		const char* b = __simple_basename(hits[i].path);
++		if (hits[i].found == 1 && !simple_prefix(b, "libsystem_kernel.dylib"))
++		{
++			caller = i;
++			break;
++		}
++	}
++	if (caller >= 0)
++		__simple_snprintf(line + o, sizeof(line) - o, " caller=%s+0x%llx", __simple_basename(hits[caller].path),
++			lr[caller] - hits[caller].base);
++	else
++		__simple_snprintf(line + o, sizeof(line) - o, " caller=?");
++	o = __simple_strlen(line);
++	__simple_snprintf(line + o, sizeof(line) - o, " frames=");
++	o = __simple_strlen(line);
++	for (int i = 1; i < n && o < 440; i++)
++	{
++		if (hits[i].found == 1)
++			__simple_snprintf(line + o, sizeof(line) - o, "%s%s+0x%llx", i > 1 ? "," : "",
++				__simple_basename(hits[i].path), lr[i] - hits[i].base);
++		else
++			__simple_snprintf(line + o, sizeof(line) - o, "%s0x%llx", i > 1 ? "," : "", lr[i]);
++		o = __simple_strlen(line);
++	}
++	__simple_fprintf(fd, "%s\n", line);
++}
++
+ __attribute__ ((visibility ("default")))
+ void __simple_printf(const char* format, ...)
+ {
+@@ -376,6 +610,7 @@ void __simple_printf(const char* format, ...)
+ 	va_start(vl, format);
+ 	__simple_vsnprintf(buffer, sizeof(buffer), format, vl);
+ 	va_end(vl);
++	simple_stamp(buffer, sizeof(buffer));
+ 
+ 	LINUX_SYSCALL3(__NR_write, 1, buffer, __simple_strlen(buffer));
+ }
+@@ -398,6 +633,7 @@ void __simple_fprintf(int fd, const char* format, ...)
+ 	va_start(vl, format);
+ 	__simple_vsnprintf(buffer, sizeof(buffer), format, vl);
+ 	va_end(vl);
++	simple_stamp(buffer, sizeof(buffer));
+ 
+ 	LINUX_SYSCALL3(__NR_write, fd, buffer, __simple_strlen(buffer));
+ }
+@@ -407,6 +643,7 @@ void __simple_vprintf(const char* format, va_list args)
+ {
+ 	char buffer[512];
+ 	__simple_vsnprintf(buffer, sizeof(buffer), format, args);
++	simple_stamp(buffer, sizeof(buffer));
+ 	LINUX_SYSCALL3(__NR_write, 1, buffer, __simple_strlen(buffer));
+ }
+ 
+@@ -423,6 +660,7 @@ void __simple_vfprintf(int fd, const char* format, va_list args)
+ {
+ 	char buffer[512];
+ 	__simple_vsnprintf(buffer, sizeof(buffer), format, args);
++	simple_stamp(buffer, sizeof(buffer));
+ 	LINUX_SYSCALL3(__NR_write, fd, buffer, __simple_strlen(buffer));
+ }
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/termios.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/termios.c
+index 5a39fdf..7dbfaf5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/termios.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/ioctl/termios.c
+@@ -333,7 +333,7 @@ int handle_termios(int fd, unsigned int cmd, void* arg, int* retval)
+ 		}
+ 		default:
+ 		{
+-			__simple_printf("Passing thru unhandled ioctl 0x%x on fd %d\n", cmd, fd);
++			/* Frostline D38: reported once per command (counted) by sys_ioctl's passthrough. */
+ 			return IOCTL_PASS;
+ 		}
+ 	}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c
+index cbfba07..2d2c7e5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/ioctl/ioctl.c
+@@ -13,6 +13,45 @@
+ #define IOCTL_STEP(x) { int state, retval; state = (x); \
+ 	if (state == IOCTL_HANDLED) return retval; }
+ 
++#include <darling/emulation/common/simple.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include "../../../../common/frostline_diag.h"
++
++/* Frostline D38: unhandled ioctls passed to Linux, once per command at the 1st, 2nd, 4th, ... call, with
++ * the Linux result, what the descriptor is and the caller image+offset (was a stdout line per call). */
++#define IOCTL_NOTE_SLOTS 64
++static struct { int cmd; unsigned long long n; } ioctl_notes[IOCTL_NOTE_SLOTS];
++
++static void ioctl_passthru_note(int fd, int cmd, long ret)
++{
++	unsigned long long n = 1;
++	for (int i = 0; i < IOCTL_NOTE_SLOTS; i++)
++	{
++		int cur = __atomic_load_n(&ioctl_notes[i].cmd, __ATOMIC_ACQUIRE);
++		if (cur == 0)
++		{
++			int zero = 0;
++			if (!__atomic_compare_exchange_n(&ioctl_notes[i].cmd, &zero, cmd, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) && zero != cmd)
++				continue;
++			cur = cmd;
++		}
++		if (cur == cmd)
++		{
++			n = __atomic_add_fetch(&ioctl_notes[i].n, 1, __ATOMIC_RELAXED);
++			break;
++		}
++	}
++	if (n & (n - 1))
++		return;
++	char path[40], target[96], head[256];
++	__simple_snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
++	long r = LINUX_SYSCALL(__NR_readlinkat, -100, path, target, sizeof(target) - 1);
++	target[r > 0 ? r : 0] = 0;
++	__simple_snprintf(head, sizeof(head), "darling: ioctl-passthru cmd=0x%x n=%llu fd=%d ret=%ld target=%s",
++		cmd, n, fd, ret, r > 0 ? target : "-");
++	__simple_diag_site(2, head);
++}
++
+ // Emulated ioctl implementation
+ long sys_ioctl(int fd, int cmd, void* arg)
+ {
+@@ -21,5 +60,9 @@ long sys_ioctl(int fd, int cmd, void* arg)
+ 	IOCTL_STEP(handle_termios(fd, cmd, arg, &retval));
+ 	
+ run_ioctl:
+-	return __real_ioctl(fd, cmd, arg);
++	{
++		long ret = __real_ioctl(fd, cmd, arg);
++		ioctl_passthru_note(fd, cmd, ret);
++		return ret;
++	}
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/abort_with_payload.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/abort_with_payload.c
+index cb74c57..5237ea0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/abort_with_payload.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/abort_with_payload.c
+@@ -10,6 +10,9 @@ long sys_abort_with_payload(unsigned int reason_namespace, unsigned long long re
+ {
+ 	__simple_printf("abort_with_payload: reason: %s; code: %lu\n",
+ 	                reason_string ? reason_string : "(null)", reason_code);
++	/* Frostline D38: the same reason on stderr, next to the fault lines, with its namespace. */
++	__simple_fprintf(2, "darling: abort-reason kind=abort_with_payload ns=%u code=0x%llx flags=0x%llx reason=%s\n",
++	                reason_namespace, reason_code, reason_flags, reason_string ? reason_string : "(null)");
+ 	// First raise SIGABRT for the current thread so a coredump / signal
+ 	// handler can run. Then ensure the process actually terminates — caller
+ 	// (dyld's abort_with_payload_wrapper) treats this as __noreturn__ and
+@@ -25,6 +28,8 @@ long sys_terminate_with_payload(int pid, unsigned int reason_namespace, unsigned
+ {
+ 	__simple_printf("terminate_with_payload: pid=%d reason: %s; code: %lu\n",
+ 	                pid, reason_string ? reason_string : "(null)", reason_code);
++	__simple_fprintf(2, "darling: abort-reason kind=terminate_with_payload pid=%d ns=%u code=0x%llx flags=0x%llx reason=%s\n",
++	                pid, reason_namespace, reason_code, reason_flags, reason_string ? reason_string : "(null)");
+ 	// On Darwin this targets the given pid; we approximate by exiting if it
+ 	// refers to us (pid<=0 means current process group / -1 means self in
+ 	// many call sites). For other pids we send SIGKILL.
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+index 30d03b4..8c86c47 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -362,6 +362,7 @@ static struct thread_hits* thread_record(uint64_t tp, uint64_t tsd, uint64_t thr
+  * let sigexc_handler handle it exactly as before. Read-only context/stack,
+  * fixed bounds, no allocation, discovery, locks, RPC or context modification.
+  * This is not an emulated signal and is excluded from TPIDRRO hit counters. */
++#include "../../../common/frostline_diag.h" /* Frostline D38 */
+ static unsigned native_fault_reported;
+ static void report_native_fault(struct k_ucontext *uc,struct k_siginfo *info)
+ {
+@@ -382,12 +383,35 @@ static void report_native_fault(struct k_ucontext *uc,struct k_siginfo *info)
+             tid,i*8,(unsigned long long)words[i],(unsigned long long)words[i+1],
+             (unsigned long long)words[i+2],(unsigned long long)words[i+3]);
+     uint64_t fp=mc->regs[29];
++    /* Frostline D38: pc, lr and each frame resolved to image+offset from this process's own maps, so faults in
++     * DisplayHost and the daemons are symbolized too (the run's maps snapshots cover only the app). */
++    unsigned long long addrs[18];struct simple_image_hit hits[18];int na=0;
++    addrs[na++]=mc->pc;addrs[na++]=mc->regs[30];
+     for(unsigned i=0;fp && !(fp&15) && i<16;i++) {
+         uint64_t pair[2];if(!read_self(fp,pair,sizeof(pair)))break;
+         __simple_fprintf(2,"darling: native-fault-frame tid=%ld frame=%u fp=0x%llx lr=0x%llx\n",
+             tid,i,(unsigned long long)fp,(unsigned long long)pair[1]);
++        if(na<18)addrs[na++]=pair[1];
+         if(pair[0]<=fp)break;fp=pair[0];
+     }
++    {
++        char exe[160];long r=LINUX_SYSCALL(__NR_readlinkat,-100,"/proc/self/exe",exe,sizeof(exe)-1);exe[r>0?r:0]=0;
++        __simple_fprintf(2,"darling: native-fault-addr tid=%ld pid=%ld signal=%d code=%d addr=0x%llx exe=%s\n",
++            tid,(long)LINUX_SYSCALL(__NR_getpid),info->si_signo,info->si_code,(unsigned long long)(uintptr_t)info->si_addr,
++            r>0?__simple_basename(exe):"-");
++    }
++    __simple_resolve_images(addrs,na,hits);
++    for(int i=0;i<na;i++) {
++        char what[8];
++        if(i==0)__simple_snprintf(what,sizeof(what),"pc");else if(i==1)__simple_snprintf(what,sizeof(what),"lr");
++        else __simple_snprintf(what,sizeof(what),"f%d",i-2);
++        if(hits[i].found==1)
++            __simple_fprintf(2,"darling: native-fault-symbol tid=%ld what=%s addr=0x%llx image=%s offset=0x%llx path=%s\n",
++                tid,what,addrs[i],__simple_basename(hits[i].path),addrs[i]-hits[i].base,hits[i].path);
++        else
++            __simple_fprintf(2,"darling: native-fault-symbol tid=%ld what=%s addr=0x%llx image=%s offset=0x%llx path=-\n",
++                tid,what,addrs[i],hits[i].found==2?"anon":"unmapped",hits[i].found==2?addrs[i]-hits[i].base:0ull);
++    }
+ }
+ 
+ int tpidrro_emulation_handle(int linux_signum, void* info_v, void* uc_v)

@@ -13,6 +13,18 @@
 #include <time.h>
 #include <unistd.h>
 #include <math.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+/* L4-0027: BGRA -> RGBA in 64-byte NEON blocks (this unit is built -O0, where the byte loop cost ~3 ms per 402x874
+ * frame); the bytes are identical to the scalar loop, which still handles the tail */
+static void cvSwizzleBGRA(unsigned char *q,const unsigned char *p,NSUInteger n) {
+    NSUInteger i=0;
+#if defined(__aarch64__)
+    for(;i+64<=n;i+=64){uint8x16x4_t v=vld4q_u8(p+i);uint8x16_t t=v.val[0];v.val[0]=v.val[2];v.val[2]=t;vst4q_u8(q+i,v);}
+#endif
+    for(;i+4<=n;i+=4){q[i]=p[i+2];q[i+1]=p[i+1];q[i+2]=p[i];q[i+3]=p[i+3];}
+}
 
 @interface NSObject (CVGCAGetters)
 - (CGRect)bounds;
@@ -26,6 +38,9 @@
 @interface CVGCANumericHost : CALayer
 @property(nonatomic) uint32_t contextId;
 @property(nonatomic, readonly) id hostingToken;
+@property(nonatomic) BOOL inheritsTiming;
+@property(nonatomic) BOOL inheritsSecurity;
+@property(nonatomic) BOOL resizesHostedContext;
 @end
 static NSString *const QCPin=@"674b61f7dcdf75c4590b383ebcbf1d75a54d7f8ed726919732d44d37e8b9ec51";
 /* Same typed named-display export as foreign_layer_fixture.m, pinned 23F77.
@@ -48,6 +63,313 @@ static NSString *readableImage(const char *path) {
     if(!path)return nil;NSString *s=@(path);
     if(access(path,R_OK) && [s hasPrefix:@"/"])s=[@"/Volumes/SystemRoot" stringByAppendingString:s];return s;
 }
+#include "sw_fill18.h"
+#include "sw_sdf_memo.h"     /* lab 4 L4-0071 */
+#include "sw_raster_pool.h"   /* lab 4 L4-0071 */
+/* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
+typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;
+static void cvsw_swz_chunk(void *c,size_t i){cvsw_swz_job *j=c;NSUInteger o=i*j->chunk,l=o+j->chunk>j->n?j->n-o:j->chunk;cvSwizzleBGRA(j->q+o,j->p+o,l);}
+static void cvsw_swizzle(unsigned char *q,const unsigned char *p,NSUInteger n){
+    cvsw_swz_job j={q,p,n,256*1024};size_t k=(n+j.chunk-1)/j.chunk;
+    if(n<512*1024 || !cvsw_run(k,cvsw_swz_chunk,&j))cvSwizzleBGRA(q,p,n);
+}
+/* lab 4 L4-0081 (s15) damage history. QuartzCore's CA::Render::Update takes the seed of the update that last rendered the
+ * consumer's target (CARenderer keeps one per destination buffer, -[CARenderer render] at 0x2a7548); the snapshot path
+ * (render_display_layer_to_target) passes 0, so it has no history and forces a full union. FROSTLINE_DAMAGE=probe builds,
+ * per rendered frame and before the render, a damage-only update with our retained seed over the host context (hosted
+ * contexts allowed) and logs its bounds next to the exact pixel-difference box of the full render. Pinned 23F77 exports;
+ * any mismatch leaves it off. Diagnostic: it changes no pixels. */
+typedef struct { double x,y,w,h; } cvdmg_rect;
+static struct {
+    void *(*begin2)(void *,unsigned long,double,const void *,uint32_t,uint32_t,const cvdmg_rect *,uint32_t);
+    void (*addContext)(void *,void *); cvdmg_rect (*bounds)(void *); uint32_t (*seed)(void *); void (*finish)(void *);
+    void (*shapeBounds)(const void *,int32_t *);   /* CA::Shape::get_bounds(CA::Bounds&) const, +0x21835c */
+    double (*nextTime)(void *);   /* CARenderUpdateGetNextTime: finite while a server-side animation is running */
+    uint64_t animFull; int lastAnim,animTail;
+    void (*allowHosted)(void *,bool); void (*lock)(void *),(*unlock)(void *);
+    double (*mediaTime)(void);
+    int mode; uint32_t prev; unsigned lines; uint64_t frames,covered,missed,emptyDmg,pixArea,dmgArea;
+    /* verify/on: the snapshot update's forced full union (+0x239a5c) becomes our damage box */
+    void (*unite)(void *,const void *); void (*invalidate)(void *,const int32_t *);
+    _Atomic int force,hooked; int32_t box[4]; int pad,flip,every,fallback,prevMode; uint64_t verified,mismatches,raced,skipped,clipped,full;
+    /* L4-0085: QuartzCore keeps a per-context dirty shape (Context+0x258 shape / +0x260 bounds; moved layers' old rects from
+     * Updater::update_handle, detached layers, image-queue/provider and LayerHost invalidations). Update::add_context unions it
+     * into the update and clears it (+0xea5e0..+0xea660), so the FIRST update to add the context after a change owns that
+     * damage. The snapshot and verifier renders are updates too: what they consume never reaches the next damage query.
+     * The island therefore reads each snapshot update's own pre-union shape (pre) before replacing the full union; a clipped
+     * render keeps the union of that shape and our box (keep). Damage consumed by a query whose result is not rendered
+     * (the verifier's race check, a held no-op box) is carried into the next frame (carry). */
+    int32_t keepReq[4],keep[4],pre[4],carry[4],tw,th; int preValid,preAnim; uint64_t preWidened,carried,snapAnim;
+    /* L4-0085 verifier verdict: a content buffer drawn in place (CABackingStore, WebKit ShareableBitmap) can show up in a full
+     * render before the commit that damages it arrives. A difference outside every race region stays pending until a later
+     * verified clipped frame's composed pixels equal the full render inside it (late) or 30 frames and 1 s pass (mismatch).
+     * Differences of at most 3 levels per channel are noise (counted, see the verifier block). */
+    int pendOpen; int32_t pend[4],pendCover[4]; unsigned pendFrames; uint64_t pendNS,late,noise; char pendLine[400];
+    /* L4-0085 no-op box memo (replaces L4-0071's global hold in damage mode): a damage box whose clipped render reproduced the
+     * presented pixels MEMO_STREAK times in a row is not rendered again for MEMO_PERIODS frame periods; its damage is carried,
+     * any other damage renders at once, and a due carry makes the pacing clock render it */
+    uint64_t memoRenderNS,memoSkips;
+    /* L4-0089: the memo keeps CVDMG_MEMO boxes, each with its own streak (MEASURED, DemoApp home at rest: about 31 renders/s,
+     * 19/s reproducing the presented pixels, interleaved with a visible 12 fps animation in another box, so the single-box
+     * streak never reached 4: 9-13 holds in 15 s). memoRenderNS above is the entry last held or rendered (the pacing clock). */
+#define CVDMG_MEMO 4
+    int32_t memoBoxes[CVDMG_MEMO][4]; unsigned memoCounts[CVDMG_MEMO]; uint64_t memoNS[CVDMG_MEMO];
+    /* L4-0085 glass (the DisplayHost glass path, arm-display/glass L4-0086): recent glass/blur element rects and the easing flag */
+    int (*glassRects)(int32_t *,int); void (*glassFreeze)(int); int glassAnim; uint64_t glassGrown;
+    /* L4-0094: this frame's glass sample areas, for the island (the update's own damage can widen the clip into one) */
+    int32_t glassR[64*5]; int glassN; uint64_t glassGrownPre;
+    /* L4-0089: each render's region is announced to the glass path, which drops elements a render covered without drawing */
+    void (*glassBegin)(const int32_t *,int32_t,int32_t);
+    /* L4-0089 animation shape (FROSTLINE_DAMAGE_ANIM=shape) and the verifier time lock: see cvdmg_post */
+    /* L4-0089 settle refresh (diagnostic, default off; see the frame code) */
+    int settleMs,settleFull,clippedSinceFull; uint64_t lastChangeNS,settles;
+    int boxTop,animShape,timeLock,postWanted,postValid,verifierRender,snapTimeValid; int32_t post[4]; double snapT50,snapT70;
+    uint64_t animClipped,timeLocked,postGrown; void (*dtor)(void *);
+} cvdmg;
+static void cvdmg_rect_union(int32_t a[4],const int32_t b[4]) {   /* a |= b (x,y,w,h; empty = w or h <= 0) */
+    if(b[2]<=0 || b[3]<=0)return;
+    if(a[2]<=0 || a[3]<=0){memcpy(a,b,16);return;}
+    int64_t x0=a[0]<b[0]?a[0]:b[0],y0=a[1]<b[1]?a[1]:b[1],x1=(int64_t)a[0]+a[2]>(int64_t)b[0]+b[2]?(int64_t)a[0]+a[2]:(int64_t)b[0]+b[2],
+            y1=(int64_t)a[1]+a[3]>(int64_t)b[1]+b[3]?(int64_t)a[1]+a[3]:(int64_t)b[1]+b[3];
+    a[0]=(int32_t)x0;a[1]=(int32_t)y0;a[2]=(int32_t)(x1-x0);a[3]=(int32_t)(y1-y0);
+}
+static void cvdmg_rect_clamp(int32_t r[4],int32_t margin,int32_t w,int32_t h) {   /* grow by margin, clamp to the target */
+    if(r[2]<=0 || r[3]<=0){r[0]=r[1]=r[2]=r[3]=0;return;}
+    int64_t x0=(int64_t)r[0]-margin,y0=(int64_t)r[1]-margin,x1=(int64_t)r[0]+r[2]+margin,y1=(int64_t)r[1]+r[3]+margin;
+    x0=x0<0?0:x0;y0=y0<0?0:y0;x1=x1>w?w:x1;y1=y1>h?h:y1;
+    if(x1<=x0 || y1<=y0){r[0]=r[1]=r[2]=r[3]=0;return;}
+    r[0]=(int32_t)x0;r[1]=(int32_t)y0;r[2]=(int32_t)(x1-x0);r[3]=(int32_t)(y1-y0);
+}
+static int cvdmg_contains(const int32_t o[4],const int32_t i[4]);
+static void cvdmg_union(void *slot,const void *fullShape) {
+    /* L4-0085: the snapshot update's own damage, before the forced full union (top-down display pixels, like the query) */
+    int32_t pb[4]={0};const void *sh=*(const void *const *)slot;if(sh)cvdmg.shapeBounds(sh,pb);
+    cvdmg_rect_clamp(pb,0,cvdmg.tw,cvdmg.th);memcpy(cvdmg.pre,pb,16);cvdmg.preValid=1;
+    /* a server-side animation this update runs (e.g. one a commit added after our query) changes pixels outside every shape:
+     * the whole frame is this render's damage, and the frames after it are whole-frame too (the query's animation tail) */
+    /* L4-0089 verifier time lock: the verifier's full render evaluates animations at the snapshot render's media time
+     * (Update+0x50 = CARenderUpdateGetTime, +0x70 its copy set by Update::Update +0xe8b10/+0xe8b1c), so animated layers are
+     * compared at the same instant instead of being excused as races */
+    {char *upd=(char *)slot-0x10;double *t50=(double *)(upd+0x50),*t70=(double *)(upd+0x70);
+     if(!cvdmg.verifierRender){cvdmg.snapT50=*t50;cvdmg.snapT70=*t70;cvdmg.snapTimeValid=cvdmg.snapT50==cvdmg.snapT70;}
+     else if(cvdmg.timeLock && cvdmg.snapTimeValid && *t50==*t70 && *t50>=cvdmg.snapT50){*t50=cvdmg.snapT50;*t70=cvdmg.snapT70;cvdmg.timeLocked++;}}
+    double nt=cvdmg.nextTime((char *)slot-0x10);cvdmg.preAnim=nt==nt && nt<1e300;
+    if(cvdmg.preAnim){cvdmg.animTail=2;
+        /* the verifier's race region: whole-frame for a running animation, unless shape mode compares it time-locked */
+        if(!(cvdmg.animShape && (!cvdmg.verifierRender || cvdmg.timeLock))){int32_t f[4]={0,0,cvdmg.tw,cvdmg.th};memcpy(cvdmg.pre,f,16);}}
+    if(atomic_load(&cvdmg.force)){cvdmg.unite(slot,fullShape);return;}
+    if(cvdmg.preAnim && cvdmg.animShape){cvdmg.snapAnim++;cvdmg.animClipped++;cvdmg.postWanted=1;}   /* kept: CA's final shape */
+    else if(cvdmg.preAnim){cvdmg.snapAnim++;int32_t f[4]={0,0,cvdmg.tw,cvdmg.th};memcpy(cvdmg.keep,f,16);memcpy(cvdmg.box,f,16);
+        cvdmg.unite(slot,fullShape);return;}
+    /* clipped: keep = requested box | the update's own damage; render keep plus the 2 px edge margin */
+    int32_t k[4];memcpy(k,cvdmg.keepReq,16);
+    if(pb[2]>0 && !(k[2]>0 && pb[0]>=k[0] && pb[1]>=k[1] && pb[0]+pb[2]<=k[0]+k[2] && pb[1]+pb[3]<=k[1]+k[3]))cvdmg.preWidened++;
+    cvdmg_rect_union(k,pb);
+    /* L4-0094: the update's own damage (pb: e.g. an animated layer QuartzCore prepares, the blinking caret) can widen the clip
+     * into a glass element's sample area that the request did not touch. A clip that cuts a sample area shades the glass from
+     * a truncated region (MEASURED, probe searchable with the animation clock: the search field's glass 1-2 levels off on 373
+     * pixels whenever the caret's rows ended inside it). Grow to every sample area the widened clip touches, as the frame code
+     * does for the request. */
+    if(k[2]>0 && k[3]>0)for(int pass=0;pass<8;pass++){int grew=0;
+        for(int i=0;i<cvdmg.glassN;i++){const int32_t *g=cvdmg.glassR+i*5;
+            if(g[0]<k[0]+k[2] && g[0]+g[2]>k[0] && g[1]<k[1]+k[3] && g[1]+g[3]>k[1] && !cvdmg_contains(k,g)){cvdmg_rect_union(k,g);grew=1;cvdmg.glassGrownPre++;}}
+        if(!grew)break;}
+    /* the software rasterizer's gradient dither runs along each span from its first pixel (MEASURED: a clipped Bluesky gradient
+     * differed from the full render by 1 level at scattered pixels): keep whole rows so every span starts where a full render's does */
+    if(k[2]>0 && k[3]>0){k[0]=0;k[2]=cvdmg.tw;}
+    /* L4-0089: and rows from the top of the target. CA::OGL::SW::draw_polygon scan-converts a primitive in 4-row groups from
+     * its first visible row (row0 + 4i, see sw_raster_pool.h), and a resampled primitive (scaled image, gradient) steps its
+     * texture coordinates within a group, so a clip that starts inside it shifts the group phase: up to 3 levels in the
+     * rows below (MEASURED: probe tab bar and toolbar, clip rows 757..874, +-1 over the glass, whose blur spreads it;
+     * aligning the clip top to 4 or 16 screen rows did not help, a top of 0 removed it: verifier noise 16/21 -> 0/0). With
+     * the clip starting at row 0 every primitive starts at the row it starts at in a full render. Cost: damage near the
+     * bottom renders the rows above it too. FROSTLINE_DAMAGE_TOP=box keeps the damage top (diagnostic, inexact). */
+    if(k[2]>0 && k[3]>0 && !cvdmg.boxTop){k[3]+=k[1];k[1]=0;}
+    memcpy(cvdmg.keep,k,16);
+    int32_t rb[4];memcpy(rb,k,16);cvdmg_rect_clamp(rb,2,cvdmg.tw,cvdmg.th);memcpy(cvdmg.box,rb,16);
+    if(cvdmg.box[2]>0 && cvdmg.box[3]>0)cvdmg.invalidate((char *)slot-0x10,cvdmg.box);
+}
+/* L4-0089 post-render: render_display_layer_to_target destroys its update at +0x239c08 (bl Update::~Update +0xe8e00, x0 =
+ * the update on its stack) after the render. In animation-shape mode (default; FROSTLINE_DAMAGE_ANIM=full restores the
+ * whole-frame rule) a clipped snapshot that runs an animation keeps QuartzCore's final shape of that update (Update+0x10 after
+ * the render: the requested box plus whatever the update's own preparation added for animated layers) instead of forcing the
+ * whole frame, and the damage query no longer turns a running animation into whole-frame damage. MEASURED (verifier, time
+ * locked): DemoApp home 1,932 and event page 1,877 clipped frames, 0 mismatches, 221 and 29 of them with a running
+ * animation; the final shape widened the kept rows 15 times in each. */
+/* lab 4 L4-0094 animation clock. The pacing clock rendered on commits, on two settle ticks after a changed frame and on a 1 s
+ * fallback, so a server-side animation that runs without commits (the blinking text caret, UIActivityIndicatorView,
+ * implicit fades whose commit has passed) was sampled at whatever phase those ticks hit: 1 Hz with damage on (MEASURED turn
+ * 18: caret visible in 1 of 16 shots). QuartzCore computes, while preparing each update, the media time at which its
+ * animations next change what renders (CARenderUpdateGetNextTime +0xeff58: +inf when nothing is animating, the render time
+ * for a continuous animation, the next key time for a held or discrete segment). The post-render island reads it from the
+ * snapshot update (before Update::~Update), and the pacing clock renders at the first tick at or after it, exactly as a
+ * display link would. Damage history then gets a one-row request, and the snapshot update's own preparation adds the animated
+ * layers' damage (L4-0089's animation shape). No app identity, no per-layer knowledge. FROSTLINE_ANIM_CLOCK=off restores
+ * the old clock (A/B). */
+static struct { int on,settle,due,miss; double next,media; uint64_t hits,lastHits,wakes,forced,lines,dropped; double (*nextTime)(void *); double (*mediaTime)(void); } cvclk;
+static void cvdmg_post(void *upd) {
+    if(cvdmg.postWanted){cvdmg.postWanted=0;int32_t b[4]={0};const void *sh=*(const void *const *)((char *)upd+0x10);
+        if(sh)cvdmg.shapeBounds(sh,b);cvdmg_rect_clamp(b,0,cvdmg.tw,cvdmg.th);memcpy(cvdmg.post,b,16);cvdmg.postValid=1;}
+    if(cvclk.on && !cvdmg.verifierRender){double nt=cvclk.nextTime(upd);cvclk.next=nt==nt && nt<1e300?nt:HUGE_VAL;cvclk.media=*(const double *)((const char *)upd+0x50);cvclk.hits++;}
+    cvdmg.dtor(upd);
+}
+static int cvdmg_island(const void *base,uint32_t siteOff,uint32_t targetOff,void *fn) {   /* bl at site -> fn (via an island) */
+    uint32_t *site=(void *)((uintptr_t)base+siteOff);
+    uint32_t expected=0x94000000u|((uint32_t)(((int64_t)targetOff-(int64_t)siteOff)>>2)&0x3ffffffu);
+    if(*site!=expected)return EPROTO;
+    size_t page=getpagesize();void *island=MAP_FAILED;
+    for(unsigned i=1;i<=16 && island==MAP_FAILED;i++){
+        uintptr_t hint=((uintptr_t)base+0x400000u*i+0x3ff0000u+page*4)&~(uintptr_t)(page-1);
+        void *c=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+        if(c==MAP_FAILED)continue;
+        intptr_t d=(intptr_t)c-(intptr_t)site;
+        if(d>-(1ll<<27) && d<(1ll<<27))island=c;else munmap(c,page);
+    }
+    if(island==MAP_FAILED)return ENOMEM;
+    uint32_t words[4]={0x58000050u,0xd61f0200u,0,0};memcpy(words+2,&fn,8);memcpy(island,words,16);sys_icache_invalidate(island,16);
+    if(mprotect(island,page,PROT_READ|PROT_EXEC))return errno;
+    uintptr_t sp=(uintptr_t)site&~(uintptr_t)(page-1);
+    if(mprotect((void *)sp,page,PROT_READ|PROT_WRITE|PROT_EXEC))return errno;
+    intptr_t delta=(intptr_t)island-(intptr_t)site;
+    __atomic_store_n(site,0x94000000u|((uint32_t)(delta>>2)&0x3ffffffu),__ATOMIC_RELEASE);
+    sys_icache_invalidate(site,4);
+    return mprotect((void *)sp,page,PROT_READ|PROT_EXEC)?errno:0;
+}
+static int cvdmg_hook(const void *base) {
+    uint32_t *site=(void *)((uintptr_t)base+0x239a5c);
+    uint32_t expected=0x94000000u|((uint32_t)((0x219084-0x239a5c)>>2)&0x3ffffffu);
+    if(*site!=expected)return EPROTO;
+    cvdmg.unite=(void *)((uintptr_t)base+0x219084);cvdmg.invalidate=(void *)((uintptr_t)base+0xe98c0);
+    size_t page=getpagesize();void *island=MAP_FAILED;
+    for(unsigned i=1;i<=16 && island==MAP_FAILED;i++){
+        uintptr_t hint=((uintptr_t)base+0x400000u*i+0x3ff0000u)&~(uintptr_t)(page-1);
+        void *c=mmap((void *)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
+        if(c==MAP_FAILED)continue;
+        intptr_t d=(intptr_t)c-(intptr_t)site;
+        if(d>-(1ll<<27) && d<(1ll<<27))island=c;else munmap(c,page);
+    }
+    if(island==MAP_FAILED)return ENOMEM;
+    uint32_t words[4]={0x58000050u,0xd61f0200u,0,0};void *fn=(void *)cvdmg_union;   /* ldr x16,#8; br x16; .quad fn */
+    memcpy(words+2,&fn,8);memcpy(island,words,16);sys_icache_invalidate(island,16);
+    if(mprotect(island,page,PROT_READ|PROT_EXEC))return errno;
+    atomic_store(&cvdmg.force,1);
+    uintptr_t sp=(uintptr_t)site&~(uintptr_t)(page-1);
+    if(mprotect((void *)sp,page,PROT_READ|PROT_WRITE|PROT_EXEC))return errno;
+    intptr_t delta=(intptr_t)island-(intptr_t)site;
+    __atomic_store_n(site,0x94000000u|((uint32_t)(delta>>2)&0x3ffffffu),__ATOMIC_RELEASE);
+    sys_icache_invalidate(site,4);
+    if(mprotect((void *)sp,page,PROT_READ|PROT_EXEC))return errno;
+    atomic_store(&cvdmg.hooked,1);return 0;
+}
+static int cvclk_install(const void *base,void *image) {   /* L4-0094: after cvdmg_install */
+    const char *e=getenv("FROSTLINE_ANIM_CLOCK"),*p=getenv("FROSTLINE_FRAME_PACING");
+    cvclk.next=HUGE_VAL;
+    if((e && !strcmp(e,"off")) || !p || strcmp(p,"damage"))return 0;   /* only the paced clock needs it */
+    *(void **)&cvclk.nextTime=dlsym(image,"CARenderUpdateGetNextTime");
+    if(!cvclk.nextTime || (uintptr_t)cvclk.nextTime!=(uintptr_t)base+0xeff58)return EPROTO;
+    *(void **)&cvclk.mediaTime=dlsym(RTLD_DEFAULT,"CACurrentMediaTime");if(!cvclk.mediaTime)return EPROTO;
+    if(!(cvdmg.mode>=2 && cvdmg.animShape)){   /* damage history did not install the post-render island: install it here */
+        cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);int h=cvdmg_island(base,0x239c08,0xe8e00,(void *)cvdmg_post);if(h)return h;}
+    /* the two settle ticks after every changed frame existed only to catch commit-free animation steps; the clock now
+     * schedules those exactly (MEASURED: a spinner stepping every 50 ms rendered 59 times/s with them, 20 without).
+     * FROSTLINE_ANIM_CLOCK=settle keeps them as well (A/B) */
+    cvclk.settle=e && !strcmp(e,"settle");
+    cvclk.on=1;fprintf(stderr,"frostline-animclock installed damage=%d settle=%d\n",cvdmg.mode,cvclk.settle);return 0;
+}
+static int cvdmg_install(const void *base,void *image) {
+    const char *v=getenv("FROSTLINE_DAMAGE");int mode=!v?0:!strcmp(v,"probe")?1:!strcmp(v,"verify")?2:!strcmp(v,"on")?3:0;
+    if(!mode)return 0;
+#define DSYM(f,s,o) do{*(void **)&cvdmg.f=dlsym(image,s);if(!cvdmg.f || (uintptr_t)cvdmg.f!=(uintptr_t)base+(o))return EPROTO;}while(0)
+    DSYM(begin2,"CARenderUpdateBegin2",0xef228);DSYM(addContext,"CARenderUpdateAddContext",0xef854);
+    DSYM(bounds,"CARenderUpdateGetBounds",0xefee4);DSYM(seed,"CARenderUpdateGetSeed",0xeff40);
+    DSYM(finish,"CARenderUpdateFinish",0xeffa8);DSYM(allowHosted,"CARenderUpdateSetAllowsHostedContexts",0xef7a8);
+    DSYM(lock,"CARenderContextLock",0xa7e98);DSYM(unlock,"CARenderContextUnlock",0xa7ea0);
+    DSYM(nextTime,"CARenderUpdateGetNextTime",0xeff58);
+#undef DSYM
+    {const uint32_t *f=(const uint32_t *)((uintptr_t)base+0x21835c);   /* first words: tbnz w0,#0; ldr w8,[x0,#4]; cmp w8,#0xc */
+     if(f[0]!=0x37000100u || f[1]!=0xb9400408u || f[2]!=0x7100311fu)return EPROTO;cvdmg.shapeBounds=(void *)f;}
+    *(void **)&cvdmg.mediaTime=dlsym(RTLD_DEFAULT,"CACurrentMediaTime");if(!cvdmg.mediaTime)return EPROTO;
+    const char *e=getenv("FROSTLINE_DAMAGE_PAD");cvdmg.pad=e?(int)strtol(e,NULL,10):2;if(cvdmg.pad<0)cvdmg.pad=0;
+    e=getenv("FROSTLINE_DAMAGE_FLIP");cvdmg.flip=e && *e=='1';
+    /* which update the history is relative to: own (our query's seed), snap (the snapshot render's seed, allocated right
+     * after ours), global (QuartzCore's latest seed at query time = the previous frame's last update) */
+    e=getenv("FROSTLINE_DAMAGE_PREV");cvdmg.prevMode=!e?0:!strcmp(e,"snap")?1:!strcmp(e,"global")?2:0;
+    e=getenv("FROSTLINE_DAMAGE_VERIFY_EVERY");cvdmg.every=e?(int)strtol(e,NULL,10):1;if(cvdmg.every<1)cvdmg.every=1;
+    e=getenv("FROSTLINE_DAMAGE_SETTLE_MS");cvdmg.settleMs=e?(int)strtol(e,NULL,10):0;if(cvdmg.settleMs<0)cvdmg.settleMs=0;
+    e=getenv("FROSTLINE_DAMAGE_TOP");cvdmg.boxTop=e && !strcmp(e,"box");
+    e=getenv("FROSTLINE_DAMAGE_ANIM");cvdmg.animShape=!(e && !strcmp(e,"full"));   /* L4-0089: shape by default */
+    e=getenv("FROSTLINE_DAMAGE_TIMELOCK");cvdmg.timeLock=!(e && *e=='0');
+    if(mode>=2){int h=cvdmg_hook(base);if(h)return h;
+        if(cvdmg.animShape){cvdmg.dtor=(void *)((uintptr_t)base+0xe8e00);h=cvdmg_island(base,0x239c08,0xe8e00,(void *)cvdmg_post);if(h)cvdmg.animShape=0;}}
+    cvdmg.mode=mode;fprintf(stderr,"frostline-damage installed mode=%s pad=%d flip=%d verify_every=%d prev=%d anim=%s timelock=%d\n",v,cvdmg.pad,cvdmg.flip,cvdmg.every,cvdmg.prevMode,
+        cvdmg.animShape?"shape":"full",cvdmg.timeLock);return 0;
+}
+/* verifier diagnostics: QuartzCore's own render-tree printer (CA::Render::show_object +0xb91a8 into an x_stream that
+ * _x_stream_get +0xa5f84 terminates) over a context's root layer; malloc'd text or NULL */
+static char *cvdmg_tree(const void *base,void *image,void *ctx) {
+    static void *(*root)(void *);if(!root)*(void **)&root=dlsym(image,"CARenderContextGetRootLayer");
+    const uint32_t *so=(const uint32_t *)((uintptr_t)base+0xb91a8),*sg=(const uint32_t *)((uintptr_t)base+0xa5f84);
+    if(!root || !ctx || so[0]!=0xa9be4ff4u || sg[0]!=0xa9be4ff4u)return NULL;
+    void (*show)(void *,const void *)=(void *)so;char *(*get)(void *)=(void *)sg;
+    cvdmg.lock(ctx);void *l=root(ctx);char *out=NULL;
+    if(l){void *st[3]={0};show(st,l);const char *t=get(st);out=t?strdup(t):NULL;free(st[0]);}
+    cvdmg.unlock(ctx);return out;
+}
+static void cvdmg_tree_print(const char *tag,const char *t) {
+    size_t len=t?strlen(t):0;fprintf(stderr,"frostline-damage-tree %s bytes=%zu\n",tag,len);
+    for(size_t o=0;o<len && o<600000;){const char *nl=memchr(t+o,'\n',len-o);size_t e=nl?(size_t)(nl-t):len;
+        fprintf(stderr,"frostline-damage-tree|%s| %.*s\n",tag,(int)(e-o>700?700:e-o),t+o);o=e+1;}
+}
+/* damage since our previous rendered frame, in display pixels (scale 1); returns 0 when unavailable */
+static int cvdmg_collect(void *ctx,uint32_t w,uint32_t h,int32_t box[4],uint32_t *seedOut) {
+    if(!cvdmg.mode || !ctx)return 0;
+    cvdmg_rect full={0,0,w,h};
+    uint32_t prev=cvdmg.prevMode==2?0:cvdmg.prevMode==1?(cvdmg.prev?cvdmg.prev+1:0):cvdmg.prev;   /* 0 = Begin2 uses the latest seed */
+    void *u=cvdmg.begin2(NULL,0,cvdmg.mediaTime(),NULL,0,prev,&full,0);if(!u)return 0;
+    cvdmg.allowHosted(u,true);
+    cvdmg.lock(ctx);cvdmg.addContext(u,ctx);cvdmg.unlock(ctx);
+    /* the damage is the update's shape (Update+0x10, read by -[CARenderer updateBounds] and CARenderUpdateCopyRegion);
+     * CARenderUpdateGetBounds is only the target rect. NULL = nothing added; tagged values are inline rects. */
+    const void *shape=*(const void *const *)((const char *)u+0x10);int32_t b[4]={0};
+    if(shape)cvdmg.shapeBounds(shape,b);
+    /* server-side animations (implicit fades, spinners) change pixels without a commit and are not in the shape (MEASURED:
+     * every real probe miss in Wikipedia); while one runs, the whole frame is damage */
+    /* an animation's end is no commit either: the frames after the last running one are whole-frame damage too */
+    double nt=cvdmg.nextTime(u);int anim=nt==nt && nt<1e300;
+    if(anim)cvdmg.animTail=2;else if(cvdmg.animTail>0){cvdmg.animTail--;anim=1;}
+    cvdmg.lastAnim=anim;
+    if(anim && !cvdmg.animShape){b[0]=0;b[1]=0;b[2]=(int32_t)w;b[3]=(int32_t)h;cvdmg.animFull++;}
+    else if(anim && (b[2]<=0 || b[3]<=0)){b[0]=0;b[1]=0;b[2]=(int32_t)w;b[3]=1;cvdmg.animFull++;}   /* L4-0089 shape: a render must run */
+    *seedOut=cvdmg.seed(u);cvdmg.finish(u);
+    if(b[2]<=0 || b[3]<=0){box[0]=box[1]=box[2]=box[3]=0;return 1;}
+    int64_t x0=b[0]<0?0:b[0],y0=b[1]<0?0:b[1],x1=(int64_t)b[0]+b[2]>w?w:(int64_t)b[0]+b[2],y1=(int64_t)b[1]+b[3]>h?h:(int64_t)b[1]+b[3];
+    box[0]=(int32_t)x0;box[1]=(int32_t)y0;box[2]=x1>x0?(int32_t)(x1-x0):0;box[3]=y1>y0?(int32_t)(y1-y0):0;return 1;
+}
+/* exact box of differing BGRA pixels (rows top-down); 0 when equal */
+static int cvdmg_pixbox(const unsigned char *a,const unsigned char *b,uint32_t w,uint32_t h,int32_t box[4]) {
+    size_t rb=(size_t)w*4;int32_t y0=-1,y1=-1,x0=(int32_t)w,x1=-1;
+    for(uint32_t y=0;y<h;y++){const uint32_t *p=(const uint32_t *)(a+y*rb),*q=(const uint32_t *)(b+y*rb);
+        if(!memcmp(p,q,rb))continue;if(y0<0)y0=(int32_t)y;y1=(int32_t)y;
+        for(uint32_t x=0;x<w;x++)if(p[x]!=q[x]){if((int32_t)x<x0)x0=(int32_t)x;break;}
+        for(int32_t x=(int32_t)w-1;x>=0;x--)if(p[x]!=q[x]){if(x>x1)x1=x;break;}}
+    if(y0<0){box[0]=box[1]=box[2]=box[3]=0;return 0;}
+    box[0]=x0;box[1]=y0;box[2]=x1-x0+1;box[3]=y1-y0+1;return 1;
+}
+/* largest per-channel difference and the number of pixels differing by more than 2 levels, inside box */
+static unsigned cvdmg_delta(const unsigned char *a,const unsigned char *b,uint32_t w,const int32_t box[4],uint64_t *over2) {
+    unsigned maxd=0;uint64_t n=0;size_t rb=(size_t)w*4;
+    for(int32_t y=box[1];y<box[1]+box[3];y++){const unsigned char *p=a+y*rb+(size_t)box[0]*4,*q=b+y*rb+(size_t)box[0]*4;
+        if(!memcmp(p,q,(size_t)box[2]*4))continue;
+        for(int32_t x=0;x<box[2];x++){unsigned m=0;for(int k=0;k<4;k++){unsigned d=p[x*4+k]>q[x*4+k]?p[x*4+k]-q[x*4+k]:q[x*4+k]-p[x*4+k];if(d>m)m=d;}
+            if(m>maxd)maxd=m;if(m>2)n++;}}
+    *over2=n;return maxd;
+}
+static int cvdmg_contains(const int32_t o[4],const int32_t i[4]) {
+    return i[0]>=o[0] && i[1]>=o[1] && i[0]+i[2]<=o[0]+o[2] && i[1]+i[3]<=o[1]+o[3];
+}
+
+#include "pin_memo.h"   /* lab 4 L4-0070: positive-only memo of per-frame pin lookups */
+#define dladdr cvMemoDladdr
 static BOOL at(const void *function,const void *base,uintptr_t offset) {
     Dl_info i={0};return function && dladdr(function,&i) && i.dli_fbase==base &&
         (uintptr_t)function-(uintptr_t)base==offset;
@@ -56,6 +378,61 @@ static BOOL method(Class c,const char *sel,const char *types,BOOL cls,
                    const void *base,uintptr_t offset) {
     Method m=cls?class_getClassMethod(c,sel_registerName(sel)):class_getInstanceMethod(c,sel_registerName(sel));
     return m && !strcmp(method_getTypeEncoding(m),types) && at((const void *)method_getImplementation(m),base,offset);
+}
+static int cvPacingMode(void);
+/* L4-0027 phase lock: the host's sample chain asks when to sample next (host_scene.m, by symbol). After a render: one
+ * period after that render started (cap = the refresh rate). After a miss while frames are flowing (damage within 150 ms):
+ * a quarter period, so the next render lands just after the app's next commit instead of beating against a fixed grid
+ * (MEASURED lab 4: Wikipedia commits ~58 distinct frames/s; a fixed 60 Hz grid presented ~48). Idle: one period. */
+static struct { volatile int active, lastTickRendered, grid; volatile uint64_t periodNS, lastRenderStartNS, lastDamageNS, holdUntilNS, gridNS; } cvPace;
+/* L4-0094 tick grid. The next tick was "this tick's start + one period", and every tick fires a little after it was asked for
+ * (timer and dispatch latency), so the real period was 17.0-17.1 ms instead of 16.67 (MEASURED, Wikipedia swipe: ticks 17.0-17.2
+ * ms apart against app commits 16.6-16.7 ms apart). The two clocks beat: every ~40 frames a tick fell on the far side of a
+ * commit and a frame was shown twice. Ticks are now scheduled on an absolute grid of one period; gridNS is the grid point nearest
+ * the current tick (a quarter-period retry keeps its grid point), so lateness never accumulates. FROSTLINE_PACING_GRID=off
+ * restores the relative schedule (A/B). canon4.12 r18: the L4-0071 no-op hold applies on the grid path as on the relative one. */
+/* canon4.12: input-active window. The HID injector (same image) calls cv_gca_pacing_input() when it starts a plan and after
+ * every published event; until the window ends every tick renders, as a device keeps its refresh up during interaction.
+ * MEASURED (DemoApp, damage pacing): with an idle display a `type` plan took 3.5-8.4 s and lost keys (field "artb" for
+ * "demoevent"), taps and edge swipes went unanswered (soak priced cycles 19/27 vs 32/33); every app and DisplayHost thread was
+ * asleep mid-plan (stall snapshots), i.e. each event waited for some other wakeup, which the 60 Hz clock always provided
+ * (nopace: type 0.77 s). INFERRED: a lost wakeup on Darling's IPC path; this window is the generic mitigation until that is
+ * found, not a fix of it. FROSTLINE_INPUT_ACTIVE_MS=0 disables it. */
+static volatile uint64_t cvInputUntilNS;
+static uint64_t nowNS(void);
+__attribute__((visibility("default"))) void cv_gca_pacing_input(void);
+void cv_gca_pacing_input(void) {
+    static long windowMS = -1;
+    if (windowMS < 0) { const char *e = getenv("FROSTLINE_INPUT_ACTIVE_MS"); windowMS = e ? strtol(e, NULL, 10) : 1500; if (windowMS < 0) windowMS = 0; }
+    if (windowMS) cvInputUntilNS = nowNS() + (uint64_t)windowMS * 1000000ull;
+}
+__attribute__((visibility("default"))) double cv_gca_pacing_next_delay_s(void);
+static uint64_t nowNS(void);
+/* L4-0096 input boost. With damage pacing an idle display ticks once a period, so the first frame an input produces waits up to
+ * a period (8 ms on average) for the next tick after the app's commit lands. The touch injector (same process, display.c) calls
+ * cv_gca_input_boost() when it publishes a touch-down or key-down: for up to 250 ms, or until the first changed frame is
+ * presented, the pacing clock samples every 2 ms, so the response is rendered within ~2 ms of its commit. Steady motion keeps the
+ * one-period grid (the boost ends with the first changed frame). FROSTLINE_INPUT_BOOST=off disables it (A/B). */
+static volatile uint64_t cvBoostUntilNS;static volatile int cvBoostOn=-1;static uint64_t cvBoosts,cvBoostHits;
+__attribute__((visibility("default"))) void cv_gca_input_boost(void);
+void cv_gca_input_boost(void) {
+    if(cvBoostOn<0){const char *e=getenv("FROSTLINE_INPUT_BOOST");cvBoostOn=!(e && !strcmp(e,"off"));}
+    if(!cvBoostOn)return;
+    struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return;
+    cvBoostUntilNS=(uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec+250000000ull;cvBoosts++;
+}
+double cv_gca_pacing_next_delay_s(void) {
+    if(!cvPace.active || !cvPace.periodNS)return -1;
+    uint64_t now=nowNS(),P=cvPace.periodNS;
+    if(cvBoostUntilNS && now<cvBoostUntilNS)return 0.002;   /* L4-0096 */
+    if(cvPace.grid && cvPace.gridNS){uint64_t next=cvPace.gridNS+P;   /* L4-0094 */
+        if(!cvPace.lastTickRendered && cvPace.holdUntilNS>now && now>=cvInputUntilNS)return (double)(cvPace.holdUntilNS-now)/1e9;
+        if(!cvPace.lastTickRendered && now-cvPace.lastDamageNS<150000000ull)return (double)(P/4)/1e9;
+        return next>now?(double)(next-now)/1e9:0;}
+    if(cvPace.lastTickRendered){uint64_t el=now-cvPace.lastRenderStartNS;return el>=P?0:(double)(P-el)/1e9;}
+    if(cvPace.holdUntilNS>now && now>=cvInputUntilNS)return (double)(cvPace.holdUntilNS-now)/1e9;   /* L4-0071: no polling inside a no-op hold (canon4.12: never inside the input window) */
+    if(now-cvPace.lastDamageNS<150000000ull)return (double)(P/4)/1e9;
+    return (double)P/1e9;
 }
 static uint64_t nowNS(void) {
     struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return UINT64_MAX;
@@ -76,15 +453,28 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     void *_image; const void *_base;
     CVWindowServer *_server; CVVirtualDisplay *_display; CVCAContext *_context;
     CVRenderBuffer _buffer; mach_port_t _port;
-    uint32_t _width,_height; NSDictionary *_geometry; NSData *_previous;
-    CALayer *_root; BOOL _busy;
+    uint32_t _width,_height; NSDictionary *_geometry; NSData *_previous; NSMutableData *_previousStore;
+    CALayer *_root; BOOL _busy; NSMutableData *_rgbaScratch;
     BOOL _firstHostedAttempted,_firstHostedCalling,_firstHostedPending,_firstHostedReadbackPending;
     CVSceneLayerRecord _firstHostedRecord; CALayer *_firstHostedRoot;
+    /* lab 2 C42: the first frame's whole ordered layer set (records[0] stays _firstHostedRecord for the single-layer lanes) */
+    CVSceneLayerRecord _firstHostedRecords[CVGCAOwnedPortraitMaxLayers]; NSUInteger _firstHostedCount;
     BOOL _nextHostedReady,_nextHostedCalling,_nextHostedReadbackPending;
     struct cv_provider_resource _hostedResource;
     BOOL _hostedFirstSucceeded,_currentMode,_currentCalling,_currentRetired,_currentReadbackPending;
     CVSceneLayerRecord _currentRecord; CALayer *_currentRoot,*_currentPendingRoot;
+    CALayer *_portraitPreviousRoot; /* Retain old root on admitted failure. */
+    BOOL _portraitMode,_portraitBound;
+    uint64_t _portraitEpoch; NSUInteger _portraitCount;
+    CVGCAOwnedPortraitLayer _portraitRecords[CVGCAOwnedPortraitMaxLayers];
     uint64_t _generation; audit_token_t _child;
+    /* L4-0027 frame pacing: pinned 23F77 render-context seed exports */
+    void *(*_pcById)(uint32_t); uint32_t (*_pcChanged)(void *); uint32_t (*_pcCommit)(void *); void (*_pcRelease)(void *);
+    BOOL _pcReady; uint64_t _pcSeedHash,_pcPendingHash; int _pcSettle; uint64_t _pcLastRenderNS,_pcStatNS;
+    unsigned _pcNoop; uint64_t _pcNoopHolds;   /* L4-0071 */
+    uint64_t _pcTicks,_pcSkips,_pcRenders,_pcCopies,_pcCommits,_pcRenderNS,_pcMaxRenderNS;
+    uint32_t _pcLastCommit[CVGCAOwnedPortraitMaxLayers+1],_pcLastId[CVGCAOwnedPortraitMaxLayers+1];
+    NSMutableData *_dmgComposed;   /* L4-0081 verifier scratch */
 }
 - (instancetype)initWithPinnedQuartzCore:(NSString *)path width:(uint32_t)w
                                  height:(uint32_t)h error:(NSError **)error {
@@ -120,6 +510,11 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     LOAD(height,"CARenderServerGetBufferHeight",0x13db24);LOAD(rowBytes,"CARenderServerGetBufferRowBytes",0x13db30);
     LOAD(dataSize,"CARenderServerGetBufferDataSize",0x13db4c);LOAD(data,"CARenderServerGetBufferData",0x13db3c);
 #undef LOAD
+    /* L4-0027: optional; pacing stays off when any of the four is not at its pinned 23F77 offset */
+    *(void **)&_pcById=dlsym(_image,"CARenderContextById");*(void **)&_pcChanged=dlsym(_image,"CARenderContextGetChangedSeed");
+    *(void **)&_pcCommit=dlsym(_image,"CARenderContextGetCommitSeed");*(void **)&_pcRelease=dlsym(_image,"CARenderRelease");
+    _pcReady=at((const void *)_pcById,_base,0xa7e08) && at((const void *)_pcChanged,_base,0xa7e84) &&
+        at((const void *)_pcCommit,_base,0xa7e7c) && at((const void *)_pcRelease,_base,0xa7d30);
     _renderDisplayLayer=(CVRenderDisplayLayer)dlsym(_image,"CARenderServerRenderDisplayLayerWithTransformTimeOffsetAndFlags");
     if(!at((const void *)_renderDisplayLayer,_base,0x142590) || !at(&CATransform3DIdentity,_base,0x2d1060))
         return fail(error,EPROTO,@"Pinned named-display render ABI mismatch.");
@@ -143,6 +538,12 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     M("CATransaction","synchronize","v16@0:8",YES,0x267480);
 #undef M
     Class ws=NSClassFromString(@"CAWindowServer"),vd=NSClassFromString(@"CAWindowServerVirtualDisplay");
+    int fillError=cv18_install_fill();if(fillError)return fail(error,fillError,@"Pinned software fill adapter refused.");
+    /* L4-0071: optional; a refused pin leaves the genuine dispatch_apply in place (logged, not fatal) */
+    (void)cvsw_install(_base);
+    (void)cvsdf_install(_base);   /* L4-0071: same policy */
+    {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
+    {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
     if(!_api.start() || !_api.isRunning())return fail(error,EIO,@"Genuine receiver did not start.");
     _port=_api.serverPort(NULL);mach_port_type_t type=0;
@@ -193,6 +594,8 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     if(_api.width(_buffer)!=_width || _api.height(_buffer)!=_height || !p ||
         row<(size_t)_width*4 || row>SIZE_MAX/_height || size<row*_height || size>256*1024*1024) {
         fail(error,EOVERFLOW,@"Genuine buffer dimensions/stride/allocation bounds.");return nil;}
+    if(row==(size_t)_width*4)
+        return [NSData dataWithBytesNoCopy:(void *)p length:(size_t)_width*_height*4 freeWhenDone:NO];
     NSMutableData *d=[NSMutableData dataWithLength:(size_t)_width*_height*4];
     for(size_t y=0;y<_height;y++)memcpy((unsigned char *)d.mutableBytes+y*_width*4,p+y*row,_width*4);
     return d;
@@ -232,6 +635,52 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         fail(error,ENOTSUP,@"Actual retained display must remain a finite origin-zero scale-one viewport.");return NO;}
     return YES;
 }
+/* lab 2 C42 (multi-layer scene composition): FrontBoard composes a scene's layers by window level, lowest first;
+ * equal levels keep the client's received order (SpringBoard's layer host does the same: every FBSSceneLayer becomes
+ * one CALayerHost in level order). Writes the composition order of count (<= max) records into order[]. Stable
+ * insertion sort: no allocation, no Apple calls. */
+static void cvLevelOrder(const double *levels,NSUInteger count,NSUInteger *order) {
+    for(NSUInteger i=0;i<count;i++) {
+        NSUInteger j=i;
+        while(j>0 && levels[order[j-1]]>levels[i]) {order[j]=order[j-1];j--;}
+        order[j]=i;
+    }
+}
+static void cvLogComposition(const char *lane,const uint32_t *ids,const double *levels,const NSUInteger *order,NSUInteger count) {
+    static char last[512];char line[512];int n=snprintf(line,sizeof(line),"frostline-compose %s n=%lu",lane,(unsigned long)count);
+    for(NSUInteger k=0;k<count && n>0 && n<(int)sizeof(line)-40;k++)
+        n+=snprintf(line+n,sizeof(line)-n," %u@%g(#%lu)",ids[order[k]],levels[order[k]],(unsigned long)order[k]);
+    if(strcmp(line,last)){strncpy(last,line,sizeof(last)-1);fprintf(stderr,"%s\n",line);}
+}
+/* lab 2 C42: transparent provider container with one genuine numeric host per actual CA-context scene layer, in
+ * level order. Replaces the single-host first-frame root (and L2-SN-0001's base-window choice in host_scene.m). */
+/* lab 2 C47: DisplayHost's system overlay (system_alert.m: SpringBoard-style alerts) is composed above every app window.
+ * The weak default (no alert module linked) adds nothing. */
+__attribute__((weak)) CALayer *cv_system_overlay_layer(void) {return nil;}
+static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overlay_layer();if(overlay)[root addSublayer:overlay];}
+- (CALayer *)newHostedRootForRecords:(const CVSceneLayerRecord *)records count:(NSUInteger)count bounds:(CGRect)bounds
+    scale:(CGFloat)scale error:(NSError **)error {
+    if(!records || !count || count>CVGCAOwnedPortraitMaxLayers){fail(error,ENOTSUP,@"Scene layer count outside 1..8.");return nil;}
+    NSArray<NSDictionary *> *references=[self prepareNumericReferences:records count:count error:error];
+    if(!references)return nil;
+    double levels[CVGCAOwnedPortraitMaxLayers];uint32_t ids[CVGCAOwnedPortraitMaxLayers];NSUInteger order[CVGCAOwnedPortraitMaxLayers];
+    for(NSUInteger i=0;i<count;i++){levels[i]=records[i].level;ids[i]=records[i].context_id;}
+    cvLevelOrder(levels,count,order);
+    CALayer *root=[CALayer layer];
+    [CATransaction begin];
+    @try {
+        [CATransaction setDisableActions:YES];
+        root.frame=bounds;root.contentsScale=scale;
+        for(NSUInteger k=0;k<count;k++) {
+            CALayer *host=references[order[k]][@"layer"];
+            host.frame=root.bounds;host.contentsScale=scale;
+            [root addSublayer:host];
+        }
+        cvAddSystemOverlay(root);   /* lab 2 C47 */
+    } @finally {[CATransaction commit];}
+    cvLogComposition("first",ids,levels,order,count);
+    return root;
+}
 - (CALayer *)newHostedRootForRecord:(CVSceneLayerRecord)record bounds:(CGRect)bounds
     scale:(CGFloat)scale error:(NSError **)error {
     NSArray<NSDictionary *> *references=[self prepareNumericReferences:&record count:1 error:error];
@@ -268,31 +717,51 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error {
     if(!enabled){fail(error,ENOTSUP,@"First hosted scene frame is default-off; explicit trusted-scope opt-in required.");return nil;}
     if(!records || !count){fail(error,EINVAL,@"Need actual decoded scene records.");return nil;}
-    if(count!=1){fail(error,ENOTSUP,@"Only one viewport layer is supported; no records are dropped or reordered.");return nil;}
-    const CVSceneLayerRecord record=records[0];
-    if(!record.context_id || !isfinite(record.level)) {
+    /* lab 2 C42: the whole actual CA-context layer set (1..8), composed by level; no record is dropped. */
+    if(count>CVGCAOwnedPortraitMaxLayers){fail(error,ENOTSUP,@"More than 8 scene layers; no records are dropped.");return nil;}
+    for(NSUInteger i=0;i<count;i++) if(!records[i].context_id || !isfinite(records[i].level)) {
         fail(error,EINVAL,@"Need nonzero full32 contextID and finite level.");return nil;}
-    if(record.level!=0){fail(error,ENOTSUP,@"Only level zero is supported; no level-to-zPosition mapping.");return nil;}
+    /* A scene's windows are distinct contexts and its base window sits at level 0 (UIWindowLevelNormal): a set that repeats a
+     * context or has no level-0 layer is not an app scene this host composes (unchanged refusals of the original fixtures). */
+    { BOOL base=NO;
+      for(NSUInteger i=0;i<count;i++){ if(records[i].level==0)base=YES;
+        for(NSUInteger j=0;j<i;j++) if(records[j].context_id==records[i].context_id) {
+            fail(error,ENOTSUP,@"A scene layer set repeats a context; no records are dropped.");return nil;} }
+      if(!base){fail(error,ENOTSUP,@"No level-0 base window in the scene layer set.");return nil;} }
+    const CVSceneLayerRecord record=records[0];
     struct cv_provider_resource frozen={0};if(r){frozen=*r;r=&frozen;}
     CALayer *root=nil;
+    BOOL setChanged=NO;
     @synchronized(self) {
-        if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || _currentMode || (_firstHostedAttempted && !_firstHostedPending) ||
+        if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || _currentMode || _portraitMode || (_firstHostedAttempted && !_firstHostedPending) ||
             (!_firstHostedAttempted && (_root || _context || _buffer || _previous))) {
             fail(error,EBUSY,@"First hosted frame needs a serial unused or readback-pending output; no second visible copy.");return nil;}
-        if(_firstHostedAttempted && (record.context_id!=_firstHostedRecord.context_id ||
-            record.render_id!=_firstHostedRecord.render_id || record.level!=_firstHostedRecord.level)) {
-            _firstHostedPending=NO;
-            fail(error,ESTALE,@"Pending first frame cannot rebind context/root provenance.");return nil;}
+        if(_firstHostedAttempted) {
+            setChanged=count!=_firstHostedCount;
+            for(NSUInteger i=0;!setChanged && i<count;i++)
+                setChanged=records[i].context_id!=_firstHostedRecords[i].context_id ||
+                    records[i].render_id!=_firstHostedRecords[i].render_id || records[i].level!=_firstHostedRecords[i].level;
+            /* lab 2 C42: a pending first frame copied nothing yet (blank or unchanged readback), so a grown or changed
+             * window set rebinds a new root instead of ending the first frame (Simplenote adds its level-10 window
+             * after the first attempts). Once anything was copied the old rule holds. */
+            if(setChanged && _previous) {
+                _firstHostedPending=NO;
+                fail(error,ESTALE,@"Pending first frame cannot rebind context/root provenance after a copy.");return nil;}
+        }
         /* Reserve the lane before any Apple work. renderOwnedRoot refuses other
          * roots while this attempt prepares and after it finishes/fails. */
         _firstHostedAttempted=YES;_firstHostedCalling=YES;_firstHostedPending=NO;_firstHostedReadbackPending=NO;
-        _firstHostedRecord=record;root=_firstHostedRoot;
+        _firstHostedRecord=record;
+        for(NSUInteger i=0;i<count;i++)_firstHostedRecords[i]=records[i];
+        _firstHostedCount=count;
+        if(setChanged){_firstHostedRoot=nil;_root=nil;}
+        root=_firstHostedRoot;
     }
     @try {
         if(![self validateHostedViewport:error])return nil;
         CGRect bounds=[(id)_display bounds];CGFloat scale=[(id<CVGCAScale>)_display scale];
         if(!root) {
-            root=[self newHostedRootForRecord:record bounds:bounds scale:scale error:error];
+            root=[self newHostedRootForRecords:records count:count bounds:bounds scale:scale error:error];
             if(!root)return nil;
             @synchronized(self) {_firstHostedRoot=root;}
         }
@@ -303,9 +772,11 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
             return nil;
         }
         NSMutableDictionary *result=[copy mutableCopy];
+        NSMutableArray *composed=[NSMutableArray arrayWithCapacity:count];
+        for(NSUInteger i=0;i<count;i++)[composed addObject:@{@"context":@(records[i].context_id),@"level":@(records[i].level),@"ordinal":@(i)}];
         [result addEntriesFromDictionary:@{@"first_hosted_frame_copied":@YES,
             @"scene_layer":@{@"context":@(record.context_id),@"render":@(record.render_id),
-                @"level":@(record.level),@"ordinal":@0},@"display":self.displaySnapshot,
+                @"level":@(record.level),@"ordinal":@0},@"scene_layers_composed":composed,@"display":self.displaySnapshot,
             @"scope":@"trusted_private_provider_authenticated_child_scene_first_frame_only",
             @"producer_root_render_id_verified":@NO,@"foreign_commit_fence_established":@NO,
             @"server_pid_ownership_proved":@NO}];
@@ -321,7 +792,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     if(!enabled){fail(error,ENOTSUP,@"Later hosted snapshot is default-off; explicit trusted-scope opt-in required.");return nil;}
     CALayer *root=nil;
     @synchronized(self) {
-        if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || _currentMode || !_nextHostedReady) {
+        if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || _currentMode || _portraitMode || !_nextHostedReady) {
             fail(error,EBUSY,@"Need completed first hosted copy and a serial, unretired update lane.");return nil;}
         /* Reserve BEFORE validation/private calls. Only success or the existing
          * no-copy readback gate can rearm; exceptions/other failures retire. */
@@ -367,6 +838,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error {
     if(!enabled){fail(error,ENOTSUP,@"Current scene snapshots are default-off.");return nil;}
     @synchronized(self) {
+        if(_portraitMode) {fail(error,EBUSY,@"Owned portrait lane is exclusive; legacy current cannot escape it.");return nil;}
         if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || !_hostedFirstSucceeded) {
             fail(error,EBUSY,@"Need completed first hosted copy and a serial current-scene lane.");return nil;}
         if(_currentRetired){fail(error,ESTALE,@"Current-scene lane is retired; no revival.");return nil;}
@@ -443,12 +915,156 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         }
     }
 }
+/* Entire explicit-policy tree; each host's numeric namespace remains genuine.
+ * Metadata is retained separately, never used as provider pixel content. */
+- (CALayer *)newOwnedPortraitRoot:(const CVGCAOwnedPortraitLayer *)records count:(NSUInteger)count
+    geometry:(CVGCAOwnedPortraitGeometry)geometry error:(NSError **)error {
+    Class hostClass=NSClassFromString(@"CALayerHost");
+#define PM(s,t,o) if(!method(hostClass,s,t,NO,_base,o)) {fail(error,EPROTO,@"Pinned owned-portrait host flag ABI differs.");return nil;}
+    PM("setInheritsTiming:","v20@0:8B16",0x1db68c);PM("inheritsTiming","B16@0:8",0x1db67c);
+    PM("setInheritsSecurity:","v20@0:8B16",0x24a11c);PM("inheritsSecurity","B16@0:8",0x24a0bc);
+    PM("setResizesHostedContext:","v20@0:8B16",0x24a610);PM("resizesHostedContext","B16@0:8",0x24a5b0);
+#undef PM
+    CVSceneLayerRecord numeric[CVGCAOwnedPortraitMaxLayers]={0};
+    for(NSUInteger i=0;i<count;i++)numeric[i]=(CVSceneLayerRecord){records[i].context_id,records[i].render_id,records[i].level};
+    NSArray *references=[self prepareNumericReferences:numeric count:count error:error];
+    if(!references)return nil;
+    if(references.count!=count){fail(error,EPROTO,@"Numeric whole-set reference count differs.");return nil;}
+    /* lab 2 C42: compose by window level (stable on the received ordinal), as FrontBoard's layer host does. */
+    double levels[CVGCAOwnedPortraitMaxLayers];uint32_t ids[CVGCAOwnedPortraitMaxLayers];NSUInteger order[CVGCAOwnedPortraitMaxLayers];
+    for(NSUInteger i=0;i<count;i++){levels[i]=records[i].level;ids[i]=records[i].context_id;}
+    cvLevelOrder(levels,count,order);
+    CALayer *root=[CALayer layer];
+    if(!root){fail(error,ENOMEM,@"No transparent owned portrait root.");return nil;}
+    CGRect frame=CGRectMake(geometry.scene_frame.x,geometry.scene_frame.y,geometry.scene_frame.width,geometry.scene_frame.height);
+    CGRect bounds=CGRectMake(geometry.scene_bounds.x,geometry.scene_bounds.y,geometry.scene_bounds.width,geometry.scene_bounds.height);
+    [CATransaction begin];
+    @try {
+        [CATransaction setDisableActions:YES];
+        root.frame=frame;root.bounds=bounds;root.contentsScale=geometry.scale;
+        root.transform=CATransform3DIdentity;root.sublayerTransform=CATransform3DIdentity;
+        root.opaque=NO;root.opacity=1;root.masksToBounds=YES;
+        for(NSUInteger k=0;k<count;k++) {
+            CVGCANumericHost *host=references[order[k]][@"layer"];
+            host.frame=bounds;host.contentsScale=geometry.scale;
+            host.transform=CATransform3DIdentity;host.sublayerTransform=CATransform3DIdentity;
+            host.opaque=NO;host.opacity=1;host.masksToBounds=YES;host.zPosition=0;
+            host.inheritsTiming=NO;host.inheritsSecurity=NO;host.resizesHostedContext=NO;
+            if(host.inheritsTiming || host.inheritsSecurity || host.resizesHostedContext) {
+                fail(error,EPROTO,@"Genuine host did not retain explicit v1 flags.");return nil;}
+            [root addSublayer:host]; /* lab 2 C42: level order (sublayer index), zPosition stays 0 */
+        }
+        cvAddSystemOverlay(root);   /* lab 2 C47 */
+    } @finally {[CATransaction commit];}
+    cvLogComposition("owned",ids,levels,order,count);
+    return root;
+}
+- (NSDictionary *)renderOwnedPortraitSceneSnapshot:(const CVGCAOwnedPortraitLayer *)records
+    count:(NSUInteger)count geometry:(const CVGCAOwnedPortraitGeometry *)geometry
+    snapshotEpoch:(uint64_t)epoch enabled:(BOOL)enabled
+    expected:(const struct cv_provider_resource *)r child:(audit_token_t)child
+    withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error {
+    if(!enabled){fail(error,ENOTSUP,@"owned_portrait_identity_v1 is default-off.");return nil;}
+    @synchronized(self) {
+        if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || !_hostedFirstSucceeded) {
+            fail(error,EBUSY,@"Need real first copy and serial original current lane.");return nil;}
+        if(_currentRetired){fail(error,ESTALE,@"Owned/current lane retired permanently.");return nil;}
+        /* Exclusive reservation occurs BEFORE scope validation as well: a
+         * fatal missing/stale scope must not leave legacy-next/generic armed. */
+        _portraitMode=YES;_nextHostedReady=NO;
+        _currentCalling=YES;_busy=YES;_currentReadbackPending=NO;
+    }
+    if(error)*error=nil;
+    BOOL keep=NO;
+    __attribute__((objc_precise_lifetime)) CALayer *priorRoot=_root;
+    @try {
+        if(!r || !withLease){fail(error,EINVAL,@"Missing original resource/live owner lease.");return nil;}
+        struct cv_provider_resource frozen=*r;r=&frozen;
+        struct stat st={0};
+        if(!same(r,&_hostedResource) || r->genuine_ca_server!=_hostedResource.genuine_ca_server ||
+            memcmp(r->genuine_display_name,_hostedResource.genuine_display_name,sizeof(r->genuine_display_name)) ||
+            memcmp(&_child,&child,sizeof(child)) || r->generation!=_generation ||
+            fstat(r->framebuffer_fd,&st) || !S_ISREG(st.st_mode) || st.st_size!=(off_t)r->framebuffer_bytes) {
+            fail(error,ESTALE,@"Owned portrait changed original full audit/resource/generation/FD.");return nil;}
+        uint64_t now=nowNS();
+        if(now>=deadline || deadline-now>20000000000ull){fail(error,ETIMEDOUT,@"Need live owned-portrait deadline <=20s.");return nil;}
+        if(!priorRoot || priorRoot!=(_currentMode?_currentRoot:_firstHostedRoot) ||
+            !_context || !_buffer || !_previous || _context.layer!=priorRoot || ![self validateHostedViewport:NULL]) {
+            fail(error,ESTALE,@"Original owned context/root/buffer/baseline/viewport drift.");return nil;}
+        /* Once admitted, this API exclusively owns current mode even when a
+         * later actual unsupported/empty set temporarily prevents rendering. */
+        if(!_currentMode){_currentMode=YES;_nextHostedReady=NO;_currentRoot=priorRoot;}
+        CVGCAOwnedPortraitGeometry g={0};if(geometry)g=*geometry;
+        CVGCAOwnedPortraitLayer frozenRecords[CVGCAOwnedPortraitMaxLayers]={0};
+        const CVGCAOwnedPortraitLayer *input=NULL;
+        if(records && count<=CVGCAOwnedPortraitMaxLayers) {
+            for(NSUInteger i=0;i<count;i++)frozenRecords[i]=records[i];input=frozenRecords;
+        }
+        int shape=CVGCAOwnedPortraitValidate(geometry?&g:NULL,epoch,input,count,_width,_height);
+        if(shape){keep=YES;fail(error,shape,@"Whole scene absent/unsupported under explicit owned_portrait_identity_v1; no bind/render/copy.");return nil;}
+        records=frozenRecords;
+        BOOL replaced=!_portraitBound || count!=_portraitCount || !CVGCAOwnedPortraitLayersEqual(records,_portraitRecords,count);
+        if(epoch<_portraitEpoch || (epoch==_portraitEpoch && replaced)) {
+            fail(error,ESTALE,@"Older epoch or changed whole set at the same accepted epoch; retire.");return nil;}
+        if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after whole-set validation.");return nil;}
+        CALayer *root=_currentRoot;
+        if(replaced) {
+            root=[self newOwnedPortraitRoot:records count:count geometry:g error:error];
+            if(!root)return nil;
+            /* Retain both roots across setter/getter uncertainty. No rollback.
+             * Only the reserved current lane can change this existing context. */
+            _portraitPreviousRoot=priorRoot;_currentPendingRoot=root;
+            if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after tree construction; no bind/render/copy.");return nil;}
+            _context.layer=root;
+            if(_context.layer!=root){fail(error,EIO,@"Own context root binding uncertain; retire.");return nil;}
+            _root=root;_currentRoot=root;_currentPendingRoot=nil;
+            for(NSUInteger i=0;i<count;i++)_portraitRecords[i]=records[i];
+            _portraitCount=count;_portraitBound=YES;
+        }
+        _portraitEpoch=epoch;
+        NSError *readbackError=nil;
+        NSDictionary *copy=[self renderReservedRoot:root expected:r child:child withLease:withLease
+            requireChanged:YES deadlineNS:deadline error:&readbackError];
+        if(!copy){keep=_currentReadbackPending;if(error)*error=readbackError;return nil;}
+        NSMutableArray *rows=[NSMutableArray arrayWithCapacity:count];
+        for(NSUInteger i=0;i<count;i++) {
+            CVGCAOwnedPortraitLayer a=records[i];
+            [rows addObject:@{@"context_id":@(a.context_id),@"render_id_decimal":[NSString stringWithFormat:@"%llu",(unsigned long long)a.render_id],
+                @"level":@(a.level),@"ordinal":@(a.ordinal),@"type_raw":@(a.type_raw),@"alignment_raw":@(a.alignment_raw),
+                @"is_ca_context":@((BOOL)a.is_ca_context),@"is_keyboard":@((BOOL)a.is_keyboard),@"flags":@(a.flags),
+                @"transform":@[@1,@0,@0,@1,@0,@0]}];
+        }
+        NSMutableDictionary *result=[copy mutableCopy];
+        [result addEntriesFromDictionary:@{@"owned_portrait_scene_snapshot_copied":@YES,@"host_root_replaced":@(replaced),
+            @"policy":@CVGCA_OWNED_PORTRAIT_POLICY_NAME,@"policy_is_new_provider_definition":@YES,
+            @"uikit_policy_parity_proved":@NO,@"ack_sent":@NO,@"input_supported":@NO,
+            @"geometry_provenance_is_caller_obligation":@YES,@"scene_epoch_decimal":[NSString stringWithFormat:@"%llu",(unsigned long long)epoch],
+            @"scene_layers":rows,@"scene_frame":@[@0,@0,@(g.scene_frame.width),@(g.scene_frame.height)],
+            @"scene_bounds":@[@0,@0,@(g.scene_bounds.width),@(g.scene_bounds.height)],@"interface_orientation":@1,
+            @"scene_to_display":@[@1,@0,@0,@1,@0,@0],@"display":self.displaySnapshot,
+            @"producer_root_render_id_verified":@NO,@"foreign_commit_fence_established":@NO,
+            @"server_pid_ownership_proved":@NO,@"numeric_host_namespace_only":@YES}];
+        NSDictionary *finished=[result copy];keep=YES;return finished;
+    } @catch(id exception) {(void)exception;keep=NO;@throw;}
+    @finally {
+        @try {
+            if(error && *error) {
+                NSError *cause=*error;NSMutableDictionary *info=[NSMutableDictionary dictionaryWithDictionary:cause.userInfo?:@{}];
+                info[@"owned_portrait_snapshot_retryable"]=@(keep);
+                info[@"owned_portrait_snapshot_lane_retired"]=@(!keep);
+                *error=[NSError errorWithDomain:cause.domain code:cause.code userInfo:info];
+            }
+        } @catch(id exception) {(void)exception;keep=NO;@throw;}
+        @finally {@synchronized(self){if(!keep)_currentRetired=YES;_currentCalling=NO;_busy=NO;}}
+    }
+}
+
 - (NSDictionary *)renderOwnedRoot:(CALayer *)root expected:(const struct cv_provider_resource *)r
     child:(audit_token_t)child withLease:(CVGCAWithLease)withLease requireChanged:(BOOL)requireChanged
     deadlineNS:(uint64_t)deadline error:(NSError **)error {
     if(!root || !r || !withLease || ![root isKindOfClass:CALayer.class]) {
         fail(error,EINVAL,@"Missing real provider tree/resource/lease gate.");return nil;}
-    @synchronized(self){if(_busy || _currentCalling || _currentMode || (_firstHostedAttempted && root!=_firstHostedRoot)) {
+    @synchronized(self){if(_busy || _currentCalling || _currentMode || _portraitMode || (_firstHostedAttempted && root!=_firstHostedRoot)) {
         fail(error,EBUSY,@"Single serial render lane required; first hosted root is reserved.");return nil;}
         _busy=YES;_firstHostedReadbackPending=NO;_nextHostedReadbackPending=NO;}
     @try {return [self renderReservedRoot:root expected:r child:child withLease:withLease
@@ -464,8 +1080,12 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     deadlineNS:(uint64_t)deadline error:(NSError **)error {
     if(!_busy || (_currentMode && (!_currentCalling || _currentRetired || root!=_currentRoot))) {
         fail(error,EBUSY,@"Private renderer requires its bound reserved lane.");return nil;}
-    struct cv_provider_resource frozen=*r;r=&frozen;
+    uint64_t frameStartNS=nowNS(),flushNS=0,syncNS=0,renderStartNS=0,renderEndNS=0,packedNS=0;
+    __block uint64_t copyNS=0;
     NSDictionary *result=nil;
+    int dmgRendered=0,dmgSettled=0;   /* L4-0085: a damage render that neither presented nor matched the presented frame */
+    @try {
+    struct cv_provider_resource frozen=*r;r=&frozen;
     struct stat st={0};
     if(r->provider_pid!=(uint32_t)getpid() || !r->generation || child.val[5]==0 ||
         r->ca!=_port || r->width!=_width || r->height!=_height || r->scale!=1 ||
@@ -482,30 +1102,241 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     /* Freeze scope even if the first readback is blank; later event-driven
      * first-frame attempts may not reuse this tree across child/generation. */
     _generation=r->generation;_child=child;_root=root;_context.layer=root;
-    [CATransaction flush];
+    [CATransaction flush];flushNS=nowNS();
     Method sync=class_getClassMethod(CATransaction.class,sel_registerName("synchronize"));
     if(!method(CATransaction.class,"synchronize","v16@0:8",YES,_base,0x267480)) {
         fail(error,EPROTO,@"Synchronize origin changed.");return nil;}
     ((void (*)(id,SEL))method_getImplementation(sync))(CATransaction.class,sel_registerName("synchronize"));
     if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after synchronize; no render/copy.");return nil;}
+    syncNS=nowNS();renderStartNS=syncNS;
+    int32_t dmgBox[4]={0};uint32_t dmgSeed=0;int dmgOk=0;
+    if(cvdmg.mode && _pcReady){void *c=_pcById(_context.contextId);dmgOk=cvdmg_collect(c,_width,_height,dmgBox,&dmgSeed);if(c)_pcRelease(c);}
+    cvdmg.tw=(int32_t)_width;cvdmg.th=(int32_t)_height;
+    static char *treePrev,*treeCur;static unsigned treeShown,restShown,noopRun;   /* verify diagnostics: host-context tree at each query */
+    if(cvdmg.mode==2 && ((cvdmg.frames<1500 && treeShown<3) || (noopRun>=40 && restShown<2))){void *c=_pcById(_context.contextId);free(treePrev);treePrev=treeCur;treeCur=cvdmg_tree(_base,_image,c);if(c)_pcRelease(c);}
+
+    /* L4-0085: damage an earlier query consumed without rendering it (verifier race check) belongs to this frame */
+    if(dmgOk && cvdmg.carry[2]>0){cvdmg_rect_union(dmgBox,cvdmg.carry);cvdmg_rect_clamp(dmgBox,0,(int32_t)_width,(int32_t)_height);cvdmg.carried++;}
+    if(dmgOk)memset(cvdmg.carry,0,sizeof(cvdmg.carry));
+    int32_t glass[64*5];int nglass=0;
+    if(cvdmg.mode>=2){static int looked;if(!looked){looked=1;*(void **)&cvdmg.glassRects=dlsym(RTLD_DEFAULT,"frostline_glass_rects");
+            *(void **)&cvdmg.glassFreeze=dlsym(RTLD_DEFAULT,"frostline_glass_freeze");
+            *(void **)&cvdmg.glassBegin=dlsym(RTLD_DEFAULT,"frostline_glass_render_begin");
+            fprintf(stderr,"frostline-damage glass interface rects=%d freeze=%d begin=%d\n",cvdmg.glassRects!=NULL,cvdmg.glassFreeze!=NULL,cvdmg.glassBegin!=NULL);}
+        if(cvdmg.glassRects)nglass=cvdmg.glassRects(glass,64);
+        /* a glass face still easing its luma changes pixels with no commit: its element is damage (and pacing keeps ticking) */
+        cvdmg.glassAnim=0;
+        for(int i=0;i<nglass;i++)if(glass[i*5+4]){cvdmg.glassAnim=1;if(dmgOk){int32_t g[4]={glass[i*5],glass[i*5+1],glass[i*5+2],glass[i*5+3]};
+            cvdmg_rect_union(dmgBox,g);cvdmg_rect_clamp(dmgBox,0,(int32_t)_width,(int32_t)_height);}}}
+    /* L4-0094: the pacing clock woke for an animation with nothing else damaged: one row, so the snapshot update prepares
+     * and its final shape (the animated layers) is kept */
+    if(dmgOk && cvclk.due && (dmgBox[2]<=0 || dmgBox[3]<=0)){dmgBox[0]=0;dmgBox[1]=0;dmgBox[2]=(int32_t)_width;dmgBox[3]=1;cvclk.forced++;}
+    uint64_t dmgNS=nowNS();
+    /* L4-0081 verify/on: render only the damage (padded), keep the presented pixels elsewhere. Needs a presented baseline;
+     * after a verifier mismatch the next frames render in full (fallback). */
+    /* L4-0089 settle refresh (diagnostic, FROSTLINE_DAMAGE_SETTLE_MS, default 0 = off): once nothing has changed on screen
+     * for that long after a clipped frame was presented, one frame is rendered in full. Clips that start at row 0 (the
+     * island) made clipped renders exact, so this is off by default. */
+    int settle=cvdmg.settleFull;cvdmg.settleFull=0;if(settle)cvdmg.settles++;
+    int clip=cvdmg.mode>=2 && dmgOk && _previous && _previous.length==(NSUInteger)_width*_height*4 && cvdmg.fallback<=0 && !settle;
+    if(cvdmg.fallback>0)cvdmg.fallback--;
+    int32_t clipBox[4]={0};
+    if(clip && dmgBox[2]>0){int32_t x0=dmgBox[0]-cvdmg.pad,y0=dmgBox[1]-cvdmg.pad,x1=dmgBox[0]+dmgBox[2]+cvdmg.pad,y1=dmgBox[1]+dmgBox[3]+cvdmg.pad;
+        x0=x0<0?0:x0;y0=y0<0?0:y0;x1=x1>(int32_t)_width?(int32_t)_width:x1;y1=y1>(int32_t)_height?(int32_t)_height:y1;
+        clipBox[0]=x0;clipBox[1]=y0;clipBox[2]=x1-x0;clipBox[3]=y1-y0;}
+    BOOL verifyFrame=cvdmg.mode==2 && clip && (cvdmg.frames%cvdmg.every)==0;
+    int32_t vBad[4]={0};int vDone=0;   /* this frame's verifier result: the box where composed != full (empty: equal) */
+    if(clip && !clipBox[2] && cvdmg.mode==3){   /* nothing changed since the presented frame: no render */
+        cvdmg.prev=dmgSeed;cvdmg.skipped++;cvdmg.frames++;
+        _currentReadbackPending=_currentCalling && _currentMode;
+        fail(error,EAGAIN,@"Damage empty; framebuffer untouched.");return nil;}
+    int memoHit=-1;   /* L4-0089: the memo entry of this damage box */
+    if(clip && clipBox[2]>0)for(int i=0;i<CVDMG_MEMO;i++)if(cvdmg.memoCounts[i] && !memcmp(clipBox,cvdmg.memoBoxes[i],sizeof(clipBox))){memoHit=i;break;}
+    if(memoHit>=0 && cvdmg.memoCounts[memoHit]>=4 && !cvclk.due &&   /* L4-0094: an animation that is due is never held */
+       nowNS()-cvdmg.memoNS[memoHit]<4*(cvPace.periodNS?cvPace.periodNS:16667000ull)){   /* L4-0085: the no-op box again, held */
+        cvdmg.memoRenderNS=cvdmg.memoNS[memoHit];
+        cvdmg_rect_union(cvdmg.carry,dmgBox);cvdmg.prev=dmgSeed;cvdmg.memoSkips++;cvdmg.frames++;
+        _currentReadbackPending=_currentCalling && _currentMode;
+        fail(error,EAGAIN,@"Damage is the no-op box; held.");return nil;}
+    /* glass and blur elements sample the backdrop under and around them: a clip that touches an element's sample area covers
+     * the whole sample area (repeated until stable: elements can overlap). L4-0089: the glass path records the sample area (the
+     * backdrop CA captured for the element and every pixel the CPU path reads), so no proximity margin is added here (turn 16
+     * grew the clip to the element's shape when within 16 px; MEASURED: that cut the glass's own sampling region). */
+    int32_t memoKey[4];memcpy(memoKey,clipBox,sizeof(memoKey));   /* the memo is keyed by the damage box before glass growth */
+    if(clip && clipBox[2]>0 && nglass){for(int pass=0;pass<8;pass++){int grew=0;
+        for(int i=0;i<nglass;i++){int32_t g[4]={glass[i*5],glass[i*5+1],glass[i*5+2],glass[i*5+3]};
+            if(g[0]<clipBox[0]+clipBox[2] && g[0]+g[2]>clipBox[0] && g[1]<clipBox[1]+clipBox[3] && g[1]+g[3]>clipBox[1]){
+                int32_t e[4]={glass[i*5],glass[i*5+1],glass[i*5+2],glass[i*5+3]},before[4];memcpy(before,clipBox,sizeof(before));
+                cvdmg_rect_union(clipBox,e);cvdmg_rect_clamp(clipBox,0,(int32_t)_width,(int32_t)_height);
+                if(memcmp(before,clipBox,sizeof(before))){grew=1;cvdmg.glassGrown++;}}}
+        if(!grew)break;}}
+    /* the renderer's clip edge is not the full render's pixel (MEASURED: a 1 px column at the box edge): render a 2 px wider
+     * box than the one kept */
+    /* L4-0085: the island widens the box by the snapshot update's own damage (cvdmg.keep) and renders it 2 px wider */
+    cvdmg.glassN=0;if(clip){cvdmg.glassN=nglass;memcpy(cvdmg.glassR,glass,sizeof(int32_t)*5*(size_t)nglass);}   /* L4-0094: for the island */
+    if(clip){memcpy(cvdmg.keepReq,clipBox,sizeof(clipBox));memcpy(cvdmg.keep,clipBox,sizeof(clipBox));cvdmg.preValid=0;
+        int32_t rb[4];memcpy(rb,clipBox,sizeof(rb));cvdmg_rect_clamp(rb,2,(int32_t)_width,(int32_t)_height);
+        memcpy(cvdmg.box,rb,sizeof(rb));atomic_store(&cvdmg.force,0);} else {cvdmg.preValid=0;atomic_store(&cvdmg.force,1);}
+    dmgRendered=cvdmg.mode>=2;
+    if(cvdmg.glassBegin){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};cvdmg.glassBegin(clip?cvdmg.box:full,(int32_t)_width,(int32_t)_height);}
     NSString *displayName=_display.name;
     if(![displayName isEqual:_geometry[@"name"]] || [(id)_context layer]!=root ||
         !_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
             0,0,&CATransform3DIdentity,0.0,0)) {
         fail(error,EIO,@"Genuine synchronous named-display render failed.");return nil;}
+    renderEndNS=nowNS();
     if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after render; no copy.");return nil;}
-    NSData *actual=[self packed:error];if(!actual)return nil;
+    NSData *actual=[self packed:error];if(!actual)return nil;packedNS=nowNS();
+    int32_t keepBox[4];memcpy(keepBox,clipBox,sizeof(keepBox));
+    if(clip){   /* outside the kept box the presented pixels stay (buffer rows top-down; FROSTLINE_DAMAGE_FLIP=1 mirrors the box) */
+        /* L4-0085: the island did not run (no forced union in this render): nothing proves what was redrawn; full next frame */
+        if(!cvdmg.preValid){cvdmg.fallback=cvdmg.fallback>1?cvdmg.fallback:1;static unsigned nopre;if(nopre++<20)fprintf(stderr,"frostline-damage-nopre n=%u\n",nopre);}
+        else memcpy(keepBox,cvdmg.keep,sizeof(keepBox));
+        if(cvdmg.postValid){   /* L4-0089 animation shape: what the update's own preparation added, whole rows */
+            int32_t pr[4];memcpy(pr,cvdmg.post,sizeof(pr));if(pr[2]>0 && pr[3]>0){pr[0]=0;pr[2]=(int32_t)_width;}
+            if(pr[2]>0 && !cvdmg_contains(keepBox,pr)){cvdmg_rect_union(keepBox,pr);cvdmg.postGrown++;}
+            cvdmg.postValid=0;}
+        int64_t x=keepBox[0],right=x+keepBox[2],y=cvdmg.flip?(int64_t)_height-keepBox[1]-keepBox[3]:keepBox[1],bottom=y+keepBox[3];
+        unsigned char *dst=(void *)actual.bytes;const unsigned char *src=_previous.bytes;size_t stride=(size_t)_width*4;
+        for(size_t row=0;row<_height;row++){
+            if((int64_t)row<y || (int64_t)row>=bottom || !keepBox[2])memcpy(dst+row*stride,src+row*stride,stride);
+            else {memcpy(dst+row*stride,src+row*stride,x*4);memcpy(dst+row*stride+right*4,src+row*stride+right*4,stride-right*4);}
+        }
+        cvdmg.clipped++;
+    } else if(cvdmg.mode>=2)cvdmg.full++;
+    if(verifyFrame){   /* verifier: a full render of the same tree state must equal the composed frame */
+        if(!_dmgComposed || _dmgComposed.length!=actual.length)_dmgComposed=[NSMutableData dataWithLength:actual.length];
+        memcpy(_dmgComposed.mutableBytes,actual.bytes,actual.length);
+        atomic_store(&cvdmg.force,1);
+        if(cvdmg.glassFreeze)cvdmg.glassFreeze(1);   /* the same frame: glass easing held */
+        cvdmg.verifierRender=1;   /* L4-0089: the island locks this render's media time to the snapshot's */
+        if(cvdmg.glassBegin){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};cvdmg.glassBegin(full,(int32_t)_width,(int32_t)_height);}
+        BOOL vok=_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,0,0,&CATransform3DIdentity,0.0,0);
+        if(cvdmg.glassFreeze)cvdmg.glassFreeze(0);
+        cvdmg.verifierRender=0;
+        if(!vok){fail(error,EIO,@"Verifier full render failed.");return nil;}
+        int32_t verifyPre[4]={0};if(cvdmg.preValid)memcpy(verifyPre,cvdmg.pre,sizeof(verifyPre));   /* L4-0085: changed between the two renders */
+        actual=[self packed:error];if(!actual)return nil;
+        cvdmg.verified++;
+        vDone=1;
+        if(!cvsw_equal(actual.bytes,_dmgComposed.bytes,actual.length)){
+            int32_t bad[4]={0};cvdmg_pixbox(actual.bytes,_dmgComposed.bytes,_width,_height,bad);memcpy(vBad,bad,16);
+            uint64_t over2=0;unsigned maxd=cvdmg_delta(actual.bytes,_dmgComposed.bytes,_width,bad,&over2);
+            /* L4-0085 (MEASURED, DemoApp event hero): a layer that the clip box only partly covers is resampled with up to 3 levels
+             * of difference in a few pixels. Differences of at most 3 levels per channel are counted as noise, not mismatches. */
+            if(maxd<=3){cvdmg.noise++;memset(vBad,0,16);
+                if(cvdmg.noise<=200)fprintf(stderr,"frostline-damage-noise n=%llu maxd=%u over2=%llu bad=%d,%d,%d,%d keep=%d,%d,%d,%d\n",(unsigned long long)cvdmg.noise,maxd,
+                    (unsigned long long)over2,bad[0],bad[1],bad[2],bad[3],keepBox[0],keepBox[1],keepBox[2],keepBox[3]);}
+            else {
+            int32_t chg[4]={0};cvdmg_pixbox(actual.bytes,_previous.bytes,_width,_height,chg);
+            /* commits or animation time between the clipped render and this full render legitimately differ: only pixels
+             * outside everything that changed since the clipped frame's damage seed are a verifier mismatch */
+            int32_t since[4]={0};uint32_t s2=0,keep=cvdmg.prev;cvdmg.prev=dmgSeed;
+            void *c2=_pcById(_context.contextId);int ok2=cvdmg_collect(c2,_width,_height,since,&s2);if(c2)_pcRelease(c2);cvdmg.prev=keep;
+            int32_t m=cvdmg.pad+2;   /* the clip's own padding and edge margin */
+            /* L4-0085: the full render's own update consumed the context dirty shapes of that gap: its pre-union shape is part
+             * of the race region; what the since query consumed was rendered by nobody and is carried to the next frame */
+            if(ok2)cvdmg_rect_union(cvdmg.carry,since);
+            int32_t gap[4];memcpy(gap,since,sizeof(gap));if(!ok2)memset(gap,0,sizeof(gap));cvdmg_rect_union(gap,verifyPre);
+            int32_t sinceRows[4]={gap[0]-m,(cvdmg.flip?(int32_t)_height-gap[1]-gap[3]:gap[1])-m,gap[2]+2*m,gap[3]+2*m};
+            /* L4-0085: a full render equal to the presented frame means nothing visible changed in the gap; a composed frame that
+             * differs from both is the clipped render's own error, never a race */
+            int raced=gap[2]>0 && chg[2]>0 && cvdmg_contains(sinceRows,bad);
+            if(raced)cvdmg.raced++;
+            else if(!cvdmg.pendOpen){cvdmg.pendOpen=1;memcpy(cvdmg.pend,bad,16);memset(cvdmg.pendCover,0,16);cvdmg.pendFrames=0;cvdmg.pendNS=nowNS();
+                snprintf(cvdmg.pendLine,sizeof(cvdmg.pendLine),"maxd=%u over2=%llu prev=%u seed=%u clip=%d,%d,%d,%d keep=%d,%d,%d,%d bad=%d,%d,%d,%d since=%d,%d,%d,%d vpre=%d,%d,%d,%d",
+                    maxd,(unsigned long long)over2,cvdmg.prev,dmgSeed,clipBox[0],clipBox[1],clipBox[2],clipBox[3],keepBox[0],keepBox[1],keepBox[2],keepBox[3],bad[0],bad[1],bad[2],bad[3],
+                    since[0],since[1],since[2],since[3],verifyPre[0],verifyPre[1],verifyPre[2],verifyPre[3]);}
+            else cvdmg_rect_union(cvdmg.pend,bad);
+            {static unsigned gl;if(gl++<6 || !cvdmg.pendFrames){char b[600];size_t o=0;for(int i=0;i<nglass && o<sizeof(b)-48;i++)o+=snprintf(b+o,sizeof(b)-o," %d,%d,%d,%d/%d",
+                glass[i*5],glass[i*5+1],glass[i*5+2],glass[i*5+3],glass[i*5+4]);fprintf(stderr,"frostline-damage-glass n=%d clip=%d,%d,%d,%d%s\n",nglass,clipBox[0],clipBox[1],clipBox[2],clipBox[3],b);}}
+            if(!raced && treeShown<3 && treePrev && treeCur){char tg[32];treeShown++;
+                snprintf(tg,sizeof(tg),"p%u-prev",treeShown);cvdmg_tree_print(tg,treePrev);snprintf(tg,sizeof(tg),"p%u-cur",treeShown);cvdmg_tree_print(tg,treeCur);}
+            /* verifier diagnostics: the first 8 mismatches' bad box, sampled on a grid of at most 48x48 points, as
+             * full/composed/presented BGRA words on stderr */
+            {static unsigned dumps;
+             if(!raced && dumps<8 && bad[2]>0){dumps++;int sx=(bad[2]+47)/48,sy=(bad[3]+47)/48;
+                const uint32_t *fb=actual.bytes,*cb=_dmgComposed.bytes,*pb=_previous.bytes;
+                for(int y=bad[1];y<bad[1]+bad[3];y+=sy){char line[48*30+64];size_t o=snprintf(line,sizeof(line),"frostline-damage-dump m=%u y=%d sx=%d:",dumps,y,sx);
+                    for(int x=bad[0];x<bad[0]+bad[2] && o<sizeof(line)-30;x+=sx){size_t q=(size_t)y*_width+x;
+                        o+=snprintf(line+o,sizeof(line)-o," %08x/%08x/%08x",fb[q],cb[q],pb[q]);}
+                    fprintf(stderr,"%s\n",line);}}}
+            if(cvdmg.lines++<60000 || !raced)
+            fprintf(stderr,"frostline-damage-%s n=%llu maxd=%u over2=%llu prev=%u seed=%u clip=%d,%d,%d,%d keep=%d,%d,%d,%d bad=%d,%d,%d,%d change=%d,%d,%d,%d since=%d,%d,%d,%d vpre=%d,%d,%d,%d%s\n",
+                raced?"raced":"pending",(unsigned long long)(raced?cvdmg.raced:cvdmg.mismatches+cvdmg.late+1),maxd,(unsigned long long)over2,cvdmg.prev,dmgSeed,clipBox[0],clipBox[1],clipBox[2],clipBox[3],
+                keepBox[0],keepBox[1],keepBox[2],keepBox[3],bad[0],bad[1],bad[2],bad[3],chg[0],chg[1],chg[2],chg[3],since[0],since[1],since[2],since[3],
+                verifyPre[0],verifyPre[1],verifyPre[2],verifyPre[3],"");
+        }}
+    }
+    if(cvdmg.mode>=2){static uint64_t lastStat;uint64_t t=nowNS();if(t-lastStat>=1000000000ull){lastStat=t;
+        fprintf(stderr,"frostline-damage-stats frames=%llu clipped=%llu full=%llu skipped=%llu verified=%llu mismatches=%llu raced=%llu widened=%llu carried=%llu late=%llu pending=%d noise=%llu memo=%llu glassgrown=%llu glassgrownpre=%llu animclipped=%llu postgrown=%llu timelocked=%llu settles=%llu\n",
+            (unsigned long long)cvdmg.frames,(unsigned long long)cvdmg.clipped,(unsigned long long)cvdmg.full,(unsigned long long)cvdmg.skipped,
+            (unsigned long long)cvdmg.verified,(unsigned long long)cvdmg.mismatches,(unsigned long long)cvdmg.raced,
+            (unsigned long long)cvdmg.preWidened,(unsigned long long)cvdmg.carried,(unsigned long long)cvdmg.late,cvdmg.pendOpen,(unsigned long long)cvdmg.noise,(unsigned long long)cvdmg.memoSkips,(unsigned long long)cvdmg.glassGrown,(unsigned long long)cvdmg.glassGrownPre,
+            (unsigned long long)cvdmg.animClipped,(unsigned long long)cvdmg.postGrown,(unsigned long long)cvdmg.timeLocked,(unsigned long long)cvdmg.settles);
+        if(cvdmg.snapAnim)fprintf(stderr,"frostline-damage-snapanim n=%llu\n",(unsigned long long)cvdmg.snapAnim);}}
+    if(cvdmg.mode>=2 && dmgOk){cvdmg.prev=dmgSeed;cvdmg.frames++;}
+    if(cvdmg.mode==2 && cvdmg.pendOpen && cvdmg.pendFrames++>0){   /* L4-0085: settle a pending verifier difference */
+        /* resolved only by a later verified clipped frame whose composed pixels equal the full render inside the pending box
+         * (being re-rendered is not enough: a clipped render can be wrong the same way every frame) */
+        int ok=vDone && (vBad[2]<=0 || vBad[0]>=cvdmg.pend[0]+cvdmg.pend[2] || vBad[0]+vBad[2]<=cvdmg.pend[0] ||
+                         vBad[1]>=cvdmg.pend[1]+cvdmg.pend[3] || vBad[1]+vBad[3]<=cvdmg.pend[1]);
+        if(ok){cvdmg_rect_union(cvdmg.pendCover,cvdmg.pend);}
+        if(ok){cvdmg.pendOpen=0;cvdmg.late++;
+            fprintf(stderr,"frostline-damage-late n=%llu frames=%u ms=%.1f %s\n",(unsigned long long)cvdmg.late,cvdmg.pendFrames,(nowNS()-cvdmg.pendNS)/1e6,cvdmg.pendLine);}
+        else if(cvdmg.pendFrames>30 && nowNS()-cvdmg.pendNS>1000000000ull){cvdmg.pendOpen=0;cvdmg.mismatches++;cvdmg.fallback=120;
+            fprintf(stderr,"frostline-damage-mismatch n=%llu frames=%u cover=%d,%d,%d,%d %s fallback=120\n",(unsigned long long)cvdmg.mismatches,cvdmg.pendFrames,
+                cvdmg.pendCover[0],cvdmg.pendCover[1],cvdmg.pendCover[2],cvdmg.pendCover[3],cvdmg.pendLine);}
+    }
+    if(cvdmg.mode==1 && dmgOk){   /* L4-0081 probe: QuartzCore's damage since our last render vs the exact pixel change of this full render */
+        int32_t pix[4]={0};int moved=_previous && _previous.length==actual.length?cvdmg_pixbox(actual.bytes,_previous.bytes,_width,_height,pix):0;
+        int32_t flip[4]={dmgBox[0],(int32_t)_height-dmgBox[1]-dmgBox[3],dmgBox[2],dmgBox[3]};
+        int cov=!moved || (dmgBox[2] && cvdmg_contains(dmgBox,pix)),covf=!moved || (dmgBox[2] && cvdmg_contains(flip,pix));
+        /* a commit (or animation time) between the damage query and the render is not a miss: the next frame's damage covers it.
+         * since = damage from the pre-render seed to now; a frame is a real miss only if changed pixels lie outside both. */
+        int32_t since[4]={0};int raced=0;
+        if(moved && !cov){uint32_t s2=0,keep=cvdmg.prev;cvdmg.prev=dmgSeed;int pm=cvdmg.prevMode;cvdmg.prevMode=0;
+            void *c2=_pcById(_context.contextId);if(cvdmg_collect(c2,_width,_height,since,&s2))raced=since[2]>0 && cvdmg_contains(since,pix);
+            if(c2)_pcRelease(c2);cvdmg.prev=keep;cvdmg.prevMode=pm;}
+        if(moved && !cov && !raced){static unsigned tiles;if(tiles++<40){   /* real miss: which 32x32 tiles changed outside the damage, by how much */
+            char buf[1600];size_t o=0;unsigned maxd=0,ntile=0;const unsigned char *a=actual.bytes,*b=_previous.bytes;size_t rb=(size_t)_width*4;
+            for(uint32_t ty=0;ty<_height;ty+=32)for(uint32_t tx=0;tx<_width;tx+=32){unsigned td=0,np=0;
+                for(uint32_t y=ty;y<ty+32 && y<_height;y++)for(uint32_t x=tx;x<tx+32 && x<_width;x++){const unsigned char *pa=a+y*rb+x*4,*pb=b+y*rb+x*4;
+                    if(memcmp(pa,pb,4)){np++;for(int k=0;k<4;k++){unsigned d=pa[k]>pb[k]?pa[k]-pb[k]:pb[k]-pa[k];if(d>td)td=d;}}}
+                int inside=dmgBox[2] && tx>=(uint32_t)dmgBox[0] && ty>=(uint32_t)dmgBox[1] && tx+32<=(uint32_t)(dmgBox[0]+dmgBox[2]) && ty+32<=(uint32_t)(dmgBox[1]+dmgBox[3]);
+                if(np && !inside){ntile++;if(td>maxd)maxd=td;if(o<sizeof(buf)-40)o+=snprintf(buf+o,sizeof(buf)-o," %u,%u:%u/%u",tx,ty,np,td);}}
+            fprintf(stderr,"frostline-damage-misstiles n=%u tiles=%u maxdelta=%u%s\n",tiles,ntile,maxd,buf);}}
+        cvdmg.frames++;if(moved){if(cov)cvdmg.covered++;else cvdmg.missed++;}if(!dmgBox[2])cvdmg.emptyDmg++;
+        cvdmg.pixArea+=(uint64_t)pix[2]*pix[3];cvdmg.dmgArea+=(uint64_t)dmgBox[2]*dmgBox[3];
+        if(cvdmg.lines++<60000)fprintf(stderr,"frostline-damage t=%llu prev=%u seed=%u dmg=%d,%d,%d,%d pix=%d,%d,%d,%d moved=%d covered=%d covered_flipped=%d dmg_us=%llu raced=%d since=%d,%d,%d,%d anim=%d\n",
+            (unsigned long long)renderStartNS,cvdmg.prev,dmgSeed,dmgBox[0],dmgBox[1],dmgBox[2],dmgBox[3],pix[0],pix[1],pix[2],pix[3],moved,cov,covf,
+            (unsigned long long)((dmgNS-renderStartNS)/1000),raced,since[0],since[1],since[2],since[3],cvdmg.lastAnim);
+        cvdmg.prev=dmgSeed;
+    }
     const unsigned char *p=actual.bytes;BOOL nonzero=NO;
     for(NSUInteger i=0;i<actual.length;i++)if(p[i]){nonzero=YES;break;}
-    BOOL changed=_previous && ![actual isEqualToData:_previous];
+    /* L4-0071: the whole-frame passes below run in chunks on the idle raster pool when it is on (identical bytes) */
+    BOOL changed=_previous && !(actual.length==_previous.length && cvsw_equal(actual.bytes,_previous.bytes,actual.length));
+    if(nonzero && _previous && !changed)dmgSettled=1;   /* L4-0085: equal to the presented frame, nothing to carry */
+    if(clip){   /* L4-0085: count consecutive no-op renders of the same box (L4-0089: per memo entry) */
+        int e=-1,old=0;for(int i=0;i<CVDMG_MEMO;i++){if(cvdmg.memoCounts[i] && !memcmp(memoKey,cvdmg.memoBoxes[i],sizeof(memoKey))){e=i;break;}
+            if(cvdmg.memoNS[i]<cvdmg.memoNS[old])old=i;}
+        if(dmgSettled){if(e<0){e=old;memcpy(cvdmg.memoBoxes[e],memoKey,sizeof(memoKey));cvdmg.memoCounts[e]=0;}
+            cvdmg.memoCounts[e]++;cvdmg.memoNS[e]=cvdmg.memoRenderNS=nowNS();}
+        else if(e>=0)cvdmg.memoCounts[e]=0;}   /* a visible change resets that box's streak */
+    else if(cvdmg.mode>=2)memset(cvdmg.memoCounts,0,sizeof(cvdmg.memoCounts));
+    if(cvdmg.mode==2){if(dmgSettled && clip)noopRun++;else noopRun=0;
+        if(noopRun>=42 && restShown<2 && treePrev && treeCur){restShown=2;cvdmg_tree_print("rest-prev",treePrev);cvdmg_tree_print("rest-cur",treeCur);
+            fprintf(stderr,"frostline-damage-rest keep=%d,%d,%d,%d\n",keepBox[0],keepBox[1],keepBox[2],keepBox[3]);}}
     if(!nonzero || (_previous && !changed) || (requireChanged && !_previous)) {
         _firstHostedReadbackPending=_firstHostedAttempted && root==_firstHostedRoot && !_previous;
         _nextHostedReadbackPending=_nextHostedCalling && root==_firstHostedRoot && _previous!=nil;
         _currentReadbackPending=_currentCalling && _currentMode;
         fail(error,nonzero?EAGAIN:ENODATA,@"No changed actual nonblank readback; framebuffer untouched.");return nil;}
-    __attribute__((objc_precise_lifetime)) NSMutableData *rgba=[NSMutableData dataWithLength:actual.length];
+    if(!_rgbaScratch || _rgbaScratch.length!=actual.length)_rgbaScratch=[NSMutableData dataWithLength:actual.length];
+    __attribute__((objc_precise_lifetime)) NSMutableData *rgba=_rgbaScratch;
     unsigned char *q=rgba.mutableBytes;
-    for(NSUInteger i=0;i<actual.length;i+=4){q[i]=p[i+2];q[i+1]=p[i+1];q[i+2]=p[i];q[i+3]=p[i+3];}
+    cvsw_swizzle(q,p,actual.length);
     /* Resolve NSData getters before the owner acquires its copy lock. */
     const void *rgbaBytes=rgba.bytes;const NSUInteger rgbaLength=rgba.length;
     __block unsigned calls=0;
@@ -513,16 +1344,174 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         if(calls++)return EPROTO;
         if(!live || !same(live,r))return ESTALE;
         if(nowNS()>=deadline)return ETIMEDOUT;
-        memcpy(live->framebuffer_address,rgbaBytes,rgbaLength);
-        if(memcmp(live->framebuffer_address,rgbaBytes,rgbaLength))return EIO;
+        cvsw_memcpy(live->framebuffer_address,rgbaBytes,rgbaLength);
+        if(!cvsw_equal(live->framebuffer_address,rgbaBytes,rgbaLength))return EIO;
+        copyNS=nowNS();
         return nowNS()>=deadline?ETIMEDOUT:0;
     });
     if(e || calls!=1){fail(error,e?:EPROTO,@"Owner lease gate/copy failed; stop this run, no frame credit.");return nil;}
-    _previous=[actual copy];_generation=r->generation;_child=child;
-    result=@{@"actual_bgra_sha256":sha(actual),@"owned_rgba_sha256":sha(rgba),@"bytes":@(actual.length),
+    /* L4-0071: the baseline copy reuses one owned buffer (was a fresh 1.4 MB allocation, page faults included, per frame) */
+    if(!_previousStore || _previousStore.length!=actual.length)_previousStore=[NSMutableData dataWithLength:actual.length];
+    cvsw_memcpy(_previousStore.mutableBytes,actual.bytes,actual.length);
+    _previous=_previousStore;_generation=r->generation;_child=child;
+    if(cvdmg.mode>=2){cvdmg.lastChangeNS=nowNS();if(clip)cvdmg.clippedSinceFull=1;else cvdmg.clippedSinceFull=0;}   /* L4-0089 settle */
+    /* L4-0094 diagnostic (FROSTLINE_CROP=x,y,w,h[,n], default off): each presented frame's crop (BGRA hex) with its monotonic
+     * time and the media time QuartzCore rendered it at, for frame strips and animation cadence; at most n frames (1200) */
+    {static int cx=-1,cy,cw,ch,cn;static unsigned cdone;
+     if(cx==-1){const char *e=getenv("FROSTLINE_CROP");cx=-2;cn=1200;
+        if(e && sscanf(e,"%d,%d,%d,%d,%d",&cx,&cy,&cw,&ch,&cn)<4)cx=-2;
+        if(cx>=0 && (cw<=0 || ch<=0 || cw>64 || ch>64 || cx+cw>(int)_width || cy+ch>(int)_height))cx=-2;}
+     if(cx>=0 && cdone<(unsigned)cn){cdone++;static char hex[64*64*8+1];size_t o=0;const unsigned char *a=actual.bytes;
+        for(int y=cy;y<cy+ch;y++)for(int x=cx;x<cx+cw;x++){const unsigned char *px=a+((size_t)y*_width+x)*4;
+            o+=(size_t)snprintf(hex+o,sizeof(hex)-o,"%02x%02x%02x",px[2],px[1],px[0]);}
+        fprintf(stderr,"frostline-crop n=%u t=%llu media=%.4f rect=%d,%d,%d,%d rgb=%s\n",cdone,(unsigned long long)nowNS(),cvclk.media,cx,cy,cw,ch,hex);}}
+    /* L4-0027: paced, the two whole-frame SHA-256s (about 2 ms per frame, evidence only) cover the first 64 copies */
+    static unsigned pacedShaFrames;
+    BOOL shaFrame=cvPacingMode()!=2 || pacedShaFrames++<64;
+    result=@{@"actual_bgra_sha256":shaFrame?sha(actual):@"omitted-paced",@"owned_rgba_sha256":shaFrame?sha(rgba):@"omitted-paced",@"bytes":@(actual.length),
         @"changed_from_prior_copy":@(changed),@"host_context":@(_context.contextId),
         @"generation":@(_generation),@"presentation_passed":@NO,@"foreign_attachment_supported":@NO};
     return result;
+    } @finally {
+        [self pacingRendered:frameStartNS copied:result!=nil];
+        if(dmgRendered && !result && !dmgSettled)cvdmg.fallback=cvdmg.fallback>1?cvdmg.fallback:1;   /* L4-0085 */
+        static unsigned frameTimingCount;
+        if(getenv("FROSTLINE_FRAME_TIMING") && frameTimingCount++<8192)
+            fprintf(stderr,"frostline-frame-timing start=%llu flush=%llu sync=%llu render_begin=%llu render_end=%llu packed=%llu copied=%llu end=%llu\n",
+                (unsigned long long)frameStartNS,(unsigned long long)flushNS,(unsigned long long)syncNS,
+                (unsigned long long)renderStartNS,(unsigned long long)renderEndNS,(unsigned long long)packedNS,
+                (unsigned long long)copyNS,(unsigned long long)nowNS());
+    }
+}
+/* L4-0027 frame pacing. Damage comes from QuartzCore's own render-side bookkeeping: every CA::Render::Context carries a
+ * commit seed (bumped per commit) and a changed seed (bumped when a commit changed what renders). The host samples them
+ * for its own context and for each hosted scene-layer context (the CALayerHost ids it composes), on the serial sample
+ * queue, after flushing its own transaction. No app identity is consulted. */
+static int cvPacingMode(void) {
+    static int mode=-1;
+    if(mode<0){const char *v=getenv("FROSTLINE_FRAME_PACING");mode=!v?0:!strcmp(v,"damage")?2:!strcmp(v,"diag")?1:0;}
+    return mode;
+}
+- (void)pacingCollect:(uint64_t *)hashOut commits:(uint64_t *)commitsOut {
+    uint32_t ids[CVGCAOwnedPortraitMaxLayers+1];NSUInteger n=0;
+    if(_context.contextId)ids[n++]=_context.contextId;
+    for(NSUInteger i=0;i<_portraitCount && n<CVGCAOwnedPortraitMaxLayers+1;i++)ids[n++]=_portraitRecords[i].context_id;
+    uint64_t h=1469598103934665603ull,commits=0;
+    for(NSUInteger i=0;i<n;i++) {
+        void *c=_pcById(ids[i]);uint32_t changed=0,commit=0;
+        if(c){changed=_pcChanged(c);commit=_pcCommit(c);_pcRelease(c);}
+        h=(h^ids[i])*1099511628211ull;h=(h^changed)*1099511628211ull;
+        if(_pcLastId[i]==ids[i] && commit>=_pcLastCommit[i])commits+=commit-_pcLastCommit[i];
+        _pcLastId[i]=ids[i];_pcLastCommit[i]=commit;
+    }
+    *hashOut=h;*commitsOut=commits;
+}
+- (void)pacingStats:(uint64_t)now {
+    static unsigned lines;
+    if(!_pcStatNS){_pcStatNS=now;return;}
+    if(now-_pcStatNS<1000000000ull)return;
+    if(lines++<4096)
+        fprintf(stderr,"frostline-pacing mode=%s window_ms=%llu ticks=%llu skips=%llu renders=%llu copies=%llu commits=%llu render_ms=%.1f max_render_ms=%.1f noop_holds=%llu anim_wakes=%llu anim_forced=%llu anim_dropped=%llu input_boosts=%llu boost_hits=%llu\n",
+            cvPacingMode()==2?"damage":"diag",(unsigned long long)((now-_pcStatNS)/1000000ull),(unsigned long long)_pcTicks,
+            (unsigned long long)_pcSkips,(unsigned long long)_pcRenders,(unsigned long long)_pcCopies,(unsigned long long)_pcCommits,
+            _pcRenderNS/1e6,_pcMaxRenderNS/1e6,(unsigned long long)_pcNoopHolds,(unsigned long long)cvclk.wakes,(unsigned long long)cvclk.forced,(unsigned long long)cvclk.dropped,
+            (unsigned long long)cvBoosts,(unsigned long long)cvBoostHits);
+    _pcStatNS=now;_pcTicks=_pcSkips=_pcRenders=_pcCopies=_pcCommits=_pcRenderNS=_pcMaxRenderNS=_pcNoopHolds=0;
+}
+/* L4-0071 diagnostic (FROSTLINE_COMMIT_PROBE=1 only): a 1 ms poll of the same render-context seeds the pacing gate reads,
+ * logging every changed-seed move with a monotonic timestamp (capped at 20000 lines). Measures the app's own frame cadence
+ * independently of the display clock. Never enabled by default. */
+static volatile uint32_t cvProbeIds[CVGCAOwnedPortraitMaxLayers+1]; static volatile unsigned cvProbeCount;
+static void *(*cvProbeById)(uint32_t); static uint32_t (*cvProbeChanged)(void *),(*cvProbeCommit)(void *); static void (*cvProbeRelease)(void *);
+static void *cvCommitProbe(void *unused){
+    (void)unused;pthread_setname_np("frostline.commit-probe");
+    uint32_t last[CVGCAOwnedPortraitMaxLayers+1]={0},lastc[CVGCAOwnedPortraitMaxLayers+1]={0},lastId[CVGCAOwnedPortraitMaxLayers+1]={0};unsigned lines=0;
+    while(lines<20000){
+        unsigned n=cvProbeCount;
+        for(unsigned i=0;i<n && i<CVGCAOwnedPortraitMaxLayers+1;i++){
+            uint32_t id=cvProbeIds[i];void *c=id?cvProbeById(id):NULL;if(!c)continue;
+            uint32_t ch=cvProbeChanged(c),cm=cvProbeCommit(c);cvProbeRelease(c);
+            if(lastId[i]==id && (ch!=last[i] || cm!=lastc[i])){
+                fprintf(stderr,"frostline-commit-probe t=%llu ctx=%u changed=%u commit=%u\n",(unsigned long long)nowNS(),id,ch,cm);lines++;}
+            lastId[i]=id;last[i]=ch;lastc[i]=cm;
+        }
+        usleep(1000);
+    }
+    return NULL;
+}
+- (BOOL)pacingWantsFrame {
+    static int probe=-1;
+    if(probe<0){probe=getenv("FROSTLINE_COMMIT_PROBE") && !strcmp(getenv("FROSTLINE_COMMIT_PROBE"),"1") && _pcReady;
+        if(probe){cvProbeById=_pcById;cvProbeChanged=_pcChanged;cvProbeCommit=_pcCommit;cvProbeRelease=_pcRelease;
+            pthread_t th;if(!pthread_create(&th,NULL,cvCommitProbe,NULL))pthread_detach(th);}}
+    if(probe){unsigned n=0;if(_context.contextId)cvProbeIds[n++]=_context.contextId;
+        for(NSUInteger i=0;i<_portraitCount && n<CVGCAOwnedPortraitMaxLayers+1;i++)cvProbeIds[n++]=_portraitRecords[i].context_id;cvProbeCount=n;}
+    int mode=cvPacingMode();
+    if(!mode || !_pcReady)return YES;
+    [CATransaction flush];
+    uint64_t now=nowNS(),h=0,commits=0;
+    [self pacingCollect:&h commits:&commits];
+    _pcTicks++;_pcCommits+=commits;
+    BOOL damage=h!=_pcSeedHash;
+    BOOL want=mode==1 || damage || _pcSettle>0 || now-_pcLastRenderNS>=1000000000ull || now<cvInputUntilNS;   /* canon4.12: input window */
+    /* L4-0071: seeds that keep moving while every render reproduces the same pixels (MEASURED: a DemoApp event page
+     * commits ~360 times/s at rest, DisplayHost rendered 53 frames/s and 8/s differed). After FROSTLINE_PACING_NOOP_STREAK
+     * (default 4) unchanged damage renders in a row, render at most every FROSTLINE_PACING_NOOP_MS (default 4 periods)
+     * until a render changes pixels again; the damage stays pending (the seed baseline is not advanced), so the next
+     * allowed tick renders it. A changed frame restores full rate at once. canon4.12: never inside the input-active window
+     * (P140: injected input must find the refresh clock running). STOPGAP: remove when the gate reads QuartzCore's update region. */
+    static long noopStreak=-1,noopMs=-1;
+    if(noopStreak<0){const char *v=getenv("FROSTLINE_PACING_NOOP_STREAK");noopStreak=v?strtol(v,NULL,10):4;if(noopStreak<0)noopStreak=0;
+        v=getenv("FROSTLINE_PACING_NOOP_MS");noopMs=v?strtol(v,NULL,10):-1;}
+    /* L4-0085: with damage history (cvdmg.mode >= 2) the hold is replaced by the no-op box memo; it stays only as the fallback
+     * when damage history is off or its pins were refused. A carried no-op box that has come due is rendered. */
+    if(cvdmg.mode>=2 && cvdmg.carry[2]>0 && now-cvdmg.memoRenderNS>=4*(cvPace.periodNS?cvPace.periodNS:16667000ull))want=YES;
+    if(cvdmg.mode>=2 && cvdmg.glassAnim)want=YES;   /* a glass face is easing (no commit drives it) */
+    if(cvdmg.mode>=2 && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */
+        cvdmg.clippedSinceFull=0;cvdmg.settleFull=1;want=YES;}
+    /* canon4.12 r14: L4-0071's hold is kept for the damage-off path (lab 4: without it dmgoff idles at 184-307 %). */
+    if(mode==2 && want && noopStreak && _pcNoop>=(unsigned)noopStreak && !_pcSettle && now>=cvInputUntilNS && cvdmg.mode<2) {
+        uint64_t hold=noopMs>=0?(uint64_t)noopMs*1000000ull:4*(cvPace.periodNS?cvPace.periodNS:16667000ull);
+        if(now-_pcLastRenderNS<hold){want=NO;_pcNoopHolds++;cvPace.holdUntilNS=_pcLastRenderNS+hold;}
+    }
+    /* L4-0094 animation clock: render at the first tick at or after QuartzCore's next update time */
+    if(mode==2 && cvclk.on && cvclk.next<1e300){double m=cvclk.mediaTime();
+        if(m>=cvclk.next){if(!want){cvclk.wakes++;if(cvclk.lines++<400)fprintf(stderr,"frostline-animclock wake t=%llu media=%.4f next=%.4f late_ms=%.2f\n",
+                (unsigned long long)now,m,cvclk.next,(m-cvclk.next)*1e3);}
+            want=YES;cvclk.due=1;}}
+    _pcPendingHash=h;
+    if(mode==2) {
+        if(!cvPace.periodNS){const char *us=getenv("FROSTLINE_HOSTED_FRAME_PERIOD_US");long u=us?strtol(us,NULL,10):16667;
+            if(u<8000)u=8000;cvPace.periodNS=(uint64_t)u*1000ull;
+            const char *g=getenv("FROSTLINE_PACING_GRID");cvPace.grid=!(g && !strcmp(g,"off"));}
+        {uint64_t P=cvPace.periodNS;   /* L4-0094: the grid point nearest this tick */
+         if(!cvPace.gridNS || now<cvPace.gridNS)cvPace.gridNS=now;
+         else cvPace.gridNS+=(now+P/2-cvPace.gridNS)/P*P;}
+        if(damage)cvPace.lastDamageNS=now;
+        cvPace.lastTickRendered=want;if(want)cvPace.lastRenderStartNS=now;
+        cvPace.active=1;
+    }
+    if(!want)_pcSkips++;
+    /* L4-0094 diagnostic (with FROSTLINE_FRAME_TIMING, capped): every tick and why it rendered, so the fps analysis can tell a
+     * tick with nothing new (no damage) from a missed one. dmg = render-context changed seeds moved since the last render */
+    {static int on=-1;static unsigned n;if(on<0)on=getenv("FROSTLINE_FRAME_TIMING")!=NULL;
+     if(on && n++<40000)fprintf(stderr,"frostline-tick t=%llu want=%d dmg=%d commits=%llu anim=%d\n",(unsigned long long)now,want,damage,(unsigned long long)commits,cvclk.due);}
+    [self pacingStats:now];
+    return want;
+}
+- (void)pacingRendered:(uint64_t)startNS copied:(BOOL)copied {
+    if(!cvPacingMode() || !_pcReady)return;
+    uint64_t now=nowNS(),cost=now-startNS;
+    _pcRenders++;_pcRenderNS+=cost;if(cost>_pcMaxRenderNS)_pcMaxRenderNS=cost;
+    _pcLastRenderNS=now;_pcSeedHash=_pcPendingHash;
+    /* L4-0094: a due wake whose frame never reached the post-render island (held, refused) keeps the next time; after 8 such
+     * wakes in a row it is dropped (the next render that runs sets it again) so a stale value cannot keep the clock busy */
+    if(cvclk.due){cvclk.due=0;if(cvclk.hits!=cvclk.lastHits)cvclk.miss=0;else if(++cvclk.miss>=8){cvclk.miss=0;cvclk.next=HUGE_VAL;cvclk.dropped++;}}
+    cvclk.lastHits=cvclk.hits;
+    cvsw_stats();
+    /* a changed frame keeps the next two ticks rendering: server-side animations move without a new commit */
+    if(copied && cvBoostUntilNS){cvBoostUntilNS=0;cvBoostHits++;}   /* L4-0096: the input's first changed frame ends the boost */
+    if(copied){_pcCopies++;_pcSettle=cvclk.on && !cvclk.settle?0:2;_pcNoop=0;}   /* L4-0094: the clock replaces the settle ticks */ else {if(_pcSettle>0)_pcSettle--;_pcNoop++;}
 }
 - (void)dealloc {
     /* Owner retires admission and finishes all render calls before release.

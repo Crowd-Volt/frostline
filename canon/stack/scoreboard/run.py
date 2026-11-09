@@ -1,0 +1,1053 @@
+#!/usr/bin/env python3
+"""Frostline alpha scoreboard runner (lab 4 turn 22). Runs every registered app x its flow across N devices and scores
+the founder's alpha bar: "usable screen" and "core flow". Generic: no app knowledge in this file. Apps come from
+apps.json, per-app checks and steps from flows/<name>.json, and every step is one `frostline --device dK ...` call.
+
+  run.py [--apps apps.json] [--flows flows/] [--devices 4] [--out results/] [--only a,b] [--label TAG] [--retries R]
+  run.py --cli /path/to/frostline [--variant V] ...   single-device mode (lab 4 turn 23, L4-0103): drive any frostline
+         binary with no --device/--cpus/--slots (e.g. an installed canon kit side by side). The session and the app run
+         are found through that binary's own state root (`status` -> config.state). An apps.json entry whose "app" is
+         null (the lab's DemoApp product) uses its "installed" block ({"app": PATH, "args": [...]}) on an installed kit,
+         which has no lab product fixture. In installed mode the variant defaults to the kit's own default ('').
+
+apps.json: {"variant": "...", "apps": [{"name", "app" (path or null = the DemoApp product), "bundle_id", "category"
+  ("app" counts toward the alpha bar, "probe" is reported only), "framework", "needs", "source": {...}}]}
+
+flows/<name>.json:
+  {"launch": {"timeout_s": 240, "minutes": 10, "variant": optional, "retries": optional},
+   "fixtures": [{"dir": "fixtures/feeds", "port": 18990},           # static file servers on 127.0.0.1 for the whole run
+                {"exec": "fixtures/tapledger/backend.py", "name": "tapledger"}],   # a local backend (L4-0107): `EXEC up` before
+                                          # the run (one JSON line: ok, secrets = a 0600 JSON file of values for steps),
+                                          # `EXEC down` after it (stops it and deletes its data)
+   "usable": {"wait_s": 30,                                          # poll until the checks pass or wait_s runs out
+              "any_label": ["Log In", ...],                          # one visible label contains one of these (casefold)
+              "min_interactive": 1, "min_labels": 2,                 # counts from the compact ui-tree (clock excluded)
+              "min_colors": 40,                                      # quantised colours below the status bar (tree-less apps)
+              "splash_labels": ["Loading"]},                         # any of these visible = still a splash
+   "core": {"gate": null | "login" | "backend" | "hardware", "why": "...",
+            "steps": [step, ...]}}                                    # 2-5 real steps (waits/screenshots are free)
+  With a gate, the steps still run (the pre-login part) and are reported as a preview, not counted as a pass.
+Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_label": L, "contains", "wait", "index"}
+  {"tap_text": TEXT, "wait": S}  (L4-0124: OCR tap for text with no ui-tree node)
+  {"expect": L, "wait": S, "contains": bool} {"expect_any": [L, ...], "wait": S} {"expect_gone": L, "wait": S}
+  {"swipe": [X1, Y1, X2, Y2, MS]} {"type": TEXT, "via": "hid"|"text"} {"key": NAME} {"wait_stable": MS} {"back": true}
+  {"type": {"secret": "FIXTURE.KEY"}}  (L4-0107: a value from that fixture's secrets file, typed with `frostline type
+  --secret` from stdin: never in argv, results or the CLI transcript; reported as "<FIXTURE.KEY>")
+  {"fixture_cmd": "FIXTURE", "args": [...]}  (L4-0107: `EXEC ARGS...` must exit 0, e.g. a server-side check)
+  {"changed": TAG, "min_pct": 2.0, "region": [X, Y, W, H]}  (the screen, or that region, differs from screenshot TAG)
+  {"color_frac": [X, Y, W, H], "rgb": [R, G, B], "min": 0.5}  (a known fixture colour covers that region) {"alive": true} {"min_interactive": N}
+  {"tap_color": [X, Y, W, H], "rgb": [R, G, B], "tol": 30, "min_px": 12, "repeat": N, "gap": S, "wait": S}  (tree-less UI: tap the centre of
+  the largest blob of that colour in the region, up to N times, until none is left; fails only if none was ever found)
+  {"not_blank": [X, Y, W, H], "max_dominant": 0.985, "wait": S}  (that screen region is not one flat colour: content the
+  ui-tree cannot see, e.g. a web view; polled until "wait")
+  "usable": {"before": [step, ...]} runs those steps (all optional: a first-run prompt) before the usable polls (L4-0103).
+  Any step may carry "optional": true (reported, never fails the flow) and "note".
+
+Per app: up (fair CPU block, --slots N) -> app_run -> usable check -> core steps -> native faults -> last screenshot and
+tree -> down. Launch failures and launch timeouts are retried (harness noise); app exits are not. Failure reasons are
+classified from the app's own stderr (uncaught exception, assertion, Swift fatal error, dyld, exit signal).
+Writes OUT/<ts>.json, OUT/<ts>.md, OUT/<ts>/<app>/*.png|tree.json and OUT/<ts>/gallery.html."""
+import argparse, html, json, os, queue, re, signal, subprocess, sys, threading, time
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
+import label_coverage   # lab 4 L4-0105
+
+R = Path('/run/ios-linux-lab-1000')
+ENV = dict(os.environ, OS_ACTIVITY_MODE='disable')
+ENV.pop('FROSTLINE_DEVICE', None)
+CLI = {'path': 'frostline', 'single': False, 'state': None, 'mode': None}   # single-device mode (L4-0103)
+# canon4.15: canon's launcher answers which variant tokens it accepts (launch.py --check-variant)
+LAUNCHER = Path(os.environ.get('FROSTLINE_LAUNCHER') or (Path(os.environ.get('FROSTLINE_HOME') or '/run/ios-linux-lab-1000/frostline-canon3') / 'stack/runner/launch.py'))
+_VCHECK = {}
+
+
+def canon_variant(v):
+    """canon4.15: the tokens of V this canon accepts. A lab-only token (another lab's bisect core, a feature canon does not
+    have) is dropped and reported instead of failing every launch."""
+    if not v:
+        return {'accepted': '', 'dropped': []}
+    if v not in _VCHECK:
+        try:
+            p = subprocess.run([sys.executable, '-B', str(LAUNCHER), '--check-variant', v], capture_output=True, text=True, timeout=30, env=ENV)
+            _VCHECK[v] = json.loads(p.stdout.strip().splitlines()[-1])
+        except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+            # canon4.17 (lab 4 turn 29 note): a normal error, so the worker writes a runner-error row for this app (SystemExit
+            # passed its `except Exception` and the app vanished from the results without a row)
+            raise RuntimeError("scoreboard: canon's variant check failed (%s --check-variant); set FROSTLINE_LAUNCHER to a canon "
+                               "stack/runner/launch.py" % LAUNCHER)
+    return _VCHECK[v]
+
+
+def reroot(app, root):
+    """canon4.15 --app-root: a registry path that does not exist here is looked up as ROOT/<name>/**/<bundle dir name>."""
+    inst = app.get('installed') or {}
+    if inst.get('app') and root and not os.path.exists(inst['app']) and Path(root, app['name']).is_dir():   # canon4.16: the installed block too
+        ih = [h for h in sorted(Path(root, app['name']).rglob(Path(inst['app']).name)) if (h / 'Info.plist').is_file()]
+        if ih:
+            app = dict(app, installed=dict(inst, app=str(ih[0]), app_registry=inst['app']))
+    p = app.get('app')
+    if not p or not root or os.path.exists(p):   # os.path: an unreadable path counts as missing
+        return app
+    hits = sorted(Path(root, app['name']).rglob(Path(p).name)) if Path(root, app['name']).is_dir() else []
+    hits = [h for h in hits if (h / 'Info.plist').is_file()]
+    return dict(app, app=str(hits[0]), app_registry=p) if hits else dict(app, app_missing=p)
+CLOCK = re.compile(r'^\d{1,2}:\d{2}$')
+SIGNALS = {129: 'SIGHUP', 131: 'SIGQUIT', 132: 'SIGILL', 133: 'SIGTRAP', 134: 'SIGABRT', 135: 'SIGEMT', 136: 'SIGFPE',
+           137: 'SIGKILL', 138: 'SIGBUS', 139: 'SIGSEGV', 140: 'SIGSYS', 141: 'SIGPIPE'}
+STATUS_BAR_PX = 54   # points; screenshots are 402x874
+
+
+ADDED = {}   # canon4.16: installed-block apps added this run (name -> add result)
+
+
+def fl(dev, args, timeout, stdin=None):
+    t = time.time()
+    try:
+        pre = [CLI['path']] if CLI['single'] else [CLI['path'], '--device', dev]
+        p = subprocess.run(pre + [str(a) for a in args], capture_output=True, text=True, input=stdin,
+                           timeout=max(5, timeout), env=ENV)
+        try:
+            out = json.loads(p.stdout)
+        except ValueError:
+            out = {'ok': False, 'error': 'no-json', 'raw': p.stdout[-300:], 'stderr': p.stderr[-300:]}
+        out['_rc'] = p.returncode
+    except subprocess.TimeoutExpired:
+        out = {'ok': False, 'error': 'call-timeout'}
+    out['_s'] = round(time.time() - t, 2)
+    return out
+
+
+def session(dev):
+    try:
+        if CLI['single']:
+            return json.loads((Path(CLI['state'] or R) / 'frostline-agent/session.json').read_text())
+        return json.loads((Path(CLI['state'] or R) / 'frostline-agent/devices' / dev / 'session.json').read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def own_app_run(run):
+    """This session's native app run: RUN/run/launch.stdout names the controller, whose app.stdout names the run (the
+    same rule as frostline's own_app_run, L4-0097)."""
+    try:
+        m = re.search(r'"controller": "([^"]+)"', (Path(run) / 'run' / 'launch.stdout').read_text(errors='replace'))
+        p = Path((Path(m.group(1)) / 'app.stdout').read_text(errors='replace').splitlines()[0].strip())
+        return str(p) if p.is_dir() else None
+    except (OSError, AttributeError, IndexError, KeyError, ValueError, TypeError):
+        return None
+
+
+def newest_app_run(t0):
+    """Single-device mode only (one session at a time): the newest app run under the CLI's own state root since t0."""
+    try:
+        root = Path(CLI['state'] or R) / 'demoapp-launch/r'
+        c = [p for p in root.iterdir() if p.is_dir() and p.stat().st_mtime >= t0 - 2 and (p / 'stderr.log').exists()]
+        return str(max(c, key=lambda p: p.stat().st_mtime)) if c else None
+    except OSError:
+        return None
+
+
+def read_log(path, cap=64 << 20):
+    try:
+        with open(path, 'rb') as f:
+            f.seek(0, 2)
+            n = f.tell()
+            f.seek(max(0, n - cap))
+            return f.read()
+    except OSError:
+        return b''
+
+
+def app_logs(app_run):
+    if not app_run:
+        return b''
+    return read_log(Path(app_run, 'stderr.log')) + b'\n' + read_log(Path(app_run, 'stdout.log'), 8 << 20)
+
+
+def faults(log):
+    return log.count(b'darling: native-fault tid=') if log else None
+
+
+SIGS = [(re.compile(rb"Terminating app due to uncaught exception '([^']+)', reason: '([^\n]{0,160})"),
+         lambda m: 'uncaught %s: %s' % (m.group(1).decode(errors='replace'), m.group(2).decode(errors='replace').rstrip("'"))),
+        (re.compile(rb'Assertion failure in ([^\n]{0,200})'),
+         lambda m: 'assertion: ' + re.sub(r'<CFString 0x[0-9a-f]+ \[0x[0-9a-f]+\]>\{contents = "([^"]*)"\}', r'\1',
+                                          m.group(1).decode(errors='replace'))[:160]),
+        (re.compile(rb'Fatal error: ([^\n]{0,160})'), lambda m: 'Swift fatal error: ' + m.group(1).decode(errors='replace')),
+        (re.compile(rb'Library not loaded: (\S+)'), lambda m: 'dyld: library not loaded ' + m.group(1).decode(errors='replace')),
+        (re.compile(rb"Could not cast value of type '([^']+)' \([^)]*\) to '([^']+)'"),
+         lambda m: 'Swift cast failed: %s to %s' % (m.group(1).decode(errors='replace'), m.group(2).decode(errors='replace'))),
+        (re.compile(rb'frostline-oslog type=\w+ n=\d+ image=(\S+) msg=([^\n]{0,120}exiting)'),
+         lambda m: 'system-framework exit: %s: %s' % (m.group(1).decode(errors='replace'), m.group(2).decode(errors='replace')))]
+
+
+def classify(log):
+    """The first app-side failure signature in the app's own logs, then the exit signal."""
+    if not log:
+        return None
+    hits = []
+    for rx, fmt in SIGS:
+        m = rx.search(log)
+        if m:
+            hits.append((m.start(), re.sub(r'\s*mono_us=\d+', '', fmt(m))))
+    st = re.search(rb'darling: exit-trace status=(\d+)', log)
+    sig = None
+    if st:
+        code = int(st.group(1))
+        sig = SIGNALS.get(code, 'exit status %d' % code)
+    if not sig:
+        rc = re.search(rb'linux-display real-child pid=\d+ waited=\d+ status=(\d+)', log)
+        if rc:
+            sig = 'exit(%d)' % (int(rc.group(1)) >> 8) if int(rc.group(1)) & 0x7f == 0 else 'signal %d' % (int(rc.group(1)) & 0x7f)
+    if hits:
+        return min(hits)[1] + (' (%s)' % sig if sig else '')
+    if sig:
+        return '%s, no app message' % sig
+    return None
+
+
+# ---- pixels ---------------------------------------------------------------------------------------------------
+def pixstats(png, region=None):
+    try:
+        from PIL import Image
+        im = Image.open(png).convert('RGB')
+    except Exception as e:   # noqa: BLE001
+        return {'error': str(e)[:120]}
+    w, h = im.size
+    top = int(h * STATUS_BAR_PX / 874)
+    if region:   # points (= pixels at 1x on 402x874)
+        x, y, rw, rh = region
+        sx, sy = w / 402.0, h / 874.0
+        im = im.crop((int(x * sx), int(y * sy), int((x + rw) * sx), int((y + rh) * sy))).resize((60, 120))
+    else:
+        im = im.crop((0, top, w, h)).resize((60, 120))
+    q = [(r >> 4, g >> 4, b >> 4) for r, g, b in im.getdata()]
+    counts = {}
+    for c in q:
+        counts[c] = counts.get(c, 0) + 1
+    dom = max(counts.values()) / len(q)
+    return {'colors': len(counts), 'dominant': round(dom, 3), 'blank': dom >= 0.985}
+
+
+def diff_pct(a, b, region=None):
+    try:
+        from PIL import Image, ImageChops
+        ia, ib = Image.open(a).convert('L'), Image.open(b).convert('L')
+        if region:   # points on 402x874
+            sx, sy = ia.size[0] / 402.0, ia.size[1] / 874.0
+            box = (int(region[0] * sx), int(region[1] * sy), int((region[0] + region[2]) * sx), int((region[1] + region[3]) * sy))
+            ia, ib = ia.crop(box).resize((60, 60)), ib.crop(box).resize((60, 60))
+        else:
+            ia, ib = ia.resize((100, 218)), ib.resize((100, 218))
+    except Exception:   # noqa: BLE001
+        return None
+    d = ImageChops.difference(ia, ib).getdata()
+    top = 0 if region else int(218 * STATUS_BAR_PX / 874) * 100   # skip the status bar (clock)
+    vals = list(d)[top:]
+    return round(100.0 * sum(1 for v in vals if v > 24) / len(vals), 2)
+
+
+# ---- tree -----------------------------------------------------------------------------------------------------
+def tree(dev, adir=None, tag=None, timeout=60):
+    r = fl(dev, ['ui-tree', '--compact'], timeout)
+    if r.get('ok') and adir and tag:
+        (adir / ('%s.tree.json' % tag)).write_text(json.dumps(r.get('nodes'), indent=1))
+    return r
+
+
+def tree_stats(nodes):
+    labels = [n['label'] for n in nodes if n.get('label') and not CLOCK.match(n['label'].strip())]
+    inter = {(n['label'], tuple(n.get('c') or ())) for n in nodes if n.get('button')}
+    return {'labels': len(set(labels)), 'interactive': len(inter), 'sample': sorted(set(labels))[:12]}
+
+
+def has_label(nodes, want, contains=True):
+    return bool(find_label(nodes, want, contains))
+
+
+def find_label(nodes, want, contains=True):
+    w = want.casefold().strip()
+    for n in nodes:
+        v = (n.get('label') or '').casefold().strip()
+        if (v == w or (contains and w in v)) and n.get('c'):
+            return n
+    return None
+
+
+# ---- usable ---------------------------------------------------------------------------------------------------
+def usable_check(dev, u, adir, deadline):
+    """Poll: screenshot + tree until every configured check passes or the wait runs out. Returns (ok, detail)."""
+    end = min(deadline, time.time() + float(u.get('wait_s', 30)))
+    detail = {}
+    k = 0
+    while True:
+        k += 1
+        shot = adir / 'usable.png'
+        s = fl(dev, ['screenshot', shot], 60)
+        t = tree(dev, adir, 'usable')
+        if not t.get('ok') and t.get('error') == 'gone':
+            return False, dict(detail, why='crashed after first UI', polls=k)
+        px = pixstats(shot) if s.get('ok') else {'error': s.get('message') or s.get('error')}
+        nodes = t.get('nodes') or []
+        ts = tree_stats(nodes)
+        why = []
+        if px.get('blank'):
+            why.append('blank screen (%.1f%% one colour)' % (100 * px['dominant']))
+        if not t.get('ok'):
+            why.append('ui-tree failed: %s' % (t.get('error') or '?'))
+        spl = [x for x in u.get('splash_labels', []) if has_label(nodes, x)]
+        if spl:
+            why.append('splash/loading still shown: %s' % ', '.join(spl))
+        if u.get('any_label') and not any(has_label(nodes, x) for x in u['any_label']):
+            why.append('none of the expected labels %s' % u['any_label'][:4])
+        if ts['interactive'] < int(u.get('min_interactive', 0)):
+            why.append('%d interactive elements < %d' % (ts['interactive'], u['min_interactive']))
+        if ts['labels'] < int(u.get('min_labels', 0)):
+            why.append('%d labels < %d' % (ts['labels'], u['min_labels']))
+        if u.get('min_colors') and px.get('colors', 0) < int(u['min_colors']):
+            why.append('%s colours < %d (splash-like)' % (px.get('colors'), u['min_colors']))
+        detail = {'pixels': px, 'tree': ts, 'polls': k, 'why': '; '.join(why) or None}
+        if not why:
+            return True, detail
+        if time.time() + 3 >= end:
+            return False, detail
+        time.sleep(3)
+
+
+# ---- steps ----------------------------------------------------------------------------------------------------
+def run_step(dev, st, adir, remaining):
+    """One step, with two generic retries for input sent while the screen is still settling:
+    a tap/tap_label with "until": LABEL is re-sent (up to "tries", default 3) until LABEL is visible within "until_wait"
+    (default 6 s); a type with "focus": LABEL taps that field first and retries when nothing has focus."""
+    k = next(iter(st))
+    t_end = time.time() + remaining
+    if k in ('tap', 'tap_label') and st.get('until'):
+        tries = int(st.get('tries', 3))
+        for i in range(tries):
+            r = _run_step(dev, st, adir, t_end - time.time())
+            if not r['ok'] and k == 'tap_label' and i:   # the label left the screen: the earlier tap may have worked
+                r = dict(r, ok=True, error=None)
+            c = fl(dev, ['find', st['until'], '--wait', st.get('until_wait', 6)], min(30, max(5, t_end - time.time())))
+            if c.get('ok'):
+                return dict(r, ok=r['ok'], tries=i + 1)
+            if t_end - time.time() < 10:
+                break
+        return dict(r, ok=False, tries=i + 1, error='%r not shown after %d tries' % (st['until'], i + 1))
+    if k == 'type' and st.get('focus'):
+        for i in range(int(st.get('tries', 3))):
+            f = fl(dev, ['tap-label', st['focus'], '--wait', 5], min(30, max(5, t_end - time.time())))
+            time.sleep(1.0)
+            r = _run_step(dev, st, adir, t_end - time.time())
+            if r['ok'] or t_end - time.time() < 10:
+                return dict(r, tries=i + 1, focus_tap=bool(f.get('ok')))
+            time.sleep(1.5)
+        return dict(r, tries=i + 1)
+    return _run_step(dev, st, adir, remaining)
+
+
+def color_blob(png, region, rgb, tol=30, min_px=12):
+    """The centre (points) of the largest 4-connected blob of colour rgb (+-tol) inside region, on a 1/4-scale grid."""
+    from PIL import Image
+    im = Image.open(png).convert('RGB')
+    sx, sy = im.size[0] / 402.0, im.size[1] / 874.0
+    x0, y0, w, h = region
+    g = im.crop((int(x0 * sx), int(y0 * sy), int((x0 + w) * sx), int((y0 + h) * sy))).resize((max(1, w // 4), max(1, h // 4)), Image.NEAREST)
+    gw, gh = g.size
+    px = g.load()
+    hit = [[all(abs(px[i, j][c] - rgb[c]) <= tol for c in range(3)) for i in range(gw)] for j in range(gh)]
+    seen, best = set(), []
+    for j in range(gh):
+        for i in range(gw):
+            if hit[j][i] and (i, j) not in seen:
+                comp, stack = [], [(i, j)]
+                seen.add((i, j))
+                while stack:
+                    a, b = stack.pop()
+                    comp.append((a, b))
+                    for na, nb in ((a + 1, b), (a - 1, b), (a, b + 1), (a, b - 1)):
+                        if 0 <= na < gw and 0 <= nb < gh and hit[nb][na] and (na, nb) not in seen:
+                            seen.add((na, nb))
+                            stack.append((na, nb))
+                if len(comp) > len(best):
+                    best = comp
+    if len(best) < min_px:
+        return None
+    cx = sum(a for a, _ in best) / len(best)
+    cy = sum(b for _, b in best) / len(best)
+    return [round(x0 + (cx + 0.5) * w / gw, 1), round(y0 + (cy + 0.5) * h / gh, 1), len(best)]
+
+
+def _run_step(dev, st, adir, remaining):
+    k = next(iter(st))
+    v = st[k]
+    row = {'step': k, 'arg': v if not isinstance(v, (dict,)) else None}
+    if st.get('note'):
+        row['note'] = st['note']
+    if k == 'wait':
+        time.sleep(min(float(v), max(0, remaining)))
+        return dict(row, ok=True)
+    if k == 'screenshot':
+        r = fl(dev, ['screenshot', adir / ('%s.png' % v)], min(60, remaining))
+        return dict(row, ok=bool(r.get('ok')), error=None if r.get('ok') else (r.get('message') or r.get('error')))
+    if k == 'ui_tree':
+        r = tree(dev, adir, v, min(60, remaining))
+        return dict(row, ok=bool(r.get('ok')), count=r.get('count'), error=None if r.get('ok') else r.get('error'))
+    if k == 'changed':
+        cur = adir / ('_chk-%d.png' % int(time.time() * 1000))
+        r = fl(dev, ['screenshot', cur], min(60, remaining))
+        pct = diff_pct(adir / ('%s.png' % v), cur, st.get('region')) if r.get('ok') else None
+        try:
+            cur.unlink()
+        except OSError:
+            pass
+        need = float(st.get('min_pct', 2.0))
+        ok = pct is not None and pct >= need
+        return dict(row, ok=ok, diff_pct=pct, error=None if ok else 'screen unchanged vs %s (%s%% < %s%%)' % (v, pct, need))
+    if k == 'tap_any':   # lab 4 L4-0105: {"tap_any": [LABEL, ...], "repeat": N, "gap": S, "wait": S}: tap the first visible
+        # label of the list (list order = preference), repeated while any is shown; for randomized multi-page first-run flows
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+        taps = []
+        while len(taps) < int(st.get('repeat', 1)):
+            nodes = tree(dev).get('nodes') or []
+            hit = None
+            for want in v:
+                hit = next((n for n in nodes if n.get('c') and (n.get('label') or '').strip() == want), None)   # compact: visible only
+                if hit:
+                    break
+            if not hit:
+                if taps or time.time() >= end:
+                    break
+                time.sleep(1.5)
+                continue
+            fl(dev, ['tap', hit['c'][0], hit['c'][1]], 30)
+            taps.append(hit.get('label'))
+            time.sleep(float(st.get('gap', 2.5)))
+        return dict(row, ok=bool(taps), taps=taps, error=None if taps else 'none of %s shown' % (v[:4],))
+    if k == 'tap_color':
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+        taps = []
+        while len(taps) < int(st.get('repeat', 1)):
+            cur = adir / ('_tc-%d.png' % int(time.time() * 1000))
+            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            try:
+                blob = color_blob(cur, v, st['rgb'], int(st.get('tol', 30)), int(st.get('min_px', 12))) if r.get('ok') else None
+            except Exception:   # noqa: BLE001
+                blob = None
+            try:
+                cur.unlink()
+            except OSError:
+                pass
+            if not blob:
+                if taps or time.time() >= end:
+                    break
+                time.sleep(1.5)
+                continue
+            fl(dev, ['tap', blob[0], blob[1]], 30)
+            taps.append(blob)
+            time.sleep(float(st.get('gap', 2.5)))
+        return dict(row, ok=bool(taps), taps=taps, error=None if taps else 'colour %s never seen in %s' % (st['rgb'], v))
+    if k == 'color_frac':   # {"color_frac": [X, Y, W, H], "rgb": [R, G, B], "tol": 24, "min": 0.5, "wait": S}
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+        while True:
+            cur = adir / ('_cf-%d.png' % int(time.time() * 1000))
+            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            frac = None
+            try:
+                from PIL import Image
+                im = Image.open(cur).convert('RGB')
+                sx, sy = im.size[0] / 402.0, im.size[1] / 874.0
+                im = im.crop((int(v[0] * sx), int(v[1] * sy), int((v[0] + v[2]) * sx), int((v[1] + v[3]) * sy))).resize((60, 60))
+                want, tol = st['rgb'], int(st.get('tol', 24))
+                px = list(im.getdata())
+                frac = round(sum(1 for c in px if all(abs(c[i] - want[i]) <= tol for i in range(3))) / len(px), 3)
+            except Exception:   # noqa: BLE001
+                pass
+            try:
+                cur.unlink()
+            except OSError:
+                pass
+            ok = frac is not None and frac >= float(st.get('min', 0.5))
+            if ok or time.time() >= end:
+                return dict(row, ok=ok, frac=frac, error=None if ok else 'colour %s covers %s of %s' % (st['rgb'], frac, v))
+            time.sleep(1.5)
+    if k == 'not_blank':
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+        while True:
+            cur = adir / ('_nb-%d.png' % int(time.time() * 1000))
+            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            px = pixstats(cur, v) if r.get('ok') else {'error': r.get('message') or r.get('error')}
+            try:
+                cur.unlink()
+            except OSError:
+                pass
+            ok = 'dominant' in px and px['dominant'] < float(st.get('max_dominant', 0.985))
+            if ok or time.time() >= end:
+                return dict(row, ok=ok, pixels=px, error=None if ok else 'region %s is blank (%s)' % (v, px))
+            time.sleep(1.5)
+    if k in ('expect_any', 'expect_gone', 'min_interactive', 'alive'):
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+        while True:
+            t = tree(dev, None, None, min(60, remaining))
+            nodes = t.get('nodes') or []
+            if not t.get('ok'):
+                ok, err = False, 'app is not running' if t.get('error') == 'gone' else 'ui-tree: %s' % t.get('error')
+            elif k == 'expect_any':
+                ok, err = any(has_label(nodes, x, bool(st.get('contains'))) for x in v), 'none of %s visible' % v
+            elif k == 'expect_gone':
+                ok, err = not has_label(nodes, v), '%r still visible' % v
+            elif k == 'min_interactive':
+                n = tree_stats(nodes)['interactive']
+                ok, err = n >= int(v), '%d interactive < %s' % (n, v)
+            else:
+                ok, err = True, None
+            if ok or time.time() >= end or t.get('error') == 'gone':
+                return dict(row, ok=ok, error=None if ok else err)
+            time.sleep(1)
+    if k == 'tap_label' and st.get('exact'):   # exact label only (tap-label falls back to substring matches)
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+        while True:
+            t = tree(dev, None, None, min(60, remaining))
+            n = find_label(t.get('nodes') or [], v, contains=False)
+            if n or time.time() >= end or not t.get('ok'):
+                break
+            time.sleep(1)
+        if not n:
+            return dict(row, ok=False, error='no visible node labelled exactly %r' % v)
+        r = fl(dev, ['tap', n['c'][0], n['c'][1]], min(30, remaining))
+    elif k == 'tap':
+        r = fl(dev, ['tap', v[0], v[1]], min(30, remaining))
+    elif k == 'tap_text':   # lab 4 L4-0124: text the ui-tree has no node for (OCR, `frostline tap --text`), polled up to "wait"
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+        while True:
+            r = fl(dev, ['tap', '--text', v], min(60, remaining))
+            if r.get('ok') or time.time() >= end:
+                break
+            time.sleep(1)
+    elif k in ('tap_label', 'expect'):
+        args = ['tap-label' if k == 'tap_label' else 'find', v] + (['--contains'] if st.get('contains') else []) + \
+               (['--wait', st['wait']] if st.get('wait') else []) + (['--index', st['index']] if 'index' in st else [])
+        r = fl(dev, args, min(60 + float(st.get('wait') or 0), remaining))
+        if not r.get('ok') and r.get('visible'):
+            row['visible'] = r['visible'][:20]
+    elif k == 'swipe':
+        r = fl(dev, ['swipe'] + list(v), min(30, remaining))
+    elif k == 'type' and isinstance(v, dict):   # L4-0107: a fixture's value, from stdin, never echoed
+        ref = v.get('secret', '')
+        row['arg'] = '<%s>' % ref
+        value = fixture_value(ref)
+        if value is None:
+            return dict(row, ok=False, error='no fixture value %r (fixture not up?)' % ref)
+        r = fl(dev, ['type', '--secret'] + (['--no-verify'] if st.get('no_verify') else []), min(60, remaining), stdin=value + '\n')
+        r.pop('text', None)
+    elif k == 'fixture_cmd':
+        fx = FIXTURES.get(v)
+        if not fx:
+            return dict(row, ok=False, error='fixture %r not running' % v)
+        r = run_fixture(fx, [str(x) for x in st.get('args', [])], min(60, remaining))
+        row['result'] = {x: r.get(x) for x in r if x not in ('secrets',)}
+    elif k == 'type':
+        r = fl(dev, ['type', v] + (['--via', st['via']] if st.get('via') else []) + (['--no-verify'] if st.get('no_verify') else []),
+               min(60, remaining))
+    elif k == 'key':
+        r = fl(dev, ['key', v], min(30, remaining))
+    elif k == 'wait_stable':
+        r = fl(dev, ['wait-stable', v, '--timeout', '15'], min(30, remaining))
+    elif k == 'back':
+        r = fl(dev, ['back'], min(30, remaining))
+    else:
+        return dict(row, ok=False, error='unknown step')
+    ok = bool(r.get('ok'))
+    return dict(row, ok=ok, s=r.get('_s'), error=None if ok else (r.get('message') or r.get('error') or r.get('warning')))
+
+
+COUNTED = ('wait', 'screenshot', 'ui_tree')
+
+
+def run_core(dev, steps, adir, deadline):
+    out = []
+    for st in steps:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            out.append({'step': next(iter(st)), 'ok': False, 'error': 'app time budget spent'})
+            break
+        r = run_step(dev, st, adir, remaining)
+        r['optional'] = bool(st.get('optional'))
+        out.append(r)
+        if not r['ok'] and not r['optional']:
+            break   # later steps depend on this one
+    failed = [s for s in out if not s['ok'] and not s.get('optional')]
+    return out, failed
+
+
+# ---- one app --------------------------------------------------------------------------------------------------
+def attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label):
+    launch = dict({'timeout_s': 240, 'minutes': 10}, **flow.get('launch', {}))
+    t0 = time.time()
+    deadline = t0 + launch['timeout_s'] + float(flow.get('budget_s', 240))
+    adir = out_dir / app['name']
+    adir.mkdir(parents=True, exist_ok=True)
+    row = {'app': app['name'], 'device': dev, 'attempt': k, 't0': round(t0, 1)}
+    args = ['up', '--name', 'sb-%s-%s-%s-%d' % (label, re.sub(r'[^0-9A-Za-z.-]', '', app['name'])[:20], dev, t0 * 1000 % 1e9),
+            '--minutes', launch['minutes'], '--timeout', int(launch['timeout_s']), '--ui-timeout', int(launch['timeout_s'])]
+    if not CLI['single']:
+        args += ['--cpus', cpus, '--slots', n_devices]
+    v = canon_variant(launch.get('variant', app.get('variant', variant)))['accepted']   # canon4.15
+    if v:
+        args += ['--variant', v]
+    inst = app.get('installed') if CLI['mode'] == 'installed' and not app.get('app') else None
+    if inst:   # an installed kit has no lab product fixture: the product's own .app and launch flags (L4-0103)
+        # canon4.16: added once as any user's build is (`frostline add APP --metro-url ...`: the service user cannot read the
+        # caller's files), then launched by name; the add's flags are kept with the app
+        if app['name'] not in ADDED:
+            ADDED[app['name']] = fl(dev, ['add', inst['app'], '--name', app['name'], '--no-warm'] + list(inst.get('args', [])), 900)
+        if not ADDED[app['name']].get('ok'):
+            row.update(launch='launch-failed', launch_error='add failed: %s' % (ADDED[app['name']].get('message') or '')[:200],
+                       usable=False, core='not-run', usable_detail={'why': 'add failed'})
+            return row
+        args += [app['name']]
+    elif app.get('app'):
+        args += ['--app', app['app']]
+    for x in launch.get('app_args', []):
+        args += ['--app-arg=%s' % x]
+    up = fl(dev, args, launch['timeout_s'] + 60)
+    sess = session(dev)
+    row.update(up_s=up.get('_s'), first_ui_s=(up.get('boot') or {}).get('first_ui'), cpus=(up.get('cpu_budget') or {}).get('cpus'),
+               run=up.get('run'), app_run=own_app_run(up.get('run')) or (newest_app_run(t0) if CLI['single'] else None),
+               recipe=(sess.get('recipe_sha256') or '')[:16] or None, variant=sess.get('variant'))
+    core = flow.get('core') or {}
+    row['gate'] = core.get('gate')
+    if not up.get('ok'):
+        err = up.get('error')
+        row['launch'] = 'no-ui' if err == 'launch-failed' and up.get('ui') is False else \
+            'timeout' if err in ('timeout', 'call-timeout') else 'launch-failed'
+        row['launch_error'] = (up.get('message') or err or '')[:300]
+        s = fl(dev, ['screenshot', adir / 'last.png'], 30)   # the kept session's last frame
+        row['last_png'] = 'last.png' if s.get('ok') else None
+        row['usable'] = False
+        alive = bool(fl(dev, ['status'], 20).get('app_alive'))
+        row['usable_detail'] = {'why': {'no-ui': 'exited before first UI',
+                                        'timeout': 'no first UI within %ds%s' % (launch['timeout_s'], ' (app alive, no frame)' if alive else '')}
+                                .get(row['launch'], 'launch failed: ' + row['launch_error'][:120])}
+        row['core'] = 'not-run'
+    else:
+        row['launch'] = 'ui'
+        if (flow.get('usable') or {}).get('before'):   # first-run prompts (each optional), then the usable polls
+            row['before'], _ = run_core(dev, [dict(x, optional=True) for x in flow['usable']['before']], adir, deadline)
+        ok, det = usable_check(dev, flow.get('usable', {}), adir, deadline)
+        row['usable'], row['usable_detail'] = ok, det
+        full = fl(dev, ['ui-tree'], 60)   # lab 4 L4-0105: the full first-screen tree, for tappable-label coverage
+        if full.get('ok'):
+            (adir / 'usable.full.json').write_text(json.dumps(full.get('nodes'), indent=0))
+            row['label_coverage'] = label_coverage.coverage(full.get('nodes') or [])
+        if ok and core.get('steps'):
+            steps, failed = run_core(dev, core['steps'], adir, deadline)
+            row['steps'] = steps
+            row['steps_ok'] = sum(1 for s in steps if s['ok'])
+            row['steps_total'] = len(core['steps'])
+            passed = not failed and len(steps) == len(core['steps'])
+            if core.get('gate'):
+                row['core'] = 'gated'
+                row['preview'] = 'pass' if passed else 'fail'
+            else:
+                row['core'] = 'pass' if passed else 'fail'
+            if failed:
+                f = failed[0]
+                row['core_why'] = 'step %d %s %s: %s' % (steps.index(f) + 1, f['step'], json.dumps(f.get('arg'))[:60], (f.get('error') or '')[:160])
+        else:
+            row['core'] = 'gated' if core.get('gate') else ('not-run' if not ok else 'no-flow')
+        s = fl(dev, ['screenshot', adir / 'last.png'], 30)
+        row['last_png'] = 'last.png' if s.get('ok') else ('usable.png' if (adir / 'usable.png').exists() else None)
+        lt = tree(dev, adir, 'last', 30)
+        row['alive_at_end'] = bool(lt.get('ok'))
+    row['app_run'] = row.get('app_run') or own_app_run(row.get('run')) or (newest_app_run(t0) if CLI['single'] else None)
+    log = app_logs(row.get('app_run'))
+    row['faults'] = faults(log)
+    if row['faults']:   # a fault in an app that then exited is the app's own crash; anything else is flagged for review
+        row['faults_attribution'] = 'app-crash' if row['launch'] != 'ui' or not row.get('alive_at_end') else 'unexplained'
+    sig = classify(log)
+    if sig and (not row['usable'] or row.get('core') == 'fail' or not row.get('alive_at_end', True)):
+        row['signature'] = sig
+    if row.get('core') == 'pass' and row['faults']:
+        row['core'] = 'fail'
+        row['core_why'] = '%d native faults' % row['faults']
+    if row.get('core') == 'pass' and not row.get('alive_at_end'):
+        row['core'] = 'fail'
+        row['core_why'] = 'app not alive at the end'
+    d = fl(dev, ['down', '--timeout', 120], 180)
+    row['down_ok'] = bool(d.get('ok'))
+    row['seconds'] = round(time.time() - t0, 1)
+    return row
+
+
+def reason(r):
+    if not r['usable']:
+        base = (r.get('usable_detail') or {}).get('why') or '?'
+        return base + (' - ' + r['signature'] if r.get('signature') else '')
+    if r['core'] == 'fail':
+        return (r.get('core_why') or '?') + (' - ' + r['signature'] if r.get('signature') and not r.get('alive_at_end') else '')
+    if r['core'] == 'gated':
+        return '%s-gated (pre-login preview %s)' % (r.get('gate'), r.get('preview', 'not run'))
+    return ''
+
+
+# ---- reports --------------------------------------------------------------------------------------------------
+def pct(a, b):
+    return round(100.0 * a / b, 1) if b else None
+
+
+def summarise(rows_final, registry):
+    apps = [a for a in registry if a.get('category', 'app') == 'app']
+    fin = {r['app']: r for r in rows_final}
+    got = [fin[a['name']] for a in apps if a['name'] in fin]
+    n = len(got)
+    usable = sum(1 for r in got if r['usable'])
+    core = sum(1 for r in got if r['core'] == 'pass')
+    login = [r for r in got if r.get('gate') in ('login', 'backend')]
+    gated = [r for r in got if r.get('gate')]
+    reasons = {}
+    for r in got:
+        k = reason(r)
+        if not k:
+            continue
+        if r['core'] == 'gated' and r['usable']:
+            key = '%s-gated core flow' % r.get('gate')
+        else:
+            key = re.sub(r'\s+', ' ', re.sub(r'\(.*?\)|\d+(\.\d+)?%?', '', k.split(' - ')[0])).strip()[:70]
+            if r.get('signature'):
+                key += ' (%s)' % re.sub(r'\s*\(SIG\w+\)$', '', r['signature']).split(':')[0]
+        reasons.setdefault(key, []).append(r['app'])
+    return {'apps': n, 'usable': usable, 'usable_pct': pct(usable, n), 'core_pass': core,
+            'core_pct_all': pct(core, n),
+            'core_pct_excl_login_gated': pct(core, n - len(login)), 'login_gated': sorted(r['app'] for r in login),
+            'core_pct_excl_all_gated': pct(core, n - len(gated)), 'gated': {r['app']: r['gate'] for r in gated},
+            'bar': {'usable_target': 90, 'core_target': 80},
+            'label_coverage': {'apps': sum(1 for r in got if r.get('label_coverage')),
+                               'interactive': sum(r['label_coverage']['interactive'] for r in got if r.get('label_coverage')),
+                               'labelled': sum(r['label_coverage']['labelled'] for r in got if r.get('label_coverage'))},
+            'unexplained_faults': sorted(r['app'] for r in got if r.get('faults_attribution') == 'unexplained'),
+            'top_reasons': sorted(([k, v] for k, v in reasons.items()), key=lambda x: -len(x[1]))}
+
+
+def write_reports(out_dir, ts, meta, rows, final, registry, summary):
+    base = out_dir.parent
+    doc = dict(meta, summary=summary, final=[final[a['name']] for a in registry if a['name'] in final], attempts=rows)
+    (base / ('%s.json' % ts)).write_text(json.dumps(doc, indent=1))
+    reg = {a['name']: a for a in registry}
+    md = ['# Scoreboard %s' % ts, '',
+          '%s; %d devices; wall %.0f s; recipe %s; variant `%s`; CLI `%s` (%s).' % (meta['host'], meta['devices'], meta['wall_s'], meta.get('recipe'), meta.get('variant'),
+                                                                     meta.get('cli', 'frostline'), meta.get('cli_mode', 'lab')),
+          '', '**Usable screen: %s/%s = %s%%** (bar 90%%). **Core flow: %s/%s = %s%%** all apps; **%s%%** without login-gated (%s); %s%% without any gated (%s) (bar 80%%).'
+          % (summary['usable'], summary['apps'], summary['usable_pct'], summary['core_pass'], summary['apps'], summary['core_pct_all'],
+             summary['core_pct_excl_login_gated'], ', '.join(summary['login_gated']) or 'none', summary['core_pct_excl_all_gated'],
+             ', '.join('%s: %s' % kv for kv in summary['gated'].items()) or 'none'), '',
+          'Tappable-label coverage (first screens, %s apps): **%s/%s** visible interactive elements have a name.' % (
+              summary.get('label_coverage', {}).get('apps'), summary.get('label_coverage', {}).get('labelled'),
+              summary.get('label_coverage', {}).get('interactive')), '']
+    if meta.get('fixtures'):   # L4-0107
+        md += ['Local backends: %s.' % '; '.join('%s %s %s (%.1f s)' % (f['name'], f['stage'], 'ok' if f.get('ok') else 'FAILED: %s' % f.get('error'),
+                                                                      f.get('seconds') or 0) for f in meta['fixtures']) +
+               (' Fixture values found and redacted: %s.' % meta['secret_scrub'] if meta.get('secret_scrub') else ''), '']
+    md += ['| App | Class | Framework | First UI (s) | Usable | Core | Steps | Faults | Reason | Last screenshot |', '|---|---|---|---|---|---|---|---|---|---|']
+    for a in registry:
+        r = final.get(a['name'])
+        if not r:
+            continue
+        md.append('| %s | %s | %s | %s | %s | %s | %s | %s | %s | [png](%s/%s/%s) |' % (
+            a['name'], a.get('category', 'app'), a.get('framework'), r.get('first_ui_s'), 'yes' if r['usable'] else 'no',
+            r['core'] + ('/' + r['preview'] if r.get('preview') else ''),
+            '%s/%s' % (r.get('steps_ok'), r.get('steps_total')) if r.get('steps_total') else '-', r.get('faults'),
+            reason(r).replace('|', '/')[:220], ts, a['name'], r.get('last_png') or 'last.png'))
+    md += ['', '## Top failure reasons', '']
+    for k, v in summary['top_reasons']:
+        md.append('- %s: %s' % (k, ', '.join(v)))
+    md += ['', 'Retried: %s. Attempts: %d. Native faults (all attempts): %d, of which in apps that kept running (unexplained): %d.' % (
+        ', '.join(sorted({r['app'] for r in rows if r['attempt'] > 0})) or 'none', len(rows), sum(r.get('faults') or 0 for r in rows),
+        sum(r.get('faults') or 0 for r in rows if r.get('faults_attribution') == 'unexplained'))]
+    (base / ('%s.md' % ts)).write_text('\n'.join(md) + '\n')
+    gallery(out_dir / 'gallery.html', ts, meta, summary, registry, final, prefix='')
+    g = Path(CLI.get('gallery') or base.parent / 'gallery.html')
+    gallery(g, ts, meta, summary, registry, final, prefix=os.path.relpath(out_dir.resolve(), g.resolve().parent) + '/')
+
+
+def gallery(path, ts, meta, summary, registry, final, prefix):
+    cards = []
+    for a in registry:
+        r = final.get(a['name'])
+        if not r:
+            continue
+        u = 'pass' if r['usable'] else 'fail'
+        c = r['core'] if r['core'] in ('pass', 'fail') else 'gated' if r['core'] == 'gated' else 'none'
+        img = '%s%s/%s' % (prefix, a['name'], r.get('last_png') or 'last.png') if r.get('last_png') else ''
+        cards.append('<article class="card"><div class="shot">%s</div><div class="meta"><h2>%s</h2><p class="sub">%s · %s%s</p>'
+                     '<p><span class="pill %s">Usable %s</span> <span class="pill %s">Core %s</span></p><p class="why">%s</p></div></article>' % (
+                         '<img loading="lazy" src="%s" alt="%s last screen">' % (html.escape(img), html.escape(a['name'])) if img else '<div class="noimg">no frame</div>',
+                         html.escape(a['name']), html.escape(a.get('framework') or ''), html.escape(a.get('category', 'app')),
+                         ' · first UI %ss' % r['first_ui_s'] if r.get('first_ui_s') else '', u, u, c, html.escape(r['core'] + (' (preview %s)' % r['preview'] if r.get('preview') else '')),
+                         html.escape(reason(r))))
+    s = summary
+    doc = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frostline Scoreboard</title><style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#5b6475;--ok:#1f7a4d;--okbg:#e3f4ea;--bad:#a2302a;--badbg:#fbe6e4;--gate:#8a5a00;--gatebg:#fbf0d9}
+@media (prefers-color-scheme:dark){:root{--bg:#12151b;--card:#1b2029;--ink:#e8ebf1;--mute:#9aa3b2;--ok:#7fd6a5;--okbg:#173326;--bad:#f2a39b;--badbg:#3a1d1b;--gate:#f0c36a;--gatebg:#3a2e14}}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:24px 16px}h1{font-size:24px;margin:0 0 6px}.lead{color:var(--mute);margin:0 0 18px}
+.stats{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:22px}.stat{background:var(--card);border-radius:12px;padding:12px 16px;min-width:150px}
+.stat b{display:block;font-size:26px}.stat span{color:var(--mute);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:16px}
+.card{background:var(--card);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.shot{background:#000;aspect-ratio:402/874;display:flex;align-items:center;justify-content:center}.shot img{width:100%%;height:100%%;object-fit:contain}
+.noimg{color:#999}.meta{padding:12px 14px}.meta h2{font-size:17px;margin:0}.sub{color:var(--mute);margin:2px 0 8px;font-size:13px}
+.pill{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600;margin-right:4px}
+.pill.pass{background:var(--okbg);color:var(--ok)}.pill.fail{background:var(--badbg);color:var(--bad)}.pill.gated,.pill.none{background:var(--gatebg);color:var(--gate)}
+.why{color:var(--mute);font-size:13px;margin:8px 0 0;word-break:break-word}</style></head><body><main>
+<h1>Frostline alpha scoreboard</h1><p class="lead">Run %s on %s, %d devices, recipe %s, CLI %s. Bar: 90%% usable screen, 80%% core flows.</p>
+<div class="stats"><div class="stat"><b>%s%%</b><span>usable screen (%d/%d)</span></div><div class="stat"><b>%s%%</b><span>core flow, all apps</span></div>
+<div class="stat"><b>%s%%</b><span>core flow without login-gated</span></div><div class="stat"><b>%s%%</b><span>core flow without any gated</span></div></div>
+<div class="grid">%s</div></main></body></html>''' % (
+        html.escape(ts), html.escape(meta['host']), meta['devices'], html.escape(str(meta.get('recipe'))), html.escape(str(meta.get('cli_mode', 'lab'))), s['usable_pct'], s['usable'], s['apps'],
+        s['core_pct_all'], s['core_pct_excl_login_gated'], s['core_pct_excl_all_gated'], '\n'.join(cards))
+    path.write_text(doc)
+
+
+# ---- fixtures -------------------------------------------------------------------------------------------------
+FIXTURES = {}   # name -> {"exec": path, "secrets": path, ...}: exec fixtures that are up (L4-0107)
+
+
+def run_fixture(fx, args, timeout):
+    t = time.time()
+    try:
+        p = subprocess.run([sys.executable, '-I', fx['exec']] + args, capture_output=True, text=True, timeout=timeout,
+                           cwd=str(Path(fx['exec']).parent))
+        lines = p.stdout.strip().splitlines()
+        out = json.loads(lines[-1]) if lines else {'ok': False, 'error': 'no output', 'stderr': p.stderr[-300:]}
+        out['ok'] = bool(out.get('ok')) and p.returncode == 0
+    except (subprocess.TimeoutExpired, ValueError, OSError) as e:
+        out = {'ok': False, 'error': repr(e)[:200]}
+    out['_s'] = round(time.time() - t, 1)
+    return out
+
+
+def fixture_value(ref):
+    name, _, key = ref.partition('.')
+    fx = FIXTURES.get(name)
+    try:
+        return str(json.loads(Path(fx['secrets']).read_text())[key]) if fx and fx.get('secrets') else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def fixture_secrets():
+    vals = set()
+    for fx in FIXTURES.values():
+        try:
+            vals |= {str(v) for v in json.loads(Path(fx['secrets']).read_text()).values() if str(v)}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return vals
+
+
+def scrub_secrets(paths, secrets):
+    """L4-0107 guard: no fixture value may stay in the run's outputs or the apps' own logs. Counts and redacts in place;
+    the value itself is never printed."""
+    hits = 0
+    for root in paths:
+        root = Path(root)
+        files = [root] if root.is_file() else [p for p in root.rglob('*') if p.is_file()] if root.is_dir() else []
+        for p in files:
+            try:
+                if p.stat().st_size > 64 << 20:
+                    continue
+                b = p.read_bytes()
+            except OSError:
+                continue
+            new = b
+            for v in secrets:
+                new = new.replace(v.encode(), b'<redacted>')
+            if new != b:
+                hits += 1
+                p.write_bytes(new)
+    return hits
+
+
+def trust_cli(args):
+    """lab 4 L4-0124: `frostline trust ...` on the device user trust store of the CLI's state (no --device: it is per state)"""
+    try:
+        p = subprocess.run([CLI['path'], 'trust'] + [str(a) for a in args] + ['--json'], capture_output=True, text=True, timeout=60, env=ENV)
+        return json.loads(p.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, ValueError, IndexError, OSError) as e:
+        return {'ok': False, 'error': repr(e)[:200]}
+
+
+def stop_fixtures(log):
+    for name, fx in list(FIXTURES.items()):
+        untrusted = [trust_cli(['remove-root', sha]).get('ok') for sha in fx.get('trusted', [])]   # L4-0124
+        r = run_fixture(fx, ['down'], 120)
+        log.append({'name': name, 'stage': 'down', 'ok': r.get('ok'), 'pgdata_deleted': r.get('pgdata_deleted'),
+                    'data_deleted': r.get('data_deleted'), 'roots_removed': sum(map(bool, untrusted)),
+                    'blocked_outbound': r.get('blocked_outbound'), 'seconds': r['_s']})
+        FIXTURES.pop(name, None)
+
+
+def start_fixtures(flows, root, log=None):
+    procs, seen = [], set()
+    for f in flows.values():
+        for fx in f.get('fixtures', []):
+            if fx.get('exec'):   # L4-0107: a local backend started for this run and stopped after it
+                name = fx.get('name') or Path(fx['exec']).stem
+                if name in FIXTURES or name in seen:
+                    continue
+                seen.add(name)
+                spec = {'exec': str((root / fx['exec']).resolve())}
+                r = run_fixture(spec, ['up'], float(fx.get('timeout_s', 600)))
+                entry = {'name': name, 'stage': 'up', 'ok': r.get('ok'), 'seconds': r['_s'], 'error': r.get('error'),
+                         'api': r.get('api'), 'listen': r.get('listen')}
+                if log is not None:
+                    log.append(entry)
+                print(json.dumps({'fixture': entry}), flush=True)
+                if r.get('ok'):
+                    FIXTURES[name] = dict(spec, secrets=r.get('secrets'))
+                    # L4-0124: a fixture's lab-only CA goes into the device user trust store for this run (removed at down)
+                    added = [trust_cli(['add-root', path]) for path in r.get('trust_roots') or []]
+                    FIXTURES[name]['trusted'] = [x['added']['sha256'][:16] for x in added if x.get('ok')]
+                    entry['trusted_roots'] = len(FIXTURES[name]['trusted'])
+                    if len(FIXTURES[name]['trusted']) != len(r.get('trust_roots') or []):
+                        entry['ok'] = False
+                        entry['error'] = 'trust add-root failed'
+                continue
+            port = int(fx['port'])
+            if port in seen:
+                continue
+            seen.add(port)
+            d = (root / fx['dir']).resolve()
+            p = subprocess.Popen([sys.executable, '-m', 'http.server', str(port), '--bind', '127.0.0.1', '--directory', str(d)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            procs.append(p)
+    time.sleep(1 if procs else 0)
+    return procs
+
+
+def main():
+    here = Path(__file__).resolve().parent
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--apps', default=str(here / 'apps.json'))
+    ap.add_argument('--flows', default=str(here / 'flows'))
+    ap.add_argument('--devices', type=int, default=4)
+    ap.add_argument('--out', default=str(here / 'results'))
+    ap.add_argument('--only')
+    ap.add_argument('--label', default='sb')
+    ap.add_argument('--retries', type=int, default=1)
+    ap.add_argument('--cpus', default='auto')
+    ap.add_argument('--variant')
+    ap.add_argument('--app-root', help='canon4.15: re-root registry app paths missing here (ROOT/<name>/**/<App>.app)')
+    ap.add_argument('--render', help='re-write the reports and galleries from OUT/<ts>.json (no runs)')
+    ap.add_argument('--cli', help='single-device mode: this frostline binary, no --device/--cpus/--slots (L4-0103)')
+    ap.add_argument('--cli-device', action='store_true', help='with --cli: the binary has device mode (--device dK, --cpus, --slots): '
+                    'run --devices N workers, each session under STATE/frostline-agent/devices/dK (lab 4 L4-0105)')
+    ap.add_argument('--gallery', help='the "latest run" gallery file (default scoreboard/gallery.html)')
+    a = ap.parse_args()
+    if a.gallery:
+        CLI['gallery'] = a.gallery
+    if a.cli:
+        CLI.update(path=a.cli, single=not a.cli_device)
+        if not os.environ.get('FROSTLINE_LAUNCHER'):   # canon4.17 (lab 4 turn 29 note): the --cli kit's own launcher checks variants
+            kl = Path(os.path.realpath(a.cli)).parents[1] / 'stack/runner/launch.py'
+            if kl.is_file():
+                global LAUNCHER
+                LAUNCHER = kl
+        if not a.cli_device:
+            a.devices = 1
+        try:
+            st = json.loads(subprocess.run([a.cli, 'status'], capture_output=True, text=True, timeout=60, env=ENV).stdout)
+            CLI.update(state=(st.get('config') or {}).get('state'), mode=(st.get('config') or {}).get('mode'))
+        except (ValueError, subprocess.TimeoutExpired, OSError):
+            pass
+        if CLI['mode'] == 'installed' and a.variant is None:
+            a.variant = ''   # the lab's variant tokens name lab-only cores; an installed kit runs its own default
+    if a.render:
+        doc = json.loads(Path(a.render).read_text())
+        registry = json.loads(Path(a.apps).read_text())['apps']
+        final = {r['app']: r for r in doc['final']}
+        meta = {k: doc[k] for k in ('ts', 'host', 'devices', 'wall_s', 'variant', 'recipe', 'apps_per_hour', 'registry', 'cli', 'cli_mode', 'cli_state',
+                                    'fixtures', 'secret_scrub') if k in doc}
+        summary = summarise(list(final.values()), registry)
+        write_reports(Path(a.render).parent / meta['ts'], meta['ts'], meta, doc['attempts'], final, registry, summary)
+        print(json.dumps(summary))
+        return
+    reg_doc = json.loads(Path(a.apps).read_text())
+    registry = [reroot(x, a.app_root) for x in reg_doc['apps'] if not a.only or x['name'] in a.only.split(',')]
+    flows = {}
+    for x in registry:
+        p = Path(a.flows) / ('%s.json' % x['name'])
+        flows[x['name']] = json.loads(p.read_text()) if p.exists() else {}
+    variant = a.variant if a.variant is not None else reg_doc.get('variant', '')
+    vc = canon_variant(variant)   # canon4.15: canon's accepted tokens only
+    if vc['dropped']:
+        print(json.dumps({'variant': variant, 'accepted': vc['accepted'], 'dropped': vc['dropped']}), flush=True)
+    variant_dropped, variant = vc['dropped'], vc['accepted']
+    ts = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + ('-' + a.label if a.label != 'sb' else '')
+    out_dir = Path(a.out) / ts
+    out_dir.mkdir(parents=True, exist_ok=True)
+    fixture_log = []
+    fixtures = start_fixtures(flows, here, fixture_log)
+    secrets = fixture_secrets()
+    q = queue.Queue()
+    # longest launches first so the tail is short
+    for x in sorted(registry, key=lambda x: -float(flows[x['name']].get('launch', {}).get('expect_s', 60))):
+        q.put(x)
+    rows, final, lock = [], {}, threading.Lock()
+    t_start = time.time()
+
+    def worker(dev):
+        while True:
+            try:
+                app = q.get_nowait()
+            except queue.Empty:
+                return
+            fl_ = flows[app['name']]
+            tries = 1 + int(fl_.get('launch', {}).get('retries', a.retries))
+            for k in range(tries):
+                try:
+                    r = attempt(dev, app, fl_, out_dir, a.devices, variant, a.cpus, k, a.label)
+                except Exception as e:   # noqa: BLE001  (a runner bug must not take the device's queue down)
+                    fl(dev, ['down', '--timeout', 120], 180)
+                    r = {'app': app['name'], 'device': dev, 'attempt': k, 'launch': 'runner-error', 'usable': False,
+                         'usable_detail': {'why': 'runner error: %r' % e}, 'core': 'not-run', 'faults': None}
+                with lock:
+                    rows.append(r)
+                    final[app['name']] = r
+                print(json.dumps({x: r.get(x) for x in ('app', 'device', 'attempt', 'launch', 'first_ui_s', 'usable', 'core', 'preview',
+                                                        'steps_ok', 'steps_total', 'faults', 'cpus', 'seconds')} | {'why': reason(r)[:160]}), flush=True)
+                if r.get('launch') in ('ui', 'no-ui'):
+                    break
+
+    th = [threading.Thread(target=worker, args=('d%d' % (i + 1),)) for i in range(a.devices)]
+    try:
+        for t in th:
+            t.start()
+            time.sleep(0.5)
+        for t in th:
+            t.join()
+    finally:
+        for p in fixtures:
+            try:
+                os.killpg(p.pid, signal.SIGTERM)
+            except OSError:
+                pass
+        stop_fixtures(fixture_log)
+    wall = time.time() - t_start
+    recipes = sorted({r.get('recipe') for r in rows if r.get('recipe')})
+    meta = {'ts': ts, 'host': os.uname().nodename, 'devices': a.devices, 'wall_s': round(wall, 1), 'variant': variant,
+            'cli': CLI['path'], 'cli_mode': CLI['mode'] or 'lab', 'cli_state': CLI['state'],
+            'recipe': ','.join(recipes) or None, 'apps_per_hour': round(len(final) / (wall / 3600), 1) if wall else None,
+            'registry': str(Path(a.apps).resolve()), 'fixtures': fixture_log, 'variant_dropped': variant_dropped, 'apps_missing': [x['name'] for x in registry if x.get('app_missing')]}
+    if secrets:   # L4-0107: redact any fixture value from this run's outputs and the apps' own logs (counted, never shown)
+        meta['secret_scrub'] = {'results_files': scrub_secrets([out_dir], secrets),
+                                'app_logs_files': scrub_secrets([r[k] for r in rows for k in ('app_run', 'run') if r.get(k) and any(
+                                    x.get('exec') for x in flows.get(r['app'], {}).get('fixtures', []))], secrets)}
+    summary = summarise(list(final.values()), registry)
+    write_reports(out_dir, ts, meta, rows, final, registry, summary)
+    print(json.dumps({'ts': ts, 'wall_s': meta['wall_s'], 'summary': {k: summary[k] for k in summary if k != 'top_reasons'}}), flush=True)
+
+
+if __name__ == '__main__':
+    main()

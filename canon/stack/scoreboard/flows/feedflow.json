@@ -1,0 +1,85 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "fixtures": [
+  {
+   "dir": "fixtures",
+   "port": 18990
+  }
+ ],
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Nothing else to read here!",
+   "Refresh feeds",
+   "Timeline"
+  ],
+  "min_interactive": 2
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 29b on canon4.16 + L4-0123 (live; on the Mac this build crashes at launch)",
+  "why": "add a feed (the scoreboard's static fixture feed on 127.0.0.1:18990) -> its articles are on the timeline",
+  "steps": [
+   {
+    "tap_label": "Open navigation menu",
+    "contains": true,
+    "until": "Add feed",
+    "until_wait": 8
+   },
+   {
+    "tap_label": "Add feed",
+    "until": "Feed Suggestions",
+    "until_wait": 8
+   },
+   {
+    "tap_label": "Add feed",
+    "index": 1,
+    "until": "Feed URL",
+    "until_wait": 8
+   },
+   {
+    "wait": 2.5,
+    "note": "the sheet finishes presenting before its field is tapped"
+   },
+   {
+    "tap": [
+     200,
+     199
+    ],
+    "note": "the Feed URL field (its label node sits above it)"
+   },
+   {
+    "wait": 2.5
+   },
+   {
+    "type": "http://127.0.0.1:18990/feeds/frostline.xml"
+   },
+   {
+    "tap_label": "Save",
+    "until": "Timeline, 2",
+    "until_wait": 20
+   },
+   {
+    "tap_label": "Close"
+   },
+   {
+    "wait": 1.5
+   },
+   {
+    "tap_label": "Timeline, 2"
+   },
+   {
+    "expect": "Hello from the scoreboard",
+    "contains": true,
+    "wait": 15
+   },
+   {
+    "screenshot": "timeline"
+   }
+  ]
+ }
+}

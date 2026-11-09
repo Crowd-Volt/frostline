@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:53 +0000
+Subject: [PATCH 005/110] D05: machfix msg2 noimportance and mq call fallback
+
+What: darlingserver mach_msg_send_aux admits MACH_SEND_NOIMPORTANCE; client traced_msg2_implementation falls back from MSG2_MQ_CALL for a regular port.
+
+Why: libxpc sends with those options to launchd-style daemons (trustd); the refusals trapped in libxpc.
+
+Evidence: lab3 verdict-trustd.md section 1 and 6 (0 SIGTRAP in 15+ runs; pre-fix libxpc _xpc_connection_release_message brk)
+Origin: lab 3 (lab3-images machfix.patch 7078e581)
+Canon3-Id: D05
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c       | 2 +-
+ .../emulation/src/xnu_syscall/mach/impl/mach_traps.c       | 7 +++++--
+ 2 files changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+index 9c967f6..1d58963 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+@@ -840,7 +840,7 @@ mach_msg_fetch_filter_policy(
+ mach_msg_return_t mach_msg_send_aux(struct mach_msg_send_aux_args *args) {
+     mach_msg_option_t option=args->option;
+     const mach_msg_option_t allowed=MACH_SEND_MSG|MACH_SEND_TIMEOUT|MACH_SEND_INTERRUPT|
+-        MACH_SEND_OVERRIDE|MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE;
++        MACH_SEND_OVERRIDE|MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE|MACH_SEND_NOIMPORTANCE;
+     if (!(option&MACH_SEND_MSG) || (option&~allowed) || args->aux_size>128)
+         return (mach_msg_return_t)0x10000013;
+     if (args->aux_size<8)return (mach_msg_return_t)0x10000018;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index e876e00..2d759b0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -998,7 +998,7 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+     const uint64_t low_allowed=MACH_SEND_MSG|MACH_RCV_MSG|MACH_SEND_TIMEOUT|
+         MACH_RCV_TIMEOUT|MACH_SEND_INTERRUPT|MACH_RCV_INTERRUPT|MACH_RCV_LARGE|
+         MACH_RCV_LARGE_IDENTITY|MACH_SEND_OVERRIDE|MACH_RCV_VOUCHER|
+-        MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE;
++        MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE|MACH_SEND_NOIMPORTANCE;
+     const uint64_t allowed=low_allowed|MSG2_VECTOR|MSG2_MQ_CALL;
+     if ((options & ~allowed) || !(options & (MACH_SEND_MSG|MACH_RCV_MSG)) ||
+         timeout > UINT32_MAX) return MSG2_INVALID_OPTIONS;
+@@ -1046,7 +1046,10 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+             unsigned kind=~0U, opaque_address=0;
+             kern_return_t kr=mach_port_kernel_object(mach_task_self(),header.msgh_remote_port,&kind,&opaque_address);
+             if(kr==KERN_INVALID_NAME || kr==KERN_INVALID_RIGHT)return MACH_SEND_INVALID_DEST;
+-            if(kr!=KERN_SUCCESS || kind!=0)return MSG2_INVALID_OPTIONS;
++            if(kr!=KERN_SUCCESS)return MSG2_INVALID_OPTIONS;
++            /* A regular (non-queue) port is a valid destination for the
++             * ordinary send path; MQ_CALL is only a hint. */
++            if(kind!=0)options&=~MSG2_MQ_CALL;
+         }
+         if (header.msgh_voucher_port || MACH_MSGH_BITS_VOUCHER(header.msgh_bits)) {
+             mach_msg_type_name_t disposition=MACH_MSGH_BITS_VOUCHER(header.msgh_bits);

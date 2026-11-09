@@ -1,0 +1,34 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Sign in manually",
+   "Create account",
+   "Continue",
+   "Sign in with QR code"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": "backend",
+  "validated": "Linux: alive, but opens an app-lock 'Enter your PIN' screen on a fresh install (Mac frame covered by an alert)",
+  "why": "needs a Matrix homeserver with sliding sync (conduwuit/continuwuity: BACKENDS.md)",
+  "steps": [
+   {
+    "screenshot": "first"
+   },
+   {
+    "expect_any": [
+     "Sign in manually",
+     "Create account"
+    ],
+    "wait": 10
+   }
+  ]
+ }
+}

@@ -2,6 +2,9 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <mach/message.h>
 #import "cv_client_settings_consumer.h"
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+#include "owned_scene_snapshot.h" /* needs -I arm-genuine-ca for owned_portrait_policy.h */
+#endif
 
 NS_ASSUME_NONNULL_BEGIN
 /* Source candidate, NOT integrated. No library constructors are guessed here.
@@ -99,6 +102,39 @@ typedef BOOL (^CVHostFirstFrameConsumer)(const CVSceneLayerRecord *records, NSUI
  * other shape -> ENOTSUP without a call (nothing filtered). Shape changes are
  * recorded with every layer's actual kind/alignment/IDs/level. */
 - (BOOL)enableFollowScene:(NSError * _Nullable * _Nullable)error;
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* Opt-in NEW owned portrait policy owned_portrait_identity_v1 (default OFF;
+ * ARM_GENUINE_CA_OWNED_PORTRAIT builds only). Not an inherited UIKit or
+ * SpringBoard policy and no parity claim. Enable once, BEFORE
+ * bindMinimalLegacySceneWithHostIdentifier:, which then also sets genuine
+ * interfaceOrientation 1 on the NEW mutable settings through the pinned FBS
+ * setter and reads back orientation, frame and bounds before freezing the
+ * immutable parameters. Owns one C snapshot authority for this host lifetime. */
+- (BOOL)enableOwnedPortraitPolicy:(NSError * _Nullable * _Nullable)error;
+/* Installed once, after enableFollowScene:, before configureAcceptedConnection.
+ * Each of the same three clocks calls it synchronously on the SAME genuine BS
+ * queue, outside the host monitor, instead of the legacy single-layer consumer.
+ * The consumer arms its kernel watchdog BEFORE calling
+ * captureOwnedSnapshot:after:authority:error:, renders, and returns the before
+ * and after snapshots it captured. Host credit requires copied, equal before
+ * and after snapshots and an unchanged authority epoch. */
+typedef BOOL (^CVHostOwnedSnapshotConsumer)(CVFrontBoardHostScene *host, NSUInteger sample,
+    NSDictionary * _Nullable * _Nonnull row, NSError * _Nullable * _Nullable error);
+- (BOOL)setOwnedSnapshotConsumer:(CVHostOwnedSnapshotConsumer)consumer
+                           error:(NSError * _Nullable * _Nullable)error;
+/* For the consumer only, inside its armed watchdog. Reads the retained immutable
+ * server settings frame/bounds/interfaceOrientation, the owned display scale
+ * and EVERY ordered layer of the latest genuine client settings at the current
+ * authority epoch (pinned getters; no filtering, sorting or truncation; more
+ * than eight layers is ENOTSUP with the actual count). after:NO publishes the
+ * capture into the C authority; after:YES only re-reads it for comparison.
+ * Returns 0 and an independent copy plus the authority pointer, which stays
+ * valid while the caller retains this host. */
+- (BOOL)ownedChangePending;   /* canon4.11: an unbound scene change (pacing gate) */
+- (int)captureOwnedSnapshot:(CVOwnedSceneSnapshot *)out after:(BOOL)after
+                  authority:(CVOwnedSceneAuthority * _Nullable * _Nonnull)authority
+                  layerCount:(NSUInteger *)layerCount error:(NSError * _Nullable * _Nullable)error;
+#endif
 - (NSDictionary *)snapshot;
 /* Read-only HID binding for the ONE created scene of this exact child: copies
  * of the frozen identity's genuine identifier/internalWorkspaceIdentifier and
@@ -110,6 +146,13 @@ typedef BOOL (^CVHostFirstFrameConsumer)(const CVSceneLayerRecord *records, NSUI
 - (nullable NSDictionary *)copyHIDBindingForChild:(audit_token_t)child
                                 workspaceEndpoint:(nullable id)endpoint
                                             error:(NSError * _Nullable * _Nullable)error;
+/* lab 2 C18: send a genuine open-URL scene action (UIOpenURLAction, else UISOpenURLAction) for url to the created scene, through
+ * the workspace connection's remote target (FBSWorkspaceServiceServerInterface sceneID:sendActions:toExtension:completion:).
+ * Returns 0 when sent, EAGAIN before the scene exists. */
+- (int)deliverOpenURL:(NSURL *)url;
+/* lab 2 C51: send genuine scene actions (e.g. UIWillPresentNotificationAction, UINotificationResponseAction) to the created
+ * scene through the same workspace remote target. Returns 0 when sent, EAGAIN before the scene exists. */
+- (int)deliverActions:(NSSet *)actions;
 - (void)invalidate;
 @end
 NS_ASSUME_NONNULL_END

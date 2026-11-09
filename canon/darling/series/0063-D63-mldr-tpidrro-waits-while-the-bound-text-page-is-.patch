@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sat, 7 Nov 2026 03:11:07 +0000
+Subject: [PATCH 063/110] D63: mldr tpidrro waits while the bound text page is
+ reprotected
+
+What: a fault at the pinned load while the same file, same offset piece of the bound extent is private but writable waits in 100 us steps up to 50 ms for r-x (nanosleep + PROCMAP_QUERY, async-signal-safe), then applies D61's checks; a timeout revokes as before.
+
+Why: D61 accepted only r-x pieces; a thread entering while another thread had the page rwx (the TLS guard writing its branch, or a hooker) was declined: mapping_changed -> SIGSEGV.
+
+Evidence: lab 3 v31: tlv31 (page held rwx for 20 ms while 8 threads enter mid-sequence): core-l3y declined -> SIGSEGV; core-l31a waited 14-16 ms then 1,600/1,600 correct on Ice Cubes and NetNewsWire; Wikipedia + AX runtime l3-572
+Origin: lab 3 verdict31 0201
+Canon3-Id: D63
+Applied: applied with git apply
+---
+ src/startup/mldr/elfcalls/tpidrro.c | 44 +++++++++++++++++++++++++++++
+ 1 file changed, 44 insertions(+)
+
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index 75d38eb..2da60b0 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -38,6 +38,7 @@
+ // A forked child never emulates (its getpid is not the binding's). tpidrro_site_at allocates
+ // nothing and takes no lock; a revocation is one atomic store.
+ 
++#include <time.h>
+ #include "tpidrro.h"
+ 
+ #include <errno.h>
+@@ -377,6 +378,31 @@ static int same_file_at(const struct procmap_query* q, const struct tpidrro_boun
+ 		&& (q->vma_flags & (VMA_READABLE | VMA_WRITABLE | VMA_EXECUTABLE | VMA_SHARED)) == (VMA_READABLE | VMA_EXECUTABLE);
+ }
+ 
++// lab 3 0201: the same file at the same offset inside the bound extent, private, but not r-x right now: another thread is in
++// the middle of a protection change on this page (TLS guard 0149 and hooking libraries go r-x -> rw(x) -> r-x to write a word).
++// Measured lab 3 v31 l3-572 (Wikipedia, accessibility runtime on): a workqueue thread faulted at libdyld __tlv_get_addr +0x15674
++// during that window; same_file_at() refused the writable VMA, the binding was revoked and the app died SIGSEGV.
++static int being_reprotected(const struct procmap_query* q, const struct tpidrro_bound_site* b, uint64_t pc)
++{
++	return q->vma_start <= pc && pc + 4 <= q->vma_end && q->vma_start >= b->vma_start && q->vma_end <= b->vma_end
++		&& q->vma_offset == b->vma_offset + (q->vma_start - b->vma_start)
++		&& q->inode == b->inode && q->dev_major == b->dev_major && q->dev_minor == b->dev_minor
++		&& (q->vma_flags & VMA_SHARED) == 0;
++}
++
++static int reprotect_noted;
++static void note_reprotect(int waits, int ok)
++{
++	char msg[160];
++	int n;
++	if (__atomic_exchange_n(&reprotect_noted, 1, __ATOMIC_RELAXED))
++		return;
++	n = snprintf(msg, sizeof(msg), "darling: tpidrro-emulation bound page was being re-protected: waited %d x 100us, %s\n",
++		waits, ok ? "r-x again: accepted" : "still not r-x: declined");
++	if (n > 0)
++		(void)!write(2, msg, (size_t)n);
++}
++
+ static int split_noted;
+ static void note_split(void)
+ {
+@@ -535,6 +561,24 @@ int tpidrro_site_at(uint64_t pc, struct tpidrro_bound_site* out)
+ 	// a query that fails, whatever the reason, leaves nothing to compare: as if unmapped
+ 	if (query(pc, &q) != 0)
+ 		return revoke_binding(image, TPIDRRO_SITE_UNMAPPED);
++	if (!same_mapping(&q, &bound[i]) && !same_file_at(&q, &bound[i], pc) && being_reprotected(&q, &bound[i], pc))
++	{
++		// lab 3 0201: wait (bounded: 50 ms) for the other thread to finish its protection change; nanosleep and the
++		// PROCMAP_QUERY ioctl are async-signal-safe. If this thread is the one changing it, the wait times out and the
++		// binding is revoked as before.
++		int waits = 0;
++		while (waits < 500)
++		{
++			struct timespec ts = { 0, 100000 };
++			nanosleep(&ts, NULL);
++			++waits;
++			if (query(pc, &q) != 0)
++				return revoke_binding(image, TPIDRRO_SITE_UNMAPPED);
++			if (same_mapping(&q, &bound[i]) || same_file_at(&q, &bound[i], pc) || !being_reprotected(&q, &bound[i], pc))
++				break;
++		}
++		note_reprotect(waits, same_mapping(&q, &bound[i]) || same_file_at(&q, &bound[i], pc));
++	}
+ 	if (!same_mapping(&q, &bound[i]))
+ 	{
+ 		if (!same_file_at(&q, &bound[i], pc))

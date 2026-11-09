@@ -1,0 +1,130 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 60,
+  "variant": "axrt"
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/tapledger/backend.py",
+   "name": "tapledger",
+   "timeout_s": 600
+  }
+ ],
+ "usable": {
+  "wait_s": 70,
+  "any_label": [
+   "Continue with email",
+   "Screenshot it"
+  ],
+  "splash_labels": [],
+  "min_interactive": 0
+ },
+ "core": {
+  "gate": null,
+  "validated": "lab 4 turn 25 on canon4.14 + L4-0104/0105/0108 (live, axrt)",
+  "why": "sign in with the seeded demo account on the local API (127.0.0.1:3000, fixture `tapledger`), add one transaction by hand, see it in the ledger and in the API",
+  "note": "axrt: the capture button is SwiftUI and the tab bar is a bare UITabBar; both are named only by the AX runtime. The demo credentials are read from the repo's seed file by the fixture at run time and typed with `type --secret`.",
+  "steps": [
+   {
+    "tap_label": "Continue with email",
+    "until": "What’s your email?",
+    "until_wait": 8
+   },
+   {
+    "wait": 1.5,
+    "note": "the field has focus before a secret is typed (wait_stable never settles: the caret blinks)"
+   },
+   {
+    "type": {
+     "secret": "tapledger.email"
+    },
+    "no_verify": true
+   },
+   {
+    "tap_label": "Use my password",
+    "until": "Your password",
+    "until_wait": 8,
+    "note": "wait for the password screen itself (the email screen subtitle also contains \"Sign in\")"
+   },
+   {
+    "wait": 1.5,
+    "note": "the field has focus before a secret is typed (wait_stable never settles: the caret blinks)"
+   },
+   {
+    "type": {
+     "secret": "tapledger.password"
+    },
+    "no_verify": true
+   },
+   {
+    "tap_label": "Sign in",
+    "until": "You spent",
+    "until_wait": 30,
+    "note": "ledger: the seeded transactions"
+   },
+   {
+    "screenshot": "ledger"
+   },
+   {
+    "tap_label": "Capture transaction",
+    "until": "Enter manually",
+    "until_wait": 8
+   },
+   {
+    "wait_stable": 600,
+    "note": "the sheet has finished presenting"
+   },
+   {
+    "tap_label": "Enter manually",
+    "until": "Digit 4",
+    "until_wait": 8
+   },
+   {
+    "wait_stable": 600,
+    "note": "the sheet has finished presenting"
+   },
+   {
+    "tap_label": "Digit 4"
+   },
+   {
+    "tap_label": "Digit 2"
+   },
+   {
+    "tap_label": "Digit 7"
+   },
+   {
+    "expect": "₹4.27",
+    "contains": true,
+    "wait": 5
+   },
+   {
+    "tap_label": "Groceries"
+   },
+   {
+    "tap_label": "Add transaction",
+    "until": "You spent",
+    "until_wait": 15
+   },
+   {
+    "expect": "−₹4.27",
+    "contains": true,
+    "wait": 15,
+    "note": "the new transaction is in the ledger list"
+   },
+   {
+    "screenshot": "added"
+   },
+   {
+    "fixture_cmd": "tapledger",
+    "args": [
+     "has-transaction",
+     "4.27",
+     "--source",
+     "manual"
+    ],
+    "note": "and in the local API"
+   }
+  ]
+ }
+}

@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Sun, 8 Nov 2026 19:25:46 +0000
+Subject: [PATCH 099/110] D102: generic sandbox extension without subject
+
+What: __mac_syscall sandbox extension issue: a NULL subject (sandbox_extension_issue_generic, type 3) is the empty subject instead of EFAULT.
+
+Why: tccd issues a generic extension with every camera/microphone grant; EFAULT made it reply kTCCErrorDomain 6 and AVFoundation read the grant as denied.
+
+Evidence: lab 2 REPORT turn 13
+Origin: lab 2 canon-port C50 (turn 13; applies unchanged on D101)
+Canon3-Id: D102
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c         | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 16388ab..db14535 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -269,17 +269,22 @@ static long sys___mac_syscall(const char* policy, int call, void* arg)
+ 		return 0;
+ 	if (sandbox && call == 5) {
+ 		struct darling_sb_issue_args* a = (struct darling_sb_issue_args*) arg;
+-		if (!a || !a->token || !a->ext_class || !a->subject)
++		if (!a || !a->token || !a->ext_class)
+ 			return -14; /* EFAULT */
++		/* lab 2 C50: a generic extension (sandbox_extension_issue_generic: type 3) has no subject; libsystem_sandbox passes
++		 * NULL. tccd issues one with every camera/microphone grant (class com.apple.tcc.kTCCService...), so EFAULT here made
++		 * tccd answer "Failed to issue Sandbox Extension" (kTCCErrorDomain 6) after the user's Allow, and AVFoundation read
++		 * the error as denied (MEASURED lab 2 t13 cm13c). */
++		const char* subject = a->subject ? a->subject : "";
+ 		const unsigned long cap = 0x3ff0;
+ 		unsigned long cl = 0, sl = 0;
+ 		while (a->ext_class[cl]) cl++;
+-		while (a->subject[sl]) sl++;
++		while (subject[sl]) sl++;
+ 		if (cl + sl + 160 >= cap)
+ 			return -63; /* BSD ENAMETOOLONG */
+ 		uint64_t h = 0xcbf29ce484222325ull;
+ 		for (unsigned long i = 0; i < cl; i++) h = (h ^ (unsigned char)a->ext_class[i]) * 0x100000001b3ull;
+-		for (unsigned long i = 0; i < sl; i++) h = (h ^ (unsigned char)a->subject[i]) * 0x100000001b3ull;
++		for (unsigned long i = 0; i < sl; i++) h = (h ^ (unsigned char)subject[i]) * 0x100000001b3ull;
+ 		char* p = a->token;
+ 		for (int k = 0; k < 5; k++) { darling_sb_hex(&p, h, 16); h = (h ^ (h >> 31)) * 0x9E3779B97F4A7C15ull; }   /* 80 hex digits */
+ 		*p++ = ';'; darling_sb_hex(&p, a->flags & 0xff, 2);
+@@ -287,7 +292,7 @@ static long sys___mac_syscall(const char* policy, int call, void* arg)
+ 		*p++ = ';'; darling_sb_hex(&p, cl, 16);
+ 		*p++ = ';'; for (unsigned long i = 0; i < cl; i++) *p++ = a->ext_class[i];
+ 		*p++ = ';'; darling_sb_hex(&p, a->type, 2);
+-		*p++ = ';'; for (unsigned long i = 0; i <= sl; i++) *p++ = a->subject[i];
++		*p++ = ';'; for (unsigned long i = 0; i <= sl; i++) *p++ = subject[i];
+ 		return 0;
+ 	}
+ 	if (sandbox && call == 6) {

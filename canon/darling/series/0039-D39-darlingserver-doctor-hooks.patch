@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Thu, 5 Nov 2026 14:53:41 +0000
+Subject: [PATCH 039/110] D39: darlingserver doctor hooks
+
+What: duct-tape mach_msg_overwrite_trap: send get/copyin/send and receive-copyin failures go to darlingserver's stderr as 'darlingserver: mach-msg-error stage= mr= msgh_id= port= pid= n= mono_us=', once per (stage, result, msgh_id) at the 1st, 2nd, 4th, ... occurrence. The server loop waits at most 1 s in epoll and, when <prefix>/private/var/run/frostline-dserver-snapshot.req exists, removes it and prints 'darlingserver: snapshot-thread ...' for every microthread (tid, nstid, pid, suspended, running, dead, active/pending call, interrupts), at most 8 snapshots.
+
+Why: MIG and mach_msg failures were invisible unless a framework logged them, and stall captures could not tell which microthreads were suspended or waiting for which call.
+
+Evidence: a private note 'Gaps' 6-7 (MIG/mach_msg errors visible only when a framework NSLogs them; no darlingserver microthread state in stall captures); canon4.7 c4.7 runs
+Origin: canon4.7 main lab (frostline doctor logging gaps 6 and 7)
+Canon3-Id: D39
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/task.c        |  8 ++++
+ .../duct-tape/xnu/osfmk/ipc/mach_msg.c        | 16 ++++++++
+ .../internal-include/darlingserver/thread.hpp |  3 ++
+ src/external/darlingserver/src/logging.cpp    | 40 +++++++++++++++++++
+ src/external/darlingserver/src/server.cpp     | 30 +++++++++++++-
+ src/external/darlingserver/src/thread.cpp     | 18 +++++++++
+ 6 files changed, 114 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 1e3e892..71cf68c 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -1871,3 +1871,11 @@ task_zone_info(
+ }
+ 
+ // </copied>
++
++/* Frostline D39: the current client's pid (container namespace) for diagnostics; -1 outside a client context. */
++int dtape_frostline_current_pid(void) {
++	task_t t = current_task();
++	if (!t || t == kernel_task)
++		return -1;
++	return dtape_task_for_xnu_task(t)->saved_pid;
++}
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+index 1d58963..ac99d39 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+@@ -112,6 +112,15 @@
+ #include <security/mac_mach_internal.h>
+ 
+ #include <sys/kdebug.h>
++#ifdef __DARLING__
++/* Frostline D39: mach_msg failures (deduplicated in darlingserver's logging.cpp). */
++extern void dserver_frostline_mach_error(const char* stage, int mr, int msgh_id, unsigned int port, int pid);
++extern int dtape_frostline_current_pid(void);
++#define FROSTLINE_MACH_ERR(stage, mr, id, port) \
++	dserver_frostline_mach_error(stage, (int)(mr), (int)(id), (unsigned int)(port), dtape_frostline_current_pid())
++#else
++#define FROSTLINE_MACH_ERR(stage, mr, id, port) do { } while (0)
++#endif
+ 
+ #ifndef offsetof
+ #define offsetof(type, member)  ((size_t)(&((type *)0)->member))
+@@ -541,9 +550,13 @@ mach_msg_overwrite_trap(
+ 		mr = ipc_kmsg_get(msg_addr, send_size, &kmsg);
+ 
+ 		if (mr != MACH_MSG_SUCCESS) {
++			FROSTLINE_MACH_ERR("send-get", mr, -1, 0);
+ 			KDBG(MACHDBG_CODE(DBG_MACH_IPC, MACH_IPC_KMSG_INFO) | DBG_FUNC_END, mr);
+ 			return mr;
+ 		}
++		/* Frostline D39: the id and destination name before copyin rewrites the header. */
++		mach_msg_id_t frostline_id = kmsg->ikm_header->msgh_id;
++		mach_port_name_t frostline_dest = CAST_MACH_PORT_TO_NAME(kmsg->ikm_header->msgh_remote_port);
+ 
+ 		KERNEL_DEBUG_CONSTANT(MACHDBG_CODE(DBG_MACH_IPC, MACH_IPC_KMSG_LINK) | DBG_FUNC_NONE,
+ 		    (uintptr_t)msg_addr,
+@@ -554,6 +567,7 @@ mach_msg_overwrite_trap(
+ 		mr = ipc_kmsg_copyin(kmsg, space, map, priority, &option);
+ 
+ 		if (mr != MACH_MSG_SUCCESS) {
++			FROSTLINE_MACH_ERR("send-copyin", mr, frostline_id, frostline_dest);
+ 			ipc_kmsg_free(kmsg);
+ 			KDBG(MACHDBG_CODE(DBG_MACH_IPC, MACH_IPC_KMSG_INFO) | DBG_FUNC_END, mr);
+ 			goto end;
+@@ -562,6 +576,7 @@ mach_msg_overwrite_trap(
+ 		mr = ipc_kmsg_send(kmsg, option, msg_timeout);
+ 
+ 		if (mr != MACH_MSG_SUCCESS) {
++			FROSTLINE_MACH_ERR("send", mr, frostline_id, frostline_dest);
+ 			mr |= ipc_kmsg_copyout_pseudo(kmsg, space, map, MACH_MSG_BODY_NULL);
+ 			(void) ipc_kmsg_put(kmsg, option, msg_addr, send_size, 0, NULL);
+ 			KDBG(MACHDBG_CODE(DBG_MACH_IPC, MACH_IPC_KMSG_INFO) | DBG_FUNC_END, mr);
+@@ -577,6 +592,7 @@ mach_msg_overwrite_trap(
+ 
+ 		mr = ipc_mqueue_copyin(space, rcv_name, &mqueue, &object);
+ 		if (mr != MACH_MSG_SUCCESS) {
++			FROSTLINE_MACH_ERR("rcv-copyin", mr, -1, rcv_name);
+ 			goto end;
+ 		}
+ 		/* hold ref for object */
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index 57117f2..48818d8 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -166,6 +166,9 @@ namespace DarlingServer {
+ 
+ 		std::shared_ptr<Process> process() const;
+ 
++		/** Frostline D39: one diagnostic line describing this thread's microthread state (stall snapshots). */
++		std::string frostlineSnapshotLine() const;
++
+ 		std::shared_ptr<Call> pendingCall() const;
+ 		void setPendingCall(std::shared_ptr<Call> newPendingCall);
+ 
+diff --git a/src/external/darlingserver/src/logging.cpp b/src/external/darlingserver/src/logging.cpp
+index 7b8000f..d4006a4 100644
+--- a/src/external/darlingserver/src/logging.cpp
++++ b/src/external/darlingserver/src/logging.cpp
+@@ -148,3 +148,43 @@ void DarlingServer::Log::_log(Type type, std::string message) const {
+ 		write(STDERR_FILENO, messageToLog.c_str(), messageToLog.size());
+ 	}
+ };
++
++/* Frostline D39 (canon4.7 doctor hooks). darlingserver's own log goes to the prefix's dserver.log and only at its
++ * level; these lines go to darlingserver's stderr (the run's server.log), with a CLOCK_MONOTONIC stamp. */
++#include <mutex>
++#include <time.h>
++#include <stdio.h>
++
++extern "C" unsigned long long dserver_frostline_mono_us(void) {
++	struct timespec ts;
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (unsigned long long)ts.tv_sec * 1000000ull + (unsigned long long)ts.tv_nsec / 1000ull;
++}
++
++/* One line per (stage, result, msgh_id) at the 1st, 2nd, 4th, ... occurrence; 256 distinct keys, then one shared
++ * overflow counter. */
++extern "C" void dserver_frostline_mach_error(const char* stage, int mr, int msgh_id, unsigned int port, int pid) {
++	static std::mutex lock;
++	static struct { const char* stage; int mr; int id; unsigned long long n; } table[256];
++	static unsigned long long overflow;
++	unsigned long long n = 0;
++	{
++		std::lock_guard<std::mutex> guard(lock);
++		int i;
++		for (i = 0; i < 256; i++) {
++			if (!table[i].stage) {
++				table[i].stage = stage; table[i].mr = mr; table[i].id = msgh_id; table[i].n = 0;
++			}
++			if (table[i].stage == stage && table[i].mr == mr && table[i].id == msgh_id) {
++				n = ++table[i].n;
++				break;
++			}
++		}
++		if (i == 256)
++			n = ++overflow;
++	}
++	if (n & (n - 1))
++		return;
++	dprintf(2, "darlingserver: mach-msg-error stage=%s mr=0x%x msgh_id=%d port=0x%x pid=%d n=%llu mono_us=%llu\n",
++		stage, (unsigned)mr, msgh_id, port, pid, n, dserver_frostline_mono_us());
++}
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index c27db3b..670eae4 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -42,6 +42,7 @@
+ #include <sys/wait.h>
+ #include <malloc.h>
+ #include <time.h>
++#include <cstdio> /* Frostline D39 */
+ 
+ #include <darlingserver/logging.hpp>
+ 
+@@ -715,8 +716,35 @@ void DarlingServer::Server::start() {
+ 			}
+ 		}
+ 
++		/* Frostline D39 (canon4.7 stall snapshot): the harness creates <prefix>/private/var/run/frostline-dserver-snapshot.req;
++		 * the next loop pass (at most 1 s later, even when idle) dumps every microthread to stderr and removes it.
++		 * At most 8 snapshots per server, 4000 threads each. */
++		{
++			static struct timespec lastCheck = {0, 0};
++			static int snapshots = 0;
++			struct timespec now;
++			if (snapshots < 8 && clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec != lastCheck.tv_sec) {
++				lastCheck = now;
++				static const std::string request = _prefix + "/private/var/run/frostline-dserver-snapshot.req";
++				if (access(request.c_str(), F_OK) == 0 && unlink(request.c_str()) == 0) {
++					snapshots++;
++					unsigned long long mono = (unsigned long long)now.tv_sec * 1000000ull + (unsigned long long)now.tv_nsec / 1000ull;
++					auto threads = threadRegistry().copyEntries();
++					dprintf(2, "darlingserver: snapshot-begin n=%d threads=%zu processes=%zu mono_us=%llu\n", snapshots,
++						threads.size(), processRegistry().copyEntries().size(), mono);
++					size_t shown = 0;
++					for (auto& thread: threads) {
++						if (shown++ >= 4000)
++							break;
++						dprintf(2, "darlingserver: snapshot-thread %s\n", thread->frostlineSnapshotLine().c_str());
++					}
++					dprintf(2, "darlingserver: snapshot-end n=%d mono_us=%llu\n", snapshots, mono);
++				}
++			}
++		}
++
+ 		struct epoll_event events[16];
+-		int ret = epoll_wait(_epollFD, events, 16, -1);
++		int ret = epoll_wait(_epollFD, events, 16, 1000);
+ 
+ 		if (ret < 0) {
+ 			if (errno == EINTR) {
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index d9916e4..cd3700e 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -1759,3 +1759,21 @@ void DarlingServer::Thread::_handleInterruptEnterForCurrentThread() {
+ 
+ 	dtape_thread_sigexc_enter2(currentThreadVar->_dtapeThread);
+ };
++
++/* Frostline D39: diagnostic snapshot of one microthread (read under its lock; nothing is modified). */
++std::string DarlingServer::Thread::frostlineSnapshotLine() const {
++	std::shared_lock lock(_rwlock);
++	auto describe = [](const std::shared_ptr<Call>& call) -> std::string {
++		if (!call)
++			return "-";
++		return Call::callNumberToString(call->number());
++	};
++	std::string line = "tid=" + std::to_string(_tid) + " nstid=" + std::to_string(_nstid);
++	line += " pid=" + std::string(_process ? std::to_string(_process->nsid()) : "-");
++	line += " suspended=" + std::to_string(_suspended) + " running=" + std::to_string(_running);
++	line += " dead=" + std::to_string(_dead) + " terminating=" + std::to_string(_terminating);
++	line += " active=" + describe(_activeCall) + " pending=" + describe(_pendingCall);
++	line += " interrupts=" + std::to_string(_interrupts.size()) + " pending_interrupts=" + std::to_string(_pendingInterrupts.size());
++	line += " defer_s2c=" + std::to_string(_deferReplyForS2C);
++	return line;
++}

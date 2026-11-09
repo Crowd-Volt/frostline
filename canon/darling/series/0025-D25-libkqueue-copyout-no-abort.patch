@@ -1,0 +1,204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 4 Nov 2026 21:21:54 +0000
+Subject: [PATCH 025/110] D25: libkqueue copyout no abort
+
+What: libkqueue machport copyout/modify retry send/recv on EINTR; linux_kevent_copyout stops a batch before the next Mach-port copyout when the per-thread receive arena metadata is full (events stay queued, epoll is level-triggered); any other copyout failure logs one line "libkqueue: knote_copyout failed filter=F ident=I errno=E (event dropped)" (first 32 per process) and drops that event instead of abort(). Includes lab 2 kqfix2 (signalfd_reset reporting in signal.c).
+
+Why: A failed knote copyout aborted the whole process (libkqueue XXX-FIXME). Diagnostic and defensive: it removes one abort site and records the failure; it does not make Liquid Glass gate-open sessions survive (root cause in the darlingserver kqchan path), and with the Solarium gate closed it is expected to be inert.
+
+Evidence: lab2 glass-parity verdict-impl.md and the 0004 header: gate-open sessions g15/g17 aborted in linux_kevent_copyout ("knote_copyout failed") 93-120 s after launch; with 0004 (g18/g20) the drops are EVFILT_MACHPORT with errno 0 and both processes still abort 0-15 s later in the next darlingserver call; gate closed (g24): 0 drops. canon3 app stdout/stderr of the 27 c3 runs that kept them: 0 "knote_copyout" lines (MEASURED, canon4 integration)
+Origin: lab 2 (glass-parity phase B patch 0004, sha256 826db0c3; core-glass3)
+Canon3-Id: D25
+Applied: applied with git apply
+---
+ src/external/libkqueue/src/linux/machport.c | 14 ++++--
+ src/external/libkqueue/src/linux/platform.c | 44 +++++++++++++++--
+ src/external/libkqueue/src/linux/signal.c   | 52 +++++++++++++++++----
+ 3 files changed, 94 insertions(+), 16 deletions(-)
+
+diff --git a/src/external/libkqueue/src/linux/machport.c b/src/external/libkqueue/src/linux/machport.c
+index c214317..55f767a 100644
+--- a/src/external/libkqueue/src/linux/machport.c
++++ b/src/external/libkqueue/src/linux/machport.c
+@@ -60,6 +60,12 @@ darling_kqueue_data_end(void)
+     data_arena.next=NULL;data_arena.remaining=0;data_arena.active=0;data_arena.completed=1;
+     return left;
+ }
++/* glass-parity kqfix3: the receive arena cannot record another event in this kevent call */
++__attribute__((visibility("hidden"))) int
++darling_kqueue_arena_full(void)
++{
++    return data_arena.active && data_arena.count >= 64;
++}
+ __attribute__((visibility("hidden"))) int
+ darling_kqueue_event_metadata(const struct kevent64_s *event,uint64_t extra[2]) {
+     if(data_arena.active || !data_arena.completed)return -1;
+@@ -118,7 +124,7 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+     kevent_int_to_64(&src->kev, dst);
+ 
+ 	// first, read the notification
+-	rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), 0);
++	do { rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), 0); } while (rv < 0 && errno == EINTR);
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_machport_copyout() reading notification failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+@@ -136,14 +142,14 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+     int arena_default=data_arena.active && src->kev.ext[1]==0;
+ 	call.default_buffer = arena_default ? (uint64_t)(uintptr_t)data_arena.next : (uint64_t)&src->kn_extra_buffer[0];
+ 	call.default_buffer_size = arena_default ? data_arena.remaining : sizeof(src->kn_extra_buffer);
+-	rv = send(src->kdata.kn_dupfd, &call, sizeof(call), 0);
++	do { rv = send(src->kdata.kn_dupfd, &call, sizeof(call), 0); } while (rv < 0 && errno == EINTR);
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_machport_copyout() sending request failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+ 	}
+ 
+ 	// now, read the reply
+-	rv = recv(src->kdata.kn_dupfd, &reply, sizeof(reply), 0);
++	do { rv = recv(src->kdata.kn_dupfd, &reply, sizeof(reply), 0); } while (rv < 0 && errno == EINTR);
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_machport_copyout() reading reply failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+@@ -246,7 +252,7 @@ evfilt_machport_knote_modify(struct filter *filt, struct knote *kn,
+ 	call.receive_buffer_size = kev->ext[1];
+ 	call.saved_filter_flags = kev->fflags;
+ 
+-	rv = send(kn->kdata.kn_dupfd, &call, sizeof(call), 0);
++	do { rv = send(kn->kdata.kn_dupfd, &call, sizeof(call), 0); } while (rv < 0 && errno == EINTR);
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_machport_knote_modify send failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+diff --git a/src/external/libkqueue/src/linux/platform.c b/src/external/libkqueue/src/linux/platform.c
+index 482ffb2..2ea6b65 100644
+--- a/src/external/libkqueue/src/linux/platform.c
++++ b/src/external/libkqueue/src/linux/platform.c
+@@ -189,6 +189,37 @@ restart:
+     return (nret);
+ }
+ 
++extern int darling_kqueue_arena_full(void);
++extern ssize_t write(int, const void *, size_t);
++
++/* glass-parity kqfix3: one bounded stderr line per dropped event (no stdio; async-signal-safe write) */
++static void
++kqfix3_report(int filter, unsigned long long ident, int err)
++{
++    static int reported;
++    char buf[128], num[24];
++    const char *parts[7] = { "libkqueue: knote_copyout failed filter=", 0, " ident=", 0, " errno=", 0, " (event dropped)\n" };
++    long long vals[3] = { filter, (long long)ident, err };
++    int len = 0, k, i;
++
++    if (reported >= 32)
++        return;
++    reported++;
++    for (i = 0; i < 7; i++) {
++        if (i & 1) {
++            long long v = vals[i / 2]; unsigned long long u = v < 0 ? -(unsigned long long)v : (unsigned long long)v;
++            k = 0;
++            do { num[k++] = (char)('0' + u % 10); u /= 10; } while (u && k < 22);
++            if (v < 0) num[k++] = '-';
++            while (k > 0 && len < (int)sizeof(buf)) buf[len++] = num[--k];
++        } else {
++            const char *t = parts[i];
++            while (*t && len < (int)sizeof(buf)) buf[len++] = *t++;
++        }
++    }
++    (void)write(2, buf, (size_t)len);
++}
++
+ int
+ linux_kevent_copyout(struct kqueue *kq, int nready,
+         struct kevent64_s *eventlist, int nevents UNUSED)
+@@ -210,11 +241,18 @@ linux_kevent_copyout(struct kqueue *kq, int nready,
+             continue;
+         }
+         filt = &kq->kq_filt[~(kn->kev.filter)];
++        if (kn->kev.filter == EVFILT_MACHPORT && darling_kqueue_arena_full()) {
++            /* The receive arena cannot record another message in this call: leave this and the remaining
++             * ready events queued (level-triggered epoll returns them on the next kevent call). */
++            nret -= nready - i;
++            break;
++        }
+         rv = filt->kf_copyout(event, kn, ev);
+         if (slowpath(rv < 0)) {
+-            dbg_puts("knote_copyout failed");
+-            /* XXX-FIXME: hard to handle this without losing events */
+-            abort();
++            /* Was abort() (XXX-FIXME): drop this one event, record why, keep the process alive. */
++            kqfix3_report(kn->kev.filter, (unsigned long long)kn->kev.ident, errno);
++            nret--;
++            continue;
+         }
+ 
+         /* If an empty kevent structure is returned, the event is discarded. */
+diff --git a/src/external/libkqueue/src/linux/signal.c b/src/external/libkqueue/src/linux/signal.c
+index 27e8da3..e2b2707 100644
+--- a/src/external/libkqueue/src/linux/signal.c
++++ b/src/external/libkqueue/src/linux/signal.c
+@@ -43,21 +43,55 @@ struct signalfd_siginfo
+ };
+ #endif
+ 
++extern ssize_t write(int, const void *, size_t);
++
++static void
++signalfd_reset_report(int fd, ssize_t n, int err)
++{
++    static int reported;
++    char buf[112], num[24];
++    const char *parts[7];
++    long vals[3] = { fd, (long)n, err };
++    int len = 0, k, p;
++
++    if (reported >= 16)
++        return;
++    reported++;
++    parts[0] = "libkqueue: signalfd_reset fd="; parts[2] = " n="; parts[4] = " errno="; parts[6] = " (ignored)\n";
++    for (p = 0; p < 7; p++) {
++        const char *t = parts[p];
++        if (p == 1 || p == 3 || p == 5) {
++            long v = vals[p / 2]; unsigned long u = v < 0 ? -(unsigned long)v : (unsigned long)v;
++            k = 0;
++            do { num[k++] = (char)('0' + u % 10); u /= 10; } while (u && k < 22);
++            if (v < 0) num[k++] = '-';
++            while (k > 0 && len < (int)sizeof(buf)) buf[len++] = num[--k];
++            continue;
++        }
++        while (*t && len < (int)sizeof(buf)) buf[len++] = *t++;
++    }
++    (void)write(2, buf, (size_t)len);
++}
++
+ static void
+ signalfd_reset(int sigfd)
+ {
+     struct signalfd_siginfo sig;
+     ssize_t n;
+ 
+-    /* Discard any pending signal */
+-    n = read(sigfd, &sig, sizeof(sig));
+-    if (n < 0 || n != sizeof(sig)) {
+-        if (errno == EWOULDBLOCK)
+-            return;
+-        //FIXME: eintr?
+-        dbg_perror("read(2) from signalfd");
+-        abort();
+-    }
++    /* Discard any pending signal. The read is interruptible (Darling delivers its own signals, e.g. the
++     * S2C helper signal, to threads blocked here): retry on EINTR. */
++    do {
++        n = read(sigfd, &sig, sizeof(sig));
++    } while (n < 0 && errno == EINTR);
++    if (n == (ssize_t)sizeof(sig))
++        return;
++    if (n < 0 && (errno == EWOULDBLOCK || errno == EAGAIN))
++        return;
++    /* Best effort: this only drains one pending signal so epoll does not report it again; a failed or short
++     * drain costs at most a spurious wakeup. Aborting here killed DisplayHost and the app together (lab 2,
++     * Liquid Glass enabled). Record the failure mode and carry on. */
++    signalfd_reset_report(sigfd, n, n < 0 ? errno : 0);
+ }
+ 
+ static int
