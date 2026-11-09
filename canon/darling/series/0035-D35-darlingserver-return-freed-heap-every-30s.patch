@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 11:25:26 +0000
-Subject: [PATCH 035/110] D35: darlingserver return freed heap every 30s
+Subject: [PATCH] D35: darlingserver return freed heap every 30s
 
 What: darlingserver returns freed heap to the host (malloc_trim) every 30 s.
 

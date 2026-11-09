@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:53 +0000
-Subject: [PATCH 004/110] D04: xnu emulation propagate lstat errors on arm64
+Subject: [PATCH] D04: xnu emulation propagate lstat errors on arm64
 
 What: lstat/lstat64 keep the newfstatat result on arm64 (no lstat syscall there).
 

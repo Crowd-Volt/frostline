@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 23:25:56 +0000
-Subject: [PATCH 074/110] D74: fileports through darlingserver
+Subject: [PATCH] D74: fileports through darlingserver
 
 What: fileport_makeport/fileport_makefd go through two appended darlingserver RPCs (86 s2c_helper_register restored, 87, 88) with a genuine IKOT_FILEPORT kobject.
 

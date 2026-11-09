@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:53 +0000
-Subject: [PATCH 012/110] D12: darlingserver cancel stale wait timer
+Subject: [PATCH] D12: darlingserver cancel stale wait timer
 
 What: dtape_wait_timer_cancel_locked(): cancel a pending wait timer as XNU thread_unblock() does, so a timer callback already dequeued only drops the count and never touches a later wait.
 

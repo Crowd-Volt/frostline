@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 01:37:53 +0000
-Subject: [PATCH 053/110] D53: emulation statfs flags converted from linux st
- to darwin mnt
+Subject: [PATCH] D53: emulation statfs flags converted from linux st to darwin
+ mnt
 
 What: statfs/fstatfs/getfsstat convert Linux ST_* f_flags to Darwin MNT_* (+MNT_LOCAL for local fs); 0176b keeps the Linux f_fstypename (the hfs name broke CoreData locking).
 

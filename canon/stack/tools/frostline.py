@@ -377,11 +377,13 @@ class ReadyWatch:
 
     def _find(self):
         if self.path is None:
-            if DEVICE:   # canon4.14 (L4-0097): a device's own run, never the newest one on the host
-                own = None if self.s.get('app_run') else own_app_run(self.s)
+            # canon4.14 (L4-0097): a device's own run, never the newest one on the host. canon4.18: the default device too
+            # (the background cache build is a concurrent device); the newest run since t_up only when the link is missing
+            own = None if self.s.get('app_run') else own_app_run(self.s)
+            if self.s.get('app_run') or own or DEVICE:
                 run = self.s.get('app_run') or (str(own) if own else None)
             else:
-                run = self.s.get('app_run') or (str(_app_run_since(self.s.get('t_up', self.t0))) if _app_run_since(self.s.get('t_up', self.t0)) else None)
+                run = str(_app_run_since(self.s.get('t_up', self.t0))) if _app_run_since(self.s.get('t_up', self.t0)) else None
             if run and Path(run, 'stderr.log').is_file():
                 self.path = Path(run, 'stderr.log')
                 if self.from_end:
@@ -1692,7 +1694,7 @@ def cmd_test(a):
         app_run = None
         while time.time() < t0 + 240 and alive() and app_run is None:
             # lab 4 L4-0100: a device takes its own run (the newest run may be another device's); solo unchanged
-            app_run = own_app_run(read_session() or {}) if DEVICE else _app_run_since(t0)
+            app_run = own_app_run(read_session() or {}) if DEVICE else (own_app_run(read_session() or {}) or _app_run_since(t0))   # canon4.18
             time.sleep(1)
         bound = t0 + {10: 600, 23: 1380, 60: 3600}[a.minutes] - 30
         stop = ft.watch(app_run, alive, bound, a.test_hang, a.stall, note) if app_run else 'no-runner'
@@ -1967,8 +1969,8 @@ def cmd_supervise(sid):
         if ctx:
             break
         time.sleep(0.25)
-    if DEVICE:   # lab 4 L4-0097: its own run, not the newest
-        own = own_app_run(s)
+    own = own_app_run(s)   # canon4.18: every session's own run first (lab 4 L4-0097 did devices only)
+    if DEVICE or own:   # lab 4 L4-0097: its own run, not the newest
         app_run = str(own) if own else None
     else:
         app_runs = sorted((p for p in (R / 'demoapp-launch/r').iterdir() if p.is_dir() and _run_created(p) >= s['t_up'] - 2),
@@ -1989,8 +1991,8 @@ def cmd_supervise(sid):
 
 
 def supervise_tail(s, proc, stop_file, update, run, watch):
-    if not s.get('app_run') and DEVICE:   # lab 4 L4-0097
-        own = own_app_run(s)
+    own = None if s.get('app_run') else own_app_run(s)   # canon4.18: every session's own run first
+    if not s.get('app_run') and (DEVICE or own):   # lab 4 L4-0097
         if own:
             update(app_run=str(own))
     elif not s.get('app_run'):
@@ -3625,6 +3627,10 @@ def parser():
     fw.add_argument('file')
     fw.add_argument('--output', help='directory for screenshots and report.json (default RUN/flows/<name>-<time>)')
     fw.add_argument('--dry-run', action='store_true', help='check the file against the supported subset only')
+    lp = sub.add_parser('ls-prep', help='lab 2 C58: seed the LaunchServices store and keep an app\'s registration (one services launch)')
+    lp.add_argument('app', help='an app name from frostline apps, or an .app directory')
+    lpb = sub.add_parser('_ls-prep')   # lab 2 C58 (hidden): the background form `add` starts
+    lpb.add_argument('--app', required=True)
     cb = sub.add_parser('_cache-build')   # canon4.15 (hidden): the background shared-cache build
     cb.add_argument('--app', required=True)
     cb.add_argument('--variant', default='')
@@ -4122,6 +4128,83 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=()):
                 message=None if up.get('ok') else (up.get('message') or up.get('error') or 'up failed'))
 
 
+LS_DEVICE = 'bgls'   # lab 2 C58: the reserved device of the LaunchServices prep
+LS_LOCK = AGENT_ROOT / 'lsprep.lock'
+
+
+def _ls_kept(app, t0=0.0):
+    """lab 2 C58: the kept LaunchServices store that names APP (run.py writes lsd-store/app-<key>/complete.json)"""
+    for c in Path(FC.protected_dir(CFG, 'lsd-store')).glob('app-*/complete.json'):
+        try:
+            d = json.loads(c.read_text())
+        except (OSError, ValueError):
+            continue
+        # run.py keys on the launch's own copy of the bundle (its path differs from STATE/apps): match the bundle's name
+        if Path(d.get('app', '')).name == Path(app).name and d.get('saved_wall', 0) >= t0:
+            return str(c.parent)
+    return None
+
+
+def _ls_spawn(app):
+    """lab 2 C58: start `frostline _ls-prep` detached (own session; output in STATE/frostline-agent/lsprep.log)"""
+    AGENT_ROOT.mkdir(parents=True, exist_ok=True)
+    log = open(AGENT_ROOT / 'lsprep.log', 'ab')
+    env = dict(os.environ, FROSTLINE_OUTPUT='json', OS_ACTIVITY_MODE='disable')
+    env.pop('FROSTLINE_DEVICE', None)
+    env.pop('FROSTLINE_READAHEAD_TRACE', None)
+    p = subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()), '_ls-prep', '--app', str(app)],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True, env=env)
+    log.close()
+    return {'state': 'preparing', 'pid': p.pid, 'log': str(AGENT_ROOT / 'lsprep.log')}
+
+
+def cmd_ls_prep(a):
+    """lab 2 C58: one services launch of APP that seeds the LaunchServices store (first time per runtime) and keeps APP's
+    registration with it (run.py, lsd-store/app-<key>), then down; the first `up APP --variant services` then neither seeds nor
+    registers. One prep at a time (LS_LOCK); on the reserved device `bgls`, at the background build's CPUs."""
+    app = Path(a.app).expanduser()
+    if not app.is_dir():   # an app name from `frostline apps`
+        app = Path(next((i['path'] for i in H.list_apps(CFG) if a.app in (i.get('name'), Path(i['path']).stem)), a.app))
+    app = app.resolve()
+    if not (app / 'Info.plist').is_file():
+        raise Fail('usage', 'not an app: %s' % app, next='frostline ls-prep NAME   (an app from frostline apps)')
+    if _ls_kept(app):
+        return {'ok': True, 'app': str(app), 'kept': _ls_kept(app), 'skipped': 'already kept'}
+    fd = os.open(LS_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return {'ok': True, 'skipped': 'another LaunchServices prep is running'}
+    t = time.time()
+    me = [sys.executable, '-B', str(Path(__file__).resolve()), '--device', LS_DEVICE]
+    env = dict(os.environ, FROSTLINE_OUTPUT='json', OS_ACTIVITY_MODE='disable', FROSTLINE_BACKGROUND_BUILD='1')
+    env.pop('FROSTLINE_DEVICE', None)
+    tries = []
+    for attempt in (1, 2):   # lab 2 t20: a second launch (fresh device host and lsd) when lsd's first-ever seed stalled (2 of 6)
+        tries.append(_ls_prep_once(app, me, env))
+        if tries[-1]['ok']:
+            break
+    return dict(tries[-1], attempts=len(tries), seconds=round(time.time() - t, 1))
+
+
+def _ls_prep_once(app, me, env):
+    t = time.time()
+    p = subprocess.run(me + ['up', '--name', 'lsprep-%s' % time.strftime('%Y%m%dT%H%M%S', time.gmtime()), '--app', str(app),
+                             '--minutes', '10', '--ui-timeout', '400', '--timeout', '600', '--cpus', _bg_cpus(), '--variant', 'services'],
+                       capture_output=True, text=True, env=env, timeout=900)
+    try:
+        up = json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        up = {'ok': False, 'message': (p.stderr or p.stdout)[-300:]}
+    kept, deadline = None, time.time() + 90
+    while time.time() < deadline and not kept:
+        kept = _ls_kept(app, t)
+        time.sleep(1)
+    subprocess.run(me + ['down'], capture_output=True, env=env, timeout=300)
+    return {'ok': bool(kept), 'app': str(app), 'kept': kept, 'up_ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
+            'message': None if kept else (up.get('message') or 'no kept registration within 90 s')}
+
+
 def cmd_add(a):
     """devx: copy a simulator build into STATE/apps once, checked; then one warm-up launch does its one-time work."""
     src = Path(a.source).expanduser()
@@ -4190,6 +4273,11 @@ def cmd_add(a):
             if stage:
                 (stage.ok('first screen in %s' % U.human_time(w['first_frame_s'] or w['seconds'])) if w['ok'] else stage.warn('no first screen'))
             out['warm'] = w
+    # lab 2 C58: the LaunchServices store and this app's registration, in the background. canon4.18: opt-in
+    # (FROSTLINE_LS_PREP=on): the prep held LAUNCH.lock, so the `up` right after `add` failed busy (MEASURED, r3 seal VM); for a
+    # later `up --variant services`, run `frostline ls-prep APP` first
+    if os.environ.get('FROSTLINE_LS_PREP', 'off') == 'on':
+        out['ls_prep'] = {'kept': _ls_kept(info['path'])} if _ls_kept(info['path']) else _ls_spawn(info['path'])
     return out
 
 
@@ -4280,7 +4368,7 @@ def main():
           'logs': cmd_logs, 'ui-tree': cmd_ui_tree, 'tap-label': cmd_tap_label, 'find': cmd_find, 'ocr': cmd_ocr,
           'restart-app': cmd_restart_app, 'relaunch': cmd_relaunch, 'doctor': cmd_doctor, 'back': cmd_back, 'flow': cmd_flow,
           'snapshot': cmd_snapshot, 'test': cmd_test, 'selftest': cmd_selftest, 'devices': cmd_devices,
-          '_cache-build': cmd_cache_build}[a.cmd]
+          '_cache-build': cmd_cache_build, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep}[a.cmd]
     try:
         out = fn(a)
         if out is not None:

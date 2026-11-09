@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:53 +0000
-Subject: [PATCH 001/110] D01: xnu emulation work interval client
+Subject: [PATCH] D01: xnu emulation work interval client
 
 What: work_interval_ctl(2) (BSD 499) answered locally (create/destroy/notify/join), the libsyscall work_interval wrapper kept on the real syscall, arm_hello_unimplemented updated; work_interval_ctl.c added to the emulation CMake sources.
 

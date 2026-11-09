@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 21:55:42 +0000
-Subject: [PATCH 073/110] D73: protection class fcntl platforminfo cs status
- cdhash getattrlistbulk vm copy entries
+Subject: [PATCH] D73: protection class fcntl platforminfo cs status cdhash
+ getattrlistbulk vm copy entries
 
 What: fcntl F_SETPROTECTIONCLASS/F_GETPROTECTIONCLASS answer ENOTSUP; proc_info PROC_PIDPLATFORMINFO; csops CS_OPS_STATUS and CS_OPS_CDHASH; getattrlistbulk(2) with XNU semantics through getattrlistat; MAP_MEM_VM_COPY memory entries in darlingserver.
 

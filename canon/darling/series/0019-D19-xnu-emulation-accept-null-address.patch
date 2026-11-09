@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 019/110] D19: xnu emulation accept null address
+Subject: [PATCH] D19: xnu emulation accept null address
 
 What: accept() converts the peer address only when the caller passed an address buffer and length.
 

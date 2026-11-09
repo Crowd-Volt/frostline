@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 23:25:56 +0000
-Subject: [PATCH 075/110] D75: iopolicysys get set xnu semantics
+Subject: [PATCH] D75: iopolicysys get set xnu semantics
 
 What: iopolicysys(2) stores and returns per-(scope, type) policies with xnu command numbers (GET 1, SET 2) and validation; thread scope in TLS.
 

@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 20:29:55 +0000
-Subject: [PATCH 103/110] D106: darlingserver kqchan in order reply push
- recoverable
+Subject: [PATCH] D106: darlingserver kqchan in order reply push recoverable
 
 What: darlingserver: Mach port kqchan requests run in order (no dropped events); reply-push collisions are recoverable (no terminate).
 

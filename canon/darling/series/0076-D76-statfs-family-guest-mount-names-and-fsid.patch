@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 23:25:56 +0000
-Subject: [PATCH 076/110] D76: statfs family guest mount names and fsid
+Subject: [PATCH] D76: statfs family guest mount names and fsid
 
 What: statfs/fstatfs/getfsstat: f_fsid = {st_dev, 0} (as getattrlist ATTR_CMN_FSID); f_mntonname is the guest name of the mount.
 

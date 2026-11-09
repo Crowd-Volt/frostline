@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 20:29:55 +0000
-Subject: [PATCH 102/110] D105: readonly memory entry whole mapping live
+Subject: [PATCH] D105: readonly memory entry whole mapping live
 
 What: A read-only masked memory entry of a range that is a whole anonymous mapping (or a shared region) shares the live pages; heap sub-ranges keep the D39b snapshot.
 

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 13:19:41 +0000
-Subject: [PATCH 070/110] D70: string sysctls report the terminating nul hw
- machine arm64
+Subject: [PATCH] D70: string sysctls report the terminating nul hw machine
+ arm64
 
 What: copyout_string reports strlen + 1 for a size query (as XNU), capped at the buffer; hw.machine maps aarch64 to arm64.
 

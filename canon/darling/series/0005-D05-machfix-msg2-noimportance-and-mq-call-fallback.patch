@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:53 +0000
-Subject: [PATCH 005/110] D05: machfix msg2 noimportance and mq call fallback
+Subject: [PATCH] D05: machfix msg2 noimportance and mq call fallback
 
 What: darlingserver mach_msg_send_aux admits MACH_SEND_NOIMPORTANCE; client traced_msg2_implementation falls back from MSG2_MQ_CALL for a regular port.
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 04:55:53 +0000
-Subject: [PATCH 068/110] D68: vchroot host path symlinks after the exit path
+Subject: [PATCH] D68: vchroot host path symlinks after the exit path
 
 What: vchroot_userspace.c clears unknown_component when the walk enters /Volumes/SystemRoot.
 

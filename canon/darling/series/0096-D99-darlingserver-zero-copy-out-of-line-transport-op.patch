@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 12:57:37 +0000
-Subject: [PATCH 096/110] D99: darlingserver zero copy out of line transport
- opt in
+Subject: [PATCH] D99: darlingserver zero copy out of line transport opt in
 
 What: OPT-IN (dormant unless <prefix>/private/var/run/frostline-dserver-zerocopy exists; run.py --darlingserver-zerocopy, token dszc): regions of 64 KiB or more travel as pages of a sealed memfd; copyin references a sealed memfd the range still maps unmodified, else reads once into a new one; copyout maps MAP_PRIVATE; sealed snapshot entries map copy-on-write.
 

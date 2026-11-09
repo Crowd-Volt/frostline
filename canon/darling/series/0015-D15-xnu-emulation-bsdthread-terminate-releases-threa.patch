@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 015/110] D15: xnu emulation bsdthread terminate releases
- thread port
+Subject: [PATCH] D15: xnu emulation bsdthread terminate releases thread port
 
 What: sys_bsdthread_terminate deallocates the exiting thread's kernel thread port before signalling the join semaphore, as XNU _bsdthread_terminate does.
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 14:39:35 +0000
-Subject: [PATCH 037/110] D37: workloop return applied before worker leaves
+Subject: [PATCH] D37: workloop return applied before worker leaves
 
 What: WQOPS_THREAD_WORKLOOP_RETURN for a workloop delivery (sync_return) keeps the returning worker bound until the dispatcher has applied its changelist with kevent_id; error events (ESTALE etc.) are handed back to that same worker, which re-enters the workloop entry point with them, as XNU does. The event-manager path keeps its acknowledge-and-park behaviour. Returned-change errors are logged (darling: wl-return-error, first 8 then powers of two).
 

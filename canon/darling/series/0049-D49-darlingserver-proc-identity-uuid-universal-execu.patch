@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 01:37:52 +0000
-Subject: [PATCH 049/110] D49: darlingserver proc identity uuid universal
- executable
+Subject: [PATCH] D49: darlingserver proc identity uuid universal executable
 
 What: proc_identity_self reads LC_UUID from the arm64 slice of a universal (fat) executable.
 

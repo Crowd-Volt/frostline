@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 9 Nov 2026 14:13:25 +0000
+Subject: [PATCH] D115: thread selfusage
+
+What: BSD 482 thread_selfusage returns the calling thread's CPU time (Linux CLOCK_THREAD_CPUTIME_ID, timebase 1/1).
+
+Why: The syscall was unknown; per-thread CPU clocks failed and every call logged an unknown-syscall line.
+
+Evidence: lab 3 v39: >= 16k unknown-syscall nr=482 per Flutter launch before, 0 after
+Origin: lab 3 v39 0238
+Canon3-Id: D115
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/misc/thread_selfid.h    |  1 +
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c      |  1 +
+ .../xnu_syscall/bsd/impl/misc/thread_selfid.c    | 16 ++++++++++++++++
+ 3 files changed, 18 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/thread_selfid.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/thread_selfid.h
+index 8f8350e..64452ce 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/thread_selfid.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/thread_selfid.h
+@@ -2,5 +2,6 @@
+ #define LINUX_THREAD_SELFID_H
+ 
+ long sys_thread_selfid(void);
++long sys_thread_selfusage(void);
+ 
+ #endif // LINUX_THREAD_SELFID_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index db14535..6b2e855 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -711,6 +711,7 @@ void* __bsd_syscall_table[600] = {
+ 	[475] = sys_mkdirat,
+ 	[476] = sys_getattrlistat,
+ 	[478] = sys_bsdthread_ctl,
++	[482] = sys_thread_selfusage, /* lab 3 0238 */
+ 	[483] = sys_csrctl,
+ 	[488] = sys_renameatx_np,
+ 	[499] = sys_work_interval_ctl,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/thread_selfid.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/thread_selfid.c
+index 074c0b0..15411a5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/thread_selfid.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/thread_selfid.c
+@@ -15,3 +15,19 @@ long sys_thread_selfid(void)
+ 
+ 	return ret;
+ }
++
++/* lab 3 0238: thread_selfusage (BSD 482), the calling thread's user + system CPU time in mach absolute time units.
++ * Libc's clock_gettime(CLOCK_THREAD_CPUTIME_ID) and clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) are built on it;
++ * it was unimplemented (unknown-syscall, -ENOSYS), so per-thread CPU clocks read 0. Dart's timeline asks for the thread
++ * CPU time on every event (16,384+ calls in 5 s of a Flutter launch). Darling's timebase is 1/1 (mach_time.c), so
++ * absolute time units are nanoseconds: Linux CLOCK_THREAD_CPUTIME_ID gives the same quantity. XNU never fails it. */
++VISIBLE
++long sys_thread_selfusage(void)
++{
++	struct { long tv_sec; long tv_nsec; } ts;
++	int ret = LINUX_SYSCALL(__NR_clock_gettime, 3 /* CLOCK_THREAD_CPUTIME_ID */, &ts);
++
++	if (ret < 0)
++		return 0;
++	return ts.tv_sec * 1000000000L + ts.tv_nsec;
++}

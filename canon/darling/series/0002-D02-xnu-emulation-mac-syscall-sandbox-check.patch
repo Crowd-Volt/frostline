@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:53 +0000
-Subject: [PATCH 002/110] D02: xnu emulation mac syscall sandbox check
+Subject: [PATCH] D02: xnu emulation mac syscall sandbox check
 
 What: __mac_syscall (381): policy "Sandbox", call 2 (check) returns 0 (allowed); everything else still __unknown_syscall(381).
 

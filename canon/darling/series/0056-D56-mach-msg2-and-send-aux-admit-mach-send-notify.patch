@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 12:34:44 +0000
-Subject: [PATCH 056/110] D56: mach msg2 and send aux admit mach send notify
+Subject: [PATCH] D56: mach msg2 and send aux admit mach send notify
 
 What: MACH_SEND_NOTIFY (0x80) is admitted in libsystem_kernel's mach_msg2 front-end option mask and in darlingserver mach_msg_send_aux's mask, so the same backend semantics apply as for the legacy trap (which already honours it).
 

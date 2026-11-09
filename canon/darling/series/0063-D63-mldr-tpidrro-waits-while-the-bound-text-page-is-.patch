@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 03:11:07 +0000
-Subject: [PATCH 063/110] D63: mldr tpidrro waits while the bound text page is
+Subject: [PATCH] D63: mldr tpidrro waits while the bound text page is
  reprotected
 
 What: a fault at the pinned load while the same file, same offset piece of the bound extent is private but writable waits in 100 us steps up to 50 ms for r-x (nanosleep + PROCMAP_QUERY, async-signal-safe), then applies D61's checks; a timeout revokes as before.

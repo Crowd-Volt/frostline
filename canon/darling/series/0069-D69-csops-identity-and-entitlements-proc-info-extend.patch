@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 13:19:41 +0000
-Subject: [PATCH 069/110] D69: csops identity and entitlements proc info
- extended id mach vm region flavors
+Subject: [PATCH] D69: csops identity and entitlements proc info extended id
+ mach vm region flavors
 
 What: BSD 545 proc_info_extended_id -> sys_proc_info; csops CS_OPS_IDENTITY = the CodeDirectory identifier, CS_OPS_ENTITLEMENTS_BLOB = the simulator __TEXT,__entitlements section as an XML blob (else the code-signature slot), the executable opened by its host path.
 

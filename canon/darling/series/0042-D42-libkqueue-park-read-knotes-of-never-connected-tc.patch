@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 17:00:48 +0000
-Subject: [PATCH 042/110] D42: libkqueue park read knotes of never connected
- tcp sockets
+Subject: [PATCH] D42: libkqueue park read knotes of never connected tcp
+ sockets
 
 What: libkqueue linux/read.c: an EPOLLHUP without EPOLLERR on a non-listening TCP socket that has never connected is not delivered as EV_EOF; the knote is parked (KNFL_AWAIT_CONNECT). sys_connect calls kqueue_fd_connected(fd), which re-adds the parked knotes.
 

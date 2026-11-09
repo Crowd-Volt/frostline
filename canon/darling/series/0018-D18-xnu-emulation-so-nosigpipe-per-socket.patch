@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 018/110] D18: xnu emulation so nosigpipe per socket
+Subject: [PATCH] D18: xnu emulation so nosigpipe per socket
 
 What: SO_NOSIGPIPE is recorded per socket (keyed by the Linux socket inode) as XNU does (SOF_NOSIGPIPE), and every descriptor is linked to its socket: close() unlinks before the Linux close; dup/dup2/F_DUPFD link the new descriptor to the same socket; accept() inherits the listening socket's flag (XNU sonewconn); descriptors received through SCM_RIGHTS (and fileport_makefd, inert: Darling has no fileports) are linked by inode; setsockopt through any descriptor sets or clears the socket's flag for all of them.
 

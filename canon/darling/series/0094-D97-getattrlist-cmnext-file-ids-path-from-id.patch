@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 09:51:40 +0000
-Subject: [PATCH 094/110] D97: getattrlist cmnext file ids path from id
+Subject: [PATCH] D97: getattrlist cmnext file ids path from id
 
 What: getattrlist packs the common-extended group (FSOPT_ATTR_CMN_EXTENDED: LINKID, REALDEVID, REALFSID, CLONEID, EXT_FLAGS, PRIVATESIZE, NOFIRMLINKPATH, RECURSIVE_GENCOUNT) after the file group; volumes report VOL_CAP_FMT_PATH_FROM_ID; CMNEXT LINKID/CLONEID ids are noted for fsgetpath.
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 23:25:56 +0000
-Subject: [PATCH 078/110] D78: sandbox extension calls stopgap
+Subject: [PATCH] D78: sandbox extension calls stopgap
 
 What: STOPGAP (as D02 call 2): __mac_syscall("Sandbox") extension calls 5, 6, 7, 8, 0x50: issue writes an xnu-shaped token, consume returns a handle, the rest succeed; nothing is enforced.
 

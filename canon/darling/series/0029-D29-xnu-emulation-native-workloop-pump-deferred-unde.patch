@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 23:54:43 +0000
-Subject: [PATCH 029/110] D29: xnu emulation native workloop pump deferred
- under thread pressure
+Subject: [PATCH] D29: xnu emulation native workloop pump deferred under thread
+ pressure
 
 What: kevent_id no longer creates the native workloop pump thread itself: it marks the pump pending (native_started 2) and wakes the workloop manager, which creates it outside every event lock and retries EAGAIN with the existing 1-32 ms backoff (site "native-workloop-pump").
 

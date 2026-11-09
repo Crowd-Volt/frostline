@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 06:16:37 +0000
-Subject: [PATCH 032/110] D32: xnu emulation clock gettime vdso
+Subject: [PATCH] D32: xnu emulation clock gettime vdso
 
 What: libsystem_kernel clock_gettime() serves CLOCK_REALTIME and CLOCK_MONOTONIC (0, 1) through the Linux vDSO (__kernel_clock_gettime, else __vdso_clock_gettime, resolved once through the ELF bridge and cached atomically); other clocks, a null result pointer or a missing vDSO keep the raw syscall; errno conversion unchanged.
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 14:53:41 +0000
-Subject: [PATCH 038/110] D38: libsystem kernel doctor hooks
+Subject: [PATCH] D38: libsystem kernel doctor hooks
 
 What: __unknown_syscall/__unknown_syscall_machdep: one stdout line and one stderr 'darling: unknown-syscall nr= n= caller=image+off frames=...' line per number at the 1st, 2nd, 4th, ... call. ioctl passthrough: 'darling: ioctl-passthru cmd= n= fd= ret= target= caller= frames=' per command at powers of two (the per-call stdout line is gone). darling:/Unimplemented/abort lines get ' mono_us=N' (CLOCK_MONOTONIC). abort_with_payload/terminate_with_payload reasons also go to stderr ('darling: abort-reason'). A native fault adds 'darling: native-fault-addr' (si_addr, pid, exe) and 'darling: native-fault-symbol' (pc, lr, each frame -> image+offset+path from the faulting process's own maps). Declarations in the private src/common/frostline_diag.h.
 

@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 01:37:53 +0000
-Subject: [PATCH 054/110] D54: emulation ulock waiter table reset claimed by
- one thread
+Subject: [PATCH] D54: emulation ulock waiter table reset claimed by one thread
 
 What: the ulock waiter table reset (first use in the process, or a forked child) is claimed by exactly one thread (pid -> -pid) and published before anyone takes the spinlock.
 

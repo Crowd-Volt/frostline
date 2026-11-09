@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Mon, 9 Nov 2026 06:41:00 +0000
-Subject: [PATCH 110/110] D113: dtape waits survive spurious resume
+Subject: [PATCH] D113: dtape waits survive spurious resume
 
 What: A duct-tape condvar or mutex waiter that is resumed by something other than its signaler unlinks itself before it waits again, so it is never queued twice.
 

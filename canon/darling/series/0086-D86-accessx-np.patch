@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 04:56:40 +0000
-Subject: [PATCH 086/110] D86: accessx np
+Subject: [PATCH] D86: accessx np
 
 What: accessx_np (284): XNU access_extended over the descriptor table; R/W/X and extended bits map onto faccessat; _DELETE_OK/_RMFILE_OK check the parent directory.
 

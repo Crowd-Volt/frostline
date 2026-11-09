@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:53 +0000
-Subject: [PATCH 010/110] D10: xnu emulation so_nosigpipe
+Subject: [PATCH] D10: xnu emulation so_nosigpipe
 
 What: SO_NOSIGPIPE emulated: per-fd flag (set/getsockopt round-trip, EINVAL/ENOTSOCK), flagged and MSG_NOSIGNAL sends use Linux MSG_NOSIGNAL, write/writev on a flagged socket become send(MSG_NOSIGNAL), close clears, dup/dup2/F_DUPFD copy.
 

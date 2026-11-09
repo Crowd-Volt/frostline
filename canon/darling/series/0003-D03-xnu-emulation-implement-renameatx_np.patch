@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:53 +0000
-Subject: [PATCH 003/110] D03: xnu emulation implement renameatx_np
+Subject: [PATCH] D03: xnu emulation implement renameatx_np
 
 What: renameatx_np (488) on Linux renameat2: RENAME_EXCL -> NOREPLACE, RENAME_SWAP -> EXCHANGE, non-atomic fallback where NOREPLACE is unsupported, EINVAL for unknown bits.
 

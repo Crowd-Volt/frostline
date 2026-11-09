@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 021/110] D21: xnu emulation release sigaltstack at thread exit
+Subject: [PATCH] D21: xnu emulation release sigaltstack at thread exit
 
 What: sys_bsdthread_terminate calls sigexc_thread_exit, which disables the exiting thread's signal stack (Linux SS_DISABLE) and unmaps it with its guard page. The main thread's static stack, a disabled stack and a stack the thread is running on are left alone.
 

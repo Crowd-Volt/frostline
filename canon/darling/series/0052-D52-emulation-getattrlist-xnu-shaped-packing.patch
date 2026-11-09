@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 01:37:53 +0000
-Subject: [PATCH 052/110] D52: emulation getattrlist xnu shaped packing
+Subject: [PATCH] D52: emulation getattrlist xnu shaped packing
 
 What: getattrlist packs XNU-shaped results: ATTR_CMN_RETURNED_ATTRS, FSOPT_PACK_INVAL_ATTRS, common/dir/file groups from stat, ENTRYCOUNT without . and ..
 

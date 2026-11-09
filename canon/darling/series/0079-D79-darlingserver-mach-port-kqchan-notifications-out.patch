@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 01:28:50 +0000
-Subject: [PATCH 079/110] D79: darlingserver mach port kqchan notifications
- outlive the kqchan safely
+Subject: [PATCH] D79: darlingserver mach port kqchan notifications outlive the
+ kqchan safely
 
 What: Kqchan::MachPort no longer hands a raw this to the duct-taped kqchan: notification delivery and teardown are synchronised, so a knote posted on the microthread worker can no longer run _sendNotification on a kqchan the main thread freed; the waitq-waiter path checks callback.
 

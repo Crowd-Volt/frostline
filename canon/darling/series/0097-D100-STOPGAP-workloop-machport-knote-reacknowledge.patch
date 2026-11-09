@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 14:16:24 +0000
-Subject: [PATCH 097/110] D100: STOPGAP workloop machport knote reacknowledge
+Subject: [PATCH] D100: STOPGAP workloop machport knote reacknowledge
 
 What: STOPGAP: an idle workloop pump re-acknowledges its Mach-port knotes (libkqueue darling_kqueue_machport_resync = kn_modify with each knote's own kevent) on its first idle long wait, then every fourth; the first 25 long waits of a pump are 200 ms.
 

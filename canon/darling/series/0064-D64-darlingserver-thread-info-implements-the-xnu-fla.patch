@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 03:11:07 +0000
-Subject: [PATCH 064/110] D64: darlingserver thread info implements the xnu
- flavors
+Subject: [PATCH] D64: darlingserver thread info implements the xnu flavors
 
 What: duct-tape thread_info: THREAD_EXTENDED_INFO (basic + priorities), THREAD_SCHED_TIMESHARE_INFO, FIFO/RR -> KERN_INVALID_POLICY, anything else KERN_INVALID_ARGUMENT (logged once).
 

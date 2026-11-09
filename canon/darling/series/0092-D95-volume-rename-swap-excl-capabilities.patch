@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 06:46:11 +0000
-Subject: [PATCH 092/110] D95: volume rename swap excl capabilities
+Subject: [PATCH] D95: volume rename swap excl capabilities
 
 What: getattrlist ATTR_VOL_CAPABILITIES marks VOL_CAP_INT_RENAME_SWAP/RENAME_EXCL valid and supported on ext2/3/4, tmpfs, xfs, btrfs, f2fs (C28 volume part only; its xattr part = D82).
 

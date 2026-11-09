@@ -1,0 +1,433 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 9 Nov 2026 14:13:26 +0000
+Subject: [PATCH] D116: csops der entitlements
+
+What: csops serves CS_OPS_DER_ENTITLEMENTS_BLOB for the section, signature slot 5 and the default set through a built-in XML plist to CoreEntitlements DER encoder; XML answers unchanged; capped csops-ent diagnostic (16 lines per process).
+
+Why: DER entitlement queries returned empty or EINVAL, so CoreEntitlements callers saw no entitlements (Element X keychain entitlement error).
+
+Evidence: lab 3 v39: DER byte-exact vs Apple on 4 of 4 samples; in-app Element X DER empty -> 111 B, Dime ad-hoc EINVAL -> 380 B
+Origin: lab 3 v39 0239
+Canon3-Id: D116
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/misc/csops.c     | 375 +++++++++++++++++-
+ 1 file changed, 363 insertions(+), 12 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+index cf93afd..10e34c0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+@@ -13,6 +13,7 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pread.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
++#include <darling/emulation/common/simple.h>
+ 
+ static void cs_copy(void *dst, const void *src, unsigned long n) { for (unsigned long i = 0; i < n; i++) ((char *)dst)[i] = ((const char *)src)[i]; }
+ static long cs_strlen(const char *s) { long n = 0; while (s[n]) n++; return n; }
+@@ -360,6 +361,319 @@ static long cs_default_entitlements(int pid, char *out, unsigned long outsize) {
+ }
+ 
+ 
++
++// lab 3 0239: DER entitlements. XNU serves CS_OPS_DER_ENTITLEMENTS_BLOB (slot 7, magic 0xfade7172) next to the XML blob, and
++// current Security/CoreEntitlements callers ask for the DER form. A simulator image carries only the XML plist (the
++// __TEXT,__entitlements section) and 0208's generated default set is XML too, so a DER request on either answered EINVAL (the
++// section) or an all-zero header (the default set: "no entitlements", with no fallback). MEASURED wave 3: Element X (unsigned,
++// default set) -> securityd "client has neither application-identifier nor keychain-access-groups entitlements" -> PIN lock
++// screen. The XML plist is encoded here as the CoreEntitlements DER that codesign writes: [APPLICATION 16] { INTEGER 1,
++// [CONTEXT 16] dict }, a dict being SEQUENCE { UTF8String key, value } pairs sorted by key bytes (shorter first on a common
++// prefix), arrays SEQUENCE, strings UTF8String, booleans BOOLEAN, integers INTEGER, data OCTET STRING. A plist this encoder
++// does not take (real, date, CDATA, depth > 24) keeps the old answer.
++enum { PX_DICT = 1, PX_ARRAY, PX_STR, PX_TRUE, PX_FALSE, PX_INT, PX_DATA };
++struct px_node { int type; int child; int next; const char *s; long sl; long long iv; };
++struct px { const char *d; long len, pos; struct px_node *nodes; int nn, cap, err; };
++
++static int px_new(struct px *p, int type) {
++	if (p->nn >= p->cap) { p->err = 1; return -1; }
++	struct px_node *n = &p->nodes[p->nn];
++	n->type = type; n->child = -1; n->next = -1; n->s = 0; n->sl = 0; n->iv = 0;
++	return p->nn++;
++}
++static int px_at(struct px *p, const char *lit) {
++	long i = 0; while (lit[i]) { if (p->pos + i >= p->len || p->d[p->pos + i] != lit[i]) return 0; i++; } return 1;
++}
++static int px_skip_to(struct px *p, const char *lit) {
++	long l = cs_strlen(lit);
++	while (p->pos + l <= p->len) { if (px_at(p, lit)) { p->pos += l; return 0; } p->pos++; }
++	p->err = 1; return -1;
++}
++// whitespace, comments, <?...?>, <!DOCTYPE ...>
++static void px_ws(struct px *p) {
++	for (;;) {
++		while (p->pos < p->len && (p->d[p->pos] == ' ' || p->d[p->pos] == '\t' || p->d[p->pos] == '\n' || p->d[p->pos] == '\r')) p->pos++;
++		if (px_at(p, "<!--")) { if (px_skip_to(p, "-->") < 0) return; continue; }
++		if (px_at(p, "<?")) { if (px_skip_to(p, "?>") < 0) return; continue; }
++		if (px_at(p, "<!DOCTYPE")) { if (px_skip_to(p, ">") < 0) return; continue; }
++		return;
++	}
++}
++// one tag: *close for </x>, *empty for <x/>; attributes are skipped
++static int px_tag(struct px *p, char *name, int namesz, int *close, int *empty) {
++	px_ws(p);
++	if (p->err || p->pos >= p->len || p->d[p->pos] != '<') { p->err = 1; return -1; }
++	p->pos++; *close = 0; *empty = 0;
++	if (p->pos < p->len && p->d[p->pos] == '/') { *close = 1; p->pos++; }
++	int n = 0;
++	while (p->pos < p->len && ((p->d[p->pos] >= 'a' && p->d[p->pos] <= 'z') || (p->d[p->pos] >= 'A' && p->d[p->pos] <= 'Z'))) {
++		if (n + 1 >= namesz) { p->err = 1; return -1; }
++		name[n++] = p->d[p->pos++];
++	}
++	name[n] = 0;
++	while (p->pos < p->len && p->d[p->pos] != '>') p->pos++;
++	if (p->pos >= p->len || !n) { p->err = 1; return -1; }
++	if (p->d[p->pos - 1] == '/') *empty = 1;
++	p->pos++;
++	return 0;
++}
++static int px_text_then_close(struct px *p, const char *name, const char **s, long *sl) {
++	long st = p->pos;
++	while (p->pos < p->len && p->d[p->pos] != '<') p->pos++;
++	if (px_at(p, "<![CDATA[")) { p->err = 1; return -1; }
++	*s = p->d + st; *sl = p->pos - st;
++	char t[16]; int c, e;
++	if (px_tag(p, t, sizeof(t), &c, &e) < 0 || !c || !cs_streq(t, name)) { p->err = 1; return -1; }
++	return 0;
++}
++static int px_value(struct px *p, int depth);
++static int px_value_tag(struct px *p, int depth, const char *t, int empty) {
++	if (depth > 24) { p->err = 1; return -1; }
++	if (cs_streq(t, "true") || cs_streq(t, "false")) {
++		int i = px_new(p, t[0] == 't' ? PX_TRUE : PX_FALSE);
++		if (i >= 0 && !empty) { const char *s; long sl; if (px_text_then_close(p, t, &s, &sl) < 0 || sl) p->err = 1; }
++		return p->err ? -1 : i;
++	}
++	if (cs_streq(t, "string") || cs_streq(t, "data") || cs_streq(t, "integer")) {
++		int i = px_new(p, t[0] == 's' ? PX_STR : t[0] == 'd' ? PX_DATA : PX_INT);
++		if (i < 0) return -1;
++		if (!empty && px_text_then_close(p, t, &p->nodes[i].s, &p->nodes[i].sl) < 0) return -1;
++		if (t[0] == 'i') {
++			const char *s = p->nodes[i].s; long sl = p->nodes[i].sl, k = 0; int neg = 0; unsigned long long v = 0;
++			while (k < sl && (s[k] == ' ' || s[k] == '\n' || s[k] == '\t' || s[k] == '\r')) k++;
++			if (k < sl && (s[k] == '-' || s[k] == '+')) { neg = s[k] == '-'; k++; }
++			if (k >= sl || s[k] < '0' || s[k] > '9') { p->err = 1; return -1; }
++			while (k < sl && s[k] >= '0' && s[k] <= '9') { if (v > 0x0cccccccccccccccull) { p->err = 1; return -1; } v = v * 10 + (unsigned)(s[k++] - '0'); }
++			while (k < sl && (s[k] == ' ' || s[k] == '\n' || s[k] == '\t' || s[k] == '\r')) k++;
++			if (k != sl || v > 0x7fffffffffffffffull) { p->err = 1; return -1; }
++			p->nodes[i].iv = neg ? -(long long)v : (long long)v;
++		}
++		return i;
++	}
++	if (cs_streq(t, "array") || cs_streq(t, "dict")) {
++		int dict = t[0] == 'd', i = px_new(p, dict ? PX_DICT : PX_ARRAY), last = -1;
++		if (i < 0 || empty) return i;
++		for (;;) {
++			px_ws(p);
++			if (p->err) return -1;
++			if (px_at(p, "</")) { char c2[16]; int c, e; if (px_tag(p, c2, sizeof(c2), &c, &e) < 0 || !cs_streq(c2, t)) { p->err = 1; return -1; } return i; }
++			int k = -1;
++			if (dict) {
++				char kt[16]; int c, e;
++				if (px_tag(p, kt, sizeof(kt), &c, &e) < 0 || c || !cs_streq(kt, "key")) { p->err = 1; return -1; }
++				k = px_new(p, PX_STR);
++				if (k < 0 || (!e && px_text_then_close(p, "key", &p->nodes[k].s, &p->nodes[k].sl) < 0)) return -1;
++			}
++			int v = px_value(p, depth + 1);
++			if (v < 0) return -1;
++			if (dict) p->nodes[k].next = v;
++			int first = dict ? k : v;
++			if (last < 0) p->nodes[i].child = first; else p->nodes[last].next = first;
++			last = v;
++		}
++	}
++	p->err = 1;   // real, date, anything else
++	return -1;
++}
++static int px_value(struct px *p, int depth) {
++	char t[16]; int c, e;
++	if (px_tag(p, t, sizeof(t), &c, &e) < 0 || c) { p->err = 1; return -1; }
++	return px_value_tag(p, depth, t, e);
++}
++// XML text (entities decoded) into out (NULL: count only); < 0 on a malformed entity
++static long px_dec(const char *s, long sl, unsigned char *out) {
++	long n = 0;
++	for (long i = 0; i < sl; i++) {
++		unsigned long cp;
++		if (s[i] != '&') { if (out) out[n] = (unsigned char)s[i]; n++; continue; }
++		long j = i + 1; while (j < sl && s[j] != ';' && j - i < 12) j++;
++		if (j >= sl || s[j] != ';') return -1;
++		const char *e = s + i + 1; long el = j - i - 1;
++		if (el == 3 && e[0] == 'a' && e[1] == 'm' && e[2] == 'p') cp = '&';
++		else if (el == 2 && e[0] == 'l' && e[1] == 't') cp = '<';
++		else if (el == 2 && e[0] == 'g' && e[1] == 't') cp = '>';
++		else if (el == 4 && e[0] == 'q' && e[1] == 'u' && e[2] == 'o' && e[3] == 't') cp = '"';
++		else if (el == 4 && e[0] == 'a' && e[1] == 'p' && e[2] == 'o' && e[3] == 's') cp = '\'';
++		else if (el >= 2 && e[0] == '#') {
++			int hex = e[1] == 'x' || e[1] == 'X'; long k = hex ? 2 : 1; cp = 0;
++			if (k >= el) return -1;
++			for (; k < el; k++) {
++				char ch = e[k]; int dgt;
++				if (ch >= '0' && ch <= '9') dgt = ch - '0';
++				else if (hex && ch >= 'a' && ch <= 'f') dgt = ch - 'a' + 10;
++				else if (hex && ch >= 'A' && ch <= 'F') dgt = ch - 'A' + 10;
++				else return -1;
++				cp = cp * (hex ? 16 : 10) + (unsigned long)dgt; if (cp > 0x10ffff) return -1;
++			}
++		} else return -1;
++		unsigned char u[4]; int ul;
++		if (cp < 0x80) { u[0] = (unsigned char)cp; ul = 1; }
++		else if (cp < 0x800) { u[0] = 0xc0 | (cp >> 6); u[1] = 0x80 | (cp & 0x3f); ul = 2; }
++		else if (cp < 0x10000) { u[0] = 0xe0 | (cp >> 12); u[1] = 0x80 | ((cp >> 6) & 0x3f); u[2] = 0x80 | (cp & 0x3f); ul = 3; }
++		else { u[0] = 0xf0 | (cp >> 18); u[1] = 0x80 | ((cp >> 12) & 0x3f); u[2] = 0x80 | ((cp >> 6) & 0x3f); u[3] = 0x80 | (cp & 0x3f); ul = 4; }
++		for (int k = 0; k < ul; k++) { if (out) out[n] = u[k]; n++; }
++		i = j;
++	}
++	return n;
++}
++static long px_b64(const char *s, long sl, unsigned char *out) {
++	long n = 0; unsigned acc = 0; int bits = 0;
++	for (long i = 0; i < sl; i++) {
++		char c = s[i]; int v;
++		if (c >= 'A' && c <= 'Z') v = c - 'A'; else if (c >= 'a' && c <= 'z') v = c - 'a' + 26; else if (c >= '0' && c <= '9') v = c - '0' + 52;
++		else if (c == '+') v = 62; else if (c == '/') v = 63; else if (c == '=' || c == ' ' || c == '\n' || c == '\r' || c == '\t') continue; else return -1;
++		acc = (acc << 6) | (unsigned)v; bits += 6;
++		if (bits >= 8) { bits -= 8; if (out) out[n] = (unsigned char)(acc >> bits); n++; }
++	}
++	return n;
++}
++static int px_int_len(long long v) { int n = 1; while (n < 8 && !(v >= -(1LL << (8 * n - 1)) && v < (1LL << (8 * n - 1)))) n++; return n; }
++static long der_ll(long n) { return n < 0x80 ? 1 : n < 0x100 ? 2 : n < 0x10000 ? 3 : n < 0x1000000 ? 4 : 5; }
++static unsigned char *der_hdr(unsigned char *o, unsigned char tag, long n) {
++	*o++ = tag;
++	long l = der_ll(n);
++	if (l == 1) { *o++ = (unsigned char)n; return o; }
++	*o++ = (unsigned char)(0x80 | (l - 1));
++	for (long k = l - 2; k >= 0; k--) *o++ = (unsigned char)(n >> (8 * k));
++	return o;
++}
++// key compare on decoded bytes: memcmp order, a prefix first
++static int px_keycmp(struct px *p, int a, int b) {
++	unsigned char x[512], y[512];
++	long xl = p->nodes[a].sl < 512 ? px_dec(p->nodes[a].s, p->nodes[a].sl, x) : -1;
++	long yl = p->nodes[b].sl < 512 ? px_dec(p->nodes[b].s, p->nodes[b].sl, y) : -1;
++	if (xl < 0 || yl < 0) { p->err = 1; return 0; }
++	for (long i = 0; i < xl && i < yl; i++) if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
++	return xl < yl ? -1 : xl > yl ? 1 : 0;
++}
++// sort every dict's (key, value) pairs; duplicate keys are refused
++static void px_sort(struct px *p, int i, int depth) {
++	if (p->err || depth > 24) { p->err = 1; return; }
++	struct px_node *n = &p->nodes[i];
++	if (n->type == PX_DICT) {
++		int sorted = -1;   // insertion sort of the key list (key->next is its value; value->next the next key)
++		for (int k = n->child; k >= 0;) {
++			int v = p->nodes[k].next, nk = p->nodes[v].next;
++			int *link = &sorted, prev_v = -1;
++			while (*link >= 0) {
++				int c = px_keycmp(p, k, *link);
++				if (c == 0) { p->err = 1; return; }
++				if (c < 0) break;
++				prev_v = p->nodes[*link].next; link = &p->nodes[prev_v].next;
++			}
++			p->nodes[v].next = *link; *link = k;
++			k = nk;
++		}
++		n->child = sorted;
++		for (int k = n->child; k >= 0; k = p->nodes[p->nodes[k].next].next) px_sort(p, p->nodes[k].next, depth + 1);
++	} else if (n->type == PX_ARRAY)
++		for (int k = n->child; k >= 0; k = p->nodes[k].next) px_sort(p, k, depth + 1);
++}
++static long px_size(struct px *p, int i);
++// content length of node i (without its own tag and length)
++static long px_content(struct px *p, int i) {
++	struct px_node *n = &p->nodes[i]; long c = 0;
++	switch (n->type) {
++	case PX_TRUE: case PX_FALSE: return 1;
++	case PX_INT: return px_int_len(n->iv);
++	case PX_STR: return px_dec(n->s, n->sl, 0);
++	case PX_DATA: return px_b64(n->s, n->sl, 0);
++	case PX_ARRAY: for (int k = n->child; k >= 0; k = p->nodes[k].next) { long s = px_size(p, k); if (s < 0) return -1; c += s; } return c;
++	case PX_DICT:
++		for (int k = n->child; k >= 0; k = p->nodes[p->nodes[k].next].next) {
++			long a = px_size(p, k), b = px_size(p, p->nodes[k].next); if (a < 0 || b < 0) return -1;
++			c += 1 + der_ll(a + b) + a + b;
++		}
++		return c;
++	}
++	return -1;
++}
++static long px_size(struct px *p, int i) { long c = px_content(p, i); return c < 0 ? -1 : 1 + der_ll(c) + c; }
++static unsigned char *px_write(struct px *p, int i, unsigned char *o) {
++	struct px_node *n = &p->nodes[i];
++	long c = px_content(p, i);
++	switch (n->type) {
++	case PX_TRUE: case PX_FALSE: o = der_hdr(o, 0x01, 1); *o++ = n->type == PX_TRUE ? 0xff : 0x00; return o;
++	case PX_INT: o = der_hdr(o, 0x02, c); for (long k = c - 1; k >= 0; k--) *o++ = (unsigned char)(n->iv >> (8 * k)); return o;
++	case PX_STR: o = der_hdr(o, 0x0c, c); return o + px_dec(n->s, n->sl, o);
++	case PX_DATA: o = der_hdr(o, 0x04, c); return o + px_b64(n->s, n->sl, o);
++	case PX_ARRAY: o = der_hdr(o, 0x30, c); for (int k = n->child; k >= 0; k = p->nodes[k].next) o = px_write(p, k, o); return o;
++	case PX_DICT:
++		o = der_hdr(o, 0xb0, c);
++		for (int k = n->child; k >= 0; k = p->nodes[p->nodes[k].next].next) {
++			int v = p->nodes[k].next;
++			o = der_hdr(o, 0x30, px_size(p, k) + px_size(p, v));
++			o = px_write(p, k, o); o = px_write(p, v, o);
++		}
++		return o;
++	}
++	return o;
++}
++// the DER entitlements blob (0xfade7172 header included) of an XML entitlements plist; its length, or < 0
++static long cs_der_from_xml(const unsigned char *xml, long xl, unsigned char **blob_out) {
++	*blob_out = 0;
++	if (xl <= 0 || xl > (1 << 20)) return -EINVAL;
++	long cap = xl / 4 + 16;
++	long nb = cap * (long)sizeof(struct px_node);
++	long nm = LINUX_SYSCALL6(__NR_mmap, 0, nb, 3 /*RW*/, 0x22 /*MAP_PRIVATE|MAP_ANONYMOUS*/, -1, 0);
++	if (nm < 0 && nm > -4096) return -ENOMEM;
++	struct px p = { (const char *)xml, xl, 0, (struct px_node *)nm, 0, (int)cap, 0 };
++	char t[16]; int c, e, root = -1;
++	if (px_tag(&p, t, sizeof(t), &c, &e) == 0 && !c && !e && cs_streq(t, "plist")) {
++		root = px_value(&p, 0);
++		char t2[16];
++		if (root >= 0 && (px_tag(&p, t2, sizeof(t2), &c, &e) < 0 || !c || !cs_streq(t2, "plist"))) p.err = 1;
++	} else p.err = 1;
++	long ret = -EINVAL;
++	if (!p.err && root >= 0 && p.nodes[root].type == PX_DICT) {
++		px_sort(&p, root, 0);
++		long d = p.err ? -1 : px_size(&p, root);
++		if (d > 0) {
++			long inner = 3 + d, total = 8 + 1 + der_ll(inner) + inner;
++			long bm = LINUX_SYSCALL6(__NR_mmap, 0, total, 3, 0x22, -1, 0);
++			if (bm < 0 && bm > -4096) ret = -ENOMEM;
++			else {
++				unsigned char *b = (unsigned char *)bm, *o = b + 8;
++				b[0] = 0xfa; b[1] = 0xde; b[2] = 0x71; b[3] = 0x72;
++				b[4] = (unsigned char)(total >> 24); b[5] = (unsigned char)(total >> 16); b[6] = (unsigned char)(total >> 8); b[7] = (unsigned char)total;
++				o = der_hdr(o, 0x70, inner); *o++ = 0x02; *o++ = 1; *o++ = 1;
++				o = px_write(&p, root, o);
++				if (o - b == total) { *blob_out = b; ret = total; }
++				else LINUX_SYSCALL(__NR_munmap, bm, total);
++			}
++		}
++	}
++	LINUX_SYSCALL(__NR_munmap, nm, nb);
++	return ret;
++}
++static void cs_der_free(unsigned char *b, long n) { if (b) LINUX_SYSCALL(__NR_munmap, (long)b, n); }
++
++// csops_copy_token for a blob in memory: a short buffer gets {0, htonl(length)} and ERANGE
++static int cs_copy_blob(void *useraddr, size_t usersize, const unsigned char *b, long n) {
++	if ((long)usersize < n) {
++		unsigned char hdr[8] = {0, 0, 0, 0, (unsigned char)(n >> 24), (unsigned char)(n >> 16), (unsigned char)(n >> 8), (unsigned char)n};
++		cs_copy(useraddr, hdr, 8); return -ERANGE;
++	}
++	cs_copy(useraddr, b, (unsigned long)n); return 0;
++}
++// DER blob from len bytes of XML at fd offset bo; < 0 if unreadable or not encodable
++static long cs_der_from_fd(int fd, long long bo, long len, unsigned char **b) {
++	*b = 0;
++	if (len <= 0 || len > (1 << 20)) return -EINVAL;
++	long m = LINUX_SYSCALL6(__NR_mmap, 0, len, 3, 0x22, -1, 0);
++	if (m < 0 && m > -4096) return -ENOMEM;
++	long r = sys_pread(fd, (void *)m, (int)len, bo) == len ? cs_der_from_xml((const unsigned char *)m, len, b) : -EIO;
++	LINUX_SYSCALL(__NR_munmap, m, len);
++	return r;
++}
++// lab 3 0239 diagnostic: the first 16 entitlement requests of each process, with the source that answered
++static void cs_ent_note(int pid, unsigned int ops, const char *src, long bytes, int ret) {
++	static int n;
++	if (n >= 16) return;
++	n++;
++	__simple_printf("darling: csops-ent n=%d pid=%d ops=%u src=%s bytes=%ld ret=%d\n", n, pid, ops, src, bytes, ret);
++}
++
+ // TODO: actually implement this
+ // this is just a dummy implementation for now that returns no actual data for any operation
+ long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+@@ -407,34 +721,71 @@ long sys_csops(int pid, unsigned int ops, void* useraddr, size_t usersize) {
+ 			int fd; long long bo; uint32_t bl;
+ 			int der = ops != CS_OPS_ENTITLEMENTS_BLOB;
+ 			if (usersize < 8) { ret = -ERANGE; break; }
+-			// the simulator entitlements section first (what a simulator process is entitled to), as an XML blob
++			// the simulator entitlements section (what a simulator process is entitled to): XML as is, DER encoded (lab 3 0239)
+ 			if (cs_open_slot(pid, CS_SLOT_SIM_ENTITLEMENTS, 0, &fd, &bo, &bl) == 0) {
+-				if (der) { sys_close(fd); ret = -EINVAL; break; }   // no DER form of the section: callers use the XML blob
++				if (der) {
++					unsigned char *b; long n = cs_der_from_fd(fd, bo, bl, &b);
++					sys_close(fd);
++					ret = n > 0 ? cs_copy_blob(useraddr, usersize, b, n) : -EINVAL;   // not encodable: the old EINVAL
++					cs_der_free(b, n);
++					cs_ent_note(pid, ops, "section-der", n, ret);
++					break;
++				}
+ 				uint32_t total = bl + 8;
+ 				unsigned char hdr[8] = {0xfa, 0xde, 0x71, 0x71, (unsigned char)(total >> 24), (unsigned char)(total >> 16), (unsigned char)(total >> 8), (unsigned char)total};
+ 				if (usersize < total) { hdr[0] = hdr[1] = hdr[2] = hdr[3] = 0; cs_copy(useraddr, hdr, 8); ret = -ERANGE; }
+ 				else { cs_copy(useraddr, hdr, 8); if (sys_pread(fd, (char *)useraddr + 8, (int)bl, bo) != (long)bl) ret = -EIO; }
+ 				sys_close(fd);
++				cs_ent_note(pid, ops, "section-xml", bl, ret);
++				break;
++			}
++			// lab 3 0239: after the section, a DER request is answered from the signature's own DER slot (an ad-hoc signature's empty
++			// entitlements must not hide the section, as on the simulator)
++			if (der && cs_open_slot(pid, 7, 0xfade7172, &fd, &bo, &bl) == 0) {
++				if (usersize < bl) {
++					unsigned char hdr[8] = {0, 0, 0, 0, (unsigned char)(bl >> 24), (unsigned char)(bl >> 16), (unsigned char)(bl >> 8), (unsigned char)bl};
++					cs_copy(useraddr, hdr, 8); ret = -ERANGE;
++				} else if (sys_pread(fd, useraddr, (int)bl, bo) != (long)bl) ret = -EIO;
++				sys_close(fd);
++				cs_ent_note(pid, ops, "slot7", bl, ret);
++				break;
++			}
++			// the signature's XML slot: as is, or DER encoded for a DER request (a signature without a DER slot, lab 3 0239)
++			if (cs_open_slot(pid, 5, 0xfade7171, &fd, &bo, &bl) == 0) {
++				if (der) {
++					unsigned char *b; long n = bl > 8 ? cs_der_from_fd(fd, bo + 8, bl - 8, &b) : -EINVAL;
++					sys_close(fd);
++					if (n > 0) { ret = cs_copy_blob(useraddr, usersize, b, n); cs_der_free(b, n); }
++					else memset(useraddr, 0, 8);
++					cs_ent_note(pid, ops, "slot5-der", n, ret);
++					break;
++				}
++				if (usersize < bl) {
++					unsigned char hdr[8] = {0, 0, 0, 0, (unsigned char)(bl >> 24), (unsigned char)(bl >> 16), (unsigned char)(bl >> 8), (unsigned char)bl};
++					cs_copy(useraddr, hdr, 8); ret = -ERANGE;
++				} else if (sys_pread(fd, useraddr, (int)bl, bo) != (long)bl) ret = -EIO;
++				sys_close(fd);
++				cs_ent_note(pid, ops, "slot5", bl, ret);
+ 				break;
+ 			}
+-			if (cs_open_slot(pid, der ? 7 : 5, der ? 0xfade7172 : 0xfade7171, &fd, &bo, &bl) < 0) {
+-				// lab 3 0208: an app/appex that carries no entitlements gets the simulator's generated default set (XML only)
++			// lab 3 0208: an app/appex that carries no entitlements gets the simulator's generated default set (XML; DER encoded by 0239)
++			{
+ 				char dflt[1024];
+-				long dl = der ? -EINVAL : cs_default_entitlements(pid, dflt, sizeof(dflt));
+-				if (dl > 0) {
++				long dl = cs_default_entitlements(pid, dflt, sizeof(dflt));
++				if (dl > 0 && der) {
++					unsigned char *b; long n = cs_der_from_xml((const unsigned char *)dflt, dl, &b);
++					if (n > 0) { ret = cs_copy_blob(useraddr, usersize, b, n); cs_der_free(b, n); cs_ent_note(pid, ops, "default-der", n, ret); break; }
++				} else if (dl > 0) {
+ 					uint32_t total = (uint32_t)dl + 8;
+ 					unsigned char hdr[8] = {0xfa, 0xde, 0x71, 0x71, (unsigned char)(total >> 24), (unsigned char)(total >> 16), (unsigned char)(total >> 8), (unsigned char)total};
+ 					if (usersize < total) { hdr[0] = hdr[1] = hdr[2] = hdr[3] = 0; cs_copy(useraddr, hdr, 8); ret = -ERANGE; }
+ 					else { cs_copy(useraddr, hdr, 8); cs_copy((char *)useraddr + 8, dflt, (unsigned long)dl); }
++					cs_ent_note(pid, ops, "default-xml", dl, ret);
+ 					break;
+ 				}
+-				memset(useraddr, 0, 8); break;
++				memset(useraddr, 0, 8);
++				cs_ent_note(pid, ops, "none", 0, 0);
+ 			}
+-			if (usersize < bl) {
+-				unsigned char hdr[8] = {0, 0, 0, 0, (unsigned char)(bl >> 24), (unsigned char)(bl >> 16), (unsigned char)(bl >> 8), (unsigned char)bl};
+-				cs_copy(useraddr, hdr, 8); ret = -ERANGE;
+-			} else if (sys_pread(fd, useraddr, (int)bl, bo) != (long)bl) ret = -EIO;
+-			sys_close(fd);
+ 		} break;
+ 
+ 		case 5 /*CS_OPS_CDHASH*/: {

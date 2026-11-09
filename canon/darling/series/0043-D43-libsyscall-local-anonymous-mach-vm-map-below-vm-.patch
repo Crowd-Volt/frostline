@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 19:40:05 +0000
-Subject: [PATCH 043/110] D43: libsyscall local anonymous mach vm map below vm
- prot all
+Subject: [PATCH] D43: libsyscall local anonymous mach vm map below vm prot all
 
 What: mach_vm_map() of the own task with no memory object and max protection below VM_PROT_ALL is mapped locally (as for VM_PROT_ALL); VM_FLAGS_PERMANENT/RANDOM_ADDR accepted; logs darling: vm-map-local (32/process).
 

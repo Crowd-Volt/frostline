@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 06:46:11 +0000
-Subject: [PATCH 091/110] D94: proc info host procfs opens
+Subject: [PATCH] D94: proc info host procfs opens
 
 What: PROC_PIDTBSDINFO (/proc/stat), PROC_PIDREGIONPATHINFO/REGIONPATH (/proc/<pid>/smaps) and PROC_PIDLISTTHREADS (/proc/<pid>/task) open the host path (D87 covered read_string only).
 

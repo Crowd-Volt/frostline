@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 15:00:28 +0000
-Subject: [PATCH 040/110] D40: close removes knotes before fd release
+Subject: [PATCH] D40: close removes knotes before fd release
 
 What: close(): kqueue_closed_fd(fd) runs before the Linux close, while the number still belongs to this descriptor (errno preserved as before); it no longer runs after the close.
 

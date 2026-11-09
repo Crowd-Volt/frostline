@@ -88,6 +88,12 @@ error names what went wrong and the command to run next.
   set `FROSTLINE_OCR_HOME` to an unpacked package root or put `tesseract` on PATH; `FROSTLINE_OCR_FETCH=0` turns the
   fetch off. Without it, label taps still work and OCR answers `unsupported`.
 - Apps must be iOS simulator builds for arm64. macOS `tar` adds `._*` files; Frostline ignores them.
+- Your app talks to a local HTTPS server with its own certificate authority? `frostline trust add-root ca.pem` adds it
+  to the device's trust store for every later launch (`frostline trust list`, `frostline trust remove-root SHA256`).
+  Only add roots you made for testing.
+- System services (LaunchServices, pasteboard, location, notifications) are off by default: they add seconds to a
+  launch and most apps don't need them. An app that ships a File Provider extension gets them automatically, because
+  it cannot start without them. Any other app: `frostline up MyApp --variant services`. `noservices` turns them off.
 - XCTest: copy Xcode 26.6 from your Mac (`Xcode.app` itself, or just its `iPhoneSimulator.platform`), run
   `frostline setup --derive --xctest-platform DIR`, then `frostline test path/to/test-products --junit out.xml`.
   Both run as the `frostline` user, so put DIR and the test products where it can read them, for example `/var/tmp`

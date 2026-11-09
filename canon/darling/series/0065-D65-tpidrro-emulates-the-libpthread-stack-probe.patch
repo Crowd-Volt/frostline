@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 04:55:53 +0000
-Subject: [PATCH 065/110] D65: tpidrro emulates the libpthread stack probe
+Subject: [PATCH] D65: tpidrro emulates the libpthread stack probe
 
 What: the TPIDRRO emulation's fourth site: libsystem_pthread __chkstk_darwin (+0xed28) in the prefix, hash- and UUID-pinned, with prefix-root pin lookup and own-thread TSD validation.
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 06:59:07 +0000
-Subject: [PATCH 033/110] D33: darlingserver lost microthread wakeup
+Subject: [PATCH] D33: darlingserver lost microthread wakeup
 
 What: duct-tape thread_block_parameter() opens a wait window (dserver_thread_wait_window_enter) under the XNU thread lock once TH_WAIT is seen; Thread::resume() on a not-yet-suspended thread inside its window marks it woken, and Thread::suspend() closes the window under _rwlock and returns at once if it was woken; impersonating kernel microthreads publish their wake routing at the same point and retire it if the suspension was skipped.
 

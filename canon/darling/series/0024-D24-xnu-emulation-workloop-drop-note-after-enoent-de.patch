@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 024/110] D24: xnu emulation workloop drop note after enoent
- delete
+Subject: [PATCH] D24: xnu emulation workloop drop note after enoent delete
 
 What: When the backend refuses EV_DELETE of a workloop native registration with ENOENT (and no pending cancel explains it), retry a plain EV_DELETE (keeping EV_UDATA_SPECIFIC) and then clear the shim's note record either way; a dropped record that had a pending event or was a Mach-port note notifies the workloop as superseded. Returns 0 if the plain delete removed a knote, else ENOENT.
 

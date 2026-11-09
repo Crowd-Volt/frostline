@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 013/110] D13: darlingserver reap memory entry records
+Subject: [PATCH] D13: darlingserver reap memory entry records
 
 What: Memory-entry records are swept for liveness against one /proc/<pid>/maps read per task (new hook task_iterate_shared_regions, appended to dtape_hooks_t), so an entry whose mappings are all gone releases its memfd.
 

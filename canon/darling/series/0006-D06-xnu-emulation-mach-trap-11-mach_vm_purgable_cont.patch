@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:53 +0000
-Subject: [PATCH 006/110] D06: xnu emulation mach trap 11
- mach_vm_purgable_control
+Subject: [PATCH] D06: xnu emulation mach trap 11 mach_vm_purgable_control
 
 What: Mach trap 11 _kernelrpc_mach_vm_purgable_control_trap: SET_STATE validated and accepted, GET_STATE answers NONVOLATILE, PURGE_ALL succeeds, others KERN_INVALID_ARGUMENT; foreign task MACH_SEND_INVALID_DEST.
 

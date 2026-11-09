@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 9 Nov 2026 14:13:25 +0000
+Subject: [PATCH] D114: vm map lp64 is mach vm map
+
+What: On LP64, vm_map forwards to mach_vm_map, so anonymous maps of the caller's own task take the local path; named memory entries still reach darlingserver through mach_vm_map's MIG fallback.
+
+Why: Every Flutter app aborted at start: darlingserver's MIG vm_map refuses anonymous self-task maps that mach_vm_map serves locally.
+
+Evidence: lab 3 v39: Dart VM AllocateAligned uses vm_map; darlingserver refused the anonymous map (timeline.cc:1713 Out of memory) in LocalSend, Habo, Open Food Facts; with 0237 ready and alive 9/9, 0 faults
+Origin: lab 3 v39 0237
+Canon3-Id: D114
+Applied: applied with git apply
+---
+ src/external/xnu/libsyscall/mach/mach_vm.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/src/external/xnu/libsyscall/mach/mach_vm.c b/src/external/xnu/libsyscall/mach/mach_vm.c
+index 83321bb..dc048f2 100644
+--- a/src/external/xnu/libsyscall/mach/mach_vm.c
++++ b/src/external/xnu/libsyscall/mach/mach_vm.c
+@@ -343,6 +343,24 @@ vm_map(
+ {
+ 	kern_return_t rv;
+ 
++#if defined(DARLING) && defined(__LP64__)
++	/* lab 3 0237: on LP64, vm_map is mach_vm_map. vm_address_t, vm_size_t and vm_offset_t are the 64-bit
++	 * mach_vm_* types, and XNU's vm_map_external hands the same arguments to mach_vm_map_external. Darling's
++	 * MIG vm_map goes to darlingserver, which maps only named memory entries and refuses every anonymous
++	 * map, while mach_vm_map takes the caller's own anonymous maps locally (the trap, Darling D36/D43).
++	 * So anonymous vm_map calls failed: Dart's VirtualMemory::AllocateAligned on iOS/macOS
++	 * (vm_map(mach_task_self(), &addr, size, align - 1, VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0, FALSE,
++	 * RW, VM_PROT_ALL, VM_INHERIT_COPY)) returned NULL, and every Flutter app aborted in
++	 * timeline.cc "Out of memory." before its first frame. mach_vm_map also does the syscall logging. */
++	{
++		mach_vm_address_t mach_addr = (mach_vm_address_t)*address;
++		rv = mach_vm_map(target, &mach_addr, size, mask, flags, object,
++		    offset, copy, cur_protection, max_protection, inheritance);
++		*address = (vm_address_t)mach_addr;
++		return rv;
++	}
++#endif
++
+ 	rv = _kernelrpc_vm_map(target, address, size, mask, flags, object,
+ 	    offset, copy, cur_protection, max_protection, inheritance);
+ 

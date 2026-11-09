@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 14:53:41 +0000
-Subject: [PATCH 039/110] D39: darlingserver doctor hooks
+Subject: [PATCH] D39: darlingserver doctor hooks
 
 What: duct-tape mach_msg_overwrite_trap: send get/copyin/send and receive-copyin failures go to darlingserver's stderr as 'darlingserver: mach-msg-error stage= mr= msgh_id= port= pid= n= mono_us=', once per (stage, result, msgh_id) at the 1st, 2nd, 4th, ... occurrence. The server loop waits at most 1 s in epoll and, when <prefix>/private/var/run/frostline-dserver-snapshot.req exists, removes it and prints 'darlingserver: snapshot-thread ...' for every microthread (tid, nstid, pid, suspended, running, dead, active/pending call, interrupts), at most 8 snapshots.
 

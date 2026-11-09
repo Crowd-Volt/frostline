@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 017/110] D17: darlingserver reap dead threads
+Subject: [PATCH] D17: darlingserver reap dead threads
 
 What: task_threads snapshots the thread list with os_ref_retain_try and, with no duct-tape lock held, checks each thread against /proc/<pid>/task (tid plus the start time recorded at registration) and the server's death state; threads gone from Linux and dead to the server leave the list (XNU thread_terminate). task_threads_internal and task_findtid use the same retain-try rule.
 

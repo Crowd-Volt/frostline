@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 016/110] D16: darlingserver kqchan wake routing
+Subject: [PATCH] D16: darlingserver kqchan wake routing
 
 What: Route a wakeup for an impersonated client thread to the suspended kernel microthread that waits for it.
 

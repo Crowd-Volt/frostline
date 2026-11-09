@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 03:49:38 +0000
-Subject: [PATCH 031/110] D31: xnu libsyscall vm remap overwrite alias
+Subject: [PATCH] D31: xnu libsyscall vm remap overwrite alias
 
 What: mach_vm_remap()/vm_remap() first try __darling_vm_remap_alias(): a copy=FALSE VM_FLAGS_OVERWRITE remap within the own task (4 KiB aligned, non-overlapping) backs the source with a memfd and maps the same memfd at the requested address, so both ranges alias as on XNU; later growths reuse and extend the memfd. Everything else goes to darlingserver unchanged. Logs "darling: vm-remap #N ..." (64 lines per process).
 

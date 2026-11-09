@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 025/110] D25: libkqueue copyout no abort
+Subject: [PATCH] D25: libkqueue copyout no abort
 
 What: libkqueue machport copyout/modify retry send/recv on EINTR; linux_kevent_copyout stops a batch before the next Mach-port copyout when the per-thread receive arena metadata is full (events stay queued, epoll is level-triggered); any other copyout failure logs one line "libkqueue: knote_copyout failed filter=F ident=I errno=E (event dropped)" (first 32 per process) and drops that event instead of abort(). Includes lab 2 kqfix2 (signalfd_reset reporting in signal.c).
 

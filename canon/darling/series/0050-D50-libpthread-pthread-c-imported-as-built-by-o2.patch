@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 01:37:53 +0000
-Subject: [PATCH 050/110] D50: libpthread pthread c imported as built by o2
+Subject: [PATCH] D50: libpthread pthread c imported as built by o2
 
 What: libpthread src/pthread.c enters the canon tree unchanged (darling-wq-h84 source, as o2 built it), so the core builder can rebuild libsystem_pthread.
 

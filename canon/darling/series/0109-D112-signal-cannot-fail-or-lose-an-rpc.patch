@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Mon, 9 Nov 2026 03:49:23 +0000
-Subject: [PATCH 109/110] D112: signal cannot fail or lose an rpc
+Subject: [PATCH] D112: signal cannot fail or lose an rpc
 
 What: An S2C signal can no longer fail or lose an RPC: a reply that reaches the client's interrupt wait while interrupt_enter waits behind the call is kept (pushed back and promoted), not dropped; the drop path logs lab3-0228 pushed-reply-dropped.
 

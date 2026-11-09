@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 21:52:00 +0000
-Subject: [PATCH 060/110] D60: rpc atomic sections save the raw linux signal
- mask
+Subject: [PATCH] D60: rpc atomic sections save the raw linux signal mask
 
 What: dserver_rpc_hooks_atomic_begin/end save and restore the raw Linux mask with rt_sigprocmask (blocked set unchanged) instead of the emulated 32-bit BSD sigset.
 

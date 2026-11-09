@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 026/110] D26: darlingserver procmap query 0121 rebased on d14
+Subject: [PATCH] D26: darlingserver procmap query 0121 rebased on d14
 
 What: process.cpp includes <cerrno> and <cstdio> itself (errno, snprintf in the PROCMAP_QUERY helper). The PROCMAP_QUERY lookups for memoryRegionInfo and getNextRegion, and their fallback to the /proc/<pid>/maps text reader, are D14's and unchanged.
 

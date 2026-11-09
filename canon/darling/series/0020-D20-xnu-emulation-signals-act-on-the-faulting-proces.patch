@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Wed, 4 Nov 2026 21:21:54 +0000
-Subject: [PATCH 020/110] D20: xnu emulation signals act on the faulting
- process only
+Subject: [PATCH] D20: xnu emulation signals act on the faulting process only
 
 What: Darling's signal and exception paths act on the faulting process only, as XNU does: the emulated default action re-raises to the current thread (tgkill) instead of kill(0, sig); abort_with_payload sends SIGABRT to the current thread (tgkill) instead of kill(0); the emulated SIGSTOP/SIGTSTP and the traced-start SIGTRAP go to this process (kill(getpid())). No kill(0, ...) or killpg remains in the emulation.
 

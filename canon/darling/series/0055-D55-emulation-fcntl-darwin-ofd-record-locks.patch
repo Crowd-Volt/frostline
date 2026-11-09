@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 08:05:16 +0000
-Subject: [PATCH 055/110] D55: emulation fcntl darwin ofd record locks
+Subject: [PATCH] D55: emulation fcntl darwin ofd record locks
 
 What: fcntl translates the Darwin OFD record-lock commands (F_OFD_SETLK/SETLKW/GETLK and the timeout forms) to Linux OFD locks (36/37/38).
 

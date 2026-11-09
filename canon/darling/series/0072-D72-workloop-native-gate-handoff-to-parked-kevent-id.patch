@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 15:25:16 +0000
-Subject: [PATCH 072/110] D72: workloop native gate handoff to parked kevent id
- callers
+Subject: [PATCH] D72: workloop native gate handoff to parked kevent id callers
 
 What: kevent_id callers that block on a record's native_gate count themselves in gate_waiters first; wl_native_pump does not take the gate (50 us naps) while the count is positive, at both of its gate sites.
 

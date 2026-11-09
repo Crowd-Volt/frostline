@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 01:28:50 +0000
-Subject: [PATCH 080/110] D80: csops simulator default entitlements for apps
- that carry none
+Subject: [PATCH] D80: csops simulator default entitlements for apps that carry
+ none
 
 What: CS_OPS_ENTITLEMENTS_BLOB: when the target is the main executable of an .app/.appex and carries no entitlements, serve the set Xcode simulator signing would generate from its own Info.plist (application-identifier, keychain-access-groups); anything that carries entitlements gets exactly them.
 

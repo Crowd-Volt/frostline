@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sat, 7 Nov 2026 04:55:53 +0000
-Subject: [PATCH 067/110] D67: mldr tpidrro binds sites inside the mapped
- shared cache
+Subject: [PATCH] D67: mldr tpidrro binds sites inside the mapped shared cache
 
 What: tpidrro_set_shared_cache() admits DYLD_SHARED_CACHE_DIR (private region, one owner-only directory, owned read-only cache files on one device); an authenticated pin whose file is not mapped is looked up by install name in the mapped cache image table (same UUID, file type, __TEXT at the image address, pinned words) and bound; a cached site is checked by file identity and file offset.
 

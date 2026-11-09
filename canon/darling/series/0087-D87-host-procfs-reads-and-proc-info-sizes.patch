@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 04:56:40 +0000
-Subject: [PATCH 087/110] D87: host procfs reads and proc info sizes
+Subject: [PATCH] D87: host procfs reads and proc info sizes
 
 What: read_string() reads /proc and /sys through the host namespace with raw openat; PROC_PIDT_SHORTBSDINFO and PROC_PIDTHREADINFO return sizeof their struct.
 

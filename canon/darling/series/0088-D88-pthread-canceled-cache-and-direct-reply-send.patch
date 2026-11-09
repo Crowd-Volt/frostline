@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Sun, 8 Nov 2026 06:45:30 +0000
-Subject: [PATCH 088/110] D88: pthread canceled cache and direct reply send
+Subject: [PATCH] D88: pthread canceled cache and direct reply send
 
 What: the client stores darlingserver ENOSYS for pthread_canceled (one atomic flag per process) and answers later cancellation checks itself; MessageQueue::sendOrPush sends a reply from the calling thread (sendmsg MSG_DONTWAIT) when nothing is queued, else queues as before.
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 01:37:53 +0000
-Subject: [PATCH 051/110] D51: cooperative workqueue threads swift concurrency
+Subject: [PATCH] D51: cooperative workqueue threads swift concurrency
 
 What: workq_kernreturn REQTHREADS2 workers carry WQ_FLAG_THREAD_COOPERATIVE and libpthread maps it to _PTHREAD_PRIORITY_COOPERATIVE_FLAG, so libdispatch drains the cooperative root queues (Swift concurrency global executor).
 

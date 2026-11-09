@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 16:56:14 +0000
-Subject: [PATCH 058/110] D58: copy false anywhere remaps in the own task are
- aliased
+Subject: [PATCH] D58: copy false anywhere remaps in the own task are aliased
 
 What: mach_vm_remap with copy=FALSE and VM_FLAGS_ANYWHERE inside the own task reserves an address and aliases both views on one memfd (source keeps its protection; only resident pages are copied, mincore), as D31 already did for fixed OVERWRITE remaps.
 

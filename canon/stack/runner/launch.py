@@ -35,6 +35,7 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'ntdiag',   # lab 2 C51 DIAGNOSTIC
                       'nouikitmark', 'ukmarkonly',   # lab 2 C56 (ukmarkonly DIAGNOSTIC)
                       'nolsretry',   # lab 2 C57
+                      'nolsappstore', 'nopwpasted',   # lab 2 C58
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
@@ -43,7 +44,7 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
                       'commitprobe', 'noophold0', 'daemoncache', 'nodaemoncache'})
-SERVICE_TOKENS = frozenset({'services', 'noservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'})
+SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'})
 
 
 def check_variant(variant, recipe_path=None):
@@ -169,7 +170,15 @@ def main():
     # lab 2 C40: the same condition gates the default notifyd (below)
     # canon4.12 r18: the default only where the runtime base layer will be present (same condition as the base-layer flags below)
     base_layer_default = 'runtime_base' in recipe and 'nortbase' not in tokens and ('rtbase' in tokens or bool(args.app_directory))
-    services_on = bool(not args.xct and 'noservices' not in tokens and ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens))
+    # canon4.18: services per app, derived from the bundle (app_services_need): on for an app with a File Provider extension
+    services_auto = None
+    if (not args.xct and args.app_directory and base_layer_default and not SERVICES_DEFAULT
+            and not {'services', 'noservices', 'noautoservices'} & tokens):
+        services_auto = app_services_need(args.app_directory)
+    services_on = bool(not args.xct and 'noservices' not in tokens and ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens
+                                                                        or services_auto))
+    if services_auto:
+        print('canon4.18 launch: services on for this app (%s; noservices = off)' % services_auto, flush=True)
     if services_on:   # lab 2 C29: every app launch route
         if 'nolsd' not in tokens:
             tokens |= {'lsd', 'extkit'}
@@ -219,7 +228,7 @@ def main():
     # starts only on the first share-sheet lookup. An explicit `noservices` or `noshare` keeps it off.
     if not services_on and not args.xct and base_layer_default and not {'noservices', 'noshare'} & tokens:
         tokens |= {'sharingd', 'sharesheet'}
-    tokens -= {'services', 'noservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'}
+    tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'}
     if 'demand' in tokens and 'nodemand' not in tokens:   # canon4.12 r12: early children (P135) hold the lookups that demand-start a job
         tokens |= {'noearly'}
     if sb941:
@@ -426,6 +435,9 @@ def main():
         # ~3 s in that synchronous query). Both managers at arming: helper wait -0.7..-1.8 s, first UI -1.2..-2.1 s on all 4 apps
         # (t17 timing queue, medians of 5). lsd itself stays on demand (lsd@0 too gave no further gain). nopwcm = off.
         pw += [t + '@0' for t in ('containermanagerd', 'containermanagerd_system')] if 'com.apple.lsd' in jobs and 'nopwcm' not in tokens else []
+        # lab 2 C58: pasted at arming (nopwpasted = off): its demand start (~0.7 s, lab 2 t19) was inside the first paste, which ran at
+        # 1.5-2.0 s of CompatProbe's 2 s uikit.pasteboard budget under load
+        pw += ['pasted@0'] if 'com.apple.pasteboard.pasted' in jobs and 'nopwpasted' not in tokens else []
         flags += ['--launchd-job-prewarm', ','.join(pw)] if pw else []
     # lab 2 L2-LS-0019/0020: lsd scans the generation view (real bundle directories) and every process shares one stable simulator
     # root per generation; jobroot = the turn 3 genuine-RuntimeRoot jobs instead (A/B; clients refuse that store's stamp).
@@ -435,6 +447,7 @@ def main():
     # lab 2 C29: the installer half of LaunchServices registration runs on every launch route that hosts lsd (run.py registers the
     # bundle the launch receipt names, which every route has)
     flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015
+    flags += ['--no-lsd-app-store'] if 'lsd' in tokens and 'nolsappstore' in tokens else []   # lab 2 C58: re-register on every launch
     flags += ['--lsd-register-no-retry'] if 'lsd' in tokens and 'nolsretry' in tokens else []   # lab 2 C57: nolsretry = launch unregistered after the bound (old behaviour)
     # lab 2 C36 + C40: darlingserver's zero-copy out-of-line transport, DEFAULT-ON (lab 2 turn 10: lab 3's XCTest bundles 0 flips,
     # chains/apps/30-min soak clean); nodszc = off, dszc = accepted (no-op)
@@ -608,6 +621,28 @@ def machine_state():
     if not m.is_file():
         raise SystemExit('no %s: run `frostline setup` first (it fetches the runtime and derives the inputs)' % m)
     return json.loads(m.read_text())
+
+
+APP_SERVICES_EXTENSION_POINTS = {   # canon4.18: extension points the app itself resolves through LaunchServices at run time
+    'com.apple.fileprovider-nonui': 'File Provider extension',
+}
+
+
+def app_services_need(app_directory):
+    """canon4.18: why this app needs the hosted services, from its bundle (None = it does not): an embedded app extension whose
+    point the app resolves through LaunchServices itself (APP_SERVICES_EXTENSION_POINTS). Unreadable plists count as no need."""
+    import plistlib
+    apps = sorted((Path(app_directory) / 'expanded').glob('*.app'))
+    if not apps:
+        return None
+    for ex in sorted(apps[0].glob('PlugIns/*.appex')):
+        try:
+            point = (plistlib.loads((ex / 'Info.plist').read_bytes()).get('NSExtension') or {}).get('NSExtensionPointIdentifier')
+        except Exception:
+            continue
+        if point in APP_SERVICES_EXTENSION_POINTS:
+            return '%s %s' % (APP_SERVICES_EXTENSION_POINTS[point], ex.name)
+    return None
 
 
 def app_links_webkit(app_directory):

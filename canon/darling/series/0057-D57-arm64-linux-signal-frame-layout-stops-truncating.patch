@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Fri, 6 Nov 2026 16:56:14 +0000
-Subject: [PATCH 057/110] D57: arm64 linux signal frame layout stops truncating
- x16
+Subject: [PATCH] D57: arm64 linux signal frame layout stops truncating x16
 
 What: arm64-only struct linux_a64_ucontext / linux_a64_sigcontext with the Linux kernel layout (uc_sigmask 40, uc_mcontext 176, regs 8, pstate 272, __reserved 288; static asserts), used by sigexc.c state_to_kernel/state_from_kernel (incl. the FPSIMD __reserved scan) and sigaction.c ucontext_linux_to_bsd/mcontext_bsd_to_linux (cpsr into the low 32 bits of pstate).
 

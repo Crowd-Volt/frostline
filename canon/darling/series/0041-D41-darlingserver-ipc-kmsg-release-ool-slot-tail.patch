@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: frostline-canon3 <canon3@frostline.invalid>
 Date: Thu, 5 Nov 2026 17:00:48 +0000
-Subject: [PATCH 041/110] D41: darlingserver ipc kmsg release ool slot tail
+Subject: [PATCH] D41: darlingserver ipc kmsg release ool slot tail
 
 What: duct-tape ipc_kmsg: an out-of-line descriptor consumes round_page(length) (16 KiB XNU pages) of ipc_kernel_copy_map and zero-fills the balance, but vm_map_copyin(src_destroy) removed only the host-page (4 KiB) rounded part; the zero-filled tail of each slot is now deallocated.
 
