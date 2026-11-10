@@ -2244,6 +2244,20 @@ static int vs_hid_route(double x,double y,int key_only,uint32_t app_context,stru
 #endif
 #endif
 static int registry_adopted;
+/* lab 2 C80: the bootstrap registry's receive right gets launchd's large queue limit (MACH_PORT_QLIMIT_LARGE), as the
+ * diagnosticd stub's ports already do. With the default limit (5) every client's lookup blocks in its send while the registry
+ * thread is busy, and a busy process sends many: SafariViewService looks up com.apple.accessibility.AXBackBoardServer for
+ * every keyboard key image (n=1000 in one sheet). MEASURED lab 2 t31 (2 or 4 devices, so a few CPUs per device): the
+ * service's main thread stayed in bootstrap_look_up's mach_msg for good (AXBackBoardServer, hid.services) with its keys
+ * queued behind it, the hosted sheet took no text (TRIAGE #34), and a later frame waited past DisplayHost's 25 s
+ * watchdog. INFERRED: the lookup's send blocked on the full registry queue and its wakeup was lost when the queue drained
+ * (darlingserver also logged MACH_SEND_TIMED_OUT from the service). With this limit no service thread stayed in a lookup
+ * in the 2- and 4-device runs (MEASURED). */
+static void registry_raise_qlimit(mach_port_t port,const char *how) {
+ mach_port_limits_t lim={.mpl_qlimit=MACH_PORT_QLIMIT_LARGE};
+ kern_return_t kr=mach_port_set_attributes(mach_task_self(),port,MACH_PORT_LIMITS_INFO,(mach_port_info_t)&lim,MACH_PORT_LIMITS_INFO_COUNT);
+ fprintf(stderr,"linux-display registry-qlimit port=%u how=%s qlimit=%u kr=%#x\n",port,how,(unsigned)MACH_PORT_QLIMIT_LARGE,kr);
+}
 /* A receive right already installed as this task's bootstrap special port
  * before its libSystem initializers ran (see launcher.c). Adopting it keeps
  * libxpc's init-time bootstrap pipe pointed at the registry served here. */
@@ -2255,7 +2269,7 @@ int linux_display_adopt_registry(mach_port_t port) {
  fprintf(stderr,"linux-display registry adoption port=%u special-kr=%d special=%u type-kr=%d type=%x\n",port,special_kr,special,type_kr,type);
  if(special_kr||special!=port)return EPROTO;
  if(type_kr||!(type&MACH_PORT_TYPE_RECEIVE)||!(type&MACH_PORT_TYPE_SEND))return EPROTO;
- registry=port;registry_adopted=1;
+ registry=port;registry_adopted=1;registry_raise_qlimit(port,"adopted");   /* lab 2 C80 */
  fprintf(stderr,"linux-display registry adopted port=%u type=%x source=pre-initialization-bootstrap\n",port,type);
  return 0;
 }
@@ -2353,6 +2367,7 @@ int linux_display_start(const char *path) {
  if(!registry_adopted) {
   rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&registry);if(rc)return rc;
   rc=mach_port_insert_right(mach_task_self(),registry,registry,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;
+  registry_raise_qlimit(registry,"allocated");   /* lab 2 C80 */
  }
  rc=mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&display);if(rc)return rc;
  rc=mach_port_insert_right(mach_task_self(),display,display,MACH_MSG_TYPE_MAKE_SEND);if(rc)return rc;

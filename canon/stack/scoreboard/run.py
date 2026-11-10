@@ -59,6 +59,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
 import label_coverage   # lab 4 L4-0105
 import diskaware   # lab 4 L4-0128: cold-launch gate, flow-first order, IO sampler
+import drawn   # lab 4 L4-0138 (TRIAGE #35): a pass needs drawn content
 
 R = Path('/run/ios-linux-lab-1000')
 ENV = dict(os.environ, OS_ACTIVITY_MODE='disable')
@@ -261,25 +262,6 @@ def pixstats(png, region=None):
     return {'colors': len(counts), 'dominant': round(dom, 3), 'blank': dom >= 0.985}
 
 
-def drawn_content(png):
-    """canon4.21: quantised colours of the body (60-840 pt: below the status bar, above the home indicator). blank = at most
-    3 colours or one colour on >= 99.5 % of it."""
-    try:
-        from PIL import Image
-        im = Image.open(png).convert('RGB')
-    except Exception as e:   # noqa: BLE001
-        return {'error': str(e)[:120], 'blank': False}
-    w, h = im.size
-    sy = h / 874.0
-    body = im.crop((0, int(60 * sy), w, int(840 * sy))).resize((100, 195))
-    counts = {}
-    for r, g, b in body.getdata():
-        k = (r >> 4, g >> 4, b >> 4)
-        counts[k] = counts.get(k, 0) + 1
-    dom = max(counts.values()) / (100 * 195)
-    return {'colors': len(counts), 'dominant': round(dom, 4), 'blank': len(counts) <= 3 or dom >= 0.995}
-
-
 def diff_pct(a, b, region=None):
     try:
         from PIL import Image, ImageChops
@@ -377,10 +359,56 @@ def usable_check(dev, u, adir, deadline):
             ws = fl(dev, ['wait-stable', 1200, '--timeout', 4], 15)
             s2 = fl(dev, ['screenshot', shot], 60)
             detail['frame'] = ('settled' if ws.get('ok') else 'unsettled') if s2.get('ok') else 'poll'
-            return True, detail
+            # L4-0138 (TRIAGE #35): the tree is the app's accessibility model, which exists whether or not anything was drawn.
+            # Habo and Open Food Facts passed on their onboarding labels while the poll caught the launch image; the settled
+            # frame was white (MEASURED, canon4.20 c420-1/2). The settled frame must have content below the status bar, and
+            # when the tree has labels on screen, at least one of them must have ink in its frame.
+            dw = drawn_verdict(shot if s2.get('ok') else None, nodes)
+            detail['drawn'] = dw
+            if dw.get('why') is None:
+                return True, detail
+            detail['why'] = dw['why']
         if time.time() + 3 >= end:
             return False, detail
         time.sleep(3)
+
+
+def drawn_verdict(png, nodes):
+    """L4-0138: {'blank', 'dominant', 'labels', 'drawn', 'why'}: why is None when the frame shows drawn content"""
+    if png is None or not Path(png).exists():
+        return {'why': 'no settled frame to check for drawn content'}
+    try:
+        blank, dom = drawn.frame_blank(png)
+        sm = drawn.summary(png, nodes, CLOCK)
+    except Exception as e:   # noqa: BLE001
+        return {'why': 'drawn check failed: %s' % str(e)[:80]}
+    out = {'blank': blank, 'dominant': dom, 'labels': sm['labels'], 'drawn': sm['drawn'], 'why': None}
+    if blank:
+        out['why'] = 'not drawn: the settled frame is %.1f%% one colour' % (100 * dom)
+    elif sm['labels'] and not sm['drawn']:
+        out['why'] = 'not drawn: none of the %d labels on screen has ink in its frame (%s)' % (sm['labels'], ', '.join(sm['undrawn_sample'][:3])[:80])
+    return out
+
+
+def shot_drawn(dev, adir, nodes):
+    """L4-0138: [True | False | None] per node: ink in its frame on a fresh screenshot (None: no frame on screen)"""
+    cur = adir / ('_dw-%d.png' % int(time.time() * 1000))
+    try:
+        if not fl(dev, ['screenshot', cur], 60).get('ok'):
+            return [None] * len(nodes)
+        im = drawn._image(cur)
+        return [drawn.drawn(None, n, im) for n in nodes]
+    except Exception:   # noqa: BLE001
+        return [None] * len(nodes)
+    finally:
+        try:
+            cur.unlink()
+        except OSError:
+            pass
+
+
+def ocr_has(dev, label):
+    return bool(fl(dev, ['ocr', '--text', label, '--contains'], 60).get('ok'))
 
 
 # ---- steps ----------------------------------------------------------------------------------------------------
@@ -581,6 +609,9 @@ def _run_step(dev, st, adir, remaining):
                 hit = next((n for n in nodes if n.get('c') and (n.get('label') or '').strip() == want), None)   # compact: visible only
                 if hit:
                     break
+            if hit and st.get('drawn', True) and shot_drawn(dev, adir, [hit])[0] is False and not ocr_has(dev, hit['label']):
+                row.setdefault('undrawn', []).append(hit['label'])   # L4-0138: a label the app has not drawn is not tapped
+                hit = None
             if not hit:
                 if taps and miss_end is None:
                     miss_end = time.time() + settle
@@ -662,7 +693,17 @@ def _run_step(dev, st, adir, remaining):
             if not t.get('ok'):
                 ok, err = False, 'app is not running' if t.get('error') == 'gone' else 'ui-tree: %s' % t.get('error')
             elif k == 'expect_any':
-                ok, err = any(has_label(nodes, x, bool(st.get('contains'))) for x in v), 'none of %s visible' % v
+                hits = [n for n in (find_label(nodes, x, bool(st.get('contains'))) for x in v) if n]
+                ok, err = bool(hits), 'none of %s visible' % v
+                if ok and st.get('drawn', True):   # L4-0138: one of the matches must be drawn
+                    dws = shot_drawn(dev, adir, hits)
+                    row['drawn'] = dws
+                    if not any(dws):
+                        last_try = time.time() >= end
+                        ok = last_try and any(ocr_has(dev, n['label']) for n in hits[:3])
+                        if ok:
+                            row['drawn'] = 'ocr'
+                        err = '%s in the ui-tree but not drawn (no ink in the frame, not shown by OCR)' % [n['label'] for n in hits][:3]
             elif k == 'expect_gone':
                 ok, err = not has_label(nodes, v), '%r still visible' % v
             elif k == 'min_interactive':
@@ -683,6 +724,8 @@ def _run_step(dev, st, adir, remaining):
             time.sleep(1)
         if not n:
             return dict(row, ok=False, error='no visible node labelled exactly %r' % v)
+        if st.get('drawn', True) and shot_drawn(dev, adir, [n])[0] is False and not ocr_has(dev, v):   # L4-0138
+            return dict(row, ok=False, error='%r is in the ui-tree but not drawn' % v)
         r = fl(dev, ['tap', n['c'][0], n['c'][1]], min(30, remaining))
     elif k == 'tap_label' and st.get('at'):   # canon4.21: tap at a fraction [fx, fy] of the element's frame (an element whose
         # frame spans more than its control: Kickstarter's onboarding close button is the right end of a combined progress-bar row
@@ -709,7 +752,8 @@ def _run_step(dev, st, adir, remaining):
             time.sleep(1)
     elif k in ('tap_label', 'expect'):
         args = ['tap-label' if k == 'tap_label' else 'find', v] + (['--contains'] if st.get('contains') else []) + \
-               (['--wait', st['wait']] if st.get('wait') else []) + (['--index', st['index']] if 'index' in st else [])
+               (['--wait', st['wait']] if st.get('wait') else []) + (['--index', st['index']] if 'index' in st else []) + \
+               (['--drawn'] if st.get('drawn', True) else [])   # L4-0138: the match must be drawn (ink in its frame, or OCR)
         r = fl(dev, args, min(60 + float(st.get('wait') or 0), remaining))
         if not r.get('ok') and r.get('visible'):
             row['visible'] = r['visible'][:20]
@@ -874,6 +918,23 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
             row['core'] = 'gated' if core.get('gate') else ('not-run' if not ok else 'no-flow')
         s = fl(dev, ['screenshot', adir / 'last.png'], 30)
         row['last_png'] = 'last.png' if s.get('ok') else ('usable.png' if (adir / 'usable.png').exists() else None)
+        # L4-0138 (TRIAGE #35): a core pass ends on a drawn frame: the flow's own last screenshot step when it has one (the
+        # frame its last check saw; CompatProbe keeps running probes afterwards and one shows a black full-screen view, MEASURED
+        # t39-a), else the last frame (taken before any redaction below)
+        shots = [x['arg'] for x in row.get('steps') or [] if x.get('step') == 'screenshot' and x.get('ok')]
+        evidence = adir / ('%s.png' % shots[-1]) if shots and (adir / ('%s.png' % shots[-1])).exists() else (adir / 'last.png' if s.get('ok') else None)
+        if evidence is not None and (row.get('core') == 'pass' or row.get('preview') == 'pass'):
+            try:
+                blank, dom = drawn.frame_blank(evidence)
+            except Exception:   # noqa: BLE001
+                blank, dom = False, None
+            row['last_drawn'] = {'frame': evidence.name, 'blank': blank, 'dominant': dom}
+            if blank:
+                row['core_why'] = 'not drawn: the flow\'s last frame (%s) is %.1f%% one colour' % (evidence.name, 100 * dom)
+                if row.get('core') == 'pass':
+                    row['core'] = 'fail'
+                else:
+                    row['preview'] = 'fail'
         if row.get('core') != 'pass' and s.get('ok') and any((x.get('ok') and str(x.get('arg', '')).startswith('<') and x.get('step') == 'type')
                                                                or x.get('typed') for x in row.get('steps') or []):   # L4-0137: tap_hosted
             # L4-0128: a flow that failed after typing a fixture value may show it as pixels (TapLedger, turn 32: the password
@@ -882,18 +943,6 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
             row['last_png_redacted'] = True
         lt = tree(dev, adir, 'last', 30)
         row['alive_at_end'] = bool(lt.get('ok'))
-        # canon4.21 goal 1: a core pass needs drawn content. Accessibility labels over an empty screen do not count (MEASURED
-        # canon4.20 r7: Habo and Open Food Facts "passed" on their AX labels while the screen below the status bar was one colour;
-        # every app that drew had >= 18 colours there). The end state is judged: last.png, or usable.png when it was not kept.
-        if row.get('core') in ('pass', 'gated'):
-            shot = adir / ('usable.png' if row.get('last_png_redacted') or row.get('last_png') != 'last.png' else 'last.png')
-            dc = drawn_content(shot)
-            row['drawn'] = dc
-            if dc.get('blank'):
-                if row['core'] == 'pass':
-                    row['core'], row['core_why'] = 'fail', 'labels over a blank screen (%s: %d colour(s) below the status bar)' % (shot.name, dc['colors'])
-                else:
-                    row['preview'] = 'fail'
     row['app_run'] = row.get('app_run') or own_app_run(row.get('run')) or (newest_app_run(t0) if CLI['single'] else None)
     row['order_record'] = order_record(up, row.get('run'))   # L4-0136: did this launch have a first-touch order record to replay
     log = app_logs(row.get('app_run'))
@@ -1213,6 +1262,31 @@ def fixture_secrets():
     return vals
 
 
+def redact_rows(objs, secrets):
+    """L4-0138: replace every fixture value inside these (nested lists and dicts of strings) in place; returns the count"""
+    order = sorted(secrets, key=len, reverse=True)
+    hits = [0]
+
+    def fix(x):
+        if isinstance(x, str):
+            y = x
+            for v in order:
+                if v in y:
+                    y = y.replace(v, '<redacted>')
+            hits[0] += y != x
+            return y
+        if isinstance(x, list):
+            for i, v in enumerate(x):
+                x[i] = fix(v)
+        elif isinstance(x, dict):
+            for k in list(x):
+                x[k] = fix(x[k])
+        return x
+    for o in objs:
+        fix(o)
+    return hits[0]
+
+
 def scrub_secrets(paths, secrets):
     """L4-0107 guard: no fixture value may stay in the run's outputs or the apps' own logs. Counts and redacts in place;
     the value itself is never printed."""
@@ -1481,6 +1555,11 @@ def main():
     meta['flake_retry'] = a.flake_retry
     for name, r in final.items():
         apply_flake(r, retry_rows.get(name, []))
+    if secrets:
+        # L4-0138: the reports (OUT/<ts>.json, .md, the galleries) are written from the rows after the file scrub above, and
+        # a row can hold what the app showed: a failed step's `visible` labels listed Element X's password field value
+        # (MEASURED t39-a/b/c, redacted by hand). Redact the rows themselves before anything is written.
+        meta['secret_scrub']['report_values'] = redact_rows([rows, final], secrets)
     summary = summarise(list(final.values()), registry)
     write_reports(out_dir, ts, meta, rows, final, registry, summary)
     print(json.dumps({'ts': ts, 'wall_s': meta['wall_s'], 'summary': {k: summary[k] for k in summary if k != 'top_reasons'}}), flush=True)

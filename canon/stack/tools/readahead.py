@@ -324,6 +324,45 @@ def _start_ticks(pid):
         return int(f.read().rsplit(')', 1)[1].split()[19])
 
 
+def _ppid(pid):
+    with open('/proc/%d/stat' % pid) as f:
+        return int(f.read().rsplit(')', 1)[1].split()[1])
+
+
+def _in_scope(pid):
+    """lab 4 L4-0138: True when pid's cgroup is a systemd scope (a login session, a shell's CLI calls), False for a service unit
+    (the launch's own ios-linux-app-*.service) or when unknown"""
+    try:
+        with open('/proc/%d/cgroup' % pid) as f:
+            cg = f.read().strip().splitlines()[-1].rsplit(':', 1)[-1]
+    except (OSError, IndexError):
+        return False
+    return cg.rstrip('/').rsplit('/', 1)[-1].endswith('.scope')
+
+
+def _descends(pid, roots, memo):
+    """lab 4 L4-0138: pid or one of its ancestors is in roots (the trace parent and the processes already followed)"""
+    chain, p = [], pid
+    for _ in range(64):
+        if p in memo or p in roots:
+            ok = memo.get(p, True)
+            break
+        chain.append(p)
+        try:
+            p = _ppid(p)
+        except (OSError, ValueError, IndexError):
+            ok = False
+            break
+        if p <= 1:
+            ok = False
+            break
+    else:
+        ok = False
+    for q in chain:
+        memo[q] = ok
+    return ok
+
+
 def _ok_path(p):
     return p.startswith('/') and not p.startswith(_SKIP) and not p.endswith(' (deleted)')
 
@@ -420,6 +459,14 @@ def trace(out, stop, seeds):
     ino = _Inotify()
     seed_files = _seed_files(seeds)
     stats = {'samples': 0, 'max_sample_ms': 0.0}
+    # lab 4 L4-0138 (canon4.20 item b): every new process of this user was followed, so work the user ran meanwhile went into the
+    # record: a `frostline add` (no session, so the background pass saw a quiet host) copying other apps while the post-build
+    # pass recorded one. MEASURED lab 4 turn 39: Bluesky's background recording with five adds alongside, 1.56 GB and 2,815
+    # watched files; 1.16-1.25 GB and 1,912-2,062 without. The launch's own processes are its service unit
+    # (ios-linux-app-*.service) and the `up` process's descendants (supervisor, monitor, run.sh); a process in a systemd scope
+    # that does not descend from them is someone else's and is not followed. Without a trace parent, as before.
+    roots = set(tracked)
+    lineage = {}
 
     def note(table, path, pages, t):
         d = table.setdefault(path, {})
@@ -467,6 +514,10 @@ def trace(out, stop, seeds):
                     dead.add(pid)
                     continue
             except (OSError, ValueError, IndexError):
+                continue
+            if roots and _in_scope(pid) and not _descends(pid, roots | tracked, lineage):   # L4-0138
+                dead.add(pid)
+                stats['foreign'] = stats.get('foreign', 0) + 1
                 continue
             tracked.add(pid)
             stats['processes'] = stats.get('processes', 0) + 1

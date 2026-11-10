@@ -32,6 +32,11 @@ D_BIN = HOME / '.local/opt/continuwuity-26.9.1/conduwuit'
 PIN = '98b12d0f0b1be28efb627b90ccac5988af7d5601694ddc84eebc56c0509db980'   # = the image's /sbin/conduwuit (sha256)
 PORT = 8448
 BASE = 'https://localhost:%d' % PORT
+# lab 4 L4-0138: continuwuity serves plain HTTP on UPSTREAM (loopback) behind front.py, which terminates TLS on PORT and hides
+# the OAuth server metadata, so Element X signs in with the homeserver's password flow (TRIAGE #20). FL_CONDUWUIT_OAUTH=1 = as
+# before: continuwuity's own TLS on PORT, its OAuth issuer advertised.
+UPSTREAM = 8449
+OAUTH = os.environ.get('FL_CONDUWUIT_OAUTH') == '1'
 
 
 def out(**kw):
@@ -60,6 +65,17 @@ def port_free(port):
 
 
 def stop(work):
+    try:
+        front = json.loads((work / 'state.json').read_text()).get('front_pid')
+    except (OSError, ValueError):
+        front = None
+    if front and alive(front):   # L4-0138: our front.py with this WORK (exact argv)
+        try:
+            argv = Path('/proc/%d/cmdline' % front).read_bytes()
+        except OSError:
+            argv = b''
+        if b'front.py' in argv and str(work).encode() in argv:
+            os.kill(front, signal.SIGTERM)
     try:
         pid = json.loads((work / 'state.json').read_text()).get('pid')
     except (OSError, ValueError):
@@ -99,15 +115,15 @@ def config(work, reg_token):
     (work / 'reg_token').write_text(reg_token)
     os.chmod(work / 'reg_token', 0o600)
     (work / 'conduwuit.toml').write_text('\n'.join([
-        '[global]', 'server_name = "localhost"', 'address = ["127.0.0.1"]', 'port = %d' % PORT,
+        '[global]', 'server_name = "localhost"', 'address = ["127.0.0.1"]', 'port = %d' % (PORT if OAUTH else UPSTREAM),
         'database_path = "%s"' % (work / 'db'), 'allow_federation = false', 'allow_registration = true',
         'registration_token_file = "%s"' % (work / 'reg_token'), 'allow_announcements_check = false',
         'trusted_servers = []', 'query_trusted_key_servers_first = false', 'allow_public_room_directory_over_federation = false',
         'allow_outgoing_presence = false', 'allow_device_name_federation = false', 'url_preview_domain_explicit_allowlist = []',
         'ip_range_denylist = ["0.0.0.0/0", "::/0"]', 'new_user_displayname_suffix = ""', 'log = "info"',
         'rocksdb_log_stderr = false', 'startup_netburst = false',
-        '', '[global.tls]', 'certs = "%s"' % (work / 'server.pem'), 'key = "%s"' % (work / 'server.key'), 'dual_protocol = false',
-        '', '[global.well_known]', 'client = "%s"' % BASE, '']))
+        ''] + (['[global.tls]', 'certs = "%s"' % (work / 'server.pem'), 'key = "%s"' % (work / 'server.key'), 'dual_protocol = false',
+               ''] if OAUTH else []) + ['[global.well_known]', 'client = "%s"' % BASE, '']))
 
 
 def up(a):
@@ -120,8 +136,8 @@ def up(a):
         return out(ok=False, error='continuwuity binary differs from its pin')
     stop(work)
     shutil.rmtree(work, ignore_errors=True)
-    if not port_free(PORT):
-        return out(ok=False, error='127.0.0.1:%d is busy' % PORT)
+    if not port_free(PORT) or (not OAUTH and not port_free(UPSTREAM)):
+        return out(ok=False, error='127.0.0.1:%d or :%d is busy' % (PORT, UPSTREAM))
     t = time.time()
     work.mkdir(parents=True, mode=0o700)
     os.chmod(work, 0o700)
@@ -135,7 +151,11 @@ def up(a):
     log = open(work / 'server.log', 'ab')
     p = subprocess.Popen([str(binp), '--config', str(work / 'conduwuit.toml')], cwd=work, env=env, stdout=log,
                          stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
-    (work / 'state.json').write_text(json.dumps({'pid': p.pid, 'started': time.time()}))
+    front = None
+    if not OAUTH:   # L4-0138
+        front = subprocess.Popen([sys.executable, '-I', str(Path(__file__).resolve().parent / 'front.py'), str(work), str(PORT), str(UPSTREAM)],
+                                 cwd=work, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+    (work / 'state.json').write_text(json.dumps({'pid': p.pid, 'front_pid': front.pid if front else None, 'started': time.time()}))
     ctx = ssl.create_default_context(cafile=str(work / 'ca.pem'))
     versions = None
     for _ in range(240):
@@ -156,6 +176,9 @@ def up(a):
         return out(ok=False, error='outbound guard not loaded in continuwuity; stopped')
     listen = sorted({l.split()[3] for l in subprocess.run(['ss', '-ltnH'], capture_output=True, text=True).stdout.splitlines()
                      if l.split()[3].endswith(':%d' % PORT)})
+    if not OAUTH:
+        listen += sorted({l.split()[3] for l in subprocess.run(['ss', '-ltnH'], capture_output=True, text=True).stdout.splitlines()
+                          if l.split()[3].endswith(':%d' % UPSTREAM)})
     if any(not x.startswith('127.0.0.1:') for x in listen):
         stop(work)
         return out(ok=False, error='continuwuity listens beyond loopback: %s; stopped' % listen)
@@ -184,7 +207,12 @@ def up(a):
         json.dump({'username': user, 'password': pw, 'user_token': r['access_token'], 'registration_token': reg_token,
                    'first_user_token': first or ''}, f)
     unstable = (versions or {}).get('unstable_features') or {}
-    return out(ok=True, api=BASE, listen=listen, secrets=str(sp), trust_roots=[str(work / 'ca.pem')], account='@%s:localhost' % user,
+    if not OAUTH:
+        code, _ = api(ctx, 'GET', '/_matrix/client/v1/auth_metadata', timeout=5)
+        if code != 404:
+            stop(work)
+            return out(ok=False, error='the front did not hide the OAuth metadata (%s); stopped' % code)
+    return out(ok=True, api=BASE, listen=listen, oauth_metadata=OAUTH, secrets=str(sp), trust_roots=[str(work / 'ca.pem')], account='@%s:localhost' % user,
                sliding_sync=bool(unstable.get('org.matrix.simplified_msc3575')), versions=(versions or {}).get('versions', [])[-2:],
                guard_loaded=True, blocked=guard.blocked(work), bin_sha256=digest[:16], seconds=round(time.time() - t, 1))
 
@@ -238,7 +266,7 @@ def down(a):
     blocked = guard.blocked(work)
     pid = stop(work)
     shutil.rmtree(work, ignore_errors=True)
-    return out(ok=True, stopped=pid, data_deleted=not work.exists(), port_free=port_free(PORT), blocked_outbound=blocked)
+    return out(ok=True, stopped=pid, data_deleted=not work.exists(), port_free=port_free(PORT) and port_free(UPSTREAM), blocked_outbound=blocked)
 
 
 def status(a):

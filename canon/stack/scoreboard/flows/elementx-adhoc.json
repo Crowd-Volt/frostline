@@ -40,7 +40,7 @@
     "tap_label": "Continue",
     "until": "Password",
     "until_wait": 30,
-    "note": "lab 4 turn 32 (MEASURED): the app reaches the fixture (TLS to the lab CA ok) and selects it, but continuwuity 26.9.1 advertises its own OAuth 2.0 issuer, so Element X takes the OAuth authorization-code path and asks FrontBoard to open com.apple.SafariViewService, which Frostline cannot open yet (the Mastodon and Ice Cubes blocker). The flow stops here until that, or a fixture without the OAuth issuer."
+    "note": "lab 4 L4-0138 (MEASURED turn 39): the conduwuit fixture's TLS front hides continuwuity's OAuth server metadata, so Element X offers the password form (turn 32: it took the OAuth web-sheet path). Sign-in then succeeds on the server (two POST /login 200), and the app shows 'Sorry, an error occurred' with no request after them but /versions (INFERRED: the app's own session store after login); steps 12+ wait on that."
    },
    {
     "type": {
