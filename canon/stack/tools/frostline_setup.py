@@ -55,7 +55,7 @@ import urllib.request
 
 VERSION = '1.1.0'   # devx: stream path, in-flight verification, fused seal, prewarm, human output
 HERE = Path(__file__).resolve().parent
-SETUP_DATA = HERE.parent / 'setup'          # stack/setup: tools.json, apple-root.cer, manifests/
+SETUP_DATA = HERE.parent / 'setup'          # stack/setup: tools.json, manifests/ (canon4.19: Apple's root CA is fetched, see apple_root)
 GDMF = 'https://gdmf.apple.com/v2/assets'
 INDEX2 = 'https://devimages-cdn.apple.com/downloads/xcode/simulators/index2.dvtdownloadableindex'
 UA = 'frostline-setup/' + VERSION
@@ -258,12 +258,24 @@ def tools(cache, tools_dir=None, fetch_missing=True):
             arc.unlink()
             found = d / row['binary']
         out[name] = found
-    root = table['tools']['apple_root_ca']
-    pem = SETUP_DATA / root['file']
-    if sha_file(pem) != root['sha256']:
-        raise SetupError('vendored Apple root CA differs from pin')
-    out['apple_root_ca'] = pem
+    out['apple_root_ca'] = apple_root(table['tools']['apple_root_ca'], cache, fetch_missing)
     return out
+
+
+def apple_root(root, cache, fetch_missing=True):
+    """canon4.19 r1: Apple's root certificate (the trust anchor for gdmf.apple.com) is fetched from its public URL into the cache
+    and checked against the sha256 pinned in tools.json. No kit, patch or repository carries the file any more (canon4.18 H10
+    shipped it in stack/setup). A copy beside tools.json is still used when it matches the pin."""
+    for c in (SETUP_DATA / root['file'], cache / 'tools' / 'apple-root' / root['file']):
+        if c.is_file() and sha_file(c) == root['sha256']:
+            return c
+    if not fetch_missing:
+        raise SetupError('Apple root CA not in the cache (run frostline setup --fetch-tools)')
+    d = cache / 'tools' / 'apple-root'
+    d.mkdir(parents=True, exist_ok=True)
+    log('fetching Apple root CA (%s)' % root['url'])
+    fetch(root['url'], d / root['file'], root['sha256'])
+    return d / root['file']
 
 
 def apple_ctx(cer_path):

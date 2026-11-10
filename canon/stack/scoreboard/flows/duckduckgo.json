@@ -2,7 +2,7 @@
  "launch": {
   "timeout_s": 150,
   "expect_s": 60,
-  "variant": "axrt"
+  "variant": "axlazy"
  },
  "fixtures": [
   {

@@ -625,6 +625,18 @@
       "repo": "src/external/darlingserver",
       "sha256": "c497e21250f337ae3ff62bd2f4e5c0dcf9ea6319363e4708d5374596e1ba7464",
       "reason": "DeepSeek source-only candidate (demoapp-timer-leeway-deepseek, combined candidate.patch 8ff3659b), root-reviewed (generator AST/wire 85, exact replay), split per repository; native owner checked call.cpp DSERVER_CLASS_SOURCE_DEFS and traps.c DSERVER_DTAPE_DEFS (a1d0d26d) expand the generated handler. Append RPC call 85 mk_timer_arm_leeway(name, mk_timer_flags, expire_time, mk_leeway) with XNU_TRAP_CALL|XNU_TRAP_NOPREFIX and no NO_DTAPE_DEF, so the generator emits the client wrapper, Call::MkTimerArmLeeway::processCall and the dtape function building mk_timer_arm_leeway_trap_args; existing call numbers unchanged. Companion of 0102."
+    },
+    {
+      "file": "patches/0105-restore-contract-default-send-reply-policy.patch",
+      "repo": "src/external/darlingserver",
+      "sha256": "c8285c4d6089aab0cb2648d0961eddfe33a7ca336017693d704affbb76da1bcb",
+      "reason": "Measured contract defect (ipc2 k3, k5): 0020 forced the ipc_strict_reply tunable on and added a Darling-only SYNC_OVERRIDE current-thread SRP binding check, so a strict synchronous send with the TSD-cached SRP after a server rebind (k3) and a second strict request while the first send-once is pending (k5) returned MACH_SEND_INVALID_REPLY. Pinned XNU f6217f89 ipc_policy.c keeps enforce_strict_reply false and has no such binding check. Restore the original tunable default and remove the Darling-only check. Genuine invalid/stale/dead reply-name handling, voucher handling and SRP turnstile linkage are unchanged; strict flags still reach the original code. Duct-tape send/receive strict validation and the 0031 bounded no-persona reply-context read become dormant as in the contract."
+    },
+    {
+      "file": "patches/0106-forward-strict-and-sync-override-send-flags-unchanged.patch",
+      "repo": "src/external/xnu",
+      "sha256": "c58ee5bbc3a54cf9b03f7b43917b3d2ef8e7f97d80971b81137dd2fdd8dc92ec",
+      "reason": "Measured contract defects (ipc2 k4, part of k3/k5 policy): the 0021 msg2 shim refused MACH_SEND_SYNC_OVERRIDE without MACH_MSG_STRICT_REPLY (0x10000013) and applied an unconditional local strict-reply disposition refusal before the backend. Pinned XNU f6217f89 has neither. Remove both; keep the send-only scope for strict/sync flags, exact packed-header consistency, MQ-call destination classification, voucher disposition checks and auxiliary/receive bounds. Options are forwarded unchanged; no flag is cleared and no success is returned without a send."
     }
   ],
   "source_headers": [

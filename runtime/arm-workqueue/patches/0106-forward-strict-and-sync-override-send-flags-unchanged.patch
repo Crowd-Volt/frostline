@@ -1,0 +1,35 @@
+--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -973,7 +973,8 @@
+ 
+ /* Experimental ordinary-message subset of the modern packed/vector ABI.
+  * Contract reference: apple-oss-distributions/xnu f6217f891ac0bb64f3d375211650a4c1ff8ca1ea,
+- * osfmk/mach/message.h and ipc/mach_msg.c. Send-side strict reply and SRP synchronous linking use the real backend; no
++ * osfmk/mach/message.h and ipc/mach_msg.c. Send-side strict-reply and synchronous-override flags are forwarded
++ * unchanged to the real backend, which applies the contract's default reply policy and SRP linkage; no
+  * nonempty auxiliary data, modern policy/CFI or cross-task BANK redemption/accounting support.
+  * Admitted bytes/flags/priority go to the existing real Mach backend unchanged;
+  * unsupported combinations fail before port consumption or any buffer writes. */
+@@ -1002,10 +1003,9 @@
+     if ((options & ~allowed) || !(options & (MACH_SEND_MSG|MACH_RCV_MSG)) ||
+         timeout > UINT32_MAX) return MSG2_INVALID_OPTIONS;
+     /* Only send-side strict/synchronous operations are admitted here. The
+-     * server executes original strict validation and SRP turnstile linkage. */
++     * server applies reply-port policy and SRP turnstile linkage. */
+     if ((options&(MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE)) &&
+         (!(options&MACH_SEND_MSG) || (options&MACH_RCV_MSG))) return MSG2_INVALID_OPTIONS;
+-    if ((options&MACH_SEND_SYNC_OVERRIDE) && !(options&MACH_MSG_STRICT_REPLY)) return MSG2_INVALID_OPTIONS;
+     uint64_t aux_send_addr=0;uint32_t aux_send_size=0;
+     mach_msg_header_t *send=data,*receive=data;
+     uint32_t send_size=bits_size>>32,receive_size=receive_priority;
+@@ -1042,10 +1042,6 @@
+             header.msgh_local_port!=(uint32_t)(remote_local>>32) ||
+             header.msgh_voucher_port!=(uint32_t)voucher_id ||
+             header.msgh_id!=(int32_t)(voucher_id>>32)) return MACH_SEND_INVALID_HEADER;
+-        if ((options&MACH_MSG_STRICT_REPLY) &&
+-            (!MACH_PORT_VALID(header.msgh_local_port) ||
+-             MACH_MSGH_BITS_LOCAL(header.msgh_bits)!=MACH_MSG_TYPE_MAKE_SEND_ONCE))
+-            return MACH_SEND_INVALID_REPLY;
+         if (options&MSG2_MQ_CALL) {
+             unsigned kind=~0U, opaque_address=0;
+             kern_return_t kr=mach_port_kernel_object(mach_task_self(),header.msgh_remote_port,&kind,&opaque_address);

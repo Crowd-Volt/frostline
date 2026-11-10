@@ -192,6 +192,8 @@ static id rb_handle_for(pid_t pid, xpc_connection_t peer) {
 
 /* visible: running-active + the FrontBoard visibility endowment (an application, which under Frostline is always the
  * foreground app, or the asking peer itself as before C50); otherwise running (a daemon). */
+static NSMutableDictionary *rb_saved_endowments;   /* lab 2 C59d: key -> endowment (saveEndowment:withError:) */
+static NSMutableDictionary *rb_pid_endowments;     /* lab 2 C59d: pid -> {namespace: endowment} */
 static id rb_state_for(id handle, BOOL visible) {
     id state = rb_invoke(objc_getClass("RBSProcessState"), "stateWithProcess:", @[handle]);
     if (!state) return nil;
@@ -199,6 +201,20 @@ static id rb_state_for(id handle, BOOL visible) {
     if (rb_responds(state, "setTaskState:")) rb_invoke(state, "setTaskState:", @[visible ? @4 : @2]);
     if (visible && rb_responds(state, "setEndowmentNamespaces:"))
         rb_invoke(state, "setEndowmentNamespaces:", @[[NSSet setWithObject:@"com.apple.frontboard.visibility"]]);
+    /* lab 2 C59d: injected endowments of this process (namespace + info) */
+    id hpid = rb_responds(handle, "pid") ? @(((int (*)(id, SEL))objc_msgSend)(handle, sel_registerName("pid"))) : nil;
+    NSDictionary *mine = hpid ? rb_pid_endowments[hpid] : nil;
+    if (mine.count) {
+        NSMutableSet *ns = [NSMutableSet setWithArray:mine.allKeys]; if (visible) [ns addObject:@"com.apple.frontboard.visibility"];
+        if (rb_responds(state, "setEndowmentNamespaces:")) rb_invoke(state, "setEndowmentNamespaces:", @[ns]);
+        NSMutableSet *infos = [NSMutableSet set];
+        Class ic = objc_getClass("RBSProcessEndowmentInfo");
+        for (NSString *k in mine) {
+            id info = ic ? ((id (*)(id, SEL, id, id, id))objc_msgSend)([ic alloc], sel_registerName("_initWithNamespace:environment:encodedEndowment:"), k, nil, mine[k]) : nil;
+            if (info) [infos addObject:info];
+        }
+        if (infos.count && rb_responds(state, "setEndowmentInfos:")) rb_invoke(state, "setEndowmentInfos:", @[infos]);
+    }
     return state;
 }
 
@@ -310,6 +326,46 @@ static id rb_info_plist_result(id instance, id keys) {
     return result;
 }
 
+/* lab 2 C59f helpers */
+static NSString *rb_view_service_bundle(pid_t pid) {   /* the bundle id of a peer inside an app that declares SBMachServices */
+    NSString *vp = rb_executable_path(pid);
+    for (NSString *p = vp; p.length > 1; p = p.stringByDeletingLastPathComponent)
+        if ([p.pathExtension isEqualToString:@"app"]) { NSBundle *b = [NSBundle bundleWithPath:p];
+            for (NSString *n in b.infoDictionary[@"SBMachServices"] ?: @[]) if ([n hasPrefix:@"com.apple.uikit.viewservice."]) return b.bundleIdentifier;
+            return nil; }
+    return nil;
+}
+static void rb_vs_add_endpoint(id response, pid_t pid) {
+    id value = rb_saved_endowments[@"com.apple.frontboard.workspace-service"];
+    id e = [value isKindOfClass:[NSDictionary class]] ? value[@"e"] : nil;
+    id xe = rb_responds(e, "_endpoint") ? rb_send0(e, "_endpoint") : nil;
+    typedef mach_port_t (*copy_fn)(xpc_object_t); copy_fn cp = (copy_fn)dlsym(RTLD_DEFAULT, "xpc_endpoint_copy_listener_port_4sim");
+    mach_port_t port = (xe && cp) ? cp((xpc_object_t)xe) : MACH_PORT_NULL;
+    typedef xpc_object_t (*send_fn)(mach_port_t); send_fn ms = (send_fn)dlsym(RTLD_DEFAULT, "xpc_mach_send_create");
+    id mp = (MACH_PORT_VALID(port) && ms) ? (id)ms(port) : nil;   /* RBSMachEndpoint holds an xpc mach_send (RBSMachPort: "unexpected port type", MEASURED) */
+    NSString *mn = [@"com.apple.uikit.viewservice." stringByAppendingString:rb_view_service_bundle(pid) ?: @""];
+    id ep = mp ? ((id (*)(id, SEL, id, BOOL, id))objc_msgSend)([objc_getClass("RBSMachEndpoint") alloc], sel_registerName("_initWithName:nonLaunching:port:"), mn, YES, mp) : nil;
+    if (ep && rb_responds(response, "setManagedEndpointByLaunchIdentifier:"))
+        rb_send1(response, "setManagedEndpointByLaunchIdentifier:", @{@"com.apple.frontboard.workspace-service": ep});
+    RB_LOG("view-service-handshake pid=%d name=%s port=%u endpoint=%d\n", pid, mn.UTF8String, port, ep != nil);
+}
+static NSMutableArray *rb_vs_pending;   /* {peer, event, response, pid} */
+static void rb_vs_answer(const char *why) {
+    NSArray *held = [rb_vs_pending copy]; [rb_vs_pending removeAllObjects];
+    for (NSDictionary *h in held) {
+        pid_t hp = [h[@"pid"] intValue];
+        if (rb_saved_endowments[@"com.apple.frontboard.workspace-service"]) rb_vs_add_endpoint(h[@"response"], hp);
+        rb_reply((xpc_connection_t)h[@"peer"], (xpc_object_t)h[@"event"], h[@"response"], nil);
+        RB_LOG("view-service-handshake-answered pid=%d why=%s\n", hp, why);
+    }
+}
+static void rb_vs_hold(xpc_connection_t peer, xpc_object_t event, id response, pid_t pid) {
+    if (!rb_vs_pending) rb_vs_pending = [NSMutableArray array];
+    [rb_vs_pending addObject:@{@"peer": (id)peer, @"event": (id)event, @"response": response, @"pid": @(pid)}];
+    RB_LOG("view-service-handshake-held pid=%d\n", pid);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_current_queue(), ^{ rb_vs_answer("timeout"); });
+}
+
 static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
     if (xpc_get_type(event) != XPC_TYPE_DICTIONARY) return;
     unsigned long n = atomic_fetch_add(&rb_requests, 1) + 1;
@@ -341,6 +397,8 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 }
                 rb_send1(response, "setAssertionIdentifiersByOldIdentifier:", ids);
                 rb_send1(response, "setAssertionErrorsByOldIdentifier:", @{});
+                /* lab 2 C59f: held until the host saved its workspace endowment (rb_vs_answer) */
+                NSString *vsBundle = getenv("LINUX_DISPLAY_VIEW_SERVICES") ? rb_view_service_bundle(pid) : nil;
                 result = response;
                 note = [NSString stringWithFormat:@"reacquired=%lu handle=%d", (unsigned long)ids.count, handle != nil];
                 if (!handle) { result = nil; error = rb_error(@"no handle for peer"); }
@@ -350,6 +408,25 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 if (!result) error = rb_error(@"identifier");
                 atomic_fetch_add(&rb_granted, 1);
                 note = [NSString stringWithFormat:@"granted %@", [descriptor description]];
+                /* lab 2 C59d: FrontBoard's workspace endpoint injection into the target (its saved endowment, same key and namespace) */
+                for (id at in (rb_responds(descriptor, "attributes") ? rb_send0(descriptor, "attributes") : nil)) {
+                    if (![at isKindOfClass:objc_getClass("RBSDomainAttribute")] || !rb_responds(at, "name")) continue;
+                    if (![rb_send0(at, "name") isEqual:@"WorkspaceEndpointInjection"]) continue;
+                    id tgt = rb_send0(descriptor, "target"); id tid = rb_responds(tgt, "processIdentifier") ? rb_send0(tgt, "processIdentifier") : nil;
+                    int tpid = rb_responds(tid, "pid") ? ((int (*)(id, SEL))objc_msgSend)(tid, sel_registerName("pid")) : 0;
+                    id value = rb_saved_endowments[@"com.apple.frontboard.workspace-service"];
+                    if (tpid > 0 && value) {
+                        if (!rb_pid_endowments) rb_pid_endowments = [NSMutableDictionary dictionary];
+                        rb_pid_endowments[@(tpid)] = @{@"com.apple.frontboard.workspace-service": value};
+                        id th = rb_handles[@(tpid)]; id st = th ? rb_state_for(th, YES) : nil;
+                        for (xpc_connection_t o in [rb_observers copy]) if (st) rb_push_states(o, @[st], "endowment-injection");
+                    }
+                    RB_LOG("endowment-injection pid=%d target=%d value=%d\n", pid, tpid, value != nil);
+                }
+                /* lab 2 C59 DIAG: assertion attributes (a saved endowment grant names its key and namespace) */
+                for (id at in (rb_responds(descriptor, "attributes") ? rb_send0(descriptor, "attributes") : nil))
+                    RB_LOG("diag-attr pid=%d class=%s desc=%.600s target=%.300s\n", pid, class_getName([at class]), [[at description] UTF8String] ?: "",
+                           [[rb_send0(descriptor, "target") description] UTF8String] ?: "");
             } else if ([name hasSuffix:@"invalidateAssertionWithIdentifier:"] || [name hasSuffix:@"invalidateAssertionWithIdentifier:error:"]) {
                 atomic_fetch_add(&rb_invalidated, 1);
             } else if ([name isEqualToString:@"statesForPredicate:descriptor:error:"]) {
@@ -387,11 +464,53 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 /* an empty dictionary (MEASURED l3-361: count = 0, once per connection) gets an empty reply */
             } else if ([name hasPrefix:@"void_"] || [name hasPrefix:@"async_"] || [name isEqualToString:@"subscribeToProcessDeath:error:"]) {
                 /* accepted; nothing to return */
+            } else if ([name isEqualToString:@"saveEndowment:withError:"] && getenv("LINUX_DISPLAY_VIEW_SERVICES")) {   /* lab 2 C59d: only with --view-services */
+                /* lab 2 C59d: keep it; a WorkspaceEndpointInjection assertion hands it to its target */
+                id saved = rb_arg(message, objc_getClass("RBSSavedEndowment"), 0);
+                id key = rb_responds(saved, "key") ? rb_send0(saved, "key") : nil, value = rb_responds(saved, "endowment") ? rb_send0(saved, "endowment") : nil;
+                if (key && value) { if (!rb_saved_endowments) rb_saved_endowments = [NSMutableDictionary dictionary]; rb_saved_endowments[key] = value; }
+                else error = rb_error(@"saved endowment");
+                note = [NSString stringWithFormat:@"key=%@ saved=%d", key, key && value];
+            } else if ([name isEqualToString:@"executeLaunchRequest:error:"] && getenv("LINUX_DISPLAY_VIEW_SERVICES")) {
+                /* lab 2 C59d: FrontBoard (the view service's host) launches a view service DisplayHost already started for its open
+                 * request: the response names that process */
+                id req = rb_arg(message, objc_getClass("RBSLaunchRequest"), 0);
+                id ctx = rb_responds(req, "context") ? rb_send0(req, "context") : nil;
+                NSString *bid = nil; id ident = rb_responds(ctx, "identity") ? rb_send0(ctx, "identity") : nil;
+                if (rb_responds(ident, "embeddedApplicationIdentifier")) bid = rb_send0(ident, "embeddedApplicationIdentifier");
+                if (!bid && rb_responds(ctx, "bundleIdentifier")) bid = rb_send0(ctx, "bundleIdentifier");
+                id found = nil;
+                for (int k = 0; k < 40 && !found; k++) {
+                    for (NSNumber *q in rb_app_bundles) if ([rb_app_bundles[q] isEqualToString:bid]) { found = rb_handles[q]; break; }
+                    if (!found) usleep(100000);
+                }
+                id resp = found ? ((id (*)(id, SEL))objc_msgSend)([objc_getClass("RBSLaunchResponse") alloc], sel_registerName("_init")) : nil;
+                (void)resp; error = rb_error(@"launch: the view service is already running");   /* lab 2 C59d: RBSLaunchResponse is not RBSXPC-encodable as a reply (MEASURED); the host carries on after an error */
+                note = [NSString stringWithFormat:@"bundle=%@ process=%d", bid, found != nil];
+            } else if ([name isEqualToString:@"executeLaunchRequest:error:"] || [name isEqualToString:@"saveEndowment:withError:"]) {
+                /* lab 2 C59 DIAG: what an app-based view service host asks RunningBoard for */
+                Class cls = objc_getClass([name hasPrefix:@"execute"] ? "RBSLaunchRequest" : "RBSSavedEndowment");
+                id arg = rb_arg(message, cls, 0);
+                id ctx = rb_responds(arg, "context") ? rb_send0(arg, "context") : nil;
+                RB_LOG("diag pid=%d method=%s arg=%.1500s ctx=%.2500s\n", pid, name.UTF8String, [[arg description] UTF8String] ?: "nil",
+                       ctx ? [[NSString stringWithFormat:@"%@ ids=%@ map=%@ env=%@", ctx, rb_responds(ctx, "managedEndpointLaunchIdentifiers") ? rb_send0(ctx, "managedEndpointLaunchIdentifiers") : nil,
+                              rb_responds(ctx, "launchRequestIdentifierToMachNameMap") ? rb_send0(ctx, "launchRequestIdentifierToMachNameMap") : nil,
+                              rb_responds(ctx, "environment") ? rb_send0(ctx, "environment") : nil] UTF8String] : "nil");
+                error = rb_error([@"unsupported " stringByAppendingString:name]);
+                atomic_fetch_add(&rb_errors, 1);
             } else {
                 error = rb_error([@"unsupported " stringByAppendingString:name]);
                 atomic_fetch_add(&rb_errors, 1);
             }
-            rb_reply(peer, event, result, error);
+            if ([name isEqualToString:@"handshakeWithRequest:"] && result && getenv("LINUX_DISPLAY_VIEW_SERVICES") && rb_view_service_bundle(pid)
+                    && !rb_saved_endowments[@"com.apple.frontboard.workspace-service"]) {
+                rb_vs_hold(peer, event, result, pid);   /* lab 2 C59f */
+            } else {
+                if ([name isEqualToString:@"handshakeWithRequest:"] && result && getenv("LINUX_DISPLAY_VIEW_SERVICES") && rb_view_service_bundle(pid))
+                    rb_vs_add_endpoint(result, pid);
+                rb_reply(peer, event, result, error);
+            }
+            if ([name isEqualToString:@"saveEndowment:withError:"] && !error) rb_vs_answer("endowment");
             /* lab 2 C50: a new application tells every observer it is running and visible (after its own reply) */
             if ([name isEqualToString:@"handshakeWithRequest:"] && rb_should_log(n))
                 RB_LOG("handshake-observers pid=%d app=%s observers=%lu\n", pid, rb_app_bundles[@(pid)].UTF8String ?: "-", (unsigned long)rb_observers.count);
@@ -469,6 +588,88 @@ int cv_runningboard_stub_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t)
         if (!MACH_PORT_VALID(right) || mach_port_type(mach_task_self(), right, &type) || !(type & MACH_PORT_TYPE_SEND)) return EIO;
         *port = right;
         RB_LOG("listening port=%u service=com.apple.runningboard\n", right);
+    }
+    return 0;
+}
+
+
+/* lab 2 C61: LaunchServices' device identifier service (lsd's com.apple.lsd.advertisingidentifiers, NSXPC interface
+ * +[_LSDDeviceIdentifierService XPCInterface], protocol _LSDDeviceIdentifierProtocol) in DisplayHost.
+ * -[UIDevice identifierForVendor] asks it; without lsd the lookup answered 124 and the property was nil (MEASURED lab 2 t22ksN,
+ * Kickstarter; lab 4 TRIAGE #15: Swiftfin force-unwraps it and exits as it connects). With lsd hosted it was not stable either
+ * (two launches, two UUIDs, MEASURED t22ksS/t22ksS2): lsd's identifier store lives in the launch's prefix. Here an identifier is
+ * SHA-256(device seed ‖ type ‖ vendor) with the UUID version-4 bits, the seed (LINUX_DISPLAY_DEVICE_ID_SEED, 32 bytes kept per
+ * device by run.py) stable for the device, so it is stable across launches and shared by one vendor's apps, as on a simulator.
+ * Vendor = the asking app's bundle identifier without its last component (Apple's rule for apps not from the App Store; one
+ * component: the whole identifier). */
+#include <CommonCrypto/CommonDigest.h>
+@interface FrostlineDeviceIdentifiers : NSObject <NSXPCListenerDelegate>
+@end
+static NSData *did_seed;
+static FrostlineDeviceIdentifiers *did_host;
+static NSXPCListener *did_listener;
+static NSString *did_vendor_for_pid(pid_t pid) {
+    NSString *p = rb_executable_path(pid), *bid = nil;
+    for (NSString *q = p; q.length > 1; q = q.stringByDeletingLastPathComponent)
+        if ([q.pathExtension isEqualToString:@"app"] || [q.pathExtension isEqualToString:@"appex"]) { bid = [NSBundle bundleWithPath:q].bundleIdentifier; if ([q.pathExtension isEqualToString:@"app"]) break; }
+    if (!bid.length) return nil;
+    NSArray *c = [bid componentsSeparatedByString:@"."];
+    return c.count > 1 ? [[c subarrayWithRange:NSMakeRange(0, c.count - 1)] componentsJoinedByString:@"."] : bid;
+}
+static NSUUID *did_uuid(NSInteger type, NSString *vendor) {
+    if (!did_seed || !vendor.length) return nil;
+    /* type 0 = vendor (-[UIDevice identifierForVendor], MEASURED); any other type (I: the advertising identifier) is the zero UUID a
+     * simulator answers while tracking is not authorized */
+    if (type != 0) { unsigned char z[16] = {0}; return [[NSUUID alloc] initWithUUIDBytes:z]; }
+    NSMutableData *in = [did_seed mutableCopy];
+    [in appendData:[[NSString stringWithFormat:@"|%ld|%@", (long)type, vendor] dataUsingEncoding:NSUTF8StringEncoding]];
+    unsigned char h[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(in.bytes, (CC_LONG)in.length, h);
+    h[6] = (h[6] & 0x0f) | 0x40; h[8] = (h[8] & 0x3f) | 0x80;
+    return [[NSUUID alloc] initWithUUIDBytes:h];
+}
+@implementation FrostlineDeviceIdentifiers
+- (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)c {
+    (void)listener;
+    id iface = rb_send0((id)objc_getClass("_LSDDeviceIdentifierService"), "XPCInterface");
+    if (!iface) return NO;
+    c.exportedInterface = iface; c.exportedObject = self; [c resume];
+    return YES;
+}
+- (void)getIdentifierOfType:(NSInteger)type completionHandler:(void (^)(NSUUID *))reply {
+    pid_t pid = [NSXPCConnection currentConnection].processIdentifier;
+    NSString *vendor = did_vendor_for_pid(pid); NSUUID *u = did_uuid(type, vendor);
+    RB_LOG("device-identifier pid=%d type=%ld vendor=%s uuid=%s\n", pid, (long)type, vendor.UTF8String ?: "-", u.UUIDString.UTF8String ?: "nil");
+    if (reply) reply(u);
+}
+- (void)getIdentifierOfType:(NSInteger)type vendorName:(NSString *)vendor bundleIdentifier:(NSString *)bid completionHandler:(void (^)(NSUUID *))reply {
+    (void)bid; NSUUID *u = did_uuid(type, vendor);
+    RB_LOG("device-identifier type=%ld vendor=%s (named) uuid=%s\n", (long)type, vendor.UTF8String ?: "-", u.UUIDString.UTF8String ?: "nil");
+    if (reply) reply(u);
+}
+- (void)generateIdentifiersWithVendorName:(NSString *)v bundleIdentifier:(NSString *)b { (void)v; (void)b; }
+- (void)clearIdentifiersForUninstallationWithVendorName:(NSString *)v bundleIdentifier:(NSString *)b { (void)v; (void)b; }
+- (void)urlContainsDeviceIdentifierForAdvertising:(NSString *)u completionHandler:(void (^)(BOOL))reply { (void)u; if (reply) reply(NO); }
+- (void)clearAllIdentifiersOfType:(NSInteger)t { (void)t; }
+@end
+__attribute__((visibility("default"))) int cv_device_identifier_service_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_port_t *port) {
+    const char *hex = getenv("LINUX_DISPLAY_DEVICE_ID_SEED");
+    if (!copy_listener_port || !port || !hex || strlen(hex) != 64) return EINVAL;
+    if (!dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW | RTLD_GLOBAL) || !objc_getClass("_LSDDeviceIdentifierService")) return ENOTSUP;
+    @autoreleasepool {
+        unsigned char b[32]; for (int i = 0; i < 32; i++) { unsigned v = 0; if (sscanf(hex + 2 * i, "%2x", &v) != 1) return EINVAL; b[i] = (unsigned char)v; }
+        did_seed = [NSData dataWithBytes:b length:32];
+        Protocol *proto = objc_getProtocol("_LSDDeviceIdentifierProtocol");   /* NSXPC exports an object that conforms */
+        if (proto) class_addProtocol([FrostlineDeviceIdentifiers class], proto);
+        did_host = [FrostlineDeviceIdentifiers new];
+        did_listener = [NSXPCListener anonymousListener]; did_listener.delegate = did_host; [did_listener resume];
+        NSXPCListenerEndpoint *endpoint = did_listener.endpoint;
+        SEL getter = NSSelectorFromString(@"_endpoint");
+        if (!endpoint || ![endpoint respondsToSelector:getter]) return ENOTSUP;
+        xpc_endpoint_t xpc = ((xpc_endpoint_t (*)(id, SEL))objc_msgSend)(endpoint, getter);
+        mach_port_t right = xpc ? copy_listener_port(xpc) : MACH_PORT_NULL;
+        if (!MACH_PORT_VALID(right)) return EIO;
+        *port = right;
+        RB_LOG("device-identifier listening port=%u service=com.apple.lsd.advertisingidentifiers\n", right);
     }
     return 0;
 }

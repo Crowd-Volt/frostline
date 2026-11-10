@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 9 Nov 2026 19:00:12 +0000
+Subject: [PATCH] D117: psynch errors are errno
+
+What: The nine psynch wrappers (cvbroad, cvclrprepost, cvsignal, cvwait, mutexdrop, mutexwait, rw_rdlock, rw_unlock, rw_wrlock) return darlingserver's positive error as -errno (XNU: errno with the carry set) instead of as the update value.
+
+Why: pthread_cond_timedwait never returned ETIMEDOUT and libpthread folded error codes into its condvar/mutex sequence words; the counters drifted until pthread_cond_signal aborted with EAGAIN.
+
+Evidence: lab 3 v42: cvprobe timedwait_etimedout 0/20 -> 20/20; LocalSend Dart ConditionVariable::Notify abort 2 of 3 trace-off runs -> 0 of 26
+Origin: lab 3 v42 0248
+Canon3-Id: D117
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c          | 4 +++-
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_cvclrprepost.c     | 4 +++-
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c         | 4 +++-
+ .../emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c | 4 +++-
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_mutexdrop.c        | 4 +++-
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_mutexwait.c        | 4 +++-
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_rw_rdlock.c        | 4 +++-
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_rw_unlock.c        | 4 +++-
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_rw_wrlock.c        | 4 +++-
+ 9 files changed, 27 insertions(+), 9 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c
+index 997b2a8..f3631a8 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c
+@@ -17,5 +17,7 @@ long sys_psynch_cvbroad(void* cv, uint64_t cvlsgen, uint64_t cvudgen, uint32_t f
+ 		__simple_abort();
+ 	}
+ 
+-	return (ret) ? ret : retval;
++	// lab 3 0248: a positive code is the call's BSD error (XNU returns it in errno with the carry set), not an update value; long, so the
++	// negation is not lost to the uint32_t retval in the conditional's type
++	return (ret) ? -(long)ret : (long)retval;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvclrprepost.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvclrprepost.c
+index d913003..26dfd4a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvclrprepost.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvclrprepost.c
+@@ -16,5 +16,7 @@ long sys_psynch_cvclrprepost(void* cv, uint32_t cvgen, uint32_t cvugen, uint32_t
+ 		__simple_abort();
+ 	}
+ 
+-	return (ret) ? ret : retval;
++	// lab 3 0248: a positive code is the call's BSD error (XNU returns it in errno with the carry set), not an update value; long, so the
++	// negation is not lost to the uint32_t retval in the conditional's type
++	return (ret) ? -(long)ret : (long)retval;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c
+index a11c77c..9886c13 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c
+@@ -17,5 +17,7 @@ long sys_psynch_cvsignal(void* cv, uint32_t cvlsgen, uint32_t cvugen, int thread
+ 		__simple_abort();
+ 	}
+ 
+-	return (ret) ? ret : retval;
++	// lab 3 0248: a positive code is the call's BSD error (XNU returns it in errno with the carry set), not an update value; long, so the
++	// negation is not lost to the uint32_t retval in the conditional's type
++	return (ret) ? -(long)ret : (long)retval;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c
+index d093b73..12b5da1 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c
+@@ -21,5 +21,7 @@ long sys_psynch_cvwait(void* cv, uint64_t cvlsgen, uint32_t cvugen, void * mutex
+ 		__simple_abort();
+ 	}
+ 
+-	return (ret) ? ret : retval;
++	// lab 3 0248: a positive code is the call's BSD error (XNU returns it in errno with the carry set), not an update value; long, so the
++	// negation is not lost to the uint32_t retval in the conditional's type
++	return (ret) ? -(long)ret : (long)retval;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexdrop.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexdrop.c
+index 1799f60..45bcda2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexdrop.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexdrop.c
+@@ -16,5 +16,7 @@ long sys_psynch_mutexdrop(void* mutex, uint32_t mgen, uint32_t ugen, uint64_t ti
+ 		__simple_abort();
+ 	}
+ 
+-	return (ret) ? ret : retval;
++	// lab 3 0248: a positive code is the call's BSD error (XNU returns it in errno with the carry set), not an update value; long, so the
++	// negation is not lost to the uint32_t retval in the conditional's type
++	return (ret) ? -(long)ret : (long)retval;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexwait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexwait.c
+index 2a05251..23109ba 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexwait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexwait.c
+@@ -21,5 +21,7 @@ long sys_psynch_mutexwait(void* mutex, uint32_t mgen, uint32_t ugen, uint64_t ti
+ 		__simple_abort();
+ 	}
+ 
+-	return (ret) ? ret : retval;
++	// lab 3 0248: a positive code is the call's BSD error (XNU returns it in errno with the carry set), not an update value; long, so the
++	// negation is not lost to the uint32_t retval in the conditional's type
++	return (ret) ? -(long)ret : (long)retval;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_rdlock.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_rdlock.c
+index b002d68..699afb9 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_rdlock.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_rdlock.c
+@@ -20,5 +20,7 @@ long sys_psynch_rw_rdlock(void* rwlock, uint32_t lgenval, uint32_t ugenval, uint
+ 		__simple_abort();
+ 	}
+ 
+-	return (ret) ? ret : retval;
++	// lab 3 0248: a positive code is the call's BSD error (XNU returns it in errno with the carry set), not an update value; long, so the
++	// negation is not lost to the uint32_t retval in the conditional's type
++	return (ret) ? -(long)ret : (long)retval;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_unlock.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_unlock.c
+index 9c980bf..d0e3679 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_unlock.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_unlock.c
+@@ -16,5 +16,7 @@ long sys_psynch_rw_unlock(void* rwlock, uint32_t lgenval, uint32_t ugenval, uint
+ 		__simple_abort();
+ 	}
+ 
+-	return (ret) ? ret : retval;
++	// lab 3 0248: a positive code is the call's BSD error (XNU returns it in errno with the carry set), not an update value; long, so the
++	// negation is not lost to the uint32_t retval in the conditional's type
++	return (ret) ? -(long)ret : (long)retval;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_wrlock.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_wrlock.c
+index 38427a7..3f677ef 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_wrlock.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_wrlock.c
+@@ -20,5 +20,7 @@ long sys_psynch_rw_wrlock(void* rwlock, uint32_t lgenval, uint32_t ugenval, uint
+ 		__simple_abort();
+ 	}
+ 
+-	return (ret) ? ret : retval;
++	// lab 3 0248: a positive code is the call's BSD error (XNU returns it in errno with the carry set), not an update value; long, so the
++	// negation is not lost to the uint32_t retval in the conditional's type
++	return (ret) ? -(long)ret : (long)retval;
+ }

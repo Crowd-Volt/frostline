@@ -42,6 +42,33 @@ if os.environ.get('FROSTLINE_FIXTURE'):
 # evaluation (default: RN's evaluateJavaScript). The P75 observer's milestone lines become markers "ms:<name>".
 UI_MARKER = os.environ.get('FROSTLINE_UI_MARKER') or 'evaluateJavaScript'
 MS_RX = __import__('re').compile(rb'frostline-milestone name=([a-z-]+)[ \n]')
+# lab 4 L4-0129: what the monitor keeps of each new unique frame. Detection only needs the frame hashes (timeline rows), so the
+# default writes no frame files. Before, every unique frame was saved raw (1.4 MB each, up to 200 per launch): MEASURED lab 4
+# turn 33, 6-34 frames (8-48 MB) in a launch plus 20 s on its first screen, ~134 MB per scoreboard session in turn 32; read
+# back by nothing but valtools (arttl, c4stats: run them with monframes).
+# Variant tokens (CANON3_VARIANT, from drive.py): monframes = the raw frame-NN.rgba files as before; monpng = frame-NN.png
+# (zlib level 1, about 3-10% of raw). FROSTLINE_MONITOR_FRAMES=raw|png|off overrides the tokens.
+_TOKENS = set((os.environ.get('CANON3_VARIANT') or '').split('+'))
+FRAME_FILES = os.environ.get('FROSTLINE_MONITOR_FRAMES') or ('raw' if 'monframes' in _TOKENS else 'png' if 'monpng' in _TOKENS else 'off')
+
+
+def png_bytes(raw, width=402, height=874):
+    import struct
+    import zlib
+    row = width * 4
+    rows = b''.join(b'\x00' + raw[y * row:(y + 1) * row] for y in range(height))
+
+    def chunk(tag, data):
+        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)) +
+            chunk(b'IDAT', zlib.compress(rows, 1)) + chunk(b'IEND', b''))
+
+
+def keep_frame(idx, raw):
+    if FRAME_FILES == 'raw':
+        (OUT / ('frame-%02d.rgba' % idx)).write_bytes(raw)
+    elif FRAME_FILES == 'png':
+        (OUT / ('frame-%02d.png' % idx)).write_bytes(png_bytes(raw))
 first_frame = None
 MARKERS = {
     b'[RCTMultipartDataTask] GET http://127.0.0.1:18083': 'bundle-GET',
@@ -121,13 +148,14 @@ def own_stderr():
     except (OSError, AttributeError, IndexError, ValueError):
         return None
 stderr_offset = 0
+stderr_own = False   # canon4.19 r1
 pending = b''
 diag_total = 0
 reply_total = 0
 count_pending = b''
 last_cpu = 0.0
 reason = 'bound'
-emit(event='monitor-start', prefix=str(PREFIX), bound=BOUND)
+emit(event='monitor-start', prefix=str(PREFIX), bound=BOUND, frame_files=FRAME_FILES)
 # canon4.7 H09: CLOCK_MONOTONIC <-> wall pair, so the runtime's mono_us= stamps (D38/D39/P72) map onto t.
 emit(event='clock-pair', mono=time.monotonic(), wall_now=time.time())
 
@@ -173,7 +201,7 @@ while time.time() - T0 < BOUND:
                 idx = len(unique_frames)
                 unique_frames[digest] = {'index': idx, 't': round(time.time() - T0, 3),
                                          'known': known_name(digest, raw)}
-                (OUT / ('frame-%02d.rgba' % idx)).write_bytes(raw)
+                keep_frame(idx, raw)
                 emit(event='frame', index=idx, sha256=digest, known=known_name(digest, raw),
                      bytes=len(raw), after_eval=eval_at is not None)
             else:
@@ -198,7 +226,22 @@ while time.time() - T0 < BOUND:
         cand = own_stderr()
         if cand is not None:
             stderr = cand.open('rb')
+            stderr_own = True
             emit(event='stderr-open', path=str(cand), own=True)
+    elif not stderr_own:
+        # canon4.19 r1: a run picked by the newest-run fallback below is provisional. MEASURED (valtools/c419/monrace.sh, and the
+        # canon4.18 VMs r1/r4/r5): the background cache build's run, named within 2 s of this monitor's start while its own
+        # launch.stdout did not exist yet, was adopted for good; that build was generating (empty stderr, then frozen), so this
+        # launch never saw a marker (no first UI: Settings 240 s timeout, add's 400 s order recording). As soon as this launch
+        # names its own run, switch to it and forget what the other run's lines said.
+        cand = own_stderr()
+        if cand is not None and str(cand) != stderr.name:
+            stderr.close()
+            stderr = cand.open('rb')
+            stderr_own = True
+            stderr_offset = 0; pending = b''; count_pending = b''; diag_total = 0; reply_total = 0
+            markers_seen.clear(); eval_at = None; ui_first = None; ui_first_hash = None
+            emit(event='stderr-open', path=str(cand), own=True, switched=True)
     if stderr is None and not os.environ.get('FROSTLINE_DEVICE') and not (OUT / 'launch.stdout').is_file():
         # canon4.9 H11: the runner starts after this monitor (run.sh), so its run directory is named at or after T0. The old
         # T0 - 60 s window picked the previous launch's stderr when launches follow each other within a minute (down is

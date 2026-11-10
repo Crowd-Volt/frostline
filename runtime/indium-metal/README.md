@@ -13,8 +13,16 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
   does not use (I).
 - **Layer off:** CompatProbe 68, 68; cold-launch loop 20/20.
 - **Layer on:** Wikipedia, Ice Cubes and DuckDuckGo all ready, 0 faults.
-- **Performance:** command buffers take 7.5–13.6 ms; animating frames take 57–142 ms (CPU bound, I). The in-app 2× against
-  native is the session's 4 `app_cpus`.
+- **First frame (lab 3 v42, M):** 9–13 s after `up` (was 137–142 s: the TLS guard missed the shared-cache libdyld, L3-0247).
+- **Performance:** command buffers take 7.5–13.6 ms. Animating frames (lab 3 v43, M): Open Food Facts 20.7–21.6 ms
+  (47–48.5 fps), LocalSend 33.5 ms (30 fps, two vsyncs), Habo ~32 ms. The in-app 2× against native is the session's 4
+  `app_cpus`.
+- **Presentation (lab 3 v43, L3-0252, M):** drawables are linear shared textures (Indium `Texture::hostMapping`, L3-0251);
+  the CGImage reads the lavapipe render target in place. No blit, no fence wait, no copy. Open Food Facts 23.4–23.6 →
+  20.7–21.6 ms per frame; per-frame present work 0.38–0.44 → 0.02 ms; pixels identical to the readback path.
+- **Event loop (lab 3 v43, L3-0254, M):** Indium's poller waited on all pending semaphores with wait-any, which Mesa
+  implements as a zero-timeout poll loop. It spun at 28–59 % of a core in `futex`. It now waits on one semaphore. Open Food
+  Facts 20.4–22.2 → 17.6–19.4 ms per frame, Habo 25.3–26.1 → 22.2–23.7 ms.
 - The full verdict is `apps/wave1/XCTEST-RESULTS.md` §verdict41 on the mirror.
 
 ## Files
@@ -24,7 +32,8 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 | `FLIndiumMetal.mm` | the ObjC layer. Device, queue, command buffer, render/blit/compute encoders, buffer, texture, sampler, depth/stencil, library, function, pipelines and drawable read Apple's descriptor objects through public properties and forward to Indium's C++ API. Unimplemented selectors answer 0/nil and are logged once |
 | `fl_elfcalls.c` | resolves Darling's `_elfcalls` for Indium in DARLING mode (lab 3 v40) |
 | `build.sh` | builds the one Mach-O for the iOS simulator: Indium + Iridium sources, `fl_elfcalls.c`, `FLIndiumMetal.mm` |
-| `indium-patches/` | the upstream Indium series L3-0240…0245; see `UPSTREAM.md` |
+| `indium-patches/` | the Indium series L3-0240…0245, 0250, 0251 (`README.md` there); see `UPSTREAM.md` |
+| `upstream/` | the same patches as PR-ready series for `darlinghq/indium`, PR texts and test results (not opened) |
 | `lab/` | lab 3 tools (Impeller coverage, harness insert runs, first-frame wait, Dart VM-service URI finder) and the native harnesses (`imperf`, `iricov`). They are lab paths, not product code |
 
 ## Behaviour the layer must keep (each one fixed a measured failure)
@@ -40,9 +49,15 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 
 ## STOPGAPs
 
-- `FlutterMetalLayer` is turned off for this device, so Flutter uses CAMetalLayer. Retire it with IOSurface-backed textures.
-- Presentation reads every frame back into a CGImage on a private sublayer.
+- `FlutterMetalLayer` is turned off for this device, so Flutter uses CAMetalLayer. It needs `IOSurfaceCreate`, and this
+  runtime has no IOSurface service (`com.apple.IOSurface.Remote` is a simulator-to-host service), so it cannot be retired
+  until IOSurface exists (lab 3 v43).
+- The presented image is a CGImage over the drawable's memory on a private sublayer; CoreAnimation still encodes it into
+  each transaction (no shared-memory surface to DisplayHost yet).
 - `newBufferWithBytesNoCopy` copies once.
+- `newLibraryWithSource:` (runtime MSL compilation) is unsupported and logged; MapLibre builds every shader this way, so
+  its maps show only the clear colour (lab 3 v43, MapProbe43). Indium already takes SPIR-V plus reflection
+  (`Device::newLibrary(spv, reflection)`); an MSL front end (for example `mslc`, licence to be checked) would feed it.
 
 ## Switches (child environment)
 
@@ -53,25 +68,43 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 | `FROSTLINE_INDIUM_TRACE=1` | first-call selector trace, pass log, the engine's syslog copied to stderr (capped) |
 | `FROSTLINE_INDIUM_SYSLOG=1` | the syslog copy alone |
 | `FROSTLINE_INDIUM_KEEP_FML=1` | keep `FlutterMetalLayer` |
+| `FROSTLINE_INDIUM_PRESENT=readback` | v41's present path (private drawable, blit, fence wait, copy), for A/B |
+| `FROSTLINE_INDIUM_FRAMESTATS=1` (or `=N`) | log present-interval percentiles and per-stage times every 128 (N) frames |
+| `FROSTLINE_INDIUM_POLL_NS=N` | the event thread's wait timeout (default 50 ms; 0 = none). With L3-0254 a wait on pending work is bounded to 4 ms anyway |
 
-## INTEGRATE (for canon)
+## Ship form (lab 3 v42, L3-0249; opt-in)
 
-- **Order:**
-  1. `feat(runtime): Indium patch series` (text only);
-  2. `feat(runtime): app-scoped Metal layer`;
-  3. `chore(runtime): lab tools`.
-- **No Darling or core change, and no kit change yet.** Every v41 run used the launcher's existing child insert
-  (`FROSTLINE_CHILD_ENV_DYLD_INSERT_LIBRARIES`).
-- **Ship form (next round):**
-  - build with `build.sh` in `make_additions`;
-  - `install -m 0755` to `/usr/lib/libFrostlineIndiumMetal.dylib` in the runtime additions, with an origin-map entry and a
-    re-receipt;
-  - 0235's `--variant softmetal` slot becomes `indiummetal`, opt-in;
-  - `setup` checks for host `libvulkan.so.1`, the lavapipe ICD and `libLLVM.so.19.1`.
-- **What canon should validate:**
-  - CompatProbe and the cold loop with the variant off;
-  - with it on: Wikipedia, Ice Cubes, DuckDuckGo and one Flutter app;
-  - keep P49's map guard gated.
-- **Open:**
-  - a Dart VM `ConditionVariable::Notify` abort in 2 of 3 LocalSend runs without the syslog copy (I: Darling psynch);
-  - debug-mode Dart takes > 2 min of main-thread CPU before the first frame.
+- `frostline up APP --variant indiummetal`: run.py checks that the runtime additions provision
+  `/usr/lib/libFrostlineIndiumMetal.dylib` and `/usr/lib/frostline-vulkan/{libvulkan.so.1, libvulkan_lvp.so, lvp_icd.json}`.
+  Without them it refuses, naming the missing files. With them, it prepends the dylib to the app child's inserts through the
+  launcher's existing child step (lab 3 0166; no DisplayHost change) and passes `FROSTLINE_INDIUM_VULKAN_DIR`.
+- The layer (`fl_vulkan_bind`) points the host Vulkan loader at that manifest (`VK_DRIVER_FILES`, set through `_elfcalls`)
+  and loads that loader before Indium does.
+- `frostline selftest` reports `indium_metal`: provisioned, usable, and the host libraries lavapipe or Iridium lack
+  (LLVM 20, libdrm, xcb, wayland-client; LLVM 19). It never fails the selftest.
+- Lab 3 v42 (M): LocalSend first present 9–13 s after `up` (23 runs), Habo 12–17 s, Open Food Facts 12–16 s, 0 faults;
+  Wikipedia, Ice Cubes and DuckDuckGo ready with the variant on. The kit form is built by `lab/tools/mk42.py` and
+  `lab/tools/edit0249.py`.
+
+## INTEGRATE (for canon; the canon4.19 integrator merges, lab 3 does not)
+
+- **Order:** v41's three commits, then `fix(runtime): TLS guard…` (L3-0247), `fix(darling): psynch…` (L3-0248, core),
+  `fix(indium): primitive restart…` (L3-0250), `feat(runtime): opt-in indiummetal variant…` (L3-0249).
+- **Rebuilds:**
+  - 0247: rebuild `libFrostlineTLS19.dylib` and re-receipt every additions tree;
+  - 0248: libsystem_kernel, which means a new core: dyld cache key, re-prewarm, full gate, prebuilt store, fresh VM,
+    scoreboard;
+  - 0249/0250: build the layer with `indium-patches/0001…0007` and install the four files into the additions template
+    (modes 0555, json 0444) with origin entries, then re-receipt.
+- **Keep it opt-in:** `indiummetal` is a token, not a default variant. Keep P49's map guard gated.
+- **Validate:**
+  - variant off: CompatProbe and the cold loop (lab: 68, 68; 20/20);
+  - `cvprobe` 20/20 `ETIMEDOUT`;
+  - `cv19-tls installed site=0x18008a66c` in an app child;
+  - with the variant: the three Flutter apps' first screens, plus Wikipedia, Ice Cubes and DuckDuckGo with 0 faults;
+  - the refusal on a kit without the files.
+- **Full notes:** `apps/wave1/_lab3-xctest/v42/INTEGRATE.md` on the mirror.
+- **STOPGAPs kept:**
+  - `FlutterMetalLayer` off;
+  - per-frame readback;
+  - `newBufferWithBytesNoCopy` copies once.

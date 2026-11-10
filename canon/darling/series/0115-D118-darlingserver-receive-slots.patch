@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Mon, 9 Nov 2026 21:26:32 +0000
+Subject: [PATCH] D118: darlingserver receive slots
+
+What: MessageQueue::receiveMany keeps its 16 receive slots in the queue across calls; a slot whose message is handed on is replaced with a fresh Message, the others are reused. Same recvmmsg, flags, buffers and descriptors, same lock.
+
+Why: Every receive round constructed and destroyed 16 Message objects (malloc'd control header, zeroed 256-byte buffer, std::function), two rounds per wake-up.
+
+Evidence: lab 3 v43: building/destroying the 16-slot array was ~14 % of darlingserver samples under an RPC loop; with the kept slots each RPC ~9 % faster, server CPU -7..-17 %
+Origin: lab 3 v43 0253
+Canon3-Id: D118
+Applied: applied with git apply
+---
+ .../internal-include/darlingserver/message.hpp           | 6 ++++++
+ src/external/darlingserver/src/message.cpp               | 9 +++++++--
+ 2 files changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/message.hpp b/src/external/darlingserver/internal-include/darlingserver/message.hpp
+index 876936d..de80701 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/message.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/message.hpp
+@@ -25,6 +25,8 @@
+ #include <vector>
+ #include <cstdint>
+ #include <deque>
++#include <array>
++#include <memory>
+ #include <mutex>
+ #include <optional>
+ #include <functional>
+@@ -163,6 +165,10 @@ namespace DarlingServer {
+ 		std::deque<Message> _messages;
+ 		mutable std::mutex _lock;
+ 		std::function<void()> _messageArrivalNotificationCallback = nullptr;
++		// lab 3 v43 (L3-0253): receiveMany's slots persist across calls; only a slot whose message was handed on is
++		// replaced. Before, every call built 16 messages per recvmmsg round (two rounds per wake-up: the data, then EAGAIN),
++		// about 32 constructions and 96 allocations for one RPC.
++		std::unique_ptr<std::array<Message, 16>> _receiveSlots;
+ 
+ 	public:
+ 		void setMessageArrivalNotificationCallback(std::function<void()> messageArrivalNotificationCallback);
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index 73ec2bc..996a72c 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -641,9 +641,12 @@ bool DarlingServer::MessageQueue::receiveMany(int socket) {
+ 	struct mmsghdr mmsgs[16];
+ 	int ret = 0;
+ 
+-	while (ret >= 0) {
+-		std::array<Message, sizeof(mmsgs) / sizeof(*mmsgs)> messages;
++	if (!_receiveSlots) {
++		_receiveSlots = std::make_unique<std::array<Message, sizeof(mmsgs) / sizeof(*mmsgs)>>();
++	}
++	auto& messages = *_receiveSlots;
+ 
++	while (ret >= 0) {
+ 		for (size_t i = 0; i < messages.size(); ++i) {
+ 			mmsgs[i].msg_hdr = messages[i].rawHeader();
+ 			mmsgs[i].msg_len = 0;
+@@ -667,6 +670,8 @@ bool DarlingServer::MessageQueue::receiveMany(int socket) {
+ 			messages[i].data().resize(mmsgs[i].msg_len);
+ 			messages[i].setAddress(Address(*(const struct sockaddr_un*)mmsgs[i].msg_hdr.msg_name, mmsgs[i].msg_hdr.msg_namelen));
+ 			_messages.push_back(std::move(messages[i]));
++			// the slot was moved from; give it fresh storage for the next round
++			messages[i] = Message();
+ 		}
+ 	}
+ 

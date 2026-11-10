@@ -2365,6 +2365,14 @@ int linux_display_start(const char *path) {
      int rb_rc=cv_runningboard_stub_start(uis_copy_listener_port,&rb);
      if(rb_rc)fprintf(stderr,"linux-display runningboard start-failed rc=%d\n",rb_rc);
      else bootstrap_admit_runningboard(rb);
+     /* lab 2 C61: LaunchServices' device identifier service (identifierForVendor), run.py --device-identifiers */
+     if(getenv("LINUX_DISPLAY_DEVICE_ID_SEED")){
+      extern int cv_device_identifier_service_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
+      mach_port_t did=MACH_PORT_NULL; int did_rc=cv_device_identifier_service_start?cv_device_identifier_service_start(uis_copy_listener_port,&did):-1;
+      if(did_rc||bootstrap_registry_add("com.apple.lsd.advertisingidentifiers",did)||bootstrap_registry_add("com.apple.lsd.system.advertisingidentifiers",did))
+       fprintf(stderr,"linux-display device-identifier start-failed rc=%d\n",did_rc);
+      unsetenv("LINUX_DISPLAY_DEVICE_ID_SEED");
+     }
     }
     unsetenv("LINUX_DISPLAY_RUNNINGBOARD_STUB");
    }

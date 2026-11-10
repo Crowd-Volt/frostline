@@ -177,7 +177,7 @@ static int reserve_names(const char *list,long owner) {
  }
  return count;
 }
-#define MAX_DAEMONS 24   /* lab 2 L2-LS-0002: was 8; the hosted LaunchServices stack adds lsd, pkd, containermanagerd(_system), installd; lab 2 C16: 24 (demand jobs) */
+#define MAX_DAEMONS 96   /* lab 2 C59: the runtime view services (64 apps) as demand jobs */   /* lab 2 L2-LS-0002: was 8; the hosted LaunchServices stack adds lsd, pkd, containermanagerd(_system), installd; lab 2 C16: 24 (demand jobs) */
 static long daemon_pids[MAX_DAEMONS];
 static int daemon_count;
 static char daemon_status_paths[MAX_DAEMONS][4096];
@@ -380,6 +380,16 @@ static void daemon_prewarm_start(int idx,int delay_ms) {
  if(nn>=MAX_DAEMONS)return; now[nn]=(struct daemon_prewarm){idx,delay_ms};
  pthread_t th; if(!pthread_create(&th,NULL,daemon_prewarm_main,&now[nn]))pthread_detach(th); nn++;
 }
+/* lab 2 C59b: start a demand job by its tag through the demand path (FrontBoard opening a view service for its host).
+ * Returns the job index, or -1 when no such job is hosted here. */
+/* lab 2 C59c: the live pid of hosted job <idx> (0 while it is not running) */
+long linux_display_job_pid(int idx) { return (idx>=0&&idx<daemon_count)?daemon_pids[idx]:0; }
+int linux_display_job_start_tag(const char *tag) {
+ if(!tag||!*tag)return -1;
+ for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,tag)){ daemon_prewarm_start(i,0);
+   fprintf(stderr,"linux-display job-open tag=%s idx=%d state=%d\n",tag,i,daemon_specs[i].state); return i; }
+ return -1;
+}
 /* Parse once, after the jobs are armed: "@0" entries start now, "@+N" entries wait for daemon_prewarm_app_launch(). */
 static void daemon_prewarm_arm(void) {
  const char *pw=getenv("LINUX_DISPLAY_JOB_PREWARM"); if(!pw||!*pw)return;
@@ -494,7 +504,7 @@ static int spawn_daemons(char **argv) {
  {
   const char *list=getenv("LINUX_DISPLAY_DAEMONS");
   if(list&&*list) {
-   static char lbuf[8192];   /* lab 2 L2-LS-0018: relaunch specs point into it */
+   static char lbuf[65536];   /* lab 2 L2-LS-0018: relaunch specs point into it; lab 2 C59: was 8192 (the view services) */
    if(snprintf(lbuf,sizeof(lbuf),"%s",list)>=(int)sizeof(lbuf))return 13;
    daemon_image=argv[1]; daemon_prefix=argv[4]; linux_display_job_demand_hook=daemon_demand;
    char *save=NULL;

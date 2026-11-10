@@ -1,0 +1,305 @@
+From 34c0ba32504bc390d5284fb17b6ef5b7bf93fc9f Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 18:53:09 +0000
+Subject: [PATCH] feat(indium): host mapping for linear shared textures
+
+A shared-storage texture created with allowGPUOptimizedContents = false
+already gets VK_IMAGE_TILING_LINEAR storage in host-coherent memory.
+Texture::hostMapping(level, slice, mapping) returns its host address,
+row pitch, depth pitch and length (vkGetImageSubresourceLayout), so a
+caller can read or write the texels in place, as with a Metal shared
+texture, instead of a staging buffer and a blit. Every other texture
+returns false.
+---
+ include/indium/texture.hpp                 |  21 ++++
+ private-include/indium/texture.private.hpp |   2 +
+ src/indium/texture.cpp                     |  32 ++++++
+ test/CMakeLists.txt                        |   1 +
+ test/host-mapping/CMakeLists.txt           |   5 +
+ test/host-mapping/README.md                |   4 +
+ test/host-mapping/host-mapping.cpp         | 122 +++++++++++++++++++++
+ 7 files changed, 187 insertions(+)
+ create mode 100644 test/host-mapping/CMakeLists.txt
+ create mode 100644 test/host-mapping/README.md
+ create mode 100644 test/host-mapping/host-mapping.cpp
+
+diff --git a/include/indium/texture.hpp b/include/indium/texture.hpp
+index 66ebeb3..e26d3f6 100644
+--- a/include/indium/texture.hpp
++++ b/include/indium/texture.hpp
+@@ -11,6 +11,17 @@ namespace Indium {
+ 	class Device;
+ 	class Buffer;
+ 
++	// Where the host addresses a texture's texels directly (Texture::hostMapping).
++	struct TextureHostMapping {
++		void* contents = nullptr;
++		// rows of the subresource start this many bytes apart from `contents`
++		size_t bytesPerRow = 0;
++		// slices of a 3D level start this many bytes apart (0 for other textures)
++		size_t bytesPerImage = 0;
++		// bytes of the subresource from `contents`
++		size_t length = 0;
++	};
++
+ 	struct TextureDescriptor {
+ 		TextureType textureType = TextureType::e2D;
+ 		PixelFormat pixelFormat = PixelFormat::RGBA8Unorm;
+@@ -81,6 +92,16 @@ namespace Indium {
+ 		virtual size_t bufferOffset() const;
+ 		virtual size_t bufferBytesPerRow() const;
+ 
++		// The host address of one level and slice, for a texture whose storage the host can address
++		// in place: a shared-storage texture created with `allowGPUOptimizedContents = false`, which
++		// gets linear (row-major) storage in host-coherent memory. Returns false, leaving `mapping`
++		// unchanged, for every other texture; those keep replaceRegion and getBytes.
++		//
++		// The mapping stays valid for the texture's lifetime. As with a Metal shared buffer, the
++		// caller orders host access against GPU work itself (for example, reads after the command
++		// buffer that wrote the texture has completed).
++		virtual bool hostMapping(size_t mipmapLevel, size_t slice, TextureHostMapping& mapping);
++
+ 		virtual std::shared_ptr<Texture> newTextureView(PixelFormat pixelFormat) = 0;
+ 		virtual std::shared_ptr<Texture> newTextureView(PixelFormat pixelFormat, TextureType textureType, const Range<size_t>& levels, const Range<size_t>& layers) = 0;
+ 		virtual std::shared_ptr<Texture> newTextureView(PixelFormat pixelFormat, TextureType textureType, const Range<size_t>& levels, const Range<size_t>& layers, const TextureSwizzleChannels& swizzle) = 0;
+diff --git a/private-include/indium/texture.private.hpp b/private-include/indium/texture.private.hpp
+index e6ec65a..9c8e1c2 100644
+--- a/private-include/indium/texture.private.hpp
++++ b/private-include/indium/texture.private.hpp
+@@ -169,6 +169,7 @@ namespace Indium {
+ 		VkDeviceMemory _memory = VK_NULL_HANDLE;
+ 		StorageMode _storageMode;
+ 		MemoryPool::Allocation _allocation;
++		VkImageTiling _tiling = VK_IMAGE_TILING_OPTIMAL;
+ 
+ 	public:
+ 		// A linear image in a Linux DMA-BUF to use as the texture's storage.
+@@ -198,6 +199,7 @@ namespace Indium {
+ 		virtual size_t sampleCount() const override;
+ 		virtual bool framebufferOnly() const override;
+ 		virtual bool allowGPUOptimizedContents() const override;
++		virtual bool hostMapping(size_t mipmapLevel, size_t slice, TextureHostMapping& mapping) override;
+ 		virtual bool shareable() const override;
+ 		virtual TextureSwizzleChannels swizzle() const override;
+ 
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 53ad218..d60b37d 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -37,6 +37,10 @@ size_t Indium::Texture::bufferBytesPerRow() const {
+ 	return 0;
+ };
+ 
++bool Indium::Texture::hostMapping(size_t mipmapLevel, size_t slice, TextureHostMapping& mapping) {
++	return false;
++};
++
+ std::shared_ptr<Indium::Texture> Indium::PrivateTexture::newTextureView(PixelFormat pixelFormat) {
+ 	return newTextureView(
+ 		pixelFormat,
+@@ -538,6 +542,7 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 	}
+ 
+ 	DynamicVK::vkBindImageMemory(_device->device(), _image, _memory, memoryOffset);
++	_tiling = info.tiling;
+ 
+ 	// transition the image into the general layout
+ 	// the one-shot command pool is shared by every thread that uploads or reads back
+@@ -749,6 +754,33 @@ bool Indium::ConcreteTexture::allowGPUOptimizedContents() const {
+ 	return _descriptor.allowGPUOptimizedContents;
+ };
+ 
++bool Indium::ConcreteTexture::hostMapping(size_t mipmapLevel, size_t slice, TextureHostMapping& mapping) {
++	// only linear storage has a layout the host may rely on (vkGetImageSubresourceLayout), and only
++	// shared storage is host-coherent (chooseMemoryType); imported DMA-BUFs are not mapped here
++	if (_tiling != VK_IMAGE_TILING_LINEAR || _storageMode != StorageMode::Shared || _allocation.memory == VK_NULL_HANDLE) {
++		return false;
++	}
++	bool isCube = _descriptor.textureType == TextureType::eCube || _descriptor.textureType == TextureType::eCubeArray;
++	if (mipmapLevel >= _descriptor.mipmapLevelCount || slice >= _descriptor.arrayLength * (isCube ? 6 : 1)) {
++		return false;
++	}
++	auto base = static_cast<char*>(_device->memoryPool().map(_device->device(), _allocation));
++	if (!base) {
++		return false;
++	}
++	VkImageSubresource subresource {};
++	subresource.aspectMask = pixelFormatToVkImageAspectFlags(_descriptor.pixelFormat);
++	subresource.mipLevel = static_cast<uint32_t>(mipmapLevel);
++	subresource.arrayLayer = static_cast<uint32_t>(slice);
++	VkSubresourceLayout layout {};
++	DynamicVK::vkGetImageSubresourceLayout(_device->device(), _image, &subresource, &layout);
++	mapping.contents = base + layout.offset;
++	mapping.bytesPerRow = layout.rowPitch;
++	mapping.bytesPerImage = _descriptor.textureType == TextureType::e3D ? layout.depthPitch : 0;
++	mapping.length = layout.size;
++	return true;
++};
++
+ bool Indium::ConcreteTexture::shareable() const {
+ 	return false;
+ };
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 89225ee..2e8496e 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -24,6 +24,7 @@ add_subdirectory(render-pass-key)
+ add_subdirectory(encoder-scratch)
+ add_subdirectory(memory-pool)
+ add_subdirectory(dmabuf-import)
++add_subdirectory(host-mapping)
+ 
+ # cube, cubemap, lighting and texturing include <glm/gtx/transform.hpp> and
+ # <glm/gtx/type_aligned.hpp>, and GLM 1.0.3 hard-errors in every gtx header
+diff --git a/test/host-mapping/CMakeLists.txt b/test/host-mapping/CMakeLists.txt
+new file mode 100644
+index 0000000..f5bf84b
+--- /dev/null
++++ b/test/host-mapping/CMakeLists.txt
+@@ -0,0 +1,5 @@
++project(indium-test-host-mapping)
++
++add_executable(indium-test-host-mapping host-mapping.cpp)
++target_link_libraries(indium-test-host-mapping PRIVATE indium_kit indium_private)
++set_target_properties(indium-test-host-mapping PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+diff --git a/test/host-mapping/README.md b/test/host-mapping/README.md
+new file mode 100644
+index 0000000..67ab237
+--- /dev/null
++++ b/test/host-mapping/README.md
+@@ -0,0 +1,4 @@
++# host-mapping
++
++`Texture::hostMapping` on a linear shared texture: uploads, host writes and a completed clear pass are all seen at the
++mapping's row pitch, and optimal, private and out-of-range requests have no mapping. Prints `SKIP` without a device.
+diff --git a/test/host-mapping/host-mapping.cpp b/test/host-mapping/host-mapping.cpp
+new file mode 100644
+index 0000000..87fce90
+--- /dev/null
++++ b/test/host-mapping/host-mapping.cpp
+@@ -0,0 +1,122 @@
++// Copyright (C) 2026 Darling Developers
++//
++// Texture::hostMapping: a shared-storage texture created with allowGPUOptimizedContents = false has
++// linear storage in host-coherent memory, and its texels can be read and written in place.
++//  - bytes uploaded with replaceRegion are visible through the mapping, row by row at its pitch;
++//  - bytes written through the mapping are what getBytes and the GPU read;
++//  - a render pass that clears the texture is visible through the mapping once it completes;
++//  - every other texture (optimal tiling, private storage, a level or slice out of range) has no mapping.
++
++#include <indium/indium.hpp>
++
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <exception>
++#include <thread>
++#include <vector>
++
++namespace {
++
++unsigned failures = 0;
++
++void report(bool ok, const char* what) {
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
++	failures += !ok;
++}
++
++constexpr size_t W = 13, H = 7, BPP = 4;   // 13 texels: a row pitch the driver is free to pad
++
++std::vector<uint8_t> pattern(uint8_t seed) {
++	std::vector<uint8_t> p(W * H * BPP);
++	for (size_t i = 0; i < p.size(); i++) p[i] = (uint8_t)(i * 7 + seed);
++	return p;
++}
++
++std::shared_ptr<Indium::Texture> newTexture(Indium::Device* device, Indium::ResourceOptions storage, bool optimal) {
++	auto descriptor = Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::RGBA8Unorm, W, H, false);
++	descriptor.usage = Indium::TextureUsage::RenderTarget | Indium::TextureUsage::ShaderRead;
++	descriptor.resourceOptions = storage;
++	descriptor.allowGPUOptimizedContents = optimal;
++	return device->newTexture(descriptor);
++}
++
++// the bytes of the mapping, packed to W * BPP per row
++std::vector<uint8_t> readMapping(const Indium::TextureHostMapping& m) {
++	std::vector<uint8_t> out(W * H * BPP);
++	for (size_t y = 0; y < H; y++) std::memcpy(&out[y * W * BPP], static_cast<const uint8_t*>(m.contents) + y * m.bytesPerRow, W * BPP);
++	return out;
++}
++
++}
++
++int main() {
++	Indium::init(nullptr, 0, false);
++	{
++		auto device = Indium::createSystemDefaultDevice();
++		if (!device) {
++			std::printf("SKIP no device\n");
++			return 0;
++		}
++		bool keepPolling = true;
++		std::thread poller([device, &keepPolling]() { while (keepPolling) device->pollEvents(UINT64_MAX); });
++
++		auto linear = newTexture(device.get(), Indium::ResourceOptions::StorageModeShared, false);
++		Indium::TextureHostMapping m {};
++		bool mapped = linear->hostMapping(0, 0, m);
++		report(mapped && m.contents && m.bytesPerRow >= W * BPP && m.length >= m.bytesPerRow * (H - 1) + W * BPP,
++			"a linear shared texture has a host mapping covering every row");
++		if (mapped) {
++			std::printf("     bytesPerRow %zu (packed %zu), length %zu\n", m.bytesPerRow, W * BPP, m.length);
++
++			auto up = pattern(3);
++			linear->replaceRegion(Indium::Region::make2D(0, 0, W, H), 0, up.data(), W * BPP);
++			report(readMapping(m) == up, "replaceRegion bytes are visible through the mapping");
++			auto wrong = pattern(4);
++			report(readMapping(m) != wrong, "NEGATIVE CONTROL: the comparison rejects a different pattern");
++
++			auto host = pattern(9);
++			for (size_t y = 0; y < H; y++) std::memcpy(static_cast<uint8_t*>(m.contents) + y * m.bytesPerRow, &host[y * W * BPP], W * BPP);
++			std::vector<uint8_t> got(W * H * BPP, 0xAA);
++			linear->getBytes(Indium::Region::make2D(0, 0, W, H), 0, got.data(), W * BPP);
++			report(got == host, "bytes written through the mapping are what getBytes reads");
++
++			auto queue = device->newCommandQueue();
++			Indium::RenderPassDescriptor clear {};
++			Indium::RenderPassColorAttachmentDescriptor color {};
++			color.texture = linear;
++			color.loadAction = Indium::LoadAction::Clear;
++			color.storeAction = Indium::StoreAction::Store;
++			color.clearColor = Indium::ClearColor(0, 1, 0, 1);
++			clear.colorAttachments.push_back(color);
++			bool ran = true;
++			try {
++				auto commandBuffer = queue->commandBuffer();
++				commandBuffer->renderCommandEncoder(clear)->endEncoding();
++				commandBuffer->commit();
++				commandBuffer->waitUntilCompleted();
++			} catch (const std::exception& e) {
++				std::printf("     clear: %s\n", e.what());
++				ran = false;
++			}
++			auto after = readMapping(m);
++			bool green = ran;
++			for (size_t i = 0; i < after.size(); i += BPP) green = green && after[i] == 0 && after[i + 1] == 255 && after[i + 2] == 0 && after[i + 3] == 255;
++			report(green, "a completed clear pass is visible through the mapping");
++		}
++
++		Indium::TextureHostMapping none {};
++		auto optimal = newTexture(device.get(), Indium::ResourceOptions::StorageModeShared, true);
++		report(!optimal->hostMapping(0, 0, none) && !none.contents, "an optimally tiled texture has no mapping");
++		auto privateLinear = newTexture(device.get(), Indium::ResourceOptions::StorageModePrivate, false);
++		report(!privateLinear->hostMapping(0, 0, none) && !none.contents, "a private texture has no mapping");
++		report(!linear->hostMapping(1, 0, none) && !linear->hostMapping(0, 1, none) && !none.contents, "a level or slice out of range has no mapping");
++
++		keepPolling = false;
++		device->wakeupEventLoop();
++		poller.join();
++	}
++	Indium::finit();
++	std::printf("%s (%u failures)\n", failures ? "FAILED" : "OK", failures);
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+

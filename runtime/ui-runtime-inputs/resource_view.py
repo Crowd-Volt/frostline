@@ -739,6 +739,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             link, escape = sibling_link(q, source, _link_target(source, q.parent, relative_parents))   # lab 2 C14
             if not escape and q.parent in resource_sibling_dirs:   # canon4.13 P192
                 link, escape = DARLING_HOST_ROOT + _resolved(source), True
+            link, escape = bundle_dir_link(q, source, kind == 'd', link, escape)   # lab 2 C62
             q.symlink_to(link, target_is_directory=kind == 'd')
             layer_links.append({'relative': rel, 'target': link, 'source': str(source),
                                 'resolved': _resolved(source), **({'escape': True} if escape else {})})
@@ -805,6 +806,21 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         if q.parent in layer_exec_dirs:
             return DARLING_HOST_ROOT + _resolved(source), True
         return default, False
+
+    def bundle_dir_link(q, source, is_dir, default, escape):
+        """lab 2 C62: a directory linked into a materialised bundle (.framework/.bundle/.app/.appex), e.g. an .lproj, is the exact
+        Darling host escape of its resolved source. The relative link climbs out of the process vchroot and is clamped: in the
+        guest, UIKitCore.framework/en.lproj resolved to /frostline-state/... and did not exist (MEASURED lab 2 t22ksN3: realpath
+        /frostline-state, stat -1), so NSBundle found no UITableViewLocalizedSectionIndex.plist and +[UILocalizedIndexedCollation
+        currentCollation] threw "Missing locale identifier in collation dictionary" (lab 4 TRIAGE #16, Swiftfin). Files keep their
+        links (a second path identity for an image or a font matters; for a resource directory it does not)."""
+        # canon4.19 P225: localized resource directories (.lproj) only. Every directory as a host escape (C62 as shipped) also turned
+        # code directories such as vImage.framework/Libraries into /Volumes/SystemRoot links: with the dyld shared cache admitted,
+        # libCGInterfaces.dylib no longer loaded there and UISwitch's gradient got a nil colour (MEASURED canon4.19 fresh VMs r1:
+        # Bluesky aborted in CGGradientCreateWithColorsAndOptions before React Native started; home at 65-70 s instead of ~8 s)
+        if escape or not is_dir or not q.name.endswith('.lproj') or not q.parent.name.endswith(('.framework', '.bundle', '.app', '.appex')):
+            return default, escape
+        return DARLING_HOST_ROOT + _resolved(source), True
 
     def framework_executable(destination, p):
         if not destination.name.endswith('.framework') or p.name != destination.name[:-len('.framework')]:
@@ -979,6 +995,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             # resolution is authenticated below; this does not establish that
             # an external relative link works from a bare guest resource path.
             target, escape = sibling_link(q, p, _link_target(p, q.parent, relative_parents))   # lab 2 C14
+            target, escape = bundle_dir_link(q, p, p.is_dir() and not p.is_symlink(), target, escape)   # lab 2 C62
             q.symlink_to(target, target_is_directory=p.is_dir())
             links.append({'relative': str(q)[root_cut:], 'target': target, 'source': str(p),
                           'resolved': _resolved(p), **({'escape': True} if escape else {})})

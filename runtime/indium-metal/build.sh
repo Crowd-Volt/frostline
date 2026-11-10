@@ -2,7 +2,7 @@
 # Build libFrostlineIndiumMetal.dylib (lab 3 v41) = Indium + Iridium (0240-0243, DARLING mode) + the FLIndiumMetal ObjC layer,
 # one Mach-O for the iOS simulator. Vulkan (lavapipe) and the host libLLVM load through Darling's _elfcalls.
 set -e
-# Inputs (lab 3 defaults): INDIUM = darlinghq/indium at 15e3a7b with indium-patches/ applied (git am);
+# Inputs (lab 3 defaults): INDIUM = darlinghq/indium at 15e3a7b with indium-patches/0001…0009 applied (git am);
 # VKINC = a copy of the Vulkan headers; ELFINC = the dir holding Darling's elfcalls.h; LLVMINC = host LLVM 19 C headers (llvm-c + llvm/Config).
 HERE=$(cd "$(dirname "$0")" && pwd); V=/run/ios-linux-lab-1000/lab3-c46/v41; V40=/run/ios-linux-lab-1000/lab3-c46/v40
 I=${INDIUM:-$V/ext/indium}; O=${OUT:-$V/build-macho}; mkdir -p $O/obj

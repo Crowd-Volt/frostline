@@ -128,6 +128,8 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 @protocol ArmOpenApplicationOptions
 - (NSDictionary *)dictionary;
 @end
+extern int linux_display_job_start_tag(const char *tag) __attribute__((weak));   /* lab 2 C59b (launcher.c) */
+extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59c (launcher.c) */
 @interface ArmOpenApplicationTarget : NSObject
 @property (nonatomic, copy) NSString *bundleIdentifier;
 @property (nonatomic, copy) int (^deliver)(NSURL *url);
@@ -150,6 +152,23 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     id payload=[dict isKindOfClass:[NSDictionary class]]?dict[@"__PayloadURL"]:nil;
     NSURL *url=[payload isKindOfClass:[NSURL class]]?payload:([payload isKindOfClass:[NSString class]]?[NSURL URLWithString:payload]:nil);
     BOOL own=[bundleID isKindOfClass:[NSString class]] && [bundleID isEqualToString:self.bundleIdentifier];
+    /* lab 2 C59b: a hosted view service (run.py --view-services: LINUX_DISPLAY_JOB_LABELS tag=UIKitApplication:<bundle id>) is
+     * started through its demand job; the host then connects to its SBMachServices */
+    if(!own && [bundleID isKindOfClass:[NSString class]] && getenv("LINUX_DISPLAY_VIEW_SERVICES")){
+        const char *labels=getenv("LINUX_DISPLAY_JOB_LABELS"); NSString *want=[@"UIKitApplication:" stringByAppendingString:bundleID]; NSString *tag=nil;
+        for(NSString *pair in [[NSString stringWithUTF8String:labels?labels:""] componentsSeparatedByString:@","]){
+            NSRange r=[pair rangeOfString:@"="]; if(r.location!=NSNotFound && [[pair substringFromIndex:r.location+1] isEqualToString:want]){tag=[pair substringToIndex:r.location];break;} }
+        int idx=(tag && linux_display_job_start_tag)?linux_display_job_start_tag(tag.UTF8String):-1;
+        if(self.record)self.record(@{@"event":@"open-application-view-service",@"bundle":bundleID,@"tag":tag?:[NSNull null],@"started":@(idx>=0),
+            @"options":[[dict description] substringToIndex:MIN((NSUInteger)3000,[dict description].length)] ?: [NSNull null]});   /* lab 2 C59 DIAG */
+        if(idx>=0){   /* lab 2 C59c: complete with the started process's handle, as FrontBoard does (the host waits on it) */
+            long vpid=0; for(int k=0;k<100 && linux_display_job_pid && ((vpid=linux_display_job_pid(idx))<=0||vpid>=0x7F000000);k++)usleep(50000);   /* 0x7F000000+: a placeholder owner id */
+            id vproc=nil; Class ph=NSClassFromString(@"BSProcessHandle");
+            if(vpid>0 && ph && [ph respondsToSelector:@selector(processHandleForPID:)])
+                vproc=((id (*)(id,SEL,pid_t))objc_msgSend)(ph,@selector(processHandleForPID:),(pid_t)vpid);
+            if(self.record)self.record(@{@"event":@"open-application-view-service-handle",@"pid":@(vpid),@"handle":@(vproc!=nil)});
+            if(completion)completion(vproc,nil); return; }
+    }
     int e=own?(url?(self.deliver?self.deliver(url):ENOSYS):0):ESRCH;
     id process=nil;
     if(!e){ Class ph=NSClassFromString(@"BSProcessHandle");
@@ -612,6 +631,8 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
     NSString *service = @"com.apple.uis.applicationSupportService";
     NSMutableDictionary *services=[@{service:@{}} mutableCopy];
     if(_inputs.frontboard_configure)services[@"com.apple.frontboard.workspace-service"]=@{};
+    BOOL appOpen=getenv("LINUX_DISPLAY_VIEW_SERVICES")&&NSProtocolFromString(@"FBSOpenApplicationServiceServerInterface");   /* lab 2 C59b */
+    if(appOpen)services[@"com.apple.frontboard.open"]=@{};
     NSDictionary *plist = @{domain: @{@"Start": @"ManualSession", @"Multiplexing": @"Default",
                                       @"Services": services}};
     _registration = [configurationClass registerDynamicDomainsFromPlist:plist];
@@ -640,6 +661,13 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
             if(owner)[owner acceptedSceneConnection:connection];else [connection invalidate];
         }];
         if(!_sceneListener)return EPROTO;[_sceneListener activate];
+    }
+    if(appOpen){   /* lab 2 C59b: the app's own open requests (FBSSystemService openApplication: a view service for its host) */
+        static id appOpenListener;
+        id oc=[listenerConfigurationClass configurationWithDomain:domain service:@"com.apple.frontboard.open"];
+        if(oc){ appOpenListener=[listenerClass listenerWithConfiguration:oc handler:^(id connection){
+            ArmUISOwnedListener *owner=weakSelf; if(owner)[owner acceptedOpenConnection:connection];else [connection invalidate]; }];
+            [appOpenListener activate]; [self record:@{@"event":@"app-open-application-listener-ready",@"domain":domain}]; }
     }
     _activation = [configurationClass activateManualDomain:domain];
     if (!_activation) return EPROTO;

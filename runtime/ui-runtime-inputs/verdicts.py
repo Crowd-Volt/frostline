@@ -39,6 +39,16 @@ VERSION = 2   # v2: file verdicts keyed by (st_dev, st_ino)
 LOCAL_FS = frozenset({'ext4', 'ext3', 'ext2', 'xfs', 'btrfs', 'tmpfs', 'f2fs'})
 RACY_S = 2.0
 MAX_AGE_S = float(os.environ.get('FROSTLINE_VERDICT_MAX_AGE_S', 7 * 24 * 3600))
+# lab 4 L4-0129: file verdicts are written as small per-process deltas next to the base store, merged into it (with pruning)
+# once DELTA_COMPACT deltas exist. Before, every launch that recorded even one new verdict re-read and rewrote the whole store
+# (MEASURED lab 4 turn 33: 193,043 entries / 26 MB after 9 hours of scoreboard runs, rewritten twice per launch = 26 MB of
+# writes and ~1.5 s between dns-sd-ready and launch-ready). Most entries name inodes that no longer exist (67 of 80 sampled):
+# per-launch files that died with their launch. Compaction drops entries past MAX_AGE_S (never usable) and entries neither
+# recorded nor used for UNUSED_S; a used entry's last use is logged at most once per USE_LOG_S. A pruned live file is
+# simply hashed again. FROSTLINE_VERDICT_DELTAS=0 restores the old whole-store rewrite.
+DELTA_COMPACT = int(os.environ.get('FROSTLINE_VERDICT_DELTAS', 32))
+UNUSED_S = float(os.environ.get('FROSTLINE_VERDICT_UNUSED_S', 3 * 24 * 3600))
+USE_LOG_S = 3600.0
 
 
 def _mount_types():
@@ -160,12 +170,27 @@ class Store:
         self.hits = self.misses = self.recorded = 0
         self.hit_bytes = self.read_bytes = 0
         self._files, self._trees, self._dirty = {}, {}, set()
+        self._used, self._new, self._touched = {}, {}, {}   # L4-0129: last use per file key; this process's new and used keys
+        self.compacted = None
         self._types = _mount_types()
         if self.enabled:
             for name, attr in (('content', '_files'), ('tree', '_trees')):
                 data = _load(self.directory / ('%s-verdicts-v%d.marshal' % (name, VERSION)))
                 if data:
                     setattr(self, attr, data['entries'])
+                    if name == 'content':
+                        self._used = data.get('used') or {}
+            for path in self._deltas():
+                data = _load(path)
+                if data:
+                    self._files.update(data['entries'])
+                    self._used.update(data.get('used') or {})
+
+    def _deltas(self):
+        try:
+            return sorted(self.directory.glob('content-verdicts-v%d.delta.*.marshal' % VERSION))
+        except OSError:
+            return []
 
     def _local(self, dev):
         return self._types.get((os.major(dev), os.minor(dev))) in LOCAL_FS
@@ -181,6 +206,10 @@ class Store:
                     and self._local(s.st_dev)):
                 self.hits += 1
                 self.hit_bytes += s.st_size
+                key = (s.st_dev, s.st_ino)
+                if now - max(hit[2], self._used.get(key, 0.0)) > USE_LOG_S:
+                    self._touched[key] = self._used[key] = now
+                    self._dirty.add('content')
                 return hit[1]
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
         try:
@@ -198,7 +227,7 @@ class Store:
         self.read_bytes += before.st_size
         if (self.enabled and _identity(before) == _identity(after) and self._local(before.st_dev)
                 and now - before.st_ctime > RACY_S):
-            self._files[(before.st_dev, before.st_ino)] = (_identity(before), digest, now)
+            self._files[(before.st_dev, before.st_ino)] = self._new[(before.st_dev, before.st_ino)] = (_identity(before), digest, now)
             self._dirty.add('content')
             self.recorded += 1
         return digest
@@ -262,6 +291,9 @@ class Store:
         for name, attr in (('content', '_files'), ('tree', '_trees')):
             if name not in self._dirty:
                 continue
+            if name == 'content' and DELTA_COMPACT > 0:
+                self._flush_delta()
+                continue
             path = self.directory / ('%s-verdicts-v%d.marshal' % (name, VERSION))
             current = (_load(path) or {}).get('entries', {})
             current.update(getattr(self, attr))
@@ -271,7 +303,55 @@ class Store:
             os.replace(tmp, path)
         self._dirty.clear()
 
+    def _flush_delta(self):
+        """L4-0129: this process's new verdicts and logged uses as one small delta file; compact when DELTA_COMPACT exist."""
+        if self._new or self._touched:
+            name = 'content-verdicts-v%d.delta.%d.%d.marshal' % (VERSION, time.time_ns(), os.getpid())
+            tmp = self.directory / ('.' + name + '.tmp')
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600), 'wb') as f:   # any umask
+                marshal.dump({'version': VERSION, 'entries': self._new, 'used': self._touched}, f)
+            os.replace(tmp, self.directory / name)
+            self._new, self._touched = {}, {}
+        if len(self._deltas()) >= DELTA_COMPACT:
+            self.compacted = self.compact()
+
+    def compact(self):
+        """Merge the deltas into the base store and prune it, under an exclusive lock (another compactor: skip).
+        Returns {'kept', 'pruned', 'deltas'} or None when skipped."""
+        import fcntl
+        lock = os.open(self.directory / '.content-verdicts.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return None
+            path = self.directory / ('content-verdicts-v%d.marshal' % VERSION)
+            base = _load(path) or {}
+            entries, used = base.get('entries', {}), base.get('used') or {}
+            deltas = self._deltas()
+            for d in deltas:
+                data = _load(d)
+                if data:
+                    entries.update(data['entries'])
+                    used.update(data.get('used') or {})
+            now = time.time()
+            kept = {k: v for k, v in entries.items()
+                    if now - v[2] < MAX_AGE_S and now - max(v[2], used.get(k, 0.0)) < UNUSED_S}
+            tmp = path.with_name('.%s.%d.tmp' % (path.name, os.getpid()))
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600), 'wb') as f:
+                marshal.dump({'version': VERSION, 'entries': kept, 'used': {k: t for k, t in used.items() if k in kept}}, f)
+            os.replace(tmp, path)
+            for d in deltas:
+                try:
+                    d.unlink()
+                except OSError:
+                    pass
+            return {'kept': len(kept), 'pruned': len(entries) - len(kept), 'deltas': len(deltas)}
+        finally:
+            os.close(lock)
+
     def summary(self):
         return {'enabled': self.enabled, 'reason': self.reason, 'hits': self.hits, 'misses': self.misses,
                 'recorded': self.recorded, 'hit_bytes': self.hit_bytes, 'read_bytes': self.read_bytes,
-                'store': str(self.directory) if self.directory else None, 'max_age_s': MAX_AGE_S}
+                'store': str(self.directory) if self.directory else None, 'max_age_s': MAX_AGE_S,
+                'deltas': DELTA_COMPACT > 0, **({'compacted': self.compacted} if self.compacted else {})}

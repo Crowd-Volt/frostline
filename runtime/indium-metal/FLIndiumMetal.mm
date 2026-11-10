@@ -32,11 +32,17 @@
 #include <thread>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
+#include <algorithm>
 #include <indium/indium.hpp>
 
 #define FLLOG(...) do { fprintf(stderr, "FLIndiumMetal: " __VA_ARGS__); fputc('\n', stderr); } while (0)
 
 static int fl_scope_all = 0, fl_trace = 0, fl_syslog_copy = 0;
+// lab 3 v43 (L3-0252): drawables are linear shared textures that CoreGraphics reads in place (no blit, no copy);
+// FROSTLINE_INDIUM_PRESENT=readback keeps v41's private drawable + per-frame readback. FROSTLINE_INDIUM_FRAMESTATS=1
+// logs present-interval percentiles and per-stage times every 128 frames (=N: every N frames).
+static int fl_present_readback = 0, fl_framestats = 0;
 static std::atomic<long> fl_draws{0}, fl_frames{0}, fl_cb_n{0};
 static std::atomic<double> fl_cb_ms{0};
 static double fl_now_ms(void) { return CACurrentMediaTime() * 1000.0; }
@@ -236,7 +242,7 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 }
 @end
 
-static FLITexture *fl_new_texture(MTLTextureDescriptor *d) {
+static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) {
     Indium::TextureDescriptor td {};
     td.textureType = fl_cast<Indium::TextureType>(d.textureType);
     td.pixelFormat = fl_cast<Indium::PixelFormat>(d.pixelFormat);
@@ -253,6 +259,7 @@ static FLITexture *fl_new_texture(MTLTextureDescriptor *d) {
     if (sm == MTLStorageModeMemoryless || td.sampleCount > 1) sm = MTLStorageModePrivate;
     if ((NSUInteger)sm == 1 /* managed */) sm = MTLStorageModeShared;
     td.resourceOptions = static_cast<Indium::ResourceOptions>((size_t)sm << 4);
+    if (linear) td.allowGPUOptimizedContents = false;   // linear rows in host-coherent memory (Texture::hostMapping)
     MTLTextureUsage u = d.usage;
     if (u == MTLTextureUsageUnknown) u = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
     td.usage = static_cast<Indium::TextureUsage>(u & (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget | MTLTextureUsagePixelFormatView));
@@ -706,9 +713,51 @@ static dispatch_queue_t fl_present_queue(void) {
 - (void)removeResidencySet:(id<MTLResidencySet>)r {}
 @end
 
+// Frame statistics (FROSTLINE_INDIUM_FRAMESTATS=1): present-to-present interval, the wait for the last writer, the
+// readback or wrap time, and the main-queue delay and CATransaction time of the contents swap.
+struct fl_stats_t { std::mutex m; double last = 0; std::vector<double> iv, wait, prep, mq, ca; long reused = 0, created = 0, fallback = 0; };
+static fl_stats_t fl_stats;
+static double fl_pct(std::vector<double> v, double p) { if (v.empty()) return 0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, (size_t)(p * (v.size() - 1) + 0.5))]; }
+static double fl_mean(const std::vector<double>& v) { double t = 0; for (double x : v) t += x; return v.empty() ? 0 : t / v.size(); }
+static void fl_stats_frame(double now, double wait, double prep) {
+    if (!fl_framestats) return;
+    std::lock_guard<std::mutex> g(fl_stats.m);
+    if (fl_stats.last > 0) fl_stats.iv.push_back(now - fl_stats.last);
+    fl_stats.last = now; fl_stats.wait.push_back(wait); fl_stats.prep.push_back(prep);
+}
+static void fl_stats_main(double mq, double ca) {
+    if (!fl_framestats) return;
+    std::lock_guard<std::mutex> g(fl_stats.m);
+    fl_stats.mq.push_back(mq); fl_stats.ca.push_back(ca);
+    if (fl_stats.ca.size() < (size_t)fl_framestats) return;
+    size_t n = fl_stats.iv.size(); double sum = 0; for (double x : fl_stats.iv) sum += x;
+    FLLOG("framestats mode=%s frames=%zu interval_ms p50=%.1f p90=%.1f mean=%.1f fps=%.1f wait_ms p50=%.1f p90=%.1f prep_ms p50=%.2f p90=%.2f "
+          "mainq_ms p50=%.1f p90=%.1f ca_ms p50=%.2f p90=%.2f mean=%.2f textures created=%ld reused=%ld fallback=%ld",
+          fl_present_readback ? "readback" : "linear", n, fl_pct(fl_stats.iv, .5), fl_pct(fl_stats.iv, .9), n ? sum / n : 0, sum > 0 ? 1000.0 * n / sum : 0,
+          fl_pct(fl_stats.wait, .5), fl_pct(fl_stats.wait, .9), fl_pct(fl_stats.prep, .5), fl_pct(fl_stats.prep, .9),
+          fl_pct(fl_stats.mq, .5), fl_pct(fl_stats.mq, .9), fl_pct(fl_stats.ca, .5), fl_pct(fl_stats.ca, .9), fl_mean(fl_stats.ca),
+          fl_stats.created, fl_stats.reused, fl_stats.fallback);
+    fl_stats.iv.clear(); fl_stats.wait.clear(); fl_stats.prep.clear(); fl_stats.mq.clear(); fl_stats.ca.clear(); fl_stats.last = 0;
+}
+
+// Linear drawable textures, per layer, recycled once CoreGraphics and CoreAnimation let go of the image over them
+// (the data provider's release callback). A texture of another size or format is dropped.
+@interface FLIDrawablePool : NSObject { @public NSMutableArray<FLITexture *> *_free; std::mutex _m; }
+@end
+@implementation FLIDrawablePool
+@end
+static const void *kFLLinearPoolKey = &kFLLinearPoolKey;
+struct fl_present_ref { FLITexture *tex; FLIDrawablePool *pool; };
+static void fl_present_release(void *info, const void *data, size_t size) {
+    fl_present_ref *r = (fl_present_ref *)info;
+    FLIDrawablePool *pool = r->pool; FLITexture *t = r->tex;
+    if (pool && t) { std::lock_guard<std::mutex> g(pool->_m); if (pool->_free.count < 4) [pool->_free addObject:t]; }
+    delete r;
+}
+
 @implementation FLIDrawable {
     @public FLITexture *_texture; __weak CAMetalLayer *_layer; NSUInteger _id; CFTimeInterval _presentedTime;
-    NSMutableArray *_presentedHandlers; dispatch_semaphore_t _pool; BOOL _returned;
+    NSMutableArray *_presentedHandlers; dispatch_semaphore_t _pool; BOOL _returned; FLIDrawablePool *_linear;
 }
 + (Protocol *)fl_protocol { return @protocol(CAMetalDrawable); }
 - (id<MTLTexture>)texture { return _texture; }
@@ -723,6 +772,18 @@ static dispatch_queue_t fl_present_queue(void) {
     if (!t || !layer) { [self fl_return]; return; }
     double t0 = fl_now_ms();
     [t->_lastWriter fl_wait];
+    double tw = fl_now_ms();
+    Indium::TextureHostMapping hm;
+    if (_linear && t->_t->hostMapping(0, 0, hm) && hm.bytesPerRow >= t->_w * 4) {
+        // the render target is host memory: CoreGraphics reads it in place; the texture goes back to the pool when the
+        // image is released
+        [self fl_return];
+        fl_present_ref *ref = new fl_present_ref { t, _linear };
+        size_t n = hm.bytesPerRow * (t->_h - 1) + t->_w * 4;
+        CGDataProviderRef dp = CGDataProviderCreateWithData(ref, hm.contents, n, fl_present_release);
+        [self fl_finishPresent:t provider:dp rowBytes:hm.bytesPerRow t0:t0 waited:tw];
+        return;
+    }
     size_t rb = t->_w * 4, n = rb * t->_h;
     // read back through a shared buffer (the drawable texture is private storage)
     static std::shared_ptr<Indium::CommandQueue> q = fl_idev->newCommandQueue();
@@ -734,10 +795,14 @@ static dispatch_queue_t fl_present_queue(void) {
     uint8_t *copy = (uint8_t *)malloc(n); memcpy(copy, staging->contents(), n);
     guard.unlock();
     [self fl_return];
-    BOOL bgra = t->_fmt == MTLPixelFormatBGRA8Unorm || t->_fmt == MTLPixelFormatBGRA8Unorm_sRGB;
-    CGBitmapInfo info = bgra ? (kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : (kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, copy, n, kCFAllocatorMalloc);
     CGDataProviderRef dp = CGDataProviderCreateWithCFData(data); CFRelease(data);
+    [self fl_finishPresent:t provider:dp rowBytes:rb t0:t0 waited:tw];
+}
+- (void)fl_finishPresent:(FLITexture *)t provider:(CGDataProviderRef)dp rowBytes:(size_t)rb t0:(double)t0 waited:(double)tw {
+    CAMetalLayer *layer = _layer;
+    BOOL bgra = t->_fmt == MTLPixelFormatBGRA8Unorm || t->_fmt == MTLPixelFormatBGRA8Unorm_sRGB;
+    CGBitmapInfo info = bgra ? (kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little) : (kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
     CGColorSpaceRef cs = layer.colorspace ? CGColorSpaceRetain(layer.colorspace) : CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGImageRef img = CGImageCreate(t->_w, t->_h, 8, 32, rb, cs, info, dp, NULL, false, kCGRenderingIntentDefault);
     CGColorSpaceRelease(cs); CGDataProviderRelease(dp);
@@ -745,12 +810,15 @@ static dispatch_queue_t fl_present_queue(void) {
     id obj = (__bridge_transfer id)img;
     long frame = ++fl_frames;
     double readMs = fl_now_ms() - t0;
+    fl_stats_frame(fl_now_ms(), tw - t0, fl_now_ms() - tw);
+    double tq = fl_now_ms();
     if (frame <= 3 || (frame & (frame - 1)) == 0) {
         long n = fl_cb_n.exchange(0); double ms = fl_cb_ms.exchange(0);
         FLLOG("present frame=%ld %lux%lu t_ms=%.0f readback_ms=%.1f draws_total=%ld cb_mean_ms=%.1f (n=%ld)", frame, (unsigned long)t->_w, (unsigned long)t->_h,
               fl_now_ms(), readMs, fl_draws.load(), n ? ms / n : 0.0, n);
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+        double tm = fl_now_ms();
         [CATransaction begin]; [CATransaction setDisableActions:YES];
         CALayer *sl = objc_getAssociatedObject(layer, kFLTexKey);
         if (!sl) { sl = [CALayer layer]; sl.name = @"FLIndiumPresent"; sl.contentsGravity = kCAGravityResize;
@@ -758,6 +826,7 @@ static dispatch_queue_t fl_present_queue(void) {
         if (!CGRectEqualToRect(sl.frame, layer.bounds)) sl.frame = layer.bounds;
         sl.contentsScale = layer.contentsScale; sl.contents = obj;
         [CATransaction commit];
+        fl_stats_main(tm - tq, fl_now_ms() - tm);
         self->_presentedTime = CACurrentMediaTime();
         for (MTLDrawablePresentedHandler h in handlers) h(self);
     });
@@ -908,7 +977,12 @@ static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
 }
 - (id<MTLLibrary>)newDefaultLibrary { return [self newDefaultLibraryWithBundle:[NSBundle mainBundle] error:NULL]; }
 - (id<MTLLibrary>)newLibraryWithSource:(NSString *)s options:(MTLCompileOptions *)o error:(NSError **)e {
-    FLHIT(); if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"Frostline Indium: MSL source compilation is not supported"); return nil;
+    FLHIT();
+    // lab 3 v43: runtime MSL compilation (MapLibre builds every shader this way) has no compiler here; say so once per
+    // process, with the size of the first source, so the missing pipelines are not silent
+    static std::atomic<long> n{0}; long k = ++n;
+    if (k == 1 || (k & (k - 1)) == 0) FLLOG("newLibraryWithSource: MSL source compilation is not supported (call %ld, %lu bytes)", k, (unsigned long)s.length);
+    if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"Frostline Indium: MSL source compilation is not supported"); return nil;
 }
 - (void)newLibraryWithSource:(NSString *)s options:(MTLCompileOptions *)o completionHandler:(MTLNewLibraryCompletionHandler)h {
     NSError *e = nil; id<MTLLibrary> l = [self newLibraryWithSource:s options:o error:&e]; h(l, e);
@@ -1015,11 +1089,34 @@ static id fl_nextDrawable(CAMetalLayer *self, SEL _cmd) {
     MTLPixelFormat pf = self.pixelFormat ? self.pixelFormat : MTLPixelFormatBGRA8Unorm;
     MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:pf width:(NSUInteger)sz.width height:(NSUInteger)sz.height mipmapped:NO];
     d.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead; d.storageMode = MTLStorageModePrivate;
-    FLITexture *t = fl_new_texture(d);
+    FLITexture *t = nil; FLIDrawablePool *lp = nil;
+    if (!fl_present_readback && (pf == MTLPixelFormatBGRA8Unorm || pf == MTLPixelFormatBGRA8Unorm_sRGB || pf == MTLPixelFormatRGBA8Unorm || pf == MTLPixelFormatRGBA8Unorm_sRGB)) {
+        @synchronized (self) {
+            lp = objc_getAssociatedObject(self, kFLLinearPoolKey);
+            if (!lp) { lp = [FLIDrawablePool new]; lp->_free = [NSMutableArray array]; objc_setAssociatedObject(self, kFLLinearPoolKey, lp, OBJC_ASSOCIATION_RETAIN); }
+        }
+        {   std::lock_guard<std::mutex> g(lp->_m);
+            while (lp->_free.count && !t) {
+                FLITexture *c = lp->_free.lastObject; [lp->_free removeLastObject];
+                if (c->_w == (NSUInteger)sz.width && c->_h == (NSUInteger)sz.height && c->_fmt == pf) t = c;
+            }
+        }
+        if (t) { std::lock_guard<std::mutex> g(fl_stats.m); fl_stats.reused++; }
+        else {
+            d.storageMode = MTLStorageModeShared;
+            t = fl_new_texture(d, /* linear */ true);
+            Indium::TextureHostMapping hm;
+            if (t && !t->_t->hostMapping(0, 0, hm)) t = nil;
+            std::lock_guard<std::mutex> g(fl_stats.m);
+            if (t) fl_stats.created++; else { fl_stats.fallback++; lp = nil; }
+            d.storageMode = MTLStorageModePrivate;
+        }
+    }
+    if (!t) t = fl_new_texture(d);
     if (!t) { dispatch_semaphore_signal(pool); return nil; }
     t->_framebufferOnly = self.framebufferOnly; t->_usage = self.framebufferOnly ? MTLTextureUsageRenderTarget : d.usage;
     FLIDrawable *dr = [FLIDrawable new];
-    dr->_texture = t; dr->_layer = self; dr->_pool = pool; dr->_presentedHandlers = [NSMutableArray array];
+    dr->_texture = t; dr->_layer = self; dr->_pool = pool; dr->_presentedHandlers = [NSMutableArray array]; dr->_linear = lp;
     @synchronized (self) {
         NSNumber *n = objc_getAssociatedObject(self, kFLIdKey); dr->_id = n.unsignedIntegerValue + 1;
         objc_setAssociatedObject(self, kFLIdKey, @(dr->_id), OBJC_ASSOCIATION_RETAIN);
@@ -1101,14 +1198,43 @@ static void fl_patch_flutter(void) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// lab 3 0249 (ship form): the kit provisions the Vulkan loader, lavapipe and a driver manifest in the runtime additions
+// (/usr/lib/frostline-vulkan); run.py --indium-metal passes their host path as FROSTLINE_INDIUM_VULKAN_DIR. The host loader
+// is pointed at that manifest (VK_DRIVER_FILES, in the host environment through _elfcalls) and that loader is loaded first,
+// so Indium's dlopen("libvulkan.so.1") resolves to it by soname. Unset: the host's own libvulkan.so.1 and ICDs, as in v41.
+struct fl_elf_head { void* (*dlopen)(const char*); int (*dlclose)(void*); void* (*dlsym)(void*, const char*); char* (*dlerror)(void); };
+extern "C" fl_elf_head *fl_elfcalls_head __asm__("_fl_elfcalls");
+static bool fl_vulkan_bind(void) {
+    const char *dir = getenv("FROSTLINE_INDIUM_VULKAN_DIR");
+    if (!dir || !*dir) return true;
+    fl_elf_head *ec = fl_elfcalls_head;
+    if (!ec) { FLLOG("vulkan: no _elfcalls; not providing Metal"); return false; }
+    char icd[1024], loader[1024];
+    if (snprintf(icd, sizeof icd, "%s/lvp_icd.json", dir) >= (int)sizeof icd ||
+        snprintf(loader, sizeof loader, "%s/libvulkan.so.1", dir) >= (int)sizeof loader) { FLLOG("vulkan: path too long"); return false; }
+    void *libc = ec->dlopen("libc.so.6");
+    auto hsetenv = libc ? (int (*)(const char *, const char *, int))ec->dlsym(libc, "setenv") : nullptr;
+    if (!hsetenv || hsetenv("VK_DRIVER_FILES", icd, 1) || hsetenv("VK_ICD_FILENAMES", icd, 1)) {
+        FLLOG("vulkan: cannot set the host loader's driver manifest; not providing Metal"); return false; }
+    if (!ec->dlopen(loader)) { const char *e = ec->dlerror ? ec->dlerror() : nullptr;
+        FLLOG("vulkan: cannot load %s (%s); run `frostline setup` to check the host libraries lavapipe needs", loader, e ? e : "?"); return false; }
+    FLLOG("vulkan: loader %s, driver manifest %s (runtime additions)", loader, icd);
+    return true;
+}
+
 static id<MTLDevice> fl_device(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         double t0 = fl_now_ms();
+        if (!fl_vulkan_bind()) return;
         try { Indium::init(nullptr, 0, false); fl_idev = Indium::createSystemDefaultDevice(); }
         catch (const std::exception& e) { FLLOG("Indium init failed: %s", e.what()); }
         if (!fl_idev) { FLLOG("no Vulkan device; not providing Metal"); return; }
-        std::thread([] { for (;;) fl_idev->pollEvents(50000000); }).detach();
+        // lab 3 v43: the event thread's wait timeout, FROSTLINE_INDIUM_POLL_NS (default 50 ms, as since v41; 0 = no limit).
+        // A/B: with 50 ms, lavapipe's timed semaphore wait was measured spinning in FUTEX_WAIT_BITSET (227k calls/s).
+        const char *pn = getenv("FROSTLINE_INDIUM_POLL_NS"); uint64_t pollNs = pn ? strtoull(pn, NULL, 0) : 50000000ull;
+        if (pollNs == 0) pollNs = UINT64_MAX;   // Vulkan's infinite wait; wakeupEventLoop() wakes it for new work
+        std::thread([pollNs] { for (;;) fl_idev->pollEvents(pollNs); }).detach();
         fl_shared = [FLIDevice new];
         FLLOG("created device \"%s\" in %.0f ms", fl_shared.name.UTF8String, fl_now_ms() - t0);
     });
@@ -1198,13 +1324,16 @@ __attribute__((constructor)) static void fl_init(void) {
     const char *scope = getenv("FROSTLINE_INDIUM_METAL_SCOPE"); fl_scope_all = scope && !strcmp(scope, "all");
     const char *tr = getenv("FROSTLINE_INDIUM_TRACE"); fl_trace = tr && !strcmp(tr, "1");
     const char *sl = getenv("FROSTLINE_INDIUM_SYSLOG"); fl_syslog_copy = sl && !strcmp(sl, "1");
+    const char *pm = getenv("FROSTLINE_INDIUM_PRESENT"); fl_present_readback = pm && !strcmp(pm, "readback");
+    const char *fs = getenv("FROSTLINE_INDIUM_FRAMESTATS"); fl_framestats = fs ? atoi(fs) : 0;
+    if (fl_framestats == 1) fl_framestats = 128;   // 1: windows of 128 frames; N > 1: windows of N frames
     Method m = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
     if (m) fl_orig_nextDrawable = (id (*)(id, SEL))method_setImplementation(m, (IMP)fl_nextDrawable);
     if (fl_trace) { Method sd = class_getInstanceMethod([CAMetalLayer class], @selector(setDevice:));
         if (sd) fl_orig_setDevice = (void (*)(id, SEL, id))method_setImplementation(sd, (IMP)fl_setDevice); }
     fl_record_constants();
     _dyld_register_func_for_add_image(fl_image_added);
-    FLLOG("loaded (scope=%s trace=%d)", fl_scope_all ? "all" : "app", fl_trace);
+    FLLOG("loaded (scope=%s trace=%d present=%s)", fl_scope_all ? "all" : "app", fl_trace, fl_present_readback ? "readback" : "linear");
 }
 
 extern "C" __attribute__((visibility("default"))) id<MTLDevice> FLIndiumMetalCreateDevice(void) { return fl_device(); }

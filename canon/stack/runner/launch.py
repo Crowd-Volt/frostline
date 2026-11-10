@@ -36,14 +36,19 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'nouikitmark', 'ukmarkonly',   # lab 2 C56 (ukmarkonly DIAGNOSTIC)
                       'nolsretry',   # lab 2 C57
                       'nolsappstore', 'nopwpasted',   # lab 2 C58
+                      'viewsvc',   # lab 2 C59 (experiment, opt-in)
+                      'nodeviceids',   # lab 2 C61
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
-                      'noguards', 'notls', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'noguards', 'notls', 'indiummetal', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
-                      'commitprobe', 'noophold0', 'daemoncache', 'nodaemoncache'})
+                      'commitprobe', 'noophold0', 'daemoncache', 'nodaemoncache',
+                      'monframes', 'monpng', 'fullrecord',   # lab 4 L4-0129 (diagnostic: monitor frame files, the full run record)
+                      'noaxlazy', 'axlazy',   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
+                      'axswitch'})   # lab 4 L4-0132: lazy AX runtime without the bundles (L4-0130's default)
 SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'})
 
 
@@ -175,10 +180,14 @@ def main():
     if (not args.xct and args.app_directory and base_layer_default and not SERVICES_DEFAULT
             and not {'services', 'noservices', 'noautoservices'} & tokens):
         services_auto = app_services_need(args.app_directory)
+        # canon4.19: or learned for this app by frostline (an app that died without the services gets them once; kept if it then lives)
+        if not services_auto and os.environ.get('FROSTLINE_SERVICES_LEARNED'):
+            services_auto = 'learned: %s' % os.environ['FROSTLINE_SERVICES_LEARNED'][:160]
     services_on = bool(not args.xct and 'noservices' not in tokens and ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens
                                                                         or services_auto))
     if services_auto:
         print('canon4.18 launch: services on for this app (%s; noservices = off)' % services_auto, flush=True)
+    print('canon4.19 launch: services=%s auto=%s' % (services_on, bool(services_auto)), flush=True)   # read by frostline (learned rule)
     if services_on:   # lab 2 C29: every app launch route
         if 'nolsd' not in tokens:
             tokens |= {'lsd', 'extkit'}
@@ -338,6 +347,10 @@ def main():
     # /usr/lib/libFrostlineSoftMetal.dylib): MTLCreateSystemDefaultDevice/MTLCopyAllDevices answer a CPU device in the app's own
     # images when the simulator driver has none. Clear/load/store, blits and CAMetalLayer/MTKView presentation; no shaders yet.
     flags += ['--soft-metal'] if 'softmetal' in tokens else []
+    # lab 3 0249 (EXPERIMENTAL, opt-in): indiummetal = the app child also loads the Indium Metal layer over lavapipe
+    # (runtime additions /usr/lib/libFrostlineIndiumMetal.dylib + /usr/lib/frostline-vulkan): a working MTLDevice for the
+    # app's own images (Flutter/Impeller). run.py refuses it, with the reason, when the kit does not provision it.
+    flags += ['--indium-metal'] if 'indiummetal' in tokens else []
     flags += ([] if 'notls' in tokens else ['--tls-fast-guard'] + (['--no-daemon-tls-guard'] if 'nodaemontls' in tokens else [])) + \
              ([] if 'noedge' in tokens or 'idonly' in tokens else ['--uis-display-edge']) + \
              ([] if 'sbdemo' in tokens or 'nostatusbar' in tokens else ['--status-bar-host'])
@@ -354,6 +367,9 @@ def main():
               if k.startswith('FROSTLINE_CHILD_ENV_') and len(k) > 20 and '\0' not in v and "'" not in v and '\n' not in v]
     flags += ['--no-device-environment'] if 'nodevenv' in tokens else []   # canon4.12: lab 3 0203 off
     flags += ['--accessibility-runtime'] if 'axrt' in tokens else []   # canon4.12: lab 3 0200 AX runtime, opt-in
+    flags += ['--no-lazy-accessibility-runtime'] if 'noaxlazy' in tokens and 'axrt' not in tokens else []   # lab 4 L4-0130
+    flags += ['--lazy-accessibility-bundles'] if 'axlazy' in tokens and not tokens & {'axrt', 'noaxlazy'} else []   # lab 4 L4-0130
+    flags += ['--lazy-accessibility-switch-only'] if 'axswitch' in tokens and not tokens & {'axrt', 'noaxlazy', 'axlazy'} else []   # L4-0132
     flags += ['--early-children', 'off'] if 'noearly' in tokens else []   # canon4.12 (lab 4 L4-0056/0058): noearly = the late child order
     # canon4.10 H13 (P99): variant pbrec = record every toolchain step into the prebuilt store the kit ships (lab only)
     flags += ['--prebuilt-record', str(Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or FL_TMP / 'frostline-prebuilt-record')),
@@ -447,6 +463,8 @@ def main():
     # lab 2 C29: the installer half of LaunchServices registration runs on every launch route that hosts lsd (run.py registers the
     # bundle the launch receipt names, which every route has)
     flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015
+    flags += ['--device-identifiers', str(device_identifiers_dir(pcfg))] if 'nodeviceids' not in tokens else []   # lab 2 C61, C63: per device
+    flags += ['--view-services'] if 'viewsvc' in tokens and '--runtime-base-layer' in flags else []   # lab 2 C59 (experiment, opt-in)
     flags += ['--no-lsd-app-store'] if 'lsd' in tokens and 'nolsappstore' in tokens else []   # lab 2 C58: re-register on every launch
     flags += ['--lsd-register-no-retry'] if 'lsd' in tokens and 'nolsretry' in tokens else []   # lab 2 C57: nolsretry = launch unregistered after the bound (old behaviour)
     # lab 2 C36 + C40: darlingserver's zero-copy out-of-line transport, DEFAULT-ON (lab 2 turn 10: lab 3's XCTest bundles 0 flips,
@@ -532,6 +550,7 @@ def main():
     trust_dir = FL_STATE / 'trust/roots'
     flags += ['--trust-roots', str(trust_dir)] if trust_dir.is_dir() and any(trust_dir.glob('*.der')) else []
     flags += ['--frame-clock-probe'] if 'frameprobe' in tokens else []   # lab 4 L4-0077/0078 (diagnostic)
+    flags += ['--full-record'] if 'fullrecord' in tokens else []   # lab 4 L4-0129 (diagnostic)
     flags += ['--dyld-admission-verdict', 'off'] if 'admitfull' in tokens else []   # lab 4 L4-0090/0092 (A/B: every admission checks every image)
     assert len(tokens & {'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff'}) <= 1, args.variant   # lab 4 L4-0083/0084 damage history (opt-in)
     flags += ['--damage', 'probe'] if 'dmgprobe' in tokens else ['--damage', 'verify'] if 'dmgverify' in tokens else \
@@ -626,6 +645,22 @@ def machine_state():
 APP_SERVICES_EXTENSION_POINTS = {   # canon4.18: extension points the app itself resolves through LaunchServices at run time
     'com.apple.fileprovider-nonui': 'File Provider extension',
 }
+
+
+def device_identifiers_dir(pcfg):
+    """lab 2 C63: the identifierForVendor seed directory of this launch's device (C61). A solo session keeps
+    <protected>/device-identifiers (its seed is unchanged); a device session (FROSTLINE_DEVICE, lab 4 L4-0097) has its own,
+    <protected>/device-identifiers/devices/<name>, so concurrent devices on one host are different devices to an app, and one
+    device keeps its identifiers across sessions. A name outside the CLI's DEVICE_RE (or 'auto', not yet resolved) is refused."""
+    d = FC.protected_dir(pcfg, 'device-identifiers')
+    dev = os.environ.get('FROSTLINE_DEVICE') or ''
+    if not dev:
+        return d
+    if not re.fullmatch(r'[0-9A-Za-z][0-9A-Za-z-]{0,15}', dev):
+        raise SystemExit('launch.py: FROSTLINE_DEVICE %r is not a device name' % dev)
+    d = d / 'devices' / dev
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return d
 
 
 def app_services_need(app_directory):

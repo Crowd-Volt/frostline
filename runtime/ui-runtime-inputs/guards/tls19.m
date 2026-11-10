@@ -32,10 +32,19 @@ __attribute__((constructor)) static void install_tls(void){
  void *get=dlsym(RTLD_DEFAULT,"pthread_getspecific");Dl_info di={0};
  if(!get||!dladdr(get,&di)||(uintptr_t)get-(uintptr_t)di.dli_fbase!=0xd1e4){fprintf(stderr,"MEASURED cv19-tls refused pthread ABI\n");return;}
  size_t page=getpagesize(),len=cv19_tls_end-cv19_tls_blob;void *island=MAP_FAILED;uintptr_t entry=base+0x1566c;
- for(int i=1;i<=16;i++){
+ /* lab 3 0247: the island must be within a B branch (+-128 MiB) of the site. Above libdyld is enough for a libdyld loaded on its
+    own, but a libdyld inside the dyld shared cache has the rest of the cache above it, so every hint there was refused and each
+    __tlv_get_addr took the TPIDRRO fault path. Try 4 MiB steps above (as before), then 1 MiB steps on both sides, out to 120 MiB. */
+ for(int i=1;i<=16&&island==MAP_FAILED;i++){
   void *v=mmap((void*)(base+(uintptr_t)i*0x400000),page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);if(v==MAP_FAILED)continue;
   intptr_t delta=(intptr_t)v-(intptr_t)entry;
   if(delta>-(1ll<<27)&&delta<(1ll<<27)){island=v;break;}munmap(v,page);
+ }
+ for(int i=1;i<=120&&island==MAP_FAILED;i++)for(int s=-1;s<=1;s+=2){
+  uintptr_t hint=(entry&~(uintptr_t)0xfffff)+(uintptr_t)((intptr_t)s*i*0x100000);
+  void *v=mmap((void*)hint,page,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);if(v==MAP_FAILED)continue;
+  intptr_t delta=(intptr_t)v-(intptr_t)entry;
+  if(delta>-(1ll<<27)+(intptr_t)page&&delta<(1ll<<27)-(intptr_t)page){island=v;break;}munmap(v,page);
  }
  if(island==MAP_FAILED){fprintf(stderr,"MEASURED cv19-tls refused nearby allocation\n");return;}
  memcpy(island,cv19_tls_blob,len);memcpy((unsigned char*)island+(cv19_tls_fn-cv19_tls_blob),&get,8);

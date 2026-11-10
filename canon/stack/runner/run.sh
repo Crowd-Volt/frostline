@@ -181,6 +181,9 @@ BUILD_SHA=$(sha256sum "$BUILD_RECORD" | awk '{print $1}')
 echo "prefix=$PREFIX build_sha=$BUILD_SHA"
 
 # canon4.2 H04: the canon copy of lab 2's frame monitor (402x874 frames)
+# canon4.19 r1: launch.stdout exists before the monitor starts, so the monitor waits for THIS launch's own run (launch.stdout ->
+# controller -> app.stdout) and never adopts the newest run of another launch (the background cache build) in the gap
+: > "$RUN/launch.stdout"
 python3 -B "$STACK/tools/monitor.py" "$PREFIX" "$RUN" "$BOUND" > "$RUN/monitor.stdout" 2> "$RUN/monitor.stderr" &
 MPID=$!
 # canon4.6 H08: wait for the monitor's first row (was a fixed 1 s sleep)
