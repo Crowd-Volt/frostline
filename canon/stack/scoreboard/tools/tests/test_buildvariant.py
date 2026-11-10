@@ -56,7 +56,34 @@ def test_missing_and_unsafe_bundles():
         assert app is None and 'unsafe' in info['error'] and not Path(d, 'escape').exists()
 
 
+def test_twin_keeps_installed_flags_and_variant():
+    with tempfile.TemporaryDirectory() as d:
+        _bundle(d)
+        reg = [{'name': 'demo', 'category': 'app', 'app': None, 'linux_bundle': 'apps/linux-built/demo/app.tar.gz',
+                'linux_variant': 'indiummetal', 'installed': {'app': 'x', 'args': ['--metro-url', 'h:1']}}]
+        tw, _ = bv.twins(reg, ['linux'], d, Path(d, 'cache'))
+        assert tw[0]['app'] is None and tw[0]['installed']['args'] == ['--metro-url', 'h:1']
+        assert tw[0]['installed']['app'].endswith('Demo.app') and tw[0]['variant'] == 'indiummetal'
+        assert 'linux_variant' not in tw[0]
+
+
+def test_zst_bundle():
+    import shutil as _sh, subprocess as _sp
+    if not _sh.which('zstd'):
+        return
+    with tempfile.TemporaryDirectory() as d:
+        tgz = _bundle(d)
+        tar = Path(d, 'b.tar')
+        _sp.run(['sh', '-c', 'gzip -dc "%s" > "%s"' % (tgz, tar)], check=True)
+        zst = Path(d, 'apps/linux-built/demo/app.tar.zst')
+        _sp.run(['zstd', '-q', str(tar), '-o', str(zst)], check=True)
+        app, info = bv.unpack(zst, Path(d, 'cachez'))
+        assert app and app.endswith('Demo.app') and os.path.islink(Path(app, 'link')), info
+
+
 if __name__ == '__main__':
     test_twins_unpack_and_compare()
+    test_twin_keeps_installed_flags_and_variant()
+    test_zst_bundle()
     test_missing_and_unsafe_bundles()
     print('ok')

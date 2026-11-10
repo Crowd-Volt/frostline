@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 17:58:30 +0000
+Subject: [PATCH] D141: recvmsg sets the peer address length sa_len
+
+What: L3-0285: recvmsg sets the peer address length
+
+Why: Darling diagnostics in app stdout; Network.framework listeners never reached .ready
+
+Evidence: lab 3 v50: CompatProbe network.tcp-loopback/udp-loopback/bonjour FAIL->PASS; freopen repro clean
+Origin: lab 3 v50 (branch lab3/v50-diag-exec-necp, lab 3's 0138-L3-0285)
+Canon3-Id: D141
+Applied: applied with git apply
+---
+ .../emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c   | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
+index c99e01d..e5d836d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
+@@ -129,7 +129,14 @@ long sys_recvmsg_nocancel(int socket, struct bsd_msghdr* msg, int flags)
+ 
+ 		struct sockaddr_fixup* saddr = (struct sockaddr_fixup*) lmsg.msg_name;
+ 		if (saddr != NULL && lmsg.msg_namelen > 0)
++		{
+ 			saddr->bsd_family = sfamily_linux_to_bsd(saddr->linux_family);
++			/* lab 3 v50 L3-0283: and sa_len, as recvfrom/accept/getpeername do. It kept the low byte of the Linux family
++			 * (AF_INET6 = 10), so a peer address taken from recvmsg and passed on with its own sa_len was 10 bytes long:
++			 * Network.framework connects every UDP listener flow socket to the sender that way, and Linux refused the
++			 * connect (EINVAL), so a UDP NWListener never delivered a connection (MEASURED, lab 3 v50 nwprobe strace). */
++			saddr->bsd_length = lmsg.msg_namelen > 255 ? 255 : lmsg.msg_namelen;
++		}
+ 		msg->msg_namelen = lmsg.msg_namelen;
+ 	}
+ 

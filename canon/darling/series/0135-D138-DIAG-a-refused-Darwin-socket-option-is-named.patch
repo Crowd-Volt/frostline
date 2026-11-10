@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 17:58:30 +0000
+Subject: [PATCH] D138: DIAG a refused Darwin socket option is named
+
+What: L3-0282 (DIAG): a refused Darwin socket option is
+
+Why: Darling diagnostics in app stdout; Network.framework listeners never reached .ready
+
+Evidence: lab 3 v50: CompatProbe network.tcp-loopback/udp-loopback/bonjour FAIL->PASS; freopen repro clean
+Origin: lab 3 v50 (branch lab3/v50-diag-exec-necp, lab 3's 0135-L3-0282)
+Canon3-Id: D138
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/impl/network/getsockopt.c |  4 +++
+ .../xnu_syscall/bsd/impl/network/setsockopt.c | 33 +++++++++++++++++++
+ 2 files changed, 37 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+index e6a8d90..3915f22 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+@@ -13,6 +13,8 @@
+ __attribute__((weak, visibility("hidden"))) int darling_nosigpipe_get(int fd) { (void)fd; return 0; }
+ __attribute__((weak, visibility("hidden"))) long darling_nosigpipe_check_socket(int fd) { (void)fd; return 0; }
+ 
++void __darling_sockopt_refused(const char* op, int level, int optname, long ret);   /* L3-0282 */
++
+ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
+ {
+ 	int ret, linux_level, linux_optname;
+@@ -48,6 +50,8 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
+ 	
+ 	ret = sockopt_bsd_to_linux(&linux_level, &linux_optname, NULL, optval);
+ 	
++	if (ret != 0)
++		__darling_sockopt_refused("get", level, optname, ret);   /* L3-0282: setsockopt.c */
+ 	if (ret != 0 || !linux_optname)
+ 		return ret;
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+index f7659d7..642f284 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+@@ -251,6 +251,37 @@ long darling_nosigpipe_check_socket(int fd)
+ 	return ret < 0 ? errno_linux_to_bsd(ret) : 0;
+ }
+ 
++/* lab 3 v50 L3-0282: a Darwin socket option Darling cannot express is refused here without a Linux call, so neither
++ * strace nor the app says which one. One stderr line per (op, level, option) at its 1st, 2nd, 4th, 8th... refusal,
++ * with the caller (D38's form): "darling: sockopt-refused op=set level=0x6 opt=0x105 ret=45 n=1 caller=... frames=...". */
++void __simple_diag_site(int fd, const char* head);   /* simple.c */
++static unsigned int sockopt_refused_keys[128];
++static unsigned long long sockopt_refused_counts[128];
++
++__attribute__((visibility("hidden")))
++void __darling_sockopt_refused(const char* op, int level, int optname, long ret)
++{
++	unsigned int key = ((op[0] == 's') ? 0x80000000u : 0) | ((unsigned int) (level & 0x7fff) << 16) | (unsigned int) (optname & 0xffff);
++	unsigned long long n = 1;
++	for (int i = 0; i < 128; i++)
++	{
++		unsigned int k = __atomic_load_n(&sockopt_refused_keys[i], __ATOMIC_RELAXED);
++		if (k == 0 && __atomic_compare_exchange_n(&sockopt_refused_keys[i], &k, key, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
++			k = key;
++		if (k == key)
++		{
++			n = __atomic_add_fetch(&sockopt_refused_counts[i], 1, __ATOMIC_RELAXED);
++			break;
++		}
++	}
++	if (n & (n - 1))
++		return;
++	char head[128];
++	__simple_snprintf(head, sizeof(head), "darling: sockopt-refused op=%s level=0x%x opt=0x%x ret=%ld n=%llu", op, level, optname,
++		ret < 0 ? -ret : ret, n);
++	__simple_diag_site(2, head);
++}
++
+ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optlen)
+ {
+ 	int ret, linux_level, linux_optname;
+@@ -284,6 +315,8 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
+ 	ret = sockopt_bsd_to_linux(&linux_level, &linux_optname,
+ 			(void**) &optval, buf);
+ 	
++	if (ret != 0)
++		__darling_sockopt_refused("set", level, optname, ret);   /* L3-0282 */
+ 	if (ret != 0 || !linux_optname)
+ 		return ret;
+ 

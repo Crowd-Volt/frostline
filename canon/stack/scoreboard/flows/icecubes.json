@@ -124,16 +124,40 @@
     "type": "Frostline fixture post from Ice Cubes"
    },
    {
-    "tap_label": "Post",
-    "until": "Frostline fixture post from Ice Cubes",
-    "until_wait": 20
+    "tap_label": "Send",
+    "exact": true,
+    "note": "lab 4 L4-0142: the composer's send button is \"Send\" (its paperplane symbol); there is no \"Post\" node, so tap-label's substring fallback tapped the typed text or the \"New Post\" title and nothing was sent: the sheet stayed with the text in it in every canon run that got here (MEASURED c422r2b, c4221r3, c4222r4 last.tree.json). Re-sent while the composer is still up"
+   },
+   {
+    "tap_any": [
+     "Post in English (Selected language)"
+    ],
+    "wait": 5,
+    "optional": true,
+    "note": "lab 4 L4-0142: Ice Cubes' language check: when it detects another language than the selected one it asks first (\"Post in Indonesian (Detected language)\" / \"Post in English (Selected language)\"); a second Send only dismissed it (MEASURED t43-d first try)"
+   },
+   {
+    "tap_label": "Send",
+    "exact": true,
+    "optional": true,
+    "until_gone": "New Post",
+    "tries": 2,
+    "until_wait": 10,
+    "note": "lab 4 L4-0142: re-sent only while the composer is still up (a lost tap); with the composer gone it finds no Send and moves on"
+   },
+   {
+    "expect_gone": "New Post",
+    "wait": 10
    },
    {
     "fixture_cmd": "gotosocial",
     "args": [
      "has-status",
-     "Frostline fixture post from Ice Cubes"
-    ]
+     "Frostline fixture post from Ice Cubes",
+     "--wait",
+     "20"
+    ],
+    "note": "lab 4 L4-0142: polled (the server stores the status a moment after the composer closes)"
    }
   ]
  },

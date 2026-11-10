@@ -157,7 +157,8 @@ static struct prop in_stream_props[] = {
 #define IOCTX_MAX 32
 struct ioctx { int used; uint32_t dev; char desc[512];
     mach_port_t client_port, work_port, mem_entry, control_port, wg_port; vm_address_t mem; vm_size_t mem_size; uint32_t ring_frames;
-    volatile int run; pthread_t thr; uint64_t cycles, frames, nonzero, late; FILE *wav; uint64_t wav_bytes; };
+    volatile int run; pthread_t thr; uint64_t cycles, frames, nonzero, late; FILE *wav; uint64_t wav_bytes;
+    uint64_t dbg_t0, dbg_s0, dbg_c0, dbg_max_late; };   /* lab 2 C83: audio-clock diagnostic */
 static struct ioctx ioctxs[IOCTX_MAX];
 static struct prop ioctx_props[] = {
     U('clas', S_ANY, 'ioct'), U('bcls', S_ANY, 'aobj'), U('stdv', S_ANY, OBJ_SYS), A('ownd', S_ANY, empty_list, 0), A('ctrl', S_ANY, empty_list, 0),
@@ -496,6 +497,7 @@ static void *io_thread(void *arg) {
     if (running_in != was_in) notify_running(OBJ_IN);
     LOG("io-start ctx=%d dev=%u frames=%u period_ns=%llu ring=%u\n", (int)(c - ioctxs) + IOCTX_BASE, c->dev, frame_size, (unsigned long long)period, c->ring_frames);
     anchor = mach_absolute_time(); next = ns_now(); status_write(base, 0, frame_size, anchor, ticks_per_frame);
+    c->dbg_t0 = 0; c->dbg_max_late = 0;   /* lab 2 C83 */
     while (c->run) {
         memset(&in, 0, sizeof in);
         kern_return_t kr = mach_msg(&in.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT | MACH_RCV_LARGE, 0, sizeof in, c->work_port, 100, MACH_PORT_NULL);
@@ -516,6 +518,17 @@ static void *io_thread(void *arg) {
         uint64_t now = ns_now();
         if (next > now) { struct timespec ts = { (time_t)((next - now) / 1000000000ull), (long)((next - now) % 1000000000ull) }; nanosleep(&ts, NULL); }
         else if (now - next > 10 * period) { uint64_t skip = (now - next) / period; next += skip * period; sample += skip * fr; c->late++; }
+        { /* lab 2 C83 (diagnostic, 1 Hz): the device clock against the wall clock. The device's sample time advances one
+           * buffer per completed client cycle; a client cycle that comes back late shows here as clock frames < wall frames */
+          uint64_t lat = now > next ? now - next : 0; if (lat > c->dbg_max_late) c->dbg_max_late = lat;
+          if (!c->dbg_t0) { c->dbg_t0 = now; c->dbg_s0 = sample; c->dbg_c0 = c->cycles; }
+          else if (now - c->dbg_t0 >= 1000000000ull) {
+              double wall = (now - c->dbg_t0) * rate / 1e9;
+              LOG("audio-clock ctx=%d wall_frames=%.0f clock_frames=%llu ratio=%.3f cycles=%llu max_late_ms=%.1f late_total=%llu\n", (int)(c - ioctxs) + IOCTX_BASE,
+                  wall, (unsigned long long)(sample - c->dbg_s0), wall > 0 ? (sample - c->dbg_s0) / wall : 0, (unsigned long long)(c->cycles - c->dbg_c0),
+                  c->dbg_max_late / 1e6, (unsigned long long)c->late);
+              c->dbg_t0 = now; c->dbg_s0 = sample; c->dbg_c0 = c->cycles; c->dbg_max_late = 0;
+          } }
         next += period;
         status_write(base, sample, fr, anchor, ticks_per_frame);
         __sync_synchronize();

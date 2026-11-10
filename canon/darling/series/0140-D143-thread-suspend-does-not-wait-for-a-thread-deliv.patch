@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 17:58:31 +0000
+Subject: [PATCH] D143: thread suspend does not wait for a thread delivering an
+ exception
+
+What: D127: thread_suspend does not wait for a thread that is delivering an exception
+
+Why: an in-process crash reporter suspending the crashed thread hung the app (thread_wait waited for a SIGRTMIN ack)
+
+Evidence: lab 2 t34: Element X logout exits in 5 s with SIGTRAP instead of hanging
+Origin: lab 2 t34 (PR #59, lab 2's D127)
+Canon3-Id: D143
+Applied: applied with git apply
+---
+ src/external/darlingserver/duct-tape/src/thread.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index eea4e07..085ad96 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -407,7 +407,12 @@ void dtape_thread_process_signal(dtape_thread_t* thread, int bsd_signal_number,
+ 	mach_exception_data_type_t codes[EXCEPTION_CODE_MAX] = { 0, 0 };
+ 	dtape_task_t* task = dtape_task_for_thread(thread);
+ 
++	/* D127 (lab 2 t34): processing_signal also tells thread_wait() that this thread is stopped (see there); a waiter that
++	 * started before the exception re-checks now. */
++	dtape_mutex_lock(&thread->suspension_mutex);
+ 	thread->processing_signal = true;
++	dtape_mutex_unlock(&thread->suspension_mutex);
++	dtape_condvar_signal(&thread->suspension_condvar, SIZE_MAX);
+ 
+ 	if (code == LINUX_SI_USER) {
+ 		if (task->has_sigexc) {
+@@ -498,7 +503,9 @@ void dtape_thread_process_signal(dtape_thread_t* thread, int bsd_signal_number,
+ 	dtape_log_debug("exception_triage_thread returned");
+ 
+ out:
++	dtape_mutex_lock(&thread->suspension_mutex);
+ 	thread->processing_signal = false;
++	dtape_mutex_unlock(&thread->suspension_mutex);
+ };
+ 
+ extern int ux_exception(int exception, mach_exception_code_t code, mach_exception_subcode_t subcode);
+@@ -1922,7 +1929,13 @@ void thread_release(thread_t xthread) {
+ void thread_wait(thread_t xthread, boolean_t until_not_runnable) {
+ 	dtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);
+ 	dtape_mutex_lock(&thread->suspension_mutex);
+-	while (!thread->waiting_suspended) {
++	/* D127 (lab 2 t34): XNU's thread_wait(thread, FALSE) returns once the thread runs no user code; a thread blocked in the
++	 * kernel already counts. A thread delivering an exception (sigexc -> sigprocess, waiting for the handler's reply)
++	 * handles no signal until that reply, so the SIGRTMIN from thread_hold() could not reach it and waiting for
++	 * waiting_suspended deadlocked: an in-process crash reporter (SentryCrash, KSCrash, PLCrashReporter) suspends every
++	 * thread, the crashed one included, before it replies. Its register state is the one sigprocess loaded, and once the
++	 * reply comes processSignal() holds it in dtape_thread_wait_while_user_suspended() until it is resumed. */
++	while (!thread->waiting_suspended && !thread->processing_signal) {
+ 		dtape_condvar_wait(&thread->suspension_condvar, &thread->suspension_mutex);
+ 	}
+ 	dtape_mutex_unlock(&thread->suspension_mutex);

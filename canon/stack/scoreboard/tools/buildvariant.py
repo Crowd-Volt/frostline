@@ -9,8 +9,11 @@ directory above the scoreboard, i.e. the mirror root; or absolute). The value ma
 flow, fixtures and settings; only the bundle differs. Twins are never in the headline (`summarise` counts the registry only):
 they get their own comparison block (`summary.builds`) and a column in the md, the gallery and the history diff. An app without
 a Linux bundle shows "—".
+
+lab 4 L4-0142: a .tar.zst bundle unpacks too (zstd on PATH); an app launched by its `installed` block keeps that block's
+launch flags on the twin; `"linux_variant": V` adds a launch variant for the twin only.
 """
-import hashlib, json, os, shutil, tarfile, zipfile
+import hashlib, json, os, shutil, subprocess, tarfile, zipfile
 from pathlib import Path
 
 SUFFIX = '.linux'   # `frostline add --name` takes [0-9A-Za-z.-]+
@@ -102,10 +105,17 @@ def unpack(src, cache):
                         if not t.startswith(os.path.realpath(tmp) + os.sep):
                             raise ValueError('unsafe path in archive: %s' % n[:80])
                     z.extractall(tmp)   # I: zip drops symlinks and modes; the build stream ships .tar.gz
+            elif src.name.endswith(('.zst', '.tzst')):   # lab 4 L4-0142: the build stream ships DemoApp as .tar.zst
+                plain = tmp / '.archive.tar'
+                with open(plain, 'wb') as f:
+                    subprocess.run(['zstd', '-dcq', str(src)], stdout=f, check=True, timeout=900)
+                with tarfile.open(plain) as tf:
+                    tf.extractall(tmp, members=list(_safe_members(tf, tmp)))
+                plain.unlink()
             else:
                 with tarfile.open(src) as tf:
                     tf.extractall(tmp, members=list(_safe_members(tf, tmp)))
-        except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as e:
+        except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile, subprocess.SubprocessError) as e:
             shutil.rmtree(tmp, ignore_errors=True)
             return None, dict(info, error='unpack failed: %s' % str(e)[:160])
         os.rename(tmp, dest)
@@ -131,9 +141,17 @@ def twins(registry, variants, linux_root, cache):
             info['build_md'] = {'bytes': bmd.stat().st_size, 'sha256': _sha256(bmd)}
         info['registry'] = lb
         meta['linux'][a['name']] = info
-        t = {k: v for k, v in a.items() if k not in ('installed', 'app_missing', 'app_registry', 'linux_bundle')}
+        t = {k: v for k, v in a.items() if k not in ('installed', 'app_missing', 'app_registry', 'linux_bundle', 'linux_variant')}
         t.update(name=a['name'] + SUFFIX, build='linux', twin_of=a['name'])
-        if app:
+        if a.get('linux_variant'):   # lab 4 L4-0142: a launch variant the Linux build needs (DemoApp's: indiummetal, BUILD.md)
+            t['variant'] = '+'.join(x for x in (a.get('variant'), a['linux_variant']) if x)
+        inst = a.get('installed') or {}
+        if app and not a.get('app') and inst.get('args'):
+            # lab 4 L4-0142: an app launched through its installed block (DemoApp: Metro URL + bundle sha) keeps those
+            # flags; only the bundle differs. Before, the twin dropped them and launched without its JavaScript
+            t['installed'] = {'app': app, 'args': list(inst['args']), 'note': 'the Xcode entry\'s launch flags, the Linux bundle'}
+            t['app'] = None
+        elif app:
             t['app'] = app
         else:
             t['app_missing'] = info.get('error') or 'no app'

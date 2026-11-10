@@ -102,6 +102,31 @@ def frostline_mdnsd_sockets():
     return out
 
 
+MDNSD_ARGV0 = re.compile(r'(?:/[^/\0]+)+/arm-dnssd/task7-dn-[0-9a-f]{8}/product/bin/mdnsd')
+
+
+def frostline_mdnsd_uids():
+    """canon4.23: other uids that run a Frostline DNS-SD daemon. The installed route (the frostline service user) and the
+    lab route (the lab user) both hold UDP/5353; mDNSPosix binds it with SO_REUSEADDR on Linux, which the kernel shares
+    across uids (MEASURED: a frostline-uid and a rowan-uid socket both bind 0.0.0.0:5353), so they coexist like
+    concurrent devices do. Another uid's /proc/PID/fd and exe are not readable: its daemon is recognised by its argv
+    (a per-launch build .../arm-dnssd/task7-dn-<8 hex>/product/bin/mdnsd -debug, exec'd by the source guard)."""
+    out = set()
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit():
+            continue
+        try:
+            uid = os.stat('/proc/' + pid).st_uid
+            if uid == os.getuid():
+                continue
+            argv = Path('/proc/%s/cmdline' % pid).read_bytes().split(b'\0')
+            if len(argv) >= 2 and argv[1] == b'-debug' and MDNSD_ARGV0.fullmatch(os.fsdecode(argv[0])):
+                out.add(uid)
+        except OSError:
+            continue
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-record', type=Path, required=True)
@@ -150,8 +175,10 @@ def main():
         record['host_udp5353_before'] = listeners
         # lab 4 L4-0097: other devices' Frostline daemons share UDP/5353 (SO_REUSEPORT); anything else is refused as before
         ours = frostline_mdnsd_sockets() if listeners else {}
-        foreign = [x for x in listeners if x['inode'] not in ours]
+        others = frostline_mdnsd_uids() if listeners else set()   # canon4.23: the installed and lab routes share UDP/5353
+        foreign = [x for x in listeners if x['inode'] not in ours and int(x['uid']) not in others]
         record['host_udp5353_frostline_daemons'] = sorted({ours[x['inode']] for x in listeners if x['inode'] in ours})
+        record['host_udp5353_frostline_uids'] = sorted({int(x['uid']) for x in listeners if int(x['uid']) in others})
         if foreign:
             raise RuntimeError('existing host UDP5353 listeners; root must resolve resource scope before daemon execution')
         (prefix / 'var/run').mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -174,8 +201,11 @@ def main():
             assert stat.S_ISSOCK(socket_stat.st_mode) and socket_stat.st_uid == os.getuid()   # canon4.11 P118 (K1)
             record.update(socket_ready=True, socket_identity={'device': socket_stat.st_dev, 'inode': socket_stat.st_ino,
                           'mode': stat.S_IMODE(socket_stat.st_mode), 'uid': socket_stat.st_uid})
-            (args.out / 'ready.json').write_text(json.dumps({'socket_ready': True, 'network_qualified': False,
+            # canon4.23: written whole, then renamed: the runner polls for ready.json and reads it at once (it read an empty
+            # file once: c423r1-sb1 horizoncamera first try, JSONDecodeError, the launch died before first UI)
+            (args.out / '.ready.json.tmp').write_text(json.dumps({'socket_ready': True, 'network_qualified': False,
                  'pid': child.pid, 'physical_uds': str(socket_path)}, indent=2) + '\n')
+            os.replace(args.out / '.ready.json.tmp', args.out / 'ready.json')
             try:
                 record['exit'] = child.wait(timeout=max(0.1, start + args.seconds - time.monotonic()))
                 record['exited_before_deadline'] = True

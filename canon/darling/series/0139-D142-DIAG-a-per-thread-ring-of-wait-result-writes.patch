@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 17:58:30 +0000
+Subject: [PATCH] D142: DIAG a per thread ring of wait result writes
+
+What: L3-0287 (DIAG): a per-thread ring of wait-result
+
+Why: Darling diagnostics in app stdout; Network.framework listeners never reached .ready
+
+Evidence: lab 3 v50: CompatProbe network.tcp-loopback/udp-loopback/bonjour FAIL->PASS; freopen repro clean
+Origin: lab 3 v50 (branch lab3/v50-diag-exec-necp, lab 3's 0139-L3-0287)
+Canon3-Id: D142
+Applied: applied with git apply
+---
+ .../include/darlingserver/duct-tape.h         |  1 +
+ .../darlingserver/duct-tape/thread.h          |  7 ++
+ .../darlingserver/duct-tape/src/thread.c      | 80 ++++++++++++++++++-
+ .../duct-tape/xnu/osfmk/kern/waitq.c          |  2 +
+ src/external/darlingserver/src/thread.cpp     |  2 +
+ 5 files changed, 91 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 21825b0..f6a347a 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -100,6 +100,7 @@ void dtape_thread_lab3_describe(dtape_thread_t* thread, uint32_t out[5]);
+ /* lab 3 v49 L3-0275 (DIAG): the bootstrap request ledger (DARLINGSERVER_LAB3_BSLEDGER=1) */
+ int dtape_lab3_bsl_enabled(void);
+ int dtape_thread_lab3_rescue_handoff(dtape_thread_t* thread, int recover, uint64_t* port_out);   /* lab 3 v49 L3-0279 */
++void dtape_thread_lab3_wr_dump(dtape_thread_t* thread, const char* why);   /* lab 3 v50 L3-0287 */
+ void dtape_lab3_bsl_scan(void);
+ int dtape_thread_lab3_reply_wait(dtape_thread_t* thread, uint64_t* waitq_out, char* buf, size_t len);
+ void dtape_thread_retain(dtape_thread_t* thread);
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+index cdce330..bafb77c 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+@@ -45,6 +45,10 @@ struct dtape_thread {
+ 	bool lab3_block_wait;   /* lab 3 0228: suspended by thread_block_parameter() for a TH_WAIT wait (see dtape_thread_block_wait_*) */
+ 	void* lab3_pending_kmsg;   /* lab 3 v49 L3-0279: a message ipc_mqueue_post handed to this waiting receiver, not yet consumed */
+ 	void* lab3_pending_port;   /* lab 3 v49 L3-0279: the port that message was sent to */
++	/* lab 3 v50 L3-0287 (DIAG): the last 8 writes of xnu_thread.wait_result (dtape_lab3_wr_note), dumped when L3-0279 keeps a
++	 * handed message over a later result or the L3-0274 watchdog recovers a lost resume, to name the late writer */
++	struct { unsigned long long ns, writer; int result; unsigned int where; unsigned long pc[6]; } lab3_wr[8];
++	unsigned int lab3_wr_n;
+ 	dtape_mutex_t suspension_mutex;
+ 	dtape_condvar_t suspension_condvar;
+ 
+@@ -61,6 +65,9 @@ struct dtape_thread {
+ 	struct thread xnu_thread;
+ };
+ 
++void dtape_lab3_wr_note(thread_t xth, int result, unsigned int where);   /* lab 3 v50 L3-0287: thread.c */
++void dtape_lab3_wr_dump(thread_t xth, const char* why);
++
+ __attribute__((always_inline))
+ static dtape_thread_t* dtape_thread_for_xnu_thread(thread_t xnu_thread) {
+ 	if (!xnu_thread) {
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index adb0a8b..eea4e07 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -567,6 +567,7 @@ void dtape_thread_wait_while_user_suspended(dtape_thread_t* thread) {
+ 		// FIXME: possible race condition here between notifying of waiting and actually sleeping
+ 
+ 		thread->xnu_thread.wait_result = THREAD_WAITING;
++		dtape_lab3_wr_note(&thread->xnu_thread, THREAD_WAITING, 5);   /* L3-0287 */
+ 
+ 		dtape_hooks->thread_suspend(thread->context, NULL, NULL, NULL);
+ 
+@@ -592,6 +593,76 @@ void dtape_thread_release(dtape_thread_t* thread) {
+ };
+ 
+ extern int dprintf(int fd, const char* format, ...);
++
++/*
++ * lab 3 v50 L3-0287 (DIAG): who writes a thread's wait result. Each write (where: 1 thread_unblock, 2 a wait marked, 3 a
++ * wait refused at marking (pending abort), 4 a waitq prepost, 5 sigexc sleep, 6 sigexc interrupt, 7 dying) is kept in the
++ * thread's ring with the writing thread and six return addresses (frame-pointer walk, bounded); the ring is dumped as
++ * darlingserver-relative offsets when a late result is caught (L3-0279 kept, L3-0274 resume). Thread lock held or the
++ * thread itself; a torn entry only spoils a diagnostic line.
++ */
++typedef struct { const char* dli_fname; void* dli_fbase; const char* dli_sname; void* dli_saddr; } lab3_dl_info_t;
++extern int dladdr(const void* addr, lab3_dl_info_t* info);
++extern int clock_gettime(int clk, struct timespec* ts);
++extern int snprintf(char* buf, unsigned long size, const char* format, ...);
++
++__attribute__((noinline))
++void dtape_lab3_wr_note(thread_t xth, int result, unsigned int where) {
++	if (!xth)
++		return;
++	dtape_thread_t* t = dtape_thread_for_xnu_thread(xth);
++	unsigned int i = __atomic_fetch_add(&t->lab3_wr_n, 1, __ATOMIC_RELAXED) & 7;
++	struct timespec ts;
++	clock_gettime(1 /* CLOCK_MONOTONIC */, &ts);
++	t->lab3_wr[i].ns = (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
++	t->lab3_wr[i].result = result;
++	t->lab3_wr[i].where = where;
++	thread_t cur = current_thread();
++	t->lab3_wr[i].writer = cur ? (unsigned long long)thread_tid(cur) : 0;
++	unsigned long* fp = (unsigned long*)__builtin_frame_address(0);
++	for (int k = 0; k < 6; k++) {
++		unsigned long pc = 0;
++		if (fp && ((unsigned long)fp & 7) == 0) {
++			pc = fp[1];
++			unsigned long* next = (unsigned long*)fp[0];
++			fp = (next > fp && (unsigned long)next - (unsigned long)fp < (1UL << 20)) ? next : NULL;
++		}
++		t->lab3_wr[i].pc[k] = pc;
++	}
++}
++
++void dtape_lab3_wr_dump(thread_t xth, const char* why) {
++	if (!xth)
++		return;
++	static unsigned long dumps = 0;
++	unsigned long d = __atomic_add_fetch(&dumps, 1, __ATOMIC_RELAXED);
++	if (d > 400)
++		return;
++	dtape_thread_t* t = dtape_thread_for_xnu_thread(xth);
++	lab3_dl_info_t info = {0};
++	dladdr((const void*)&dtape_lab3_wr_dump, &info);
++	unsigned long base = (unsigned long)info.dli_fbase;
++	struct timespec ts;
++	clock_gettime(1, &ts);
++	unsigned long long now = (unsigned long long)ts.tv_sec * 1000000000ULL + (unsigned long long)ts.tv_nsec;
++	unsigned int n = __atomic_load_n(&t->lab3_wr_n, __ATOMIC_RELAXED);
++	for (unsigned int j = n > 8 ? n - 8 : 0; j < n; j++) {
++		unsigned int i = j & 7;
++		char frames[160];
++		int o = 0;
++		for (int k = 0; k < 6 && o < (int)sizeof(frames) - 20; k++)
++			o += snprintf(frames + o, sizeof(frames) - o, "%s0x%lx", k ? "," : "",
++				t->lab3_wr[i].pc[k] >= base && base ? t->lab3_wr[i].pc[k] - base : t->lab3_wr[i].pc[k]);
++		dprintf(2, "darlingserver: lab3-v50 wr dump=%lu why=%s tid=%llu seq=%u age_us=%llu result=%d where=%u writer=%llu frames=%s\n",
++			d, why, (unsigned long long)thread_tid(xth), j, (now - t->lab3_wr[i].ns) / 1000, t->lab3_wr[i].result,
++			t->lab3_wr[i].where, t->lab3_wr[i].writer, frames);
++	}
++}
++
++void dtape_thread_lab3_wr_dump(dtape_thread_t* thread, const char* why) {
++	dtape_lab3_wr_dump(&thread->xnu_thread, why);
++}
++
+ /*
+  * lab 3 v49 L3-0280: a signal interrupts only a wait that is still waiting. The interrupted call is completed right
+  * after this (its parked continuation, or its resumed stack, reads wait_result), so this used to turn a wait that had
+@@ -606,8 +677,10 @@ void dtape_thread_sigexc_enter(dtape_thread_t* thread) {
+ 	wait_result_t prior = thread->xnu_thread.wait_result;
+ 	bool parked = __atomic_load_n(&thread->lab3_block_wait, __ATOMIC_ACQUIRE);
+ 	thread->xnu_thread.state &= ~(TH_UNINT | TH_WAIT);
+-	if (waiting || !parked)
++	if (waiting || !parked) {
+ 		thread->xnu_thread.wait_result = THREAD_INTERRUPTED;
++		dtape_lab3_wr_note(&thread->xnu_thread, THREAD_INTERRUPTED, 6);   /* L3-0287 */
++	}
+ 	clear_wait_internal(&thread->xnu_thread, THREAD_INTERRUPTED);
+ 	thread_unlock(&thread->xnu_thread);
+ 	if (!waiting && parked && prior != THREAD_INTERRUPTED && prior != THREAD_WAITING) {
+@@ -648,6 +721,7 @@ void dtape_thread_dying(dtape_thread_t* thread) {
+ 	thread->xnu_thread.state &= ~(TH_UNINT | TH_WAIT);
+ 	thread->xnu_thread.state |= TH_TERMINATE;
+ 	thread->xnu_thread.wait_result = THREAD_INTERRUPTED;
++	dtape_lab3_wr_note(&thread->xnu_thread, THREAD_INTERRUPTED, 7);   /* L3-0287 */
+ 	clear_wait_internal(&thread->xnu_thread, THREAD_INTERRUPTED);
+ 	thread_unlock(&thread->xnu_thread);
+ };
+@@ -744,6 +818,7 @@ wait_result_t thread_block(thread_continue_t continuation) {
+ boolean_t thread_unblock(thread_t xthread, wait_result_t wresult) {
+ 	dtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);
+ 	thread->xnu_thread.wait_result = wresult;
++	dtape_lab3_wr_note(xthread, wresult, 1);   /* lab 3 v50 L3-0287 (DIAG) */
+ 	/*
+ 	 * Upstream thread_unblock(): cancel the wait timer and leave the wait state.
+ 	 * Without this, a deadline armed for this (already satisfied) wait stays
+@@ -773,6 +848,7 @@ wait_result_t thread_mark_wait_locked(thread_t thread, wait_interrupt_t interrup
+ 	dtape_wait_timer_cancel_locked(thread);
+ 	thread->state = TH_WAIT;
+ 	thread->wait_result = THREAD_WAITING;
++	dtape_lab3_wr_note(thread, THREAD_WAITING, 2);   /* lab 3 v50 L3-0287 (DIAG) */
+ 	thread->block_hint = thread->pending_block_hint;
+ 	thread->pending_block_hint = kThreadWaitNone;
+ 	return THREAD_WAITING;
+@@ -2573,6 +2649,8 @@ int dtape_lab3_handoff_kept(thread_t xth, void* kmsg, int wait_result) {   /* th
+ 	if (n <= 64 || !(n & (n - 1)))
+ 		dprintf(2, "darlingserver: lab3-v49 handoff-kept n=%lu pid=%d tid=%llu wait_result=%d (a handed message wins over a later wait result)\n", n,
+ 			task_pid(current_task()), (unsigned long long)thread_tid(xth), wait_result);
++	if (n <= 64)
++		dtape_lab3_wr_dump(xth, "handoff-kept");   /* lab 3 v50 L3-0287 */
+ 	return 1;
+ }
+ 
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/waitq.c b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/waitq.c
+index f79894f..3a8f773 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/waitq.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/waitq.c
+@@ -94,6 +94,7 @@
+ 
+ #ifdef __DARLING__
+ #include <darlingserver/duct-tape/log.h>
++extern void dtape_lab3_wr_note(thread_t xth, int result, unsigned int where);   /* lab 3 v50 L3-0287 */
+ #define wqdbg(fmt, ...) dtape_log_debug("WQ[%s]: " fmt, __func__, ## __VA_ARGS__)
+ #define wqdbg_v(fmt, ...) wqdbg(fmt, ## __VA_ARGS__)
+ #define wqinfo(fmt, ...) dtape_log_info("WQ[%s]: " fmt, __func__, ## __VA_ARGS__)
+@@ -2854,6 +2855,7 @@ waitq_assert_wait64_locked(struct waitq *waitq,
+ 				s = splsched();
+ 				thread_lock(thread);
+ 				thread->wait_result = THREAD_AWAKENED;
++				dtape_lab3_wr_note(thread, THREAD_AWAKENED, 4);   /* lab 3 v50 L3-0287 (DIAG) */
+ 				thread_unlock(thread);
+ 				splx(s);
+ 				return THREAD_AWAKENED;
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 94377d0..5b84618 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -2185,6 +2185,8 @@ void DarlingServer::Thread::lab3WakeWatch(uint64_t monoUs) {
+ 			kind == 1 ? "resume" : "stranded", n, (int)thread->_tid, (int)thread->_nstid,
+ 			thread->_process ? (int)thread->_process->nsid() : -1, (unsigned long long)stuckMs, thState ? thState : d[0], (int)d[1], d[2], d[3],
+ 			(int)d[4] - 1, mode == 2 ? "yes" : "no", kr, (unsigned long long)monoUs);
++		if (thread->_dtapeThread)
++			dtape_thread_lab3_wr_dump(thread->_dtapeThread, "lost-wakeup");   // lab 3 v50 L3-0287
+ 	}
+ 	lab3WakeEntries.swap(next);
+ }

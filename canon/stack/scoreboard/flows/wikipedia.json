@@ -131,6 +131,19 @@
     "wait": 3
    },
    {
+    "swipe": [
+     200,
+     250,
+     200,
+     750,
+     200
+    ],
+    "until": "Linus Torvalds",
+    "until_wait": 3,
+    "tries": 4,
+    "note": "lab 4 L4-0142: swiped again until the lead's link is on the screen (only when it is not already): flick momentum varies with load, and the two swipes above left the article at History once (MEASURED t43-b first try)"
+   },
+   {
     "screenshot": "top"
    },
    {

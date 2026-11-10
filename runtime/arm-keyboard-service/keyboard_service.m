@@ -122,6 +122,7 @@ static NSData *peerAudit(id connection) {
 - (int)load;
 - (int)configure:(id)connection child:(audit_token_t)child;
 - (void)close;
+- (int)reopen;   /* lab 4 L4-0141 */
 - (void)forgetPeer:(CVKeyboardPeer *)peer;
 @end
 @interface CVKeyboardPeer : NSObject <CVKeyboardServerABI> {
@@ -211,6 +212,17 @@ static NSData *peerAudit(id connection) {
     __attribute__((objc_precise_lifetime)) CVKeyboardPeer *retired=nil;
     @synchronized(self){for(unsigned i=0;i<8;i++)if(_peers[i]==peer){retired=_peers[i];_peers[i]=nil;break;}}
     (void)retired; /* Release outside the monitor. No Apple callout under it. */
+}
+/* lab 4 L4-0141 (app-only): the old child's peers close; the owned registry binds to the next child (its first read). */
+- (int)reopen {
+    __attribute__((objc_precise_lifetime)) CVKeyboardPeer *peers[8];
+    @synchronized(self){if(_closed || !_loaded)return ECANCELED;for(unsigned i=0;i<8;i++){peers[i]=_peers[i];_peers[i]=nil;}_events=0;}
+    for(unsigned i=0;i<8;i++)[peers[i] close];
+    pthread_mutex_lock(&_store.lock);
+    int e=_store.closed?ECANCELED:0;
+    if(!e){_store.bound=0;_store.generation=0;memset(_store.child,0,sizeof(_store.child));_store.revision++;}
+    pthread_mutex_unlock(&_store.lock);
+    return e;
 }
 - (void)close {
     __attribute__((objc_precise_lifetime)) CVKeyboardPeer *peers[8];
@@ -351,6 +363,10 @@ int cv_keyboard_service_configure(void *p,void *connection,const audit_token_t *
         @catch(NSException *e){(void)e;
             [(__bridge CVKeyboardService *)p record:@{@"event":@"keyboard-export-refused",@"stage":@"exception-boundary",@"errno":@(EPROTO)}];
             cv_keyboard_service_close(p);return EPROTO;}}
+}
+int cv_keyboard_service_reopen(void *p) {   /* lab 4 L4-0141 */
+    if(!p)return EINVAL;
+    @autoreleasepool {@try {return [(__bridge CVKeyboardService *)p reopen];}@catch(NSException *e){(void)e;return EPROTO;}}
 }
 void cv_keyboard_service_close(void *p) {
     if(p){@autoreleasepool {@try {[(__bridge CVKeyboardService *)p close];}@catch(NSException *e){(void)e;}}}

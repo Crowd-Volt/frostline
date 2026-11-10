@@ -79,6 +79,8 @@ static uint32_t next_id = 0x51000;   /* server ids: never 0 */
 static dispatch_queue_t q;
 static xpc_connection_t listener;
 static unsigned long long served, created;
+static void lc_drop_if_unshared(uint32_t id);   /* lab 2 C83 */
+static xpc_connection_t self_conn;
 
 #define LOG(...) do { static unsigned n_; if (n_++ < 64) fprintf(stderr, "linux-display iosurface-remote " __VA_ARGS__); } while (0)
 
@@ -119,8 +121,81 @@ static void conn_gone(xpc_connection_t c) {
     if (ks && vs) {
         CFDictionaryGetKeysAndValues(refs, ks, vs);
         for (CFIndex i = 0; i < n; i++) { struct surf *s = by_id((uint32_t)(uintptr_t)ks[i]); for (intptr_t k = (intptr_t)vs[i]; s && k > 0; k--) surf_unref(s); }
+        if (c != self_conn) for (CFIndex i = 0; i < n; i++) lc_drop_if_unshared((uint32_t)(uintptr_t)ks[i]);   /* lab 2 C83 */
     }
     free(ks); free(vs); CFRelease(refs);
+}
+
+/* lab 2 C83: DisplayHost's own lookups, cached. The render server is in this process: every composite of an image-queue frame
+ * (CAShmemImageQueueCopyImageInfo -> -[IOSurface initWithSurfaceID:]) did a synchronous XPC round trip to this server, mapped
+ * the shmem, and released the surface again (a send, another map and unmap per queued image per render; about a third of the
+ * render-path samples while video played, MEASURED lab 2 t33 perf). The first lookup of an id in DisplayHost goes the normal way;
+ * its IOSurface object is then kept here and later lookups of the same id return it. The kept object holds a server reference,
+ * so the id stays bound to the same surface (surf_new never reuses a live id). An entry is dropped as soon as no other process
+ * holds the surface (a release or a connection going away below), and the release is done off the server queue. */
+#include <pthread.h>
+#include <unistd.h>
+typedef void *ocid;
+static ocid (*oc_retain)(ocid); static void (*oc_release)(ocid);
+static ocid (*orig_init_with_id)(ocid, void *, uint32_t);
+enum { LC_MAX = 64 };
+static struct { uint32_t id; ocid obj; uint64_t used; } lc[LC_MAX];
+static pthread_mutex_t lc_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint64_t lc_tick, lc_hits, lc_misses, lc_dropped;
+static dispatch_queue_t lc_q;          /* releases of dropped entries (never the server queue) */
+
+static ocid lc_init_with_id(ocid self, void *cmd, uint32_t sid) {
+    ocid hit = NULL;
+    pthread_mutex_lock(&lc_mu);
+    for (int i = 0; i < LC_MAX; i++) if (lc[i].obj && lc[i].id == sid) { hit = oc_retain(lc[i].obj); lc[i].used = ++lc_tick; lc_hits++; break; }
+    if (!hit) lc_misses++;
+    uint64_t total = lc_hits + lc_misses;
+    pthread_mutex_unlock(&lc_mu);
+    static uint64_t last_ns; uint64_t now_ns = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+    if (total == 1 || now_ns - last_ns > 5000000000ull) { last_ns = now_ns; fprintf(stderr, "linux-display iosurface-remote lookup-cache hits=%llu misses=%llu dropped=%llu\n",
+        (unsigned long long)lc_hits, (unsigned long long)lc_misses, (unsigned long long)lc_dropped); }
+    if (hit) { oc_release(self); return hit; }   /* the framework releases an unused instance the same way when a lookup fails */
+    ocid r = orig_init_with_id(self, cmd, sid);
+    if (!r || !sid) return r;
+    ocid evict = NULL;
+    pthread_mutex_lock(&lc_mu);
+    int slot = -1, lru = 0;
+    for (int i = 0; i < LC_MAX; i++) { if (lc[i].obj && lc[i].id == sid) { slot = -2; break; } if (!lc[i].obj && slot < 0) slot = i; if (lc[i].used < lc[lru].used) lru = i; }
+    if (slot != -2) {
+        if (slot < 0) { slot = lru; evict = lc[slot].obj; }
+        lc[slot].id = sid; lc[slot].obj = oc_retain(r); lc[slot].used = ++lc_tick;
+    }
+    pthread_mutex_unlock(&lc_mu);
+    if (evict) oc_release(evict);
+    return r;
+}
+
+/* server queue: drop the cache entry of a surface no other process holds any more */
+static void lc_drop_if_unshared(uint32_t id) {
+    struct surf *s = by_id(id);
+    intptr_t mine = 0;
+    if (self_conn) { CFMutableDictionaryRef refs = xpc_connection_get_context(self_conn); if (refs) mine = (intptr_t)CFDictionaryGetValue(refs, (const void *)(uintptr_t)id); }
+    if (s && (intptr_t)s->refs > mine) return;
+    ocid drop = NULL;
+    pthread_mutex_lock(&lc_mu);
+    for (int i = 0; i < LC_MAX; i++) if (lc[i].obj && lc[i].id == id) { drop = lc[i].obj; lc[i].obj = NULL; lc_dropped++; break; }
+    pthread_mutex_unlock(&lc_mu);
+    if (drop) dispatch_async(lc_q, ^{ oc_release(drop); });
+}
+
+static void lc_install(void) {
+    if (getenv("FROSTLINE_IOSURFACE_LOOKUP_CACHE") && !strcmp(getenv("FROSTLINE_IOSURFACE_LOOKUP_CACHE"), "0")) { LOG("lookup-cache off\n"); return; }
+    void *(*get_class)(const char *) = dlsym(RTLD_DEFAULT, "objc_getClass");
+    void *(*reg)(const char *) = dlsym(RTLD_DEFAULT, "sel_registerName");
+    void *(*inst)(void *, void *) = dlsym(RTLD_DEFAULT, "class_getInstanceMethod");
+    void *(*set_imp)(void *, void *) = dlsym(RTLD_DEFAULT, "method_setImplementation");
+    *(void **)&oc_retain = dlsym(RTLD_DEFAULT, "objc_retain"); *(void **)&oc_release = dlsym(RTLD_DEFAULT, "objc_release");
+    void *cls = get_class ? get_class("IOSurface") : NULL;
+    void *m = cls && reg && inst ? inst(cls, reg("initWithSurfaceID:")) : NULL;
+    if (!m || !set_imp || !oc_retain || !oc_release) { LOG("lookup-cache unavailable class=%d method=%d\n", cls != NULL, m != NULL); return; }
+    lc_q = dispatch_queue_create("frostline.iosurface-lookup-cache", DISPATCH_QUEUE_SERIAL);
+    *(void **)&orig_init_with_id = set_imp(m, (void *)lc_init_with_id);
+    LOG("lookup-cache on (-[IOSurface initWithSurfaceID:] in this process)\n");
 }
 
 static struct surf *surf_new(CFDictionaryRef props) {
@@ -158,7 +233,10 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
         uint64_t lid = xpc_dictionary_get_uint64(m, K_LookupID);
         if (!lid) lid = (uint64_t)xpc_dictionary_get_int64(m, K_LookupID);
         mach_port_t mp = xpc_dictionary_copy_mach_send(m, K_MachPort);
-        if (lid) s = by_id((uint32_t)lid);
+        if (lid) { s = by_id((uint32_t)lid);   /* lab 2 C83 (diagnostic): lookup counts by own/other process, every 5 s */
+            static uint64_t own, other, last; uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+            if (peer_pid(conn) == getpid()) own++; else other++;
+            if (now - last > 5000000000ull) { last = now; fprintf(stderr, "linux-display iosurface-remote lookups own=%llu other=%llu\n", (unsigned long long)own, (unsigned long long)other); } }
         else if (MACH_PORT_VALID(mp)) s = by_port(mp);
         else {
             CFTypeRef props = de_props(m, K_PropertiesDictionary);
@@ -177,7 +255,8 @@ static void handle(xpc_connection_t conn, xpc_object_t m) {
         xpc_dictionary_set_value(r, K_MemoryObject, s->shmem);
         break; }
     case 3:   /* release: the client's last reference in this process */
-        if (s) { conn_ref(conn, s, -1); struct surf *t = s; s = NULL; surf_unref(t); }
+        if (s) { uint32_t rid = s->id; conn_ref(conn, s, -1); struct surf *t = s; s = NULL; surf_unref(t);
+                 if (conn != self_conn) lc_drop_if_unshared(rid); }   /* lab 2 C83 */
         break;
     case 4: case 5: {
         uint32_t seed = 0; uint32_t opt = (uint32_t)xpc_dictionary_get_uint64(m, K_Options);
@@ -275,6 +354,7 @@ __attribute__((visibility("default"))) int cv_iosurface_remote_start(mach_port_t
     int rr = resolve();
     if (rr) return 100 - rr;
     em_connect();   /* the in-process client's limits (alignment) for the surfaces made here */
+    lc_install();   /* lab 2 C83 */
     q = dispatch_queue_create("frostline.iosurface-remote", DISPATCH_QUEUE_SERIAL);
     listener = xpc_connection_create(NULL, q);
     if (!listener) return EIO;
@@ -285,6 +365,7 @@ __attribute__((visibility("default"))) int cv_iosurface_remote_start(mach_port_t
          * the peer must speak the same, or this libxpc refuses its first message and the connection goes invalid (MEASURED t27) */
         { static void (*s2h)(xpc_connection_t); if (!s2h) *(void **)&s2h = dlsym(RTLD_DEFAULT, "xpc_connection_enable_sim2host_4sim"); if (s2h) s2h(c); }
         xpc_connection_set_context(c, (void *)CFDictionaryCreateMutable(NULL, 0, NULL, NULL));
+        if (peer_pid(c) == getpid() && !self_conn) self_conn = c;   /* lab 2 C83: this process's own client (retained below, never released) */
         xpc_connection_set_target_queue(c, q);
         xpc_connection_set_event_handler(c, ^(xpc_object_t ev) {
             if (xpc_get_type(ev) == XPC_TYPE_DICTIONARY) handle(c, ev);

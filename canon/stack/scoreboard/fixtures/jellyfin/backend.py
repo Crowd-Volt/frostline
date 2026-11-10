@@ -2,7 +2,8 @@
 """Jellyfin local backend fixture for Swiftfin (lab 4 turn 31, L4-0127), founder-approved 2026-11-09 with a throwaway user.
 
   backend.py up | down | status
-  backend.py has-played      (ok when the seeded user has started playing a library item, read from the server)
+  backend.py has-played [--wait S]   (ok when the server recorded the seeded user starting playback: activity entry,
+                                       now-playing session or saved position; polled up to S s, default 15)
 
 up:   a fresh WORK (mode 0700):
       - media: two short clips made here with jellyfin-ffmpeg (test pattern and colour bars with a tone, H.264 + AAC MP4).
@@ -255,28 +256,62 @@ def status(a):
     return out(ok=bool(pid and alive(pid)), pid=pid, port_free=port_free(PORT), blocked=guard.blocked(work))
 
 
+# Jellyfin's records of a playback the client reported (PlaybackStart / Progress / Stopped). Each needs the player to have
+# started; none is written by browsing or by the item page's "Mark as played" button.
+PLAY_ACTIVITY = ('VideoPlayback', 'AudioPlayback', 'VideoPlaybackStopped', 'AudioPlaybackStopped')
+
+
+def _uid(x):
+    return str(x or '').replace('-', '').lower()
+
+
+def play_signals(token, uid):
+    """One read of every place Jellyfin records playback, for the seeded user only. Returns (signals, detail):
+    signals names the evidence that the client started playback, detail is diagnostics (never credentials).
+    Played / PlayCount / LastPlayedDate are reported but never count: "Mark as played" sets them without playback."""
+    log = call('GET', '/System/ActivityLog/Entries?limit=100', token=token, timeout=10, wait_503=5).get('Items') or []
+    items = call('GET', '/Users/%s/Items?Recursive=true&IncludeItemTypes=Movie,Episode,Audio,Video&Fields=UserData' % uid,
+                 token=token, timeout=10, wait_503=5).get('Items') or []
+    sessions = call('GET', '/Sessions', token=token, timeout=10, wait_503=5) or []
+    mine = lambda x: _uid(x.get('UserId')) in ('', _uid(uid))   # an entry without a UserId is still this server's only user
+    plays = [e.get('Type') for e in log if e.get('Type') in PLAY_ACTIVITY and mine(e)]
+    ud = {i.get('Name'): (i.get('UserData') or {}) for i in items}
+    pos = {n: round((u.get('PlaybackPositionTicks') or 0) / 1e7, 1) for n, u in ud.items()}
+    now = [(s.get('Client'), (s.get('NowPlayingItem') or {}).get('Name'),
+            round(((s.get('PlayState') or {}).get('PositionTicks') or 0) / 1e7, 1))
+           for s in sessions if s.get('NowPlayingItem') and mine(s)]
+    signals = sorted(set(plays)) + (['now_playing'] if now else []) + (['position'] if any(v > 0 for v in pos.values()) else [])
+    detail = dict(activity=plays, now_playing=now, position_s=pos,
+                  played=[n for n, u in ud.items() if u.get('Played')],
+                  play_count={n: u.get('PlayCount') for n, u in ud.items() if u.get('PlayCount')},
+                  clients=sorted({s.get('Client') for s in sessions if s.get('Client') != 'frostline-fixture'}))
+    return signals, detail
+
+
 def has_played(a):
+    """ok when the server holds any record of the seeded user starting playback: a playback activity entry (start or stop),
+    a session with a now-playing item, or a saved position > 0. Polled up to --wait s (default 15): the client reports
+    PlaybackStart only once its player runs, and the activity log is written after the report. Never ok on Played or PlayCount
+    alone, and never ok when nothing was reported."""
     work = Path(a.work)
     try:
         st = json.loads((work / 'state.json').read_text())
         token = json.loads((work / 'secrets.json').read_text())['admin_token']
     except (OSError, ValueError, KeyError):
         return out(ok=False, error='fixture not up')
-    try:
-        log = call('GET', '/System/ActivityLog/Entries?limit=100', token=token).get('Items') or []
-        items = call('GET', '/Users/%s/Items?Recursive=true&IncludeItemTypes=Movie&Fields=UserData' % st['user_id'],
-                     token=token).get('Items') or []
-        sessions = call('GET', '/Sessions', token=token) or []
-    except (OSError, ValueError) as e:
-        return out(ok=False, error='query failed: %s' % type(e).__name__)
-    plays = [e.get('Type') for e in log if e.get('Type') in ('VideoPlayback', 'VideoPlaybackStopped')]
-    pos = {i.get('Name'): round(((i.get('UserData') or {}).get('PlaybackPositionTicks') or 0) / 1e7, 1) for i in items}
-    played = [i.get('Name') for i in items if (i.get('UserData') or {}).get('Played')]
-    now = [(s.get('Client'), (s.get('NowPlayingItem') or {}).get('Name'),
-            round(((s.get('PlayState') or {}).get('PositionTicks') or 0) / 1e7, 1)) for s in sessions if s.get('NowPlayingItem')]
-    clients = sorted({s.get('Client') for s in sessions if s.get('Client') != 'frostline-fixture'})
-    ok = 'VideoPlayback' in plays or bool(now)
-    return out(ok=ok, activity=plays, now_playing=now, position_s=pos, played=played, clients=clients)
+    t0, polls, err = time.time(), 0, None
+    signals, detail = [], {}
+    while True:
+        polls += 1
+        try:
+            signals, detail = play_signals(token, st['user_id'])
+            err = None
+        except (OSError, ValueError, KeyError) as e:
+            err = 'query failed: %s' % type(e).__name__
+        if signals or time.time() - t0 >= a.wait:
+            break
+        time.sleep(1)
+    return out(ok=bool(signals), by=signals, polls=polls, waited_s=round(time.time() - t0, 1), error=err, **detail)
 
 
 def main():
@@ -285,6 +320,7 @@ def main():
     ap.add_argument('--work', default=str(D_WORK))
     ap.add_argument('--jellyfin', default=str(D_JF))
     ap.add_argument('--ffmpeg', default=str(D_FF))
+    ap.add_argument('--wait', type=float, default=15.0, help='has-played: poll the server up to this many seconds')
     a = ap.parse_args()
     return {'up': up, 'down': down, 'status': status, 'has-played': has_played}[a.cmd](a)
 

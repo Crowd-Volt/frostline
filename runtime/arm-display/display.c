@@ -25,6 +25,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <dirent.h>   /* lab 4 L4-0141: app-only evidence archive */
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -289,6 +290,7 @@ static int uis_kind_admit(const char *bytes,size_t length) {
  fprintf(stderr,"linux-display uis-row-counted kind=%s n=%llu %.*s\n",kind,n,(int)(length>512?512:length),bytes);
  return 0;
 }
+static _Atomic unsigned uis_record_base;   /* lab 4 L4-0141: the first row index of the current app child */
 static void uis_record_json(void *unused,const char *bytes,size_t length) {
  (void)unused;
 #ifdef ARM_GENUINE_CA_FOLLOW_SCENE
@@ -308,7 +310,9 @@ static void uis_record_json(void *unused,const char *bytes,size_t length) {
   * runs (lab 3 flow32). The UI recipe raises the bound (runner: ARM_UIS_EVIDENCE_BOUND=1024). */
  bound=ARM_UIS_EVIDENCE_BOUND;
 #endif
- if(index>=bound)die("uis-evidence-bound",ENOSPC);
+ /* lab 4 L4-0141: the bound counts this app child's rows (an app-only replacement moves the base); file indexes stay unique */
+ { unsigned base=atomic_load_explicit(&uis_record_base,memory_order_acquire);
+   if(index>=base&&index-base>=bound)die("uis-evidence-bound",ENOSPC); }
  char path[96];snprintf(path,sizeof(path),"/frames/uis-initialization-%u.json",index);
  FILE *file=fopen(path,"wbx");if(!file)die("uis-evidence-open",errno);
  if(fwrite(bytes,1,length,file)!=length||fputc('\n',file)==EOF||fclose(file))die("uis-evidence-write",EIO);
@@ -622,6 +626,125 @@ void linux_display_child_exited(long child) {
  /* After the generation retired above; destroys the service and connection. */
  cv_iohid_transport_retire(iohid_transport,"child-exited");
 #endif
+}
+/* lab 4 L4-0141 (app-only): the app child exited on the runner's request and the launcher spawns the same app again in this
+ * generation. Retire everything the old child held, as linux_display_child_exited does for its leases, but leave the services
+ * open: each owner drops the old child's connection and reservation and takes the next child's (the same audit and lease checks
+ * run for it). The resource generation moves on, so a lease, scene or frame of the old child can never match the new one, and
+ * the scene gets a new identifier. The old child's evidence rows, audit file and observer channels move to
+ * /frames/app-only.<cycle>/, so the bounded evidence and the per-kind caps start again and the new observer's text channel
+ * starts at 1 as it does in a fresh generation. The listener's bootstrap admission is restored if anything revoked it. */
+static mach_port_t uis_listener_port;   /* L4-0141: the port linux_display_start admitted for the app's FrontBoard lookups */
+/* L4-0141: the owners' reopen entry points (declared here: the HID and keyboard headers are pinned by the runner) */
+extern int cv_provider_bridge_reopen(void *);
+extern int cv_hid_delivery_reopen(void *);
+extern int cv_hid_observer_reopen(void *);
+extern int cv_keyboard_service_reopen(void *);
+extern int arm_uis_listener_reopen(void *);
+#ifdef ARM_GENUINE_CA
+extern int cv_gca_reset_for_next_child(void *);
+#endif
+#ifdef ARM_IOHID_TRANSPORT
+extern int cv_iohid_transport_rearm(struct cv_iohid_transport *);
+#endif
+static void app_only_archive(unsigned cycle) {
+ char dir[64];snprintf(dir,sizeof(dir),"/frames/app-only.%u",cycle);
+ if(mkdir(dir,0700)&&errno!=EEXIST)return;
+ DIR *d=opendir("/frames");if(!d)return;
+ struct dirent *e;unsigned moved=0;
+ while((e=readdir(d))) {
+  const char *n=e->d_name;
+  if(strncmp(n,"uis-initialization-",19)&&strcmp(n,"uis-independent-audit.msg")&&strcmp(n,"frostline-uis-counts.json")&&
+     strncmp(n,"frostline-text-cmd-",19)&&strncmp(n,"frostline-text-result-",22)&&strcmp(n,"frostline-ui-ready"))continue;
+  char from[320],to[384];snprintf(from,sizeof(from),"/frames/%s",n);snprintf(to,sizeof(to),"%s/%s",dir,n);
+  if(!rename(from,to))moved++;
+ }
+ closedir(d);
+ fprintf(stderr,"linux-display app-only cycle=%u archived=%u dir=%s\n",cycle,moved,dir);
+}
+int linux_display_app_only_capable(void) { return uis_initialization; }   /* L4-0141: the launcher's gate */
+int linux_display_child_replaced(long child,unsigned cycle) {
+ if(!uis_initialization)return ENOTSUP;
+ if(child!=atomic_load_explicit(&uis_actual_child,memory_order_acquire))return EINVAL;
+#ifdef ARM_FRONTBOARD_PROVIDER
+ if(frontboard_provider_enabled&&!frontboard_provider_owner)return ENODEV;
+#endif
+ /* 1. the old child's authority ends first (same lock order as linux_display_child_exited) */
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+ if(frontboard_provider_enabled)pthread_mutex_lock(&frontboard_lease_lock);
+#endif
+ IOHID_LEASE_STORE(uis_child_alive,0,memory_order_release);
+ IOHID_LEASE_STORE(uis_audit_state,2,memory_order_release);
+#ifdef ARM_FRONTBOARD_PROVIDER
+ IOHID_LEASE_STORE(frontboard_resource_live,0,memory_order_release);
+#endif
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+ if(frontboard_provider_enabled)pthread_mutex_unlock(&frontboard_lease_lock);
+#endif
+ /* 2. every owner drops the old child's connection and reservation */
+ int e=0;
+#ifdef ARM_FRONTBOARD_PROVIDER
+ if(frontboard_provider_enabled&&(e=cv_provider_bridge_reopen(frontboard_provider_owner)))return e;
+#endif
+#ifdef ARM_HID_DELIVERY_REFUSAL
+ if(hid_delivery_owner&&(e=cv_hid_delivery_reopen(hid_delivery_owner)))return e;
+#ifdef ARM_HID_OBSERVER_REFUSAL
+ if(hid_observer_owner&&(e=cv_hid_observer_reopen(hid_observer_owner)))return e;
+#endif
+#ifdef ARM_BKS_KEYBOARD_SERVICE
+ if(keyboard_service_owner&&(e=cv_keyboard_service_reopen(keyboard_service_owner)))return e;
+#endif
+#endif
+ if(uis_listener_owner&&(e=arm_uis_listener_reopen(uis_listener_owner)))return e;
+#ifdef ARM_GENUINE_CA
+ /* the compositor's lanes were bound to the old child's scene, generation and damage baseline */
+ if(genuine_ca_enabled&&genuine_ca_owner){
+  for(int i=0;i<100&&(e=cv_gca_reset_for_next_child(genuine_ca_owner))==EBUSY;i++)usleep(10000);
+  if(e)return e;
+ }
+#endif
+ /* 3. evidence and channels of the old child */
+ app_only_archive(cycle);
+ pthread_mutex_lock(&uis_kind_lock);
+ memset(uis_kinds,0,sizeof(uis_kinds));uis_kind_used=0;uis_counted_total=0;
+ pthread_mutex_unlock(&uis_kind_lock);
+ /* the evidence bound starts again for the new child; indexes go on (a row the old child's threads still write gets its own) */
+ atomic_store_explicit(&uis_record_base,atomic_load_explicit(&uis_record_count,memory_order_acquire),memory_order_release);
+ /* 4. a fresh audit and the next resource generation, then the admissions the old child's end may have revoked */
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+ if(frontboard_provider_enabled)pthread_mutex_lock(&frontboard_lease_lock);
+#endif
+ memset(&uis_expected_audit,0,sizeof(uis_expected_audit));
+ atomic_store_explicit(&uis_actual_child,0,memory_order_release);
+ /* The owned screen keeps the old child's last frame: the compositor renders the new scene against its own last output, so
+  * only what changed is copied (clearing the screen here left it blank: MEASURED "Damage empty; framebuffer untouched"). */
+ IOHID_LEASE_STORE(uis_audit_state,0,memory_order_release);
+#ifdef ARM_FRONTBOARD_PROVIDER
+ if(frontboard_provider_enabled){
+  uint64_t g=atomic_load_explicit(&frontboard_resource_generation,memory_order_acquire)+1;
+  IOHID_LEASE_STORE(frontboard_resource_generation,g,memory_order_release);
+  IOHID_LEASE_STORE(frontboard_resource_live,1,memory_order_release);
+ }
+#endif
+#ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+ if(frontboard_provider_enabled)pthread_mutex_unlock(&frontboard_lease_lock);
+#endif
+ if(MACH_PORT_VALID(uis_listener_port))frontboard_admit_service(uis_listener_port);
+#ifdef ARM_HID_DELIVERY_REFUSAL
+ /* the old child's HID connection closing retired the HID delivery admission (non-tolerant builds): admit the same port again */
+ if(hid_delivery_enabled&&uis_listener_owner){mach_port_t hp=arm_uis_listener_hid_port(uis_listener_owner);
+  if(MACH_PORT_VALID(hp))bootstrap_admit_hid_delivery(hp);}
+#endif
+#ifdef ARM_IOHID_TRANSPORT
+ /* the IOHID transport retired at the old client's death (no senders): rearm it for the next child and admit its new port */
+ if(iohid_transport){
+  if((e=cv_iohid_transport_rearm(iohid_transport)))return e;
+  bootstrap_admit_iohid_event_system(cv_iohid_transport_service_port(iohid_transport));   /* as linux_display_start does */
+ }
+#endif
+ fprintf(stderr,"linux-display app-only cycle=%u replaced child=%ld generation=%llu\n",cycle,child,
+  (unsigned long long)atomic_load_explicit(&frontboard_resource_generation,memory_order_acquire));
+ return 0;
 }
 static int uis_read_owned_child_audit(void *unused,audit_token_t *out) {
  (void)unused;
@@ -2496,6 +2619,7 @@ int linux_display_start(const char *path) {
   }
 #endif
   if(unset_failed){int error=errno;linux_display_finish();return error;}
+  uis_listener_port=port;   /* lab 4 L4-0141 */
   frontboard_admit_service(port);
 #ifdef ARM_FRONTBOARD_PROVIDER
   if(enable_host_scene){
@@ -2552,6 +2676,13 @@ int linux_display_start(const char *path) {
      int nsvc_rc=nset_rc||!cv_user_notification_service_start?-1:cv_user_notification_service_start(uis_copy_listener_port,&nsvc);
      if(nsvc_rc||bootstrap_registry_add("com.apple.usernotifications.usernotificationservice",nsvc))
       fprintf(stderr,"linux-display user-notification-service start-failed rc=%d\n",nsvc_rc);
+     /* lab 2 C83: com.apple.usernotifications.remotenotificationservice, normally SpringBoard (notification_settings.m): remote
+      * notification registration (registerForRemoteNotifications) through UserNotificationsServer's own connection listener */
+     extern int cv_remote_notification_service_start(mach_port_t (*)(xpc_endpoint_t),mach_port_t *) __attribute__((weak_import));
+     mach_port_t rnot=MACH_PORT_NULL;
+     int rnot_rc=nset_rc||!cv_remote_notification_service_start?-1:cv_remote_notification_service_start(uis_copy_listener_port,&rnot);
+     if(rnot_rc||bootstrap_registry_add("com.apple.usernotifications.remotenotificationservice",rnot))
+      fprintf(stderr,"linux-display remote-notification-service start-failed rc=%d\n",rnot_rc);
     }
    }
 #endif

@@ -16,6 +16,10 @@
 #   --force           continue although a platform check failed (unsupported; for experiments)
 #   --lab-validation  Frostline developers only: install beside a Frostline lab tree
 #
+# Upgrade: run the new kit's installer the same way. When PREFIX holds another Frostline kit it upgrades in place: stops
+# the service user's devices and background jobs, moves the old kit to PREFIX.prev, unpacks the new one, and keeps the state
+# (the iOS runtime, your apps, their data); setup then reuses the runtime and rebuilds only what the new kit changed.
+#
 # What it does: checks the machine (arm64, Ubuntu 24.04, kernel >= 6.8, 4 KiB pages, >= 2 CPUs, >= 15 GiB RAM,
 # >= 80 GB free), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
 # binutils; build-essential is optional), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
@@ -115,10 +119,13 @@ if [ -n "$KIT" ]; then
 else
   [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
 fi
-RESUME=0
+RESUME=0; UPGRADE=0
 if [ -e "$PREFIX" ]; then
   cur=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
   if [ -n "$cur" ] && [ "$cur" = "$KIT_SHA" ]; then RESUME=1; ok "prefix" "$PREFIX holds this kit: resuming"
+  elif [ -n "$cur" ] && [ -n "$KIT_SHA" ] && [ -x "$PREFIX/bin/frostline" ]; then   # canon4.23: upgrade in place
+    UPGRADE=1; curver=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("version",""))' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
+    ok "prefix" "$PREFIX holds Frostline ${curver:-${cur:0:12}}: upgrading in place (runtime, apps and state kept)"
   else bad "prefix" "$PREFIX holds another install (remove it, or pass --prefix DIR)"; fi
 else ok "prefix" "$PREFIX (new)"; fi
 
@@ -238,6 +245,12 @@ if [ -e "$SUDOERS" ] && cmp -s "$SUDOERS" /tmp/frostline-sudoers.$$; then ok "su
 else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c "chmod 0440 /tmp/frostline-sudoers.$$ && visudo -cf /tmp/frostline-sudoers.$$ >/dev/null && mv /tmp/frostline-sudoers.$$ $SUDOERS"; fi
 
 # ---- 6. files ---------------------------------------------------------------------------------------------------------
+if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's devices and background jobs run in the service user's own systemd manager
+  SVC_UID=$(id -u "$SVC_USER")
+  doit "Stop the running Frostline" systemctl stop "user@$SVC_UID.service"
+  doit "Old kit to $PREFIX.prev" sh -c "rm -rf '$PREFIX.prev' && mv '$PREFIX' '$PREFIX.prev'"
+  doit "Start the service user's manager" systemctl start "user@$SVC_UID.service"
+fi
 if [ "$RESUME" = 0 ]; then
   doit "Files in $PREFIX" sh -c "mkdir -p '$PREFIX' && tar -xf '$KIT' -C '$PREFIX' --no-same-owner && chown -R root:root '$PREFIX' && chmod -R a+rX,go-w '$PREFIX'"
 fi
@@ -275,8 +288,10 @@ echo
 if [ "$MODE" = check ]; then
   echo "  ${D}$WOULD change$([ $WOULD = 1 ] || echo s) would be made. Nothing was changed.${N}"; [ "$FAIL" -eq 0 ]; exit $?
 fi
+if [ "$UPGRADE" = 1 ] && [ "$RUN_SETUP" = 1 ]; then rm -rf "$PREFIX.prev"; log "upgrade: removed $PREFIX.prev"; fi   # canon4.23
 ELAPSED=$(( $(date +%s) - T0 ))
 HOSTIP=$(hostname -I 2>/dev/null | awk '{print $1}')
+[ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${N}  ${D}(your apps and their data are kept)${N}"
 echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
 [ -n "$ADMIN" ] && [ "$ADMIN_RULE" = 1 ] && echo "  ${D}$ADMIN can run frostline directly; it runs as the $SVC_USER user.${N}"
 cat <<EOF

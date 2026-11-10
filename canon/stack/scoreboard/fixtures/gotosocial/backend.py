@@ -199,18 +199,24 @@ def status(a):
 
 
 def has_status(a):
+    """lab 4 L4-0142: polls up to --wait seconds (default 0: one read), as has-oauth does"""
     db = Path(a.work) / 'sqlite.db'
     if not db.exists():
         return out(ok=False, error='fixture not up')
-    con = sqlite3.connect('file:%s?mode=ro' % db, uri=True, timeout=10)
-    try:
-        cols = [r[1] for r in con.execute('PRAGMA table_info(statuses)')]
-        col = 'text' if 'text' in cols else 'content'
-        local = 'local = 1 AND ' if 'local' in cols else ''   # lab 4 L4-0137: GoToSocial 0.22 has no statuses.local
-        n = con.execute('SELECT COUNT(*) FROM statuses WHERE %s%s LIKE ?' % (local, col), ('%' + a.text + '%',)).fetchone()[0]
-    finally:
-        con.close()
-    return out(ok=n > 0, matches=n)
+    end, polls = time.time() + max(0.0, float(a.wait or 0)), 0
+    while True:
+        polls += 1
+        con = sqlite3.connect('file:%s?mode=ro' % db, uri=True, timeout=10)
+        try:
+            cols = [r[1] for r in con.execute('PRAGMA table_info(statuses)')]
+            col = 'text' if 'text' in cols else 'content'
+            local = 'local = 1 AND ' if 'local' in cols else ''   # lab 4 L4-0137: GoToSocial 0.22 has no statuses.local
+            n = con.execute('SELECT COUNT(*) FROM statuses WHERE %s%s LIKE ?' % (local, col), ('%' + a.text + '%',)).fetchone()[0]
+        finally:
+            con.close()
+        if n > 0 or time.time() >= end:
+            return out(ok=n > 0, matches=n, polls=polls)
+        time.sleep(1.0)
 
 
 def oauth_mark(a):

@@ -733,6 +733,31 @@ uint64_t cv_iohid_transport_keyboard_registry_id(struct cv_iohid_transport *t) {
 }
 
 void cv_iohid_transport_retire(struct cv_iohid_transport *t, const char *reason) { if(t)retire(t, reason); }
+/* lab 4 L4-0141 (app-only): the provider's next app child gets this same transport (the touch injector keeps its pointer). The
+ * old child's connection, queue region and rights are retired (as at its death), then a fresh service port joins the responder's
+ * port set and the transport is open for one new client: the next open binds that child's audit and lease generation exactly as
+ * the first one did. The caller admits the new service port. */
+extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);   /* as mach_vm_allocate above */
+int cv_iohid_transport_rearm(struct cv_iohid_transport *t) {
+ if(!t)return EINVAL;
+ pthread_mutex_lock(&t->lock);
+ (void)retire_locked(t, "app-only-rearm");   /* no-op when the old child's death already retired it */
+ task_t self = mach_task_self();
+ if(t->region){mach_vm_deallocate(self, t->region, t->region_size);}
+ if(t->alias){mach_vm_deallocate(self, t->alias, t->region_size);}
+ t->region = t->alias = 0;t->region_size = 0;t->capacity = 0;
+ mach_port_t service = MACH_PORT_NULL;
+ kern_return_t kr = mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &service);
+ if(!kr)kr = mach_port_insert_right(self, service, service, MACH_MSG_TYPE_MAKE_SEND);
+ if(!kr)kr = mach_port_move_member(self, service, t->set);
+ if(kr){if(service)mach_port_mod_refs(self, service, MACH_PORT_RIGHT_RECEIVE, -1);pthread_mutex_unlock(&t->lock);return EPROTO;}
+ t->service = service;t->retired = 0;t->opened = 0;t->queue_created = 0;t->started = 0;t->alias_header_matched = 0;
+ t->cache_cleared = 0;t->record_changed_registered = 0;t->generation = 0;memset(&t->audit, 0, sizeof(t->audit));
+ t->service_live = t->registry_id != 0;
+ record(t, "{\"event\":\"iohid-transport-rearmed\",\"service_port\":%u,\"opens\":%u,\"actual_input\":false}", service, t->opens);
+ pthread_mutex_unlock(&t->lock);
+ return 0;
+}
 
 int cv_iohid_transport_copy_state(struct cv_iohid_transport *t, struct cv_iohid_transport_state *out) {
  if(!t || !out)return EINVAL;

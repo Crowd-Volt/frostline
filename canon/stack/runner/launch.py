@@ -558,7 +558,12 @@ def main():
     # lab 2 wave 1b P79 (canon P76; needs the base layer). lab 2 C40: the runtime's notifyd is default-on for service-enabled launches
     # with the base layer: without it LaunchServices reads its invalid notify token as "database changed" and every client refetches
     # the whole store per query (lab 2 turn 10: pkd ~140 fetches/s). Needs D100 (C39): without it the first notify client hangs.
-    flags += ['--notifyd-daemon'] if 'notifyd' in tokens or (services_on and 'nonotifyd' not in tokens and '--runtime-base-layer' in flags) else []
+    # lab 2 C84: and wherever lsd is hosted (the default route has had lsd since C72). Without notifyd, notify_register_check
+    # answers NOTIFY_STATUS_SERVER_NOT_FOUND (9) in every process, LaunchServices' _LSDatabaseNeedsUpdate is always true, and every
+    # LS call in the app, sharingd and pkd copies lsd's whole store again: applicationProxyForIdentifier: 6-10 ms -> 1.0 ms,
+    # UTTypeConformsTo 8 ms -> 0.3 ms; the share sheet's activity and extension matching makes hundreds of them (uikit.share-sheet
+    # 5.1 s / 6 s timeout -> 2.3 s; MEASURED lab 2 t35 a4/a5). nonotifyd = off.
+    flags += ['--notifyd-daemon'] if 'notifyd' in tokens or ((services_on or 'lsd' in tokens) and 'nonotifyd' not in tokens and '--runtime-base-layer' in flags) else []
     # lab 3 v32 WebKit on canon (lab 4 L4-0004/0006/0026): the WKWebView extension-launch bridge is on for an --app that links
     # WebKit.framework (app_links_webkit, from the app's own load commands); webkit = on for any app, nowebkit = off. With it,
     # the genuine cfprefsd daemon that the app and the WebKit helpers share (nocfprefsd = CF direct mode, as before); extkit =

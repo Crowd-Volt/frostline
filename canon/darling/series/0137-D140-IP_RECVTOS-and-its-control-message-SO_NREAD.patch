@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 17:58:30 +0000
+Subject: [PATCH] D140: IP_RECVTOS and its control message SO_NREAD
+
+What: L3-0284: IP_RECVTOS and its control message, SO_NREAD
+
+Why: Darling diagnostics in app stdout; Network.framework listeners never reached .ready
+
+Evidence: lab 3 v50: CompatProbe network.tcp-loopback/udp-loopback/bonjour FAIL->PASS; freopen repro clean
+Origin: lab 3 v50 (branch lab3/v50-diag-exec-necp, lab 3's 0137-L3-0284)
+Canon3-Id: D140
+Applied: applied with git apply
+---
+ .../emulation/src/conversion/network/getsockopt.c |  4 ++++
+ .../src/xnu_syscall/bsd/impl/network/getsockopt.c | 15 +++++++++++++++
+ 2 files changed, 19 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
+index 3c86467..52cbc1e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
+@@ -14,6 +14,8 @@ int cmsg_type_linux_to_bsd(int level, int type)
+ {
+ 	if (level == XNU_IPPROTO_IP && type == 8)
+ 		return 26;   /* IP_PKTINFO */
++	if (level == XNU_IPPROTO_IP && type == 1)
++		return 27;   /* IP_TOS -> IP_RECVTOS (one byte on both) */
+ 	if (level == XNU_IPPROTO_IPV6)
+ 		switch (type)
+ 		{
+@@ -170,6 +172,8 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
+ 				*optname = LINUX_IP_RECVTTL; break;
+ 			case 26:   /* L3-0283: IP_PKTINFO / IP_RECVPKTINFO (Darwin) = IP_PKTINFO (Linux); same struct in_pktinfo */
+ 				*optname = 8; break;
++			case 27:   /* L3-0283: IP_RECVTOS (Darwin) = IP_RECVTOS (Linux); the TOS byte arrives as control type IP_TOS */
++				*optname = 13; break;
+ 			default:
+ 				return -ENOTSUP;
+ 		}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+index 3915f22..10ceabf 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+@@ -45,6 +45,21 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
+ 		return 0;
+ 	}
+ 
++	/* lab 3 v50 L3-0283: SO_NREAD (0x1020), the bytes ready to read (a datagram socket: the next datagram's size), is
++	 * Linux's FIONREAD. Network.framework reads it on its TCP flows. */
++	if (level == BSD_SOL_SOCKET && optname == 0x1020)
++	{
++		if (optval == NULL || optlen == NULL || *optlen < (int) sizeof(int))
++			return -EINVAL;
++		int n = 0;
++		ret = LINUX_SYSCALL(__NR_ioctl, fd, 0x541B /* FIONREAD */, &n);
++		if (ret < 0)
++			return errno_linux_to_bsd(ret);
++		*(int*) optval = n;
++		*optlen = sizeof(int);
++		return 0;
++	}
++
+ 	linux_level = level;
+ 	linux_optname = optname;
+ 	

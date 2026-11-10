@@ -1,0 +1,228 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 17:58:30 +0000
+Subject: [PATCH] D139: Network.framework listeners IP V6 _BOUND_IF
+
+What: L3-0283: Network.framework listeners:
+
+Why: Darling diagnostics in app stdout; Network.framework listeners never reached .ready
+
+Evidence: lab 3 v50: CompatProbe network.tcp-loopback/udp-loopback/bonjour FAIL->PASS; freopen repro clean
+Origin: lab 3 v50 (branch lab3/v50-diag-exec-necp, lab 3's 0136-L3-0283)
+Canon3-Id: D139
+Applied: applied with git apply
+---
+ .../include/conversion/network/getsockopt.h   |  3 ++
+ .../bsd/impl/guarded/guarded_open_np.h        |  4 ++
+ .../src/conversion/network/getsockopt.c       | 50 +++++++++++++++++++
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   |  1 +
+ .../bsd/impl/guarded/guarded_open_np.c        | 23 +++++++++
+ .../xnu_syscall/bsd/impl/network/recvmsg.c    |  2 +-
+ .../xnu_syscall/bsd/impl/network/sendmsg.c    |  3 +-
+ .../xnu_syscall/bsd/impl/network/setsockopt.c |  6 ++-
+ 8 files changed, 89 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h
+index dec8be6..103940c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h
+@@ -163,4 +163,7 @@ struct xnu_linger
+ 
+ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf);
+ 
++int cmsg_type_linux_to_bsd(int level, int type);   /* lab 3 v50 L3-0283 */
++int cmsg_type_bsd_to_linux(int level, int type);
++
+ #endif // DARLING_CONVERSION_NETWORK_GETSOCKOPT
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/guarded/guarded_open_np.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/guarded/guarded_open_np.h
+index 3df0f91..bfa3f77 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/guarded/guarded_open_np.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/guarded/guarded_open_np.h
+@@ -5,4 +5,8 @@
+ 
+ long sys_guarded_open_np(const char* filename, uint64_t* guardid, unsigned int guardflags, int flags, unsigned int mode);
+ 
++/* lab 3 v50 L3-0283: guarded_open_np.c */
++long sys_change_fdguard_np(int fd, const uint64_t* guard, unsigned int guardflags, const uint64_t* nguard,
++	unsigned int nguardflags, int* fdflagsp);
++
+ #endif // LINUX_GUARDED_OPEN_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
+index 36b559b..3c86467 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/conversion/network/getsockopt.c
+@@ -7,6 +7,37 @@
+ 
+ extern void* memset(void*, int, __SIZE_TYPE__);
+ 
++/* lab 3 v50 L3-0283: control message types differ between Darwin and Linux for the IP/IPv6 ancillary data the options
++ * above turn on (in_pktinfo and in6_pktinfo have the same layout on both; hop limit and traffic class are ints). Levels
++ * here are the protocol numbers, which are the same on both. */
++int cmsg_type_linux_to_bsd(int level, int type)
++{
++	if (level == XNU_IPPROTO_IP && type == 8)
++		return 26;   /* IP_PKTINFO */
++	if (level == XNU_IPPROTO_IPV6)
++		switch (type)
++		{
++			case 50: return 46;   /* IPV6_PKTINFO */
++			case 52: return 47;   /* IPV6_HOPLIMIT */
++			case 67: return 36;   /* IPV6_TCLASS */
++		}
++	return type;
++}
++
++int cmsg_type_bsd_to_linux(int level, int type)
++{
++	if (level == XNU_IPPROTO_IP && type == 26)
++		return 8;
++	if (level == XNU_IPPROTO_IPV6)
++		switch (type)
++		{
++			case 46: return 50;
++			case 47: return 52;
++			case 36: return 67;
++		}
++	return type;
++}
++
+ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
+ {
+ 	/* TCP_NODELAY and LOCAL_PEERCRED both have values of 1 */
+@@ -83,6 +114,14 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
+ 				return -EINVAL;
+ 		}
+ 	}
++	else if ((*level == XNU_IPPROTO_IP && *optname == 25) || (*level == XNU_IPPROTO_IPV6 && *optname == 125))
++	{
++		/* lab 3 v50 L3-0283: IP_BOUND_IF / IPV6_BOUND_IF (the interface index a socket is scoped to; 0 = none) is
++		 * Linux's SO_BINDTOIFINDEX. Network.framework reads it on every listener socket and treated the ENOTSUP as
++		 * fatal: NWListener stayed .waiting(POSIX 45) forever (MEASURED, lab 3 v50 nwprobe). */
++		*level = LINUX_SOL_SOCKET;
++		*optname = 62 /* SO_BINDTOIFINDEX */;
++	}
+ 	else if (*level == XNU_IPPROTO_TCP)
+ 	{
+ 		switch (*optname)
+@@ -129,6 +168,8 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
+ 				*optname = LINUX_IP_DROP_MEMBERSHIP; break;
+ 			case BSD_IP_RECVTTL:
+ 				*optname = LINUX_IP_RECVTTL; break;
++			case 26:   /* L3-0283: IP_PKTINFO / IP_RECVPKTINFO (Darwin) = IP_PKTINFO (Linux); same struct in_pktinfo */
++				*optname = 8; break;
+ 			default:
+ 				return -ENOTSUP;
+ 		}
+@@ -163,6 +204,15 @@ int sockopt_bsd_to_linux(int* level, int* optname, void** optval, void* optbuf)
+ 				*optname = LINUX_IPV6_2292RTHDR; break;
+ 			case BSD_IPV6_V6ONLY:
+ 				*optname = LINUX_IPV6_V6ONLY; break;
++			/* lab 3 v50 L3-0283: the RFC 3542 options (Darwin numbers -> Linux numbers). Network.framework enables
++			 * IPV6_RECVPKTINFO on every UDP socket and treated the ENOTSUP as fatal (NWListener .waiting(POSIX 45)).
++			 * recvmsg/sendmsg translate the matching control message types (cmsg_type_*). */
++			case 61: *optname = 49; break;   /* IPV6_RECVPKTINFO */
++			case 46: *optname = 50; break;   /* IPV6_PKTINFO */
++			case 37: *optname = 51; break;   /* IPV6_RECVHOPLIMIT */
++			case 47: *optname = 52; break;   /* IPV6_HOPLIMIT */
++			case 35: *optname = 66; break;   /* IPV6_RECVTCLASS */
++			case 36: *optname = 67; break;   /* IPV6_TCLASS */
+ 			default:
+ 				return -ENOTSUP;
+ 		}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 6b2e855..954c0ae 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -694,6 +694,7 @@ void* __bsd_syscall_table[600] = {
+ 	[441] = sys_guarded_open_np,
+ 	[442] = sys_guarded_close_np,
+ 	[443] = sys_guarded_kqueue_np,
++	[444] = sys_change_fdguard_np,   /* lab 3 v50 L3-0283 */
+ 	[461] = sys_getattrlistbulk,
+ 	[462] = sys_clonefileat,
+ 	[463] = sys_openat,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/guarded/guarded_open_np.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/guarded/guarded_open_np.c
+index 0fe8a0f..2717974 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/guarded/guarded_open_np.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/guarded/guarded_open_np.c
+@@ -4,9 +4,32 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/fcntl/open.h>
++#include <sys/errno.h>
+ 
+ long sys_guarded_open_np(const char* filename, uint64_t* guardid, unsigned int guardflags, int flags, unsigned int mode)
+ {
+ 	*guardid = 0;
+ 	return sys_open(filename, flags, mode);
+ }
++
++/* lab 3 v50 L3-0283: change_fdguard_np. Darling does not enforce file descriptor guards (guarded_open_np,
++ * guarded_close_np and guarded_kqueue_np ignore them), so changing a guard only validates fd and, as XNU does, swaps
++ * FD_CLOEXEC through fdflagsp: the new value is read from it and the old one written back. Network.framework guards
++ * every socket it owns with it; ENOSYS was one of the refusals on its listener path (MEASURED, lab 3 v50 nwprobe). */
++long sys_change_fdguard_np(int fd, const uint64_t* guard, unsigned int guardflags, const uint64_t* nguard,
++	unsigned int nguardflags, int* fdflagsp)
++{
++	(void) guard; (void) guardflags; (void) nguard; (void) nguardflags;
++	long old = LINUX_SYSCALL(__NR_fcntl, fd, 1 /* F_GETFD */, 0);
++	if (old < 0)
++		return errno_linux_to_bsd(old);
++	if (fdflagsp != 0)
++	{
++		int want = *fdflagsp;
++		long r = LINUX_SYSCALL(__NR_fcntl, fd, 2 /* F_SETFD */, (want & 1 /* FD_CLOEXEC */) ? 1 : 0);
++		if (r < 0)
++			return errno_linux_to_bsd(r);
++		*fdflagsp = (old & 1) ? 1 : 0;
++	}
++	return 0;
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
+index a9540a7..c99e01d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
+@@ -109,7 +109,7 @@ long sys_recvmsg_nocancel(int socket, struct bsd_msghdr* msg, int flags)
+ 					nsp_adopt_rights(lnext);
+ 					bnext->cmsg_len = lnext->cmsg_len - LINUX_BSD_CMSGHDR_SIZE_DIFFERENCE;
+ 					bnext->cmsg_level = socket_level_linux_to_bsd(lnext->cmsg_level);
+-					bnext->cmsg_type = lnext->cmsg_type;
++					bnext->cmsg_type = cmsg_type_linux_to_bsd(bnext->cmsg_level, lnext->cmsg_type);   /* L3-0283 */
+ 
+ 					// __simple_printf("About to copy %d bytes\n", lnext->cmsg_len - sizeof(struct linux_cmsghdr));
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+index 435a1cc..b31bb11 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+@@ -1,3 +1,4 @@
++#include <darling/emulation/conversion/network/getsockopt.h>   /* L3-0283 */
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/sendmsg.h>
+ 
+@@ -74,7 +75,7 @@ long sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
+ 
+ 		lchdr->cmsg_len = bchdr->cmsg_len + LINUX_BSD_CMSGHDR_SIZE_DIFFERENCE;
+ 		lchdr->cmsg_level = socket_level_bsd_to_linux(bchdr->cmsg_level);
+-		lchdr->cmsg_type = bchdr->cmsg_type;
++		lchdr->cmsg_type = cmsg_type_bsd_to_linux(bchdr->cmsg_level, bchdr->cmsg_type);   /* L3-0283 */
+ 
+ 		memcpy(lchdr->cmsg_data, bchdr->cmsg_data,
+ 				bchdr->cmsg_len - sizeof(struct bsd_cmsghdr));
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+index 642f284..fdb4dca 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+@@ -302,7 +302,11 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
+ 	 * SO_NET_SERVICE_TYPE) only mark traffic for QoS; Linux has no equivalent, so they are accepted on a socket and
+ 	 * dropped. They were EINVAL: every NSURLSession whose networkServiceType is AV streaming, video, voice or responsive
+ 	 * AV (AVFoundation's HTTP media loads among them) failed with NSURLErrorDomain -1000 before connecting. */
+-	if (level == BSD_SOL_SOCKET && (optname == 0x1086 || optname == 0x1087 || optname == 0x1088 || optname == 0x1116))
++	/* lab 3 v50 L3-0283: SO_NECP_ATTRIBUTES (0x1109), SO_NECP_CLIENTUUID (0x1111), SO_NECP_LISTENUUID (0x1120) tie a socket
++	 * to its Network.framework NECP client for kernel policy. Darling has no NECP (no policy to apply), so they are
++	 * accepted on a socket and dropped like the service class options; they were EINVAL on every NWListener socket. */
++	if (level == BSD_SOL_SOCKET && (optname == 0x1086 || optname == 0x1087 || optname == 0x1088 || optname == 0x1116
++		|| optname == 0x1109 || optname == 0x1111 || optname == 0x1120))
+ 	{
+ 		if (optval == NULL || optlen < (int) sizeof(int))
+ 			return -EINVAL;

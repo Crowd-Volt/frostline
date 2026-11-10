@@ -78,8 +78,22 @@
     "until_wait": 15
    },
    {
+    "tap_hosted": [201, 545],
+    "process": "safariviewservice",
+    "ready_text": "Not Now",
+    "wait": 6,
+    "tries": 2,
+    "optional": true,
+    "note": "iOS's \"Save Password?\" sheet after the sign-in (SafariViewService, on by default since canon4.20) covers the item page and swallows the Play tap: dismiss it with Not Now when it is up (MEASURED t41-a/b, c420r5/r7, c421r2c, c422r2b); lab 4 L4-0142: then wait until Not Now is off the screen and the frame has settled (the dismissal animation took the Play tap in t42-b)",
+    "until_gone_text": "Not Now"
+   },
+   {
     "tap_label": "Play",
-    "wait": 5
+    "wait": 5,
+    "until_gone": "Play",
+    "tries": 3,
+    "until_wait": 8,
+    "note": "the player replaces the item page: a tap a sheet swallowed fails here, not at the server check"
    },
    {
     "wait": 8,
@@ -93,7 +107,7 @@
     "args": [
      "has-played"
     ],
-    "note": "the server saw this account start playback (activity log or session)"
+    "note": "the server saw this account start playback (activity entry, now-playing session or saved position; polled up to 15 s)"
    }
   ]
  },

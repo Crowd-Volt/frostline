@@ -431,6 +431,22 @@ def run_step(dev, st, adir, remaining):
             if t_end - time.time() < 10:
                 break
         return dict(r, ok=False, tries=i + 1, error='%r not shown after %d tries' % (st['until'], i + 1))
+    if k == 'swipe' and st.get('until'):
+        # lab 4 L4-0142: a swipe re-sent (up to "tries", default 4) until LABEL is visible within "until_wait" (default 3 s).
+        # Flick momentum varies with load: Wikipedia's two fixed swipes back to the article's top left it at "History", the
+        # lead's link off the screen (MEASURED t43-b first try)
+        tries = int(st.get('tries', 4))
+        for i in range(tries):
+            c = fl(dev, ['find', st['until'], '--wait', 0], 30)
+            if c.get('ok'):
+                return {'step': k, 'arg': st[k], 'ok': True, 'tries': i, 'error': None}
+            r = _run_step(dev, st, adir, t_end - time.time())
+            c = fl(dev, ['find', st['until'], '--wait', st.get('until_wait', 3)], min(30, max(5, t_end - time.time())))
+            if c.get('ok'):
+                return dict(r, ok=True, tries=i + 1)
+            if t_end - time.time() < 10:
+                break
+        return dict(r, ok=False, tries=i + 1, error='%r not shown after %d swipes' % (st['until'], i + 1))
     if k in ('tap', 'tap_label') and st.get('until_gone'):
         # canon4.21: the mirror of "until": re-sent (up to "tries", default 3) while LABEL is still visible after
         # "until_wait" (default 6 s). A coach mark or tooltip over the screen takes the first tap to dismiss itself, as on a
@@ -522,6 +538,26 @@ def hosted_tap(dev, st, remaining):
         out.update(ok=bool(r.get('ok')), typed='<%s>' % st['type_secret'], check=r.get('check'))
         if not r.get('ok'):
             out['error'] = r.get('message') or r.get('error')
+    elif st.get('until_gone_text'):
+        # lab 4 L4-0142: a tap that dismisses the hosted sheet (Swiftfin's "Save Password?" Not Now) returns while the sheet is
+        # still sliding away; the next tap on the app (Play) then went to the closing sheet (MEASURED t42-b first try). Wait until
+        # the text is off the screen (OCR) and the frame has settled; re-tap once if the sheet is still up after "until_wait"
+        t0, gone, again = time.time(), False, 0
+        while True:
+            end = time.time() + float(st.get('until_wait', 8))
+            while time.time() < end:
+                if not fl(dev, ['ocr', '--text', st['until_gone_text'], '--contains'], 30).get('ok'):
+                    gone = True
+                    break
+                time.sleep(0.5)
+            if gone or again >= 1:
+                break
+            again += 1
+            fl(dev, ['tap', '%g' % x, '%g' % y], min(30, remaining))
+        ws = fl(dev, ['wait-stable', 800, '--timeout', 5], 15) if gone else {}
+        out.update(gone=gone, gone_s=round(time.time() - t0, 2), retapped=again, settled=bool(ws.get('ok')))
+        if not gone:
+            out.update(ok=False, error='%r still on the screen after the tap' % st['until_gone_text'])
     return out
 
 
@@ -613,6 +649,13 @@ def _run_step(dev, st, adir, remaining):
             if hit and st.get('drawn', True) and shot_drawn(dev, adir, [hit])[0] is False and not ocr_has(dev, hit['label']):
                 row.setdefault('undrawn', []).append(hit['label'])   # L4-0138: a label the app has not drawn is not tapped
                 hit = None
+                # lab 4 L4-0142: the next page is in the tree and still drawing: that is not a miss, so the settle window starts
+                # again (DuckDuckGo's onboarding page 2's "Skip" undrawn once, then the loop stopped 4 s later on "2 / 4"
+                # with Skip drawn: MEASURED t43-b first try)
+                if taps and time.time() < end:   # bounded by the step's own "wait"
+                    miss_end = time.time() + settle
+                    time.sleep(1.0)
+                    continue
             if not hit:
                 if taps and miss_end is None:
                     miss_end = time.time() + settle
@@ -762,7 +805,7 @@ def _run_step(dev, st, adir, remaining):
         r = fl(dev, ['swipe'] + list(v), min(30, remaining))
     elif k == 'tap_hosted':   # L4-0137
         r = hosted_tap(dev, st, remaining)
-        row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'typed', 'check') if x in r})
+        row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'typed', 'check', 'gone', 'gone_s', 'retapped', 'settled') if x in r})
         if r.get('typed'):
             row['arg'] = [v, r['typed']]
     elif k == 'type' and isinstance(v, dict):   # L4-0107: a fixture's value, from stdin, never echoed
@@ -837,7 +880,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
         row['cold_gate'] = cold
     if app.get('twin_of'):   # L4-0139: a Linux-built twin; never launched without its own bundle
         row.update(build='linux', twin_of=app['twin_of'])
-        if not app.get('app'):
+        if not app.get('app') and not (app.get('installed') or {}).get('app'):   # L4-0142: or the installed block's (DemoApp)
             row.update(launch='launch-failed', launch_error='linux bundle: %s' % app.get('app_missing'), usable=False, core='not-run',
                        usable_detail={'why': 'linux bundle: %s' % app.get('app_missing')})
             return row
@@ -1076,6 +1119,14 @@ def summarise(rows_final, registry):
     # L4-0137: flaky passes next to the first-try headline (never added to it)
     fk, fv = flake_counts(got), flake_counts(valid)
     mac_valid.update(usable_flaky=len(fv['usable_flaky']), core_flaky=len(fv['core_flaky']))
+    # canon4.23 (root's rule): a core flow counts in the headline only if it passes on the Mac simulator. apps.json
+    # `core_mac_limited: {why, evidence}` marks a Mac-valid build whose core flow fails on the Mac too (elementx: the unsigned
+    # build's logout fatalError, MEASURED on the Mac). Its usable still counts; its core leaves the headline denominator.
+    # Both numbers are reported: core over every Mac-valid app (above) and core over the Mac-achievable flows (headline).
+    lim = {a['name'] for a in apps if a['name'] in fin and a.get('mac_valid', True) is not False and a.get('core_mac_limited')}
+    ach = [r for r in valid if r['app'] not in lim]
+    ac = sum(1 for r in ach if r['core'] == 'pass')
+    mac_valid.update(core_mac_limited=sorted(lim), core_achievable={'apps': len(ach), 'core_pass': ac, 'core_pct': pct(ac, len(ach))})
     flake = dict(fk, mac_valid={k: fv[k] for k in fv},
                  counted=any(r.get('outcome') for r in got))
     fu = sorted(r['first_ui_s'] for r in got if isinstance(r.get('first_ui_s'), (int, float)))
@@ -1105,9 +1156,13 @@ def mac_valid_line(summary):
     m = summary.get('mac_valid')
     if not m:
         return ''
-    return ('**Mac-valid builds (headline, first tries): usable %s/%s = %s%%, core flow %s/%s = %s%%** (bar 90 / 80). Not counted: %s '
+    ca = m.get('core_achievable')
+    head = ('core flow %s/%s = %s%% over the Mac-achievable flows (%s mac-limited: %s; %s/%s = %s%% over all Mac-valid apps)' % (
+        ca['core_pass'], ca['apps'], ca['core_pct'], len(m['core_mac_limited']), ', '.join(m['core_mac_limited']), m['core_pass'], m['apps'],
+        m['core_pct']) if ca and m.get('core_mac_limited') else 'core flow %s/%s = %s%%' % (m['core_pass'], m['apps'], m['core_pct']))
+    return ('**Mac-valid builds (headline, first tries): usable %s/%s = %s%%, %s** (bar 90 / 80). Not counted: %s '
             '(they do not launch on the Mac iOS 26.5 simulator; their twins do).' % (
-                m['usable'], m['apps'], m['usable_pct'], m['core_pass'], m['apps'], m['core_pct'], ', '.join(m['excluded']) or 'none'))
+                m['usable'], m['apps'], m['usable_pct'], head, ', '.join(m['excluded']) or 'none'))
 
 
 def flake_line(summary):

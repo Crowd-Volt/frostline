@@ -30,6 +30,12 @@ reads just those.
 
 For scripts and CI: `sudo ./install.sh --yes`. To only see what it would do: `./install.sh --check`.
 
+**Upgrading.** Unpack the new kit's `install.sh` and `frostline-kit-*.tar` into a folder and run `sudo ./install.sh` there,
+the same way. It sees the older Frostline in `/opt/frostline`, stops its running apps and background work, swaps the
+kit and keeps the iOS runtime, your apps and their data. It then rebuilds only what the new kit changed, which usually
+means opening iOS Settings once more. Upgrading the lab machine from canon4.22.2 took 3 min 13 s. Nothing is
+downloaded again.
+
 ## 2. Add your app
 
 ```sh
@@ -97,11 +103,15 @@ error names what went wrong and the command to run next.
   Frostline also learns: an app that quits without the services gets them on its next launch, and keeps them only if
   it then stays up. For an app that needs them, `frostline add` prepares the LaunchServices store in the background
   (a few minutes, once per machine); an `up` while that runs waits for it rather than doing the work twice.
-- Metal (experimental, off by default): `frostline up MyApp --variant indiummetal` gives the app a software Metal
-  device (lab 3's Indium layer over Mesa lavapipe), for apps that need Metal to draw, such as Flutter apps. It needs
-  the host's Vulkan driver libraries: `sudo apt install mesa-vulkan-drivers libllvm19`. `frostline selftest` says
-  whether it can run. Apps that compile Metal shaders at run time (MapLibre maps) also need
-  `sudo apt install clang-19 llvm-19 llvm-19-dev`; `frostline selftest` reports `msl_source_compilation`.
+- Metal for Flutter apps (on by default): an app that embeds `Flutter.framework` gets a software Metal device (lab 3's
+  Indium layer over Mesa lavapipe) automatically; Flutter apps draw nothing without it. It needs the host's Vulkan driver
+  libraries, which `install.sh` installs in the background (`mesa-vulkan-drivers libllvm19`; `FROSTLINE_NO_METAL_LIBS=1`
+  skips them). Without them the app still launches, blank, and `frostline up` prints one `Metal  off: ...` line naming
+  what is missing; `frostline selftest` checks `indium_metal`. `--variant noindiummetal` turns it off for an app;
+  `--variant indiummetal` turns it on for any other app (experimental: it slowed a camera app's first screen to 2 min).
+  Apps that compile Metal shaders at run time (MapLibre maps) also need `sudo apt install clang-19 llvm-19 llvm-19-dev`;
+  `frostline selftest` reports `msl_source_compilation`.
+- Headless tools (`frostline exec TOOL ARGS`) and logic-test bundles (`frostline test --headless`): see EXEC.md.
 - `frostline up` returns when the app reports its first screen settled. An app that draws but never reports it counts as
   ready once its screen has been still for 2 s, from 10 s after its first frame (25 s at most); React Native apps get
   longer, because their JavaScript draws later. `up --json` says how it was decided (`ready_by`: `ui-ready`,

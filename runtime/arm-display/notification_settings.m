@@ -631,3 +631,154 @@ __attribute__((visibility("default"))) int cv_user_notification_service_start(ma
     }
     return 0;
 }
+
+
+/* ---- lab 2 C83: com.apple.usernotifications.remotenotificationservice (SpringBoard's remote notification registration) ----
+ * -[UIApplication registerForRemoteNotifications] goes through PushKit's PKUserNotificationsRemoteNotificationServiceConnection
+ * to this SpringBoard service (PKUserNotificationServerRemoteNotificationXPCServer), not to apsd. Without it the app gets
+ * didFailToRegisterForRemoteNotificationsWithError: NSCocoaErrorDomain 4099 (MEASURED lab 2 t33/t34 CompatProbe apns.register);
+ * the Mac iOS 26.5 simulator answers with an 80-byte token in 443 ms (Mac baseline).
+ * SpringBoard's own listener, UNSUserNotificationServerRemoteNotificationConnectionListener (UserNotificationsServer), is used
+ * unchanged: it checks the connection's bundle (uns_clientBundleProxy, uns_isAllowedToRequestUserNotificationsForBundleIdentifier:),
+ * reads the app's push environment (aps-environment, through its notification source description), keeps the client
+ * connections per bundle and answers the app's completion. Without an environment it answers the app's own error, as on the
+ * Mac. With one it calls -requestRemoteNotificationTokenWithEnvironment:forBundleIdentifier: on its remote notification
+ * service, which on a device is usernotificationsd's UNCRemoteNotificationServer in front of apsd. apsd does not run under
+ * Frostline (no APNs connection on a lab VM), so FrostlineRemoteNotificationService stands in for it: it answers with a token
+ * of the simulator's length (80 bytes), stable per device, app and environment (SHA-256 over a random per-device key kept in
+ * the device home, Library/Frostline/apns-device-key), and hands it to the listener's -didReceiveDeviceToken:forBundleIdentifier:,
+ * which sends it to every connection of that app (-> application:didRegisterForRemoteNotificationsWithDeviceToken:). No push is
+ * ever delivered with it. Other selectors the listener sends are logged and answered with zeros.
+ * stderr: "frostline-notification-settings remote-...". */
+#include <CommonCrypto/CommonDigest.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+@interface FrostlineRemoteNotificationService : NSObject
+@property (nonatomic, weak) id listener;   /* the genuine connection listener (UNCRemoteNotificationServerObserver) */
+@property (nonatomic, weak) id observer;
+@end
+
+@implementation FrostlineRemoteNotificationService {
+    dispatch_queue_t _q;
+    NSData *_key;
+}
+
+- (instancetype)init { if ((self = [super init])) _q = dispatch_queue_create("com.frostline.remote-notification-service", DISPATCH_QUEUE_SERIAL); return self; }
+
+- (NSData *)deviceKey {
+    if (_key) return _key;
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Frostline/apns-device-key"];
+    NSData *k = [NSData dataWithContentsOfFile:path];
+    if (k.length != 32) {
+        unsigned char b[32]; int fd = open("/dev/urandom", O_RDONLY), got = fd >= 0 ? (int)read(fd, b, sizeof b) : -1;
+        if (fd >= 0) close(fd);
+        if (got != (int)sizeof b) { for (unsigned i = 0; i < sizeof b; i++) b[i] = (unsigned char)arc4random(); }
+        k = [NSData dataWithBytes:b length:sizeof b];
+        [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+        if (![k writeToFile:path atomically:YES]) NSET_LOG("remote-key-persist-failed path=%s\n", path.UTF8String);
+    }
+    return _key = k;
+}
+
+- (NSData *)tokenForBundleIdentifier:(NSString *)bid environment:(NSString *)env {
+    NSMutableData *t = [NSMutableData dataWithCapacity:96];
+    NSData *k = [self deviceKey];
+    NSData *in = [[NSString stringWithFormat:@"frostline-apns\n%@\n%@", env ?: @"", bid ?: @""] dataUsingEncoding:NSUTF8StringEncoding];
+    for (unsigned char block = 0; t.length < 80; block++) {
+        CC_SHA256_CTX c; unsigned char d[CC_SHA256_DIGEST_LENGTH];
+        CC_SHA256_Init(&c); CC_SHA256_Update(&c, k.bytes, (CC_LONG)k.length); CC_SHA256_Update(&c, &block, 1);
+        CC_SHA256_Update(&c, in.bytes, (CC_LONG)in.length); CC_SHA256_Final(d, &c);
+        [t appendBytes:d length:MIN(sizeof d, 80 - t.length)];
+    }
+    return t;
+}
+
+- (void)requestRemoteNotificationTokenWithEnvironment:(NSString *)env forBundleIdentifier:(NSString *)bid {
+    NSET_LOG("remote-token-request bundle=%s environment=%s\n", bid.UTF8String ?: "-", env.UTF8String ?: "-");
+    dispatch_async(_q, ^{
+        NSData *token = [self tokenForBundleIdentifier:bid environment:env];
+        id l = self.listener ?: self.observer;
+        SEL s = sel_registerName("didReceiveDeviceToken:forBundleIdentifier:");
+        if (l && [l respondsToSelector:s]) ((void (*)(id, SEL, id, id))objc_msgSend)(l, s, token, bid);
+        NSET_LOG("remote-token bundle=%s bytes=%lu delivered=%d\n", bid.UTF8String ?: "-", (unsigned long)token.length, l != nil);
+    });
+}
+
+- (void)invalidateTokenForRemoteNotificationsForBundleIdentifier:(NSString *)bid { NSET_LOG("remote-token-invalidate bundle=%s\n", bid.UTF8String ?: "-"); }
+- (BOOL)allowsRemoteNotificationsForBundleIdentifier:(NSString *)bid { return YES; }
+
+/* anything else the listener sends: find its types in a protocol that declares it, log it, answer zeros */
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel {
+    NSMethodSignature *sig = [super methodSignatureForSelector:sel];
+    if (sig) return sig;
+    unsigned n = 0; Protocol * __unsafe_unretained *ps = objc_copyProtocolList(&n);
+    const char *types = NULL;
+    for (unsigned i = 0; i < n && !types; i++)
+        for (int req = 1; req >= 0 && !types; req--) { struct objc_method_description d = protocol_getMethodDescription(ps[i], sel, req, YES); types = d.types; }
+    free(ps);
+    NSET_LOG("remote-unhandled %s types=%s\n", sel_getName(sel), types ?: "-");
+    return [NSMethodSignature signatureWithObjCTypes:types ?: "v@:"];
+}
+- (void)forwardInvocation:(NSInvocation *)inv {
+    unsigned char zero[64] = {0};
+    if (inv.methodSignature.methodReturnLength && inv.methodSignature.methodReturnLength <= sizeof zero) [inv setReturnValue:zero];
+}
+@end
+
+@interface FrostlineRemoteNotificationHost : NSObject <NSXPCListenerDelegate>
+@property (nonatomic, strong) FrostlineNotificationSettingsHost *settings;
+@end
+
+@implementation FrostlineRemoteNotificationHost {
+    id _genuine;   /* UNSUserNotificationServerRemoteNotificationConnectionListener */
+    FrostlineRemoteNotificationService *_service;
+}
+
+- (BOOL)load {
+    static dispatch_once_t once; static BOOL ok;
+    dispatch_once(&once, ^{
+        if (![self.settings load]) return;   /* dlopens UserNotificationsServer and its dependencies */
+        Class L = objc_getClass("UNSUserNotificationServerRemoteNotificationConnectionListener");
+        if (!L) { NSET_LOG("remote-classes-missing\n"); return; }
+        self->_service = [FrostlineRemoteNotificationService new];
+        self->_genuine = ((id (*)(id, SEL, id))objc_msgSend)([L alloc], sel_registerName("initWithRemoteNotificationService:"), self->_service);
+        self->_service.listener = self->_genuine;
+        ok = self->_genuine != nil;
+        NSET_LOG("remote-loaded ok=%d\n", ok);
+    });
+    return ok;
+}
+
+- (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection {
+    if (![self load]) return NO;
+    BOOL r = NO;
+    @try { r = [(id<NSXPCListenerDelegate>)_genuine listener:listener shouldAcceptNewConnection:connection]; }
+    @catch (NSException *x) { NSET_LOG("remote-accept-exception %s\n", x.reason.UTF8String); }
+    NSET_LOG("remote-accept pid=%d ok=%d\n", connection.processIdentifier, r);
+    return r;
+}
+@end
+
+static NSXPCListener *rnot_listener;
+static FrostlineRemoteNotificationHost *rnot_host;
+
+/* lab 2 C83: the same for com.apple.usernotifications.remotenotificationservice (needs cv_notification_settings_start first). */
+__attribute__((visibility("default"))) int cv_remote_notification_service_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_port_t *port) {
+    if (!copy_listener_port || !port || !nset_host) return EINVAL;
+    @autoreleasepool {
+        rnot_host = [FrostlineRemoteNotificationHost new]; rnot_host.settings = nset_host;
+        rnot_listener = [NSXPCListener anonymousListener];
+        rnot_listener.delegate = rnot_host;
+        [rnot_listener resume];
+        NSXPCListenerEndpoint *endpoint = rnot_listener.endpoint;
+        SEL getter = NSSelectorFromString(@"_endpoint");
+        if (!endpoint || ![endpoint respondsToSelector:getter]) return ENOTSUP;
+        xpc_endpoint_t xpc = ((xpc_endpoint_t (*)(id, SEL))objc_msgSend)(endpoint, getter);
+        mach_port_t right = xpc ? copy_listener_port(xpc) : MACH_PORT_NULL;
+        if (!MACH_PORT_VALID(right)) return EIO;
+        *port = right;
+        NSET_LOG("listening port=%u service=com.apple.usernotifications.remotenotificationservice\n", right);
+    }
+    return 0;
+}

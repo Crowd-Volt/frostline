@@ -217,6 +217,7 @@ extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59
 - (void)acceptedViewServiceConnection:(id)connection;
 - (mach_port_t)viewServiceSendRight;
 - (void)close;
+- (int)reopen;   /* lab 4 L4-0141 */
 @end
 
 @implementation ArmUISOwnedListener
@@ -881,6 +882,29 @@ extern int linux_display_job_is_view_service(long pid) __attribute__((weak));
     return [endpoint isKindOfClass:NSClassFromString(@"BSServiceConnectionEndpoint")]?endpoint:nil;
 }
 
+/* lab 4 L4-0141 (app-only): the next app child of this provider connects again to the same listeners. Its initialization
+ * target, scene, HID and observer connections are accepted once per child, so the old child's reservations (and any inert HID
+ * connection it left) go; the owners reopened by display.c run every audit and lease check again for the new child. */
+- (int)reopen {
+    ArmUISInitializationTarget *target;
+#if CV_HID_TOLERANT
+    NSArray *inert;
+#endif
+    @synchronized(self){
+        if(_closed)return ECANCELED;
+        if(_accepting || _sceneAccepting || _hidAccepting || _hidObserverAccepting)return EBUSY;
+        target=_target;_target=nil;_accepted=NO;_sceneAccepted=NO;_hidAccepted=NO;_hidObserverAccepted=NO;_events=0;
+#if CV_HID_TOLERANT
+        inert=[_inertHIDConnections copy];[_inertHIDConnections removeAllObjects];
+#endif
+    }
+    [target invalidate];
+#if CV_HID_TOLERANT
+    for(id c in inert)[c invalidate];
+#endif
+    [self record:@{@"event":@"listener-reopened-for-next-child",@"previous_target":@(target!=nil)}];
+    return 0;
+}
 - (void)close {
     ArmUISInitializationTarget *target;id listener,sceneListener,activation,registration;
     id keyboardListener;__attribute__((objc_precise_lifetime)) id keyboardEndpoint;mach_port_t keyboardPort;
@@ -978,6 +1002,10 @@ void *arm_uis_listener_copy_scene_endpoint(void *opaque) {
         id endpoint=[(__bridge ArmUISOwnedListener *)opaque sceneEndpoint];
         return endpoint?(__bridge_retained void *)endpoint:NULL;
     }
+}
+int arm_uis_listener_reopen(void *opaque) {   /* lab 4 L4-0141 */
+    if(!opaque)return EINVAL;
+    @autoreleasepool {@try{return [(__bridge ArmUISOwnedListener *)opaque reopen];}@catch(NSException *e){(void)e;return EPROTO;}}
 }
 void arm_uis_listener_stop(void *opaque) {
     if (!opaque) return;

@@ -1,0 +1,179 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 21:44:02 +0000
+Subject: [PATCH] D146: a signal keeps a wait result its waiter has not read
+
+What: L3-0291: a signal keeps a wait result its waiter has not
+
+Why: a late signal overwrote a delivered, unread receive result (THREAD_INTERRUPTED behind L3-0279)
+
+Evidence: lab 3 verdict51: iSH x50 0 stalls, the L3-0279 net fired 0 times
+Origin: lab 3 v51 (PR #95, lab 3s 0141-L3-0291)
+Canon3-Id: D146
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/thread.h          |  2 +
+ .../darlingserver/duct-tape/src/thread.c      | 61 ++++++++++++++++---
+ 2 files changed, 54 insertions(+), 9 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+index bafb77c..03c2b7c 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+@@ -45,6 +45,8 @@ struct dtape_thread {
+ 	bool lab3_block_wait;   /* lab 3 0228: suspended by thread_block_parameter() for a TH_WAIT wait (see dtape_thread_block_wait_*) */
+ 	void* lab3_pending_kmsg;   /* lab 3 v49 L3-0279: a message ipc_mqueue_post handed to this waiting receiver, not yet consumed */
+ 	void* lab3_pending_port;   /* lab 3 v49 L3-0279: the port that message was sent to */
++	bool lab3_result_unread;   /* lab 3 v51 L3-0291: thread_unblock delivered a wait result its waiter has not read yet (thread lock) */
++	unsigned long lab3_sigexc_gen;   /* lab 3 v51 L3-0291: bumped by every signal entry and by dying (thread lock); wakes the sigexc sleep */
+ 	/* lab 3 v50 L3-0287 (DIAG): the last 8 writes of xnu_thread.wait_result (dtape_lab3_wr_note), dumped when L3-0279 keeps a
+ 	 * handed message over a later result or the L3-0274 watchdog recovers a lost resume, to name the late writer */
+ 	struct { unsigned long long ns, writer; int result; unsigned int where; unsigned long pc[6]; } lab3_wr[8];
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 03f11d2..46abd92 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -553,6 +553,18 @@ void dtape_thread_wait_while_user_suspended(dtape_thread_t* thread) {
+ 	//         2. we can register the signalfd only when we receive a signal, since we only need to check for pending signals during sigprocess,
+ 	//            but this means signal processing incurs an additional delay.
+ 
++	/*
++	 * lab 3 v51 L3-0291: this sleep is signal handling, not a wait of the call it runs in, so it no longer leaves its own
++	 * state in the thread's wait result. It used THREAD_WAITING there as "asleep" and broke out on THREAD_INTERRUPTED
++	 * (a newer signal's entry or the thread dying), and whatever read the wait result next could see that THREAD_WAITING
++	 * (the L3-0287 ring, where 5). The result is saved on entry and restored on exit; a newer signal or dying is seen by
++	 * the signal generation (lab3_sigexc_gen), with THREAD_INTERRUPTED still accepted as before.
++	 */
++	thread_lock(&thread->xnu_thread);
++	wait_result_t lab3_saved_result = thread->xnu_thread.wait_result;
++	unsigned long lab3_gen = thread->lab3_sigexc_gen;
++	thread_unlock(&thread->xnu_thread);
++
+ 	while (true) {
+ 		// lab 3 0227: the "FIXME: possible race" below was real. thread_release() decrements suspend_count and calls the
+ 		// resume hook; landing between this check and the suspension, its resume() found the thread not suspended and was
+@@ -585,10 +597,17 @@ void dtape_thread_wait_while_user_suspended(dtape_thread_t* thread) {
+ 		dtape_mutex_unlock(&thread->suspension_mutex);
+ 		dtape_condvar_signal(&thread->suspension_condvar, SIZE_MAX);
+ 
+-		if (thread->xnu_thread.wait_result == THREAD_INTERRUPTED) {
++		if (thread->xnu_thread.wait_result == THREAD_INTERRUPTED || __atomic_load_n(&thread->lab3_sigexc_gen, __ATOMIC_ACQUIRE) != lab3_gen) {
+ 			break;
+ 		}
+ 	}
++
++	thread_lock(&thread->xnu_thread);   /* lab 3 v51 L3-0291 */
++	if (thread->xnu_thread.wait_result != lab3_saved_result) {
++		thread->xnu_thread.wait_result = lab3_saved_result;
++		dtape_lab3_wr_note(&thread->xnu_thread, lab3_saved_result, 8);   /* L3-0287 ring: 8 = restored after the sigexc sleep */
++	}
++	thread_unlock(&thread->xnu_thread);
+ };
+ 
+ void dtape_thread_retain(dtape_thread_t* thread) {
+@@ -682,24 +701,36 @@ unsigned int dtape_thread_lab3_wr_count(dtape_thread_t* thread) {   /* lab 3 v50
+  * the iSH bootstrap_look_up stalls, L3-0279), a semaphore wait returned KERN_ABORTED with its signal consumed. XNU's
+  * clear_wait() leaves a thread that is no longer waiting alone; so does this now.
+  */
++/*
++ * lab 3 v51 L3-0291: and a result its waiter has not read yet is the waiter's. thread_unblock() marks the result it
++ * delivers unread; the waiter's read (thread_block_parameter, the continuation callback) and any new wait clear the mark.
++ * L3-0287's ring showed the late THREAD_INTERRUPTED behind L3-0279 (5 of 24 in iSH x30, v50): a receive satisfied by
++ * ipc_mqueue_post (thread_unblock, THREAD_AWAKENED), then 22-82 us later this entry, for a thread that was neither still
++ * waiting nor parked (the waiter had been resumed and not yet read its result). XNU keeps a signal's delivery apart from
++ * the interrupted wait's result (clear_wait() leaves a thread that is no longer waiting alone); this does the same for
++ * the result now. A thread that is in no wait and has no unread result is interrupted as before: L3-0288 left those
++ * alone too, and darlingserver panicked (ipc_mqueue_receive_results: strange wait_result, v50 c50h).
++ */
+ void dtape_thread_sigexc_enter(dtape_thread_t* thread) {
+ 	thread_lock(&thread->xnu_thread);
+ 	bool waiting = (thread->xnu_thread.state & TH_WAIT) != 0;
+ 	wait_result_t prior = thread->xnu_thread.wait_result;
+ 	bool parked = __atomic_load_n(&thread->lab3_block_wait, __ATOMIC_ACQUIRE);
++	bool unread = thread->lab3_result_unread;   /* lab 3 v51 L3-0291 */
++	__atomic_add_fetch(&thread->lab3_sigexc_gen, 1, __ATOMIC_RELEASE);   /* lab 3 v51 L3-0291: wakes the sigexc sleep */
+ 	thread->xnu_thread.state &= ~(TH_UNINT | TH_WAIT);
+-	if (waiting || !parked) {
++	if (waiting || !(parked || unread)) {
+ 		thread->xnu_thread.wait_result = THREAD_INTERRUPTED;
+ 		dtape_lab3_wr_note(&thread->xnu_thread, THREAD_INTERRUPTED, 6);   /* L3-0287 */
+ 	}
+ 	clear_wait_internal(&thread->xnu_thread, THREAD_INTERRUPTED);
+ 	thread_unlock(&thread->xnu_thread);
+-	if (!waiting && parked && prior != THREAD_INTERRUPTED && prior != THREAD_WAITING) {
++	if (!waiting && (parked || unread) && prior != THREAD_INTERRUPTED && prior != THREAD_WAITING) {
+ 		static unsigned long kept = 0;
+ 		unsigned long n = __atomic_add_fetch(&kept, 1, __ATOMIC_RELAXED);
+ 		if (n <= 64 || !(n & (n - 1)))
+-			dprintf(2, "darlingserver: lab3-v49 sigexc-kept-result n=%lu tid=%llu wait_result=%d hint=%u (a satisfied wait keeps its result)\n", n,
+-				(unsigned long long)thread_tid(&thread->xnu_thread), (int)prior, (unsigned)thread->xnu_thread.block_hint);
++			dprintf(2, "darlingserver: lab3-v51 sigexc-kept-result n=%lu tid=%llu wait_result=%d hint=%u parked=%d unread=%d (a satisfied wait keeps its result)\n", n,
++				(unsigned long long)thread_tid(&thread->xnu_thread), (int)prior, (unsigned)thread->xnu_thread.block_hint, (int)parked, (int)unread);
+ 	}
+ };
+ 
+@@ -731,6 +762,7 @@ void dtape_thread_dying(dtape_thread_t* thread) {
+ 	thread_lock(&thread->xnu_thread);
+ 	thread->xnu_thread.state &= ~(TH_UNINT | TH_WAIT);
+ 	thread->xnu_thread.state |= TH_TERMINATE;
++	__atomic_add_fetch(&thread->lab3_sigexc_gen, 1, __ATOMIC_RELEASE);   /* lab 3 v51 L3-0291 */
+ 	thread->xnu_thread.wait_result = THREAD_INTERRUPTED;
+ 	dtape_lab3_wr_note(&thread->xnu_thread, THREAD_INTERRUPTED, 7);   /* L3-0287 */
+ 	clear_wait_internal(&thread->xnu_thread, THREAD_INTERRUPTED);
+@@ -772,6 +804,7 @@ static void thread_continuation_callback(void* context) {
+ 	thread->xnu_thread.parameter = NULL;
+ 
+ 	wait_result = thread->xnu_thread.wait_result;
++	thread->lab3_result_unread = false;   /* lab 3 v51 L3-0291: read */
+ 	thread_unlock(&thread->xnu_thread);
+ 	__atomic_store_n(&thread->lab3_block_wait, false, __ATOMIC_RELEASE);   // lab 3 0228
+ 
+@@ -810,6 +843,7 @@ wait_result_t thread_block_parameter(thread_continue_t continuation, void* param
+ 
+ 	thread_lock(&thread->xnu_thread);
+ 	wait_result_t wait_result = thread->xnu_thread.wait_result;
++	thread->lab3_result_unread = false;   /* lab 3 v51 L3-0291: read */
+ 	thread_unlock(&thread->xnu_thread);
+ 
+ 	if (continuation) {
+@@ -829,6 +863,7 @@ wait_result_t thread_block(thread_continue_t continuation) {
+ boolean_t thread_unblock(thread_t xthread, wait_result_t wresult) {
+ 	dtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);
+ 	thread->xnu_thread.wait_result = wresult;
++	thread->lab3_result_unread = true;   /* lab 3 v51 L3-0291: delivered, not read yet */
+ 	dtape_lab3_wr_note(xthread, wresult, 1);   /* lab 3 v50 L3-0287 (DIAG) */
+ 	/*
+ 	 * Upstream thread_unblock(): cancel the wait timer and leave the wait state.
+@@ -859,6 +894,7 @@ wait_result_t thread_mark_wait_locked(thread_t thread, wait_interrupt_t interrup
+ 	dtape_wait_timer_cancel_locked(thread);
+ 	thread->state = TH_WAIT;
+ 	thread->wait_result = THREAD_WAITING;
++	dtape_thread_for_xnu_thread(thread)->lab3_result_unread = false;   /* lab 3 v51 L3-0291: a new wait */
+ 	dtape_lab3_wr_note(thread, THREAD_WAITING, 2);   /* lab 3 v50 L3-0287 (DIAG) */
+ 	thread->block_hint = thread->pending_block_hint;
+ 	thread->pending_block_hint = kThreadWaitNone;
+@@ -2661,13 +2697,20 @@ int dtape_lab3_handoff_kept(thread_t xth, void* kmsg, int wait_result) {   /* th
+ 	dtape_thread_t* t = dtape_thread_for_xnu_thread(xth);
+ 	if (!kmsg || t->lab3_pending_kmsg != kmsg)
+ 		return 0;
+-	static unsigned long kept = 0;
+-	unsigned long n = __atomic_add_fetch(&kept, 1, __ATOMIC_RELAXED);
++	/*
++	 * lab 3 v51 L3-0291: with a signal no longer overwriting an unread result, the only expected writer of a late result
++	 * here is a thread being torn down (dtape_thread_dying: benign, the process is exiting). Any other firing is a writer
++	 * nobody has named yet: it is still kept (the message wins), and logged as the net firing.
++	 */
++	bool dying = (xth->state & TH_TERMINATE) != 0;
++	static unsigned long kept = 0, net = 0;
++	unsigned long n = __atomic_add_fetch(dying ? &kept : &net, 1, __ATOMIC_RELAXED);
+ 	if (n <= 64 || !(n & (n - 1)))
+-		dprintf(2, "darlingserver: lab3-v49 handoff-kept n=%lu pid=%d tid=%llu wait_result=%d (a handed message wins over a later wait result)\n", n,
++		dprintf(2, "darlingserver: %s n=%lu pid=%d tid=%llu wait_result=%d (a handed message wins over a later wait result)\n",
++			dying ? "lab3-v49 handoff-kept dying" : "lab3-v51 late-result-net FIRED", n,
+ 			task_pid(current_task()), (unsigned long long)thread_tid(xth), wait_result);
+ 	if (n <= 64)
+-		dtape_lab3_wr_dump(xth, "handoff-kept");   /* lab 3 v50 L3-0287 */
++		dtape_lab3_wr_dump(xth, dying ? "handoff-kept-dying" : "late-result-net");   /* lab 3 v50 L3-0287 */
+ 	return 1;
+ }
+ 

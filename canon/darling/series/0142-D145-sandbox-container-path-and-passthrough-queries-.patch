@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 21:18:26 +0000
+Subject: [PATCH] D145: sandbox container path and passthrough queries answer
+ like an unsandboxed process
+
+What: D129: answer the sandbox container-path and
+
+Why: syscall 381 calls 4 and 12 were unknown
+
+Evidence: lab 2 t35: the unknown-syscall messages are gone from every daemon
+Origin: lab 2 t35 (PR #93, lab 2's D129)
+Canon3-Id: D145
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c        | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 954c0ae..c91266f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -309,6 +309,20 @@ static long sys___mac_syscall(const char* policy, int call, void* arg)
+ 		if (a && a[3]) *(unsigned char*) a[3] = 1;
+ 		return 0;
+ 	}
++	/* lab 2 D129: two queries every simulator process makes, answered as for a process the Sandbox policy has no profile for
++	 * (an iOS Simulator process on macOS is one), instead of ENOSYS through the unknown-syscall path:
++	 * - call 4, sandbox_container_path_for_pid / _for_audit_token ({pid, pidversion, char* buf, size_t len, by_token}): no
++	 *   sandbox container, ESRCH; the buffer is left alone. Callers (CoreFoundation's preferences, lsd, pkd, containermanagerd,
++	 *   securityd, trustd, sharingd, the QuickLook thumbnail agent) test the result for zero only and take their
++	 *   not-containerized path, as before.
++	 * - call 12, sandbox_passthrough_access ({fd, flags}): no passthrough grant for the file, EPERM. The 23F77 caller,
++	 *   -[CFPDSource cacheFileInfoForWriting:euid:egid:didCreate:], treats 0 as "reached through a passthrough" and refuses
++	 *   the write (7); any error is the normal path, as with ENOSYS before.
++	 * The errno values are INFERRED from the callers (all of them branch on zero/non-zero only). */
++	if (sandbox && call == 4)
++		return -3; /* ESRCH */
++	if (sandbox && call == 12)
++		return -1; /* EPERM */
+ 	return __unknown_syscall(381);
+ }
+ 

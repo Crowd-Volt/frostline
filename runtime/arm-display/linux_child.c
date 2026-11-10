@@ -52,15 +52,22 @@ int linux_display_argv(const char *mldr,char *const *args,const char *pid_path) 
  if(child<0)return (int)-child;
  return linux_display_wait_child(child);
 }
-int linux_display_wait_child(long child) {
+/* lab 4 L4-0141 (app-only): the raw wait alone; the caller decides between the exit hook and a replacement child.
+ * Returns the launcher exit code of that child, as linux_display_wait_child does. */
+int linux_display_wait_child_status(long child,long *waited_out) {
  int status=0;long waited;
  do{waited=linux_call(260,child,(long)&status,0,0,0);}while(waited==-4);
+ fprintf(stderr,"linux-display real-child pid=%ld waited=%ld status=%x\n",child,waited,status);
+ if(waited_out)*waited_out=waited;
+ if(waited!=child)return 92;
+ return WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):93;
+}
+int linux_display_wait_child(long child) {
+ long waited=0;int rc=linux_display_wait_child_status(child,&waited);
 #ifdef ARM_UIS_INITIALIZATION
  linux_display_child_exited(child);
 #endif
- fprintf(stderr,"linux-display real-child pid=%ld waited=%ld status=%x\n",child,waited,status);
- if(waited!=child)return 92;
- return WIFEXITED(status)?WEXITSTATUS(status):WIFSIGNALED(status)?128+WTERMSIG(status):93;
+ return rc;
 }
 
 /* The provider's own second image: same raw clone/execve boundary, no PID

@@ -20,13 +20,21 @@
   "steps": [
    {
     "tap_label": "Cancel",
-    "optional": true
+    "optional": true,
+    "wait": 10,
+    "note": "canon4.23: Habo shows its own notifications dialog a few seconds after the onboarding draws (with Metal it came after this step and covered Skip: c4222r4 first try); wait for it"
    },
    {
     "wait": 1.5
    },
    {
-    "tap_label": "Skip"
+    "tap_label": "Cancel",
+    "optional": true,
+    "note": "canon4.23: a dialog that came later still"
+   },
+   {
+    "tap_label": "Skip",
+    "wait": 5
    },
    {
     "expect_gone": "Next",

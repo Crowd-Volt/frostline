@@ -117,6 +117,14 @@ put('bin/frostline', text='#!/bin/sh\n# frostline CLI (installed kit). FROSTLINE
     'export OS_ACTIVITY_MODE=disable\n'
     '# sudo -u frostline has no login session: systemd --user (launch units) is reached through the lingering user manager\n'
     'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"\n'
+    '# lab 3 v51 L3-0293: the CLI\'s bytecode is cached outside the read-only kit (PYTHONPYCACHEPREFIX, in the state), and the CLI\n'
+    '# is imported rather than run as a script so that frostline.py itself is cached too (-P: no cwd on sys.path, as for a script). Before, every call compiled\n'
+    '# frostline.py and its modules from source (68 ms of a 0.22 s exec, MEASURED). FROSTLINE_NO_PYCACHE=1 = as before.\n'
+    'PC="$FROSTLINE_STATE/cache/pycache"\n'
+    'if [ -z "${FROSTLINE_NO_PYCACHE:-}" ] && { [ -w "$PC" ] || [ -w "$FROSTLINE_STATE/cache" ]; }; then\n'
+    '  export PYTHONPYCACHEPREFIX="$PC"\n'
+    '  exec python3 -P -c \'import sys; sys.argv[0] = sys.argv.pop(1); sys.path.insert(0, sys.argv[0].rpartition("/")[0]); import frostline; frostline.main()\' "$FROSTLINE_HOME/stack/tools/frostline.py" "$@"\n'
+    'fi\n'
     'exec python3 -B "$FROSTLINE_HOME/stack/tools/frostline.py" "$@"\n', mode=0o755)
 # docs + the installer (also shipped next to the kit tar)
 DOCS = S / 'kit/docs'

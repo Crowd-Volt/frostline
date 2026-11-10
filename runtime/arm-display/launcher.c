@@ -827,6 +827,47 @@ static int early_children_main(int argc,char **argv) {
 }
 #endif
 
+#ifdef ARM_UIS_INITIALIZATION
+/* lab 4 L4-0141 (`frostline relaunch --app PATH --app-only`): a device generation keeps DisplayHost, the FrontBoard host and its
+ * per-generation jobs and restarts only the app process. The runner writes /frames/app-only.req and then kills the app child by
+ * its exact PID; when the child's wait returns and that request can be taken (renamed to .taken), this provider retires the old
+ * child's scene, leases and evidence (display.c linux_display_child_replaced) instead of ending the generation, and spawns the
+ * same argv and environment again: a new scene client for the same bundle id. An exit without a request ends the generation as
+ * before, so a crash still reaches the runner. /frames/app-only.ready tells the CLI this provider can do it. */
+extern int linux_display_wait_child_status(long,long *);
+extern void linux_display_child_exited(long);
+extern int linux_display_child_replaced(long,unsigned);
+extern long linux_display_spawn_child(const char *,char *const *,const char *,int);
+static int app_only_capable;
+static void app_only_mark_ready(void) {
+ int fd=open("/frames/.app-only.ready.tmp",O_WRONLY|O_CREAT|O_TRUNC,0600);
+ if(fd<0)return;
+ dprintf(fd,"{\"provider_pid\":%d,\"schema\":\"app-only/1\"}\n",(int)getpid());close(fd);
+ if(!rename("/frames/.app-only.ready.tmp","/frames/app-only.ready"))app_only_capable=1;
+}
+static int app_child_wait_loop(const char *mldr,char **child_argv,long child) {
+ for(unsigned cycle=1;;cycle++) {
+  long waited=0;int rc=linux_display_wait_child_status(child,&waited);
+  int respawn=app_only_capable&&waited==child&&!rename("/frames/app-only.req","/frames/app-only.taken");
+  if(!respawn){linux_display_child_exited(child);return rc;}
+  struct timespec t0,t1;clock_gettime(CLOCK_MONOTONIC,&t0);
+  int e=linux_display_child_replaced(child,cycle);
+  if(e){fprintf(stderr,"linux-display app-only cycle=%u replace-failed=%d (generation ends)\n",cycle,e);
+   linux_display_child_exited(child);return rc;}
+  unlink("/frames/client-pid.txt");
+  long next=linux_display_spawn_child(mldr,child_argv,"/frames/client-pid.txt",1);
+  clock_gettime(CLOCK_MONOTONIC,&t1);
+  long us=(t1.tv_sec-t0.tv_sec)*1000000L+(t1.tv_nsec-t0.tv_nsec)/1000;
+  fprintf(stderr,"linux-display app-only cycle=%u old=%ld new=%ld exit-code=%d replace_us=%ld\n",cycle,child,next,rc,us);
+  { int fd=open("/frames/.app-only.done.tmp",O_WRONLY|O_CREAT|O_TRUNC,0600);
+    if(fd>=0){dprintf(fd,"{\"cycle\":%u,\"old\":%ld,\"new\":%ld,\"replace_us\":%ld}\n",cycle,child,next,us);close(fd);
+      rename("/frames/.app-only.done.tmp","/frames/app-only.done");} }
+  if(next<0)return (int)-next;
+  child=next;
+ }
+}
+#endif
+
 /* lab 2 C55: the device host. With LINUX_DISPLAY_DEVICE_HOST=1 this provider image serves only the bootstrap registry and the
  * hosted jobs named in LINUX_DISPLAY_DEVICE_TAGS (lsd, the container managers, pkd, ...: the daemons a simulator keeps
  * running while apps come and go). It has no display, scene host or app. Each app generation is a fresh DisplayHost chain
@@ -920,6 +961,15 @@ int main(int argc,char **argv) {
  if(device_host)return device_host_loop(argc,argv);   /* lab 2 C55: the device host serves its registry and jobs from here on */
  if((rc=app_child_environment()))return rc;
  char **child=app_child_argv(argc,argv);if(!child)return 5;
+#ifdef ARM_UIS_INITIALIZATION
+ /* lab 4 L4-0141: a device generation's app may be replaced in place (app-only); every other launch is unchanged */
+ extern int linux_display_app_only_capable(void);
+ if(device_child&&linux_display_app_only_capable()){
+  long pid=linux_display_spawn_child(argv[1],child,"/frames/client-pid.txt",1);
+  if(pid<0)rc=(int)-pid;
+  else{app_only_mark_ready();rc=app_child_wait_loop(argv[1],child,pid);}
+ } else
+#endif
  rc=linux_display_argv(argv[1],child,"/frames/client-pid.txt");
 #ifdef ARM_UIS_INITIALIZATION
  linux_display_finish();

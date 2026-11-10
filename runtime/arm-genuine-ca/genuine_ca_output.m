@@ -501,6 +501,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     uint64_t _pcTicks,_pcSkips,_pcRenders,_pcCopies,_pcCommits,_pcRenderNS,_pcMaxRenderNS;
     uint32_t _pcLastCommit[CVGCAOwnedPortraitMaxLayers+1],_pcLastId[CVGCAOwnedPortraitMaxLayers+1];
     NSMutableData *_dmgComposed;   /* L4-0081 verifier scratch */
+    BOOL _rearmed;   /* lab 4 L4-0141: reset for the provider's next app child; the owned context and buffer are kept */
 }
 - (instancetype)initWithPinnedQuartzCore:(NSString *)path width:(uint32_t)w
                                  height:(uint32_t)h error:(NSError **)error {
@@ -762,7 +763,7 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
     BOOL setChanged=NO;
     @synchronized(self) {
         if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling || _currentMode || _portraitMode || (_firstHostedAttempted && !_firstHostedPending) ||
-            (!_firstHostedAttempted && (_root || _context || _buffer || _previous))) {
+            (!_firstHostedAttempted && (_root || _previous || (!_rearmed && (_context || _buffer))))) {
             fail(error,EBUSY,@"First hosted frame needs a serial unused or readback-pending output; no second visible copy.");return nil;}
         if(_firstHostedAttempted) {
             setChanged=count!=_firstHostedCount;
@@ -1541,6 +1542,27 @@ static void *cvCommitProbe(void *unused){
     if(copied && cvBoostUntilNS){cvBoostUntilNS=0;cvBoostHits++;}   /* L4-0096: the input's first changed frame ends the boost */
     if(copied){_pcCopies++;_pcSettle=cvclk.on && !cvclk.settle?0:2;_pcNoop=0;}   /* L4-0094: the clock replaces the settle ticks */ else {if(_pcSettle>0)_pcSettle--;_pcNoop++;}
 }
+/* lab 4 L4-0141 (app-only): the provider's app child was replaced. Everything bound to the old child's scene goes (its roots,
+ * the first/next/current/portrait lanes, the damage baseline, the generation and child it was bound to, the portrait epoch),
+ * so the new child's first hosted frame is rendered and copied as a fresh provider's first frame is. The genuine server,
+ * display, the owned remote context and buffer stay (process-owned, not child-bound). EBUSY while a render runs. */
+- (int)resetForNextChild {
+    @synchronized(self) {
+        if(_busy || _firstHostedCalling || _nextHostedCalling || _currentCalling)return EBUSY;
+        _firstHostedAttempted=NO;_firstHostedPending=NO;_firstHostedReadbackPending=NO;_firstHostedRoot=nil;_firstHostedCount=0;
+        memset(&_firstHostedRecord,0,sizeof(_firstHostedRecord));memset(_firstHostedRecords,0,sizeof(_firstHostedRecords));
+        _nextHostedReady=NO;_nextHostedReadbackPending=NO;memset(&_hostedResource,0,sizeof(_hostedResource));
+        _hostedFirstSucceeded=NO;_currentMode=NO;_currentRetired=NO;_currentReadbackPending=NO;_currentRoot=nil;_currentPendingRoot=nil;
+        memset(&_currentRecord,0,sizeof(_currentRecord));
+        _portraitPreviousRoot=nil;_portraitMode=NO;_portraitBound=NO;_portraitEpoch=0;_portraitCount=0;
+        memset(_portraitRecords,0,sizeof(_portraitRecords));
+        _root=nil;_previous=nil;_generation=0;memset(&_child,0,sizeof(_child));
+        _pcSeedHash=0;_pcPendingHash=0;_pcSettle=0;_pcNoop=0;
+        memset(_pcLastCommit,0,sizeof(_pcLastCommit));memset(_pcLastId,0,sizeof(_pcLastId));
+        _rearmed=YES;
+    }
+    return 0;
+}
 - (void)dealloc {
     /* Owner retires admission and finishes all render calls before release.
      * Genuine server/display and image stay process-owned. Never destroy port,
@@ -1549,6 +1571,11 @@ static void *cvCommitProbe(void *unused){
     if(MACH_PORT_VALID(_port))mach_port_deallocate(mach_task_self(),_port);
 }
 @end
+
+int cv_gca_reset_for_next_child(void *owner) {   /* lab 4 L4-0141 */
+    if(!owner)return EINVAL;
+    @autoreleasepool {@try{return [(__bridge CVGenuineCAOutput *)owner resetForNextChild];}@catch(NSException *e){(void)e;return EPROTO;}}
+}
 
 /* C entry point for display.c. Returns only genuine server/display readiness.
  * The owner publishes the port AFTER this succeeds and before UIS/UIKit loads. */

@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 18:40:20 +0000
+Subject: [PATCH] D144: the receiver watchdog counts a thread as stuck only
+ without progress
+
+What: L3-0289: the receiver watchdog counts a thread as stuck only
+
+Why: the L3-0274 watchdog counted a thread as stuck while it made progress
+
+Evidence: lab 3 verdict50: the timed-wait lost resume was a false alarm
+Origin: lab 3 v50 (PR #73, lab 3's 0140-L3-0289)
+Canon3-Id: D144
+Applied: applied with git apply
+---
+ .../duct-tape/include/darlingserver/duct-tape.h   |  1 +
+ src/external/darlingserver/duct-tape/src/thread.c |  4 ++++
+ src/external/darlingserver/src/thread.cpp         | 15 +++++++++++++--
+ 3 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index f6a347a..29148ee 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -101,6 +101,7 @@ void dtape_thread_lab3_describe(dtape_thread_t* thread, uint32_t out[5]);
+ int dtape_lab3_bsl_enabled(void);
+ int dtape_thread_lab3_rescue_handoff(dtape_thread_t* thread, int recover, uint64_t* port_out);   /* lab 3 v49 L3-0279 */
+ void dtape_thread_lab3_wr_dump(dtape_thread_t* thread, const char* why);   /* lab 3 v50 L3-0287 */
++unsigned int dtape_thread_lab3_wr_count(dtape_thread_t* thread);   /* lab 3 v50 L3-0289 */
+ void dtape_lab3_bsl_scan(void);
+ int dtape_thread_lab3_reply_wait(dtape_thread_t* thread, uint64_t* waitq_out, char* buf, size_t len);
+ void dtape_thread_retain(dtape_thread_t* thread);
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 085ad96..03f11d2 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -670,6 +670,10 @@ void dtape_thread_lab3_wr_dump(dtape_thread_t* thread, const char* why) {
+ 	dtape_lab3_wr_dump(&thread->xnu_thread, why);
+ }
+ 
++unsigned int dtape_thread_lab3_wr_count(dtape_thread_t* thread) {   /* lab 3 v50 L3-0289 */
++	return __atomic_load_n(&thread->lab3_wr_n, __ATOMIC_RELAXED);
++}
++
+ /*
+  * lab 3 v49 L3-0280: a signal interrupts only a wait that is still waiting. The interrupted call is completed right
+  * after this (its parked continuation, or its resumed stack, reads wait_result), so this used to turn a wait that had
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 5b84618..f652df9 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -2086,7 +2086,7 @@ std::string DarlingServer::Thread::frostlineSnapshotLine() const {
+  * logs without recovering, =0 turns the watchdog off.
+  */
+ namespace {
+-	struct Lab3WakeEntry { int kind; uint64_t firstUs; uint64_t waitq; };
++	struct Lab3WakeEntry { int kind; uint64_t firstUs; uint64_t waitq; unsigned int wrN; };   // wrN: lab 3 v50 L3-0289
+ 	std::unordered_map<const DarlingServer::Thread*, Lab3WakeEntry> lab3WakeEntries;
+ 	unsigned long lab3WakeCounts[3];
+ };
+@@ -2165,8 +2165,19 @@ void DarlingServer::Thread::lab3WakeWatch(uint64_t monoUs) {
+ 			continue;
+ 		}
+ 		auto it = lab3WakeEntries.find(thread.get());
++		unsigned int wrN = dtape_thread_lab3_wr_count(thread->_dtapeThread);   // lab 3 v50 L3-0289
+ 		if (it == lab3WakeEntries.end() || it->second.kind != kind || (kind == 2 && it->second.waitq != waitq)) {
+-			next[thread.get()] = Lab3WakeEntry{kind, monoUs, waitq};
++			next[thread.get()] = Lab3WakeEntry{kind, monoUs, waitq, wrN};
++			continue;
++		}
++		if (it->second.wrN != wrN) {
++			// lab 3 v50 L3-0289: the thread waited or got a result again since the first sighting: progress, not stuck
++			static unsigned long progressed = 0;
++			unsigned long p = ++progressed;
++			if (p <= 16 || !(p & (p - 1)))
++				dprintf(2, "darlingserver: lab3-v50 wake-watch progressed n=%lu kind=%d tid=%d writes=%u mono_us=%llu\n", p, kind,
++					(int)thread->_tid, wrN - it->second.wrN, (unsigned long long)monoUs);
++			next[thread.get()] = Lab3WakeEntry{kind, monoUs, waitq, wrN};
+ 			continue;
+ 		}
+ 		uint64_t stuckMs = (monoUs - it->second.firstUs) / 1000;

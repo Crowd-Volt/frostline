@@ -72,11 +72,14 @@ phase(){ printf '{"phase":"%s","t":%s}\n' "$1" "$(date +%s.%N)" >> "$RUN/phases.
 # path keeps this wait unchanged.
 # canon4.15: FROSTLINE_SHARE_5353 (set by frostline up while the background shared-cache build is live) = the device rule
 if [ -z "${FROSTLINE_DEVICE:-}${FROSTLINE_SHARE_5353:-}" ]; then
+# canon4.23: only this uid's listeners count (the previous run's daemon); another uid's Frostline mdnsd (the installed
+# route's service user, or the lab user) shares the port (SO_REUSEADDR), and serve.py refuses anything that is not one.
+held5353(){ awk -v u="$(id -u)" 'FNR > 1 { n = split($2, a, ":"); if (a[n] == "14E9" && $8 == u) f = 1 } END { exit !f }' /proc/net/udp /proc/net/udp6 2>/dev/null; }
 for i in $(seq 1 30); do
-  ss -lun 2>/dev/null | grep -q ':5353 ' || break
+  held5353 || break
   sleep 1
 done
-if ss -lun 2>/dev/null | grep -q ':5353 '; then echo "UDP/5353 still held:"; sudo -n ss -lunp 2>/dev/null | grep ':5353 '; exit 6; fi
+if held5353; then echo "UDP/5353 still held by this user:"; sudo -n ss -lunp 2>/dev/null | grep ':5353 '; exit 6; fi
 fi
 
 # canon4.6 H08: the DNS-SD build runs while the front starts and the precheck runs (it only needs PREFIX); the launch

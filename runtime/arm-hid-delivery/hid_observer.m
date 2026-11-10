@@ -140,6 +140,7 @@ static NSString *boundedName(Class cls) {
 - (int)load;
 - (int)configure:(id)connection child:(audit_token_t)child;
 - (void)close;
+- (int)reopen;   /* lab 4 L4-0141 */
 @end
 @implementation CVHIDObserverRefusal
 - (instancetype)initWithInputs:(const struct cv_hid_delivery_inputs *)in {
@@ -381,6 +382,14 @@ static NSString *boundedName(Class cls) {
     @throw [NSException exceptionWithName:@"CVHIDObserverUnsupportedSemanticOperation"
         reason:NSStringFromSelector(_cmd) userInfo:nil];
 }
+- (int)reopen {   /* lab 4 L4-0141 (app-only): as CVHIDDeliveryRefusal reopen */
+    id connection;
+    @synchronized(self){if(!_loaded)return ECANCELED;connection=_connection;_connection=nil;_queue=nil;_closed=NO;_reserved=NO;
+        _semanticClaimed=NO;_observesDeferringResolutions=NO;_subscriptionInFlight=NO;_audit=nil;_generation=0;
+        memset(&_child,0,sizeof(_child));_events=0;}
+    [connection invalidate];
+    return 0;
+}
 - (void)close {
     id connection;
     @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;
@@ -421,5 +430,6 @@ int cv_hid_observer_configure(void *p,void *connection,const audit_token_t *chil
         @catch(NSException *e){[(__bridge CVHIDObserverRefusal *)p record:@{@"event":@"hid-observer-configure-refused",@"exception":e.name}];cv_hid_observer_close(p);return EPROTO;}
     }
 }
+int cv_hid_observer_reopen(void *p){if(!p)return EINVAL;@autoreleasepool {@try{return [(__bridge CVHIDObserverRefusal *)p reopen];}@catch(NSException *e){(void)e;return EPROTO;}}}
 void cv_hid_observer_close(void *p){if(p){@autoreleasepool {[(__bridge CVHIDObserverRefusal *)p close];}}}
 void cv_hid_observer_release(void *p){if(p){@autoreleasepool {CVHIDObserverRefusal *o=(__bridge_transfer CVHIDObserverRefusal *)p;[o close];}}}

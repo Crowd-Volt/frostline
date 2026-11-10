@@ -133,6 +133,7 @@ static NSData *peerAudit(id connection) {
 - (int)readPolicyObservationsForChild:(audit_token_t)child generation:(uint64_t)generation
                             snapshot:(NSSet *__strong *)out;
 - (void)close;
+- (int)reopen;   /* lab 4 L4-0141 */
 @end
 @implementation CVHIDDeliveryRefusal
 - (instancetype)initWithInputs:(const struct cv_hid_delivery_inputs *)in {
@@ -400,6 +401,16 @@ static NSData *peerAudit(id connection) {
     (void)sender;@throw [self queryRefusal:_cmd argument:command];
 }
 #endif
+/* lab 4 L4-0141 (app-only): the old child's connection (closed by its invalidation, or still open) goes; the next child's
+ * configure runs the same lease and audit checks. */
+- (int)reopen {
+    id connection;
+    @synchronized(self){if(!_loaded)return ECANCELED;connection=_connection;_connection=nil;_queue=nil;_closed=NO;_reserved=NO;
+        _policyObservations=nil;_policyObservationAudit=nil;_policyObservationGeneration=0;_pendingDeferringRules=nil;
+        _pendingDeferringRecords=nil;_audit=nil;_generation=0;memset(&_child,0,sizeof(_child));_events=0;}
+    [connection invalidate];
+    return 0;
+}
 - (void)close {
     id connection;NSUInteger retired;
     @synchronized(self){if(_closed)return;_closed=YES;connection=_connection;_connection=nil;_queue=nil;
@@ -457,5 +468,6 @@ int cv_hid_delivery_copy_policy_observations(void *p,const audit_token_t *child,
         } @catch(NSException *exception){(void)exception;return EPROTO;}
     }
 }
+int cv_hid_delivery_reopen(void *p){if(!p)return EINVAL;@autoreleasepool {@try{return [(__bridge CVHIDDeliveryRefusal *)p reopen];}@catch(NSException *e){(void)e;return EPROTO;}}}
 void cv_hid_delivery_close(void *p){if(p){@autoreleasepool {[(__bridge CVHIDDeliveryRefusal *)p close];}}}
 void cv_hid_delivery_release(void *p){if(p){@autoreleasepool {CVHIDDeliveryRefusal *o=(__bridge_transfer CVHIDDeliveryRefusal *)p;[o close];}}}

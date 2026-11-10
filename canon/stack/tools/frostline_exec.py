@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """frostline exec: run a simulator-runtime Mach-O to completion on an up device, headless (lab 3 v48, L3-0273).
 
-    frostline exec [--device D] [--map HOST:/GUEST]... [--env K=V]... [--timeout S] [--cwd GUEST] [--up [APP]]
-                   [--json] [--report FILE] [--diag FILE] [--tls-guard] -- PROGRAM [ARGS...]
+    frostline exec [--device D] [--map HOST[:/GUEST]]... [--env K=V]... [--timeout S] [--cwd GUEST] [--up [APP]]
+                   [--json] [--report FILE] [--diag FILE] [--tls-guard] [--no-subst] [--umask OCTAL] -- PROGRAM [ARGS...]
+    frostline exec --check [--device D] [--json]      0 = a device is up and ready for exec, 125 = not (one line why)
 
 The tool is one more Darwin process on the device's darlingserver: no DisplayHost, no install, no LaunchServices. It
 gets the device's bootstrap port (darlingserver port donor, L3-0272: the device's DisplayHost), so it can look up the
@@ -14,11 +15,16 @@ stderr says so); 124 after --timeout (the tool and its descendants are killed by
 
 --map HOST:/GUEST shows the host directory HOST at /GUEST inside the device (a link in the device prefix, removed when
 the last exec using it ends). GUEST is one top-level name (/work). Two concurrent execs may share a GUEST only for the
-same HOST. The tool may write only the mapped directories, the device prefix and the state's tmp/ (Landlock, the
-launch's own write boundary). Files it writes are owned by the invoking user.
+same HOST. --map HOST (no guest, lab 3 v50) lets exec name it: /fl-<16 hex of sha256(the resolved host path)>, so the
+same host directory always gets the same guest name and different ones never collide; parallel jobs need no /work1..N.
+The tool learns its maps from FROSTLINE_MAP (the first) and FROSTLINE_MAP0..N (in --map order), and {MAP} / {MAP0}..
+{MAPn} in PROGRAM, ARGS, --cwd and --env values are replaced by the same guest paths (--no-subst turns that off).
+The tool may write only the mapped directories, the device prefix and the state's tmp/ (Landlock, the launch's own
+write boundary). Files it writes are owned by the invoking user.
 """
 import argparse
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -32,6 +38,8 @@ from pathlib import Path
 EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND = 124, 125, 126, 127
 SYSTEM_ROOT = '/Volumes/SystemRoot'
 GUEST_RE = re.compile(r'^/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+AUTO_PREFIX = 'fl-'                    # --map HOST: /fl-<16 hex>, keyed by the resolved host path
+SUBST_RE = re.compile(r'\{MAP(\d*)\}')
 # what the tool inherits from the launch's app environment: the runtime roots, the device identity, the Darling
 # launch keys and the home. Nothing about the display, UI observer, daemons or the app.
 ENV_KEYS = ('DYLD_ROOT_PATH', 'IPHONE_SIMULATOR_ROOT', 'SIMULATOR_ROOT', 'HOME', 'CFFIXED_USER_HOME', 'TMPDIR', 'PATH',
@@ -53,7 +61,8 @@ def say(msg):
 
 def parse(argv):
     ap = argparse.ArgumentParser(prog='frostline exec', description=__doc__.split('\n\n')[0])
-    ap.add_argument('--map', action='append', default=[], metavar='HOST:/GUEST', help='show host directory HOST at /GUEST')
+    ap.add_argument('--map', action='append', default=[], metavar='HOST[:/GUEST]',
+                    help='show host directory HOST at /GUEST; without :/GUEST exec picks a unique name (/fl-<hash>)')
     ap.add_argument('--env', action='append', default=[], metavar='K=V', help='extra environment for the tool')
     ap.add_argument('--timeout', type=float, default=0, help='kill the tool after S seconds (exit 124); 0 = none')
     ap.add_argument('--cwd', help='working directory: a mapped guest path (default: the first map, else a scratch dir)')
@@ -63,13 +72,20 @@ def parse(argv):
     ap.add_argument('--report', help='write the JSON summary to this file')
     ap.add_argument('--diag', help="keep Darling's own diagnostics in this file (default: kept only when the tool fails)")
     ap.add_argument('--tls-guard', action='store_true', help='insert the launch TLS guard (as apps get; prints one stderr line)')
-    ap.add_argument('program')
+    ap.add_argument('--no-subst', action='store_true', help='leave {MAP} / {MAPn} in PROGRAM, ARGS, --cwd and --env as they are')
+    ap.add_argument('--umask', type=lambda v: int(v, 8), help='the tool\'s umask (octal; the installed client passes 000 so the '
+                    'caller can remove what the tool writes)')
+    ap.add_argument('--check', action='store_true', help='exit 0 if a device is up and ready for exec, else 125; runs nothing')
+    ap.add_argument('--cleanup', metavar='DIR', help=argparse.SUPPRESS)   # the installed client's staging dir (frostline_client.py)
+    ap.add_argument('program', nargs='?')
     ap.add_argument('args', nargs=argparse.REMAINDER)
     if argv[:1] == ['--']:
         argv = argv[1:]
     a = ap.parse_args(argv)
     if a.args[:1] == ['--']:
         a.args = a.args[1:]
+    if not a.program and not a.check and not a.cleanup:
+        ap.error('PROGRAM is required (or --check)')
     return a
 
 
@@ -116,25 +132,85 @@ def donor_pid(prefix, mldr):
     return None
 
 
+def auto_guest(host_path):
+    """the guest name exec gives --map HOST: one per resolved host path, the same on every call"""
+    return '/' + AUTO_PREFIX + hashlib.sha256(str(host_path).encode()).hexdigest()[:16]
+
+
+def split_map(spec):
+    """HOST:/GUEST -> (HOST, /GUEST); HOST or HOST: -> (HOST, None) (exec names it). A HOST whose own name holds ':/'
+    must use the explicit form."""
+    host, sep, guest = spec.rpartition(':')
+    if sep and host and guest.startswith('/'):
+        return host, guest
+    if sep and host and not guest:
+        return host, None
+    return spec, None
+
+
 class Maps:
     """--map HOST:/GUEST as links PREFIX/GUEST -> /Volumes/SystemRoot/HOST. A per-GUEST lock file held shared by every
-    exec using it; the link is replaced or removed only when nobody holds it (all under one prefix mutex)."""
+    exec using it; the link is replaced or removed only when nobody holds it (all under one prefix mutex). The last
+    user removes the link and its lock file; links a killed exec left are swept the next time maps are taken."""
 
     def __init__(self, prefix, specs):
         self.prefix, self.items, self.held = Path(prefix), [], []
         for spec in specs:
-            host, sep, guest = spec.rpartition(':')
-            if not sep or not host:
-                raise ExecError(EXIT_EXEC, '--map wants HOST:/GUEST, got %r' % spec)
+            host, guest = split_map(spec)
+            if not host:
+                raise ExecError(EXIT_EXEC, '--map wants HOST or HOST:/GUEST, got %r' % spec)
+            if guest is None:
+                guest = auto_guest(Path(host).expanduser().resolve())
+            elif guest[1:].startswith(AUTO_PREFIX) and guest != auto_guest(Path(host).expanduser().resolve()):
+                raise ExecError(EXIT_EXEC, '--map guest names starting /%s are exec\'s own (--map HOST picks one), got %r'
+                                % (AUTO_PREFIX, guest))
             if not GUEST_RE.match(guest):
                 raise ExecError(EXIT_EXEC, '--map guest path must be one top-level name like /work, got %r' % guest)
             hp = Path(host).expanduser().resolve()
-            if not hp.is_dir():
+            try:
+                os.listdir(hp)
+            except FileNotFoundError:
                 raise ExecError(EXIT_EXEC, '--map host directory %s does not exist' % hp)
+            except NotADirectoryError:
+                raise ExecError(EXIT_EXEC, '--map %s is not a directory' % hp)
+            except PermissionError:
+                raise ExecError(EXIT_EXEC, '--map %s: %s' % (hp, unreadable_why(hp)))
             if any(g == guest for _, g in self.items):
                 raise ExecError(EXIT_EXEC, '--map %s given twice' % guest)
             self.items.append((hp, guest))
         self.lockdir = self.prefix / '.frostline-exec'
+
+    def guests(self):
+        return [g for _, g in self.items]
+
+    def _sweep(self):
+        """under the mutex: links whose lock nobody holds (an exec killed before its cleanup) and their lock files"""
+        swept = []
+        for lf in self.lockdir.glob('*.lock'):
+            if lf.name == 'maps.lock':
+                continue
+            name = lf.name[:-len('.lock')]
+            if any(g[1:] == name for _, g in self.items):
+                continue   # taken below in the normal way
+            try:
+                lk = os.open(lf, os.O_RDWR | os.O_CLOEXEC)
+            except OSError:
+                continue
+            try:
+                fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(lk)
+                continue   # in use
+            link = self.prefix / name
+            try:
+                if link.is_symlink() and os.readlink(link).startswith(SYSTEM_ROOT + '/'):
+                    link.unlink()
+                    swept.append('/' + name)
+                lf.unlink()
+            except OSError:
+                pass
+            os.close(lk)
+        return swept
 
     def _mutex(self):
         self.lockdir.mkdir(mode=0o700, exist_ok=True)
@@ -147,6 +223,7 @@ class Maps:
             return self
         m = self._mutex()
         try:
+            self.swept = self._sweep()
             for hp, guest in self.items:
                 link, target = self.prefix / guest[1:], SYSTEM_ROOT + str(hp)
                 lk = os.open(self.lockdir / (guest[1:] + '.lock'), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
@@ -182,6 +259,8 @@ class Maps:
                     fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     if link.is_symlink():
                         link.unlink()
+                    # every open of a lock file is under this mutex, so nobody can be about to lock this one
+                    (self.lockdir / (link.name + '.lock')).unlink()
                 except OSError:
                     pass   # another exec still uses it
                 os.close(lk)
@@ -194,6 +273,40 @@ class Maps:
             if guest_path == guest or guest_path.startswith(guest + '/'):
                 return str(hp) + guest_path[len(guest):]
         return None
+
+
+def substitute(a, specs):
+    """{MAP} / {MAP0}..{MAPn} -> the guest paths of the --map list (before the maps are taken, so PROGRAM resolves)"""
+    guests = [g for _, g in specs]
+
+    def one(v):
+        def put(m):
+            i = int(m.group(1) or 0)
+            if i >= len(guests):
+                raise ExecError(EXIT_EXEC, '%s: there are only %d --map entries' % (m.group(0), len(guests)))
+            return guests[i]
+        return SUBST_RE.sub(put, v)
+    a.program = one(a.program)
+    a.args = [one(x) for x in a.args]
+    if a.cwd:
+        a.cwd = one(a.cwd)
+    a.env = [one(x) for x in a.env]
+
+
+def unreadable_why(path):
+    """why `path` cannot be used by the user exec runs as (the installed kit's service user, not the caller)"""
+    import getpass
+    who = getpass.getuser()
+    p = Path(path)
+    for d in list(reversed(p.parents)) + [p]:
+        try:
+            os.stat(d)
+        except PermissionError:
+            break
+        if d != p and not os.access(d, os.X_OK):
+            return ('the %s user that runs Frostline cannot enter %s (a mode-750 home?); run it through the `frostline` '
+                    'command, which stages it, or put it under /var/tmp' % (who, d))
+    return 'not readable by the %s user that runs Frostline; put it under /var/tmp or make it readable' % who
 
 
 def resolve_program(prog, maps, prefix, env):
@@ -212,9 +325,19 @@ def resolve_program(prog, maps, prefix, env):
         cands.append(str(Path(prog).resolve()))
     path = next((c for c in cands if os.path.isfile(c)), None)
     if path is None:
+        for c in cands:   # there but out of reach is not "not found"
+            try:
+                os.stat(c)
+            except PermissionError:
+                raise ExecError(EXIT_EXEC, '%s: %s' % (prog, unreadable_why(c)))
+            except OSError:
+                pass
         raise ExecError(EXIT_NOT_FOUND, '%s: not found (looked at %s)' % (prog, ', '.join(cands)))
-    with open(path, 'rb') as f:
-        head = f.read(8)
+    try:
+        with open(path, 'rb') as f:
+            head = f.read(8)
+    except PermissionError:
+        raise ExecError(EXIT_EXEC, '%s: %s' % (prog, unreadable_why(path)))
     if head[:4] == b'\xcf\xfa\xed\xfe':
         if head[4:8] != b'\x0c\x00\x00\x01':
             raise ExecError(EXIT_NOT_RUNNABLE, '%s: a Mach-O, but not arm64' % prog)
@@ -309,11 +432,21 @@ def main(argv, fl):
         return 0 if not e.code else EXIT_EXEC
     rc = EXIT_EXEC
     try:
-        rc = run(a, fl, rep, t_start)
+        if a.cleanup:
+            rc = cleanup(a.cleanup)
+        elif a.check:
+            rc = check(a, fl, rep)
+        else:
+            rc = run(a, fl, rep, t_start)
     except ExecError as e:
         say(str(e))
         rep.update(error=str(e))
         rc = e.code
+    except Exception as e:   # never a traceback: one line and 125 (v50)
+        msg = 'internal error: %s: %s' % (type(e).__name__, e)
+        say(msg)
+        rep.update(error=msg)
+        rc = EXIT_EXEC
     rep.update(exit=rc, wall_s=round(time.time() - t_start, 3))
     if a.report:
         try:
@@ -323,6 +456,38 @@ def main(argv, fl):
     if a.json:
         sys.stderr.write(json.dumps(rep, separators=(',', ':')) + '\n')
     return rc
+
+
+def check(a, fl, rep):
+    """--check: the device is up, ready, and its launch record names an mldr (what exec needs); runs nothing"""
+    s = device_session(fl, a.up)
+    launch_record(s)
+    rep.update(device=fl.DEVICE or 'default', session=s.get('id'), app=(s.get('app') or {}).get('display'), ready=True,
+               prefix=s.get('prefix'))
+    if not a.json:
+        sys.stdout.write('ready: device %s, session %s\n' % (fl.DEVICE or 'default', s.get('id')))
+    rep['ok'] = True
+    return 0
+
+
+STAGE_RE = re.compile(r'^/var/tmp/frostline-exec-\d+/[A-Za-z0-9._-]+$')
+
+
+def cleanup(d):
+    """the installed client's staging dir: remove what the service user created there (the client removes the rest)"""
+    import shutil
+    real = os.path.realpath(d)
+    if not STAGE_RE.match(real):
+        raise ExecError(EXIT_EXEC, '--cleanup only takes a staging dir of the frostline command (/var/tmp/frostline-exec-UID/NAME)')
+    for root, dirs, files in os.walk(real, topdown=False):
+        for n in files + dirs:
+            p = os.path.join(root, n)
+            try:
+                if os.lstat(p).st_uid == os.getuid():
+                    shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
+            except OSError:
+                pass
+    return 0
 
 
 def run(a, fl, rep, t_start, capture=None):
@@ -346,14 +511,24 @@ def run(a, fl, rep, t_start, capture=None):
         env['DARLING_BOOTSTRAP_DONOR_PID'] = str(donor)   # L3-0272
     diag = Path(a.diag).resolve() if a.diag else scratch / (tag + '.darling.log')
     env['DARLING_DIAG_FILE'] = str(diag)                  # L3-0271
+    maps = Maps(prefix, a.map)
+    if not a.no_subst:
+        substitute(a, maps.items)
+    for i, g in enumerate(maps.guests()):   # v50: the tool learns where its maps are
+        env['FROSTLINE_MAP%d' % i] = g
+        if i == 0:
+            env['FROSTLINE_MAP'] = g
     for kv in a.env:
         k, sep, v = kv.partition('=')
         if not sep or not k:
             raise ExecError(EXIT_EXEC, '--env wants K=V, got %r' % kv)
         env[k] = v
     rep.update(device=fl.DEVICE or 'default', session=s.get('id'), app=(s.get('app') or {}).get('display'),
-               donor_pid=donor, program=a.program, maps=a.map, diag=str(diag), exec_up_s=s.get('exec_up_s'))
-    with Maps(prefix, a.map) as maps:
+               donor_pid=donor, program=a.program, maps=a.map, guests={str(hp): g for hp, g in maps.items},
+               diag=str(diag), exec_up_s=s.get('exec_up_s'))
+    with maps:
+        if getattr(maps, 'swept', None):
+            rep['swept'] = maps.swept
         host_prog = resolve_program(a.program, maps, prefix, env)
         if a.cwd:
             cwd = maps.host_of(a.cwd)
@@ -373,6 +548,8 @@ def run(a, fl, rep, t_start, capture=None):
             libc.prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER: the tool's orphans come back here to be killed by PID
 
             def confine():
+                if a.umask is not None:
+                    os.umask(a.umask)
                 guard.restrict(outputs)
             t0 = time.monotonic()
             pipe = subprocess.PIPE if capture else None
@@ -528,7 +705,8 @@ def test_main(argv, fl):
     if a.only:
         args += ['-XCTest', ','.join(a.only)]
     args.append(dar(bundle))
-    xargv = ['--map', '%s:/xctest-root' % root, '--timeout', str(a.timeout)] + (['--up', a.up] if a.up else [])
+    # v50: exec names the guest (one per bundle directory), so parallel headless runs of different bundles never collide
+    xargv = ['--map', str(root), '--timeout', str(a.timeout)] + (['--up', a.up] if a.up else [])
     for k, v in env.items():
         xargv += ['--env', '%s=%s' % (k, v)]
     xa = parse(xargv + ['--', str(plat / 'Developer/Library/Xcode/Agents/xctest')] + args)

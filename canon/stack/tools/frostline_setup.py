@@ -1350,6 +1350,48 @@ class Fallback(Exception):
 LAB2_VERIFY = {}
 
 
+def launch_layer_cache(module_path):
+    """canon4.23: (base_layer_cache module, layer cache dir, verdict dir, guest roots) exactly as an installed launch has them
+    (stack/runner/launch.py: FC.protected_dir 'layercache' and 'verdicts'; demoapp-launch/run.py: the guest roots under
+    ARM_RUNTIME_OUTPUT_ROOT = FROSTLINE_STATE), or a string saying why not. Only for an installed kit whose base_layer.py is
+    the one launches load: any other module digest would make a record no launch accepts."""
+    if not os.environ.get('FROSTLINE_HOME'):
+        return 'not an installed kit'
+    launch_module = HERE.parents[1] / 'frostline/runtime/ui-runtime-inputs/base_layer.py'
+    if not launch_module.is_file() or Path(module_path).resolve() != launch_module.resolve():
+        return 'base_layer.py is not the launch module'
+    import re
+    sys.path.insert(0, str(HERE))
+    import frostline_config as FC
+    cfg = FC.resolve(export=False)
+    spec = importlib.util.spec_from_file_location('runtime_base_layer_cache', launch_module.with_name('base_layer_cache.py'))
+    blc = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(blc)
+    out = Path(cfg.state)
+    guest_roots = [out / 'tmp', out / 'demoapp-launch', out / 'arm-dnssd'] + \
+        [p for p in (out.iterdir() if out.is_dir() else []) if re.fullmatch(r'dn-[0-9a-f]{8}', p.name)]
+    return blc, FC.protected_dir(cfg, 'layercache'), FC.protected_dir(cfg, 'verdicts'), guest_roots
+
+
+def start_lab2_check():
+    """canon4.15/4.23: the metadata walk + lab 2's verify in a thread, once; main() joins it at 'Check the sealed runtime'."""
+    if not LAB2_VERIFY.get('run') or LAB2_VERIFY.get('thread'):
+        return
+    chk = LAB2_VERIFY.setdefault('chk', {})
+
+    def _check():
+        t0 = time.monotonic()
+        try:
+            chk['n'] = warm_metadata(LAB2_VERIFY['root'])
+            chk['warm_s'] = round(time.monotonic() - t0, 1)
+            LAB2_VERIFY['run']()   # lab 2's base_layer.verify, unchanged: receipt pin, inventory, stat digest
+        except Exception as e:   # noqa: BLE001 - reported below
+            chk['error'] = repr(e)
+    LAB2_VERIFY['t0'] = time.monotonic()
+    LAB2_VERIFY['thread'] = threading.Thread(target=_check, daemon=True)
+    LAB2_VERIFY['thread'].start()
+
+
 def stream_available(cache, tools_dir, ui):
     sys.path.insert(0, str(HERE))
     import frostline_stream as FS
@@ -1507,18 +1549,48 @@ def run_setup_stream(a, ui):
             box2 = {}
 
             def lab2_verify():
+                t = time.monotonic()
+                # canon4.23: through the launch's own base-layer cache when it can be (installed kit, the launch's
+                # base_layer.py): base_layer_cache.custody_verify runs the unchanged base_layer.verify on its miss and writes
+                # the records the first launch would write after its own verify (verify cache, fast-key seal, custody bound
+                # to receipt, both module digests, full fingerprint and directory identities). The first launch then takes
+                # the custody path instead of walking and verifying the layer again (MEASURED: 18.4 s verify + 2.1 s custody
+                # fingerprint in setup's first launch, main lab fresh setup 11-10). Anything but a fresh miss, and any cache
+                # error, falls back to the plain base_layer.verify below: setup's own check always runs in full.
+                why = None
                 try:
-                    t = time.monotonic()
+                    lc = launch_layer_cache(bl_src)
+                except Exception as e:   # noqa: BLE001 - recorded; the plain verify below decides
+                    lc, why = None, 'unavailable: %r' % (e,)
+                if isinstance(lc, str):
+                    lc, why = None, lc
+                if lc is not None:
+                    blc, cache_dir, verdict_dir, guest_roots = lc
+                    try:
+                        rec, info = blc.custody_verify(m, bl_src, final, digest, cache_dir, verdict_dir, guest_roots)
+                        del rec
+                        box2['cache'] = {k: info.get(k) for k in ('cache', 'custody', 'key', 'fingerprint_s', 'custody_fingerprint_s',
+                                                                  'sealed', 'seconds')}
+                        if info.get('cache') == 'miss':   # base_layer.verify ran in full inside custody_verify
+                            box2['seconds'] = time.monotonic() - t
+                            return
+                        why = 'cache %s: setup verifies in full' % info.get('cache')
+                    except Exception as e:   # noqa: BLE001 - a refused layer is refused again below
+                        why = 'launch cache: %r' % (e,)
+                box2.setdefault('cache', {})['skipped'] = why
+                try:
                     m.verify(final, digest)
                     box2['seconds'] = time.monotonic() - t
                 except Exception as e:   # noqa: BLE001 - reported below
                     box2['error'] = repr(e)
 
-            # lab 2's own check of the sealed layer. With the prewarm, the first launch runs exactly this check on its
-            # cache miss (base_layer_cache.verify -> base_layer.verify) and refuses to start if it fails, so it is not
-            # run twice: MEASURED fresh VM, the two cold metadata walks side by side cost 62.6 s instead of 17.5 s and
-            # pushed the probe past its first-screen deadline. Without the prewarm it runs here, before setup ends.
+            # lab 2's own check of the sealed layer, beside the runtime tools and the derive (canon4.15: before the prewarm;
+            # MEASURED fresh VM, the two cold metadata walks side by side cost 62.6 s instead of 17.5 s). canon4.23: it now
+            # leaves the launch's records behind, so the prewarm launch does not repeat it.
             LAB2_VERIFY.update(run=lab2_verify, box=box2, root=str(final / 'RuntimeRoot'))
+            # canon4.23: start it now, not after the runtime tools stage: it reads only the published layer; the tools stage
+            # writes <layer>.tools beside it (not inside it: the custody identities and fast key stay as recorded)
+            start_lab2_check()
             # canon4.12 (lab 4 L4-0066/0067): the runtime's shared-cache builder and order files, from the DMG before it goes,
             # verified against the pinned manifest and published next to the sealed layer (<layer>.tools, receipt bound to the
             # layer receipt). A failure is recorded and setup still succeeds: launches then run without a cache.
@@ -1661,7 +1733,8 @@ def prewarm(a, ui, layer):
     shots.mkdir(parents=True, exist_ok=True)
     shot = shots / 'setup-first-launch.png'
     with ui.stage('First launch (Settings)') as stg:
-        stg.note('one-time work for this machine: runtime fingerprint and custody, resource view, DNS-SD build')
+        held = ((LAB2_VERIFY.get('box') or {}).get('cache') or {}).get('custody') == 'recorded'   # canon4.23
+        stg.note('one-time work for this machine: %sresource view, DNS-SD build' % ('' if held else 'runtime fingerprint and custody, '))
         t = time.monotonic()
         # canon4.12 (B16, lab 4 L4-0060): `frostline prewarm` launches each app to its first screen and reads canon's run
         # record, so setup knows the base-layer custody and the generation view are in place for the user's first `up`
@@ -1914,25 +1987,14 @@ def main(argv=None):
                                         'disk', 'source', 'pipeline', 'timings', 'already')}
         # canon4.15: lab 2's sealed-layer check (metadata walk + base_layer.verify, read-only) runs beside the derive (also
         # read-only on the layer); its stage reports when both are done
-        chk = {}
-        if LAB2_VERIFY.get('run'):
-            def _check():
-                t0 = time.monotonic()
-                try:
-                    chk['n'] = warm_metadata(LAB2_VERIFY['root'])
-                    chk['warm_s'] = round(time.monotonic() - t0, 1)
-                    LAB2_VERIFY['run']()   # lab 2's base_layer.verify, unchanged: receipt pin, inventory, stat digest
-                except Exception as e:   # noqa: BLE001 - reported below
-                    chk['error'] = repr(e)
-            chk_t0 = time.monotonic()
-            chk_thread = threading.Thread(target=_check, daemon=True)
-            chk_thread.start()
+        start_lab2_check()   # canon4.23: normally already running since the publish (run_setup_stream)
+        chk = LAB2_VERIFY.get('chk', {})
         res['derive'] = derive_with_progress(a, ui) if (not prov.get('already') or a.force or derive_stale()) \
             else {'skipped': 'already derived'}
         if LAB2_VERIFY.get('run'):
             with ui.stage('Check the sealed runtime') as stg:
-                t = chk_t0
-                chk_thread.join()
+                t = LAB2_VERIFY['t0']
+                LAB2_VERIFY['thread'].join()
                 if chk.get('error'):
                     raise SetupError('the sealed-layer check failed: %s' % chk['error'])
                 n = chk.get('n', 0)
@@ -1940,7 +2002,7 @@ def main(argv=None):
                 b = LAB2_VERIFY['box']
                 if b.get('error'):
                     raise SetupError('base_layer.verify refused the sealed layer: %s' % b['error'])
-                res['lab2_verify'] = {'seconds': round(b['seconds'], 1)}
+                res['lab2_verify'] = {'seconds': round(b['seconds'], 1), 'launch_cache': b.get('cache')}   # canon4.23
                 stg.ok('{:,} entries in {}'.format(n, _ht(time.monotonic() - t)))
         # canon4.12 r5: an already set-up runtime is prewarmed again when the kit's core changed since the last prewarm (the
         # shared cache holds the core's own libraries: lab 4 turn 12 measured a cache refusal on the first launch of a new core)

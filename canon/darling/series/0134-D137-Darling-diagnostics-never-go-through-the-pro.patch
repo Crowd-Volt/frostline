@@ -1,0 +1,353 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 17:58:30 +0000
+Subject: [PATCH] D137: Darling diagnostics never go through the pro
+
+What: L3-0281: Darling diagnostics never go through the
+
+Why: Darling diagnostics in app stdout; Network.framework listeners never reached .ready
+
+Evidence: lab 3 v50: CompatProbe network.tcp-loopback/udp-loopback/bonjour FAIL->PASS; freopen repro clean
+Origin: lab 3 v50 (branch lab3/v50-diag-exec-necp, lab 3's 0134-L3-0281)
+Canon3-Id: D137
+Applied: applied with git apply
+---
+ .../emulation/src/common/simple.c             | 111 ++++++++++++++----
+ .../emulation/src/other/mach/lkm.c            |   7 ++
+ .../src/xnu_syscall/mach/impl/mach_traps.c    |   2 +-
+ src/startup/mldr/elfcalls/tpidrro.c           |  25 +++-
+ src/startup/mldr/mldr.c                       |  22 +++-
+ 5 files changed, 133 insertions(+), 34 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+index 34a7a00..7a90a60 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+@@ -400,19 +400,51 @@ static void simple_stamp(char* buffer, size_t cap)
+ }
+ 
+ 
+-/* lab 3 v48 L3-0271 (frostline exec): DARLING_DIAG_FILE in this image's exec environment moves Darling's own
+- * diagnostics (__simple_printf, and __simple_fprintf to fd 1 or 2) off the process's stdout/stderr, so a tool run
+- * headless keeps them byte-clean. "-" drops them; a host path appends them there (opened once, O_APPEND, close-on-exec,
+- * moved to fd >= 900). Unset, as in every app launch: unchanged. The environment is read once from
+- * /proc/self/environ (the exec-time block, so mldr's own unsetenv does not hide it). */
+-enum { SIMPLE_DIAG_UNKNOWN = 0, SIMPLE_DIAG_PASS = 1, SIMPLE_DIAG_DROP = 2, SIMPLE_DIAG_FILE = 3 };
++/* lab 3 v48 L3-0271 + v50 L3-0281: where Darling's own diagnostics go (__simple_printf, __simple_fprintf/vfprintf/vprintf
++ * to fd 1 or 2: every "darling: ..." and "Unimplemented syscall" line). Never through the live fd 1 or 2, which the program
++ * owns (it may freopen or dup2 them onto a file it parses):
++ *  - DARLING_DIAG_FILE unset or empty (every app and daemon launch): a private copy of the stderr this image STARTED with
++ *    (F_DUPFD_CLOEXEC >= 900, close-guarded), when that is a regular file: the run's log file (stderr.log under Frostline).
++ *    Any other initial stderr (a terminal, a pipe, /dev/null): dropped.
++ *  - "/path": appended there (opened once, O_APPEND, close-on-exec, fd >= 900); "-": dropped;
++ *  - "stderr": the opt-in for debugging: written to the live fd 2 (fd 1's lines too).
++ * The environment is read once from /proc/self/environ (the exec-time block, so mldr's own unsetenv does not hide it).
++ * Every write first checks that the private descriptor is still the file it was opened on (st_dev/st_ino); if the program
++ * closed it and the number was reused, diagnostics are dropped from then on rather than written into an unrelated file. */
++enum { SIMPLE_DIAG_UNKNOWN = 0, SIMPLE_DIAG_STDERR = 1, SIMPLE_DIAG_DROP = 2, SIMPLE_DIAG_FILE = 3 };
+ static volatile int simple_diag_state = SIMPLE_DIAG_UNKNOWN;
+ static volatile int simple_diag_fd = -1;
++static unsigned long long simple_diag_dev, simple_diag_ino;
+ static char simple_diag_env[65536];
+ 
++/* Linux struct stat (asm-generic, aarch64): st_dev @0, st_ino @8, st_mode @16 */
++static int simple_diag_stat(int fd, unsigned long long* dev, unsigned long long* ino, unsigned int* mode)
++{
++	unsigned long long st[16];
++	if (LINUX_SYSCALL6(__NR_fstat, fd, (long) st, 0, 0, 0, 0) < 0)
++		return -1;
++	*dev = st[0];
++	*ino = st[1];
++	*mode = (unsigned int) st[2];
++	return 0;
++}
++
++static int simple_diag_private(int raw)
++{
++	int fd = (int) LINUX_SYSCALL3(__NR_fcntl, raw, 1030 /* F_DUPFD_CLOEXEC */, 900);
++	unsigned int mode;
++	if (fd < 0 || simple_diag_stat(fd, &simple_diag_dev, &simple_diag_ino, &mode) < 0)
++	{
++		if (fd >= 0)
++			LINUX_SYSCALL1(__NR_close, fd);
++		return -1;
++	}
++	return fd;
++}
++
+ static void simple_diag_init(void)
+ {
+-	int state = SIMPLE_DIAG_PASS, fd = -1;
++	int state = SIMPLE_DIAG_UNKNOWN, fd = -1;
+ 	int efd = (int) LINUX_SYSCALL(__NR_openat, -100, "/proc/self/environ", 0x80000 /* O_RDONLY|O_CLOEXEC */, 0);
+ 	if (efd >= 0)
+ 	{
+@@ -438,31 +470,47 @@ static void simple_diag_init(void)
+ 				const char* value = entry + sizeof(key) - 1;
+ 				if (value[0] == '-' && value[1] == '\0')
+ 					state = SIMPLE_DIAG_DROP;
++				else if (simple_prefix(value, "stderr") && value[6] == 0)
++					state = SIMPLE_DIAG_STDERR;
+ 				else if (value[0] == '/')
+ 				{
+ 					/* O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC, 0600 */
+ 					int raw = (int) LINUX_SYSCALL(__NR_openat, -100, value, 0x80441, 0600);
+ 					if (raw >= 0)
+ 					{
+-						fd = (int) LINUX_SYSCALL3(__NR_fcntl, raw, 1030 /* F_DUPFD_CLOEXEC */, 900);
+-						if (fd >= 0)
+-							LINUX_SYSCALL1(__NR_close, raw);
+-						else
+-							fd = raw;
+-						state = SIMPLE_DIAG_FILE;
++						fd = simple_diag_private(raw);
++						LINUX_SYSCALL1(__NR_close, raw);
+ 					}
+-					else
+-						state = SIMPLE_DIAG_DROP;   /* never back onto the tool's own stdout/stderr */
++					state = fd >= 0 ? SIMPLE_DIAG_FILE : SIMPLE_DIAG_DROP;   /* never back onto fd 1/2 */
+ 				}
+ 				break;
+ 			}
+ 			pos += elen + 1;
+ 		}
+ 	}
++	if (state == SIMPLE_DIAG_UNKNOWN)
++	{
++		/* L3-0281 default: the log file this image's stderr started on */
++		unsigned long long dev, ino;
++		unsigned int mode;
++		if (simple_diag_stat(2, &dev, &ino, &mode) == 0 && (mode & 0170000) == 0100000 /* S_IFREG */)
++			fd = simple_diag_private(2);
++		state = fd >= 0 ? SIMPLE_DIAG_FILE : SIMPLE_DIAG_DROP;
++	}
+ 	simple_diag_fd = fd;
+ 	__atomic_store_n(&simple_diag_state, state, __ATOMIC_RELEASE);
+ }
+ 
++/* L3-0281: settle the destination now (mach_driver_init: before any of the program's own code runs, so a later freopen of
++ * stderr cannot become the destination); returns the private descriptor to close-guard, or -1 */
++__attribute__ ((visibility ("hidden")))
++int __simple_diag_setup(void)
++{
++	if (__atomic_load_n(&simple_diag_state, __ATOMIC_ACQUIRE) == SIMPLE_DIAG_UNKNOWN)
++		simple_diag_init();
++	return simple_diag_state == SIMPLE_DIAG_FILE ? simple_diag_fd : -1;
++}
++
+ /* the fd a diagnostic aimed at fd goes to; -1 = drop */
+ static int simple_diag_out(int fd)
+ {
+@@ -474,11 +522,26 @@ static int simple_diag_out(int fd)
+ 		simple_diag_init();
+ 		state = simple_diag_state;
+ 	}
+-	if (state == SIMPLE_DIAG_PASS)
+-		return fd;
++	if (state == SIMPLE_DIAG_STDERR)
++		return 2;
+ 	if (state == SIMPLE_DIAG_DROP)
+ 		return -1;
+-	return simple_diag_fd;
++	unsigned long long dev, ino;
++	unsigned int mode;
++	int out = simple_diag_fd;
++	if (simple_diag_stat(out, &dev, &ino, &mode) < 0 || dev != simple_diag_dev || ino != simple_diag_ino)
++	{
++		__atomic_store_n(&simple_diag_state, SIMPLE_DIAG_DROP, __ATOMIC_RELEASE);
++		return -1;
++	}
++	return out;
++}
++
++static void simple_diag_write(int fd, const char* buffer)
++{
++	int out = simple_diag_out(fd);
++	if (out >= 0)
++		LINUX_SYSCALL3(__NR_write, out, buffer, __simple_strlen(buffer));
+ }
+ 
+ __attribute__ ((visibility ("default")))
+@@ -694,9 +757,7 @@ void __simple_printf(const char* format, ...)
+ 	va_end(vl);
+ 	simple_stamp(buffer, sizeof(buffer));
+ 
+-	int out = simple_diag_out(1);   /* L3-0271 */
+-	if (out >= 0)
+-		LINUX_SYSCALL3(__NR_write, out, buffer, __simple_strlen(buffer));
++	simple_diag_write(1, buffer);   /* L3-0271, L3-0281 */
+ }
+ 
+ __attribute__ ((visibility ("default")))
+@@ -719,9 +780,7 @@ void __simple_fprintf(int fd, const char* format, ...)
+ 	va_end(vl);
+ 	simple_stamp(buffer, sizeof(buffer));
+ 
+-	int out = simple_diag_out(fd);   /* L3-0271 */
+-	if (out >= 0)
+-		LINUX_SYSCALL3(__NR_write, out, buffer, __simple_strlen(buffer));
++	simple_diag_write(fd, buffer);   /* L3-0271, L3-0281 */
+ }
+ 
+ __attribute__ ((visibility ("default")))
+@@ -730,7 +789,7 @@ void __simple_vprintf(const char* format, va_list args)
+ 	char buffer[512];
+ 	__simple_vsnprintf(buffer, sizeof(buffer), format, args);
+ 	simple_stamp(buffer, sizeof(buffer));
+-	LINUX_SYSCALL3(__NR_write, 1, buffer, __simple_strlen(buffer));
++	simple_diag_write(1, buffer);   /* L3-0281 */
+ }
+ 
+ __attribute__ ((visibility ("default")))
+@@ -747,7 +806,7 @@ void __simple_vfprintf(int fd, const char* format, va_list args)
+ 	char buffer[512];
+ 	__simple_vsnprintf(buffer, sizeof(buffer), format, args);
+ 	simple_stamp(buffer, sizeof(buffer));
+-	LINUX_SYSCALL3(__NR_write, fd, buffer, __simple_strlen(buffer));
++	simple_diag_write(fd, buffer);   /* L3-0281 */
+ }
+ 
+ __attribute__ ((visibility ("default")))
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+index b5f0f8a..c016eb2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+@@ -127,6 +127,7 @@ static void host_profile_from_applep(const char** applep)
+ }
+ 
+ void __lab3_0255_init(void);
++int __simple_diag_setup(void);   /* lab 3 v50 L3-0281: simple.c */
+ void __lab3_0255_postfork(void);
+ 
+ void mach_driver_init(const char** applep)
+@@ -144,6 +145,7 @@ void mach_driver_init(const char** applep)
+ 			}
+ 		}
+ 		host_profile_from_applep(applep);
++		(void) __simple_diag_setup();   /* lab 3 v50 L3-0281: dyld's own copy settles before the program runs */
+ 	}
+ #else
+ 	// arm-hello: take the table from applep, as the dyld variant above does, and never
+@@ -163,6 +165,11 @@ void mach_driver_init(const char** applep)
+ 		// libpthread records, installs the handler
+ 		tpidrro_emulation_from_applep(applep);
+ 		__lab3_0255_init();   /* lab 3 0255: rseq getcpu, FROSTLINE_RPC_ELIDE */
++		/* lab 3 v50 L3-0281: Darling's diagnostics go to a private copy of the stderr this image started with; settle
++		 * it before the program's code runs and keep the program from closing it (a reused number is caught per write) */
++		int diag_fd = __simple_diag_setup();
++		if (diag_fd >= 0)
++			guard_table_add(diag_fd, guard_flag_prevent_close, NULL);
+ 	}
+ 	else if (_elfcalls == NULL)
+ 	{
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 952701b..6e38b97 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -22,7 +22,7 @@
+ extern struct elf_calls* _elfcalls;
+ #endif
+ 
+-#define UNIMPLEMENTED_TRAP() { char msg[] = "Called unimplemented Mach trap: "; write(2, msg, sizeof(msg)-1); write(2, __FUNCTION__, sizeof(__FUNCTION__)-1); write(2, "\n", 1); }
++#define UNIMPLEMENTED_TRAP() { __simple_fprintf(2, "Called unimplemented Mach trap: %s\n", __FUNCTION__); }   /* lab 3 v50 L3-0281 */
+ 
+ #include <stdbool.h>
+ #include <stdint.h>
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index a5fc843..c26dee9 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -689,6 +689,21 @@ static int being_reprotected(const struct procmap_query* q, const struct tpidrro
+ }
+ 
+ extern int mldr_diag_fd;   /* lab 3 v48 L3-0271: mldr.c */
++extern unsigned long long mldr_diag_dev, mldr_diag_ino;   /* lab 3 v50 L3-0281: mldr.c */
++
++/* L3-0281: the descriptor for a note printed while the program runs, or -1 when it is no longer the file it was */
++static int mldr_diag_live_fd(void)
++{
++	struct stat st;
++	int fd = mldr_diag_fd;
++	if (fd < 0)
++		return -1;
++	if (fd == 2)
++		return 2;
++	if (fstat(fd, &st) != 0 || (unsigned long long) st.st_dev != mldr_diag_dev || (unsigned long long) st.st_ino != mldr_diag_ino)
++		return -1;
++	return fd;
++}
+ 
+ static int reprotect_noted;
+ static void note_reprotect(int waits, int ok)
+@@ -699,16 +714,18 @@ static void note_reprotect(int waits, int ok)
+ 		return;
+ 	n = snprintf(msg, sizeof(msg), "darling: tpidrro-emulation bound page was being re-protected: waited %d x 100us, %s\n",
+ 		waits, ok ? "r-x again: accepted" : "still not r-x: declined");
+-	if (n > 0)
+-		(void)!write(mldr_diag_fd, msg, (size_t)n);
++	int out = mldr_diag_live_fd();   /* L3-0281 */
++	if (n > 0 && out >= 0)
++		(void)!write(out, msg, (size_t)n);
+ }
+ 
+ static int split_noted;
+ static void note_split(void)
+ {
+ 	static const char msg[] = "darling: tpidrro-emulation bound mapping split by a protection change (same file, offset, r-x): accepted\n";
+-	if (!__atomic_exchange_n(&split_noted, 1, __ATOMIC_RELAXED))
+-		(void) !write(mldr_diag_fd, msg, sizeof(msg) - 1);
++	int out = mldr_diag_live_fd();   /* L3-0281 */
++	if (!__atomic_exchange_n(&split_noted, 1, __ATOMIC_RELAXED) && out >= 0)
++		(void) !write(out, msg, sizeof(msg) - 1);
+ }
+ 
+ // L4-0065: a cached site's mapping is the same when the kernel reports, at pc, a private
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index faddfc8..0f24306 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -126,6 +126,7 @@ static int kernel_major = -1;
+ static int kernel_minor = -1;
+ 
+ int mldr_diag_fd = 2;   /* lab 3 v48 L3-0271 */
++unsigned long long mldr_diag_dev, mldr_diag_ino;   /* lab 3 v50 L3-0281 */
+ 
+ int main(int argc, char** argv, char** envp)
+ {
+@@ -136,11 +137,14 @@ int main(int argc, char** argv, char** envp)
+ 	size_t orig_argv0_len = 0;
+ 	const char* orig_argv1 = NULL;
+ 
+-	/* lab 3 v48 L3-0271 (frostline exec): DARLING_DIAG_FILE moves mldr's own diagnostics off the tool's stderr, as
+-	 * libsystem_kernel does for Darling's: "-" drops them, a path appends them there. Unset (every app launch): unchanged. */
++	/* lab 3 v48 L3-0271 + v50 L3-0281: mldr's own diagnostics follow libsystem_kernel's rule. DARLING_DIAG_FILE "-" drops
++	 * them, a path appends them there (stdio stderr is pointed there before the image loads); "stderr" (debug opt-in)
++	 * leaves fd 2. Unset (every app launch): the lines mldr prints before the image runs stay on the stderr the process
++	 * started with, and the late tpidrro notes (elfcalls/tpidrro.c, printed while the program runs) go to a private copy
++	 * of it when it is a regular file, never to the program's live fd 2. */
+ 	{
+ 		const char* diag = getenv("DARLING_DIAG_FILE");
+-		if (diag && diag[0]) {
++		if (diag && diag[0] && strcmp(diag, "stderr") != 0) {
+ 			FILE* f = (diag[0] == '-' && !diag[1]) ? fopen("/dev/null", "we") : fopen(diag, "ae");
+ 			if (!f)
+ 				f = fopen("/dev/null", "we");
+@@ -149,6 +153,18 @@ int main(int argc, char** argv, char** envp)
+ 				stderr = f;
+ 				mldr_diag_fd = fileno(f);
+ 			}
++		} else if (!diag || !diag[0]) {
++			struct stat st;
++			mldr_diag_fd = -1;
++			if (fstat(2, &st) == 0 && S_ISREG(st.st_mode))
++				mldr_diag_fd = fcntl(2, F_DUPFD_CLOEXEC, 900);
++		}
++		if (mldr_diag_fd >= 0) {
++			struct stat st;
++			if (fstat(mldr_diag_fd, &st) == 0) {
++				mldr_diag_dev = (unsigned long long) st.st_dev;
++				mldr_diag_ino = (unsigned long long) st.st_ino;
++			}
+ 		}
+ 	}
+ 

@@ -239,7 +239,7 @@ frostline status --json                           # "app": {display, source, dir
 | 8 decisions | refused with "run frostline down, then up" when the new build needs what the session did not start with (a File Provider extension: services; a WebKit, SafariServices or AuthenticationServices link). A need that went away is allowed. | `frostline.py _relaunch_stage` |
 | 9 kill | the runner kills the exact PID from `client-pid.txt` when its parent is this generation's stage-two image, whatever the executable is called. M: renamed `CFBundleExecutable`, old app gone at 0.08 s (no 20 s fallback). | `run.py relaunch_kill_app` |
 | ask 2 | `--until first-ui` returns at the first UI frame (a first-UI-only poll every 50 ms; `poll()` could spend 1 s on ui-ready's next frame). `frostline wait-stable` for the rest. | `ReadyWatch.poll_first` |
-| ask 3 | **`--app-only` not built.** DisplayHost's app child loop (`launcher.c`, `linux_child.c`) and the FrontBoard host would have to accept a second client process in one generation, and an installed kit cannot compile edited runtime sources (lab route compile + prebuilt store add). I: app spawn is at 1.6-1.9 s of today's 2.1-3.3 s first UI, so app-only would land near 0.5-1.4 s. | design only |
+| ask 3 | **`--app-only`: built in L4-0141, see §4e.** | §4e |
 
 **Timings (M, medians of 5, save = the build's file rename, first UI from the relaunch's own clock):**
 
@@ -252,6 +252,66 @@ frostline status --json                           # "app": {display, source, dir
 - The changed screen was checked for hello: the new string was in the ui-tree after every relaunch and every `up` (20 of 20).
 - Inside a relaunch (SpaceQuest exe): request taken 0.08-0.14 s, frames archived 0.23-0.34, DisplayHost 0.73-0.85, app spawn 1.63-1.90, first UI 2.5-3.8. The executable edit costs about 0.7 s more than the resource edit at the app's own start (I: the new 9 MB debug dylib is mapped and bound fresh).
 - Build time is not included (the build stream's 0.58 s hello / 1.63 s SpaceQuest); lab 4 made the "build" by rewriting one file the way a linker does (temp file + rename).
+
+### 4e. As built: `relaunch --app-only` (lab 4 L4-0141, turn 42)
+
+```
+frostline up --dev --app BUILD/MyApp.app                                  # once (the device host)
+frostline relaunch --app BUILD/MyApp.app --app-only --until first-ui --json   # every edit
+frostline relaunch --app-only --until first-ui                            # the same build again (a clean app start)
+```
+
+The generation stays: darlingserver, the device host and its jobs, DisplayHost, the FrontBoard host, the genuine CA server and
+the generation's own jobs. Only the app process is replaced: a new scene client for the same bundle id. The app data container
+is kept, as when an app is relaunched on a device.
+
+| piece | as built | where |
+|---|---|---|
+| request | The CLI restages into the live slot (§4d step 1) and writes `RUN/frostline-relaunch-<gen>-ao<n>.req` with `app_only`. The runner verifies the receipt and every byte (`relaunch_app_verify`), writes `frames/app-only.req`, then kills the app by its exact PID. The generation does not end. | `frostline.py _relaunch_app_only`, `run.py app_only_start` |
+| child loop | A device generation's DisplayHost waits on its app child in a loop. When the child exits and `frames/app-only.req` can be renamed to `.taken`, it replaces the child (the same argv and environment) instead of ending the generation. An exit without a request ends the generation as before, so a crash still reaches the runner. `frames/app-only.ready` marks a capable DisplayHost; `frames/app-only.done` names each replacement. | `launcher.c app_child_wait_loop` |
+| scene teardown and recreate | The old child's audit, leases and admissions are retired. Every owner drops the old child's connection and reservation and accepts the next child after the same audit and lease checks: the FrontBoard bridge (old host scene invalidated), the UIS listener, HID delivery and observer, the keyboard service (registry rebinds), and the IOHID transport (a new service port; the touch injector keeps its transport). The resource generation moves on, so the new scene has a new identifier and no old lease can match. | `display.c linux_display_child_replaced`, the owners' `reopen` |
+| layer tree | The genuine CA output drops the old scene's roots, lanes, damage baseline and its generation and child binding; the server, display, owned context and buffer stay. The screen keeps the old frame until the new scene's first frame is composed (only the changed area is copied). Clearing it left the screen blank: MEASURED "Damage empty; framebuffer untouched". | `genuine_ca_output.m resetForNextChild` |
+| evidence and channels | The old child's `uis-initialization-*` rows, audit file, observer text channel and `frostline-ui-ready` move to `frames/app-only.<n>/`. The evidence bound counts the new child's rows (indexes stay unique: an early version reset the index and died on EEXIST under a late write, MEASURED). The CLI resets its text and context counters; the input-plan channel (DisplayHost's injector) continues. | `display.c app_only_archive` |
+| refusals | With the reason, `needs`, and the next command (a full relaunch): no device host; a DisplayHost without app-only; another bundle id; any change in the Info.plist set (the app's or an appex's: scene setup and registration); changed entitlements (`__TEXT,__entitlements`, signature slots 5 and 7); `--clear-state`, `--reset`, `--state-from`; DisplayHost past 3/4 of its fd limit. New services, WebKit or view-service needs are refused as for every `relaunch --app`. A runner refusal (the build is not in the slot this generation runs) becomes a full relaunch, and the CLI says so. | `_app_only_refusal`, `app_only_start` |
+| first UI | The new scene's first committed level-0 frame (a new context row) with a nonblank screen. | `ReadyWatch.poll_first` |
+| restage | `stage_live` keeps its own identity-keyed hash cache beside the slot (path → dev, inode, size, mtime_ns, ctime_ns, sha256). Loading the whole content-verdict store cost 0.35 s per relaunch (MEASURED: 32 marshal files, 6.8 MB); now 0.003-0.016 s. The runner still checks every byte. | `frostline.py _LiveIds` |
+
+**Timings (M, lab 4, 8 CPUs, canon4.21.1 + L4-0140 + L4-0141, medians of 5; save = the build file's rename; first UI and return
+from the relaunch's own clock):**
+
+| app, edit | `--app-only` first UI | `--app-only` save → return | full `relaunch --app` first UI (same build, same turn) |
+|---|---|---|---|
+| SPMHello (SwiftUI, built on Linux), visible string | **0.71 s** (new label in the ui-tree 5/5) | 0.86 s | 2.54 s |
+| SPMHello, executable relink (LC_UUID) | **0.60 s** | 0.75 s | |
+| SpaceQuest (Xcode Debug), main executable relink | **1.06 s** | 1.20 s | |
+| SpaceQuest, `Spacequest.debug.dylib` relink | **1.09 s** | 1.23 s | 2.76 s |
+
+**Re-measured on canon4.22.1 (M, `~/c4221` = the sealed kit `434d5932` + L4-0141, after its shared cache was admitted; medians of 5):**
+
+| app, edit | `--app-only` first UI / return | full `relaunch --app` first UI |
+|---|---|---|
+| SPMHello, visible string | **0.67 s** / 0.83 s | 2.70 s |
+| SPMHello, executable relink | **0.60 s** / 0.76 s | |
+| SpaceQuest, main executable relink | **1.99 s** / 2.16 s (1.63-2.12) | |
+| SpaceQuest, `Spacequest.debug.dylib` | **1.43 s** / 1.60 s | 2.72 s |
+| 50 cycles, hello | 50/50, median 0.60 s, p90 0.83, max 1.01; ui-tree and tap-label after | |
+
+- SpaceQuest's main-executable edit misses 1.5 s on canon4.22.1. The time is the app's own start after the spawn (about 1.8 s; a 0.46 s wait before its audio HAL open in the sampled cycle, against 0.19 s in a dylib cycle). It is not the replacement (spawn at 0.08-0.18 s) (I: app-side variance).
+- Measured before the shared cache was admitted (a fresh install's background build, 603 s), every launch ran uncached: hello app-only 1.24-1.37 s, full 2.87 s. Measure the edit loop only after `setup`'s cache build has finished.
+
+Inside an app-only relaunch (hello): restage 0.002-0.016 s, request taken 0.04-0.10 s, app exit +0.01-0.03 s, replacement
+spawned 0.01-0.06 s after the exit (DisplayHost's replace step 10-56 ms), first UI 0.45-0.6 s after the spawn.
+
+**50 consecutive cycles (M, hello, a new string each time):** 50/50, first UI median 0.62 s, p90 0.68 s, max 0.71 s. After them,
+`ui-tree` showed the 50th string and `tap-label` on it ran (injector `done`). Sampled every 10 cycles:
+- sockets of the session's processes: 120 → 118 (flat);
+- device tree after 50 cycles: 13 processes, one app process;
+- DisplayHost RSS 297 → 311 MB (+14 MB, flattening after cycle 20), threads 50 → 68-72 (flat after cycle 10);
+- DisplayHost fds 182 → 357 (about +3.5 pipes per cycle; limit 4096, so the CLI hands over to a full relaunch at 3/4, about
+  800 cycles);
+- darlingserver RSS 51 → 114 MB (about +1.2 MB per replaced app, linear; its fds are flat at about 200). A full relaunch on the
+  device host keeps darlingserver too, so this is not specific to app-only (I); canon4.6 measured ~45 MB per killed app on a kept
+  darlingserver before. Not bounded here: an edit loop of 500 app-only edits would add about 0.6 GB.
 
 ## 5. Safe optional hints
 

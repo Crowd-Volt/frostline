@@ -13,7 +13,8 @@
 #include <dlfcn.h>
 #include <sys/attr.h>
 #include <unistd.h>
-#import <objc/runtime.h>   // lab 2 C26 (diagnostic --ls-probe)
+#import <objc/runtime.h>
+#import <objc/message.h>   // lab 2 C26 (diagnostic --ls-probe)
 
 @interface LSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
@@ -307,6 +308,67 @@ static NSDictionary *ls_plugin_dicts(NSString *path, NSString *bid) {
 	}
 	return out;
 }
+// lab 2 C83: the app's entitlements, as the simulator's installer registers them with LaunchServices ("Entitlements" in the
+// registration dictionary; LSApplicationProxy/LSApplicationRecord -entitlementValueForKey:ofClass: read them back). A simulator
+// build carries them in its executable's __TEXT,__entitlements section (Xcode's simulated entitlements; the ad-hoc signature
+// carries none), else in the code signature's entitlements blob. Without them every LaunchServices entitlement query answered nil:
+// UserNotifications' source description found no aps-environment, so remote notification registration failed with "no valid
+// aps-environment entitlement string found for application" where the Mac simulator returns a token (MEASURED lab 2 t34, CompatProbe).
+#include <mach-o/loader.h>
+#include <mach-o/fat.h>
+#include <libkern/OSByteOrder.h>
+static NSDictionary *ls_plist(const void *p, size_t n) {
+	if (!p || !n) return nil;
+	id o = [NSPropertyListSerialization propertyListWithData:[NSData dataWithBytes:p length:n] options:0 format:NULL error:NULL];
+	return [o isKindOfClass:[NSDictionary class]] ? o : nil;
+}
+static NSDictionary *ls_app_entitlements(NSString *exe, const char **from) {
+	NSData *file = [NSData dataWithContentsOfFile:exe options:NSDataReadingMappedIfSafe error:NULL];
+	const uint8_t *b = file.bytes; size_t len = file.length, off = 0;
+	*from = "none";
+	if (len < sizeof(struct mach_header_64)) return nil;
+	if (OSSwapBigToHostInt32(*(const uint32_t *)b) == FAT_MAGIC) {   // a fat file: the arm64 slice
+		uint32_t n = OSSwapBigToHostInt32(((const struct fat_header *)b)->nfat_arch); off = (size_t)-1;
+		for (uint32_t i = 0; i < n && sizeof(struct fat_header) + (i + 1) * sizeof(struct fat_arch) <= len; i++) {
+			const struct fat_arch *a = (const struct fat_arch *)(b + sizeof(struct fat_header)) + i;
+			if ((cpu_type_t)OSSwapBigToHostInt32(a->cputype) == CPU_TYPE_ARM64) { off = OSSwapBigToHostInt32(a->offset); break; }
+		}
+		if (off == (size_t)-1 || off + sizeof(struct mach_header_64) > len) return nil;
+	}
+	const struct mach_header_64 *mh = (const struct mach_header_64 *)(b + off);
+	if (mh->magic != MH_MAGIC_64) return nil;
+	const uint8_t *lc = (const uint8_t *)(mh + 1), *end = lc + mh->sizeofcmds;
+	if ((size_t)(end - b) > len) return nil;
+	NSDictionary *sig = nil;
+	for (uint32_t i = 0; i < mh->ncmds && lc + sizeof(struct load_command) <= end; i++) {
+		const struct load_command *c = (const struct load_command *)lc;
+		if (c->cmd == LC_SEGMENT_64 && !strncmp(((const struct segment_command_64 *)c)->segname, "__TEXT", 16)) {
+			const struct segment_command_64 *sg = (const struct segment_command_64 *)c;
+			const struct section_64 *se = (const struct section_64 *)(sg + 1);
+			for (uint32_t k = 0; k < sg->nsects; k++)
+				if (!strncmp(se[k].sectname, "__entitlements", 16) && off + se[k].offset + se[k].size <= len) {
+					NSDictionary *d = ls_plist(b + off + se[k].offset, se[k].size);
+					if (d) { *from = "section"; return d; }
+				}
+		} else if (c->cmd == LC_CODE_SIGNATURE) {
+			const struct linkedit_data_command *cs = (const struct linkedit_data_command *)c;
+			size_t sb = off + cs->dataoff;
+			if (sb + 12 <= len && OSSwapBigToHostInt32(*(const uint32_t *)(b + sb)) == 0xfade0cc0) {   // CSMAGIC_EMBEDDED_SIGNATURE
+				uint32_t count = OSSwapBigToHostInt32(*(const uint32_t *)(b + sb + 8));
+				for (uint32_t k = 0; k < count && sb + 12 + (k + 1) * 8 <= len; k++) {
+					uint32_t type = OSSwapBigToHostInt32(*(const uint32_t *)(b + sb + 12 + k * 8)), bo = OSSwapBigToHostInt32(*(const uint32_t *)(b + sb + 16 + k * 8));
+					if (type != 5 || sb + bo + 8 > len) continue;   // CSSLOT_ENTITLEMENTS
+					uint32_t magic = OSSwapBigToHostInt32(*(const uint32_t *)(b + sb + bo)), bl = OSSwapBigToHostInt32(*(const uint32_t *)(b + sb + bo + 4));
+					if (magic == 0xfade7171 && bl >= 8 && sb + bo + bl <= len) sig = ls_plist(b + sb + bo + 8, bl - 8);   // CSMAGIC_EMBEDDED_ENTITLEMENTS
+				}
+			}
+		}
+		lc += c->cmdsize;
+	}
+	if (sig) *from = "signature";
+	return sig;
+}
+
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		// lab 2 C57 DIAG (--diag-stall, launch token logs.lsstall): stall before any LaunchServices call, as the pre-C54 lsd boot
@@ -359,6 +421,10 @@ int main(int argc, char **argv) {
 				d[@"ApplicationType"] = @"User"; d[@"CFBundleIdentifier"] = bid; d[@"Path"] = path;
 				d[@"IsContainerized"] = @NO; d[@"SignerIdentity"] = @"Apple Development"; d[@"CodeInfoIdentifier"] = bid;
 				NSDictionary *plugins = ls_plugin_dicts(path, bid); if (plugins.count) d[@"_LSBundlePlugins"] = plugins;   // lab 2 C53
+				{ const char *from = "none"; NSString *exe = info[@"CFBundleExecutable"];   // lab 2 C83
+				  NSDictionary *ents = exe ? ls_app_entitlements([path stringByAppendingPathComponent:exe], &from) : nil;
+				  if (ents) d[@"Entitlements"] = ents;
+				  fprintf(stderr, "frostline-lsregister entitlements bundle=%s from=%s keys=%lu\n", bid.UTF8String, from, (unsigned long)ents.count); }
 				ok = [ws registerApplicationDictionary:d];
 				fprintf(stderr, "frostline-lsregister registerApplicationDictionary bundle=%s ok=%d ms=%.0f at=%.0f\n", bid.UTF8String, ok, -[t0 timeIntervalSinceNow] * 1000, -[h0 timeIntervalSinceNow] * 1000);
 			}
@@ -369,6 +435,9 @@ int main(int argc, char **argv) {
 			  for (id x in exts) [ids appendFormat:@"%@(%@) ", [x valueForKey:@"bundleIdentifier"], [[x valueForKey:@"extensionPointRecord"] valueForKey:@"identifier"]];
 			  fprintf(stderr, "frostline-lsregister extensions app=%s n=%lu %s%s\n", bid.UTF8String, (unsigned long)exts.count, ids.UTF8String, re ? re.description.UTF8String : ""); }
 			LSApplicationProxy *px = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:bid];
+			{ SEL ev = NSSelectorFromString(@"entitlementValueForKey:ofClass:");   // lab 2 C83: what LaunchServices answers back
+			  id aps = [px respondsToSelector:ev] ? ((id (*)(id, SEL, id, Class))objc_msgSend)(px, ev, @"aps-environment", [NSString class]) : nil;
+			  fprintf(stderr, "frostline-lsregister entitlement-readback bundle=%s aps-environment=%s\n", bid.UTF8String, [aps description].UTF8String ?: "(none)"); }
 			fprintf(stderr, "frostline-lsregister record bundle=%s path=%s type=%s plugins=%lu\n", bid.UTF8String, record_path(bid).UTF8String,
 			        [[px applicationType] UTF8String] ?: "(null)", (unsigned long)[[px plugInKitPlugins] count]);
 			if (!ok) failed++;

@@ -297,6 +297,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
 - (int)load;
 - (int)configure:(id)connection child:(audit_token_t)child;
 - (void)close;
+- (int)reopen;   /* lab 4 L4-0141 */
 - (CVFrontBoardHostScene *)openURLTarget;   /* lab 2 C18 */
 @end
 @implementation CVProviderBridge
@@ -663,6 +664,16 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     @synchronized(self){if(closed)return;closed=YES;loaded=NO;target=scene;scene=nil;lease=nil;genuineOwner=nil;}
     [target invalidate];
 }
+/* lab 4 L4-0141 (app-only): the old child's scene is invalidated and its lease dropped; the next child's configure runs the full
+ * resource and audit checks again against the provider's next resource generation (a new scene identifier). A bridge that was
+ * closed (a refusal) stays closed: the generation ends instead. */
+- (int)reopen {
+    CVFrontBoardHostScene *target;
+    @synchronized(self){if(closed || !loaded)return ECANCELED;target=scene;scene=nil;lease=nil;claimed=NO;events=0;}
+    [target invalidate];
+    [self record:@{@"event":@"host-lease-reopened",@"previous_scene":@(target!=nil)}];
+    return 0;
+}
 @end
 
 int cv_provider_bridge_create(const struct cv_provider_bridge_inputs *in,void **out) {
@@ -744,6 +755,10 @@ int cv_provider_bridge_copy_hid_binding(void *opaque,const audit_token_t *child,
             *out=(__bridge_retained void *)binding;return 0;
         } @catch(NSException *exception){(void)exception;return EPROTO;}
     }
+}
+int cv_provider_bridge_reopen(void *opaque) {   /* lab 4 L4-0141 */
+    if(!opaque)return EINVAL;
+    @autoreleasepool {@try{return [(__bridge CVProviderBridge *)opaque reopen];}@catch(NSException *exception){(void)exception;return EPROTO;}}
 }
 void cv_provider_bridge_close(void *opaque) {
     if(opaque){@autoreleasepool { [(__bridge CVProviderBridge *)opaque close]; }}
