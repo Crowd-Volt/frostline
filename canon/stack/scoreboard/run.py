@@ -60,6 +60,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
 import label_coverage   # lab 4 L4-0105
 import diskaware   # lab 4 L4-0128: cold-launch gate, flow-first order, IO sampler
 import drawn   # lab 4 L4-0138 (TRIAGE #35): a pass needs drawn content
+import buildvariant   # lab 4 L4-0139: xcode vs linux-built bundles of one app
 
 R = Path('/run/ios-linux-lab-1000')
 ENV = dict(os.environ, OS_ACTIVITY_MODE='disable')
@@ -834,6 +835,12 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     row = {'app': app['name'], 'device': dev, 'attempt': k, 't0': round(t0, 1)}
     if cold:
         row['cold_gate'] = cold
+    if app.get('twin_of'):   # L4-0139: a Linux-built twin; never launched without its own bundle
+        row.update(build='linux', twin_of=app['twin_of'])
+        if not app.get('app'):
+            row.update(launch='launch-failed', launch_error='linux bundle: %s' % app.get('app_missing'), usable=False, core='not-run',
+                       usable_detail={'why': 'linux bundle: %s' % app.get('app_missing')})
+            return row
     args = ['up', '--name', 'sb-%s-%s-%s-%d' % (label, re.sub(r'[^0-9A-Za-z.-]', '', app['name'])[:20], dev, t0 * 1000 % 1e9),
             '--minutes', launch['minutes'], '--timeout', int(launch['timeout_s']), '--ui-timeout', int(launch['timeout_s'])]
     if not CLI['single']:
@@ -1089,6 +1096,7 @@ def summarise(rows_final, registry):
                                'interactive': sum(r['label_coverage']['interactive'] for r in got if r.get('label_coverage')),
                                'labelled': sum(r['label_coverage']['labelled'] for r in got if r.get('label_coverage'))},
             'unexplained_faults': sorted(r['app'] for r in got if r.get('faults_attribution') == 'unexplained'),
+            'builds': buildvariant.compare(fin, registry),   # L4-0139: None unless a run had --build-variant ...linux
             'top_reasons': sorted(([k, v] for k, v in reasons.items()), key=lambda x: -len(x[1]))}
 
 
@@ -1117,7 +1125,9 @@ def flake_line(summary):
 
 def write_reports(out_dir, ts, meta, rows, final, registry, summary):
     base = out_dir.parent
-    doc = dict(meta, summary=summary, final=[final[a['name']] for a in registry if a['name'] in final], attempts=rows)
+    names = [n for a in registry for n in (a['name'], a['name'] + buildvariant.SUFFIX)]   # L4-0139: each twin after its app
+    doc = dict(meta, summary=summary, final=[final[n] for n in names if n in final], attempts=rows)
+    builds = summary.get('builds')
     (base / ('%s.json' % ts)).write_text(json.dumps(doc, indent=1))
     reg = {a['name']: a for a in registry}
     md = ['# Scoreboard %s' % ts, '',
@@ -1142,8 +1152,9 @@ def write_reports(out_dir, ts, meta, rows, final, registry, summary):
                    io.get('disk'), io.get('iops_mean'), io.get('iops_p95'), io.get('psi_some10_mean'), io.get('psi_full60_max'), io.get('saturated_s'),
                    sc.get('order'), sc.get('cold_max') or 'unlimited',
                    ' when IO some avg10 <= %s%%' % sc['io_some_max'] if sc.get('io_some_max') is not None else ''), '']
-    md += ['| App | Class | Mac-valid | Framework | First UI (s) | Usable | Core | Outcome (usable / core) | Steps | Faults | Reason | Last screenshot |',
-           '|---|---|---|---|---|---|---|---|---|---|---|---|']
+    md += ['| App | Class | Mac-valid | Framework | First UI (s) | Usable | Core | Outcome (usable / core) | Steps | Faults | Reason | Last screenshot |'
+           + (' Linux-built (usable · core · first UI) |' if builds else ''),
+           '|---|---|---|---|---|---|---|---|---|---|---|---|' + ('---|' if builds else '')]
     for a in registry:
         r = final.get(a['name'])
         if not r:
@@ -1155,7 +1166,10 @@ def write_reports(out_dir, ts, meta, rows, final, registry, summary):
             r['core'] + ('/' + r['preview'] if r.get('preview') else ''),
             ('%s / %s' % (oc.get('usable'), oc.get('core'))) if oc else '-',
             '%s/%s' % (r.get('steps_ok'), r.get('steps_total')) if r.get('steps_total') else '-', r.get('faults'),
-            reason(r).replace('|', '/')[:220], ts, a['name'], r.get('last_png') or 'last.png'))
+            reason(r).replace('|', '/')[:220], ts, a['name'], r.get('last_png') or 'last.png')
+            + (' %s |' % buildvariant.short((builds['per_app'].get(a['name']) or {}).get('linux')) if builds else ''))
+    if builds:   # L4-0139
+        md += [''] + buildvariant.md_section(builds)
     md += ['', '## Top failure reasons', '']
     for k, v in summary['top_reasons']:
         md.append('- %s: %s' % (k, ', '.join(v)))
@@ -1181,6 +1195,9 @@ def gallery(path, ts, meta, summary, registry, final, prefix):
             if 'flaky-pass' in oc.values() else ''
         img = '%s%s/%s' % (prefix, a['name'], r.get('last_png') or 'last.png') if r.get('last_png') else ''
         mv = '' if a.get('category', 'app') != 'app' or a.get('mac_valid') is not False else ' · not Mac-valid (not counted in the headline)'
+        bv = (summary.get('builds') or {}).get('per_app')
+        if bv is not None and a.get('category', 'app') == 'app':   # L4-0139: the Linux-built bundle's result, or a dash
+            mv += ' · Linux-built: %s' % buildvariant.short((bv.get(a['name']) or {}).get('linux'))
         cards.append('<article class="card"><div class="shot">%s</div><div class="meta"><h2>%s</h2><p class="sub">%s · %s%s%s</p>'
                      '<p><span class="pill %s">Usable %s</span> <span class="pill %s">Core %s</span></p><p class="why">%s</p></div></article>' % (
                          '<img loading="lazy" src="%s" alt="%s last screen">' % (html.escape(img), html.escape(a['name'])) if img else '<div class="noimg">no frame</div>',
@@ -1262,6 +1279,11 @@ def fixture_secrets():
     return vals
 
 
+# L4-0139: every fixture password is 'Fl-' + token_urlsafe (fixtures/*/backend.py), so the shape also catches a value from an
+# earlier run, whose secrets file is gone (MEASURED turn 40 sweep: 175 such values in 14 lab 4 files from turn 38's direct runs).
+SECRET_SHAPE = re.compile(r'Fl-[A-Za-z0-9_-]{12,}')
+
+
 def redact_rows(objs, secrets):
     """L4-0138: replace every fixture value inside these (nested lists and dicts of strings) in place; returns the count"""
     order = sorted(secrets, key=len, reverse=True)
@@ -1273,6 +1295,7 @@ def redact_rows(objs, secrets):
             for v in order:
                 if v in y:
                     y = y.replace(v, '<redacted>')
+            y = SECRET_SHAPE.sub('<redacted>', y)
             hits[0] += y != x
             return y
         if isinstance(x, list):
@@ -1304,10 +1327,24 @@ def scrub_secrets(paths, secrets):
             new = b
             for v in sorted(secrets, key=len, reverse=True):   # whole values before their local parts
                 new = new.replace(v.encode(), b'<redacted>')
+            new = re.sub(SECRET_SHAPE.pattern.encode(), b'<redacted>', new)   # L4-0139
             if new != b:
                 hits += 1
                 p.write_bytes(new)
     return hits
+
+
+def secret_audit(out_dir, ts, secrets):
+    """L4-0139: after the reports are written, count fixture values (and the password shape) left in OUT/<ts>/, OUT/<ts>.json/.md
+    and the latest-run gallery; redact any (the count says the scrub missed something). OUT/<ts>/secret-audit.json; counts only."""
+    base = out_dir.parent
+    paths = [out_dir] + [base / ('%s.%s' % (ts, x)) for x in ('json', 'md')] + [Path(CLI.get('gallery') or base.parent / 'gallery.html')]
+    left = scrub_secrets([p for p in paths if p.exists()], secrets or set())
+    # inside OUT/<ts>/: nightly.py's --order-from takes the newest OUT/*.json as the previous run (MEASURED t40-b picked this file)
+    (out_dir / 'secret-audit.json').write_text(json.dumps({'files_with_values_after_reports': left}))
+    if left:
+        print(json.dumps({'secret_audit': 'values found after the reports and redacted', 'files': left}), flush=True)
+    return left
 
 
 def trust_cli(args):
@@ -1401,7 +1438,12 @@ def main():
                     help='installed kit (lab 4 L4-0136): name = `add` every app once before the run (an unchanged build is kept) and '
                     'launch the added copy by name, as a user does, so its first-touch order record replays; path = `up --app PATH` '
                     '(no order record: the order key is the app path, and records are made for added apps)')
+    ap.add_argument('--build-variant', default='xcode', help='lab 4 L4-0139: xcode (default), linux or xcode,linux. linux runs each '
+                    'app\'s apps.json `linux_bundle` (an archive or .app) as `<name>.linux` with the same flow; the Xcode build stays '
+                    'the headline and the md, gallery and diff get an xcode-vs-linux column ("\u2014" without a bundle)')
+    ap.add_argument('--linux-root', help='base for relative linux_bundle paths (default: the directory above the scoreboard, the mirror root)')
     a = ap.parse_args()
+    variants = buildvariant.parse(a.build_variant)
     if a.gallery:
         CLI['gallery'] = a.gallery
     if a.cli:
@@ -1425,7 +1467,7 @@ def main():
         registry = json.loads(Path(a.apps).read_text())['apps']
         final = {r['app']: r for r in doc['final']}
         meta = {k: doc[k] for k in ('ts', 'host', 'devices', 'wall_s', 'variant', 'recipe', 'apps_per_hour', 'registry', 'cli', 'cli_mode', 'cli_state',
-                                    'fixtures', 'secret_scrub', 'scheduler', 'io') if k in doc}
+                                    'fixtures', 'secret_scrub', 'scheduler', 'io', 'builds') if k in doc}
         summary = summarise(list(final.values()), registry)
         write_reports(Path(a.render).parent / meta['ts'], meta['ts'], meta, doc['attempts'], final, registry, summary)
         print(json.dumps(summary))
@@ -1436,6 +1478,11 @@ def main():
     for x in registry:
         p = Path(a.flows) / ('%s.json' % x['name'])
         flows[x['name']] = json.loads(p.read_text()) if p.exists() else {}
+    # L4-0139: the Linux-built twins (same flow); without 'xcode' only the twins run
+    twins, build_meta = buildvariant.twins(registry, variants, a.linux_root or here.parent, Path(a.out) / '_linux-bundles')
+    for t in twins:
+        flows[t['name']] = flows[t['twin_of']]
+    run_list = (registry if 'xcode' in variants else []) + twins
     variant = a.variant if a.variant is not None else reg_doc.get('variant', '')
     vc = canon_variant(variant)   # canon4.15: canon's accepted tokens only
     if vc['dropped']:
@@ -1444,7 +1491,7 @@ def main():
     ts = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + ('-' + a.label if a.label != 'sb' else '')
     out_dir = Path(a.out) / ts
     out_dir.mkdir(parents=True, exist_ok=True)
-    added = add_all(registry, a.launch_by) if CLI['mode'] == 'installed' else None
+    added = add_all(run_list, a.launch_by) if CLI['mode'] == 'installed' else None
     fixture_log = []
     fixtures = start_fixtures(flows, here, fixture_log)
     secrets = fixture_secrets()
@@ -1459,9 +1506,9 @@ def main():
                 prior = json.loads(Path(a.order_from).read_text())
             except (OSError, ValueError):
                 prior = None
-        queued = diskaware.order_apps(registry, flows, prior)
+        queued = diskaware.order_apps(run_list, flows, prior)
     else:   # longest launches first so the tail is short
-        queued = sorted(registry, key=lambda x: -float(flows[x['name']].get('launch', {}).get('expect_s', 60)))
+        queued = sorted(run_list, key=lambda x: -float(flows[x['name']].get('launch', {}).get('expect_s', 60)))
     for x in queued:
         q.put(x)
     sampler = diskaware.IOSampler(out_dir / 'io.jsonl', GATE)
@@ -1543,7 +1590,7 @@ def main():
     meta = {'ts': ts, 'host': os.uname().nodename, 'devices': a.devices, 'wall_s': round(wall, 1), 'variant': variant,
             'cli': CLI['path'], 'cli_mode': CLI['mode'] or 'lab', 'cli_state': CLI['state'],
             'recipe': ','.join(recipes) or None, 'apps_per_hour': round(len(final) / (wall / 3600), 1) if wall else None,
-            'registry': str(Path(a.apps).resolve()), 'fixtures': fixture_log, 'variant_dropped': variant_dropped, 'apps_missing': [x['name'] for x in registry if x.get('app_missing')],
+            'registry': str(Path(a.apps).resolve()), 'fixtures': fixture_log, 'variant_dropped': variant_dropped, 'apps_missing': [x['name'] for x in run_list if x.get('app_missing')], 'builds': build_meta,
             'scheduler': {'order': order, 'queue': [x['name'] for x in queued], 'cold_max': a.cold_max, 'io_some_max': a.io_some_max,
                           'cold_wait_max_s': a.cold_wait_max_s, 'cold_hold_max_s': a.cold_hold_max_s, 'gate_down': a.gate_down,
                           'cold_events': [list(e) for e in GATE.events]},
@@ -1555,13 +1602,14 @@ def main():
     meta['flake_retry'] = a.flake_retry
     for name, r in final.items():
         apply_flake(r, retry_rows.get(name, []))
-    if secrets:
-        # L4-0138: the reports (OUT/<ts>.json, .md, the galleries) are written from the rows after the file scrub above, and
-        # a row can hold what the app showed: a failed step's `visible` labels listed Element X's password field value
-        # (MEASURED t39-a/b/c, redacted by hand). Redact the rows themselves before anything is written.
-        meta['secret_scrub']['report_values'] = redact_rows([rows, final], secrets)
+    # L4-0139: the row pass runs even when no fixture was up this run (the password shape still applies)
+    # L4-0138: the reports (OUT/<ts>.json, .md, the galleries) are written from the rows after the file scrub above, and
+    # a row can hold what the app showed: a failed step's `visible` labels listed Element X's password field value
+    # (MEASURED t39-a/b/c, redacted by hand). Redact the rows themselves before anything is written.
+    meta.setdefault('secret_scrub', {})['report_values'] = redact_rows([rows, final], secrets)
     summary = summarise(list(final.values()), registry)
     write_reports(out_dir, ts, meta, rows, final, registry, summary)
+    secret_audit(out_dir, ts, secrets)
     print(json.dumps({'ts': ts, 'wall_s': meta['wall_s'], 'summary': {k: summary[k] for k in summary if k != 'top_reasons'}}), flush=True)
 
 

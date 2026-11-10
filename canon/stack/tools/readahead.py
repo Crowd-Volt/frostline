@@ -329,15 +329,15 @@ def _ppid(pid):
         return int(f.read().rsplit(')', 1)[1].split()[1])
 
 
-def _in_scope(pid):
-    """lab 4 L4-0138: True when pid's cgroup is a systemd scope (a login session, a shell's CLI calls), False for a service unit
-    (the launch's own ios-linux-app-*.service) or when unknown"""
+def _launch_unit(pid):
+    """lab 4 L4-0139: True when pid runs in a launch unit (ios-linux-app-*.service: the app, its runner and darlingserver, which
+    systemd starts, so they do not descend from `up`)"""
     try:
         with open('/proc/%d/cgroup' % pid) as f:
             cg = f.read().strip().splitlines()[-1].rsplit(':', 1)[-1]
     except (OSError, IndexError):
         return False
-    return cg.rstrip('/').rsplit('/', 1)[-1].endswith('.scope')
+    return cg.rstrip('/').rsplit('/', 1)[-1].startswith('ios-linux-app-')
 
 
 def _descends(pid, roots, memo):
@@ -515,7 +515,10 @@ def trace(out, stop, seeds):
                     continue
             except (OSError, ValueError, IndexError):
                 continue
-            if roots and _in_scope(pid) and not _descends(pid, roots | tracked, lineage):   # L4-0138
+            # L4-0138 skipped only processes in a systemd scope; a same-user job in a service unit (a CI runner, a user service,
+            # cron) was still followed: the build VM's add recorded 63-67 processes and ~2,500 files beside a niced compile
+            # (11.8 s -> 182-255 s). L4-0139: with a trace parent, follow only the launch unit and what descends from `up`.
+            if roots and not _launch_unit(pid) and not _descends(pid, roots | tracked, lineage):
                 dead.add(pid)
                 stats['foreign'] = stats.get('foreign', 0) + 1
                 continue
@@ -1031,7 +1034,9 @@ def main():
         os.nice(int(os.environ.get('FROSTLINE_READAHEAD_NICE', 10)))
         print(json.dumps(replay_order(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] if len(sys.argv) > 5 else None)), flush=True)
     elif cmd == 'trace':   # L4-0081
-        os.nice(19)
+        # L4-0139: nice 10 (the launch's own priority), not 19: a nice 19 host job starved the tracer's samples and its stop
+        # (an add's recording waits for the tracer). FROSTLINE_READAHEAD_TRACE_NICE overrides.
+        os.nice(int(os.environ.get('FROSTLINE_READAHEAD_TRACE_NICE', 10)))
         print(json.dumps(trace(sys.argv[2], sys.argv[3], sys.argv[4:])), flush=True)
     elif cmd == 'coverage':   # L4-0117
         print(json.dumps(coverage(sys.argv[2], sys.argv[3:])), flush=True)

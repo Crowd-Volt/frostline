@@ -200,6 +200,17 @@ if [ ${#late[@]} -gt 0 ] && [ "$PHASE" = apply ] && [ "$RUN_SETUP" = 1 ]; then
 elif [ ${#late[@]} -gt 0 ]; then doit "Packages (${late[*]})" apt-get install -y -qq --no-install-recommends "${late[@]}"
 fi
 [ ${#missing[@]} -eq 0 ] && ok "packages" "${PKGS[*]}"
+# canon4.22 goal 1: Flutter apps draw through the Indium Metal layer, which needs the host's Vulkan driver (lavapipe) and LLVM 19.
+# Optional and in the background after the packages above (one dpkg lock): never gates setup, never fails the install; without
+# them a Flutter app launches without Metal and `frostline up` says so. FROSTLINE_NO_METAL_LIBS=1 skips it.
+METAL_PKGS=(mesa-vulkan-drivers libllvm19); mm=(); for p in "${METAL_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mm+=("$p"); done
+if [ ${#mm[@]} -gt 0 ] && [ "${FROSTLINE_NO_METAL_LIBS:-0}" != 1 ] && [ "$PHASE" = apply ]; then
+  log "RUN Metal libraries (${mm[*]}), in the background, optional"
+  ( while [ -e "$PKG_MARK" ]; do sleep 2; done
+    apt-get install -y -qq --no-install-recommends "${mm[@]}" >> "$LOG.metal" 2>&1 && echo ok > "$LOG.metal.rc" || echo fail > "$LOG.metal.rc" ) &
+  METAL_PID=$!
+  printf '  %s%s%s %-30s %sin the background (Flutter apps; optional)%s\n' "$G" "$OKM" "$N" "Metal libraries" "$D" "$N"
+elif [ ${#mm[@]} -gt 0 ]; then say INFO "Metal libraries (optional)" "not installed: ${mm[*]} (Flutter apps launch without Metal)"; fi
 if [ ${#want[@]} -gt 0 ]; then
   doit "Kernel setting (inotify watches)" sh -c "printf '%s\n' '# Frostline (install.sh)' $(printf "'%s' " "${want[@]}") > $SYSCTL_FILE && sysctl --system >/dev/null"
 fi
@@ -254,6 +265,8 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   fi
   if [ -n "$PKG_PID" ]; then wait "$PKG_PID"; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$LOG.packages" >> "$LOG" 2>/dev/null; rm -f "$LOG.packages" "$PKG_MARK"
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG"; exit 1; }; fi
+  if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
+    [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
   doit "Self-test" sudo -u "$SVC_USER" -H "$WRAP" selftest --json
 elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + selftest"
 else say INFO "runtime" "skipped (--no-setup); later: frostline setup"; fi

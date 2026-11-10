@@ -358,6 +358,8 @@ def r_up(ui, o, cfg):
     lines = [_ok(ui, '%s is on screen  %s' % (name, _dim(ui, '(%s)' % U.human_time(first or o.get('up_s') or 0))))]
     if o.get('screenshot'):
         lines.append('  Screenshot  %s' % o['screenshot'])
+    if (o.get('metal') or {}).get('hint'):   # canon4.22: a Flutter app without the Metal layer (one line, never a failure)
+        lines.append('  Metal       off: %s' % o['metal']['hint'])
     lines += ['  Drive it    frostline tap 200 400 · frostline tap-label "Settings" · frostline ui-tree',
               '  Agents      %s' % (o.get('mcp') or 'frostline mcp'),
               '  Stop        frostline down']

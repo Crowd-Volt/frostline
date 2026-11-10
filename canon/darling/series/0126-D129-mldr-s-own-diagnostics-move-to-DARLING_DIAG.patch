@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 13:51:02 +0000
+Subject: [PATCH] D129: mldr s own diagnostics move to DARLING_DIAG
+
+What: L3-0271b: mldr's own diagnostics move to
+
+Why: lab 3 v48: frostline exec tool stdio + bootstrap port; lost microthread wakeup watchdog
+
+Evidence: lab 3 verdict48 (PR #43 body)
+Origin: lab 3 v48 (PR #43, lab 3's 0126-L3-0271b)
+Canon3-Id: D129
+Applied: applied with git apply
+---
+ src/startup/mldr/elfcalls/tpidrro.c |  6 ++++--
+ src/startup/mldr/mldr.c             | 18 ++++++++++++++++++
+ 2 files changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/src/startup/mldr/elfcalls/tpidrro.c b/src/startup/mldr/elfcalls/tpidrro.c
+index 5ad0df7..a5fc843 100644
+--- a/src/startup/mldr/elfcalls/tpidrro.c
++++ b/src/startup/mldr/elfcalls/tpidrro.c
+@@ -688,6 +688,8 @@ static int being_reprotected(const struct procmap_query* q, const struct tpidrro
+ 		&& (q->vma_flags & VMA_SHARED) == 0;
+ }
+ 
++extern int mldr_diag_fd;   /* lab 3 v48 L3-0271: mldr.c */
++
+ static int reprotect_noted;
+ static void note_reprotect(int waits, int ok)
+ {
+@@ -698,7 +700,7 @@ static void note_reprotect(int waits, int ok)
+ 	n = snprintf(msg, sizeof(msg), "darling: tpidrro-emulation bound page was being re-protected: waited %d x 100us, %s\n",
+ 		waits, ok ? "r-x again: accepted" : "still not r-x: declined");
+ 	if (n > 0)
+-		(void)!write(2, msg, (size_t)n);
++		(void)!write(mldr_diag_fd, msg, (size_t)n);
+ }
+ 
+ static int split_noted;
+@@ -706,7 +708,7 @@ static void note_split(void)
+ {
+ 	static const char msg[] = "darling: tpidrro-emulation bound mapping split by a protection change (same file, offset, r-x): accepted\n";
+ 	if (!__atomic_exchange_n(&split_noted, 1, __ATOMIC_RELAXED))
+-		(void) !write(2, msg, sizeof(msg) - 1);
++		(void) !write(mldr_diag_fd, msg, sizeof(msg) - 1);
+ }
+ 
+ // L4-0065: a cached site's mapping is the same when the kernel reports, at pc, a private
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index d922d5b..faddfc8 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -125,6 +125,8 @@ void* __mldr_main_stack_top = NULL;
+ static int kernel_major = -1;
+ static int kernel_minor = -1;
+ 
++int mldr_diag_fd = 2;   /* lab 3 v48 L3-0271 */
++
+ int main(int argc, char** argv, char** envp)
+ {
+ 	void** sp;
+@@ -134,6 +136,22 @@ int main(int argc, char** argv, char** envp)
+ 	size_t orig_argv0_len = 0;
+ 	const char* orig_argv1 = NULL;
+ 
++	/* lab 3 v48 L3-0271 (frostline exec): DARLING_DIAG_FILE moves mldr's own diagnostics off the tool's stderr, as
++	 * libsystem_kernel does for Darling's: "-" drops them, a path appends them there. Unset (every app launch): unchanged. */
++	{
++		const char* diag = getenv("DARLING_DIAG_FILE");
++		if (diag && diag[0]) {
++			FILE* f = (diag[0] == '-' && !diag[1]) ? fopen("/dev/null", "we") : fopen(diag, "ae");
++			if (!f)
++				f = fopen("/dev/null", "we");
++			if (f) {
++				setvbuf(f, NULL, _IOLBF, 0);
++				stderr = f;
++				mldr_diag_fd = fileno(f);
++			}
++		}
++	}
++
+ 	mldr_load_results.kernfd = -1;
+ 	mldr_load_results.argc = argc;
+ 	mldr_load_results.argv = argv;

@@ -10,15 +10,90 @@
    "Sign in manually",
    "Create account",
    "Continue",
-   "Sign in with QR code"
+   "Sign in with QR code",
+   "Enter your PIN"
   ],
   "min_interactive": 1
  },
  "core": {
   "gate": null,
-  "validated": "lab 4 turn 31: the fixture passes its server-side selftest (account, room, message, has-message). The app stops at its app-lock PIN screen before any of these steps (unsigned build: keychain group 7J4U792NQT.io.element.elementx, lab 3 v39); \"Forgot PIN?\" -> OK leaves it on the PIN screen. Steps unvalidated.",
+  "validated": "canon4.22: the unsigned build opens on its app-lock PIN screen on a fresh device, as on the Mac (usable accepts it). A user clears it: three wrong PINs -> 'This device is being removed' -> OK (MEASURED 3/3 to the alert). After OK the app's main thread stops answering (ui-tree timeout, app alive; lab 2, a private note). Steps after OK unvalidated.",
   "why": "sign in to the local Matrix server (fixture `conduwuit`: https://localhost:8448, lab CA trusted for the run) -> create a room -> send a message -> it appears in the timeline and on the server",
   "steps": [
+   {
+    "tap_label": "1",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "tap_label": "2",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "tap_label": "3",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "tap_label": "4",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "wait": 4
+   },
+   {
+    "tap_label": "1",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "tap_label": "2",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "tap_label": "3",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "tap_label": "4",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "wait": 4
+   },
+   {
+    "tap_label": "1",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "tap_label": "2",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "tap_label": "3",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "tap_label": "4",
+    "wait": 0.7,
+    "optional": true
+   },
+   {
+    "wait": 4
+   },
+   {
+    "tap_label": "OK",
+    "until": "Sign in manually",
+    "until_wait": 30
+   },
    {
     "tap_label": "Sign in manually",
     "until": "Change account provider",

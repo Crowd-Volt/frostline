@@ -46,13 +46,14 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
-                      'noguards', 'notls', 'indiummetal', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'noguards', 'notls', 'indiummetal', 'noindiummetal', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
                       'commitprobe', 'noophold0', 'daemoncache', 'nodaemoncache',
                       'monframes', 'monpng', 'fullrecord',   # lab 4 L4-0129 (diagnostic: monitor frame files, the full run record)
                       'noaxlazy', 'axlazy',   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
+                      'noaxneg',   # lab 4 L4-0139: no AX negative connect cache (LinuxAXLookupCache.dylib)
                       'axswitch'})   # lab 4 L4-0132: lazy AX runtime without the bundles (L4-0130's default)
 SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'})
 
@@ -373,6 +374,19 @@ def main():
     # lab 3 0249 (EXPERIMENTAL, opt-in): indiummetal = the app child also loads the Indium Metal layer over lavapipe
     # (runtime additions /usr/lib/libFrostlineIndiumMetal.dylib + /usr/lib/frostline-vulkan): a working MTLDevice for the
     # app's own images (Flutter/Impeller). run.py refuses it, with the reason, when the kit does not provision it.
+    # canon4.22 goal 1: the layer by default for Flutter apps only (an --app bundle that embeds Frameworks/Flutter.framework):
+    # canon4.21's A/B (11 Metal/Flutter candidates) gained LocalSend and Open Food Facts and cost Horizon Camera (Metal, not
+    # Flutter) 7.7 -> 119 s to first UI, so the rule is Flutter only. Never fails a launch: without the layer in this kit's
+    # additions or without the host's Vulkan/LLVM libraries it launches plain and prints one line. noindiummetal = off.
+    if 'indiummetal' not in tokens and 'noindiummetal' not in tokens and args.app_directory and not args.xct:
+        auto = flutter_metal_auto(args.app_directory, recipe)
+        if auto.get('on'):
+            tokens |= {'indiummetal'}
+            metal_readahead(auto.get('warm') or [])
+            print('canon4.22 launch: indiummetal on for this Flutter app (%s; noindiummetal = off)' % auto['why'], flush=True)
+        elif auto.get('flutter'):
+            print('frostline: this Flutter app launches without Metal and may draw blank (%s); `frostline selftest` checks indium_metal'
+                  % auto['why'], file=sys.stderr, flush=True)
     flags += ['--indium-metal'] if 'indiummetal' in tokens else []
     # lab 3 v46 L3-0268 (opt-in, with indiummetal; installed kits): MSL source compilation for -[MTLDevice
     # newLibraryWithSource:]. The launch worker runs `flmslc.py serve` on $FROSTLINE_STATE/tmp/flmsl-<receipt> for the
@@ -412,6 +426,7 @@ def main():
     flags += ['--accessibility-runtime'] if 'axrt' in tokens else []   # canon4.12: lab 3 0200 AX runtime, opt-in
     flags += ['--no-lazy-accessibility-runtime'] if 'noaxlazy' in tokens and 'axrt' not in tokens else []   # lab 4 L4-0130
     flags += ['--lazy-accessibility-bundles'] if 'axlazy' in tokens and not tokens & {'axrt', 'noaxlazy'} else []   # lab 4 L4-0130
+    flags += ['--no-ax-lookup-cache'] if 'noaxneg' in tokens else []   # lab 4 L4-0139
     flags += ['--lazy-accessibility-switch-only'] if 'axswitch' in tokens and not tokens & {'axrt', 'noaxlazy', 'axlazy'} else []   # L4-0132
     flags += ['--early-children', 'off'] if 'noearly' in tokens else []   # canon4.12 (lab 4 L4-0056/0058): noearly = the late child order
     # canon4.10 H13 (P99): variant pbrec = record every toolchain step into the prebuilt store the kit ships (lab only)
@@ -722,6 +737,57 @@ def device_identifiers_dir(pcfg):
     d = d / 'devices' / dev
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     return d
+
+
+FLUTTER_METAL_NEED = ('libFrostlineIndiumMetal.dylib', 'frostline-vulkan/libvulkan.so.1', 'frostline-vulkan/libvulkan_lvp.so',
+                      'frostline-vulkan/lvp_icd.json')   # run.py's indium_metal provisioning check
+
+
+def flutter_metal_auto(app_directory, recipe):
+    """canon4.22: {'flutter': bool, 'on': bool, 'why': str}. On when the app embeds Flutter.framework, every additions tree of
+    the recipe provisions the Indium layer (run.py refuses a launch otherwise) and the host can load lavapipe (ldd) and
+    libLLVM 19 (the layer's Iridium compiler; frostline selftest's indium_metal check). Any error counts as off."""
+    try:
+        apps = sorted((Path(app_directory) / 'expanded').glob('*.app'))
+        if not apps or not (apps[0] / 'Frameworks/Flutter.framework/Flutter').is_file():
+            return {'flutter': False, 'on': False, 'why': 'not a Flutter app'}
+        trees = [recipe[k]['path'] for k in ('additions', 'additions_glass', 'additions_car') if isinstance(recipe.get(k), dict)]
+        libs = [Path(t) / 'resources/usr/lib' for t in trees]   # the dir that holds receipt.json (launch asserts it)
+        if not libs or any(not (l / n).is_file() for l in libs for n in FLUTTER_METAL_NEED):
+            return {'flutter': True, 'on': False, 'why': 'this kit does not provision the Indium Metal layer'}
+        missing = []
+        if os.environ.get('FROSTLINE_TEST_NO_HOST_VULKAN') == '1':   # canon4.22: the fallback test on a host that has the libraries
+            missing = ['libLLVM.so.19.1 (test)']
+        else:
+            p = subprocess.run(['ldd', str(libs[0] / 'frostline-vulkan/libvulkan_lvp.so')], capture_output=True, text=True, timeout=30)
+            missing = sorted({l.split()[0] for l in p.stdout.splitlines() if 'not found' in l}) + ([] if p.returncode == 0 else ['ldd rc %d' % p.returncode])
+            q = subprocess.run(['/sbin/ldconfig', '-p'], capture_output=True, text=True, timeout=30)
+            if 'libLLVM.so.19.1 ' not in q.stdout:
+                missing.append('libLLVM.so.19.1')
+        if missing:
+            return {'flutter': True, 'on': False, 'why': 'host lacks %s: sudo apt install mesa-vulkan-drivers libllvm19' % ', '.join(missing[:3])}
+        # the host libraries the layer maps (~300 MB: libLLVM 20 for lavapipe, libLLVM 19 for Iridium, ICU data): read ahead
+        warm = [str(libs[0] / n) for n in FLUTTER_METAL_NEED] + [l.split('=>')[1].split()[0] for l in p.stdout.splitlines()
+                                                                 if '=>' in l and l.split('=>')[1].strip().startswith('/')]
+        warm += [l.split('=>')[1].strip() for l in q.stdout.splitlines() if 'libLLVM.so.19.1 ' in l and '=>' in l][:1]
+        return {'flutter': True, 'on': True, 'why': 'Flutter.framework', 'warm': warm}
+    except Exception as e:
+        return {'flutter': False, 'on': False, 'why': 'check failed: %r' % e}
+
+
+def metal_readahead(paths):
+    """canon4.22: page the layer's host libraries in while the device boots (a detached reader; the app child maps them ~8 s
+    later). From a cold disk they are ~5 s at ~57 MB/s (INFERRED from the sizes; Habo first launch 15.2 s vs 12.7 s warm, MEASURED)."""
+    paths = [x for x in dict.fromkeys(paths) if os.path.isfile(x)][:64]
+    if not paths or os.environ.get('FROSTLINE_METAL_READAHEAD') == '0':   # 0 = off (the A/B)
+        return
+    code = ('import os,sys\nfor f in sys.argv[1:]:\n try:\n  fd=os.open(f,os.O_RDONLY)\n'
+            '  while os.read(fd,1<<22): pass\n  os.close(fd)\n except OSError: pass\n')
+    try:
+        subprocess.Popen([sys.executable, '-I', '-c', code] + paths, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError:
+        pass
 
 
 def app_services_need(app_directory):

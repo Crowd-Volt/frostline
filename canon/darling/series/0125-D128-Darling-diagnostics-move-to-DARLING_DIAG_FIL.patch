@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 13:51:01 +0000
+Subject: [PATCH] D128: Darling diagnostics move to DARLING_DIAG_FIL
+
+What: L3-0271: Darling diagnostics move to
+
+Why: lab 3 v48: frostline exec tool stdio + bootstrap port; lost microthread wakeup watchdog
+
+Evidence: lab 3 verdict48 (PR #43 body)
+Origin: lab 3 v48 (PR #43, lab 3's 0125-L3-0271)
+Canon3-Id: D128
+Applied: applied with git apply
+---
+ .../emulation/src/common/simple.c             | 90 ++++++++++++++++++-
+ 1 file changed, 88 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+index e271f7b..34a7a00 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/simple.c
+@@ -399,6 +399,88 @@ static void simple_stamp(char* buffer, size_t cap)
+ 	__simple_snprintf(buffer + len - 1, cap - (len - 1), " mono_us=%llu\n", __simple_mono_us());
+ }
+ 
++
++/* lab 3 v48 L3-0271 (frostline exec): DARLING_DIAG_FILE in this image's exec environment moves Darling's own
++ * diagnostics (__simple_printf, and __simple_fprintf to fd 1 or 2) off the process's stdout/stderr, so a tool run
++ * headless keeps them byte-clean. "-" drops them; a host path appends them there (opened once, O_APPEND, close-on-exec,
++ * moved to fd >= 900). Unset, as in every app launch: unchanged. The environment is read once from
++ * /proc/self/environ (the exec-time block, so mldr's own unsetenv does not hide it). */
++enum { SIMPLE_DIAG_UNKNOWN = 0, SIMPLE_DIAG_PASS = 1, SIMPLE_DIAG_DROP = 2, SIMPLE_DIAG_FILE = 3 };
++static volatile int simple_diag_state = SIMPLE_DIAG_UNKNOWN;
++static volatile int simple_diag_fd = -1;
++static char simple_diag_env[65536];
++
++static void simple_diag_init(void)
++{
++	int state = SIMPLE_DIAG_PASS, fd = -1;
++	int efd = (int) LINUX_SYSCALL(__NR_openat, -100, "/proc/self/environ", 0x80000 /* O_RDONLY|O_CLOEXEC */, 0);
++	if (efd >= 0)
++	{
++		int len = 0;
++		for (;;)
++		{
++			long n = LINUX_SYSCALL3(__NR_read, efd, simple_diag_env + len, sizeof(simple_diag_env) - 1 - len);
++			if (n <= 0)
++				break;
++			len += (int) n;
++			if (len >= (int) sizeof(simple_diag_env) - 1)
++				break;
++		}
++		LINUX_SYSCALL1(__NR_close, efd);
++		simple_diag_env[len] = '\0';
++		static const char key[] = "DARLING_DIAG_FILE=";
++		for (int pos = 0; pos < len; )
++		{
++			const char* entry = simple_diag_env + pos;
++			int elen = __simple_strlen(entry);
++			if (simple_prefix(entry, key))
++			{
++				const char* value = entry + sizeof(key) - 1;
++				if (value[0] == '-' && value[1] == '\0')
++					state = SIMPLE_DIAG_DROP;
++				else if (value[0] == '/')
++				{
++					/* O_WRONLY|O_CREAT|O_APPEND|O_CLOEXEC, 0600 */
++					int raw = (int) LINUX_SYSCALL(__NR_openat, -100, value, 0x80441, 0600);
++					if (raw >= 0)
++					{
++						fd = (int) LINUX_SYSCALL3(__NR_fcntl, raw, 1030 /* F_DUPFD_CLOEXEC */, 900);
++						if (fd >= 0)
++							LINUX_SYSCALL1(__NR_close, raw);
++						else
++							fd = raw;
++						state = SIMPLE_DIAG_FILE;
++					}
++					else
++						state = SIMPLE_DIAG_DROP;   /* never back onto the tool's own stdout/stderr */
++				}
++				break;
++			}
++			pos += elen + 1;
++		}
++	}
++	simple_diag_fd = fd;
++	__atomic_store_n(&simple_diag_state, state, __ATOMIC_RELEASE);
++}
++
++/* the fd a diagnostic aimed at fd goes to; -1 = drop */
++static int simple_diag_out(int fd)
++{
++	if (fd != 1 && fd != 2)
++		return fd;
++	int state = __atomic_load_n(&simple_diag_state, __ATOMIC_ACQUIRE);
++	if (state == SIMPLE_DIAG_UNKNOWN)
++	{
++		simple_diag_init();
++		state = simple_diag_state;
++	}
++	if (state == SIMPLE_DIAG_PASS)
++		return fd;
++	if (state == SIMPLE_DIAG_DROP)
++		return -1;
++	return simple_diag_fd;
++}
++
+ __attribute__ ((visibility ("default")))
+ const char* __simple_basename(const char* path)
+ {
+@@ -612,7 +694,9 @@ void __simple_printf(const char* format, ...)
+ 	va_end(vl);
+ 	simple_stamp(buffer, sizeof(buffer));
+ 
+-	LINUX_SYSCALL3(__NR_write, 1, buffer, __simple_strlen(buffer));
++	int out = simple_diag_out(1);   /* L3-0271 */
++	if (out >= 0)
++		LINUX_SYSCALL3(__NR_write, out, buffer, __simple_strlen(buffer));
+ }
+ 
+ __attribute__ ((visibility ("default")))
+@@ -635,7 +719,9 @@ void __simple_fprintf(int fd, const char* format, ...)
+ 	va_end(vl);
+ 	simple_stamp(buffer, sizeof(buffer));
+ 
+-	LINUX_SYSCALL3(__NR_write, fd, buffer, __simple_strlen(buffer));
++	int out = simple_diag_out(fd);   /* L3-0271 */
++	if (out >= 0)
++		LINUX_SYSCALL3(__NR_write, out, buffer, __simple_strlen(buffer));
+ }
+ 
+ __attribute__ ((visibility ("default")))

@@ -762,7 +762,7 @@ static char **wkb_child_env(const char *service, const char *bundle) {
     }
     NSMutableArray *keep = [NSMutableArray arrayWithObject:@(wkb_self_path())];
     for (NSString *lib in [inserts componentsSeparatedByString:@":"])   /* keep the TLV native-TSD guard (lab 3 0149) */
-        if ([lib hasSuffix:@"/libFrostlineTLS19.dylib"]) [keep addObject:lib];
+        if ([lib hasSuffix:@"/libFrostlineTLS19.dylib"] || [lib hasSuffix:@"/LinuxAXLookupCache.dylib"]) [keep addObject:lib];   /* + L4-0139 */
     [out addObject:[@"DYLD_INSERT_LIBRARIES=" stringByAppendingString:[keep componentsJoinedByString:@":"]]];
     [out addObject:[NSString stringWithFormat:@"FROSTLINE_WK_SERVICE=%s", service]];
     if (getenv("FROSTLINE_WK_GOTLOG_CHILD")) [out addObject:@"FROSTLINE_WK_GOTLOG=1"];

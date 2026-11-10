@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 13:51:02 +0000
+Subject: [PATCH] D131: receiver watchdog recovers lost microthread
+
+What: L3-0274: receiver watchdog recovers lost microthread
+
+Why: lab 3 v48: frostline exec tool stdio + bootstrap port; lost microthread wakeup watchdog
+
+Evidence: lab 3 verdict48 (PR #43 body)
+Origin: lab 3 v48 (PR #43, lab 3's 0128-L3-0274)
+Canon3-Id: D131
+Applied: applied with git apply
+---
+ .../include/darlingserver/duct-tape.h         |  8 ++
+ .../darlingserver/duct-tape/src/thread.c      | 58 +++++++++++++
+ .../internal-include/darlingserver/thread.hpp |  2 +
+ src/external/darlingserver/src/server.cpp     | 10 +++
+ src/external/darlingserver/src/thread.cpp     | 81 +++++++++++++++++++
+ 5 files changed, 159 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index ffbefb4..257c30a 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -89,6 +89,14 @@ void dtape_thread_wait_while_user_suspended(dtape_thread_t* thread);
+ bool dtape_thread_block_wait_unsatisfied(dtape_thread_t* thread);
+ bool dtape_thread_block_wait_satisfied(dtape_thread_t* thread);
+ void dtape_thread_block_wait_done(dtape_thread_t* thread);
++/* lab 3 v48 L3-0274: a receiver parked on a port whose queue already holds a message (a post that did not find it).
++ * Returns 1 if stranded; *waitq_out = the waitq it waits on (an identity for the later unstrand). Never blocks. */
++int dtape_thread_lab3_receive_stranded(dtape_thread_t* thread, uint64_t* waitq_out, uint32_t* state_out);
++/* interrupt that receive (THREAD_INTERRUPTED: mach_msg returns MACH_RCV_INTERRUPTED and libsystem retries the receive)
++ * if the thread still waits on the same waitq; returns the kern_return_t of clear_wait_internal(), or -1 */
++int dtape_thread_lab3_receive_unstrand(dtape_thread_t* thread, uint64_t expected_waitq);
++/* racy diagnostic read: TH_* state, wait_result, block_hint, ith_state, waitq type (0 = none) */
++void dtape_thread_lab3_describe(dtape_thread_t* thread, uint32_t out[5]);
+ void dtape_thread_retain(dtape_thread_t* thread);
+ void dtape_thread_release(dtape_thread_t* thread);
+ void dtape_thread_sigexc_enter(dtape_thread_t* thread);
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 0632786..fd4e1b8 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -7,6 +7,9 @@
+ #include <darlingserver/duct-tape/psynch.h>
+ 
+ #include <kern/thread.h>
++#include <ipc/ipc_mqueue.h>
++#include <ipc/ipc_kmsg.h>
++#include <kern/waitq.h>
+ #include <kern/ipc_tt.h>
+ #include <kern/policy_internal.h>
+ #include <mach/thread_act.h>
+@@ -210,6 +213,61 @@ void dtape_thread_block_wait_done(dtape_thread_t* thread) {
+ 	__atomic_store_n(&thread->lab3_block_wait, false, __ATOMIC_RELEASE);
+ };
+ 
++/*
++ * lab 3 v48 L3-0274: the receiver watchdog's view of a thread (darlingserver Thread::lab3WakeWatch). A thread blocked in
++ * ipc_mqueue_receive_on_thread() waits on the port's waitq with block_hint kThreadWaitPortReceive and ith_state
++ * MACH_RCV_IN_PROGRESS; ipc_mqueue_post() hands a new message to such a thread instead of queueing it, so a message
++ * queued on that port while the thread still waits there means the post did not find it. Lock order: the post takes the
++ * port waitq lock before the thread lock, so with the thread lock held the port lock is only tried.
++ */
++static bool lab3_receiving_on_port(thread_t th) {
++	struct waitq* wq = th->waitq;
++	return (th->state & TH_WAIT) && wq != NULL && th->block_hint == kThreadWaitPortReceive &&
++	       th->ith_state == MACH_RCV_IN_PROGRESS && (waitq_is_queue(wq) || waitq_is_turnstile_proxy(wq));
++}
++
++int dtape_thread_lab3_receive_stranded(dtape_thread_t* thread, uint64_t* waitq_out, uint32_t* state_out) {
++	thread_t th = &thread->xnu_thread;
++	int stranded = 0;
++	spl_t s = splsched();
++	thread_lock(th);
++	struct waitq* wq = th->waitq;
++	if (waitq_out)
++		*waitq_out = (uint64_t)(uintptr_t)wq;
++	if (state_out)
++		*state_out = th->state;
++	if (lab3_receiving_on_port(th) && waitq_lock_try(wq)) {
++		ipc_mqueue_t mq = (ipc_mqueue_t)(void*)((char*)wq - offsetof(struct ipc_mqueue, imq_wait_queue));
++		stranded = ipc_kmsg_queue_first(&mq->imq_messages) != IKM_NULL;
++		waitq_unlock(wq);
++	}
++	thread_unlock(th);
++	splx(s);
++	return stranded;
++};
++
++int dtape_thread_lab3_receive_unstrand(dtape_thread_t* thread, uint64_t expected_waitq) {
++	thread_t th = &thread->xnu_thread;
++	int kr = -1;
++	spl_t s = splsched();
++	thread_lock(th);
++	if (lab3_receiving_on_port(th) && (uint64_t)(uintptr_t)th->waitq == expected_waitq)
++		kr = clear_wait_internal(th, THREAD_INTERRUPTED);
++	thread_unlock(th);
++	splx(s);
++	return kr;
++};
++
++void dtape_thread_lab3_describe(dtape_thread_t* thread, uint32_t out[5]) {
++	thread_t th = &thread->xnu_thread;
++	struct waitq* wq = __atomic_load_n(&th->waitq, __ATOMIC_ACQUIRE);
++	out[0] = __atomic_load_n(&th->state, __ATOMIC_ACQUIRE);
++	out[1] = (uint32_t)th->wait_result;
++	out[2] = (uint32_t)th->block_hint;
++	out[3] = (uint32_t)th->ith_state;
++	out[4] = wq ? (uint32_t)wq->waitq_type + 1 : 0;
++};
++
+ void dtape_thread_entering(dtape_thread_t* thread) {
+ 	// if the thread is entering, it cannot be waiting
+ 	thread->xnu_thread.state &= ~(TH_WAIT | TH_UNINT);
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index 93dd5d1..f89c941 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -174,6 +174,8 @@ namespace DarlingServer {
+ 
+ 		/** Frostline D39: one diagnostic line describing this thread's microthread state (stall snapshots). */
+ 		std::string frostlineSnapshotLine() const;
++		/** lab 3 v48 L3-0274: the receiver watchdog (Server loop, once a second) */
++		static void lab3WakeWatch(uint64_t monoUs);
+ 
+ 		std::shared_ptr<Call> pendingCall() const;
+ 		bool setPendingCall(std::shared_ptr<Call> newPendingCall);   /* lab 3 0228: false = held, do not schedule */
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 056f4c5..db596e7 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -836,6 +836,16 @@ void DarlingServer::Server::start() {
+ 			}
+ 		}
+ 
++		// lab 3 v48 L3-0274: the receiver watchdog, once a second
++		{
++			static struct timespec lastWake = {0, 0};
++			struct timespec now;
++			if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec != lastWake.tv_sec) {
++				lastWake = now;
++				Thread::lab3WakeWatch((uint64_t)now.tv_sec * 1000000ull + (uint64_t)now.tv_nsec / 1000ull);
++			}
++		}
++
+ 		// lab 2 C24: per-call counters (see dserver_frostline_count_call)
+ 		{
+ 			static struct timespec lastCheck = {0, 0};
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index dfce7c1..823489a 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++#include <cstring>
+ /**
+  * This file is part of Darling.
+  *
+@@ -2062,5 +2064,84 @@ std::string DarlingServer::Thread::frostlineSnapshotLine() const {
+ 	line += " interrupts=" + std::to_string(_interrupts.size()) + " pending_interrupts=" + std::to_string(_pendingInterrupts.size());
+ 	line += " defer_s2c=" + std::to_string(_deferReplyForS2C);
+ 	line += " s2c_self=" + std::to_string(_s2cSelfWait) + " int_held=" + std::to_string(_lab3InterruptDeferred) + " s2c_reply=" + std::to_string(!!_s2cReply) + " dropped_run=" + std::to_string(_lab3DroppedRun);   /* lab 3 0228 diag */
++	if (_dtapeThread) {   /* lab 3 v48 L3-0274 diag: the XNU wait state (racy reads) */
++		uint32_t d[5];
++		dtape_thread_lab3_describe(_dtapeThread, d);
++		char buf[160];
++		snprintf(buf, sizeof(buf), " th_state=0x%x wait_result=%d hint=%u ith_state=0x%x waitq_type=%d block_wait=%d", d[0], (int)d[1], d[2], d[3], (int)d[4] - 1,
++			(int)dtape_thread_block_wait_satisfied(_dtapeThread) + 2 * (int)dtape_thread_block_wait_unsatisfied(_dtapeThread));
++		line += buf;
++	}
+ 	return line;
+ }
++
++/*
++ * lab 3 v48 L3-0274: the receiver watchdog. Once a second (Server loop) every client microthread that is suspended with
++ * nothing pending is checked for the two shapes of a lost receiver wakeup (verdict47 §3):
++ *   resume:   its wait was satisfied (TH_WAIT clear, thread_block_parameter() parked) but the microthread was never run;
++ *   stranded: it still waits on a port receive while that port already holds a message (the post did not find it).
++ * A shape seen at two consecutive checks (1-2 s) is logged with the thread's XNU state and recovered: resume() runs the
++ * parked wait once more; a stranded receive is interrupted (mach_msg returns MACH_RCV_INTERRUPTED in the server and
++ * libsystem_kernel's mach_msg() retries the receive, which takes the queued message). DARLINGSERVER_LAB3_WAKEWATCH=log
++ * logs without recovering, =0 turns the watchdog off.
++ */
++namespace {
++	struct Lab3WakeEntry { int kind; uint64_t firstUs; uint64_t waitq; };
++	std::unordered_map<const DarlingServer::Thread*, Lab3WakeEntry> lab3WakeEntries;
++	unsigned long lab3WakeCounts[3];
++};
++
++void DarlingServer::Thread::lab3WakeWatch(uint64_t monoUs) {
++	static int mode = -1;   // 0 off, 1 log, 2 log + recover
++	if (mode < 0) {
++		const char* e = getenv("DARLINGSERVER_LAB3_WAKEWATCH");
++		mode = (e && strcmp(e, "0") == 0) ? 0 : (e && strcmp(e, "log") == 0) ? 1 : 2;
++		dprintf(2, "darlingserver: lab3-v48 wakewatch mode=%d\n", mode);
++	}
++	if (mode == 0) {
++		return;
++	}
++	std::unordered_map<const Thread*, Lab3WakeEntry> next;
++	for (auto& thread: threadRegistry().copyEntries()) {
++		int kind = 0;
++		uint64_t waitq = 0;
++		uint32_t thState = 0;
++		{
++			std::shared_lock lock(thread->_rwlock);
++			if (!thread->_suspended || thread->_running || thread->_dead || thread->_terminating || thread->_pendingCall ||
++			    thread->_pendingCallOverride || !thread->_dtapeThread) {
++				continue;
++			}
++			if (thread->_interrupts.empty() && dtape_thread_block_wait_satisfied(thread->_dtapeThread)) {
++				kind = 1;
++			} else if (dtape_thread_lab3_receive_stranded(thread->_dtapeThread, &waitq, &thState)) {
++				kind = 2;
++			}
++		}
++		if (!kind) {
++			continue;
++		}
++		auto it = lab3WakeEntries.find(thread.get());
++		if (it == lab3WakeEntries.end() || it->second.kind != kind || (kind == 2 && it->second.waitq != waitq)) {
++			next[thread.get()] = Lab3WakeEntry{kind, monoUs, waitq};
++			continue;
++		}
++		uint64_t stuckMs = (monoUs - it->second.firstUs) / 1000;
++		unsigned long n = ++lab3WakeCounts[kind];
++		int kr = 0;
++		if (mode == 2) {
++			if (kind == 1) {
++				thread->resume();
++			} else {
++				kr = dtape_thread_lab3_receive_unstrand(thread->_dtapeThread, waitq);
++			}
++		}
++		uint32_t d[5] = {0};
++		dtape_thread_lab3_describe(thread->_dtapeThread, d);
++		dprintf(2, "darlingserver: lab3-v48 lost-wakeup kind=%s n=%lu tid=%d nstid=%d pid=%d stuck_ms>=%llu th_state=0x%x wait_result=%d hint=%u ith_state=0x%x waitq_type=%d recovered=%s kr=%d mono_us=%llu\n",
++			kind == 1 ? "resume" : "stranded", n, (int)thread->_tid, (int)thread->_nstid,
++			thread->_process ? (int)thread->_process->nsid() : -1, (unsigned long long)stuckMs, thState ? thState : d[0], (int)d[1], d[2], d[3],
++			(int)d[4] - 1, mode == 2 ? "yes" : "no", kr, (unsigned long long)monoUs);
++	}
++	lab3WakeEntries.swap(next);
++}

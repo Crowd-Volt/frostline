@@ -93,8 +93,8 @@
      561
     ],
     "process": "safariviewservice",
-    "note": "Allow on GoToSocial's consent page (lab 2 signin.sh)",
-    "ready_text": "Allow",
+    "note": "Allow on GoToSocial's consent page (lab 2 signin.sh); canon4.22: wait for the page title, not the button: OCR never reads the white-on-blue \"Allow\" (MEASURED on the c4211r3 consent screenshots of both apps: every other line read, Allow absent)",
+    "ready_text": "Authorize app",
     "wait": 30
    },
    {

@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 13:51:02 +0000
+Subject: [PATCH] D130: a process started from Linux can inherit a d
+
+What: L3-0272: a process started from Linux can inherit a
+
+Why: lab 3 v48: frostline exec tool stdio + bootstrap port; lost microthread wakeup watchdog
+
+Evidence: lab 3 verdict48 (PR #43 body)
+Origin: lab 3 v48 (PR #43, lab 3's 0127-L3-0272)
+Canon3-Id: D130
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/process.cpp | 45 +++++++++++++++++++++-
+ 1 file changed, 44 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index ed38157..ffc4061 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -145,8 +145,51 @@ DarlingServer::Process::Process(ID id, NSID nsid, Architecture architecture, int
+ 		_groups = parentProcess->_groups;
+ 	}
+ 
++	// lab 3 v48 L3-0272 (frostline exec): a process started from Linux has no Darling parent, so its task gets no special
++	// ports (no bootstrap port: the sim libxpc latches "services unavailable", QuartzCore polls for a display server for
++	// 5 s). DARLING_BOOTSTRAP_DONOR_PID=<pid> in its exec environment names a live Darling process of the same uid whose
++	// special and exception ports it inherits instead, as a child of that process would. Only the ports: the donor is
++	// not its parent (no fork wait, no NOTE_FORK, no vchroot or groups). Unset, or a parent exists: unchanged.
++	std::shared_ptr<Process> portDonor = nullptr;
++	if (!parentProcess) {
++		std::ifstream environFile("/proc/" + std::to_string(id) + "/environ", std::ios::binary);
++		std::string entry;
++		static const std::string key = "DARLING_BOOTSTRAP_DONOR_PID=";
++		while (std::getline(environFile, entry, '\0')) {
++			if (entry.compare(0, key.size(), key) != 0) {
++				continue;
++			}
++			int donorID = 0;
++			try {
++				donorID = std::stoi(entry.substr(key.size()));
++			} catch (...) {
++				donorID = 0;
++			}
++			auto uidOf = [](int pid) -> std::string {
++				std::ifstream st("/proc/" + std::to_string(pid) + "/status");
++				std::string l;
++				while (std::getline(st, l)) {
++					if (l.compare(0, 4, "Uid:") == 0) {
++						return l;
++					}
++				}
++				return std::string();
++			};
++			if (donorID > 0 && donorID != id) {
++				if (auto maybeDonor = processRegistry().lookupEntryByID(donorID)) {
++					std::string mine = uidOf(id);
++					if (!mine.empty() && mine == uidOf(donorID)) {
++						portDonor = *maybeDonor;
++					}
++				}
++			}
++			processLog.info() << "Process " << id << " port donor " << donorID << (portDonor ? " adopted" : " refused") << processLog.endLog;
++			break;
++		}
++	}
++
+ 	// NOTE: see thread.cpp for why it's okay to use `this` here
+-	_dtapeTask = dtape_task_create(parentProcess ? parentProcess->_dtapeTask : nullptr, _nspid, this, static_cast<dserver_rpc_architecture_t>(_architecture));
++	_dtapeTask = dtape_task_create(parentProcess ? parentProcess->_dtapeTask : (portDonor ? portDonor->_dtapeTask : nullptr), _nspid, this, static_cast<dserver_rpc_architecture_t>(_architecture));
+ 	_dtapeForkWaitSemaphore = dtape_semaphore_create(_dtapeTask, 0);
+ 
+ 	processLog.info() << "New process created with ID " << _pid << " and NSID " << _nspid;

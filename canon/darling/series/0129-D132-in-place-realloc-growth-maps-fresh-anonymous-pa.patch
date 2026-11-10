@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 14:28:48 +0000
+Subject: [PATCH] D132: in place realloc growth maps fresh anonymous pages
+
+What: a fixed VM_MEMORY_REALLOC map gets fresh anonymous pages with MAP_FIXED_NOREPLACE
+
+Why: Swiftfin status=87 (SIGBUS): in-place huge-chunk growth mremapped a D99 darling-ool memfd page past its end
+
+Evidence: lab 2 t32: rgprobe SIGBUS every run before, 24/24 after; Swiftfin 6/6 played (before 2/9)
+Origin: lab 2 t32 (PR #45, lab 2's D126 = series 0123)
+Canon3-Id: D132
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c       | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index c95798f..952701b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -743,9 +743,21 @@ kern_return_t _kernelrpc_mach_vm_map_trap_impl(
+ 
+ 	if (!(flags & VM_FLAGS_ANYWHERE))
+ 		posix_flags |= MAP_FIXED;
+-	if ((flags >> 24) == VM_MEMORY_REALLOC)
++	if ((flags >> 24) == VM_MEMORY_REALLOC) {
++#if defined(__aarch64__) || defined(__arm64__)
++		/* D126 (lab 2 t32): libmalloc grows a huge chunk in place with a fixed, non-overwriting VM_MEMORY_REALLOC map right
++		 * after it. Growing the chunk's last page with mremap extends whatever maps that page; after a zero-copy vm_copy
++		 * (D99) it is a MAP_PRIVATE memfd page, so the growth became file pages past the memfd's end and the first touch
++		 * raised SIGBUS (MEASURED: Swiftfin, vma 0x3e4000 over a 0x2b4000 darling-ool memfd, BUS_ADRERR at +0x31afe0 in a
++		 * Data append). XNU gives the range fresh zero-filled memory and fails when it is taken: an anonymous
++		 * MAP_FIXED_NOREPLACE mapping does exactly that, whatever backs the neighbour. */
++		if (!(flags & VM_FLAGS_ANYWHERE)) {
++			int placed = sys_mmap_anon_noreplace((void*)*address, size, prot);
++			addr = placed == 0 ? (void*)*address : MAP_FAILED;
++		} else
++#endif
+ 		addr = (void*)__linux_mremap(((char*)*address) - 0x1000, 0x1000, 0x1000 + size, 0, NULL);
+-	else {
++	} else {
+ #if defined(__aarch64__) || defined(__arm64__)
+ 		if (bounded_anywhere)
+ 			addr = arm64_mach_vm_mmap_anywhere((void*)*address, size, prot);

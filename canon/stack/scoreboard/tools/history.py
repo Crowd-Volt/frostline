@@ -55,13 +55,21 @@ def load_run(p):
             pass
     rows = d.get('final') or []
     per = {}
+    twins = {}
     for r in rows:
+        if r.get('twin_of'):   # L4-0139: a Linux-built twin is compared, never scored
+            twins[r['twin_of']] = {'u': 1 if r.get('usable') else 0, 'c': core_state(r), 'ui': r.get('first_ui_s')}
+            continue
         if reg.get(r['app'], {}).get('category', 'app') != 'app':
             continue   # probes are not scored
         per[r['app']] = {'u': 1 if r.get('usable') else 0, 'c': core_state(r), 'why': reason(r)}
         oc = r.get('outcome') or {}
         if oc:   # L4-0137: the flake-retry outcome; u and c stay the first try (the headline)
             per[r['app']].update(uo=oc.get('usable'), co=oc.get('core'))
+    for app, t in twins.items():
+        if app in per:
+            per[app]['linux'] = t
+            per[app]['ui'] = next((r.get('first_ui_s') for r in rows if r['app'] == app), None)
     return d, per
 
 
@@ -125,7 +133,8 @@ def entry(run_json, kit):
             'flake': {k: fk.get(k) for k in ('retried', 'usable_flaky', 'core_flaky', 'usable_fail', 'core_fail')} if fk.get('counted') else None,
             # L4-0128: how cold launches were scheduled, and the disk the run saw (run.py's 1 Hz sampler)
             'sched': {k: (d.get('scheduler') or {}).get(k) for k in ('order', 'cold_max', 'io_some_max')} if d.get('scheduler') else None,
-            'disk': d.get('io')}
+            'disk': d.get('io'),
+            'builds': {k: s['builds'][k] for k in ('apps_with_linux', 'xcode', 'linux', 'differ')} if s.get('builds') else None}
 
 
 def read_history(p):
@@ -186,7 +195,10 @@ def diff(ea, eb):
            'mac_valid': [mac_valid(ea), mac_valid(eb)],
            'newly_usable': [], 'newly_unusable': [], 'core_newly_passing': [], 'core_newly_failing': [],
            'added': sorted(set(pb) - set(pa)), 'removed': sorted(set(pa) - set(pb)), 'reason_changed': [],
-           'flake_b': eb.get('flake')}
+           'flake_b': eb.get('flake'),
+           # L4-0139: per app in B with a Linux-built twin in either run: (xcode B, linux B, linux A)
+           'linux_b': {app: (pb[app], pb[app].get('linux'), (pa.get(app) or {}).get('linux'))
+                       for app in pb if pb[app].get('linux') or (pa.get(app) or {}).get('linux')} or None}
     w = io_flag(eb)
     if w:
         out['io_warning'] = w + ', so launch timeouts in it may be the host, not the apps'
@@ -232,6 +244,12 @@ def diff_md(d):
         L.append('')
     if quiet:
         L.append('No app changed result.')
+    if d.get('linux_b'):   # L4-0139: run B's Xcode vs Linux-built column (the Xcode build is the headline above)
+        L += ['', '**Xcode vs Linux-built in %s:**' % d['to'], '', '| App | Xcode (usable · core · first UI) | Linux-built | Linux-built in %s |' % d['from'],
+              '|---|---|---|---|']
+        cell = lambda x: '\u2014' if not x else '%s · %s · %s' % ('yes' if x['u'] else 'no', x['c'], ('%s s' % x['ui']) if x.get('ui') is not None else 'no UI')   # noqa: E731
+        for app, (x, lb, la) in sorted(d['linux_b'].items()):
+            L.append('| %s | %s | %s | %s |' % (app, cell(x), cell(lb), cell(la)))
     fb = d.get('flake_b')
     if fb:   # L4-0137: run B's flaky passes (first try failed, the end-of-run retry passed), not in the headline above
         L += ['', '**Flaky passes in %s** (not counted above): usable %s; core %s. Failed again on retry: usable %s; core %s.' % (

@@ -11,7 +11,13 @@
  *
  * STATUS (lab 2 t30, C79): the IO cycle runs. AudioQueue, AVAudioPlayer and AVPlayer (H.264 + AAC) render at 48 kHz; the
  * null sink counts the samples and the `audiowav` sink writes them as a float WAV (a generated 440 Hz tone comes back exact).
- * Input delivers silence. Needs Darling D123 (MAP_MEM_NAMED_CREATE) for AudioQueue buffers. */
+ * Input delivers silence. Needs Darling D123 (MAP_MEM_NAMED_CREATE) for AudioQueue buffers.
+ *
+ * C81 (lab 2 t32, EXPERIMENT, FROSTLINE_CHILD_ENV_FL_AUDIO_NOTIFY=1): server -> client property-change notifications. System_Open (1010037) hands over the client's notification
+ * port (its first port descriptor, made send); the server sends Object_PropertyListener (1010500, the client's
+ * HALC_HALB_MIGClient subsystem 1010500..1010506, MEASURED from its stub) when a device starts or stops running ('goin',
+ * 'gone'), when the aggregate is created or destroyed (system 'dev#', the aggregate's 'livn') and when a client sets a default
+ * device ('dOut', 'sOut', 'dIn '). */
 #include <CoreFoundation/CoreFoundation.h>
 #include <mach/mach.h>
 #include <pthread.h>
@@ -25,6 +31,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <mach/ndr.h>
 
 #define LOGMAX 3000
 static unsigned nlog;
@@ -51,6 +58,8 @@ static double rate = 48000.0;
 static int no_input;   /* lab: FROSTLINE_CHILD_ENV_FL_AUDIO_NO_INPUT=1 hides the default input device */
 static uint32_t frame_size = 512;
 static uint32_t running_out, running_in;
+static int notify_on;   /* C81 EXPERIMENT switch (below) */
+static uint32_t def_out = 2, def_sys = 2, def_in = 4;   /* OBJ_OUT, OBJ_OUT, OBJ_IN (enum below); C81: settable, notified */
 
 struct asbd { double rate; uint32_t fmt, flags, bpp, fpp, bpf, ch, bits, res; };
 struct ranged { struct asbd f; double lo, hi; };
@@ -91,7 +100,7 @@ static struct prop sys_props[] = {
 #define DEVICE_COMMON(name, uid) \
     U('clas', S_ANY, 'adev'), U('bcls', S_ANY, 'aobj'), U('stdv', S_ANY, OBJ_SYS), S('lnam', S_ANY, name), S('name', S_ANY, name), \
     S('lmak', S_ANY, "Frostline"), S('uid ', S_ANY, uid), S('muid', S_ANY, uid ".model"), U('tran', S_ANY, 'virt'), \
-    U('livn', S_ANY, 1), U('hidn', S_ANY, 0), U('clkd', S_ANY, 0), U('hogp', S_ANY, 0xffffffffu), U('ltnc', S_ANY, 0), \
+    U('livn', S_ANY, 1), U('gone', S_ANY, 0), U('hidn', S_ANY, 0), U('clkd', S_ANY, 0), U('hogp', S_ANY, 0xffffffffu), U('ltnc', S_ANY, 0), \
     U('saft', S_ANY, 0), U('nsrt', S_ANY, 0) /* replaced: F64 below */, AF('nsr#', S_ANY, rates, 4), AF('fsz#', S_ANY, fsz_range, 2), \
     U('fsiz', S_ANY, 0) /* dynamic */, U('dflt', S_ANY, 1), U('sflt', S_ANY, 1), U('rclc', S_ANY, 0), U('mute', S_ANY, 0), \
     U('cnfp', S_ANY, 0), A('ctrl', S_ANY, empty_list, 0), { 'ioct', S_ANY, T_PLIST, 0, 0, 0, 0, 0 }
@@ -197,7 +206,9 @@ static int lookup(uint32_t obj, uint32_t sel, uint32_t scope, struct val *v) {
     memset(v, 0, sizeof *v); v->type = hit->type; v->u = hit->u; v->f = hit->f; v->p = hit->p; v->n = hit->n; v->s = hit->s;
     if (sel == 'nsrt') { v->type = T_F64; v->f = rate; }
     if (sel == 'fsiz') v->u = frame_size;
-    if (sel == 'goin') v->u = is_ioctx(obj) ? (uint32_t)ioctxs[obj - IOCTX_BASE].run : obj == OBJ_IN ? running_in : running_out;
+    if (sel == 'gone' && !notify_on) return ERR_UNKNOWN_PROP;
+    if (sel == 'goin' || sel == 'gone') v->u = is_ioctx(obj) ? (uint32_t)ioctxs[obj - IOCTX_BASE].run : obj == OBJ_IN ? running_in : running_out;
+    if (obj == OBJ_SYS && (sel == 'dOut' || sel == 'sOut' || sel == 'dIn ')) v->u = wire_id(sel == 'dOut' ? def_out : sel == 'sOut' ? def_sys : def_in);
     if ((sel == 'dev#' || sel == 'ownd') && obj == OBJ_SYS) v->n = ndevs;
     if (sel == 'dIn ' && obj == OBJ_SYS && no_input) v->u = 0;
     if (sel == 'uid ' && obj == OBJ_AGG) v->s = agg_uid;
@@ -282,6 +293,39 @@ static void prop_log(const char *what, const q_addr *q, int err) {
                         err ? "err " : "ok ", err);
 }
 
+/* ---- C81: server -> client notifications ---- */
+static mach_port_t notify_port;   /* send right to the client's HALB_MIGClient port, from System_Open */
+/* EXPERIMENT (lab 2 t32): opt-in with FROSTLINE_CHILD_ENV_FL_AUDIO_NOTIFY=1. With it on, CompatProbe services'
+ * quicklook.preview-controller timed out in 3 of 4 chains (0 of 4 off); cause not found. Off = the C79 behaviour. */
+static pthread_mutex_t notify_lock = PTHREAD_MUTEX_INITIALIZER;
+static unsigned long notify_sent, notify_failed;
+struct paddr { uint32_t sel, scope, elem; };
+/* Object_PropertyListener (1010500): complex, one OOL descriptor of n AudioObjectPropertyAddress (12 bytes each), NDR, object id,
+ * n; msgh_size 60 (the client stub checks size 0x3c, the descriptor type and n == size / 12). A simpleroutine: no reply. */
+static void notify(uint32_t obj, const struct paddr *a, uint32_t n) {
+    pthread_mutex_lock(&notify_lock);
+    kern_return_t kr = MACH_SEND_INVALID_DEST;
+    if (notify_port) {
+        #pragma pack(push, 4)
+        struct { mach_msg_header_t h; mach_msg_body_t b; mach_msg_ool_descriptor_t d; NDR_record_t ndr; uint32_t obj, n; } m;
+        #pragma pack(pop)
+        memset(&m, 0, sizeof m);
+        m.h.msgh_bits = MACH_MSGH_BITS_COMPLEX | MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0); m.h.msgh_size = sizeof m;
+        m.h.msgh_remote_port = notify_port; m.h.msgh_id = 1010500; m.b.msgh_descriptor_count = 1;
+        m.d.address = (void *)a; m.d.size = n * (uint32_t)sizeof *a; m.d.deallocate = 0; m.d.copy = MACH_MSG_VIRTUAL_COPY; m.d.type = MACH_MSG_OOL_DESCRIPTOR;
+        m.ndr = NDR_record; m.obj = wire_id(obj); m.n = n;
+        kr = mach_msg(&m.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof m, 0, MACH_PORT_NULL, 100, MACH_PORT_NULL);
+        if (kr == MACH_SEND_INVALID_DEST || kr == MACH_SEND_INVALID_RIGHT) { mach_port_deallocate(mach_task_self(), notify_port); notify_port = MACH_PORT_NULL; }
+    }
+    if (kr) notify_failed++; else notify_sent++;
+    pthread_mutex_unlock(&notify_lock);
+    char a4[5]; LOG("notify obj=%u sel=%s n=%u kr=%#x sent=%lu failed=%lu\n", wire_id(obj), fcc(a[0].sel, a4), n, kr, notify_sent, notify_failed);
+}
+static void notify1(uint32_t obj, uint32_t sel) { struct paddr a = { sel, S_GLOB, 0 }; notify(obj, &a, 1); }
+static void notify_running(uint32_t dev) {   /* 'goin' and 'gone' of a device whose running state changed */
+    struct paddr a[2] = { { 'goin', S_GLOB, 0 }, { 'gone', S_GLOB, 0 } }; notify(dev, a, 2);
+}
+
 static void handle_get(mach_msg_header_t *in, int id) {
     const q_addr *q = (const q_addr *)in;
     struct val v; int err = lookup(q->obj, q->sel, q->scope, &v);
@@ -358,18 +402,36 @@ static void handle_get_raw(mach_msg_header_t *in) {   /* 1010015: OOL in/out buf
     reply_ool(in, buf, n, n);
 }
 
+/* C81: a client sets a default device (system 'dOut', 'sOut', 'dIn '). Returns 1 when it replied. */
+static int set_default(mach_msg_header_t *in, uint32_t obj, uint32_t sel, uint32_t v) {
+    if (!notify_on || unwire_id(obj) != OBJ_SYS || (sel != 'dOut' && sel != 'sOut' && sel != 'dIn ')) return 0;
+    uint32_t d = unwire_id(v), *slot = sel == 'dOut' ? &def_out : sel == 'sOut' ? &def_sys : &def_in;
+    int ok = sel == 'dIn ' ? (d == OBJ_IN || (d == OBJ_AGG && agg_live && agg_has_in)) : (d == OBJ_OUT || (d == OBJ_AGG && agg_live));
+    char a[5]; LOG("set-default sel=%s dev=%u ok=%d changed=%d\n", fcc(sel, a), v, ok, ok && *slot != d);
+    if (!ok) { reply_ret(in, ERR_BAD_OBJECT); return 1; }
+    int changed = *slot != d; *slot = d; reply_ret(in, 0);
+    if (changed) notify1(OBJ_SYS, sel);
+    return 1;
+}
 static void handle_set(mach_msg_header_t *in) {
     const q_addr *q = (const q_addr *)in; char a[5];
     if (in->msgh_id == 1010030) {   /* set u32: obj sel scope elem value */
         uint32_t v; memcpy(&v, (const uint8_t *)in + 48, 4);
         if (q->sel == 'fsiz' && v >= 14 && v <= 4096) frame_size = v;
         LOG("set-u32 obj=%u sel=%s v=%u\n", q->obj, fcc(q->sel, a), v);
+        if (set_default(in, q->obj, q->sel, v)) return;
     } else if (in->msgh_id == 1010032) {
         double d; memcpy(&d, (const uint8_t *)in + 48, 8);
         LOG("set-f64 obj=%u sel=%s v=%g\n", q->obj, fcc(q->sel, a), d);
     } else if (in->msgh_id == 1010046) {   /* set with OOL data: obj sel scope elem after the descriptor (e.g. 'guse' stream usage) */
         const uint8_t *b = (const uint8_t *)in; uint32_t f[4]; memcpy(f, b + 52, 16); const mach_msg_ool_descriptor_t *d = (const mach_msg_ool_descriptor_t *)(b + 28);
         char c4[5], s4[5]; LOG("set-raw obj=%u sel=%s scope=%s size=%u\n", f[0], fcc(f[1], c4), fcc(f[2], s4), d->size);
+    } else if (in->msgh_id == 1010029 && in->msgh_size >= 92) {   /* C81: generic set (MEASURED stub layout): OOL qualifier at 28, OOL data
+         * at 44 (size at 56), NDR, obj 68, selector 72, scope 76, element 80, qualifier size 84, data size 88 */
+        const uint8_t *b = (const uint8_t *)in; uint32_t f[3]; memcpy(f, b + 68, 12);
+        const mach_msg_ool_descriptor_t *d = (const mach_msg_ool_descriptor_t *)(b + 44);
+        char c4[5]; LOG("set obj=%u sel=%s data=%u\n", f[0], fcc(f[1], c4), d->size);
+        uint32_t v; if (d->size == 4 && d->address) { memcpy(&v, d->address, 4); if (set_default(in, f[0], f[1], v)) return; }
     } else LOG("set id=%d size=%u\n", in->msgh_id, in->msgh_size);
     reply_ret(in, 0);
 }
@@ -428,7 +490,10 @@ static void *io_thread(void *arg) {
     uint64_t period = (uint64_t)(frame_size * 1e9 / rate), next = 0, sample = 0, anchor = 0;
     struct { mach_msg_header_t h; } msg; struct { mach_msg_header_t h; uint8_t pad[64]; } in;
     uint64_t nz_a = 0;
+    uint32_t was_out = running_out, was_in = running_in;
     if (out) running_out = 1; if (c->dev != OBJ_OUT) running_in = 1;
+    if (running_out != was_out) { notify_running(OBJ_OUT); if (c->dev == OBJ_AGG) notify_running(OBJ_AGG); }   /* C81 */
+    if (running_in != was_in) notify_running(OBJ_IN);
     LOG("io-start ctx=%d dev=%u frames=%u period_ns=%llu ring=%u\n", (int)(c - ioctxs) + IOCTX_BASE, c->dev, frame_size, (unsigned long long)period, c->ring_frames);
     anchor = mach_absolute_time(); next = ns_now(); status_write(base, 0, frame_size, anchor, ticks_per_frame);
     while (c->run) {
@@ -463,7 +528,10 @@ static void *io_thread(void *arg) {
         if (c->cycles % 500 == 0) LOG("io ctx=%d cycles=%llu frames=%llu nonzero_samples=%llu late=%llu\n", (int)(c - ioctxs) + IOCTX_BASE,
                                       (unsigned long long)c->cycles, (unsigned long long)c->frames, (unsigned long long)nz_a, (unsigned long long)c->late);
     }
-    if (out) running_out = 0; if (c->dev != OBJ_OUT) running_in = 0;
+    { uint32_t was_out = running_out, was_in = running_in;
+      if (out) running_out = 0; if (c->dev != OBJ_OUT) running_in = 0;
+      if (running_out != was_out) { notify_running(OBJ_OUT); if (c->dev == OBJ_AGG) notify_running(OBJ_AGG); }   /* C81 */
+      if (running_in != was_in) notify_running(OBJ_IN); }
     LOG("io-stop ctx=%d cycles=%llu frames=%llu nonzero_samples=%llu late=%llu client_cycle=%u\n", (int)(c - ioctxs) + IOCTX_BASE, (unsigned long long)c->cycles,
         (unsigned long long)c->frames, (unsigned long long)nz_a, (unsigned long long)c->late,
         *(uint32_t *)(base + 0x124));
@@ -530,7 +598,13 @@ static void dispatch(mach_msg_header_t *in) {
     switch (id) {
     case 1010071: case 1010066: case 1010062:   /* newer System_Open variants: decline, the client falls back (the port-message IO cycle) */
         LOG("open id=%d declined\n", id); reply_ret(in, MIG_BAD_ID); return;
-    case 1010037: LOG("open id=%d ok\n", id); reply_ret(in, 0); return;
+    case 1010037: {   /* System_Open: port descriptor 0 (offset 28, made send) is the client's notification port (C81) */
+        mach_msg_port_descriptor_t *pd = (mach_msg_port_descriptor_t *)((uint8_t *)in + 28);
+        int has = (in->msgh_bits & MACH_MSGH_BITS_COMPLEX) && ((mach_msg_body_t *)(in + 1))->msgh_descriptor_count >= 1 && pd->type == MACH_MSG_PORT_DESCRIPTOR;
+        pthread_mutex_lock(&notify_lock);
+        if (notify_on && has && pd->name) { if (notify_port) mach_port_deallocate(mach_task_self(), notify_port); notify_port = pd->name; pd->name = MACH_PORT_NULL; }
+        pthread_mutex_unlock(&notify_lock);
+        LOG("open id=%d ok notify_port=%#x\n", id, notify_port); reply_ret(in, 0); return; }
     case 1010002: {
         uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4); uint32_t c = obj_class(obj);
         LOG("object-info obj=%u class=%#x\n", obj, c);
@@ -588,11 +662,15 @@ static void dispatch(mach_msg_header_t *in) {
           for (char *p = desc; *p; p++) if (*p == '\n') *p = ' ';
           static int nagg; if (nagg++ < 2) LOG("create-aggregate composition=%.600s\n", desc); }
         LOG("create-aggregate id=%u uid=%s\n", wire_id(OBJ_AGG), agg_uid);
-        reply_u32(in, wire_id(OBJ_AGG)); return;
+        reply_u32(in, wire_id(OBJ_AGG)); notify1(OBJ_SYS, 'dev#'); return;
     }
     case 1010006: { uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4); LOG("destroy-aggregate id=%u\n", obj);
-        if (agg_live && unwire_id(obj) == OBJ_AGG) { agg_live = 0; ndevs = 2; }   /* the current aggregate goes; an older one is already gone */
-        reply_ret(in, 0); return; }
+        int gone = agg_live && unwire_id(obj) == OBJ_AGG;
+        if (gone) { agg_live = 0; ndevs = 2;   /* the current aggregate goes; an older one is already gone */
+            if (def_out == OBJ_AGG) def_out = OBJ_OUT; if (def_sys == OBJ_AGG) def_sys = OBJ_OUT; if (def_in == OBJ_AGG) def_in = OBJ_IN; }
+        reply_ret(in, 0);
+        if (gone) { notify1(OBJ_AGG, 'livn'); notify1(OBJ_SYS, 'dev#'); }   /* C81: the device died (its properties now answer '!obj') */
+        return; }
     case 1010004: { uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4); LOG("destroy-ioctx id=%u\n", obj);
         if (is_ioctx(obj)) { io_stop(&ioctxs[obj - IOCTX_BASE]); ioctxs[obj - IOCTX_BASE].used = 0; } reply_ret(in, 0); return; }
     case 1010011: handle_start_io(in); return;
@@ -643,6 +721,7 @@ static void *loop(void *arg) {
 int cv_audio_server_start(mach_port_t *out) {
     sink_dir = getenv("LINUX_DISPLAY_AUDIO_SINK");
     no_input = getenv("FROSTLINE_CHILD_ENV_FL_AUDIO_NO_INPUT") != NULL;
+    { const char *e = getenv("FROSTLINE_CHILD_ENV_FL_AUDIO_NOTIFY"); notify_on = e && *e == '1'; }
     fmts_out[0].f = fmt_out; fmts_out[0].f.rate = 44100.0; fmts_out[0].lo = fmts_out[0].hi = 44100.0;
     fmts_out[1].f = fmt_out; fmts_out[1].lo = fmts_out[1].hi = 48000.0;
     fmts_in[0].f = fmt_in; fmts_in[0].f.rate = 44100.0; fmts_in[0].lo = fmts_in[0].hi = 44100.0;

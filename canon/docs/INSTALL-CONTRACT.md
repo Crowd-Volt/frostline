@@ -1,0 +1,247 @@
+# Frostline install contract: what `add` and `up` need from an app bundle
+
+This document is for the build stream, which builds iOS-simulator `.app` bundles on Linux without Xcode. It covers what `frostline add` and `frostline up` require of a bundle, what they register, and what they compute at `add`, at first launch or in a background pass. It closes with the build-side hints that could be added safely. It was written from the source code only. Nothing was run. The rule it serves: Frostline is judged on Xcode-built apps, so every build-side hint must stay optional. An app must run the same way with every hint deleted.
+
+Code read:
+
+- HEAD `c85d4a39d444c5c45ebbcbcc032966b7b0a1b455`: worktree `l4t40`, canon4.20 plus lab 4 patches up to L4-0138. Section 4 was added at `448edf2`, two commits later. Those commits change no install-relevant code: they add the AX lookup cache (L4-0139) and a scoreboard build variant, and `frostline.py` and `readahead.py` are unchanged. `run.py` line numbers in this document are at `c85d4a3`; at `448edf2`, add 2 to lines after 955 and 21 to lines after 2540.
+- origin/main `2de33affd027049f65ff746b44abeb251a5db8e4`: canon4.21.
+
+The install path is identical in both versions for `stage_app`, `cmd_add`, `frostline_human.py`, how `run.py` stages the app and registers it with LaunchServices, `app_groups.m`, `ls_register.m` and the Darling csops patches. Where they differ, the statement is tagged **[HEAD]** or **[main]** (see section 6).
+
+Legend: **M** = read from the code at the cited location. **I** = inferred, not read directly. Paths:
+
+- `STATE` = `$FROSTLINE_STATE` (installed default `/var/lib/frostline`).
+- `PROT` = `STATE/protected`, the protected state root (`frostline_config.py`: `cfg.protected`).
+- `AGENT` = `STATE/frostline-agent`.
+- `KIT` = `$FROSTLINE_HOME`.
+
+Short file names used below:
+
+- `fl` = `canon/stack/tools/frostline.py`
+- `flh` = `canon/stack/tools/frostline_human.py`
+- `launch` = `canon/stack/runner/launch.py`
+- `run.py` = `runtime/demoapp-launch/run.py`, the runner, generated as-is by `canon/stack/runner/gen_runner.py`
+- `ra` = `canon/stack/tools/readahead.py`
+- `Dnn` = `canon/darling/series/*-Dnn-*.patch`
+
+## 0. The pipeline in one view
+
+1. **`frostline add SRC`** (`fl:cmd_add`, `flh:add_app`)
+   - Unpacks SRC: a `.app`, a folder holding exactly one `.app`, or a zip/tar holding one (`flh:unpack_source`).
+   - Checks it (`flh:check_build`) and moves it to `STATE/apps/<Name>.app`.
+   - Writes two sidecars: `<Name>.source.json` and, with `--metro-url`, `<Name>.launch.json`.
+   - Unless `--no-warm` is given, runs a traced warm-up `up`, takes a screenshot and runs `down`. Then one more launch records the first-touch order (`fl:_prewarm_order`).
+   - If the app needs the hosted services, queues a LaunchServices prep in the background (`fl:_bg_ls_queue`). M
+2. **`frostline up NAME|PATH`** (`fl:cmd_up`)
+   - Resolves the name (`flh:resolve_app`) and starts the readahead replay or trace (`fl:readahead_start`).
+   - Stages the bundle: hashes every entry, writes a receipt and copies it to `STATE/frostline-apps/<bid>-<digest12>/` (`fl:stage_app`).
+   - `launch.py` then decides the variant tokens (services, share group, LaunchServices, WebKit bridge, app groups, shared cache).
+   - The runner verifies the staged copy against the receipt (`run.py:verify_app`) and builds a fresh prefix with an empty data home. It loads or seeds the LaunchServices stores, registers the app, compiles or replays the provider helpers and admits the shared cache. DisplayHost then spawns the app from the staged path. M
+   - After first UI: the order-record check (`fl:_order_check_spawn`) and the lazy shared-cache build (`fl:_cache_lazy`). M
+
+## 1. What `add` and `up` require of a bundle
+
+### 1a. Bundle shape and Info.plist keys
+
+| field | who reads it | where stored | required or derivable | code |
+|---|---|---|---|---|
+| A directory named `*.app` (or an archive or folder holding exactly one) | `add` (`unpack_source`); `up --app PATH` (`stage_app`: must be a dir with suffix `.app`) | - | **required**. Several `.app`s at the shallowest depth of an archive: refused ("holds N apps"). | M `flh:158-201`, `fl:782` |
+| `Info.plist` at the bundle root, XML or binary | `add`, `up`, runner, `ls_register`, D80 | copied with the bundle | **required** | M `flh:92`, `fl:784` |
+| `CFBundleIdentifier` | `add` (check), `up` (staging dir name, receipt), `run.py` (receipt, LaunchServices key), `ls_register` (registration), observer env `LINUX_DISPLAY_APP_BUNDLE_ID`, learned-services key, D80 default entitlements | receipt `bundle_id` | **required**. Missing: `add` fails "doesn't look like a complete app", `up` fails `usage`. D80 also needs it to match `[A-Za-z0-9.-]+`, else the app gets no default entitlements. | M `flh:204-208`, `fl:785-787`, `run.py:605-617`, D80 `cs_bundle_id_ok` |
+| `CFBundleExecutable`, naming an existing file in the bundle root | same as above, plus `APP_MATCH` and the LaunchServices app-store key (stat of the file) | receipt `executable` | **required** (`is_file()`). D80 requires the running executable's file name to equal it. | M `flh:206`, `fl:786`, `fl:2157`, `run.py:538-543`, D80 |
+| `CFBundleSupportedPlatforms` | `add` only | receipt `platforms` | optional. If present it must contain `iPhoneSimulator`, else `add` refuses it as a device build. `up --app PATH` does not check it. | M `flh:209-213`, `fl:815` |
+| `CFBundleShortVersionString` | `add` / `apps` / receipt | receipt `version` | optional, display only | M `flh:97`, `fl:814` |
+| `MinimumOSVersion` | `stage_app` | receipt `minimum_os` | optional. **Recorded only, never enforced** by Frostline code. | M `fl:814` |
+| `CFBundleDisplayName`, `CFBundleName` | `apps`, `resolve_app` (lookup by display name) | - | optional | M `flh:98`, `flh:136-140` |
+| `AppIdentifierPrefix` (Info.plist string ending in `.`) | D80 default entitlements | - | optional. Becomes the prefix of `application-identifier` in the default set. | M D80 `cs_default_entitlements` |
+| `CFBundleIcons~iphone` / `CFBundleIcons` -> `CFBundlePrimaryIcon.CFBundleIconFiles` | DisplayHost notification banner | - | optional (banner icon) | M `runtime/arm-display/notification_settings.m:415-430` |
+| `PlugIns/*.appex/Info.plist` `NSExtension.NSExtensionPointIdentifier` | `launch:app_services_need`, `fl:_app_needs_services` | - | optional. `com.apple.fileprovider-nonui` turns the hosted services on for this app. | M `launch:702-716`, `fl:5032-5044` |
+| `main.jsbundle` at the bundle root | `stage_app` | receipt `embedded_js_bundle` | optional. **[main]**: marks the app as React Native for readiness (keeps the 60 s `ui-ready` grace; no "settled" early ready). | M `fl:816`; main `ReadyWatch.__init__` |
+| `UIDeviceFamily`, `CFBundleURLTypes`, `UIRequiredDeviceCapabilities`, `CFBundleLocalizations`, `UILaunchScreen`, scene manifest | **not read by Frostline code**. The genuine lsd reads the bundle at registration ("URL schemes, document types ... is what LaunchServices itself reads", `ls_register.m:5-7`), and UIKit reads it at run time. | - | not checked. The screen is always 402x874 points (`fl:112`, iPhone 17 corner radius `launch:151`). | M (absence: grep over `canon/stack` and `runtime/`) |
+
+### 1b. The executable and Mach-O checks
+
+| field | who reads it | where stored | required or derivable | code |
+|---|---|---|---|---|
+| Arch and platform of the main executable | **No Python check on the default path.** `macho_entry_site` (thin MH_MAGIC_64 with LC_MAIN) runs only in the diagnostic `--hid-client-four-site-trace` gdb route. | - | arm64 is needed by the loader (I: mldr/dyld_sim; not read) | M `run.py:255-269`, `run.py:3236-3246` |
+| `LC_BUILD_VERSION` platform | Darling `proc_info` `PROC_PIDPLATFORMINFO` (D73), read from the executable's host path, thin arm64 or the arm64 slice of a fat file. Without the command it answers ENOTSUP, and `containermanagerd` then refused the client as NOT_CODESIGNED (measured for lsd). | - | **needed in practice**: platform 7 (iOS simulator). I: an app without it fails its container lookups the way lsd did. | M D73 header comment and hunk at `cmd == 0x32` |
+| Load commands of the main executable, `*.dylib` beside it (Xcode `*.debug.dylib`), `Frameworks/*.framework/*`, `Frameworks/*.dylib` | `launch:app_links_webkit`: LC_LOAD/WEAK/REEXPORT/LAZY/UPWARD dylib names. Fat files: the arm64 slice (cputype `0x0100000c`). Non-MH_MAGIC_64 files and files under 4 KiB are skipped. | - | optional. Linking `WebKit.framework` turns on the WebKit bridge. Linking `SafariServices`/`AuthenticationServices` turns on the bridge for view services. | M `launch:719-763`, `launch:520-528` |
+| Embedded frameworks and dylibs | dyld_sim loads them **from disk**. The local shared cache holds only runtime view images and three host-support libraries. | the staged copy | part of the bundle | M `ui-runtime-inputs/dyld_cache.py:1-18`, `_input_tree` |
+
+### 1c. Signature and entitlements
+
+The bundle is **never signature-checked**. Nothing in `add`, `up`, `launch.py` or `run.py` verifies a code signature. Code-signing state reaches the guest only through Darling's `csops`, which reads the executable on each call. M (D69, D73, D80, D116)
+
+| field | who computes it | where stored | required or derivable | code |
+|---|---|---|---|---|
+| `CS_OPS_STATUS` | csops, per call | executable bytes | Always `CS_VALID`. Plus `CS_SIGNED` when a CodeDirectory (slot 0, `0xfade0c02`) exists, plus the CodeDirectory flags `& 0x33f02` (ADHOC, RUNTIME, ...), plus `CS_PLATFORM_BINARY` when the CodeDirectory names a platform. An **unsigned** app reports no `CS_SIGNED`. | M D73 hunk "L2-LS-0005" |
+| `CS_OPS_IDENTITY` | csops | executable | the CodeDirectory identifier. Unsigned: an all-zero answer, so no signing identifier. I: tccd/pasted then cannot identify the app (D69 says pasted treats an unidentified reader as a cross-app paste). | M D69 header and `cs_identity` comment |
+| `CS_OPS_CDHASH` | csops | executable | from the CodeDirectory. No signature: EINVAL. | M D73 |
+| Entitlements, XML (`CS_OPS_ENTITLEMENTS_BLOB`, op 7) | csops, sources in this order: **(1)** the Mach-O section `__TEXT,__entitlements` (XML plist, served as-is); **(2)** code-signature slot 5 (`0xfade7171`); **(3)** the **default set**, only when the process is the `CFBundleExecutable` of a `.app`/`.appex`: `application-identifier = [AppIdentifierPrefix]CFBundleIdentifier`, `keychain-access-groups = [that]`; **(4)** none (8 zero bytes). | executable / Info.plist | optional, derivable (the default set) | M D69, D80, D116 `sys_csops` |
+| Entitlements, DER (`CS_OPS_DER_ENTITLEMENTS_BLOB`, op 16) | csops: (1) the section, DER-encoded from its XML (real, date and CDATA values are not encodable: EINVAL); (2) slot 7 (`0xfade7172`) as-is; (3) slot 5, DER-encoded; (4) the default set, DER-encoded | same | same | M D116 |
+| `__TEXT,__ents_der` section | **not read** (no occurrence in any patch) | - | ignored | M (grep) |
+| `com.apple.security.application-groups` | `app_groups.m` constructor in the observer dylib inside the app process, via csops op 7 | - | optional. The listed groups are created before app code runs (section 1e). | M `runtime/linux-ui-observer/app_groups.m:85-123` |
+| `application-identifier`, `keychain-access-groups` | the genuine simulator `securityd` (hosted, `--securityd-daemon`) | keychain in `/Users/runner/Library/Keychains` | derivable (default set). Without either, securityd refused the client (Element X measured). | M D80/D116 comments, `run.py:1723-1735` |
+| `get-task-allow` | **not referenced** anywhere in Frostline code or patches | - | ignored | M (grep) |
+
+Consequences for the build stream:
+
+- An app with no entitlements anywhere gets the Xcode-like default set. M
+- An app with an ad-hoc signature that carries an entitlements slot gets **exactly** that slot, even if it is nearly empty. The default set does not apply then. M D80: "anything that carries entitlements ... gets exactly them".
+- Xcode simulator builds carry the XML in `__TEXT,__entitlements`. I (stated in the D69/D80 comments, not checked against Xcode here). That section wins over any signature slot.
+
+### 1d. Embedded content, file system and modes
+
+| field | who reads it | where stored | required or derivable | code |
+|---|---|---|---|---|
+| Every entry: regular file, directory or symlink | `stage_app` inventories each one (path, mode, bytes, sha256, symlink target). Any other type (fifo, socket, device) fails `up`. | `frostline-apps/<bid>-<d12>/receipt.json` | **required**: only these three types | M `fl:793-813` |
+| `._*`, `.DS_Store` | dropped by `add` (all routes) and by `stage_app` | - | ignored | M `flh:174,185`, `fl:794` |
+| Symlink targets | `run.py:verify_app`: every entry must resolve **inside** the bundle | - | **required**. An escaping or absolute-outside link fails the launch ("app symlink escapes"). | M `run.py:142` |
+| Modes | copied with `copy2`. `stage_app` asserts them after the copy; `verify_app` asserts them before and after the run. | receipt `mode` | required to stay unchanged | M `fl:829-831`, `run.py:141`, `run.py:3600-3601` |
+| Bundle bytes at run time | the app runs from the staged copy (`--software-display`: `app_copy = app`). Landlock denies writes to it. | `STATE/frostline-apps/.../expanded/<Name>.app` | read-only | M `run.py:1538-1546`, `launch:845` |
+| `PlugIns/*.appex`, `Extensions/*.appex` | `ls_register`: registered under `_LSBundlePlugins` (Info.plist + `Path` + `PluginOwnerBundleID`). `extension_registry.m`: the in-process NSExtension registry (STOPGAP: matches are logged, empty arrays returned). | LaunchServices store; `$TMPDIR/frostline-extension-registry.json` | optional | M `ls_register.m:292-314`, `extension_registry.m:1-23` |
+| `Watch/`, nested `.app`s | **no code reads them**. Copied with the bundle. When an archive is unpacked, only the shallowest `.app` is selected. | copied | ignored | M (grep), `flh:191-201` |
+
+### 1e. App group container
+
+| field | who computes it | where stored | required or derivable | code |
+|---|---|---|---|---|
+| Group container path | `app_groups.m` replaces `-[NSFileManager containerURLForSecurityApplicationGroupIdentifier:]` (plus a dyld interpose that never ran) | `$HOME/Library/Group Containers/<id>` = `<prefix>/Users/runner/Library/Group Containers/<id>`, with `Library`, `Library/Caches`, `Library/Preferences` | derivable. Created on first ask for **any** id, entitled or not (logged `entitled=0/1`). Ids that are empty, contain `/`, equal `.` or `..`, or exceed 255 bytes fall through to the genuine call. | M `app_groups.m:28-66` |
+| Pre-created entitled groups | the same dylib's constructor, from csops entitlements | the same, plus `.com.apple.mobile_container_manager.metadata.plist` (`MCMMetadataIdentifier`, ContentClass 7, a random UUID) | derivable | M `app_groups.m:105-123` |
+| On or off | on for every `--app` launch (`noappgroup` turns it off) | - | - | M `launch:431` |
+
+## 2. What gets registered
+
+| field | who computes it | where stored | required or derivable | code |
+|---|---|---|---|---|
+| The added copy | `add` (replaces an earlier one of the same name) | `STATE/apps/<Name>.app`. Name = `--name`, else the bundle's stem. | the source of truth for `up NAME` | M `flh:295-336` |
+| Add identity | `add`: `source_sig` (a `.app`: tree of relpath, size, mtime_ns, mode, link; an archive: size, mtime and first/last MiB) and a digest of the copy's tree | `STATE/apps/<Name>.source.json` `{sig, copy, at}` | derivable. When it matches and the copy is untouched, `add` returns `unchanged` (no copy, no warm-up), so the order records stay current. | M `flh:247-292`, `fl:5120-5144` |
+| Launch settings | `add --metro-url/--metro-bundle-sha256` | `STATE/apps/<Name>.launch.json` | optional | M `flh:217-224` |
+| Name mapping | `up NAME` matches an exact name, then normalised name, display name or bundle id, then a unique substring; also `settings` | - | derived on each call | M `flh:120-142` |
+| Staged input | every `up` (`stage_app`): receipt = kind, source path, app_name, bundle_id, executable, version, minimum_os, platforms, entries, embedded_js_bundle. Dir = sanitised bid + first 12 hex of sha256(receipt). An identical receipt reuses the dir; otherwise it is rebuilt. | `STATE/frostline-apps/<bid>-<d12>/{receipt.json, expanded/<Name>.app}`. **Never pruned** (no deleting code found). | derivable. `launch.py` and `run.py` assert the receipt sha256. | M `fl:775-838`, `launch:603-605`, `run.py:1466-1478` |
+| LaunchServices registration | `frostline-lsregister` (a provider helper with its own `__TEXT,__entitlements`), spawned by DisplayHost: `registerApplicationDictionary` with `ApplicationType=User`, `CFBundleIdentifier`, `Path=/Volumes/SystemRoot<staged path>`, `IsContainerized=NO`, `SignerIdentity="Apple Development"`, `CodeInfoIdentifier=bid`, `_LSBundlePlugins`. The app waits for `frames/lsregister.ready` for up to 30 s (120 s on a seed launch), retried once. | inside lsd's store | derivable. Runs whenever the `lsd` token is set: the default generic route (C72: share group plus the LaunchServices half) and the services route. `nolsd`/`noshare`/`noservices` turn it off. | M `launch:242-251`, `launch:444-446,488-499`, `run.py:2557-2600`, `ls_register.m:316-383` |
+| LaunchServices system store (once per runtime) | the first launch with `lsd` seeds it (~3 min). A keeper thread copies it when stable. | `PROT/lsd-store/<key24>/{*.csstore, complete.json}`. key = sha256(base-layer receipt, `LSD_SCAN_EPOCH`, schema `lsd-system-store/3`, stable SIMULATOR_ROOT, runtime version/build). | derivable | M `run.py:2173-2233` |
+| Kept registration per app | after this launch's registration (`failed=0`) plus 1.5 s of stable store files | `PROT/lsd-store/app-<key24>/`. key = sha256(schema `lsd-app-store/1`, store key, **resolved staged app path**, sha256(Info.plist), executable **(size, mtime_ns, inode)**). | derivable. A hit skips the helper and its wait. | M `run.py:536-591`, `run.py:2235-2248` |
+| LaunchServices prep queue (apps needing services) | `add` (and `add` of an unchanged build), drained by the background job on device `bgcache`/`bgls` | `AGENT/lsprep-pending.json`, `AGENT/lsprep.log` | derivable | M `fl:5055-5116` |
+| Share group | `launch.py` default with the base layer: tokens `sharingd`, `sharesheet` (genuine sharingd as a demand job, in-process sheet and extension registry, STOPGAP), plus the LaunchServices half | per launch | derivable | M `launch:237-251` |
+| Learned services | `down` (`_learn_services_at_down`): an app that died without services gets `pending`, then `on` or `off` | `AGENT/services-learned.json`, keyed by **bundle id** | derivable, host-learned | M `fl:2410-2459` |
+| Data container | runner, per `up`: HOME = CFFIXED_USER_HOME = `/Users/runner`, TMPDIR = `/Users/runner/tmp/`. Seeded dirs: `Library/{Preferences,Caches,Application Support}`, `Library/Caches/<bid>`, `Library/Application Support/<bid>/RCTAsyncLocalStorage_V1`, `Documents`, `tmp`, `Library/Keychains`. Preference seeds: `com.apple.assistant.support`, `com.apple.keyboard.preferences`. | `<prefix>/Users/runner`. The prefix is a fresh, empty, owned `STATE/dn-<8hex>/p` (private tmpfs). **Not kept across `up`s**. Kept across relaunches in one session; `relaunch --reset` restores it. | derivable (empty) | M `run.py:1516-1525,1555-1606,2113-2129,3320-3549`, `fl:4274` |
+| Device identifiers (identifierForVendor seed) | runner, created once per device | `PROT/device-identifiers[/devices/<dev>]` | derivable | M `launch:686-699` |
+| User trust roots | `frostline trust add-root` | `STATE/trust/roots`, seeded into each launch home | optional, user state | M `fl:5258-5279`, `run.py:1573-1578` |
+| `.lproj` / localisation | **no handling for the app**: `.lproj` dirs are copied verbatim, no pruning. Every installed launch passes `-AppleLanguages (en) -AppleLocale en_US`. The `.lproj` rule in `resource_view.py` applies only to runtime framework bundles in the view. | - | - | M `launch:849`, `run.py:2504`, `ui-runtime-inputs/resource_view.py:811-831` |
+
+## 3. What is computed at `add`, at first launch or in a background pass
+
+| field | who computes it | where stored | required or derivable | code |
+|---|---|---|---|---|
+| Warm-up launch + first screenshot | `add` (skipped with `--no-warm` or while a session is live). Traced unless other devices are live. Services stay off when the app needs them and no registration is kept yet (`noautoservices`). | `STATE/shots/<name>-first.png`, run under `STATE/runs/<sid>` | derivable | M `fl:5175-5208` |
+| Per-file content hashes | `stage_app` on every `up`, through the verdict store: a full sha256 is reused only while (dev, inode, size, mtime_ns, ctime_ns) is unchanged | `PROT/verdicts` | derivable (`FROSTLINE_VERDICTS=off` = full hashing) | M `canon/stack/tools/verdict_store.py:1-55`, `fl:799-802` |
+| First-touch order record | `add` (after the warm-up), `prewarm`, the background pass (after a shared-cache build: `_bg_reorder`; stale or missing queue: `_bg_restale`). One evicted launch is traced to first UI plus 2 s. It is recorded again when more than 25% is uncovered. | `PROT/readahead/o<31hex>.order.marshal`. key = sha256([**resolved app path**, sha256(`KIT/stack/runtime-base.json`), variant]). Content `{version 2, recorded, stats, order: [(t_ms, path, dev, inode, size, mtime_ns, ranges)], dirs}`. | **derivable, advisory**. Replay only prefetches. Entries whose file identity differs are skipped. | M `fl:1102-1114`, `fl:4813-4898`, `ra:1-56`, `ra:trace` |
+| v1 working set | the supervisor, only on the **no-first-UI** path | `PROT/readahead/<sha256(app source path)[:32]>.marshal` `{version 1, files: [(path, dev, ino, size, mtime_ns, ranges)]}` | derivable, advisory. The replay falls back to it without an order record. | M `fl:2236-2241`, `ra:147-212` |
+| Warm skip | `readahead replay-order` at each `up`: 96 sampled ranges probed with `RWF_NOWAIT`. At least 90% resident: no replay. A decision, **not a stored marker**. | `PROT/readahead/.replay-last.json` (summary) | derivable | M `ra:222-228`, `ra:813-875` |
+| Last admitted generation per variant | `_order_check` (detached after first UI) | `PROT/readahead/.gen-last.json` | derivable | M `fl:1160-1183` |
+| Stale/missing queue | `_order_check`: `ra.freshness` = `generation` (names another shared-cache generation and none of this one), `files` (under 75% of bytes have a matching identity) or `missing` (added app with no default record) | `PROT/readahead/.stale.json` (+ `.stale.lock`), result in `STATE/runs/<sid>/order-check.json` | derivable | M `fl:1222-1285`, `ra:651-689` |
+| Variant record decision | `_order_variant`: at the first launch of a variant that has no record, its live pages are compared with the default record. `same` (at most 3% miss, at most 75% unmapped) replays the default record; `own` queues a new recording. | `PROT/readahead/.variants.json` | derivable | M `fl:1288-1331` |
+| Provider helpers (DisplayHost, observer dylib, lsregister, ...) | each launch replays the kit's prebuilt store: key = sha256(step name, normalised argv, sha256 of every run/SRC input). A missing entry fails the launch. **No step's argv names the app.** | `KIT/prebuilt` (read-only, replayed as symlinks) | kit content, not per app | M `run.py:1219-1328`, `launch:857` |
+| Host-native helpers (mDNSResponder template, LZFSE decoder) | built once at kit build | `KIT/prebuilt-dnssd/<kit_key>/`, `KIT/prebuilt-native/` | kit content, not per app | M `canon/stack/tools/kit_native_prebuilt.py:1-20` |
+| Resource view, base-layer custody | first launch on a state (`setup` runs Settings once for this) | `STATE/views/<key>/`, `PROT/layercache` | derivable, app-independent | M `ui-runtime-inputs/view_cache.py:1-25`, `launch:419` |
+| Simulator shared cache | background job `_cache-build` on device `bgcache` (`setup` with `--cache later`, or `_cache_lazy` after an `up` that found no generation, at most 2 tries per key), or `prewarm --cache now`. key = sha256(runtime receipts, view key, host-support digests, tools receipt, generator). Admitted only when every image identity matches. | `PROT/dyld/<64hex>/`, newest 3 kept. `AGENT/bgcache.json` (tries per key, reorder state). | derivable, **app-independent** | M `ui-runtime-inputs/dyld_cache.py:1-70`, `fl:4430-4551` |
+| Setup prewarm marker | `setup` after Settings reaches its first screen | `STATE/prewarm-core.json` `{core_sha256}` | derivable | M `canon/stack/tools/frostline_setup.py:1628-1693` |
+| Deferred setup order **[main]** | `prewarm --order later` (setup): the order record of setup's apps is taken by the background job after the shared-cache build | `AGENT/setup-order.json` | derivable | M main `fl:_setup_order_defer`, `_bg_reorder_apps` |
+
+## 4. The edit loop: a changed executable on a running device
+
+The case: one app is installed and running, the build changes only the main executable (or one embedded framework), and the build stream wants the new code on screen without starting a new session. The baseline today is 9.0 s from save to a changed screen, of which `up` is 6.8 s (the build stream's measurement, not from code).
+
+### 4a. What a changed executable invalidates
+
+| item | key or check | after an executable-only (or one-framework) edit | code |
+|---|---|---|---|
+| Staged copy `STATE/frostline-apps/<bid>-<d12>/` | d12 = sha256 of the receipt, which lists every entry's sha256 and the source path | **a new directory and a full copy of the bundle on every edit**. Old directories are never deleted, so disk use grows by one bundle per edit. M (no deleting code). | M `fl:stage_app` (`fl:775-838`) |
+| `STATE/apps/<Name>.app` (only when going through `add`) | `.source.json` tree sig (relpath, size, mtime_ns, mode, link) | changed, so `add` copies the build again. The old copy is removed (rename, then rmtree), so it does not grow. | M `flh:add_app`, `flh:added_unchanged` |
+| Content verdicts | (dev, inode, size, mtime_ns, ctime_ns) per file | only the changed files are hashed again | M `verdict_store.py:1-7` |
+| First-touch order record | key = sha256(resolved app path, sha256(`runtime-base.json`), variant). **No executable identity or hash.** | The same record is still **replayed**, not rejected. Its app entries name files in the previous staged directory. That directory still exists with the same identities, so the replay reads the **old** copy's pages, and the new copy gets no prefetch (its pages are freshly written, so it is mostly resident anyway: I). `freshness()` reports `files` only when under 75% of the record's bytes still match. The app is usually a small share next to the runtime and shared cache (I), so the record stays "current" and is not recorded again. | M `fl:readahead_order_key` (`fl:1106-1114`), `ra:replay_order`, `ra:freshness` |
+| Kept LaunchServices registration | key = (store key, **resolved staged path**, sha256(Info.plist), executable size/mtime_ns/**inode**) | **missed on every edit** (new staged path and new inode). The registration helper runs again, and the app waits for `lsregister.ready` (up to 30 s). The `run.py` comment measured 4.0-6.8 s per registration. A new `PROT/lsd-store/app-<key>/` copy of the store is written each time and never pruned. | M `run.py:530-543`, `run.py:2235-2248`, `run.py:2585-2587` |
+| LaunchServices system store | runtime-only key | unaffected | M `run.py:2190-2201` |
+| Simulator shared cache | runtime receipts, view key, host libraries, tools, generator | unaffected. App images are not in it; dyld_sim loads the executable and embedded frameworks from disk at each process start. | M `ui-runtime-inputs/dyld_cache.py:1-18` |
+| Per-app link cache | none exists. Compile and prebuilt steps take no app input. | nothing to invalidate | M `run.py:1219-1328` (no `command()` argv names the app) |
+| Resource view, base-layer custody, prebuilt store | app-independent | unaffected | M section 3 |
+| Signature status / cdhash / identity | csops opens the executable by its host path on **every call** (D69) | takes effect at the next process start. No code compares CodeDirectory page hashes with the file (no page-hash code in any Darling patch), so a stale ad-hoc signature from a Linux linker is not detected. A linker signature reports `CS_SIGNED` plus the CodeDirectory flags (`0x33f02` covers ADHOC 0x2 and LINKER_SIGNED 0x20000). | M D69, D73 (grep: no `nCodeSlots`/`hashOffset`) |
+| Entitlements | `__TEXT,__entitlements`, slots 5/7, default set: read per call | the new set applies to the next process. App groups are created again by the observer's constructor in each new app process. | M D69/D80/D116, `app_groups.m:125-130` |
+| Services and WebKit-bridge decisions | made by `launch.py` from the bundle **once per `up`** | **not re-decided on a relaunch**. A new WebKit link or a new File Provider appex needs `down` + `up`. | M `launch:181-196`, `launch:520-528` |
+| App data container | per session | kept across relaunches (as on a device) | M `run.py:3510-3550` |
+| Old executable's processes | the runner kills the app by exact PID, matching the executable **name** in its argv | a renamed `CFBundleExecutable` does not match. The generation is then killed as a whole 20 s after the request (`session_killed`). | M `run.py:relaunch_kill_app` (`run.py:425-445`), `run.py:3399-3417` |
+
+### 4b. What `frostline relaunch` does today
+
+| question | answer | code |
+|---|---|---|
+| Mechanism | The CLI writes `RUN/frostline-relaunch-<n>.req` (`{t, from_pid, generation, clear_state, reset, state_from, app}`). The runner takes it, kills the app, archives `frames/` as `frames.g<N>`, applies the reset rules to `Users/runner` and starts the next generation. The CLI waits for a new `client-pid.txt`, then ready (`ReadyWatch`, grace 30 s; `--timeout` default 120 s). | M `fl:_relaunch` (`fl:3480-3600`), `run.py:relaunch_take`, `run.py:3510-3550` |
+| Does it restage the bundle? | **No.** There is no `stage_app`, no new receipt and no `verify_app` for the new generation. `verify_app` runs only before generation 1 and after the last one. | M `run.py:1472`, `run.py:3600-3601` |
+| Default route (no `services`): what is reused | prefix, data home, DNS-SD daemon, Metro front, caches. **darlingserver is restarted** each generation unless the variant has `keepserver` or `device`. The same DisplayHost argv runs again, so **the same staged executable** runs again. A new build is not picked up. | M `launch:401-409` (c85d4a3), `run.py:3334-3350` |
+| `relaunch --app PATH` | The CLI refuses only when the variant **string** contains `nodevice`, `noservices` or `norelaunch`, and requires `PATH/Info.plist`. The runner honours `body['app']` **only when a device host runs**, and a device host runs only with the hosted services (the `device` token is added inside `services_on`). On a default-route session the request is accepted and the **original app is relaunched silently**. | M `fl:3490-3495`, `launch:232-236`, `run.py:3517-3520` |
+| `relaunch --app PATH` on a services session | darlingserver and the device host (lsd, container managers, securityd, ...) are kept. The new generation runs `PATH/<CFBundleExecutable>` **directly from PATH**: no copy, no receipt, no `verify_app`. It is registered with LaunchServices only if its resolved path was not registered earlier **in this session**. A same-path rebuild with a changed Info.plist (URL types, PlugIns) is **not registered again**, so the LaunchServices record is stale. | M `run.py:device_requests` (`run.py:605-631`), `run.py:3517-3520` |
+| Can the guest read an arbitrary PATH? | not established from the code read (Landlock rules for app reads were not traced). I: PATH must at least be readable by the service user (`sudo -u frostline`). | I |
+| Cost | No native-app measurement in the code. Docs, measured on DemoApp (React Native): with `keepserver`, "the DisplayHost chain restarts in ~0.8 s; the app is up at +2.1-2.3 s"; the rest is the app's own startup. Refused when under 90 s of the session bound remain. | M `docs/AGENT-INTERFACE.md:385`, `fl:RELAUNCH_MIN_REMAINING_S` |
+| Editing the staged copy in place | Do not. The service user owns it (I), verdicts are identity-keyed, and `verify_app` asserts every byte. A tampered staged dir fails the run's final check. It also fails every later `up` of the same source bytes, because `stage_app` reuses a dir whose `receipt.json` matches **without re-checking its files**. | M `fl:822-823`, `run.py:136-153` |
+
+### 4c. The cheapest correct path today, and what a proper command needs
+
+Cheapest correct path today (default route, every check intact):
+
+```
+frostline down
+frostline up --app /path/to/build/Products/MyApp.app      # stable output path: stable order key
+```
+
+- Skip `add` in the loop. `add` copies the bundle into `STATE/apps` and `stage_app` copies it again. `add` without `--no-warm` also runs two extra launches. If `add` is used, use `frostline add MyApp.app --name MyApp --no-warm` with a stable name. M `fl:cmd_add`
+- Each edit pays: one full bundle copy plus hashing of the changed files (stage), a LaunchServices registration (new staged path), and the normal cold `up`. Disk grows by one bundle plus one LaunchServices store copy per edit until someone deletes `STATE/frostline-apps/<bid>-*` and `PROT/lsd-store/app-*` that no live session uses. M section 4a
+- `relaunch --app` on a services session (`up --variant services`) is faster, but it skips the receipt and `verify_app` and can leave a stale LaunchServices record. Treat it as an experiment, not the contract. M section 4b
+
+PROPOSED: `frostline relaunch --app PATH` that works on every route (or a `replace-exec` alias). Needed pieces:
+
+| step | what | why | status |
+|---|---|---|---|
+| 1 | The CLI runs `stage_app(PATH)` and passes `{dir, receipt_sha256}` in the request body | the same receipt contract as `up` | PROPOSED |
+| 2 | The runner checks the receipt sha256 and runs `verify_app` on the new staged copy before starting the generation; refuse on mismatch | integrity parity with `up` | PROPOSED |
+| 3 | Without a device host, rewrite the DisplayHost argv app path and the bundle-id env keys (`LINUX_DISPLAY_APP_BUNDLE_ID`, `LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME`, `LINUX_UI_OBSERVER_BUNDLE`), as `device_requests` already does for the device host. Or refuse `--app` when no device host runs, instead of the current silent fallback. | fixes the silent relaunch of the old app | PROPOSED |
+| 4 | Register with LaunchServices again when the **kept-store key** (`lsd_app_store_key`: path, Info.plist sha256, executable identity) changes, not when the path changes. For an executable-only edit, keep the staged path stable (step 5), so only an Info.plist change triggers registration. | the registration record comes from Info.plist and PlugIns (I: the executable bytes are not part of it) | PROPOSED |
+| 5 | A stable live slot per source (for example `frostline-apps/<bid>-live/`, swapped atomically to the new content-addressed copy), or keep content addressing and pass the new path through. | stable path: no re-registration, stable order-record identities | PROPOSED (trade-off: a live slot is no longer content-addressed; step 2 keeps it verified) |
+| 6 | Delete the previous staged dir once no generation uses it; prune `frostline-apps/<bid>-*` and `lsd-store/app-*` not used by a live session, keeping the newest 2 | stops the disk growth; makes the old app entries in the order record skip (identity gone) | PROPOSED |
+| 7 | Order record: keep the key. Entries for deleted or changed app files are skipped by the per-file identity check. Do not add the executable hash to the key: that would drop the whole record (runtime and cache entries too) on every edit. | the cheapest correct choice | PROPOSED |
+| 8 | Compare the bundle's services need (`app_services_need`) and WebKit links (`app_links_webkit`) with the session's decision; if they differ, refuse with "needs down + up" | launch.py decides these once per `up` | PROPOSED |
+| 9 | Kill the old app by PID even when the executable name changes (use `client-pid.txt` and the stage-pid parent check only) | avoids the 20 s fallback kill | PROPOSED |
+
+## 5. Safe optional hints
+
+Two facts constrain every hint:
+
+1. **Nothing goes inside the `.app`.** `stage_app` hashes every file in the bundle into the receipt, so a hint file inside the bundle changes the receipt digest, the staged directory, the LaunchServices app-store key and the app's own view of its bundle. The bundle would then differ from the Xcode build. Hints belong **beside** the bundle, as `add` already keeps `<Name>.source.json` and `<Name>.launch.json` next to `<Name>.app`. M `fl:793-822`, `flh:315-326`. PROPOSED: one sidecar directory `<Name>.app.frostline/`, which `add` reads and never copies into `STATE/apps/<Name>.app`.
+2. **Every derived item is bound to this host's file identities** (absolute host paths, dev/inode/mtime) or to runtime receipts. A copy made on another machine cannot match any of today's keys, so it is ignored or refused rather than misused. The table says, for each candidate, which check rejects it and what would make it useful.
+
+| hint | today's check against a stale or foreign hint | effect if the hint is deleted | proposal |
+|---|---|---|---|
+| Launch-order record | Key = sha256(resolved app path on this host, sha256 of `runtime-base.json`, variant). A foreign file is never even looked up under its own name. If it were copied to the key path, each entry's (dev, inode, size, mtime_ns) is checked at replay (`ra:replay_order`, `_warm_sample`) and every mismatch is skipped. `freshness()` would call it stale (`files`) and queue a new recording. M | `_order_check` queues `missing` for an added app; the background pass records it. One cold launch without prefetch. M `fl:1250-1258` | PROPOSED `order-hint/1`: entries as (bundle-relative path, sha256, size, ranges, t_ms), **bundle files only**. Runtime and shared-cache entries are host-specific and must be dropped. At `add`, compare each sha256 with the receipt entry for that path. Translate only the matches to the staged copy's (path, dev, inode, size, mtime) and write a normal record under the order key. Any mismatch drops that entry. A missing or broken hint means no record (today's path). Recommendation: low value. The background pass already records it on the host. |
+| Prebuilt / link cache | The kit prebuilt store has no app input. Each entry key covers argv plus the sha256 of every input, and replay checks each output's sha256. M `run.py:1270-1317`. The shared cache is admitted only if every image's identity matches (`dyld_cache.py` docstring). | none (no app-level link cache exists) | Nothing to pre-bake per app. Do not ship a shared cache. It would be refused, and it is runtime-only anyway. |
+| Entitlements plist | **No sidecar is read.** Entitlements come only from the executable (section, then slot 5/7, then the default set). M D69/D80/D116 | not applicable | Embed them as Xcode does: `ld -sectcreate __TEXT __entitlements <plist>` (I: matches Xcode's simulator link per the D69/D80 comments). Optionally also ad-hoc sign with the same plist. If a sidecar is ever added (PROPOSED, discouraged): use it only when the executable carries none, and bind it by the sha256 of the executable. A mismatch means it is ignored. |
+| Localisation list | **Nothing reads one**; no `.lproj` pruning exists. M | none | None needed. A list would be ignored. |
+| LaunchServices kept registration | Key includes the staged app path and the executable's **inode** on this host, so a foreign store can never match. M `run.py:538-543`. **Gap:** a hit copies the `*.csstore` files without checking them against the sha256s in `complete.json` (M `run.py:2238-2245`; same for the system store, `run.py:2203-2208`). | `add`/first launch registers again (4-7 s, or the ~3 min first seed). M | PROPOSED: verify `complete.json` hashes on load and treat a mismatch as a miss. Not pre-bakeable. |
+| Content hash manifest | `stage_app` always hashes, through the identity-keyed verdict store. M | none | PROPOSED (low value): a sidecar `{relpath: sha256}` used only as a cross-check at `add` (warn on mismatch). Never skip the hashing. |
+| Services need | Derived from the bundle (File Provider appex), learned per host, or set with `--variant services`. M | derived again | Not a hint. The bundle already says it. |
+| Variant decision, `.gen-last`, stale queue | Measured on this host (page tables, admitted generation). M | derived again | Not pre-bakeable. |
+
+Build-side practice that keeps today's checks happy (no hint files needed):
+
+- **Re-add without new inodes.** `add` keeps a build as `unchanged` only when the tree's relpath, size, **mtime_ns**, mode and link targets all match (`flh:_tree_rows`). Copy builds with preserved mtimes (`cp -p`, `rsync -a`) and keep `--name` stable. The order key also contains the resolved app path, so a temporary `up --app /tmp/x.app` path gets a new key every time, and no `missing` record is queued for a path outside `STATE/apps`. M `fl:1264-1269`
+- **Bundle shape:** a thin or fat arm64 Mach-O with `LC_BUILD_VERSION` platform iOS simulator. Entitlements in `__TEXT,__entitlements` when the app needs groups or keychain sharing. Symlinks that stay inside the bundle. `CFBundleSupportedPlatforms` containing `iPhoneSimulator` (or absent).
+- **Deletion test** (proves the hints are optional): remove `PROT/readahead/o*.order.marshal`, `PROT/lsd-store/app-*`, `STATE/apps/<Name>.source.json` and `STATE/frostline-apps/<bid>-*`. The next `add`/`up` derives all of them again (sections 2 and 3).
+
+## 6. Version differences that matter here
+
+| topic | HEAD (`c85d4a3`, lab 4) | main (`2de33af`, canon4.21) |
+|---|---|---|
+| Order-record tracer scope | Follows only the launch's own processes. A concurrent `frostline add` copy in a systemd scope is excluded (L4-0138). M `ra:_in_scope`, `_descends` | Follows every new process of the user. |
+| Setup's first order record | taken in `prewarm` right after the launch | `--order later`: deferred to the background job after the shared-cache build (`AGENT/setup-order.json`) |
+| Readiness of native apps | `ui-ready` milestone, or frame-stable after a 60 s grace | Also "settled" (10 s, then 2 s of quiet frame) or "settle-cap" (25 s), **only when no `main.jsbundle` is embedded and no Metro is used** |
+| Everything in sections 1-2 | same | same |

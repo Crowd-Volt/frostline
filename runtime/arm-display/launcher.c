@@ -296,9 +296,14 @@ static long daemon_spawn(int idx) {
        * bridge's BrowserEngineKit factories as the app's do (LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE, run.py). */
       const char *vwk=!strncmp(tag,"vs_",3)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE"):NULL;
       if(vwk && strcmp(vwk,"/bin/FrostlineWebKitBridge.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
-      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk){ char ins[1024]; const char *parts[7]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk};
+      /* lab 4 L4-0139: the AX negative connect cache in every provider-spawned job (MEASURED turn 40: with the app and its
+       * WebKit helpers covered, iMessageAppsViewService still made 10-99 AXBackBoardServer lookups per iSH launch). It does
+       * nothing in a job that never loads AccessibilityUtilities. */
+      const char *axc=denv_get(&e,"LINUX_DISPLAY_DAEMON_AX_LOOKUP_CACHE");
+      if(axc && strcmp(axc,"/bin/LinuxAXLookupCache.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc){ char ins[1024]; const char *parts[8]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<7;k++){ if(!parts[k])continue;
+        for(int k=0;k<8;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){pthread_mutex_unlock(&daemon_env_lock);return -15;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }
@@ -720,6 +725,13 @@ static int app_child_environment(void) {
    strcat(inserts,":"); strcat(inserts,soft_metal);
   }
   unsetenv("LINUX_CHILD_SOFT_METAL");
+  /* lab 4 L4-0139: the AX negative connect cache, app child (the WebKit bridge keeps it for its helpers). */
+  const char *ax_cache=getenv("LINUX_CHILD_AX_LOOKUP_CACHE");
+  if(ax_cache){
+   if(strcmp(ax_cache,"/bin/LinuxAXLookupCache.dylib")||strlen(inserts)+strlen(ax_cache)+2>sizeof(inserts))return 6;
+   strcat(inserts,":"); strcat(inserts,ax_cache);
+  }
+  unsetenv("LINUX_CHILD_AX_LOOKUP_CACHE");
   if(setenv("DYLD_INSERT_LIBRARIES",inserts,1))return 6;
   unsetenv("LINUX_CHILD_TLS_GUARD");
 

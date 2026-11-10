@@ -1,0 +1,561 @@
+#!/usr/bin/env python3
+"""frostline exec: run a simulator-runtime Mach-O to completion on an up device, headless (lab 3 v48, L3-0273).
+
+    frostline exec [--device D] [--map HOST:/GUEST]... [--env K=V]... [--timeout S] [--cwd GUEST] [--up [APP]]
+                   [--json] [--report FILE] [--diag FILE] [--tls-guard] -- PROGRAM [ARGS...]
+
+The tool is one more Darwin process on the device's darlingserver: no DisplayHost, no install, no LaunchServices. It
+gets the device's bootstrap port (darlingserver port donor, L3-0272: the device's DisplayHost), so it can look up the
+same services an app can. Darling's own diagnostics go to a file (L3-0271), never to the tool's stdout or stderr.
+
+stdin, stdout and stderr are the tool's, unchanged. Exit status: the tool's; 128+N if it died of signal N (one line on
+stderr says so); 124 after --timeout (the tool and its descendants are killed by exact PID); 125 = exec could not run it
+(no device, bad --map, ...; one line on stderr); 126 = PROGRAM is not an arm64 Mach-O; 127 = PROGRAM not found.
+
+--map HOST:/GUEST shows the host directory HOST at /GUEST inside the device (a link in the device prefix, removed when
+the last exec using it ends). GUEST is one top-level name (/work). Two concurrent execs may share a GUEST only for the
+same HOST. The tool may write only the mapped directories, the device prefix and the state's tmp/ (Landlock, the
+launch's own write boundary). Files it writes are owned by the invoking user.
+"""
+import argparse
+import fcntl
+import importlib.util
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND = 124, 125, 126, 127
+SYSTEM_ROOT = '/Volumes/SystemRoot'
+GUEST_RE = re.compile(r'^/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+# what the tool inherits from the launch's app environment: the runtime roots, the device identity, the Darling
+# launch keys and the home. Nothing about the display, UI observer, daemons or the app.
+ENV_KEYS = ('DYLD_ROOT_PATH', 'IPHONE_SIMULATOR_ROOT', 'SIMULATOR_ROOT', 'HOME', 'CFFIXED_USER_HOME', 'TMPDIR', 'PATH',
+            '__CFPREFERENCES_AVOID_DAEMON', '__mldr_host_profile', '__mldr_sockpath', '__mldr_tpidrro_emulation',
+            '__mldr_vchroot', 'XPC_SIMULATOR_LAUNCHD_NAME')
+DEFAULT_SLOTS = 8
+
+
+class ExecError(Exception):
+    def __init__(self, code, message):
+        Exception.__init__(self, message)
+        self.code = code
+
+
+def say(msg):
+    sys.stderr.write('frostline exec: %s\n' % msg)
+    sys.stderr.flush()
+
+
+def parse(argv):
+    ap = argparse.ArgumentParser(prog='frostline exec', description=__doc__.split('\n\n')[0])
+    ap.add_argument('--map', action='append', default=[], metavar='HOST:/GUEST', help='show host directory HOST at /GUEST')
+    ap.add_argument('--env', action='append', default=[], metavar='K=V', help='extra environment for the tool')
+    ap.add_argument('--timeout', type=float, default=0, help='kill the tool after S seconds (exit 124); 0 = none')
+    ap.add_argument('--cwd', help='working directory: a mapped guest path (default: the first map, else a scratch dir)')
+    ap.add_argument('--up', nargs='?', const='settings', metavar='APP',
+                    help='no device up: start one with this app first (default Settings) and leave it up')
+    ap.add_argument('--json', action='store_true', help='one JSON summary line on stderr after the tool ends')
+    ap.add_argument('--report', help='write the JSON summary to this file')
+    ap.add_argument('--diag', help="keep Darling's own diagnostics in this file (default: kept only when the tool fails)")
+    ap.add_argument('--tls-guard', action='store_true', help='insert the launch TLS guard (as apps get; prints one stderr line)')
+    ap.add_argument('program')
+    ap.add_argument('args', nargs=argparse.REMAINDER)
+    if argv[:1] == ['--']:
+        argv = argv[1:]
+    a = ap.parse_args(argv)
+    if a.args[:1] == ['--']:
+        a.args = a.args[1:]
+    return a
+
+
+def device_session(fl, up_app):
+    s = fl.read_session()
+    if (not s or s.get('state') != 'ready' or not fl.supervisor_alive(s)) and up_app:
+        t0 = time.time()
+        r = subprocess.run([sys.executable, '-B', str(Path(fl.__file__).resolve()), 'up', up_app, '--json'],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        if r.returncode != 0:
+            raise ExecError(EXIT_EXEC, 'could not start a device (frostline up %s exited %d): %s'
+                            % (up_app, r.returncode, (r.stdout or '').strip()[-300:]))
+        s = fl.read_session()
+        if s is not None:
+            s = dict(s, exec_up_s=round(time.time() - t0, 2))
+    if not s or not fl.supervisor_alive(s):
+        raise ExecError(EXIT_EXEC, 'no device is up%s: run `frostline up APP` (any app, e.g. settings) first, or pass --up'
+                        % (' (device %s)' % fl.DEVICE if fl.DEVICE else ''))
+    if s.get('state') != 'ready':
+        raise ExecError(EXIT_EXEC, 'the device is %s, not ready' % s.get('state'))
+    return s
+
+
+def launch_record(s):
+    rec = json.loads((Path(s['app_run']) / 'result.json').read_text())['launch']
+    mldr = next((a for a in rec['argv'] if a.endswith('/mldr')), None)
+    if not mldr or not os.access(mldr, os.X_OK):
+        raise ExecError(EXIT_EXEC, 'the launch record names no mldr')
+    return rec['env'], mldr
+
+
+def donor_pid(prefix, mldr):
+    """the device's DisplayHost (stage two): its bootstrap port is the registry every app of this device inherits"""
+    for rel in ('frames/provider-stage-pid.txt', 'device/host-stage-pid.txt'):
+        try:
+            pid = int((Path(prefix) / rel).read_text().strip())
+            exe = os.path.realpath('/proc/%d/exe' % pid)
+            argv0 = open('/proc/%d/cmdline' % pid, 'rb').read().split(b'\0')[0]
+        except (OSError, ValueError, IndexError):
+            continue
+        # an mldr image (its argv shows the Darwin argv: PREFIX/bin/DisplayHost)
+        if exe == os.path.realpath(mldr) and argv0.endswith(b'/bin/DisplayHost'):
+            return pid
+    return None
+
+
+class Maps:
+    """--map HOST:/GUEST as links PREFIX/GUEST -> /Volumes/SystemRoot/HOST. A per-GUEST lock file held shared by every
+    exec using it; the link is replaced or removed only when nobody holds it (all under one prefix mutex)."""
+
+    def __init__(self, prefix, specs):
+        self.prefix, self.items, self.held = Path(prefix), [], []
+        for spec in specs:
+            host, sep, guest = spec.rpartition(':')
+            if not sep or not host:
+                raise ExecError(EXIT_EXEC, '--map wants HOST:/GUEST, got %r' % spec)
+            if not GUEST_RE.match(guest):
+                raise ExecError(EXIT_EXEC, '--map guest path must be one top-level name like /work, got %r' % guest)
+            hp = Path(host).expanduser().resolve()
+            if not hp.is_dir():
+                raise ExecError(EXIT_EXEC, '--map host directory %s does not exist' % hp)
+            if any(g == guest for _, g in self.items):
+                raise ExecError(EXIT_EXEC, '--map %s given twice' % guest)
+            self.items.append((hp, guest))
+        self.lockdir = self.prefix / '.frostline-exec'
+
+    def _mutex(self):
+        self.lockdir.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(self.lockdir / 'maps.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    def __enter__(self):
+        if not self.items:
+            return self
+        m = self._mutex()
+        try:
+            for hp, guest in self.items:
+                link, target = self.prefix / guest[1:], SYSTEM_ROOT + str(hp)
+                lk = os.open(self.lockdir / (guest[1:] + '.lock'), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+                if os.path.lexists(link):
+                    cur = os.readlink(link) if link.is_symlink() else None
+                    if cur is None or not cur.startswith(SYSTEM_ROOT + '/'):
+                        os.close(lk)
+                        raise ExecError(EXIT_EXEC, '--map %s: the device already has %s (not an exec map)' % (guest, guest))
+                    if cur != target:
+                        try:
+                            fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except OSError:
+                            os.close(lk)
+                            raise ExecError(EXIT_EXEC, '--map %s: a running exec maps %s to %s; use another guest name'
+                                            % (guest, guest, cur[len(SYSTEM_ROOT):]))
+                        os.unlink(link)
+                if not os.path.lexists(link):
+                    os.symlink(target, link)
+                fcntl.flock(lk, fcntl.LOCK_SH)
+                self.held.append((lk, link))
+        finally:
+            os.close(m)
+        return self
+
+    def __exit__(self, *exc):
+        if not self.held:
+            return False
+        m = self._mutex()
+        try:
+            for lk, link in self.held:
+                fcntl.flock(lk, fcntl.LOCK_UN)
+                try:
+                    fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if link.is_symlink():
+                        link.unlink()
+                except OSError:
+                    pass   # another exec still uses it
+                os.close(lk)
+        finally:
+            os.close(m)
+        return False
+
+    def host_of(self, guest_path):
+        for hp, guest in self.items:
+            if guest_path == guest or guest_path.startswith(guest + '/'):
+                return str(hp) + guest_path[len(guest):]
+        return None
+
+
+def resolve_program(prog, maps, prefix, env):
+    """PROGRAM as a host path for mldr: a mapped guest path, a runtime path (/usr/..., /System/...) or a host file"""
+    cands = []
+    if prog.startswith('/'):
+        mapped = maps.host_of(prog)
+        if mapped:
+            cands.append(mapped)
+        else:
+            root = env.get('DYLD_ROOT_PATH', '')
+            if root.startswith(SYSTEM_ROOT + '/'):
+                cands.append(root[len(SYSTEM_ROOT):] + prog)
+            cands += [str(Path(prefix)) + prog, prog]
+    else:
+        cands.append(str(Path(prog).resolve()))
+    path = next((c for c in cands if os.path.isfile(c)), None)
+    if path is None:
+        raise ExecError(EXIT_NOT_FOUND, '%s: not found (looked at %s)' % (prog, ', '.join(cands)))
+    with open(path, 'rb') as f:
+        head = f.read(8)
+    if head[:4] == b'\xcf\xfa\xed\xfe':
+        if head[4:8] != b'\x0c\x00\x00\x01':
+            raise ExecError(EXIT_NOT_RUNNABLE, '%s: a Mach-O, but not arm64' % prog)
+    elif head[:4] not in (b'\xca\xfe\xba\xbe', b'\xca\xfe\xba\xbf'):
+        raise ExecError(EXIT_NOT_RUNNABLE, '%s: not a Mach-O executable' % prog)
+    return path
+
+
+def slot(statedir, timeout):
+    """at most FROSTLINE_EXEC_SLOTS (default 8) tools per device run at once; more wait for a free slot"""
+    n = max(1, int(os.environ.get('FROSTLINE_EXEC_SLOTS', DEFAULT_SLOTS)))
+    d = Path(statedir) / 'exec-slots'
+    d.mkdir(parents=True, exist_ok=True)
+    t0 = time.monotonic()
+    while True:
+        for i in range(n):
+            fd = os.open(d / ('%d.lock' % i), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return fd, i, round(time.monotonic() - t0, 3)
+            except OSError:
+                os.close(fd)
+        if timeout and time.monotonic() - t0 > timeout:
+            raise ExecError(EXIT_TIMEOUT, 'no free exec slot within %.0f s (%d slots busy)' % (timeout, n))
+        time.sleep(0.05)
+
+
+def load_guard(fl):
+    home = Path(fl.CANON).resolve().parent
+    for p in (home / 'infra/runtime-verdict10/arm-cpu-query/source_guard.py', home.parent / 'runtime/arm-cpu-query/source_guard.py'):
+        if p.is_file():
+            spec = importlib.util.spec_from_file_location('frostline_exec_source_guard', p)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    raise ExecError(EXIT_EXEC, 'the kit has no Landlock guard (arm-cpu-query/source_guard.py)')
+
+
+def children_of(root):
+    pp = {}
+    for p in os.listdir('/proc'):
+        if p.isdigit():
+            try:
+                pp[int(p)] = int(open('/proc/%s/stat' % p).read().rsplit(')', 1)[1].split()[1])
+            except (OSError, ValueError, IndexError):
+                pass
+    out, todo = [], [root]
+    while todo:
+        cur = todo.pop()
+        for c, par in pp.items():
+            if par == cur and c not in out:
+                out.append(c)
+                todo.append(c)
+    return out
+
+
+def tee(src, dst, path):
+    """copy the tool's output to our own stream and to a file, byte for byte (frostline test --headless parses the file)"""
+    import threading
+
+    def pump():
+        with open(path, 'wb') as f:
+            while True:
+                b = os.read(src.fileno(), 65536)
+                if not b:
+                    break
+                f.write(b)
+                try:
+                    dst.write(b)
+                    dst.flush()
+                except (OSError, ValueError):
+                    pass
+    t = threading.Thread(target=pump, daemon=True)
+    t.start()
+    return t
+
+
+def kill_exact(pids):
+    for p in pids:
+        try:
+            os.kill(p, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def main(argv, fl):
+    t_start = time.time()
+    rep = {'ok': False, 'cmd': 'exec'}
+    try:
+        a = parse(argv)
+    except SystemExit as e:
+        return 0 if not e.code else EXIT_EXEC
+    rc = EXIT_EXEC
+    try:
+        rc = run(a, fl, rep, t_start)
+    except ExecError as e:
+        say(str(e))
+        rep.update(error=str(e))
+        rc = e.code
+    rep.update(exit=rc, wall_s=round(time.time() - t_start, 3))
+    if a.report:
+        try:
+            Path(a.report).write_text(json.dumps(rep, indent=1) + '\n')
+        except OSError as e:
+            say('--report: %s' % e)
+    if a.json:
+        sys.stderr.write(json.dumps(rep, separators=(',', ':')) + '\n')
+    return rc
+
+
+def run(a, fl, rep, t_start, capture=None):
+    s = device_session(fl, a.up)
+    prefix = s['prefix']
+    env0, mldr = launch_record(s)
+    st = Path(fl.R)
+    scratch = st / 'tmp' / 'frostline-exec'
+    scratch.mkdir(parents=True, exist_ok=True)
+    tag = '%d-%d' % (int(t_start * 1000), os.getpid())
+    env = {k: env0[k] for k in ENV_KEYS if k in env0}
+    env.update({k: v for k, v in env0.items() if k.startswith('SIMULATOR_')})
+    env['OS_ACTIVITY_MODE'] = 'disable'
+    cache = env0.get('LINUX_CHILD_DYLD_CACHE_DIR')
+    if cache and cache.startswith(SYSTEM_ROOT + '/'):   # as launcher.c gives the app child
+        env.update(DYLD_SHARED_CACHE_DIR=cache, DYLD_SHARED_REGION='private')
+    if a.tls_guard and env0.get('LINUX_CHILD_TLS_GUARD'):
+        env['DYLD_INSERT_LIBRARIES'] = env0['LINUX_CHILD_TLS_GUARD']
+    donor = donor_pid(prefix, mldr)
+    if donor:
+        env['DARLING_BOOTSTRAP_DONOR_PID'] = str(donor)   # L3-0272
+    diag = Path(a.diag).resolve() if a.diag else scratch / (tag + '.darling.log')
+    env['DARLING_DIAG_FILE'] = str(diag)                  # L3-0271
+    for kv in a.env:
+        k, sep, v = kv.partition('=')
+        if not sep or not k:
+            raise ExecError(EXIT_EXEC, '--env wants K=V, got %r' % kv)
+        env[k] = v
+    rep.update(device=fl.DEVICE or 'default', session=s.get('id'), app=(s.get('app') or {}).get('display'),
+               donor_pid=donor, program=a.program, maps=a.map, diag=str(diag), exec_up_s=s.get('exec_up_s'))
+    with Maps(prefix, a.map) as maps:
+        host_prog = resolve_program(a.program, maps, prefix, env)
+        if a.cwd:
+            cwd = maps.host_of(a.cwd)
+            if not cwd or not os.path.isdir(cwd):
+                raise ExecError(EXIT_EXEC, '--cwd %s is not a mapped directory' % a.cwd)
+        elif maps.items:
+            cwd = str(maps.items[0][0])
+        else:
+            cwd = str(scratch)
+        outputs = sorted({str(hp) for hp, _ in maps.items} | {str(st / 'tmp'), str(Path(prefix).parent)}
+                         | ({str(diag.parent)} if a.diag else set()))
+        guard = load_guard(fl)
+        slot_fd, slot_i, slot_wait = slot(fl.STATE, a.timeout)
+        rep.update(slot=slot_i, slot_wait_s=slot_wait, landlock=outputs)
+        try:
+            libc = __import__('ctypes').CDLL(None, use_errno=True)
+            libc.prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER: the tool's orphans come back here to be killed by PID
+
+            def confine():
+                guard.restrict(outputs)
+            t0 = time.monotonic()
+            pipe = subprocess.PIPE if capture else None
+            proc = subprocess.Popen([mldr, host_prog] + list(a.args), env=env, cwd=cwd, preexec_fn=confine,
+                                    close_fds=True, stdout=pipe, stderr=pipe)
+            rep['pid'] = proc.pid
+            tees = [tee(proc.stdout, sys.stdout.buffer, Path(capture) / 'stdout.log'),
+                    tee(proc.stderr, sys.stderr.buffer, Path(capture) / 'stderr.log')] if capture else []
+            forwarded = {}
+
+            def forward(signum, _frame):
+                forwarded[signum] = forwarded.get(signum, 0) + 1
+                try:
+                    proc.send_signal(signum)
+                except OSError:
+                    pass
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+                signal.signal(sig, forward)
+            timed_out = False
+            try:
+                status = proc.wait(timeout=a.timeout or None)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                victims = [proc.pid] + children_of(proc.pid)
+                kill_exact(victims)
+                status = proc.wait()
+                rep['killed'] = victims
+            for t in tees:
+                t.join(10)
+            rep['tool_s'] = round(time.monotonic() - t0, 3)
+            left = children_of(os.getpid())
+            if left:   # descendants the tool left behind (reparented to this subreaper): exact PIDs only
+                kill_exact(left)
+                for _ in range(40):
+                    try:
+                        while os.waitpid(-1, os.WNOHANG)[0] > 0:
+                            pass
+                    except ChildProcessError:
+                        break
+                    if not children_of(os.getpid()):
+                        break
+                    time.sleep(0.05)
+                rep['leftover_killed'] = left
+        finally:
+            os.close(slot_fd)
+    keep_diag = bool(a.diag)
+    if timed_out:
+        rc = EXIT_TIMEOUT
+        say('%s timed out after %.0f s; killed pid %s; Darling log %s' % (a.program, a.timeout, ' '.join(map(str, rep['killed'])), diag))
+        keep_diag = True
+    elif status < 0:
+        rc = 128 - status
+        try:
+            name = signal.Signals(-status).name
+        except ValueError:
+            name = 'signal %d' % -status
+        say('%s died of %s (exit %d); Darling log %s' % (a.program, name, rc, diag))
+        keep_diag = True
+    else:
+        rc = status
+        if rc != 0:
+            keep_diag = True
+    if not keep_diag:
+        try:
+            diag.unlink()
+        except OSError:
+            pass
+        rep['diag'] = None
+    rep['ok'] = rc == 0
+    return rc
+
+
+def test_main(argv, fl):
+    """frostline test --headless TARGET: a logic-test bundle (no host app) run by Xcode's xctest agent through exec on the
+    up device. TARGET = the products directory, its .xctestrun or the .xctest. Hosted and UI test bundles need the app:
+    plain `frostline test`. Exit 0 = every test passed; 1 = a failure or crash; 124/125/126/127 as exec."""
+    import plistlib
+    import tempfile
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import frostline_test as FT
+    ap = argparse.ArgumentParser(prog='frostline test --headless')
+    ap.add_argument('--headless', action='store_true', required=True)
+    ap.add_argument('target')
+    ap.add_argument('--xctestrun')
+    ap.add_argument('--target', dest='target_name', help='TestTarget (BlueprintName) when the .xctestrun has several')
+    ap.add_argument('--only', action='append', default=[], help='Class or Class/method (repeatable): xctest -XCTest')
+    ap.add_argument('--junit', help='JUnit XML output path')
+    ap.add_argument('--timeout', type=float, default=900)
+    ap.add_argument('--up', nargs='?', const='settings', metavar='APP')
+    ap.add_argument('--json', action='store_true', help='the summary JSON (exec + results) as the last stderr line')
+    try:
+        a = ap.parse_args(argv)
+    except SystemExit as e:
+        return 0 if not e.code else EXIT_EXEC
+    src = Path(a.target).expanduser().resolve()
+    xr = Path(a.xctestrun).resolve() if a.xctestrun else (src if src.suffix == '.xctestrun' else None)
+    if xr is None and src.is_dir() and src.suffix != '.xctest':
+        found = sorted(p for p in src.glob('*.xctestrun') if not p.name.startswith('._'))
+        if len(found) != 1:
+            say('pass --xctestrun FILE (found %d .xctestrun files in %s)' % (len(found), src))
+            return EXIT_EXEC
+        xr = found[0]
+    env, args = {}, []
+    if xr:
+        ts = list(FT._targets(plistlib.load(open(xr, 'rb'))))
+        if a.target_name:
+            ts = [t for t in ts if t['BlueprintName'] == a.target_name]
+        logic = [t for t in ts if not t.get('IsAppHostedTestBundle') and not t.get('UITargetAppPath')]
+        if len(logic) != 1:
+            say('choose one logic-test target with --target (logic: %s; hosted ones need `frostline test` without --headless)'
+                % ', '.join(t['BlueprintName'] for t in logic) or '-')
+            return EXIT_EXEC
+        t = logic[0]
+        bundle, _ = FT._resolve(xr.parent, t['TestBundlePath'])
+        root = bundle.parent
+        env.update({k: v for k, v in t.get('EnvironmentVariables', {}).items() if k not in FT.DROP_ENV})
+        env.update(t.get('TestingEnvironmentVariables', {}))
+        args += list(t.get('CommandLineArguments', []))
+        name = t['BlueprintName']
+    else:
+        if src.suffix != '.xctest' or not src.is_dir():
+            say('%s: not a products directory, .xctestrun or .xctest' % src)
+            return EXIT_EXEC
+        bundle, root, name = src, src.parent, src.stem
+        env['DYLD_FRAMEWORK_PATH'] = '__TESTROOT__:__PLATFORMS__/iPhoneSimulator.platform/Developer/Library/Frameworks'
+        env['DYLD_LIBRARY_PATH'] = '__TESTROOT__:__PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib'
+    recipe = json.loads((Path(fl.CANON) / 'core.json').read_text())
+    pick = (recipe.get('additions_xct') or {}).get('path')
+    plat = Path(pick.replace('${STATE}', str(fl.R))) / 'resources' if pick else None
+    if not plat or not (plat / 'Developer/Library/Xcode/Agents/xctest').is_file():
+        say('XCTest needs the Xcode XCTest files: frostline setup --derive --xctest-platform DIR')
+        return EXIT_EXEC
+    dar = lambda p: SYSTEM_ROOT + str(p)
+
+    testroot = xr.parent if xr else root
+
+    def troot(m):   # __TESTROOT__/<rel>: as laid out, or flattened next to the bundle (frostline_test._resolve)
+        rel = (m.group(1) or '').lstrip('/')
+        for cand in ((testroot / rel) if rel else testroot, root / Path(rel).name if rel else root):
+            if cand.exists():
+                return dar(cand)
+        return dar(root)
+
+    def sub(v):
+        v = v.replace('__PLATFORMS__/iPhoneSimulator.platform', dar(plat))
+        return re.sub(r'__TESTROOT__(/[^:]*)?', troot, v)
+    env = {k: sub(v) for k, v in env.items()}
+    ins = ':'.join(x for x in env.get('DYLD_INSERT_LIBRARIES', '').split(':') if x and not x.endswith('/libRPAC.dylib'))
+    env.pop('DYLD_INSERT_LIBRARIES', None)
+    if ins:
+        env['DYLD_INSERT_LIBRARIES'] = ins
+    env.setdefault('NSUnbufferedIO', 'YES')
+    if a.only:
+        args += ['-XCTest', ','.join(a.only)]
+    args.append(dar(bundle))
+    xargv = ['--map', '%s:/xctest-root' % root, '--timeout', str(a.timeout)] + (['--up', a.up] if a.up else [])
+    for k, v in env.items():
+        xargv += ['--env', '%s=%s' % (k, v)]
+    xa = parse(xargv + ['--', str(plat / 'Developer/Library/Xcode/Agents/xctest')] + args)
+    rep = {'ok': False, 'cmd': 'test', 'mode': 'headless', 'target': name, 'bundle': str(bundle)}
+    t_start = time.time()
+    out = Path(tempfile.mkdtemp(prefix='headless-', dir=str(Path(fl.R) / 'tmp')))
+    try:
+        rc = run(xa, fl, rep, t_start, capture=out)
+    except ExecError as e:
+        say(str(e))
+        rep.update(error=str(e), exit=e.code)
+        if a.json:
+            sys.stderr.write(json.dumps(rep, separators=(',', ':')) + '\n')
+        return e.code
+    summary = FT.aggregate([{'name': 'headless', 'app_run': str(out), 'stop': 'exit %d' % rc}])
+    junit_path = Path(a.junit) if a.junit else out / 'junit.xml'
+    junit_path.write_text(FT.junit(summary, name))
+    counts = {k: summary.get(k) for k in ('run', 'passed', 'failed', 'skipped', 'crashed')}
+    rep.update(exit=rc, wall_s=round(time.time() - t_start, 3), junit=str(junit_path), logs=str(out), **counts)
+    ok = rc == 0 and not summary.get('failed') and not summary.get('crashed')
+    rep['ok'] = ok
+    if a.json:
+        sys.stderr.write(json.dumps(rep, separators=(',', ':')) + '\n')
+    return 0 if ok else (rc if rc in (EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND) else 1)
+
+
+if __name__ == '__main__':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import frostline   # noqa: E402  (the CLI module: session, state and device helpers)
+    sys.exit(main(sys.argv[1:], frostline))
