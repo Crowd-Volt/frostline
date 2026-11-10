@@ -239,6 +239,9 @@ static inline int bootstrap_webkit_dynamic(const char *name) {
 static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup *r) {
  if((routine!=207&&routine!=804)||!r)return 45;
  if(routine==207&&bootstrap_lookup_supported(r)&&bootstrap_registry_lookup(r->name))return 0;
+ /* lab 2 C78: CoreAudio's HALC_ProxySystem looks com.apple.audio.audiohald up with bootstrap_look_up2(bp,name,&p,0,8)
+  * (BOOTSTRAP_PRIVILEGED_SERVER); a registered name answers that shape too (else as the plain lookup) */
+ if(routine==207&&r->flags==8) { struct bootstrap_lookup r0=*r; r0.flags=0; if(bootstrap_lookup_supported(&r0)&&bootstrap_registry_lookup(r->name))return 0; }
  /* lab 2 C51: a registered name also answers libxpc's routine 804 (xpc_connection_create_mach_service / NSXPCConnection
   * initWithMachServiceName:) in the same plain shape: zero handle/instance/target, type 7 */
  if(routine==804&&!r->handle&&r->type==7&&!r->lookup_handle&&!r->targetpid&&bootstrap_registry_lookup(r->name)) {

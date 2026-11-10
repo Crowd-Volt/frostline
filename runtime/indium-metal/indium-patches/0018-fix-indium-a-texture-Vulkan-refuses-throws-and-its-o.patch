@@ -1,0 +1,92 @@
+From 5f3d845c10b6e01a950baaff55f99716ec077920 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Tue, 10 Nov 2026 02:48:43 +0000
+Subject: [PATCH 18/18] fix(indium): a texture Vulkan refuses throws, and its
+ one-shot work waits past one second
+
+vkCreateImage failing and a one-shot fence wait timing out both aborted the app. The one-shot work queues behind
+the app's own command buffers, and lavapipe compiles each new pipeline when it first executes (Rive's first
+frame took 1.03 s), so the wait now keeps waiting while it only times out; other failures throw.
+---
+ src/indium/texture.cpp | 41 +++++++++++++++++++++++++++++------------
+ 1 file changed, 29 insertions(+), 12 deletions(-)
+
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 18dab9c..76e54b7 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -503,12 +503,14 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		}
+ 	}
+ 
+-	if (DynamicVK::vkCreateImage(_device->device(), &info, nullptr, &_image) != VK_SUCCESS) {
++	if (auto created = DynamicVK::vkCreateImage(_device->device(), &info, nullptr, &_image); created != VK_SUCCESS) {
+ 		if (import) {
+ 			throw std::runtime_error("The DMA-BUF image could not be created");
+ 		}
+-		// TODO
+-		abort();
++		// a caller can recover from a texture it cannot have (Metal returns nil); an abort ends the app
++		throw std::runtime_error("vkCreateImage failed (" + std::to_string(static_cast<int>(created)) + ") for " +
++			std::to_string(info.extent.width) + "x" + std::to_string(info.extent.height) + "x" + std::to_string(info.extent.depth) +
++			" format " + std::to_string(static_cast<int>(info.format)) + " usage " + std::to_string(info.usage));
+ 	}
+ 
+ 	VkMemoryRequirements reqs;
+@@ -603,9 +605,14 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		std::lock_guard queueLock(_device->graphicsQueueMutex());
+ 		DynamicVK::vkQueueSubmit(_device->graphicsQueue(), 1, &submitInfo, theFence);
+ 	}
+-	if (DynamicVK::vkWaitForFences(_device->device(), 1, &theFence, VK_TRUE, /* 1s */ 1ull * 1000 * 1000 * 1000) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++	// The one-shot work queues behind whatever the app submitted, and on a software driver a command buffer can run
++	// longer than a second (lavapipe compiles each new pipeline when it first executes: Rive's first frame, 1.03 s).
++	// Keep waiting while the wait only times out.
++	for (VkResult waited = VK_TIMEOUT; waited != VK_SUCCESS; ) {
++		waited = DynamicVK::vkWaitForFences(_device->device(), 1, &theFence, VK_TRUE, /* 1s */ 1ull * 1000 * 1000 * 1000);
++		if (waited != VK_SUCCESS && waited != VK_TIMEOUT) {
++			throw std::runtime_error("waiting for a texture's one-shot work failed (" + std::to_string(static_cast<int>(waited)) + ")");
++		}
+ 	}
+ 
+ 	DynamicVK::vkDestroyFence(_device->device(), theFence, nullptr);
+@@ -908,9 +915,14 @@ void Indium::ConcreteTexture::replaceRegion(Indium::Region region, size_t mipmap
+ 		std::lock_guard queueLock(_device->graphicsQueueMutex());
+ 		DynamicVK::vkQueueSubmit(_device->graphicsQueue(), 1, &submitInfo, theFence);
+ 	}
+-	if (DynamicVK::vkWaitForFences(_device->device(), 1, &theFence, VK_TRUE, /* 1s */ 1ull * 1000 * 1000 * 1000) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++	// The one-shot work queues behind whatever the app submitted, and on a software driver a command buffer can run
++	// longer than a second (lavapipe compiles each new pipeline when it first executes: Rive's first frame, 1.03 s).
++	// Keep waiting while the wait only times out.
++	for (VkResult waited = VK_TIMEOUT; waited != VK_SUCCESS; ) {
++		waited = DynamicVK::vkWaitForFences(_device->device(), 1, &theFence, VK_TRUE, /* 1s */ 1ull * 1000 * 1000 * 1000);
++		if (waited != VK_SUCCESS && waited != VK_TIMEOUT) {
++			throw std::runtime_error("waiting for a texture's one-shot work failed (" + std::to_string(static_cast<int>(waited)) + ")");
++		}
+ 	}
+ 
+ 	DynamicVK::vkDestroyFence(_device->device(), theFence, nullptr);
+@@ -1037,9 +1049,14 @@ void Indium::ConcreteTexture::getBytes(Indium::Region region, size_t mipmapLevel
+ 		std::lock_guard queueLock(_device->graphicsQueueMutex());
+ 		DynamicVK::vkQueueSubmit(_device->graphicsQueue(), 1, &submitInfo, theFence);
+ 	}
+-	if (DynamicVK::vkWaitForFences(_device->device(), 1, &theFence, VK_TRUE, /* 1s */ 1ull * 1000 * 1000 * 1000) != VK_SUCCESS) {
+-		// TODO
+-		abort();
++	// The one-shot work queues behind whatever the app submitted, and on a software driver a command buffer can run
++	// longer than a second (lavapipe compiles each new pipeline when it first executes: Rive's first frame, 1.03 s).
++	// Keep waiting while the wait only times out.
++	for (VkResult waited = VK_TIMEOUT; waited != VK_SUCCESS; ) {
++		waited = DynamicVK::vkWaitForFences(_device->device(), 1, &theFence, VK_TRUE, /* 1s */ 1ull * 1000 * 1000 * 1000);
++		if (waited != VK_SUCCESS && waited != VK_TIMEOUT) {
++			throw std::runtime_error("waiting for a texture's one-shot work failed (" + std::to_string(static_cast<int>(waited)) + ")");
++		}
+ 	}
+ 
+ 	DynamicVK::vkDestroyFence(_device->device(), theFence, nullptr);
+-- 
+2.43.0
+

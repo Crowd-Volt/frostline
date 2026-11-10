@@ -2551,6 +2551,19 @@ int linux_display_start(const char *path) {
     }
    }
 #endif
+#ifdef ARM_SYSTEM_ALERT
+   { /* lab 2 C78: com.apple.audio.audiohald, the simulator host's audio HAL server (audio_server.c) */
+    const char *ahs=getenv("LINUX_DISPLAY_AUDIO_SERVER");   /* "1" = linked (--audio-server); a path = lab dev build, dlopened */
+    int (*cv_audio_server_start)(mach_port_t *)=NULL;
+    if(ahs&&!strcmp(ahs,"1"))cv_audio_server_start=(int (*)(mach_port_t *))dlsym(RTLD_DEFAULT,"cv_audio_server_start");
+    else if(ahs&&ahs[0]=='/') { void *h=dlopen(ahs,RTLD_NOW); if(h)cv_audio_server_start=(int (*)(mach_port_t *))dlsym(h,"cv_audio_server_start");
+     else fprintf(stderr,"linux-display audiohald dlopen-failed %s\n",dlerror()); }
+    if(cv_audio_server_start) {
+     mach_port_t ahp=MACH_PORT_NULL; int ah_rc=cv_audio_server_start(&ahp);
+     if(ah_rc||bootstrap_registry_add("com.apple.audio.audiohald",ahp))fprintf(stderr,"linux-display audiohald start-failed rc=%d\n",ah_rc);
+    }
+   }
+#endif
 #ifdef ARM_RUNNINGBOARD_STUB
    { /* lab 3 0184: com.apple.runningboard, normally runningboardd (runningboard_stub.m); env-gated, never inherited */
     const char *rbs=getenv("LINUX_DISPLAY_RUNNINGBOARD_STUB");

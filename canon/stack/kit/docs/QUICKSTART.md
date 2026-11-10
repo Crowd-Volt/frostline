@@ -100,7 +100,12 @@ error names what went wrong and the command to run next.
 - Metal (experimental, off by default): `frostline up MyApp --variant indiummetal` gives the app a software Metal
   device (lab 3's Indium layer over Mesa lavapipe), for apps that need Metal to draw, such as Flutter apps. It needs
   the host's Vulkan driver libraries: `sudo apt install mesa-vulkan-drivers libllvm19`. `frostline selftest` says
-  whether it can run.
+  whether it can run. Apps that compile Metal shaders at run time (MapLibre maps) also need
+  `sudo apt install clang-19 llvm-19 llvm-19-dev`; `frostline selftest` reports `msl_source_compilation`.
+- `frostline up` returns when the app reports its first screen settled. An app that draws but never reports it counts as
+  ready once its screen has been still for 2 s, from 10 s after its first frame (25 s at most); React Native apps get
+  longer, because their JavaScript draws later. `up --json` says how it was decided (`ready_by`: `ui-ready`,
+  `settled`, `settle-cap`).
 - XCTest: copy Xcode 26.6 from your Mac (`Xcode.app` itself, or just its `iPhoneSimulator.platform`), run
   `frostline setup --derive --xctest-platform DIR`, then `frostline test path/to/test-products --junit out.xml`.
   Both run as the `frostline` user, so put DIR and the test products where it can read them, for example `/var/tmp`

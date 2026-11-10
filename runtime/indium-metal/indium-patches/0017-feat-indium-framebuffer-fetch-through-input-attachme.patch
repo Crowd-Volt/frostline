@@ -1,0 +1,228 @@
+From 9291e6ab469817fc851fe7f5118cdfcf02bf2894 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Tue, 10 Nov 2026 02:48:43 +0000
+Subject: [PATCH 17/18] feat(indium): framebuffer fetch through input
+ attachments in raster order
+
+Every color attachment is also an input attachment of the render pass's subpass (both GENERAL), and the input
+attachment descriptors a fragment function declares bind the current attachment's view. With
+VK_EXT_rasterization_order_attachment_access (enabled when the device has it) the subpass and pipelines use
+rasterization order access, so a fragment reads what earlier fragments wrote, as Metal's raster order groups
+guarantee. Render target textures gain INPUT_ATTACHMENT usage; descriptor pools gain input attachments.
+---
+ include/indium/library.hpp                    |  2 ++
+ .../indium/command-encoder.private.hpp        | 25 +++++++++++++++++-
+ private-include/indium/device.private.hpp     |  2 ++
+ private-include/indium/pipeline.private.hpp   |  6 +++++
+ src/indium/device.cpp                         | 26 ++++++++++++++++++-
+ src/indium/render-command-encoder.cpp         | 10 +++++++
+ src/indium/render-pipeline.cpp                |  3 +++
+ src/indium/texture.cpp                        |  2 +-
+ 8 files changed, 73 insertions(+), 3 deletions(-)
+
+diff --git a/include/indium/library.hpp b/include/indium/library.hpp
+index 5cdfea1..18abae6 100644
+--- a/include/indium/library.hpp
++++ b/include/indium/library.hpp
+@@ -53,6 +53,8 @@ namespace Indium {
+ 		Texture = 1,
+ 		Sampler = 2,
+ 		VertexInput = 3,
++		/** A fragment function's framebuffer fetch: `index` is the color attachment it reads. */
++		InputAttachment = 4,
+ 	};
+ 
+ 	/**
+diff --git a/private-include/indium/command-encoder.private.hpp b/private-include/indium/command-encoder.private.hpp
+index 15a5cc1..e2ed9d1 100644
+--- a/private-include/indium/command-encoder.private.hpp
++++ b/private-include/indium/command-encoder.private.hpp
+@@ -72,6 +72,8 @@ namespace Indium {
+ 		std::vector<std::pair<std::shared_ptr<Buffer>, size_t>> buffers;
+ 		std::vector<std::shared_ptr<Texture>> textures;
+ 		std::vector<std::shared_ptr<SamplerState>> samplers;
++		// a render pass's color attachments, which framebuffer fetch reads as input attachments (fragment stage only)
++		std::vector<std::shared_ptr<Texture>> inputAttachments;
+ 
+ 		void setBytes(const std::shared_ptr<Device>& device, ScratchArena& scratch, std::vector<std::shared_ptr<Buffer>>& keepAlive, const void* bytes, size_t length, size_t index) {
+ 			// Metal copies the bytes at the time of the call
+@@ -121,11 +123,12 @@ namespace Indium {
+ 		};
+ 	};
+ 
+-	static constexpr std::array<VkDescriptorPoolSize, 4> poolSizes {
++	static constexpr std::array<VkDescriptorPoolSize, 5> poolSizes {
+ 		VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 512 },
+ 		VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 512 },
+ 		VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 512 },
+ 		VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_SAMPLER, 512 },
++		VkDescriptorPoolSize { VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, 256 },
+ 	};
+ 
+ 	/**
+@@ -269,6 +272,26 @@ namespace Indium {
+ 					descSet.descriptorType = (bindingInfo.textureAccessType == TextureAccessType::Sample) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+ 					descSet.descriptorCount = 1;
+ 					descSet.pImageInfo = &info;
++				} else if (bindingInfo.type == BindingType::InputAttachment) {
++					std::shared_ptr<PrivateTexture> privateTexture;
++					if (bindingInfo.index < functionResources.inputAttachments.size()) {
++						privateTexture = std::dynamic_pointer_cast<PrivateTexture>(functionResources.inputAttachments[bindingInfo.index]);
++					}
++					if (!privateTexture) {
++						throw std::runtime_error("framebuffer fetch of color attachment " + std::to_string(bindingInfo.index) + ", which the render pass does not have");
++					}
++					auto& info = imageInfos.emplace_front();
++					info.imageView = privateTexture->imageView();
++					info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
++
++					auto& descSet = writeDescSet.emplace_back();
++					descSet.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++					descSet.dstSet = descriptorSets[i];
++					descSet.dstBinding = bindingInfo.internalIndex;
++					descSet.dstArrayElement = 0;
++					descSet.descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
++					descSet.descriptorCount = 1;
++					descSet.pImageInfo = &info;
+ 				} else if (bindingInfo.type == BindingType::Sampler) {
+ 					bool embeddedSampler = false;
+ 
+diff --git a/private-include/indium/device.private.hpp b/private-include/indium/device.private.hpp
+index a3bd1ca..08d5bf7 100644
+--- a/private-include/indium/device.private.hpp
++++ b/private-include/indium/device.private.hpp
+@@ -78,6 +78,7 @@ namespace Indium {
+ 		std::shared_ptr<Buffer> _fallbackBuffer;
+ 		std::shared_ptr<SamplerState> _fallbackSampler;
+ 		bool _nullDescriptor = false;
++		bool _rasterizationOrderAccess = false;
+ 
+ 	public:
+ 		PrivateDevice(VkPhysicalDevice physicalDevice);
+@@ -169,6 +170,7 @@ namespace Indium {
+ 		 * image view or vertex buffer that reads as zero.
+ 		 */
+ 		bool nullDescriptorEnabled() const { return _nullDescriptor; }
++		bool rasterizationOrderAccessEnabled() const { return _rasterizationOrderAccess; }
+ 
+ 		/**
+ 		 * Held around every submission to and presentation on `graphicsQueue()`.
+diff --git a/private-include/indium/pipeline.private.hpp b/private-include/indium/pipeline.private.hpp
+index 0ed0bbd..6da6fd7 100644
+--- a/private-include/indium/pipeline.private.hpp
++++ b/private-include/indium/pipeline.private.hpp
+@@ -48,6 +48,12 @@ namespace Indium {
+ 					binding.descriptorType = (bindingInfo.textureAccessType == TextureAccessType::Sample) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+ 					binding.descriptorCount = 1;
+ 					binding.stageFlags = functionTypeToVkShaderStageFlags(function->functionInfo().functionType);
++				} else if (bindingInfo.type == BindingType::InputAttachment) {
++					auto& binding = bindings.emplace_back();
++					binding.binding = bindingInfo.internalIndex;
++					binding.descriptorType = VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
++					binding.descriptorCount = 1;
++					binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+ 				} else if (bindingInfo.type == BindingType::Sampler) {
+ 					auto& binding = bindings.emplace_back();
+ 					binding.binding = bindingInfo.internalIndex;
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 99903d5..a6a4c12 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -349,6 +349,23 @@ Indium::PrivateDevice::PrivateDevice(VkPhysicalDevice physicalDevice):
+ 		}
+ 	}
+ 
++	// Framebuffer fetch in raster order (Metal's raster order groups): fragments read what earlier fragments wrote to
++	// the attachment without a barrier between draws.
++	if (std::any_of(extProps.begin(), extProps.end(), [](const VkExtensionProperties& prop) {
++		return strcmp(prop.extensionName, VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME) == 0;
++	})) {
++		VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT order {};
++		order.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT;
++		VkPhysicalDeviceFeatures2 query {};
++		query.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
++		query.pNext = &order;
++		DynamicVK::vkGetPhysicalDeviceFeatures2(_physicalDevice, &query);
++		if (order.rasterizationOrderColorAttachmentAccess) {
++			_enabledExtensions.push_back(VK_EXT_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_EXTENSION_NAME);
++			_rasterizationOrderAccess = true;
++		}
++	}
++
+ 	_features = indiumFeatures;
+ };
+ 
+@@ -395,6 +412,13 @@ void Indium::PrivateDevice::createLogicalDevice() {
+ 		robustness2.nullDescriptor = VK_TRUE;
+ 		features13.pNext = &robustness2;
+ 	}
++	VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT order {};
++	if (_rasterizationOrderAccess) {
++		order.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT;
++		order.rasterizationOrderColorAttachmentAccess = VK_TRUE;
++		order.pNext = features13.pNext;
++		features13.pNext = &order;
++	}
+ 
+ 	VkDeviceCreateInfo deviceCreateInfo {};
+ 	deviceCreateInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+@@ -864,7 +888,7 @@ std::shared_ptr<Indium::Library> Indium::PrivateDevice::newLibrary(const void* s
+ 		std::unordered_set<size_t> usedInternalIndices;
+ 
+ 		for (const auto& binding: functionReflection.bindings) {
+-			if (static_cast<size_t>(binding.type) > static_cast<size_t>(BindingType::VertexInput)) {
++			if (static_cast<size_t>(binding.type) > static_cast<size_t>(BindingType::InputAttachment)) {
+ 				return fail("function '" + name + "' has a binding of an unknown type");
+ 			}
+ 
+diff --git a/src/indium/render-command-encoder.cpp b/src/indium/render-command-encoder.cpp
+index 2855885..f20722d 100644
+--- a/src/indium/render-command-encoder.cpp
++++ b/src/indium/render-command-encoder.cpp
+@@ -219,6 +219,16 @@ Indium::PrivateRenderCommandEncoder::PrivateRenderCommandEncoder(std::shared_ptr
+ 	subpassDesc.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+ 	subpassDesc.colorAttachmentCount = colorAttachments.size();
+ 	subpassDesc.pColorAttachments = colorAttachments.data();
++	// framebuffer fetch: every color attachment is also input attachment <its index> of this subpass (both GENERAL), and
++	// with rasterization order access fragments read what earlier fragments wrote, as Metal's raster order groups do
++	subpassDesc.inputAttachmentCount = colorAttachments.size();
++	subpassDesc.pInputAttachments = colorAttachments.data();
++	if (_privateDevice->rasterizationOrderAccessEnabled()) {
++		subpassDesc.flags |= VK_SUBPASS_DESCRIPTION_RASTERIZATION_ORDER_ATTACHMENT_COLOR_ACCESS_BIT_EXT;
++	}
++	for (const auto& color: descriptor.colorAttachments) {
++		_functionResources[1].inputAttachments.push_back(color.texture);
++	}
+ 	subpassDesc.pResolveAttachments = resolveAttachments.data();
+ 	subpassDesc.pDepthStencilAttachment = depthStencilTexture ? &depthStencilAttachment : nullptr;
+ 
+diff --git a/src/indium/render-pipeline.cpp b/src/indium/render-pipeline.cpp
+index 2bc1588..d49d5b4 100644
+--- a/src/indium/render-pipeline.cpp
++++ b/src/indium/render-pipeline.cpp
+@@ -182,6 +182,9 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+ 	VkPipelineColorBlendStateCreateInfo colorBlendState {};
+ 	colorBlendState.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+ 	colorBlendState.attachmentCount = colorBlendStates.size();
++	if (_privateDevice->rasterizationOrderAccessEnabled()) {
++		colorBlendState.flags |= VK_PIPELINE_COLOR_BLEND_STATE_CREATE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_BIT_EXT;
++	}
+ 	colorBlendState.pAttachments = colorBlendStates.data();
+ 
+ 	std::vector<VkDynamicState> dynamicStates {
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index d60b37d..18dab9c 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -450,7 +450,7 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 	}
+ 	if ((descriptor.usage & TextureUsage::RenderTarget) != TextureUsage::Unknown || unknownUsage) {
+ 		if (isColor && (!unknownUsage || (features & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))) {
+-			info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++			info.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
+ 		} else if (isDepthStencil && (!unknownUsage || (features & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))) {
+ 			info.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+ 		}
+-- 
+2.43.0
+

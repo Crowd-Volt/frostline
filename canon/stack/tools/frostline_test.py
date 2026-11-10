@@ -31,9 +31,26 @@ FAILURE = re.compile(r"^(\S+:\d+): error: -\[(\S+) (\S+)\] : (.*)$", re.M)
 ST_RUN = re.compile(r'Test run with (\d+) tests? (?:in \d+ suites? )?(passed|failed) after')
 # Swift Testing console lines (swift-testing ConsoleOutputRecorder): "<sym> Test name() passed after 0.004 seconds.",
 # "... failed after ...", "... skipped", "... recorded an issue at File.swift:12:3: ...", "Test run started."
-ST_CASE = re.compile(r"^\S* ?Test (\S.*?\)) (passed|failed|skipped)(?: after (\d+(?:\.\d+)?) seconds)?", re.M)
+# lab 3 v46: a parameterized test's result line reads "Test name(arg:) with 2 test cases passed after ..." (it was never matched,
+# so parameterized tests were not counted at all); its per-case lines ("Test case passing 1 argument ...") are not tests.
+ST_CASE = re.compile(r"^\S* ?Test (?!case passing )(\S.*?\))(?: with \d+ test cases?)? (passed|failed|skipped)(?: after (\d+(?:\.\d+)?) seconds)?", re.M)
 ST_ISSUE = re.compile(r"^\S* ?Test (\S.*?\)) recorded an issue at (\S+?):? (.*)$", re.M)
 ST_START = re.compile(r"Test run started\.")
+# lab 3 v46: Swift Testing prints "◇ Test name() started." for each test (hosted runs too); a started test with no result line
+# is open. Activity = any XCTest case/suite line or Swift Testing test line (the hang stop's clock).
+ST_TEST_START = re.compile(r"^\S* ?Test (?!case passing )(\S.*?\)) started\.$", re.M)
+ACTIVITY = re.compile(r"^(?:Test Case '|Test Suite '|\S* ?Test \S.*?\) (?:started\.|passed|failed|skipped|recorded an issue))", re.M)
+
+
+def st_open(txt):
+    """lab 3 v46: Swift Testing tests that started and have no result line yet, in start order."""
+    done = {nm for nm, _, _ in ST_CASE.findall(txt)}
+    return [nm for nm in dict.fromkeys(ST_TEST_START.findall(txt)) if nm not in done]
+
+
+def st_incomplete(txt):
+    """lab 3 v46: a Swift Testing run started and its "Test run with N tests" line never came."""
+    return bool(ST_START.search(txt)) and not ST_RUN.search(txt)
 
 
 def sha(p):
@@ -205,7 +222,11 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None):
         txt = logs(app_run)
         if SUITE_DONE.search(txt) and (not ST_START.search(txt) or ST_RUN.search(txt)):
             time.sleep(8)
-            (app_run / 'xct-stop').touch(); return 'suite'
+            # lab 3 v46: a hosted bundle's Swift Testing run starts right after the XCTest suite line (MEASURED: 12 lines later
+            # on lab 3); stopping without looking again cut it off and its results vanished. Keep watching if it started.
+            txt = logs(app_run)
+            if not st_incomplete(txt):
+                (app_run / 'xct-stop').touch(); return 'suite'
         # lab 3 0233: the test process (DisplayHost's actual child: the xctest agent or the test host app) is a host process.
         # When it dies before its suite ends (a crash, an XCTest precondition trap) the session stays up, so this loop used to
         # wait the whole --test-hang (150 s) and report test-hang. End the iteration 3 s after the process is gone (its last
@@ -221,16 +242,22 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None):
                     if log: log('test process %d exited before its suite ended' % child)
                     (app_run / 'xct-stop').touch(); return 'exit'
         lines = [l for l in txt.splitlines() if l.startswith(("Test Case '", "Test Suite '"))]
-        cur = lines[-1] if lines else None
+        acts = ACTIVITY.findall(txt)
+        cur = (len(acts), lines[-1] if lines else None)   # lab 3 v46: Swift Testing lines move the clock too
         if cur != last:
             last, last_t = cur, time.time()
-        if test_hang and cur and "' started." in cur and time.time() - last_t > test_hang:
-            (app_run / 'xct-stop').touch()
-            if log: log('test-hang-stop after %ds: %s' % (test_hang, cur))
-            return 'test-hang'
+        if test_hang and time.time() - last_t > test_hang:
+            # an XCTest case started with no result, or (lab 3 v46) a Swift Testing test started with no result line: until
+            # v46 a stalled Swift test was never stopped and the iteration waited for the session bound
+            hung = cur[1] if cur[1] and "' started." in cur[1] and not SUITE_DONE.search(txt) else None
+            open_st = st_open(txt) if st_incomplete(txt) else None   # a started Swift Testing run that went quiet
+            if hung or open_st is not None:
+                (app_run / 'xct-stop').touch()
+                if log: log('test-hang-stop after %ds: %s' % (test_hang, hung or 'Swift Testing run, open: ' + (', '.join(open_st[:4]) or '-')))
+                return 'test-hang'
         if launched is None and 'launched actual-child' in txt:
             launched = time.time()
-        if launched and time.time() - launched > stall and not lines:
+        if launched and time.time() - launched > stall and not lines and not acts:
             (app_run / 'xct-stop').touch(); return 'stall'
         time.sleep(2)
     return 'bound'
@@ -243,7 +270,7 @@ def started(app_run):
 def aggregate(iterations):
     """iterations: [{'name', 'app_run', 'stop'}...] in order -> summary (lab 3 xct_agg semantics)."""
     seen, res = {}, {'passed': 0, 'failed': 0, 'skipped': 0, 'crashed': 0}
-    failures, st_runs, nf = {}, [], 0
+    failures, st_runs, nf, st_incomplete_its = {}, [], 0, []
     for it in iterations:
         txt = logs(it['app_run']) if it.get('app_run') else ''
         done, secs = {}, {}
@@ -260,6 +287,8 @@ def aggregate(iterations):
                             'stop': it.get('stop')}
             res[outcome] += 1
         st_runs += ST_RUN.findall(txt)
+        if st_incomplete(txt):   # lab 3 v46: report a cut-off Swift Testing run instead of losing it silently
+            st_incomplete_its.append(it['name'])
         # Swift Testing results (no per-test start line without --verbose: a test counts when its result line appears)
         issues = {}
         for nm, loc, msg in ST_ISSUE.findall(txt):
@@ -273,12 +302,23 @@ def aggregate(iterations):
             if nm in issues:
                 seen[k]['failures'] = issues[nm][:8]
             res[r] += 1
+        # lab 3 v46: a Swift Testing test that started and has no result line (hung and stopped, or the process died) is crashed
+        for nm in st_open(txt):
+            k = ('SwiftTesting', nm)
+            if k in seen:
+                continue
+            seen[k] = {'class': 'SwiftTesting', 'name': nm, 'result': 'crashed', 'seconds': None, 'iteration': it['name'],
+                       'stop': it.get('stop'), 'framework': 'swift-testing'}
+            res['crashed'] += 1
         nf += len(re.findall(r'darling: native-fault tid=', txt))
     for k, v in seen.items():
         if k in failures:
             v['failures'] = failures[k][:8]
     return {'tests': list(seen.values()), 'run': len(seen), **res, 'iterations': len(iterations),
-            'stops': [it.get('stop') for it in iterations], 'swift_testing_runs': st_runs, 'native_fault_lines': nf}
+            'stops': [it.get('stop') for it in iterations], 'swift_testing_runs': st_runs, 'native_fault_lines': nf,
+            # lab 3 v46: iterations whose Swift Testing run never printed its "Test run with N tests" line; the Swift tests
+            # that did not start there are not counted anywhere (run is a lower bound)
+            'swift_testing_incomplete': st_incomplete_its}
 
 
 def junit(summary, suite_name):

@@ -1,0 +1,654 @@
+/* lab 2 C78: com.apple.audio.audiohald in DisplayHost, the HAL server the simulator's CoreAudio client talks to.
+ *
+ * On a Mac, the simulator's CoreAudio (HALC_ProxySystem / HALC_ShellPlugIn) is a MIG client of the host's coreaudiod
+ * (bootstrap_look_up2("com.apple.audio.audiohald", flags 8)). Frostline served nothing: no default device, AudioQueue
+ * failed (AQMEIO -66680), AVPlayer items with audio failed -11800/-12746.
+ *
+ * This file answers that MIG protocol (subsystem 1010000, request ids 1010000..1010071) with one output device and one
+ * input device. Wire formats are MEASURED from the 23F77 client stubs (msgh_id, sizes, descriptor checks), not copied
+ * code; see INTEGRATE.md. Output goes to a null sink (frames counted) or, with LINUX_DISPLAY_AUDIO_SINK, a WAV per IO
+ * session; input delivers silence.
+ *
+ * STATUS (lab 2 t30, C79): the IO cycle runs. AudioQueue, AVAudioPlayer and AVPlayer (H.264 + AAC) render at 48 kHz; the
+ * null sink counts the samples and the `audiowav` sink writes them as a float WAV (a generated 440 Hz tone comes back exact).
+ * Input delivers silence. Needs Darling D123 (MAP_MEM_NAMED_CREATE) for AudioQueue buffers. */
+#include <CoreFoundation/CoreFoundation.h>
+#include <mach/mach.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <time.h>
+#include <mach/mach_time.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+
+#define LOGMAX 3000
+static unsigned nlog;
+#define LOG(...) do { if (nlog++ < LOGMAX) fprintf(stderr, "linux-display audiohald " __VA_ARGS__); } while (0)
+#define FCC(a,b,c,d) ((uint32_t)(a)<<24|(uint32_t)(b)<<16|(uint32_t)(c)<<8|(uint32_t)(d))
+static const char *fcc(uint32_t v, char *b) { for (int i = 0; i < 4; i++) { char c = (char)(v >> (24 - 8 * i)); b[i] = c >= 32 && c < 127 ? c : '.'; } b[4] = 0; return b; }
+
+#define ERR_UNKNOWN_PROP FCC('w','h','o','?')
+#define ERR_BAD_OBJECT   0x216f626a   /* '!obj' */
+#define ERR_BAD_SIZE     FCC('!','s','i','z')
+#define ERR_UNSUPPORTED  FCC('u','n','o','p')
+
+static mach_port_t srv;
+
+/* ---- object model ---- */
+enum { T_U32 = 1, T_F64, T_AU32, T_AF64, T_STR, T_RAW, T_PLIST };
+enum { OBJ_SYS = 1, OBJ_OUT = 2, OBJ_OUT_STREAM = 3, OBJ_IN = 4, OBJ_IN_STREAM = 5, OBJ_AGG = 6, OBJ_AGG_OUT = 7, OBJ_AGG_IN = 8, OBJ_SUB_OUT = 9, OBJ_SUB_IN = 10 };
+#define S_GLOB FCC('g','l','o','b')
+#define S_INPT FCC('i','n','p','t')
+#define S_OUTP FCC('o','u','t','p')
+#define S_ANY  0
+struct prop { uint32_t sel, scope; int type; uint32_t n; const void *p; double f; uint32_t u; const char *s; };
+static double rate = 48000.0;
+static int no_input;   /* lab: FROSTLINE_CHILD_ENV_FL_AUDIO_NO_INPUT=1 hides the default input device */
+static uint32_t frame_size = 512;
+static uint32_t running_out, running_in;
+
+struct asbd { double rate; uint32_t fmt, flags, bpp, fpp, bpf, ch, bits, res; };
+struct ranged { struct asbd f; double lo, hi; };
+static struct asbd fmt_out = { 48000.0, FCC('l','p','c','m'), 9, 8, 1, 8, 2, 32, 0 };
+static struct asbd fmt_in = { 48000.0, FCC('l','p','c','m'), 9, 4, 1, 4, 1, 32, 0 };
+static struct ranged fmts_out[2], fmts_in[2];
+static uint32_t devs[3] = { OBJ_OUT, OBJ_IN, OBJ_AGG }, ndevs = 2; static const uint32_t empty_list[1] = { 0 };
+static const uint32_t agg_owned[] = { OBJ_AGG_OUT, OBJ_AGG_IN, OBJ_SUB_OUT, OBJ_SUB_IN }, agg_subs[] = { OBJ_SUB_OUT, OBJ_SUB_IN };
+static const uint32_t agg_streams[] = { OBJ_AGG_OUT, OBJ_AGG_IN }, agg_out_streams[] = { OBJ_AGG_OUT }, agg_in_streams[] = { OBJ_AGG_IN };
+static char agg_uid[128] = "FrostlineAggregate"; static int agg_live, agg_has_in = 1; static CFDataRef agg_comp;
+static const uint32_t out_streams[] = { OBJ_OUT_STREAM }, in_streams[] = { OBJ_IN_STREAM };
+static const double rates[] = { 44100.0, 44100.0, 48000.0, 48000.0 };
+static const double fsz_range[] = { 14.0, 4096.0 };
+static const uint32_t stereo[] = { 1, 2 };
+struct abl1 { uint32_t n, pad; uint32_t ch, size; uint64_t data; };
+static const struct abl1 cfg_out2 = { 1, 0, 2, 0, 0 }, cfg_in1 = { 1, 0, 1, 0, 0 };
+static const uint32_t cfg_none[2] = { 0, 0 };
+struct acl { uint32_t tag, bitmap, ndesc; };
+static const struct acl layout_stereo = { (101u << 16) | 2, 0, 0 }, layout_mono = { (100u << 16) | 1, 0, 0 };
+
+#define U(sel, sc, v) { sel, sc, T_U32, 0, 0, 0, v, 0 }
+#define F(sel, sc, v) { sel, sc, T_F64, 0, 0, v, 0, 0 }
+#define A(sel, sc, arr, cnt) { sel, sc, T_AU32, cnt, arr, 0, 0, 0 }
+#define AF(sel, sc, arr, cnt) { sel, sc, T_AF64, cnt, arr, 0, 0, 0 }
+#define S(sel, sc, str) { sel, sc, T_STR, 0, 0, 0, 0, str }
+#define R(sel, sc, ptr, len) { sel, sc, T_RAW, len, ptr, 0, 0, 0 }
+#define END { 0, 0, 0, 0, 0, 0, 0, 0 }
+
+static struct prop sys_props[] = {
+    U('clas', S_ANY, 'asys'), U('bcls', S_ANY, 'aobj'), U('stdv', S_ANY, 0), S('lnam', S_ANY, "Frostline Audio"), S('lmak', S_ANY, "Frostline"),
+    A('dev#', S_ANY, devs, 2) /* count: ndevs */, A('ownd', S_ANY, devs, 2),
+    U('dOut', S_ANY, OBJ_OUT), U('sOut', S_ANY, OBJ_OUT), U('dIn ', S_ANY, OBJ_IN),
+    A('plg#', S_ANY, empty_list, 0), A('box#', S_ANY, empty_list, 0), A('clk#', S_ANY, empty_list, 0), A('tps#', S_ANY, empty_list, 0),
+    A('prs#', S_ANY, empty_list, 0),
+    U('vers', S_ANY, 1) /* server version: the client trusts server default devices only when it is non-zero */,
+    U('powh', S_ANY, 0), U('inot', S_ANY, 0), U('slep', S_ANY, 0), U('mstm', S_ANY, 0), U('hdmt', S_ANY, 0), U('unld', S_ANY, 0),
+    END };
+#define DEVICE_COMMON(name, uid) \
+    U('clas', S_ANY, 'adev'), U('bcls', S_ANY, 'aobj'), U('stdv', S_ANY, OBJ_SYS), S('lnam', S_ANY, name), S('name', S_ANY, name), \
+    S('lmak', S_ANY, "Frostline"), S('uid ', S_ANY, uid), S('muid', S_ANY, uid ".model"), U('tran', S_ANY, 'virt'), \
+    U('livn', S_ANY, 1), U('hidn', S_ANY, 0), U('clkd', S_ANY, 0), U('hogp', S_ANY, 0xffffffffu), U('ltnc', S_ANY, 0), \
+    U('saft', S_ANY, 0), U('nsrt', S_ANY, 0) /* replaced: F64 below */, AF('nsr#', S_ANY, rates, 4), AF('fsz#', S_ANY, fsz_range, 2), \
+    U('fsiz', S_ANY, 0) /* dynamic */, U('dflt', S_ANY, 1), U('sflt', S_ANY, 1), U('rclc', S_ANY, 0), U('mute', S_ANY, 0), \
+    U('cnfp', S_ANY, 0), A('ctrl', S_ANY, empty_list, 0), { 'ioct', S_ANY, T_PLIST, 0, 0, 0, 0, 0 }
+static struct prop out_props[] = {
+    DEVICE_COMMON("Frostline Output", "FrostlineOutput"),
+    A('stm#', S_OUTP, out_streams, 1), A('stm#', S_INPT, empty_list, 0), A('stm#', S_GLOB, out_streams, 1), A('ownd', S_ANY, out_streams, 1),
+    R('cnfg', S_OUTP, &cfg_out2, sizeof cfg_out2), R('cnfg', S_INPT, cfg_none, 8), R('cnfg', S_GLOB, &cfg_out2, sizeof cfg_out2),
+    A('dch2', S_ANY, stereo, 2), R('srnd', S_ANY, &layout_stereo, sizeof layout_stereo),
+    END };
+static struct prop in_props[] = {
+    DEVICE_COMMON("Frostline Input", "FrostlineInput"),
+    A('stm#', S_INPT, in_streams, 1), A('stm#', S_OUTP, empty_list, 0), A('stm#', S_GLOB, in_streams, 1), A('ownd', S_ANY, in_streams, 1),
+    R('cnfg', S_INPT, &cfg_in1, sizeof cfg_in1), R('cnfg', S_OUTP, cfg_none, 8), R('cnfg', S_GLOB, &cfg_in1, sizeof cfg_in1),
+    A('dch2', S_ANY, stereo, 2), R('srnd', S_ANY, &layout_mono, sizeof layout_mono),
+    END };
+#define STREAM_COMMON(owner) U('clas', S_ANY, 'astr'), U('bcls', S_ANY, 'aobj'), U('stdv', S_ANY, owner), U('schn', S_ANY, 1), \
+    U('ltnc', S_ANY, 0), U('sact', S_ANY, 1), A('ownd', S_ANY, empty_list, 0)
+static struct prop agg_props[] = {
+    DEVICE_COMMON("Frostline Aggregate", "FrostlineAggregate"),
+    A('stm#', S_OUTP, agg_out_streams, 1), A('stm#', S_INPT, agg_in_streams, 1), A('stm#', S_GLOB, agg_streams, 2), A('ownd', S_ANY, agg_owned, 4), A('agrp', S_ANY, agg_subs, 2), U('amst', S_ANY, 0), { 'acom', S_ANY, T_PLIST, 0, 0, 0, 0, 0 },
+    R('cnfg', S_OUTP, &cfg_out2, sizeof cfg_out2), R('cnfg', S_INPT, &cfg_in1, sizeof cfg_in1), R('cnfg', S_GLOB, &cfg_out2, sizeof cfg_out2),
+    A('dch2', S_ANY, stereo, 2), R('srnd', S_INPT, &layout_mono, sizeof layout_mono), R('srnd', S_ANY, &layout_stereo, sizeof layout_stereo), A('gdv#', S_ANY, devs, 2),
+    END };
+static struct prop out_stream_props[] = {
+    STREAM_COMMON(OBJ_OUT), U('sdir', S_ANY, 0), U('tstp', S_ANY, 'spkr'), S('lnam', S_ANY, "Frostline Output Stream"),
+    R('sfmt', S_ANY, &fmt_out, sizeof fmt_out), R('pft ', S_ANY, &fmt_out, sizeof fmt_out),
+    R('sfma', S_ANY, fmts_out, sizeof fmts_out), R('pfta', S_ANY, fmts_out, sizeof fmts_out),
+    END };
+#define SUB_COMMON(name, uid) U('clas', S_ANY, 'asub'), U('bcls', S_ANY, 'adev'), U('stdv', S_ANY, OBJ_AGG), S('lnam', S_ANY, name), \
+    S('uid ', S_ANY, uid), U('xltc', S_ANY, 0), U('xlto', S_ANY, 0), U('drft', S_ANY, 0), U('drfq', S_ANY, 0), U('livn', S_ANY, 1), \
+    U('nsrt', S_ANY, 0), AF('nsr#', S_ANY, rates, 4), U('ltnc', S_ANY, 0), U('saft', S_ANY, 0), A('ctrl', S_ANY, empty_list, 0), A('ownd', S_ANY, empty_list, 0)
+static struct prop sub_out_props[] = { SUB_COMMON("Frostline Output", "FrostlineOutput"), A('stm#', S_OUTP, agg_out_streams, 1), A('stm#', S_INPT, empty_list, 0),
+    A('stm#', S_GLOB, agg_out_streams, 1), END };
+static struct prop sub_in_props[] = { SUB_COMMON("Frostline Input", "FrostlineInput"), A('stm#', S_INPT, agg_in_streams, 1), A('stm#', S_OUTP, empty_list, 0),
+    A('stm#', S_GLOB, agg_in_streams, 1), END };
+static struct prop agg_out_stream_props[] = {
+    STREAM_COMMON(OBJ_AGG), U('sdir', S_ANY, 0), U('tstp', S_ANY, 'spkr'), S('lnam', S_ANY, "Frostline Aggregate Output"),
+    R('sfmt', S_ANY, &fmt_out, sizeof fmt_out), R('pft ', S_ANY, &fmt_out, sizeof fmt_out),
+    R('sfma', S_ANY, fmts_out, sizeof fmts_out), R('pfta', S_ANY, fmts_out, sizeof fmts_out),
+    END };
+static struct prop agg_in_stream_props[] = {
+    STREAM_COMMON(OBJ_AGG), U('sdir', S_ANY, 1), U('tstp', S_ANY, 'micr'), S('lnam', S_ANY, "Frostline Aggregate Input"),
+    R('sfmt', S_ANY, &fmt_in, sizeof fmt_in), R('pft ', S_ANY, &fmt_in, sizeof fmt_in),
+    R('sfma', S_ANY, fmts_in, sizeof fmts_in), R('pfta', S_ANY, fmts_in, sizeof fmts_in),
+    END };
+static struct prop in_stream_props[] = {
+    STREAM_COMMON(OBJ_IN), U('sdir', S_ANY, 1), U('tstp', S_ANY, 'micr'), S('lnam', S_ANY, "Frostline Input Stream"),
+    R('sfmt', S_ANY, &fmt_in, sizeof fmt_in), R('pft ', S_ANY, &fmt_in, sizeof fmt_in),
+    R('sfma', S_ANY, fmts_in, sizeof fmts_in), R('pfta', S_ANY, fmts_in, sizeof fmts_in),
+    END };
+
+/* IO contexts (one per CreateIOContext), ids from 100 */
+#define IOCTX_BASE 100
+#define IOCTX_MAX 32
+struct ioctx { int used; uint32_t dev; char desc[512];
+    mach_port_t client_port, work_port, mem_entry, control_port, wg_port; vm_address_t mem; vm_size_t mem_size; uint32_t ring_frames;
+    volatile int run; pthread_t thr; uint64_t cycles, frames, nonzero, late; FILE *wav; uint64_t wav_bytes; };
+static struct ioctx ioctxs[IOCTX_MAX];
+static struct prop ioctx_props[] = {
+    U('clas', S_ANY, 'ioct'), U('bcls', S_ANY, 'aobj'), U('stdv', S_ANY, OBJ_SYS), A('ownd', S_ANY, empty_list, 0), A('ctrl', S_ANY, empty_list, 0),
+    U('fsiz', S_ANY, 0) /* dynamic */, U('nsrt', S_ANY, 0) /* dynamic F64 */, AF('fsz#', S_ANY, fsz_range, 2), U('ltnc', S_ANY, 0), U('saft', S_ANY, 0),
+    U('goin', S_ANY, 0),
+    END };
+/* Aggregate objects get fresh wire ids per aggregate (MEASURED lab 2 t30: the client caches an object's class and lists by id;
+ * when PlayAndRecord built a second aggregate (input + output) under the first one's id, its cached output-only shape never
+ * matched the new composition, the client destroyed and rebuilt it 10 times, and AudioQueueStart failed -66680). Internally
+ * the aggregate is still OBJ_AGG..OBJ_SUB_IN; wire ids are AGG_WIRE + 8 * generation + offset; an older generation's ids are
+ * dead objects. */
+#define AGG_WIRE 1000u
+static uint32_t agg_gen;
+static uint32_t wire_id(uint32_t i) { return i >= OBJ_AGG && i <= OBJ_SUB_IN ? AGG_WIRE + 8 * agg_gen + (i - OBJ_AGG) : i; }
+static uint32_t unwire_id(uint32_t w) {
+    if (w < AGG_WIRE || w >= AGG_WIRE + 8 * 4096) return w;   /* idempotent: internal ids pass (the wire never carries 6..10) */
+    uint32_t g = (w - AGG_WIRE) / 8, k = (w - AGG_WIRE) % 8;
+    return g == agg_gen && k <= OBJ_SUB_IN - OBJ_AGG ? OBJ_AGG + k : 0xffffff00u;
+}
+static int is_ioctx(uint32_t obj) { return obj >= IOCTX_BASE && obj < IOCTX_BASE + IOCTX_MAX && ioctxs[obj - IOCTX_BASE].used; }
+static struct prop *obj_props(uint32_t obj) {
+    obj = unwire_id(obj);
+    if (is_ioctx(obj)) return ioctx_props;
+    switch (obj) { case OBJ_SYS: return sys_props; case OBJ_OUT: return out_props; case OBJ_IN: return in_props;
+    case OBJ_OUT_STREAM: return out_stream_props; case OBJ_IN_STREAM: return in_stream_props;
+    case OBJ_AGG: return agg_live ? agg_props : NULL; case OBJ_AGG_OUT: return agg_live ? agg_out_stream_props : NULL; case OBJ_AGG_IN: return agg_live && agg_has_in ? agg_in_stream_props : NULL;
+    case OBJ_SUB_OUT: return agg_live ? sub_out_props : NULL; case OBJ_SUB_IN: return agg_live && agg_has_in ? sub_in_props : NULL; } return NULL;
+}
+static uint32_t obj_class(uint32_t obj) {
+    obj = unwire_id(obj);
+    switch (obj) { case OBJ_SYS: return 'asys'; case OBJ_OUT: case OBJ_IN: return 'adev'; case OBJ_OUT_STREAM: case OBJ_IN_STREAM: return 'astr';
+    case OBJ_AGG: return agg_live ? 'aagg' : 0; case OBJ_AGG_OUT: case OBJ_AGG_IN: return agg_live ? 'astr' : 0; case OBJ_SUB_OUT: case OBJ_SUB_IN: return agg_live ? 'asub' : 0; } return is_ioctx(obj) ? 'ioct' : 0;
+}
+
+/* a property value, resolved (dynamic ones filled in) */
+struct val { int type; uint32_t u; double f; const void *p; uint32_t n; const char *s; };
+static int grid_lookup(uint32_t obj, uint32_t scope, struct val *v);
+static int lookup(uint32_t obj, uint32_t sel, uint32_t scope, struct val *v) {
+    obj = unwire_id(obj);
+    struct prop *t = obj_props(obj);
+    if (!t) return ERR_BAD_OBJECT;
+    if (sel == 'grid' && is_ioctx(obj)) return grid_lookup(obj, scope, v);
+    struct prop *hit = NULL;
+    for (struct prop *p = t; p->sel; p++) if (p->sel == sel && (p->scope == S_ANY || p->scope == scope || scope == FCC('*','*','*','*'))) { hit = p; break; }
+    if (!hit) return ERR_UNKNOWN_PROP;
+    memset(v, 0, sizeof *v); v->type = hit->type; v->u = hit->u; v->f = hit->f; v->p = hit->p; v->n = hit->n; v->s = hit->s;
+    if (sel == 'nsrt') { v->type = T_F64; v->f = rate; }
+    if (sel == 'fsiz') v->u = frame_size;
+    if (sel == 'goin') v->u = is_ioctx(obj) ? (uint32_t)ioctxs[obj - IOCTX_BASE].run : obj == OBJ_IN ? running_in : running_out;
+    if ((sel == 'dev#' || sel == 'ownd') && obj == OBJ_SYS) v->n = ndevs;
+    if (sel == 'dIn ' && obj == OBJ_SYS && no_input) v->u = 0;
+    if (sel == 'uid ' && obj == OBJ_AGG) v->s = agg_uid;
+    if (obj == OBJ_AGG && !agg_has_in) {   /* output-only composition: drop the input stream and sub-device */
+        static const uint32_t out_owned[] = { OBJ_AGG_OUT, OBJ_SUB_OUT };
+        if (sel == 'stm#' && scope == S_INPT) v->n = 0;
+        else if (sel == 'stm#') { v->p = agg_out_streams; v->n = 1; }
+        else if (sel == 'ownd') { v->p = out_owned; v->n = 2; }
+        else if (sel == 'agrp') v->n = 1;
+        else if (sel == 'cnfg' && scope == S_INPT) { v->p = cfg_none; v->n = 8; }
+    }
+    if (sel == 'stdv' && v->type == T_U32) v->u = wire_id(v->u);
+    if ((sel == 'dev#' || sel == 'ownd' || sel == 'stm#' || sel == 'agrp') && v->type == T_AU32 && v->n) {   /* object lists on the wire */
+        static uint32_t ids[16]; uint32_t n = v->n < 16 ? v->n : 16;
+        for (uint32_t i = 0; i < n; i++) ids[i] = wire_id(((const uint32_t *)v->p)[i]);
+        v->p = ids; v->n = n;
+    }
+    return 0;
+}
+/* 'grid' on an IO context: one 56-byte record per stream of the scope: {stream id, 1, start channel, 0} + the ASBD */
+struct grid_rec { uint32_t stream, active, start_ch, pad; struct asbd f; };
+static struct grid_rec grid_out, grid_in;
+static int grid_lookup(uint32_t obj, uint32_t scope, struct val *v) {
+    uint32_t dev = ioctxs[obj - IOCTX_BASE].dev; memset(v, 0, sizeof *v); v->type = T_RAW;
+    grid_out = (struct grid_rec){ OBJ_OUT_STREAM, 1, 1, 0, fmt_out }; grid_in = (struct grid_rec){ OBJ_IN_STREAM, 1, 1, 0, fmt_in };
+    if (dev == OBJ_AGG) { grid_out.stream = wire_id(OBJ_AGG_OUT); grid_in.stream = wire_id(OBJ_AGG_IN); }
+    if (scope == S_OUTP && (dev == OBJ_OUT || dev == OBJ_AGG)) { v->p = &grid_out; v->n = sizeof grid_out; }
+    else if (scope == S_INPT && (dev == OBJ_IN || (dev == OBJ_AGG && agg_has_in))) { v->p = &grid_in; v->n = sizeof grid_in; }
+    else { v->p = empty_list; v->n = 0; }
+    return 0;
+}
+
+/* ---- MIG plumbing ---- */
+#pragma pack(push, 4)
+typedef struct { mach_msg_header_t h; NDR_record_t ndr; kern_return_t ret; } r_ret;
+typedef struct { mach_msg_header_t h; NDR_record_t ndr; kern_return_t ret; uint32_t v; } r_u32;
+typedef struct { mach_msg_header_t h; NDR_record_t ndr; kern_return_t ret; double v; } r_f64;
+typedef struct { mach_msg_header_t h; mach_msg_body_t b; mach_msg_ool_descriptor_t d; NDR_record_t ndr; uint32_t cnt; } r_ool;
+typedef struct { mach_msg_header_t h; mach_msg_body_t b; mach_msg_port_descriptor_t d; NDR_record_t ndr; uint32_t cls, base; } r_info;
+typedef struct { mach_msg_header_t h; NDR_record_t ndr; uint32_t obj, sel, scope, elem; } q_addr;   /* simple property request */
+#pragma pack(pop)
+
+static void send_reply(mach_msg_header_t *in, mach_msg_header_t *r, mach_msg_size_t size, int complex) {
+    if (!MACH_PORT_VALID(in->msgh_remote_port)) return;   /* no reply port: nothing to answer */
+    r->msgh_bits = MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(in->msgh_bits), 0) | (complex ? MACH_MSGH_BITS_COMPLEX : 0);
+    r->msgh_remote_port = in->msgh_remote_port; r->msgh_local_port = MACH_PORT_NULL; r->msgh_size = size; r->msgh_id = in->msgh_id + 100;
+    r->msgh_voucher_port = MACH_PORT_NULL;
+    kern_return_t kr = mach_msg(r, MACH_SEND_MSG | MACH_SEND_TIMEOUT, size, 0, MACH_PORT_NULL, 2000, MACH_PORT_NULL);
+    if (kr) LOG("send id=%d kr=%#x\n", r->msgh_id, kr);
+    in->msgh_remote_port = MACH_PORT_NULL;
+}
+static void reply_ret(mach_msg_header_t *in, kern_return_t ret) {
+    r_ret r; memset(&r, 0, sizeof r); r.ndr = NDR_record; r.ret = ret; send_reply(in, &r.h, sizeof r, 0);
+}
+static void reply_u32(mach_msg_header_t *in, uint32_t v) {
+    r_u32 r; memset(&r, 0, sizeof r); r.ndr = NDR_record; r.v = v; send_reply(in, &r.h, sizeof r, 0);
+}
+static void reply_f64(mach_msg_header_t *in, double v) {
+    r_f64 r; memset(&r, 0, sizeof r); r.ndr = NDR_record; r.v = v; send_reply(in, &r.h, sizeof r, 0);
+}
+static void reply_ool(mach_msg_header_t *in, const void *p, uint32_t len, uint32_t cnt) {
+    static const char z[16]; r_ool r; memset(&r, 0, sizeof r);
+    r.b.msgh_descriptor_count = 1;
+    r.d.address = (void *)(len ? p : z); r.d.size = len; r.d.deallocate = 0; r.d.copy = MACH_MSG_VIRTUAL_COPY; r.d.type = MACH_MSG_OOL_DESCRIPTOR;
+    r.ndr = NDR_record; r.cnt = cnt; send_reply(in, &r.h, sizeof r, 1);
+}
+static void reply_info(mach_msg_header_t *in, uint32_t cls, uint32_t base) {
+    r_info r; memset(&r, 0, sizeof r);
+    r.b.msgh_descriptor_count = 1;
+    r.d.name = srv; r.d.disposition = MACH_MSG_TYPE_MAKE_SEND; r.d.type = MACH_MSG_PORT_DESCRIPTOR;
+    r.ndr = NDR_record; r.cls = cls; r.base = base; send_reply(in, &r.h, sizeof r, 1);
+}
+
+static UniChar *utf16(const char *s, uint32_t *n) {
+    size_t l = strlen(s); UniChar *u = calloc(l + 1, sizeof(UniChar));
+    for (size_t i = 0; i < l; i++) u[i] = (unsigned char)s[i];
+    *n = (uint32_t)l; return u;
+}
+
+static void prop_log(const char *what, const q_addr *q, int err) {
+    char a[5], b[5]; LOG("%s obj=%u sel=%s scope=%s elem=%u -> %s%d\n", what, q->obj, fcc(q->sel, a), fcc(q->scope, b), q->elem,
+                        err ? "err " : "ok ", err);
+}
+
+static void handle_get(mach_msg_header_t *in, int id) {
+    const q_addr *q = (const q_addr *)in;
+    struct val v; int err = lookup(q->obj, q->sel, q->scope, &v);
+    static const char *names[] = { [16] = "get-u32", [17] = "get-u32-q", [18] = "get-u32-qstr", [19] = "get-au32", [21] = "get-str",
+        [22] = "get-str-q", [23] = "get-f32", [24] = "get-f32-q", [25] = "get-f64", [26] = "get-af64", [27] = "get-plist", [28] = "get-url", [55] = "get-ai64" };
+    int k = id - 1010000;
+    if (in->msgh_id == 1010020 || in->msgh_id == 1010022 && 0) {   /* DAI32 with an array qualifier (OOL): fields shifted by the descriptor */
+        const uint8_t *b = (const uint8_t *)in; q_addr q2; memcpy(&q2.obj, b + 52, 16); q = &q2;
+        const mach_msg_ool_descriptor_t *d = (const mach_msg_ool_descriptor_t *)(b + 28);
+        uint32_t qual[16] = {0}, nq = d->size / 4; if (nq > 16) nq = 16; if (d->address) memcpy(qual, d->address, nq * 4);
+        err = lookup(q->obj, q->sel, q->scope, &v);
+        char a[5], c[5]; LOG("get-au32-qau32 obj=%u sel=%s q0=%s n=%u -> %d\n", q->obj, fcc(q->sel, a), fcc(qual[0], c), nq, err);
+        if (err) { reply_ret(in, err); return; }
+        if (q->sel == 'ownd' && nq) {   /* owned objects filtered by class */
+            uint32_t outv[8], n = 0;
+            for (uint32_t i = 0; v.type == T_AU32 && i < v.n && n < 8; i++) { uint32_t o = ((const uint32_t *)v.p)[i], cl = obj_class(o);
+                for (uint32_t j = 0; j < nq; j++) if (qual[j] == cl || (qual[j] == 'astr' && cl == 'astr')) { outv[n++] = o; break; } }
+            reply_ool(in, outv, n * 4, n); return;
+        }
+        if (v.type == T_AU32) reply_ool(in, v.p, v.n * 4, v.n); else reply_ret(in, ERR_BAD_SIZE);
+        return;
+    }
+    if (in->msgh_id == 1010018) {   /* qualifier = CFString (OOL utf16): obj fields shifted by the descriptor */
+        const uint8_t *b = (const uint8_t *)in; q_addr q2; memcpy(&q2.obj, b + 52, 16); q = &q2;
+        const mach_msg_ool_descriptor_t *d = (const mach_msg_ool_descriptor_t *)(b + 28);
+        char uid[128] = ""; const UniChar *u = d->address; uint32_t n = d->size / 2; if (n > 127) n = 127;
+        for (uint32_t i = 0; u && i < n; i++) uid[i] = (char)u[i];
+        uint32_t found = 0;
+        if (q->sel == 'uidd' || q->sel == 'duid') { if (!strcmp(uid, "FrostlineOutput")) found = OBJ_OUT; else if (!strcmp(uid, "FrostlineInput")) found = OBJ_IN; else if (agg_live && !strcmp(uid, agg_uid)) found = wire_id(OBJ_AGG); }
+        char a[5]; LOG("get-u32-qstr obj=%u sel=%s uid=%s -> %u\n", q->obj, fcc(q->sel, a), uid, found);
+        if (found || q->sel == 'uidd' || q->sel == 'duid') reply_u32(in, found); else reply_ret(in, ERR_UNKNOWN_PROP);
+        return;
+    }
+    prop_log(names[k] ? names[k] : "get", q, err);
+    if (err) { reply_ret(in, err); return; }
+    switch (k) {
+    case 16: case 17:
+        if (v.type == T_U32) reply_u32(in, v.u);
+        else if (v.type == T_RAW && v.n == 4) reply_u32(in, *(const uint32_t *)v.p);
+        else reply_ret(in, ERR_BAD_SIZE);
+        return;
+    case 23: case 24: { float f = (float)(v.type == T_F64 ? v.f : v.u); uint32_t w; memcpy(&w, &f, 4); reply_u32(in, w); return; }
+    case 25: reply_f64(in, v.type == T_F64 ? v.f : v.u); return;
+    case 19: if (v.type == T_AU32) reply_ool(in, v.p, v.n * 4, v.n); else if (v.type == T_U32) reply_ool(in, &v.u, 4, 1); else reply_ret(in, ERR_BAD_SIZE); return;
+    case 26: if (v.type == T_AF64) reply_ool(in, v.p, v.n * 8, v.n); else if (v.type == T_F64) reply_ool(in, &v.f, 8, 1); else reply_ret(in, ERR_BAD_SIZE); return;
+    case 21: case 22: case 28:
+        if (v.type == T_STR) { uint32_t n; UniChar *u = utf16(v.s, &n); reply_ool(in, u, n * 2, n); free(u); }
+        else reply_ret(in, ERR_BAD_SIZE);
+        return;
+    case 27: if (q->sel == 'acom' && agg_comp) { reply_ool(in, CFDataGetBytePtr(agg_comp), (uint32_t)CFDataGetLength(agg_comp), (uint32_t)CFDataGetLength(agg_comp)); return; }
+    {   /* plist: a device's 'ioct' = its IO context description, sent back by CreateIOContext */
+        const void *k[1] = { CFSTR("device") }; CFStringRef au = CFStringCreateWithCString(NULL, agg_uid, kCFStringEncodingUTF8);
+        uint32_t qo = unwire_id(q->obj);
+        const void *vv[1] = { qo == OBJ_IN ? CFSTR("FrostlineInput") : qo == OBJ_AGG ? au : CFSTR("FrostlineOutput") };
+        CFDictionaryRef d = CFDictionaryCreate(NULL, k, vv, qo == OBJ_IN || qo == OBJ_OUT || qo == OBJ_AGG ? 1 : 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFDataRef data = CFPropertyListCreateData(NULL, d, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
+        reply_ool(in, CFDataGetBytePtr(data), (uint32_t)CFDataGetLength(data), (uint32_t)CFDataGetLength(data)); CFRelease(data); CFRelease(d); CFRelease(au); return;
+    }
+    }
+    reply_ret(in, ERR_UNSUPPORTED);
+}
+
+static void handle_get_raw(mach_msg_header_t *in) {   /* 1010015: OOL in/out buffer, NDR, obj, sel, scope, elem, size */
+    const uint8_t *b = (const uint8_t *)in; q_addr q; memcpy(&q.obj, b + 52, 16); uint32_t want; memcpy(&want, b + 68, 4);
+    struct val v; int err = lookup(q.obj, q.sel, q.scope, &v);
+    prop_log("get-raw", &q, err);
+    if (err) { reply_ret(in, err); return; }
+    uint8_t buf[256]; uint32_t n = 0;
+    if (v.type == T_RAW) { n = v.n; memcpy(buf, v.p, n < sizeof buf ? n : sizeof buf); }
+    else if (v.type == T_U32) { n = 4; memcpy(buf, &v.u, 4); }
+    else if (v.type == T_F64) { n = 8; memcpy(buf, &v.f, 8); }
+    else if (v.type == T_AU32 || v.type == T_AF64) { n = v.n * (v.type == T_AU32 ? 4 : 8); if (n > sizeof buf) n = sizeof buf; memcpy(buf, v.p, n); }
+    if (want && n > want) n = want;
+    reply_ool(in, buf, n, n);
+}
+
+static void handle_set(mach_msg_header_t *in) {
+    const q_addr *q = (const q_addr *)in; char a[5];
+    if (in->msgh_id == 1010030) {   /* set u32: obj sel scope elem value */
+        uint32_t v; memcpy(&v, (const uint8_t *)in + 48, 4);
+        if (q->sel == 'fsiz' && v >= 14 && v <= 4096) frame_size = v;
+        LOG("set-u32 obj=%u sel=%s v=%u\n", q->obj, fcc(q->sel, a), v);
+    } else if (in->msgh_id == 1010032) {
+        double d; memcpy(&d, (const uint8_t *)in + 48, 8);
+        LOG("set-f64 obj=%u sel=%s v=%g\n", q->obj, fcc(q->sel, a), d);
+    } else if (in->msgh_id == 1010046) {   /* set with OOL data: obj sel scope elem after the descriptor (e.g. 'guse' stream usage) */
+        const uint8_t *b = (const uint8_t *)in; uint32_t f[4]; memcpy(f, b + 52, 16); const mach_msg_ool_descriptor_t *d = (const mach_msg_ool_descriptor_t *)(b + 28);
+        char c4[5], s4[5]; LOG("set-raw obj=%u sel=%s scope=%s size=%u\n", f[0], fcc(f[1], c4), fcc(f[2], s4), d->size);
+    } else LOG("set id=%d size=%u\n", in->msgh_id, in->msgh_size);
+    reply_ret(in, 0);
+}
+
+
+/* ---- IO: the port-message cycle (System_Open 1010037 protocol) ----
+ * Shared memory (POSIX shm "AudioIO%X", mapped by the client): page 0 = the status page (below); page 1 = buffer table
+ * {u32 n_out, n_out sizes, u32 n_in, n_in sizes}; then the stream IO buffers (output first). The client renders each cycle
+ * into the start of its stream buffer. */
+#define SHM_PAGE 0x4000
+static const char *sink_dir;
+static uint64_t ns_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
+static void wav_header(FILE *f, uint32_t ch, uint32_t rate_hz, uint32_t data_bytes) {
+    uint32_t v; uint16_t h; fseek(f, 0, SEEK_SET);
+    fwrite("RIFF", 1, 4, f); v = 36 + data_bytes; fwrite(&v, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); v = 16; fwrite(&v, 4, 1, f);
+    h = 3; fwrite(&h, 2, 1, f); h = (uint16_t)ch; fwrite(&h, 2, 1, f); v = rate_hz; fwrite(&v, 4, 1, f); v = rate_hz * ch * 4; fwrite(&v, 4, 1, f);
+    h = (uint16_t)(ch * 4); fwrite(&h, 2, 1, f); h = 32; fwrite(&h, 2, 1, f); fwrite("data", 1, 4, f); v = data_bytes; fwrite(&v, 4, 1, f);
+    fseek(f, 0, SEEK_END);
+}
+/* The status page (page 0 of the IO shared memory), MEASURED from HALC_ProxyIOContext::IOWorkLoop, GetCurrentTimeInfo,
+ * GetCurrentTime and ConfigureThreadForRealtimePriority:
+ *   +0x00 f64 host ticks per frame        (period = this * frames; 0 = the client's default)
+ *   +0x08 f64 frames per host tick        (GetCurrentTime: sample = anchor sample + floor((now - anchor host) * this))
+ *   +0x10 f64 rate scalar
+ *   +0x18 u32 frames this cycle           (must not exceed a stream's buffer frame size)
+ *   +0x20 f64 anchor sample time, +0x28 u64 anchor host time (the zero time stamp)
+ *   +0x60 / +0xa0 / +0xe0 AudioTimeStamp now / input time / output time, passed to the IOProcs as-is (AudioQueue asserts
+ *         that the output time has valid sample and host times)
+ *   +0x120 semaphore-cycle fields, +0x124 the client's cycle number, +0x12c = 1 asks the client to stop. */
+struct ats { double sample; uint64_t host; double rate; uint64_t word; uint8_t smpte[24]; uint32_t flags, reserved; };
+_Static_assert(sizeof(struct ats) == 64, "AudioTimeStamp");
+static void ats_set(uint8_t *p, double sample, uint64_t host) {
+    struct ats t; memset(&t, 0, sizeof t); t.sample = sample; t.host = host; t.rate = 1.0; t.flags = 7;   /* sample, host, rate valid */
+    memcpy(p, &t, sizeof t);
+}
+static void status_write(uint8_t *base, uint64_t sample, uint32_t fr, uint64_t anchor, double tpf) {
+    uint64_t host = anchor + (uint64_t)(sample * tpf);
+    *(double *)base = tpf; *(double *)(base + 0x08) = 1.0 / tpf; *(double *)(base + 0x10) = 1.0; *(uint32_t *)(base + 0x18) = fr;
+    *(double *)(base + 0x20) = (double)sample; *(uint64_t *)(base + 0x28) = host;
+    ats_set(base + 0x60, (double)sample, host);
+    ats_set(base + 0xa0, (double)sample - fr, (uint64_t)((int64_t)anchor + (int64_t)(((double)sample - fr) * tpf)));
+    ats_set(base + 0xe0, (double)(sample + fr), anchor + (uint64_t)((sample + fr) * tpf));
+}
+/* The cycle is client-driven (MEASURED, HALC_ProxyIOContext::IOWorkLoop): after StartIO the client sends a header-only
+ * message with id k (its cycle counter, 0 first) to the work port and waits on its own port for id k+1, with a 32-byte
+ * receive buffer (24-byte header + the 8-byte minimum trailer), so the server's message must be header-only. Any other id,
+ * id 0, or a receive error makes the client stop IO. Before each message the server writes the status page; the client
+ * snapshots {f64 +0x00 sample time, u64 +0x08 host time, f64 +0x10 rate scalar, u32 +0x18 frames, f64 +0x20, u64 +0x28}
+ * and writes its cycle number to +0x124; +0x12c == 1 asks the client to stop. */
+static void *io_thread(void *arg) {
+    struct ioctx *c = arg; uint8_t *base = (uint8_t *)c->mem; int out = c->dev != OBJ_IN;
+    const struct asbd *f = out ? &fmt_out : &fmt_in; uint32_t bpf = f->bpf;
+    uint8_t *ring = base + 2 * SHM_PAGE; uint32_t ring_bytes = c->ring_frames * bpf;
+    mach_timebase_info_data_t tb; mach_timebase_info(&tb);
+    double ticks_per_frame = 1e9 / rate * tb.denom / tb.numer;
+    uint64_t period = (uint64_t)(frame_size * 1e9 / rate), next = 0, sample = 0, anchor = 0;
+    struct { mach_msg_header_t h; } msg; struct { mach_msg_header_t h; uint8_t pad[64]; } in;
+    uint64_t nz_a = 0;
+    if (out) running_out = 1; if (c->dev != OBJ_OUT) running_in = 1;
+    LOG("io-start ctx=%d dev=%u frames=%u period_ns=%llu ring=%u\n", (int)(c - ioctxs) + IOCTX_BASE, c->dev, frame_size, (unsigned long long)period, c->ring_frames);
+    anchor = mach_absolute_time(); next = ns_now(); status_write(base, 0, frame_size, anchor, ticks_per_frame);
+    while (c->run) {
+        memset(&in, 0, sizeof in);
+        kern_return_t kr = mach_msg(&in.h, MACH_RCV_MSG | MACH_RCV_TIMEOUT | MACH_RCV_LARGE, 0, sizeof in, c->work_port, 100, MACH_PORT_NULL);
+        if (kr == MACH_RCV_TIMED_OUT) continue;
+        if (kr) { if (c->late++ < 10) LOG("io recv kr=%#x\n", kr); continue; }
+        uint32_t k = (uint32_t)in.h.msgh_id; mach_msg_destroy(&in.h);
+        uint32_t fr = frame_size;
+        if (c->cycles && out) {   /* the client has rendered cycle k into the start of the stream's IO buffer (MEASURED: the
+                                    * IOProc's AudioBufferList points at the buffer start each cycle; it is not a ring): the sink takes it */
+            uint32_t len = fr * bpf; if (len > ring_bytes) len = ring_bytes;
+            for (uint32_t i = 0; i < len; i += 4) { float x; memcpy(&x, ring + i, 4); if (x != 0.0f) nz_a++; }
+            if (c->wav) { fwrite(ring, 1, len, c->wav); c->wav_bytes += len;   /* header kept valid as it grows: a session may end without StopIO */
+                if (c->cycles % 100 == 0) { wav_header(c->wav, f->ch, (uint32_t)rate, (uint32_t)c->wav_bytes); fflush(c->wav); } }
+            c->frames += fr; c->nonzero = nz_a;
+        }
+        if (c->cycles < 3) LOG("io cycle k=%u\n", k);
+        /* pace: one buffer per period */
+        uint64_t now = ns_now();
+        if (next > now) { struct timespec ts = { (time_t)((next - now) / 1000000000ull), (long)((next - now) % 1000000000ull) }; nanosleep(&ts, NULL); }
+        else if (now - next > 10 * period) { uint64_t skip = (now - next) / period; next += skip * period; sample += skip * fr; c->late++; }
+        next += period;
+        status_write(base, sample, fr, anchor, ticks_per_frame);
+        __sync_synchronize();
+        memset(&msg, 0, sizeof msg); msg.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0); msg.h.msgh_size = sizeof msg;
+        msg.h.msgh_remote_port = c->client_port; msg.h.msgh_id = (mach_msg_id_t)(k + 1);
+        kr = mach_msg(&msg.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, sizeof msg, 0, MACH_PORT_NULL, 200, MACH_PORT_NULL);
+        if (kr == MACH_SEND_INVALID_DEST || kr == MACH_SEND_INVALID_RIGHT) { LOG("io client port gone kr=%#x\n", kr); break; }
+        if (kr && c->late++ < 10) LOG("io send k=%u kr=%#x\n", k + 1, kr);
+        c->cycles++; sample += fr;
+        if (c->cycles % 500 == 0) LOG("io ctx=%d cycles=%llu frames=%llu nonzero_samples=%llu late=%llu\n", (int)(c - ioctxs) + IOCTX_BASE,
+                                      (unsigned long long)c->cycles, (unsigned long long)c->frames, (unsigned long long)nz_a, (unsigned long long)c->late);
+    }
+    if (out) running_out = 0; if (c->dev != OBJ_OUT) running_in = 0;
+    LOG("io-stop ctx=%d cycles=%llu frames=%llu nonzero_samples=%llu late=%llu client_cycle=%u\n", (int)(c - ioctxs) + IOCTX_BASE, (unsigned long long)c->cycles,
+        (unsigned long long)c->frames, (unsigned long long)nz_a, (unsigned long long)c->late,
+        *(uint32_t *)(base + 0x124));
+    if (c->wav) { wav_header(c->wav, f->ch, (uint32_t)rate, (uint32_t)c->wav_bytes); fclose(c->wav); c->wav = NULL; }
+    return NULL;
+}
+static void io_stop(struct ioctx *c) {
+    if (!c->run) return;
+    c->run = 0; pthread_join(c->thr, NULL);
+    if (c->client_port) mach_port_deallocate(mach_task_self(), c->client_port);
+    c->client_port = MACH_PORT_NULL;
+}
+static void handle_start_io(mach_msg_header_t *in) {   /* 1010011: client work port, ioctx id -> work port, memory entry, size */
+    uint8_t *b = (uint8_t *)in; mach_msg_port_descriptor_t *pd = (mach_msg_port_descriptor_t *)(b + 28); uint32_t id; memcpy(&id, b + 48, 4);
+    if (!is_ioctx(id)) { LOG("start-io bad ctx=%u\n", id); reply_ret(in, ERR_BAD_OBJECT); return; }
+    struct ioctx *c = &ioctxs[id - IOCTX_BASE]; io_stop(c);
+    c->client_port = pd->name; pd->name = MACH_PORT_NULL;   /* keep the send right */
+    const struct asbd *f = c->dev != OBJ_IN ? &fmt_out : &fmt_in; kern_return_t kr = 0;
+    if (!c->mem) {
+        c->ring_frames = 16384;
+        uint32_t ring_bytes = c->ring_frames * f->bpf, in_bytes = c->ring_frames * fmt_in.bpf;
+        c->mem_size = 2 * SHM_PAGE + ((ring_bytes + in_bytes + SHM_PAGE - 1) & ~(SHM_PAGE - 1));
+        /* the client maps POSIX shm "AudioIO%X" (%X = the context id) when the StartIO reply carries only the work port:
+         * its receive buffer for this reply is 48 bytes (MEASURED), too small for the two-port form */
+        char name[32]; snprintf(name, sizeof name, "AudioIO%X", id);
+        shm_unlink(name);
+        int fd = shm_open(name, O_CREAT | O_RDWR, 0666);
+        if (fd < 0 || ftruncate(fd, (off_t)c->mem_size)) { LOG("start-io shm %s errno=%d\n", name, errno); if (fd >= 0) close(fd); reply_ret(in, ERR_UNSUPPORTED); return; }
+        void *m = mmap(NULL, c->mem_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0); close(fd);
+        if (m == MAP_FAILED) { LOG("start-io mmap errno=%d\n", errno); reply_ret(in, ERR_UNSUPPORTED); return; }
+        c->mem = (vm_address_t)m; memset(m, 0, c->mem_size);
+        if (!c->work_port) {
+            kr = mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &c->work_port);
+            if (!kr) kr = mach_port_insert_right(mach_task_self(), c->work_port, c->work_port, MACH_MSG_TYPE_MAKE_SEND);
+        }
+        if (kr) { LOG("start-io port kr=%#x\n", kr); reply_ret(in, ERR_UNSUPPORTED); return; }
+        uint32_t *tab = (uint32_t *)((uint8_t *)c->mem + SHM_PAGE);
+        if (c->dev == OBJ_OUT) { tab[0] = 1; tab[1] = ring_bytes; tab[2] = 0; } else if (c->dev == OBJ_IN) { tab[0] = 0; tab[1] = 1; tab[2] = in_bytes; }
+        else if (agg_has_in) { tab[0] = 1; tab[1] = ring_bytes; tab[2] = 1; tab[3] = in_bytes; } else { tab[0] = 1; tab[1] = ring_bytes; tab[2] = 0; }
+    }
+    if (sink_dir && c->dev != OBJ_IN && !c->wav) {
+        char path[256]; static int nwav; snprintf(path, sizeof path, "%s/frostline-audio-%d.wav", sink_dir, ++nwav);
+        c->wav = fopen(path, "wb+"); if (!c->wav) LOG("wav %s errno=%d\n", path, errno); if (c->wav) { wav_header(c->wav, f->ch, (uint32_t)rate, 0); c->wav_bytes = 0; LOG("wav %s\n", path); }
+    }
+    LOG("start-io ctx=%u client_port=%#x work=%#x mem=%#llx size=%llu\n", id, c->client_port, c->work_port, (unsigned long long)c->mem, (unsigned long long)c->mem_size);
+    #pragma pack(push, 4)
+    struct { mach_msg_header_t h; mach_msg_body_t b; mach_msg_port_descriptor_t work; } r;   /* 40 bytes: the work port only */
+    #pragma pack(pop)
+    memset(&r, 0, sizeof r); r.b.msgh_descriptor_count = 1;
+    r.work.name = c->work_port; r.work.disposition = MACH_MSG_TYPE_MAKE_SEND; r.work.type = MACH_MSG_PORT_DESCRIPTOR;
+    send_reply(in, &r.h, sizeof r, 1);
+    c->run = 1; c->cycles = c->frames = c->nonzero = c->late = 0;
+    if (pthread_create(&c->thr, NULL, io_thread, c)) { c->run = 0; LOG("start-io thread failed\n"); }
+}
+
+static void dump(const mach_msg_header_t *m) {
+    const uint8_t *b = (const uint8_t *)m; uint32_t n = m->msgh_size; char line[3 * 200 + 1]; int o = 0;
+    for (uint32_t i = sizeof(*m); i < n && i < sizeof(*m) + 200; i++) o += snprintf(line + o, sizeof line - o, "%02x", b[i]);
+    LOG("req id=%d size=%u bits=%#x body=%s\n", m->msgh_id, n, m->msgh_bits, line);
+}
+
+static void dispatch(mach_msg_header_t *in) {
+    int id = in->msgh_id;
+    switch (id) {
+    case 1010071: case 1010066: case 1010062:   /* newer System_Open variants: decline, the client falls back (the port-message IO cycle) */
+        LOG("open id=%d declined\n", id); reply_ret(in, MIG_BAD_ID); return;
+    case 1010037: LOG("open id=%d ok\n", id); reply_ret(in, 0); return;
+    case 1010002: {
+        uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4); uint32_t c = obj_class(obj);
+        LOG("object-info obj=%u class=%#x\n", obj, c);
+        if (c) reply_info(in, c, c == 'aagg' || c == 'asub' ? 'adev' : 'aobj'); else reply_ret(in, ERR_BAD_OBJECT);
+        return;
+    }
+    case 1010013: case 1010014: {
+        const q_addr *q = (const q_addr *)in; struct val v; int err = lookup(q->obj, q->sel, q->scope, &v);
+        int settable = !err && (q->sel == 'fsiz' || q->sel == 'nsrt' || q->sel == 'sfmt' || q->sel == 'pft ' || q->sel == 'hogp');
+        prop_log(id == 1010013 ? "has" : "settable", q, err);
+        if (q->obj && !obj_props(q->obj)) { reply_ret(in, ERR_BAD_OBJECT); return; }
+        reply_u32(in, id == 1010013 ? !err : settable); return;
+    }
+    case 1010015: handle_get_raw(in); return;
+    case 1010016: case 1010017: case 1010018: case 1010019: case 1010020: case 1010021: case 1010022: case 1010023: case 1010024:
+    case 1010025: case 1010026: case 1010027: case 1010028: case 1010055:
+        handle_get(in, id); return;
+    case 1010029: case 1010030: case 1010031: case 1010032: case 1010033: case 1010034: case 1010046:
+        handle_set(in); return;
+    case 1010003: {   /* CreateIOContext(description plist OOL) -> context object id */
+        const uint8_t *b = (const uint8_t *)in; const mach_msg_ool_descriptor_t *d = (const mach_msg_ool_descriptor_t *)(b + 28);
+        int i; for (i = 0; i < IOCTX_MAX && ioctxs[i].used; i++) ;
+        if (i == IOCTX_MAX) { reply_ret(in, ERR_UNSUPPORTED); return; }
+        struct ioctx *c = &ioctxs[i]; memset(c, 0, sizeof *c); c->used = 1;   /* a destroyed slot's memory is leaked on purpose (the client may still map it) */
+        CFDataRef data = CFDataCreate(NULL, d->address, d->size);
+        CFPropertyListRef pl = data ? CFPropertyListCreateWithData(NULL, data, 0, NULL, NULL) : NULL;
+        if (pl) { CFStringRef desc = CFCopyDescription(pl); CFStringGetCString(desc, c->desc, sizeof c->desc, kCFStringEncodingUTF8); CFRelease(desc); CFRelease(pl); }
+        if (data) CFRelease(data);
+        c->dev = agg_live && strstr(c->desc, agg_uid) ? OBJ_AGG : strstr(c->desc, "FrostlineInput") ? OBJ_IN : OBJ_OUT;
+        for (char *p = c->desc; *p; p++) if (*p == '\n') *p = ' ';
+        LOG("create-ioctx id=%d dev=%u desc=%.400s\n", IOCTX_BASE + i, c->dev, c->desc);
+        reply_u32(in, IOCTX_BASE + i); return;
+    }
+    case 1010005: {   /* CreateAggregateDevice(description plist) -> device id. One aggregate (input + output of the defaults) at a time */
+        const uint8_t *b = (const uint8_t *)in; const mach_msg_ool_descriptor_t *d = (const mach_msg_ool_descriptor_t *)(b + 28);
+        CFDataRef data = CFDataCreate(NULL, d->address, d->size);
+        CFPropertyListRef pl = data ? CFPropertyListCreateWithData(NULL, data, 0, NULL, NULL) : NULL;
+        if (pl && CFGetTypeID(pl) == CFDictionaryGetTypeID()) {
+            CFStringRef u = CFDictionaryGetValue(pl, CFSTR("uid"));
+            if (u && CFGetTypeID(u) == CFStringGetTypeID()) CFStringGetCString(u, agg_uid, sizeof agg_uid, kCFStringEncodingUTF8);
+            agg_has_in = 0;   /* the aggregate follows its composition: an input stream only when a sub-device brings input */
+            CFArrayRef subs = CFDictionaryGetValue(pl, CFSTR("subdevices"));
+            for (CFIndex i = 0; subs && CFGetTypeID(subs) == CFArrayGetTypeID() && i < CFArrayGetCount(subs); i++) {
+                CFDictionaryRef sd = CFArrayGetValueAtIndex(subs, i); CFStringRef su = CFGetTypeID(sd) == CFDictionaryGetTypeID() ? CFDictionaryGetValue(sd, CFSTR("uid")) : NULL;
+                if (su && CFGetTypeID(su) == CFStringGetTypeID() && CFStringCompare(su, CFSTR("FrostlineInput"), 0) == kCFCompareEqualTo) agg_has_in = 1;
+            }
+        }
+        if (pl) CFRelease(pl);
+        if (agg_comp) CFRelease(agg_comp);
+        agg_comp = data;   /* the composition, answered as 'acom' */
+        if (agg_live) agg_gen++;   /* a new aggregate is a new object (fresh wire ids) */
+        agg_live = 1; ndevs = 3;
+        { char desc[700] = ""; CFPropertyListRef p2 = data ? CFPropertyListCreateWithData(NULL, data, 0, NULL, NULL) : NULL;
+          if (p2) { CFStringRef ds = CFCopyDescription(p2); CFStringGetCString(ds, desc, sizeof desc, kCFStringEncodingUTF8); CFRelease(ds); CFRelease(p2); }
+          for (char *p = desc; *p; p++) if (*p == '\n') *p = ' ';
+          static int nagg; if (nagg++ < 2) LOG("create-aggregate composition=%.600s\n", desc); }
+        LOG("create-aggregate id=%u uid=%s\n", wire_id(OBJ_AGG), agg_uid);
+        reply_u32(in, wire_id(OBJ_AGG)); return;
+    }
+    case 1010006: { uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4); LOG("destroy-aggregate id=%u\n", obj);
+        if (agg_live && unwire_id(obj) == OBJ_AGG) { agg_live = 0; ndevs = 2; }   /* the current aggregate goes; an older one is already gone */
+        reply_ret(in, 0); return; }
+    case 1010004: { uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4); LOG("destroy-ioctx id=%u\n", obj);
+        if (is_ioctx(obj)) { io_stop(&ioctxs[obj - IOCTX_BASE]); ioctxs[obj - IOCTX_BASE].used = 0; } reply_ret(in, 0); return; }
+    case 1010011: handle_start_io(in); return;
+    case 1010059: {   /* AllocateWorkgroup(ctx) -> one port (MEASURED: HALC_ProxyIOContext::AllocateWorkgroup, called by the IO thread before
+         * its loop, needs a complex 40-byte reply with one send right and throws 'what' otherwise, which ends IO). On a Mac the port is a
+         * work-interval port for os_workgroup; Darling has no work intervals, so the port is a plain one: the client's
+         * os_workgroup_managed::make() yields no workgroup, join is skipped (logged) and the IO thread runs without one. */
+        uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4);
+        struct ioctx *c = is_ioctx(obj) ? &ioctxs[obj - IOCTX_BASE] : NULL;
+        if (!c) { LOG("workgroup bad ctx=%u\n", obj); reply_ret(in, ERR_BAD_OBJECT); return; }
+        if (!c->wg_port && mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &c->wg_port)) { reply_ret(in, ERR_UNSUPPORTED); return; }
+        #pragma pack(push, 4)
+        struct { mach_msg_header_t h; mach_msg_body_t b; mach_msg_port_descriptor_t wg; } r;
+        #pragma pack(pop)
+        memset(&r, 0, sizeof r); r.b.msgh_descriptor_count = 1;
+        r.wg.name = c->wg_port; r.wg.disposition = MACH_MSG_TYPE_MAKE_SEND; r.wg.type = MACH_MSG_PORT_DESCRIPTOR;
+        LOG("workgroup ctx=%u port=%#x\n", obj, c->wg_port);
+        send_reply(in, &r.h, sizeof r, 1); return; }
+    case 1010010: {   /* SetClientControlPort: port, ioctx id (the client's control port; kept, unused by the null device) */
+        uint8_t *b = (uint8_t *)in; mach_msg_port_descriptor_t *pd = (mach_msg_port_descriptor_t *)(b + 28); uint32_t id; memcpy(&id, b + 48, 4);
+        LOG("control-port ctx=%u port=%#x\n", id, pd->name);
+        if (is_ioctx(id)) { struct ioctx *c = &ioctxs[id - IOCTX_BASE]; if (c->control_port) mach_port_deallocate(mach_task_self(), c->control_port); c->control_port = pd->name; pd->name = MACH_PORT_NULL; }
+        reply_ret(in, 0); return;
+    }
+    case 1010012: { uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4); LOG("stop-io ctx=%u size=%u\n", obj, in->msgh_size);
+        if (is_ioctx(obj)) io_stop(&ioctxs[obj - IOCTX_BASE]); dump(in); reply_ret(in, 0); return; }
+    case 1010035: case 1010036: { const q_addr *q = (const q_addr *)in; char a[5]; LOG("listener %s obj=%u sel=%s\n", id == 1010035 ? "add" : "remove", q->obj, fcc(q->sel, a)); return; }
+    }
+    dump(in);
+    reply_ret(in, MIG_BAD_ID);
+}
+
+static void *loop(void *arg) {
+    (void)arg;
+    size_t cap = 64 * 1024; mach_msg_header_t *in = malloc(cap);
+    for (;;) {
+        memset(in, 0, sizeof(*in));
+        kern_return_t kr = mach_msg(in, MACH_RCV_MSG | MACH_RCV_LARGE, 0, (mach_msg_size_t)cap, srv, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+        if (kr == MACH_RCV_TOO_LARGE) { cap = in->msgh_size + 1024; in = realloc(in, cap); continue; }
+        if (kr) { LOG("recv kr=%#x\n", kr); continue; }
+        dispatch(in);
+        in->msgh_remote_port = MACH_PORT_NULL; in->msgh_local_port = MACH_PORT_NULL;
+        mach_msg_destroy(in);   /* request descriptors (OOL memory, ports), voucher */
+    }
+    return NULL;
+}
+
+int cv_audio_server_start(mach_port_t *out) {
+    sink_dir = getenv("LINUX_DISPLAY_AUDIO_SINK");
+    no_input = getenv("FROSTLINE_CHILD_ENV_FL_AUDIO_NO_INPUT") != NULL;
+    fmts_out[0].f = fmt_out; fmts_out[0].f.rate = 44100.0; fmts_out[0].lo = fmts_out[0].hi = 44100.0;
+    fmts_out[1].f = fmt_out; fmts_out[1].lo = fmts_out[1].hi = 48000.0;
+    fmts_in[0].f = fmt_in; fmts_in[0].f.rate = 44100.0; fmts_in[0].lo = fmts_in[0].hi = 44100.0;
+    fmts_in[1].f = fmt_in; fmts_in[1].lo = fmts_in[1].hi = 48000.0;
+    if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &srv)) return -1;
+    if (mach_port_insert_right(mach_task_self(), srv, srv, MACH_MSG_TYPE_MAKE_SEND)) return -2;
+    pthread_t t; if (pthread_create(&t, NULL, loop, NULL)) return -3;
+    pthread_detach(t); *out = srv; LOG("started port=%#x\n", srv); return 0;
+}

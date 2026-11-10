@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 10:33:58 +0000
+Subject: [PATCH] D127: named memory entries map mem named create
+
+What: mach_make_memory_entry_64 MAP_MEM_NAMED_CREATE creates a memfd-backed entry
+
+Why: AudioToolbox AQ::SharedPageAllocator allocates every AudioQueue buffer this way; it returned KERN_NOT_SUPPORTED (-108)
+
+Evidence: lab 2 t30: AudioQueue 440 Hz tone, AVPlayer H.264+AAC, CompatProbe 85->87
+Origin: lab 2 t30 C79 (PR #32, lab 2's D124)
+Canon3-Id: D127
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/memory.c      | 40 +++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 90dc16f..9a9b611 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1297,6 +1297,46 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 	 * never reached a client (MEASURED ls16-ls18: every client NSCocoaErrorDomain 4097 on com.apple.lsd.mapdb). */
+ 	bool vm_copy = (mode & MAP_MEM_VM_COPY) != 0;
+ 	mode &= ~(unsigned int)MAP_MEM_VM_COPY;
++	/* D123: MAP_MEM_NAMED_CREATE makes a new zero-filled object of *size (XNU mach_make_memory_entry_named_create): a fresh
++	 * memfd that the entry names, mapped by mach_vm_map of the entry (shared) in this task or any task the port reaches.
++	 * AudioToolbox's AQ::SharedPageAllocator creates every AudioQueue buffer slab this way (MAP_MEM_NAMED_CREATE |
++	 * MAP_MEM_LEDGER_TAGGED | RW, then mach_vm_map + mach_memory_entry_ownership); the refusal (KERN_NOT_SUPPORTED) made
++	 * AudioQueueAllocateBuffer return -108, so no AudioQueue or AVAudioPlayer could play (MEASURED lab 2 t30). Ledger
++	 * tagging and purgeability are accounting only and are accepted unchanged; the cache mode byte is ignored. */
++	if (mode & MAP_MEM_NAMED_CREATE) {
++		unsigned int rest = mode & ~(unsigned int)(MAP_MEM_NAMED_CREATE | MAP_MEM_LEDGER_TAGGED | MAP_MEM_PURGABLE |
++			MAP_MEM_PURGABLE_KERNEL_ONLY | 0xFF000000u /* GET_MAP_MEM cache mode */);
++		if (IP_VALID(parent_entry) || vm_copy || rest) {
++			return KERN_NOT_SUPPORTED;
++		}
++		if (*size == 0 || *size > ~(uint64_t)0 - (page_size - 1)) {
++			return KERN_INVALID_ARGUMENT;
++		}
++		uint64_t object_size = (*size + page_size - 1) & ~(page_size - 1);
++		int memfd = memfd_create("darling-named-entry", MFD_CLOEXEC);
++		if (memfd < 0) {
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		if (ftruncate(memfd, object_size) < 0 || !(descriptor = dtape_map_shared_descriptor_create(memfd, object_size))) {
++			close(memfd);
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		named_entry = kalloc(sizeof(struct vm_named_entry));
++		if (!named_entry) {
++			dtape_map_shared_descriptor_release(descriptor);
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		memset(named_entry, 0, sizeof(*named_entry));
++		named_entry_lock_init(named_entry);
++		named_entry->dtape_shared_descriptor = descriptor; // the entry owns this reference
++		named_entry->offset = 0;
++		named_entry->size = object_size;
++		named_entry->protection = protection;
++		named_entry->ref_count = 1;
++		*object_handle = ipc_kobject_alloc_port((ipc_kobject_t)named_entry, IKOT_NAMED_ENTRY, IPC_KOBJECT_ALLOC_MAKE_SEND | IPC_KOBJECT_ALLOC_NSREQUEST);
++		*size = object_size;
++		return KERN_SUCCESS;
++	}
+ 	if (IP_VALID(parent_entry) || (mode & ~(MAP_MEM_VM_SHARE | MAP_MEM_USE_DATA_ADDR)) ||
+ 		(vm_copy ? (mode & MAP_MEM_VM_SHARE) != 0 : !(mode & MAP_MEM_VM_SHARE))) {
+ 		return KERN_NOT_SUPPORTED;

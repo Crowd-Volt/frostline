@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 09:39:44 +0000
+Subject: [PATCH] D125: darlingserver call failure fails the call
+
+What: fix(darlingserver): L3 0267 a call's
+
+Why: lab 3 v46 hang family: Wikipedia async stalls, iSH #26 ui-tree stalls, darlingserver std::system_error
+
+Evidence: lab 3 verdict46 (INTEGRATE.md)
+Origin: lab 3 v46 (PR #29, lab 3's 0118-L3-0267)
+Canon3-Id: D125
+Applied: applied with git apply
+---
+ .../internal-include/darlingserver/call.hpp   |  3 ++
+ .../internal-include/darlingserver/thread.hpp |  2 +-
+ src/external/darlingserver/src/call.cpp       | 14 ++++++-
+ src/external/darlingserver/src/thread.cpp     | 40 +++++++++++++++++--
+ 4 files changed, 54 insertions(+), 5 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/call.hpp b/src/external/darlingserver/internal-include/darlingserver/call.hpp
+index fa40665..2ef292c 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/call.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/call.hpp
+@@ -66,6 +66,9 @@ namespace DarlingServer {
+ 		virtual void processCall() = 0;
+ 
+ 		virtual void sendBasicReply(int resultCode);
++		/* lab 3 v46 L3-0267: a reply carrying only this call's header with `code` (body zeroed, no descriptors), for a call
++		 * whose processing failed with an exception */
++		Message lab3FailureReply(int code) const;
+ 		// FIXME: this should actually be in a "BSD" subclass with BSD traps inheriting from it
+ 		virtual void sendBSDReply(int resultCode, uint32_t returnValue);
+ 
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index 03de8cf..93dd5d1 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -266,7 +266,7 @@ namespace DarlingServer {
+ 
+ 		RunState getRunState() const;
+ 
+-		void waitWhileUserSuspended(uintptr_t threadStateAddress, uintptr_t floatStateAddress);
++		int waitWhileUserSuspended(uintptr_t threadStateAddress, uintptr_t floatStateAddress);   /* lab 3 v46 L3-0267: 0 or -errno */
+ 		void sendSignal(int signal) const;
+ 
+ 		/**
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index ef1a314..d5922c5 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -282,6 +282,18 @@ std::shared_ptr<DarlingServer::Thread> DarlingServer::Call::thread() const {
+ 	return _thread.lock();
+ };
+ 
++DarlingServer::Message DarlingServer::Call::lab3FailureReply(int code) const {
++	// 1 KiB: at least every reply struct (all start with dserver_rpc_replyhdr_t); a longer datagram is truncated by the
++	// client's recvmsg, and the generated client checks only the header
++	Message reply(1024, 0);
++	memset(reply.data().data(), 0, reply.data().size());
++	reply.setAddress(_replyAddress);
++	auto header = reinterpret_cast<dserver_rpc_replyhdr_t*>(reply.data().data());
++	header->number = _header.number;
++	header->code = code;
++	return reply;
++};
++
+ void DarlingServer::Call::sendBasicReply(int resultCode) {
+ 	throw std::runtime_error("This call cannot send a basic reply");
+ };
+@@ -1053,7 +1065,7 @@ void DarlingServer::Call::ThreadSuspended::processCall() {
+ 	int code = 0;
+ 
+ 	if (auto thread = _thread.lock()) {
+-		thread->waitWhileUserSuspended(_body.thread_state, _body.float_state);
++		code = thread->waitWhileUserSuspended(_body.thread_state, _body.float_state);   // lab 3 v46 L3-0267
+ 	} else {
+ 		code = -ESRCH;
+ 	}
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index b074286..a3d0c1b 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -655,7 +655,30 @@ void DarlingServer::Thread::microthreadWorker() {
+ 
+ 	currentContinuation = nullptr;
+ 	currentThreadVar->makePendingCallActive();
+-	currentThreadVar->_activeCall->processCall();
++	{
++		/* lab 3 v46 L3-0267: an exception from one call's processing used to escape the microthread and terminate
++		 * darlingserver (std::terminate), taking every client of the session down. A std::system_error here means the
++		 * call failed on its client (dead process, unreadable memory, a failed host call): log it, fail that one call
++		 * with the error if it is still waiting for its reply, and carry on. (Scoped: the setcontext jumps below never
++		 * run destructors of locals that are still alive.) */
++		auto call = currentThreadVar->_activeCall;
++		try {
++			call->processCall();
++		} catch (const std::system_error& e) {
++			auto self = currentThreadVar;
++			bool waiting;
++			{
++				std::shared_lock lock(self->_rwlock);
++				auto& pending = (self->_interruptedForSignal && !self->_interrupts.empty()) ? self->_interrupts.top().interruptedCall : self->_activeCall;
++				waiting = pending.get() == call.get();
++			}
++			dprintf(2, "darlingserver: lab3-v46 call-failed tid=%d call=%s errno=%d (%s) replied=%d\n", (int)self->id(),
++				Call::callNumberToString(call->number()), e.code().value(), e.what(), waiting ? 1 : 0);
++			if (waiting) {
++				self->pushCallReply(call, call->lab3FailureReply(-e.code().value()));
++			}
++		}
++	}
+ 
+ 	/* verdict21: a call that kills its own thread (Checkout: notifyDead, then Call::_thread.reset() so the reply goes
+ 	 * directly through the server) never deactivates itself on that thread. The dead thread kept `_activeCall`, so
+@@ -1822,8 +1845,18 @@ DarlingServer::Thread::RunState DarlingServer::Thread::getRunState() const {
+ 	}
+ };
+ 
+-void DarlingServer::Thread::waitWhileUserSuspended(uintptr_t threadStateAddress, uintptr_t floatStateAddress) {
+-	loadStateFromUser(threadStateAddress, floatStateAddress);
++int DarlingServer::Thread::waitWhileUserSuspended(uintptr_t threadStateAddress, uintptr_t floatStateAddress) {
++	/* lab 3 v46 L3-0267: copyin fails with EFAULT when the client's state is unreadable, which includes a client that died
++	 * (SIGKILL, exit) after sending thread_suspended. This was the one call path where that EFAULT escaped processCall: the
++	 * std::system_error terminated darlingserver and every client of the session got -111 (lab 3 v45 cp-v45-2,
++	 * "terminate ... std::system_error what(): Bad address"; reproduced by v46 dserver_dead_client_test). As in
++	 * Sigprocess, the call now fails with the error instead. */
++	try {
++		loadStateFromUser(threadStateAddress, floatStateAddress);
++	} catch (const std::system_error& e) {
++		threadLog.warning() << *this << ": thread_suspended: client state unreadable (" << e.code() << "); not waiting (lab 3 v46)" << threadLog.endLog;
++		return -e.code().value();
++	}
+ 	dtape_thread_wait_while_user_suspended(_dtapeThread);
+ 	try {
+ 		saveStateToUser(threadStateAddress, floatStateAddress);
+@@ -1832,6 +1865,7 @@ void DarlingServer::Thread::waitWhileUserSuspended(uintptr_t threadStateAddress,
+ 		// it's nothing to worry about. just log it and move on.
+ 		threadLog.warning() << *this << ": failed to save state back to user in waitWhileUserSuspended: " << e.code() << " (" << e.what() << ")" << threadLog.endLog;
+ 	}
++	return 0;
+ };
+ 
+ void DarlingServer::Thread::sendSignal(int signal) const {

@@ -1,0 +1,52 @@
+From aa51d4caaef948cfa459d4bb98f18f42c77eef33 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Tue, 10 Nov 2026 02:14:48 +0000
+Subject: [PATCH 15/18] fix(iridium): fetch 8- and 16-bit integer vertex
+ attributes as 32-bit integers
+
+---
+ src/iridium/air.cpp | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 6b49cd3..6915604 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1952,16 +1952,33 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			// Vulkan matches an input's numeric type against the vertex attribute format, so an unsigned
+ 			// attribute needs an unsigned input. LLVM integers have no sign; the AIR type name keeps it.
+ 			auto inputType = interfaceTypeFor(builder, type);
++			bool isUnsigned = false;
+ 			if (auto typeNameNode = findAIMDValue(parameterOperand, "air.arg_type_name")) {
+ 				auto typeName = llvmMDStringToStringView(typeNameNode);
+ 				if (typeName.substr(0, 4) == "uint" || typeName.substr(0, 6) == "ushort" || typeName.substr(0, 5) == "uchar" || typeName.substr(0, 5) == "ulong") {
+ 					inputType = integerTypeWithSign(builder, type, false);
++					isUnsigned = true;
++				}
++			}
++			// 8- and 16-bit integer attributes (MapLibre's short2 positions) are fetched as 32-bit integers and narrowed
++			// after the load. Vulkan converts a 16-bit format to a 32-bit input, while a 16-bit input variable needs
++			// StorageInputOutput16, and lavapipe's vertex fetch fails to compile one (LLVM "Cannot select: v4i16 = bitcast").
++			bool narrowInteger = false;
++			{
++				auto info = *builder.reverseLookupType(type);
++				auto scalar = info.backingType == SPIRV::Type::BackingType::Vector ? *builder.reverseLookupType(info.targetType) : info;
++				if (scalar.backingType == SPIRV::Type::BackingType::Integer && scalar.scalarWidth < 32) {
++					narrowInteger = true;
++					auto wide = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 32, !isUnsigned));
++					inputType = info.backingType == SPIRV::Type::BackingType::Vector ? builder.declareType(SPIRV::Type(SPIRV::Type::VectorTag {}, info.entryCount, wide)) : wide;
+ 				}
+ 			}
+ 			auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Input, inputType, 8));
+ 			auto var = builder.addGlobalVariable(ptrType, SPIRV::StorageClass::Input);
+ 			auto load = builder.encodeLoad(inputType, var);
+-			if (inputType != type) {
++			if (narrowInteger) {
++				load = isUnsigned ? encodeUnsignedResultOp(builder, SPIRV::Opcode::UConvert, type, { load }) : builder.encodeOp(SPIRV::Opcode::SConvert, type, { load });
++			} else if (inputType != type) {
+ 				auto inputInfo = *builder.reverseLookupType(inputType);
+ 				bool widenedFloat = inputInfo.backingType == SPIRV::Type::BackingType::FloatingPoint ||
+ 					(inputInfo.backingType == SPIRV::Type::BackingType::Vector && builder.reverseLookupType(inputInfo.targetType)->backingType == SPIRV::Type::BackingType::FloatingPoint);
+-- 
+2.43.0
+

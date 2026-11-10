@@ -5,9 +5,13 @@
   history.py diff [--history H] [--a TS] [--b TS]          what changed between two runs (default: the last two)
   history.py trend OUT.png [--history H] [--last N]        usable/core % per run + per-app strip
   history.py flakes RUN.json... [--md OUT.md]              apps whose result flipped across these runs, with the reasons
+  history.py flakerate [--history H] [--last N] [--md OUT.md] [--json]   per-app flake rates from the flake-retry outcomes (L4-0137)
 
 History line (JSON): {"ts", "date", "host", "devices", "kit": {...}, "apps", "usable", "usable_pct", "core", "core_pct",
-  "core_pct_excl_all_gated", "mac_valid": {"apps", "usable", "usable_pct", "core", "core_pct", "excluded"}, "per_app": {app: {"u": 0|1, "c": "pass"|"fail"|"gated"|"gated/pass"|"not-run"|..., "why": str}}}
+  "core_pct_excl_all_gated", "mac_valid": {"apps", "usable", "usable_pct", "core", "core_pct", "excluded", "usable_flaky", "core_flaky"},
+  "per_app": {app: {"u": 0|1, "c": "pass"|"fail"|"gated"|"gated/pass"|"not-run"|..., "why": str,
+                    "uo"/"co": "pass"|"flaky-pass"|"fail" (L4-0137, runs with a flake-retry pass; u/c stay the first try)}},
+  "flake": {"retried", "usable_flaky", "core_flaky", "usable_fail", "core_fail"} (app names)}
 Only result-level facts go in: no paths under the state dir, no fixture values (the run JSON is already scrubbed).
 Needs Pillow for `trend` only.
 """
@@ -55,6 +59,9 @@ def load_run(p):
         if reg.get(r['app'], {}).get('category', 'app') != 'app':
             continue   # probes are not scored
         per[r['app']] = {'u': 1 if r.get('usable') else 0, 'c': core_state(r), 'why': reason(r)}
+        oc = r.get('outcome') or {}
+        if oc:   # L4-0137: the flake-retry outcome; u and c stay the first try (the headline)
+            per[r['app']].update(uo=oc.get('usable'), co=oc.get('core'))
     return d, per
 
 
@@ -108,12 +115,14 @@ def entry(run_json, kit):
     fx = {f.get('name'): f.get('ok') for f in d.get('fixtures') or [] if f.get('stage', 'up') == 'up' and f.get('name')}
     mv = s.get('mac_valid')
     mv = {'apps': mv['apps'], 'usable': mv['usable'], 'usable_pct': mv['usable_pct'], 'core': mv['core_pass'], 'core_pct': mv['core_pct'],
-          'excluded': mv.get('excluded') or []} if mv else mac_valid({'per_app': per})
+          'excluded': mv.get('excluded') or [], 'usable_flaky': mv.get('usable_flaky'), 'core_flaky': mv.get('core_flaky')} if mv else mac_valid({'per_app': per})
+    fk = s.get('flake') or {}
     return {'ts': ts, 'date': date, 'host': d.get('host'), 'devices': d.get('devices'), 'wall_s': d.get('wall_s'), 'kit': kit,
             'apps': s.get('apps'), 'usable': s.get('usable'), 'usable_pct': s.get('usable_pct'),
             'core': s.get('core_pass'), 'core_pct': s.get('core_pct_all'), 'core_pct_excl_all_gated': s.get('core_pct_excl_all_gated'),
             'mac_valid': mv,
             'fixtures_up': fx or None, 'secret_scrub': d.get('secret_scrub'), 'per_app': per,
+            'flake': {k: fk.get(k) for k in ('retried', 'usable_flaky', 'core_flaky', 'usable_fail', 'core_fail')} if fk.get('counted') else None,
             # L4-0128: how cold launches were scheduled, and the disk the run saw (run.py's 1 Hz sampler)
             'sched': {k: (d.get('scheduler') or {}).get(k) for k in ('order', 'cold_max', 'io_some_max')} if d.get('scheduler') else None,
             'disk': d.get('io')}
@@ -176,7 +185,8 @@ def diff(ea, eb):
            'usable': [ea['usable'], eb['usable']], 'core': [ea['core'], eb['core']], 'apps': [ea['apps'], eb['apps']],
            'mac_valid': [mac_valid(ea), mac_valid(eb)],
            'newly_usable': [], 'newly_unusable': [], 'core_newly_passing': [], 'core_newly_failing': [],
-           'added': sorted(set(pb) - set(pa)), 'removed': sorted(set(pa) - set(pb)), 'reason_changed': []}
+           'added': sorted(set(pb) - set(pa)), 'removed': sorted(set(pa) - set(pb)), 'reason_changed': [],
+           'flake_b': eb.get('flake')}
     w = io_flag(eb)
     if w:
         out['io_warning'] = w + ', so launch timeouts in it may be the host, not the apps'
@@ -222,6 +232,11 @@ def diff_md(d):
         L.append('')
     if quiet:
         L.append('No app changed result.')
+    fb = d.get('flake_b')
+    if fb:   # L4-0137: run B's flaky passes (first try failed, the end-of-run retry passed), not in the headline above
+        L += ['', '**Flaky passes in %s** (not counted above): usable %s; core %s. Failed again on retry: usable %s; core %s.' % (
+            d['to'], ', '.join(fb.get('usable_flaky') or []) or 'none', ', '.join(fb.get('core_flaky') or []) or 'none',
+            ', '.join(fb.get('usable_fail') or []) or 'none', ', '.join(fb.get('core_fail') or []) or 'none')]
     return '\n'.join(L) + '\n'
 
 
@@ -397,6 +412,64 @@ def cmd_flakes(a):
     return 0
 
 
+# ---- flake rates (lab 4 L4-0137) ---------------------------------------------------------------------------------
+def flake_rates(hist, reg=None):
+    """Per app, over the history lines that carry flake-retry outcomes (uo/co): how often its first try failed, how often a
+    retry then passed (flaky) and how often it failed every try. Older lines (no outcomes) are counted apart as `first_try_only`.
+    Rates are per run of the app: flaky / runs. Mac-valid flags come from this checkout's apps.json."""
+    reg = registry() if reg is None else reg
+    out = {}
+    for h in hist:
+        for app, x in (h.get('per_app') or {}).items():
+            o = out.setdefault(app, {'app': app, 'mac_valid': (reg.get(app) or {}).get('mac_valid', True) is not False,
+                                     'runs': 0, 'first_try_only': 0, 'usable': {'pass': 0, 'flaky-pass': 0, 'fail': 0},
+                                     'core': {'pass': 0, 'flaky-pass': 0, 'fail': 0, 'other': 0}, 'last_flaky': None})
+            if 'uo' not in x:
+                o['first_try_only'] += 1
+                continue
+            o['runs'] += 1
+            o['usable'][x['uo']] = o['usable'].get(x['uo'], 0) + 1
+            co = x.get('co')
+            o['core'][co if co in ('pass', 'flaky-pass', 'fail') else 'other'] += 1
+            if 'flaky-pass' in (x['uo'], co):
+                o['last_flaky'] = h['ts']
+    for o in out.values():
+        n = o['runs']
+        o['usable_flake_rate'] = pct(o['usable']['flaky-pass'], n)
+        scored = n - o['core']['other']
+        o['core_flake_rate'] = pct(o['core']['flaky-pass'], scored)
+        o['core_scored_runs'] = scored
+    return sorted(out.values(), key=lambda o: (-(o['core']['flaky-pass'] + o['usable']['flaky-pass']), o['app']))
+
+
+def cmd_flakerate(a):
+    hist = read_history(a.history)[-a.last:]
+    rates = flake_rates(hist)
+    counted = [h for h in hist if any('uo' in x for x in (h.get('per_app') or {}).values())]
+    if a.json:
+        print(json.dumps({'runs': len(hist), 'runs_with_outcomes': len(counted), 'apps': rates}, indent=1))
+        return 0
+    L = ['# Per-app flake rates (last %d history lines, %d with a flake-retry pass)' % (len(hist), len(counted)), '',
+         'A flaky pass: the first try failed and a retry at the end of the same run passed. The headline counts first tries only.', '',
+         '| App | Mac-valid | Runs | Usable: pass / flaky / fail | Usable flake rate | Core: pass / flaky / fail | Core flake rate | Last flaky |',
+         '|---|---|---|---|---|---|---|---|']
+    for o in rates:
+        if not o['runs']:
+            continue
+        L.append('| %s | %s | %d | %d / %d / %d | %s | %d / %d / %d | %s | %s |' % (
+            o['app'], 'yes' if o['mac_valid'] else 'no', o['runs'], o['usable']['pass'], o['usable']['flaky-pass'], o['usable']['fail'],
+            '%s%%' % o['usable_flake_rate'] if o['usable_flake_rate'] is not None else '-',
+            o['core']['pass'], o['core']['flaky-pass'], o['core']['fail'],
+            '%s%%' % o['core_flake_rate'] if o['core_flake_rate'] is not None else '-', o['last_flaky'] or '-'))
+    if not counted:
+        L.append('| (no run with a flake-retry pass yet) | | | | | | | |')
+    out = '\n'.join(L) + '\n'
+    if a.md:
+        Path(a.md).write_text(out)
+    sys.stdout.write(out)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest='cmd', required=True)
@@ -420,8 +493,13 @@ def main():
     p.add_argument('runs', nargs='+')
     p.add_argument('--md')
     p.add_argument('--json', action='store_true')
+    p = sub.add_parser('flakerate')
+    p.add_argument('--history', default=str(DEFAULT_HISTORY))
+    p.add_argument('--last', type=int, default=60)
+    p.add_argument('--md')
+    p.add_argument('--json', action='store_true')
     a = ap.parse_args()
-    return {'append': cmd_append, 'diff': cmd_diff, 'trend': cmd_trend, 'flakes': cmd_flakes}[a.cmd](a)
+    return {'append': cmd_append, 'diff': cmd_diff, 'trend': cmd_trend, 'flakes': cmd_flakes, 'flakerate': cmd_flakerate}[a.cmd](a)
 
 
 if __name__ == '__main__':

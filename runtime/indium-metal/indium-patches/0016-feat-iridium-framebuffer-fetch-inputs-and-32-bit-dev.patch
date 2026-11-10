@@ -1,0 +1,170 @@
+From 06431d359ad4ffa36d6f6a5f9c039b339ea72b2a Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Tue, 10 Nov 2026 02:48:43 +0000
+Subject: [PATCH 16/18] feat(iridium): framebuffer fetch inputs and 32-bit
+ device atomics
+
+A fragment function's [[color(n)]] input (an air.render_target parameter) becomes a SubpassData input
+attachment with InputAttachmentIndex n, read at the fragment's position and converted to the parameter's
+type. air.atomic.global.{load,store,add,sub,min,max,and,or,xor,xchg} on 32-bit integers become SPIR-V atomics
+(Device scope, relaxed) on the buffer's physical pointer. Rive's pixel local storage uses both.
+---
+ include/iridium/iridium.hpp       |   1 +
+ private-include/iridium/spirv.hpp |   2 +
+ src/iridium/air.cpp               | 101 ++++++++++++++++++++++++++++++
+ 3 files changed, 104 insertions(+)
+
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index e030554..e5e3334 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -22,6 +22,7 @@ namespace Iridium {
+ 		Texture,
+ 		Sampler,
+ 		VertexInput,
++		InputAttachment,
+ 	};
+ 
+ 	enum class TextureAccessType {
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index da85662..c6d566b 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -45,6 +45,7 @@ namespace Iridium {
+ 			Binding = 33,
+ 			DescriptorSet = 34,
+ 			Offset = 35,
++			InputAttachmentIndex = 43,
+ 		};
+ 
+ 		enum class BuiltinID: uint32_t {
+@@ -89,6 +90,7 @@ namespace Iridium {
+ 			Int64 = 11,
+ 			Int16 = 22,
+ 			Int8 = 39,
++			InputAttachment = 40,
+ 			Sampled1D = 43,
+ 			Image1D = 44,
+ 			SampleRateShading = 35,
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 6915604..8cc1ade 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2348,6 +2348,73 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		}
+ 	}
+ 
++	// Framebuffer fetch: a fragment function's [[color(n)]] input (an air.render_target parameter) is the value render
++	// target n holds at this fragment. It becomes a SubpassData input attachment with InputAttachmentIndex n, read at the
++	// fragment's own position; Indium lists every color attachment as an input attachment of the same subpass and binds
++	// attachment n's view (Rive's pixel local storage reads its four render targets this way).
++	if (funcInfo.type == FunctionType::Fragment) {
++		for (size_t i = 0; i < parameterOperands.size(); ++i) {
++			std::vector<LLVMValueRef> parameterInfo(DynamicLLVM::LLVMGetMDNodeNumOperands(parameterOperands[i]));
++			DynamicLLVM::LLVMGetMDNodeOperands(parameterOperands[i], parameterInfo.data());
++			if (parameterInfo.size() < 3 || !DynamicLLVM::LLVMIsAMDString(parameterInfo[1]) || llvmMDStringToStringView(parameterInfo[1]) != "air.render_target" ||
++				!DynamicLLVM::LLVMIsAConstantInt(parameterInfo[2])) {
++				continue;
++			}
++			uint32_t attachment = DynamicLLVM::LLVMConstIntGetZExtValue(parameterInfo[2]);
++			auto llparam = DynamicLLVM::LLVMGetParam(_function, i);
++			auto paramType = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(llparam));
++			auto paramInfo = *builder.reverseLookupType(paramType);
++			bool isVector = paramInfo.backingType == SPIRV::Type::BackingType::Vector;
++			auto scalar = isVector ? *builder.reverseLookupType(paramInfo.targetType) : paramInfo;
++			uint32_t lanes = isVector ? paramInfo.entryCount : 1;
++			bool isFloat = scalar.backingType == SPIRV::Type::BackingType::FloatingPoint;
++			bool isUnsigned = false;
++			if (auto typeNameNode = findAIMDValue(parameterOperands[i], "air.arg_type_name")) {
++				auto typeName = llvmMDStringToStringView(typeNameNode);
++				isUnsigned = typeName.substr(0, 4) == "uint" || typeName.substr(0, 6) == "ushort" || typeName.substr(0, 5) == "uchar";
++			}
++			if (!isFloat && scalar.backingType != SPIRV::Type::BackingType::Integer) {
++				throw ImpossibleResultID("render target input of an unsupported type");
++			}
++			// the attachment's numeric type: 32-bit float, or a 32-bit integer of the attachment's signedness
++			auto sampledType = isFloat ? builder.declareType(SPIRV::Type(SPIRV::Type::FloatTag {}, 32)) : builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 32, !isUnsigned));
++			auto imageType = builder.declareType(SPIRV::Type(SPIRV::Type::ImageTag {}, sampledType, sampledType, SPIRV::Dim::eSubpassData, 0, false, false, 2, SPIRV::ImageFormat::Unknown));
++			auto imagePtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::UniformConstant, imageType, 8));
++			auto var = builder.addGlobalVariable(imagePtrType, SPIRV::StorageClass::UniformConstant);
++			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::DescriptorSet, { 1u } });
++			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Binding, { static_cast<uint32_t>(internalBindingIndex) } });
++			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::InputAttachmentIndex, { attachment } });
++			builder.referenceGlobalVariable(var);
++			builder.requireCapability(SPIRV::Capability::InputAttachment);
++
++			auto image = builder.encodeLoad(imageType, var);
++			auto int32Type = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 32, true));
++			auto ivec2Type = builder.declareType(SPIRV::Type(SPIRV::Type::VectorTag {}, 2, int32Type));
++			auto zero = builder.declareConstantScalar<int32_t>(0);
++			auto origin = builder.declareConstantComposite(ivec2Type, { zero, zero });
++			auto texelType = builder.declareType(SPIRV::Type(SPIRV::Type::VectorTag {}, 4, sampledType));
++			auto texel = builder.encodeOp(SPIRV::Opcode::ImageRead, texelType, { image, origin });
++			auto laneType = lanes == 1 ? sampledType : builder.declareType(SPIRV::Type(SPIRV::Type::VectorTag {}, lanes, sampledType));
++			SPIRV::ResultID value = lanes == 4 ? texel : (lanes == 1 ? builder.encodeCompositeExtract(sampledType, texel, { 0 })
++				: builder.encodeVectorShuffle(laneType, texel, texel, lanes == 2 ? std::vector<uint32_t> { 0, 1 } : std::vector<uint32_t> { 0, 1, 2 }));
++			if (laneType != paramType) {
++				if (isFloat) {
++					value = builder.encodeFConvert(paramType, value);
++				} else if (scalar.scalarWidth != 32) {
++					value = isUnsigned ? encodeUnsignedResultOp(builder, SPIRV::Opcode::UConvert, paramType, { value }) : builder.encodeOp(SPIRV::Opcode::SConvert, paramType, { value });
++				} else {
++					value = builder.encodeBitcast(paramType, value);
++				}
++			}
++			builder.associateExistingResultID(value, reinterpret_cast<uintptr_t>(llparam));
++			builder.setResultType(value, paramType);
++			_parameterIDs.push_back(var);
++
++			funcInfo.bindings.push_back(BindingInfo { BindingType::InputAttachment, attachment, internalBindingIndex, TextureAccessType::Read, 0 });
++			++internalBindingIndex;
++		}
++	}
++
+ 	// assign an ID to each block
+ 	bool isFirst = true;
+ 	for (LLVMBasicBlockRef bb = DynamicLLVM::LLVMGetFirstBasicBlock(_function); bb != nullptr; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
+@@ -2869,6 +2936,40 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					} else if (name == "air.discard_fragment") {
+ 						builder.encodeOpWithoutResult(SPIRV::Opcode::Kill, {});
+ 						blockTerminated = true;
++					} else if (name.substr(0, 18) == "air.atomic.global.") {
++						// device-memory atomics on 32-bit integers: air.atomic.global.<op>[.s|.u].i32(ptr addrspace(1), [value,]
++						// order, scope, volatile). Metal's device atomics are relaxed; the SPIR-V ones here use Device scope
++						// and relaxed semantics on the buffer's physical pointer.
++						auto parts = splitAirName(name);
++						std::string_view op = parts.size() > 3 ? parts[3] : std::string_view {};
++						bool isSigned = parts.size() > 5 && parts[4] == "s";
++						if (parts.back() != "i32") {
++							throw ImpossibleResultID("unsupported atomic " + std::string(name));
++						}
++						auto i32 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 32, true));
++						auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, i32, 8));
++						auto ptr = llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(inst, 0));
++						if (builder.lookupResultType(ptr) != ptrType) {
++							auto casted = builder.encodeBitcast(ptrType, ptr);
++							builder.setResultType(casted, ptrType);
++							ptr = casted;
++						}
++						auto scope = builder.declareConstantScalar<uint32_t>(1);      // Device
++						auto semantics = builder.declareConstantScalar<uint32_t>(0);  // relaxed
++						// SPIR-V opcodes: AtomicLoad 227, AtomicStore 228, AtomicExchange 229, AtomicIAdd 234, AtomicISub 235,
++						// AtomicSMin 236, AtomicUMin 237, AtomicSMax 238, AtomicUMax 239, AtomicAnd 240, AtomicOr 241, AtomicXor 242
++						if (op == "load") {
++							resID = builder.encodeOp(static_cast<SPIRV::Opcode>(227), i32, { ptr, scope, semantics });
++						} else if (op == "store") {
++							builder.encodeOpWithoutResult(static_cast<SPIRV::Opcode>(228), { ptr, scope, semantics, llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(inst, 1)) });
++						} else {
++							uint32_t opcode = op == "add" ? 234 : op == "sub" ? 235 : op == "min" ? (isSigned ? 236 : 237) : op == "max" ? (isSigned ? 238 : 239)
++								: op == "and" ? 240 : op == "or" ? 241 : op == "xor" ? 242 : op == "xchg" ? 229 : 0;
++							if (!opcode) {
++								throw ImpossibleResultID("unsupported atomic " + std::string(name));
++							}
++							resID = builder.encodeOp(static_cast<SPIRV::Opcode>(opcode), i32, { ptr, scope, semantics, llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(inst, 1)) });
++						}
+ 					} else if (translateAirTexture(builder, inst, name, type, funcInfo.type, [&](LLVMValueRef sampler) {
+ 						auto constantSampler = constantSamplers.find(sampler);
+ 						return constantSampler != constantSamplers.end() ? constantSampler->second : llvmValueToResultID(builder, sampler);
+-- 
+2.43.0
+

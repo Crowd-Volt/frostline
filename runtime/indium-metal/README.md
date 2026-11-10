@@ -55,9 +55,9 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 - The presented image is a CGImage over the drawable's memory on a private sublayer; CoreAnimation still encodes it into
   each transaction (no shared-memory surface to DisplayHost yet).
 - `newBufferWithBytesNoCopy` copies once.
-- `newLibraryWithSource:` (runtime MSL compilation) is unsupported and logged; MapLibre builds every shader this way, so
-  its maps show only the clear colour (lab 3 v43, MapProbe43). Indium already takes SPIR-V plus reflection
-  (`Device::newLibrary(spv, reflection)`); an MSL front end (for example `mslc`, licence to be checked) would feed it.
+- `newLibraryWithSource:` (runtime MSL compilation) needs the flmslc host service (`msl/`, lab 3 v45): with
+  `FROSTLINE_INDIUM_MSL_CACHE` set, MapLibre's maps and Rive's runtime shaders draw; without it the call fails as in v43.
+  The service is started by hand on the lab; the ship form (run.py starts it with the variant) is not written yet.
 
 ## Switches (child environment)
 
@@ -70,6 +70,10 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 | `FROSTLINE_INDIUM_KEEP_FML=1` | keep `FlutterMetalLayer` |
 | `FROSTLINE_INDIUM_PRESENT=readback` | v41's present path (private drawable, blit, fence wait, copy), for A/B |
 | `FROSTLINE_INDIUM_FRAMESTATS=1` (or `=N`) | log present-interval percentiles and per-stage times every 128 (N) frames |
+| `FROSTLINE_INDIUM_MSL_CACHE=DIR` | lab 3 v45: serve `newLibraryWithSource:` from flmslc's cache in DIR (a host path under `$FROSTLINE_STATE/tmp/`; `msl/README.md`) |
+| `FROSTLINE_INDIUM_MSL_WAIT_MS=N` | how long a cache miss waits for the compiler (default 20000) |
+| `FROSTLINE_INDIUM_APPLE_FAMILY=N` | also claim `MTLGPUFamilyApple1..AppleN` (default 0: Common1 only); each family asked for is logged once |
+| `FROSTLINE_INDIUM_DUMP_DIR=DIR` | diagnostic: write the first `FROSTLINE_INDIUM_DUMP_FRAMES` (16) presented drawables as raw rows to DIR (host path) |
 | `FROSTLINE_INDIUM_POLL_NS=N` | the event thread's wait timeout (default 50 ms; 0 = none). With L3-0254 a wait on pending work is bounded to 4 ms anyway |
 
 ## Ship form (lab 3 v42, L3-0249; opt-in)

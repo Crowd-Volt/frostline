@@ -1,0 +1,674 @@
+#!/usr/bin/env python3
+"""Frostline flmslc (lab 3 v45): Metal Shading Language source -> AIR-shaped LLVM 19 bitcode -> metallib, with upstream
+clang only (Apache-2.0 WITH LLVM-exception) and our own prelude (gen_prelude.py). Serves MTLDevice newLibraryWithSource:
+for the opt-in Indium layer through a source-hash cache. License: 0BSD (Frostline). No Apple file is read or produced.
+
+  flmslc.py compile IN.metal OUT.metallib [-D NAME=VALUE ...]     one source
+  flmslc.py serve CACHE_DIR                                      compile requests the layer drops in CACHE_DIR/req
+
+Pipeline (each step is a separate tool so the IR can be inspected; --keep keeps the work dir):
+ 1. clang -E with the caller's preprocessor macros (MTLCompileOptions.preprocessorMacros); <metal_stdlib> is an empty stub
+    so the prelude's macros (device, thread, ...) survive to step 3.
+ 2. entry points (vertex/fragment/kernel) and the stage structs they use are parsed from the preprocessed text; their
+    [[attribute]]s are recorded and stripped; entry points become extern "C" __flmsl_<name>; vector constructors
+    float4(...) become __msl::make<float4>(...). Binding indices, sizes and field offsets are left to clang to evaluate
+    (extern "C" __constant globals), so enum-valued indices like [[buffer(idGlobalUBOIndex)]] need no evaluator here.
+ 3. clang-19 -x clcpp -cl-std=clc++2021 -target spir64 -include metal_prelude.h -O2 -> impl.ll
+ 4. an AIR entry wrapper per entry point (flattened stage_in, outputs as a literal struct) and the !air.vertex /
+    !air.fragment / !air.kernel metadata Iridium reads, written as LLVM IR text.
+ 5. llvm-link + opt (internalize to the entry points, inline, flmsl-infer-as, O2), triple/datalayout set to AIR's.
+ 6. llvm-as-19 -> make-metallib.py (Indium's MTLB container writer).
+"""
+import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLANG = os.environ.get('FLMSL_CLANG', 'clang-19')
+LLVM_LINK = os.environ.get('FLMSL_LLVM_LINK', 'llvm-link-19')
+OPT = os.environ.get('FLMSL_OPT', 'opt-19')
+LLVM_AS = os.environ.get('FLMSL_LLVM_AS', 'llvm-as-19')
+PLUGIN = os.environ.get('FLMSL_PLUGIN', os.path.join(HERE, 'flmsl-plugin.so'))
+PRELUDE = os.environ.get('FLMSL_PRELUDE', os.path.join(HERE, 'metal_prelude.h'))
+STUBS = os.path.join(HERE, 'stub-include')
+MAKE_METALLIB = os.environ.get('FLMSL_MAKE_METALLIB', os.path.join(HERE, 'make-metallib.py'))
+AIR_DL = ('e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-f64:64:64-v16:16:16-v24:32:32-v32:32:32-'
+          'v48:64:64-v64:64:64-v96:128:128-v128:128:128-v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32')
+STD_ATTRS = {'fallthrough', 'maybe_unused', 'nodiscard', 'likely', 'unlikely', 'noreturn', 'deprecated'}
+
+
+class CompileError(Exception):
+    pass
+
+
+def run(cmd, **kw):
+    p = subprocess.run(cmd, capture_output=True, text=True, **kw)
+    if p.returncode:
+        raise CompileError(' '.join(cmd[:2]) + ' failed:\n' + (p.stderr or p.stdout)[-6000:])
+    return p
+
+
+# ---------------------------------------------------------------- types
+SCALARS = {'float': ('float', 4), 'half': ('half', 2), 'int': ('i32', 4), 'uint': ('i32', 4), 'short': ('i16', 2),
+           'ushort': ('i16', 2), 'char': ('i8', 1), 'uchar': ('i8', 1), 'bool': ('i1', 1), 'long': ('i64', 8),
+           'ulong': ('i64', 8), 'uint32_t': ('i32', 4), 'int32_t': ('i32', 4), 'uint16_t': ('i16', 2), 'int16_t': ('i16', 2),
+           'uint8_t': ('i8', 1), 'int8_t': ('i8', 1)}
+HALF_IS_FLOAT = True  # gen_prelude.py: half is computed as float
+SHORT_IS_INT = True  # gen_prelude.py: short/ushort are computed as 32-bit integers
+if HALF_IS_FLOAT:
+    SCALARS['half'] = ('float', 4)
+if SHORT_IS_INT:
+    SCALARS['short'] = ('i32', 4); SCALARS['ushort'] = ('i32', 4); SCALARS['int16_t'] = ('i32', 4); SCALARS['uint16_t'] = ('i32', 4)
+CANON = {'half': 'float' if HALF_IS_FLOAT else 'half', 'short': 'int' if SHORT_IS_INT else 'short', 'ushort': 'uint' if SHORT_IS_INT else 'ushort', 'uint32_t': 'uint', 'int32_t': 'int', 'uint16_t': 'ushort', 'int16_t': 'short', 'uint8_t': 'uchar', 'int8_t': 'char'}
+
+
+def metal_type(t):
+    t = re.sub(r'\b(metal|simd)::', '', t).strip()
+    m = re.fullmatch(r'(?:packed_)?([a-z0-9_]+?)([234])?', t)
+    if not m or m.group(1) not in SCALARS:
+        return None
+    base, n = m.group(1), int(m.group(2) or 1)
+    return CANON.get(base, base), n
+
+
+def io_types(t):
+    """(memory type in the struct, AIR interface type): a bool varying is an i8 in memory and a uint in the interface"""
+    mt = metal_type(t)
+    if mt and mt[0] == 'bool':
+        return ('i8' if mt[1] == 1 else f'<{mt[1]} x i8>'), ('i32' if mt[1] == 1 else f'<{mt[1]} x i32>')
+    lt = llvm_type(t)
+    return lt, lt
+
+
+def llvm_type(t):
+    mt = metal_type(t)
+    if not mt:
+        raise CompileError('unsupported stage I/O type ' + t)
+    s = SCALARS[mt[0]][0]
+    return s if mt[1] == 1 else f'<{mt[1]} x {s}>'
+
+
+def metal_name(t):
+    mt = metal_type(t)
+    if mt and mt[0] == 'bool':
+        return 'uint' + ('' if mt[1] == 1 else str(mt[1]))
+    return t if not mt else mt[0] + ('' if mt[1] == 1 else str(mt[1]))
+
+
+# ---------------------------------------------------------------- source parsing
+def match_close(s, i, o, c):
+    d = 0
+    for j in range(i, len(s)):
+        if s[j] == o:
+            d += 1
+        elif s[j] == c:
+            d -= 1
+            if d == 0:
+                return j
+    raise CompileError('unbalanced ' + o)
+
+
+def split_top(s, sep=','):
+    out, d, cur, i = [], 0, '', 0
+    while i < len(s):
+        ch = s[i]
+        if s.startswith('[[', i):
+            j = s.index(']]', i) + 2
+            cur += s[i:j]; i = j; continue
+        if ch in '(<[{':
+            d += 1
+        elif ch in ')>]}':
+            d -= 1
+        if ch == sep and d == 0:
+            out.append(cur); cur = ''
+        else:
+            cur += ch
+        i += 1
+    if cur.strip():
+        out.append(cur)
+    return out
+
+
+ATTR_RE = re.compile(r'\[\[(.*?)\]\]', re.S)
+
+
+def parse_attrs(text):
+    """'x [[buffer(1), flat]]' -> ('x', [('buffer','1'), ('flat',None)])"""
+    attrs = []
+    for m in ATTR_RE.finditer(text):
+        for a in split_top(m.group(1)):
+            a = a.strip()
+            mm = re.fullmatch(r'([A-Za-z_][\w:]*)\s*(?:\((.*)\))?', a, re.S)
+            if mm:
+                attrs.append((mm.group(1), mm.group(2).strip() if mm.group(2) is not None else None))
+    return ATTR_RE.sub(' ', text).strip(), attrs
+
+
+def parse_decl(text):
+    """'device const Foo& name' -> dict(type='Foo', quals=..., ref='&', name='name', array=None)"""
+    text = ' '.join(text.split())
+    m = re.fullmatch(r'(.*?)([&*]?)\s*([A-Za-z_]\w*)\s*(\[[^\]]*\])?', text)
+    if not m:
+        raise CompileError('cannot parse declaration: ' + text)
+    pre, ref, name, arr = m.groups()
+    words = pre.replace('&', ' ').replace('*', ' ').split()
+    quals = [w for w in words if w in ('device', 'constant', 'const', 'thread', 'threadgroup', 'volatile')]
+    ty = ' '.join(w for w in words if w not in quals)
+    if '&' in pre or '*' in pre:
+        ref = ref or ('&' if '&' in pre else '*')
+    return dict(type=ty, quals=quals, ref=ref, name=name, array=arr)
+
+
+def find_structs(src):
+    structs = {}
+    for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\{', src):
+        name = m.group(1)
+        b = m.end() - 1
+        e = match_close(src, b, '{', '}')
+        body = src[b + 1:e]
+        fields = []
+        for f in split_top(body, ';'):
+            f = f.strip()
+            if not f or '(' in ATTR_RE.sub('', f) or f.startswith(('struct', 'union', 'enum', 'static', 'using', 'typedef')):
+                continue
+            decl, attrs = parse_attrs(f)
+            first = None
+            for part in split_top(decl):  # float a, b;
+                part = part.strip()
+                if not part:
+                    continue
+                if first is not None:  # a later declarator of "float a, b"
+                    d = dict(first); d['name'] = part; fields.append(d); continue
+                d = parse_decl(part); d['attrs'] = attrs; fields.append(d); first = d
+        structs.setdefault(name, fields)
+    return structs
+
+
+STAGES = ('vertex', 'fragment', 'kernel')
+
+
+def find_entries(src):
+    entries = []
+    for m in re.finditer(r'\b(vertex|fragment|kernel)\b', src):
+        rest = src[m.end():]
+        mb = re.match(r'\s+((?:[A-Za-z_][\w:]*)(?:\s*<[^>]*>)?)\s+([A-Za-z_]\w*)\s*\(', rest)
+        if mb and mb.group(1) not in STAGES:  # "kernel void f(" / "vertex Out f("
+            ret, name = mb.group(1), mb.group(2)
+            start = m.start(); kw = (m.start(), m.end())
+            paren = m.end() + mb.end() - 1
+        else:
+            ma = re.match(r'\s+([A-Za-z_]\w*)\s*\(', rest)
+            if not ma:
+                continue
+            # "Out vertex f(": the return type is the text before the keyword back to the previous ; } { or line start
+            k = m.start()
+            j = max(src.rfind(';', 0, k), src.rfind('}', 0, k), src.rfind('{', 0, k), src.rfind('\n\n', 0, k))
+            ret = src[j + 1:k].strip()
+            if not ret or ret.startswith('#') or not re.fullmatch(r'[\w:<>, ]+', ret):
+                continue
+            name = ma.group(1); start = j + 1 + (len(src[j + 1:k]) - len(src[j + 1:k].lstrip()))
+            kw = (m.start(), m.end()); paren = m.end() + ma.end() - 1
+        close = match_close(src, paren, '(', ')')
+        params = []
+        for p in split_top(src[paren + 1:close]):
+            decl, attrs = parse_attrs(p)
+            if decl.strip() in ('', 'void'):
+                continue
+            d = parse_decl(decl); d['attrs'] = attrs; params.append(d)
+        entries.append(dict(stage=m.group(1), ret=ret, name=name, start=start, kw=kw, paren=paren, close=close, params=params))
+    return entries
+
+
+VEC_CTOR = re.compile(r'(?<![\w:.])(float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)([234])\(')
+
+
+def rewrite(src, entries):
+    """strip stage keywords and MSL attributes, rename entry points, rewrite vector constructors"""
+    edits = []  # (start, end, text)
+    for e in entries:
+        edits.append((e['kw'][0], e['kw'][1], ''))
+        # rename: the name sits right before the parameter list
+        nm = re.search(r'([A-Za-z_]\w*)\s*$', src[:e['paren']])
+        edits.append((nm.start(1), nm.end(1), '__flmsl_' + e['name']))
+        edits.append((e['start'], e['start'], 'extern "C" '))
+    out, pos = [], 0
+    for s, t, txt in sorted(edits):
+        out.append(src[pos:s]); out.append(txt); pos = t
+    out.append(src[pos:])
+    s = ''.join(out)
+
+    def attr_sub(m):
+        names = [a.strip().split('(')[0].strip() for a in split_top(m.group(1))]
+        return m.group(0) if all(n in STD_ATTRS or n.startswith('clang::') for n in names) else ' '
+    s = ATTR_RE.sub(attr_sub, s)
+    s = VEC_CTOR.sub(lambda m: f'::__msl::make<{m.group(1)}{m.group(2)}>(', s)
+    return s
+
+
+def strip_type(t):
+    return ' '.join(w for w in t.split() if w not in ('const', 'device', 'constant', 'thread', 'threadgroup'))
+
+
+# ---------------------------------------------------------------- AIR wrapper generation
+class Gen:
+    def __init__(self):
+        self.evals = []  # (global, C++ expression)
+        self.md = []
+
+    def ev(self, expr):
+        g = f'__flmsl_e{len(self.evals)}'
+        self.evals.append((g, expr))
+        return g
+
+    def mdnode(self, body):
+        self.md.append(body)
+        return f'!{len(self.md) - 1 + self.mdbase}'
+
+
+def resource_param(e, an, ty, quals, name, gen):
+    """the AIR argument for one [[buffer]], [[texture]] or [[sampler]] declaration"""
+    if 'buffer' in an:
+        asp = 2 if 'constant' in quals else 1
+        base = re.sub(r'\b(metal|simd)::', '', ty)
+        tname = metal_name(base) if metal_type(base) else base
+        return dict(kind='buffer', ty=f'ptr addrspace({asp})', loc=gen.ev(an['buffer']), asp=asp, size=gen.ev(f'sizeof({ty})'),
+                    align=gen.ev(f'alignof({ty})'), tname=tname, name=name, access='air.read' if 'const' in quals else 'air.read_write')
+    if 'texture' in an:
+        m = re.fullmatch(r'(?:metal::)?(\w+)\s*<\s*(\w+)\s*(?:,\s*(?:metal::)?(?:access::)?(\w+)\s*)?>', ty)
+        if not m:
+            raise CompileError(f'{e["name"]}: unsupported texture type {ty}')
+        acc = m.group(3) or 'sample'
+        return dict(kind='texture', ty='ptr addrspace(1)', loc=gen.ev(an['texture']),
+                    tname=f'{m.group(1)}<{"float" if HALF_IS_FLOAT and m.group(2) == "half" else m.group(2)}, {acc}>', name=name, access=acc)
+    if 'sampler' in an:
+        return dict(kind='sampler', ty='ptr addrspace(2)', attrs='nonnull', loc=gen.ev(an['sampler']), tname='sampler', name=name)
+    raise CompileError(f'{e["name"]}: {name} is not a resource')
+
+
+def plan(entries, structs, gen):
+    """decide each entry's AIR parameters; numbers needing clang (indices, sizes, offsets) become eval globals"""
+    for e in entries:
+        e['air'] = []      # AIR params: dict(kind, ty(llvm), meta(list), src=...)
+        e['bind'] = []     # how each impl param is fed: ('direct', airidx) | ('struct', size_g, [(off_g, llty, airidx)]) | ('byvalptr', airidx)
+        for p in e['params']:
+            an = dict(p['attrs'])
+            ty = strip_type(p['type'])
+            if 'stage_in' in an:
+                fields = structs.get(ty)
+                if fields is None:
+                    raise CompileError(f'{e["name"]}: stage_in struct {ty} not found')
+                parts = []
+                for f in fields:
+                    fa = dict(f['attrs'])
+                    mty, lt = io_types(f['type'])
+                    off = gen.ev(f'__builtin_offsetof({ty}, {f["name"]})')
+                    idx = len(e['air'])
+                    if e['stage'] == 'vertex':
+                        if 'attribute' not in fa:
+                            raise CompileError(f'{e["name"]}: stage_in field {f["name"]} has no [[attribute]]')
+                        e['air'].append(dict(kind='vertex_input', ty=lt, loc=gen.ev(fa['attribute']), tname=metal_name(f['type']), name=f['name']))
+                    else:
+                        if 'position' in fa:
+                            e['air'].append(dict(kind='position', ty=lt, tname=metal_name(f['type']), name=f['name']))
+                        else:
+                            interp = ['air.flat'] if 'flat' in fa else (['air.center', 'air.no_perspective'] if 'center_no_perspective' in fa
+                                                                    else ['air.centroid', 'air.perspective'] if 'centroid_perspective' in fa
+                                                                    else ['air.center', 'air.perspective'])
+                            e['air'].append(dict(kind='fragment_input', ty=lt, interp=interp, tname=metal_name(f['type']), name=f['name'],
+                                                 user=fa.get('user')))
+                    parts.append((off, lt, idx, mty))
+                e['bind'].append(('struct', gen.ev(f'sizeof({ty})'), gen.ev(f'alignof({ty})'), parts))
+            elif not an and ty in structs and structs[ty] and all(any(k in dict(f['attrs']) for k in ('texture', 'sampler', 'buffer')) for f in structs[ty]):
+                # a struct of resources passed by value: Metal flattens it into one argument per member
+                parts = []
+                for f in structs[ty]:
+                    idx = len(e['air'])
+                    a = resource_param(e, dict(f['attrs']), strip_type(f['type']), f['quals'], f['name'], gen)
+                    e['air'].append(a)
+                    parts.append((gen.ev(f'__builtin_offsetof({ty}, {f["name"]})'), a['ty'], idx, a['ty']))
+                e['bind'].append(('struct', gen.ev(f'sizeof({ty})'), gen.ev(f'alignof({ty})'), parts))
+            elif 'buffer' in an:
+                asp = 2 if 'constant' in p['quals'] else 1
+                idx = len(e['air'])
+                base = re.sub(r'\b(metal|simd)::', '', ty)
+                tname = metal_name(base) if metal_type(base) else base
+                e['air'].append(dict(kind='buffer', ty=f'ptr addrspace({asp})', loc=gen.ev(an['buffer']), asp=asp,
+                                     size=gen.ev(f'sizeof({ty})'), align=gen.ev(f'alignof({ty})'), tname=tname, name=p['name'],
+                                     access='air.read' if 'const' in p['quals'] else 'air.read_write'))
+                e['bind'].append(('direct', idx))
+            elif 'texture' in an:
+                idx = len(e['air'])
+                m = re.fullmatch(r'(?:metal::)?(\w+)\s*<\s*(\w+)\s*(?:,\s*(?:metal::)?(?:access::)?(\w+)\s*)?>', ty)
+                if not m:
+                    raise CompileError(f'{e["name"]}: unsupported texture type {ty}')
+                acc = m.group(3) or 'sample'
+                e['air'].append(dict(kind='texture', ty='ptr addrspace(1)', loc=gen.ev(an['texture']), tname=f'{m.group(1)}<{"float" if HALF_IS_FLOAT and m.group(2) == "half" else m.group(2)}, {acc}>',
+                                     name=p['name'], access=acc))
+                e['bind'].append(('byvalptr', idx))
+            elif 'sampler' in an:
+                idx = len(e['air'])
+                e['air'].append(dict(kind='sampler', ty='ptr addrspace(2)', attrs='nonnull', loc=gen.ev(an['sampler']), tname='sampler', name=p['name']))
+                e['bind'].append(('byvalptr', idx))
+            elif 'color' in an and e['stage'] == 'fragment':
+                # framebuffer fetch: the value render target n holds at this fragment (raster_order_group is implied)
+                idx = len(e['air'])
+                e['air'].append(dict(kind='render_target_in', ty=llvm_type(ty), loc=gen.ev(an['color'] or '0'), tname=metal_name(ty), name=p['name']))
+                e['bind'].append(('direct', idx))
+            else:
+                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'thread_position_in_grid', 'position') if k in an), None)
+                if not builtin:
+                    raise CompileError(f'{e["name"]}: parameter {p["name"]} has no supported attribute {p["attrs"]}')
+                idx = len(e['air'])
+                e['air'].append(dict(kind=builtin, ty=llvm_type(ty), tname=metal_name(ty), name=p['name']))
+                e['bind'].append(('direct', idx))
+        # outputs
+        rt = strip_type(e['ret'])
+        e['outs'] = []
+        if rt == 'void':
+            pass
+        elif rt in structs:
+            for f in structs[rt]:
+                fa = dict(f['attrs'])
+                mty, aty = io_types(f['type'])
+                o = dict(ty=aty, mty=mty, tname=metal_name(f['type']), name=f['name'], off=gen.ev(f'__builtin_offsetof({rt}, {f["name"]})'))
+                if e['stage'] == 'vertex':
+                    o['kind'] = 'position' if 'position' in fa else ('point_size' if 'point_size' in fa else 'vertex_output')
+                    o['user'] = fa.get('user')
+                else:
+                    if 'color' in fa:
+                        o['kind'] = 'render_target'; o['loc'] = gen.ev(fa['color'] or '0')
+                    elif 'depth' in fa:
+                        o['kind'] = 'depth'
+                    else:
+                        raise CompileError(f'{e["name"]}: fragment output field {f["name"]} has no [[color]]')
+                e['outs'].append(o)
+            e['retstruct'] = rt
+        else:
+            k = 'position' if e['stage'] == 'vertex' else 'render_target'
+            e['outs'].append(dict(ty=llvm_type(rt), tname=metal_name(rt), name='output', kind=k, loc=None))
+            e['retstruct'] = None
+
+
+def parse_impl(ll, entries):
+    vals = dict((m.group(1), int(m.group(2))) for m in
+                re.finditer(r'^@(__flmsl_e\d+) = .*?constant i\d+ (-?\d+)', ll, re.M))
+    for e in entries:
+        m = re.search(r'^define [^@]*@__flmsl_' + re.escape(e['name']) + r'\((.*)\) .*\{$', ll, re.M)
+        if not m:
+            raise CompileError('impl function for ' + e['name'] + ' not in clang output')
+        hdr = m.group(0)
+        pre = hdr[len('define '):hdr.index(' @__flmsl_')]
+        pre = re.sub(r'\b(dso_local|spir_func|local_unnamed_addr|noundef|internal|zeroext|signext|hidden|noalias)\b|nofpclass\([^)]*\)|range\([^)]*\)', ' ', pre)
+        e['impl_ret'] = ' '.join(pre.split()) or 'void'
+        e['impl_params'] = [p.strip() for p in split_top(m.group(1))]
+    return vals
+
+
+def gen_wrappers(entries, vals, gen):
+    V = lambda g: vals[g]
+    lines, roots = [], {'vertex': [], 'fragment': [], 'kernel': []}
+    for e in entries:
+        air = e['air']
+        outs = e['outs']
+        if e['retstruct'] is not None and outs:
+            rty = '{ ' + ', '.join(o['ty'] for o in outs) + ' }'
+        elif outs:
+            rty = outs[0]['ty']
+        else:
+            rty = 'void'
+        args = ', '.join(f'{a["ty"]} {a.get("attrs", "")} %a{i}'.replace('  ', ' ') for i, a in enumerate(air))
+        b = [f'define {rty} @{e["name"]}({args}) #900 {{', 'entry:']
+        ip = list(e['impl_params'])
+        callargs = []
+        sret = None
+        if ip and 'sret(' in ip[0]:
+            st = re.search(r'sret\(([^)]*)\)', ip[0]).group(1)
+            sret = '%ret'
+            b.append(f'  %ret = alloca {st}, align 16')
+            callargs.append(f'ptr sret({st}) %ret')
+            ip = ip[1:]
+        if len(ip) != len(e['bind']):
+            raise CompileError(f'{e["name"]}: impl takes {len(ip)} parameters, {len(e["bind"])} expected: {ip}')
+        for k, (bind, pty) in enumerate(zip(e['bind'], ip)):
+            ptyt = re.match(r'(ptr(?: addrspace\(\d+\))?|<\d+ x \w+>|\{[^}]*\}|[\w.%]+)', pty).group(1)
+            if bind[0] == 'struct':
+                size, align, parts = V(bind[1]), V(bind[2]), bind[3]
+                b.append(f'  %s{k} = alloca [{size} x i8], align {max(align, 4)}')
+                for j, (off, lt, ai, mty) in enumerate(parts):
+                    b.append(f'  %s{k}f{j} = getelementptr inbounds i8, ptr %s{k}, i64 {V(off)}')
+                    if mty != lt:
+                        b.append(f'  %s{k}b{j} = icmp ne {lt} %a{ai}, zeroinitializer')
+                        b.append(f'  %s{k}c{j} = zext {"i1" if lt == "i32" else lt.replace("i32", "i1")} %s{k}b{j} to {mty}')
+                        b.append(f'  store {mty} %s{k}c{j}, ptr %s{k}f{j}')
+                    else:
+                        b.append(f'  store {lt} %a{ai}, ptr %s{k}f{j}')
+                if not pty.startswith('ptr'):
+                    raise CompileError(f'{e["name"]}: stage_in struct passed as {pty}')
+                byv = re.search(r'byval\(([^)]*)\)', pty)
+                callargs.append(f'ptr byval({byv.group(1)}) %s{k}' if byv else f'ptr %s{k}')
+            elif bind[0] == 'byvalptr':
+                a = air[bind[1]]
+                byv = re.search(r'byval\(([^)]*)\)', pty)
+                if byv:
+                    b.append(f'  %r{k} = alloca {byv.group(1)}, align 8')
+                    b.append(f'  store {a["ty"]} %a{bind[1]}, ptr %r{k}')
+                    callargs.append(f'ptr byval({byv.group(1)}) %r{k}')
+                elif ptyt == a['ty']:
+                    callargs.append(f'{a["ty"]} %a{bind[1]}')
+                else:
+                    raise CompileError(f'{e["name"]}: resource parameter passed as {pty}')
+            else:
+                a = air[bind[1]]
+                if ptyt != a['ty']:
+                    # a builtin declared narrower/wider than its AIR value, or a buffer reference in another space
+                    raise CompileError(f'{e["name"]}: parameter {k} is {pty}, AIR gives {a["ty"]}')
+                callargs.append(f'{a["ty"]} %a{bind[1]}')
+        cr = e['impl_ret']
+        if sret:
+            b.append(f'  call spir_func void @__flmsl_{e["name"]}({", ".join(callargs)})')
+            if e['retstruct'] is None:
+                raise CompileError(f'{e["name"]}: sret for a non-struct return')
+            cur = 'undef'
+            for j, o in enumerate(outs):
+                b.append(f'  %o{j}p = getelementptr inbounds i8, ptr %ret, i64 {V(o["off"])}')
+                if o.get('mty', o['ty']) != o['ty']:
+                    b.append(f'  %o{j}m = load {o["mty"]}, ptr %o{j}p')
+                    b.append(f'  %o{j} = zext {o["mty"]} %o{j}m to {o["ty"]}')
+                else:
+                    b.append(f'  %o{j} = load {o["ty"]}, ptr %o{j}p')
+                b.append(f'  %v{j} = insertvalue {rty} {cur}, {o["ty"]} %o{j}, {j}')
+                cur = f'%v{j}'
+            b.append(f'  ret {rty} {cur}')
+        elif rty == 'void':
+            b.append(f'  call spir_func void @__flmsl_{e["name"]}({", ".join(callargs)})')
+            b.append('  ret void')
+        elif e['retstruct'] is not None:
+            b.append(f'  %r = call spir_func {cr} @__flmsl_{e["name"]}({", ".join(callargs)})')
+            cur = 'undef'
+            for j, o in enumerate(outs):
+                b.append(f'  %o{j} = extractvalue {cr} %r, {j}')
+                b.append(f'  %v{j} = insertvalue {rty} {cur}, {o["ty"]} %o{j}, {j}')
+                cur = f'%v{j}'
+            b.append(f'  ret {rty} {cur}')
+        else:
+            b.append(f'  %r = call spir_func {cr} @__flmsl_{e["name"]}({", ".join(callargs)})')
+            b.append(f'  ret {rty} %r')
+        b.append('}')
+        decl_params = ', '.join(re.sub(r'\s+%[\w.]+$', '', q) for q in e['impl_params'])
+        lines.append(f'declare spir_func {e["impl_ret"]} @__flmsl_{e["name"]}({decl_params})')
+        lines += b
+        # metadata
+        onodes = []
+        for o in outs:
+            nm = f'!"air.arg_type_name", !"{o["tname"]}", !"air.arg_name", !"{o["name"]}"'
+            if o['kind'] == 'position':
+                onodes.append(gen.mdnode(f'!{{!"air.position", {nm}}}'))
+            elif o['kind'] == 'vertex_output':
+                u = f'user({o["user"]})' if o.get('user') else f'generated({o["name"]})'
+                onodes.append(gen.mdnode(f'!{{!"air.vertex_output", !"{u}", {nm}}}'))
+            elif o['kind'] == 'point_size':
+                onodes.append(gen.mdnode(f'!{{!"air.point_size", {nm}}}'))
+            elif o['kind'] == 'render_target':
+                loc = V(o['loc']) if o.get('loc') else 0
+                onodes.append(gen.mdnode(f'!{{!"air.render_target", i32 {loc}, i32 0, {nm}}}'))
+            elif o['kind'] == 'depth':
+                onodes.append(gen.mdnode(f'!{{!"air.depth", !"air.depth_qualifier", !"air.any", {nm}}}'))
+        pnodes = []
+        for i, a in enumerate(air):
+            nm = f'!"air.arg_type_name", !"{a["tname"]}", !"air.arg_name", !"{a["name"]}"'
+            k = a['kind']
+            if k == 'vertex_input':
+                pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.vertex_input", !"air.location_index", i32 {V(a["loc"])}, i32 1, {nm}}}'))
+            elif k == 'buffer':
+                pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.buffer", !"air.location_index", i32 {V(a["loc"])}, i32 1, !"{a["access"]}", '
+                                         f'!"air.address_space", i32 {a["asp"]}, !"air.arg_type_size", i32 {V(a["size"])}, '
+                                         f'!"air.arg_type_align_size", i32 {V(a["align"])}, {nm}}}'))
+            elif k == 'texture':
+                pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.texture", !"air.location_index", i32 {V(a["loc"])}, i32 1, '
+                                         f'!"air.{"sample" if a["access"] == "sample" else "read"}", {nm}}}'))
+            elif k == 'sampler':
+                pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.sampler", !"air.location_index", i32 {V(a["loc"])}, i32 1, {nm}}}'))
+            elif k == 'position':
+                pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.position", !"air.center", !"air.no_perspective", {nm}}}'))
+            elif k == 'render_target_in':
+                pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.render_target", i32 {V(a["loc"])}, {nm}}}'))
+            elif k == 'fragment_input':
+                u = f'user({a["user"]})' if a.get('user') else f'generated({a["name"]})'
+                interp = ', '.join(f'!"{x}"' for x in a['interp'])
+                pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.fragment_input", !"{u}", {interp}, {nm}}}'))
+            else:
+                pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.{k}", {nm}}}'))
+        root = gen.mdnode(f'!{{ptr @{e["name"]}, !{{{", ".join(onodes)}}}, !{{{", ".join(pnodes)}}}}}')
+        roots[e['stage']].append(root)
+    lines.append('attributes #900 = { nounwind }')
+    named = [f'!air.{s} = !{{{", ".join(r)}}}' for s, r in roots.items() if r]
+    named.append(f'!air.version = !{{{gen.mdnode("!{i32 2, i32 6, i32 0}")}}}')
+    named.append(f'!air.language_version = !{{{gen.mdnode("!{!\"Metal\", i32 3, i32 0, i32 0}")}}}')
+    mds = [f'!{gen.mdbase + i} = {m}' for i, m in enumerate(gen.md)]
+    return '\n'.join(lines + named + mds) + '\n'
+
+
+def compile_msl(src, macros=None, keep=None):
+    t = {}
+    t0 = time.time()
+    w = keep or tempfile.mkdtemp(prefix='flmslc-')
+    os.makedirs(w, exist_ok=True)
+    try:
+        open(f'{w}/in.metal', 'w').write(src)
+        dflags = []
+        for k, v in sorted((macros or {}).items()):
+            dflags.append(f'-D{k}={v}' if v not in (None, '') else f'-D{k}')
+        pre = run([CLANG, '-E', '-P', '-x', 'c++', '-std=c++17', '-nostdinc', '-I', STUBS, '-D__METAL_VERSION__=300',
+                   '-D__METAL__=1', *dflags, f'{w}/in.metal']).stdout
+        t['preprocess'] = time.time() - t0
+        # GNU attributes on entry points (Rive exports its entry points with visibility("default")) carry nothing AIR needs
+        pre = re.sub(r'__attribute__\s*\(\(\s*visibility\s*\(\s*"[^"]*"\s*\)\s*\)\)', ' ', pre)
+        structs = find_structs(pre)
+        entries = find_entries(pre)
+        if not entries:
+            raise CompileError('no vertex, fragment or kernel function')
+        gen = Gen()
+        plan(entries, structs, gen)
+        body = rewrite(pre, entries)
+        body += '\n' + '\n'.join(f'extern "C" __constant long {g} = (long)({x});' for g, x in gen.evals) + '\n'
+        open(f'{w}/rewritten.metal', 'w').write(body)
+        t1 = time.time()
+        run([CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
+             '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', '-Wno-everything', '-include', PRELUDE,
+             '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll'])
+        t['clang'] = time.time() - t1
+        ll = open(f'{w}/impl.ll').read()
+        vals = parse_impl(ll, entries)
+        hdr = ll.split('\n', 4)
+        mdmax = max([int(x) for x in re.findall(r'^!(\d+) = ', ll, re.M)] or [0])
+        gen.mdbase = mdmax + 1000
+        wr = gen_wrappers(entries, vals, gen)
+        dl = re.search(r'^target datalayout = .*$', ll, re.M).group(0)
+        tr = re.search(r'^target triple = .*$', ll, re.M).group(0)
+        types = '\n'.join(re.findall(r'^%[^ ]+ = type .*$', ll, re.M))
+        open(f'{w}/wrap.ll', 'w').write(f'{dl}\n{tr}\n{types}\n' + wr)
+        t2 = time.time()
+        run([LLVM_LINK, '-S', f'{w}/impl.ll', f'{w}/wrap.ll', '-o', f'{w}/linked.ll'])
+        names = ','.join(e['name'] for e in entries)
+        run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}',
+             '-passes=internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,globaldce',
+             '-S', f'{w}/linked.ll', '-o', f'{w}/opt.ll'])
+        out = open(f'{w}/opt.ll').read()
+        out = out.replace('spir_func ', '').replace('spir_kernel ', '')
+        out = re.sub(r'^\s*call void @llvm\.lifetime\.(?:start|end)\.[^\n]*\n', '', out, flags=re.M)
+        out = re.sub(r'^target datalayout = .*$', f'target datalayout = "{AIR_DL}"', out, flags=re.M)
+        out = re.sub(r'^target triple = .*$', 'target triple = "air64-apple-macosx14.0.0"', out, flags=re.M)
+        open(f'{w}/air.ll', 'w').write(out)
+        run([LLVM_AS, f'{w}/air.ll', '-o', f'{w}/out.air'])
+        t['link_opt'] = time.time() - t2
+        run([sys.executable, '-I', MAKE_METALLIB, f'{w}/out.air', f'{w}/out.metallib',
+             *[f'{e["stage"]}:{e["name"]}' for e in entries]])
+        t['total'] = time.time() - t0
+        return open(f'{w}/out.metallib', 'rb').read(), t, [(e['stage'], e['name']) for e in entries]
+    finally:
+        if not keep:
+            shutil.rmtree(w, ignore_errors=True)
+
+
+def cache_key(src, macros, opts):
+    h = hashlib.sha256()
+    h.update(src.encode()); h.update(b'\0')
+    h.update(json.dumps(sorted((macros or {}).items())).encode()); h.update(b'\0')
+    h.update(json.dumps(opts or {}, sort_keys=True).encode())
+    return h.hexdigest()
+
+
+def serve(cache):
+    """compile CACHE/req/<key>.json {source, macros} -> CACHE/<key>.metallib (or <key>.err); atomic renames"""
+    req = os.path.join(cache, 'req')
+    os.makedirs(req, exist_ok=True)
+    log = open(os.path.join(cache, 'serve.log'), 'a', buffering=1)
+    log.write(f'{time.strftime("%FT%T")} serve pid={os.getpid()}\n')
+    while True:
+        jobs = sorted(f for f in os.listdir(req) if f.endswith('.json'))
+        for f in jobs:
+            key = f[:-5]
+            p = os.path.join(req, f)
+            try:
+                r = json.load(open(p))
+            except Exception:
+                continue
+            t0 = time.time()
+            try:
+                keep = os.path.join(cache, 'work', key) if os.environ.get('FLMSL_KEEP') else None
+                if keep:
+                    os.makedirs(keep, exist_ok=True); json.dump(r, open(os.path.join(keep, 'request.json'), 'w'))
+                lib, t, ents = compile_msl(r['source'], r.get('macros'), keep=keep)
+                tmp = os.path.join(cache, f'.{key}.tmp')
+                open(tmp, 'wb').write(lib); os.rename(tmp, os.path.join(cache, key + '.metallib'))
+                log.write(f'{time.strftime("%FT%T")} ok {key[:16]} {len(r["source"])}B {len(lib)}B {json.dumps({k: round(v * 1000) for k, v in t.items()})} {ents}\n')
+            except Exception as ex:
+                tmp = os.path.join(cache, f'.{key}.tmp')
+                open(tmp, 'w').write(str(ex)); os.rename(tmp, os.path.join(cache, key + '.err'))
+                open(os.path.join(cache, key + '.metal'), 'w').write(r['source'])
+                log.write(f'{time.strftime("%FT%T")} FAIL {key[:16]} {round((time.time() - t0) * 1000)}ms {str(ex)[:300]!r}\n')
+            os.unlink(p)
+        time.sleep(0.02)
+
+
+def main(a):
+    if a[:1] == ['compile']:
+        src = open(a[1]).read()
+        macros = {}
+        rest = a[3:]
+        keep = None
+        while rest:
+            x = rest.pop(0)
+            if x == '-D':
+                kv = rest.pop(0); k, _, v = kv.partition('='); macros[k] = v
+            elif x == '--keep':
+                keep = rest.pop(0)
+        lib, t, ents = compile_msl(src, macros, keep)
+        open(a[2], 'wb').write(lib)
+        print(json.dumps(dict(bytes=len(lib), ms={k: round(v * 1000) for k, v in t.items()}, entries=ents)))
+    elif a[:1] == ['serve']:
+        serve(a[1])
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

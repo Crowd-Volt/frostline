@@ -18,6 +18,11 @@
 | 0012 | L3-0258 | Iridium: `air.pack`/`air.unpack` of normalized formats |
 | 0013 | L3-0259 | Iridium: `Sampled1D`/`Image1D` capability for 1D images |
 | 0014 | L3-0260 | Iridium: fragment input interpolation (`air.flat`, `air.no_perspective`, `air.centroid`, `air.sample`; `Flat` on integer inputs) |
+| 0015 | L3-0261 | Iridium: 8/16-bit integer vertex attributes are fetched as 32-bit integers and narrowed (MapLibre's `short2` positions aborted lavapipe's vertex-fetch JIT: LLVM "Cannot select: v4i16 = bitcast") |
+| 0016 | L3-0264 | Iridium: framebuffer fetch (`air.render_target` fragment inputs → `SubpassData` input attachments, `InputAttachmentIndex` n) and 32-bit device atomics (`air.atomic.global.*` → SPIR-V atomics, Device scope, relaxed) |
+| 0017 | L3-0264 | Indium: every color attachment is also an input attachment of the subpass; input-attachment descriptors; `VK_EXT_rasterization_order_attachment_access` when present (subpass + pipeline flags); render targets get `INPUT_ATTACHMENT` usage |
+| 0018 | L3-0265 | Indium: `vkCreateImage` failure throws instead of aborting; a texture's one-shot fence wait keeps waiting past 1 s (lavapipe compiles pipelines on first execution: Rive's first frame took 1.03 s, and the 1 s wait aborted the app) |
 
 The upstream-form copies (subjects in upstream's style, one directory per PR) are in `../upstream/`.
 0010–0014 (lab 3 v44) take Rive's Metal library from 3 to 11 of 17 functions; upstream form: `../upstream/rive-translation/` (PR 5).
+0015–0018 (lab 3 v45): 17 of 17 (all `spirv-val` clean), and Rive's runtime-compiled shaders (through `../msl/`) render in Wikipedia. Not in upstream form yet.

@@ -15,12 +15,19 @@
  },
  "core": {
   "gate": null,
-  "validated": "lab 4 turn 23 on canon4.13 (live) (passed unchanged in runs 1 and 2)",
+  "validated": "lab 4 turn 23 on canon4.13 (live) (passed unchanged in runs 1 and 2); canon4.21 r1: onboarding closed by its X (lab route)",
   "why": "browse Discover (OSS mock data) and open a project",
   "steps": [
    {
     "tap_label": "FPO: Close onboarding modal.",
-    "optional": true
+    "at": [
+     0.96,
+     0.5
+    ],
+    "wait": 12,
+    "until_gone": "FPO: Close onboarding modal.",
+    "optional": true,
+    "note": "canon4.21: Kickstarter's first-run onboarding (push not authorized and tracking not determined: a fresh device; it shows since canon4.20 r3, when the platform answered the notification-settings call). Its close control is the right end of a combined progress-bar row, so the tap is at 96 % of that element's width"
    },
    {
     "wait": 2

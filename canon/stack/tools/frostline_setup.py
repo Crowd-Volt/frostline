@@ -1666,7 +1666,17 @@ def prewarm(a, ui, layer):
         # canon4.12 (B16, lab 4 L4-0060): `frostline prewarm` launches each app to its first screen and reads canon's run
         # record, so setup knows the base-layer custody and the generation view are in place for the user's first `up`
         # canon4.15: the simulator shared cache (a one-time 2.5-4 min build) is built in the background after this launch
-        argv = cli + ['prewarm', '--shot', str(shot), '--cache', 'later'] + sum((['--app', x] for x in apps), [])
+        # canon4.21 goal 3: install.sh installs binutils (readelf/nm for this launch) in the background meanwhile; wait for it
+        pend = Path('/run/frostline-install-packages.pending')
+        t_pk = time.monotonic()
+        while pend.exists() and time.monotonic() - t_pk < 600:
+            time.sleep(1)
+        out['packages_wait_s'] = round(time.monotonic() - t_pk, 1)
+        # canon4.21 goal 3: the first-touch order record of this app is taken by the background job after the shared cache
+        # is built (a record taken now predates the cache: the post-build pass would record it again), not here: MEASURED
+        # canon4.21 r1 VMs, prewarm 174-179 s of which ~40 s was that second launch. FROSTLINE_SETUP_ORDER=now: as before.
+        order = os.environ.get('FROSTLINE_SETUP_ORDER', 'later')
+        argv = cli + ['prewarm', '--shot', str(shot), '--cache', 'later', '--order', order] + sum((['--app', x] for x in apps), [])
         argv += ['--variant', a.prewarm_variant] if getattr(a, 'prewarm_variant', '') else []
         p = subprocess.run(argv, capture_output=True, text=True, env=env)
         try:

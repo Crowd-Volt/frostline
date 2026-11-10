@@ -13,8 +13,8 @@
  },
  "core": {
   "gate": null,
-  "validated": "lab 4 turn 29 on canon4.16 + L4-0123 (live): steps 1-3 reach GoToSocial over the lab CA (POST /api/v1/apps 200); step 4 fails: the app's ASWebAuthenticationSession asks FrontBoard to open com.apple.SafariViewService, which Frostline does not host. Steps 5-12 are unvalidated (blocked).",
-  "why": "sign in to the local GoToSocial (fixture `gotosocial`, throwaway account) -> home timeline -> post -> the post is on the timeline and in the server",
+  "validated": "lab 4 turn 38 on canon4.20 (see TRIAGE #34)",
+  "why": "sign in to the local GoToSocial (fixture `gotosocial`, throwaway account) through the OAuth sheet (SafariViewService) -> the server sees the sign-in and the token -> home timeline -> post -> the post is in the server",
   "steps": [
    {
     "tap_label": "Log In",
@@ -30,60 +30,112 @@
     "tap_label": "Next"
    },
    {
-    "expect_any": [
-     "Sign in",
-     "Email address",
-     "Password"
+    "fixture_cmd": "gotosocial",
+    "args": [
+     "oauth-mark",
+     "mastodon"
     ],
-    "wait": 25,
-    "note": "GoToSocial's sign-in page inside the OAuth web sheet (ASWebAuthenticationSession -> SafariViewService)"
+    "note": "the server log position before this app's sign-in"
    },
    {
-    "wait": 1.5
+    "wait": 6,
+    "note": "the OAuth sheet (ASWebAuthenticationSession -> SafariViewService, viewsvc default since canon4.20) loads GoToSocial's sign-in page; its form is in the service's process, not in the app's tree (and the app's tree does not answer while the sheet is up)"
    },
    {
-    "type": {
-     "secret": "gotosocial.email"
-    },
-    "no_verify": true
+    "screenshot": "oauth-sheet"
    },
    {
-    "tap_label": "Password"
+    "tap_hosted": [
+     201,
+     383
+    ],
+    "process": "safariviewservice",
+    "type_secret": "gotosocial.email",
+    "note": "the e-mail field; typed only after DisplayHost's hit test names the service's pid",
+    "ready_text": "Please enter your email",
+    "wait": 40
    },
    {
-    "type": {
-     "secret": "gotosocial.password"
-    },
-    "no_verify": true
+    "tap_hosted": [
+     201,
+     465
+    ],
+    "process": "safariviewservice",
+    "type_secret": "gotosocial.password",
+    "note": "the password field, same check"
    },
    {
-    "tap_label": "Sign in",
-    "until": "Allow",
-    "until_wait": 15
+    "key": "return",
+    "note": "submit the form (lab 2 signin.sh)"
    },
    {
-    "tap_label": "Allow",
-    "until": "Home",
-    "until_wait": 30
+    "fixture_cmd": "gotosocial",
+    "args": [
+     "has-oauth",
+     "--want",
+     "signin",
+     "--since",
+     "mastodon",
+     "--wait",
+     "30"
+    ],
+    "note": "the server accepted the sign-in POST (302)"
    },
    {
-    "tap_label": "New Post",
-    "contains": true,
-    "wait": 10
+    "wait": 5
    },
    {
-    "type": "Frostline fixture post"
+    "screenshot": "oauth-consent"
+   },
+   {
+    "tap_hosted": [
+     201,
+     561
+    ],
+    "process": "safariviewservice",
+    "note": "Allow on GoToSocial's consent page (lab 2 signin.sh)",
+    "ready_text": "Allow",
+    "wait": 30
+   },
+   {
+    "fixture_cmd": "gotosocial",
+    "args": [
+     "has-oauth",
+     "--want",
+     "token",
+     "--app",
+     "Skimming",
+     "--wait",
+     "40"
+    ],
+    "note": "GoToSocial issued an access token to this app's OAuth application ('Skimming', its database)"
+   },
+   {
+    "wait": 6
+   },
+   {
+    "screenshot": "signed-in"
+   },
+   {
+    "tap_label": "Compose",
+    "until": "Publish",
+    "until_wait": 8,
+    "tries": 3,
+    "note": "a first-run 'New in Mastodon' tip can take the first tap (lab 4 turn 38)"
+   },
+   {
+    "type": "Frostline fixture post from Mastodon"
    },
    {
     "tap_label": "Publish",
-    "until": "Frostline fixture post",
+    "until": "Frostline fixture post from Mastodon",
     "until_wait": 20
    },
    {
     "fixture_cmd": "gotosocial",
     "args": [
      "has-status",
-     "Frostline fixture post"
+     "Frostline fixture post from Mastodon"
     ]
    }
   ]

@@ -185,7 +185,21 @@ fi
 [ "$MODE" = install ] && PHASE=apply
 echo
 export DEBIAN_FRONTEND=noninteractive
-[ ${#missing[@]} -eq 0 ] && ok "packages" "${PKGS[*]}" || doit "Packages (${missing[*]})" apt-get install -y -qq --no-install-recommends "${missing[@]}"
+# canon4.21 goal 3: binutils (readelf/nm, first needed by setup's first launch, ~10 min later) installs in the background while
+# setup downloads and unpacks; setup's first launch waits for /run/frostline-install-packages.pending to go (MEASURED canon4.21
+# r1 VMs: "Packages (binutils)" 15-23 s in the foreground). Everything else setup needs from the start stays in the foreground.
+LATE=(binutils); early=(); late=()
+for p in "${missing[@]}"; do case " ${LATE[*]} " in (*" $p "*) late+=("$p");; (*) early+=("$p");; esac; done
+PKG_MARK=/run/frostline-install-packages.pending; PKG_RC=/run/frostline-install-packages.rc; PKG_PID=""
+[ ${#early[@]} -eq 0 ] || doit "Packages (${early[*]})" apt-get install -y -qq --no-install-recommends "${early[@]}"
+if [ ${#late[@]} -gt 0 ] && [ "$PHASE" = apply ] && [ "$RUN_SETUP" = 1 ]; then
+  rm -f "$PKG_RC"; : > "$PKG_MARK"; log "RUN Packages (${late[*]}), in the background: apt-get install ${late[*]}"
+  ( apt-get install -y -qq --no-install-recommends "${late[@]}" >> "$LOG.packages" 2>&1; echo $? > "$PKG_RC"; rm -f "$PKG_MARK" ) &
+  PKG_PID=$!; PKG_T0=$(date +%s)
+  printf '  %s%s%s %-30s %sin the background%s\n' "$G" "$OKM" "$N" "Packages (${late[*]})" "$D" "$N"
+elif [ ${#late[@]} -gt 0 ]; then doit "Packages (${late[*]})" apt-get install -y -qq --no-install-recommends "${late[@]}"
+fi
+[ ${#missing[@]} -eq 0 ] && ok "packages" "${PKGS[*]}"
 if [ ${#want[@]} -gt 0 ]; then
   doit "Kernel setting (inotify watches)" sh -c "printf '%s\n' '# Frostline (install.sh)' $(printf "'%s' " "${want[@]}") > $SYSCTL_FILE && sysctl --system >/dev/null"
 fi
@@ -235,8 +249,11 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   echo
   log "RUN frostline setup"
   if ! sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb 30 $([ "$VERBOSE" = 1 ] && echo -v); then
+    [ -n "$PKG_PID" ] && wait "$PKG_PID"
     printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
   fi
+  if [ -n "$PKG_PID" ]; then wait "$PKG_PID"; prc=$(cat "$PKG_RC" 2>/dev/null || echo 1); cat "$LOG.packages" >> "$LOG" 2>/dev/null; rm -f "$LOG.packages" "$PKG_MARK"
+    [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG"; exit 1; }; fi
   doit "Self-test" sudo -u "$SVC_USER" -H "$WRAP" selftest --json
 elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + selftest"
 else say INFO "runtime" "skipped (--no-setup); later: frostline setup"; fi

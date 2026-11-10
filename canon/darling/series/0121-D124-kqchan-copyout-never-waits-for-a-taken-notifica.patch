@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 09:39:44 +0000
+Subject: [PATCH] D124: kqchan copyout never waits for a taken notification
+
+What: fix(libsystem_kernel): L3 0266 kqchan copyout never
+
+Why: lab 3 v46 hang family: Wikipedia async stalls, iSH #26 ui-tree stalls, darlingserver std::system_error
+
+Evidence: lab 3 verdict46 (INTEGRATE.md)
+Origin: lab 3 v46 (PR #29, lab 3's 0117-L3-0266)
+Canon3-Id: D124
+Applied: applied with git apply
+---
+ src/external/libkqueue/src/linux/machport.c         | 13 +++++++++++--
+ .../src/xnu_syscall/bsd/impl/network/recvfrom.c     |  7 +++++--
+ 2 files changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/libkqueue/src/linux/machport.c b/src/external/libkqueue/src/linux/machport.c
+index 55f767a..d499b63 100644
+--- a/src/external/libkqueue/src/linux/machport.c
++++ b/src/external/libkqueue/src/linux/machport.c
+@@ -123,8 +123,17 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+     epoll_event_dump(ev);
+     kevent_int_to_64(&src->kev, dst);
+ 
+-	// first, read the notification
+-	do { rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), 0); } while (rv < 0 && errno == EINTR);
++	// first, read the notification.
++	// lab 3 v46 L3-0266: without waiting. epoll_wait runs outside the kqueue lock, so several threads waiting on one
++	// kqueue (workloop pumps) can all be told this knote is ready; the first takes the notification and the others then
++	// found the channel empty and blocked here for good, holding the kqueue lock (MEASURED lab 3 v46: a DisplayHost pump in
++	// recv(12 bytes) in every RunningBoard-stub hang that had one; lab 4 TRIAGE #26). An empty channel is a spurious
++	// wakeup: drop the event; the server notifies again while the port has messages.
++	do { rv = recv(src->kdata.kn_dupfd, &notification, sizeof(notification), MSG_DONTWAIT); } while (rv < 0 && errno == EINTR);
++	if (rv < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
++		dst->filter = EVFILT_DROP;
++		return 0;
++	}
+ 	if (rv < 0) {
+ 		dbg_printf("evfilt_machport_copyout() reading notification failed: %d (%s)", errno, strerror(errno));
+ 		return -1;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
+index fe71f83..c629b4f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvfrom.c
+@@ -32,10 +32,13 @@ long sys_recvfrom_nocancel(int fd, void* buf, unsigned long len,
+ 	linux_flags = msgflags_bsd_to_linux(flags);
+ 
+ #ifdef __NR_socketcall
++	/* lab 3 v46 L3-0266: the translated flags (they were computed and then not used: a Darwin MSG_DONTWAIT (0x80) reached
++	 * Linux as MSG_EOR and the receive blocked; MSG_WAITALL (0x40) reached Linux as MSG_DONTWAIT). recvmsg, sendmsg and
++	 * sendto already pass linux_flags. */
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_RECVFROM, ((long[6]) { fd, buf, len,
+-			flags, from, socklen }));
++			linux_flags, from, socklen }));
+ #else
+-	ret = LINUX_SYSCALL(__NR_recvfrom, fd, buf, len, flags, from, socklen);
++	ret = LINUX_SYSCALL(__NR_recvfrom, fd, buf, len, linux_flags, from, socklen);
+ #endif
+ 
+ 	if (ret < 0)

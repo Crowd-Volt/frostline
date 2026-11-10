@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 09:39:45 +0000
+Subject: [PATCH] D126: kernel async runners drain and recheck
+
+What: fix(darlingserver): L3 0269 kernel async runners
+
+Why: lab 3 v46 hang family: Wikipedia async stalls, iSH #26 ui-tree stalls, darlingserver std::system_error
+
+Evidence: lab 3 verdict46 (INTEGRATE.md)
+Origin: lab 3 v46 (PR #29, lab 3's 0119-L3-0269)
+Canon3-Id: D126
+Applied: applied with git apply
+---
+ .../include/darlingserver/duct-tape.h         |  2 +
+ .../darlingserver/duct-tape/src/semaphore.c   | 14 +++
+ src/external/darlingserver/src/thread.cpp     | 88 +++++++++++--------
+ 3 files changed, 68 insertions(+), 36 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index a6a777f..ffbefb4 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -119,6 +119,8 @@ bool dtape_kqchan_mach_port_has_events(dtape_kqchan_mach_port_t* kqchan);
+ void dtape_semaphore_up(dtape_semaphore_t* semaphore);
+ dtape_semaphore_wait_result_t dtape_semaphore_down(dtape_semaphore_t* semaphore);
+ bool dtape_semaphore_down_simple(dtape_semaphore_t* semaphore);
++/* lab 3 v46 L3-0269: 0 = got the semaphore, 1 = timed out, -1 = interrupted */
++int dtape_semaphore_down_timed(dtape_semaphore_t* semaphore, uint64_t timeout_ns);
+ 
+ uint64_t dtape_debug_task_port_count(dtape_task_t* task);
+ uint64_t dtape_debug_task_list_ports(dtape_task_t* task, dtape_debug_task_list_ports_iterator_f iterator, void* context);
+diff --git a/src/external/darlingserver/duct-tape/src/semaphore.c b/src/external/darlingserver/duct-tape/src/semaphore.c
+index 20b1a62..0ea6e21 100644
+--- a/src/external/darlingserver/duct-tape/src/semaphore.c
++++ b/src/external/darlingserver/duct-tape/src/semaphore.c
+@@ -48,6 +48,20 @@ dtape_semaphore_wait_result_t dtape_semaphore_down(dtape_semaphore_t* semaphore)
+ 	}
+ };
+ 
++int dtape_semaphore_down_timed(dtape_semaphore_t* semaphore, uint64_t timeout_ns) {
++	mach_timespec_t wait_time = { .tv_sec = (unsigned int)(timeout_ns / 1000000000ull), .tv_nsec = (clock_res_t)(timeout_ns % 1000000000ull) };
++	switch (semaphore_timedwait(semaphore->xnu_semaphore, wait_time)) {
++		case KERN_SUCCESS:
++			return 0;
++		case KERN_OPERATION_TIMED_OUT:
++			return 1;
++		case KERN_ABORTED:
++			return -1;
++		default:
++			panic("Failed to lower up-count of duct-taped XNU semaphore (timed)");
++	}
++};
++
+ bool dtape_semaphore_down_simple(dtape_semaphore_t* semaphore) {
+ 	switch (dtape_semaphore_down(semaphore)) {
+ 		case dtape_semaphore_wait_result_ok:
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index a3d0c1b..dfce7c1 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -1188,58 +1188,74 @@ static std::vector<std::shared_ptr<DarlingServer::Thread>> permanentKernelAsyncR
+ 
+ #define MAX_PERMANENT_KERNEL_RUNNERS 10
+ 
++/*
++ * lab 3 v46 L3-0269: kernel async runners drain the queue and never sleep past a queued job for long.
++ *
++ * kernelAsync() pushes a job and raises the runners' semaphore once; each runner used to take one token and then pop
++ * one job. The two counts drifted apart: lab 3 v46 snapshots of a stalled WikipediaUnitTests run showed one job queued
++ * while two runners slept on the semaphore (queued=1 available=2, 50 s apart, with jobs still flowing), i.e. a token
++ * short. Every job then ran only when the next push brought a token. Under load that is latency; once the system is
++ * quiet, waiting for that very job (a Mach port kqchan modify/read reply or notification: these all run here), it is a
++ * hang: the RunningBoard stub's workloop never got its message, the app's sync XPC request never got its reply.
++ * Whatever loses the token, the queue is now the truth: an awake runner runs every queued job before it sleeps, and it
++ * sleeps at most LAB3_KASYNC_RECHECK_NS, so a lost token delays a job by at most that much. A runner that times out and
++ * finds work logs it ("kasync-recovered", first 20, then every 1000th). Temporary runners still exit once idle.
++ */
++#define LAB3_KASYNC_RECHECK_NS (200ull * 1000ull * 1000ull)
++static std::atomic<unsigned long> lab3KasyncRecovered{0};
++
+ static void kernelAsyncRunnerThreadWorker(bool permanent, std::shared_ptr<DarlingServer::Thread> self) {
+-	do {
+-		// we're going to wait for work; we're available now.
++	bool idled = false;
++	bool woken = false;   // this wake took a token: it pays for the first job; each further job takes one if raised
++	for (;;) {
+ 		libsimple_lock_lock(&kernelAsyncRunnerQueueLock);
+-		++kernelAsyncRunnersAvailable;
+-		libsimple_lock_unlock(&kernelAsyncRunnerQueueLock);
+-
+-		if (!dtape_semaphore_down_simple(kernelAsyncRunnerQueueSempahore)) {
+-			// we were interrupted. go again if we're permanent; otherwise, die.
+-			libsimple_lock_lock(&kernelAsyncRunnerQueueLock);
+-			--kernelAsyncRunnersAvailable;
+-			libsimple_lock_unlock(&kernelAsyncRunnerQueueLock);
+-
+-			if (permanent) {
+-				continue;
++		while (!kernelAsyncRunnerQueue.empty()) {
++			if (woken) {
++				woken = false;
+ 			} else {
+-				break;
++				(void)dtape_semaphore_down_timed(kernelAsyncRunnerQueueSempahore, 0);   // never blocks
++			}
++			{
++				auto func = kernelAsyncRunnerQueue.front();
++				kernelAsyncRunnerQueue.pop();
++				libsimple_lock_unlock(&kernelAsyncRunnerQueueLock);
++				func();
+ 			}
++			idled = false;
++			libsimple_lock_lock(&kernelAsyncRunnerQueueLock);
+ 		}
+-
+-		libsimple_lock_lock(&kernelAsyncRunnerQueueLock);
+-
+-		if (kernelAsyncRunnerQueue.empty()) {
+-			// we didn't find any work (we were probably awoken spuriously).
+-			// go again if we're permanent; otherwise, die.
+-			--kernelAsyncRunnersAvailable;
++		if (!permanent && idled) {
+ 			libsimple_lock_unlock(&kernelAsyncRunnerQueueLock);
+-
+-			if (permanent) {
+-				continue;
+-			} else {
+-				break;
+-			}
++			break;
+ 		}
++		// we're going to wait for work; we're available now.
++		++kernelAsyncRunnersAvailable;
++		libsimple_lock_unlock(&kernelAsyncRunnerQueueLock);
+ 
+-		// we're going to perform some work; we're no longer available
+-		--kernelAsyncRunnersAvailable;
+-
+-		auto func = kernelAsyncRunnerQueue.front();
+-		kernelAsyncRunnerQueue.pop();
++		int result = dtape_semaphore_down_timed(kernelAsyncRunnerQueueSempahore, LAB3_KASYNC_RECHECK_NS);
++		woken = result == 0;
+ 
++		libsimple_lock_lock(&kernelAsyncRunnerQueueLock);
++		--kernelAsyncRunnersAvailable;
++		bool stranded = result != 0 && !kernelAsyncRunnerQueue.empty();
+ 		libsimple_lock_unlock(&kernelAsyncRunnerQueueLock);
+-
+-		// perform the work
+-		func();
+-	} while (permanent);
++		if (stranded) {
++			unsigned long n = ++lab3KasyncRecovered;
++			if (n <= 20 || n % 1000 == 0) {
++				dprintf(2, "darlingserver: lab3-v46 kasync-recovered n=%lu (a queued job had no runner awake)\n", n);
++			}
++		}
++		if (result != 0) {
++			idled = true;   // timed out or interrupted: drain what is queued (above), then a temporary runner exits
++		}
++	}
+ 
+ 	self = nullptr;
+ 	DarlingServer::Thread::currentThread()->terminate();
+ 	__builtin_unreachable();
+ };
+ 
++
+ void DarlingServer::Thread::kernelAsync(std::function<void()> fn) {
+ 	static bool inited = []() {
+ 		kernelAsyncRunnerQueueSempahore = dtape_semaphore_create(Process::kernelProcess()->_dtapeTask, 0);

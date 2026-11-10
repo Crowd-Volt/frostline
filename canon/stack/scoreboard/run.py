@@ -29,6 +29,7 @@ flows/<name>.json:
   With a gate, the steps still run (the pre-login part) and are reported as a preview, not counted as a pass.
 Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_label": L, "contains", "wait", "index"}
   {"tap_text": TEXT, "wait": S}  (L4-0124: OCR tap for text with no ui-tree node)
+  tap/tap_label + "until": L (re-sent until L shows) or "until_gone": L (canon4.21: re-sent while L stays), "tries", "until_wait"
   {"expect": L, "wait": S, "contains": bool} {"expect_any": [L, ...], "wait": S} {"expect_gone": L, "wait": S}
   {"swipe": [X1, Y1, X2, Y2, MS]} {"type": TEXT, "via": "hid"|"text"} {"key": NAME, "count": N} {"wait_stable": MS} {"back": true}
   {"tap_any": [L, ...], "repeat": N, "gap": S, "wait": S, "settle": S}  (L4-0128: after a tap, a miss polls up to "settle" s, default 4)
@@ -260,6 +261,25 @@ def pixstats(png, region=None):
     return {'colors': len(counts), 'dominant': round(dom, 3), 'blank': dom >= 0.985}
 
 
+def drawn_content(png):
+    """canon4.21: quantised colours of the body (60-840 pt: below the status bar, above the home indicator). blank = at most
+    3 colours or one colour on >= 99.5 % of it."""
+    try:
+        from PIL import Image
+        im = Image.open(png).convert('RGB')
+    except Exception as e:   # noqa: BLE001
+        return {'error': str(e)[:120], 'blank': False}
+    w, h = im.size
+    sy = h / 874.0
+    body = im.crop((0, int(60 * sy), w, int(840 * sy))).resize((100, 195))
+    counts = {}
+    for r, g, b in body.getdata():
+        k = (r >> 4, g >> 4, b >> 4)
+        counts[k] = counts.get(k, 0) + 1
+    dom = max(counts.values()) / (100 * 195)
+    return {'colors': len(counts), 'dominant': round(dom, 4), 'blank': len(counts) <= 3 or dom >= 0.995}
+
+
 def diff_pct(a, b, region=None):
     try:
         from PIL import Image, ImageChops
@@ -382,6 +402,27 @@ def run_step(dev, st, adir, remaining):
             if t_end - time.time() < 10:
                 break
         return dict(r, ok=False, tries=i + 1, error='%r not shown after %d tries' % (st['until'], i + 1))
+    if k in ('tap', 'tap_label') and st.get('until_gone'):
+        # canon4.21: the mirror of "until": re-sent (up to "tries", default 3) while LABEL is still visible after
+        # "until_wait" (default 6 s). A coach mark or tooltip over the screen takes the first tap to dismiss itself, as on a
+        # device (Bluesky's composer "Psst!" hint over Publish: MEASURED canon4.20 r5/r7, the tap returned ok, the composer
+        # stayed with the hint on screen)
+        tries, gone = int(st.get('tries', 3)), st['until_gone']
+        for i in range(tries):
+            r = _run_step(dev, st, adir, t_end - time.time())
+            if not r['ok'] and k == 'tap_label' and i:   # the label left the screen: the earlier tap worked
+                r = dict(r, ok=True, error=None)
+            end = time.time() + float(st.get('until_wait', 6))
+            while True:
+                t = tree(dev, None, None, min(60, max(5, t_end - time.time())))
+                if t.get('ok') and not has_label(t.get('nodes') or [], gone):
+                    return dict(r, tries=i + 1)
+                if time.time() >= end or not t.get('ok'):
+                    break
+                time.sleep(1)
+            if t_end - time.time() < 10:
+                break
+        return dict(r, ok=False, tries=i + 1, error='%r still shown after %d tries' % (gone, i + 1))
     if k == 'type' and st.get('focus'):
         for i in range(int(st.get('tries', 3))):
             f = fl(dev, ['tap-label', st['focus'], '--wait', 5], min(30, max(5, t_end - time.time())))
@@ -392,6 +433,67 @@ def run_step(dev, st, adir, remaining):
             time.sleep(1.5)
         return dict(r, tries=i + 1)
     return _run_step(dev, st, adir, remaining)
+
+
+def hosted_tap(dev, st, remaining):
+    """lab 4 L4-0137 (canon4.20 note a): a tap into a hosted view-service scene (SafariViewService's OAuth sheet), whose web
+    form is in the service's process and not in the app's tree. The tap counts only when DisplayHost's hit test for that very
+    point named the service's pid (`linux-display iohid-hit x= y= ... pid=` against `daemon-spawn tag=vs_<process> pid=`, both
+    in the app run's stderr; lab 2's focus.sh). With "type_secret": REF the fixture value is typed only after that check."""
+    x, y = [float(c) for c in st['tap_hosted']]
+    proc = st.get('process', 'safariviewservice')
+    run = own_app_run(session(dev).get('run')) if not CLI['single'] else newest_app_run(time.time() - 3600)
+    if not run:
+        return {'ok': False, 'error': 'no app run to read the hit test from'}
+    log = Path(run) / 'stderr.log'
+    spawn = re.compile(rb'daemon-spawn tag=vs_%s pid=(\d+)' % re.escape(proc.encode()))
+    hit = re.compile(rb'iohid-hit x=%.1f y=%.1f rc=-?\d+ context=\d+ pid=(-?\d+)' % (x, y))
+    t_end = time.time() + min(remaining, float(st.get('wait', 20)))
+    pids = []
+    while not pids and time.time() < t_end:   # the sheet's service may still be starting
+        pids = spawn.findall(read_log(log))
+        if not pids:
+            time.sleep(0.5)
+    if not pids:
+        return {'ok': False, 'error': 'no %s process (no hosted sheet)' % proc}
+    if st.get('ready_text'):   # the service runs before its page draws: wait until the screen shows this text (OCR)
+        seen = False
+        while time.time() < t_end + 10:
+            if fl(dev, ['ocr', '--text', st['ready_text'], '--contains'], 30).get('ok'):
+                seen = True
+                break
+            time.sleep(1)
+        if not seen:
+            return {'ok': False, 'error': '%r not on the screen (the sheet did not draw)' % st['ready_text']}
+    got, tries = None, 0
+    while tries < int(st.get('tries', 3)) and time.time() < t_end + 10:
+        tries += 1
+        n0 = len(hit.findall(read_log(log)))
+        t = fl(dev, ['tap', '%g' % x, '%g' % y], min(30, remaining))
+        got = None
+        for _ in range(20):
+            time.sleep(0.25)
+            h = hit.findall(read_log(log))
+            if len(h) > n0:
+                got = h[-1].decode()
+                break
+        if got == pids[-1].decode():
+            break
+        time.sleep(2)   # the scene is not up yet (no hit, or the app's own window took it): try again
+    out = {'ok': bool(t.get('ok')) and got == pids[-1].decode(), 'hit_pid_is_service': got == pids[-1].decode(), 'tap_tries': tries}
+    if not out['ok']:
+        out['error'] = 'the tap at %g,%g did not land in %s (hit %s)' % (x, y, proc, 'none' if got is None else 'another process')
+        return out
+    if st.get('type_secret'):
+        value = fixture_value(st['type_secret'])
+        if value is None:
+            return dict(out, ok=False, error='no fixture value %r' % st['type_secret'])
+        time.sleep(float(st.get('settle', 1.0)))
+        r = fl(dev, ['type', '--secret', '--no-verify'], min(90, remaining), stdin=value + '\n')
+        out.update(ok=bool(r.get('ok')), typed='<%s>' % st['type_secret'], check=r.get('check'))
+        if not r.get('ok'):
+            out['error'] = r.get('message') or r.get('error')
+    return out
 
 
 def redact_png(path):
@@ -582,6 +684,20 @@ def _run_step(dev, st, adir, remaining):
         if not n:
             return dict(row, ok=False, error='no visible node labelled exactly %r' % v)
         r = fl(dev, ['tap', n['c'][0], n['c'][1]], min(30, remaining))
+    elif k == 'tap_label' and st.get('at'):   # canon4.21: tap at a fraction [fx, fy] of the element's frame (an element whose
+        # frame spans more than its control: Kickstarter's onboarding close button is the right end of a combined progress-bar row
+        # whose centre is the bar, MEASURED canon4.21 lab route: tap-label at the centre left the modal up 3/3)
+        r = fl(dev, ['find', v] + (['--contains'] if st.get('contains') else []) + (['--wait', st['wait']] if st.get('wait') else []),
+               min(60 + float(st.get('wait') or 0), remaining))
+        m = (r.get('matches') or [None])[int(st.get('index', 0))] if r.get('ok') and len(r.get('matches') or []) > int(st.get('index', 0)) else None
+        if m and m.get('f'):
+            fx, fy = st['at']
+            x, y, w, h = m['f']
+            r = fl(dev, ['tap', round(x + fx * w, 1), round(y + fy * h, 1)], min(30, remaining))
+        elif r.get('ok'):
+            r = {'ok': False, 'error': 'no frame for %r' % v}
+        elif r.get('visible'):
+            row['visible'] = r['visible'][:20]
     elif k == 'tap':
         r = fl(dev, ['tap', v[0], v[1]], min(30, remaining))
     elif k == 'tap_text':   # lab 4 L4-0124: text the ui-tree has no node for (OCR, `frostline tap --text`), polled up to "wait"
@@ -599,14 +715,21 @@ def _run_step(dev, st, adir, remaining):
             row['visible'] = r['visible'][:20]
     elif k == 'swipe':
         r = fl(dev, ['swipe'] + list(v), min(30, remaining))
+    elif k == 'tap_hosted':   # L4-0137
+        r = hosted_tap(dev, st, remaining)
+        row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'typed', 'check') if x in r})
+        if r.get('typed'):
+            row['arg'] = [v, r['typed']]
     elif k == 'type' and isinstance(v, dict):   # L4-0107: a fixture's value, from stdin, never echoed
         ref = v.get('secret', '')
         row['arg'] = '<%s>' % ref
         value = fixture_value(ref)
         if value is None:
             return dict(row, ok=False, error='no fixture value %r (fixture not up?)' % ref)
-        r = fl(dev, ['type', '--secret'] + (['--no-verify'] if st.get('no_verify') else []), min(60, remaining), stdin=value + '\n')
+        r = fl(dev, ['type', '--secret'] + (['--no-verify'] if st.get('no_verify') else []), min(90, remaining), stdin=value + '\n')
         r.pop('text', None)
+        if r.get('check'):   # L4-0137: the CLI's field check (ok, retyped, mismatch or unverified; never a value)
+            row['check'] = r['check']
     elif k == 'fixture_cmd':
         fx = FIXTURES.get(v)
         if not fx:
@@ -751,14 +874,26 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
             row['core'] = 'gated' if core.get('gate') else ('not-run' if not ok else 'no-flow')
         s = fl(dev, ['screenshot', adir / 'last.png'], 30)
         row['last_png'] = 'last.png' if s.get('ok') else ('usable.png' if (adir / 'usable.png').exists() else None)
-        if row.get('core') != 'pass' and s.get('ok') and any(x.get('ok') and str(x.get('arg', '')).startswith('<') and x.get('step') == 'type'
-                                                               for x in row.get('steps') or []):
+        if row.get('core') != 'pass' and s.get('ok') and any((x.get('ok') and str(x.get('arg', '')).startswith('<') and x.get('step') == 'type')
+                                                               or x.get('typed') for x in row.get('steps') or []):   # L4-0137: tap_hosted
             # L4-0128: a flow that failed after typing a fixture value may show it as pixels (TapLedger, turn 32: the password
             # went into the plain email field); the text scrub cannot reach a PNG, so the last frame is not kept
             redact_png(adir / 'last.png')
             row['last_png_redacted'] = True
         lt = tree(dev, adir, 'last', 30)
         row['alive_at_end'] = bool(lt.get('ok'))
+        # canon4.21 goal 1: a core pass needs drawn content. Accessibility labels over an empty screen do not count (MEASURED
+        # canon4.20 r7: Habo and Open Food Facts "passed" on their AX labels while the screen below the status bar was one colour;
+        # every app that drew had >= 18 colours there). The end state is judged: last.png, or usable.png when it was not kept.
+        if row.get('core') in ('pass', 'gated'):
+            shot = adir / ('usable.png' if row.get('last_png_redacted') or row.get('last_png') != 'last.png' else 'last.png')
+            dc = drawn_content(shot)
+            row['drawn'] = dc
+            if dc.get('blank'):
+                if row['core'] == 'pass':
+                    row['core'], row['core_why'] = 'fail', 'labels over a blank screen (%s: %d colour(s) below the status bar)' % (shot.name, dc['colors'])
+                else:
+                    row['preview'] = 'fail'
     row['app_run'] = row.get('app_run') or own_app_run(row.get('run')) or (newest_app_run(t0) if CLI['single'] else None)
     row['order_record'] = order_record(up, row.get('run'))   # L4-0136: did this launch have a first-touch order record to replay
     log = app_logs(row.get('app_run'))
@@ -816,6 +951,39 @@ def reason(r):
     return ''
 
 
+# ---- flake budget (lab 4 L4-0137) ------------------------------------------------------------------------------
+def needs_retry(r):
+    """a first try that failed: no usable screen, or a core flow that ran and failed (gated and not-run flows are not retried)"""
+    return not r.get('usable') or r.get('core') == 'fail'
+
+
+def apply_flake(r, retries):
+    """Outcome per axis on the first-try row: pass (first try), flaky-pass (failed first, passed on a retry), fail (failed every
+    try), or the core state itself when the core flow is gated or did not run. `flake` keeps the retries' results and reasons."""
+    def axis(first_ok, retry_oks):
+        return 'pass' if first_ok else 'flaky-pass' if any(retry_oks) else 'fail'
+    out = {'usable': axis(bool(r.get('usable')), [bool(x.get('usable')) for x in retries])}
+    if r.get('core') in ('pass', 'fail') or not r.get('usable'):
+        out['core'] = axis(r.get('core') == 'pass', [x.get('core') == 'pass' for x in retries])
+    else:
+        out['core'] = r.get('core')
+    r['outcome'] = out
+    if retries:
+        r['flake'] = {'retries': len(retries), 'results': [{'usable': bool(x.get('usable')), 'core': x.get('core'), 'device': x.get('device'),
+                                                           'run': x.get('run'), 'why': reason(x)[:200]} for x in retries]}
+    return r
+
+
+def flake_counts(rows):
+    rows = list(rows)
+    oc = [r.get('outcome') or {} for r in rows]
+    return {'retried': sorted(r['app'] for r in rows if r.get('flake')),
+            'usable_flaky': sorted(r['app'] for r, o in zip(rows, oc) if o.get('usable') == 'flaky-pass'),
+            'core_flaky': sorted(r['app'] for r, o in zip(rows, oc) if o.get('core') == 'flaky-pass'),
+            'usable_fail': sorted(r['app'] for r, o in zip(rows, oc) if o.get('usable') == 'fail'),
+            'core_fail': sorted(r['app'] for r, o in zip(rows, oc) if o.get('core') == 'fail')}
+
+
 # ---- reports --------------------------------------------------------------------------------------------------
 def pct(a, b):
     return round(100.0 * a / b, 1) if b else None
@@ -849,6 +1017,11 @@ def summarise(rows_final, registry):
     mu, mc = sum(1 for r in valid if r['usable']), sum(1 for r in valid if r['core'] == 'pass')
     mac_valid = {'apps': len(valid), 'usable': mu, 'usable_pct': pct(mu, len(valid)), 'core_pass': mc, 'core_pct': pct(mc, len(valid)),
                  'excluded': sorted(a['name'] for a in apps if a['name'] in fin and a.get('mac_valid', True) is False)}
+    # L4-0137: flaky passes next to the first-try headline (never added to it)
+    fk, fv = flake_counts(got), flake_counts(valid)
+    mac_valid.update(usable_flaky=len(fv['usable_flaky']), core_flaky=len(fv['core_flaky']))
+    flake = dict(fk, mac_valid={k: fv[k] for k in fv},
+                 counted=any(r.get('outcome') for r in got))
     fu = sorted(r['first_ui_s'] for r in got if isinstance(r.get('first_ui_s'), (int, float)))
     orec = {}
     for r in got:
@@ -857,7 +1030,7 @@ def summarise(rows_final, registry):
             orec[st] = orec.get(st, 0) + 1
     return {'headline': 'mac_valid', 'mac_valid': mac_valid,
             'first_ui_median_s': (fu[len(fu) // 2] if len(fu) % 2 else round((fu[len(fu) // 2 - 1] + fu[len(fu) // 2]) / 2, 2)) if fu else None,
-            'order_records': orec or None,
+            'order_records': orec or None, 'flake': flake,
             'apps': n, 'usable': usable, 'usable_pct': pct(usable, n), 'core_pass': core,
             'core_pct_all': pct(core, n),
             'core_pct_excl_login_gated': pct(core, n - len(login)), 'login_gated': sorted(r['app'] for r in login),
@@ -875,9 +1048,22 @@ def mac_valid_line(summary):
     m = summary.get('mac_valid')
     if not m:
         return ''
-    return ('**Mac-valid builds (headline): usable %s/%s = %s%%, core flow %s/%s = %s%%** (bar 90 / 80). Not counted: %s '
+    return ('**Mac-valid builds (headline, first tries): usable %s/%s = %s%%, core flow %s/%s = %s%%** (bar 90 / 80). Not counted: %s '
             '(they do not launch on the Mac iOS 26.5 simulator; their twins do).' % (
                 m['usable'], m['apps'], m['usable_pct'], m['core_pass'], m['apps'], m['core_pct'], ', '.join(m['excluded']) or 'none'))
+
+
+def flake_line(summary):
+    """lab 4 L4-0137: the flake budget sentence, or '' when the run had no flake pass"""
+    f = summary.get('flake') or {}
+    if not f.get('counted'):
+        return ''
+    mv = f.get('mac_valid') or {}
+    return ('**Flake budget:** %d app(s) failed a first try and ran once more at the end (%s). Flaky passes (not in the headline): '
+            'usable %d (%s), core %d (%s); Mac-valid: usable +%d, core +%d. Failed again: usable %s; core %s.' % (
+                len(f['retried']), ', '.join(f['retried']) or 'none', len(f['usable_flaky']), ', '.join(f['usable_flaky']) or 'none',
+                len(f['core_flaky']), ', '.join(f['core_flaky']) or 'none', len(mv.get('usable_flaky', [])), len(mv.get('core_flaky', [])),
+                ', '.join(f['usable_fail']) or 'none', ', '.join(f['core_fail']) or 'none'))
 
 
 def write_reports(out_dir, ts, meta, rows, final, registry, summary):
@@ -888,7 +1074,7 @@ def write_reports(out_dir, ts, meta, rows, final, registry, summary):
     md = ['# Scoreboard %s' % ts, '',
           '%s; %d devices; wall %.0f s; recipe %s; variant `%s`; CLI `%s` (%s).' % (meta['host'], meta['devices'], meta['wall_s'], meta.get('recipe'), meta.get('variant'),
                                                                      meta.get('cli', 'frostline'), meta.get('cli_mode', 'lab')),
-          '', mac_valid_line(summary), '',
+          '', mac_valid_line(summary), '', flake_line(summary), '',
           'All builds: usable %s/%s = %s%% (bar 90%%). Core flow: %s/%s = %s%% all apps; %s%% without login-gated (%s); %s%% without any gated (%s) (bar 80%%).'
           % (summary['usable'], summary['apps'], summary['usable_pct'], summary['core_pass'], summary['apps'], summary['core_pct_all'],
              summary['core_pct_excl_login_gated'], ', '.join(summary['login_gated']) or 'none', summary['core_pct_excl_all_gated'],
@@ -907,22 +1093,25 @@ def write_reports(out_dir, ts, meta, rows, final, registry, summary):
                    io.get('disk'), io.get('iops_mean'), io.get('iops_p95'), io.get('psi_some10_mean'), io.get('psi_full60_max'), io.get('saturated_s'),
                    sc.get('order'), sc.get('cold_max') or 'unlimited',
                    ' when IO some avg10 <= %s%%' % sc['io_some_max'] if sc.get('io_some_max') is not None else ''), '']
-    md += ['| App | Class | Mac-valid | Framework | First UI (s) | Usable | Core | Steps | Faults | Reason | Last screenshot |', '|---|---|---|---|---|---|---|---|---|---|---|']
+    md += ['| App | Class | Mac-valid | Framework | First UI (s) | Usable | Core | Outcome (usable / core) | Steps | Faults | Reason | Last screenshot |',
+           '|---|---|---|---|---|---|---|---|---|---|---|---|']
     for a in registry:
         r = final.get(a['name'])
         if not r:
             continue
-        md.append('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | [png](%s/%s/%s) |' % (
+        oc = r.get('outcome') or {}
+        md.append('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | [png](%s/%s/%s) |' % (
             a['name'], a.get('category', 'app'), '-' if a.get('category', 'app') != 'app' else 'no' if a.get('mac_valid') is False else 'yes',
             a.get('framework'), r.get('first_ui_s'), 'yes' if r['usable'] else 'no',
             r['core'] + ('/' + r['preview'] if r.get('preview') else ''),
+            ('%s / %s' % (oc.get('usable'), oc.get('core'))) if oc else '-',
             '%s/%s' % (r.get('steps_ok'), r.get('steps_total')) if r.get('steps_total') else '-', r.get('faults'),
             reason(r).replace('|', '/')[:220], ts, a['name'], r.get('last_png') or 'last.png'))
     md += ['', '## Top failure reasons', '']
     for k, v in summary['top_reasons']:
         md.append('- %s: %s' % (k, ', '.join(v)))
-    md += ['', 'Retried: %s. Attempts: %d. Native faults (all attempts): %d, of which in apps that kept running (unexplained): %d.' % (
-        ', '.join(sorted({r['app'] for r in rows if r['attempt'] > 0})) or 'none', len(rows), sum(r.get('faults') or 0 for r in rows),
+    md += ['', 'Launch retries: %s. Attempts: %d. Native faults (all attempts): %d, of which in apps that kept running (unexplained): %d.' % (
+        ', '.join(sorted({r['app'] for r in rows if 0 < r['attempt'] < 100})) or 'none', len(rows), sum(r.get('faults') or 0 for r in rows),
         sum(r.get('faults') or 0 for r in rows if r.get('faults_attribution') == 'unexplained'))]
     (base / ('%s.md' % ts)).write_text('\n'.join(md) + '\n')
     gallery(out_dir / 'gallery.html', ts, meta, summary, registry, final, prefix='')
@@ -938,13 +1127,16 @@ def gallery(path, ts, meta, summary, registry, final, prefix):
             continue
         u = 'pass' if r['usable'] else 'fail'
         c = r['core'] if r['core'] in ('pass', 'fail') else 'gated' if r['core'] == 'gated' else 'none'
+        oc = r.get('outcome') or {}
+        fl_note = ' · flaky pass on retry: %s' % ', '.join(k for k in ('usable', 'core') if oc.get(k) == 'flaky-pass') \
+            if 'flaky-pass' in oc.values() else ''
         img = '%s%s/%s' % (prefix, a['name'], r.get('last_png') or 'last.png') if r.get('last_png') else ''
         mv = '' if a.get('category', 'app') != 'app' or a.get('mac_valid') is not False else ' · not Mac-valid (not counted in the headline)'
         cards.append('<article class="card"><div class="shot">%s</div><div class="meta"><h2>%s</h2><p class="sub">%s · %s%s%s</p>'
                      '<p><span class="pill %s">Usable %s</span> <span class="pill %s">Core %s</span></p><p class="why">%s</p></div></article>' % (
                          '<img loading="lazy" src="%s" alt="%s last screen">' % (html.escape(img), html.escape(a['name'])) if img else '<div class="noimg">no frame</div>',
                          html.escape(a['name']), html.escape(a.get('framework') or ''), html.escape(a.get('category', 'app')),
-                         ' · first UI %ss' % r['first_ui_s'] if r.get('first_ui_s') else '', html.escape(mv), u, u, c, html.escape(r['core'] + (' (preview %s)' % r['preview'] if r.get('preview') else '')),
+                         ' · first UI %ss' % r['first_ui_s'] if r.get('first_ui_s') else '', html.escape(mv + fl_note), u, u, c, html.escape(r['core'] + (' (preview %s)' % r['preview'] if r.get('preview') else '')),
                          html.escape(reason(r))))
     s = summary
     mv_s = s.get('mac_valid') or {'apps': s['apps'], 'usable': s['usable'], 'usable_pct': s['usable_pct'], 'core_pass': s['core_pass'],
@@ -1111,6 +1303,9 @@ def main():
     ap.add_argument('--only')
     ap.add_argument('--label', default='sb')
     ap.add_argument('--retries', type=int, default=1)
+    ap.add_argument('--flake-retry', type=int, default=1,
+                    help='lab 4 L4-0137: run every app that failed its first try (usable or core) this many more times at the end, '
+                    'with the backends still up. The headline counts first tries only; a later pass is a flaky pass, reported apart')
     ap.add_argument('--cpus', default='auto')
     ap.add_argument('--variant')
     ap.add_argument('--app-root', help='canon4.15: re-root registry app paths missing here (ROOT/<name>/**/<App>.app)')
@@ -1200,7 +1395,9 @@ def main():
     rows, final, lock = [], {}, threading.Lock()
     t_start = time.time()
 
-    def worker(dev):
+    retry_rows = {}   # L4-0137: app -> [rows of each flake-retry pass]
+
+    def worker(dev, q=q, rdir=out_dir, k0=0, sink=None):
         while True:
             try:
                 app = q.get_nowait()
@@ -1208,9 +1405,9 @@ def main():
                 return
             fl_ = flows[app['name']]
             tries = 1 + int(fl_.get('launch', {}).get('retries', a.retries))
-            for k in range(tries):
+            for k in range(k0, k0 + tries):
                 try:
-                    r = attempt(dev, app, fl_, out_dir, a.devices, variant, a.cpus, k, a.label)
+                    r = attempt(dev, app, fl_, rdir, a.devices, variant, a.cpus, k, a.label)
                 except BaseException as e:   # noqa: BLE001  (a runner bug must not take the device's queue down)
                     # L4-0126: BaseException, not Exception: a SystemExit raised inside attempt() (canon_variant() on a
                     # wrong launcher, turn 29 run A) ended the worker thread silently and dropped its apps without a row.
@@ -1219,10 +1416,15 @@ def main():
                     fl(dev, ['down', '--timeout', 120], 180)
                     r = {'app': app['name'], 'device': dev, 'attempt': k, 'launch': 'runner-error', 'usable': False,
                          'usable_detail': {'why': 'runner error: %r' % e}, 'core': 'not-run', 'faults': None}
+                if sink is not None:
+                    r['flake_retry'] = True
                 with lock:
                     rows.append(r)
-                    final[app['name']] = r
-                print(json.dumps({x: r.get(x) for x in ('app', 'device', 'attempt', 'launch', 'first_ui_s', 'usable', 'core', 'preview',
+                    if sink is None:
+                        final[app['name']] = r
+                    elif r.get('launch') in ('ui', 'no-ui') or k == k0 + tries - 1:
+                        sink.setdefault(app['name'], []).append(r)
+                print(json.dumps({x: r.get(x) for x in ('app', 'device', 'attempt', 'flake_retry', 'launch', 'first_ui_s', 'usable', 'core', 'preview',
                                                         'steps_ok', 'steps_total', 'faults', 'cpus', 'seconds')} |
                                  {'cold_wait_s': (r.get('cold_gate') or {}).get('cold_wait_s'), 'why': reason(r)[:160]}), flush=True)
                 if r.get('launch') in ('ui', 'no-ui'):
@@ -1235,6 +1437,25 @@ def main():
             time.sleep(0.5)
         for t in th:
             t.join()
+        # L4-0137 flake budget: every app whose first try failed (usable, or a core flow that ran and failed) runs again, once per
+        # --flake-retry pass, at the end of the run while the local backends are still up. Its rows go to OUT/_retry and to
+        # `flake` on the first-try row; the headline is not changed by them.
+        for n in range(a.flake_retry):
+            again = [x for x in queued if x['name'] in final and needs_retry(final[x['name']]) and
+                     not any(not needs_retry(r) for r in retry_rows.get(x['name'], []))]
+            if not again:
+                break
+            print(json.dumps({'flake_retry': n + 1, 'apps': [x['name'] for x in again]}), flush=True)
+            q2 = queue.Queue()
+            for x in again:
+                q2.put(x)
+            th2 = [threading.Thread(target=worker, args=('d%d' % (i + 1), q2, out_dir / '_retry' / str(n + 1), 100 * (n + 1), retry_rows))
+                   for i in range(min(a.devices, len(again)))]
+            for t in th2:
+                t.start()
+                time.sleep(0.5)
+            for t in th2:
+                t.join()
     finally:
         for p in fixtures:
             try:
@@ -1257,6 +1478,9 @@ def main():
         meta['secret_scrub'] = {'results_files': scrub_secrets([out_dir], secrets),
                                 'app_logs_files': scrub_secrets([r[k] for r in rows for k in ('app_run', 'run') if r.get(k) and any(
                                     x.get('exec') for x in flows.get(r['app'], {}).get('fixtures', []))], secrets)}
+    meta['flake_retry'] = a.flake_retry
+    for name, r in final.items():
+        apply_flake(r, retry_rows.get(name, []))
     summary = summarise(list(final.values()), registry)
     write_reports(out_dir, ts, meta, rows, final, registry, summary)
     print(json.dumps({'ts': ts, 'wall_s': meta['wall_s'], 'summary': {k: summary[k] for k in summary if k != 'top_reasons'}}), flush=True)

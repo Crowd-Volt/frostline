@@ -20,6 +20,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #include <dlfcn.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <mach-o/nlist.h>
@@ -36,6 +37,8 @@
 #include <algorithm>
 #include <indium/indium.hpp>
 
+struct fl_elf_head { void* (*dlopen)(const char*); int (*dlclose)(void*); void* (*dlsym)(void*, const char*); char* (*dlerror)(void); };
+extern "C" fl_elf_head *fl_elfcalls_head __asm__("_fl_elfcalls");
 #define FLLOG(...) do { fprintf(stderr, "FLIndiumMetal: " __VA_ARGS__); fputc('\n', stderr); } while (0)
 
 static int fl_scope_all = 0, fl_trace = 0, fl_syslog_copy = 0;
@@ -799,6 +802,7 @@ static void fl_present_release(void *info, const void *data, size_t size) {
     CGDataProviderRef dp = CGDataProviderCreateWithCFData(data); CFRelease(data);
     [self fl_finishPresent:t provider:dp rowBytes:rb t0:t0 waited:tw];
 }
+static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, bool bgra, CGDataProviderRef dp);
 - (void)fl_finishPresent:(FLITexture *)t provider:(CGDataProviderRef)dp rowBytes:(size_t)rb t0:(double)t0 waited:(double)tw {
     CAMetalLayer *layer = _layer;
     BOOL bgra = t->_fmt == MTLPixelFormatBGRA8Unorm || t->_fmt == MTLPixelFormatBGRA8Unorm_sRGB;
@@ -809,6 +813,7 @@ static void fl_present_release(void *info, const void *data, size_t size) {
     NSArray *handlers; @synchronized (self) { handlers = [_presentedHandlers copy]; [_presentedHandlers removeAllObjects]; }
     id obj = (__bridge_transfer id)img;
     long frame = ++fl_frames;
+    fl_dump_present(frame, t->_w, t->_h, rb, bgra, CGImageGetDataProvider(img));
     double readMs = fl_now_ms() - t0;
     fl_stats_frame(fl_now_ms(), tw - t0, fl_now_ms() - tw);
     double tq = fl_now_ms();
@@ -859,7 +864,18 @@ static void fl_present_release(void *info, const void *data, size_t size) {
 // No Apple GPU family's whole feature set is implemented, so families answer NO (Impeller then avoids framebuffer
 // fetch, which needs Apple2, and compute subgroups). Flutter enables Metal on iOS on GPUFamily1_v3; the subset it
 // needs (textures, render pipelines, blits) is what this device provides.
-- (BOOL)supportsFamily:(MTLGPUFamily)f { FLHIT(); return f == MTLGPUFamilyCommon1; }
+// lab 3 v45: FROSTLINE_INDIUM_APPLE_FAMILY=N also claims MTLGPUFamilyApple1..AppleN. Apple1 (every iOS GPU) means
+// programmable blending: framebuffer fetch, which Indium now provides through input attachments in raster order
+// (L3-0264). Rive chooses its framebuffer-fetch renderer on it instead of the atomic one. Default 0: Common1 only.
+// Each family asked for is logged once.
+- (BOOL)supportsFamily:(MTLGPUFamily)f {
+    FLHIT();
+    static int apple = -1; if (apple < 0) { const char *v = getenv("FROSTLINE_INDIUM_APPLE_FAMILY"); apple = v ? atoi(v) : 0; }
+    BOOL yes = f == MTLGPUFamilyCommon1 || (f >= MTLGPUFamilyApple1 && f < MTLGPUFamilyApple1 + apple);
+    static std::mutex m; static std::vector<long> asked;
+    { std::lock_guard<std::mutex> g(m); if (std::find(asked.begin(), asked.end(), (long)f) == asked.end()) { asked.push_back((long)f); FLLOG("supportsFamily:%ld -> %s", (long)f, yes ? "YES" : "NO"); } }
+    return yes;
+}
 - (BOOL)supportsFeatureSet:(MTLFeatureSet)fs { FLHIT(); return fs == MTLFeatureSet_iOS_GPUFamily1_v1 || fs == MTLFeatureSet_iOS_GPUFamily1_v2 || fs == MTLFeatureSet_iOS_GPUFamily1_v3; }
 - (BOOL)supportsTextureSampleCount:(NSUInteger)n { return fl_idev->supportsTextureSampleCount((uint32_t)n); }
 - (BOOL)supportsRaytracing { return NO; }
@@ -976,13 +992,104 @@ static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
     return [self newLibraryWithURL:u error:e];
 }
 - (id<MTLLibrary>)newDefaultLibrary { return [self newDefaultLibraryWithBundle:[NSBundle mainBundle] error:NULL]; }
+// lab 3 v45: MSL source compilation through flmslc (upstream clang + our metal_stdlib prelude -> AIR-shaped bitcode ->
+// metallib), a host service outside the app. The library is cached by the SHA-256 of (source, preprocessor macros), so
+// a source compiles once per cache directory, ever. FROSTLINE_INDIUM_MSL_CACHE names the directory (a host path);
+// flmslc.py serve watches <dir>/req. A miss writes <dir>/req/<key>.json and waits (FROSTLINE_INDIUM_MSL_WAIT_MS, default
+// 20000) for <dir>/<key>.metallib or <dir>/<key>.err. The app sandbox refuses writes outside the container (EACCES, M), so
+// these files are read and written with the host's libc through _elfcalls, as the Vulkan loader is loaded. Without the
+// variable the call fails as before (v43).
+struct fl_hostio {
+    int (*open)(const char *, int); int (*creat)(const char *, unsigned); long (*read)(int, void *, unsigned long); long (*write)(int, const void *, unsigned long);
+    int (*close)(int); int (*rename)(const char *, const char *); int (*access)(const char *, int); int *(*err)(void);
+};
+static fl_hostio *fl_host(void) {
+    static fl_hostio h; static bool ok = false; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fl_elf_head *ec = fl_elfcalls_head; void *c = ec ? ec->dlopen("libc.so.6") : nullptr; if (!c) return;
+        h.open = (int (*)(const char *, int))ec->dlsym(c, "open"); h.creat = (int (*)(const char *, unsigned))ec->dlsym(c, "creat"); h.read = (long (*)(int, void *, unsigned long))ec->dlsym(c, "read");
+        h.write = (long (*)(int, const void *, unsigned long))ec->dlsym(c, "write"); h.close = (int (*)(int))ec->dlsym(c, "close");
+        h.rename = (int (*)(const char *, const char *))ec->dlsym(c, "rename"); h.access = (int (*)(const char *, int))ec->dlsym(c, "access");
+        h.err = (int *(*)(void))ec->dlsym(c, "__errno_location");
+        ok = h.open && h.creat && h.read && h.write && h.close && h.rename && h.access && h.err;
+    });
+    return ok ? &h : nullptr;
+}
+enum { FL_LINUX_O_RDONLY = 0 };
+static bool fl_host_exists(fl_hostio *h, NSString *p) { return h->access(p.fileSystemRepresentation, 0) == 0; }
+static int fl_host_write(fl_hostio *h, NSString *path, NSData *d) {
+    NSString *tmp = [path stringByAppendingFormat:@".%d.tmp", getpid()];
+    // creat(), not open(): open is variadic, and the Darwin arm64 ABI passes variadic arguments on the stack where the host's
+    // open() reads the mode from a register (the files came out mode ------S---, M)
+    int fd = h->creat(tmp.fileSystemRepresentation, 0644);
+    if (fd < 0) return *h->err();
+    const char *b = (const char *)d.bytes; size_t left = d.length;
+    while (left) { long w = h->write(fd, b, left); if (w <= 0) { int e = *h->err(); h->close(fd); return e ? e : -1; } b += w; left -= w; }
+    h->close(fd);
+    return h->rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) ? *h->err() : 0;
+}
+static NSData *fl_host_read(fl_hostio *h, NSString *p) {
+    int fd = h->open(p.fileSystemRepresentation, FL_LINUX_O_RDONLY); if (fd < 0) return nil;
+    NSMutableData *d = [NSMutableData data]; char buf[65536]; long r;
+    while ((r = h->read(fd, buf, sizeof buf)) > 0) [d appendBytes:buf length:r];
+    h->close(fd); return r < 0 ? nil : d;
+}
+// lab 3 v45 (diagnostic): FROSTLINE_INDIUM_DUMP_DIR=<host dir under the state's tmp/> writes the first
+// FROSTLINE_INDIUM_DUMP_FRAMES (default 16) presented drawables as raw rows: present-<n>-<w>x<h>-<rowbytes>-<bgra|rgba>.raw
+static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, bool bgra, CGDataProviderRef dp) {
+    static const char *dir = getenv("FROSTLINE_INDIUM_DUMP_DIR");
+    static long limit = getenv("FROSTLINE_INDIUM_DUMP_FRAMES") ? atol(getenv("FROSTLINE_INDIUM_DUMP_FRAMES")) : 16;
+    fl_hostio *h2 = dir ? fl_host() : nullptr;
+    if (!h2 || frame > limit || !dp) return;
+    NSData *d = (__bridge_transfer NSData *)CGDataProviderCopyData(dp);
+    if (!d) return;
+    NSString *path = [NSString stringWithFormat:@"%s/present-%03ld-%zux%zu-%zu-%s.raw", dir, frame, w, h, rb, bgra ? "bgra" : "rgba"];
+    if (int e = fl_host_write(h2, path, d)) FLLOG("dump %s: errno %d", path.UTF8String, e);
+}
+static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
+    NSMutableData *d = [[src dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
+    for (NSString *k in [[macros allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        [d appendData:[[NSString stringWithFormat:@"\n%@=%@", k, macros[k]] dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    unsigned char h[CC_SHA256_DIGEST_LENGTH]; CC_SHA256(d.bytes, (CC_LONG)d.length, h);
+    NSMutableString *x = [NSMutableString string];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) [x appendFormat:@"%02x", h[i]];
+    return x;
+}
 - (id<MTLLibrary>)newLibraryWithSource:(NSString *)s options:(MTLCompileOptions *)o error:(NSError **)e {
     FLHIT();
-    // lab 3 v43: runtime MSL compilation (MapLibre builds every shader this way) has no compiler here; say so once per
-    // process, with the size of the first source, so the missing pipelines are not silent
     static std::atomic<long> n{0}; long k = ++n;
-    if (k == 1 || (k & (k - 1)) == 0) FLLOG("newLibraryWithSource: MSL source compilation is not supported (call %ld, %lu bytes)", k, (unsigned long)s.length);
-    if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"Frostline Indium: MSL source compilation is not supported"); return nil;
+    const char *dir = getenv("FROSTLINE_INDIUM_MSL_CACHE"); fl_hostio *h = fl_host();
+    if (!dir || !*dir || !h) {
+        if (k == 1 || (k & (k - 1)) == 0) FLLOG("newLibraryWithSource: MSL source compilation is not configured (call %ld, %lu bytes)", k, (unsigned long)s.length);
+        if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"Frostline Indium: MSL source compilation is not configured"); return nil;
+    }
+    double t0 = fl_now_ms();
+    NSMutableDictionary *macros = [NSMutableDictionary dictionary];
+    [o.preprocessorMacros enumerateKeysAndObjectsUsingBlock:^(NSString *mk, id mv, BOOL *stop) { macros[mk] = [mv description]; }];
+    NSString *key = fl_msl_key(s, macros), *root = @(dir);
+    if ([root hasPrefix:@"/Volumes/SystemRoot/"]) root = [root substringFromIndex:19];
+    NSString *lib = [root stringByAppendingFormat:@"/%@.metallib", key], *err = [root stringByAppendingFormat:@"/%@.err", key];
+    BOOL hit = fl_host_exists(h, lib);
+    if (!hit && !fl_host_exists(h, err)) {
+        NSData *j = [NSJSONSerialization dataWithJSONObject:@{ @"source": s, @"macros": macros } options:0 error:NULL];
+        int we = fl_host_write(h, [root stringByAppendingFormat:@"/req/%@.json", key], j);
+        if (we) FLLOG("newLibraryWithSource: cannot write the request in %s/req (errno %d)", root.UTF8String, we);
+        const char *w = getenv("FROSTLINE_INDIUM_MSL_WAIT_MS"); double wait = w ? atof(w) : 20000;
+        while (!we && fl_now_ms() - t0 < wait && !fl_host_exists(h, lib) && !fl_host_exists(h, err)) usleep(2000);
+    }
+    NSData *d = fl_host_read(h, lib);
+    if (!d) {
+        NSData *ed = fl_host_read(h, err);
+        NSString *why = ed ? [[NSString alloc] initWithData:ed encoding:NSUTF8StringEncoding] : @"timed out";
+        FLLOG("newLibraryWithSource: %s (call %ld, %lu bytes, %lu macros) failed after %.0f ms: %.300s", key.UTF8String, k,
+              (unsigned long)s.length, (unsigned long)macros.count, fl_now_ms() - t0, why.UTF8String);
+        if (e) *e = fl_err(MTLLibraryErrorCompileFailure, why); return nil;
+    }
+    id<MTLLibrary> l = [self fl_library:d.bytes length:d.length error:e];
+    FLLOG("newLibraryWithSource: %.16s %s in %.0f ms (call %ld, %lu bytes, %lu macros) -> %s", key.UTF8String, hit ? "cache hit" : "compiled",
+          fl_now_ms() - t0, k, (unsigned long)s.length, (unsigned long)macros.count, l ? "library" : "nil");
+    return l;
 }
 - (void)newLibraryWithSource:(NSString *)s options:(MTLCompileOptions *)o completionHandler:(MTLNewLibraryCompletionHandler)h {
     NSError *e = nil; id<MTLLibrary> l = [self newLibraryWithSource:s options:o error:&e]; h(l, e);
@@ -1202,8 +1309,6 @@ static void fl_patch_flutter(void) {
 // (/usr/lib/frostline-vulkan); run.py --indium-metal passes their host path as FROSTLINE_INDIUM_VULKAN_DIR. The host loader
 // is pointed at that manifest (VK_DRIVER_FILES, in the host environment through _elfcalls) and that loader is loaded first,
 // so Indium's dlopen("libvulkan.so.1") resolves to it by soname. Unset: the host's own libvulkan.so.1 and ICDs, as in v41.
-struct fl_elf_head { void* (*dlopen)(const char*); int (*dlclose)(void*); void* (*dlsym)(void*, const char*); char* (*dlerror)(void); };
-extern "C" fl_elf_head *fl_elfcalls_head __asm__("_fl_elfcalls");
 static bool fl_vulkan_bind(void) {
     const char *dir = getenv("FROSTLINE_INDIUM_VULKAN_DIR");
     if (!dir || !*dir) return true;

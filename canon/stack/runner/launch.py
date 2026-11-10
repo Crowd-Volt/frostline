@@ -40,6 +40,7 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'nodeviceids',   # lab 2 C61
                       'iosurfemu',   # lab 2 C66 (experiment, opt-in)
                       'iosurfremote',   # lab 2 C75 (default since C77; kept so old variants still parse)
+                      'audio', 'audiowav', 'noaudio',   # lab 2 C78/C79: audiohald server in DisplayHost (default; `audio` kept as a no-op) / + a WAV per IO session / off
                       'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
                       'device', 'nodevice',   # lab 2 C55
@@ -373,6 +374,26 @@ def main():
     # (runtime additions /usr/lib/libFrostlineIndiumMetal.dylib + /usr/lib/frostline-vulkan): a working MTLDevice for the
     # app's own images (Flutter/Impeller). run.py refuses it, with the reason, when the kit does not provision it.
     flags += ['--indium-metal'] if 'indiummetal' in tokens else []
+    # lab 3 v46 L3-0268 (opt-in, with indiummetal; installed kits): MSL source compilation for -[MTLDevice
+    # newLibraryWithSource:]. The launch worker runs `flmslc.py serve` on $FROSTLINE_STATE/tmp/flmsl-<receipt> for the
+    # session (the app can only write under the state's tmp/) and the app child gets that directory. Without the host
+    # tools (clang-19, llvm-19, llvm-19-dev) the layer refuses the call as before and the launch says why.
+    global FLMSL
+    flmsl = None
+    if 'indiummetal' in tokens and INSTALLED:
+        msl = FL_HOME / 'frostline/runtime/indium-metal/msl'
+        try:
+            sys.path.insert(0, str(msl))
+            import flmsl_service as FS
+            chk = FS.check(msl)
+            if chk.get('usable'):
+                flmsl = {'msl_dir': str(msl), 'state': str(FL_STATE), 'cache': str(FS.cache_dir(FL_STATE, msl)), 'receipt': chk['receipt']}
+                flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_MSL_CACHE=%s' % flmsl['cache']]   # canon4.21: run.py takes FROSTLINE_CHILD_ENV_<NAME> and sets <NAME> in the app child
+            else:
+                print('frostline: indiummetal: MSL source compilation off (%s)' % (chk.get('hint') or chk.get('detail')), file=sys.stderr)
+        except Exception as e:   # never fails the launch: the layer then refuses newLibraryWithSource: as in v43
+            print('frostline: indiummetal: MSL source compilation off (%r)' % e, file=sys.stderr)
+    FLMSL = flmsl   # canon4.21: installed_launch() reads it (L3-0268 referenced main()'s local there: NameError on every installed launch)
     flags += ([] if 'notls' in tokens else ['--tls-fast-guard'] + (['--no-daemon-tls-guard'] if 'nodaemontls' in tokens else [])) + \
              ([] if 'noedge' in tokens or 'idonly' in tokens else ['--uis-display-edge']) + \
              ([] if 'sbdemo' in tokens or 'nostatusbar' in tokens else ['--status-bar-host'])
@@ -492,6 +513,10 @@ def main():
     flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015
     flags += ['--device-identifiers', str(device_identifiers_dir(pcfg))] if 'nodeviceids' not in tokens else []   # lab 2 C61, C63: per device
     flags += ['--iosurface-emulated'] if 'iosurfemu' in tokens else []   # lab 2 C66 (experiment, opt-in)
+    # lab 2 C79: com.apple.audio.audiohald in DisplayHost by default (audio output: AudioQueue, AVAudioPlayer, AVPlayer, AVAudioEngine;
+    # microphone input = silence). `noaudio` restores the route without an audio server (no default device: AQMEIO -66680).
+    flags += ['--audio-server'] if 'noaudio' not in tokens or 'audiowav' in tokens else []
+    flags += ['--audio-sink', 'wav'] if 'audiowav' in tokens else []
     # lab 2 C75/C77: DisplayHost serves com.apple.IOSurface.Remote by default (AVPlayer frames, IOSurface-backed pixel buffers,
     # VideoToolbox encode); `noiosurfremote` restores the old route. C66's in-process client (`iosurfemu`) replaces it when asked.
     flags += ['--iosurface-remote'] if 'noiosurfremote' not in tokens and 'iosurfemu' not in tokens else []
@@ -826,6 +851,9 @@ def prepare_installed(recipe):
     return recipe
 
 
+FLMSL = None   # canon4.21: main()'s MSL compile service plan for installed_launch (lab 3 v46 L3-0268)
+
+
 def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sha, xct, additions_dir, additions_sha):
     m = recipe['_machine']
     assert args.app_directory, 'installed mode launches a generic app (frostline up --app); DemoApp + Metro are lab-only'
@@ -868,6 +896,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
            'FROSTLINE_VIEW_UMOUNT': json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), 'umount'])}
     plan = {'kind': 'frostline-installed-launch', 'argv': argv, 'env': env, 'timeout': max(1500, args.app_seconds + 120),
             'output_root': str(FL_STATE), 'core': {'path': str(core_path), 'sha256': core_sha}}
+    if FLMSL:
+        plan['flmsl'] = FLMSL   # lab 3 v46 L3-0268: the worker starts and stops the MSL compile service
     (ctl / 'launch.json').write_text(json.dumps(plan, indent=2) + '\n')
     (ctl / 'worker.py').write_text(INSTALLED_WORKER)
     unit = 'ios-linux-app-h85-I-' + name[len('app-h85-I-'):]
@@ -894,17 +924,29 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
 
 
 INSTALLED_WORKER = r'''"""frostline installed launch worker (canon4.10 H13): runs the kit runner with the recorded argv, then records completion."""
-import json, os, signal, subprocess
+import json, os, signal, subprocess, sys
 from pathlib import Path
 RUN = Path.cwd()
 plan = json.loads((RUN / 'launch.json').read_text())
-with (RUN / 'app.stdout').open('xb') as out, (RUN / 'app.stderr').open('xb') as err:
-    child = subprocess.Popen(plan['argv'], stdout=out, stderr=err, env=plan['env'], start_new_session=True)
+svc = FS = None
+if plan.get('flmsl'):   # lab 3 v46 L3-0268: the MSL compile service lives exactly as long as the runner
     try:
-        code = child.wait(timeout=plan['timeout'])
-    except subprocess.TimeoutExpired:
-        os.killpg(child.pid, signal.SIGKILL)
-        code = child.wait(timeout=10)
+        sys.path.insert(0, plan['flmsl']['msl_dir'])
+        import flmsl_service as FS
+        svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], log=str(RUN / 'flmsl.log'))
+    except Exception as e:
+        (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
+try:
+    with (RUN / 'app.stdout').open('xb') as out, (RUN / 'app.stderr').open('xb') as err:
+        child = subprocess.Popen(plan['argv'], stdout=out, stderr=err, env=plan['env'], start_new_session=True)
+        try:
+            code = child.wait(timeout=plan['timeout'])
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            code = child.wait(timeout=10)
+finally:
+    if FS is not None:
+        FS.stop(svc)
 root = plan['output_root'] + '/demoapp-launch/r/'
 paths = [x for x in (RUN / 'app.stdout').read_text().splitlines() if x.startswith(root)]
 done = {'kind': plan['kind'], 'actual_native_exit': code, 'app_run': paths[0] if len(paths) == 1 else None}

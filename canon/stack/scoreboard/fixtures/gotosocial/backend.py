@@ -20,7 +20,7 @@ up:   a fresh WORK (mode 0700):
 down: stops the server by its recorded PID and deletes WORK (database, media, keys, secrets).
 
 Prints one JSON line. Credentials are never printed."""
-import argparse, hashlib, json, os, secrets, shutil, signal, socket, sqlite3, ssl, subprocess, sys, time, urllib.request
+import argparse, hashlib, json, os, re, secrets, shutil, signal, socket, sqlite3, ssl, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 HOME = Path.home()
@@ -206,23 +206,94 @@ def has_status(a):
     try:
         cols = [r[1] for r in con.execute('PRAGMA table_info(statuses)')]
         col = 'text' if 'text' in cols else 'content'
-        n = con.execute('SELECT COUNT(*) FROM statuses WHERE local = 1 AND %s LIKE ?' % col, ('%' + a.text + '%',)).fetchone()[0]
+        local = 'local = 1 AND ' if 'local' in cols else ''   # lab 4 L4-0137: GoToSocial 0.22 has no statuses.local
+        n = con.execute('SELECT COUNT(*) FROM statuses WHERE %s%s LIKE ?' % (local, col), ('%' + a.text + '%',)).fetchone()[0]
     finally:
         con.close()
     return out(ok=n > 0, matches=n)
 
 
+def oauth_mark(a):
+    """lab 4 L4-0137: remember where WORK/server.log ends now, under NAME, so `has-oauth --want signin --since NAME` counts only
+    later requests (apps share one fixture in a scoreboard run)."""
+    log = Path(a.work) / 'server.log'
+    if not log.exists():
+        return out(ok=False, error='fixture not up')
+    (Path(a.work) / ('oauth-mark-%s' % re.sub(r'[^A-Za-z0-9_-]', '', a.text or 'default'))).write_text(str(log.stat().st_size))
+    return out(ok=True, mark=a.text)
+
+
+DIAG = {}
+
+
+def app_tokens(work, name):
+    """tokens issued to OAuth applications whose name contains NAME (GoToSocial's database, read-only); None if unreadable"""
+    db = Path(work) / 'sqlite.db'
+    if not db.exists():
+        return None
+    con = sqlite3.connect('file:%s?mode=ro' % db, uri=True, timeout=10)
+    try:
+        tc = {r[1] for r in con.execute('PRAGMA table_info(tokens)')}
+        ac = {r[1] for r in con.execute('PRAGMA table_info(applications)')}
+        if not {'client_id', 'access'} <= tc or not {'client_id', 'name'} <= ac:
+            return None
+        key = ' OR '.join('p.%s = t.client_id' % c for c in ('client_id', 'id') if c in ac)
+        n = con.execute("SELECT COUNT(*) FROM tokens t JOIN applications p ON (%s) "
+                        "WHERE t.access != '' AND p.name LIKE ?" % key, ('%' + name + '%',)).fetchone()[0]
+        DIAG.update(app_names=sorted({r[0] for r in con.execute('SELECT name FROM applications')}),
+                    tokens_total=con.execute('SELECT COUNT(*) FROM tokens').fetchone()[0],
+                    tokens_with_access=con.execute("SELECT COUNT(*) FROM tokens WHERE access != ''").fetchone()[0],
+                    app_cols=sorted(ac))
+        return n
+    finally:
+        con.close()
+
+
+def has_oauth(a):
+    """lab 4 L4-0137: the server's side of an OAuth sign-in through the app's web sheet. Polls up to --wait seconds.
+    `--want signin [--since MARK]`: the sign-in form was posted and accepted (302), read from WORK/server.log request lines
+    (method, status, path only) after the mark. `--want token --app NAME`: GoToSocial issued an access token to the OAuth
+    application named like NAME (its database), so the app, not another one in the same run, finished the flow. Without --app,
+    any verify_credentials 200 after the mark counts."""
+    pats = {'signin': re.compile(r'method=POST statusCode=302 uri=/auth/sign_in'),
+            'token': re.compile(r'statusCode=200 uri=/api/v1/accounts/verify_credentials')}
+    work = Path(a.work)
+    try:
+        off = int((work / ('oauth-mark-%s' % re.sub(r'[^A-Za-z0-9_-]', '', a.since))).read_text()) if a.since else 0
+    except (OSError, ValueError):
+        off = 0
+    end = time.time() + a.wait
+    while True:
+        try:
+            with open(work / 'server.log', 'rb') as f:
+                f.seek(off)
+                text = f.read().decode(errors='replace')
+        except OSError:
+            return out(ok=False, error='fixture not up')
+        n = {k: len(p.findall(text)) for k, p in pats.items()}
+        tokens = app_tokens(work, a.app) if a.app else None
+        ok = (tokens or 0) > 0 if (a.want == 'token' and a.app) else n[a.want] > 0
+        if ok or time.time() >= end:
+            return out(ok=ok, want=a.want, signin_302=n['signin'], verify_credentials_200=n['token'],
+                       **({'app_tokens': tokens, 'db': DIAG} if a.app else {}))
+        time.sleep(1)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['up', 'down', 'status', 'has-status'])
+    ap.add_argument('cmd', choices=['up', 'down', 'status', 'has-status', 'has-oauth', 'oauth-mark'])
     ap.add_argument('text', nargs='?')
     ap.add_argument('--work', default=str(D_WORK))
     ap.add_argument('--gts', default=str(D_GTS))
     ap.add_argument('--pin')
+    ap.add_argument('--want', choices=['signin', 'token'], default='token')
+    ap.add_argument('--wait', type=float, default=0)
+    ap.add_argument('--since', help='has-oauth: count log lines after this oauth-mark')
+    ap.add_argument('--app', help='has-oauth --want token: the OAuth application name (database check)')
     a = ap.parse_args()
     if a.cmd == 'has-status' and not a.text:
         return out(ok=False, error='has-status needs TEXT')
-    return {'up': up, 'down': down, 'status': status, 'has-status': has_status}[a.cmd](a)
+    return {'up': up, 'down': down, 'status': status, 'has-status': has_status, 'has-oauth': has_oauth, 'oauth-mark': oauth_mark}[a.cmd](a)
 
 
 if __name__ == '__main__':
