@@ -213,6 +213,46 @@ PROPOSED: `frostline relaunch --app PATH` that works on every route (or a `repla
 | 8 | Compare the bundle's services need (`app_services_need`) and WebKit links (`app_links_webkit`) with the session's decision; if they differ, refuse with "needs down + up" | launch.py decides these once per `up` | PROPOSED |
 | 9 | Kill the old app by PID even when the executable name changes (use `client-pid.txt` and the stage-pid parent check only) | avoids the 20 s fallback kill | PROPOSED |
 
+### 4d. As built: `up --dev` and `relaunch --app` (lab 4 L4-0140, turn 41)
+
+The edit loop the build stream asked for (rung 2, `a private note`). M = MEASURED on lab 4
+(8 CPUs, canon4.21.1 `37ef28d4` + L4-0140), I = INFERRED.
+
+```
+frostline up --dev --app BUILD/MyApp.app          # once: the device host (one darlingserver, the device jobs) for any app
+# edit, build, then either
+frostline relaunch --app BUILD/MyApp.app --until first-ui --json
+# or the build stream's current shape
+frostline add BUILD/MyApp.app --name MyApp --no-warm && frostline relaunch --app STATE/apps/MyApp.app --until first-ui --json
+frostline status --json                           # "app": {display, source, dir, bundle_id, receipt_sha256, executable}, "dev": true
+```
+
+| §4c step | as built | where |
+|---|---|---|
+| 1 restage | `stage_live`: the receipt as `stage_app` (every entry, sha256 through the verdict store), staged into the device's **live slot** `APPS/<bid>-live-<device>`. An entry whose path, sha256 and mode equal the slot's current one is **hard-linked** from it; the rest is copied. The new tree is built beside the slot and swapped in by two renames; the old tree is unlinked (a process still running from it keeps its files). M: 0.018-0.036 s per edit (hello, SpaceQuest 20 MB), against `add --no-warm` 0.12-0.14 s here. | `frostline.py stage_live` |
+| 2 verify | the runner checks the receipt sha256, the receipt kind and path, and `verify_app` (every byte) before the generation starts; a mismatch ends the launch with the reason. The end-of-run check verifies each path against the receipt it last ran with (a live slot changes content). | `run.py relaunch_app_verify` |
+| 3 route | **no argv rewrite on the default route** (the build stream's ask 1: there darlingserver and every device job restart each generation, app spawn 3.2 s vs 1.6-2.1 s). `relaunch --app` **refuses** a session without the device host, with the fix in the message; `up --dev` adds variant `device` (the device host and one darlingserver for any app; M: works without `services`). | `frostline.py _relaunch_stage`, `cmd_up` |
+| 4 registration | re-registered when the **(path, Info.plist + every PlugIns/*.appex/Info.plist)** key changes, computed when the generation starts; lsd keeps one record per path, so only a path's last registration counts. M: an executable-only edit skips it; an Info.plist change (renamed executable) registers once (+0.6 s app spawn); switching back registers again. | `run.py device_reg_key` |
+| 5 stable slot | the live slot (per bundle id and device). `up --dev` stages into it too, so even the first `relaunch --app` keeps the path. | as step 1 |
+| 6 prune | at every `up` and `relaunch --app`: content-addressed `APPS/<bid>-<d12>` keep the newest 2 per bundle id plus every live session's; `lsd-store/app-*` keep the newest 2 per app path and none for a path that is gone. M: 5 `up`s of new builds per app left 2 dirs per bundle id (+ the slot). | `frostline.py prune_staged` |
+| 7 order record | key unchanged (app source path); the slot's path is stable, so its app entries stay valid; changed files are skipped by identity. | unchanged |
+| 8 decisions | refused with "run frostline down, then up" when the new build needs what the session did not start with (a File Provider extension: services; a WebKit, SafariServices or AuthenticationServices link). A need that went away is allowed. | `frostline.py _relaunch_stage` |
+| 9 kill | the runner kills the exact PID from `client-pid.txt` when its parent is this generation's stage-two image, whatever the executable is called. M: renamed `CFBundleExecutable`, old app gone at 0.08 s (no 20 s fallback). | `run.py relaunch_kill_app` |
+| ask 2 | `--until first-ui` returns at the first UI frame (a first-UI-only poll every 50 ms; `poll()` could spend 1 s on ui-ready's next frame). `frostline wait-stable` for the rest. | `ReadyWatch.poll_first` |
+| ask 3 | **`--app-only` not built.** DisplayHost's app child loop (`launcher.c`, `linux_child.c`) and the FrontBoard host would have to accept a second client process in one generation, and an installed kit cannot compile edited runtime sources (lab route compile + prebuilt store add). I: app spawn is at 1.6-1.9 s of today's 2.1-3.3 s first UI, so app-only would land near 0.5-1.4 s. | design only |
+
+**Timings (M, medians of 5, save = the build's file rename, first UI from the relaunch's own clock):**
+
+| app, edit | `relaunch --app BUILD --until first-ui` | `add --no-warm` + `relaunch --app STATE/apps/X.app --until first-ui` | `relaunch --app BUILD` (returns at ready) | `down` + `up --app BUILD` (returns) |
+|---|---|---|---|---|
+| SPMHello (SwiftUI, built on Linux), executable string | **2.62 s** (save → return 2.64) | **2.86 s** (2.88) | first UI 2.71, returns 3.99 | 7.92 s |
+| SpaceQuest (Xcode Debug), `Spacequest.debug.dylib` | **3.30 s** (3.32) | **3.56 s** (3.58) | | 7.43 s |
+| SpaceQuest, resource (`license.txt`) | **2.67 s** (2.70) | **2.93 s** (2.95) | | |
+
+- The changed screen was checked for hello: the new string was in the ui-tree after every relaunch and every `up` (20 of 20).
+- Inside a relaunch (SpaceQuest exe): request taken 0.08-0.14 s, frames archived 0.23-0.34, DisplayHost 0.73-0.85, app spawn 1.63-1.90, first UI 2.5-3.8. The executable edit costs about 0.7 s more than the resource edit at the app's own start (I: the new 9 MB debug dylib is mapped and bound fresh).
+- Build time is not included (the build stream's 0.58 s hello / 1.63 s SpaceQuest); lab 4 made the "build" by rewriting one file the way a linker does (temp file + rename).
+
 ## 5. Safe optional hints
 
 Two facts constrain every hint:

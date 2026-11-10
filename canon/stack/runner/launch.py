@@ -45,7 +45,7 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
-                      'nodevenv', 'axrt', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
+                      'nodevenv', 'axrt', 'nosysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
                       'noguards', 'notls', 'indiummetal', 'noindiummetal', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
@@ -105,6 +105,9 @@ def sub1(text, a, b, what):
     return text.replace(a, b, 1)
 
 
+# lab 2 C82: runtime LaunchDaemons hosted as demand jobs on every runtime-base-layer launch (token nosysd = off); nanoregistryd is
+# wcd's paired-device registry (wcd's boot waits on it)
+SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'com.apple.nanoregistryd')
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
                            # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
@@ -490,6 +493,14 @@ def main():
         flags += ['--simulated-location', sim_location]
     if 'assistant' in tokens:   # lab 2 C53 (a demand job whatever its plist says: assistantd is RunAtLoad on a device)
         flags += ['--launchd-demand-job', 'com.apple.assistantd']
+    # lab 2 C82: system daemons the Mac simulator always has, hosted from their own runtime plists as demand jobs (whatever the
+    # plist says: wcd is RunAtLoad), so a launch whose app never looks one of their names up starts nothing. Without them the
+    # lookup answers 124: LAContext reports neither biometrics nor passcode (Mac: passcode available, biometrics not enrolled) and
+    # WCSession activation never completes (Mac: activated, not paired) (MEASURED lab 2 t33, CompatProbe localauth.policies and
+    # watchconnectivity.session flip to the Mac's PASS). Every launch with the runtime base layer; nosysd = off.
+    if '--runtime-base-layer' in flags and not args.xct and 'nosysd' not in tokens:
+        for j in SYSTEM_DEMAND_JOBS:
+            flags += ['--launchd-demand-job', j]
     # lab 2 C53 (C54: on with the services, nospeechxpc = off; was opt-in) (speechxpc): Speech's own framework XPC service (com.apple.speech.localspeechrecognition), which SFSpeechRecognizer
     # dials; without it the lookup answers 124 and the client runs its NSXPCConnection error path (the DuckDuckGo triage crash's frame).
     # Turn 16: not a default then: hosted, DuckDuckGo's launch stalled before its first window in 2 of 8 launches (MEASURED lab 2 t16 dd16v3, ddd4).

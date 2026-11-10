@@ -654,6 +654,25 @@ def coverage(record, seeds):
 FRESH_IDENT_MIN = float(os.environ.get('FROSTLINE_READAHEAD_FRESH_MIN', 0.75))   # L4-0133: share of a record's bytes
 
 
+CACHE_BASE = 'dyld_sim_shared_cache_arm64'
+UNCACHED_CACHE_SHARE_MAX = 0.10   # L4-0140: an uncached launch may replay a record with at most this share of cache bytes
+
+
+def cache_identity(dyld_root, key):
+    """lab 4 L4-0140: the identity (path, dev, inode, size, mtime_ns) of the shared cache a launch mapped: generation KEY's main
+    file under DYLD_ROOT. None = unknown; 'none' = the launch ran without a cache (KEY 'none')."""
+    if key == 'none':
+        return 'none'
+    if not key:
+        return None
+    path = os.path.join(os.path.realpath(dyld_root), key, CACHE_BASE)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 def freshness(record, dyld_root, key):
     """lab 4 L4-0133: (see the module notes) stale = 'generation' when the record names shared-cache files of other generations
     and none of KEY's; 'files' when less than FRESH_IDENT_MIN of its bytes are in files whose identity still matches (an app or
@@ -661,8 +680,8 @@ def freshness(record, dyld_root, key):
     per-launch files it names are gone after `down`)."""
     t0 = time.monotonic()
     root = os.path.realpath(dyld_root).rstrip('/') + '/'
-    total = ok = 0
-    gens, ident = {}, {}
+    total = ok = cache_bytes = 0
+    gens, ident, caches = {}, {}, set()
     for e in _load_any(record):
         if len(e) != 7:
             continue
@@ -671,6 +690,9 @@ def freshness(record, dyld_root, key):
         if e[1].startswith(root):
             g = e[1][len(root):].split('/', 1)[0]
             gens[g] = gens.get(g, 0) + n
+            cache_bytes += n
+            if os.path.basename(e[1]) == CACHE_BASE:   # L4-0140: the cache file it was recorded against, with its identity
+                caches.add((e[1],) + tuple(e[2:6]))
         cur = ident.get(e[1], ident)   # one stat per file (a record has ~3 entries per file, one per time bucket)
         if cur is ident:
             try:
@@ -681,15 +703,40 @@ def freshness(record, dyld_root, key):
         if cur == tuple(e[2:6]):
             ok += n
     ident = round(ok / total, 3) if total else 0.0
+    # lab 4 L4-0140 (root note 2026-11-10): the generation test above needs KEY, and a launch that ran without the cache (lab 3
+    # v48: the cache refused after a core swap) has none, so a record of the OLD cache stayed "current" while that cache's files
+    # existed (MEASURED lab 3: every record, cold Wikipedia 14-15 s -> 17-18.6 s). Freshness now follows the cache the launch
+    # actually mapped: its main file's identity must be the one the record names; an uncached launch must not replay cache bytes.
+    cur = cache_identity(dyld_root, key)
+    why_cache = None
+    if cur == 'none':
+        if total and cache_bytes / total > UNCACHED_CACHE_SHARE_MAX:
+            why_cache = 'the launch ran without a shared cache; the record names %d MB of one' % (cache_bytes // 1000000)
+    elif cur is not None:
+        if not caches:
+            why_cache = 'the record names no shared cache; the launch mapped %s' % key[:12]
+        elif cur not in caches:
+            why_cache = 'the record names another shared cache file (%s) than the one the launch mapped (%s)' % (
+                ', '.join(sorted(os.path.relpath(c[0], root).split('/', 1)[0][:12] + ('' if os.path.exists(c[0]) else ' (gone)') for c in caches)), key[:12])
+    try:   # L4-0140: a provisional record (add over its budget kept the warm launch's) is stale until recorded again
+        with open(record, 'rb') as f:
+            prov = (marshal.load(f) or {}).get('provisional')
+    except (OSError, EOFError, ValueError, TypeError, AttributeError):
+        prov = None
     stale = None
     if not total:
         stale = 'missing'
-    elif key and gens and not gens.get(key):
+    elif prov:
+        stale = 'provisional'
+    elif key and key != 'none' and gens and not gens.get(key):
         stale = 'generation'
+    elif why_cache:
+        stale = 'cache'
     elif ident < FRESH_IDENT_MIN:
         stale = 'files'
     return {'stale': stale, 'bytes': total, 'ident_ok': ident, 'generations': {g[:12]: n for g, n in gens.items()},
-            'key': (key or '')[:12], 'ms': round((time.monotonic() - t0) * 1000, 1)}
+            'key': (key or '')[:12], 'cache': why_cache, 'cache_bytes': cache_bytes,
+            'ms': round((time.monotonic() - t0) * 1000, 1)}
 
 
 def _covered(a, b):
