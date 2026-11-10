@@ -73,8 +73,9 @@ def main():
         name = None
         if '--name' not in rest:
             name = src.name.split('.app')[0] if src.suffix == '.app' else None
-        argv2 = ['add', '-', '--from-name', src.name] + rest + (['--name', name] if name else []) + (['--json'] if flags['json'] else []) + \
-            (['-q'] if flags['quiet'] else []) + (['-v'] if flags['verbose'] else [])
+        sig = None if '--force' in rest else H.source_sig(src)   # lab 4 L4-0136: an unchanged build is kept without streaming it
+        argv2 = ['add', '-', '--from-name', src.name] + rest + (['--name', name] if name else []) + (['--source-sig', sig] if sig else []) + \
+            (['--json'] if flags['json'] else []) + (['-q'] if flags['quiet'] else []) + (['-v'] if flags['verbose'] else [])
         p = subprocess.Popen(sudo_argv(argv2 + ['--json'], False), stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env_for(True))
         try:
             if src.is_dir():

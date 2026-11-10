@@ -213,6 +213,9 @@ extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59
 - (mach_port_t)openSendRight;   /* lab 2 C18 */
 - (int)startOpenApplicationListener;
 - (void)acceptedOpenConnection:(id)connection;
+- (int)startViewServiceListener;   /* lab 2 C64 */
+- (void)acceptedViewServiceConnection:(id)connection;
+- (mach_port_t)viewServiceSendRight;
 - (void)close;
 @end
 
@@ -691,6 +694,8 @@ extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59
                   @"mach_name_absent": @YES, @"start": @"ManualSession",
                   @"registration_and_session_retained": @YES,
                   @"launchd_check_in_implemented": @NO}];
+    if(appOpen){ int ve=[self startViewServiceListener];   /* lab 2 C64 (viewsvc): optional, never fatal */
+        if(ve)fprintf(stderr,"frostline-viewsvc-uis listener-unavailable errno=%d\n",ve); }
     if(_inputs.frontboard_open_url){ int oe=[self startOpenApplicationListener];   /* lab 2 C18: optional, never fatal */
         if(oe)[self record:@{@"event":@"open-application-listener-unavailable",@"errno":@(oe)}]; }
     return [self startHIDListener];
@@ -787,6 +792,82 @@ extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59
     [connection activate];
     [self record:@{@"event":@"open-application-connection-activated"}];
 }
+/* lab 2 C64 (experiment, viewsvc): UIS application support for hosted view services (SafariViewService for
+ * SFSafariViewController / ASWebAuthenticationSession, ...). A view service is a UIKit application: UIApplicationMain asks
+ * com.apple.frontboard.systemappservices for com.apple.uis.applicationSupportService (its initialization context: display,
+ * device). The app's own listener admits only the app child (its frozen audit). This separate process-local domain admits a
+ * connection only when its remote process is a running view-service job (launcher.c linux_display_job_is_view_service), and
+ * gives each such process its own genuine initialization context under that process's own audit token (initialization.m, the
+ * same producer as the app's). Its scene comes from the host's FrontBoard (C59 endowment), so workspace and open are refused
+ * here (connections invalidated at once, never left unanswered). Bound: 8 view-service connections per launch. */
+static id c64Registration, c64Listener, c64Activation, c64Endpoint; static NSArray *c64Refusers; static NSMutableArray *c64Targets;
+static mach_port_t c64SendRight;
+extern int linux_display_job_is_view_service(long pid) __attribute__((weak));
+- (int)startViewServiceListener {
+    Class domains=NSClassFromString(@"BSServicesConfiguration"),listeners=NSClassFromString(@"BSServiceConnectionListener");
+    Class configurations=NSClassFromString(@"BSServiceConnectionListenerConfiguration");
+    if(!domains||!listeners||!configurations||!linux_display_job_is_view_service)return ENOSYS;
+    NSString *domain=@"org.ios-linux-lab.view-service-ui-initialization",*service=@"com.apple.uis.applicationSupportService";
+    NSArray *refused=@[@"com.apple.frontboard.workspace-service",@"com.apple.frontboard.open"];
+    NSMutableDictionary *svc=[@{service:@{}} mutableCopy]; for(NSString *r in refused)svc[r]=@{};
+    c64Registration=[domains registerDynamicDomainsFromPlist:@{domain:@{@"Start":@"ManualSession",@"Multiplexing":@"Default",@"Services":svc}}];
+    if(!c64Registration)return EPROTO;
+    id config=[configurations configurationWithDomain:domain service:service];if(!config)return EPROTO;
+    __weak ArmUISOwnedListener *weakSelf=self;
+    c64Listener=[listeners listenerWithConfiguration:config handler:^(id connection){
+        ArmUISOwnedListener *owner=weakSelf; if(owner)[owner acceptedViewServiceConnection:connection];else [connection invalidate]; }];
+    if(!c64Listener)return EPROTO;
+    [c64Listener activate];
+    NSMutableArray *refusers=[NSMutableArray array];
+    for(NSString *r in refused){
+        id rc=[configurations configurationWithDomain:domain service:r];if(!rc)return EPROTO;
+        id rl=[listeners listenerWithConfiguration:rc handler:^(id connection){
+            [connection invalidate]; fprintf(stderr,"frostline-viewsvc-uis refused service=%s\n",r.UTF8String); }];
+        if(!rl)return EPROTO;
+        [rl activate];[refusers addObject:rl];
+    }
+    c64Refusers=refusers;
+    c64Activation=[domains activateManualDomain:domain];if(!c64Activation)return EPROTO;
+    c64Endpoint=[c64Listener endpoint];
+    if(!c64Endpoint||![c64Endpoint respondsToSelector:@selector(encodeWithXPCDictionary:)])return EPROTO;
+    xpc_object_t dictionary=xpc_dictionary_create(NULL,NULL,0);if(!dictionary)return ENOMEM;
+    [c64Endpoint encodeWithXPCDictionary:dictionary];
+    xpc_object_t endpoint=xpc_dictionary_get_value(dictionary,"e");
+    if(!endpoint||xpc_get_type(endpoint)!=XPC_TYPE_ENDPOINT)return EPROTO;
+    mach_port_t port=_inputs.copy_listener_port((xpc_endpoint_t)endpoint);
+    mach_port_type_t type=0;
+    if(!MACH_PORT_VALID(port)||mach_port_type(mach_task_self(),port,&type)||!(type&MACH_PORT_TYPE_SEND))return EPROTO;
+    @synchronized(self){c64SendRight=port;c64Targets=[NSMutableArray array];}
+    fprintf(stderr,"frostline-viewsvc-uis listener-ready domain=%s send_right=%u\n",domain.UTF8String,port);
+    return 0;
+}
+- (void)acceptedViewServiceConnection:(id)connection {
+    id process=[connection respondsToSelector:@selector(remoteProcess)]?((id (*)(id,SEL))objc_msgSend)(connection,@selector(remoteProcess)):nil;
+    id tokenObject=[process respondsToSelector:@selector(auditToken)]?((id (*)(id,SEL))objc_msgSend)(process,@selector(auditToken)):nil;
+    NSMethodSignature *m=[tokenObject methodSignatureForSelector:@selector(realToken)];
+    if(!m||strcmp(m.methodReturnType,@encode(audit_token_t))){
+        fprintf(stderr,"frostline-viewsvc-uis refused: no typed audit token\n");[connection invalidate];return; }
+    audit_token_t token=((audit_token_t (*)(id,SEL))objc_msgSend)(tokenObject,@selector(realToken)); long pid=(long)token.val[5];
+    BOOL admit=NO;
+    @synchronized(self){ admit=!_closed&&c64Targets.count<8&&linux_display_job_is_view_service(pid); }
+    if(!admit){ fprintf(stderr,"frostline-viewsvc-uis refused pid=%ld (not a running view-service job, or bound)\n",pid);
+        [connection invalidate];return; }
+    NSError *error=nil; ArmUISInitializationTarget *target=nil;
+    @try {
+        target=[[ArmUISInitializationTarget alloc] initWithOwnedChildAuditToken:token
+            framebufferPixels:CGSizeMake(_inputs.framebuffer_width,_inputs.framebuffer_height)
+            scale:_inputs.framebuffer_scale freshProviderNamespace:YES
+            evidence:^(NSDictionary *r){ fprintf(stderr,"frostline-viewsvc-uis pid=%ld %s\n",pid,
+                [[r[@"event"] description] UTF8String]?:"?"); } error:&error];
+        if(target&&![target configureAcceptedConnection:connection error:&error])target=nil;
+    } @catch(NSException *e){ target=nil; fprintf(stderr,"frostline-viewsvc-uis exception %s\n",e.name.UTF8String); }
+    if(!target){ fprintf(stderr,"frostline-viewsvc-uis refused pid=%ld: %s\n",pid,error.localizedDescription.UTF8String?:"?");
+        [connection invalidate];return; }
+    @synchronized(self){[c64Targets addObject:target];}
+    [connection activate];
+    fprintf(stderr,"frostline-viewsvc-uis admitted pid=%ld\n",pid);
+}
+- (mach_port_t)viewServiceSendRight { @synchronized(self){return _closed?MACH_PORT_NULL:c64SendRight;} }
 - (mach_port_t)openSendRight { @synchronized(self){return _closed?MACH_PORT_NULL:_openSendRight;} }
 
 - (mach_port_t)sendRight { return _sendRight; }
@@ -882,6 +963,9 @@ int arm_uis_listener_start(const struct arm_uis_listener_inputs *inputs,
     }
 }
 
+mach_port_t arm_uis_listener_view_service_port(void *opaque) {   /* lab 2 C64 */
+    return opaque?[(__bridge ArmUISOwnedListener *)opaque viewServiceSendRight]:MACH_PORT_NULL;
+}
 mach_port_t arm_uis_listener_open_port(void *opaque) {   /* lab 2 C18 */
     return opaque?[(__bridge ArmUISOwnedListener *)opaque openSendRight]:MACH_PORT_NULL;
 }

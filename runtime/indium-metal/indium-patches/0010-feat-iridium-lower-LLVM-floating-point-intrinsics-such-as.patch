@@ -1,0 +1,64 @@
+From b07572ab64b72edb949c87e148cc255992e381dc Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 21:48:06 +0000
+Subject: [PATCH] feat(iridium): lower LLVM floating-point intrinsics such as
+ llvm.fmuladd
+
+The Metal compiler contracts multiply-adds into llvm.fmuladd.f32 and
+llvm.fmuladd.v2f32/v4f32 calls (Rive's vertex shaders use them), which
+were rejected as unsupported function calls. Translate llvm.fmuladd and
+llvm.fma to GLSL.std.450 Fma (fmuladd leaves fusing to the
+implementation, as Fma does) and a few other LLVM math intrinsics
+(fabs, minnum, maxnum, floor, ceil, trunc, rint, roundeven, round, sqrt,
+exp2, log2, sin, cos, pow) to their GLSL.std.450 counterparts.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/iridium/air.cpp | 31 +++++++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 2135f37..c0501a8 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1031,6 +1031,37 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 	};
+ 
+ 	auto parts = splitAirName(name);
++
++	// LLVM's own floating-point intrinsics, which the Metal compiler emits for contracted multiply-adds
++	// (llvm.fmuladd.f32, llvm.fmuladd.v2f32) and for a few math functions: llvm.<fn>.<type>
++	if (parts.size() == 3 && parts[0] == "llvm" && airTypeTokenIsFloat(parts[2])) {
++		struct LLVMMathOp {
++			std::string_view name;
++			GLSLOpcode opcode;
++			unsigned arity;
++		};
++		static const LLVMMathOp llvmMathOps[] = {
++			// llvm.fmuladd may be fused or not; GLSL.std.450 Fma leaves that choice to the implementation too
++			{ "fmuladd", GLSLOpcode::Fma, 3 }, { "fma", GLSLOpcode::Fma, 3 }, { "fabs", GLSLOpcode::FAbs, 1 },
++			{ "minnum", GLSLOpcode::FMin, 2 }, { "maxnum", GLSLOpcode::FMax, 2 }, { "floor", GLSLOpcode::Floor, 1 },
++			{ "ceil", GLSLOpcode::Ceil, 1 }, { "trunc", GLSLOpcode::Trunc, 1 }, { "rint", GLSLOpcode::RoundEven, 1 },
++			{ "roundeven", GLSLOpcode::RoundEven, 1 }, { "round", GLSLOpcode::Round, 1 }, { "sqrt", GLSLOpcode::Sqrt, 1 },
++			{ "exp2", GLSLOpcode::Exp2, 1 }, { "log2", GLSLOpcode::Log2, 1 }, { "sin", GLSLOpcode::Sin, 1 },
++			{ "cos", GLSLOpcode::Cos, 1 }, { "pow", GLSLOpcode::Pow, 2 },
++		};
++		for (auto& op: llvmMathOps) {
++			if (op.name == parts[1]) {
++				std::vector<ResultID> arguments;
++				for (unsigned i = 0; i < op.arity; ++i) {
++					arguments.push_back(operand(i));
++				}
++				resID = builder.encodeGLSLOp(op.opcode, type, arguments);
++				return true;
++			}
++		}
++		return false;
++	}
++
+ 	if (parts.size() < 3 || parts[0] != "air") {
+ 		return false;
+ 	}
+-- 
+2.43.0
+

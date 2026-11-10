@@ -37,6 +37,17 @@ the 3.25 GB shared cache's ranges flood the disk queue while the CLI's own synch
                   readahead), FADV_RANDOM on the reader's own descriptors (exactly the recorded ranges are read).
                   Without an order record it runs the v1 `replay`.
 Advisory as before: nothing reads the record to decide anything but what to prefetch; identity-changed files are skipped.
+
+lab 4 L4-0133 (turn 35): stale records. The order key names the app, the runtime base layer record and the variant, not the
+simulator shared-cache generation the launch maps (STATE/protected/dyld/<key>/). After a cache-key change to a generation that
+is already admitted (a kit or runtime-additions change and back, MEASURED lab 4 turn 34 and 35), the record still names the
+other generation's files: they are intact, so the identity check passes, and the replay reads ~0.5-1 GB of a cache the launch
+never maps while the one it does map pages in on demand (+5 s per cold launch). Two commands:
+
+  fresh RECORD DYLD_ROOT KEY  is RECORD current for a launch that admitted generation KEY: bytes per generation it names,
+                  and the share of its bytes whose file identity (dev, inode, size, mtime) still matches. Stat only (~25-40 ms).
+  replay-order DIR KEY V1KEY [GEN_DIR]  with GEN_DIR (the generation the device's last launch admitted), ranges in any other
+                  generation under the same root are not read.
 """
 import ctypes
 import json
@@ -78,10 +89,10 @@ def descendants(pids):
     return out
 
 
-def _merge(ranges):
+def _merge(ranges, gap=MERGE_GAP):
     out = []
     for start, end in sorted(ranges):
-        if out and start <= out[-1][1] + MERGE_GAP:
+        if out and start <= out[-1][1] + gap:
             out[-1][1] = max(out[-1][1], end)
         else:
             out.append([start, end])
@@ -102,7 +113,8 @@ def launch_processes(prefix):
     return out
 
 
-def record(pids, path):
+def present(pids):
+    """{path: [(start, end), ...]} pages present in the page tables of PIDS and their descendants (pagemap bit 63)"""
     files = {}
     for pid in descendants(pids):
         try:
@@ -129,6 +141,11 @@ def record(pids, path):
                 entry += [(offset + i * PAGE, offset + (i + 1) * PAGE) for i in present]
         finally:
             os.close(pm)
+    return files
+
+
+def record(pids, path):
+    files = present(pids)
     out = []
     for name, ranges in files.items():
         try:
@@ -158,10 +175,17 @@ def replay(directory, key):
     t0 = time.monotonic()
     directory = Path(directory)
     first = _load(directory / (key + '.marshal'))
+    # canon4.20 r8: only the v1 working-set records. pathlib's glob also matches dotfiles: the background reorder pass's seed
+    # record (.gen-seed-*.marshal, 1-field entries) made this unpack fail and the whole replay die (MEASURED fresh VM r6v7:
+    # .replay-last.json held "ValueError: not enough values to unpack (expected 6, got 1)"); a malformed entry is skipped.
     others = [e for p in sorted(directory.glob('*.marshal'), key=lambda p: -p.stat().st_mtime)
-              if p.name != key + '.marshal' for e in _load(p)]
+              if p.name != key + '.marshal' and not p.name.startswith('.') for e in _load(p)]
     done, budget, issued, skipped = set(), BUDGET, 0, 0
-    for name, dev, ino, size, mtime_ns, ranges in first + others:
+    for entry in first + others:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 6:
+            skipped += 1
+            continue
+        name, dev, ino, size, mtime_ns, ranges = entry
         if time.monotonic() - t0 > DEADLINE or budget <= 0:
             break
         try:
@@ -195,6 +219,13 @@ QD = max(1, int(os.environ.get('FROSTLINE_READAHEAD_QD', 2)))   # MEASURED: 2 x 
 CHUNK = max(PAGE, int(os.environ.get('FROSTLINE_READAHEAD_CHUNK_KB', 256)) << 10)
 IOPRIO = os.environ.get('FROSTLINE_READAHEAD_IOPRIO', 'idle')
 META_THREADS = max(0, int(os.environ.get('FROSTLINE_READAHEAD_META_THREADS', 4)))
+# lab 4 L4-0136: on a warm host (the record's pages already in the page cache) the replay still opened, stat'ed and cachestat'ed
+# every recorded range (~10k) and lstat'ed every entry of the recorded directories (~1.4k), next to the launch's own first-UI
+# work (MEASURED: 0.44-0.91 s wall, 0.7-1.1 s CPU, the directory walk 0.35-0.6 s of it). A sample of WARM_SAMPLE ranges
+# spread over the record decides first: at least WARM_SKIP of its bytes resident -> nothing
+# else is done ('warm_skip'). 'off' turns the check off.
+WARM_SKIP = os.environ.get('FROSTLINE_READAHEAD_WARM_SKIP', '0.9')   # MEASURED warm samples 0.945-1.0; the rest faults on demand
+WARM_SAMPLE = 96
 META_LEAD_MS = int(os.environ.get('FROSTLINE_READAHEAD_META_LEAD_MS', 500))
 BUCKET_MS = 200
 _SKIP = ('/proc/', '/sys/', '/dev/', '/run/user/', '/memfd:')
@@ -566,6 +597,95 @@ def coverage(record, seeds):
     return {'bytes': total, 'uncovered_bytes': unc, 'uncovered_frac': round(unc / total, 3) if total else 1.0}
 
 
+FRESH_IDENT_MIN = float(os.environ.get('FROSTLINE_READAHEAD_FRESH_MIN', 0.75))   # L4-0133: share of a record's bytes
+
+
+def freshness(record, dyld_root, key):
+    """lab 4 L4-0133: (see the module notes) stale = 'generation' when the record names shared-cache files of other generations
+    and none of KEY's; 'files' when less than FRESH_IDENT_MIN of its bytes are in files whose identity still matches (an app or
+    kit update in place, a rebuilt generation under the same key); None = current. A fresh record keeps ~0.95 (lab 4 t35: the
+    per-launch files it names are gone after `down`)."""
+    t0 = time.monotonic()
+    root = os.path.realpath(dyld_root).rstrip('/') + '/'
+    total = ok = 0
+    gens, ident = {}, {}
+    for e in _load_any(record):
+        if len(e) != 7:
+            continue
+        n = sum(length for _, length in e[6])
+        total += n
+        if e[1].startswith(root):
+            g = e[1][len(root):].split('/', 1)[0]
+            gens[g] = gens.get(g, 0) + n
+        cur = ident.get(e[1], ident)   # one stat per file (a record has ~3 entries per file, one per time bucket)
+        if cur is ident:
+            try:
+                s = os.stat(e[1])
+                cur = ident[e[1]] = (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
+            except OSError:
+                cur = ident[e[1]] = None
+        if cur == tuple(e[2:6]):
+            ok += n
+    ident = round(ok / total, 3) if total else 0.0
+    stale = None
+    if not total:
+        stale = 'missing'
+    elif key and gens and not gens.get(key):
+        stale = 'generation'
+    elif ident < FRESH_IDENT_MIN:
+        stale = 'files'
+    return {'stale': stale, 'bytes': total, 'ident_ok': ident, 'generations': {g[:12]: n for g, n in gens.items()},
+            'key': (key or '')[:12], 'ms': round((time.monotonic() - t0) * 1000, 1)}
+
+
+def _covered(a, b):
+    """bytes of merged ranges A (start, end) inside merged ranges B (start, end); both sorted"""
+    n = j = 0
+    for lo, hi in a:
+        while j < len(b) and b[j][1] <= lo:
+            j += 1
+        k = j
+        while k < len(b) and b[k][0] < hi:
+            n += min(hi, b[k][1]) - max(lo, b[k][0])
+            k += 1
+    return n
+
+
+def compare(record, prefix):
+    """lab 4 L4-0134: does a launch map the set an order record names? PREFIX is the live launch's prefix: the pages its
+    processes have present now (record()'s pagemap walk) against the record's ranges, per file, both without per-launch
+    files (the launch's own PREFIX tree, record files that are gone).
+      miss: launch bytes the record does not name (a replay of it leaves them to on-demand faults),
+      unmapped: record bytes in files the launch does not map at all (a replay of it reads them for nothing).
+    Fractions of the launch's and the record's bytes. A launch of the record's own configuration measures the noise floor
+    (lab 4 turn 36: the thresholds in frostline.py come from it)."""
+    t0 = time.monotonic()
+    root = os.path.realpath(prefix).rstrip('/') + '/'
+    have = {}
+    for name, ranges in present(launch_processes(prefix)).items():
+        if not name.startswith(root):
+            have[name] = _merge(ranges, 0)   # exact pages (the record's ranges keep their replay gaps)
+    rec = {}
+    for e in _load_any(record):
+        if len(e) == 7 and os.path.exists(e[1]):
+            rec.setdefault(e[1], []).extend((s, s + n) for s, n in e[6])
+    rec = {k: _merge(v, 0) for k, v in rec.items()}
+    lb = miss = 0
+    for name, rr in have.items():
+        n = sum(b - a for a, b in rr)
+        lb += n
+        miss += n - _covered(rr, rec.get(name, ()))
+    rb = unm = 0
+    for name, rr in rec.items():
+        n = sum(b - a for a, b in rr)
+        rb += n
+        if name not in have:
+            unm += n
+    return {'launch_bytes': lb, 'miss_bytes': miss, 'miss_frac': round(miss / lb, 3) if lb else 0.0,
+            'record_bytes': rb, 'unmapped_bytes': unm, 'unmapped_frac': round(unm / rb, 3) if rb else 0.0,
+            'files': len(have), 'ms': round((time.monotonic() - t0) * 1000, 1)}
+
+
 def evict(seeds):
     n = b = 0
     for path in _seed_files(seeds):
@@ -601,21 +721,35 @@ def _io_idle():
 
 class _CacheStat:
     """cachestat(2) (Linux 6.5+, syscall 451 on every architecture): whether a range is already in the page cache, without
-    reading it. On a warm machine the replay then copies nothing; ENOSYS falls back to reading."""
+    reading it. On a warm machine the replay then copies nothing; ENOSYS falls back to reading.
+    lab 4 L4-0136: EPERM is per file (the kernel answers cachestat, like mincore, only for files the caller may write;
+    MEASURED lab 4 kernel 7.0.0-azure: EPERM on a read-only file). Before, the first EPERM turned cachestat off for every file,
+    so each warm launch copied its whole record (1.2-1.4 GB) out of the page cache. Now only that file is read as before.
+    mincore is no substitute: for such files it reports every page resident."""
     def __init__(self):
         self.ok = True
+        self.denied = set()
         self.rng = (ctypes.c_uint64 * 2)()
         self.out = (ctypes.c_uint64 * 5)()
 
     def resident(self, fd, start, n):
-        if not self.ok:
+        if not self.ok or fd in self.denied:
             return False
         self.rng[0], self.rng[1] = start, n
         if _libc.syscall(451, fd, ctypes.byref(self.rng), ctypes.byref(self.out), 0) != 0:
-            if ctypes.get_errno() in (38, 22, 1):   # ENOSYS, EINVAL, EPERM: unsupported here
+            e = ctypes.get_errno()
+            if e == 1:   # EPERM: this file only
+                self.denied.add(fd)
+            elif e in (38, 22):   # ENOSYS, EINVAL: unsupported here
                 self.ok = False
             return False
         return self.out[0] >= (n + PAGE - 1) // PAGE
+
+    def forget(self, fd):
+        self.denied.discard(fd)
+
+    def close(self):
+        self.denied.clear()
 
 
 def _name_thread(name):
@@ -625,8 +759,60 @@ def _name_thread(name):
         pass
 
 
-def replay_order(directory, key, v1key):
+def _warm_sample(jobs):
+    """lab 4 L4-0136: the resident share of WARM_SAMPLE ranges spread evenly over the record's jobs, by bytes. Each range is
+    probed at its first and last page with preadv2(RWF_NOWAIT), which reads only what is already in the page cache (EAGAIN
+    otherwise) and, unlike cachestat and mincore, answers for files the caller cannot write. Files whose identity changed or that
+    are gone are left out, as the replay skips them. None when the check is off or RWF_NOWAIT is missing."""
+    try:
+        limit = float(WARM_SKIP)
+    except ValueError:
+        return None
+    flag = getattr(os, 'RWF_NOWAIT', None)
+    if not jobs or flag is None:
+        return None
+    tot, res, fds, buf = 0, 0, {}, bytearray(PAGE)
+    step = max(1, len(jobs) // WARM_SAMPLE)
+    sample = jobs[::step][:WARM_SAMPLE]
+    try:
+        for path, ident, start, n, _ in sample:
+            if path not in fds:
+                try:
+                    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
+                    st = os.fstat(fd)
+                    if (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != ident:
+                        os.close(fd)
+                        fd = None
+                except OSError:
+                    fd = None
+                fds[path] = fd
+            fd = fds[path]
+            if fd is None:
+                continue
+            tot += n
+            hit = True
+            for off in sorted({start // PAGE * PAGE, (start + n - 1) // PAGE * PAGE}):
+                try:
+                    if os.preadv(fd, [buf], off, flag) <= 0:
+                        hit = False
+                except BlockingIOError:
+                    hit = False
+                except OSError:
+                    return None   # RWF_NOWAIT not supported for this file system: no decision
+                if not hit:
+                    break
+            if hit:
+                res += n
+    finally:
+        for fd in fds.values():
+            if fd is not None:
+                os.close(fd)
+    return {'resident_frac': round(res / tot, 3) if tot else 0.0, 'ranges': len(sample), 'limit': limit, 'sampled_bytes': tot}
+
+
+def replay_order(directory, key, v1key, gen_dir=None):
     t0 = time.monotonic()
+    other_gen = 0
     idle = _io_idle()
     order = _load_any(Path(directory) / (key + '.order.marshal'))
     if not order:
@@ -634,13 +820,22 @@ def replay_order(directory, key, v1key):
     # time buckets keep first-touch order; inside a bucket, file and offset order (fewer seeks)
     order = sorted(order, key=lambda e: (e[0] // BUCKET_MS, e[1], e[6][0][0] if e[6] else 0))
     jobs = []
+    gen_root = os.path.dirname(gen_dir.rstrip('/')) + '/' if gen_dir else None
+    gen_dir = gen_dir.rstrip('/') + '/' if gen_dir else None
     for tt, path, dev, inode, size, mtime_ns, ranges in order:
+        if gen_root and path.startswith(gen_root) and not path.startswith(gen_dir):   # L4-0133: another generation's cache
+            other_gen += sum(length for _, length in ranges)
+            continue
         for start, length in ranges:
             while length > 0:
                 n = min(length, CHUNK)
                 jobs.append((path, (dev, inode, size, mtime_ns), start, n, tt))
                 start += n
                 length -= n
+    warm = _warm_sample(jobs)
+    if warm and warm['sampled_bytes'] and warm['resident_frac'] >= warm['limit']:
+        return {'mode': 'order', 'warm_skip': True, 'jobs': len(jobs), 'sample': warm, 'other_generation_bytes': other_gen,
+                'seconds': round(time.monotonic() - t0, 3)}
     lock = threading.Lock()
     state = {'next': 0, 'bytes': 0, 'skipped': set(), 'fds': {}, 'budget': BUDGET, 'uncached': 0, 'resident': 0}
     import resource
@@ -680,9 +875,15 @@ def replay_order(directory, key, v1key):
             return fd, False
 
     def worker():
+        cs = _CacheStat()
+        try:
+            _worker(cs)
+        finally:
+            cs.close()
+
+    def _worker(cs):
         _name_thread('fl-readahead')
         buf = bytearray(CHUNK)
-        cs = _CacheStat()
         while True:
             with lock:
                 i = state['next']
@@ -703,6 +904,7 @@ def replay_order(directory, key, v1key):
             except OSError:
                 got = 0
             if not cached:
+                cs.forget(fd)
                 os.close(fd)
             with lock:
                 state['bytes'] += got
@@ -763,7 +965,7 @@ def replay_order(directory, key, v1key):
     for fd in state['fds'].values():
         os.close(fd)
     return {'mode': 'order', 'read_bytes': state['bytes'], 'jobs': len(jobs), 'skipped_files': len(state['skipped']),
-            'qd': QD, 'chunk': CHUNK, 'io_idle': idle, 'uncached_opens': state['uncached'], 'already_resident_bytes': state['resident'], 'meta_dirs': len(dirs), 'meta_entries': meta['entries'], 'seconds': round(time.monotonic() - t0, 3)}
+            'qd': QD, 'chunk': CHUNK, 'io_idle': idle, 'uncached_opens': state['uncached'], 'already_resident_bytes': state['resident'], 'warm_sample': warm, 'meta_dirs': len(dirs), 'meta_entries': meta['entries'], 'other_generation_bytes': other_gen, 'seconds': round(time.monotonic() - t0, 3)}
 
 
 def main():
@@ -776,12 +978,16 @@ def main():
         print(json.dumps(replay(sys.argv[2], sys.argv[3])), flush=True)
     elif cmd == 'replay-order':   # L4-0081
         os.nice(int(os.environ.get('FROSTLINE_READAHEAD_NICE', 10)))
-        print(json.dumps(replay_order(sys.argv[2], sys.argv[3], sys.argv[4])), flush=True)
+        print(json.dumps(replay_order(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5] if len(sys.argv) > 5 else None)), flush=True)
     elif cmd == 'trace':   # L4-0081
         os.nice(19)
         print(json.dumps(trace(sys.argv[2], sys.argv[3], sys.argv[4:])), flush=True)
     elif cmd == 'coverage':   # L4-0117
         print(json.dumps(coverage(sys.argv[2], sys.argv[3:])), flush=True)
+    elif cmd == 'fresh':   # L4-0133
+        print(json.dumps(freshness(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)), flush=True)
+    elif cmd == 'compare':   # L4-0134
+        print(json.dumps(compare(sys.argv[2], sys.argv[3])), flush=True)
     elif cmd == 'evict':   # L4-0081
         print(json.dumps(evict(sys.argv[2:])), flush=True)
     else:

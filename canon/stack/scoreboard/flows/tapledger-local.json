@@ -103,8 +103,9 @@
    },
    {
     "tap_label": "Add transaction",
-    "until": "You spent",
-    "until_wait": 15
+    "until": "−₹4.27",
+    "until_wait": 15,
+    "note": "lab 4 L4-0135: until the new row. \"You spent\" is also in the tree behind the entry sheet, so a tap that added nothing was never re-sent (turn 36 run 1: the sheet stayed, step 19 failed)"
    },
    {
     "expect": "−₹4.27",

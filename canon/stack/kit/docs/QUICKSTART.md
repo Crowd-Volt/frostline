@@ -94,6 +94,13 @@ error names what went wrong and the command to run next.
 - System services (LaunchServices, pasteboard, location, notifications) are off by default: they add seconds to a
   launch and most apps don't need them. An app that ships a File Provider extension gets them automatically, because
   it cannot start without them. Any other app: `frostline up MyApp --variant services`. `noservices` turns them off.
+  Frostline also learns: an app that quits without the services gets them on its next launch, and keeps them only if
+  it then stays up. For an app that needs them, `frostline add` prepares the LaunchServices store in the background
+  (a few minutes, once per machine); an `up` while that runs waits for it rather than doing the work twice.
+- Metal (experimental, off by default): `frostline up MyApp --variant indiummetal` gives the app a software Metal
+  device (lab 3's Indium layer over Mesa lavapipe), for apps that need Metal to draw, such as Flutter apps. It needs
+  the host's Vulkan driver libraries: `sudo apt install mesa-vulkan-drivers libllvm19`. `frostline selftest` says
+  whether it can run.
 - XCTest: copy Xcode 26.6 from your Mac (`Xcode.app` itself, or just its `iPhoneSimulator.platform`), run
   `frostline setup --derive --xctest-platform DIR`, then `frostline test path/to/test-products --junit out.xml`.
   Both run as the `frostline` user, so put DIR and the test products where it can read them, for example `/var/tmp`

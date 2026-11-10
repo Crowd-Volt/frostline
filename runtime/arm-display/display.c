@@ -105,6 +105,7 @@ static pthread_mutex_t device_lock=PTHREAD_MUTEX_INITIALIZER;
  * policy domain: own service right, own admission, own retirement. */
 static struct cv_iohid_transport *iohid_transport;
 static int iohid_transport_enabled;
+static mach_port_t vs_hid_port_for(const audit_token_t *audit);   /* lab 2 C69 */
 static _Atomic unsigned iohid_record_count;
 #endif
 /* The IOHID commit holds this owner gate after private serialization.
@@ -324,6 +325,7 @@ static void uis_record_json(void *unused,const char *bytes,size_t length) {
  * was never started again, so LaunchServices stayed down for the whole launch. Opt-in per job (the launcher arms only
  * the tags it is told to relaunch); every other reserved name is unchanged. */
 #include <mach/notify.h>
+#include <limits.h>
 static mach_port_t job_notify_port;
 static pthread_once_t job_notify_once=PTHREAD_ONCE_INIT;
 void (*linux_display_job_demand_hook)(long old_owner);
@@ -392,6 +394,61 @@ int linux_display_job_reclaim(long pid,int wait_ms,int demand) {
  }
  fprintf(stderr,"linux-display job-reclaim owner=%ld returned=%d fresh=%d demand=%d\n",pid,back,fresh,demand);
  return back;
+}
+/* lab 2 C74: launchd's answer when a job cannot serve its names. Without it, a job that died before checking in left its
+ * names reserved here forever: lookups still returned the provider-held send right, messages queued on a receive right nobody
+ * would take, and synchronous callers (ShareSheet's NSXPC call to com.apple.sharing.sharesheet, lab 2 t26) blocked for the rest
+ * of the launch. For every name of job <pid> (owner pid, or -pid once demand-launched): the receive right the provider still
+ * holds is destroyed, so the messages queued on it are destroyed and their reply rights die (the callers' XPC connections get
+ * their error at once); a right the job had taken died with it. Each name gets a fresh right and answers 124 (no such service)
+ * until cooldown_s seconds from now (cooldown_s < 0: for the rest of the launch); after that the next lookup demand-starts the
+ * job again (owner -pid, the L2-LS-0018 demand path). Returns how many names were failed. */
+int linux_display_job_fail(long pid,int cooldown_s) {
+ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+ long until=cooldown_s<0?LONG_MAX:(long)ts.tv_sec+(cooldown_s>0?cooldown_s:1);
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),failed=0; unsigned queued=0;
+ for(int i=0;i<n;i++) if(pid>0&&(bootstrap_reserved[i].owner==pid||bootstrap_reserved[i].owner==-pid)) {
+  struct bootstrap_reserved_entry *e=&bootstrap_reserved[i];
+  __atomic_store_n(&e->failed_until,until,__ATOMIC_RELEASE);   /* first, so no lookup hands out the right being destroyed */
+  uint32_t port=0;
+  if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port)||mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND)) {
+   fprintf(stderr,"linux-display job-fail-refused name=%s\n",e->name); continue; }
+  uint32_t old_recv=e->recv_port,old_send=e->send_port; int held=!e->moved;
+  e->recv_port=port; e->send_port=port; e->moved=0; e->owner=-pid;
+  if(held) {
+   mach_port_status_t st; mach_msg_type_number_t cnt=MACH_PORT_RECEIVE_STATUS_COUNT;
+   if(!mach_port_get_attributes(mach_task_self(),old_recv,MACH_PORT_RECEIVE_STATUS,(mach_port_info_t)&st,&cnt))queued+=st.mps_msgcount;
+   mach_port_mod_refs(mach_task_self(),old_recv,MACH_PORT_RIGHT_RECEIVE,-1);
+  }
+  if(old_send)mach_port_deallocate(mach_task_self(),old_send);   /* now a dead name (same name as the old receive right) */
+  failed++;
+ }
+ fprintf(stderr,"linux-display job-fail owner=%ld names=%d queued_destroyed=%u cooldown_s=%d\n",pid,failed,queued,cooldown_s);
+ return failed;
+}
+/* lab 2 C74: callers waiting on a name the job never serves. After job <pid> died (before linux_display_job_reclaim marks its
+ * names), a name the provider still holds with messages queued, that this job never checked in, counts one orphan death; at
+ * ORPHAN_DEATHS_MAX the queued messages are destroyed (their reply rights die, so each waiting caller gets its error now)
+ * and the name keeps serving a fresh right, so the next lookup still reaches the relaunched job. MEASURED lab 2 t27 n1:
+ * sharingd aborted ~6 s into each start without checking in com.apple.sharing.sharesheet; with the crash-loop bound alone
+ * the app's synchronous ShareSheet call waited 5 starts (~30 s). Returns how many names were drained. */
+#define ORPHAN_DEATHS_MAX 2
+int linux_display_job_drain_orphans(long pid) {
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),drained=0; unsigned queued=0;
+ for(int i=0;i<n;i++) if(pid>0&&(bootstrap_reserved[i].owner==pid||bootstrap_reserved[i].owner==-pid)&&!bootstrap_reserved[i].moved) {
+  struct bootstrap_reserved_entry *e=&bootstrap_reserved[i];
+  mach_port_status_t st; mach_msg_type_number_t cnt=MACH_PORT_RECEIVE_STATUS_COUNT;
+  if(mach_port_get_attributes(mach_task_self(),e->recv_port,MACH_PORT_RECEIVE_STATUS,(mach_port_info_t)&st,&cnt)||!st.mps_msgcount){ e->orphan_deaths=0; continue; }
+  if(++e->orphan_deaths<ORPHAN_DEATHS_MAX)continue;
+  uint32_t port=0;
+  if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port)||mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND))continue;
+  uint32_t old=e->recv_port; e->recv_port=port; e->send_port=port; e->orphan_deaths=0;
+  mach_port_mod_refs(mach_task_self(),old,MACH_PORT_RIGHT_RECEIVE,-1);
+  mach_port_deallocate(mach_task_self(),old);
+  queued+=st.mps_msgcount; drained++;
+  fprintf(stderr,"linux-display job-orphan-drain name=%s owner=%ld queued_destroyed=%u\n",e->name,pid,st.mps_msgcount);
+ }
+ return drained;
 }
 /* Called by the launcher (same image) before a job is spawned. */
 void linux_display_reserve_service(const char *name) {
@@ -476,6 +533,16 @@ int linux_display_start_diagnosticd_stub(void) {
  if(!rc)pthread_detach(th);
  fprintf(stderr,"linux-display diagnosticd-stub reserved port=%u qlimit_kr=%#x thread=%d\n",e->recv_port,kq,rc);
  return rc;
+}
+/* lab 2 C67: one more send right to a reserved service name (a view service's domain, before or after its job checks in:
+ * DisplayHost keeps the send right of every reserved name). The RunningBoard stub hands it to a view service's host as the
+ * launch's managed endpoint. 0 = a right in *port the caller owns. */
+int linux_display_reserved_send_right(const char *name,uint32_t *port) {
+ struct bootstrap_reserved_entry *e=name?bootstrap_reserved_find(name):NULL;
+ if(!e||!port||!MACH_PORT_VALID(e->send_port))return -1;
+ if(mach_port_mod_refs(mach_task_self(),e->send_port,MACH_PORT_RIGHT_SEND,1)!=KERN_SUCCESS)return -2;
+ *port=e->send_port;
+ return 0;
 }
 void linux_display_reserve_owner(const char *name,long pid) {
  bootstrap_reserve_owner(name,pid);
@@ -601,6 +668,7 @@ static int uis_sender_is_hosted_job(long pid) {
  * systemappservices endpoint for the app-scene services (UIS application support); the open-application endpoint cannot serve
  * them, and UIKit then blocked in _UIApplicationConfigurationLoader (MEASURED fh1/fh2: sharingd, the app's share sheet waiting
  * on it), so it keeps the unserved-name answer (124) it had before (L2-SS-0009). */
+extern int linux_display_job_is_view_service(long pid) __attribute__((weak));   /* lab 2 C64 (launcher.c) */
 static int uis_process_maps_uikit(long pid) {
  char path[96];
  /* lab 2 C56: the process's own dyld add-image callback (/bin/LinuxUIKitMark.dylib, inserted into every hosted job) marks
@@ -1344,9 +1412,24 @@ static void *registry_main(void *unused) {
     * instance" and traps on anything else (MEASURED, 23F77 libxpc). The 45 below made every caller trap: assistantd
     * (AFProcessIsRunningAsInstance) died on each start. Frostline hosts no multi-instance jobs, so the answer is always 113. */
    if(routine==720) error=113;
+   /* lab 2 C73: early children with demand jobs. While the L4-0056 gate is closed, every hosted job's own bootstrap requests
+    * are held until this provider has initialized, so a job cannot check in yet. A lookup by this provider itself of a hosted
+    * job's name (owner != 0: running, launching or demand-armed) is answered 124, as if the job were not hosted, and starts
+    * nothing. MEASURED lab 2 t27 sn3/sn4: DisplayHost's own start looked up com.apple.containermanagerd.system (C54/C72's
+    * LaunchServices half), demand-started it and waited for a reply the gate kept the job from giving: no first UI in 240 s.
+    * That deadlock is why canon4.12 r12 made `demand` imply noearly (late children, +3-4 s first UI). Before C72 this lookup
+    * found no job and was answered 124 as well. After the gate opens, the provider's lookups are answered normally. */
+   if(!error&&decoded&&(routine==207||routine==804)&&atomic_load_explicit(&bootstrap_gate_closed,memory_order_acquire)&&
+      sender.val[5]==(uint32_t)getpid()) {
+    struct bootstrap_reserved_entry *ge=bootstrap_reserved_find(request.name);
+    if(ge&&ge->owner&&!ge->moved) {
+     error=124;
+     { static unsigned gate_own; if(gate_own++<16)fprintf(stderr,"linux-display early-children own-lookup name=%s answered=124 (job requests held)\n",request.name); }
+    }
+   }
    /* lab 2 L2-LS-0018: a lookup of a demand-launched job's name starts the job again (the lookup is answered at once
     * with the provider-held send right; messages queue on the returned receive right until the job checks in). */
-   if(decoded&&(routine==207||routine==804)&&linux_display_job_demand_hook) {
+   if(!error&&decoded&&(routine==207||routine==804)&&linux_display_job_demand_hook) {   /* lab 2 C74: not while failed */
     struct bootstrap_reserved_entry *de=bootstrap_reserved_find(request.name);
     if(de&&de->owner<0){ long old=-de->owner; fprintf(stderr,"linux-display job-demand name=%s old_owner=%ld\n",de->name,old);
      linux_display_job_demand_hook(old); }
@@ -1361,10 +1444,14 @@ static void *registry_main(void *unused) {
     long fsender=uis_bootstrap_sender_pid(raw.bytes,length); int hosted=0;
     mach_port_t open_port=uis_listener_owner?arm_uis_listener_open_port(uis_listener_owner):MACH_PORT_NULL;
     if(open_port)hosted=uis_sender_is_hosted_job(fsender)&&!uis_process_maps_uikit(fsender);
-    if(hosted){ service=open_port; error=0; }
+    /* lab 2 C64 (viewsvc): a running view-service job (a UIKit app) gets the view-service UIS endpoint */
+    mach_port_t vs_port=uis_listener_owner?arm_uis_listener_view_service_port(uis_listener_owner):MACH_PORT_NULL;
+    int vsjob=vs_port&&linux_display_job_is_view_service&&linux_display_job_is_view_service(fsender);
+    if(vsjob){ service=vs_port; error=0; hosted=2; }
+    else if(hosted){ service=open_port; error=0; }
     else error=124;
     fprintf(stderr,"linux-display uis-foreign-peer service=%s sender=%ld child=%ld answered=%s\n",request.name,fsender,
-     atomic_load_explicit(&uis_actual_child,memory_order_acquire),hosted?"open-application-endpoint":"124");
+     atomic_load_explicit(&uis_actual_child,memory_order_acquire),hosted==2?"view-service-uis-endpoint":hosted?"open-application-endpoint":"124");
    } else if(audit_error) {
     error=45;frontboard_admit_service(0);
     fprintf(stderr,"linux-display uis-independent-audit-refused error=%d child=%ld\n",audit_error,
@@ -1380,13 +1467,22 @@ static void *registry_main(void *unused) {
    memcpy(&trailer,raw.bytes+(((size_t)raw.h.msgh_size+3)&~(size_t)3),sizeof(trailer));
    if(uis_read_owned_child_audit(NULL,&expected)||trailer.msgh_trailer_type!=MACH_MSG_TRAILER_FORMAT_0||
       trailer.msgh_trailer_size<sizeof(trailer)||memcmp(&expected,&trailer.msgh_audit,sizeof(expected))) {
+    /* lab 2 C69: a running view-service job (a UIKit process showing a hosted scene) gets its own transport, as each
+     * BackBoard client has its own IOHIDEventSystemClient connection; events reach it only when routed to its scene. */
+    mach_port_t vsp=trailer.msgh_trailer_type==MACH_MSG_TRAILER_FORMAT_0&&trailer.msgh_trailer_size>=sizeof(trailer)?
+     vs_hid_port_for(&trailer.msgh_audit):MACH_PORT_NULL;
+    if(vsp){ service=vsp;
+     fprintf(stderr,"linux-display iohid-lookup-view-service audit-pid=%u\n",trailer.msgh_audit.val[5]);
+    } else {
     error=45;
     fprintf(stderr,"linux-display iohid-lookup-audit-refused audit-pid=%u\n",trailer.msgh_audit.val[5]);
+    }
    }
   }
 #endif
   /* lab 2 C55: a name nobody serves here is looked up in the other registry of the device (generation <-> device host) */
   if(error==124&&decoded&&(routine==207||routine==804)&&(MACH_PORT_VALID(registry_parent)||device_host_mode)&&
+     !bootstrap_reserved_find(request.name)&&   /* lab 2 C74: a failed hosted job's name is not served elsewhere */
      registry_try_forward(&raw.h,request.name,(uint32_t)routine,(long)sender.val[5])){mach_msg_destroy(&raw.h);continue;}
   int known=error==0;
   if(!known)service=MACH_PORT_NULL;
@@ -2059,6 +2155,93 @@ static void iohid_record_json(void *unused,const char *bytes,size_t length) {
  if(atomic_fetch_add_explicit(&iohid_record_count,1,memory_order_relaxed)<48)uis_record_json(unused,bytes,length);
  else fprintf(stderr,"linux-display iohid-evidence-row-not-retained %.*s\n",(int)(length>512?512:length),bytes);
 }
+/* lab 2 C69: one owned IOHID transport per running view-service job, and routing of each input plan to the process that owns
+ * the scene under its touch-down (CA's own hit test, cv_gca_hit_test). Keys go to the keyboard focus: the last touched
+ * process, as SpringBoard moves keyboard focus to the scene a touch lands in. While no view-service transport is live the
+ * router answers at once and every plan takes the app's path, unchanged. Only with LINUX_DISPLAY_VIEW_SERVICES (viewsvc). */
+#define VS_HID_MAX 4
+struct vs_hid { long pid; audit_token_t audit; struct cv_iohid_transport *t; };
+static struct vs_hid vs_hid[VS_HID_MAX];
+static pthread_mutex_t vs_hid_lock=PTHREAD_MUTEX_INITIALIZER;
+static _Atomic int vs_hid_live;
+static _Atomic long vs_hid_focus_pid;   /* keyboard focus: pid of the last touched view-service scene, 0 = the app */
+static _Atomic uint32_t vs_hid_focus_context;
+static int vs_hid_alive(const struct vs_hid *v){ return v->pid>0&&linux_display_job_is_view_service&&linux_display_job_is_view_service(v->pid); }
+static int vs_hid_read_lease(void *context,audit_token_t *audit,uint64_t *generation) {
+ struct vs_hid *v=context;if(!v||!audit||!generation)return EINVAL;
+ if(!vs_hid_alive(v))return ESRCH;
+ struct cv_provider_resource resource;int e=frontboard_read_resource(NULL,&resource);if(e)return e;
+ if(!resource.genuine_ca_server||!resource.generation)return ESTALE;
+ *audit=v->audit;*generation=resource.generation;return 0;
+}
+static int vs_hid_with_lease(void *context,const audit_token_t *expected,uint64_t generation,int (*commit)(void *),void *commit_context) {
+ if(!expected||!generation||!commit)return EINVAL;
+ pthread_mutex_lock(&iohid_owner_lease_lock);
+ audit_token_t actual;uint64_t current=0;
+ int e=vs_hid_read_lease(context,&actual,&current);
+ if(!e&&(current!=generation||memcmp(&actual,expected,sizeof(actual))))e=ESTALE;
+ if(!e)e=commit(commit_context);
+ pthread_mutex_unlock(&iohid_owner_lease_lock);
+ return e;
+}
+static void vs_hid_retire_admission(void *context){(void)context;}   /* answered per lookup; no exact-name admission */
+static mach_port_t vs_hid_port_for(const audit_token_t *audit) {
+ long pid=(long)audit->val[5];
+ if(!getenv("LINUX_DISPLAY_VIEW_SERVICES")||!linux_display_job_is_view_service||!linux_display_job_is_view_service(pid))return MACH_PORT_NULL;
+ mach_port_t port=MACH_PORT_NULL;
+ pthread_mutex_lock(&vs_hid_lock);
+ struct vs_hid *slot=NULL;
+ for(int k=0;k<VS_HID_MAX&&!port;k++){ struct vs_hid *v=&vs_hid[k];
+  if(v->t&&v->pid==pid&&!memcmp(&v->audit,audit,sizeof(*audit)))port=cv_iohid_transport_service_port(v->t);
+  else if(!slot&&(!v->t||!vs_hid_alive(v)))slot=v; }
+ if(!port&&slot){
+  if(slot->t)cv_iohid_transport_retire(slot->t,"view-service-replaced");   /* its ring stays mapped (transport contract) */
+  slot->t=NULL;slot->pid=pid;slot->audit=*audit;
+  struct cv_iohid_transport_inputs in={.read_live_lease=vs_hid_read_lease,.with_live_lease=vs_hid_with_lease,
+   .retire_admission=vs_hid_retire_admission,.record_json=iohid_record_json,.context=slot};
+  struct cv_iohid_transport *t=NULL;int rc=cv_iohid_transport_create(&in,&t);
+#ifdef ARM_IOHID_TRANSPORT_PUBLISH
+  struct cv_iohid_scratch *scratch=NULL;struct cv_iohid_scratch_setup setup;
+  if(!rc)rc=cv_iohid_scratch_create(0x20000,&scratch,&setup);
+  struct cv_iohid_event_serializer serializer={.serialize=cv_iohid_scratch_serialize_entry,.context=scratch,
+   .provenance=cv_iohid_scratch_provenance};
+  if(!rc)rc=cv_iohid_transport_set_serializer(t,&serializer);
+#endif
+  if(!rc){ slot->t=t;port=cv_iohid_transport_service_port(t);atomic_store(&vs_hid_live,1); }
+  else { if(t)cv_iohid_transport_retire(t,"view-service-setup-failed");slot->pid=0; }
+  fprintf(stderr,"linux-display iohid-view-service-transport pid=%ld rc=%d port=%u\n",pid,rc,port);
+ }
+ pthread_mutex_unlock(&vs_hid_lock);
+ return port;
+}
+#ifdef ARM_IOHID_TRANSPORT_PUBLISH
+static int vs_hid_route(double x,double y,int key_only,uint32_t app_context,struct cv_iohid_route *out) {
+ if(!atomic_load(&vs_hid_live))return ENOENT;   /* the single-app path: no hit test */
+ long pid=0;uint32_t context=0;const char *why;
+ if(key_only){ pid=atomic_load(&vs_hid_focus_pid);context=atomic_load(&vs_hid_focus_context);why="keyboard-focus";
+  if(!pid)return ENOENT;
+ } else {
+  static int (*hit)(double,double,uint32_t *,int *);static int looked;
+  if(!looked){looked=1;*(void **)&hit=dlsym(RTLD_DEFAULT,"cv_gca_hit_test");}
+  int hpid=0;int e=hit?hit(x,y,&context,&hpid):ENOSYS;
+  fprintf(stderr,"linux-display iohid-hit x=%.1f y=%.1f rc=%d context=%u pid=%d app_context=%u\n",x,y,e,context,hpid,app_context);
+  pid=hpid;why="hit-test";
+  int vs=0;
+  if(!e&&pid>0){ pthread_mutex_lock(&vs_hid_lock);for(int k=0;k<VS_HID_MAX;k++)vs|=vs_hid[k].t&&vs_hid[k].pid==pid;pthread_mutex_unlock(&vs_hid_lock); }
+  atomic_store(&vs_hid_focus_pid,vs?pid:0);atomic_store(&vs_hid_focus_context,vs?context:0);
+  if(!vs)return ENOENT;   /* the app's (or no one's) scene: the app path */
+ }
+ pthread_mutex_lock(&vs_hid_lock);
+ struct vs_hid *v=NULL;for(int k=0;k<VS_HID_MAX&&!v;k++)if(vs_hid[k].t&&vs_hid[k].pid==pid&&vs_hid_alive(&vs_hid[k]))v=&vs_hid[k];
+ pthread_mutex_unlock(&vs_hid_lock);
+ if(!v||!context){ if(key_only)atomic_store(&vs_hid_focus_pid,0);return ENOENT; }
+ /* display points stay as they are: MEASURED t25 (evtrace) a hosted scene's windows are screen-sized (0,0,402,874) and UIKit
+  * resolved (201,383) to the WKContentView under it; the close button at (38,110) dismissed the sheet */
+ *out=(struct cv_iohid_route){.transport=v->t,.read_live_lease=vs_hid_read_lease,.lease_context=v,.context_id=context,
+  .dx=0,.dy=0,.pid=pid,.why=why};
+ return 0;
+}
+#endif
 #endif
 static int registry_adopted;
 /* A receive right already installed as this task's bootstrap special port
@@ -2318,6 +2501,7 @@ int linux_display_start(const char *path) {
      if(!rc)rc=cv_iohid_transport_set_serializer(iohid_transport,&serializer);
      if(!rc)rc=cv_iohid_touch_injector_start(iohid_transport,iohid_read_live_lease,NULL,
       iohid_record_json,NULL);
+     if(!rc&&getenv("LINUX_DISPLAY_VIEW_SERVICES"))cv_iohid_touch_injector_set_router(vs_hid_route);   /* lab 2 C69 */
     }
 #endif
     if(rc){linux_display_finish();return rc;}
@@ -2353,6 +2537,17 @@ int linux_display_start(const char *path) {
      int nsvc_rc=nset_rc||!cv_user_notification_service_start?-1:cv_user_notification_service_start(uis_copy_listener_port,&nsvc);
      if(nsvc_rc||bootstrap_registry_add("com.apple.usernotifications.usernotificationservice",nsvc))
       fprintf(stderr,"linux-display user-notification-service start-failed rc=%d\n",nsvc_rc);
+    }
+   }
+#endif
+#ifdef ARM_SYSTEM_ALERT
+   { /* lab 2 C75 (EXPERIMENT, iosurfremote): com.apple.IOSurface.Remote, the simulator host's IOSurface server (iosurface_remote.c) */
+    const char *isr=getenv("LINUX_DISPLAY_IOSURFACE_REMOTE");   /* linked only with --iosurface-remote */
+    int (*cv_iosurface_remote_start)(mach_port_t (*)(xpc_endpoint_t),mach_port_t *)=
+     isr&&!strcmp(isr,"1")?(int (*)(mach_port_t (*)(xpc_endpoint_t),mach_port_t *))dlsym(RTLD_DEFAULT,"cv_iosurface_remote_start"):NULL;
+    if(cv_iosurface_remote_start) {
+     mach_port_t isp=MACH_PORT_NULL; int isr_rc=cv_iosurface_remote_start(uis_copy_listener_port,&isp);
+     if(isr_rc||bootstrap_registry_add("com.apple.IOSurface.Remote",isp))fprintf(stderr,"linux-display iosurface-remote start-failed rc=%d\n",isr_rc);
     }
    }
 #endif

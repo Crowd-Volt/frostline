@@ -77,6 +77,8 @@ void *arm_uis_listener_copy_scene_endpoint(void *owner);
 int arm_uis_listener_load_uikit_services(void *owner);
 /* lab 2 C18: send right of the open-application listener's root endpoint, or MACH_PORT_NULL. */
 mach_port_t arm_uis_listener_open_port(void *owner);
+/* lab 2 C64: send right of the view-service UIS listener's endpoint (viewsvc), or MACH_PORT_NULL. */
+mach_port_t arm_uis_listener_view_service_port(void *owner);
 
 /* Pure capture helper for the existing registry's successfully decoded exact
  * routine-804 FrontBoard lookup. Pass the actual complete received buffer

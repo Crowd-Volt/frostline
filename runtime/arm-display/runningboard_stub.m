@@ -241,6 +241,8 @@ static id rb_arg(id message, Class cls, NSUInteger index) {
     return r;
 }
 
+extern int linux_display_job_is_view_service(long pid) __attribute__((weak));   /* lab 2 C65b (launcher.c, C64) */
+static NSMutableArray *rb_vs_lookups;   /* lab 2 C65b: deferred lookups {peer, event, predicate, pid} */
 static void rb_reply(xpc_connection_t peer, xpc_object_t event, id result, NSError *error) {
     if (!xpc_dictionary_expects_reply(event)) return;
     xpc_object_t reply = xpc_dictionary_create_reply(event);
@@ -258,6 +260,11 @@ static void rb_reply(xpc_connection_t peer, xpc_object_t event, id result, NSErr
         ((void (*)(id, SEL, id, id))objc_msgSend)(coder, sel_registerName("encodeCollection:forKey:"), result, @"return-value");
     else if (result)
         ((void (*)(id, SEL, id, id))objc_msgSend)(coder, sel_registerName("encodeObject:forKey:"), result, @"return-value");
+    /* lab 2 C65: extra reply keys a handler set for this reply (executeLaunchRequest's "assertion-identifier") */
+    NSDictionary *extra = td[@"FrostlineRBReplyExtra"];
+    if (!error) for (NSString *k in extra)   /* lab 2 C67: a dictionary value (the managed endpoints) is encoded as one */
+        ((void (*)(id, SEL, id, id))objc_msgSend)(coder, sel_registerName([extra[k] isKindOfClass:[NSDictionary class]] ? "encodeDictionary:forKey:" : "encodeObject:forKey:"), extra[k], k);
+    [td removeObjectForKey:@"FrostlineRBReplyExtra"];
     xpc_object_t out = (xpc_object_t)rb_send0(coder, "createMessage");
     [td removeObjectForKey:@"RBSProcessHandleFullEncode"];
     xpc_connection_send_message(peer, out ?: reply);
@@ -349,6 +356,26 @@ static void rb_vs_add_endpoint(id response, pid_t pid) {
         rb_send1(response, "setManagedEndpointByLaunchIdentifier:", @{@"com.apple.frontboard.workspace-service": ep});
     RB_LOG("view-service-handshake pid=%d name=%s port=%u endpoint=%d\n", pid, mn.UTF8String, port, ep != nil);
 }
+/* lab 2 C67: the managed endpoints of a view-service launch. A view service runs its own FBWorkspaceDomain listener in its
+ * view-service domain (mach name com.apple.uikit.viewservice.<bundle>, service com.apple.frontboard.workspace-service;
+ * +[FBSWorkspace startViewServiceDomain]). Its host's FrontBoard connects to that listener through the endpoint runningboardd
+ * returns for the launch identifier com.apple.frontboard.workspace-service (+[FBSSceneClientIdentity
+ * identityForManagedEndpointOfProcessIdentity:]). Without it the host creates and activates the scene but has no connection to
+ * the service, which never gets a scene (MEASURED lab 2 t24vs2: the only workspace handshake the host saw was its own). The
+ * endpoint is a send right to the service's reserved view-service name (DisplayHost owns the bootstrap). */
+extern int linux_display_reserved_send_right(const char *name, uint32_t *port) __attribute__((weak));   /* display.c */
+static NSDictionary *rb_vs_managed_endpoints(id ctx, NSString *bid) {
+    NSSet *ids = rb_responds(ctx, "managedEndpointLaunchIdentifiers") ? rb_send0(ctx, "managedEndpointLaunchIdentifiers") : nil;
+    if (![ids containsObject:@"com.apple.frontboard.workspace-service"] || !bid.length || !linux_display_reserved_send_right) return nil;
+    NSString *mn = [@"com.apple.uikit.viewservice." stringByAppendingString:bid];
+    uint32_t port = 0;
+    if (linux_display_reserved_send_right(mn.UTF8String, &port)) { RB_LOG("view-service-managed-endpoint name=%s missing\n", mn.UTF8String); return nil; }
+    typedef xpc_object_t (*send_fn)(mach_port_t); send_fn ms = (send_fn)dlsym(RTLD_DEFAULT, "xpc_mach_send_create");
+    id mp = ms ? (id)ms(port) : nil;
+    id ep = mp ? ((id (*)(id, SEL, id, BOOL, id))objc_msgSend)([objc_getClass("RBSMachEndpoint") alloc], sel_registerName("_initWithName:nonLaunching:port:"), mn, YES, mp) : nil;
+    RB_LOG("view-service-managed-endpoint name=%s port=%u endpoint=%d\n", mn.UTF8String, port, ep != nil);
+    return ep ? @{@"com.apple.frontboard.workspace-service": ep} : nil;
+}
 static NSMutableArray *rb_vs_pending;   /* {peer, event, response, pid} */
 static void rb_vs_answer(const char *why) {
     NSArray *held = [rb_vs_pending copy]; [rb_vs_pending removeAllObjects];
@@ -366,6 +393,17 @@ static void rb_vs_hold(xpc_connection_t peer, xpc_object_t event, id response, p
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_current_queue(), ^{ rb_vs_answer("timeout"); });
 }
 
+/* lab 2 C65b: answer the deferred lookups of pid */
+static void rb_vs_lookup_answer(pid_t pid, const char *why) {
+    for (NSDictionary *h in [rb_vs_lookups copy]) {
+        pid_t want = [h[@"pid"] intValue]; if (want != pid) continue;
+        id handle = rb_handles[@(want)];
+        BOOL match = handle && rb_predicate_matches(h[@"predicate"], handle);
+        rb_reply((xpc_connection_t)h[@"peer"], (xpc_object_t)h[@"event"], match ? handle : nil, match ? nil : rb_error(@"no such process"));
+        [rb_vs_lookups removeObject:h];
+        RB_LOG("view-service-lookup-answered pid=%d found=%d why=%s\n", want, match, why);
+    }
+}
 static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
     if (xpc_get_type(event) != XPC_TYPE_DICTIONARY) return;
     unsigned long n = atomic_fetch_add(&rb_requests, 1) + 1;
@@ -383,6 +421,7 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
             }
             rb_counts[name] = @(rb_counts[name].unsignedLongValue + 1);
             id result = nil; NSError *error = nil; NSString *note = @"";
+            pid_t deferLookup = 0;   /* lab 2 C65b */
             if ([name isEqualToString:@"handshakeWithRequest:"]) {
                 id request = rb_arg(message, objc_getClass("RBSHandshakeRequest"), 0);
                 id handle = rb_handle_for(pid, peer);
@@ -444,7 +483,17 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 rb_handle_for(pid, peer);
                 id found = nil;
                 for (NSNumber *k in rb_handles) if (rb_predicate_matches(predicate, rb_handles[k])) { found = rb_handles[k]; break; }
-                if (found) result = found; else error = rb_error(@"no such process");
+                /* lab 2 C65b: runningboardd knows a process from its spawn; here a hosted view service is known from its handshake,
+                 * 2-3 s after DisplayHost starts it for its host's open request (MEASURED t23sv5: the host's lookup 0.16 s after the
+                 * spawn got "no such process"; its FrontBoard gave that open up and opened it again 2-10 s later). A lookup of a
+                 * running view-service job's pid is answered when that job's handshake comes (rb_vs_lookup_answer), at most 8 s
+                 * later. The reply is deferred, never waited for: this queue also serves the job's own handshake. */
+                if (!found && getenv("LINUX_DISPLAY_VIEW_SERVICES") && linux_display_job_is_view_service) {
+                    id pident = rb_responds(predicate, "processIdentifier") ? rb_send0(predicate, "processIdentifier") : nil;
+                    int want = rb_responds(pident, "pid") ? ((int (*)(id, SEL))objc_msgSend)(pident, sel_registerName("pid")) : 0;
+                    if (want > 0 && linux_display_job_is_view_service(want)) deferLookup = want;
+                }
+                if (found) result = found; else if (!deferLookup) error = rb_error(@"no such process");
                 note = [NSString stringWithFormat:@"predicate=%@ match=%d", [predicate description], found != nil];
             } else if ([name isEqualToString:@"lookupHandleForKey:error:"]) {
                 id handle = rb_handle_for(pid, peer);
@@ -484,8 +533,17 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                     for (NSNumber *q in rb_app_bundles) if ([rb_app_bundles[q] isEqualToString:bid]) { found = rb_handles[q]; break; }
                     if (!found) usleep(100000);
                 }
-                id resp = found ? ((id (*)(id, SEL))objc_msgSend)([objc_getClass("RBSLaunchResponse") alloc], sel_registerName("_init")) : nil;
-                (void)resp; error = rb_error(@"launch: the view service is already running");   /* lab 2 C59d: RBSLaunchResponse is not RBSXPC-encodable as a reply (MEASURED); the host carries on after an error */
+                /* lab 2 C65: runningboardd's reply keys (the client builds RBSLaunchResponse from them): the process handle and the
+                 * launch assertion's identifier (the host's FrontBoard keeps that assertion for the launched process) */
+                id aid = found ? rb_invoke(objc_getClass("RBSAssertionIdentifier"), "identifierWithClientPid:", @[@(pid)]) : nil;
+                if (found && aid) {
+                    result = found;
+                    NSMutableDictionary *extra = [NSMutableDictionary dictionaryWithObject:aid forKey:@"assertion-identifier"];
+                    NSDictionary *mep = rb_vs_managed_endpoints(ctx, bid);   /* lab 2 C67 */
+                    if (mep) extra[@"managed-endpoint-by-launch-identifier"] = mep;
+                    [NSThread currentThread].threadDictionary[@"FrostlineRBReplyExtra"] = extra;
+                }
+                else error = rb_error(@"launch: no such view service process");
                 note = [NSString stringWithFormat:@"bundle=%@ process=%d", bid, found != nil];
             } else if ([name isEqualToString:@"executeLaunchRequest:error:"] || [name isEqualToString:@"saveEndowment:withError:"]) {
                 /* lab 2 C59 DIAG: what an app-based view service host asks RunningBoard for */
@@ -502,6 +560,13 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 error = rb_error([@"unsupported " stringByAppendingString:name]);
                 atomic_fetch_add(&rb_errors, 1);
             }
+            if (deferLookup) {   /* lab 2 C65b */
+                if (!rb_vs_lookups) rb_vs_lookups = [NSMutableArray array];
+                [rb_vs_lookups addObject:@{@"peer": (id)peer, @"event": (id)event, @"predicate": rb_arg(message, objc_getClass("RBSProcessPredicate"), 0) ?: [NSNull null], @"pid": @(deferLookup)}];
+                RB_LOG("view-service-lookup-deferred pid=%d\n", deferLookup);
+                pid_t dl = deferLookup;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC), dispatch_get_current_queue(), ^{ rb_vs_lookup_answer(dl, "timeout"); });
+            } else
             if ([name isEqualToString:@"handshakeWithRequest:"] && result && getenv("LINUX_DISPLAY_VIEW_SERVICES") && rb_view_service_bundle(pid)
                     && !rb_saved_endowments[@"com.apple.frontboard.workspace-service"]) {
                 rb_vs_hold(peer, event, result, pid);   /* lab 2 C59f */
@@ -511,6 +576,7 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 rb_reply(peer, event, result, error);
             }
             if ([name isEqualToString:@"saveEndowment:withError:"] && !error) rb_vs_answer("endowment");
+            if ([name isEqualToString:@"handshakeWithRequest:"] && result && rb_vs_lookups.count) rb_vs_lookup_answer(pid, "handshake");   /* lab 2 C65b */
             /* lab 2 C50: a new application tells every observer it is running and visible (after its own reply) */
             if ([name isEqualToString:@"handshakeWithRequest:"] && rb_should_log(n))
                 RB_LOG("handshake-observers pid=%d app=%s observers=%lu\n", pid, rb_app_bundles[@(pid)].UTF8String ?: "-", (unsigned long)rb_observers.count);

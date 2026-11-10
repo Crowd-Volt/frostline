@@ -36,8 +36,12 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'nouikitmark', 'ukmarkonly',   # lab 2 C56 (ukmarkonly DIAGNOSTIC)
                       'nolsretry',   # lab 2 C57
                       'nolsappstore', 'nopwpasted',   # lab 2 C58
-                      'viewsvc',   # lab 2 C59 (experiment, opt-in)
+                      'viewsvc', 'noviewsvc',   # lab 2 C59; canon4.20: default with LaunchServices, noviewsvc = off
                       'nodeviceids',   # lab 2 C61
+                      'iosurfemu',   # lab 2 C66 (experiment, opt-in)
+                      'iosurfremote',   # lab 2 C75 (default since C77; kept so old variants still parse)
+                      'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
+                      'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
@@ -237,9 +241,27 @@ def main():
     # starts only on the first share-sheet lookup. An explicit `noservices` or `noshare` keeps it off.
     if not services_on and not args.xct and base_layer_default and not {'noservices', 'noshare'} & tokens:
         tokens |= {'sharingd', 'sharesheet'}
+        # lab 2 C72: with sharingd comes the LaunchServices stack it needs (lsd, containermanagerd, installd, pkd + extkit, as
+        # demand jobs, the same LS half the services carry). sharingd's startup reaches PeopleSuggester +[_PSConfig
+        # defaultConfig] -> _LSContextInitReturningError, which aborts the daemon when com.apple.lsd.mapdb is not there (MEASURED
+        # lab 2 t26 ss3, daemondiag crash-info; status 0x86). It died before checking in com.apple.sharing.sharesheet, so the app's
+        # synchronous ShareSheet call to that name never got an answer and its main thread stayed blocked (lab 4 TRIAGE #24,
+        # canon4.16 DemoApp core step 7). With the LS half: the sheet with Copy, 0 faults (ss-lsd2). nolsd = without it.
+        if 'nolsd' not in tokens:
+            tokens |= {'lsd', 'extkit', 'demand'}
+    # canon4.20 (lab 2 C59-C71): the view services (SafariViewService for SFSafariViewController, ASWebAuthenticationSession and
+    # OAuth sign-in) by default wherever the launch runs the LaunchServices half they need (SafariViewService's main crashes on a
+    # nil container path without it: lab 2 t24): the default route since C72, and the services. MEASURED lab 2 t26: Ice Cubes and
+    # Mastodon sign in through the sheet. noviewsvc = off; inert for an app that never opens a view service.
+    viewsvc_asked = 'viewsvc' in tokens
+    if 'lsd' in tokens and 'noviewsvc' not in tokens and not args.xct and base_layer_default:
+        tokens |= {'viewsvc'}
+    tokens -= {'noviewsvc'}
     tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'}
-    if 'demand' in tokens and 'nodemand' not in tokens:   # canon4.12 r12: early children (P135) hold the lookups that demand-start a job
-        tokens |= {'noearly'}
+    # canon4.12 r12 made `demand` imply noearly: early children (P135) hold the jobs' lookups, and DisplayHost's own start had
+    # demand-started containermanagerd_system and waited on it (a deadlock). lab 2 C73: DisplayHost's own lookups of hosted job
+    # names answer 124 while the gate is closed, so demand jobs keep the early child order (Simplenote first UI -0.5..-1.1 s,
+    # MEASURED lab 2 t27). noearly = the late order, as before.
     if sb941:
         tokens |= {'sbdemo'}
     variant_core = None
@@ -454,6 +476,11 @@ def main():
         # lab 2 C58: pasted at arming (nopwpasted = off): its demand start (~0.7 s, lab 2 t19) was inside the first paste, which ran at
         # 1.5-2.0 s of CompatProbe's 2 s uikit.pasteboard budget under load
         pw += ['pasted@0'] if 'com.apple.pasteboard.pasted' in jobs and 'nopwpasted' not in tokens else []
+        # lab 2 C73: sharingd and lsd are demand jobs on the default route; a device keeps both running, so they start after the
+        # app's first UI (@ui) instead of during its launch: warm for the first share sheet / LaunchServices call (CompatProbe's
+        # uikit.share-sheet, document-picker and WebKit probes timed out on their cold start: MEASURED lab 2 t27 cp-def)
+        pw += ['sharingd@ui'] if 'sharingd' in tokens and 'noprewarmui' not in tokens else []
+        pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'pwlsd' not in tokens and 'noprewarmui' not in tokens else []
         flags += ['--launchd-job-prewarm', ','.join(pw)] if pw else []
     # lab 2 L2-LS-0019/0020: lsd scans the generation view (real bundle directories) and every process shares one stable simulator
     # root per generation; jobroot = the turn 3 genuine-RuntimeRoot jobs instead (A/B; clients refuse that store's stamp).
@@ -464,6 +491,10 @@ def main():
     # bundle the launch receipt names, which every route has)
     flags += ['--lsd-register-app'] if 'lsd' in tokens else []   # lab 2 L2-LS-0015
     flags += ['--device-identifiers', str(device_identifiers_dir(pcfg))] if 'nodeviceids' not in tokens else []   # lab 2 C61, C63: per device
+    flags += ['--iosurface-emulated'] if 'iosurfemu' in tokens else []   # lab 2 C66 (experiment, opt-in)
+    # lab 2 C75/C77: DisplayHost serves com.apple.IOSurface.Remote by default (AVPlayer frames, IOSurface-backed pixel buffers,
+    # VideoToolbox encode); `noiosurfremote` restores the old route. C66's in-process client (`iosurfemu`) replaces it when asked.
+    flags += ['--iosurface-remote'] if 'noiosurfremote' not in tokens and 'iosurfemu' not in tokens else []
     flags += ['--view-services'] if 'viewsvc' in tokens and '--runtime-base-layer' in flags else []   # lab 2 C59 (experiment, opt-in)
     flags += ['--no-lsd-app-store'] if 'lsd' in tokens and 'nolsappstore' in tokens else []   # lab 2 C58: re-register on every launch
     flags += ['--lsd-register-no-retry'] if 'lsd' in tokens and 'nolsretry' in tokens else []   # lab 2 C57: nolsretry = launch unregistered after the bound (old behaviour)
@@ -487,9 +518,14 @@ def main():
     # Swift Testing run waited out the iteration bound (verdict37 1c). Logic launches (the xctest agent) stay off.
     xct_hosted = bool(xct) and xct.get('mode') == 'hosted'
     webkit_image = app_links_webkit(args.app_directory) if args.app_directory and (not args.xct or xct_hosted) and 'nowebkit' not in tokens else None
-    webkit = ('webkit' in tokens or webkit_image is not None) and 'nowebkit' not in tokens
+    # lab 2 C68: view services host WebKit. canon4.20: with the default view services, the bridge (and its cfprefsd) only for an app
+    # that can present one (links SafariServices or AuthenticationServices), or with an explicit viewsvc
+    auth_image = app_links_webkit(args.app_directory, (b'/SafariServices.framework/', b'/AuthenticationServices.framework/')) \
+        if 'viewsvc' in tokens and not viewsvc_asked and webkit_image is None and args.app_directory and 'nowebkit' not in tokens else None
+    webkit = ('webkit' in tokens or webkit_image is not None or viewsvc_asked or auth_image is not None) and 'nowebkit' not in tokens
     if webkit:
-        print('canon3 webkit bridge on:', 'variant' if not webkit_image else 'the app links WebKit.framework (%s)' % webkit_image, flush=True)
+        print('canon3 webkit bridge on:', ('the app links SafariServices/AuthenticationServices (%s), view services' % auth_image) if auth_image else
+              'variant' if not webkit_image else 'the app links WebKit.framework (%s)' % webkit_image, flush=True)
     # canon4.12 r12: one hosted extensionkitservice (lab 2 C17: XPC-service role library, no bridge needed), not tied to WebKit
     flags += ['--extensionkit-service'] if 'extkit' in tokens and 'noextkit' not in tokens and '--runtime-base-layer' in flags else []
     flags += ['--webkit-bridge'] if webkit else []
@@ -680,9 +716,10 @@ def app_services_need(app_directory):
     return None
 
 
-def app_links_webkit(app_directory):
+def app_links_webkit(app_directory, needles=(b'/WebKit.framework/',)):
     """lab 3 v32 WebKit on canon: the app's main executable, or a framework/dylib it embeds, links WebKit.framework (its
-    LC_LOAD_DYLIB-family load commands; the arm64 slice of a fat file). Returns the first such image, or None."""
+    LC_LOAD_DYLIB-family load commands; the arm64 slice of a fat file). Returns the first such image, or None.
+    canon4.20: needles = other framework paths to look for (SafariServices / AuthenticationServices for the view services)."""
     import plistlib, struct
     apps = sorted((Path(app_directory) / 'expanded').glob('*.app'))
     if not apps:
@@ -718,7 +755,7 @@ def app_links_webkit(app_directory):
                 cmd, size = struct.unpack('<II', head[off:off + 8])
                 if cmd in (0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023):   # LOAD, WEAK, REEXPORT, LAZY, UPWARD
                     name = head[off + struct.unpack('<I', head[off + 8:off + 12])[0]:off + size].split(b'\0')[0]
-                    if b'/WebKit.framework/' in name:
+                    if any(x in name for x in needles):
                         return str(img.relative_to(app))
                 if size < 8:
                     break

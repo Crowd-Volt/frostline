@@ -1423,6 +1423,8 @@ static BOOL layerGetter(id layer, SEL selector, const char *types, uintptr_t off
     return nil;
 }
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* FBSSceneLayer type of a keyboard (placeholder) layer: "type: keyboard" in its description; CA-context layers are 1 */
+enum { CVSceneLayerTypeKeyboard=2 };
 /* canon4.10 P98: the keyboard window context the DisplayHost keyboard arbiter received (keyboard_arbiter.m), or 0.
  * FROSTLINE_KEYBOARD_HOSTING=0 keeps the old behaviour (placeholder dropped, no keyboard drawn). */
 static uint32_t cvKeyboardContext(void) {
@@ -1508,7 +1510,13 @@ static uint32_t cvKeyboardContext(void) {
                  * no CA context, ctx 0, level 1e7) that SpringBoard fills from the separate keyboard scene.
                  * There is nothing for this provider to composite there; drop it instead of refusing the whole
                  * scene (lab 3 flow49: tuple count=3 e=45 froze the display on every text-field focus). */
-                if ([t isKeyboardLayer] && ![t isCAContextLayer] && ![t contextID]) {
+                /* lab 2 C70: a host's scene also carries the keyboard placeholder of a scene it hosts (a view service such as
+                 * SafariViewService whose text field has focus): FrontBoard captures the hosted scene's layer into the host's
+                 * set as an _FBSCapturedSceneLayer ("type: keyboard", owner = the hosted scene). It reports isKeyboardLayer NO,
+                 * only its type is the keyboard type (2), so it is matched by type as well. Without this the whole layer set
+                 * failed owned v1 (ENOTSUP) at every sample and DisplayHost stopped rendering while the hosted keyboard was up
+                 * (MEASURED lab 2 t26: renders=0 from the first tap in the OAuth sheet's e-mail field). */
+                if (([t isKeyboardLayer] || [t type]==CVSceneLayerTypeKeyboard) && ![t isCAContextLayer] && ![t contextID]) {
                     /* canon4.10 P98: host the keyboard window's own context here (as SpringBoard does) when the arbiter has one;
                      * it is an ordinary CA-context layer for the owned compositor, at the placeholder's place and level. */
                     if (!kc) continue;   /* canon4.11: the context folded into this epoch (above) */
@@ -1531,6 +1539,17 @@ static uint32_t cvKeyboardContext(void) {
             why=fail(e,e==ENODATA ? @"Owned scene carries no current layer at this epoch; no render." :
                 e==ENOTSUP ? @"Actual geometry or ordered layer set is outside owned v1; no render." :
                 @"Owned snapshot authority retired or changed without a new epoch.");
+        if (e && e!=ECANCELED && !after) {   /* lab 2 C70: a refused layer set stops the display silently; log the first ones (capped) */
+            static unsigned refusedLogs;
+            if (refusedLogs++<12) {
+                id client=_clientSettings; NSUInteger k=0;
+                fprintf(stderr,"frostline-owned-refused e=%d epoch=%llu kept=%lu\n",e,(unsigned long long)snap.epoch,(unsigned long)snap.count);
+                for (id layer in client ? [client layers] : nil) { id<CVPinnedSceneLayerMetadata> t=layer;
+                    fprintf(stderr,"frostline-owned-refused i=%lu ctx=%u type=%ld align=%ld ca=%d kb=%d level=%g\n",(unsigned long)k++,
+                        [t contextID],(long)[t type],(long)[t alignment],[t isCAContextLayer],[t isKeyboardLayer],[t level]);
+                    if ([t type]!=1) fprintf(stderr,"frostline-owned-refused desc %s %s\n",object_getClassName(layer),[[[layer description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String]); }
+            }
+        }
         if (!e || e==ENOTSUP || e==ENODATA) *out=snap;
         *authority=_ownedAuthority;
         if (e && error) *error=why ?: fail(e,@"Owned snapshot capture refused.");

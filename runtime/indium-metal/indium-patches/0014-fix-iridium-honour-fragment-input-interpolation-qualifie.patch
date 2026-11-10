@@ -1,0 +1,89 @@
+From 37262395a1c65c2fe868d6ea255cc03b056b3fe4 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 21:48:06 +0000
+Subject: [PATCH] fix(iridium): honour fragment input interpolation qualifiers
+
+AIR spells out each fragment input's interpolation (air.flat,
+air.no_perspective, air.centroid, air.sample); every input was
+interpolated perspective-correct at the pixel centre. Decorate the
+inputs with Flat, NoPerspective, Centroid or Sample accordingly. Vulkan
+also requires Flat on integer inputs, which Metal makes flat implicitly
+(spirv-val VUID-StandaloneSpirv-Flat-04744).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ private-include/iridium/spirv.hpp |  4 ++++
+ src/iridium/air.cpp               | 35 +++++++++++++++++++++++++++++++
+ 2 files changed, 39 insertions(+)
+
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index c1653d8..da85662 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -36,6 +36,10 @@ namespace Iridium {
+ 			Block = 2,
+ 			ArrayStride = 6,
+ 			Builtin = 11,
++			NoPerspective = 13,
++			Flat = 14,
++			Centroid = 16,
++			Sample = 17,
+ 			NonWritable = 24,
+ 			Location = 30,
+ 			Binding = 33,
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 2d196a9..6b49cd3 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -331,6 +331,20 @@ static std::string_view llvmMDStringToStringView(LLVMValueRef llvmMDString) {
+ 
+ // Returns the operand that follows the given MDString key in an AIR argument
+ // descriptor, or nullptr if the key is absent.
++// whether an AIR argument descriptor carries a bare flag such as air.flat or air.no_perspective
++static bool hasAIMDFlag(LLVMValueRef mdNode, std::string_view key) {
++	unsigned int count = DynamicLLVM::LLVMGetMDNodeNumOperands(mdNode);
++	std::vector<LLVMValueRef> operands(count);
++	DynamicLLVM::LLVMGetMDNodeOperands(mdNode, operands.data());
++	for (unsigned int i = 0; i < count; i++) {
++		unsigned int length = 0;
++		if (DynamicLLVM::LLVMGetMDString(operands[i], &length) && llvmMDStringToStringView(operands[i]) == key) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static LLVMValueRef findAIMDValue(LLVMValueRef mdNode, std::string_view key) {
+ 	unsigned int count = DynamicLLVM::LLVMGetMDNodeNumOperands(mdNode);
+ 	std::vector<LLVMValueRef> operands(count);
+@@ -1906,6 +1920,27 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Location, { airInterfaceLocation(parameterOperand, paramLocation) } });
+ 			++paramLocation;
+ 
++			// interpolation: AIR spells it out per input (air.flat, air.no_perspective, air.centroid, air.sample);
++			// Vulkan requires Flat on integer inputs, which Metal makes flat implicitly
++			{
++				auto ioInfo = *builder.reverseLookupType(type);   // the AIR type: a widened half input keeps its float kind
++				auto scalarInfo = ioInfo.backingType == SPIRV::Type::BackingType::Vector ? *builder.reverseLookupType(ioInfo.targetType) : ioInfo;
++				bool isFloat = scalarInfo.backingType == SPIRV::Type::BackingType::FloatingPoint;
++				if (!isFloat || hasAIMDFlag(parameterOperand, "air.flat")) {
++					builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Flat, {} });
++				} else {
++					if (hasAIMDFlag(parameterOperand, "air.no_perspective")) {
++						builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::NoPerspective, {} });
++					}
++					if (hasAIMDFlag(parameterOperand, "air.centroid")) {
++						builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Centroid, {} });
++					} else if (hasAIMDFlag(parameterOperand, "air.sample")) {
++						builder.requireCapability(SPIRV::Capability::SampleRateShading);
++						builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Sample, {} });
++					}
++				}
++			}
++
+ 			builder.referenceGlobalVariable(var);
+ 
+ 			_parameterIDs.push_back(load);
+-- 
+2.43.0
+

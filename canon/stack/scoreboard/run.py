@@ -104,7 +104,30 @@ SIGNALS = {129: 'SIGHUP', 131: 'SIGQUIT', 132: 'SIGILL', 133: 'SIGTRAP', 134: 'S
 STATUS_BAR_PX = 54   # points; screenshots are 402x874
 
 
-ADDED = {}   # canon4.16: installed-block apps added this run (name -> add result)
+ADDED = {}   # canon4.16: installed-block apps added this run (name -> add result); L4-0136: every app, before the run
+
+
+def add_all(registry, how):
+    """lab 4 L4-0136: `frostline add PATH --name NAME --no-warm` for every app with a build, one at a time before any launch, so
+    each attempt launches the added copy by name (`up NAME`) and replays its first-touch order record. Before, the scoreboard
+    launched every app but DemoApp by its source path (`up --app PATH`), whose order key never has a record (MEASURED lab 4
+    turn 36). `add` keeps a build that is already added unchanged (no copy: the record's file identities stay), so this costs a
+    stat walk per app after the first run. A missing record is queued by the launch and recorded by the background pass after
+    the run (L4-0133/L4-0136). An app whose add fails launches by path, flagged."""
+    if how != 'name':
+        return {'mode': 'path'}
+    t0, rows = time.time(), {}
+    dev = 'd1'
+    for app in registry:
+        inst = app.get('installed') if not app.get('app') else None
+        src = app.get('app') or (inst or {}).get('app')
+        if not src or app.get('app_missing') or app['name'] in ADDED:
+            continue
+        r = fl(dev, ['add', src, '--name', app['name'], '--no-warm'] + list((inst or {}).get('args', [])), 900)
+        ADDED[app['name']] = r
+        rows[app['name']] = ('kept' if r.get('unchanged') else 'copied') if r.get('ok') else 'failed: %s' % (r.get('message') or r.get('error') or '')[:120]
+    return {'mode': 'name', 'add_s': round(time.time() - t0, 1), 'added': rows,
+            'copied': sorted(k for k, v in rows.items() if v == 'copied'), 'failed': sorted(k for k, v in rows.items() if v.startswith('failed'))}
 GATE = diskaware.ColdGate()   # L4-0128: off unless --cold-max
 
 
@@ -273,10 +296,20 @@ def has_label(nodes, want, contains=True):
     return bool(find_label(nodes, want, contains))
 
 
+# lab 4 L4-0135: as the CLI's fold_label (typographic quotes and no-break spaces compare as plain ones)
+LABEL_FOLD = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'", '\u2032': "'", '\u02bc': "'",
+                            '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u201f': '"', '\u2033': '"',
+                            '\u00a0': ' ', '\u2007': ' ', '\u2009': ' ', '\u202f': ' '})
+
+
+def fold_label(x):
+    return str(x).translate(LABEL_FOLD).casefold().strip()
+
+
 def find_label(nodes, want, contains=True):
-    w = want.casefold().strip()
+    w = fold_label(want)
     for n in nodes:
-        v = (n.get('label') or '').casefold().strip()
+        v = fold_label(n.get('label') or '')
         if (v == w or (contains and w in v)) and n.get('c'):
             return n
     return None
@@ -314,6 +347,8 @@ def usable_check(dev, u, adir, deadline):
             why.append('%d labels < %d' % (ts['labels'], u['min_labels']))
         if u.get('min_colors') and px.get('colors', 0) < int(u['min_colors']):
             why.append('%s colours < %d (splash-like)' % (px.get('colors'), u['min_colors']))
+        if why and t.get('ax_skipped'):   # lab 4 L4-0133: the tree read skipped slow AX containers (TRIAGE #25 was this)
+            why.append('ui-tree skipped %d slow AX container(s): %s' % (t['ax_skipped'], ', '.join((t.get('ax_slow') or [])[:3])[:120]))
         detail = {'pixels': px, 'tree': ts, 'polls': k, 'why': '; '.join(why) or None}
         if not why:
             # L4-0126: the verdict is the tree's, but the kept frame should not be mid-transition (a fade-in or a splash
@@ -636,11 +671,21 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
             '--minutes', launch['minutes'], '--timeout', int(launch['timeout_s']), '--ui-timeout', int(launch['timeout_s'])]
     if not CLI['single']:
         args += ['--cpus', cpus, '--slots', n_devices]
-    v = canon_variant(launch.get('variant', app.get('variant', variant)))['accepted']   # canon4.15
+    # canon4.20: a run's --variant adds to the flow's own tokens (it was dropped whenever the flow named one: --variant indiummetal
+    # ran the Flutter flows with axlazy only, MEASURED c420r5-im: 3/3 screenshots one colour)
+    own = launch.get('variant', app.get('variant'))
+    v = canon_variant('+'.join(x for x in (own, variant) if x) if own else variant)['accepted']   # canon4.15
+    # canon4.20: system alerts (permission prompts) get lab 2 C47's CI answer, allow, unless the flow tests them itself
+    # ("alerts": "interactive"). With C72's LaunchServices on the default route, notification prompts now appear as on a device.
+    if flow.get('alerts', 'allow') in ('allow', 'deny') and 'alert' not in (v or ''):
+        v = '+'.join(x for x in (v, 'alert' + flow.get('alerts', 'allow')) if x)
     if v:
         args += ['--variant', v]
     inst = app.get('installed') if CLI['mode'] == 'installed' and not app.get('app') else None
-    if inst:   # an installed kit has no lab product fixture: the product's own .app and launch flags (L4-0103)
+    if app['name'] in ADDED and ADDED[app['name']].get('ok') and app.get('app'):   # L4-0136: the added copy, by name
+        args += [app['name']]
+        row['launch_by'] = 'name'
+    elif inst:   # an installed kit has no lab product fixture: the product's own .app and launch flags (L4-0103)
         # canon4.16: added once as any user's build is (`frostline add APP --metro-url ...`: the service user cannot read the
         # caller's files), then launched by name; the add's flags are kept with the app
         if app['name'] not in ADDED:
@@ -652,6 +697,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
         args += [app['name']]
     elif app.get('app'):
         args += ['--app', app['app']]
+        row['launch_by'] = 'path' + (' (add failed)' if app['name'] in ADDED else '')
     for x in launch.get('app_args', []):
         args += ['--app-arg=%s' % x]
     up = fl(dev, args, launch['timeout_s'] + 60)
@@ -714,6 +760,7 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
         lt = tree(dev, adir, 'last', 30)
         row['alive_at_end'] = bool(lt.get('ok'))
     row['app_run'] = row.get('app_run') or own_app_run(row.get('run')) or (newest_app_run(t0) if CLI['single'] else None)
+    row['order_record'] = order_record(up, row.get('run'))   # L4-0136: did this launch have a first-touch order record to replay
     log = app_logs(row.get('app_run'))
     row['faults'] = faults(log)
     if row['faults']:   # a fault in an app that then exited is the app's own crash; anything else is flagged for review
@@ -739,6 +786,23 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     row['down_s'] = d.get('_s')
     row['seconds'] = round(time.time() - t0, 1)
     return row
+
+
+def order_record(up, run):
+    """lab 4 L4-0134/L4-0136: the launch's order-record check (up's in-line result, or RUN/order-check.json when it ran detached):
+    state current / stale / missing, and whether it was queued for the background pass. None when the kit has no such check or the
+    run directory is not readable by the caller."""
+    oc = (up or {}).get('order_record') or {}
+    if oc.get('state') == 'checking' and run:
+        try:
+            oc = json.loads((Path(run) / 'order-check.json').read_text().strip().splitlines()[-1])
+        except (OSError, ValueError, IndexError):
+            return {'state': 'checking'}
+    if not oc:
+        return None
+    v = oc.get('variant') or {}
+    return {k: x for k, x in (('state', oc.get('state')), ('why', oc.get('why')), ('queued', oc.get('queued')),
+                              ('variant', v.get('decided') if v else None)) if x is not None}
 
 
 def reason(r):
@@ -778,7 +842,23 @@ def summarise(rows_final, registry):
             if r.get('signature'):
                 key += ' (%s)' % re.sub(r'\s*\(SIG\w+\)$', '', r['signature']).split(':')[0]
         reasons.setdefault(key, []).append(r['app'])
-    return {'apps': n, 'usable': usable, 'usable_pct': pct(usable, n), 'core_pass': core,
+    # lab 4 L4-0136: the founder's bar counts valid simulator builds. apps.json `mac_valid: false` marks a build that does not
+    # launch on the real Mac iOS 26.5 simulator while its twin does (dime, loop, elementx-adhoc); both counts are reported and
+    # Mac-valid is the headline. A registry without the field counts every app (mac_valid = all builds).
+    valid = [fin[a['name']] for a in apps if a['name'] in fin and a.get('mac_valid', True) is not False]
+    mu, mc = sum(1 for r in valid if r['usable']), sum(1 for r in valid if r['core'] == 'pass')
+    mac_valid = {'apps': len(valid), 'usable': mu, 'usable_pct': pct(mu, len(valid)), 'core_pass': mc, 'core_pct': pct(mc, len(valid)),
+                 'excluded': sorted(a['name'] for a in apps if a['name'] in fin and a.get('mac_valid', True) is False)}
+    fu = sorted(r['first_ui_s'] for r in got if isinstance(r.get('first_ui_s'), (int, float)))
+    orec = {}
+    for r in got:
+        st = (r.get('order_record') or {}).get('state')
+        if st:
+            orec[st] = orec.get(st, 0) + 1
+    return {'headline': 'mac_valid', 'mac_valid': mac_valid,
+            'first_ui_median_s': (fu[len(fu) // 2] if len(fu) % 2 else round((fu[len(fu) // 2 - 1] + fu[len(fu) // 2]) / 2, 2)) if fu else None,
+            'order_records': orec or None,
+            'apps': n, 'usable': usable, 'usable_pct': pct(usable, n), 'core_pass': core,
             'core_pct_all': pct(core, n),
             'core_pct_excl_login_gated': pct(core, n - len(login)), 'login_gated': sorted(r['app'] for r in login),
             'core_pct_excl_all_gated': pct(core, n - len(gated)), 'gated': {r['app']: r['gate'] for r in gated},
@@ -790,6 +870,16 @@ def summarise(rows_final, registry):
             'top_reasons': sorted(([k, v] for k, v in reasons.items()), key=lambda x: -len(x[1]))}
 
 
+def mac_valid_line(summary):
+    """lab 4 L4-0136: the headline sentence (Mac-valid builds), or '' for a summary without it"""
+    m = summary.get('mac_valid')
+    if not m:
+        return ''
+    return ('**Mac-valid builds (headline): usable %s/%s = %s%%, core flow %s/%s = %s%%** (bar 90 / 80). Not counted: %s '
+            '(they do not launch on the Mac iOS 26.5 simulator; their twins do).' % (
+                m['usable'], m['apps'], m['usable_pct'], m['core_pass'], m['apps'], m['core_pct'], ', '.join(m['excluded']) or 'none'))
+
+
 def write_reports(out_dir, ts, meta, rows, final, registry, summary):
     base = out_dir.parent
     doc = dict(meta, summary=summary, final=[final[a['name']] for a in registry if a['name'] in final], attempts=rows)
@@ -798,7 +888,8 @@ def write_reports(out_dir, ts, meta, rows, final, registry, summary):
     md = ['# Scoreboard %s' % ts, '',
           '%s; %d devices; wall %.0f s; recipe %s; variant `%s`; CLI `%s` (%s).' % (meta['host'], meta['devices'], meta['wall_s'], meta.get('recipe'), meta.get('variant'),
                                                                      meta.get('cli', 'frostline'), meta.get('cli_mode', 'lab')),
-          '', '**Usable screen: %s/%s = %s%%** (bar 90%%). **Core flow: %s/%s = %s%%** all apps; **%s%%** without login-gated (%s); %s%% without any gated (%s) (bar 80%%).'
+          '', mac_valid_line(summary), '',
+          'All builds: usable %s/%s = %s%% (bar 90%%). Core flow: %s/%s = %s%% all apps; %s%% without login-gated (%s); %s%% without any gated (%s) (bar 80%%).'
           % (summary['usable'], summary['apps'], summary['usable_pct'], summary['core_pass'], summary['apps'], summary['core_pct_all'],
              summary['core_pct_excl_login_gated'], ', '.join(summary['login_gated']) or 'none', summary['core_pct_excl_all_gated'],
              ', '.join('%s: %s' % kv for kv in summary['gated'].items()) or 'none'), '',
@@ -816,13 +907,14 @@ def write_reports(out_dir, ts, meta, rows, final, registry, summary):
                    io.get('disk'), io.get('iops_mean'), io.get('iops_p95'), io.get('psi_some10_mean'), io.get('psi_full60_max'), io.get('saturated_s'),
                    sc.get('order'), sc.get('cold_max') or 'unlimited',
                    ' when IO some avg10 <= %s%%' % sc['io_some_max'] if sc.get('io_some_max') is not None else ''), '']
-    md += ['| App | Class | Framework | First UI (s) | Usable | Core | Steps | Faults | Reason | Last screenshot |', '|---|---|---|---|---|---|---|---|---|---|']
+    md += ['| App | Class | Mac-valid | Framework | First UI (s) | Usable | Core | Steps | Faults | Reason | Last screenshot |', '|---|---|---|---|---|---|---|---|---|---|---|']
     for a in registry:
         r = final.get(a['name'])
         if not r:
             continue
-        md.append('| %s | %s | %s | %s | %s | %s | %s | %s | %s | [png](%s/%s/%s) |' % (
-            a['name'], a.get('category', 'app'), a.get('framework'), r.get('first_ui_s'), 'yes' if r['usable'] else 'no',
+        md.append('| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | [png](%s/%s/%s) |' % (
+            a['name'], a.get('category', 'app'), '-' if a.get('category', 'app') != 'app' else 'no' if a.get('mac_valid') is False else 'yes',
+            a.get('framework'), r.get('first_ui_s'), 'yes' if r['usable'] else 'no',
             r['core'] + ('/' + r['preview'] if r.get('preview') else ''),
             '%s/%s' % (r.get('steps_ok'), r.get('steps_total')) if r.get('steps_total') else '-', r.get('faults'),
             reason(r).replace('|', '/')[:220], ts, a['name'], r.get('last_png') or 'last.png'))
@@ -847,13 +939,16 @@ def gallery(path, ts, meta, summary, registry, final, prefix):
         u = 'pass' if r['usable'] else 'fail'
         c = r['core'] if r['core'] in ('pass', 'fail') else 'gated' if r['core'] == 'gated' else 'none'
         img = '%s%s/%s' % (prefix, a['name'], r.get('last_png') or 'last.png') if r.get('last_png') else ''
-        cards.append('<article class="card"><div class="shot">%s</div><div class="meta"><h2>%s</h2><p class="sub">%s · %s%s</p>'
+        mv = '' if a.get('category', 'app') != 'app' or a.get('mac_valid') is not False else ' · not Mac-valid (not counted in the headline)'
+        cards.append('<article class="card"><div class="shot">%s</div><div class="meta"><h2>%s</h2><p class="sub">%s · %s%s%s</p>'
                      '<p><span class="pill %s">Usable %s</span> <span class="pill %s">Core %s</span></p><p class="why">%s</p></div></article>' % (
                          '<img loading="lazy" src="%s" alt="%s last screen">' % (html.escape(img), html.escape(a['name'])) if img else '<div class="noimg">no frame</div>',
                          html.escape(a['name']), html.escape(a.get('framework') or ''), html.escape(a.get('category', 'app')),
-                         ' · first UI %ss' % r['first_ui_s'] if r.get('first_ui_s') else '', u, u, c, html.escape(r['core'] + (' (preview %s)' % r['preview'] if r.get('preview') else '')),
+                         ' · first UI %ss' % r['first_ui_s'] if r.get('first_ui_s') else '', html.escape(mv), u, u, c, html.escape(r['core'] + (' (preview %s)' % r['preview'] if r.get('preview') else '')),
                          html.escape(reason(r))))
     s = summary
+    mv_s = s.get('mac_valid') or {'apps': s['apps'], 'usable': s['usable'], 'usable_pct': s['usable_pct'], 'core_pass': s['core_pass'],
+                                  'core_pct': s['core_pct_all'], 'excluded': []}
     doc = '''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Frostline Scoreboard</title><style>
 :root{--bg:#f6f7f9;--card:#fff;--ink:#1d2330;--mute:#5b6475;--ok:#1f7a4d;--okbg:#e3f4ea;--bad:#a2302a;--badbg:#fbe6e4;--gate:#8a5a00;--gatebg:#fbf0d9}
@@ -870,11 +965,15 @@ main{max-width:1200px;margin:0 auto;padding:24px 16px}h1{font-size:24px;margin:0
 .pill.pass{background:var(--okbg);color:var(--ok)}.pill.fail{background:var(--badbg);color:var(--bad)}.pill.gated,.pill.none{background:var(--gatebg);color:var(--gate)}
 .why{color:var(--mute);font-size:13px;margin:8px 0 0;word-break:break-word}</style></head><body><main>
 <h1>Frostline alpha scoreboard</h1><p class="lead">Run %s on %s, %d devices, recipe %s, CLI %s. Bar: 90%% usable screen, 80%% core flows.</p>
-<div class="stats"><div class="stat"><b>%s%%</b><span>usable screen (%d/%d)</span></div><div class="stat"><b>%s%%</b><span>core flow, all apps</span></div>
-<div class="stat"><b>%s%%</b><span>core flow without login-gated</span></div><div class="stat"><b>%s%%</b><span>core flow without any gated</span></div></div>
+<div class="stats"><div class="stat"><b>%s%%</b><span>usable, Mac-valid builds (%s/%s)</span></div><div class="stat"><b>%s%%</b><span>core flow, Mac-valid builds (%s/%s)</span></div>
+<div class="stat"><b>%s%%</b><span>usable, all builds (%d/%d)</span></div><div class="stat"><b>%s%%</b><span>core flow, all builds (%s/%s)</span></div>
+<div class="stat"><b>%s%%</b><span>core flow without any gated</span></div></div><p class="lead">%s</p>
 <div class="grid">%s</div></main></body></html>''' % (
-        html.escape(ts), html.escape(meta['host']), meta['devices'], html.escape(str(meta.get('recipe'))), html.escape(str(meta.get('cli_mode', 'lab'))), s['usable_pct'], s['usable'], s['apps'],
-        s['core_pct_all'], s['core_pct_excl_login_gated'], s['core_pct_excl_all_gated'], '\n'.join(cards))
+        html.escape(ts), html.escape(meta['host']), meta['devices'], html.escape(str(meta.get('recipe'))), html.escape(str(meta.get('cli_mode', 'lab'))),
+        mv_s['usable_pct'], mv_s['usable'], mv_s['apps'], mv_s['core_pct'], mv_s['core_pass'], mv_s['apps'],
+        s['usable_pct'], s['usable'], s['apps'], s['core_pct_all'], s['core_pass'], s['apps'], s['core_pct_excl_all_gated'],
+        html.escape('Headline: Mac-valid builds. Not counted there: %s (they do not launch on the Mac iOS 26.5 simulator; their twins do).'
+                    % (', '.join(mv_s.get('excluded') or []) or 'none')), '\n'.join(cards))
     path.write_text(doc)
 
 
@@ -1029,6 +1128,10 @@ def main():
     ap.add_argument('--order', choices=('expect', 'flow'), help='queue order: expect = longest expected launch first (default without '
                     '--cold-max), flow = longest flow first so cold launches overlap flows (default with --cold-max)')
     ap.add_argument('--order-from', help='with --order flow: a previous run.py result JSON whose per-app flow times set the order')
+    ap.add_argument('--launch-by', choices=('name', 'path'), default='name',
+                    help='installed kit (lab 4 L4-0136): name = `add` every app once before the run (an unchanged build is kept) and '
+                    'launch the added copy by name, as a user does, so its first-touch order record replays; path = `up --app PATH` '
+                    '(no order record: the order key is the app path, and records are made for added apps)')
     a = ap.parse_args()
     if a.gallery:
         CLI['gallery'] = a.gallery
@@ -1072,6 +1175,7 @@ def main():
     ts = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + ('-' + a.label if a.label != 'sb' else '')
     out_dir = Path(a.out) / ts
     out_dir.mkdir(parents=True, exist_ok=True)
+    added = add_all(registry, a.launch_by) if CLI['mode'] == 'installed' else None
     fixture_log = []
     fixtures = start_fixtures(flows, here, fixture_log)
     secrets = fixture_secrets()
@@ -1148,7 +1252,7 @@ def main():
             'scheduler': {'order': order, 'queue': [x['name'] for x in queued], 'cold_max': a.cold_max, 'io_some_max': a.io_some_max,
                           'cold_wait_max_s': a.cold_wait_max_s, 'cold_hold_max_s': a.cold_hold_max_s, 'gate_down': a.gate_down,
                           'cold_events': [list(e) for e in GATE.events]},
-            'io': io_summary}
+            'io': io_summary, 'launch_by': added or {'mode': 'path'}}
     if secrets:   # L4-0107: redact any fixture value from this run's outputs and the apps' own logs (counted, never shown)
         meta['secret_scrub'] = {'results_files': scrub_secrets([out_dir], secrets),
                                 'app_logs_files': scrub_secrets([r[k] for r in rows for k in ('app_run', 'run') if r.get(k) and any(

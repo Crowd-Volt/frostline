@@ -7,12 +7,14 @@ and turns failures into: what went wrong, why, and the exact next command (COPY.
 Also here: the no-argument overview, `frostline add` / `frostline apps` (install a simulator build once, by name),
 and app name resolution for `frostline up NAME`.
 """
+import hashlib
 import json
 import os
 import plistlib
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import tarfile
 import time
@@ -127,6 +129,9 @@ def resolve_app(cfg, name):
         return None
     want = norm(name.removesuffix('.app'))
     apps = list_apps(cfg)
+    exact = [a for a in apps if a['name'] == name.removesuffix('.app')]   # lab 4 L4-0136: `icecubes` next to `Ice Cubes` folds the same
+    if len(exact) == 1:
+        return exact[0]['path']
     for key in ('name', 'display', 'bundle_id'):
         hits = [a for a in apps if a.get(key) and norm(a[key]) == want]
         if len(hits) == 1:
@@ -219,7 +224,75 @@ def launch_settings(path):
         return {}
 
 
-def add_app(cfg, src, name=None, replace=True, shown=None, launch=None):
+def _tree_rows(app):
+    """lab 4 L4-0136: (relpath, size, mtime_ns, mode, link) of every entry of an .app tree, as `add` copies it (no ._*, .DS_Store)"""
+    rows = []
+    for dp, dn, fn in os.walk(app):
+        dn[:] = sorted(d for d in dn if not d.startswith('._') and d != '.DS_Store')
+        for f in sorted(dn + fn):
+            if f.startswith('._') or f == '.DS_Store':
+                continue
+            q = os.path.join(dp, f)
+            st = os.lstat(q)
+            rows.append([os.path.relpath(q, app), st.st_size if not stat.S_ISDIR(st.st_mode) else 0,
+                         st.st_mtime_ns if not stat.S_ISDIR(st.st_mode) else 0, st.st_mode & 0o7777 if stat.S_ISREG(st.st_mode) else 0,
+                         os.readlink(q) if stat.S_ISLNK(st.st_mode) else None])
+    return rows
+
+
+def _digest(obj):
+    return hashlib.sha256(json.dumps(obj, separators=(',', ':')).encode()).hexdigest()[:32]
+
+
+def source_sig(src):
+    """lab 4 L4-0136: a cheap identity of a build to add (stat only, no hashing of app bytes): a .app folder (or a folder holding
+    exactly one) by its tree; an archive by its size, mtime and first and last MiB. None when it cannot be told."""
+    src = Path(src)
+    try:
+        if src.is_dir():
+            if src.suffix != '.app':
+                inner = [p for p in src.iterdir() if p.suffix == '.app' and p.is_dir()]
+                if len(inner) != 1:
+                    return None
+                src = inner[0]
+            return 'tree:' + _digest([src.name, _tree_rows(src)])
+        st = src.stat()
+        h = hashlib.sha256(b'%d %d ' % (st.st_size, st.st_mtime_ns))
+        with open(src, 'rb') as f:
+            h.update(f.read(1 << 20))
+            if st.st_size > 2 << 20:
+                f.seek(-(1 << 20), 2)
+                h.update(f.read(1 << 20))
+        return 'file:' + h.hexdigest()[:32]
+    except OSError:
+        return None
+
+
+def added_unchanged(cfg, name, sig):
+    """lab 4 L4-0136: the info of the app added as NAME when it was added from a build with this SIG and its copy is untouched
+    since (the tree recorded at the add); else None. `add` then keeps it: no copy, no new inodes, so the app's first-touch order
+    records stay current (readahead's identity is dev/inode/size/mtime). Before, every scoreboard run re-copied DemoApp."""
+    if not sig or not name:
+        return None
+    dest = apps_dir(cfg) / (name + '.app')
+    try:
+        rec = json.loads(dest.with_name(dest.stem + '.source.json').read_text())
+    except (OSError, ValueError):
+        return None
+    if rec.get('sig') != sig or not dest.is_dir():
+        return None
+    try:
+        if _digest(_tree_rows(dest)) != rec.get('copy'):
+            return None
+    except OSError:
+        return None
+    info = app_info(dest)
+    if info and launch_settings(dest):
+        info['launch'] = launch_settings(dest)
+    return info
+
+
+def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None):
     """Copy a simulator build into STATE/apps (readable by the service user), checked. Returns the app info.
     launch: canon4.16 settings kept beside the app ({'metro_url', 'metro_bundle_sha256'}); None keeps what an earlier add stored."""
     work = cfg.state / 'tmp' / ('add-%d' % os.getpid())
@@ -243,6 +316,13 @@ def add_app(cfg, src, name=None, replace=True, shown=None, launch=None):
             tmp = side.with_name(side.name + '.%d' % os.getpid())
             tmp.write_text(json.dumps(launch, sort_keys=True) + '\n')
             os.replace(tmp, side)
+        src_rec = dest.with_name(dest.stem + '.source.json')   # lab 4 L4-0136: what `add` copied, so an unchanged build is kept
+        if sig:
+            tmp = src_rec.with_name(src_rec.name + '.%d' % os.getpid())
+            tmp.write_text(json.dumps({'sig': sig, 'copy': _digest(_tree_rows(dest)), 'at': round(time.time())}, sort_keys=True) + '\n')
+            os.replace(tmp, src_rec)
+        else:
+            src_rec.unlink(missing_ok=True)
         info = app_info(dest)
         info['bytes'] = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink())
         if launch_settings(dest):
@@ -371,6 +451,9 @@ def r_selftest(ui, o, cfg):
 
 
 def r_add(ui, o, cfg):
+    if o.get('unchanged'):   # lab 4 L4-0136
+        return [_ok(ui, '%s is already added from this build; kept as it is  %s' % (o.get('display') or o.get('name'), _dim(ui, '(frostline add --force copies it again)'))),
+                '  Launch it:  frostline up %s' % (json.dumps(o.get('name')) if ' ' in (o.get('name') or '') else o.get('name'))]
     lines = [_ok(ui, 'Added %s %s  %s' % (o.get('display') or o.get('name'), o.get('version') or '',
                                          _dim(ui, '(%s, %s)' % (o.get('bundle_id'), U.human_bytes(o.get('bytes') or 0)))))]
     w = o.get('warm') or {}

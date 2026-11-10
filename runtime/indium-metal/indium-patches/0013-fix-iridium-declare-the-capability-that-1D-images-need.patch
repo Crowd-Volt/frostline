@@ -1,0 +1,46 @@
+From 32ebb2d9a35a8a64f0af155f46e9dc5780d97e4f Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 21:48:06 +0000
+Subject: [PATCH] fix(iridium): declare the capability that 1D images need
+
+OpTypeImage with Dim 1D requires Sampled1D (sampled) or Image1D
+(storage); spirv-val rejected modules with texture1d/texture1d_array
+arguments without it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ private-include/iridium/spirv.hpp | 3 +++
+ src/iridium/spirv.cpp             | 3 +++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index 89532da..c1653d8 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -85,6 +85,9 @@ namespace Iridium {
+ 			Int64 = 11,
+ 			Int16 = 22,
+ 			Int8 = 39,
++			Sampled1D = 43,
++			Image1D = 44,
++			SampleRateShading = 35,
+ 			ImageQuery = 50,
+ 			PhysicalStorageBufferAddresses = 5347,
+ 		};
+diff --git a/src/iridium/spirv.cpp b/src/iridium/spirv.cpp
+index ca90a66..a917884 100644
+--- a/src/iridium/spirv.cpp
++++ b/src/iridium/spirv.cpp
+@@ -147,6 +147,9 @@ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::declareType(const Type& type)
+ 		} else if (typeCopy.scalarWidth > 32) {
+ 			_requiredCapabilities.insert(Capability::Float64);
+ 		}
++	} else if (typeCopy.backingType == Type::BackingType::Image && typeCopy.imageDimensionality == Dim::e1D) {
++		// a 1D image needs its own capability in a shader (sampled, or read and written)
++		_requiredCapabilities.insert(typeCopy.imageIsSampledIndication == 2 ? Capability::Image1D : Capability::Sampled1D);
+ 	} else if (typeCopy.backingType == Type::BackingType::Integer) {
+ 		if (typeCopy.scalarWidth < 16) {
+ 			_requiredCapabilities.insert(Capability::Int8);
+-- 
+2.43.0
+

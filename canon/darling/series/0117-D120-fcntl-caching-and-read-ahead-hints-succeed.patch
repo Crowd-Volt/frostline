@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 06:16:00 +0000
+Subject: [PATCH] D120: fcntl caching and read ahead hints succeed
+
+What: fcntl F_NOCACHE, F_GLOBAL_NOCACHE, F_NODIRECT, F_SINGLE_WRITER, F_RDAHEAD and F_RDADVISE succeed on an open descriptor (EBADF stays EBADF); F_RDAHEAD and F_RDADVISE pass their advice to posix_fadvise; F_BARRIERFSYNC is fsync.
+
+Why: They answered EINVAL (no Linux command). CoreMedia's FigFile sets F_NOCACHE on every media file it opens and treats the failure as an open error (-12200), so every AVURLAsset of a local file (and AVPlayer's file and cache loads) failed with AVFoundationErrorDomain -11800. Darwin accepts these hints on any regular file; Linux has no per-descriptor equivalent (O_DIRECT needs aligned buffers).
+
+Evidence: lab 2 t28: CoreMedia log `<<<< FigFile >>>> signalled err=-12200 at <>:781`; FigFileForkOpenMainByCFURL line 781 is the fcntl(fd, 48 /* F_NOCACHE */, 1) failure branch. After: asset keys tracks/duration/playable load (2 tracks, 30.00 s) for file:// and http:// clips.
+Origin: lab 2 t28 C76 (PR #26, lab 2's D119)
+Canon3-Id: D120
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/fcntl/fcntl.c    | 30 +++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+index 114c431..34210b3 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/fcntl/fcntl.c
+@@ -336,6 +336,36 @@ long sys_fcntl_nocancel(int fd, int cmd, long arg)
+ 				return errno_linux_to_bsd(ret);
+ 			return -ENOTSUP;
+ 		}
++		/* lab 2 t28: Darwin's caching and read-ahead hints. Darwin accepts them on any open file; Linux has no per-descriptor
++		 * equivalent (O_DIRECT needs aligned buffers), so they are hints here: the descriptor is checked (EBADF stays EBADF)
++		 * and read-ahead advice goes to posix_fadvise. CoreMedia's FigFile opens every media file with F_NOCACHE and fails
++		 * the open (-12200) on the old EINVAL, so AVURLAsset / AVPlayer failed every local and cached item with -11800. */
++		case 44: /* F_RDADVISE (struct radvisory) */
++		case 45: /* F_RDAHEAD */
++		case 48: /* F_NOCACHE */
++		case 55: /* F_GLOBAL_NOCACHE */
++		case 62: /* F_NODIRECT */
++		case 76: /* F_SINGLE_WRITER */
++		{
++#ifdef __NR_fcntl64
++			ret = LINUX_SYSCALL(__NR_fcntl64, fd, LINUX_F_GETFD, 0);
++#else
++			ret = LINUX_SYSCALL(__NR_fcntl, fd, LINUX_F_GETFD, 0);
++#endif
++			if (ret < 0)
++				return errno_linux_to_bsd(ret);
++			if (cmd == 44 && arg) {
++				const struct { long long ra_offset; int ra_count; } *ra = (const void*) arg;
++				if (ra->ra_offset < 0 || ra->ra_count < 0)
++					return -EINVAL;
++				LINUX_SYSCALL(__NR_fadvise64, fd, ra->ra_offset, (long) ra->ra_count, 3 /* POSIX_FADV_WILLNEED */);
++			} else if (cmd == 45)
++				LINUX_SYSCALL(__NR_fadvise64, fd, 0, 0, arg ? 0 /* POSIX_FADV_NORMAL */ : 1 /* POSIX_FADV_RANDOM */);
++			return 0;
++		}
++		case 85: /* F_BARRIERFSYNC: Linux fsync is at least as strong */
++			ret = LINUX_SYSCALL1(__NR_fsync, fd);
++			return ret < 0 ? errno_linux_to_bsd(ret) : 0;
+ 		// TODO: implement remaining commands
+ 		default:
+ 			if (linux_cmd == -1)

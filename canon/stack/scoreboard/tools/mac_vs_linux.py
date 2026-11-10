@@ -181,6 +181,7 @@ def build(a):
         plain = (e.get('plain') or {}).get(st) or auto_plain(r)
         cards.append({'app': app, 'title': e.get('title', app), 'framework': reg.get(app, {}).get('framework', ''),
                       'state': st, 'row': r, 'plain': plain, 'pairs': out, 'mac_why': e.get('mac_why'),
+                      'mac_valid': reg.get(app, {}).get('mac_valid', True) is not False, 'mac_valid_why': reg.get(app, {}).get('mac_valid_why'),
                       'steps': '%s/%s' % (r.get('steps_ok'), r.get('steps_total')) if r and r.get('steps_total') else None})
     missing = sorted(set(a_ for a_, x in reg.items() if x.get('category', 'app') == 'app') - {c['app'] for c in cards})
     for m in missing:
@@ -267,8 +268,21 @@ def fig(src, cap, alt):
     return None
 
 
+def mac_valid_summary(run, cards):
+    """lab 4 L4-0136: the run's Mac-valid counts (the headline); a run JSON written before L4-0136 gets them from the cards"""
+    s = run.get('summary') or {}
+    if s.get('mac_valid'):
+        return s['mac_valid']
+    keep = [c['row'] for c in cards if c['mac_valid'] and c['row']]
+    u, k = sum(1 for r in keep if r.get('usable')), sum(1 for r in keep if r.get('core') == 'pass')
+    n = len(keep)
+    return {'apps': n, 'usable': u, 'usable_pct': round(100.0 * u / n, 1) if n else None, 'core_pass': k,
+            'core_pct': round(100.0 * k / n, 1) if n else None, 'excluded': sorted(c['app'] for c in cards if not c['mac_valid'])}
+
+
 def render_html(run, cards, a):
     s = run.get('summary') or {}
+    mv = mac_valid_summary(run, cards)
     E = html.escape
     n_scored = sum(1 for c in cards for p in c['pairs'] if p['score'] is not None)
     n_nomac = sum(1 for c in cards if not any(p['mac'] for p in c['pairs']))
@@ -288,8 +302,10 @@ def render_html(run, cards, a):
            'taken at the scoreboard\'s usable step unless the card says otherwise. Where no Mac screenshot of the app exists, the card says why. '
            'The similarity score (1.00 means identical) is shown only when both frames show the same screen state.</p>',
            '<div class="totals">',
-           '<div class="tot"><b>%s/%s</b><span>usable on Linux (%s%%, bar 90%%)</span></div>' % (s.get('usable'), s.get('apps'), s.get('usable_pct')),
-           '<div class="tot"><b>%s/%s</b><span>core flow passes (%s%%, bar 80%%)</span></div>' % (s.get('core_pass'), s.get('apps'), s.get('core_pct_all')),
+           '<div class="tot"><b>%s/%s</b><span>usable on Linux, Mac-valid builds (%s%%, bar 90%%)</span></div>' % (mv.get('usable'), mv.get('apps'), mv.get('usable_pct')),
+           '<div class="tot"><b>%s/%s</b><span>core flow passes, Mac-valid builds (%s%%, bar 80%%)</span></div>' % (mv.get('core_pass'), mv.get('apps'), mv.get('core_pct')),
+           '<div class="tot"><b>%s/%s</b><span>all builds: usable (%s%%); core %s/%s (%s%%)</span></div>' % (
+               s.get('usable'), s.get('apps'), s.get('usable_pct'), s.get('core_pass'), s.get('apps'), s.get('core_pct_all')),
            '<div class="tot"><b>%d</b><span>screen pairs scored</span></div>' % n_scored,
            '<div class="tot"><b>%d</b><span>apps with no Mac screen</span></div>' % n_nomac,
            '</div><div class="filters" role="group" aria-label="Filter apps">',
@@ -307,7 +323,10 @@ def render_html(run, cards, a):
         out.append('<h2>%s</h2><div class="fw">%s</div>' % (E(c['title']), E(c['framework'])))
         out.append('<div class="pills">%s%s</div>' % (pill_html(c['state'], c['row']),
                                                       ('<span class="pill p-info">%s steps</span>' % c['steps']) if c['steps'] else ''))
-        out.append('<p class="plain">%s</p><div class="pairs">' % E(c['plain']))
+        out.append('<p class="plain">%s</p>' % E(c['plain']))
+        if not c['mac_valid']:   # lab 4 L4-0136
+            out.append('<div class="note">Not a Mac-valid build, so not in the headline: %s.</div>' % E(c.get('mac_valid_why') or ''))
+        out.append('<div class="pairs">')
         for p in c['pairs']:
             out.append('<div class="pair">')
             if p['title']:
@@ -361,8 +380,10 @@ def render_png(run, cards, path):
     d = ImageDraw.Draw(im)
     s = run.get('summary') or {}
     d.text((20, 16), 'Mac simulator vs Linux: %d apps' % len(cards), font=font(22, True), fill='#171816')
-    d.text((20, 44), 'Linux run %s. Usable %s/%s, core flow %s/%s. Left: Mac, right: Linux. Score = SSIM (1 = identical).'
-           % (run['ts'], s.get('usable'), s.get('apps'), s.get('core_pass'), s.get('apps')), font=font(14), fill='#4b4d48')
+    mv = mac_valid_summary(run, cards)
+    d.text((20, 44), 'Linux run %s. Mac-valid builds: usable %s/%s, core flow %s/%s (all builds %s/%s, %s/%s). Left: Mac, right: Linux. Score = SSIM (1 = identical).'
+           % (run['ts'], mv.get('usable'), mv.get('apps'), mv.get('core_pass'), mv.get('apps'), s.get('usable'), s.get('apps'),
+              s.get('core_pass'), s.get('apps')), font=font(14), fill='#4b4d48')
     col = {'works': '#157a4b', 'gated': '#1d5fa8', 'core-fail': '#8a5a12', 'down': '#b3261e'}
     f13b, f12 = font(14, True), font(12)
     for i, c in enumerate(cards):

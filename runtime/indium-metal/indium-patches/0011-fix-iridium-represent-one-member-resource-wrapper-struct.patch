@@ -1,0 +1,68 @@
+From 0bf37b9d8ee32ac507c58a27bc433d6eff69b31b Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 21:48:06 +0000
+Subject: [PATCH] fix(iridium): represent one-member resource wrapper structs by
+ their handle
+
+metal::texture2d and the other resource classes are one-member structs
+around an opaque ptr addrspace(1) handle. When the Metal compiler passes
+one by value to a helper, the IR builds the wrapper with insertvalue and
+the (inlined) helper takes the handle back out with extractvalue.
+Translating the wrapper type failed ("cannot resolve pointee of opaque
+pointer"), and an image cannot be a member of a SPIR-V composite
+anyway, so let the handle's result ID stand for the wrapper value.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/iridium/air.cpp | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index c0501a8..562ad3d 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -736,6 +736,13 @@ static Iridium::SPIRV::ResultID llvmValueToResultID(Iridium::SPIRV::Builder& bui
+ 	}
+ };
+ 
++// a struct whose only member is an opaque pointer, as metal::texture2d { ptr addrspace(1) } and the other resource
++// wrappers are once the Metal compiler passes them by value to a helper
++static bool isOpaqueHandleWrapper(LLVMTypeRef type) {
++	return DynamicLLVM::LLVMGetTypeKind(type) == LLVMStructTypeKind && DynamicLLVM::LLVMCountStructElementTypes(type) == 1 &&
++		DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMStructGetTypeAtIndex(type, 0)) == LLVMPointerTypeKind;
++}
++
+ static bool isThreeLaneVector(LLVMTypeRef type) {
+ 	return DynamicLLVM::LLVMGetTypeKind(type) == LLVMVectorTypeKind && DynamicLLVM::LLVMGetVectorSize(type) == 3;
+ }
+@@ -2993,6 +3000,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					auto composite = DynamicLLVM::LLVMGetOperand(inst, 0);
+ 					auto part = DynamicLLVM::LLVMGetOperand(inst, 1);
+ 					auto targetType = DynamicLLVM::LLVMTypeOf(inst);
++
++					if (isOpaqueHandleWrapper(targetType)) {
++						// metal::texture2d and friends wrap the opaque resource handle in a one-member struct, which
++						// helpers take by value; the wrapper has no SPIR-V form (an image cannot live in a composite),
++						// so the struct value is represented by the handle itself
++						builder.associateExistingResultID(llvmValueToResultID(builder, part), reinterpret_cast<uintptr_t>(inst));
++						break;
++					}
+ 					auto type = llvmTypeToSPIRVType(builder, targetType);
+ 
+ 					auto llindices = DynamicLLVM::LLVMGetIndices(inst);
+@@ -3007,6 +3022,12 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				case LLVMExtractValue: {
+ 					auto composite = DynamicLLVM::LLVMGetOperand(inst, 0);
+ 					auto targetType = DynamicLLVM::LLVMTypeOf(inst);
++
++					if (isOpaqueHandleWrapper(DynamicLLVM::LLVMTypeOf(composite))) {
++						// the handle a one-member resource wrapper stands for (see LLVMInsertValue)
++						builder.associateExistingResultID(llvmValueToResultID(builder, composite), reinterpret_cast<uintptr_t>(inst));
++						break;
++					}
+ 					auto type = llvmTypeToSPIRVType(builder, targetType);
+ 
+ 					auto llindices = DynamicLLVM::LLVMGetIndices(inst);
+-- 
+2.43.0
+

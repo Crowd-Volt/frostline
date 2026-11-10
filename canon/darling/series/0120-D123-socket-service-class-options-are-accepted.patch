@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 06:16:00 +0000
+Subject: [PATCH] D123: socket service class options are accepted
+
+What: setsockopt SO_TRAFFIC_CLASS, SO_RECV_TRAFFIC_CLASS, SO_TRAFFIC_CLASS_DBG and SO_NET_SERVICE_TYPE succeed on a socket and are dropped; getsockopt of those and SO_NETSVC_MARKING_LEVEL reads the defaults (0).
+
+Why: They answered EINVAL. Every NSURLSession whose networkServiceType is AV streaming, video, voice or responsive AV failed with NSURLErrorDomain -1000 (POSIX 22) before connecting, which includes AVFoundation's HTTP media loads. The options only mark traffic for QoS; Linux has no equivalent.
+
+Evidence: lab 2 t28: in-app URLSession to http://127.0.0.1 with networkServiceType Default = 200, AVStreaming / ResponsiveAV / Video = -1000 (_kCFStreamErrorCodeKey 22); AVURLAsset of the same URL -1000. After: all four 200; AVPlayerViewController plays the http:// clip.
+Origin: lab 2 t28 C76 (PR #26, lab 2's D122)
+Canon3-Id: D123
+Applied: applied with git apply
+---
+ .../src/xnu_syscall/bsd/impl/network/getsockopt.c  | 14 ++++++++++++++
+ .../src/xnu_syscall/bsd/impl/network/setsockopt.c  | 11 +++++++++++
+ 2 files changed, 25 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+index f06a1cf..e6a8d90 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/getsockopt.c
+@@ -29,6 +29,20 @@ long sys_getsockopt(int fd, int level, int optname, void* optval, int* optlen)
+ 		return 0;
+ 	}
+ 	
++	/* lab 2 t28: the service class options setsockopt accepts read back as their defaults (SO_TC_BE,
++	 * NET_SERVICE_TYPE_BE, receive off, NETSVC_MRKNG_UNKNOWN for SO_NETSVC_MARKING_LEVEL). */
++	if (level == BSD_SOL_SOCKET && (optname == 0x1086 || optname == 0x1087 || optname == 0x1088 || optname == 0x1116 || optname == 0x1119))
++	{
++		if (optval == NULL || optlen == NULL || *optlen < (int) sizeof(int))
++			return -EINVAL;
++		long check = darling_nosigpipe_check_socket(fd);
++		if (check != 0)
++			return check;
++		*(int*) optval = 0;
++		*optlen = sizeof(int);
++		return 0;
++	}
++
+ 	linux_level = level;
+ 	linux_optname = optname;
+ 	
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+index 4b9fa71..f7659d7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/setsockopt.c
+@@ -267,6 +267,17 @@ long sys_setsockopt(int fd, int level, int optname, const void* optval, int optl
+ 		return 0;
+ 	}
+ 	
++	/* lab 2 t28: Darwin's service class options (SO_TRAFFIC_CLASS, SO_RECV_TRAFFIC_CLASS, SO_TRAFFIC_CLASS_DBG,
++	 * SO_NET_SERVICE_TYPE) only mark traffic for QoS; Linux has no equivalent, so they are accepted on a socket and
++	 * dropped. They were EINVAL: every NSURLSession whose networkServiceType is AV streaming, video, voice or responsive
++	 * AV (AVFoundation's HTTP media loads among them) failed with NSURLErrorDomain -1000 before connecting. */
++	if (level == BSD_SOL_SOCKET && (optname == 0x1086 || optname == 0x1087 || optname == 0x1088 || optname == 0x1116))
++	{
++		if (optval == NULL || optlen < (int) sizeof(int))
++			return -EINVAL;
++		return darling_nosigpipe_check_socket(fd);
++	}
++
+ 	linux_level = level;
+ 	linux_optname = optname;
+ 	

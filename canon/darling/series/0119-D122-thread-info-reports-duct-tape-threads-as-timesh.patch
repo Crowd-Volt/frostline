@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 06:16:00 +0000
+Subject: [PATCH] D122: thread info reports duct tape threads as timeshare
+
+What: thread_info THREAD_BASIC_INFO reports POLICY_TIMESHARE for a thread in TH_MODE_TIMESHARE or TH_MODE_NONE (POLICY_RR otherwise, as XNU); THREAD_SCHED_TIMESHARE_INFO accepts TH_MODE_NONE and reports BASEPRI_DEFAULT / MAXPRI_USER for a thread whose priorities were never set.
+
+Why: Duct-tape threads are created zeroed (TH_MODE_NONE, priorities 0), so basic info said policy 0 (no valid policy) and the timeshare flavor answered KERN_INVALID_POLICY for every thread. New XNU user threads are timeshare at BASEPRI_DEFAULT. The simulator runtime's H.264 codec checks both on each worker thread it creates, refused them all, and then faulted tearing down its half-built pool (null dereference).
+
+Evidence: lab 2 t28: H264SW.videocodec worker creation (pthread_create, then thread_info flavors 3 and 10, policy must be 1, 2 or 4) failed; its pool teardown faulted at +0x1AC6E4 (address 0x8). After: AVPlayer decodes and plays (readyToPlay, playing, currentTime advancing at 1x, 0 native faults).
+Origin: lab 2 t28 C76 (PR #26, lab 2's D121)
+Canon3-Id: D122
+Applied: applied with git apply
+---
+ src/external/darlingserver/duct-tape/src/thread.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index e0b0221..0632786 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -1473,7 +1473,11 @@ kern_return_t thread_info(thread_t xthread, thread_flavor_t flavor, thread_info_
+ 			// TODO: fill in these values properly
+ 			info->cpu_usage = 0;
+ 			info->flags = 0;
+-			info->policy = 0;
++			// lab 2 t28: XNU reports POLICY_TIMESHARE for a timeshare thread and POLICY_RR otherwise. Duct-tape threads are
++			// created zeroed (TH_MODE_NONE) and nothing changes their mode, so they are reported as what every new XNU user
++			// thread is: timeshare. Policy 0 is no valid policy; the simulator runtime's H.264 codec refused every worker
++			// thread over it and then faulted tearing down its half-built pool.
++			info->policy = (xthread->sched_mode == TH_MODE_TIMESHARE || xthread->sched_mode == TH_MODE_NONE) ? POLICY_TIMESHARE : POLICY_RR;
+ 			info->sleep_time = 0;
+ 			info->system_time.seconds = 0;
+ 			info->system_time.microseconds = 0;
+@@ -1561,7 +1565,7 @@ kern_return_t thread_info(thread_t xthread, thread_flavor_t flavor, thread_info_
+ 			}
+ 			policy_timeshare_info_t ts_info = (policy_timeshare_info_t)thread_info_out;
+ 			thread_lock(xthread);
+-			if (xthread->sched_mode != TH_MODE_TIMESHARE) {
++			if (xthread->sched_mode != TH_MODE_TIMESHARE && xthread->sched_mode != TH_MODE_NONE) {   // lab 2 t28: NONE = timeshare
+ 				thread_unlock(xthread);
+ 				return KERN_INVALID_POLICY;
+ 			}
+@@ -1575,6 +1579,11 @@ kern_return_t thread_info(thread_t xthread, thread_flavor_t flavor, thread_info_
+ 			}
+ 			ts_info->cur_priority = xthread->sched_pri;
+ 			ts_info->max_priority = xthread->max_priority;
++			// lab 2 t28: a duct-tape thread never had priorities assigned (all 0); report XNU's defaults for a new user thread
++			if (xthread->sched_mode == TH_MODE_NONE && xthread->base_pri == 0 && xthread->max_priority == 0) {
++				ts_info->base_priority = ts_info->cur_priority = BASEPRI_DEFAULT;
++				ts_info->max_priority = MAXPRI_USER;
++			}
+ 			thread_unlock(xthread);
+ 			*thread_info_count = POLICY_TIMESHARE_INFO_COUNT;
+ 			return KERN_SUCCESS;

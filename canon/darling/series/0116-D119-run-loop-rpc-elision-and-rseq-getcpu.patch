@@ -1,0 +1,544 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 01:42:48 +0000
+Subject: [PATCH] D119: run loop rpc elision and rseq getcpu
+
+What: libsystem_kernel: mach_port_extract_member of the pair this thread last inserted is deferred and cancelled by a re-insert (sent before any call that can observe the membership); getcpu reads rseq cpu_id; unchanged-deadline timer re-arm elision exists, off by default (FROSTLINE_RPC_ELIDE=3). Kill switches FROSTLINE_RPC_ELIDE=0, FROSTLINE_RSEQ_CPU=0.
+
+Why: CFRunLoop inserts and extracts the main queue port into the mode port set on every iteration: two darlingserver round trips (35-58 us each) per run-loop turn.
+
+Evidence: lab 3 v44: main-thread RPCs -19..-27 % on every app (Ice Cubes 1.7k -> 1.3k/s), darlingserver CPU -3..-8 %, fps flat
+Origin: lab 3 v44 L3-0255 (PR #21)
+Canon3-Id: D119
+Applied: applied with git apply
+---
+ .../resources/dserver-rpc-defs.h              |   4 +
+ .../emulation/src/common/base.c               |  17 +
+ .../emulation/src/other/mach/lkm.c            |   7 +
+ .../src/xnu_syscall/bsd/impl/process/fork.c   |   4 +
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 344 +++++++++++++++++-
+ 5 files changed, 360 insertions(+), 16 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+index e498898..2399db4 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h
+@@ -82,7 +82,11 @@ struct linux_sockaddr_un {
+ 
+ #define dserver_rpc_hooks_memcpy memcpy
+ 
++/* lab 3 0255: sends a deferred port-set extract of this thread first, unless this call cannot observe it (mach_traps.c) */
++extern void __lab3_rpc_before_send(int socket, const void* call);
++
+ static long int dserver_rpc_hooks_send_message(int socket, const dserver_rpc_hooks_msghdr_t* message) {
++	__lab3_rpc_before_send(socket, message->msg_iov->iov_base);
+ #ifdef __NR_socketcall
+ 	return LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_SENDMSG, ((long[6]) { socket, message, 0 }));
+ #else
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/base.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/base.c
+index a30b246..965221a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/base.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/common/base.c
+@@ -33,9 +33,26 @@ long __unknown_syscall_machdep(int nr, ...)
+ 	return -ENOSYS;
+ }
+ 
++/* lab 3 0255: rseq getcpu (mach_traps.c __lab3_0255_init) */
++extern long __lab3_rseq_off;
++extern int __lab3_rseq_ok;
++
+ VISIBLE
+ int __linux_syscall(int nr, long a1, long a2, long a3, long a4, long a5, long a6)
+ {
++#if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
++	if (nr == __NR_getcpu && a1 && !a2 && __atomic_load_n(&__lab3_rseq_ok, __ATOMIC_ACQUIRE)) {
++		uintptr_t tp;
++		__asm__ volatile("mrs %0, tpidr_el0" : "=r"(tp));
++		if (tp) {
++			int cpu = *(volatile int*)(tp + __lab3_rseq_off + 4);
++			if (cpu >= 0) {
++				*(unsigned int*)a1 = (unsigned int)cpu;
++				return 0;
++			}
++		}
++	}
++#endif
+ 	return linux_syscall(a1, a2, a3, a4, a5, a6, nr);
+ }
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+index 29b7754..b5f0f8a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+@@ -126,6 +126,9 @@ static void host_profile_from_applep(const char** applep)
+ #endif
+ }
+ 
++void __lab3_0255_init(void);
++void __lab3_0255_postfork(void);
++
+ void mach_driver_init(const char** applep)
+ {
+ #ifdef VARIANT_DYLD
+@@ -159,6 +162,7 @@ void mach_driver_init(const char** applep)
+ 		// arm-hello: experimental and opt-in; only libsystem_kernel, which holds the TSD bases
+ 		// libpthread records, installs the handler
+ 		tpidrro_emulation_from_applep(applep);
++		__lab3_0255_init();   /* lab 3 0255: rseq getcpu, FROSTLINE_RPC_ELIDE */
+ 	}
+ 	else if (_elfcalls == NULL)
+ 	{
+@@ -207,6 +211,9 @@ void mach_driver_init(const char** applep)
+ 
+ 	if (!applep) {
+ 		// we're being called in the child after a fork; let xtrace know about it
++#ifndef VARIANT_DYLD
++		__lab3_0255_postfork();   /* lab 3 0255 */
++#endif
+ 		_xtrace_postfork_child();
+ 	}
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+index 76b6f53..4cfbcb2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+@@ -1,4 +1,5 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/process/fork.h>
++void __lab3_0255_postfork(void);   /* lab 3 0255 (mach_traps.c) */
+ 
+ #include <_libkernel_init.h>
+ 
+@@ -34,6 +35,9 @@ long sys_fork(void)
+ 	{
+ 		// in the child
+ 
++		// lab 3 0255: the parent's deferred port-set extracts and timer records are not this process's
++		__lab3_0255_postfork();
++
+ 		// the old RPC FD will be closed in `guard_table_postfork_child`;
+ 		// we don't need to close it ourselves.
+ 		// that should also take care of closing descriptors for any other threads.
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index bc1c852..c95798f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -24,6 +24,308 @@ extern struct elf_calls* _elfcalls;
+ 
+ #define UNIMPLEMENTED_TRAP() { char msg[] = "Called unimplemented Mach trap: "; write(2, msg, sizeof(msg)-1); write(2, __FUNCTION__, sizeof(__FUNCTION__)-1); write(2, "\n", 1); }
+ 
++#include <stdbool.h>
++#include <stdint.h>
++#include <mach/message.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++extern int mach_driver_get_fd(void);
++extern uint64_t mach_absolute_time(void);
++
++/*
++ * lab 3 0255: run-loop RPC elision (client side, no darlingserver or ABI change).
++ *
++ * Every Mach trap here is a darlingserver round trip (37-58 us). CFRunLoop's __CFRunLoopRun inserts the main dispatch
++ * queue's port into the mode's port set before each wait and extracts it after, and re-arms its mode timer with
++ * mk_timer_arm(_leeway) whenever it recomputes the next deadline, often with the deadline it already armed.
++ *
++ * 1. Port-set deferral. mach_port_extract_member(self, name, pset) of the pair this thread itself last inserted
++ *    (so it is known to be a member) is not sent: it is recorded as the thread's pending extract and reported as
++ *    KERN_SUCCESS. A later mach_port_insert_member(self, name, pset) of the same pair on the same thread cancels it
++ *    (the port is still a member, which is what extract + insert leaves). Before this thread sends any other RPC the
++ *    pending extract is sent first if that call can observe the membership: a mach_msg_overwrite that receives on
++ *    the pending port set (a receive on the member port itself is allowed in XNU and reads the port's own queue:
++ *    ipc_mqueue_copyin has no MACH_RCV_IN_SET check), mach_port_* calls (mach_port_deallocate only of either
++ *    name), kqchan_mach_port_open and the debug port listings. No other call is ever preceded by the flush: in
++ *    particular interrupt_enter, which a signal handler sends while the thread may still have a suspended call
++ *    in darlingserver (a second call then kills the server: "Thread has both a pending call and a pending
++ *    continuation"). A fork child clears the state before its first RPC (checkin).
++ *    Per-thread state is keyed by the thread's darlingserver socket (one per thread). Known limit: another thread
++ *    that receives on, or inspects, the port set while this thread has an extract pending sees the port still in the
++ *    set; CFRunLoop's mode port sets are only received on by the run loop's own thread.
++ * 2. Timer re-arm elision. mk_timer_arm / mk_timer_arm_leeway with exactly the deadline (and flags and leeway) that
++ *    the timer is already armed with, while that deadline is still more than 50 us away, is not sent: re-arming an
++ *    armed timer with the same deadline does not change when it fires. Process-wide table; every arm, cancel, create
++ *    and destroy bumps its slot's generation, and a record is only kept when no other change was in flight, so a
++ *    record is trusted only while nothing else touched that timer.
++ *    OFF BY DEFAULT: darlingserver can deliver a timer's fire before the client clock reaches the deadline; CFRunLoop
++ *    then re-arms the same deadline, and skipping that re-arm leaves the timer unarmed (a WikipediaUnitTests
++ *    "same run loop pass" test hung, lab 3 v44). A record would need invalidating when the fire is received.
++ * FROSTLINE_RPC_ELIDE (read once at init): bit 0 port sets, bit 1 timers; default 1; 0 = off. When the variable is set
++ * the process logs one line with the mode.
++ */
++#ifndef VARIANT_DYLD
++#define LAB3_ELIDE_DEFAULT 1   /* port sets only; timer elision (bit 1) is opt-in, see 2. */
++#else
++#define LAB3_ELIDE_DEFAULT 0
++#endif
++int __lab3_elide_mode = LAB3_ELIDE_DEFAULT;
++
++#define LAB3_PS_SLOTS 4096
++struct lab3_ps_state {
++	uint64_t pending;    /* (name << 32) | pset of the deferred extract; 0 = none */
++	uint64_t inserted;   /* (name << 32) | pset this thread last inserted with KERN_SUCCESS; 0 = unknown */
++};
++static struct lab3_ps_state lab3_ps[LAB3_PS_SLOTS];
++static int lab3_ps_pending_threads;
++
++static inline struct lab3_ps_state* lab3_ps_for(int socket)
++{
++	return (socket >= 0 && socket < LAB3_PS_SLOTS) ? &lab3_ps[socket] : NULL;
++}
++
++static inline uint64_t lab3_ps_key(mach_port_name_t name, mach_port_name_t pset)
++{
++	return ((uint64_t)name << 32) | (uint64_t)pset;
++}
++
++/* send the deferred extract of this thread now; called with the thread's socket */
++static void lab3_ps_flush(struct lab3_ps_state* st)
++{
++	uint64_t key = __atomic_exchange_n(&st->pending, 0, __ATOMIC_ACQ_REL);
++	if (key == 0)
++		return;
++	__atomic_sub_fetch(&lab3_ps_pending_threads, 1, __ATOMIC_RELAXED);
++	__atomic_store_n(&st->inserted, 0, __ATOMIC_RELAXED);
++	(void)dserver_rpc_mach_port_extract_member(mach_task_self_, (mach_port_name_t)(key >> 32), (mach_port_name_t)key);
++}
++
++/* lab 3 0255: called by dserver_rpc_hooks_send_message before every RPC is sent (dserver-rpc-defs.h) */
++void __lab3_rpc_before_send(int socket, const void* call)
++{
++	if (__atomic_load_n(&lab3_ps_pending_threads, __ATOMIC_RELAXED) == 0)
++		return;
++	struct lab3_ps_state* st = lab3_ps_for(socket);
++	if (!st)
++		return;
++	uint64_t key = __atomic_load_n(&st->pending, __ATOMIC_ACQUIRE);
++	if (key == 0)
++		return;
++	const dserver_rpc_callhdr_t* hdr = call;
++	switch (hdr->number) {
++		case dserver_callnum_mach_msg_overwrite: {
++			const dserver_rpc_call_mach_msg_overwrite_t* m = call;
++			if (!(m->body.option & MACH_RCV_MSG) || m->body.rcv_name != (uint32_t)key)
++				return;   /* does not receive on the port set */
++			break;
++		}
++		case dserver_callnum_mach_port_deallocate: {
++			/* dropping a right on another name cannot change this port set or its member */
++			const dserver_rpc_call_mach_port_deallocate_t* d = call;
++			if (d->body.name != (uint32_t)key && d->body.name != (uint32_t)(key >> 32))
++				return;
++			break;
++		}
++		/* calls that can see or change port rights and port-set membership: send the deferred extract first */
++		case dserver_callnum_mach_port_allocate:
++		case dserver_callnum_mach_port_mod_refs:
++		case dserver_callnum_mach_port_move_member:
++		case dserver_callnum_mach_port_insert_right:
++		case dserver_callnum_mach_port_insert_member:
++		case dserver_callnum_mach_port_extract_member:
++		case dserver_callnum_mach_port_construct:
++		case dserver_callnum_mach_port_destruct:
++		case dserver_callnum_mach_port_guard:
++		case dserver_callnum_mach_port_unguard:
++		case dserver_callnum_mach_port_request_notification:
++		case dserver_callnum_mach_port_get_attributes:
++		case dserver_callnum_mach_port_type:
++		case dserver_callnum_kqchan_mach_port_open:
++		case dserver_callnum_debug_list_ports:
++		case dserver_callnum_debug_list_members:
++		case dserver_callnum_debug_list_messages:
++			break;
++		default:
++			/* everything else (timers, psynch, semaphores, VM, thread and process lifecycle, and above all
++			 * interrupt_enter/interrupt_exit, which a signal handler sends while this thread may still have a
++			 * suspended call in darlingserver) cannot observe the membership and must not be preceded by
++			 * another call */
++			return;
++	}
++	lab3_ps_flush(st);
++}
++
++static kern_return_t lab3_insert_member(mach_port_name_t target, mach_port_name_t name, mach_port_name_t pset)
++{
++	struct lab3_ps_state* st = NULL;
++	uint64_t key = lab3_ps_key(name, pset);
++	if ((__lab3_elide_mode & 1) && target == mach_task_self_ && name != 0 && pset != 0) {
++		st = lab3_ps_for(mach_driver_get_fd());
++		if (st) {
++			uint64_t expected = key;
++			if (__atomic_compare_exchange_n(&st->pending, &expected, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
++				/* extract deferred, insert of the same pair: the port never left the set */
++				__atomic_sub_fetch(&lab3_ps_pending_threads, 1, __ATOMIC_RELAXED);
++				return KERN_SUCCESS;
++			}
++		}
++	}
++	int code = dserver_rpc_mach_port_insert_member(target, name, pset);
++	if (code < 0) {
++		__simple_printf("mach_port_insert_member failed (internally): %d\n", code);
++		__simple_abort();
++	}
++	if (st)
++		__atomic_store_n(&st->inserted, code == KERN_SUCCESS ? key : 0, __ATOMIC_RELAXED);
++	return code;
++}
++
++static kern_return_t lab3_extract_member(mach_port_name_t target, mach_port_name_t name, mach_port_name_t pset)
++{
++	struct lab3_ps_state* st = NULL;
++	uint64_t key = lab3_ps_key(name, pset);
++	if ((__lab3_elide_mode & 1) && target == mach_task_self_ && name != 0 && pset != 0) {
++		st = lab3_ps_for(mach_driver_get_fd());
++		if (st && __atomic_load_n(&st->inserted, __ATOMIC_RELAXED) == key) {
++			uint64_t prev = __atomic_exchange_n(&st->pending, key, __ATOMIC_ACQ_REL);
++			if (prev == 0) {
++				__atomic_add_fetch(&lab3_ps_pending_threads, 1, __ATOMIC_RELAXED);
++				return KERN_SUCCESS;
++			}
++			if (prev == key)
++				return KERN_SUCCESS;
++			/* another pair was pending (only possible from a signal handler on this thread): send it, keep ours */
++			__atomic_store_n(&st->inserted, 0, __ATOMIC_RELAXED);
++			(void)dserver_rpc_mach_port_extract_member(mach_task_self_, (mach_port_name_t)(prev >> 32), (mach_port_name_t)prev);
++			return KERN_SUCCESS;
++		}
++	}
++	int code = dserver_rpc_mach_port_extract_member(target, name, pset);
++	if (code < 0) {
++		__simple_printf("mach_port_extract_member failed (internally): %d\n", code);
++		__simple_abort();
++	}
++	if (st)
++		__atomic_store_n(&st->inserted, 0, __ATOMIC_RELAXED);
++	return code;
++}
++
++#define LAB3_TMR_SLOTS 64
++#define LAB3_TMR_MARGIN_NS 50000ull
++struct lab3_tmr {
++	uint32_t lock;       /* try-lock only: never spins, so a signal handler cannot deadlock on it */
++	uint32_t inflight;   /* arm/cancel/create/destroy RPCs in progress for names in this slot */
++	uint64_t gen;        /* bumped before each of those RPCs */
++	uint64_t rec_gen;    /* gen the record was taken at; the record holds only while gen == rec_gen */
++	uint32_t name, kind; /* kind 0 = no record, 1 = mk_timer_arm, 2 = mk_timer_arm_leeway */
++	uint64_t deadline, flags, leeway;
++};
++static struct lab3_tmr lab3_tmr[LAB3_TMR_SLOTS];
++
++static inline struct lab3_tmr* lab3_tmr_for(mach_port_name_t name)
++{
++	return &lab3_tmr[((name >> 8) ^ name) & (LAB3_TMR_SLOTS - 1)];
++}
++
++static inline bool lab3_tmr_trylock(struct lab3_tmr* t)
++{
++	return __atomic_exchange_n(&t->lock, 1, __ATOMIC_ACQUIRE) == 0;
++}
++
++static inline void lab3_tmr_unlock(struct lab3_tmr* t)
++{
++	__atomic_store_n(&t->lock, 0, __ATOMIC_RELEASE);
++}
++
++/* true when (name, kind, deadline, flags, leeway) is exactly what the timer is armed with and the deadline is ahead */
++static bool lab3_tmr_unchanged(mach_port_name_t name, uint32_t kind, uint64_t deadline, uint64_t flags, uint64_t leeway)
++{
++	struct lab3_tmr* t = lab3_tmr_for(name);
++	bool same = false;
++	if (!lab3_tmr_trylock(t))
++		return false;
++	if (t->kind == kind && t->name == name && t->deadline == deadline && t->flags == flags && t->leeway == leeway
++		&& t->rec_gen == __atomic_load_n(&t->gen, __ATOMIC_ACQUIRE))
++		same = true;
++	lab3_tmr_unlock(t);
++	return same && mach_absolute_time() + LAB3_TMR_MARGIN_NS < deadline;
++}
++
++static uint64_t lab3_tmr_begin(mach_port_name_t name)
++{
++	struct lab3_tmr* t = lab3_tmr_for(name);
++	__atomic_add_fetch(&t->inflight, 1, __ATOMIC_ACQ_REL);
++	return __atomic_add_fetch(&t->gen, 1, __ATOMIC_ACQ_REL);
++}
++
++static void lab3_tmr_end(mach_port_name_t name, uint64_t gen, uint32_t kind, uint64_t deadline, uint64_t flags, uint64_t leeway)
++{
++	struct lab3_tmr* t = lab3_tmr_for(name);
++	if (kind && lab3_tmr_trylock(t)) {
++		if (__atomic_load_n(&t->gen, __ATOMIC_ACQUIRE) == gen && __atomic_load_n(&t->inflight, __ATOMIC_ACQUIRE) == 1) {
++			t->name = name; t->kind = kind; t->deadline = deadline; t->flags = flags; t->leeway = leeway; t->rec_gen = gen;
++		}
++		lab3_tmr_unlock(t);
++	}
++	__atomic_sub_fetch(&t->inflight, 1, __ATOMIC_ACQ_REL);
++}
++
++/* lab 3 0255: rseq-based getcpu. glibc registers an rseq area for every thread at TPIDR_EL0 + __rseq_offset (TPIDR_EL0
++ * is glibc's thread pointer under Darling; Darwin TSD uses the emulated TPIDRRO_EL0), and the kernel keeps its cpu_id
++ * (offset 4) current. __linux_syscall(__NR_getcpu) (Darling's _os_cpu_number, pthread_cpu_number_np, libmalloc) reads it
++ * instead of entering the kernel when it is valid (>= 0), else falls back to the system call. Resolved once at init
++ * through _elfcalls (dlopen(NULL) + dlsym), and enabled only if the main thread's rseq cpu_id matches getcpu.
++ * FROSTLINE_RSEQ_CPU=0 turns it off. */
++long __lab3_rseq_off;
++int __lab3_rseq_ok;
++
++void __lab3_0255_init(void)
++{
++#if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
++	if (!_elfcalls || !_elfcalls->dlopen || !_elfcalls->dlsym)
++		return;
++	void* h = _elfcalls->dlopen(NULL);
++	if (!h)
++		return;
++	char* (*ge)(const char*) = (char* (*)(const char*))_elfcalls->dlsym(h, "getenv");
++	const char* ev = ge ? ge("FROSTLINE_RPC_ELIDE") : NULL;
++	const char* rv = ge ? ge("FROSTLINE_RSEQ_CPU") : NULL;
++	if (ev && ev[0] >= '0' && ev[0] <= '9')
++		__lab3_elide_mode = (int)__simple_atoi(ev, NULL);
++	const long* off = (const long*)_elfcalls->dlsym(h, "__rseq_offset");
++	const unsigned int* size = (const unsigned int*)_elfcalls->dlsym(h, "__rseq_size");
++	if (!(rv && rv[0] == '0') && off && size && *size >= 8) {
++		uintptr_t tp;
++		__asm__ volatile("mrs %0, tpidr_el0" : "=r"(tp));
++		unsigned int sys_cpu = 0;
++		int r = (int)LINUX_SYSCALL(__NR_getcpu, &sys_cpu, 0, 0);
++		int32_t rs_cpu = tp ? *(volatile int32_t*)(tp + *off + 4) : -1;
++		if (r == 0 && rs_cpu >= 0 && (unsigned int)rs_cpu == sys_cpu) {
++			__lab3_rseq_off = *off;
++			__atomic_store_n(&__lab3_rseq_ok, 1, __ATOMIC_RELEASE);
++		}
++	}
++	if (ev || rv)
++		__simple_fprintf(2, "darling: lab3-0255 rpc-elide mode=%d rseq-cpu=%d\n", __lab3_elide_mode, __lab3_rseq_ok);
++#endif
++}
++
++/* fork child: per-thread sockets are new and the child's port space has none of the parent's port sets or timers */
++void __lab3_0255_postfork(void)
++{
++	for (int i = 0; i < LAB3_PS_SLOTS; i++) {
++		lab3_ps[i].pending = 0;
++		lab3_ps[i].inserted = 0;
++	}
++	__atomic_store_n(&lab3_ps_pending_threads, 0, __ATOMIC_RELAXED);
++	for (int i = 0; i < LAB3_TMR_SLOTS; i++) {
++		lab3_tmr[i].lock = 0;
++		lab3_tmr[i].inflight = 0;
++		lab3_tmr[i].kind = 0;
++		lab3_tmr[i].gen++;
++	}
++}
++
++
+ mach_port_name_t mach_reply_port_impl(void)
+ {
+ 	unsigned int port_name;
+@@ -624,14 +926,7 @@ kern_return_t _kernelrpc_mach_port_insert_member_trap_impl(
+ 				mach_port_name_t pset
+ )
+ {
+-	int code = dserver_rpc_mach_port_insert_member(target, name, pset);
+-
+-	if (code < 0) {
+-		__simple_printf("mach_port_insert_member failed (internally): %d\n", code);
+-		__simple_abort();
+-	}
+-
+-	return code;
++	return lab3_insert_member(target, name, pset);
+ }
+ 
+ kern_return_t _kernelrpc_mach_port_extract_member_trap_impl(
+@@ -640,14 +935,7 @@ kern_return_t _kernelrpc_mach_port_extract_member_trap_impl(
+ 				mach_port_name_t pset
+ )
+ {
+-	int code = dserver_rpc_mach_port_extract_member(target, name, pset);
+-
+-	if (code < 0) {
+-		__simple_printf("mach_port_extract_member failed (internally): %d\n", code);
+-		__simple_abort();
+-	}
+-
+-	return code;
++	return lab3_extract_member(target, name, pset);
+ }
+ 
+ kern_return_t _kernelrpc_mach_port_construct_trap_impl(
+@@ -921,11 +1209,14 @@ mach_port_name_t mk_timer_create_impl(void)
+ 	if (dserver_rpc_mk_timer_create(&port_name) < 0) {
+ 		port_name = MACH_PORT_NULL;
+ 	}
++	if ((__lab3_elide_mode & 2) && port_name != MACH_PORT_NULL)
++		lab3_tmr_end(port_name, lab3_tmr_begin(port_name), 0, 0, 0, 0);   /* lab 3 0255: a reused name has no record */
+ 	return port_name;
+ }
+ 
+ kern_return_t mk_timer_destroy_impl(mach_port_name_t name)
+ {
++	uint64_t gen = (__lab3_elide_mode & 2) ? lab3_tmr_begin(name) : 0;
+ 	int code = dserver_rpc_mk_timer_destroy(name);
+ 
+ 	if (code < 0) {
+@@ -933,11 +1224,19 @@ kern_return_t mk_timer_destroy_impl(mach_port_name_t name)
+ 		__simple_abort();
+ 	}
+ 
++	if (__lab3_elide_mode & 2)
++		lab3_tmr_end(name, gen, 0, 0, 0, 0);
+ 	return code;
+ }
+ 
+ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
+ {
++	uint64_t gen = 0;
++	if (__lab3_elide_mode & 2) {
++		if (lab3_tmr_unchanged(name, 1, expire_time, 0, 0))
++			return KERN_SUCCESS;   /* lab 3 0255: already armed with this deadline */
++		gen = lab3_tmr_begin(name);
++	}
+ 	int code = dserver_rpc_mk_timer_arm(name, expire_time);
+ 
+ 	if (code < 0) {
+@@ -945,11 +1244,19 @@ kern_return_t mk_timer_arm_impl(mach_port_name_t name, uint64_t expire_time)
+ 		__simple_abort();
+ 	}
+ 
++	if (__lab3_elide_mode & 2)
++		lab3_tmr_end(name, gen, code == KERN_SUCCESS ? 1 : 0, expire_time, 0, 0);
+ 	return code;
+ }
+ 
+ kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t mk_timer_flags, uint64_t expire_time, uint64_t mk_leeway)
+ {
++	uint64_t gen = 0;
++	if (__lab3_elide_mode & 2) {
++		if (lab3_tmr_unchanged(name, 2, expire_time, mk_timer_flags, mk_leeway))
++			return KERN_SUCCESS;   /* lab 3 0255: already armed with this deadline, flags and leeway */
++		gen = lab3_tmr_begin(name);
++	}
+ 	int code = dserver_rpc_mk_timer_arm_leeway(name, mk_timer_flags, expire_time, mk_leeway);
+ 
+ 	if (code < 0) {
+@@ -957,11 +1264,14 @@ kern_return_t mk_timer_arm_leeway_impl(mach_port_name_t name, uint64_t mk_timer_
+ 		__simple_abort();
+ 	}
+ 
++	if (__lab3_elide_mode & 2)
++		lab3_tmr_end(name, gen, code == KERN_SUCCESS ? 2 : 0, expire_time, mk_timer_flags, mk_leeway);
+ 	return code;
+ }
+ 
+ kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time)
+ {
++	uint64_t gen = (__lab3_elide_mode & 2) ? lab3_tmr_begin(name) : 0;
+ 	int code = dserver_rpc_mk_timer_cancel(name, result_time);
+ 
+ 	if (code < 0) {
+@@ -969,6 +1279,8 @@ kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time)
+ 		__simple_abort();
+ 	}
+ 
++	if (__lab3_elide_mode & 2)
++		lab3_tmr_end(name, gen, 0, 0, 0, 0);
+ 	return code;
+ }
+ 

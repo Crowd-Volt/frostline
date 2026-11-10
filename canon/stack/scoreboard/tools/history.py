@@ -7,7 +7,7 @@
   history.py flakes RUN.json... [--md OUT.md]              apps whose result flipped across these runs, with the reasons
 
 History line (JSON): {"ts", "date", "host", "devices", "kit": {...}, "apps", "usable", "usable_pct", "core", "core_pct",
-  "core_pct_excl_all_gated", "per_app": {app: {"u": 0|1, "c": "pass"|"fail"|"gated"|"gated/pass"|"not-run"|..., "why": str}}}
+  "core_pct_excl_all_gated", "mac_valid": {"apps", "usable", "usable_pct", "core", "core_pct", "excluded"}, "per_app": {app: {"u": 0|1, "c": "pass"|"fail"|"gated"|"gated/pass"|"not-run"|..., "why": str}}}
 Only result-level facts go in: no paths under the state dir, no fixture values (the run JSON is already scrubbed).
 Needs Pillow for `trend` only.
 """
@@ -58,6 +58,31 @@ def load_run(p):
     return d, per
 
 
+def registry():
+    try:
+        return {a['name']: a for a in json.loads((HERE / 'apps.json').read_text()).get('apps', [])}
+    except (OSError, ValueError):
+        return {}
+
+
+def pct(a, b):
+    return round(100.0 * a / b, 1) if b else None
+
+
+def mac_valid(e, reg=None):
+    """lab 4 L4-0136: the Mac-valid counts of a history line (the headline). Lines written before L4-0136 have none: they are
+    computed from per_app with this checkout's apps.json (`mac_valid: false` = a build that does not launch on the Mac iOS 26.5
+    simulator while its twin does), so the trend shows the headline for old runs too."""
+    if e.get('mac_valid'):
+        return e['mac_valid']
+    reg = registry() if reg is None else reg
+    per = e.get('per_app') or {}
+    keep = [k for k in per if (reg.get(k) or {}).get('mac_valid', True) is not False]
+    u, c = sum(per[k]['u'] for k in keep), sum(1 for k in keep if per[k]['c'] == 'pass')
+    return {'apps': len(keep), 'usable': u, 'usable_pct': pct(u, len(keep)), 'core': c, 'core_pct': pct(c, len(keep)),
+            'excluded': sorted(set(per) - set(keep)), 'derived': True}
+
+
 def kit_identity(home, label):
     k = {'label': label or None}
     if home:
@@ -81,9 +106,13 @@ def entry(run_json, kit):
     date = ts[:4] + '-' + ts[4:6] + '-' + ts[6:8] + 'T' + ts[9:11] + ':' + ts[11:13] + ':' + ts[13:15] + 'Z'
     kit = dict(kit, recipe=d.get('recipe'), cli_mode=d.get('cli_mode'))
     fx = {f.get('name'): f.get('ok') for f in d.get('fixtures') or [] if f.get('stage', 'up') == 'up' and f.get('name')}
+    mv = s.get('mac_valid')
+    mv = {'apps': mv['apps'], 'usable': mv['usable'], 'usable_pct': mv['usable_pct'], 'core': mv['core_pass'], 'core_pct': mv['core_pct'],
+          'excluded': mv.get('excluded') or []} if mv else mac_valid({'per_app': per})
     return {'ts': ts, 'date': date, 'host': d.get('host'), 'devices': d.get('devices'), 'wall_s': d.get('wall_s'), 'kit': kit,
             'apps': s.get('apps'), 'usable': s.get('usable'), 'usable_pct': s.get('usable_pct'),
             'core': s.get('core_pass'), 'core_pct': s.get('core_pct_all'), 'core_pct_excl_all_gated': s.get('core_pct_excl_all_gated'),
+            'mac_valid': mv,
             'fixtures_up': fx or None, 'secret_scrub': d.get('secret_scrub'), 'per_app': per,
             # L4-0128: how cold launches were scheduled, and the disk the run saw (run.py's 1 Hz sampler)
             'sched': {k: (d.get('scheduler') or {}).get(k) for k in ('order', 'cold_max', 'io_some_max')} if d.get('scheduler') else None,
@@ -111,7 +140,8 @@ def cmd_append(a):
         return 0
     with open(a.history, 'a') as f:
         f.write(json.dumps(e, sort_keys=True) + '\n')
-    print(json.dumps({'ok': True, 'appended': True, 'ts': e['ts'], 'usable': e['usable'], 'core': e['core'], 'apps': e['apps']}))
+    print(json.dumps({'ok': True, 'appended': True, 'ts': e['ts'], 'usable': e['usable'], 'core': e['core'], 'apps': e['apps'],
+                      'mac_valid': e['mac_valid']}))
     return 0
 
 
@@ -144,6 +174,7 @@ def diff(ea, eb):
     ok = lambda c: c == 'pass'   # noqa: E731  (as the summary counts it: a gated preview pass is not a core pass)
     out = {'from': ea['ts'], 'to': eb['ts'],
            'usable': [ea['usable'], eb['usable']], 'core': [ea['core'], eb['core']], 'apps': [ea['apps'], eb['apps']],
+           'mac_valid': [mac_valid(ea), mac_valid(eb)],
            'newly_usable': [], 'newly_unusable': [], 'core_newly_passing': [], 'core_newly_failing': [],
            'added': sorted(set(pb) - set(pa)), 'removed': sorted(set(pa) - set(pb)), 'reason_changed': []}
     w = io_flag(eb)
@@ -168,8 +199,10 @@ def diff_md(d):
     L = ['# Scoreboard diff: %s → %s' % (d['from'], d['to']), '']
     if d.get('io_warning'):
         L += ['**Host warning:** %s' % d['io_warning'], '']
-    L += [
-         'Usable %s → %s, core %s → %s (apps %s → %s).' % (d['usable'][0], d['usable'][1], d['core'][0], d['core'][1],
+    ma, mb = d.get('mac_valid') or [{}, {}]
+    L += ['**Mac-valid builds (headline):** usable %s/%s → %s/%s, core %s/%s → %s/%s.' % (
+        ma.get('usable'), ma.get('apps'), mb.get('usable'), mb.get('apps'), ma.get('core'), ma.get('apps'), mb.get('core'), mb.get('apps')), '',
+         'All builds: usable %s → %s, core %s → %s (apps %s → %s).' % (d['usable'][0], d['usable'][1], d['core'][0], d['core'][1],
                                                          d['apps'][0], d['apps'][1]), '']
     sec = [('Newly usable', d['newly_usable']), ('Newly NOT usable', d['newly_unusable']),
            ('Core newly passing', d['core_newly_passing']), ('Core newly failing', d['core_newly_failing']),
@@ -246,7 +279,7 @@ def cmd_trend(a):
     n = len(hist)
     sc = 2   # draw at 2x for a crisp PNG
     W = 1000
-    ml, mr, mt = 56, 190, 64
+    ml, mr, mt = 56, 270, 64
     ph = 260
     cw = max(10, min(36, (W - ml - mr) // max(n, 1)))
     W = ml + mr + cw * n if n * cw + ml + mr > W else W
@@ -256,7 +289,11 @@ def cmd_trend(a):
     d = ImageDraw.Draw(im)
     f12, f13, f16 = font(12 * sc), font(13 * sc), font(17 * sc)
     T = lambda xy, s, f=f12, fill=INK2, anchor='la': d.text((xy[0] * sc, xy[1] * sc), s, font=f, fill=fill, anchor=anchor)   # noqa: E731
-    T((ml, 18), 'Scoreboard: usable and core-flow pass rate per run', f16, INK)
+    T((ml, 18), 'Scoreboard: usable and core-flow pass rate per run, Mac-valid builds (solid) and all builds (dashed)', f16, INK)
+    reg = registry()
+    for h in hist:   # lab 4 L4-0136: the headline series (derived from per_app for lines written before it)
+        mv = mac_valid(h, reg)
+        h['_mv_usable_pct'], h['_mv_core_pct'], h['_mv'] = mv['usable_pct'], mv['core_pct'], mv
     T((ml, 42), '%d runs, %s to %s UTC. Latest kit: %s.' % (n, hist[0]['date'][:16].replace('T', ' '), hist[-1]['date'][:16].replace('T', ' '), (hist[-1].get('kit') or {}).get('label') or (hist[-1].get('kit') or {}).get('recipe')))
     x0, x1 = ml, ml + cw * n
     ystep = lambda v: mt + ph - ph * v / 100.0   # noqa: E731
@@ -270,9 +307,16 @@ def cmd_trend(a):
         y = ystep(tgt)
         for xx in range(x0, x1, 8):
             d.line([(xx * sc, y * sc), (min(xx + 4, x1) * sc, y * sc)], fill=col, width=1 * sc)
-        T((x1, y - 3), name, anchor='rb')
+        T((x0 + 6, y - 3), name, anchor='lb')   # L4-0136: left, clear of the end labels
     cx = lambda i: x0 + cw * i + cw / 2   # noqa: E731
-    for key, col, name in (('usable_pct', S_USABLE, 'Usable'), ('core_pct', S_CORE, 'Core flow')):
+    for key, col in (('usable_pct', S_USABLE), ('core_pct', S_CORE)):   # all builds: thin dashed, no markers
+        pts = [(cx(i), ystep(h.get(key) or 0)) for i, h in enumerate(hist)]
+        for (xa, ya), (xb, yb) in zip(pts, pts[1:]):
+            n_d = max(1, int(((xb - xa) ** 2 + (yb - ya) ** 2) ** 0.5 // 6))
+            for k in range(0, n_d, 2):
+                d.line([((xa + (xb - xa) * k / n_d) * sc, (ya + (yb - ya) * k / n_d) * sc),
+                        ((xa + (xb - xa) * (k + 1) / n_d) * sc, (ya + (yb - ya) * (k + 1) / n_d) * sc)], fill=col, width=1 * sc)
+    for key, col, name in (('_mv_usable_pct', S_USABLE, 'Usable'), ('_mv_core_pct', S_CORE, 'Core flow')):
         pts = [(cx(i), ystep(h.get(key) or 0)) for i, h in enumerate(hist)]
         if len(pts) > 1:
             d.line([(x * sc, y * sc) for x, y in pts], fill=col, width=2 * sc, joint='curve')
@@ -284,8 +328,9 @@ def cmd_trend(a):
             else:
                 d.ellipse([(x - r) * sc, (y - r) * sc, (x + r) * sc, (y + r) * sc], fill=col)
         last = hist[-1]
-        T((pts[-1][0] + 10, pts[-1][1]), '%s %s%% (%s/%s)' % (name, last.get(key), last.get('usable' if key == 'usable_pct' else 'core'),
-                                                              last.get('apps')), f13, INK, anchor='lm')
+        allk = 'usable' if key == '_mv_usable_pct' else 'core'
+        T((pts[-1][0] + 10, pts[-1][1]), '%s %s%% (%s/%s; all %s/%s)' % (name, last.get(key), last['_mv'].get(allk), last['_mv'].get('apps'),
+                                                                     last.get(allk), last.get('apps')), f13, INK, anchor='lm')
     step = max(1, -(-90 // cw))   # one label per ~90 px
     marks = list(range(0, n, step))
     if marks[-1] != n - 1:
@@ -297,7 +342,7 @@ def cmd_trend(a):
     T((ml, ys - 22), 'Per app (columns = runs, oldest left)', f13, INK)
     for j, app in enumerate(apps):
         y = ys + ch * j
-        T((x1 + 8, y + ch / 2), app, anchor='lm')
+        T((x1 + 8, y + ch / 2), app + ('  (not Mac-valid)' if (reg.get(app) or {}).get('mac_valid', True) is False else ''), anchor='lm')
         for i, h in enumerate(hist):
             st = cell_state(h['per_app'].get(app))
             d.rectangle([(x0 + cw * i + 1) * sc, (y + 1) * sc, (x0 + cw * (i + 1) - 1) * sc, (y + ch - 1) * sc], fill=ST[st])

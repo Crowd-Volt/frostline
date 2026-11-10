@@ -1,0 +1,63 @@
+From b598b6d11dc4a23d92522d7e055f113060635b13 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 9 Nov 2026 21:48:06 +0000
+Subject: [PATCH] feat(iridium): translate air.pack and air.unpack of normalized
+ formats
+
+air.unpack.unorm4x8.v4f16 and friends map onto GLSL.std.450
+Unpack/Pack{U,S}norm{4x8,2x16}, which work on 32-bit float vectors; a
+half vector is converted on the way in or out.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/iridium/air.cpp | 34 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 562ad3d..2d196a9 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1134,6 +1134,40 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 		return false;
+ 	}
+ 
++	// packed normalized values: air.unpack.<format>.<result type>, air.pack.<format>.<source type>
++	if (parts.size() == 4 && (fn == "unpack" || fn == "pack")) {
++		struct PackFormat {
++			std::string_view name;
++			GLSLOpcode unpack;
++			GLSLOpcode pack;
++			uint32_t lanes;
++		};
++		static const PackFormat formats[] = {
++			{ "unorm4x8", GLSLOpcode::UnpackUnorm4x8, GLSLOpcode::PackUnorm4x8, 4 },
++			{ "snorm4x8", GLSLOpcode::UnpackSnorm4x8, GLSLOpcode::PackSnorm4x8, 4 },
++			{ "unorm2x16", GLSLOpcode::UnpackUnorm2x16, GLSLOpcode::PackUnorm2x16, 2 },
++			{ "snorm2x16", GLSLOpcode::UnpackSnorm2x16, GLSLOpcode::PackSnorm2x16, 2 },
++		};
++		for (auto& format: formats) {
++			if (format.name != parts[2]) {
++				continue;
++			}
++			// GLSL.std.450 packs and unpacks 32-bit float vectors; a half vector is converted on the way
++			auto float32 = builder.declareType(Type(Type::FloatTag {}, 32));
++			auto vector32 = builder.declareType(Type(Type::VectorTag {}, format.lanes, float32));
++			if (fn == "unpack") {
++				auto unpacked = builder.encodeGLSLOp(format.unpack, vector32, { operand(0) });
++				resID = (type == vector32) ? unpacked : builder.encodeFConvert(type, unpacked);
++			} else {
++				auto source = operand(0);
++				auto sourceType = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, 0)));
++				resID = builder.encodeGLSLOp(format.pack, type, { sourceType == vector32 ? source : builder.encodeFConvert(vector32, source) });
++			}
++			return true;
++		}
++		return false;
++	}
++
+ 	// boolean vector reductions: air.all.v2i1, air.any.v4i1
+ 	if (parts.size() == 3 && (fn == "all" || fn == "any")) {
+ 		resID = builder.encodeOp(fn == "all" ? Opcode::All : Opcode::Any, type, { operand(0) });
+-- 
+2.43.0
+

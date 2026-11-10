@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 06:16:00 +0000
+Subject: [PATCH] D121: hw cachelinesize
+
+What: sysctl hw.cachelinesize (HW_CACHELINE), the data cache line size from CTR_EL0 (DminLine); 64 on other architectures.
+
+Why: The name did not exist. The simulator runtime's software H.264 codec (H264SW.videocodec) reads it once as the alignment of its aligned allocator; with 0 every aligned block came back as address 0 and the first decoded frame faulted (SIGSEGV, address -4).
+
+Evidence: lab 2 t28: native fault in H264SW.videocodec +0x1625CC `stur w9, [x8, #-0x4]` with x8 = 0 (alignment global 0, set from sysctlbyname("hw.cachelinesize")). After: the fault is gone; the next failure is D121's.
+Origin: lab 2 t28 C76 (PR #26, lab 2's D120)
+Canon3-Id: D121
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/helper/misc/sysctl_hw.c   | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+index 319949c..b741fa2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+@@ -42,6 +42,7 @@ static sysctl_handler(handle_cputhreadtype);
+ static sysctl_handler(handle_cpu64bitcapable);
+ static sysctl_handler(handle_machine);
+ static sysctl_handler(handle_cpufrequency);
++static sysctl_handler(handle_cachelinesize);
+ 
+ const struct known_sysctl sysctls_hw[] = {
+ 	{ .oid = HW_AVAILCPU, .type = CTLTYPE_INT, .exttype = "", .name = "availcpu", .handler = handle_availcpu },
+@@ -59,6 +60,7 @@ const struct known_sysctl sysctls_hw[] = {
+ 	{ .oid = _HW_64BITCAPABLE, .type = CTLTYPE_INT, .exttype = "", .name = "cpu64bit_capable", .handler = handle_cpu64bitcapable },
+ 	{ .oid = HW_MACHINE, .type = CTLTYPE_STRING, .exttype = "S", .name = "machine", .handler = handle_machine },
+ 	{ .oid = _HW_CPUFREQUENCY, .type = CTLTYPE_INT, .exttype = "", .name = "cpufrequency", .handler = handle_cpufrequency },
++	{ .oid = 16 /* HW_CACHELINE */, .type = CTLTYPE_INT, .exttype = "I", .name = "cachelinesize", .handler = handle_cachelinesize },   // lab 2 t28
+ 	{ .oid = -1 }
+ };
+ 
+@@ -209,3 +211,20 @@ sysctl_handler(handle_machine)
+ 	copyout_string(machine, (char*) old, oldlen);
+ 	return 0;
+ }
++
++/* lab 2 t28: hw.cachelinesize. The simulator runtime's software H.264 codec (H264SW.videocodec) sizes its aligned
++ * allocations by it; with no such name its alignment stayed 0, every aligned block came back as address 0 and the first
++ * decoded frame faulted (SIGSEGV at -4), so AVPlayer showed no video. The data cache line from CTR_EL0 (DminLine). */
++sysctl_handler(handle_cachelinesize)
++{
++	unsigned long line = 64;
++#if defined(__aarch64__)
++	unsigned long ctr;
++	__asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
++	if ((ctr >> 16) & 0xf)
++		line = 4UL << ((ctr >> 16) & 0xf);
++#endif
++	sysctl_handle_size(sizeof(int));
++	*((int*) old) = (int) line;
++	return 0;
++}

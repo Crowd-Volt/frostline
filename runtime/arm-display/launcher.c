@@ -193,10 +193,14 @@ static void daemons_stop(void) {
 /* lab 2 L2-LS-0018: one hosted daemon spawn from its stored spec (first launch and relaunches share it). */
 static const char *daemon_image, *daemon_prefix;
 struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char tag[128]; char plist[4096]; char d_out[4096]; char d_err[4096];
-                     int relaunch, relaunches, state; };   /* state: 0 running/idle, 1 demand (exited cleanly), 2 launching */
+                     int relaunch, relaunches, state;   /* state: 0 running/idle, 1 demand (exited cleanly), 2 launching */
+                     int crashes, loops; long started; };   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
 extern int linux_display_job_watch_owner(long);
 extern int linux_display_job_reclaim(long,int,int);
+extern int linux_display_job_fail(long,int);   /* lab 2 C74 */
+extern int linux_display_job_drain_orphans(long);   /* lab 2 C74 */
+static long daemon_mono_s(void){ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts); return (long)ts.tv_sec; }
 extern void (*linux_display_job_demand_hook)(long);
 static void *daemon_reaper(void *arg);
 static void daemon_demand(long old_owner);   /* lab 2 C50: companions */
@@ -287,9 +291,14 @@ static long daemon_spawn(int idx) {
       /* lab 2 C56: the UIKit marker (display.c uis_process_maps_uikit) in every provider-spawned job */
       const char *ukm=denv_get(&e,"LINUX_DISPLAY_DAEMON_UIKIT_MARK");
       if(ukm && strcmp(ukm,"/bin/LinuxUIKitMark.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
-      if(add_insert||diag||extreg||xsrole||tlsg||ukm){ char ins[1024]; const char *parts[6]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm};
+      /* lab 2 C68: the WebKit bridge (canon L4-0003) in a view-service job when the launch has it for the app child: an
+       * app-based view service such as SafariViewService is the WKWebView's UI process, so its WebKit helpers launch through the
+       * bridge's BrowserEngineKit factories as the app's do (LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE, run.py). */
+      const char *vwk=!strncmp(tag,"vs_",3)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE"):NULL;
+      if(vwk && strcmp(vwk,"/bin/FrostlineWebKitBridge.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk){ char ins[1024]; const char *parts[7]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<6;k++){ if(!parts[k])continue;
+        for(int k=0;k<7;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){pthread_mutex_unlock(&daemon_env_lock);return -15;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }
@@ -299,6 +308,21 @@ static long daemon_spawn(int idx) {
         for(const char *q=dl;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q);
           if(n==tl&&!strncmp(q,tag,n))dt_mode=1; q=qe?qe+1:NULL; } }
       if(dt_mode)denv_set(&e,"OS_ACTIVITY_DT_MODE","YES");
+      /* lab 2 C69: a view-service job is an app process (UIKit, its own scene), so it runs like the app child: no os_log stream
+       * (run.py sets OS_ACTIVITY_MODE=disable for the app). MEASURED t25 ic9: with streaming on, SafariViewService's main thread
+       * spent 20-60 s per keyboard bring-up in _os_activity_stream_reflect -> _xpc_pipe_simpleroutine (AssistantServices'
+       * AFPreferences debug lines, one synchronous send each). The larger cost was the dictation loop that run.py's managed seed ends. */
+      else if(!strncmp(tag,"vs_",3))denv_set(&e,"OS_ACTIVITY_MODE","disable");
+      /* lab 2 C71 (EXPERIMENT, viewsvc): dyld_sim resolves cryptex frameworks (SafariServices, SafariCore, AuthenticationServices,
+       * WebKit ...) under its fixed cryptex prefix in the derived binary tree, whose framework directories hold only Info.plist and
+       * the binary. Their CFBundles then have no localizations and every lookup returns SafariCore's "localized string not found"
+       * (MEASURED t26 strtrace: SafariServices/AuthenticationServices bundle = derived .../Cryptexes/OS/..., 1 localization; the
+       * resource view's copy of the same directory, same hard-linked binary: 53-55). The view's cryptex framework directories
+       * are searched first for a view-service job, so the image and its bundle are the resource view's. */
+      if(!strncmp(tag,"vs_",3) && !denv_get(&e,"DYLD_FRAMEWORK_PATH")){ const char *vr=denv_get(&e,"DYLD_ROOT_PATH");
+        if(!vr) vr=getenv("DYLD_ROOT_PATH");
+        char fp[8192]; if(vr && *vr && snprintf(fp,sizeof(fp),"%s/System/Cryptexes/OS/System/Library/Frameworks:%s/System/Cryptexes/OS/System/Library/PrivateFrameworks",vr,vr)<(int)sizeof(fp))
+          denv_set(&e,"DYLD_FRAMEWORK_PATH",fp); }
       /* lab 2 L2-LS-0009: runtime launchd jobs (LINUX_DISPLAY_JOB_ROOT_TAGS) see the genuine RuntimeRoot as their simulator root
        * (LINUX_DISPLAY_JOB_SIMULATOR_ROOT, the sealed base layer), as CoreSimulator gives every simulator process; dyld keeps the
        * resource view (DYLD_ROOT_PATH). MEASURED ls10: the view's merged directories are links, and lsd's MobileInstallation
@@ -319,7 +343,7 @@ static long daemon_spawn(int idx) {
       for(int i=0;i<e.n;i++){ int shared=0; for(int k=0;k<daemon_env_n&&!shared;k++)shared=e.v[i]==daemon_env_snapshot[k]; if(!shared)free(e.v[i]); }
       free(e.v);
       pthread_mutex_unlock(&daemon_env_lock);
-      daemon_pids[idx]=pid; }
+      daemon_pids[idx]=pid; sp->started=daemon_mono_s(); }
     fprintf(stderr,"linux-display daemon-spawn tag=%s pid=%ld program=%s host=%s\n",tag,pid,sp->prog,sp->ppath);
     /* lab 2 C50: companions. LINUX_DISPLAY_JOB_COMPANIONS=<job tag>=<helper tag>,... starts the helper (a demand-armed
      * provider helper with no names) each time that job is spawned, through the demand path (as a prewarm), so the helper
@@ -340,8 +364,11 @@ static long daemon_spawn(int idx) {
     if(pid>0&&sp->relaunch)linux_display_job_watch_owner(pid);
     return pid;
 }
-#define DAEMON_RELAUNCH_MAX 5          /* crash relaunches per job and launch */
+#define DAEMON_RELAUNCH_MAX 5          /* lab 2 C74: consecutive crashes before the job counts as crash-looping (was: per launch) */
 #define DAEMON_RELAUNCH_THROTTLE_S 1   /* launchd's ThrottleInterval is 10 s; a launch here lasts minutes */
+#define DAEMON_CRASH_RESET_S 30        /* lab 2 C74: a job that stayed up this long starts a fresh crash count */
+#define DAEMON_CRASH_COOLDOWN_S 10     /* lab 2 C74: after a crash loop its names answer 124 this long, then demand-start again */
+#define DAEMON_CRASH_LOOPS_MAX 3       /* lab 2 C74: after this many crash loops its names answer 124 for the rest of the launch */
 static void *daemon_relaunch_main(void *arg) {
  long idx=(long)arg; struct daemon_spec *sp=&daemon_specs[idx];
  int first=daemon_pids[idx]>=DAEMON_DEMAND_PLACEHOLDER;   /* lab 2 C16: first on-demand start */
@@ -351,7 +378,9 @@ static void *daemon_relaunch_main(void *arg) {
  return NULL;
 }
 static void daemon_demand(long old_owner) {
- for(int i=0;i<daemon_count;i++) if(daemon_specs[i].relaunch&&daemon_pids[i]==old_owner&&daemon_specs[i].relaunches<2*DAEMON_RELAUNCH_MAX) {
+ /* lab 2 C74: no per-launch cap here any more. It left a capped job's names reserved with nobody to start it (callers blocked);
+  * crash loops are now bounded in daemon_reaper, which fails the names instead (linux_display_job_fail). */
+ for(int i=0;i<daemon_count;i++) if(daemon_specs[i].relaunch&&daemon_pids[i]==old_owner) {
   /* lab 2 C44: atomic 1 -> 2, so a prewarm start and a real first lookup cannot both launch the job */
   int idle=1; if(!__atomic_compare_exchange_n(&daemon_specs[i].state,&idle,2,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))continue;
   daemon_specs[i].relaunches++;
@@ -384,25 +413,44 @@ static void daemon_prewarm_start(int idx,int delay_ms) {
  * Returns the job index, or -1 when no such job is hosted here. */
 /* lab 2 C59c: the live pid of hosted job <idx> (0 while it is not running) */
 long linux_display_job_pid(int idx) { return (idx>=0&&idx<daemon_count)?daemon_pids[idx]:0; }
+/* lab 2 C64: whether pid is a running hosted view-service job (run.py --view-services: tags vs_<executable>) */
+int linux_display_job_is_view_service(long pid) {
+ if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
+ for(int i=0;i<daemon_count;i++) if(daemon_pids[i]==pid&&!strncmp(daemon_specs[i].tag,"vs_",3))return 1;
+ return 0;
+}
 int linux_display_job_start_tag(const char *tag) {
  if(!tag||!*tag)return -1;
  for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,tag)){ daemon_prewarm_start(i,0);
    fprintf(stderr,"linux-display job-open tag=%s idx=%d state=%d\n",tag,i,daemon_specs[i].state); return i; }
  return -1;
 }
+/* lab 2 C73: "tag@ui" entries start once the app's first UI is up (the UI observer touches /frames/frostline-ui-ready at its
+ * ui-ready milestone; 60 s at most). Daemons that a device keeps running (sharingd, lsd) are warm for the app's first share or
+ * LaunchServices call without competing with its launch. */
+static struct daemon_prewarm daemon_prewarm_ui[MAX_DAEMONS]; static int daemon_prewarm_ui_n;
+static void *daemon_prewarm_ui_main(void *unused) {
+ (void)unused;
+ int waited=0; while(waited<60000&&access("/frames/frostline-ui-ready",F_OK)&&!daemons_stopping){ usleep(100000); waited+=100; }
+ fprintf(stderr,"linux-display job-prewarm-ui waited_ms=%d ready=%d jobs=%d\n",waited,!access("/frames/frostline-ui-ready",F_OK),daemon_prewarm_ui_n);
+ for(int i=0;i<daemon_prewarm_ui_n&&!daemons_stopping;i++)daemon_prewarm_start(daemon_prewarm_ui[i].idx,0);
+ return NULL;
+}
 /* Parse once, after the jobs are armed: "@0" entries start now, "@+N" entries wait for daemon_prewarm_app_launch(). */
 static void daemon_prewarm_arm(void) {
  const char *pw=getenv("LINUX_DISPLAY_JOB_PREWARM"); if(!pw||!*pw)return;
  for(const char *q=pw;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q); char ent[96];
   if(n&&n<sizeof(ent)){ memcpy(ent,q,n); ent[n]=0; char *at=strchr(ent,'@'); int after=0,ms=0;
-   if(at){ *at++=0; if(*at=='+'){after=1;at++;} ms=atoi(at); if(ms<0||ms>600000)ms=0; }
+   if(at){ *at++=0; if(!strcmp(at,"ui"))after=2; else { if(*at=='+'){after=1;at++;} ms=atoi(at); if(ms<0||ms>600000)ms=0; } }
    int found=0;
    for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,ent)&&daemon_pids[i]>=DAEMON_DEMAND_PLACEHOLDER) {
     found=1;
-    if(after){ if(daemon_prewarm_after_n<MAX_DAEMONS)daemon_prewarm_after[daemon_prewarm_after_n++]=(struct daemon_prewarm){i,ms}; }
+    if(after==2){ if(daemon_prewarm_ui_n<MAX_DAEMONS)daemon_prewarm_ui[daemon_prewarm_ui_n++]=(struct daemon_prewarm){i,0}; }   /* lab 2 C73 */
+    else if(after){ if(daemon_prewarm_after_n<MAX_DAEMONS)daemon_prewarm_after[daemon_prewarm_after_n++]=(struct daemon_prewarm){i,ms}; }
     else daemon_prewarm_start(i,ms); }
-   fprintf(stderr,"linux-display job-prewarm-armed tag=%s when=%s%d found=%d\n",ent,after?"app+":"arm+",ms,found); }
+   fprintf(stderr,"linux-display job-prewarm-armed tag=%s when=%s%d found=%d\n",ent,after==2?"ui+":after?"app+":"arm+",ms,found); }
   q=e?e+1:NULL; }
+ if(daemon_prewarm_ui_n){ pthread_t th; if(!pthread_create(&th,NULL,daemon_prewarm_ui_main,NULL))pthread_detach(th); }   /* lab 2 C73 */
 }
 static void daemon_prewarm_app_launch(void) {
  for(int i=0;i<daemon_prewarm_after_n;i++)daemon_prewarm_start(daemon_prewarm_after[i].idx,daemon_prewarm_after[i].delay_ms);
@@ -420,13 +468,32 @@ static void *daemon_reaper(void *arg) {
  struct daemon_spec *sp=&daemon_specs[idx];
  if(sp->relaunch&&!daemons_stopping&&w==pid) {
   int crashed=!WIFEXITED(status)||WEXITSTATUS(status)!=0;
-  int demand=!crashed||sp->relaunches>=DAEMON_RELAUNCH_MAX;
+  /* lab 2 C74: launchd-like crash-loop bound. A crash relaunches the job (throttled) up to DAEMON_RELAUNCH_MAX consecutive
+   * crashes; a job that stayed up DAEMON_CRASH_RESET_S, or exited cleanly, starts over. A crash loop fails the job's names
+   * (queued callers get their error), then they answer 124 for DAEMON_CRASH_COOLDOWN_S and the next lookup starts the job
+   * again; after DAEMON_CRASH_LOOPS_MAX loops they answer 124 for the rest of the launch. */
+  if(!crashed||daemon_mono_s()-sp->started>=DAEMON_CRASH_RESET_S)sp->crashes=0;
+  if(crashed)sp->crashes++;
+  int loop=crashed&&sp->crashes>=DAEMON_RELAUNCH_MAX;
+  int demand=!crashed||loop;
+  if(crashed&&!loop)linux_display_job_drain_orphans((long)pid);   /* callers waiting on a name it never checked in */
   linux_display_job_reclaim((long)pid,2000,demand);
-  if(!demand) {
+  if(loop) {
+   sp->loops++; sp->crashes=0;
+   int cool=sp->loops>=DAEMON_CRASH_LOOPS_MAX?-1:DAEMON_CRASH_COOLDOWN_S;
+   sp->state=1;
+   int k=linux_display_job_fail((long)pid,cool);
+   fprintf(stderr,"linux-display job-crash-loop tag=%s idx=%ld loops=%d names_failed=%d cooldown_s=%d status=%x\n",sp->tag,idx,sp->loops,k,cool,status);
+  } else if(!demand) {
    sleep(DAEMON_RELAUNCH_THROTTLE_S);
    if(!daemons_stopping){ sp->relaunches++; long np=daemon_spawn((int)idx);
     fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=crash status=%x\n",sp->tag,idx,np,sp->relaunches,status); }
   } else { sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d (next lookup launches it)\n",sp->tag,idx,sp->relaunches); }
+ } else if(!sp->relaunch&&!daemons_stopping&&w==pid) {
+  /* lab 2 C74: a daemon without launchd semantics is never started again: its names fail for the rest of the launch instead of
+   * staying reserved for nobody (a name it never checked in kept every caller waiting). */
+  int k=linux_display_job_fail((long)pid,-1);
+  fprintf(stderr,"linux-display job-gone tag=%s idx=%ld names_failed=%d status=%x\n",sp->tag,idx,k,status);
  }
  return NULL;
 }

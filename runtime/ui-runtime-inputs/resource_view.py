@@ -814,11 +814,23 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         /frostline-state, stat -1), so NSBundle found no UITableViewLocalizedSectionIndex.plist and +[UILocalizedIndexedCollation
         currentCollation] threw "Missing locale identifier in collation dictionary" (lab 4 TRIAGE #16, Swiftfin). Files keep their
         links (a second path identity for an image or a font matters; for a resource directory it does not)."""
+        if escape or not q.parent.name.endswith(('.framework', '.bundle', '.app', '.appex')):
+            return default, escape
         # canon4.19 P225: localized resource directories (.lproj) only. Every directory as a host escape (C62 as shipped) also turned
         # code directories such as vImage.framework/Libraries into /Volumes/SystemRoot links: with the dyld shared cache admitted,
         # libCGInterfaces.dylib no longer loaded there and UISwitch's gradient got a nil colour (MEASURED canon4.19 fresh VMs r1:
         # Bluesky aborted in CGGradientCreateWithColorsAndOptions before React Native started; home at 65-70 s instead of ~8 s)
-        if escape or not is_dir or not q.name.endswith('.lproj') or not q.parent.name.endswith(('.framework', '.bundle', '.app', '.appex')):
+        if is_dir and not q.name.endswith('.lproj'):
+            return default, escape
+        # lab 2 C71: in a cryptex bundle (System/Cryptexes/...) the bundle's own resource files (Info.plist, localization tables,
+        # asset catalogs) are host escapes as well. A guest that reaches the bundle through the bare /runtime-resources path
+        # (a view-service job loads its cryptex frameworks from the view, launcher.c C71) otherwise reads a clamped relative
+        # link: the cryptex frameworks' Info.plist (-> derived runtime) did not resolve, so CFBundle had no identifier and
+        # +[NSBundle bundleWithIdentifier:] returned nil for SafariServices (MEASURED t26 st3). Images and fonts keep their links.
+        # Only cryptex bundles: everywhere else a resolvable Info.plist changes behaviour (MEASURED t26: OpenGLES then finds
+        # GLEngine.bundle and faults in it, where EAGLContext(api:) was nil before). (canon4.20: merged with P225's .lproj rule)
+        if not is_dir and ('/System/Cryptexes/' not in str(q) or
+                           not q.name.endswith(('.plist', '.loctable', '.strings', '.stringsdict', '.car', '.json', '.html'))):
             return default, escape
         return DARLING_HOST_ROOT + _resolved(source), True
 

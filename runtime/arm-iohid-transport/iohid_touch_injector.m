@@ -10,6 +10,7 @@
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -396,10 +397,42 @@ static void input_activity(void) {
 }
 
 /* Publishes the whole plan. Returns 0 only when every step reached the ring. */
+static _Atomic(cv_iohid_router) injector_router;   /* lab 2 C69 */
+void cv_iohid_touch_injector_set_router(cv_iohid_router router) { atomic_store(&injector_router, router); }
+
+/* lab 2 C69: the plan's routing anchor: its first touch-down point (*key_only = 0), or none (*key_only = 1 when it has keys). */
+static int plan_anchor(const struct cv_plan *plan, double *x, double *y, int *key_only) {
+    int keys = 0;
+    for (uint32_t k = 0; k < plan->header.step_count; ++k) {
+        const struct cv_plan_step *s = &plan->steps[k];
+        if (s->kind == CV_STEP_DOWN || (s->kind == CV_STEP_FINGER && s->reserved == 0)) { *x = s->x; *y = s->y; *key_only = 0; return 1; }
+        keys |= s->kind == CV_STEP_KEY_DOWN || s->kind == CV_STEP_KEY_UP;
+    }
+    *x = *y = 0; *key_only = keys;
+    return keys;
+}
+
 static int run_plan(struct injector *i, int plan_index, const struct cv_plan *plan) {
     uint32_t context = plan->header.context_id;
     audit_token_t audit = {{0}};
     uint64_t generation = 0;
+    /* lab 2 C69: a routed plan uses the target's transport, lease, context and space; otherwise the app's, unchanged */
+    struct injector routed = *i;
+    double rdx = 0, rdy = 0;
+    cv_iohid_router router = atomic_load(&injector_router);
+    if (router) {
+        double ax, ay; int key_only;
+        struct cv_iohid_route route = {0};
+        if (plan_anchor(plan, &ax, &ay, &key_only) && !router(ax, ay, key_only, context, &route) && route.transport &&
+            route.read_live_lease && route.context_id) {
+            routed.transport = route.transport; routed.read_live_lease = route.read_live_lease;
+            routed.lease_context = route.lease_context; context = route.context_id; rdx = route.dx; rdy = route.dy;
+            record(i, "{\"event\":\"frostline-plan-routed\",\"plan\":%d,\"pid\":%ld,\"context_id\":%u,\"app_context_id\":%u,"
+                   "\"dx\":%.1f,\"dy\":%.1f,\"why\":\"%s\"}", plan_index, route.pid, context, plan->header.context_id,
+                   rdx, rdy, route.why ?: "");
+            i = &routed;
+        }
+    }
     int lease_error = i->read_live_lease(i->lease_context, &audit, &generation);
     if (lease_error || !generation) {
         record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"live-lease\",\"errno\":%d}",
@@ -437,7 +470,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             struct cv_finger f[CV_MAX_FINGERS]; uint32_t n = s->arg; int downs = 0, ups = 0;
             for (uint32_t j = 0; j < n; ++j) {
                 const struct cv_plan_step *q = &plan->steps[k + 1 + j];
-                f[j] = (struct cv_finger){q->x, q->y, q->arg, q->reserved};
+                f[j] = (struct cv_finger){q->x + rdx, q->y + rdy, q->arg, q->reserved};   /* C69: rdx/rdy */
                 downs += q->reserved == 0; ups += q->reserved == 2;
             }
             if (!in_gesture && downs) {
@@ -489,8 +522,8 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
                 gesture_start = ticks;
             }
             char attribute_stage[96] = {0};
-            event = make_touch(context, s->x, s->y, phase, ticks, initial_seconds, sender_id,
-                               attribute_stage, sizeof(attribute_stage));
+            event = make_touch(context, s->x + rdx, s->y + rdy, phase, ticks, initial_seconds, sender_id,
+                               attribute_stage, sizeof(attribute_stage));   /* C69: rdx/rdy */
             if (phase == 1) ++moves;
             if (phase == 2) { to_x = s->x; to_y = s->y; }
             if (!event) {

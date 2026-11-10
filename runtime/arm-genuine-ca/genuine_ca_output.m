@@ -421,6 +421,32 @@ void cv_gca_input_boost(void) {
     struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return;
     cvBoostUntilNS=(uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec+250000000ull;cvBoosts++;
 }
+/* lab 2 C69: BackBoard's hit test for touch routing (display.c vs_hid_route). QuartzCore's own render-side hit test of DisplayHost's
+ * output context, whose CALayerHosts host the app's scene layers, which host their own remote scenes (a view service's hosted
+ * scene): CARenderContextHitTest descends into them, CARenderLayerGetContextId names the hit layer's context and
+ * CARenderContextGetProcessId its client. MEASURED t25: a point in SafariViewService's sheet answers the service's scene window
+ * context and pid; a point outside it answers the app's context. (-[CAWindowServerDisplay contextIdAtPosition:] answers 0 here:
+ * DisplayHost renders its own context, it orders none on the display.) Injector thread only. Returns 0 with *context set. */
+static void *cvHitImage;static uint32_t cvHitOwnedContext;
+__attribute__((visibility("default"))) int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid);
+int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid) {
+    if(!context||!pid)return EINVAL;
+    *context=0;*pid=0;
+    if(!cvHitImage||!cvHitOwnedContext)return ENODEV;
+    static void *(*byId)(uint32_t);static void (*rel)(void *);static void (*lk)(void *),(*ulk)(void *);
+    static void *(*hit)(void *,CGPoint,uint32_t);static uint32_t (*layerCtx)(void *);static int (*ctxPid)(void *);static int looked;
+    if(!looked){looked=1;*(void **)&byId=dlsym(cvHitImage,"CARenderContextById");*(void **)&rel=dlsym(cvHitImage,"CARenderRelease");
+        *(void **)&lk=dlsym(cvHitImage,"CARenderContextLock");*(void **)&ulk=dlsym(cvHitImage,"CARenderContextUnlock");
+        *(void **)&hit=dlsym(cvHitImage,"CARenderContextHitTest");*(void **)&layerCtx=dlsym(cvHitImage,"CARenderLayerGetContextId");
+        *(void **)&ctxPid=dlsym(cvHitImage,"CARenderContextGetProcessId");}
+    if(!byId||!rel||!lk||!ulk||!hit||!layerCtx||!ctxPid)return ENOSYS;
+    void *root=byId(cvHitOwnedContext);uint32_t c=0;
+    if(!root)return ESRCH;
+    lk(root);void *layer=hit(root,CGPointMake(x,y),0);c=layer?layerCtx(layer):0;ulk(root);rel(root);
+    if(!c||c==cvHitOwnedContext)return ENOENT;
+    void *hc=byId(c);if(hc){*pid=ctxPid(hc);rel(hc);}
+    *context=c;return 0;
+}
 double cv_gca_pacing_next_delay_s(void) {
     if(!cvPace.active || !cvPace.periodNS)return -1;
     uint64_t now=nowNS(),P=cvPace.periodNS;
@@ -559,6 +585,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         @"kCAVirtualDisplayHeight":@(h),@"kCAVirtualDisplayName":@"LCD"}];
     if(!_display)return fail(error,ENODEV,@"No genuine virtual display.");
     _display.disablesUpdates=YES;[_server addDisplay:_display];
+    cvHitImage=_image;   /* lab 2 C69 */
     CGRect bounds=[(id)_display bounds];CGSize native=[(id)_display nativeSize];
     CGFloat scale=[(id<CVGCAScale>)_display scale];uint32_t did=[(id)_display displayId];
     if(![_server.displays containsObject:_display] || ![_display.name isEqual:@"LCD"] ||
@@ -581,6 +608,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     if(_context && _buffer)return YES;
     _context=[(id)NSClassFromString(@"CAContext") remoteContextWithOptions:@{}];
     if(!_context || !_context.contextId)return fail(error,EIO,@"Host remote RegisterClient failed.");
+    cvHitOwnedContext=_context.contextId;   /* lab 2 C69 */
     _buffer=_api.createBuffer(_width,_height);
     if(!_buffer || CFGetTypeID(_buffer)!=_api.bufferType() || ![self packed:error])
         return fail(error,EIO,@"Genuine buffer allocation/accessor validation failed.");

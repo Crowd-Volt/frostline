@@ -13,6 +13,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <stdatomic.h>
+#include <time.h>
 struct bootstrap_lookup {
  uint64_t handle,flags,type,lookup_handle;
  int64_t targetpid;
@@ -187,7 +188,17 @@ static inline uint32_t bootstrap_registry_lookup(const char *name) {
  * messages queue until the owner services them. Independent of the six
  * hardcoded names above. */
 #define BOOTSTRAP_RESERVED_MAX 256   /* lab 2 L2-LS-0007: was 24; lsd alone owns 14 MachServices (MEASURED ls08: 11 of them reserve-refused); covers lab 4 L4-0002 (160: + dynamic org.frostline.webkit.* helper names) */
-struct bootstrap_reserved_entry { char name[128]; uint32_t recv_port; uint32_t send_port; long owner; int moved; };
+/* lab 2 C74: failed_until = CLOCK_MONOTONIC second until which the name answers 124 (its job crash-looped or exited for good;
+ * 0 = serving, LONG_MAX = for the rest of the launch). orphan_deaths = job deaths while callers waited on the name unchecked-in. */
+struct bootstrap_reserved_entry { char name[128]; uint32_t recv_port; uint32_t send_port; long owner; int moved; long failed_until; int orphan_deaths; };
+static inline int bootstrap_reserved_failed(struct bootstrap_reserved_entry *e) {
+ long until=__atomic_load_n(&e->failed_until,__ATOMIC_ACQUIRE);
+ if(!until)return 0;
+ struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+ if((long)ts.tv_sec<until)return 1;
+ __atomic_compare_exchange_n(&e->failed_until,&until,0,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE);   /* cooldown over: the next lookup demand-starts the job */
+ return 0;
+}
 static struct bootstrap_reserved_entry bootstrap_reserved[BOOTSTRAP_RESERVED_MAX];
 static _Atomic int bootstrap_reserved_n;
 static inline int bootstrap_reserve_name(const char *name) {
@@ -203,6 +214,8 @@ static inline int bootstrap_reserve_name(const char *name) {
  bootstrap_reserved[n].send_port=port;
  bootstrap_reserved[n].owner=0;
  bootstrap_reserved[n].moved=0;
+ bootstrap_reserved[n].failed_until=0;
+ bootstrap_reserved[n].orphan_deaths=0;
  atomic_store_explicit(&bootstrap_reserved_n,n+1,memory_order_release);
  return 0;
 }
@@ -232,7 +245,7 @@ static int bootstrap_lookup_error(uint32_t routine,const struct bootstrap_lookup
   int zero=1; for(size_t i=0;i<sizeof(r->instance);i++)if(r->instance[i])zero=0;
   if(zero)return 0;
  }
- { struct bootstrap_reserved_entry *e0=bootstrap_reserved_find(r->name); if(e0)return 0; }
+ { struct bootstrap_reserved_entry *e0=bootstrap_reserved_find(r->name); if(e0)return bootstrap_reserved_failed(e0)?124:0; }   /* lab 2 C74 */
  if(!strcmp(r->name,"com.apple.backboard.hid-services.xpc")) {
   if(!atomic_load_explicit(&bootstrap_admitted_hid_delivery,memory_order_acquire))return 124;
   /* Same genuine BS named endpoint API as FrontBoard: routine804, flags512,
