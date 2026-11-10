@@ -45,6 +45,7 @@ static _Atomic int fsb_logs;
 static UIWindow *fsb_window;
 static UIView *fsb_bar;
 static dispatch_source_t fsb_timer;
+static void fsb_sync_visibility(const char *why);   /* lab 3 v49 L3-0276 */
 static int fsb_attempts;
 
 static BOOL fsb_responds(id o, const char *sel) { return o && [o respondsToSelector:sel_registerName(sel)]; }
@@ -142,7 +143,7 @@ static void fsb_arm_clock(void) {
     double now = [[NSDate date] timeIntervalSince1970];
     double first = 60.0 - fmod(now, 60.0) + 0.05;
     dispatch_source_set_timer(fsb_timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(first * NSEC_PER_SEC)), 60 * NSEC_PER_SEC, NSEC_PER_SEC / 4);
-    dispatch_source_set_event_handler(fsb_timer, ^{ fsb_push_time(); });
+    dispatch_source_set_event_handler(fsb_timer, ^{ fsb_push_time(); fsb_sync_visibility("minute"); });
     dispatch_resume(fsb_timer);
 }
 
@@ -197,6 +198,85 @@ static void fsb_dump(UIView *v, UIView *root, int depth) {
     FSB_LOG("tree %*s%s %.1f,%.1f %.1fx%.1f hidden=%d alpha=%.2f", depth * 2, "", class_getName(v.class),
             r.origin.x, r.origin.y, r.size.width, r.size.height, v.hidden, v.alpha);
     for (UIView *c in v.subviews) fsb_dump(c, root, depth + 1);
+}
+
+/* lab 3 v49 L3-0276: the app's status-bar visibility. On a device SpringBoard shows the status bar only while the app's scene
+ * client settings say it is visible (UIApplicationSceneClientSettings statusBarHidden, which UIKit fills from Info.plist
+ * UIStatusBarHidden, the view controllers' prefersStatusBarHidden and -[UIApplication setStatusBarHidden:]). This module plays
+ * SpringBoard's part, so it reads the same state UIKit computes for those settings (-[UIStatusBarManager isStatusBarHidden]
+ * of the bar's scene) and hides its window when the app hides its status bar. It re-reads after every UIKit status-bar
+ * appearance update (the selectors below, when present: UIKit calls them for setNeedsStatusBarAppearanceUpdate and on scene
+ * changes) and at each minute tick.
+ * UIKit's answer is only right when the scene host grants a status-bar height (L3-0270, the scene settings' statusBarHeight):
+ * with none, isStatusBarHidden and the client settings' statusBarHidden are YES for every app (MEASURED v49: Ice Cubes, whose
+ * view controller does not hide it). So this follows the app only when the scene's settings carry a non-zero statusBarHeight; otherwise
+ * the bar stays shown, as before. MEASURED v49 (canon4.21.1 + L3-0270): SpaceQuest (Info.plist UIStatusBarHidden YES,
+ * prefersStatusBarHidden YES) hidden=1, Ice Cubes hidden=0; all of UIStatusBarManager, UIApplication and both client-settings
+ * objects agree. */
+static UIWindowScene *fsb_window_scene;
+static int fsb_hidden_state = -1;
+/* The status-bar height the scene host granted (-[UIApplicationSceneSettings statusBarHeight] of the scene's settings), or 0. */
+static double fsb_granted_height(UIWindowScene *ws) {
+    SEL ss = sel_registerName("_effectiveUISettings"), hs = sel_registerName("statusBarHeight");
+    Method m = class_getInstanceMethod(object_getClass(ws), ss);
+    if (!m || strcmp(method_getTypeEncoding(m), "@16@0:8")) return 0;
+    id settings = ((id (*)(id, SEL))objc_msgSend)(ws, ss);
+    Method h = settings ? class_getInstanceMethod(object_getClass(settings), hs) : NULL;
+    if (!h || strcmp(method_getTypeEncoding(h), "d16@0:8")) return 0;
+    return ((double (*)(id, SEL))objc_msgSend)(settings, hs);
+}
+static BOOL fsb_app_hidden(UIWindowScene *ws) {
+    if (!(fsb_granted_height(ws) > 0)) return NO;
+    UIStatusBarManager *m = ws.statusBarManager;
+    return m ? m.isStatusBarHidden : NO;
+}
+static void fsb_sync_visibility(const char *why) {
+    if (!fsb_window || !fsb_window_scene) return;
+    BOOL h = fsb_app_hidden(fsb_window_scene);
+    if (h == fsb_hidden_state) return;
+    fsb_hidden_state = h;
+    fsb_window.hidden = h;
+    FSB_LOG("visibility app_hidden=%d window_hidden=%d why=%s", h, fsb_window.hidden, why);
+}
+#define FSB_HOOKS 6
+static SEL fsb_hook_sel[FSB_HOOKS];
+static IMP fsb_hook_orig[FSB_HOOKS];
+static void fsb_after_update(void) {
+    /* after UIKit's own update has run (it may finish it on a later turn of the run loop) */
+    dispatch_async(dispatch_get_main_queue(), ^{ fsb_sync_visibility("appearance-update"); });
+}
+/* Every hooked selector returns void and takes only object/integer arguments (x2-x4 on arm64), so one forwarding shape fits. */
+#define FSB_HOOK_FN(i) static void fsb_hook_##i(id self, SEL cmd, void *a, void *b, void *c) { \
+    ((void (*)(id, SEL, void *, void *, void *))fsb_hook_orig[i])(self, cmd, a, b, c); fsb_after_update(); }
+FSB_HOOK_FN(0) FSB_HOOK_FN(1) FSB_HOOK_FN(2) FSB_HOOK_FN(3) FSB_HOOK_FN(4) FSB_HOOK_FN(5)
+static IMP fsb_hook_fns[FSB_HOOKS] = {(IMP)fsb_hook_0, (IMP)fsb_hook_1, (IMP)fsb_hook_2, (IMP)fsb_hook_3, (IMP)fsb_hook_4, (IMP)fsb_hook_5};
+static void fsb_hook_updates(void) {
+    static const char *const sels[] = {"updateStatusBarAppearance", "updateStatusBarAppearanceWithAnimationParameters:",
+        "updateStatusBarAppearanceWithClientSettings:transitionContext:",
+        "_updateStatusBarAppearanceWithClientSettings:transitionContext:animationParameters:",
+        "_updateVisibilityForWindow:targetOrientation:animationParameters:", "setStatusBarHidden:animationParameters:"};
+    static const char *const classes[] = {"UIStatusBarManager", "UIWindowScene"};
+    int n = 0;
+    for (size_t k = 0; k < sizeof(classes) / sizeof(classes[0]); k++) {
+        Class C = NSClassFromString(@(classes[k]));
+        for (size_t i = 0; C && i < sizeof(sels) / sizeof(sels[0]) && n < FSB_HOOKS; i++) {
+            Method m = class_getInstanceMethod(C, sel_registerName(sels[i]));
+            const char *enc = m ? method_getTypeEncoding(m) : NULL;
+            /* void return, at most three object/integer/pointer arguments (no float or struct argument) */
+            if (!m || !enc || enc[0] != 'v' || strpbrk(enc + 1, "fd{(") || method_getNumberOfArguments(m) > 5) continue;
+            BOOL dup = NO;
+            for (int j = 0; j < n; j++) if (fsb_hook_sel[j] == method_getName(m) && fsb_hook_orig[j] == method_getImplementation(m)) dup = YES;
+            if (dup) continue;
+            fsb_hook_sel[n] = method_getName(m);
+            /* hook the class that implements it (class_addMethod first, so a superclass implementation is not replaced) */
+            IMP orig = method_getImplementation(m);
+            if (class_addMethod(C, method_getName(m), fsb_hook_fns[n], enc)) fsb_hook_orig[n] = orig;
+            else fsb_hook_orig[n] = method_setImplementation(m, fsb_hook_fns[n]);
+            FSB_LOG("visibility hook %s %s", classes[k], sels[i]);
+            n++;
+        }
+    }
+    if (!n) FSB_LOG("visibility hook none (minute tick only)");
 }
 
 static BOOL fsb_install(void) {
@@ -260,7 +340,9 @@ static BOOL fsb_install(void) {
     w.opaque = NO;
     bar.userInteractionEnabled = NO;
     [w addSubview:bar];
-    w.hidden = NO;   /* ordered front, never made key */
+    fsb_window_scene = ws;
+    fsb_hidden_state = fsb_app_hidden(ws);
+    w.hidden = fsb_hidden_state;   /* ordered front, never made key; hidden while the app hides its status bar (L3-0276) */
 
     id data = [((id (*)(id, SEL))objc_msgSend)(D, sel_registerName("staticDisplayData")) copy];
     fsb_static_data = [data copy];
@@ -272,6 +354,9 @@ static BOOL fsb_install(void) {
     id provider = fsb_responds(bar, "visualProvider") ? ((id (*)(id, SEL))objc_msgSend)(bar, sel_registerName("visualProvider")) : nil;
     fsb_window = w; fsb_bar = bar;
     fsb_arm_clock();
+    fsb_hook_updates();   /* lab 3 v49 L3-0276 */
+    FSB_LOG("visibility app_hidden=%d window_hidden=%d granted_height=%.1f why=install", fsb_hidden_state, w.hidden, fsb_granted_height(ws));
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ fsb_sync_visibility("install+1s"); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         UIView *root = fsb_window;
         if (root) { [root layoutIfNeeded]; fsb_dump(fsb_bar, root, 0); }   /* one capped layout record (<= 40 lines) */

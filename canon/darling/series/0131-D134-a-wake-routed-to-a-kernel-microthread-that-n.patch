@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 16:55:19 +0000
+Subject: [PATCH] D134: a wake routed to a kernel microthread that n
+
+What: L3-0278: a wake routed to a kernel microthread that
+
+Why: iSH first-screen stall: the AXBackBoardServer reply was overwritten by MACH_RCV_INTERRUPTED
+
+Evidence: lab 3 verdict49: iSH first-screen stalls 3/40 -> 0/100
+Origin: lab 3 v49 (PR #52, lab 3's 0130-L3-0278)
+Canon3-Id: D134
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/server.cpp | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index db596e7..8a204f5 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -44,6 +44,7 @@
+ #include <time.h>
+ #include <cstdio> /* Frostline D39 */
+ #include <algorithm>   /* lab 2 C36 */
++#include <atomic>   /* lab 3 v49 L3-0278 */
+ extern "C" bool dtape_ool_zerocopy;   /* lab 2 C36: duct-tape memory.c */
+ 
+ #include <darlingserver/logging.hpp>
+@@ -126,6 +127,21 @@ struct DTapeHooks {
+                 impersonatedWaitOwners.erase(it);
+             }
+         }
++        // lab 3 v49 L3-0278: an owner entry is valid only while that kernel microthread still impersonates this thread (its
++        // impersonated wait). A wake routed to an owner that has since stopped impersonating it (an entry left behind by a
++        // wait the owner left without this hook) was dropped: the owner was not waiting, and this thread, now in a wait of its
++        // own (a semaphore timed wait ended by its timeout), was never resumed (L3-0274 "lost-wakeup kind=resume", v48).
++        // Such a wake now resumes this thread itself.
++        if (owner && owner->impersonatingThread().get() != static_cast<DarlingServer::Thread*>(thread_context)) {
++            static std::atomic<unsigned long> stale{0};
++            unsigned long n = ++stale;
++            if (n <= 64 || !(n & (n - 1))) {
++                auto self = static_cast<DarlingServer::Thread*>(thread_context);
++                dprintf(2, "darlingserver: lab3-v49 stale-wait-owner n=%lu tid=%d nstid=%d owner_tid=%d owner_nstid=%d\n", n, (int)self->id(),
++                    (int)self->nsid(), (int)owner->id(), (int)owner->nsid());
++            }
++            owner = nullptr;
++        }
+         if (owner) {
+             owner->resume();
+         } else {

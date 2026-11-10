@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 16:55:19 +0000
+Subject: [PATCH] D136: a signal interrupts only a wait that is stil
+
+What: L3-0280: a signal interrupts only a wait that is
+
+Why: iSH first-screen stall: the AXBackBoardServer reply was overwritten by MACH_RCV_INTERRUPTED
+
+Evidence: lab 3 verdict49: iSH first-screen stalls 3/40 -> 0/100
+Origin: lab 3 v49 (PR #52, lab 3's 0132-L3-0280)
+Canon3-Id: D136
+Applied: applied with git apply
+---
+ .../darlingserver/duct-tape/src/thread.c      | 22 ++++++++++++++++++-
+ 1 file changed, 21 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 5fb197a..adb0a8b 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -591,12 +591,32 @@ void dtape_thread_release(dtape_thread_t* thread) {
+ 	thread_deallocate(&thread->xnu_thread);
+ };
+ 
++extern int dprintf(int fd, const char* format, ...);
++/*
++ * lab 3 v49 L3-0280: a signal interrupts only a wait that is still waiting. The interrupted call is completed right
++ * after this (its parked continuation, or its resumed stack, reads wait_result), so this used to turn a wait that had
++ * already been satisfied (TH_WAIT clear: a message handed to a receive by ipc_mqueue_post, a semaphore signal, a
++ * timeout) into THREAD_INTERRUPTED: the receive returned MACH_RCV_INTERRUPTED with its message left in ith_kmsg (lost:
++ * the iSH bootstrap_look_up stalls, L3-0279), a semaphore wait returned KERN_ABORTED with its signal consumed. XNU's
++ * clear_wait() leaves a thread that is no longer waiting alone; so does this now.
++ */
+ void dtape_thread_sigexc_enter(dtape_thread_t* thread) {
+ 	thread_lock(&thread->xnu_thread);
++	bool waiting = (thread->xnu_thread.state & TH_WAIT) != 0;
++	wait_result_t prior = thread->xnu_thread.wait_result;
++	bool parked = __atomic_load_n(&thread->lab3_block_wait, __ATOMIC_ACQUIRE);
+ 	thread->xnu_thread.state &= ~(TH_UNINT | TH_WAIT);
+-	thread->xnu_thread.wait_result = THREAD_INTERRUPTED;
++	if (waiting || !parked)
++		thread->xnu_thread.wait_result = THREAD_INTERRUPTED;
+ 	clear_wait_internal(&thread->xnu_thread, THREAD_INTERRUPTED);
+ 	thread_unlock(&thread->xnu_thread);
++	if (!waiting && parked && prior != THREAD_INTERRUPTED && prior != THREAD_WAITING) {
++		static unsigned long kept = 0;
++		unsigned long n = __atomic_add_fetch(&kept, 1, __ATOMIC_RELAXED);
++		if (n <= 64 || !(n & (n - 1)))
++			dprintf(2, "darlingserver: lab3-v49 sigexc-kept-result n=%lu tid=%llu wait_result=%d hint=%u (a satisfied wait keeps its result)\n", n,
++				(unsigned long long)thread_tid(&thread->xnu_thread), (int)prior, (unsigned)thread->xnu_thread.block_hint);
++	}
+ };
+ 
+ void dtape_thread_sigexc_enter2(dtape_thread_t* thread) {

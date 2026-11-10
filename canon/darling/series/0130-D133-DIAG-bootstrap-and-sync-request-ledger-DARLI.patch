@@ -1,0 +1,444 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Tue, 10 Nov 2026 16:55:19 +0000
+Subject: [PATCH] D133: DIAG bootstrap and sync request ledger DARLI
+
+What: L3-0275 (DIAG): bootstrap and sync request ledger
+
+Why: iSH first-screen stall: the AXBackBoardServer reply was overwritten by MACH_RCV_INTERRUPTED
+
+Evidence: lab 3 verdict49: iSH first-screen stalls 3/40 -> 0/100
+Origin: lab 3 v49 (PR #52, lab 3's 0129-L3-0275)
+Canon3-Id: D133
+Applied: applied with git apply
+---
+ .../include/darlingserver/duct-tape.h         |   4 +
+ .../darlingserver/duct-tape/src/thread.c      | 289 ++++++++++++++++++
+ .../duct-tape/xnu/osfmk/ipc/ipc_kmsg.c        |  23 ++
+ .../duct-tape/xnu/osfmk/ipc/ipc_mqueue.c      |   2 +
+ src/external/darlingserver/src/thread.cpp     |  34 +++
+ 5 files changed, 352 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 257c30a..a0e1878 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -97,6 +97,10 @@ int dtape_thread_lab3_receive_stranded(dtape_thread_t* thread, uint64_t* waitq_o
+ int dtape_thread_lab3_receive_unstrand(dtape_thread_t* thread, uint64_t expected_waitq);
+ /* racy diagnostic read: TH_* state, wait_result, block_hint, ith_state, waitq type (0 = none) */
+ void dtape_thread_lab3_describe(dtape_thread_t* thread, uint32_t out[5]);
++/* lab 3 v49 L3-0275 (DIAG): the bootstrap request ledger (DARLINGSERVER_LAB3_BSLEDGER=1) */
++int dtape_lab3_bsl_enabled(void);
++void dtape_lab3_bsl_scan(void);
++int dtape_thread_lab3_reply_wait(dtape_thread_t* thread, uint64_t* waitq_out, char* buf, size_t len);
+ void dtape_thread_retain(dtape_thread_t* thread);
+ void dtape_thread_release(dtape_thread_t* thread);
+ void dtape_thread_sigexc_enter(dtape_thread_t* thread);
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index fd4e1b8..8ead9dc 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -2524,3 +2524,292 @@ ux_exception(int                        exception,
+ }
+ 
+ // </copied>
++
++/*
++ * lab 3 v49 L3-0275 (DIAG; DARLINGSERVER_LAB3_BSLEDGER=1): the bootstrap request ledger. Every bootstrap pipe request
++ * (msgh_id 0x4000xxxx with a send-once reply right) gets a sequence number when it is sent (ipc_kmsg_send), is marked
++ * dequeued when a receiver copies it out (ipc_kmsg_copyout_header: the receiving task) and answered when any message is
++ * sent to its reply port (a reply, a relayed reply or a send-once notification). Per requester pid: requests, dequeued,
++ * answered. Once a second (the L3-0274 watchdog) a request unanswered after 5 s is logged once with its state, and a
++ * thread parked 15 s or more in a receive on a special reply port is logged once with that port's rights and queue.
++ * Nothing is changed: the ledger only reads. The lock is a leaf spin lock (no other lock is taken while it is held).
++ */
++extern int dprintf(int fd, const char* format, ...);
++extern int clock_gettime(int clk, struct timespec* ts);
++struct lab3_bsl_ctx { uint32_t kind, seq, id, dcnt, dqlim; int pid, dest_pid; uint64_t dest, reply, t_us; };
++struct lab3_bsl_entry { uint64_t reply, dest, t_us, rcv_us, done_us, used_us; uint32_t seq, id, done_id, dcnt, dqlim; int pid, dest_pid, rcv_pid, from_pid, send_mr, done_mr, state, reported, used_pid; uint64_t used_tid, handoff_tid, handoff_us; };
++struct lab3_bsl_pid { int pid; uint32_t req, rcv, rep, unanswered; };
++#define LAB3_BSL_LIVE 256
++#define LAB3_BSL_DONE 256
++#define LAB3_BSL_PIDS 128
++static struct lab3_bsl_entry lab3_bsl_live[LAB3_BSL_LIVE], lab3_bsl_done[LAB3_BSL_DONE];
++static struct lab3_bsl_pid lab3_bsl_pids[LAB3_BSL_PIDS];
++static int lab3_bsl_nlive, lab3_bsl_lockv, lab3_bsl_mode = -1;
++static uint32_t lab3_bsl_seq, lab3_bsl_ndone, lab3_bsl_dropped;
++
++static uint64_t lab3_now_us(void) {
++	struct timespec ts = {0, 0};
++	clock_gettime(1 /* CLOCK_MONOTONIC */, &ts);
++	return (uint64_t)ts.tv_sec * 1000000ull + (uint64_t)ts.tv_nsec / 1000ull;
++}
++static void lab3_bsl_lock(void) { while (__atomic_exchange_n(&lab3_bsl_lockv, 1, __ATOMIC_ACQUIRE)) {} }
++static void lab3_bsl_unlock(void) { __atomic_store_n(&lab3_bsl_lockv, 0, __ATOMIC_RELEASE); }
++
++int dtape_lab3_bsl_enabled(void) {
++	int m = __atomic_load_n(&lab3_bsl_mode, __ATOMIC_RELAXED);
++	if (m < 0) {
++		const char* e = getenv("DARLINGSERVER_LAB3_BSLEDGER");
++		m = (e && *e && strcmp(e, "0") != 0) ? 1 : 0;   /* DIAG: off unless DARLINGSERVER_LAB3_BSLEDGER=1 */
++		__atomic_store_n(&lab3_bsl_mode, m, __ATOMIC_RELAXED);
++		if (m)
++			dprintf(2, "darlingserver: lab3-v49 bsledger on\n");
++	}
++	return m;
++}
++
++static struct lab3_bsl_pid* lab3_bsl_row(int pid) {   /* ledger lock held */
++	for (int i = 0; i < LAB3_BSL_PIDS; i++)
++		if (lab3_bsl_pids[i].pid == pid)
++			return &lab3_bsl_pids[i];
++	for (int i = 0; i < LAB3_BSL_PIDS; i++)
++		if (lab3_bsl_pids[i].pid == 0) {
++			lab3_bsl_pids[i].pid = pid;
++			return &lab3_bsl_pids[i];
++		}
++	struct lab3_bsl_pid* r = &lab3_bsl_pids[(unsigned)pid % LAB3_BSL_PIDS];
++	memset(r, 0, sizeof(*r));
++	r->pid = pid;
++	return r;
++}
++
++static void lab3_bsl_retire(int i) {   /* ledger lock held */
++	lab3_bsl_done[lab3_bsl_ndone++ % LAB3_BSL_DONE] = lab3_bsl_live[i];
++	lab3_bsl_live[i] = lab3_bsl_live[--lab3_bsl_nlive];
++}
++
++void dtape_lab3_bsl_pre(void* kmsgv, void* destv, struct lab3_bsl_ctx* c) {
++	memset(c, 0, sizeof(*c));
++	if (!dtape_lab3_bsl_enabled())
++		return;
++	ipc_kmsg_t kmsg = kmsgv;
++	ipc_port_t dest = destv;
++	mach_msg_header_t* h = kmsg->ikm_header;
++	ipc_port_t reply = h->msgh_local_port;
++	uint64_t now = lab3_now_us();
++	int pid = task_pid(current_task());
++	if (IP_VALID(dest)) {
++		lab3_bsl_lock();
++		for (int i = 0; i < lab3_bsl_nlive; i++) {
++			if (lab3_bsl_live[i].reply == (uint64_t)(uintptr_t)dest) {
++				c->kind = 2; c->seq = lab3_bsl_live[i].seq; c->id = h->msgh_id; c->pid = pid; c->t_us = now;
++				break;
++			}
++		}
++		lab3_bsl_unlock();
++		if (c->kind)
++			return;
++	}
++	if (!IP_VALID(reply) || !IP_VALID(dest) || MACH_MSGH_BITS_LOCAL(h->msgh_bits) != MACH_MSG_TYPE_PORT_SEND_ONCE ||
++	    (((uint32_t)h->msgh_id & 0xffff0000u) != 0x40000000u && !reply->ip_specialreply))   /* v49b: every sync request */
++		return;
++	c->kind = 1; c->id = h->msgh_id; c->pid = pid; c->t_us = now;
++	c->dest = (uint64_t)(uintptr_t)dest; c->reply = (uint64_t)(uintptr_t)reply;
++	c->dest_pid = ipc_port_get_receiver_task(dest, NULL);
++	c->dcnt = dest->ip_messages.imq_msgcount; c->dqlim = dest->ip_messages.imq_qlimit;   /* racy reads */
++	lab3_bsl_lock();
++	c->seq = ++lab3_bsl_seq;
++	for (int i = 0; i < lab3_bsl_nlive; i++)
++		if (lab3_bsl_live[i].reply == c->reply) {   /* its earlier request was never answered */
++			lab3_bsl_retire(i);
++			break;
++		}
++	if (lab3_bsl_nlive == LAB3_BSL_LIVE) {
++		int oldest = 0;
++		for (int i = 1; i < lab3_bsl_nlive; i++)
++			if (lab3_bsl_live[i].seq < lab3_bsl_live[oldest].seq)
++				oldest = i;
++		lab3_bsl_retire(oldest);
++		lab3_bsl_dropped++;
++	}
++	struct lab3_bsl_entry* e = &lab3_bsl_live[lab3_bsl_nlive++];
++	memset(e, 0, sizeof(*e));
++	e->reply = c->reply; e->dest = c->dest; e->t_us = now; e->seq = c->seq; e->id = c->id; e->dcnt = c->dcnt; e->dqlim = c->dqlim;
++	e->pid = pid; e->dest_pid = c->dest_pid; e->state = 1; e->send_mr = -1;
++	lab3_bsl_row(pid)->req++;
++	lab3_bsl_unlock();
++}
++
++void dtape_lab3_bsl_post(struct lab3_bsl_ctx* c, int mr) {
++	if (!c->kind)
++		return;
++	struct lab3_bsl_entry copy;
++	int found = 0;
++	lab3_bsl_lock();
++	for (int i = 0; i < lab3_bsl_nlive; i++) {
++		struct lab3_bsl_entry* e = &lab3_bsl_live[i];
++		if (e->seq != c->seq)
++			continue;
++		found = 1;
++		if (c->kind == 1) {
++			e->send_mr = mr;
++		} else {
++			e->state = 3; e->done_us = lab3_now_us(); e->done_id = c->id; e->from_pid = c->pid; e->done_mr = mr;
++			lab3_bsl_row(e->pid)->rep++;
++			copy = *e;
++			lab3_bsl_retire(i);
++		}
++		break;
++	}
++	lab3_bsl_unlock();
++	if (found && c->kind == 2 && copy.reported)
++		dprintf(2, "darlingserver: lab3-v49 bsl-late-reply seq=%u pid=%d id=%#x from=%d reply_id=%#x mr=%#x age_ms=%llu\n", copy.seq, copy.pid,
++			copy.id, copy.from_pid, copy.done_id, mr, (unsigned long long)((copy.done_us - copy.t_us) / 1000));
++	if (found && c->kind == 1 && mr != 0)
++		dprintf(2, "darlingserver: lab3-v49 bsl-send-failed seq=%u pid=%d id=%#x dest_pid=%d dcnt=%u qlimit=%u mr=%#x\n", c->seq, c->pid, c->id,
++			c->dest_pid, c->dcnt, c->dqlim, mr);
++}
++
++void dtape_lab3_bsl_handoff(void* portv, uint64_t tid) {   /* v49c: ipc_mqueue_post handed a message for `port` to a receiver */
++	if (!portv || !__atomic_load_n(&lab3_bsl_mode, __ATOMIC_RELAXED))
++		return;
++	uint64_t port = (uint64_t)(uintptr_t)portv;
++	lab3_bsl_lock();
++	for (int i = 0; i < lab3_bsl_nlive; i++)
++		if (lab3_bsl_live[i].reply == port) { lab3_bsl_live[i].handoff_tid = tid; lab3_bsl_live[i].handoff_us = lab3_now_us(); }
++	uint32_t best = 0; int hit = -1;
++	for (int i = 0; i < LAB3_BSL_DONE; i++)
++		if (lab3_bsl_done[i].reply == port && lab3_bsl_done[i].seq > best) { best = lab3_bsl_done[i].seq; hit = i; }
++	if (hit >= 0 && !lab3_bsl_done[hit].handoff_us) { lab3_bsl_done[hit].handoff_tid = tid; lab3_bsl_done[hit].handoff_us = lab3_now_us(); }
++	lab3_bsl_unlock();
++}
++
++void dtape_lab3_bsl_used(void* fromv) {   /* v49b: a message received from port `from` (copyout): who consumed a reply */
++	if (!fromv || !dtape_lab3_bsl_enabled())
++		return;
++	uint64_t from = (uint64_t)(uintptr_t)fromv, now = 0;
++	int hit = -1;
++	lab3_bsl_lock();
++	uint32_t best = 0;
++	for (int i = 0; i < LAB3_BSL_DONE; i++)
++		if (lab3_bsl_done[i].reply == from && lab3_bsl_done[i].state == 3 && !lab3_bsl_done[i].used_us && lab3_bsl_done[i].seq > best) { best = lab3_bsl_done[i].seq; hit = i; }
++	if (hit >= 0) { now = lab3_now_us(); lab3_bsl_done[hit].used_us = now; }
++	lab3_bsl_unlock();
++	if (hit >= 0) {
++		int pid = task_pid(current_task());
++		uint64_t tid = thread_tid(current_thread());
++		lab3_bsl_lock();
++		if (lab3_bsl_done[hit].reply == from && lab3_bsl_done[hit].used_us == now) { lab3_bsl_done[hit].used_pid = pid; lab3_bsl_done[hit].used_tid = tid; }
++		lab3_bsl_unlock();
++	}
++}
++
++void dtape_lab3_bsl_rcv(void* replyv) {
++	if (!replyv || !dtape_lab3_bsl_enabled())
++		return;
++	uint64_t reply = (uint64_t)(uintptr_t)replyv;
++	int rpid = -2;
++	lab3_bsl_lock();
++	for (int i = 0; i < lab3_bsl_nlive; i++) {
++		struct lab3_bsl_entry* e = &lab3_bsl_live[i];
++		if (e->reply != reply || e->state != 1)
++			continue;
++		e->state = 2; e->rcv_us = lab3_now_us();
++		rpid = e->pid;
++		break;
++	}
++	if (rpid != -2)
++		lab3_bsl_row(rpid)->rcv++;
++	lab3_bsl_unlock();
++	if (rpid != -2) {   /* the receiving task, outside the leaf lock */
++		int me = task_pid(current_task());
++		lab3_bsl_lock();
++		for (int i = 0; i < lab3_bsl_nlive; i++)
++			if (lab3_bsl_live[i].reply == reply && lab3_bsl_live[i].state == 2 && lab3_bsl_live[i].rcv_pid == 0)
++				lab3_bsl_live[i].rcv_pid = me;
++		lab3_bsl_unlock();
++	}
++}
++
++static const char* lab3_bsl_state(int s) { return s == 1 ? "sent-not-dequeued" : s == 2 ? "dequeued-not-answered" : s == 3 ? "answered" : "?"; }
++
++void dtape_lab3_bsl_scan(void) {
++	if (!dtape_lab3_bsl_enabled())
++		return;
++	struct lab3_bsl_entry out[16];
++	struct lab3_bsl_pid rows[16];
++	int n = 0;
++	uint64_t now = lab3_now_us();
++	lab3_bsl_lock();
++	for (int i = 0; i < lab3_bsl_nlive && n < 16; i++) {
++		struct lab3_bsl_entry* e = &lab3_bsl_live[i];
++		if (e->reported || now - e->t_us < 5000000ull)
++			continue;
++		e->reported = 1;
++		struct lab3_bsl_pid* r = lab3_bsl_row(e->pid);
++		r->unanswered++;
++		rows[n] = *r;
++		out[n++] = *e;
++	}
++	uint32_t dropped = lab3_bsl_dropped;
++	lab3_bsl_unlock();
++	for (int i = 0; i < n; i++)
++		dprintf(2, "darlingserver: lab3-v49 bsl-unanswered seq=%u pid=%d id=%#x routine=%u state=%s dest_pid=%d dcnt_at_send=%u qlimit=%u "
++			"send_mr=%#x rcv_pid=%d rcv_after_ms=%lld age_ms=%llu reply=%#llx counts req=%u dequeued=%u answered=%u unanswered=%u dropped=%u mono_us=%llu\n",
++			out[i].seq, out[i].pid, out[i].id, out[i].id & 0xffffu, lab3_bsl_state(out[i].state), out[i].dest_pid, out[i].dcnt, out[i].dqlim,
++			out[i].send_mr, out[i].rcv_pid, out[i].rcv_us ? (long long)((out[i].rcv_us - out[i].t_us) / 1000) : -1ll,
++			(unsigned long long)((now - out[i].t_us) / 1000), (unsigned long long)out[i].reply, rows[i].req, rows[i].rcv, rows[i].rep,
++			rows[i].unanswered, dropped, (unsigned long long)now);
++}
++
++/* A thread parked in a receive on a special reply port (sync IPC): its port's state and the ledger's entry for it. */
++int dtape_thread_lab3_reply_wait(dtape_thread_t* thread, uint64_t* waitq_out, char* buf, size_t len) {
++	thread_t th = &thread->xnu_thread;
++	int is = 0;
++	spl_t s = splsched();
++	thread_lock(th);
++	struct waitq* wq = th->waitq;
++	if (lab3_receiving_on_port(th) && waitq_lock_try(wq)) {
++		ipc_mqueue_t mq = (ipc_mqueue_t)(void*)((char*)wq - offsetof(struct ipc_mqueue, imq_wait_queue));
++		ipc_port_t port = (ipc_port_t)(void*)((char*)mq - offsetof(struct ipc_port, ip_messages));
++		is = port->ip_specialreply;
++		if (waitq_out)
++			*waitq_out = (uint64_t)(uintptr_t)wq;
++		if (is && buf && len) {
++			int link = port->ip_sync_link_state;
++			ipc_port_t inh = link == PORT_SYNC_LINK_PORT ? port->ip_sync_inheritor_port : IP_NULL;
++			scnprintf(buf, len, "ith_kmsg=%#llx port=%#llx active=%d special=1 link=%d sorights=%u srights=%u msgcount=%u qlimit=%u inh_active=%d inh_msgcount=%d inh_qlimit=%d",
++				(unsigned long long)(uintptr_t)th->ith_kmsg, (unsigned long long)(uintptr_t)port, (int)ip_active(port), link, port->ip_sorights, port->ip_srights, mq->imq_msgcount, mq->imq_qlimit,
++				inh ? (int)ip_active(inh) : -1, inh ? (int)inh->ip_messages.imq_msgcount : -1, inh ? (int)inh->ip_messages.imq_qlimit : -1);
++		}
++		waitq_unlock(wq);
++	}
++	thread_unlock(th);
++	splx(s);
++	if (is && buf && len && dtape_lab3_bsl_enabled()) {
++		uint64_t key = (uint64_t)(uintptr_t)((char*)((char*)wq - offsetof(struct ipc_mqueue, imq_wait_queue)) - offsetof(struct ipc_port, ip_messages));
++		struct lab3_bsl_entry e;
++		int where = 0;
++		uint64_t now = lab3_now_us();
++		lab3_bsl_lock();
++		for (int i = 0; i < lab3_bsl_nlive; i++)
++			if (lab3_bsl_live[i].reply == key) { e = lab3_bsl_live[i]; where = 1; }
++		if (!where) {
++			uint32_t best = 0;
++			for (int i = 0; i < LAB3_BSL_DONE; i++)
++				if (lab3_bsl_done[i].reply == key && lab3_bsl_done[i].seq > best) { e = lab3_bsl_done[i]; best = e.seq; where = 2; }
++		}
++		lab3_bsl_unlock();
++		size_t used = strnlen(buf, len);
++		if (where)
++			scnprintf(buf + used, len - used, " ledger=%s seq=%u id=%#x state=%s dest_pid=%d dcnt_at_send=%u send_mr=%#x rcv_pid=%d age_ms=%llu from=%d reply_id=%#x reply_mr=%#x"
++				" reply_age_ms=%lld used_age_ms=%lld used_pid=%d used_tid=%llu my_tid=%llu handoff_tid=%llu handoff_age_ms=%lld",
++				where == 1 ? "live" : "done", e.seq, e.id, lab3_bsl_state(e.state), e.dest_pid, e.dcnt, e.send_mr, e.rcv_pid,
++				(unsigned long long)((now - e.t_us) / 1000), e.from_pid, e.done_id, e.done_mr,
++				e.done_us ? (long long)((now - e.done_us) / 1000) : -1ll, e.used_us ? (long long)((now - e.used_us) / 1000) : -1ll,
++				e.used_pid, (unsigned long long)e.used_tid, (unsigned long long)thread_tid(th), (unsigned long long)e.handoff_tid,
++				e.handoff_us ? (long long)((now - e.handoff_us) / 1000) : -1ll);
++		else
++			scnprintf(buf + used, len - used, " ledger=none");
++	}
++	return is;
++};
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+index 726cfac..aca690e 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+@@ -2183,11 +2183,32 @@ ipc_kmsg_get_from_kernel(
+  *		MACH_SEND_INTERRUPTED	Caller still has message.
+  *		MACH_SEND_INVALID_DEST	Caller still has message.
+  */
++/* lab 3 v49 L3-0275 (DIAG): the bootstrap request ledger (duct-tape/src/thread.c; same struct there) */
++struct lab3_bsl_ctx { uint32_t kind, seq, id, dcnt, dqlim; int pid, dest_pid; uint64_t dest, reply, t_us; };
++extern void dtape_lab3_bsl_pre(void* kmsg, void* dest, struct lab3_bsl_ctx* c);
++extern void dtape_lab3_bsl_post(struct lab3_bsl_ctx* c, int mr);
++extern void dtape_lab3_bsl_rcv(void* reply);
++extern void dtape_lab3_bsl_used(void* from);
++static mach_msg_return_t ipc_kmsg_send_lab3_inner(ipc_kmsg_t kmsg, mach_msg_option_t option, mach_msg_timeout_t send_timeout);
++
+ mach_msg_return_t
+ ipc_kmsg_send(
+ 	ipc_kmsg_t              kmsg,
+ 	mach_msg_option_t       option,
+ 	mach_msg_timeout_t      send_timeout)
++{
++	struct lab3_bsl_ctx lab3_bsl;
++	dtape_lab3_bsl_pre(kmsg, kmsg->ikm_header->msgh_remote_port, &lab3_bsl);
++	mach_msg_return_t lab3_mr = ipc_kmsg_send_lab3_inner(kmsg, option, send_timeout);
++	dtape_lab3_bsl_post(&lab3_bsl, (int)lab3_mr);
++	return lab3_mr;
++}
++
++static mach_msg_return_t
++ipc_kmsg_send_lab3_inner(
++	ipc_kmsg_t              kmsg,
++	mach_msg_option_t       option,
++	mach_msg_timeout_t      send_timeout)
+ {
+ 	ipc_port_t port;
+ 	thread_t th = current_thread();
+@@ -4613,6 +4634,8 @@ ipc_kmsg_copyout_header(
+ 	ipc_port_t dest = msg->msgh_remote_port;
+ 
+ 	assert(IP_VALID(dest));
++	dtape_lab3_bsl_rcv(IP_VALID(msg->msgh_local_port) ? (void*)msg->msgh_local_port : NULL);   /* lab 3 v49 L3-0275 (DIAG) */
++	dtape_lab3_bsl_used((void*)dest);   /* lab 3 v49 L3-0275b (DIAG) */
+ 
+ 	/*
+ 	 * While we still hold a reference on the received-from port,
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
+index b87edc2..5f943c2 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
+@@ -747,6 +747,7 @@ ipc_mqueue_release_msgcount(ipc_mqueue_t port_mq, ipc_mqueue_t set_mq)
+  *		mqueue is unlocked
+  *		If we need to queue, our space in the message queue is reserved.
+  */
++extern void dtape_lab3_bsl_handoff(void* port, uint64_t tid);   /* lab 3 v49 L3-0275c (DIAG) */
+ void
+ ipc_mqueue_post(
+ 	ipc_mqueue_t               mqueue,
+@@ -882,6 +883,7 @@ ipc_mqueue_post(
+ 		    !(receiver->ith_option & MACH_RCV_LARGE)) {
+ 			receiver->ith_kmsg = kmsg;
+ 			receiver->ith_seqno = mqueue->imq_seqno++;
++			dtape_lab3_bsl_handoff((void*)kmsg->ikm_header->msgh_remote_port, thread_tid(receiver));   /* lab 3 v49 L3-0275c (DIAG) */
+ #if MACH_FLIPC
+ 			mach_node_t node = kmsg->ikm_node;
+ #endif
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 823489a..1ec8002 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -2098,6 +2098,40 @@ void DarlingServer::Thread::lab3WakeWatch(uint64_t monoUs) {
+ 		mode = (e && strcmp(e, "0") == 0) ? 0 : (e && strcmp(e, "log") == 0) ? 1 : 2;
+ 		dprintf(2, "darlingserver: lab3-v48 wakewatch mode=%d\n", mode);
+ 	}
++	if (dtape_lab3_bsl_enabled()) {   // lab 3 v49 L3-0275 (DIAG): unanswered bootstrap requests, long reply waits
++		dtape_lab3_bsl_scan();
++		static std::unordered_map<const Thread*, std::pair<uint64_t, uint64_t>> longWaits;   // thread -> {waitq, first seen}
++		static std::unordered_map<const Thread*, uint64_t> logged;   // thread -> waitq logged
++		std::unordered_map<const Thread*, std::pair<uint64_t, uint64_t>> nextWaits;
++		for (auto& thread: threadRegistry().copyEntries()) {
++			uint64_t wq = 0;
++			{
++				std::shared_lock lock(thread->_rwlock);
++				if (!thread->_suspended || thread->_running || thread->_dead || thread->_terminating || !thread->_dtapeThread ||
++				    !dtape_thread_lab3_reply_wait(thread->_dtapeThread, &wq, NULL, 0)) {
++					continue;
++				}
++			}
++			auto it = longWaits.find(thread.get());
++			uint64_t first = (it != longWaits.end() && it->second.first == wq) ? it->second.second : monoUs;
++			nextWaits[thread.get()] = {wq, first};
++			auto lg = logged.find(thread.get());
++			if (monoUs - first < 15000000ull || (lg != logged.end() && lg->second == wq)) {
++				continue;
++			}
++			char buf[640] = {0};
++			std::shared_lock lock(thread->_rwlock);
++			if (thread->_dtapeThread && dtape_thread_lab3_reply_wait(thread->_dtapeThread, &wq, buf, sizeof(buf))) {
++				uint32_t d[5] = {0};
++				dtape_thread_lab3_describe(thread->_dtapeThread, d);
++				dprintf(2, "darlingserver: lab3-v49 long-reply-wait tid=%d nstid=%d pid=%d waited_ms>=%llu th_state=0x%x hint=%u ith_state=0x%x %s mono_us=%llu\n",
++					(int)thread->_tid, (int)thread->_nstid, thread->_process ? (int)thread->_process->nsid() : -1,
++					(unsigned long long)((monoUs - first) / 1000), d[0], d[2], d[3], buf, (unsigned long long)monoUs);
++				logged[thread.get()] = wq;
++			}
++		}
++		longWaits.swap(nextWaits);
++	}
+ 	if (mode == 0) {
+ 		return;
+ 	}

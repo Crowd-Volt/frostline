@@ -152,7 +152,14 @@ enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameC
 #define CV_FIRST_FRAME_MAX_ATTEMPTS 124
 #define CV_FIRST_FRAME_RETRY_S 0.5
 #else
-#define CV_FIRST_FRAME_MAX_ATTEMPTS 4
+/* lab 3 v49 L3-0277: without the 0.5 s retry only an accepted client-settings diff re-attempts a pending first frame.
+ * Diffs that arrive before the app's first content (blank readback, ENODATA) used up the old bound of 4, and the later
+ * diffs that arrive after the content were refused, so the display never got a first frame. MEASURED v49 (lab 3,
+ * canon4.21.1): Ice Cubes, L3-0270 status-bar height, variant nol3v25 (the kit's prebuilt record launch): attempts 1-4
+ * blank, state ended, then 6 later diffs refused after ui-ready, no first UI in 240 s (3/3). With a status-bar height UIKit
+ * sends its status-bar client settings early (INFERRED), so more diffs land before the first commit. With 24: ready
+ * 11.8 s. Still finite: at most one attempt per accepted diff. */
+#define CV_FIRST_FRAME_MAX_ATTEMPTS 24
 #endif
 #define CV_FIRST_FRAME_MAX_LAYERS 8
 /* Later diagnostic samples, seconds after the first successful copy. */
@@ -765,6 +772,23 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
                     ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,set,(CVSceneInsets){top,0,bottom,0});
                     fprintf(stderr,"frostline-scene-safe-area set top=%g bottom=%g\n",top,bottom);
                 }
+            }
+            /* lab 3 v47 L3-0270 (FROSTLINE_SCENE_STATUS_BAR_HEIGHT=<pt>, runner --scene-safe-area): SpringBoard also grants every app
+             * scene its status bar height (UIMutableApplicationSceneSettings setStatusBarHeight: and
+             * setDefaultStatusBarHeight:forOrientation:). Without it -[UIStatusBarManager statusBarFrame] is CGRectZero and
+             * every app that lays out under the status bar from it (or from UIApplication statusBarFrame) gets 0
+             * (CompatProbe uikit.safe-area-statusbar; Mac iPhone 17 iOS 26.5: 54 pt). A differing ABI is logged, not fatal. */
+            {   const char *sbh=getenv("FROSTLINE_SCENE_STATUS_BAR_HEIGHT");
+                double height=-1;
+                if (sbh && *sbh && sscanf(sbh,"%lf",&height)==1 && height>=0 && height<=FL_SCREEN_PT_H/4) {
+                    SEL setH=@selector(setStatusBarHeight:), setD=@selector(setDefaultStatusBarHeight:forOrientation:);
+                    BOOL okH=signature(settings,setH,"v24@0:8d16"), okD=signature(settings,setD,"v32@0:8d16q24");
+                    if (okH) ((void (*)(id,SEL,double))objc_msgSend)(settings,setH,height);
+                    /* UIInterfaceOrientationPortrait 1, PortraitUpsideDown 2 (this host is portrait-only) */
+                    if (okD) for (long o=1;o<=2;o++) ((void (*)(id,SEL,double,long))objc_msgSend)(settings,setD,height,o);
+                    double back=[settings respondsToSelector:@selector(statusBarHeight)]?((double (*)(id,SEL))objc_msgSend)(settings,@selector(statusBarHeight)):-1;
+                    fprintf(stderr,"frostline-scene-status-bar set %g height=%d default=%d readback %g\n",height,okH,okD,back);
+                } else if (sbh && *sbh) fprintf(stderr,"frostline-scene-status-bar ignored '%s'\n",sbh);
             }
             /* canon4.3 (FROSTLINE_SCENE_CORNER_RADIUS=<pt>, runner --scene-corner-radius): on a device SpringBoard grants
              * the scene its display corner radius (BaseBoard BSCornerRadiusConfiguration); Liquid Glass bars and
