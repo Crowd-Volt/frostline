@@ -1,7 +1,15 @@
 {
   "launch": {
     "timeout_s": 180,
-    "expect_s": 50
+    "expect_s": 50,
+    "push_files": [
+      {
+        "src": "fixture:labfiles/www/wave5.nes",
+        "to": "files",
+        "note": "canon4.26 goal 2: frostline push-file --to files (On My iPhone), after the flow's clear"
+      }
+    ],
+    "variant": "hostedtree"
   },
   "fixtures": [
     {
@@ -13,17 +21,17 @@
   "usable": {
     "wait_s": 40,
     "any_label": [
-      "What\u2019s New",
+      "What’s New",
       "Games"
     ],
     "min_interactive": 1,
-    "note": "pending Mac first screen; from source Delta/Base.lproj/Main.storyboard:174,41; Game Selection/GamesViewController.swift:291-298 presents What\u2019s New on fresh launch.",
+    "note": "pending Mac first screen; from source Delta/Base.lproj/Main.storyboard:174,41; Game Selection/GamesViewController.swift:291-298 presents What’s New on fresh launch.",
     "before": [
       {
         "tap_label": "Close",
         "optional": true,
         "wait": 10,
-        "note": "VERIFIED Delta/Game Selection/GamesViewController.swift:291-298 presents first-run What\u2019s New; Delta/Base.lproj/Main.storyboard:188-192 buttonType close -> dismissWhatsNew. INFERRED UIKit standard close AX label Close."
+        "note": "VERIFIED Delta/Game Selection/GamesViewController.swift:291-298 presents first-run What’s New; Delta/Base.lproj/Main.storyboard:188-192 buttonType close -> dismissWhatsNew. INFERRED UIKit standard close AX label Close."
       }
     ]
   },
@@ -32,6 +40,15 @@
     "why": "Import the CC0 lab NES ROM through Files, run changing frames, press A, open the controller menu and create a General save state. Files seed required; no labfiles server-side assertion exists for a local save state.",
     "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from rileytestut/Delta@8d768919b1fb source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
     "steps": [
+      {
+        "tap_any": [
+          "Close",
+          "close"
+        ],
+        "wait": 20,
+        "optional": true,
+        "note": "the Mac first screen apps/mac-gt/wave5/delta.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26) is the 'What's New / Delta 2.0' sheet with an xmark close button at the top left; xmark's label is 'Close' (the runtime's SymbolNameOverrides.strings, tools/symbol_label.py). The draft's first step 'Add' is under that sheet"
+      },
       {
         "tap_label": "Add",
         "note": "VERIFIED Delta/Base.lproj/Main.storyboard:46-49 system Add invokes importFiles; Delta/Game Selection/GamesViewController.swift:627-629 presents importer."

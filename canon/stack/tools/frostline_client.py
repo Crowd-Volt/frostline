@@ -380,6 +380,57 @@ def staged_paths(raw, json_out, interactive):
     return head + out
 
 
+def stream_sources(argv2, sources, flags, interactive):
+    """canon4.26 (push-file, photos add): read SOURCES as you and stream them to the service user as one tar on stdin, as `add`
+    does (the service user cannot read a mode-750 home). Returns the exit status; the command's output is passed through."""
+    for src in sources:
+        if not caller_can_see(src):
+            sys.stderr.write('x No file or folder at %s.\n' % src)
+            if flags['json']:
+                print(json.dumps({'ok': False, 'cmd': argv2[0], 'error': 'usage', 'message': 'no file or folder at %s' % src}))
+            return 2
+    tail = (['--json'] if flags['json'] else []) + (['-q'] if flags['quiet'] else []) + (['-v'] if flags['verbose'] else [])
+    p = subprocess.Popen(sudo_argv(argv2 + tail, False), stdin=subprocess.PIPE, env=env_for(__import__('frostline_human').wants_json(flags['json'])))
+    try:
+        with tarfile.open(fileobj=p.stdin, mode='w|') as t:
+            for src in sources:
+                sp = Path(src).expanduser()
+                t.add(str(sp), arcname=sp.name, filter=lambda ti: None if Path(ti.name).name.startswith('._') or not (ti.isfile() or ti.isdir()) else ti)
+        p.stdin.close()
+    except BrokenPipeError:
+        pass
+    except PermissionError as e:
+        p.kill()
+        sys.stderr.write('x You cannot read a source (%s).\n' % e.strerror)
+        return 2
+    return p.wait()
+
+
+def secrets_over_stdin(raw, interactive, json_out):
+    """canon4.26 goal 2: `up/relaunch --secrets FILE`: FILE (a JSON object of name -> value, e.g. a fixture's 0600 secrets.json)
+    is read as you and handed over on stdin (`--secrets -`), never on a command line or in the environment."""
+    out, data, k = [], None, 0
+    while k < len(raw):
+        tok = raw[k]
+        if tok == '--secrets' and k + 1 < len(raw) or tok.startswith('--secrets='):
+            val = tok.split('=', 1)[1] if '=' in tok else raw[k + 1]
+            k += 1 if '=' in tok else 2
+            if val != '-':
+                try:
+                    data = Path(val).expanduser().read_bytes()
+                except OSError as e:
+                    sys.stderr.write('x Cannot read the secrets file (%s).\n' % e.strerror)
+                    return 2
+            out += ['--secrets', '-']
+            continue
+        out.append(tok)
+        k += 1
+    if data is None:
+        data = sys.stdin.buffer.read()
+    return subprocess.run(sudo_argv(out + (['--json'] if json_out and '--json' not in out else []), False), input=data,
+                          env=env_for(json_out)).returncode
+
+
 def main():
     import frostline_human as H
     argv, flags = H.strip_global_flags(sys.argv[1:])
@@ -390,6 +441,13 @@ def main():
         sys.exit(exec_staged(passthrough, json_out, interactive))
     if argv and argv[0] in ('up', 'relaunch', 'test'):
         passthrough = staged_paths(passthrough, json_out, interactive)   # lab 3 v50: caller paths read as the caller
+    if argv and argv[0] == 'push-file' and len(argv) > 2 and argv[2] != '-':   # canon4.26: SRC is read as you, streamed as a tar
+        sys.exit(stream_sources(['push-file', argv[1], '-'] + argv[3:], [argv[2]], flags, interactive))
+    if argv and argv[:2] == ['photos', 'add'] and len(argv) > 2 and '-' not in argv[2:]:   # canon4.26: images read as you
+        imgs = [x for x in argv[2:] if not x.startswith('-')]
+        sys.exit(stream_sources(['photos', 'add', '-'] + [x for x in argv[2:] if x.startswith('-')], imgs, flags, interactive))
+    if argv and argv[0] == 'up' and any(x == '--secrets' or x.startswith('--secrets=') for x in argv):
+        sys.exit(secrets_over_stdin(passthrough, interactive, json_out))
     if not argv or argv[0] not in ('add', 'screenshot', 'up'):
         handover(passthrough, interactive, env_for(json_out))
     cmd = argv[0]

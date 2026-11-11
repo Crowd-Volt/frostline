@@ -11,6 +11,10 @@
 #   --state DIR       state root, FROSTLINE_STATE (default /var/lib/frostline; never under /run or /tmp)
 #   --user NAME       service user (default frostline)
 #   --no-setup        skip `frostline setup` (the iOS runtime from Apple, about 12 min) at the end
+#   --image FILE      canon4.26 (CI): set the runtime up from a kit-pinned runtime image (`frostline setup --export-image`
+#                     on a set-up machine) instead of downloading it: about 13 GB of disk instead of 80, mounted read-only;
+#                     - reads it from stdin (curl URL | sudo ./install.sh --yes --image -), so it is on disk only once
+#   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
 #   --no-admin-rule   do not let the installing admin run frostline without a password
 #   -v, --verbose     every check and every command's output (the log always has them)
 #   --force           continue although a platform check failed (unsupported; for experiments)
@@ -28,7 +32,7 @@
 set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0
-VERBOSE=0; ADMIN_RULE=1; ASK=0
+VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -38,6 +42,8 @@ while [ $# -gt 0 ]; do
     --user) SVC_USER="$2"; shift ;;
     --kit) KIT="$2"; shift ;;
     --no-setup) RUN_SETUP=0 ;;
+    --image) IMAGE="$2"; shift ;;
+    --no-prewarm) PREWARM=0 ;;
     --no-admin-rule) ADMIN_RULE=0 ;;
     --force) FORCE=1 ;;
     -v|--verbose) VERBOSE=1 ;;
@@ -47,6 +53,8 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# canon4.26: --image - keeps the streamed image on fd 3; nothing else in the installer may read it
+if [ "$IMAGE" = - ]; then exec 3<&0 0</dev/null; fi
 if [ -z "$MODE" ]; then
   if [ -t 0 ] && [ -t 1 ]; then MODE=install; ASK=1
   else echo "install.sh: pass --yes to install without a terminal (or --check to only report)" >&2; exit 2; fi
@@ -152,8 +160,11 @@ if [ "$ncpu" -ge 4 ]; then ok "cpus" "$ncpu"
 elif [ "$ncpu" -ge 2 ]; then warn "cpus" "$ncpu (works; launches are faster with 4+)"
 else bad "cpus" "$ncpu (needs 2 or more)"; fi
 mem=$(awk '/MemTotal/{print int($2/1048576)}' /proc/meminfo); [ "$mem" -ge 15 ] && ok "memory" "${mem} GiB" || bad "memory" "${mem} GiB (needs 15 GiB)"
-free_gb=$(df --output=avail -BG "$(dirname "$STATE")" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
+dfp="$STATE"; while [ ! -e "$dfp" ] && [ "$dfp" != / ]; do dfp=$(dirname "$dfp"); done   # canon4.26: STATE may be its own disk
+free_gb=$(df --output=avail -BG "$dfp" 2>/dev/null | tail -1 | tr -dc 0-9); free_gb=${free_gb:-0}
+if [ -n "$IMAGE" ] && [ "$IMAGE" != - ] && [ ! -r "$IMAGE" ]; then bad "image" "$IMAGE is not a readable file"; fi
 if [ -d "$STATE/cache/runtimes/ios-26.5-23F77-arm64" ]; then need_gb=20; why_gb="the runtime is already here; launches need about 5 GB each"
+elif [ -n "$IMAGE" ]; then need_gb=13; why_gb="the 8.7 GB runtime image, 3.2 GB derived inputs, plus a launch"
 else need_gb=80; why_gb="17 GB runtime, about 30 GB while setting up, plus launches"; fi
 [ "$free_gb" -ge "$need_gb" ] && ok "disk" "${free_gb} GB free for $STATE" || bad "disk" "${free_gb} GB free for $STATE (needs $need_gb: $why_gb)"
 command -v systemctl >/dev/null && [ -d /run/systemd/system ] && ok "systemd" "$(systemctl --version | head -1)" || bad "systemd" "systemd must be PID 1 (launches are systemd --user units)"
@@ -267,12 +278,36 @@ doit "The frostline command" sh -c "printf '%s' '$WRAPPER' > '$WRAP.tmp.$$' && c
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-gc.timer" ]; then
   doit "Daily cleanup timer" sh -c "cp '$PREFIX/install/systemd/frostline-gc.service' '$PREFIX/install/systemd/frostline-gc.timer' /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now frostline-gc.timer"
 else warn "systemd" "the kit has no install/systemd units: daily cleanup skipped"; fi
+# canon4.26: a runtime image (setup --import-image) is mounted again at boot by the kit's mount helper (root, loop, ro)
+if [ "$PHASE" = preflight ] || grep -q "image-boot" "$PREFIX/stack/tools/frostline_mount.py" 2>/dev/null; then
+  IMG_UNIT="[Unit]
+Description=Frostline: mount the runtime image read-only
+After=local-fs.target
+RequiresMountsFor=$STATE
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py image-boot
+
+[Install]
+WantedBy=multi-user.target
+"
+  doit "Runtime image mount at boot" sh -c "printf '%s' '$IMG_UNIT' > /etc/systemd/system/frostline-image.service && systemctl daemon-reload && systemctl enable frostline-image.service"
+fi
 
 # ---- 8. runtime: setup prints its own progress (one line per stage) ----------------------------------------------------
 if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   echo
   log "RUN frostline setup"
-  if ! sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb 30 $([ "$VERBOSE" = 1 ] && echo -v); then
+  if [ -n "$IMAGE" ]; then   # canon4.26: root reads the image; setup hands it to the mount helper, which checks the kit pin
+    sud=(sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human "$WRAP" setup --cache-dir "$STATE/cache" --import-image - --min-free-gb 1)
+    [ "$PREWARM" = 1 ] || sud+=(--no-prewarm); [ "$VERBOSE" = 1 ] && sud+=(-v)
+    if [ "$IMAGE" = - ]; then setup_ok(){ "${sud[@]}" <&3; }; else setup_ok(){ "${sud[@]}" < "$IMAGE"; }; fi   # - : streamed in (CI)
+  else
+    setup_ok(){ sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human "$WRAP" setup --cache-dir "$STATE/cache" --min-free-gb 30 $([ "$PREWARM" = 1 ] || echo --no-prewarm) $([ "$VERBOSE" = 1 ] && echo -v); }
+  fi
+  if ! setup_ok; then
     [ -n "$PKG_PID" ] && wait "$PKG_PID"
     printf '\n  %sNext:%s fix the problem above, then: sudo %s   (it resumes)\n' "$D" "$N" "$0"; exit 1
   fi

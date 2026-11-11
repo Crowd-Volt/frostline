@@ -90,10 +90,66 @@ static xpc_connection_t fxs_bs_service_listener(const char *sub, dispatch_queue_
     FXS_LOG("bs service listener sub=%s -> %s %p", sub ? sub : "(main)", name, (__bridge void *)l);
     return l;
 }
+/* lab 2 C97: the service's run loop, as libxpc's _xpc_objc_main picks it. libxpc reads RunLoopType from the job's XPCService
+ * dictionary (xpc_copy_bootstrap), which launchd builds for an app extension from the extension point's entry in
+ * /System/Library/xpc/extensions.plist plus the bundle's own keys. "_UIApplicationMain" = _xpc_objc_uimain: UIApplicationMain
+ * with _UIApplicationClass / _UIApplicationDelegateClass, so a UI extension (document picker, share and action extensions,
+ * PhotosPicker) runs UIKit, its FBSWorkspace takes the host's scene and it draws. Frostline answers xpc_copy_bootstrap with
+ * no dictionary (routine 711), so the hosted job read none and parked in dispatch_main: the extension started, its host
+ * connected, but it never set up a scene (MEASURED t40 e10-e15: 0 UIS lookups, hosted tree nodes=0). Anything else keeps
+ * dispatch_main (NSRunLoop / dispatch services as before). FROSTLINE_XPC_UIMAIN=0 = off. */
+#include <crt_externs.h>
+static NSDictionary *fxs_xpcservice_dictionary(void) {
+    NSDictionary *info = [NSBundle mainBundle].infoDictionary;
+    NSMutableDictionary *d = [NSMutableDictionary dictionary];
+    NSDictionary *ext = [info[@"NSExtension"] isKindOfClass:[NSDictionary class]] ? info[@"NSExtension"] : nil;
+    NSString *point = [ext[@"NSExtensionPointIdentifier"] isKindOfClass:[NSString class]] ? ext[@"NSExtensionPointIdentifier"] : nil;
+    if (point) {   /* the simulator runtime root (the job's IPHONE_SIMULATOR_ROOT, as dyld_sim's), else where Foundation lives */
+        NSMutableArray *roots = [NSMutableArray array];
+        const char *envs[] = {"IPHONE_SIMULATOR_ROOT", "SIMULATOR_ROOT", "DYLD_ROOT_PATH"};
+        for (unsigned i = 0; i < sizeof(envs) / sizeof(envs[0]); i++) { const char *v = getenv(envs[i]); if (v && *v) [roots addObject:[NSString stringWithUTF8String:v]]; }
+        Dl_info di; const char *suffix = "/System/Library/Frameworks/Foundation.framework/Foundation";
+        if (dladdr((const void *)&NSStringFromClass, &di) && di.dli_fname && strlen(di.dli_fname) >= strlen(suffix) &&
+            !strcmp(di.dli_fname + strlen(di.dli_fname) - strlen(suffix), suffix))
+            [roots addObject:[[NSString stringWithUTF8String:di.dli_fname] substringToIndex:strlen(di.dli_fname) - strlen(suffix)]];
+        [roots addObject:@""];
+        NSDictionary *bySdk = nil; NSString *used = nil;
+        for (NSString *root in roots) {
+            NSDictionary *sdks = [NSDictionary dictionaryWithContentsOfFile:[root stringByAppendingString:@"/System/Library/xpc/extensions.plist"]];
+            if (!sdks) continue;
+            used = root; bySdk = [sdks[point] isKindOfClass:[NSDictionary class]] ? sdks[point] : nil;
+            break;
+        }
+        for (NSString *sdk in [bySdk.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+            NSDictionary *x = [bySdk[sdk] isKindOfClass:[NSDictionary class]] ? bySdk[sdk][@"XPCService"] : nil;
+            if ([x isKindOfClass:[NSDictionary class]]) { [d addEntriesFromDictionary:x]; break; }
+        }
+        FXS_LOG("extension point %s: extensions.plist %s, entry %d", point.UTF8String, used ? (used.length ? used.UTF8String : "/") : "not found", bySdk != nil);
+    }
+    if ([info[@"XPCService"] isKindOfClass:[NSDictionary class]]) [d addEntriesFromDictionary:info[@"XPCService"]];
+    if ([ext[@"RunLoopType"] isKindOfClass:[NSString class]]) d[@"RunLoopType"] = ext[@"RunLoopType"];   /* ExtensionKit appexes */
+    return d;
+}
+static void fxs_run_service_loop(void) {
+    const char *off = getenv("FROSTLINE_XPC_UIMAIN");
+    NSDictionary *d = (off && !strcmp(off, "0")) ? nil : fxs_xpcservice_dictionary();
+    if ([d[@"RunLoopType"] isEqual:@"_UIApplicationMain"]) {
+        typedef int (*uimain_fn)(int, char **, NSString *, NSString *);
+        uimain_fn um = (uimain_fn)dlsym(RTLD_DEFAULT, "UIApplicationMain");
+        if (!um && dlopen("/System/Library/Frameworks/UIKit.framework/UIKit", RTLD_LAZY | RTLD_GLOBAL)) um = (uimain_fn)dlsym(RTLD_DEFAULT, "UIApplicationMain");
+        NSString *app = [d[@"_UIApplicationClass"] isKindOfClass:[NSString class]] ? d[@"_UIApplicationClass"] : nil;
+        NSString *del = [d[@"_UIApplicationDelegateClass"] isKindOfClass:[NSString class]] ? d[@"_UIApplicationDelegateClass"] : nil;
+        FXS_LOG("run loop _UIApplicationMain (UIApplicationMain=%d app=%s delegate=%s)", um != NULL, app.UTF8String ?: "-", del.UTF8String ?: "-");
+        if (um) um(*_NSGetArgc(), *_NSGetArgv(), app, del);
+    } else if (d.count || [NSBundle mainBundle].infoDictionary[@"NSExtension"]) {
+        FXS_LOG("run loop %s: dispatch_main (keys=%lu)", [d[@"RunLoopType"] description].UTF8String ?: "default", (unsigned long)d.count);
+    }
+    dispatch_main();
+}
 static void fxs_xpc_service_main(fxs_xpc_handler_t handler) {
     const char *name = getenv("FROSTLINE_XPC_SERVICE");
     FXS_LOG("%s: xpc_main intercepted, handler=%p bs_listener=%d", name, (void *)handler, atomic_load(&fxs_bs_listener_made));
-    if (atomic_load(&fxs_bs_listener_made)) dispatch_main();   /* BoardServices already owns the name's listener */
+    if (atomic_load(&fxs_bs_listener_made)) fxs_run_service_loop();   /* BoardServices already owns the name's listener */
     xpc_connection_t listener = fxs_xpc_connection_create_mach_service(name, dispatch_get_main_queue(), FXS_MACH_SERVICE_LISTENER);
     xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
         if (xpc_get_type(peer) == XPC_TYPE_CONNECTION) {
@@ -105,7 +161,7 @@ static void fxs_xpc_service_main(fxs_xpc_handler_t handler) {
         }
     });
     xpc_connection_resume(listener);
-    dispatch_main();
+    fxs_run_service_loop();
 }
 static void fxs_xpc_get_instance(unsigned char *uuid) { if (uuid) memset(uuid, 0, 16); }
 
@@ -134,7 +190,7 @@ static void fxs_rebind_all(void) {
                 if (!atomic_load(&fxs_bs_listener_made)) fxs_xpc_service_main(NULL);
                 /* L4-0033: the genuine method ends in xpc_main, which activates the service's listener. */
                 if (fxs_bs_main_listener) { fxs_xpc_connection_activate(fxs_bs_main_listener); FXS_LOG("bs listener activated"); }
-                dispatch_main();
+                fxs_run_service_loop();
             }));
             FXS_LOG("+[BSServicesConfiguration activateXPCService] replaced");
         }

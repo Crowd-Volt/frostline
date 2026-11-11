@@ -525,6 +525,18 @@ def _macho_identity(path):
     return None
 
 
+VIEW_COPY_MAX = 1 << 16   # canon4.26 P193
+VIEW_COPY_ALWAYS = ('.plist', '.strings', '.stringsdict', '.loctable', '.json', '.car')
+
+
+def _copy_layer_file(rel, size):
+    """canon4.26 P193: whether a layer file that cannot be hard linked (EXDEV) becomes a checked copy in the view
+    (FROSTLINE_VIEW_COPY_ALL=1: every such file, as P102 shipped)"""
+    if os.environ.get('FROSTLINE_VIEW_COPY_ALL') == '1':
+        return True
+    return size <= VIEW_COPY_MAX or (rel.endswith(VIEW_COPY_ALWAYS) and size <= 64 << 20)
+
+
 def _layer_plan(base, layer, branches=(), ls_bundles=False):
     entries = {k: v for k, v in layer['entries'].items()
                if not any(k == x or k.startswith(x + '/') for x in LAYER_EXCLUDED)}
@@ -731,6 +743,19 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             except OSError as error:   # canon4.10 P102: the layer on another mount (EXDEV): a checked copy instead of a link
                 if error.errno != errno.EXDEV:
                     raise
+                if not _copy_layer_file(rel, m.st_size):
+                    # canon4.26 P193: the layer as a read-only image would make every bundle file a copy (MEASURED: 7,296 files,
+                    # 2.43 GB per view, more than a 14 GB CI disk has left). Only the files a scanner lstat()s or CoreFoundation
+                    # reads as bundle metadata (plists, strings, anything <= 64 KiB: 5,338 files, 37 MB) and asset catalogs are
+                    # copies; the rest of the large payload (Mach-O, images, model weights, metallibs) is the exact Darling host
+                    # escape of the layer file, whose real path is the complete layer bundle (as C14's sibling links). Asset
+                    # catalogs stay copies (+0.57 GB): behind escape links Settings drew every row icon as a missing-symbol glyph
+                    # where the ext4 layer draws its placeholder (MEASURED canon4.26 fresh426s1, one A/B run each).
+                    link = DARLING_HOST_ROOT + _resolved(source)
+                    q.symlink_to(link)
+                    layer_links.append({'relative': rel, 'target': link, 'source': str(source), 'resolved': _resolved(source),
+                                        'escape': True, 'image_payload': True})
+                    return
                 shutil.copyfile(source, q)
                 os.chmod(q, stat.S_IMODE(m.st_mode))
                 layer_hardlinks.append({'relative': rel, 'source': str(source), 'size': m.st_size, 'copied': True,
@@ -961,8 +986,25 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         q = destination / p.name
         try:
             os.link(layer_file, q, follow_symlinks=False)
-        except OSError:
-            return False
+        except OSError as error:
+            # canon4.26 (P193): the base layer served from a read-only image (squashfs) is another file system, so the hard
+            # link fails with EXDEV. Returning False here left the old symlink into the composed runtime, whose directory has
+            # no usd/plugInfo.json: Settings faulted in libusd_ms.dylib (ModelIO -> USD plugin registry, address 0x17) before
+            # its first UI, and DisplayHost then died on teardown (MEASURED canon4.25 sq-vm-a). The image becomes a checked
+            # copy of the layer file at the view path (as P102 does for layer files), so its real path keeps the siblings.
+            # Kill-switch: FROSTLINE_VIEW_SIBLING_COPY=0 restores the pre-P193 symlink.
+            if error.errno != errno.EXDEV or os.environ.get('FROSTLINE_VIEW_SIBLING_COPY', '1') == '0':
+                return False
+            lm = layer_file.lstat()
+            shutil.copyfile(layer_file, q)
+            os.chmod(q, stat.S_IMODE(lm.st_mode) & 0o555)
+            if _macho_identity(q) != ident:
+                os.unlink(q)
+                return False
+            bundle_links.append({'relative': rel, 'source': str(layer_file), 'composed': str(p), 'layer': True, 'sibling_resources': True,
+                                 'copied': True, 'sha256': _file_sha(q), 'source_inode': lm.st_ino,
+                                 'uuid': ident[1], 'size': lm.st_size})
+            return True
         lm = layer_file.lstat()
         bundle_links.append({'relative': rel, 'source': str(layer_file), 'composed': str(p), 'layer': True, 'sibling_resources': True,
                              'uuid': ident[1], 'device': lm.st_dev, 'inode': lm.st_ino, 'size': lm.st_size})
@@ -1220,6 +1262,11 @@ def after(r):
             assert stat.S_ISDIR((root / d).lstat().st_mode), 'base layer view directory changed'
     for link in r.get('bundle_executable_links', []):   # canon4.11 P116: same inode, size and composed source
         q, m = root / link['relative'], (root / link['relative']).lstat()
+        if link.get('copied'):   # canon4.26 P193: checked copy of a base-layer image on another file system
+            assert link.get('layer') and r.get('base_layer') and _within(link['source'], r['base_layer']['root']), 'framework executable copy source outside the layer'
+            assert stat.S_ISREG(m.st_mode) and m.st_size == link['size'] and _file_sha(q) == link['sha256'], 'framework executable copy changed'
+            assert Path(link['source']).lstat().st_ino == link['source_inode'] and _macho_identity(q) == (link['size'], link['uuid']), 'framework executable copy source moved'
+            continue
         assert stat.S_ISREG(m.st_mode) and (m.st_dev, m.st_ino, m.st_size) == (link['device'], link['inode'], link['size']), 'framework executable link changed'
         if link.get('layer'):   # lab 2 C14: a base layer file with the composed image's size and LC_UUID
             assert r.get('base_layer') and _within(link['source'], r['base_layer']['root']), 'framework executable layer source outside the layer'

@@ -1,0 +1,68 @@
+From 9ec60b23c5d5a0c08c944f70be67e9a7e339a9e9 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Wed, 11 Nov 2026 10:13:50 +0000
+Subject: [PATCH] fix(iridium): lower switch instructions before structurizing
+
+The translator emits only OpBranch/OpBranchConditional. A switch that
+reached it (Metal compiler output for dense if-chains and unrolled
+loops, and switches simplifycfg forms) lost its cases, so the function
+always took the default. Run lower-switch before structurizecfg.
+
+A module with more than 32 switch cases in total keeps its switches:
+lowering ImageIO's tables made the set-based CFG analysis run for
+minutes (>400 s vs 158 s). FROSTLINE_IRIDIUM_SWITCH_CASES overrides the
+bound; FROSTLINE_IRIDIUM_SWITCH_TRACE logs the decision.
+---
+ src/iridium/air.cpp | 25 ++++++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 6188178..bfda487 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include <optional>
+ #include <set>
+ #include <unordered_map>
+@@ -125,6 +126,9 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	// aggregates in memory. Promote locals to SSA values and give every selection and loop its own merge
+ 	// block before translating. LLVM has no AIR target, so present the module as the SPIR-V it is being
+ 	// lowered to while the passes run, and restore its triple afterwards.
++	// A `switch` (the Metal compiler emits them for dense if-chains and unrolled loops, and simplifycfg forms more) becomes
++	// conditional branches (lower-switch) before structurizecfg: the translator emits only OpBranch/OpBranchConditional,
++	// so a function with a switch was otherwise not translated ("Unhandled instruction opcode").
+ 	std::string triple = DynamicLLVM::LLVMGetTarget(moduleRef);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, "spirv64-unknown-unknown");
+ 	auto passOptions = DynamicLLVM::LLVMCreatePassBuilderOptions();
+@@ -147,7 +151,26 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 			DynamicLLVM::LLVMAddAttributeAtIndex(func, LLVMAttributeFunctionIndex, DynamicLLVM::LLVMCreateEnumAttribute(context, alwaysInline, 0));
+ 		}
+ 	}
+-	auto passError = DynamicLLVM::LLVMRunPasses(moduleRef, "always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,structurizecfg)", nullptr, passOptions);
++	// A module whose switches are large (the tone-mapping tables in ImageIO's library) (47-126 cases per function) lowers into thousands of blocks, and
++	// the CFG analysis below is set-based (quadratic), so such a module keeps its switches and fails as before instead of
++	// translating for minutes. FROSTLINE_IRIDIUM_SWITCH_CASES overrides the bound (0: never lower).
++	size_t switchCases = 0;
++	for (auto func = DynamicLLVM::LLVMGetFirstFunction(moduleRef); func; func = DynamicLLVM::LLVMGetNextFunction(func)) {
++		for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(func); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++			auto term = DynamicLLVM::LLVMGetLastInstruction(bb);
++			if (term && DynamicLLVM::LLVMGetInstructionOpcode(term) == LLVMSwitch) {
++				switchCases += DynamicLLVM::LLVMGetNumSuccessors(term);
++			}
++		}
++	}
++	static const size_t maxSwitchCases = getenv("FROSTLINE_IRIDIUM_SWITCH_CASES") ? strtoul(getenv("FROSTLINE_IRIDIUM_SWITCH_CASES"), nullptr, 10) : 32;
++	const bool lowerSwitches = switchCases > 0 && switchCases <= maxSwitchCases;
++	if (switchCases > 0 && getenv("FROSTLINE_IRIDIUM_SWITCH_TRACE")) {
++		fprintf(stderr, "Iridium: %s: %zu switch cases, %s\n", _name.c_str(), switchCases, lowerSwitches ? "lowered" : "kept (over the bound)");
++	}
++	auto passError = DynamicLLVM::LLVMRunPasses(moduleRef, lowerSwitches ?
++		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,lower-switch,structurizecfg)" :
++		"always-inline,function(sroa,mem2reg,loop-unroll,sroa,mem2reg,simplifycfg,structurizecfg)", nullptr, passOptions);
+ 	DynamicLLVM::LLVMDisposePassBuilderOptions(passOptions);
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, triple.c_str());
+ 
+-- 
+2.43.0
+

@@ -139,7 +139,12 @@ static BOOL signature(Class cls, SEL selector, const char *encoding, BOOL factor
  * a touch in its scene's own space (MEASURED lab 2 t38: a display-space tap on a LandscapeRight scene reached UIKit at
  * (0,0) with no window), so the app's touches are mapped into the scene, as backboardd maps a touch into the touched
  * context. Portrait (1): identity. Routed plans (a hosted view service's own scene) are not mapped. */
+/* lab 2 C98: the FrontBoard host publishes the scene's orientation after a runtime rotation (host_scene.m); same weak
+ * definition there, one object after linking. 0 = not rotated: the launch orientation. */
+__attribute__((weak)) _Atomic long cv_live_scene_orientation = 0;
 static long scene_orientation(void) {
+    long live = atomic_load(&cv_live_scene_orientation);
+    if (live >= 1 && live <= 4) return live;
     static long o;
     if (!o) {
         const char *e = getenv("FROSTLINE_SCENE_INTERFACE_ORIENTATION");
@@ -150,8 +155,8 @@ static long scene_orientation(void) {
 static void display_to_scene(double *x, double *y) {
     double dx = *x, dy = *y;
     switch (scene_orientation()) {
-    case 4: *x = dy; *y = FL_SCREEN_PT_W - dx; break;              /* LandscapeRight: scene top at the display's right */
-    case 3: *x = FL_SCREEN_PT_H - dy; *y = dx; break;              /* LandscapeLeft */
+    case 3: *x = dy; *y = FL_SCREEN_PT_W - dx; break;              /* C98: UIKit LandscapeRight = 3: scene top at the display's right */
+    case 4: *x = FL_SCREEN_PT_H - dy; *y = dx; break;              /* LandscapeLeft = 4 */
     case 2: *x = FL_SCREEN_PT_W - dx; *y = FL_SCREEN_PT_H - dy; break;
     default: break;
     }

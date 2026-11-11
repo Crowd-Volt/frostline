@@ -29,7 +29,7 @@ FL_TMP = FL_STATE / 'tmp' if INSTALLED else Path('/run/ios-linux-lab-1000/tmp')
 
 # canon4.15: canon's accepted variant tokens (the launcher asserts every token is one of these after the prefixed and service
 # tokens below are consumed); `launch.py --check-variant V` reports which tokens of V canon accepts (stack/scoreboard uses it).
-ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nodszc', 'nonotifyd', 'noicons', 'daemondiag', 'pasted', 'pastedlogs', 'tccdjob', 'lsd', 'jobroot', 'ffretry', 'pasteallow', 'alertallow', 'alertdeny',   # lab 2 C08, C47
+ACCEPTED_TOKENS = frozenset({'assistant', 'photos', 'speechxpc', 'nosecurecontrol', 'location', 'dszc', 'nodszc', 'nonotifyd', 'noicons', 'daemondiag', 'pasted', 'pastedlogs', 'tccdjob', 'lsd', 'jobroot', 'ffretry', 'pasteallow', 'alertallow', 'alertdeny',   # lab 2 C08, C47
                       'demand', 'nodemand',   # lab 2 C16
                       'noprewarm', 'pwlsd', 'nopwcm',   # lab 2 C44, C54
                       'ntdiag',   # lab 2 C51 DIAGNOSTIC
@@ -46,7 +46,7 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
-                      'noguards', 'notls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'hostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'noguards', 'notls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
@@ -359,6 +359,7 @@ def main():
              ['--hosted-frame-period-ms', '2000' if 'period2000' in tokens else '100' if 'period100' in tokens else '50'] + \
              ([] if 'idonly' in tokens else ['--scene-safe-area', '--scene-corner-radius'] + (['--scene-corner-radius-pt', scr[0][3:]] if scr else [])) + \
              (['--scene-launch-active'] if 'scenelaunchactive' in tokens else [])   # lab 3 v55 L3-0306 kill switch
+    flags += ['--no-prefix-dev'] if 'noprefixdev' in tokens else []   # lab 3 v56 L3-0309 kill switch
     # canon4.3 H05: P45-P50 NEON fills (--sw-fill 2), P49 nil-Metal map gate, P51 securityd init guard (with securityd),
     # P55 Liquid Glass ON with the FeatureFlags additions (variant glassoff = gate closed, gate-closed additions), P56 the
     # genuine UIKit status bar, P57 CPU list (canon 4,5; variant cpu47 = 4,5,6,7 as lab 3).
@@ -411,9 +412,16 @@ def main():
     # vs 41.6-46.5 over 4 frames each). skiaraster = the CPU canvas, opt-in for one release; noskiaraster is accepted (now the default).
     if 'skiaraster' not in tokens:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_SKIA_RASTER=off']
-    # canon4.25 r4: lab 2 C96 (view-service sheets in ui-tree) is opt-in: on by default it dropped typed characters in
-    # SafariViewService's sign-in field (Ice Cubes, Mastodon; c425r3b-sb7/sb8). hostedtree = on.
-    if 'hostedtree' in tokens:
+    # canon4.25 r4: lab 2 C96 (view-service sheets in ui-tree) was opt-in: on by default `type`'s check reported dropped
+    # characters in SafariViewService's sign-in field (Ice Cubes, Mastodon; c425r3b-sb7/sb8). lab 2 C99: the keys were not
+    # dropped; the check judged the web field while WebKit was still applying them, and one hosted job that could not answer
+    # made every tree read wait 4 s. With C99 it is on again by default (4 devices, MEASURED lab 2 t43); nohostedtree = off,
+    # hostedtree is still accepted.
+    # canon4.26 r5 (canon's call): opt-in again for this release. With C99 on by default, the r4 kit's 4-device scoreboards had
+    # Ice Cubes fail first try 2 of 2 at step 19 ("'Send' is in the ui-tree but not drawn", also its retry in c426r4-sb5) and one
+    # iSH tree timeout; Ice Cubes passed in all three r2/r3 runs with C96 off (MEASURED). INFERRED: the occlusion verdict sees a
+    # hosted view (the prewarmed, parked document-picker extension, C97) above the app. hostedtree = on; nohostedtree accepted.
+    if 'hostedtree' in tokens and 'nohostedtree' not in tokens:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1']
     if 'indiummetal' in tokens and 'noshadercache' not in tokens:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
@@ -519,6 +527,10 @@ def main():
         flags += ['--simulated-location', sim_location]
     if 'assistant' in tokens:   # lab 2 C53 (a demand job whatever its plist says: assistantd is RunAtLoad on a device)
         flags += ['--launchd-demand-job', 'com.apple.assistantd']
+    # canon4.26 goal 2 (frostline photos add): the Photos library daemon (assetsd, PhotoKit's peer) as a demand job; opt-in while
+    # it is being validated (photos = on)
+    if 'photos' in tokens and '--runtime-base-layer' in flags:
+        flags += ['--launchd-demand-job', 'com.apple.assetsd']
     # lab 2 C82: system daemons the Mac simulator always has, hosted from their own runtime plists as demand jobs (whatever the
     # plist says: wcd is RunAtLoad), so a launch whose app never looks one of their names up starts nothing. Without them the
     # lookup answers 124: LAContext reports neither biometrics nor passcode (Mac: passcode available, biometrics not enrolled) and
@@ -532,6 +544,12 @@ def main():
     # Turn 16: not a default then: hosted, DuckDuckGo's launch stalled before its first window in 2 of 8 launches (MEASURED lab 2 t16 dd16v3, ddd4).
     if 'speechxpc' in tokens:
         flags += ['--framework-xpc-service', '/System/Library/Frameworks/Speech.framework/XPCServices/localspeechrecognition.xpc']
+    # lab 2 C98: UIKit's secure-control service (UIPasteControl / SwiftUI PasteButton draw and authorize through
+    # com.apple.UIKit.SecureControlService, UIKitCore.framework/XPCServices, a System-type XPC service launchd_sim starts on
+    # lookup; without it the lookup answers 124 and no paste control appears). A demand job: started only by an app that looks
+    # it up (MEASURED lab 2 t42: VLC, Panda Nap never do). nosecurecontrol = off.
+    if '--runtime-base-layer' in flags and not args.xct and 'nosecurecontrol' not in tokens:
+        flags += ['--framework-xpc-service', '/System/Library/PrivateFrameworks/UIKitCore.framework/XPCServices/SecureControlService.xpc']
     # lab 2 C16: launchd on-demand start for hosted jobs whose plist has neither RunAtLoad nor KeepAlive (demand; nodemand = off)
     flags += ['--launchd-demand-start'] if jobs and 'demand' in tokens and 'nodemand' not in tokens else []
     # lab 2 C44 (prewarm; noprewarm = off): hosted demand jobs started without waiting for their first lookup (launchd semantics
@@ -675,6 +693,9 @@ def main():
     app_data = os.environ.get('FROSTLINE_APP_DATA_STORE')
     if app_data and args.app_directory and not args.xct:
         flags += ['--app-data-store', app_data]
+    secrets = os.environ.get('FROSTLINE_LAUNCH_SECRETS')   # canon4.26 goal 2: up --secrets (the runner reads and deletes the file)
+    if secrets and os.path.isfile(secrets):
+        flags += ['--launch-secrets', secrets]
     flags += ['--frame-clock-probe'] if 'frameprobe' in tokens else []   # lab 4 L4-0077/0078 (diagnostic)
     flags += ['--full-record'] if 'fullrecord' in tokens else []   # lab 4 L4-0129 (diagnostic)
     flags += ['--dyld-admission-verdict', 'off'] if 'admitfull' in tokens else []   # lab 4 L4-0090/0092 (A/B: every admission checks every image)

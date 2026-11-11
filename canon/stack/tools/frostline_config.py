@@ -209,9 +209,20 @@ def unit_memory_max():
     return max(4 * GIB, min(20 * GIB, avail - 2 * GIB))
 
 
+def image_profile(cfg):
+    """canon4.26: the runtime is a mounted read-only image (setup --import-image; SLIM-PROFILE §1): nothing is unpacked
+    and the shared cache is not built, so launches need far less free disk than the 10 GB floor of an unpacked install"""
+    try:
+        return any(Path(cfg.state, 'images').glob('*.sqsh'))
+    except OSError:
+        return False
+
+
 def min_free_gb(cfg):
     if os.environ.get('FROSTLINE_MIN_FREE_GB'):
         return float(os.environ['FROSTLINE_MIN_FREE_GB'])
+    if cfg.installed and image_profile(cfg):
+        return 1.0
     return 10.0 if cfg.installed else 50.0
 
 

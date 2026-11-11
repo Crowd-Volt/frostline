@@ -83,5 +83,35 @@ class AppDataTest(unittest.TestCase):
         self.assertEqual((store / 'home/Documents/keep').read_text(), 'x')
 
 
+
+class PeriodicSave(unittest.TestCase):
+    """canon4.26: a periodic (live) save tolerates files that vanish mid-copy and says it was periodic"""
+    def test_vanished_and_flag(self):
+        d = Path(tempfile.mkdtemp())
+        try:
+            prefix, store = d / 'p', d / 's'
+            home = prefix / 'Users/runner'
+            (home / 'Documents').mkdir(parents=True)
+            (home / 'Documents/a.txt').write_text('a')
+            (prefix / '.frostline-appdata.json').write_text('{"restore": "restored"}')
+            real = appdata._entry
+
+            def flaky(e, src, dst, counts):
+                if e.name == 'a.txt':
+                    raise FileNotFoundError(src)
+                return real(e, src, dst, counts)
+            appdata._entry = flaky
+            try:
+                out = appdata.save(str(prefix), str(store), periodic=True)
+            finally:
+                appdata._entry = real
+            self.assertTrue(out['saved'])
+            self.assertTrue(out['periodic'])
+            self.assertEqual(out.get('vanished'), 1)
+            self.assertTrue((store / 'home/Documents').is_dir())
+            self.assertTrue((store / '.save.lock').exists())
+        finally:
+            shutil.rmtree(d)
+
 if __name__ == '__main__':
     unittest.main()

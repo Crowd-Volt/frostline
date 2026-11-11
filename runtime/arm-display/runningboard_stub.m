@@ -421,8 +421,8 @@ static void rb_vs_lookup_answer(pid_t pid, const char *why) {
  * starts it as a hosted job (launcher.c linux_display_job_spawn_extension) with its service names reserved, and the reply is
  * held until the new process handshakes (its handle needs its audit token), at most RB_EXT_WAIT_S. Before C95 every such
  * request was answered with an error after a 4 s poll for a view service of that bundle (MEASURED t35: the document picker
- * presented without its browser after 4.5-5.7 s). EXPERIMENT, opt-in: LINUX_DISPLAY_EXTENSION_LAUNCH=1|all (run.py
- * FROSTLINE_EXTENSION_LAUNCH). Open: the launched extension aborts ~250 ms after its host connects (MEASURED t40 e2-e4). */
+ * presented without its browser after 4.5-5.7 s). LINUX_DISPLAY_EXTENSION_LAUNCH=1|all (run.py FROSTLINE_EXTENSION_LAUNCH,
+ * default 1 since lab 2 C97: the extension now runs UIKit and draws, xpc_service_role.m). */
 #define RB_EXT_WAIT_S 12
 extern long linux_display_job_spawn_extension(const char *, const char *, const char *, const char *, const char *, int *) __attribute__((weak));
 static NSMutableArray *rb_ext_pending;   /* {peer, event, pid, endpoints (launch id -> name), bid, requester} */
@@ -522,6 +522,53 @@ __attribute__((visibility("default"))) xpc_object_t cv_runningboard_extension_at
     }
     return d;
 }
+static void rb_ext_record_attrs(long jp, NSString *bundle, NSString *bid, pid_t host) {   /* lab 2 C95 (C97: shared with the prewarm) */
+    /* launchd's extension attributes for this job (launch_copy_extension_properties_for_pid) */
+    NSDictionary *info = bundle ? [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]] : nil;
+    NSMutableDictionary *a = [NSMutableDictionary dictionary];
+    if (bundle) a[@"path"] = bundle;
+    a[@"bundle-id"] = bid;
+    if ([info[@"CFBundleVersion"] isKindOfClass:[NSString class]]) a[@"version"] = info[@"CFBundleVersion"];
+    if (host > 0) { a[@"XPCExtensionHostPID"] = @(host); if (rb_app_bundles[@(host)]) a[@"XPCExtensionHostBundleIdentifier"] = rb_app_bundles[@(host)]; }
+    a[@"XPCExtensionPID"] = @(jp);
+    @synchronized ([FrostlineRBBundleSource class]) { if (!rb_ext_attrs) rb_ext_attrs = [NSMutableDictionary dictionary]; rb_ext_attrs[@((pid_t)jp)] = a; }
+}
+/* lab 2 C97: extension prewarm. LINUX_DISPLAY_EXTENSION_PREWARM=<bundle id>[,...] (run.py; default the system document
+ * picker's com.apple.DocumentManagerUICore.Service) starts those extensions for the app LINUX_DISPLAY_EXTENSION_PREWARM_DELAY_MS
+ * (default 1000) after its handshake. Their own handshake is held until a launch request claims the job (rb_ext_launch: same
+ * tag, so it is reused), and is then answered with that request's identity: the extension ends up exactly as launched cold, but
+ * the request no longer waits for process creation, dyld and the role library (spawn -> handshake 3.0-3.3 s, MEASURED t40/t41;
+ * ~2 s of it before the job's first instruction). A prewarmed job nobody claims stays parked in its handshake. */
+static NSMutableSet<NSNumber *> *rb_ext_prewarmed;                 /* pids started by the prewarm, not yet claimed */
+static NSMutableDictionary<NSNumber *, NSDictionary *> *rb_ext_prewarm_held;   /* pid -> {peer, event} of its held handshake */
+static void rb_handle_message(xpc_connection_t peer, xpc_object_t event);
+static NSString *rb_ext_tag(NSString *exeGuest) {
+    NSString *en = exeGuest.lastPathComponent.lowercaseString, *tag = @"vs_x_";
+    for (NSUInteger i = 0; i < en.length && tag.length < 45; i++) { unichar c = [en characterAtIndex:i]; if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') tag = [tag stringByAppendingFormat:@"%C", c]; }
+    return tag;
+}
+static void rb_ext_prewarm(pid_t host) {
+    const char *list = getenv("LINUX_DISPLAY_EXTENSION_PREWARM"), *on = getenv("LINUX_DISPLAY_EXTENSION_LAUNCH");
+    if (!list || !*list || !strcmp(list, "0") || !on || (strcmp(on, "1") && strcmp(on, "ek") && strcmp(on, "all")) || !linux_display_job_spawn_extension) return;
+    for (NSString *bid in [@(list) componentsSeparatedByString:@","]) {
+        if (!bid.length) continue;
+        NSString *bundle = rb_ext_find(bid, host);
+        NSDictionary *info = bundle ? [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]] : nil;
+        NSString *en = [info[@"CFBundleExecutable"] isKindOfClass:[NSString class]] ? info[@"CFBundleExecutable"] : nil;
+        NSString *exeGuest = en.length ? [bundle stringByAppendingPathComponent:en] : nil;
+        if (![exeGuest hasPrefix:@"/Volumes/SystemRoot/"]) { RB_LOG("extension-prewarm-unresolved bundle=%s\n", bid.UTF8String); continue; }
+        NSString *names = [@[bid, [bid stringByAppendingString:@".viewservice"]] componentsJoinedByString:@","];
+        int reused = 0;
+        long jp = linux_display_job_spawn_extension(rb_ext_tag(exeGuest).UTF8String, [exeGuest substringFromIndex:19].UTF8String, names.UTF8String, bid.UTF8String, "", &reused);
+        RB_LOG("extension-prewarm-spawn bundle=%s host=%d pid=%ld reused=%d\n", bid.UTF8String, host, jp, reused);
+        if (jp <= 0 || reused) continue;
+        if (!rb_ext_prewarmed) rb_ext_prewarmed = [NSMutableSet set];
+        [rb_ext_prewarmed addObject:@((pid_t)jp)];
+        rb_ext_record_attrs(jp, bundle, bid, host);
+        if (!rb_ext_viewservice) rb_ext_viewservice = [NSMutableDictionary dictionary];
+        rb_ext_viewservice[@((pid_t)jp)] = [bid stringByAppendingString:@".viewservice"];
+    }
+}
 /* returns YES when the request is an extension launch it took (answered now or held) */
 static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid_t requester) {
     id ctx = rb_responds(req, "context") ? rb_send0(req, "context") : nil;
@@ -546,7 +593,7 @@ static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid
            bid.UTF8String ?: "-", xpcId.UTF8String ?: "-", [exe description].UTF8String ?: "-", [epId description].UTF8String ?: "-",
            [[[ids allObjects] componentsJoinedByString:@","] UTF8String] ?: "-", [[map description] stringByReplacingOccurrencesOfString:@"\n" withString:@" "].UTF8String ?: "-",
            [[env.allKeys componentsJoinedByString:@","] UTF8String] ?: "-", rb_responds(ctx, "extensionOverlay") && rb_send0(ctx, "extensionOverlay") != nil);
-    if (!off || (strcmp(off, "1") && strcmp(off, "all"))) return NO;   /* opt-in (run.py FROSTLINE_EXTENSION_LAUNCH) */
+    if (!off || (strcmp(off, "1") && strcmp(off, "ek") && strcmp(off, "all"))) return NO;   /* run.py FROSTLINE_EXTENSION_LAUNCH (default 1) */
     if (!linux_display_job_spawn_extension || !bid.length) return NO;
     /* ExtensionKit launches that ask for managed endpoints (QuickLook's UI extension: EXTENSION_KIT_EXTENSION_TYPE, BoardServices
      * service domains) keep the old answer unless LINUX_DISPLAY_EXTENSION_LAUNCH=all: answered with endpoints to the services the
@@ -565,7 +612,11 @@ static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid
     if (exeGuest) for (NSString *p = exeGuest.stringByDeletingLastPathComponent; p.length > 1; p = p.stringByDeletingLastPathComponent)
         if ([p.pathExtension isEqualToString:@"appex"]) { bundle = p; break; }
     if (!exeGuest) {
-        bundle = rb_ext_find(bid, host);
+        /* lab 2 C97: the host FrontBoard's second launch (no executablePath) names an extension this stub already started: its
+         * recorded bundle, not a fresh index of the runtime (MEASURED t41 x2: 287 ms on the picker's critical path) */
+        for (NSNumber *k in rb_ext_sources) { FrostlineRBBundleSource *src = rb_ext_sources[k];
+            if ([src.bundleIdentifier isEqual:bid] && src.bundlePath.length) { bundle = src.bundlePath; break; } }
+        if (!bundle) bundle = rb_ext_find(bid, host);
         NSDictionary *info = bundle ? [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]] : nil;
         NSString *en = [info[@"CFBundleExecutable"] isKindOfClass:[NSString class]] ? info[@"CFBundleExecutable"] : nil;
         if (en.length) exeGuest = [bundle stringByAppendingPathComponent:en];
@@ -574,6 +625,15 @@ static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid
         RB_LOG("extension-launch-unresolved bundle=%s exe=%s\n", bid.UTF8String, exeGuest.UTF8String ?: "-");
         rb_reply(peer, event, nil, rb_error(@"launch: extension bundle not found"));
         return YES;
+    }
+    /* lab 2 C97: mode 1 (the default) launches PlugInKit/NSExtension extensions only. An ExtensionKit-hosted one (the runtime's
+     * ExtensionKit/Extensions, or an EXAppExtensionAttributes bundle) keeps the old answer: PHPicker's PhotosPicker.appex draws
+     * only "Unable to Load Photos" out of process (no photo library service) and its host crashed once in 3 services runs
+     * right after the launch (MEASURED t41 x10, gate s1); declined it presents in-process in 1.6 s (t40). "ek" or "all" launch it. */
+    if (!strcmp(off, "1") && bundle && ([bundle containsString:@"/ExtensionKit/Extensions/"] ||
+            [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]][@"EXAppExtensionAttributes"])) {
+        RB_LOG("extension-launch-declined bundle=%s extensionkit=1 (LINUX_DISPLAY_EXTENSION_LAUNCH=ek to launch)\n", bid.UTF8String);
+        return NO;
     }
     /* the service names: the extension's own (xpc_main listens on it), the managed endpoints' and the requested Mach names. A
      * launch id that is not one of the extension's own names (com.apple.frontboard.workspace-service) is its view-service domain */
@@ -593,26 +653,20 @@ static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid
     NSMutableString *envLines = [NSMutableString string];
     for (NSString *k in env) if ([k isKindOfClass:[NSString class]] && [env[k] isKindOfClass:[NSString class]] && ![k containsString:@"="] && ![env[k] containsString:@"\n"])
         [envLines appendFormat:@"%@=%@\n", k, env[k]];
-    NSString *en = exeGuest.lastPathComponent.lowercaseString, *tag = @"vs_x_";
-    for (NSUInteger i = 0; i < en.length && tag.length < 45; i++) { unichar c = [en characterAtIndex:i]; if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') tag = [tag stringByAppendingFormat:@"%C", c]; }
+    NSString *tag = rb_ext_tag(exeGuest);
     int reused = 0;
     unsigned long long t0 = rb_ext_mono_us();
     long jp = linux_display_job_spawn_extension(tag.UTF8String, [exeGuest substringFromIndex:19].UTF8String, [names.array componentsJoinedByString:@","].UTF8String,
                                                 svc.UTF8String, envLines.UTF8String, &reused);
     RB_LOG("extension-launch-spawn bundle=%s tag=%s pid=%ld reused=%d names=%lu exe=%s\n", bid.UTF8String, tag.UTF8String, jp, reused, (unsigned long)names.count, exeGuest.UTF8String);
     if (jp <= 0) { rb_reply(peer, event, nil, rb_error(@"launch: extension spawn failed")); return YES; }
-    if (!rb_ext_identities) { rb_ext_identities = [NSMutableDictionary dictionary]; rb_ext_sources = [NSMutableDictionary dictionary]; rb_ext_viewservice = [NSMutableDictionary dictionary]; }
-    {   /* lab 2 C95: launchd's extension attributes for this job (launch_copy_extension_properties_for_pid) */
-        NSDictionary *info = bundle ? [NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]] : nil;
-        NSMutableDictionary *a = [NSMutableDictionary dictionary];
-        if (bundle) a[@"path"] = bundle;
-        a[@"bundle-id"] = bid;
-        if ([info[@"CFBundleVersion"] isKindOfClass:[NSString class]]) a[@"version"] = info[@"CFBundleVersion"];
-        if (host > 0) { a[@"XPCExtensionHostPID"] = @(host); if (rb_app_bundles[@(host)]) a[@"XPCExtensionHostBundleIdentifier"] = rb_app_bundles[@(host)]; }
-        a[@"XPCExtensionPID"] = @(jp);
-        @synchronized ([FrostlineRBBundleSource class]) { if (!rb_ext_attrs) rb_ext_attrs = [NSMutableDictionary dictionary]; rb_ext_attrs[@((pid_t)jp)] = a; }
-    }
-    if (!reused) {
+    if (!rb_ext_identities) rb_ext_identities = [NSMutableDictionary dictionary];
+    if (!rb_ext_sources) rb_ext_sources = [NSMutableDictionary dictionary];
+    if (!rb_ext_viewservice) rb_ext_viewservice = [NSMutableDictionary dictionary];
+    rb_ext_record_attrs(jp, bundle, bid, host);
+    BOOL prewarmed = reused && [rb_ext_prewarmed containsObject:@((pid_t)jp)];   /* lab 2 C97: claimed now */
+    if (prewarmed) { [rb_ext_prewarmed removeObject:@((pid_t)jp)]; RB_LOG("extension-prewarm-claimed bundle=%s pid=%ld held=%d\n", bid.UTF8String, jp, rb_ext_prewarm_held[@((pid_t)jp)] != nil); }
+    if (!reused || prewarmed) {
         [rb_handles removeObjectForKey:@((pid_t)jp)];
         rb_ext_identities[@((pid_t)jp)] = ident;
         FrostlineRBBundleSource *src = [FrostlineRBBundleSource new];
@@ -621,6 +675,10 @@ static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid
         rb_ext_sources[@((pid_t)jp)] = src;
     }
     rb_ext_viewservice[@((pid_t)jp)] = [svc stringByAppendingString:@".viewservice"];
+    if (prewarmed && rb_ext_prewarm_held[@((pid_t)jp)]) {   /* lab 2 C97: its held handshake, answered now with this identity */
+        NSDictionary *h = rb_ext_prewarm_held[@((pid_t)jp)]; [rb_ext_prewarm_held removeObjectForKey:@((pid_t)jp)];
+        rb_handle_message((xpc_connection_t)h[@"peer"], (xpc_object_t)h[@"event"]);
+    }
     if (!rb_ext_pending) rb_ext_pending = [NSMutableArray array];
     [rb_ext_pending addObject:@{@"peer": (id)peer, @"event": (id)event, @"pid": @((pid_t)jp), @"endpoints": endpoints, @"bid": bid,
                                 @"requester": @(requester), @"t0": @(t0)}];
@@ -646,6 +704,12 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
             rb_counts[name] = @(rb_counts[name].unsignedLongValue + 1);
             id result = nil; NSError *error = nil; NSString *note = @"";
             pid_t deferLookup = 0;   /* lab 2 C65b */
+            if ([name isEqualToString:@"handshakeWithRequest:"] && [rb_ext_prewarmed containsObject:@(pid)]) {   /* lab 2 C97 */
+                if (!rb_ext_prewarm_held) rb_ext_prewarm_held = [NSMutableDictionary dictionary];
+                rb_ext_prewarm_held[@(pid)] = @{@"peer": (id)peer, @"event": (id)event};
+                RB_LOG("extension-prewarm-handshake-held pid=%d\n", pid);
+                return;
+            }
             if ([name isEqualToString:@"handshakeWithRequest:"]) {
                 id request = rb_arg(message, objc_getClass("RBSHandshakeRequest"), 0);
                 id handle = rb_handle_for(pid, peer);
@@ -662,9 +726,15 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 rb_send1(response, "setAssertionErrorsByOldIdentifier:", @{});
                 /* lab 2 C95: an extension job's own launch identifier for its view-service domain (FBSWorkspace looks it up in
                  * its launch's managed endpoints: "FBSWorkspace can't find launchIdentifier for viewService domain" and "no
-                 * listener at ViewService backstop" without it, and the extension never gets a scene, MEASURED t40 e10) */
+                 * listener at ViewService backstop" without it, and the extension never gets a scene, MEASURED t40 e10).
+                 * lab 2 C97: default. +[FBSWorkspace startViewServiceDomain] starts the workspace listener only when the
+                 * domain's mach name maps to com.apple.frontboard.workspace-service in -[BSRBSService launchIdentifiersForMachName:],
+                 * which inverts the handshake's managedEndpointByLaunchIdentifier and caches it, an empty map included (MEASURED
+                 * t41 RE of 23F77 FrontBoardServices/BoardServices; t40 e11-e13: with it the backstop errors are gone).
+                 * LINUX_DISPLAY_EXTENSION_HANDSHAKE_ENDPOINT=0 = off. */
                 NSString *xvs = rb_ext_viewservice[@(pid)];
-                if (xvs && getenv("LINUX_DISPLAY_EXTENSION_HANDSHAKE_ENDPOINT") && rb_responds(response, "setManagedEndpointByLaunchIdentifier:")) {
+                const char *xhe = getenv("LINUX_DISPLAY_EXTENSION_HANDSHAKE_ENDPOINT");
+                if (xvs && !(xhe && !strcmp(xhe, "0")) && rb_responds(response, "setManagedEndpointByLaunchIdentifier:")) {
                     NSDictionary *xep = rb_ext_endpoints(@{@"com.apple.frontboard.workspace-service": xvs});
                     if (xep.count) rb_send1(response, "setManagedEndpointByLaunchIdentifier:", xep);
                     RB_LOG("extension-handshake-endpoint pid=%d name=%s endpoint=%lu\n", pid, xvs.UTF8String, (unsigned long)xep.count);
@@ -824,6 +894,14 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
             /* lab 2 C50: a new application tells every observer it is running and visible (after its own reply) */
             if ([name isEqualToString:@"handshakeWithRequest:"] && rb_should_log(n))
                 RB_LOG("handshake-observers pid=%d app=%s observers=%lu\n", pid, rb_app_bundles[@(pid)].UTF8String ?: "-", (unsigned long)rb_observers.count);
+            if ([name isEqualToString:@"handshakeWithRequest:"] && result && rb_app_bundles[@(pid)] && !rb_ext_identities[@(pid)]) {   /* lab 2 C97 */
+                static BOOL prewarm_armed;
+                const char *pw = getenv("LINUX_DISPLAY_EXTENSION_PREWARM"), *pd = getenv("LINUX_DISPLAY_EXTENSION_PREWARM_DELAY_MS");
+                if (!prewarm_armed && pw && *pw && strcmp(pw, "0")) {
+                    prewarm_armed = YES; pid_t host = pid; long ms = pd ? atol(pd) : 1000;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC), rb_queue, ^{ @autoreleasepool { rb_ext_prewarm(host); } });
+                }
+            }
             if ([name isEqualToString:@"handshakeWithRequest:"] && result && rb_app_bundles[@(pid)] && rb_observers.count) {
                 id state = rb_state_for(rb_handles[@(pid)], YES);
                 for (xpc_connection_t o in [rb_observers copy]) if (o != peer && state) rb_push_states(o, @[state], "app-handshake");

@@ -346,6 +346,23 @@ def find_label(nodes, want, contains=True):
     return None
 
 
+def pick_label(nodes, want, contains=False):
+    """lab 4 L4-0148: the node a tap on WANT should hit, chosen as the CLI's tap-label chooses (canon cmd_tap_label): exact
+    (casefold) matches first, button nodes preferred, then the topmost = the LAST in window-level / subview order. find_label
+    returns the FIRST match, i.e. the bottom-most: with a sheet or an action sheet up, that is the control UNDER it, and the tap
+    lands on the dimming view (MEASURED t49-w5f-a: Kodi's exact "Play" hit the nav bar's Play under the action sheet, the sheet
+    was cancelled and Player.Open never sent; Vocable's exact "Back" hit the phrase pager's Back, not the category chevron;
+    ScriptWidget's "Run Preview" hit the toolbar host whose frame spans Run Preview AND Create Widget, and created the widget)"""
+    w = fold_label(want)
+    hits = [n for n in nodes if n.get('c') and fold_label(n.get('label') or '') == w]
+    if not hits and contains:
+        hits = [n for n in nodes if n.get('c') and w in fold_label(n.get('label') or '')]
+    if not hits:
+        return None
+    buttons = [n for n in hits if n.get('button')]
+    return (buttons or hits)[-1]
+
+
 # ---- usable ---------------------------------------------------------------------------------------------------
 def usable_check(dev, u, adir, deadline):
     """Poll: screenshot + tree until every configured check passes or the wait runs out. Returns (ok, detail)."""
@@ -633,6 +650,9 @@ def hosted_tap(dev, st, remaining):
         time.sleep(float(st.get('settle', 1.0)))
         r = fl(dev, ['type', '--secret', '--no-verify'], min(90, remaining), stdin=value + '\n')
         out.update(ok=bool(r.get('ok')), typed='<%s>' % st['type_secret'], check=r.get('check'))
+        for x in ('settle_s', 'settle_trace'):   # lab 2 C99: how long the field took to hold what was typed (lengths only)
+            if r.get(x) is not None:
+                out[x] = r[x]
         if not r.get('ok'):
             out['error'] = r.get('message') or r.get('error')
     elif st.get('until_gone_text'):
@@ -740,7 +760,10 @@ def _run_step(dev, st, adir, remaining):
             nodes = tree(dev).get('nodes') or []
             hit = None
             for want in v:
-                hit = next((n for n in nodes if n.get('c') and (n.get('label') or '').strip() == want), None)   # compact: visible only
+                # compact: visible only. L4-0148: casefold, and the node tap-label would pick (buttons, topmost), not the first
+                # in tree order: an SF Symbol's label is lower case ('drag', 'favorite': the runtime's symbol label table) where
+                # SwiftUI capitalises it ('Drag'), and the first match is the control under a sheet (see pick_label)
+                hit = pick_label(nodes, want)
                 if hit:
                     break
             if hit and st.get('drawn', True) and shot_drawn(dev, adir, [hit])[0] is False and not ocr_has(dev, hit['label']):
@@ -859,7 +882,7 @@ def _run_step(dev, st, adir, remaining):
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
         while True:
             t = tree(dev, None, None, min(60, remaining))
-            n = find_label(t.get('nodes') or [], v, contains=False)
+            n = pick_label(t.get('nodes') or [], v, contains=False)   # L4-0148: as tap-label picks (was the first match)
             if n or time.time() >= end or not t.get('ok'):
                 break
             time.sleep(1)
@@ -925,7 +948,7 @@ def _run_step(dev, st, adir, remaining):
             row['visible'] = r['visible'][:20]
     elif k == 'tap_hosted':   # L4-0137
         r = hosted_tap(dev, st, remaining)
-        row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'focus', 'typed', 'check', 'gone', 'gone_s', 'retapped', 'settled') if x in r})
+        row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'focus', 'typed', 'check', 'gone', 'gone_s', 'retapped', 'settled', 'settle_s', 'settle_trace') if x in r})
         if r.get('typed'):
             row['arg'] = [v, r['typed']]
     elif k == 'type' and isinstance(v, dict):   # L4-0107: a fixture's value, from stdin, never echoed
@@ -1046,9 +1069,40 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     elif app.get('app'):
         args += ['--app', app['app']]
         row['launch_by'] = 'path' + (' (add failed)' if app['name'] in ADDED else '')
+    if launch.get('push_files'):   # canon4.26 goal 2: files seeded into the app's home (Documents / On My iPhone) before the launch
+        target = app['name'] if row.get('launch_by') == 'name' or inst else app.get('app')
+        pushed = []
+        if '--clear-state' in args:   # the clear first (it would erase the pushed files), then the files, then up without it
+            args.remove('--clear-state')
+            fl(dev, ['data', 'clear', target], 60)
+        for pf in launch['push_files']:
+            src = str(pf['src'])
+            if src.startswith('fixture:'):   # fixture:NAME/REL = REL in that fixture's WORK (where its secrets file is)
+                name, _, rel = src[8:].partition('/')
+                fx = FIXTURES.get(name) or {}
+                src = str(Path(fx['secrets']).parent / rel) if fx.get('secrets') else ''
+            r = fl(dev, ['push-file', target, src] + ([pf['dest']] if pf.get('dest') else []) + ['--to', pf.get('to', 'documents')], 120)
+            pushed.append({'src': pf['src'], 'ok': bool(r.get('ok')), 'error': r.get('error')})
+        row['push_files'] = pushed
+        if not all(x['ok'] for x in pushed):
+            row.update(launch='launch-failed', launch_error='push-file failed: %s' % pushed, usable=False, core='not-run',
+                       usable_detail={'why': 'push-file failed'})
+            return row
+    refs = {}   # canon4.26 goal 2: {"secret": "FIXTURE.KEY"} app args and launch.secret_env go over stdin (`up --secrets -`)
     for x in launch.get('app_args', []):
-        args += ['--app-arg=%s' % x]
-    up = fl(dev, args, launch['timeout_s'] + 60)
+        if isinstance(x, dict) and x.get('secret'):
+            refs[x['secret']] = fixture_value(x['secret'])
+            args += ['--secret-arg', x['secret']]
+        else:
+            args += ['--app-arg=%s' % x]
+    for var, ref in sorted((launch.get('secret_env') or {}).items()):
+        refs[ref] = fixture_value(ref)
+        args += ['--secret-env', '%s=%s' % (var, ref)]
+    if refs and any(v is None for v in refs.values()):
+        row.update(launch='launch-failed', launch_error='no fixture value for %s' % sorted(k for k, v in refs.items() if v is None),
+                   usable=False, core='not-run', usable_detail={'why': 'fixture secret missing'})
+        return row
+    up = fl(dev, args + (['--secrets', '-'] if refs else []), launch['timeout_s'] + 60, **({'stdin': json.dumps(refs)} if refs else {}))
     if GATE.on:
         row['cold_released_by'] = ticket.released_by or 'up returned'
     ticket.release()
@@ -1543,14 +1597,17 @@ def scrub_secrets(paths, secrets):
     return hits
 
 
-def secret_audit(out_dir, ts, secrets):
+def secret_audit(out_dir, ts, secrets, log_dirs=()):
     """L4-0139: after the reports are written, count fixture values (and the password shape) left in OUT/<ts>/, OUT/<ts>.json/.md
     and the latest-run gallery; redact any (the count says the scrub missed something). OUT/<ts>/secret-audit.json; counts only."""
     base = out_dir.parent
     paths = [out_dir] + [base / ('%s.%s' % (ts, x)) for x in ('json', 'md')] + [Path(CLI.get('gallery') or base.parent / 'gallery.html')]
     left = scrub_secrets([p for p in paths if p.exists()], secrets or set())
+    left_logs = scrub_secrets([Path(p) for p in log_dirs if Path(p).exists()], secrets or set())   # canon4.26: session/app logs too
     # inside OUT/<ts>/: nightly.py's --order-from takes the newest OUT/*.json as the previous run (MEASURED t40-b picked this file)
-    (out_dir / 'secret-audit.json').write_text(json.dumps({'files_with_values_after_reports': left}))
+    (out_dir / 'secret-audit.json').write_text(json.dumps({'files_with_values_after_reports': left,
+                                                          'log_files_with_values_after_scrub': left_logs}))
+    left += left_logs
     if left:
         print(json.dumps({'secret_audit': 'values found after the reports and redacted', 'files': left}), flush=True)
     return left
@@ -1815,10 +1872,11 @@ def main():
                           'cold_wait_max_s': a.cold_wait_max_s, 'cold_hold_max_s': a.cold_hold_max_s, 'gate_down': a.gate_down,
                           'cold_events': [list(e) for e in GATE.events]},
             'io': io_summary, 'launch_by': added or {'mode': 'path'}}
-    if secrets:   # L4-0107: redact any fixture value from this run's outputs and the apps' own logs (counted, never shown)
-        meta['secret_scrub'] = {'results_files': scrub_secrets([out_dir], secrets),
-                                'app_logs_files': scrub_secrets([r[k] for r in rows for k in ('app_run', 'run') if r.get(k) and any(
-                                    x.get('exec') for x in flows.get(r['app'], {}).get('fixtures', []))], secrets)}
+    # canon4.26 (security): every row's session and app run dirs (stderr.log and every per-session log), not only the apps
+    # with an exec fixture, and also when no fixture was up (the password shape still applies). Counted, never shown.
+    log_dirs = sorted({r[k] for r in rows for k in ('app_run', 'run') if r.get(k)})
+    meta['secret_scrub'] = {'results_files': scrub_secrets([out_dir], secrets or set()),
+                            'app_logs_files': scrub_secrets(log_dirs, secrets or set())}
     meta['flake_retry'] = a.flake_retry
     for name, r in final.items():
         apply_flake(r, retry_rows.get(name, []))
@@ -1829,7 +1887,7 @@ def main():
     meta.setdefault('secret_scrub', {})['report_values'] = redact_rows([rows, final], secrets)
     summary = summarise(list(final.values()), registry)
     write_reports(out_dir, ts, meta, rows, final, registry, summary)
-    secret_audit(out_dir, ts, secrets)
+    secret_audit(out_dir, ts, secrets, log_dirs)
     print(json.dumps({'ts': ts, 'wall_s': meta['wall_s'], 'summary': {k: summary[k] for k in summary if k != 'top_reasons'}}), flush=True)
 
 

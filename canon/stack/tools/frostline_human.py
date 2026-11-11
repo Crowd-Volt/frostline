@@ -494,7 +494,17 @@ def r_data(ui, o, cfg):   # canon4.25 goal 1
            [_dim(ui, 'Erase one: frostline data clear NAME   (or: frostline up NAME --clear-state)')]
 
 
-RENDER = {'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
+def r_push(ui, o, cfg):   # canon4.26: frostline push-file
+    rows = o.get('pushed') or []
+    lines = [_ok(ui, 'Pushed %d item%s into %s on device %s%s' % (len(rows), '' if len(rows) == 1 else 's', o.get('app'), o.get('device'),
+                                                              ' (running: it sees them now)' if o.get('running') else ''))]
+    lines += ['  %s' % r.get('path') for r in rows]
+    if o.get('next'):
+        lines.append('  Next        %s' % o['next'])
+    return lines
+
+
+RENDER = {'push-file': r_push, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
           'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still')],

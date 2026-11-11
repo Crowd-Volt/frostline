@@ -14,12 +14,17 @@
   "wait_s": 45,
   "any_label": [
    "Menu",
-   "Connecting\u2026",
+   "Connecting…",
    "Cannot connect",
-   "No network connection"
+   "No network connection",
+   "Overview",
+   "Presence & Alarm",
+   "General Scenes",
+   "Locations",
+   "Equipment"
   ],
   "min_interactive": 1,
-  "note": "pending Mac first screen; from source: a fresh home is in demo mode (OpenHABCore/Sources/OpenHABCore/Util/Preferences.swift:137 demomode = true, demo URL https://demo.openhab.org :1014-1015) showing the Main UI web view (openHAB/UI/OpenHABRootView.swift:270, :482-493); offline it shows ConnectingPlaceholder 'Connecting\u2026' / 'Cannot connect \u2014 retrying' / 'Cannot connect to the server' / 'No network connection' (openHAB/UI/OpenHABRootView.swift:55-69); the toolbar menu button is Label('Menu') (openHAB/UI/AppMenuButton.swift:238-243)"
+  "note": "pending Mac first screen; from source: a fresh home is in demo mode (OpenHABCore/Sources/OpenHABCore/Util/Preferences.swift:137 demomode = true, demo URL https://demo.openhab.org :1014-1015) showing the Main UI web view (openHAB/UI/OpenHABRootView.swift:270, :482-493); offline it shows ConnectingPlaceholder 'Connecting…' / 'Cannot connect — retrying' / 'Cannot connect to the server' / 'No network connection' (openHAB/UI/OpenHABRootView.swift:55-69); the toolbar menu button is Label('Menu') (openHAB/UI/AppMenuButton.swift:238-243); lab 4 t49: + the Mac first screen's labels apps/mac-gt/wave5/openhab.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26): Overview title and tab, the demo sitemap's 'Presence & Alarm' / 'General Scenes', tabs Locations / Equipment, behind the notification alert"
  },
  "core": {
   "gate": null,
@@ -28,7 +33,7 @@
   "steps": [
    {
     "tap_any": [
-     "Don\u2019t Allow",
+     "Don’t Allow",
      "Don't Allow",
      "Allow"
     ],
@@ -115,7 +120,7 @@
     "expect": "21.5",
     "contains": true,
     "wait": 20,
-    "note": "VERIFIED fixture Number Lab_Temperature 'Temperature' 21.5 \u00b0C; rows show the label value as Text(labelValue) (Text/Number widgets: openHAB/UI/SwiftUI/Rows/TextRowView.swift:33,46, GenericRowView.swift:28). Proves the REST sitemap page loaded"
+    "note": "VERIFIED fixture Number Lab_Temperature 'Temperature' 21.5 °C; rows show the label value as Text(labelValue) (Text/Number widgets: openHAB/UI/SwiftUI/Rows/TextRowView.swift:33,46, GenericRowView.swift:28). Proves the REST sitemap page loaded"
    },
    {
     "swipe_label": "Lab Light",

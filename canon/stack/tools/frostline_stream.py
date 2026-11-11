@@ -625,13 +625,18 @@ def pbzx_blocks(src, end, pool, jobs):
 
 # ------------------------------------------------------------------------------------------------------ driver
 
-def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=4, progress=None, log=None, lzfse=None):
+def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=4, progress=None, log=None, lzfse=None,
+                  sink=None):
     """Stream the pinned archive into dmg_path. `state` (a dict persisted by save_state) carries the resume checkpoint.
-    Returns stats. progress(done_bytes, total_bytes) is called as archive bytes arrive."""
+    Returns stats. progress(done_bytes, total_bytes) is called as archive bytes arrive.
+
+    canon4.26 goal 4: with `sink` (frostline_apfs.ApfsSink) the DMG member's bytes go to sink.feed instead of a file:
+    no DMG on disk, no resume checkpoint (a rerun starts over). After the archive SHA-256 matches its pin, sink.finish()
+    completes the tree; its report is stats['apfs']. Sink errors (frostline_apfs.LayoutError) propagate unchanged."""
     log = log or (lambda m: None)
     total = row['archive_bytes']
     member = row['dmg_member']
-    ck = state.get('stream')
+    ck = None if sink is not None else state.get('stream')
     resume = ck if ck and ck.get('archive_sha256_pin') == row['archive_sha256'] and os.path.exists(dmg_path + '.part') \
         and os.path.getsize(dmg_path + '.part') >= ck['dmg_offset'] else None
     t0 = time.monotonic()
@@ -650,13 +655,15 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
     key = key_fn()   # also resolves a fresh URL (anonymous gdmf query); the key stays in memory
     fetch = Fetcher(url_fn, start, total, conns=conns, on_bytes=on_bytes, log=log)
     pool = ThreadPoolExecutor(jobs)
-    fd = os.open(dmg_path + '.part', os.O_WRONLY | os.O_CREAT, 0o600)
-    stats = {'resumed_from': start, 'conns': conns, 'jobs': jobs}
+    fd = os.open(dmg_path + '.part', os.O_WRONLY | os.O_CREAT, 0o600) if sink is None else None
+    stats = {'resumed_from': start, 'conns': conns, 'jobs': jobs, 'dmg_on_disk': sink is None}
+    finished = False
     try:
         if resume:
             os.ftruncate(fd, resume['dmg_offset'])
             log('resuming at %.2f GB of the archive (%.2f GB of the DMG on disk)' % (start / 1e9, resume['dmg_offset'] / 1e9))
-        os.lseek(fd, resume['dmg_offset'] if resume else 0, os.SEEK_SET)
+        if fd is not None:
+            os.lseek(fd, resume['dmg_offset'] if resume else 0, os.SEEK_SET)
         reader = HashingReader(fetch, sha, start)
         aea = AEA(reader, key, pool, jobs, lzfse=lzfse, prologue=resume and resume['prologue'],
                   resume=resume and {'cluster': resume['cluster'], 'cmac': resume['cmac'], 'plain': resume['plain']})
@@ -685,11 +692,14 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
                 b = inner.read_some(min(remaining, 8 << 20))
                 if not len(b):
                     raise StreamError('AppleArchive member truncated')
-                os.write(fd, b)
+                if sink is not None:
+                    sink.feed(b)
+                else:
+                    os.write(fd, b)
                 dsha.update(b)
                 dmg_written += len(b)
                 remaining -= len(b)
-                if inner.at_block_boundary() and inner.block_end is not None and time.monotonic() - last_ck > 20 and remaining:
+                if sink is None and inner.at_block_boundary() and inner.block_end is not None and time.monotonic() - last_ck > 20 and remaining:
                     checkpoint(inner.block_end, pbzx_end, remaining)
                     last_ck = time.monotonic()
             return remaining
@@ -752,12 +762,22 @@ def stream_to_dmg(url_fn, key_fn, row, dmg_path, state, save_state, jobs, conns=
             raise StreamError('DMG member %s not in the archive' % member)
         if dmg_written != row['dmg_bytes']:
             raise StreamError('DMG is %d bytes, pinned %d' % (dmg_written, row['dmg_bytes']))
-        os.fsync(fd)
+        if sink is not None:
+            t_fin = time.monotonic()
+            stats['apfs'] = sink.finish(dmg_sha256=dsha.hexdigest())
+            stats['apfs_finish_seconds'] = round(time.monotonic() - t_fin, 2)
+            finished = True
+        else:
+            os.fsync(fd)
     finally:
         fetch.close()
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
+        if sink is not None and not finished:
+            sink.abort()
         pool.shutdown(wait=False, cancel_futures=True)
-    os.replace(dmg_path + '.part', dmg_path)
+    if sink is None:
+        os.replace(dmg_path + '.part', dmg_path)
     state.pop('stream', None)
     state['archive_sha256'] = digest
     state['dmg_sha256'] = dsha.hexdigest()

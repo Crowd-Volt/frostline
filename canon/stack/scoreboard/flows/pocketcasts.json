@@ -20,10 +20,12 @@
    "We noticed you’re not logged in",
    "Podcasts",
    "Profile",
-   "Discover"
+   "Discover",
+   "Get Started",
+   "Log in"
   ],
   "min_interactive": 2,
-  "note": "pending Mac first screen; from source podcasts/Main/MainTabBarController.swift:222-250 (with -shouldShowInitialOnboardingFlow NO the intro carousel is skipped and, logged out, the encourage-account-creation modal shows once: Onboarding/OnboardingFlow.swift:67-68, Encourage Account Creation/Modal/InformationalModalView.swift:57, title 'We noticed you’re not logged in' en.lproj/Localizable.strings:5578); tab bar 'Podcasts' / 'Playlists' / 'Discover' / 'Profile' (MainTabBarController.swift:23,98-108; Localizable.strings:2203,5805,506,2215)"
+  "note": "pending Mac first screen; from source podcasts/Main/MainTabBarController.swift:222-250 (with -shouldShowInitialOnboardingFlow NO the intro carousel is skipped and, logged out, the encourage-account-creation modal shows once: Onboarding/OnboardingFlow.swift:67-68, Encourage Account Creation/Modal/InformationalModalView.swift:57, title 'We noticed you’re not logged in' en.lproj/Localizable.strings:5578); tab bar 'Podcasts' / 'Playlists' / 'Discover' / 'Profile' (MainTabBarController.swift:23,98-108; Localizable.strings:2203,5805,506,2215); lab 4 t49: + 'Get Started' / 'Log in' from the Mac first screen apps/mac-gt/wave5/pocketcasts.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26) (the onboarding carousel the Mac shows without the flow's -shouldShowInitialOnboardingFlow NO launch argument)"
  },
  "core": {
   "gate": null,

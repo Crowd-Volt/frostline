@@ -1,7 +1,15 @@
 {
   "launch": {
     "timeout_s": 180,
-    "expect_s": 50
+    "expect_s": 50,
+    "push_files": [
+      {
+        "src": "fixture:labfiles/www/wave5.kdbx",
+        "to": "files",
+        "note": "canon4.26 goal 2: frostline push-file --to files (On My iPhone), after the flow's clear"
+      }
+    ],
+    "variant": "hostedtree"
   },
   "fixtures": [
     {

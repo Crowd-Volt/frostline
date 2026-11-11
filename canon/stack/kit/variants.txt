@@ -19,6 +19,8 @@ pace120
 webkit
 # canon4.13: opt-in hosted services (lab 2 C22..C48): their compile steps (ls-register, xpc-service-role) are prebuilt
 services
+# canon4.26: lab 2 C96 hosted sheets in ui-tree, opt-in (hostedtree): its hosted-tree compile/link are prebuilt
+hostedtree
 # lab 3 0232: frostline test (logic: the xctest agent; hosted: a test host app). Recorded by build.sh --record-xct, not `up` variants
 xct.logic
 xct.hosted

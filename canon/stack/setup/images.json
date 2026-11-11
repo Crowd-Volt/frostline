@@ -1,0 +1,23 @@
+{
+ "kind": "frostline-runtime-images",
+ "note": "canon4.26: kit pins of the reproducible squashfs image of each sealed RuntimeRoot (frostline setup --export-image). A hash of a file built from Apple's files, not Apple data.",
+ "images": {
+  "ios-26.5-23F77-arm64": {
+   "sha256": "606fbdce8cc655af3b456028b1716edc6aa4d426dcfb5dc9d940cfbb0baeb7ba",
+   "bytes": 8654307328,
+   "mksquashfs": "4.6.1",
+   "mksquashfs_flags": [
+    "-comp",
+    "zstd",
+    "-Xcompression-level",
+    "3",
+    "-no-xattrs",
+    "-all-root",
+    "-mkfs-time",
+    "0",
+    "-root-time",
+    "0"
+   ]
+  }
+ }
+}

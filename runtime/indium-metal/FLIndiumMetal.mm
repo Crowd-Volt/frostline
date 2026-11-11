@@ -168,6 +168,7 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     @public std::shared_ptr<Indium::Texture> _t; MTLTextureType _type; MTLPixelFormat _fmt; NSUInteger _w, _h, _d, _mips, _array, _samples;
     MTLTextureUsage _usage; MTLStorageMode _storage; BOOL _framebufferOnly; FLITexture *_parent; IOSurfaceRef _surface;
     FLICommandBuffer *_lastWriter;
+    @public long _relFrame; double _relMs;   // L3-0310: when the presented image over it was released
 }
 + (Protocol *)fl_protocol { return @protocol(MTLTexture); }
 - (void)dealloc { if (_surface) CFRelease(_surface); }
@@ -773,7 +774,7 @@ static void fl_surface_writeback(FLITexture *t) {
 
 // Frame statistics (FROSTLINE_INDIUM_FRAMESTATS=1): present-to-present interval, the wait for the last writer, the
 // readback or wrap time, and the main-queue delay and CATransaction time of the contents swap.
-struct fl_stats_t { std::mutex m; double last = 0; std::vector<double> iv, wait, prep, mq, ca; long reused = 0, created = 0, fallback = 0; };
+struct fl_stats_t { std::mutex m; double last = 0; std::vector<double> iv, wait, prep, mq, ca; long reused = 0, created = 0, fallback = 0, coolForced = 0; };
 static fl_stats_t fl_stats;
 static double fl_pct(std::vector<double> v, double p) { if (v.empty()) return 0; std::sort(v.begin(), v.end()); return v[std::min(v.size() - 1, (size_t)(p * (v.size() - 1) + 0.5))]; }
 static double fl_mean(const std::vector<double>& v) { double t = 0; for (double x : v) t += x; return v.empty() ? 0 : t / v.size(); }
@@ -790,11 +791,11 @@ static void fl_stats_main(double mq, double ca) {
     if (fl_stats.ca.size() < (size_t)fl_framestats) return;
     size_t n = fl_stats.iv.size(); double sum = 0; for (double x : fl_stats.iv) sum += x;
     FLLOG("framestats mode=%s frames=%zu interval_ms p50=%.1f p90=%.1f mean=%.1f fps=%.1f wait_ms p50=%.1f p90=%.1f prep_ms p50=%.2f p90=%.2f "
-          "mainq_ms p50=%.1f p90=%.1f ca_ms p50=%.2f p90=%.2f mean=%.2f textures created=%ld reused=%ld fallback=%ld",
+          "mainq_ms p50=%.1f p90=%.1f ca_ms p50=%.2f p90=%.2f mean=%.2f textures created=%ld reused=%ld fallback=%ld cool_forced=%ld",
           fl_present_readback ? "readback" : "linear", n, fl_pct(fl_stats.iv, .5), fl_pct(fl_stats.iv, .9), n ? sum / n : 0, sum > 0 ? 1000.0 * n / sum : 0,
           fl_pct(fl_stats.wait, .5), fl_pct(fl_stats.wait, .9), fl_pct(fl_stats.prep, .5), fl_pct(fl_stats.prep, .9),
           fl_pct(fl_stats.mq, .5), fl_pct(fl_stats.mq, .9), fl_pct(fl_stats.ca, .5), fl_pct(fl_stats.ca, .9), fl_mean(fl_stats.ca),
-          fl_stats.created, fl_stats.reused, fl_stats.fallback);
+          fl_stats.created, fl_stats.reused, fl_stats.fallback, fl_stats.coolForced);
     fl_stats.iv.clear(); fl_stats.wait.clear(); fl_stats.prep.clear(); fl_stats.mq.clear(); fl_stats.ca.clear(); fl_stats.last = 0;
 }
 
@@ -806,10 +807,21 @@ static void fl_stats_main(double mq, double ca) {
 @end
 static const void *kFLLinearPoolKey = &kFLLinearPoolKey;
 struct fl_present_ref { FLITexture *tex; FLIDrawablePool *pool; };
+// lab 3 v56 L3-0310: the image's release is not the end of the display's use of its memory. CoreAnimation lets go of the
+// previous contents as soon as the next image is set, while the display can still compose from those pages; a texture
+// handed straight back to Flutter was then cleared and redrawn under it, and the screen showed the clear colour alone
+// (Lichess: 2 of 6 tries flat; 0 of 6 frames flat when presented, every reuse one frame after its image was shown;
+// MEASURED lab 3 v56). A released texture now cools: it is reused only once FROSTLINE_INDIUM_POOL_COOL_FRAMES (default 2)
+// later frames were presented and FROSTLINE_INDIUM_POOL_COOL_MS (default 100) passed; until then nextDrawable makes
+// another (at most 6 per layer, then the oldest is taken). FROSTLINE_INDIUM_POOL_COOL=0 restores immediate reuse.
+static long fl_cool_frames = 2; static double fl_cool_ms = 100;
 static void fl_present_release(void *info, const void *data, size_t size) {
     fl_present_ref *r = (fl_present_ref *)info;
     FLIDrawablePool *pool = r->pool; FLITexture *t = r->tex;
-    if (pool && t) { std::lock_guard<std::mutex> g(pool->_m); if (pool->_free.count < 4) [pool->_free addObject:t]; }
+    if (pool && t) {
+        t->_relFrame = fl_frames.load(); t->_relMs = fl_now_ms();
+        std::lock_guard<std::mutex> g(pool->_m); if (pool->_free.count < 6) [pool->_free addObject:t];
+    }
     delete r;
 }
 
@@ -1351,10 +1363,15 @@ static id fl_nextDrawable(CAMetalLayer *self, SEL _cmd) {
             if (!lp) { lp = [FLIDrawablePool new]; lp->_free = [NSMutableArray array]; objc_setAssociatedObject(self, kFLLinearPoolKey, lp, OBJC_ASSOCIATION_RETAIN); }
         }
         {   std::lock_guard<std::mutex> g(lp->_m);
-            while (lp->_free.count && !t) {
-                FLITexture *c = lp->_free.lastObject; [lp->_free removeLastObject];
-                if (c->_w == (NSUInteger)sz.width && c->_h == (NSUInteger)sz.height && c->_fmt == pf) t = c;
+            // oldest first; a texture of another size or format is dropped (L3-0310: one still cooling stays)
+            double now = fl_now_ms(); long frames = fl_frames.load();
+            for (NSUInteger i = 0; i < lp->_free.count && !t;) {
+                FLITexture *c = lp->_free[i];
+                if (c->_w != (NSUInteger)sz.width || c->_h != (NSUInteger)sz.height || c->_fmt != pf) { [lp->_free removeObjectAtIndex:i]; continue; }
+                if (frames - c->_relFrame >= fl_cool_frames && now - c->_relMs >= fl_cool_ms) { t = c; [lp->_free removeObjectAtIndex:i]; break; }
+                i++;
             }
+            if (!t && lp->_free.count >= 5) { t = lp->_free.firstObject; [lp->_free removeObjectAtIndex:0]; std::lock_guard<std::mutex> g2(fl_stats.m); fl_stats.coolForced++; }
         }
         if (t) { std::lock_guard<std::mutex> g(fl_stats.m); fl_stats.reused++; }
         else {
@@ -1591,6 +1608,11 @@ __attribute__((constructor)) static void fl_init(void) {
     const char *sl = getenv("FROSTLINE_INDIUM_SYSLOG"); fl_syslog_copy = sl && !strcmp(sl, "1");
     const char *pm = getenv("FROSTLINE_INDIUM_PRESENT"); fl_present_readback = pm && !strcmp(pm, "readback");
     const char *fs = getenv("FROSTLINE_INDIUM_FRAMESTATS"); fl_framestats = fs ? atoi(fs) : 0;
+    {   // lab 3 v56 L3-0310: drawable cool-down (see fl_present_release)
+        const char *c = getenv("FROSTLINE_INDIUM_POOL_COOL"), *cf = getenv("FROSTLINE_INDIUM_POOL_COOL_FRAMES"), *cm = getenv("FROSTLINE_INDIUM_POOL_COOL_MS");
+        if (c && !strcmp(c, "0")) { fl_cool_frames = 0; fl_cool_ms = 0; }
+        else { if (cf) fl_cool_frames = atol(cf); if (cm) fl_cool_ms = atof(cm); }
+    }
     if (fl_framestats == 1) fl_framestats = 128;   // 1: windows of 128 frames; N > 1: windows of N frames
     Method m = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
     if (m) fl_orig_nextDrawable = (id (*)(id, SEL))method_setImplementation(m, (IMP)fl_nextDrawable);
@@ -1598,7 +1620,7 @@ __attribute__((constructor)) static void fl_init(void) {
         if (sd) fl_orig_setDevice = (void (*)(id, SEL, id))method_setImplementation(sd, (IMP)fl_setDevice); }
     fl_record_constants();
     _dyld_register_func_for_add_image(fl_image_added);
-    FLLOG("loaded (scope=%s trace=%d present=%s)", fl_scope_all ? "all" : "app", fl_trace, fl_present_readback ? "readback" : "linear");
+    FLLOG("loaded (scope=%s trace=%d present=%s pool_cool=%ldf/%.0fms)", fl_scope_all ? "all" : "app", fl_trace, fl_present_readback ? "readback" : "linear", fl_cool_frames, fl_cool_ms);
 }
 
 extern "C" __attribute__((visibility("default"))) id<MTLDevice> FLIndiumMetalCreateDevice(void) { return fl_device(); }

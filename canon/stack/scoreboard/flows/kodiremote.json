@@ -24,7 +24,7 @@
  "core": {
   "gate": null,
   "why": "the add-host form opens on first launch -> describe 'Frostline Lab', host 127.0.0.1, HTTP port 8090 (fixture; the app default is 8080), TCP port left at the default 9090, user kodi -> Save -> select the host -> JSON-RPC connects and the main menu slides in -> Movies -> 'Frostline Sample' -> movie info -> Play -> Play in the action sheet -> the stub saw Player.Open and a player is active",
-  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from xbmc/Official-Kodi-Remote-iOS@027c31ecfef9 source (the repo has no UI tests at this SHA); every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from xbmc/Official-Kodi-Remote-iOS@027c31ecfef9 source (the repo has no UI tests at this SHA); every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived); lab 4 t49: the stub is correct (Player.Open reached it live); wait for the sheet to settle (L4-0148)",
   "steps": [
    {
     "tap_any": [
@@ -102,6 +102,10 @@
     "until": "Queue after current",
     "until_wait": 6,
     "note": "VERIFIED ShowInfoViewController.m:355-380 showActionSheet: an action sheet titled with the movie label, actions 'Queue after current', 'Queue', 'Play' (:65-68; XBMC Remote/en.lproj/Localizable.strings:75, :77)"
+   },
+   {
+    "wait_stable": 600,
+    "note": "the action sheet has finished presenting before the tap. MEASURED lab 4 t49 live (canon4.24, 1 device): tapping the sheet's Play once it is still -> tap-label picks _UIAlertControllerActionView 'Play' [8,718,386,57] (the sheet's actions are buttons and come after the nav bar's Play in subview order) and the stub logs Player.Open (count 1). In t48 (2 devices) the tap came right after 'Queue after current' appeared, the sheet went away and no Player.Open, Playlist.Add or Playlist.Insert was logged: INFERRED a tap during the presentation, which lands on the dimming view (cancel)"
    },
    {
     "tap_label": "Play",

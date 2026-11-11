@@ -132,7 +132,7 @@ def fingerprint(directory, processes=None, nice=0):
         argv += ['--processes', str(processes)]
     if nice:
         argv = ['nice', '-n', str(nice)] + argv
-    out = subprocess.run(argv, capture_output=True, text=True, timeout=1800, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+    out = subprocess.run(argv, capture_output=True, text=True, timeout=1800, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, cwd='/')
     assert out.returncode == 0, 'fingerprint over the base layer failed: ' + out.stderr[-400:]
     fp, n = out.stdout.split()
     return fp, int(n)
@@ -210,8 +210,10 @@ def fast_key(directory):
     h.update(('\n'.join(sorted(os.listdir(d))) + '\n').encode())
     for name in ('receipt.json', 'inventory.jsonl.xz'):
         h.update((name + ' ' + _sha(d / name) + '\n').encode())
+    # canon4.26: cwd='/' below: find exits 1 ("Failed to restore initial working directory") when the caller's working
+    # directory is one the service user cannot read (an admin's 0750 home), and the setup custody record was skipped
     p = subprocess.run(['find', str(d / 'RuntimeRoot'), '-maxdepth', '3', '-type', 'd', '-printf', '%P\\0%m\\0%T@\\0%C@\\0%i\\n'],
-                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, cwd='/')
     assert p.returncode == 0, 'find over the base layer directories failed'
     h.update(p.stdout)
     return h.hexdigest(), p.stdout.count(b'\n')
@@ -241,7 +243,7 @@ def fingerprint_lines(directory):
     for name in ('receipt.json', 'inventory.jsonl.xz'):
         h.update((name + ' ' + _sha(d / name) + '\n').encode())
     p = subprocess.run(['find', str(d / 'RuntimeRoot'), '-printf', '%P\\0%y\\0%m\\0%s\\0%T@\\0%i\\0%l\\n'],
-                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'})
+                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, cwd='/')
     assert p.returncode == 0, 'find over the base layer failed'
     h.update(p.stdout)
     lines = p.stdout.split(b'\n')

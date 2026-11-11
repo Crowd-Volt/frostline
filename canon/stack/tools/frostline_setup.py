@@ -31,6 +31,7 @@ import base64
 import collections
 import concurrent.futures
 import contextlib
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -79,6 +80,10 @@ BUILDS = {
         'manifest_prefix': 'Contents/Resources/RuntimeRoot/',
         'runtime_bytes': 16907322654,
         'mach_o_cpu': 0x0100000c,
+        # canon4.26 goal 4: the DMG's structural map (frostline_apfs.py make-layout; offsets, lengths, codecs, checksums,
+        # no Apple bytes) so the download installs the tree directly, without the DMG on disk. Missing or different: DMG path.
+        'apfs_layout': 'layouts/ios-26.5-23F77-arm64.apfs-layout.xz',
+        'apfs_layout_sha256': '5e5832953adda7054b9698f93c57198065f38e9842f9cffa74fdf4cf3dffde3e',
     },
 }
 DEFAULT_KEY = 'ios-26.5-23F77-arm64'
@@ -1268,7 +1273,11 @@ def seal_fast(staging, row, manifest, module_path=None, stats=None):
         raise SetupError('base_layer.py pins a different manifest')
     staging = Path(staging).resolve()
     root = staging / m.ROOT
-    os.chmod(root, 0o555)
+    try:
+        os.chmod(root, 0o555)
+    except OSError as error:   # canon4.26: a read-only image (squashfs, root-owned) is already 0555 and cannot be chmod'ed
+        if error.errno not in (errno.EROFS, errno.EPERM) or stat.S_IMODE(root.lstat().st_mode) != 0o555:
+            raise
     inventory = []
     counts = {'f': 0, 'd': 0, 'l': 0}
     total = 0
@@ -1464,6 +1473,37 @@ def lab2_verifier(m, bl_src, final, digest, box2):
     return lab2_verify
 
 
+def apfs_layout(row, ui, a):
+    """canon4.26 goal 4: (frostline_apfs module, Layout) for the stream-APFS install, or (None, reason)."""
+    # canon4.26 (canon's decision): opt-in. MEASURED on a fresh Standard_D4ps_v6 with a fast CDN the stream is disk-IOPS bound:
+    # download+unpack 347 s vs 70+298 s, but the later runtime check 98 vs 76 s (inode order), ~630 s vs 589 s overall; the win
+    # on a slow CDN is INFERRED. --stream-apfs / FROSTLINE_STREAM_APFS=1 = on.
+    if not (getattr(a, 'stream_apfs', False) or os.environ.get('FROSTLINE_STREAM_APFS') == '1'):
+        return None, 'off (opt-in: --stream-apfs)'
+    if getattr(a, 'no_stream_apfs', False) or os.environ.get('FROSTLINE_NO_STREAM_APFS'):
+        return None, 'off (--no-stream-apfs)'
+    rel = row.get('apfs_layout')
+    if not rel:
+        return None, 'no layout for this build'
+    path = Path(os.environ['FROSTLINE_APFS_LAYOUT']) if os.environ.get('FROSTLINE_APFS_LAYOUT') else SETUP_DATA / rel
+    try:
+        blob = path.read_bytes()
+    except OSError:
+        return None, 'layout file missing (%s)' % path.name
+    pinned = os.environ.get('FROSTLINE_APFS_LAYOUT_SHA256') or row.get('apfs_layout_sha256')
+    if hashlib.sha256(blob).hexdigest() != pinned:
+        return None, 'layout file differs from its pin'
+    sys.path.insert(0, str(HERE))
+    try:
+        import frostline_apfs as FA
+        L = FA.Layout(blob)
+        L.check_row(row)
+        L.blob_bytes = len(blob)
+    except Exception as e:   # noqa: BLE001 - any trouble: the DMG path
+        return None, 'layout unusable (%s)' % e
+    return (FA, L), None
+
+
 def run_setup_stream(a, ui):
     """frostline setup: download -> verified tree -> sealed layer -> launch inputs, with progress on `ui`."""
     key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
@@ -1498,7 +1538,7 @@ def run_setup_stream(a, ui):
         work = Work(cache, key)
         st_ = work.state
         st_.setdefault('key', key)
-        if st_.get('stage') not in (None, 'stream', 'extract', 'seal'):
+        if st_.get('stage') not in (None, 'stream', 'stream-apfs', 'extract', 'seal'):
             st_.clear()   # a legacy run's state: the stream path starts over (the legacy intermediates are removed)
             for n in ('archive.aar', 'archive.aar.part', 'decrypted', 'runtime.dmg'):
                 p = work.dir / n
@@ -1514,6 +1554,12 @@ def run_setup_stream(a, ui):
         staging = rt / ('.staging-' + key)
         dmg = work.dir / 'runtime.dmg'
         entry_stats = None
+        tools_apfs = work.dir / 'tools-apfs'
+        if st_.get('stage') == 'stream-apfs':   # an interrupted stream-APFS run has no checkpoint: start over
+            st_['stage'] = 'stream'
+            st_.pop('stream', None)
+        apfs, apfs_why = (None, 'resuming a DMG download') if st_.get('stream') else apfs_layout(row, ui, a)
+        prov['stream_apfs'] = {'used': False, 'why_not': apfs_why}
         try:
             tl = tools(cache, a.tools_dir)
             prov['tools'] = {n: {'path': str(p), 'sha256': sha_file(p)} for n, p in tl.items()}
@@ -1521,6 +1567,81 @@ def run_setup_stream(a, ui):
             mbox = {}
             mthread = threading.Thread(target=lambda: mbox.update(m=load_manifest_mtimes(row)), daemon=True)
             mthread.start()   # 5 s of xz + JSON, overlapped with the download
+            # ---- 1a. canon4.26 goal 4: Apple -> verified RuntimeRoot in one pass (no DMG on disk); any layout
+            # disagreement discards the tree and falls through to the DMG path below (a second download)
+            if st_['stage'] == 'stream' and apfs is not None:
+                FA, layout = apfs
+                if staging.exists():
+                    with ui.stage('Clean up an interrupted unpack'):
+                        force_rmtree(staging)
+                if tools_apfs.exists():
+                    force_rmtree(tools_apfs)
+                need(cache, row['runtime_bytes'] * 1.05, min_free, 'setup')
+                staging.mkdir()
+                (staging / 'RuntimeRoot').mkdir(0o755)
+                os.chmod(staging / 'RuntimeRoot', 0o755)
+                st_['stage'] = 'stream-apfs'
+                work.save()
+                ctx = apple_ctx(tl['apple_root_ca'])
+                abox = {}
+
+                def a_url_fn():
+                    rec, url, k = resolve(row, ctx)
+                    abox['k'] = k
+                    prov['asset'] = rec
+                    return url
+
+                def a_key_fn():
+                    if 'k' not in abox:
+                        a_url_fn()
+                    return base64.b64decode(abox.pop('k'))
+
+                def manifest_fn():
+                    mthread.join()
+                    if 'm' not in mbox:
+                        raise SetupError('vendored manifest differs from its pin')
+                    return mbox['m']
+
+                fell_back = None
+                with ui.stage('Download and unpack from Apple', row['archive_bytes'], 'bytes') as stg:
+                    sink = FA.ApfsSink(layout, staging / 'RuntimeRoot', tools_apfs, manifest_fn, lzfse=lz, jobs=jobs,
+                                       writers=min(4, jobs), log=stg.note)
+                    try:
+                        r = FS.stream_to_dmg(a_url_fn, a_key_fn, row, str(dmg), st_, work.save, jobs=jobs, conns=a.connections,
+                                             progress=lambda d, t: stg.progress(d, t), log=stg.note, lzfse=lz, sink=sink)
+                    except FA.LayoutError as e:
+                        fell_back = str(e)
+                        stg.warn('the pinned layout does not match this download (%s); taking the DMG path' % fell_back[:160])
+                    except FS.Unsupported as e:
+                        fell_back = str(e)
+                        stg.warn('switching to the DMG path: %s' % e)
+                    except FS.StreamError as e:
+                        raise SetupError(str(e))
+                    finally:
+                        abox.clear()
+                    if fell_back is None:
+                        rep = r.pop('apfs')
+                        entry_stats = rep.pop('stats', None)
+                        timings['stream'] = r
+                        timings['extract'] = {'seconds': r.get('apfs_finish_seconds', 0), 'overlapped_with_download': True}
+                        prov['verification'] = rep
+                        prov['stream_apfs'] = {'used': True, 'layout_sha256': row['apfs_layout_sha256'],
+                                               'layout_bytes': getattr(layout, 'blob_bytes', None), 'finish_seconds': r.get('apfs_finish_seconds')}
+                        stg.ok('%s in %s (%s/s) · {:,} files, all match Apple\'s manifest'.format(rep['files_sha256_checked'])
+                               % (_hb(row['archive_bytes']), _ht(r['seconds']), _hb(r['bytes_transferred'] / max(r['seconds'], 1e-6))))
+                if fell_back is not None:
+                    prov['stream_apfs'] = {'used': False, 'fell_back': fell_back[:500]}
+                    with ui.stage('Clean up the stream unpack'):
+                        force_rmtree(staging)
+                        if tools_apfs.exists():
+                            force_rmtree(tools_apfs)
+                    st_.clear()
+                    st_.update(key=key, stage='stream')
+                    work.save()
+                else:
+                    st_['stage'] = 'seal'
+                    st_['tools_apfs'] = str(tools_apfs)
+                    work.save()
             # ---- 1. Apple -> DMG (one pass: download, AEA decrypt, AppleArchive/PBZX unpack)
             if st_['stage'] == 'stream':
                 have = dmg.with_name(dmg.name + '.part').stat().st_size if dmg.with_name(dmg.name + '.part').exists() else 0
@@ -1621,7 +1742,10 @@ def run_setup_stream(a, ui):
             # layer receipt). A failure is recorded and setup still succeeds: launches then run without a cache.
             with ui.stage('Runtime tools') as stg:
                 try:
-                    extracted, tools_meta = extract_runtime_tools(row, tl['7zip'], dmg, work.dir)
+                    if st_.get('tools_apfs') and not dmg.exists():   # canon4.26: written by the stream-APFS install
+                        extracted, tools_meta = Path(st_['tools_apfs']), {'pipeline': 'stream-apfs'}
+                    else:
+                        extracted, tools_meta = extract_runtime_tools(row, tl['7zip'], dmg, work.dir)
                     prov['runtime_tools'] = runtime_tools(row, extracted, tools_meta, final, digest)
                     stg.ok('shared-cache builder and order files checked')
                 except (SetupError, OSError, KeyError) as error:
@@ -2219,6 +2343,217 @@ def run_import(a, ui):
                 sampler.stop()
 
 
+# canon4.26 (SLIM-PROFILE §1): the sealed RuntimeRoot as one reproducible, read-only squashfs image. `--export-image FILE`
+# builds it from this machine's sealed layer with pinned mksquashfs flags (the same bytes on every host: MEASURED canon4.24,
+# two VMs, one sha256); `--import-image FILE|-` hands its bytes to the kit's root mount helper, which hashes them while it
+# writes STATE/images/KEY.sqsh (root-owned) and keeps the file only when it is the kit pin (stack/setup/images.json); the
+# helper then mounts it (loop, ro) at cache/runtimes/KEY/RuntimeRoot. Setup seals the mounted tree here (one stat walk; the
+# image's inode numbers come from the image, so the stat digest is the same on every host), and lab 2's verify, derive and
+# the first launch follow as after a download. Nothing is unpacked: 8.65 GB on disk instead of 19.4 GB, and no 17 GB hash
+# (the pinned image digest stands for it). Host-bound records (custody, views, verdicts, the shared cache) are made here.
+# The image carries no runtime tools: launches run without the dyld shared cache (SLIM-PROFILE §2).
+IMAGE_PINS = SETUP_DATA / 'images.json'
+
+
+def image_pin(key):
+    try:
+        pin = json.loads(IMAGE_PINS.read_text()).get('images', {}).get(key)
+    except (OSError, ValueError):
+        pin = None
+    if not pin:
+        raise SetupError('this kit pins no runtime image for %s (not pinned)' % key)
+    return pin
+
+
+def mount_helper(*args, stdin=None):
+    home = os.environ.get('FROSTLINE_HOME')
+    if not home:
+        raise SetupError('runtime images need an installed kit (its root mount helper)')
+    return subprocess.Popen(['sudo', '-n', '/usr/bin/python3', '-B', str(Path(home) / 'stack/tools/frostline_mount.py')] + list(args),
+                            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def run_helper(*args):
+    p = mount_helper(*args, stdin=subprocess.DEVNULL)
+    out, err = p.communicate()
+    if p.returncode:
+        raise SetupError('the mount helper refused %s: %s' % (args[0], (err or out).decode(errors='replace').strip()[-300:]))
+    return out.decode(errors='replace')
+
+
+def is_mountpoint(path):
+    with open('/proc/self/mountinfo') as f:
+        return any(line.split()[4] == str(path) for line in f)
+
+
+def image_layer(cache, key):
+    """the layer directory whose RuntimeRoot is a mounted runtime image, mounting it again if needed (after a reboot
+    without frostline-image.service), or None for an unpacked layer"""
+    p = cache / 'runtimes' / (key + '.setup.json')
+    try:
+        prov = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
+    if prov.get('pipeline') != 'image':
+        return None
+    root = cache / 'runtimes' / key / 'RuntimeRoot'
+    if not is_mountpoint(root):
+        run_helper('image-mount', key)
+    return root
+
+
+def export_image(a, ui):
+    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    cache = cache_root(a.cache_dir)
+    layer = cache / 'runtimes' / key
+    pin = image_pin(key)
+    mk = shutil.which('mksquashfs')
+    if not mk:
+        raise SetupError('mksquashfs is missing (sudo apt-get install squashfs-tools)')
+    t0 = time.monotonic()
+    with cache_lock(cache):
+        prov = json.loads((cache / 'runtimes' / (key + '.setup.json')).read_text()) if (cache / 'runtimes' / (key + '.setup.json')).is_file() else None
+        if prov is None or not (layer / 'receipt.json').is_file() or sha_file(layer / 'receipt.json') != prov.get('receipt_sha256'):
+            raise SetupError('nothing to export: iOS %s is not set up here (frostline setup)' % row['version'])
+        dest = Path(a.export_image).expanduser().resolve()
+        tmp = dest.with_name('.%s.%d.part' % (dest.name, os.getpid()))
+        jobs = a.jobs or max(1, len(os.sched_getaffinity(0)))
+        ver = subprocess.run([mk, '-version'], capture_output=True, text=True).stdout.split('\n')[0].strip()
+        with ui.stage('Build the runtime image') as stg:
+            argv = [mk, str(layer / 'RuntimeRoot'), str(tmp), '-noappend', '-quiet', '-no-progress', '-processors', str(jobs)] + pin['mksquashfs_flags']
+            p = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            if p.returncode:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
+                raise SetupError('mksquashfs failed: ' + (p.stderr or p.stdout)[-400:])
+            build_s = time.monotonic() - t0
+            digest, n = sha_file(tmp), tmp.stat().st_size
+            os.replace(tmp, dest)
+            pinned = digest == pin['sha256'] and n == pin['bytes']
+            (stg.ok if pinned else stg.warn)('%s, sha256 %s%s' % (_hb(n), digest[:12], ' = the kit pin' if pinned else
+                                             ' differs from the kit pin (mksquashfs %s; pinned %s)' % (ver, pin.get('mksquashfs'))))
+    return {'image': str(dest), 'bytes': n, 'sha256': digest, 'pinned': pinned, 'mksquashfs': ver,
+            'build_seconds': round(build_s, 1), 'seconds': round(time.monotonic() - t0, 1)}
+
+
+def run_import_image(a, ui):
+    """frostline setup --import-image FILE|-: a kit-pinned runtime image -> this machine's sealed, mounted layer."""
+    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    cache = cache_root(a.cache_dir)
+    min_free = int(a.min_free_gb * 1e9)
+    pin = image_pin(key)
+    rt = cache / 'runtimes'
+    rt.mkdir(parents=True, exist_ok=True)
+    final = rt / key
+    if cache.resolve() != (state_dir() / 'cache').resolve():
+        raise SetupError('a runtime image is mounted only under $FROSTLINE_STATE/cache, not %s' % cache)
+    src = a.import_image
+    with cache_lock(cache):
+        if final.exists() and not a.force:
+            raise SetupError('iOS %s is already set up here; to replace it from the image: frostline setup --import-image %s --force'
+                             % (row['version'], src))
+        t_start = time.monotonic()
+        sampler = DiskSampler(cache)
+        timings = {}
+        prov = {'kind': 'frostline-setup', 'setup_version': VERSION, 'pipeline': 'image', 'key': key, 'build': row['build'],
+                'version': row['version'], 'arch': row['arch'], 'platform': row['platform'], 'source': 'frostline-image',
+                'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': os.uname().machine}
+        mbox = {}
+        mthread = threading.Thread(target=lambda: mbox.update(m=load_manifest_mtimes(row)), daemon=True)
+        mthread.start()
+        if final.exists() or (rt / (key + '.setup.json')).exists():
+            with ui.stage('Remove the runtime that is set up here'):
+                if (final / 'RuntimeRoot').is_dir() and is_mountpoint(final / 'RuntimeRoot'):
+                    run_helper('image-umount', key)
+                with contextlib.suppress(OSError):
+                    (rt / (key + '.setup.json')).unlink()
+                if final.exists():
+                    force_rmtree(final)
+        run_helper('image-remove', key)
+        # the image, its derived trees (composed runtime 2.77 GB + 0.36 GB, MEASURED) and a first resource view (~0.5 GB)
+        need(cache, pin['bytes'] + 3.7e9, min_free, 'the runtime image')
+        published = False
+        try:
+            with ui.stage('Copy and check the image', pin['bytes'], 'bytes') as stg:
+                t = time.monotonic()
+                inp = sys.stdin.buffer if src == '-' else open(Path(src).expanduser(), 'rb')
+                h = mount_helper('image-install', key, stdin=subprocess.PIPE)
+                n = 0
+                try:
+                    while True:
+                        b = inp.read(1 << 22)
+                        if not b:
+                            break
+                        n += len(b)
+                        h.stdin.write(b)
+                        stg.progress(n, pin['bytes'], '')
+                        if n > pin['bytes']:
+                            break
+                except BrokenPipeError:
+                    pass
+                finally:
+                    with contextlib.suppress(OSError):
+                        h.stdin.close()
+                    if inp is not sys.stdin.buffer:
+                        inp.close()
+                out, err = h.stdout.read(), h.stderr.read()
+                h.wait()
+                if h.returncode:
+                    raise SetupError('the image is not the one this kit pins, refused (nothing was installed): %s'
+                                     % (err or out).decode(errors='replace').strip()[-300:])
+                res = json.loads(out.decode().strip().splitlines()[-1])
+                timings['copy'] = {'seconds': time.monotonic() - t, 'bytes': n}
+                prov['image'] = {'path': res['path'], 'sha256': res['sha256'], 'bytes': res['bytes'], 'pinned': True}
+                stg.ok('%s · sha256 = the kit pin (%s)' % (_hb(n), _ht(time.monotonic() - t)))
+            with ui.stage('Mount the image') as stg:
+                t = time.monotonic()
+                final.mkdir(mode=0o755)
+                (final / 'RuntimeRoot').mkdir(mode=0o755)
+                run_helper('image-mount', key)
+                if not is_mountpoint(final / 'RuntimeRoot'):
+                    raise SetupError('the runtime image did not mount at %s' % (final / 'RuntimeRoot'))
+                timings['mount'] = {'seconds': time.monotonic() - t}
+                stg.ok('read-only at %s' % (final / 'RuntimeRoot'))
+            mthread.join()
+            if 'm' not in mbox:
+                raise SetupError('vendored manifest differs from its pin')
+            manifest = mbox.pop('m')
+            with ui.stage('Seal') as stg:
+                t = time.monotonic()
+                digest, record, m, bl_src, bl_sha = seal_fast(final, row, manifest, a.base_layer_module)
+                del manifest
+                timings['seal'] = {'seconds': time.monotonic() - t}
+                prov.update({'receipt_sha256': digest, 'base_layer_module': bl_src, 'base_layer_module_sha256': bl_sha,
+                             'complete': record['complete'], 'entries': record['entries'], 'files': record['files'],
+                             'symlinks': record['symlinks'], 'directories': record['directories'], 'bytes': record['bytes'],
+                             'inventory_sha256': record['inventory_sha256'], 'stat_digest': record['stat_digest']})
+                stg.ok('receipt %s (this machine\'s)' % digest[:12])
+            layer_root_private(final)
+            prov['runtime_tools'] = {'skipped': 'a runtime image carries no runtime tools: apps launch without the shared cache'}
+            prov['disk'] = sampler.stop()
+            sampler = None
+            prov['timings'] = timings
+            prov['total_seconds'] = time.monotonic() - t_start
+            prov['finished_utc'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            prov['path'] = str(final)
+            atomic_write(rt / (key + '.setup.json'), json.dumps(prov, indent=1, sort_keys=True) + '\n')
+            published = True
+            box2 = {}
+            LAB2_VERIFY.update(run=lab2_verifier(m, bl_src, final, digest, box2), box=box2, root=str(final / 'RuntimeRoot'))
+            start_lab2_check()
+            return prov
+        finally:
+            if not published:
+                with contextlib.suppress(Exception):
+                    if (final / 'RuntimeRoot').is_dir() and is_mountpoint(final / 'RuntimeRoot'):
+                        run_helper('image-umount', key)
+                    if final.exists():
+                        force_rmtree(final)
+                    run_helper('image-remove', key)
+            if sampler is not None:
+                sampler.stop()
+
+
 def kick_shared_cache(layer):
     """canon4.24 (lab 3 v52 item 5): setup on an already set-up state (a kit upgrade that kept the core) starts the background
     shared-cache build for the kit's generation key (a build that finds its generation admits at once); without this the new key
@@ -2283,6 +2618,12 @@ ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voi
     ('the export', "That export file can't be used here.", None, 'frostline setup   (download from Apple instead)'),
     ('export file', "That export file can't be used here.", None, 'frostline setup   (download from Apple instead)'),
     ('zstd is missing', 'zstd is not installed.', None, 'sudo apt-get install zstd'),
+    # canon4.26: runtime images
+    ('mksquashfs is missing', 'squashfs-tools is not installed.', None, 'sudo apt-get install squashfs-tools'),
+    ('not the one this kit pins', "That runtime image can't be used here.", None,
+     'frostline setup --export-image FILE on a set-up machine with this kit, or: frostline setup'),
+    ('pins no runtime image', 'This kit has no runtime image pin.', None, 'frostline setup   (download from Apple instead)'),
+    ('mount helper refused', 'The runtime image could not be mounted.', None, 'frostline doctor'),
     ('nothing to export', 'There is no runtime to export on this machine.', None, 'frostline setup'),
     # lab 3 0231: before 'needs ' (disk); a wrong Xcode is not a disk problem
     ('XCTest files this kit pins', "Those aren't the XCTest files of Xcode 26.6 (17F113).",
@@ -2352,7 +2693,11 @@ def main(argv=None):
     ap.add_argument('--keep-archive', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--keep-work', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--force', action='store_true', help='set the runtime up again even if one is installed')
-    ap.add_argument('--min-free-gb', type=float, default=10.0, help='never leave less than this free (default 10)')
+    ap.add_argument('--export-image', metavar='FILE', help='canon4.26: write this machine\'s sealed runtime as the kit-pinned '
+                    'read-only squashfs image (needs squashfs-tools) for --import-image on CI hosts')
+    ap.add_argument('--import-image', metavar='FILE', help='canon4.26: set up from a runtime image (- for stdin): no unpack, '
+                    '8.65 GB on disk; mounted read-only; launches run without the shared cache')
+    ap.add_argument('--min-free-gb', type=float, default=None, help='never leave less than this free (default 10; 1 with --import-image)')
     ap.add_argument('--jobs', type=int, help=argparse.SUPPRESS)
     ap.add_argument('--connections', type=int, default=4, help=argparse.SUPPRESS)
     ap.add_argument('--base-layer-module', help=argparse.SUPPRESS)
@@ -2374,16 +2719,21 @@ def main(argv=None):
                     'once at the end of setup (its own verdicts and readahead record); repeatable')
     ap.add_argument('--prewarm-variant', default='', help='variant for the prewarm launches (the one later launches use)')
     ap.add_argument('--legacy', action='store_true', help=argparse.SUPPRESS)
+    ap.add_argument('--stream-apfs', action='store_true', help='canon4.26 (opt-in): unpack the runtime while it downloads, with no DMG '
+                    'on disk (falls back to the DMG path on any mismatch)')
+    ap.add_argument('--no-stream-apfs', action='store_true', help='canon4.26: the DMG path (the default)')
     ap.add_argument('--log', help='write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)')
     ap.add_argument('--derive', action='store_true', help='only (re)build the launch inputs from the installed runtime')
     ap.add_argument('--xctest-platform', help='Xcode 26.6 iPhoneSimulator.platform/Developer copy, for frostline test')
     a = ap.parse_args(argv)
+    if a.min_free_gb is None:   # canon4.26: an image import fits a 14 GB CI disk (SLIM-PROFILE)
+        a.min_free_gb = 1.0 if a.import_image else 10.0
     sys.path.insert(0, str(HERE))
     import frostline_ui as U
     cache = cache_root(a.cache_dir)
     logs = state_dir() / 'logs' if os.environ.get('FROSTLINE_HOME') else cache / 'logs'
     log_path = a.log or str(logs / ('setup-%s.log' % time.strftime('%Y%m%d-%H%M%S')))
-    plain_cmd = a.list or a.status or a.verify or a.deep or a.fetch_tools or a.export_state
+    plain_cmd = a.list or a.status or a.verify or a.deep or a.fetch_tools or a.export_state or a.export_image
     out = sys.stderr if a.export_state == '-' else None   # canon4.24: stdout carries the export itself
     try:
         ui = U.UI(json_out=True if a.json else None, verbose=a.verbose, quiet=a.quiet, log_path=None if plain_cmd else log_path, out=out)
@@ -2434,16 +2784,26 @@ def main(argv=None):
             ui.result(res, '%s Exported to %s (%s) in %s. On the other machine: frostline setup --import FILE' % (
                 ui.mark('ok'), res['export'], _hb(res.get('bytes') or 0), _ht(res['seconds'])))
             return 0
+        if a.export_image:   # canon4.26
+            res = export_image(a, ui)
+            ui.result(res, '%s Runtime image %s (%s, sha256 %s%s) in %s. On a CI host: frostline setup --import-image FILE' % (
+                ui.mark('ok' if res['pinned'] else 'warn'), res['image'], _hb(res['bytes']), res['sha256'][:12],
+                '' if res['pinned'] else ', NOT the kit pin: --import-image refuses it', _ht(res['seconds'])))
+            return 0
         if a.derive:
             res = derive_with_progress(a, ui)
             ui.result(res, '%s Launch inputs ready.' % ui.mark('ok'))
             return 0
         key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
         installed = (cache / 'runtimes' / key).exists() and (cache / 'runtimes' / (key + '.setup.json')).exists()
-        if not installed and not a.import_from and not a.import_state:
+        if installed:
+            image_layer(cache, key)   # canon4.26: an image-backed layer is mounted again (no frostline-image.service)
+        if not installed and not a.import_from and not a.import_state and not a.import_image:
             ui.intro('Frostline needs Apple\'s iOS %s simulator runtime (%s). It comes straight from Apple, anonymously:\n'
                      'no Apple ID, nothing uploaded. Every file is checked against a pinned manifest.' % (row['version'], _hb(row['archive_bytes'])))
-        if a.import_state:   # canon4.24: a --export file from another machine
+        if a.import_image:   # canon4.26: a kit-pinned runtime image (SLIM-PROFILE §1)
+            prov = run_import_image(a, ui)
+        elif a.import_state:   # canon4.24: a --export file from another machine
             prov = run_import(a, ui)
         elif a.import_from or a.legacy:
             with ui.stage('Set up the runtime (file path)'):

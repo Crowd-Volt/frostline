@@ -843,6 +843,18 @@ static int app_child_environment(void) {
      else if(setenv(kv,eq+1,1))return 16;
      fprintf(stderr,"frostline-child-env %s\n",kv);
      free(pending[i]); } }
+ /* canon4.26: up --secret-env values come from a 0600 file in the prefix (run.py), never through this process's own
+  * environment, which the hosted daemons inherit and dump to frames/<job>-spawn-env.txt. NAME<TAB>value lines; set in the
+  * app child only, then the file is removed. The values are never printed. (Not FROSTLINE_CHILD_ENV_*: the loop above would
+  * take the variable itself as a child variable; MEASURED r4: FILE=/frames/... in the app, the values never set.) */
+ { const char *cf=getenv("FROSTLINE_SECRET_ENV_FILE");
+   if(cf&&*cf){ FILE *f=fopen(cf,"r");
+     if(f){ char line[8192]; int k=0;
+       while(fgets(line,sizeof(line),f)){ char *nl=strchr(line,'\n'); if(nl)*nl=0; char *tab=strchr(line,'\t');
+         if(!tab||tab==line)continue; *tab=0; if(setenv(line,tab+1,1)){fclose(f);return 16;} k++; memset(tab+1,0,strlen(tab+1)); }
+       fclose(f); unlink(cf); fprintf(stderr,"frostline-child-env-file vars=%d\n",k); }
+     else fprintf(stderr,"frostline-child-env-file unreadable errno=%d\n",errno); }
+   unsetenv("FROSTLINE_SECRET_ENV_FILE"); }
  return 0;
 }
 static char **app_child_argv(int argc,char **argv) {

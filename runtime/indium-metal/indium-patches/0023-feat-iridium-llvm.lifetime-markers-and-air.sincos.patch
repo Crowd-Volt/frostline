@@ -1,0 +1,51 @@
+From 737e61e52f7de02e794324272d16bf0f9a280b2a Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Wed, 11 Nov 2026 10:15:42 +0000
+Subject: [PATCH] feat(iridium): llvm.lifetime markers and air.sincos
+
+A function whose local array stays in memory carries llvm.lifetime
+start/end markers; Iridium refused them as calls and left the function
+out. They generate no code now (llvm.invariant markers too).
+
+air.[fast_|precise_]sincos.<float>(x, cos*) returns sin(x) and stores
+cos(x) through the pointer.
+
+Organic Maps: vsMyPosition (the location arrow) was the one function of
+its 94 left out, so newFunctionWithName: returned nil and
+metal_program_pool.mm:306 aborted once location was allowed.
+---
+ src/iridium/air.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index bfda487..f174f82 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1155,6 +1155,14 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			resID = builder.encodeGLSLOp(GLSLOpcode::FClamp, type, { operand(0), floatConstantOfType(builder, type, 0), floatConstantOfType(builder, type, 1) });
+ 			return true;
+ 		}
++		if (fn == "sincos") {
++			// MSL sincos(x, cosval): the sine is the result, the cosine goes through the pointer (a local the caller reads)
++			auto cosine = builder.encodeGLSLOp(GLSLOpcode::Cos, type, { operand(0) });
++			builder.setResultType(cosine, type);
++			builder.encodeStore(operand(1), cosine);
++			resID = builder.encodeGLSLOp(GLSLOpcode::Sin, type, { operand(0) });
++			return true;
++		}
+ 		if (fn == "fmod") {
+ 			// MSL's fmod is C's: the result has the sign of x, as OpFRem's does
+ 			resID = builder.encodeOp(Opcode::FRem, type, { operand(0), operand(1) });
+@@ -3067,6 +3075,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						resID = builder.encodeFMax(type, llvmValueToResultID(builder, operand1), llvmValueToResultID(builder, operand2));
+ 					} else if (translateAirIntrinsic(builder, inst, name, type, resID)) {
+ 						// handled
++					} else if (name.substr(0, 14) == "llvm.lifetime." || name.substr(0, 21) == "llvm.invariant.start." || name.substr(0, 19) == "llvm.invariant.end.") {
++						// optimizer markers around a local that stays in memory (Organic Maps' vsMyPosition indexes a local array
++						// dynamically): they generate no code, and nothing uses their result
+ 					} else {
+ 						throw std::runtime_error(std::string("TODO: support actual function calls (name = ") + std::string(name) + ")");
+ 					}
+-- 
+2.43.0
+

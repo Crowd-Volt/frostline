@@ -493,7 +493,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     CVSceneLayerRecord _currentRecord; CALayer *_currentRoot,*_currentPendingRoot;
     CALayer *_portraitPreviousRoot; /* Retain old root on admitted failure. */
     BOOL _portraitMode,_portraitBound;
-    uint64_t _portraitEpoch; NSUInteger _portraitCount;
+    uint64_t _portraitEpoch; NSUInteger _portraitCount; int64_t _portraitOrientation;   /* lab 2 C98 */
     CVGCAOwnedPortraitLayer _portraitRecords[CVGCAOwnedPortraitMaxLayers];
     uint64_t _generation; audit_token_t _child;
     /* L4-0027 frame pacing: pinned 23F77 render-context seed exports */
@@ -986,7 +986,7 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
         root.transform=CATransform3DIdentity;root.sublayerTransform=CATransform3DIdentity;
         root.opaque=NO;root.opacity=1;root.masksToBounds=YES;
         if(geometry.interface_orientation!=1) {
-            CGFloat angle=geometry.interface_orientation==4 ? M_PI_2 : geometry.interface_orientation==3 ? -M_PI_2 : M_PI;
+            CGFloat angle=geometry.interface_orientation==3 ? M_PI_2 : geometry.interface_orientation==4 ? -M_PI_2 : M_PI;   /* C98: UIKit LandscapeRight=3 */
             CALayer *scene=[CALayer layer];
             scene.bounds=bounds;scene.position=CGPointMake(frame.size.width/2,frame.size.height/2);
             scene.transform=CATransform3DMakeRotation(angle,0,0,1);scene.contentsScale=geometry.scale;
@@ -1055,7 +1055,8 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
         int shape=CVGCAOwnedPortraitValidate(geometry?&g:NULL,epoch,input,count,_width,_height);
         if(shape){keep=YES;fail(error,shape,@"Whole scene absent/unsupported under explicit owned_portrait_identity_v1; no bind/render/copy.");return nil;}
         records=frozenRecords;
-        BOOL replaced=!_portraitBound || count!=_portraitCount || !CVGCAOwnedPortraitLayersEqual(records,_portraitRecords,count);
+        BOOL replaced=!_portraitBound || count!=_portraitCount || !CVGCAOwnedPortraitLayersEqual(records,_portraitRecords,count) ||
+            g.interface_orientation!=_portraitOrientation;   /* lab 2 C98: a runtime rotation rebuilds the (rotated) scene tree */
         if(epoch<_portraitEpoch || (epoch==_portraitEpoch && replaced)) {
             fail(error,ESTALE,@"Older epoch or changed whole set at the same accepted epoch; retire.");return nil;}
         if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after whole-set validation.");return nil;}
@@ -1072,6 +1073,9 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
             _root=root;_currentRoot=root;_currentPendingRoot=nil;
             for(NSUInteger i=0;i<count;i++)_portraitRecords[i]=records[i];
             _portraitCount=count;_portraitBound=YES;
+            if(_portraitOrientation && _portraitOrientation!=g.interface_orientation)
+                fprintf(stderr,"frostline-scene-rotate runtime %lld -> %lld\n",(long long)_portraitOrientation,(long long)g.interface_orientation);
+            _portraitOrientation=g.interface_orientation;
         }
         _portraitEpoch=epoch;
         NSError *readbackError=nil;
