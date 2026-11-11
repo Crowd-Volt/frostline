@@ -1,9 +1,9 @@
 {
  "canon_darling_base_commit": "63a2cef292ed0e6e7d493a3bb5f5a9173a00bc45",
  "canon_darling_base_tree": "fe09137b7d2b5275c2b6f8cf0062f0c3b2f01c7d",
- "canon_darling_head": "c0c70519e4ad906615a96562e15739e203d37817",
- "canon_darling_head_subject": "D146: a signal keeps a wait result its waiter has not read",
- "series_count": 143,
+ "canon_darling_head": "95544d2bba26492ba19ee65b130fc7adf40157b0",
+ "canon_darling_head_subject": "D153: the fork childs mach init uses its own reply port",
+ "series_count": 150,
  "base_message": "base: darling-wq-h84 xnu + darlingserver + libkqueue with the fastloop o2 source overrides\n\nh84 tree: /run/ios-linux-lab-1000/arm-workqueue/src/darling-wq-h84\no2 plan: /run/ios-linux-lab-1000/fastloop-speed/o2/plan.json (b58ac71b4c92b8e237d881c2c59ef0f2778015f50f349ea5d2f986e3f221eb32)\no2 overrides in these subtrees (= Frostline runtime/arm-workqueue\npatches through 0106):\n  src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c\n  src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c\n  src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/resources/dserver-rpc-defs.h\n  src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c\n  src/external/darlingserver/src/thread.cpp\n  src/external/darlingserver/src/kqchan.cpp\n  src/external/darlingserver/src/call.cpp\n  src/external/darlingserver/src/process.cpp\n  src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c\n\nh84 files edited in place after the h84 and o2 builds; the base keeps the bytes those builds compiled:\n  src/external/darlingserver/src/server.cpp: h84 build-time bytes 263af667713f (h84 now 79d750b2f19d: lab 3 kqchan wake routing (0113): h84 = h83 + 0113 byte for byte; canon3 carries it as D16)\n  src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c: h84 build-time bytes 10734f8b7bba (h84 now 42d6edde6d59: one line, sys_kill(0, SIGTRAP, 0) -> sys_kill(getpid, SIGTRAP, 0); unattributed, in no built core (o2 sigexc.c.o has no getpid syscall); not carried)",
  "upstream": {
   "url": "https://github.com/kkHAIKE/darling.git",

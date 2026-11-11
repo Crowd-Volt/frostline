@@ -1,0 +1,372 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 11 Nov 2026 00:09:57 +0000
+Subject: [PATCH] D149: libobjc cache scan answers thread state locally
+
+What: task_threads/thread_get_state of the own task answered in-process unless a signal is handled; port deallocations batched; exited threads count as safe (L3-0295; FROSTLINE_OBJC_SCAN=0 = off)
+
+Why: libobjc's method-cache scan made one darlingserver round trip per thread
+
+Evidence: lab 3 v52: the replayed 64-thread scan 11-15 ms -> 0.9-1.2 ms; Safari VC median 4.40 -> 3.71 s
+Origin: lab 3 v52 (PR #116, lab 3's series 0143)
+Canon3-Id: D149
+Applied: applied with git apply
+---
+ .../src/linux_premigration/signal/sigexc.c    |   6 +
+ .../xnu_syscall/bsd/impl/signal/sigaction.c   |   3 +
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 246 ++++++++++++++++++
+ 3 files changed, 255 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+index 1029212..79256fc 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/signal/sigexc.c
+@@ -184,8 +184,11 @@ void sigexc_setup(void)
+ #endif
+ }
+ 
++extern int __lab3_irq_depth;   /* lab 3 v52 L3-0295 (mach_traps.c) */
++
+ void sigrt_handler(int signum, struct linux_siginfo* info, struct linux_ucontext* ctxt)
+ {
++	__atomic_add_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);   /* lab 3 v52 L3-0295 */
+ 	int status = dserver_rpc_interrupt_enter();
+ 
+ 	if (status != 0) {
+@@ -230,6 +233,7 @@ void sigrt_handler(int signum, struct linux_siginfo* info, struct linux_ucontext
+ 	}
+ 
+ 	status = dserver_rpc_interrupt_exit();
++	__atomic_sub_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);   /* lab 3 v52 L3-0295 */
+ 
+ 	if (status != 0) {
+ 		__simple_printf("*** dserver_rpc_interrupt_exit failed with code %d ***\n", status);
+@@ -336,6 +340,7 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
+ 		return;
+ 	}
+ 
++	__atomic_add_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);   /* lab 3 v52 L3-0295 */
+ 	int status = dserver_rpc_interrupt_enter();
+ 
+ 	if (status != 0) {
+@@ -443,6 +448,7 @@ void sigexc_handler(int linux_signum, struct linux_siginfo* info, struct linux_u
+ 
+ out:
+ 	status = dserver_rpc_interrupt_exit();
++	__atomic_sub_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);   /* lab 3 v52 L3-0295 */
+ 
+ 	if (status != 0) {
+ 		__simple_printf("*** dserver_rpc_interrupt_exit failed with code %d ***\n", status);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
+index 4b6d175..750a8ff 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/signal/sigaction.c
+@@ -173,10 +173,13 @@ long sys_sigaction(int signum, const struct bsd___sigaction* nsa, struct bsd_sig
+ }
+ #endif
+ 
++extern int __lab3_irq_depth;   /* lab 3 v52 L3-0295 (mach_traps.c) */
+ static void handler_linux_to_bsd_wrapper(int linux_signum, struct linux_siginfo* info, void* ctxt) {
++	__atomic_add_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);
+ 	dserver_rpc_interrupt_enter();
+ 	handler_linux_to_bsd(linux_signum, info, ctxt);
+ 	dserver_rpc_interrupt_exit();
++	__atomic_sub_fetch(&__lab3_irq_depth, 1, __ATOMIC_ACQ_REL);
+ };
+ 
+ static int sigflags_bsd_to_linux(int flags)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 6e38b97..061c5e2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -30,6 +30,11 @@ extern struct elf_calls* _elfcalls;
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ extern int mach_driver_get_fd(void);
+ extern uint64_t mach_absolute_time(void);
++#if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
++void __lab3_0295_init(const char* mode, const char* log);   /* lab 3 v52 L3-0295 (below) */
++void __lab3_0295_postfork(void);
++#endif
++#include <mach/ndr.h>
+ 
+ /*
+  * lab 3 0255: run-loop RPC elision (client side, no darlingserver or ABI change).
+@@ -289,6 +294,7 @@ void __lab3_0255_init(void)
+ 	char* (*ge)(const char*) = (char* (*)(const char*))_elfcalls->dlsym(h, "getenv");
+ 	const char* ev = ge ? ge("FROSTLINE_RPC_ELIDE") : NULL;
+ 	const char* rv = ge ? ge("FROSTLINE_RSEQ_CPU") : NULL;
++	__lab3_0295_init(ge ? ge("FROSTLINE_OBJC_SCAN") : NULL, ge ? ge("FROSTLINE_OBJC_SCAN_LOG") : NULL);   /* lab 3 v52 */
+ 	if (ev && ev[0] >= '0' && ev[0] <= '9')
+ 		__lab3_elide_mode = (int)__simple_atoi(ev, NULL);
+ 	const long* off = (const long*)_elfcalls->dlsym(h, "__rseq_offset");
+@@ -312,6 +318,9 @@ void __lab3_0255_init(void)
+ /* fork child: per-thread sockets are new and the child's port space has none of the parent's port sets or timers */
+ void __lab3_0255_postfork(void)
+ {
++#ifdef LAB3_TGS
++	__lab3_0295_postfork();   /* lab 3 v52 L3-0295 */
++#endif
+ 	for (int i = 0; i < LAB3_PS_SLOTS; i++) {
+ 		lab3_ps[i].pending = 0;
+ 		lab3_ps[i].inserted = 0;
+@@ -368,6 +377,218 @@ mach_msg_return_t mach_msg_trap_impl(
+ 			msg, 0);
+ }
+ 
++/*
++ * lab 3 v52 L3-0295: libobjc's method-cache collector without per-thread round trips (client side, no ABI change).
++ *
++ * The simulator libobjc has no restartable-ranges path: every cache collection (_collecting_in_critical) calls
++ * task_threads(mach_task_self()), then thread_get_state(ARM_THREAD_STATE64) and mach_port_deallocate for every thread.
++ * Each is a darlingserver round trip: SafariViewService ran 52 scans of 66 threads (~6,900 RPCs, 1.0-3.4 s; lab 2 t35).
++ * darlingserver answers thread_get_state from the thread's saved user state, which is the zeroed default state unless
++ * the thread is inside a Darling interrupt (sigexc, a suspend, S2C, a BSD signal handler) that pushed its real
++ * registers: every one of those 3,434 calls returned pc=0. And a thread that exited between task_threads and its
++ * query gave MACH_SEND_INVALID_DEST, which libobjc counts as "in critical": the garbage was kept and the scan repeated.
++ *
++ * 1. Snapshot. A successful task_threads(mach_task_self()) reply records its thread port names (generation G).
++ * 2. thread_get_state(name, ARM_THREAD_STATE64) for a name of generation G, sent while no thread of this process is
++ *    inside a Darling interrupt (__lab3_irq_depth, kept by sigexc.c / sigaction.c around interrupt_enter..exit) and
++ *    this process never called thread_set_state, is answered here with what the server would answer (KERN_SUCCESS,
++ *    the zeroed state). A listed thread that has exited since runs no user code: it is answered the same (safe),
++ *    as in XNU once a terminating thread has left user space.
++ * 3. mach_port_deallocate(self, name) of a generation-G name is deferred (the uref stays held) and settled with one
++ *    mach_port_mod_refs per name every 64 deferrals, or when a later snapshot no longer lists the name (an exited
++ *    thread's dead name). Holding the urefs keeps every recorded name a thread port (or its dead name) until settled,
++ *    so a recorded name can never be a reused name.
++ * Per scan: task_threads + mach_thread_self (2 RPCs) instead of 2 + 2 x threads.
++ * FROSTLINE_OBJC_SCAN (read once at init): 0 = off (every call goes to the server as before); FROSTLINE_OBJC_SCAN_LOG=1
++ * logs counters at every power-of-two snapshot. A fork child starts empty.
++ */
++#if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
++#define LAB3_TGS 1
++#endif
++__attribute__((visibility("hidden"))) int __lab3_irq_depth;   /* threads of this process between interrupt_enter and interrupt_exit (sigexc.c, sigaction.c) */
++#ifdef LAB3_TGS
++#define LAB3_TGS_MAX 512
++#define LAB3_TGS_HOLD_MAX 64
++#define LAB3_MSGID_TASK_THREADS 3402
++#define LAB3_MSGID_THREAD_GET_STATE 3603
++#define LAB3_MSGID_THREAD_SET_STATE 3604
++#define LAB3_MSGID_ACT_SET_STATE 3602
++#define LAB3_ARM_THREAD_STATE64 6
++#define LAB3_ARM_THREAD_STATE64_COUNT 68
++struct lab3_tgs_ent { mach_port_name_t name; uint32_t gen; uint32_t held; };
++static struct lab3_tgs_ent lab3_tgs[LAB3_TGS_MAX];
++static unsigned int lab3_tgs_n;
++static uint32_t lab3_tgs_gen;
++static int lab3_tgs_lockv;
++static int lab3_tgs_mode = 1;
++static int lab3_tgs_log;
++static int lab3_tgs_setstate;   /* sticky: this process set another thread's state */
++static unsigned long lab3_tgs_cnt[5];   /* snapshots, local answers, deferred deallocs, settles, fallbacks */
++
++static void lab3_tgs_lock(void) { while (__atomic_exchange_n(&lab3_tgs_lockv, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&lab3_tgs_lockv, __ATOMIC_RELAXED)) {} } }
++static void lab3_tgs_unlock(void) { __atomic_store_n(&lab3_tgs_lockv, 0, __ATOMIC_RELEASE); }
++static struct lab3_tgs_ent* lab3_tgs_find(mach_port_name_t name)
++{
++	for (unsigned int i = 0; i < lab3_tgs_n; i++)
++		if (lab3_tgs[i].name == name)
++			return &lab3_tgs[i];
++	return NULL;
++}
++
++/* give back `held` deferred urefs on `name` (a send right, or the dead name it became) */
++static void lab3_tgs_settle(mach_port_name_t name, uint32_t held)
++{
++	if (!held)
++		return;
++	__atomic_add_fetch(&lab3_tgs_cnt[3], 1, __ATOMIC_RELAXED);
++	int kr = dserver_rpc_mach_port_mod_refs(mach_task_self_, name, MACH_PORT_RIGHT_SEND, -(int)held);
++	if (kr == KERN_INVALID_RIGHT)
++		kr = dserver_rpc_mach_port_mod_refs(mach_task_self_, name, MACH_PORT_RIGHT_DEAD_NAME, -(int)held);
++	if (kr != KERN_SUCCESS && lab3_tgs_log)
++		__simple_fprintf(2, "darling: lab3-0295 settle name=0x%x held=%u kr=%d\n", name, held, kr);
++}
++
++/* a task_threads(self) reply: the new snapshot; settle names it no longer lists */
++static void lab3_tgs_snapshot(const mach_msg_header_t* out)
++{
++	if (out->msgh_id != LAB3_MSGID_TASK_THREADS + 100 || !(out->msgh_bits & MACH_MSGH_BITS_COMPLEX))
++		return;
++	const mach_msg_body_t* body = (const mach_msg_body_t*)(out + 1);
++	const mach_msg_ool_ports_descriptor_t* d = (const mach_msg_ool_ports_descriptor_t*)(body + 1);
++	if (body->msgh_descriptor_count != 1 || d->type != MACH_MSG_OOL_PORTS_DESCRIPTOR || !d->address)
++		return;
++	const mach_port_name_t* names = (const mach_port_name_t*)d->address;
++	unsigned int count = d->count;
++	mach_port_name_t gone[LAB3_TGS_MAX]; uint32_t gone_held[LAB3_TGS_MAX]; unsigned int ngone = 0;
++	lab3_tgs_lock();
++	uint32_t gen = ++lab3_tgs_gen;
++	if (gen == 0)
++		gen = ++lab3_tgs_gen;
++	unsigned int listed = 0;
++	for (unsigned int i = 0; i < count; i++) {
++		if (names[i] == MACH_PORT_NULL || names[i] == MACH_PORT_DEAD)
++			continue;
++		struct lab3_tgs_ent* e = lab3_tgs_find(names[i]);
++		if (!e && lab3_tgs_n < LAB3_TGS_MAX) {
++			e = &lab3_tgs[lab3_tgs_n++];
++			e->name = names[i]; e->held = 0;
++		}
++		if (e) {
++			e->gen = gen;
++			listed++;
++		}
++	}
++	/* entries this snapshot does not list: settle and drop */
++	unsigned int w = 0;
++	for (unsigned int i = 0; i < lab3_tgs_n; i++) {
++		if (lab3_tgs[i].gen == gen) {
++			lab3_tgs[w++] = lab3_tgs[i];
++		} else if (lab3_tgs[i].held) {
++			gone[ngone] = lab3_tgs[i].name; gone_held[ngone++] = lab3_tgs[i].held;
++		}
++	}
++	lab3_tgs_n = w;
++	lab3_tgs_unlock();
++	for (unsigned int i = 0; i < ngone; i++)
++		lab3_tgs_settle(gone[i], gone_held[i]);
++	unsigned long n = __atomic_add_fetch(&lab3_tgs_cnt[0], 1, __ATOMIC_RELAXED);
++	if (lab3_tgs_log && !(n & (n - 1)))
++		__simple_fprintf(2, "darling: lab3-0295 pid=%d snapshots=%lu threads=%u local_tgs=%lu deferred=%lu settles=%lu fallbacks=%lu\n",
++			(int)LINUX_SYSCALL(__NR_getpid), n, listed, lab3_tgs_cnt[1], lab3_tgs_cnt[2], lab3_tgs_cnt[3], lab3_tgs_cnt[4]);
++}
++
++/* thread_get_state(name, ARM_THREAD_STATE64) on a name of the current snapshot: build the server's reply here */
++static bool lab3_tgs_answer(mach_msg_header_t* msg, mach_msg_option_t option, mach_msg_size_t send_size, mach_msg_size_t rcv_size,
++	mach_port_name_t rcv_name, mach_msg_header_t* rcv_msg)
++{
++	struct req { mach_msg_header_t Head; NDR_record_t NDR; int flavor; mach_msg_type_number_t old_stateCnt; };
++	struct rep { mach_msg_header_t Head; NDR_record_t NDR; kern_return_t RetCode; mach_msg_type_number_t old_stateCnt;
++		natural_t old_state[LAB3_ARM_THREAD_STATE64_COUNT]; };
++	const struct req* in = (const struct req*)msg;
++	/* MIG user stubs leave msgh_size unset ("passed as argument"): the trap's send_size is the size */
++	if (send_size != sizeof(*in) || (msg->msgh_bits & MACH_MSGH_BITS_COMPLEX))
++		return false;
++	if ((option & (MACH_SEND_MSG | MACH_RCV_MSG)) != (MACH_SEND_MSG | MACH_RCV_MSG) || rcv_size < sizeof(struct rep))
++		return false;
++	if (in->flavor != LAB3_ARM_THREAD_STATE64 || in->old_stateCnt < LAB3_ARM_THREAD_STATE64_COUNT)
++		return false;
++	if (rcv_name == MACH_PORT_NULL || rcv_name != msg->msgh_local_port)
++		return false;
++	if (__atomic_load_n(&__lab3_irq_depth, __ATOMIC_ACQUIRE) != 0 || __atomic_load_n(&lab3_tgs_setstate, __ATOMIC_RELAXED))
++		return false;
++	mach_port_name_t name = msg->msgh_remote_port;
++	lab3_tgs_lock();
++	struct lab3_tgs_ent* e = lab3_tgs_find(name);
++	bool ok = e && e->gen == lab3_tgs_gen;
++	lab3_tgs_unlock();
++	if (!ok)
++		return false;
++	mach_port_name_t reply = msg->msgh_local_port;
++	mach_msg_header_t* outh = rcv_msg ? rcv_msg : msg;
++	struct rep* out = (struct rep*)outh;
++	__builtin_memset(out, 0, sizeof(*out));
++	out->Head.msgh_bits = MACH_MSGH_BITS(0, MACH_MSG_TYPE_PORT_SEND_ONCE);
++	out->Head.msgh_size = sizeof(*out);
++	out->Head.msgh_remote_port = MACH_PORT_NULL;
++	out->Head.msgh_local_port = reply;
++	out->Head.msgh_voucher_port = MACH_PORT_NULL;
++	out->Head.msgh_id = LAB3_MSGID_THREAD_GET_STATE + 100;
++	out->NDR = NDR_record;
++	out->RetCode = KERN_SUCCESS;
++	out->old_stateCnt = LAB3_ARM_THREAD_STATE64_COUNT;
++	if (rcv_size >= sizeof(*out) + sizeof(mach_msg_trailer_t)) {
++		mach_msg_trailer_t* t = (mach_msg_trailer_t*)((char*)out + sizeof(*out));
++		t->msgh_trailer_type = MACH_MSG_TRAILER_FORMAT_0;
++		t->msgh_trailer_size = sizeof(mach_msg_trailer_t);
++	}
++	__atomic_add_fetch(&lab3_tgs_cnt[1], 1, __ATOMIC_RELAXED);
++	return true;
++}
++
++/* mach_port_deallocate(self, name) of a current-snapshot name: deferred; true = handled */
++static bool lab3_tgs_defer_dealloc(mach_port_name_t target, mach_port_name_t name)
++{
++	if (!lab3_tgs_mode || target != mach_task_self_ || name == MACH_PORT_NULL || lab3_tgs_n == 0)
++		return false;
++	uint32_t settle = 0;
++	lab3_tgs_lock();
++	struct lab3_tgs_ent* e = lab3_tgs_find(name);
++	bool ok = e && e->gen == lab3_tgs_gen;
++	if (ok) {
++		e->held++;
++		if (e->held >= LAB3_TGS_HOLD_MAX) {
++			settle = e->held;
++			e->held = 0;
++			e->gen = 0;   /* the settle may free the name: no local answers for it until a snapshot lists it again */
++		}
++	}
++	lab3_tgs_unlock();
++	if (!ok)
++		return false;
++	__atomic_add_fetch(&lab3_tgs_cnt[2], 1, __ATOMIC_RELAXED);
++	lab3_tgs_settle(name, settle);
++	return true;
++}
++
++__attribute__((visibility("hidden"))) void __lab3_0295_init(const char* mode, const char* log)
++{
++	if (mode && mode[0] == '0')
++		lab3_tgs_mode = 0;
++	if (log && log[0] == '1')
++		lab3_tgs_log = 1;
++	if (log && log[0] == '1')
++		__simple_fprintf(2, "darling: lab3-0295 objc-scan mode=%d\n", lab3_tgs_mode);
++}
++
++__attribute__((visibility("hidden"))) void __lab3_0295_postfork(void)
++{
++	lab3_tgs_lockv = 0;
++	lab3_tgs_n = 0;
++	lab3_tgs_gen = 0;
++	__lab3_irq_depth = 0;
++}
++#endif /* LAB3_TGS */
++
+ mach_msg_return_t mach_msg_overwrite_trap_impl(
+ 				mach_msg_header_t *msg,
+ 				mach_msg_option_t option,
+@@ -380,9 +601,30 @@ mach_msg_return_t mach_msg_overwrite_trap_impl(
+ 				mach_msg_size_t rcv_limit)
+ {
+ 	int code;
++#ifdef LAB3_TGS
++	/* lab 3 v52 L3-0295 */
++	int lab3_tt = 0;
++	if (lab3_tgs_mode && msg && (option & MACH_SEND_MSG)) {
++		mach_msg_id_t id = msg->msgh_id;
++		if (id == LAB3_MSGID_THREAD_GET_STATE) {
++			if (lab3_tgs_n && lab3_tgs_answer(msg, option, send_size, rcv_size, rcv_name, rcv_msg))
++				return MACH_MSG_SUCCESS;
++			if (lab3_tgs_n)
++				__atomic_add_fetch(&lab3_tgs_cnt[4], 1, __ATOMIC_RELAXED);
++		} else if (id == LAB3_MSGID_THREAD_SET_STATE || id == LAB3_MSGID_ACT_SET_STATE) {
++			__atomic_store_n(&lab3_tgs_setstate, 1, __ATOMIC_RELAXED);
++		} else if (id == LAB3_MSGID_TASK_THREADS && (option & MACH_RCV_MSG) && msg->msgh_remote_port == mach_task_self_) {
++			lab3_tt = 1;
++		}
++	}
++#endif
+ 
+ retry:
+ 	code = dserver_rpc_mach_msg_overwrite(msg, option, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
++#ifdef LAB3_TGS
++	if (lab3_tt && code == MACH_MSG_SUCCESS)
++		lab3_tgs_snapshot(rcv_msg ? rcv_msg : msg);
++#endif
+ 
+ 	if (code < 0) {
+ 		if (code == -LINUX_EINTR) {
+@@ -872,6 +1114,10 @@ kern_return_t _kernelrpc_mach_port_deallocate_trap_impl(
+ 				mach_port_name_t name
+ )
+ {
++#ifdef LAB3_TGS
++	if (lab3_tgs_defer_dealloc(target, name))   /* lab 3 v52 L3-0295 */
++		return KERN_SUCCESS;
++#endif
+ 	int code = dserver_rpc_mach_port_deallocate(target, name);
+ 
+ 	if (code < 0) {

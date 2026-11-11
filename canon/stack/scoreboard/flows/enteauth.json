@@ -1,0 +1,87 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Use without backups",
+   "without backups",
+   "Log in",
+   "New to Ente"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
+  "why": "offline: use without backups -> add a code manually (RFC 6238 test secret) -> the code row shows a 6-digit TOTP -> search finds it",
+  "steps": [
+   {
+    "tap_label": "without backups",
+    "contains": true,
+    "wait": 20
+   },
+   {
+    "tap_any": [
+     "I understand",
+     "Ok",
+     "OK",
+     "Continue",
+     "Yes"
+    ],
+    "wait": 10,
+    "optional": true
+   },
+   {
+    "wait": 3
+   },
+   {
+    "tap_any": [
+     "Enter details manually",
+     "Enter a setup key",
+     "Add"
+    ],
+    "wait": 15
+   },
+   {
+    "tap_any": [
+     "Enter details manually",
+     "Enter a setup key"
+    ],
+    "wait": 5,
+    "optional": true
+   },
+   {
+    "type": "Wave4",
+    "focus": "Issuer"
+   },
+   {
+    "type": "lab@example.com",
+    "focus": "Account"
+   },
+   {
+    "type": "JBSWY3DPEHPK3PXP",
+    "focus": "Secret",
+    "note": "the RFC 6238 / Google Authenticator documentation example secret, not a credential"
+   },
+   {
+    "tap_any": [
+     "Save",
+     "Add"
+    ],
+    "wait": 10
+   },
+   {
+    "expect": "Wave4",
+    "wait": 15,
+    "contains": true
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

@@ -3,7 +3,9 @@
 
 A process belongs to the launch when one of its whole argv tokens equals a ROOT or starts with ROOT + "/" (ROOTs are
 the launch's private paths: the dn-XXXX prefix, its dn-XXXX directory, its arm-dnssd task7-dn-XXXX build), or when it
-descends from such a process (the app and daemons that DisplayHost clones). No name or pattern matching. Without
+descends from such a process (the app and daemons that DisplayHost clones), or (lab 3 v53 L3-0299) when its environment holds
+exactly __mldr_vchroot=ROOT: every Darwin process of a device carries its device prefix there, including a base-layer daemon
+(argv .../RuntimeRoot/usr/libexec/pkd) that was orphaned. No name or pattern matching. Without
 --list it signals clients before their RPC servers, waits up to 20 s per phase, and prints any live survivor (exit 1 if one is left)."""
 import os, signal, sys, time
 args = sys.argv[1:]
@@ -45,6 +47,16 @@ def _sudo_chain(pid):
 me = _sudo_chain(os.getpid())   # devx (was: {pid, ppid})
 
 
+VCHROOT = {b'__mldr_vchroot=' + r.encode() for r in roots}   # lab 3 v53 L3-0299: whole-entry equality
+
+
+def device_env(p):
+    try:
+        return any(e in VCHROOT for e in open('/proc/%s/environ' % p, 'rb').read().split(b'\0'))
+    except OSError:
+        return False
+
+
 def scan():
     procs = {}
     for p in os.listdir('/proc'):
@@ -57,7 +69,7 @@ def scan():
             continue
         procs[int(p)] = ([a.decode(errors='replace') for a in argv], ppid)
     own = {p for p, (argv, _) in procs.items()
-           if any(t == r or t.startswith(r + '/') for t in argv for r in roots)}
+           if any(t == r or t.startswith(r + '/') for t in argv for r in roots) or device_env(p)}
     grew = True
     while grew:
         grew = False
@@ -98,6 +110,18 @@ def signal_and_wait(pids):
 # Zombies have exited and cannot issue RPCs; their parent's reap latency is not shutdown work.
 servers = {p for p, argv in found.items() if argv and os.path.basename(argv[0]) == 'darlingserver'}
 left = signal_and_wait(set(found) - servers)
+# lab 3 v53 L3-0299: a client started after the scan (DisplayHost relaunches a job it sees die, e.g. pkd, before its own signal
+# lands) was not in `found`, and once its parent is gone it is no longer a descendant. Scan again, up to 5 rounds, and signal
+# the new ones (exact PIDs) before the servers.
+for _ in range(5):
+    late = {p: a for p, a in scan().items() if p not in found and live(p)}
+    if not late:
+        break
+    for p, argv in sorted(late.items()):
+        print('%s %d %s (late)' % (args[0], p, ' '.join(argv)[:150]))
+    found.update(late)
+    servers |= {p for p, argv in late.items() if argv and os.path.basename(argv[0]) == 'darlingserver'}
+    left |= signal_and_wait(set(late) - servers)
 if not left:
     left = signal_and_wait(servers)
 else:

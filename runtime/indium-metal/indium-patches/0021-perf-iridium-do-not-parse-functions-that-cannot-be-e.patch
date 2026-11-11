@@ -1,0 +1,128 @@
+From 6cdef10ac18138ac6b3d71f3c0239176487d97b2 Mon Sep 17 00:00:00 2001
+From: lab3-frostline <lab3@frostline.invalid>
+Date: Wed, 11 Nov 2026 00:48:27 +0000
+Subject: [PATCH] perf(iridium): do not parse functions that cannot be entry
+ points
+
+A Metal library's function list types each function. Only vertex, fragment and kernel functions can be translated (analyze()
+needs their stage metadata), but every function was parsed and run through the LLVM passes, three times over when the
+library-wide translation failed. CoreImage's libraries hold only visible/extern functions: ci_filters.metallib (612) took
+92-94 s to translate to an empty module. Functions the header types otherwise are now listed and skipped before parsing,
+and the fallback's clean parse leaves out the functions that failed.
+---
+ private-include/iridium/air.hpp |  9 ++++++++-
+ src/iridium/air.cpp             | 18 ++++++++++++++++--
+ src/iridium/iridium.cpp         | 10 ++++++++--
+ 3 files changed, 32 insertions(+), 5 deletions(-)
+
+diff --git a/private-include/iridium/air.hpp b/private-include/iridium/air.hpp
+index 9ddcc03..f33d103 100644
+--- a/private-include/iridium/air.hpp
++++ b/private-include/iridium/air.hpp
+@@ -57,10 +57,17 @@ namespace Iridium {
+ 		private:
+ 			std::unordered_map<std::string, Function> _functions;
+ 			OutputInfo _outputInfo;
++			std::vector<std::string> _notEntryPoints;
+ 
+ 		public:
+ 			// `only`: parse just that function (translating one function does not need the others)
+-			Library(const void* data, size_t size, const std::vector<FunctionConstant>* constants = nullptr, const std::string* only = nullptr);
++			// `skip`: do not parse these functions (lab 3 v53: the fallback's clean parse leaves out the ones that failed)
++			Library(const void* data, size_t size, const std::vector<FunctionConstant>* constants = nullptr, const std::string* only = nullptr,
++				const std::vector<std::string>* skip = nullptr);
++
++			// lab 3 v53: functions the library's header types as neither vertex, fragment nor kernel (visible, extern,
++			// intersection, unqualified: CoreImage's libraries hold only these). They are never parsed or translated.
++			const std::vector<std::string>& notEntryPoints() const { return _notEntryPoints; }
+ 
+ 			std::vector<std::string> functionNames() const;
+ 
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 427cf1b..6188178 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -3520,7 +3520,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	builder.endFunction();
+ };
+ 
+-Iridium::AIR::Library::Library(const void* data, size_t size, const std::vector<FunctionConstant>* constants, const std::string* only) {
++Iridium::AIR::Library::Library(const void* data, size_t size, const std::vector<FunctionConstant>* constants, const std::string* only,
++	const std::vector<std::string>* skip) {
+ 	ByteReader reader(data, size);
+ 
+ 	// the header has a minimum length of 88 bytes
+@@ -3560,7 +3561,8 @@ Iridium::AIR::Library::Library(const void* data, size_t size, const std::vector<
+ 		// for some reason, the tag group size includes the size itself, but tag sizes do *not* include the tag headers
+ 		auto subreader = reader.subrange(tagGroupSize - 4);
+ 
+-		Function::Type funcType;
++		Function::Type funcType = Function::Type::Vertex;
++		bool haveType = false;
+ 		std::string funcName;
+ 		const void* bitcode = nullptr;
+ 		size_t bitcodeSize = 0;
+@@ -3581,6 +3583,7 @@ Iridium::AIR::Library::Library(const void* data, size_t size, const std::vector<
+ 				bitcodeSize = subreader.readIntegerLE<uint64_t>();
+ 			} else if (tagName == "TYPE") {
+ 				funcType = static_cast<Function::Type>(subreader.readIntegerLE<uint8_t>());
++				haveType = true;
+ 			} else if (tagName == "OFFT") {
+ 				auto funcPubMetaOffset = subreader.readIntegerLE<uint64_t>();
+ 				auto funcPrivMetaOffset = subreader.readIntegerLE<uint64_t>();
+@@ -3607,6 +3610,17 @@ Iridium::AIR::Library::Library(const void* data, size_t size, const std::vector<
+ 		}
+ 
+ 		if (only && funcName != *only) continue;
++		bool skipped = false;
++		if (skip) for (auto& s: *skip) if (s == funcName) { skipped = true; break; }
++		if (skipped) continue;
++		// lab 3 v53 L3-0298: only vertex, fragment and kernel functions can be entry points (analyze() requires their stage
++		// metadata). Parsing a function and running its LLVM passes is the expensive part, so a function the header types
++		// as anything else is not parsed at all. CoreImage's ci_filters.metallib (612 extern functions) took 94 s to
++		// translate to an empty module, the library parsed three times over.
++		if (haveType && funcType != Function::Type::Vertex && funcType != Function::Type::Fragment && funcType != Function::Type::Kernel) {
++			_notEntryPoints.push_back(funcName);
++			continue;
++		}
+ 		_functions.try_emplace(funcName, funcType, funcName, bitcode, bitcodeSize, constants);
+ 	}
+ };
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index c3a97d9..fcd533e 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -24,6 +24,10 @@ static void* translateUncached(const void* inputData, size_t inputSize, size_t&
+ 	// caller (and, inside a Metal app, take down the whole process).
+ 	try {
+ 		AIR::Library lib(inputData, inputSize);
++		if (!lib.notEntryPoints().empty()) {   // lab 3 v53 L3-0298
++			fprintf(stderr, "Iridium: %zu functions are not vertex, fragment or kernel functions (e.g. %s): not translated\n",
++				lib.notEntryPoints().size(), lib.notEntryPoints()[0].c_str());
++		}
+ 		SPIRV::Builder builder;
+ 
+ 		lib.buildModule(builder, outputInfo);
+@@ -44,7 +48,7 @@ static void* translateUncached(const void* inputData, size_t inputSize, size_t&
+ 			fprintf(stderr, "Iridium: leaving out %s: %s\n", skip[i].c_str(), reasons[i].c_str());
+ 		}
+ 		// a fresh parse: analyze() leaves the probe builders' result IDs in each Function
+-		AIR::Library clean(inputData, inputSize);
++		AIR::Library clean(inputData, inputSize, nullptr, nullptr, &skip);   // lab 3 v53: the failed ones are not parsed again
+ 		SPIRV::Builder builder;
+ 		OutputInfo partialInfo;
+ 		clean.buildModule(builder, partialInfo, skip);
+@@ -62,7 +66,9 @@ static void* translateFunctionUncached(const void* inputData, size_t inputSize,
+ 	using namespace Iridium;
+ 	try {
+ 		AIR::Library lib(inputData, inputSize, &constants, &name);
+-		if (lib.functionNames().empty()) throw std::runtime_error("no function named " + name);
++		if (lib.functionNames().empty()) {
++			throw std::runtime_error(lib.notEntryPoints().empty() ? "no function named " + name : name + " is not a vertex, fragment or kernel function");
++		}
+ 		SPIRV::Builder builder;
+ 		lib.buildModule(builder, outputInfo, {});
+ 		return builder.finalize(outputSize);
+-- 
+2.43.0
+

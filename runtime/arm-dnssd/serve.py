@@ -79,6 +79,39 @@ def multicast_listeners():
     return result
 
 
+def describe_listener(x):
+    """canon4.24: {'address', 'who'} for a /proc/net/udp(6) row: the local address in words, the owning user, and the process
+    holding the socket inode when it is this uid's (another uid's /proc/PID/fd is not readable)."""
+    import pwd, socket as _s
+    host, port = x['local_address'].rsplit(':', 1)
+    try:
+        raw = bytes.fromhex(host)
+        if len(raw) == 4:
+            addr = _s.inet_ntop(_s.AF_INET, raw[::-1])
+        else:
+            addr = '[' + _s.inet_ntop(_s.AF_INET6, b''.join(raw[i:i + 4][::-1] for i in range(0, 16, 4))) + ']'
+    except (ValueError, OSError):
+        addr = host
+    try:
+        user = pwd.getpwuid(int(x['uid'])).pw_name
+    except (KeyError, ValueError):
+        user = 'uid %s' % x['uid']
+    who = 'user %s' % user
+    for pid in os.listdir('/proc'):
+        if not pid.isdigit():
+            continue
+        try:
+            for fd in os.listdir('/proc/%s/fd' % pid):
+                if os.readlink('/proc/%s/fd/%s' % (pid, fd)) == 'socket:[%s]' % x['inode']:
+                    who += ', pid %s %s' % (pid, Path('/proc/%s/comm' % pid).read_text().strip())
+                    raise StopIteration
+        except StopIteration:
+            break
+        except OSError:
+            continue
+    return {'address': '%s:%d' % (addr, int(port, 16)), 'who': who}
+
+
 def frostline_mdnsd_sockets():
     """lab 4 L4-0097: socket inodes held by other Frostline DNS-SD daemons (this uid's processes whose executable is a
     per-launch build, ROOT/arm-dnssd/task7-dn-<8 hex>/product/bin/mdnsd). With concurrent devices each device's daemon holds
@@ -180,7 +213,11 @@ def main():
         record['host_udp5353_frostline_daemons'] = sorted({ours[x['inode']] for x in listeners if x['inode'] in ours})
         record['host_udp5353_frostline_uids'] = sorted({int(x['uid']) for x in listeners if int(x['uid']) in others})
         if foreign:
-            raise RuntimeError('existing host UDP5353 listeners; root must resolve resource scope before daemon execution')
+            # canon4.24 (wave 4): name the listeners (address, uid/user, and the process when this uid can see it)
+            record['host_udp5353_foreign'] = [dict(x, **describe_listener(x)) for x in foreign]
+            raise RuntimeError('UDP port 5353 (mDNS) is held by another program, so the device\'s private DNS-SD daemon cannot start: %s. '
+                               'Stop it (or bind it to loopback only), then launch again' % ', '.join(
+                                   '%s (%s)' % (d['address'], d['who']) for d in record['host_udp5353_foreign'][:4]))
         (prefix / 'var/run').mkdir(parents=True, mode=0o700, exist_ok=True)
         argv = ['taskset', '-c', host_cpus(), 'prlimit', '--as=8589934592', '--', 'nice', '-n', '10',
                 sys.executable, '-B', '-I', str(args.source_guard), '--allow-output', str(args.out),

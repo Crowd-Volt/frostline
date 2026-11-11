@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 11 Nov 2026 02:56:44 +0000
+Subject: [PATCH] D152: the dead thread reap reads proc only for threads seen
+ dying
+
+What: the dead-thread reap reads /proc only for threads the server saw die and never waits for a thread lock (L3-0301, 0301b)
+
+Why: task_threads read /proc for every thread
+
+Evidence: lab 3 v53: tts35 10/10 with 0301b; task_threads never waits
+Origin: lab 3 v53 (PR #131, lab 3's series 0146)
+Canon3-Id: D152
+Applied: applied with git apply
+---
+ .../internal-include/darlingserver/thread.hpp |  2 ++
+ src/external/darlingserver/src/thread.cpp     | 20 +++++++++++++++++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/thread.hpp b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+index f89c941..0b19ea7 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/thread.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/thread.hpp
+@@ -276,6 +276,8 @@ namespace DarlingServer {
+ 		 */
+ 		void notifyDead();
+ 		bool isDead() const;
++		// lab 3 v53 L3-0301b: _dead without waiting: false and *busy = true when the thread lock is held
++		bool isDeadNoWait(bool* busy) const;
+ 
+ 		/**
+ 		 * @note Only to be used by direct XNU traps! (e.g. Mach IPC, psynch, etc.)
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 26e07fc..5307e36 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -171,6 +171,16 @@ extern "C" int dserver_thread_reap_state(void* thread_context) {
+ 	if (!process || thread->id() < 0) {
+ 		return 0;
+ 	}
++	// lab 3 v53 L3-0301(b): only a thread the server already saw die (Checkout -> notifyDead) can be dequeued, so the Linux
++	// check is needed only for those. Every task_threads() call ran it for every thread of the process (libobjc's cache
++	// scan: one /proc open+read per thread per scan). The cost: a thread gone from Linux that never checked out is no
++	// longer counted ("linux-dead-not-checked-out" in the reap report); it was never dequeued either way.
++	// (b) Never wait for the thread's lock here (this runs for every thread on every task_threads call, inside the
++	// server's microthreads; 0301's blocking isDead() is the suspect of a tts35 hang): a busy lock takes the old path.
++	bool busy = false;
++	if (!thread->isDeadNoWait(&busy) && !busy) {
++		return 0;
++	}
+ 	unsigned long long start = 0;
+ 	bool linuxAlive = false;
+ 	if (readLinuxStartTime(process->id(), thread->id(), start)) {
+@@ -1957,6 +1967,16 @@ bool DarlingServer::Thread::isDead() const {
+ 	return _dead;
+ };
+ 
++bool DarlingServer::Thread::isDeadNoWait(bool* busy) const {
++	std::shared_lock lock(_rwlock, std::try_to_lock);
++	if (!lock.owns_lock()) {
++		*busy = true;
++		return false;
++	}
++	*busy = false;
++	return _dead;
++};
++
+ void DarlingServer::Thread::_dispose() {
+ 	threadLog.debug() << *this << ": dispose thread context" << threadLog.endLog;
+ 	_selfReference = nullptr;

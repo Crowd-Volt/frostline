@@ -1,0 +1,92 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "usable": {
+  "wait_s": 40,
+  "min_colors": 20,
+  "note": "Mac first screen: Home (Good evening, Sign in, Play button, tab bar Home/Puzzles/Learn/Watch/More) behind the notifications alert"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
+  "why": "offline: open an over-the-board game -> the board draws -> a pawn moves e2-e4",
+  "steps": [
+   {
+    "tap_any": [
+     "Don’t Allow",
+     "Allow"
+    ],
+    "wait": 10,
+    "optional": true,
+    "note": "the notifications alert over Home (Mac frame)"
+   },
+   {
+    "tap_any": [
+     "Play",
+     "Tools",
+     "Over the board"
+    ],
+    "wait": 20
+   },
+   {
+    "tap_any": [
+     "Over the board"
+    ],
+    "wait": 15,
+    "optional": true
+   },
+   {
+    "tap_any": [
+     "Play",
+     "Start"
+    ],
+    "wait": 10,
+    "optional": true
+   },
+   {
+    "wait": 3
+   },
+   {
+    "screenshot": "board"
+   },
+   {
+    "not_blank": [
+     0,
+     200,
+     402,
+     402
+    ],
+    "wait": 20
+   },
+   {
+    "swipe": [
+     226,
+     548,
+     226,
+     446,
+     500
+    ],
+    "note": "e2 to e4 on a full-width board starting near y=200 (draft; fix from the Mac frame)"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "changed": "board",
+    "min_pct": 0.5,
+    "region": [
+     0,
+     200,
+     402,
+     402
+    ]
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

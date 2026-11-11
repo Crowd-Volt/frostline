@@ -1,0 +1,120 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/lemmy/backend.py",
+   "name": "lemmy"
+  }
+ ],
+ "usable": {
+  "wait_s": 40,
+  "min_colors": 20,
+  "note": "Mac first screen (Blacksmith build): guest All feed from lemmy.zip, tab bar Posts/Inbox/lemmy.zip/Search/Settings"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
+  "why": "log in to the lab Lemmy (https://127.0.0.1: Voyager takes a hostname with a dot, https only) -> the feed shows the seeded posts -> open one -> its comment shows",
+  "steps": [
+   {
+    "tap_any": [
+     "lemmy.zip",
+     "Profile",
+     "Log in",
+     "Login",
+     "Add account"
+    ],
+    "wait": 20,
+    "note": "the account tab, labelled by its guest instance on the Mac frame"
+   },
+   {
+    "tap_any": [
+     "Log in",
+     "Login",
+     "Add account",
+     "Log In"
+    ],
+    "wait": 10,
+    "optional": true
+   },
+   {
+    "wait": 2
+   },
+   {
+    "type": "127.0.0.1"
+   },
+   {
+    "key": "return"
+   },
+   {
+    "wait": 5
+   },
+   {
+    "type": {
+     "secret": "lemmy.username"
+    },
+    "no_verify": true
+   },
+   {
+    "key": "tab",
+    "optional": true
+   },
+   {
+    "tap_any": [
+     "Password"
+    ],
+    "wait": 5,
+    "optional": true
+   },
+   {
+    "type": {
+     "secret": "lemmy.password"
+    }
+   },
+   {
+    "key": "return"
+   },
+   {
+    "wait": 8
+   },
+   {
+    "tap_any": [
+     "Home",
+     "Posts"
+    ],
+    "wait": 10,
+    "optional": true
+   },
+   {
+    "not_blank": [
+     0,
+     150,
+     402,
+     550
+    ],
+    "wait": 30
+   },
+   {
+    "expect": "Hello from the Frostline lab",
+    "wait": 40,
+    "contains": true
+   },
+   {
+    "tap_label": "Hello from the Frostline lab",
+    "contains": true
+   },
+   {
+    "expect": "Seeded comment",
+    "wait": 20,
+    "contains": true
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

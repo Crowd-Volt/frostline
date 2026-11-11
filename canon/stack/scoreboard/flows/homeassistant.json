@@ -1,0 +1,107 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/homeassistant/backend.py",
+   "name": "homeassistant"
+  }
+ ],
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Connect to my Home Assistant",
+   "Home Assistant Companion App"
+  ],
+  "min_interactive": 1,
+  "note": "Mac first screen (Blacksmith build): onboarding, Connect to my Home Assistant / Learn more"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux ; first step fixed from the Mac frame",
+  "why": "onboarding -> enter the lab server address (fixture homeassistant, demo mode, http://127.0.0.1:8123) -> log in with the throwaway owner in the web view -> the dashboard draws",
+  "steps": [
+   {
+    "tap_label": "Connect to my Home Assistant",
+    "wait": 15,
+    "note": "the onboarding button (Mac frame)"
+   },
+   {
+    "tap_any": [
+     "Enter address manually",
+     "Enter manually"
+    ],
+    "wait": 30
+   },
+   {
+    "type": "http://127.0.0.1:8123"
+   },
+   {
+    "tap_any": [
+     "Connect",
+     "Next"
+    ],
+    "wait": 10
+   },
+   {
+    "wait": 10
+   },
+   {
+    "type": {
+     "secret": "homeassistant.username"
+    },
+    "focus": "Username",
+    "no_verify": true
+   },
+   {
+    "type": {
+     "secret": "homeassistant.password"
+    },
+    "focus": "Password"
+   },
+   {
+    "tap_any": [
+     "Log in",
+     "Log In"
+    ],
+    "wait": 10
+   },
+   {
+    "tap_any": [
+     "Skip",
+     "Not Now",
+     "Don’t Allow",
+     "Continue"
+    ],
+    "repeat": 3,
+    "wait": 15,
+    "optional": true
+   },
+   {
+    "expect_gone": "Invalid redirect URI",
+    "wait": 5,
+    "note": "L4-0144 after w4-g: not_blank + alive passed on the auth page showing this error (a false pass, reported as a fail)"
+   },
+   {
+    "expect_gone": "Password",
+    "wait": 20,
+    "note": "the login form is gone"
+   },
+   {
+    "not_blank": [
+     0,
+     150,
+     402,
+     600
+    ],
+    "wait": 40
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

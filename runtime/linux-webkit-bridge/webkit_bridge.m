@@ -1213,6 +1213,87 @@ static void wkb_replace_factory(const char *cls, const char *selector) {
     WKB_LOG("ui replaced +[%s %s]", cls, selector);
 }
 
+/* lab 2 C89 (TRIAGE #34): a field-focus event for drivers. A tap on a hosted web form (SafariViewService's OAuth sheet)
+ * sometimes lands without focusing the field (the page still laying out, a busy service), and the keys typed next are
+ * lost; DisplayHost's hit test only proves which process took the touch. Every web view this process creates is watched
+ * on the main queue (every 150 ms, read-only: -[WKWebView _currentContentView], -[WKContentView _hasFocusedElement],
+ * its form input session's _WKFocusedElementInfo). Each change of the focused field logs one line with
+ * the field's role (WebKit's input type, secure entry) and its page-given name (label, placeholder) - never its value:
+ *   frostline-webkit-focus pid=P focused=1 type=email(6) secure=0 responder=1 session=1 label="..." placeholder="..."
+ *   frostline-webkit-focus pid=P focused=0
+ * MEASURED t37: replacing -[WKContentView _elementDidFocus:...]'s implementation (even calling the original first) left
+ * SafariViewService's OAuth page blank in 4 of 4 runs, so nothing in WebKit is hooked here.
+ * FROSTLINE_WK_FOCUS_EVENTS=0 (the process environment) turns it off. */
+static const char *wkb_input_type_name(long t) {
+    static const char *names[] = {"none", "contenteditable", "text", "password", "textarea", "search", "email", "url", "phone",
+        "number", "numberpad", "date", "datetimelocal", "month", "week", "time", "select", "color", "drawing"};
+    return (t >= 0 && t < (long)(sizeof(names) / sizeof(names[0]))) ? names[t] : "other";
+}
+static void wkb_focus_text(id s, char *out, size_t n) {   /* page-given names only; quotes and controls dropped */
+    size_t j = 0;
+    const char *u = [s isKindOfClass:[NSString class]] ? [(NSString *)s UTF8String] : NULL;
+    for (size_t i = 0; u && u[i] && j + 1 < n && i < 120; i++) {
+        unsigned char c = (unsigned char)u[i];
+        if (c < 0x20 || c == '"' || c == '\\') c = ' ';
+        out[j++] = (char)c;
+    }
+    out[j] = 0;
+}
+static id wkb_send0(id o, const char *sel) {
+    SEL s = sel_registerName(sel);
+    return (o && [o respondsToSelector:s]) ? ((id (*)(id, SEL))objc_msgSend)(o, s) : nil;
+}
+/* the focus line for one content view, or "" when nothing is focused; fills *key with what identifies the focus */
+static void wkb_focus_line(id view, char *line, size_t n, char *key, size_t kn) {
+    SEL hasSel = sel_registerName("_hasFocusedElement");
+    BOOL has = [view respondsToSelector:hasSel] && ((BOOL (*)(id, SEL))objc_msgSend)(view, hasSel);
+    if (!has) { line[0] = 0; snprintf(key, kn, "0"); return; }
+    id session = wkb_send0(view, "_formInputSession");
+    id info = wkb_send0(session, "focusedElementInfo");
+    long type = -1;
+    char label[128] = "", placeholder[128] = "";
+    if (info) {
+        SEL ts = sel_registerName("type");
+        if ([info respondsToSelector:ts]) type = ((long (*)(id, SEL))objc_msgSend)(info, ts);
+        wkb_focus_text(wkb_send0(info, "label"), label, sizeof(label));
+        wkb_focus_text(wkb_send0(info, "placeholder"), placeholder, sizeof(placeholder));
+    }
+    BOOL secure = type == 3;   /* WKInputTypePassword (textInputTraits is not read: WebKit builds it lazily) */
+    BOOL responder = [view isFirstResponder];
+    snprintf(line, n, "frostline-webkit-focus pid=%d focused=1 type=%s(%ld) secure=%d responder=%d session=%d label=\"%s\" placeholder=\"%s\"",
+             getpid(), info ? wkb_input_type_name(type) : "unknown", type, secure ? 1 : 0, responder ? 1 : 0, session ? 1 : 0, label, placeholder);
+    snprintf(key, kn, "1 %p %p %ld %d %d", (__bridge void *)session, (__bridge void *)info, type, secure ? 1 : 0, responder ? 1 : 0);
+}
+static void wkb_watch_focus(id webView) {
+    const char *off = getenv("FROSTLINE_WK_FOCUS_EVENTS");
+    if (off && !strcmp(off, "0")) return;
+    static _Atomic int announced;
+    if (!atomic_exchange(&announced, 1)) WKB_LOG("ui focus events on (web view focus watch, 150 ms)");
+    __weak id weakView = webView;
+    char *last = calloc(1, 160);   /* the focus key last logged; lives as long as the watch */
+    if (!last) return;
+    last[0] = '0';
+    dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 150 * NSEC_PER_MSEC), 150 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+    __block dispatch_source_t keep = t;
+    dispatch_source_set_event_handler(t, ^{
+        id wv = weakView;
+        if (!wv) { dispatch_source_cancel(keep); keep = nil; free(last); return; }
+        if (![wv window]) return;   /* not on screen: nothing a driver could type into */
+        id cv = wkb_send0(wv, "_currentContentView");
+        if (!cv) return;
+        char line[512], key[160];
+        wkb_focus_line(cv, line, sizeof(line), key, sizeof(key));
+        if (!strcmp(key, last)) return;
+        BOOL was = last[0] == '1';
+        strlcpy(last, key, 160);
+        if (line[0]) fprintf(stderr, "%s\n", line);
+        else if (was) fprintf(stderr, "frostline-webkit-focus pid=%d focused=0\n", getpid());
+        fflush(stderr);
+    });
+    dispatch_resume(t);
+}
+
 static _Atomic int wkb_installed;
 static void wkb_install_ui(void) {
     if (!objc_getClass("BEWebContentProcess") || atomic_exchange(&wkb_installed, 1)) return;
@@ -1258,8 +1339,10 @@ static void wkb_install_ui(void) {
                         [[off componentsJoinedByString:@","] UTF8String]);
             }
             wkd_prepare_configuration(configuration);   /* lab 3 0217: diagverbs only */
+
             id view = orig(self, sel, frame, configuration);
             wkd_after_init(view);
+            if (view) wkb_watch_focus(view);   /* lab 2 C89 */
             return view;
         }));
         WKB_LOG("ui wrapped -[WKWebView initWithFrame:configuration:]");

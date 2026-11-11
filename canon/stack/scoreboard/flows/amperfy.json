@@ -1,0 +1,84 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/navidrome/backend.py",
+   "name": "navidrome"
+  }
+ ],
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Login",
+   "Username",
+   "Auto-Detect"
+  ],
+  "min_interactive": 2,
+  "note": "Mac first screen: login (server URL, username, password, API Auto-Detect, Login)"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
+  "why": "log in to the lab Navidrome (fixture `navidrome`, http://127.0.0.1:4533, 4 generated tracks) -> the library syncs -> open the album -> play a track -> the server sees it played",
+  "steps": [
+   {
+    "type": "http://127.0.0.1:4533",
+    "focus": "https://localhost/ampache",
+    "note": "the server field (placeholder on the Mac frame)"
+   },
+   {
+    "type": {
+     "secret": "navidrome.username"
+    },
+    "focus": "Username",
+    "no_verify": true
+   },
+   {
+    "type": {
+     "secret": "navidrome.password"
+    },
+    "focus": "Password"
+   },
+   {
+    "tap_label": "Login",
+    "until_gone": "Password",
+    "until_wait": 60
+   },
+   {
+    "wait": 10,
+    "note": "library sync"
+   },
+   {
+    "tap_any": [
+     "Albums"
+    ],
+    "wait": 60
+   },
+   {
+    "tap_label": "Wave4 Tones",
+    "contains": true,
+    "wait": 30
+   },
+   {
+    "tap_label": "Wave4 Tone A",
+    "contains": true,
+    "wait": 15
+   },
+   {
+    "fixture_cmd": "navidrome",
+    "args": [
+     "has-played",
+     "--wait",
+     "30"
+    ]
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

@@ -1,0 +1,274 @@
+From 6be786e759b1804008957129585f15069689aea7 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Tue, 10 Nov 2026 18:55:42 +0000
+Subject: [PATCH] feat(iridium): a translation cache the embedder installs
+
+translate() and translateFunction() look a translation up in an optional cache (Iridium::setTranslationCache) before
+doing it, and store what they produced. Iridium owns the entry format (the SPIR-V module and the OutputInfo reflection,
+with a format tag and a checksum, checked on every load: an entry that does not decode exactly is a miss); the
+embedder gets the input library's bytes and a description of the request and names and keeps the entries. A partial
+translation (a library without the functions that fail alone) is cached too.
+
+Origin: Frostline lab 3 v51 (L3-0290).
+---
+ include/iridium/iridium.hpp |  20 +++++
+ src/iridium/cache.cpp       | 170 ++++++++++++++++++++++++++++++++++++
+ src/iridium/iridium.cpp     |  25 +++++-
+ 3 files changed, 213 insertions(+), 2 deletions(-)
+ create mode 100644 src/iridium/cache.cpp
+
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index e5e3334..c93a74b 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -143,4 +143,24 @@ namespace Iridium {
+ 	 * constants specialised (constants not given are undefined, as in Metal). Returns nullptr on failure.
+ 	 */
+ 	void* translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo);
++
++	/**
++	 * An optional persistent cache of translations, installed by the embedder (one per process; lab 3 v51).
++	 *
++	 * `translate` and `translateFunction` look a translation up before doing it and store what they produced. The
++	 * embedder gets the input library's bytes and `request` (what was asked of them), names the entry from both plus
++	 * its own build identity, and keeps the bytes Iridium gives it. Iridium checks an entry when it loads it; one that
++	 * does not decode exactly is a miss. With no cache installed nothing changes.
++	 */
++	struct TranslationCache {
++		void* context = nullptr;
++		bool (*load)(void* context, const void* input, size_t inputSize, const std::string& request, std::vector<uint8_t>& entry) = nullptr;
++		void (*store)(void* context, const void* input, size_t inputSize, const std::string& request, const std::vector<uint8_t>& entry) = nullptr;
++	};
++	void setTranslationCache(const TranslationCache& cache);
++
++	// used by translate() and translateFunction()
++	void* cachedTranslation(const void* inputData, size_t inputSize, const std::string& request, size_t& outputSize, OutputInfo& outputInfo);
++	void storeTranslation(const void* inputData, size_t inputSize, const std::string& request, const void* spirv, size_t size, const OutputInfo& outputInfo);
++	std::string functionRequest(const std::string& name, const std::vector<FunctionConstant>& constants);
+ };
+diff --git a/src/iridium/cache.cpp b/src/iridium/cache.cpp
+new file mode 100644
+index 0000000..7217280
+--- /dev/null
++++ b/src/iridium/cache.cpp
+@@ -0,0 +1,170 @@
++// lab 3 v51 (L3-0290): a persistent cache of translations, behind a hook the embedder installs.
++//
++// Iridium owns the format of an entry (the SPIR-V module and the reflection it produced); the embedder owns where
++// entries live and how they are named. It is handed the input library's bytes and a description of the request, and
++// adds its own build identity to the key, so an entry is only ever reused for the same input by the same translator.
++// A load that does not decode exactly (truncated, another format, a checksum mismatch) is a miss, never an error.
++
++#include <iridium/iridium.hpp>
++
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++
++namespace {
++	Iridium::TranslationCache gCache;
++	std::mutex gCacheLock;
++
++	constexpr uint32_t kMagic = 0x43545249; // "IRTC"
++	constexpr uint32_t kFormat = 1;
++
++	uint64_t fnv1a(const uint8_t* p, size_t n) {
++		uint64_t h = 1469598103934665603ull;
++		for (size_t i = 0; i < n; ++i) { h ^= p[i]; h *= 1099511628211ull; }
++		return h;
++	}
++
++	struct Writer {
++		std::vector<uint8_t> out;
++		void raw(const void* p, size_t n) { auto b = static_cast<const uint8_t*>(p); out.insert(out.end(), b, b + n); }
++		void u8(uint8_t v) { raw(&v, 1); }
++		void u32(uint32_t v) { raw(&v, 4); }
++		void u64(uint64_t v) { raw(&v, 8); }
++		void f32(float v) { raw(&v, 4); }
++		void str(const std::string& s) { u64(s.size()); raw(s.data(), s.size()); }
++	};
++
++	struct Reader {
++		const uint8_t* p; size_t n; size_t at = 0; bool ok = true;
++		bool take(void* dst, size_t k) { if (!ok || k > n - at) { ok = false; return false; } memcpy(dst, p + at, k); at += k; return true; }
++		uint8_t u8() { uint8_t v = 0; take(&v, 1); return v; }
++		uint32_t u32() { uint32_t v = 0; take(&v, 4); return v; }
++		uint64_t u64() { uint64_t v = 0; take(&v, 8); return v; }
++		float f32() { float v = 0; take(&v, 4); return v; }
++		std::string str() { uint64_t k = u64(); if (!ok || k > n - at) { ok = false; return {}; } std::string s(reinterpret_cast<const char*>(p + at), k); at += k; return s; }
++		// a count read from the entry is bounded by the bytes left, so a corrupt count cannot make a huge allocation
++		uint32_t count(size_t minEach) { uint32_t c = u32(); if (ok && minEach && c > (n - at) / minEach) ok = false; return ok ? c : 0; }
++	};
++
++	std::vector<uint8_t> encode(const void* spirv, size_t size, const Iridium::OutputInfo& info) {
++		Writer w;
++		w.u32(kMagic); w.u32(kFormat);
++		w.u64(size); w.raw(spirv, size);
++		w.u32(static_cast<uint32_t>(info.functionInfos.size()));
++		for (const auto& [name, f]: info.functionInfos) {
++			w.str(name);
++			w.u32(static_cast<uint32_t>(f.type));
++			w.u32(static_cast<uint32_t>(f.bindings.size()));
++			for (const auto& b: f.bindings) {
++				w.u32(static_cast<uint32_t>(b.type)); w.u64(b.index); w.u64(b.internalIndex);
++				w.u32(static_cast<uint32_t>(b.textureAccessType)); w.u64(b.embeddedSamplerIndex);
++			}
++			w.u32(static_cast<uint32_t>(f.embeddedSamplers.size()));
++			for (const auto& s: f.embeddedSamplers) {
++				w.u8(static_cast<uint8_t>(s.widthAddressMode)); w.u8(static_cast<uint8_t>(s.heightAddressMode));
++				w.u8(static_cast<uint8_t>(s.depthAddressMode)); w.u8(static_cast<uint8_t>(s.magnificationFilter));
++				w.u8(static_cast<uint8_t>(s.minificationFilter)); w.u8(static_cast<uint8_t>(s.mipmapFilter));
++				w.u8(s.usesNormalizedCoordinates ? 1 : 0); w.u8(static_cast<uint8_t>(s.compareFunction));
++				w.u8(s.anisotropyLevel); w.u8(static_cast<uint8_t>(s.borderColor));
++				w.f32(s.lodMin); w.f32(s.lodMax);
++			}
++			w.u32(static_cast<uint32_t>(f.arguments.size()));
++			for (const auto& a: f.arguments) {
++				w.u32(static_cast<uint32_t>(a.type)); w.u64(a.index); w.str(a.name); w.str(a.typeName);
++				w.u64(a.size); w.u64(a.alignment);
++				w.u32(static_cast<uint32_t>(a.members.size()));
++				for (const auto& m: a.members) { w.u64(m.offset); w.str(m.typeName); w.str(m.name); }
++			}
++		}
++		w.u64(fnv1a(w.out.data(), w.out.size()));
++		return w.out;
++	}
++
++	// returns a malloc'd module (the caller frees it, as with a translation) or nullptr
++	void* decode(const std::vector<uint8_t>& blob, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
++		if (blob.size() < 24) return nullptr;
++		uint64_t sum; memcpy(&sum, blob.data() + blob.size() - 8, 8);
++		if (sum != fnv1a(blob.data(), blob.size() - 8)) return nullptr;
++		Reader r { blob.data(), blob.size() - 8 };
++		if (r.u32() != kMagic || r.u32() != kFormat) return nullptr;
++		uint64_t size = r.u64();
++		if (!r.ok || size == 0 || size % 4 || size > r.n - r.at) return nullptr;
++		const uint8_t* spirv = r.p + r.at; r.at += size;
++		Iridium::OutputInfo info;
++		uint32_t nf = r.count(8);
++		for (uint32_t i = 0; r.ok && i < nf; ++i) {
++			std::string name = r.str();
++			Iridium::FunctionInfo f {};
++			f.type = static_cast<Iridium::FunctionType>(r.u32());
++			uint32_t nb = r.count(32);
++			for (uint32_t j = 0; r.ok && j < nb; ++j) {
++				Iridium::BindingInfo b {};
++				b.type = static_cast<Iridium::BindingType>(r.u32()); b.index = r.u64(); b.internalIndex = r.u64();
++				b.textureAccessType = static_cast<Iridium::TextureAccessType>(r.u32()); b.embeddedSamplerIndex = r.u64();
++				f.bindings.push_back(b);
++			}
++			uint32_t ns = r.count(18);
++			for (uint32_t j = 0; r.ok && j < ns; ++j) {
++				Iridium::EmbeddedSampler s {};
++				using ES = Iridium::EmbeddedSampler;
++				s.widthAddressMode = static_cast<ES::AddressMode>(r.u8()); s.heightAddressMode = static_cast<ES::AddressMode>(r.u8());
++				s.depthAddressMode = static_cast<ES::AddressMode>(r.u8()); s.magnificationFilter = static_cast<ES::Filter>(r.u8());
++				s.minificationFilter = static_cast<ES::Filter>(r.u8()); s.mipmapFilter = static_cast<ES::MipFilter>(r.u8());
++				s.usesNormalizedCoordinates = r.u8() != 0; s.compareFunction = static_cast<ES::CompareFunction>(r.u8());
++				s.anisotropyLevel = r.u8(); s.borderColor = static_cast<ES::BorderColor>(r.u8());
++				s.lodMin = r.f32(); s.lodMax = r.f32();
++				f.embeddedSamplers.push_back(s);
++			}
++			uint32_t na = r.count(48);
++			for (uint32_t j = 0; r.ok && j < na; ++j) {
++				Iridium::ArgumentInfo a {};
++				a.type = static_cast<Iridium::BindingType>(r.u32()); a.index = r.u64(); a.name = r.str(); a.typeName = r.str();
++				a.size = r.u64(); a.alignment = r.u64();
++				uint32_t nm = r.count(24);
++				for (uint32_t k = 0; r.ok && k < nm; ++k) {
++					Iridium::StructMemberInfo m {};
++					m.offset = r.u64(); m.typeName = r.str(); m.name = r.str();
++					a.members.push_back(m);
++				}
++				f.arguments.push_back(a);
++			}
++			if (r.ok) info.functionInfos.emplace(std::move(name), std::move(f));
++		}
++		if (!r.ok || r.at != r.n) return nullptr;
++		void* out = malloc(size);
++		if (!out) return nullptr;
++		memcpy(out, spirv, size);
++		outputSize = size;
++		outputInfo = std::move(info);
++		return out;
++	}
++}
++
++void Iridium::setTranslationCache(const TranslationCache& cache) {
++	std::lock_guard<std::mutex> g(gCacheLock);
++	gCache = cache;
++}
++
++void* Iridium::cachedTranslation(const void* inputData, size_t inputSize, const std::string& request, size_t& outputSize, OutputInfo& outputInfo) {
++	TranslationCache c;
++	{ std::lock_guard<std::mutex> g(gCacheLock); c = gCache; }
++	if (!c.load) return nullptr;
++	std::vector<uint8_t> blob;
++	if (!c.load(c.context, inputData, inputSize, request, blob)) return nullptr;
++	return decode(blob, outputSize, outputInfo);
++}
++
++void Iridium::storeTranslation(const void* inputData, size_t inputSize, const std::string& request, const void* spirv, size_t size, const OutputInfo& outputInfo) {
++	TranslationCache c;
++	{ std::lock_guard<std::mutex> g(gCacheLock); c = gCache; }
++	if (!c.store || !spirv || !size) return;
++	c.store(c.context, inputData, inputSize, request, encode(spirv, size, outputInfo));
++}
++
++std::string Iridium::functionRequest(const std::string& name, const std::vector<FunctionConstant>& constants) {
++	Writer w;
++	w.str("function"); w.str(name); w.u64(constants.size());
++	for (const auto& c: constants) { w.u64(c.index); w.str(c.name); w.u64(c.bytes.size()); w.raw(c.bytes.data(), c.bytes.size()); }
++	return std::string(w.out.begin(), w.out.end());
++}
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index d5e7b44..c3a97d9 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -17,7 +17,8 @@ void Iridium::finit() {
+ 	Iridium::DynamicLLVM::finit();
+ };
+ 
+-void* Iridium::translate(const void* inputData, size_t inputSize, size_t& outputSize, OutputInfo& outputInfo) {
++static void* translateUncached(const void* inputData, size_t inputSize, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
++	using namespace Iridium;
+ 	// translate() is documented to return nullptr on failure. AIR analysis
+ 	// signals unsupported input by throwing, which would otherwise abort the
+ 	// caller (and, inside a Metal app, take down the whole process).
+@@ -57,7 +58,8 @@ void* Iridium::translate(const void* inputData, size_t inputSize, size_t& output
+ 	}
+ };
+ 
+-void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo) {
++static void* translateFunctionUncached(const void* inputData, size_t inputSize, const std::string& name, const std::vector<Iridium::FunctionConstant>& constants, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
++	using namespace Iridium;
+ 	try {
+ 		AIR::Library lib(inputData, inputSize, &constants, &name);
+ 		if (lib.functionNames().empty()) throw std::runtime_error("no function named " + name);
+@@ -70,3 +72,22 @@ void* Iridium::translateFunction(const void* inputData, size_t inputSize, const
+ 		return nullptr;
+ 	}
+ };
++
++// lab 3 v51: both entry points go through the embedder's translation cache when one is installed. A partial translation
++// (a library without the functions that fail alone) is cached as well: it is the same result every time, and the most
++// expensive one (each function is probed, then the library is parsed again).
++void* Iridium::translate(const void* inputData, size_t inputSize, size_t& outputSize, OutputInfo& outputInfo) {
++	static const std::string request("library");
++	if (void* hit = cachedTranslation(inputData, inputSize, request, outputSize, outputInfo)) return hit;
++	void* out = translateUncached(inputData, inputSize, outputSize, outputInfo);
++	if (out) storeTranslation(inputData, inputSize, request, out, outputSize, outputInfo);
++	return out;
++};
++
++void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo) {
++	const std::string request = functionRequest(name, constants);
++	if (void* hit = cachedTranslation(inputData, inputSize, request, outputSize, outputInfo)) return hit;
++	void* out = translateFunctionUncached(inputData, inputSize, name, constants, outputSize, outputInfo);
++	if (out) storeTranslation(inputData, inputSize, request, out, outputSize, outputInfo);
++	return out;
++};
+-- 
+2.43.0
+

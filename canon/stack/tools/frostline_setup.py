@@ -17,6 +17,7 @@ No Apple ID, no Mac, no root. The default path is Apple's anonymous MobileAsset 
 
   frostline setup [--build 23F77] [--arch arm64] [--cache-dir DIR] [--keep-archive] [--min-free-gb N]
   frostline setup --import-from DIR        an Xcode/Mac-exported runtime (.simruntime, RuntimeRoot, or .dmg)
+  frostline setup --export FILE | --import FILE   canon4.24: move a prepared runtime between machines (- = stdio)
   frostline setup --status | --verify [--deep] | --list | --fetch-tools
 
 Cache layout ($FROSTLINE_CACHE, else $XDG_CACHE_HOME/frostline, else ~/.cache/frostline):
@@ -27,6 +28,7 @@ Cache layout ($FROSTLINE_CACHE, else $XDG_CACHE_HOME/frostline, else ~/.cache/fr
 """
 import argparse
 import base64
+import collections
 import concurrent.futures
 import contextlib
 import fcntl
@@ -958,7 +960,9 @@ def retarget_builder(data):
     for _ in range(n):
         cmd, size = struct.unpack_from('<II', b, off)
         if cmd == 0x32:   # LC_BUILD_VERSION
-            changes.append({'offset': off + 8, 'old_platform': struct.unpack_from('<I', b, off + 8)[0], 'new_platform': 7})
+            plat, minos, sdk = struct.unpack_from('<III', b, off + 8)
+            # canon4.24: minos and sdk too, so `setup --export` can rebuild the pinned original from the derived copy
+            changes.append({'offset': off + 8, 'old_platform': plat, 'new_platform': 7, 'old_minos': minos, 'old_sdk': sdk})
             struct.pack_into('<III', b, off + 8, 7, 0x1a0500, 0x1a0500)
         if cmd in (0xc, 0x18, 0x80000018, 0x8000001f, 0x80000023):   # dylib load commands
             so = off + struct.unpack_from('<I', b, off + 8)[0]
@@ -1379,14 +1383,30 @@ def start_lab2_check():
         return
     chk = LAB2_VERIFY.setdefault('chk', {})
 
-    def _check():
+    def _warm():
         t0 = time.monotonic()
         try:
             chk['n'] = warm_metadata(LAB2_VERIFY['root'])
-            chk['warm_s'] = round(time.monotonic() - t0, 1)
+        except Exception as e:   # noqa: BLE001 - only a cache warmer
+            chk['warm_error'] = repr(e)
+        chk['warm_s'] = round(time.monotonic() - t0, 1)
+
+    def _check():
+        # canon4.24 goal 4: the metadata walk only warms the kernel's inode cache for the verify and the first launch; the
+        # verify no longer waits for it. Both run at once (the verify's own walk shares the warmed inodes), and setup's
+        # first launch starts when the verify has recorded custody, while the walk may still be running (MEASURED canon4.23
+        # VM d: walk 58.5 s then verify ~18 s, serial). FROSTLINE_SETUP_CHECK=serial: as before (the A/B).
+        serial = os.environ.get('FROSTLINE_SETUP_CHECK') == 'serial'
+        if serial:
+            _warm()
+        else:
+            LAB2_VERIFY['warm_thread'] = threading.Thread(target=_warm, daemon=True)
+            LAB2_VERIFY['warm_thread'].start()
+        try:
             LAB2_VERIFY['run']()   # lab 2's base_layer.verify, unchanged: receipt pin, inventory, stat digest
         except Exception as e:   # noqa: BLE001 - reported below
             chk['error'] = repr(e)
+        chk['verify_done_s'] = round(time.monotonic() - LAB2_VERIFY['t0'], 1)
     LAB2_VERIFY['t0'] = time.monotonic()
     LAB2_VERIFY['thread'] = threading.Thread(target=_check, daemon=True)
     LAB2_VERIFY['thread'].start()
@@ -1402,6 +1422,46 @@ def stream_available(cache, tools_dir, ui):
     if lz is None:
         return None, None
     return FS, lz
+
+
+def lab2_verifier(m, bl_src, final, digest, box2):
+    """canon4.24: lab 2's check of a just-published layer (the stream path's closure, shared with --import)."""
+    def lab2_verify():
+        t = time.monotonic()
+        # canon4.23: through the launch's own base-layer cache when it can be (installed kit, the launch's
+        # base_layer.py): base_layer_cache.custody_verify runs the unchanged base_layer.verify on its miss and writes
+        # the records the first launch would write after its own verify (verify cache, fast-key seal, custody bound
+        # to receipt, both module digests, full fingerprint and directory identities). The first launch then takes
+        # the custody path instead of walking and verifying the layer again (MEASURED: 18.4 s verify + 2.1 s custody
+        # fingerprint in setup's first launch, main lab fresh setup 11-10). Anything but a fresh miss, and any cache
+        # error, falls back to the plain base_layer.verify below: setup's own check always runs in full.
+        why = None
+        try:
+            lc = launch_layer_cache(bl_src)
+        except Exception as e:   # noqa: BLE001 - recorded; the plain verify below decides
+            lc, why = None, 'unavailable: %r' % (e,)
+        if isinstance(lc, str):
+            lc, why = None, lc
+        if lc is not None:
+            blc, cache_dir, verdict_dir, guest_roots = lc
+            try:
+                rec, info = blc.custody_verify(m, bl_src, final, digest, cache_dir, verdict_dir, guest_roots)
+                del rec
+                box2['cache'] = {k: info.get(k) for k in ('cache', 'custody', 'key', 'fingerprint_s', 'custody_fingerprint_s',
+                                                          'sealed', 'seconds')}
+                if info.get('cache') == 'miss':   # base_layer.verify ran in full inside custody_verify
+                    box2['seconds'] = time.monotonic() - t
+                    return
+                why = 'cache %s: setup verifies in full' % info.get('cache')
+            except Exception as e:   # noqa: BLE001 - a refused layer is refused again below
+                why = 'launch cache: %r' % (e,)
+        box2.setdefault('cache', {})['skipped'] = why
+        try:
+            m.verify(final, digest)
+            box2['seconds'] = time.monotonic() - t
+        except Exception as e:   # noqa: BLE001 - reported below
+            box2['error'] = repr(e)
+    return lab2_verify
 
 
 def run_setup_stream(a, ui):
@@ -1547,42 +1607,7 @@ def run_setup_stream(a, ui):
             prov['finished_utc'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
             final = publish(cache, key, staging, prov)
             box2 = {}
-
-            def lab2_verify():
-                t = time.monotonic()
-                # canon4.23: through the launch's own base-layer cache when it can be (installed kit, the launch's
-                # base_layer.py): base_layer_cache.custody_verify runs the unchanged base_layer.verify on its miss and writes
-                # the records the first launch would write after its own verify (verify cache, fast-key seal, custody bound
-                # to receipt, both module digests, full fingerprint and directory identities). The first launch then takes
-                # the custody path instead of walking and verifying the layer again (MEASURED: 18.4 s verify + 2.1 s custody
-                # fingerprint in setup's first launch, main lab fresh setup 11-10). Anything but a fresh miss, and any cache
-                # error, falls back to the plain base_layer.verify below: setup's own check always runs in full.
-                why = None
-                try:
-                    lc = launch_layer_cache(bl_src)
-                except Exception as e:   # noqa: BLE001 - recorded; the plain verify below decides
-                    lc, why = None, 'unavailable: %r' % (e,)
-                if isinstance(lc, str):
-                    lc, why = None, lc
-                if lc is not None:
-                    blc, cache_dir, verdict_dir, guest_roots = lc
-                    try:
-                        rec, info = blc.custody_verify(m, bl_src, final, digest, cache_dir, verdict_dir, guest_roots)
-                        del rec
-                        box2['cache'] = {k: info.get(k) for k in ('cache', 'custody', 'key', 'fingerprint_s', 'custody_fingerprint_s',
-                                                                  'sealed', 'seconds')}
-                        if info.get('cache') == 'miss':   # base_layer.verify ran in full inside custody_verify
-                            box2['seconds'] = time.monotonic() - t
-                            return
-                        why = 'cache %s: setup verifies in full' % info.get('cache')
-                    except Exception as e:   # noqa: BLE001 - a refused layer is refused again below
-                        why = 'launch cache: %r' % (e,)
-                box2.setdefault('cache', {})['skipped'] = why
-                try:
-                    m.verify(final, digest)
-                    box2['seconds'] = time.monotonic() - t
-                except Exception as e:   # noqa: BLE001 - reported below
-                    box2['error'] = repr(e)
+            lab2_verify = lab2_verifier(m, bl_src, final, digest, box2)
 
             # lab 2's own check of the sealed layer, beside the runtime tools and the derive (canon4.15: before the prewarm;
             # MEASURED fresh VM, the two cold metadata walks side by side cost 62.6 s instead of 17.5 s). canon4.23: it now
@@ -1783,6 +1808,434 @@ def prewarm(a, ui, layer):
     return out
 
 
+# ------------------------------------------------------------------------------------------- export / import (canon4.24)
+#
+# `frostline setup --export FILE` writes this machine's prepared runtime state to one zstd-compressed file; `frostline
+# setup --import FILE` (or `-` for stdin) restores it on another machine without the 8.5 GB download. The file carries
+# BYTES ONLY: which entries exist, their types, sizes, modes, mtimes, link texts and sha256 all come from the importer's
+# own pinned manifest (the same one a download is checked against). The import streams every RuntimeRoot file through
+# the setup unpacker (frostline_extract.extract, in-flight sha256 against the pin), seals the tree on this machine (its
+# inodes, so a new receipt), and rebuilds the runtime tools from the pinned original builder; everything keyed by this
+# host's identities (base-layer custody and verify cache, verdicts, the resource view, the shared cache, order records,
+# machine.json and the derived trees) is made again here by the steps a fresh setup runs after its unpack (derive, lab 2's
+# verify, the first launch). A tampered, truncated or foreign file is refused before anything is published.
+#
+# Layout (inside one zstd stream): MAGIC, u64 big-endian length + header JSON, then for every RuntimeRoot entry of the
+# pinned manifest in sorted path order its bytes (file contents; symlink text; nothing for a directory), then the three
+# runtime tools (the ORIGINAL pinned builder, rebuilt from the derived copy, and the two order files) in RUNTIME_TOOLS
+# order at their pinned sizes, then END_MAGIC. Nothing in the header is trusted beyond picking the pin it must match.
+
+EXPORT_MAGIC = b'FROSTLINE-STATE\x001\n'
+EXPORT_END = b'FROSTLINE-STATE-END\n'
+EXPORT_FORMAT = 1
+
+
+def _zstd():
+    z = shutil.which('zstd', path='/usr/bin:/bin:/usr/local/bin')
+    if not z:
+        raise SetupError('zstd is missing: export and import use it (sudo apt-get install zstd)')
+    return z
+
+
+def unretarget_builder(sim, changes):
+    """The original builder bytes from the simulator copy retarget_builder() made and its recorded changes. Older setups
+    did not record minos/sdk: those are searched over plausible macOS versions; the caller checks the result against the
+    pinned sha256 either way, so a wrong guess is a refusal, never a different file."""
+    b = bytearray(sim)
+    n, off = struct.unpack_from('<I', b, 16)[0], 32
+    bv = None
+    swaps = {c['new']: c['old'] for c in changes if 'new' in c and 'old' in c}
+    plat = next((c for c in changes if 'new_platform' in c), None)
+    if plat is None:
+        raise SetupError('runtime tools receipt has no LC_BUILD_VERSION change')
+    for _ in range(n):
+        cmd, size = struct.unpack_from('<II', b, off)
+        if cmd == 0x32:
+            bv = off + 8
+        if cmd in (0xc, 0x18, 0x80000018, 0x8000001f, 0x80000023):
+            so = off + struct.unpack_from('<I', b, off + 8)[0]
+            end = b.index(0, so)
+            cur = bytes(b[so:end]).decode()
+            if cur in swaps:
+                old = swaps[cur].encode()
+                if so + len(old) > off + size or any(b[end:so + len(old)]):
+                    raise SetupError('runtime tools: the builder load command does not leave room for its original path')
+                b[so:so + len(old)] = old
+        off += size
+    if bv is None:
+        raise SetupError('runtime tools builder has no LC_BUILD_VERSION')
+    struct.pack_into('<I', b, bv, plat['old_platform'])
+    if 'old_minos' in plat and 'old_sdk' in plat:
+        struct.pack_into('<II', b, bv + 4, plat['old_minos'], plat['old_sdk'])
+        return bytes(b), [(plat['old_minos'], plat['old_sdk'])]
+    return bytes(b), None   # caller searches minos/sdk
+
+
+def original_builder(tools_dir, pin):
+    """(bytes, (minos, sdk)) of the pinned original builder rebuilt from <layer>.tools, checked against pin."""
+    rec = json.loads((Path(tools_dir) / 'receipt.json').read_text())
+    sim = (Path(tools_dir) / 'update_dyld_sim_shared_cache.sim').read_bytes()
+    b, known = unretarget_builder(sim, rec.get('builder_retarget') or [])
+    if known:
+        if len(b) != pin['size'] or hashlib.sha256(b).hexdigest() != pin['sha256']:
+            raise SetupError('runtime tools: the rebuilt builder differs from the pinned manifest')
+        return b, known[0]
+    bv = next(c['offset'] for c in rec['builder_retarget'] if 'new_platform' in c)
+    head = hashlib.sha256(b[:bv + 4])
+    tail = b[bv + 12:]
+    vers = [(major << 16) | (minor << 8) for major in range(10, 30) for minor in range(0, 8)]
+    for minos in vers:
+        for sdk in vers:
+            if sdk < minos:
+                continue
+            h = head.copy()
+            h.update(struct.pack('<II', minos, sdk))
+            h.update(tail)
+            if h.hexdigest() == pin['sha256']:
+                bb = bytearray(b)
+                struct.pack_into('<II', bb, bv + 4, minos, sdk)
+                return bytes(bb), (minos, sdk)
+    raise SetupError('runtime tools: no rebuild of the builder matches the pinned manifest')
+
+
+def _tool_pins(row):
+    pins = {}
+    with lzma.open(SETUP_DATA / row['manifest'], 'rt') as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get('path') in ['Contents/Resources/' + n for n in RUNTIME_TOOLS]:
+                pins[r['path'].rsplit('/', 1)[1]] = r
+    if sorted(pins) != sorted(RUNTIME_TOOLS):
+        raise SetupError('the pinned manifest lacks the runtime tools')
+    return pins
+
+
+def _kit_version():
+    try:
+        return json.loads((Path(os.environ.get('FROSTLINE_HOME', '')) / 'stack/core.json').read_text()).get('version')
+    except (OSError, ValueError):
+        return None
+
+
+def export_state(a, ui):
+    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    cache = cache_root(a.cache_dir)
+    rt = cache / 'runtimes'
+    layer = rt / key
+    out = a.export_state
+    zstd = _zstd()
+    level = int(os.environ.get('FROSTLINE_EXPORT_LEVEL', '3'))
+    t0 = time.monotonic()
+    with cache_lock(cache):
+        prov_path = rt / (key + '.setup.json')
+        if not (layer / 'receipt.json').is_file() or not prov_path.is_file():
+            raise SetupError('nothing to export: iOS %s is not set up here (frostline setup)' % row['version'])
+        prov = json.loads(prov_path.read_text())
+        receipt_sha = sha_file(layer / 'receipt.json')
+        if receipt_sha != prov.get('receipt_sha256'):
+            raise SetupError('the installed runtime\'s receipt changed since setup (frostline setup --force)')
+        rec = json.loads((layer / 'receipt.json').read_text())
+        with ui.stage('Check what to export') as stg:
+            manifest = load_manifest_mtimes(row)   # the pin: entry order and sizes (the importer uses its own copy)
+            if rec.get('entries') != len(manifest) or rec.get('complete') is not True:
+                raise SetupError('the installed runtime is incomplete (frostline setup --force)')
+            pins = _tool_pins(row)
+            tools_dir = Path(str(layer) + '.tools')
+            if not (tools_dir / 'receipt.json').is_file():
+                raise SetupError('the runtime tools are missing (%s): frostline setup --force' % tools_dir)
+            builder, (minos, sdk) = original_builder(tools_dir, pins[RUNTIME_TOOLS[0]])
+            tool_bytes = [builder]
+            for n in RUNTIME_TOOLS[1:]:
+                data = (tools_dir / n).read_bytes()
+                if len(data) != pins[n]['size'] or hashlib.sha256(data).hexdigest() != pins[n]['sha256']:
+                    raise SetupError('runtime tool %s differs from the pinned manifest' % n)
+                tool_bytes.append(data)
+            stg.ok('{:,} entries, {} of files, runtime tools'.format(len(manifest), _hb(rec['bytes'])))
+        header = {'kind': 'frostline-state-export', 'format': EXPORT_FORMAT, 'key': key, 'build': row['build'],
+                  'version': row['version'], 'arch': row['arch'], 'manifest_sha256': row['manifest_sha256'],
+                  'inventory_sha256': rec.get('inventory_sha256'), 'entries': len(manifest), 'bytes': rec.get('bytes'),
+                  'source_receipt_sha256': receipt_sha, 'setup_version': VERSION, 'kit_version': _kit_version(),
+                  'created_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'sections': ['runtime-root', 'runtime-tools'],
+                  'builder_build_version': {'minos': minos, 'sdk': sdk}, 'compression': 'zstd -%d' % level,
+                  'not_included': 'host-bound state (custody, verify cache, verdicts, resource views, shared cache, order '
+                                  'records, derived trees, machine.json): the import makes them again'}
+        hb = json.dumps(header, sort_keys=True).encode()
+        dest = None
+        if out == '-':
+            zout = sys.stdout.buffer
+        else:
+            dest = Path(out).expanduser().resolve()
+            tmpd = dest.with_name('.%s.%d.part' % (dest.name, os.getpid()))
+            zout = open(tmpd, 'wb')
+        z = subprocess.Popen([zstd, '-q', '-T0', '-%d' % level, '-c'], stdin=subprocess.PIPE, stdout=zout, bufsize=0)
+        root = layer / 'RuntimeRoot'
+        rels = sorted(manifest)
+        sent = [0]
+        total = rec['bytes']
+
+        def read(rel):
+            fd = os.open(root / rel, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                st = os.fstat(fd)
+                if not stat.S_ISREG(st.st_mode) or st.st_size != manifest[rel][1]:
+                    raise SetupError('the installed runtime changed: %s (frostline setup --verify)' % rel)
+                with contextlib.suppress(OSError):
+                    os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_SEQUENTIAL)
+                chunks, left = [], st.st_size
+                while left:
+                    c = os.read(fd, min(left, 8 << 20))
+                    if not c:
+                        raise SetupError('the installed runtime changed while exporting: %s' % rel)
+                    chunks.append(c)
+                    left -= len(c)
+                return chunks
+            finally:
+                os.close(fd)
+
+        try:
+            with ui.stage('Export', total, 'bytes') as stg:
+                w = z.stdin.write
+                w(EXPORT_MAGIC + struct.pack('>Q', len(hb)) + hb)
+                # readers run ahead of the writer (ordered), bounded to ~256 MiB in flight; big files are read inline
+                with concurrent.futures.ThreadPoolExecutor(max(2, min(8, (a.jobs or 4) * 2))) as pool:
+                    window, it = 0, iter(rels)
+                    pending = collections.deque()
+                    last = 0.0
+
+                    def fill():
+                        nonlocal window
+                        while window < (256 << 20) and len(pending) < 4096:
+                            rel = next(it, None)
+                            if rel is None:
+                                return
+                            k = manifest[rel]
+                            if k[0] == 'f' and k[1] <= (32 << 20):
+                                pending.append((rel, pool.submit(read, rel)))
+                                window += k[1]
+                            else:
+                                pending.append((rel, None))
+                    fill()
+                    while pending:
+                        rel, fut = pending.popleft()
+                        k = manifest[rel]
+                        if k[0] == 'd':
+                            pass
+                        elif k[0] == 'l':
+                            text = os.readlink(root / rel)
+                            if text != k[3]:
+                                raise SetupError('the installed runtime changed: %s (frostline setup --verify)' % rel)
+                            w(text.encode('utf-8', 'surrogateescape'))
+                        else:
+                            chunks = fut.result() if fut is not None else read(rel)
+                            for c in chunks:
+                                w(c)
+                            sent[0] += k[1]
+                            if fut is not None:
+                                window -= k[1]
+                        fill()
+                        if time.monotonic() - last > 0.25:
+                            last = time.monotonic()
+                            stg.progress(sent[0], total)
+                for data in tool_bytes:
+                    w(data)
+                w(EXPORT_END)
+                z.stdin.close()
+                if z.wait():
+                    raise SetupError('zstd failed (exit %d)' % z.returncode)
+                stg.progress(total, total)
+                stg.ok('%s in %s' % (_hb(total), _ht(time.monotonic() - t0)))
+        except BaseException:
+            with contextlib.suppress(Exception):
+                z.kill()
+            if dest is not None:
+                with contextlib.suppress(OSError):
+                    tmpd.unlink()
+            raise
+        finally:
+            if dest is not None:
+                zout.close()
+        res = {'export': str(dest) if dest else '-', 'header': header, 'seconds': round(time.monotonic() - t0, 1)}
+        if dest is not None:
+            os.replace(tmpd, dest)
+            res['bytes'] = dest.stat().st_size
+            res['sha256'] = sha_file(dest) if a.verbose else None
+        return res
+
+
+def _records(manifest, prefix):
+    """7-Zip-shaped listing records for frostline_extract, from the pinned manifest (sorted path order)."""
+    for rel in sorted(manifest):
+        k = manifest[rel]
+        if k[0] == 'd':
+            yield {'Path': prefix + '/' + rel, 'Mode': 'drwxr-xr-x', 'Size': '0'}
+        elif k[0] == 'l':
+            yield {'Path': prefix + '/' + rel, 'Mode': 'lrwxrwxrwx', 'Size': str(len(k[3].encode('utf-8', 'surrogateescape')))}
+        else:
+            yield {'Path': prefix + '/' + rel, 'Mode': '-r--r--r--', 'Size': str(k[1])}
+
+
+def run_import(a, ui):
+    """frostline setup --import FILE: a prepared state from another machine -> this machine's sealed layer + runtime tools
+    (then derive, lab 2's verify and the first launch, as after a download)."""
+    key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
+    cache = cache_root(a.cache_dir)
+    min_free = int(a.min_free_gb * 1e9)
+    jobs = a.jobs or max(2, min(8, len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 2)))
+    rt = cache / 'runtimes'
+    rt.mkdir(parents=True, exist_ok=True)
+    zstd = _zstd()
+    sys.path.insert(0, str(HERE))
+    import frostline_extract as FX
+    src = a.import_state
+    with cache_lock(cache):
+        if (rt / key).exists() and not a.force:
+            raise SetupError('iOS %s is already set up here; to replace it from the file: frostline setup --import %s --force'
+                             % (row['version'], src))
+        t_start = time.monotonic()
+        sampler = DiskSampler(cache)
+        timings = {}
+        prov = {'kind': 'frostline-setup', 'setup_version': VERSION, 'pipeline': 'import', 'key': key, 'build': row['build'],
+                'version': row['version'], 'arch': row['arch'], 'platform': row['platform'], 'source': 'frostline-export',
+                'started_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': os.uname().machine, 'jobs': jobs}
+        staging = rt / ('.staging-' + key)
+        work = cache / 'work' / ('import-' + key)
+        z = None
+        try:
+            mbox = {}
+            mthread = threading.Thread(target=lambda: mbox.update(m=load_manifest_mtimes(row)), daemon=True)
+            mthread.start()
+            if src == '-':
+                z = subprocess.Popen([zstd, '-q', '-d', '-c'], stdin=sys.stdin.buffer, stdout=subprocess.PIPE, bufsize=0)
+            else:
+                p = Path(src).expanduser()
+                if not p.is_file():
+                    raise SetupError('no export file at %s' % p)
+                z = subprocess.Popen([zstd, '-q', '-d', '-c', str(p)], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
+            s = FX.Stream(z.stdout)
+            try:
+                magic = b''.join(bytes(x) for x in s.take(len(EXPORT_MAGIC)))
+            except FX.ExtractError:
+                magic = b''
+            if magic != EXPORT_MAGIC:
+                raise SetupError('%s is not a frostline setup --export file' % src)
+            hlen = struct.unpack('>Q', b''.join(bytes(x) for x in s.take(8)))[0]
+            if hlen > 1 << 20:
+                raise SetupError('the export header is too large: refused')
+            header = json.loads(b''.join(bytes(x) for x in s.take(hlen)))
+            if header.get('kind') != 'frostline-state-export' or header.get('format') != EXPORT_FORMAT:
+                raise SetupError('the export file format %r is not supported by this kit' % header.get('format'))
+            if header.get('key') != key or header.get('manifest_sha256') != row['manifest_sha256']:
+                raise SetupError('the export is for %s (manifest %s), not this kit\'s pin %s'
+                                 % (header.get('key'), str(header.get('manifest_sha256'))[:12], row['manifest_sha256'][:12]))
+            prov['imported'] = {k: header.get(k) for k in ('source_receipt_sha256', 'created_utc', 'kit_version', 'setup_version',
+                                                           'compression')}
+            mthread.join()
+            if 'm' not in mbox:
+                raise SetupError('vendored manifest differs from its pin')
+            manifest = mbox.pop('m')
+            if staging.exists():
+                with ui.stage('Clean up an interrupted unpack'):
+                    force_rmtree(staging)
+            staging.mkdir()
+            need(cache, row['runtime_bytes'] * 1.02, min_free, 'import')
+            with ui.stage('Unpack and check', row['runtime_bytes'], 'bytes') as stg:
+                rep = FX.extract(None, None, 'R', staging / 'RuntimeRoot', manifest, jobs=min(4, jobs),
+                                 progress=lambda d, t, n: stg.progress(d, t, '{:,} files'.format(n)), log=stg.note,
+                                 source=(_records(manifest, 'R'), s), strict=True)
+                entry_stats = rep.pop('stats', None)
+                prov['verification'] = rep
+                timings['extract'] = {'seconds': rep['seconds']}
+                if not rep['ok']:
+                    raise SetupError('the export does not match the pinned manifest, refused (nothing was installed): %s' % json.dumps(
+                        {k: rep[k] for k in ('missing', 'extra', 'type_mismatch', 'size_mismatch', 'sha256_mismatch',
+                                             'symlink_target_mismatch', 'mismatch_sample')}))
+                stg.ok('{:,} files in {} · all match Apple\'s manifest'.format(rep['files_sha256_checked'], _ht(rep['seconds'])))
+            # the runtime tools at their pinned sizes; runtime_tools() checks their sha256 and derives the builder again
+            pins = _tool_pins(row)
+            if work.exists():
+                force_rmtree(work)
+            tdir = work / 'tools'
+            tdir.mkdir(parents=True, mode=0o700)
+            for n in RUNTIME_TOOLS:
+                with open(tdir / n, 'xb') as f:
+                    for piece in s.take(pins[n]['size']):
+                        f.write(piece)
+            if b''.join(bytes(x) for x in s.take(len(EXPORT_END))) != EXPORT_END or not s.at_end():
+                raise SetupError('the export file has unexpected bytes after its last entry: refused')
+            if z.wait():
+                raise SetupError('zstd could not decompress the export (exit %d): damaged or truncated' % z.returncode)
+            prov['created_empty_dirs'] = rep.get('created_empty_dirs', 0)
+            with ui.stage('Seal') as stg:
+                t = time.monotonic()
+                digest, record, m, bl_src, bl_sha = seal_fast(staging, row, manifest, a.base_layer_module, stats=entry_stats)
+                del manifest
+                timings['seal'] = {'seconds': time.monotonic() - t}
+                prov.update({'receipt_sha256': digest, 'base_layer_module': bl_src, 'base_layer_module_sha256': bl_sha,
+                             'complete': record['complete'], 'entries': record['entries'], 'files': record['files'],
+                             'symlinks': record['symlinks'], 'directories': record['directories'], 'bytes': record['bytes'],
+                             'inventory_sha256': record['inventory_sha256'], 'stat_digest': record['stat_digest']})
+                stg.ok('receipt %s (this machine\'s)' % digest[:12])
+            prov['disk'] = sampler.stop()
+            sampler = None
+            prov['timings'] = timings
+            prov['total_seconds'] = time.monotonic() - t_start
+            prov['finished_utc'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+            final = publish(cache, key, staging, prov)
+            box2 = {}
+            LAB2_VERIFY.update(run=lab2_verifier(m, bl_src, final, digest, box2), box=box2, root=str(final / 'RuntimeRoot'))
+            start_lab2_check()
+            with ui.stage('Runtime tools') as stg:
+                try:
+                    prov['runtime_tools'] = runtime_tools(row, tdir, {'source': 'frostline-export'}, final, digest)
+                    stg.ok('shared-cache builder and order files checked')
+                except (SetupError, OSError, KeyError) as error:
+                    prov['runtime_tools'] = {'error': str(error)}
+                    stg.warn('not available (%s); apps launch without the shared cache' % str(error)[:100])
+                atomic_write(rt / (key + '.setup.json'), json.dumps(prov, indent=1, sort_keys=True) + '\n')
+            force_rmtree(work)
+            with contextlib.suppress(OSError):
+                (cache / 'work').rmdir()
+            return prov
+        except BaseException as error:
+            if staging.exists():
+                force_rmtree(staging)
+            if work.exists():
+                force_rmtree(work)
+            if isinstance(error, FX.ExtractError) and 'does not match the pinned manifest' in str(error):
+                raise SetupError('the export does not match the pinned manifest, refused (nothing was installed): %s' % error) from None
+            if isinstance(error, FX.ExtractError):   # the stream ended early, or a write failed
+                raise SetupError('the export file is truncated or damaged, refused (nothing was installed): %s' % error) from None
+            raise
+        finally:
+            if z is not None:
+                if z.poll() is None:
+                    z.kill()
+                    z.wait()
+                z.stdout.close()
+            if sampler is not None:
+                sampler.stop()
+
+
+def kick_shared_cache(layer):
+    """canon4.24 (lab 3 v52 item 5): setup on an already set-up state (a kit upgrade that kept the core) starts the background
+    shared-cache build for the kit's generation key (a build that finds its generation admits at once); without this the new key
+    could stay unbuilt and every launch ran uncached."""
+    home = os.environ.get('FROSTLINE_HOME')
+    app = next((Path(layer) / 'RuntimeRoot/Applications' / p for p in PROBES
+                if (Path(layer) / 'RuntimeRoot/Applications' / p / 'Info.plist').is_file()), None)
+    if not home or app is None:
+        return {'skipped': 'no kit home or probe app'}
+    try:
+        p = subprocess.run([sys.executable, '-B', str(Path(home) / 'stack/tools/frostline.py'), '_cache-kick', '--app', str(app)],
+                           capture_output=True, text=True, env=dict(os.environ, FROSTLINE_OUTPUT='json'), timeout=60)
+        return json.loads(p.stdout.strip().splitlines()[-1]).get('shared_cache')
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
+        return {'error': repr(e)[:200]}
+
+
 def locate_import(src, row):
     if src.is_file() and src.suffix == '.dmg':
         return src
@@ -1826,6 +2279,11 @@ def status(a):
 
 
 ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voice; every error names the next command.
+    # canon4.24: --import refusals (before 'sha256' and 'needs ': the export's own words)
+    ('the export', "That export file can't be used here.", None, 'frostline setup   (download from Apple instead)'),
+    ('export file', "That export file can't be used here.", None, 'frostline setup   (download from Apple instead)'),
+    ('zstd is missing', 'zstd is not installed.', None, 'sudo apt-get install zstd'),
+    ('nothing to export', 'There is no runtime to export on this machine.', None, 'frostline setup'),
     # lab 3 0231: before 'needs ' (disk); a wrong Xcode is not a disk problem
     ('XCTest files this kit pins', "Those aren't the XCTest files of Xcode 26.6 (17F113).",
      None, 'frostline setup --derive --xctest-platform PATH/TO/Xcode.app   (Xcode 26.6, copied from a Mac)'),
@@ -1878,13 +2336,19 @@ def main(argv=None):
                '  frostline setup --status        what is installed\n'
                '  frostline setup --verify --deep re-check every file of the installed runtime\n'
                '  frostline setup --json          one JSON object on stdout, plain progress on stderr (CI, agents)\n'
-               '  frostline setup --import-from ~/Downloads/iOS_26.5.dmg   use a runtime you already have\n')
+               '  frostline setup --import-from ~/Downloads/iOS_26.5.dmg   use a runtime you already have\n'
+               '  frostline setup --export /data/fl-state.zst   one file with this machine\'s prepared runtime\n'
+               '  ssh a cat /data/fl-state.zst | frostline setup --import -   set up from it (no download)\n')
     ap.add_argument('--build', default='23F77', help=argparse.SUPPRESS)
     ap.add_argument('--arch', default='arm64', help=argparse.SUPPRESS)
     ap.add_argument('--key', choices=sorted(BUILDS), help=argparse.SUPPRESS)
     ap.add_argument('--cache-dir', help='where the runtime lives (default $FROSTLINE_STATE/cache on an installed box)')
     ap.add_argument('--tools-dir', help=argparse.SUPPRESS)
     ap.add_argument('--import-from', help='an existing runtime: .simruntime, RuntimeRoot or an Xcode .dmg (no download)')
+    ap.add_argument('--export', dest='export_state', metavar='FILE', help='canon4.24: write this machine\'s prepared runtime '
+                    'to FILE (zstd; - for stdout) for --import on another machine')
+    ap.add_argument('--import', dest='import_state', metavar='FILE', help='canon4.24: set up from a --export FILE (- for '
+                    'stdin) instead of downloading; every file is checked against the pinned manifest again')
     ap.add_argument('--keep-archive', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--keep-work', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--force', action='store_true', help='set the runtime up again even if one is installed')
@@ -1919,11 +2383,12 @@ def main(argv=None):
     cache = cache_root(a.cache_dir)
     logs = state_dir() / 'logs' if os.environ.get('FROSTLINE_HOME') else cache / 'logs'
     log_path = a.log or str(logs / ('setup-%s.log' % time.strftime('%Y%m%d-%H%M%S')))
-    plain_cmd = a.list or a.status or a.verify or a.deep or a.fetch_tools
+    plain_cmd = a.list or a.status or a.verify or a.deep or a.fetch_tools or a.export_state
+    out = sys.stderr if a.export_state == '-' else None   # canon4.24: stdout carries the export itself
     try:
-        ui = U.UI(json_out=True if a.json else None, verbose=a.verbose, quiet=a.quiet, log_path=None if plain_cmd else log_path)
+        ui = U.UI(json_out=True if a.json else None, verbose=a.verbose, quiet=a.quiet, log_path=None if plain_cmd else log_path, out=out)
     except OSError:
-        ui = U.UI(json_out=True if a.json else None, verbose=a.verbose, quiet=a.quiet)
+        ui = U.UI(json_out=True if a.json else None, verbose=a.verbose, quiet=a.quiet, out=out)
     try:
         if a.list:
             res = {k: {x: v[x] for x in ('platform', 'version', 'build', 'arch', 'archive_bytes', 'archive_sha256', 'runtime_bytes')}
@@ -1964,16 +2429,23 @@ def main(argv=None):
             res = {n: str(p) for n, p in tools(cache, a.tools_dir).items()}
             ui.result(res, ['%s  %s' % (n, p) for n, p in res.items()])
             return 0
+        if a.export_state:   # canon4.24
+            res = export_state(a, ui)
+            ui.result(res, '%s Exported to %s (%s) in %s. On the other machine: frostline setup --import FILE' % (
+                ui.mark('ok'), res['export'], _hb(res.get('bytes') or 0), _ht(res['seconds'])))
+            return 0
         if a.derive:
             res = derive_with_progress(a, ui)
             ui.result(res, '%s Launch inputs ready.' % ui.mark('ok'))
             return 0
         key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
         installed = (cache / 'runtimes' / key).exists() and (cache / 'runtimes' / (key + '.setup.json')).exists()
-        if not installed and not a.import_from:
+        if not installed and not a.import_from and not a.import_state:
             ui.intro('Frostline needs Apple\'s iOS %s simulator runtime (%s). It comes straight from Apple, anonymously:\n'
                      'no Apple ID, nothing uploaded. Every file is checked against a pinned manifest.' % (row['version'], _hb(row['archive_bytes'])))
-        if a.import_from or a.legacy:
+        if a.import_state:   # canon4.24: a --export file from another machine
+            prov = run_import(a, ui)
+        elif a.import_from or a.legacy:
             with ui.stage('Set up the runtime (file path)'):
                 prov = run_setup(a)
         else:
@@ -1997,18 +2469,22 @@ def main(argv=None):
                 LAB2_VERIFY['thread'].join()
                 if chk.get('error'):
                     raise SetupError('the sealed-layer check failed: %s' % chk['error'])
-                n = chk.get('n', 0)
-                res['metadata_warm'] = {'entries': n, 'seconds': chk.get('warm_s')}
+                n = chk.get('n') or 0
+                res['metadata_warm'] = {'entries': n, 'seconds': chk.get('warm_s'), 'verify_done_s': chk.get('verify_done_s'),
+                                        'running': 'n' not in chk and not chk.get('warm_error')}
                 b = LAB2_VERIFY['box']
                 if b.get('error'):
                     raise SetupError('base_layer.verify refused the sealed layer: %s' % b['error'])
                 res['lab2_verify'] = {'seconds': round(b['seconds'], 1), 'launch_cache': b.get('cache')}   # canon4.23
-                stg.ok('{:,} entries in {}'.format(n, _ht(time.monotonic() - t)))
+                stg.ok(('{:,} entries in {}'.format(n, _ht(time.monotonic() - t))) if n else
+                       ('base layer verified in {}'.format(_ht(time.monotonic() - t))))
         # canon4.12 r5: an already set-up runtime is prewarmed again when the kit's core changed since the last prewarm (the
         # shared cache holds the core's own libraries: lab 4 turn 12 measured a cache refusal on the first launch of a new core)
         _, core_now, core_last = _prewarm_core()
         res['prewarm'] = prewarm(a, ui, prov.get('path') or str(cache / 'runtimes' / key)) if not prov.get('already') or a.force or \
             (core_now and core_now != core_last) else {'skipped': 'already set up'}
+        if (res['prewarm'] or {}).get('skipped') == 'already set up':
+            res['shared_cache'] = kick_shared_cache(prov.get('path') or str(cache / 'runtimes' / key))   # canon4.24 (lab 3 v52)
         res['seconds'] = round(ui.elapsed(), 1)
         res['log'] = ui.log_path
         shot = (res['prewarm'] or {}).get('screenshot')

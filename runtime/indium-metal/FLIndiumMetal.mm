@@ -36,6 +36,7 @@
 #include <vector>
 #include <algorithm>
 #include <indium/indium.hpp>
+#include <iridium/iridium.hpp>
 
 struct fl_elf_head { void* (*dlopen)(const char*); int (*dlclose)(void*); void* (*dlsym)(void*, const char*); char* (*dlerror)(void); };
 extern "C" fl_elf_head *fl_elfcalls_head __asm__("_fl_elfcalls");
@@ -49,6 +50,7 @@ static int fl_present_readback = 0, fl_framestats = 0;
 static std::atomic<long> fl_draws{0}, fl_frames{0}, fl_cb_n{0};
 static std::atomic<double> fl_cb_ms{0};
 static double fl_now_ms(void) { return CACurrentMediaTime() * 1000.0; }
+static int fl_cache_last;   // lab 3 v51: the newLibrary log's translation-cache state (0 off, 1 hit, 2 stored, 3 not stored); set under FLLOCK
 
 // ---------------------------------------------------------------------------------------------------------------
 // Selector reporter (0235) plus the implemented-selector trace.
@@ -952,6 +954,7 @@ static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
 - (id<MTLLibrary>)fl_library:(const void *)bytes length:(size_t)len error:(NSError **)e {
     double t0 = fl_now_ms();
     std::shared_ptr<Indium::Library> l;
+    fl_cache_last = 0;
     try { FLLOCK; l = fl_idev->newLibrary(bytes, len); } catch (const std::exception& ex) { FLLOG("newLibrary: %s", ex.what()); }
     if (!l) { if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: library could not be translated"); FLLOG("newLibrary %zu bytes -> nil", len); return nil; }
     FLILibrary *lib = [FLILibrary new]; lib->_l = l;
@@ -969,7 +972,8 @@ static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
         }
     }
     lib->_names = names;
-    FLLOG("newLibrary %zu bytes, %lu functions, %.0f ms", len, (unsigned long)names.count, fl_now_ms() - t0);
+    static const char *cs[] = { "", ", cache hit", ", translated and cached", ", translated (not cached)" };
+    FLLOG("newLibrary %zu bytes, %lu functions, %.0f ms%s", len, (unsigned long)names.count, fl_now_ms() - t0, cs[fl_cache_last & 3]);
     return lib;
 }
 - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)e {
@@ -1002,6 +1006,7 @@ static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
 struct fl_hostio {
     int (*open)(const char *, int); int (*creat)(const char *, unsigned); long (*read)(int, void *, unsigned long); long (*write)(int, const void *, unsigned long);
     int (*close)(int); int (*rename)(const char *, const char *); int (*access)(const char *, int); int *(*err)(void);
+    int (*mkdir)(const char *, unsigned); int (*unlink)(const char *);
 };
 static fl_hostio *fl_host(void) {
     static fl_hostio h; static bool ok = false; static dispatch_once_t once;
@@ -1011,7 +1016,8 @@ static fl_hostio *fl_host(void) {
         h.write = (long (*)(int, const void *, unsigned long))ec->dlsym(c, "write"); h.close = (int (*)(int))ec->dlsym(c, "close");
         h.rename = (int (*)(const char *, const char *))ec->dlsym(c, "rename"); h.access = (int (*)(const char *, int))ec->dlsym(c, "access");
         h.err = (int *(*)(void))ec->dlsym(c, "__errno_location");
-        ok = h.open && h.creat && h.read && h.write && h.close && h.rename && h.access && h.err;
+        h.mkdir = (int (*)(const char *, unsigned))ec->dlsym(c, "mkdir"); h.unlink = (int (*)(const char *))ec->dlsym(c, "unlink");
+        ok = h.open && h.creat && h.read && h.write && h.close && h.rename && h.access && h.err && h.mkdir && h.unlink;
     });
     return ok ? &h : nullptr;
 }
@@ -1024,15 +1030,104 @@ static int fl_host_write(fl_hostio *h, NSString *path, NSData *d) {
     int fd = h->creat(tmp.fileSystemRepresentation, 0644);
     if (fd < 0) return *h->err();
     const char *b = (const char *)d.bytes; size_t left = d.length;
-    while (left) { long w = h->write(fd, b, left); if (w <= 0) { int e = *h->err(); h->close(fd); return e ? e : -1; } b += w; left -= w; }
-    h->close(fd);
-    return h->rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) ? *h->err() : 0;
+    while (left) { long w = h->write(fd, b, left); if (w <= 0) { int e = *h->err(); h->close(fd); h->unlink(tmp.fileSystemRepresentation); return e ? e : -1; } b += w; left -= w; }
+    if (h->close(fd)) { int e = *h->err(); h->unlink(tmp.fileSystemRepresentation); return e ? e : -1; }
+    if (h->rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation)) { int e = *h->err(); h->unlink(tmp.fileSystemRepresentation); return e ? e : -1; }
+    return 0;
 }
 static NSData *fl_host_read(fl_hostio *h, NSString *p) {
     int fd = h->open(p.fileSystemRepresentation, FL_LINUX_O_RDONLY); if (fd < 0) return nil;
     NSMutableData *d = [NSMutableData data]; char buf[65536]; long r;
     while ((r = h->read(fd, buf, sizeof buf)) > 0) [d appendBytes:buf length:r];
     h->close(fd); return r < 0 ? nil : d;
+}
+// ---------------------------------------------------------------------------------------------------------------
+// lab 3 v51 (L3-0290): a persistent, content-addressed cache of Iridium's translations (the SPIR-V module and its
+// reflection), so a library is translated once per state, not once per launch (Habo: 1.16 s for one library, M).
+// FROSTLINE_INDIUM_CACHE names a host directory (launch.py: $FROSTLINE_STATE/tmp/flindium-cache; entries in its iridium/); unset, empty
+// or 0 = off. An entry is named SHA-256(layer identity, request, input length, input): the identity is this image's
+// LC_UUID (any rebuild of the layer, Indium or Iridium changes it) plus the entry format, so an entry is only reused
+// for the same input by the same translator. Entries are written to <name>.<pid>.tmp and renamed into place (atomic
+// on one filesystem): concurrent devices on one state never read a partial entry, and two writers of one entry write
+// the same bytes. Iridium checks every entry it loads (format, sizes, checksum); a bad one is a miss and is replaced.
+// The files are written with the host's libc (the app can only write its container and the state's tmp/).
+static NSString *fl_cache_dir;
+static std::string fl_cache_ident;
+static std::atomic<long> fl_cache_hits{0}, fl_cache_stores{0}, fl_cache_store_errors{0};
+static std::string fl_layer_uuid(void) {
+    Dl_info info;
+    if (!dladdr((const void *)&fl_layer_uuid, &info) || !info.dli_fbase) return "";
+    const struct mach_header_64 *mh = (const struct mach_header_64 *)info.dli_fbase;
+    if (mh->magic != MH_MAGIC_64) return "";
+    const uint8_t *q = (const uint8_t *)(mh + 1);
+    for (uint32_t i = 0; i < mh->ncmds; i++) {
+        const struct load_command *lc = (const struct load_command *)q;
+        if (lc->cmd == LC_UUID) {
+            const struct uuid_command *u = (const struct uuid_command *)lc; char x[33];
+            for (int k = 0; k < 16; k++) snprintf(x + 2 * k, 3, "%02x", u->uuid[k]);
+            return x;
+        }
+        q += lc->cmdsize;
+    }
+    return "";
+}
+static void fl_sha_update(CC_SHA256_CTX *c, const void *p, size_t n) {
+    const uint8_t *b = (const uint8_t *)p;
+    while (n) { CC_LONG k = n > 0x40000000 ? 0x40000000 : (CC_LONG)n; CC_SHA256_Update(c, b, k); b += k; n -= k; }
+}
+static NSString *fl_cache_path(const void *in, size_t n, const std::string &req) {
+    CC_SHA256_CTX c; CC_SHA256_Init(&c);
+    uint64_t l = fl_cache_ident.size(); fl_sha_update(&c, &l, 8); fl_sha_update(&c, fl_cache_ident.data(), fl_cache_ident.size());
+    l = req.size(); fl_sha_update(&c, &l, 8); fl_sha_update(&c, req.data(), req.size());
+    l = n; fl_sha_update(&c, &l, 8); fl_sha_update(&c, in, n);
+    unsigned char d[CC_SHA256_DIGEST_LENGTH]; CC_SHA256_Final(d, &c);
+    char x[2 * CC_SHA256_DIGEST_LENGTH + 1];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) snprintf(x + 2 * i, 3, "%02x", d[i]);
+    return [NSString stringWithFormat:@"%@/%s.irtc", fl_cache_dir, x];
+}
+static bool fl_cache_load(void *, const void *in, size_t n, const std::string &req, std::vector<uint8_t> &entry) {
+    fl_hostio *h = fl_host(); NSData *d = h ? fl_host_read(h, fl_cache_path(in, n, req)) : nil;
+    if (!d.length) { fl_cache_last = 3; return false; }
+    entry.assign((const uint8_t *)d.bytes, (const uint8_t *)d.bytes + d.length);
+    fl_cache_last = 1; fl_cache_hits++;
+    return true;
+}
+static void fl_cache_store(void *, const void *in, size_t n, const std::string &req, const std::vector<uint8_t> &entry) {
+    fl_hostio *h = fl_host(); if (!h) return;
+    NSString *path = fl_cache_path(in, n, req);
+    int e = fl_host_write(h, path, [NSData dataWithBytesNoCopy:(void *)entry.data() length:entry.size() freeWhenDone:NO]);
+    if (e) { if (fl_cache_store_errors++ == 0) FLLOG("translation cache: cannot write %s (errno %d); translating every launch", path.UTF8String, e); fl_cache_last = 3; return; }
+    fl_cache_last = 2; fl_cache_stores++;
+}
+// the caches' root (FROSTLINE_INDIUM_CACHE, a host path; a /Volumes/SystemRoot/ prefix is accepted), created if missing; nil = off
+static NSString *fl_cache_root(void) {
+    static NSString *root; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *dir = getenv("FROSTLINE_INDIUM_CACHE");
+        if (!dir || !*dir || !strcmp(dir, "0")) return;
+        fl_hostio *h = fl_host(); if (!h) { FLLOG("shader caches off (no host libc)"); return; }
+        NSString *r = @(dir);
+        if ([r hasPrefix:@"/Volumes/SystemRoot/"]) r = [r substringFromIndex:19];
+        // the root and its missing parents, then iridium/ (mkdir -p)
+        NSMutableArray *dirs = [NSMutableArray array];
+        for (NSString *d = r; d.length > 1 && h->access(d.fileSystemRepresentation, 0); d = d.stringByDeletingLastPathComponent) [dirs insertObject:d atIndex:0];
+        [dirs addObject:[r stringByAppendingPathComponent:@"iridium"]];
+        for (NSString *d in dirs)
+            if (h->mkdir(d.fileSystemRepresentation, 0755) && *h->err() != 17 /* EEXIST */) {
+                FLLOG("shader caches off: cannot create %s (errno %d)", d.UTF8String, *h->err()); return; }
+        root = r;
+    });
+    return root;
+}
+static void fl_cache_install(void) {
+    NSString *root = fl_cache_root(); if (!root) return;
+    std::string uuid = fl_layer_uuid();
+    if (uuid.empty()) { FLLOG("translation cache off (this image has no LC_UUID)"); return; }
+    fl_cache_dir = [root stringByAppendingPathComponent:@"iridium"];
+    fl_cache_ident = "FLIndiumMetal translation cache 1 layer " + uuid;
+    Iridium::TranslationCache c; c.load = fl_cache_load; c.store = fl_cache_store;
+    Iridium::setTranslationCache(c);
+    FLLOG("translation cache %s (layer %s)", fl_cache_dir.UTF8String, uuid.c_str());
 }
 // lab 3 v45 (diagnostic): FROSTLINE_INDIUM_DUMP_DIR=<host dir under the state's tmp/> writes the first
 // FROSTLINE_INDIUM_DUMP_FRAMES (default 16) presented drawables as raw rows: present-<n>-<w>x<h>-<rowbytes>-<bgra|rgba>.raw
@@ -1321,6 +1416,17 @@ static bool fl_vulkan_bind(void) {
     auto hsetenv = libc ? (int (*)(const char *, const char *, int))ec->dlsym(libc, "setenv") : nullptr;
     if (!hsetenv || hsetenv("VK_DRIVER_FILES", icd, 1) || hsetenv("VK_ICD_FILENAMES", icd, 1)) {
         FLLOG("vulkan: cannot set the host loader's driver manifest; not providing Metal"); return false; }
+    // lab 3 v51 (L3-0290): Mesa's own shader disk cache, in the same root: llvmpipe keeps the code it compiles for each
+    // pipeline variant (Habo's first frame: readback 770 -> 49 ms, M). Mesa's default (~/.cache) is outside what an app
+    // may write, so without this every launch compiles every pipeline again. FROSTLINE_INDIUM_MESA_CACHE=0 = off.
+    if (NSString *root = fl_cache_root()) {
+        const char *mc = getenv("FROSTLINE_INDIUM_MESA_CACHE");
+        NSString *m = [root stringByAppendingPathComponent:@"mesa"];
+        if (mc && !strcmp(mc, "0")) FLLOG("vulkan: Mesa shader cache off");
+        else if (hsetenv("MESA_SHADER_CACHE_DIR", m.fileSystemRepresentation, 1) || hsetenv("MESA_SHADER_CACHE_MAX_SIZE", "256M", 1))
+            FLLOG("vulkan: cannot set Mesa's shader cache directory");
+        else FLLOG("vulkan: Mesa shader cache %s", m.UTF8String);
+    }
     if (!ec->dlopen(loader)) { const char *e = ec->dlerror ? ec->dlerror() : nullptr;
         FLLOG("vulkan: cannot load %s (%s); run `frostline setup` to check the host libraries lavapipe needs", loader, e ? e : "?"); return false; }
     FLLOG("vulkan: loader %s, driver manifest %s (runtime additions)", loader, icd);
@@ -1335,6 +1441,7 @@ static id<MTLDevice> fl_device(void) {
         try { Indium::init(nullptr, 0, false); fl_idev = Indium::createSystemDefaultDevice(); }
         catch (const std::exception& e) { FLLOG("Indium init failed: %s", e.what()); }
         if (!fl_idev) { FLLOG("no Vulkan device; not providing Metal"); return; }
+        fl_cache_install();
         // lab 3 v43: the event thread's wait timeout, FROSTLINE_INDIUM_POLL_NS (default 50 ms, as since v41; 0 = no limit).
         // A/B: with 50 ms, lavapipe's timed semaphore wait was measured spinning in FUTEX_WAIT_BITSET (227k calls/s).
         const char *pn = getenv("FROSTLINE_INDIUM_POLL_NS"); uint64_t pollNs = pn ? strtoull(pn, NULL, 0) : 50000000ull;

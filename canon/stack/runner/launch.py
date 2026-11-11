@@ -46,7 +46,7 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
-                      'noguards', 'notls', 'indiummetal', 'noindiummetal', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'noguards', 'notls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
@@ -386,11 +386,23 @@ def main():
         if auto.get('on'):
             tokens |= {'indiummetal'}
             metal_readahead(auto.get('warm') or [])
-            print('canon4.22 launch: indiummetal on for this Flutter app (%s; noindiummetal = off)' % auto['why'], flush=True)
+            kind = 'Flutter app' if auto['why'] == 'Flutter.framework' else 'Metal app'
+            print('canon4.22 launch: indiummetal on for this %s (%s; noindiummetal = off)' % (kind, auto['why']), flush=True)
         elif auto.get('flutter'):
-            print('frostline: this Flutter app launches without Metal and may draw blank (%s); `frostline selftest` checks indium_metal'
-                  % auto['why'], file=sys.stderr, flush=True)
+            kind = 'Flutter app' if auto['why'] == 'Flutter.framework' else 'Metal app'
+            print('frostline: this %s launches without Metal and may draw blank (%s); `frostline selftest` checks indium_metal'
+                  % (kind, auto['why']), file=sys.stderr, flush=True)
     flags += ['--indium-metal'] if 'indiummetal' in tokens else []
+    # lab 3 v51 L3-0290: the layer's shader caches persist in the state, shared by every device: Iridium's translations
+    # (SPIR-V + reflection, content-addressed by the metallib and the layer build) and Mesa's own shader cache (llvmpipe's
+    # compiled pipeline code). The state's tmp/ is the only host directory an app may write (sandbox + Landlock). Habo,
+    # lab 3 (M): newLibrary 1.39 s -> 3 ms, first frame readback 0.78 -> 0.05 s. noshadercache = off (translate every launch).
+    # canon4.24 goal 2: the RN Skia CPU canvas (skia_raster_bg.mm, pinned to one DemoApp build: STOPGAP) still engages there
+    # when the layer is on (RN Skia draws nothing on the layer yet); noskiaraster = it stands aside for the layer's device.
+    if 'noskiaraster' in tokens:
+        flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_SKIA_RASTER=off']
+    if 'indiummetal' in tokens and 'noshadercache' not in tokens:
+        flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
     # lab 3 v46 L3-0268 (opt-in, with indiummetal; installed kits): MSL source compilation for -[MTLDevice
     # newLibraryWithSource:]. The launch worker runs `flmslc.py serve` on $FROSTLINE_STATE/tmp/flmsl-<receipt> for the
     # session (the app can only write under the state's tmp/) and the app child gets that directory. Without the host
@@ -759,18 +771,71 @@ FLUTTER_METAL_NEED = ('libFrostlineIndiumMetal.dylib', 'frostline-vulkan/libvulk
                       'frostline-vulkan/lvp_icd.json')   # run.py's indium_metal provisioning check
 
 
+METAL_DEVICE_SYMBOLS = (b'\x00_MTLCreateSystemDefaultDevice\x00', b'\x00_MTLCopyAllDevices\x00')
+
+
+def _bundle_execs(app):
+    """The app's own images: the main executable, Xcode's <App>.debug.dylib (debug builds keep the code there), other
+    top-level dylibs, and each embedded framework's executable or dylib. Not PlugIns (other processes)."""
+    import plistlib
+    out = []
+    try:
+        ex = plistlib.loads((app / 'Info.plist').read_bytes()).get('CFBundleExecutable')
+    except Exception:   # noqa: BLE001
+        ex = None
+    if ex and (app / ex).is_file():
+        out.append(app / ex)
+    out += sorted(p for p in app.glob('*.dylib') if p.is_file())
+    fw = app / 'Frameworks'
+    if fw.is_dir():
+        for d in sorted(fw.iterdir()):
+            if d.suffix == '.framework':
+                try:
+                    e = plistlib.loads((d / 'Info.plist').read_bytes()).get('CFBundleExecutable') or d.stem
+                except Exception:   # noqa: BLE001
+                    e = d.stem
+                if (d / e).is_file():
+                    out.append(d / e)
+            elif d.suffix == '.dylib' and d.is_file():
+                out.append(d)
+    return out
+
+
+def metal_device_users(app):
+    """canon4.24 goal 2: the app's own images that import MTLCreateSystemDefaultDevice or MTLCopyAllDevices (the two calls the
+    Indium layer answers in app images): their symbol names are NUL-delimited in the string table / chained-fixups import
+    table. A read-only scan of the mapped files (MEASURED main lab: 1-180 ms for 27 apps, 5 MB-370 MB of images). The images
+    are the ones dyld maps at launch anyway, so the page cache is warm for the launch afterwards."""
+    import mmap
+    users = []
+    for im in _bundle_execs(app):
+        try:
+            with open(im, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                if any(mm.find(s) >= 0 for s in METAL_DEVICE_SYMBOLS):
+                    users.append(im.name)
+        except (OSError, ValueError):
+            continue
+    return users
+
+
 def flutter_metal_auto(app_directory, recipe):
     """canon4.22: {'flutter': bool, 'on': bool, 'why': str}. On when the app embeds Flutter.framework, every additions tree of
     the recipe provisions the Indium layer (run.py refuses a launch otherwise) and the host can load lavapipe (ldd) and
-    libLLVM 19 (the layer's Iridium compiler; frostline selftest's indium_metal check). Any error counts as off."""
+    libLLVM 19 (the layer's Iridium compiler; frostline selftest's indium_metal check). Any error counts as off.
+    canon4.24 goal 2: also on when one of the app's own images imports MTLCreateSystemDefaultDevice/MTLCopyAllDevices
+    (React Native Skia, MapLibre, games, camera apps): the layer creates its device only on that first call, so an app that
+    never asks pays only the layer's load. FROSTLINE_METAL_RULE=flutter: canon4.22's Flutter-only rule (the A/B)."""
     try:
         apps = sorted((Path(app_directory) / 'expanded').glob('*.app'))
-        if not apps or not (apps[0] / 'Frameworks/Flutter.framework/Flutter').is_file():
-            return {'flutter': False, 'on': False, 'why': 'not a Flutter app'}
+        flutter = bool(apps) and (apps[0] / 'Frameworks/Flutter.framework/Flutter').is_file()
+        users = [] if not apps or flutter or os.environ.get('FROSTLINE_METAL_RULE') == 'flutter' else metal_device_users(apps[0])
+        if not flutter and not users:
+            return {'flutter': False, 'on': False, 'why': 'no Metal device use'}
+        why = 'Flutter.framework' if flutter else 'imports MTLCreateSystemDefaultDevice: %s' % ', '.join(users[:3])
         trees = [recipe[k]['path'] for k in ('additions', 'additions_glass', 'additions_car') if isinstance(recipe.get(k), dict)]
         libs = [Path(t) / 'resources/usr/lib' for t in trees]   # the dir that holds receipt.json (launch asserts it)
         if not libs or any(not (l / n).is_file() for l in libs for n in FLUTTER_METAL_NEED):
-            return {'flutter': True, 'on': False, 'why': 'this kit does not provision the Indium Metal layer'}
+            return {'flutter': True, 'on': False, 'why': 'this kit does not provision the Indium Metal layer', 'rule': why}
         missing = []
         if os.environ.get('FROSTLINE_TEST_NO_HOST_VULKAN') == '1':   # canon4.22: the fallback test on a host that has the libraries
             missing = ['libLLVM.so.19.1 (test)']
@@ -786,7 +851,7 @@ def flutter_metal_auto(app_directory, recipe):
         warm = [str(libs[0] / n) for n in FLUTTER_METAL_NEED] + [l.split('=>')[1].split()[0] for l in p.stdout.splitlines()
                                                                  if '=>' in l and l.split('=>')[1].strip().startswith('/')]
         warm += [l.split('=>')[1].strip() for l in q.stdout.splitlines() if 'libLLVM.so.19.1 ' in l and '=>' in l][:1]
-        return {'flutter': True, 'on': True, 'why': 'Flutter.framework', 'warm': warm}
+        return {'flutter': True, 'on': True, 'why': why, 'warm': warm}
     except Exception as e:
         return {'flutter': False, 'on': False, 'why': 'check failed: %r' % e}
 

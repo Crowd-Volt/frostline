@@ -1,0 +1,66 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "usable": {
+  "wait_s": 30,
+  "min_colors": 30
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
+  "backend": "public read-only: api.openstreetmap.org + imagery tiles (no account)",
+  "why": "answer the location prompt -> the map draws -> a pan redraws it -> the app stays up",
+  "steps": [
+   {
+    "tap_any": [
+     "Allow While Using App",
+     "Allow Once",
+     "Don’t Allow",
+     "OK",
+     "Continue"
+    ],
+    "wait": 10,
+    "optional": true
+   },
+   {
+    "wait": 15,
+    "note": "imagery and OSM data download"
+   },
+   {
+    "not_blank": [
+     0,
+     150,
+     402,
+     550
+    ],
+    "max_dominant": 0.9,
+    "wait": 30
+   },
+   {
+    "screenshot": "map"
+   },
+   {
+    "swipe": [
+     300,
+     450,
+     100,
+     450,
+     500
+    ]
+   },
+   {
+    "wait": 6
+   },
+   {
+    "changed": "map",
+    "min_pct": 5
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

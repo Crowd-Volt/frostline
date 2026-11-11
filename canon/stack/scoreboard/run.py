@@ -71,6 +71,8 @@ LAUNCHER = Path(os.environ.get('FROSTLINE_LAUNCHER') or (Path(os.environ.get('FR
 _VCHECK = {}
 
 
+AUTO_ALLOW_ALERTS = False   # canon4.24: run.py --auto-allow-alerts
+
 def canon_variant(v):
     """canon4.15: the tokens of V this canon accepts. A lab-only token (another lab's bisect core, a feature canon does not
     have) is dropped and reported instead of failing every launch."""
@@ -480,12 +482,51 @@ def run_step(dev, st, adir, remaining):
     return _run_step(dev, st, adir, remaining)
 
 
+FOCUS_RE = re.compile(rb'frostline-webkit-focus pid=(\d+) focused=(\d)(?: type=([a-z]+)\(-?\d+\) secure=(\d))?')
+
+
+def service_logs(run, proc):
+    """lab 2 C89: the hosted view service's own stderr, the path DisplayHost names for job vs_<process> in the app run's
+    stderr ("linux-display daemon-reaper tag=vs_<process> ... err=<path>"; the device prefix's frames/ directory)."""
+    m = re.findall(rb'daemon-reaper tag=vs_%s pthread_create=\d+ out=\S+ err=(\S+)' % re.escape(proc.encode()),
+                   read_log(Path(run) / 'stderr.log'))
+    return [Path(m[-1].decode(errors='replace'))] if m else []
+
+
+def focus_events(paths, pid):
+    """lab 2 C89: the WebKit bridge's field-focus lines of pid, oldest first: [(focused, type, secure)]. Role and page-given
+    name only; the bridge never logs a field's value."""
+    out = []
+    for p in paths:
+        for m in FOCUS_RE.finditer(read_log(p)):
+            if m.group(1).decode() == str(pid):
+                out.append((m.group(2) == b'1', (m.group(3) or b'').decode(), m.group(4) == b'1'))
+    return out
+
+
+def wait_focus(paths, pid, n0, want, timeout):
+    """lab 2 C89: a new focus event of pid after the first n0, naming a field of type `want` (any field when want is empty or
+    'any'; 'secure' = a password field). Returns (event, count) or (None, count)."""
+    end, ev = time.time() + timeout, []
+    while time.time() < end:
+        ev = focus_events(paths, pid)
+        for focused, typ, secure in ev[n0:]:
+            if focused and (want in ('', 'any') or typ == want or (want == 'secure' and secure)):
+                return {'type': typ, 'secure': secure}, len(ev)
+        time.sleep(0.2)
+    return None, len(ev)
+
+
 def hosted_tap(dev, st, remaining):
     """lab 4 L4-0137 (canon4.20 note a): a tap into a hosted view-service scene (SafariViewService's OAuth sheet), whose web
     form is in the service's process and not in the app's tree. The tap counts only when DisplayHost's hit test for that very
     point named the service's pid (`linux-display iohid-hit x= y= ... pid=` against `daemon-spawn tag=vs_<process> pid=`, both
     in the app run's stderr; lab 2's focus.sh). With "type_secret": REF the fixture value is typed only after that check."""
-    x, y = [float(c) for c in st['tap_hosted']]
+    if st['tap_hosted'] == 'tab':   # lab 2 C89: "tap_hosted": "tab" = move focus with the Tab key (see below)
+        st = dict(st, via='tab')
+        x, y = -1.0, -1.0
+    else:
+        x, y = [float(c) for c in st['tap_hosted']]
     proc = st.get('process', 'safariviewservice')
     run = own_app_run(session(dev).get('run')) if not CLI['single'] else newest_app_run(time.time() - 3600)
     if not run:
@@ -510,24 +551,54 @@ def hosted_tap(dev, st, remaining):
             time.sleep(1)
         if not seen:
             return {'ok': False, 'error': '%r not on the screen (the sheet did not draw)' % st['ready_text']}
-    got, tries = None, 0
+    # lab 2 C89 (TRIAGE #34): with the WebKit bridge's focus events in the service's log, the tap counts only once WebKit
+    # focused a field (of type "focus" when the step names one: email, password, text ..., or "secure"); a tap that lands
+    # but focuses nothing is retapped. "via": "tab" moves from the focused field with the Tab key instead of a tap (no
+    # coordinates: the software keyboard and the page's own scrolling move fields under fixed points). Steps that type
+    # (type_secret) check focus by default; "focus": false, a plain tap, or a service without focus events (an older kit)
+    # keeps the hit-test check alone.
+    svc_logs = service_logs(run, proc)
+    want = st.get('focus', 'any' if st.get('type_secret') else False)   # a plain tap (a button: Allow) needs no field focus
+    # the bridge's own pid for the service (its Darling getpid(); the newest service instance in that log)
+    ons = [m for p in svc_logs for m in re.findall(rb'frostline-wkbridge pid=(\d+) ui focus events on', read_log(p))]
+    fpid = ons[-1].decode() if ons else None
+    use_focus = want is not False and fpid is not None
+    if want is False:
+        want = ''
+    got, tries, focus, t = None, 0, None, {}
     while tries < int(st.get('tries', 3)) and time.time() < t_end + 10:
         tries += 1
         n0 = len(hit.findall(read_log(log)))
-        t = fl(dev, ['tap', '%g' % x, '%g' % y], min(30, remaining))
-        got = None
-        for _ in range(20):
-            time.sleep(0.25)
-            h = hit.findall(read_log(log))
-            if len(h) > n0:
-                got = h[-1].decode()
-                break
+        f0 = len(focus_events(svc_logs, fpid)) if use_focus else 0
+        if st.get('via') == 'tab':
+            if tries > 1:
+                break   # Tab is not retried: a second Tab would move past the field
+            t = fl(dev, ['key', 'tab'], min(30, remaining))
+            got = pids[-1].decode()
+        else:
+            t = fl(dev, ['tap', '%g' % x, '%g' % y], min(30, remaining))
+            got = None
+            for _ in range(20):
+                time.sleep(0.25)
+                h = hit.findall(read_log(log))
+                if len(h) > n0:
+                    got = h[-1].decode()
+                    break
         if got == pids[-1].decode():
-            break
+            if not use_focus:
+                break
+            focus, _ = wait_focus(svc_logs, fpid, f0, want, float(st.get('focus_wait', 3)))
+            if focus:
+                break
+            continue   # landed in the service but no field took focus: tap again
         time.sleep(2)   # the scene is not up yet (no hit, or the app's own window took it): try again
-    out = {'ok': bool(t.get('ok')) and got == pids[-1].decode(), 'hit_pid_is_service': got == pids[-1].decode(), 'tap_tries': tries}
+    out = {'ok': bool(t.get('ok')) and got == pids[-1].decode() and (focus is not None or not use_focus),
+           'hit_pid_is_service': got == pids[-1].decode(), 'tap_tries': tries}
+    if use_focus:
+        out['focus'] = focus or 'none'
     if not out['ok']:
-        out['error'] = 'the tap at %g,%g did not land in %s (hit %s)' % (x, y, proc, 'none' if got is None else 'another process')
+        out['error'] = ('the tap at %g,%g did not land in %s (hit %s)' % (x, y, proc, 'none' if got is None else 'another process')
+                        if got != pids[-1].decode() else 'no %s field took focus in %s after %d tries' % (want or 'web', proc, tries))
         return out
     if st.get('type_secret'):
         value = fixture_value(st['type_secret'])
@@ -805,7 +876,7 @@ def _run_step(dev, st, adir, remaining):
         r = fl(dev, ['swipe'] + list(v), min(30, remaining))
     elif k == 'tap_hosted':   # L4-0137
         r = hosted_tap(dev, st, remaining)
-        row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'typed', 'check', 'gone', 'gone_s', 'retapped', 'settled') if x in r})
+        row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'focus', 'typed', 'check', 'gone', 'gone_s', 'retapped', 'settled') if x in r})
         if r.get('typed'):
             row['arg'] = [v, r['typed']]
     elif k == 'type' and isinstance(v, dict):   # L4-0107: a fixture's value, from stdin, never echoed
@@ -892,10 +963,14 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     # ran the Flutter flows with axlazy only, MEASURED c420r5-im: 3/3 screenshots one colour)
     own = launch.get('variant', app.get('variant'))
     v = canon_variant('+'.join(x for x in (own, variant) if x) if own else variant)['accepted']   # canon4.15
-    # canon4.20: system alerts (permission prompts) get lab 2 C47's CI answer, allow, unless the flow tests them itself
-    # ("alerts": "interactive"). With C72's LaunchServices on the default route, notification prompts now appear as on a device.
-    if flow.get('alerts', 'allow') in ('allow', 'deny') and 'alert' not in (v or ''):
-        v = '+'.join(x for x in (v, 'alert' + flow.get('alerts', 'allow')) if x)
+    # canon4.24 (root's rule, wave 4): system alerts (permission prompts) behave as on the Mac by default: they appear and wait
+    # for a tap, so a flow written from Mac screenshots answers them itself (MEASURED wave 4: Organic Maps' location alert and
+    # Streamyfin's notifications alert were auto-answered, so their first step had nothing to tap). Auto-answer is opt-in: a flow's
+    # "alerts": "allow" | "deny" (the 27-app regression flows say "allow", as canon4.20-4.23 did by default) or the run's
+    # --auto-allow-alerts. Was (canon4.20): allow unless the flow said "interactive".
+    pol = 'allow' if AUTO_ALLOW_ALERTS else flow.get('alerts', 'interactive')
+    if pol in ('allow', 'deny') and 'alert' not in (v or ''):
+        v = '+'.join(x for x in (v, 'alert' + pol) if x)
     if v:
         args += ['--variant', v]
     inst = app.get('installed') if CLI['mode'] == 'installed' and not app.get('app') else None
@@ -1467,6 +1542,8 @@ def main():
     ap.add_argument('--devices', type=int, default=4)
     ap.add_argument('--out', default=str(here / 'results'))
     ap.add_argument('--only')
+    ap.add_argument('--wave', help='L4-0144: run only the registry entries of this wave (e.g. 4); without it, a wave listed in '
+                    'apps.json `separate_waves` is skipped unless --only names its apps')
     ap.add_argument('--label', default='sb')
     ap.add_argument('--retries', type=int, default=1)
     ap.add_argument('--flake-retry', type=int, default=1,
@@ -1497,7 +1574,11 @@ def main():
                     'app\'s apps.json `linux_bundle` (an archive or .app) as `<name>.linux` with the same flow; the Xcode build stays '
                     'the headline and the md, gallery and diff get an xcode-vs-linux column ("\u2014" without a bundle)')
     ap.add_argument('--linux-root', help='base for relative linux_bundle paths (default: the directory above the scoreboard, the mirror root)')
+    ap.add_argument('--auto-allow-alerts', action='store_true', help='canon4.24: answer every system alert with allow (the opt-in; '
+                    'default: alerts appear as on the Mac and flows answer them, unless the flow says "alerts": "allow")')
     a = ap.parse_args()
+    global AUTO_ALLOW_ALERTS
+    AUTO_ALLOW_ALERTS = bool(a.auto_allow_alerts)
     variants = buildvariant.parse(a.build_variant)
     if a.gallery:
         CLI['gallery'] = a.gallery
@@ -1528,7 +1609,12 @@ def main():
         print(json.dumps(summary))
         return
     reg_doc = json.loads(Path(a.apps).read_text())
-    registry = [reroot(x, a.app_root) for x in reg_doc['apps'] if not a.only or x['name'] in a.only.split(',')]
+    only = a.only.split(',') if a.only else None
+    # L4-0144: a wave the registry keeps apart (`separate_waves`, wave 4: the honest test) runs only with --wave N or --only
+    sep = {str(w) for w in reg_doc.get('separate_waves', [])}
+    registry = [reroot(x, a.app_root) for x in reg_doc['apps']
+                if (not only or x['name'] in only) and
+                (str(x.get('wave')) == str(a.wave) if a.wave else (only is not None or str(x.get('wave')) not in sep))]
     flows = {}
     for x in registry:
         p = Path(a.flows) / ('%s.json' % x['name'])

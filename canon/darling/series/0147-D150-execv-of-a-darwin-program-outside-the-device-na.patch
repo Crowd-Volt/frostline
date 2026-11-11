@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 11 Nov 2026 00:09:58 +0000
+Subject: [PATCH] D150: execv of a darwin program outside the device namespace
+
+What: exec resolves mldr outside the device's mount namespace (L3-0296; fork/posix_spawn inside exec still fail: documented)
+
+Why: the server's mldr path exists only inside the device namespace
+
+Evidence: lab 3 v52: execv of a mapped Mach-O from an exec'd tool works (was ENOENT)
+Origin: lab 3 v52 (PR #116, lab 3's series 0144)
+Canon3-Id: D150
+Applied: applied with git apply
+---
+ .../xnu_syscall/bsd/helper/misc/sysctl_kern.c |  6 +++++
+ .../src/xnu_syscall/bsd/impl/process/execve.c | 27 +++++++++++++++++++
+ .../machdep/impl/tpidrro_emulation.c          |  4 +++
+ 3 files changed, 37 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+index db9e75b..9021786 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+@@ -189,6 +189,12 @@ const char* sysctl_kern_use_experimental_darwin23_release(void)
+ 	return emulated_release;
+ }
+ 
++/* lab 3 v52 L3-0296: execve passes the host profile on when it re-executes this process's own mldr */
++__attribute__((visibility("hidden"))) int __lab3_host_profile_darwin23(void)
++{
++	return emulated_release != EMULATED_RELEASE;
++}
++
+ sysctl_handler(handle_osrelease)
+ {
+ 	const char* s = emulated_release;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+index e1c4cc4..61e4f7e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+@@ -245,6 +245,33 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 	_xtrace_execve_inject(&envp);
+ 
+ 	ret = LINUX_SYSCALL(__NR_execve, path_to_exec, argvp, envp);
++	/* lab 3 v52 L3-0296: the server's mldr path is darlingserver's compile-time LIBEXEC_PATH/usr/libexec/darling/mldr,
++	 * which exists only inside a device's mount namespace (the device binds the kit's mldr there). A program that
++	 * `frostline exec` starts runs in the caller's namespace: its execv/posix_spawn of any Mach-O or script failed
++	 * with ENOENT although stat of the target worked (build stream, canon4.22.1; lab 3 v52 xlaunch: execv errno 2,
++	 * posix_spawn child SIGTRAP). Every Darling process is an mldr image, so the mldr this process runs is the one
++	 * its namespace can execute: when the server's path does not exist here, re-execute /proc/self/exe. argv[0]
++	 * still carries "!<target>" (mldr reads only that part). Device processes never take this path. */
++	if (ret == -2 /* Linux ENOENT */ && path_to_exec == mldr_path) {
++		/* mldr takes the launch keys from its environment and removes them before the program runs, so a program's
++		 * own environment never has them: without __mldr_tpidrro_emulation the new image ran with the emulation off
++		 * and died of SIGTRAP at dyld_sim's first pinned TPIDRRO_EL0 load (lab 3 v52). Pass on this process's own
++		 * mode and host profile; the vchroot stays with the process in darlingserver across the exec. */
++		extern int __lab3_tpidrro_on(void);
++		extern int __lab3_host_profile_darwin23(void);
++		int n = 0;
++		while (envp[n])
++			n++;
++		const char** env2 = (const char**)__builtin_alloca(sizeof(void*) * (n + 3));
++		int k = 0;
++		if (__lab3_tpidrro_on())
++			env2[k++] = "__mldr_tpidrro_emulation=experimental-tpidrro-fault-emulation";
++		if (__lab3_host_profile_darwin23())
++			env2[k++] = "__mldr_host_profile=experimental-darwin23";
++		for (int i = 0; i <= n; i++)
++			env2[k + i] = envp[i];
++		ret = LINUX_SYSCALL(__NR_execve, "/proc/self/exe", argvp, env2);
++	}
+ 	if (ret < 0)
+ 		ret = errno_linux_to_bsd(ret);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+index 635e995..c92ea17 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/machdep/impl/tpidrro_emulation.c
+@@ -187,6 +187,8 @@ struct thread_hits
+ };
+ 
+ static volatile int enabled;
++/* lab 3 v52 L3-0296: execve passes the mode on when it re-executes this process's own mldr */
++__attribute__((visibility("hidden"))) int __lab3_tpidrro_on(void) { return enabled; }
+ static struct tpidrro_pin_site pins[4];
+ static int prebound;
+ static uint64_t hits[4];
+@@ -646,4 +648,6 @@ int tpidrro_emulation_blocked_fault(int linux_signum, void* info, void* ucontext
+ 	return 0;
+ }
+ 
++__attribute__((visibility("hidden"))) int __lab3_tpidrro_on(void) { return 0; }
++
+ #endif

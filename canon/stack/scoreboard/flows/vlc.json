@@ -1,0 +1,84 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/labfiles/backend.py",
+   "name": "labfiles"
+  }
+ ],
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Video",
+   "Audio",
+   "Network",
+   "Done",
+   "File Sync"
+  ],
+  "min_interactive": 2,
+  "note": "Mac first screen: onboarding sheet page 1/4 (File Sync, Done)"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux; Done step added from the Mac frame after w4-i (the draft missed the onboarding sheet)",
+  "why": "Network tab -> Open Network Stream -> the lab MP4 (fixture labfiles, http://127.0.0.1:18991/sample.mp4) plays: frames change",
+  "steps": [
+   {
+    "tap_any": [
+     "Done"
+    ],
+    "wait": 15,
+    "note": "the onboarding sheet (page 1/4, File Sync) on the Mac frame"
+   },
+   {
+    "tap_any": [
+     "OK",
+     "Continue",
+     "Not Now",
+     "Don’t Allow"
+    ],
+    "wait": 5,
+    "optional": true
+   },
+   {
+    "tap_label": "Network",
+    "wait": 15
+   },
+   {
+    "tap_label": "Open Network Stream",
+    "contains": true,
+    "wait": 15
+   },
+   {
+    "type": "http://127.0.0.1:18991/sample.mp4"
+   },
+   {
+    "tap_label": "Open Network Stream",
+    "contains": true,
+    "index": 1,
+    "wait": 10
+   },
+   {
+    "wait": 8
+   },
+   {
+    "screenshot": "p1"
+   },
+   {
+    "wait": 4
+   },
+   {
+    "changed": "p1",
+    "min_pct": 0.5,
+    "note": "the timecode or the frame advanced"
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

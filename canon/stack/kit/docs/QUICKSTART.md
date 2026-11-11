@@ -103,14 +103,24 @@ error names what went wrong and the command to run next.
   Frostline also learns: an app that quits without the services gets them on its next launch, and keeps them only if
   it then stays up. For an app that needs them, `frostline add` prepares the LaunchServices store in the background
   (a few minutes, once per machine); an `up` while that runs waits for it rather than doing the work twice.
-- Metal for Flutter apps (on by default): an app that embeds `Flutter.framework` gets a software Metal device (lab 3's
-  Indium layer over Mesa lavapipe) automatically; Flutter apps draw nothing without it. It needs the host's Vulkan driver
-  libraries, which `install.sh` installs in the background (`mesa-vulkan-drivers libllvm19`; `FROSTLINE_NO_METAL_LIBS=1`
-  skips them). Without them the app still launches, blank, and `frostline up` prints one `Metal  off: ...` line naming
-  what is missing; `frostline selftest` checks `indium_metal`. `--variant noindiummetal` turns it off for an app;
-  `--variant indiummetal` turns it on for any other app (experimental: it slowed a camera app's first screen to 2 min).
-  Apps that compile Metal shaders at run time (MapLibre maps) also need `sudo apt install clang-19 llvm-19 llvm-19-dev`;
+- Metal (on by default for apps that use it): an app that embeds `Flutter.framework`, or whose own code or frameworks call
+  `MTLCreateSystemDefaultDevice` (React Native Skia, MapLibre, games, camera apps), gets a software Metal device (lab 3's
+  Indium layer over Mesa lavapipe) automatically; the device is created only when the app first asks for it. It needs the
+  host's Vulkan driver libraries, which `install.sh` installs in the background (`mesa-vulkan-drivers libllvm19`;
+  `FROSTLINE_NO_METAL_LIBS=1` skips them). Without them the app still launches and `frostline up` prints one
+  `Metal  off: ...` line naming what is missing; `frostline selftest` checks `indium_metal`. `--variant noindiummetal`
+  turns it off for an app; `--variant indiummetal` turns it on for any other. Translated shaders are cached in the state,
+  so only an app's first launch translates them (a CoreImage app's first launch can take ~2 min once).
+  Apps that compile Metal shaders at run time also need `sudo apt install clang-19 llvm-19 llvm-19-dev`;
   `frostline selftest` reports `msl_source_compilation`.
+- Permission alerts (notifications, location, camera...) appear and wait for a tap, as on a fresh Mac simulator device:
+  `frostline tap-label Allow` (or `Don't Allow`) answers them. For CI, `frostline up MyApp --auto-allow-alerts` answers
+  each one with its positive button at once.
+- `tap-label` taps a match you can see: one the keyboard covers is skipped, or scrolled out from under it first
+  (`--allow-occluded` = tap it anyway).
+- More machines without the 8.5 GB download: `ssh first-box 'frostline setup --export -' | frostline setup --import -`
+  (on a box installed with `sudo ./install.sh --yes --no-setup`). Every file is checked against the pinned manifest
+  again, so a damaged or altered copy is refused. This box's own state is made fresh.
 - Headless tools (`frostline exec TOOL ARGS`) and logic-test bundles (`frostline test --headless`): see EXEC.md.
 - `frostline up` returns when the app reports its first screen settled. An app that draws but never reports it counts as
   ready once its screen has been still for 2 s, from 10 s after its first frame (25 s at most); React Native apps get

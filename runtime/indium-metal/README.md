@@ -75,6 +75,21 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 | `FROSTLINE_INDIUM_APPLE_FAMILY=N` | also claim `MTLGPUFamilyApple1..AppleN` (default 0: Common1 only); each family asked for is logged once |
 | `FROSTLINE_INDIUM_DUMP_DIR=DIR` | diagnostic: write the first `FROSTLINE_INDIUM_DUMP_FRAMES` (16) presented drawables as raw rows to DIR (host path) |
 | `FROSTLINE_INDIUM_POLL_NS=N` | the event thread's wait timeout (default 50 ms; 0 = none). With L3-0254 a wait on pending work is bounded to 4 ms anyway |
+| `FROSTLINE_INDIUM_CACHE=DIR` | lab 3 v51 (L3-0290): the shader caches' root, a host dir under the state's `tmp/` (launch.py passes `$FROSTLINE_STATE/tmp/flindium-cache` with the variant; token `noshadercache` = off). `DIR/iridium/`: Iridium's translations, one `<sha256>.irtc` per (layer LC_UUID, request, metallib); `DIR/mesa/`: Mesa's own shader cache (`MESA_SHADER_CACHE_DIR`, max 256 MB). Unset, empty or `0` = off |
+| `FROSTLINE_INDIUM_MESA_CACHE=0` | with the cache root set: Mesa's shader cache off (the translations stay cached) |
+
+## Shader caches (lab 3 v51, L3-0290)
+
+- **What:** every launch translated each Metal library again (Iridium: AIR → SPIR-V; Habo's 140 KB library took 1.16 s
+  because one function fails and the library is probed and parsed again) and lavapipe compiled every pipeline variant
+  again (Mesa's own disk cache defaults to `~/.cache`, which an app cannot write). Both now persist under
+  `$FROSTLINE_STATE/tmp/flindium-cache`, shared by every device of the state.
+- **Key:** SHA-256 of (the layer image's LC_UUID, the request: library or function + constants, the metallib bytes).
+  A rebuilt layer, Indium or Iridium never reuses an older entry. Mesa keys its own entries by its build id.
+- **Concurrency:** entries are written to `<name>.<pid>.tmp` and renamed into place; two devices writing one entry write
+  the same bytes. Iridium checks every entry it loads; a damaged one is a miss and is written again.
+- **No Apple data in the repo:** the entries are derived from the app's own metallibs and live only in the state.
+- **Measured** (lab 3 v51): `XCTEST-RESULTS.md` §verdict51.
 
 ## Ship form (lab 3 v42, L3-0249; opt-in)
 

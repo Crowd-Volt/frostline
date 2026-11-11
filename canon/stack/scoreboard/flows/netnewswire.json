@@ -1,4 +1,5 @@
 {
+ "alerts": "allow",
  "launch": {
   "timeout_s": 150,
   "expect_s": 60
@@ -23,7 +24,7 @@
  "core": {
   "gate": null,
   "validated": "lab 4 turn 24 on canon4.13 + L4-0104/0105 (live): toolbar and menu by label; the SwiftUI sheet Add by position",
-  "why": "add a local feed and read its article",
+  "why": "add a local feed and read its article, then open Settings and find its rows (L4-0144: a fair test of the strict storyboard compile, root note 2026-11-10)",
   "steps": [
    {
     "tap_label": "plus",
@@ -73,6 +74,58 @@
     "contains": true,
     "wait": 10,
     "note": "the article body's text, read from the web view (L4-0109)"
+   },
+   {
+    "back": true,
+    "note": "L4-0144: article -> timeline"
+   },
+   {
+    "back": true,
+    "note": "timeline -> feeds (the toolbar with the gear)"
+   },
+   {
+    "tap_label": "gear",
+    "until": "Settings",
+    "until_wait": 10,
+    "note": "Settings (the image-only toolbar button, named by its SF Symbol, L4-0105)"
+   },
+   {
+    "expect": "Add Account",
+    "wait": 10,
+    "note": "Settings.storyboard static rows (V: iOS/Settings/Settings.storyboard)"
+   },
+   {
+    "expect": "Import Subscriptions",
+    "wait": 5
+   },
+   {
+    "swipe": [
+     200,
+     700,
+     200,
+     300,
+     500
+    ],
+    "until": "Timeline Layout",
+    "tries": 3
+   },
+   {
+    "expect": "Timeline Layout",
+    "wait": 5
+   },
+   {
+    "expect_any": [
+     "Theme",
+     "Confirm Mark All as Read",
+     "Sort Oldest to Newest"
+    ],
+    "wait": 5
+   },
+   {
+    "tap_label": "Done",
+    "until_gone": "Timeline Layout",
+    "until_wait": 10,
+    "note": "close Settings"
    }
   ]
  }

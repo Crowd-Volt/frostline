@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- lab 4 L4-0144: the wave 4 RSS 2.0 fixture for Twine (served by run.py's static server on 127.0.0.1:18990). Content is ours, CC0. -->
+<rss version="2.0">
+ <channel>
+  <title>Wave4</title>
+  <link>http://127.0.0.1:18990/</link>
+  <description>Frostline wave 4 lab feed</description>
+  <language>en</language>
+  <item>
+   <title>Wave4 item 1</title>
+   <link>http://127.0.0.1:18990/wave4-1.html</link>
+   <guid isPermaLink="false">frostline-wave4-1</guid>
+   <pubDate>Tue, 10 Nov 2026 12:00:00 +0000</pubDate>
+   <description>Seeded item 1 of the Frostline wave 4 feed. Plain text written for the lab fixture (CC0).</description>
+  </item>
+  <item>
+   <title>Wave4 item 2</title>
+   <link>http://127.0.0.1:18990/wave4-2.html</link>
+   <guid isPermaLink="false">frostline-wave4-2</guid>
+   <pubDate>Tue, 09 Nov 2026 12:00:00 +0000</pubDate>
+   <description>Seeded item 2 of the Frostline wave 4 feed. Plain text written for the lab fixture (CC0).</description>
+  </item>
+  <item>
+   <title>Wave4 item 3</title>
+   <link>http://127.0.0.1:18990/wave4-3.html</link>
+   <guid isPermaLink="false">frostline-wave4-3</guid>
+   <pubDate>Tue, 08 Nov 2026 12:00:00 +0000</pubDate>
+   <description>Seeded item 3 of the Frostline wave 4 feed. Plain text written for the lab fixture (CC0).</description>
+  </item>
+  <item>
+   <title>Wave4 item 4</title>
+   <link>http://127.0.0.1:18990/wave4-4.html</link>
+   <guid isPermaLink="false">frostline-wave4-4</guid>
+   <pubDate>Tue, 07 Nov 2026 12:00:00 +0000</pubDate>
+   <description>Seeded item 4 of the Frostline wave 4 feed. Plain text written for the lab fixture (CC0).</description>
+  </item>
+  <item>
+   <title>Wave4 item 5</title>
+   <link>http://127.0.0.1:18990/wave4-5.html</link>
+   <guid isPermaLink="false">frostline-wave4-5</guid>
+   <pubDate>Tue, 06 Nov 2026 12:00:00 +0000</pubDate>
+   <description>Seeded item 5 of the Frostline wave 4 feed. Plain text written for the lab fixture (CC0).</description>
+  </item>
+ </channel>
+</rss>

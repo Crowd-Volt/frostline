@@ -89,3 +89,36 @@ ssize_t sendmsg(int fd, const struct msghdr *m, int flags) {
     if (m && m->msg_name && refused((const struct sockaddr *)m->msg_name, m->msg_namelen)) { errno = ENETUNREACH; return -1; }
     return real(fd, m, flags);
 }
+
+/* lab 4 L4-0144 (opt-in, FROSTLINE_FIXTURE_LOOPBACK_BIND=1): refuse a bind to any non-loopback address, the wildcard included,
+   counted as "bind:ADDR:PORT". Home Assistant's mDNS bound *:5353 and 192.0.2.7:5353 under the guard (MEASURED turn 45) and the
+   kit's private DNS-SD daemon then refused every app launch on the host ("existing host UDP5353 listeners"). Off by default, so
+   the turn-29b..31 fixtures keep their measured behaviour. */
+static int bind_refused(const struct sockaddr *sa, socklen_t len) {
+    static int on = -1;
+    char d[80] = "bind:";
+    if (on < 0) { const char *e = getenv("FROSTLINE_FIXTURE_LOOPBACK_BIND"); on = e && e[0] == '1'; }
+    if (!on || !sa || len < (socklen_t)sizeof(sa_family_t)) return 0;
+    if (sa->sa_family == AF_INET && len >= (socklen_t)sizeof(struct sockaddr_in)) {
+        const struct sockaddr_in *s = (const struct sockaddr_in *)sa;
+        if ((ntohl(s->sin_addr.s_addr) >> 24) == 127) return 0;
+        inet_ntop(AF_INET, &s->sin_addr, d + 5, sizeof d - 5);
+        snprintf(d + strlen(d), sizeof d - strlen(d), ":%u", ntohs(s->sin_port));
+    } else if (sa->sa_family == AF_INET6 && len >= (socklen_t)sizeof(struct sockaddr_in6)) {
+        const struct sockaddr_in6 *s = (const struct sockaddr_in6 *)sa;
+        if (IN6_IS_ADDR_LOOPBACK(&s->sin6_addr) || (IN6_IS_ADDR_V4MAPPED(&s->sin6_addr) && s->sin6_addr.s6_addr[12] == 127)) return 0;
+        inet_ntop(AF_INET6, &s->sin6_addr, d + 5, sizeof d - 13);
+        snprintf(d + strlen(d), sizeof d - strlen(d), ":%u", ntohs(s->sin6_port));
+    } else {
+        return 0;
+    }
+    record(d);
+    return 1;
+}
+
+int bind(int fd, const struct sockaddr *sa, socklen_t len) {
+    static int (*real)(int, const struct sockaddr *, socklen_t);
+    if (!real) real = dlsym(RTLD_NEXT, "bind");
+    if (bind_refused(sa, len)) { errno = EADDRNOTAVAIL; return -1; }
+    return real(fd, sa, len);
+}

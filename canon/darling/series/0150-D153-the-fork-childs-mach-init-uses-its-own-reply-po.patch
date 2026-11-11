@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 11 Nov 2026 02:56:44 +0000
+Subject: [PATCH] D153: the fork childs mach init uses its own reply port
+
+What: a fork child's mach_init uses its own reply port; posix_spawn libSystem hooks only for Darling's v4 structure (L3-0302)
+
+Why: fork children used the parent's reply port; posix_spawn hook slots vs the sim's v5 struct
+
+Evidence: lab 3 v53: posix_spawn of hello-c and hello-uikit under exec
+Origin: lab 3 v53 (PR #131, lab 3's series 0147)
+Canon3-Id: D153
+Applied: applied with git apply
+---
+ .../bsd/impl/process/posix_spawn.c            | 22 ++++++++++++++++---
+ src/external/xnu/libsyscall/mach/mach_init.c  | 12 ++++++++++
+ 2 files changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c
+index dd67573..138f7b2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/posix_spawn.c
+@@ -44,6 +44,22 @@
+ 
+ extern _libkernel_functions_t _libkernel_functions;
+ 
++/* lab 3 v53 L3-0302: posix_spawn_prepare/parent/child are Darling's own members after version 4 of the structure libSystem
++ * passes. Apple's libSystem (the simulator runtime's) passes its newer layout, where those slots hold other functions: the
++ * child called one of them and died (SIGBUS, status 138). Call them only for a version-4 structure (Darling's libSystem);
++ * otherwise the child goes straight on to its exec, which needs none of libSystem's state. */
++static int lab3_spawn_hooks(void)
++{
++	static int said;
++	int ok = _libkernel_functions && _libkernel_functions->version == 4;
++	if (!said) {
++		said = 1;
++		__simple_fprintf(2, "darling: lab3-0302 posix_spawn libSystem hooks %s (libkernel functions version %lu)\n",
++			ok ? "used" : "skipped", _libkernel_functions ? _libkernel_functions->version : 0UL);
++	}
++	return ok;
++}
++
+ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_desc* desc,
+ 		char** argvp, char** envp)
+ {
+@@ -61,7 +77,7 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
+ 	// libsystem atfork callbacks to set up the environment for some of the calls we need
+ 	// to make for the setup
+ 
+-	_libkernel_functions->posix_spawn_prepare();
++	if (lab3_spawn_hooks()) _libkernel_functions->posix_spawn_prepare();   /* lab 3 v53 L3-0302 */
+ 
+ 	if ((my_pid = sys_fork()) == 0)
+ 	{
+@@ -69,7 +85,7 @@ long sys_posix_spawn(int* pid, const char* path, const struct _posix_spawn_args_
+ 		// close the reading side
+ 		close_internal(pipe[0]);
+ 
+-		_libkernel_functions->posix_spawn_child();
++		if (lab3_spawn_hooks()) _libkernel_functions->posix_spawn_child();   /* lab 3 v53 L3-0302 */
+ 
+ no_fork:
+ 		if (desc && desc->attrp)
+@@ -353,7 +369,7 @@ fail:
+ 		// close the writing side
+ 		close_internal(pipe[1]);
+ 
+-		_libkernel_functions->posix_spawn_parent();
++		if (lab3_spawn_hooks()) _libkernel_functions->posix_spawn_parent();   /* lab 3 v53 L3-0302 */
+ 
+ 		if (my_pid < 0)
+ 		{
+diff --git a/src/external/xnu/libsyscall/mach/mach_init.c b/src/external/xnu/libsyscall/mach/mach_init.c
+index c0e0bb1..f0d6407 100644
+--- a/src/external/xnu/libsyscall/mach/mach_init.c
++++ b/src/external/xnu/libsyscall/mach/mach_init.c
+@@ -61,6 +61,9 @@
+ #include <machine/cpu_capabilities.h>
+ #include <stdbool.h>
+ #include "externs.h"
++#ifdef DARLING
++#include "tsd.h"   /* lab 3 v53 L3-0302 */
++#endif
+ 
+ #ifdef DARLING
+ #include <darling/emulation/conversion/duct_errno.h>
+@@ -232,6 +235,15 @@ mach_init_doit(void)
+ 	 * bootstrap namespace still yields MACH_PORT_NULL, never a dummy service.
+ 	 */
+ 	bootstrap_port = MACH_PORT_NULL;
++	if (applep == NULL) {
++		/* lab 3 v53 L3-0302: the fork child (_mach_fork_child). Its IPC space is new, but this thread's TSD still holds the
++		 * parent's MIG and special reply port names until libpthread's fork-child hook runs, and the simulator libSystem
++		 * calls _mach_fork_child first. task_get_special_port below is a MIG call: with the parent's reply name it failed
++		 * MACH_SEND_INVALID_REPLY and trapped (every fork child of a `frostline exec` tool: exit 133). Use the reply port
++		 * made above; libpthread replaces it with its own afterwards (mig_dealloc_reply_port never frees _task_reply_port). */
++		_os_tsd_set_direct(__TSD_MIG_REPLY, (void *)(uintptr_t)_task_reply_port);
++		_os_tsd_set_direct(__TSD_MACH_SPECIAL_REPLY, (void *)(uintptr_t)MACH_PORT_NULL);
++	}
+ 	if (task_get_special_port(mach_task_self_, TASK_BOOTSTRAP_PORT,
+ 	    &bootstrap_port) != KERN_SUCCESS) {
+ 		__builtin_trap();

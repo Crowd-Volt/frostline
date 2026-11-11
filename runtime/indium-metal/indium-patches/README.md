@@ -23,6 +23,10 @@
 | 0017 | L3-0264 | Indium: every color attachment is also an input attachment of the subpass; input-attachment descriptors; `VK_EXT_rasterization_order_attachment_access` when present (subpass + pipeline flags); render targets get `INPUT_ATTACHMENT` usage |
 | 0018 | L3-0265 | Indium: `vkCreateImage` failure throws instead of aborting; a texture's one-shot fence wait keeps waiting past 1 s (lavapipe compiles pipelines on first execution: Rive's first frame took 1.03 s, and the 1 s wait aborted the app) |
 
+| 0019 | L3-0290 | Iridium: a translation cache the embedder installs (`Iridium::setTranslationCache`): `translate`/`translateFunction` look up and store the SPIR-V + reflection; Iridium checks each entry (format, sizes, FNV-1a checksum), a bad one is a miss. Test: `../lab/tests/iridium_cache_test.cpp` |
+| 0020 | L3-0297 | Iridium: `air.gather_texture_2d` (the measured non-array 2D form, equal constant component operands, constant offset) as `OpImageGather`; Rive's library in Habo is no longer one function short |
+| 0021 | L3-0298 | Iridium: functions the library header types as neither vertex, fragment nor kernel (visible, extern, intersection, unqualified) are not parsed: they can never be entry points. CoreImage's four libraries (only such functions) went from 8 s / 92 s / 0.3 s / 1 s to 1–7 ms, empty module as before; the fallback's clean parse leaves out the functions that failed. 140 runtime and app metallibs: same function sets and per-function SPIR-V shape (7 reorder only) |
+
 The upstream-form copies (subjects in upstream's style, one directory per PR) are in `../upstream/`.
 0010–0014 (lab 3 v44) take Rive's Metal library from 3 to 11 of 17 functions; upstream form: `../upstream/rive-translation/` (PR 5).
 0015–0018 (lab 3 v45): 17 of 17 (all `spirv-val` clean), and Rive's runtime-compiled shaders (through `../msl/`) render in Wikipedia. Not in upstream form yet.

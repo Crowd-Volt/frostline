@@ -1,0 +1,55 @@
+{
+ "launch": {
+  "timeout_s": 240,
+  "expect_s": 60
+ },
+ "usable": {
+  "wait_s": 60,
+  "min_colors": 10,
+  "any_label": [
+   "Allow While Using App",
+   "Search",
+   "Allow Once"
+  ],
+  "note": "Mac first screen (Blacksmith build): the map UI (layers, zoom, bottom bar) on a flat land-colour world map, behind the location alert"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux; step list fixed from the Mac frame only (the world map is one flat colour there, so a drawn-map check is not a core step)",
+  "why": "offline: answer the location alert -> the bottom bar search (World.mwm, bundled) finds \"Paris\"",
+  "steps": [
+   {
+    "tap_any": [
+     "Allow While Using App",
+     "Allow Once"
+    ],
+    "wait": 20
+   },
+   {
+    "wait": 3
+   },
+   {
+    "tap": [
+     150,
+     815
+    ],
+    "note": "the search button of the bottom bar (Mac frame)"
+   },
+   {
+    "wait": 3
+   },
+   {
+    "type": "Paris"
+   },
+   {
+    "expect": "Paris",
+    "wait": 20,
+    "contains": true
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

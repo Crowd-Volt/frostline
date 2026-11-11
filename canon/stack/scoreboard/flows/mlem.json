@@ -1,0 +1,87 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/lemmy/backend.py",
+   "name": "lemmy"
+  }
+ ],
+ "usable": {
+  "wait_s": 30,
+  "any_label": [
+   "Log In",
+   "Sign Up",
+   "Welcome to Lemmy"
+  ],
+  "min_interactive": 1
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
+  "why": "sign in to the lab Lemmy (fixture `lemmy`, https://127.0.0.1 over the lab CA) with the throwaway user -> the Local feed shows the seeded posts -> open one -> its comment shows -> the session survives",
+  "steps": [
+   {
+    "tap_label": "Log In",
+    "until": "Sign In to Lemmy",
+    "until_wait": 10
+   },
+   {
+    "type": "127.0.0.1",
+    "focus": "example.com"
+   },
+   {
+    "tap_label": "Next",
+    "until": "Username",
+    "until_wait": 30
+   },
+   {
+    "type": {
+     "secret": "lemmy.username"
+    },
+    "focus": "Username",
+    "no_verify": true
+   },
+   {
+    "type": {
+     "secret": "lemmy.password"
+    },
+    "focus": "Password"
+   },
+   {
+    "tap_label": "Sign In",
+    "until_gone": "Password",
+    "until_wait": 30
+   },
+   {
+    "tap_any": [
+     "Dismiss",
+     "Not Now",
+     "OK"
+    ],
+    "wait": 5,
+    "optional": true
+   },
+   {
+    "expect": "Hello from the Frostline lab",
+    "wait": 40,
+    "contains": true
+   },
+   {
+    "tap_label": "Hello from the Frostline lab",
+    "contains": true
+   },
+   {
+    "expect": "Seeded comment",
+    "wait": 20,
+    "contains": true
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

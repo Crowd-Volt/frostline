@@ -1,0 +1,99 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 60
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/jellyfin/backend.py",
+   "name": "jellyfin"
+  }
+ ],
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Connect",
+   "Enter the URL to your Jellyfin server",
+   "Allow"
+  ],
+  "min_interactive": 1,
+  "note": "Mac first screen (Blacksmith build): server URL screen behind the notifications alert"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
+  "why": "connect to the lab Jellyfin (fixture jellyfin, shared with Swiftfin) -> log in -> Home lists the clips -> play one -> the server records playback",
+  "steps": [
+   {
+    "tap_any": [
+     "Don’t Allow",
+     "Allow"
+    ],
+    "wait": 15,
+    "note": "the notifications alert over the server screen (Mac frame)"
+   },
+   {
+    "tap": [
+     201,
+     370
+    ],
+    "note": "the server URL field (Mac frame)"
+   },
+   {
+    "type": "http://127.0.0.1:8096"
+   },
+   {
+    "tap_label": "Connect",
+    "wait": 20
+   },
+   {
+    "type": {
+     "secret": "jellyfin.username"
+    },
+    "focus": "Username",
+    "no_verify": true
+   },
+   {
+    "type": {
+     "secret": "jellyfin.password"
+    },
+    "focus": "Password"
+   },
+   {
+    "tap_any": [
+     "Log in",
+     "Login",
+     "Log In"
+    ],
+    "wait": 20
+   },
+   {
+    "expect": "Frostline",
+    "wait": 40,
+    "contains": true
+   },
+   {
+    "tap_label": "Frostline Test Pattern",
+    "contains": true
+   },
+   {
+    "tap_any": [
+     "Play"
+    ],
+    "wait": 15
+   },
+   {
+    "fixture_cmd": "jellyfin",
+    "args": [
+     "has-played",
+     "--wait",
+     "30"
+    ]
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

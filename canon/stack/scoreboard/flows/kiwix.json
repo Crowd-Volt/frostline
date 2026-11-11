@@ -1,0 +1,43 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Explore",
+   "Wikipedia",
+   "Library"
+  ],
+  "min_interactive": 2,
+  "note": "Mac first screen: the Explore sheet (Wikipedia, Wikibooks, ... TED, StackExchange; catalog fetched from the network) over the tab bar Explore/Downloads/Library/Hotspot"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux; fixed from the Mac frame (the app opens on the Explore sheet: no Done/Library taps first)",
+  "backend": "public read-only: library.kiwix.org catalog + download.kiwix.org (no account); the lab ZIM (fixture labfiles, http://127.0.0.1:18991/wave4.zim) needs the document picker, which this version offers only through Open File",
+  "why": "the online catalog lists its categories -> Wikipedia opens its list of ZIM files",
+  "steps": [
+   {
+    "expect": "Wikipedia",
+    "wait": 40
+   },
+   {
+    "tap_label": "Wikipedia",
+    "wait": 10
+   },
+   {
+    "wait": 8,
+    "note": "the category list loads"
+   },
+   {
+    "min_interactive": 4
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

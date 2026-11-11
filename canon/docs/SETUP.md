@@ -84,6 +84,27 @@ MEASURED: importing the Mac-copied runtime (`/home/user/work/ios-linux-lab/runti
 13.7 min under contention. It created 30 empty directories the Mac's delta copy had omitted (including `private/var`,
 unreadable on the Mac), all 524,052 files matched, and the receipt was `b778243f…`.
 
+## Moving a prepared runtime (`--export` / `--import`, canon4.24)
+
+`frostline setup --export FILE` writes this machine's sealed runtime to one zstd file (`-` = stdout).
+`frostline setup --import FILE` (`-` = stdin) sets up another machine from it, with no download:
+
+    ssh built-host 'frostline setup --export -' | frostline setup --import -
+
+The file holds bytes only: the RuntimeRoot files in the pinned manifest's order, then the three runtime tools. The
+pinned original builder is rebuilt from the retargeted copy and checked against the manifest. Everything else comes
+from the importer's own pinned manifest: which entries exist, their types, sizes, modes, mtimes, link texts and sha256.
+The import streams each file through the same unpacker as a download, hashes it against the pin while writing it, and
+stops at the first mismatch. Then it seals the tree on this machine (a new receipt, since the stat digest holds this
+disk's inode numbers) and rebuilds the runtime tools. After that come the steps a download runs: derive, lab 2's
+verify (which records custody), and the Settings prewarm. Host-bound state is never imported: custody, the verify
+cache, verdicts, resource views, the shared cache, order records and machine.json. A flipped byte, a truncated file,
+trailing bytes or another build's header are refused before anything is published.
+
+MEASURED, fresh 4-vCPU VMs, StandardSSD: export 150 s, 8.56 GB. Import 547.9 s in total, of which 283 s is the unpack
+(disk-bound). A tampered stream was refused in 8.8 s. See FOOTPRINT.md for the breakdown, and SLIM-PROFILE.md for the
+image-based variant that would bring the import under 3 minutes.
+
 ## Downloaded vs the Mac-copied runtime (MEASURED)
 
 `valtools/c48/compare_runtime.py` compared setup run 1 with `runtime-full-23F77`:

@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 11 Nov 2026 00:09:57 +0000
+Subject: [PATCH] D148: darlingserver trap calls are not leaked
+
+What: microthreadWorker holds no owning shared_ptr<Call> across syscallReturn's setcontext (L3-0294)
+
+Why: every Mach/BSD trap of every process leaked its Call and its Thread block since L3-0267
+
+Evidence: lab 3 v52: 100 exec'd UIKit processes +134.6 KB/process before, flat after; a fresh device's server 36.8 -> 12.0 MB
+Origin: lab 3 v52 (PR #116, lab 3's series 0142)
+Canon3-Id: D148
+Applied: applied with git apply
+---
+ src/external/darlingserver/src/thread.cpp | 26 ++++++++++++++++-------
+ 1 file changed, 18 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index f652df9..26e07fc 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -661,22 +661,32 @@ void DarlingServer::Thread::microthreadWorker() {
+ 		/* lab 3 v46 L3-0267: an exception from one call's processing used to escape the microthread and terminate
+ 		 * darlingserver (std::terminate), taking every client of the session down. A std::system_error here means the
+ 		 * call failed on its client (dead process, unreadable memory, a failed host call): log it, fail that one call
+-		 * with the error if it is still waiting for its reply, and carry on. (Scoped: the setcontext jumps below never
+-		 * run destructors of locals that are still alive.) */
+-		auto call = currentThreadVar->_activeCall;
++		 * with the error if it is still waiting for its reply, and carry on.
++		 *
++		 * lab 3 v52 L3-0294: NO local here may own anything. processCall() rarely returns: every XNU trap leaves through
++		 * syscallReturn()'s setcontext, and a call that suspends with a continuation has this stack discarded, so a
++		 * destructor of a local in this frame never runs. v46 held a std::shared_ptr<Call> copy of _activeCall here:
++		 * every Mach/BSD trap call leaked one reference, so every trap's Call (with its request Message) and, through
++		 * its weak_ptr, its Thread's make_shared block stayed allocated forever (lab 4 t43: ~2,000 Calls and 73 Thread
++		 * blocks per app, +1.24 MB per --app-only cycle). Only plain values live in this frame now; the catch block
++		 * (which does return here normally) takes its own reference from the thread, under the lock. */
++		Call* const callRaw = currentThreadVar->_activeCall.get();
++		const Call::Number callNumber = callRaw->number();
+ 		try {
+-			call->processCall();
++			callRaw->processCall();
+ 		} catch (const std::system_error& e) {
+ 			auto self = currentThreadVar;
+-			bool waiting;
++			std::shared_ptr<Call> call;
+ 			{
+ 				std::shared_lock lock(self->_rwlock);
+ 				auto& pending = (self->_interruptedForSignal && !self->_interrupts.empty()) ? self->_interrupts.top().interruptedCall : self->_activeCall;
+-				waiting = pending.get() == call.get();
++				if (pending.get() == callRaw) {
++					call = pending;   // still waiting for its reply: the thread's reference keeps it alive
++				}
+ 			}
+ 			dprintf(2, "darlingserver: lab3-v46 call-failed tid=%d call=%s errno=%d (%s) replied=%d\n", (int)self->id(),
+-				Call::callNumberToString(call->number()), e.code().value(), e.what(), waiting ? 1 : 0);
+-			if (waiting) {
++				Call::callNumberToString(callNumber), e.code().value(), e.what(), call ? 1 : 0);
++			if (call) {
+ 				self->pushCallReply(call, call->lab3FailureReply(-e.code().value()));
+ 			}
+ 		}

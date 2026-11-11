@@ -74,7 +74,7 @@ class Stream:
             if not len(self.buf):
                 b = self.f.read1(8 << 20) if hasattr(self.f, 'read1') else self.f.read(8 << 20)
                 if not b:
-                    raise ExtractError('7-Zip stream ended %d bytes early' % need)
+                    raise ExtractError('the stream ended %d bytes early' % need)
                 self.buf = memoryview(b)
             piece = self.buf[:need]
             self.buf = self.buf[len(piece):]
@@ -93,18 +93,29 @@ class Stream:
         return True
 
 
-def extract(sevenz, dmg, prefix, root, manifest, jobs=4, progress=None, log=lambda m: None, dirs_first=False, early_writeback=False):
+def extract(sevenz, dmg, prefix, root, manifest, jobs=4, progress=None, log=lambda m: None, dirs_first=False, early_writeback=False,
+            source=None, strict=False):
     """Create root (RuntimeRoot) from dmg. manifest: rel -> (kind, size, sha256, target, exec, mtime_ns).
-    Returns a report like verify_tree's (counts, mismatches, census) plus timings."""
+    Returns a report like verify_tree's (counts, mismatches, census) plus timings.
+
+    canon4.24 (setup --import): source = (records, stream) replaces 7-Zip: records yields dicts shaped like 7-Zip's
+    listing ({'Path', 'Mode', 'Size'}) and stream is a Stream over the entries' bytes in the same order. The stream may
+    continue after the last entry (the caller reads the rest); every check below is the same as for the DMG. strict=True stops
+    at the first entry that does not match (ExtractError) instead of reporting every mismatch at the end."""
     t0 = time.monotonic()
     root = str(root)
     os.makedirs(root, exist_ok=False)
     os.chmod(root, 0o755)
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
-    lst = subprocess.Popen([str(sevenz), 'l', '-slt', '-ba', str(dmg), prefix + '/*'], stdout=subprocess.PIPE,
-                           stderr=subprocess.DEVNULL, env=env, bufsize=1 << 20)
-    data = subprocess.Popen([str(sevenz), 'x', '-so', str(dmg), prefix + '/*'], stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, env=env, bufsize=0)
+    if source is None:
+        lst = subprocess.Popen([str(sevenz), 'l', '-slt', '-ba', str(dmg), prefix + '/*'], stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, env=env, bufsize=1 << 20)
+        data = subprocess.Popen([str(sevenz), 'x', '-so', str(dmg), prefix + '/*'], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, env=env, bufsize=0)
+        records = _listing(lst)
+    else:
+        lst = data = None
+        records, s = source
     # Directories first (from the manifest), while 7-Zip opens the archive (~10 s).
     dirs = sorted((rel for rel, r in manifest.items() if r[0] == 'd'), key=lambda p: p.count('/'))
     made = set([''])
@@ -209,12 +220,13 @@ def extract(sevenz, dmg, prefix, root, manifest, jobs=4, progress=None, log=lamb
     threads = [threading.Thread(target=writer, daemon=True) for _ in range(jobs)]
     for t in threads:
         t.start()
-    s = Stream(data.stdout)
+    if source is None:
+        s = Stream(data.stdout)
     pre = prefix + '/'
     n_items = 0
     last = 0.0
     try:
-        for it in _listing(lst):
+        for it in records:
             path = it.get('Path', '')
             if not path.startswith(pre):
                 continue
@@ -304,10 +316,12 @@ def extract(sevenz, dmg, prefix, root, manifest, jobs=4, progress=None, log=lamb
                 if errors:
                     raise ExtractError('write failed: ' + errors[0])
                 q.put((path, mode, m[5], pieces, size, rel))
+            if strict and (problems['sha256'] or problems['size'] or problems['type'] or problems['link'] or problems['extra']):
+                raise ExtractError('%s does not match the pinned manifest' % rel)
             if progress and time.monotonic() - last > 0.25:
                 last = time.monotonic()
                 progress(written[0], total_bytes, len(seen))
-        if not s.at_end():
+        if source is None and not s.at_end():
             raise ExtractError('7-Zip stream has bytes after the last listed entry')
     finally:
         for _ in threads:
@@ -315,12 +329,13 @@ def extract(sevenz, dmg, prefix, root, manifest, jobs=4, progress=None, log=lamb
         for t in threads:
             t.join()
         for p in (lst, data):
-            if p.poll() is None:
+            if p is not None and p.poll() is None:
                 p.stdout.close()
                 p.wait(timeout=60)
-    err = data.stderr.read().decode(errors='replace')[-600:]
-    if lst.returncode or data.returncode:
-        raise ExtractError('7-Zip exited %s/%s: %s' % (lst.returncode, data.returncode, err.strip()))
+    if source is None:
+        err = data.stderr.read().decode(errors='replace')[-600:]
+        if lst.returncode or data.returncode:
+            raise ExtractError('7-Zip exited %s/%s: %s' % (lst.returncode, data.returncode, err.strip()))
     if errors:
         raise ExtractError('write failed: ' + errors[0])
     created = []

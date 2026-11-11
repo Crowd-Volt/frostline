@@ -1,0 +1,129 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/mattermost/backend.py",
+   "name": "mattermost"
+  }
+ ],
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Connect",
+   "Connect to your server",
+   "Server URL"
+  ],
+  "min_interactive": 1,
+  "note": "Mac first screen (Blacksmith build): Connect to your server behind the notifications alert"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
+  "why": "connect to the lab Mattermost (fixture `mattermost`, http://127.0.0.1:8065) -> log in with the throwaway user -> Town Square -> post a message (server confirms) -> a message from the second user arrives live",
+  "steps": [
+   {
+    "tap_any": [
+     "Don’t Allow",
+     "Allow"
+    ],
+    "wait": 10,
+    "optional": true,
+    "note": "the notifications alert over Connect to your server (Mac frame)"
+   },
+   {
+    "type": "http://127.0.0.1:8065",
+    "focus": "Server URL"
+   },
+   {
+    "tap_any": [
+     "Display Name",
+     "Display name"
+    ],
+    "wait": 5,
+    "optional": true
+   },
+   {
+    "type": "Lab",
+    "optional": true
+   },
+   {
+    "tap_label": "Connect",
+    "until_gone": "Connect",
+    "until_wait": 40
+   },
+   {
+    "type": {
+     "secret": "mattermost.username"
+    },
+    "focus": "Username",
+    "no_verify": true
+   },
+   {
+    "type": {
+     "secret": "mattermost.password"
+    },
+    "focus": "Password"
+   },
+   {
+    "tap_label": "Log In",
+    "until_gone": "Password",
+    "until_wait": 40
+   },
+   {
+    "tap_any": [
+     "Not now",
+     "Not Now",
+     "Don’t Allow",
+     "Allow",
+     "Skip"
+    ],
+    "wait": 8,
+    "optional": true
+   },
+   {
+    "expect": "Welcome to the wave 4 lab team",
+    "wait": 40,
+    "contains": true
+   },
+   {
+    "type": "hello from wave4",
+    "focus": "Write to Town Square"
+   },
+   {
+    "tap_any": [
+     "Send",
+     "send"
+    ],
+    "wait": 10
+   },
+   {
+    "fixture_cmd": "mattermost",
+    "args": [
+     "has-post",
+     "hello from wave4",
+     "--wait",
+     "20"
+    ]
+   },
+   {
+    "fixture_cmd": "mattermost",
+    "args": [
+     "peer-post",
+     "peer message for wave4"
+    ]
+   },
+   {
+    "expect": "peer message for wave4",
+    "wait": 20,
+    "contains": true
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

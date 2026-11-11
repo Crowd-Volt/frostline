@@ -1,4 +1,5 @@
 {
+ "alerts": "allow",
  "launch": {
   "timeout_s": 150,
   "expect_s": 60
@@ -51,18 +52,17 @@
     ],
     "process": "safariviewservice",
     "type_secret": "gotosocial.email",
-    "note": "the e-mail field; typed only after DisplayHost's hit test names the service's pid",
+    "note": "the e-mail field; typed only after DisplayHost's hit test names the service's pid; lab 2 C89: the tap counts once the WebKit bridge reports an e-mail field focused (retapped otherwise)",
     "ready_text": "Please enter your email",
-    "wait": 40
+    "wait": 40,
+    "focus": "email"
    },
    {
-    "tap_hosted": [
-     201,
-     465
-    ],
+    "tap_hosted": "tab",
     "process": "safariviewservice",
     "type_secret": "gotosocial.password",
-    "note": "the password field, same check"
+    "note": "the password field: Tab from the e-mail field (lab 2 C89: the hosted keyboard scrolls the form, so a fixed point can hit Sign in; t36), counted once the bridge reports a secure field focused",
+    "focus": "secure"
    },
    {
     "key": "return",

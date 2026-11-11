@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 11 Nov 2026 02:56:44 +0000
+Subject: [PATCH] D151: a fork child grants darlingserver ptrace access again
+
+What: the fork child re-grants PR_SET_PTRACER_ANY (Yama does not inherit it) (L3-0300)
+
+Why: a forked child of an exec'd tool lost darlingserver's ptrace access
+
+Evidence: lab 3 v53: fork, fork+execv and posix_spawn inside frostline exec work; 16 parallel jobs 16/16
+Origin: lab 3 v53 (PR #131, lab 3's series 0145)
+Canon3-Id: D151
+Applied: applied with git apply
+---
+ .../emulation/src/xnu_syscall/bsd/impl/process/fork.c      | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+index 4cfbcb2..ffca5f1 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/fork.c
+@@ -35,6 +35,13 @@ long sys_fork(void)
+ 	{
+ 		// in the child
+ 
++		// lab 3 v53 L3-0300: mldr allows any tracer at start (PR_SET_PTRACER_ANY) so that darlingserver may read this
++		// process's memory under Yama ptrace_scope 1. Yama does not carry that exception over a fork. Inside a device
++		// the server reaches its processes another way, so this went unnoticed, but a program started by `frostline exec`
++		// runs in the caller's namespaces: its fork child's first RPCs found its memory unreadable (process_vm_readv EPERM),
++		// it got no task port and died (status 133), and so did every posix_spawn. Grant it again before the checkin.
++		LINUX_SYSCALL(__NR_prctl, 0x59616d61 /* PR_SET_PTRACER */, -1L /* PR_SET_PTRACER_ANY */, 0L, 0L, 0L);
++
+ 		// lab 3 0255: the parent's deferred port-set extracts and timer records are not this process's
+ 		__lab3_0255_postfork();
+ 

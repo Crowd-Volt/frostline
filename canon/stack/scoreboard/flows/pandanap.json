@@ -1,0 +1,77 @@
+{
+ "launch": {
+  "timeout_s": 150,
+  "expect_s": 40
+ },
+ "usable": {
+  "wait_s": 30,
+  "min_colors": 30,
+  "note": "Mac first screen: landscape SpriteKit menu (Continue: Level 1, 0/16) behind the ads consent pre-prompt \"Our app wants to stay free for you\" + Continue"
+ },
+ "core": {
+  "gate": null,
+  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
+  "why": "dismiss the ads consent pre-prompt -> Continue: Level 1 opens the level scene -> a tap in the scene keeps the game running",
+  "steps": [
+   {
+    "tap_any": [
+     "Continue"
+    ],
+    "wait": 15,
+    "note": "the consent pre-prompt (UIKit)"
+   },
+   {
+    "wait": 3
+   },
+   {
+    "tap_any": [
+     "Allow",
+     "Ask App Not to Track",
+     "Do not consent",
+     "Consent"
+    ],
+    "wait": 8,
+    "optional": true,
+    "note": "ATT or UMP sheet after the pre-prompt, if any"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "screenshot": "menu"
+   },
+   {
+    "tap": [
+     371,
+     437
+    ],
+    "note": "\"Continue: Level 1\" (SpriteKit node; on the Mac frame at 1113,1310 px, portrait device coords)"
+   },
+   {
+    "wait": 4
+   },
+   {
+    "changed": "menu",
+    "min_pct": 20,
+    "note": "the level scene replaced the menu"
+   },
+   {
+    "screenshot": "level"
+   },
+   {
+    "tap": [
+     201,
+     437
+    ],
+    "note": "a tap in the middle of the scene (blocks are removed by tapping)"
+   },
+   {
+    "wait": 3
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 4
+}

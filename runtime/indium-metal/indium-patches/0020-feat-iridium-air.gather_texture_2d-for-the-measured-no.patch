@@ -1,0 +1,90 @@
+From c52dadfc4439357d26b8389c6967f4d98e762015 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Tue, 10 Nov 2026 22:36:12 +0000
+Subject: [PATCH] feat(iridium): air.gather_texture_2d for the measured
+ non-array 2D form
+
+Rive's Metal library in Habo calls
+  { <4 x half>, i8 } @air.gather_texture_2d.v4f16(texture, sampler, <2 x float> coord, i1, <2 x i32> offset, i32, i32)
+with (true, zeroinitializer, 0, 0) (read from its bitcode with LLVM 19). Which i32 is the component is not settled by
+that one call, so only a non-array 2D gather whose two i32s are equal constants and whose offset is constant is
+translated (OpImageGather, ConstOffset when the offset is not zero, the texel converted to the result type); every
+other form still refuses. Habo: functions left out 1 -> 0, newLibrary 1.41-1.44 s -> 0.78 s, 0 faults.
+
+Origin: Frostline lab 3 v52.
+---
+ private-include/iridium/spirv.hpp |  1 +
+ src/iridium/air.cpp               | 38 ++++++++++++++++++++++++++++++-
+ 2 files changed, 38 insertions(+), 1 deletion(-)
+
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index c6d566b..d414e98 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -494,6 +494,7 @@ namespace Iridium {
+ 			ImageSampleDrefImplicitLod = 89,
+ 			ImageSampleDrefExplicitLod = 90,
+ 			ImageFetch = 95,
++			ImageGather = 96,
+ 			ImageRead = 98,
+ 			ImageWrite = 99,
+ 			ImageQuerySizeLod = 103,
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 8cc1ade..427cf1b 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1282,7 +1282,13 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	}
+ 	bool width = name == "air.get_width_texture_2d";
+ 	bool height = name == "air.get_height_texture_2d";
+-	if (!sample && !read && !write && !width && !height) {
++	// lab 3 v52: gather. The one call shape measured (Rive's library in Habo, LLVM 19 disassembly):
++	//   { <4 x T>, i8 } air.gather_texture_2d.v4T(texture, sampler, float2 coord, i1, int2 offset, i32, i32)
++	// called with (true, zeroinitializer, 0, 0). Which i32 is the component is not settled by that call, so only a
++	// non-array 2D gather whose two i32s are constants and equal, and whose offset is constant, is translated: both
++	// readings then agree. Anything else is still refused.
++	bool gather = name.substr(0, 26) == "air.gather_texture_2d.v4f1" || name.substr(0, 26) == "air.gather_texture_2d.v4f3";
++	if (!sample && !read && !write && !width && !height && !gather) {
+ 		return false;
+ 	}
+ 
+@@ -1323,6 +1329,36 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		resID = wrapped ? builder.encodeCompositeInsert(resultType, value, builder.declareNullValue(resultType), { 0 }) : value;
+ 	};
+ 
++	if (gather) {
++		if (arrayed || imageType.imageDimensionality != Dim::e2D || storage || DynamicLLVM::LLVMGetNumOperands(inst) != 8 /* 7 arguments and the callee */) {
++			throw ImpossibleResultID("gather: only the measured non-array 2D form is translated");
++		}
++		auto a = DynamicLLVM::LLVMGetOperand(inst, 5);
++		auto b = DynamicLLVM::LLVMGetOperand(inst, 6);
++		auto offset = DynamicLLVM::LLVMGetOperand(inst, 4);
++		if (!DynamicLLVM::LLVMIsAConstantInt(a) || !DynamicLLVM::LLVMIsAConstantInt(b) || DynamicLLVM::LLVMConstIntGetZExtValue(a) != DynamicLLVM::LLVMConstIntGetZExtValue(b) || DynamicLLVM::LLVMConstIntGetZExtValue(a) > 3) {
++			throw ImpossibleResultID("gather: component operands not constant and equal");
++		}
++		if (!DynamicLLVM::LLVMIsConstant(offset)) {
++			throw ImpossibleResultID("gather with a non-constant offset");
++		}
++		auto samplerPointer = samplerFor(DynamicLLVM::LLVMGetOperand(inst, 1));
++		auto samplerType = builder.declareType(Type(Type::SamplerTag {}));
++		auto sampler = builder.encodeLoad(samplerType, samplerPointer);
++		auto sampledType = builder.declareType(Type(Type::SampledImageTag {}, imageTypeID));
++		auto sampled = builder.encodeSampledImage(sampledType, image, sampler);
++		auto component = builder.declareConstantScalar<int32_t>(static_cast<int32_t>(DynamicLLVM::LLVMConstIntGetZExtValue(a)));
++		std::vector<uint32_t> arguments { sampled, operand(2), component };
++		if (!DynamicLLVM::LLVMIsNull(offset)) {
++			arguments.push_back(0x8);   // ConstOffset
++			arguments.push_back(llvmValueToResultID(builder, offset));
++		}
++		auto gatherType = builder.declareType(Type(Type::VectorTag {}, 4, imageType.targetType));
++		auto value = builder.encodeOp(Opcode::ImageGather, gatherType, arguments);
++		finish(convertTexel(builder, value, gatherType, valueTypeID));
++		return true;
++	}
++
+ 	if (compare && arrayed) {
+ 		throw ImpossibleResultID("depth comparison on an array texture is unsupported");
+ 	}
+-- 
+2.43.0
+
