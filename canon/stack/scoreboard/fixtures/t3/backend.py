@@ -6,6 +6,7 @@
   backend.py down        [--work DIR]
   backend.py status      [--work DIR]
   backend.py has-session           (ok when an iOS client paired with the one-time token has connected with that session)
+  backend.py pair                  (lab 4 t48, L4-0147: a fresh one-time pairing code for the next attempt; see pair())
 
 up:   a fresh WORK (0700) with a T3 Code data directory (WORK/home) and an empty project directory (WORK/project, one README);
       `t3 serve --host 127.0.0.1 --port 3773 --no-browser` (loopback only), `t3 project add` (title "Frostline fixture project"), then
@@ -107,6 +108,24 @@ def up(a):
     # the project the app should list (--auto-bootstrap-project-from-cwd registered none: MEASURED, "No projects found")
     subprocess.run([str(t3), 'project', 'add', '--base-dir', str(work / 'home'), '--title', 'Frostline fixture project', str(work / 'project')],
                    cwd=work, env=env, capture_output=True, text=True, timeout=60)
+    err = mint(t3, work, env)
+    if err:
+        stop(work)
+        return out(ok=False, error=err)
+    sp = work / 'secrets.json'
+    listen = sorted({l.split()[3] for l in subprocess.run(['ss', '-ltnpH'], capture_output=True, text=True).stdout.splitlines()
+                     if 'pid=%d,' % p.pid in l or l.split()[3].endswith(':%d' % PORT)})
+    if not (work / 'blocked.json').exists():   # the guard did not load: refuse to run a server that may reach other services
+        stop(work)
+        return out(ok=False, error='the loopback guard did not load into t3 serve (NODE_OPTIONS ignored)')
+    return out(ok=True, api='http://127.0.0.1:%d' % PORT, listen=listen, secrets=str(sp), seconds=round(time.time() - t, 1),
+               all_loopback=all(x.startswith('127.0.0.1:') for x in listen))
+
+
+def mint(t3, work, env):
+    """`t3 pair --ttl 15m` -> WORK/secrets.json (0600, replaced atomically). The code is ONE-TIME: an attempt that typed it
+    consumed it, so a flake retry that types the same value gets "The environment credential is invalid." (MEASURED t47-c424-reg
+    retry, lab 4 t48). Earlier codes stay in the file under used_N so run.py's secret scrub still covers every value typed."""
     for attempt in range(3):
         r = subprocess.run([str(t3), 'pair', '--base-dir', str(work / 'home'), '--ttl', '15m', '--label', 'frostline-scoreboard'], cwd=work,
                            env=env, capture_output=True, text=True, timeout=60)
@@ -116,19 +135,34 @@ def up(a):
             break
         time.sleep(2)
     if r.returncode or not code or not url:
-        stop(work)
-        return out(ok=False, error='t3 pair rc=%d (no token parsed)' % r.returncode)
+        return 't3 pair rc=%d (no token parsed)' % r.returncode
     sp = work / 'secrets.json'
-    fd = os.open(sp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        old = json.loads(sp.read_text())
+    except (OSError, ValueError):
+        old = {}
+    new = {k: v for k, v in old.items() if k.startswith('used_')}
+    for k in ('pairing_code', 'pairing_url'):
+        if k in old:
+            new['used_%d' % len(new)] = old[k]
+    new.update(pairing_code=code.group(1), pairing_url=url.group(1))
+    tmp = work / '.secrets.json.tmp'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as f:
-        json.dump({'pairing_code': code.group(1), 'pairing_url': url.group(1)}, f)
-    listen = sorted({l.split()[3] for l in subprocess.run(['ss', '-ltnpH'], capture_output=True, text=True).stdout.splitlines()
-                     if 'pid=%d,' % p.pid in l or l.split()[3].endswith(':%d' % PORT)})
-    if not (work / 'blocked.json').exists():   # the guard did not load: refuse to run a server that may reach other services
-        stop(work)
-        return out(ok=False, error='the loopback guard did not load into t3 serve (NODE_OPTIONS ignored)')
-    return out(ok=True, api='http://127.0.0.1:%d' % PORT, listen=listen, secrets=str(sp), seconds=round(time.time() - t, 1),
-               all_loopback=all(x.startswith('127.0.0.1:') for x in listen))
+        json.dump(new, f)
+    os.replace(tmp, sp)
+    return None
+
+
+def pair(a):
+    """A fresh one-time pairing code for the next attempt (flows run `fixture_cmd t3 pair` right before typing it)."""
+    work = Path(a.work)
+    if not listening(PORT):
+        return out(ok=False, error='t3 serve is not running')
+    env = dict(os.environ, T3CODE_HOME=str(work / 'home'), HOME=str(work / 'home'), DO_NOT_TRACK='1', T3CODE_OTEL_SDK_DISABLED='true',
+               NODE_OPTIONS='--require=%s' % GUARD, FROSTLINE_FIXTURE_BLOCKED=str(work / 'blocked-pair.json'))
+    err = mint(Path(a.t3), work, env)
+    return out(ok=not err, error=err, secrets_keys=len(json.loads((work / 'secrets.json').read_text())) if not err else None)
 
 
 def down(a):
@@ -162,11 +196,11 @@ def has_session(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['up', 'down', 'status', 'has-session'])
+    ap.add_argument('cmd', choices=['up', 'down', 'status', 'has-session', 'pair'])
     ap.add_argument('--work', default=str(D_WORK))
     ap.add_argument('--t3', default=str(D_T3))
     a = ap.parse_args()
-    return {'up': up, 'down': down, 'status': status, 'has-session': has_session}[a.cmd](a)
+    return {'up': up, 'down': down, 'status': status, 'has-session': has_session, 'pair': pair}[a.cmd](a)
 
 
 if __name__ == '__main__':

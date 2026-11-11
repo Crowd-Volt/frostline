@@ -10,43 +10,57 @@
  },
  "core": {
   "gate": null,
-  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
-  "why": "offline: open an over-the-board game -> the board draws -> a pawn moves e2-e4",
+  "validated": "not validated on Linux: redrafted by lab 4 t46 (L4-0145) from lichess-org/mobile source and its widget tests (test/view/over_the_board/over_the_board_screen_test.dart, test/test_helpers.dart) at the pinned SHA and the Mac first screen; every step cites its evidence in \"note\" (VERIFIED = read in source/tests/frame, INFERRED = derived). No step was fitted to a Linux run",
+  "why": "offline: Play -> Over the board -> the game setup sheet's Play -> 1. e4 by tap-tap (e2 then e4, as the upstream test helper playMove does); the move list shows 'e4'",
   "steps": [
    {
     "tap_any": [
-     "Don’t Allow",
+     "Don\u2019t Allow",
+     "Don't Allow",
      "Allow"
     ],
     "wait": 10,
     "optional": true,
-    "note": "the notifications alert over Home (Mac frame)"
+    "note": "VERIFIED Mac frame: iOS notifications alert over Home. tap_any compares raw labels without folding (run.py ~650), so both apostrophes are listed"
    },
    {
-    "tap_any": [
-     "Play",
-     "Tools",
-     "Over the board"
-    ],
-    "wait": 20
+    "tap_label": "Play",
+    "exact": true,
+    "wait": 20,
+    "note": "VERIFIED play_bottom_sheet.dart:9-24: FloatingPlayButton label/tooltip l10n.play = 'Play' (app_en.arb:2040); Mac frame: FAB at ~(333,730) pt. exact:true because plain tap-label falls back to substrings"
    },
    {
-    "tap_any": [
-     "Over the board"
-    ],
+    "tap_label": "Over the board",
+    "exact": true,
     "wait": 15,
-    "optional": true
+    "note": "VERIFIED play_menu.dart:83-91 ListTile title l10n.mobileOverTheBoard = 'Over the board' (app_en.arb:103); last tile of the Play sheet, no online guard"
    },
    {
-    "tap_any": [
-     "Play",
-     "Start"
+    "expect": "Minutes per side",
+    "contains": true,
+    "wait": 20,
+    "note": "VERIFIED configure_over_the_board_game.dart:113 (auto-opened by over_the_board_screen.dart:113 when there is no ongoing game) + 178 Text.rich 'Minutes per side: 5'. Shown because the default timeIncrement is 300+3, not infinite (over_the_board_preferences.dart:65,71; sheet line 85-87). Unique to this sheet, unlike 'Time control', which is also in the Play sheet"
+   },
+   {
+    "tap_label": "Play",
+    "exact": true,
+    "wait": 10,
+    "note": "VERIFIED configure_over_the_board_game.dart:292-305 FilledButton Text(l10n.play)='Play' starts the game and pops the sheet; the test helper initOverTheBoardGame taps find.text('Play') (over_the_board_screen_test.dart:824-825)"
+   },
+   {
+    "expect_gone": "Minutes per side",
+    "wait": 10,
+    "note": "the sheet closed (expect_gone matches contains, run.py has_label)"
+   },
+   {
+    "expect_any": [
+     "Resume"
     ],
     "wait": 10,
-    "optional": true
+    "note": "VERIFIED over_the_board_screen.dart:289-291: with a clock, the bottom bar shows label 'Resume' while the clock is not active (Semantics label, bottom_bar.dart:530-535); test uses findByTooltip('Resume') line 445"
    },
    {
-    "wait": 3
+    "wait": 2
    },
    {
     "screenshot": "board"
@@ -54,34 +68,58 @@
    {
     "not_blank": [
      0,
-     200,
+     260,
      402,
      402
     ],
-    "wait": 20
+    "wait": 10,
+    "note": "INFERRED board rect from layout arithmetic above"
    },
    {
-    "swipe": [
+    "tap": [
      226,
-     548,
-     226,
-     446,
-     500
+     587
     ],
-    "note": "e2 to e4 on a full-width board starting near y=200 (draft; fix from the Mac frame)"
+    "note": "e2 centre (226.1, 586.6), INFERRED from layout; selects the pawn (cg/board.dart:726-728)"
+   },
+   {
+    "wait": 1
+   },
+   {
+    "tap": [
+     226,
+     486
+    ],
+    "note": "e4 centre (226.1, 486.1), INFERRED from layout; moves on pointer-down (cg/board.dart:709-716)"
    },
    {
     "wait": 2
    },
    {
+    "expect_any": [
+     "e4"
+    ],
+    "wait": 8,
+    "note": "VERIFIED move_list.dart:71-99,177: inline move list renders Text('1.') and Text(san) = 'e4'; moves = SAN list (over_the_board_game_controller.dart:217), passed at over_the_board_screen.dart:242. Empty before the move. exact match"
+   },
+   {
+    "expect_any": [
+     "Pause"
+    ],
+    "wait": 5,
+    "optional": true,
+    "note": "VERIFIED: makeMove -> clock.onMove -> switchSide sets activeClock=black (controller:80, local_game_clock.dart:79-103), so the bar label flips Resume -> Pause (screen:291); test 'Clock logic' lines 293-297"
+   },
+   {
     "changed": "board",
-    "min_pct": 0.5,
+    "min_pct": 10,
     "region": [
-     0,
-     200,
-     402,
-     402
-    ]
+     201,
+     461,
+     50,
+     151
+    ],
+    "note": "pixel fallback: e4..e2 column (x 201-251, y 461-612). Pawn leaves e2, lands on e4, both squares get the last-move highlight (boardHighlights true, board_preferences.dart:212; test lines 160-173). Clocks are outside the region"
    },
    {
     "alive": true

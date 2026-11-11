@@ -74,6 +74,9 @@
 - (BOOL)isCAContextLayer;
 - (BOOL)isKeyboardLayer;
 + (id)tokenWithHostEndpoint:(id)endpoint workspace:(id)workspace identifier:(id)identifier;
+- (void)setDeactivationReasons:(unsigned long long)reasons;
+- (unsigned long long)deactivationReasons;
++ (id)diffFromSettings:(id)from toSettings:(id)to;
 @end
 @protocol CVPinnedDisplayScale
 - (CGFloat)scale;
@@ -83,6 +86,12 @@
 - (oneway void)createSceneWithIdentity:(id)identity parameters:(id)parameters
                     transitionContext:(nullable id)context
                            completion:(void (^)(NSError * _Nullable))completion;
+@end
+/* lab 3 v55 L3-0306: FBSWorkspaceServiceServerInterface sceneID:updateWithSettingsDiff:transitionContext:completion:
+ * (checked in protocolsMatch), the launch activation update. */
+@protocol CVPinnedSceneSettingsUpdater
+- (oneway void)sceneID:(id)identity updateWithSettingsDiff:(id)diff transitionContext:(nullable id)context
+            completion:(nullable void (^)(NSError * _Nullable))completion;
 @end
 /* lab 2 C18: FBSWorkspaceServiceServerInterface (checked in protocolsMatch) and the genuine open-URL scene actions. */
 @protocol CVPinnedSceneActionSender
@@ -161,6 +170,16 @@ enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameC
  * 11.8 s. Still finite: at most one attempt per accepted diff. */
 #define CV_FIRST_FRAME_MAX_ATTEMPTS 24
 #endif
+/* lab 3 v55 L3-0306: launch activation. SpringBoard creates a launching app's scene foreground with the systemAnimation
+ * deactivation reason (UIApplicationSceneDeactivationReason 5) and clears it with a settings diff once the launch
+ * animation has the app's first frame, so the app sees foreground-inactive, then active. This host does the same: the
+ * reason is cleared CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S after the client settings first carry a layer (the app's first
+ * commit), or CV_LAUNCH_ACTIVATE_FALLBACK_S after the client finished creating the scene, whichever comes first.
+ * FROSTLINE_SCENE_LAUNCH_ACTIVE=1 restores the old form (scene active from creation). canon4.25 r4: outside the
+ * ARM_GENUINE_CA_FIRST_FRAME_RETRY block, which builds without that flag (lab DemoApp route) do not define. */
+#define CV_LAUNCH_DEACTIVATION_REASONS (1ull<<5)
+#define CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S 0.05
+#define CV_LAUNCH_ACTIVATE_FALLBACK_S 3.0
 #define CV_FIRST_FRAME_MAX_LAYERS 8
 /* Later diagnostic samples, seconds after the first successful copy. */
 #ifdef ARM_GENUINE_CA_EARLY_CLOCKS
@@ -269,6 +288,18 @@ static BOOL pinnedImage(const char *className, NSString *expected) {
     CC_SHA256_Final(digest,&ctx); NSMutableString *hex=[NSMutableString string];
     for (unsigned i=0;i<sizeof(digest);i++) [hex appendFormat:@"%02x",digest[i]];
     return [hex isEqualToString:expected];
+}
+/* lab 2 C90 (FROSTLINE_SCENE_INTERFACE_ORIENTATION=1..4, set by the runner from the app's Info.plist): SpringBoard
+ * launches an app in an interface orientation it supports. A landscape-only app (no Portrait in
+ * UISupportedInterfaceOrientations) gets a landscape scene: UIKit lays its windows out in the rotated bounds
+ * (874x402) at the scene's origin, DisplayHost's compositor rotates the scene onto the portrait display
+ * (genuine_ca_output.m), the touch injector maps display points into the scene and the ui-tree reports
+ * display points (MEASURED lab 2 t38, Panda Nap; the Mac iPhone 17 frame is portrait with the UI rotated).
+ * 1 Portrait, 2 PortraitUpsideDown, 3 LandscapeLeft, 4 LandscapeRight. Unset or invalid: 1. */
+static long CVLaunchInterfaceOrientation(void) {
+    const char *o=getenv("FROSTLINE_SCENE_INTERFACE_ORIENTATION");
+    long v=(o && o[0]>='1' && o[0]<='4' && !o[1]) ? o[0]-'0' : 1;
+    return v;
 }
 static BOOL methodOrigin(const char *name, SEL selector, BOOL classMethod, uintptr_t offset) {
     Class cls=objc_getClass(name); Dl_info methodInfo={0}, classInfo={0};
@@ -556,6 +587,9 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     double _callTokens; uint64_t _callRefillNS; BOOL _callThrottled;
     NSUInteger _callsOverBudget, _throttleEpisodes, _samplesThrottled;
     BOOL _handshake, _createSent, _closed, _diffObserved;
+    /* lab 3 v55 L3-0306: launch activation */
+    unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated;
+    id _sceneSettings; uint64_t _createNS;
 }
 @end
 @implementation CVFrontBoardHostScene
@@ -688,15 +722,20 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     if (memcmp((const void *)imp,CVOwnedOrientationSetterCode,sizeof(CVOwnedOrientationSetterCode)))
         return fail(EPROTO,@"Live orientation setter code bytes differ from the pinned FBS image.");
     id<CVPinnedOwnedPortraitSettings> typed=settings;
-    [typed setInterfaceOrientation:1];
+    long launchOrientation=CVLaunchInterfaceOrientation();
+    [typed setInterfaceOrientation:launchOrientation];
     if (!ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,&getter) ||
         !ownedFBSDispatch(settings,@selector(frame),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21208,&framed) ||
         !ownedFBSDispatch(settings,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21990,&bounded))
         return fail(EPROTO,@"Orientation/frame/bounds getters do not resolve into the FBS image.");
     long long orientation=[typed interfaceOrientation]; CGRect frame=[typed frame], bounds=[typed bounds];
     CGSize pixels=[_display pixelSize]; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);
-    if (orientation!=1 || !CGRectEqualToRect(frame,want) || !CGRectEqualToRect(bounds,want))
-        return fail(ENOTSUP,@"Readback after the owned orientation set is not orientation 1 with full-display frame and bounds.");
+    CGRect wantRotated=CGRectMake(0,0,pixels.height,pixels.width);   /* C90: landscape bounds may read back rotated */
+    if (orientation!=launchOrientation || !CGRectEqualToRect(frame,want) ||
+        !(CGRectEqualToRect(bounds,want) || (launchOrientation>=3 && CGRectEqualToRect(bounds,wantRotated))))
+        return fail(ENOTSUP,@"Readback after the owned orientation set is not the launch orientation with full-display frame and bounds.");
+    fprintf(stderr,"frostline-scene-orientation set %ld readback %lld frame %gx%g bounds %gx%g\n",launchOrientation,orientation,
+        frame.size.width,frame.size.height,bounds.size.width,bounds.size.height);
     _orientationProof=@{@"selector":@"setInterfaceOrientation:",@"types":@"v24@0:8q16",
         @"resolved_class":NSStringFromClass(object_getClass(settings)),
         @"setter_image_offset":[NSString stringWithFormat:@"0x%lx",(unsigned long)setter],@"setter_code32_matched":@YES,
@@ -755,6 +794,19 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
             [settings setDisplayConfiguration:_display];
             [settings setFrame:CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H)];
             [settings setForeground:YES]; [settings setOccluded:NO];
+            /* lab 3 v55 L3-0306: launch foreground-inactive (see CV_LAUNCH_DEACTIVATION_REASONS). */
+            {   const char *la=getenv("FROSTLINE_SCENE_LAUNCH_ACTIVE");
+                if (la && !strcmp(la,"1")) fprintf(stderr,"frostline-scene-launch active-at-create (FROSTLINE_SCENE_LAUNCH_ACTIVE=1)\n");
+                else if (!signature(settings,@selector(setDeactivationReasons:),"v24@0:8Q16") ||
+                         !signature(settings,@selector(deactivationReasons),"Q16@0:8") ||
+                         !signature(NSClassFromString(@"FBSSceneSettingsDiff"),@selector(diffFromSettings:toSettings:),"@32@0:8@16@24"))
+                    fprintf(stderr,"frostline-scene-launch abi-differs: active-at-create\n");
+                else {
+                    [settings setDeactivationReasons:CV_LAUNCH_DEACTIVATION_REASONS];
+                    _launchDeactivation=[settings deactivationReasons];
+                    fprintf(stderr,"frostline-scene-launch inactive-at-create reasons=0x%llx\n",_launchDeactivation);
+                }
+            }
             /* canon4.2 fallback (FROSTLINE_SCENE_SAFE_AREA="top,bottom", runner --scene-safe-area): on a device
              * SpringBoard grants the scene its safe area; here this host is the scene host. Portrait insets only. */
             {   const char *sa=getenv("FROSTLINE_SCENE_SAFE_AREA");
@@ -771,6 +823,18 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
                     typedef struct { double top,left,bottom,right; } CVSceneInsets;
                     ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,set,(CVSceneInsets){top,0,bottom,0});
                     fprintf(stderr,"frostline-scene-safe-area set top=%g bottom=%g\n",top,bottom);
+                    /* C90: a landscape launch also needs the landscape insets SpringBoard grants: the sensor housing's
+                     * inset on both long sides and the home indicator's 21 pt (every Face ID iPhone in landscape). */
+                    if (CVLaunchInterfaceOrientation()>=3) {
+                        SEL sides[2]={@selector(setSafeAreaInsetsLandscapeLeft:),@selector(setSafeAreaInsetsLandscapeRight:)};
+                        for (int k=0;k<2;k++) {
+                            if (!signature(settings,sides[k],"v48@0:8{UIEdgeInsets=dddd}16")) {
+                                fprintf(stderr,"frostline-scene-safe-area landscape abi-differs %s\n",sel_getName(sides[k]));continue;
+                            }
+                            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(settings,sides[k],(CVSceneInsets){0,top,bottom>0?21:0,top});
+                        }
+                        fprintf(stderr,"frostline-scene-safe-area landscape left=right=%g bottom=%g\n",top,bottom>0?21.0:0.0);
+                    }
                 }
             }
             /* lab 3 v47 L3-0270 (FROSTLINE_SCENE_STATUS_BAR_HEIGHT=<pt>, runner --scene-safe-area): SpringBoard also grants every app
@@ -877,8 +941,10 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
             if (!_orientationProof ||
                 !ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL) ||
                 !ownedFBSDispatch(settings,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21990,NULL) ||
-                [frozen interfaceOrientation]!=1 || !CGRectEqualToRect([frozen bounds],want)) {
-                if(error)*error=fail(ENOTSUP,@"Immutable owned portrait settings must read back orientation 1 and full-display bounds.");return NO;
+                [frozen interfaceOrientation]!=CVLaunchInterfaceOrientation() ||
+                !(CGRectEqualToRect([frozen bounds],want) ||
+                  (CVLaunchInterfaceOrientation()>=3 && CGRectEqualToRect([frozen bounds],CGRectMake(0,0,want.size.height,want.size.width))))) {
+                if(error)*error=fail(ENOTSUP,@"Immutable owned settings must read back the launch orientation and full-display bounds.");return NO;
             }
         }
 #endif
@@ -886,10 +952,11 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
          * by an immutable parameters instance. No state is inferred in the app. */
         _identity=[identity copy]; _parameters=[parameters copy];
         _clientSettings=[[parameters clientSettings] copy]; _phase=@"initial-scene-bound";
+        _sceneSettings=settings;
         [self record:@{@"event":@"host-record-bound",@"scene_delivered":@NO}];
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
         if (_ownedPortrait) [self record:@{@"event":@"owned-portrait-orientation-bound",@"proof":_orientationProof,
-            @"immutable_readback_orientation":@1,@"springboard_parity":@NO,@"attachment_supported":@NO}];
+            @"immutable_readback_orientation":@(CVLaunchInterfaceOrientation()),@"springboard_parity":@NO,@"attachment_supported":@NO}];
 #endif
         return YES;
     }
@@ -1011,7 +1078,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     @synchronized(self) {
         NSError *error=nil;
         if (![self resources:&error]) { [self invalidate];return; }
-        _createSent=YES; _phase=@"create-sent";
+        _createSent=YES; _phase=@"create-sent"; _createNS=hostNowNS();
         [self record:@{@"event":@"host-create-callout-begin",@"scene_delivered":@NO}];
     }
     __weak CVFrontBoardHostScene *weakSelf=self;
@@ -1021,12 +1088,65 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
             if (owner->_closed) return;
             NSError *resourceError=nil; BOOL live=[owner resources:&resourceError];
             owner->_phase=(clientError || !live)?@"create-failed":@"client-create-completed";
+            if (!clientError && live) [owner armLaunchActivation:CV_LAUNCH_ACTIVATE_FALLBACK_S why:@"fallback-after-create"];
             [owner record:@{@"event":@"client-create-completion",@"client_error":clientError.localizedDescription ?: [NSNull null],
                 @"resource_live":@(live),@"resource_error":resourceError.localizedDescription ?: [NSNull null]}];
         }
     }];
     [self record:@{@"event":@"host-create-callout-returned",@"scene_delivered":@NO,
         @"scope_note":@"One-way secure-coder send returned; actual app creation requires client evidence."}];
+}
+/* lab 3 v55 L3-0306: launch activation (CV_LAUNCH_DEACTIVATION_REASONS). Under the monitor: schedule the clear on the
+ * host's BS queue. The earlier schedule wins; a later one only runs if none has fired (launchActivate is idempotent). */
+- (void)armLaunchActivation:(double)seconds why:(NSString *)why {
+    if (!_launchDeactivation || _launchActivated || _closed || !_queue ||
+        !signature(_queue,@selector(performAfter:withBlock:),"v32@0:8d16@?24")) return;
+    if (seconds<CV_LAUNCH_ACTIVATE_FALLBACK_S) _launchActivationArmed=YES;
+    __weak CVFrontBoardHostScene *weakSelf=self;
+    [_queue performAfter:seconds withBlock:^{ [weakSelf launchActivate:why]; }];
+}
+/* After an accepted client settings diff: the first one whose client settings carry a layer is the app's first commit. */
+- (void)launchActivationAfterDiff {
+    @synchronized(self) {
+        if (!_launchDeactivation || _launchActivated || _launchActivationArmed || _closed || !_clientSettings) return;
+        NSError *e=nil; NSArray *layers=CVClientSettingsReadLayers(_clientSettings,&e);
+        if (e || ![layers isKindOfClass:[NSArray class]] || !layers.count) return;
+        [self armLaunchActivation:CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S why:@"after-first-commit"];
+    }
+}
+- (void)launchActivate:(NSString *)why {
+    id connection=nil,identity=nil,settings=nil; uint64_t createNS=0;
+    @synchronized(self) {
+        if (_closed || _launchActivated || !_launchDeactivation || !_createSent || !_connection || !_identity || !_sceneSettings) return;
+        _launchActivated=YES; connection=_connection; identity=_identity; settings=_sceneSettings; createNS=_createNS;
+    }
+    Class diffs=NSClassFromString(@"FBSSceneSettingsDiff"); id updated=nil, diff=nil; NSString *refused=nil;
+    @try {
+        id mutable=[settings mutableCopy];
+        if (!signature(mutable,@selector(setDeactivationReasons:),"v24@0:8Q16")) refused=@"settings ABI differs";
+        else {
+            [mutable setDeactivationReasons:[settings deactivationReasons] & ~_launchDeactivation];
+            updated=[mutable copy]; diff=[diffs diffFromSettings:settings toSettings:updated];
+            if (!diff) refused=@"no diff";
+        }
+    } @catch(NSException *exception) { refused=exception.name ?: @"NSException"; }
+    id remote=(!refused && signature(connection,@selector(remoteTarget),"@16@0:8")) ? [connection remoteTarget] : nil;
+    if (!refused && (!remote || ![remote respondsToSelector:@selector(sceneID:updateWithSettingsDiff:transitionContext:completion:)])) refused=@"no remote updater";
+    double ms=createNS ? (double)(hostNowNS()-createNS)/1e6 : -1;
+    if (refused) {
+        fprintf(stderr,"frostline-scene-launch activate-refused why=%s error=%s\n",why.UTF8String,refused.UTF8String);
+        [self record:@{@"event":@"launch-activation-refused",@"why":why,@"error":refused}];return;
+    }
+    @synchronized(self) { _sceneSettings=updated; }
+    __weak CVFrontBoardHostScene *weakSelf=self;
+    [(id<CVPinnedSceneSettingsUpdater>)remote sceneID:identity updateWithSettingsDiff:diff transitionContext:nil completion:^(NSError *error) {
+        fprintf(stderr,"frostline-scene-launch activate-completion error=%s\n",error ? error.localizedDescription.UTF8String : "none");
+        CVFrontBoardHostScene *owner=weakSelf;
+        if (owner) [owner record:@{@"event":@"launch-activation-completion",@"error":error.localizedDescription ?: [NSNull null]}];
+    }];
+    fprintf(stderr,"frostline-scene-launch activate-sent why=%s ms_after_create=%.1f reasons=0x%llx->0x%llx\n",why.UTF8String,ms,
+        [settings deactivationReasons],[updated deactivationReasons]);
+    [self record:@{@"event":@"launch-activation-sent",@"why":why,@"ms_after_create":@(ms)}];
 }
 /* lab 2 C18: FrontBoard's open of a URL whose handler is the already-running application: SpringBoard sends the scene a
  * UIOpenURLAction (UIKit then calls scene:openURLContexts: / application:openURL:options:). Same workspace connection and
@@ -1900,7 +2020,9 @@ static uint32_t cvKeyboardContext(void) {
     switch ([schema[@"index"] intValue]) {
     case CVInHandshake: [self handshakeWithRemnants:argumentAt(arguments,0) callError:callError];break;
     case CVInSettingsDiff:
-        refusal=[self settingsDiffForIdentity:argumentAt(arguments,0) diff:argumentAt(arguments,1) callError:callError];break;
+        refusal=[self settingsDiffForIdentity:argumentAt(arguments,0) diff:argumentAt(arguments,1) callError:callError];
+        if (!callError) [self launchActivationAfterDiff];   /* lab 3 v55 L3-0306 */
+        break;
     case CVInReceiveActions:
 #ifdef ARM_FB_TOLERANT_ACTIONS
         /* lab 3 0191: FrontBoard keeps the scene for client actions it does not handle (UIKit sends
@@ -2054,7 +2176,7 @@ static uint32_t cvKeyboardContext(void) {
         if (_ownedAuthority) cv_owned_scene_retire(_ownedAuthority);
         _ownedConsumer=nil;
 #endif
-        _incoming=nil;_firstFrameConsumer=nil;_clientSettings=nil;_parameters=nil;_identity=nil;_display=nil;_caDisplay=nil;_uisDisplay=nil;_queue=nil;_lease=nil;_check=nil;
+        _incoming=nil;_firstFrameConsumer=nil;_clientSettings=nil;_sceneSettings=nil;_parameters=nil;_identity=nil;_display=nil;_caDisplay=nil;_uisDisplay=nil;_queue=nil;_lease=nil;_check=nil;
     }
 }
 @end

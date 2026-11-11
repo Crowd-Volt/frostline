@@ -1,0 +1,165 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Sync with Your Mac",
+   "Later",
+   "No Clips Yet"
+  ],
+  "min_interactive": 1,
+  "note": "pending Mac first screen; from source ClipbaraiOS/App/ClipbaraiOSApp.swift:56-65 (OnboardingView as a fullScreenCover until onboardingDone) and ClipbaraiOS/Views/OnboardingView.swift:35 'Sync with Your Mac', :59 'Later', :118 'Continue'; behind it ClipsScreen.swift:386 'No Clips Yet' (empty store, Debug without -ClipbaraDemoData)"
+ },
+ "core": {
+  "gate": null,
+  "why": "offline SwiftData app: skip the setup guide -> put text on the pasteboard from inside the app (type it in Clipbara's own search field, Select All, Copy: there is no pasteboard-seeding step) -> the toolbar PasteButton 'Save Clipboard' saves it as a clip -> long-press the clip -> Pin -> New Pinboard 'Lab Board' -> open that pinboard and the clip is in it (SwiftData Pinboard/PinboardEntry)",
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from mobrava/Clipbara@a1fc18f01e51 source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "steps": [
+   {
+    "tap_any": [
+     "Not Now",
+     "Cancel"
+    ],
+    "wait": 6,
+    "optional": true,
+    "note": "VERIFIED ClipbaraiOSUITests/ClipbaraiOSUITests.swift:548-558 dismissSystemAlerts: the Simulator sometimes shows an Apple Account sign-in alert at launch (Not Now / Cancel)"
+   },
+   {
+    "tap_any": [
+     "Later"
+    ],
+    "wait": 20,
+    "optional": true,
+    "note": "VERIFIED first-run setup guide: OnboardingView.swift:58-60 toolbar Button('Later') { finish() }; UI test skipOnboarding taps buttons['Later'] (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:540-546)"
+   },
+   {
+    "tap_any": [
+     "Not Now"
+    ],
+    "wait": 8,
+    "optional": true,
+    "note": "VERIFIED ClipbaraiOSApp.swift:56-62 onDismiss -> PaywallPresenter.showAfterOnboardingIfNeeded (PaywallSheet.swift:26-33, only when the trial state is trialNotStarted, which needs StoreKit); sheet toolbar Button('Not Now') PaywallSheet.swift:69; UI test ClipbaraiOSUITests/ClipbaraiOSUITests.swift:302-305. Saving and pinning are not paywall-gated (only copying a clip: ClipGridCell.swift:83-88 requireAccess)"
+   },
+   {
+    "type": "wave5labclip",
+    "focus": "Search",
+    "note": "VERIFIED ClipbaraiOS/Views/ClipsScreen.swift:57-63 .searchable prompt Text('Search'), placed in the bottom bar (ClipbaraiOS/Views/ClipsScreen.swift:285 DefaultToolbarItem(kind: .search, placement: .bottomBar)); UI test taps app.searchFields.firstMatch then typeText (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:66-73). One token (letters+digits, HID-typeable) so a word selection also covers all of it. INFERRED the field's AX label is its prompt 'Search'"
+   },
+   {
+    "swipe_label": "Search",
+    "by": [
+     0,
+     0
+    ],
+    "from": [
+     0.5,
+     0.5
+    ],
+    "ms": 1000,
+    "note": "INFERRED a long press (zero-distance swipe, 1 s) on the focused text field brings up iOS's edit menu on release (no 'until': the menu's first items are Select/Select All, and the app's own disabled 'Select' button would satisfy it). No upstream test copies from a text field: this is the in-app pasteboard source (the only other ways in are the share extension from another app, the keyboard extension, or iCloud sync, none usable here)"
+   },
+   {
+    "tap_any": [
+     "Select All",
+     "Select"
+    ],
+    "wait": 5,
+    "note": "INFERRED iOS edit menu items (system strings, not in the app): Select All, or Select (selects the one-token word). The app's own toolbar 'Select' (ClipbaraiOS/Views/ClipsScreen.swift:277-279) is disabled while the list is empty, so a stray match is harmless"
+   },
+   {
+    "tap_any": [
+     "Copy"
+    ],
+    "wait": 5,
+    "note": "INFERRED iOS edit menu Copy on the selection: UIPasteboard.general now holds 'wave5labclip' (the in-app replacement for the plan's pasteboard seeding)"
+   },
+   {
+    "tap_any": [
+     "Close",
+     "close",
+     "Cancel"
+    ],
+    "wait": 5,
+    "note": "VERIFIED UI test ends search with app.buttons['close'].firstMatch.tap() then expects selectButton (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:75-76); INFERRED its label is 'Close' (identifier 'close'); ending search clears searchText so the new clip is not filtered (ClipbaraiOS/Views/ClipsScreen.swift:131-140)"
+   },
+   {
+    "tap_any": [
+     "Save Clipboard",
+     "Paste"
+    ],
+    "wait": 10,
+    "note": "VERIFIED ClipbaraiOS/Views/ClipsScreen.swift:287-307 PasteButton(payloadType: PastedClip.self) with .accessibilityLabel(Text('Save Clipboard')), identifier pasteButton; saves without the Allow Paste prompt (ClipbaraiOS/Services/PastedClip.swift:5-6); UI test testPasteButtonSavesClipboard taps it and expects a card containing the text (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:385-401). 'Paste' = INFERRED UIPasteControl default label if the override does not reach the system control. Toast 'Saved to Clipboard' (ClipbaraiOS/Views/ClipsScreen.swift:182-184, 1.4 s: ClipsUIState.swift:106-107)"
+   },
+   {
+    "swipe_label": "wave5labclip",
+    "contains": true,
+    "wait": 15,
+    "by": [
+     0,
+     0
+    ],
+    "from": [
+     0.5,
+     0.5
+    ],
+    "ms": 1200,
+    "until": "Rename",
+    "tries": 2,
+    "until_wait": 3,
+    "note": "VERIFIED the saved clip's card: ClipGridCell.swift:40-44 accessibilityLabel '<headerTitle>, <displayText>' (contains the text), identifier clipCard; long press opens the context menu (ClipGridCell.swift:32-38; UI test press(forDuration: 1.0) then expects 'Rename', ClipbaraiOSUITests/ClipbaraiOSUITests.swift:47-48). until 'Rename' = the menu is open (ClipGridCell.swift:127-131)"
+   },
+   {
+    "tap_label": "Pin",
+    "exact": true,
+    "wait": 5,
+    "note": "VERIFIED ClipGridCell.swift:136-160 context menu Menu label Label('Pin', systemImage: 'pin'); UI test app.buttons['Pin'].tap() (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:50, :236)"
+   },
+   {
+    "tap_label": "New Pinboard",
+    "contains": true,
+    "wait": 5,
+    "note": "VERIFIED ClipGridCell.swift:153-157 Label('New Pinboard\u2026') -> ui.beginNewPinboard(for: [item]); UI test app.buttons['New Pinboard\u2026'] (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:237). contains: the label ends in U+2026"
+   },
+   {
+    "type": "Lab Board",
+    "focus": "Name",
+    "note": "VERIFIED ClipbaraiOS/Views/ClipsScreen.swift:96-100 .alert('New Pinboard') TextField('Name', text: $ui.newPinboardName); UI test types into app.textFields.firstMatch (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:238-240)"
+   },
+   {
+    "tap_label": "Create",
+    "exact": true,
+    "wait": 5,
+    "note": "VERIFIED ClipbaraiOS/Views/ClipsScreen.swift:99 Button('Create') -> createPinboardFromAlert (ClipbaraiOS/Views/ClipsScreen.swift:187-197): ClipLibrary.createPinboard + add(items) and context.save() (ClipbaraKit/ClipLibrary.swift:259-273); toast 'Added to Lab Board' (ClipbaraiOS/Views/ClipsScreen.swift:191); UI test ClipbaraiOSUITests/ClipbaraiOSUITests.swift:241"
+   },
+   {
+    "tap_label": "Choose Pinboard",
+    "contains": true,
+    "until": "Pinboards",
+    "until_wait": 5,
+    "note": "VERIFIED toolbar collection button .accessibilityLabel('Choose Pinboard, current: <name>') (ClipbaraiOS/Views/ClipsScreen.swift:215-234), opens PinboardsSheet titled 'Pinboards' (PinboardsSheet.swift:84); UI test taps collectionButton and waits for navigationBars['Pinboards'] (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:55-56)"
+   },
+   {
+    "tap_label": "Lab Board",
+    "exact": true,
+    "wait": 10,
+    "until": "current: Lab Board",
+    "until_wait": 5,
+    "note": "VERIFIED PinboardsSheet.swift:37-70 one row per pinboard, Text(pinboard.name) (:155) with its entry count, onTapGesture select(.pinboard) -> dismiss (:173-176); UI test taps pinboardRow-<name> (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:58). Then the toolbar label becomes 'Choose Pinboard, current: Lab Board' (ClipbaraiOS/Views/ClipsScreen.swift:146-148, :233)"
+   },
+   {
+    "expect": "wave5labclip",
+    "contains": true,
+    "wait": 10,
+    "note": "VERIFIED a pinboard collection lists only its entries' clips (ClipbaraiOS/Views/ClipsScreen.swift:122-129 collectionItems from pinboard.entries); UI test expects a clipCard after opening a pinboard (ClipbaraiOSUITests/ClipbaraiOSUITests.swift:59). The persisted SwiftData result (no relaunch step exists in run.py)"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

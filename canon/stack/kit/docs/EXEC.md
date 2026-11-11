@@ -39,6 +39,28 @@ frostline test --headless TARGET [--target NAME] [--only Class[/method]]... [--j
 
 `--json`, `-v` and `-q` after `exec` belong to exec and the tool: the CLI's global-flag stripping does not touch them.
 
+## Exec-host devices (canon4.25)
+
+For tools that need a device kept up for hours (the build stream's storyboard and asset compilers), start one with
+`frostline up --exec-host`:
+
+```
+frostline [--device tools1] up --exec-host [--idle 30m] [APP]     # Settings unless APP is named
+frostline [--device tools1] exec -- /work/bin/tool ...            # as many calls as you like
+frostline [--device tools1] status --json                         # exec_host: {idle_s, busy, idle_left_s}
+frostline [--device tools1] down                                  # or let it end by itself
+```
+
+- **No session bound.** The device has a 24 h cap instead of the 10/23/60-minute bound (`--minutes` is ignored), so it no
+  longer ends with "app bound reached" between builds.
+- **Idle timeout.** It ends by itself after `--idle` (default 30 min; `90s`, `45m`, `2h`; 1 min to 24 h) with no exec call.
+  Every exec restarts the clock when its tool starts and when it ends, and while any tool runs (an exec slot is held) the
+  device never idles out. The supervisor ends it the way `down` does, and the session's `reason` says
+  `exec-host idle for N s`.
+- **Warm.** It is an ordinary device: the same darlingserver, bootstrap port donor and runtime view serve every call, so
+  calls pay only the tool's own start.
+- **App data.** An exec host's app is Settings; its data persists like any app's (`up --clear-state` erases it).
+
 ## How it works
 
 1. The session (`frostline-agent/session.json`, or the `--device` one) names the device prefix and the launch record. exec

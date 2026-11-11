@@ -60,6 +60,9 @@ static int bootstrap_key(struct bootstrap_cursor *c,char key[16]) {
  }
  return -1;
 }
+/* lab 2 C95: names whose 804 lookups may carry an instance UUID (an extension job's services: its host connects with
+ * xpc_connection_set_instance / the launch's instance; one process serves the name, so the instance needs no fan-out). */
+static int (*bootstrap_instance_name_ok)(const char *name);
 static int bootstrap_decode_request(const void *bytes,size_t n,uint32_t routine,struct bootstrap_lookup *out) {
  struct bootstrap_cursor c={bytes,n,0};uint32_t magic,version,tag,length,count,seen=0;
  memset(out,0,sizeof(*out));
@@ -100,7 +103,8 @@ static int bootstrap_decode_request(const void *bytes,size_t n,uint32_t routine,
  /* lab 4 L4-0002: WebKit's helper connections carry xpc_connection_set_oneshot_instance's UUID (an 804 lookup with
   * "instance", 6 keys). Accepted only for the private org.frostline.webkit.* names (one helper per name, so the
   * instance needs no fan-out); every other name keeps the exact 5-key shape. */
- if(routine==804&&seen==95U&&c.offset==n)return !strncmp(out->name,"org.frostline.webkit.",21)?0:-1;
+ if(routine==804&&seen==95U&&c.offset==n)return !strncmp(out->name,"org.frostline.webkit.",21)||
+                                               (bootstrap_instance_name_ok&&bootstrap_instance_name_ok(out->name))?0:-1;
  return seen==(routine==207?63U:(routine==805||routine==206?29U:93U))&&c.offset==n?0:-1;
 }
 static inline int bootstrap_decode_lookup(const void *bytes,size_t n,struct bootstrap_lookup *out) {

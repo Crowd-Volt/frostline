@@ -1,0 +1,119 @@
+{
+  "launch": {
+    "timeout_s": 180,
+    "expect_s": 50
+  },
+  "fixtures": [
+    {
+      "exec": "fixtures/labfiles/backend.py",
+      "name": "labfiles"
+    }
+  ],
+  "alerts": "interactive",
+  "usable": {
+    "wait_s": 40,
+    "any_label": [
+      "What\u2019s New",
+      "Games"
+    ],
+    "min_interactive": 1,
+    "note": "pending Mac first screen; from source Delta/Base.lproj/Main.storyboard:174,41; Game Selection/GamesViewController.swift:291-298 presents What\u2019s New on fresh launch.",
+    "before": [
+      {
+        "tap_label": "Close",
+        "optional": true,
+        "wait": 10,
+        "note": "VERIFIED Delta/Game Selection/GamesViewController.swift:291-298 presents first-run What\u2019s New; Delta/Base.lproj/Main.storyboard:188-192 buttonType close -> dismissWhatsNew. INFERRED UIKit standard close AX label Close."
+      }
+    ]
+  },
+  "core": {
+    "gate": null,
+    "why": "Import the CC0 lab NES ROM through Files, run changing frames, press A, open the controller menu and create a General save state. Files seed required; no labfiles server-side assertion exists for a local save state.",
+    "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from rileytestut/Delta@8d768919b1fb source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+    "steps": [
+      {
+        "tap_label": "Add",
+        "note": "VERIFIED Delta/Base.lproj/Main.storyboard:46-49 system Add invokes importFiles; Delta/Game Selection/GamesViewController.swift:627-629 presents importer."
+      },
+      {
+        "tap_label": "Files",
+        "optional": true,
+        "wait": 3,
+        "note": "VERIFIED Delta/Importing/ImportController.swift:82-84,94-96: Files action is bypassed when it is the only import option; optional branch, not a permission prompt."
+      },
+      {
+        "tap_label": "Browse",
+        "optional": true,
+        "wait": 5,
+        "note": "INFERRED system Browse label and initial browser state; VERIFIED Delta/Importing/ImportController.swift:168-182 presents UIDocumentBrowserViewController. Optional because browser may already show Browse."
+      },
+      {
+        "tap_label": "On My iPhone",
+        "wait": 10,
+        "note": "INFERRED system Files location label; VERIFIED Delta/Importing/ImportController.swift:168-182 document browser. Requires contracted On My iPhone seed, no URL downloader."
+      },
+      {
+        "tap_label": "wave5",
+        "contains": true,
+        "wait": 15,
+        "note": "INFERRED fixture-provided row/extension visibility; VERIFIED Delta/Importing/ImportController.swift:168-173 allows file picking; GamesViewController.swift:639-640 imports selected game URLs. Contains matches wave5.nes or extension-hidden wave5."
+      },
+      {
+        "tap_label": "wave5",
+        "contains": true,
+        "wait": 30,
+        "note": "VERIFIED Delta/Database/DatabaseManager.swift:416 derives game name from basename without extension; Delta/Game Selection/GameCollectionViewController.swift:586-599 launches selected game. INFERRED novel homebrew has no metadata match."
+      },
+      {
+        "screenshot": "nes-running",
+        "note": "INFERRED upper gameplay region on 390x844; VERIFIED Delta/Emulation/GameViewController.swift:593-595 clears gameViews before play; fixture contract supplies colour-cycling ROM. Baseline excludes controller skin."
+      },
+      {
+        "wait": 3,
+        "note": "INFERRED allow multiple colour-cycle frames from the labfiles CC0 ROM; source launch path GameCollectionViewController.swift:586-599."
+      },
+      {
+        "changed": "nes-running",
+        "min_pct": 1.0,
+        "region": [
+          20,
+          120,
+          350,
+          280
+        ],
+        "note": "INFERRED gameplay crop and threshold; VERIFIED launch via Delta/Game Selection/GameCollectionViewController.swift:586-599; fixture contract wave5.nes cycles colour. Region avoids static controller skin."
+      },
+      {
+        "tap": [
+          329,
+          647
+        ],
+        "note": "INFERRED A-button screen projection on 390x844 edge-to-edge portrait. VERIFIED Cores/NESDeltaCore@c88ef1e7c68a/NESDeltaCore/Controller Skin/info.json:230-239 defines a at x242,y84,w56,h56 in a 320x274 bottom skin (:306-308). No AX label exists in pinned DeltaCore controller view."
+      },
+      {
+        "tap": [
+          352,
+          575
+        ],
+        "note": "INFERRED menu-button screen projection on 390x844; VERIFIED Cores/NESDeltaCore@c88ef1e7c68a/NESDeltaCore/Controller Skin/info.json:289-308 defines menu x280,y44,w18,h18; Delta/Emulation/GameViewController.swift:382-387,434 handles controller menu input."
+      },
+      {
+        "tap_label": "Save State",
+        "wait": 10,
+        "note": "VERIFIED Delta/Pause Menu/PauseViewController.swift:254-256 opens saving mode."
+      },
+      {
+        "tap_label": "Add",
+        "wait": 10,
+        "note": "VERIFIED Delta/Base.lproj/PauseMenu.storyboard:171-175 system Add -> addSaveState; Delta/Pause Menu/Save States/SaveStatesViewController.swift:807-831 inserts .general and saves its context."
+      },
+      {
+        "expect": "General",
+        "contains": true,
+        "wait": 15,
+        "note": "VERIFIED Delta/Pause Menu/Save States/SaveStatesViewController.swift:45,759-782 names the populated general save-state section General; INFERRED render timing. Checks local save section because labfiles provides no save-state inspection command."
+      }
+    ]
+  }
+}

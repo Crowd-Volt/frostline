@@ -538,6 +538,24 @@ int linux_display_start_diagnosticd_stub(void) {
  fprintf(stderr,"linux-display diagnosticd-stub reserved port=%u qlimit_kr=%#x thread=%d\n",e->recv_port,kq,rc);
  return rc;
 }
+/* lab 2 C95: extension jobs (launcher.c linux_display_job_spawn_extension) */
+/* canon4.25 r3: the RunningBoard stub (runningboard_stub.m) defines this when it is linked; the variant norbstub links
+ * DisplayHost without it, and Mach-O ld refuses an undefined weak reference (MEASURED: kit record "display-link failed",
+ * _cv_runningboard_extension_attrs). This weak default answers "not an extension the stub launched". */
+__attribute__((weak)) xpc_object_t cv_runningboard_extension_attrs(long pid) { (void)pid; return NULL; }
+extern int linux_display_job_is_extension(long pid) __attribute__((weak));
+static int bootstrap_extension_name(const char *name) {
+ struct bootstrap_reserved_entry *e=bootstrap_reserved_find(name);
+ long o=e?(e->owner<0?-e->owner:e->owner):0;
+ return o>0&&linux_display_job_is_extension&&linux_display_job_is_extension(o);
+}
+/* lab 2 C95: a restarted extension job takes over every name its previous process held (also those it reserved at check-in) */
+int linux_display_job_transfer(long old_owner,long new_owner) {
+ int n=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire),moved=0;
+ for(int i=0;i<n;i++) if(old_owner>0&&new_owner>0&&(bootstrap_reserved[i].owner==old_owner||bootstrap_reserved[i].owner==-old_owner)){ bootstrap_reserved[i].owner=new_owner; moved++; }
+ if(moved)fprintf(stderr,"linux-display job-transfer old=%ld new=%ld names=%d\n",old_owner,new_owner,moved);
+ return moved;
+}
 /* lab 2 C67: one more send right to a reserved service name (a view service's domain, before or after its job checks in:
  * DisplayHost keeps the send right of every reserved name). The RunningBoard stub hands it to a view service's host as the
  * launch's managed endpoint. 0 = a right in *port the caller owns. */
@@ -1051,8 +1069,15 @@ static int bootstrap_answer_job_attrs(unsigned char *bytes,size_t length) {
  static char bid[256];
  if(!bid[0]){ const char *b=getenv("LINUX_DISPLAY_APP_BUNDLE_ID"); if(!b)b=getenv("LINUX_DISPLAY_UIS_CHILD_XPC_SERVICE_NAME");
   if(b&&strlen(b)<sizeof(bid))snprintf(bid,sizeof(bid),"%s",b); }
- xpc_object_t attrs=xpc_dictionary_create(NULL,NULL,0);
  int app=child>0&&pid==child&&bid[0];
+ /* lab 2 C95: an extension job's attributes (the RunningBoard stub's record of what it launched): launchd's answer to
+  * launch_copy_extension_properties_for_pid (this routine, pid = the extension). ExtensionFoundation's
+  * +[EXXPCUtil assertIsExtensionProcess] aborts the extension's first NSExtensionContext connection unless "extension" is
+  * true ("NSExtensionContext cannot accept connections in non-extension processes", MEASURED t40 e8). Routine 711
+  * (xpc_copy_bootstrap) keeps its 45: a reply without its "creator" audit token traps libxpc (MEASURED t40 e9). */
+ extern xpc_object_t cv_runningboard_extension_attrs(long) __attribute__((weak));
+ xpc_object_t attrs=(!app&&pid>0&&cv_runningboard_extension_attrs)?cv_runningboard_extension_attrs((long)pid):NULL;
+ if(!attrs)attrs=xpc_dictionary_create(NULL,NULL,0);
  if(app)xpc_dictionary_set_string(attrs,"bundle-id",bid);
  xpc_object_t reply=xpc_pipe_create_reply_from_port(h->msgh_remote_port);
  if(!reply){ xpc_release(attrs); return 0; }
@@ -1508,6 +1533,13 @@ static void *registry_main(void *unused) {
    fprintf(stderr,"linux-display webkit-dynamic-reserve name=%s routine=%llu pid=%u rc=%d\n",request.name,
     (unsigned long long)routine,sender.val[5],rr);
   }
+  /* lab 2 C95: a lookup of a running extension job's sub-service before the job checked it in (launchd: registered from the job) */
+  if(decoded&&(routine==804||routine==207)&&!bootstrap_reserved_find(request.name)) {
+   extern long linux_display_job_extension_for_name(const char *) __attribute__((weak));
+   long xo=linux_display_job_extension_for_name?linux_display_job_extension_for_name(request.name):0;
+   if(xo>0&&!bootstrap_reserve_name(request.name)){ struct bootstrap_reserved_entry *xe=bootstrap_reserved_find(request.name); if(xe)xe->owner=xo;
+    fprintf(stderr,"linux-display extension-lookup-reserve name=%s owner=%ld sender=%u\n",request.name,xo,sender.val[5]); }
+  }
   mach_port_t service=decoded?(mach_port_t)bootstrap_lookup_port(&request):MACH_PORT_NULL;
   extern void xpc_dictionary_set_mach_recv(xpc_object_t, const char *, mach_port_t);
   int checkin=0, error;
@@ -1515,6 +1547,12 @@ static void *registry_main(void *unused) {
    /* launchd check-in: the owner's first check-in takes the reserved receive
     * right (MOVE_RECEIVE) and the provider keeps its send right for lookups. */
    struct bootstrap_reserved_entry *re=decoded?bootstrap_reserved_find(request.name):NULL;
+   /* lab 2 C95: an extension job checks in the Mach services its bundle's launchd job would declare; launchd would have
+    * reserved them from the job, here the job's first check-in of a name nobody holds reserves it for the job */
+   if(decoded&&!re&&linux_display_job_is_extension&&linux_display_job_is_extension((long)sender.val[5])&&!bootstrap_reserve_name(request.name)) {
+    re=bootstrap_reserved_find(request.name); if(re)re->owner=(long)sender.val[5];
+    fprintf(stderr,"linux-display extension-checkin-reserve name=%s pid=%u ok=%d\n",request.name,sender.val[5],re!=NULL);
+   }
    if(re&&re->owner==0&&bootstrap_webkit_dynamic(re->name)) {   /* lab 4 L4-0002: first checker owns it */
     re->owner=(long)sender.val[5];
     fprintf(stderr,"linux-display webkit-dynamic-owner name=%s pid=%ld\n",re->name,re->owner);
@@ -2393,6 +2431,7 @@ int linux_display_adopt_registry(mach_port_t port) {
  if(special_kr||special!=port)return EPROTO;
  if(type_kr||!(type&MACH_PORT_TYPE_RECEIVE)||!(type&MACH_PORT_TYPE_SEND))return EPROTO;
  registry=port;registry_adopted=1;registry_raise_qlimit(port,"adopted");   /* lab 2 C80 */
+ bootstrap_instance_name_ok=bootstrap_extension_name;   /* lab 2 C95 */
  fprintf(stderr,"linux-display registry adopted port=%u type=%x source=pre-initialization-bootstrap\n",port,type);
  return 0;
 }

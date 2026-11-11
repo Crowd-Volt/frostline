@@ -288,7 +288,12 @@ F['streamyfin'] = {
     {'tap_any': ['Play'], 'wait': 15},
     {'fixture_cmd': 'jellyfin', 'args': ['has-played', '--wait', '30']},
     {'alive': True}]}}
+# lab 4 L4-0145: these flows were redrafted step by step from the apps' upstream tests and source (evidence in each step's note);
+# their JSON files are now the source of truth and are not rewritten from the drafts above unless --all is given
+REDRAFTED = {'voyager', 'lichess', 'mattermost', 'streamyfin', 'organicmaps'}
 for name, f in F.items():
+    if name in REDRAFTED and '--all' not in sys.argv:
+        continue
     f.setdefault('wave', 4)
     (OUT / ('%s.json' % name)).write_text(json.dumps(f, indent=1, ensure_ascii=False) + '\n')
 print(len(F))

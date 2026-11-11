@@ -52,6 +52,13 @@
     "wait": 1.5
    },
    {
+    "fixture_cmd": "t3",
+    "args": [
+     "pair"
+    ],
+    "note": "lab 4 t48 (L4-0147): a fresh ONE-TIME pairing code per attempt. A flake retry used to type the code the first try had consumed: 'The environment credential is invalid.' (MEASURED t47-c424-reg retry tree)"
+   },
+   {
     "type": {
      "secret": "t3.pairing_code"
     },
@@ -73,6 +80,11 @@
      821
     ],
     "note": "the Chats tab (an unlabelled icon in the bottom bar)"
+   },
+   {
+    "expect": "New chat",
+    "wait": 40,
+    "note": "canon4.25: the header's New chat appears once the paired environment's projects arrive; under the 4-device run that took longer than the next step's 10 s (MEASURED: c424r2-r5 and c425r1 first-try misses had no New chat node in the tree; alone 8/8 pass with and without the Metal layer)"
    },
    {
     "tap_label": "New chat",

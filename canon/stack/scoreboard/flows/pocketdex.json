@@ -79,14 +79,33 @@
     "note": "the detail page"
    },
    {
-    "back": true
+    "back": true,
+    "optional": true,
+    "note": "L4-0147: the detail is a zoom push (PokemonDetailDestination.swift:14-34 .navigationTransition(.zoom), V brillcp/PocketDex @ c2e77c41ca9f). MEASURED t47-c424-w4a/b: `back` reported no change within its window 4/4, yet the end tree is the search page (the pop finished late); so back is optional and the next step checks the page"
+   },
+   {
+    "expect_any": [
+     "Suggested",
+     "Try searching for",
+     "Search names, types, habitats or abilities"
+    ],
+    "wait": 15,
+    "note": "L4-0147: back on the Search tab (SearchView's suggestions / prompt; MEASURED in t47-c424-w4a's end tree)"
+   },
+   {
+    "tap_label": "Close",
+    "exact": true,
+    "wait": 5,
+    "optional": true,
+    "note": "L4-0147 VERIFIED RootTabView.swift:4-14,31: the .search role tab with .searchTabSelection opens the field above the keyboard and collapses the tab bar; its Close ends search so the Gym tab shows (MEASURED end tree: keyboard up, tab bar = PocketDex+ only, Close at 346,483)"
    },
    {
     "wait": 2
    },
    {
     "tap_label": "Gym",
-    "until_wait": 10
+    "until_wait": 10,
+    "note": "VERIFIED Tabs.swift:12 tab.battle -> Localizable.strings:197 \"Gym\""
    },
    {
     "wait": 3

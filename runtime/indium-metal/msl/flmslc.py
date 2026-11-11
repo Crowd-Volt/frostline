@@ -243,6 +243,51 @@ def rewrite(src, entries):
     return s
 
 
+HALF_FIELD = re.compile(r'^(\s*(?:const\s+)?)half([234]?)(?=\s+[A-Za-z_])')
+HALF_ARRAY = re.compile(r'\barray<\s*half([234]?)\s*,')
+
+
+def half_storage(src, structs):
+    """lab 3 v55 L3-0307: half/halfN fields (and array<halfN, K>) of structs that are not stage in/out get Metal's 16-bit
+    storage (::__msl::hstoreN), so buffer blocks keep Metal's field offsets while half is computed as float. Field
+    declarations only (no member functions); stage structs (any field with an attribute) are left alone."""
+    if not HALF_IS_FLOAT:
+        return src
+    io = {n for n, fields in structs.items() if any(f.get('attrs') for f in fields)}
+    edits = []
+    for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\{', src):
+        if m.group(1) in io:
+            continue
+        b = m.end() - 1
+        e = match_close(src, b, '{', '}')
+        pos = b + 1
+        for piece in split_top(src[b + 1:e], ';'):
+            start = src.find(piece, pos, e + 1) if piece else -1
+            if start < 0:
+                break
+            pos = start + len(piece)
+            if '(' in piece or piece.strip().startswith(('struct', 'union', 'enum', 'static', 'using', 'typedef')):
+                continue
+            new = HALF_FIELD.sub(lambda h: f'{h.group(1)}::__msl::hstore{h.group(2) or 1}', piece)
+            new = HALF_ARRAY.sub(lambda h: f'array<::__msl::hstore{h.group(1) or 1},', new)
+            if new != piece:
+                edits.append((start, pos, new))
+    out, p = [], 0
+    for a, z, txt in edits:
+        out.append(src[p:a]); out.append(txt); p = z
+    out.append(src[p:])
+    out = ''.join(out)
+    # reads of a scalar/vector half field go through __f() (the float value): `u->c.xy`, `x * u->d` then compile as on a half.
+    # Names that are also fields of another struct with another type are left to the conversion operator.
+    other = {f['name'] for fields in structs.values() for f in fields if not re.fullmatch(r'(?:const\s+)?half[234]?', f['type'] or '') or f.get('array')}
+    other |= {f['name'] for n in io for f in structs[n]}
+    names = sorted({f['name'] for n, fields in structs.items() if n not in io for f in fields
+                    if re.fullmatch(r'(?:const\s+)?half[234]?', f['type'] or '') and not f.get('array')} - other)
+    if names:
+        out = re.sub(r'(->|\.)(\s*)(' + '|'.join(map(re.escape, names)) + r')\b(?!\s*\()', lambda h: h.group(0) + '.__f()', out)
+    return out
+
+
 def strip_type(t):
     return ' '.join(w for w in t.split() if w not in ('const', 'device', 'constant', 'thread', 'threadgroup'))
 
@@ -569,11 +614,21 @@ def compile_msl(src, macros=None, keep=None):
         plan(entries, structs, gen)
         body = rewrite(pre, entries)
         body += '\n' + '\n'.join(f'extern "C" __constant long {g} = (long)({x});' for g, x in gen.evals) + '\n'
-        open(f'{w}/rewritten.metal', 'w').write(body)
         t1 = time.time()
-        run([CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
-             '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', '-Wno-everything', '-include', PRELUDE,
-             '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll'])
+        # lab 3 v55 L3-0307: half fields of buffer structs in Metal's 16-bit layout; a source that does not compile that way
+        # (e.g. a swizzle on such a field) compiles as before
+        hbody = half_storage(body, structs)
+        for k, text in enumerate([hbody, body] if hbody != body else [body]):
+            open(f'{w}/rewritten.metal', 'w').write(text)
+            try:
+                run([CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
+                     '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', '-Wno-everything', '-include', PRELUDE,
+                     '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll'])
+                t['half_storage'] = 'metal' if text is hbody and hbody != body else ('fallback' if k else 'none')
+                break
+            except CompileError:
+                if k or hbody == body:
+                    raise
         t['clang'] = time.time() - t1
         ll = open(f'{w}/impl.ll').read()
         vals = parse_impl(ll, entries)
@@ -588,8 +643,11 @@ def compile_msl(src, macros=None, keep=None):
         t2 = time.time()
         run([LLVM_LINK, '-S', f'{w}/impl.ll', f'{w}/wrap.ll', '-o', f'{w}/linked.ll'])
         names = ','.join(e['name'] for e in entries)
+        # lab 3 v55 L3-0307: lower-switch last. O2 turns if-chains and small loops over an int into `switch` (RN Skia's
+        # palette loop `for k < 5: if (k == i0)`, `if (mode == 1) ... else if (mode == 2)`), and Iridium translates no switch
+        # (only br): every switch took its default. Lowered, they are compare-and-branch trees Iridium structures.
         run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}',
-             '-passes=internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,globaldce',
+             '-passes=internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce',
              '-S', f'{w}/linked.ll', '-o', f'{w}/opt.ll'])
         out = open(f'{w}/opt.ll').read()
         out = out.replace('spir_func ', '').replace('spir_kernel ', '')
@@ -639,7 +697,7 @@ def serve(cache):
                 lib, t, ents = compile_msl(r['source'], r.get('macros'), keep=keep)
                 tmp = os.path.join(cache, f'.{key}.tmp')
                 open(tmp, 'wb').write(lib); os.rename(tmp, os.path.join(cache, key + '.metallib'))
-                log.write(f'{time.strftime("%FT%T")} ok {key[:16]} {len(r["source"])}B {len(lib)}B {json.dumps({k: round(v * 1000) for k, v in t.items()})} {ents}\n')
+                log.write(f'{time.strftime("%FT%T")} ok {key[:16]} {len(r["source"])}B {len(lib)}B {json.dumps({k: round(v * 1000) if isinstance(v, float) else v for k, v in t.items()})} {ents}\n')
             except Exception as ex:
                 tmp = os.path.join(cache, f'.{key}.tmp')
                 open(tmp, 'w').write(str(ex)); os.rename(tmp, os.path.join(cache, key + '.err'))
@@ -663,7 +721,7 @@ def main(a):
                 keep = rest.pop(0)
         lib, t, ents = compile_msl(src, macros, keep)
         open(a[2], 'wb').write(lib)
-        print(json.dumps(dict(bytes=len(lib), ms={k: round(v * 1000) for k, v in t.items()}, entries=ents)))
+        print(json.dumps(dict(bytes=len(lib), ms={k: round(v * 1000) if isinstance(v, float) else v for k, v in t.items()}, entries=ents)))
     elif a[:1] == ['serve']:
         serve(a[1])
     else:

@@ -23,7 +23,9 @@
      "Allow While Using App",
      "Allow Once"
     ],
-    "wait": 20
+    "wait": 20,
+    "optional": true,
+    "note": "the Mac shows the location alert at first launch; optional: iOS asks once per install, so the step clears it when shown (L4-0145)"
    },
    {
     "wait": 3

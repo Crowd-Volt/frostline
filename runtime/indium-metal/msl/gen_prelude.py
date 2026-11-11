@@ -140,6 +140,9 @@ for t, tt in F:
             w(f"FLMSL_INLINE {T} normalize({T} x) {{ return __air_normalize_{K}(x); }}")
             w(f"{T} __air_reflect_{K}({T}, {T}) __asm__(\"air.reflect.{K}\");")
             w(f"FLMSL_INLINE {T} reflect({T} x, {T} y) {{ return __air_reflect_{K}(x, y); }}")
+            if n > 1:   # lab 3 v54 L3-0304: refract, written from the MSL/GLSL definition (no AIR intrinsic needed)
+                w(f"FLMSL_INLINE {T} refract({T} i, {T} nn, {S} eta) {{ {S} d = dot(nn, i); {S} k = 1.0f - eta * eta * (1.0f - d * d); "
+                  f"return k < 0.0f ? ({T})0 : eta * i - (eta * d + sqrt(k)) * nn; }}")
             if n == 3:
                 w(f"{T} __air_cross_{K}({T}, {T}) __asm__(\"air.cross.{K}\");")
                 w(f"FLMSL_INLINE {T} cross({T} x, {T} y) {{ return __air_cross_{K}(x, y); }}")
@@ -155,6 +158,13 @@ for t, tt, sg in I:
         w(f"FLMSL_INLINE {T} abs({T} x) {{ return __air_abs_{sg}_{K}(x); }}")
 w("""
 template<class T> FLMSL_INLINE T select(T a, T b, bool c) { return c ? b : a; }
+""")
+# lab 3 v54 L3-0304: select with a bool vector picks per component (boolN is intN here; `c != 0` gives OpenCL's all-ones
+# lanes whatever the stored truth value, e.g. a bool2 made from one scalar comparison)
+for t in ["float", "int", "uint"]:
+    for n in (2, 3, 4):
+        w(f"FLMSL_INLINE {t}{n} select({t}{n} a, {t}{n} b, bool{n} c) {{ return (c != (bool{n})0) ? b : a; }}")
+w("""
 template<int N> struct __rhv; template<> struct __rhv<1> { typedef __msl_real_half t; }; template<> struct __rhv<2> { typedef __msl_real_half2 t; };
 template<> struct __rhv<3> { typedef __msl_real_half3 t; }; template<> struct __rhv<4> { typedef __msl_real_half4 t; };
 // half is computed as float here: an as_type between a half type and a type half its size goes through real half lanes
@@ -185,6 +195,12 @@ for t in ["float"] + ([] if HALF_IS_FLOAT else ["half"]):
             w(f"  FLMSL_INLINE explicit {M}({t} d) {{ for (int i = 0; i < {c}; i++) {{ columns[i] = ({C})0; if (i < {r}) columns[i][i] = d; }} }}")
             w(f"  FLMSL_INLINE {C} operator[](int i) const {{ return columns[i]; }}")
             w(f"  FLMSL_INLINE {C}& operator[](int i) {{ return columns[i]; }}")
+            # lab 3 v54 L3-0304: a matrix in a constant buffer (address space 2) is read by value and indexed. C++ for
+            # OpenCL's implicit copy constructor and unqualified members take the generic address space, which does not
+            # include constant, so Skia's `float3x2_from_float3x3(uniforms->m)` did not compile (Compose MP, Twine).
+            w(f"  {M}(const {M}&) = default; {M}& operator=(const {M}&) = default;")
+            w(f"  FLMSL_INLINE {M}(const __constant {M}& o) {{ for (int i = 0; i < {c}; i++) columns[i] = o.columns[i]; }}")
+            w(f"  FLMSL_INLINE {C} operator[](int i) const __constant {{ return columns[i]; }}")
             w("};")
             w(f"FLMSL_INLINE {C} operator*({M} m, {R} v) {{ {C} s = m.columns[0] * v[0]; for (int i = 1; i < {c}; i++) s += m.columns[i] * v[i]; return s; }}")
             w(f"FLMSL_INLINE {R} operator*({C} v, {M} m) {{ {R} s; for (int i = 0; i < {c}; i++) s[i] = dot(v, m.columns[i]); return s; }}")
@@ -201,6 +217,18 @@ struct _texture_1d_t; struct _texture_2d_t; struct _texture_2d_array_t; struct _
 struct _sampler_t;
 enum class access { sample, read, write, read_write };
 struct level { float lod; FLMSL_INLINE explicit level(float l) : lod(l) {} };
+// lab 3 v54 L3-0304: gradient2d (Skia's sampleGrad). Iridium has no gradient sample, so texture2d::sample(s, c, gradient2d)
+// samples at the explicit LOD the gradients select (log2 of the longer texel-space derivative: the isotropic choice).
+struct gradient2d { float2 dx, dy; FLMSL_INLINE gradient2d(float2 x, float2 y) : dx(x), dy(y) {} };
+// lab 3 v54 L3-0304: metal::array<T, N> (Skia's uniform blocks hold array<float4, N>). An aggregate like std::array, so
+// brace initialisation works; members read through a constant pointer index with the __constant overload.
+template<class T, size_t N> struct array { T __elems[N];
+  FLMSL_INLINE T& operator[](size_t i) { return __elems[i]; }
+  FLMSL_INLINE const T& operator[](size_t i) const { return __elems[i]; }
+  FLMSL_INLINE T operator[](size_t i) const __constant { return __elems[i]; }
+  FLMSL_INLINE constexpr size_t size() const { return N; }
+  FLMSL_INLINE constexpr size_t size() const __constant { return N; }
+};
 struct bias { float value; FLMSL_INLINE explicit bias(float b) : value(b) {} };
 // constexpr samplers: packed as Iridium's embedded sampler state (address s/t/r [0,9), mag [9,11), min [11,13), mip [13,15),
 // pixel coords bit 15, compare [16,20), anisotropy-1 [20,24), lod min/max as half [24,40)/[40,56), border [56,58)); a
@@ -276,11 +304,17 @@ for t in ["float", "int", "uint"] + ([] if HALF_IS_FLOAT else ["half"]):
   FLMSL_INLINE {t}4 sample(sampler s, float2 c) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, false, 0.0f, 0.0f, 0); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, level l) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, true, l.lod, 0.0f, 0); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, bias b) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, false, b.value, 0.0f, 0); }}
+  FLMSL_INLINE {t}4 sample(sampler s, float2 c, gradient2d g) const {{ float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
+    float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
+    return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, true, fmax(l, 0.0f), 0.0f, 0); }}
   FLMSL_INLINE {t}4 read(uint2 c, uint lod = 0) const {{ return __air_read_2d_{t}(t, c, lod); }}
 {"" if SHORT_IS_INT else f"  FLMSL_INLINE {t}4 read(ushort2 c, uint lod = 0) const {{{{ return __air_read_2d_{t}(t, __builtin_convertvector(c, uint2), lod); }}}}"}
   FLMSL_INLINE uint get_width(uint lod = 0) const {{ return (uint)__air_tex_width_2d(t, lod); }}
   FLMSL_INLINE uint get_height(uint lod = 0) const {{ return (uint)__air_tex_height_2d(t, lod); }}
 }};""")
+# lab 3 v54 L3-0304: metal::fast:: and metal::precise:: name the same functions (no fast-math distinction here); qualified
+# lookup follows the using-directive. Seen in runtime MSL with thousands of fast::max/min/clamp calls.
+w("namespace fast { using namespace ::metal; } namespace precise { using namespace ::metal; }")
 w("} // namespace metal")
 # packed vectors: element-aligned storage (12 bytes for packed_float3) that converts to and from the vector type
 for t in ["float", "int", "uint", "char", "uchar"] + ([] if SHORT_IS_INT else ["short", "ushort"]):
@@ -292,6 +326,27 @@ for t in ["float", "int", "uint", "char", "uchar"] + ([] if SHORT_IS_INT else ["
 if HALF_IS_FLOAT:
     for n in (2, 3, 4):
         w(f"typedef packed_float{n} packed_half{n};")
+# lab 3 v55 L3-0307: half in a buffer struct. half is computed as float here, so a half4 field was 16 bytes where Metal's is 8
+# and every later field of a uniform block was read at the wrong offset (RN Skia's texture effects: `half4 uborder; char
+# pad0[8]; float4 usubset; ...`, the sample coordinates' scale read from padding = 0). flmslc gives such fields (structs
+# that are not stage in/out) this storage: real 16-bit lanes, Metal's size and alignment (half3 = 8 bytes), converting to
+# and from the float computation type. Reads through a constant pointer use the __constant overloads; flmslc reads a
+# scalar/vector field through __f() (the float value), so swizzles and arithmetic on it work as on a half.
+if HALF_IS_FLOAT:
+    w("namespace __msl {")
+    # copies from a constant (array<half4, N> of a uniform block indexed through a constant pointer) as for matrices (L3-0304)
+    w("struct hstore1 { __msl_real_half v; hstore1() = default; hstore1(const hstore1&) = default; hstore1& operator=(const hstore1&) = default;"
+      " FLMSL_INLINE hstore1(const __constant hstore1& o) : v(o.v) {}"
+      " FLMSL_INLINE float __f() const { return (float)v; } FLMSL_INLINE float __f() const __constant { return (float)v; } FLMSL_INLINE operator float() const { return (float)v; } FLMSL_INLINE operator float() const __constant { return (float)v; }"
+      " FLMSL_INLINE hstore1& operator=(float f) { v = (__msl_real_half)f; return *this; } };")
+    for n in (2, 3, 4):
+        w(f"struct hstore{n} {{ __msl_real_half{n} v; hstore{n}() = default; hstore{n}(const hstore{n}&) = default; hstore{n}& operator=(const hstore{n}&) = default;"
+          f" FLMSL_INLINE hstore{n}(const __constant hstore{n}& o) : v(o.v) {{}}"
+          f" FLMSL_INLINE float{n} __f() const {{ return __builtin_convertvector(v, float{n}); }} FLMSL_INLINE float{n} __f() const __constant {{ return __builtin_convertvector(v, float{n}); }}"
+          f" FLMSL_INLINE operator float{n}() const {{ return __builtin_convertvector(v, float{n}); }}"
+          f" FLMSL_INLINE operator float{n}() const __constant {{ return __builtin_convertvector(v, float{n}); }}"
+          f" FLMSL_INLINE hstore{n}& operator=(float{n} f) {{ v = __builtin_convertvector(f, __msl_real_half{n}); return *this; }} }};")
+    w("} // namespace __msl")
 # vec<T, N> is the ext vector type itself, so N is deducible from a vec<float, N> parameter (Rive's floatBitsToUint)
 w("namespace metal { template<class T, int N> using vec = T __attribute__((ext_vector_type(N))); }")
 # matrix names at global scope too (Rive uses them before `using namespace metal`)

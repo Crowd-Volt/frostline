@@ -32,6 +32,10 @@ Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_la
   tap/tap_label + "until": L (re-sent until L shows) or "until_gone": L (canon4.21: re-sent while L stays), "tries", "until_wait"
   {"expect": L, "wait": S, "contains": bool} {"expect_any": [L, ...], "wait": S} {"expect_gone": L, "wait": S}
   {"swipe": [X1, Y1, X2, Y2, MS]} {"type": TEXT, "via": "hid"|"text"} {"key": NAME, "count": N} {"wait_stable": MS} {"back": true}
+  {"swipe_label": L, "by": [DX, DY], "from": [FX, FY], "x": X, "ms": MS, "contains", "index", "wait"}  (L4-0146: a swipe that starts
+  at a fraction of L's frame (default [0.8, 0.5]; "x" = an absolute start x, y from L) and moves by DX, DY points (default [-240, 0],
+  a row's trailing swipe actions; the end is kept on the screen);
+  "until"/"tries"/"until_wait" as for "swipe")
   {"tap_any": [L, ...], "repeat": N, "gap": S, "wait": S, "settle": S}  (L4-0128: after a tap, a miss polls up to "settle" s, default 4)
   {"type": {"secret": "FIXTURE.KEY"}}  (L4-0107: a value from that fixture's secrets file, typed with `frostline type
   --secret` from stdin: never in argv, results or the CLI transcript; reported as "<FIXTURE.KEY>")
@@ -102,6 +106,13 @@ def reroot(app, root):
         return app
     hits = sorted(Path(root, app['name']).rglob(Path(p).name)) if Path(root, app['name']).is_dir() else []
     hits = [h for h in hits if (h / 'Info.plist').is_file()]
+    if not hits and Path(root, app['name']).is_dir():
+        # lab 4 L4-0147: a fresh wave is registered before its bundles land, so the registry's bundle name is the expected one.
+        # When ROOT/<name> holds exactly ONE top-level .app (not one nested in another bundle), that is the build: use it, flagged.
+        tops = [h for h in sorted(Path(root, app['name']).rglob('*.app')) if (h / 'Info.plist').is_file()
+                and not any(q.suffix == '.app' for q in h.relative_to(Path(root, app['name'])).parents if str(q) != '.')]
+        if len(tops) == 1:
+            return dict(app, app=str(tops[0]), app_registry=p, app_by_dir=True)
     return dict(app, app=str(hits[0]), app_registry=p) if hits else dict(app, app_missing=p)
 CLOCK = re.compile(r'^\d{1,2}:\d{2}$')
 SIGNALS = {129: 'SIGHUP', 131: 'SIGQUIT', 132: 'SIGILL', 133: 'SIGTRAP', 134: 'SIGABRT', 135: 'SIGEMT', 136: 'SIGFPE',
@@ -134,6 +145,19 @@ def add_all(registry, how):
     return {'mode': 'name', 'add_s': round(time.time() - t0, 1), 'added': rows,
             'copied': sorted(k for k, v in rows.items() if v == 'copied'), 'failed': sorted(k for k, v in rows.items() if v.startswith('failed'))}
 GATE = diskaware.ColdGate()   # L4-0128: off unless --cold-max
+
+
+_CLI_HELP = {}
+
+
+def cli_has(option):
+    """canon4.25: whether this CLI's `up` takes OPTION (an older installed kit has no --clear-state)."""
+    if 'up' not in _CLI_HELP:
+        try:
+            _CLI_HELP['up'] = subprocess.run([CLI['path'], 'up', '--help-all'], capture_output=True, text=True, timeout=60, env=ENV).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            _CLI_HELP['up'] = ''
+    return option in _CLI_HELP['up']
 
 
 def fl(dev, args, timeout, stdin=None):
@@ -284,8 +308,10 @@ def diff_pct(a, b, region=None):
 
 
 # ---- tree -----------------------------------------------------------------------------------------------------
-def tree(dev, adir=None, tag=None, timeout=60):
-    r = fl(dev, ['ui-tree', '--compact'], timeout)
+def tree(dev, adir=None, tag=None, timeout=60, raw=False, all_nodes=False):
+    # lab 4 L4-0145: a diagnostic {"ui_tree": TAG, "raw": true[, "all": true]} keeps the observer's own node records (class,
+    # frame, traits, ax) instead of the compact form, and "all" also the unnamed and hidden nodes
+    r = fl(dev, ['ui-tree'] + ([] if raw or all_nodes else ['--compact']) + (['--all'] if all_nodes else []), timeout)
     if r.get('ok') and adir and tag:
         (adir / ('%s.tree.json' % tag)).write_text(json.dumps(r.get('nodes'), indent=1))
     return r
@@ -433,7 +459,7 @@ def run_step(dev, st, adir, remaining):
             if t_end - time.time() < 10:
                 break
         return dict(r, ok=False, tries=i + 1, error='%r not shown after %d tries' % (st['until'], i + 1))
-    if k == 'swipe' and st.get('until'):
+    if k in ('swipe', 'swipe_label') and st.get('until'):
         # lab 4 L4-0142: a swipe re-sent (up to "tries", default 4) until LABEL is visible within "until_wait" (default 3 s).
         # Flick momentum varies with load: Wikipedia's two fixed swipes back to the article's top left it at "History", the
         # lead's link off the screen (MEASURED t43-b first try)
@@ -689,7 +715,7 @@ def _run_step(dev, st, adir, remaining):
         r = fl(dev, ['screenshot', adir / ('%s.png' % v)], min(60, remaining))
         return dict(row, ok=bool(r.get('ok')), error=None if r.get('ok') else (r.get('message') or r.get('error')))
     if k == 'ui_tree':
-        r = tree(dev, adir, v, min(60, remaining))
+        r = tree(dev, adir, v, min(60, remaining), raw=bool(st.get('raw')), all_nodes=bool(st.get('all')))
         return dict(row, ok=bool(r.get('ok')), count=r.get('count'), error=None if r.get('ok') else r.get('error'))
     if k == 'changed':
         cur = adir / ('_chk-%d.png' % int(time.time() * 1000))
@@ -874,6 +900,29 @@ def _run_step(dev, st, adir, remaining):
             row['visible'] = r['visible'][:20]
     elif k == 'swipe':
         r = fl(dev, ['swipe'] + list(v), min(30, remaining))
+    elif k == 'swipe_label':   # L4-0146: a swipe anchored on an element's frame (a list row's swipe actions), not on fixed points.
+        # NetNewsWire's feed Inspector is reached only by a row's trailing swipe "More" -> "Get Info" or its long-press menu
+        # (V: iOS/MainFeed/MainFeedCollectionViewController.swift @ f73735e7, trailingSwipeActionsConfigurationProvider), and the
+        # row's y depends on the sidebar's content
+        r = fl(dev, ['find', v] + (['--contains'] if st.get('contains') else []) + (['--wait', st['wait']] if st.get('wait') else []),
+               min(60 + float(st.get('wait') or 0), remaining))
+        i = int(st.get('index', 0))
+        m = (r.get('matches') or [None] * (i + 1))[i] if r.get('ok') and len(r.get('matches') or []) > i else None
+        if m and m.get('f'):
+            fx, fy = st.get('from') or (0.8, 0.5)
+            dx, dy = st.get('by') or (-240, 0)
+            x, y, w, h = m['f']
+            # "x": an absolute start x (the row's trailing side) with y from the element: the match can be the row's text
+            # label rather than its full-width cell (MEASURED t47-nnw-a: NetNewsWire's Xcode build matched the cell, x 294;
+            # the Linux build's first match was the label, x 195, and the swipe ended off-screen at -44.8)
+            x1, y1 = round(float(st['x']) if 'x' in st else x + fx * w, 1), round(y + fy * h, 1)
+            x2, y2 = round(max(4.0, x1 + dx), 1), round(max(4.0, y1 + dy), 1)   # end on the screen
+            row['arg'] = [v, x1, y1, x2, y2]
+            r = fl(dev, ['swipe', x1, y1, x2, y2, int(st.get('ms', 300))], min(30, remaining))
+        elif r.get('ok'):
+            r = {'ok': False, 'error': 'no frame for %r' % v}
+        elif r.get('visible'):
+            row['visible'] = r['visible'][:20]
     elif k == 'tap_hosted':   # L4-0137
         r = hosted_tap(dev, st, remaining)
         row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'focus', 'typed', 'check', 'gone', 'gone_s', 'retapped', 'settled') if x in r})
@@ -949,6 +998,11 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     row = {'app': app['name'], 'device': dev, 'attempt': k, 't0': round(t0, 1)}
     if cold:
         row['cold_gate'] = cold
+    if app.get('app_missing') and not app.get('twin_of') and not (app.get('installed') or {}).get('app'):
+        # lab 4 L4-0147: a registered build that has not landed (wave 5 before the Mac/Blacksmith builds): not run, not a launch failure
+        row.update(launch='not-landed', launch_error='bundle not landed: %s' % app['app_missing'], usable=False, core='not-run',
+                   usable_detail={'why': 'bundle not landed: %s' % app['app_missing']})
+        return row
     if app.get('twin_of'):   # L4-0139: a Linux-built twin; never launched without its own bundle
         row.update(build='linux', twin_of=app['twin_of'])
         if not app.get('app') and not (app.get('installed') or {}).get('app'):   # L4-0142: or the installed block's (DemoApp)
@@ -959,6 +1013,8 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
             '--minutes', launch['minutes'], '--timeout', int(launch['timeout_s']), '--ui-timeout', int(launch['timeout_s'])]
     if not CLI['single']:
         args += ['--cpus', cpus, '--slots', n_devices]
+    if cli_has('--clear-state'):   # canon4.25 goal 1: app data persists across sessions now; every flow starts on a fresh device
+        args += ['--clear-state']
     # canon4.20: a run's --variant adds to the flow's own tokens (it was dropped whenever the flow named one: --variant indiummetal
     # ran the Flutter flows with axlazy only, MEASURED c420r5-im: 3/3 screenshots one colour)
     own = launch.get('variant', app.get('variant'))
@@ -1039,6 +1095,15 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
             if failed:
                 f = failed[0]
                 row['core_why'] = 'step %d %s %s: %s' % (steps.index(f) + 1, f['step'], json.dumps(f.get('arg'))[:60], (f.get('error') or '')[:160])
+                # lab 4 L4-0147: is each local backend of this flow still serving? (HA's one-off "Could not connect to the server."
+                # in t47-w4p3a, both tries, with no record of the server's state: MEASURED, unattributable). `EXEC status` per fixture
+                # right after the failing step; a down fixture is named in core_why, so the miss is not filed against the app.
+                health = fixture_health(flow)
+                if health:
+                    row['fixture_health'] = health
+                    down = [n for n, h in health.items() if not h.get('ok')]
+                    if down:
+                        row['core_why'] += ' [fixture down: %s]' % ', '.join(down)
         else:
             row['core'] = 'gated' if core.get('gate') else ('not-run' if not ok else 'no-flow')
         s = fl(dev, ['screenshot', adir / 'last.png'], 30)
@@ -1128,6 +1193,8 @@ def reason(r):
 # ---- flake budget (lab 4 L4-0137) ------------------------------------------------------------------------------
 def needs_retry(r):
     """a first try that failed: no usable screen, or a core flow that ran and failed (gated and not-run flows are not retried)"""
+    if r.get('launch') == 'not-landed':   # L4-0147: nothing to retry
+        return False
     return not r.get('usable') or r.get('core') == 'fail'
 
 
@@ -1380,6 +1447,18 @@ def run_fixture(fx, args, timeout):
     except (subprocess.TimeoutExpired, ValueError, OSError) as e:
         out = {'ok': False, 'error': repr(e)[:200]}
     out['_s'] = round(time.time() - t, 1)
+    return out
+
+
+def fixture_health(flow):
+    """lab 4 L4-0147: {name: {ok, error}} from `EXEC status` of each exec fixture this flow declares (bounded: 30 s each)"""
+    out = {}
+    for fx in flow.get('fixtures', []):
+        name = fx.get('name') or (Path(fx['exec']).stem if fx.get('exec') else None)
+        if not fx.get('exec') or name not in FIXTURES:
+            continue
+        r = run_fixture(FIXTURES[name], ['status'], 30)
+        out[name] = {'ok': bool(r.get('ok')), 'error': r.get('error'), 's': r.get('_s')}
     return out
 
 

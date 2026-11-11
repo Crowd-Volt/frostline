@@ -1,0 +1,108 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Select something below to speak",
+   "General",
+   "Thank you"
+  ],
+  "min_interactive": 2,
+  "note": "pending Mac first screen; from source Vocable/Features/Root/RootViewController.swift:255-273 (output label placeholder main_screen.textfield_placeholder.default = 'Select something below to speak', Vocable/Supporting Files/Localizable.xcstrings:3680), first preset category 'General' (Vocable/Supporting Files/presets.json first category -> Presets.xcstrings:4261) with phrase 'Thank you' (Presets.xcstrings:3348). No onboarding: head tracking is off on a simulator (AppDelegate.swift:46-48, AppConfig.swift:37-39 ARFaceTrackingConfiguration.isSupported), so the app is touch-only"
+ },
+ "core": {
+  "gate": null,
+  "why": "touch mode (ARKit head tracking unsupported on the simulator): tap the preset 'Thank you' -> it is spoken and replaces the output placeholder -> open the Vocable keyboard -> type L A B on its own key grid -> star it into My Sayings (Core Data Phrase in the userFavorites category) -> close -> page the category carousel back to My Sayings -> the saved phrase is listed",
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from willowtreeapps/vocable-ios@58ba45a978e1 source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "steps": [
+   {
+    "tap_any": [
+     "OK",
+     "Allow",
+     "Don\u2019t Allow",
+     "Don't Allow"
+    ],
+    "wait": 8,
+    "optional": true,
+    "note": "VERIFIED Tests/VocableUITests/Tests/BaseTest.swift:24-27 the UI tests dismiss a 'SpeechRecognition' alert with OK (listening mode: Vocable/Features/Voice/SpeechRecognitionController.swift:192 SFSpeechRecognizer.requestAuthorization); INFERRED it only appears when listening mode is supported and on"
+   },
+   {
+    "tap_label": "Thank you",
+    "exact": true,
+    "wait": 40,
+    "note": "VERIFIED preset phrase cells show phrase.utterance (Vocable/Features/Root/CategoryDetailViewController.swift:118-124); 'Thank you' is the 2nd General phrase (presets.json, Presets.xcstrings:3348), on page 1 of the 2x4 iPhone grid (:92-94). UI test taps the phrase cell then checks the output label (Tests/VocableUITests/Tests/MainScreenTests.swift:56-66)"
+   },
+   {
+    "expect_gone": "Select something below to speak",
+    "wait": 10,
+    "note": "VERIFIED didSelectItemAt -> lastUtterance = utterance + speak (CategoryDetailViewController.swift:170-198) -> RootViewController subscribes to $lastUtterance and sets outputLabel.text (RootViewController.swift:91-122, :271-273), replacing the placeholder; UI test asserts outputText.label == utterance (MainScreenTests.swift:65)"
+   },
+   {
+    "tap_any": [
+     "keyboard",
+     "Keyboard"
+    ],
+    "wait": 10,
+    "note": "VERIFIED Vocable/Features/Root/Root.storyboard:69 Keyboard Button image='keyboard' (system), identifier shared.keyboardButton (RootViewController.swift:35, :69 keyboardButtonSelected); UI test MainScreen.keyboardButton.tapWhenExists (Tests/VocableUITests/Tests/KeyboardScreenTests.swift:27). INFERRED AX label = the SF Symbol name: Frostline names image-only UIKit buttons by their symbol (L4-0105; flows/netnewswire.json taps 'gear' and 'plus')"
+   },
+   {
+    "tap_label": "L",
+    "exact": true,
+    "wait": 10,
+    "note": "VERIFIED the in-app key grid: each insertCharacter key's title is the character (Vocable/Features/Keyboard/Keypad/UI/KeyboardKeyAction+Representation.swift insertCharacter -> .string, KeyboardKeyButton.swift:21-25 setTitle); letters are upper case (CompactKeyboardLayoutEN.swift:22 'ABCDEF...'; UI test KeyboardScreen.typeText upper-cases and taps key buttons, Tests/VocableUITests/Screens/KeyboardScreen.swift:20-39). Not the system keyboard, so HID typing does not apply"
+   },
+   {
+    "tap_label": "A",
+    "exact": true,
+    "wait": 5,
+    "note": "VERIFIED as above (key title 'A')"
+   },
+   {
+    "tap_label": "B",
+    "exact": true,
+    "wait": 5,
+    "note": "VERIFIED as above (key title 'B'); the output text view (identifier keyboard-text-view, TextEditorViewController.swift:115) now holds LAB"
+   },
+   {
+    "tap_label": "star",
+    "exact": true,
+    "wait": 5,
+    "until": "star.fill",
+    "until_wait": 5,
+    "note": "VERIFIED favorite button: Vocable/Common/Views/TextEditorNavigationButton.swift:54-55 image star / star.fill when favorited, enabled once there is text (Features/Root/FreeResponseTextEditorConfigurationProvider.swift:44-48); action favoritePhrase -> Phrase.create(withUserEntry:) in the userFavorites ('My Sayings') category + context.save (:86-106; Extensions/Phrase+Helpers.swift:22-36). UI test KeyboardScreen.favoriteButton.tapWhenExists (KeyboardScreenTests.swift:29). INFERRED AX label = the SF Symbol name: Frostline names image-only UIKit buttons by their symbol (L4-0105; flows/netnewswire.json taps 'gear' and 'plus')"
+   },
+   {
+    "tap_label": "xmark.circle",
+    "exact": true,
+    "wait": 5,
+    "until": "chevron.left",
+    "until_wait": 6,
+    "tries": 2,
+    "note": "VERIFIED dismissal button image xmark.circle (TextEditorNavigationButton.swift:33-34), no discard prompt for the free-response editor (FreeResponseTextEditorConfigurationProvider.swift:42 dismissal(for:) with textDidChange false); UI test navBarDismissButton (KeyboardScreenTests.swift:30). INFERRED AX label = the SF Symbol name: Frostline names image-only UIKit buttons by their symbol (L4-0105; flows/netnewswire.json taps 'gear' and 'plus'). until: the main screen's carousel chevron is back"
+   },
+   {
+    "tap_label": "chevron.left",
+    "exact": true,
+    "wait": 5,
+    "until": "My Sayings",
+    "until_wait": 4,
+    "tries": 4,
+    "note": "VERIFIED the carousel shows one category at a time on iPhone (Features/Root/CategoriesCarouselViewController.swift:258-261) with chevron buttons (Root.storyboard:191 image chevron.left, identifier root.categoryBackButton: CategoriesCarouselViewController.swift:57); category order General ... 123, My Sayings, Recents, Listen (presets.json:403-411; Listen hidden unless listening mode is on, Category+Helpers.swift:101-102), and the carousel wraps (UI test locateAndSelectDestinationCategory loops, Tests/VocableUITests/Screens/MainScreen.swift:42-59). Back from General: [Listen], Recents, My Sayings. INFERRED AX label = the SF Symbol name: Frostline names image-only UIKit buttons by their symbol (L4-0105; flows/netnewswire.json taps 'gear' and 'plus')"
+   },
+   {
+    "expect": "LAB",
+    "contains": true,
+    "wait": 10,
+    "note": "VERIFIED the My Sayings page lists the new Core Data phrase (CategoryDetailViewController.swift:118-124 utterance); UI test testAddPhraseToMySayingsFromKeyboard expects the phrase cell in My Sayings (KeyboardScreenTests.swift:32-35). contains/casefold in case the editor changes case"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

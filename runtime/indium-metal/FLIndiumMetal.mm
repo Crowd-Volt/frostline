@@ -14,6 +14,7 @@
 // Own code; no third-party or Apple source. FROSTLINE_INDIUM_METAL=0 disables everything.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <IOSurface/IOSurfaceRef.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <UIKit/UIKit.h>
@@ -449,6 +450,9 @@ static void fl_record_constants(void) {
 // Metal command buffers retain the resources their commands reference until they complete (Impeller frees
 // textures and buffers right after commit). Encoders record what they touch into their command buffer.
 #define REF(o) do { id fl_o = (o); if (fl_o) [_cb fl_retain:fl_o]; } while (0)
+// lab 3 v54 L3-0305: a texture an encoder writes records its command buffer, so the IOSurface behind it (if any) is
+// written back when that command buffer completes (see -[FLICommandBuffer fl_finish])
+#define FLWROTE(o) do { id fl_w = (o); if ([fl_w isKindOfClass:[FLITexture class]]) ((FLITexture *)fl_w)->_lastWriter = _cb; } while (0)
 
 static std::shared_ptr<Indium::Texture> T(id<MTLTexture> t) { return t ? ((FLITexture *)t)->_t : nullptr; }
 static std::shared_ptr<Indium::Buffer> B(id<MTLBuffer> b) { return b ? ((FLIBuffer *)b)->_b : nullptr; }
@@ -541,11 +545,11 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
             sourceSize:(MTLSize)sz toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)o {
     FLBLIT("blit buf(len=%lu off=%lu bpr=%lu bpi=%lu) -> tex fmt=%lu %lux%lu storage=%lu region %lu,%lu %lux%lu", (unsigned long)s.length, (unsigned long)so, (unsigned long)bpr, (unsigned long)bpi,
            (unsigned long)d.pixelFormat, (unsigned long)d.width, (unsigned long)d.height, (unsigned long)d.storageMode, (unsigned long)o.x, (unsigned long)o.y, (unsigned long)sz.width, (unsigned long)sz.height);
-    FLHIT(); REF(s); REF(d); _e->copy(B(s), so, bpr, bpi ? bpi : bpr * sz.height, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { o.x, o.y, o.z });
+    FLHIT(); REF(s); REF(d); FLWROTE(d); _e->copy(B(s), so, bpr, bpi ? bpi : bpr * sz.height, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { o.x, o.y, o.z });
 }
 - (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)so sourceBytesPerRow:(NSUInteger)bpr sourceBytesPerImage:(NSUInteger)bpi
             sourceSize:(MTLSize)sz toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)o options:(MTLBlitOption)opt {
-    FLHIT(); REF(s); REF(d); _e->copy(B(s), so, bpr, bpi ? bpi : bpr * sz.height, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { o.x, o.y, o.z }, fl_cast<Indium::BlitOption>(opt));
+    FLHIT(); REF(s); REF(d); FLWROTE(d); _e->copy(B(s), so, bpr, bpi ? bpi : bpr * sz.height, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { o.x, o.y, o.z }, fl_cast<Indium::BlitOption>(opt));
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so
              sourceSize:(MTLSize)sz toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)dof destinationBytesPerRow:(NSUInteger)bpr destinationBytesPerImage:(NSUInteger)bpi {
@@ -553,9 +557,9 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so
              sourceSize:(MTLSize)sz toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dorg {
-    FLHIT(); REF(s); REF(d); FLBLIT("blit tex fmt=%lu -> tex fmt=%lu %lux%lu", (unsigned long)s.pixelFormat, (unsigned long)d.pixelFormat, (unsigned long)sz.width, (unsigned long)sz.height); _e->copy(T(s), ss, sl, { so.x, so.y, so.z }, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { dorg.x, dorg.y, dorg.z });
+    FLHIT(); REF(s); REF(d); FLWROTE(d); FLBLIT("blit tex fmt=%lu -> tex fmt=%lu %lux%lu", (unsigned long)s.pixelFormat, (unsigned long)d.pixelFormat, (unsigned long)sz.width, (unsigned long)sz.height); _e->copy(T(s), ss, sl, { so.x, so.y, so.z }, { sz.width, sz.height, sz.depth }, T(d), ds, dl, { dorg.x, dorg.y, dorg.z });
 }
-- (void)copyFromTexture:(id<MTLTexture>)s toTexture:(id<MTLTexture>)d { FLBLIT("blit %s", sel_getName(_cmd)); FLHIT(); REF(s); REF(d); _e->copy(T(s), T(d)); }
+- (void)copyFromTexture:(id<MTLTexture>)s toTexture:(id<MTLTexture>)d { FLBLIT("blit %s", sel_getName(_cmd)); FLHIT(); REF(s); REF(d); FLWROTE(d); _e->copy(T(s), T(d)); }
 @end
 
 @interface FLIComputeEncoder : FLIObject <MTLComputeCommandEncoder>
@@ -590,6 +594,33 @@ static dispatch_queue_t fl_present_queue(void) {
     static dispatch_queue_t q; static dispatch_once_t once;
     dispatch_once(&once, ^{ q = dispatch_queue_create("frostline.indium.present", DISPATCH_QUEUE_SERIAL); });
     return q;
+}
+
+// lab 3 v54 L3-0305: copy a texture's level 0 into its IOSurface (row by row: the surface's rows may be padded)
+static dispatch_queue_t fl_present_queue(void);
+static void fl_surface_writeback(FLITexture *t) {
+    FLITexture *root = t->_surface ? t : t->_parent;
+    IOSurfaceRef s = root->_surface;
+    size_t bpe = fl_bpp(root->_fmt), sw = IOSurfaceGetWidth(s), sh = IOSurfaceGetHeight(s), sbpr = IOSurfaceGetBytesPerRow(s);
+    size_t w = MIN(root->_w, sw), h = MIN(root->_h, sh), rb = w * bpe, n = rb * h;
+    if (!w || !h || IOSurfaceGetBytesPerElement(s) != bpe || rb > sbpr) {
+        static std::atomic<long> bad{0}; if (++bad <= 3) FLLOG("iosurface writeback skipped: texture %lux%lu fmt=%lu, surface %zux%zu bpe=%zu bpr=%zu",
+            (unsigned long)root->_w, (unsigned long)root->_h, (unsigned long)root->_fmt, sw, sh, (size_t)IOSurfaceGetBytesPerElement(s), sbpr);
+        return;
+    }
+    static std::shared_ptr<Indium::CommandQueue> q = fl_idev->newCommandQueue();
+    static std::shared_ptr<Indium::Buffer> staging; static size_t stagingSize;
+    std::unique_lock<std::recursive_mutex> guard(fl_gpu_lock);
+    if (stagingSize < n) { staging = fl_idev->newBuffer(n, Indium::ResourceOptions::StorageModeShared); stagingSize = n; }
+    auto cb = q->commandBuffer(); auto bl = cb->blitCommandEncoder();
+    bl->copy(root->_t, 0, 0, { 0, 0, 0 }, { w, h, 1 }, staging, 0, rb, n); bl->endEncoding(); cb->commit(); cb->waitUntilCompleted();
+    IOSurfaceLock(s, 0, NULL);
+    uint8_t *dst = (uint8_t *)IOSurfaceGetBaseAddress(s); const uint8_t *src = (const uint8_t *)staging->contents();
+    if (dst) for (size_t y = 0; y < h; y++) memcpy(dst + y * sbpr, src + y * rb, rb);
+    IOSurfaceUnlock(s, 0, NULL);
+    guard.unlock();
+    static std::atomic<long> wn{0}; long k = ++wn;
+    if (k <= 3 || (fl_trace && (k & (k - 1)) == 0)) FLLOG("iosurface writeback #%ld %zux%zu fmt=%lu surface bpr=%zu%s", k, w, h, (unsigned long)root->_fmt, sbpr, dst ? "" : " (no base address)");
 }
 
 @implementation FLICommandBuffer {
@@ -672,7 +703,29 @@ static dispatch_queue_t fl_present_queue(void) {
     NSArray *present, *hs;
     @synchronized (self) { present = [_present copy]; hs = [_completed copy]; [_completed removeAllObjects]; }
     NSSet *refs; @synchronized (self) { refs = _refs; _refs = nil; }
+    // lab 3 v54 L3-0305: a texture made with newTextureWithDescriptor:iosurface:plane: is GPU memory of its own, so what
+    // this command buffer drew into it is copied into the IOSurface before anyone is told the work completed. Apps that
+    // present IOSurfaces themselves (Compose Multiplatform's CMPMetalLayer sets the surface as layer contents from a
+    // completed handler) otherwise show an untouched surface: Twine stayed white (MEASURED lab 3 v54). The copy needs a
+    // GPU round trip, so it runs on the present queue, never on the thread that reports completion.
+    NSMutableArray *surfaces = nil;
+    for (id r in refs) {
+        if (![r isKindOfClass:[FLITexture class]]) continue;
+        FLITexture *t = (FLITexture *)r;
+        if (t->_lastWriter == self && (t->_surface || (t->_parent && t->_parent->_surface))) { if (!surfaces) surfaces = [NSMutableArray array]; [surfaces addObject:t]; }
+    }
+    if (surfaces) {
+        dispatch_async(fl_present_queue(), ^{
+            for (FLITexture *t in surfaces) fl_surface_writeback(t);
+            [self fl_finishHandlers:present handlers:hs];
+            (void)refs;
+        });
+        return;
+    }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ (void)refs; });   // released after completion
+    [self fl_finishHandlers:present handlers:hs];
+}
+- (void)fl_finishHandlers:(NSArray *)present handlers:(NSArray *)hs {
     for (id d in present) {
         if ([d isKindOfClass:[FLIDrawable class]]) dispatch_async(fl_present_queue(), ^{ [(FLIDrawable *)d fl_presentNow]; });
         else [d present];

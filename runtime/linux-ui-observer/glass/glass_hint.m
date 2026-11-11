@@ -145,8 +145,44 @@ static void gh_drop_vibrant(CALayer *l) {
     if (mul) CGColorRelease(mul);
 }
 static void gh_lift_scale(CALayer *b, double scale);
+/* lab 2 C90: a HIDDEN layer's destIn/destOut compositing filter is held off while it stays hidden.
+ * MEASURED lab 2 t38 (NetNewsWire's back button, dmgoff, live layer edits): UIKit keeps a hidden BackButtonMaskView with
+ * compositingFilter destIn as the first sublayer of the bar button. On a device a hidden layer draws nothing; in DisplayHost's
+ * software CA renderer it empties its parent's blend group: the chevron is not drawn wherever the mask sits (moved after the
+ * chevron: still empty), multiplyBlendMode in its place draws it, and allowsGroupBlending NO on the parent draws it with
+ * destIn kept. UIKit sets the filter by a path no setter sees (lab 2 t37 cftrace), and each new bar button gets it again, so
+ * the scan (every visible window, 1 s, 100 ms while hot) clears it on hidden layers and gives it back when the layer is shown.
+ * A hidden layer's filter has no visible effect on a device, so nothing drawn changes there.
+ * lab 2 C93: SUPERSEDED. DisplayHost's render server now leaves nodes it does not draw out of their parent's blend group
+ * (arm-genuine-ca/sw_hidden_skip.h), so this hold is OFF by default and kept for one release: FROSTLINE_HIDDEN_CF_HOLD=1 turns it on. */
+static NSMapTable *gh_cf_held;
+static unsigned gh_cf_logs;
+static void gh_hidden_cf(CALayer *l) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("FROSTLINE_HIDDEN_CF_HOLD"); on = e && !strcmp(e, "1"); }
+    if (!on) return;
+    id cf = l.compositingFilter;
+    if (!l.hidden) {
+        if (cf || !gh_cf_held) return;
+        id held = [gh_cf_held objectForKey:l];
+        if (!held) return;
+        [CATransaction begin]; [CATransaction setDisableActions:YES]; l.compositingFilter = held; [CATransaction commit];
+        [gh_cf_held removeObjectForKey:l];
+        if (gh_cf_logs++ < 24) fprintf(stderr, "frostline-hidden-cf restored %s <%s>\n", object_getClassName(l), l.delegate ? object_getClassName(l.delegate) : "-");
+        return;
+    }
+    if (!cf) return;
+    NSString *name = nil;
+    @try { name = [cf isKindOfClass:[NSString class]] ? cf : [[cf valueForKey:@"type"] description]; } @catch (NSException *x) { (void)x; }
+    if (![name isEqualToString:@"destIn"] && ![name isEqualToString:@"destOut"]) return;
+    if (!gh_cf_held) gh_cf_held = [NSMapTable weakToStrongObjectsMapTable];
+    [gh_cf_held setObject:cf forKey:l];
+    [CATransaction begin]; [CATransaction setDisableActions:YES]; l.compositingFilter = nil; [CATransaction commit];
+    if (gh_cf_logs++ < 24) fprintf(stderr, "frostline-hidden-cf held %s on %s <%s>\n", name.UTF8String, object_getClassName(l), l.delegate ? object_getClassName(l.delegate) : "-");
+}
 static void gh_scan(CALayer *l, int depth, int *budget) {
     if (!l || depth > 60 || --*budget < 0) return;
+    gh_hidden_cf(l);   /* lab 2 C90 */
     /* phase D (MEASURED g48 vs g50): the selected-tab pill is _UITabSelectionView's own CABackdropLayer (gaussianBlur 2
      * + colorMatrix, groupName "<UITabSelectionView: ...>"); at its default scale CA's SW blur upsamples it into a
      * blocky smear, at scale 1 it is a clean pill. Lift it like the glass. */

@@ -66,6 +66,8 @@ static NSString *readableImage(const char *path) {
 #include "sw_fill18.h"
 #include "sw_sdf_memo.h"     /* lab 4 L4-0071 */
 #include "sw_raster_pool.h"   /* lab 4 L4-0071 */
+#include "sw_hidden_skip.h"   /* lab 2 C93 */
+#include "sw_secure_display.h"   /* lab 2 C94 */
 /* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
 typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;
 static void cvsw_swz_chunk(void *c,size_t i){cvsw_swz_job *j=c;NSUInteger o=i*j->chunk,l=o+j->chunk>j->n?j->n-o:j->chunk;cvSwizzleBGRA(j->q+o,j->p+o,l);}
@@ -569,6 +571,8 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     /* L4-0071: optional; a refused pin leaves the genuine dispatch_apply in place (logged, not fatal) */
     (void)cvsw_install(_base);
     (void)cvsdf_install(_base);   /* L4-0071: same policy */
+    (void)cvhid_install(_base);   /* lab 2 C93: a refused pin leaves QuartzCore unchanged (logged, not fatal) */
+    (void)cvsec_install(_base);   /* lab 2 C94: same policy */
     {int de=cvdmg_install(_base,_image);if(de){cvdmg.mode=0;fprintf(stderr,"frostline-damage refused: %d (full renders)\n",de);}}   /* L4-0081 */
     {int ce=cvclk_install(_base,_image);if(ce){cvclk.on=0;fprintf(stderr,"frostline-animclock refused: %d (1 s fallback)\n",ce);}}   /* L4-0094 */
     if(_api.isRunning() || [(id)ws serverIfRunning])return fail(error,EBUSY,@"Existing CA owner refused.");
@@ -970,18 +974,37 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
     [CATransaction begin];
     @try {
         [CATransaction setDisableActions:YES];
-        root.frame=frame;root.bounds=bounds;root.contentsScale=geometry.scale;
+        /* lab 2 C90: a scene granted another interface orientation (a landscape-only app) is drawn by UIKit in its own
+         * rotated bounds (874x402 for landscape) and rotated onto the fixed portrait display by the host, as SpringBoard's
+         * scene host does (MEASURED lab 2 t38: Panda Nap's window is 874x402 at the origin; the Mac frame shows it rotated,
+         * UI top at the display's right edge for LandscapeRight). The hosts go into a rotated scene layer; the system
+         * overlay (DisplayHost's alerts, display coordinates) stays on the unrotated root. Orientation 1: unchanged. */
+        CALayer *container=root;
+        if(geometry.interface_orientation==1) root.frame=frame,root.bounds=bounds;
+        else root.frame=frame,root.bounds=CGRectMake(0,0,frame.size.width,frame.size.height);
+        root.contentsScale=geometry.scale;
         root.transform=CATransform3DIdentity;root.sublayerTransform=CATransform3DIdentity;
         root.opaque=NO;root.opacity=1;root.masksToBounds=YES;
+        if(geometry.interface_orientation!=1) {
+            CGFloat angle=geometry.interface_orientation==4 ? M_PI_2 : geometry.interface_orientation==3 ? -M_PI_2 : M_PI;
+            CALayer *scene=[CALayer layer];
+            scene.bounds=bounds;scene.position=CGPointMake(frame.size.width/2,frame.size.height/2);
+            scene.transform=CATransform3DMakeRotation(angle,0,0,1);scene.contentsScale=geometry.scale;
+            scene.opaque=NO;scene.opacity=1;scene.masksToBounds=YES;
+            [root addSublayer:scene];container=scene;
+            static int64_t logged;
+            if(logged!=geometry.interface_orientation){logged=geometry.interface_orientation;
+                fprintf(stderr,"frostline-scene-rotate orientation=%lld angle=%g bounds=%gx%g\n",(long long)logged,angle,bounds.size.width,bounds.size.height);}
+        }
         for(NSUInteger k=0;k<count;k++) {
             CVGCANumericHost *host=references[order[k]][@"layer"];
-            host.frame=bounds;host.contentsScale=geometry.scale;
+            host.frame=container.bounds;host.contentsScale=geometry.scale;
             host.transform=CATransform3DIdentity;host.sublayerTransform=CATransform3DIdentity;
             host.opaque=NO;host.opacity=1;host.masksToBounds=YES;host.zPosition=0;
             host.inheritsTiming=NO;host.inheritsSecurity=NO;host.resizesHostedContext=NO;
             if(host.inheritsTiming || host.inheritsSecurity || host.resizesHostedContext) {
                 fail(error,EPROTO,@"Genuine host did not retain explicit v1 flags.");return nil;}
-            [root addSublayer:host]; /* lab 2 C42: level order (sublayer index), zPosition stays 0 */
+            [container addSublayer:host]; /* lab 2 C42: level order (sublayer index), zPosition stays 0 */
         }
         cvAddSystemOverlay(root);   /* lab 2 C47 */
     } @finally {[CATransaction commit];}
@@ -1069,7 +1092,7 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
             @"uikit_policy_parity_proved":@NO,@"ack_sent":@NO,@"input_supported":@NO,
             @"geometry_provenance_is_caller_obligation":@YES,@"scene_epoch_decimal":[NSString stringWithFormat:@"%llu",(unsigned long long)epoch],
             @"scene_layers":rows,@"scene_frame":@[@0,@0,@(g.scene_frame.width),@(g.scene_frame.height)],
-            @"scene_bounds":@[@0,@0,@(g.scene_bounds.width),@(g.scene_bounds.height)],@"interface_orientation":@1,
+            @"scene_bounds":@[@0,@0,@(g.scene_bounds.width),@(g.scene_bounds.height)],@"interface_orientation":@(g.interface_orientation),
             @"scene_to_display":@[@1,@0,@0,@1,@0,@0],@"display":self.displaySnapshot,
             @"producer_root_render_id_verified":@NO,@"foreign_commit_fence_established":@NO,
             @"server_pid_ownership_proved":@NO,@"numeric_host_namespace_only":@YES}];

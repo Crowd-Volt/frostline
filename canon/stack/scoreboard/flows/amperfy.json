@@ -43,19 +43,55 @@
     "focus": "Password"
    },
    {
-    "tap_label": "Login",
-    "until_gone": "Password",
-    "until_wait": 60
+    "key": "return",
+    "note": "L4-0146: Return in the password field logs in: passwordActionPressed() -> login() (V: Amperfy/Screens/ViewController/LoginVC.swift:158-160 @ ff150322942a). LoginVC has no keyboard avoidance, so the Login button sits under the keyboard"
+   },
+   {
+    "expect_gone": "Password",
+    "wait": 60,
+    "note": "the login form is gone (was the Login tap's until_gone)"
    },
    {
     "wait": 10,
     "note": "library sync"
    },
    {
+    "tap_label": "Close",
+    "exact": true,
+    "wait": 30,
+    "until_gone": "Synchronization",
+    "optional": true,
+    "note": "L4-0147 VERIFIED (BLeeEZ/amperfy @ ff150322942a): after login TabBarVC.viewDidAppear -> WelcomePopupPresenter.displayInfoPopupsIfNeeded (TabBarVC.swift:207, WelcomePopupPresenter.swift:26-47): the 'Synchronization' popup (LibrarySyncPopupVC, Main.storyboard button title 'Close'); MEASURED in t47-c424-w4a's last tree (Close at y 499 over Home)"
+   },
+   {
+    "tap_label": "Close",
+    "exact": true,
+    "wait": 8,
+    "until_gone": "Notifications",
+    "optional": true,
+    "note": "VERIFIED WelcomePopupPresenter.swift:49-64: the second popup 'Notifications' (same VC, 'Close') shown only while notification authorization was not asked; its Close requests authorization"
+   },
+   {
     "tap_any": [
-     "Albums"
+     "Don’t Allow",
+     "Don't Allow",
+     "Allow"
     ],
-    "wait": 60
+    "wait": 8,
+    "optional": true,
+    "note": "VERIFIED WelcomePopupPresenter.swift:60-62: Close -> localNotificationManager.requestAuthorization() = the iOS notifications alert (interactive alerts as on the Mac)"
+   },
+   {
+    "tap_label": "Library",
+    "exact": true,
+    "wait": 20,
+    "note": "VERIFIED TabBarVC.swift:47-97: iPhone tabs are a UISearchTab, 'Home' (TabNavigatorItem.home.title, LibraryNavigatorConfigurator.swift:67) and the UITabGroup 'Library' whose compact root is LibraryVC (AppStoryboard.segueToLibrary). There is NO 'Albums' tab: Albums is a row inside Library. MEASURED t47-c424-w4a last tree: tab buttons Home, Library, Search"
+   },
+   {
+    "tap_label": "Albums",
+    "exact": true,
+    "wait": 15,
+    "note": "VERIFIED LibraryDisplaySettings.swift:53-58 displayName 'Albums'; defaultSettings inUse lists .albums (line 188-200). exact: 'Newest Albums'/'Recent Albums'/'Random Albums' must not match"
    },
    {
     "tap_label": "Wave4 Tones",

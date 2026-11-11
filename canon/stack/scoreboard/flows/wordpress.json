@@ -1,0 +1,113 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/wordpress/backend.py",
+   "name": "wordpress"
+  }
+ ],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Enter your existing site address",
+   "Continue With WordPress.com"
+  ],
+  "min_interactive": 2,
+  "note": "pending Mac first screen; from source WordPress/Classes/ViewRelated/NUX/Controllers/LoginPrologue/LoginPrologueViewController.swift:168-185,309-318 (prologue buttons 'Continue With WordPress.com' id 'Prologue Continue Button' and 'Enter your existing site address' id 'Prologue Self Hosted Button'; brand view SplashPrologueViewController for the WordPress app, :12-17)"
+ },
+ "core": {
+  "gate": "login",
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from wordpress-mobile/WordPress-iOS@89cd29e271ed source and UI tests (Tests/AgentTests/ui-tests/text-post-publish.md, Tests/AgentTests/app-instructions.md, docs/simulator-sign-in.md); every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "why": "self-hosted sign-in has no in-app password form: LoginWithUrlView -> SelfHostedSiteAuthenticator.signIn asks the site for an application password through ASWebAuthenticationSession on wp-admin/authorize-application.php (SelfHostedSiteAuthenticator.swift:216-276), a web auth session (Frostline blocker). Upstream's own UI tests skip it: launch arguments -ui-test-site-url URL -ui-test-site-user USER -ui-test-site-pass APP_PASSWORD land in UserDefaults and are used instead of the web session when the typed site matches (SelfHostedSiteAuthenticator.swift:189-196,563-573, no DEBUG guard; docs/simulator-sign-in.md; Tests/AgentTests/app-instructions.md 'The app password is passed via launch arguments'). Gate until run.py's launch.app_args can take secrets (it formats each entry as a literal --app-arg, run.py:1037-1038) and the fixture exposes an application password (secret wordpress.app_password; WordPress allows application passwords over http only with WP_ENVIRONMENT_TYPE=local). Then: Enter your existing site address -> http://127.0.0.1:8095 -> Continue -> My Site -> Create -> Post -> title -> Publish -> Publish -> the server has the post (upstream text-post-publish.md). Text-only post: a featured image would need the missing Photos seed",
+  "steps": [
+   {
+    "tap_label": "Enter your existing site address",
+    "exact": true,
+    "until": "Add Self-Hosted Site",
+    "until_wait": 20,
+    "note": "VERIFIED LoginPrologueViewController.swift:177-185,315-318 button title; siteAddressTapped presents LoginWithUrlView in a form sheet (:245-270); nav title 'Add Self-Hosted Site' (Login/LoginWithUrlView.swift:72,145-149). Upstream login steps: docs/simulator-sign-in.md 'Self-hosted site' 1-3"
+   },
+   {
+    "type": "http://127.0.0.1:8095",
+    "focus": "example.com",
+    "note": "VERIFIED LoginWithUrlView.swift:75-80 TextField placeholder 'example.com' (identifier 'Site address', not matched by the ui-tree), URL keyboard; full URL because the fixture is plain http and the launch-argument site URL must be contained in the parsed site URL (SelfHostedSiteAuthenticator.swift:191-192)"
+   },
+   {
+    "tap_label": "Continue",
+    "exact": true,
+    "until_gone": "Add Self-Hosted Site",
+    "until_wait": 60,
+    "note": "VERIFIED DSButton SharedStrings.Button.continue 'Continue' (LoginWithUrlView.swift:44-50; Utility/SharedStrings.swift:21) -> startLogin: site discovery, then signIn with the launch-argument credentials (no web session) -> createSite -> dismiss (LoginWithUrlView.swift:106-140). Return also submits (.onSubmit, :97)"
+   },
+   {
+    "tap_any": [
+     "Not Now",
+     "Not now",
+     "Dismiss"
+    ],
+    "wait": 8,
+    "optional": true,
+    "note": "INFERRED any first-run overlay on My Site (Jetpack/notifications primers); self-hosted sign-in skips the login epilogue (NUX/Helpers/WordPressAuthenticationManager.swift:185-192)"
+   },
+   {
+    "tap_label": "Create",
+    "exact": true,
+    "until": "Post",
+    "until_wait": 20,
+    "wait": 60,
+    "note": "VERIFIED floating create button accessibilityLabel 'Create', id floatingCreateButton, SF Symbol plus (ViewRelated/System/Floating Create Button/CreateButtonCoordinator.swift:20-35); with several actions it presents the create sheet (:113-128). Upstream test step 2 (text-post-publish.md)"
+   },
+   {
+    "tap_label": "Post",
+    "exact": true,
+    "until": "Post title",
+    "until_wait": 30,
+    "note": "VERIFIED create sheet title Strings.post 'Post' (Floating Create Button/SheetActions.swift:13,74); exact so 'Post from Audio' (:75) never matches. Upstream test step 3"
+   },
+   {
+    "tap_any": [
+     "OK",
+     "Got it"
+    ],
+    "wait": 5,
+    "optional": true,
+    "note": "INFERRED the block-editor informative dialog shown when Gutenberg is auto-enabled for the site (Utility/Editor/EditorFactory.swift:30-35 shouldPresentInformativeDialog)"
+   },
+   {
+    "type": "Hello from wave5",
+    "focus": "Post title",
+    "note": "VERIFIED the WordPress app opens the Gutenberg editor for an empty post when the blog has Gutenberg enabled (Utility/Editor/EditorFactory.swift:17-24, newGutenberg is Reader-only by default: Utility/BuildInformation/RemoteFeatureFlag.swift:63-64; GutenbergSettings.swift:229-242 default editor .gutenberg). Title AX label 'Post title. Empty' / placeholder 'Add title' (WordPress/Resources/en.lproj/Localizable.strings:535,8065, Gutenberg's strings); INFERRED tap-label substring 'Post title' focuses it. Upstream test step 4"
+   },
+   {
+    "tap_label": "Publish",
+    "exact": true,
+    "until": "Publishing",
+    "until_wait": 15,
+    "note": "VERIFIED nav bar publishButton titled postEditorStateContext.publishButtonText (ViewRelated/Post/PostEditorNavigationBarManager.swift:81-85,166), enabled once the post hasContent (Post/PostEditorState.swift:193-197); it opens the pre-publishing sheet titled 'Publishing' (Post/Publishing/PublishPostViewController.swift:243-244). INFERRED the button text is 'Publish' for a new post by an admin. Upstream test step 7"
+   },
+   {
+    "tap_label": "Publish",
+    "exact": true,
+    "until_gone": "Publishing",
+    "until_wait": 30,
+    "note": "VERIFIED pre-publishing sheet primary button PrepublishingSheetStrings.publish 'Publish', id 'publish' (PublishPostViewController.swift:208-224,251-255). Upstream test step 8 'confirm by tapping Publish again'"
+   },
+   {
+    "fixture_cmd": "wordpress",
+    "args": [
+     "has-post",
+     "Hello from wave5"
+    ],
+    "note": "VERIFIED fixture contract has-post TITLE; upstream verification is the same REST search for the published title (text-post-publish.md 'Verification')"
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 5
+}

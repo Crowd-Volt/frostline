@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
-"""Generated media and documents served on the lab (wave 4, lab 4 turn 45, L4-0144): VLC's network stream, Kiwix's lab ZIM.
+"""Generated media and documents served on the lab (wave 4, lab 4 turn 45, L4-0144): VLC's network stream, Kiwix's lab ZIM;
+wave 5 (lab 4 turn 48, L4-0147): Open GPX Tracker's GPX, KeePassium's database, Delta's ROM, Pocket Casts' mp3.
 
   backend.py up | down | status
 
 up:   a fresh WORK/www (0700), made here (nothing downloaded; the content is ours, CC0):
-      - sample.mp4: 30 s colour bars + a 440 Hz tone, H.264 + AAC, faststart (jellyfin-ffmpeg);
+      - sample.mp4: 30 s of ffmpeg's testsrc2 (a moving pattern with a frame counter) + a 440 Hz tone, H.264 + AAC, faststart
+        (jellyfin-ffmpeg). L4-0147: it was SMPTE colour bars, a still picture, so a playing video never changed on screen: VLC's
+        "the player never shows" (t47-w4diag-a) was the full-screen player on frame 1 of a static clip with its controls hidden
+        (MEASURED p1.png), and its `changed` check could not pass by construction;
       - sample.mp3: 30 s tone (MP3);
       - wave4.zim: a 3-article ZIM ("Frostline", "Paris", "Wave 4"; our own text) when python-libzim is installed in
         ~/.local/opt/libzim-venv (optional; reported as zim: false otherwise);
+      - wave5.gpx: a 12-point track "Frostline Lab Walk" around the simulator's default location (GPX 1.1, ours);
+      - wave5.kdbx: a KeePass 4 database (pykeepass 4.1.1 in ~/.local/opt/pykeepass-venv, optional: kdbx false otherwise)
+        with one entry "Lab Router" / user "lab-admin"; its master password and the entry's password are random, only in
+        WORK/secrets.json (0600; keys kdbx_password, kdbx_entry_password), typed by flows with `type --secret`;
+      - wave5.nes: an 82-byte NES program of our own (iNES, NROM: 16 KB PRG + 8 KB empty CHR; CC0) that cycles the backdrop
+        colour every 16 frames, so a running emulator shows frames that change (Delta's `changed` check);
       served by Python's http.server on http://127.0.0.1:18991 only.
 down: stops the server by its recorded PID (exact argv) and deletes WORK.
-No accounts, no secrets. Prints one JSON line."""
-import argparse, shutil, subprocess, sys, time
+No accounts; the only secrets are the throwaway database's two passwords. Prints one JSON line."""
+import argparse, json, shutil, subprocess, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / '_lib'))
@@ -20,6 +30,7 @@ import fx  # noqa: E402
 HOME = Path.home()
 D_WORK = HOME / '.cache/frostline-fixtures/labfiles'
 VENV_PY = HOME / '.local/opt/libzim-venv/bin/python3'
+KP_PY = HOME / '.local/opt/pykeepass-venv/bin/python3'
 PORT = 18991
 ARTICLES = [('Frostline', 'Frostline runs iOS simulator apps on ARM64 Linux. This article is part of the lab ZIM fixture.'),
             ('Paris', 'Paris is the capital of France. This short article was written for the Frostline lab ZIM fixture.'),
@@ -45,6 +56,42 @@ with Creator(sys.argv[1]).config_indexing(True, 'eng') as c:
         c.add_item(A(t.replace(' ', '_'), t, '<html><head><meta charset="utf-8"><title>%s</title></head><body><h1>%s</h1><p>%s</p><p>%s</p></body></html>' % (t, t, body, links)))
 '''
 
+KDBX_SCRIPT = r'''
+import json, sys
+from pykeepass import create_database
+v = json.loads(sys.stdin.read())
+kp = create_database(sys.argv[1], password=v['kdbx_password'])
+g = kp.add_group(kp.root_group, 'Lab')
+kp.add_entry(g, 'Lab Router', 'lab-admin', v['kdbx_entry_password'], url='http://127.0.0.1:18991/', notes='Frostline lab entry (throwaway)')
+kp.add_entry(kp.root_group, 'Wave 5 Notes', 'frostline', v['kdbx_entry_password'] + '-2')
+kp.save()
+'''
+
+
+def nes_rom():
+    """iNES NROM-128: reset disables NMI/rendering, waits two vblanks, then loops: wait 16 vblanks (BIT $2002 polling), write
+    palette $3F00 = Y & $3F, reset the PPU address and scroll, show the background (all-zero tiles: every pixel is the backdrop),
+    INY. Hand-assembled at $C000 (vectors NMI/IRQ -> RTI)."""
+    code = bytes.fromhex(
+        '78 D8 A2 40 8E 17 40 A2 FF 9A E8 8E 00 20 8E 01 20 8E 10 40'   # C000 sei cld; ldx #$40 stx $4017; ldx #$ff txs inx; stx $2000/$2001/$4010
+        '2C 02 20 10 FB 2C 02 20 10 FB'                                  # C014 two vblank waits
+        'A0 00 A2 10 2C 02 20 10 FB CA D0 F8'                            # C01E ldy #0; loop: ldx #16; wait: bit $2002 bpl wait; dex bne wait
+        'A9 3F 8D 06 20 A9 00 8D 06 20 98 29 3F 8D 07 20'                # C02A $2006 = $3F00; $2007 = Y & $3F
+        'A9 00 8D 06 20 8D 06 20 8D 05 20 8D 05 20 A9 0A 8D 01 20'       # C03A address/scroll 0; $2001 = show background
+        'C8 4C 20 C0 40'.replace(' ', ''))                               # C04D iny; jmp loop; C051 rti
+    prg = bytearray(b'\xff' * 16384)
+    prg[:len(code)] = code
+    prg[0x3FFA:0x4000] = bytes([0x51, 0xC0, 0x00, 0xC0, 0x51, 0xC0])
+    return b'NES\x1a' + bytes([1, 1, 0, 0]) + bytes(8) + bytes(prg) + bytes(8192)
+
+
+def gpx():
+    lat0, lon0 = 37.334922, -122.009033
+    pts = ''.join('<trkpt lat="%.6f" lon="%.6f"><ele>%d</ele><time>2026-11-11T08:%02d:00Z</time></trkpt>' % (lat0 + 0.0004 * i, lon0 + 0.0003 * (i % 4), 20 + i, i)
+                  for i in range(12))
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="Frostline lab" xmlns="http://www.topografix.com/GPX/1/1">'
+            '<metadata><name>Frostline Lab Walk</name></metadata><trk><name>Frostline Lab Walk</name><trkseg>%s</trkseg></trk></gpx>\n' % pts)
+
 
 def up(a):
     work = Path(a.work)
@@ -60,7 +107,7 @@ def up(a):
     www.mkdir()
     q = ['-hide_banner', '-loglevel', 'error']
     try:
-        subprocess.run([str(ff)] + q + ['-f', 'lavfi', '-i', 'smptehdbars=size=640x360:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=440',
+        subprocess.run([str(ff)] + q + ['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-f', 'lavfi', '-i', 'sine=frequency=440',
                                         '-t', '30', '-c:v', 'libx264', '-profile:v', 'main', '-pix_fmt', 'yuv420p', '-preset', 'veryfast',
                                         '-c:a', 'aac', '-b:a', '96k', '-shortest', '-movflags', '+faststart', '-metadata', 'title=Frostline sample',
                                         str(www / 'sample.mp4')], check=True, timeout=300)
@@ -73,6 +120,18 @@ def up(a):
         r = subprocess.run([str(VENV_PY), '-I', '-c', ZIM_SCRIPT, str(www / 'wave4.zim')], input='\n'.join('%s\t%s' % x for x in ARTICLES),
                            capture_output=True, text=True, timeout=120)
         zim = r.returncode == 0 and (www / 'wave4.zim').is_file()
+    # Firefox (wave 5): a download, not inline playback. http.server sends .mp3 as audio/mpeg (Firefox plays it inline,
+    # DownloadHelper.swift:37-61 at 94e3031e) and .bin as application/octet-stream
+    shutil.copyfile(www / 'sample.mp3', www / 'sample.mp3.bin')
+    (www / 'wave5.gpx').write_text(gpx())
+    (www / 'wave5.nes').write_bytes(nes_rom())
+    sec = {'kdbx_password': fx.new_password(), 'kdbx_entry_password': fx.new_password()}
+    sp = fx.write_secrets(work, sec)
+    kdbx = False
+    if KP_PY.is_file():
+        r = subprocess.run([str(KP_PY), '-I', '-c', KDBX_SCRIPT, str(www / 'wave5.kdbx')], input=json.dumps(sec), capture_output=True, text=True,
+                           timeout=120)
+        kdbx = r.returncode == 0 and (www / 'wave5.kdbx').is_file()
     log = open(work / 'server.log', 'ab')
     p = subprocess.Popen([sys.executable, '-I', '-m', 'http.server', str(PORT), '--bind', '127.0.0.1', '--directory', str(www)],
                          stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, cwd=str(work))
@@ -81,7 +140,7 @@ def up(a):
         fx.stop_exact(p.pid, 'http.server', str(work))
         return fx.out(ok=False, error='file server did not start')
     return fx.out(ok=True, api='http://127.0.0.1:%d' % PORT, listen=fx.listeners([PORT]), files=sorted(x.name for x in www.iterdir()),
-                  zim=zim, seconds=round(time.time() - t, 1))
+                  zim=zim, kdbx=kdbx, secrets=str(sp), seconds=round(time.time() - t, 1))
 
 
 def down(a):

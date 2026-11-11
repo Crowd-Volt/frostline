@@ -1,0 +1,113 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "dir": "fixtures/feeds",
+   "port": 18990
+  }
+ ],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Welcome to Firefox",
+   "Continue",
+   "By continuing, you agree to the"
+  ],
+  "min_interactive": 1,
+  "note": "pending Mac first screen; from source firefox-ios/Client/TermsOfServiceManager.swift:72-82 (fresh-install ToS card: title String.Onboarding.TermsOfService.Title 'Welcome to %@' = Shared/Strings.swift:2493-2496 with AppName.shortName 'Firefox' BrowserKit/Sources/Shared/AppName.swift:8; body agreement 'By continuing, you agree to the %@' Strings.swift:2160-2162; primary 'Continue' Strings.swift:2179-2182); tos-feature status true on developer (nimbus-features/tosFeature.yaml:16-18); UI test handles this card first (XCUITests/ModernKitOnboardingTests.swift:47-55 handleTermsOfService)"
+ },
+ "core": {
+  "gate": null,
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from mozilla-mobile/firefox-ios@94e3031e9152 source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "why": "accept the ToS card and skip the brand-refresh onboarding (welcome, address bar, theme, sync) -> type http://127.0.0.1:18990/wave5.html in the address bar -> the lab page renders in WKWebView -> follow the 'Second page' link -> download sample.mp3 from labfiles (Download Now sheet, completed toast; starts the download Live Activity on iOS 17+, download-live-activities-feature on for developer) -> the tab tray shows the page-2 tab",
+  "steps": [
+   {
+    "tap_any": [
+     "Continue"
+    ],
+    "wait": 40,
+    "optional": true,
+    "note": "first-run ToS card. VERIFIED TermsOfServiceManager.swift:72-82 primary button String.Onboarding.Modern.BrandRefresh.TermsOfUse.AgreementButtonTitleV2 = 'Continue' (Strings.swift:2179-2182), action endOnboarding; UI test OnboardingScreen.handleTermsOfService (PageScreens/OnboardingScreen.swift:152-163) taps the ToS primary button (id TermsOfService.OnboardingPrimaryButton, Selectors/OnboardingSelectorSet.swift:52,87-91)"
+   },
+   {
+    "tap_any": [
+     "Not Now",
+     "Continue"
+    ],
+    "repeat": 5,
+    "gap": 3,
+    "wait": 20,
+    "optional": true,
+    "note": "first-run onboarding cards, brand-refresh variant (VERIFIED nimbus-features/onboardingFrameworkFeature.yaml:50-56 developer defaults enable-modern-ui + should-use-brand-refresh-configuration true; cards :237-319): welcome secondary 'Not Now' (Strings.swift:2203-2205), address bar 'Continue' (Strings.swift:2221-2223), theme 'Continue' (Strings.swift:2254-2256), sync secondary 'Not Now' (Strings.swift:2277-2279). Same order as the UI test completeModernOnboardingFlow (OnboardingScreen.swift:476-498: secondary, primary, primary, secondary)"
+   },
+   {
+    "type": "http://127.0.0.1:18990/wave5.html",
+    "focus": "Search or enter address",
+    "note": "VERIFIED address field placeholder String.AddressToolbar.LocationPlaceholder 'Search or enter address' (Strings.swift:8936-8939) set by AddressToolbarContainerModel.swift:74 -> LocationView.swift:597; the text field has an identifier but no accessibilityLabel (LocationView.swift:803), so it matches by placeholder as DuckDuckGo's flow does. UI test LoadURLByTyping taps AddressToolbar.searchTextField and types the URL (XCUITests/registerUrlBarNavigation.swift:34-46). Explicit http:// because the fixture is plain HTTP"
+   },
+   {
+    "key": "return",
+    "note": "VERIFIED the UI test submits with \\r (registerUrlBarNavigation.swift:46)"
+   },
+   {
+    "expect": "Wave 5 Lab",
+    "wait": 45,
+    "contains": true,
+    "note": "INFERRED the lab page heading read from the web view (L4-0109). wait 45: https-upgrade-feature is on for developer (nimbus-features/httpsUpgradeFeature.yaml:16-18), so WebKit first tries https and falls back (Tab.swift:538-543 preferredHTTPSNavigationPolicy .automaticFallbackToHTTP)"
+   },
+   {
+    "tap_label": "Second page",
+    "exact": true,
+    "until": "Wave 5 second page",
+    "until_wait": 20,
+    "note": "INFERRED a link in the page by label (L4-0109); re-sent until page 2's heading shows, in case a contextual-hint popover took the first tap (Client/Frontend/ContextualHint)"
+   },
+   {
+    "expect": "Wave 5 second page",
+    "wait": 20,
+    "contains": true,
+    "note": "INFERRED page 2 heading (fixture content proposed by lab 4 t48: wave5-2.html)"
+   },
+   {
+    "tap_label": "Download sample",
+    "exact": true,
+    "until": "Download Now",
+    "until_wait": 20,
+    "note": "VERIFIED a non-HTML response is offered as a download only when the web view cannot show it or it is an attachment/octet-stream (DownloadHelper.swift:37-61; BrowserViewController+WebViewDelegates.swift:998,1059-1066). audio/mpeg plays inline, and labfiles is a plain http.server (fixtures/labfiles/backend.py:133, no Content-Disposition), so the link must point at an octet-stream copy, e.g. http://127.0.0.1:18991/sample.mp3.bin (http.server types .bin as application/octet-stream -> always a download, DownloadHelper.swift:43-45), or labfiles must send Content-Disposition: attachment (fixture need). Then handleDownloadFiles presents the Download Now sheet (WebViewDelegates.swift:1232-1245)"
+   },
+   {
+    "tap_label": "Download Now",
+    "exact": true,
+    "until_gone": "Download Now",
+    "until_wait": 10,
+    "note": "VERIFIED DownloadHelper.swift:106-110 sheet row String.OpenInDownloadHelperAlertDownloadNow 'Download Now' (Strings.swift:6496-6499) -> okAction enqueues the download (WebViewDelegates.swift:1237-1239); the queue starts the download Live Activity on iOS 17+ when download-live-activities-feature is on (BrowserViewController+DownloadQueueDelegate.swift:28-40; nimbus-features/downloadLiveActivitiesFeature.yaml:16-18)"
+   },
+   {
+    "expect": "sample.mp3",
+    "wait": 30,
+    "contains": true,
+    "note": "VERIFIED completed toast: ButtonToast with labelText = filename and button String.DownloadsButtonTitle 'Downloads' (BrowserViewController+DownloadQueueDelegate.swift:136-150; Strings.swift:6501-6504). INFERRED filename sample.mp3 from the URL path (HTTPDownload). Transient toast (UX.downloadToastDuration), so polled right after Download Now"
+   },
+   {
+    "tap_label": "Tabs open",
+    "until": "Wave 5 Lab page 2",
+    "until_wait": 15,
+    "note": "VERIFIED toolbar tabs button a11yLabel String.Toolbars.TabsButtonAccessibilityLabel 'Tabs open' (NavigationActionsBuilder.swift:144-145, BrowserActionsBuilder.swift:132-133; Strings.swift:8901-8904), identifier Toolbar.tabsButton used by the UI tests to open the tab tray (XCUITests/FxScreenGraph.swift:338-342)"
+   },
+   {
+    "expect": "Wave 5 Lab page 2",
+    "wait": 15,
+    "contains": true,
+    "note": "INFERRED the tab tray cell shows the tab's <title> (fixture wave5-2.html <title>Wave 5 Lab page 2</title>, proposed by lab 4 t48)"
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 5
+}

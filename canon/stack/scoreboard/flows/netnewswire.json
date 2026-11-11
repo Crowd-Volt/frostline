@@ -23,7 +23,7 @@
  },
  "core": {
   "gate": null,
-  "validated": "lab 4 turn 24 on canon4.13 + L4-0104/0105 (live): toolbar and menu by label; the SwiftUI sheet Add by position",
+  "validated": "lab 4 turn 24 on canon4.13 + L4-0104/0105 (live): toolbar and menu by label; the SwiftUI sheet Add by position; L4-0146 (lab 4 turn 47): + the feed Inspector (steps 19-25, from source at f73735e7)",
   "why": "add a local feed and read its article, then open Settings and find its rows (L4-0144: a fair test of the strict storyboard compile, root note 2026-11-10)",
   "steps": [
    {
@@ -126,6 +126,55 @@
     "until_gone": "Timeline Layout",
     "until_wait": 10,
     "note": "close Settings"
+   },
+   {
+    "swipe_label": "Frostline Fixture Feed",
+    "by": [
+     -260,
+     0
+    ],
+    "ms": 300,
+    "until": "More",
+    "until_wait": 4,
+    "tries": 3,
+    "note": "L4-0146: the feed Inspector is reached from the row's trailing swipe actions: Delete, Rename and, for a feed, More (icon-only, accessibilityLabel \"More\") (V: iOS/MainFeed/MainFeedCollectionViewController.swift trailingSwipeActionsConfigurationProvider, Ranchero-Software/NetNewsWire @ f73735e7 (the Linux bundle's BUILD.md pin)); the swipe starts at x 360 (the row's trailing side; the list is full width) with y from the row's label",
+    "x": 360
+   },
+   {
+    "tap_label": "More",
+    "exact": true,
+    "until": "Get Info",
+    "until_wait": 6,
+    "note": "More opens an action sheet titled with the feed's name: Get Info, Home Page, Copy Feed URL... (V: same file, moreAction -> getInfoAlertAction)"
+   },
+   {
+    "tap_label": "Get Info",
+    "exact": true,
+    "until": "Notify About New Articles",
+    "until_wait": 10,
+    "note": "Get Info -> coordinator.showFeedInspector(for:) -> Inspector.storyboard FeedInspectorViewController (V: getInfoAlertAction)"
+   },
+   {
+    "expect": "Notify About New Articles",
+    "wait": 10,
+    "note": "Inspector.storyboard static row label (V: iOS/Inspector/Inspector.storyboard)"
+   },
+   {
+    "expect": "Always Use Reader View",
+    "wait": 5,
+    "note": "Inspector.storyboard static row label (V)"
+   },
+   {
+    "expect": "127.0.0.1:18990/feeds/frostline.xml",
+    "contains": true,
+    "wait": 5,
+    "note": "the Feed URL section's label: feedURLLabel.text = feed.url (V: iOS/Inspector/FeedInspectorViewController.swift:53); section header \"Feed URL\" (V: storyboard headerTitle)"
+   },
+   {
+    "tap_label": "Done",
+    "until_gone": "Notify About New Articles",
+    "until_wait": 10,
+    "note": "the Inspector's leftBarButtonItem systemItem=done -> done(_:) dismisses it (V: Inspector.storyboard, FeedInspectorViewController.swift:107)"
    }
   ]
  }

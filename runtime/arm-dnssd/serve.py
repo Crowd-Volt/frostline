@@ -168,7 +168,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--preallocated-out-identity', type=json.loads,
                         help='Default-off exact empty output directory identity from the confined parent; never accepts a parent-tree grant.')
-    parser.add_argument('--seconds', type=int, default=90, choices=range(1, 3621))  # canon4.6: 60-minute sessions
+    parser.add_argument('--seconds', type=int, default=90, choices=list(range(1, 3621)) + [86420])  # canon4.6: 60-minute sessions; canon4.25: the exec-host device (24 h)
     args = parser.parse_args()
     assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() != 0   # canon4.11 P118 (K1)
     assert ROOT.resolve() == ROOT and stat.S_IMODE(ROOT.stat().st_mode) == 0o700

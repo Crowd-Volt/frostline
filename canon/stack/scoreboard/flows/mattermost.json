@@ -21,83 +21,135 @@
  },
  "core": {
   "gate": null,
-  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
-  "why": "connect to the lab Mattermost (fixture `mattermost`, http://127.0.0.1:8065) -> log in with the throwaway user -> Town Square -> post a message (server confirms) -> a message from the second user arrives live",
+  "validated": "not validated on Linux: redrafted by lab 4 t46 (L4-0145) from mattermost/mattermost-mobile source and its Detox e2e tests (detox/e2e) at the pinned SHA and the Mac first screen; every step cites its evidence in \"note\" (VERIFIED = read in source/tests/frame, INFERRED = derived). No step was fitted to a Linux run",
+  "why": "connect to the lab Mattermost (http://127.0.0.1:8065, display name Lab) -> log in -> the phone lands on the channel list (team Wave4) -> open Town Square -> the welcome post shows -> post a message (server confirms) -> a peer's message arrives live",
   "steps": [
    {
     "tap_any": [
-     "Don’t Allow",
+     "Don\u2019t Allow",
+     "Don't Allow",
      "Allow"
     ],
-    "wait": 10,
+    "wait": 15,
     "optional": true,
-    "note": "the notifications alert over Connect to your server (Mac frame)"
+    "note": "VERIFIED Mac frame: iOS notifications alert over Connect to your server at first launch"
+   },
+   {
+    "expect": "Connect to your server",
+    "wait": 60,
+    "note": "VERIFIED en.json:854 mobile.components.select_server_view.msg_connect; server/header.tsx:59-61 testID server_header.title.connect_to_server; Mac frame"
    },
    {
     "type": "http://127.0.0.1:8065",
-    "focus": "Server URL"
-   },
-   {
-    "tap_any": [
-     "Display Name",
-     "Display name"
-    ],
-    "wait": 5,
-    "optional": true
+    "focus": "Enter Server URL",
+    "note": "VERIFIED server/form.tsx:186-194 label 'Enter Server URL' (en.json:853), testID server_form.server_url.input (Detox server.ts serverUrlInput). NOT 'Server URL' (old draft matched only by substring)"
    },
    {
     "type": "Lab",
-    "optional": true
+    "focus": "Display Name",
+    "note": "VERIFIED server/form.tsx:202-210 label 'Display Name' (en.json:852), testID server_form.server_display_name.input; empty by default (config.json DefaultServerName ''); Connect stays disabled until URL AND display name are set (server/index.tsx:142-148). Detox connectToServer types both (server.ts:57-59)"
+   },
+   {
+    "key": "return",
+    "note": "VERIFIED server/form.tsx:146-152,207: Display Name onSubmitEditing (returnKey 'done') -> onConnect when advanced options are closed. Avoids the keyboard covering Connect"
    },
    {
     "tap_label": "Connect",
-    "until_gone": "Connect",
-    "until_wait": 40
+    "exact": true,
+    "wait": 3,
+    "optional": true,
+    "note": "fallback only if return did not connect. VERIFIED en.json:849, testID server_form.connect.button (Detox tapConnectButton server.ts:209-221). exact: 'Connect to your server' must not match"
+   },
+   {
+    "expect": "Log In to Your Account",
+    "wait": 45,
+    "note": "VERIFIED login/index.tsx:157-161 (en.json:950) testID login_options.title.login_to_account; Detox connectToServer waits for login_form.username.input (server.ts:73)"
+   },
+   {
+    "tap_any": [
+     "Okay"
+    ],
+    "wait": 6,
+    "optional": true,
+    "note": "VERIFIED push_proxy.ts alertPushProxyError/Unknown, button 'Okay' (en.json:107), fired 1 s after the login screen shows (server/index.tsx:425-441). Detox dismisses it on iOS (server.ts:150-200). Conditional: only when ping sends a device_id (general.ts:62,101) - likely absent on a sim without an APNs token"
    },
    {
     "type": {
      "secret": "mattermost.username"
     },
-    "focus": "Username",
-    "no_verify": true
+    "focus": "Email or Username",
+    "no_verify": true,
+    "note": "VERIFIED login/form.tsx:207-231,366: label joins Email+Username with ' or ' when EnableSignInWithEmail and EnableSignInWithUsername are true (fixture sets both; LDAP needs a licence) -> 'Email or Username'; testID login_form.username.input"
    },
    {
     "type": {
      "secret": "mattermost.password"
     },
-    "focus": "Password"
+    "focus": "Password",
+    "note": "VERIFIED login/form.tsx:386-392 label 'Password' (en.json:680), testID login_form.password.input; shown because guest magic link is off (form.tsx:131,320)"
+   },
+   {
+    "key": "return",
+    "note": "VERIFIED login/form.tsx:388-390 password onSubmitEditing={onLogin}, returnKey 'join'"
    },
    {
     "tap_label": "Log In",
-    "until_gone": "Password",
-    "until_wait": 40
+    "exact": true,
+    "wait": 3,
+    "optional": true,
+    "note": "fallback. VERIFIED en.json:681 'Log In', testID login_form.signin.button (form.tsx:334); 'Logging In' while busy"
    },
    {
-    "tap_any": [
-     "Not now",
-     "Not Now",
-     "Don’t Allow",
-     "Allow",
-     "Skip"
+    "tap_hosted": [
+     201,
+     545
     ],
-    "wait": 8,
-    "optional": true
+    "process": "safariviewservice",
+    "ready_text": "Not Now",
+    "wait": 6,
+    "tries": 2,
+    "optional": true,
+    "note": "iOS's \"Save Password?\" sheet after a password sign-in is drawn by SafariViewService, outside the app's ui-tree; it covers the app and takes the next tap (MEASURED t46-diag3: the Town Square row and the intro sheet's Done went to the sheet). Dismissed with Not Now as Swiftfin's flow does (L4-0142's hosted tap, checked against the hit-test pid). Mattermost's own Detox tests dismiss this sheet: label 'Save Password' -> 'Not Now' (detox/e2e/support/ui/screen/channel_list.ts:404-406) (L4-0145)",
+    "until_gone_text": "Not Now"
+   },
+   {
+    "expect": "Wave4",
+    "wait": 60,
+    "note": "VERIFIED phone lands on the CHANNEL LIST, no channel opened: entry/common.ts:397-403 (first load, !isTablet -> setCurrentTeamAndChannelId(team, '')). Header testID channel_list_header.team_display_name = team display name (Detox smoke server_login MM-T4675_1, server_login.e2e.ts:58-60); fixture display_name 'Wave4'. Server name 'Lab' is channel_list_header.server_display_name"
+   },
+   {
+    "expect": "Town Square",
+    "wait": 60,
+    "note": "VERIFIED row Text = channel display_name (channel_item.tsx:144, channel_body.tsx:62-64). Row testID channel_list.category.channels.channel_item.town-square, label id ...town-square.display_name (Detox channel_list.ts:91-97). Detox first waits for categories.loading to go and channel_list.flat_list to exist (channel_list.ts:362-385)"
+   },
+   {
+    "tap_label": "Town Square",
+    "until": "Write to Town Square",
+    "until_wait": 20,
+    "note": "VERIFIED Detox ChannelScreen.open('channels', name) -> tapSidebarPublicChannelDisplayName taps the display_name label (channel_list.ts:184-215; messaging MM-T4786_1, message_post MM-T4782_1). Row is a TouchableOpacity (channel_item.tsx:181)"
+   },
+   {
+    "tap_label": "scheduled_post.tooltip.close.button",
+    "wait": 3,
+    "optional": true,
+    "note": "VERIFIED Detox dismissScheduledPostTooltip after every channel open (channel.ts:215-228). Expected absent here: needs config ScheduledPosts AND a licence (queries/servers/scheduled_post.ts:82-96); fixture server is unlicensed"
    },
    {
     "expect": "Welcome to the wave 4 lab team",
-    "wait": 40,
-    "contains": true
+    "wait": 30,
+    "contains": true,
+    "note": "VERIFIED fixture backend.py WELCOME posted by the peer in town-square"
    },
    {
     "type": "hello from wave4",
-    "focus": "Write to Town Square"
+    "focus": "Write to Town Square",
+    "note": "VERIFIED post_input.tsx:72-80,394 placeholder create_post.write 'Write to {channelDisplayName}' (en.json:445) -> 'Write to Town Square'; testID channel.post_draft.post.input (draft_input.tsx:182; Detox post_draft.ts getPostInput('channel.'))"
    },
    {
-    "tap_any": [
-     "Send",
-     "send"
-    ],
-    "wait": 10
+    "tap_label": "channel.post_draft.send_action.send.button",
+    "until": "channel.post_draft.send_action.send.button.disabled",
+    "until_wait": 10,
+    "note": "VERIFIED send_button.tsx:65,93-99: icon-only TouchableWithFeedback, NO accessibilityLabel and no 'Send' text; testID `${testID}.send.button` + '.disabled' while empty, prefix channel.post_draft.send_action (draft_input.tsx:184; Detox send_button.ts). After sending the input clears and the id flips to .disabled (Detox message_post MM-T4782_1, channel.ts tapSendButton:557-561). Return key does not send (multiline input)"
    },
    {
     "fixture_cmd": "mattermost",
@@ -106,19 +158,28 @@
      "hello from wave4",
      "--wait",
      "20"
-    ]
+    ],
+    "note": "VERIFIED backend.py has_post: post by the app user containing the text in town-square/off-topic"
+   },
+   {
+    "expect": "hello from wave4",
+    "wait": 15,
+    "contains": true,
+    "note": "INFERRED the sent post is in the post list (Detox MM-T4782_1 asserts postListPostItem visible); the draft is cleared so only the list can match"
    },
    {
     "fixture_cmd": "mattermost",
     "args": [
      "peer-post",
      "peer message for wave4"
-    ]
+    ],
+    "note": "VERIFIED backend.py peer_post: admin posts in Town Square"
    },
    {
     "expect": "peer message for wave4",
-    "wait": 20,
-    "contains": true
+    "wait": 30,
+    "contains": true,
+    "note": "INFERRED live websocket delivery into the open channel; no Detox test at this SHA checks a post arriving while the channel is open (they create posts before opening, e.g. mark_as_unread MM-T245_1)"
    },
    {
     "alive": true

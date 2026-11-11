@@ -1,0 +1,145 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/openhab/backend.py",
+   "name": "openhab"
+  }
+ ],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 45,
+  "any_label": [
+   "Menu",
+   "Connecting\u2026",
+   "Cannot connect",
+   "No network connection"
+  ],
+  "min_interactive": 1,
+  "note": "pending Mac first screen; from source: a fresh home is in demo mode (OpenHABCore/Sources/OpenHABCore/Util/Preferences.swift:137 demomode = true, demo URL https://demo.openhab.org :1014-1015) showing the Main UI web view (openHAB/UI/OpenHABRootView.swift:270, :482-493); offline it shows ConnectingPlaceholder 'Connecting\u2026' / 'Cannot connect \u2014 retrying' / 'Cannot connect to the server' / 'No network connection' (openHAB/UI/OpenHABRootView.swift:55-69); the toolbar menu button is Label('Menu') (openHAB/UI/AppMenuButton.swift:238-243)"
+ },
+ "core": {
+  "gate": null,
+  "why": "leave demo mode: Menu -> current home's gear -> Home Settings -> Demo Mode off -> local URL http://127.0.0.1:8080 -> save -> Menu -> sitemap 'Wave 5 Lab' -> the Lab frame shows Lab Light and Temperature 21.5 -> flip the Lab Light switch -> the server's Lab_Light is ON (fixture openhab item-state)",
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from openhab/openhab-ios@8a46916730ad source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "steps": [
+   {
+    "tap_any": [
+     "Don\u2019t Allow",
+     "Don't Allow",
+     "Allow"
+    ],
+    "wait": 10,
+    "optional": true,
+    "note": "VERIFIED openHAB/AppDelegate.swift:115,163-171: didFinishLaunching calls registerForPushNotifications -> UNUserNotificationCenter.requestAuthorization (skipped only under the UITest env var); INFERRED iOS alert wording"
+   },
+   {
+    "tap_label": "Menu",
+    "exact": true,
+    "wait": 30,
+    "until": "gear",
+    "until_wait": 6,
+    "note": "VERIFIED openHAB/UI/AppMenuButton.swift:238-243 Button { isPresented.toggle() } label: Label('Menu', systemSymbol: .line3Horizontal), identifier HamburgerButton (UI test app.buttons['HamburgerButton'].tap(), openHABUITests/OpenHABUITests.swift:40-41). until: the popover's home header gear (next step)"
+   },
+   {
+    "tap_label": "gear",
+    "exact": true,
+    "wait": 10,
+    "until": "Home Settings",
+    "until_wait": 6,
+    "note": "VERIFIED openHAB/UI/ToolbarMenu.swift:699-711 header Button { showCurrentHomeSettings = true } label: Image(systemSymbol: .gear); UI test app.buttons['gear'] then expects the settings (openHABUITests/OpenHABUITests.swift:128-134). INFERRED 'gear' is its AX label (the test's query matches label or identifier). Sheet title navigationTitle('Home Settings') (openHAB/UI/SettingsView/HomeSettingsView.swift:187)"
+   },
+   {
+    "tap_label": "Demo Mode",
+    "exact": true,
+    "wait": 10,
+    "until": "Local server",
+    "until_wait": 6,
+    "note": "VERIFIED openHAB/UI/SettingsView/ConnectionSettingsView.swift:26-27 Toggle('Demo Mode') identifier 'Demo Mode'; UI test taps app.switches with label 'Demo Mode' (openHABUITests/OpenHABUITests.swift:138-143). Off -> the 'Local server' and 'Remote server' sections appear (ConnectionSettingsView.swift:29-38; headers String(localized: 'Local server'))"
+   },
+   {
+    "swipe_label": "URL",
+    "index": 0,
+    "x": 300,
+    "by": [
+     0,
+     0
+    ],
+    "ms": 80,
+    "wait": 10,
+    "note": "VERIFIED openHAB/UI/SettingsView/SingleConnectionSettingsView.swift:71-89 LabeledContent { TextField('URL', ...) .multilineTextAlignment(.trailing) } label: { Text('URL') + Bonjour button }; the local section comes first (ConnectionSettingsView.swift:30). Both the Text and the TextField are labelled 'URL', so this is a zero-distance swipe (a tap) at x=300 on the first match's row: INFERRED the trailing text field covers x=300 on the 402 pt screen"
+   },
+   {
+    "type": "http://127.0.0.1:8080",
+    "note": "VERIFIED the field takes a URL (keyboardType .URL, no autocapitalisation: SingleConnectionSettingsView.swift:74-77); fixture contract http://127.0.0.1:8080, no auth"
+   },
+   {
+    "tap_any": [
+     "checkmark",
+     "Checkmark",
+     "Save",
+     "Done"
+    ],
+    "wait": 10,
+    "note": "VERIFIED openHAB/UI/SettingsView/SettingsSheetModifier.swift:59-69 trailing toolbar Button(action: onSave) { Image(systemSymbol: .checkmark) } shown only while the form is dirty; no text label, so INFERRED AX label = the symbol's name 'checkmark' (as 'gear' in the UI test; Frostline names image-only buttons by their SF Symbol, L4-0105, flows/netnewswire.json)"
+   },
+   {
+    "tap_any": [
+     "OK"
+    ],
+    "wait": 10,
+    "optional": true,
+    "note": "VERIFIED openHAB/UI/SettingsView/HomeSettingsView.swift:351-366 onSave: a changed, untested local URL shows alert 'Local Network Access Required' first (:188-202); its Button('OK') commits the save and dismisses (:193-196). Optional: absent if the URL landed in the remote field (that also connects)"
+   },
+   {
+    "tap_label": "Menu",
+    "exact": true,
+    "wait": 30,
+    "until": "Wave 5 Lab",
+    "until_wait": 20,
+    "tries": 3,
+    "note": "VERIFIED the menu's Sitemaps section lists the server's sitemaps (openHAB/UI/ToolbarMenu.swift:519-527, sitemapsMenu :367-401) titled by label by default (Preferences.swift:148-153 .label); fixture sitemap wave5 labelled 'Wave 5 Lab'. Re-tapped: the list fills once the new connection fetches (MenuDataService.swift:38)"
+   },
+   {
+    "tap_label": "Wave 5 Lab",
+    "exact": true,
+    "wait": 10,
+    "until": "Lab Light",
+    "until_wait": 20,
+    "note": "VERIFIED ToolbarMenu.swift:398-399 row .onTapGesture { select(.sitemap(sitemap.name)) } (a single tap waits out the double-tap gesture first); UI test taps the sitemap row by label (openHABUITests/OpenHABUITests.swift:109-117). Widget rows show Text(labelText) (openHAB/UI/SwiftUI/Rows/SwitchRowView.swift:41-46) -> 'Lab Light'"
+   },
+   {
+    "expect": "21.5",
+    "contains": true,
+    "wait": 20,
+    "note": "VERIFIED fixture Number Lab_Temperature 'Temperature' 21.5 \u00b0C; rows show the label value as Text(labelValue) (Text/Number widgets: openHAB/UI/SwiftUI/Rows/TextRowView.swift:33,46, GenericRowView.swift:28). Proves the REST sitemap page loaded"
+   },
+   {
+    "swipe_label": "Lab Light",
+    "x": 335,
+    "by": [
+     0,
+     0
+    ],
+    "ms": 80,
+    "wait": 10,
+    "note": "VERIFIED SwitchRowView.swift:56-70 the switch is Toggle('') .labelsHidden() at the row's trailing end (no AX label of its own) and sends ON/OFF via viewModel.sendCommand (:23-25). INFERRED a tap at x=335 on the 'Lab Light' row hits the toggle (inset-grouped row, 402 pt screen)"
+   },
+   {
+    "fixture_cmd": "openhab",
+    "args": [
+     "item-state",
+     "Lab_Light",
+     "ON"
+    ],
+    "note": "VERIFIED fixture contract (BRIEF): the server's Lab_Light state is ON"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

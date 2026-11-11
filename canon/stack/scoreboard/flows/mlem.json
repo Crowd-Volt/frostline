@@ -21,7 +21,7 @@
  "core": {
   "gate": null,
   "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
-  "why": "sign in to the lab Lemmy (fixture `lemmy`, https://127.0.0.1 over the lab CA) with the throwaway user -> the Local feed shows the seeded posts -> open one -> its comment shows -> the session survives",
+  "why": "sign in to the lab Lemmy (fixture `lemmy`, https://127.0.0.1 over the lab CA) with the throwaway user -> the Local feed (picked from the feed menu; the default Subscribed feed is empty) shows the seeded posts -> open one -> its comment shows -> the session survives",
   "steps": [
    {
     "tap_label": "Log In",
@@ -56,6 +56,19 @@
     "until_wait": 30
    },
    {
+    "tap_hosted": [
+     201,
+     545
+    ],
+    "process": "safariviewservice",
+    "ready_text": "Not Now",
+    "wait": 6,
+    "tries": 2,
+    "optional": true,
+    "note": "iOS's \"Save Password?\" sheet after a password sign-in is drawn by SafariViewService, outside the app's ui-tree; it covers the app and takes the next tap (MEASURED t46-diag3: the Town Square row and the intro sheet's Done went to the sheet). Dismissed with Not Now as Swiftfin's flow does (L4-0142's hosted tap, checked against the hit-test pid). Mlem signs in with a SecureField (L4-0145)",
+    "until_gone_text": "Not Now"
+   },
+   {
     "tap_any": [
      "Dismiss",
      "Not Now",
@@ -63,6 +76,18 @@
     ],
     "wait": 5,
     "optional": true
+   },
+   {
+    "tap_label": "Posts from communities you subscribe to",
+    "contains": true,
+    "wait": 20,
+    "note": "VERIFIED: logged in, the feed is the default feed_default = .subscribed (Configuration/User Settings/SettingsValues.swift), empty for the fixture user (not subscribed, fixtures/lemmy/backend.py); its header (FeedHeaderView 'Subscribed' / 'Posts from communities you subscribe to', Feed Header/FeedDescription.swift:40-41) is a Menu of feeds (Tabs/Feeds/FeedsView.swift:128-136) (L4-0145)"
+   },
+   {
+    "tap_label": "Local",
+    "exact": true,
+    "wait": 10,
+    "note": "VERIFIED: FeedSelectionMenuView Button(feed.description.label) (FeedsView.swift:220-235), 'Local' = 'Posts from <host> communities' (FeedDescription.swift:31-32); the seeded community wave4 is local (L4-0145)"
    },
    {
     "expect": "Hello from the Frostline lab",

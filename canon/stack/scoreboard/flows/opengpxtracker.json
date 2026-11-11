@@ -1,0 +1,119 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50,
+  "variant": "location.37.334922_-122.009033"
+ },
+ "fixtures": [],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Start Tracking",
+   "Save",
+   "Reset"
+  ],
+  "min_interactive": 1,
+  "note": "pending Mac first screen; from source OpenGpxTracker/ViewController.swift:575-615; OpenGpxTracker/en.lproj/Localizable.strings:10-14",
+  "before": [
+   {
+    "tap_any": [
+     "Allow While Using App",
+     "Allow Once",
+     "Allow While Using the App"
+    ],
+    "optional": true,
+    "wait": 10,
+    "note": "VERIFIED OpenGpxTracker/ViewController.swift:109 requests Always authorization. INFERRED system permission wording; first-run permission only."
+   }
+  ]
+ },
+ "core": {
+  "gate": null,
+  "why": "Start tracking at a fixed location, explicitly record a waypoint at that location, save a named GPX and find it in Your files. No route or distance growth: the 2 m location filter can suppress further fixed-point track updates (ViewController.swift:113). The waypoint action records the point independently; UI exposes no trackpoint count.",
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from merlos/iOS-Open-GPX-Tracker@cd0954ffcd5a source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "steps": [
+   {
+    "tap_any": [
+     "Allow While Using App",
+     "Allow Once"
+    ],
+    "wait": 15,
+    "optional": true,
+    "note": "Mac first screen (apps/mac-gt/wave5/opengpx.png): the system location alert 'Allow “GPX Tracker” to use your location?' covers the map at launch (interactive alerts, as on the Mac)"
+   },
+   {
+    "tap_label": "Start Tracking",
+    "note": "VERIFIED OpenGpxTracker/ViewController.swift:575-577,1164-1172; English START_TRACKING at en.lproj/Localizable.strings:10."
+   },
+   {
+    "expect": "Pause",
+    "wait": 10,
+    "note": "VERIFIED OpenGpxTracker/ViewController.swift:213-222 sets Pause while tracking; en.lproj/Localizable.strings:11."
+   },
+   {
+    "expect": "37.334922, -122.009033",
+    "contains": true,
+    "wait": 30,
+    "note": "VERIFIED OpenGpxTracker/ViewController.swift:1481-1507 formats the received fixed coordinates to six decimals; en.lproj/Localizable.strings:26. INFERRED callback delivery timing."
+   },
+   {
+    "wait": 3,
+    "note": "INFERRED allow fixed-point follow centring to settle before point-recording baseline; VERIFIED OpenGpxTracker/ViewController.swift:88 followUser defaults true and :1513-1514 centres map."
+   },
+   {
+    "screenshot": "before-recorded-point",
+    "note": "VERIFIED OpenGpxTracker/GPXMapView.swift:211-214 adds a visible annotation when recording a waypoint. INFERRED map-only baseline region used by the following changed check."
+   },
+   {
+    "tap": [
+     117,
+     762
+    ],
+    "note": "INFERRED coordinate for the image-only addPin button on a 390x844 portrait device; VERIFIED OpenGpxTracker/ViewController.swift:584-590,763-783 places it left of Start Tracking; :1110-1116 adds the current coordinate to session/Core Data; GPXMapView.swift:211-214 adds its annotation. This records a waypoint even if no subsequent track callback arrives. INFERRED projection uses safe-area bottom 810, pin centre 117,762; kButtonSmallSize=48, kButtonLargeSize=96, separation=6 at ViewController.swift:57-63."
+   },
+   {
+    "changed": "before-recorded-point",
+    "region": [
+     70,
+     210,
+     250,
+     400
+    ],
+    "min_pct": 0.05,
+    "note": "VERIFIED OpenGpxTracker/ViewController.swift:1110-1116 and GPXMapView.swift:211-214 record and draw the new waypoint. INFERRED 390x844 map crop and small threshold check point annotation appeared, with fixed location and no route. UI has no trackpoint count; this check is for the explicit waypoint."
+   },
+   {
+    "tap_label": "Save",
+    "note": "VERIFIED OpenGpxTracker/ViewController.swift:600-604,1181-1194 opens Save as with the filename field focused."
+   },
+   {
+    "key": "backspace",
+    "count": 64,
+    "note": "INFERRED initial field focus/caret; VERIFIED OpenGpxTracker/ViewController.swift:1191-1193 prefills a generated filename. Clear at most 64 characters with supported repeated Backspace."
+   },
+   {
+    "type": "Frostline Fixed Point",
+    "note": "VERIFIED OpenGpxTracker/ViewController.swift:1191-1202 uses this field as the persisted GPX filename; INFERRED keyboard focus."
+   },
+   {
+    "tap_label": "Save",
+    "wait": 10,
+    "note": "VERIFIED OpenGpxTracker/ViewController.swift:1196-1205 exports session (including the recorded waypoint) and writes GPXFileManager.save."
+   },
+   {
+    "tap": [
+     29,
+     100
+    ],
+    "note": "INFERRED image-only folder button coordinate for 390x844 portrait; VERIFIED OpenGpxTracker/ViewController.swift:537-545,718-726 and :982-987 presents GPXFilesTableViewController. No accessibility label is defined for the custom folder image."
+   },
+   {
+    "expect": "Frostline Fixed Point",
+    "contains": true,
+    "wait": 20,
+    "note": "VERIFIED OpenGpxTracker/GPXFilesTableViewController.swift:217-224 displays the saved fileName; OpenGpxTracker/ViewController.swift:1200-1202 writes the requested name. Contains permits the .gpx suffix."
+   }
+  ]
+ }
+}

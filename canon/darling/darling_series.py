@@ -1176,6 +1176,11 @@ SERIES = [
          origin="lab 3 v53 (PR #131, lab 3's series 0147)", evidence='lab 3 v53: posix_spawn of hello-c and hello-uikit under exec',
          what="a fork child's mach_init uses its own reply port; posix_spawn libSystem hooks only for Darling's v4 structure (L3-0302)",
          why="fork children used the parent's reply port; posix_spawn hook slots vs the sim's v5 struct"),
+    dict(id='D154', slug='corefoundations-preferences-write-again-sandbox-passthrough-access-is-granted',
+         fn=lambda: apply_patch(I / 'main/c420/d154-0151.patch'),
+         origin="lab 3 v54 (PR #152, lab 3's series 0151, L3-0303)", evidence="lab 3 v54: 0 CF preference refusals in the cold loop x20 and 5 apps; apps' own plists on disk; CompatProbe defaults.standard synchronize=true",
+         what='__mac_syscall(Sandbox) call 12 (sandbox_passthrough_access) returns 0; call 4 stays ESRCH (D145)',
+         why='D145 answered call 12 EPERM, which CFPDSource reads as no write access: every CFPreferences write was refused'),
     # ---- pending: lab 3's core-sbx6 entries, superseded by D15 (= D90's source) and D17 (dead-thread reap) ----
     dict(id='D90', slug='xnu-emulation-bsdthread-terminate-releases-thread-port', fn=d_thread_port_release, pending='superseded by D15 and D17 (lab 3 core-sbx16; the core-sbx6 dispatcher pool stalled launch)',
          origin='lab 3 (core-sbx4)', evidence='lab3 ui-canon2 core-sbx4 receipt; task_threads 12,013 at +120 s before',

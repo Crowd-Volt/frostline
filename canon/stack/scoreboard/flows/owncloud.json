@@ -1,0 +1,141 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/ocis/backend.py",
+   "name": "ocis"
+  }
+ ],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Start setup",
+   "Welcome to ownCloud",
+   "The following steps will guide you through the setup process."
+  ],
+  "min_interactive": 1,
+  "note": "pending Mac first screen; from source ownCloud/App Controllers/AppRootViewController.swift:121-127 (no account -> BookmarkSetupViewController with hasIntro = true) and ownCloud/Bookmarks/Setup/Steps/BookmarkSetupStepIntroViewController.swift:31,38-39 ('Start setup', 'Welcome to %@' with Branding appDisplayName, APP_PRODUCT_NAME ownCloud in ownCloud.xcodeproj/project.pbxproj:5259; subtitle 'The following steps will guide you through the setup process.'). Release notes popup is skipped on a fresh install (Release Notes/ReleaseNotesHostViewController.swift:168-200); beta warning is off by default (ownCloudAppShared/Tools/VendorServices.swift:173)"
+ },
+ "core": {
+  "gate": null,
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from owncloud/ios-app@ff9a48da52e9 source (SDK owncloud/ios-sdk@72a2121c9408, the pinned submodule) and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "why": "add the lab oCIS account with basic auth (Start setup -> Server URL https://127.0.0.1:9200 -> Server Username/Password -> Login -> Account setup complete) -> open Personal -> Add item -> Upload file -> pick sample.mp3 from On My iPhone in the document picker -> the server has the file. AUTH CHOICE (SDK source): OCConnection prepareForSetup probes every method and BookmarkComposer takes preferredAuthenticationMethods.first (ownCloud/Bookmarks/Composer/BookmarkComposer.swift:158-163); the preference order defaults to OIDC, OAuth2, Basic (ios-sdk ownCloudSDK/Connection/OCConnection.m:144). OIDC wins whenever GET /.well-known/openid-configuration returns 2xx JSON (OCAuthenticationMethodOpenIDConnect.m:670-700), and a webfinger issuer link even skips the WWW-Authenticate probe that detects Basic (OCConnection+Setup.m:682-687). oCIS serves OIDC discovery by default, so against a stock oCIS the app goes to 'Open login page' = ASWebAuthenticationSession (a Frostline blocker). Basic is picked only if the fixture makes /.well-known/openid-configuration and /.well-known/webfinger fail (404) and answers an unauthenticated PROPFIND /remote.php/dav/files with WWW-Authenticate: Basic (OCAuthenticationMethodBasicAuth.m:138-148, OCAuthenticationMethod+OCTools.m:49-80); the alternative is the managed setting connection.allowed-authentication-methods = [com.owncloud.basicauth] (doc/CONFIGURATION.json:1563), which needs an MDM/managed-config path. Fixture need: hide OIDC discovery",
+  "steps": [
+   {
+    "tap_label": "Start setup",
+    "exact": true,
+    "until": "Server URL",
+    "until_wait": 20,
+    "note": "VERIFIED BookmarkSetupStepIntroViewController.swift:31 continueButtonLabelText 'Start setup' -> composer.doneIntro() (:51-53, BookmarkComposer.swift:99-107); next step serverURL (BookmarkComposer.swift:478-491). No upstream UI tests at this pin (ownCloudTests/ and ownCloudAppTests/ hold only Info.plist and metadata)"
+   },
+   {
+    "type": "https://127.0.0.1:9200",
+    "focus": "Server URL",
+    "note": "VERIFIED BookmarkSetupStepEnterURLViewController.swift:27-33 title 'Server URL' and text field accessibilityLabel 'Server URL' (placeholder 'https://'), becomes first responder on appear (:44-47)"
+   },
+   {
+    "tap_label": "Proceed",
+    "exact": true,
+    "until": "Server Username",
+    "until_wait": 60,
+    "note": "VERIFIED default continue label 'Proceed' (Setup/BookmarkSetupStepViewController.swift:65), enabled once the URL normalises (EnterURL :50-56); handleContinue -> composer.enterURL -> prepareForSetup (BookmarkComposer.swift:126-163, HUD 'Contacting server…'). Reaching 'Server Username' means Basic was picked (withCredentials = !isTokenBased, BookmarkComposer.swift:492-493); 'Open login page' instead means OIDC (BookmarkSetupStepAuthenticateViewController.swift:42-45), see why"
+   },
+   {
+    "type": {
+     "secret": "ocis.username"
+    },
+    "focus": "Server Username",
+    "no_verify": true,
+    "note": "VERIFIED BookmarkSetupStepAuthenticateViewController.swift:59-62 username field accessibilityLabel 'Server Username' (placeholder 'Username'), first responder on appear (:93-95)"
+   },
+   {
+    "type": {
+     "secret": "ocis.password"
+    },
+    "focus": "Server Password",
+    "note": "VERIFIED BookmarkSetupStepAuthenticateViewController.swift:64-67 password field accessibilityLabel 'Server Password', secureTextEntry"
+   },
+   {
+    "tap_label": "Login",
+    "exact": true,
+    "until": "Account setup complete",
+    "until_wait": 60,
+    "note": "VERIFIED continue label 'Login' with credentials (BookmarkSetupStepAuthenticateViewController.swift:40-41); Basic auth checks the password with GET ocs/v2.php/cloud/capabilities (Account Setup and Authentication.md:218-226); then server configuration and the optional 'Preparing account' step (Steps/BookmarkSetupStepPrepopulateViewController.swift:88-91, it moves on by itself) -> Finished step (BookmarkSetupViewController.swift:192-201)"
+   },
+   {
+    "tap_label": "Done",
+    "exact": true,
+    "until_gone": "Account setup complete",
+    "until_wait": 20,
+    "note": "VERIFIED Steps/BookmarkSetupStepFinishedViewController.swift:26,32 title 'Account setup complete', continue 'Done' (optional Name field, accessibilityLabel 'Name', :39)"
+   },
+   {
+    "tap_label": "Personal",
+    "exact": true,
+    "until": "Add item",
+    "until_wait": 20,
+    "wait": 60,
+    "note": "VERIFIED oCIS is drive-based: the account section lists core.personalDriveDataSource and 'Spaces' (ownCloudAppShared/Client/Account/Controller/AccountController.swift:331-347); the personal drive is named 'Personal' (ios-sdk ownCloudSDK/Drive/OCDrive.m:167-170). INFERRED the iPhone root shows the sidebar account section after setup (AppRootViewController.swift:121-131 switches the content to contentBrowserController)"
+   },
+   {
+    "tap_label": "Add item",
+    "exact": true,
+    "until": "Upload file",
+    "until_wait": 10,
+    "optional": true,
+    "note": "optional: a new user's Personal folder is empty and then lists 'Upload file' inline, so the next step can run without the menu. VERIFIED folder navigation bar plus button: accessibilityLabel 'Add item', identifier client.file-add, a menu of folderAction actions (ClientItemViewController.swift:664-682). An empty folder also lists the same actions inline (emptyFolder location, :499-512, :1380-1393)"
+   },
+   {
+    "tap_label": "Upload file",
+    "exact": true,
+    "until": "Browse",
+    "until_wait": 15,
+    "note": "VERIFIED ownCloud/Client/Actions/Actions+Extensions/UploadFileAction.swift:28-29 name 'Upload file', locations folderAction + emptyFolder; run() presents UIDocumentPickerViewController(.import, allowsMultipleSelection true) (:36-46). Photos path ('Upload from your photo library', UploadMediaAction.swift:134) not used: no Photos seed"
+   },
+   {
+    "tap_label": "Browse",
+    "exact": true,
+    "optional": true,
+    "wait": 10,
+    "note": "INFERRED system document picker tab bar (Recents/Browse); already on Browse on some launches"
+   },
+   {
+    "tap_label": "On My iPhone",
+    "contains": true,
+    "until": "sample",
+    "until_wait": 15,
+    "optional": true,
+    "note": "INFERRED document picker location for the labfiles copies placed in Files 'On My iPhone' root before launch (brief: labfiles contract); document-picker path (the app has no URL import). Optional when the picker reopens there; the has-file check is the verdict"
+   },
+   {
+    "tap_label": "sample",
+    "contains": true,
+    "wait": 10,
+    "note": "INFERRED file cell 'sample' / 'sample.mp3' (extension may be hidden); with allowsMultipleSelection the tap selects it (UploadFileAction.swift:41)"
+   },
+   {
+    "tap_label": "Open",
+    "exact": true,
+    "until_gone": "On My iPhone",
+    "until_wait": 15,
+    "note": "INFERRED the picker's Open button confirms a multi-selection; documentPicker(_:didPickDocumentsAt:) uploads each URL to the folder (UploadFileAction.swift:58-69)"
+   },
+   {
+    "fixture_cmd": "ocis",
+    "args": [
+     "has-file",
+     "sample.mp3"
+    ],
+    "note": "VERIFIED fixture contract: ocis has-file NAME (WebDAV). Upload name = url.lastPathComponent (UploadFileAction.swift:62)"
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 5
+}

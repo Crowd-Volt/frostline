@@ -1,0 +1,115 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50,
+  "app_args": [
+   "-shouldShowInitialOnboardingFlow",
+   "NO"
+  ]
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/labfiles/backend.py",
+   "name": "labfiles"
+  }
+ ],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "We noticed you’re not logged in",
+   "Podcasts",
+   "Profile",
+   "Discover"
+  ],
+  "min_interactive": 2,
+  "note": "pending Mac first screen; from source podcasts/Main/MainTabBarController.swift:222-250 (with -shouldShowInitialOnboardingFlow NO the intro carousel is skipped and, logged out, the encourage-account-creation modal shows once: Onboarding/OnboardingFlow.swift:67-68, Encourage Account Creation/Modal/InformationalModalView.swift:57, title 'We noticed you’re not logged in' en.lproj/Localizable.strings:5578); tab bar 'Podcasts' / 'Playlists' / 'Discover' / 'Profile' (MainTabBarController.swift:23,98-108; Localizable.strings:2203,5805,506,2215)"
+ },
+ "core": {
+  "gate": null,
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from Automattic/pocket-casts-ios@f50241ce16bb source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "why": "skip the server-bound onboarding with a launch argument (offline the intro carousel cannot be left: Get Started -> Interests and Recommendations both wait forever on the Discover server, Onboarding/InterestsView.swift:55-73 and OnboardingRecommendationsView.swift:31-59, the modal is full screen with no dismiss, Intro Carousel/IntroCarouselView.swift:110-112; LoginCoordinator.swift:276-289). -shouldShowInitialOnboardingFlow NO overrides the UserDefaults read (Settings.swift:954-967, key Constants.swift:165), the same effect as the DEBUG QA hook PC_QA_FIXTURES=quiet (Developer Menu/QALaunchHooks.swift:14,215) which needs an environment variable run.py cannot set. Then close the account prompt -> Profile -> Files -> Add File -> pick sample.mp3 from On My iPhone (document picker; the app has no URL import) -> Save -> play it from the Files list -> the row's button turns to Pause playback (AVPlayer playing)",
+  "steps": [
+   {
+    "tap_any": [
+     "close",
+     "Close"
+    ],
+    "wait": 15,
+    "optional": true,
+    "note": "first-run encourage-account-creation modal (logged out, first eligible launch: Settings.swift:1450-1460, FeatureFlag encourageAccountCreation). VERIFIED nav bar close item UIBarButtonItem(image: 'close') -> dismissTapped (Encourage Account Creation/Modal/InformationalModalViewModel.swift:38-41,94-97); INFERRED its AX label is the image name 'close'"
+   },
+   {
+    "tap_label": "Profile",
+    "exact": true,
+    "until": "Files",
+    "until_wait": 20,
+    "note": "VERIFIED tab bar item title L10n.profile 'Profile' (MainTabBarController.swift:23; Localizable.strings:2215); Profile lists a 'Files' row for every user (ProfileViewController.swift:514-516 .uploadedFiles, :389-391)"
+   },
+   {
+    "tap_label": "Files",
+    "exact": true,
+    "until": "Add File",
+    "until_wait": 15,
+    "note": "VERIFIED ProfileViewController.swift:389-391 row label L10n.files 'Files' (Localizable.strings:980) -> UploadedViewController (:468-469); empty state 'Listen or watch your own files' with action 'Add File' (UploadedViewController.swift:37-56; Localizable.strings:935,968)"
+   },
+   {
+    "tap_label": "Add File",
+    "exact": true,
+    "until": "Browse",
+    "until_wait": 15,
+    "note": "VERIFIED empty-state action L10n.fileUploadAddFile 'Add File' -> addFile() presents UIDocumentPickerViewController(forOpeningContentTypes: supportedUserFileTypes, asCopy: true), single selection (UploadedViewController.swift:44-46,256-263)"
+   },
+   {
+    "tap_label": "Browse",
+    "exact": true,
+    "optional": true,
+    "wait": 10,
+    "note": "INFERRED system document picker tab (Recents/Browse); may already be on Browse"
+   },
+   {
+    "tap_label": "On My iPhone",
+    "contains": true,
+    "until": "sample",
+    "until_wait": 15,
+    "note": "INFERRED picker location holding the labfiles copies placed in Files 'On My iPhone' root before launch (brief: labfiles contract)"
+   },
+   {
+    "tap_label": "sample",
+    "contains": true,
+    "until": "Save",
+    "until_wait": 20,
+    "note": "INFERRED file cell 'sample' / 'sample.mp3'; single selection picks on tap. VERIFIED didPickDocumentsAt presents AddCustomViewController(fileUrl:) (UploadedViewController.swift:385-392), titled 'Add File' with nav bar 'Save' (AddCustomViewController.swift:220-226,248; Localizable.strings:974); name defaults to the file name without extension, 'sample' (AddCustomViewController.swift:163-165)"
+   },
+   {
+    "tap_label": "Save",
+    "exact": true,
+    "until_gone": "Save",
+    "until_wait": 20,
+    "note": "VERIFIED saveTapped -> UserEpisodeManager.addUserEpisode(title: name, ...) and dismiss (AddCustomViewController.swift:336-366)"
+   },
+   {
+    "expect": "sample",
+    "wait": 15,
+    "contains": true,
+    "note": "INFERRED the new file row in the Files list (EpisodeCell, UploadedViewController+Table.swift:6,25) titled with the saved name"
+   },
+   {
+    "tap_label": "Play",
+    "exact": true,
+    "until": "Pause playback",
+    "until_wait": 20,
+    "note": "VERIFIED the row's action button accessibilityLabel L10n.play 'Play' in the play state, L10n.podcastPausePlayback 'Pause playback' while playing (Common Components/MainEpisodeActionView.swift:225-233; Localizable.strings:1526,2041). INFERRED a local file row shows the play state (it is already on the device)"
+   },
+   {
+    "expect": "Pause playback",
+    "wait": 15,
+    "note": "VERIFIED same file: the label flips only when PlaybackManager reports the episode playing; persisted/changed result of the flow"
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 5
+}

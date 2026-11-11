@@ -1,0 +1,118 @@
+{
+  "launch": {
+    "timeout_s": 180,
+    "expect_s": 50
+  },
+  "fixtures": [
+    {
+      "exec": "fixtures/labfiles/backend.py",
+      "name": "labfiles"
+    }
+  ],
+  "alerts": "interactive",
+  "usable": {
+    "wait_s": 40,
+    "any_label": [
+      "Welcome",
+      "Continue",
+      "Open Database"
+    ],
+    "min_interactive": 1,
+    "note": "pending Mac first screen; from source KeePassium/general/onboarding/OnboardingCoordinator.swift:25-38,230-235; KeePassiumLib/KeePassiumLib/l10n/LString+general.swift:54-58,1143-1147",
+    "before": [
+      {
+        "tap_label": "Continue",
+        "optional": true,
+        "wait": 3,
+        "note": "VERIFIED KeePassium/general/onboarding/OnboardingCoordinator.swift:35-36 Intro Continue. First-run only."
+      },
+      {
+        "tap_label": "Skip",
+        "optional": true,
+        "wait": 3,
+        "note": "VERIFIED KeePassium/general/onboarding/OnboardingCoordinator.swift:40-54 optional AutoFill Skip. Do not activate external settings."
+      },
+      {
+        "tap_label": "Continue",
+        "optional": true,
+        "wait": 3,
+        "note": "VERIFIED KeePassium/general/onboarding/OnboardingCoordinator.swift:56-67 Data Protection Continue. First-run only."
+      },
+      {
+        "tap_label": "Skip",
+        "optional": true,
+        "wait": 3,
+        "note": "VERIFIED KeePassium/general/onboarding/OnboardingCoordinator.swift:70-81 App Protection Skip. First-run only."
+      },
+      {
+        "tap_label": "Continue",
+        "optional": true,
+        "wait": 3,
+        "note": "VERIFIED KeePassium/general/onboarding/OnboardingCoordinator.swift:83-97 Database Setup Continue dismisses onboarding through showNext (:147-150). First-run only."
+      }
+    ]
+  },
+  "core": {
+    "gate": null,
+    "why": "Open the seeded wave5.kdbx through the app document picker, unlock using labfiles secret, open Lab Router and copy lab-admin; expect Copied. No labfiles server-side assertion is defined for local unlock/copy.",
+    "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from keepassium/KeePassium@e651df4f89b0 source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+    "steps": [
+      {
+        "tap_label": "Open Database",
+        "wait": 10,
+        "note": "VERIFIED KeePassium/database/database-picker/DatabasePickerCoordinator+emptyState.swift:24-29 Open Database invokes external picker; +add.swift:24-31 uses UIDocumentPicker for database UTIs."
+      },
+      {
+        "tap_label": "Browse",
+        "optional": true,
+        "wait": 5,
+        "note": "INFERRED system Browse label/initial pane; VERIFIED KeePassium/database/database-picker/DatabasePickerCoordinator+add.swift:24-31 presents UIDocumentPicker. Optional if Browse already active."
+      },
+      {
+        "tap_label": "On My iPhone",
+        "wait": 10,
+        "note": "INFERRED system Files location label; VERIFIED KeePassium/database/database-picker/DatabasePickerCoordinator+add.swift:24-31 uses document picker; depends on contracted Files seed, not HTTP download."
+      },
+      {
+        "tap_label": "wave5",
+        "contains": true,
+        "wait": 15,
+        "note": "INFERRED fixture file row, extension may be hidden; VERIFIED KeePassium/database/database-picker/DatabasePickerCoordinator+add.swift:35-40,149-157 selects picked database. labfiles contract supplies wave5.kdbx."
+      },
+      {
+        "tap_label": "Password",
+        "wait": 15,
+        "note": "VERIFIED KeePassium/database/unlocker/Base.lproj/DatabaseUnlockerVC.storyboard:66 password placeholder; identifier password_field is NOT used as label."
+      },
+      {
+        "type": {
+          "secret": "labfiles.kdbx_password"
+        },
+        "note": "VERIFIED KeePassium/database/unlocker/Base.lproj/DatabaseUnlockerVC.storyboard:66 password field; fixture contract supplies this secret for wave5.kdbx. Never literal."
+      },
+      {
+        "tap_label": "Unlock",
+        "wait": 15,
+        "note": "VERIFIED KeePassium/database/unlocker/Base.lproj/DatabaseUnlockerVC.storyboard:181 visible Unlock button; no identifier matching."
+      },
+      {
+        "tap_label": "Lab Router",
+        "contains": true,
+        "wait": 30,
+        "note": "INFERRED fixture entry at initial root (labfiles contract must place Lab Router at root or flatten initial group); VERIFIED KeePassium/database/group-viewer/GroupViewerVC+itemActions.swift:88 selects entries and GroupViewerDataSource.swift:39 uses resolvedTitle."
+      },
+      {
+        "tap_label": "lab-admin",
+        "contains": true,
+        "wait": 10,
+        "note": "VERIFIED KeePassium/database/entry-viewer/ViewEntryFieldCells.swift:125-127 displays field name and valueText; EntryFieldViewerVC.swift:205-227,352-353 tapping a field copies resolved text. INFERRED fixture lab-admin is displayed unmasked and its visible text is an AX label (not an identifier)."
+      },
+      {
+        "expect": "Copied",
+        "contains": true,
+        "wait": 3,
+        "note": "VERIFIED KeePassium/database/entry-viewer/FieldCopiedView.swift:41 uses titleCopiedToClipboard; KeePassiumLib/KeePassiumLib/l10n/LString+general.swift:483-487 value Copied. Checks copy feedback, not pasteboard bytes."
+      }
+    ]
+  }
+}

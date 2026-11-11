@@ -134,6 +134,29 @@ static BOOL signature(Class cls, SEL selector, const char *encoding, BOOL factor
     return actual && !strcmp(actual, encoding);
 }
 
+/* lab 2 C90: a scene granted a non-portrait launch orientation (FROSTLINE_SCENE_INTERFACE_ORIENTATION 2..4, the FrontBoard
+ * host's) is drawn rotated onto the portrait display. Plans stay in display points (screenshots, tap X Y); UIKit hit-tests
+ * a touch in its scene's own space (MEASURED lab 2 t38: a display-space tap on a LandscapeRight scene reached UIKit at
+ * (0,0) with no window), so the app's touches are mapped into the scene, as backboardd maps a touch into the touched
+ * context. Portrait (1): identity. Routed plans (a hosted view service's own scene) are not mapped. */
+static long scene_orientation(void) {
+    static long o;
+    if (!o) {
+        const char *e = getenv("FROSTLINE_SCENE_INTERFACE_ORIENTATION");
+        o = (e && e[0] >= '1' && e[0] <= '4' && !e[1]) ? e[0] - '0' : 1;
+    }
+    return o;
+}
+static void display_to_scene(double *x, double *y) {
+    double dx = *x, dy = *y;
+    switch (scene_orientation()) {
+    case 4: *x = dy; *y = FL_SCREEN_PT_W - dx; break;              /* LandscapeRight: scene top at the display's right */
+    case 3: *x = FL_SCREEN_PT_H - dy; *y = dx; break;              /* LandscapeLeft */
+    case 2: *x = FL_SCREEN_PT_W - dx; *y = FL_SCREEN_PT_H - dy; break;
+    default: break;
+    }
+}
+
 static id attributes(uint32_t context, double x, double y, double initial_seconds, char *stage, size_t capacity) {
     Class attrsClass = NSClassFromString(@"BKSHIDEventDigitizerAttributes");
     Class pathClass = NSClassFromString(@"BKSHIDEventDigitizerPathAttributes");
@@ -170,7 +193,8 @@ static id attributes(uint32_t context, double x, double y, double initial_second
         [attrs setSystemGesturesPossible:NO];
         [attrs setSystemGestureStateChange:NO];
         [attrs setMaximumForce:1.0f];
-        [attrs setDigitizerSurfaceSize:CGSizeMake(FL_SCREEN_PT_W, FL_SCREEN_PT_H)];
+        [attrs setDigitizerSurfaceSize:scene_orientation() >= 3 ? CGSizeMake(FL_SCREEN_PT_H, FL_SCREEN_PT_W) :
+                                                                 CGSizeMake(FL_SCREEN_PT_W, FL_SCREEN_PT_H)];   /* C90 */
         snprintf(stage, capacity, "attached");
         return attrs;
     } @catch (NSException *exception) {
@@ -471,6 +495,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             for (uint32_t j = 0; j < n; ++j) {
                 const struct cv_plan_step *q = &plan->steps[k + 1 + j];
                 f[j] = (struct cv_finger){q->x + rdx, q->y + rdy, q->arg, q->reserved};   /* C69: rdx/rdy */
+                if (i != &routed) display_to_scene(&f[j].x, &f[j].y);                    /* C90 */
                 downs += q->reserved == 0; ups += q->reserved == 2;
             }
             if (!in_gesture && downs) {
@@ -522,8 +547,10 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
                 gesture_start = ticks;
             }
             char attribute_stage[96] = {0};
-            event = make_touch(context, s->x + rdx, s->y + rdy, phase, ticks, initial_seconds, sender_id,
-                               attribute_stage, sizeof(attribute_stage));   /* C69: rdx/rdy */
+            double tx = s->x + rdx, ty = s->y + rdy;   /* C69: rdx/rdy */
+            if (i != &routed) display_to_scene(&tx, &ty);   /* C90 */
+            event = make_touch(context, tx, ty, phase, ticks, initial_seconds, sender_id,
+                               attribute_stage, sizeof(attribute_stage));
             if (phase == 1) ++moves;
             if (phase == 2) { to_x = s->x; to_y = s->y; }
             if (!event) {

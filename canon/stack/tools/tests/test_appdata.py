@@ -1,0 +1,87 @@
+"""canon4.25 goal 1: app data saved at the end of a launch (tools/appdata.py) and restored over the next launch's seed
+(the runner's app_data_restore, loaded from the provider's run.py source or the generated stack/runner/run.py)."""
+import ast
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+import appdata  # noqa: E402
+
+
+def _runner_restore():
+    cands = [HERE.parents[1] / 'runner/run.py', HERE.parents[3] / 'runtime/demoapp-launch/run.py',
+             HERE.parents[2] / 'frostline/runtime/demoapp-launch/run.py']
+    src = next(p for p in cands if p.is_file() and 'def app_data_restore' in p.read_text())
+    tree = ast.parse(src.read_text())
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'app_data_restore')
+    ns = {'os': os, 'json': json, 'shutil': shutil, 'time': time, 'Path': Path}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), str(src), 'exec'), ns)
+    return ns['app_data_restore']
+
+
+class AppDataTest(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.restore = _runner_restore()
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def seed(self, prefix):
+        users = prefix / 'Users/runner'
+        for rel in ('Library/Preferences', 'Documents', 'tmp'):
+            (users / rel).mkdir(parents=True)
+        (users / 'Library/Preferences/com.apple.keyboard.preferences.plist').write_text('seed-kb')
+        return users, {'Library/Preferences/com.apple.keyboard.preferences.plist'}
+
+    def test_round_trip_and_rules(self):
+        store = self.d / 'appdata/default/org.example.app'
+        p1 = self.d / 'p1'
+        users, seeded = self.seed(p1)
+        r = self.restore(users, store, seeded, str(p1))
+        self.assertEqual(r['restore'], 'none saved')
+        (users / 'Library/Preferences/org.example.app.plist').write_text('defaults')
+        (users / 'Documents/note.txt').write_text('hello')
+        (users / 'tmp/scratch').write_text('gone')
+        (users / 'Library/Preferences/com.apple.keyboard.preferences.plist').write_text('app-changed-kb')
+        os.symlink('Documents/note.txt', users / 'link')
+        s = appdata.save(p1, store)
+        self.assertTrue(s['saved'], s)
+        self.assertFalse((store / 'home/tmp/scratch').exists())
+        self.assertTrue((store / 'home/tmp').is_dir())
+        p2 = self.d / 'p2'
+        users2, seeded2 = self.seed(p2)
+        r = self.restore(users2, store, seeded2, str(p2))
+        self.assertEqual(r['restore'], 'restored')
+        self.assertEqual((users2 / 'Documents/note.txt').read_text(), 'hello')
+        self.assertEqual((users2 / 'Library/Preferences/org.example.app.plist').read_text(), 'defaults')
+        self.assertEqual((users2 / 'Library/Preferences/com.apple.keyboard.preferences.plist').read_text(), 'seed-kb')
+        self.assertEqual(os.readlink(users2 / 'link'), 'Documents/note.txt')
+        self.assertEqual(r['seed_kept'], 1)
+        # a second save replaces the tree atomically
+        (users2 / 'Documents/note.txt').unlink()
+        self.assertTrue(appdata.save(p2, store)['saved'])
+        self.assertFalse((store / 'home/Documents/note.txt').exists())
+        self.assertFalse((store / 'home.old').exists() or (store / 'home.new').exists())
+
+    def test_no_status_no_save_and_skipped_keeps_store(self):
+        store = self.d / 's'
+        p = self.d / 'p'
+        users, _ = self.seed(p)
+        self.assertFalse(appdata.save(p, store)['saved'])
+        (store / 'home/Documents').mkdir(parents=True)
+        (store / 'home/Documents/keep').write_text('x')
+        (p / '.frostline-appdata.json').write_text(json.dumps({'restore': 'skipped', 'why': 'test'}))
+        self.assertFalse(appdata.save(p, store)['saved'])
+        self.assertEqual((store / 'home/Documents/keep').read_text(), 'x')
+
+
+if __name__ == '__main__':
+    unittest.main()

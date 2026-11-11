@@ -1,0 +1,172 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/seafile/backend.py",
+   "name": "seafile"
+  }
+ ],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Welcome to Seafile",
+   "Choose an account to start",
+   "Add account"
+  ],
+  "min_interactive": 1,
+  "note": "pending Mac first screen; from source seafile/StartViewController.m:60-64 (title 'Accounts', 'Welcome to %@' with APP_NAME 'Seafile' Pod/Classes/Debug.h:11, 'Choose an account to start') and :316 ('Add account' button cell); en strings seafile/Supporting Files/en.lproj/Localizable.strings:103,202,1060. Upstream UI test loginIfNeeded detects this screen by 'Welcome' (seafileUITests/ProfileEditUITests.swift:421-435). No notification prompt on the simulator (SeafAppDelegate.m:426-432 #if !TARGET_IPHONE_SIMULATOR)"
+ },
+ "core": {
+  "gate": null,
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from haiwen/seafile-iOS@742bf415acde source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "why": "add the lab Seafile account (Add account -> Other Server -> https switch off -> server 127.0.0.1:8070 -> email + password -> return logs in) -> the Libraries list shows Wave5 -> open it -> More -> Upload file -> pick sample.mp3 from On My iPhone in the document picker -> the server has the file. Upstream UI tests start from an existing account (ProfileEditUITests.swift:421-435), so the add-account steps come from source. Photo upload ('Upload photos') is not used: no Photos seed; 'Upload file' takes the document picker instead (SeafActionsManager.h:51-52, SeafFileViewController.m:2397-2398,2480-2486)",
+  "steps": [
+   {
+    "tap_label": "Add account",
+    "exact": true,
+    "until": "Other Server",
+    "until_wait": 15,
+    "note": "VERIFIED StartViewController.m:316-320 button cell 'Add account' -> addAccount: action sheet 'Choose a Seafile server' with [Shibboleth, 'Other Server'] outside zh locales (:190-219)"
+   },
+   {
+    "tap_label": "Other Server",
+    "exact": true,
+    "until": "Email or Username",
+    "until_wait": 15,
+    "note": "VERIFIED StartViewController.m:193,213-217 -> showAccountView type ACCOUNT_OTHER, a full-screen SeafAccountViewController (:165-185); placeholders 'Server, like https://seafile.cc', 'Email or Username', 'Password', button 'Login' (SeafAccountViewController.m:234-246)"
+   },
+   {
+    "swipe_label": "https",
+    "x": 337,
+    "by": [
+     1,
+     0
+    ],
+    "ms": 60,
+    "until": "http://",
+    "until_wait": 3,
+    "tries": 3,
+    "note": "turn the https switch off (the fixture is plain http). VERIFIED the URL is prefixLabel + server text and the switch starts on with prefix 'https://' (SeafAccountViewController.m:83-89,135-140,238,255-256; xib prefix label text 'https://', ui/SeafAccountViewController_iPhone.xib:127). The UISwitch has no accessibility label (xib :31-36), so it is hit as a near-zero swipe starting at x=337 on the 'https' label's row (L4-0146 swipe_label 'x'): INFERRED from the xib, switch pinned 8 pt from the container's trailing edge and centred on the https label (xib :169-170), container inset 19 pt (xib :29), so its centre is x~325-350 on a 402-pt-wide phone. Re-sent until the prefix label reads 'http://'"
+   },
+   {
+    "tap_label": "Server, like https://seafile.cc",
+    "until": "Clear text",
+    "until_wait": 5,
+    "optional": true,
+    "note": "Debug builds prefill server 'dev.seafile.com/seahub' and username (the upstream demo account's address) (VERIFIED SeafAccountViewController.m:263-269 #if DEBUG); fields show a clear button while editing (xib :37,50,85 clearButtonMode whileEditing). INFERRED the field's AX label is its placeholder and the clear button is 'Clear text'. Optional: a Release build has empty fields"
+   },
+   {
+    "tap_label": "Clear text",
+    "exact": true,
+    "optional": true,
+    "wait": 3,
+    "note": "clears the Debug server prefill (see previous step)"
+   },
+   {
+    "type": "127.0.0.1:8070",
+    "focus": "Server, like https://seafile.cc",
+    "note": "VERIFIED SeafAccountViewController.m:240 placeholder; the scheme comes from the switch, so host and port only (:135-140)"
+   },
+   {
+    "tap_label": "Email or Username",
+    "until": "Clear text",
+    "until_wait": 5,
+    "optional": true,
+    "note": "Debug username prefill (the upstream demo account's address) (SeafAccountViewController.m:266); see the server clear above"
+   },
+   {
+    "tap_label": "Clear text",
+    "exact": true,
+    "optional": true,
+    "wait": 3,
+    "note": "clears the Debug username prefill"
+   },
+   {
+    "type": {
+     "secret": "seafile.username"
+    },
+    "focus": "Email or Username",
+    "no_verify": true,
+    "note": "VERIFIED SeafAccountViewController.m:245 placeholder 'Email or Username' (Localizable.strings:346)"
+   },
+   {
+    "type": {
+     "secret": "seafile.password"
+    },
+    "focus": "Password",
+    "note": "VERIFIED SeafAccountViewController.m:246 placeholder 'Password'; empty in Debug (:267)"
+   },
+   {
+    "key": "return",
+    "note": "VERIFIED textFieldShouldReturn on the password field calls login: (SeafAccountViewController.m:469-478); login -> loginWithUsername:password: with HUD 'Connecting to server' (:122-198); success saves the account, dismisses and selects it (:402-425, StartViewController.m:362-373)"
+   },
+   {
+    "tap_label": "Wave5",
+    "exact": true,
+    "until": "More",
+    "until_wait": 20,
+    "wait": 60,
+    "note": "VERIFIED the Libraries tab ('Libraries', SeafAppDelegate.m:658) lists the account's repos, own ones under 'My Own Libraries' (SeafDirViewController.m:296); upstream UI test opens a repo by its name (ProfileEditUITests.swift:459-469 tables.staticTexts[repo]). Fixture library 'Wave5'"
+   },
+   {
+    "tap_label": "More",
+    "exact": true,
+    "until": "Upload file",
+    "until_wait": 10,
+    "note": "VERIFIED directory nav bar button accessibilityLabel 'More', id directory_more_button (SeafFileViewController.m:648-653) -> editSheet: -> SeafActionsManager directoryAction: [Upload photos, Upload file, Edit, New File, New Folder, sort] for an editable dir (SeafFileViewController.m:689-691; SeafActionsManager.m:123-129); rows are UIButtons titled with those strings (SeafActionSheet.m:285-293)"
+   },
+   {
+    "tap_label": "Upload file",
+    "exact": true,
+    "until": "Browse",
+    "until_wait": 15,
+    "note": "VERIFIED S_UPLOAD_FILE 'Upload file' (SeafActionsManager.h:52; Localizable.strings:1225) -> selectFileToUpload: UIDocumentPickerViewController(UTTypeItem, asCopy, allowsMultipleSelection YES) (SeafFileViewController.m:2397-2398,2480-2486)"
+   },
+   {
+    "tap_label": "Browse",
+    "exact": true,
+    "optional": true,
+    "wait": 10,
+    "note": "INFERRED system document picker tab (Recents/Browse)"
+   },
+   {
+    "tap_label": "On My iPhone",
+    "contains": true,
+    "until": "sample",
+    "until_wait": 15,
+    "optional": true,
+    "note": "INFERRED picker location for the labfiles copies placed in Files 'On My iPhone' root before launch (brief: labfiles contract); optional when the picker reopens there"
+   },
+   {
+    "tap_label": "sample",
+    "contains": true,
+    "wait": 10,
+    "note": "INFERRED file cell 'sample' / 'sample.mp3' (extension may be hidden); multi-selection picker, so the tap selects it"
+   },
+   {
+    "tap_label": "Open",
+    "exact": true,
+    "until_gone": "On My iPhone",
+    "until_wait": 15,
+    "optional": true,
+    "note": "INFERRED the picker's Open confirms the selection; documentPicker:didPickDocumentsAtURLs: -> uploadFilesAtURLs: (SeafFileViewController.m:2549,2638-2643). Optional because the fixture check below is the real verdict"
+   },
+   {
+    "fixture_cmd": "seafile",
+    "args": [
+     "has-file",
+     "sample.mp3"
+    ],
+    "note": "VERIFIED fixture contract has-file NAME (library Wave5)"
+   },
+   {
+    "alive": true
+   }
+  ]
+ },
+ "wave": 5
+}

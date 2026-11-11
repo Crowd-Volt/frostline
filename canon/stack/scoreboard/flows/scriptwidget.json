@@ -1,0 +1,89 @@
+{
+  "launch": {
+    "timeout_s": 180,
+    "expect_s": 50
+  },
+  "fixtures": [],
+  "alerts": "interactive",
+  "usable": {
+    "wait_s": 40,
+    "any_label": [
+      "Studio",
+      "Library",
+      "Create"
+    ],
+    "min_interactive": 1,
+    "note": "pending Mac first screen; from source iOS/ScriptWidget/App/ContentView.swift:64-74; App/Scripts/ScriptWidgetHomeView.swift:130-140"
+  },
+  "core": {
+    "gate": null,
+    "why": "Create an offline Layout Starter example, edit its JSX using the system Select All menu, save and run the preview, then expect the new rendered text. Uses native app WKWebView editor; no remote gallery, AI or widget-host harness needed.",
+    "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from everettjf/scriptwidget@0d504c27f805 source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+    "steps": [
+      {
+        "tap_label": "Create",
+        "note": "VERIFIED iOS/ScriptWidget/App/Scripts/ScriptWidgetHomeView.swift:130-140 shows Create and CreateGuideView."
+      },
+      {
+        "type": "Layout Starter",
+        "focus": "Search templates",
+        "note": "VERIFIED iOS/ScriptWidget/App/Scripts/CreateGuideView.swift:96 searchable uses prompt Search templates and :133-142 filters the bundled examples. INFERRED SwiftUI search-field AX label and focus, used to bring Layout Starter into view without guessing list scroll offsets."
+      },
+      {
+        "tap_label": "Layout Starter",
+        "contains": true,
+        "wait": 10,
+        "note": "VERIFIED Shared/ScriptWidgetRuntime/Resource/Script.bundle/template/Layout Starter/main.jsx:1-13 is an offline example; iOS/ScriptWidget/App/Scripts/CreateGuideView.swift:84-87,111-113 selects named templates. INFERRED scroll/visibility; match combined row."
+      },
+      {
+        "tap_label": "Create Widget",
+        "wait": 10,
+        "note": "VERIFIED iOS/ScriptWidget/View/CodeEditor/ScriptCodeEditorView.swift:223-230 Create Widget; App/Scripts/CreateGuideView.swift:229-235 copies template to local script store and dismisses."
+      },
+      {
+        "tap_label": "Layout Starter",
+        "contains": true,
+        "wait": 10,
+        "note": "VERIFIED iOS/ScriptWidget/App/Scripts/ScriptWidgetHomeView.swift:237-244 opens local script editor. INFERRED fresh-install first copy keeps Layout Starter basename."
+      },
+      {
+        "tap": [
+          175,
+          250
+        ],
+        "note": "INFERRED editor content coordinate on 390x844; VERIFIED iOS/ScriptWidget/View/CodeEditor/ScriptCodeEditorView.swift:109-111 occupies main content; MirrorEditor/MirrorEditorInternalView.swift:165 loads local StudioEditor bundle. Bundled index-ijvFWH5h.js:53 creates editable CodeMirror without an explicit content AX label."
+      },
+      {
+        "tap": [
+          175,
+          250
+        ],
+        "note": "INFERRED tapping again at the focused caret opens the iOS editing menu; VERIFIED local WKWebView/CodeMirror editor is loaded by iOS/ScriptWidget/View/CodeEditor/MirrorEditor/MirrorEditorInternalView.swift:165 and editable bundle assets/index-ijvFWH5h.js:53. Menu placement awaits Mac; no unsupported arrow or modifier key is used."
+      },
+      {
+        "tap_label": "Select All",
+        "wait": 5,
+        "note": "INFERRED system editing-menu Select All label and availability in the CodeMirror WKWebView; VERIFIED iOS/ScriptWidget/View/CodeEditor/MirrorEditor/StudioEditor.bundle/assets/index-ijvFWH5h.js:53 creates editable CodeMirror. This must select the whole JSX before replacing it; pending Mac validation."
+      },
+      {
+        "type": "$render(<text>Frostline preview saved</text>);",
+        "note": "VERIFIED Shared/ScriptWidgetRuntime/Resource/Script.bundle/template/Layout Starter/main.jsx:3-13 demonstrates $render and text JSX. INFERRED system Select All has selected the original source; typing replaces it with distinctive rendered text."
+      },
+      {
+        "tap_label": "Save widget",
+        "wait": 10,
+        "note": "VERIFIED iOS/ScriptWidget/View/CodeEditor/ScriptCodeEditorView.swift:210-219 explicit AX label Save widget; :237-249 saves through MirrorEditorService and reports failure."
+      },
+      {
+        "tap_label": "Run Preview",
+        "note": "VERIFIED iOS/ScriptWidget/View/CodeEditor/ScriptCodeEditorView.swift:195-201 and :15-25 explicit AX label Run Preview opens ScriptCodePreviewView; Preview/ScriptCodePreviewDataObject.swift:102-121 runs JSX and renders root."
+      },
+      {
+        "expect": "Frostline preview saved",
+        "contains": true,
+        "wait": 30,
+        "note": "VERIFIED iOS/ScriptWidget/View/CodeEditor/Preview/ScriptCodePreviewDataObject.swift:102-121 executes script into rendered root; INFERRED WK editor input and runtime text AX propagation. This asserts saved JSX output rather than only the preview header."
+      }
+    ]
+  }
+}

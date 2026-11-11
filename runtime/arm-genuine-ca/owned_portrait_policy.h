@@ -15,7 +15,8 @@ typedef struct {
     uint32_t flags;            /* v1: exactly zero; no imported policy flags. */
     uint64_t settings_epoch;   /* Owner's CURRENT actual scene/settings epoch. */
     CVGCASceneRect scene_frame,scene_bounds;
-    int64_t interface_orientation; /* Exactly 1, genuinely observed for app use. */
+    int64_t interface_orientation; /* 1..4, genuinely observed for app use (lab 2 C90: the app's launch orientation;
+                                    * UIKit draws in the rotated bounds and the compositor rotates the scene onto the display). */
     double scale;             /* Exactly 1, positive fixed owned LCD. */
     CVGCASceneAffine scene_to_display; /* Explicit identity. */
 } CVGCAOwnedPortraitGeometry;
@@ -38,8 +39,9 @@ static inline int CVGCASceneRectMatches(CVGCASceneRect r,uint32_t w,uint32_t h) 
 static inline int CVGCAOwnedPortraitValidate(const CVGCAOwnedPortraitGeometry *g,uint64_t epoch,
     const CVGCAOwnedPortraitLayer *layers,size_t count,uint32_t w,uint32_t h) {
     if(!g || !w || !h || w>4096 || h>4096 || !epoch || g->settings_epoch!=epoch ||
-        g->policy!=CVGCAOwnedPortraitIdentityV1 || g->flags || g->interface_orientation!=1 || g->scale!=1 ||
-        !CVGCASceneRectMatches(g->scene_frame,w,h) || !CVGCASceneRectMatches(g->scene_bounds,w,h) ||
+        g->policy!=CVGCAOwnedPortraitIdentityV1 || g->flags || g->interface_orientation<1 || g->interface_orientation>4 || g->scale!=1 ||
+        !CVGCASceneRectMatches(g->scene_frame,w,h) ||
+        !(CVGCASceneRectMatches(g->scene_bounds,w,h) || (g->interface_orientation>=3 && CVGCASceneRectMatches(g->scene_bounds,h,w))) ||
         !CVGCASceneIdentity(g->scene_to_display))return ENOTSUP;
     if(!count)return ENODATA;
     if(count>CVGCAOwnedPortraitMaxLayers || !layers)return ENOTSUP;

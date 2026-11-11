@@ -1,0 +1,111 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Minimal Demo",
+   "TBSGame [WIP]",
+   "TogetherGame [WIP]"
+  ],
+  "min_interactive": 1,
+  "note": "Mac first screen (apps/wave5/swiftuigames/BUILD.md): Game list (Minimal Demo, TBSGame, TogetherGame, DarkGame, JumpGame) rendered; labels from MenuView.swift / Game.swift"
+ },
+ "core": {
+  "gate": null,
+  "why": "Open Minimal Demo: its SceneKit view must cover the list and animate (pulsing sphere, camera drag); close it; open JumpGame: its SceneKit view and Score overlay must be on screen. L4-0147: checks compare against the menu frame so a game that is only in the ui-tree (not drawn) fails",
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from damikdk/SwiftUI-Games@1009cd079ba9 source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived); L4-0147: the first draft false-passed on Linux (t48-w5-a/b: the game never appeared on screen); its checks were made strict from source, not fitted to a Linux run",
+  "steps": [
+   {
+    "screenshot": "menu",
+    "note": "the game list before any game opens (the comparison frame for the game views)"
+   },
+   {
+    "tap_label": "Minimal Demo",
+    "contains": true,
+    "note": "VERIFIED UI/Menu/MenuView.swift:22-27,50-53 (damikdk/SwiftUI-Games@1009cd079ba9): the row is a Button; withAnimation sets currentGame and showingGame, and MinimalDemoView is drawn in the ZStack above the List. The row's AX label is 'Minimal Demo, Simple SceneKit and SwiftUI overlay' (MEASURED t48-w5-a tree)"
+   },
+   {
+    "expect": "That Ball",
+    "contains": true,
+    "wait": 15,
+    "note": "VERIFIED Games/Minimal Demo/MinimalDemoView.swift:66: the overlay's credit line '“That Ball” by Jaymie Gerard'"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "changed": "menu",
+    "min_pct": 30,
+    "note": "L4-0147 (lab 4 review): the game view must be ON SCREEN, not only in the tree. VERIFIED MinimalDemoView.swift:29-37: the SceneView fills the screen (.ignoresSafeArea) over the List, so the frame differs from the menu almost everywhere. The first draft checked not_blank on the list area and passed on Linux while the screen still showed the menu (MEASURED t48-w5-a/b minimal-scene.png: the game list): a false pass, now closed"
+   },
+   {
+    "screenshot": "minimal-scene"
+   },
+   {
+    "swipe": [
+     110,
+     300,
+     300,
+     360,
+     600
+    ],
+    "note": "VERIFIED MinimalDemoView.swift:31-34 .allowsCameraControl: a drag orbits the camera. INFERRED coordinates (scene area, above the poem panel)"
+   },
+   {
+    "changed": "minimal-scene",
+    "min_pct": 0.5,
+    "region": [
+     0,
+     120,
+     402,
+     350
+    ],
+    "note": "VERIFIED MinimalDemo.swift:28-33 the sphere pulses (repeating action) and the camera moved; region = the scene above the overlay panel (INFERRED)"
+   },
+   {
+    "tap_label": "Close",
+    "note": "INFERRED: the top-left Button's label is Image(systemName: \"xmark\") (MinimalDemoView.swift:43-50), whose default AX label is 'Close'"
+   },
+   {
+    "expect_gone": "That Ball",
+    "wait": 10,
+    "note": "VERIFIED: showing.toggle() removes MinimalDemoView from the ZStack (MenuView.swift:50-53)"
+   },
+   {
+    "swipe": [
+     200,
+     700,
+     200,
+     250,
+     600
+    ],
+    "note": "VERIFIED MenuView.swift:21-48 a plain List; Games/Game.swift:38-40 JumpGame is the last row (scroll it fully on screen)"
+   },
+   {
+    "tap_label": "JumpGame",
+    "contains": true,
+    "wait": 10,
+    "note": "VERIFIED Games/Game.swift JumpGame name; MenuView.swift:60-61 opens JumpGameView"
+   },
+   {
+    "expect": "Score",
+    "contains": true,
+    "wait": 15,
+    "note": "VERIFIED Games/Jump/JumpGameView.swift:59 Text(\"Score \\(game.score)\")"
+   },
+   {
+    "changed": "menu",
+    "min_pct": 30,
+    "note": "the JumpGame view is on screen over the list (as for Minimal Demo)"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

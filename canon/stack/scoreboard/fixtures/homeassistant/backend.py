@@ -165,7 +165,9 @@ def down(a):
 
 def status(a):
     st = fx.read_state(Path(a.work))
-    return fx.out(ok=fx.alive(st.get('pid')), pid=st.get('pid'), blocked=guard.blocked(Path(a.work)))
+    # L4-0147: alive is not serving (t47-w4p3a: the app's "Could not connect to the server." both tries, server state unknown)
+    serving = fx.alive(st.get('pid')) and fx.wait_http('http://127.0.0.1:%d/manifest.json' % PORT, 8, ok_codes=(200, 401, 404)) is not None
+    return fx.out(ok=serving, alive=fx.alive(st.get('pid')), serving=serving, pid=st.get('pid'), blocked=guard.blocked(Path(a.work)))
 
 
 def light_changed(a):

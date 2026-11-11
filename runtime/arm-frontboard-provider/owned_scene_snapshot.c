@@ -52,6 +52,8 @@ int cv_owned_scene_epoch(CVOwnedSceneAuthority *a, uint64_t *epoch) {
     pthread_mutex_unlock(&a->mutex); return e;
 }
 static int validate(const CVOwnedSceneAuthority *a, const CVOwnedSceneSnapshot *s) {
+    /* lab 2 C90: the validator admits interface orientations 1..4 (the app's launch orientation), identity transforms only.
+     * (Headers are not prebuilt-key inputs: this line also makes an installed kit recompile this file with the policy.) */
     return CVGCAOwnedPortraitValidate(&s->geometry,s->epoch,s->layers,s->count,a->width,a->height);
 }
 int cv_owned_scene_publish(CVOwnedSceneAuthority *a, const CVOwnedSceneSnapshot *s) {

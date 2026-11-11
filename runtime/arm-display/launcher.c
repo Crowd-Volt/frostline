@@ -194,7 +194,8 @@ static void daemons_stop(void) {
 static const char *daemon_image, *daemon_prefix;
 struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char tag[128]; char plist[4096]; char d_out[4096]; char d_err[4096];
                      int relaunch, relaunches, state;   /* state: 0 running/idle, 1 demand (exited cleanly), 2 launching */
-                     int crashes, loops; long started; };   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s) */
+                     int crashes, loops; long started;   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s) */
+                     int ext; char xpcname[256]; char extenv[2048]; long prev_pid; };   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
 extern int linux_display_job_watch_owner(long);
 extern int linux_display_job_reclaim(long,int,int);
@@ -279,7 +280,10 @@ static long daemon_spawn(int idx) {
         for(const char *q=xt;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q); const char *eq=memchr(q,'=',n);
           if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(xsname)){ memcpy(xsname,eq+1,n-tl-1); xsname[n-tl-1]=0; }
           q=qe?qe+1:NULL; }
-        if(xsname[0]){ xsrole=denv_get(&e,"LINUX_DISPLAY_XPCSERVICE_INSERT");
+        if(!xsname[0]&&sp->ext&&sp->xpcname[0])snprintf(xsname,sizeof(xsname),"%s",sp->xpcname);   /* lab 2 C95 */
+        if(xsname[0]&&sp->ext){ xsrole="/bin/FrostlineXPCServiceRole.dylib"; denv_set(&e,"XPC_SERVICE_NAME",xsname);
+          if(denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){ pthread_mutex_unlock(&daemon_env_lock);return -15; } }
+        else if(xsname[0]){ xsrole=denv_get(&e,"LINUX_DISPLAY_XPCSERVICE_INSERT");
           if(!xsrole||strcmp(xsrole,"/bin/FrostlineXPCServiceRole.dylib")||denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){
             pthread_mutex_unlock(&daemon_env_lock);return -15; } } }
       /* lab 2 C31: lab 3's receipt-provisioned TLV-getter guard (canon P61, libFrostlineTLS19.dylib) in every provider-spawned
@@ -294,16 +298,19 @@ static long daemon_spawn(int idx) {
       /* lab 2 C68: the WebKit bridge (canon L4-0003) in a view-service job when the launch has it for the app child: an
        * app-based view service such as SafariViewService is the WKWebView's UI process, so its WebKit helpers launch through the
        * bridge's BrowserEngineKit factories as the app's do (LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE, run.py). */
-      const char *vwk=!strncmp(tag,"vs_",3)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE"):NULL;
+      const char *vwk=!strncmp(tag,"vs_",3)&&!sp->ext?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE"):NULL;   /* lab 2 C95: not in an extension job (its XPC-service role is FrostlineXPCServiceRole's) */
       if(vwk && strcmp(vwk,"/bin/FrostlineWebKitBridge.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
       /* lab 4 L4-0139: the AX negative connect cache in every provider-spawned job (MEASURED turn 40: with the app and its
        * WebKit helpers covered, iMessageAppsViewService still made 10-99 AXBackBoardServer lookups per iSH launch). It does
        * nothing in a job that never loads AccessibilityUtilities. */
       const char *axc=denv_get(&e,"LINUX_DISPLAY_DAEMON_AX_LOOKUP_CACHE");
       if(axc && strcmp(axc,"/bin/LinuxAXLookupCache.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
-      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc){ char ins[1024]; const char *parts[8]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc};
+      /* lab 2 C96 (W4-16): the hosted tree channel (text_input.m, per pid) in every view-service job */
+      const char *vtree=!strncmp(tag,"vs_",3)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_TREE"):NULL;
+      if(vtree && strcmp(vtree,"/bin/FrostlineHostedTree.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree){ char ins[1024]; const char *parts[9]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<8;k++){ if(!parts[k])continue;
+        for(int k=0;k<9;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){pthread_mutex_unlock(&daemon_env_lock);return -15;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }
@@ -313,6 +320,11 @@ static long daemon_spawn(int idx) {
         for(const char *q=dl;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q);
           if(n==tl&&!strncmp(q,tag,n))dt_mode=1; q=qe?qe+1:NULL; } }
       if(dt_mode)denv_set(&e,"OS_ACTIVITY_DT_MODE","YES");
+      /* lab 2 C95: an extension job gets its launch request's environment (RBSLaunchContext environment, e.g. ExtensionKit's
+       * EXTENSION_KIT_EXTENSION_TYPE and BoardServices' BSServiceDomains), as runningboardd puts it in the launchd job */
+      if(sp->ext) for(char *q=sp->extenv;q&&*q;){ char *nl=strchr(q,'\n'); size_t n=nl?(size_t)(nl-q):strlen(q); char kv[1024];
+        if(n&&n<sizeof(kv)){ memcpy(kv,q,n); kv[n]=0; char *eq=strchr(kv,'='); if(eq&&eq!=kv){ *eq=0; denv_set(&e,kv,eq+1); } }
+        q=nl?nl+1:NULL; }
       /* lab 2 C69: a view-service job is an app process (UIKit, its own scene), so it runs like the app child: no os_log stream
        * (run.py sets OS_ACTIVITY_MODE=disable for the app). MEASURED t25 ic9: with streaming on, SafariViewService's main thread
        * spent 20-60 s per keyboard bring-up in _os_activity_stream_reflect -> _xpc_pipe_simpleroutine (AssistantServices'
@@ -430,6 +442,70 @@ int linux_display_job_start_tag(const char *tag) {
    fprintf(stderr,"linux-display job-open tag=%s idx=%d state=%d\n",tag,i,daemon_specs[i].state); return i; }
  return -1;
 }
+/* lab 2 C95: RunningBoard extension launch (runningboard_stub.m). runningboardd launches an extension (an xpcservice identity:
+ * PlugInKit/ExtensionKit hosts, the document picker's DocumentManagerUICore.Service, PHPicker, QuickLook) as a launchd job
+ * with the request's environment and Mach services. Here the job is a hosted job like the view services (tag vs_x_*, so it
+ * gets a view service's UIS endpoint, HID transport and process environment), started from its host path with the
+ * XPC-service role library (FROSTLINE_XPC_SERVICE = the extension's service name, which xpc_main listens on) and the given
+ * names reserved for it. One job per tag: a running one is returned as it is; one that exited is started again.
+ * host_path is the executable's host path (the launcher's "//" form). Returns the pid, or <= 0. */
+pthread_mutex_t linux_display_ext_spawn_lock=PTHREAD_MUTEX_INITIALIZER;
+#define ext_spawn_lock linux_display_ext_spawn_lock
+long linux_display_job_spawn_extension(const char *tag,const char *host_path,const char *names_csv,const char *xpc_name,const char *env_lines,int *reused) {
+ if(reused)*reused=0;
+ if(!tag||!*tag||!host_path||host_path[0]!='/'||!daemon_image||!daemon_prefix||daemons_stopping||strlen(tag)>=sizeof(daemon_specs[0].tag))return -1;
+ char guest[4200]; if(snprintf(guest,sizeof(guest),"/Volumes/SystemRoot%s",host_path)>=(int)sizeof(guest)||access(guest,X_OK))return -2;
+ pthread_mutex_lock(&ext_spawn_lock);
+ int idx=-1; for(int i=0;i<daemon_count;i++) if(daemon_specs[i].ext&&!strcmp(daemon_specs[i].tag,tag)){ idx=i; break; }
+ if(idx>=0){ long cur=__atomic_load_n(&daemon_pids[idx],__ATOMIC_ACQUIRE);
+   if(cur>0&&cur<DAEMON_DEMAND_PLACEHOLDER&&!kill((pid_t)cur,0)){ pthread_mutex_unlock(&ext_spawn_lock); if(reused)*reused=1; return cur; } }
+ if(idx<0){
+  if(daemon_count>=MAX_DAEMONS){ pthread_mutex_unlock(&ext_spawn_lock); fprintf(stderr,"linux-display extension-spawn tag=%s refused=full\n",tag); return -3; }
+  idx=daemon_count; struct daemon_spec *sp=&daemon_specs[idx]; memset(sp,0,sizeof(*sp));
+  snprintf(sp->prog,sizeof(sp->prog),"/%s",host_path); snprintf(sp->ppath,sizeof(sp->ppath),"%s",host_path);
+  snprintf(sp->tag,sizeof(sp->tag),"%s",tag);
+  if(snprintf(sp->plist,sizeof(sp->plist),"=%s",names_csv?names_csv:"")>=(int)sizeof(sp->plist)||
+     snprintf(sp->d_out,sizeof(sp->d_out),"%s/frames/%s.stdout",daemon_prefix,tag)>=(int)sizeof(sp->d_out)||
+     snprintf(sp->d_err,sizeof(sp->d_err),"%s/frames/%s.stderr",daemon_prefix,tag)>=(int)sizeof(sp->d_err)||
+     snprintf(daemon_status_paths[idx],sizeof(daemon_status_paths[0]),"%s/frames/%s-status.txt",daemon_prefix,tag)>=(int)sizeof(daemon_status_paths[0])){
+   pthread_mutex_unlock(&ext_spawn_lock); return -4; }
+  sp->dargv[0]=(char *)daemon_image; sp->dargv[1]=sp->ppath; sp->dargv[2]=NULL;
+  sp->ext=1; snprintf(sp->xpcname,sizeof(sp->xpcname),"%s",xpc_name?xpc_name:"");
+  daemon_pids[idx]=0; __atomic_store_n(&daemon_count,daemon_count+1,__ATOMIC_RELEASE);
+ }
+ struct daemon_spec *sp=&daemon_specs[idx];
+ long old=__atomic_load_n(&daemon_pids[idx],__ATOMIC_ACQUIRE);
+ if(old>0&&old<DAEMON_DEMAND_PLACEHOLDER){ linux_display_job_reclaim(old,0,0); __atomic_store_n(&daemon_pids[idx],0,__ATOMIC_RELEASE); } else old=sp->prev_pid;   /* reaped already: its names were reclaimed */
+ /* each start writes its own output (the reaper of the previous one may still be running) */
+ sp->relaunches++;
+ if(snprintf(sp->d_out,sizeof(sp->d_out),"%s/frames/%s.%d.stdout",daemon_prefix,tag,sp->relaunches)>=(int)sizeof(sp->d_out)||
+    snprintf(sp->d_err,sizeof(sp->d_err),"%s/frames/%s.%d.stderr",daemon_prefix,tag,sp->relaunches)>=(int)sizeof(sp->d_err)||
+    snprintf(daemon_status_paths[idx],sizeof(daemon_status_paths[0]),"%s/frames/%s.%d-status.txt",daemon_prefix,tag,sp->relaunches)>=(int)sizeof(daemon_status_paths[0])){
+   pthread_mutex_unlock(&ext_spawn_lock); return -4; }
+ snprintf(sp->extenv,sizeof(sp->extenv),"%s",env_lines?env_lines:"");
+ if(names_csv&&*names_csv)fprintf(stderr,"linux-display extension-names tag=%s names=%s count=%d\n",tag,names_csv,reserve_names(names_csv,0));
+ sp->state=0;
+ long pid=daemon_spawn(idx);
+ { extern int linux_display_job_transfer(long,long); if(pid>0&&old>0)linux_display_job_transfer(old,pid); }
+ pthread_mutex_unlock(&ext_spawn_lock);
+ fprintf(stderr,"linux-display extension-spawn tag=%s idx=%d pid=%ld service=%s\n",tag,idx,pid,sp->xpcname);
+ return pid;
+}
+/* lab 2 C95: the running extension job whose service name is a dotted prefix of name (its sub-services: <service>.viewservice,
+ * <service>.apple-extension-service ...), or 0. launchd registers a job's Mach services before it runs, so a client's lookup that
+ * comes before the job's check-in queues on the name instead of failing. */
+long linux_display_job_extension_for_name(const char *name) {
+ if(!name)return 0;
+ for(int i=0;i<daemon_count;i++){ struct daemon_spec *sp=&daemon_specs[i]; size_t n=strlen(sp->xpcname);
+  if(sp->ext&&n&&!strncmp(name,sp->xpcname,n)&&name[n]=='.'&&daemon_pids[i]>0&&daemon_pids[i]<DAEMON_DEMAND_PLACEHOLDER)return daemon_pids[i]; }
+ return 0;
+}
+/* lab 2 C95: whether pid is a running extension job */
+int linux_display_job_is_extension(long pid) {
+ if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
+ for(int i=0;i<daemon_count;i++) if(daemon_specs[i].ext&&daemon_pids[i]==pid)return 1;
+ return 0;
+}
 /* lab 2 C73: "tag@ui" entries start once the app's first UI is up (the UI observer touches /frames/frostline-ui-ready at its
  * ui-ready milestone; 60 s at most). Daemons that a device keeps running (sharingd, lsd) are warm for the app's first share or
  * LaunchServices call without competing with its launch. */
@@ -497,8 +573,17 @@ static void *daemon_reaper(void *arg) {
  } else if(!sp->relaunch&&!daemons_stopping&&w==pid) {
   /* lab 2 C74: a daemon without launchd semantics is never started again: its names fail for the rest of the launch instead of
    * staying reserved for nobody (a name it never checked in kept every caller waiting). */
+  if(sp->ext) {   /* lab 2 C95: an extension is launched again by its next launch request (its names stay, with fresh rights) */
+   extern pthread_mutex_t linux_display_ext_spawn_lock;
+   pthread_mutex_lock(&linux_display_ext_spawn_lock);
+   int current=__atomic_load_n(&daemon_pids[idx],__ATOMIC_ACQUIRE)==(long)pid;
+   if(current){ linux_display_job_reclaim((long)pid,0,0); sp->prev_pid=(long)pid; __atomic_store_n(&daemon_pids[idx],0,__ATOMIC_RELEASE); sp->state=1; }
+   pthread_mutex_unlock(&linux_display_ext_spawn_lock);
+   fprintf(stderr,"linux-display extension-gone tag=%s idx=%ld pid=%d current=%d status=%x\n",sp->tag,idx,(int)pid,current,status);
+  } else {
   int k=linux_display_job_fail((long)pid,-1);
   fprintf(stderr,"linux-display job-gone tag=%s idx=%ld names_failed=%d status=%x\n",sp->tag,idx,k,status);
+  }
  }
  return NULL;
 }

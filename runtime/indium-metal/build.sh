@@ -14,5 +14,5 @@ for s in $I/src/indium/*.cpp $I/src/iridium/*.cpp; do o=$O/obj/$(basename $(dirn
 $CL++ $FL -std=c++17 -stdlib=libc++ -fobjc-arc -fblocks -Wno-protocol -Wno-objc-protocol-property-synthesis -Wno-incomplete-implementation -Wno-nullability-completeness -c $HERE/FLIndiumMetal.mm -o $O/obj/FLIndiumMetal.o
 $T/tools/cctools/bin/arm64-apple-darwin-ld -arch arm64 -platform_version ios-simulator 15.1 26.5 -syslibroot $SDK -dylib \
   -install_name ${INSTALL_NAME:-/usr/lib/libFrostlineIndiumMetal.dylib} -o $O/libFrostlineIndiumMetal.dylib $O/obj/*.o \
-  -framework Foundation -framework UIKit -framework Metal -framework QuartzCore -framework CoreGraphics -lobjc -lc++ -lSystem
+  -framework Foundation -framework UIKit -framework Metal -framework QuartzCore -framework CoreGraphics -framework IOSurface -lobjc -lc++ -lSystem
 ls -la $O/libFrostlineIndiumMetal.dylib; sha256sum $O/libFrostlineIndiumMetal.dylib

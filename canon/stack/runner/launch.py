@@ -46,7 +46,7 @@ ACCEPTED_TOKENS = frozenset({'assistant', 'speechxpc', 'location', 'dszc', 'nods
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
-                      'noguards', 'notls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'noguards', 'notls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'hostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
@@ -119,13 +119,13 @@ def main():
     parser.add_argument('--build-sha256', required=True)
     parser.add_argument('--recipe', required=True)
     parser.add_argument('--recipe-sha256', required=True)
-    parser.add_argument('--app-seconds', type=int, choices=(600, 1380, 3600), default=600)
+    parser.add_argument('--app-seconds', type=int, choices=(600, 1380, 3600, 86400), default=600)   # canon4.25: 86400 = up --exec-host
     parser.add_argument('--variant', default='', help='canon4.5: tokens joined by "+"; "nocc" (no P67 compile cache), "nogz" (no gzip bundle transport at the front). canon4.4: "glassoff" closes the Solarium gate (no --glass, '
                         'gate-closed additions); canon runs on CPUs 4-7 ("cpu45" = the canon4.3 4-5; "cpu47" accepted, same as canon); '
                         'canon clock 50 ms ("period100" = canon4.3 100 ms); "notls" (no P61 TLS guard); "noedge" (no P63 display edge info); '
                         '"sbdemo" (status bar with UIKit demo data, no P64 host data); "nofill" --sw-fill 0; "nostatusbar"; "noguards" (no map/securityd guards); '
                         'diagnostic: "nosecd" omits --securityd-daemon, "notrustd" omits --trustd-daemon; '
-                        '"idonly" omits --scene-safe-area; "period2000" keeps the 2 s hosted frame clock; "core-<name>" runs on a '
+                        '"idonly" omits --scene-safe-area; "scenelaunchactive" = the scene active from creation (L3-0306 off); "period2000" keeps the 2 s hosted frame clock; "core-<name>" runs on a '
                         'bisect core from the recipe\'s variants.json')
     parser.add_argument('--census', action='store_true', help='lab validation: link the read-only task_threads census')
     parser.add_argument('--metro-front-port', type=int, help='canon4 H01: packager host and dev-launcher URL on the per-run '
@@ -261,6 +261,13 @@ def main():
     viewsvc_asked = 'viewsvc' in tokens
     if 'lsd' in tokens and 'noviewsvc' not in tokens and not args.xct and base_layer_default:
         tokens |= {'viewsvc'}
+    # canon4.25 goal 3: location services on the default route too (were on only with the services, C50). locationd and the two
+    # daemons its client path waits on stay demand jobs, so an app that never makes a CLLocationManager call starts none of them;
+    # one that asks gets the location permission alert, as on the Mac (Organic Maps, Panda Nap: no alert at all in canon4.24 wave 4),
+    # and the simulated location (location.<lat>_<lon>, frostline up --location; default the Mac Simulator's Apple preset).
+    # nolocation = off.
+    if 'lsd' in tokens and 'nolocation' not in tokens and not args.xct and base_layer_default:
+        tokens |= {'location', 'demand'}
     tokens -= {'noviewsvc'}
     tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'}
     # canon4.12 r12 made `demand` imply noearly: early children (P135) hold the jobs' lookups, and DisplayHost's own start had
@@ -350,7 +357,8 @@ def main():
     # pressure, stable kern.boottime). The app CPU allowance stays taskset 4,5 (P35 APP_LIMITS) in every variant.
     flags += (['--diagnosticd-stub'] if '--securityd-daemon' in flags else []) + ['--frame-timing'] + \
              ['--hosted-frame-period-ms', '2000' if 'period2000' in tokens else '100' if 'period100' in tokens else '50'] + \
-             ([] if 'idonly' in tokens else ['--scene-safe-area', '--scene-corner-radius'] + (['--scene-corner-radius-pt', scr[0][3:]] if scr else []))
+             ([] if 'idonly' in tokens else ['--scene-safe-area', '--scene-corner-radius'] + (['--scene-corner-radius-pt', scr[0][3:]] if scr else [])) + \
+             (['--scene-launch-active'] if 'scenelaunchactive' in tokens else [])   # lab 3 v55 L3-0306 kill switch
     # canon4.3 H05: P45-P50 NEON fills (--sw-fill 2), P49 nil-Metal map gate, P51 securityd init guard (with securityd),
     # P55 Liquid Glass ON with the FeatureFlags additions (variant glassoff = gate closed, gate-closed additions), P56 the
     # genuine UIKit status bar, P57 CPU list (canon 4,5; variant cpu47 = 4,5,6,7 as lab 3).
@@ -397,10 +405,16 @@ def main():
     # (SPIR-V + reflection, content-addressed by the metallib and the layer build) and Mesa's own shader cache (llvmpipe's
     # compiled pipeline code). The state's tmp/ is the only host directory an app may write (sandbox + Landlock). Habo,
     # lab 3 (M): newLibrary 1.39 s -> 3 ms, first frame readback 0.78 -> 0.05 s. noshadercache = off (translate every launch).
-    # canon4.24 goal 2: the RN Skia CPU canvas (skia_raster_bg.mm, pinned to one DemoApp build: STOPGAP) still engages there
-    # when the layer is on (RN Skia draws nothing on the layer yet); noskiaraster = it stands aside for the layer's device.
-    if 'noskiaraster' in tokens:
+    # canon4.25 r5 (root's rule, lab 3 v55 L3-0307): the RN Skia CPU canvas (skia_raster_bg.mm, pinned to one DemoApp build) is
+    # retired as the default: with the layer on it stands aside for the layer's device, which now draws RN Skia (MEASURED
+    # installed route, DemoApp home: the header glow and chevron on the layer as with the CPU canvas, top-band mean 38.9-44.1
+    # vs 41.6-46.5 over 4 frames each). skiaraster = the CPU canvas, opt-in for one release; noskiaraster is accepted (now the default).
+    if 'skiaraster' not in tokens:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_SKIA_RASTER=off']
+    # canon4.25 r4: lab 2 C96 (view-service sheets in ui-tree) is opt-in: on by default it dropped typed characters in
+    # SafariViewService's sign-in field (Ice Cubes, Mastodon; c425r3b-sb7/sb8). hostedtree = on.
+    if 'hostedtree' in tokens:
+        flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1']
     if 'indiummetal' in tokens and 'noshadercache' not in tokens:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
     # lab 3 v46 L3-0268 (opt-in, with indiummetal; installed kits): MSL source compilation for -[MTLDevice
@@ -597,7 +611,11 @@ def main():
     # canon4.12 r12: one hosted extensionkitservice (lab 2 C17: XPC-service role library, no bridge needed), not tied to WebKit
     flags += ['--extensionkit-service'] if 'extkit' in tokens and 'noextkit' not in tokens and '--runtime-base-layer' in flags else []
     flags += ['--webkit-bridge'] if webkit else []
-    flags += ['--cfprefsd-daemon'] if ('cfprefsd' in tokens or webkit) and 'nocfprefsd' not in tokens and '--runtime-base-layer' in flags else []
+    # lab 3 v55 L3-0308: the genuine cfprefsd for every app (as launchd_sim runs it for every simulator app; was WebKit apps
+    # only). CF's in-process direct mode writes an update of an existing plist only on its 10 s periodic sync
+    # (_CFPrefsSynchronizer, DISPATCH_SOURCE_TYPE_INTERVAL 10000 ms) and keeps a per-process cache: an update by a short-lived
+    # or second process was lost, and other processes read stale values. nocfprefsd = direct mode, as before.
+    flags += ['--cfprefsd-daemon'] if 'nocfprefsd' not in tokens and '--runtime-base-layer' in flags else []
     flags += ['--no-keyboard-hosting'] if 'nokbhost' in tokens else []   # canon4.10 P106
     flags += ['--keyboard-hosting'] if 'kbhost' in tokens else []   # canon4.10 P109 (opt-in software keyboard drawing)
     flags += ['--diag-verbs'] if 'diagverbs' in tokens else []   # canon4.10 P108 (diagnostics only)
@@ -653,6 +671,10 @@ def main():
     # lab 4 L4-0123: roots added with `frostline trust add-root` go into the device user trust store of every launch
     trust_dir = FL_STATE / 'trust/roots'
     flags += ['--trust-roots', str(trust_dir)] if trust_dir.is_dir() and any(trust_dir.glob('*.der')) else []
+    # canon4.25 goal 1: the app's saved data on this device (frostline up; run.sh saves it back when the launch ends)
+    app_data = os.environ.get('FROSTLINE_APP_DATA_STORE')
+    if app_data and args.app_directory and not args.xct:
+        flags += ['--app-data-store', app_data]
     flags += ['--frame-clock-probe'] if 'frameprobe' in tokens else []   # lab 4 L4-0077/0078 (diagnostic)
     flags += ['--full-record'] if 'fullrecord' in tokens else []   # lab 4 L4-0129 (diagnostic)
     flags += ['--dyld-admission-verdict', 'off'] if 'admitfull' in tokens else []   # lab 4 L4-0090/0092 (A/B: every admission checks every image)

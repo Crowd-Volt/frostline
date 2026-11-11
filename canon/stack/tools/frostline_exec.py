@@ -365,6 +365,15 @@ def slot(statedir, timeout):
         time.sleep(0.05)
 
 
+def activity(fl):
+    try:
+        p = Path(fl.STATE) / getattr(fl, 'EXEC_ACTIVITY', 'exec-activity')
+        p.touch()
+        os.utime(p)
+    except OSError:
+        pass
+
+
 def load_guard(fl):
     home = Path(fl.CANON).resolve().parent
     for p in (home / 'infra/runtime-verdict10/arm-cpu-query/source_guard.py', home.parent / 'runtime/arm-cpu-query/source_guard.py'):
@@ -501,6 +510,8 @@ def run(a, fl, rep, t_start, capture=None):
     env = {k: env0[k] for k in ENV_KEYS if k in env0}
     env.update({k: v for k, v in env0.items() if k.startswith('SIMULATOR_')})
     env['OS_ACTIVITY_MODE'] = 'disable'
+    if env0.get('LINUX_CHILD_CFPREFS_DAEMON') == '1':   # lab 3 v55 L3-0308: the device's cfprefsd, as launcher.c gives the app child
+        env.pop('__CFPREFERENCES_AVOID_DAEMON', None)
     cache = env0.get('LINUX_CHILD_DYLD_CACHE_DIR')
     if cache and cache.startswith(SYSTEM_ROOT + '/'):   # as launcher.c gives the app child
         env.update(DYLD_SHARED_CACHE_DIR=cache, DYLD_SHARED_REGION='private')
@@ -543,6 +554,7 @@ def run(a, fl, rep, t_start, capture=None):
         guard = load_guard(fl)
         slot_fd, slot_i, slot_wait = slot(fl.STATE, a.timeout)
         rep.update(slot=slot_i, slot_wait_s=slot_wait, landlock=outputs)
+        activity(fl)   # canon4.25 goal 6: an exec-host device's idle clock restarts (and while the slot is held it never ends)
         try:
             libc = __import__('ctypes').CDLL(None, use_errno=True)
             libc.prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER: the tool's orphans come back here to be killed by PID
@@ -594,6 +606,7 @@ def run(a, fl, rep, t_start, capture=None):
                     time.sleep(0.05)
                 rep['leftover_killed'] = left
         finally:
+            activity(fl)
             os.close(slot_fd)
     keep_diag = bool(a.diag)
     if timed_out:

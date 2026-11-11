@@ -1,0 +1,125 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/mosquitto/backend.py",
+   "name": "mosquitto"
+  }
+ ],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Welcome to",
+   "MQTTAnalyzer",
+   "Start",
+   "Brokers"
+  ],
+  "min_interactive": 1,
+  "note": "pending Mac first screen; from source src/MQTTAnalyzer/views/RootView.swift:49,70-71 (WelcomeView sheet while @AppStorage Welcome.key is true; UI tests skip it with --no-welcome, src/MQTTAnalyzer/MQTTAnalyzerApp.swift:62-65), src/MQTTAnalyzer/views/news/TitleView.swift:21-22 'Welcome to' / 'MQTTAnalyzer', src/MQTTAnalyzer/views/news/WelcomeView.swift:22-24 Button 'Start'; behind it the broker list titled 'Brokers' (src/MQTTAnalyzer/views/host/HostsView.swift:81)"
+ },
+ "core": {
+  "gate": null,
+  "why": "add a broker 127.0.0.1:1883 (plain MQTT, anonymous; the form's default subscription is '#') -> connect -> the retained wave5/* messages from the lab publisher appear as a wave5 topic folder -> publish wave5/reply 'hello-from-ios' -> the broker saw it (fixture mosquitto has-message)",
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from philipparndt/mqtt-analyzer@c50ea4c2eefe source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "steps": [
+   {
+    "tap_any": [
+     "Start"
+    ],
+    "wait": 20,
+    "optional": true,
+    "note": "VERIFIED first-run welcome sheet: WelcomeView.swift:22-24 Button(action: closeHandler) { Text('Start') } -> RootView.closeWelcome sets Welcome.key false (RootView.swift:153-155)"
+   },
+   {
+    "tap_any": [
+     "line.3.horizontal",
+     "Menu",
+     "More"
+    ],
+    "wait": 15,
+    "note": "VERIFIED HostsView.swift:99-123 (iOS): the nav bar primaryAction is a Menu { Add Broker, Import, Edit } whose label is Image(systemName: 'line.3.horizontal') with identifier edit-broker-list and NO accessibilityLabel. INFERRED its AX label is the symbol name 'line.3.horizontal' (Frostline names image-only buttons by their SF Symbol: L4-0105, flows/netnewswire.json taps 'gear'/'plus'); lab 4 to confirm on the Mac first screen tree. The UI test taps app.buttons['Add Broker'] directly (src/MQTTAnalyzerUITests/utils/Brokers.swift:53)"
+   },
+   {
+    "tap_label": "Add Broker",
+    "wait": 5,
+    "note": "VERIFIED HostsView.swift:108-110 Button(action: createHost) { Label('Add Broker', systemImage: 'plus') } -> sheet NewHostFormModalView titled 'New broker' (src/MQTTAnalyzer/views/host/form/NewHostFormDialog.swift:48); UI test Brokers.create (src/MQTTAnalyzerUITests/utils/Brokers.swift:53)"
+   },
+   {
+    "type": "127.0.0.1",
+    "focus": "hostname",
+    "note": "VERIFIED alias left empty (optional: ServerFormView.swift:59-62 prompt 'optional'), so the row shows the hostname (aliasOrHost). ServerFormView.swift:73-79 TextField .accessibilityLabel('hostname'); UI test app.textFields['hostname'] (src/MQTTAnalyzerUITests/utils/Brokers.swift:62-64). Port stays at the form default '1883' (src/MQTTAnalyzer/views/host/form/HostFormModel.swift:38; the UI test only edits it when != 1883, Brokers.swift:68-77); protocol MQTT, no TLS, no auth by default; subscriptions default [#] (HostFormModel.swift:40)"
+   },
+   {
+    "tap_label": "Save",
+    "exact": true,
+    "wait": 5,
+    "note": "VERIFIED NewHostFormDialog.swift:80-81 toolbar Button(action: saveWithDiagnostics) { Text('Save') }; runs DiagnosticRunner (DNS/port/MQTT checks) first and saves on success (NewHostFormDialog.swift:125-156); UI test app.buttons['Save'].tap() (src/MQTTAnalyzerUITests/utils/Brokers.swift:127)"
+   },
+   {
+    "tap_any": [
+     "Save Anyway"
+    ],
+    "wait": 20,
+    "optional": true,
+    "note": "VERIFIED NewHostFormDialog.swift:89-99 alert 'Connection Diagnostic Failed' with Button('Save Anyway') -> saveNow(), shown only when a diagnostic check reports an error (e.g. a reachability check offline)"
+   },
+   {
+    "tap_label": "127.0.0.1",
+    "wait": 20,
+    "until": "wave5",
+    "until_wait": 30,
+    "note": "VERIFIED the broker row shows Text(host.settings.aliasOrHost) (src/MQTTAnalyzer/views/HostCellView.swift:57; = hostname with no alias) and the hostname again (:76): either is inside the row, identifier 'broker: <alias>'; UI test Brokers.start taps the cell (src/MQTTAnalyzerUITests/utils/Brokers.swift:211-224); on iOS TopicsView.onAppear connects (src/MQTTAnalyzer/views/topic/TopicsView.swift:205-215). until: the retained wave5/temp (21.5) and wave5/status messages received over the '#' subscription build a 'wave5' folder in the root's Children section; the folder only exists once messages arrived, so it is the receive check (src/MQTTAnalyzer/views/topic/FolderNavigationView.swift:24-34, folder text = node name :50)"
+   },
+   {
+    "tap_label": "Publish",
+    "exact": true,
+    "wait": 10,
+    "until": "Publish message",
+    "until_wait": 5,
+    "note": "VERIFIED TopicsView.swift:157-162 toolbar Button(action: createTopic) { Label('Publish', systemImage: 'paperplane.fill') } identifier Publish; sheet navigationTitle('Publish message') (src/MQTTAnalyzer/views/message-publish/PublishMessageFormView.swift:101); UI test PublishDialog.open (src/MQTTAnalyzerUITests/utils/PublishDialog.swift:18-22). Opened at the broker root, so the topic starts empty: createTopic sets model.nameQualified (TopicsView.swift:272-275), '' for the root (Common/model/tree/TopicTree.swift:215-225)"
+   },
+   {
+    "type": "wave5/reply",
+    "focus": "e.g. home/temperature",
+    "note": "VERIFIED PublishMessageFormView.swift:152-159 TextField('', prompt: 'e.g. home/temperature') identifier 'topic' (no AX label: the empty field shows its prompt, INFERRED as its ui-tree label); UI test app.textFields['topic'] (src/MQTTAnalyzerUITests/utils/PublishDialog.swift:29-32)"
+   },
+   {
+    "tap_label": "Plain text",
+    "at": [
+     0.5,
+     4.0
+    ],
+    "wait": 5,
+    "note": "VERIFIED the message editor is a UIKit UITextView with identifier 'textbox' and no label (src/MQTTAnalyzer/views/multiline-text/MessageTextView.swift:21-23), 250 pt tall, directly under the segmented Picker 'Plain text | JSON text | JSON' (PublishMessageFormView.swift:177-183, :201-205, :214-220). INFERRED tap 4 picker-heights below the picker's top lands inside the text view; UI test taps app.textViews['textbox'] (PublishDialog.swift:34-37)"
+   },
+   {
+    "type": "hello-from-ios",
+    "note": "VERIFIED UI test messageView.typeText(message) (src/MQTTAnalyzerUITests/utils/PublishDialog.swift:37); HID-typeable (letters and '-')"
+   },
+   {
+    "tap_label": "Publish",
+    "exact": true,
+    "wait": 5,
+    "until_gone": "Publish message",
+    "until_wait": 8,
+    "note": "VERIFIED PublishMessageFormView.swift:110-111 confirmation Button(action: publish) { Text('Publish') } in the 'Publish message' nav bar; UI test app.navigationBars['Publish message'].buttons['Publish'].tap() (src/MQTTAnalyzerUITests/utils/PublishDialog.swift:24-26). exact: the title 'Publish message' must not match. INFERRED the sheet hides the root's toolbar 'Publish' from the tree"
+   },
+   {
+    "fixture_cmd": "mosquitto",
+    "args": [
+     "has-message",
+     "wave5/reply",
+     "hello-from-ios"
+    ],
+    "note": "VERIFIED fixture contract (BRIEF): the broker saw a publish on wave5/reply containing hello-from-ios"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

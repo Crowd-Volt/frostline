@@ -1,0 +1,134 @@
+{
+ "launch": {
+  "timeout_s": 180,
+  "expect_s": 50
+ },
+ "fixtures": [
+  {
+   "exec": "fixtures/kodi/backend.py",
+   "name": "kodi"
+  }
+ ],
+ "alerts": "interactive",
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "New Kodi Server",
+   "Find Kodi",
+   "e.g. My Kodi",
+   "Save"
+  ],
+  "min_interactive": 2,
+  "note": "pending Mac first screen; from source XBMC Remote/HostManagementViewController.m:589-592 (no saved host -> addHost: the 'New XBMC Server' form opens by itself) and XBMC Remote/HostViewController.m:60 title, :614 'Save', :618 'Find XBMC', :625 placeholder 'e.g. My XBMC'; English values from XBMC Remote/en.lproj/Localizable.strings:18 'New Kodi Server', :252 'Find Kodi', :258 'e.g. My Kodi', :253 'Save' (keys are the old XBMC strings, the shown text is the value)"
+ },
+ "core": {
+  "gate": null,
+  "why": "the add-host form opens on first launch -> describe 'Frostline Lab', host 127.0.0.1, HTTP port 8090 (fixture; the app default is 8080), TCP port left at the default 9090, user kodi -> Save -> select the host -> JSON-RPC connects and the main menu slides in -> Movies -> 'Frostline Sample' -> movie info -> Play -> Play in the action sheet -> the stub saw Player.Open and a player is active",
+  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from xbmc/Official-Kodi-Remote-iOS@027c31ecfef9 source (the repo has no UI tests at this SHA); every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "steps": [
+   {
+    "tap_any": [
+     "Allow",
+     "OK"
+    ],
+    "wait": 8,
+    "optional": true,
+    "note": "VERIFIED XBMC Remote/AppDelegate.m:330-337 applicationDidBecomeActive triggers the Local Network privacy alert once (LocalNetwork/LocalNetworkAlert.swift:25-38; NSLocalNetworkUsageDescription in Kodi Remote-Info.plist:53-54). INFERRED system wording; loopback traffic itself needs no permission"
+   },
+   {
+    "type": "Frostline Lab",
+    "focus": "e.g. My Kodi",
+    "note": "VERIFIED HostViewController.m:625 descriptionUI.placeholder = 'e.g. My XBMC' -> 'e.g. My Kodi' (XBMC Remote/en.lproj/Localizable.strings:258); saved as serverDescription (:97-105)"
+   },
+   {
+    "type": "127.0.0.1",
+    "focus": "e.g. 192.168.0.8",
+    "note": "VERIFIED HostViewController.m:626 ipUI.placeholder 'e.g. 192.168.0.8' (XBMC Remote/en.lproj/Localizable.strings:259); saved as serverIP"
+   },
+   {
+    "type": "8090",
+    "focus": "8080",
+    "note": "VERIFIED HostViewController.m:630 portUI.placeholder = DEFAULT_SERVER_PORT = 8080 (ConvenienceMacros.h:83); an empty port falls back to 8080 (Utilities.m:1105-1107) but the fixture's HTTP JSON-RPC is on 8090. TCP port left empty -> 9090 = fixture notification port (Utilities.m:1109-1111, ConvenienceMacros.h:84)"
+   },
+   {
+    "type": "kodi",
+    "focus": "Username",
+    "note": "VERIFIED HostViewController.m:627 usernameUI.placeholder 'Username' (XBMC Remote/en.lproj/Localizable.strings:260); fixture user kodi, no password. Exact 'Username' beats the section label 'Username and Password' (:601)"
+   },
+   {
+    "tap_label": "Save",
+    "exact": true,
+    "wait": 5,
+    "until": "Frostline Lab",
+    "until_wait": 8,
+    "note": "VERIFIED HostViewController.m:614 saveButton title 'Save'; dismissView: stores the host and pops back to the host list (:87-116); the list row shows serverDescription (HostManagementViewController.m:134-135). INFERRED the keyboard does not cover Save (if it does, Return on the last field resigns it: :175-186)"
+   },
+   {
+    "tap_label": "Frostline Lab",
+    "exact": true,
+    "wait": 10,
+    "until": "Movies",
+    "until_wait": 30,
+    "note": "VERIFIED HostManagementViewController.m:194-205 didSelectRow -> selectServerAtIndexPath sets the JSON-RPC endpoint (:153-168); on XBMCServerConnectionSuccess it reveals the main menu (:752-762, revealMenu :484-486), whose rows show MainMenu.mainLabel (MasterViewController.m:85) -> 'Movies' (MainMenu.m:2029, XBMC Remote/en.lproj/Localizable.strings:10). The menu sits under the host list (InitialSlidingViewController.m:24-37), so 'until' may already see it in the tree; the next tap_label waits for it to be drawn"
+   },
+   {
+    "tap_any": [
+     "Cancel"
+    ],
+    "wait": 4,
+    "optional": true,
+    "note": "VERIFIED HostManagementViewController.m:677-711 'Kodi connection notice' alert when the TCP (9090) link fails, Cancel at :687; expected absent because the fixture serves 9090"
+   },
+   {
+    "tap_label": "Movies",
+    "exact": true,
+    "wait": 40,
+    "until": "Frostline Sample",
+    "until_wait": 30,
+    "note": "VERIFIED MainMenu.m:2028-2060 menu_Movies first tab VideoLibrary.GetMovies; rows/cells show item label (XBMC Remote/DetailViewController.m:2455 list title, :1792 grid posterLabel) -> fixture movie 'Frostline Sample'"
+   },
+   {
+    "tap_label": "Frostline Sample",
+    "contains": true,
+    "wait": 10,
+    "until": "Play",
+    "until_wait": 15,
+    "note": "VERIFIED DetailViewController.m:1480-1560 didSelectItem: movies have showInfo YES on tab 0 (MainMenu.m:2460-2461) -> ShowInfoViewController, whose nav bar gets a UIBarButtonSystemItemPlay button (ShowInfoViewController.m:86, :189-196). INFERRED its AX label is the system 'Play'"
+   },
+   {
+    "tap_label": "Play",
+    "exact": true,
+    "wait": 10,
+    "until": "Queue after current",
+    "until_wait": 6,
+    "note": "VERIFIED ShowInfoViewController.m:355-380 showActionSheet: an action sheet titled with the movie label, actions 'Queue after current', 'Queue', 'Play' (:65-68; XBMC Remote/en.lproj/Localizable.strings:75, :77)"
+   },
+   {
+    "tap_label": "Play",
+    "exact": true,
+    "wait": 5,
+    "until_gone": "Queue after current",
+    "until_wait": 6,
+    "note": "VERIFIED the sheet's 'Play' -> actionSheetHandler -> startPlayback (ShowInfoViewController.m:394-396, :1551-1559) -> BaseActionViewController startPlaybackItems (:150) -> Player.Open (:76). INFERRED tap-label picks the sheet's 'Play' (topmost window) over the nav bar button"
+   },
+   {
+    "fixture_cmd": "kodi",
+    "args": [
+     "called",
+     "Player.Open"
+    ],
+    "note": "VERIFIED fixture contract: the stub saw JSON-RPC Player.Open"
+   },
+   {
+    "fixture_cmd": "kodi",
+    "args": [
+     "player-active"
+    ],
+    "note": "VERIFIED fixture contract: a player is active after Player.Open"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

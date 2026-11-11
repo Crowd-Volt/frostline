@@ -48,18 +48,21 @@
     "wait": 15
    },
    {
-    "tap_label": "Open Network Stream",
-    "contains": true,
-    "wait": 15
+    "tap_label": "Network stream",
+    "exact": true,
+    "wait": 15,
+    "note": "L4-0146: Browse's entry is \"Network stream\" (V: Resources/en.lproj/Localizable.strings BROWSE_NETWORK_STREAM, videolan/vlc-ios @ 1fc8bd5177ad); \"Open Network Stream\" is the next screen's title (OPEN_NETWORK)"
    },
    {
-    "type": "http://127.0.0.1:18991/sample.mp4"
+    "type": "http://127.0.0.1:18991/sample.mp4",
+    "focus": "http://myserver.com/file.mkv",
+    "note": "L4-0146: the URL field, by its placeholder (V: VLCOpenNetworkStreamViewController.m updateForTheme); it needs focus first (lab 2 t38, M)"
    },
    {
-    "tap_label": "Open Network Stream",
-    "contains": true,
-    "index": 1,
-    "wait": 10
+    "tap_label": "Open",
+    "exact": true,
+    "wait": 10,
+    "note": "L4-0146: the arrow button: accessibilityLabel BUTTON_OPEN = \"Open\", identifier \"Open Network Stream\" (V: VLCOpenNetworkStreamViewController.m:246-247)"
    },
    {
     "wait": 8
@@ -73,7 +76,7 @@
    {
     "changed": "p1",
     "min_pct": 0.5,
-    "note": "the timecode or the frame advanced"
+    "note": "the frame advanced: L4-0147 the labfiles clip is now testsrc2 (moving pattern + frame counter). Before, SMPTE bars were a still picture, so this check failed on a playing video (MEASURED t47-w4diag-a p1.png: the full-screen player on the bars, controls hidden)"
    },
    {
     "alive": true

@@ -145,13 +145,53 @@ static void fxs_rebind_all(void) {
     int b = fxs_rebind("/Foundation.framework/Foundation", orig, (const void *)&fxs_xpc_service_main);
     int c = fxs_rebind("/ExtensionFoundation.framework/ExtensionFoundation", orig, (const void *)&fxs_xpc_service_main);
     int d = fxs_rebind("/BoardServices.framework/BoardServices", orig, (const void *)&fxs_xpc_service_main);
-    if (a + b + c + d) FXS_LOG("xpc_main rebound main=%d Foundation=%d ExtensionFoundation=%d BoardServices=%d", a, b, c, d);
+    /* lab 2 C95: an extension job (RunningBoard extension launch) reaches xpc_main through PlugInKit's PKService */
+    int e = fxs_rebind("/PlugInKit.framework/PlugInKit", orig, (const void *)&fxs_xpc_service_main);
+    if (a + b + c + d + e) FXS_LOG("xpc_main rebound main=%d Foundation=%d ExtensionFoundation=%d BoardServices=%d PlugInKit=%d", a, b, c, d, e);
 }
 static void fxs_image_added(const struct mach_header *mh, intptr_t slide) { (void)mh; (void)slide; fxs_rebind_all(); }
+
+/* lab 2 C95 (diagnostic): an extension job that aborts says why. Apple's assertions leave their message in an image's
+ * __DATA,__crash_info (crashreporter annotations) before abort(); the SIGABRT handler prints those messages and the
+ * backtrace (image + offset) to the job's stderr, then aborts as before. FROSTLINE_XPC_ABORT_TRACE=0 = off. */
+#include <execinfo.h>
+#include <signal.h>
+#include <mach-o/getsect.h>
+struct fxs_crash_info { uint64_t version; uint64_t message; uint64_t signature; uint64_t backtrace; uint64_t message2; uint64_t thread; uint64_t dialog_mode; uint64_t abort_cause; };
+static void fxs_abort_trace(int sig, siginfo_t *si, void *uc) {
+    (void)si; (void)uc;
+    for (uint32_t i = 0; i < _dyld_image_count(); i++) {
+        unsigned long size = 0;
+        const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        uint8_t *d = mh ? getsectiondata(mh, "__DATA", "__crash_info", &size) : NULL;
+        if (!d) d = mh ? getsectiondata(mh, "__DATA_DIRTY", "__crash_info", &size) : NULL;
+        if (!d || size < sizeof(struct fxs_crash_info)) continue;
+        struct fxs_crash_info *ci = (struct fxs_crash_info *)d;
+        const char *name = _dyld_get_image_name(i), *base = name ? strrchr(name, '/') : NULL;
+        if (ci->message) FXS_LOG("abort-trace crash-info image=%s message=%.900s", base ? base + 1 : "?", (const char *)ci->message);
+        if (ci->message2) FXS_LOG("abort-trace crash-info image=%s message2=%.900s", base ? base + 1 : "?", (const char *)ci->message2);
+    }
+    void *frames[64]; int n = backtrace(frames, 64);
+    for (int k = 0; k < n; k++) {
+        Dl_info info; const char *img = "?"; uintptr_t off = 0;
+        if (dladdr(frames[k], &info) && info.dli_fname) { img = strrchr(info.dli_fname, '/') ? strrchr(info.dli_fname, '/') + 1 : info.dli_fname; off = (uintptr_t)frames[k] - (uintptr_t)info.dli_fbase; }
+        FXS_LOG("abort-trace frame=%d %s+0x%lx %s", k, img, (unsigned long)off, info.dli_sname ? info.dli_sname : "");
+    }
+    signal(sig, SIG_DFL); raise(sig);
+}
+static void fxs_uncaught(NSException *e) {
+    FXS_LOG("abort-trace uncaught-exception name=%s reason=%.900s", e.name.UTF8String ?: "?", e.reason.UTF8String ?: "?");
+}
 
 __attribute__((constructor)) static void fxs_init(void) {
     const char *name = getenv("FROSTLINE_XPC_SERVICE");
     if (!name || !*name) return;
     FXS_LOG("xpc-service role loaded for %s", name);
+    const char *at = getenv("FROSTLINE_XPC_ABORT_TRACE");
+    if (!at || strcmp(at, "0")) {   /* lab 2 C95 (diagnostic) */
+        struct sigaction sa; memset(&sa, 0, sizeof(sa)); sa.sa_sigaction = fxs_abort_trace; sa.sa_flags = SA_SIGINFO;
+        sigaction(SIGABRT, &sa, NULL);
+        NSSetUncaughtExceptionHandler(fxs_uncaught);
+    }
     _dyld_register_func_for_add_image(fxs_image_added);
 }

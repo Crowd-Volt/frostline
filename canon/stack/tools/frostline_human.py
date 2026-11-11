@@ -482,7 +482,19 @@ def r_apps(ui, o, cfg):
            [_dim(ui, 'Launch one: frostline up NAME')]
 
 
-RENDER = {'up': r_up, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
+def r_data(ui, o, cfg):   # canon4.25 goal 1
+    if 'cleared' in o:
+        c = o.get('cleared') or []
+        return [_ok(ui, 'Erased %s on device %s' % (r['bundle_id'], r['device'])) for r in c if r.get('cleared')] or [o.get('note') or 'Nothing to erase']
+    rows = o.get('data') or []
+    if not rows:
+        return ['No saved app data yet. An app keeps its data from one `frostline up` to the next.']
+    w = max(len(r['bundle_id']) for r in rows)
+    return ['%-10s %-*s  %7.1f MB  %s' % (r['device'], w, r['bundle_id'], (r.get('bytes') or 0) / 1e6, _dim(ui, r.get('saved_at') or '')) for r in rows] + \
+           [_dim(ui, 'Erase one: frostline data clear NAME   (or: frostline up NAME --clear-state)')]
+
+
+RENDER = {'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
           'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still')],
@@ -563,6 +575,7 @@ HELP = [
     ('Get going', [('setup', 'get iOS 26.5 from Apple and prepare this machine (once)'),
                    ('add APP', 'install a simulator build (.app, .zip or .tar.gz)'),
                    ('apps', 'list installed apps'),
+                   ('data list · data clear NAME', "apps' saved data (kept across sessions), erase one"),
                    ('up NAME', 'launch an app and wait for its first screen'),
                    ('down', 'stop it')]),
     ('Look and touch', [('screenshot [PATH]', 'save the screen as PNG'),

@@ -687,6 +687,14 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         if (fit < 40 && fabsf(ux0 - cx0) < 8 && fabsf(uy0 - cy0) < 8 && fabsf(ux1 - (cx0 + cw)) < 14 && fabsf(uy1 - (cy0 + ch)) < 14) {
             dd = 0.5f * fit - 500;
         } else if (fabsf(mn - H) <= 4) {
+            /* lab 2 C90 (MEASURED VLC onboarding sheet): CA captures a UIKit bar's glass over the group's whole backdrop rect (coarse
+             * 11,83 377x45 for the sheet's bar at 0,78 402x54), whatever its shapes. With one shape at the bar's end (the sheet's
+             * prominent "Done" at 312,78 74x44), the shapes' union centre is far from the capture's, and the presenting screen's
+             * bar under the sheet (0,62 402x54: a circle at each end, union centred) won: the sheet's glass was drawn with that
+             * bar's two circles and without its own tint. The group's own backdrop rect (the G line), when it holds the capture's
+             * centre, is the better distance. */
+            if (g->w > 0 && g->h > 0 && ccx >= g->x && ccx <= g->x + g->w && ccy >= g->y && ccy <= g->y + g->h)
+                dd = fminf(dd, fabsf(g->x + g->w / 2 - ccx) + fabsf(g->y + g->h / 2 - ccy));
             if (dd >= 0.5f * fmaxf(cw, ch) + 12) continue;
         } else {
             /* phase I panel rule: a shape whose short side is above h (sheets: MEASURED Choose-city h 80, 386x350 in a coarse

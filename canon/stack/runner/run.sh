@@ -48,6 +48,11 @@ cleanup_launch_storage(){
   # lab 4 L4-0052/0053 STOPGAP: the read-only generation view the runner bind-mounted at the prefix (exact path only);
   # removal: the launch unit's mount namespace owns prefix mounts
   if mountpoint -q -- "$PREFIX/runtime-resources" 2>/dev/null; then do_umount "$PREFIX/runtime-resources"; fi
+  # canon4.25 goal 1: the application home becomes the app's saved data on this device (frostline up passes the store; the runner
+  # wrote .frostline-appdata.json when it restored the last save). Before the prefix goes, after the launch's processes stopped.
+  if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ -f "$PREFIX/.frostline-appdata.json" ]; then
+    python3 -B "$STACK/tools/appdata.py" save "$PREFIX" "$FROSTLINE_APP_DATA_STORE" > "$RUN/appdata-save.json" 2>&1 || true
+  fi
   if [ "$PREFIX_TMPFS" = 1 ]; then do_umount "$PREFIX"; fi
   # lab 4 L4-0095 (canon4.12 r18; replaces r16's block, same order): remove this launch's namespace and DNS-SD build output.
   # nsprune.py refuses while anything is mounted below them, a process names them in argv or has its cwd/root inside;
@@ -214,6 +219,19 @@ stop_front
 # that canon's run.sh never starts; dropped.)
 # canon4.9 H11 + P81: tell the runner this is a teardown, so it skips its 60 s wait for a relaunch request
 : > "$PREFIX/.frostline-teardown" 2>/dev/null || true
+# canon4.25 goal 1 (lab 3 v55 L3-0308): cfprefsd writes dirty preferences only on its 10 s tick or when it gets SIGTERM
+# (_CFPrefsSynchronizer synchronizeForDaemonTermination), so a value set in the last 10 s before down was lost to the KILL
+# below. TERM this launch's own cfprefsd first (its PIDs from killrun's list of this launch's processes; the program path
+# ends in /cfprefsd) and give it up to 1 s to write; the app data save then sees the values.
+if [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && [ "${FROSTLINE_CFPREFS_FLUSH:-on}" != off ]; then
+  CFP=""
+  for p in $($KILLRUN --list LIST "$PREFIX" "$R/$NS" 2>/dev/null | awk '$1=="owned"{print $2}'); do
+    tr '\0' '\n' < /proc/$p/cmdline 2>/dev/null | grep -qx '.*/usr/sbin/cfprefsd' && CFP="$CFP $p"
+  done
+  for p in $CFP; do kill -TERM "$p" 2>/dev/null; done
+  for i in $(seq 1 20); do left=""; for p in $CFP; do [ -d /proc/$p ] && left="$left $p"; done; [ -z "$left" ] && break; sleep 0.05; done
+  echo "cfprefsd flush: term=[$CFP] left=[$left]"
+fi
 $KILLRUN KILL "$PREFIX" "$R/$NS" 2>&1 | tail -3
 # canon4.9 H11: stop this run's private DNS-SD daemon next. The runner inside the app unit waits for it to exit (its
 # record), so waiting for the unit first was a circular wait that only the 60 s timeout broke (every down took ~80 s).

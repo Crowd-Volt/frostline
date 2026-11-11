@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-canon3 <canon3@frostline.invalid>
+Date: Wed, 11 Nov 2026 05:10:00 +0000
+Subject: [PATCH] D154: corefoundations preferences write again sandbox
+ passthrough access is granted
+
+What: __mac_syscall(Sandbox) call 12 (sandbox_passthrough_access) returns 0; call 4 stays ESRCH (D145)
+
+Why: D145 answered call 12 EPERM, which CFPDSource reads as no write access: every CFPreferences write was refused
+
+Evidence: lab 3 v54: 0 CF preference refusals in the cold loop x20 and 5 apps; apps' own plists on disk; CompatProbe defaults.standard synchronize=true
+Origin: lab 3 v54 (PR #152, lab 3's series 0151, L3-0303)
+Canon3-Id: D154
+Applied: applied with git apply
+---
+ .../emulation/src/xnu_syscall/bsd/bsd_syscall_table.c  | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index c91266f..2711300 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -321,8 +321,16 @@ static long sys___mac_syscall(const char* policy, int call, void* arg)
+ 	 * The errno values are INFERRED from the callers (all of them branch on zero/non-zero only). */
+ 	if (sandbox && call == 4)
+ 		return -3; /* ESRCH */
++	/* lab 3 v54 L3-0303: call 12 is granted (0), as for a process the Sandbox policy has no profile for (an iOS Simulator
++	 * process on macOS). -[CFPDSource cacheFileInfoForWriting:euid:egid:didCreate:] asks sandbox_passthrough_access(fd,
++	 * 0x102) about every plist it opens or creates for writing and refuses the write unless the answer is 0 (23F77
++	 * CoreFoundation: a cbz past the refusal; the check is skipped only when the open failed). ENOSYS (before D145) and
++	 * EPERM (D145) refused every CFPreferences/UserDefaults write: "Couldn't write values ... Path not accessible" for an
++	 * app's own domain, "No write access to parent directory" for an existing plist (MEASURED lab 3 v54). D145's reading
++	 * of the caller (0 = refuse) was inverted. Call 4 stays ESRCH: CF then resolves the path from the process's home
++	 * (CFFIXED_USER_HOME), as an unsandboxed simulator app does. */
+ 	if (sandbox && call == 12)
+-		return -1; /* EPERM */
++		return 0;
+ 	return __unknown_syscall(381);
+ }
+ 
