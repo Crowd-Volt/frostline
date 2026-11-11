@@ -19,58 +19,130 @@
  },
  "core": {
   "gate": null,
-  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
-  "why": "onboarding -> add the lab RSS feed (http://127.0.0.1:18990/wave4.xml, 5 items) -> the items list -> open one",
+  "validated": "pending Mac tree (Xcode 27.2 license on the Mac; root 11-11). Walked live end to end on canon4.25 stock by lab 4 t50; labels from that live tree and msasikanth/twine@15d06cbe86db source",
+  "why": "onboarding (Get started -> Choose your account: On Device -> Discover, which needs at least 3 feeds: MIN_ONBOARDING_FEEDS, shared/.../discovery/DiscoveryState.kt:52-53) -> the side menu's Add feed -> the lab RSS feed (http://127.0.0.1:18990/wave4.xml, 5 items) -> its items -> open one in the reader. NEEDS THE PUBLIC INTERNET for the 3 curated feeds the onboarding demands (their own servers; the only offline way past it is an OPML import through the document picker, lab 2 C96/C97); the lab feed itself is local",
   "steps": [
    {
     "tap_label": "Get started",
-    "wait": 20
+    "wait": 20,
+    "until": "Choose your account",
+    "until_wait": 15,
+    "note": "VERIFIED strings.xml onboardingGetStarted / accountSelectionTitle; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): t49's flow had no step for this screen and its 'Add feed' never showed (3/3, M t49-425-w4)"
    },
    {
-    "wait": 3
+    "tap_label": "On Device",
+    "exact": true,
+    "until": "Please select at least 3 feeds to continue.",
+    "until_wait": 15,
+    "note": "VERIFIED accountselection/ui/AccountSelectionScreen.kt:178-184 'Local' / 'On Device' -> Screen.Discovery(isFromOnboarding = true) (app/Navigation.kt:160); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json)"
    },
    {
     "tap_any": [
-     "Add feed",
      "Add"
     ],
-    "wait": 15
+    "repeat": 3,
+    "gap": 4,
+    "note": "VERIFIED DiscoveryScreen.kt:502,526 'Add' per curated feed; three needed before Done enables (DiscoveryState.kt:52-53); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): each tap turns one row to 'Added' (TechCrunch, WIRED, Ars Technica: the topmost Add each time); the feeds are fetched from the public internet"
+   },
+   {
+    "tap_label": "Done",
+    "exact": true,
+    "until": "Home",
+    "until_wait": 20,
+    "note": "VERIFIED app/Navigation.kt:585-600 onDone -> completeOnboarding, navigateToMain; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): Home with the three feeds' posts"
+   },
+   {
+    "swipe": [
+     201,
+     500,
+     201,
+     510,
+     200
+    ],
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): a 10-point drag; Twine's Compose/Metal layer did not present a new frame after navigation until the next touch (two screenshots 6 s apart identical while the tree had moved on; a swipe redrew it). Kept so the drawn checks see the current frame (display gap G-TW1, lab 3). After Done."
+   },
+   {
+    "tap_label": "More menu options",
+    "index": 0,
+    "until": "Add feed",
+    "until_wait": 10,
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): the top-left button [12,78,48,48] (the first of several 'More menu options'; the others are per-post menus, so not an exact topmost pick) opens the side menu: Home, Search, Discover, Bookmarks, Settings, 'Feeds: 3', Sort, 'Add feed'"
+   },
+   {
+    "tap_any": [
+     "Add feed"
+    ],
+    "wait": 10,
+    "note": "VERIFIED feeds/ui/common/SourcesAll.kt:432-440 CircularIconButton label buttonAddFeed 'Add feed'; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): opens the Add feed sheet with the field focused"
+   },
+   {
+    "expect": "Feed link",
+    "wait": 10,
+    "note": "VERIFIED addfeed/ui/AddFeedScreen.kt:299-312 title 'Add feed', hint 'Feed link'; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json)"
    },
    {
     "type": "http://127.0.0.1:18990/wave4.xml",
-    "focus": "Feed link"
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): the Compose text input (ComposeTextInputView) has focus when the sheet opens"
    },
    {
     "tap_any": [
-     "Add",
-     "Done",
-     "Save"
-    ],
-    "wait": 10
-   },
-   {
-    "wait": 5
-   },
-   {
-    "tap_any": [
-     "Done",
-     "Save",
-     "OK"
+     "Add feed"
     ],
     "wait": 10,
-    "optional": true
+    "note": "VERIFIED AddFeedScreen.kt:257 button 'Add feed'; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): the button [24,494,354,48] (tap_any picks the button; the CLI's tap-label picked the sheet's title text, which does nothing)"
    },
    {
-    "expect": "Wave4 item 1",
-    "wait": 40,
-    "contains": true
+    "expect": "Feed added",
+    "wait": 30,
+    "note": "VERIFIED strings.xml addFeedAddedTitle 'Feed added'; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): name prefilled 'Wave4' (the channel title)"
+   },
+   {
+    "tap_label": "Done",
+    "exact": true,
+    "until_gone": "Feed added",
+    "until_wait": 10,
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json)"
+   },
+   {
+    "swipe": [
+     201,
+     500,
+     201,
+     510,
+     200
+    ],
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): a 10-point drag; Twine's Compose/Metal layer did not present a new frame after navigation until the next touch (two screenshots 6 s apart identical while the tree had moved on; a swipe redrew it). Kept so the drawn checks see the current frame (display gap G-TW1, lab 3). After the sheet closes."
+   },
+   {
+    "tap_label": "Wave4",
+    "exact": true,
+    "until": "Wave4 item 1",
+    "until_wait": 20,
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): the home list filtered to the lab feed (title 'Wave4'): items 'Wave4 item 1'..'5' from the fixture (fixtures/feeds/wave4.xml); MEASURED lab 4 t50-b2 (canon4.25 stock, 2 devices): after the Add feed sheet closes the side menu is still open (it opened the sheet), listing Wave4: t50-b2 tapped the menu button there and failed 2/2",
+    "wait": 15
+   },
+   {
+    "swipe": [
+     201,
+     500,
+     201,
+     510,
+     200
+    ],
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): a 10-point drag; Twine's Compose/Metal layer did not present a new frame after navigation until the next touch (two screenshots 6 s apart identical while the tree had moved on; a swipe redrew it). Kept so the drawn checks see the current frame (display gap G-TW1, lab 3). Before opening an item."
    },
    {
     "tap_label": "Wave4 item 1",
-    "contains": true
+    "exact": true,
+    "until": "1 of 5",
+    "until_wait": 10,
+    "tries": 3,
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json): the reader opens with '1 of 5', the title and 'Open Website' / 'Load full article' (a tap on the title text did not open it once; re-sent)"
    },
    {
-    "wait": 4
+    "expect": "Open Website",
+    "wait": 10,
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/tw*.tree.json)"
    },
    {
     "alive": true

@@ -103,17 +103,17 @@
       },
       {
         "tap": [
-          329,
-          647
+          339,
+          670
         ],
-        "note": "INFERRED A-button screen projection on 390x844 edge-to-edge portrait. VERIFIED Cores/NESDeltaCore@c88ef1e7c68a/NESDeltaCore/Controller Skin/info.json:230-239 defines a at x242,y84,w56,h56 in a 320x274 bottom skin (:306-308). No AX label exists in pinned DeltaCore controller view."
+        "note": "INFERRED A-button screen projection on 390x844 edge-to-edge portrait. VERIFIED Cores/NESDeltaCore@c88ef1e7c68a/NESDeltaCore/Controller Skin/info.json:230-239 defines a at x242,y84,w56,h56 in a 320x274 bottom skin (:306-308). No AX label exists in pinned DeltaCore controller view. Lab 4 t50: re-projected for the iPhone 17 Pro's 402x874 points (the scoreboard's device; t49's 390x844 numbers were a different phone): skin scale 402/320 = 1.25625, skin top 874 - 274*1.25625 = 529.8, so A (x242+28, y84+28) -> (339, 670). INFERRED until the document picker lets the flow reach the game (lab 2 C96/C97)"
       },
       {
         "tap": [
-          352,
-          575
+          363,
+          596
         ],
-        "note": "INFERRED menu-button screen projection on 390x844; VERIFIED Cores/NESDeltaCore@c88ef1e7c68a/NESDeltaCore/Controller Skin/info.json:289-308 defines menu x280,y44,w18,h18; Delta/Emulation/GameViewController.swift:382-387,434 handles controller menu input."
+        "note": "INFERRED menu-button screen projection on 390x844; VERIFIED Cores/NESDeltaCore@c88ef1e7c68a/NESDeltaCore/Controller Skin/info.json:289-308 defines menu x280,y44,w18,h18; Delta/Emulation/GameViewController.swift:382-387,434 handles controller menu input. Lab 4 t50: re-projected for the iPhone 17 Pro's 402x874 points (the scoreboard's device; t49's 390x844 numbers were a different phone): skin scale 402/320 = 1.25625, skin top 874 - 274*1.25625 = 529.8, so menu (x280+9, y44+9) -> (363, 596). INFERRED as above"
       },
       {
         "tap_label": "Save State",

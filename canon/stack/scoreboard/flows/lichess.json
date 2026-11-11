@@ -15,7 +15,7 @@
   "steps": [
    {
     "tap_any": [
-     "Don\u2019t Allow",
+     "Don’t Allow",
      "Don't Allow",
      "Allow"
     ],
@@ -26,8 +26,8 @@
    {
     "tap_label": "Play",
     "exact": true,
-    "wait": 20,
-    "note": "VERIFIED play_bottom_sheet.dart:9-24: FloatingPlayButton label/tooltip l10n.play = 'Play' (app_en.arb:2040); Mac frame: FAB at ~(333,730) pt. exact:true because plain tap-label falls back to substrings"
+    "wait": 45,
+    "note": "VERIFIED play_bottom_sheet.dart:9-24: FloatingPlayButton label/tooltip l10n.play = 'Play' (app_en.arb:2040); Mac frame: FAB at ~(333,730) pt. exact:true because plain tap-label falls back to substrings; lab 3 v56 (M on lab 3): wait for \"Play\" itself; it arrives up to several seconds late on slow first frames (1-2 fps early); 45 s"
    },
    {
     "tap_label": "Over the board",

@@ -121,14 +121,16 @@
      "called",
      "Player.Open"
     ],
-    "note": "VERIFIED fixture contract: the stub saw JSON-RPC Player.Open"
+    "note": "VERIFIED fixture contract: the stub saw JSON-RPC Player.Open; lab 4 t50 L4-0149: \"wait\" 15 polls the server-side check (the app sends the request after the tap returns; Kodi first tries checked 0.1 s after the sheet closed with 11 calls in, M t49)",
+    "wait": 15
    },
    {
     "fixture_cmd": "kodi",
     "args": [
      "player-active"
     ],
-    "note": "VERIFIED fixture contract: a player is active after Player.Open"
+    "note": "VERIFIED fixture contract: a player is active after Player.Open; lab 4 t50 L4-0149: \"wait\" 15 polls the server-side check (the app sends the request after the tap returns; Kodi first tries checked 0.1 s after the sheet closed with 11 calls in, M t49)",
+    "wait": 15
    },
    {
     "alive": true

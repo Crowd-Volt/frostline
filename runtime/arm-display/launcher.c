@@ -10,6 +10,7 @@
 #include <pthread.h>
 extern long linux_display_clone_image_redirect(const char *,char *const *,const char *,const char *);
 #include <sys/wait.h>
+#include <sys/stat.h>
 #include <unistd.h>
 extern int linux_display_start(const char *);
 extern int linux_display_argv(const char *,char *const *,const char *);
@@ -660,6 +661,20 @@ static int mldr_environment(char **argv) {
 static int spawn_daemons(char **argv) {
  {
   const char *list=getenv("LINUX_DISPLAY_DAEMONS");
+  /* lab 2 C104: launchd's SecureSocketWithKey exports each declared socket's path in the named variable to the jobs it starts
+   * (display.c launchd_socket_fd binds it on the job's first launch_activate_socket). */
+  { const char *sl=getenv("LINUX_DISPLAY_JOB_SOCKETS"); char sdir[256]="";
+    if(sl&&*sl){ static const char *bases[]={"/private/tmp","/tmp","/Users/runner/tmp"}; mkdir("/private",0755); mkdir("/private/tmp",01777);
+      for(unsigned b=0;b<sizeof(bases)/sizeof(bases[0])&&!sdir[0];b++){ char d[256]; snprintf(d,sizeof(d),"%s/com.apple.launchd.fl",bases[b]);
+        if(!mkdir(d,0700)||errno==EEXIST)snprintf(sdir,sizeof(sdir),"%s",d);
+        else fprintf(stderr,"linux-display launchd-socket-dir-failed dir=%s errno=%d\n",d,errno); }
+      if(sdir[0])setenv("LINUX_DISPLAY_JOB_SOCKET_DIR",sdir,1); }
+    for(const char *q=sdir[0]?sl:NULL;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q); const char *eq=memchr(q,'=',n);
+      if(eq&&(size_t)(eq-q)<128&&n-(size_t)(eq-q)-1<128&&n-(size_t)(eq-q)>1){ char nm[128],key[128],path[256];
+        memcpy(nm,q,(size_t)(eq-q)); nm[eq-q]=0; memcpy(key,eq+1,n-(size_t)(eq-q)-1); key[n-(size_t)(eq-q)-1]=0;
+        if(snprintf(path,sizeof(path),"%s/%s",sdir,nm)<(int)sizeof(path)&&!getenv(key))setenv(key,path,1);
+        fprintf(stderr,"linux-display launchd-socket-env key=%s path=%s\n",key,path); }
+      q=e?e+1:NULL; } }
   if(list&&*list) {
    static char lbuf[65536];   /* lab 2 L2-LS-0018: relaunch specs point into it; lab 2 C59: was 8192 (the view services) */
    if(snprintf(lbuf,sizeof(lbuf),"%s",list)>=(int)sizeof(lbuf))return 13;

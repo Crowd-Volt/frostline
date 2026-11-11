@@ -15,73 +15,108 @@
  },
  "core": {
   "gate": null,
-  "validated": "not validated: wave 4 honest pass (L4-0144). Drafted from PLAN.md, the pinned source and the Mac first screen; never tuned on Linux",
-  "why": "offline: use without backups -> add a code manually (RFC 6238 test secret) -> the code row shows a 6-digit TOTP -> search finds it",
+  "validated": "flow from lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)",
+  "why": "offline: use without backups -> add a code manually (a per-run TOTP key from the totp fixture) -> the code row shows a 6-digit TOTP -> search finds it",
   "steps": [
    {
     "tap_label": "without backups",
     "contains": true,
-    "wait": 20
+    "wait": 20,
+    "note": "Use without backups; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
    },
    {
     "tap_any": [
-     "I understand",
-     "Ok",
      "OK",
+     "Ok",
+     "I understand",
      "Continue",
      "Yes"
     ],
     "wait": 10,
-    "optional": true
-   },
-   {
-    "wait": 3
+    "optional": true,
+    "note": "the confirmation's OK; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
    },
    {
     "tap_any": [
-     "Enter details manually",
      "Enter a setup key",
-     "Add"
+     "Enter details manually"
     ],
-    "wait": 15
+    "wait": 15,
+    "note": "lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
    },
    {
-    "tap_any": [
-     "Enter details manually",
-     "Enter a setup key"
+    "tap": [
+     201,
+     204
     ],
+    "note": "Issuer field; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
+   },
+   {
+    "type": "Wave4"
+   },
+   {
+    "tap": [
+     201,
+     300
+    ],
+    "note": "Secret field (its label is 'Secret\\n*'); lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
+   },
+   {
+    "type": {
+     "secret": "totp.secret"
+    },
+    "note": "L4-0149 (root's secret hygiene, 11-11): a per-run TOTP key from fixtures/totp (0600 secrets file in ~/.cache/frostline-fixtures/totp, outside the repo), typed with `frostline type --secret` from stdin (never argv or agent-calls.jsonl). It replaced a literal documentation example key"
+   },
+   {
+    "tap": [
+     201,
+     396
+    ],
+    "note": "Account field; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
+   },
+   {
+    "type": "lab@example.com"
+   },
+   {
+    "tap_label": "Enter account details",
     "wait": 5,
-    "optional": true
+    "note": "tap the header to dismiss the keyboard, which covers Save; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
    },
    {
-    "type": "Wave4",
-    "focus": "Issuer"
-   },
-   {
-    "type": "lab@example.com",
-    "focus": "Account"
-   },
-   {
-    "type": "JBSWY3DPEHPK3PXP",
-    "focus": "Secret",
-    "note": "the RFC 6238 / Google Authenticator documentation example secret, not a credential"
+    "wait": 8,
+    "note": "a Save tap during the keyboard-hide animation is lost; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
    },
    {
     "tap_any": [
-     "Save",
-     "Add"
+     "Save"
     ],
-    "wait": 10
+    "wait": 10,
+    "note": "lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
    },
    {
     "expect": "Wave4",
     "wait": 15,
-    "contains": true
+    "contains": true,
+    "note": "the code row 'Wave4, lab@example.com' with the RFC 6238 code; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
+   },
+   {
+    "tap_any": [
+     "OK"
+    ],
+    "wait": 8,
+    "optional": true,
+    "note": "the 'Long press on a code to edit or remove.' sheet; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
    },
    {
     "alive": true
    }
   ]
  },
- "wave": 4
+ "wave": 4,
+ "fixtures": [
+  {
+   "exec": "fixtures/totp/backend.py",
+   "name": "totp"
+  }
+ ]
 }

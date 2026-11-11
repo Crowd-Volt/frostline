@@ -47,6 +47,13 @@
     "note": "L4-0146: Return in the password field logs in: passwordActionPressed() -> login() (V: Amperfy/Screens/ViewController/LoginVC.swift:158-160 @ ff150322942a). LoginVC has no keyboard avoidance, so the Login button sits under the keyboard"
    },
    {
+    "tap_label": "Not Now",
+    "exact": true,
+    "wait": 30,
+    "optional": true,
+    "note": "lab 2 t42 (M on lab 2 with #167): after sign-in the system 'Save Password?' sheet (SafariViewService-hosted) covers the app, so the popups' Close taps go nowhere; 'Not Now' closes it. Needs a kit that lists hosted nodes (canon4.26 C99). With it lab 2 measured core 15/16. Lab 4 t50: 8/15 on canon4.26 without it (no 'Albums', 2/2); not yet re-run"
+   },
+   {
     "expect_gone": "Password",
     "wait": 60,
     "note": "the login form is gone (was the Login tap's until_gone)"

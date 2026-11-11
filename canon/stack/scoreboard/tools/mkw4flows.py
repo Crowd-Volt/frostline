@@ -222,7 +222,7 @@ F['enteauth'] = {
  'launch': {'timeout_s': 180, 'expect_s': 50},
  'usable': {'wait_s': 40, 'any_label': ['Use without backups', 'without backups', 'Log in', 'New to Ente'], 'min_interactive': 1},
  'core': {'gate': None, 'validated': NV,
-   'why': 'offline: use without backups -> add a code manually (RFC 6238 test secret) -> the code row shows a 6-digit TOTP -> search finds it',
+   'why': 'offline: use without backups -> add a code manually (a per-run TOTP key from the totp fixture) -> the code row shows a 6-digit TOTP -> search finds it',
    'steps': [
     {'tap_label': 'without backups', 'contains': True, 'wait': 20},
     {'tap_any': ['I understand', 'Ok', 'OK', 'Continue', 'Yes'], 'wait': 10, 'optional': True},
@@ -231,10 +231,11 @@ F['enteauth'] = {
     {'tap_any': ['Enter details manually', 'Enter a setup key'], 'wait': 5, 'optional': True},
     {'type': 'Wave4', 'focus': 'Issuer'},
     {'type': 'lab@example.com', 'focus': 'Account'},
-    {'type': 'JBSWY3DPEHPK3PXP', 'focus': 'Secret', 'note': 'the RFC 6238 / Google Authenticator documentation example secret, not a credential'},
+    {'type': {'secret': 'totp.secret'}, 'focus': 'Secret', 'note': 'L4-0149: a per-run TOTP key from the totp fixture (0600 secrets file outside the repo), typed with type --secret from stdin'},
     {'tap_any': ['Save', 'Add'], 'wait': 10},
     {'expect': 'Wave4', 'wait': 15, 'contains': True},
     {'alive': True}]}}
+F['enteauth']['fixtures'] = [X('totp')]   # L4-0149: the per-run TOTP key
 F['homeassistant'] = {
  'launch': {'timeout_s': 180, 'expect_s': 50},
  'fixtures': [X('homeassistant')],

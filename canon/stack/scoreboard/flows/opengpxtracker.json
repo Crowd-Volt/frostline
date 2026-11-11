@@ -66,11 +66,12 @@
     "note": "VERIFIED OpenGpxTracker/GPXMapView.swift:211-214 adds a visible annotation when recording a waypoint. INFERRED map-only baseline region used by the following changed check."
    },
    {
-    "tap": [
-     117,
-     762
+    "tap_any": [
+     "addPin",
+     "add Pin"
     ],
-    "note": "INFERRED coordinate for the image-only addPin button on a 390x844 portrait device; VERIFIED OpenGpxTracker/ViewController.swift:584-590,763-783 places it left of Start Tracking; :1110-1116 adds the current coordinate to session/Core Data; GPXMapView.swift:211-214 adds its annotation. This records a waypoint even if no subsequent track callback arrives. INFERRED projection uses safe-area bottom 810, pin centre 117,762; kButtonSmallSize=48, kButtonLargeSize=96, separation=6 at ViewController.swift:57-63."
+    "wait": 10,
+    "note": "MEASURED lab 4 t50 from t49-425-w5 a/b (4/4 attempts): the coordinate (117,762) was computed for a 390x844 device; on the 402x874 iPhone 17 Pro the button is UIButton 'addPin' [99,768,48,48] (centre 123,792), so the tap hit the map and step 8 saw 0.0 % change. Tapped by its label (the image asset name the button carries; Mac label pending Mac tree). VERIFIED OpenGpxTracker/ViewController.swift:584-590,763-783,1110-1116; GPXMapView.swift:211-214 draws the waypoint annotation"
    },
    {
     "changed": "before-recorded-point",
@@ -102,11 +103,11 @@
     "note": "VERIFIED OpenGpxTracker/ViewController.swift:1196-1205 exports session (including the recorded waypoint) and writes GPXFileManager.save."
    },
    {
-    "tap": [
-     29,
-     100
+    "tap_any": [
+     "folder"
     ],
-    "note": "INFERRED image-only folder button coordinate for 390x844 portrait; VERIFIED OpenGpxTracker/ViewController.swift:537-545,718-726 and :982-987 presents GPXFilesTableViewController. No accessibility label is defined for the custom folder image."
+    "wait": 10,
+    "note": "MEASURED lab 4 t50 from t49-425-w5 a/b (4/4 attempts): UIButton 'folder' [5,79,48,48] (the coordinate was for 390x844). VERIFIED OpenGpxTracker/ViewController.swift:537-545,718-726,982-987 presents GPXFilesTableViewController; label = the image name (pending Mac tree)"
    },
    {
     "expect": "Frostline Fixed Point",

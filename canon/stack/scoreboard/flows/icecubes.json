@@ -126,7 +126,8 @@
    {
     "tap_label": "Send",
     "exact": true,
-    "note": "lab 4 L4-0142: the composer's send button is \"Send\" (its paperplane symbol); there is no \"Post\" node, so tap-label's substring fallback tapped the typed text or the \"New Post\" title and nothing was sent: the sheet stayed with the text in it in every canon run that got here (MEASURED c422r2b, c4221r3, c4222r4 last.tree.json). Re-sent while the composer is still up"
+    "note": "lab 4 L4-0142: the composer's send button is \"Send\" (its paperplane symbol); there is no \"Post\" node, so tap-label's substring fallback tapped the typed text or the \"New Post\" title and nothing was sent: the sheet stayed with the text in it in every canon run that got here (MEASURED c422r2b, c4221r3, c4222r4 last.tree.json). Re-sent while the composer is still up; canon4.27: wait 10 (the drawn check polls: the composer is still drawing when typing ends)",
+    "wait": 10
    },
    {
     "tap_any": [

@@ -29,7 +29,7 @@ FL_TMP = FL_STATE / 'tmp' if INSTALLED else Path('/run/ios-linux-lab-1000/tmp')
 
 # canon4.15: canon's accepted variant tokens (the launcher asserts every token is one of these after the prefixed and service
 # tokens below are consumed); `launch.py --check-variant V` reports which tokens of V canon accepts (stack/scoreboard uses it).
-ACCEPTED_TOKENS = frozenset({'assistant', 'photos', 'speechxpc', 'nosecurecontrol', 'location', 'dszc', 'nodszc', 'nonotifyd', 'noicons', 'daemondiag', 'pasted', 'pastedlogs', 'tccdjob', 'lsd', 'jobroot', 'ffretry', 'pasteallow', 'alertallow', 'alertdeny',   # lab 2 C08, C47
+ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'nofilecoord', 'assistant', 'photos', 'speechxpc', 'nosecurecontrol', 'location', 'dszc', 'nodszc', 'nonotifyd', 'noicons', 'daemondiag', 'pasted', 'pastedlogs', 'tccdjob', 'lsd', 'jobroot', 'ffretry', 'pasteallow', 'alertallow', 'alertdeny',   # lab 2 C08, C47
                       'demand', 'nodemand',   # lab 2 C16
                       'noprewarm', 'pwlsd', 'nopwcm',   # lab 2 C44, C54
                       'ntdiag',   # lab 2 C51 DIAGNOSTIC
@@ -254,6 +254,13 @@ def main():
         # canon4.16 DemoApp core step 7). With the LS half: the sheet with Copy, 0 faults (ss-lsd2). nolsd = without it.
         if 'nolsd' not in tokens:
             tokens |= {'lsd', 'extkit', 'demand'}
+        # lab 2 C101: the file coordination service (filecoordinationd, com.apple.FileCoordination) on the default route too, as
+        # a demand job (no prewarm: an app that never coordinates starts nothing). NSFileCoordinator / UIDocument / file
+        # providers dial it; without it the connection fails at once ("filecoordinationd crashed") and document apps that
+        # coordinate their own files abort: KeePassium (FileKeeper.swift:151) right after `push-file` + import (canon4.26 M).
+        # It was hosted only with the services (C22). nofilecoord = off.
+        if 'nofilecoord' not in tokens:
+            jobs = jobs + [j for j in ('com.apple.FileCoordination',) if j not in jobs]
     # canon4.20 (lab 2 C59-C71): the view services (SafariViewService for SFSafariViewController, ASWebAuthenticationSession and
     # OAuth sign-in) by default wherever the launch runs the LaunchServices half they need (SafariViewService's main crashes on a
     # nil container path without it: lab 2 t24): the default route since C72, and the services. MEASURED lab 2 t26: Ice Cubes and
@@ -512,6 +519,16 @@ def main():
     # lab 2 share sheet / LaunchServices (canon port C08 of 0036/0039/0042; every token opt-in)
     flags += ['--daemon-diag'] if 'daemondiag' in tokens else []   # lab 2 L2-SS-0005 (diagnostic)
     jobs = (['com.apple.pasteboard.pasted'] if 'pasted' in tokens else []) + (['com.apple.tccd'] if 'tccdjob' in tokens else []) + jobs
+    # lab 2 C101: a UI test run (frostline test of an XCTRunner host with an app under test) gets the runtime's testmanagerd
+    # (com.apple.testmanagerd from /Developer/Library/LaunchDaemons) as a demand job: XCUIApplication's daemon session looks up
+    # com.apple.testmanagerd, as on the simulator, where launchd_sim starts it on that first lookup.
+    if xct and xct.get('ui_target') and 'notestmanagerd' not in tokens:
+        # lab 2 C104: and the automation-mode writer (XCUIDevice enables Automation Mode through testmanagerd, which looks up
+        # com.apple.dt.automationmode.writer; with no peer the runner fails "Failed to initialize for UI testing")
+        jobs = jobs + [j for j in ('com.apple.testmanagerd', 'com.apple.dt.automationmode-writer') if j not in jobs]
+        # lab 2 C104: and notifyd (testmanagerd registers for the AX-loaded notification; XCTDaemonErrorDomain 48 "Error
+        # registering for AX loaded notification: 9" = NOTIFY_STATUS_SERVER_NOT_FOUND without it)
+        tokens |= {'demand'} | ({'notifyd'} if 'nonotifyd' not in tokens else set())
     # lab 2 L2-LS-0010: token lsd = the hosted LaunchServices stack, each a genuine runtime launchd job from its own plist:
     # containermanagerd (+ .system: lsd's system container), installd (MobileInstallation enumeration for the seed), lsd, pkd
     if 'lsd' in tokens:
@@ -557,7 +574,8 @@ def main():
     # fs.handle-replace-coordinate cold 590 ms -> 133 ms; DemoApp read-back waited ~470 ms for its check-in). lsd at arming is
     # opt-in (pwlsd): the launch waits on lsd's boot via the registration, but starting it early gave no first-UI gain with notifyd.
     if jobs and 'demand' in tokens and 'nodemand' not in tokens and 'noprewarm' not in tokens:
-        pw = (['lsd@0'] if 'com.apple.lsd' in jobs and 'pwlsd' in tokens else []) + (['filecoordinationd@0'] if 'com.apple.FileCoordination' in jobs else [])
+        # lab 2 C101: filecoordinationd at arming with the services only (on the default route it is a plain demand job)
+        pw = (['lsd@0'] if 'com.apple.lsd' in jobs and 'pwlsd' in tokens else []) + (['filecoordinationd@0'] if 'com.apple.FileCoordination' in jobs and services_on else [])
         # lab 2 C54: lsd's boot asks containermanagerd_system for lsd's system container (_LSDefaultsBaseSystemContainerURL ->
         # container_system_path_for_identifier), which in turn starts containermanagerd; as demand jobs the three booted one after
         # another on every launch while the app waited for its registration (MEASURED lab 2 t17 sn17s1 stack samples: lsd's main thread

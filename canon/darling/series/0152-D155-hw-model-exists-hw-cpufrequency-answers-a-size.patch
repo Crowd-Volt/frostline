@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 11 Nov 2026 13:29:00 +0000
+Subject: [PATCH] L3-0313: hw.model exists; hw.cpufrequency answers a size
+ query
+
+What: sysctl hw.model (CTL_HW, HW_MODEL) answers "VirtualMac2,1" (the model a macOS VM on Apple silicon reports); hw.cpufrequency (oid 15) takes the size-query path (old == NULL) and sets *oldlen
+
+Why: hw.model was ENOENT. Firefox's Glean reads it with try! (Sysctl.swift:151 posixError) and the app trapped before its first screen on every launch. hw.cpufrequency wrote through a NULL buffer on a size query (SIGSEGV in the caller) and never set the length (sysctlbyname reported the caller's buffer size)
+
+Evidence: lab 3 v57: sysctlprobe in a device: hw.model r=-1 errno=2 before, "VirtualMac2,1" after; hw.cpufreq size query SIGSEGV before, size 4 after. Firefox (wave 5, Client.app) 0/4 -> reaches "Welcome to Firefox" like the Mac frame, 0 faults (needs L3-0309's /dev/urandom too: NSS init -8023 without it)
+Origin: lab 3 v57 (L3-0313)
+---
+ .../src/xnu_syscall/bsd/helper/misc/sysctl_hw.c    | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+index b741fa2..d84c56f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_hw.c
+@@ -43,6 +43,7 @@ static sysctl_handler(handle_cpu64bitcapable);
+ static sysctl_handler(handle_machine);
+ static sysctl_handler(handle_cpufrequency);
+ static sysctl_handler(handle_cachelinesize);
++static sysctl_handler(handle_model);
+ 
+ const struct known_sysctl sysctls_hw[] = {
+ 	{ .oid = HW_AVAILCPU, .type = CTLTYPE_INT, .exttype = "", .name = "availcpu", .handler = handle_availcpu },
+@@ -59,6 +60,7 @@ const struct known_sysctl sysctls_hw[] = {
+ 	{ .oid = _HW_CPUTHREADTYPE, .type = CTLTYPE_INT, .exttype = "", .name = "cputhreadtype", .handler = handle_cputhreadtype },
+ 	{ .oid = _HW_64BITCAPABLE, .type = CTLTYPE_INT, .exttype = "", .name = "cpu64bit_capable", .handler = handle_cpu64bitcapable },
+ 	{ .oid = HW_MACHINE, .type = CTLTYPE_STRING, .exttype = "S", .name = "machine", .handler = handle_machine },
++	{ .oid = HW_MODEL, .type = CTLTYPE_STRING, .exttype = "S", .name = "model", .handler = handle_model },   // lab 3 L3-0313
+ 	{ .oid = _HW_CPUFREQUENCY, .type = CTLTYPE_INT, .exttype = "", .name = "cpufrequency", .handler = handle_cpufrequency },
+ 	{ .oid = 16 /* HW_CACHELINE */, .type = CTLTYPE_INT, .exttype = "I", .name = "cachelinesize", .handler = handle_cachelinesize },   // lab 2 t28
+ 	{ .oid = -1 }
+@@ -186,6 +188,8 @@ sysctl_handler(handle_cpufrequency)
+ 	int freq = 2400000;
+ 	char buf[16];
+ 
++	// lab 3 L3-0313: a size query (old == NULL) wrote through NULL (SIGSEGV in the caller), and *oldlen was never set.
++	sysctl_handle_size(sizeof(int));
+ 	if (read_string("/sys/bus/cpu/devices/cpu0/cpufreq/cpuinfo_max_freq", buf, sizeof(buf)))
+ 		freq = __simple_atoi(buf, NULL);
+ 	*((int*) old) = freq;
+@@ -228,3 +232,13 @@ sysctl_handler(handle_cachelinesize)
+ 	*((int*) old) = (int) line;
+ 	return 0;
+ }
++
++/* lab 3 L3-0313: hw.model (CTL_HW, HW_MODEL). The name did not exist (ENOENT). Simulator processes read the host Mac's model;
++ * Firefox's Glean reads it with try! (Sysctl.swift: model = [CTL_HW, HW_MODEL]) and its first-launch metrics trapped before
++ * the first screen. The answer is the model a macOS virtual machine on Apple silicon reports, since this is not a Mac. */
++sysctl_handler(handle_model)
++{
++	const char* model = "VirtualMac2,1";
++	copyout_string(model, (char*) old, oldlen);
++	return 0;
++}
+-- 
+2.43.0
+

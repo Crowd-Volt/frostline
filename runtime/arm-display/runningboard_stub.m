@@ -50,6 +50,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 extern int proc_pidpath(int pid, void *buffer, uint32_t buffersize);
 /* Exported by the simulator's libxpc; the iOS SDK headers mark them unavailable or private. */
@@ -569,6 +570,15 @@ static void rb_ext_prewarm(pid_t host) {
         rb_ext_viewservice[@((pid_t)jp)] = [bid stringByAppendingString:@".viewservice"];
     }
 }
+/* lab 2 C101: rb_ext_prewarm once the app's first UI is up (polled every 100 ms, 60 s at most), then after ms */
+static void rb_ext_prewarm_after_ui(pid_t host, long ms, int waited) {
+    if (access("/frames/frostline-ui-ready", F_OK) && waited < 60000) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), rb_queue, ^{ rb_ext_prewarm_after_ui(host, ms, waited + 100); });
+        return;
+    }
+    RB_LOG("extension-prewarm-after-ui waited_ms=%d ready=%d delay_ms=%ld\n", waited, !access("/frames/frostline-ui-ready", F_OK), ms);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC), rb_queue, ^{ @autoreleasepool { rb_ext_prewarm(host); } });
+}
 /* returns YES when the request is an extension launch it took (answered now or held) */
 static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid_t requester) {
     id ctx = rb_responds(req, "context") ? rb_send0(req, "context") : nil;
@@ -899,7 +909,14 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 const char *pw = getenv("LINUX_DISPLAY_EXTENSION_PREWARM"), *pd = getenv("LINUX_DISPLAY_EXTENSION_PREWARM_DELAY_MS");
                 if (!prewarm_armed && pw && *pw && strcmp(pw, "0")) {
                     prewarm_armed = YES; pid_t host = pid; long ms = pd ? atol(pd) : 1000;
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC), rb_queue, ^{ @autoreleasepool { rb_ext_prewarm(host); } });
+                    /* lab 2 C101: the prewarm waits for the app's first UI as well (the UI observer's /frames/frostline-ui-ready,
+                     * as C73's @ui jobs do; 60 s at most), then the delay. Started 1 s after the handshake it booted a second UIKit
+                     * process while the app drew its first screen: Ice Cubes ui-ready +1.2 s, up 11.7 -> 13.0 s (MEASURED lab 2
+                     * t45, canon4.26, 6 + 6 launches). LINUX_DISPLAY_EXTENSION_PREWARM_AT=handshake = the old start. */
+                    const char *at = getenv("LINUX_DISPLAY_EXTENSION_PREWARM_AT");
+                    if (at && !strcmp(at, "handshake"))
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ms * NSEC_PER_MSEC), rb_queue, ^{ @autoreleasepool { rb_ext_prewarm(host); } });
+                    else rb_ext_prewarm_after_ui(host, ms, 0);
                 }
             }
             if ([name isEqualToString:@"handshakeWithRequest:"] && result && rb_app_bundles[@(pid)] && rb_observers.count) {

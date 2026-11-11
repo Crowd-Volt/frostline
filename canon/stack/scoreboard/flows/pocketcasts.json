@@ -5,7 +5,15 @@
   "app_args": [
    "-shouldShowInitialOnboardingFlow",
    "NO"
-  ]
+  ],
+  "push_files": [
+   {
+    "src": "fixture:labfiles/www/sample.mp3",
+    "to": "files",
+    "note": "lab 4 t50, as canon4.26 does for KeePassium and Delta: frostline push-file --to files (On My iPhone) after the flow's clear, so the picker's 'On My iPhone' holds sample.mp3. NOT RUN on canon4.26 yet (INFERRED); on canon4.25 + L4-0148 the flow reaches the picker and stops there (M, t50-425p-w5)"
+   }
+  ],
+  "variant": "hostedtree"
  },
  "fixtures": [
   {
@@ -29,8 +37,8 @@
  },
  "core": {
   "gate": null,
-  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from Automattic/pocket-casts-ios@f50241ce16bb source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
-  "why": "skip the server-bound onboarding with a launch argument (offline the intro carousel cannot be left: Get Started -> Interests and Recommendations both wait forever on the Discover server, Onboarding/InterestsView.swift:55-73 and OnboardingRecommendationsView.swift:31-59, the modal is full screen with no dismiss, Intro Carousel/IntroCarouselView.swift:110-112; LoginCoordinator.swift:276-289). -shouldShowInitialOnboardingFlow NO overrides the UserDefaults read (Settings.swift:954-967, key Constants.swift:165), the same effect as the DEBUG QA hook PC_QA_FIXTURES=quiet (Developer Menu/QALaunchHooks.swift:14,215) which needs an environment variable run.py cannot set. Then close the account prompt -> Profile -> Files -> Add File -> pick sample.mp3 from On My iPhone (document picker; the app has no URL import) -> Save -> play it from the Files list -> the row's button turns to Pause playback (AVPlayer playing)",
+  "validated": "pending Mac tree (Xcode 27.2 license on the Mac; root 11-11). Live on canon4.25 stock by lab 4 t50 to the document picker: Profile -> Files -> 'Add File' (MEASURED); the picker steps after it are source-drafted (Automattic/pocket-casts-ios@f50241ce16bb) and need the platform's document picker (lab 2 C96/C97) and Files seeding (canon)",
+  "why": "skip the server-bound onboarding with a launch argument (offline the intro carousel cannot be left: Get Started -> Interests and Recommendations both wait forever on the Discover server, Onboarding/InterestsView.swift:55-73 and OnboardingRecommendationsView.swift:31-59, the modal is full screen with no dismiss, Intro Carousel/IntroCarouselView.swift:110-112; LoginCoordinator.swift:276-289). -shouldShowInitialOnboardingFlow NO overrides the UserDefaults read (Settings.swift:954-967, key Constants.swift:165), the same effect as the DEBUG QA hook PC_QA_FIXTURES=quiet (Developer Menu/QALaunchHooks.swift:14,215) which needs an environment variable run.py cannot set. Then close the account prompt -> Profile -> Files -> Add File -> pick sample.mp3 from On My iPhone (document picker; the app has no URL import) -> Save -> play it from the Files list -> the row's button turns to Pause playback (AVPlayer playing). Lab 4 t50 (M): Discover loads from Pocket Casts' public servers when the lab has internet, but the flow needs none: Files is the offline path. The Files empty state is a contentUnavailableConfiguration (podcasts/UploadedViewController.swift:36-58), invisible to the stock canon4.25 tree like KeePassium's (L4-0148 lists it)",
   "steps": [
    {
     "tap_any": [
@@ -42,71 +50,88 @@
     "note": "first-run encourage-account-creation modal (logged out, first eligible launch: Settings.swift:1450-1460, FeatureFlag encourageAccountCreation). VERIFIED nav bar close item UIBarButtonItem(image: 'close') -> dismissTapped (Encourage Account Creation/Modal/InformationalModalViewModel.swift:38-41,94-97); INFERRED its AX label is the image name 'close'"
    },
    {
+    "tap_label": "dismiss popup",
+    "exact": true,
+    "wait": 10,
+    "optional": true,
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/pc*.tree.json): the year-end 'Playback 2026' sheet ('View My Playback 2026') covers the tabs on first launch (Nov-Dec); its UIDimmingView id PopoverDismissRegion, label 'dismiss popup', closes it (t49's Profile tap went nowhere under it, M t49-425-w5)"
+   },
+   {
     "tap_label": "Profile",
     "exact": true,
     "until": "Files",
     "until_wait": 20,
-    "note": "VERIFIED tab bar item title L10n.profile 'Profile' (MainTabBarController.swift:23; Localizable.strings:2215); Profile lists a 'Files' row for every user (ProfileViewController.swift:514-516 .uploadedFiles, :389-391)"
+    "note": "VERIFIED tab bar item title L10n.profile 'Profile' (MainTabBarController.swift:23; Localizable.strings:2215); Profile lists a 'Files' row for every user (ProfileViewController.swift:514-516 .uploadedFiles, :389-391); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/pc*.tree.json): tab button 'Profile' (id profile_tab on its image); the tab bar is listed twice (G-PC1)"
+   },
+   {
+    "swipe": [
+     201,
+     700,
+     201,
+     400,
+     400
+    ],
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/pc*.tree.json): the 'Files' row is at y 792-863 under the floating tab bar (791-874), so its centre tap hits the tab bar; one swipe brings it to y 133"
    },
    {
     "tap_label": "Files",
     "exact": true,
     "until": "Add File",
     "until_wait": 15,
-    "note": "VERIFIED ProfileViewController.swift:389-391 row label L10n.files 'Files' (Localizable.strings:980) -> UploadedViewController (:468-469); empty state 'Listen or watch your own files' with action 'Add File' (UploadedViewController.swift:37-56; Localizable.strings:935,968)"
+    "note": "VERIFIED ProfileViewController.swift:389-391 row label L10n.files 'Files' (Localizable.strings:980) -> UploadedViewController (:468-469); empty state 'Listen or watch your own files' with action 'Add File' (UploadedViewController.swift:37-56; Localizable.strings:935,968); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/pc*.tree.json): tap-label Files opens 'Files' (nav title); its empty state 'Listen or watch your own files' / 'Add File' / 'How do I do that?' is drawn but NOT in the stock canon4.25 tree (contentUnavailableConfiguration, G-PC2 = the L4-0148 fix)"
    },
    {
     "tap_label": "Add File",
     "exact": true,
     "until": "Browse",
     "until_wait": 15,
-    "note": "VERIFIED empty-state action L10n.fileUploadAddFile 'Add File' -> addFile() presents UIDocumentPickerViewController(forOpeningContentTypes: supportedUserFileTypes, asCopy: true), single selection (UploadedViewController.swift:44-46,256-263)"
+    "note": "VERIFIED empty-state action L10n.fileUploadAddFile 'Add File' -> addFile() presents UIDocumentPickerViewController(forOpeningContentTypes: supportedUserFileTypes, asCopy: true), single selection (UploadedViewController.swift:44-46,256-263); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/pc*.tree.json): an OCR tap on 'Add File' presents the document picker sheet, which draws blank (as KeePassium and Delta: lab 2 C96/C97)"
    },
    {
     "tap_label": "Browse",
     "exact": true,
     "optional": true,
     "wait": 10,
-    "note": "INFERRED system document picker tab (Recents/Browse); may already be on Browse"
+    "note": "pending Mac tree; INFERRED system document picker tab (Recents/Browse); may already be on Browse"
    },
    {
     "tap_label": "On My iPhone",
     "contains": true,
     "until": "sample",
     "until_wait": 15,
-    "note": "INFERRED picker location holding the labfiles copies placed in Files 'On My iPhone' root before launch (brief: labfiles contract)"
+    "note": "pending Mac tree; INFERRED picker location holding the labfiles copies placed in Files 'On My iPhone' root before launch (brief: labfiles contract)"
    },
    {
     "tap_label": "sample",
     "contains": true,
     "until": "Save",
     "until_wait": 20,
-    "note": "INFERRED file cell 'sample' / 'sample.mp3'; single selection picks on tap. VERIFIED didPickDocumentsAt presents AddCustomViewController(fileUrl:) (UploadedViewController.swift:385-392), titled 'Add File' with nav bar 'Save' (AddCustomViewController.swift:220-226,248; Localizable.strings:974); name defaults to the file name without extension, 'sample' (AddCustomViewController.swift:163-165)"
+    "note": "pending Mac tree; INFERRED file cell 'sample' / 'sample.mp3'; single selection picks on tap. VERIFIED didPickDocumentsAt presents AddCustomViewController(fileUrl:) (UploadedViewController.swift:385-392), titled 'Add File' with nav bar 'Save' (AddCustomViewController.swift:220-226,248; Localizable.strings:974); name defaults to the file name without extension, 'sample' (AddCustomViewController.swift:163-165)"
    },
    {
     "tap_label": "Save",
     "exact": true,
     "until_gone": "Save",
     "until_wait": 20,
-    "note": "VERIFIED saveTapped -> UserEpisodeManager.addUserEpisode(title: name, ...) and dismiss (AddCustomViewController.swift:336-366)"
+    "note": "pending Mac tree; VERIFIED saveTapped -> UserEpisodeManager.addUserEpisode(title: name, ...) and dismiss (AddCustomViewController.swift:336-366)"
    },
    {
     "expect": "sample",
     "wait": 15,
     "contains": true,
-    "note": "INFERRED the new file row in the Files list (EpisodeCell, UploadedViewController+Table.swift:6,25) titled with the saved name"
+    "note": "pending Mac tree; INFERRED the new file row in the Files list (EpisodeCell, UploadedViewController+Table.swift:6,25) titled with the saved name"
    },
    {
     "tap_label": "Play",
     "exact": true,
     "until": "Pause playback",
     "until_wait": 20,
-    "note": "VERIFIED the row's action button accessibilityLabel L10n.play 'Play' in the play state, L10n.podcastPausePlayback 'Pause playback' while playing (Common Components/MainEpisodeActionView.swift:225-233; Localizable.strings:1526,2041). INFERRED a local file row shows the play state (it is already on the device)"
+    "note": "pending Mac tree; VERIFIED the row's action button accessibilityLabel L10n.play 'Play' in the play state, L10n.podcastPausePlayback 'Pause playback' while playing (Common Components/MainEpisodeActionView.swift:225-233; Localizable.strings:1526,2041). INFERRED a local file row shows the play state (it is already on the device)"
    },
    {
     "expect": "Pause playback",
     "wait": 15,
-    "note": "VERIFIED same file: the label flips only when PlaybackManager reports the episode playing; persisted/changed result of the flow"
+    "note": "pending Mac tree; VERIFIED same file: the label flips only when PlaybackManager reports the episode playing; persisted/changed result of the flow"
    },
    {
     "alive": true

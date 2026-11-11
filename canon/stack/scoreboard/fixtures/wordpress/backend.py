@@ -3,6 +3,8 @@
 
   backend.py up | down | status
   backend.py has-post TITLE       ok when a post (any status) has this title
+  backend.py requests [--want authorize]   the server's non-asset requests so far: method, path (no query string), status;
+                                  with --want authorize, ok only once wp-login succeeded and served authorize-application (L4-0149)
 
 Install (user-local, turn 48): PHP 8.3.6 CLI + extensions from Ubuntu noble arm64 .debs (`apt-get download` + `dpkg -x` into
 ~/.local/opt/php-8.3, sha256s in DEBS.sha256; no system install); WordPress 7.1.4 (checked against its .sha1), the
@@ -14,9 +16,13 @@ up:   a fresh WORK (0700): a copy of WordPress with the SQLite drop-in (DB in WO
       no updater, no cron, no email); `wp core install` with one throwaway admin (random name and password, only in
       WORK/secrets.json, 0600: username, password) and one seeded post "Hello from the Frostline lab"; then PHP's built-in
       server on 127.0.0.1:8095 only (4 workers) under the outbound guard (netguard.c, LD_PRELOAD, loopback binds only).
+      lab 4 t50 (L4-0149): pretty permalinks (/%postname%/) and a front-controller router (WORK/router.php), so the REST root
+      is /wp-json/ as on a hosted site. The app asserts it (Modules/Sources/WordPressKit/WordPressOrgRestApi.swift:52
+      `assert(apiURL.lastPathComponent == "wp-json")`): with plain permalinks (/index.php?rest_route=/) the Debug build trapped
+      right after the application-password sign-in (MEASURED t50: SIGTRAP, "Not a REST API URL").
 down: stops the server by PID (exact argv) and deletes WORK (site, database, accounts).
 Prints one JSON line. Credentials are never printed."""
-import argparse, json, os, secrets, shutil, subprocess, sys, time
+import argparse, json, os, re, secrets, shutil, subprocess, sys, time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / '_lib'))
@@ -70,6 +76,14 @@ def wp_config(work):
             "if (!defined('ABSPATH')) { define('ABSPATH', __DIR__ . '/'); }\nrequire_once ABSPATH . 'wp-settings.php';\n")
 
 
+ROUTER = ("<?php\n// lab 4 L4-0149: front controller for PHP's built-in server (what .htaccess does under Apache)\n"
+          "$root = $_SERVER['DOCUMENT_ROOT'];\n"
+          "$path = parse_url(urldecode($_SERVER['REQUEST_URI']), PHP_URL_PATH) ?: '/';\n"
+          "if ($path !== '/' && file_exists($root . $path)) { return false; }\n"
+          "$_SERVER['SCRIPT_NAME'] = '/index.php'; $_SERVER['PHP_SELF'] = '/index.php'; $_SERVER['SCRIPT_FILENAME'] = $root . '/index.php';\n"
+          "chdir($root); require $root . '/index.php';\n")
+
+
 def up(a):
     work = Path(a.work)
     if not PHP.is_file() or not (WP_OPT / 'wordpress/wp-settings.php').is_file():
@@ -100,13 +114,15 @@ def up(a):
         return fx.out(ok=False, error='wp core install rc=%d: %s' % (r.returncode, (r.stderr or '')[-200:].replace(pw, '<pw>')))
     wp(work, 'post', 'create', '--post_title=Hello from the Frostline lab', '--post_content=A seeded post on the lab WordPress.',
        '--post_status=publish', env=env)
-    p = subprocess.Popen(php_args() + ['-S', '127.0.0.1:%d' % PORT, '-t', str(site)], env=env, cwd=str(site), stdout=open(work / 'server.log', 'ab'),
+    wp(work, 'rewrite', 'structure', '/%postname%/', env=env)   # L4-0149: REST root /wp-json/ (see the docstring)
+    (work / 'router.php').write_text(ROUTER)
+    p = subprocess.Popen(php_args() + ['-S', '127.0.0.1:%d' % PORT, '-t', str(site), str(work / 'router.php')], env=env, cwd=str(site), stdout=open(work / 'server.log', 'ab'),
                          stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
     fx.write_state(work, pid=p.pid)
     if not fx.wait_http(URL + '/xmlrpc.php', 30, p, ok_codes=(200, 405)):
         fx.stop_exact(p.pid, 'php', str(site))
         return fx.out(ok=False, error='the PHP server did not answer')
-    rest = fx.wait_http(URL + '/?rest_route=/wp/v2/posts', 20, p)
+    rest = fx.wait_http(URL + '/wp-json/wp/v2/posts', 20, p)
     if not guard.loaded(p.pid, so):
         fx.stop_exact(p.pid, 'php', str(site))
         return fx.out(ok=False, error='the outbound guard is not loaded in php')
@@ -137,15 +153,38 @@ def has_post(a):
     return fx.out(ok=a.title in titles, title=a.title, posts=len(titles))
 
 
+def requests(a):
+    """lab 4 L4-0149: what the app and its sign-in sheet asked for, to tell a failed wp-login (200 back to wp-login) from a
+    page that loaded but did not draw. Paths only: query strings and bodies are never read or printed."""
+    try:
+        log = (Path(a.work) / 'server.log').read_text(errors='replace')
+    except OSError:
+        return fx.out(ok=False, error='no server log')
+    rows = []
+    # 'HOST:PORT [STATUS]: METHOD PATH' (php -S; the status can follow on the next line as '[pid] STATUS' with 4 workers)
+    for m in re.finditer(r'\[(\d{3})\]: ([A-Z]+) (/[^ ?\n]*)|: ([A-Z]+) (/[^ ?\n]*)\n\[\d+\] (\d{3})', log):
+        st, meth, path = (m.group(1), m.group(2), m.group(3)) if m.group(1) else (m.group(6), m.group(4), m.group(5))
+        if path.startswith(('/wp-includes/', '/wp-content/')) or path.endswith(('.css', '.js', '.svg', '.png')):
+            continue
+        rows.append('%s %s %s' % (meth, path, st))
+    login_ok = [i for i, r in enumerate(rows) if r == 'POST /wp-login.php 302']
+    after = [r for r in rows[login_ok[-1]:] if r == 'GET /wp-admin/authorize-application.php 200'] if login_ok else []
+    out = dict(requests=rows[-40:], login_posts=sum(r.startswith('POST /wp-login.php') for r in rows), login_ok=len(login_ok),
+               authorize_after_login=len(after))
+    # --want authorize: ok only once the sign-in reached the Authorize Application page (a check a flow can poll)
+    return fx.out(ok=bool(after) if a.want == 'authorize' else True, **out)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('cmd', choices=['up', 'down', 'status', 'has-post'])
+    ap.add_argument('cmd', choices=['up', 'down', 'status', 'has-post', 'requests'])
+    ap.add_argument('--want', choices=['authorize'], help='requests: ok only when the sign-in reached the authorize page')
     ap.add_argument('title', nargs='?')
     ap.add_argument('--work', default=str(D_WORK))
     a = ap.parse_args()
     if a.cmd == 'has-post' and not a.title:
         ap.error('has-post TITLE')
-    return {'up': up, 'down': down, 'status': status, 'has-post': has_post}[a.cmd](a)
+    return {'up': up, 'down': down, 'status': status, 'has-post': has_post, 'requests': requests}[a.cmd](a)
 
 
 if __name__ == '__main__':

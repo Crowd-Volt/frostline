@@ -593,7 +593,10 @@ def _layer_plan(base, layer, branches=(), ls_bundles=False):
     hardlink_dirs = set()
     for rel, (kind, target) in entries.items():
         parent = _parent(rel)
-        if kind == 'd' and rel.endswith('.bundle') and parent.endswith('.framework') and parent in merge:
+        # lab 2 C101: and a compiled Core Data model (.momd) the same way: Core Data getattrlist()s the model path without following
+        # it and refused the link ("file is zero bytes", no model), so assetsd threw 'Cannot create an NSPersistentStoreCoordinator
+        # with a nil model' at every start (MEASURED lab 2 t45: PhotoLibraryServices.framework/photos.momd, a layer-only directory)
+        if kind == 'd' and rel.endswith(('.bundle', '.momd')) and parent.endswith('.framework') and parent in merge:
             expand.add(rel)
             hardlink_dirs.add(rel)
     ls_dirs = set()

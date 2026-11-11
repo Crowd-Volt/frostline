@@ -1,4 +1,5 @@
 // lab 3 verdict24 (0174): XCTest configuration for app-hosted bundles without testmanagerd or an IDE, plus the runner
+// (lab 2 C101: and UI test runners, item 1's FROSTLINE_XCT_UI_TARGET_* below)
 // relaunch inputs xcodebuild gives a restarted runner.
 //  1. Hosted (XCTestBundlePath set, no XCTestConfigurationFilePath/XCTestSessionIdentifier): -[XCTestDriver
 //     _prepareTestConfigurationAndIDESession] otherwise gets nil from XCTestConfigurationLoader and the host exits 78
@@ -131,7 +132,19 @@ static void frostline_hosted_config(void) {
         [cfg setValue:@NO forKey:@"reportResultsToIDE"];
         [cfg setValue:@YES forKey:@"testsMustRunOnMainThread"];
         [cfg setValue:@NO forKey:@"treatMissingBaselinesAsFailures"];
-        [cfg setValue:@NO forKey:@"initializeForUITesting"];
+        /* lab 2 C101: UI tests (an XCTRunner host, IsUITestBundle): the app under test as Xcode's test configuration names it
+         * (UITargetAppPath of the .xctestrun and its bundle id), so XCUIApplication() has a target and launches it through
+         * testmanagerd. FROSTLINE_XCT_UI_TARGET_PATH (Darwin path of the target .app) + FROSTLINE_XCT_UI_TARGET_BUNDLE_ID. */
+        const char *uip = getenv("FROSTLINE_XCT_UI_TARGET_PATH"), *uib = getenv("FROSTLINE_XCT_UI_TARGET_BUNDLE_ID");
+        BOOL ui = uip && *uip && uib && *uib;
+        [cfg setValue:@(ui) forKey:@"initializeForUITesting"];
+        if (ui) {
+            [cfg setValue:@(uip) forKey:@"targetApplicationPath"];
+            [cfg setValue:@(uib) forKey:@"targetApplicationBundleID"];
+            [cfg setValue:@[] forKey:@"targetApplicationArguments"];
+            [cfg setValue:@{} forKey:@"targetApplicationEnvironment"];
+            fprintf(stderr, "frostline-xctconfig ui-target path=%s bundle=%s\n", uip, uib);
+        }
         const char *module = getenv("FROSTLINE_XCT_MODULE");
         if (module && *module) [cfg setValue:@(module) forKey:@"productModuleName"];
     } @catch (NSException *e) {

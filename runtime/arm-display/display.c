@@ -56,6 +56,46 @@ static int pid_owner_match(long pid,long owner) {
 	return 0;
 }
 
+/* lab 2 C104: launchd socket activation. A hosted job whose plist declares Sockets calls launch_activate_socket(name), which
+ * libxpc sends as a routine-805 check-in with flags 0x20; launchd answers {error 0, "port": array of the socket's fds}
+ * (23F77 libxpc launch_activate_socket reads "port" as an XPC array and dups each fd). run.py passes the declared sockets as
+ * LINUX_DISPLAY_JOB_SOCKETS=<name>=<SecureSocketWithKey>,... (Unix sockets only). Each socket is created once, on the job's
+ * first activation (bound and listening at launchd_socket_path(), the same path launcher.c exports in the key's variable),
+ * and kept open here, so a relaunched job gets the same listener, as launchd keeps it across job exits. Only a hosted job's
+ * process (the owner of a reserved name) is answered; any other sender keeps the 124 below. */
+#include <sys/socket.h>
+#include <sys/un.h>
+static struct { char name[129]; int fd; } launchd_sockets[16];
+static int launchd_sockets_n;
+static int launchd_socket_path(const char *name,char *out,size_t n) {
+ const char *d=getenv("LINUX_DISPLAY_JOB_SOCKET_DIR");   /* launcher.c made it */
+ return d&&*d&&snprintf(out,n,"%s/%s",d,name)<(int)n&&strlen(out)<sizeof(((struct sockaddr_un *)0)->sun_path)?0:-1;
+}
+static int launchd_socket_declared(const char *name) {
+ const char *list=getenv("LINUX_DISPLAY_JOB_SOCKETS"); size_t nl=strlen(name);
+ for(const char *q=list;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q); const char *eq=memchr(q,'=',n);
+   size_t k=eq?(size_t)(eq-q):n; if(k==nl&&!strncmp(q,name,nl))return 1; q=e?e+1:NULL; }
+ return 0;
+}
+static int launchd_socket_sender_hosted(long pid) {
+ int rn=atomic_load_explicit(&bootstrap_reserved_n,memory_order_acquire);
+ for(int i=0;i<rn;i++)if(bootstrap_reserved[i].owner>0&&pid_owner_match(pid,bootstrap_reserved[i].owner))return 1;
+ return 0;
+}
+static int launchd_socket_fd(const char *name,int *err) {
+ for(int i=0;i<launchd_sockets_n;i++)if(!strcmp(launchd_sockets[i].name,name))return launchd_sockets[i].fd;
+ if(launchd_sockets_n>=(int)(sizeof(launchd_sockets)/sizeof(launchd_sockets[0]))){ *err=ENOSPC; return -1; }
+ struct sockaddr_un a; memset(&a,0,sizeof(a)); a.sun_family=AF_UNIX; a.sun_len=sizeof(a);
+ if(launchd_socket_path(name,a.sun_path,sizeof(a.sun_path))){ *err=ENAMETOOLONG; return -1; }
+ unlink(a.sun_path);
+ int fd=socket(AF_UNIX,SOCK_STREAM,0); if(fd<0){ *err=errno; return -1; }
+ if(bind(fd,(struct sockaddr *)&a,sizeof(a))||listen(fd,SOMAXCONN)){ *err=errno; close(fd); return -1; }
+ snprintf(launchd_sockets[launchd_sockets_n].name,sizeof(launchd_sockets[0].name),"%s",name);
+ launchd_sockets[launchd_sockets_n++].fd=fd;
+ fprintf(stderr,"linux-display launchd-socket-created name=%s path=%s fd=%d\n",name,a.sun_path,fd);
+ return fd;
+}
+
 /* lab 2 C55: device host state (see linux_display_start_registry_only). A device generation keeps a send right to the device
  * registry (registry_parent) and the device host's pid; the device host keeps the current generation's registry
  * (registry_child, registered by that generation's DisplayHost) and the generation's pid. */
@@ -1526,6 +1566,21 @@ static void *registry_main(void *unused) {
   struct bootstrap_lookup request;
   int decoded=!bootstrap_decode_request(raw.bytes+24,raw.h.msgh_size-24,(uint32_t)routine,&request);
   const char *name=decoded?request.name:"<unsupported-interface>";
+  /* lab 2 C104: launch_activate_socket (see launchd_socket_fd) */
+  if(decoded&&routine==805&&(request.flags&0x20)&&launchd_socket_declared(request.name)&&launchd_socket_sender_hosted((long)sender.val[5])) {
+   int serr=0, sfd=launchd_socket_fd(request.name,&serr);
+   xpc_object_t sreply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
+   if(!sreply)die("bootstrap-reply-context",1);
+   raw.h.msgh_remote_port=MACH_PORT_NULL;
+   if(sfd>=0){ xpc_object_t fds=xpc_array_create(NULL,0); xpc_array_set_fd(fds,XPC_ARRAY_APPEND,sfd);
+     xpc_dictionary_set_int64(sreply,"error",0); xpc_dictionary_set_value(sreply,"port",fds); xpc_release(fds); }
+   else xpc_dictionary_set_int64(sreply,"error",serr?serr:5);
+   int src=xpc_pipe_routine_reply(sreply); xpc_release(sreply);
+   fprintf(stderr,"linux-display launchd-socket-activate name=%s sender=%u fd=%d error=%d rc=%d\n",request.name,sender.val[5],sfd,sfd>=0?0:serr,src);
+   mach_msg_destroy(&raw.h);
+   if(src)die("bootstrap-reply",src);
+   continue;
+  }
   /* Snapshot the real right before the policy check. The optional observer
    * only retires its admission; its right remains alive until process exit. */
   if(decoded&&(routine==804||routine==805)&&bootstrap_webkit_dynamic(request.name)&&!bootstrap_reserved_find(request.name)) {

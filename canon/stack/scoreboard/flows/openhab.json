@@ -24,12 +24,12 @@
    "Equipment"
   ],
   "min_interactive": 1,
-  "note": "pending Mac first screen; from source: a fresh home is in demo mode (OpenHABCore/Sources/OpenHABCore/Util/Preferences.swift:137 demomode = true, demo URL https://demo.openhab.org :1014-1015) showing the Main UI web view (openHAB/UI/OpenHABRootView.swift:270, :482-493); offline it shows ConnectingPlaceholder 'Connecting…' / 'Cannot connect — retrying' / 'Cannot connect to the server' / 'No network connection' (openHAB/UI/OpenHABRootView.swift:55-69); the toolbar menu button is Label('Menu') (openHAB/UI/AppMenuButton.swift:238-243); lab 4 t49: + the Mac first screen's labels apps/mac-gt/wave5/openhab.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26): Overview title and tab, the demo sitemap's 'Presence & Alarm' / 'General Scenes', tabs Locations / Equipment, behind the notification alert"
+  "note": "pending Mac first screen; from source: a fresh home is in demo mode (OpenHABCore/Sources/OpenHABCore/Util/Preferences.swift:137 demomode = true, demo URL https://demo.openhab.org :1014-1015) showing the Main UI web view (openHAB/UI/OpenHABRootView.swift:270, :482-493); offline it shows ConnectingPlaceholder 'Connecting…' / 'Cannot connect — retrying' / 'Cannot connect to the server' / 'No network connection' (openHAB/UI/OpenHABRootView.swift:55-69); the toolbar menu button is Label('Menu') (openHAB/UI/AppMenuButton.swift:238-243); lab 4 t49: + the Mac first screen's labels apps/mac-gt/wave5/openhab.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26): Overview title and tab, the demo sitemap's 'Presence & Alarm' / 'General Scenes', tabs Locations / Equipment, behind the notification alert; lab 4 t50: live on canon4.25 the first screen is the Main UI web view (WKWebElement nodes 'house_fill Overview' ..., hosted 'web') behind the notification alert"
  },
  "core": {
   "gate": null,
   "why": "leave demo mode: Menu -> current home's gear -> Home Settings -> Demo Mode off -> local URL http://127.0.0.1:8080 -> save -> Menu -> sitemap 'Wave 5 Lab' -> the Lab frame shows Lab Light and Temperature 21.5 -> flip the Lab Light switch -> the server's Lab_Light is ON (fixture openhab item-state)",
-  "validated": "pending Mac first screen; not validated on Linux: drafted by lab 4 t48 from openhab/openhab-ios@8a46916730ad source and UI tests; every step cites its evidence in note (VERIFIED = read in source/tests, INFERRED = derived)",
+  "validated": "pending Mac tree (Xcode 27.2 license on the Mac; root 11-11). Walked live end to end on canon4.25 stock by lab 4 t50 (demo mode off, local URL, the Wave 5 Lab sitemap, Lab_Light ON on the server); labels from that live tree and openhab/openhab-ios@8a46916730ad source and UI tests",
   "steps": [
    {
     "tap_any": [
@@ -39,74 +39,82 @@
     ],
     "wait": 10,
     "optional": true,
-    "note": "VERIFIED openHAB/AppDelegate.swift:115,163-171: didFinishLaunching calls registerForPushNotifications -> UNUserNotificationCenter.requestAuthorization (skipped only under the UITest env var); INFERRED iOS alert wording"
+    "note": "VERIFIED openHAB/AppDelegate.swift:115,163-171 notification authorization at launch; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): FrostlineSystemAlert '“openHAB” Would Like to Send You Notifications' with 'Don’t Allow' / 'Allow'"
    },
    {
-    "tap_label": "Menu",
-    "exact": true,
-    "wait": 30,
-    "until": "gear",
+    "tap_label": "HamburgerButton",
+    "until": "Sitemaps",
     "until_wait": 6,
-    "note": "VERIFIED openHAB/UI/AppMenuButton.swift:238-243 Button { isPresented.toggle() } label: Label('Menu', systemSymbol: .line3Horizontal), identifier HamburgerButton (UI test app.buttons['HamburgerButton'].tap(), openHABUITests/OpenHABUITests.swift:40-41). until: the popover's home header gear (next step)"
+    "note": "VERIFIED openHAB/UI/AppMenuButton.swift:238-243 Label('Menu', systemSymbol: .line3Horizontal), identifier HamburgerButton (the UI test taps app.buttons['HamburgerButton'], openHABUITests/OpenHABUITests.swift:40-41); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the bar button's label is 'drag' (the symbol's runtime name) until first touched, then 'Menu' (ui-tree gap G-OH1, apps/mac-gt/wave5-ax/GAPS.md), so the step uses the identifier through the CLI's tap-label (label, text or id), not run.py's exact label match"
    },
    {
-    "tap_label": "gear",
+    "tap_label": "Settings",
     "exact": true,
-    "wait": 10,
     "until": "Home Settings",
     "until_wait": 6,
-    "note": "VERIFIED openHAB/UI/ToolbarMenu.swift:699-711 header Button { showCurrentHomeSettings = true } label: Image(systemSymbol: .gear); UI test app.buttons['gear'] then expects the settings (openHABUITests/OpenHABUITests.swift:128-134). INFERRED 'gear' is its AX label (the test's query matches label or identifier). Sheet title navigationTitle('Home Settings') (openHAB/UI/SettingsView/HomeSettingsView.swift:187)"
+    "note": "VERIFIED openHAB/UI/ToolbarMenu.swift:699-711 header Button { showCurrentHomeSettings = true } label: Image(systemSymbol: .gear); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the gear's label is 'Settings', identifier 'gear' (the UI test's app.buttons['gear'] matches the identifier; t49's exact 'gear' matched no label, M t49-425-w5). Sheet title 'Home Settings' (HomeSettingsView.swift:187)"
    },
    {
     "tap_label": "Demo Mode",
     "exact": true,
-    "wait": 10,
     "until": "Local server",
     "until_wait": 6,
-    "note": "VERIFIED openHAB/UI/SettingsView/ConnectionSettingsView.swift:26-27 Toggle('Demo Mode') identifier 'Demo Mode'; UI test taps app.switches with label 'Demo Mode' (openHABUITests/OpenHABUITests.swift:138-143). Off -> the 'Local server' and 'Remote server' sections appear (ConnectionSettingsView.swift:29-38; headers String(localized: 'Local server'))"
+    "note": "VERIFIED openHAB/UI/SettingsView/ConnectionSettingsView.swift:26-27 Toggle('Demo Mode') identifier 'Demo Mode'; UI test taps app.switches with label 'Demo Mode' (openHABUITests/OpenHABUITests.swift:138-143). Off -> the 'Local server' and 'Remote server' sections appear (ConnectionSettingsView.swift:29-38; headers String(localized: 'Local server')); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): value 1 -> 0, the Local server / Remote server sections appear"
    },
    {
-    "swipe_label": "URL",
-    "index": 0,
-    "x": 300,
+    "swipe_label": "https://openhab.local:8443",
+    "x": 368,
     "by": [
      0,
      0
     ],
     "ms": 80,
     "wait": 10,
-    "note": "VERIFIED openHAB/UI/SettingsView/SingleConnectionSettingsView.swift:71-89 LabeledContent { TextField('URL', ...) .multilineTextAlignment(.trailing) } label: { Text('URL') + Bonjour button }; the local section comes first (ConnectionSettingsView.swift:30). Both the Text and the TextField are labelled 'URL', so this is a zero-distance swipe (a tap) at x=300 on the first match's row: INFERRED the trailing text field covers x=300 on the 402 pt screen"
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the local URL field is NOT empty: it holds the default 'https://openhab.local:8443' (UITextField [130,470,240,17], text trailing-aligned); a tap in its middle put the cursor inside it and the typed URL became 'https://http://127.0.0.1:8080openhab.local:8443' (M). A zero-distance swipe at x 368 (the text's trailing end) puts the cursor at the end"
+   },
+   {
+    "key": "backspace",
+    "count": 40,
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): clears the 26-character default (backspace x60 left the field empty)"
    },
    {
     "type": "http://127.0.0.1:8080",
-    "note": "VERIFIED the field takes a URL (keyboardType .URL, no autocapitalisation: SingleConnectionSettingsView.swift:74-77); fixture contract http://127.0.0.1:8080, no auth"
+    "note": "VERIFIED keyboardType .URL (SingleConnectionSettingsView.swift:74-77); fixture http://127.0.0.1:8080, no auth; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): field 'http://127.0.0.1:8080'"
    },
    {
     "tap_any": [
-     "checkmark",
-     "Checkmark",
-     "Save",
-     "Done"
+     "Selected",
+     "checkmark"
     ],
     "wait": 10,
-    "note": "VERIFIED openHAB/UI/SettingsView/SettingsSheetModifier.swift:59-69 trailing toolbar Button(action: onSave) { Image(systemSymbol: .checkmark) } shown only while the form is dirty; no text label, so INFERRED AX label = the symbol's name 'checkmark' (as 'gear' in the UI test; Frostline names image-only buttons by their SF Symbol, L4-0105, flows/netnewswire.json)"
+    "note": "VERIFIED openHAB/UI/SettingsView/SettingsSheetModifier.swift:59-69 trailing Button(action: onSave) { Image(systemSymbol: .checkmark) }; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): label 'Selected' (the runtime's name for checkmark), identifier 'checkmark'"
    },
    {
-    "tap_any": [
-     "OK"
-    ],
-    "wait": 10,
-    "optional": true,
-    "note": "VERIFIED openHAB/UI/SettingsView/HomeSettingsView.swift:351-366 onSave: a changed, untested local URL shows alert 'Local Network Access Required' first (:188-202); its Button('OK') commits the save and dismisses (:193-196). Optional: absent if the URL landed in the remote field (that also connects)"
-   },
-   {
-    "tap_label": "Menu",
+    "tap_label": "OK",
     "exact": true,
-    "wait": 30,
+    "until_gone": "Local Network Access Required",
+    "until_wait": 10,
+    "note": "VERIFIED HomeSettingsView.swift:188-202,351-366 alert 'Local Network Access Required' on a new local URL, OK commits; MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): UIAlertController with 'Open Settings' / 'OK'"
+   },
+   {
+    "expect": "Create a first administrator account to continue.",
+    "wait": 40,
+    "note": "MEASURED lab 4 t50-b2 (canon4.25 stock, 2 devices): the fixture's Main UI (WKWebElement, hosted web) shows openHAB's first-admin page once the app is connected to 127.0.0.1:8080; a Refresh right after OK raced the connection and the reopened menu never listed Wave 5 Lab (2/2)"
+   },
+   {
+    "tap_label": "Refresh",
+    "exact": true,
+    "wait": 8,
+    "optional": true,
+    "note": "MEASURED lab 4 t50 (t50-new3-a 2/2 and live): the menu popover stays open across the settings sheet and its content is stale: 'Wave 5 Lab' shows for ~2 s after OK, then the list flips back to the demo's sitemaps (Smart Home, Watch) while the Main UI loads the fixture's first-admin page; a tap on the stale row does nothing. The menu header's Refresh (id arrow.clockwise) closes the menu and refetches. Optional: absent when the menu is already closed"
+   },
+   {
+    "tap_label": "HamburgerButton",
     "until": "Wave 5 Lab",
-    "until_wait": 20,
-    "tries": 3,
-    "note": "VERIFIED the menu's Sitemaps section lists the server's sitemaps (openHAB/UI/ToolbarMenu.swift:519-527, sitemapsMenu :367-401) titled by label by default (Preferences.swift:148-153 .label); fixture sitemap wave5 labelled 'Wave 5 Lab'. Re-tapped: the list fills once the new connection fetches (MenuDataService.swift:38)"
+    "until_wait": 15,
+    "tries": 4,
+    "note": "MEASURED lab 4 t50 live: a freshly opened menu lists the fixture's sitemap 'Wave 5 Lab' (id wave5); re-sent until it shows (a re-tap closes, the next opens); \"drawn\": false: t50-b2 first try failed the drawn check on this button while the menu popover was closing (no ink in its frame for one frame); it is the top-right bar button, drawn on every frame before and after",
+    "drawn": false
    },
    {
     "tap_label": "Wave 5 Lab",
@@ -114,24 +122,23 @@
     "wait": 10,
     "until": "Lab Light",
     "until_wait": 20,
-    "note": "VERIFIED ToolbarMenu.swift:398-399 row .onTapGesture { select(.sitemap(sitemap.name)) } (a single tap waits out the double-tap gesture first); UI test taps the sitemap row by label (openHABUITests/OpenHABUITests.swift:109-117). Widget rows show Text(labelText) (openHAB/UI/SwiftUI/Rows/SwitchRowView.swift:41-46) -> 'Lab Light'"
+    "note": "VERIFIED the menu's Sitemaps section (ToolbarMenu.swift:367-401,519-527); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the menu popover stays open under the closed settings sheet and, once connected (8 s), lists 'Wave 5 Lab' (id wave5) in place of the demo's Smart Home / Watch; the sitemap page shows 'LAB', 'Lab Light', 'Temperature' '21.5 °C', 'Lab Dimmer' '40 %'"
    },
    {
-    "expect": "21.5",
-    "contains": true,
+    "expect": "21.5 °C",
     "wait": 20,
-    "note": "VERIFIED fixture Number Lab_Temperature 'Temperature' 21.5 °C; rows show the label value as Text(labelValue) (Text/Number widgets: openHAB/UI/SwiftUI/Rows/TextRowView.swift:33,46, GenericRowView.swift:28). Proves the REST sitemap page loaded"
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the Number item's value label (proves the REST sitemap page loaded)"
    },
    {
     "swipe_label": "Lab Light",
-    "x": 335,
+    "x": 354,
     "by": [
      0,
      0
     ],
     "ms": 80,
     "wait": 10,
-    "note": "VERIFIED SwitchRowView.swift:56-70 the switch is Toggle('') .labelsHidden() at the row's trailing end (no AX label of its own) and sends ON/OFF via viewModel.sendCommand (:23-25). INFERRED a tap at x=335 on the 'Lab Light' row hits the toggle (inset-grouped row, 402 pt screen)"
+    "note": "VERIFIED SwitchRowView.swift:56-70 Toggle('').labelsHidden(); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the UISwitch [323,206,63,28] has no label, so a zero-distance swipe at x 354 on the 'Lab Light' row; value 0 -> 1"
    },
    {
     "fixture_cmd": "openhab",
@@ -140,7 +147,8 @@
      "Lab_Light",
      "ON"
     ],
-    "note": "VERIFIED fixture contract (BRIEF): the server's Lab_Light state is ON"
+    "note": "MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): {item Lab_Light, state ON}; lab 4 t50 L4-0149: \"wait\" 15 polls the server-side check (the app sends the request after the tap returns; Kodi first tries checked 0.1 s after the sheet closed with 11 calls in, M t49)",
+    "wait": 15
    },
    {
     "alive": true

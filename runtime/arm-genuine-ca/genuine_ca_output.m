@@ -1236,9 +1236,26 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
     dmgRendered=cvdmg.mode>=2;
     if(cvdmg.glassBegin){int32_t full[4]={0,0,(int32_t)_width,(int32_t)_height};cvdmg.glassBegin(clip?cvdmg.box:full,(int32_t)_width,(int32_t)_height);}
     NSString *displayName=_display.name;
-    if(![displayName isEqual:_geometry[@"name"]] || [(id)_context layer]!=root ||
+    /* lab 3 L3-0315 test hook (default off): FROSTLINE_TEST_FAIL_FIRST_RENDERS=N reports the first N renders before the first
+     * copy as failed, the v57 stall's first-frame-attempt errno 5, to exercise the retry (and the kill switch) on demand. */
+    static long testFailFirst=-1;
+    if(testFailFirst<0){const char *v=getenv("FROSTLINE_TEST_FAIL_FIRST_RENDERS");if(!v)v=getenv("FROSTLINE_CHILD_ENV_FROSTLINE_TEST_FAIL_FIRST_RENDERS");testFailFirst=v?strtol(v,NULL,10):0;if(testFailFirst<0)testFailFirst=0;}
+    BOOL testFail=!_previous && testFailFirst>0 && testFailFirst--;
+    if(testFail || ![displayName isEqual:_geometry[@"name"]] || [(id)_context layer]!=root ||
         !_renderDisplayLayer(_port,(__bridge CFStringRef)displayName,_context.contextId,root,_buffer,
             0,0,&CATransform3DIdentity,0.0,0)) {
+        /* lab 3 L3-0315: before the first copy, a failed render is the server not having the hosted context yet (the app's
+         * first client-settings diff can name its layer before its first commit reached the server). It was EIO, which ended
+         * the first-frame state for good: every later diff was refused and the display never rendered while the app was
+         * ui-ready (2 in ~80 launches in v56; v57: first-frame-attempt 1 errno 5 -> state ended). Now it is retried like a
+         * blank first readback (the first hosted readback stays pending, EAGAIN; bounded by the host's first-frame attempts).
+         * After a copy it stays EIO. Kill switch: FROSTLINE_FIRST_RENDER_RETRY=0. */
+        static int firstRenderRetry=-1;
+        if(firstRenderRetry<0){const char *v=getenv("FROSTLINE_FIRST_RENDER_RETRY");if(!v)v=getenv("FROSTLINE_CHILD_ENV_FROSTLINE_FIRST_RENDER_RETRY");firstRenderRetry=!(v && !strcmp(v,"0"));}
+        if(firstRenderRetry && !_previous && _firstHostedAttempted && root==_firstHostedRoot) {
+            _firstHostedReadbackPending=YES;
+            static unsigned retried;if(retried++<16)fprintf(stderr,"frostline-first-render-retry n=%u context=%u\n",retried,(unsigned)_context.contextId);
+            fail(error,EAGAIN,@"Genuine synchronous named-display render failed before the first copy; retried.");return nil;}
         fail(error,EIO,@"Genuine synchronous named-display render failed.");return nil;}
     renderEndNS=nowNS();
     if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after render; no copy.");return nil;}

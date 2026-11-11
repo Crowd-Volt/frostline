@@ -146,9 +146,22 @@ def prepare(xctestrun, target=None):
         for extra in ['PackageFrameworks'] + [fw.name for fw in test_root.glob('*.framework')]:
             if (test_root / extra).exists():
                 _copy(test_root / extra, dst / extra)
+    # lab 2 C101: a UI test bundle (IsUITestBundle, an XCTRunner host) names its app under test (UITargetAppPath). It is copied
+    # into the input beside the runner (target/<App>.app) and given to the runner's XCTest configuration (xctconfig2.m:
+    # initializeForUITesting, targetApplicationPath, targetApplicationBundleID), as Xcode's test configuration does.
+    ui_target = None
+    if hosted and t.get('IsUITestBundle') and t.get('UITargetAppPath'):
+        tgt, _ = _resolve(root, t['UITargetAppPath'])
+        tinfo = plistlib.load(open(tgt / 'Info.plist', 'rb'))
+        (d / 'target').mkdir()
+        _copy(tgt, d / 'target' / tgt.name)
+        ui_target = {'app_name': tgt.name, 'bundle_id': tinfo['CFBundleIdentifier'], 'executable': tinfo['CFBundleExecutable'],
+                     'path': str(d / 'target' / tgt.name), 'entries': _entries(d / 'target' / tgt.name)}
     receipt = {'kind': 'frostline-xctest-host-input', 'app_name': app_name, 'executable': executable, 'bundle_id': bundle_id,
                'xctestrun': str(xctestrun), 'xctestrun_sha256': sha(xctestrun), 'blueprint': name, 'hosted': hosted,
                'entries': _entries(d / 'expanded' / app_name)}
+    if ui_target:
+        receipt['ui_target'] = ui_target
     (d / 'receipt.json').write_text(json.dumps(receipt, indent=1) + '\n')
     tr = cfgdir or ''
     def plat(v):
@@ -164,7 +177,12 @@ def prepare(xctestrun, target=None):
     env = {k: plat(v) for k, v in env.items()}
     if hosted:
         env['XCTestBundlePath'] = '@APP@/PlugIns/' + bundle_leaf
+        if ui_target:   # lab 2 C101: the Darwin path of the copied target (host paths are seen under /Volumes/SystemRoot)
+            env['FROSTLINE_XCT_UI_TARGET_PATH'] = DARWIN + ui_target['path']
+            env['FROSTLINE_XCT_UI_TARGET_BUNDLE_ID'] = ui_target['bundle_id']
         cfg = {'mode': 'hosted', 'arguments': list(t.get('CommandLineArguments', [])), 'env': {}, 'child_env': env}
+        if ui_target:
+            cfg['ui_target'] = {k: ui_target[k] for k in ('app_name', 'bundle_id', 'executable', 'path')}
     else:
         env = {k: v.replace('@APPDIR@', '@APP@') for k, v in env.items()}
         cfg = {'mode': 'logic', 'arguments': list(t.get('CommandLineArguments', [])) + ['@APP@/' + bundle_leaf], 'env': env, 'child_env': {}}

@@ -30,7 +30,7 @@ flows/<name>.json:
 Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_label": L, "contains", "wait", "index"}
   {"tap_text": TEXT, "wait": S}  (L4-0124: OCR tap for text with no ui-tree node)
   tap/tap_label + "until": L (re-sent until L shows) or "until_gone": L (canon4.21: re-sent while L stays), "tries", "until_wait"
-  {"expect": L, "wait": S, "contains": bool} {"expect_any": [L, ...], "wait": S} {"expect_gone": L, "wait": S}
+  {"expect": L, "wait": S, "contains": bool, "count": N}  (L4-0149: "count" = at least N visible matches) {"expect_any": [L, ...], "wait": S} {"expect_gone": L, "wait": S}
   {"swipe": [X1, Y1, X2, Y2, MS]} {"type": TEXT, "via": "hid"|"text"} {"key": NAME, "count": N} {"wait_stable": MS} {"back": true}
   {"swipe_label": L, "by": [DX, DY], "from": [FX, FY], "x": X, "ms": MS, "contains", "index", "wait"}  (L4-0146: a swipe that starts
   at a fraction of L's frame (default [0.8, 0.5]; "x" = an absolute start x, y from L) and moves by DX, DY points (default [-240, 0],
@@ -39,7 +39,8 @@ Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_la
   {"tap_any": [L, ...], "repeat": N, "gap": S, "wait": S, "settle": S}  (L4-0128: after a tap, a miss polls up to "settle" s, default 4)
   {"type": {"secret": "FIXTURE.KEY"}}  (L4-0107: a value from that fixture's secrets file, typed with `frostline type
   --secret` from stdin: never in argv, results or the CLI transcript; reported as "<FIXTURE.KEY>")
-  {"fixture_cmd": "FIXTURE", "args": [...]}  (L4-0107: `EXEC ARGS...` must exit 0, e.g. a server-side check)
+  {"fixture_cmd": "FIXTURE", "args": [...], "wait": S}  (L4-0107: `EXEC ARGS...` must exit 0, e.g. a server-side check; L4-0149:
+  "wait" re-runs a check once a second until it passes or S seconds pass; never on an action)
   {"changed": TAG, "min_pct": 2.0, "region": [X, Y, W, H]}  (the screen, or that region, differs from screenshot TAG)
   {"color_frac": [X, Y, W, H], "rgb": [R, G, B], "min": 0.5}  (a known fixture colour covers that region) {"alive": true} {"min_interactive": N}
   {"tap_color": [X, Y, W, H], "rgb": [R, G, B], "tol": 30, "min_px": 12, "repeat": N, "gap": S, "wait": S}  (tree-less UI: tap the centre of
@@ -446,6 +447,34 @@ def shot_drawn(dev, adir, nodes):
         return [drawn.drawn(None, n, im) for n in nodes]
     except Exception:   # noqa: BLE001
         return [None] * len(nodes)
+    finally:
+        try:
+            cur.unlink()
+        except OSError:
+            pass
+
+
+def shot_ink(dev, adir, node):
+    """lab 2 C101: {drawn, ink, px, dominant, frame} of one node's box on a fresh screenshot (None: no screenshot)"""
+    cur = adir / ('_dk-%d.png' % int(time.time() * 1000))
+    try:
+        if not fl(dev, ['screenshot', cur], 60).get('ok'):
+            return None
+        im = drawn._image(cur)
+        r = drawn.ink(None, node.get('f'), im)
+        b = drawn._box(im, node.get('f'))
+        dom = None
+        if b:
+            counts = {}
+            for p in im.crop(b).getdata():
+                q = (p[0] >> 4, p[1] >> 4, p[2] >> 4)
+                counts[q] = counts.get(q, 0) + 1
+            q = max(counts, key=counts.get)
+            dom = ['#%02x%02x%02x' % tuple((c << 4) + 8 for c in q), round(counts[q] / float(sum(counts.values())), 3)]
+        return {'drawn': bool(r) and r[0] >= drawn.INK_MIN and r[1] >= drawn.INK_PX, 'ink': r[0] if r else None,
+                'px': r[1] if r else None, 'dominant': dom, 'frame': node.get('f')}
+    except Exception:   # noqa: BLE001
+        return None
     finally:
         try:
             cur.unlink()
@@ -880,16 +909,35 @@ def _run_step(dev, st, adir, remaining):
             time.sleep(1)
     if k == 'tap_label' and st.get('exact'):   # exact label only (tap-label falls back to substring matches)
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+        drawn = None
         while True:
             t = tree(dev, None, None, min(60, remaining))
             n = pick_label(t.get('nodes') or [], v, contains=False)   # L4-0148: as tap-label picks (was the first match)
-            if n or time.time() >= end or not t.get('ok'):
+            # canon4.27 r1: the drawn check is polled with the node, up to "wait" (it was judged once, on the first frame that had
+            # the node). MEASURED main lab, Ice Cubes step 19: the composer's Send is in the tree right after typing while the
+            # sheet's first full render is still on its way (no button drawn, the placeholder half drawn); 3 s later it is drawn.
+            # 3 of 4 canon4.26 r4/r5 scoreboards failed there first try.
+            drawn = (shot_drawn(dev, adir, [n])[0] is not False) if (n and st.get('drawn', True)) else None
+            if (n and drawn is not False) or time.time() >= end or not t.get('ok'):
                 break
             time.sleep(1)
         if not n:
             return dict(row, ok=False, error='no visible node labelled exactly %r' % v)
-        if st.get('drawn', True) and shot_drawn(dev, adir, [n])[0] is False and not ocr_has(dev, v):   # L4-0138
-            return dict(row, ok=False, error='%r is in the ui-tree but not drawn' % v)
+        if drawn is False:   # L4-0138; canon4.27: after the wait-bounded poll above, lab 2 C101's re-sample with the box recorded
+            # lab 2 C101: an exact tap's drawn check samples the frame again for up to drawn_wait s (default 3, as the CLI's
+            # find waits) before it gives up, and the verdict records what the box held (ink share and pixels, its dominant
+            # colour: a box that is all one colour = nothing composited there). Ice Cubes' Send (canon4.26 r4/r5, 3 of 4
+            # scoreboards) was a single-sample verdict; on lab 2 the same box held 0.23 ink in every sample (M, 5 runs).
+            end_d = time.time() + min(float(st.get('drawn_wait', 3)), max(0, remaining - 5))
+            info = None
+            while True:
+                info = shot_ink(dev, adir, n)
+                if (info or {}).get('drawn') or time.time() >= end_d:
+                    break
+                time.sleep(0.4)
+            row['drawn_check'] = info
+            if not (info or {}).get('drawn') and not ocr_has(dev, v):
+                return dict(row, ok=False, error='%r is in the ui-tree but not drawn (box %s)' % (v, info))
         r = fl(dev, ['tap', n['c'][0], n['c'][1]], min(30, remaining))
     elif k == 'tap_label' and st.get('at'):   # canon4.21: tap at a fraction [fx, fy] of the element's frame (an element whose
         # frame spans more than its control: Kickstarter's onboarding close button is the right end of a combined progress-bar row
@@ -919,6 +967,15 @@ def _run_step(dev, st, adir, remaining):
                (['--wait', st['wait']] if st.get('wait') else []) + (['--index', st['index']] if 'index' in st else []) + \
                (['--drawn'] if st.get('drawn', True) else [])   # L4-0138: the match must be drawn (ink in its frame, or OCR)
         r = fl(dev, args, min(60 + float(st.get('wait') or 0), remaining))
+        if k == 'expect' and st.get('count') and r.get('ok'):
+            # lab 4 L4-0149: "count": N = at least N visible matches (a typed value AND the row it produced: lab 2 t44 saw
+            # Mastodon's Next do nothing when the server row under the field had not appeared yet, 2/44 at 4 devices)
+            end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+            while len(r.get('matches') or []) < int(st['count']) and time.time() < end:
+                time.sleep(0.5)
+                r = fl(dev, [x for x in args if x != '--drawn'][:2] + (['--contains'] if st.get('contains') else []), 30)
+            if len(r.get('matches') or []) < int(st['count']):
+                r = dict(r, ok=False, error='%d visible match(es) for %r, want %d' % (len(r.get('matches') or []), v, int(st['count'])))
         if not r.get('ok') and r.get('visible'):
             row['visible'] = r['visible'][:20]
     elif k == 'swipe':
@@ -965,8 +1022,20 @@ def _run_step(dev, st, adir, remaining):
         fx = FIXTURES.get(v)
         if not fx:
             return dict(row, ok=False, error='fixture %r not running' % v)
-        r = run_fixture(fx, [str(x) for x in st.get('args', [])], min(60, remaining))
+        # lab 4 L4-0149: "wait": S polls a server-side CHECK until it passes (a request the app sends after the tap returns:
+        # Kodi's Player.Open came after the check on a busy device, MEASURED t49 first tries 4/4: 11 calls at the check, 28-31 on
+        # the passing retries). Opt-in: some fixture_cmd steps are actions (T3's `pair` mints a code) and must run once.
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining - 5))
+        polls = 0
+        while True:
+            polls += 1
+            r = run_fixture(fx, [str(x) for x in st.get('args', [])], min(60, remaining))
+            if r.get('ok') or time.time() >= end:
+                break
+            time.sleep(1)
         row['result'] = {x: r.get(x) for x in r if x not in ('secrets',)}
+        if st.get('wait'):
+            row['polls'] = polls
     elif k == 'type':
         r = fl(dev, ['type', v] + (['--via', st['via']] if st.get('via') else []) + (['--no-verify'] if st.get('no_verify') else []),
                min(60, remaining))
@@ -1545,6 +1614,9 @@ def fixture_secrets():
 # L4-0139: every fixture password is 'Fl-' + token_urlsafe (fixtures/*/backend.py), so the shape also catches a value from an
 # earlier run, whose secrets file is gone (MEASURED turn 40 sweep: 175 such values in 14 lab 4 files from turn 38's direct runs).
 SECRET_SHAPE = re.compile(r'Fl-[A-Za-z0-9_-]{12,}')
+# lab 4 L4-0149: fixture user names are 'frosty'/'labadmin' + 6 hex digits (fixtures/_lib/fx.py new_user), with their .test /
+# e-mail forms; an earlier run's name is no longer in any secrets file (MEASURED t50 sweep: 192 in 45 lab 4 report files, turns 38-39)
+USER_SHAPE = re.compile(r'(?:frosty|labadmin)[0-9a-f]{6}(?:\.test|@frostline\.test|@lab\.invalid)?')
 
 
 def redact_rows(objs, secrets):
@@ -1558,7 +1630,7 @@ def redact_rows(objs, secrets):
             for v in order:
                 if v in y:
                     y = y.replace(v, '<redacted>')
-            y = SECRET_SHAPE.sub('<redacted>', y)
+            y = USER_SHAPE.sub('<redacted>', SECRET_SHAPE.sub('<redacted>', y))
             hits[0] += y != x
             return y
         if isinstance(x, list):
@@ -1573,16 +1645,22 @@ def redact_rows(objs, secrets):
     return hits[0]
 
 
+SCRUB_SKIP = {'.png', '.jpg', '.jpeg', '.mp4', '.mov', '.raw', '.rgba', '.gz', '.zst', '.tar'}   # L4-0149: frames, no text
+
+
 def scrub_secrets(paths, secrets):
     """L4-0107 guard: no fixture value may stay in the run's outputs or the apps' own logs. Counts and redacts in place;
     the value itself is never printed."""
     hits = 0
     for root in paths:
         root = Path(root)
-        files = [root] if root.is_file() else [p for p in root.rglob('*') if p.is_file()] if root.is_dir() else []
+        # L4-0149: every row's session dir is scrubbed since canon4.26, so its frames and images (no text) are not read
+        files = [root] if root.is_file() else [p for p in root.rglob('*') if p.is_file() and p.suffix.lower() not in SCRUB_SKIP] \
+            if root.is_dir() else []
         for p in files:
             try:
-                if p.stat().st_size > 64 << 20:
+                # L4-0149: a log is where the observer wrote field text: logs are checked up to 1 GiB (other files 64 MiB)
+                if p.stat().st_size > ((1 << 30) if p.suffix == '.log' else (64 << 20)):
                     continue
                 b = p.read_bytes()
             except OSError:
@@ -1591,6 +1669,7 @@ def scrub_secrets(paths, secrets):
             for v in sorted(secrets, key=len, reverse=True):   # whole values before their local parts
                 new = new.replace(v.encode(), b'<redacted>')
             new = re.sub(SECRET_SHAPE.pattern.encode(), b'<redacted>', new)   # L4-0139
+            new = re.sub(USER_SHAPE.pattern.encode(), b'<redacted>', new)   # L4-0149
             if new != b:
                 hits += 1
                 p.write_bytes(new)
@@ -1605,8 +1684,11 @@ def secret_audit(out_dir, ts, secrets, log_dirs=()):
     left = scrub_secrets([p for p in paths if p.exists()], secrets or set())
     left_logs = scrub_secrets([Path(p) for p in log_dirs if Path(p).exists()], secrets or set())   # canon4.26: session/app logs too
     # inside OUT/<ts>/: nightly.py's --order-from takes the newest OUT/*.json as the previous run (MEASURED t40-b picked this file)
+    # L4-0149: how many stderr.log the audit saw (a 0 above means something only when this is not 0)
+    n_stderr = sum(1 for d in log_dirs if Path(d).is_dir() for _ in Path(d).rglob('stderr.log'))
     (out_dir / 'secret-audit.json').write_text(json.dumps({'files_with_values_after_reports': left,
-                                                          'log_files_with_values_after_scrub': left_logs}))
+                                                          'log_files_with_values_after_scrub': left_logs,
+                                                          'stderr_logs_checked': n_stderr}))
     left += left_logs
     if left:
         print(json.dumps({'secret_audit': 'values found after the reports and redacted', 'files': left}), flush=True)
