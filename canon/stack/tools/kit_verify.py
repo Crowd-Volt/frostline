@@ -110,6 +110,8 @@ def verify():
                 if name != 'additions-xct':
                     problems.append('derived input missing: ' + name)
                 continue
+            if name == 'additions-xct' and (d.get('xctest') or {}).get('form') == 'derived':
+                pin = d['receipt_sha256']   # lab 3 v58: another Xcode's XCTest files, receipt made by derive on this machine
             try:
                 if sha(Path(d['path']) / 'receipt.json') != pin:
                     problems.append('derived input differs from the kit pin: ' + name)

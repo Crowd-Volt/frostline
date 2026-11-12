@@ -169,6 +169,92 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
     return True
 
 
+# lab 3 v58 (L3-0316): Xcode versions whose XCTest files a kit pins byte for byte (derive/additions-xct/layout.json). Any other
+# Xcode from 26.6 on is derived on this machine ("derived" form): the kit's additions-xct rows without the pinned Xcode rows, plus
+# the user's platform runtime files (XCT_RUNTIME_FILES), with a receipt made here and recorded in machine.json. Xcode 26.6 is
+# unobtainable now (Macs update in place); every new user has Xcode 27.x.
+XCT_PINNED = {'26.6'}
+XCT_MIN = (26, 6)
+
+
+def xct_runtime_file(rel):
+    """a platform-relative file (under Developer/) that a test process loads or runs; build-only inputs (headers, docs,
+    x86_64 interfaces, Xcode's own tool frameworks) are left out"""
+    parts = rel.split('/')
+    if rel.endswith('.swiftdoc') or '/Headers/' in rel or 'x86_64-apple-ios-simulator' in rel or rel.endswith('.a'):
+        return False
+    if rel.startswith('Library/Frameworks/') and len(parts) > 3 and parts[2].endswith('.framework'):
+        return True
+    if rel.startswith('Library/PrivateFrameworks/') and len(parts) > 3 and parts[2].startswith('XC') and parts[2].endswith('.framework'):
+        return True
+    if rel.startswith('Library/Xcode/Agents/'):
+        return True
+    return rel.startswith('usr/lib/') and (rel.endswith('.dylib') or rel.endswith('.swiftinterface'))
+
+
+def xctest_version(root):
+    """(CFBundleShortVersionString, DTXcodeBuild) of the platform's XCTest.framework, or (None, None)"""
+    import plistlib
+    try:
+        d = plistlib.load(open(Path(root) / 'Library/Frameworks/XCTest.framework/Info.plist', 'rb'))
+        return str(d.get('CFBundleShortVersionString') or ''), str(d.get('DTXcodeBuild') or '')
+    except (OSError, ValueError):
+        return None, None
+
+
+def _vtuple(v):
+    try:
+        return tuple(int(x) for x in v.split('.')[:2])
+    except (ValueError, AttributeError):
+        return (0,)
+
+
+def derived_xct_layout(layout, plat_root, version, build):
+    """lab 3 v58: the additions-xct layout for an Xcode this kit does not pin: (layout, {sha: path}, receipt text). The receipt is the
+    kit's additions-xct receipt with its Developer/ rows replaced by the user's files (same format; additions.py verifies it)."""
+    kit_receipt = json.loads((HOME / 'derive/additions-xct/files/receipt.json').read_text())
+    rows = [r for r in kit_receipt['resources'] if not r['relative'].startswith('Developer/')]
+    entries = [e for e in layout['entries'] if (e.get('p') or e['path']) != 'receipt.json' and e.get('src') != 'xcode'
+               and not (e.get('p') or e['path']).startswith('resources/Developer')]
+    files, srcs = [], {}
+    for p in sorted(Path(plat_root).rglob('*')):
+        rel = str(p.relative_to(plat_root))
+        if p.is_symlink() or not p.is_file() or not xct_runtime_file(rel) or p.name.startswith('._'):
+            continue
+        digest, st = sha(p), p.stat()
+        execu = bool(st.st_mode & 0o111)
+        srcs[digest] = p
+        mode = 0o555 if execu else 0o444
+        entries.append({'p': 'resources/Developer/' + rel, 'k': 'f', 'm': mode, 't_ns': st.st_mtime_ns, 'h': digest, 's': st.st_size,
+                        'src': 'xcode'})
+        row = {'relative': 'Developer/' + rel, 'size': st.st_size, 'sha256': digest,
+               'origin': 'Xcode %s (%s) iPhoneSimulator.platform/Developer/%s: the user\'s own copy, derived on this machine '
+                         '(frostline setup --derive --xctest-platform)' % (version, build, rel)}
+        if execu:
+            row['mode'] = 0o555
+        rows.append(row)
+        files.append(rel)
+    need = ('Library/Frameworks/XCTest.framework/XCTest', 'Library/PrivateFrameworks/XCTestCore.framework/XCTestCore',
+            'Library/Xcode/Agents/xctest', 'usr/lib/libXCTestBundleInject.dylib')
+    missing = [n for n in need if n not in files]
+    if missing:
+        raise SystemExit('derive: --xctest-platform %s (Xcode %s %s) lacks %s; pass a complete copy of '
+                         'Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer' % (plat_root, version, build, ', '.join(missing)))
+    rec = dict(kit_receipt, resources=rows,
+               resources_reason=kit_receipt.get('resources_reason', '') + ' lab 3 v58: the Developer/ files are this machine\'s Xcode %s (%s) '
+               'XCTest and Swift Testing runtime files (derived form, receipt made here).' % (version, build))
+    text = json.dumps(rec, indent=2, sort_keys=True) + '\n'
+    tmpdir = STATE / 'tmp'
+    tmpdir.mkdir(parents=True, exist_ok=True)
+    rp = tmpdir / ('additions-xct-receipt.%d.json' % os.getpid())
+    rp.write_text(text)
+    rd = sha(rp)
+    srcs[rd] = rp
+    kit_entry = next(e for e in layout['entries'] if (e.get('p') or e['path']) == 'receipt.json')
+    entries.insert(0, dict(kit_entry, h=rd, s=len(text.encode()), src='xcode'))
+    return dict(layout, entries=entries, receipt_sha256=rd), srcs, rp
+
+
 def xctest_platform_files(arg, layout):
     """lab 3 0231: {sha256: path} of the user's XCTest files. ARG may be Xcode.app, its Contents/Developer, the
     iPhoneSimulator.platform or that platform's Developer directory. Only files whose size matches a pinned entry are hashed
@@ -242,7 +328,7 @@ def runtime_receipt(dest, layout):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    ap.add_argument('--xctest-platform', type=Path, help='your Xcode 26.6 (17F113): Xcode.app, or a copy of its '
+    ap.add_argument('--xctest-platform', type=Path, help='your Xcode (26.6 or later, e.g. 27.2): Xcode.app, or a copy of its '
                     'iPhoneSimulator.platform/Developer')
     ap.add_argument('--force', action='store_true')
     a = ap.parse_args()
@@ -260,19 +346,56 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     root = layer / 'RuntimeRoot'
     xcode = None
+    xct_form = None   # lab 3 v58: 'pinned' (the kit's Xcode bytes) or 'derived' (another Xcode from 26.6 on, receipt made here)
+    old_machine = {}
+    with contextlib.suppress(OSError, ValueError):
+        old_machine = json.loads((STATE / 'machine.json').read_text())
     if a.xctest_platform:
-        xcode = xctest_platform_files(a.xctest_platform, json.loads((HOME / 'derive/additions-xct/layout.json').read_text()))
+        xlayout = json.loads((HOME / 'derive/additions-xct/layout.json').read_text())
+        xcode = xctest_platform_files(a.xctest_platform, xlayout)
+        version, build = xctest_version(xcode['_root'])
+        pinned_hashes = {(e.get('h') or e['sha256']) for e in xlayout['entries'] if e.get('src') == 'xcode'}
+        if pinned_hashes <= set(xcode):
+            xct_form = 'pinned'
+        elif version and _vtuple(version) >= XCT_MIN and os.environ.get('FROSTLINE_XCT_DERIVED', '1') != '0':
+            xct_form = 'derived'
+        else:
+            raise SystemExit('derive: --xctest-platform %s holds XCTest %s (%s); this kit takes Xcode 26.6 and later '
+                             '(Xcode.app/Contents/Developer/Platforms/iPhoneSimulator.platform/Developer)' % (xcode['_root'], version or '?', build or '?'))
+        say(stage='derive', xctest_platform=xcode['_root'], xctest_version=version, xctest_build=build, form=xct_form)
     derived = {}
     t0 = time.monotonic()
     for name in ('font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui', 'additions', 'additions-glass', 'additions-car', 'additions-xct'):
         layout = json.loads((HOME / 'derive' / name / 'layout.json').read_text())
         dest = out / name
+        if name == 'additions-xct' and xct_form is None:   # lab 3 v58: a derived-form tree made by an earlier derive is kept
+            od = (old_machine.get('derived') or {}).get(name) or {}
+            if od.get('xctest', {}).get('form') == 'derived' and dest.is_dir() and (dest / 'receipt.json').is_file() \
+                    and sha(dest / 'receipt.json') == od.get('receipt_sha256'):
+                derived[name] = od
+                continue
+        if name == 'additions-xct' and xct_form == 'derived':
+            dlayout, srcs, rp = derived_xct_layout(layout, xcode['_root'], version, build)
+            try:
+                build_tree(name, dlayout, dest, root, srcs)
+            finally:
+                with contextlib.suppress(OSError):
+                    rp.unlink()
+            derived[name] = {'path': str(dest), 'receipt_sha256': sha(dest / 'receipt.json'),
+                             'xctest': {'form': 'derived', 'version': version, 'build': build,
+                                        'files': sum(1 for e in dlayout['entries'] if (e.get('p') or '').startswith('resources/Developer/'))}}
+            assert derived[name]['receipt_sha256'] == dlayout['receipt_sha256'], name + ' receipt differs from the one derived'
+            continue
         if not a.force and dest.is_dir() and (dest / 'receipt.json').is_file() and sha(dest / 'receipt.json') == layout['receipt_sha256']:
             derived[name] = {'path': str(dest), 'receipt_sha256': layout['receipt_sha256']}
+            if name == 'additions-xct':
+                derived[name]['xctest'] = {'form': 'pinned', 'version': '26.6', 'build': '17F113'}
             continue
         if build_tree(name, layout, dest, root, xcode if name == 'additions-xct' else None):
             assert sha(dest / 'receipt.json') == layout['receipt_sha256'], name + ' receipt differs from the kit pin'
             derived[name] = {'path': str(dest), 'receipt_sha256': layout['receipt_sha256']}
+            if name == 'additions-xct':
+                derived[name]['xctest'] = {'form': 'pinned', 'version': '26.6', 'build': '17F113'}
         else:
             say(stage='derive', tree=name, skipped='needs --xctest-platform (only for frostline test)')
     layout = json.loads((HOME / 'derive/runtime/layout.json').read_text())

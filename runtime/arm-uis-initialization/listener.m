@@ -176,6 +176,11 @@ extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59
             process=((id (*)(id,SEL,pid_t))objc_msgSend)(ph,@selector(processHandleForPID:),self.childPid); }
     if(self.record)self.record(@{@"event":@"open-application-request",@"own_bundle":@(own),@"payload_url":@(url!=nil),
         @"scheme":url.scheme ?: [NSNull null],@"errno":@(e),@"process_handle":@(process!=nil)});
+    /* lab 2 C106: a bundle this launch does not host (a UI test's target app: one app per device today) is refused at once;
+     * the request's bundle and option keys are logged so the second-app piece has its input */
+    if(!own) fprintf(stderr,"frostline-open-application refused bundle=%s option_keys=%s\n",
+        [bundleID isKindOfClass:[NSString class]]?bundleID.UTF8String:"?",
+        [[[dict allKeys] componentsJoinedByString:@","] UTF8String] ?: "");
     if(completion)completion(process,e?[NSError errorWithDomain:@"FBSOpenApplicationServiceErrorDomain" code:(own?1:4)
         userInfo:@{NSLocalizedDescriptionKey:own?@"open-URL delivery to the hosted scene failed":@"no such application in this launch"}]:nil);
 }

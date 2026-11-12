@@ -6,7 +6,7 @@
 //     (M: l3-267/269/270; exit backtrace l3-272). A genuine XCTestConfiguration (XCTestCore's class) is archived into
 //     $TMPDIR: testBundleURL = XCTestBundlePath, productModuleName = FROSTLINE_XCT_MODULE, reportResultsToIDE = NO,
 //     testsMustRunOnMainThread = YES; XCTestConfigurationFilePath names it.
-//  2. Relaunch (both modes): FROSTLINE_XCT_SKIP_FILE (one "Class/method" or "Module.Class/method" per line) is added to
+//  2. Relaunch (both modes): FROSTLINE_XCT_SKIP_FILE (one "Class/method", "Module.Class/method" or, lab 3 v58, a whole "Class" per line) is added to
 //     -[XCTestConfiguration testsToSkip], as xcodebuild skips the tests a restarted runner already ran;
 //     FROSTLINE_XCT_TIMEOUT (seconds) turns on test timeouts with that default/maximum allowance
 //     (xcodebuild -test-timeouts-enabled YES -default-test-execution-time-allowance N). The getters are overridden when
@@ -23,6 +23,7 @@
  * applies init ownership. */
 @interface NSObject (FrostlineXCTInit)
 - (instancetype)initWithClassName:(NSString *)className methodName:(NSString *)methodName;
+- (instancetype)initWithClassName:(NSString *)className;
 - (instancetype)initWithArray:(NSArray *)array;
 @end
 static id frostline_skip_set;           // XCTTestIdentifierSet of the relaunch skip list
@@ -58,6 +59,18 @@ static void frostline_build_skip(void) {
     NSMutableArray *ids = [NSMutableArray array];
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         NSArray *p = [line componentsSeparatedByString:@"/"];
+        if (p.count == 1 && [p[0] length]) {   /* lab 3 v58 (L3-0320): a whole class ("Class" or "Module.Class"): a relaunch after
+                                                  the process died in the class's setUp, and the scheme's class-level skips */
+            NSString *cls = [p[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+            id a = [[ident alloc] initWithClassName:cls];
+            if (a) [ids addObject:a];
+            NSRange dot = [cls rangeOfString:@"." options:NSBackwardsSearch];
+            if (dot.location != NSNotFound) {
+                id b = [[ident alloc] initWithClassName:[cls substringFromIndex:dot.location + 1]];
+                if (b) [ids addObject:b];
+            }
+            continue;
+        }
         if (p.count != 2 || ![p[0] length] || ![p[1] length]) continue;
         NSString *cls = p[0];
         id a = [[ident alloc] initWithClassName:cls methodName:p[1]];

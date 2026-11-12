@@ -29,7 +29,7 @@ FL_TMP = FL_STATE / 'tmp' if INSTALLED else Path('/run/ios-linux-lab-1000/tmp')
 
 # canon4.15: canon's accepted variant tokens (the launcher asserts every token is one of these after the prefixed and service
 # tokens below are consumed); `launch.py --check-variant V` reports which tokens of V canon accepts (stack/scoreboard uses it).
-ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'nofilecoord', 'assistant', 'photos', 'speechxpc', 'nosecurecontrol', 'location', 'dszc', 'nodszc', 'nonotifyd', 'noicons', 'daemondiag', 'pasted', 'pastedlogs', 'tccdjob', 'lsd', 'jobroot', 'ffretry', 'pasteallow', 'alertallow', 'alertdeny',   # lab 2 C08, C47
+ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'assistant', 'photos', 'speechxpc', 'nosecurecontrol', 'location', 'dszc', 'nodszc', 'nonotifyd', 'noicons', 'daemondiag', 'pasted', 'pastedlogs', 'tccdjob', 'lsd', 'jobroot', 'ffretry', 'pasteallow', 'alertallow', 'alertdeny',   # lab 2 C08, C47
                       'demand', 'nodemand',   # lab 2 C16
                       'noprewarm', 'pwlsd', 'nopwcm',   # lab 2 C44, C54
                       'ntdiag',   # lab 2 C51 DIAGNOSTIC
@@ -192,8 +192,10 @@ def main():
         # canon4.19: or learned for this app by frostline (an app that died without the services gets them once; kept if it then lives)
         if not services_auto and os.environ.get('FROSTLINE_SERVICES_LEARNED'):
             services_auto = 'learned: %s' % os.environ['FROSTLINE_SERVICES_LEARNED'][:160]
-    services_on = bool(not args.xct and 'noservices' not in tokens and ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens
-                                                                        or services_auto))
+    # lab 3 v58 (L3-0323): an app-hosted test run may ask for the services with the token (they stay off by default there)
+    xct_hosted_run = bool(args.xct) and json.loads(Path(args.xct).read_text()).get('mode') == 'hosted'
+    services_on = bool((not args.xct or (xct_hosted_run and 'services' in tokens)) and 'noservices' not in tokens and
+                       ((SERVICES_DEFAULT and base_layer_default) or 'services' in tokens or services_auto))
     if services_auto:
         print('canon4.18 launch: services on for this app (%s; noservices = off)' % services_auto, flush=True)
     print('canon4.19 launch: services=%s auto=%s' % (services_on, bool(services_auto)), flush=True)   # read by frostline (learned rule)
@@ -244,7 +246,10 @@ def main():
     # kills the app: MEASURED lab 2 t15 cv15B (no services): a NULL CFBundle in CoreFoundation's localization lookup, SIGSEGV; lab 4
     # scoreboard: `as! _EXDiscoveryServiceProtocol`, SIGABRT. With it (cv15D): the sheet with More and Copy, 0 faults. sharingd
     # starts only on the first share-sheet lookup. An explicit `noservices` or `noshare` keeps it off.
-    if not services_on and not args.xct and base_layer_default and not {'noservices', 'noshare'} & tokens:
+    # lab 3 v58 (L3-0323): app-hosted test runs too. Their host app is an app: without the group, a test that reaches ExtensionKit
+    # discovery (UIActivity, share sheets) traps in the host as above (MEASURED: NetNewsWire-iOSTests' first Swift Testing test,
+    # ActivityItemSourceTests, `as! _EXDiscoveryServiceProtocol` in _EXServiceClient.result(with:); 0 of 6 ran). noshare = off.
+    if not services_on and (not args.xct or xct_hosted_run) and base_layer_default and not {'noservices', 'noshare'} & tokens:
         tokens |= {'sharingd', 'sharesheet'}
         # lab 2 C72: with sharingd comes the LaunchServices stack it needs (lsd, containermanagerd, installd, pkd + extkit, as
         # demand jobs, the same LS half the services carry). sharingd's startup reaches PeopleSuggester +[_PSConfig
@@ -397,7 +402,8 @@ def main():
     # canon4.21's A/B (11 Metal/Flutter candidates) gained LocalSend and Open Food Facts and cost Horizon Camera (Metal, not
     # Flutter) 7.7 -> 119 s to first UI, so the rule is Flutter only. Never fails a launch: without the layer in this kit's
     # additions or without the host's Vulkan/LLVM libraries it launches plain and prints one line. noindiummetal = off.
-    if 'indiummetal' not in tokens and 'noindiummetal' not in tokens and args.app_directory and not args.xct:
+    # lab 3 v58 (L3-0322): an app-hosted test run takes the rule too (its host app is the app); logic runs (the xctest agent) do not
+    if 'indiummetal' not in tokens and 'noindiummetal' not in tokens and args.app_directory and (not xct or xct.get('mode') == 'hosted'):
         auto = flutter_metal_auto(args.app_directory, recipe)
         if auto.get('on'):
             tokens |= {'indiummetal'}
@@ -529,6 +535,10 @@ def main():
         # lab 2 C104: and notifyd (testmanagerd registers for the AX-loaded notification; XCTDaemonErrorDomain 48 "Error
         # registering for AX loaded notification: 9" = NOTIFY_STATUS_SERVER_NOT_FOUND without it)
         tokens |= {'demand'} | ({'notifyd'} if 'nonotifyd' not in tokens else set())
+        # lab 2 C105: the system-wide AX server (backboardd's com.apple.iphone.axserver-systemwide) and per-pid app AX servers;
+        # without them testmanagerd's AXDisableAccessibilityOnTermination gets kAXErrorServerNotFound. noaxserver = off.
+        if 'noaxserver' not in tokens:
+            flags += ['--ax-systemwide-server']
     # lab 2 L2-LS-0010: token lsd = the hosted LaunchServices stack, each a genuine runtime launchd job from its own plist:
     # containermanagerd (+ .system: lsd's system container), installd (MobileInstallation enumeration for the seed), lsd, pkd
     if 'lsd' in tokens:
@@ -1033,6 +1043,12 @@ def prepare_installed(recipe):
             d = m['derived'].get(name)
             if d is None:
                 recipe.pop(key)   # e.g. additions-xct without the user's Xcode XCTest files
+                continue
+            if key == 'additions_xct' and (d.get('xctest') or {}).get('form') == 'derived':
+                # lab 3 v58 (L3-0316): another Xcode than the kit pins (e.g. 27.2): derived on this machine, its receipt recorded
+                # by derive; the bytes under it are checked against that receipt (here and by the runtime's additions verifier)
+                assert sha(Path(d['path']) / 'receipt.json') == d['receipt_sha256'], name + ' receipt differs from the one derived'
+                recipe[key] = dict(recipe[key], path=d['path'], receipt_sha256=d['receipt_sha256'], xctest=d['xctest'])
                 continue
             assert d['receipt_sha256'] == recipe[key]['receipt_sha256'], name + ' receipt differs from the kit pin'
             recipe[key] = dict(recipe[key], path=d['path'])

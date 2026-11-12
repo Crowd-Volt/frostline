@@ -16,6 +16,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tarfile
 import time
 import zipfile
@@ -612,3 +613,61 @@ def help_lines(ui):
         lines.append('')
     lines += [_dim(ui, 'Every command takes --help with examples. Output is JSON when piped, or with --json.')]
     return lines
+
+
+# ---------------------------------------------------------------------------------------------------- one flow format
+# lab 4 L4-0151: `frostline flow FILE.json` runs a scoreboard flow (canon/stack/scoreboard/flows/<app>.json: steps, waits,
+# tap_hosted, fixture_cmd server checks, the flow's fixtures, {"secret": ...} values) through the scoreboard's own runner, so
+# agents and the scoreboard run one format. A .yaml/.yml file stays the Maestro subset that frostline.py runs itself.
+FLOW_VALUE_OPTS = {'--app', '--secrets', '--output', '--variant'}
+
+
+def scoreboard_flow(argv, cli, device=None):
+    """argv = the CLI words from `flow` on. None for a Maestro YAML flow (or no file); else {'argv': [...]} to exec, or
+    {'error': ..., 'message': ...}. The runner is found next to the flow (FILE's flows/ dir sits in the scoreboard), or at
+    $FROSTLINE_SCOREBOARD, or in the kit (stack/scoreboard)."""
+    if argv[:1] != ['flow']:
+        return None
+    rest, f, skip = argv[1:], None, False
+    for i, x in enumerate(rest):
+        if skip:
+            skip = False
+            continue
+        if x in FLOW_VALUE_OPTS:
+            skip = True
+        elif not x.startswith('-') and f is None:
+            f = x
+    if not f or not f.lower().endswith('.json'):
+        return None
+    fp = Path(os.path.expanduser(f)).resolve()
+    cands = [Path(os.environ['FROSTLINE_SCOREBOARD']).expanduser()] if os.environ.get('FROSTLINE_SCOREBOARD') else []
+    cands += [d for d in list(fp.parents)[:3]]
+    if os.environ.get('FROSTLINE_HOME'):
+        cands.append(Path(os.environ['FROSTLINE_HOME']) / 'stack/scoreboard')
+    runner = next((d / 'run.py' for d in cands if (d / 'run.py').is_file() and (d / 'flows').is_dir()), None)
+    if runner is None:
+        return {'error': 'unsupported', 'message': 'a scoreboard flow (.json) runs with the scoreboard next to it (canon/stack/scoreboard/'
+                'run.py); none found above %s. Set FROSTLINE_SCOREBOARD=path/to/canon/stack/scoreboard' % fp}
+    out = [sys.executable, '-B', str(runner), '--cli', cli, '--flow', str(fp)]
+    if device:
+        out += ['--device', device]
+    skip = False
+    for i, x in enumerate(rest):
+        if skip:
+            skip = False
+            continue
+        if x == f:
+            continue
+        if x == '--output':
+            out += ['--out', rest[i + 1]]
+            skip = True
+        elif x == '--dry-run':
+            out.append('--check')
+        elif x in FLOW_VALUE_OPTS:
+            out += [x, rest[i + 1]] if i + 1 < len(rest) else [x]
+            skip = True
+        elif x.startswith('--output='):
+            out += ['--out', x.split('=', 1)[1]]
+        else:
+            out.append(x)
+    return {'argv': out, 'runner': str(runner)}

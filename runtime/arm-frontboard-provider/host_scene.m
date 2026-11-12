@@ -1176,6 +1176,51 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
         [settings deactivationReasons],[updated deactivationReasons]);
     [self record:@{@"event":@"launch-activation-sent",@"why":why,@"ms_after_create":@(ms)}];
 }
+/* lab 2 C106: the host's Home / go-to-background action. SpringBoard backgrounds an application by updating its scene's
+ * settings to foreground NO (UIKit then moves the scene, and a legacy app's UIApplication, to the background); bringing it
+ * back is the reverse diff. Same workspace connection, identity and settings chain as the launch activation and C98. */
+- (int)setSceneForeground:(BOOL)foreground why:(NSString *)why {
+    id connection=nil,identity=nil,settings=nil;
+    @synchronized(self) {
+        if (_closed || !_createSent || !_connection || !_identity || !_sceneSettings) return EAGAIN;
+        connection=_connection; identity=_identity; settings=_sceneSettings;
+        if ([_parameters respondsToSelector:@selector(settings)] && [_parameters settings]) settings=[_parameters settings];
+    }
+    if (!signature(settings,@selector(isForeground),"B16@0:8")) return EPROTO;
+    if ((BOOL)((BOOL (*)(id,SEL))objc_msgSend)(settings,@selector(isForeground))==foreground) {
+        fprintf(stderr,"frostline-scene-home foreground=%d why=%s: no change\n",foreground,why.UTF8String);return 0;
+    }
+    Class diffs=NSClassFromString(@"FBSSceneSettingsDiff"); id updated=nil, diff=nil; NSString *refused=nil;
+    @try {
+        id mutable=[settings mutableCopy];
+        if (!signature(mutable,@selector(setForeground:),"v20@0:8B16")) refused=@"settings ABI differs";
+        else {
+            [mutable setForeground:foreground];
+            updated=[mutable copy]; diff=[diffs diffFromSettings:settings toSettings:updated];
+            if (!diff) refused=@"no diff";
+        }
+    } @catch(NSException *exception) { refused=exception.name ?: @"NSException"; }
+    id remote=(!refused && signature(connection,@selector(remoteTarget),"@16@0:8")) ? [connection remoteTarget] : nil;
+    if (!refused && (!remote || ![remote respondsToSelector:@selector(sceneID:updateWithSettingsDiff:transitionContext:completion:)])) refused=@"no remote updater";
+    if (refused) {
+        fprintf(stderr,"frostline-scene-home refused foreground=%d why=%s error=%s\n",foreground,why.UTF8String,refused.UTF8String);
+        return EPROTO;
+    }
+    @synchronized(self) {
+        _sceneSettings=updated;
+        id mp=[_parameters mutableCopy];
+        if ([mp respondsToSelector:@selector(setSettings:)]) { ((void (*)(id,SEL,id))objc_msgSend)(mp,@selector(setSettings:),updated); _parameters=[mp copy]; }
+    }
+    __weak CVFrontBoardHostScene *weakSelf=self;
+    [(id<CVPinnedSceneSettingsUpdater>)remote sceneID:identity updateWithSettingsDiff:diff transitionContext:nil completion:^(NSError *error) {
+        fprintf(stderr,"frostline-scene-home completion foreground=%d error=%s\n",foreground,error ? error.localizedDescription.UTF8String : "none");
+        CVFrontBoardHostScene *owner=weakSelf;
+        if (owner) [owner record:@{@"event":@"scene-home-completion",@"foreground":@(foreground),@"error":error.localizedDescription ?: [NSNull null]}];
+    }];
+    fprintf(stderr,"frostline-scene-home sent foreground=%d why=%s\n",foreground,why.UTF8String);
+    [self record:@{@"event":@"scene-home-sent",@"foreground":@(foreground),@"why":why ?: @""}];
+    return 0;
+}
 /* lab 2 C18: FrontBoard's open of a URL whose handler is the already-running application: SpringBoard sends the scene a
  * UIOpenURLAction (UIKit then calls scene:openURLContexts: / application:openURL:options:). Same workspace connection and
  * scene identity the host created; the action is the genuine class, built from the URL alone. */

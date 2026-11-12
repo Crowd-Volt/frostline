@@ -201,7 +201,11 @@ static id rb_handle_for(pid_t pid, xpc_connection_t peer) {
  * foreground app, or the asking peer itself as before C50); otherwise running (a daemon). */
 static NSMutableDictionary *rb_saved_endowments;   /* lab 2 C59d: key -> endowment (saveEndowment:withError:) */
 static NSMutableDictionary *rb_pid_endowments;     /* lab 2 C59d: pid -> {namespace: endowment} */
+static NSMutableSet<NSNumber *> *rb_backgrounded;   /* lab 2 C106: application pids the host sent to the background (Home) */
 static id rb_state_for(id handle, BOOL visible) {
+    /* lab 2 C106: a backgrounded application is running without the FrontBoard visibility endowment, as after Home */
+    if (visible && rb_backgrounded.count && rb_responds(handle, "pid") &&
+        [rb_backgrounded containsObject:@(((int (*)(id, SEL))objc_msgSend)(handle, sel_registerName("pid")))]) visible = NO;
     id state = rb_invoke(objc_getClass("RBSProcessState"), "stateWithProcess:", @[handle]);
     if (!state) return nil;
     /* RBSTaskState (NSStringFromRBSTaskState, 23F77): 0 unknown, 1 none, 2 running, 3 running-suspended, 4 running-active. */
@@ -940,6 +944,28 @@ __attribute__((visibility("default"))) NSArray *cv_runningboard_application_bund
     __block NSArray *r = nil;
     dispatch_sync(rb_queue, ^{ r = [rb_app_bundles.allValues copy]; });
     return r ?: @[];
+}
+
+/* lab 2 C106: the host's Home / go-to-background action (and its return to the foreground). The application's state loses
+ * (or regains) the FrontBoard visibility endowment and every state observer is sent it, as runningboardd does when
+ * SpringBoard backgrounds an app. pid 0 = every application peer. */
+__attribute__((visibility("default"))) int cv_runningboard_set_foreground(long pid, int foreground) {
+    if (!rb_queue) return EAGAIN;
+    __block int n = 0;
+    dispatch_sync(rb_queue, ^{ @autoreleasepool {
+        if (!rb_backgrounded) rb_backgrounded = [NSMutableSet set];
+        NSMutableArray *states = [NSMutableArray array];
+        for (NSNumber *p in [rb_app_bundles.allKeys copy]) {
+            if (pid > 0 && p.longValue != pid) continue;
+            if (foreground) [rb_backgrounded removeObject:p]; else [rb_backgrounded addObject:p];
+            id handle = rb_handles[p]; id st = handle ? rb_state_for(handle, YES) : nil;
+            if (st) [states addObject:st];
+            n++;
+        }
+        for (xpc_connection_t o in [rb_observers copy]) rb_push_states(o, states, foreground ? "host-foreground" : "host-background");
+        RB_LOG("host-%s pid=%ld apps=%d observers=%lu\n", foreground ? "foreground" : "background", pid, n, (unsigned long)rb_observers.count);
+    } });
+    return n ? 0 : ESRCH;
 }
 
 /* Starts the listener and returns a send right to its listener port (for the bootstrap). */

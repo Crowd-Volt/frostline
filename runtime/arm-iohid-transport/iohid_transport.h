@@ -152,6 +152,19 @@ int cv_iohid_transport_publish(struct cv_iohid_transport *transport, const void 
                                const audit_token_t *expected_audit, uint64_t expected_generation,
                                struct cv_iohid_publish_result *out);
 
+/* lab 2 C106: event-injector clients. On a device, XCTest's testmanagerd synthesizes Home presses, touches and keys as an
+ * IOHIDEventSystemClient that creates a virtual service and dispatches events through it into backboardd's event system.
+ * This is that server role for such clients, separate from the app's lease-bound transport above: any process the
+ * bootstrap hands this right to may open (any client type), create/remove virtual services and dispatch events; every
+ * dispatched event is decoded with the genuine IOHIDEventCreateWithData and handed to `sink` (borrowed for the call, on
+ * the responder thread). Routines it does not serve are answered kIOReturnUnsupported. MIG ids from the 23F77 IOKit
+ * server table (iohideventsystem 70000..70028): dispatch_event 70005, create_virtual_service 70026,
+ * remove_virtual_service 70027, dispatch_event_for_virtual_service 70028. */
+typedef void (*cv_iohid_injector_sink)(void *context, const void *event, uint64_t service_id, int sender_pid);
+int cv_iohid_injector_start(cv_iohid_injector_sink sink, void *sink_context,
+                            void (*record_json)(void *, const char *, size_t), void *record_context,
+                            mach_port_t *service_send);
+
 #ifdef __cplusplus
 }
 #endif

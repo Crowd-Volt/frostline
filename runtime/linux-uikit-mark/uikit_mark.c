@@ -11,8 +11,29 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <notify.h>
 
 static volatile int frostline_uikit_marked;
+
+static void *frostline_ax_loaded_main(void *unused) {
+    (void)unused;
+    /* as C104: automation on (testmanagerd set it before the launch) or application accessibility on; the app's direct-mode
+     * preference cache can lag the latter (C104 note), so automation alone is enough */
+    unsigned char (*app_ax)(void) = NULL, (*automation)(void) = NULL;
+    for (int i = 0; i < 240; i++) {   /* 0.25 s steps, 60 s */
+        usleep(250000);
+        if (!app_ax) { void *h = dlopen("/usr/lib/libAccessibility.dylib", RTLD_LAZY | RTLD_NOLOAD);
+            if (h) { app_ax = (unsigned char (*)(void))dlsym(h, "_AXSApplicationAccessibilityEnabled");
+                     automation = (unsigned char (*)(void))dlsym(h, "_AXSAutomationEnabled"); } }
+        if ((app_ax && app_ax()) || (automation && automation())) break;
+    }
+    usleep(500000);
+    uint32_t st = notify_post("com.apple.accessibility.loaded");
+    fprintf(stderr, "frostline-ax-loaded-post pid=%d app_ax=%d status=%u\n", (int)getpid(), app_ax ? (int)app_ax() : -1, st);
+    return NULL;
+}
 
 static void frostline_uikit_image(const struct mach_header *mh, intptr_t slide) {
     (void)slide;
@@ -24,6 +45,17 @@ static void frostline_uikit_image(const struct mach_header *mh, intptr_t slide) 
     snprintf(path, sizeof(path), "/.frostline-uikit/%d", (int)getpid());
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) close(fd);
+    /* lab 2 C108: UI test runs with the app under test as a job (run.py C108: LINUX_DISPLAY_AX_LOADED_ON_CHECKIN=1). A device's
+     * accessibility stack posts kAXAccessibilityLoaded (com.apple.accessibility.loaded) once the launched app has loaded
+     * accessibility, and testmanagerd waits for it after XCUIApplication.launch ("Application ... has not loaded
+     * accessibility", MEASURED t49 u49c). C104 posts it from the runner (ui_observer.m) for the runner's own launch only;
+     * here an application job (launchd label UIKitApplication:<bundle id>) posts it once its application accessibility is on.
+     * DisplayHost cannot post it itself (notify_post status 9: no notifyd connection, MEASURED u49d). */
+    const char *on = getenv("LINUX_DISPLAY_AX_LOADED_ON_CHECKIN"), *svc = getenv("XPC_SERVICE_NAME");
+    if (on && !strcmp(on, "1") && svc && !strncmp(svc, "UIKitApplication:", 17)) {
+        pthread_t t;
+        if (!pthread_create(&t, NULL, frostline_ax_loaded_main, NULL)) pthread_detach(t);
+    }
 }
 
 __attribute__((constructor)) static void frostline_uikit_mark_init(void) {

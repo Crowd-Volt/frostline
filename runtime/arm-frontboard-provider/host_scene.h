@@ -150,6 +150,7 @@ typedef BOOL (^CVHostOwnedSnapshotConsumer)(CVFrontBoardHostScene *host, NSUInte
  * the workspace connection's remote target (FBSWorkspaceServiceServerInterface sceneID:sendActions:toExtension:completion:).
  * Returns 0 when sent, EAGAIN before the scene exists. */
 - (int)deliverOpenURL:(NSURL *)url;
+- (int)setSceneForeground:(BOOL)foreground why:(NSString *)why;   /* lab 2 C106: the host's Home / return */
 /* lab 2 C51: send genuine scene actions (e.g. UIWillPresentNotificationAction, UINotificationResponseAction) to the created
  * scene through the same workspace remote target. Returns 0 when sent, EAGAIN before the scene exists. */
 - (int)deliverActions:(NSSet *)actions;

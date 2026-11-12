@@ -10,6 +10,11 @@ apps.json, per-app checks and steps from flows/<name>.json, and every step is on
          null (the lab's DemoApp product) uses its "installed" block ({"app": PATH, "args": [...]}) on an installed kit,
          which has no lab product fixture. In installed mode the variant defaults to the kit's own default ('').
 
+  run.py [--cli frostline] --flow flows/<name>.json [--app NAME|PATH.app | --live] [--secrets FILE|-] [--no-fixtures]
+         [--device dK] [--check]   one flow on one device (lab 4 L4-0151; `frostline flow FILE.json` execs this): the flow's
+         fixtures up, the app up (or the live session), usable checks, core steps, down, fixtures down (always), scrub,
+         OUT/<ts>-flow-<name>/report.json. Exit 0 pass, 11 not passed, 2 usage, 12 not a runnable flow.
+
 apps.json: {"variant": "...", "apps": [{"name", "app" (path or null = the DemoApp product), "bundle_id", "category"
   ("app" counts toward the alpha bar, "probe" is reported only), "framework", "needs", "source": {...}}]}
 
@@ -29,6 +34,7 @@ flows/<name>.json:
   With a gate, the steps still run (the pre-login part) and are reported as a preview, not counted as a pass.
 Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_label": L, "contains", "wait", "index"}
   {"tap_text": TEXT, "wait": S}  (L4-0124: OCR tap for text with no ui-tree node)
+  tap_label + "scroll": true  (L4-0151: first swipe the node under the fold / behind the bottom bar toward mid-screen)
   tap/tap_label + "until": L (re-sent until L shows) or "until_gone": L (canon4.21: re-sent while L stays), "tries", "until_wait"
   {"expect": L, "wait": S, "contains": bool, "count": N}  (L4-0149: "count" = at least N visible matches) {"expect_any": [L, ...], "wait": S} {"expect_gone": L, "wait": S}
   {"swipe": [X1, Y1, X2, Y2, MS]} {"type": TEXT, "via": "hid"|"text"} {"key": NAME, "count": N} {"wait_stable": MS} {"back": true}
@@ -59,7 +65,7 @@ Per app: up (fair CPU block, --slots N) -> app_run -> usable check -> core steps
 tree -> down. Launch failures and launch timeouts are retried (harness noise); app exits are not. Failure reasons are
 classified from the app's own stderr (uncaught exception, assertion, Swift fatal error, dyld, exit signal).
 Writes OUT/<ts>.json, OUT/<ts>.md, OUT/<ts>/<app>/*.png|tree.json and OUT/<ts>/gallery.html."""
-import argparse, html, json, os, queue, re, signal, subprocess, sys, threading, time
+import argparse, html, json, os, queue, re, shutil, signal, subprocess, sys, threading, time
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
 import label_coverage   # lab 4 L4-0105
@@ -487,12 +493,37 @@ def ocr_has(dev, label):
 
 
 # ---- steps ----------------------------------------------------------------------------------------------------
+SCREEN_H, FOLD_MARGIN = 874, 100   # points (screenshots are 402x874); a tab bar / home indicator covers the bottom ~90
+
+
+def scroll_into_view(dev, label, contains, t_end, tries=4):
+    """lab 4 L4-0151: {"tap_label": L, "scroll": true}: when the node the tap would hit (pick_label) is under the fold or behind
+    the bottom bar (or above the nav bar), swipe it toward mid-screen first, slowly (no fling), up to TRIES times. A list
+    whose order depends on server state needs it: Streamyfin's "Frostline Test Pattern" tile was at y 860 of 874 after
+    Swiftfin had played a clip on the shared Jellyfin user (MEASURED t52-lb, both builds). Returns the swipes made."""
+    for i in range(tries):
+        t = tree(dev, None, None, min(60, max(5, t_end - time.time())))
+        n = pick_label(t.get('nodes') or [], label, contains) if t.get('ok') else None
+        if n is None or not n.get('f'):
+            return i
+        top, bot = n['f'][1], n['f'][1] + n['f'][3]
+        if top >= STATUS_BAR_PX + 44 and bot <= SCREEN_H - FOLD_MARGIN:
+            return i
+        dy = max(-450, min(450, (top + min(bot, top + 200)) / 2 - SCREEN_H / 2))
+        y1 = 650 if dy > 0 else 250
+        fl(dev, ['swipe', 201, y1, 201, round(y1 - dy), 700], min(30, max(5, t_end - time.time())))
+        time.sleep(1.2)
+    return tries
+
+
 def run_step(dev, st, adir, remaining):
     """One step, with two generic retries for input sent while the screen is still settling:
     a tap/tap_label with "until": LABEL is re-sent (up to "tries", default 3) until LABEL is visible within "until_wait"
     (default 6 s); a type with "focus": LABEL taps that field first and retries when nothing has focus."""
     k = next(iter(st))
     t_end = time.time() + remaining
+    if k == 'tap_label' and st.get('scroll'):   # L4-0151
+        st = dict(st, scrolled=scroll_into_view(dev, st['tap_label'], st.get('contains', False), t_end))
     if k in ('tap', 'tap_label') and st.get('until'):
         tries = int(st.get('tries', 3))
         for i in range(tries):
@@ -755,6 +786,8 @@ def _run_step(dev, st, adir, remaining):
     k = next(iter(st))
     v = st[k]
     row = {'step': k, 'arg': v if not isinstance(v, (dict,)) else None}
+    if st.get('scrolled'):   # L4-0151
+        row['scrolled'] = st['scrolled']
     if st.get('note'):
         row['note'] = st['note']
     if k == 'wait':
@@ -1048,7 +1081,12 @@ def _run_step(dev, st, adir, remaining):
     else:
         return dict(row, ok=False, error='unknown step')
     ok = bool(r.get('ok'))
-    return dict(row, ok=ok, s=r.get('_s'), error=None if ok else (r.get('message') or r.get('error') or r.get('warning')))
+    # L4-0151: a CLI answer with ok false and no message (Ente Auth's `type` under 4 devices, t52-lb) is named by its fields
+    # (names and booleans only, never a value: a typed value can be a secret)
+    why = r.get('message') or r.get('error') or r.get('warning') or \
+        'ok=false, no message (%s)' % ', '.join('%s=%s' % (k, r[k]) if isinstance(r[k], (bool, int, float)) else k
+                                               for k in sorted(r) if k != 'ok')[:200]
+    return dict(row, ok=ok, s=r.get('_s'), error=None if ok else why)
 
 
 COUNTED = ('wait', 'screenshot', 'ui_tree')
@@ -1196,68 +1234,92 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
         row['core'] = 'not-run'
     else:
         row['launch'] = 'ui'
-        if (flow.get('usable') or {}).get('before'):   # first-run prompts (each optional), then the usable polls
-            row['before'], _ = run_core(dev, [dict(x, optional=True) for x in flow['usable']['before']], adir, deadline)
-        ok, det = usable_check(dev, flow.get('usable', {}), adir, deadline)
-        row['usable'], row['usable_detail'] = ok, det
-        full = fl(dev, ['ui-tree'], 60)   # lab 4 L4-0105: the full first-screen tree, for tappable-label coverage
-        if full.get('ok'):
-            (adir / 'usable.full.json').write_text(json.dumps(full.get('nodes'), indent=0))
-            row['label_coverage'] = label_coverage.coverage(full.get('nodes') or [])
-        if ok and core.get('steps'):
-            steps, failed = run_core(dev, core['steps'], adir, deadline)
-            row['steps'] = steps
-            row['steps_ok'] = sum(1 for s in steps if s['ok'])
-            row['steps_total'] = len(core['steps'])
-            passed = not failed and len(steps) == len(core['steps'])
-            if core.get('gate'):
-                row['core'] = 'gated'
-                row['preview'] = 'pass' if passed else 'fail'
-            else:
-                row['core'] = 'pass' if passed else 'fail'
-            if failed:
-                f = failed[0]
-                row['core_why'] = 'step %d %s %s: %s' % (steps.index(f) + 1, f['step'], json.dumps(f.get('arg'))[:60], (f.get('error') or '')[:160])
-                # lab 4 L4-0147: is each local backend of this flow still serving? (HA's one-off "Could not connect to the server."
-                # in t47-w4p3a, both tries, with no record of the server's state: MEASURED, unattributable). `EXEC status` per fixture
-                # right after the failing step; a down fixture is named in core_why, so the miss is not filed against the app.
-                health = fixture_health(flow)
-                if health:
-                    row['fixture_health'] = health
-                    down = [n for n, h in health.items() if not h.get('ok')]
-                    if down:
-                        row['core_why'] += ' [fixture down: %s]' % ', '.join(down)
-        else:
-            row['core'] = 'gated' if core.get('gate') else ('not-run' if not ok else 'no-flow')
-        s = fl(dev, ['screenshot', adir / 'last.png'], 30)
-        row['last_png'] = 'last.png' if s.get('ok') else ('usable.png' if (adir / 'usable.png').exists() else None)
-        # L4-0138 (TRIAGE #35): a core pass ends on a drawn frame: the flow's own last screenshot step when it has one (the
-        # frame its last check saw; CompatProbe keeps running probes afterwards and one shows a black full-screen view, MEASURED
-        # t39-a), else the last frame (taken before any redaction below)
-        shots = [x['arg'] for x in row.get('steps') or [] if x.get('step') == 'screenshot' and x.get('ok')]
-        evidence = adir / ('%s.png' % shots[-1]) if shots and (adir / ('%s.png' % shots[-1])).exists() else (adir / 'last.png' if s.get('ok') else None)
-        if evidence is not None and (row.get('core') == 'pass' or row.get('preview') == 'pass'):
-            try:
-                blank, dom = drawn.frame_blank(evidence)
-            except Exception:   # noqa: BLE001
-                blank, dom = False, None
-            row['last_drawn'] = {'frame': evidence.name, 'blank': blank, 'dominant': dom}
-            if blank:
-                row['core_why'] = 'not drawn: the flow\'s last frame (%s) is %.1f%% one colour' % (evidence.name, 100 * dom)
-                if row.get('core') == 'pass':
-                    row['core'] = 'fail'
-                else:
-                    row['preview'] = 'fail'
-        if row.get('core') != 'pass' and s.get('ok') and any((x.get('ok') and str(x.get('arg', '')).startswith('<') and x.get('step') == 'type')
-                                                               or x.get('typed') for x in row.get('steps') or []):   # L4-0137: tap_hosted
-            # L4-0128: a flow that failed after typing a fixture value may show it as pixels (TapLedger, turn 32: the password
-            # went into the plain email field); the text scrub cannot reach a PNG, so the last frame is not kept
-            redact_png(adir / 'last.png')
-            row['last_png_redacted'] = True
-        lt = tree(dev, adir, 'last', 30)
-        row['alive_at_end'] = bool(lt.get('ok'))
-    row['app_run'] = row.get('app_run') or own_app_run(row.get('run')) or (newest_app_run(t0) if CLI['single'] else None)
+        flow_body(dev, flow, adir, row, deadline)
+    flow_end(row, t0)
     row['order_record'] = order_record(up, row.get('run'))   # L4-0136: did this launch have a first-touch order record to replay
+    if GATE.on and GATE.gate_down:   # L4-0128: teardown deletes the session's prefix view (ext4 online discard): IO-heavy too
+        dticket, dcold = GATE.admit(dev, app['name'] + ':down')
+        row['down_gate'] = dcold
+    else:
+        dticket = None
+    d = fl(dev, ['down', '--timeout', 120], 180)
+    if dticket:
+        dticket.release()
+    row['down_ok'] = bool(d.get('ok'))
+    row['down_s'] = d.get('_s')
+    row['seconds'] = round(time.time() - t0, 1)
+    return row
+
+
+def flow_body(dev, flow, adir, row, deadline):
+    """lab 4 L4-0151: the part of an attempt after the app is up (first-run steps, usable checks, core steps, last frame and
+    tree): shared by the scoreboard's attempts and `--flow --live` (a session someone else launched)"""
+    core = flow.get('core') or {}
+    if (flow.get('usable') or {}).get('before'):   # first-run prompts (each optional), then the usable polls
+        row['before'], _ = run_core(dev, [dict(x, optional=True) for x in flow['usable']['before']], adir, deadline)
+    ok, det = usable_check(dev, flow.get('usable', {}), adir, deadline)
+    row['usable'], row['usable_detail'] = ok, det
+    full = fl(dev, ['ui-tree'], 60)   # lab 4 L4-0105: the full first-screen tree, for tappable-label coverage
+    if full.get('ok'):
+        (adir / 'usable.full.json').write_text(json.dumps(full.get('nodes'), indent=0))
+        row['label_coverage'] = label_coverage.coverage(full.get('nodes') or [])
+    if ok and core.get('steps'):
+        steps, failed = run_core(dev, core['steps'], adir, deadline)
+        row['steps'] = steps
+        row['steps_ok'] = sum(1 for s in steps if s['ok'])
+        row['steps_total'] = len(core['steps'])
+        passed = not failed and len(steps) == len(core['steps'])
+        if core.get('gate'):
+            row['core'] = 'gated'
+            row['preview'] = 'pass' if passed else 'fail'
+        else:
+            row['core'] = 'pass' if passed else 'fail'
+        if failed:
+            f = failed[0]
+            row['core_why'] = 'step %d %s %s: %s' % (steps.index(f) + 1, f['step'], json.dumps(f.get('arg'))[:60], (f.get('error') or '')[:160])
+            # lab 4 L4-0147: is each local backend of this flow still serving? (HA's one-off "Could not connect to the server."
+            # in t47-w4p3a, both tries, with no record of the server's state: MEASURED, unattributable). `EXEC status` per fixture
+            # right after the failing step; a down fixture is named in core_why, so the miss is not filed against the app.
+            health = fixture_health(flow)
+            if health:
+                row['fixture_health'] = health
+                down = [n for n, h in health.items() if not h.get('ok')]
+                if down:
+                    row['core_why'] += ' [fixture down: %s]' % ', '.join(down)
+    else:
+        row['core'] = 'gated' if core.get('gate') else ('not-run' if not ok else 'no-flow')
+    s = fl(dev, ['screenshot', adir / 'last.png'], 30)
+    row['last_png'] = 'last.png' if s.get('ok') else ('usable.png' if (adir / 'usable.png').exists() else None)
+    # L4-0138 (TRIAGE #35): a core pass ends on a drawn frame: the flow's own last screenshot step when it has one (the
+    # frame its last check saw; CompatProbe keeps running probes afterwards and one shows a black full-screen view, MEASURED
+    # t39-a), else the last frame (taken before any redaction below)
+    shots = [x['arg'] for x in row.get('steps') or [] if x.get('step') == 'screenshot' and x.get('ok')]
+    evidence = adir / ('%s.png' % shots[-1]) if shots and (adir / ('%s.png' % shots[-1])).exists() else (adir / 'last.png' if s.get('ok') else None)
+    if evidence is not None and (row.get('core') == 'pass' or row.get('preview') == 'pass'):
+        try:
+            blank, dom = drawn.frame_blank(evidence)
+        except Exception:   # noqa: BLE001
+            blank, dom = False, None
+        row['last_drawn'] = {'frame': evidence.name, 'blank': blank, 'dominant': dom}
+        if blank:
+            row['core_why'] = 'not drawn: the flow\'s last frame (%s) is %.1f%% one colour' % (evidence.name, 100 * dom)
+            if row.get('core') == 'pass':
+                row['core'] = 'fail'
+            else:
+                row['preview'] = 'fail'
+    if row.get('core') != 'pass' and s.get('ok') and any((x.get('ok') and str(x.get('arg', '')).startswith('<') and x.get('step') == 'type')
+                                                           or x.get('typed') for x in row.get('steps') or []):   # L4-0137: tap_hosted
+        # L4-0128: a flow that failed after typing a fixture value may show it as pixels (TapLedger, turn 32: the password
+        # went into the plain email field); the text scrub cannot reach a PNG, so the last frame is not kept
+        redact_png(adir / 'last.png')
+        row['last_png_redacted'] = True
+    lt = tree(dev, adir, 'last', 30)
+    row['alive_at_end'] = bool(lt.get('ok'))
+
+
+def flow_end(row, t0):
+    """lab 4 L4-0151: the native faults and end-of-flow verdicts (shared by attempts and `--flow --live`)"""
+    row['app_run'] = row.get('app_run') or own_app_run(row.get('run')) or (newest_app_run(t0) if CLI['single'] else None)
     log = app_logs(row.get('app_run'))
     row['faults'] = faults(log)
     if row['faults']:   # a fault in an app that then exited is the app's own crash; anything else is flagged for review
@@ -1271,17 +1333,6 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     if row.get('core') == 'pass' and not row.get('alive_at_end'):
         row['core'] = 'fail'
         row['core_why'] = 'app not alive at the end'
-    if GATE.on and GATE.gate_down:   # L4-0128: teardown deletes the session's prefix view (ext4 online discard): IO-heavy too
-        dticket, dcold = GATE.admit(dev, app['name'] + ':down')
-        row['down_gate'] = dcold
-    else:
-        dticket = None
-    d = fl(dev, ['down', '--timeout', 120], 180)
-    if dticket:
-        dticket.release()
-    row['down_ok'] = bool(d.get('ok'))
-    row['down_s'] = d.get('_s')
-    row['seconds'] = round(time.time() - t0, 1)
     return row
 
 
@@ -1578,14 +1629,35 @@ def fixture_health(flow):
     out = {}
     for fx in flow.get('fixtures', []):
         name = fx.get('name') or (Path(fx['exec']).stem if fx.get('exec') else None)
-        if not fx.get('exec') or name not in FIXTURES:
+        if not fx.get('exec'):
+            continue
+        if name not in FIXTURES:   # L4-0151: declared but never up (t52-lball: lemmy "127.0.0.1:443 is busy", GoToSocial held it)
+            out[name] = {'ok': False, 'error': 'not up this run (see the run\'s fixtures log)', 's': 0}
             continue
         r = run_fixture(FIXTURES[name], ['status'], 30)
         out[name] = {'ok': bool(r.get('ok')), 'error': r.get('error'), 's': r.get('_s')}
     return out
 
 
+USER_SECRETS = {}   # lab 4 L4-0151: `--secrets FILE` values ("FIXTURE.KEY" or "KEY" -> value); never printed or written
+
+
+def load_user_secrets(path):
+    """lab 4 L4-0151: {"FIXTURE.KEY": "v"} or {"FIXTURE": {"KEY": "v"}} (or "-" = stdin). The values win over a fixture's own"""
+    doc = json.loads(sys.stdin.read() if path == '-' else Path(path).read_text())
+    if not isinstance(doc, dict):
+        raise ValueError('a secrets file is a JSON object')
+    for k, v in doc.items():
+        if isinstance(v, dict):
+            USER_SECRETS.update({'%s.%s' % (k, kk): str(vv) for kk, vv in v.items()})
+        else:
+            USER_SECRETS[str(k)] = str(v)
+    return len(USER_SECRETS)
+
+
 def fixture_value(ref):
+    if ref in USER_SECRETS:   # L4-0151
+        return USER_SECRETS[ref]
     name, _, key = ref.partition('.')
     fx = FIXTURES.get(name)
     try:
@@ -1595,7 +1667,7 @@ def fixture_value(ref):
 
 
 def fixture_secrets():
-    vals = set()
+    vals = {v for v in USER_SECRETS.values() if v}   # L4-0151: --secrets values are scrubbed like a fixture's
     for fx in FIXTURES.values():
         try:
             vals |= {str(v) for v in json.loads(Path(fx['secrets']).read_text()).values() if str(v)}
@@ -1648,22 +1720,54 @@ def redact_rows(objs, secrets):
 SCRUB_SKIP = {'.png', '.jpg', '.jpeg', '.mp4', '.mov', '.raw', '.rgba', '.gz', '.zst', '.tar'}   # L4-0149: frames, no text
 
 
-def scrub_secrets(paths, secrets):
+SCRUB = {'no_access': [], 'no_write': [], 'by_service_user': 0, 'service_user_checked': 0}   # lab 4 L4-0151: what this run could not scrub
+
+
+def _scrub_files(root, stats):
+    """lab 4 L4-0151: the files under ROOT, never raising: a dir or file the caller cannot reach is recorded in
+    stats['no_access'] (an installed kit's run dirs are its service user's, mode 0700: Path.exists()/rglob raised
+    PermissionError and the build stream's final scrub crashed, MEASURED canon4.25 installed mode)"""
+    root = Path(root)
+    try:
+        os.stat(root)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        stats['no_access'].append(str(root))
+        return []
+    if not os.path.isdir(root):
+        return [root]
+    out = []
+
+    def err(e):
+        stats['no_access'].append(str(getattr(e, 'filename', None) or root))
+    for d, _, names in os.walk(root, onerror=err):
+        for n in names:
+            q = Path(d) / n
+            if q.suffix.lower() not in SCRUB_SKIP and not q.is_symlink():
+                out.append(q)
+    return out
+
+
+def scrub_secrets(paths, secrets, stats=None):
     """L4-0107 guard: no fixture value may stay in the run's outputs or the apps' own logs. Counts and redacts in place;
-    the value itself is never printed."""
+    the value itself is never printed. lab 4 L4-0151: never raises. What the caller cannot read or rewrite goes to
+    SCRUB (no_access / no_write); service_scrub() then hands those dirs to the CLI's service user, and secret_audit counts
+    what is still left as "not scrubbed"."""
+    stats = SCRUB if stats is None else stats
     hits = 0
     for root in paths:
-        root = Path(root)
         # L4-0149: every row's session dir is scrubbed since canon4.26, so its frames and images (no text) are not read
-        files = [root] if root.is_file() else [p for p in root.rglob('*') if p.is_file() and p.suffix.lower() not in SCRUB_SKIP] \
-            if root.is_dir() else []
-        for p in files:
+        for p in _scrub_files(root, stats):
             try:
                 # L4-0149: a log is where the observer wrote field text: logs are checked up to 1 GiB (other files 64 MiB)
                 if p.stat().st_size > ((1 << 30) if p.suffix == '.log' else (64 << 20)):
                     continue
                 b = p.read_bytes()
+            except FileNotFoundError:
+                continue
             except OSError:
+                stats['no_access'].append(str(p))
                 continue
             new = b
             for v in sorted(secrets, key=len, reverse=True):   # whole values before their local parts
@@ -1672,8 +1776,36 @@ def scrub_secrets(paths, secrets):
             new = re.sub(USER_SHAPE.pattern.encode(), b'<redacted>', new)   # L4-0149
             if new != b:
                 hits += 1
-                p.write_bytes(new)
+                try:
+                    p.write_bytes(new)
+                except OSError:   # L4-0151: readable, not ours to rewrite (a root- or service-owned log)
+                    stats['no_write'].append(str(p))
     return hits
+
+
+def service_scrub(secrets, stats=None):
+    """lab 4 L4-0151: the dirs the caller could not scrub (an installed kit's run dirs) are scrubbed by the CLI itself, as its
+    service user: `frostline _scrub` (canon4.27+), the values and paths on stdin, never in argv. A kit without it leaves them
+    counted as not scrubbed. Returns the number of files it redacted."""
+    stats = SCRUB if stats is None else stats
+    blocked = sorted(set(stats['no_access']) | set(stats['no_write']))
+    if not blocked:
+        return 0
+    try:
+        p = subprocess.run([CLI['path'], '_scrub'], input=json.dumps({'paths': blocked, 'values': sorted(secrets or ())}),
+                           capture_output=True, text=True, timeout=600, env=ENV)
+        r = json.loads(p.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, ValueError, IndexError, OSError) as e:
+        r = {'ok': False, 'error': repr(e)[:120]}
+    if not r.get('ok'):
+        stats['service_user_error'] = (r.get('error') or 'failed') if r.get('error') != 'usage' else 'this kit has no frostline _scrub'
+        return 0
+    done = set(r.get('scrubbed') or [])
+    stats['by_service_user'] += int(r.get('files_redacted') or 0)
+    stats['service_user_checked'] += int(r.get('files_checked') or 0)
+    stats['no_access'] = [x for x in stats['no_access'] if x not in done]
+    stats['no_write'] = [x for x in stats['no_write'] if x not in done]
+    return int(r.get('files_redacted') or 0)
 
 
 def secret_audit(out_dir, ts, secrets, log_dirs=()):
@@ -1681,17 +1813,28 @@ def secret_audit(out_dir, ts, secrets, log_dirs=()):
     and the latest-run gallery; redact any (the count says the scrub missed something). OUT/<ts>/secret-audit.json; counts only."""
     base = out_dir.parent
     paths = [out_dir] + [base / ('%s.%s' % (ts, x)) for x in ('json', 'md')] + [Path(CLI.get('gallery') or base.parent / 'gallery.html')]
-    left = scrub_secrets([p for p in paths if p.exists()], secrets or set())
-    left_logs = scrub_secrets([Path(p) for p in log_dirs if Path(p).exists()], secrets or set())   # canon4.26: session/app logs too
+    left = scrub_secrets(paths, secrets or set())   # L4-0151: missing and unreadable paths are handled inside
+    left_logs = scrub_secrets([Path(p) for p in log_dirs], secrets or set())   # canon4.26: session/app logs too
     # inside OUT/<ts>/: nightly.py's --order-from takes the newest OUT/*.json as the previous run (MEASURED t40-b picked this file)
     # L4-0149: how many stderr.log the audit saw (a 0 above means something only when this is not 0)
-    n_stderr = sum(1 for d in log_dirs if Path(d).is_dir() for _ in Path(d).rglob('stderr.log'))
+    left_logs += service_scrub(secrets)   # L4-0151: what the caller could not reach, by the CLI's service user
+    n_stderr = sum(1 for d in log_dirs for f in _scrub_files(d, {'no_access': []}) if f.name == 'stderr.log')
+    not_scrubbed = sorted(set(SCRUB['no_access']) | set(SCRUB['no_write']))
     (out_dir / 'secret-audit.json').write_text(json.dumps({'files_with_values_after_reports': left,
                                                           'log_files_with_values_after_scrub': left_logs,
-                                                          'stderr_logs_checked': n_stderr}))
+                                                          'stderr_logs_checked': n_stderr,
+                                                          # L4-0151: counted, never silent (an installed kit's run dirs)
+                                                          'not_scrubbed_no_access': len(not_scrubbed),
+                                                          'not_scrubbed_paths': not_scrubbed[:50],
+                                                          'scrubbed_by_service_user': SCRUB['by_service_user'],
+                                                          'service_user_checked': SCRUB['service_user_checked'],
+                                                          'service_user_error': SCRUB.get('service_user_error')}))
     left += left_logs
     if left:
         print(json.dumps({'secret_audit': 'values found after the reports and redacted', 'files': left}), flush=True)
+    if not_scrubbed:
+        print(json.dumps({'secret_audit': 'not scrubbed: no access', 'paths': len(not_scrubbed),
+                          'why': SCRUB.get('service_user_error') or 'the caller cannot read or rewrite them'}), flush=True)
     return left
 
 
@@ -1752,108 +1895,9 @@ def start_fixtures(flows, root, log=None):
     return procs
 
 
-def main():
-    here = Path(__file__).resolve().parent
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--apps', default=str(here / 'apps.json'))
-    ap.add_argument('--flows', default=str(here / 'flows'))
-    ap.add_argument('--devices', type=int, default=4)
-    ap.add_argument('--out', default=str(here / 'results'))
-    ap.add_argument('--only')
-    ap.add_argument('--wave', help='L4-0144: run only the registry entries of this wave (e.g. 4); without it, a wave listed in '
-                    'apps.json `separate_waves` is skipped unless --only names its apps')
-    ap.add_argument('--label', default='sb')
-    ap.add_argument('--retries', type=int, default=1)
-    ap.add_argument('--flake-retry', type=int, default=1,
-                    help='lab 4 L4-0137: run every app that failed its first try (usable or core) this many more times at the end, '
-                    'with the backends still up. The headline counts first tries only; a later pass is a flaky pass, reported apart')
-    ap.add_argument('--cpus', default='auto')
-    ap.add_argument('--variant')
-    ap.add_argument('--app-root', help='canon4.15: re-root registry app paths missing here (ROOT/<name>/**/<App>.app)')
-    ap.add_argument('--render', help='re-write the reports and galleries from OUT/<ts>.json (no runs)')
-    ap.add_argument('--cli', help='single-device mode: this frostline binary, no --device/--cpus/--slots (L4-0103)')
-    ap.add_argument('--cli-device', action='store_true', help='with --cli: the binary has device mode (--device dK, --cpus, --slots): '
-                    'run --devices N workers, each session under STATE/frostline-agent/devices/dK (lab 4 L4-0105)')
-    ap.add_argument('--gallery', help='the "latest run" gallery file (default scoreboard/gallery.html)')
-    # L4-0128: disk-aware scheduling (tools/diskaware.py). Off by default; nightly.py turns it on.
-    ap.add_argument('--cold-max', type=int, default=0, help='at most this many cold launches (add/up) at once; 0 = no gate')
-    ap.add_argument('--io-some-max', type=float, help='with --cold-max: admit a cold launch only when /proc/pressure/io some avg10 <= this (%%)')
-    ap.add_argument('--cold-wait-max-s', type=float, default=180, help='admit anyway (flagged) after waiting this long for the IO threshold')
-    ap.add_argument('--cold-hold-max-s', type=float, default=60, help='release a cold slot after this long even if up has not returned')
-    ap.add_argument('--gate-down', action='store_true', help='with --cold-max: teardowns (down) take a cold slot too')
-    ap.add_argument('--order', choices=('expect', 'flow'), help='queue order: expect = longest expected launch first (default without '
-                    '--cold-max), flow = longest flow first so cold launches overlap flows (default with --cold-max)')
-    ap.add_argument('--order-from', help='with --order flow: a previous run.py result JSON whose per-app flow times set the order')
-    ap.add_argument('--launch-by', choices=('name', 'path'), default='name',
-                    help='installed kit (lab 4 L4-0136): name = `add` every app once before the run (an unchanged build is kept) and '
-                    'launch the added copy by name, as a user does, so its first-touch order record replays; path = `up --app PATH` '
-                    '(no order record: the order key is the app path, and records are made for added apps)')
-    ap.add_argument('--build-variant', default='xcode', help='lab 4 L4-0139: xcode (default), linux or xcode,linux. linux runs each '
-                    'app\'s apps.json `linux_bundle` (an archive or .app) as `<name>.linux` with the same flow; the Xcode build stays '
-                    'the headline and the md, gallery and diff get an xcode-vs-linux column ("\u2014" without a bundle)')
-    ap.add_argument('--linux-root', help='base for relative linux_bundle paths (default: the directory above the scoreboard, the mirror root)')
-    ap.add_argument('--auto-allow-alerts', action='store_true', help='canon4.24: answer every system alert with allow (the opt-in; '
-                    'default: alerts appear as on the Mac and flows answer them, unless the flow says "alerts": "allow")')
-    a = ap.parse_args()
-    global AUTO_ALLOW_ALERTS
-    AUTO_ALLOW_ALERTS = bool(a.auto_allow_alerts)
-    variants = buildvariant.parse(a.build_variant)
-    if a.gallery:
-        CLI['gallery'] = a.gallery
-    if a.cli:
-        CLI.update(path=a.cli, single=not a.cli_device)
-        if not os.environ.get('FROSTLINE_LAUNCHER'):   # canon4.17 (lab 4 turn 29 note): the --cli kit's own launcher checks variants
-            kl = Path(os.path.realpath(a.cli)).parents[1] / 'stack/runner/launch.py'
-            if kl.is_file():
-                global LAUNCHER
-                LAUNCHER = kl
-        if not a.cli_device:
-            a.devices = 1
-        try:
-            st = json.loads(subprocess.run([a.cli, 'status'], capture_output=True, text=True, timeout=60, env=ENV).stdout)
-            CLI.update(state=(st.get('config') or {}).get('state'), mode=(st.get('config') or {}).get('mode'))
-        except (ValueError, subprocess.TimeoutExpired, OSError):
-            pass
-        if CLI['mode'] == 'installed' and a.variant is None:
-            a.variant = ''   # the lab's variant tokens name lab-only cores; an installed kit runs its own default
-    if a.render:
-        doc = json.loads(Path(a.render).read_text())
-        registry = json.loads(Path(a.apps).read_text())['apps']
-        final = {r['app']: r for r in doc['final']}
-        meta = {k: doc[k] for k in ('ts', 'host', 'devices', 'wall_s', 'variant', 'recipe', 'apps_per_hour', 'registry', 'cli', 'cli_mode', 'cli_state',
-                                    'fixtures', 'secret_scrub', 'scheduler', 'io', 'builds') if k in doc}
-        summary = summarise(list(final.values()), registry)
-        write_reports(Path(a.render).parent / meta['ts'], meta['ts'], meta, doc['attempts'], final, registry, summary)
-        print(json.dumps(summary))
-        return
-    reg_doc = json.loads(Path(a.apps).read_text())
-    only = a.only.split(',') if a.only else None
-    # L4-0144: a wave the registry keeps apart (`separate_waves`, wave 4: the honest test) runs only with --wave N or --only
-    sep = {str(w) for w in reg_doc.get('separate_waves', [])}
-    registry = [reroot(x, a.app_root) for x in reg_doc['apps']
-                if (not only or x['name'] in only) and
-                (str(x.get('wave')) == str(a.wave) if a.wave else (only is not None or str(x.get('wave')) not in sep))]
-    flows = {}
-    for x in registry:
-        p = Path(a.flows) / ('%s.json' % x['name'])
-        flows[x['name']] = json.loads(p.read_text()) if p.exists() else {}
-    # L4-0139: the Linux-built twins (same flow); without 'xcode' only the twins run
-    twins, build_meta = buildvariant.twins(registry, variants, a.linux_root or here.parent, Path(a.out) / '_linux-bundles')
-    for t in twins:
-        flows[t['name']] = flows[t['twin_of']]
-    run_list = (registry if 'xcode' in variants else []) + twins
-    variant = a.variant if a.variant is not None else reg_doc.get('variant', '')
-    vc = canon_variant(variant)   # canon4.15: canon's accepted tokens only
-    if vc['dropped']:
-        print(json.dumps({'variant': variant, 'accepted': vc['accepted'], 'dropped': vc['dropped']}), flush=True)
-    variant_dropped, variant = vc['dropped'], vc['accepted']
-    ts = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + ('-' + a.label if a.label != 'sb' else '')
-    out_dir = Path(a.out) / ts
-    out_dir.mkdir(parents=True, exist_ok=True)
-    added = add_all(run_list, a.launch_by) if CLI['mode'] == 'installed' else None
-    fixture_log = []
-    fixtures = start_fixtures(flows, here, fixture_log)
-    secrets = fixture_secrets()
+def _run_all(a, here, out_dir, run_list, flows, variant, fixtures, fixture_log):
+    """the scoreboard's workers and flake-retry passes (lab 4 L4-0151: moved out of main() so that main's try/finally covers
+    the fixtures from their start; results go to RUN_STATE)"""
     global GATE
     GATE = diskaware.ColdGate(a.cold_max, a.io_some_max, a.cold_wait_max_s, a.cold_hold_max_s, gate_down=a.gate_down)
     order = a.order or ('flow' if GATE.on else 'expect')
@@ -1876,6 +1920,8 @@ def main():
     t_start = time.time()
 
     retry_rows = {}   # L4-0137: app -> [rows of each flake-retry pass]
+    # L4-0151: main() reads these (the containers fill in place), also after an interrupted run
+    RUN_STATE.update(rows=rows, final=final, retry_rows=retry_rows, queued=queued, order=order, t_start=t_start)
 
     def worker(dev, q=q, rdir=out_dir, k0=0, sink=None):
         while True:
@@ -1937,13 +1983,328 @@ def main():
             for t in th2:
                 t.join()
     finally:
-        for p in fixtures:
-            try:
-                os.killpg(p.pid, signal.SIGTERM)
-            except OSError:
-                pass
+        RUN_STATE['io_summary'] = sampler.stop()
+
+
+# ---- one flow (lab 4 L4-0151) ---------------------------------------------------------------------------------
+# `frostline flow FILE.json` hands scoreboard flow files to this mode, so the scoreboard and an agent run one format (the
+# build stream walked flows/<app>.json by hand: the installed `frostline flow` read only its Maestro-style YAML).
+STEP_KINDS = {'wait', 'screenshot', 'ui_tree', 'changed', 'tap', 'tap_label', 'tap_text', 'tap_any', 'tap_color', 'tap_hosted',
+              'expect', 'expect_any', 'expect_gone', 'swipe', 'swipe_label', 'type', 'key', 'back', 'wait_stable', 'fixture_cmd',
+              'color_frac', 'not_blank', 'min_interactive', 'alive'}
+FLOW_TOP = {'launch', 'usable', 'core', 'fixtures', 'alerts', 'budget_s', 'wave', 'variant', 'mac', 'notes', 'note', 'source', 'why'}
+
+
+def check_flow(flow, here):
+    """every problem with a flow file, before anything runs: unknown step kinds, step lists that are not lists of one-kind
+    maps, missing fixture scripts, secret refs to undeclared fixtures (with no --secrets value). [] = runnable"""
+    errs = []
+    if not isinstance(flow, dict):
+        return ['a flow is a JSON object']
+    names = set()
+    for fx in flow.get('fixtures') or []:
+        if fx.get('exec'):
+            names.add(fx.get('name') or Path(fx['exec']).stem)
+            if not (here / fx['exec']).is_file():
+                errs.append('fixture %s: no script at %s' % (fx.get('name'), here / fx['exec']))
+        elif fx.get('dir') and not (here / fx['dir']).is_dir():
+            errs.append('fixture dir %s missing' % fx['dir'])
+    refs = []
+    for part, steps in (('usable.before', (flow.get('usable') or {}).get('before')), ('core.steps', (flow.get('core') or {}).get('steps'))):
+        if steps is None:
+            continue
+        if not isinstance(steps, list):
+            errs.append('%s is not a list' % part)
+            continue
+        for i, st in enumerate(steps, 1):
+            if not isinstance(st, dict) or not st:
+                errs.append('%s step %d: not a step map' % (part, i))
+                continue
+            k = next(iter(st))
+            if k not in STEP_KINDS:
+                errs.append('%s step %d: unknown step %r (the first key names the step; known: %s)' % (part, i, k, ', '.join(sorted(STEP_KINDS))))
+            if k == 'fixture_cmd' and st[k] not in names:
+                errs.append('%s step %d: fixture_cmd %r is not one of this flow\'s fixtures' % (part, i, st[k]))
+            v = st[k]
+            if isinstance(v, dict) and v.get('secret'):
+                refs.append(v['secret'])
+            if st.get('type_secret'):
+                refs.append(st['type_secret'])
+    launch = flow.get('launch') or {}
+    refs += [x['secret'] for x in launch.get('app_args', []) if isinstance(x, dict) and x.get('secret')]
+    refs += list((launch.get('secret_env') or {}).values())
+    for r in refs:
+        if r not in USER_SECRETS and r.partition('.')[0] not in names:
+            errs.append('secret %r: no fixture %r in this flow and no --secrets value' % (r, r.partition('.')[0]))
+    return errs
+
+
+def flow_app(a, here, name):
+    """the app entry to launch for --flow: --app (an added name, or a path), else the registry entry with the flow's name"""
+    if a.app:
+        if a.app.endswith('.app') or os.sep in a.app:
+            return {'name': name, 'app': str(Path(a.app).expanduser())}
+        ADDED[a.app] = {'ok': True}   # launched by name (`frostline up NAME`), as an added app is
+        return {'name': a.app, 'app': a.app}
+    try:
+        reg = json.loads(Path(a.apps).read_text())['apps']
+    except (OSError, ValueError, KeyError):
+        reg = []
+    x = next((reroot(x, a.app_root) for x in reg if x['name'] == name), None)
+    if x and (x.get('app') and Path(x['app']).exists() or (x.get('installed') or {}).get('app')):
+        return dict(x)
+    return None
+
+
+def flow_main(a, here):
+    """lab 4 L4-0151: one scoreboard flow on one device. Exit 0 = core pass (a gated flow: its preview passed), 11 = it ran and
+    did not pass (frostline's flow-failed), 2 = usage, 12 = the file is not a runnable flow (as `frostline flow` exits for an unsupported YAML command)"""
+    fpath = Path(a.flow).expanduser().resolve()
+    name = fpath.stem
+    out = lambda o: print(json.dumps(o), flush=True)
+    try:
+        flow = json.loads(fpath.read_text())
+    except (OSError, ValueError) as e:
+        out({'ok': False, 'cmd': 'flow', 'error': 'unsupported', 'message': 'cannot read %s: %s' % (fpath, e)})
+        return 12
+    if a.secrets:
+        try:
+            load_user_secrets(a.secrets)
+        except (OSError, ValueError) as e:
+            out({'ok': False, 'cmd': 'flow', 'error': 'usage', 'message': '--secrets: %s' % str(e)[:200]})
+            return 2
+    errs = check_flow(flow, here)
+    if a.no_fixtures:   # the user's own servers: secret refs must come from --secrets
+        errs = [e for e in errs if not e.startswith('fixture ')]
+    if errs:
+        out({'ok': False, 'cmd': 'flow', 'error': 'unsupported', 'file': str(fpath), 'message': errs[0], 'problems': errs})
+        return 12
+    app = None
+    if not a.live:
+        app = flow_app(a, here, name)
+        if app is None:
+            out({'ok': False, 'cmd': 'flow', 'error': 'usage', 'message': 'no app for %s: pass --app NAME|PATH.app (an added app or a '
+                 'simulator build) or --live (the app that is up now)' % name})
+            return 2
+    if a.check:
+        steps = (flow.get('core') or {}).get('steps') or []
+        out({'ok': True, 'cmd': 'flow', 'file': str(fpath), 'check': True, 'steps': len(steps), 'gate': (flow.get('core') or {}).get('gate'),
+             'fixtures': [fx.get('name') or fx.get('dir') for fx in flow.get('fixtures') or []], 'app': (app or {}).get('app') or 'live'})
+        return 0
+    dev = a.device or 'd1'
+    ts = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + '-flow-' + re.sub(r'[^0-9A-Za-z._-]', '_', name)
+    out_dir = Path(a.out) / ts
+    out_dir.mkdir(parents=True, exist_ok=True)
+    variant = a.variant if a.variant is not None else ''
+    fixture_log, procs, secrets, row = [], [], set(), None
+    signal.signal(signal.SIGTERM, _term)
+    t0 = time.time()
+    try:
+        if not a.no_fixtures:
+            procs += start_fixtures({name: flow}, here, fixture_log)
+        secrets = fixture_secrets()
+        bad = [f for f in fixture_log if f.get('stage') == 'up' and not f.get('ok')]
+        if bad:
+            row = {'app': name, 'launch': 'not-run', 'usable': False, 'core': 'not-run',
+                   'usable_detail': {'why': 'fixture up failed: %s' % ', '.join(f['name'] for f in bad)}}
+        elif a.live:
+            adir = out_dir / name
+            adir.mkdir(parents=True, exist_ok=True)
+            sess = session(dev)
+            st = fl(dev, ['status'], 30)
+            row = {'app': name, 'device': dev, 'mode': 'live', 't0': round(t0, 1), 'run': sess.get('run'),
+                   'app_run': own_app_run(sess.get('run')), 'launch': 'ui' if st.get('app_alive') else 'no-ui'}
+            if row['launch'] != 'ui':
+                row.update(usable=False, core='not-run', usable_detail={'why': 'no live app (frostline status: app_alive false)'})
+            else:
+                flow_body(dev, flow, adir, row, time.time() + float(flow.get('budget_s', 240)))
+                flow_end(row, t0)
+        else:
+            tries = 1 + int((flow.get('launch') or {}).get('retries', a.retries))
+            for k in range(tries):
+                row = attempt(dev, app, flow, out_dir, 1, variant, a.cpus, k, 'flow')
+                if row.get('launch') in ('ui', 'no-ui', 'not-landed'):
+                    break
+    finally:
+        _teardown(procs, fixture_log)   # always: also after an error or SIGTERM
+    row = row or {'app': name, 'launch': 'runner-error', 'usable': False, 'core': 'not-run'}
+    row['fixtures'] = fixture_log
+    log_dirs = sorted({row[k] for k in ('app_run', 'run') if row.get(k)})
+    scrub = {'results_files': scrub_secrets([out_dir], secrets), 'app_logs_files': scrub_secrets(log_dirs, secrets)}
+    scrub['by_service_user'] = service_scrub(secrets)
+    scrub['report_values'] = redact_rows([row], secrets)
+    passed = row.get('core') == 'pass' or (row.get('core') == 'gated' and row.get('preview') == 'pass')
+    report = {'ok': passed, 'cmd': 'flow', 'file': str(fpath), 'name': name, 'format': 'scoreboard', 'cli': CLI['path'],
+              'device': a.device, 'mode': 'live' if a.live else 'up', 'seconds': round(time.time() - t0, 1),
+              'usable': row.get('usable'), 'core': row.get('core'), 'preview': row.get('preview'), 'why': reason(row) if not passed else None,
+              'steps_ok': row.get('steps_ok'), 'steps_total': row.get('steps_total'), 'secret_scrub': scrub, 'output': str(out_dir),
+              'row': row}
+    (out_dir / 'report.json').write_text(json.dumps(report, indent=1, ensure_ascii=False) + '\n')
+    left = secret_audit(out_dir, ts, secrets, log_dirs)
+    out({k: report[k] for k in ('ok', 'cmd', 'name', 'mode', 'usable', 'core', 'preview', 'steps_ok', 'steps_total', 'why', 'seconds', 'output')}
+        | {'fixtures': [{'name': f.get('name'), 'stage': f.get('stage'), 'ok': f.get('ok')} for f in fixture_log],
+           'secret_audit_left': left, 'not_scrubbed': len(set(SCRUB['no_access']) | set(SCRUB['no_write']))})
+    return 0 if passed else 11   # frostline's own flow-failed exit
+
+
+RUN_STATE = {}   # lab 4 L4-0151: _run_all's results for main()
+
+
+def _term(signum, frame):
+    """lab 4 L4-0151: SIGTERM ends the run through the normal teardown (fixtures down, their data deleted)"""
+    raise SystemExit(128 + signum)
+
+
+def _teardown(procs, fixture_log):
+    """lab 4 L4-0151: static file servers and exec fixtures down; every fixture is tried even if one fails"""
+    for p in procs:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+        except OSError:
+            pass
+    try:
         stop_fixtures(fixture_log)
-        io_summary = sampler.stop()
+    except BaseException as e:   # noqa: BLE001  (one fixture's failure must not leave the others up)
+        fixture_log.append({'stage': 'down', 'ok': False, 'error': 'teardown: %r' % e})
+        for name, fx in list(FIXTURES.items()):
+            run_fixture(fx, ['down'], 120)
+            FIXTURES.pop(name, None)
+
+
+
+def main():
+    here = Path(__file__).resolve().parent
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--apps', default=str(here / 'apps.json'))
+    ap.add_argument('--flows', default=str(here / 'flows'))
+    ap.add_argument('--devices', type=int, default=4)
+    ap.add_argument('--out', default=str(here / 'results'))
+    ap.add_argument('--only')
+    ap.add_argument('--wave', help='L4-0144: run only the registry entries of this wave (e.g. 4); without it, a wave listed in '
+                    'apps.json `separate_waves` is skipped unless --only names its apps')
+    ap.add_argument('--label', default='sb')
+    ap.add_argument('--retries', type=int, default=1)
+    ap.add_argument('--flake-retry', type=int, default=1,
+                    help='lab 4 L4-0137: run every app that failed its first try (usable or core) this many more times at the end, '
+                    'with the backends still up. The headline counts first tries only; a later pass is a flaky pass, reported apart')
+    ap.add_argument('--cpus', default='auto')
+    ap.add_argument('--variant')
+    ap.add_argument('--app-root', help='canon4.15: re-root registry app paths missing here (ROOT/<name>/**/<App>.app)')
+    ap.add_argument('--render', help='re-write the reports and galleries from OUT/<ts>.json (no runs)')
+    ap.add_argument('--cli', help='single-device mode: this frostline binary, no --device/--cpus/--slots (L4-0103)')
+    ap.add_argument('--cli-device', action='store_true', help='with --cli: the binary has device mode (--device dK, --cpus, --slots): '
+                    'run --devices N workers, each session under STATE/frostline-agent/devices/dK (lab 4 L4-0105)')
+    ap.add_argument('--gallery', help='the "latest run" gallery file (default scoreboard/gallery.html)')
+    # L4-0128: disk-aware scheduling (tools/diskaware.py). Off by default; nightly.py turns it on.
+    ap.add_argument('--cold-max', type=int, default=0, help='at most this many cold launches (add/up) at once; 0 = no gate')
+    ap.add_argument('--io-some-max', type=float, help='with --cold-max: admit a cold launch only when /proc/pressure/io some avg10 <= this (%%)')
+    ap.add_argument('--cold-wait-max-s', type=float, default=180, help='admit anyway (flagged) after waiting this long for the IO threshold')
+    ap.add_argument('--cold-hold-max-s', type=float, default=60, help='release a cold slot after this long even if up has not returned')
+    ap.add_argument('--gate-down', action='store_true', help='with --cold-max: teardowns (down) take a cold slot too')
+    ap.add_argument('--order', choices=('expect', 'flow'), help='queue order: expect = longest expected launch first (default without '
+                    '--cold-max), flow = longest flow first so cold launches overlap flows (default with --cold-max)')
+    ap.add_argument('--order-from', help='with --order flow: a previous run.py result JSON whose per-app flow times set the order')
+    ap.add_argument('--launch-by', choices=('name', 'path'), default='name',
+                    help='installed kit (lab 4 L4-0136): name = `add` every app once before the run (an unchanged build is kept) and '
+                    'launch the added copy by name, as a user does, so its first-touch order record replays; path = `up --app PATH` '
+                    '(no order record: the order key is the app path, and records are made for added apps)')
+    ap.add_argument('--build-variant', default='xcode', help='lab 4 L4-0139: xcode (default), linux or xcode,linux. linux runs each '
+                    'app\'s apps.json `linux_bundle` (an archive or .app) as `<name>.linux` with the same flow; the Xcode build stays '
+                    'the headline and the md, gallery and diff get an xcode-vs-linux column ("\u2014" without a bundle)')
+    ap.add_argument('--linux-root', help='base for relative linux_bundle paths (default: the directory above the scoreboard, the mirror root)')
+    ap.add_argument('--auto-allow-alerts', action='store_true', help='canon4.24: answer every system alert with allow (the opt-in; '
+                    'default: alerts appear as on the Mac and flows answer them, unless the flow says "alerts": "allow")')
+    # lab 4 L4-0151: one flow format. `frostline flow FILE.json` (and this) runs one scoreboard flow on one device
+    fa = ap.add_argument_group('one flow (lab 4 L4-0151; `frostline flow FILE.json` runs this)')
+    fa.add_argument('--flow', metavar='FILE.json', help='run this one scoreboard flow (flows/<name>.json schema) and exit: its fixtures '
+                    'up, the app up (--app) or the live session (--live), usable checks, core steps, fixtures down, report.json')
+    fa.add_argument('--app', help='with --flow: an added app name or an .app path to launch (default: the registry entry named like '
+                    'the flow file)')
+    fa.add_argument('--live', action='store_true', help='with --flow: run on the app that is already up (no up, no down)')
+    fa.add_argument('--secrets', metavar='FILE', help='JSON {"FIXTURE.KEY": value} or {"FIXTURE": {"KEY": value}} ("-" = stdin) for '
+                    '{"secret": ...} steps and launch args; values win over a fixture\'s own and are never printed or written')
+    fa.add_argument('--no-fixtures', action='store_true', help='with --flow: do not start the flow\'s fixtures (your own server; '
+                    'its values come from --secrets)')
+    fa.add_argument('--device', help='with --flow: the frostline device (dK) to drive; default: the solo session')
+    fa.add_argument('--check', action='store_true', help='with --flow: check the file (steps, fixtures) and exit; nothing runs')
+    a = ap.parse_args()
+    if a.flow:   # L4-0151
+        if not a.cli:
+            a.cli = os.environ.get('FROSTLINE_CLI') or shutil.which('frostline') or 'frostline'
+        a.cli_device = bool(a.device)
+        a.devices = 1
+        if a.out == str(here / 'results'):
+            a.out = str(here / 'results' / 'flows')
+    global AUTO_ALLOW_ALERTS
+    AUTO_ALLOW_ALERTS = bool(a.auto_allow_alerts)
+    variants = buildvariant.parse(a.build_variant)
+    if a.gallery:
+        CLI['gallery'] = a.gallery
+    if a.cli:
+        CLI.update(path=a.cli, single=not a.cli_device)
+        if not os.environ.get('FROSTLINE_LAUNCHER'):   # canon4.17 (lab 4 turn 29 note): the --cli kit's own launcher checks variants
+            kl = Path(os.path.realpath(a.cli)).parents[1] / 'stack/runner/launch.py'
+            if kl.is_file():
+                global LAUNCHER
+                LAUNCHER = kl
+        if not a.cli_device:
+            a.devices = 1
+        try:
+            st = json.loads(subprocess.run([a.cli, 'status'], capture_output=True, text=True, timeout=60, env=ENV).stdout)
+            CLI.update(state=(st.get('config') or {}).get('state'), mode=(st.get('config') or {}).get('mode'))
+        except (ValueError, subprocess.TimeoutExpired, OSError):
+            pass
+        if CLI['mode'] == 'installed' and a.variant is None:
+            a.variant = ''   # the lab's variant tokens name lab-only cores; an installed kit runs its own default
+    if a.flow:   # L4-0151
+        sys.exit(flow_main(a, here))
+    if a.render:
+        doc = json.loads(Path(a.render).read_text())
+        registry = json.loads(Path(a.apps).read_text())['apps']
+        final = {r['app']: r for r in doc['final']}
+        meta = {k: doc[k] for k in ('ts', 'host', 'devices', 'wall_s', 'variant', 'recipe', 'apps_per_hour', 'registry', 'cli', 'cli_mode', 'cli_state',
+                                    'fixtures', 'secret_scrub', 'scheduler', 'io', 'builds') if k in doc}
+        summary = summarise(list(final.values()), registry)
+        write_reports(Path(a.render).parent / meta['ts'], meta['ts'], meta, doc['attempts'], final, registry, summary)
+        print(json.dumps(summary))
+        return
+    reg_doc = json.loads(Path(a.apps).read_text())
+    only = a.only.split(',') if a.only else None
+    # L4-0144: a wave the registry keeps apart (`separate_waves`, wave 4: the honest test) runs only with --wave N or --only
+    sep = {str(w) for w in reg_doc.get('separate_waves', [])}
+    registry = [reroot(x, a.app_root) for x in reg_doc['apps']
+                if (not only or x['name'] in only) and
+                (str(x.get('wave')) == str(a.wave) if a.wave else (only is not None or str(x.get('wave')) not in sep))]
+    flows = {}
+    for x in registry:
+        p = Path(a.flows) / ('%s.json' % x['name'])
+        flows[x['name']] = json.loads(p.read_text()) if p.exists() else {}
+    # L4-0139: the Linux-built twins (same flow); without 'xcode' only the twins run
+    twins, build_meta = buildvariant.twins(registry, variants, a.linux_root or here.parent, Path(a.out) / '_linux-bundles')
+    for t in twins:
+        flows[t['name']] = flows[t['twin_of']]
+    run_list = (registry if 'xcode' in variants else []) + twins
+    variant = a.variant if a.variant is not None else reg_doc.get('variant', '')
+    vc = canon_variant(variant)   # canon4.15: canon's accepted tokens only
+    if vc['dropped']:
+        print(json.dumps({'variant': variant, 'accepted': vc['accepted'], 'dropped': vc['dropped']}), flush=True)
+    variant_dropped, variant = vc['dropped'], vc['accepted']
+    ts = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime()) + ('-' + a.label if a.label != 'sb' else '')
+    out_dir = Path(a.out) / ts
+    out_dir.mkdir(parents=True, exist_ok=True)
+    added = add_all(run_list, a.launch_by) if CLI['mode'] == 'installed' else None
+    fixture_log = []
+    fixtures, secrets = [], set()
+    signal.signal(signal.SIGTERM, _term)   # L4-0151: a SIGTERM still runs the fixture teardown below
+    try:   # L4-0151: from the first fixture up to the last worker, the teardown in `finally` always runs
+        fixtures += start_fixtures(flows, here, fixture_log)
+        secrets = fixture_secrets()
+        _run_all(a, here, out_dir, run_list, flows, variant, fixtures, fixture_log)
+    finally:
+        _teardown(fixtures, fixture_log)
+    io_summary = RUN_STATE.get('io_summary')
+    rows, final, retry_rows, queued, order = (RUN_STATE[k] for k in ('rows', 'final', 'retry_rows', 'queued', 'order'))
+    t_start = RUN_STATE['t_start']
     wall = time.time() - t_start
     recipes = sorted({r.get('recipe') for r in rows if r.get('recipe')})
     meta = {'ts': ts, 'host': os.uname().nodename, 'devices': a.devices, 'wall_s': round(wall, 1), 'variant': variant,
@@ -1959,6 +2320,7 @@ def main():
     log_dirs = sorted({r[k] for r in rows for k in ('app_run', 'run') if r.get(k)})
     meta['secret_scrub'] = {'results_files': scrub_secrets([out_dir], secrets or set()),
                             'app_logs_files': scrub_secrets(log_dirs, secrets or set())}
+    meta['secret_scrub']['by_service_user'] = service_scrub(secrets)   # L4-0151: the dirs the caller cannot reach (installed kit)
     meta['flake_retry'] = a.flake_retry
     for name, r in final.items():
         apply_flake(r, retry_rows.get(name, []))

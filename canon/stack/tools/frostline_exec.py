@@ -63,6 +63,10 @@ def parse(argv):
     ap = argparse.ArgumentParser(prog='frostline exec', description=__doc__.split('\n\n')[0])
     ap.add_argument('--map', action='append', default=[], metavar='HOST[:/GUEST]',
                     help='show host directory HOST at /GUEST; without :/GUEST exec picks a unique name (/fl-<hash>)')
+    ap.add_argument('--same-path', action='append', default=[], metavar='HOST[=GUEST]',
+                    help='lab 3 v58: show host directory HOST at its own absolute path inside the device (an identity map, '
+                         'read-only); HOST=GUEST shows HOST at the absolute path GUEST (a staged copy at its original path)')
+    ap.add_argument('--same-path-rw', action='store_true', help='the --same-path directories are writable too (Landlock)')
     ap.add_argument('--env', action='append', default=[], metavar='K=V', help='extra environment for the tool')
     ap.add_argument('--timeout', type=float, default=0, help='kill the tool after S seconds (exit 124); 0 = none')
     ap.add_argument('--cwd', help='working directory: a mapped guest path (default: the first map, else a scratch dir)')
@@ -275,6 +279,116 @@ class Maps:
         return None
 
 
+SAME_REFUSE = ('/Volumes', '/System', '/usr', '/bin', '/sbin', '/Library', '/Applications', '/dev', '/private/var/db')
+
+
+class SamePaths:
+    """lab 3 v58 (L3-0317): --same-path HOST[=GUEST]: HOST at the absolute path GUEST (default HOST itself) inside the device: a
+    link PREFIX/GUEST -> /Volumes/SystemRoot/HOST, its missing parent directories made in the device prefix. Test bundles read
+    what was compiled into them at its build path (SwiftPM's Bundle.module, a project's source directory); the Mac simulator
+    shares the Mac's file system, this device does not. Links are reference-counted like --map (a lock file each, the last user
+    removes the link and the directories it made); a guest that is already something else in the device is refused."""
+
+    def __init__(self, prefix, specs):
+        self.prefix, self.items, self.held, self.made = Path(prefix).resolve(), [], [], []
+        for spec in specs:
+            host, sep, guest = spec.partition('=')
+            hp = Path(host).expanduser().resolve()
+            guest = os.path.normpath(guest) if sep else str(hp)
+            if not guest.startswith('/') or guest == '/' or '..' in guest.split('/'):
+                raise ExecError(EXIT_EXEC, '--same-path guest must be an absolute path, got %r' % guest)
+            if any(guest == r or guest.startswith(r + '/') for r in SAME_REFUSE):
+                raise ExecError(EXIT_EXEC, '--same-path %s: that path belongs to the runtime' % guest)
+            if not hp.is_dir():
+                raise ExecError(EXIT_EXEC, '--same-path host directory %s does not exist' % hp)
+            if guest not in [g for _, g in self.items]:
+                self.items.append((hp, guest))
+        self.lockdir = self.prefix / '.frostline-exec'
+
+    def _mutex(self):
+        self.lockdir.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(self.lockdir / 'maps.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return fd
+
+    @staticmethod
+    def _key(guest):
+        return 'same-' + hashlib.sha256(guest.encode()).hexdigest()[:16]
+
+    def _inside(self, p):
+        r = os.path.realpath(p)
+        return r == str(self.prefix) or r.startswith(str(self.prefix) + '/')
+
+    def __enter__(self):
+        if not self.items:
+            return self
+        m = self._mutex()
+        try:
+            for hp, guest in self.items:
+                link, target = self.prefix / guest.lstrip('/'), SYSTEM_ROOT + str(hp)
+                # every existing ancestor must resolve inside the prefix (a prefix link to the host would escape)
+                anc = link.parent
+                while not os.path.lexists(anc):
+                    anc = anc.parent
+                if not self._inside(anc):
+                    raise ExecError(EXIT_EXEC, '--same-path %s: %s leads out of the device' % (guest, '/' + str(anc.relative_to(self.prefix))))
+                key = self._key(guest)
+                lk = os.open(self.lockdir / (key + '.lock'), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+                if os.path.lexists(link):
+                    cur = os.readlink(link) if link.is_symlink() else None
+                    if cur != target:
+                        os.close(lk)
+                        raise ExecError(EXIT_EXEC, '--same-path %s: the device already has %s%s' % (
+                            guest, guest, (' (a link to %s)' % cur) if cur else ''))
+                else:
+                    made, d = [], link.parent
+                    while not os.path.lexists(d):
+                        made.append(d)
+                        d = d.parent
+                    for d in reversed(made):
+                        os.mkdir(d, 0o755)
+                    os.symlink(target, link)
+                    (self.lockdir / (key + '.made')).write_text(json.dumps([str(x) for x in made]))
+                fcntl.flock(lk, fcntl.LOCK_SH)
+                self.held.append((lk, link, key))
+        finally:
+            os.close(m)
+        return self
+
+    def __exit__(self, *exc):
+        if not self.held:
+            return False
+        m = self._mutex()
+        try:
+            for lk, link, key in self.held:
+                fcntl.flock(lk, fcntl.LOCK_UN)
+                try:
+                    fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if link.is_symlink():
+                        link.unlink()
+                    made = self.lockdir / (key + '.made')
+                    if made.exists():
+                        for d in json.loads(made.read_text()):   # deepest first; only directories that are empty again
+                            try:
+                                os.rmdir(d)
+                            except OSError:
+                                break
+                        made.unlink()
+                    (self.lockdir / (key + '.lock')).unlink()
+                except OSError:
+                    pass   # another exec still uses it
+                os.close(lk)
+        finally:
+            os.close(m)
+        return False
+
+    def host_of(self, guest_path):
+        for hp, guest in self.items:
+            if guest_path == guest or guest_path.startswith(guest + '/'):
+                return str(hp) + guest_path[len(guest):]
+        return None
+
+
 def substitute(a, specs):
     """{MAP} / {MAP0}..{MAPn} -> the guest paths of the --map list (before the maps are taken, so PROGRAM resolves)"""
     guests = [g for _, g in specs]
@@ -309,11 +423,11 @@ def unreadable_why(path):
     return 'not readable by the %s user that runs Frostline; put it under /var/tmp or make it readable' % who
 
 
-def resolve_program(prog, maps, prefix, env):
+def resolve_program(prog, maps, prefix, env, same=None):
     """PROGRAM as a host path for mldr: a mapped guest path, a runtime path (/usr/..., /System/...) or a host file"""
     cands = []
     if prog.startswith('/'):
-        mapped = maps.host_of(prog)
+        mapped = maps.host_of(prog) or (same.host_of(prog) if same is not None else None)
         if mapped:
             cands.append(mapped)
         else:
@@ -414,6 +528,7 @@ def tee(src, dst, path):
                 if not b:
                     break
                 f.write(b)
+                f.flush()   # lab 3 v58: the headless hang stop reads this file while the tool runs
                 try:
                     dst.write(b)
                     dst.flush()
@@ -499,7 +614,7 @@ def cleanup(d):
     return 0
 
 
-def run(a, fl, rep, t_start, capture=None):
+def run(a, fl, rep, t_start, capture=None, watchdog=None):
     s = device_session(fl, a.up)
     prefix = s['prefix']
     env0, mldr = launch_record(s)
@@ -523,6 +638,7 @@ def run(a, fl, rep, t_start, capture=None):
     diag = Path(a.diag).resolve() if a.diag else scratch / (tag + '.darling.log')
     env['DARLING_DIAG_FILE'] = str(diag)                  # L3-0271
     maps = Maps(prefix, a.map)
+    same = SamePaths(prefix, getattr(a, 'same_path', None) or [])
     if not a.no_subst:
         substitute(a, maps.items)
     for i, g in enumerate(maps.guests()):   # v50: the tool learns where its maps are
@@ -537,10 +653,12 @@ def run(a, fl, rep, t_start, capture=None):
     rep.update(device=fl.DEVICE or 'default', session=s.get('id'), app=(s.get('app') or {}).get('display'),
                donor_pid=donor, program=a.program, maps=a.map, guests={str(hp): g for hp, g in maps.items},
                diag=str(diag), exec_up_s=s.get('exec_up_s'))
-    with maps:
+    if same.items:
+        rep['same_paths'] = {g: str(hp) for hp, g in same.items}
+    with maps, same:
         if getattr(maps, 'swept', None):
             rep['swept'] = maps.swept
-        host_prog = resolve_program(a.program, maps, prefix, env)
+        host_prog = resolve_program(a.program, maps, prefix, env, same)
         if a.cwd:
             cwd = maps.host_of(a.cwd)
             if not cwd or not os.path.isdir(cwd):
@@ -550,6 +668,7 @@ def run(a, fl, rep, t_start, capture=None):
         else:
             cwd = str(scratch)
         outputs = sorted({str(hp) for hp, _ in maps.items} | {str(st / 'tmp'), str(Path(prefix).parent)}
+                         | ({str(hp) for hp, _ in same.items} if getattr(a, 'same_path_rw', False) else set())
                          | ({str(diag.parent)} if a.diag else set()))
         guard = load_guard(fl)
         slot_fd, slot_i, slot_wait = slot(fl.STATE, a.timeout)
@@ -568,6 +687,8 @@ def run(a, fl, rep, t_start, capture=None):
             proc = subprocess.Popen([mldr, host_prog] + list(a.args), env=env, cwd=cwd, preexec_fn=confine,
                                     close_fds=True, stdout=pipe, stderr=pipe)
             rep['pid'] = proc.pid
+            if watchdog:
+                watchdog(proc)
             tees = [tee(proc.stdout, sys.stdout.buffer, Path(capture) / 'stdout.log'),
                     tee(proc.stderr, sys.stderr.buffer, Path(capture) / 'stderr.log')] if capture else []
             forwarded = {}
@@ -635,6 +756,82 @@ def run(a, fl, rep, t_start, capture=None):
     return rc
 
 
+BUILT_PATH = re.compile(rb'(/[\x21-\x7e]{1,500}?\.(?:bundle|xctest|framework|app|resources))(?=[\x00/])')
+
+
+def compiled_paths(root, limit=64):
+    """lab 3 v58 (L3-0317): absolute host paths compiled into the Mach-O files of a test products directory: what a test reads
+    at its build path (SwiftPM's resource accessor names <build dir>/<Package>_<Target>.bundle). Directories only, deduplicated."""
+    out = []
+    files = []
+    for p in sorted(Path(root).rglob('*')):
+        try:
+            if p.is_file() and not p.is_symlink() and p.stat().st_size < (256 << 20):
+                with open(p, 'rb') as f:
+                    if f.read(4) in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
+                        files.append(p)
+        except OSError:
+            continue
+        if len(files) > 400:
+            break
+    for p in files:
+        try:
+            data = p.read_bytes()
+        except OSError:
+            continue
+        for m in BUILT_PATH.finditer(data):
+            v = m.group(1).decode('ascii', 'replace')
+            if v.startswith(('/System/', '/usr/', '/Library/', '/Applications/', '/Volumes/', '/private/', '/dev/')) or '%' in v:
+                continue
+            if v not in out:
+                out.append(v)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def same_path_specs(root, testroot, aliases, extra, scan=None):
+    """--same-path specs for a test run: the products and test root at their own paths, every directory compiled into the
+    bundle's binaries that exists on this host (through the client's staging aliases ORIG=STAGED), and --same-path ones."""
+    def host_for(guest):
+        for orig, staged in aliases:
+            if guest == orig or guest.startswith(orig.rstrip('/') + '/'):
+                return staged.rstrip('/') + guest[len(orig.rstrip('/')):]
+        return guest
+    specs, seen = [], set()
+
+    def add(host, guest):
+        g = os.path.normpath(guest)
+        if g in seen or any(g == r or g.startswith(r + '/') for r in SAME_REFUSE):
+            return
+        try:
+            if not os.path.isdir(host):
+                return
+        except OSError:
+            return
+        # a guest inside one already shown is covered by it; a guest above one replaces it
+        if any(g.startswith(x + '/') for x in seen):
+            return
+        for x in [x for x in seen if x.startswith(g + '/')]:
+            seen.discard(x)
+            specs[:] = [sp for sp in specs if sp.split('=', 1)[1] != x]
+        seen.add(g)
+        specs.append('%s=%s' % (host, g))
+    for orig, staged in aliases:
+        add(staged, orig)
+    for d in (testroot, root):
+        add(str(d), str(d))
+    found = []
+    for r in (scan or [root]):
+        found += [v for v in compiled_paths(r) if v not in found]
+    for v in found:
+        add(host_for(v), v)
+    for e in extra:
+        h, sep, g = e.partition('=')
+        add(h, g if sep else str(Path(h).resolve()))
+    return specs
+
+
 def test_main(argv, fl):
     """frostline test --headless TARGET: a logic-test bundle (no host app) run by Xcode's xctest agent through exec on the
     up device. TARGET = the products directory, its .xctestrun or the .xctest. Hosted and UI test bundles need the app:
@@ -653,6 +850,13 @@ def test_main(argv, fl):
     ap.add_argument('--timeout', type=float, default=900)
     ap.add_argument('--up', nargs='?', const='settings', metavar='APP')
     ap.add_argument('--json', action='store_true', help='the summary JSON (exec + results) as the last stderr line')
+    ap.add_argument('--same-path', action='append', default=[], metavar='HOST[=GUEST]',
+                    help='lab 3 v58: also show this host directory at its own path (e.g. the project source directory a test reads)')
+    ap.add_argument('--no-same-path', action='store_true', help='lab 3 v58: no identity maps (the products are seen only at their map)')
+    ap.add_argument('--path-alias', action='append', default=[], help=argparse.SUPPRESS)   # ORIG=STAGED (the installed client)
+    ap.add_argument('--test-hang', type=int, default=150, help='lab 3 v58: a test with no result line after this many seconds is '
+                    'stopped and counts as crashed; the run relaunches with the tests not yet run (0 = off)')
+    ap.add_argument('--max-iterations', type=int, default=6, help='lab 3 v58: relaunches after a crash or hang')
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
@@ -710,40 +914,122 @@ def test_main(argv, fl):
         v = v.replace('__PLATFORMS__/iPhoneSimulator.platform', dar(plat))
         return re.sub(r'__TESTROOT__(/[^:]*)?', troot, v)
     env = {k: sub(v) for k, v in env.items()}
-    ins = ':'.join(x for x in env.get('DYLD_INSERT_LIBRARIES', '').split(':') if x and not x.endswith('/libRPAC.dylib'))
+    ins = [x for x in env.get('DYLD_INSERT_LIBRARIES', '').split(':') if x and not x.endswith('/libRPAC.dylib')]
     env.pop('DYLD_INSERT_LIBRARIES', None)
-    if ins:
-        env['DYLD_INSERT_LIBRARIES'] = ins
+    # lab 3 v58 (L3-0319): the XCTest configuration helper (sha-pinned, as hosted and `frostline test` logic runs get it): its
+    # FROSTLINE_XCT_SKIP_FILE is how a relaunch skips the tests that already started
+    helper = json.loads(FT.HELPER_JSON.read_text())
+    hpath = FT.STACK / 'xct' / helper['dylib']
+    if FT.sha(hpath) != helper['sha256']:
+        say('the XCTest configuration helper differs from its pin')
+        return EXIT_EXEC
+    ins.append(dar(hpath))
+    env['DYLD_INSERT_LIBRARIES'] = ':'.join(ins)
     env.setdefault('NSUnbufferedIO', 'YES')
     if a.only:
         args += ['-XCTest', ','.join(a.only)]
     args.append(dar(bundle))
-    # v50: exec names the guest (one per bundle directory), so parallel headless runs of different bundles never collide
-    xargv = ['--map', str(root), '--timeout', str(a.timeout)] + (['--up', a.up] if a.up else [])
-    for k, v in env.items():
-        xargv += ['--env', '%s=%s' % (k, v)]
-    xa = parse(xargv + ['--', str(plat / 'Developer/Library/Xcode/Agents/xctest')] + args)
+    aliases = [tuple(x.split('=', 1)) for x in a.path_alias if '=' in x]
+    same = [] if a.no_same_path else same_path_specs(root, testroot, aliases, a.same_path)
     rep = {'ok': False, 'cmd': 'test', 'mode': 'headless', 'target': name, 'bundle': str(bundle)}
     t_start = time.time()
     out = Path(tempfile.mkdtemp(prefix='headless-', dir=str(Path(fl.R) / 'tmp')))
-    try:
-        rc = run(xa, fl, rep, t_start, capture=out)
-    except ExecError as e:
-        say(str(e))
-        rep.update(error=str(e), exit=e.code)
-        if a.json:
-            sys.stderr.write(json.dumps(rep, separators=(',', ':')) + '\n')
-        return e.code
-    summary = FT.aggregate([{'name': 'headless', 'app_run': str(out), 'stop': 'exit %d' % rc}])
+    os.chmod(out, 0o755)
+    skip = out / 'skip.txt'
+    skip.write_text('')
+    env['FROSTLINE_XCT_SKIP_FILE'] = dar(skip)
+    iterations, rc, deadline = [], EXIT_EXEC, time.time() + a.timeout
+    for it in range(max(1, a.max_iterations)):
+        cap = out / ('it%d' % it)
+        cap.mkdir()
+        left = deadline - time.time()
+        if left < 5:
+            break
+        # v50: exec names the guest (one per bundle directory), so parallel headless runs of different bundles never collide
+        xargv = ['--map', str(root), '--timeout', str(int(left))] + (['--up', a.up] if a.up else [])
+        for sp in same:
+            xargv += ['--same-path', sp]
+        for k, v in env.items():
+            xargv += ['--env', '%s=%s' % (k, v)]
+        xa = parse(xargv + ['--', str(plat / 'Developer/Library/Xcode/Agents/xctest')] + args)
+        irep = {}
+        hang = {}
+        try:
+            rc = run(xa, fl, irep, time.time(), capture=cap, watchdog=(lambda proc, c=cap, h=hang: hang_watch(FT, proc, c, a.test_hang, h)) if a.test_hang else None)
+        except ExecError as e:
+            say(str(e))
+            rep.update(error=str(e), exit=e.code)
+            if a.json:
+                sys.stderr.write(json.dumps(rep, separators=(',', ':')) + '\n')
+            return e.code
+        txt = FT.logs(cap)
+        done = bool(FT.SUITE_DONE.search(txt)) and not FT.st_incomplete(txt)
+        stop = 'suite' if done else ('test-hang' if hang.get('stopped') else ('timeout' if rc == EXIT_TIMEOUT else 'exit %d' % rc))
+        st = FT.started(cap)
+        old = set(l for l in skip.read_text().splitlines() if l)
+        new = [x for x in dict.fromkeys(st) if x not in old]
+        skip.write_text(''.join(x + '\n' for x in sorted(old | set(new))))
+        iterations.append({'name': 'headless' if it == 0 else 'headless-r%d' % it, 'app_run': str(cap), 'stop': stop,
+                           'exit': rc, 'new_started': len(new), 'hang': hang.get('what'), 'seconds': irep.get('tool_s')})
+        if it == 0:
+            rep.update({k: irep.get(k) for k in ('device', 'session', 'donor_pid', 'guests', 'same_paths', 'slot') if irep.get(k) is not None})
+        if done or rc == EXIT_TIMEOUT:
+            break
+        if FT.SUITE_DONE.search(txt):
+            break   # the XCTest suite ended; a cut-off Swift Testing run is reported, not rerun (no skip list for it)
+        if not new:
+            cls = FT.open_class(txt)   # lab 3 v58: died in a class's setUp/tearDown, outside a test case: skip the class
+            if cls and cls not in old:
+                skip.write_text(''.join(x + '\n' for x in sorted(old | {cls})))
+                iterations[-1]['skipped_class'] = cls
+                continue
+            break
+    summary = FT.aggregate(iterations)
+    finished = bool(iterations) and iterations[-1]['stop'] == 'suite'
     junit_path = Path(a.junit) if a.junit else out / 'junit.xml'
     junit_path.write_text(FT.junit(summary, name))
     counts = {k: summary.get(k) for k in ('run', 'passed', 'failed', 'skipped', 'crashed')}
-    rep.update(exit=rc, wall_s=round(time.time() - t_start, 3), junit=str(junit_path), logs=str(out), **counts)
-    ok = rc == 0 and not summary.get('failed') and not summary.get('crashed')
+    rep.update(exit=rc, wall_s=round(time.time() - t_start, 3), junit=str(junit_path), logs=str(out), finished=finished,
+               iterations=len(iterations), stops=[x['stop'] for x in iterations],
+               skipped_classes=[x['skipped_class'] for x in iterations if x.get('skipped_class')], **counts)
+    (out / 'summary.json').write_text(json.dumps(dict(summary, iterations_detail=iterations, finished=finished), indent=1) + '\n')
+    ok = finished and summary.get('run', 0) > 0 and not summary.get('failed') and not summary.get('crashed')
     rep['ok'] = ok
     if a.json:
         sys.stderr.write(json.dumps(rep, separators=(',', ':')) + '\n')
-    return 0 if ok else (rc if rc in (EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND) else 1)
+    if ok:
+        return 0
+    if summary.get('run'):
+        return 1
+    return rc if rc in (EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND) else 1
+
+
+def hang_watch(FT, proc, cap, test_hang, state):
+    """lab 3 v58 (L3-0318): the per-test hang stop of a headless run (hosted runs have FT.watch): a test that started and printed
+    nothing for test_hang seconds stops the tool (its process group by exact PID); the run relaunches without it."""
+    import threading
+
+    def loop():
+        last, last_t = None, time.time()
+        while proc.poll() is None:
+            time.sleep(1)
+            txt = FT.logs(cap)
+            lines = [l for l in txt.splitlines() if l.startswith(("Test Case '", "Test Suite '"))]
+            cur = (len(FT.ACTIVITY.findall(txt)), lines[-1] if lines else None)
+            if cur != last:
+                last, last_t = cur, time.time()
+                continue
+            if time.time() - last_t < test_hang:
+                continue
+            hung = cur[1] if cur[1] and "' started." in cur[1] and not FT.SUITE_DONE.search(txt) else None
+            open_st = FT.st_open(txt) if FT.st_incomplete(txt) else None
+            if hung or open_st:
+                state.update(stopped=True, what=hung or ('Swift Testing: ' + ', '.join(open_st[:4])))
+                kill_exact([proc.pid] + children_of(proc.pid))
+                return
+    t = threading.Thread(target=loop, daemon=True)
+    t.start()
+    return t
 
 
 if __name__ == '__main__':

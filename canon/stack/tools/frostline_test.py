@@ -33,13 +33,39 @@ ST_RUN = re.compile(r'Test run with (\d+) tests? (?:in \d+ suites? )?(passed|fai
 # "... failed after ...", "... skipped", "... recorded an issue at File.swift:12:3: ...", "Test run started."
 # lab 3 v46: a parameterized test's result line reads "Test name(arg:) with 2 test cases passed after ..." (it was never matched,
 # so parameterized tests were not counted at all); its per-case lines ("Test case passing 1 argument ...") are not tests.
-ST_CASE = re.compile(r"^\S* ?Test (?!case passing )(\S.*?\))(?: with \d+ test cases?)? (passed|failed|skipped)(?: after (\d+(?:\.\d+)?) seconds)?", re.M)
-ST_ISSUE = re.compile(r"^\S* ?Test (\S.*?\)) recorded an issue at (\S+?):? (.*)$", re.M)
+# lab 3 v58 (L3-0324): a test with a display name (@Test("Title is ...")) prints it quoted: `Test "Title is ..." with 3 test cases
+# passed`; those lines did not match (the name had to end in ')'), so such tests were never counted (MEASURED: NetNewsWire 5 of 6)
+ST_NAME = r'(\S.*?\)|"[^"\n]*")'
+ST_CASE = re.compile(r"^\S* ?Test (?!case passing )" + ST_NAME + r"(?: with \d+ test cases?)? (passed|failed|skipped)(?: after (\d+(?:\.\d+)?) seconds)?", re.M)
+ST_ISSUE = re.compile(r"^\S* ?Test " + ST_NAME + r" recorded an issue at (\S+?):? (.*)$", re.M)
 ST_START = re.compile(r"Test run started\.")
 # lab 3 v46: Swift Testing prints "◇ Test name() started." for each test (hosted runs too); a started test with no result line
 # is open. Activity = any XCTest case/suite line or Swift Testing test line (the hang stop's clock).
-ST_TEST_START = re.compile(r"^\S* ?Test (?!case passing )(\S.*?\)) started\.$", re.M)
-ACTIVITY = re.compile(r"^(?:Test Case '|Test Suite '|\S* ?Test \S.*?\) (?:started\.|passed|failed|skipped|recorded an issue))", re.M)
+ST_TEST_START = re.compile(r"^\S* ?Test (?!case passing )" + ST_NAME + r" started\.$", re.M)
+ACTIVITY = re.compile(r"^(?:Test Case '|Test Suite '|\S* ?Test (?:\S.*?\)|\"[^\"\n]*\") (?:started\.|passed|failed|skipped|recorded an issue|with \d+ test cases?))", re.M)
+
+
+SUITE_START = re.compile(r"^Test Suite '([^']+)' started at", re.M)
+SUITE_END = re.compile(r"^Test Suite '([^']+)' (?:passed|failed) at", re.M)
+
+
+def open_class(txt):
+    """lab 3 v58 (L3-0320): the test class whose suite started last and never ended, when no test case started in it after
+    that: the process died in the class's setUp/tearDown (outside a test case), so a relaunch that skips only started tests
+    would die there again. None when the last open suite is the bundle's or a run's ("All tests", "*.xctest")."""
+    starts = [(m.start(), m.group(1)) for m in SUITE_START.finditer(txt)]
+    ended = {m.group(1) for m in SUITE_END.finditer(txt)}
+    for pos, name in reversed(starts):
+        if name in ended:
+            continue
+        if name in ('All tests', 'Selected tests') or name.endswith('.xctest'):
+            return None
+        after = txt[pos:]
+        cases = [c for c, m, r, _ in CASE.findall(after) if r == 'started']
+        if not cases or all(c.rsplit('.', 1)[-1] != name.rsplit('.', 1)[-1] for c in cases):
+            return name
+        return None
+    return None
 
 
 def st_open(txt):
@@ -253,8 +279,12 @@ def watch(app_run, alive, bound, test_hang=150, stall=240, log=None):
         if kids and int(kids[-1]) != child:
             child, gone = int(kids[-1]), None
             child_start = _proc_start(child)
-        if child_start is not None:
-            if _proc_start(child) != child_start:
+            # lab 3 v58 (L3-0320): a test process already gone when first seen (it died within the first poll: a class
+            # setUp abort 1 s after launch) was never watched, so the iteration waited for the session bound (MEASURED: 570 s)
+            if child_start is None:
+                gone = time.time()
+        if child is not None and (child_start is not None or gone is not None):
+            if child_start is None or _proc_start(child) != child_start:
                 gone = gone or time.time()
                 if time.time() - gone >= 3:
                     if log: log('test process %d exited before its suite ended' % child)

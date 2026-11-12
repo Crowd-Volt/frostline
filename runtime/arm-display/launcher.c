@@ -309,9 +309,17 @@ static long daemon_spawn(int idx) {
       /* lab 2 C96 (W4-16): the hosted tree channel (text_input.m, per pid) in every view-service job */
       const char *vtree=!strncmp(tag,"vs_",3)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_TREE"):NULL;
       if(vtree && strcmp(vtree,"/bin/FrostlineHostedTree.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
-      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree){ char ins[1024]; const char *parts[9]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree};
+      /* lab 2 C105: launchd's UserName. A job listed in LINUX_DISPLAY_JOB_USERS=<tag>=<uid>,... (run.py: plist UserName other
+       * than root) sees that uid/gid from getuid/geteuid/getgid/getegid (FrostlineJobIdentity.dylib, FROSTLINE_JOB_UID). */
+      const char *jid=NULL; { const char *ju=denv_get(&e,"LINUX_DISPLAY_JOB_USERS"); size_t tl=strlen(tag); char uidv[16]={0};
+        for(const char *q=ju;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q); const char *eq=memchr(q,'=',n);
+          if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(uidv)){ memcpy(uidv,eq+1,n-tl-1); uidv[n-tl-1]=0; }
+          q=qe?qe+1:NULL; }
+        if(uidv[0]){ jid=denv_get(&e,"LINUX_DISPLAY_DAEMON_IDENTITY");
+          if(!jid||strcmp(jid,"/bin/FrostlineJobIdentity.dylib")||denv_set(&e,"FROSTLINE_JOB_UID",uidv)){pthread_mutex_unlock(&daemon_env_lock);return -15;} } }
+      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid){ char ins[1024]; const char *parts[10]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<9;k++){ if(!parts[k])continue;
+        for(int k=0;k<10;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){pthread_mutex_unlock(&daemon_env_lock);return -15;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }

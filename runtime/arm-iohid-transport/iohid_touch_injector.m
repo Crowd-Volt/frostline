@@ -162,6 +162,59 @@ static void display_to_scene(double *x, double *y) {
     }
 }
 
+/* lab 2 C107: the window server's hit-test security analysis on every touch path, as backboardd attaches it
+ * (BKSHIDEventDigitizerPathAttributes.securityAnalysis, built from CA's kCAWindowServerHitTestSecurityAnalysis* result). iOS 26's
+ * UIKit (feature UIKit/suppress_inauthentic_touches) gives a touch in a view service that requires authentic touches
+ * (+[_UISTouchAuthenticationVerifier shouldAuthenticateServiceBundleId:]: the document picker,
+ * com.apple.DocumentManagerUICore.Service) a _UISTouchAuthenticationRecord; with no analysis it fails the verifier (opacity
+ * 0) and _AddTouchToEventAndDetermineIfNeedsCancel cancels the touch before -sendEvent: (MEASURED lab 2 t49: record
+ * "securityAnalysis: <nil>" -> shouldAllowEvents 0, touch Began -> Cancelled in the same event, no tab ever switched; only
+ * views that accept inauthentic touches, such as _UIButtonBarButton, worked). The touched content is what our hit test
+ * found on top (cv_gca_hit_test), so the analysis says what the window server would: opaque, not occluded, no insecure
+ * filter, identity transform. FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 (LINUX_DISPLAY_TOUCH_SECURITY_ANALYSIS=0) = none, as before. */
+struct cv_transform3d { double m[16]; };
+static id cv_touch_security_analysis(void) {
+    static id analysis; static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const char *off = getenv("LINUX_DISPLAY_TOUCH_SECURITY_ANALYSIS");
+        if (off && !strcmp(off, "0")) return;
+        Class cls = NSClassFromString(@"BKSWindowServerHitTestSecurityAnalysis");
+        Class mutableCls = NSClassFromString(@"BKSMutableWindowServerHitTestSecurityAnalysis");
+        if (!cls || !mutableCls || !signature(cls, @selector(build:), "@24@0:8@?16", YES) ||
+            !signature(mutableCls, sel_registerName("setCumulativeOpacity:"), "v20@0:8f16", NO) ||
+            !signature(mutableCls, sel_registerName("setOcclusionPercentage:"), "v20@0:8f16", NO) ||
+            !signature(mutableCls, sel_registerName("setOcclusionType:"), "v24@0:8q16", NO) ||
+            !signature(mutableCls, sel_registerName("setOcclusionMask:"), "v20@0:8I16", NO) ||
+            !signature(mutableCls, sel_registerName("setHasInsecureFilter:"), "v20@0:8B16", NO) ||
+            !signature(mutableCls, sel_registerName("setParentsHaveInsecureLayerProperties:"), "v20@0:8B16", NO) ||
+            !signature(mutableCls, sel_registerName("setCumulativeLayerTransform:"), "v144@0:8{CATransform3D=dddddddddddddddd}16", NO)) {
+            fprintf(stderr, "frostline-touch-security-analysis unavailable\n");
+            return;
+        }
+        @try {
+            analysis = ((id (*)(id, SEL, void (^)(id)))objc_msgSend)((id)cls, @selector(build:), ^(id m) {
+                struct cv_transform3d identity = {{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+                ((void (*)(id, SEL, float))objc_msgSend)(m, sel_registerName("setCumulativeOpacity:"), 1.0f);
+                ((void (*)(id, SEL, float))objc_msgSend)(m, sel_registerName("setOcclusionPercentage:"), 0.0f);
+                ((void (*)(id, SEL, long long))objc_msgSend)(m, sel_registerName("setOcclusionType:"), 0);
+                ((void (*)(id, SEL, unsigned))objc_msgSend)(m, sel_registerName("setOcclusionMask:"), 0);
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(m, sel_registerName("setHasInsecureFilter:"), NO);
+                ((void (*)(id, SEL, BOOL))objc_msgSend)(m, sel_registerName("setParentsHaveInsecureLayerProperties:"), NO);
+                ((void (*)(id, SEL, struct cv_transform3d))objc_msgSend)(m, sel_registerName("setCumulativeLayerTransform:"), identity);
+            });
+        } @catch (NSException *exception) {
+            analysis = nil;
+        }
+        fprintf(stderr, "frostline-touch-security-analysis %s\n", analysis ? "attached" : "build-failed");
+    });
+    return analysis;
+}
+static void cv_path_set_security_analysis(id path) {
+    id analysis = cv_touch_security_analysis();
+    if (analysis && [path respondsToSelector:sel_registerName("setSecurityAnalysis:")])
+        ((void (*)(id, SEL, id))objc_msgSend)(path, sel_registerName("setSecurityAnalysis:"), analysis);
+}
+
 static id attributes(uint32_t context, double x, double y, double initial_seconds, char *stage, size_t capacity) {
     Class attrsClass = NSClassFromString(@"BKSHIDEventDigitizerAttributes");
     Class pathClass = NSClassFromString(@"BKSHIDEventDigitizerPathAttributes");
@@ -186,12 +239,18 @@ static id attributes(uint32_t context, double x, double y, double initial_second
         [attrs setSource:0];
         [attrs setDisplay:display];
         [attrs setOptions:0];
-        [path setPathIndex:0];
-        [path setTouchIdentifier:1];
+        /* lab 2 C107: UIKit (__UITouchSetBasicTouchPropertiesFromEvent) takes the path whose pathIndex equals the finger
+         * child's digitizer index (make_touch: 2), and from it the touch identifier, authentication message and security
+         * analysis; with 0 no path matched (MEASURED t49: the analysis never reached the touch). make_multitouch already
+         * matches (2 + slot). FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 keeps 0/1 as before. */
+        BOOL matched = cv_touch_security_analysis() != nil;
+        [path setPathIndex:matched ? 2 : 0];
+        [path setTouchIdentifier:matched ? 2 : 1];
         [path setUserIdentifier:1];
         [path setLocus:0];
         [path setHitTestLocation:CGPointMake(x, y)];
         [path setPreciseLocation:CGPointMake(x, y)];
+        cv_path_set_security_analysis(path);   /* lab 2 C107 */
         [attrs setPathAttributes:@[path]];
         [attrs setInitialTouchTimestamp:initial_seconds];
         [attrs setTouchStreamIdentifier:1];
@@ -287,6 +346,7 @@ static CVTouchEventRef make_multitouch(uint32_t context, const struct cv_finger 
             [path setLocus:0];
             [path setHitTestLocation:CGPointMake(fingers[i].x, fingers[i].y)];
             [path setPreciseLocation:CGPointMake(fingers[i].x, fingers[i].y)];
+            cv_path_set_security_analysis(path);   /* lab 2 C107 */
             [paths addObject:path];
         }
     }

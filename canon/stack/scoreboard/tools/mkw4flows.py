@@ -291,7 +291,7 @@ F['streamyfin'] = {
     {'alive': True}]}}
 # lab 4 L4-0145: these flows were redrafted step by step from the apps' upstream tests and source (evidence in each step's note);
 # their JSON files are now the source of truth and are not rewritten from the drafts above unless --all is given
-REDRAFTED = {'voyager', 'lichess', 'mattermost', 'streamyfin', 'organicmaps'}
+REDRAFTED = {'voyager', 'lichess', 'mattermost', 'streamyfin', 'organicmaps', 'enteauth'}   # L4-0151: enteauth = lab 3 v56's walk + return-and-scroll
 for name, f in F.items():
     if name in REDRAFTED and '--all' not in sys.argv:
         continue

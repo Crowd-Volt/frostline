@@ -22,6 +22,7 @@ Output: JSON when your stdout is not a terminal or with --json, else plain lines
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -240,6 +241,32 @@ def others_can_read(path):
         return False
 
 
+def others_can_read_tree(path, limit=200000):
+    """lab 3 v58 (L3-0321): others_can_read for PATH and everything below it (a test products folder with one 0600 file inside,
+    e.g. a Core Data store, was handed over unstaged and the service user's copy failed: MEASURED by the build stream, Simplenote)"""
+    if not others_can_read(path):
+        return False
+    p = Path(path).resolve()
+    if not p.is_dir():
+        return True
+    n = 0
+    for r, ds, fs in os.walk(p):
+        for x in ds + fs:
+            q = os.path.join(r, x)
+            n += 1
+            if n > limit:
+                return False   # too large to check: stage it
+            try:
+                st = os.lstat(q)
+            except OSError:
+                return False
+            if os.path.islink(q):
+                continue
+            if not st.st_mode & 0o004 or (os.path.isdir(q) and not st.st_mode & 0o001):
+                return False
+    return True
+
+
 def caller_can_see(path):
     """lab 3 v51: whether PATH exists for you. os.path.exists() reports a path you may not read as missing, so it was handed
     to the service user, which failed on it (rc 1, "PermissionError", MEASURED on a real install). A permission error is
@@ -342,7 +369,7 @@ def staged_paths(raw, json_out, interactive):
                   ((cmd == 'test') or (cmd == 'up' and tok.endswith('.app'))) and caller_can_see(tok)):
                 target_done = True
                 src = Path(tok).expanduser().resolve()
-                if others_can_read(src):
+                if (others_can_read_tree(src) if cmd == 'test' else others_can_read(src)):
                     out.append(tok)
                 else:
                     # a test target is read with what sits next to it (the .xctestrun and its products): stage the folder
@@ -350,6 +377,8 @@ def staged_paths(raw, json_out, interactive):
                     staged, d = stage_copy(base)
                     stages.append(d)
                     out.append(str(staged if base == src else staged / src.name))
+                    if cmd == 'test':   # lab 3 v58: the products keep their original path inside the device (identity map)
+                        out += ['--path-alias', '%s=%s' % (base, staged)]
                     changed = True
             else:
                 out.append(tok)
@@ -437,6 +466,21 @@ def main():
     json_out = H.wants_json(flags['json'])
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
+    if argv and argv[0] == 'flow' and '-h' not in argv and '--help' not in argv:
+        # lab 4 L4-0151: a scoreboard flow (.json) runs as you: its fixtures (local servers) and the runner are yours, its
+        # files are read with your permissions, and each step is one `frostline ...` call handed over like any other
+        dev = None
+        if '--device' in argv[:-1]:
+            i = argv.index('--device')
+            dev = argv[i + 1]
+            argv = argv[:i] + argv[i + 2:]
+        sb = H.scoreboard_flow(argv, os.environ.get('FROSTLINE_CLI') or shutil.which('frostline') or BIN, dev)
+        if sb and sb.get('error'):
+            print(json.dumps({'ok': False, 'cmd': 'flow', 'error': sb['error'], 'message': sb['message']})) if json_out else \
+                sys.stderr.write('x %s\n' % sb['message'])
+            sys.exit(12)
+        if sb:
+            os.execv(sb['argv'][0], sb['argv'])
     if argv and argv[0] == 'exec':   # lab 3 v50: staged for the service user, outputs back as the caller's files
         sys.exit(exec_staged(passthrough, json_out, interactive))
     if argv and argv[0] in ('up', 'relaunch', 'test'):

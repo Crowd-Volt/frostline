@@ -78,13 +78,32 @@
     "type": "lab@example.com"
    },
    {
-    "tap_label": "Enter account details",
-    "wait": 5,
-    "note": "tap the header to dismiss the keyboard, which covers Save; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
+    "key": "return",
+    "note": "L4-0151: return ends the Account field and closes the keyboard, which covers Save (not in the tree while it is up). The build stream's hand walk did this in both builds (apps/linux-built/enteauth/BUILD.md, 11-11), as any walker must"
    },
    {
-    "wait": 8,
-    "note": "a Save tap during the keyboard-hide animation is lost; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
+    "tap_label": "Enter account details",
+    "wait": 3,
+    "optional": true,
+    "note": "the header: dismisses the keyboard if return left it up (lab 3 v56's step)"
+   },
+   {
+    "wait": 2,
+    "note": "the keyboard-hide animation (a tap during it is lost, lab 3 v56)"
+   },
+   {
+    "swipe": [
+     200,
+     500,
+     200,
+     150,
+     300
+    ],
+    "note": "L4-0151: scroll the form up so Save is on the screen (the build stream's walk: frostline swipe 200 500 200 150)"
+   },
+   {
+    "wait": 3,
+    "note": "the scroll settles"
    },
    {
     "tap_any": [

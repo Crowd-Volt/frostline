@@ -65,6 +65,7 @@ static int pid_owner_match(long pid,long owner) {
  * process (the owner of a reserved name) is answered; any other sender keeps the 124 below. */
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <signal.h>   /* lab 2 C105: kill(pid,0) liveness of per-pid service owners */
 static struct { char name[129]; int fd; } launchd_sockets[16];
 static int launchd_sockets_n;
 static int launchd_socket_path(const char *name,char *out,size_t n) {
@@ -94,6 +95,49 @@ static int launchd_socket_fd(const char *name,int *err) {
  launchd_sockets[launchd_sockets_n++].fd=fd;
  fprintf(stderr,"linux-display launchd-socket-created name=%s path=%s fd=%d\n",name,a.sun_path,fd);
  return fd;
+}
+
+/* lab 2 C105: launchd per-pid Mach services (bootstrap_check_in2 / bootstrap_look_up2 with a target pid). AXRuntime registers
+ * each process's accessibility server under com.apple.iphone.axserver in its own per-pid namespace
+ * (_AXUIElementRegisterServerWithRunLoopInternal -> _AXUIElementCreateMachPort: check-in, else register), and its clients find a
+ * process's server with a lookup of that name plus the target pid (testmanagerd: "AX Lookup problem ... PID:<pid>"). Names in
+ * LINUX_DISPLAY_PERPID_SERVICES (comma list; run.py sets com.apple.iphone.axserver for UI test runs) are kept per sender pid:
+ * a check-in of such a name gets a fresh receive right (the sender's own), a lookup with targetpid P gets P's send right, and
+ * a lookup of P with none answers 124 (BOOTSTRAP_UNKNOWN_SERVICE to the caller), as launchd. A pid that checks in
+ * com.apple.iphone.axserver is appended to LINUX_DISPLAY_AX_APPS (the system-wide AX server's application list).
+ * FROSTLINE_PERPID_SERVICES=0 (run.py) = off. */
+static struct { char name[96]; long pid; mach_port_t send; } perpid_services[128];
+static int perpid_services_n;
+static int perpid_service_declared(const char *name) {
+ const char *list=getenv("LINUX_DISPLAY_PERPID_SERVICES"); size_t nl=strlen(name);
+ for(const char *q=list;q&&*q;){ const char *e=strchr(q,','); size_t n=e?(size_t)(e-q):strlen(q);
+   if(n==nl&&!strncmp(q,name,nl))return 1; q=e?e+1:NULL; }
+ return 0;
+}
+static mach_port_t perpid_service_find(const char *name,long pid) {
+ for(int i=perpid_services_n-1;i>=0;i--)if(perpid_services[i].pid==pid&&!strcmp(perpid_services[i].name,name))return perpid_services[i].send;
+ return MACH_PORT_NULL;
+}
+/* returns the new receive right (the caller moves it in the reply), or MACH_PORT_NULL */
+static mach_port_t perpid_service_checkin(const char *name,long pid) {
+ if(strlen(name)>=sizeof(perpid_services[0].name))return MACH_PORT_NULL;
+ mach_port_t port=MACH_PORT_NULL;
+ if(mach_port_allocate(mach_task_self(),MACH_PORT_RIGHT_RECEIVE,&port))return MACH_PORT_NULL;
+ if(mach_port_insert_right(mach_task_self(),port,port,MACH_MSG_TYPE_MAKE_SEND)){ mach_port_mod_refs(mach_task_self(),port,MACH_PORT_RIGHT_RECEIVE,-1); return MACH_PORT_NULL; }
+ int slot=-1;
+ for(int i=0;i<perpid_services_n;i++)if(perpid_services[i].pid==pid&&!strcmp(perpid_services[i].name,name))slot=i;
+ if(slot<0){
+  if(perpid_services_n>=(int)(sizeof(perpid_services)/sizeof(perpid_services[0]))){   /* bound: reuse the oldest dead pid's slot */
+   for(int i=0;i<perpid_services_n&&slot<0;i++)if(kill((pid_t)perpid_services[i].pid,0)&&errno==ESRCH)slot=i;
+   if(slot<0){ mach_port_mod_refs(mach_task_self(),port,MACH_PORT_RIGHT_RECEIVE,-1); mach_port_deallocate(mach_task_self(),port); return MACH_PORT_NULL; }
+  } else slot=perpid_services_n++;
+ }
+ if(perpid_services[slot].send)mach_port_deallocate(mach_task_self(),perpid_services[slot].send);
+ snprintf(perpid_services[slot].name,sizeof(perpid_services[0].name),"%s",name);
+ perpid_services[slot].pid=pid; perpid_services[slot].send=port;
+ if(!strcmp(name,"com.apple.iphone.axserver")){ const char *f=getenv("LINUX_DISPLAY_AX_APPS");
+  FILE *af=f&&*f?fopen(f,"a"):NULL; if(af){ fprintf(af,"%ld\n",pid); fclose(af); } }
+ return port;
 }
 
 /* lab 2 C55: device host state (see linux_display_start_registry_only). A device generation keeps a send right to the device
@@ -148,6 +192,7 @@ static struct cv_iohid_transport *iohid_transport;
 static int iohid_transport_enabled;
 static mach_port_t vs_hid_port_for(const audit_token_t *audit);   /* lab 2 C69 */
 static _Atomic unsigned iohid_record_count;
+static mach_port_t iohid_injector_port;   /* lab 2 C106: event-injector clients (testmanagerd), LINUX_DISPLAY_IOHID_INJECTOR=1 */
 #endif
 /* The IOHID commit holds this owner gate after private serialization.
  * Owner state stores/admission withdrawal use the same gate. Lock order is
@@ -1595,6 +1640,28 @@ static void *registry_main(void *unused) {
    if(xo>0&&!bootstrap_reserve_name(request.name)){ struct bootstrap_reserved_entry *xe=bootstrap_reserved_find(request.name); if(xe)xe->owner=xo;
     fprintf(stderr,"linux-display extension-lookup-reserve name=%s owner=%ld sender=%u\n",request.name,xo,sender.val[5]); }
   }
+  /* lab 2 C105: per-pid services (see perpid_service_checkin) */
+  if(decoded&&(routine==805||routine==206||routine==207||routine==804)&&strstr(request.name,"axserver")) {
+   static unsigned axlog; if(axlog++<64)fprintf(stderr,"linux-display axserver-request routine=%llu name=%s flags=%#llx targetpid=%lld sender=%u declared=%d\n",
+    (unsigned long long)routine,request.name,(unsigned long long)request.flags,(long long)request.targetpid,sender.val[5],perpid_service_declared(request.name));
+  }
+  if(decoded&&perpid_service_declared(request.name)&&!bootstrap_reserved_find(request.name)&&
+     ((routine==805||routine==206)||((routine==207||routine==804)&&request.targetpid>0))) {
+   extern void xpc_dictionary_set_mach_recv(xpc_object_t, const char *, mach_port_t);
+   int pin=routine==805||routine==206; mach_port_t pport=pin?perpid_service_checkin(request.name,(long)sender.val[5]):perpid_service_find(request.name,(long)request.targetpid);
+   xpc_object_t preply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
+   if(!preply)die("bootstrap-reply-context",1);
+   raw.h.msgh_remote_port=MACH_PORT_NULL;
+   xpc_dictionary_set_int64(preply,"error",pport?0:124);
+   if(pport&&pin)xpc_dictionary_set_mach_recv(preply,"port",pport);
+   else if(pport)xpc_dictionary_set_mach_send(preply,"port",pport);
+   int prc=xpc_pipe_routine_reply(preply); xpc_release(preply);
+   { static unsigned pplog; if(pplog++<256)fprintf(stderr,"linux-display perpid-%s name=%s pid=%lld sender=%u port=%u error=%d rc=%d\n",pin?"checkin":"lookup",
+      request.name,pin?(long long)sender.val[5]:(long long)request.targetpid,sender.val[5],pport,pport?0:124,prc); }
+   mach_msg_destroy(&raw.h);
+   if(prc)die("bootstrap-reply",prc);
+   continue;
+  }
   mach_port_t service=decoded?(mach_port_t)bootstrap_lookup_port(&request):MACH_PORT_NULL;
   extern void xpc_dictionary_set_mach_recv(xpc_object_t, const char *, mach_port_t);
   int checkin=0, error;
@@ -1659,7 +1726,9 @@ static void *registry_main(void *unused) {
      * endpoint (com.apple.frontboard.open only); the app's own endpoint and audit are untouched. Any other foreign peer: 124. */
     long fsender=uis_bootstrap_sender_pid(raw.bytes,length); int hosted=0;
     mach_port_t open_port=uis_listener_owner?arm_uis_listener_open_port(uis_listener_owner):MACH_PORT_NULL;
-    if(open_port)hosted=uis_sender_is_hosted_job(fsender)&&!uis_process_maps_uikit(fsender);
+    /* lab 2 C106: in UI test runs (LINUX_DISPLAY_OPEN_FOR_UIKIT_JOBS=1) a UIKit-mapping hosted job (testmanagerd: it maps
+     * UIKit but runs no UIApplication) also gets the open-application endpoint, so XCUIApplication's launch reaches the host */
+    if(open_port)hosted=uis_sender_is_hosted_job(fsender)&&(!uis_process_maps_uikit(fsender)||getenv("LINUX_DISPLAY_OPEN_FOR_UIKIT_JOBS"));
     /* lab 2 C64 (viewsvc): a running view-service job (a UIKit app) gets the view-service UIS endpoint */
     mach_port_t vs_port=uis_listener_owner?arm_uis_listener_view_service_port(uis_listener_owner):MACH_PORT_NULL;
     int vsjob=vs_port&&linux_display_job_is_view_service&&linux_display_job_is_view_service(fsender);
@@ -1689,6 +1758,12 @@ static void *registry_main(void *unused) {
      vs_hid_port_for(&trailer.msgh_audit):MACH_PORT_NULL;
     if(vsp){ service=vsp;
      fprintf(stderr,"linux-display iohid-lookup-view-service audit-pid=%u\n",trailer.msgh_audit.val[5]);
+    } else if(iohid_injector_port&&trailer.msgh_trailer_type==MACH_MSG_TRAILER_FORMAT_0&&
+              uis_sender_is_hosted_job((long)trailer.msgh_audit.val[5])) {
+     /* lab 2 C106: a hosted job (testmanagerd) gets the event-injector role: its synthesized events (Home, touches, keys)
+      * reach the host's actions through it, as a device's go to backboardd's event system */
+     service=iohid_injector_port;
+     fprintf(stderr,"linux-display iohid-lookup-injector audit-pid=%u\n",trailer.msgh_audit.val[5]);
     } else {
     error=45;
     fprintf(stderr,"linux-display iohid-lookup-audit-refused audit-pid=%u\n",trailer.msgh_audit.val[5]);
@@ -2339,6 +2414,54 @@ static int hid_read_live_lease(void *unused,const audit_token_t *child,uint64_t 
 #ifdef ARM_IOHID_TRANSPORT
 /* The same independent authorities as hid_read_live_lease: frozen full child
  * audit read twice around the live genuine-CA resource generation. Lock-free. */
+/* lab 2 C106: the host's Home / go-to-background action (and its return): the app scene's settings to foreground NO, and
+ * RunningBoard's state of the app without the visibility endowment, pushed to its observers, as SpringBoard + runningboardd
+ * do on a device. */
+/* canon4.28: looked up at run time, not a weak reference: ld64 still needs a weak symbol's definition at static link, so the
+ * norbstub variant (no runningboard_stub.m) failed to link DisplayHost ("_cv_runningboard_set_foreground" undefined; MEASURED
+ * pr-gate #217). Same behaviour when the stub is linked (it exports the symbol). */
+typedef int (*cv_rb_set_foreground_fn)(long,int);
+__attribute__((visibility("default"))) int linux_display_host_home(int foreground,const char *why) {
+ long child=atomic_load_explicit(&uis_actual_child,memory_order_acquire);
+ int se=ENOSYS,re=ENOSYS;
+ cv_rb_set_foreground_fn cv_runningboard_set_foreground=(cv_rb_set_foreground_fn)dlsym(RTLD_DEFAULT,"cv_runningboard_set_foreground");
+#ifdef ARM_FRONTBOARD_PROVIDER
+ se=frontboard_provider_owner?cv_provider_bridge_set_foreground(frontboard_provider_owner,foreground,why):EAGAIN;
+#endif
+ if(cv_runningboard_set_foreground&&child>0)re=cv_runningboard_set_foreground(child,foreground);
+ fprintf(stderr,"linux-display host-home foreground=%d why=%s child=%ld scene=%d runningboard=%d\n",foreground,why?why:"",child,se,re);
+ return se;
+}
+typedef struct __IOHIDEvent *CVHostEventRef;
+extern uint32_t IOHIDEventGetType(CVHostEventRef);
+extern long IOHIDEventGetIntegerValue(CVHostEventRef,uint32_t);
+extern double IOHIDEventGetFloatValue(CVHostEventRef,uint32_t);
+extern CFArrayRef IOHIDEventGetChildren(CVHostEventRef);
+enum { HID_EV_KEYBOARD=3, HID_EV_DIGITIZER=11 };
+/* lab 2 C106: one event an injector client (testmanagerd) dispatched. Consumer-page Menu (0x0C/0x40, XCUIDeviceButtonHome)
+ * or AC Home (0x0C/0x223): Home on release. Digitizer and other key events are recorded (routing them is the next piece). */
+static void iohid_injector_sink(void *unused,const void *event,uint64_t service,int pid) {
+ (void)unused;CVHostEventRef e=(CVHostEventRef)(uintptr_t)event;uint32_t type=IOHIDEventGetType(e);
+ static _Atomic unsigned rows;unsigned n=atomic_fetch_add(&rows,1)+1;
+ if(type==HID_EV_KEYBOARD){
+  long page=IOHIDEventGetIntegerValue(e,(HID_EV_KEYBOARD<<16)|0),usage=IOHIDEventGetIntegerValue(e,(HID_EV_KEYBOARD<<16)|1),
+       down=IOHIDEventGetIntegerValue(e,(HID_EV_KEYBOARD<<16)|2);
+  if(n<=256)fprintf(stderr,"linux-display iohid-injector-event n=%u pid=%d service=%llu type=keyboard page=0x%lx usage=0x%lx down=%ld\n",
+   n,pid,(unsigned long long)service,page,usage,down);
+  const char *off=getenv("FROSTLINE_HOST_HOME");
+  if(page==0x0c&&(usage==0x40||usage==0x223)&&!down&&!(off&&!strcmp(off,"0")))linux_display_host_home(0,"iohid-home");
+  return;
+ }
+ if(type==HID_EV_DIGITIZER){
+  CFArrayRef kids=IOHIDEventGetChildren(e);
+  if(n<=256)fprintf(stderr,"linux-display iohid-injector-event n=%u pid=%d service=%llu type=digitizer x=%.4f y=%.4f range=%ld touch=%ld mask=0x%lx children=%ld\n",
+   n,pid,(unsigned long long)service,IOHIDEventGetFloatValue(e,(HID_EV_DIGITIZER<<16)|0),IOHIDEventGetFloatValue(e,(HID_EV_DIGITIZER<<16)|1),
+   IOHIDEventGetIntegerValue(e,(HID_EV_DIGITIZER<<16)|8),IOHIDEventGetIntegerValue(e,(HID_EV_DIGITIZER<<16)|9),
+   IOHIDEventGetIntegerValue(e,(HID_EV_DIGITIZER<<16)|7),kids?(long)CFArrayGetCount(kids):0L);
+  return;
+ }
+ if(n<=256)fprintf(stderr,"linux-display iohid-injector-event n=%u pid=%d service=%llu type=%u\n",n,pid,(unsigned long long)service,type);
+}
 static int iohid_read_live_lease(void *unused,audit_token_t *audit,uint64_t *generation) {
  (void)unused;if(!audit||!generation)return EINVAL;
  audit_token_t again;struct cv_provider_resource resource;
@@ -2739,6 +2862,9 @@ int linux_display_start(const char *path) {
 #endif
     if(rc){linux_display_finish();return rc;}
     bootstrap_admit_iohid_event_system(cv_iohid_transport_service_port(iohid_transport));
+    { const char *inj=getenv("LINUX_DISPLAY_IOHID_INJECTOR");   /* lab 2 C106: UI test runs */
+      if(inj&&!strcmp(inj,"1")){ int ie=cv_iohid_injector_start(iohid_injector_sink,NULL,NULL,NULL,&iohid_injector_port);
+        fprintf(stderr,"linux-display iohid-injector start rc=%d port=%u\n",ie,iohid_injector_port); } }
    }
 #endif
 #ifdef ARM_KEYBOARD_ARBITER

@@ -875,3 +875,142 @@ int cv_iohid_transport_publish(struct cv_iohid_transport *t, const void *event, 
  return e ? e : out->ring_result ? EAGAIN : 0;
 #endif
 }
+
+/* ---- lab 2 C106: event-injector clients (see iohid_transport.h) ---- */
+typedef struct __IOHIDEvent *CVInjectorEventRef;
+extern CVInjectorEventRef IOHIDEventCreateWithData(CFAllocatorRef, CFDataRef);
+enum { INJ_DISPATCH_EVENT = 70005, INJ_CREATE_VS = 70026, INJ_REMOVE_VS = 70027, INJ_DISPATCH_VS = 70028,
+       INJ_MAX_CONNECTIONS = 16 };
+struct cv_iohid_injector {
+ cv_iohid_injector_sink sink; void *sink_context;
+ void (*record_json)(void *, const char *, size_t); void *record_context;
+ mach_port_t service, set;
+ mach_port_t connections[INJ_MAX_CONNECTIONS]; int pids[INJ_MAX_CONNECTIONS];
+ uint64_t next_service;
+ unsigned opens, creates, dispatched, decoded, unsupported;
+};
+static void inj_record(struct cv_iohid_injector *j, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+static void inj_record(struct cv_iohid_injector *j, const char *fmt, ...) {
+ char row[512];va_list ap;va_start(ap, fmt);int n = vsnprintf(row, sizeof(row), fmt, ap);va_end(ap);
+ if(n <= 0 || (size_t)n >= sizeof(row))return;
+ if(j->record_json)j->record_json(j->record_context, row, (size_t)n);
+ fprintf(stderr, "linux-display iohid-injector %s\n", row);
+}
+static int inj_has_reply(mach_msg_header_t *h) {
+ return MACH_MSGH_BITS_REMOTE(h->msgh_bits) == MACH_MSG_TYPE_MOVE_SEND_ONCE && MACH_PORT_VALID(h->msgh_remote_port);
+}
+static void inj_reply_code(mach_msg_header_t *h, kern_return_t code) {
+ if(!inj_has_reply(h))return;
+ error_reply(h->msgh_remote_port, (uint32_t)h->msgh_id, code);h->msgh_remote_port = MACH_PORT_NULL;
+}
+static void inj_dispatch(struct cv_iohid_injector *j, mach_msg_header_t *h, int pid, uint32_t data_at, uint32_t length_at,
+                         uint32_t want_size, int has_service) {
+ unsigned char *b = (unsigned char *)h;kern_return_t code = KERN_SUCCESS;
+ if(!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || rd32(b, 0x18) != 1 || h->msgh_size != want_size ||
+    b[0x27] != MACH_MSG_OOL_DESCRIPTOR || rd32(b, 0x28) != rd32(b, length_at)) {
+  inj_record(j, "{\"event\":\"iohid-injector-dispatch-shape\",\"id\":%d,\"size\":%u}", h->msgh_id, h->msgh_size);
+  inj_reply_code(h, MIG_BAD_ARGUMENTS);mach_msg_destroy(h);return;
+ }
+ uint64_t service = has_service ? rd64(b, 0x34) : 0;
+ const void *bytes = (const void *)(uintptr_t)rd64(b, data_at);uint32_t length = rd32(b, 0x28);
+ j->dispatched++;
+ CFPropertyListRef plist = parse_plist(bytes, length);
+ CVInjectorEventRef event = (plist && CFGetTypeID(plist) == CFDataGetTypeID()) ?
+   IOHIDEventCreateWithData(kCFAllocatorDefault, (CFDataRef)plist) : NULL;
+ if(event){j->decoded++;if(j->sink)j->sink(j->sink_context, event, service, pid);CFRelease(event);}
+ else {code = IO_RETURN_BAD_ARGUMENT;
+  inj_record(j, "{\"event\":\"iohid-injector-undecoded\",\"id\":%d,\"length\":%u,\"plist\":%d}", h->msgh_id, length, plist != NULL);}
+ if(plist)CFRelease(plist);
+ inj_reply_code(h, code);mach_msg_destroy(h);
+}
+static void inj_handle(struct cv_iohid_injector *j, mach_msg_header_t *h, size_t capacity) {
+ size_t offset = ((size_t)h->msgh_size + 3) & ~(size_t)3;mach_msg_audit_trailer_t trailer;
+ int pid = 0;
+ if(offset + sizeof(trailer) <= capacity){memcpy(&trailer, (const unsigned char *)h + offset, sizeof(trailer));
+  if(trailer.msgh_trailer_type == MACH_MSG_TRAILER_FORMAT_0 && trailer.msgh_trailer_size >= AUDIT_TRAILER_SIZE)pid = (int)trailer.msgh_audit.val[5];}
+ task_t self = mach_task_self();unsigned char *b = (unsigned char *)h;
+ if(h->msgh_local_port == j->service) {
+  if(h->msgh_id != ID_OPEN || !(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || h->msgh_size != OPEN_SIZE || !inj_has_reply(h)) {
+   inj_record(j, "{\"event\":\"iohid-injector-service-refused\",\"id\":%d,\"size\":%u,\"pid\":%d}", h->msgh_id, h->msgh_size, pid);
+   inj_reply_code(h, MIG_BAD_ID);mach_msg_destroy(h);return;
+  }
+  int slot = -1;for(int i = 0; i < INJ_MAX_CONNECTIONS; i++)if(!j->connections[i]){slot = i;break;}
+  mach_port_t connection = MACH_PORT_NULL, previous = MACH_PORT_NULL;
+  kern_return_t kr = slot < 0 ? KERN_RESOURCE_SHORTAGE : mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &connection);
+  if(!kr)kr = mach_port_insert_right(self, connection, connection, MACH_MSG_TYPE_MAKE_SEND);
+  if(!kr)kr = mach_port_move_member(self, connection, j->set);
+  if(kr){if(connection)mach_port_mod_refs(self, connection, MACH_PORT_RIGHT_RECEIVE, -1);
+   inj_reply_code(h, IO_RETURN_NO_MEMORY);mach_msg_destroy(h);return;}
+  mach_port_request_notification(self, connection, MACH_NOTIFY_NO_SENDERS, 1, connection, MACH_MSG_TYPE_MAKE_SEND_ONCE, &previous);
+  j->connections[slot] = connection;j->pids[slot] = pid;j->opens++;
+  uint32_t type = rd32(b, 0x5c);mach_port_t reply = h->msgh_remote_port;h->msgh_remote_port = MACH_PORT_NULL;
+  kr = port_reply(reply, ID_OPEN, connection, MACH_MSG_TYPE_MOVE_SEND);
+  inj_record(j, "{\"event\":\"iohid-injector-open\",\"pid\":%d,\"client_type\":%u,\"reply_kr\":%d,\"slot\":%d}", pid, type, kr, slot);
+  mach_msg_destroy(h);return;
+ }
+ int slot = -1;for(int i = 0; i < INJ_MAX_CONNECTIONS; i++)if(j->connections[i] && j->connections[i] == h->msgh_local_port){slot = i;break;}
+ if(slot < 0){inj_reply_code(h, MIG_BAD_ID);mach_msg_destroy(h);return;}
+ if(h->msgh_id == MACH_NOTIFY_NO_SENDERS && !(h->msgh_bits & MACH_MSGH_BITS_COMPLEX)) {
+  mach_msg_destroy(h);mach_port_mod_refs(self, j->connections[slot], MACH_PORT_RIGHT_RECEIVE, -1);
+  inj_record(j, "{\"event\":\"iohid-injector-closed\",\"pid\":%d,\"dispatched\":%u,\"decoded\":%u}", j->pids[slot], j->dispatched, j->decoded);
+  j->connections[slot] = MACH_PORT_NULL;j->pids[slot] = 0;return;
+ }
+ switch(h->msgh_id) {
+ case INJ_CREATE_VS: {
+  if(!(h->msgh_bits & MACH_MSGH_BITS_COMPLEX) || rd32(b, 0x18) != 1 || h->msgh_size != 0x38 || !inj_has_reply(h)) {
+   inj_reply_code(h, MIG_BAD_ARGUMENTS);mach_msg_destroy(h);return;}
+  uint64_t id = ++j->next_service + 0x46000000ull;j->creates++;
+  struct { mach_msg_header_t h; NDR_record_t ndr; kern_return_t ret; uint32_t id_lo, id_hi; } r;
+  memset(&r, 0, sizeof(r));
+  r.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_MOVE_SEND_ONCE, 0);r.h.msgh_size = 44;
+  r.h.msgh_remote_port = h->msgh_remote_port;r.h.msgh_id = INJ_CREATE_VS + REPLY_DELTA;r.ndr = NDR_record;r.ret = 0;
+  r.id_lo = (uint32_t)id;r.id_hi = (uint32_t)(id >> 32);h->msgh_remote_port = MACH_PORT_NULL;
+  kern_return_t kr = mach_msg(&r.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, 44, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
+  if(kr)mach_msg_destroy(&r.h);
+  inj_record(j, "{\"event\":\"iohid-injector-virtual-service\",\"pid\":%d,\"service\":%llu,\"reply_kr\":%d}", pid, (unsigned long long)id, kr);
+  mach_msg_destroy(h);return; }
+ case INJ_REMOVE_VS:
+  inj_record(j, "{\"event\":\"iohid-injector-virtual-service-removed\",\"pid\":%d}", pid);
+  inj_reply_code(h, KERN_SUCCESS);mach_msg_destroy(h);return;
+ case INJ_DISPATCH_VS: inj_dispatch(j, h, pid, 0x1c, 0x3c, 0x40, 1);return;
+ case INJ_DISPATCH_EVENT: inj_dispatch(j, h, pid, 0x1c, 0x34, 0x38, 0);return;
+ default:
+  j->unsupported++;
+  if(j->unsupported <= 64)inj_record(j, "{\"event\":\"iohid-injector-unsupported\",\"id\":%d,\"size\":%u,\"pid\":%d,\"reply\":%d}",
+                                      h->msgh_id, h->msgh_size, pid, inj_has_reply(h));
+  inj_reply_code(h, IO_RETURN_UNSUPPORTED);mach_msg_destroy(h);return;
+ }
+}
+static void *inj_responder(void *argument) {
+ struct cv_iohid_injector *j = argument;
+ for(;;) {
+  union { mach_msg_header_t h; unsigned char bytes[4096]; } m;
+  memset(&m, 0, sizeof(m));
+  kern_return_t kr = mach_msg(&m.h, MACH_RCV_MSG | MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
+                              MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT), 0, sizeof(m), j->set,
+                              MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+  if(kr == MACH_RCV_INTERRUPTED || kr == MACH_RCV_TOO_LARGE)continue;
+  if(kr){inj_record(j, "{\"event\":\"iohid-injector-stopped\",\"kr\":%d}", kr);return NULL;}
+  inj_handle(j, &m.h, sizeof(m));
+ }
+}
+int cv_iohid_injector_start(cv_iohid_injector_sink sink, void *sink_context,
+                            void (*record_json)(void *, const char *, size_t), void *record_context,
+                            mach_port_t *service_send) {
+ if(!service_send)return EINVAL;
+ *service_send = MACH_PORT_NULL;
+ struct cv_iohid_injector *j = calloc(1, sizeof(*j));
+ if(!j)return ENOMEM;
+ j->sink = sink;j->sink_context = sink_context;j->record_json = record_json;j->record_context = record_context;
+ task_t self = mach_task_self();
+ kern_return_t kr = mach_port_allocate(self, MACH_PORT_RIGHT_PORT_SET, &j->set);
+ if(!kr)kr = mach_port_allocate(self, MACH_PORT_RIGHT_RECEIVE, &j->service);
+ if(!kr)kr = mach_port_insert_right(self, j->service, j->service, MACH_MSG_TYPE_MAKE_SEND);
+ if(!kr)kr = mach_port_move_member(self, j->service, j->set);
+ if(kr){free(j);return ENOMEM;}
+ pthread_t thread;
+ if(pthread_create(&thread, NULL, inj_responder, j)){free(j);return EAGAIN;}
+ pthread_detach(thread);
+ *service_send = j->service;
+ return 0;
+}

@@ -26,7 +26,7 @@
   "steps": [
    {
     "tap_any": [
-     "Don\u2019t Allow",
+     "Don’t Allow",
      "Allow"
     ],
     "wait": 15,
@@ -96,7 +96,9 @@
    },
    {
     "tap_label": "Frostline Test Pattern",
-    "contains": true
+    "contains": true,
+    "scroll": true,
+    "note": "L4-0151: scroll it into view first: after Swiftfin played a clip on the shared Jellyfin user the tile was under the fold (y 860 of 874, 'in the ui-tree but not drawn', MEASURED t52-lb, Xcode and Linux builds)"
    },
    {
     "tap_any": [
