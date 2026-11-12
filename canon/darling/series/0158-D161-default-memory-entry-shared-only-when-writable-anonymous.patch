@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline canon <canon@frostline.invalid>
+Date: Thu, 12 Nov 2026 05:48:10 +0000
+Subject: [PATCH] C430: a default memory entry is shared only when it is
+ writable anonymous memory
+
+What: darlingserver _mach_make_memory_entry (D156) shares a default entry (no SHARE/COPY/NAMED_CREATE flag) only when the request is writable and the range is anonymous memory or already shared memory; every other default entry is refused (KERN_NOT_SUPPORTED) as before D156. DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE=all restores D156 as in canon4.29; =0 turns default entries off entirely, as before.
+
+Why: ownCloud (wave 5) makes 937 read-only default entries per launch of the first page(s) of its file-backed r-x image mappings. D156 sent them through the share path, which copies the live text pages into a memfd and MAP_FIXED-remaps them under running threads; ownCloud's BackBoard HID XPC connections then failed their Mach port kevent registration and libxpc trapped in _xpc_connection_handle_disconnect_event (SIGTRAP before the first UI, every launch). canon4.28 refused them all and the app ran.
+
+Evidence (main lab, lab route, MEASURED): canon4.29 core: ownCloud SIGTRAP 13/13 launches (exit 85), every 4.29 kill switch on or off; D156-D159 reverted: first UI 14.5 s x2; D156 alone reverted: first UI 15.5/14.9 s; a diagnostic core printed 937 default entries per launch, all prot=r on r-x file-backed mappings (inode != 0), whole=0.
+Origin: canon4.30 (ownCloud regression bisect)
+---
+ .../darlingserver/duct-tape/src/memory.c      | 27 ++++++++++++++++---
+ 1 file changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 9d6200c..bdd29bc 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1343,15 +1343,19 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 	 * exactly this; the refusal (KERN_NOT_SUPPORTED, 46) failed every AURemoteIO initialize, so AVAudioEngine, OpenAL, SceneKit
+ 	 * and SpriteKit audio never started (MEASURED lab 2 t50: "SharableMemory.cpp:52 mach_make_memory_entry_64 failed: 0x2e",
+ 	 * "Error 46 initializing RemoteIOClient"). The cache-mode byte is ignored, as for MAP_MEM_NAMED_CREATE.
+-	 * DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE=0 in darlingserver's environment = refused as before. */
++	 * DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE=0 in darlingserver's environment = refused as before.
++	 * canon4.30 (D161): only a WRITABLE default entry of ANONYMOUS memory (caulk's case) is shared; see below.
++	 * DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE=all = every default entry is shared (D156 as in canon4.29). */
++	static int default_share = -1;   /* 0 off, 1 writable anonymous only (canon4.30), 2 all (canon4.29) */
++	int default_entry = 0;
+ 	if (!vm_copy && !(mode & ~(unsigned int)(MAP_MEM_USE_DATA_ADDR | 0xFF000000u))) {
+-		static int default_share = -1;
+ 		if (default_share < 0) {
+ 			const char* e = getenv("DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE");
+-			default_share = !(e && e[0] == '0');
++			default_share = (e && e[0] == '0') ? 0 : (e && e[0] == 'a') ? 2 : 1;
+ 		}
+ 		if (default_share) {
+ 			mode = (mode & ~0xFF000000u) | MAP_MEM_VM_SHARE;
++			default_entry = default_share;
+ 		}
+ 	}
+ 	if (IP_VALID(parent_entry) || (mode & ~(MAP_MEM_VM_SHARE | MAP_MEM_USE_DATA_ADDR)) ||
+@@ -1384,6 +1388,23 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 		return KERN_PROTECTION_FAILURE;
+ 	}
+ 
++	/* canon4.30 (D161): D156 shared EVERY default entry. Apps also ask for read-only default entries of the first page(s) of
++	 * their file-backed images (MEASURED ownCloud: 937 per launch, prot r on r-x Mach-O mappings); the share path copies those
++	 * live text pages into a memfd and MAP_FIXED-remaps them under running threads, and ownCloud's BackBoard HID XPC
++	 * connections then failed their Mach port registration and libxpc trapped (SIGTRAP in
++	 * _xpc_connection_handle_disconnect_event, before the first UI; canon4.28 refused all of them and the app ran). Only the
++	 * case D156 was for keeps the share: a writable entry of anonymous memory (caulk SharableMemory: RW, anonymous), or of a
++	 * range that is already shared memory. Everything else is refused as before D156 (KERN_NOT_SUPPORTED). */
++	if (default_entry == 1 && (!(protection & VM_PROT_WRITE) || (region_info.backing_identity.inode != 0 && !region_info.shared))) {
++		static unsigned d161_refused;
++		unsigned n = ++d161_refused;
++		if (n <= 4 || !(n & (n - 1))) {
++			extern int dprintf(int, const char*, ...);
++			dprintf(2, "darlingserver: d161-default-entry-refused prot=%d inode=%llu shared=%d n=%u\n", (int)protection,
++				(unsigned long long)region_info.backing_identity.inode, (int)region_info.shared, n);
++		}
++		return KERN_NOT_SUPPORTED;
++	}
+ 	/* lab 4 L4-D02 (canon form on D73): an export that starts inside a page is a sub-allocation (a malloc heap block): its first
+ 	 * page holds other objects, and the share path's copy + MAP_FIXED remap of that page races with other threads writing them
+ 	 * (the D39b failure mode, for writable entries). Such an entry is exported as a snapshot like D39b. A page-aligned start with a
+-- 
+2.43.0
+

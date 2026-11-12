@@ -41,7 +41,13 @@ with the tests not yet run (`--max-iterations`, default 6):
 | a test crashes the process | the next launch skips every test that already started; the crashed one counts as `crashed` |
 | a test prints nothing for `--test-hang` seconds (default 150) | it is stopped (hosted: the session; headless: the tool's processes by PID), counts as `crashed`, and the run goes on (headless since v58) |
 | the process dies **outside** a test case (a class's `setUp`/`tearDown`) | that class is skipped and the run goes on (v58); the summary names it in `skipped_classes`, and the run is not `ok` |
-| the suite never starts | retried once, then `not run` |
+| a launch starts no new test (the host crashed before its next test, or the suite never started) | relaunched up to `--no-progress-retries` times in a row (default 2; v62, it used to end the run), then the rest is `not run`. Any progress resets the count; `--max-iterations` still bounds the run |
+
+A test's result line may follow text the process wrote without a newline (`…status -1✔ Test x() passed after …`): it is
+still counted (v62). A Swift Testing display name may itself contain `"`.
+
+A hosted run copies the products into the runtime's state (`frostline-apps/xct-*`). Since v62 the copy is removed when
+the run ends; `--keep-products` keeps it (its path is `products_copy` in `summary.json`).
 
 `--json` prints one line: `run` is the number of tests that ran, `test_dir` the run's folder (v58; `run` used to be
 overwritten by the folder).
@@ -60,11 +66,24 @@ Since v58 `frostline test` (both modes) shows, read-only, at their own absolute 
   products' Mach-O files and exists on this machine;
 - anything you add with `--same-path DIR` (e.g. a project source folder a test reads), or `--same-path HOST=GUEST`.
 
+A `--same-path` directory that does not exist, or that the service user cannot read (a mode-750 home), is refused with
+the reason (v62; it used to be left out without a word). The Apple test frameworks (`XCTest.framework`, `Testing.framework`
+and the rest) and anything inside a platform `Developer` directory are never shown at their build path: the device's XCTest
+is always the one `frostline setup --derive` made (v62).
+
 `--no-same-path` turns it off. When the `frostline` command had to stage your products (the service user cannot read
 your home), the staged copy is shown at the **original** path. `frostline exec --same-path HOST[=GUEST]` does the same
 for any tool (`--same-path-rw` makes those directories writable).
 
+## Which XCTest the runtime holds
+
+`frostline setup --status --json` has an `xctest` object (v62): `{"derived": true, "version": "27.2", "build": "27B49",
+"form": "derived", "files": 85}`, or `{"derived": false}` before `setup --derive --xctest-platform DIR`.
+
 ## Devices
+
+`frostline devices --json` marks the runtime's own device (the background shared-cache build, `bgcache`) with
+`"internal": true` (v62); every other device has `false`.
 
 A hosted run takes a device. With no `--device`, it runs on the default device, or on a device of its own (`t1`, `t2`, ...)
 when any other session is live (an exec-host device, another app); it used to be refused ("busy").

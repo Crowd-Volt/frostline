@@ -68,6 +68,21 @@ static NSString *readableImage(const char *path) {
 #include "sw_sdf_memo.h"     /* lab 4 L4-0071 */
 #include "sw_raster_pool.h"   /* lab 4 L4-0071 */
 #include "sw_hidden_skip.h"   /* lab 2 C93 */
+#include <fcntl.h>
+#include <stdio.h>
+
+/* lab 2 C119: the scene's current interface orientation (1 Portrait, 2 PortraitUpsideDown, 3 LandscapeRight, 4 LandscapeLeft) for the
+ * host tools: /frames/scene-orientation, rewritten (temp + rename) when a scene tree is bound with another orientation (launch, C98
+ * runtime rotation). frostline turns screenshots, ui-tree frames and touch coordinates into that orientation. Display unchanged. */
+static void CVGCAPublishOrientation(long long o) {
+    static long long last=-1;
+    if(o==last)return;
+    int fd=open("/frames/scene-orientation.tmp",O_WRONLY|O_CREAT|O_TRUNC,0644);
+    if(fd<0)return;
+    char b[16]; int n=snprintf(b,sizeof b,"%lld\n",o);
+    ssize_t w=write(fd,b,(size_t)n); close(fd);
+    if(w==n && rename("/frames/scene-orientation.tmp","/frames/scene-orientation")==0)last=o;
+}
 #include "sw_secure_display.h"   /* lab 2 C94 */
 /* L4-0071: BGRA->RGBA in 64-byte-aligned chunks on the raster pool (inline when it is off) */
 typedef struct { unsigned char *q; const unsigned char *p; NSUInteger n, chunk; } cvsw_swz_job;
@@ -1096,6 +1111,7 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
             if(_portraitOrientation && _portraitOrientation!=g.interface_orientation)
                 fprintf(stderr,"frostline-scene-rotate runtime %lld -> %lld\n",(long long)_portraitOrientation,(long long)g.interface_orientation);
             _portraitOrientation=g.interface_orientation;
+            CVGCAPublishOrientation((long long)g.interface_orientation);   /* lab 2 C119 */
         }
         _portraitEpoch=epoch;
         NSError *readbackError=nil;

@@ -1,0 +1,38 @@
+{
+ "wave": "games",
+ "notes": "lab 4 t55 (L4-0154): SuperTuxKart pair flow, the clean Linux build (apps/linux-built/supertuxkart/app-clean.tar.gz) and its Xcode twin (apps/mac-gt/games/supertuxkart), the same race: Volcan Island time trial, Tux, 1 kart, 3 laps (--race-now). Internal only: no shot or clip leaves the lab. Coordinates MEASURED on canon4.28 402x874: both builds draw the landscape game rotated inside the portrait frame (top of the game = right edge of the frame; lab 2's landscape-start cluster); touches land where the HUD is drawn (the pause button at 350,140 pauses).",
+ "launch": {
+  "timeout_s": 180,
+  "app_args": ["--race-now", "--track=volcano_island", "--kart=tux", "--numkarts=1", "--mode=1", "--laps=3"]
+ },
+ "budget_s": 300,
+ "usable": {
+  "wait_s": 60,
+  "min_colors": 6,
+  "note": "the race draws (no labels: SDL view, no accessibility)"
+ },
+ "core": {
+  "steps": [
+   {"wait": 20, "note": "the race is running ~30 s after launch (first UI ~7-8 s)"},
+   {"screenshot": "race-30s"},
+   {"record_start": "race", "seconds": 45, "region": [0, 250, 402, 380],
+    "note": "the 3D band (water, kart, track, sky); excludes the wheel (top-left), the timer and the minimap (bottom)"},
+   {"wait": 3},
+   {"multitouch": [[[0, 105, 165], [300, 185, 165], [5000, 186, 165], [5300, 186, 110], [8000, 186, 108]]], "frame_ms": 33,
+    "note": "steering wheel: push toward the game's top (accelerate) for 5 s, then steer. Known (code read, stk-code 1.5 multitouch_device.cpp updateController): under --race-now the player is bound to the keyboard, so the wheel has no controller and the kart stays on the grid (the Mac twin notes give no input either)"},
+   {"wait": 2},
+   {"screenshot": "after-wheel"},
+   {"multitouch": [[[0, 350, 140], [150, 350, 140]]], "frame_ms": 16, "note": "the HUD pause button (BUTTON_ESCAPE works without a player): proves the touch reaches the game"},
+   {"wait": 3},
+   {"screenshot": "paused"},
+   {"tap": [240, 440], "note": "Back to Race"},
+   {"wait": 6},
+   {"record_stop": "race", "min_fps": 5, "min_new_frames": 20,
+    "note": "new 3D pictures in the band and a frame-rate floor of 5 fps (the Mac twin presents ~6.1 fps: 178 frames in 29.2 s, root's NOTES)"},
+   {"audio": {"min_rms": 0.001, "seconds": 5},
+    "note": "skipped with the reason on a kit without lab 2's C109 device audio capture (canon4.28 stock)"},
+   {"screenshot": "end"},
+   {"alive": true}
+  ]
+ }
+}

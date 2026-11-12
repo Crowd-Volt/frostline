@@ -1,0 +1,36 @@
+From 372645adf638a85300a370cf27732979aa81e079 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 05:18:39 +0000
+Subject: [PATCH] fix(iridium): a 16-bit compute position converts from the
+ 32-bit builtin
+
+A ushort2/ushort3 thread_position_in_grid (and the other uint3-shaped
+compute positions) was an OpBitcast from the 32-bit builtin, which is
+invalid between widths; lavapipe refused the pipeline (MPS's
+bilinear_scale_* kernels). It is now an OpUConvert (unsigned result,
+reinterpreted to the function's type). spirv-val (vulkan1.3) on
+bilinear_scale_rgba_fp32: invalid -> valid. lab 3 v63, L3-0351.
+---
+ src/iridium/air.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 2ad2377..934b41b 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2464,7 +2464,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			// lab 3 v61: the builtins are unsigned; the function's own integers are signed (see the integer type rule), so an
+ 			// extractelement of gid.y typed int read a uint vector (spirv-val: component type differs)
+ 			if (resultType != type) {
+-				target = builder.encodeBitcast(type, target);
++				// lab 3 v63 (L3-0351): a ushort2/ushort3 position (MPS's kernels, e.g. bilinear_scale_*) is narrower than the
++				// 32-bit builtin, so it is a conversion; a bitcast between widths is invalid SPIR-V that lavapipe refuses
++				auto targetInst = *builder.reverseLookupType(type);
++				auto width = targetInst.backingType == SPIRV::Type::BackingType::Vector ? builder.reverseLookupType(targetInst.targetType)->scalarWidth : targetInst.scalarWidth;
++				target = width != 32 ? encodeUnsignedResultOp(builder, SPIRV::Opcode::UConvert, type, { target }) : builder.encodeBitcast(type, target);
+ 				resultType = type;
+ 			}
+ 
+-- 
+2.43.0
+

@@ -10,7 +10,7 @@
  },
  "core": {
   "gate": null,
-  "validated": "canon4.25 r1 redraft for C90 (landscape launch); lab 4 turn 23 on canon4.13 (live)",
+  "validated": "canon4.30: ported to interface points for C119 (orientation 3, LandscapeRight); was canon4.25 r1 redraft for C90",
   "why": "the game runs and the ship follows the joystick",
   "steps": [
    {
@@ -21,24 +21,24 @@
    },
    {
     "swipe": [
-     80,
      120,
-     80,
+     322,
      240,
+     322,
      900
     ],
-    "note": "the virtual joystick (canon4.25: lab 2 C90 launches this landscape-only game in LandscapeRight, as the Mac does; DisplayHost shows the scene rotated, so the joystick is top left)"
+    "note": "the virtual joystick, in interface points (canon4.30: lab 2 #245 C119 maps touches and screenshots to the landscape interface, 874x402; was screen (80,120)->(80,240) under the rotated display, C90)"
    },
    {
     "changed": "title",
     "region": [
-     185,
-     125,
-     115,
-     120
+     110,
+     120,
+     380,
+     80
     ],
     "min_pct": 10,
-    "note": "the ship left its start position (landscape: ship near 240,185 in display points; sprites alone move ~1% of the screen)"
+    "note": "the ship's start and its path to the right (interface points; canon4.30 sb5: the ship moved x 170 -> 430 and a 120x115 box at its start changed only 5.9 %)"
    },
    {
     "alive": true

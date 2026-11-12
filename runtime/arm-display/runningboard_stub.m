@@ -482,14 +482,24 @@ static NSString *rb_ext_find(NSString *bid, pid_t host) {   /* the extension bun
     }
     return rb_ext_index[bid];
 }
-static NSDictionary *rb_ext_endpoints(NSDictionary *names) {   /* launch id -> RBSMachEndpoint (a send right to the reserved name) */
+/* launch id -> RBSMachEndpoint (a send right to the reserved name). lab 2 C112: nonLaunching is NO for an extension launch's
+ * managed endpoints (BoardServices copies it into the host's endpoint: +[BSServiceConnectionEndpoint
+ * endpointOfLaunchIdentifier:fromLaunchResponse:...]; a non-launching endpoint needs assertion attributes on every message, which
+ * ExtensionFoundation's connection never sets (its configurator only sets activate-on-resume and fault-on-suspend), so the host
+ * trapped: "BSNSXPCTransport.m:600 cannot send to non-launching services without specifying launching attributes", MEASURED t51
+ * in fileproviderd). FrontBoard's workspace endpoint keeps YES. LINUX_DISPLAY_EXTENSION_ENDPOINT_NONLAUNCHING=1 = YES for all. */
+static BOOL rb_ext_nonlaunching(NSString *lid) {
+    const char *nl = getenv("LINUX_DISPLAY_EXTENSION_ENDPOINT_NONLAUNCHING");
+    return (nl && !strcmp(nl, "1")) || [lid isEqualToString:@"com.apple.frontboard.workspace-service"];
+}
+static NSDictionary *rb_ext_endpoints(NSDictionary *names) {
     NSMutableDictionary *out = [NSMutableDictionary dictionary];
     typedef xpc_object_t (*send_fn)(mach_port_t); send_fn ms = (send_fn)dlsym(RTLD_DEFAULT, "xpc_mach_send_create");
     for (NSString *lid in names) {
         uint32_t port = 0;
         if (!ms || !linux_display_reserved_send_right || linux_display_reserved_send_right([names[lid] UTF8String], &port)) continue;
         id mp = (id)ms(port);
-        id ep = mp ? ((id (*)(id, SEL, id, BOOL, id))objc_msgSend)([objc_getClass("RBSMachEndpoint") alloc], sel_registerName("_initWithName:nonLaunching:port:"), names[lid], YES, mp) : nil;
+        id ep = mp ? ((id (*)(id, SEL, id, BOOL, id))objc_msgSend)([objc_getClass("RBSMachEndpoint") alloc], sel_registerName("_initWithName:nonLaunching:port:"), names[lid], rb_ext_nonlaunching(lid), mp) : nil;
         if (ep) out[lid] = ep;
     }
     return out;
@@ -617,7 +627,22 @@ static BOOL rb_ext_launch(xpc_connection_t peer, xpc_object_t event, id req, pid
     /* the host's own FrontBoard launching the extension's view-service session asks only for com.apple.frontboard.workspace-service
      * (MEASURED t40 e12, after pkd's launch): answered with the running job and that endpoint */
     NSMutableSet *ekIds = [ids mutableCopy]; [ekIds removeObject:@"com.apple.frontboard.workspace-service"];
-    if (ekIds.count && !(off && !strcmp(off, "all"))) {
+    /* lab 2 C112: a non-UI extension (NSExtensionPointIdentifier "...-nonui", e.g. the File Provider's LocalStorage that "On My
+     * iPhone" lists) has no scene to host, so the UI-extension trap above does not apply; with launching endpoints its host
+     * connects (MEASURED t51 k2-k3). It is launched in the default mode too; LINUX_DISPLAY_EXTENSION_NONUI_LAUNCH=0 = declined. */
+    BOOL nonui = NO;
+    if (ekIds.count && [exe isKindOfClass:[NSString class]]) {
+        const char *nu = getenv("LINUX_DISPLAY_EXTENSION_NONUI_LAUNCH");
+        NSString *g = rb_ext_guest_path(exe);
+        for (NSString *p = g.stringByDeletingLastPathComponent; !(nu && !strcmp(nu, "0")) && p.length > 1; p = p.stringByDeletingLastPathComponent)
+            if ([p.pathExtension isEqualToString:@"appex"]) {
+                NSDictionary *ext = [NSDictionary dictionaryWithContentsOfFile:[p stringByAppendingPathComponent:@"Info.plist"]][@"NSExtension"];
+                NSString *pt = [ext isKindOfClass:[NSDictionary class]] ? ext[@"NSExtensionPointIdentifier"] : nil;
+                nonui = [pt isKindOfClass:[NSString class]] && [pt hasSuffix:@"-nonui"];
+                break;
+            }
+    }
+    if (ekIds.count && !nonui && !(off && !strcmp(off, "all"))) {
         RB_LOG("extension-launch-declined bundle=%s managed-endpoints=%lu (ExtensionKit; LINUX_DISPLAY_EXTENSION_LAUNCH=all to launch)\n", bid.UTF8String, (unsigned long)ids.count);
         return NO;
     }

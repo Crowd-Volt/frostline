@@ -1,0 +1,368 @@
+From 0350ee9e2dd1f6fa67f0a5f754e0a894ce1d56e3 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 05:10:02 +0000
+Subject: [PATCH] perf(iridium): dominator sets from a dominator tree
+
+The CFG structurizer's dominator and post-dominator sets were the
+greatest fixed point of "D(b) = {b} + the intersection of D(n) over b's
+neighbours", solved with std::set copies: O(blocks^3) per function.
+Apple's MPS kernel libraries kept a Flutter worker in it for minutes
+while it held the layer's GPU lock (wave 6 Thunder and Harbeth: the
+app stopped answering after one tap; lab 3 v63, L3-0347).
+
+When every block reaches a root through its neighbours, D(b) is b's
+ancestors in the dominator tree of "virtual root -> roots, n -> b for
+each neighbour n of b", computed with Cooper, Harvey and Kennedy's
+iterative algorithm; ancestor tests use pre/post numbers. A universe
+with a block that reaches no root keeps the fixed-point form (its
+"whole universe" sets have no tree form). IRIDIUM_DOM_CHECK=1 computes
+both and reports differences.
+
+Host, MEASURED: Harbeth's library 2484 -> 663 ms, the same SPIR-V hash;
+Organic Maps and CoreImage default byte-identical; dom-check 408
+universes, 0 differ.
+---
+ src/iridium/air.cpp | 267 +++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 214 insertions(+), 53 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 357b46c..2ad2377 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include <cstdlib>
+ #include <optional>
+ #include <set>
+@@ -1655,6 +1656,209 @@ static std::optional<Iridium::ArgumentInfo> airArgumentInfo(LLVMValueRef paramet
+ 	return argument;
+ }
+ 
++// lab 3 v63 (L3-0347): dominator and post-dominator sets for the CFG structurizer, as a dominator tree.
++//
++// analyze() needs, per block b, the set D(b) that is the greatest fixed point of
++//     D(root) = {root};  D(b) = {b} + the intersection of D(n) over b's neighbours n
++// (neighbours = predecessors for dominators, successors for post-dominators; a neighbour outside the universe counts
++// as an empty set). Solving that with std::set copies costs O(blocks^3): Apple's MPS kernel libraries (thousands of
++// blocks per function) kept a Flutter worker in it for minutes while it held the GPU lock (Thunder, Harbeth).
++// When every block of the universe reaches a root through its neighbours, D(b) is exactly b's ancestors (b included)
++// in the dominator tree of the graph "virtual root -> roots, n -> b for every neighbour n of b", which Cooper, Harvey
++// and Kennedy's iterative algorithm ("A Simple, Fast Dominance Algorithm") computes in near-linear time. A block that
++// reaches no root has the whole universe as its set; such universes keep the fixed-point form.
++// IRIDIUM_DOM_CHECK=1 computes both forms (universes up to 1500 blocks) and reports any difference on stderr.
++namespace {
++using IridiumBlockSet = std::set<LLVMBasicBlockRef>;
++
++struct IridiumDomSets {
++	bool fast = false;
++	size_t universeSize = 0;
++	// fast form
++	std::unordered_map<LLVMBasicBlockRef, int> index;
++	std::vector<LLVMBasicBlockRef> nodes;
++	std::vector<int> parent, depth, pre, post;   // parent -1 = the virtual root; depth = |D(b)|
++	// fixed-point form
++	std::unordered_map<LLVMBasicBlockRef, IridiumBlockSet> sets;
++
++	bool contains(LLVMBasicBlockRef b, LLVMBasicBlockRef d) {
++		if (!fast) {
++			auto it = sets.find(b);
++			return it != sets.end() && it->second.count(d);
++		}
++		auto ib = index.find(b), id = index.find(d);
++		if (ib == index.end() || id == index.end()) return false;
++		return pre[id->second] <= pre[ib->second] && post[ib->second] <= post[id->second];
++	}
++	size_t size(LLVMBasicBlockRef b) {
++		if (!fast) {
++			auto it = sets.find(b);
++			return it == sets.end() ? 0 : it->second.size();
++		}
++		auto ib = index.find(b);
++		return ib == index.end() ? 0 : size_t(depth[ib->second]);
++	}
++	bool isUniverse(LLVMBasicBlockRef b) { return size(b) == universeSize; }
++	// the member of D(b) with the largest set that `accept` takes (in the tree: the nearest accepted ancestor)
++	template <typename Accept> LLVMBasicBlockRef nearest(LLVMBasicBlockRef b, Accept&& accept) {
++		if (!fast) {
++			LLVMBasicBlockRef result = nullptr;
++			auto it = sets.find(b);
++			if (it == sets.end()) return nullptr;
++			for (auto candidate: it->second) {
++				if (accept(candidate) && (!result || sets[candidate].size() > sets[result].size())) result = candidate;
++			}
++			return result;
++		}
++		auto ib = index.find(b);
++		for (int x = ib == index.end() ? -1 : ib->second; x >= 0; x = parent[x]) {
++			if (accept(nodes[x])) return nodes[x];
++		}
++		return nullptr;
++	}
++};
++
++template <typename Neighbours, typename IsRoot>
++std::unordered_map<LLVMBasicBlockRef, IridiumBlockSet> iridiumSolveFixedPoint(const std::vector<LLVMBasicBlockRef>& order, const IridiumBlockSet& universe, Neighbours&& neighboursOf, IsRoot&& isRoot) {
++	std::unordered_map<LLVMBasicBlockRef, IridiumBlockSet> sets;
++	for (auto bb: universe) sets[bb] = isRoot(bb) ? IridiumBlockSet { bb } : universe;
++	for (bool changed = true; changed;) {
++		changed = false;
++		for (auto bb: order) {
++			if (!universe.count(bb) || isRoot(bb)) continue;
++			auto next = universe;
++			for (auto neighbour: neighboursOf(bb)) {
++				IridiumBlockSet result;
++				auto& other = sets[neighbour];
++				std::set_intersection(next.begin(), next.end(), other.begin(), other.end(), std::inserter(result, result.begin()));
++				next = std::move(result);
++			}
++			next.insert(bb);
++			if (next != sets[bb]) {
++				sets[bb] = std::move(next);
++				changed = true;
++			}
++		}
++	}
++	return sets;
++}
++
++template <typename Neighbours, typename IsRoot>
++IridiumDomSets iridiumSolveDom(const std::vector<LLVMBasicBlockRef>& order, const IridiumBlockSet& universe, Neighbours&& neighboursOf, IsRoot&& isRoot) {
++	IridiumDomSets out;
++	out.universeSize = universe.size();
++	const int n = int(universe.size()), V = n;   // V = the virtual root
++	out.nodes.assign(universe.begin(), universe.end());
++	for (int i = 0; i < n; ++i) out.index[out.nodes[i]] = i;
++	std::vector<std::vector<int>> preds(n + 1), succs(n + 1);   // in the tree graph: preds(b) = b's neighbours
++	bool reducible = true;
++	for (int i = 0; i < n && reducible; ++i) {
++		auto bb = out.nodes[i];
++		bool top = isRoot(bb);
++		std::vector<int> ns;
++		if (!top) {
++			for (auto neighbour: neighboursOf(bb)) {
++				auto it = out.index.find(neighbour);
++				if (it == out.index.end()) { top = true; break; }   // an empty set: D(b) = {b}
++				ns.push_back(it->second);
++			}
++			if (!top && ns.empty()) reducible = false;   // D(b) = the universe
++		}
++		if (top) ns = { V };
++		for (int p: ns) { preds[i].push_back(p); succs[p].push_back(i); }
++	}
++	// post-order from the virtual root; a block not reached reaches no root
++	std::vector<int> po(n + 1, -1), rpo;
++	if (reducible) {
++		std::vector<char> seen(n + 1, 0);
++		std::vector<std::pair<int, size_t>> stack { { V, 0 } };
++		seen[V] = 1;
++		int counter = 0;
++		while (!stack.empty()) {
++			auto& [v, next] = stack.back();
++			if (next < succs[v].size()) {
++				int w = succs[v][next++];
++				if (!seen[w]) { seen[w] = 1; stack.push_back({ w, 0 }); }
++			} else {
++				po[v] = counter++;
++				rpo.push_back(v);
++				stack.pop_back();
++			}
++		}
++		if (counter != n + 1) reducible = false;
++		std::reverse(rpo.begin(), rpo.end());
++	}
++	auto fixedPoint = [&]() {
++		out.fast = false;
++		out.sets = iridiumSolveFixedPoint(order, universe, neighboursOf, isRoot);
++	};
++	if (!reducible) {
++		fixedPoint();
++		return out;
++	}
++	std::vector<int> idom(n + 1, -1);
++	idom[V] = V;
++	for (bool changed = true; changed;) {
++		changed = false;
++		for (int b: rpo) {
++			if (b == V) continue;
++			int nd = -1;
++			for (int p: preds[b]) {
++				if (idom[p] < 0) continue;
++				if (nd < 0) { nd = p; continue; }
++				int f1 = p, f2 = nd;
++				while (f1 != f2) {
++					while (po[f1] < po[f2]) f1 = idom[f1];
++					while (po[f2] < po[f1]) f2 = idom[f2];
++				}
++				nd = f1;
++			}
++			if (nd != idom[b]) { idom[b] = nd; changed = true; }
++		}
++	}
++	out.parent.assign(n, -1);
++	out.depth.assign(n, 0);
++	std::vector<std::vector<int>> children(n + 1);
++	for (int b: rpo) {
++		if (b == V) continue;
++		out.parent[b] = idom[b] == V ? -1 : idom[b];
++		out.depth[b] = out.parent[b] < 0 ? 1 : out.depth[out.parent[b]] + 1;
++		children[idom[b]].push_back(b);
++	}
++	out.pre.assign(n + 1, 0);
++	out.post.assign(n + 1, 0);
++	{
++		int clock = 0;
++		std::vector<std::pair<int, size_t>> stack { { V, 0 } };
++		out.pre[V] = clock++;
++		while (!stack.empty()) {
++			auto& [v, next] = stack.back();
++			if (next < children[v].size()) {
++				int w = children[v][next++];
++				out.pre[w] = clock++;
++				stack.push_back({ w, 0 });
++			} else {
++				out.post[v] = clock++;
++				stack.pop_back();
++			}
++		}
++	}
++	out.fast = true;
++	static const bool check = getenv("IRIDIUM_DOM_CHECK") && getenv("IRIDIUM_DOM_CHECK")[0] == '1';
++	if (check && n <= 1500) {
++		auto sets = iridiumSolveFixedPoint(order, universe, neighboursOf, isRoot);
++		size_t bad = 0;
++		for (auto bb: universe) {
++			IridiumBlockSet tree;
++			for (auto d: universe) if (out.contains(bb, d)) tree.insert(d);
++			if (tree != sets[bb]) ++bad;
++		}
++		fprintf(stderr, "Iridium: dom-check %d blocks %s (%zu differ)\n", n, bad ? "MISMATCH" : "same", bad);
++	}
++	return out;
++}
++} // namespace
++
+ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& outputInfo) {
+ 	//auto tmp = DynamicLLVM::LLVMPrintModuleToString(_module.get());
+ 	//std::cout << "    " << tmp << std::endl;
+@@ -2713,12 +2917,6 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		return successors;
+ 	};
+ 
+-	auto intersect = [](const BlockSet& a, const BlockSet& b) {
+-		BlockSet result;
+-		std::set_intersection(a.begin(), a.end(), b.begin(), b.end(), std::inserter(result, result.begin()));
+-		return result;
+-	};
+-
+ 	auto blockID = [&](LLVMBasicBlockRef bb) {
+ 		return builder.lookupResultID(reinterpret_cast<uintptr_t>(bb));
+ 	};
+@@ -2727,44 +2925,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		return IRIDIUM_IS_BR(DynamicLLVM::LLVMGetInstructionOpcode(terminator)) && DynamicLLVM::LLVMIsConditional(terminator);
+ 	};
+ 
+-	// Solves "set(block) = {block} + the intersection of set(n) over its neighbours n" to a fixed point,
+-	// starting from the full set. With successors as neighbours (`within` limits which ones count) this
+-	// gives the post-dominators, with predecessors the dominators.
+-	auto solve = [&](const BlockSet& universe, auto&& neighboursOf, auto&& isRoot) {
+-		std::unordered_map<LLVMBasicBlockRef, BlockSet> sets;
+-		for (auto bb: universe) {
+-			sets[bb] = isRoot(bb) ? BlockSet { bb } : universe;
+-		}
+-		for (bool changed = true; changed;) {
+-			changed = false;
+-			for (auto bb: blocks) {
+-				if (!universe.count(bb) || isRoot(bb)) {
+-					continue;
+-				}
+-				auto next = universe;
+-				for (auto neighbour: neighboursOf(bb)) {
+-					next = intersect(next, sets[neighbour]);
+-				}
+-				next.insert(bb);
+-				if (next != sets[bb]) {
+-					sets[bb] = std::move(next);
+-					changed = true;
+-				}
+-			}
+-		}
+-		return sets;
+-	};
+-
+-	// The nearest of `candidates` that satisfies `accept`: the one whose own set is largest.
+-	auto nearest = [](const BlockSet& candidates, std::unordered_map<LLVMBasicBlockRef, BlockSet>& sets, auto&& accept) {
+-		LLVMBasicBlockRef result = nullptr;
+-		for (auto candidate: candidates) {
+-			if (accept(candidate) && (!result || sets[candidate].size() > sets[result].size())) {
+-				result = candidate;
+-			}
+-		}
+-		return result;
+-	};
++	// Dominator and post-dominator sets: iridiumSolveDom above (a dominator tree; the fixed point when a block reaches no root).
+ 
+ 	std::unordered_map<LLVMBasicBlockRef, std::vector<LLVMBasicBlockRef>> predecessors;
+ 	for (auto bb: blocks) {
+@@ -2773,15 +2934,15 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		}
+ 	}
+ 
+-	auto postDominators = solve(allBlocks, successorsOf, [&](LLVMBasicBlockRef bb) { return successorsOf(bb).empty(); });
+-	auto dominators = solve(allBlocks, [&](LLVMBasicBlockRef bb) { return predecessors[bb]; }, [&](LLVMBasicBlockRef bb) { return bb == blocks.front(); });
++	auto postDominators = iridiumSolveDom(blocks, allBlocks, successorsOf, [&](LLVMBasicBlockRef bb) { return successorsOf(bb).empty(); });
++	auto dominators = iridiumSolveDom(blocks, allBlocks, [&](LLVMBasicBlockRef bb) { return predecessors[bb]; }, [&](LLVMBasicBlockRef bb) { return bb == blocks.front(); });
+ 
+ 	// a selection merges at its immediate post-dominator
+ 	for (auto bb: blocks) {
+ 		if (!isConditionalBranch(DynamicLLVM::LLVMGetLastInstruction(bb))) {
+ 			continue;
+ 		}
+-		auto merge = nearest(postDominators[bb], postDominators, [&](LLVMBasicBlockRef candidate) { return candidate != bb; });
++		auto merge = postDominators.nearest(bb, [&](LLVMBasicBlockRef candidate) { return candidate != bb; });
+ 		if (merge) {
+ 			cfgInfos[blockID(bb)] = CFGInfo { CFGType::Selection, blockID(merge) };
+ 		}
+@@ -2797,7 +2958,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 	for (auto latch: blocks) {
+ 		for (auto header: successorsOf(latch)) {
+-			if (!dominators[latch].count(header)) {
++			if (!dominators.contains(latch, header)) {
+ 				continue;
+ 			}
+ 
+@@ -2816,7 +2977,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				}
+ 			}
+ 
+-			auto merge = nearest(postDominators[header], postDominators, [&](LLVMBasicBlockRef candidate) { return !loop.count(candidate); });
++			auto merge = postDominators.nearest(header, [&](LLVMBasicBlockRef candidate) { return !loop.count(candidate); });
+ 			if (!merge) {
+ 				throw ImpossibleResultID("loop has no merge block");
+ 			}
+@@ -2843,10 +3004,10 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				}
+ 				return result;
+ 			};
+-			auto local = solve(loop, loopSuccessors, [&](LLVMBasicBlockRef bb) { return bb == latch; });
++			auto local = iridiumSolveDom(blocks, loop, loopSuccessors, [&](LLVMBasicBlockRef bb) { return bb == latch; });
+ 			auto innerMerge = [&](LLVMBasicBlockRef block) {
+-				return nearest(local[block], local, [&](LLVMBasicBlockRef candidate) {
+-					return candidate != block && candidate != header && local[candidate] != loop;
++				return local.nearest(block, [&](LLVMBasicBlockRef candidate) {
++					return candidate != block && candidate != header && !local.isUniverse(candidate);
+ 				});
+ 			};
+ 
+@@ -2885,7 +3046,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		std::set<SPIRV::ResultID> claimedMerges;
+ 		auto headers = blocks;
+ 		std::stable_sort(headers.begin(), headers.end(), [&](LLVMBasicBlockRef a, LLVMBasicBlockRef b) {
+-			return dominators[a].size() < dominators[b].size();
++			return dominators.size(a) < dominators.size(b);
+ 		});
+ 		for (auto bb: headers) {
+ 			auto found = cfgInfos.find(blockID(bb));
+-- 
+2.43.0
+

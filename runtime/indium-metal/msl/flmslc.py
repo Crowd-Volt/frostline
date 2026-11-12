@@ -581,7 +581,7 @@ def gen_wrappers(entries, vals, gen):
                                          f'!"air.arg_type_align_size", i32 {V(a["align"])}, {nm}}}'))
             elif k == 'texture':
                 pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.texture", !"air.location_index", i32 {V(a["loc"])}, i32 1, '
-                                         f'!"air.{"sample" if a["access"] == "sample" else "read"}", {nm}}}'))
+                                         f'!"air.{a["access"]}", {nm}}}'))
             elif k == 'sampler':
                 pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.sampler", !"air.location_index", i32 {V(a["loc"])}, i32 1, {nm}}}'))
             elif k == 'position':

@@ -55,7 +55,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'noaxlazy', 'axlazy',   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
                       'noaxneg',   # lab 4 L4-0139: no AX negative connect cache (LinuxAXLookupCache.dylib)
                       'axswitch'})   # lab 4 L4-0132: lazy AX runtime without the bundles (L4-0130's default)
-SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'})
+SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider'})
 
 
 def check_variant(variant, recipe_path=None):
@@ -108,7 +108,11 @@ def sub1(text, a, b, what):
 
 # lab 2 C82: runtime LaunchDaemons hosted as demand jobs on every runtime-base-layer launch (token nosysd = off); nanoregistryd is
 # wcd's paired-device registry (wcd's boot waits on it)
-SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'com.apple.nanoregistryd')
+SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'com.apple.nanoregistryd',
+                      # lab 2 C117: fileproviderd: the document picker's Browse, "On My iPhone" (LocalStorage), bookmark extension
+                      # and import (C111-C116). Started by the first lookup of its names, so a launch that opens no picker pays nothing
+                      # (nofileprovider = off; it stays an explicit job with job.com.apple.FileProvider)
+                      'com.apple.FileProvider')
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
                            # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
@@ -289,8 +293,20 @@ def main():
     # nolocation = off.
     if 'lsd' in tokens and 'nolocation' not in tokens and not args.xct and base_layer_default:
         tokens |= {'location', 'demand'}
+    # lab 2 C118: an app-hosted test run (frostline test, hosted) gets assistantd and Speech's own XPC service as demand jobs even
+    # without the services (lab 3 v58 keeps those off there), as every app launch has had since C53/C54. The test host is the app:
+    # without the Speech service its SFSpeechRecognizer runs the NSXPCConnection error path (turn 16's DuckDuckGo crash frame,
+    # fixed for app launches by C54), and the build stream's DuckDuckGo UnitTests host died a few seconds into each launch in
+    # Speech -> AssistantServices -> CoreFoundation (RESULTS-3, 990 tests never run). Both start only on a lookup of their names.
+    # noassistant / nospeechxpc = off, as with the services.
+    if xct_hosted_run and not services_on:
+        if 'noassistant' not in tokens:
+            tokens |= {'assistant', 'demand'}
+        if 'nospeechxpc' not in tokens:
+            tokens |= {'speechxpc'}
     tokens -= {'noviewsvc'}
-    tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc'}
+    no_fileprovider = 'nofileprovider' in tokens   # lab 2 C117 (read below, after the service tokens are taken out)
+    tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider'}
     # canon4.12 r12 made `demand` imply noearly: early children (P135) hold the jobs' lookups, and DisplayHost's own start had
     # demand-started containermanagerd_system and waited on it (a deadlock). lab 2 C73: DisplayHost's own lookups of hosted job
     # names answer 124 while the gate is closed, so demand jobs keep the early child order (Simplenote first UI -0.5..-1.1 s,
@@ -485,7 +501,8 @@ def main():
     # only --child-env, so a plain FROSTLINE_<NAME> in the caller's environment never arrived (MEASURED t50: FROSTLINE_HOST_HOME=0 on a
     # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these, short values only, in child-env form.
     for k in ('FROSTLINE_HOST_HOME', 'FROSTLINE_TOUCH_SECURITY_ANALYSIS', 'FROSTLINE_AUDIO_CAPTURE', 'FROSTLINE_UITEST_TARGET_JOB',
-              'FROSTLINE_UITEST_OPEN'):
+              'FROSTLINE_UITEST_OPEN', 'FROSTLINE_JOB_VOLUME_APFS',   # lab 2 C111-C113
+              'FROSTLINE_EXTENSION_ENDPOINT_NONLAUNCHING', 'FROSTLINE_XPC_FS_COMPAT', 'FROSTLINE_VIEW_MODULE_DIRS', 'FROSTLINE_SSRD_HOME'):   # + lab 2 C115, C116
         if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(r'[A-Za-z0-9_.-]{0,16}', os.environ[k]):
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
     flags += ['--no-device-environment'] if 'nodevenv' in tokens else []   # canon4.12: lab 3 0203 off
@@ -582,6 +599,8 @@ def main():
     # watchconnectivity.session flip to the Mac's PASS). Every launch with the runtime base layer; nosysd = off.
     if '--runtime-base-layer' in flags and not args.xct and 'nosysd' not in tokens:
         for j in SYSTEM_DEMAND_JOBS:
+            if j == 'com.apple.FileProvider' and (no_fileprovider or j in jobs):   # lab 2 C117
+                continue
             flags += ['--launchd-demand-job', j]
     # lab 2 C53 (C54: on with the services, nospeechxpc = off; was opt-in) (speechxpc): Speech's own framework XPC service (com.apple.speech.localspeechrecognition), which SFSpeechRecognizer
     # dials; without it the lookup answers 124 and the client runs its NSXPCConnection error path (the DuckDuckGo triage crash's frame).

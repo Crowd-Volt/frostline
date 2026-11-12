@@ -1,0 +1,293 @@
+From 3ffe2e4654f59fab94465d2c75adf7e3c765b0cd Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 05:11:15 +0000
+Subject: [PATCH] perf(indium): translate a very large library a function at a
+ time, never under the object lock
+
+A metallib with more functions than FROSTLINE_INDIUM_DEFER_FUNCTIONS
+(default 256; 0 = whole library as before) is not translated at
+newLibrary(): each function is translated from the AIR when first asked
+for (Iridium::translateFunction, cached), into a library of its own.
+Apple's MPS libraries hold 1837 (MPSImage) to 4468 (MPSCore) kernels;
+an app uses a few. MPSImage went from minutes to 6-13 ms at load.
+
+Indium::objectLock() is the lock that serialises Vulkan object creation
+and submission (the embedder's GPU lock is now this one). Indium takes
+it only around the modules it makes; translations take Iridium's own
+lock, because LLVM's global context is not thread-safe. Lock order is
+object -> translation on the eager path, translation then object
+(never both) on the deferred path. A worker translating no longer holds
+up the raster thread's submits.
+
+lab 3 v63, L3-0348.
+---
+ include/indium/device.hpp                  | 12 ++++++
+ private-include/indium/library.private.hpp |  8 ++++
+ src/indium/device.cpp                      | 50 +++++++++++++++++++++-
+ src/indium/library.cpp                     | 45 +++++++++++++++++--
+ src/iridium/iridium.cpp                    | 15 ++++++-
+ 5 files changed, 123 insertions(+), 7 deletions(-)
+
+diff --git a/include/indium/device.hpp b/include/indium/device.hpp
+index 7bc603a..c1c6487 100644
+--- a/include/indium/device.hpp
++++ b/include/indium/device.hpp
+@@ -3,6 +3,7 @@
+ #include <array>
+ #include <string>
+ #include <memory>
++#include <mutex>
+ #include <cstdint>
+ #include <optional>
+ #include <vector>
+@@ -13,6 +14,17 @@
+ #include <indium/library.hpp>
+ 
+ namespace Indium {
++	// lab 3 v63 (L3-0348): the lock that serialises Vulkan object creation and submission when an embedder drives Indium
++	// from several threads. The embedder takes it around its calls; Indium takes it itself only around objects it creates
++	// on its own behalf (a deferred library's functions), after the translation, which needs no Vulkan.
++	std::recursive_mutex& objectLock();
++	// A metallib with more functions than this is not translated at newLibrary(): each function is translated when it is
++	// first asked for (Apple's MPS libraries hold 1800-4500 kernels; an app uses a few). FROSTLINE_INDIUM_DEFER_FUNCTIONS=N
++	// sets it (default 256); 0 translates every library whole, as before.
++	size_t deferredLibraryThreshold();
++	// the number of functions in a metallib's function list (0 when it is not one)
++	size_t metallibFunctionCount(const void* data, size_t length);
++
+ 	class CommandQueue;
+ 	class RenderPipelineState;
+ 	struct RenderPipelineDescriptor;
+diff --git a/private-include/indium/library.private.hpp b/private-include/indium/library.private.hpp
+index 83c3c40..4e62192 100644
+--- a/private-include/indium/library.private.hpp
++++ b/private-include/indium/library.private.hpp
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <mutex>
++
+ #include <indium/library.hpp>
+ 
+ #include <vulkan/vulkan.h>
+@@ -63,6 +65,12 @@ namespace Indium {
+ 		// the AIR library this one was translated from, kept to specialise functions with constants
+ 		std::vector<char> airData;
+ 
++		// lab 3 v63 (L3-0348): no module of its own; each function is translated from airData when first asked for,
++		// into a library of its own (nullptr: it did not translate)
++		bool deferred = false;
++		std::mutex deferredLock;
++		std::unordered_map<std::string, std::shared_ptr<PrivateLibrary>> deferredLibraries;
++
+ 		INDIUM_PROPERTY_READONLY_OBJECT(PrivateDevice, p, P,rivateDevice);
+ 
+ 		INDIUM_PROPERTY(VkShaderModule, s, S,haderModule) = VK_NULL_HANDLE;
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index a6a4c12..1296d5f 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -778,8 +778,50 @@ std::shared_ptr<Indium::SamplerState> Indium::PrivateDevice::fallbackSampler() {
+ 	return _fallbackSampler;
+ };
+ 
++std::recursive_mutex& Indium::objectLock() {
++	static std::recursive_mutex lock;
++	return lock;
++};
++
++size_t Indium::deferredLibraryThreshold() {
++	static const size_t threshold = [] {
++		const char* v = getenv("FROSTLINE_INDIUM_DEFER_FUNCTIONS");
++		return v && *v ? size_t(strtoull(v, nullptr, 10)) : size_t(256);
++	}();
++	return threshold;
++};
++
++size_t Indium::metallibFunctionCount(const void* data, size_t length) {
++	// MTLB header: the function list's offset at 24; the list starts with its entry count
++	auto bytes = static_cast<const uint8_t*>(data);
++	if (!data || length < 88 || memcmp(bytes, "MTLB", 4) != 0) {
++		return 0;
++	}
++	uint64_t listOffset = 0;
++	memcpy(&listOffset, bytes + 24, sizeof(listOffset));
++	if (listOffset > length - 4) {
++		return 0;
++	}
++	uint32_t count = 0;
++	memcpy(&count, bytes + listOffset, sizeof(count));
++	return count;
++};
++
+ std::shared_ptr<Indium::Library> Indium::PrivateDevice::newLibrary(const void* data, size_t length) {
+-	ensureLogicalDevice();
++	// L3-0348: translation takes Iridium's own lock, not the object lock, so a long one never holds up submission
++	{
++		std::lock_guard<std::recursive_mutex> objects(objectLock());
++		ensureLogicalDevice();
++	}
++
++	// lab 3 v63 (L3-0348): a library with very many functions is translated a function at a time, on first use
++	auto threshold = deferredLibraryThreshold();
++	if (threshold > 0 && metallibFunctionCount(data, length) > threshold) {
++		auto lib = std::make_shared<PrivateLibrary>(shared_from_this(), nullptr, 0, PrivateLibrary::FunctionInfoMap {});
++		lib->airData.assign(static_cast<const char*>(data), static_cast<const char*>(data) + length);
++		lib->deferred = true;
++		return lib;
++	}
+ 	// TODO: cache translated libraries
+ 	size_t translatedSize = 0;
+ 	Iridium::OutputInfo outputInfo;
+@@ -794,7 +836,11 @@ std::shared_ptr<Indium::Library> Indium::PrivateDevice::newLibrary(const void* d
+ 		return nullptr;
+ 	}
+ 
+-	auto lib = std::make_shared<PrivateLibrary>(shared_from_this(), static_cast<const char*>(translatedData), translatedSize, functionInfosFromIridium(outputInfo));
++	std::shared_ptr<PrivateLibrary> lib;
++	{
++		std::lock_guard<std::recursive_mutex> objects(objectLock());
++		lib = std::make_shared<PrivateLibrary>(shared_from_this(), static_cast<const char*>(translatedData), translatedSize, functionInfosFromIridium(outputInfo));
++	}
+ 	free(translatedData);
+ 	lib->airData.assign(static_cast<const char*>(data), static_cast<const char*>(data) + length);
+ 	return lib;
+diff --git a/src/indium/library.cpp b/src/indium/library.cpp
+index cea58f3..be61a73 100644
+--- a/src/indium/library.cpp
++++ b/src/indium/library.cpp
+@@ -37,6 +37,11 @@ Indium::PrivateLibrary::PrivateLibrary(std::shared_ptr<PrivateDevice> device, co
+ 	_privateDevice(device),
+ 	_functionInfos(functionInfos)
+ {
++	if (!data || dataLength == 0) {
++		// a deferred library (L3-0348): its functions' libraries hold the modules
++		return;
++	}
++
+ 	VkShaderModuleCreateInfo createInfo {};
+ 	createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+ 	createInfo.codeSize = dataLength;
+@@ -151,10 +156,40 @@ Indium::PrivateLibrary::PrivateLibrary(std::shared_ptr<PrivateDevice> device, co
+ };
+ 
+ Indium::PrivateLibrary::~PrivateLibrary() {
+-	DynamicVK::vkDestroyShaderModule(_privateDevice->device(), _shaderModule, nullptr);
++	if (_shaderModule != VK_NULL_HANDLE) {
++		DynamicVK::vkDestroyShaderModule(_privateDevice->device(), _shaderModule, nullptr);
++	}
+ };
+ 
+ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std::string& name) {
++	if (deferred) {
++		// L3-0348: translate this one function (Iridium serialises translations itself), then make its module under the
++		// object lock, never holding both
++		std::shared_ptr<PrivateLibrary> lib;
++		{
++			std::lock_guard<std::mutex> guard(deferredLock);
++			auto found = deferredLibraries.find(name);
++			if (found != deferredLibraries.end()) {
++				lib = found->second;
++				return lib ? lib->newFunction(name) : nullptr;
++			}
++		}
++		size_t size = 0;
++		Iridium::OutputInfo info;
++		void* spirv = Iridium::translateFunction(airData.data(), airData.size(), name, {}, size, info);
++		if (spirv) {
++			std::lock_guard<std::recursive_mutex> objects(objectLock());
++			lib = std::make_shared<PrivateLibrary>(_privateDevice, static_cast<const char*>(spirv), size, functionInfosFromIridium(info));
++		}
++		free(spirv);
++		{
++			std::lock_guard<std::mutex> guard(deferredLock);
++			auto [it, inserted] = deferredLibraries.try_emplace(name, lib);
++			lib = it->second;   // a thread that got there first wins; this one's copy is dropped
++		}
++		return lib ? lib->newFunction(name) : nullptr;
++	}
++
+ 	// Not operator[]: a missing key would default-construct a FunctionInfo and
+ 	// hand back a Function for a name the library does not have, so the caller
+ 	// could never see a null.
+@@ -167,7 +202,7 @@ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std:
+ };
+ 
+ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std::string& name, const std::vector<FunctionConstantValue>& constants) {
+-	if (constants.empty() || airData.empty() || _functionInfos.find(name) == _functionInfos.end()) {
++	if (constants.empty() || airData.empty() || (!deferred && _functionInfos.find(name) == _functionInfos.end())) {
+ 		return newFunction(name);
+ 	}
+ 	std::vector<Iridium::FunctionConstant> values;
+@@ -178,7 +213,11 @@ std::shared_ptr<Indium::Function> Indium::PrivateLibrary::newFunction(const std:
+ 	if (!spirv) {
+ 		return nullptr;
+ 	}
+-	auto specialised = std::make_shared<PrivateLibrary>(_privateDevice, static_cast<const char*>(spirv), size, functionInfosFromIridium(info));
++	std::shared_ptr<PrivateLibrary> specialised;
++	{
++		std::lock_guard<std::recursive_mutex> objects(objectLock());   // L3-0348: not held while translating
++		specialised = std::make_shared<PrivateLibrary>(_privateDevice, static_cast<const char*>(spirv), size, functionInfosFromIridium(info));
++	}
+ 	free(spirv);
+ 	return specialised->newFunction(name);
+ };
+diff --git a/src/iridium/iridium.cpp b/src/iridium/iridium.cpp
+index fcd533e..fd79113 100644
+--- a/src/iridium/iridium.cpp
++++ b/src/iridium/iridium.cpp
+@@ -7,8 +7,16 @@
+ 
+ #include <cstdio>
+ #include <cstdlib>
++#include <mutex>
+ #include <stdexcept>
+ 
++// lab 3 v63 (L3-0348): translations parse bitcode in LLVM's global context, which is not thread-safe. The embedder used to
++// translate only under its GPU lock; a deferred library translates on the calling thread without it.
++static std::mutex& translationLock() {
++	static std::mutex lock;
++	return lock;
++}
++
+ bool Iridium::init() {
+ 	return Iridium::DynamicLLVM::init();
+ };
+@@ -65,7 +73,8 @@ static void* translateUncached(const void* inputData, size_t inputSize, size_t&
+ static void* translateFunctionUncached(const void* inputData, size_t inputSize, const std::string& name, const std::vector<Iridium::FunctionConstant>& constants, size_t& outputSize, Iridium::OutputInfo& outputInfo) {
+ 	using namespace Iridium;
+ 	try {
+-		AIR::Library lib(inputData, inputSize, &constants, &name);
++		// no values: the function as a whole-library translation gives it (a deferred library's function, L3-0348)
++		AIR::Library lib(inputData, inputSize, constants.empty() ? nullptr : &constants, &name);
+ 		if (lib.functionNames().empty()) {
+ 			throw std::runtime_error(lib.notEntryPoints().empty() ? "no function named " + name : name + " is not a vertex, fragment or kernel function");
+ 		}
+@@ -73,7 +82,7 @@ static void* translateFunctionUncached(const void* inputData, size_t inputSize,
+ 		lib.buildModule(builder, outputInfo, {});
+ 		return builder.finalize(outputSize);
+ 	} catch (const std::exception& e) {
+-		fprintf(stderr, "Iridium: translating %s with function constants failed: %s\n", name.c_str(), e.what());
++		fprintf(stderr, "Iridium: translating %s%s failed: %s\n", name.c_str(), constants.empty() ? "" : " with function constants", e.what());
+ 		outputSize = 0;
+ 		return nullptr;
+ 	}
+@@ -84,6 +93,7 @@ static void* translateFunctionUncached(const void* inputData, size_t inputSize,
+ // expensive one (each function is probed, then the library is parsed again).
+ void* Iridium::translate(const void* inputData, size_t inputSize, size_t& outputSize, OutputInfo& outputInfo) {
+ 	static const std::string request("library");
++	std::lock_guard<std::mutex> guard(translationLock());
+ 	if (void* hit = cachedTranslation(inputData, inputSize, request, outputSize, outputInfo)) return hit;
+ 	void* out = translateUncached(inputData, inputSize, outputSize, outputInfo);
+ 	if (out) storeTranslation(inputData, inputSize, request, out, outputSize, outputInfo);
+@@ -92,6 +102,7 @@ void* Iridium::translate(const void* inputData, size_t inputSize, size_t& output
+ 
+ void* Iridium::translateFunction(const void* inputData, size_t inputSize, const std::string& name, const std::vector<FunctionConstant>& constants, size_t& outputSize, OutputInfo& outputInfo) {
+ 	const std::string request = functionRequest(name, constants);
++	std::lock_guard<std::mutex> guard(translationLock());
+ 	if (void* hit = cachedTranslation(inputData, inputSize, request, outputSize, outputInfo)) return hit;
+ 	void* out = translateFunctionUncached(inputData, inputSize, name, constants, outputSize, outputInfo);
+ 	if (out) storeTranslation(inputData, inputSize, request, out, outputSize, outputInfo);
+-- 
+2.43.0
+

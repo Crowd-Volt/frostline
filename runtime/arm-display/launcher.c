@@ -286,7 +286,9 @@ static long daemon_spawn(int idx) {
           if(denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){ pthread_mutex_unlock(&daemon_env_lock);return -15; } }
         else if(xsname[0]){ xsrole=denv_get(&e,"LINUX_DISPLAY_XPCSERVICE_INSERT");
           if(!xsrole||strcmp(xsrole,"/bin/FrostlineXPCServiceRole.dylib")||denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){
-            pthread_mutex_unlock(&daemon_env_lock);return -15; } } }
+            pthread_mutex_unlock(&daemon_env_lock);return -15; } }
+        /* lab 2 C113: the role library's file-system compat (xpc_service_role.m); LINUX_DISPLAY_XPC_FS_COMPAT=0 = off */
+        if(xsrole){ const char *fc=denv_get(&e,"LINUX_DISPLAY_XPC_FS_COMPAT"); if(fc&&denv_set(&e,"FROSTLINE_XPC_FS_COMPAT",fc)){pthread_mutex_unlock(&daemon_env_lock);return -15;} } }
       /* lab 2 C31: lab 3's receipt-provisioned TLV-getter guard (canon P61, libFrostlineTLS19.dylib) in every provider-spawned
        * daemon when the launch has it for the app child (LINUX_DISPLAY_DAEMON_TLS_GUARD, set by run.py --tls-fast-guard). Without
        * it every TLV access in a daemon is a TPIDRRO_EL0 fault and an emulation (MEASURED lab 2 turn 8: ~1,000/s per busy daemon).
@@ -316,7 +318,9 @@ static long daemon_spawn(int idx) {
           if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(uidv)){ memcpy(uidv,eq+1,n-tl-1); uidv[n-tl-1]=0; }
           q=qe?qe+1:NULL; }
         if(uidv[0]){ jid=denv_get(&e,"LINUX_DISPLAY_DAEMON_IDENTITY");
-          if(!jid||strcmp(jid,"/bin/FrostlineJobIdentity.dylib")||denv_set(&e,"FROSTLINE_JOB_UID",uidv)){pthread_mutex_unlock(&daemon_env_lock);return -15;} } }
+          if(!jid||strcmp(jid,"/bin/FrostlineJobIdentity.dylib")||denv_set(&e,"FROSTLINE_JOB_UID",uidv)){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+          /* lab 2 C111: the data volume presented as APFS in the same jobs (job_identity.c); LINUX_DISPLAY_JOB_VOLUME_APFS=0 = off */
+          { const char *va=denv_get(&e,"LINUX_DISPLAY_JOB_VOLUME_APFS"); if(va&&denv_set(&e,"FROSTLINE_JOB_VOLUME_APFS",va)){pthread_mutex_unlock(&daemon_env_lock);return -15;} } } }
       if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid){ char ins[1024]; const char *parts[10]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid};
         size_t used=0; ins[0]=0;
         for(int k=0;k<10;k++){ if(!parts[k])continue;

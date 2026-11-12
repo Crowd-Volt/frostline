@@ -35,14 +35,28 @@ ST_RUN = re.compile(r'Test run with (\d+) tests? (?:in \d+ suites? )?(passed|fai
 # so parameterized tests were not counted at all); its per-case lines ("Test case passing 1 argument ...") are not tests.
 # lab 3 v58 (L3-0324): a test with a display name (@Test("Title is ...")) prints it quoted: `Test "Title is ..." with 3 test cases
 # passed`; those lines did not match (the name had to end in ')'), so such tests were never counted (MEASURED: NetNewsWire 5 of 6)
-ST_NAME = r'(\S.*?\)|"[^"\n]*")'
+# lab 3 v62 (L3-0336): a display name may itself contain '"' (`Test "key=Jefe, data="what do you want for nothing?"" passed`,
+# MEASURED in NetNewsWire RSCore): the quoted name runs lazily to the '"' that the rest of the result line follows; it was
+# `"[^"]*"`, so such a test had no result and was missing from the JUnit and the count
+ST_NAME = r'(\S.*?\)|"[^\n]*?")'
 ST_CASE = re.compile(r"^\S* ?Test (?!case passing )" + ST_NAME + r"(?: with \d+ test cases?)? (passed|failed|skipped)(?: after (\d+(?:\.\d+)?) seconds)?", re.M)
 ST_ISSUE = re.compile(r"^\S* ?Test " + ST_NAME + r" recorded an issue at (\S+?):? (.*)$", re.M)
 ST_START = re.compile(r"Test run started\.")
 # lab 3 v46: Swift Testing prints "◇ Test name() started." for each test (hosted runs too); a started test with no result line
 # is open. Activity = any XCTest case/suite line or Swift Testing test line (the hang stop's clock).
 ST_TEST_START = re.compile(r"^\S* ?Test (?!case passing )" + ST_NAME + r" started\.$", re.M)
-ACTIVITY = re.compile(r"^(?:Test Case '|Test Suite '|\S* ?Test (?:\S.*?\)|\"[^\"\n]*\") (?:started\.|passed|failed|skipped|recorded an issue|with \d+ test cases?))", re.M)
+ACTIVITY = re.compile(r"^(?:Test Case '|Test Suite '|\S* ?Test (?:\S.*?\)|\"[^\n]*?\") (?:started\.|passed|failed|skipped|recorded an issue|with \d+ test cases?))", re.M)
+# lab 3 v62 (L3-0336): a result line glued to text the test process wrote without a newline (ImageIO's
+# `sysctlbyname for kern.hv_vmm_present failed with status -1✔ Test x() passed after 0.140 seconds.`, MEASURED in NetNewsWire
+# RSCore and Images) did not start a line, so the test counted as started without a result (crashed). logs() puts a newline
+# before every Swift Testing symbol + " Test " and every "Test Case '-[" / "Test Suite '" that does not start a line. The
+# symbols are swift-testing's Event.Symbol (Unicode forms, plus the SF Symbols private-use plane): ◇ ➜ ✔ ✘ ⚠ ↳ ⎙ ±.
+ST_SYMBOL = '[\u25C7\u279C\u2714\u2718\u26A0\u21B3\u2399\u00B1\U00100000-\U0010FFFF]\uFE0E?'
+GLUED = re.compile(r"(?<=[^\n])(?=" + ST_SYMBOL + r" Test |Test Case '-\[|Test Suite '[^'\n]+' (?:started|passed|failed) at)")
+
+
+def unglue(txt):
+    return GLUED.sub('\n', txt)
 
 
 SUITE_START = re.compile(r"^Test Suite '([^']+)' started at", re.M)
@@ -239,8 +253,14 @@ def configure(cfg, skip_file, test_timeout=0):
 
 
 def logs(app_run):
-    return ''.join((Path(app_run) / n).read_text(errors='replace') for n in ('stdout.log', 'stderr.log')
-                   if (Path(app_run) / n).exists())
+    return unglue(''.join((Path(app_run) / n).read_text(errors='replace') for n in ('stdout.log', 'stderr.log')
+                          if (Path(app_run) / n).exists()))
+
+
+def st_seen(txt):
+    """lab 3 v62 (L3-0337): Swift Testing tests that started or reported in one iteration (relaunch progress: Swift Testing
+    tests are not in the skip list, so a relaunch that reached tests no earlier iteration reached made progress)."""
+    return set(ST_TEST_START.findall(txt)) | {nm for nm, _, _ in ST_CASE.findall(txt)}
 
 
 CHILD = re.compile(r'launched actual-child pid=(\d+)')

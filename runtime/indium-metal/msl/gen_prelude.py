@@ -293,6 +293,7 @@ for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")] + ([] if HALF_I
     K = f"v4{tt}"; V4 = f"{t}4"
     w(f"{V4} __air_sample_2d_{t}(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, bool, float, float, int) __asm__(\"air.sample_texture_2d.{K}\");")
     w(f"{V4} __air_read_2d_{t}(__global _texture_2d_t*, uint2, uint) __asm__(\"air.read_texture_2d.{K}\");")
+    w(f"void __air_write_2d_{t}(__global _texture_2d_t*, uint2, {V4}, uint) __asm__(\"air.write_texture_2d.{K}\");")
 # 1D array textures (Rive's gradient ramps)
 for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")]:
     w(f"{t}4 __air_sample_1da_{t}(__global _texture_1d_t*, __constant _sampler_t*, float, int, bool, int, bool, float, float, int) __asm__(\"air.sample_texture_1d_array.v4{tt}\");")
@@ -333,7 +334,8 @@ for t in ["float", "int", "uint"] + ([] if HALF_IS_FLOAT else ["half"]):
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, gradient2d g) const {{ float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
     return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, true, fmax(l, 0.0f), 0.0f, 0); }}
-  FLMSL_INLINE {t}4 read(uint2 c, uint lod = 0) const {{ return __air_read_2d_{t}(t, c, lod); }}
+  FLMSL_INLINE {t}4 read(uint2 c, uint lod = 0) const {{ static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2d_{t}(t, c, lod); }}
+  FLMSL_INLINE void write({t}4 value, uint2 c, uint lod = 0) const {{ static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2d_{t}(t, c, value, lod); }}
 {"" if SHORT_IS_INT else f"  FLMSL_INLINE {t}4 read(ushort2 c, uint lod = 0) const {{{{ return __air_read_2d_{t}(t, __builtin_convertvector(c, uint2), lod); }}}}"}
   FLMSL_INLINE uint get_width(uint lod = 0) const {{ return (uint)__air_tex_width_2d(t, lod); }}
   FLMSL_INLINE uint get_height(uint lod = 0) const {{ return (uint)__air_tex_height_2d(t, lod); }}

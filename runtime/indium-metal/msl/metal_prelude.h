@@ -887,10 +887,13 @@ struct sampler { __constant _sampler_t* s; ulong st;
 
 float4 __air_sample_2d_float(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d.v4f32");
 float4 __air_read_2d_float(__global _texture_2d_t*, uint2, uint) __asm__("air.read_texture_2d.v4f32");
+void __air_write_2d_float(__global _texture_2d_t*, uint2, float4, uint) __asm__("air.write_texture_2d.v4f32");
 int4 __air_sample_2d_int(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d.v4i32");
 int4 __air_read_2d_int(__global _texture_2d_t*, uint2, uint) __asm__("air.read_texture_2d.v4i32");
+void __air_write_2d_int(__global _texture_2d_t*, uint2, int4, uint) __asm__("air.write_texture_2d.v4i32");
 uint4 __air_sample_2d_uint(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d.v4i32");
 uint4 __air_read_2d_uint(__global _texture_2d_t*, uint2, uint) __asm__("air.read_texture_2d.v4i32");
+void __air_write_2d_uint(__global _texture_2d_t*, uint2, uint4, uint) __asm__("air.write_texture_2d.v4i32");
 float4 __air_sample_1da_float(__global _texture_1d_t*, __constant _sampler_t*, float, int, bool, int, bool, float, float, int) __asm__("air.sample_texture_1d_array.v4f32");
 int4 __air_sample_1da_int(__global _texture_1d_t*, __constant _sampler_t*, float, int, bool, int, bool, float, float, int) __asm__("air.sample_texture_1d_array.v4i32");
 uint4 __air_sample_1da_uint(__global _texture_1d_t*, __constant _sampler_t*, float, int, bool, int, bool, float, float, int) __asm__("air.sample_texture_1d_array.v4i32");
@@ -956,7 +959,8 @@ template<access A> struct texture2d<float, A> { __global _texture_2d_t* t;
   FLMSL_INLINE float4 sample(sampler s, float2 c, gradient2d g) const { float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
     return __air_sample_2d_float(t, s.ptr(), c, true, (int2)0, true, fmax(l, 0.0f), 0.0f, 0); }
-  FLMSL_INLINE float4 read(uint2 c, uint lod = 0) const { return __air_read_2d_float(t, c, lod); }
+  FLMSL_INLINE float4 read(uint2 c, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2d_float(t, c, lod); }
+  FLMSL_INLINE void write(float4 value, uint2 c, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2d_float(t, c, value, lod); }
 
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
@@ -969,7 +973,8 @@ template<access A> struct texture2d<int, A> { __global _texture_2d_t* t;
   FLMSL_INLINE int4 sample(sampler s, float2 c, gradient2d g) const { float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
     return __air_sample_2d_int(t, s.ptr(), c, true, (int2)0, true, fmax(l, 0.0f), 0.0f, 0); }
-  FLMSL_INLINE int4 read(uint2 c, uint lod = 0) const { return __air_read_2d_int(t, c, lod); }
+  FLMSL_INLINE int4 read(uint2 c, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2d_int(t, c, lod); }
+  FLMSL_INLINE void write(int4 value, uint2 c, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2d_int(t, c, value, lod); }
 
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
@@ -982,7 +987,8 @@ template<access A> struct texture2d<uint, A> { __global _texture_2d_t* t;
   FLMSL_INLINE uint4 sample(sampler s, float2 c, gradient2d g) const { float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
     return __air_sample_2d_uint(t, s.ptr(), c, true, (int2)0, true, fmax(l, 0.0f), 0.0f, 0); }
-  FLMSL_INLINE uint4 read(uint2 c, uint lod = 0) const { return __air_read_2d_uint(t, c, lod); }
+  FLMSL_INLINE uint4 read(uint2 c, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2d_uint(t, c, lod); }
+  FLMSL_INLINE void write(uint4 value, uint2 c, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2d_uint(t, c, value, lod); }
 
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }

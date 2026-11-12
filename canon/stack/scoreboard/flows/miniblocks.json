@@ -10,7 +10,7 @@
  },
  "core": {
   "gate": null,
-  "validated": "lab 4 turn 22 (discovery: the world renders)",
+  "validated": "canon4.30: swipe in interface points for C119; was lab 4 turn 22 (discovery: the world renders)",
   "why": "look around the voxel world",
   "steps": [
    {
@@ -18,13 +18,13 @@
    },
    {
     "swipe": [
-     320,
-     400,
-     120,
-     420,
+     600,
+     200,
+     300,
+     220,
      500
     ],
-    "note": "pan the camera"
+    "note": "pan the camera (canon4.30: interface points, lab 2 #245 C119; the landscape scene is 874x402, the old screen-space end y=420 was off the interface)"
    },
    {
     "wait": 2

@@ -15,7 +15,8 @@ up:   a fresh WORK/config (0700) with only `demo:`, `frontend:`, `http:` (127.0.
       bind beyond loopback: HA's mDNS otherwise binds *:5353, and the kit's private DNS-SD daemon then refuses every app launch on
       the host (MEASURED turn 45). up fails if HA still holds a non-loopback TCP listener or UDP socket. Onboarding is completed through its API: the
       owner (random name and password, only in WORK/secrets.json, 0600), core config, analytics off, integration step. The app
-      then meets a finished server and shows the login form.
+      then meets a finished server and shows the login form. The YAML http block is promoted from HA's pending trial to stable
+      (L4-0154): unpromoted, HA reverts and exits 5 minutes after start.
 down: stops HA by its recorded PID (exact argv) and deletes WORK.
 Prints one JSON line. Credentials are never printed."""
 import argparse, json, os, shutil, subprocess, sys, time
@@ -51,6 +52,43 @@ demo:
 logger:
   default: warning
 """ % PORT
+
+
+# L4-0154 (t55, MEASURED: HA 2026.11 exited 5 min after every `up`, idle, no app: "Pending HTTP config was not confirmed within
+# 0:05:00; reverting to the stable config and restarting"; with no supervisor the restart is an exit). The YAML `http:` block is
+# migrated into the store as a *pending* trial that must be promoted (`http/config/promote`, admin websocket). `up` promotes it
+# with the owner's token, through HA's own aiohttp (the venv), the token on stdin (never in argv), and checks nothing is pending.
+PROMOTE = r"""
+import asyncio, json, sys
+import aiohttp
+async def main():
+    tok = json.loads(sys.stdin.read())['token']
+    async with aiohttp.ClientSession() as s:
+        async with s.ws_connect('ws://127.0.0.1:%d/api/websocket', timeout=30) as ws:
+            await ws.receive_json()
+            await ws.send_json({'type': 'auth', 'access_token': tok})
+            if (await ws.receive_json()).get('type') != 'auth_ok':
+                return print(json.dumps({'ok': False, 'error': 'auth'}))
+            out = {}
+            for i, t in ((1, 'http/config/promote'), (2, 'http/config')):
+                await ws.send_json({'id': i, 'type': t})
+                r = await ws.receive_json()
+                out[t] = r.get('success'), (r.get('error') or {}).get('message'), r.get('result')
+            cfg = out['http/config'][2] or {}
+            print(json.dumps({'ok': bool(out['http/config'][0]) and cfg.get('pending') is None,
+                              'promote': out['http/config/promote'][:2], 'pending': cfg.get('pending') is not None,
+                              'revert_at': cfg.get('revert_at')}))
+asyncio.run(main())
+""" % PORT
+
+
+def promote_http_config(tok):
+    try:
+        p = subprocess.run([str(VENV / 'bin/python3'), '-I', '-c', PROMOTE], input=json.dumps({'token': tok}), capture_output=True,
+                           text=True, timeout=60)
+        return json.loads(p.stdout.strip().splitlines()[-1])
+    except (subprocess.TimeoutExpired, ValueError, IndexError, OSError) as e:
+        return {'ok': False, 'error': type(e).__name__}
 
 
 def hass_cmd(cfg, skip_pip=True):
@@ -132,6 +170,10 @@ def up(a):
         fx.http_json('POST', API + '/api/onboarding/analytics', {}, h)
         step = 'integration'
         fx.http_json('POST', API + '/api/onboarding/integration', {'client_id': CLIENT, 'redirect_uri': CLIENT + '?auth_callback=1'}, h)
+        step = 'http_config'
+        http_cfg = promote_http_config(tok)
+        if not http_cfg.get('ok'):
+            raise ValueError('http/config/promote: %s' % json.dumps(http_cfg)[:200])
         step = 'states'
         lights = {}
         for _ in range(60):
@@ -143,7 +185,8 @@ def up(a):
     except (OSError, ValueError, KeyError, TypeError) as e:
         if not os.environ.get('FROSTLINE_FIXTURE_KEEP'):
             stop_all(work)
-        return fx.out(ok=False, error='onboarding step %s failed: %s %s' % (step, type(e).__name__, getattr(e, 'code', '')))
+        return fx.out(ok=False, error='onboarding step %s failed: %s %s' % (step, type(e).__name__, getattr(e, 'code', '') or
+                                                                              (str(e)[:200] if step == 'http_config' else '')))
     sp = fx.write_secrets(work, {'username': user, 'password': pw, 'token': tok})
     fx.write_state(work, lights=lights)
     listen = fx.listeners([PORT])
@@ -152,6 +195,7 @@ def up(a):
         stop_all(work)
         return fx.out(ok=False, error='beyond loopback: tcp %s, udp %s; stopped' % (listen, udp))
     return fx.out(ok=bool(lights), api=API, listen=listen, udp=udp, secrets=str(sp), lights=len(lights), guard_loaded=True,
+                  http_config={k: http_cfg.get(k) for k in ('pending', 'revert_at', 'promote')},
                   blocked=guard.blocked(work), seconds=round(time.time() - t, 1), error=None if lights else 'no demo lights')
 
 

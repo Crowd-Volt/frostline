@@ -1053,6 +1053,11 @@ def _run_step(dev, st, adir, remaining):
                                    ('min_new_frames', reg.get('new_frames'), 'new content in %s frames < %s'),
                                    ('min_new_per_s', reg.get('new_per_s'), 'new content %s frames/s < %s'),
                                    ('min_kept_pct', r.get('kept_pct'), 'kept %s%% of presented < %s')):
+                if key == 'min_kept_pct' and key in st and have is None and r.get('clock') == 'observed':
+                    # L4-0153: a kit without DisplayHost's present record (canon4.28 stock) counts no presented frames, so
+                    # "kept of presented" is unknown, not low: skipped with that reason (the other floors still hold)
+                    row['skipped'] = 'kept-of-presented: no present record on this kit (clock observed)'
+                    continue
                 if key in st and (have is None or have < float(st[key])):
                     bad.append(fmt % (have, st[key]))
             if bad:
@@ -1135,7 +1140,10 @@ def _run_step(dev, st, adir, remaining):
     why = r.get('message') or r.get('error') or r.get('warning') or \
         'ok=false, no message (%s)' % ', '.join('%s=%s' % (k, r[k]) if isinstance(r[k], (bool, int, float)) else k
                                                for k in sorted(r) if k != 'ok')[:200]
-    return dict(row, ok=ok, s=r.get('_s'), error=None if ok else why)
+    out = dict(row, ok=ok, s=r.get('_s'), error=None if ok else why)
+    if k == 'back' and r.get('how'):   # L4-0153: a back item was tapped, or (none on screen) an edge swipe was sent
+        out['how'] = r['how']
+    return out
 
 
 COUNTED = ('wait', 'screenshot', 'ui_tree')
@@ -1211,6 +1219,9 @@ def _attempt(dev, app, flow, out_dir, n_devices, variant, cpus, k, label, ticket
     row = {'app': app['name'], 'device': dev, 'attempt': k, 't0': round(t0, 1)}
     if cold:
         row['cold_gate'] = cold
+    restarts = ensure_fixtures(flow)   # lab 4 L4-0154: a fixture that stopped serving is restarted before the app meets it
+    if restarts:
+        row['fixture_restarts'] = restarts
     if app.get('app_missing') and not app.get('twin_of') and not (app.get('installed') or {}).get('app'):
         # lab 4 L4-0147: a registered build that has not landed (wave 5 before the Mac/Blacksmith builds): not run, not a launch failure
         row.update(launch='not-landed', launch_error='bundle not landed: %s' % app['app_missing'], usable=False, core='not-run',
@@ -1722,6 +1733,53 @@ def fixture_health(flow):
     return out
 
 
+FIXTURE_LOCK = threading.Lock()
+FIXTURE_RESTARTS = {}   # name -> restarts this run (L4-0154)
+FIXTURE_RESTART_MAX = int(os.environ.get('FROSTLINE_FIXTURE_RESTART_MAX', '3'))
+FIXTURE_LOG = []        # the run's fixture log (start_fixtures' list), so restarts land in it too
+PAST_SECRETS = set()
+
+
+def ensure_fixtures(flow):
+    """lab 4 L4-0154 (t54: the Home Assistant fixture was down at wave 4's failing step, both tries): before each attempt,
+    `EXEC status` every exec fixture the flow declares; one that is up for this run but not serving is restarted (`down`, then
+    `up`: fresh data and credentials, which the flow reads at type time). Bounded per fixture per run. Returns the restarts."""
+    done = []
+    with FIXTURE_LOCK:   # one check per fixture at a time (attempts run on several devices)
+        for fx in flow.get('fixtures', []):
+            name = fx.get('name') or (Path(fx['exec']).stem if fx.get('exec') else None)
+            if not fx.get('exec') or name not in FIXTURES:
+                continue
+            h = run_fixture(FIXTURES[name], ['status'], 30)
+            if h.get('ok'):
+                continue
+            entry = {'name': name, 'stage': 'restart', 'status': {k: h.get(k) for k in ('alive', 'serving', 'error')},
+                     'n': FIXTURE_RESTARTS.get(name, 0) + 1}
+            if FIXTURE_RESTARTS.get(name, 0) >= FIXTURE_RESTART_MAX:
+                entry.update(ok=False, error='restart cap (%d) reached' % FIXTURE_RESTART_MAX)
+            else:
+                FIXTURE_RESTARTS[name] = entry['n']
+                spec = {'exec': FIXTURES[name]['exec']}
+                try:   # keep the old credentials for the scrub: earlier attempts may have typed them
+                    PAST_SECRETS.update(str(v) for v in json.loads(Path(FIXTURES[name]['secrets']).read_text()).values() if str(v))
+                except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                    pass
+                d = run_fixture(FIXTURES[name], ['down'], 120)
+                r = run_fixture(spec, ['up'], float(fx.get('timeout_s', 600)))
+                entry.update(ok=bool(r.get('ok')), down_ok=bool(d.get('ok')), seconds=r.get('_s'), error=r.get('error'))
+                if r.get('ok'):
+                    FIXTURES[name] = dict(FIXTURES[name], secrets=r.get('secrets'))
+                    if r.get('trust_roots'):   # a restarted fixture may mint a new lab CA (L4-0124): trust it like at start
+                        added = [trust_cli(['add-root', path]) for path in r['trust_roots']]
+                        FIXTURES[name]['trusted'] = list(FIXTURES[name].get('trusted') or []) + \
+                            [x['added']['sha256'][:16] for x in added if x.get('ok')]
+                        entry['trusted_roots'] = sum(1 for x in added if x.get('ok'))
+            FIXTURE_LOG.append(entry)
+            print(json.dumps({'fixture': entry}), flush=True)
+            done.append({k: entry.get(k) for k in ('name', 'n', 'ok', 'seconds', 'error')})
+    return done
+
+
 USER_SECRETS = {}   # lab 4 L4-0151: `--secrets FILE` values ("FIXTURE.KEY" or "KEY" -> value); never printed or written
 
 
@@ -1751,6 +1809,7 @@ def fixture_value(ref):
 
 def fixture_secrets():
     vals = {v for v in USER_SECRETS.values() if v}   # L4-0151: --secrets values are scrubbed like a fixture's
+    vals |= PAST_SECRETS   # L4-0154: a restarted fixture's earlier credentials (typed by earlier attempts) are scrubbed too
     for fx in FIXTURES.values():
         try:
             vals |= {str(v) for v in json.loads(Path(fx['secrets']).read_text()).values() if str(v)}
@@ -1941,6 +2000,9 @@ def stop_fixtures(log):
 
 
 def start_fixtures(flows, root, log=None):
+    global FIXTURE_LOG
+    if log is not None:
+        FIXTURE_LOG = log   # L4-0154: ensure_fixtures' restarts are logged with the run's fixtures
     procs, seen = [], set()
     for f in flows.values():
         for fx in f.get('fixtures', []):

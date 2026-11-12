@@ -2610,6 +2610,17 @@ def status(a):
         if w.exists():
             e['in_progress_stage'] = json.loads(w.read_text()).get('stage')
         out['runtimes'][key] = e
+    # lab 3 v62 (L3-0342): the Xcode whose XCTest files `setup --derive` put in this state (machine.json is readable only by the
+    # service user; tools such as the build stream's flb compare it with the Xcode their products were built with)
+    try:
+        m = json.loads((state_dir() / 'machine.json').read_text())
+        x = ((m.get('derived') or {}).get('additions-xct') or {})
+        out['xctest'] = dict({k: (x.get('xctest') or {}).get(k) for k in ('version', 'build', 'form', 'files')}, derived=True) \
+            if x else {'derived': False}
+    except FileNotFoundError:
+        out['xctest'] = {'derived': False}
+    except (OSError, ValueError) as e:
+        out['xctest'] = {'derived': None, 'error': repr(e)[:200]}
     return out
 
 
@@ -2759,6 +2770,11 @@ def main(argv=None):
                     lines.append('%s iOS %s: setup stopped during "%s". Run frostline setup to continue.' % (ui.mark('warn'), BUILDS[k]['version'], e['in_progress_stage']))
                 else:
                     lines.append('%s iOS %s is not installed. Run: frostline setup' % (ui.mark('dot'), BUILDS[k]['version']))
+            x = res.get('xctest') or {}
+            if x.get('derived'):   # lab 3 v62 (L3-0342)
+                lines.append('%s XCTest files of Xcode %s (%s), %s' % (ui.mark('ok'), x.get('version'), x.get('build'), x.get('form')))
+            elif x.get('derived') is False:
+                lines.append('%s no XCTest files (frostline test needs: frostline setup --derive --xctest-platform DIR)' % ui.mark('dot'))
             ui.result(res, lines)
             return 0
         if a.runtime_tools:   # lab 4 L4-0066 (canon4.12 port)

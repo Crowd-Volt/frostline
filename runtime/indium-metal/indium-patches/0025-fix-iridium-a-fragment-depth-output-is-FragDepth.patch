@@ -1,0 +1,144 @@
+From 424133afeaaffc53028cc3cc0b4259a5727ca66a Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 04:04:57 +0000
+Subject: [PATCH] fix(iridium): a fragment depth output is FragDepth
+
+Metal's [[depth(any|greater|less)]] fragment output (AIR descriptor
+air.depth, air.depth_qualifier, air.any/air.greater/air.less) was
+emitted as a colour output at Location 0, so the depth test used the
+rasterized depth and the shader's value went to colour attachment 0.
+It is now an Output float decorated BuiltIn FragDepth, and the entry
+point declares ExecutionMode DepthReplacing (plus DepthGreater or
+DepthLess for those qualifiers), as Vulkan requires when a fragment
+shader writes depth.
+
+Found on Organic Maps (Xcode build): its depth-clearing pass
+(vsCleaner + fsClearDepth) left the depth buffer at the quad's depth,
+so every later area, line and text draw failed the depth test and the
+map showed only the clear colour (lab 3 v62, L3-0346). Organic Maps'
+library: 9 fragment functions write depth; 94/94 still translate.
+---
+ private-include/iridium/spirv.hpp |  4 +++
+ src/iridium/air.cpp               | 58 +++++++++++++++++++++++++++++--
+ 2 files changed, 59 insertions(+), 3 deletions(-)
+
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index a22e636..71c5553 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -57,6 +57,7 @@ namespace Iridium {
+ 			FragCoord = 15,
+ 			FrontFacing = 17,
+ 			PointCoord = 16,
++			FragDepth = 22,
+ 			NumWorkgroups = 24,
+ 			WorkgroupId = 26,
+ 			LocalInvocationId = 27,
+@@ -134,6 +135,9 @@ namespace Iridium {
+ 		enum class ExecutionMode: uint32_t {
+ 			OriginUpperLeft = 7,
+ 			OriginLowerLeft = 8,
++			DepthReplacing = 12,
++			DepthGreater = 14,
++			DepthLess = 15,
+ 			LocalSizeId = 38,
+ 		};
+ 
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index a39a484..357b46c 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -595,6 +595,32 @@ static uint32_t airInterfaceLocation(LLVMValueRef descriptor, uint32_t fallback)
+ 	return fallback;
+ }
+ 
++// A fragment function's [[depth(any|greater|less)]] output: AIR describes it as "air.depth", then
++// "air.depth_qualifier" and "air.any" / "air.greater" / "air.less". -1 when the descriptor is not a depth output.
++// It is the fragment's depth (SPIR-V BuiltIn FragDepth, with an execution mode that says the shader replaces it);
++// it used to be emitted as a color output at Location 0, so the depth test saw the rasterized depth (lab 3 v62:
++// Organic Maps' depth-clearing pass left every later map draw behind it).
++static int airDepthQualifier(LLVMValueRef descriptor) {
++	std::vector<LLVMValueRef> operands(DynamicLLVM::LLVMGetMDNodeNumOperands(descriptor));
++	DynamicLLVM::LLVMGetMDNodeOperands(descriptor, operands.data());
++	bool depth = false;
++	int qualifier = 0;
++	for (auto operand: operands) {
++		if (!operand || !DynamicLLVM::LLVMIsAMDString(operand)) {
++			continue;
++		}
++		auto value = llvmMDStringToStringView(operand);
++		if (value == "air.depth") {
++			depth = true;
++		} else if (value == "air.greater") {
++			qualifier = 1;
++		} else if (value == "air.less") {
++			qualifier = 2;
++		}
++	}
++	return depth ? qualifier : -1;
++}
++
+ static Iridium::SPIRV::ResultID llvmValueToResultID(Iridium::SPIRV::Builder& builder, LLVMValueRef llvmValue) {
+ 	using namespace Iridium::SPIRV;
+ 
+@@ -1737,11 +1763,29 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 		funcInfo.type = FunctionType::Fragment;
+ 
++		std::vector<SPIRV::ExecutionModeEntry> fragmentModes;
++		{
++			std::vector<LLVMValueRef> outputs(DynamicLLVM::LLVMGetMDNodeNumOperands(rootInfoOperands[1]));
++			DynamicLLVM::LLVMGetMDNodeOperands(rootInfoOperands[1], outputs.data());
++			for (auto output: outputs) {
++				int qualifier = output ? airDepthQualifier(output) : -1;
++				if (qualifier >= 0 && fragmentModes.empty()) {
++					fragmentModes.push_back({ SPIRV::ExecutionMode::DepthReplacing, false, {} });
++					if (qualifier == 1) {
++						fragmentModes.push_back({ SPIRV::ExecutionMode::DepthGreater, false, {} });
++					} else if (qualifier == 2) {
++						fragmentModes.push_back({ SPIRV::ExecutionMode::DepthLess, false, {} });
++					}
++				}
++			}
++		}
++
+ 		builder.addEntryPoint(SPIRV::EntryPoint {
+ 			SPIRV::ExecutionModel::Fragment,
+ 			funcID.id,
+ 			_name,
+ 			{},
++			std::move(fragmentModes),
+ 		});
+ 
+ 		// declare the fragment coordinate input variable
+@@ -1841,8 +1885,12 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				auto type = interfaceTypeFor(builder, llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMStructGetTypeAtIndex(funcRetType, i)));
+ 				auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Output, type, 8));
+ 				auto var = builder.addGlobalVariable(ptrType, SPIRV::StorageClass::Output);
+-				builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Location, { airInterfaceLocation(returnValueOperand, location) } });
+-				++location;
++				if (funcInfo.type == FunctionType::Fragment && airDepthQualifier(returnValueOperand) >= 0) {
++					builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Builtin, { static_cast<uint32_t>(SPIRV::BuiltinID::FragDepth) } });
++				} else {
++					builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Location, { airInterfaceLocation(returnValueOperand, location) } });
++					++location;
++				}
+ 				_outputValueIDs.push_back(var);
+ 				builder.referenceGlobalVariable(var);
+ 			}
+@@ -1858,7 +1906,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		} else {
+ 			auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Output, interfaceTypeFor(builder, type), 8));
+ 			auto var = builder.addGlobalVariable(ptrType, SPIRV::StorageClass::Output);
+-			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Location, { returnValueOperands.empty() ? 0 : airInterfaceLocation(returnValueOperands[0], 0) } });
++			if (funcInfo.type == FunctionType::Fragment && !returnValueOperands.empty() && airDepthQualifier(returnValueOperands[0]) >= 0) {
++				builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Builtin, { static_cast<uint32_t>(SPIRV::BuiltinID::FragDepth) } });
++			} else {
++				builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Location, { returnValueOperands.empty() ? 0 : airInterfaceLocation(returnValueOperands[0], 0) } });
++			}
+ 			_outputValueIDs.push_back(var);
+ 			builder.referenceGlobalVariable(var);
+ 		}
+-- 
+2.43.0
+

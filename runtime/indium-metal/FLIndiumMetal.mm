@@ -51,7 +51,7 @@ static int fl_present_readback = 0, fl_framestats = 0;
 static std::atomic<long> fl_draws{0}, fl_frames{0}, fl_cb_n{0};
 static std::atomic<double> fl_cb_ms{0};
 static double fl_now_ms(void) { return CACurrentMediaTime() * 1000.0; }
-static int fl_cache_last;   // lab 3 v51: the newLibrary log's translation-cache state (0 off, 1 hit, 2 stored, 3 not stored); set under FLLOCK
+static int fl_cache_last;   // lab 3 v51: the newLibrary log's translation-cache state (0 off, 1 hit, 2 stored, 3 not stored); set under Iridium's translation lock (L3-0348)
 
 // ---------------------------------------------------------------------------------------------------------------
 // Selector reporter (0235) plus the implemented-selector trace.
@@ -120,8 +120,10 @@ static struct objc_method_description fl_find_desc(Protocol *p, SEL s, int depth
 @class FLIDevice, FLICommandBuffer;
 static std::shared_ptr<Indium::Device> fl_idev;
 // Indium is driven from several app threads (Impeller compiles pipelines on workers while the raster thread submits);
-// object creation and submission are serialised here (a lavapipe fault without it, lab 3 v41 ls10).
-static std::recursive_mutex fl_gpu_lock;
+// object creation and submission are serialised here (a lavapipe fault without it, lab 3 v41 ls10). lab 3 v63 (L3-0348):
+// the lock is Indium's, which takes it itself around the modules it makes; translations take Iridium's own lock, never this
+// one, so a worker translating a large library (MPS, 1800+ kernels) no longer holds up the raster thread's submits.
+static std::recursive_mutex &fl_gpu_lock = Indium::objectLock();
 #define FLLOCK std::lock_guard<std::recursive_mutex> fl_guard(fl_gpu_lock)
 static FLIDevice *fl_shared;
 static const void *kFLPoolKey = &kFLPoolKey, *kFLTexKey = &kFLTexKey, *kFLIdKey = &kFLIdKey;
@@ -384,8 +386,9 @@ static void fl_record_constants(void) {
 - (NSString *)installName { return nil; }
 - (id<MTLFunction>)newFunctionWithName:(NSString *)name {
     FLHIT();
-    std::shared_ptr<Indium::Function> f;
+    std::shared_ptr<Indium::Function> f; double t0 = fl_now_ms();
     try { f = _l->newFunction(name.UTF8String); } catch (const std::exception& e) { FLLOG("newFunction %s: %s", name.UTF8String, e.what()); }
+    if (fl_now_ms() - t0 > 50) FLLOG("newFunctionWithName:%s %s in %.0f ms", name.UTF8String, f ? "translated" : "failed", fl_now_ms() - t0);
     if (!f) { if (fl_trace) FLLOG("newFunctionWithName:%s -> nil (absent or not translated)", name.UTF8String); return nil; }
     FLIFunction *fn = [FLIFunction new]; fn->_f = f; fn->_name = [name copy];
     switch (f->functionType()) {
@@ -419,7 +422,7 @@ static void fl_record_constants(void) {
         @synchronized (self) { if (!_specialised) _specialised = [NSMutableDictionary dictionary]; f = _specialised[key]; }
         if (!f) {
             std::shared_ptr<Indium::Function> sf; double t0 = fl_now_ms();
-            try { FLLOCK; sf = _l->newFunction(name.UTF8String, values); } catch (const std::exception& ex) { FLLOG("specialise %s: %s", name.UTF8String, ex.what()); }
+            try { sf = _l->newFunction(name.UTF8String, values); } catch (const std::exception& ex) { FLLOG("specialise %s: %s", name.UTF8String, ex.what()); }
             if (sf) { f = [self fl_wrap:sf name:name]; @synchronized (self) { _specialised[key] = f; } }
             if (fl_trace) FLLOG("specialised %s with %lu constants: %s (%.0f ms)", name.UTF8String, (unsigned long)consts.count, sf ? "ok" : "nil", fl_now_ms() - t0);
         }
@@ -479,13 +482,15 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 
 @interface FLIRenderEncoder : FLIObject <MTLRenderCommandEncoder>
 @end
-@implementation FLIRenderEncoder { @public std::shared_ptr<Indium::RenderCommandEncoder> _e; __unsafe_unretained FLICommandBuffer *_cb; NSMutableOrderedSet *_used; }
+@implementation FLIRenderEncoder { @public std::shared_ptr<Indium::RenderCommandEncoder> _e; __unsafe_unretained FLICommandBuffer *_cb; NSMutableOrderedSet *_used; NSString *_desc, *_vp; long _nd; }
 + (Protocol *)fl_protocol { return @protocol(MTLRenderCommandEncoder); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (void)endEncoding {
     FLHIT();
     static std::atomic<long> n{0};
-    if (fl_trace && ++n <= 40) FLLOG("render pass #%ld pipelines=[%s]", n.load(), [[_used.array componentsJoinedByString:@","] UTF8String] ?: "");
+    // lab 3 v62: with the trace, the pass's targets, load/store actions, clear values, first viewport and draw count
+    if (fl_trace && ++n <= 40) FLLOG("render pass #%ld pipelines=[%s] draws=%ld %s vp=%s", n.load(), [[_used.array componentsJoinedByString:@","] UTF8String] ?: "",
+                                     _nd, _desc.UTF8String ?: "", _vp.UTF8String ?: "-");
     _e->endEncoding();
     if (fl_trace && getenv("FROSTLINE_INDIUM_SYNC")) fflush(stderr);
 }
@@ -507,7 +512,7 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setVertexSamplerState(S(s), i); }
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setFragmentSamplerState(S(s), i); }
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setFragmentSamplerState(S(s), a, b, i); }
-- (void)setViewport:(MTLViewport)v { FLHIT(); _e->setViewport({ v.originX, v.originY, v.width, v.height, v.znear, v.zfar }); }
+- (void)setViewport:(MTLViewport)v { FLHIT(); if (fl_trace && !_vp) _vp = [NSString stringWithFormat:@"%.0f,%.0f %.0fx%.0f z%.2f-%.2f", v.originX, v.originY, v.width, v.height, v.znear, v.zfar]; _e->setViewport({ v.originX, v.originY, v.width, v.height, v.znear, v.zfar }); }
 - (void)setScissorRect:(MTLScissorRect)r { FLHIT(); Indium::ScissorRect s {}; s.x = r.x; s.y = r.y; s.width = r.width; s.height = r.height; _e->setScissorRect(s); }
 - (void)setCullMode:(MTLCullMode)m { FLHIT(); _e->setCullMode(fl_cast<Indium::CullMode>(m)); }
 - (void)setFrontFacingWinding:(MTLWinding)w { FLHIT(); _e->setFrontFacingWinding(fl_cast<Indium::Winding>(w)); }
@@ -521,23 +526,23 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u {}
 - (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u stages:(MTLRenderStages)s {}
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c {
-    FLHIT(); fl_draws++; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c);
+    FLHIT(); fl_draws++; _nd++; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c);
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n {
-    FLHIT(); fl_draws++; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n);
+    FLHIT(); fl_draws++; _nd++; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n);
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n baseInstance:(NSUInteger)bi {
-    FLHIT(); fl_draws++; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n, bi);
+    FLHIT(); fl_draws++; _nd++; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n, bi);
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o {
-    FLHIT(); REF(b); fl_draws++; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o);
+    FLHIT(); REF(b); fl_draws++; _nd++; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o);
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o instanceCount:(NSUInteger)n {
-    FLHIT(); REF(b); fl_draws++; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n);
+    FLHIT(); REF(b); fl_draws++; _nd++; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n);
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
                 instanceCount:(NSUInteger)n baseVertex:(NSInteger)bv baseInstance:(NSUInteger)bi {
-    FLHIT(); REF(b); fl_draws++; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n, bv, bi);
+    FLHIT(); REF(b); fl_draws++; _nd++; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n, bv, bi);
 }
 @end
 
@@ -685,8 +690,13 @@ static void fl_surface_writeback(FLITexture *t) {
     @public std::shared_ptr<Indium::CommandBuffer> _cb; id<MTLCommandQueue> _queue; NSMutableArray *_completed, *_scheduled, *_present;
     MTLCommandBufferStatus _status; BOOL _committed; dispatch_group_t _done; double _commitMs; NSMutableSet *_refs;
     NSMutableArray *_signals;   // lab 3 v61 L3-0333: (shared event, value) pairs set at completion
+    NSMutableDictionary *_userDictionary;
 }
 - (void)fl_retain:(id)o { @synchronized (self) { if (!_refs) _refs = [NSMutableSet set]; [_refs addObject:o]; } }
+// lab 3 v63 (L3-0349): Metal's command buffers carry a mutable userDictionary (MTLToolsCommandBuffer, MTLIOAccelCommandBuffer).
+// MPS keeps its per-buffer state in it: it stores a new array there, releases its own reference and goes on using the
+// array, so a nil dictionary freed it at once (Flutter's image resize through MPSImageBilinearScale: SIGSEGV in objc_msgSend).
+- (NSMutableDictionary *)userDictionary { @synchronized (self) { if (!_userDictionary) _userDictionary = [NSMutableDictionary dictionary]; return _userDictionary; } }
 + (Protocol *)fl_protocol { return @protocol(MTLCommandBuffer); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (id<MTLCommandQueue>)commandQueue { return _queue; }
@@ -743,6 +753,15 @@ static void fl_surface_writeback(FLITexture *t) {
     rp.renderTargetWidth = p.renderTargetWidth; rp.renderTargetHeight = p.renderTargetHeight; rp.renderTargetArrayLength = p.renderTargetArrayLength;
     rp.defaultRasterSampleCount = p.defaultRasterSampleCount;
     FLIRenderEncoder *e = [FLIRenderEncoder new]; e->_cb = self;
+    if (fl_trace) {
+        NSMutableString *ds = [NSMutableString string];
+        for (int i = 0; i <= last; i++) { MTLRenderPassColorAttachmentDescriptor *a = p.colorAttachments[i];
+            [ds appendFormat:@"c%d=%p %lux%lu f%lu L%lu S%lu clear(%.2f,%.2f,%.2f,%.2f) ", i, (__bridge void *)a.texture, (unsigned long)a.texture.width, (unsigned long)a.texture.height,
+                (unsigned long)a.texture.pixelFormat, (unsigned long)a.loadAction, (unsigned long)a.storeAction, a.clearColor.red, a.clearColor.green, a.clearColor.blue, a.clearColor.alpha]; }
+        if (p.depthAttachment.texture) [ds appendFormat:@"d=%p f%lu L%lu S%lu clear=%.2f", (__bridge void *)p.depthAttachment.texture, (unsigned long)p.depthAttachment.texture.pixelFormat,
+            (unsigned long)p.depthAttachment.loadAction, (unsigned long)p.depthAttachment.storeAction, p.depthAttachment.clearDepth];
+        e->_desc = ds;
+    }
     for (int i = 0; i <= last; i++) { if (p.colorAttachments[i].texture) [self fl_retain:p.colorAttachments[i].texture]; if (p.colorAttachments[i].resolveTexture) [self fl_retain:p.colorAttachments[i].resolveTexture]; }
     if (p.depthAttachment.texture) [self fl_retain:p.depthAttachment.texture];
     if (p.stencilAttachment.texture) [self fl_retain:p.stencilAttachment.texture];
@@ -972,6 +991,181 @@ static void fl_dump_present(long frame, size_t w, size_t h, size_t rb, bool bgra
 @end
 
 // Device ----------------------------------------------------------------------------------------------------------
+// ---------------------------------------------------------------------------------------------------------------
+// lab 3 v62 (L3-0345): pipeline reflection. The reflection: forms returned nil, so a caller that binds uniforms by name
+// (GPUImage3: "Tried to access value of missing uniform: threshold", MEASURED by the build stream) found nothing, for any
+// library. The data is the AIR metadata Iridium already reads with the translation (Indium::Function::argumentInfo():
+// !air.vertex/fragment/kernel parameter nodes: air.buffer/texture/sampler, air.location_index, air.arg_name,
+// air.arg_type_name, air.arg_type_size, air.arg_type_align_size and a buffer's air.struct_type_info members). The objects are
+// subclasses of Metal's own MTLArgument / MTLStructType / MTLStructMember / MTL*PipelineReflection classes (Swift reads
+// reflection.fragmentArguments as [MTLArgument] and checks the element class), and each argument also conforms to
+// MTLBinding / MTLBufferBinding / MTLTextureBinding for the iOS 16 *Bindings arrays. Not reported (Iridium keeps none of it):
+// nested struct and array member types (a member's dataType is its own scalar/vector/matrix type, or Struct with no
+// structType), pointer types, threadgroup arguments, access (ReadOnly). FROSTLINE_INDIUM_REFLECTION=0 restores nil.
+static MTLDataType fl_scalar_type(const std::string& t0) {
+    std::string t = t0;
+    if (t.rfind("packed_", 0) == 0) t = t.substr(7);
+    static const struct { const char *base; MTLDataType one; } bases[] = {
+        {"float", MTLDataTypeFloat}, {"half", MTLDataTypeHalf}, {"int", MTLDataTypeInt}, {"uint", MTLDataTypeUInt},
+        {"short", MTLDataTypeShort}, {"ushort", MTLDataTypeUShort}, {"char", MTLDataTypeChar}, {"uchar", MTLDataTypeUChar},
+        {"bool", MTLDataTypeBool}, {"long", MTLDataTypeLong}, {"ulong", MTLDataTypeULong}, {"bfloat", MTLDataTypeBFloat},
+    };
+    for (auto& b : bases) {
+        size_t n = strlen(b.base);
+        if (t.compare(0, n, b.base) != 0) continue;
+        std::string rest = t.substr(n);
+        if (rest.empty()) return b.one;
+        if (rest.size() == 1 && rest[0] >= '2' && rest[0] <= '4') return (MTLDataType)(b.one + (rest[0] - '1'));
+        if (rest.size() == 3 && rest[1] == 'x' && b.one == MTLDataTypeFloat) {   // floatCxR: Float2x2 .. Float4x4 in column-major order
+            int c = rest[0] - '0', r = rest[2] - '0';
+            if (c >= 2 && c <= 4 && r >= 2 && r <= 4) return (MTLDataType)(MTLDataTypeFloat2x2 + (c - 2) * 3 + (r - 2));
+        }
+        if (rest.size() == 3 && rest[1] == 'x' && b.one == MTLDataTypeHalf) {
+            int c = rest[0] - '0', r = rest[2] - '0';
+            if (c >= 2 && c <= 4 && r >= 2 && r <= 4) return (MTLDataType)(MTLDataTypeHalf2x2 + (c - 2) * 3 + (r - 2));
+        }
+    }
+    return MTLDataTypeNone;
+}
+static MTLDataType fl_member_type(const std::string& t) {
+    MTLDataType d = fl_scalar_type(t);
+    return d != MTLDataTypeNone ? d : (t.empty() ? MTLDataTypeNone : MTLDataTypeStruct);
+}
+static bool fl_reflection_on() { static int on = -1; if (on < 0) { const char *v = getenv("FROSTLINE_INDIUM_REFLECTION"); on = !(v && !strcmp(v, "0")); } return on; }
+
+@interface FLIStructMember : MTLStructMember @end
+@implementation FLIStructMember { @public NSString *_n; NSUInteger _o; MTLDataType _t; }
+- (NSString *)name { return _n; }
+- (NSUInteger)offset { return _o; }
+- (MTLDataType)dataType { return _t; }
+- (MTLStructType *)structType { return nil; }
+- (MTLArrayType *)arrayType { return nil; }
+- (MTLTextureReferenceType *)textureReferenceType { return nil; }
+- (MTLPointerType *)pointerType { return nil; }
+- (NSUInteger)argumentIndex { return 0; }
+- (NSString *)description { return [NSString stringWithFormat:@"<FLIStructMember %@ offset=%lu type=%ld>", _n, (unsigned long)_o, (long)_t]; }
+@end
+@interface FLIStructType : MTLStructType @end
+@implementation FLIStructType { @public NSArray<MTLStructMember *> *_m; }
+- (NSArray<MTLStructMember *> *)members { return _m; }
+- (MTLStructMember *)memberByName:(NSString *)name { for (MTLStructMember *m in _m) if ([m.name isEqualToString:name]) return m; return nil; }
+- (MTLDataType)dataType { return MTLDataTypeStruct; }
+@end
+@interface FLIArgument : MTLArgument @end
+@implementation FLIArgument {
+    @public NSString *_n; MTLArgumentType _k; NSUInteger _i, _size, _align; MTLDataType _dt; FLIStructType *_st;
+    MTLTextureType _tt; MTLDataType _tdt; BOOL _depth;
+}
+- (NSString *)name { return _n; }
+- (MTLArgumentType)type { return _k; }
+- (MTLBindingAccess)access { return MTLBindingAccessReadOnly; }
+- (NSUInteger)index { return _i; }
+- (BOOL)isActive { return YES; }
+- (BOOL)isUsed { return YES; }
+- (BOOL)isArgument { return NO; }
+- (NSUInteger)bufferAlignment { return _align; }
+- (NSUInteger)bufferDataSize { return _size; }
+- (MTLDataType)bufferDataType { return _dt; }
+- (MTLStructType *)bufferStructType { return _st; }
+- (MTLPointerType *)bufferPointerType { return nil; }
+- (NSUInteger)threadgroupMemoryAlignment { return 0; }
+- (NSUInteger)threadgroupMemoryDataSize { return 0; }
+- (MTLTextureType)textureType { return _tt; }
+- (MTLDataType)textureDataType { return _tdt; }
+- (BOOL)isDepthTexture { return _depth; }
+- (NSUInteger)arrayLength { return 1; }
+- (NSString *)description { return [NSString stringWithFormat:@"<FLIArgument %@ type=%ld index=%lu size=%lu members=%@>", _n, (long)_k, (unsigned long)_i, (unsigned long)_size, _st ? _st->_m : @"-"]; }
+@end
+// One class per kind: the *Bindings arrays hold id<MTLBinding>, and a caller tells a buffer from a texture with `as? MTLBufferBinding`.
+// The protocols are added at load, not declared in @interface (MTLArgument's -type is MTLArgumentType, MTLBinding's MTLBindingType).
+@interface FLIBufferArgument : FLIArgument @end
+@implementation FLIBufferArgument
++ (void)load { class_addProtocol(self, @protocol(MTLBinding)); class_addProtocol(self, @protocol(MTLBufferBinding)); }
+@end
+@interface FLITextureArgument : FLIArgument @end
+@implementation FLITextureArgument
++ (void)load { class_addProtocol(self, @protocol(MTLBinding)); class_addProtocol(self, @protocol(MTLTextureBinding)); }
+@end
+@interface FLISamplerArgument : FLIArgument @end
+@implementation FLISamplerArgument
++ (void)load { class_addProtocol(self, @protocol(MTLBinding)); }
+@end
+@interface FLIRenderReflection : MTLRenderPipelineReflection @end
+@implementation FLIRenderReflection { @public NSArray *_v, *_f; }
+- (NSArray<MTLArgument *> *)vertexArguments { return _v; }
+- (NSArray<MTLArgument *> *)fragmentArguments { return _f; }
+- (NSArray<MTLArgument *> *)tileArguments { return @[]; }
+- (NSArray<id<MTLBinding>> *)vertexBindings { return _v; }
+- (NSArray<id<MTLBinding>> *)fragmentBindings { return _f; }
+- (NSArray<id<MTLBinding>> *)tileBindings { return @[]; }
+- (NSArray<id<MTLBinding>> *)objectBindings { return @[]; }
+- (NSArray<id<MTLBinding>> *)meshBindings { return @[]; }
+@end
+@interface FLIComputeReflection : MTLComputePipelineReflection @end
+@implementation FLIComputeReflection { @public NSArray *_a; }
+- (NSArray<MTLArgument *> *)arguments { return _a; }
+- (NSArray<id<MTLBinding>> *)bindings { return _a; }
+@end
+
+static NSArray *fl_reflect(id<MTLFunction> fn) {
+    if (!fn || ![(id)fn isKindOfClass:[FLIFunction class]]) return @[];
+    std::vector<Indium::ArgumentInfo> infos;
+    try { FLLOCK; infos = ((FLIFunction *)fn)->_f->argumentInfo(); } catch (const std::exception& ex) { FLLOG("reflection %s: %s", fn.name.UTF8String, ex.what()); }
+    NSMutableArray *out = [NSMutableArray array];
+    for (auto& a : infos) {
+        FLIArgument *g = a.kind == Indium::ArgumentKind::Buffer ? [FLIBufferArgument new]
+                       : a.kind == Indium::ArgumentKind::Texture ? (FLIArgument *)[FLITextureArgument new] : (FLIArgument *)[FLISamplerArgument new];
+        g->_n = [NSString stringWithUTF8String:a.name.c_str()]; g->_i = a.index; g->_size = a.size; g->_align = a.alignment;
+        g->_tt = MTLTextureType2D; g->_tdt = MTLDataTypeNone;
+        switch (a.kind) {
+        case Indium::ArgumentKind::Buffer: {
+            g->_k = MTLArgumentTypeBuffer;
+            if (!a.members.empty()) {
+                NSMutableArray *ms = [NSMutableArray array];
+                for (auto& m : a.members) {
+                    FLIStructMember *sm = [FLIStructMember new];
+                    sm->_n = [NSString stringWithUTF8String:m.name.c_str()]; sm->_o = m.offset; sm->_t = fl_member_type(m.typeName);
+                    [ms addObject:sm];
+                }
+                FLIStructType *st = [FLIStructType new]; st->_m = ms; g->_st = st; g->_dt = MTLDataTypeStruct;
+            } else {
+                g->_dt = fl_member_type(a.typeName);
+            }
+            break;
+        }
+        case Indium::ArgumentKind::Texture: {
+            g->_k = MTLArgumentTypeTexture;
+            const std::string& t = a.typeName;   // e.g. texture2d<float, sample>, depth2d<float, sample>, texture2d_array<half, read>
+            g->_depth = t.rfind("depth", 0) == 0;
+            size_t lt = t.find('<');
+            std::string kind = t.substr(0, lt), elem = lt == std::string::npos ? "" : t.substr(lt + 1, t.find_first_of(",>", lt) - lt - 1);
+            auto ends = [&](const char *s) { return kind.size() >= strlen(s) && kind.compare(kind.size() - strlen(s), strlen(s), s) == 0; };
+            g->_tt = ends("1d") ? MTLTextureType1D : ends("1d_array") ? MTLTextureType1DArray : ends("2d_array") ? MTLTextureType2DArray
+                   : ends("2d_ms") ? MTLTextureType2DMultisample : ends("2d_ms_array") ? MTLTextureType2DMultisampleArray
+                   : ends("cube_array") ? MTLTextureTypeCubeArray : ends("cube") ? MTLTextureTypeCube : ends("3d") ? MTLTextureType3D
+                   : ends("_buffer") ? MTLTextureTypeTextureBuffer : MTLTextureType2D;
+            g->_tdt = elem.empty() ? MTLDataTypeFloat : fl_scalar_type(elem);
+            break;
+        }
+        case Indium::ArgumentKind::Sampler: g->_k = MTLArgumentTypeSampler; break;
+        }
+        [out addObject:g];
+    }
+    return out;
+}
+static MTLRenderPipelineReflection *fl_render_reflection(MTLRenderPipelineDescriptor *d) {
+    if (!fl_reflection_on()) return nil;
+    FLIRenderReflection *r = [FLIRenderReflection new]; r->_v = fl_reflect(d.vertexFunction); r->_f = fl_reflect(d.fragmentFunction);
+    if (fl_trace) FLLOG("reflection %s: vertex %@ fragment %@", d.vertexFunction.name.UTF8String, r->_v, r->_f);
+    return r;
+}
+static MTLComputePipelineReflection *fl_compute_reflection(id<MTLFunction> f) {
+    if (!fl_reflection_on()) return nil;
+    FLIComputeReflection *r = [FLIComputeReflection new]; r->_a = fl_reflect(f);
+    if (fl_trace) FLLOG("reflection %s: %@", f.name.UTF8String, r->_a);
+    return r;
+}
+
 @interface FLIDevice : FLIObject <MTLDevice>
 @end
 @implementation FLIDevice
@@ -1071,6 +1265,7 @@ static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
     FLHIT();
     Indium::DepthStencilDescriptor dd {};
     dd.depthCompareFunction = fl_cast<Indium::CompareFunction>(d.depthCompareFunction); dd.depthWriteEnabled = d.depthWriteEnabled;
+    if (fl_trace) FLLOG("depth-stencil state compare=%lu write=%d stencil=%d", (unsigned long)d.depthCompareFunction, d.depthWriteEnabled, d.frontFaceStencil != nil);
     if (d.frontFaceStencil) dd.frontFaceStencil = fl_stencil(d.frontFaceStencil);
     if (d.backFaceStencil) dd.backFaceStencil = fl_stencil(d.backFaceStencil);
     FLIDepthStencil *s = [FLIDepthStencil new];
@@ -1085,7 +1280,7 @@ static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
     double t0 = fl_now_ms();
     std::shared_ptr<Indium::Library> l;
     fl_cache_last = 0;
-    try { FLLOCK; l = fl_idev->newLibrary(bytes, len); } catch (const std::exception& ex) { FLLOG("newLibrary: %s", ex.what()); }
+    try { l = fl_idev->newLibrary(bytes, len); } catch (const std::exception& ex) { FLLOG("newLibrary: %s", ex.what()); }
     if (!l) { if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: library could not be translated"); FLLOG("newLibrary %zu bytes -> nil", len); return nil; }
     FLILibrary *lib = [FLILibrary new]; lib->_l = l;
     // function names from the metallib's function list (MTLB header: list offset at 24)
@@ -1103,7 +1298,9 @@ static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
     }
     lib->_names = names;
     static const char *cs[] = { "", ", cache hit", ", translated and cached", ", translated (not cached)" };
-    FLLOG("newLibrary %zu bytes, %lu functions, %.0f ms%s", len, (unsigned long)names.count, fl_now_ms() - t0, cs[fl_cache_last & 3]);
+    size_t dt = Indium::deferredLibraryThreshold(); bool deferred = dt > 0 && Indium::metallibFunctionCount(bytes, len) > dt;
+    FLLOG("newLibrary %zu bytes, %lu functions, %.0f ms%s", len, (unsigned long)names.count, fl_now_ms() - t0,
+          deferred ? ", deferred (each function is translated when first asked for)" : cs[fl_cache_last & 3]);
     return lib;
 }
 - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)e {
@@ -1367,7 +1564,9 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)r error:(NSError **)e {
-    if (r) *r = nil; return [self newRenderPipelineStateWithDescriptor:d error:e];
+    id<MTLRenderPipelineState> p = [self newRenderPipelineStateWithDescriptor:d error:e];
+    if (r) *r = p ? fl_render_reflection(d) : nil;   // lab 3 v62 (L3-0345)
+    return p;
 }
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(MTLNewRenderPipelineStateCompletionHandler)h {
     FLHIT(); MTLRenderPipelineDescriptor *c = [d copy];
@@ -1375,7 +1574,7 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
 }
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)h {
     FLHIT(); MTLRenderPipelineDescriptor *c = [d copy];
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSError *e = nil; id<MTLRenderPipelineState> p = [self newRenderPipelineStateWithDescriptor:c error:&e]; h(p, nil, e); });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSError *e = nil; id<MTLRenderPipelineState> p = [self newRenderPipelineStateWithDescriptor:c error:&e]; h(p, p ? fl_render_reflection(c) : nil, e); });
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f error:(NSError **)e {
     FLHIT();
@@ -1387,13 +1586,24 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o
                                                           reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)e {
-    if (r) *r = nil; return [self newComputePipelineStateWithFunction:d.computeFunction error:e];
+    id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:d.computeFunction error:e];
+    if (r) *r = p ? fl_compute_reflection(d.computeFunction) : nil;   // lab 3 v62 (L3-0345)
+    return p;
 }
 - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)h {
-    FLHIT(); NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:d.computeFunction error:&e]; h(p, nil, e);
+    FLHIT(); NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:d.computeFunction error:&e]; h(p, p ? fl_compute_reflection(d.computeFunction) : nil, e);
 }
 - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)f completionHandler:(MTLNewComputePipelineStateCompletionHandler)h {
     NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:f error:&e]; h(p, e);
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f options:(MTLPipelineOption)o
+                                                        reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)e {
+    id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:f error:e];   // lab 3 v62 (L3-0345): was not implemented
+    if (r) *r = p ? fl_compute_reflection(f) : nil;
+    return p;
+}
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)f options:(MTLPipelineOption)o completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)h {
+    NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:f error:&e]; h(p, p ? fl_compute_reflection(f) : nil, e);
 }
 @end
 

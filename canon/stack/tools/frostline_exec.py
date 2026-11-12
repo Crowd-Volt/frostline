@@ -756,6 +756,22 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     return rc
 
 
+# lab 3 v62 (L3-0341): the test frameworks (Apple files of the build's platform directory, e.g. its XCTest.framework) are never
+# shown at their build path: the device's XCTest is the one `frostline setup --derive` made, and an rpath that reached the build's
+# copy first would load a second XCTest (the build stream found Open Habit's and Wikipedia's records listing the build's
+# XCTest.framework and the platform directory itself). Nothing under a *.platform/Developer directory or an Xcode.app is mapped.
+TEST_FRAMEWORKS = ('XCTest', 'XCTestCore', 'XCTestSupport', 'XCTAutomationSupport', 'XCUIAutomation', 'XCUnit', 'Testing',
+                   'XCTestSwiftSupport', '_Testing_Foundation', '_Testing_CoreGraphics', '_Testing_UIKit', '_Testing_CoreImage')
+
+
+def apple_test_path(v):
+    leaf = v.rstrip('/').rsplit('/', 1)[-1]
+    if leaf.endswith('.framework') and leaf[:-len('.framework')] in TEST_FRAMEWORKS:
+        return True
+    return any(x in v for x in ('.platform/Developer/', '/Xcode.app/', '.app/Contents/Developer/', '/Developer/Library/Frameworks/',
+                                '/Developer/Library/PrivateFrameworks/', '/Developer/usr/lib/'))
+
+
 BUILT_PATH = re.compile(rb'(/[\x21-\x7e]{1,500}?\.(?:bundle|xctest|framework|app|resources))(?=[\x00/])')
 
 
@@ -782,6 +798,8 @@ def compiled_paths(root, limit=64):
         for m in BUILT_PATH.finditer(data):
             v = m.group(1).decode('ascii', 'replace')
             if v.startswith(('/System/', '/usr/', '/Library/', '/Applications/', '/Volumes/', '/private/', '/dev/')) or '%' in v:
+                continue
+            if apple_test_path(v):   # lab 3 v62 (L3-0341)
                 continue
             if v not in out:
                 out.append(v)
@@ -828,7 +846,34 @@ def same_path_specs(root, testroot, aliases, extra, scan=None):
         add(host_for(v), v)
     for e in extra:
         h, sep, g = e.partition('=')
-        add(h, g if sep else str(Path(h).resolve()))
+        # lab 3 v62 (L3-0338): a --same-path the user named is refused when it is missing or the service user cannot read it
+        # (it was dropped without a word: Wikipedia's source folder under a mode-750 home, 2 tests failed, MEASURED by the build
+        # stream), as the products check refuses unreadable products
+        hp = os.path.expanduser(h)
+        try:
+            ok = os.path.isdir(hp) and os.access(hp, os.R_OK | os.X_OK)
+            exists = ok or os.path.exists(hp)
+        except OSError:
+            ok, exists = False, False
+        if not ok:
+            if not exists:
+                try:
+                    os.stat(hp)
+                    exists = True
+                except PermissionError:
+                    exists = True
+                except OSError:
+                    pass
+            if not exists:
+                why = 'no such directory'
+            else:
+                import getpass
+                closed = next((str(d) for d in list(reversed(Path(hp).parents)) + [Path(hp)]
+                               if not os.access(d, os.X_OK)), hp)
+                why = ('the %s user that runs Frostline cannot read %s; make every parent o+x and the folder a+rX, or copy it '
+                       'under /var/tmp and pass --same-path COPY=%s' % (getpass.getuser(), closed, os.path.abspath(hp)))
+            raise ExecError(EXIT_EXEC, '--same-path %s: %s' % (h, why))
+        add(hp, g if sep else str(Path(hp).resolve()))
     return specs
 
 
@@ -857,6 +902,9 @@ def test_main(argv, fl):
     ap.add_argument('--test-hang', type=int, default=150, help='lab 3 v58: a test with no result line after this many seconds is '
                     'stopped and counts as crashed; the run relaunches with the tests not yet run (0 = off)')
     ap.add_argument('--max-iterations', type=int, default=6, help='lab 3 v58: relaunches after a crash or hang')
+    ap.add_argument('--no-progress-retries', type=int, default=2, metavar='N',
+                    help='lab 3 v62: relaunch up to N times in a row when an iteration started no new test')
+    ap.add_argument('--keep-products', action='store_true', help=argparse.SUPPRESS)   # hosted runs only (no copy here)
     try:
         a = ap.parse_args(argv)
     except SystemExit as e:
@@ -930,7 +978,14 @@ def test_main(argv, fl):
         args += ['-XCTest', ','.join(a.only)]
     args.append(dar(bundle))
     aliases = [tuple(x.split('=', 1)) for x in a.path_alias if '=' in x]
-    same = [] if a.no_same_path else same_path_specs(root, testroot, aliases, a.same_path)
+    try:
+        same = [] if a.no_same_path else same_path_specs(root, testroot, aliases, a.same_path)
+    except ExecError as e:   # lab 3 v62 (L3-0338)
+        say(str(e))
+        if a.json:
+            sys.stderr.write(json.dumps({'ok': False, 'cmd': 'test', 'mode': 'headless', 'error': str(e), 'exit': e.code},
+                                        separators=(',', ':')) + '\n')
+        return e.code
     rep = {'ok': False, 'cmd': 'test', 'mode': 'headless', 'target': name, 'bundle': str(bundle)}
     t_start = time.time()
     out = Path(tempfile.mkdtemp(prefix='headless-', dir=str(Path(fl.R) / 'tmp')))
@@ -939,6 +994,7 @@ def test_main(argv, fl):
     skip.write_text('')
     env['FROSTLINE_XCT_SKIP_FILE'] = dar(skip)
     iterations, rc, deadline = [], EXIT_EXEC, time.time() + a.timeout
+    st_seen_all, retries = set(), max(0, a.no_progress_retries)   # lab 3 v62 (L3-0337)
     for it in range(max(1, a.max_iterations)):
         cap = out / ('it%d' % it)
         cap.mkdir()
@@ -969,19 +1025,28 @@ def test_main(argv, fl):
         old = set(l for l in skip.read_text().splitlines() if l)
         new = [x for x in dict.fromkeys(st) if x not in old]
         skip.write_text(''.join(x + '\n' for x in sorted(old | set(new))))
+        new_st = FT.st_seen(txt) - st_seen_all
+        st_seen_all |= new_st
         iterations.append({'name': 'headless' if it == 0 else 'headless-r%d' % it, 'app_run': str(cap), 'stop': stop,
-                           'exit': rc, 'new_started': len(new), 'hang': hang.get('what'), 'seconds': irep.get('tool_s')})
+                           'exit': rc, 'new_started': len(new), 'new_swift_testing': len(new_st), 'hang': hang.get('what'),
+                           'seconds': irep.get('tool_s')})
         if it == 0:
             rep.update({k: irep.get(k) for k in ('device', 'session', 'donor_pid', 'guests', 'same_paths', 'slot') if irep.get(k) is not None})
         if done or rc == EXIT_TIMEOUT:
             break
         if FT.SUITE_DONE.search(txt):
             break   # the XCTest suite ended; a cut-off Swift Testing run is reported, not rerun (no skip list for it)
-        if not new:
+        if new or new_st:
+            retries = max(0, a.no_progress_retries)
+        else:
             cls = FT.open_class(txt)   # lab 3 v58: died in a class's setUp/tearDown, outside a test case: skip the class
             if cls and cls not in old:
                 skip.write_text(''.join(x + '\n' for x in sorted(old | {cls})))
                 iterations[-1]['skipped_class'] = cls
+                continue
+            if retries > 0:   # lab 3 v62 (L3-0337): a crash that landed between tests; retry, as hosted runs do
+                retries -= 1
+                iterations[-1]['retry'] = True
                 continue
             break
     summary = FT.aggregate(iterations)

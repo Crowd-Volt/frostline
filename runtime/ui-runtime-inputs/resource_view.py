@@ -496,6 +496,7 @@ def _is_framework_plugins(rel):
     return (PurePosixPath(rel).name == 'PlugIns' and _parent(rel).endswith('.framework')
             and any(rel.startswith(r + '/') for r in LS_SCAN_ROOTS))
 LS_HARDLINK_SUFFIXES = LS_BUNDLE_SUFFIXES + ('.framework', '.bundle')   # a framework that carries scanned bundles is scanned itself
+MODULE_DIRS_ON = os.environ.get('FROSTLINE_VIEW_MODULE_DIRS', '1') != '0'   # lab 2 C115 (framework bundle-module directories)
 
 
 def _macho_identity(path):
@@ -599,6 +600,19 @@ def _layer_plan(base, layer, branches=(), ls_bundles=False):
         if kind == 'd' and rel.endswith(('.bundle', '.momd')) and parent.endswith('.framework') and parent in merge:
             expand.add(rel)
             hardlink_dirs.add(rel)
+        # lab 2 C115: a framework's bundle-module directory (a layer-only directory directly inside a framework, holding loadable
+        # .bundle modules) is a real view directory, and so is each module bundle (its regular files hard links, as above).
+        # FileProvider lists FileProvider.framework/OverrideBundles with NSFileManager, which opens it without following a final
+        # link: the view's directory link answered ENOTDIR (MEASURED lab 2 t52 p6), so no framework override loaded, the bookmark
+        # extension of every picked file failed with "No valid file provider found from URL" and the document picker never
+        # returned a pick. On a Mac these are real directories. FROSTLINE_VIEW_MODULE_DIRS=0 = off (enters the view key).
+        if (kind == 'd' and parent.endswith('.framework') and parent in merge and MODULE_DIRS_ON
+                and any(c.endswith('.bundle') for c in children.get(rel, ()))):
+            expand.add(rel)
+            for c in children[rel]:
+                if c.endswith('.bundle') and entries.get(rel + '/' + c, ('',))[0] == 'd':
+                    expand.add(rel + '/' + c)
+                    hardlink_dirs.add(rel + '/' + c)
     # lab 3 v59 L3-0329: CoreImage loads its plug-in filters (CIBarcode.cifilter: the QR, Aztec, Code 128 and PDF417 generators;
     # CIInpainting, CIVisionFilters, PortraitFilters) by enumerating <Foundation's bundle path>/../../CoreImage and loading each
     # .cifilter bundle. A layer-only System/Library/CoreImage was a directory link: the enumeration returned no entries and every
