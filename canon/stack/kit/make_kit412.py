@@ -26,6 +26,19 @@ STAGE = Path(sys.argv[1])
 VERSION = '4.12.0'
 
 
+def prebuilt_coverage_missing(labels, variants):
+    """C150: UI capability must not ship without its AX helper compile and link."""
+    links = labels.get('default', set()) & {'display-link', 'observer-link'}
+    assert links, 'no default link steps recorded'
+    missing = {}
+    for variant in variants:
+        need = links | ({'ax-systemwide-compile', 'ax-systemwide-link'} if variant == 'xct.ui' else set())
+        absent = need - labels.get(variant, set())
+        if absent:
+            missing[variant] = sorted(absent)
+    return missing
+
+
 def sha(p):
     h = hashlib.sha256()
     with open(p, 'rb') as f:
@@ -200,7 +213,7 @@ for d in sorted(RECORD.iterdir()):
             labels.setdefault(l, set()).add(m['name'])
 need = {n for n in labels.get('default', set()) if n in ('display-link', 'observer-link')}   # canon4.15: the variant-dependent links
 assert need, 'no default link steps recorded (FROSTLINE_PREBUILT_RECORD %s)' % RECORD
-missing = {v: sorted(need - labels.get(v, set())) for v in VARIANTS if need - labels.get(v, set())}
+missing = prebuilt_coverage_missing(labels, VARIANTS)
 assert not missing, 'prebuilt store misses documented variants (record them: build.sh --record-prebuilt): %s' % missing
 put('prebuilt/VARIANTS.json', text=json.dumps({v: sorted(labels.get(v, set())) for v in sorted(labels)}, indent=1, sort_keys=True) + '\n')
 print('prebuilt variants', sorted(labels), 'link steps', sorted(need))

@@ -36,6 +36,8 @@ struct cv_provider_bridge_inputs {
     const char *image_paths[CV_IMAGE_COUNT];
     int (*read_resource)(void *, struct cv_provider_resource *);
     int (*read_owned_child_audit)(void *, audit_token_t *);
+    int (*read_scene_child_audit)(void *, long, audit_token_t *); /* C123: optional per-application authority */
+    int (*may_present_child)(void *, long); /* C123: the foreground display grant */
     void (*record_json)(void *, const char *, size_t);
     void *owner;
     /* Optional first-frame lease (both NULL = off; both or neither). The owner
@@ -69,6 +71,7 @@ int cv_provider_bridge_load(void *);
 /* These implement the listener's optional callbacks, not unimplemented hooks.
  * Borrowed connection is an unactivated genuine BSServiceConnection. */
 int cv_provider_bridge_configure(void *, void *, const audit_token_t *);
+int cv_provider_bridge_configure_secondary(void *, void *, const audit_token_t *, void **);
 void cv_provider_bridge_close(void *);
 /* lab 2 C18: deliver an open-URL action to the hosted scene (FrontBoard's openApplication with a payload URL). */
 int cv_provider_bridge_open_url(void *, const char *);

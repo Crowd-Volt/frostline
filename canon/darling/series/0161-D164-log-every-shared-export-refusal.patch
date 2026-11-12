@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lab3 <lab3@frostline.invalid>
+Date: Thu, 12 Nov 2026 08:25:11 +0000
+Subject: [PATCH] fix(darling): D164 log every shared export refusal
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/duct-tape/src/memory.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index c6b208e..1156171 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1091,11 +1091,11 @@ static int dtape_export_stale_retire(void) {
+ };
+ 
+ static void dtape_export_refusal(const char* why, uint64_t start, uint64_t size, const dtape_memory_region_info_t* region, const dtape_map_shared_entry_t* entry) {
+-	static int logged;
+-	if (logged >= 64) {
++	/* D164: a later pool growth may fail too; retain every export refusal. */
++	const char* logging = getenv("DARLING_EXPORT_REFUSAL_LOG");
++	if (logging && logging[0] == '0') {
+ 		return;
+ 	}
+-	++logged;
+ 	dtape_log_error("memory-entry export refused (%s): range=0x%llx+0x%llx vma=0x%llx+%llu pages shared=%d record=0x%llx+0x%llx",
+ 		why, (unsigned long long)start, (unsigned long long)size,
+ 		(unsigned long long)(region ? region->start_address : 0), (unsigned long long)(region ? region->page_count : 0), region ? (int)region->shared : -1,

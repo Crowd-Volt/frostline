@@ -282,6 +282,10 @@ def classify(log):
 
 
 # ---- pixels ---------------------------------------------------------------------------------------------------
+def point_size(size):
+    return (874.0, 402.0) if size[0] > size[1] else (402.0, 874.0)
+
+
 def pixstats(png, region=None):
     try:
         from PIL import Image
@@ -289,10 +293,11 @@ def pixstats(png, region=None):
     except Exception as e:   # noqa: BLE001
         return {'error': str(e)[:120]}
     w, h = im.size
-    top = int(h * STATUS_BAR_PX / 874)
+    top = 0 if w > h else int(h * STATUS_BAR_PX / 874)
     if region:   # points (= pixels at 1x on 402x874)
         x, y, rw, rh = region
-        sx, sy = w / 402.0, h / 874.0
+        pw, ph = point_size((w, h))
+        sx, sy = w / pw, h / ph
         im = im.crop((int(x * sx), int(y * sy), int((x + rw) * sx), int((y + rh) * sy))).resize((60, 120))
     else:
         im = im.crop((0, top, w, h)).resize((60, 120))
@@ -310,8 +315,10 @@ def diff_pct(a, b, region=None, rgb=False):
     try:
         from PIL import Image, ImageChops
         ia, ib = Image.open(a).convert('RGB' if rgb else 'L'), Image.open(b).convert('RGB' if rgb else 'L')
-        if region:   # points on 402x874
-            sx, sy = ia.size[0] / 402.0, ia.size[1] / 874.0
+        landscape = ia.size[0] > ia.size[1]
+        if region:   # points in the screenshot's interface orientation
+            pw, ph = point_size(ia.size)
+            sx, sy = ia.size[0] / pw, ia.size[1] / ph
             box = (int(region[0] * sx), int(region[1] * sy), int((region[0] + region[2]) * sx), int((region[1] + region[3]) * sy))
             ia, ib = ia.crop(box).resize((60, 60)), ib.crop(box).resize((60, 60))
         else:
@@ -323,7 +330,7 @@ def diff_pct(a, b, region=None, rgb=False):
         r_, g_, b_ = d.split()
         d = ImageChops.lighter(ImageChops.lighter(r_, g_), b_)
     d = d.getdata()
-    top = 0 if region else int(218 * STATUS_BAR_PX / 874) * 100   # skip the status bar (clock)
+    top = 0 if region or landscape else int(218 * STATUS_BAR_PX / 874) * 100   # skip the status bar (clock)
     vals = list(d)[top:]
     return round(100.0 * sum(1 for v in vals if v > 24) / len(vals), 2)
 
@@ -764,6 +771,17 @@ def hosted_tap(dev, st, remaining):
     return out
 
 
+def capture_final_frame(dev, adir, row):
+    """L4-0162: a failure after secret input gets a placeholder without taking a screenshot."""
+    typed_secret = any((x.get('ok') and str(x.get('arg', '')).startswith('<') and x.get('step') == 'type')
+                       or x.get('typed') for x in row.get('steps') or [])
+    if row.get('core') != 'pass' and typed_secret:
+        redact_png(adir / 'last.png')
+        row['last_png_redacted'] = True
+        return {'ok': True, 'redacted': True}
+    return fl(dev, ['screenshot', adir / 'last.png'], 30)
+
+
 def redact_png(path):
     """Overwrite PATH with a flat placeholder of the same size (L4-0128)."""
     from PIL import Image, ImageDraw
@@ -780,7 +798,8 @@ def color_blob(png, region, rgb, tol=30, min_px=12):
     """The centre (points) of the largest 4-connected blob of colour rgb (+-tol) inside region, on a 1/4-scale grid."""
     from PIL import Image
     im = Image.open(png).convert('RGB')
-    sx, sy = im.size[0] / 402.0, im.size[1] / 874.0
+    pw, ph = point_size(im.size)
+    sx, sy = im.size[0] / pw, im.size[1] / ph
     x0, y0, w, h = region
     g = im.crop((int(x0 * sx), int(y0 * sy), int((x0 + w) * sx), int((y0 + h) * sy))).resize((max(1, w // 4), max(1, h // 4)), Image.NEAREST)
     gw, gh = g.size
@@ -908,7 +927,8 @@ def _run_step(dev, st, adir, remaining):
             try:
                 from PIL import Image
                 im = Image.open(cur).convert('RGB')
-                sx, sy = im.size[0] / 402.0, im.size[1] / 874.0
+                pw, ph = point_size(im.size)
+                sx, sy = im.size[0] / pw, im.size[1] / ph
                 im = im.crop((int(v[0] * sx), int(v[1] * sy), int((v[0] + v[2]) * sx), int((v[1] + v[3]) * sy))).resize((60, 60))
                 want, tol = st['rgb'], int(st.get('tol', 24))
                 px = list(im.getdata())
@@ -1466,14 +1486,14 @@ def flow_body(dev, flow, adir, row, deadline):
                     row['core_why'] += ' [fixture down: %s]' % ', '.join(down)
     else:
         row['core'] = 'gated' if core.get('gate') else ('not-run' if not ok else 'no-flow')
-    s = fl(dev, ['screenshot', adir / 'last.png'], 30)
+    s = capture_final_frame(dev, adir, row)
     row['last_png'] = 'last.png' if s.get('ok') else ('usable.png' if (adir / 'usable.png').exists() else None)
     # L4-0138 (TRIAGE #35): a core pass ends on a drawn frame: the flow's own last screenshot step when it has one (the
     # frame its last check saw; CompatProbe keeps running probes afterwards and one shows a black full-screen view, MEASURED
     # t39-a), else the last frame (taken before any redaction below)
     shots = [x['arg'] for x in row.get('steps') or [] if x.get('step') == 'screenshot' and x.get('ok')]
     evidence = adir / ('%s.png' % shots[-1]) if shots and (adir / ('%s.png' % shots[-1])).exists() else (adir / 'last.png' if s.get('ok') else None)
-    if evidence is not None and (row.get('core') == 'pass' or row.get('preview') == 'pass'):
+    if evidence is not None and not s.get('redacted') and (row.get('core') == 'pass' or row.get('preview') == 'pass'):
         try:
             blank, dom = drawn.frame_blank(evidence)
         except Exception:   # noqa: BLE001
@@ -1485,12 +1505,6 @@ def flow_body(dev, flow, adir, row, deadline):
                 row['core'] = 'fail'
             else:
                 row['preview'] = 'fail'
-    if row.get('core') != 'pass' and s.get('ok') and any((x.get('ok') and str(x.get('arg', '')).startswith('<') and x.get('step') == 'type')
-                                                           or x.get('typed') for x in row.get('steps') or []):   # L4-0137: tap_hosted
-        # L4-0128: a flow that failed after typing a fixture value may show it as pixels (TapLedger, turn 32: the password
-        # went into the plain email field); the text scrub cannot reach a PNG, so the last frame is not kept
-        redact_png(adir / 'last.png')
-        row['last_png_redacted'] = True
     lt = tree(dev, adir, 'last', 30)
     row['alive_at_end'] = bool(lt.get('ok'))
 

@@ -309,7 +309,10 @@ static long daemon_spawn(int idx) {
       const char *axc=denv_get(&e,"LINUX_DISPLAY_DAEMON_AX_LOOKUP_CACHE");
       if(axc && strcmp(axc,"/bin/LinuxAXLookupCache.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
       /* lab 2 C96 (W4-16): the hosted tree channel (text_input.m, per pid) in every view-service job */
-      const char *vtree=!strncmp(tag,"vs_",3)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_TREE"):NULL;
+      const char *uirole=denv_get(&e,"XPC_SERVICE_NAME"),*uiopt=denv_get(&e,"LINUX_DISPLAY_UITEST_APP_UI");
+      int top_ui=uiopt&&!strcmp(uiopt,"1")&&uirole&&!strncmp(uirole,"UIKitApplication:",17);
+      if(top_ui&&denv_set(&e,"OS_ACTIVITY_MODE","disable")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      const char *vtree=(!strncmp(tag,"vs_",3)||top_ui)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_TREE"):NULL;
       if(vtree && strcmp(vtree,"/bin/FrostlineHostedTree.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
       /* lab 2 C105: launchd's UserName. A job listed in LINUX_DISPLAY_JOB_USERS=<tag>=<uid>,... (run.py: plist UserName other
        * than root) sees that uid/gid from getuid/geteuid/getgid/getegid (FrostlineJobIdentity.dylib, FROSTLINE_JOB_UID). */
@@ -452,6 +455,22 @@ long linux_display_job_pid(int idx) { return (idx>=0&&idx<daemon_count)?daemon_p
 int linux_display_job_is_view_service(long pid) {
  if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
  for(int i=0;i<daemon_count;i++) if(daemon_pids[i]==pid&&!strncmp(daemon_specs[i].tag,"vs_",3))return 1;
+ return 0;
+}
+/* C122: a top-level UIKitApplication job needs the same process-local UIS/HID services as a view service.
+ * Opt-in until its separate FrontBoard scene and foreground compositor are implemented. */
+int linux_display_job_is_ui_application(long pid) {
+ if(linux_display_job_is_view_service(pid))return 1;
+ const char *enable=getenv("LINUX_DISPLAY_UITEST_APP_UI");
+ if(!enable||strcmp(enable,"1")||pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return 0;
+ for(int i=0;i<daemon_count;i++)if(daemon_pids[i]==pid){
+  const char *tag=daemon_specs[i].tag;size_t tl=strlen(tag);
+  for(const char *q=getenv("LINUX_DISPLAY_JOB_LABELS");q&&*q;){
+   const char *end=strchr(q,',');size_t n=end?(size_t)(end-q):strlen(q);const char *eq=memchr(q,'=',n);
+   if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1>17&&!strncmp(eq+1,"UIKitApplication:",17))return 1;
+   q=end?end+1:NULL;
+  }
+ }
  return 0;
 }
 int linux_display_job_start_tag(const char *tag) {

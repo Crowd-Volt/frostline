@@ -1,8 +1,8 @@
 {
  "dylib": "libFrostlineXCTConfig2.dylib",
- "sha256": "1fe0cee0054f3f52d19f250d857f6fc820cf9a2998f4845ab434d749f0ad99d0",
+ "sha256": "eaa42722f1ac6695d6ec9ae5bb747600737fab717f23fcf2d60cbba849334d64",
  "source": "xctconfig2.m",
- "source_sha256": "9bba7678cda9becf8f99e6dad0f223eb19e1d27d4e3486a884937cc7db687209",
- "origin": "lab 3 verdict24 0174 (v24/xctconfig/xctconfig2.m, built by lab 3); Frostline code, not an Apple file; canon4.27 r2: rebuilt by canon for lab 2 C103; canon4.28 r1: rebuilt by canon from lab 2 C103 + lab 3 v58 L3-0320 merged (valtools/c428/build_xct_helper.sh, reproduces 4.27's 2a8b5497 from its source)",
- "what": "hosted: archives a genuine XCTestCore XCTestConfiguration and sets XCTestConfigurationFilePath (no testmanagerd: exit 78 without it); +[XCTestConfiguration setActiveTestConfiguration:] adds FROSTLINE_XCT_SKIP_FILE to testsToSkip and the optional FROSTLINE_XCT_TIMEOUT"
+ "source_sha256": "7add82cb76d874d44d29cdbd0ff0c9fc264fcb070f7378ad29112b7c60d94602",
+ "origin": "lab 3 verdict24 0174 (v24/xctconfig/xctconfig2.m, built by lab 3); Frostline code, not an Apple file; canon4.27 r2: rebuilt by canon for lab 2 C103; canon4.28 r1: rebuilt by canon from lab 2 C103 + lab 3 v58 L3-0320 merged (valtools/c428/build_xct_helper.sh, reproduces 4.27's 2a8b5497 from its source); lab 2 turn 55 C151: rebuilt with valtools/c428/build_xct_helper.sh for native OnlyTestIdentifiers selection",
+ "what": "hosted: archives a genuine XCTestCore XCTestConfiguration and sets XCTestConfigurationFilePath (no testmanagerd: exit 78 without it); +[XCTestConfiguration setActiveTestConfiguration:] adds FROSTLINE_XCT_SKIP_FILE to testsToSkip and the optional FROSTLINE_XCT_TIMEOUT; FROSTLINE_XCT_ONLY_FILE applies testsToRun and refuses an unfiltered run if selection is unavailable"
 }

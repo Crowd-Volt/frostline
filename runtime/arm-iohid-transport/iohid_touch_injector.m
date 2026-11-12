@@ -6,6 +6,7 @@
 #import <objc/runtime.h>
 
 #include <errno.h>
+#include <math.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -362,9 +363,8 @@ static CVTouchEventRef make_multitouch(uint32_t context, const struct cv_finger 
 /* Keyboard events carry the keyboard's own BKSHID attributes: the deferring
  * environment (keyboard) and the scene token, so UIKit can route the key to the
  * focused responder the way the real keyboard path does. */
-static CVTouchEventRef make_key(uint32_t context, uint32_t usage_page, uint32_t usage, BOOL down,
-                                uint64_t ticks, uint64_t sender_id, char *stage, size_t capacity) {
-    CVTouchEventRef event = IOHIDEventCreateKeyboardEvent(NULL, ticks, usage_page, usage, down, 0);
+static CVTouchEventRef keyboard_attributes(CVTouchEventRef event, uint32_t context,
+                                          uint64_t ticks, uint64_t sender_id, char *stage, size_t capacity) {
     if (!event) return NULL;
     IOHIDEventSetTimeStamp(event, ticks);
     IOHIDEventSetSenderID(event, sender_id);
@@ -405,6 +405,13 @@ static CVTouchEventRef make_key(uint32_t context, uint32_t usage_page, uint32_t 
     }
     return event;
 }
+
+static CVTouchEventRef make_key(uint32_t context, uint32_t usage_page, uint32_t usage, BOOL down,
+                                uint64_t ticks, uint64_t sender_id, char *stage, size_t capacity) {
+    return keyboard_attributes(IOHIDEventCreateKeyboardEvent(NULL, ticks, usage_page, usage, down, 0),
+                               context, ticks, sender_id, stage, capacity);
+}
+
 
 /* Reads /frames/frostline-input-plan-<plan>.bin exactly once. */
 static int read_plan(int plan, struct cv_plan *out) {
@@ -488,6 +495,82 @@ static void input_activity(void) {
 /* Publishes the whole plan. Returns 0 only when every step reached the ring. */
 static _Atomic(cv_iohid_router) injector_router;   /* lab 2 C69 */
 void cv_iohid_touch_injector_set_router(cv_iohid_router router) { atomic_store(&injector_router, router); }
+
+/* C124: testmanagerd's virtual HID service supplies normalized digitizer input. Keep the hit-test route for
+ * the entire contact, and use the same BKS attributes, authentic touch path and queue serializer as CLI input.
+ * Multi-contact input is refused explicitly until its stream identities are tracked here. No key values are logged. */
+extern uint32_t IOHIDEventGetType(CVTouchEventRef);
+extern double IOHIDEventGetFloatValue(CVTouchEventRef,uint32_t);
+extern long IOHIDEventGetIntegerValue(CVTouchEventRef,uint32_t);
+extern CFArrayRef IOHIDEventGetChildren(CVTouchEventRef);
+static pthread_mutex_t decoded_input_lock=PTHREAD_MUTEX_INITIALIZER;
+int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
+    if(!borrowed)return EINVAL;
+    cv_iohid_router router=atomic_load(&injector_router);if(!router)return ENOSYS;
+    static struct cv_iohid_route contact;static BOOL touching;static double initial;
+    static unsigned rows;
+    pthread_mutex_lock(&decoded_input_lock);
+    int error=0;uint32_t type=IOHIDEventGetType((CVTouchEventRef)borrowed);int phase=-1;
+    @autoreleasepool {
+        CVTouchEventRef source=(CVTouchEventRef)borrowed,event=NULL;
+        struct cv_iohid_route route={0};uint64_t ticks=mach_absolute_time();char stage[96]={0};
+        if(type==11){
+            CFArrayRef children=IOHIDEventGetChildren(source);CFIndex count=children?CFArrayGetCount(children):0;
+            if(count>1){error=ENOTSUP;goto done;}
+            if(count==1)source=(CVTouchEventRef)CFArrayGetValueAtIndex(children,0);
+            double x=IOHIDEventGetFloatValue(source,(11<<16)|0),y=IOHIDEventGetFloatValue(source,(11<<16)|1);
+            if(!isfinite(x)||!isfinite(y)||x<0||x>1||y<0||y>1){error=ERANGE;goto done;}
+            x*=FL_SCREEN_PT_W;y*=FL_SCREEN_PT_H;
+            BOOL active=IOHIDEventGetIntegerValue(source,(11<<16)|9)!=0;
+            if(!active&&!touching)goto done;
+            phase=active?(touching?1:0):2;
+            if(phase==0){
+                error=router(x,y,0,0,&contact);if(error)goto done;
+                mach_timebase_info_data_t tb={0};mach_timebase_info(&tb);
+                initial=(double)ticks*tb.numer/tb.denom/1e9;
+            }
+            route=contact;
+            if(!route.transport||!route.read_live_lease||!route.context_id){error=ENODEV;goto done;}
+            event=make_touch(route.context_id,x+route.dx,y+route.dy,phase,ticks,initial,
+                             cv_iohid_transport_registry_id(route.transport),stage,sizeof(stage));
+        }else if(type==3){
+            uint32_t page=(uint32_t)IOHIDEventGetIntegerValue(source,(3<<16)|0);
+            uint32_t usage=(uint32_t)IOHIDEventGetIntegerValue(source,(3<<16)|1);
+            BOOL down=IOHIDEventGetIntegerValue(source,(3<<16)|2)!=0;
+            if(page!=7){error=ENOTSUP;goto done;}
+            error=router(0,0,1,0,&route);
+            if(error)error=router(FL_SCREEN_PT_W/2.0,FL_SCREEN_PT_H/2.0,0,0,&route);
+            if(error)goto done;
+            if(!route.transport||!route.read_live_lease||!route.context_id){error=ENODEV;goto done;}
+            event=make_key(route.context_id,page,usage,down,ticks,
+                           cv_iohid_transport_keyboard_registry_id(route.transport),stage,sizeof(stage));
+        }else if(type==30){
+            /* C147: XCTest typeText dispatches text HID events, not page-7 keys.
+             * Preserve the decoded payload; only attach the audited foreground route. */
+            error=router(0,0,1,0,&route);
+            if(error)error=router(FL_SCREEN_PT_W/2.0,FL_SCREEN_PT_H/2.0,0,0,&route);
+            if(error)goto done;
+            if(!route.transport||!route.read_live_lease||!route.context_id){error=ENODEV;goto done;}
+            typedef CVTouchEventRef (*CopyEvent)(const void *,CVTouchEventRef);
+            CopyEvent copy=(CopyEvent)dlsym(RTLD_DEFAULT,"IOHIDEventCreateCopy");
+            if(!copy){error=ENOSYS;goto done;}
+            event=keyboard_attributes(copy(NULL,source),route.context_id,ticks,
+                    cv_iohid_transport_keyboard_registry_id(route.transport),stage,sizeof(stage));
+        }else {error=ENOTSUP;goto done;}
+        if(!event){error=EIO;goto done;}
+        {
+            audit_token_t audit={{0}};uint64_t generation=0;struct cv_iohid_publish_result result={0};
+            error=route.read_live_lease(route.lease_context,&audit,&generation);
+            if(!error){input_activity();error=cv_iohid_transport_publish(route.transport,event,&audit,generation,&result);}
+            if(!error&&result.ring_result)error=EIO;
+            if(!error&&type==11)touching=phase!=2;
+        }
+    done:
+        if(event)CFRelease(event);
+        if(rows++<256)fprintf(stderr,"frostline-synth-input type=%u phase=%d pid=%ld context=%u result=%d\n",type,phase,route.pid,route.context_id,error);
+    }
+    pthread_mutex_unlock(&decoded_input_lock);return error;
+}
 
 /* lab 2 C69: the plan's routing anchor: its first touch-down point (*key_only = 0), or none (*key_only = 1 when it has keys). */
 static int plan_anchor(const struct cv_plan *plan, double *x, double *y, int *key_only) {

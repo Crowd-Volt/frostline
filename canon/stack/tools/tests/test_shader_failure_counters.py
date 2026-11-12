@@ -1,0 +1,59 @@
+"""Run the actual result collector with isolated per-process snapshots and logs."""
+from pathlib import Path
+import json
+import os
+import re
+import tempfile
+import textwrap
+import unittest
+
+SOURCE = Path(__file__).resolve().parents[4] / 'runtime/demoapp-launch/run.py'
+
+
+class ShaderCounters(unittest.TestCase):
+    def collect(self, snapshots, stderr):
+        source = SOURCE.read_text()
+        start = source.index('        # L3-0357: count only')
+        stop = source.index("    def save():", start)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); (root / 'frames').mkdir()
+            for pid, body in enumerate(snapshots):
+                (root / 'frames' / ('gl-shaders-%d.json' % pid)).write_text(body)
+            (root / 'stderr.log').write_text(stderr)
+            ctx = dict(Path=Path, prefix=root, run=root, json=json, os=os, re=re, record={})
+            exec(textwrap.dedent(source[start:stop]), ctx)
+            return ctx['record']
+
+    def test_inactive_is_unknown(self):
+        self.assertIsNone(self.collect([], '')['gl_shader_build_failed'])
+
+    def test_counts_across_processes_and_both_pipeline_paths(self):
+        result = self.collect([
+            '{"gl_shader_counter_active":true,"gl_shader_build_failed":3}',
+            '{"gl_shader_counter_active":true,"gl_shader_build_failed":2}',
+            '{"gl_shader_counter_active":false,"gl_shader_build_failed":99}',
+            'incomplete',
+        ], 'frostline-metal-pipeline-failed\nIndium: compute pipeline k (1x1x1) was not created (VkResult -1); its dispatches are skipped\nunrelated\n')
+        self.assertEqual(result['gl_shader_build_failed'], 5)
+        self.assertEqual(result['metal_pipeline_failed'], 2)
+
+    def test_active_zero_is_observed(self):
+        self.assertEqual(self.collect(['{"gl_shader_counter_active":true,"gl_shader_build_failed":0}'], '')['gl_shader_build_failed'], 0)
+
+    def test_repeated_failure_keeps_shader_identity_and_reason_code(self):
+        identity = 'ab' * 32
+        line = 'frostline-gl-shader-build-failed pid=42 failure=%d shader_sha256=' + identity + ' flags=0x4 rc=521 entry=build_from_source reason=CVMS_ERROR_NO_MEMORY\n'
+        result = self.collect(['{"gl_shader_counter_active":true,"gl_shader_build_failed":2}'], line % 1 + line % 2)
+        self.assertEqual(result['gl_shader_failures'], [dict(shader_sha256=identity, flags='0x4', return_code=521, count=2)])
+        self.assertFalse(result['gl_shader_ids_truncated'])
+
+    def test_failure_log_survives_a_missing_snapshot(self):
+        line = 'frostline-gl-shader-build-failed pid=42 failure=1 shader_sha256=' + 'cd' * 32 + ' flags=0x4 rc=521\n'
+        result = self.collect([], line)
+        self.assertEqual(result['gl_shader_build_failed'], 1)
+        self.assertTrue(result['gl_shader_counter_active'])
+
+    def test_metal_source_failure_is_distinct_from_pipeline_failure(self):
+        result = self.collect([], 'FLIndiumMetal: newLibraryWithSource: abc (call 1) failed after 31 ms: clang-19 -E failed:\n')
+        self.assertEqual(result['metal_shader_build_failed'], 1)
+        self.assertEqual(result['metal_pipeline_failed'], 0)

@@ -112,5 +112,44 @@ class RecordTest(unittest.TestCase):
             self.assertGreater(s['content']['flicker_frac'], 0.7)
 
 
+class OrientationTest(unittest.TestCase):
+    def test_asymmetric_pixels_all_orientations(self):
+        # display rows [0,1,2], [3,4,5]; expected interface rows come from C119's screen mapping.
+        data = b''.join(bytes([i, 0, 0, 255]) for i in range(6))
+        for orientation, expected in [(1, [0,1,2,3,4,5]), (2, [5,4,3,2,1,0]),
+                                      (3, [2,5,1,4,0,3]), (4, [3,0,4,1,5,2])]:
+            self.assertEqual(list(REC.upright(data, 3, 2, orientation)[::4]), expected)
+
+    def test_landscape_record_dimensions_and_region(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d) / 'frames', Path(d) / 'out'
+            fr.mkdir()
+            comp = FakeCompositor(fr, 3, .03, present_record=False)
+            (fr / 'scene-orientation').write_text('3\n')
+            r = REC.Recorder(fr, out, .1, size=(W,H), region=(0,0,H,W), raw=True)
+            s = r.run()
+            self.assertEqual((s['width'],s['height']), (H,W))
+            self.assertEqual(s['orientation'], 3)
+            self.assertEqual((out / 'frames.raw').stat().st_size, N)
+
+    def test_compiler_counters_are_preserved_in_summary(self):
+        for payload in ({'gl_shader_build_failed': 5, 'gl_shader_counter_active': True,
+                         'metal_pipeline_failed': 2, 'gl_interpreter_forced': False}, []):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as d:
+                out = Path(d)
+                (out / 'shader-counters.json').write_text(json.dumps(payload))
+                r = REC.Recorder(out, out, 1)
+                r.w, r.h, r.scale, r.clock = W, H, 1, 'present'
+                r.started_ns, r.ended_ns = 0, 10 ** 9
+                r.counts = {'missed': 0, 'torn_retries': 0, 'restarts': 0, 'first_count': 0, 'last_count': 0}
+                summary = r.finish()
+                if isinstance(payload, dict):
+                    for key, value in payload.items():
+                        self.assertEqual(summary[key], value)
+                    self.assertEqual(json.loads((out / 'summary.json').read_text())['gl_shader_build_failed'], 5)
+                else:
+                    self.assertNotIn('gl_shader_build_failed', summary)
+
+
 if __name__ == '__main__':
     unittest.main()

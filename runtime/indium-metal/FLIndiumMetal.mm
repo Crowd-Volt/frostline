@@ -1587,7 +1587,7 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
     double t0 = fl_now_ms();
     try { FLLOCK; p = fl_idev->newRenderPipelineState(pd); }
     catch (const std::exception& ex) { FLLOG("pipeline %s/%s: %s", d.vertexFunction.name.UTF8String, d.fragmentFunction.name.UTF8String, ex.what()); }
-    if (!p) { if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: pipeline creation failed"); return nil; }
+    if (!p) { fprintf(stderr, "frostline-metal-pipeline-failed\n"); if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: pipeline creation failed"); return nil; }
     if (fl_trace) FLLOG("pipeline %s + %s samples=%lu %.1f ms", d.vertexFunction.name.UTF8String, d.fragmentFunction.name.UTF8String, (unsigned long)pd.rasterSampleCount, fl_now_ms() - t0);
     FLIRenderPipeline *r = [FLIRenderPipeline new]; r->_p = p; r.label = d.label;
     r->_names = [NSString stringWithFormat:@"%@+%@", [d.vertexFunction.name stringByReplacingOccurrencesOfString:@"_vertex_main" withString:@""], [d.fragmentFunction.name stringByReplacingOccurrencesOfString:@"_fragment_main" withString:@""]];
@@ -1612,7 +1612,7 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
     if (![(id)f isKindOfClass:[FLIFunction class]]) { if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"function is not from this device"); return nil; }
     std::shared_ptr<Indium::ComputePipelineState> p;
     try { FLLOCK; p = fl_idev->newComputePipelineState(((FLIFunction *)f)->_f); } catch (const std::exception& ex) { FLLOG("compute pipeline %s: %s", f.name.UTF8String, ex.what()); }
-    if (!p) { if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: compute pipeline creation failed"); return nil; }
+    if (!p) { fprintf(stderr, "frostline-metal-pipeline-failed\n"); if (e) *e = fl_err(MTLLibraryErrorCompileFailure, @"Frostline Indium: compute pipeline creation failed"); return nil; }
     FLIComputePipeline *c = [FLIComputePipeline new]; c->_p = p; return c;
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o

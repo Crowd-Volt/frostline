@@ -1469,12 +1469,12 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
     cvsw_memcpy(_previousStore.mutableBytes,actual.bytes,actual.length);
     _previous=_previousStore;_generation=r->generation;_child=child;
     if(cvdmg.mode>=2){cvdmg.lastChangeNS=nowNS();if(clip)cvdmg.clippedSinceFull=1;else cvdmg.clippedSinceFull=0;}   /* L4-0089 settle */
-    /* L4-0094 diagnostic (FROSTLINE_CROP=x,y,w,h[,n], default off): each presented frame's crop (BGRA hex) with its monotonic
+    /* L4-0094 diagnostic (FROSTLINE_CROP=x,y,w,h[,n], default off; L4-0159: wide rows, at most 4096 pixels): each presented frame's crop (BGRA hex) with its monotonic
      * time and the media time QuartzCore rendered it at, for frame strips and animation cadence; at most n frames (1200) */
     {static int cx=-1,cy,cw,ch,cn;static unsigned cdone;
      if(cx==-1){const char *e=getenv("FROSTLINE_CROP");cx=-2;cn=1200;
         if(e && sscanf(e,"%d,%d,%d,%d,%d",&cx,&cy,&cw,&ch,&cn)<4)cx=-2;
-        if(cx>=0 && (cw<=0 || ch<=0 || cw>64 || ch>64 || cx+cw>(int)_width || cy+ch>(int)_height))cx=-2;}
+        if(cx>=0 && (cw<=0 || ch<=0 || cw>512 || ch>64 || (uint64_t)cw*ch>4096 || cx+cw>(int)_width || cy+ch>(int)_height))cx=-2;}
      if(cx>=0 && cdone<(unsigned)cn){cdone++;static char hex[64*64*8+1];size_t o=0;const unsigned char *a=actual.bytes;
         for(int y=cy;y<cy+ch;y++)for(int x=cx;x<cx+cw;x++){const unsigned char *px=a+((size_t)y*_width+x)*4;
             o+=(size_t)snprintf(hex+o,sizeof(hex)-o,"%02x%02x%02x",px[2],px[1],px[0]);}

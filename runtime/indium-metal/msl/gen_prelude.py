@@ -120,6 +120,18 @@ template<class V, class... A> FLMSL_INLINE constexpr V make(A... a) {
 #define assert(x) ((void)0)
 """)
 
+# MSL's names are usable with metal:: as well as the historical global spelling.
+w("namespace metal {")
+for base in ["float","half","int","uint","short","ushort","char","uchar","long","ulong","bool"]:
+    for n in (2,3,4):
+        w(f"using ::{base}{n};")
+for name in ["uint","uchar","ushort","ulong","size_t","ptrdiff_t","int8_t","uint8_t","int16_t","uint16_t","int32_t","uint32_t","int64_t","uint64_t"]:
+    w(f"using ::{name};")
+for base in ["float","int","uint","char","uchar"]:
+    for n in (2,3,4):
+        w(f"using ::packed_{base}{n};")
+w("}")
+
 # AIR intrinsic declarations and the metal:: wrappers
 w("namespace metal {")
 UN = ["floor", "ceil", "trunc", "round", "rint", "fract", "sqrt", "rsqrt", "exp", "exp2", "log", "log2", "sin", "cos",
@@ -417,5 +429,6 @@ FLMSL_INLINE uint pack_float_to_snorm4x8(float4 x) { return __air_pack_snorm4x8(
 FLMSL_INLINE uint pack_float_to_unorm2x16(float2 x) { return __air_pack_unorm2x16(x); } FLMSL_INLINE uint pack_half_to_unorm2x16(float2 x) { return __air_pack_unorm2x16(x); }
 FLMSL_INLINE uint pack_float_to_snorm2x16(float2 x) { return __air_pack_snorm2x16(x); } FLMSL_INLINE uint pack_half_to_snorm2x16(float2 x) { return __air_pack_snorm2x16(x); }
 }""")
+w("using metal::as_type;")
 w("namespace simd { using namespace metal; }")
 sys.stdout.write("\n".join(x for x in out if x) + "\n")

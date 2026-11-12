@@ -38,6 +38,12 @@ STD_ATTRS = {'fallthrough', 'maybe_unused', 'nodiscard', 'likely', 'unlikely', '
 class CompileError(Exception):
     pass
 
+class UnsupportedThreadgroupMemory(CompileError):
+    def __init__(self, functions):
+        self.functions = functions
+        super().__init__('threadgroup memory parameters are not supported yet: ' + ', '.join(functions))
+
+
 
 def run(cmd, **kw):
     p = subprocess.run(cmd, capture_output=True, text=True, **kw)
@@ -235,7 +241,7 @@ def find_entries(src):
     return entries
 
 
-VEC_CTOR = re.compile(r'(?<![\w:.])(float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)([234])\(')
+VEC_CTOR = re.compile(r'(?<![\w:.])(?:(?:::)?metal::)?(float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)([234])\(')
 
 
 def rewrite(src, entries):
@@ -473,7 +479,7 @@ def plan(entries, structs, gen):
                 e['air'].append(dict(kind='render_target_in', ty=llvm_type(ty), loc=gen.ev(an['color'] or '0'), tname=metal_name(ty), name=p['name']))
                 e['bind'].append(('direct', idx))
             else:
-                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'thread_position_in_grid', 'position') if k in an), None)
+                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'thread_position_in_grid', 'threadgroup_position_in_grid', 'thread_index_in_threadgroup', 'position') if k in an), None)
                 if not builtin:
                     raise CompileError(f'{e["name"]}: parameter {p["name"]} has no supported attribute {p["attrs"]}')
                 idx = len(e['air'])
@@ -789,6 +795,11 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         entries = find_entries(pre)
         if not entries and not object_only:
             raise CompileError('no vertex, fragment or kernel function')
+        unsupported = [e for e in entries if any('threadgroup' in p['quals'] and not p['attrs'] for p in e['params'])]
+        if unsupported:
+            # No argument kind or memory allocation ABI is invented. Callers may
+            # explicitly record these missing source functions, never compile them.
+            raise UnsupportedThreadgroupMemory([e['name'] for e in entries])
         gen = Gen()
         plan(entries, structs, gen)
         body = rewrite(pre, entries)

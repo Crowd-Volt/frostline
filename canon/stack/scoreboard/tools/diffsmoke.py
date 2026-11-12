@@ -249,12 +249,14 @@ NOISE = re.compile(r'^_Tt|^[A-Z][A-Za-z]+(View|Controller|Hosting)\b|^UI[A-Z]|^\
 FOLD = str.maketrans({'‘': "'", '’': "'", '“': '"', '”': '"', ' ': ' ', '…': '...'})
 
 
-def on_screen(n):
+def on_screen(n, size=(W1, H1)):
     f = n.get('f')
     if not f:
         return True
     cx, cy = f[0] + f[2] / 2, f[1] + f[3] / 2
-    return 0 <= cx <= W1 and TOP_PT <= cy <= H1 and f[2] > 0 and f[3] > 0 and f[2] * f[3] < W1 * H1 * 0.95
+    w, h = size
+    top = 0 if w > h else TOP_PT
+    return 0 <= cx <= w and top <= cy <= h and f[2] > 0 and f[3] > 0 and f[2] * f[3] < w * h * 0.95
 
 
 CHROME = {'button', 'navigationbar', 'tab', 'tabbar', 'toolbar', 'switch', 'link', 'searchfield', 'segmentedcontrol', 'menuitem',
@@ -269,7 +271,7 @@ def role_class(n):
     return 'content'
 
 
-def labels(nodes):
+def labels(nodes, size=(W1, H1)):
     """the comparable on-screen labels (folded) -> chrome|content, in tree order; class names, clock/battery and empty strings dropped"""
     out = {}
     cell = None   # (depth, folded label) of the last cell: what is inside a row is the row's data
@@ -286,7 +288,7 @@ def labels(nodes):
             in_cell = bool(cell) and ((d > cell[0]) or (cell[1] and lab.startswith(cell[1])))
             if cell and not in_cell:
                 cell = None
-        if not on_screen(n):
+        if not on_screen(n, size):
             continue
         for k in ('label',):
             v = n.get(k)
@@ -448,7 +450,7 @@ def score_pair(mac_png, lin_png, mac_tree=None, lin_tree=None, canvas=False):
         elif rot[deg] >= IMG_T:
             r['why'] += '; the picture matches turned %d degrees (SSIM %.3f): the frame is not in interface orientation' % (deg, rot[deg])
             r['rotated_match'] = True
-        ml, ll = labels(load_tree(mac_tree)), labels(load_tree(lin_tree))
+        ml, ll = labels(load_tree(mac_tree), a.size), labels(load_tree(lin_tree), b.size)
         r['mac_labels'], r['linux_labels'] = len(ml), len(ll)
         r['recall'], r['missing'] = recall(ml, ll)
         r['missing'] = r['missing'][:8]
@@ -456,7 +458,7 @@ def score_pair(mac_png, lin_png, mac_tree=None, lin_tree=None, canvas=False):
     r['ssim'] = layout_ssim(a, b)
     r['ssim_coarse'] = layout_ssim(a, b, div=8, blur=1.5, k=5)
     r['mac_blank'], r['linux_blank'] = blank(a), blank(b)
-    ml, ll = labels(load_tree(mac_tree)), labels(load_tree(lin_tree))
+    ml, ll = labels(load_tree(mac_tree), a.size), labels(load_tree(lin_tree), b.size)
     r['mac_labels'], r['linux_labels'] = len(ml), len(ll)
     rc, miss = recall(ml, ll)
     r['recall'], r['missing'] = rc, miss[:8]
@@ -607,6 +609,26 @@ def mac_back_target(snap_nodes, xtrees, nav_titles):
     return {'tap': [round(x), round(y)], 'wait': 1}, {'how': 'top-leading fallback point'}
 
 
+def mac_location(args):
+    if len(args) != 4 or args[:2] != ['location', 'set']:
+        return None
+    try:
+        lat, lon = map(float, args[2:])
+    except ValueError:
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return '%s_%s' % (args[2], args[3])
+
+
+def initial_location(text):
+    first = SHOT.search(text)
+    prelude = text[:first.start()] if first else text
+    matches = re.findall(r'agent-device settings ([^\n]+)', prelude)
+    valid = [mac_location(m.split()) for m in matches]
+    return next((x for x in reversed(valid) if x is not None), None)
+
+
 def replay_mac_log(text, ax_nodes=None, mac_dir=None):
     """the Mac's own smoke actions (mac/flow.log, agent-device) as scoreboard steps, in order: every action optional (the
     comparison, not the action, decides), wait_stable after each, screenshot + ui_tree at each of the Mac's screenshots.
@@ -678,6 +700,8 @@ def replay_mac_log(text, ax_nodes=None, mac_dir=None):
                     caveat = 'mac-back-not-navigation'   # frostline back, not the Mac's literal tap (no Mac snapshot)
             elif cmd in ('swipe', 'scroll') and len(args) >= 4 and all(re.fullmatch(r'-?\d+(\.\d+)?', x) for x in args[:4]):
                 st = {'swipe': [round(float(x)) for x in args[:4]] + [300]}
+            elif cmd == 'settings' and not last_shot and mac_location(args):
+                pass   # replayed as the launch location; later location changes stay explicitly unmapped
             elif cmd in ('fill', 'type', 'keyboard'):
                 unmapped.append('typing is not part of the wave 6 smoke: ' + cmd)
             else:
@@ -730,7 +754,10 @@ def stamp(app_dir, e=None):
                     'usable': {'wait_s': 60, 'min_colors': 6, 'note': 'first screen drawn: non-blank, settled'},
                     'core': {'gate': None, 'steps': steps},
                     'source': 'diffsmoke.py stamp (L4-0153): the Mac smoke actions replayed from mac/flow.log'}
-            return flow, {'source': 'mac flow.log', 'canvas': canvas, 'unmapped': unmapped, 'caveats': caveats, 'back_replay': backs}
+            location = initial_location(log.read_text(errors='replace'))
+            if location:
+                flow['launch']['variant'] = 'location.' + location
+            return flow, {'location': location, 'source': 'mac flow.log', 'canvas': canvas, 'unmapped': unmapped, 'caveats': caveats, 'back_replay': backs}
     nodes = mac_first_tree(mac_steps(app_dir / 'mac'))
     fill = {'ONBOARD': None, 'TAB2': None, 'TAB1': None, 'ROW1': None}
     if nodes:

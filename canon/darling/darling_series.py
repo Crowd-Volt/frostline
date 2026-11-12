@@ -1226,6 +1226,11 @@ SERIES = [
          origin='lab 2 t53 (PR #249, C120; lab-numbered D161; canon4.31)', evidence='lab 2 t53: attrrepro 1637 bytes read as 1637<<32 before, 1637 after; KeePassium 2 KB, Delta 25 KB in the picker',
          what='getattrlist under FSOPT_PACK_INVAL_ATTRS sizes and packs only the vnode type group (XNU attr_pack_dir for VDIR, attr_pack_file otherwise)',
          why='a regular file reserved the directory group slot, shifting DATALENGTH by 4 bytes (LocalStorage sizes x 2^32)'),
+    dict(id='D164', slug='log-every-shared-export-refusal',
+         fn=lambda: apply_patch(I / 'main/c420/d164-0161-D164.patch'),
+         origin='lab 3 v65 (PR #262, L3-0358; lab 3 series 0158; canon4.32)', evidence='lab 3 v65: D162-off controls x5 16/0/0/12/0 CVMS failures with 521 identities logged past the old 64-message cap; D162-on ClassiCube x3 0 failures at 41.5/47.8/55.1 fps',
+         what="darlingserver logs every MAP_MEM_VM_SHARE export refusal (D162 logged the first 64); DARLING_EXPORT_REFUSAL_LOG=0 = off",
+         why='a later pool growth can fail after the first 64 refusals; the counters need every refusal to attribute shader-build failures'),
     # ---- pending: lab 3's core-sbx6 entries, superseded by D15 (= D90's source) and D17 (dead-thread reap) ----
     dict(id='D90', slug='xnu-emulation-bsdthread-terminate-releases-thread-port', fn=d_thread_port_release, pending='superseded by D15 and D17 (lab 3 core-sbx16; the core-sbx6 dispatcher pool stalled launch)',
          origin='lab 3 (core-sbx4)', evidence='lab3 ui-canon2 core-sbx4 receipt; task_threads 12,013 at +120 s before',

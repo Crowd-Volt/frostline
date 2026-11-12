@@ -10,7 +10,7 @@
  },
  "core": {
   "gate": null,
-  "validated": "canon4.30: ported to interface points for C119 (orientation 3, LandscapeRight); was canon4.25 r1 redraft for C90",
+  "validated": "canon4.25 r1 redraft for C90 (landscape launch); lab 4 turn 23 on canon4.13 (live); t57 C119 coordinate conversion (no threshold change)",
   "why": "the game runs and the ship follows the joystick",
   "steps": [
    {
@@ -27,18 +27,18 @@
      322,
      900
     ],
-    "note": "the virtual joystick, in interface points (canon4.30: lab 2 #245 C119 maps touches and screenshots to the landscape interface, 874x402; was screen (80,120)->(80,240) under the rotated display, C90)"
+    "note": "L4-0158/C119: same physical gesture as the previous flow, expressed in LandscapeRight interface points."
    },
    {
     "changed": "title",
     "region": [
-     110,
+     125,
+     102,
      120,
-     380,
-     80
+     115
     ],
     "min_pct": 10,
-    "note": "the ship's start and its path to the right (interface points; canon4.30 sb5: the ship moved x 170 -> 430 and a 120x115 box at its start changed only 5.9 %)"
+    "note": "L4-0158/C119: same ship region as the previous flow, in LandscapeRight interface points."
    },
    {
     "alive": true

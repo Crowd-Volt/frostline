@@ -54,6 +54,16 @@ class Hold(unittest.TestCase):
         self.assertGreater(fm, 50)
 
 
+class BackOrientation(unittest.TestCase):
+    def test_edge_stays_on_interface_left(self):
+        for o in (1,2,3,4):
+            edge, points = F.back_edge(o)
+            self.assertEqual(edge[0], 2)
+            self.assertEqual(edge[1], F.interface_size(o)[1] / 2)
+            self.assertEqual(F.to_interface(o, *points[:2]), tuple(edge[:2]))
+            self.assertEqual(F.to_interface(o, *points[2:]), tuple(edge[2:]))
+
+
 class RecordTimeScale(unittest.TestCase):
     def test_host_to_device(self):
         r = REC.Recorder('/nonexistent', tempfile.mkdtemp(), 1, time_scale=(4, 1000))

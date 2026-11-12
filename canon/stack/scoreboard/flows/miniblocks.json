@@ -10,7 +10,7 @@
  },
  "core": {
   "gate": null,
-  "validated": "canon4.30: swipe in interface points for C119; was lab 4 turn 22 (discovery: the world renders)",
+  "validated": "lab 4 turn 22 (discovery: the world renders); t57 C119 coordinate conversion (no threshold change)",
   "why": "look around the voxel world",
   "steps": [
    {
@@ -18,13 +18,13 @@
    },
    {
     "swipe": [
-     600,
-     200,
-     300,
-     220,
+     400,
+     82,
+     420,
+     282,
      500
     ],
-    "note": "pan the camera (canon4.30: interface points, lab 2 #245 C119; the landscape scene is 874x402, the old screen-space end y=420 was off the interface)"
+    "note": "L4-0158/C119: same physical gesture as the previous flow, expressed in LandscapeRight interface points."
    },
    {
     "wait": 2

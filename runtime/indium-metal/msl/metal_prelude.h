@@ -151,6 +151,70 @@ template<class V, class... A> FLMSL_INLINE constexpr V make(A... a) {
 #define assert(x) ((void)0)
 
 namespace metal {
+using ::float2;
+using ::float3;
+using ::float4;
+using ::half2;
+using ::half3;
+using ::half4;
+using ::int2;
+using ::int3;
+using ::int4;
+using ::uint2;
+using ::uint3;
+using ::uint4;
+using ::short2;
+using ::short3;
+using ::short4;
+using ::ushort2;
+using ::ushort3;
+using ::ushort4;
+using ::char2;
+using ::char3;
+using ::char4;
+using ::uchar2;
+using ::uchar3;
+using ::uchar4;
+using ::long2;
+using ::long3;
+using ::long4;
+using ::ulong2;
+using ::ulong3;
+using ::ulong4;
+using ::bool2;
+using ::bool3;
+using ::bool4;
+using ::uint;
+using ::uchar;
+using ::ushort;
+using ::ulong;
+using ::size_t;
+using ::ptrdiff_t;
+using ::int8_t;
+using ::uint8_t;
+using ::int16_t;
+using ::uint16_t;
+using ::int32_t;
+using ::uint32_t;
+using ::int64_t;
+using ::uint64_t;
+using ::packed_float2;
+using ::packed_float3;
+using ::packed_float4;
+using ::packed_int2;
+using ::packed_int3;
+using ::packed_int4;
+using ::packed_uint2;
+using ::packed_uint3;
+using ::packed_uint4;
+using ::packed_char2;
+using ::packed_char3;
+using ::packed_char4;
+using ::packed_uchar2;
+using ::packed_uchar3;
+using ::packed_uchar4;
+}
+namespace metal {
 float __air_floor_f32(float) __asm__("air.floor.f32");
 FLMSL_INLINE float floor(float x) { return __air_floor_f32(x); }
 float __air_ceil_f32(float) __asm__("air.ceil.f32");
@@ -1299,4 +1363,5 @@ FLMSL_INLINE uint pack_float_to_snorm4x8(float4 x) { return __air_pack_snorm4x8(
 FLMSL_INLINE uint pack_float_to_unorm2x16(float2 x) { return __air_pack_unorm2x16(x); } FLMSL_INLINE uint pack_half_to_unorm2x16(float2 x) { return __air_pack_unorm2x16(x); }
 FLMSL_INLINE uint pack_float_to_snorm2x16(float2 x) { return __air_pack_snorm2x16(x); } FLMSL_INLINE uint pack_half_to_snorm2x16(float2 x) { return __air_pack_snorm2x16(x); }
 }
+using metal::as_type;
 namespace simd { using namespace metal; }

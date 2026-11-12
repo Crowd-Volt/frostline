@@ -802,17 +802,17 @@ extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59
  * SFSafariViewController / ASWebAuthenticationSession, ...). A view service is a UIKit application: UIApplicationMain asks
  * com.apple.frontboard.systemappservices for com.apple.uis.applicationSupportService (its initialization context: display,
  * device). The app's own listener admits only the app child (its frozen audit). This separate process-local domain admits a
- * connection only when its remote process is a running view-service job (launcher.c linux_display_job_is_view_service), and
+ * connection only when its remote process is a running view-service job (launcher.c linux_display_job_is_ui_application), and
  * gives each such process its own genuine initialization context under that process's own audit token (initialization.m, the
  * same producer as the app's). Its scene comes from the host's FrontBoard (C59 endowment), so workspace and open are refused
  * here (connections invalidated at once, never left unanswered). Bound: 8 view-service connections per launch. */
 static id c64Registration, c64Listener, c64Activation, c64Endpoint; static NSArray *c64Refusers; static NSMutableArray *c64Targets;
 static mach_port_t c64SendRight;
-extern int linux_display_job_is_view_service(long pid) __attribute__((weak));
+extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
 - (int)startViewServiceListener {
     Class domains=NSClassFromString(@"BSServicesConfiguration"),listeners=NSClassFromString(@"BSServiceConnectionListener");
     Class configurations=NSClassFromString(@"BSServiceConnectionListenerConfiguration");
-    if(!domains||!listeners||!configurations||!linux_display_job_is_view_service)return ENOSYS;
+    if(!domains||!listeners||!configurations||!linux_display_job_is_ui_application)return ENOSYS;
     NSString *domain=@"org.ios-linux-lab.view-service-ui-initialization",*service=@"com.apple.uis.applicationSupportService";
     NSArray *refused=@[@"com.apple.frontboard.workspace-service",@"com.apple.frontboard.open"];
     NSMutableDictionary *svc=[@{service:@{}} mutableCopy]; for(NSString *r in refused)svc[r]=@{};
@@ -828,7 +828,18 @@ extern int linux_display_job_is_view_service(long pid) __attribute__((weak));
     for(NSString *r in refused){
         id rc=[configurations configurationWithDomain:domain service:r];if(!rc)return EPROTO;
         id rl=[listeners listenerWithConfiguration:rc handler:^(id connection){
-            [connection invalidate]; fprintf(stderr,"frostline-viewsvc-uis refused service=%s\n",r.UTF8String); }];
+            ArmUISOwnedListener *owner=weakSelf;int result=ENOTSUP;
+            if([r isEqualToString:@"com.apple.frontboard.workspace-service"] && owner && owner->_inputs.frontboard_configure_secondary){
+                id process=[connection respondsToSelector:@selector(remoteProcess)]?((id (*)(id,SEL))objc_msgSend)(connection,@selector(remoteProcess)):nil;
+                id object=[process respondsToSelector:@selector(auditToken)]?((id (*)(id,SEL))objc_msgSend)(process,@selector(auditToken)):nil;
+                NSMethodSignature *sig=[object methodSignatureForSelector:@selector(realToken)];
+                if(sig && !strcmp(sig.methodReturnType,@encode(audit_token_t))){
+                    audit_token_t token=((audit_token_t (*)(id,SEL))objc_msgSend)(object,@selector(realToken));
+                    result=owner->_inputs.frontboard_configure_secondary(owner->_inputs.frontboard_owner,(__bridge void *)connection,&token);
+                }
+            }
+            if(!result)[connection activate];else [connection invalidate];
+            fprintf(stderr,"frostline-application-workspace service=%s result=%d\n",r.UTF8String,result); }];
         if(!rl)return EPROTO;
         [rl activate];[refusers addObject:rl];
     }
@@ -855,7 +866,7 @@ extern int linux_display_job_is_view_service(long pid) __attribute__((weak));
         fprintf(stderr,"frostline-viewsvc-uis refused: no typed audit token\n");[connection invalidate];return; }
     audit_token_t token=((audit_token_t (*)(id,SEL))objc_msgSend)(tokenObject,@selector(realToken)); long pid=(long)token.val[5];
     BOOL admit=NO;
-    @synchronized(self){ admit=!_closed&&c64Targets.count<8&&linux_display_job_is_view_service(pid); }
+    @synchronized(self){ admit=!_closed&&c64Targets.count<8&&linux_display_job_is_ui_application(pid); }
     if(!admit){ fprintf(stderr,"frostline-viewsvc-uis refused pid=%ld (not a running view-service job, or bound)\n",pid);
         [connection invalidate];return; }
     NSError *error=nil; ArmUISInitializationTarget *target=nil;

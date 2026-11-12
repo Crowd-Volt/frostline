@@ -2,7 +2,7 @@
 # Frostline kit build (canon4.12): a reproducible linux-arm64 kit from the canon trees and pinned inputs.
 #
 #   build.sh --out DIR [--check-reproducible] [--canon /run/ios-linux-lab-1000/frostline-canon3]
-#   build.sh --record-prebuilt APP.app [--record DIR] [--record-xct PRODUCTS[:TARGET] ...]
+#   build.sh --record-prebuilt APP.app [--record DIR] [--record-xct PRODUCTS[:TARGET] ...] [--record-ui PRODUCTS[:TARGET] ...]
 #                                                     (on a host with the toolchain + SDK: record the prebuilt store for
 #                                                      every variant in kit/variants.txt, one pbrec launch each; lab 3 0232:
 #                                                      each --record-xct is one `frostline test --variant pbrec` launch, the
@@ -23,7 +23,7 @@
 # install.sh next to it. Deterministic: sorted members, owner 0:0, modes a+rX, mtime = the provider HEAD commit time.
 # --check-reproducible builds twice from scratch and compares the tar digests.
 set -euo pipefail
-OUT=""; CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; RECAPP=""; RECXCT=()
+OUT=""; CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; RECAPP=""; RECXCT=(); RECUI=()
 export FROSTLINE_PREBUILT_RECORD="${FROSTLINE_PREBUILT_RECORD:-/run/ios-linux-lab-1000/tmp/frostline-prebuilt-record-c412b}"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -32,6 +32,7 @@ while [ $# -gt 0 ]; do
     --check-reproducible) TWICE=1 ;;
     --record-prebuilt) RECAPP="$2"; shift ;;
     --record) FROSTLINE_PREBUILT_RECORD="$2"; shift ;;
+    --record-ui) RECUI+=("$2"); shift ;;   # C150: record the actual UI launch configuration
     --record-xct) RECXCT+=("$2"); shift ;;   # lab 3 0232
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown option $1"; exit 2 ;;
@@ -54,6 +55,15 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
     $F test "$d" ${tg:+--target "$tg"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
     $F down < /dev/null | cut -c1-80
+  done
+  for x in ${RECUI[@]+"${RECUI[@]}"}; do
+    d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
+    rc=0
+    FROSTLINE_UITEST_TARGET_JOB=1 FROSTLINE_UITEST_APP_SCENE=1 FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1 \
+      $F test "$d" ${tg:+--target "$tg"} --name "kitrec-ui-$(date +%s)" --variant pbrec \
+        --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 < /dev/null | cut -c1-160 || rc=$?
+    $F down < /dev/null | cut -c1-80
+    [ "$rc" = 0 ] || { echo "UI prebuilt recording failed (test exit $rc)"; exit "$rc"; }
   done
   exit 0
 fi

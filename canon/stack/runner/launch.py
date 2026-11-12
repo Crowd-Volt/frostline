@@ -55,7 +55,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'noaxlazy', 'axlazy',   # lab 4 L4-0130: no lazy AX runtime; lazy with the AccessibilityBundles (L4-0132: the default)
                       'noaxneg',   # lab 4 L4-0139: no AX negative connect cache (LinuxAXLookupCache.dylib)
                       'axswitch'})   # lab 4 L4-0132: lazy AX runtime without the bundles (L4-0130's default)
-SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider'})
+SERVICE_TOKENS = frozenset({'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider', 'nogeod'})
 
 
 def check_variant(variant, recipe_path=None):
@@ -112,7 +112,9 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       # lab 2 C117: fileproviderd: the document picker's Browse, "On My iPhone" (LocalStorage), bookmark extension
                       # and import (C111-C116). Started by the first lookup of its names, so a launch that opens no picker pays nothing
                       # (nofileprovider = off; it stays an explicit job with job.com.apple.FileProvider)
-                      'com.apple.FileProvider')
+                      'com.apple.FileProvider',
+                      # C145: MapKit's configuration/cache/tile broker, started only on demand.
+                      'com.apple.geod')
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
                            # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
@@ -305,8 +307,9 @@ def main():
         if 'nospeechxpc' not in tokens:
             tokens |= {'speechxpc'}
     tokens -= {'noviewsvc'}
+    no_geod = 'nogeod' in tokens
     no_fileprovider = 'nofileprovider' in tokens   # lab 2 C117 (read below, after the service tokens are taken out)
-    tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider'}
+    tokens -= {'services', 'noservices', 'noautoservices', 'nolsd', 'nopaste', 'noshare', 'noicons', 'nonotifications', 'nolocation', 'nokbd', 'noassistant', 'nospeechxpc', 'nofileprovider', 'nogeod'}
     # canon4.12 r12 made `demand` imply noearly: early children (P135) hold the jobs' lookups, and DisplayHost's own start had
     # demand-started containermanagerd_system and waited on it (a deadlock). lab 2 C73: DisplayHost's own lookups of hosted job
     # names answer 124 while the gate is closed, so demand jobs keep the early child order (Simplenote first UI -0.5..-1.1 s,
@@ -501,7 +504,7 @@ def main():
     # only --child-env, so a plain FROSTLINE_<NAME> in the caller's environment never arrived (MEASURED t50: FROSTLINE_HOST_HOME=0 on a
     # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these, short values only, in child-env form.
     for k in ('FROSTLINE_HOST_HOME', 'FROSTLINE_TOUCH_SECURITY_ANALYSIS', 'FROSTLINE_AUDIO_CAPTURE', 'FROSTLINE_UITEST_TARGET_JOB',
-              'FROSTLINE_UITEST_OPEN', 'FROSTLINE_JOB_VOLUME_APFS',   # lab 2 C111-C113
+              'FROSTLINE_UITEST_OPEN', 'FROSTLINE_UITEST_APP_UI', 'FROSTLINE_UITEST_APP_SCENE', 'FROSTLINE_UITEST_SYNTH_EVENTS', 'FROSTLINE_AXSW_PID_STATUS', 'FROSTLINE_JOB_VOLUME_APFS',   # lab 2 C111-C113
               'FROSTLINE_EXTENSION_ENDPOINT_NONLAUNCHING', 'FROSTLINE_XPC_FS_COMPAT', 'FROSTLINE_VIEW_MODULE_DIRS', 'FROSTLINE_SSRD_HOME'):   # + lab 2 C115, C116
         if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(r'[A-Za-z0-9_.-]{0,16}', os.environ[k]):
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
@@ -599,6 +602,8 @@ def main():
     # watchconnectivity.session flip to the Mac's PASS). Every launch with the runtime base layer; nosysd = off.
     if '--runtime-base-layer' in flags and not args.xct and 'nosysd' not in tokens:
         for j in SYSTEM_DEMAND_JOBS:
+            if j == 'com.apple.geod' and (no_geod or j in jobs):
+                continue
             if j == 'com.apple.FileProvider' and (no_fileprovider or j in jobs):   # lab 2 C117
                 continue
             flags += ['--launchd-demand-job', j]
@@ -1048,12 +1053,13 @@ def app_links_webkit(app_directory, needles=(b'/WebKit.framework/',)):
 
 def xct_label(xct, label):
     """lab 3 0232: the prebuilt label of a record launch. `frostline test` launches (frostline test --variant pbrec) are
-    recorded as xct.<mode> (logic: the xctest agent; hosted: a test host app), so make_kit can require them like the
+    recorded as xct.logic, xct.hosted or xct.ui (a hosted app with a UI target), so make_kit can require them like the
     documented `up` variants: an XCTest launch links the observer without the share-sheet objects (no services for
     XCTest), a link no `up` variant records."""
     if not xct:
         return label
-    return 'xct.%s' % xct['mode'] + ('' if label == 'default' else '+' + label)
+    mode = 'ui' if xct.get('ui_target') else xct['mode']   # C150: UI adds the system AX helper
+    return 'xct.%s' % mode + ('' if label == 'default' else '+' + label)
 
 
 def prepare_installed(recipe):

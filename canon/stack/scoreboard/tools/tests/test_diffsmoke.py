@@ -139,3 +139,22 @@ def test_mac_back_with_no_control_sends_nothing():
     steps, _, caveats, backs = D.replay_mac_log(log, None, None)
     assert backs[0]['how'].startswith('mac: no back control') and not any(s.get('back') for s in steps)
     assert caveats == {}
+
+
+def test_landscape_labels_use_interface_viewport():
+    nodes = [{'label':'Right button','type':'Button','f':[700,20,80,30]},
+             {'label':'Below screen','type':'Button','f':[20,600,80,30]}]
+    labs = D.labels(nodes, (874,402))
+    assert 'right button' in labs
+    assert 'below screen' not in labs
+
+
+def test_location_prelude_replayed_without_hiding_later_changes():
+    log = ('== /x/agent-device settings location set 52.5219 13.4132\nrc=0\n'
+           '== /x/agent-device screenshot /x/mac/00-first.png\n'
+           '== /x/agent-device settings location set 10 20\nrc=0\n')
+    assert D.initial_location(log) == '52.5219_13.4132'
+    _, unmapped, _, _ = D.replay_mac_log(log)
+    assert len(unmapped) == 1 and '10 20' in unmapped[0]
+    assert D.mac_location(['location','set','nan','0']) is None
+    assert D.mac_location(['location','set','91','0']) is None

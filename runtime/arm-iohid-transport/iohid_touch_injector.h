@@ -27,4 +27,7 @@ struct cv_iohid_route {
 typedef int (*cv_iohid_router)(double x, double y, int key_only, uint32_t app_context, struct cv_iohid_route *out);
 void cv_iohid_touch_injector_set_router(cv_iohid_router router);
 
+/* C124: rebuild a decoded single-contact digitizer or keyboard event through the normal authenticated input path. */
+int cv_iohid_touch_injector_dispatch_decoded(const void *event);
+
 #endif

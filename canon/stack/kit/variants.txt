@@ -24,3 +24,6 @@ hostedtree
 # lab 3 0232: frostline test (logic: the xctest agent; hosted: a test host app). Recorded by build.sh --record-xct, not `up` variants
 xct.logic
 xct.hosted
+
+# C150: UI target launches additionally require the system AX helper.
+xct.ui

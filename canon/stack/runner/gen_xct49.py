@@ -33,6 +33,20 @@ SUBS = [
  ("        assert receipt['kind'] in ('existing-real-demoapp-simulator-product-input', 'frostline-generic-simulator-app-input')\n",
   "        assert receipt['kind'] in ('existing-real-demoapp-simulator-product-input', 'frostline-generic-simulator-app-input') + "
   "(('frostline-xctest-host-input',) if XCT else ())\n"),
+ ("        (Path(prefix) / 'frames').mkdir()\n",
+  "        # L3-0356: only the hosted test bundle is private and writable. The host and user's products stay authenticated.\n"
+  "        if XCT and XCT['mode'] == 'hosted':\n"
+  "            test_source = app / 'PlugIns' / Path(XCT['child_env']['XCTestBundlePath']).name\n"
+  "            assert test_source.is_dir() and not test_source.is_symlink()\n"
+  "            test_parent = Path(prefix) / 'frostline-tests'\n"
+  "            test_parent.mkdir()\n"
+  "            test_copy = test_parent / test_source.name\n"
+  "            subprocess.run(['cp', '-a', '--reflink=auto', str(test_source), str(test_copy)], check=True)\n"
+  "            for entry in [test_copy, *test_copy.rglob('*')]:\n"
+  "                if not entry.is_symlink():\n"
+  "                    os.chmod(entry, entry.stat().st_mode | (0o700 if entry.is_dir() else 0o600))\n"
+  "            record['xct_writable_bundle'] = {'source': str(test_source), 'path': str(test_copy), 'copy': 'reflink-auto', 'scope': 'hosted test bundle only'}\n"
+  "        (Path(prefix) / 'frames').mkdir()\n"),
  ("        if args.no_metro_args:\n            app_arguments = []   # P75: no packager, no dev launcher; the app loads what it embeds\n",
   "        if args.no_metro_args:\n            app_arguments = []   # P75: no packager, no dev launcher; the app loads what it embeds\n"
   "        if XCT:\n"
@@ -48,6 +62,8 @@ SUBS = [
   "                # replacing them dropped the layer from every hosted test run (MTLCreateSystemDefaultDevice nil)\n"
   "                old = env.get('FROSTLINE_CHILD_ENV_' + k) if k == 'DYLD_INSERT_LIBRARIES' else None\n"
   "                env['FROSTLINE_CHILD_ENV_' + k] = (old + ':' if old else '') + subst(v)\n"
+  "            if XCT['mode'] == 'hosted':\n"
+  "                env['FROSTLINE_CHILD_ENV_XCTestBundlePath'] = '/Volumes/SystemRoot' + str(test_copy)\n"
   "            record['xct_paths'] = {'darwin_app': darwin_app, 'simulator_root': env['SIMULATOR_ROOT']}\n"
   "            if XCT['mode'] == 'logic':\n"
   "                agent = Path(record['resource_view']['view_root']) / 'Developer/Library/Xcode/Agents/xctest'\n"

@@ -213,10 +213,22 @@ def derived_xct_layout(layout, plat_root, version, build):
     """lab 3 v58: the additions-xct layout for an Xcode this kit does not pin: (layout, {sha: path}, receipt text). The receipt is the
     kit's additions-xct receipt with its Developer/ rows replaced by the user's files (same format; additions.py verifies it)."""
     kit_receipt = json.loads((HOME / 'derive/additions-xct/files/receipt.json').read_text())
-    rows = [r for r in kit_receipt['resources'] if not r['relative'].startswith('Developer/')]
-    entries = [e for e in layout['entries'] if (e.get('p') or e['path']) != 'receipt.json' and e.get('src') != 'xcode'
+    # C144: use the same CoreUI color repositories as an ordinary application launch.
+    # XCTest hosts and their target jobs share this runtime resource view.
+    car_receipt = json.loads((HOME / 'derive/additions-car/files/receipt.json').read_text())
+    car_layout = json.loads((HOME / 'derive/additions-car/layout.json').read_text())
+    rows = [r for r in car_receipt['resources'] if not r['relative'].startswith('Developer/')]
+    entries = [dict(e) for e in car_layout['entries'] if (e.get('p') or e['path']) != 'receipt.json'
                and not (e.get('p') or e['path']).startswith('resources/Developer')]
+    # build_tree resolves src=kit against additions-xct; car bytes are already
+    # receipt-verified by the preceding additions-car derivation in this loop.
+    for e in entries:
+        if (e.get('k') or e.get('type')) in ('f', 'file'):
+            e['src'] = 'xcode'
     files, srcs = [], {}
+    for e in entries:
+        if e.get('src') == 'xcode':
+            srcs[e.get('h') or e['sha256']] = STATE / 'derived/additions-car' / (e.get('p') or e['path'])
     for p in sorted(Path(plat_root).rglob('*')):
         rel = str(p.relative_to(plat_root))
         if p.is_symlink() or not p.is_file() or not xct_runtime_file(rel) or p.name.startswith('._'):
@@ -355,8 +367,11 @@ def main():
         xcode = xctest_platform_files(a.xctest_platform, xlayout)
         version, build = xctest_version(xcode['_root'])
         pinned_hashes = {(e.get('h') or e['sha256']) for e in xlayout['entries'] if e.get('src') == 'xcode'}
+        # C143: a complete platform includes the UI runner. Its receipt must include
+        # that app even when the older kit's pinned XCTest layout predates UI tests.
+        has_runner = (Path(xcode['_root']) / 'Library/Xcode/Agents/XCTRunner.app/Info.plist').is_file()
         if pinned_hashes <= set(xcode):
-            xct_form = 'pinned'
+            xct_form = 'derived' if has_runner else 'pinned'
         elif version and _vtuple(version) >= XCT_MIN and os.environ.get('FROSTLINE_XCT_DERIVED', '1') != '0':
             xct_form = 'derived'
         else:

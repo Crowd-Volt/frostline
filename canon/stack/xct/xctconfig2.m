@@ -50,12 +50,9 @@ static IMP frostline_pick(Method m, IMP scalar, IMP object) {   /* l3-280: the a
     return (t && t[0] == 64) ? object : scalar;  /* 64 = type encoding of an object */
 }
 
-static void frostline_build_skip(void) {
-    const char *f = getenv("FROSTLINE_XCT_SKIP_FILE");
-    if (!f || !*f) return;
-    NSString *text = [NSString stringWithContentsOfFile:@(f) encoding:NSUTF8StringEncoding error:nil];
-    Class ident = objc_getClass("XCTTestIdentifier"), set = objc_getClass("XCTTestIdentifierSet");
-    if (!text || !ident || !set) { fprintf(stderr, "frostline-xctconfig skip list unavailable file=%s\n", f); return; }
+static NSArray *frostline_identifiers(NSString *text, BOOL aliases) {
+    Class ident = objc_getClass("XCTTestIdentifier");
+    if (!text || !ident) return nil;
     NSMutableArray *ids = [NSMutableArray array];
     for (NSString *line in [text componentsSeparatedByString:@"\n"]) {
         NSArray *p = [line componentsSeparatedByString:@"/"];
@@ -65,7 +62,7 @@ static void frostline_build_skip(void) {
             id a = [[ident alloc] initWithClassName:cls];
             if (a) [ids addObject:a];
             NSRange dot = [cls rangeOfString:@"." options:NSBackwardsSearch];
-            if (dot.location != NSNotFound) {
+            if (aliases && dot.location != NSNotFound) {
                 id b = [[ident alloc] initWithClassName:[cls substringFromIndex:dot.location + 1]];
                 if (b) [ids addObject:b];
             }
@@ -76,14 +73,36 @@ static void frostline_build_skip(void) {
         id a = [[ident alloc] initWithClassName:cls methodName:p[1]];
         if (a) [ids addObject:a];
         NSRange dot = [cls rangeOfString:@"." options:NSBackwardsSearch];
-        if (dot.location != NSNotFound) {   // also the module-less form
+        if (aliases && dot.location != NSNotFound) {   // also the module-less form
             id b = [[ident alloc] initWithClassName:[cls substringFromIndex:dot.location + 1] methodName:p[1]];
             if (b) [ids addObject:b];
         }
     }
-    if (!ids.count) { fprintf(stderr, "frostline-xctconfig skip identifiers=0\n"); return; }
-    frostline_skip_set = ids;   /* NSArray of XCTTestIdentifier; merged into an XCTTestIdentifierSet when applied */
-    fprintf(stderr, "frostline-xctconfig skip identifiers=%lu\n", (unsigned long)ids.count);
+    return ids.count ? ids : nil;
+}
+
+static void frostline_build_skip(void) {
+    const char *f = getenv("FROSTLINE_XCT_SKIP_FILE");
+    if (!f || !*f) return;
+    NSString *text = [NSString stringWithContentsOfFile:@(f) encoding:NSUTF8StringEncoding error:nil];
+    frostline_skip_set = frostline_identifiers(text, YES);
+    fprintf(stderr, "frostline-xctconfig skip identifiers=%lu\n", (unsigned long)[frostline_skip_set count]);
+}
+
+static void frostline_apply_only(id cfg) {
+    const char *f = getenv("FROSTLINE_XCT_ONLY_FILE");
+    if (!f || !*f) return;
+    NSString *text = [NSString stringWithContentsOfFile:@(f) encoding:NSUTF8StringEncoding error:nil];
+    NSArray *ids = frostline_identifiers(text, NO);
+    Class set = objc_getClass("XCTTestIdentifierSet");
+    SEL setter = sel_registerName("setTestsToRun:");
+    if (!ids.count || !set || ![cfg respondsToSelector:setter]) {
+        fprintf(stderr, "frostline-xctconfig only selection unavailable; refusing unfiltered run\n");
+        _exit(78);
+    }
+    id selected = [[set alloc] initWithArray:ids];
+    ((void (*)(id, SEL, id))objc_msgSend)(cfg, setter, selected);
+    fprintf(stderr, "frostline-xctconfig only identifiers=%lu\n", (unsigned long)ids.count);
 }
 
 static IMP orig_set_active;
@@ -91,6 +110,7 @@ static void frostline_set_active(id self, SEL _cmd, id cfg) {
     /* l3-283: XCTest does not read testsToSkip through its getter; the configuration being installed is changed with its
      * own setters instead, before XCTest uses it (both the xctest agent's and the hosted one). */
     if (cfg) @autoreleasepool {
+        frostline_apply_only(cfg);   /* C151: honor OnlyTestIdentifiers for hosted and logic configurations */
         if (!frostline_skip_built) { frostline_skip_built = 1; frostline_build_skip(); }
         if (frostline_skip_set) {
             id base = ((id (*)(id, SEL))objc_msgSend)(cfg, sel_registerName("testsToSkip"));
@@ -124,7 +144,7 @@ static void frostline_install(void) {
     const char *t = getenv("FROSTLINE_XCT_TIMEOUT");
     frostline_timeout = t ? atof(t) : 0;
     const char *sf = getenv("FROSTLINE_XCT_SKIP_FILE");
-    if ((sf && *sf) || frostline_timeout > 0) {
+    if ((sf && *sf) || getenv("FROSTLINE_XCT_ONLY_FILE") || frostline_timeout > 0) {
         Method m = class_getClassMethod(cfg, sel_registerName("setActiveTestConfiguration:"));
         if (m) orig_set_active = method_setImplementation(m, (IMP)frostline_set_active);
     }

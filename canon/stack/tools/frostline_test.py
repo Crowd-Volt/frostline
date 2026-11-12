@@ -148,15 +148,15 @@ def _resolve(root, path):
 
 
 def targets(xctestrun):
-    p = plistlib.load(open(xctestrun, 'rb'))
+    p = plistlib.loads(Path(xctestrun).read_bytes())
     return [{'name': t['BlueprintName'], 'hosted': bool(t.get('IsAppHostedTestBundle')),
              'bundle': t['TestBundlePath'].rsplit('/', 1)[1]} for t in _targets(p)]
 
 
-def prepare(xctestrun, target=None):
+def prepare(xctestrun, target=None, platform=None):
     """One target of an .xctestrun -> (input dir, receipt sha256, config path, config)."""
     xctestrun = Path(xctestrun).resolve(); root = xctestrun.parent
-    p = plistlib.load(open(xctestrun, 'rb'))
+    p = plistlib.loads(Path(xctestrun).read_bytes())
     ts = list(_targets(p))
     if target:
         ts = [t for t in ts if t['BlueprintName'] == target]
@@ -169,12 +169,50 @@ def prepare(xctestrun, target=None):
     if d.exists():
         shutil.rmtree(d)
     (d / 'expanded').mkdir(parents=True)
+    assembled = False
     if hosted:
-        host, cfgdir = _resolve(root, t['TestHostPath'])
+        try:
+            host, cfgdir = _resolve(root, t['TestHostPath'])
+        except FileNotFoundError:
+            if not t.get('IsUITestBundle'):
+                raise
+            host = Path(platform or '') / 'Developer/Library/Xcode/Agents/XCTRunner.app'
+            if not host.is_dir():
+                raise FileNotFoundError('UI tests need derived Developer/Library/Xcode/Agents/XCTRunner.app; '
+                                        'run setup --derive --xctest-platform with a complete simulator platform')
+            cfgdir = str(Path(t['TestHostPath'].replace('__TESTROOT__/', '')).parent)
+            assembled = True
         app_name = host.name
-        info = plistlib.load(open(host / 'Info.plist', 'rb'))
+        info = plistlib.loads((host / 'Info.plist').read_bytes())
+        if assembled:
+            info.update(CFBundleExecutable='XCTRunner', CFBundleName=name, CFBundleDisplayName=name)
         executable, bundle_id = info['CFBundleExecutable'], info['CFBundleIdentifier']
         _copy(host, d / 'expanded' / app_name)
+        if assembled:
+            dst = d / 'expanded' / app_name
+            # Break the hard link before writing metadata. Platform and products stay immutable.
+            info['CFBundleIdentifier'] = t.get('TestHostBundleIdentifier') or ('dev.frostline.' + re.sub(r'[^A-Za-z0-9.-]', '-', name) + '.xctrunner')
+            bundle_id = info['CFBundleIdentifier']
+            (dst / 'Info.plist').unlink()
+            (dst / 'Info.plist').write_bytes(plistlib.dumps(info))
+            raw = t['TestBundlePath'].replace('__TESTHOST__/', '')
+            try:
+                bundle, _ = _resolve(root, raw)
+            except FileNotFoundError:
+                bundle, _ = _resolve(root, bundle_leaf)
+            plugins = dst / 'PlugIns'; plugins.mkdir(exist_ok=True)
+            _copy(bundle, plugins / bundle_leaf)
+            for extra in ['Frameworks', 'PackageFrameworks']:
+                if (root / extra).is_dir():
+                    dependencies = dst / extra
+                    dependencies.mkdir(exist_ok=True)
+                    for dependency in sorted((root / extra).iterdir()):
+                        target_path = dependencies / dependency.name
+                        if target_path.is_symlink() or target_path.is_file():
+                            target_path.unlink()
+                        elif target_path.exists():
+                            shutil.rmtree(target_path)
+                        _copy(dependency, target_path)
     else:
         bundle, cfgdir = _resolve(root, t['TestBundlePath'])
         test_root = bundle.parent
@@ -192,7 +230,7 @@ def prepare(xctestrun, target=None):
     ui_target = None
     if hosted and t.get('IsUITestBundle') and t.get('UITargetAppPath'):
         tgt, _ = _resolve(root, t['UITargetAppPath'])
-        tinfo = plistlib.load(open(tgt / 'Info.plist', 'rb'))
+        tinfo = plistlib.loads((tgt / 'Info.plist').read_bytes())
         (d / 'target').mkdir()
         _copy(tgt, d / 'target' / tgt.name)
         ui_target = {'app_name': tgt.name, 'bundle_id': tinfo['CFBundleIdentifier'], 'executable': tinfo['CFBundleExecutable'],
@@ -215,6 +253,15 @@ def prepare(xctestrun, target=None):
     if ins:
         env['DYLD_INSERT_LIBRARIES'] = ins
     env = {k: plat(v) for k, v in env.items()}
+    if assembled:
+        for key, suffix in [('DYLD_FRAMEWORK_PATH', 'Developer/Library/Frameworks'),
+                            ('DYLD_LIBRARY_PATH', 'Developer/usr/lib')]:
+            paths = [x for x in env.get(key, '').split(':') if x]
+            for path in ['@APP@/Frameworks', '@APP@/PackageFrameworks', '@SIMROOT@/' + suffix,
+                         '@SIMROOT@/Developer/Library/PrivateFrameworks']:
+                if path not in paths:
+                    paths.append(path)
+            env[key] = ':'.join(paths)
     if hosted:
         env['XCTestBundlePath'] = '@APP@/PlugIns/' + bundle_leaf
         if ui_target:   # lab 2 C101: the Darwin path of the copied target (host paths are seen under /Volumes/SystemRoot)
@@ -246,6 +293,14 @@ def configure(cfg, skip_file, test_timeout=0):
         e.setdefault('FROSTLINE_XCT_MODULE', cfg.get('module') or '')
     e['NSUnbufferedIO'] = 'YES'
     e['FROSTLINE_XCT_SKIP_FILE'] = DARWIN + str(skip_file)
+    if cfg.get('only_identifiers'):
+        identifiers = cfg['only_identifiers']
+        if not isinstance(identifiers, list) or not all(isinstance(x, str) and x and not any(c in x for c in '\r\n\0') for x in identifiers):
+            raise ValueError('OnlyTestIdentifiers must contain nonempty single-line identifiers')
+        only_file = Path(skip_file).with_name('only.txt')
+        only_file.write_text('\n'.join(identifiers) + '\n')
+        e['FROSTLINE_XCT_ONLY_FILE'] = DARWIN + str(only_file)
+
     if test_timeout:
         e['FROSTLINE_XCT_TIMEOUT'] = str(int(test_timeout))
     cfg['overrides'] = {'xctconfig_helper': {'path': str(path), 'sha256': helper['sha256']}, 'skip_file': str(skip_file)}

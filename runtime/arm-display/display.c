@@ -119,6 +119,17 @@ static mach_port_t perpid_service_find(const char *name,long pid) {
  return MACH_PORT_NULL;
 }
 /* returns the new receive right (the caller moves it in the reply), or MACH_PORT_NULL */
+/* C126: the system-wide host AX server also owns an application element at its real pid. Alias its send
+ * right into that pid's namespace; the receive right still moves only to the authenticated owning job. */
+static int perpid_service_alias(const char *name,long pid,mach_port_t port){
+ if(!perpid_service_declared(name)||!MACH_PORT_VALID(port)||pid<=0)return EINVAL;
+ int slot=-1;for(int i=0;i<perpid_services_n;i++)if(perpid_services[i].pid==pid&&!strcmp(perpid_services[i].name,name)){slot=i;break;}
+ if(slot<0){if(perpid_services_n>=128)return ENOSPC;slot=perpid_services_n++;}
+ if(mach_port_mod_refs(mach_task_self(),port,MACH_PORT_RIGHT_SEND,1))return EIO;
+ if(perpid_services[slot].send)mach_port_deallocate(mach_task_self(),perpid_services[slot].send);
+ snprintf(perpid_services[slot].name,sizeof(perpid_services[slot].name),"%s",name);
+ perpid_services[slot].pid=pid;perpid_services[slot].send=port;return 0;
+}
 static mach_port_t perpid_service_checkin(const char *name,long pid) {
  if(strlen(name)>=sizeof(perpid_services[0].name))return MACH_PORT_NULL;
  mach_port_t port=MACH_PORT_NULL;
@@ -894,7 +905,35 @@ static int uis_sender_is_hosted_job(long pid) {
  * systemappservices endpoint for the app-scene services (UIS application support); the open-application endpoint cannot serve
  * them, and UIKit then blocked in _UIApplicationConfigurationLoader (MEASURED fh1/fh2: sharingd, the app's share sheet waiting
  * on it), so it keeps the unserved-name answer (124) it had before (L2-SS-0009). */
-extern int linux_display_job_is_view_service(long pid) __attribute__((weak));   /* lab 2 C64 (launcher.c) */
+extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));   /* lab 2 C64 (launcher.c) */
+/* C123: independently captured kernel bootstrap audits, bounded to hosted top-level application jobs. */
+extern int linux_display_job_is_view_service(long) __attribute__((weak));
+static struct { long pid; audit_token_t audit; } scene_job_audits[16];
+static pthread_mutex_t scene_job_audit_lock=PTHREAD_MUTEX_INITIALIZER;
+static _Atomic long scene_foreground_pid;
+static void *scene_foreground_owner;
+static int scene_experiment(void){const char *v=getenv("LINUX_DISPLAY_UITEST_APP_SCENE");return v&&!strcmp(v,"1");}
+static void scene_capture_job_audit(audit_token_t token){
+ long pid=token.val[5];if(!scene_experiment()||!token.val[7]||!linux_display_job_is_ui_application||
+    !linux_display_job_is_ui_application(pid)||!linux_display_job_is_view_service||linux_display_job_is_view_service(pid))return;
+ pthread_mutex_lock(&scene_job_audit_lock);int slot=-1;
+ for(int i=0;i<16;i++){if(scene_job_audits[i].pid==pid){slot=i;break;}
+  if(slot<0&&(!scene_job_audits[i].pid||!linux_display_job_is_ui_application(scene_job_audits[i].pid)))slot=i;}
+ if(slot>=0){scene_job_audits[slot].pid=pid;scene_job_audits[slot].audit=token;}
+ pthread_mutex_unlock(&scene_job_audit_lock);
+}
+static int scene_read_child_audit(void *unused,long pid,audit_token_t *out){
+ (void)unused;if(!out)return EINVAL;
+ if(pid==atomic_load(&uis_actual_child))return uis_read_owned_child_audit(NULL,out);
+ if(!scene_experiment()||!linux_display_job_is_ui_application||!linux_display_job_is_ui_application(pid))return EACCES;
+ int e=EACCES;pthread_mutex_lock(&scene_job_audit_lock);
+ for(int i=0;i<16;i++)if(scene_job_audits[i].pid==pid){*out=scene_job_audits[i].audit;e=0;break;}
+ pthread_mutex_unlock(&scene_job_audit_lock);return e;
+}
+static int scene_may_present(void *unused,long pid){
+ (void)unused;long selected=atomic_load(&scene_foreground_pid);
+ return pid==(selected?selected:atomic_load(&uis_actual_child));
+}
 static int uis_process_maps_uikit(long pid) {
  char path[96];
  /* lab 2 C56: the process's own dyld add-image callback (/bin/LinuxUIKitMark.dylib, inserted into every hosted job) marks
@@ -1596,6 +1635,9 @@ static void *registry_main(void *unused) {
 #endif
   uint64_t routine=(uint32_t)raw.h.msgh_id&0xffffU;
   audit_token_t sender; { mach_msg_audit_trailer_t tr0; memset(&tr0,0,sizeof(tr0)); memcpy(&tr0,raw.bytes+(((size_t)raw.h.msgh_size+3)&~(size_t)3),sizeof(tr0)); sender=tr0.msgh_audit; }
+#ifdef ARM_UIS_INITIALIZATION
+  scene_capture_job_audit(sender);
+#endif
   { static unsigned msg_seen; if(msg_seen<400) { msg_seen++;
      fprintf(stderr,"linux-display bootstrap-msg pid=%u routine=%llu size=%u\n",sender.val[5],(unsigned long long)routine,raw.h.msgh_size); } }
   if(routine!=207&&routine!=804) {
@@ -1683,6 +1725,10 @@ static void *registry_main(void *unused) {
    else if(re&&re->owner>0&&pid_owner_match((long)sender.val[5],re->owner)) {
     if(!re->moved) {
      re->moved=1; service=re->recv_port; checkin=1;
+     if(!strcmp(request.name,"com.apple.iphone.axserver-systemwide")){
+      int alias=perpid_service_alias("com.apple.iphone.axserver",(long)sender.val[5],service);
+      fprintf(stderr,"linux-display ax-host-application-alias pid=%u result=%d\n",sender.val[5],alias);
+     }
      fprintf(stderr,"linux-display reserved-move name=%s pid=%ld\n",re->name,re->owner);
     }
     error=0;
@@ -1731,7 +1777,7 @@ static void *registry_main(void *unused) {
     if(open_port)hosted=uis_sender_is_hosted_job(fsender)&&(!uis_process_maps_uikit(fsender)||getenv("LINUX_DISPLAY_OPEN_FOR_UIKIT_JOBS"));
     /* lab 2 C64 (viewsvc): a running view-service job (a UIKit app) gets the view-service UIS endpoint */
     mach_port_t vs_port=uis_listener_owner?arm_uis_listener_view_service_port(uis_listener_owner):MACH_PORT_NULL;
-    int vsjob=vs_port&&linux_display_job_is_view_service&&linux_display_job_is_view_service(fsender);
+    int vsjob=vs_port&&linux_display_job_is_ui_application&&linux_display_job_is_ui_application(fsender);
     if(vsjob){ service=vs_port; error=0; hosted=2; }
     else if(hosted){ service=open_port; error=0; }
     else error=124;
@@ -2345,8 +2391,9 @@ static int frontboard_with_lease(void *unused,const struct cv_provider_resource 
  pthread_mutex_lock(&frontboard_lease_lock);
  struct cv_provider_resource live;audit_token_t actual;struct stat st;
  int e=frontboard_read_resource(NULL,&live);
- if(!e)e=uis_read_owned_child_audit(NULL,&actual);
+ if(!e)e=scene_experiment()?scene_read_child_audit(NULL,child->val[5],&actual):uis_read_owned_child_audit(NULL,&actual);
  if(!e&&memcmp(&actual,child,sizeof(actual)))e=EACCES;
+ if(!e&&scene_experiment()&&!scene_may_present(NULL,child->val[5]))e=EACCES;
  if(!e&&(!live.genuine_ca_server||!frontboard_same_resource(&live,expected)||
     live.framebuffer_address!=framebuffer||live.framebuffer_fd!=frontboard_framebuffer_fd||
     live.row_bytes!=(size_t)width*4||live.framebuffer_bytes!=live.row_bytes*height))e=ESTALE;
@@ -2354,6 +2401,20 @@ static int frontboard_with_lease(void *unused,const struct cv_provider_resource 
     st.st_ino!=frontboard_framebuffer_ino||st.st_size!=(off_t)live.framebuffer_bytes))e=ESTALE;
  if(!e)e=copy(context,&live);
  pthread_mutex_unlock(&frontboard_lease_lock);
+ return e;
+}
+/* C123: grant the display to an authenticated application job before binding its distinct host scene. */
+static int scene_configure_secondary(void *primary,void *connection,const audit_token_t *token){
+ if(!scene_experiment()||!token||!linux_display_job_is_view_service||linux_display_job_is_view_service(token->val[5]))return EACCES;
+ audit_token_t actual;int e=scene_read_child_audit(NULL,token->val[5],&actual);
+ if(e||memcmp(&actual,token,sizeof(actual)))return EACCES;
+ static void *owners[8];static unsigned count;if(count>=8)return ENOSPC;
+ pthread_mutex_lock(&frontboard_lease_lock);atomic_store(&scene_foreground_pid,token->val[5]);pthread_mutex_unlock(&frontboard_lease_lock);
+ if(scene_foreground_owner)cv_provider_bridge_close(scene_foreground_owner);
+ for(unsigned i=0;i<100;i++){e=cv_gca_reset_for_next_child(genuine_ca_owner);if(e!=EBUSY)break;usleep(10000);}
+ void *made=NULL;if(!e)e=cv_provider_bridge_configure_secondary(primary,connection,token,&made);
+ if(!e){owners[count++]=made;scene_foreground_owner=made;}
+ fprintf(stderr,"linux-display secondary-scene pid=%u result=%d count=%u\n",token->val[5],e,count);
  return e;
 }
 #endif
@@ -2422,11 +2483,12 @@ static int hid_read_live_lease(void *unused,const audit_token_t *child,uint64_t 
  * pr-gate #217). Same behaviour when the stub is linked (it exports the symbol). */
 typedef int (*cv_rb_set_foreground_fn)(long,int);
 __attribute__((visibility("default"))) int linux_display_host_home(int foreground,const char *why) {
- long child=atomic_load_explicit(&uis_actual_child,memory_order_acquire);
+ long child=atomic_load(&scene_foreground_pid);if(!child)child=atomic_load_explicit(&uis_actual_child,memory_order_acquire);
  int se=ENOSYS,re=ENOSYS;
  cv_rb_set_foreground_fn cv_runningboard_set_foreground=(cv_rb_set_foreground_fn)dlsym(RTLD_DEFAULT,"cv_runningboard_set_foreground");
 #ifdef ARM_FRONTBOARD_PROVIDER
- se=frontboard_provider_owner?cv_provider_bridge_set_foreground(frontboard_provider_owner,foreground,why):EAGAIN;
+ void *front=scene_foreground_owner?scene_foreground_owner:frontboard_provider_owner;
+ se=front?cv_provider_bridge_set_foreground(front,foreground,why):EAGAIN;
 #endif
  if(cv_runningboard_set_foreground&&child>0)re=cv_runningboard_set_foreground(child,foreground);
  fprintf(stderr,"linux-display host-home foreground=%d why=%s child=%ld scene=%d runningboard=%d\n",foreground,why?why:"",child,se,re);
@@ -2437,22 +2499,37 @@ extern uint32_t IOHIDEventGetType(CVHostEventRef);
 extern long IOHIDEventGetIntegerValue(CVHostEventRef,uint32_t);
 extern double IOHIDEventGetFloatValue(CVHostEventRef,uint32_t);
 extern CFArrayRef IOHIDEventGetChildren(CVHostEventRef);
-enum { HID_EV_KEYBOARD=3, HID_EV_DIGITIZER=11 };
+enum { HID_EV_KEYBOARD=3, HID_EV_DIGITIZER=11, HID_EV_UNICODE=30 };
 /* lab 2 C106: one event an injector client (testmanagerd) dispatched. Consumer-page Menu (0x0C/0x40, XCUIDeviceButtonHome)
  * or AC Home (0x0C/0x223): Home on release. Digitizer and other key events are recorded (routing them is the next piece). */
 static void iohid_injector_sink(void *unused,const void *event,uint64_t service,int pid) {
  (void)unused;CVHostEventRef e=(CVHostEventRef)(uintptr_t)event;uint32_t type=IOHIDEventGetType(e);
  static _Atomic unsigned rows;unsigned n=atomic_fetch_add(&rows,1)+1;
+ const char *synth=getenv("LINUX_DISPLAY_UITEST_SYNTH_EVENTS");int deliver=synth&&!strcmp(synth,"1");
  if(type==HID_EV_KEYBOARD){
   long page=IOHIDEventGetIntegerValue(e,(HID_EV_KEYBOARD<<16)|0),usage=IOHIDEventGetIntegerValue(e,(HID_EV_KEYBOARD<<16)|1),
        down=IOHIDEventGetIntegerValue(e,(HID_EV_KEYBOARD<<16)|2);
-  if(n<=256)fprintf(stderr,"linux-display iohid-injector-event n=%u pid=%d service=%llu type=keyboard page=0x%lx usage=0x%lx down=%ld\n",
+  if(n<=256&&page==7)fprintf(stderr,"linux-display iohid-injector-event n=%u pid=%d type=keyboard page=0x7 values=redacted\n",n,pid);
+  if(n<=256&&page!=7)fprintf(stderr,"linux-display iohid-injector-event n=%u pid=%d service=%llu type=keyboard page=0x%lx usage=0x%lx down=%ld\n",
    n,pid,(unsigned long long)service,page,usage,down);
   const char *off=getenv("LINUX_DISPLAY_HOST_HOME");   /* lab 2 t50: run.py sets it from FROSTLINE_HOST_HOME (either form) */
   if(page==0x0c&&(usage==0x40||usage==0x223)&&!down&&!(off&&!strcmp(off,"0")))linux_display_host_home(0,"iohid-home");
+#ifdef ARM_IOHID_TRANSPORT_PUBLISH
+  if(deliver&&page==7)cv_iohid_touch_injector_dispatch_decoded(event);
+#endif
+  return;
+ }
+ if(type==HID_EV_UNICODE){
+#ifdef ARM_IOHID_TRANSPORT_PUBLISH
+  if(deliver)cv_iohid_touch_injector_dispatch_decoded(event);
+#endif
+  if(n<=256)fprintf(stderr,"linux-display iohid-injector-event n=%u pid=%d type=text values=redacted\n",n,pid);
   return;
  }
  if(type==HID_EV_DIGITIZER){
+#ifdef ARM_IOHID_TRANSPORT_PUBLISH
+  if(deliver)cv_iohid_touch_injector_dispatch_decoded(event);
+#endif
   CFArrayRef kids=IOHIDEventGetChildren(e);
   if(n<=256)fprintf(stderr,"linux-display iohid-injector-event n=%u pid=%d service=%llu type=digitizer x=%.4f y=%.4f range=%ld touch=%ld mask=0x%lx children=%ld\n",
    n,pid,(unsigned long long)service,IOHIDEventGetFloatValue(e,(HID_EV_DIGITIZER<<16)|0),IOHIDEventGetFloatValue(e,(HID_EV_DIGITIZER<<16)|1),
@@ -2505,7 +2582,7 @@ static pthread_mutex_t vs_hid_lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int vs_hid_live;
 static _Atomic long vs_hid_focus_pid;   /* keyboard focus: pid of the last touched view-service scene, 0 = the app */
 static _Atomic uint32_t vs_hid_focus_context;
-static int vs_hid_alive(const struct vs_hid *v){ return v->pid>0&&linux_display_job_is_view_service&&linux_display_job_is_view_service(v->pid); }
+static int vs_hid_alive(const struct vs_hid *v){ return v->pid>0&&linux_display_job_is_ui_application&&linux_display_job_is_ui_application(v->pid); }
 static int vs_hid_read_lease(void *context,audit_token_t *audit,uint64_t *generation) {
  struct vs_hid *v=context;if(!v||!audit||!generation)return EINVAL;
  if(!vs_hid_alive(v))return ESRCH;
@@ -2526,7 +2603,7 @@ static int vs_hid_with_lease(void *context,const audit_token_t *expected,uint64_
 static void vs_hid_retire_admission(void *context){(void)context;}   /* answered per lookup; no exact-name admission */
 static mach_port_t vs_hid_port_for(const audit_token_t *audit) {
  long pid=(long)audit->val[5];
- if(!getenv("LINUX_DISPLAY_VIEW_SERVICES")||!linux_display_job_is_view_service||!linux_display_job_is_view_service(pid))return MACH_PORT_NULL;
+ if(!getenv("LINUX_DISPLAY_VIEW_SERVICES")||!linux_display_job_is_ui_application||!linux_display_job_is_ui_application(pid))return MACH_PORT_NULL;
  mach_port_t port=MACH_PORT_NULL;
  pthread_mutex_lock(&vs_hid_lock);
  struct vs_hid *slot=NULL;
@@ -2788,11 +2865,15 @@ int linux_display_start(const char *path) {
    if(genuine_ca_enabled){bridge.with_lease=frontboard_with_lease;bridge.genuine_ca_owner=genuine_ca_owner;
     bridge.arm_render_watchdog=frontboard_arm_render_watchdog;bridge.disarm_render_watchdog=frontboard_disarm_render_watchdog;}
 #endif
+   if(scene_experiment()){bridge.read_scene_child_audit=scene_read_child_audit;bridge.may_present_child=scene_may_present;}
    for(unsigned i=0;i<CV_IMAGE_COUNT;i++)bridge.image_paths[i]=getenv(keys[i]);
    rc=cv_provider_bridge_create(&bridge,&frontboard_provider_owner);if(rc)return rc;
    /* Bridge copied all paths; do not mutate getenv storage before listener start. */
    inputs.frontboard_configure=cv_provider_bridge_configure;
    inputs.frontboard_close=cv_provider_bridge_close;inputs.frontboard_owner=frontboard_provider_owner;
+#ifdef ARM_GENUINE_CA_FIRST_FRAME
+   if(scene_experiment())inputs.frontboard_configure_secondary=scene_configure_secondary;
+#endif
    inputs.frontboard_open_url=cv_provider_bridge_open_url;   /* lab 2 C18 */
   }
 #endif

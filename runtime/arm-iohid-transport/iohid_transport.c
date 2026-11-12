@@ -878,7 +878,9 @@ int cv_iohid_transport_publish(struct cv_iohid_transport *t, const void *event, 
 
 /* ---- lab 2 C106: event-injector clients (see iohid_transport.h) ---- */
 typedef struct __IOHIDEvent *CVInjectorEventRef;
-extern CVInjectorEventRef IOHIDEventCreateWithData(CFAllocatorRef, CFDataRef);
+/* C139: the event-system client serializes current-format data with a header per event and double coordinates.
+ * The public CreateWithData decodes the legacy fixed-point format instead, losing children and misreading coordinates. */
+extern CVInjectorEventRef IOHIDEventCreateWithDataInternal(CFAllocatorRef, CFDataRef);
 enum { INJ_DISPATCH_EVENT = 70005, INJ_CREATE_VS = 70026, INJ_REMOVE_VS = 70027, INJ_DISPATCH_VS = 70028,
        INJ_MAX_CONNECTIONS = 16 };
 struct cv_iohid_injector {
@@ -916,7 +918,7 @@ static void inj_dispatch(struct cv_iohid_injector *j, mach_msg_header_t *h, int 
  j->dispatched++;
  CFPropertyListRef plist = parse_plist(bytes, length);
  CVInjectorEventRef event = (plist && CFGetTypeID(plist) == CFDataGetTypeID()) ?
-   IOHIDEventCreateWithData(kCFAllocatorDefault, (CFDataRef)plist) : NULL;
+   IOHIDEventCreateWithDataInternal(kCFAllocatorDefault, (CFDataRef)plist) : NULL;
  if(event){j->decoded++;if(j->sink)j->sink(j->sink_context, event, service, pid);CFRelease(event);}
  else {code = IO_RETURN_BAD_ARGUMENT;
   inj_record(j, "{\"event\":\"iohid-injector-undecoded\",\"id\":%d,\"length\":%u,\"plist\":%d}", h->msgh_id, length, plist != NULL);}

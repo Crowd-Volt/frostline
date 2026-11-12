@@ -70,6 +70,27 @@ def read_header(path):
         return None
 
 
+def orientation_at(frames_dir):
+    if os.environ.get('FROSTLINE_INTERFACE_COORDS', '1') == '0':
+        return 1
+    try:
+        value = int((Path(frames_dir) / 'scene-orientation').read_text().split()[0])
+        return value if value in (1, 2, 3, 4) else 1
+    except (OSError, ValueError, IndexError):
+        return 1
+
+
+def upright(data, w, h, orientation):
+    if orientation == 1:
+        return data
+    pixels = memoryview(data).cast('I')
+    if orientation == 3:
+        return b''.join(pixels[w - 1 - y::w].tobytes() for y in range(w))
+    if orientation == 4:
+        return b''.join(pixels[y::w][::-1].tobytes() for y in range(w))
+    return pixels[::-1].tobytes()
+
+
 def _stats(xs):
     if not xs:
         return None
@@ -86,6 +107,8 @@ class Recorder:
         self.fr, self.out, self.seconds = Path(frames_dir), Path(out), min(float(seconds), MAX_SECONDS)
         self.region, self.raw, self.writers, self.max_frames, self.max_mb, self.log = region, raw, writers, max_frames, max_mb, log
         self.stop = False
+        self.orientation = 1
+        self.display_w, self.display_h = size
         self.size = size   # the framebuffer when there is no present record (it names its own)
         self.rows, self.q, self.err = [], queue.Queue(QUEUE_FRAMES), None
         self.written_bytes = 0
@@ -141,7 +164,11 @@ class Recorder:
             self.w, self.h, self.scale = first['width'], first['height'], first['scale'] or 1
         else:
             (self.w, self.h), self.scale = self.size, 1
+        self.display_w, self.display_h = self.w, self.h
+        self.orientation = orientation_at(self.fr)
         n = self.w * self.h * 4
+        if self.orientation in (3, 4):
+            self.w, self.h = self.h, self.w
         if self.region:
             x, y, w, h = self.region
             if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > self.w or y + h > self.h:
@@ -219,6 +246,12 @@ class Recorder:
                         continue
                     last_raw = data
                     row = {'present_ns': self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))}
+                # One take has fixed dimensions. Refuse a runtime rotation rather than writing malformed frames or silently
+                # changing the meaning of a region. The next take reads the new scene orientation.
+                if orientation_at(self.fr) != self.orientation:
+                    self.err = 'interface orientation changed; start a new recording'
+                    break
+                data = upright(data, self.display_w, self.display_h, self.orientation)
                 i = len(self.rows)
                 row['i'] = i
                 rh = self._region_hash(data)   # the region, or the whole frame
@@ -276,6 +309,7 @@ class Recorder:
         lag = [r['lag_ms'] for r in rows if 'lag_ms' in r and not r.get('before_start')]
         summary = {
             'clock': self.clock, 'width': self.w, 'height': self.h, 'scale': self.scale,
+            'orientation': self.orientation, 'display_size': [self.display_w, self.display_h],
             'frames': len(all_rows), 'kept': kept, 'presented': presented, 'missed': c['missed'] if self.clock == 'present' else None,
             'kept_pct': round(100.0 * kept / presented, 2) if presented else None,
             'torn_retries': c['torn_retries'], 'restarts': c['restarts'],
@@ -307,6 +341,18 @@ class Recorder:
                               'distinct': len(set(self.region_hashes)), 'flicker_frames': flick,
                               'flicker_frac': round(flick / kept, 3) if kept else None}
         summary['region'] = summary['content'] if self.region else None
+        # L3-0357: a live run's compiler counters are independent of FPS or frame content.
+        try:
+            counter = self.fr / 'shader-counters.json'
+            if not counter.is_symlink() and counter.stat().st_size <= 4096:
+                observed = json.loads(counter.read_text())
+                if isinstance(observed, dict):
+                    summary.update({k: observed.get(k) for k in ('gl_shader_build_failed', 'gl_shader_counter_active',
+                                                                'gl_interpreter_forced', 'metal_pipeline_failed', 'metal_shader_build_failed', 'gl_shader_build_count',
+                                                                'gl_shader_content_count', 'gl_shader_content_failed',
+                                                                'gl_shader_function_count', 'gl_shader_function_failed')})
+        except (OSError, ValueError):
+            pass
         rows = all_rows
         iv = [b['t_ms'] - a['t_ms'] for a, b in zip(rows, rows[1:])]
         meta = dict(summary, frames=rows)

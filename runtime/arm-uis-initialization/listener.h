@@ -30,6 +30,7 @@ struct arm_uis_listener_inputs {
      * Objective-C bridge object, additionally retained by this listener until
      * deallocation so concurrent close cannot dangle an in-flight callback. */
     int (*frontboard_configure)(void *, void *, const audit_token_t *);
+    int (*frontboard_configure_secondary)(void *, void *, const audit_token_t *); /* C123: opt-in top-level app */
     void (*frontboard_close)(void *);
     void *frontboard_owner;
     /* Optional separate-domain HID transport/refusal target. All zero preserves

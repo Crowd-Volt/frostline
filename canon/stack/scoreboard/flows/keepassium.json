@@ -91,10 +91,10 @@
         "note": "INFERRED system Files location label; VERIFIED KeePassium/database/database-picker/DatabasePickerCoordinator+add.swift:24-31 uses document picker; depends on contracted Files seed, not HTTP download."
       },
       {
-        "tap_label": "wave5",
+        "tap_label": "wave5.kdbx, File",
         "contains": true,
         "wait": 15,
-        "note": "INFERRED fixture file row, extension may be hidden; VERIFIED KeePassium/database/database-picker/DatabasePickerCoordinator+add.swift:35-40,149-157 selects picked database. labfiles contract supplies wave5.kdbx."
+        "note": "MEASURED lab 2 t53 picking steps: choose the File row, avoiding the app container with the same basename. Fixture seed unchanged."
       },
       {
         "tap_label": "Password",

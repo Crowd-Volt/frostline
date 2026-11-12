@@ -240,7 +240,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
 - (BOOL)validate:(audit_token_t)token display:(id)display error:(NSError **)error {
     struct cv_provider_resource now={0};audit_token_t independentlyRead={{0}};
     int e=inputs.read_resource(inputs.owner,&now);
-    if (!e)e=inputs.read_owned_child_audit(inputs.owner,&independentlyRead);
+    if (!e)e=(inputs.read_scene_child_audit ? inputs.read_scene_child_audit(inputs.owner,child.val[5],&independentlyRead) : inputs.read_owned_child_audit(inputs.owner,&independentlyRead));
     struct stat held={0},original={0};
     if (!e && (memcmp(&token,&child,sizeof(child)) || memcmp(&independentlyRead,&child,sizeof(child))))e=EACCES;
     if (!e && (!sameResource(&now,&resource) || fstat(retainedFD,&held) ||
@@ -276,7 +276,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
      * cannot unmap/reuse its resources before process exit; expiry refuses. */
     struct cv_provider_resource after={0};audit_token_t afterChild={{0}};
     if (!e)e=inputs.read_resource(inputs.owner,&after);
-    if (!e)e=inputs.read_owned_child_audit(inputs.owner,&afterChild);
+    if (!e)e=(inputs.read_scene_child_audit ? inputs.read_scene_child_audit(inputs.owner,child.val[5],&afterChild) : inputs.read_owned_child_audit(inputs.owner,&afterChild));
     if (!e && (!sameResource(&after,&resource) || memcmp(&afterChild,&child,sizeof(child))))e=ESTALE;
     if(e && error)*error=bridgeError(e,@"Owned framebuffer/CA generation, admission or full child audit lifetime changed.");
     return e==0;
@@ -290,7 +290,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     CVFrontBoardHostScene *scene;
     CVProviderLease *lease;
     id genuineOwner; /* retained genuine CA owner; nil unless the opt-in lease exists */
-    BOOL loaded,loading,claimed,closed;
+    BOOL loaded,loading,claimed,closed,secondary;
     unsigned events;
 }
 - (void)record:(NSDictionary *)details;
@@ -400,6 +400,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     /* This string identifies OUR scene record, never an Apple process. */
     if(!e)candidate->sceneIdentifier=[NSString stringWithFormat:@"org.ios-linux-lab.host.%u.%llu.legacy",
         r->provider_pid,(unsigned long long)r->generation];
+    if(!e && secondary)candidate->sceneIdentifier=[candidate->sceneIdentifier stringByAppendingFormat:@".%u",child.val[5]];
     id display=nil;
     if(!e){
         Class uis=NSClassFromString(@"UISDisplayContext");
@@ -485,6 +486,9 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
 /* Same owner/lease/watchdog path for the first frame and the later samples. */
 - (BOOL)presentHostedFrame:(BOOL)later records:(const CVSceneLayerRecord *)records count:(NSUInteger)count
                      child:(audit_token_t)child error:(NSError **)error {
+    if(inputs.may_present_child && !inputs.may_present_child(inputs.owner,child.val[5])){
+        if(error)*error=bridgeError(EAGAIN,@"Background scene has no foreground display grant.");return NO;
+    }
     NSString *kind=later ? @"later" : @"first", *Kind=later ? @"Later" : @"First";
     CVProviderLease *held; id owner;
     @synchronized(self){
@@ -549,6 +553,9 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     }
     if(!host || !owner || !inputs.with_lease){if(error)*error=bridgeError(EINVAL,@"No host, genuine owner or owner lease.");return NO;}
     if(!held){if(error)*error=bridgeError(EAGAIN,@"No retained child/scene lease yet.");return NO;}
+    if(held && inputs.may_present_child && !inputs.may_present_child(inputs.owner,held->child.val[5])){
+        if(error)*error=ownedDisposition(EAGAIN,@"Background scene has no foreground display grant.",YES);return NO;
+    }
     /* L4-0027: a paced tick with no damage does no capture, watchdog, render or record */
     if([owner isKindOfClass:[CVGenuineCAOutput class]] && ![(CVGenuineCAOutput *)owner pacingWantsFrame] && ![host ownedChangePending]){
         if(error){NSError *d=ownedDisposition(EAGAIN,@"Frame pacing: no damage since the last render.",YES);
@@ -716,6 +723,23 @@ int cv_provider_bridge_configure(void *opaque,void *connection,const audit_token
     @autoreleasepool {CVProviderBridge *bridge=(__bridge CVProviderBridge *)opaque;
         @try{return [bridge configure:(__bridge id)connection child:*child];}@catch(NSException *exception){
             [bridge record:@{@"event":@"configure-exception",@"name":exception.name}];[bridge close];return EPROTO;}}
+}
+/* C123: a distinct scene/lease/authority per app, sharing only the provider-owned display and compositor. */
+int cv_provider_bridge_configure_secondary(void *opaque,void *connection,const audit_token_t *child,void **out) {
+    if(!opaque||!connection||!child||!out)return EINVAL;*out=NULL;
+    @autoreleasepool {
+        CVProviderBridge *primary=(__bridge CVProviderBridge *)opaque;
+        struct cv_provider_bridge_inputs in=primary->inputs;
+        if(!in.read_scene_child_audit||!in.may_present_child)return ENOTSUP;
+        in.genuine_ca_owner=(__bridge void *)primary->genuineOwner;
+        for(unsigned i=0;i<CV_IMAGE_COUNT;i++)in.image_paths[i]=primary->paths[i].fileSystemRepresentation;
+        void *made=NULL;int e=cv_provider_bridge_create(&in,&made);
+        if(!e){CVProviderBridge *bridge=(__bridge CVProviderBridge *)made;bridge->secondary=YES;}
+        if(!e)e=cv_provider_bridge_load(made);
+        if(!e)e=cv_provider_bridge_configure(made,connection,child);
+        if(e){if(made)cv_provider_bridge_release(made);return e;}
+        *out=made;return 0;
+    }
 }
 int cv_provider_bridge_open_url(void *opaque,const char *url) {   /* lab 2 C18 */
     if(!opaque||!url||!*url||strnlen(url,8193)>8192)return EINVAL;

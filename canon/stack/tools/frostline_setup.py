@@ -2592,9 +2592,36 @@ def locate_import(src, row):
     raise SetupError('no %s RuntimeRoot, .simruntime or .dmg under %s' % (row['build'], src))
 
 
+def ui_test_capability():
+    """C148: implementation capability plus local prerequisites, without starting a session."""
+    out = {'supported': True, 'version': 1, 'experimental': True, 'runner_assembly': True}
+    missing = []
+    try:
+        machine = json.loads((state_dir() / 'machine.json').read_text())
+        entry = machine.get('derived', {}).get('additions-xct', {})
+        resources = Path(entry['path']) / 'resources/Developer'
+        for rel in ('Library/Xcode/Agents/XCTRunner.app/XCTRunner',
+                    'Library/Frameworks/XCTest.framework/XCTest',
+                    'Library/Frameworks/XCUIAutomation.framework/XCUIAutomation',
+                    'Library/PrivateFrameworks/XCTAutomationSupport.framework/XCTAutomationSupport'):
+            if not (resources / rel).is_file():
+                missing.append(rel)
+    except (OSError, ValueError, KeyError):
+        missing.append('derived XCTest platform')
+    try:
+        index = json.loads((Path(os.environ.get('FROSTLINE_HOME', '')) / 'prebuilt/index.json').read_text())
+        for step in ('ax-systemwide-compile', 'ax-systemwide-link'):
+            if not any(key.startswith(step + ' ') and value for key, value in index.items()):
+                missing.append('prebuilt:' + step)
+    except (OSError, ValueError):
+        missing.append('native prebuilt index')
+    out.update(ready=not missing, missing=missing)
+    return out
+
+
 def status(a):
     cache = cache_root(a.cache_dir)
-    out = {'cache': str(cache), 'runtimes': {}}
+    out = {'cache': str(cache), 'runtimes': {}, 'ui_tests': ui_test_capability()}
     for key in BUILDS:
         p = cache / 'runtimes' / (key + '.setup.json')
         w = cache / 'work' / key / 'state.json'
