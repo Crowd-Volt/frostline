@@ -442,8 +442,20 @@ static struct cvpres *cvpres_get(uint32_t w,uint32_t h) {
     int fd=open("/frames/display.present",O_RDWR|O_CREAT|O_CLOEXEC,0644);if(fd<0)return NULL;
     if(ftruncate(fd,4096)){close(fd);return NULL;}
     void *m=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);close(fd);if(m==MAP_FAILED)return NULL;
-    struct cvpres *p=m;memset(p,0,sizeof(*p));p->version=1;p->width=w;p->height=h;p->scale=1;   /* 1x: screen_geometry.h phase 1 */
+    struct cvpres *p=m;memset(p,0,4096);p->version=1;p->width=w;p->height=h;p->scale=1;   /* 1x: screen_geometry.h phase 1 */
     atomic_thread_fence(memory_order_release);p->magic=0x52504c46u;cvPres=p;return p;
+}
+/* L4-0164: backward-compatible extension at byte 64 of display.present. Count every successful compose,
+ * including images equal to the previous presentation. Independent seqlock: never lock framebuffer readers. */
+struct cvcompose {uint32_t magic,version;_Atomic uint64_t seq;uint64_t count,ns;};
+static void cvpres_composed(uint32_t w,uint32_t h,uint64_t ns) {
+    struct cvpres *p=cvpres_get(w,h);if(!p)return;
+    struct cvcompose *c=(void *)((char *)p+64);
+    uint64_t seq=atomic_load_explicit(&c->seq,memory_order_relaxed);
+    atomic_store_explicit(&c->seq,seq+1,memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);   /* publish odd before any counter fields on ARM64 */
+    c->version=1;c->count++;c->ns=ns;c->magic=0x4f434c46u;
+    atomic_store_explicit(&c->seq,seq+2,memory_order_release);
 }
 /* L4-0096 input boost. With damage pacing an idle display ticks once a period, so the first frame an input produces waits up to
  * a period (8 ms on average) for the next tick after the app's commit lands. The touch injector (same process, display.c) calls
@@ -1294,6 +1306,7 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
             fail(error,EAGAIN,@"Genuine synchronous named-display render failed before the first copy; retried.");return nil;}
         fail(error,EIO,@"Genuine synchronous named-display render failed.");return nil;}
     renderEndNS=nowNS();
+    cvpres_composed((uint32_t)_width,(uint32_t)_height,renderEndNS);
     if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after render; no copy.");return nil;}
     NSData *actual=[self packed:error];if(!actual)return nil;packedNS=nowNS();
     int32_t keepBox[4];memcpy(keepBox,clipBox,sizeof(keepBox));

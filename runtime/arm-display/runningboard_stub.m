@@ -229,6 +229,29 @@ static id rb_state_for(id handle, BOOL visible) {
     return state;
 }
 
+static void rb_push_states(xpc_connection_t peer, NSArray *states, const char *why);
+extern int linux_display_job_terminate(long pid, int wait_ms) __attribute__((weak));   /* lab 2 C154 (launcher.c) */
+/* lab 2 C154: a process that is gone. runningboardd's observers get its last state (task state 1, "none") and it is forgotten,
+ * so statesForPredicate: no longer reports it running (XCTest waits for the target's not-running state after terminate and
+ * before relaunching it). Runs on rb_queue. */
+static int rb_forget_process(pid_t gone, const char *why) {
+    id handle = rb_handles[@(gone)];
+    if (!handle) return 0;
+    id state = rb_invoke(objc_getClass("RBSProcessState"), "stateWithProcess:", @[handle]);
+    if (state && rb_responds(state, "setTaskState:")) rb_invoke(state, "setTaskState:", @[@1]);
+    NSUInteger observers = rb_observers.count;
+    if (state) for (xpc_connection_t o in [rb_observers copy]) rb_push_states(o, @[state], why);
+    [rb_handles removeObjectForKey:@(gone)]; [rb_app_bundles removeObjectForKey:@(gone)];
+    [rb_bundle_sources removeObjectForKey:@(gone)]; [rb_backgrounded removeObject:@(gone)];
+    RB_LOG("process-gone pid=%d why=%s observers=%lu\n", gone, why, (unsigned long)observers);
+    return 1;
+}
+__attribute__((visibility("default"))) int cv_runningboard_process_exited(long gone) {   /* lab 2 C154 (launcher.c reaper) */
+    if (!rb_queue || gone <= 0) return EAGAIN;
+    dispatch_async(rb_queue, ^{ @autoreleasepool { rb_forget_process((pid_t)gone, "exit"); } });
+    return 0;
+}
+
 static BOOL rb_predicate_matches(id predicate, id handle) {
     if (!predicate || !handle) return NO;
     static const char *sels[] = {"matchesProcess:", "matchesHandle:"};
@@ -847,6 +870,22 @@ static void rb_handle_message(xpc_connection_t peer, xpc_object_t event) {
                 if (!result) error = rb_error(@"no instance");
                 note = [NSString stringWithFormat:@"instance=%@ keys=%lu found=%lu", [instance description], (unsigned long)[keys count],
                         (unsigned long)[(NSDictionary *)rb_send0(result, "value") count]];
+            } else if ([name isEqualToString:@"executeTerminateRequest:identifier:error:"] && linux_display_job_terminate &&
+                       !(getenv("LINUX_DISPLAY_UITEST_TERMINATE") && !strcmp(getenv("LINUX_DISPLAY_UITEST_TERMINATE"), "0"))) {
+                /* lab 2 C154: XCUIApplication.terminate (testmanagerd) and FrontBoard's kill: the processes the request's predicate
+                 * matches. Only hosted top-level application jobs are terminated here (launcher.c refuses anything else); the
+                 * reply comes after the job is reaped and its not-running state is pushed. */
+                id req = rb_arg(message, objc_getClass("RBSTerminateRequest"), 0);
+                id predicate = rb_responds(req, "predicate") ? rb_send0(req, "predicate") : nil;
+                int matched = 0, killed = 0, refused = 0;
+                for (NSNumber *k in [rb_handles.allKeys copy]) {
+                    if (!predicate || !rb_predicate_matches(predicate, rb_handles[k])) continue;
+                    matched++;
+                    int r = linux_display_job_terminate(k.longValue, 5000);
+                    if (r == 0 || r == 1) { killed++; rb_forget_process(k.intValue, "terminate"); } else refused++;
+                }
+                if (killed) result = @YES; else error = rb_error(matched ? @"terminate: not a hosted application" : @"terminate: no such process");
+                note = [NSString stringWithFormat:@"predicate=%@ matched=%d terminated=%d refused=%d", [predicate description], matched, killed, refused];
             } else if ([name isEqualToString:@"limitationsForInstance:error:"]) {
                 /* UIKit asks for its own limitations (MEASURED l3-361, Wikipedia); none apply to a foreground app. */
                 result = [objc_getClass("RBSProcessLimitations") new];

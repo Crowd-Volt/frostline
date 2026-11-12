@@ -1,6 +1,6 @@
 {
  "wave": "games",
- "notes": "lab 4 t55 (L4-0154): SuperTuxKart pair flow, the clean Linux build (apps/linux-built/supertuxkart/app-clean.tar.gz) and its Xcode twin (apps/mac-gt/games/supertuxkart), the same race: Volcan Island time trial, Tux, 1 kart, 3 laps (--race-now). Internal only: no shot or clip leaves the lab. Coordinates MEASURED on canon4.28 402x874: both builds draw the landscape game rotated inside the portrait frame (top of the game = right edge of the frame; lab 2's landscape-start cluster); touches land where the HUD is drawn (the pause button at 350,140 pauses). L4-0155 (t56): the race is driven with the hardware keyboard (frostline key): accelerate (up) and steer (left 1.5 s, then right 1.5 s); each take's camera yaw is checked by framecheck.pan (left moves the 3D band's content toward +y, right toward -y; MEASURED t56 on the Linux build, fresh launches: +190/+196/+208 vs -149/-151/-178, accelerate only +2/+4.5). canon4.31: the HUD pause touch ported to C119 interface points (orientation 3, INFERRED from the game drawn with its top at the frame's right edge); record regions and pan axes stay in display space (record is not oriented in canon4.31; lab 4 #251 L4-0157 is not carried).",
+ "notes": "lab 4 t55 (L4-0154): SuperTuxKart pair flow, the clean Linux build (apps/linux-built/supertuxkart/app-clean.tar.gz) and its Xcode twin (apps/mac-gt/games/supertuxkart), the same race: Volcan Island time trial, Tux, 1 kart, 3 laps (--race-now). Internal only: no shot or clip leaves the lab. Coordinates MEASURED on canon4.28 402x874: both builds draw the landscape game rotated inside the portrait frame (top of the game = right edge of the frame; lab 2's landscape-start cluster); touches land where the HUD is drawn (the pause button at 350,140 pauses). L4-0155 (t56): the race is driven with the hardware keyboard (frostline key): accelerate (up) and steer (left 1.5 s, then right 1.5 s); each take's camera yaw is checked by framecheck.pan (left moves the 3D band's content toward +y, right toward -y; MEASURED t56 on the Linux build, fresh launches: +190/+196/+208 vs -149/-151/-178, accelerate only +2/+4.5). canon4.31: the HUD pause touch ported to C119 interface points (orientation 3, INFERRED from the game drawn with its top at the frame's right edge); L4-0174 (t61): record follows interface orientation (L4-0157), so the 3D band region and the pan axis are interface points too: display [0,250,402,380] along y -> interface [250,0,380,402] along x (orientation 3: interface x = display y, so the signs stay).",
  "launch": {
   "timeout_s": 180,
   "app_args": [
@@ -31,10 +31,10 @@
     "record_start": "left",
     "seconds": 12,
     "region": [
-     0,
      250,
-     402,
-     380
+     0,
+     380,
+     402
     ],
     "note": "the 3D band (water, kart, track, sky); excludes the wheel (top-left), the timer and the minimap (bottom)"
    },
@@ -53,7 +53,7 @@
     "min_fps": 5,
     "min_new_frames": 20,
     "pan": {
-     "axis": "y",
+     "axis": "x",
      "sign": 1,
      "min_px": 30,
      "from_s": 1.2,
@@ -68,10 +68,10 @@
     "record_start": "right",
     "seconds": 12,
     "region": [
-     0,
      250,
-     402,
-     380
+     0,
+     380,
+     402
     ]
    },
    {
@@ -89,7 +89,7 @@
     "min_fps": 5,
     "min_new_frames": 20,
     "pan": {
-     "axis": "y",
+     "axis": "x",
      "sign": -1,
      "vs": "left",
      "min_diff": 60,

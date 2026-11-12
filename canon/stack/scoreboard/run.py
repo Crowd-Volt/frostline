@@ -611,7 +611,7 @@ def run_step(dev, st, adir, remaining):
             f = fl(dev, ['tap-label', st['focus'], '--wait', 5], min(30, max(5, t_end - time.time())))
             time.sleep(1.0)
             r = _run_step(dev, st, adir, t_end - time.time())
-            if r['ok'] or t_end - time.time() < 10:
+            if r['ok'] or 'confirmed_chars' in r or t_end - time.time() < 10:
                 return dict(r, tries=i + 1, focus_tap=bool(f.get('ok')))
             time.sleep(1.5)
         return dict(r, tries=i + 1)
@@ -743,7 +743,7 @@ def hosted_tap(dev, st, remaining):
         time.sleep(float(st.get('settle', 1.0)))
         r = fl(dev, ['type', '--secret', '--no-verify'], min(90, remaining), stdin=value + '\n')
         out.update(ok=bool(r.get('ok')), typed='<%s>' % st['type_secret'], check=r.get('check'))
-        for x in ('settle_s', 'settle_trace'):   # lab 2 C99: how long the field took to hold what was typed (lengths only)
+        for x in ('settle_s', 'settle_trace', 'confirmed_chars', 'pacing', 'echo_lengths', 'compare'):   # lab 2 C99: how long the field took to hold what was typed (lengths only); #275 pacing; L4-0175 compare
             if r.get(x) is not None:
                 out[x] = r[x]
         if not r.get('ok'):
@@ -1078,7 +1078,7 @@ def _run_step(dev, st, adir, remaining):
         d = adir / ('rec-%s' % v)
         RECORDING.get(str(adir), {}).pop(v, None)
         r = fl(dev, ['record', d, '--stop'], min(90, remaining))
-        keep = ('clock', 'kept', 'presented', 'missed', 'kept_pct', 'fps', 'fps_per_second', 'span_s', 'content', 'interval_ms', 'grid_jitter_ms')
+        keep = ('clock', 'kept', 'presented', 'missed', 'kept_pct', 'fps', 'fps_basis', 'capture_fps', 'capture_fps_wall', 'kept_in_window', 'composed', 'fps_per_second', 'span_s', 'content', 'interval_ms', 'grid_jitter_ms', 'orientation', 'display_size')   # L4-0174: the frame orientation of the take
         row['record'] = {x: r.get(x) for x in keep if x in r}
         bad = []
         if r.get('ok'):
@@ -1098,7 +1098,7 @@ def _run_step(dev, st, adir, remaining):
             if pz:   # L4-0155: {"pan": {"axis": "y", "min_px": 60, "sign": 1, "from_s": 1, "to_s": 4.5, "region": [..]}}: the
                 # camera's lateral motion in the take (framecheck.pan); sign +1/-1 = the direction the content must move
                 import framecheck
-                reg = pz.get('region') or RECORD_REGION.get((str(adir), v)) or [0, 0, 402, 874]
+                reg = pz.get('region') or RECORD_REGION.get((str(adir), v))   # L4-0174: None = the whole frame, either orientation
                 pr = framecheck.pan(d, reg, pz.get('axis', 'y'), float(pz.get('from_s', 0)), float(pz.get('to_s', 1e9)))
                 row['pan'] = pr
                 want = float(pz.get('min_px', 40)) if 'min_px' in pz else None
@@ -1149,7 +1149,7 @@ def _run_step(dev, st, adir, remaining):
     elif k == 'audio':   # L4-0152: {"audio": {"min_rms": 0.001}}: a non-silent track in the device's audio sink file. Until the
         # sink exists (lab 2, turn 50: FRAMES/audio.wav) the step is skipped with that reason, not failed
         r = audio_check(dev, v if isinstance(v, dict) else {})
-        row['audio'] = {x: r.get(x) for x in ('rms', 'file') if r.get(x) is not None}   # L4-0155: the level, kept
+        row['audio'] = {x: r.get(x) for x in ('rms', 'peak', 'file') if r.get(x) is not None}   # L4-0155: the level, kept
         if r.get('skipped'):
             row['skipped'] = r['skipped']
     elif k == 'swipe_label':   # L4-0146: a swipe anchored on an element's frame (a list row's swipe actions), not on fixed points.
@@ -1177,7 +1177,7 @@ def _run_step(dev, st, adir, remaining):
             row['visible'] = r['visible'][:20]
     elif k == 'tap_hosted':   # L4-0137
         r = hosted_tap(dev, st, remaining)
-        row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'focus', 'typed', 'check', 'gone', 'gone_s', 'retapped', 'settled', 'settle_s', 'settle_trace') if x in r})
+        row.update({x: r[x] for x in ('hit_pid_is_service', 'tap_tries', 'focus', 'typed', 'check', 'gone', 'gone_s', 'retapped', 'settled', 'settle_s', 'settle_trace', 'compare') if x in r})
         if r.get('typed'):
             row['arg'] = [v, r['typed']]
     elif k == 'type' and isinstance(v, dict):   # L4-0107: a fixture's value, from stdin, never echoed
@@ -1190,7 +1190,7 @@ def _run_step(dev, st, adir, remaining):
         r.pop('text', None)
         if r.get('check'):   # L4-0137: the CLI's field check (ok, retyped, mismatch or unverified; never a value)
             row['check'] = r['check']
-        for x in ('settle_s', 'settle_trace'):   # canon4.31: field lengths and timings only (FROSTLINE_TYPE_TRACE=1), never a value
+        for x in ('settle_s', 'settle_trace', 'confirmed_chars', 'pacing', 'echo_lengths', 'compare'):   # canon4.31: lengths and timings only, never a value; #275; L4-0175 compare
             if x in r:
                 row[x] = r[x]
     elif k == 'fixture_cmd':
@@ -1214,6 +1214,9 @@ def _run_step(dev, st, adir, remaining):
     elif k == 'type':
         r = fl(dev, ['type', v] + (['--via', st['via']] if st.get('via') else []) + (['--no-verify'] if st.get('no_verify') else []),
                min(60, remaining))
+        for x in ('check', 'compare'):   # L4-0175: the field check and how the field was compared (content/hash/length)
+            if r.get(x):
+                row[x] = r[x]
     elif k == 'key':   # L4-0128: "count": N repeats it (clear a prefilled field with backspace)
         # L4-0155: "hold": "800ms" keeps the key (or chord "ctrl+left") down; "down"/"up": true press or release and leave it;
         # "gap" between repeats. The CLI waits for the whole hold, so the step's budget grows with it.
@@ -1243,6 +1246,8 @@ def _run_step(dev, st, adir, remaining):
         'ok=false, no message (%s)' % ', '.join('%s=%s' % (k, r[k]) if isinstance(r[k], (bool, int, float)) else k
                                                for k in sorted(r) if k != 'ok')[:200]
     out = dict(row, ok=ok, s=r.get('_s'), error=None if ok else why)
+    if k == 'type':
+        out.update({name: r[name] for name in ('confirmed_chars', 'pacing', 'echo_lengths') if name in r})
     if k == 'back' and r.get('how'):   # L4-0153: a back item was tapped, or (none on screen) an edge swipe was sent
         out['how'] = r['how']
     return out
@@ -1280,8 +1285,15 @@ def audio_check(dev, spec):
             a = array.array('h', w.readframes(n))
         rms = (sum(x * x for x in a) / max(1, len(a))) ** 0.5 / 32768.0
         floor = float(spec.get('min_rms', 0.001))
-        return {'ok': rms >= floor, 'rms': round(rms, 5), 'file': f.name,
-                'message': None if rms >= floor else 'audio RMS %.5f < %s (silent)' % (rms, floor)}
+        # L4-0172: {"min_peak": P} also passes a window whose average is below the RMS floor but whose loudest sample reaches
+        # P: quiet, sparse sounds (ClassiCube's footsteps: RMS 0.00065-0.00096, peak 0.036-0.038, MEASURED t60) are not
+        # silence. A silent capture has RMS 0 and peak 0.
+        peak = max((abs(x) for x in a), default=0) / 32768.0
+        pfloor = spec.get('min_peak')
+        ok = rms >= floor or (pfloor is not None and peak >= float(pfloor))
+        return {'ok': ok, 'rms': round(rms, 5), 'peak': round(peak, 5), 'file': f.name,
+                'message': None if ok else 'audio RMS %.5f < %s%s (silent)' % (
+                    rms, floor, '' if pfloor is None else ' and peak %.4f < %s' % (peak, pfloor))}
     except (OSError, EOFError, wave.Error) as e:
         return {'ok': False, 'message': 'audio file unreadable: %r' % e}
 
@@ -2097,7 +2109,10 @@ def stop_fixtures(log):
         FIXTURES.pop(name, None)
 
 
-def start_fixtures(flows, root, log=None):
+def start_fixtures(flows, root, log=None, out_dir=None):
+    """L4-0173: with out_dir, each static file server's request log (client, time, request line, status) goes to
+    out_dir/static-PORT.log, and teardown adds its per-path request counts to the fixture log: an app that never fetched
+    its fixture is told apart from one whose fetch was served"""
     global FIXTURE_LOG
     if log is not None:
         FIXTURE_LOG = log   # L4-0154: ensure_fixtures' restarts are logged with the run's fixtures
@@ -2131,8 +2146,15 @@ def start_fixtures(flows, root, log=None):
                 continue
             seen.add(port)
             d = (root / fx['dir']).resolve()
-            p = subprocess.Popen([sys.executable, '-m', 'http.server', str(port), '--bind', '127.0.0.1', '--directory', str(d)],
-                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            err, logp = subprocess.DEVNULL, None
+            if out_dir is not None:
+                logp = Path(out_dir) / ('static-%d.log' % port)
+                err = open(logp, 'ab')
+            p = subprocess.Popen([sys.executable, '-u', '-m', 'http.server', str(port), '--bind', '127.0.0.1', '--directory', str(d)],
+                                 stdout=subprocess.DEVNULL, stderr=err, start_new_session=True)
+            if logp is not None:
+                err.close()
+                p.fl_static = (port, logp)
             procs.append(p)
     time.sleep(1 if procs else 0)
     return procs
@@ -2344,7 +2366,7 @@ def flow_main(a, here):
     t0 = time.time()
     try:
         if not a.no_fixtures:
-            procs += start_fixtures({name: flow}, here, fixture_log)
+            procs += start_fixtures({name: flow}, here, fixture_log, out_dir)
         secrets = fixture_secrets()
         bad = [f for f in fixture_log if f.get('stage') == 'up' and not f.get('ok')]
         if bad:
@@ -2398,6 +2420,21 @@ def _term(signum, frame):
     raise SystemExit(128 + signum)
 
 
+def static_requests(logp):
+    """L4-0173: {request path: {status: count}} from a static server's log (http.server's common log lines)"""
+    reqs = {}
+    try:
+        lines = Path(logp).read_text(errors='replace').splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        m = re.search(r'"[A-Z]+ (\S+) HTTP/[0-9.]+" (\d{3})', line)
+        if m:
+            by = reqs.setdefault(m.group(1)[:200], {})
+            by[m.group(2)] = by.get(m.group(2), 0) + 1
+    return reqs
+
+
 def _teardown(procs, fixture_log):
     """lab 4 L4-0151: static file servers and exec fixtures down; every fixture is tried even if one fails"""
     for p in procs:
@@ -2405,6 +2442,17 @@ def _teardown(procs, fixture_log):
             os.killpg(p.pid, signal.SIGTERM)
         except OSError:
             pass
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if getattr(p, 'fl_static', None):   # L4-0173
+            port, logp = p.fl_static
+            fixture_log.append({'name': 'static:%d' % port, 'stage': 'served', 'ok': True, 'log': logp.name,
+                                'requests': static_requests(logp)})
     try:
         stop_fixtures(fixture_log)
     except BaseException as e:   # noqa: BLE001  (one fixture's failure must not leave the others up)
@@ -2540,7 +2588,7 @@ def main():
     fixtures, secrets = [], set()
     signal.signal(signal.SIGTERM, _term)   # L4-0151: a SIGTERM still runs the fixture teardown below
     try:   # L4-0151: from the first fixture up to the last worker, the teardown in `finally` always runs
-        fixtures += start_fixtures(flows, here, fixture_log)
+        fixtures += start_fixtures(flows, here, fixture_log, out_dir)
         secrets = fixture_secrets()
         _run_all(a, here, out_dir, run_list, flows, variant, fixtures, fixture_log)
     finally:

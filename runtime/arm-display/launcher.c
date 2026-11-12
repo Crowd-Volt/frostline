@@ -1,6 +1,7 @@
 /* Explicit experimental display-host launcher for an unchanged app input.
  * A normal child exec inherits the real registered bootstrap service. */
 #include <stdio.h>
+#include <dlfcn.h>
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
@@ -178,6 +179,9 @@ static int reserve_names(const char *list,long owner) {
  }
  return count;
 }
+#define DAEMON_OPT_ARGS_MAX 256   /* lab 2 C153: launch-option bounds per open request */
+#define DAEMON_OPT_ENV_MAX 128
+#define DAEMON_OPT_BYTES 65536
 #define MAX_DAEMONS 96   /* lab 2 C59: the runtime view services (64 apps) as demand jobs */   /* lab 2 L2-LS-0002: was 8; the hosted LaunchServices stack adds lsd, pkd, containermanagerd(_system), installd; lab 2 C16: 24 (demand jobs) */
 static long daemon_pids[MAX_DAEMONS];
 static int daemon_count;
@@ -196,7 +200,12 @@ static const char *daemon_image, *daemon_prefix;
 struct daemon_spec { char prog[4096]; char ppath[4096]; char *dargv[12]; char tag[128]; char plist[4096]; char d_out[4096]; char d_err[4096];
                      int relaunch, relaunches, state;   /* state: 0 running/idle, 1 demand (exited cleanly), 2 launching */
                      int crashes, loops; long started;   /* lab 2 C74: consecutive crashes, crash loops, spawn time (monotonic s) */
-                     int ext; char xpcname[256]; char extenv[2048]; long prev_pid; };   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
+                     int ext; char xpcname[256]; char extenv[2048]; long prev_pid;
+                     /* lab 2 C153: a top-level UIKitApplication job's launch options (FrontBoard open request __Arguments /
+                      * __Environment, as XCUIApplication.launchArguments/launchEnvironment reach SpringBoard): NUL-separated
+                      * arguments and K=V\n lines, owned here (daemon_opt_lock), applied by its next spawn */
+                     char *optargs; size_t optargs_len; int optargc; char *optenv;
+                     int terminating; };   /* lab 2 C154: a RunningBoard terminate request killed it (not a crash) */   /* lab 2 C95: an extension job (RunningBoard launch), its service name, its launch environment (K=V\n...) */
 static struct daemon_spec daemon_specs[MAX_DAEMONS];
 extern int linux_display_job_watch_owner(long);
 extern int linux_display_job_reclaim(long,int,int);
@@ -235,6 +244,26 @@ static int denv_set(struct denv *e,const char *k,const char *val) {
  size_t n=strlen(k)+strlen(val)+2; char *s=malloc(n); if(!s)return -1;
  snprintf(s,n,"%s=%s",k,val); e->v[e->n++]=s; e->v[e->n]=NULL; return 0;
 }
+static pthread_mutex_t daemon_opt_lock=PTHREAD_MUTEX_INITIALIZER;   /* lab 2 C153 */
+/* lab 2 C153: whether hosted job <tag> is a top-level application (LINUX_DISPLAY_JOB_LABELS <tag>=UIKitApplication:<id>,
+ * not a view service vs_*) and the UI-test application route is on (LINUX_DISPLAY_UITEST_APP_UI=1) */
+static int daemon_tag_is_top_app(const char *tag) {
+ const char *enable=getenv("LINUX_DISPLAY_UITEST_APP_UI"); size_t tl=tag?strlen(tag):0;
+ if(!enable||strcmp(enable,"1")||!tl||!strncmp(tag,"vs_",3))return 0;
+ for(const char *q=getenv("LINUX_DISPLAY_JOB_LABELS");q&&*q;){
+  const char *end=strchr(q,',');size_t n=end?(size_t)(end-q):strlen(q);const char *eq=memchr(q,'=',n);
+  if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1>17&&!strncmp(eq+1,"UIKitApplication:",17))return 1;
+  q=end?end+1:NULL;
+ }
+ return 0;
+}
+/* lab 2 C153: the request environment keys a launch may not set: Frostline's own job control and the loader (the job's
+ * DYLD_INSERT_LIBRARIES/DYLD_ROOT_PATH are the runtime's), and launchd's XPC_SERVICE_NAME */
+static int daemon_opt_env_refused(const char *k,size_t n) {
+ static const char *pre[]={"DYLD_","LINUX_","FROSTLINE_","__XPC_","XPC_SERVICE_NAME"};
+ for(unsigned i=0;i<sizeof(pre)/sizeof(pre[0]);i++){ size_t pl=strlen(pre[i]); if(n>=pl&&!strncmp(k,pre[i],pl))return 1; }
+ return 0;
+}
 static long daemon_spawn(int idx) {
     struct daemon_spec *sp=&daemon_specs[idx];
     const char *tag=sp->tag, *plist=sp->plist, *d_out=sp->d_out, *d_err=sp->d_err;
@@ -247,7 +276,7 @@ static long daemon_spawn(int idx) {
     pthread_mutex_lock(&daemon_env_lock);
     daemon_env_capture_locked();
     struct denv e={0};
-    e.cap=daemon_env_n+16; e.v=calloc((size_t)e.cap,sizeof(char *));
+    e.cap=daemon_env_n+16+DAEMON_OPT_ENV_MAX; e.v=calloc((size_t)e.cap,sizeof(char *));   /* lab 2 C153: + launch environment */
     if(!e.v){pthread_mutex_unlock(&daemon_env_lock);return -15;}
     for(int i=0;i<daemon_env_n;i++)e.v[e.n++]=daemon_env_snapshot[i];
     {
@@ -262,6 +291,16 @@ static long daemon_spawn(int idx) {
           if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(lab)){ memcpy(lab,eq+1,n-tl-1); lab[n-tl-1]=0; }
           q=qe?qe+1:NULL; }
         if(lab[0]&&denv_set(&e,"XPC_SERVICE_NAME",lab)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }
+      /* lab 2 C153: the open request's environment (XCUIApplication.launchEnvironment) for a top-level application job, applied
+       * before the runtime's own per-job settings below (those win); refused keys are counted, values are never logged */
+      int opt_env_n=0,opt_env_refused=0;
+      if(sp->optenv&&daemon_tag_is_top_app(tag)){ pthread_mutex_lock(&daemon_opt_lock);
+        for(char *q=sp->optenv;q&&*q&&opt_env_n<DAEMON_OPT_ENV_MAX;){ char *nl=strchr(q,'\n'); size_t n=nl?(size_t)(nl-q):strlen(q); char *eq=memchr(q,'=',n);
+          if(eq&&eq!=q&&(size_t)(eq-q)<256&&n<DAEMON_OPT_BYTES){ char k[256],*v=malloc(n-(size_t)(eq-q)); memcpy(k,q,(size_t)(eq-q)); k[eq-q]=0;
+            if(v){ memcpy(v,eq+1,n-(size_t)(eq-q)-1); v[n-(size_t)(eq-q)-1]=0;
+              if(daemon_opt_env_refused(k,strlen(k)))opt_env_refused++; else if(!denv_set(&e,k,v))opt_env_n++; free(v); } }
+          q=nl?nl+1:NULL; }
+        pthread_mutex_unlock(&daemon_opt_lock); }
       /* canon4.3 (lab 3 verdict16 0132): the receipt-bound KCSharing engine-init adapter is securityd-only; it is
        * never inherited by trustd, DisplayHost itself or the app. */
       const char *insert=denv_get(&e,"LINUX_DISPLAY_SECURITYD_INSERT");
@@ -376,7 +415,17 @@ static long daemon_spawn(int idx) {
       char dcbuf[4096]={0}; if(add_cache)snprintf(dcbuf,sizeof(dcbuf),"%s",dcache);
       if(add_cache && (strncmp(dcbuf,"/Volumes/SystemRoot/",20) || denv_set(&e,"DYLD_SHARED_CACHE_DIR",dcbuf) ||
          denv_set(&e,"DYLD_SHARED_REGION","private"))){pthread_mutex_unlock(&daemon_env_lock);return -15;}
-      pid=linux_display_clone_image_redirect_envp(daemon_image,sp->dargv,d_out,d_err,e.v);
+      /* lab 2 C153: the open request's arguments (XCUIApplication.launchArguments) after the job's own program arguments */
+      char *opt_argv[12+DAEMON_OPT_ARGS_MAX+1]; char *opt_copy=NULL; int opt_argc=0, base_argc=0;
+      while(base_argc<12&&sp->dargv[base_argc]){ opt_argv[base_argc]=sp->dargv[base_argc]; base_argc++; }
+      if(sp->optargs&&sp->optargc>0&&daemon_tag_is_top_app(tag)){ pthread_mutex_lock(&daemon_opt_lock);
+        opt_copy=malloc(sp->optargs_len); if(opt_copy){ memcpy(opt_copy,sp->optargs,sp->optargs_len);
+          for(char *q=opt_copy;q<opt_copy+sp->optargs_len&&opt_argc<DAEMON_OPT_ARGS_MAX;q+=strlen(q)+1)opt_argv[base_argc+opt_argc++]=q; }
+        pthread_mutex_unlock(&daemon_opt_lock); }
+      opt_argv[base_argc+opt_argc]=NULL;
+      if(opt_argc||opt_env_n||opt_env_refused)fprintf(stderr,"linux-display job-launch-options tag=%s arguments=%d environment=%d refused=%d\n",tag,opt_argc,opt_env_n,opt_env_refused);
+      pid=linux_display_clone_image_redirect_envp(daemon_image,opt_argc?opt_argv:sp->dargv,d_out,d_err,e.v);
+      free(opt_copy);
       if(add_cache)fprintf(stderr,"linux-display daemon-dyld-cache tag=%s dir=%s\n",tag,dcbuf);
       for(int i=0;i<e.n;i++){ int shared=0; for(int k=0;k<daemon_env_n&&!shared;k++)shared=e.v[i]==daemon_env_snapshot[k]; if(!shared)free(e.v[i]); }
       free(e.v);
@@ -477,6 +526,37 @@ int linux_display_job_start_tag(const char *tag) {
  if(!tag||!*tag)return -1;
  for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,tag)){ daemon_prewarm_start(i,0);
    fprintf(stderr,"linux-display job-open tag=%s idx=%d state=%d\n",tag,i,daemon_specs[i].state); return i; }
+ return -1;
+}
+/* lab 2 C153: set the launch options of top-level application job <tag> for its next spawn (listener.m, FrontBoard open request).
+ * args: argc NUL-terminated strings back to back (args_len bytes); env: K=V\n lines. Replaces earlier options (none = cleared).
+ * Returns 0, -1 (no such application job), -2 (over the bounds: the request is refused rather than run without its options). */
+int linux_display_job_set_launch_options(const char *tag,const char *args,size_t args_len,int argc,const char *env) {
+ if(!tag||!daemon_tag_is_top_app(tag))return -1;
+ size_t el=env?strlen(env):0;
+ if(argc<0||argc>DAEMON_OPT_ARGS_MAX||args_len>DAEMON_OPT_BYTES||el>DAEMON_OPT_BYTES||(argc&&(!args||!args_len||args[args_len-1])))return -2;
+ for(int i=0;i<daemon_count;i++) if(!strcmp(daemon_specs[i].tag,tag)){ struct daemon_spec *sp=&daemon_specs[i];
+   char *na=argc?malloc(args_len):NULL, *ne=el?strdup(env):NULL;
+   if((argc&&!na)||(el&&!ne)){ free(na); free(ne); return -2; }
+   if(na)memcpy(na,args,args_len);
+   pthread_mutex_lock(&daemon_opt_lock);
+   free(sp->optargs); free(sp->optenv); sp->optargs=na; sp->optargs_len=argc?args_len:0; sp->optargc=argc; sp->optenv=ne;
+   pthread_mutex_unlock(&daemon_opt_lock);
+   return 0; }
+ return -1;
+}
+/* lab 2 C154: RunningBoard terminate (runningboard_stub.m executeTerminateRequest) of a running top-level application job:
+ * SIGKILL as runningboardd's terminate does, marked so the reaper idles the job instead of treating it as a crash; waits up to
+ * wait_ms for the reaper. Returns 0 (terminated), 1 (killed, reaper still pending), -1 (not such a job), or errno. */
+int linux_display_job_terminate(long pid,int wait_ms) {
+ if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER)return -1;
+ for(int i=0;i<daemon_count;i++) if(daemon_pids[i]==pid&&daemon_tag_is_top_app(daemon_specs[i].tag)){ struct daemon_spec *sp=&daemon_specs[i];
+   __atomic_store_n(&sp->terminating,1,__ATOMIC_RELEASE);
+   if(kill((pid_t)pid,SIGKILL)){ int e=errno; __atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE); return e; }
+   for(int t=0;t<wait_ms&&__atomic_load_n(&sp->terminating,__ATOMIC_ACQUIRE);t+=20)usleep(20000);
+   int pending=__atomic_load_n(&sp->terminating,__ATOMIC_ACQUIRE);
+   fprintf(stderr,"linux-display job-terminate tag=%s idx=%d pid=%ld reaped=%d\n",sp->tag,i,pid,!pending);
+   return pending?1:0; }
  return -1;
 }
 /* lab 2 C95: RunningBoard extension launch (runningboard_stub.m). runningboardd launches an extension (an xpcservice identity:
@@ -583,9 +663,19 @@ static void *daemon_reaper(void *arg) {
   WIFEXITED(status)?WEXITSTATUS(status):-1,WIFSIGNALED(status),WIFSIGNALED(status)?WTERMSIG(status):0,
   WIFEXITED(status)?WEXITSTATUS(status):-1);close(fd);}
  fprintf(stderr,"linux-display daemon-reaped idx=%ld waited=%d status=%x\n",idx,(int)w,status);
+ /* lab 2 C154: runningboardd tells its observers when a process dies (XCTest waits for the target's not-running state) */
+ /* canon4.33: looked up at run time, not linked: the norbstub variant links DisplayHost without runningboard_stub.m, and ld64
+  * refuses an undefined weak reference that no linked image defines (MEASURED #274 PR gate: norbstub display-link failed) */
+ { static int (*rb_exited)(long); static int rb_looked;
+   if(!__atomic_load_n(&rb_looked,__ATOMIC_ACQUIRE)){rb_exited=(int(*)(long))dlsym(RTLD_DEFAULT,"cv_runningboard_process_exited");__atomic_store_n(&rb_looked,1,__ATOMIC_RELEASE);}
+   if(w==pid&&rb_exited&&daemon_tag_is_top_app(daemon_specs[idx].tag))rb_exited((long)pid); }
  struct daemon_spec *sp=&daemon_specs[idx];
  if(sp->relaunch&&!daemons_stopping&&w==pid) {
   int crashed=!WIFEXITED(status)||WEXITSTATUS(status)!=0;
+  /* lab 2 C154: killed by a RunningBoard terminate request (XCUIApplication.terminate): an orderly stop, never relaunched by
+   * the crash path; the job idles until its next open request */
+  int terminated=__atomic_load_n(&sp->terminating,__ATOMIC_ACQUIRE);
+  if(terminated)crashed=0;
   /* lab 2 C74: launchd-like crash-loop bound. A crash relaunches the job (throttled) up to DAEMON_RELAUNCH_MAX consecutive
    * crashes; a job that stayed up DAEMON_CRASH_RESET_S, or exited cleanly, starts over. A crash loop fails the job's names
    * (queued callers get their error), then they answer 124 for DAEMON_CRASH_COOLDOWN_S and the next lookup starts the job
@@ -604,9 +694,12 @@ static void *daemon_reaper(void *arg) {
    fprintf(stderr,"linux-display job-crash-loop tag=%s idx=%ld loops=%d names_failed=%d cooldown_s=%d status=%x\n",sp->tag,idx,sp->loops,k,cool,status);
   } else if(!demand) {
    sleep(DAEMON_RELAUNCH_THROTTLE_S);
-   if(!daemons_stopping){ sp->relaunches++; long np=daemon_spawn((int)idx);
+   if(!daemons_stopping&&daemon_tag_is_top_app(sp->tag)){ sp->state=1;   /* lab 2 C154: an application is started by its next open request, never behind the test's back */
+    fprintf(stderr,"linux-display job-idle tag=%s idx=%ld reason=application-crash status=%x\n",sp->tag,idx,status); }
+   else if(!daemons_stopping){ sp->relaunches++; long np=daemon_spawn((int)idx);
     fprintf(stderr,"linux-display job-relaunch tag=%s idx=%ld pid=%ld relaunches=%d reason=crash status=%x\n",sp->tag,idx,np,sp->relaunches,status); }
   } else { sp->state=1; fprintf(stderr,"linux-display job-idle tag=%s idx=%ld relaunches=%d (next lookup launches it)\n",sp->tag,idx,sp->relaunches); }
+  if(terminated)__atomic_store_n(&sp->terminating,0,__ATOMIC_RELEASE);   /* lab 2 C154: idle (state 1) before the terminate returns */
  } else if(!sp->relaunch&&!daemons_stopping&&w==pid) {
   /* lab 2 C74: a daemon without launchd semantics is never started again: its names fail for the rest of the launch instead of
    * staying reserved for nobody (a name it never checked in kept every caller waiting). */

@@ -45,21 +45,19 @@
     "note": "lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
    },
    {
-    "tap": [
-     201,
-     204
-    ],
-    "note": "Issuer field; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
+    "tap_label": "Issuer",
+    "contains": true,
+    "wait": 10,
+    "note": "L4-0165: locate the field after the keyboard moves the form; fixed coordinates can miss focus under load."
    },
    {
     "type": "Wave4"
    },
    {
-    "tap": [
-     201,
-     300
-    ],
-    "note": "Secret field (its label is 'Secret\\n*'); lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
+    "tap_label": "Secret",
+    "contains": true,
+    "wait": 10,
+    "note": "L4-0165: locate the field after the keyboard moves the form; fixed coordinates can miss focus under load."
    },
    {
     "type": {
@@ -68,11 +66,10 @@
     "note": "L4-0149 (root's secret hygiene, 11-11): a per-run TOTP key from fixtures/totp (0600 secrets file in ~/.cache/frostline-fixtures/totp, outside the repo), typed with `frostline type --secret` from stdin (never argv or agent-calls.jsonl). It replaced a literal documentation example key"
    },
    {
-    "tap": [
-     201,
-     396
-    ],
-    "note": "Account field; lab 3 v56 (LAB3-v56.md, MEASURED on lab 3 with L3-0309, 4/4); not yet run by lab 4 (needs canon4.26)"
+    "tap_label": "Account",
+    "contains": true,
+    "wait": 10,
+    "note": "L4-0165: locate the field after the keyboard moves the form; fixed coordinates can miss focus under load."
    },
    {
     "type": "lab@example.com"

@@ -15,7 +15,9 @@ Output directory:
                          render_media, present_media, lag_ms (present -> copied); plus width, height, scale and the summary
   timestamps.txt         "# timestamp format v2": one t_ms per frame (mkvmerge --timestamps 0:timestamps.txt)
   frames.ffconcat        each frame with its own duration (ffmpeg -f concat -safe 0 -i frames.ffconcat -fps_mode passthrough x.mkv)
-  summary.json           presented, kept, missed, kept_pct, fps, interval and jitter stats, region changes (--region)
+  summary.json           composed.frames/fps (all successful renders), capture_fps (kept, whole window), fps (legacy kept span)
+                         presented, missed, content stats
+                         composed is null on older kits; display.present byte 64 holds its independently sequenced counter
   video.mkv              with --video when ffmpeg is on PATH or FROSTLINE_FFMPEG: VFR H.264, every frame at its own millisecond
 
 Time scale (lab 4 L4-0155): under `frostline up --time-scale N` the times are app time (the device clock DisplayHost stamps),
@@ -91,6 +93,24 @@ def upright(data, w, h, orientation):
     return pixels[::-1].tobytes()
 
 
+def read_composed(path):
+    """L4-0164: counter of successful renders, even when pixels did not change. Old kits: None."""
+    try:
+        with open(path, 'rb', buffering=0) as f:
+            f.seek(64)
+            a = f.read(32)
+            f.seek(64)
+            b = f.read(32)
+        if len(a) != 32 or a != b:
+            return None
+        magic, version, seq, count, ns = struct.unpack('<IIQQQ', a)
+        if magic == 0x4f434c46 and version == 1 and not seq & 1:
+            return {'count': count, 'ns': ns}
+    except OSError:
+        pass
+    return None
+
+
 def _stats(xs):
     if not xs:
         return None
@@ -151,10 +171,12 @@ class Recorder:
     def _region_hash(self, data):
         x, y, w, h = self.region or (0, 0, self.w, self.h)
         row = self.w * 4
-        hh = hashlib.blake2b(digest_size=8)
-        for yy in range(y, y + h):
-            hh.update(data[yy * row + x * 4: yy * row + (x + w) * 4])
-        return hh.digest()
+        if x == 0 and w == self.w:
+            data = data[y * row:(y + h) * row]
+        else:
+            data = b''.join(data[yy * row + x * 4:yy * row + (x + w) * 4] for yy in range(y, y + h))
+        return hashlib.blake2b(data, digest_size=8).digest()
+
 
     def run(self):
         hdr_path, fb_path = self.fr / 'display.present', self.fr / 'display.rgba'
@@ -199,6 +221,7 @@ class Recorder:
                 self.ts_epoch = (self.ts_n * p_ns - h_ns) // (self.ts_n - 1)
                 self.ts_epoch_estimated = True
         self.started_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
+        self.compose_start = read_composed(hdr_path)
         last_count, last_raw, base_count = None, None, None
         missed = torn = restarts = polls = 0
         seen_counts = 0
@@ -262,6 +285,7 @@ class Recorder:
                 self.rows.append(row)
                 self.q.put((i, data))
         finally:
+            self.compose_end = read_composed(hdr_path)
             self.ended_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
             for _ in threads:
                 self.q.put(None)
@@ -320,6 +344,21 @@ class Recorder:
             'interval_ms': _stats(iv), 'grid_jitter_ms': _stats(jit), 'copy_lag_ms': _stats(lag),
             'error': self.err,
         }
+        a, b = getattr(self, 'compose_start', None), getattr(self, 'compose_end', None)
+        count = fps = None
+        window_ns = self.ended_ns - self.started_ns
+        if a and b and not c['restarts'] and b['count'] >= a['count'] and b['ns'] >= a['ns']:
+            count = b['count'] - a['count']
+            fps = round(count * 1e9 / window_ns, 2) if window_ns > 0 else None
+        summary['composed'] = {'frames': count, 'fps': fps,
+                               'fps_wall': round(fps / self.ts_n, 2) if fps is not None else None,
+                               'start': a, 'end': b, 'window_start_ns': self.started_ns, 'window_end_ns': self.ended_ns,
+                               'source': 'display.present+64' if a and b else None}
+        kept_window = sum(self.started_ns < r['present_ns'] <= self.ended_ns for r in all_rows)
+        summary['kept_in_window'] = kept_window
+        summary['capture_fps'] = round(kept_window * 1e9 / window_ns, 2) if window_ns > 0 else None
+        summary['capture_fps_wall'] = round(summary['capture_fps'] / self.ts_n, 2) if summary['capture_fps'] is not None else None
+        summary['fps_basis'] = 'fps: kept-frame span (legacy); capture_fps and composed.fps: whole recording window'
         # lab 4 L4-0155 (lab 3 v61 ask): which clock the times are on. t_ms, fps, intervals, jitter and the video are app time
         # (the device clock DisplayHost stamps); "seconds" is the recording's length on that clock too. Wall = app x N.
         summary['time_base'] = 'app' if self.ts_n > 1 else 'device=wall'

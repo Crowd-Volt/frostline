@@ -1,6 +1,7 @@
 #import "listener.h"
 #import "initialization.h"
 #include <errno.h>
+#include <signal.h>   /* lab 2 C154: kill(pid, 0) */
 #include <string.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -130,6 +131,39 @@ int arm_uis_capture_bootstrap_audit(const void *received, size_t length,
 @end
 extern int linux_display_job_start_tag(const char *tag) __attribute__((weak));   /* lab 2 C59b (launcher.c) */
 extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59c (launcher.c) */
+extern int linux_display_job_set_launch_options(const char *tag,const char *args,size_t args_len,int argc,const char *env) __attribute__((weak));   /* lab 2 C153 */
+/* lab 2 C153: the open request's launch arguments and environment handed to the job's next spawn. testmanagerd puts
+ * XCUIApplication.launchArguments/launchEnvironment in the request's debug options (FBSOpenApplicationOptionKeyDebuggingOptions
+ * "__DebugOptions", keys "__Arguments" / "__Environment"; MEASURED t56: option keys __ActivateSuspended, __DebugOptions,
+ * __LaunchIntent, __UnlockDevice); the same keys at the top level are accepted too. Returns the launcher's status, or 0 when the
+ * route is off (LINUX_DISPLAY_UITEST_LAUNCH_OPTIONS=0) or the job is not a top-level application. Values are never logged. */
+static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteger *argcOut,NSArray **envKeysOut,NSArray **debugKeysOut) {
+    const char *off=getenv("LINUX_DISPLAY_UITEST_LAUNCH_OPTIONS");
+    if(!linux_display_job_set_launch_options || (off && !strcmp(off,"0")) || [tag hasPrefix:@"vs_"])return 0;
+    id dbg=dict[@"__DebugOptions"];
+    if(dbg && ![dbg isKindOfClass:[NSDictionary class]]){   /* an options object: its dictionary form, else its arguments/environment */
+        if([dbg respondsToSelector:@selector(dictionary)])dbg=((id (*)(id,SEL))objc_msgSend)(dbg,@selector(dictionary));
+        else { NSMutableDictionary *m=[NSMutableDictionary dictionary];
+            if([dbg respondsToSelector:NSSelectorFromString(@"arguments")])m[@"__Arguments"]=((id (*)(id,SEL))objc_msgSend)(dbg,NSSelectorFromString(@"arguments"));
+            if([dbg respondsToSelector:NSSelectorFromString(@"environment")])m[@"__Environment"]=((id (*)(id,SEL))objc_msgSend)(dbg,NSSelectorFromString(@"environment"));
+            dbg=m; } }
+    NSDictionary *src=[dbg isKindOfClass:[NSDictionary class]]?dbg:@{};
+    id a=src[@"__Arguments"]?:dict[@"__Arguments"], e=src[@"__Environment"]?:dict[@"__Environment"];
+    if(debugKeysOut)*debugKeysOut=[[[src allKeys] valueForKey:@"description"] sortedArrayUsingSelector:@selector(compare:)];
+    NSMutableData *args=[NSMutableData data]; int argc=0; NSMutableString *env=[NSMutableString string]; NSMutableArray *keys=[NSMutableArray array];
+    if([a isKindOfClass:[NSArray class]]) for(id x in (NSArray *)a){
+        if(![x isKindOfClass:[NSString class]])return -3;
+        const char *u=[(NSString *)x UTF8String]; if(!u)return -3; [args appendBytes:u length:strlen(u)+1]; argc++; }
+    if([e isKindOfClass:[NSDictionary class]]) for(id k in [[(NSDictionary *)e allKeys] sortedArrayUsingSelector:@selector(compare:)]){
+        id v=((NSDictionary *)e)[k];
+        if(![k isKindOfClass:[NSString class]] || ![v isKindOfClass:[NSString class]] || ![k length] ||
+           [k rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"=\n"]].location!=NSNotFound ||
+           [v rangeOfString:@"\n"].location!=NSNotFound)return -3;
+        [env appendFormat:@"%@=%@\n",k,v]; [keys addObject:k]; }
+    if(argcOut)*argcOut=(NSUInteger)argc; if(envKeysOut)*envKeysOut=keys;
+    int r=linux_display_job_set_launch_options(tag.UTF8String,argc?(const char *)args.bytes:NULL,argc?args.length:0,argc,env.length?env.UTF8String:NULL);
+    return r==-1?0:r;
+}
 @interface ArmOpenApplicationTarget : NSObject
 @property (nonatomic, copy) NSString *bundleIdentifier;
 @property (nonatomic, copy) int (^deliver)(NSURL *url);
@@ -158,11 +192,27 @@ extern long linux_display_job_pid(int idx) __attribute__((weak));   /* lab 2 C59
         const char *labels=getenv("LINUX_DISPLAY_JOB_LABELS"); NSString *want=[@"UIKitApplication:" stringByAppendingString:bundleID]; NSString *tag=nil;
         for(NSString *pair in [[NSString stringWithUTF8String:labels?labels:""] componentsSeparatedByString:@","]){
             NSRange r=[pair rangeOfString:@"="]; if(r.location!=NSNotFound && [[pair substringFromIndex:r.location+1] isEqualToString:want]){tag=[pair substringToIndex:r.location];break;} }
+        NSUInteger optArgc=0; NSArray *optEnvKeys=nil, *optDebugKeys=nil;
+        int optStatus=tag?arm_open_set_launch_options(tag,[dict isKindOfClass:[NSDictionary class]]?dict:nil,&optArgc,&optEnvKeys,&optDebugKeys):0;   /* lab 2 C153 */
+        if(optStatus<0){   /* the request's options could not be carried: refuse it rather than launch without them */
+            fprintf(stderr,"frostline-open-application launch-options-refused bundle=%s status=%d\n",bundleID.UTF8String,optStatus);
+            if(completion)completion(nil,[NSError errorWithDomain:@"FBSOpenApplicationServiceErrorDomain" code:1
+                userInfo:@{NSLocalizedDescriptionKey:@"launch options over the hosted job's bounds"}]);
+            return; }
+        { static int optLines; if(tag && ![tag hasPrefix:@"vs_"] && optLines++<16)   /* lab 2 C153: names and counts only */
+            fprintf(stderr,"frostline-open-application launch-options bundle=%s tag=%s option_keys=%s debug_keys=%s arguments=%lu environment_keys=%s status=%d\n",
+                bundleID.UTF8String,tag.UTF8String,[[[[dict allKeys] valueForKey:@"description"] sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","].UTF8String ?: "",
+                [optDebugKeys componentsJoinedByString:@","].UTF8String ?: "",
+                (unsigned long)optArgc,[optEnvKeys componentsJoinedByString:@","].UTF8String ?: "",optStatus); }
         int idx=(tag && linux_display_job_start_tag)?linux_display_job_start_tag(tag.UTF8String):-1;
+        /* lab 2 C153: the option keys, argument count and environment key names only (C59's description logged values) */
         if(self.record)self.record(@{@"event":@"open-application-view-service",@"bundle":bundleID,@"tag":tag?:[NSNull null],@"started":@(idx>=0),
-            @"options":[[dict description] substringToIndex:MIN((NSUInteger)3000,[dict description].length)] ?: [NSNull null]});   /* lab 2 C59 DIAG */
+            @"option_keys":[[[dict allKeys] valueForKey:@"description"] sortedArrayUsingSelector:@selector(compare:)] ?: @[],
+            @"launch_arguments":@(optArgc),@"launch_environment_keys":optEnvKeys ?: @[]});
         if(idx>=0){   /* lab 2 C59c: complete with the started process's handle, as FrontBoard does (the host waits on it) */
-            long vpid=0; for(int k=0;k<100 && linux_display_job_pid && ((vpid=linux_display_job_pid(idx))<=0||vpid>=0x7F000000);k++)usleep(50000);   /* 0x7F000000+: a placeholder owner id */
+            /* lab 2 C154: a live pid only. After a terminate or exit the job's slot keeps the reaped pid until the next spawn
+             * replaces it; answering with that pid made XCTest report the relaunch as "did launch, but has since exited". */
+            long vpid=0; for(int k=0;k<100 && linux_display_job_pid && ((vpid=linux_display_job_pid(idx))<=0||vpid>=0x7F000000||kill((pid_t)vpid,0));k++)usleep(50000);   /* 0x7F000000+: a placeholder owner id */
             id vproc=nil; Class ph=NSClassFromString(@"BSProcessHandle");
             if(vpid>0 && ph && [ph respondsToSelector:@selector(processHandleForPID:)])
                 vproc=((id (*)(id,SEL,pid_t))objc_msgSend)(ph,@selector(processHandleForPID:),(pid_t)vpid);

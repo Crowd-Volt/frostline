@@ -1,6 +1,6 @@
 {
  "wave": "games",
- "notes": "lab 4 t53 (L4-0152): agent-first game flow for the Linux build (apps/linux-built/classicube) and its Xcode twin (apps/mac-gt/games/classicube): frostline flow classicube.json --app ClassiCube.app. Internal only (asset licence). Coordinates MEASURED on canon4.27 402x874 (joystick centre 95,780; jump 322,812).",
+ "notes": "lab 4 t53 (L4-0152): agent-first game flow for the Linux build (apps/linux-built/classicube) and its Xcode twin (apps/mac-gt/games/classicube): frostline flow classicube.json --app ClassiCube.app. Internal only (asset licence). Coordinates MEASURED on canon4.27 402x874 (joystick centre 95,780; jump 322,812). L4-0172 (t60): the drive turns the camera while walking so the content check does not depend on the random world's terrain; floors unchanged.",
  "launch": {
   "timeout_s": 180
  },
@@ -71,9 +71,45 @@
        95,
        738
       ]
+     ],
+     [
+      [
+       0,
+       300,
+       420
+      ],
+      [
+       3000,
+       180,
+       420
+      ]
+     ],
+     [
+      [
+       700,
+       322,
+       812
+      ],
+      [
+       800,
+       322,
+       812
+      ]
+     ],
+     [
+      [
+       1900,
+       322,
+       812
+      ],
+      [
+       2000,
+       322,
+       812
+      ]
      ]
     ],
-    "note": "hold the joystick up: walk forward 3 s"
+    "note": "L4-0172: walk forward 3 s while the camera turns slowly right-to-left (second finger) and jumping twice: the picture changes every frame even when the random world's terrain stops the walk (MEASURED t60: the walk alone left seconds 1-2 with 1-7 changed frames in 2 of 3 takes, composed 28-34 fps)"
    },
    {
     "swipe": [
@@ -111,8 +147,33 @@
        95,
        738
       ]
+     ],
+     [
+      [
+       0,
+       140,
+       420
+      ],
+      [
+       2000,
+       240,
+       420
+      ]
+     ],
+     [
+      [
+       600,
+       322,
+       812
+      ],
+      [
+       700,
+       322,
+       812
+      ]
      ]
-    ]
+    ],
+    "note": "L4-0172: walk 2 s more, looking back to the right, one jump"
    },
    {
     "record_stop": "drive",
@@ -124,9 +185,10 @@
    {
     "audio": {
      "min_rms": 0.001,
-     "seconds": 5
+     "min_peak": 0.01,
+     "seconds": 10
     },
-    "note": "L4-0152: a non-silent device audio track; skipped with the reason until the kit has lab 2's audio sink (FRAMES/audio*.wav, lab 2 turn 50). Known: no game audio on canon4.27 (OpenAL alcOpenDevice NULL, AVAudioEngine error 46)"
+    "note": "L4-0152: a non-silent device audio track. L4-0172 (t60): the last 10 s (was 5), and a window passes when its RMS reaches 0.001 or its loudest sample 0.01: ClassiCube's footsteps are quiet and sparse (MEASURED t60, 6 takes: RMS 0.00065-0.00374, peak 0.036-0.075; silence is 0 and 0). The RMS floor is unchanged"
    },
    {
     "alive": true

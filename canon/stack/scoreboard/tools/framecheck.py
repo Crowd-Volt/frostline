@@ -2,7 +2,7 @@
 with numbers only (no pixels leave the lab).
 
 - pan(rec_dir, region, axis, from_s, to_s): the camera's lateral motion in a `frostline record` take. Block matching
-  (24 px blocks at half resolution, a 10-20 px search that grows with the frame interval) between consecutive frames inside region (points on 402x874); per pair
+  (24 px blocks at half resolution, a 10-20 px search that grows with the frame interval) between consecutive frames inside region (points of the frame's interface orientation, L4-0174; None = the whole frame); per pair
   the median block motion along axis (half-resolution px, + = content moved toward +axis), summed over the pairs whose frame time falls in
   [from_s, to_s). A kart steering left or right yaws the camera, so the sum's sign follows the steer (SuperTuxKart, MEASURED
   t56, fresh launch each: left +190/+196/+208, right -149/-151/-178, accelerate only +2/+4.5, along y = the game's x axis).
@@ -20,9 +20,18 @@ def _np():
     return np
 
 
+def point_size(size):
+    """L4-0174: the frame's size in points. Since lab 2's C119 a landscape app's screenshots, and since L4-0157 its record
+    frames, are upright interface pictures (874x402 points), so a region is in that picture's orientation"""
+    return (SCREEN_H, SCREEN_W) if size[0] > size[1] else (SCREEN_W, SCREEN_H)
+
+
 def _region_px(size, region):
     w, h = size
-    sx, sy = w / SCREEN_W, h / SCREEN_H
+    pw, ph = point_size(size)
+    if region is None:   # L4-0174: the whole frame, in either orientation
+        return 0, 0, w, h
+    sx, sy = w / pw, h / ph
     x, y, rw, rh = region
     return int(x * sx), int(y * sy), int((x + rw) * sx), int((y + rh) * sy)
 

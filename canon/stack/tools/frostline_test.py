@@ -147,6 +147,280 @@ def _resolve(root, path):
     raise FileNotFoundError('%s: not under %s' % (path, root))
 
 
+# lab 2 C155: the tests of a bundle without running it (`frostline test --list`): XCTestCase subclasses and their test methods from
+# the bundle's Objective-C metadata, as XCTest discovers them at run time (+[XCTestCase testInvocations]: instance methods named
+# test*, no arguments; Swift `throws` / `async` tests appear as test<X>AndReturnError: / test<X>WithCompletionHandler: and are
+# reported as test<X>). Static and read-only: works for UI and unit bundles on any host, no device. Swift Testing (@Test) is not
+# ObjC metadata and is not listed.
+import struct as _st
+
+def _macho_slice(data):
+    magic = _st.unpack_from('>I', data, 0)[0]
+    if magic in (0xcafebabe, 0xcafebabf):   # fat: the arm64 slice
+        n = _st.unpack_from('>I', data, 4)[0]; wide = magic == 0xcafebabf
+        for i in range(n):
+            if wide:
+                cpu, _sub, off, size = _st.unpack_from('>iiQQ', data, 8 + i * 32)[:4]
+            else:
+                cpu, _sub, off, size = _st.unpack_from('>iiII', data, 8 + i * 20)[:4]
+            if cpu == 0x0100000c:
+                return data[off:off + size]
+        raise ValueError('no arm64 slice')
+    if _st.unpack_from('<I', data, 0)[0] != 0xfeedfacf:
+        raise ValueError('not a 64-bit Mach-O')
+    return data
+
+
+class _MachO:
+    def __init__(self, data):
+        d = self.d = _macho_slice(data)
+        ncmds = _st.unpack_from('<I', d, 16)[0]; off = 32
+        self.segs, self.sects, self.base = [], {}, None
+        chained = dyinfo = None
+        for _ in range(ncmds):
+            cmd, size = _st.unpack_from('<II', d, off)
+            if cmd == 0x19:   # LC_SEGMENT_64
+                name = d[off + 8:off + 24].split(b'\0')[0].decode()
+                vm, vms, fo, fs = _st.unpack_from('<QQQQ', d, off + 24)
+                nsect = _st.unpack_from('<I', d, off + 64)[0]
+                self.segs.append((vm, vms, fo, fs, name))
+                if fo == 0 and fs and self.base is None:
+                    self.base = vm
+                for k in range(nsect):
+                    so = off + 72 + k * 80
+                    sn = d[so:so + 16].split(b'\0')[0].decode(); gn = d[so + 16:so + 32].split(b'\0')[0].decode()
+                    addr, ssize = _st.unpack_from('<QQ', d, so + 32); sofs = _st.unpack_from('<I', d, so + 48)[0]
+                    self.sects.setdefault(sn, []).append((gn, addr, ssize, sofs))
+            elif cmd == 0x80000034:   # LC_DYLD_CHAINED_FIXUPS
+                chained = _st.unpack_from('<II', d, off + 8)
+            elif cmd in (0x22, 0x80000022):   # LC_DYLD_INFO(_ONLY)
+                dyinfo = _st.unpack_from('<IIIIIIIIII', d, off + 8)
+            off += size
+        self.base = self.base or 0
+        self.fmt, self.imports, self.binds = None, [], {}
+        if chained:
+            self._chained(*chained)
+        elif dyinfo:
+            for boff, bsize in ((dyinfo[2], dyinfo[3]), (dyinfo[4], dyinfo[5]), (dyinfo[6], dyinfo[7])):
+                if bsize:
+                    self._binds(boff, bsize)
+
+    def fileoff(self, vm):
+        for a, sz, fo, fs, _n in self.segs:
+            if a <= vm < a + min(sz, fs or sz):
+                return fo + (vm - a)
+        return None
+
+    def u64(self, vm):
+        o = self.fileoff(vm)
+        return None if o is None or o + 8 > len(self.d) else _st.unpack_from('<Q', self.d, o)[0]
+
+    def cstr(self, vm):
+        o = self.fileoff(vm)
+        if o is None:
+            return None
+        e = self.d.find(b'\0', o)
+        return self.d[o:e].decode('utf-8', 'replace')
+
+    def _chained(self, doff, dsize):
+        d = self.d
+        _ver, starts, imports, symbols, count, ifmt, _sfmt = _st.unpack_from('<IIIIIII', d, doff)
+        segc = _st.unpack_from('<I', d, doff + starts)[0]
+        for i in range(segc):
+            so = _st.unpack_from('<I', d, doff + starts + 4 + 4 * i)[0]
+            if so:
+                self.fmt = _st.unpack_from('<H', d, doff + starts + so + 6)[0]; break
+        for i in range(count):
+            if ifmt == 1:
+                v = _st.unpack_from('<I', d, doff + imports + 4 * i)[0]; noff = v >> 9
+            elif ifmt == 2:
+                v = _st.unpack_from('<I', d, doff + imports + 8 * i)[0]; noff = v >> 9
+            else:
+                v = _st.unpack_from('<Q', d, doff + imports + 16 * i)[0]; noff = v >> 32
+            e = d.find(b'\0', doff + symbols + noff)
+            self.imports.append(d[doff + symbols + noff:e].decode('utf-8', 'replace'))
+
+    def _binds(self, boff, bsize):
+        d, i, end = self.d, boff, boff + bsize
+        sym, seg_addr, ptr = None, 0, 0
+        def uleb(i):
+            r = sh = 0
+            while True:
+                b = d[i]; i += 1; r |= (b & 0x7f) << sh; sh += 7
+                if not b & 0x80:
+                    return r, i
+        while i < end:
+            b = d[i]; i += 1; op, imm = b & 0xf0, b & 0x0f
+            if op == 0x00:
+                continue
+            if op in (0x10, 0x30, 0x50):
+                continue
+            if op == 0x20:
+                _, i = uleb(i)
+            elif op == 0x40:
+                e = d.find(b'\0', i); sym = d[i:e].decode('utf-8', 'replace'); i = e + 1
+            elif op == 0x60:
+                _, i = uleb(i)
+            elif op == 0x70:
+                off, i = uleb(i); ptr = self.segs[imm][0] + off if imm < len(self.segs) else 0
+            elif op == 0x80:
+                off, i = uleb(i); ptr = (ptr + off) & 0xffffffffffffffff
+            elif op == 0x90:
+                self.binds[ptr] = sym; ptr += 8
+            elif op == 0xa0:
+                self.binds[ptr] = sym; off, i = uleb(i); ptr += 8 + off
+            elif op == 0xb0:
+                self.binds[ptr] = sym; ptr += 8 + imm * 8
+            elif op == 0xc0:
+                cnt, i = uleb(i); skip, i = uleb(i)
+                for _ in range(cnt):
+                    self.binds[ptr] = sym; ptr += 8 + skip
+            else:
+                break
+
+    def ptr(self, vm):
+        """(local vmaddr, None) or (None, imported symbol) for the pointer stored at vm."""
+        v = self.u64(vm)
+        if v is None:
+            return None, None
+        if self.fmt in (2, 6):   # DYLD_CHAINED_PTR_64 / _64_OFFSET
+            if v >> 63:
+                o = v & 0xffffff
+                return None, self.imports[o] if o < len(self.imports) else '?'
+            t = v & 0xfffffffff
+            return (self.base + t if self.fmt == 6 else t), None
+        if self.fmt is not None:
+            raise ValueError('unsupported chained pointer format %d' % self.fmt)
+        if vm in self.binds:
+            return None, self.binds[vm]
+        return (v or None), None
+
+    def section(self, name):
+        for gn, addr, size, _o in self.sects.get(name, []):
+            if gn.startswith('__DATA'):
+                return addr, size
+        return None, 0
+
+
+def _swift_class_name(n):
+    """_TtC<len><module><len><name> -> name (XCTest's identifier for a Swift test class); ObjC names unchanged."""
+    m = re.fullmatch(r'_TtC(\d+)(.*)', n or '')
+    if not m:
+        return n
+    rest = m.group(2)[int(m.group(1)):]
+    m2 = re.fullmatch(r'(\d+)(.*)', rest)
+    return m2.group(2)[:int(m2.group(1))] if m2 else n
+
+
+def bundle_tests(binary):
+    """{class name: [test names]} for every XCTestCase subclass in a test bundle's Mach-O binary (C155)."""
+    mo = _MachO(Path(binary).read_bytes())
+    addr, size = mo.section('__objc_classlist')
+    classes = {}
+    for i in range(0, size if addr else 0, 8):
+        cls, _ = mo.ptr(addr + i)
+        if not cls:
+            continue
+        sup_local, sup_ext = mo.ptr(cls + 8)
+        data, _ = mo.ptr(cls + 32)
+        ro = (data or 0) & 0x00007ffffffffff8
+        if not ro:
+            continue
+        name_p, _ = mo.ptr(ro + 24)
+        meth_p, _ = mo.ptr(ro + 32)
+        names = []
+        if meth_p:
+            o = mo.fileoff(meth_p)
+            ent, cnt = _st.unpack_from('<II', mo.d, o)
+            rel, esz = bool(ent & 0x80000000), ent & 0xfffc
+            for k in range(cnt):
+                e = meth_p + 8 + k * esz
+                if rel:
+                    roff = _st.unpack_from('<i', mo.d, mo.fileoff(e))[0]
+                    sel_p, _ = mo.ptr(e + roff)
+                    names.append(mo.cstr(sel_p) if sel_p else None)
+                else:
+                    sp, _ = mo.ptr(e)
+                    names.append(mo.cstr(sp) if sp else None)
+        classes[cls] = {'name': _swift_class_name(mo.cstr(name_p) if name_p else None), 'super': sup_local, 'super_ext': sup_ext,
+                        'methods': [x for x in names if x]}
+    def test_name(sel):
+        if not sel.startswith('test'):
+            return None
+        if ':' not in sel:
+            return sel
+        for suffix in ('AndReturnError:', 'WithCompletionHandler:'):
+            if sel.endswith(suffix) and sel.count(':') == 1:
+                return sel[:-len(suffix)]
+        return None
+    def chain(c):
+        seen, out = set(), []
+        while c in classes and c not in seen:
+            seen.add(c); out.append(c); nxt = classes[c]['super']
+            if nxt in classes:
+                c = nxt
+            else:
+                return out, classes[c]['super_ext'] or ''
+        return out, ''
+    result = {}
+    for c, info in classes.items():
+        line, ext = chain(c)
+        if not ext.endswith('OBJC_CLASS_$_XCTestCase') or not info['name']:
+            continue
+        tests = []
+        for a in line:   # inherited test methods run in the subclass too
+            for sel in classes[a]['methods']:
+                t = test_name(sel)
+                if t and t not in tests:
+                    tests.append(t)
+        if tests:
+            result[info['name']] = sorted(tests)
+    return result
+
+
+def list_tests(xctestrun, target=None):
+    """C155: `frostline test --list`: every test identifier (Class/method) of one target of an .xctestrun, and the subset its
+    OnlyTestIdentifiers/SkipTestIdentifiers select (an identifier is Class or Class/method, as in the .xctestrun)."""
+    xctestrun = Path(xctestrun).resolve(); root = xctestrun.parent
+    ts = list(_targets(plistlib.loads(xctestrun.read_bytes())))
+    if target:
+        ts = [t for t in ts if t['BlueprintName'] == target]
+    configurations = len(ts)
+    if len(ts) > 1 and len({(t['BlueprintName'], t['TestBundlePath']) for t in ts}) == 1:
+        ts = ts[:1]   # one target repeated by test-plan configurations (same bundle): the first one's selection
+    if len(ts) != 1:
+        raise ValueError('choose one target with --target: %s' % ', '.join(sorted({t['BlueprintName'] for t in _targets(plistlib.loads(xctestrun.read_bytes()))})))
+    t = ts[0]
+    raw = t['TestBundlePath']
+    if raw.startswith('__TESTHOST__/'):   # inside the host app (Xcode's layout), or flattened next to the .xctestrun
+        try:
+            host, _ = _resolve(root, t.get('TestHostPath', ''))
+            cand = host / raw.split('__TESTHOST__/', 1)[1]
+            bundle = cand if cand.exists() else _resolve(root, raw.rsplit('/', 1)[1])[0]
+        except FileNotFoundError:
+            bundle = _resolve(root, raw.rsplit('/', 1)[1])[0]
+    else:
+        bundle, _cfg = _resolve(root, raw)
+    info = plistlib.loads((bundle / 'Info.plist').read_bytes()) if (bundle / 'Info.plist').exists() else {}
+    exe = bundle / (info.get('CFBundleExecutable') or bundle.stem)
+    found = bundle_tests(exe)
+    try:
+        swift_testing = '__swift5_tests' in _MachO(exe.read_bytes()).sects
+    except ValueError:
+        swift_testing = False
+    ids = ['%s/%s' % (c, m) for c in sorted(found) for m in found[c]]
+    only, skip = list(t.get('OnlyTestIdentifiers') or []), list(t.get('SkipTestIdentifiers') or [])
+    def hit(i, sel):
+        return any(i == x or i.split('/', 1)[0] == x for x in sel)
+    chosen = [i for i in ids if (not only or hit(i, only)) and not hit(i, skip)]
+    unknown = [x for x in only if not any(i == x or i.split('/', 1)[0] == x for i in ids)]
+    return {'target': t['BlueprintName'], 'ui': bool(t.get('IsUITestBundle')), 'bundle': str(bundle), 'count': len(ids),
+            'classes': {c: len(found[c]) for c in sorted(found)}, 'tests': ids, 'selected_count': len(chosen), 'selected': chosen,
+            'only_identifiers_unmatched': unknown, 'configurations': configurations,
+            'swift_testing': swift_testing,   # @Test functions are listed only when they run (summary swift_testing_runs)
+            'method': 'static: Objective-C metadata of the bundle (no device)'}
+
+
 def targets(xctestrun):
     p = plistlib.loads(Path(xctestrun).read_bytes())
     return [{'name': t['BlueprintName'], 'hosted': bool(t.get('IsAppHostedTestBundle')),

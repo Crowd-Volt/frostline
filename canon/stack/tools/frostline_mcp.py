@@ -118,7 +118,9 @@ TOOLS = [
     ('logs', 'App logs: js (console/RN errors, default), native (app stderr: Darling, observer, NSLog) or app_stdout.',
      obj({'source': {'type': 'string', 'enum': ['js', 'native', 'app_stdout']}, 'since': num('js only: the last S seconds'),
           'tail': {'type': 'integer', 'description': 'last N lines'}, 'grep': {'type': 'string', 'description': 'regex filter'},
-          'cursor': {'type': 'integer', 'description': 'byte offset returned by a previous call'}})),
+          'cursor': {'type': 'integer', 'description': 'byte offset returned by a previous call'},
+          'level': {'type': 'string', 'enum': ['trace', 'info', 'warn', 'error', 'fatal'],
+                    'description': 'js only: this level and above (React Native boundary-caught errors are error)'}})),
     ('doctor', 'Compatibility report of a run (frostline-doctor): outcome, root-cause signatures and the ranked missing '
                'links (owner, next step). Default: the current or last session; read-only.',
      obj({'run': {'type': 'string', 'description': 'run directory on the lab (default: the session run)'}})),
@@ -271,7 +273,7 @@ def argv_for(name, a):
         args = ['logs']
         src = a.get('source', 'js')
         flag(args, {'js': 'js', 'native': 'native', 'app_stdout': 'app-stdout'}[src], True)
-        for k in ('since', 'tail', 'grep', 'cursor'):
+        for k in ('since', 'tail', 'grep', 'cursor', 'level'):
             flag(args, k, a.get(k))
         return args
     if name == 'doctor':

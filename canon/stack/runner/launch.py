@@ -497,6 +497,16 @@ def main():
     pcfg = FC.resolve(export=False)
     flags += [] if 'nocc' in tokens else ['--compile-cache', str(FC.protected_dir(pcfg, 'cc'))]
     flags += [] if 'noverdict' in tokens else ['--verdict-cache', str(FC.protected_dir(pcfg, 'verdicts'))]
+    # canon4.33 (build stream, lab-build: UI tests did not run from an installed client, whose sudo kept none of the switches): a UI
+    # test (an XCTRunner host with an app under test, IsUITestBundle) turns on what it needs itself: the UI-test target job (C108),
+    # the app's second scene (C123) and the hosted tree (C96). The caller's FROSTLINE_UITEST_TARGET_JOB / _APP_SCENE (either form)
+    # and the nohostedtree token still override; these are defaults, not requirements.
+    if xct and xct.get('ui_target'):
+        for k in ('FROSTLINE_UITEST_TARGET_JOB', 'FROSTLINE_UITEST_APP_SCENE'):
+            if k not in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ:
+                os.environ[k] = '1'
+        if not tokens & {'hostedtree', 'nohostedtree'} and 'FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE' not in os.environ:
+            os.environ['FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE'] = '1'
     # canon4.12 (lab 4 L4-0066, diagnostic): the caller's FROSTLINE_CHILD_ENV_<NAME> variables, app child only
     flags += ['--child-env=%s=%s' % (k, v) for k, v in sorted(os.environ.items())
               if k.startswith('FROSTLINE_CHILD_ENV_') and len(k) > 20 and '\0' not in v and "'" not in v and '\n' not in v]
