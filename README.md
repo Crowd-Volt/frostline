@@ -4,6 +4,8 @@ An experimental compatibility layer for running ARM64 iOS Simulator applications
 
 The approach is similar to Wine: run the application in Linux processes and implement the operating-system interfaces it needs. It does not boot an iOS virtual machine.
 
+Frostline is built agent-first: agents in VMs build, run, look at and test iOS apps with it. People are welcome to use it directly too.
+
 ## Status
 
 Native loading, selected Objective-C and Foundation paths, UIKit initialization, and real Metro bundle transport have working experiments. Full Demoapp JavaScript execution, normal activation, display presentation, and touch input remain unqualified. Offscreen diagnostic captures are separate from an interactive display.

@@ -159,10 +159,17 @@ def parse_decl(text):
 
 def find_structs(src):
     structs = {}
-    for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\{', src):
+    for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?(?:([A-Za-z_]\w*)\s*)?\{', src):
         name = m.group(1)
         b = m.end() - 1
         e = match_close(src, b, '{', '}')
+        names = [name] if name else []
+        if re.search(r'\btypedef\s*$', src[:m.start()]):
+            alias = re.match(r'\s*([A-Za-z_]\w*)\s*;', src[e + 1:])
+            if alias:
+                names.append(alias.group(1))
+        if not names:
+            continue
         body = src[b + 1:e]
         fields = []
         for f in split_top(body, ';'):
@@ -178,7 +185,8 @@ def find_structs(src):
                 if first is not None:  # a later declarator of "float a, b"
                     d = dict(first); d['name'] = part; fields.append(d); continue
                 d = parse_decl(part); d['attrs'] = attrs; fields.append(d); first = d
-        structs.setdefault(name, fields)
+        for name in names:
+            structs.setdefault(name, fields)
     return structs
 
 
@@ -255,11 +263,16 @@ def half_storage(src, structs):
         return src
     io = {n for n, fields in structs.items() if any(f.get('attrs') for f in fields)}
     edits = []
-    for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\{', src):
-        if m.group(1) in io:
-            continue
+    for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?(?:([A-Za-z_]\w*)\s*)?\{', src):
         b = m.end() - 1
         e = match_close(src, b, '{', '}')
+        names = [m.group(1)] if m.group(1) else []
+        if re.search(r'\btypedef\s*$', src[:m.start()]):
+            alias = re.match(r'\s*([A-Za-z_]\w*)\s*;', src[e + 1:])
+            if alias:
+                names.append(alias.group(1))
+        if any(name in io for name in names):
+            continue
         pos = b + 1
         for piece in split_top(src[b + 1:e], ';'):
             start = src.find(piece, pos, e + 1) if piece else -1
@@ -453,7 +466,7 @@ def gen_wrappers(entries, vals, gen):
     for e in entries:
         air = e['air']
         outs = e['outs']
-        if e['retstruct'] is not None and outs:
+        if outs and e['retstruct'] is not None:
             rty = '{ ' + ', '.join(o['ty'] for o in outs) + ' }'
         elif outs:
             rty = outs[0]['ty']
@@ -591,29 +604,111 @@ def gen_wrappers(entries, vals, gen):
     return '\n'.join(lines + named + mds) + '\n'
 
 
-def compile_msl(src, macros=None, keep=None):
+def _inline_resource_wrappers(ir):
+    """MSL resource objects are compile-time wrappers, not integer ABI values."""
+    groups = {int(number): attrs for number, attrs in re.findall(r'^attributes #(\d+) = \{([^\n]*)\}', ir, re.M)}
+    next_group = max(groups, default=-1) + 1
+    additions = []
+    lines = []
+    for line in ir.splitlines():
+        if line.startswith('define ') and re.search(r'byval\(%"?struct\.metal::(?:texture|sampler)', line):
+            group = re.search(r'#(\d+)', line)
+            attrs = groups.get(int(group[1]), '') if group else ''
+            if 'alwaysinline' not in attrs:
+                attrs = re.sub(r'\b(?:noinline|optnone)\b', '', attrs)
+                additions.append(f'attributes #{next_group} = {{{attrs} alwaysinline }}')
+                if group:
+                    line = line[:group.start()] + f'#{next_group}' + line[group.end():]
+                else:
+                    line = line.rsplit('{', 1)[0] + f'#{next_group} {{'
+                next_group += 1
+        lines.append(line)
+    return '\n'.join(lines + additions) + '\n' if additions else ir
+
+
+def _finish_module(w, entries, inline_resources=False):
+    linked = open(f'{w}/linked.ll').read()
+    lowered = _inline_resource_wrappers(linked) if inline_resources else linked
+    if lowered != linked:
+        open(f'{w}/linked.ll', 'w').write(lowered)
+    names = ','.join(e['name'] for e in entries)
+    # lab 3 v55 L3-0307: lower-switch last. O2 turns if-chains and small loops over an int into `switch` (RN Skia's
+    # palette loop `for k < 5: if (k == i0)`, `if (mode == 1) ... else if (mode == 2)`), and Iridium translates no switch
+    # (only br): every switch took its default. Lowered, they are compare-and-branch trees Iridium structures.
+    run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}',
+         '-passes=internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce',
+         '-S', f'{w}/linked.ll', '-o', f'{w}/opt.ll'])
+    out = open(f'{w}/opt.ll').read()
+    out = out.replace('spir_func ', '').replace('spir_kernel ', '')
+    out = re.sub(r'^\s*call void @llvm\.lifetime\.(?:start|end)\.[^\n]*\n', '', out, flags=re.M)
+    out = re.sub(r'^target datalayout = .*$', f'target datalayout = "{AIR_DL}"', out, flags=re.M)
+    out = re.sub(r'^target triple = .*$', 'target triple = "air64-apple-macosx14.0.0"', out, flags=re.M)
+    open(f'{w}/air.ll', 'w').write(out)
+    run([LLVM_AS, f'{w}/air.ll', '-o', f'{w}/out.air'])
+    run([sys.executable, '-I', MAKE_METALLIB, f'{w}/out.air', f'{w}/out.metallib',
+         *[f'{e["stage"]}:{e["name"]}' for e in entries]])
+
+
+class CompileOptions:
+    """Opt-in build-driver configuration; omitted options preserve the runtime pipeline."""
+    def __init__(self, *, source_path=None, preprocessor_flags=(), warnings=(), dependencies=(), diagnostics=None,
+                 language_version='300', line_markers=False, math_mode='fast', fp32_functions='fast'):
+        self.source_path = os.path.abspath(source_path) if source_path else None
+        self.preprocessor_flags = tuple(preprocessor_flags)
+        self.warnings = tuple(warnings)
+        self.dependencies = tuple(dependencies)
+        self.diagnostics = os.path.abspath(diagnostics) if diagnostics else None
+        self.language_version = str(language_version)
+        self.line_markers = line_markers
+        self.math_mode = math_mode
+        self.fp32_functions = fp32_functions
+        if self.language_version not in ('100','110','120','200','210','220','230','240','300','310','320','400','410'):
+            raise CompileError('unsupported Metal language version ' + self.language_version)
+        if math_mode not in ('fast', 'safe') or fp32_functions not in ('fast', 'precise'):
+            raise CompileError('unsupported Metal math policy')
+
+
+def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None, options=None):
     t = {}
     t0 = time.time()
     w = keep or tempfile.mkdtemp(prefix='flmslc-')
     os.makedirs(w, exist_ok=True)
+    diagnostic_source = None
     try:
         open(f'{w}/in.metal', 'w').write(src)
         dflags = []
         for k, v in sorted((macros or {}).items()):
             dflags.append(f'-D{k}={v}' if v not in (None, '') else f'-D{k}')
-        pre = run([CLANG, '-E', '-P', '-x', 'c++', '-std=c++17', '-nostdinc', '-I', STUBS, '-D__METAL_VERSION__=300',
-                   '-D__METAL__=1', *dflags, f'{w}/in.metal']).stdout
+        if options is None:
+            pre = run([CLANG, '-E', '-P', '-x', 'c++', '-std=c++17', '-nostdinc', '-I', STUBS, '-D__METAL_VERSION__=300',
+                       '-D__METAL__=1', *dflags, f'{w}/in.metal']).stdout
+        else:
+            source_path = options.source_path or f'{w}/in.metal'
+            if options.source_path and open(source_path).read() != src:
+                raise CompileError('source_path contents differ from supplied source')
+            command = [CLANG, '-E', *([] if options.line_markers else ['-P']), '-x', 'c++', '-std=c++17', '-nostdinc',
+                       '-D__METAL_VERSION__=' + options.language_version, '-D__METAL__=1', *dflags,
+                       *options.preprocessor_flags, '-I', STUBS, *options.dependencies, *options.warnings]
+            if options.diagnostics:
+                diagnostic_source = f'{w}/preprocess.dia'
+                command += ['--serialize-diagnostics', diagnostic_source]
+            result = run([*command, source_path])
+            if result.stderr: sys.stderr.write(result.stderr)
+            pre = result.stdout
         t['preprocess'] = time.time() - t0
         # GNU attributes on entry points (Rive exports its entry points with visibility("default")) carry nothing AIR needs
         pre = re.sub(r'__attribute__\s*\(\(\s*visibility\s*\(\s*"[^"]*"\s*\)\s*\)\)', ' ', pre)
         structs = find_structs(pre)
         entries = find_entries(pre)
-        if not entries:
+        if not entries and not object_only:
             raise CompileError('no vertex, fragment or kernel function')
         gen = Gen()
         plan(entries, structs, gen)
         body = rewrite(pre, entries)
-        body += '\n' + '\n'.join(f'extern "C" __constant long {g} = (long)({x});' for g, x in gen.evals) + '\n'
+        evaluations = '\n'.join(f'extern "C" __constant long {g} = (long)({x});' for g, x in gen.evals)
+        if options is not None:
+            evaluations = '#pragma clang diagnostic push\n#pragma clang diagnostic ignored "-Weverything"\n' + evaluations + '\n#pragma clang diagnostic pop'
+        body += '\n' + evaluations + '\n'
         t1 = time.time()
         # lab 3 v55 L3-0307: half fields of buffer structs in Metal's 16-bit layout; a source that does not compile that way
         # (e.g. a swizzle on such a field) compiles as before
@@ -621,9 +716,19 @@ def compile_msl(src, macros=None, keep=None):
         for k, text in enumerate([hbody, body] if hbody != body else [body]):
             open(f'{w}/rewritten.metal', 'w').write(text)
             try:
-                run([CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
-                     '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', '-Wno-everything', '-include', PRELUDE,
-                     '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll'])
+                command = [CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
+                           '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', '-Wno-everything', '-include', PRELUDE,
+                           '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll']
+                if options is not None:
+                    command.remove('-Wno-everything')
+                    command[command.index(PRELUDE)] = os.path.basename(PRELUDE)
+                    command[1:1] = ['-isystem', os.path.dirname(PRELUDE), '-Wno-unknown-attributes', *options.warnings]
+                    if options.math_mode == 'safe' or options.fp32_functions == 'precise': command.remove('-cl-fast-relaxed-math')
+                    if options.diagnostics:
+                        diagnostic_source = f'{w}/source.dia'
+                        command[1:1] = ['--serialize-diagnostics', diagnostic_source]
+                result = run(command)
+                if options is not None and result.stderr: sys.stderr.write(result.stderr)
                 t['half_storage'] = 'metal' if text is hbody and hbody != body else ('fallback' if k else 'none')
                 break
             except CompileError:
@@ -642,25 +747,63 @@ def compile_msl(src, macros=None, keep=None):
         open(f'{w}/wrap.ll', 'w').write(f'{dl}\n{tr}\n{types}\n' + wr)
         t2 = time.time()
         run([LLVM_LINK, '-S', f'{w}/impl.ll', f'{w}/wrap.ll', '-o', f'{w}/linked.ll'])
-        names = ','.join(e['name'] for e in entries)
-        # lab 3 v55 L3-0307: lower-switch last. O2 turns if-chains and small loops over an int into `switch` (RN Skia's
-        # palette loop `for k < 5: if (k == i0)`, `if (mode == 1) ... else if (mode == 2)`), and Iridium translates no switch
-        # (only br): every switch took its default. Lowered, they are compare-and-branch trees Iridium structures.
-        run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}',
-             '-passes=internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce',
-             '-S', f'{w}/linked.ll', '-o', f'{w}/opt.ll'])
-        out = open(f'{w}/opt.ll').read()
-        out = out.replace('spir_func ', '').replace('spir_kernel ', '')
-        out = re.sub(r'^\s*call void @llvm\.lifetime\.(?:start|end)\.[^\n]*\n', '', out, flags=re.M)
-        out = re.sub(r'^target datalayout = .*$', f'target datalayout = "{AIR_DL}"', out, flags=re.M)
-        out = re.sub(r'^target triple = .*$', 'target triple = "air64-apple-macosx14.0.0"', out, flags=re.M)
-        open(f'{w}/air.ll', 'w').write(out)
-        run([LLVM_AS, f'{w}/air.ll', '-o', f'{w}/out.air'])
+        if object_only:
+            linked = open(f'{w}/linked.ll').read()
+            for name, expr in gen.evals:
+                linked = re.sub(r'^@' + re.escape(name) + r' = [^\n]*\n', '', linked, flags=re.M)
+            # Constant storage belongs to its source module, as in standalone libraries.
+            # Explicit external constant declarations remain unresolved; global-symbol
+            # export/import is not part of this object API.
+            def local_constant(match):
+                line = match.group(0)
+                if re.search(r' = (?:external|internal|private)\b', line):
+                    return line
+                return re.sub(r' = (?:dso_local )?', ' = internal ', line, count=1)
+            linked = re.sub(r'^@[^\n]+ = [^\n]*addrspace\(2\) (?:global|constant) [^\n]*$', local_constant, linked, flags=re.M)
+            open(f'{w}/object.ll', 'w').write(linked)
+            run([LLVM_AS, f'{w}/object.ll', '-o', f'{w}/object.air'])
+            if standalone and entries:
+                _finish_module(w, entries)
+                shutil.copyfile(f'{w}/out.metallib', standalone)
+            t['total'] = time.time() - t0
+            return open(f'{w}/object.air', 'rb').read(), t, [(e['stage'], e['name']) for e in entries]
+        _finish_module(w, entries)
         t['link_opt'] = time.time() - t2
-        run([sys.executable, '-I', MAKE_METALLIB, f'{w}/out.air', f'{w}/out.metallib',
-             *[f'{e["stage"]}:{e["name"]}' for e in entries]])
         t['total'] = time.time() - t0
         return open(f'{w}/out.metallib', 'rb').read(), t, [(e['stage'], e['name']) for e in entries]
+    finally:
+        # Publish one diagnostic file: preprocessing on failure, otherwise the
+        # authoritative user compilation (including the chosen half-storage form).
+        if options is not None and options.diagnostics and diagnostic_source and os.path.isfile(diagnostic_source):
+            os.makedirs(os.path.dirname(options.diagnostics), exist_ok=True)
+            shutil.copyfile(diagnostic_source, options.diagnostics)
+        if not keep:
+            shutil.rmtree(w, ignore_errors=True)
+
+
+def link_msl_objects(modules, entries, keep=None):
+    """Link source objects before internalizing helpers and lowering generic addresses."""
+    if not entries:
+        raise CompileError('linked library has no vertex, fragment or kernel entry points')
+    names = [name for stage, name in entries]
+    if len(names) != len(set(names)):
+        raise CompileError('duplicate Metal entry point')
+    w = keep or tempfile.mkdtemp(prefix='flmslc-link-')
+    os.makedirs(w, exist_ok=True)
+    try:
+        inputs = []
+        for index, data in enumerate(modules):
+            path = os.path.join(w, f'source{index}.air')
+            open(path, 'wb').write(data)
+            inputs.append(path)
+        run([LLVM_LINK, '-S', *inputs, '-o', f'{w}/linked.ll'])
+        _finish_module(w, [dict(stage=stage, name=name) for stage, name in entries], inline_resources=True)
+        undefined = run(['llvm-nm-19', '--undefined-only', f'{w}/out.air']).stdout
+        symbols = [line.split()[-1] for line in undefined.splitlines() if line.split()]
+        unresolved = [symbol for symbol in symbols if not symbol.startswith(('air.', 'llvm.'))]
+        if unresolved:
+            raise CompileError('unresolved external Metal functions: ' + ', '.join(unresolved))
+        return open(f'{w}/out.metallib', 'rb').read()
     finally:
         if not keep:
             shutil.rmtree(w, ignore_errors=True)

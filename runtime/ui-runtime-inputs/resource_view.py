@@ -599,6 +599,19 @@ def _layer_plan(base, layer, branches=(), ls_bundles=False):
         if kind == 'd' and rel.endswith(('.bundle', '.momd')) and parent.endswith('.framework') and parent in merge:
             expand.add(rel)
             hardlink_dirs.add(rel)
+    # lab 3 v59 L3-0329: CoreImage loads its plug-in filters (CIBarcode.cifilter: the QR, Aztec, Code 128 and PDF417 generators;
+    # CIInpainting, CIVisionFilters, PortraitFilters) by enumerating <Foundation's bundle path>/../../CoreImage and loading each
+    # .cifilter bundle. A layer-only System/Library/CoreImage was a directory link: the enumeration returned no entries and every
+    # plug-in filter was nil (MEASURED v59: [CIFilter QRCodeGenerator] nil in the device; CompatProbe's coreimage.cpu-filters
+    # crashed in swift_getObjectType(nil) once its context rendered). The directory is a real view directory and each bundle is
+    # one too, with hard-linked files, as P83b's framework resource bundles. FROSTLINE_VIEW_CI_PLUGINS=0 = off.
+    if os.environ.get('FROSTLINE_VIEW_CI_PLUGINS') != '0':
+        for rel, (kind, target) in entries.items():
+            if kind == 'd' and (rel == 'System/Library/CoreImage' or
+                                (_parent(rel) == 'System/Library/CoreImage' and rel.endswith('.cifilter'))):
+                expand.add(rel)
+                if rel != 'System/Library/CoreImage':
+                    hardlink_dirs.add(rel)
     ls_dirs = set()
     if ls_bundles:   # lab 2 L2-LS-0019
         for rel, (kind, target) in entries.items():

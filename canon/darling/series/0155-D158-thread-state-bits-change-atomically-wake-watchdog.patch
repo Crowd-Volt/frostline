@@ -1,0 +1,144 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 11 Nov 2026 21:47:50 +0000
+Subject: [PATCH] L3-0328: thread state bits change atomically (a lock-free
+ exiting lost thread_unblock); the wake watchdog recovers that shape
+
+What: dtape_thread_entering/exiting and thread_unblock update xnu_thread.state with atomic bit operations; the lab 3 wake watchdog gains a third shape, "rewaited" (a microthread parked in thread_block_parameter whose TH_WAIT is set although it is on no waitq and its wait already has a result): seen at two checks with no new wait-result write, TH_WAIT is cleared and the thread resumed, with the L3-0287 ring dumped
+
+Why: dtape_thread_exiting() (doneWorking, under Thread::_rwlock, without the XNU thread lock, which wakers take before _rwlock) did state &= ~TH_RUN as a plain read-modify-write. When the S2C reply's semaphore_signal unblocked the thread (TH_WAIT cleared, THREAD_AWAKENED, off the waitq) between that read and write, the stale TH_WAIT was written back. doWork then skipped every later run as spurious ("block wait unsatisfied") and the client thread waited for ever in its interrupt handler: the tts35 hang (task_threads under thread_suspend/resume, NetNewsWire)
+
+Evidence: lab 3 v59: hang snapshot active=mach_msg_overwrite s2c_self=1 s2c_reply=1 th_state=0x1 wait_result=0 hint=6 (semaphore) waitq none, thousands of spurious-run-skipped for the tid; the wait-result ring ends "wait marked (-1)" then "thread_unblock, AWAKENED" 5 us later and nothing after. tts35 x5 on the base kit: 3 hangs (2/3 default, 1/2 noprefixdev: not L3-0309). Watchdog alone: 6/6 done, 1 recovery fired. Atomic fix + watchdog: 10/10 done, 0 recoveries
+Origin: lab 3 v59 (L3-0328)
+---
+ .../include/darlingserver/duct-tape.h         |  5 +++
+ .../darlingserver/duct-tape/src/thread.c      | 35 ++++++++++++++++---
+ src/external/darlingserver/src/thread.cpp     |  9 +++--
+ 3 files changed, 43 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 29148ee..7e11004 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -89,6 +89,11 @@ void dtape_thread_wait_while_user_suspended(dtape_thread_t* thread);
+ bool dtape_thread_block_wait_unsatisfied(dtape_thread_t* thread);
+ bool dtape_thread_block_wait_satisfied(dtape_thread_t* thread);
+ void dtape_thread_block_wait_done(dtape_thread_t* thread);
++/* lab 3 v59 L3-0328: a microthread parked in thread_block_parameter() whose TH_WAIT is set although it is on no waitq and its
++ * wait already has a result (wait_result != THREAD_WAITING): nothing can wake it (MEASURED tts35: the S2C reply semaphore's
++ * waiter, reply delivered, every later run skipped as spurious). Returns true for that shape; with fix, TH_WAIT is cleared
++ * (the delivered result is kept) so the next run resumes the wait with it. Takes the XNU thread lock. */
++bool dtape_thread_lab3_rewaited(dtape_thread_t* thread, bool fix);
+ /* lab 3 v48 L3-0274: a receiver parked on a port whose queue already holds a message (a post that did not find it).
+  * Returns 1 if stranded; *waitq_out = the waitq it waits on (an identity for the later unstrand). Never blocks. */
+ int dtape_thread_lab3_receive_stranded(dtape_thread_t* thread, uint64_t* waitq_out, uint32_t* state_out);
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 46abd92..16d176d 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -213,6 +213,22 @@ void dtape_thread_block_wait_done(dtape_thread_t* thread) {
+ 	__atomic_store_n(&thread->lab3_block_wait, false, __ATOMIC_RELEASE);
+ };
+ 
++/* lab 3 v59 L3-0328: see duct-tape.h */
++bool dtape_thread_lab3_rewaited(dtape_thread_t* thread, bool fix) {
++	thread_t th = &thread->xnu_thread;
++	spl_t s = splsched();
++	thread_lock(th);
++	bool shape = __atomic_load_n(&thread->lab3_block_wait, __ATOMIC_ACQUIRE) && (th->state & TH_WAIT) && th->waitq == NULL &&
++	             th->wait_result != THREAD_WAITING && !(th->state & TH_TERMINATE);
++	if (shape && fix) {
++		dtape_wait_timer_cancel_locked(th);
++		th->state = (th->state & ~(TH_WAIT | TH_UNINT)) | TH_RUN;
++	}
++	thread_unlock(th);
++	splx(s);
++	return shape;
++};
++
+ /*
+  * lab 3 v48 L3-0274: the receiver watchdog's view of a thread (darlingserver Thread::lab3WakeWatch). A thread blocked in
+  * ipc_mqueue_receive_on_thread() waits on the port's waitq with block_hint kThreadWaitPortReceive and ith_state
+@@ -268,15 +284,24 @@ void dtape_thread_lab3_describe(dtape_thread_t* thread, uint32_t out[5]) {
+ 	out[4] = wq ? (uint32_t)wq->waitq_type + 1 : 0;
+ };
+ 
++/*
++ * lab 3 v59 L3-0328: entering/exiting update the state without the XNU thread lock (darlingserver calls them under its
++ * Thread::_rwlock, and wakers take the thread lock before that one, so the thread lock cannot be taken here). A plain
++ * read-modify-write lost a concurrent thread_unblock(): the microthread marked a wait (TH_WAIT), parked, and doneWorking's
++ * exiting read TH_WAIT, the S2C reply's semaphore_signal unblocked the thread (TH_WAIT cleared, wait_result THREAD_AWAKENED,
++ * off the waitq), and exiting wrote the stale TH_WAIT back. Every later run of the thread was then skipped as spurious
++ * (block wait "unsatisfied") and the client waited for ever (MEASURED tts35: the wait-result ring shows "wait marked" then
++ * "thread_unblock, AWAKENED" 5 us apart and nothing after; state TH_WAIT, no waitq). Atomic bit operations cannot lose it.
++ */
+ void dtape_thread_entering(dtape_thread_t* thread) {
+ 	// if the thread is entering, it cannot be waiting
+-	thread->xnu_thread.state &= ~(TH_WAIT | TH_UNINT);
+-	thread->xnu_thread.state |= TH_RUN;
++	__atomic_fetch_or(&thread->xnu_thread.state, TH_RUN, __ATOMIC_ACQ_REL);
++	__atomic_fetch_and(&thread->xnu_thread.state, ~(TH_WAIT | TH_UNINT), __ATOMIC_ACQ_REL);
+ 	thread->xnu_thread.block_hint = kThreadWaitNone;
+ };
+ 
+ void dtape_thread_exiting(dtape_thread_t* thread) {
+-	thread->xnu_thread.state &= ~TH_RUN;
++	__atomic_fetch_and(&thread->xnu_thread.state, ~TH_RUN, __ATOMIC_ACQ_REL);
+ };
+ 
+ void dtape_thread_set_handles(dtape_thread_t* thread, uintptr_t pthread_handle, uintptr_t dispatch_qaddr) {
+@@ -873,7 +898,9 @@ boolean_t thread_unblock(thread_t xthread, wait_result_t wresult) {
+ 	 * "Failed to lower up-count of duct-taped XNU semaphore").
+ 	 */
+ 	dtape_wait_timer_cancel_locked(xthread);
+-	xthread->state = (xthread->state & ~(TH_WAIT | TH_UNINT)) | TH_RUN;
++	/* lab 3 v59 L3-0328: atomic, against the lock-free dtape_thread_exiting() (see dtape_thread_entering) */
++	__atomic_fetch_or(&xthread->state, TH_RUN, __ATOMIC_ACQ_REL);
++	__atomic_fetch_and(&xthread->state, ~(TH_WAIT | TH_UNINT), __ATOMIC_ACQ_REL);
+ 	dtape_hooks->thread_resume(thread->context);
+ 	return TRUE;
+ };
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 5307e36..03ccdf4 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -2118,7 +2118,7 @@ std::string DarlingServer::Thread::frostlineSnapshotLine() const {
+ namespace {
+ 	struct Lab3WakeEntry { int kind; uint64_t firstUs; uint64_t waitq; unsigned int wrN; };   // wrN: lab 3 v50 L3-0289
+ 	std::unordered_map<const DarlingServer::Thread*, Lab3WakeEntry> lab3WakeEntries;
+-	unsigned long lab3WakeCounts[3];
++	unsigned long lab3WakeCounts[4];
+ };
+ 
+ void DarlingServer::Thread::lab3WakeWatch(uint64_t monoUs) {
+@@ -2189,6 +2189,8 @@ void DarlingServer::Thread::lab3WakeWatch(uint64_t monoUs) {
+ 				kind = 1;
+ 			} else if (dtape_thread_lab3_receive_stranded(thread->_dtapeThread, &waitq, &thState)) {
+ 				kind = 2;
++			} else if (thread->_interrupts.empty() && dtape_thread_lab3_rewaited(thread->_dtapeThread, false)) {
++				kind = 3;   // lab 3 v59 L3-0328: woken, then TH_WAIT again on no waitq (see duct-tape.h)
+ 			}
+ 		}
+ 		if (!kind) {
+@@ -2216,6 +2218,9 @@ void DarlingServer::Thread::lab3WakeWatch(uint64_t monoUs) {
+ 		if (mode == 2) {
+ 			if (kind == 1) {
+ 				thread->resume();
++			} else if (kind == 3) {
++				if (dtape_thread_lab3_rewaited(thread->_dtapeThread, true))   // lab 3 v59 L3-0328
++					thread->resume();
+ 			} else {
+ 				kr = dtape_thread_lab3_receive_unstrand(thread->_dtapeThread, waitq);
+ 			}
+@@ -2223,7 +2228,7 @@ void DarlingServer::Thread::lab3WakeWatch(uint64_t monoUs) {
+ 		uint32_t d[5] = {0};
+ 		dtape_thread_lab3_describe(thread->_dtapeThread, d);
+ 		dprintf(2, "darlingserver: lab3-v48 lost-wakeup kind=%s n=%lu tid=%d nstid=%d pid=%d stuck_ms>=%llu th_state=0x%x wait_result=%d hint=%u ith_state=0x%x waitq_type=%d recovered=%s kr=%d mono_us=%llu\n",
+-			kind == 1 ? "resume" : "stranded", n, (int)thread->_tid, (int)thread->_nstid,
++			kind == 1 ? "resume" : kind == 3 ? "rewaited" : "stranded", n, (int)thread->_tid, (int)thread->_nstid,
+ 			thread->_process ? (int)thread->_process->nsid() : -1, (unsigned long long)stuckMs, thState ? thState : d[0], (int)d[1], d[2], d[3],
+ 			(int)d[4] - 1, mode == 2 ? "yes" : "no", kr, (unsigned long long)monoUs);
+ 		if (thread->_dtapeThread)
+-- 
+2.43.0
+

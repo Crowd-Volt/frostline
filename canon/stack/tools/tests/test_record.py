@@ -1,0 +1,116 @@
+"""lab 4 L4-0152: frostline_record against a fake compositor that writes FRAMES/display.present + display.rgba the way
+genuine_ca_output.m does (seq odd, copy, count/time, seq even). Every presented frame is kept once, in order, with its own
+present time; a kit without the record falls back to observed times; eased swipes are deterministic."""
+import json
+import mmap
+import os
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import frostline_record as REC  # noqa: E402
+
+W, H = 40, 30
+N = W * H * 4
+
+
+class FakeCompositor(threading.Thread):
+    def __init__(self, fr, frames, period, present_record=True):
+        super().__init__(daemon=True)
+        self.fr, self.frames, self.period, self.rec = Path(fr), frames, period, present_record
+        (self.fr / 'display.rgba').write_bytes(b'\0' * N)
+        f = open(self.fr / 'display.rgba', 'r+b')
+        self.fb = mmap.mmap(f.fileno(), N)
+        if present_record:
+            (self.fr / 'display.present').write_bytes(b'\0' * 4096)
+            g = open(self.fr / 'display.present', 'r+b')
+            self.pr = mmap.mmap(g.fileno(), 4096)
+            struct.pack_into('<IIQQQddIIII', self.pr, 0, REC.MAGIC, 1, 0, 0, 0, 0.0, 0.0, W, H, 1, 0)
+        self.times = []
+
+    def run(self):
+        seq = 0
+        for i in range(self.frames):
+            px = bytes([i % 256, (i * 7) % 256, 0, 255]) * (W * H)
+            if self.rec:
+                struct.pack_into('<Q', self.pr, 8, seq | 1)
+            self.fb[:N] = px
+            t = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            self.times.append(t)
+            if self.rec:
+                struct.pack_into('<QQdd', self.pr, 16, i + 1, t, t / 1e9, t / 1e9)
+                seq = (seq | 1) + 1
+                struct.pack_into('<Q', self.pr, 8, seq)
+            time.sleep(self.period)
+
+
+class RecordTest(unittest.TestCase):
+    def test_every_presented_frame_kept_with_its_time(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d) / 'frames', Path(d) / 'out'
+            fr.mkdir()
+            comp = FakeCompositor(fr, 120, 1 / 120.0)
+            rec = REC.Recorder(fr, out, 3.0, writers=2)
+            t = threading.Thread(target=lambda: setattr(self, 'summ', rec.run()))
+            t.start()
+            time.sleep(0.2)
+            comp.start()
+            comp.join()
+            time.sleep(0.2)
+            (out / 'stop').write_text('')
+            t.join(10)
+            s = self.summ
+            self.assertEqual(s['clock'], 'present')
+            self.assertEqual(s['missed'], 0)
+            self.assertEqual(s['kept'], s['presented'])
+            rows = json.loads((out / 'frames.json').read_text())['frames']
+            counts = [r['count'] for r in rows if not r.get('before_start')]
+            self.assertEqual(counts, list(range(counts[0], counts[0] + len(counts))))
+            byc = {i + 1: t for i, t in enumerate(comp.times)}
+            for r in rows:
+                if r['count']:
+                    self.assertEqual(r['present_ns'], byc[r['count']])   # the compositor's own time, never resampled
+            self.assertEqual(len(list((out / 'frames').glob('*.png'))), len(rows))
+            lines = (out / 'timestamps.txt').read_text().splitlines()
+            self.assertEqual(lines[0], '# timestamp format v2')
+            self.assertEqual(len(lines) - 1, len(rows))
+            self.assertIn('option framerate 1000', (out / 'frames.ffconcat').read_text())
+
+    def test_observed_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d) / 'frames', Path(d) / 'out'
+            fr.mkdir()
+            comp = FakeCompositor(fr, 20, 0.02, present_record=False)
+            comp.start()
+            s = REC.Recorder(fr, out, 1.0, raw=True, writers=1, size=(W, H)).run()
+            comp.join()
+            self.assertEqual(s['clock'], 'observed')
+            self.assertIsNone(s['presented'])
+            self.assertGreater(s['kept'], 5)
+
+    def test_flicker_is_not_new_content(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            r = REC.Recorder(out, out, 1)
+            r.w, r.h, r.scale, r.clock, r.err = W, H, 1, 'present', None
+            r.started_ns, r.ended_ns = 0, 10 ** 9
+            r.counts = {'missed': 0, 'torn_retries': 0, 'restarts': 0, 'first_count': 1, 'last_count': 10}
+            a, b = b'a' * N, b'b' * N
+            for i in range(10):
+                h = r._region_hash(a if i % 2 else b)
+                recent = r.region_hashes[-REC.RECENT:]
+                r.rows.append({'i': i, 'count': i + 1, 'present_ns': i * 16_666_667, 'content_new': h not in recent,
+                               'flicker': len(recent) >= 2 and h == recent[-2] and h != recent[-1]})
+                r.region_hashes.append(h)
+            s = r.finish()
+            self.assertEqual(s['content']['new_frames'], 1)
+            self.assertGreater(s['content']['flicker_frac'], 0.7)
+
+
+if __name__ == '__main__':
+    unittest.main()

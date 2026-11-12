@@ -6,8 +6,9 @@
  *
  * This file answers that MIG protocol (subsystem 1010000, request ids 1010000..1010071) with one output device and one
  * input device. Wire formats are MEASURED from the 23F77 client stubs (msgh_id, sizes, descriptor checks), not copied
- * code; see INTEGRATE.md. Output goes to a null sink (frames counted) or, with LINUX_DISPLAY_AUDIO_SINK, a WAV per IO
- * session; input delivers silence.
+ * code; see INTEGRATE.md. Output goes to the device capture (C109, below: one mixed WAV on the device clock per launch,
+ * LINUX_DISPLAY_AUDIO_CAPTURE), else a null sink (frames counted); LINUX_DISPLAY_AUDIO_SINK adds a raw float WAV per IO
+ * session. Input delivers silence.
  *
  * STATUS (lab 2 t30, C79): the IO cycle runs. AudioQueue, AVAudioPlayer and AVPlayer (H.264 + AAC) render at 48 kHz; the
  * null sink counts the samples and the `audiowav` sink writes them as a float WAV (a generated 440 Hz tone comes back exact).
@@ -32,6 +33,8 @@
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <mach/ndr.h>
+#include <math.h>
+#include <sys/stat.h>
 
 #define LOGMAX 3000
 static unsigned nlog;
@@ -452,6 +455,129 @@ static void wav_header(FILE *f, uint32_t ch, uint32_t rate_hz, uint32_t data_byt
     h = (uint16_t)(ch * 4); fwrite(&h, 2, 1, f); h = 32; fwrite(&h, 2, 1, f); fwrite("data", 1, 4, f); v = data_bytes; fwrite(&v, 4, 1, f);
     fseek(f, 0, SEEK_END);
 }
+/* ---- lab 2 C109: the device's mixed output, on the device clock (default on; LINUX_DISPLAY_AUDIO_CAPTURE = a directory) ----
+ * One 16-bit stereo WAV per launch, `<dir>/device.wav`, and a sidecar `<dir>/device.json`. File frame n is device frame n:
+ * device time = (mach_absolute_time - epoch) at the device rate, with the epoch taken at the first output StartIO. Each
+ * completed client cycle is mixed in at its OUTPUT sample time (the +0xe0 AudioTimeStamp the client rendered for: the
+ * context's anchor host time maps that sample to a host time, so a sound an app schedules at host time T lands at file frame
+ * (T - epoch) * rate). Contexts that run at once (AudioQueue's aggregate + AURemoteIO) add into one ring; frames older than
+ * the device's now minus MIX_HOLD are written out (silence where nothing played: the timeline stays exact).
+ *   - A cycle the client returns more than 10 periods late makes the server skip its sample clock ahead; the skipped
+ *     frames are silence in the file and are counted as underruns (frames + events) in the sidecar.
+ *   - Clocks: the IO cycle paces and stamps on mach_absolute_time / CLOCK_MONOTONIC inside the device, so under a scaled
+ *     device clock (`--time-scale N`, lab 3) the cycle runs on app time and the file still plays back at app speed (I).
+ *   - The sidecar records the epoch on the device clocks (mach, CLOCK_MONOTONIC, CLOCK_REALTIME) so a recording stamped on
+ *     any of them can be muxed; it is rewritten about once a second, the WAV header too (a killed session stays readable).
+ *   - Size: 192 kB/s; LINUX_DISPLAY_AUDIO_CAPTURE_MAX_S (default 3600) stops writing after that many seconds. */
+#define MIX_RING 131072u    /* frames (2.7 s at 48 kHz); power of two */
+#define MIX_HOLD 0.25       /* seconds behind the device's now before a frame is final */
+#define MIX_CTXLOG 32
+static struct mixer {
+    pthread_mutex_t mu; const char *dir; int failed; FILE *f; double rate; uint64_t max_frames;
+    uint64_t epoch, epoch_mono_ns, epoch_real_ns; mach_timebase_info_data_t tb;
+    float ring[MIX_RING * 2]; uint64_t base, hi;   /* ring holds device frames [base, base + MIX_RING); base = frames in the file */
+    uint64_t underruns, underrun_frames, dropped_late_frames, clipped, nonzero_frames, last_meta_ns;
+    struct { int ctx; uint64_t first, last, cycles, skips; } ctxlog[MIX_CTXLOG]; int nctx, active;
+} mix = { .mu = PTHREAD_MUTEX_INITIALIZER };
+static void wav16_header(FILE *f, uint32_t rate_hz, uint64_t frames) {
+    uint32_t data = (uint32_t)(frames * 4 > 0xffffff00ull ? 0xffffff00ull : frames * 4), v; uint16_t h; fseek(f, 0, SEEK_SET);
+    fwrite("RIFF", 1, 4, f); v = 36 + data; fwrite(&v, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f); v = 16; fwrite(&v, 4, 1, f);
+    h = 1; fwrite(&h, 2, 1, f); h = 2; fwrite(&h, 2, 1, f); v = rate_hz; fwrite(&v, 4, 1, f); v = rate_hz * 4; fwrite(&v, 4, 1, f);
+    h = 4; fwrite(&h, 2, 1, f); h = 16; fwrite(&h, 2, 1, f); fwrite("data", 1, 4, f); fwrite(&data, 4, 1, f);
+    fseek(f, 0, SEEK_END);
+}
+static uint64_t mix_now_frame(void) {   /* the device's current frame on the capture timeline */
+    uint64_t t = mach_absolute_time(); if (t < mix.epoch) return 0;
+    return (uint64_t)((double)(t - mix.epoch) * mix.tb.numer / mix.tb.denom * mix.rate / 1e9);
+}
+static void mix_meta(int final) {   /* caller holds mu */
+    char path[300], tmp[310]; snprintf(path, sizeof path, "%s/device.json", mix.dir); snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *j = fopen(tmp, "w"); if (!j) return;
+    fprintf(j, "{\"format\": \"s16le\", \"rate\": %.0f, \"channels\": 2, \"file\": \"device.wav\", \"frames\": %llu, \"seconds\": %.3f, \"complete\": %s,\n",
+            mix.rate, (unsigned long long)mix.base, mix.base / mix.rate, final ? "true" : "false");
+    fprintf(j, " \"clock\": \"device\", \"epoch\": {\"mach\": %llu, \"timebase\": [%u, %u], \"monotonic_ns\": %llu, \"realtime_ns\": %llu},\n",
+            (unsigned long long)mix.epoch, mix.tb.numer, mix.tb.denom, (unsigned long long)mix.epoch_mono_ns, (unsigned long long)mix.epoch_real_ns);
+    fprintf(j, " \"underruns\": %llu, \"underrun_frames\": %llu, \"dropped_late_frames\": %llu, \"clipped_samples\": %llu, \"nonzero_frames\": %llu, \"max_frames\": %llu,\n",
+            (unsigned long long)mix.underruns, (unsigned long long)mix.underrun_frames, (unsigned long long)mix.dropped_late_frames,
+            (unsigned long long)mix.clipped, (unsigned long long)mix.nonzero_frames, (unsigned long long)mix.max_frames);
+    fprintf(j, " \"io_sessions\": [");
+    for (int i = 0; i < mix.nctx && i < MIX_CTXLOG; i++)
+        fprintf(j, "%s{\"ctx\": %d, \"first_frame\": %llu, \"last_frame\": %llu, \"cycles\": %llu, \"skips\": %llu}", i ? ", " : "", mix.ctxlog[i].ctx,
+                (unsigned long long)mix.ctxlog[i].first, (unsigned long long)mix.ctxlog[i].last, (unsigned long long)mix.ctxlog[i].cycles, (unsigned long long)mix.ctxlog[i].skips);
+    fprintf(j, "]}\n"); fclose(j); rename(tmp, path);
+}
+static void mix_flush_to(uint64_t upto) {   /* caller holds mu: write device frames [base, upto) and free their ring slots */
+    if (!mix.f) return;
+    if (upto > mix.max_frames) upto = mix.max_frames;
+    int16_t out[1024 * 2];
+    while (mix.base < upto) {
+        uint32_t n = 0;
+        while (n < 1024 && mix.base + n < upto) {
+            uint32_t s = (uint32_t)((mix.base + n) & (MIX_RING - 1)); int nz = 0;
+            for (int ch = 0; ch < 2; ch++) {
+                float x = mix.ring[2 * s + ch]; mix.ring[2 * s + ch] = 0.0f; if (x != 0.0f) nz = 1;
+                if (x > 1.0f) { x = 1.0f; mix.clipped++; } else if (x < -1.0f) { x = -1.0f; mix.clipped++; }
+                out[2 * n + ch] = (int16_t)lrintf(x * 32767.0f);
+            }
+            mix.nonzero_frames += nz; n++;
+        }
+        fwrite(out, 4, n, mix.f); mix.base += n;
+    }
+    uint64_t now = ns_now();
+    if (now - mix.last_meta_ns >= 1000000000ull) { mix.last_meta_ns = now; wav16_header(mix.f, (uint32_t)mix.rate, mix.base); fflush(mix.f); mix_meta(0); }
+}
+static int mix_open(void) {   /* caller holds mu; the first output StartIO */
+    if (mix.f) return 1;
+    if (!mix.dir || mix.failed) return 0;
+    char path[300]; mkdir(mix.dir, 0755); snprintf(path, sizeof path, "%s/device.wav", mix.dir);
+    mix.f = fopen(path, "wb+"); if (!mix.f) { mix.failed = 1; LOG("capture %s errno=%d\n", path, errno); return 0; }
+    struct timespec m, r; mach_timebase_info(&mix.tb); mix.epoch = mach_absolute_time();
+    clock_gettime(CLOCK_MONOTONIC, &m); clock_gettime(CLOCK_REALTIME, &r);
+    mix.epoch_mono_ns = (uint64_t)m.tv_sec * 1000000000ull + (uint64_t)m.tv_nsec; mix.epoch_real_ns = (uint64_t)r.tv_sec * 1000000000ull + (uint64_t)r.tv_nsec;
+    mix.rate = rate; mix.base = mix.hi = 0; memset(mix.ring, 0, sizeof mix.ring); wav16_header(mix.f, (uint32_t)mix.rate, 0);
+    { const char *e = getenv("LINUX_DISPLAY_AUDIO_CAPTURE_MAX_S"); double s = e && *e ? atof(e) : 3600.0; mix.max_frames = (uint64_t)((s > 0 ? s : 3600.0) * mix.rate); }
+    mix.last_meta_ns = 0; mix_meta(0);
+    LOG("capture %s rate=%.0f epoch_mach=%llu mono_ns=%llu\n", path, mix.rate, (unsigned long long)mix.epoch, (unsigned long long)mix.epoch_mono_ns);
+    return 1;
+}
+/* the context's device-frame origin: its anchor host time on the capture timeline (frames; may be negative before the epoch) */
+static int64_t mix_origin(uint64_t anchor) {
+    double ns = ((double)anchor - (double)mix.epoch) * mix.tb.numer / mix.tb.denom; return (int64_t)llround(ns * mix.rate / 1e9);
+}
+static int mix_begin(int ctx) {   /* an output context starts IO: its io-session slot (-1: no capture) */
+    pthread_mutex_lock(&mix.mu); int k = -1;
+    if (mix_open()) { mix.active++; k = mix.nctx < MIX_CTXLOG ? mix.nctx++ : MIX_CTXLOG - 1;
+        mix.ctxlog[k].ctx = ctx; mix.ctxlog[k].first = mix.ctxlog[k].last = mix_now_frame(); mix.ctxlog[k].cycles = mix.ctxlog[k].skips = 0; }
+    pthread_mutex_unlock(&mix.mu); return k;
+}
+static void mix_add(int k, int64_t pos, const float *p, uint32_t fr, uint32_t ch) {   /* fr frames of ch-channel float at device frame pos */
+    pthread_mutex_lock(&mix.mu);
+    if (mix.f && k >= 0 && ch >= 1) {
+        uint64_t now = mix_now_frame(), hold = (uint64_t)(MIX_HOLD * mix.rate);
+        if (pos + (int64_t)fr > (int64_t)(mix.base + MIX_RING)) mix_flush_to((uint64_t)(pos + fr) - MIX_RING);   /* far ahead: make room */
+        for (uint32_t i = 0; i < fr; i++) {
+            int64_t d = pos + i; if (d < (int64_t)mix.base || d >= (int64_t)(mix.base + MIX_RING)) { mix.dropped_late_frames++; continue; }
+            uint32_t s = (uint32_t)((uint64_t)d & (MIX_RING - 1));
+            float l = p[i * ch], r = ch > 1 ? p[i * ch + 1] : l; mix.ring[2 * s] += l; mix.ring[2 * s + 1] += r;
+        }
+        if (pos + (int64_t)fr > (int64_t)mix.hi) mix.hi = (uint64_t)(pos + fr);
+        mix.ctxlog[k].last = pos + (int64_t)fr > 0 ? (uint64_t)(pos + fr) : 0; mix.ctxlog[k].cycles++;
+        if (now > hold) mix_flush_to(now - hold);
+    }
+    pthread_mutex_unlock(&mix.mu);
+}
+static void mix_underrun(int k, uint64_t frames) {
+    pthread_mutex_lock(&mix.mu);
+    if (mix.f && k >= 0) { mix.underruns++; mix.underrun_frames += frames; mix.ctxlog[k].skips++; }
+    pthread_mutex_unlock(&mix.mu);
+}
+static void mix_end(int k) {   /* an output context stopped IO; with none left, write all it gave (the timeline resumes at the next start) */
+    pthread_mutex_lock(&mix.mu);
+    if (mix.f && k >= 0) { if (mix.active > 0) mix.active--;
+        if (!mix.active) mix_flush_to(mix.hi);
+        wav16_header(mix.f, (uint32_t)mix.rate, mix.base); fflush(mix.f); mix_meta(0); }
+    pthread_mutex_unlock(&mix.mu);
+}
 /* The status page (page 0 of the IO shared memory), MEASURED from HALC_ProxyIOContext::IOWorkLoop, GetCurrentTimeInfo,
  * GetCurrentTime and ConfigureThreadForRealtimePriority:
  *   +0x00 f64 host ticks per frame        (period = this * frames; 0 = the client's default)
@@ -491,12 +617,15 @@ static void *io_thread(void *arg) {
     uint64_t period = (uint64_t)(frame_size * 1e9 / rate), next = 0, sample = 0, anchor = 0;
     struct { mach_msg_header_t h; } msg; struct { mach_msg_header_t h; uint8_t pad[64]; } in;
     uint64_t nz_a = 0;
+    int ms = out ? mix_begin((int)(c - ioctxs) + IOCTX_BASE) : -1; int64_t origin = 0; uint64_t pend_out = 0;   /* lab 2 C109 */
     uint32_t was_out = running_out, was_in = running_in;
     if (out) running_out = 1; if (c->dev != OBJ_OUT) running_in = 1;
     if (running_out != was_out) { notify_running(OBJ_OUT); if (c->dev == OBJ_AGG) notify_running(OBJ_AGG); }   /* C81 */
     if (running_in != was_in) notify_running(OBJ_IN);
     LOG("io-start ctx=%d dev=%u frames=%u period_ns=%llu ring=%u\n", (int)(c - ioctxs) + IOCTX_BASE, c->dev, frame_size, (unsigned long long)period, c->ring_frames);
     anchor = mach_absolute_time(); next = ns_now(); status_write(base, 0, frame_size, anchor, ticks_per_frame);
+    if (ms >= 0) { pthread_mutex_lock(&mix.mu); origin = mix_origin(anchor); pthread_mutex_unlock(&mix.mu); }
+    pend_out = frame_size;   /* C109: the output sample time of the cycle the client renders next */
     c->dbg_t0 = 0; c->dbg_max_late = 0;   /* lab 2 C83 */
     while (c->run) {
         memset(&in, 0, sizeof in);
@@ -512,12 +641,13 @@ static void *io_thread(void *arg) {
             if (c->wav) { fwrite(ring, 1, len, c->wav); c->wav_bytes += len;   /* header kept valid as it grows: a session may end without StopIO */
                 if (c->cycles % 100 == 0) { wav_header(c->wav, f->ch, (uint32_t)rate, (uint32_t)c->wav_bytes); fflush(c->wav); } }
             c->frames += fr; c->nonzero = nz_a;
+            if (ms >= 0) mix_add(ms, origin + (int64_t)pend_out, (const float *)ring, len / bpf, f->ch);   /* C109 */
         }
         if (c->cycles < 3) LOG("io cycle k=%u\n", k);
         /* pace: one buffer per period */
         uint64_t now = ns_now();
         if (next > now) { struct timespec ts = { (time_t)((next - now) / 1000000000ull), (long)((next - now) % 1000000000ull) }; nanosleep(&ts, NULL); }
-        else if (now - next > 10 * period) { uint64_t skip = (now - next) / period; next += skip * period; sample += skip * fr; c->late++; }
+        else if (now - next > 10 * period) { uint64_t skip = (now - next) / period; next += skip * period; sample += skip * fr; c->late++; mix_underrun(ms, skip * fr); }
         { /* lab 2 C83 (diagnostic, 1 Hz): the device clock against the wall clock. The device's sample time advances one
            * buffer per completed client cycle; a client cycle that comes back late shows here as clock frames < wall frames */
           uint64_t lat = now > next ? now - next : 0; if (lat > c->dbg_max_late) c->dbg_max_late = lat;
@@ -530,7 +660,7 @@ static void *io_thread(void *arg) {
               c->dbg_t0 = now; c->dbg_s0 = sample; c->dbg_c0 = c->cycles; c->dbg_max_late = 0;
           } }
         next += period;
-        status_write(base, sample, fr, anchor, ticks_per_frame);
+        status_write(base, sample, fr, anchor, ticks_per_frame); pend_out = sample + fr;
         __sync_synchronize();
         memset(&msg, 0, sizeof msg); msg.h.msgh_bits = MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0); msg.h.msgh_size = sizeof msg;
         msg.h.msgh_remote_port = c->client_port; msg.h.msgh_id = (mach_msg_id_t)(k + 1);
@@ -549,6 +679,7 @@ static void *io_thread(void *arg) {
         (unsigned long long)c->frames, (unsigned long long)nz_a, (unsigned long long)c->late,
         *(uint32_t *)(base + 0x124));
     if (c->wav) { wav_header(c->wav, f->ch, (uint32_t)rate, (uint32_t)c->wav_bytes); fclose(c->wav); c->wav = NULL; }
+    if (ms >= 0) mix_end(ms);   /* C109 */
     return NULL;
 }
 static void io_stop(struct ioctx *c) {
@@ -733,6 +864,7 @@ static void *loop(void *arg) {
 
 int cv_audio_server_start(mach_port_t *out) {
     sink_dir = getenv("LINUX_DISPLAY_AUDIO_SINK");
+    { const char *e = getenv("LINUX_DISPLAY_AUDIO_CAPTURE"); mix.dir = e && *e == '/' ? strdup(e) : NULL; }   /* lab 2 C109 (a copy: DisplayHost edits its environment later) */
     no_input = getenv("FROSTLINE_CHILD_ENV_FL_AUDIO_NO_INPUT") != NULL;
     { const char *e = getenv("FROSTLINE_CHILD_ENV_FL_AUDIO_NOTIFY"); notify_on = e && *e == '1'; }
     fmts_out[0].f = fmt_out; fmts_out[0].f.rate = 44100.0; fmts_out[0].lo = fmts_out[0].hi = 44100.0;

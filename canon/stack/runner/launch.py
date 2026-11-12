@@ -74,7 +74,8 @@ def check_variant(variant, recipe_path=None):
               or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})+', tok[4:]) is not None)
               or re.fullmatch(r'scr[0-9]{2}', tok) is not None
               or re.fullmatch(r'job\.[A-Za-z0-9.-]+|logs\.[a-z0-9_]+', tok) is not None
-              or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None)
+              or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
+              or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None)   # lab 3 v61 L3-0331
         (keep if ok else drop).append(tok)
     return {'accepted': '+'.join(keep), 'dropped': drop}
 
@@ -165,6 +166,11 @@ def main():
     assert len(locs) <= 1 and all(re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', t) for t in locs), args.variant
     sim_location = locs[0][len('location.'):].replace('_', ',') if locs else '37.334922,-122.009033'
     tokens -= set(locs)
+    # lab 3 v61 L3-0331: timescale.<N> = frostline up --time-scale N (run.py --time-scale: every device clock at 1/N)
+    tss = [t for t in tokens if t.startswith('timescale.')]
+    assert len(tss) <= 1 and all(re.fullmatch(r'timescale\.[0-9]{1,4}', t) for t in tss), args.variant
+    time_scale = int(tss[0][len('timescale.'):]) if tss else 1
+    tokens -= set(tss)
     uis = [t for t in tokens if t in ('uislight', 'uisdark')]
     assert len(uis) <= 1, args.variant
     tokens -= set(uis)
@@ -175,8 +181,11 @@ def main():
     order = args.variant.split('+') if args.variant else []
     jobs = [t[4:] for t in order if t.startswith('job.')]
     log_tags = [t[5:] for t in order if t.startswith('logs.')]
+    # lab 2 t50: debuglogs.<tag> = logs.<tag> with that daemon's info and debug messages too (OS_ACTIVITY_MODE=debug, that daemon only)
+    debug_log_tags = [t[10:] for t in order if t.startswith('debuglogs.')]
+    log_tags += [g for g in debug_log_tags if g not in log_tags]
     assert all(re.fullmatch(r'[A-Za-z0-9.-]+', j) for j in jobs) and all(re.fullmatch(r'[a-z0-9_]+', g) for g in log_tags), args.variant
-    tokens -= {t for t in tokens if t.startswith('job.') or t.startswith('logs.')}
+    tokens -= {t for t in tokens if t.startswith('job.') or t.startswith('logs.') or t.startswith('debuglogs.')}
     # lab 2 C22: the hosted system services, each a launchd demand job (C16: started on the first lookup of one of its names):
     # LaunchServices (lsd stack) with ExtensionKit discovery (extkit), the pasteboard (pasted, the genuine tccd, filecoordinationd),
     # the share sheet (sharingd + the in-process sheet, P138 STOPGAP). canon4.12 r12: SERVICES_DEFAULT (below) decides whether an
@@ -472,7 +481,15 @@ def main():
     # canon4.12 (lab 4 L4-0066, diagnostic): the caller's FROSTLINE_CHILD_ENV_<NAME> variables, app child only
     flags += ['--child-env=%s=%s' % (k, v) for k, v in sorted(os.environ.items())
               if k.startswith('FROSTLINE_CHILD_ENV_') and len(k) > 20 and '\0' not in v and "'" not in v and '\n' not in v]
+    # lab 2 t50: run.py's run-time switches it reads as FROSTLINE_<NAME> or FROSTLINE_CHILD_ENV_FROSTLINE_<NAME>. This route hands run.py
+    # only --child-env, so a plain FROSTLINE_<NAME> in the caller's environment never arrived (MEASURED t50: FROSTLINE_HOST_HOME=0 on a
+    # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these, short values only, in child-env form.
+    for k in ('FROSTLINE_HOST_HOME', 'FROSTLINE_TOUCH_SECURITY_ANALYSIS', 'FROSTLINE_AUDIO_CAPTURE', 'FROSTLINE_UITEST_TARGET_JOB',
+              'FROSTLINE_UITEST_OPEN'):
+        if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(r'[A-Za-z0-9_.-]{0,16}', os.environ[k]):
+            flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
     flags += ['--no-device-environment'] if 'nodevenv' in tokens else []   # canon4.12: lab 3 0203 off
+    flags += ['--time-scale', str(time_scale)] if time_scale > 1 else []   # lab 3 v61 L3-0331
     flags += ['--accessibility-runtime'] if 'axrt' in tokens else []   # canon4.12: lab 3 0200 AX runtime, opt-in
     flags += ['--no-lazy-accessibility-runtime'] if 'noaxlazy' in tokens and 'axrt' not in tokens else []   # lab 4 L4-0130
     flags += ['--lazy-accessibility-bundles'] if 'axlazy' in tokens and not tokens & {'axrt', 'noaxlazy'} else []   # lab 4 L4-0130
@@ -627,6 +644,7 @@ def main():
     flags += ['--paste-from-other-apps', 'allow'] if 'pasteallow' in tokens else []   # lab 2 L2-LS-0023 (needs lsd + tccdjob)
     flags += ['--daemon-logs', ','.join((['pasted', 'tccd'] if 'pastedlogs' in tokens else []) + log_tags)] \
         if 'pastedlogs' in tokens or log_tags else []   # lab 2 L2-SS-0012 (diagnostic)
+    flags += ['--daemon-debug-logs', ','.join(debug_log_tags)] if debug_log_tags else []   # lab 2 t50 (diagnostic)
     # lab 2 wave 1b P79 (canon P76; needs the base layer). lab 2 C40: the runtime's notifyd is default-on for service-enabled launches
     # with the base layer: without it LaunchServices reads its invalid notify token as "database changed" and every client refetches
     # the whole store per query (lab 2 turn 10: pkd ~140 fetches/s). Needs D100 (C39): without it the first notify client hangs.
@@ -705,7 +723,10 @@ def main():
     # last frame changed, or 1 s passed. pace120 = 120 Hz; pacediag = the canon clock + stats; nopace = the canon4.10 clock.
     assert len(tokens & {'pace60', 'pace120', 'pacediag', 'nopace'}) <= 1, args.variant
     flags += [] if 'nopace' in tokens else ['--frame-pacing', 'diag'] if 'pacediag' in tokens else \
-             ['--frame-pacing', 'damage', '--frame-pacing-hz', '120' if 'pace120' in tokens else '60']
+             ['--frame-pacing', 'damage', '--frame-pacing-hz', '120' if 'pace120' in tokens or (time_scale > 1 and 'pace60' not in tokens) else '60']
+    # lab 3 v61 L3-0331: under --time-scale the display clock samples at 120 Hz of app time (30 Hz wall at N = 4): a 60 Hz app's
+    # every commit is shown (MEASURED TimeProbe N = 4: pace120 600/600 and 600/600 shown; pace60 600, 600, 591 -- the 60 Hz grid
+    # beats against the app's commits); the scale pays for the extra renders. pace60 keeps 60 Hz.
     # canon4.12 r3 (lab 4 L4-0071/0074/0076): with damage pacing (the default) DisplayHost also runs QuartzCore's software raster
     # bands on a persistent pool and memoizes its SDF span samplers (lab 4: both whenever pace60 is on; both refuse themselves on a
     # QuartzCore whose pinned words differ). noswpool / nosdfmemo = off; swpool / sdfmemo force them; swserial = inline diagnostic.

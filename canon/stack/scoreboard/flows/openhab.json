@@ -24,7 +24,7 @@
    "Equipment"
   ],
   "min_interactive": 1,
-  "note": "pending Mac first screen; from source: a fresh home is in demo mode (OpenHABCore/Sources/OpenHABCore/Util/Preferences.swift:137 demomode = true, demo URL https://demo.openhab.org :1014-1015) showing the Main UI web view (openHAB/UI/OpenHABRootView.swift:270, :482-493); offline it shows ConnectingPlaceholder 'Connecting…' / 'Cannot connect — retrying' / 'Cannot connect to the server' / 'No network connection' (openHAB/UI/OpenHABRootView.swift:55-69); the toolbar menu button is Label('Menu') (openHAB/UI/AppMenuButton.swift:238-243); lab 4 t49: + the Mac first screen's labels apps/mac-gt/wave5/openhab.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26): Overview title and tab, the demo sitemap's 'Presence & Alarm' / 'General Scenes', tabs Locations / Equipment, behind the notification alert; lab 4 t50: live on canon4.25 the first screen is the Main UI web view (WKWebElement nodes 'house_fill Overview' ..., hosted 'web') behind the notification alert"
+  "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/openhab/step00) (demo server). from source: a fresh home is in demo mode (OpenHABCore/Sources/OpenHABCore/Util/Preferences.swift:137 demomode = true, demo URL https://demo.openhab.org :1014-1015) showing the Main UI web view (openHAB/UI/OpenHABRootView.swift:270, :482-493); offline it shows ConnectingPlaceholder 'Connecting…' / 'Cannot connect — retrying' / 'Cannot connect to the server' / 'No network connection' (openHAB/UI/OpenHABRootView.swift:55-69); the toolbar menu button is Label('Menu') (openHAB/UI/AppMenuButton.swift:238-243); lab 4 t49: + the Mac first screen's labels apps/mac-gt/wave5/openhab.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26): Overview title and tab, the demo sitemap's 'Presence & Alarm' / 'General Scenes', tabs Locations / Equipment, behind the notification alert; lab 4 t50: live on canon4.25 the first screen is the Main UI web view (WKWebElement nodes 'house_fill Overview' ..., hosted 'web') behind the notification alert"
  },
  "core": {
   "gate": null,
@@ -45,14 +45,14 @@
     "tap_label": "HamburgerButton",
     "until": "Sitemaps",
     "until_wait": 6,
-    "note": "VERIFIED openHAB/UI/AppMenuButton.swift:238-243 Label('Menu', systemSymbol: .line3Horizontal), identifier HamburgerButton (the UI test taps app.buttons['HamburgerButton'], openHABUITests/OpenHABUITests.swift:40-41); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the bar button's label is 'drag' (the symbol's runtime name) until first touched, then 'Menu' (ui-tree gap G-OH1, apps/mac-gt/wave5-ax/GAPS.md), so the step uses the identifier through the CLI's tap-label (label, text or id), not run.py's exact label match"
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/openhab/step00-05): label \"Menu\" in every dump from +1 s (never \"drag\"; G-OH1 is our late SwiftUI update). VERIFIED openHAB/UI/AppMenuButton.swift:238-243 Label('Menu', systemSymbol: .line3Horizontal), identifier HamburgerButton (the UI test taps app.buttons['HamburgerButton'], openHABUITests/OpenHABUITests.swift:40-41); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the bar button's label is 'drag' (the symbol's runtime name) until first touched, then 'Menu' (ui-tree gap G-OH1, apps/mac-gt/wave5-ax/GAPS.md), so the step uses the identifier through the CLI's tap-label (label, text or id), not run.py's exact label match"
    },
    {
     "tap_label": "Settings",
     "exact": true,
     "until": "Home Settings",
     "until_wait": 6,
-    "note": "VERIFIED openHAB/UI/ToolbarMenu.swift:699-711 header Button { showCurrentHomeSettings = true } label: Image(systemSymbol: .gear); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the gear's label is 'Settings', identifier 'gear' (the UI test's app.buttons['gear'] matches the identifier; t49's exact 'gear' matched no label, M t49-425-w5). Sheet title 'Home Settings' (HomeSettingsView.swift:187)"
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/openhab/step07/08): gear -> \"Home Settings\". VERIFIED openHAB/UI/ToolbarMenu.swift:699-711 header Button { showCurrentHomeSettings = true } label: Image(systemSymbol: .gear); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/oh*.tree.json): the gear's label is 'Settings', identifier 'gear' (the UI test's app.buttons['gear'] matches the identifier; t49's exact 'gear' matched no label, M t49-425-w5). Sheet title 'Home Settings' (HomeSettingsView.swift:187)"
    },
    {
     "tap_label": "Demo Mode",

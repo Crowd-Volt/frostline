@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lab3 <noreply@anthropic.com>
+Date: Wed, 11 Nov 2026 19:58:49 +0000
+Subject: [PATCH] L3-0325: workloop timers accept the timer QoS hints and XNU's
+ other units
+
+What: a workloop EVFILT_TIMER registration (kevent_id) accepts NOTE_CRITICAL and NOTE_BACKGROUND, and the units NOTE_SECONDS/NOTE_USECONDS/NOTE_NSECONDS/milliseconds besides NOTE_MACHTIME, under XNU's one-unit rule (EINVAL for two units, or for CRITICAL with BACKGROUND); still absolute one-shots only. The hints choose a coalescing class in XNU; here the timer fires at its deadline as before. libkqueue's millisecond NOTE_ABSOLUTE deadline in the past fires at once instead of wrapping. Kill switch FROSTLINE_WL_TIMER_HINTS=0. DARLING_TRACE_KEVENT logs the first 24 accepted workloop timers ("wl-timer-change")
+
+Why: libdispatch arms a workloop's own timer heap with _dispatch_timer_index_to_fflags[tidx]; a background-QoS source gets NOTE_BACKGROUND (ident ~0<<8|2 = uptime+background), a strict one NOTE_CRITICAL. Darling refused both with ENOTSUP (error 45), which libdispatch answers with a client crash ("kevent"): assetsd crashed at every start, so Photos could not add or list anything
+
+Evidence: lab 3 v59: assetsd's timer is ident FFFFFFFFFFFFFF02 flags 0x15 fflags 0x158 (MACHTIME|BACKGROUND|LEEWAY|ABSOLUTE). PhotoProbe (photos+services+alertallow, lab 2's C102 view fix) base: add PHPhotosErrorDomain 3301, assetsd crash status 0x8b x3; with L3-0325: auth 3, add ok in 411-623 ms, count 0 -> 1, assetsd started once, 0 faults. wltimer probe (33 rows: uptime/wall/monotonic, strict/background, workloop/queue, repeat, re-arm, cancel) unchanged: all pass
+Origin: lab 3 v59 (L3-0325)
+
+---
+ src/external/libkqueue/src/linux/timer.c      |  4 ++-
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c  | 27 +++++++++++++++++--
+ 2 files changed, 28 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/libkqueue/src/linux/timer.c b/src/external/libkqueue/src/linux/timer.c
+index 48afb64..6cfa34b 100644
+--- a/src/external/libkqueue/src/linux/timer.c
++++ b/src/external/libkqueue/src/linux/timer.c
+@@ -148,8 +148,10 @@ static int convert_to_itimerspec(struct itimerspec *dst, uint64_t src, bool ones
+ 	else
+ 	{
+ 		dbg_printf("...timer is in mseconds: %llu\n", src);
++		/* lab 3 L3-0325: a past absolute deadline fires at once, as in the other units (it wrapped to ~584 million years) */
+ 		if (fflags & NOTE_ABSOLUTE)
+-			src -= (now.tv_sec * 1000) + (now.tv_usec / 1000);
++			if (__builtin_sub_overflow(src, (now.tv_sec * 1000ull) + (now.tv_usec / 1000), &src))
++				src = 1;
+ 
+ 		sec = src / 1000;
+ 		nsec = (src % 1000) * 1000000;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 6ce6bc4..209c287 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1114,11 +1114,34 @@ static int wl_native_change_inner(uint64_t id,struct kevent_qos_s *e) {
+          * uptime or continuous clock, with optional leeway. Exact-deadline
+          * delivery uses zero of the allowed leeway; no coalescing/power claim. */
+         unsigned timer_flags=NOTE_ABSOLUTE|NOTE_MACHTIME|NOTE_MACH_CONTINUOUS_TIME|NOTE_LEEWAY;
++        /* lab 3 L3-0325: libdispatch arms a workloop's own timer heap (uptime and monotonic clocks, _dispatch_source_activate)
++         * with _dispatch_timer_index_to_fflags[tidx]: the timer QoS adds NOTE_CRITICAL (DISPATCH_TIMER_STRICT) or
++         * NOTE_BACKGROUND (a background-QoS source: _dispatch_timer_unote_register), e.g. ident ~0<<8|2 = uptime+background,
++         * flags EV_ADD|EV_ENABLE|EV_ONESHOT. Both were refused with ENOTSUP, which libdispatch answers with a client crash
++         * ("kevent"; MEASURED lab 2 t45: assetsd at every start). In XNU the two only choose the coalescing class
++         * (filt_timervalidate: TIMER_CALL_SYS_CRITICAL / _BACKGROUND); the deadline itself is unchanged. Here the timer
++         * fires at its deadline (zero of the allowed leeway, as before), so both are accepted as hints. The other XNU
++         * units (seconds, microseconds, nanoseconds = calendar time with NOTE_ABSOLUTE; libdispatch's wall clock is
++         * NOTE_NSECONDS|NOTE_MACH_CONTINUOUS_TIME) are accepted under XNU's one-unit rule; the backend converts each.
++         * FROSTLINE_WL_TIMER_HINTS=0 restores the old subset. */
++        static int hints=-1;
++        if(hints<0) {const char *v=getenv("FROSTLINE_WL_TIMER_HINTS");hints=!(v && v[0]=='0' && !v[1]);}
++        unsigned units=NOTE_SECONDS|NOTE_USECONDS|NOTE_NSECONDS|NOTE_MACHTIME;
++        if(hints)timer_flags|=NOTE_CRITICAL|NOTE_BACKGROUND|units;
++        unsigned unit=e->fflags&units;
+         /* Ordinary timer EV_ADD replaces its udata; parallel udata-specific
+          * timer knotes are a distinct backend contract and remain refused. */
+         if((e->flags&EV_UDATA_SPECIFIC) || e->fflags&~timer_flags || e->ext[0] || e->ext[2] || e->ext[3])return ENOTSUP;
+-        if((e->flags&EV_ADD) && (!(e->flags&EV_ONESHOT) ||
+-           (e->fflags&(NOTE_ABSOLUTE|NOTE_MACHTIME))!=(NOTE_ABSOLUTE|NOTE_MACHTIME)))return ENOTSUP;
++        if(hints && (unit&(unit-1)))return EINVAL;   /* XNU filt_timervalidate: more than one unit */
++        if(hints && (e->fflags&(NOTE_CRITICAL|NOTE_BACKGROUND))==(NOTE_CRITICAL|NOTE_BACKGROUND))return EINVAL;
++        if((e->flags&EV_ADD) && (!(e->flags&EV_ONESHOT) || !(e->fflags&NOTE_ABSOLUTE) ||
++           (!hints && !(e->fflags&NOTE_MACHTIME))))return ENOTSUP;
++        if(hints && (e->flags&EV_ADD) && getenv("DARLING_TRACE_KEVENT")) {
++            static unsigned traced;
++            if(__sync_fetch_and_add(&traced,1)<24)
++                __simple_fprintf(2,"darling: wl-timer-change id=%llx ident=%llx flags=%x fflags=%x leeway=%llu (lab 3 L3-0325)\n",
++                    (unsigned long long)id,(unsigned long long)e->ident,e->flags,e->fflags,(unsigned long long)e->ext[1]);
++        }
+         /* Only a genuine addition (arming or re-arming) and removal are
+          * implemented; a standalone enable/disable/data update cannot rewrite
+          * the real deadline, so it is refused explicitly instead of reporting
+-- 
+2.43.0
+

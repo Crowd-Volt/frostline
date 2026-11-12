@@ -1,0 +1,136 @@
+{
+ "wave": "games",
+ "notes": "lab 4 t53 (L4-0152): agent-first game flow for the Linux build (apps/linux-built/classicube) and its Xcode twin (apps/mac-gt/games/classicube): frostline flow classicube.json --app ClassiCube.app. Internal only (asset licence). Coordinates MEASURED on canon4.27 402x874 (joystick centre 95,780; jump 322,812).",
+ "launch": {
+  "timeout_s": 180
+ },
+ "budget_s": 240,
+ "usable": {
+  "wait_s": 40,
+  "any_label": [
+   "Singleplayer"
+  ],
+  "min_interactive": 1,
+  "note": "the offline launcher (MEASURED Linux and Mac twin)"
+ },
+ "core": {
+  "steps": [
+   {
+    "tap_label": "Singleplayer",
+    "exact": true,
+    "wait": 20,
+    "note": "generates a world (~1 s on the Mac, a few s here)"
+   },
+   {
+    "wait": 8
+   },
+   {
+    "record_start": "idle",
+    "seconds": 30,
+    "region": [
+     0,
+     100,
+     402,
+     600
+    ],
+    "note": "the 3D viewport (no HUD text, no joystick)"
+   },
+   {
+    "wait": 3
+   },
+   {
+    "record_stop": "idle",
+    "min_kept_pct": 99,
+    "note": "every presented frame kept (present record); MEASURED t53: the GL layer alternates the drawn scene and a purple undrawn buffer (content.flicker_frac ~0.67-0.85), lab 3"
+   },
+   {
+    "record_start": "drive",
+    "seconds": 60,
+    "region": [
+     0,
+     100,
+     402,
+     600
+    ]
+   },
+   {
+    "multitouch": [
+     [
+      [
+       0,
+       95,
+       780
+      ],
+      [
+       150,
+       95,
+       740
+      ],
+      [
+       3000,
+       95,
+       738
+      ]
+     ]
+    ],
+    "note": "hold the joystick up: walk forward 3 s"
+   },
+   {
+    "swipe": [
+     260,
+     400,
+     120,
+     400
+    ],
+    "ease": "ease-in-out",
+    "ms": 600,
+    "note": "look left (eased drag)"
+   },
+   {
+    "tap": [
+     322,
+     812
+    ],
+    "note": "jump"
+   },
+   {
+    "multitouch": [
+     [
+      [
+       0,
+       95,
+       780
+      ],
+      [
+       150,
+       95,
+       740
+      ],
+      [
+       2000,
+       95,
+       738
+      ]
+     ]
+    ]
+   },
+   {
+    "record_stop": "drive",
+    "min_fps": 20,
+    "min_new_frames": 20,
+    "min_kept_pct": 99,
+    "note": "drawn 3D content changes (new pictures in the viewport) and a presented-frame floor of 20 fps. Known runtime gap: ~50% of launches run at ~1 fps for the whole session (bimodal, both builds, build stream GAMES-1) and fail the floor"
+   },
+   {
+    "audio": {
+     "min_rms": 0.001,
+     "seconds": 5
+    },
+    "note": "L4-0152: a non-silent device audio track; skipped with the reason until the kit has lab 2's audio sink (FRAMES/audio*.wav, lab 2 turn 50). Known: no game audio on canon4.27 (OpenAL alcOpenDevice NULL, AVAudioEngine error 46)"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

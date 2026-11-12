@@ -47,7 +47,15 @@ Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_la
   --secret` from stdin: never in argv, results or the CLI transcript; reported as "<FIXTURE.KEY>")
   {"fixture_cmd": "FIXTURE", "args": [...], "wait": S}  (L4-0107: `EXEC ARGS...` must exit 0, e.g. a server-side check; L4-0149:
   "wait" re-runs a check once a second until it passes or S seconds pass; never on an action)
-  {"changed": TAG, "min_pct": 2.0, "region": [X, Y, W, H]}  (the screen, or that region, differs from screenshot TAG)
+  {"changed": TAG, "min_pct": 2.0, "region": [X, Y, W, H], "rgb": false}  (the screen, or that region, differs from screenshot TAG;
+  L4-0152 "rgb": true compares colour, not luminance)
+  {"swipe": [...], "ease": "ease-in-out", "ms": MS}  (L4-0152: an eased swipe; linear = constant speed stays the default)
+  {"multitouch": [[[T_MS, X, Y], ...], ...], "frame_ms": 16}  (L4-0152: up to 5 fingers, e.g. a joystick walk + a look drag)
+  {"record_start": NAME, "seconds": S, "region": [X, Y, W, H]} ... {"record_stop": NAME, "min_fps": F, "min_new_frames": N,
+  "min_new_per_s": X, "min_kept_pct": P}  (L4-0152: `frostline record` in the background; every presented frame with its
+  present time; the floors fail the step)
+  {"audio": {"min_rms": 0.001, "seconds": 5}}  (L4-0152: a non-silent device audio track; skipped, with the reason, until the kit
+  has an audio sink file)
   {"color_frac": [X, Y, W, H], "rgb": [R, G, B], "min": 0.5}  (a known fixture colour covers that region) {"alive": true} {"min_interactive": N}
   {"tap_color": [X, Y, W, H], "rgb": [R, G, B], "tol": 30, "min_px": 12, "repeat": N, "gap": S, "wait": S}  (tree-less UI: tap the centre of
   the largest blob of that colour in the region, up to N times, until none is left; fails only if none was ever found)
@@ -296,10 +304,12 @@ def pixstats(png, region=None):
     return {'colors': len(counts), 'dominant': round(dom, 3), 'blank': dom >= 0.985}
 
 
-def diff_pct(a, b, region=None):
+def diff_pct(a, b, region=None, rgb=False):
+    """L4-0152: rgb=True compares colour (the largest channel difference): a greyscale-to-colour fade keeps the luminance
+    (Bananas' start: 3% changed in luminance, MEASURED t53)"""
     try:
         from PIL import Image, ImageChops
-        ia, ib = Image.open(a).convert('L'), Image.open(b).convert('L')
+        ia, ib = Image.open(a).convert('RGB' if rgb else 'L'), Image.open(b).convert('RGB' if rgb else 'L')
         if region:   # points on 402x874
             sx, sy = ia.size[0] / 402.0, ia.size[1] / 874.0
             box = (int(region[0] * sx), int(region[1] * sy), int((region[0] + region[2]) * sx), int((region[1] + region[3]) * sy))
@@ -308,7 +318,11 @@ def diff_pct(a, b, region=None):
             ia, ib = ia.resize((100, 218)), ib.resize((100, 218))
     except Exception:   # noqa: BLE001
         return None
-    d = ImageChops.difference(ia, ib).getdata()
+    d = ImageChops.difference(ia, ib)
+    if rgb:
+        r_, g_, b_ = d.split()
+        d = ImageChops.lighter(ImageChops.lighter(r_, g_), b_)
+    d = d.getdata()
     top = 0 if region else int(218 * STATUS_BAR_PX / 874) * 100   # skip the status bar (clock)
     vals = list(d)[top:]
     return round(100.0 * sum(1 for v in vals if v > 24) / len(vals), 2)
@@ -802,7 +816,7 @@ def _run_step(dev, st, adir, remaining):
     if k == 'changed':
         cur = adir / ('_chk-%d.png' % int(time.time() * 1000))
         r = fl(dev, ['screenshot', cur], min(60, remaining))
-        pct = diff_pct(adir / ('%s.png' % v), cur, st.get('region')) if r.get('ok') else None
+        pct = diff_pct(adir / ('%s.png' % v), cur, st.get('region'), bool(st.get('rgb'))) if r.get('ok') else None
         try:
             cur.unlink()
         except OSError:
@@ -1011,8 +1025,43 @@ def _run_step(dev, st, adir, remaining):
                 r = dict(r, ok=False, error='%d visible match(es) for %r, want %d' % (len(r.get('matches') or []), v, int(st['count'])))
         if not r.get('ok') and r.get('visible'):
             row['visible'] = r['visible'][:20]
-    elif k == 'swipe':
-        r = fl(dev, ['swipe'] + list(v), min(30, remaining))
+    elif k == 'swipe':   # L4-0152: "ease" (linear default) and "ms" (or the list's 5th value)
+        r = fl(dev, ['swipe'] + list(v) + (['--ease', st['ease']] if st.get('ease') else []) +
+               (['--duration', int(st['ms'])] if st.get('ms') else []), min(30, remaining))
+    elif k == 'multitouch':   # L4-0152: {"multitouch": [[[t_ms, x, y], ...], ...], "frame_ms": 16}: up to 5 fingers (walk + look)
+        mt = adir / ('multitouch-%d.json' % int(time.time() * 1000))
+        mt.write_text(json.dumps({'fingers': v, 'frame_ms': int(st.get('frame_ms', 16))}))
+        dur = max(f[-1][0] for f in v) - min(f[0][0] for f in v)
+        r = fl(dev, ['multitouch', mt], min(30 + dur / 1000.0, remaining))
+    elif k == 'record_start':   # L4-0152: {"record_start": NAME, "seconds": S, "region": [x, y, w, h]}: a background recording
+        d = adir / ('rec-%s' % v)
+        r = fl(dev, ['record', d, '--background', '--seconds', min(float(st.get('seconds', 60)), 300)] +
+               (['--region', ','.join(str(int(x)) for x in st['region'])] if st.get('region') else []), min(30, remaining))
+        if r.get('ok'):
+            RECORDING.setdefault(str(adir), {})[v] = (dev, d)
+    elif k == 'record_stop':   # L4-0152: {"record_stop": NAME, "min_fps": F, "min_new_frames": N, "min_new_per_s": X,
+        # "min_kept_pct": P} (new = a picture none of the last 4 frames showed, in the region): stops it and checks the floors (every presented frame counted, L4-0152's present record)
+        d = adir / ('rec-%s' % v)
+        RECORDING.get(str(adir), {}).pop(v, None)
+        r = fl(dev, ['record', d, '--stop'], min(90, remaining))
+        keep = ('clock', 'kept', 'presented', 'missed', 'kept_pct', 'fps', 'fps_per_second', 'span_s', 'content', 'interval_ms', 'grid_jitter_ms')
+        row['record'] = {x: r.get(x) for x in keep if x in r}
+        bad = []
+        if r.get('ok'):
+            reg = r.get('content') or {}
+            for key, have, fmt in (('min_fps', r.get('fps'), 'fps %s < %s'),
+                                   ('min_new_frames', reg.get('new_frames'), 'new content in %s frames < %s'),
+                                   ('min_new_per_s', reg.get('new_per_s'), 'new content %s frames/s < %s'),
+                                   ('min_kept_pct', r.get('kept_pct'), 'kept %s%% of presented < %s')):
+                if key in st and (have is None or have < float(st[key])):
+                    bad.append(fmt % (have, st[key]))
+            if bad:
+                r = dict(r, ok=False, message='; '.join(bad))
+    elif k == 'audio':   # L4-0152: {"audio": {"min_rms": 0.001}}: a non-silent track in the device's audio sink file. Until the
+        # sink exists (lab 2, turn 50: FRAMES/audio.wav) the step is skipped with that reason, not failed
+        r = audio_check(dev, v if isinstance(v, dict) else {})
+        if r.get('skipped'):
+            row['skipped'] = r['skipped']
     elif k == 'swipe_label':   # L4-0146: a swipe anchored on an element's frame (a list row's swipe actions), not on fixed points.
         # NetNewsWire's feed Inspector is reached only by a row's trailing swipe "More" -> "Get Info" or its long-press menu
         # (V: iOS/MainFeed/MainFeedCollectionViewController.swift @ f73735e7, trailingSwipeActionsConfigurationProvider), and the
@@ -1090,6 +1139,39 @@ def _run_step(dev, st, adir, remaining):
 
 
 COUNTED = ('wait', 'screenshot', 'ui_tree')
+RECORDING = {}   # L4-0152: str(adir) -> {name: (device, dir)} background recordings not stopped yet
+
+
+def stop_recordings(adir):
+    """L4-0152: a flow that ended between record_start and record_stop stops its recordings (they are bounded anyway)"""
+    for name, (dev, d) in list(RECORDING.pop(str(adir), {}).items()):
+        fl(dev, ['record', d, '--stop'], 90)
+
+
+def audio_check(dev, spec):
+    """L4-0152: RMS of the device's audio sink file (a WAV under the session's frames directory). No file: skipped."""
+    import wave
+    import array
+    fr = Path((session(dev) or {}).get('frames') or '/nonexistent')
+    # canon4.29: lab 2 C109's capture is FRAMES/audio/device.wav (16-bit stereo 48 kHz, on the device clock); checked first
+    cands = [fr / 'audio' / 'device.wav'] + [fr / n for n in ('audio.wav', 'audio-out.wav')] + sorted(fr.glob('audio*.wav')) if fr.is_dir() else []
+    f = next((c for c in cands if c.is_file() and c.stat().st_size > 44), None)
+    if f is None:
+        return {'ok': True, 'skipped': 'no audio capture (no FRAMES/audio/device.wav: nothing played yet, or FROSTLINE_AUDIO_CAPTURE=0)'}
+    try:
+        with wave.open(str(f), 'rb') as w:
+            if w.getsampwidth() != 2:
+                return {'ok': True, 'skipped': '%s: %d-byte samples, only 16-bit PCM is checked' % (f.name, w.getsampwidth())}
+            n = w.getnframes()
+            secs = float(spec.get('seconds', 5))
+            w.setpos(max(0, n - int(secs * w.getframerate())))
+            a = array.array('h', w.readframes(n))
+        rms = (sum(x * x for x in a) / max(1, len(a))) ** 0.5 / 32768.0
+        floor = float(spec.get('min_rms', 0.001))
+        return {'ok': rms >= floor, 'rms': round(rms, 5), 'file': f.name,
+                'message': None if rms >= floor else 'audio RMS %.5f < %s (silent)' % (rms, floor)}
+    except (OSError, EOFError, wave.Error) as e:
+        return {'ok': False, 'message': 'audio file unreadable: %r' % e}
 
 
 def run_core(dev, steps, adir, deadline):
@@ -1104,6 +1186,7 @@ def run_core(dev, steps, adir, deadline):
         out.append(r)
         if not r['ok'] and not r['optional']:
             break   # later steps depend on this one
+    stop_recordings(adir)
     failed = [s for s in out if not s['ok'] and not s.get('optional')]
     return out, failed
 
@@ -1991,7 +2074,7 @@ def _run_all(a, here, out_dir, run_list, flows, variant, fixtures, fixture_log):
 # build stream walked flows/<app>.json by hand: the installed `frostline flow` read only its Maestro-style YAML).
 STEP_KINDS = {'wait', 'screenshot', 'ui_tree', 'changed', 'tap', 'tap_label', 'tap_text', 'tap_any', 'tap_color', 'tap_hosted',
               'expect', 'expect_any', 'expect_gone', 'swipe', 'swipe_label', 'type', 'key', 'back', 'wait_stable', 'fixture_cmd',
-              'color_frac', 'not_blank', 'min_interactive', 'alive'}
+              'color_frac', 'not_blank', 'min_interactive', 'alive', 'multitouch', 'record_start', 'record_stop', 'audio'}   # L4-0152
 FLOW_TOP = {'launch', 'usable', 'core', 'fixtures', 'alerts', 'budget_s', 'wave', 'variant', 'mac', 'notes', 'note', 'source', 'why'}
 
 

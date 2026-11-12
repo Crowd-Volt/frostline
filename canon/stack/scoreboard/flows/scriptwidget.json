@@ -13,7 +13,7 @@
    "Create"
   ],
   "min_interactive": 1,
-  "note": "pending Mac first screen; from source iOS/ScriptWidget/App/ContentView.swift:64-74; App/Scripts/ScriptWidgetHomeView.swift:130-140"
+  "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/scriptwidget/step00-04). from source iOS/ScriptWidget/App/ContentView.swift:64-74; App/Scripts/ScriptWidgetHomeView.swift:130-140"
  },
  "core": {
   "gate": null,
@@ -40,6 +40,32 @@
    {
     "wait_stable": 600,
     "note": "the editor has finished its push; SwiftUI's toolbar items get their own accessibility nodes after the bar host (MEASURED lab 4 t49 live: host 'Run Preview' [304,66,78,36] spans both items, nodes 'Run Preview' [304,66,32,36] and 'Create Widget' [344,66,38,36])"
+   },
+   {
+    "tap": [
+     200,
+     400
+    ],
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/scriptwidget/step05): the first tap in the CodeMirror text view focuses it (keyboard up) (L4-0152)"
+   },
+   {
+    "wait": 1
+   },
+   {
+    "tap": [
+     200,
+     400
+    ],
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/scriptwidget/step07)"
+   },
+   {
+    "expect_any": [
+     "Paste",
+     "Select All",
+     "Select"
+    ],
+    "wait": 5,
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/scriptwidget/step08): the second tap shows the edit menu, MenuItems \"Paste\", \"Select\", \"Select All\" (~y 338): the edit step t49 dropped (L4-0152)"
    },
    {
     "tap_label": "Run Preview",

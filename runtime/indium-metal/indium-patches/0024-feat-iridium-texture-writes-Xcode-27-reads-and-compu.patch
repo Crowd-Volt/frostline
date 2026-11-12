@@ -1,0 +1,385 @@
+547138e feat(iridium): texture writes, Xcode 27 reads and compute kernels
+From 547138e849fda11bb6bad8ab0f80d29e0f3432aa Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 02:03:28 +0000
+Subject: [PATCH] feat(iridium): texture writes, Xcode 27 reads and compute
+ kernels
+
+Texture writes (air.write_texture_<dim>[_array].v4<T>) become
+OpImageWrite on a storage image of unknown format. A texture whose
+access (descriptor string air.write/air.read_write, or the access in
+its type name, which is all flmslc's descriptors carry) is write or
+read_write is declared a storage image; Indium already binds any
+non-sample access as one. Read-only textures stay sampled images read
+with OpImageFetch, so existing translations do not change. Only level 0
+is written; cube writes are refused.
+
+Xcode 27's AIR passes air.get_read_sampler() and an offset to
+air.read_texture_*: the read-sampler call has no SPIR-V value and the
+read skips it (a non-zero offset is refused).
+
+Compute kernels: thread_index_in_threadgroup, thread_position_in_
+threadgroup, threadgroup_position_in_grid and threadgroups_per_grid
+builtins; the builtin positions are bitcast to the function's signed
+integer types (gid.y read a uint vector as int); air.wg.barrier and
+air.simdgroup.barrier become OpControlBarrier; threadgroup (address
+space 3) globals are Workgroup variables without an initializer, and an
+undef initializer of a private global is left out.
+
+Xcode 27.2's metallibs (Metal Toolchain 27B47): 6/6 functions translate
+and pass spirv-val (vulkan1.3), was 5/6 (blur: read sampler, then
+thread_index_in_threadgroup, barrier, threadgroup memory). flmslc with
+build/msl-texture-write's prelude: 4 kernels and 1 fragment function
+with writes (float, half, uint, read_write) translate and validate.
+---
+ private-include/iridium/dynamic-llvm.hpp |   1 +
+ private-include/iridium/spirv.hpp        |   3 +
+ src/iridium/air.cpp                      | 182 ++++++++++++++++++++---
+ 3 files changed, 165 insertions(+), 21 deletions(-)
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 41fea83..09661ca 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -131,6 +131,7 @@ namespace Iridium {
+ 			_macro(LLVMIsAMDString) \
+ 			_macro(LLVMIsConstant) \
+ 			_macro(LLVMIsNull) \
++			_macro(LLVMIsUndef) \
+ 			_macro(LLVMIsConditional) \
+ 			_macro(LLVMIsPackedStruct) \
+ 			_macro(LLVMParseBitcode2) \
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index d414e98..a22e636 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -75,6 +75,7 @@ namespace Iridium {
+ 			Input = 1,
+ 			Uniform = 2,
+ 			Output = 3,
++			Workgroup = 4,
+ 			Private = 6,
+ 			Function = 7,
+ 			StorageBuffer = 12,
+@@ -95,6 +96,8 @@ namespace Iridium {
+ 			Image1D = 44,
+ 			SampleRateShading = 35,
+ 			ImageQuery = 50,
++			StorageImageReadWithoutFormat = 55,
++			StorageImageWriteWithoutFormat = 56,
+ 			PhysicalStorageBufferAddresses = 5347,
+ 		};
+ 
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index f174f82..a39a484 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -643,9 +643,17 @@ static Iridium::SPIRV::ResultID llvmValueToResultID(Iridium::SPIRV::Builder& bui
+ 			}
+ 			LayoutFreeScope layoutFree(true);
+ 			auto valueType = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMGlobalGetValueType(llvmValue));
+-			auto pointerType = builder.declareType(Type(Type::PointerTag {}, StorageClass::Private, valueType, 8));
+-			auto initialValue = llvmValueToResultID(builder, initializer);
+-			auto result = builder.addGlobalVariable(pointerType, StorageClass::Private, initialValue);
++			// lab 3 v61: a threadgroup (address space 3) array is Workgroup memory shared by the threadgroup and has no initial
++			// value (its LLVM initializer is undef); an undef initializer of a private constant is left out too
++			bool threadgroup = DynamicLLVM::LLVMGetPointerAddressSpace(DynamicLLVM::LLVMTypeOf(llvmValue)) == 3;
++			auto storageClass = threadgroup ? StorageClass::Workgroup : StorageClass::Private;
++			auto pointerType = builder.declareType(Type(Type::PointerTag {}, storageClass, valueType, 8));
++			bool undefined = DynamicLLVM::LLVMIsUndef(initializer);
++			if (threadgroup && !undefined && !DynamicLLVM::LLVMIsNull(initializer)) {
++				throw ImpossibleResultID("threadgroup variable with an initial value");
++			}
++			auto initialValue = (threadgroup || undefined) ? ResultIDInvalid : llvmValueToResultID(builder, initializer);
++			auto result = builder.addGlobalVariable(pointerType, storageClass, initialValue);
+ 			builder.setResultType(result, pointerType);
+ 			builder.associateExistingResultID(result, reinterpret_cast<uintptr_t>(llvmValue));
+ 			builder.referenceGlobalVariable(result);
+@@ -734,7 +742,7 @@ static Iridium::SPIRV::ResultID llvmValueToResultID(Iridium::SPIRV::Builder& bui
+ 					auto base = llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(llvmValue, 0));
+ 					auto pointer = builder.reverseLookupType(builder.lookupResultType(base));
+ 					if (!pointer || pointer->backingType != Type::BackingType::Pointer ||
+-						(pointer->pointerStorageClass != StorageClass::PhysicalStorageBuffer && pointer->pointerStorageClass != StorageClass::Private))
++						(pointer->pointerStorageClass != StorageClass::PhysicalStorageBuffer && pointer->pointerStorageClass != StorageClass::Private && pointer->pointerStorageClass != StorageClass::Workgroup))
+ 					{
+ 						throw ImpossibleResultID("constant getelementptr requires a known physical buffer pointer or a global variable");
+ 					}
+@@ -877,7 +885,7 @@ static Iridium::SPIRV::ResultID llvmGEPToResultID(Iridium::SPIRV::Builder& build
+ 		throw ImpossibleResultID("getelementptr base has no recorded pointer type");
+ 	}
+ 	auto origType = *maybeOrigType;
+-	bool logical = origType.pointerStorageClass == SPIRV::StorageClass::Function || origType.pointerStorageClass == SPIRV::StorageClass::Private;
++	bool logical = origType.pointerStorageClass == SPIRV::StorageClass::Function || origType.pointerStorageClass == SPIRV::StorageClass::Private || origType.pointerStorageClass == SPIRV::StorageClass::Workgroup;
+ 	LayoutFreeScope layoutFree(logical);
+ 
+ 	auto pointeeType = llvmTypeToSPIRVType(builder, currentType);
+@@ -1307,10 +1315,6 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	bool sample = name.substr(0, 19) == "air.sample_texture_" || compare;
+ 	bool read = name.substr(0, 17) == "air.read_texture_";
+ 	bool write = name.substr(0, 18) == "air.write_texture_";
+-	if (write) {
+-		// every texture argument is declared (and bound by Indium) as a sampled image
+-		throw ImpossibleResultID("texture writes are unsupported");
+-	}
+ 	bool width = name == "air.get_width_texture_2d";
+ 	bool height = name == "air.get_height_texture_2d";
+ 	// lab 3 v52: gather. The one call shape measured (Rive's library in Habo, LLVM 19 disassembly):
+@@ -1339,6 +1343,66 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	bool arrayed = imageType.imageIsArrayed;
+ 	bool storage = imageType.imageIsSampledIndication == 2;
+ 	auto int32Type = builder.declareType(Type(Type::IntegerTag {}, 32, true));
++	unsigned operandCount = DynamicLLVM::LLVMGetNumOperands(inst) - 1;   // the callee is the last operand
++	auto isPointer = [&](unsigned i) {
++		return i < operandCount && DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, i))) == LLVMPointerTypeKind;
++	};
++
++	if (write) {
++		// lab 3 v61: air.write_texture_<dim>[_array].v4<T>(texture, coord, [layer,] texel, lod[, access]): Apple's AIR and
++		// flmslc's prelude (build/msl-texture-write) both put the coordinate (an integer scalar or vector of the texture's
++		// dimension) first and the 4-wide texel next. Only level 0 is written: the storage view Indium binds is one level.
++		if (!storage) {
++			throw ImpossibleResultID("texture write to a texture declared without write access");
++		}
++		if (imageType.imageDimensionality == Dim::eCube) {
++			throw ImpossibleResultID("cube texture writes are unsupported");
++		}
++		unsigned next = 1;
++		auto coordinates = operand(next++);
++		if (arrayed) {
++			auto coordinateType = *builder.reverseLookupType(builder.lookupResultType(coordinates));
++			auto componentType = coordinateType.backingType == Type::BackingType::Vector ? coordinateType.targetType : builder.lookupResultType(coordinates);
++			std::vector<uint32_t> components;
++			for (unsigned i = 0; i < dims; ++i) {
++				components.push_back(dims == 1 ? coordinates : builder.encodeCompositeExtract(componentType, coordinates, { i }));
++			}
++			components.push_back(operand(next++));
++			coordinates = builder.encodeOp(Opcode::CompositeConstruct, builder.declareType(Type(Type::VectorTag {}, dims + 1, componentType)), components);
++		}
++		if (next >= operandCount) {
++			throw ImpossibleResultID("texture write without a texel");
++		}
++		auto value = operand(next++);
++		if (next < operandCount) {
++			auto lod = DynamicLLVM::LLVMGetOperand(inst, next);
++			if (!DynamicLLVM::LLVMIsAConstantInt(lod) || DynamicLLVM::LLVMConstIntGetZExtValue(lod) != 0) {
++				throw ImpossibleResultID("texture write to a level other than 0");
++			}
++		}
++		auto texelType = builder.declareType(Type(Type::VectorTag {}, 4, imageType.targetType));
++		builder.requireCapability(Capability::StorageImageWriteWithoutFormat);
++		// the shader's texel (half for half textures, signed or unsigned integers) becomes the image's: a float conversion
++		// only when the widths differ, a bitcast when only the type differs
++		auto fromType = builder.lookupResultType(value);
++		auto from = *builder.reverseLookupType(fromType);
++		auto fromComponent = *builder.reverseLookupType(from.backingType == Type::BackingType::Vector ? from.targetType : fromType);
++		auto toComponent = *builder.reverseLookupType(imageType.targetType);
++		ResultID texel = value;
++		if (fromType != texelType) {
++			if (fromComponent.backingType == Type::BackingType::FloatingPoint && toComponent.backingType == Type::BackingType::FloatingPoint && fromComponent.size != toComponent.size) {
++				texel = builder.encodeFConvert(texelType, value);
++			} else if (fromComponent.size == toComponent.size && fromComponent.backingType == toComponent.backingType) {
++				texel = builder.encodeBitcast(texelType, value);
++			} else if (fromComponent.size == toComponent.size && fromComponent.backingType == Type::BackingType::Integer && toComponent.backingType == Type::BackingType::Integer) {
++				texel = builder.encodeBitcast(texelType, value);
++			} else {
++				throw ImpossibleResultID("texture write of a texel type the texture does not hold");
++			}
++		}
++		builder.encodeOpWithoutResult(Opcode::ImageWrite, { image, coordinates, texel });
++		return true;
++	}
+ 
+ 	if (width || height) {
+ 		builder.requireCapability(Capability::ImageQuery);
+@@ -1394,8 +1458,18 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		throw ImpossibleResultID("depth comparison on an array texture is unsupported");
+ 	}
+ 
++	// lab 3 v61: Xcode 27's air.read_texture_<dim>(texture, read sampler, coord, [layer,] offset, lod, access) has the
++	// sampler from air.get_read_sampler() and an offset after the texture: skip the sampler; only a zero offset is read
++	unsigned readShift = 0;
++	if (read && isPointer(1)) {
++		readShift = 1;
++		auto offset = DynamicLLVM::LLVMGetOperand(inst, 3 + (arrayed ? 1 : 0));
++		if (!DynamicLLVM::LLVMIsNull(offset)) {
++			throw ImpossibleResultID("texture read with a non-zero offset");
++		}
++	}
+ 	// an array texture takes the layer as another coordinate (a float one when sampling)
+-	auto coordinates = operand(compare ? 3 : (sample ? 2 : 1));
++	auto coordinates = operand(compare ? 3 : (sample ? 2 : 1 + readShift));
+ 	if (arrayed) {
+ 		auto coordinateType = *builder.reverseLookupType(builder.lookupResultType(coordinates));
+ 		auto componentType = coordinateType.backingType == Type::BackingType::Vector ? coordinateType.targetType : builder.lookupResultType(coordinates);
+@@ -1403,7 +1477,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		for (unsigned i = 0; i < dims; ++i) {
+ 			components.push_back(dims == 1 ? coordinates : builder.encodeCompositeExtract(componentType, coordinates, { i }));
+ 		}
+-		auto layer = operand(sample ? 3 : 2);
++		auto layer = operand(sample ? 3 : 2 + readShift);
+ 		if (sample) {
+ 			layer = builder.encodeOp(Opcode::ConvertSToF, componentType, { layer });
+ 		}
+@@ -1464,9 +1538,11 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	} else {
+ 		std::vector<uint32_t> arguments { image, coordinates };
+ 		if (!storage) {
+-			// a sampled image is read with OpImageFetch, which takes the level
++			// a sampled image is read with OpImageFetch, which takes the level (after the offset in the newer form)
+ 			arguments.push_back(0x2);
+-			arguments.push_back(operand(2 + layerOperands));
++			arguments.push_back(operand(2 + layerOperands + 2 * readShift));
++		} else {
++			builder.requireCapability(Capability::StorageImageReadWithoutFormat);
+ 		}
+ 		value = builder.encodeOp(storage ? Opcode::ImageRead : Opcode::ImageFetch, texelType, arguments);
+ 	}
+@@ -2082,12 +2158,38 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 			builder.associateExistingResultID(load, llparamVal);
+ 			builder.setResultType(load, type);
+-		} else if (kind == "air.thread_position_in_grid") {
++		} else if (kind == "air.thread_index_in_threadgroup") {
++			// lab 3 v61: the flat index of the thread in its threadgroup (Xcode 27.2's blur)
+ 			auto type = llvmTypeToSPIRVType(builder, funcParamTypes[i]);
+-			auto load = builder.encodeLoad(uvec3Type, globalInvocationIdVar);
++			auto typeInst = *builder.reverseLookupType(type);
++			if (typeInst.backingType != SPIRV::Type::BackingType::Integer || typeInst.size != 4) {
++				throw ImpossibleResultID("thread_index_in_threadgroup must be a 32-bit integer");
++			}
++			auto ptrU32Type = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Input, u32Type, 8));
++			auto var = builder.addGlobalVariable(ptrU32Type, SPIRV::StorageClass::Input);
++			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Builtin, { static_cast<uint32_t>(SPIRV::BuiltinID::LocalInvocationIndex) } });
++			builder.referenceGlobalVariable(var);
++			auto load = builder.encodeLoad(u32Type, var);
++			auto value = type == u32Type ? load : builder.encodeBitcast(type, load);
++			builder.associateExistingResultID(value, llparamVal);
++			builder.setResultType(value, type);
++		} else if (kind == "air.thread_position_in_grid" || kind == "air.thread_position_in_threadgroup" || kind == "air.threadgroup_position_in_grid" ||
++		           kind == "air.threadgroups_per_grid") {
++			// lab 3 v61: the other uint3-shaped compute positions use the same component rule as thread_position_in_grid
++			auto builtinVar = globalInvocationIdVar;
++			if (kind != "air.thread_position_in_grid") {
++				auto ptrUVec3 = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Input, uvec3Type, 8));
++				builtinVar = builder.addGlobalVariable(ptrUVec3, SPIRV::StorageClass::Input);
++				auto id = kind == "air.thread_position_in_threadgroup" ? SPIRV::BuiltinID::LocalInvocationId
++					: kind == "air.threadgroup_position_in_grid" ? SPIRV::BuiltinID::WorkgroupId : SPIRV::BuiltinID::NumWorkgroups;
++				builder.addDecoration(builtinVar, SPIRV::Decoration { SPIRV::DecorationType::Builtin, { static_cast<uint32_t>(id) } });
++				builder.referenceGlobalVariable(builtinVar);
++			}
++			auto type = llvmTypeToSPIRVType(builder, funcParamTypes[i]);
++			auto load = builder.encodeLoad(uvec3Type, builtinVar);
+ 			auto typeInst = *builder.reverseLookupType(type);
+ 			auto target = load;
+-			auto resultType = type;
++			auto resultType = uvec3Type;
+ 
+ 			// it's not clear what should happen with less than 3-component vectors (at least i can't find any documentation on it);
+ 			// they could either be restricted to fewer dimensions (i.e. only X or only X and Y)
+@@ -2103,6 +2205,12 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				target = builder.encodeVectorShuffle(uvec2Type, load, load, { 0, 1 });
+ 				resultType = uvec2Type;
+ 			}
++			// lab 3 v61: the builtins are unsigned; the function's own integers are signed (see the integer type rule), so an
++			// extractelement of gid.y typed int read a uint vector (spirv-val: component type differs)
++			if (resultType != type) {
++				target = builder.encodeBitcast(type, target);
++				resultType = type;
++			}
+ 
+ 			builder.associateExistingResultID(target, llparamVal);
+ 			builder.setResultType(target, resultType);
+@@ -2134,6 +2242,12 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						infoIdx = idx;
+ 					} else if (str == "air.sample") {
+ 						accessType = TextureAccessType::Sample;
++					} else if (str == "air.write") {
++						// lab 3 v61: written textures are storage images (Indium binds any non-Sample access as one); read-only
++						// ones stay sampled images read with OpImageFetch, as before
++						accessType = TextureAccessType::Write;
++					} else if (str == "air.read_write") {
++						accessType = TextureAccessType::ReadWrite;
+ 					} else if (str == "air.arg_type_name") {
+ 						argTypeIdx = idx;
+ 					}
+@@ -2160,6 +2274,12 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			std::string_view textureClassName(argType.data(), firstAngle);
+ 			std::string_view sampleTypeName(argType.data() + (firstAngle + 1), comma - (firstAngle + 1));
+ 			std::string_view accessTypeName(argType.data() + notWhitespace, lastAngle - notWhitespace);
++			// lab 3 v61: the type name carries the access too (flmslc's descriptors say air.read for every texture)
++			if (accessTypeName == "write") {
++				accessType = TextureAccessType::Write;
++			} else if (accessTypeName == "read_write") {
++				accessType = TextureAccessType::ReadWrite;
++			}
+ 
+ 			funcInfo.bindings.push_back(BindingInfo { BindingType::Texture, bindingIndex, internalBindingIndex, accessType });
+ 
+@@ -2216,6 +2336,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			}
+ 
+ 			auto imageType = builder.declareType(SPIRV::Type(SPIRV::Type::ImageTag {}, fakeSampleType, realSampleType, dimensionality, isDepth ? 1 : 2, isArrayed, false, accessType == TextureAccessType::Sample ? 1 : 2, SPIRV::ImageFormat::Unknown));
++			if (accessType != TextureAccessType::Sample) {
++				// a storage image of unknown format (Indium chooses the view's format at bind time)
++				builder.requireCapability(SPIRV::Capability::StorageImageReadWithoutFormat);
++				builder.requireCapability(SPIRV::Capability::StorageImageWriteWithoutFormat);
++			}
+ 			auto imagePtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::UniformConstant, imageType, 8));
+ 			auto var = builder.addGlobalVariable(imagePtrType, SPIRV::StorageClass::UniformConstant);
+ 			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::DescriptorSet, { funcInfo.type == FunctionType::Fragment ? 1u : 0u } });
+@@ -2894,7 +3019,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					// always carries a pointee, and llvmTypeToSPIRVType refuses to
+ 					// resolve an opaque one, so targetType is a declared type.
+ 					auto opDerefType = *builder.reverseLookupType(opType.targetType);
+-					bool logical = opType.pointerStorageClass == SPIRV::StorageClass::Function || opType.pointerStorageClass == SPIRV::StorageClass::Private;
++					bool logical = opType.pointerStorageClass == SPIRV::StorageClass::Function || opType.pointerStorageClass == SPIRV::StorageClass::Private || opType.pointerStorageClass == SPIRV::StorageClass::Workgroup;
+ 
+ 					if (logical) {
+ 						// A local variable or global constant cannot be re-typed: its pointer has no address
+@@ -2962,7 +3087,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						throw ImpossibleResultID("store's pointer operand has no recorded result type");
+ 					}
+ 					auto opType = *maybeOpType;
+-					bool logical = opType.pointerStorageClass == SPIRV::StorageClass::Function || opType.pointerStorageClass == SPIRV::StorageClass::Private;
++					bool logical = opType.pointerStorageClass == SPIRV::StorageClass::Function || opType.pointerStorageClass == SPIRV::StorageClass::Private || opType.pointerStorageClass == SPIRV::StorageClass::Workgroup;
+ 					LayoutFreeScope layoutFree(logical);
+ 					auto storePtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, opType.pointerStorageClass, llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(llval)), 8));
+ 
+@@ -2994,9 +3119,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					}
+ 
+ 					SPIRV::ResultID resID = SPIRV::ResultIDInvalid;
+-					auto type = llvmTypeToSPIRVType(builder, targetType);
+-
+-					if (name == "air.convert.f.v2f32.u.v2i32") {
++					// lab 3 v61: Xcode 27's AIR passes air.get_read_sampler() (a constant-space pointer) to air.read_texture_*;
++					// a read takes no sampler, so the call has no SPIR-V value (translateAirTexture skips that operand)
++					bool readSampler = name == "air.get_read_sampler";
++					auto type = readSampler ? SPIRV::ResultIDInvalid : llvmTypeToSPIRVType(builder, targetType);
++
++					if (readSampler) {
++						// no value
++					} else if (name == "air.convert.f.v2f32.u.v2i32") {
+ 						auto arg = DynamicLLVM::LLVMGetOperand(inst, 0);
+ 
+ 						resID = builder.encodeConvertUToF(type, llvmValueToResultID(builder, arg));
+@@ -3075,6 +3205,16 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						resID = builder.encodeFMax(type, llvmValueToResultID(builder, operand1), llvmValueToResultID(builder, operand2));
+ 					} else if (translateAirIntrinsic(builder, inst, name, type, resID)) {
+ 						// handled
++					} else if (name == "air.wg.barrier" || name == "air.simdgroup.barrier") {
++						// lab 3 v61: threadgroup_barrier(mem_flags) / simdgroup_barrier: OpControlBarrier (224) at workgroup (2) or subgroup
++						// (3) scope, acquire-release (0x8) on the memory the flags name: mem_device 1 -> UniformMemory 0x40, mem_threadgroup
++						// 2 -> WorkgroupMemory 0x100, mem_texture 4 -> ImageMemory 0x800 (all three when the flags are not constant)
++						auto flagsValue = DynamicLLVM::LLVMGetNumOperands(inst) > 1 ? DynamicLLVM::LLVMGetOperand(inst, 0) : nullptr;
++						uint64_t flags = flagsValue && DynamicLLVM::LLVMIsAConstantInt(flagsValue) ? DynamicLLVM::LLVMConstIntGetZExtValue(flagsValue) : 7;
++						uint32_t semantics = 0x8 | ((flags & 1) ? 0x40 : 0) | ((flags & 2) ? 0x100 : 0) | ((flags & 4) ? 0x800 : 0);
++						uint32_t scope = name == "air.wg.barrier" ? 2 : 3;
++						builder.encodeOpWithoutResult(static_cast<SPIRV::Opcode>(224), { builder.declareConstantScalar<uint32_t>(scope),
++							builder.declareConstantScalar<uint32_t>(scope), builder.declareConstantScalar<uint32_t>(semantics) });
+ 					} else if (name.substr(0, 14) == "llvm.lifetime." || name.substr(0, 21) == "llvm.invariant.start." || name.substr(0, 19) == "llvm.invariant.end.") {
+ 						// optimizer markers around a local that stays in memory (Organic Maps' vsMyPosition indexes a local array
+ 						// dynamically): they generate no code, and nothing uses their result
+-- 
+2.43.0
+

@@ -329,6 +329,11 @@ static long daemon_spawn(int idx) {
         for(const char *q=dl;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q);
           if(n==tl&&!strncmp(q,tag,n))dt_mode=1; q=qe?qe+1:NULL; } }
       if(dt_mode)denv_set(&e,"OS_ACTIVITY_DT_MODE","YES");
+      /* lab 2 t50 (diagnostic): LINUX_DISPLAY_DAEMON_DEBUG_LOGS=<tag,...> (a subset of the above) also turns on that daemon's info and
+       * debug messages (libsystem_trace OS_ACTIVITY_MODE=debug), that daemon only */
+      if(dt_mode){ const char *dd=denv_get(&e,"LINUX_DISPLAY_DAEMON_DEBUG_LOGS"); size_t tl=strlen(tag);
+        for(const char *q=dd;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q);
+          if(n==tl&&!strncmp(q,tag,n)){ denv_set(&e,"OS_ACTIVITY_MODE","debug"); break; } q=qe?qe+1:NULL; } }
       /* lab 2 C95: an extension job gets its launch request's environment (RBSLaunchContext environment, e.g. ExtensionKit's
        * EXTENSION_KIT_EXTENSION_TYPE and BoardServices' BSServiceDomains), as runningboardd puts it in the launchd job */
       if(sp->ext) for(char *q=sp->extenv;q&&*q;){ char *nl=strchr(q,'\n'); size_t n=nl?(size_t)(nl-q):strlen(q); char kv[1024];

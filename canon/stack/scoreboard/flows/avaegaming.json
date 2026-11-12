@@ -1,0 +1,58 @@
+{
+ "wave": "games",
+ "notes": "lab 4 t53 (L4-0152): AVAEGamingExample (SceneKit + AVAudioEngine 3D audio) Linux build apps/linux-built/avaegamingexample and Xcode twin apps/mac-gt/games/avaegaming. Not runnable on canon4.27: both builds exit before first UI (AVFAudio IsFormatSampleRateAndChannelCountValid: the output node reports 0 Hz / 0 ch), runtime (lab 2).",
+ "launch": {
+  "timeout_s": 180
+ },
+ "budget_s": 200,
+ "usable": {
+  "wait_s": 40,
+  "min_colors": 8,
+  "note": "the cube room with bouncing balls (Mac)"
+ },
+ "core": {
+  "steps": [
+   {
+    "wait": 3
+   },
+   {
+    "record_start": "balls",
+    "seconds": 30
+   },
+   {
+    "wait": 4
+   },
+   {
+    "swipe": [
+     300,
+     437,
+     100,
+     437
+    ],
+    "ease": "ease-in-out",
+    "ms": 700,
+    "note": "pan rotates the camera (the 3D audio listener)"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "record_stop": "balls",
+    "min_fps": 10,
+    "min_new_frames": 30,
+    "min_kept_pct": 99,
+    "note": "balls launch and bounce by themselves: content changes without input"
+   },
+   {
+    "audio": {
+     "min_rms": 0.001,
+     "seconds": 5
+    },
+    "note": "L4-0152: a non-silent device audio track; skipped with the reason until the kit has lab 2's audio sink (FRAMES/audio*.wav, lab 2 turn 50). Known: no game audio on canon4.27 (OpenAL alcOpenDevice NULL, AVAudioEngine error 46)"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 2 <lab2@frostline.invalid>
+Date: Wed, 11 Nov 2026 23:15:00 +0000
+Subject: [PATCH] D156: a memory entry with no share/copy/create flag shares
+ the range (AURemoteIO)
+
+What: darlingserver _mach_make_memory_entry treats a request with no MAP_MEM_VM_SHARE, MAP_MEM_VM_COPY or MAP_MEM_NAMED_CREATE flag (XNU's default entry: the range's existing object) as MAP_MEM_VM_SHARE; the cache-mode byte is ignored. DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE=0 = refused as before
+
+Why: AudioToolbox's caulk SharableMemory (RemoteIOClient's IO buffers) calls mach_make_memory_entry_64(RW) on a whole 32 KiB anonymous region; KERN_NOT_SUPPORTED (46) failed every AURemoteIO initialize: AVAudioEngine start error 46, OpenAL alcOpenDevice NULL (ClassiCube AL_INVALID_OPERATION), SceneKit/SpriteKit audio engines never running, AVAEGamingExample's 0 Hz output-format assertion
+
+Evidence: lab 2 t50: "SharableMemory.cpp:52 mach_make_memory_entry_64 failed: 0x2e", "RemoteIOServer.cpp:581 Error 46 initializing RemoteIOClient" (os_log); after: AURemoteIO initialize/start 0, AVAudioEngine, OpenAL (AL_PLAYING), SCNAudioPlayer, SKAudioNode all non-silent in the device capture; AVAEGamingExample twin 53/53 s non-silent, 0 faults
+Origin: lab 2 t50 (C109 PR)
+---
+ .../darlingserver/duct-tape/src/memory.c        | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 9a9b611..9d6200c 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1337,6 +1337,23 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 		*size = object_size;
+ 		return KERN_SUCCESS;
+ 	}
++	/* lab 2 t50 (D156): a request with no MAP_MEM_VM_SHARE, MAP_MEM_VM_COPY or MAP_MEM_NAMED_CREATE flag is XNU's default
++	 * entry, which names the range's existing object: the same pages, shared, as MAP_MEM_VM_SHARE. AudioToolbox's caulk
++	 * SharableMemory (RemoteIOClient's IO buffers: mach_make_memory_entry_64(RW) on a whole 32 KiB anonymous region) asks for
++	 * exactly this; the refusal (KERN_NOT_SUPPORTED, 46) failed every AURemoteIO initialize, so AVAudioEngine, OpenAL, SceneKit
++	 * and SpriteKit audio never started (MEASURED lab 2 t50: "SharableMemory.cpp:52 mach_make_memory_entry_64 failed: 0x2e",
++	 * "Error 46 initializing RemoteIOClient"). The cache-mode byte is ignored, as for MAP_MEM_NAMED_CREATE.
++	 * DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE=0 in darlingserver's environment = refused as before. */
++	if (!vm_copy && !(mode & ~(unsigned int)(MAP_MEM_USE_DATA_ADDR | 0xFF000000u))) {
++		static int default_share = -1;
++		if (default_share < 0) {
++			const char* e = getenv("DARLINGSERVER_MEMORY_ENTRY_DEFAULT_SHARE");
++			default_share = !(e && e[0] == '0');
++		}
++		if (default_share) {
++			mode = (mode & ~0xFF000000u) | MAP_MEM_VM_SHARE;
++		}
++	}
+ 	if (IP_VALID(parent_entry) || (mode & ~(MAP_MEM_VM_SHARE | MAP_MEM_USE_DATA_ADDR)) ||
+ 		(vm_copy ? (mode & MAP_MEM_VM_SHARE) != 0 : !(mode & MAP_MEM_VM_SHARE))) {
+ 		return KERN_NOT_SUPPORTED;
+-- 
+2.43.0
+

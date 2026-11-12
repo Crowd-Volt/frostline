@@ -1,0 +1,93 @@
+{
+ "wave": "games",
+ "notes": "lab 4 t53 (L4-0152): Bananas (SceneKit + SpriteKit, landscape) Linux build apps/linux-built/bananas and Xcode twin apps/mac-gt/games/bananas. The landscape scene is drawn rotated into the 402x874 portrait framebuffer (landscape left = portrait top); touches are in portrait points.",
+ "launch": {
+  "timeout_s": 180
+ },
+ "budget_s": 200,
+ "usable": {
+  "wait_s": 40,
+  "min_colors": 8,
+  "note": "the greyscale pre-game level (no SpriteKit overlay, as on the Mac)"
+ },
+ "core": {
+  "steps": [
+   {
+    "wait": 10,
+    "note": "the level finishes loading before the menu takes the start tap (MEASURED t53: a tap 2 s after ui-ready changed 3% of the screen, one ~10 s in turned it to colour)"
+   },
+   {
+    "screenshot": "grey"
+   },
+   {
+    "tap": [
+     200,
+     600
+    ],
+    "note": "start (the menu's touchUp anywhere)"
+   },
+   {
+    "wait": 6
+   },
+   {
+    "changed": "grey",
+    "min_pct": 20,
+    "note": "the level fades to colour after the start tap (MEASURED Linux + Mac); compared in colour (\"rgb\"): the fade keeps the luminance (3% in luminance, MEASURED)",
+    "rgb": true
+   },
+   {
+    "record_start": "drive",
+    "seconds": 60
+   },
+   {
+    "multitouch": [
+     [
+      [
+       0,
+       200,
+       160
+      ],
+      [
+       200,
+       200,
+       240
+      ],
+      [
+       3000,
+       200,
+       245
+      ]
+     ]
+    ],
+    "note": "the virtual d-pad (landscape left half = portrait top half), pan right. Known runtime gap: the explorer does not move on Frostline (both builds; the Mac walks)"
+   },
+   {
+    "tap": [
+     200,
+     650
+    ],
+    "note": "jump (landscape right half)"
+   },
+   {
+    "wait": 2
+   },
+   {
+    "record_stop": "drive",
+    "min_fps": 5,
+    "min_new_frames": 20,
+    "min_kept_pct": 99,
+    "note": "drawn 3D content changes (torches, monkeys, camera); MEASURED t53 ~10.6 fps presented on 8 cores"
+   },
+   {
+    "audio": {
+     "min_rms": 0.001,
+     "seconds": 5
+    },
+    "note": "L4-0152: a non-silent device audio track; skipped with the reason until the kit has lab 2's audio sink (FRAMES/audio*.wav, lab 2 turn 50). Known: no game audio on canon4.27 (OpenAL alcOpenDevice NULL, AVAudioEngine error 46)"
+   },
+   {
+    "alive": true
+   }
+  ]
+ }
+}

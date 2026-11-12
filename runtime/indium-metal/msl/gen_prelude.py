@@ -62,6 +62,14 @@ for n in (2, 3, 4):
     w(f"typedef int{n} bool{n};")
     if SHORT_IS_INT:
         w(f"typedef int{n} short{n}; typedef uint{n} ushort{n};")
+for pt in ["float", "int", "uint", "char", "uchar"]:
+    for pn in (2, 3, 4):
+        w(f"struct packed_{pt}{pn};")
+w("namespace __msl {")
+for pt in ["float", "int", "uint", "char", "uchar"]:
+    for pn in (2, 3, 4):
+        w(f"template<class V> FLMSL_INLINE V cvt(packed_{pt}{pn} a);")
+w("}")
 w("""
 namespace __msl {
 template<class T> struct rr { typedef T t; }; template<class T> struct rr<T&> { typedef T t; };
@@ -76,8 +84,11 @@ template<class E, class A> FLMSL_INLINE void put(E* b, int& k, A a) {
   if constexpr (vtr<A>::vec) { for (int i = 0; i < vtr<A>::n; i++) b[k++] = (E)a[i]; } else { b[k++] = (E)a; }
 }
 template<class V, class A> FLMSL_INLINE V cvt(A a) { return __builtin_convertvector(a, V); }
-template<class V, class... A> FLMSL_INLINE V make(A... a) {
+template<class V, class... A> FLMSL_INLINE constexpr V make(A... a) {
   typedef typename vtr<V>::e E;
+  if (__builtin_is_constant_evaluated()) {
+    if constexpr ((!vtr<A>::vec && ...) && sizeof...(A) == vtr<V>::n) { return V{(E)a...}; }
+  }
   if constexpr (sizeof...(A) == 0) { return (V)(E)0; }
   else if constexpr (sizeof...(A) == 1 && !(vtr<A>::vec && ...)) { return (V)(E)(a, ...); }
   else if constexpr (sizeof...(A) == 1) { return cvt<V>(a...); }
@@ -87,6 +98,18 @@ template<class V, class... A> FLMSL_INLINE V make(A... a) {
 #define M_PI_F 3.14159265358979323846264338327950288f
 #define M_PI_2_F 1.57079632679489661923132169163975144f
 #define M_E_F 2.71828182845904523536028747135266250f
+// MSL 4.1 section 6.6, Table 6.5: single-precision symbolic constants.
+#define M_LOG2E_F 1.442695040888963407359924681001892137f
+#define M_LOG10E_F 0.434294481903251827651128918916605082f
+#define M_LN2_F 0.693147180559945309417232121458176568f
+#define M_LN10_F 2.302585092994045684017991454684364208f
+#define M_PI_4_F 0.785398163397448309615660845819875721f
+#define M_1_PI_F 0.318309886183790671537767526745028724f
+#define M_2_PI_F 0.636619772367581343075535053490057448f
+#define M_2_SQRTPI_F 1.128379167095512573896158903121545172f
+#define M_SQRT2_F 1.414213562373095048801688724209698079f
+#define M_SQRT1_2_F 0.707106781186547524400844362104849039f
+#define HUGE_VALF __builtin_inff()
 #define MAXFLOAT 3.402823466e+38f
 #define FLT_MAX 3.402823466e+38f
 #define FLT_MIN 1.175494351e-38f
@@ -109,6 +132,8 @@ for t, tt in F:
         for f in UN:
             w(f"{T} __air_{f}_{K}({T}) __asm__(\"air.{f}.{K}\");")
             w(f"FLMSL_INLINE {T} {f}({T} x) {{ return __air_{f}_{K}(x); }}")
+        w(f"{T} __air_sincos_{K}({T}, __private {T}*) __asm__(\"air.sincos.{K}\");")
+        w(f"FLMSL_INLINE {T} sincos({T} x, __private {T}& cosine) {{ return __air_sincos_{K}(x, &cosine); }}")
         w(f"FLMSL_INLINE {T} abs({T} x) {{ return __air_fabs_{K}(x); }}")
         for f in BI:
             w(f"{T} __air_{f}_{K}({T}, {T}) __asm__(\"air.{f}.{K}\");")
@@ -189,11 +214,11 @@ for t in ["float"] + ([] if HALF_IS_FLOAT else ["half"]):
             args = ", ".join(f"{C} c{i}" for i in range(c)); init = " ".join(f"columns[{i}] = c{i};" for i in range(c))
             w(f"struct {M} {{ {C} columns[{c}];")
             w(f"  {M}() = default;")
-            w(f"  FLMSL_INLINE {M}({args}) {{ {init} }}")
+            w(f"  FLMSL_INLINE constexpr {M}({args}) : columns{{" + ", ".join(f"c{i}" for i in range(c)) + "} {}")
             sargs = ", ".join(f"{t} s{i}" for i in range(c * r)); sinit = " ".join(f"columns[{i // r}][{i % r}] = s{i};" for i in range(c * r))
-            w(f"  FLMSL_INLINE {M}({sargs}) {{ {sinit} }}")
-            w(f"  FLMSL_INLINE explicit {M}({t} d) {{ for (int i = 0; i < {c}; i++) {{ columns[i] = ({C})0; if (i < {r}) columns[i][i] = d; }} }}")
-            w(f"  FLMSL_INLINE {C} operator[](int i) const {{ return columns[i]; }}")
+            w(f"  FLMSL_INLINE constexpr {M}({sargs}) : columns{{" + ", ".join(C + "{" + ", ".join(f"s{i*r+j}" for j in range(r)) + "}" for i in range(c)) + "} {}")
+            w(f"  FLMSL_INLINE constexpr explicit {M}({t} d) : columns{{" + ", ".join(C + "{" + ", ".join("d" if i == j else "0" for j in range(r)) + "}" for i in range(c)) + "} {}")
+            w(f"  FLMSL_INLINE constexpr {C} operator[](int i) const {{ return columns[i]; }}")
             w(f"  FLMSL_INLINE {C}& operator[](int i) {{ return columns[i]; }}")
             # lab 3 v54 L3-0304: a matrix in a constant buffer (address space 2) is read by value and indexed. C++ for
             # OpenCL's implicit copy constructor and unqualified members take the generic address space, which does not
@@ -259,7 +284,7 @@ constexpr ulong sdefault = (1ul | (1ul << 3) | (1ul << 6)) | (0x7bfful << 40);  
 template<class... A> constexpr ulong spack(A... a) { ulong v = sdefault; ((v = sp(v, a)), ...); return v; }
 }
 struct sampler { __constant _sampler_t* s; ulong st;
-  sampler() = default;
+  constexpr sampler() : s(nullptr), st(__msl_s::sdefault) {}
   template<class... A> constexpr explicit sampler(A... a) : s(nullptr), st(__msl_s::spack(a...)) {}
   FLMSL_INLINE __constant _sampler_t* ptr() const { return s ? s : (__constant _sampler_t*)st; }
 };
@@ -303,6 +328,7 @@ for t in ["float", "int", "uint"] + ([] if HALF_IS_FLOAT else ["half"]):
     w(f"""template<access A> struct texture2d<{t}, A> {{ __global _texture_2d_t* t;
   FLMSL_INLINE {t}4 sample(sampler s, float2 c) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, false, 0.0f, 0.0f, 0); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, level l) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, true, l.lod, 0.0f, 0); }}
+  FLMSL_INLINE {t}4 sample(sampler s, float2 c, level l, int2 offset) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, offset, true, l.lod, 0.0f, 0); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, bias b) const {{ return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, false, b.value, 0.0f, 0); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, gradient2d g) const {{ float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
@@ -312,17 +338,38 @@ for t in ["float", "int", "uint"] + ([] if HALF_IS_FLOAT else ["half"]):
   FLMSL_INLINE uint get_width(uint lod = 0) const {{ return (uint)__air_tex_width_2d(t, lod); }}
   FLMSL_INLINE uint get_height(uint lod = 0) const {{ return (uint)__air_tex_height_2d(t, lod); }}
 }};""")
+# MSL 6.13.4: array coordinates contain spatial coordinates plus a separate layer.
+w("template<class T, access A = access::sample> struct texture2d_array;")
+for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")]:
+    w(f"{t}4 __air_sample_2da_{t}(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__(\"air.sample_texture_2d_array.v4{tt}\");")
+    w(f"""template<access A> struct texture2d_array<{t}, A> {{ __global _texture_2d_t* t;
+  FLMSL_INLINE {t}4 sample(sampler s, float2 c, uint layer) const {{ static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_{t}(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }}
+  FLMSL_INLINE {t}4 sample(sampler s, float2 c, uint layer, level l) const {{ static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_{t}(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }}
+}};""")
 # lab 3 v54 L3-0304: metal::fast:: and metal::precise:: name the same functions (no fast-math distinction here); qualified
 # lookup follows the using-directive. Seen in runtime MSL with thousands of fast::max/min/clamp calls.
 w("namespace fast { using namespace ::metal; } namespace precise { using namespace ::metal; }")
 w("} // namespace metal")
-# packed vectors: element-aligned storage (12 bytes for packed_float3) that converts to and from the vector type
+# MSL 2.2.3: packed vectors use scalar alignment, including constant-buffer loads.
 for t in ["float", "int", "uint", "char", "uchar"] + ([] if SHORT_IS_INT else ["short", "ushort"]):
     for n in (2, 3, 4):
-        lanes = "xyzw"[:n]
+        lanes = "xyzw"[:n]; name = f"packed_{t}{n}"
         fields = " ".join(f"{t} {c};" for c in lanes)
-        w(f"struct packed_{t}{n} {{ {fields} FLMSL_INLINE packed_{t}{n}() = default; FLMSL_INLINE packed_{t}{n}({t}{n} v) : " + ", ".join(f"{c}(v.{c})" for c in lanes) +
-          f" {{}} FLMSL_INLINE operator {t}{n}() const {{ return ::__msl::make<{t}{n}>(" + ", ".join(lanes) + f"); }} FLMSL_INLINE {t} operator[](int i) const {{ return (({t}{n})*this)[i]; }} }};")
+        init = ", ".join(f"{c}(v.{c})" for c in lanes)
+        w(f"struct {name} {{ {fields} FLMSL_INLINE {name}() = default;")
+        w(f"  FLMSL_INLINE {name}({t}{n} v) : {init} {{}}")
+        w(f"  {name}(const {name}&) = default; {name}& operator=(const {name}&) = default;")
+        w(f"  FLMSL_INLINE {name}({t} v) : " + ", ".join(f"{c}(v)" for c in lanes) + " {}")
+        w(f"  FLMSL_INLINE {name}(" + ", ".join(f"{t} a{i}" for i in range(n)) + ") : " + ", ".join(f"{c}(a{i})" for i,c in enumerate(lanes)) + " {}")
+        w(f"  FLMSL_INLINE {name}(const __constant {name}& v) : {init} {{}}")
+        for space in ("", " __constant", " __global"):
+            w(f"  FLMSL_INLINE operator {t}{n}() const{space} {{ return ::__msl::make<{t}{n}>(" + ", ".join(lanes) + "); }")
+            w(f"  FLMSL_INLINE {t} operator[](int i) const{space} {{ return (({t}{n})*this)[i]; }}")
+        w("};")
+        w("namespace __msl {")
+        w(f"template<> struct vtr<{name}> {{ static constexpr int n = {n}; typedef {t} e; static constexpr bool vec = true; }};")
+        w(f"template<class V> FLMSL_INLINE V cvt({name} a) {{ {t}{n} v = a; return __builtin_convertvector(v, V); }}")
+        w("}")
 if HALF_IS_FLOAT:
     for n in (2, 3, 4):
         w(f"typedef packed_float{n} packed_half{n};")

@@ -104,3 +104,12 @@ Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as), `llvm-19-dev` fo
 - `frostline selftest`: `indium_metal.msl_source_compilation` = the `check` result. Opt-in only; nothing changes without the variant.
 - Lab 3 v46 (M): `flmsl_service.py serve-once` built the plugin and compiled a probe library (16.7 s cold, 552 ms for the library);
   the worker template from launch.py started the service, a runner's request compiled in 0.15 s, and no service process was left.
+
+
+## Build-driver options
+
+`compile_msl(..., options=CompileOptions(...))` configures source_path, preprocessor_flags, warnings, dependencies, diagnostics, language_version, line_markers, math_mode and fp32_functions. Omit options to retain the runtime compiler's existing byte stream. A supplied source_path is the actual preprocessor input and must match the supplied source text. Quoted headers resolve from that file; user include flags retain their order, before the built-in stub include directory.
+
+The source compilation treats the prelude as a system header and shields generated constant-evaluation declarations from user warning policy. Warnings-as-errors still apply to user preprocessing and code. One diagnostics file is published: the preprocessor's on failure, otherwise the authoritative source compilation's, including the selected half-storage attempt. Preprocessor warnings remain visible on stderr. Math safe/precise options remove the fast-relaxed compilation flag; the existing Frostline intrinsic/precision limits remain.
+
+`tests/test_compile_options.py` uses the minimal shaders in tests/options and verifies includes, language guards, diagnostics and user warning ownership; its positive library must translate fully and pass spirv-val. It requires FLMSL_PLUGIN and FL_METAL_IRTIME.

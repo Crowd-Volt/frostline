@@ -10,10 +10,10 @@
 up:   a fresh WORK (0700):
       - PostgreSQL 16 (user-local, as tapledger) in WORK/pgdata on 127.0.0.1:5435 only, random password;
       - lemmy_server 0.19.21 (the dessalines/lemmy arm64 image's binary, pulled by digest; ~/.local/opt/lemmy-0.19.21) on
-        127.0.0.1:8536, hostname "127.0.0.1", federation off (the default; set again through the API), no pict-rs, no email;
+        127.0.0.1:8536, hostname "127.0.0.2" (L4-0152), federation off (the default; set again through the API), no pict-rs, no email;
         the outbound guard (netguard.c, LD_PRELOAD) refuses every non-loopback connection and DNS packet;
-      - a TLS front (tlsfront.py) with a lab-only CA (labca.make; CA key deleted after signing) on https://127.0.0.1 (port 443,
-        bound by bindlow) for apps that build https URLs and accept no port (Voyager: hostname with a dot, https only). The CA is
+      - a TLS front (tlsfront.py) with a lab-only CA (labca.make; CA key deleted after signing) on https://127.0.0.2 (port 443,
+        bound by bindlow on its own loopback address since L4-0152: GoToSocial has 127.0.0.1:443) for apps that build https URLs and accept no port (Voyager: hostname with a dot, https only). The CA is
         returned as trust_roots (run.py adds it to the device user trust store for the run). Plain http://localhost:8536 also
         works (Mlem turns "localhost:PORT" into http);
       - seed (idempotent: WORK is recreated every up): the admin from Lemmy's first-start setup, one throwaway user, the
@@ -35,6 +35,9 @@ D_WORK = HOME / '.cache/frostline-fixtures/lemmy'
 D_LEMMY = HOME / '.local/opt/lemmy-0.19.21'
 BINDLOW = HOME / '.local/opt/fl-bindlow/bindlow'
 PORT, PGPORT, TLS_PORT = 8536, 5435, 443
+# lab 4 L4-0152: the TLS front (and Lemmy's hostname) on its own loopback address, so Lemmy and GoToSocial (127.0.0.1:443) run in one
+# pass. Voyager/Mlem type this host. FROSTLINE_LEMMY_HOST=127.0.0.1 is the old single-fixture setup (bindlow before L4-0152).
+TLS_HOST = os.environ.get('FROSTLINE_LEMMY_HOST', '127.0.0.2')
 API = 'http://127.0.0.1:%d' % PORT
 LIB = Path(__file__).resolve().parent.parent / '_lib'
 POSTS = [('Hello from the Frostline lab', 'The first seeded post of wave 4. Open it to see the comment thread.'),
@@ -66,9 +69,9 @@ def up(a):
     if a.tls and not BINDLOW.is_file():
         return fx.out(ok=False, error='bindlow missing (%s); see fixtures/_lib/bindlow.c' % BINDLOW)
     stop_all(work)
-    for p in (PORT, PGPORT) + ((TLS_PORT,) if a.tls else ()):
-        if not fx.port_free(p):
-            return fx.out(ok=False, error='127.0.0.1:%d is busy' % p)
+    for h, p in [('127.0.0.1', PORT), ('127.0.0.1', PGPORT)] + ([(TLS_HOST, TLS_PORT)] if a.tls else []):
+        if not fx.port_free(p, h):
+            return fx.out(ok=False, error='%s:%d is busy' % (h, p))
     t = time.time()
     work = fx.fresh_work(work)
     try:
@@ -81,7 +84,7 @@ def up(a):
     cfg = work / 'lemmy.hjson'
     fd = os.open(cfg, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w') as f:
-        f.write(json.dumps({'hostname': '127.0.0.1', 'bind': '127.0.0.1', 'port': PORT, 'tls_enabled': True,
+        f.write(json.dumps({'hostname': TLS_HOST, 'bind': '127.0.0.1', 'port': PORT, 'tls_enabled': True,
                             'setup': {'admin_username': admin, 'admin_password': admin_pw, 'site_name': 'Frostline Lab'}}, indent=1))
     so = guard.build(work)
     env = guard.guarded_env(work, so, {k: v for k, v in os.environ.items() if k in ('PATH', 'LANG', 'HOME', 'USER', 'TZ')})
@@ -133,9 +136,10 @@ def up(a):
     fx.write_state(work, community_id=cid, post_ids=pids)
     front = None
     if a.tls:
-        labca.make(work)
+        labca.make(work, ips=sorted({'127.0.0.1', TLS_HOST}))
         flog = open(work / 'front.log', 'ab')
-        front = subprocess.Popen([str(BINDLOW), str(TLS_PORT), sys.executable, '-I', str(LIB / 'tlsfront.py'), str(work), str(PORT),
+        bind = str(TLS_PORT) if TLS_HOST == '127.0.0.1' else '%s:%d' % (TLS_HOST, TLS_PORT)   # L4-0152
+        front = subprocess.Popen([str(BINDLOW), bind, sys.executable, '-I', str(LIB / 'tlsfront.py'), str(work), str(PORT),
                                   '--fd', '3'], stdout=flog, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         fx.write_state(work, front_pid=front.pid)
         ok = False
@@ -146,14 +150,14 @@ def up(a):
                 import ssl
                 import urllib.request
                 ctx = ssl.create_default_context(cafile=str(work / 'ca.pem'))
-                with urllib.request.urlopen('https://127.0.0.1/api/v3/site', context=ctx, timeout=5) as r:
+                with urllib.request.urlopen('https://%s/api/v3/site' % TLS_HOST, context=ctx, timeout=5) as r:
                     ok = r.status == 200
                 break
             except OSError:
                 time.sleep(0.2)
         if not ok:
             stop_all(work)
-            return fx.out(ok=False, error='TLS front on 127.0.0.1:%d did not serve /api/v3/site (WORK/front.log)' % TLS_PORT)
+            return fx.out(ok=False, error='TLS front on %s:%d did not serve /api/v3/site (WORK/front.log; a bindlow older than L4-0152 binds 127.0.0.1 only: rebuild it, or FROSTLINE_LEMMY_HOST=127.0.0.1)' % (TLS_HOST, TLS_PORT))
     ports = (PORT, PGPORT) + ((TLS_PORT,) if a.tls else ())
     listen = fx.listeners(ports)
     if not fx.loopback_only(listen):
@@ -163,7 +167,7 @@ def up(a):
         version = call('GET', '/api/v3/site').get('version')
     except (OSError, ValueError):
         version = None
-    return fx.out(ok=True, api='https://127.0.0.1' if a.tls else API, api_http='http://localhost:%d' % PORT, listen=listen,
+    return fx.out(ok=True, api='https://' + TLS_HOST if a.tls else API, tls_host=TLS_HOST, api_http='http://localhost:%d' % PORT, listen=listen,
                   secrets=str(sp), trust_roots=[str(work / 'ca.pem')] if a.tls else [], version=version, community='wave4',
                   posts=len(pids), guard_loaded=True, blocked=guard.blocked(work), seconds=round(time.time() - t, 1))
 
@@ -237,7 +241,7 @@ def main():
     ap.add_argument('cmd', choices=['up', 'down', 'status', 'has-comment', 'has-vote', 'subscribed'])
     ap.add_argument('text', nargs='?', default='')
     ap.add_argument('--work', default=str(D_WORK))
-    ap.add_argument('--no-tls', dest='tls', action='store_false', help='skip the https://127.0.0.1 front (port 443)')
+    ap.add_argument('--no-tls', dest='tls', action='store_false', help='skip the https://127.0.0.2 front (port 443)')
     ap.add_argument('--wait', type=float, default=15.0)
     a = ap.parse_args()
     return {'up': up, 'down': down, 'status': status, 'has-comment': has_comment, 'has-vote': has_vote,

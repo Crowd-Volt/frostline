@@ -2448,7 +2448,7 @@ static void iohid_injector_sink(void *unused,const void *event,uint64_t service,
        down=IOHIDEventGetIntegerValue(e,(HID_EV_KEYBOARD<<16)|2);
   if(n<=256)fprintf(stderr,"linux-display iohid-injector-event n=%u pid=%d service=%llu type=keyboard page=0x%lx usage=0x%lx down=%ld\n",
    n,pid,(unsigned long long)service,page,usage,down);
-  const char *off=getenv("FROSTLINE_HOST_HOME");
+  const char *off=getenv("LINUX_DISPLAY_HOST_HOME");   /* lab 2 t50: run.py sets it from FROSTLINE_HOST_HOME (either form) */
   if(page==0x0c&&(usage==0x40||usage==0x223)&&!down&&!(off&&!strcmp(off,"0")))linux_display_host_home(0,"iohid-home");
   return;
  }

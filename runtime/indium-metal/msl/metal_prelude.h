@@ -51,6 +51,38 @@ typedef int3 bool3;
 typedef int3 short3; typedef uint3 ushort3;
 typedef int4 bool4;
 typedef int4 short4; typedef uint4 ushort4;
+struct packed_float2;
+struct packed_float3;
+struct packed_float4;
+struct packed_int2;
+struct packed_int3;
+struct packed_int4;
+struct packed_uint2;
+struct packed_uint3;
+struct packed_uint4;
+struct packed_char2;
+struct packed_char3;
+struct packed_char4;
+struct packed_uchar2;
+struct packed_uchar3;
+struct packed_uchar4;
+namespace __msl {
+template<class V> FLMSL_INLINE V cvt(packed_float2 a);
+template<class V> FLMSL_INLINE V cvt(packed_float3 a);
+template<class V> FLMSL_INLINE V cvt(packed_float4 a);
+template<class V> FLMSL_INLINE V cvt(packed_int2 a);
+template<class V> FLMSL_INLINE V cvt(packed_int3 a);
+template<class V> FLMSL_INLINE V cvt(packed_int4 a);
+template<class V> FLMSL_INLINE V cvt(packed_uint2 a);
+template<class V> FLMSL_INLINE V cvt(packed_uint3 a);
+template<class V> FLMSL_INLINE V cvt(packed_uint4 a);
+template<class V> FLMSL_INLINE V cvt(packed_char2 a);
+template<class V> FLMSL_INLINE V cvt(packed_char3 a);
+template<class V> FLMSL_INLINE V cvt(packed_char4 a);
+template<class V> FLMSL_INLINE V cvt(packed_uchar2 a);
+template<class V> FLMSL_INLINE V cvt(packed_uchar3 a);
+template<class V> FLMSL_INLINE V cvt(packed_uchar4 a);
+}
 
 namespace __msl {
 template<class T> struct rr { typedef T t; }; template<class T> struct rr<T&> { typedef T t; };
@@ -83,8 +115,11 @@ template<class E, class A> FLMSL_INLINE void put(E* b, int& k, A a) {
   if constexpr (vtr<A>::vec) { for (int i = 0; i < vtr<A>::n; i++) b[k++] = (E)a[i]; } else { b[k++] = (E)a; }
 }
 template<class V, class A> FLMSL_INLINE V cvt(A a) { return __builtin_convertvector(a, V); }
-template<class V, class... A> FLMSL_INLINE V make(A... a) {
+template<class V, class... A> FLMSL_INLINE constexpr V make(A... a) {
   typedef typename vtr<V>::e E;
+  if (__builtin_is_constant_evaluated()) {
+    if constexpr ((!vtr<A>::vec && ...) && sizeof...(A) == vtr<V>::n) { return V{(E)a...}; }
+  }
   if constexpr (sizeof...(A) == 0) { return (V)(E)0; }
   else if constexpr (sizeof...(A) == 1 && !(vtr<A>::vec && ...)) { return (V)(E)(a, ...); }
   else if constexpr (sizeof...(A) == 1) { return cvt<V>(a...); }
@@ -94,6 +129,18 @@ template<class V, class... A> FLMSL_INLINE V make(A... a) {
 #define M_PI_F 3.14159265358979323846264338327950288f
 #define M_PI_2_F 1.57079632679489661923132169163975144f
 #define M_E_F 2.71828182845904523536028747135266250f
+// MSL 4.1 section 6.6, Table 6.5: single-precision symbolic constants.
+#define M_LOG2E_F 1.442695040888963407359924681001892137f
+#define M_LOG10E_F 0.434294481903251827651128918916605082f
+#define M_LN2_F 0.693147180559945309417232121458176568f
+#define M_LN10_F 2.302585092994045684017991454684364208f
+#define M_PI_4_F 0.785398163397448309615660845819875721f
+#define M_1_PI_F 0.318309886183790671537767526745028724f
+#define M_2_PI_F 0.636619772367581343075535053490057448f
+#define M_2_SQRTPI_F 1.128379167095512573896158903121545172f
+#define M_SQRT2_F 1.414213562373095048801688724209698079f
+#define M_SQRT1_2_F 0.707106781186547524400844362104849039f
+#define HUGE_VALF __builtin_inff()
 #define MAXFLOAT 3.402823466e+38f
 #define FLT_MAX 3.402823466e+38f
 #define FLT_MIN 1.175494351e-38f
@@ -158,6 +205,8 @@ float __air_dfdy_f32(float) __asm__("air.dfdy.f32");
 FLMSL_INLINE float dfdy(float x) { return __air_dfdy_f32(x); }
 float __air_fwidth_f32(float) __asm__("air.fwidth.f32");
 FLMSL_INLINE float fwidth(float x) { return __air_fwidth_f32(x); }
+float __air_sincos_f32(float, __private float*) __asm__("air.sincos.f32");
+FLMSL_INLINE float sincos(float x, __private float& cosine) { return __air_sincos_f32(x, &cosine); }
 FLMSL_INLINE float abs(float x) { return __air_fabs_f32(x); }
 float __air_pow_f32(float, float) __asm__("air.pow.f32");
 FLMSL_INLINE float pow(float x, float y) { return __air_pow_f32(x, y); }
@@ -239,6 +288,8 @@ float2 __air_dfdy_v2f32(float2) __asm__("air.dfdy.v2f32");
 FLMSL_INLINE float2 dfdy(float2 x) { return __air_dfdy_v2f32(x); }
 float2 __air_fwidth_v2f32(float2) __asm__("air.fwidth.v2f32");
 FLMSL_INLINE float2 fwidth(float2 x) { return __air_fwidth_v2f32(x); }
+float2 __air_sincos_v2f32(float2, __private float2*) __asm__("air.sincos.v2f32");
+FLMSL_INLINE float2 sincos(float2 x, __private float2& cosine) { return __air_sincos_v2f32(x, &cosine); }
 FLMSL_INLINE float2 abs(float2 x) { return __air_fabs_v2f32(x); }
 float2 __air_pow_v2f32(float2, float2) __asm__("air.pow.v2f32");
 FLMSL_INLINE float2 pow(float2 x, float2 y) { return __air_pow_v2f32(x, y); }
@@ -337,6 +388,8 @@ float3 __air_dfdy_v3f32(float3) __asm__("air.dfdy.v3f32");
 FLMSL_INLINE float3 dfdy(float3 x) { return __air_dfdy_v3f32(x); }
 float3 __air_fwidth_v3f32(float3) __asm__("air.fwidth.v3f32");
 FLMSL_INLINE float3 fwidth(float3 x) { return __air_fwidth_v3f32(x); }
+float3 __air_sincos_v3f32(float3, __private float3*) __asm__("air.sincos.v3f32");
+FLMSL_INLINE float3 sincos(float3 x, __private float3& cosine) { return __air_sincos_v3f32(x, &cosine); }
 FLMSL_INLINE float3 abs(float3 x) { return __air_fabs_v3f32(x); }
 float3 __air_pow_v3f32(float3, float3) __asm__("air.pow.v3f32");
 FLMSL_INLINE float3 pow(float3 x, float3 y) { return __air_pow_v3f32(x, y); }
@@ -437,6 +490,8 @@ float4 __air_dfdy_v4f32(float4) __asm__("air.dfdy.v4f32");
 FLMSL_INLINE float4 dfdy(float4 x) { return __air_dfdy_v4f32(x); }
 float4 __air_fwidth_v4f32(float4) __asm__("air.fwidth.v4f32");
 FLMSL_INLINE float4 fwidth(float4 x) { return __air_fwidth_v4f32(x); }
+float4 __air_sincos_v4f32(float4, __private float4*) __asm__("air.sincos.v4f32");
+FLMSL_INLINE float4 sincos(float4 x, __private float4& cosine) { return __air_sincos_v4f32(x, &cosine); }
 FLMSL_INLINE float4 abs(float4 x) { return __air_fabs_v4f32(x); }
 float4 __air_pow_v4f32(float4, float4) __asm__("air.pow.v4f32");
 FLMSL_INLINE float4 pow(float4 x, float4 y) { return __air_pow_v4f32(x, y); }
@@ -639,10 +694,10 @@ FLMSL_INLINE void discard_fragment() { __air_discard(); }
 
 struct float2x2 { float2 columns[2];
   float2x2() = default;
-  FLMSL_INLINE float2x2(float2 c0, float2 c1) { columns[0] = c0; columns[1] = c1; }
-  FLMSL_INLINE float2x2(float s0, float s1, float s2, float s3) { columns[0][0] = s0; columns[0][1] = s1; columns[1][0] = s2; columns[1][1] = s3; }
-  FLMSL_INLINE explicit float2x2(float d) { for (int i = 0; i < 2; i++) { columns[i] = (float2)0; if (i < 2) columns[i][i] = d; } }
-  FLMSL_INLINE float2 operator[](int i) const { return columns[i]; }
+  FLMSL_INLINE constexpr float2x2(float2 c0, float2 c1) : columns{c0, c1} {}
+  FLMSL_INLINE constexpr float2x2(float s0, float s1, float s2, float s3) : columns{float2{s0, s1}, float2{s2, s3}} {}
+  FLMSL_INLINE constexpr explicit float2x2(float d) : columns{float2{d, 0}, float2{0, d}} {}
+  FLMSL_INLINE constexpr float2 operator[](int i) const { return columns[i]; }
   FLMSL_INLINE float2& operator[](int i) { return columns[i]; }
   float2x2(const float2x2&) = default; float2x2& operator=(const float2x2&) = default;
   FLMSL_INLINE float2x2(const __constant float2x2& o) { for (int i = 0; i < 2; i++) columns[i] = o.columns[i]; }
@@ -654,10 +709,10 @@ FLMSL_INLINE float2x2 operator*(float2x2 m, float k) { float2x2 r; for (int i = 
 FLMSL_INLINE float2x2 operator+(float2x2 a, float2x2 b) { float2x2 r; for (int i = 0; i < 2; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
 struct float2x3 { float3 columns[2];
   float2x3() = default;
-  FLMSL_INLINE float2x3(float3 c0, float3 c1) { columns[0] = c0; columns[1] = c1; }
-  FLMSL_INLINE float2x3(float s0, float s1, float s2, float s3, float s4, float s5) { columns[0][0] = s0; columns[0][1] = s1; columns[0][2] = s2; columns[1][0] = s3; columns[1][1] = s4; columns[1][2] = s5; }
-  FLMSL_INLINE explicit float2x3(float d) { for (int i = 0; i < 2; i++) { columns[i] = (float3)0; if (i < 3) columns[i][i] = d; } }
-  FLMSL_INLINE float3 operator[](int i) const { return columns[i]; }
+  FLMSL_INLINE constexpr float2x3(float3 c0, float3 c1) : columns{c0, c1} {}
+  FLMSL_INLINE constexpr float2x3(float s0, float s1, float s2, float s3, float s4, float s5) : columns{float3{s0, s1, s2}, float3{s3, s4, s5}} {}
+  FLMSL_INLINE constexpr explicit float2x3(float d) : columns{float3{d, 0, 0}, float3{0, d, 0}} {}
+  FLMSL_INLINE constexpr float3 operator[](int i) const { return columns[i]; }
   FLMSL_INLINE float3& operator[](int i) { return columns[i]; }
   float2x3(const float2x3&) = default; float2x3& operator=(const float2x3&) = default;
   FLMSL_INLINE float2x3(const __constant float2x3& o) { for (int i = 0; i < 2; i++) columns[i] = o.columns[i]; }
@@ -669,10 +724,10 @@ FLMSL_INLINE float2x3 operator*(float2x3 m, float k) { float2x3 r; for (int i = 
 FLMSL_INLINE float2x3 operator+(float2x3 a, float2x3 b) { float2x3 r; for (int i = 0; i < 2; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
 struct float2x4 { float4 columns[2];
   float2x4() = default;
-  FLMSL_INLINE float2x4(float4 c0, float4 c1) { columns[0] = c0; columns[1] = c1; }
-  FLMSL_INLINE float2x4(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7) { columns[0][0] = s0; columns[0][1] = s1; columns[0][2] = s2; columns[0][3] = s3; columns[1][0] = s4; columns[1][1] = s5; columns[1][2] = s6; columns[1][3] = s7; }
-  FLMSL_INLINE explicit float2x4(float d) { for (int i = 0; i < 2; i++) { columns[i] = (float4)0; if (i < 4) columns[i][i] = d; } }
-  FLMSL_INLINE float4 operator[](int i) const { return columns[i]; }
+  FLMSL_INLINE constexpr float2x4(float4 c0, float4 c1) : columns{c0, c1} {}
+  FLMSL_INLINE constexpr float2x4(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7) : columns{float4{s0, s1, s2, s3}, float4{s4, s5, s6, s7}} {}
+  FLMSL_INLINE constexpr explicit float2x4(float d) : columns{float4{d, 0, 0, 0}, float4{0, d, 0, 0}} {}
+  FLMSL_INLINE constexpr float4 operator[](int i) const { return columns[i]; }
   FLMSL_INLINE float4& operator[](int i) { return columns[i]; }
   float2x4(const float2x4&) = default; float2x4& operator=(const float2x4&) = default;
   FLMSL_INLINE float2x4(const __constant float2x4& o) { for (int i = 0; i < 2; i++) columns[i] = o.columns[i]; }
@@ -684,10 +739,10 @@ FLMSL_INLINE float2x4 operator*(float2x4 m, float k) { float2x4 r; for (int i = 
 FLMSL_INLINE float2x4 operator+(float2x4 a, float2x4 b) { float2x4 r; for (int i = 0; i < 2; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
 struct float3x2 { float2 columns[3];
   float3x2() = default;
-  FLMSL_INLINE float3x2(float2 c0, float2 c1, float2 c2) { columns[0] = c0; columns[1] = c1; columns[2] = c2; }
-  FLMSL_INLINE float3x2(float s0, float s1, float s2, float s3, float s4, float s5) { columns[0][0] = s0; columns[0][1] = s1; columns[1][0] = s2; columns[1][1] = s3; columns[2][0] = s4; columns[2][1] = s5; }
-  FLMSL_INLINE explicit float3x2(float d) { for (int i = 0; i < 3; i++) { columns[i] = (float2)0; if (i < 2) columns[i][i] = d; } }
-  FLMSL_INLINE float2 operator[](int i) const { return columns[i]; }
+  FLMSL_INLINE constexpr float3x2(float2 c0, float2 c1, float2 c2) : columns{c0, c1, c2} {}
+  FLMSL_INLINE constexpr float3x2(float s0, float s1, float s2, float s3, float s4, float s5) : columns{float2{s0, s1}, float2{s2, s3}, float2{s4, s5}} {}
+  FLMSL_INLINE constexpr explicit float3x2(float d) : columns{float2{d, 0}, float2{0, d}, float2{0, 0}} {}
+  FLMSL_INLINE constexpr float2 operator[](int i) const { return columns[i]; }
   FLMSL_INLINE float2& operator[](int i) { return columns[i]; }
   float3x2(const float3x2&) = default; float3x2& operator=(const float3x2&) = default;
   FLMSL_INLINE float3x2(const __constant float3x2& o) { for (int i = 0; i < 3; i++) columns[i] = o.columns[i]; }
@@ -699,10 +754,10 @@ FLMSL_INLINE float3x2 operator*(float3x2 m, float k) { float3x2 r; for (int i = 
 FLMSL_INLINE float3x2 operator+(float3x2 a, float3x2 b) { float3x2 r; for (int i = 0; i < 3; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
 struct float3x3 { float3 columns[3];
   float3x3() = default;
-  FLMSL_INLINE float3x3(float3 c0, float3 c1, float3 c2) { columns[0] = c0; columns[1] = c1; columns[2] = c2; }
-  FLMSL_INLINE float3x3(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8) { columns[0][0] = s0; columns[0][1] = s1; columns[0][2] = s2; columns[1][0] = s3; columns[1][1] = s4; columns[1][2] = s5; columns[2][0] = s6; columns[2][1] = s7; columns[2][2] = s8; }
-  FLMSL_INLINE explicit float3x3(float d) { for (int i = 0; i < 3; i++) { columns[i] = (float3)0; if (i < 3) columns[i][i] = d; } }
-  FLMSL_INLINE float3 operator[](int i) const { return columns[i]; }
+  FLMSL_INLINE constexpr float3x3(float3 c0, float3 c1, float3 c2) : columns{c0, c1, c2} {}
+  FLMSL_INLINE constexpr float3x3(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8) : columns{float3{s0, s1, s2}, float3{s3, s4, s5}, float3{s6, s7, s8}} {}
+  FLMSL_INLINE constexpr explicit float3x3(float d) : columns{float3{d, 0, 0}, float3{0, d, 0}, float3{0, 0, d}} {}
+  FLMSL_INLINE constexpr float3 operator[](int i) const { return columns[i]; }
   FLMSL_INLINE float3& operator[](int i) { return columns[i]; }
   float3x3(const float3x3&) = default; float3x3& operator=(const float3x3&) = default;
   FLMSL_INLINE float3x3(const __constant float3x3& o) { for (int i = 0; i < 3; i++) columns[i] = o.columns[i]; }
@@ -714,10 +769,10 @@ FLMSL_INLINE float3x3 operator*(float3x3 m, float k) { float3x3 r; for (int i = 
 FLMSL_INLINE float3x3 operator+(float3x3 a, float3x3 b) { float3x3 r; for (int i = 0; i < 3; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
 struct float3x4 { float4 columns[3];
   float3x4() = default;
-  FLMSL_INLINE float3x4(float4 c0, float4 c1, float4 c2) { columns[0] = c0; columns[1] = c1; columns[2] = c2; }
-  FLMSL_INLINE float3x4(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11) { columns[0][0] = s0; columns[0][1] = s1; columns[0][2] = s2; columns[0][3] = s3; columns[1][0] = s4; columns[1][1] = s5; columns[1][2] = s6; columns[1][3] = s7; columns[2][0] = s8; columns[2][1] = s9; columns[2][2] = s10; columns[2][3] = s11; }
-  FLMSL_INLINE explicit float3x4(float d) { for (int i = 0; i < 3; i++) { columns[i] = (float4)0; if (i < 4) columns[i][i] = d; } }
-  FLMSL_INLINE float4 operator[](int i) const { return columns[i]; }
+  FLMSL_INLINE constexpr float3x4(float4 c0, float4 c1, float4 c2) : columns{c0, c1, c2} {}
+  FLMSL_INLINE constexpr float3x4(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11) : columns{float4{s0, s1, s2, s3}, float4{s4, s5, s6, s7}, float4{s8, s9, s10, s11}} {}
+  FLMSL_INLINE constexpr explicit float3x4(float d) : columns{float4{d, 0, 0, 0}, float4{0, d, 0, 0}, float4{0, 0, d, 0}} {}
+  FLMSL_INLINE constexpr float4 operator[](int i) const { return columns[i]; }
   FLMSL_INLINE float4& operator[](int i) { return columns[i]; }
   float3x4(const float3x4&) = default; float3x4& operator=(const float3x4&) = default;
   FLMSL_INLINE float3x4(const __constant float3x4& o) { for (int i = 0; i < 3; i++) columns[i] = o.columns[i]; }
@@ -729,10 +784,10 @@ FLMSL_INLINE float3x4 operator*(float3x4 m, float k) { float3x4 r; for (int i = 
 FLMSL_INLINE float3x4 operator+(float3x4 a, float3x4 b) { float3x4 r; for (int i = 0; i < 3; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
 struct float4x2 { float2 columns[4];
   float4x2() = default;
-  FLMSL_INLINE float4x2(float2 c0, float2 c1, float2 c2, float2 c3) { columns[0] = c0; columns[1] = c1; columns[2] = c2; columns[3] = c3; }
-  FLMSL_INLINE float4x2(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7) { columns[0][0] = s0; columns[0][1] = s1; columns[1][0] = s2; columns[1][1] = s3; columns[2][0] = s4; columns[2][1] = s5; columns[3][0] = s6; columns[3][1] = s7; }
-  FLMSL_INLINE explicit float4x2(float d) { for (int i = 0; i < 4; i++) { columns[i] = (float2)0; if (i < 2) columns[i][i] = d; } }
-  FLMSL_INLINE float2 operator[](int i) const { return columns[i]; }
+  FLMSL_INLINE constexpr float4x2(float2 c0, float2 c1, float2 c2, float2 c3) : columns{c0, c1, c2, c3} {}
+  FLMSL_INLINE constexpr float4x2(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7) : columns{float2{s0, s1}, float2{s2, s3}, float2{s4, s5}, float2{s6, s7}} {}
+  FLMSL_INLINE constexpr explicit float4x2(float d) : columns{float2{d, 0}, float2{0, d}, float2{0, 0}, float2{0, 0}} {}
+  FLMSL_INLINE constexpr float2 operator[](int i) const { return columns[i]; }
   FLMSL_INLINE float2& operator[](int i) { return columns[i]; }
   float4x2(const float4x2&) = default; float4x2& operator=(const float4x2&) = default;
   FLMSL_INLINE float4x2(const __constant float4x2& o) { for (int i = 0; i < 4; i++) columns[i] = o.columns[i]; }
@@ -744,10 +799,10 @@ FLMSL_INLINE float4x2 operator*(float4x2 m, float k) { float4x2 r; for (int i = 
 FLMSL_INLINE float4x2 operator+(float4x2 a, float4x2 b) { float4x2 r; for (int i = 0; i < 4; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
 struct float4x3 { float3 columns[4];
   float4x3() = default;
-  FLMSL_INLINE float4x3(float3 c0, float3 c1, float3 c2, float3 c3) { columns[0] = c0; columns[1] = c1; columns[2] = c2; columns[3] = c3; }
-  FLMSL_INLINE float4x3(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11) { columns[0][0] = s0; columns[0][1] = s1; columns[0][2] = s2; columns[1][0] = s3; columns[1][1] = s4; columns[1][2] = s5; columns[2][0] = s6; columns[2][1] = s7; columns[2][2] = s8; columns[3][0] = s9; columns[3][1] = s10; columns[3][2] = s11; }
-  FLMSL_INLINE explicit float4x3(float d) { for (int i = 0; i < 4; i++) { columns[i] = (float3)0; if (i < 3) columns[i][i] = d; } }
-  FLMSL_INLINE float3 operator[](int i) const { return columns[i]; }
+  FLMSL_INLINE constexpr float4x3(float3 c0, float3 c1, float3 c2, float3 c3) : columns{c0, c1, c2, c3} {}
+  FLMSL_INLINE constexpr float4x3(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11) : columns{float3{s0, s1, s2}, float3{s3, s4, s5}, float3{s6, s7, s8}, float3{s9, s10, s11}} {}
+  FLMSL_INLINE constexpr explicit float4x3(float d) : columns{float3{d, 0, 0}, float3{0, d, 0}, float3{0, 0, d}, float3{0, 0, 0}} {}
+  FLMSL_INLINE constexpr float3 operator[](int i) const { return columns[i]; }
   FLMSL_INLINE float3& operator[](int i) { return columns[i]; }
   float4x3(const float4x3&) = default; float4x3& operator=(const float4x3&) = default;
   FLMSL_INLINE float4x3(const __constant float4x3& o) { for (int i = 0; i < 4; i++) columns[i] = o.columns[i]; }
@@ -759,10 +814,10 @@ FLMSL_INLINE float4x3 operator*(float4x3 m, float k) { float4x3 r; for (int i = 
 FLMSL_INLINE float4x3 operator+(float4x3 a, float4x3 b) { float4x3 r; for (int i = 0; i < 4; i++) r.columns[i] = a.columns[i] + b.columns[i]; return r; }
 struct float4x4 { float4 columns[4];
   float4x4() = default;
-  FLMSL_INLINE float4x4(float4 c0, float4 c1, float4 c2, float4 c3) { columns[0] = c0; columns[1] = c1; columns[2] = c2; columns[3] = c3; }
-  FLMSL_INLINE float4x4(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11, float s12, float s13, float s14, float s15) { columns[0][0] = s0; columns[0][1] = s1; columns[0][2] = s2; columns[0][3] = s3; columns[1][0] = s4; columns[1][1] = s5; columns[1][2] = s6; columns[1][3] = s7; columns[2][0] = s8; columns[2][1] = s9; columns[2][2] = s10; columns[2][3] = s11; columns[3][0] = s12; columns[3][1] = s13; columns[3][2] = s14; columns[3][3] = s15; }
-  FLMSL_INLINE explicit float4x4(float d) { for (int i = 0; i < 4; i++) { columns[i] = (float4)0; if (i < 4) columns[i][i] = d; } }
-  FLMSL_INLINE float4 operator[](int i) const { return columns[i]; }
+  FLMSL_INLINE constexpr float4x4(float4 c0, float4 c1, float4 c2, float4 c3) : columns{c0, c1, c2, c3} {}
+  FLMSL_INLINE constexpr float4x4(float s0, float s1, float s2, float s3, float s4, float s5, float s6, float s7, float s8, float s9, float s10, float s11, float s12, float s13, float s14, float s15) : columns{float4{s0, s1, s2, s3}, float4{s4, s5, s6, s7}, float4{s8, s9, s10, s11}, float4{s12, s13, s14, s15}} {}
+  FLMSL_INLINE constexpr explicit float4x4(float d) : columns{float4{d, 0, 0, 0}, float4{0, d, 0, 0}, float4{0, 0, d, 0}, float4{0, 0, 0, d}} {}
+  FLMSL_INLINE constexpr float4 operator[](int i) const { return columns[i]; }
   FLMSL_INLINE float4& operator[](int i) { return columns[i]; }
   float4x4(const float4x4&) = default; float4x4& operator=(const float4x4&) = default;
   FLMSL_INLINE float4x4(const __constant float4x4& o) { for (int i = 0; i < 4; i++) columns[i] = o.columns[i]; }
@@ -825,7 +880,7 @@ constexpr ulong sdefault = (1ul | (1ul << 3) | (1ul << 6)) | (0x7bfful << 40);  
 template<class... A> constexpr ulong spack(A... a) { ulong v = sdefault; ((v = sp(v, a)), ...); return v; }
 }
 struct sampler { __constant _sampler_t* s; ulong st;
-  sampler() = default;
+  constexpr sampler() : s(nullptr), st(__msl_s::sdefault) {}
   template<class... A> constexpr explicit sampler(A... a) : s(nullptr), st(__msl_s::spack(a...)) {}
   FLMSL_INLINE __constant _sampler_t* ptr() const { return s ? s : (__constant _sampler_t*)st; }
 };
@@ -896,6 +951,7 @@ template<class T, access A = access::sample> struct texture2d;
 template<access A> struct texture2d<float, A> { __global _texture_2d_t* t;
   FLMSL_INLINE float4 sample(sampler s, float2 c) const { return __air_sample_2d_float(t, s.ptr(), c, true, (int2)0, false, 0.0f, 0.0f, 0); }
   FLMSL_INLINE float4 sample(sampler s, float2 c, level l) const { return __air_sample_2d_float(t, s.ptr(), c, true, (int2)0, true, l.lod, 0.0f, 0); }
+  FLMSL_INLINE float4 sample(sampler s, float2 c, level l, int2 offset) const { return __air_sample_2d_float(t, s.ptr(), c, true, offset, true, l.lod, 0.0f, 0); }
   FLMSL_INLINE float4 sample(sampler s, float2 c, bias b) const { return __air_sample_2d_float(t, s.ptr(), c, true, (int2)0, false, b.value, 0.0f, 0); }
   FLMSL_INLINE float4 sample(sampler s, float2 c, gradient2d g) const { float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
@@ -908,6 +964,7 @@ template<access A> struct texture2d<float, A> { __global _texture_2d_t* t;
 template<access A> struct texture2d<int, A> { __global _texture_2d_t* t;
   FLMSL_INLINE int4 sample(sampler s, float2 c) const { return __air_sample_2d_int(t, s.ptr(), c, true, (int2)0, false, 0.0f, 0.0f, 0); }
   FLMSL_INLINE int4 sample(sampler s, float2 c, level l) const { return __air_sample_2d_int(t, s.ptr(), c, true, (int2)0, true, l.lod, 0.0f, 0); }
+  FLMSL_INLINE int4 sample(sampler s, float2 c, level l, int2 offset) const { return __air_sample_2d_int(t, s.ptr(), c, true, offset, true, l.lod, 0.0f, 0); }
   FLMSL_INLINE int4 sample(sampler s, float2 c, bias b) const { return __air_sample_2d_int(t, s.ptr(), c, true, (int2)0, false, b.value, 0.0f, 0); }
   FLMSL_INLINE int4 sample(sampler s, float2 c, gradient2d g) const { float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
@@ -920,6 +977,7 @@ template<access A> struct texture2d<int, A> { __global _texture_2d_t* t;
 template<access A> struct texture2d<uint, A> { __global _texture_2d_t* t;
   FLMSL_INLINE uint4 sample(sampler s, float2 c) const { return __air_sample_2d_uint(t, s.ptr(), c, true, (int2)0, false, 0.0f, 0.0f, 0); }
   FLMSL_INLINE uint4 sample(sampler s, float2 c, level l) const { return __air_sample_2d_uint(t, s.ptr(), c, true, (int2)0, true, l.lod, 0.0f, 0); }
+  FLMSL_INLINE uint4 sample(sampler s, float2 c, level l, int2 offset) const { return __air_sample_2d_uint(t, s.ptr(), c, true, offset, true, l.lod, 0.0f, 0); }
   FLMSL_INLINE uint4 sample(sampler s, float2 c, bias b) const { return __air_sample_2d_uint(t, s.ptr(), c, true, (int2)0, false, b.value, 0.0f, 0); }
   FLMSL_INLINE uint4 sample(sampler s, float2 c, gradient2d g) const { float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
@@ -929,23 +987,279 @@ template<access A> struct texture2d<uint, A> { __global _texture_2d_t* t;
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
 };
+template<class T, access A = access::sample> struct texture2d_array;
+float4 __air_sample_2da_float(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d_array.v4f32");
+template<access A> struct texture2d_array<float, A> { __global _texture_2d_t* t;
+  FLMSL_INLINE float4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_float(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
+  FLMSL_INLINE float4 sample(sampler s, float2 c, uint layer, level l) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_float(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }
+};
+int4 __air_sample_2da_int(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d_array.v4i32");
+template<access A> struct texture2d_array<int, A> { __global _texture_2d_t* t;
+  FLMSL_INLINE int4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_int(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
+  FLMSL_INLINE int4 sample(sampler s, float2 c, uint layer, level l) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_int(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }
+};
+uint4 __air_sample_2da_uint(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d_array.v4i32");
+template<access A> struct texture2d_array<uint, A> { __global _texture_2d_t* t;
+  FLMSL_INLINE uint4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_uint(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
+  FLMSL_INLINE uint4 sample(sampler s, float2 c, uint layer, level l) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_uint(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }
+};
 namespace fast { using namespace ::metal; } namespace precise { using namespace ::metal; }
 } // namespace metal
-struct packed_float2 { float x; float y; FLMSL_INLINE packed_float2() = default; FLMSL_INLINE packed_float2(float2 v) : x(v.x), y(v.y) {} FLMSL_INLINE operator float2() const { return ::__msl::make<float2>(x, y); } FLMSL_INLINE float operator[](int i) const { return ((float2)*this)[i]; } };
-struct packed_float3 { float x; float y; float z; FLMSL_INLINE packed_float3() = default; FLMSL_INLINE packed_float3(float3 v) : x(v.x), y(v.y), z(v.z) {} FLMSL_INLINE operator float3() const { return ::__msl::make<float3>(x, y, z); } FLMSL_INLINE float operator[](int i) const { return ((float3)*this)[i]; } };
-struct packed_float4 { float x; float y; float z; float w; FLMSL_INLINE packed_float4() = default; FLMSL_INLINE packed_float4(float4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {} FLMSL_INLINE operator float4() const { return ::__msl::make<float4>(x, y, z, w); } FLMSL_INLINE float operator[](int i) const { return ((float4)*this)[i]; } };
-struct packed_int2 { int x; int y; FLMSL_INLINE packed_int2() = default; FLMSL_INLINE packed_int2(int2 v) : x(v.x), y(v.y) {} FLMSL_INLINE operator int2() const { return ::__msl::make<int2>(x, y); } FLMSL_INLINE int operator[](int i) const { return ((int2)*this)[i]; } };
-struct packed_int3 { int x; int y; int z; FLMSL_INLINE packed_int3() = default; FLMSL_INLINE packed_int3(int3 v) : x(v.x), y(v.y), z(v.z) {} FLMSL_INLINE operator int3() const { return ::__msl::make<int3>(x, y, z); } FLMSL_INLINE int operator[](int i) const { return ((int3)*this)[i]; } };
-struct packed_int4 { int x; int y; int z; int w; FLMSL_INLINE packed_int4() = default; FLMSL_INLINE packed_int4(int4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {} FLMSL_INLINE operator int4() const { return ::__msl::make<int4>(x, y, z, w); } FLMSL_INLINE int operator[](int i) const { return ((int4)*this)[i]; } };
-struct packed_uint2 { uint x; uint y; FLMSL_INLINE packed_uint2() = default; FLMSL_INLINE packed_uint2(uint2 v) : x(v.x), y(v.y) {} FLMSL_INLINE operator uint2() const { return ::__msl::make<uint2>(x, y); } FLMSL_INLINE uint operator[](int i) const { return ((uint2)*this)[i]; } };
-struct packed_uint3 { uint x; uint y; uint z; FLMSL_INLINE packed_uint3() = default; FLMSL_INLINE packed_uint3(uint3 v) : x(v.x), y(v.y), z(v.z) {} FLMSL_INLINE operator uint3() const { return ::__msl::make<uint3>(x, y, z); } FLMSL_INLINE uint operator[](int i) const { return ((uint3)*this)[i]; } };
-struct packed_uint4 { uint x; uint y; uint z; uint w; FLMSL_INLINE packed_uint4() = default; FLMSL_INLINE packed_uint4(uint4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {} FLMSL_INLINE operator uint4() const { return ::__msl::make<uint4>(x, y, z, w); } FLMSL_INLINE uint operator[](int i) const { return ((uint4)*this)[i]; } };
-struct packed_char2 { char x; char y; FLMSL_INLINE packed_char2() = default; FLMSL_INLINE packed_char2(char2 v) : x(v.x), y(v.y) {} FLMSL_INLINE operator char2() const { return ::__msl::make<char2>(x, y); } FLMSL_INLINE char operator[](int i) const { return ((char2)*this)[i]; } };
-struct packed_char3 { char x; char y; char z; FLMSL_INLINE packed_char3() = default; FLMSL_INLINE packed_char3(char3 v) : x(v.x), y(v.y), z(v.z) {} FLMSL_INLINE operator char3() const { return ::__msl::make<char3>(x, y, z); } FLMSL_INLINE char operator[](int i) const { return ((char3)*this)[i]; } };
-struct packed_char4 { char x; char y; char z; char w; FLMSL_INLINE packed_char4() = default; FLMSL_INLINE packed_char4(char4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {} FLMSL_INLINE operator char4() const { return ::__msl::make<char4>(x, y, z, w); } FLMSL_INLINE char operator[](int i) const { return ((char4)*this)[i]; } };
-struct packed_uchar2 { uchar x; uchar y; FLMSL_INLINE packed_uchar2() = default; FLMSL_INLINE packed_uchar2(uchar2 v) : x(v.x), y(v.y) {} FLMSL_INLINE operator uchar2() const { return ::__msl::make<uchar2>(x, y); } FLMSL_INLINE uchar operator[](int i) const { return ((uchar2)*this)[i]; } };
-struct packed_uchar3 { uchar x; uchar y; uchar z; FLMSL_INLINE packed_uchar3() = default; FLMSL_INLINE packed_uchar3(uchar3 v) : x(v.x), y(v.y), z(v.z) {} FLMSL_INLINE operator uchar3() const { return ::__msl::make<uchar3>(x, y, z); } FLMSL_INLINE uchar operator[](int i) const { return ((uchar3)*this)[i]; } };
-struct packed_uchar4 { uchar x; uchar y; uchar z; uchar w; FLMSL_INLINE packed_uchar4() = default; FLMSL_INLINE packed_uchar4(uchar4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {} FLMSL_INLINE operator uchar4() const { return ::__msl::make<uchar4>(x, y, z, w); } FLMSL_INLINE uchar operator[](int i) const { return ((uchar4)*this)[i]; } };
+struct packed_float2 { float x; float y; FLMSL_INLINE packed_float2() = default;
+  FLMSL_INLINE packed_float2(float2 v) : x(v.x), y(v.y) {}
+  packed_float2(const packed_float2&) = default; packed_float2& operator=(const packed_float2&) = default;
+  FLMSL_INLINE packed_float2(float v) : x(v), y(v) {}
+  FLMSL_INLINE packed_float2(float a0, float a1) : x(a0), y(a1) {}
+  FLMSL_INLINE packed_float2(const __constant packed_float2& v) : x(v.x), y(v.y) {}
+  FLMSL_INLINE operator float2() const { return ::__msl::make<float2>(x, y); }
+  FLMSL_INLINE float operator[](int i) const { return ((float2)*this)[i]; }
+  FLMSL_INLINE operator float2() const __constant { return ::__msl::make<float2>(x, y); }
+  FLMSL_INLINE float operator[](int i) const __constant { return ((float2)*this)[i]; }
+  FLMSL_INLINE operator float2() const __global { return ::__msl::make<float2>(x, y); }
+  FLMSL_INLINE float operator[](int i) const __global { return ((float2)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_float2> { static constexpr int n = 2; typedef float e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_float2 a) { float2 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_float3 { float x; float y; float z; FLMSL_INLINE packed_float3() = default;
+  FLMSL_INLINE packed_float3(float3 v) : x(v.x), y(v.y), z(v.z) {}
+  packed_float3(const packed_float3&) = default; packed_float3& operator=(const packed_float3&) = default;
+  FLMSL_INLINE packed_float3(float v) : x(v), y(v), z(v) {}
+  FLMSL_INLINE packed_float3(float a0, float a1, float a2) : x(a0), y(a1), z(a2) {}
+  FLMSL_INLINE packed_float3(const __constant packed_float3& v) : x(v.x), y(v.y), z(v.z) {}
+  FLMSL_INLINE operator float3() const { return ::__msl::make<float3>(x, y, z); }
+  FLMSL_INLINE float operator[](int i) const { return ((float3)*this)[i]; }
+  FLMSL_INLINE operator float3() const __constant { return ::__msl::make<float3>(x, y, z); }
+  FLMSL_INLINE float operator[](int i) const __constant { return ((float3)*this)[i]; }
+  FLMSL_INLINE operator float3() const __global { return ::__msl::make<float3>(x, y, z); }
+  FLMSL_INLINE float operator[](int i) const __global { return ((float3)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_float3> { static constexpr int n = 3; typedef float e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_float3 a) { float3 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_float4 { float x; float y; float z; float w; FLMSL_INLINE packed_float4() = default;
+  FLMSL_INLINE packed_float4(float4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  packed_float4(const packed_float4&) = default; packed_float4& operator=(const packed_float4&) = default;
+  FLMSL_INLINE packed_float4(float v) : x(v), y(v), z(v), w(v) {}
+  FLMSL_INLINE packed_float4(float a0, float a1, float a2, float a3) : x(a0), y(a1), z(a2), w(a3) {}
+  FLMSL_INLINE packed_float4(const __constant packed_float4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  FLMSL_INLINE operator float4() const { return ::__msl::make<float4>(x, y, z, w); }
+  FLMSL_INLINE float operator[](int i) const { return ((float4)*this)[i]; }
+  FLMSL_INLINE operator float4() const __constant { return ::__msl::make<float4>(x, y, z, w); }
+  FLMSL_INLINE float operator[](int i) const __constant { return ((float4)*this)[i]; }
+  FLMSL_INLINE operator float4() const __global { return ::__msl::make<float4>(x, y, z, w); }
+  FLMSL_INLINE float operator[](int i) const __global { return ((float4)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_float4> { static constexpr int n = 4; typedef float e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_float4 a) { float4 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_int2 { int x; int y; FLMSL_INLINE packed_int2() = default;
+  FLMSL_INLINE packed_int2(int2 v) : x(v.x), y(v.y) {}
+  packed_int2(const packed_int2&) = default; packed_int2& operator=(const packed_int2&) = default;
+  FLMSL_INLINE packed_int2(int v) : x(v), y(v) {}
+  FLMSL_INLINE packed_int2(int a0, int a1) : x(a0), y(a1) {}
+  FLMSL_INLINE packed_int2(const __constant packed_int2& v) : x(v.x), y(v.y) {}
+  FLMSL_INLINE operator int2() const { return ::__msl::make<int2>(x, y); }
+  FLMSL_INLINE int operator[](int i) const { return ((int2)*this)[i]; }
+  FLMSL_INLINE operator int2() const __constant { return ::__msl::make<int2>(x, y); }
+  FLMSL_INLINE int operator[](int i) const __constant { return ((int2)*this)[i]; }
+  FLMSL_INLINE operator int2() const __global { return ::__msl::make<int2>(x, y); }
+  FLMSL_INLINE int operator[](int i) const __global { return ((int2)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_int2> { static constexpr int n = 2; typedef int e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_int2 a) { int2 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_int3 { int x; int y; int z; FLMSL_INLINE packed_int3() = default;
+  FLMSL_INLINE packed_int3(int3 v) : x(v.x), y(v.y), z(v.z) {}
+  packed_int3(const packed_int3&) = default; packed_int3& operator=(const packed_int3&) = default;
+  FLMSL_INLINE packed_int3(int v) : x(v), y(v), z(v) {}
+  FLMSL_INLINE packed_int3(int a0, int a1, int a2) : x(a0), y(a1), z(a2) {}
+  FLMSL_INLINE packed_int3(const __constant packed_int3& v) : x(v.x), y(v.y), z(v.z) {}
+  FLMSL_INLINE operator int3() const { return ::__msl::make<int3>(x, y, z); }
+  FLMSL_INLINE int operator[](int i) const { return ((int3)*this)[i]; }
+  FLMSL_INLINE operator int3() const __constant { return ::__msl::make<int3>(x, y, z); }
+  FLMSL_INLINE int operator[](int i) const __constant { return ((int3)*this)[i]; }
+  FLMSL_INLINE operator int3() const __global { return ::__msl::make<int3>(x, y, z); }
+  FLMSL_INLINE int operator[](int i) const __global { return ((int3)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_int3> { static constexpr int n = 3; typedef int e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_int3 a) { int3 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_int4 { int x; int y; int z; int w; FLMSL_INLINE packed_int4() = default;
+  FLMSL_INLINE packed_int4(int4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  packed_int4(const packed_int4&) = default; packed_int4& operator=(const packed_int4&) = default;
+  FLMSL_INLINE packed_int4(int v) : x(v), y(v), z(v), w(v) {}
+  FLMSL_INLINE packed_int4(int a0, int a1, int a2, int a3) : x(a0), y(a1), z(a2), w(a3) {}
+  FLMSL_INLINE packed_int4(const __constant packed_int4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  FLMSL_INLINE operator int4() const { return ::__msl::make<int4>(x, y, z, w); }
+  FLMSL_INLINE int operator[](int i) const { return ((int4)*this)[i]; }
+  FLMSL_INLINE operator int4() const __constant { return ::__msl::make<int4>(x, y, z, w); }
+  FLMSL_INLINE int operator[](int i) const __constant { return ((int4)*this)[i]; }
+  FLMSL_INLINE operator int4() const __global { return ::__msl::make<int4>(x, y, z, w); }
+  FLMSL_INLINE int operator[](int i) const __global { return ((int4)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_int4> { static constexpr int n = 4; typedef int e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_int4 a) { int4 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_uint2 { uint x; uint y; FLMSL_INLINE packed_uint2() = default;
+  FLMSL_INLINE packed_uint2(uint2 v) : x(v.x), y(v.y) {}
+  packed_uint2(const packed_uint2&) = default; packed_uint2& operator=(const packed_uint2&) = default;
+  FLMSL_INLINE packed_uint2(uint v) : x(v), y(v) {}
+  FLMSL_INLINE packed_uint2(uint a0, uint a1) : x(a0), y(a1) {}
+  FLMSL_INLINE packed_uint2(const __constant packed_uint2& v) : x(v.x), y(v.y) {}
+  FLMSL_INLINE operator uint2() const { return ::__msl::make<uint2>(x, y); }
+  FLMSL_INLINE uint operator[](int i) const { return ((uint2)*this)[i]; }
+  FLMSL_INLINE operator uint2() const __constant { return ::__msl::make<uint2>(x, y); }
+  FLMSL_INLINE uint operator[](int i) const __constant { return ((uint2)*this)[i]; }
+  FLMSL_INLINE operator uint2() const __global { return ::__msl::make<uint2>(x, y); }
+  FLMSL_INLINE uint operator[](int i) const __global { return ((uint2)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_uint2> { static constexpr int n = 2; typedef uint e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_uint2 a) { uint2 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_uint3 { uint x; uint y; uint z; FLMSL_INLINE packed_uint3() = default;
+  FLMSL_INLINE packed_uint3(uint3 v) : x(v.x), y(v.y), z(v.z) {}
+  packed_uint3(const packed_uint3&) = default; packed_uint3& operator=(const packed_uint3&) = default;
+  FLMSL_INLINE packed_uint3(uint v) : x(v), y(v), z(v) {}
+  FLMSL_INLINE packed_uint3(uint a0, uint a1, uint a2) : x(a0), y(a1), z(a2) {}
+  FLMSL_INLINE packed_uint3(const __constant packed_uint3& v) : x(v.x), y(v.y), z(v.z) {}
+  FLMSL_INLINE operator uint3() const { return ::__msl::make<uint3>(x, y, z); }
+  FLMSL_INLINE uint operator[](int i) const { return ((uint3)*this)[i]; }
+  FLMSL_INLINE operator uint3() const __constant { return ::__msl::make<uint3>(x, y, z); }
+  FLMSL_INLINE uint operator[](int i) const __constant { return ((uint3)*this)[i]; }
+  FLMSL_INLINE operator uint3() const __global { return ::__msl::make<uint3>(x, y, z); }
+  FLMSL_INLINE uint operator[](int i) const __global { return ((uint3)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_uint3> { static constexpr int n = 3; typedef uint e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_uint3 a) { uint3 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_uint4 { uint x; uint y; uint z; uint w; FLMSL_INLINE packed_uint4() = default;
+  FLMSL_INLINE packed_uint4(uint4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  packed_uint4(const packed_uint4&) = default; packed_uint4& operator=(const packed_uint4&) = default;
+  FLMSL_INLINE packed_uint4(uint v) : x(v), y(v), z(v), w(v) {}
+  FLMSL_INLINE packed_uint4(uint a0, uint a1, uint a2, uint a3) : x(a0), y(a1), z(a2), w(a3) {}
+  FLMSL_INLINE packed_uint4(const __constant packed_uint4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  FLMSL_INLINE operator uint4() const { return ::__msl::make<uint4>(x, y, z, w); }
+  FLMSL_INLINE uint operator[](int i) const { return ((uint4)*this)[i]; }
+  FLMSL_INLINE operator uint4() const __constant { return ::__msl::make<uint4>(x, y, z, w); }
+  FLMSL_INLINE uint operator[](int i) const __constant { return ((uint4)*this)[i]; }
+  FLMSL_INLINE operator uint4() const __global { return ::__msl::make<uint4>(x, y, z, w); }
+  FLMSL_INLINE uint operator[](int i) const __global { return ((uint4)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_uint4> { static constexpr int n = 4; typedef uint e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_uint4 a) { uint4 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_char2 { char x; char y; FLMSL_INLINE packed_char2() = default;
+  FLMSL_INLINE packed_char2(char2 v) : x(v.x), y(v.y) {}
+  packed_char2(const packed_char2&) = default; packed_char2& operator=(const packed_char2&) = default;
+  FLMSL_INLINE packed_char2(char v) : x(v), y(v) {}
+  FLMSL_INLINE packed_char2(char a0, char a1) : x(a0), y(a1) {}
+  FLMSL_INLINE packed_char2(const __constant packed_char2& v) : x(v.x), y(v.y) {}
+  FLMSL_INLINE operator char2() const { return ::__msl::make<char2>(x, y); }
+  FLMSL_INLINE char operator[](int i) const { return ((char2)*this)[i]; }
+  FLMSL_INLINE operator char2() const __constant { return ::__msl::make<char2>(x, y); }
+  FLMSL_INLINE char operator[](int i) const __constant { return ((char2)*this)[i]; }
+  FLMSL_INLINE operator char2() const __global { return ::__msl::make<char2>(x, y); }
+  FLMSL_INLINE char operator[](int i) const __global { return ((char2)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_char2> { static constexpr int n = 2; typedef char e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_char2 a) { char2 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_char3 { char x; char y; char z; FLMSL_INLINE packed_char3() = default;
+  FLMSL_INLINE packed_char3(char3 v) : x(v.x), y(v.y), z(v.z) {}
+  packed_char3(const packed_char3&) = default; packed_char3& operator=(const packed_char3&) = default;
+  FLMSL_INLINE packed_char3(char v) : x(v), y(v), z(v) {}
+  FLMSL_INLINE packed_char3(char a0, char a1, char a2) : x(a0), y(a1), z(a2) {}
+  FLMSL_INLINE packed_char3(const __constant packed_char3& v) : x(v.x), y(v.y), z(v.z) {}
+  FLMSL_INLINE operator char3() const { return ::__msl::make<char3>(x, y, z); }
+  FLMSL_INLINE char operator[](int i) const { return ((char3)*this)[i]; }
+  FLMSL_INLINE operator char3() const __constant { return ::__msl::make<char3>(x, y, z); }
+  FLMSL_INLINE char operator[](int i) const __constant { return ((char3)*this)[i]; }
+  FLMSL_INLINE operator char3() const __global { return ::__msl::make<char3>(x, y, z); }
+  FLMSL_INLINE char operator[](int i) const __global { return ((char3)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_char3> { static constexpr int n = 3; typedef char e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_char3 a) { char3 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_char4 { char x; char y; char z; char w; FLMSL_INLINE packed_char4() = default;
+  FLMSL_INLINE packed_char4(char4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  packed_char4(const packed_char4&) = default; packed_char4& operator=(const packed_char4&) = default;
+  FLMSL_INLINE packed_char4(char v) : x(v), y(v), z(v), w(v) {}
+  FLMSL_INLINE packed_char4(char a0, char a1, char a2, char a3) : x(a0), y(a1), z(a2), w(a3) {}
+  FLMSL_INLINE packed_char4(const __constant packed_char4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  FLMSL_INLINE operator char4() const { return ::__msl::make<char4>(x, y, z, w); }
+  FLMSL_INLINE char operator[](int i) const { return ((char4)*this)[i]; }
+  FLMSL_INLINE operator char4() const __constant { return ::__msl::make<char4>(x, y, z, w); }
+  FLMSL_INLINE char operator[](int i) const __constant { return ((char4)*this)[i]; }
+  FLMSL_INLINE operator char4() const __global { return ::__msl::make<char4>(x, y, z, w); }
+  FLMSL_INLINE char operator[](int i) const __global { return ((char4)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_char4> { static constexpr int n = 4; typedef char e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_char4 a) { char4 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_uchar2 { uchar x; uchar y; FLMSL_INLINE packed_uchar2() = default;
+  FLMSL_INLINE packed_uchar2(uchar2 v) : x(v.x), y(v.y) {}
+  packed_uchar2(const packed_uchar2&) = default; packed_uchar2& operator=(const packed_uchar2&) = default;
+  FLMSL_INLINE packed_uchar2(uchar v) : x(v), y(v) {}
+  FLMSL_INLINE packed_uchar2(uchar a0, uchar a1) : x(a0), y(a1) {}
+  FLMSL_INLINE packed_uchar2(const __constant packed_uchar2& v) : x(v.x), y(v.y) {}
+  FLMSL_INLINE operator uchar2() const { return ::__msl::make<uchar2>(x, y); }
+  FLMSL_INLINE uchar operator[](int i) const { return ((uchar2)*this)[i]; }
+  FLMSL_INLINE operator uchar2() const __constant { return ::__msl::make<uchar2>(x, y); }
+  FLMSL_INLINE uchar operator[](int i) const __constant { return ((uchar2)*this)[i]; }
+  FLMSL_INLINE operator uchar2() const __global { return ::__msl::make<uchar2>(x, y); }
+  FLMSL_INLINE uchar operator[](int i) const __global { return ((uchar2)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_uchar2> { static constexpr int n = 2; typedef uchar e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_uchar2 a) { uchar2 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_uchar3 { uchar x; uchar y; uchar z; FLMSL_INLINE packed_uchar3() = default;
+  FLMSL_INLINE packed_uchar3(uchar3 v) : x(v.x), y(v.y), z(v.z) {}
+  packed_uchar3(const packed_uchar3&) = default; packed_uchar3& operator=(const packed_uchar3&) = default;
+  FLMSL_INLINE packed_uchar3(uchar v) : x(v), y(v), z(v) {}
+  FLMSL_INLINE packed_uchar3(uchar a0, uchar a1, uchar a2) : x(a0), y(a1), z(a2) {}
+  FLMSL_INLINE packed_uchar3(const __constant packed_uchar3& v) : x(v.x), y(v.y), z(v.z) {}
+  FLMSL_INLINE operator uchar3() const { return ::__msl::make<uchar3>(x, y, z); }
+  FLMSL_INLINE uchar operator[](int i) const { return ((uchar3)*this)[i]; }
+  FLMSL_INLINE operator uchar3() const __constant { return ::__msl::make<uchar3>(x, y, z); }
+  FLMSL_INLINE uchar operator[](int i) const __constant { return ((uchar3)*this)[i]; }
+  FLMSL_INLINE operator uchar3() const __global { return ::__msl::make<uchar3>(x, y, z); }
+  FLMSL_INLINE uchar operator[](int i) const __global { return ((uchar3)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_uchar3> { static constexpr int n = 3; typedef uchar e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_uchar3 a) { uchar3 v = a; return __builtin_convertvector(v, V); }
+}
+struct packed_uchar4 { uchar x; uchar y; uchar z; uchar w; FLMSL_INLINE packed_uchar4() = default;
+  FLMSL_INLINE packed_uchar4(uchar4 v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  packed_uchar4(const packed_uchar4&) = default; packed_uchar4& operator=(const packed_uchar4&) = default;
+  FLMSL_INLINE packed_uchar4(uchar v) : x(v), y(v), z(v), w(v) {}
+  FLMSL_INLINE packed_uchar4(uchar a0, uchar a1, uchar a2, uchar a3) : x(a0), y(a1), z(a2), w(a3) {}
+  FLMSL_INLINE packed_uchar4(const __constant packed_uchar4& v) : x(v.x), y(v.y), z(v.z), w(v.w) {}
+  FLMSL_INLINE operator uchar4() const { return ::__msl::make<uchar4>(x, y, z, w); }
+  FLMSL_INLINE uchar operator[](int i) const { return ((uchar4)*this)[i]; }
+  FLMSL_INLINE operator uchar4() const __constant { return ::__msl::make<uchar4>(x, y, z, w); }
+  FLMSL_INLINE uchar operator[](int i) const __constant { return ((uchar4)*this)[i]; }
+  FLMSL_INLINE operator uchar4() const __global { return ::__msl::make<uchar4>(x, y, z, w); }
+  FLMSL_INLINE uchar operator[](int i) const __global { return ((uchar4)*this)[i]; }
+};
+namespace __msl {
+template<> struct vtr<packed_uchar4> { static constexpr int n = 4; typedef uchar e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(packed_uchar4 a) { uchar4 v = a; return __builtin_convertvector(v, V); }
+}
 typedef packed_float2 packed_half2;
 typedef packed_float3 packed_half3;
 typedef packed_float4 packed_half4;

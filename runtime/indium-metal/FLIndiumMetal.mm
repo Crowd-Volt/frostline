@@ -83,6 +83,24 @@ static struct objc_method_description fl_find_desc(Protocol *p, SEL s, int depth
 @end
 @implementation FLIObject
 + (Protocol *)fl_protocol { return nil; }
+// lab 3 v61 L3-0333: a REQUIRED method of the object's protocol that is not implemented now exists (class_addMethod with
+// _objc_msgForward, so it still answers 0/nil through forwardInvocation: and the missing-API log). Callers that check a
+// method's presence before sending it (objc2's debug message check in Rust: wgpu stopped with "invalid message send to
+// -[FLIDevice supportsVertexAmplificationCount:]: method not found") reach the 0 answer instead of panicking. Optional
+// methods are not added: respondsToSelector: on them keeps its meaning for the apps that choose a path by it.
++ (BOOL)resolveInstanceMethod:(SEL)s {
+    Protocol *p = [self fl_protocol];
+    if (p && !getenv("FROSTLINE_INDIUM_NO_RESOLVE")) {
+        struct objc_method_description d = protocol_getMethodDescription(p, s, YES, YES);
+        if (!d.name) {
+            unsigned n = 0; Protocol * __unsafe_unretained *ps = protocol_copyProtocolList(p, &n);
+            for (unsigned i = 0; i < n && !d.name; i++) d = protocol_getMethodDescription(ps[i], s, YES, YES);
+            free(ps);
+        }
+        if (d.name && d.types && class_addMethod(self, s, _objc_msgForward, d.types)) return YES;
+    }
+    return [super resolveInstanceMethod:s];
+}
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)s {
     NSMethodSignature *m = [super methodSignatureForSelector:s];
     if (m) return m;
@@ -624,9 +642,49 @@ static void fl_surface_writeback(FLITexture *t) {
     if (k <= 3 || (fl_trace && (k & (k - 1)) == 0)) FLLOG("iosurface writeback #%ld %zux%zu fmt=%lu surface bpr=%zu%s", k, w, h, (unsigned long)root->_fmt, sbpr, dst ? "" : " (no base address)");
 }
 
+// lab 3 v61 L3-0333: MTLSharedEvent as a CPU-signalled counter (wgpu builds its fences on shared events). A command buffer's
+// encodeSignalEvent:value: sets the value when that command buffer completes (Indium executes a command buffer in order);
+// listeners run on their dispatch queue once the value is reached. Cross-process handles are not provided (nil).
+@interface FLISharedEvent : FLIObject <MTLSharedEvent>
+- (void)fl_signal:(uint64_t)v;
+@end
+@implementation FLISharedEvent { std::atomic<uint64_t> _value; NSMutableArray *_pending; }
++ (Protocol *)fl_protocol { return @protocol(MTLSharedEvent); }
+- (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
+- (uint64_t)signaledValue { return _value.load(); }
+- (void)setSignaledValue:(uint64_t)v { [self fl_signal:v]; }
+- (void)fl_signal:(uint64_t)v {
+    NSArray *due = nil;
+    @synchronized (self) {
+        _value.store(v);
+        if (_pending.count) {
+            NSMutableArray *keep = [NSMutableArray array], *fire = [NSMutableArray array];
+            for (NSArray *e in _pending) [([e[0] unsignedLongLongValue] <= v ? fire : keep) addObject:e];
+            _pending = keep; due = fire;
+        }
+    }
+    for (NSArray *e in due) {
+        MTLSharedEventListener *l = e[1]; MTLSharedEventNotificationBlock b = e[2]; uint64_t at = [e[0] unsignedLongLongValue];
+        dispatch_async(l.dispatchQueue ?: dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ b((id<MTLSharedEvent>)self, at); });
+    }
+}
+- (void)notifyListener:(MTLSharedEventListener *)l atValue:(uint64_t)v block:(MTLSharedEventNotificationBlock)b {
+    BOOL now;
+    @synchronized (self) { now = _value.load() >= v; if (!now) { if (!_pending) _pending = [NSMutableArray array]; [_pending addObject:@[@(v), l ?: [MTLSharedEventListener new], [b copy]]]; } }
+    if (now) dispatch_async(l.dispatchQueue ?: dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{ b((id<MTLSharedEvent>)self, v); });
+}
+- (MTLSharedEventHandle *)newSharedEventHandle { return nil; }
+- (BOOL)waitUntilSignaledValue:(uint64_t)v timeoutMS:(uint64_t)ms {
+    double end = fl_now_ms() + (double)ms;
+    while (_value.load() < v) { if (fl_now_ms() >= end) return NO; usleep(200); }
+    return YES;
+}
+@end
+
 @implementation FLICommandBuffer {
     @public std::shared_ptr<Indium::CommandBuffer> _cb; id<MTLCommandQueue> _queue; NSMutableArray *_completed, *_scheduled, *_present;
     MTLCommandBufferStatus _status; BOOL _committed; dispatch_group_t _done; double _commitMs; NSMutableSet *_refs;
+    NSMutableArray *_signals;   // lab 3 v61 L3-0333: (shared event, value) pairs set at completion
 }
 - (void)fl_retain:(id)o { @synchronized (self) { if (!_refs) _refs = [NSMutableSet set]; [_refs addObject:o]; } }
 + (Protocol *)fl_protocol { return @protocol(MTLCommandBuffer); }
@@ -650,7 +708,10 @@ static void fl_surface_writeback(FLITexture *t) {
 - (void)presentDrawable:(id<MTLDrawable>)d atTime:(CFTimeInterval)t { [self presentDrawable:d]; }
 - (void)presentDrawable:(id<MTLDrawable>)d afterMinimumDuration:(CFTimeInterval)t { [self presentDrawable:d]; }
 - (void)encodeWaitForEvent:(id<MTLEvent>)e value:(uint64_t)v {}
-- (void)encodeSignalEvent:(id<MTLEvent>)e value:(uint64_t)v {}
+- (void)encodeSignalEvent:(id<MTLEvent>)e value:(uint64_t)v {
+    if (![(id)e isKindOfClass:[FLISharedEvent class]]) return;
+    @synchronized (self) { if (!_signals) _signals = [NSMutableArray array]; [_signals addObject:@[e, @(v)]]; }
+}
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)p {
     FLHIT();
     Indium::RenderPassDescriptor rp {};
@@ -727,6 +788,8 @@ static void fl_surface_writeback(FLITexture *t) {
     [self fl_finishHandlers:present handlers:hs];
 }
 - (void)fl_finishHandlers:(NSArray *)present handlers:(NSArray *)hs {
+    NSArray *signals; @synchronized (self) { signals = _signals; _signals = nil; }
+    for (NSArray *sv in signals) [(FLISharedEvent *)sv[0] fl_signal:[sv[1] unsignedLongLongValue]];
     for (id d in present) {
         if ([d isKindOfClass:[FLIDrawable class]]) dispatch_async(fl_present_queue(), ^{ [(FLIDrawable *)d fl_presentNow]; });
         else [d present];
@@ -1016,6 +1079,8 @@ static Indium::StencilDescriptor fl_stencil(MTLStencilDescriptor *s) {
 }
 - (id<MTLFence>)newFence { return (id<MTLFence>)[FLIObject new]; }
 - (id<MTLEvent>)newEvent { return (id<MTLEvent>)[FLIObject new]; }
+- (id<MTLSharedEvent>)newSharedEvent { return (id<MTLSharedEvent>)[FLISharedEvent new]; }   // lab 3 v61 L3-0333
+- (BOOL)supportsVertexAmplificationCount:(NSUInteger)n { return n <= 1; }   // lab 3 v61 L3-0333: no multiview amplification
 - (id<MTLLibrary>)fl_library:(const void *)bytes length:(size_t)len error:(NSError **)e {
     double t0 = fl_now_ms();
     std::shared_ptr<Indium::Library> l;

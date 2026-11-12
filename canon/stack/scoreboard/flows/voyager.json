@@ -17,7 +17,7 @@
  "core": {
   "gate": null,
   "validated": "not validated on Linux: redrafted by lab 4 t46 (L4-0145) from aeharding/voyager source and its Playwright e2e tests (e2e/lemmyv1/auth.spec.ts) at the pinned SHA and the Mac first screen; every step cites its evidence in \"note\" (VERIFIED = read in source/tests/frame, INFERRED = derived). No step was fitted to a Linux run",
-  "why": "log in to the lab Lemmy (https://127.0.0.1 over the lab CA; Voyager takes a bare host and forces https) through Get Started -> Log In -> server -> credentials -> Confirm (the upstream Playwright path, e2e/lemmyv1/auth.spec.ts) -> Communities -> Local shows the seeded post -> open it -> its comment shows",
+  "why": "log in to the lab Lemmy (https://127.0.0.2 over the lab CA (its own loopback address since L4-0152, so GoToSocial keeps 127.0.0.1:443); Voyager takes a bare host and forces https) through Get Started -> Log In -> server -> credentials -> Confirm (the upstream Playwright path, e2e/lemmyv1/auth.spec.ts) -> Communities -> Local shows the seeded post -> open it -> its comment shows",
   "steps": [
    {
     "tap_label": "lemmy.zip",
@@ -41,7 +41,7 @@
     "note": "VERIFIED: welcome/Buttons.tsx:64-87 (Join lemmy.zip / Pick another server / Learn More / Log In); 'Log In' pushes PickLoginServer; e2e auth.spec.ts:34 {name:'Log In', exact:true}; exact so the guest text 'Log in to vote...' never matches"
    },
    {
-    "type": "127.0.0.1",
+    "type": "127.0.0.2",
     "focus": "Enter URL or search for your server",
     "note": "VERIFIED: PickLoginServer.tsx:128-133 IonSearchbar placeholder; a bare host: stripProtocol (url.ts:190-192) and https forced (client.ts:34-40); 127.0.0.1 passes isValidHostname + contains '.' (PickLoginServer.tsx:48-56, url.ts:143-173); fixture hostname 127.0.0.1, TLS front with the lab CA (SAN IP:127.0.0.1)"
    },
@@ -100,7 +100,7 @@
    {
     "tap_label": "Local",
     "contains": true,
-    "note": "VERIFIED: ResolvedCommunitiesList.tsx:146-152 + items/SpecialItem.tsx:46-57,84-95 row 'Local' / 'Posts from communities on 127.0.0.1'"
+    "note": "VERIFIED: ResolvedCommunitiesList.tsx:146-152 + items/SpecialItem.tsx:46-57,84-95 row 'Local' / 'Posts from communities on 127.0.0.2'"
    },
    {
     "expect": "Hello from the Frostline lab",

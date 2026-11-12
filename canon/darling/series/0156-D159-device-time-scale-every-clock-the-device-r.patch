@@ -1,0 +1,598 @@
+daeee9a L3-0331: device time scale: every clock the device reads runs at 1/N from one epoch; relative waits last N times longer; darlingserver's Mach time and its timer deadline follow
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Thu, 12 Nov 2026 01:37:51 +0000
+Subject: [PATCH] L3-0331: device time scale: every clock the device reads runs
+ at 1/N from one epoch; relative waits last N times longer; darlingserver's
+ Mach time and its timer deadline follow
+
+What: with FROSTLINE_TIME_SCALE=N (2..1000), FROSTLINE_TIME_EPOCH_NS=E (host CLOCK_MONOTONIC at `up`) and FROSTLINE_TIME_EPOCH_REAL_NS (host CLOCK_REALTIME at E), set once per device by run.py (`frostline up --time-scale N`):
+- libsystem_kernel clock_gettime (frostline_clock_read: REALTIME*/MONOTONIC*/BOOTTIME*, so mach_absolute_time and every libc time read), sys_gettimeofday and kern.boottime read device time = E + (host - E) / N (floor); CPU-time clocks are not scaled
+- relative waits last N times longer: poll/ppoll, select, pselect, __ulock_wait, kevent timeouts (libkqueue linux_kevent_wait) and EVFILT_TIMER spans (convert_to_itimerspec: an absolute deadline is made relative in device time, then scaled)
+- mach_wait_until maps its device-time deadline to the host one: E + (D - E) * N
+- darlingserver's Mach time (duct-tape rtc_nanotime_read) is device time, so mach_msg timeouts, semaphore_timedwait, psynch_cvwait, mk_timer and thread_call deadlines are device time; the one TFD_TIMER_ABSTIME arm (server.cpp dtape_hook_timer_arm) converts back
+- execve keeps the three variables for a program started with a replaced environment
+Unset, 0 or 1: every path is the unchanged one (one predicted branch per clock read or timed wait). Read once at init (__lab3_0255_init via mldr's getenv)
+
+Why: agent-first capture: a CPU renderer that cannot finish a frame in 16.7 ms wall finishes it in 16.7 ms of device time at N, so every app-time frame is presented; timings are reported in app time beside wall time
+
+Evidence: lab 3 v61 TimeProbe (CADisplayLink 60 Hz, frame number drawn as a code read from display.rgba): 600 frames at N=1 display 591-592 distinct (1-9 missing); N=2/4/4/8 display 600/600, 0 missing; wall span 20.08/40.05/40.05/79.87 s for 10.0 s of app time; dispatch_after(1 s), NSTimer(0.5 s), usleep(100 ms), nanosleep(50 ms) read 1.000/0.500/0.100/0.050 s of app time at every N. Bananas: 12.9 presented frames per app second at N=1, 49.3 at N=4
+Origin: lab 3 v61 (L3-0331)
+---
+ .../duct-tape/src/rtclock_arm64.c             |  55 ++++++++-
+ src/external/darlingserver/src/server.cpp     |   3 +
+ src/external/libkqueue/src/linux/platform.c   |  26 ++++-
+ src/external/libkqueue/src/linux/timer.c      |  20 ++++
+ .../linux_premigration/ext/clock_gettime.c    | 110 ++++++++++++++++++
+ .../xnu_syscall/bsd/helper/misc/sysctl_kern.c |   5 +
+ .../src/xnu_syscall/bsd/impl/process/execve.c |  26 +++++
+ .../xnu_syscall/bsd/impl/psynch/ulock_wait.c  |  10 ++
+ .../src/xnu_syscall/bsd/impl/select/poll.c    |  10 ++
+ .../src/xnu_syscall/bsd/impl/select/pselect.c |  16 +++
+ .../src/xnu_syscall/bsd/impl/select/select.c  |  10 ++
+ .../xnu_syscall/bsd/impl/time/gettimeofday.c  |  12 ++
+ .../src/xnu_syscall/mach/impl/mach_time.c     |   6 +
+ .../src/xnu_syscall/mach/impl/mach_traps.c    |   3 +
+ 14 files changed, 310 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/rtclock_arm64.c b/src/external/darlingserver/duct-tape/src/rtclock_arm64.c
+index b45d541..1c66c91 100644
+--- a/src/external/darlingserver/duct-tape/src/rtclock_arm64.c
++++ b/src/external/darlingserver/duct-tape/src/rtclock_arm64.c
+@@ -19,12 +19,65 @@ struct timespec {
+ 
+ int clock_gettime(int clk_id, struct timespec *tp);
+ 
++/* lab 3 v61 L3-0331: the device time scale (`frostline up --time-scale N`). The server's Mach time is the device's: with
++ * FROSTLINE_TIME_SCALE=N (2..1000) and FROSTLINE_TIME_EPOCH_NS=E (host CLOCK_MONOTONIC at `up`, the same variables
++ * libsystem_kernel reads in every device process) it is E + (host - E) / N, so every Mach timeout, semaphore_timedwait,
++ * psynch_cvwait, mk_timer and thread_call deadline the server computes is in device time; the one timerfd that arms them
++ * converts back (dtape_fl_ts_host_deadline, server.cpp dtape_hook_timer_arm). Unset/1 = off, unchanged. */
++extern char* getenv(const char*);
++static int64_t fl_ts_n = -1, fl_ts_e;
++
++static void
++fl_ts_init(void)
++{
++	const char* n = getenv("FROSTLINE_TIME_SCALE");
++	const char* e = getenv("FROSTLINE_TIME_EPOCH_NS");
++	int64_t vn = 0, ve = 0;
++	for (; n && *n >= '0' && *n <= '9'; n++) vn = vn * 10 + (*n - '0');
++	for (; e && *e >= '0' && *e <= '9'; e++) ve = ve * 10 + (*e - '0');
++	if (!n || *n || !e || *e || vn <= 1 || vn > 1000 || ve <= 0) vn = 1;
++	fl_ts_e = ve;
++	__atomic_store_n(&fl_ts_n, vn, __ATOMIC_RELEASE);
++}
++
++static inline int64_t
++fl_ts_scale(void)
++{
++	int64_t n = __atomic_load_n(&fl_ts_n, __ATOMIC_ACQUIRE);
++	if (__builtin_expect(n < 0, 0)) {
++		fl_ts_init();
++		n = fl_ts_n;
++	}
++	return n;
++}
++
+ static uint64_t
+ rtc_nanotime_read(void)
+ {
+ 	struct timespec ts;
+ 	clock_gettime(CLOCK_MONOTONIC, &ts);
+-	return (uint64_t)ts.tv_sec * NSEC_PER_SEC + ts.tv_nsec;
++	uint64_t ns = (uint64_t)ts.tv_sec * NSEC_PER_SEC + ts.tv_nsec;
++	int64_t n = fl_ts_scale();
++	if (__builtin_expect(n > 1, 0)) {
++		int64_t d = (int64_t)ns - fl_ts_e;
++		int64_t q = d / n;
++		if (d % n < 0) q--;
++		ns = (uint64_t)(fl_ts_e + q);
++	}
++	return ns;
++}
++
++/* a device-time deadline (ns) -> host CLOCK_MONOTONIC */
++uint64_t
++dtape_fl_ts_host_deadline(uint64_t deadline)
++{
++	int64_t n = fl_ts_scale();
++	if (n <= 1 || deadline == 0 || deadline == UINT64_MAX || (int64_t)deadline <= fl_ts_e)
++		return deadline;
++	uint64_t span = deadline - (uint64_t)fl_ts_e, r;
++	if (__builtin_mul_overflow(span, (uint64_t)n, &r) || __builtin_add_overflow(r, (uint64_t)fl_ts_e, &r) || r > (uint64_t)INT64_MAX)
++		return (uint64_t)INT64_MAX;
++	return r;
+ }
+ 
+ static inline uint32_t
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 8a204f5..5410426 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -46,6 +46,7 @@
+ #include <algorithm>   /* lab 2 C36 */
+ #include <atomic>   /* lab 3 v49 L3-0278 */
+ extern "C" bool dtape_ool_zerocopy;   /* lab 2 C36: duct-tape memory.c */
++extern "C" uint64_t dtape_fl_ts_host_deadline(uint64_t deadline);   /* lab 3 L3-0331: duct-tape rtclock_arm64.c */
+ 
+ #include <darlingserver/logging.hpp>
+ 
+@@ -194,6 +195,8 @@ struct DTapeHooks {
+ 		if (deadline_ns == UINT64_MAX) {
+ 			deadline_ns = 0;
+ 		}
++		// lab 3 L3-0331: deadlines are device time (rtclock_arm64.c); the timerfd runs on the host's CLOCK_MONOTONIC
++		deadline_ns = dtape_fl_ts_host_deadline(deadline_ns);
+ 
+ 		struct itimerspec newSpec;
+ 		memset(&newSpec.it_interval, 0, sizeof(newSpec.it_interval));
+diff --git a/src/external/libkqueue/src/linux/platform.c b/src/external/libkqueue/src/linux/platform.c
+index 2ea6b65..8093cbb 100644
+--- a/src/external/libkqueue/src/linux/platform.c
++++ b/src/external/libkqueue/src/linux/platform.c
+@@ -150,6 +150,23 @@ static struct epoll_event* epevt_get()
+ 	return epevt;
+ }
+ 
++/* lab 3 L3-0331: --time-scale (libsystem_kernel linux_premigration/ext/clock_gettime.c): device-time spans x N */
++extern long long __fl_ts_n;
++extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
++static void fl_ts_scale_ts(struct timespec* t)
++{
++    if (__builtin_expect(__fl_ts_n <= 1, 1) || t->tv_sec < 0 || t->tv_nsec < 0)
++        return;
++    if ((unsigned long long)t->tv_sec > 0x7fffffffffffffffULL / 1000000000ULL / (unsigned long long)__fl_ts_n) {
++        t->tv_sec = 0x7fffffffffffffffLL / 1000000000LL;
++        t->tv_nsec = 0;
++        return;
++    }
++    unsigned long long ns = __fl_ts_rel_ns((unsigned long long)t->tv_sec * 1000000000ULL + (unsigned long long)t->tv_nsec);
++    t->tv_sec = ns / 1000000000ULL;
++    t->tv_nsec = ns % 1000000000ULL;
++}
++
+ int
+ linux_kevent_wait(
+         struct kqueue *kq, 
+@@ -158,6 +175,13 @@ linux_kevent_wait(
+ {
+     int timeout, nret;
+ 	struct epoll_event* epevt;
++    struct timespec fl_ts;
++
++    if (__builtin_expect(__fl_ts_n > 1, 0) && ts != NULL) {   /* lab 3 L3-0331: a kevent timeout is a device-time span */
++        fl_ts = *ts;
++        fl_ts_scale_ts(&fl_ts);
++        ts = &fl_ts;
++    }
+ 
+     /* Use a high-resolution syscall if the timeout value is less than one millisecond.  */
+     if (ts != NULL && ts->tv_sec == 0 && ts->tv_nsec > 0 && ts->tv_nsec < 1000000) {
+@@ -172,7 +196,7 @@ linux_kevent_wait(
+         if (ts == NULL) 
+             timeout = -1;
+         else
+-            timeout = (1000 * ts->tv_sec) + (ts->tv_nsec / 1000000);
++            timeout = (__fl_ts_n > 1 && ts->tv_sec > 2000000) ? 2000000000 : (int)((1000 * ts->tv_sec) + (ts->tv_nsec / 1000000));   /* lab 3 L3-0331: a scaled span never overflows int */
+     }
+ 
+ 	epevt = epevt_get();
+diff --git a/src/external/libkqueue/src/linux/timer.c b/src/external/libkqueue/src/linux/timer.c
+index 6cfa34b..13e677f 100644
+--- a/src/external/libkqueue/src/linux/timer.c
++++ b/src/external/libkqueue/src/linux/timer.c
+@@ -84,6 +84,23 @@ itimerspec_dump(struct itimerspec *ts)
+ }
+ #endif
+ 
++/* lab 3 L3-0331: --time-scale (libsystem_kernel linux_premigration/ext/clock_gettime.c): device-time spans x N */
++extern long long __fl_ts_n;
++extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
++static void fl_ts_scale_ts(struct timespec* t)
++{
++    if (__builtin_expect(__fl_ts_n <= 1, 1) || t->tv_sec < 0 || t->tv_nsec < 0)
++        return;
++    if ((unsigned long long)t->tv_sec > 0x7fffffffffffffffULL / 1000000000ULL / (unsigned long long)__fl_ts_n) {
++        t->tv_sec = 0x7fffffffffffffffLL / 1000000000LL;
++        t->tv_nsec = 0;
++        return;
++    }
++    unsigned long long ns = __fl_ts_rel_ns((unsigned long long)t->tv_sec * 1000000000ULL + (unsigned long long)t->tv_nsec);
++    t->tv_sec = ns / 1000000000ULL;
++    t->tv_nsec = ns % 1000000000ULL;
++}
++
+ static int convert_to_itimerspec(struct itimerspec *dst, uint64_t src, bool oneshot, int fflags)
+ {
+ 	time_t sec, nsec;
+@@ -169,6 +186,9 @@ static int convert_to_itimerspec(struct itimerspec *dst, uint64_t src, bool ones
+     /* Set the initial expiration */
+     dst->it_value.tv_sec = sec;
+     dst->it_value.tv_nsec = nsec;
++    /* lab 3 L3-0331: the timer's span (an absolute deadline was made relative above, in device time) runs N times longer */
++    fl_ts_scale_ts(&dst->it_value);
++    fl_ts_scale_ts(&dst->it_interval);
+     dbg_printf("%s", itimerspec_dump(dst));
+     return 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c
+index 89583ae..53d4cae 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/ext/clock_gettime.c
+@@ -4,6 +4,114 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+ #include <elfcalls.h>
++#include <darling/emulation/common/simple.h>
++
++/* lab 3 v61 L3-0331: device time scale (`frostline up --time-scale N`). With FROSTLINE_TIME_SCALE=N (an integer 2..1000)
++ * every clock this device reads runs at 1/N of host speed from one epoch E (FROSTLINE_TIME_EPOCH_NS, host CLOCK_MONOTONIC at
++ * `up`; FROSTLINE_TIME_EPOCH_REAL_NS, host CLOCK_REALTIME at the same moment), so a CPU-bound renderer finishes every frame:
++ *   app(t) = E + (t - E) / N        a relative wait d sleeps d * N        an absolute deadline D waits until E + (D - E) * N
++ * Every process of the device and its darlingserver read the same three variables (run.py sets them once), so Mach times,
++ * deadlines and timestamps passed between them agree. Unset, 0 or 1 = off: every path below is the unchanged one (the only
++ * cost is one predicted-not-taken branch per clock read or timed wait). Read once at init (mach_traps.c __lab3_0255_init). */
++__attribute__((visibility("hidden"))) long long __fl_ts_n;
++static long long fl_ts_e, fl_ts_er;
++__attribute__((visibility("hidden"))) char __fl_ts_env[3][64];
++
++static long long fl_ts_atoll(const char* s, int* ok)
++{
++    long long v = 0;
++    int any = 0;
++    *ok = 0;
++    if (!s)
++        return 0;
++    for (; *s >= '0' && *s <= '9'; s++) {
++        if (v > (0x7fffffffffffffffLL - 9) / 10)
++            return 0;
++        v = v * 10 + (*s - '0');
++        any = 1;
++    }
++    *ok = any && !*s;
++    return v;
++}
++
++__attribute__((visibility("hidden"))) void __fl_ts_init(const char* n, const char* e, const char* er)
++{
++    int ok1, ok2, ok3;
++    long long vn = fl_ts_atoll(n, &ok1), ve = fl_ts_atoll(e, &ok2), ver = fl_ts_atoll(er, &ok3);
++    if (!ok1 || vn <= 1)
++        return;
++    if (vn > 1000 || !ok2 || !ok3 || ve <= 0 || ver <= 0) {
++        __simple_fprintf(2, "darling: FROSTLINE_TIME_SCALE=%s ignored (needs 2..1000 and both epochs) (lab 3 L3-0331)\n", n);
++        return;
++    }
++    fl_ts_e = ve;
++    fl_ts_er = ver;
++    __simple_sprintf(__fl_ts_env[0], "FROSTLINE_TIME_SCALE=%s", n);
++    __simple_sprintf(__fl_ts_env[1], "FROSTLINE_TIME_EPOCH_NS=%s", e);
++    __simple_sprintf(__fl_ts_env[2], "FROSTLINE_TIME_EPOCH_REAL_NS=%s", er);
++    __atomic_store_n(&__fl_ts_n, vn, __ATOMIC_RELEASE);
++}
++
++/* host reading of a Linux clock -> device time (REALTIME*, MONOTONIC*, BOOTTIME*; CPU-time clocks are not scaled) */
++__attribute__((visibility("hidden"))) void __fl_ts_app(int clk, struct timespec* t)
++{
++    long long n = __fl_ts_n, base;
++    if (n <= 1 || !t)
++        return;
++    switch (clk) {
++    case 0: case 5: case 8: base = fl_ts_er; break;            /* REALTIME, _COARSE, _ALARM */
++    case 1: case 4: case 6: case 7: case 9: base = fl_ts_e; break;   /* MONOTONIC, _RAW, _COARSE, BOOTTIME, _ALARM */
++    default: return;
++    }
++    long long ns = (long long)t->tv_sec * 1000000000LL + t->tv_nsec;
++    long long d = ns - base;
++    /* floor division, so a later host reading never maps to an earlier device time */
++    long long q = d / n;
++    if ((d % n) < 0)
++        q--;
++    ns = base + q;
++    t->tv_sec = ns / 1000000000LL;
++    t->tv_nsec = ns % 1000000000LL;
++}
++
++/* a relative span in device time -> host span (x N, saturating) */
++__attribute__((visibility("hidden"))) unsigned long long __fl_ts_rel_ns(unsigned long long ns)
++{
++    unsigned long long n = (unsigned long long)__fl_ts_n, r;
++    if (n <= 1)
++        return ns;
++    if (__builtin_mul_overflow(ns, n, &r) || r > 0x7fffffffffffffffULL)
++        return 0x7fffffffffffffffULL;
++    return r;
++}
++
++__attribute__((visibility("hidden"))) void __fl_ts_rel(struct timespec* t)
++{
++    if (__fl_ts_n <= 1 || !t || t->tv_sec < 0 || t->tv_nsec < 0)
++        return;
++    if ((unsigned long long)t->tv_sec > 0x7fffffffffffffffULL / 1000000000ULL / (unsigned long long)__fl_ts_n) {
++        t->tv_sec = 0x7fffffffffffffffLL / 1000000000LL;
++        t->tv_nsec = 0;
++        return;
++    }
++    unsigned long long ns = __fl_ts_rel_ns((unsigned long long)t->tv_sec * 1000000000ULL + (unsigned long long)t->tv_nsec);
++    t->tv_sec = ns / 1000000000ULL;
++    t->tv_nsec = ns % 1000000000ULL;
++}
++
++/* an absolute device-time MONOTONIC deadline (ns) -> the host deadline */
++__attribute__((visibility("hidden"))) unsigned long long __fl_ts_abs_host(unsigned long long app_ns)
++{
++    long long n = __fl_ts_n;
++    if (n <= 1)
++        return app_ns;
++    if ((long long)app_ns <= fl_ts_e)
++        return app_ns;   /* already past at any scale */
++    unsigned long long span = __fl_ts_rel_ns(app_ns - (unsigned long long)fl_ts_e), r;
++    if (__builtin_add_overflow(span, (unsigned long long)fl_ts_e, &r) || r > 0x7fffffffffffffffULL)
++        return 0x7fffffffffffffffULL;
++    return r;
++}
+ extern struct elf_calls* _elfcalls;
+ typedef int (*frostline_vdso_clock_fn)(int, struct timespec*);
+ static void* frostline_vdso_clock;
+@@ -35,6 +143,8 @@ int clock_gettime (int __clockid, struct timespec* __res)
+ 		cerror(errno_linux_to_bsd(-rv));
+ 		return -1;
+ 	}
++	if (__builtin_expect(__fl_ts_n > 1, 0))
++		__fl_ts_app(__clockid, __res);   /* lab 3 L3-0331 */
+ 
+ 	return rv;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+index 9021786..ec7f6bf 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+@@ -140,6 +140,10 @@ sysctl_handler(handle_argmax)
+  * realtime/boottime clocks once at nanosecond resolution and publish one
+  * winning estimate atomically. No thread waits on a Darwin lock or RPC. */
+ static unsigned long long kern_boot_usec;
++/* lab 3 L3-0331: --time-scale (linux_premigration/ext/clock_gettime.c) */
++extern long long __fl_ts_n;
++struct timespec;
++extern void __fl_ts_app(int clk, struct timespec* t);
+ sysctl_handler(handle_boottime)
+ {
+     struct bsd_timeval *tv=(struct bsd_timeval *)old;
+@@ -153,6 +157,7 @@ sysctl_handler(handle_boottime)
+             /* 7 is Linux CLOCK_BOOTTIME, including suspended time. */
+             rc=__linux_syscall(__NR_clock_gettime,7,&up,0,0,0,0);
+             if(rc<0)return errno_linux_to_bsd(rc);
++            if(__fl_ts_n>1){__fl_ts_app(0,(struct timespec*)&real);__fl_ts_app(7,(struct timespec*)&up);}   /* lab 3 L3-0331 */
+             long sec=real.sec-up.sec,nsec=real.nsec-up.nsec;
+             if(nsec<0){sec--;nsec+=1000000000;}
+             if(sec<0)return -EIO;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+index 61e4f7e..e79da46 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+@@ -243,6 +243,32 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 
+ 	// let xtrace inject itself into the execve, if necessary
+ 	_xtrace_execve_inject(&envp);
++	/* lab 3 L3-0331: the device's time scale is a property of the device, not of a program's environment: a program
++	 * started with a replaced environment (launchd-style jobs, posix_spawn with envp) still reads the device's clocks */
++	extern long long __fl_ts_n;
++	extern char __fl_ts_env[3][64];
++	if (__builtin_expect(__fl_ts_n > 1, 0))
++	{
++		int n = 0, has = 0;
++		while (envp[n])
++		{
++			const char* k = "FROSTLINE_TIME_SCALE=";
++			int j = 0;
++			while (k[j] && envp[n][j] == k[j])
++				j++;
++			if (!k[j])
++				has = 1;
++			n++;
++		}
++		if (!has)
++		{
++			const char** e2 = (const char**)__builtin_alloca(sizeof(void*) * (n + 4));
++			e2[0] = __fl_ts_env[0]; e2[1] = __fl_ts_env[1]; e2[2] = __fl_ts_env[2];
++			for (int i = 0; i <= n; i++)
++				e2[3 + i] = envp[i];
++			envp = e2;
++		}
++	}
+ 
+ 	ret = LINUX_SYSCALL(__NR_execve, path_to_exec, argvp, envp);
+ 	/* lab 3 v52 L3-0296: the server's mldr path is darlingserver's compile-time LIBEXEC_PATH/usr/libexec/darling/mldr,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+index 4d2b6d9..961d55c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/ulock_wait.c
+@@ -102,6 +102,10 @@ static int ulock_waiter_leave(int slot)
+ 	return remaining;
+ }
+ 
++/* lab 3 L3-0331: --time-scale (linux_premigration/ext/clock_gettime.c) */
++extern long long __fl_ts_n;
++extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
++
+ // timeout is in us
+ long sys_ulock_wait(uint32_t operation, void* addr, uint64_t value, uint32_t timeout)
+ {
+@@ -118,6 +122,12 @@ long sys_ulock_wait(uint32_t operation, void* addr, uint64_t value, uint32_t tim
+ 	{
+ 		ts.tv_sec = timeout / (1000*1000);
+ 		ts.tv_nsec = (timeout % (1000*1000)) * 1000;
++		if (__builtin_expect(__fl_ts_n > 1, 0))   /* lab 3 L3-0331: a device-time wait */
++		{
++			unsigned long long us = __fl_ts_rel_ns(timeout);
++			ts.tv_sec = us / (1000*1000);
++			ts.tv_nsec = (us % (1000*1000)) * 1000;
++		}
+ 	}
+ 
+ 	op = operation & XNU_UL_OPCODE_MASK;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/poll.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/poll.c
+index 362d35d..9f47b91 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/poll.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/poll.c
+@@ -12,6 +12,10 @@ struct ppoll_timespec {
+     long    tv_nsec;        /* nanoseconds */
+ };
+ 
++/* lab 3 L3-0331: --time-scale (linux_premigration/ext/clock_gettime.c) */
++extern long long __fl_ts_n;
++extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
++
+ long sys_poll(struct pollfd* fds, unsigned int nfds, int timeout)
+ {
+ 	CANCELATION_POINT();
+@@ -22,6 +26,12 @@ long sys_poll_nocancel(struct pollfd* fds, unsigned int nfds, int timeout)
+ {
+ 	int ret;
+ 
++	if (__builtin_expect(__fl_ts_n > 1, 0) && timeout > 0)   /* lab 3 L3-0331: a device-time wait */
++	{
++		unsigned long long ms = __fl_ts_rel_ns((unsigned long long)timeout) ;
++		timeout = ms > 0x7fffffffULL ? 0x7fffffff : (int)ms;
++	}
++
+ 	#if defined(__NR_poll)
+ 		ret = LINUX_SYSCALL(__NR_poll, fds, nfds, timeout);
+ 	#else
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
+index 35ef426..8b89b87 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/pselect.c
+@@ -8,6 +8,10 @@
+ #include <darling/emulation/xnu_syscall/machdep/impl/tpidrro_emulation.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ 
++/* lab 3 L3-0331: --time-scale (linux_premigration/ext/clock_gettime.c) */
++extern long long __fl_ts_n;
++extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
++
+ long sys_pselect(int nfds, void* rfds, void* wfds, void* efds, struct bsd_timeval* timeout, const sigset_t* mask)
+ {
+ 	CANCELATION_POINT();
+@@ -28,6 +32,18 @@ long sys_pselect_nocancel(int nfds, void* rfds, void* wfds, void* efds, struct b
+ 	{
+ 		lts.tv_sec = timeout->tv_sec;
+ 		lts.tv_nsec = (long)timeout->tv_usec * 1000L;
++		if (__builtin_expect(__fl_ts_n > 1, 0) && lts.tv_sec >= 0 && lts.tv_nsec >= 0)   /* lab 3 L3-0331 */
++		{
++			unsigned long long sec = (unsigned long long)lts.tv_sec;
++			if (sec > 0x7fffffffffffffffULL / 1000000000ULL / (unsigned long long)__fl_ts_n)
++				lts.tv_sec = 0x7fffffffffffffffLL / 1000000000LL, lts.tv_nsec = 0;
++			else
++			{
++				unsigned long long ns = __fl_ts_rel_ns(sec * 1000000000ULL + (unsigned long long)lts.tv_nsec);
++				lts.tv_sec = ns / 1000000000ULL;
++				lts.tv_nsec = ns % 1000000000ULL;
++			}
++		}
+ 	}
+ 	if (mask != NULL)
+ 	{
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c
+index 32abbb7..16fd240 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/select/select.c
+@@ -8,6 +8,10 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/select/pselect.h>
+ 
++/* lab 3 L3-0331: --time-scale (linux_premigration/ext/clock_gettime.c) */
++extern long long __fl_ts_n;
++extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
++
+ long sys_select(int nfds, void* rfds, void* wfds, void* efds, struct bsd_timeval* timeout)
+ {
+ 	CANCELATION_POINT();
+@@ -24,6 +28,12 @@ long sys_select_nocancel(int nfds, void* rfds, void* wfds, void* efds, struct bs
+ 		{
+ 			ltv.tv_sec = timeout->tv_sec;
+ 			ltv.tv_usec = timeout->tv_usec;
++			if (__builtin_expect(__fl_ts_n > 1, 0) && ltv.tv_sec >= 0 && ltv.tv_usec >= 0)   /* lab 3 L3-0331 */
++			{
++				unsigned long long us = __fl_ts_rel_ns((unsigned long long)ltv.tv_sec * 1000000ULL + ltv.tv_usec);
++				ltv.tv_sec = us / 1000000ULL;
++				ltv.tv_usec = us % 1000000ULL;
++			}
+ 		}
+ 
+ 		#if defined(__NR__newselect)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/gettimeofday.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/gettimeofday.c
+index be89afd..8ef9a9b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/gettimeofday.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/time/gettimeofday.c
+@@ -4,6 +4,11 @@
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
++/* lab 3 L3-0331: --time-scale (linux_premigration/ext/clock_gettime.c) */
++extern long long __fl_ts_n;
++struct timespec;
++extern void __fl_ts_app(int clk, struct timespec* t);
++
+ long sys_gettimeofday(struct bsd_timeval* tv, struct timezone* tz)
+ {
+ 	int ret;
+@@ -18,6 +23,13 @@ long sys_gettimeofday(struct bsd_timeval* tv, struct timezone* tz)
+ 	{
+ 		tv->tv_sec = ltv.tv_sec;
+ 		tv->tv_usec = ltv.tv_usec;
++		if (__builtin_expect(__fl_ts_n > 1, 0))   /* lab 3 L3-0331: device realtime */
++		{
++			struct { long sec, nsec; } t = { ltv.tv_sec, ltv.tv_usec * 1000L };
++			__fl_ts_app(0, (struct timespec*)&t);
++			tv->tv_sec = t.sec;
++			tv->tv_usec = t.nsec / 1000;
++		}
+ 	}
+ 
+ 	return ret;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_time.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_time.c
+index 1723f87..140261c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_time.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_time.c
+@@ -18,9 +18,15 @@ kern_return_t		mach_timebase_info_trap_impl(
+ 	return KERN_SUCCESS;
+ }
+ 
++/* lab 3 L3-0331: --time-scale (linux_premigration/ext/clock_gettime.c) */
++extern long long __fl_ts_n;
++extern unsigned long long __fl_ts_abs_host(unsigned long long app_ns);
++
+ kern_return_t		mach_wait_until_impl(
+ 						uint64_t		deadline)
+ {
++	if (__builtin_expect(__fl_ts_n > 1, 0))
++		deadline = __fl_ts_abs_host(deadline);   /* lab 3 L3-0331: a device-time Mach deadline -> host CLOCK_MONOTONIC */
+ 	struct timespec ts = { deadline / NSEC_PER_SEC, deadline % NSEC_PER_SEC };
+ 	
+ do_sleep:
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 061c5e2..a65e78c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -283,6 +283,7 @@ static void lab3_tmr_end(mach_port_name_t name, uint64_t gen, uint32_t kind, uin
+ long __lab3_rseq_off;
+ int __lab3_rseq_ok;
+ 
++void __fl_ts_init(const char* n, const char* e, const char* er);   /* lab 3 L3-0331 (clock_gettime.c) */
+ void __lab3_0255_init(void)
+ {
+ #if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
+@@ -293,6 +294,8 @@ void __lab3_0255_init(void)
+ 		return;
+ 	char* (*ge)(const char*) = (char* (*)(const char*))_elfcalls->dlsym(h, "getenv");
+ 	const char* ev = ge ? ge("FROSTLINE_RPC_ELIDE") : NULL;
++	if (ge)
++		__fl_ts_init(ge("FROSTLINE_TIME_SCALE"), ge("FROSTLINE_TIME_EPOCH_NS"), ge("FROSTLINE_TIME_EPOCH_REAL_NS"));   /* lab 3 L3-0331 */
+ 	const char* rv = ge ? ge("FROSTLINE_RSEQ_CPU") : NULL;
+ 	__lab3_0295_init(ge ? ge("FROSTLINE_OBJC_SCAN") : NULL, ge ? ge("FROSTLINE_OBJC_SCAN_LOG") : NULL);   /* lab 3 v52 */
+ 	if (ev && ev[0] >= '0' && ev[0] <= '9')
+-- 
+2.43.0
+

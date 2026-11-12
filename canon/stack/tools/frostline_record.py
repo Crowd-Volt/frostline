@@ -1,0 +1,328 @@
+"""frostline_record.py (lab 4 L4-0152): `frostline record`. Every frame the display presents, kept once with its own time.
+
+Source of truth: DisplayHost's present record, FRAMES/display.present (genuine_ca_output.m, L4-0152). The compositor brackets each
+copy into FRAMES/display.rgba with a sequence lock and stamps the frame's count, its present time (the device's CLOCK_MONOTONIC)
+and the QuartzCore media time it was rendered for. The recorder copies the framebuffer between two equal, even seq reads, so a
+kept frame is never torn, and a jump in count is a presented frame it missed: counted in the summary, never hidden. Nothing is
+resampled onto a grid: frame i is shown from its present time until frame i+1's.
+
+A kit without the present record (canon4.27 and older): the framebuffer is polled every ~1 ms and each distinct frame is kept with
+the time it was first seen ("clock": "observed"). Presented frames cannot be counted then ("presented": null).
+
+Output directory:
+  frames/NNNNNN.png      one PNG per kept frame (or frames.raw with --raw: width*height*4 RGBA per frame, back to back)
+  frames.json            per frame: index, count (the compositor's present count), t_ms (from the first kept frame), present_ns,
+                         render_media, present_media, lag_ms (present -> copied); plus width, height, scale and the summary
+  timestamps.txt         "# timestamp format v2": one t_ms per frame (mkvmerge --timestamps 0:timestamps.txt)
+  frames.ffconcat        each frame with its own duration (ffmpeg -f concat -safe 0 -i frames.ffconcat -fps_mode passthrough x.mkv)
+  summary.json           presented, kept, missed, kept_pct, fps, interval and jitter stats, region changes (--region)
+  video.mkv              with --video when ffmpeg is on PATH or FROSTLINE_FFMPEG: VFR H.264, every frame at its own millisecond
+
+Scale: the device's native pixel scale is the framebuffer's (display.present "scale"; 1 on every kit so far, screen_geometry.h
+phase 1). --scale 2|3 on a 1x device upscales (nearest neighbour) the video only, and says so ("upscaled": true); the frames stay
+native. Native 2x/3x needs DisplayHost phase 2 (lab 3)."""
+import hashlib
+import json
+import mmap
+import os
+import queue
+import shutil
+import signal
+import struct
+import subprocess
+import threading
+import time
+import zlib
+from pathlib import Path
+
+MAGIC = 0x52504c46   # 'FLPR'
+HDR = struct.Struct('<IIQQQddIIII')   # magic, version, seq, count, present_ns, render_media, present_media, w, h, scale, reserved
+MAX_SECONDS = 600
+MAX_FRAMES = 36000
+RECENT = 4   # content_new: a frame equal to none of the last RECENT kept frames
+QUEUE_FRAMES = 240   # ~340 MB of 402x874 frames waiting for the PNG writers
+
+
+def png(raw, w, h, level=1):
+    row = w * 4
+    rows = b''.join(b'\x00' + raw[y * row:(y + 1) * row] for y in range(h))
+
+    def chunk(tag, data):
+        return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag + data) & 0xffffffff)
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
+            chunk(b'IDAT', zlib.compress(rows, level)) + chunk(b'IEND', b''))
+
+
+def read_header(path):
+    try:
+        with open(path, 'rb') as f:
+            b = f.read(HDR.size)
+        if len(b) < HDR.size:
+            return None
+        h = dict(zip(('magic', 'version', 'seq', 'count', 'present_ns', 'render_media', 'present_media', 'width', 'height',
+                      'scale', 'reserved'), HDR.unpack(b)))
+        return h if h['magic'] == MAGIC and h['version'] == 1 else None
+    except OSError:
+        return None
+
+
+def _stats(xs):
+    if not xs:
+        return None
+    s = sorted(xs)
+    q = lambda p: round(s[min(len(s) - 1, int(len(s) * p))], 3)
+    m = sum(s) / len(s)
+    return {'n': len(s), 'mean': round(m, 3), 'p10': q(.10), 'p50': q(.50), 'p90': q(.90), 'p99': q(.99), 'max': round(s[-1], 3),
+            'std': round((sum((x - m) ** 2 for x in s) / len(s)) ** 0.5, 3)}
+
+
+class Recorder:
+    def __init__(self, frames_dir, out, seconds, region=None, raw=False, writers=3, max_frames=MAX_FRAMES, max_mb=4096,
+                 log=lambda m: None, size=(402, 874)):
+        self.fr, self.out, self.seconds = Path(frames_dir), Path(out), min(float(seconds), MAX_SECONDS)
+        self.region, self.raw, self.writers, self.max_frames, self.max_mb, self.log = region, raw, writers, max_frames, max_mb, log
+        self.stop = False
+        self.size = size   # the framebuffer when there is no present record (it names its own)
+        self.rows, self.q, self.err = [], queue.Queue(QUEUE_FRAMES), None
+        self.written_bytes = 0
+        self.region_hashes = []
+
+    # ---------------------------------------------------------------- writers (zlib releases the GIL: they run beside the poller)
+    def _writer(self):
+        while True:
+            item = self.q.get()
+            if item is None:
+                return
+            i, data = item
+            try:
+                if self.raw:
+                    with self._raw_lock:
+                        self._raw.seek(i * len(data))
+                        self._raw.write(data)
+                    self.written_bytes += len(data)
+                else:
+                    b = png(data, self.w, self.h)
+                    (self.out / 'frames' / ('%06d.png' % i)).write_bytes(b)
+                    self.written_bytes += len(b)
+            except OSError as e:
+                self.err = self.err or repr(e)[:200]
+                self.stop = True
+
+    def _region_hash(self, data):
+        x, y, w, h = self.region or (0, 0, self.w, self.h)
+        row = self.w * 4
+        hh = hashlib.blake2b(digest_size=8)
+        for yy in range(y, y + h):
+            hh.update(data[yy * row + x * 4: yy * row + (x + w) * 4])
+        return hh.digest()
+
+    def run(self):
+        hdr_path, fb_path = self.fr / 'display.present', self.fr / 'display.rgba'
+        first = read_header(hdr_path)
+        self.clock = 'present' if first else 'observed'
+        if first:
+            self.w, self.h, self.scale = first['width'], first['height'], first['scale'] or 1
+        else:
+            (self.w, self.h), self.scale = self.size, 1
+        n = self.w * self.h * 4
+        if self.region:
+            x, y, w, h = self.region
+            if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > self.w or y + h > self.h:
+                raise ValueError('region %r outside %dx%d' % (self.region, self.w, self.h))
+        self.out.mkdir(parents=True, exist_ok=True)
+        (self.out / 'stop').unlink(missing_ok=True)
+        if self.raw:
+            self._raw = open(self.out / 'frames.raw', 'wb')
+            self._raw_lock = threading.Lock()
+        else:
+            (self.out / 'frames').mkdir(exist_ok=True)
+        threads = [threading.Thread(target=self._writer, daemon=True) for _ in range(self.writers)]
+        for t in threads:
+            t.start()
+        fb_f = open(fb_path, 'rb')
+        fb = mmap.mmap(fb_f.fileno(), n, prot=mmap.PROT_READ)
+        hf = hm = None
+        if first:
+            hf = open(hdr_path, 'rb')
+            hm = mmap.mmap(hf.fileno(), HDR.size, prot=mmap.PROT_READ)
+        t0 = time.monotonic()
+        self.started_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        last_count, last_raw, base_count = None, None, None
+        missed = torn = restarts = polls = 0
+        seen_counts = 0
+        tcheck = 0.0
+        stop_file = self.out / 'stop'
+        try:
+            while not self.stop:
+                now = time.monotonic()
+                if now - t0 >= self.seconds or len(self.rows) >= self.max_frames:
+                    break
+                if now - tcheck > 0.1:
+                    tcheck = now
+                    if stop_file.exists():
+                        break
+                    if self.written_bytes > self.max_mb * 1e6:
+                        self.err = 'stopped at --max-mb %d' % self.max_mb
+                        break
+                polls += 1
+                if hm is not None:
+                    s1, c = struct.unpack_from('<QQ', hm, 8)
+                    if s1 & 1 or c == last_count:
+                        time.sleep(0.0004)
+                        continue
+                    data = fb[:n]
+                    h = HDR.unpack(hm[:HDR.size])
+                    if h[2] != s1:   # a present landed during the copy: torn; take the next stable one
+                        torn += 1
+                        continue
+                    seen_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+                    if last_count is not None:
+                        if c < last_count:   # DisplayHost started again (relaunch): a new count sequence
+                            restarts += 1
+                        elif c - last_count > 1:
+                            missed += c - last_count - 1
+                    if base_count is None:
+                        base_count = c
+                    last_count = c
+                    seen_counts += 1
+                    row = {'count': c, 'present_ns': h[4], 'render_media': round(h[5], 6), 'present_media': round(h[6], 6),
+                           'lag_ms': round((seen_ns - h[4]) / 1e6, 3)}
+                else:
+                    data = fb[:n]
+                    if data == last_raw:
+                        time.sleep(0.0008)
+                        continue
+                    last_raw = data
+                    row = {'present_ns': time.clock_gettime_ns(time.CLOCK_MONOTONIC)}
+                i = len(self.rows)
+                row['i'] = i
+                rh = self._region_hash(data)   # the region, or the whole frame
+                recent = self.region_hashes[-RECENT:]
+                row['content_new'] = rh not in recent   # not one of the last RECENT frames: real new content
+                row['flicker'] = len(recent) >= 2 and rh == recent[-2] and rh != recent[-1]   # A B A: two buffers alternating
+                self.region_hashes.append(rh)
+                self.rows.append(row)
+                self.q.put((i, data))
+        finally:
+            self.ended_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            for _ in threads:
+                self.q.put(None)
+            for t in threads:
+                t.join()
+            if self.raw:
+                self._raw.close()
+            fb.close()
+            fb_f.close()
+            if hm is not None:
+                hm.close()
+                hf.close()
+        end = read_header(hdr_path) if first else None
+        self.counts = {'missed': missed, 'torn_retries': torn, 'restarts': restarts, 'polls': polls,
+                       'first_count': base_count, 'last_count': last_count, 'end_count': end and end['count']}
+        return self.finish()
+
+    def finish(self):
+        rows = self.rows
+        t0 = rows[0]['present_ns'] if rows else 0
+        for r in rows:
+            r['t_ms'] = round((r['present_ns'] - t0) / 1e6, 3)
+            if r['present_ns'] < self.started_ns:
+                r['before_start'] = True   # on the screen when the recording began (kept: it is frame 0)
+        all_rows = rows
+        rows = [r for r in rows if not r.get('before_start')] or rows   # the rates: frames presented while recording
+        iv = [b['t_ms'] - a['t_ms'] for a, b in zip(rows, rows[1:])]
+        dur_s = (rows[-1]['present_ns'] - rows[0]['present_ns']) / 1e9 if len(rows) > 1 else 0.0
+        kept = len(rows)
+        c = self.counts
+        presented = None
+        if self.clock == 'present' and rows and not c['restarts']:
+            presented = c['last_count'] - rows[0]['count'] + 1
+        # per-second distinct frames (the build stream's measure), by present time
+        per_s = {}
+        for r in rows:
+            k = int((r['present_ns'] - rows[0]['present_ns']) // 1e9)
+            per_s[k] = per_s.get(k, 0) + 1
+        whole = [v for k, v in sorted(per_s.items()) if k < int(dur_s)]   # complete seconds only
+        # jitter: each interval against the nearest whole multiple of the display period (60 Hz): 0 = on the vsync grid
+        period = 1000.0 / 60
+        jit = [abs(x - max(1, round(x / period)) * period) for x in iv]
+        lag = [r['lag_ms'] for r in rows if 'lag_ms' in r and not r.get('before_start')]
+        summary = {
+            'clock': self.clock, 'width': self.w, 'height': self.h, 'scale': self.scale,
+            'frames': len(all_rows), 'kept': kept, 'presented': presented, 'missed': c['missed'] if self.clock == 'present' else None,
+            'kept_pct': round(100.0 * kept / presented, 2) if presented else None,
+            'torn_retries': c['torn_retries'], 'restarts': c['restarts'],
+            'seconds': round((self.ended_ns - self.started_ns) / 1e9, 3), 'span_s': round(dur_s, 3),
+            'fps': round((kept - 1) / dur_s, 2) if dur_s > 0 else None,
+            'fps_per_second': {'min': min(whole) if whole else None, 'p50': sorted(whole)[len(whole) // 2] if whole else None,
+                               'max': max(whole) if whole else None, 'seconds': len(whole)},
+            'interval_ms': _stats(iv), 'grid_jitter_ms': _stats(jit), 'copy_lag_ms': _stats(lag),
+            'error': self.err,
+        }
+        # content: what the frames show, in the region (or the whole frame). A presented frame can repeat an earlier one: a
+        # renderer that alternates a drawn and an undrawn buffer presents 60 changed frames a second with ~1 new picture
+        # (MEASURED t53, ClassiCube). "new" = equal to none of the last RECENT kept frames; "flicker" = A B A.
+        new_n = sum(1 for r in rows[1:] if r.get('content_new'))
+        flick = sum(1 for r in rows if r.get('flicker'))
+        summary['content'] = {'rect': list(self.region or (0, 0, self.w, self.h)), 'new_frames': new_n,
+                              'new_per_s': round(new_n / dur_s, 2) if dur_s > 0 else None,
+                              'new_frac': round(new_n / (kept - 1), 3) if kept > 1 else None,
+                              'distinct': len(set(self.region_hashes)), 'flicker_frames': flick,
+                              'flicker_frac': round(flick / kept, 3) if kept else None}
+        summary['region'] = summary['content'] if self.region else None
+        rows = all_rows
+        iv = [b['t_ms'] - a['t_ms'] for a, b in zip(rows, rows[1:])]
+        meta = dict(summary, frames=rows)
+        (self.out / 'frames.json').write_text(json.dumps(meta))
+        (self.out / 'timestamps.txt').write_text('# timestamp format v2\n' + ''.join('%.3f\n' % r['t_ms'] for r in rows))
+        if not self.raw and rows:
+            last = (iv and sorted(iv)[len(iv) // 2]) or period
+            lines = ['ffconcat version 1.0']
+            for r, d in zip(rows, iv + [last]):
+                # option framerate 1000: the image demuxer's timebase (1/25 by default quantised and dropped frames, MEASURED)
+                lines += ['file frames/%06d.png' % r['i'], 'option framerate 1000', 'duration %.6f' % (d / 1000.0)]
+            lines.append('file frames/%06d.png' % rows[-1]['i'])   # the concat demuxer drops the last duration otherwise
+            (self.out / 'frames.ffconcat').write_text('\n'.join(lines) + '\n')
+        (self.out / 'summary.json').write_text(json.dumps(summary, indent=1))
+        return summary
+
+
+def ffmpeg():
+    p = os.environ.get('FROSTLINE_FFMPEG') or shutil.which('ffmpeg')
+    return p if p and os.access(p, os.X_OK) else None
+
+
+def encode(out, scale_to, native):
+    """VFR H.264 from frames.ffconcat: one video frame per kept frame at its own time (no grid). Returns a dict for the summary."""
+    ff = ffmpeg()
+    if not ff:
+        return {'video': None, 'why': 'no ffmpeg on PATH (or FROSTLINE_FFMPEG); frames.ffconcat is ready to encode'}
+    k = max(1, int(scale_to or native) // max(1, native))
+    vf = ['-vf', 'scale=iw*%d:ih*%d:flags=neighbor' % (k, k)] if k > 1 else []
+    # Matroska keeps every frame at its millisecond (MEASURED t53: 441/441, 0 ms error); MP4 from the same input lost frames
+    argv = [ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', 'frames.ffconcat'] + vf + [
+        '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-pix_fmt', 'yuv420p', 'video.mkv']
+    p = subprocess.run(argv, cwd=str(out), capture_output=True, text=True, timeout=1800)
+    return {'video': str(Path(out) / 'video.mkv') if p.returncode == 0 else None, 'upscaled': k > 1, 'video_scale': native * k,
+            'why': None if p.returncode == 0 else p.stderr[-300:]}
+
+
+def stop(out, wait=30.0):
+    """--stop DIR: ask a background recorder to finish and wait for its summary"""
+    out = Path(out)
+    (out / 'stop').write_text('')
+    end = time.time() + wait
+    pidf = out / 'recorder.pid'
+    while time.time() < end:
+        try:
+            pid = int(pidf.read_text())
+        except (OSError, ValueError):
+            pid = None
+        if (out / 'summary.json').exists() and (not pid or not os.path.exists('/proc/%d' % pid)):
+            return json.loads((out / 'summary.json').read_text())
+        time.sleep(0.1)
+    try:
+        os.kill(int(pidf.read_text()), signal.SIGTERM)
+    except (OSError, ValueError):
+        pass
+    return None

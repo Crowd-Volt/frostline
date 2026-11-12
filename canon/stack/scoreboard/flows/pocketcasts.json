@@ -33,7 +33,7 @@
    "Log in"
   ],
   "min_interactive": 2,
-  "note": "pending Mac first screen; from source podcasts/Main/MainTabBarController.swift:222-250 (with -shouldShowInitialOnboardingFlow NO the intro carousel is skipped and, logged out, the encourage-account-creation modal shows once: Onboarding/OnboardingFlow.swift:67-68, Encourage Account Creation/Modal/InformationalModalView.swift:57, title 'We noticed you’re not logged in' en.lproj/Localizable.strings:5578); tab bar 'Podcasts' / 'Playlists' / 'Discover' / 'Profile' (MainTabBarController.swift:23,98-108; Localizable.strings:2203,5805,506,2215); lab 4 t49: + 'Get Started' / 'Log in' from the Mac first screen apps/mac-gt/wave5/pocketcasts.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26) (the onboarding carousel the Mac shows without the flow's -shouldShowInitialOnboardingFlow NO launch argument)"
+  "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/pocketcasts/step04): each floating tab listed once. from source podcasts/Main/MainTabBarController.swift:222-250 (with -shouldShowInitialOnboardingFlow NO the intro carousel is skipped and, logged out, the encourage-account-creation modal shows once: Onboarding/OnboardingFlow.swift:67-68, Encourage Account Creation/Modal/InformationalModalView.swift:57, title 'We noticed you’re not logged in' en.lproj/Localizable.strings:5578); tab bar 'Podcasts' / 'Playlists' / 'Discover' / 'Profile' (MainTabBarController.swift:23,98-108; Localizable.strings:2203,5805,506,2215); lab 4 t49: + 'Get Started' / 'Log in' from the Mac first screen apps/mac-gt/wave5/pocketcasts.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26) (the onboarding carousel the Mac shows without the flow's -shouldShowInitialOnboardingFlow NO launch argument)"
  },
  "core": {
   "gate": null,
@@ -78,21 +78,21 @@
     "exact": true,
     "until": "Add File",
     "until_wait": 15,
-    "note": "VERIFIED ProfileViewController.swift:389-391 row label L10n.files 'Files' (Localizable.strings:980) -> UploadedViewController (:468-469); empty state 'Listen or watch your own files' with action 'Add File' (UploadedViewController.swift:37-56; Localizable.strings:935,968); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/pc*.tree.json): tap-label Files opens 'Files' (nav title); its empty state 'Listen or watch your own files' / 'Add File' / 'How do I do that?' is drawn but NOT in the stock canon4.25 tree (contentUnavailableConfiguration, G-PC2 = the L4-0148 fix)"
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/pocketcasts/step08/09): \"Files\" is a Cell; empty state \"Add File\" / \"How do I do that?\". VERIFIED ProfileViewController.swift:389-391 row label L10n.files 'Files' (Localizable.strings:980) -> UploadedViewController (:468-469); empty state 'Listen or watch your own files' with action 'Add File' (UploadedViewController.swift:37-56; Localizable.strings:935,968); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/pc*.tree.json): tap-label Files opens 'Files' (nav title); its empty state 'Listen or watch your own files' / 'Add File' / 'How do I do that?' is drawn but NOT in the stock canon4.25 tree (contentUnavailableConfiguration, G-PC2 = the L4-0148 fix)"
    },
    {
     "tap_label": "Add File",
     "exact": true,
     "until": "Browse",
     "until_wait": 15,
-    "note": "VERIFIED empty-state action L10n.fileUploadAddFile 'Add File' -> addFile() presents UIDocumentPickerViewController(forOpeningContentTypes: supportedUserFileTypes, asCopy: true), single selection (UploadedViewController.swift:44-46,256-263); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/pc*.tree.json): an OCR tap on 'Add File' presents the document picker sheet, which draws blank (as KeePassium and Delta: lab 2 C96/C97)"
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/pocketcasts/step10/11): opens the document picker. VERIFIED empty-state action L10n.fileUploadAddFile 'Add File' -> addFile() presents UIDocumentPickerViewController(forOpeningContentTypes: supportedUserFileTypes, asCopy: true), single selection (UploadedViewController.swift:44-46,256-263); MEASURED lab 4 t50 live on canon4.25 stock (~/s51/live/pc*.tree.json): an OCR tap on 'Add File' presents the document picker sheet, which draws blank (as KeePassium and Delta: lab 2 C96/C97)"
    },
    {
     "tap_label": "Browse",
     "exact": true,
     "optional": true,
     "wait": 10,
-    "note": "pending Mac tree; INFERRED system document picker tab (Recents/Browse); may already be on Browse"
+    "note": "MEASURED Mac step12: Browse is a picker tab; system document picker tab (Recents/Browse); may already be on Browse"
    },
    {
     "tap_label": "On My iPhone",

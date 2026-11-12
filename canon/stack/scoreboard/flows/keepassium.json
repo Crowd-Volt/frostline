@@ -26,8 +26,17 @@
       "Open Database"
     ],
     "min_interactive": 1,
-    "note": "pending Mac first screen; from source KeePassium/general/onboarding/OnboardingCoordinator.swift:25-38,230-235; KeePassiumLib/KeePassiumLib/l10n/LString+general.swift:54-58,1143-1147",
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/keepassium/step00/02). from source KeePassium/general/onboarding/OnboardingCoordinator.swift:25-38,230-235; KeePassiumLib/KeePassiumLib/l10n/LString+general.swift:54-58,1143-1147",
     "before": [
+      {
+        "tap_any": [
+          "close",
+          "Close"
+        ],
+        "optional": true,
+        "wait": 5,
+        "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/keepassium/step01): the Welcome onboarding closes with \"close\" (lowercase, {8,80}) straight to the Databases empty state (\"No database files\", \"Open Database\", \"Connect to Server\"); the Continue/Skip chain below stays as a fallback (L4-0152)"
+      },
       {
         "tap_label": "Continue",
         "optional": true,
@@ -74,7 +83,7 @@
         "tap_label": "Browse",
         "optional": true,
         "wait": 5,
-        "note": "INFERRED system Browse label/initial pane; VERIFIED KeePassium/database/database-picker/DatabasePickerCoordinator+add.swift:24-31 presents UIDocumentPicker. Optional if Browse already active."
+        "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/keepassium/step04-06): the picker is in the app tree (Recents/Shared/Browse), Browse -> \"On My iPhone\". INFERRED system Browse label/initial pane; VERIFIED KeePassium/database/database-picker/DatabasePickerCoordinator+add.swift:24-31 presents UIDocumentPicker. Optional if Browse already active."
       },
       {
         "tap_label": "On My iPhone",

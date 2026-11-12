@@ -25,7 +25,7 @@
       "Games"
     ],
     "min_interactive": 1,
-    "note": "pending Mac first screen; from source Delta/Base.lproj/Main.storyboard:174,41; Game Selection/GamesViewController.swift:291-298 presents What’s New on fresh launch.",
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/delta/step00): What’s New sheet, close \"Close\" {16,88}. from source Delta/Base.lproj/Main.storyboard:174,41; Game Selection/GamesViewController.swift:291-298 presents What’s New on fresh launch.",
     "before": [
       {
         "tap_label": "Close",
@@ -51,24 +51,18 @@
       },
       {
         "tap_label": "Add",
-        "note": "VERIFIED Delta/Base.lproj/Main.storyboard:46-49 system Add invokes importFiles; Delta/Game Selection/GamesViewController.swift:627-629 presents importer."
-      },
-      {
-        "tap_label": "Files",
-        "optional": true,
-        "wait": 3,
-        "note": "VERIFIED Delta/Importing/ImportController.swift:82-84,94-96: Files action is bypassed when it is the only import option; optional branch, not a permission prompt."
+        "note": "VERIFIED Delta/Base.lproj/Main.storyboard:46-49 system Add invokes importFiles; Delta/Game Selection/GamesViewController.swift:627-629 presents importer. MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/delta/step04: \"Add\" {346,66}; step05: the picker opens directly, no \"Files\" step (removed, L4-0152))"
       },
       {
         "tap_label": "Browse",
         "optional": true,
         "wait": 5,
-        "note": "INFERRED system Browse label and initial browser state; VERIFIED Delta/Importing/ImportController.swift:168-182 presents UIDocumentBrowserViewController. Optional because browser may already show Browse."
+        "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/delta/step08): Browse reachable. INFERRED system Browse label and initial browser state; VERIFIED Delta/Importing/ImportController.swift:168-182 presents UIDocumentBrowserViewController. Optional because browser may already show Browse."
       },
       {
         "tap_label": "On My iPhone",
         "wait": 10,
-        "note": "INFERRED system Files location label; VERIFIED Delta/Importing/ImportController.swift:168-182 document browser. Requires contracted On My iPhone seed, no URL downloader."
+        "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/delta/step10): \"On My iPhone\" reachable on iOS; on Linux the picker lists no such node (canon C426-4). INFERRED system Files location label; VERIFIED Delta/Importing/ImportController.swift:168-182 document browser. Requires contracted On My iPhone seed, no URL downloader."
       },
       {
         "tap_label": "wave5",

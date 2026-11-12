@@ -5,6 +5,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -410,6 +411,25 @@ void cv_gca_pacing_input(void) {
 }
 __attribute__((visibility("default"))) double cv_gca_pacing_next_delay_s(void);
 static uint64_t nowNS(void);
+/* lab 4 L4-0152: the present record for `frostline record`. One 4 KiB MAP_SHARED page, /frames/display.present, next to the
+ * framebuffer. Every frame the lease copies into display.rgba is bracketed by a sequence lock: seq goes odd before the copy
+ * and even after it, with the frame's count, its present time (this process's CLOCK_MONOTONIC, the device clock: a future
+ * --time-scale scales it with every other device clock) and the QuartzCore media time it was rendered for. A reader copies
+ * the framebuffer between two even, equal seq reads: an untorn frame with its own timestamp, and a gap in count is a frame
+ * it missed (counted, never hidden). Layout (little endian): u32 magic 'FLPR', u32 version 1, u64 seq, u64 count,
+ * u64 present_ns, f64 render_media, f64 present_media, u32 width, u32 height, u32 scale (pixels per point), u32 reserved.
+ * FROSTLINE_PRESENT_RECORD=0 turns it off. */
+struct cvpres {uint32_t magic,version;_Atomic uint64_t seq;uint64_t count,present_ns;double render_media,present_media;uint32_t width,height,scale,reserved;};
+static struct cvpres *cvPres;static int cvPresTried;
+static struct cvpres *cvpres_get(uint32_t w,uint32_t h) {
+    if(cvPresTried)return cvPres;
+    cvPresTried=1;const char *e=getenv("FROSTLINE_PRESENT_RECORD");if(e && !strcmp(e,"0"))return NULL;
+    int fd=open("/frames/display.present",O_RDWR|O_CREAT|O_CLOEXEC,0644);if(fd<0)return NULL;
+    if(ftruncate(fd,4096)){close(fd);return NULL;}
+    void *m=mmap(NULL,4096,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);close(fd);if(m==MAP_FAILED)return NULL;
+    struct cvpres *p=m;memset(p,0,sizeof(*p));p->version=1;p->width=w;p->height=h;p->scale=1;   /* 1x: screen_geometry.h phase 1 */
+    atomic_thread_fence(memory_order_release);p->magic=0x52504c46u;cvPres=p;return p;
+}
 /* L4-0096 input boost. With damage pacing an idle display ticks once a period, so the first frame an input produces waits up to
  * a period (8 ms on average) for the next tick after the app's commit lands. The touch injector (same process, display.c) calls
  * cv_gca_input_boost() when it publishes a touch-down or key-down: for up to 250 ms, or until the first changed frame is
@@ -1417,9 +1437,14 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
         if(calls++)return EPROTO;
         if(!live || !same(live,r))return ESTALE;
         if(nowNS()>=deadline)return ETIMEDOUT;
+        struct cvpres *pr=cvpres_get((uint32_t)_width,(uint32_t)_height);uint64_t ps=0;   /* L4-0152 */
+        if(pr){ps=atomic_load_explicit(&pr->seq,memory_order_relaxed);atomic_store_explicit(&pr->seq,ps|1,memory_order_relaxed);
+            atomic_thread_fence(memory_order_release);}
         cvsw_memcpy(live->framebuffer_address,rgbaBytes,rgbaLength);
-        if(!cvsw_equal(live->framebuffer_address,rgbaBytes,rgbaLength))return EIO;
+        if(!cvsw_equal(live->framebuffer_address,rgbaBytes,rgbaLength)){if(pr)atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);return EIO;}
         copyNS=nowNS();
+        if(pr){pr->count++;pr->present_ns=copyNS;pr->render_media=cvclk.media;pr->present_media=cvclk.mediaTime?cvclk.mediaTime():0;
+            atomic_store_explicit(&pr->seq,(ps|1)+1,memory_order_release);}
         return nowNS()>=deadline?ETIMEDOUT:0;
     });
     if(e || calls!=1){fail(error,e?:EPROTO,@"Owner lease gate/copy failed; stop this run, no frame credit.");return nil;}
