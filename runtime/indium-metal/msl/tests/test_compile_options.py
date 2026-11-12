@@ -27,3 +27,25 @@ class CompileOptionsTests(unittest.TestCase):
   opts=self.m.CompileOptions(source_path=str(shader),diagnostics=str(dia),line_markers=True)
   with self.assertRaises(self.m.CompileError) as caught:self.m.compile_msl(shader.read_text(),options=opts)
   self.assertIn('option_test_message',str(caught.exception));self.assertGreater(dia.stat().st_size,0)
+ def test_host_warning_policy_keeps_source_warnings_out_of_error_set(self):
+  shader=self.root/'shader.metal';shader.write_text((ROOT/'tests/options/unused-position.metal').read_text())
+  opts=self.m.CompileOptions(source_path=str(shader),warnings=['-Werror','-Wunused-parameter'],line_markers=True,source_warning_errors=False)
+  data,_,_=self.m.compile_msl(shader.read_text(),options=opts);self.check_library(data)
+  shader.write_text('#warning preprocessing_marker\n'+shader.read_text())
+  with self.assertRaises(self.m.CompileError):self.m.compile_msl(shader.read_text(),options=opts)
+ def test_serialized_diagnostics_keep_preprocessing_warnings(self):
+  shader=self.root/'warning.metal';shader.write_text('#warning preprocessing_marker\n'+(ROOT/'tests/options/unused-position.metal').read_text());dia=self.root/'combined.dia'
+  opts=self.m.CompileOptions(source_path=str(shader),warnings=['-Wunused-parameter'],diagnostics=str(dia),line_markers=True)
+  data,_,_=self.m.compile_msl(shader.read_text(),options=opts);self.check_library(data)
+  dumped=subprocess.check_output(['llvm-bcanalyzer-19','-dump',str(dia)],text=True)
+  self.assertIn('preprocessing_marker',dumped);self.assertIn('unused parameter',dumped)
+  from serialized_diagnostics import read
+  rows=read(dia);self.assertEqual(len(rows),2);self.assertEqual(rows[0]['line'],1);self.assertEqual(rows[0]['file'],str(shader));self.assertIn('unused parameter',rows[1]['message'])
+ def test_serialized_diagnostics_keep_preprocessing_before_source_error(self):
+  shader=self.root/'error.metal';shader.write_text('#warning preprocessing_marker\n#include <metal_stdlib>\nusing namespace metal; fragment float4 bad(){return not_declared;}\n');dia=self.root/'combined.dia'
+  opts=self.m.CompileOptions(source_path=str(shader),diagnostics=str(dia),line_markers=True)
+  with self.assertRaises(self.m.CompileError):self.m.compile_msl(shader.read_text(),options=opts)
+  dumped=subprocess.check_output(['llvm-bcanalyzer-19','-dump',str(dia)],text=True)
+  self.assertIn('preprocessing_marker',dumped);self.assertIn('not_declared',dumped)
+  from serialized_diagnostics import read
+  rows=read(dia);self.assertEqual([r['severity'] for r in rows],[2,3]);self.assertEqual([r['file'] for r in rows],[str(shader)]*2)

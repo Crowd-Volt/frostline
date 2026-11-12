@@ -1,6 +1,6 @@
 {
  "wave": "games",
- "notes": "lab 4 t53 (L4-0152): Bananas (SceneKit + SpriteKit, landscape) Linux build apps/linux-built/bananas and Xcode twin apps/mac-gt/games/bananas. The landscape scene is drawn rotated into the 402x874 portrait framebuffer (landscape left = portrait top); touches are in portrait points.",
+ "notes": "lab 4 t53 (L4-0152): Bananas (SceneKit + SpriteKit, landscape) Linux build apps/linux-built/bananas and Xcode twin apps/mac-gt/games/bananas. The landscape scene is drawn rotated into the 402x874 portrait framebuffer (landscape left = portrait top); touches are in portrait points. canon4.31: taps and the d-pad ported to C119 interface points (874x402, orientation 3); record has no region.",
  "launch": {
   "timeout_s": 180
  },
@@ -21,10 +21,10 @@
    },
    {
     "tap": [
-     200,
-     600
+     600,
+     202
     ],
-    "note": "start (the menu's touchUp anywhere)"
+    "note": "start (the menu's touchUp anywhere) (canon4.31: C119 interface points, orientation 3: screen (x, y) -> (y, 402 - x); was [200, 600])"
    },
    {
     "wait": 6
@@ -44,29 +44,29 @@
      [
       [
        0,
-       200,
-       160
+       160,
+       202
       ],
       [
        200,
-       200,
-       240
+       240,
+       202
       ],
       [
        3000,
-       200,
-       245
+       245,
+       202
       ]
      ]
     ],
-    "note": "the virtual d-pad (landscape left half = portrait top half), pan right. Known runtime gap: the explorer does not move on Frostline (both builds; the Mac walks)"
+    "note": "the virtual d-pad (landscape left half = portrait top half), pan right. Known runtime gap: the explorer does not move on Frostline (both builds; the Mac walks) (canon4.31: C119 interface points, orientation 3: screen (x, y) -> (y, 402 - x); was [[[0, 200, 160], [200, 200, 240], [3000, 200, 245]]])"
    },
    {
     "tap": [
-     200,
-     650
+     650,
+     202
     ],
-    "note": "jump (landscape right half)"
+    "note": "jump (landscape right half) (canon4.31: C119 interface points, orientation 3: screen (x, y) -> (y, 402 - x); was [200, 650])"
    },
    {
     "wait": 2

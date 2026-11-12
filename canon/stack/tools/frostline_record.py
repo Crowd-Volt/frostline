@@ -18,6 +18,10 @@ Output directory:
   summary.json           presented, kept, missed, kept_pct, fps, interval and jitter stats, region changes (--region)
   video.mkv              with --video when ffmpeg is on PATH or FROSTLINE_FFMPEG: VFR H.264, every frame at its own millisecond
 
+Time scale (lab 4 L4-0155): under `frostline up --time-scale N` the times are app time (the device clock DisplayHost stamps),
+labelled "time_base": "app"; each frame also has wall_ms = t_ms * N, and summary.time_scale gives fps_wall, span_wall_s and the
+epoch. --seconds is app seconds (at most 600 s of wall time). The video plays at app speed (the speed the app meant).
+
 Scale: the device's native pixel scale is the framebuffer's (display.present "scale"; 1 on every kit so far, screen_geometry.h
 phase 1). --scale 2|3 on a 1x device upscales (nearest neighbour) the video only, and says so ("upscaled": true); the frames stay
 native. Native 2x/3x needs DisplayHost phase 2 (lab 3)."""
@@ -78,7 +82,7 @@ def _stats(xs):
 
 class Recorder:
     def __init__(self, frames_dir, out, seconds, region=None, raw=False, writers=3, max_frames=MAX_FRAMES, max_mb=4096,
-                 log=lambda m: None, size=(402, 874)):
+                 log=lambda m: None, size=(402, 874), time_scale=None):
         self.fr, self.out, self.seconds = Path(frames_dir), Path(out), min(float(seconds), MAX_SECONDS)
         self.region, self.raw, self.writers, self.max_frames, self.max_mb, self.log = region, raw, writers, max_frames, max_mb, log
         self.stop = False
@@ -86,6 +90,19 @@ class Recorder:
         self.rows, self.q, self.err = [], queue.Queue(QUEUE_FRAMES), None
         self.written_bytes = 0
         self.region_hashes = []
+        # lab 4 L4-0155: under `frostline up --time-scale N` every Darwin process, DisplayHost included, reads device time
+        # = E + (host - E) / N, so present_ns is app time and this host process's CLOCK_MONOTONIC is not. Host readings are
+        # mapped onto the device clock before they are compared with present times (before_start, lag_ms) or stand in for
+        # them (the observed clock). t_ms is app time; wall_ms = t_ms * N.
+        self.ts_n, self.ts_epoch = (int(time_scale[0]), time_scale[1]) if time_scale else (1, None)
+
+    def dev_ns(self, host_ns):
+        """a host CLOCK_MONOTONIC reading on the device clock (identity without a time scale)"""
+        if self.ts_n <= 1:
+            return host_ns
+        if self.ts_epoch is None:
+            return host_ns   # not known yet (estimated from the first present, run())
+        return self.ts_epoch + (host_ns - self.ts_epoch) // self.ts_n
 
     # ---------------------------------------------------------------- writers (zlib releases the GIL: they run beside the poller)
     def _writer(self):
@@ -146,7 +163,15 @@ class Recorder:
             hf = open(hdr_path, 'rb')
             hm = mmap.mmap(hf.fileno(), HDR.size, prot=mmap.PROT_READ)
         t0 = time.monotonic()
-        self.started_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        if self.ts_n > 1 and self.ts_epoch is None and hm is not None:
+            # no epoch on record: P = E + (H - E) / N  =>  E = (N P - H) / (N - 1), from the newest present (its copy lag, a few
+            # ms of host time, shifts E by lag * N / (N - 1): inside one frame)
+            p_ns = struct.unpack_from('<QQQ', hm, 8)[2]
+            h_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            if p_ns:
+                self.ts_epoch = (self.ts_n * p_ns - h_ns) // (self.ts_n - 1)
+                self.ts_epoch_estimated = True
+        self.started_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
         last_count, last_raw, base_count = None, None, None
         missed = torn = restarts = polls = 0
         seen_counts = 0
@@ -155,7 +180,7 @@ class Recorder:
         try:
             while not self.stop:
                 now = time.monotonic()
-                if now - t0 >= self.seconds or len(self.rows) >= self.max_frames:
+                if now - t0 >= min(self.seconds * self.ts_n, MAX_SECONDS) or len(self.rows) >= self.max_frames:   # --seconds: app time
                     break
                 if now - tcheck > 0.1:
                     tcheck = now
@@ -175,7 +200,7 @@ class Recorder:
                     if h[2] != s1:   # a present landed during the copy: torn; take the next stable one
                         torn += 1
                         continue
-                    seen_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+                    seen_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
                     if last_count is not None:
                         if c < last_count:   # DisplayHost started again (relaunch): a new count sequence
                             restarts += 1
@@ -193,7 +218,7 @@ class Recorder:
                         time.sleep(0.0008)
                         continue
                     last_raw = data
-                    row = {'present_ns': time.clock_gettime_ns(time.CLOCK_MONOTONIC)}
+                    row = {'present_ns': self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))}
                 i = len(self.rows)
                 row['i'] = i
                 rh = self._region_hash(data)   # the region, or the whole frame
@@ -204,7 +229,7 @@ class Recorder:
                 self.rows.append(row)
                 self.q.put((i, data))
         finally:
-            self.ended_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            self.ended_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
             for _ in threads:
                 self.q.put(None)
             for t in threads:
@@ -226,6 +251,8 @@ class Recorder:
         t0 = rows[0]['present_ns'] if rows else 0
         for r in rows:
             r['t_ms'] = round((r['present_ns'] - t0) / 1e6, 3)
+            if self.ts_n > 1:
+                r['wall_ms'] = round(r['t_ms'] * self.ts_n, 3)
             if r['present_ns'] < self.started_ns:
                 r['before_start'] = True   # on the screen when the recording began (kept: it is frame 0)
         all_rows = rows
@@ -259,6 +286,16 @@ class Recorder:
             'interval_ms': _stats(iv), 'grid_jitter_ms': _stats(jit), 'copy_lag_ms': _stats(lag),
             'error': self.err,
         }
+        # lab 4 L4-0155 (lab 3 v61 ask): which clock the times are on. t_ms, fps, intervals, jitter and the video are app time
+        # (the device clock DisplayHost stamps); "seconds" is the recording's length on that clock too. Wall = app x N.
+        summary['time_base'] = 'app' if self.ts_n > 1 else 'device=wall'
+        if self.ts_n > 1:
+            summary['time_scale'] = {'n': self.ts_n, 'epoch_monotonic_ns': self.ts_epoch,
+                                     'epoch_estimated': bool(getattr(self, 'ts_epoch_estimated', False)),
+                                     'wall': 'wall = app x n (per frame: wall_ms)',
+                                     'seconds_wall': round(summary['seconds'] * self.ts_n, 3),
+                                     'span_wall_s': round(dur_s * self.ts_n, 3),
+                                     'fps_wall': round(summary['fps'] / self.ts_n, 3) if summary['fps'] else None}
         # content: what the frames show, in the region (or the whole frame). A presented frame can repeat an earlier one: a
         # renderer that alternates a drawn and an undrawn buffer presents 60 changed frames a second with ~1 new picture
         # (MEASURED t53, ClassiCube). "new" = equal to none of the last RECENT kept frames; "flicker" = A B A.
@@ -292,19 +329,50 @@ def ffmpeg():
     return p if p and os.access(p, os.X_OK) else None
 
 
-def encode(out, scale_to, native):
-    """VFR H.264 from frames.ffconcat: one video frame per kept frame at its own time (no grid). Returns a dict for the summary."""
+def encode(out, scale_to, native, audio_dir=None):
+    """VFR H.264 from frames.ffconcat: one video frame per kept frame at its own time (no grid). Returns a dict for the summary.
+    lab 4 L4-0155: with audio_dir (the session's device audio capture, lab 2 C109) the device's mixed output is muxed in as
+    a second track, placed by the capture's epoch against the first kept frame's present time: both are the device's
+    CLOCK_MONOTONIC (under --time-scale both are app time), so nothing is resampled or retimed."""
     ff = ffmpeg()
     if not ff:
         return {'video': None, 'why': 'no ffmpeg on PATH (or FROSTLINE_FFMPEG); frames.ffconcat is ready to encode'}
     k = max(1, int(scale_to or native) // max(1, native))
     vf = ['-vf', 'scale=iw*%d:ih*%d:flags=neighbor' % (k, k)] if k > 1 else []
+    audio, ain, amap = None, [], []
+    if audio_dir:
+        try:
+            import frostline_audio as FA
+            m = FA.meta(audio_dir)
+            fj = json.loads((Path(out) / 'frames.json').read_text())
+            rows = fj['frames']
+            epoch = int(m['epoch']['monotonic_ns'])
+            t0 = int(rows[0]['present_ns'])
+            ts = [float(r['t_ms']) for r in rows]
+            dur = (ts[-1] + ((ts[-1] - ts[-2]) if len(ts) > 1 else 16.667)) / 1000.0
+            off = (epoch - t0) / 1e9   # audio frame 0 at this video time
+            cp = FA.copy(audio_dir, Path(out) / 'audio.wav')
+            af = ('adelay=%d:all=1,' % round(off * 1000)) if off >= 0 else ('atrim=start=%.6f,asetpts=PTS-STARTPTS,' % -off)
+            af += 'atrim=end=%.6f' % dur
+            ain = ['-i', 'audio.wav']
+            amap = ['-filter_complex', '[1:a]%s[a]' % af, '-map', '0:v', '-map', '[a]', '-c:a', 'flac']
+            audio = {'track': 'flac', 'offset_s': round(off, 6), 'wav_s': cp.get('seconds'), 'clock': 'device CLOCK_MONOTONIC'}
+        except (LookupError, KeyError, IndexError, ValueError, TypeError, OSError) as e:
+            audio = {'track': None, 'why': 'audio not muxed: %s' % e}
+            ain, amap = [], []
     # Matroska keeps every frame at its millisecond (MEASURED t53: 441/441, 0 ms error); MP4 from the same input lost frames
-    argv = [ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', 'frames.ffconcat'] + vf + [
+    argv = [ff, '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', 'frames.ffconcat'] + ain + vf + amap + [
         '-fps_mode', 'passthrough', '-c:v', 'libx264', '-crf', '12', '-preset', 'medium', '-pix_fmt', 'yuv420p', 'video.mkv']
     p = subprocess.run(argv, cwd=str(out), capture_output=True, text=True, timeout=1800)
-    return {'video': str(Path(out) / 'video.mkv') if p.returncode == 0 else None, 'upscaled': k > 1, 'video_scale': native * k,
-            'why': None if p.returncode == 0 else p.stderr[-300:]}
+    try:
+        (Path(out) / 'audio.wav').unlink()
+    except OSError:
+        pass
+    res = {'video': str(Path(out) / 'video.mkv') if p.returncode == 0 else None, 'upscaled': k > 1, 'video_scale': native * k,
+           'why': None if p.returncode == 0 else p.stderr[-300:]}
+    if audio_dir:
+        res['audio'] = audio
+    return res
 
 
 def stop(out, wait=30.0):

@@ -28,7 +28,7 @@ import frostline_config as FC   # noqa: E402  canon4.11 H13: one resolver
 STATE = FC.resolve().agent
 SERVER = {'name': 'frostline', 'version': '4.12.0'}
 PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
-KEYS = ['return', 'enter', 'escape', 'backspace', 'tab', 'space']
+KEYS = ['return', 'enter', 'escape', 'backspace', 'tab', 'space']   # the common ones; `name` also takes any `frostline key` name or chord (L4-0155)
 
 
 def num(desc):
@@ -97,7 +97,14 @@ TOOLS = [
     ('type', 'Type text into the focused field (HID keys for lowercase/digits/space/-, else the observer insertText); '
              'returns the field text read back.',
      obj({'text': {'type': 'string'}, 'via': {'type': 'string', 'enum': ['hid', 'text']}}, ('text',))),
-    ('key', 'Press a key.', obj({'name': {'type': 'string', 'enum': KEYS}, 'count': {'type': 'integer'}}, ('name',))),
+    ('hold', 'Hold one finger down at x, y for ms ("20s"), optionally then move to to_x, to_y over move_ms and hold after_ms (joysticks, pedals, long drags).',
+     obj({'x': {'type': 'number'}, 'y': {'type': 'number'}, 'ms': {'type': 'string'}, 'to_x': {'type': 'number'},
+          'to_y': {'type': 'number'}, 'move_ms': {'type': 'string'}, 'after_ms': {'type': 'string'}}, ('x', 'y'))),
+    ('key', 'Press a key, a chord (ctrl+left) or hold one (hold "800ms"). Names: return, space, escape, tab, backspace, '
+            'left/right/up/down, shift, ctrl, alt, cmd, f1-f12, home, end, pageup, pagedown, a-z, 0-9. down/up press or release '
+            'and leave it; timeline "up@0-3000,left@1000-1800" plays overlapping holds (games).',
+     obj({'name': {'type': 'string'}, 'count': {'type': 'integer'}, 'hold': {'type': 'string'},
+          'down': {'type': 'boolean'}, 'up': {'type': 'boolean'}, 'timeline': {'type': 'string'}}, ())),
     ('back', 'Go back one screen: taps the navigation bar\'s back item (else a visible "Back"/"Go back" control, else one '
              'left-edge swipe); never sends a second navigation input; verifies the screen changed.',
      obj({'timeout': num('seconds (default 15)')})),
@@ -231,9 +238,21 @@ def argv_for(name, a):
         args = ['type', a['text']]
         flag(args, 'via', a.get('via'))
         return args
+    if name == 'hold':
+        args = ['hold', a['x'], a['y']]
+        flag(args, 'ms', a.get('ms'))
+        if a.get('to_x') is not None and a.get('to_y') is not None:
+            args += ['--to', a['to_x'], a['to_y']]
+            flag(args, 'move-ms', a.get('move_ms'))
+            flag(args, 'after-ms', a.get('after_ms'))
+        return [str(x) for x in args]
     if name == 'key':
-        args = ['key', a['name']]
+        args = ['key'] + ([a['name']] if a.get('name') else [])
         flag(args, 'count', a.get('count'))
+        flag(args, 'hold', a.get('hold'))
+        flag(args, 'down', bool(a.get('down')))
+        flag(args, 'up', bool(a.get('up')))
+        flag(args, 'timeline', a.get('timeline'))
         return args
     if name == 'back':
         args = ['back']

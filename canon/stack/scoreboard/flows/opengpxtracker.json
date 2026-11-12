@@ -62,6 +62,19 @@
     "note": "INFERRED allow fixed-point follow centring to settle before point-recording baseline; VERIFIED OpenGpxTracker/ViewController.swift:88 followUser defaults true and :1513-1514 centres map."
    },
    {
+    "geometry": [
+     70,
+     210,
+     250,
+     400
+    ],
+    "max_dominant": 0.85,
+    "min_edge_frac": 0.003,
+    "wait": 15,
+    "keep": true,
+    "note": "L4-0155: the MapKit map draws geometry around the fixed point (not a blank tile grid); the Mac's first screen measures dominant 0.37, edge_frac 0.023"
+   },
+   {
     "screenshot": "before-recorded-point",
     "note": "VERIFIED OpenGpxTracker/GPXMapView.swift:211-214 adds a visible annotation when recording a waypoint. INFERRED map-only baseline region used by the following changed check."
    },

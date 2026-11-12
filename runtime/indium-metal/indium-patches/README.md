@@ -34,6 +34,7 @@
 | 0027 | L3-0348 | Indium: a metallib with more than `FROSTLINE_INDIUM_DEFER_FUNCTIONS` functions (default 256, 0 = off) is translated a function at a time on first `newFunction` (MPSImage 1837, MPSCore 4468 kernels: load in ms). `Indium::objectLock()` is the layer's GPU lock; Indium takes it only around the modules it makes, and Iridium translations take their own lock (LLVM's global context), so no translation holds up submission |
 | 0028 | L3-0350 | Indium: a compute pipeline `vkCreateComputePipelines` refuses is logged (function, threadgroup size, VkResult) and its dispatches are skipped, instead of `abort()` |
 | 0029 | L3-0351 | Iridium: a 16-bit (`ushort2/3`) compute position is an `OpUConvert` from the 32-bit builtin, not a width-changing `OpBitcast` (MPS `bilinear_scale_*`: spirv-val invalid → valid; lavapipe refused the pipeline) |
+| 0030 | L3-0353 | Iridium/Indium: a vertex function's `[[stage_in]]` parameters (AIR `air.vertex_input`: `air.location_index`, `air.arg_name`, `air.arg_type_name`) are in its argument info as `ArgumentKind::VertexInput`, so the layer can answer `-[MTLFunction vertexAttributes]` (L3-0354). Organic Maps builds every pipeline's `MTLVertexDescriptor` from them; empty, every stage-in read zero and nothing reached the screen |
 
 The upstream-form copies (subjects in upstream's style, one directory per PR) are in `../upstream/`.
 0010–0014 (lab 3 v44) take Rive's Metal library from 3 to 11 of 17 functions; upstream form: `../upstream/rive-translation/` (PR 5).

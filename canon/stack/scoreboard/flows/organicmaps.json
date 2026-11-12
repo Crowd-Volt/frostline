@@ -49,9 +49,94 @@
     "contains": true
    },
    {
+    "tap_label": "Paris, Capital",
+    "contains": true,
+    "wait": 10,
+    "note": "the search result: the map centres on Paris (L4-0155)"
+   },
+   {
+    "wait": 4
+   },
+   {
+    "tap": [
+     368,
+     469
+    ],
+    "note": "btn_zoom_out [340,441,56,56] (MEASURED t55 tree)"
+   },
+   {
+    "tap": [
+     368,
+     469
+    ]
+   },
+   {
+    "tap": [
+     368,
+     469
+    ]
+   },
+   {
+    "tap": [
+     368,
+     469
+    ]
+   },
+   {
+    "tap": [
+     368,
+     469
+    ]
+   },
+   {
+    "tap": [
+     368,
+     469
+    ]
+   },
+   {
+    "tap": [
+     368,
+     469
+    ]
+   },
+   {
+    "tap": [
+     368,
+     469
+    ]
+   },
+   {
+    "tap": [
+     368,
+     469
+    ]
+   },
+   {
+    "wait": 6,
+    "note": "nine zoom-outs from a city: the low-zoom World.mwm/WorldCoasts.mwm layer (coasts, borders, big cities)"
+   },
+   {
+    "screenshot": "zoomed-out"
+   },
+   {
+    "geometry": [
+     0,
+     130,
+     330,
+     500
+    ],
+    "max_dominant": 0.85,
+    "min_edge_frac": 0.003,
+    "wait": 15,
+    "keep": true,
+    "note": "L4-0155 (root 2026-11-12): map geometry is drawn, not a flat land fill under labels. The region left of the zoom buttons and above the place page. Thresholds from principle, not a Mac shot (the Mac's first screen is flat land behind the location alert, at a zoom with no country map): zoomed out over Europe, sea and coasts must split the fill. Expected to FAIL today (lab 3: the Xcode build draws no world layer on canon4.27)"
+   },
+   {
     "alive": true
    }
   ]
  },
- "wave": 4
+ "wave": 4,
+ "notes": " L4-0155: the geometry step after zooming out is the honest map check (labels alone passed while no geometry drew)."
 }

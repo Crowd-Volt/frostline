@@ -530,6 +530,18 @@ def scroll_into_view(dev, label, contains, t_end, tries=4):
     return tries
 
 
+def _hold_s(st):
+    """L4-0155: the longest time a key step keeps keys down, in s (for its CLI timeout)."""
+    import re as _re
+    vals = [str(st.get('hold') or 0)] + _re.findall(r'-([0-9.]+(?:ms|s)?)', str(st.get('key_timeline') or ''))
+    out = 0.0
+    for x in vals:
+        m = _re.fullmatch(r'([0-9.]+)(ms|s)?', x.strip())
+        if m:
+            out = max(out, float(m.group(1)) * (1 if m.group(2) == 's' else 0.001))
+    return out * max(1, int(st.get('count') or 1))
+
+
 def run_step(dev, st, adir, remaining):
     """One step, with two generic retries for input sent while the screen is still settling:
     a tap/tap_label with "until": LABEL is re-sent (up to "tries", default 3) until LABEL is visible within "until_wait"
@@ -1039,6 +1051,8 @@ def _run_step(dev, st, adir, remaining):
                (['--region', ','.join(str(int(x)) for x in st['region'])] if st.get('region') else []), min(30, remaining))
         if r.get('ok'):
             RECORDING.setdefault(str(adir), {})[v] = (dev, d)
+            if st.get('region'):
+                RECORD_REGION[(str(adir), v)] = list(st['region'])
     elif k == 'record_stop':   # L4-0152: {"record_stop": NAME, "min_fps": F, "min_new_frames": N, "min_new_per_s": X,
         # "min_kept_pct": P} (new = a picture none of the last 4 frames showed, in the region): stops it and checks the floors (every presented frame counted, L4-0152's present record)
         d = adir / ('rec-%s' % v)
@@ -1060,11 +1074,62 @@ def _run_step(dev, st, adir, remaining):
                     continue
                 if key in st and (have is None or have < float(st[key])):
                     bad.append(fmt % (have, st[key]))
+            pz = st.get('pan')
+            if pz:   # L4-0155: {"pan": {"axis": "y", "min_px": 60, "sign": 1, "from_s": 1, "to_s": 4.5, "region": [..]}}: the
+                # camera's lateral motion in the take (framecheck.pan); sign +1/-1 = the direction the content must move
+                import framecheck
+                reg = pz.get('region') or RECORD_REGION.get((str(adir), v)) or [0, 0, 402, 874]
+                pr = framecheck.pan(d, reg, pz.get('axis', 'y'), float(pz.get('from_s', 0)), float(pz.get('to_s', 1e9)))
+                row['pan'] = pr
+                want = float(pz.get('min_px', 40)) if 'min_px' in pz else None
+                got, sign = pr.get('pan_px'), int(pz.get('sign', 1))
+                if got is not None:
+                    RECORD_PAN[(str(adir), v)] = got
+                if got is None:
+                    bad.append('pan: %s' % pr.get('error'))
+                elif want is not None and got * sign < want:
+                    bad.append('pan %s px along %s, want %s%s' % (got, pr['axis'], '+' if sign > 0 else '-', want))
+                if got is not None and pz.get('vs'):   # a differential: this take moved the other way from take "vs" by
+                    # min_diff (an in-race second take starts from whatever heading the first left, MEASURED t56)
+                    other = RECORD_PAN.get((str(adir), pz['vs']))
+                    row['pan']['vs'] = {'take': pz['vs'], 'pan_px': other}
+                    if other is None:
+                        bad.append('pan vs %s: that take has no pan' % pz['vs'])
+                    elif (got - other) * sign < float(pz.get('min_diff', 60)):
+                        bad.append('pan %s vs %s %s: differ by %s along %s, want %s%s' % (got, pz['vs'], other, round(got - other, 1),
+                                                                               pr['axis'], '+' if sign > 0 else '-', pz.get('min_diff', 60)))
             if bad:
                 r = dict(r, ok=False, message='; '.join(bad))
+    elif k == 'geometry':   # L4-0155: {"geometry": [X, Y, W, H], "min_edge_frac": E, "max_dominant": D, "min_colours16": C,
+        # "wait": S, "keep": true}: map
+        # geometry is drawn in the region (edges, colours), not a flat land/sea fill under labels (framecheck.geometry)
+        import framecheck
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
+        while True:
+            cur = adir / ('geometry-%d.png' % int(time.time() * 1000))
+            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            g = framecheck.geometry(cur, v) if r.get('ok') else {'error': r.get('message') or r.get('error')}
+            if not st.get('keep'):
+                try:
+                    cur.unlink()
+                except OSError:
+                    pass
+            bad = [] if 'error' not in g else ['geometry: %s' % g['error']]
+            for key, have in (('min_edge_frac', g.get('edge_frac')), ('min_colours16', g.get('colours16')),
+                              ('min_luma_std', g.get('luma_std'))):
+                if key in st and (have is None or have < float(st[key])):
+                    bad.append('%s %s < %s' % (key[4:], have, st[key]))
+            if 'max_dominant' in st and (g.get('dominant') is None or g['dominant'] > float(st['max_dominant'])):
+                bad.append('one colour covers %s > %s' % (g.get('dominant'), st['max_dominant']))
+            row['geometry'] = g
+            if not bad or time.time() >= end:
+                r = dict(r, ok=not bad, **({'message': 'no map geometry drawn in %s: %s' % (v, '; '.join(bad))} if bad else {}))
+                break
+            time.sleep(1.5)
     elif k == 'audio':   # L4-0152: {"audio": {"min_rms": 0.001}}: a non-silent track in the device's audio sink file. Until the
         # sink exists (lab 2, turn 50: FRAMES/audio.wav) the step is skipped with that reason, not failed
         r = audio_check(dev, v if isinstance(v, dict) else {})
+        row['audio'] = {x: r.get(x) for x in ('rms', 'file') if r.get(x) is not None}   # L4-0155: the level, kept
         if r.get('skipped'):
             row['skipped'] = r['skipped']
     elif k == 'swipe_label':   # L4-0146: a swipe anchored on an element's frame (a list row's swipe actions), not on fixed points.
@@ -1105,6 +1170,9 @@ def _run_step(dev, st, adir, remaining):
         r.pop('text', None)
         if r.get('check'):   # L4-0137: the CLI's field check (ok, retyped, mismatch or unverified; never a value)
             row['check'] = r['check']
+        for x in ('settle_s', 'settle_trace'):   # canon4.31: field lengths and timings only (FROSTLINE_TYPE_TRACE=1), never a value
+            if x in r:
+                row[x] = r[x]
     elif k == 'fixture_cmd':
         fx = FIXTURES.get(v)
         if not fx:
@@ -1127,7 +1195,21 @@ def _run_step(dev, st, adir, remaining):
         r = fl(dev, ['type', v] + (['--via', st['via']] if st.get('via') else []) + (['--no-verify'] if st.get('no_verify') else []),
                min(60, remaining))
     elif k == 'key':   # L4-0128: "count": N repeats it (clear a prefilled field with backspace)
-        r = fl(dev, ['key', v] + (['--count', int(st['count'])] if st.get('count') else []), min(30, remaining))
+        # L4-0155: "hold": "800ms" keeps the key (or chord "ctrl+left") down; "down"/"up": true press or release and leave it;
+        # "gap" between repeats. The CLI waits for the whole hold, so the step's budget grows with it.
+        ka = ['key', v] + (['--count', int(st['count'])] if st.get('count') else [])
+        ka += ['--' + f for f in ('down', 'up') if st.get(f)]
+        ka += sum((['--' + f, str(st[f])] for f in ('hold', 'gap') if st.get(f) is not None), [])
+        r = fl(dev, ka, min(30 + _hold_s(st), remaining))
+    elif k == 'hold':   # L4-0155: {"hold": [X, Y], "ms": "20s", "to": [X2, Y2], "move_ms": "500ms", "after_ms": "10s"}: one finger
+        # held (a joystick or pedal), optionally dragged and held again; any length fits one plan
+        ha = ['hold', v[0], v[1], '--ms', str(st.get('ms', 1000))]
+        if st.get('to'):
+            ha += ['--to', st['to'][0], st['to'][1], '--move-ms', str(st.get('move_ms', 300)), '--after-ms', str(st.get('after_ms', 0))]
+        r = fl(dev, ha, min(30 + _hold_s({'hold': st.get('ms', 1000)}) + _hold_s({'hold': st.get('after_ms', 0)}) +
+                            _hold_s({'hold': st.get('move_ms', 0)}), remaining))
+    elif k == 'key_timeline':   # L4-0155: "up@0-3000,left@1000-1800" = overlapping holds on one schedule (drive a game)
+        r = fl(dev, ['key', '--timeline', v], min(30 + _hold_s(st), remaining))
     elif k == 'wait_stable':
         r = fl(dev, ['wait-stable', v, '--timeout', '15'], min(30, remaining))
     elif k == 'back':
@@ -1148,6 +1230,8 @@ def _run_step(dev, st, adir, remaining):
 
 COUNTED = ('wait', 'screenshot', 'ui_tree')
 RECORDING = {}   # L4-0152: str(adir) -> {name: (device, dir)} background recordings not stopped yet
+RECORD_PAN = {}   # L4-0155: (str(adir), name) -> the take's pan_px, for a later take's "vs"
+RECORD_REGION = {}   # L4-0155: (str(adir), name) -> the record_start region, for record_stop's pan check
 
 
 def stop_recordings(adir):
@@ -2135,8 +2219,8 @@ def _run_all(a, here, out_dir, run_list, flows, variant, fixtures, fixture_log):
 # `frostline flow FILE.json` hands scoreboard flow files to this mode, so the scoreboard and an agent run one format (the
 # build stream walked flows/<app>.json by hand: the installed `frostline flow` read only its Maestro-style YAML).
 STEP_KINDS = {'wait', 'screenshot', 'ui_tree', 'changed', 'tap', 'tap_label', 'tap_text', 'tap_any', 'tap_color', 'tap_hosted',
-              'expect', 'expect_any', 'expect_gone', 'swipe', 'swipe_label', 'type', 'key', 'back', 'wait_stable', 'fixture_cmd',
-              'color_frac', 'not_blank', 'min_interactive', 'alive', 'multitouch', 'record_start', 'record_stop', 'audio'}   # L4-0152
+              'expect', 'expect_any', 'expect_gone', 'swipe', 'swipe_label', 'type', 'key', 'key_timeline', 'hold', 'back', 'wait_stable', 'fixture_cmd',
+              'color_frac', 'not_blank', 'min_interactive', 'alive', 'multitouch', 'record_start', 'record_stop', 'audio', 'geometry'}   # L4-0152
 FLOW_TOP = {'launch', 'usable', 'core', 'fixtures', 'alerts', 'budget_s', 'wave', 'variant', 'mac', 'notes', 'note', 'source', 'why'}
 
 

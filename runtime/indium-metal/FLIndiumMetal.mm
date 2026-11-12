@@ -320,6 +320,7 @@ static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) 
 
 @interface FLIFunction : FLIObject <MTLFunction>
 @end
+static NSArray *fl_vertex_attributes(id fn);   // lab 3 v64 (L3-0354), below
 @implementation FLIFunction { @public std::shared_ptr<Indium::Function> _f; NSString *_name; MTLFunctionType _type; }
 + (Protocol *)fl_protocol { return @protocol(MTLFunction); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
@@ -327,8 +328,8 @@ static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) 
 - (MTLFunctionType)functionType { return _type; }
 - (MTLFunctionOptions)options { return MTLFunctionOptionNone; }
 - (NSDictionary *)functionConstantsDictionary { return @{}; }
-- (NSArray *)vertexAttributes { return @[]; }
-- (NSArray *)stageInputAttributes { return @[]; }
+- (NSArray *)vertexAttributes { return _type == MTLFunctionTypeVertex ? fl_vertex_attributes(self) : nil; }
+- (NSArray *)stageInputAttributes { return _type == MTLFunctionTypeVertex ? fl_vertex_attributes(self) : nil; }
 - (NSInteger)patchControlPointCount { return 0; }
 - (MTLPatchType)patchType { return MTLPatchTypeNone; }
 @end
@@ -1107,12 +1108,42 @@ static bool fl_reflection_on() { static int on = -1; if (on < 0) { const char *v
 - (NSArray<id<MTLBinding>> *)bindings { return _a; }
 @end
 
+// lab 3 v64 (L3-0354): -[MTLFunction vertexAttributes] / stageInputAttributes from the AIR [[stage_in]] parameters
+// (air.vertex_input: air.location_index, air.arg_name, air.arg_type_name; Iridium's argument info, indium 0030). They were
+// empty, so an app that builds its MTLVertexDescriptor from the vertex function's attributes (Organic Maps' Drape, every
+// pipeline) made pipelines with no vertex input: every stage-in attribute read zero, each draw collapsed to one point and put
+// no fragment on screen (MEASURED lab 3 v64: the screen quad's buffer was right, its pipeline had no vertex descriptor).
+@interface FLIVertexAttribute : MTLVertexAttribute @end
+@implementation FLIVertexAttribute { @public NSString *_n; NSUInteger _i; MTLDataType _t; }
+- (NSString *)name { return _n; }
+- (NSUInteger)attributeIndex { return _i; }
+- (MTLDataType)attributeType { return _t; }
+- (BOOL)isActive { return YES; }
+- (BOOL)isPatchData { return NO; }
+- (BOOL)isPatchControlPointData { return NO; }
+@end
+static NSArray *fl_vertex_attributes(id fn) {
+    if (!fn || ![fn isKindOfClass:[FLIFunction class]]) return @[];
+    std::vector<Indium::ArgumentInfo> infos;
+    try { FLLOCK; infos = ((FLIFunction *)fn)->_f->argumentInfo(); } catch (const std::exception& ex) { FLLOG("vertex attributes %s: %s", ((FLIFunction *)fn).name.UTF8String, ex.what()); }
+    NSMutableArray *out = [NSMutableArray array];
+    for (auto& a : infos) {
+        if (a.kind != Indium::ArgumentKind::VertexInput) continue;
+        FLIVertexAttribute *v = [FLIVertexAttribute new];
+        v->_n = [NSString stringWithUTF8String:a.name.c_str()]; v->_i = a.index; v->_t = fl_scalar_type(a.typeName);
+        [out addObject:v];
+    }
+    [out sortUsingComparator:^NSComparisonResult(FLIVertexAttribute *x, FLIVertexAttribute *y) { return x->_i < y->_i ? NSOrderedAscending : x->_i > y->_i ? NSOrderedDescending : NSOrderedSame; }];
+    return out;
+}
+
 static NSArray *fl_reflect(id<MTLFunction> fn) {
     if (!fn || ![(id)fn isKindOfClass:[FLIFunction class]]) return @[];
     std::vector<Indium::ArgumentInfo> infos;
     try { FLLOCK; infos = ((FLIFunction *)fn)->_f->argumentInfo(); } catch (const std::exception& ex) { FLLOG("reflection %s: %s", fn.name.UTF8String, ex.what()); }
     NSMutableArray *out = [NSMutableArray array];
     for (auto& a : infos) {
+        if (a.kind == Indium::ArgumentKind::VertexInput) continue;   // a stage input, not a bound argument (vertexAttributes)
         FLIArgument *g = a.kind == Indium::ArgumentKind::Buffer ? [FLIBufferArgument new]
                        : a.kind == Indium::ArgumentKind::Texture ? (FLIArgument *)[FLITextureArgument new] : (FLIArgument *)[FLISamplerArgument new];
         g->_n = [NSString stringWithUTF8String:a.name.c_str()]; g->_i = a.index; g->_size = a.size; g->_align = a.alignment;

@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Thu, 12 Nov 2026 06:36:31 +0000
+Subject: [PATCH] L3-0352 (D162): a share export retires stale records over a
+ private range; refusals are logged
+
+What: darlingserver's MAP_MEM_VM_SHARE export (dtape_memory_entry_share_range) drops every recorded shared entry that
+overlaps a range one private, unshared VMA covers; such a record describes an alias the process has unmapped since (it
+unmaps without telling darlingserver) and the host has reused the addresses. Every refusal of a share export now logs its
+reason (first 64). Kill switch: DARLING_EXPORT_STALE_RETIRE=0 in darlingserver's environment.
+Why (MEASURED lab 3 v64): libCoreVMClient's JIT heap (mmap MAP_JIT 64 KiB, then mach_make_memory_entry_64(VM_SHARE|RX))
+got KERN_NOT_SUPPORTED at a reused address in about 3 of 7 launches; every shader build then failed CVMS_ERROR_NO_MEMORY
+and GLEngine kept Apple's GLVM interpreter for the run (ClassiCube and SuperTuxKart at ~1 fps; SuperTuxKart's purple sky
+quads). With the fix: ClassiCube 10/10 at 46.7-59.9 fps (3 of 10 needed a retire), SuperTuxKart 6/6 at ~12 fps.
+
+---
+ .../darlingserver/duct-tape/src/memory.c      | 64 ++++++++++++++++++-
+ 1 file changed, 63 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 9a9b611..02a5bb8 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1080,8 +1080,40 @@ static void dtape_memory_entry_export_end(vm_map_t map) {
+ /* Export a private fresh range, or retain one verified shared backing. Untracked shared ranges and ambiguous stale
+  * overlaps are refused before copying/remapping: replacing one would disconnect surviving aliases. The existing
+  * copy-versus-client-write (and client mmap/munmap) window is not made atomic by the export reservation. */
++/* Darling D162: every share-export refusal and stale retirement is logged (first 64 each) with its reason. */
++static int dtape_export_stale_retire(void) {
++	static int on = -1;
++	if (on < 0) {
++		const char* e = getenv("DARLING_EXPORT_STALE_RETIRE");
++		on = !(e && e[0] == '0');
++	}
++	return on;
++};
++
++static void dtape_export_refusal(const char* why, uint64_t start, uint64_t size, const dtape_memory_region_info_t* region, const dtape_map_shared_entry_t* entry) {
++	static int logged;
++	if (logged >= 64) {
++		return;
++	}
++	++logged;
++	dtape_log_error("memory-entry export refused (%s): range=0x%llx+0x%llx vma=0x%llx+%llu pages shared=%d record=0x%llx+0x%llx",
++		why, (unsigned long long)start, (unsigned long long)size,
++		(unsigned long long)(region ? region->start_address : 0), (unsigned long long)(region ? region->page_count : 0), region ? (int)region->shared : -1,
++		(unsigned long long)(entry ? entry->address : 0), (unsigned long long)(entry ? entry->size : 0));
++};
++
++static void dtape_export_retired(uint64_t start, uint64_t size, size_t count) {
++	static int logged;
++	if (logged >= 64) {
++		return;
++	}
++	++logged;
++	dtape_log_error("memory-entry export retired %zu stale record(s) over private range=0x%llx+0x%llx", count, (unsigned long long)start, (unsigned long long)size);
++};
++
+ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start, uint64_t size, int prot, dtape_map_shared_descriptor_t** out_descriptor, uint64_t* out_offset) {
+ 	if (!dtape_memory_entry_export_begin(map)) {
++		dtape_export_refusal("concurrent export in this task", start, size, NULL, NULL);
+ 		return KERN_NOT_SUPPORTED;
+ 	}
+ 
+@@ -1101,13 +1133,40 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 		goto out;
+ 	}
+ 	if (!dtape_memory_region_covers(&source_region, start, size) || (int)source_region.protection != prot) {
++		dtape_export_refusal("range not one VMA of that protection", start, size, &source_region, NULL);
+ 		goto out;
+ 	}
+ 
+ 	/* This hook only reads /proc/<pid>/maps; unlike task_map_file it does not issue an S2C or yield. */
+ 	dtape_mutex_lock(&map->shared_entry_lock);
+-	size_t count = dtape_map_find_shared_entries_locked(map, start, size, entries, sizeof(entries) / sizeof(*entries));
++	size_t count;
++	/* Darling D162 (lab 3 v64): a range that one private, unshared VMA covers holds no memfd pages, so every record
++	 * overlapping it is stale there: the process unmapped that alias without telling us (see
++	 * dtape_map_record_fresh_mapping, the same rule for imports) and the host reused the addresses. Such records are
++	 * retired whole, as for imports; an intact remainder of the old alias stays mapped to its memfd and is left
++	 * unrecorded, so re-exporting it is refused (source_region.shared) and nothing can disconnect it. Before, a stale
++	 * record that was not exactly one private VMA itself (it spanned the neighbours of the reused range) refused the
++	 * export with KERN_NOT_SUPPORTED. libCoreVMClient's JIT heap (heap_alloc: mmap MAP_JIT 64 KiB, then
++	 * mach_make_memory_entry_64(MAP_MEM_VM_SHARE)) failed this way at a reused address in 3 of 7 launches, and every
++	 * shader build of that run then failed CVMS_ERROR_NO_MEMORY, so GLEngine kept the GLVM interpreter (ClassiCube
++	 * and SuperTuxKart at ~1 fps; MEASURED lab 3 v64). DARLING_EXPORT_STALE_RETIRE=0 restores the refusal. */
++	if (!source_region.shared && dtape_export_stale_retire()) {
++		size_t retired = 0;
++		do {
++			count = dtape_map_find_shared_entries_locked(map, start, size, entries, sizeof(entries) / sizeof(*entries));
++			for (size_t i = 0; i < count; ++i) {
++				dtape_map_remove_shared_entry_locked(map, entries[i]);
++				dtape_map_shared_entry_destroy(entries[i]);
++			}
++			retired += count;
++		} while (count == sizeof(entries) / sizeof(*entries));
++		if (retired) {
++			dtape_export_retired(start, size, retired);
++		}
++	}
++	count = dtape_map_find_shared_entries_locked(map, start, size, entries, sizeof(entries) / sizeof(*entries));
+ 	if (count == sizeof(entries) / sizeof(*entries)) {
++		dtape_export_refusal("8 or more overlapping records", start, size, &source_region, NULL);
+ 		goto cache_out;
+ 	}
+ 	for (size_t i = 0; i < count; ++i) {
+@@ -1124,6 +1183,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 			dtape_map_shared_entry_destroy(entry);
+ 		} else {
+ 			/* Shared replacement, split VMA, partial replacement or unverifiable backing. */
++			dtape_export_refusal("overlapping record not verifiable", start, size, &source_region, entry);
+ 			goto cache_out;
+ 		}
+ 	}
+@@ -1136,6 +1196,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 		goto cache_out;
+ 	}
+ 	if (live_count != 0 || source_region.shared) {
++		dtape_export_refusal(live_count ? "live record does not cover the range" : "untracked shared range", start, size, &source_region, NULL);
+ 		goto cache_out;
+ 	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+@@ -1353,6 +1414,7 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 		return KERN_INVALID_ADDRESS;
+ 	}
+ 	if (region_info.start_address + region_info.page_count * page_size < end) {
++		dtape_export_refusal("range crosses the end of its VMA", start, end - start, &region_info, NULL);
+ 		return KERN_NOT_SUPPORTED;
+ 	}
+ 	vm_prot_t region_protection = ((region_info.protection & dtape_memory_protection_read) ? VM_PROT_READ : 0) |
+-- 
+2.43.0
+

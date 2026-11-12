@@ -39,6 +39,19 @@
     "wait": 30
    },
    {
+    "geometry": [
+     0,
+     150,
+     402,
+     550
+    ],
+    "max_dominant": 0.85,
+    "min_edge_frac": 0.005,
+    "wait": 20,
+    "keep": true,
+    "note": "L4-0155: map geometry (imagery or OSM ways) is drawn, not only a non-blank screen; the Mac's first screen measures dominant 0.38, edge_frac 0.027 in this kind of region"
+   },
+   {
     "screenshot": "map"
    },
    {

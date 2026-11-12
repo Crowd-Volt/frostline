@@ -157,6 +157,14 @@ def parse_decl(text):
     return dict(type=ty, quals=quals, ref=ref, name=name, array=arr)
 
 
+def declarator_without_initializer(text):
+    depth = 0
+    for index, char in enumerate(text):
+        if char in '[(': depth += 1
+        elif char in '])': depth -= 1
+        elif depth == 0 and char in '={': return text[:index].strip()
+    return text.strip()
+
 def find_structs(src):
     structs = {}
     for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?(?:([A-Za-z_]\w*)\s*)?\{', src):
@@ -182,9 +190,11 @@ def find_structs(src):
                 part = part.strip()
                 if not part:
                     continue
-                if first is not None:  # a later declarator of "float a, b"
-                    d = dict(first); d['name'] = part; fields.append(d); continue
-                d = parse_decl(part); d['attrs'] = attrs; fields.append(d); first = d
+                if first is not None:
+                    prefix = ' '.join(first['quals'] + [first['type']])
+                    d = parse_decl(prefix + ' ' + declarator_without_initializer(part))
+                    d['attrs'] = attrs; fields.append(d); continue
+                d = parse_decl(declarator_without_initializer(part)); d['attrs'] = attrs; fields.append(d); first = d
         for name in names:
             structs.setdefault(name, fields)
     return structs
@@ -310,6 +320,7 @@ class Gen:
     def __init__(self):
         self.evals = []  # (global, C++ expression)
         self.md = []
+        self.member_layouts = {}
 
     def ev(self, expr):
         g = f'__flmsl_e{len(self.evals)}'
@@ -339,6 +350,57 @@ def resource_param(e, an, ty, quals, name, gen):
     if 'sampler' in an:
         return dict(kind='sampler', ty='ptr addrspace(2)', attrs='nonnull', loc=gen.ev(an['sampler']), tname='sampler', name=name)
     raise CompileError(f'{e["name"]}: {name} is not a resource')
+
+
+def buffer_members(ty, structs, gen, seen=()):
+    """Describe declared members; clang evaluates offsets and physical storage sizes."""
+    if ty not in structs or ty in seen:
+        return []
+    if ty in gen.member_layouts:
+        return gen.member_layouts[ty]
+    members = []
+    gen.member_layouts[ty] = members
+    for field in structs[ty]:
+        name = field['name']
+        member_type = strip_type(field['type']) + (field.get('ref') or '')
+        array = bool(field.get('array'))
+        unsized = bool(re.fullmatch(r'\[\s*\]', field.get('array') or ''))
+        match = re.fullmatch(r'(?:metal::)?array\s*<(.*)>', member_type)
+        if match:
+            element = split_top(match[1])
+            if len(element) == 2:
+                member_type = element[0].strip()
+                array = True
+        # Qualified unevaluated names avoid half_storage's member-read conversion.
+        ctype = f'decltype({ty}::{name})'
+        element_size = f'sizeof((*( {ctype} *)0)[0])' if array else f'sizeof({ctype})'
+        members.append(dict(name=name, type=member_type,
+                            offset=gen.ev(f'__builtin_offsetof({ty}, {name})'), size=gen.ev(element_size),
+                            count=gen.ev(f'sizeof({ctype}) / ({element_size})') if array and not unsized else None,
+                            members=buffer_members(member_type, structs, gen, seen + (ty,))))
+    return members
+
+
+def reflection_type_name(ty, size):
+    """Use physical Frostline precision when half/short computation widens storage."""
+    ty = re.sub(r'\b(metal|simd)::', '', ty).strip()
+    match = re.fullmatch(r'(packed_)?([a-z0-9_]+?)([234])?', ty)
+    if match and match[2] in SCALARS:
+        prefix, base, width = match[1] or '', match[2], match[3] or ''
+        if base == 'half':
+            count = int(width or 1)
+            half_size = 2 * (4 if count == 3 and not prefix else count)
+            base = 'half' if size == half_size else 'float'
+        else:
+            while CANON.get(base, base) != base:
+                base = CANON[base]
+        return prefix + base + width
+    matrix = re.fullmatch(r'half([234])x([234])', ty)
+    if matrix:
+        columns, rows = map(int, matrix.groups())
+        half_size = columns * (4 if rows == 3 else rows) * 2
+        return ty if size == half_size else 'float' + ty[4:]
+    return ty
 
 
 def plan(entries, structs, gen):
@@ -443,6 +505,12 @@ def plan(entries, structs, gen):
             k = 'position' if e['stage'] == 'vertex' else 'render_target'
             e['outs'].append(dict(ty=llvm_type(rt), tname=metal_name(rt), name='output', kind=k, loc=None))
             e['retstruct'] = None
+
+    # Append reflection queries after the existing ABI queries, preserving their order.
+    for entry in entries:
+        for argument in entry['air']:
+            if argument['kind'] == 'buffer':
+                argument['members'] = buffer_members(argument['tname'], structs, gen)
 
 
 def parse_impl(ll, entries):
@@ -576,9 +644,25 @@ def gen_wrappers(entries, vals, gen):
             if k == 'vertex_input':
                 pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.vertex_input", !"air.location_index", i32 {V(a["loc"])}, i32 1, {nm}}}'))
             elif k == 'buffer':
+                def member_node(members):
+                    fields = []
+                    for member in members:
+                        size = V(member['size'])
+                        count = V(member['count']) if member['count'] else 0
+                        offset = V(member['offset'])
+                        if any(value < 0 or value > 0xffffffff for value in (offset, size, count)):
+                            raise CompileError('buffer reflection layout exceeds AIR i32 metadata range')
+                        typename = reflection_type_name(member['type'], size)
+                        fields.extend([f'i32 {offset}', f'i32 {size}', f'i32 {count}',
+                                       f'!"{typename}"', f'!"{member["name"]}"'])
+                        if member['members']:
+                            fields.extend(['!"air.struct_type_info"', member_node(member['members'])])
+                    return gen.mdnode('!{' + ', '.join(fields) + '}')
+                members = a.get('members', [])
+                reflection = '!"air.struct_type_info", ' + member_node(members) + ', ' if members else ''
                 pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.buffer", !"air.location_index", i32 {V(a["loc"])}, i32 1, !"{a["access"]}", '
                                          f'!"air.address_space", i32 {a["asp"]}, !"air.arg_type_size", i32 {V(a["size"])}, '
-                                         f'!"air.arg_type_align_size", i32 {V(a["align"])}, {nm}}}'))
+                                         f'!"air.arg_type_align_size", i32 {V(a["align"])}, {reflection}{nm}}}'))
             elif k == 'texture':
                 pnodes.append(gen.mdnode(f'!{{i32 {i}, !"air.texture", !"air.location_index", i32 {V(a["loc"])}, i32 1, '
                                          f'!"air.{a["access"]}", {nm}}}'))
@@ -652,10 +736,11 @@ def _finish_module(w, entries, inline_resources=False):
 class CompileOptions:
     """Opt-in build-driver configuration; omitted options preserve the runtime pipeline."""
     def __init__(self, *, source_path=None, preprocessor_flags=(), warnings=(), dependencies=(), diagnostics=None,
-                 language_version='300', line_markers=False, math_mode='fast', fp32_functions='fast'):
+                 language_version='300', line_markers=False, math_mode='fast', fp32_functions='fast', source_warning_errors=True):
         self.source_path = os.path.abspath(source_path) if source_path else None
         self.preprocessor_flags = tuple(preprocessor_flags)
         self.warnings = tuple(warnings)
+        self.source_warning_errors = source_warning_errors
         self.dependencies = tuple(dependencies)
         self.diagnostics = os.path.abspath(diagnostics) if diagnostics else None
         self.language_version = str(language_version)
@@ -674,6 +759,7 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
     w = keep or tempfile.mkdtemp(prefix='flmslc-')
     os.makedirs(w, exist_ok=True)
     diagnostic_source = None
+    preprocessing_diagnostics = None
     try:
         open(f'{w}/in.metal', 'w').write(src)
         dflags = []
@@ -691,6 +777,7 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
                        *options.preprocessor_flags, '-I', STUBS, *options.dependencies, *options.warnings]
             if options.diagnostics:
                 diagnostic_source = f'{w}/preprocess.dia'
+                preprocessing_diagnostics = diagnostic_source
                 command += ['--serialize-diagnostics', diagnostic_source]
             result = run([*command, source_path])
             if result.stderr: sys.stderr.write(result.stderr)
@@ -722,7 +809,10 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
                 if options is not None:
                     command.remove('-Wno-everything')
                     command[command.index(PRELUDE)] = os.path.basename(PRELUDE)
-                    command[1:1] = ['-isystem', os.path.dirname(PRELUDE), '-Wno-unknown-attributes', *options.warnings]
+                    source_warnings = list(options.warnings)
+                    if not options.source_warning_errors:
+                        source_warnings = [flag for flag in source_warnings if flag != '-Werror' and not flag.startswith('-Werror=')] + ['-Wno-error']
+                    command[1:1] = ['-isystem', os.path.dirname(PRELUDE), '-Wno-unknown-attributes', *source_warnings]
                     if options.math_mode == 'safe' or options.fp32_functions == 'precise': command.remove('-cl-fast-relaxed-math')
                     if options.diagnostics:
                         diagnostic_source = f'{w}/source.dia'
@@ -776,7 +866,15 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         # authoritative user compilation (including the chosen half-storage form).
         if options is not None and options.diagnostics and diagnostic_source and os.path.isfile(diagnostic_source):
             os.makedirs(os.path.dirname(options.diagnostics), exist_ok=True)
-            shutil.copyfile(diagnostic_source, options.diagnostics)
+            inputs = [path for path in (preprocessing_diagnostics, diagnostic_source) if path and os.path.isfile(path)]
+            inputs = list(dict.fromkeys(inputs))
+            if len(inputs) > 1:
+                merger = os.environ.get('FLMSL_DIAG_MERGER', os.path.join(os.path.dirname(__file__), 'merge-diagnostics'))
+                merged = f'{w}/merged.dia'
+                run([merger, merged, *inputs])
+                shutil.copyfile(merged, options.diagnostics)
+            else:
+                shutil.copyfile(diagnostic_source, options.diagnostics)
         if not keep:
             shutil.rmtree(w, ignore_errors=True)
 

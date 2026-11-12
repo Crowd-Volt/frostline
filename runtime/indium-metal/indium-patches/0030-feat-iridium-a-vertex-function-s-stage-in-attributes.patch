@@ -1,0 +1,65 @@
+From 47aa44a39fab29e7bb157faaff94d7678f38b5bc Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 07:08:44 +0000
+Subject: [PATCH] feat(iridium): a vertex function's stage-in attributes in its
+ argument info
+
+---
+ include/indium/library.hpp | 2 ++
+ src/indium/device.cpp      | 1 +
+ src/iridium/air.cpp        | 7 +++++--
+ 3 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/include/indium/library.hpp b/include/indium/library.hpp
+index 18abae6..d49033d 100644
+--- a/include/indium/library.hpp
++++ b/include/indium/library.hpp
+@@ -28,6 +28,8 @@ namespace Indium {
+ 		Buffer,
+ 		Texture,
+ 		Sampler,
++		/** A vertex function's [[stage_in]] attribute: `index` is its attribute index, `typeName` its AIR type. */
++		VertexInput,
+ 	};
+ 
+ 	/**
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 1296d5f..23bdccf 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -46,6 +46,7 @@ namespace {
+ 		switch (argument.type) {
+ 			case Iridium::BindingType::Texture: result.kind = Indium::ArgumentKind::Texture; break;
+ 			case Iridium::BindingType::Sampler: result.kind = Indium::ArgumentKind::Sampler; break;
++			case Iridium::BindingType::VertexInput: result.kind = Indium::ArgumentKind::VertexInput; break;
+ 			default: result.kind = Indium::ArgumentKind::Buffer; break;
+ 		}
+ 		result.index = argument.index;
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 934b41b..06bb0f4 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1604,8 +1604,9 @@ static std::vector<Iridium::StructMemberInfo> airStructMembers(LLVMValueRef node
+ 	return members;
+ }
+ 
+-// The reflection information for a buffer, texture or sampler parameter; other parameters (stage
+-// inputs and built-ins) have none.
++// The reflection information for a buffer, texture, sampler or vertex stage-input parameter (lab 3 v64: a
++// vertex input's index is its attribute index, air.location_index, for -[MTLFunction vertexAttributes]);
++// other parameters (fragment inputs and built-ins) have none.
+ static std::optional<Iridium::ArgumentInfo> airArgumentInfo(LLVMValueRef parameterOperand) {
+ 	std::vector<LLVMValueRef> info(DynamicLLVM::LLVMGetMDNodeNumOperands(parameterOperand));
+ 	DynamicLLVM::LLVMGetMDNodeOperands(parameterOperand, info.data());
+@@ -1621,6 +1622,8 @@ static std::optional<Iridium::ArgumentInfo> airArgumentInfo(LLVMValueRef paramet
+ 		argument.type = Iridium::BindingType::Texture;
+ 	} else if (kind == "air.sampler") {
+ 		argument.type = Iridium::BindingType::Sampler;
++	} else if (kind == "air.vertex_input") {
++		argument.type = Iridium::BindingType::VertexInput;
+ 	} else {
+ 		return std::nullopt;
+ 	}
+-- 
+2.43.0
+

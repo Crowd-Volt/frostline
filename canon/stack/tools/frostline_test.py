@@ -361,22 +361,29 @@ def aggregate(iterations):
         issues = {}
         for nm, loc, msg in ST_ISSUE.findall(txt):
             issues.setdefault(nm, []).append('%s: %s' % (loc, msg))
+        # lab 3 v64 (L3-0355, build stream round 4 item 1): the console names a Swift Testing test by its function only, so
+        # the same function in two suites gives two result lines with one name. The n-th line of a name in an iteration is
+        # its own test case ("name #n" from the second); a relaunch that runs it again matches the same n and is not counted
+        # twice. (The suite is not in these lines; naming by the full Swift Testing ID needs the event stream.)
+        nth = {}
         for nm, r, sec in ST_CASE.findall(txt):
-            k = ('SwiftTesting', nm)
+            nth[nm] = nth.get(nm, 0) + 1
+            k = ('SwiftTesting', nm, nth[nm])
             if k in seen:
                 continue
-            seen[k] = {'class': 'SwiftTesting', 'name': nm, 'result': r, 'seconds': float(sec) if sec else None,
-                       'iteration': it['name'], 'stop': it.get('stop'), 'framework': 'swift-testing'}
+            seen[k] = {'class': 'SwiftTesting', 'name': nm if nth[nm] == 1 else '%s #%d' % (nm, nth[nm]), 'result': r,
+                       'seconds': float(sec) if sec else None, 'iteration': it['name'], 'stop': it.get('stop'), 'framework': 'swift-testing'}
             if nm in issues:
                 seen[k]['failures'] = issues[nm][:8]
             res[r] += 1
         # lab 3 v46: a Swift Testing test that started and has no result line (hung and stopped, or the process died) is crashed
         for nm in st_open(txt):
-            k = ('SwiftTesting', nm)
+            nth[nm] = nth.get(nm, 0) + 1
+            k = ('SwiftTesting', nm, nth[nm])
             if k in seen:
                 continue
-            seen[k] = {'class': 'SwiftTesting', 'name': nm, 'result': 'crashed', 'seconds': None, 'iteration': it['name'],
-                       'stop': it.get('stop'), 'framework': 'swift-testing'}
+            seen[k] = {'class': 'SwiftTesting', 'name': nm if nth[nm] == 1 else '%s #%d' % (nm, nth[nm]), 'result': 'crashed',
+                       'seconds': None, 'iteration': it['name'], 'stop': it.get('stop'), 'framework': 'swift-testing'}
             res['crashed'] += 1
         nf += len(re.findall(r'darling: native-fault tid=', txt))
     for k, v in seen.items():

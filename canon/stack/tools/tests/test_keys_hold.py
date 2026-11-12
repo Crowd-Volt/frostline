@@ -1,0 +1,66 @@
+"""lab 4 L4-0155: key chords/timelines, hold plans that fit the injector, the recorder's time-scale clock mapping."""
+import os
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-keys-'))
+sys.argv = ['frostline']
+import frostline as F   # noqa: E402
+import frostline_record as REC   # noqa: E402
+
+U = lambda s: struct.unpack('<IIddII', s)   # noqa: E731
+
+
+class Keys(unittest.TestCase):
+    def test_chord_names(self):
+        self.assertEqual(F.key_chord('cmd+left'), [('cmd', 227), ('left', 80)])
+        self.assertEqual(F.key_usage('ArrowUp'), ('up', 82))
+        with self.assertRaises(F.Fail):
+            F.key_usage('volumeup')
+
+    def test_zero_hold_chord_releases_after_press(self):
+        ev = [(0, True, 227), (0, True, 80), (0, False, 80), (0, False, 227)]
+        steps, _ = F.plan_key_timeline(ev)
+        self.assertEqual([(U(s)[0], U(s)[5]) for s in steps],
+                         [(F.STEP_KEY_DOWN, 227), (F.STEP_KEY_DOWN, 80), (F.STEP_KEY_UP, 80), (F.STEP_KEY_UP, 227)])
+
+    def test_timeline_overlap_and_repress(self):
+        ev, names = F.parse_key_timeline('up@0-3500,left@1s-2.5s')
+        steps, total = F.plan_key_timeline(ev)
+        self.assertEqual(total, 3500)
+        self.assertEqual([U(s)[1] for s in steps], [1000, 1500, 1000, 0])
+        steps, _ = F.plan_key_timeline([(0, True, 4), (1000, False, 4), (1000, True, 4), (2000, False, 4)])
+        self.assertEqual([U(s)[0] for s in steps], [F.STEP_KEY_DOWN, F.STEP_KEY_UP, F.STEP_KEY_DOWN, F.STEP_KEY_UP])
+
+
+class Hold(unittest.TestCase):
+    def test_20s_hold_fits(self):
+        plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (20000, 105, 165)]], 50)
+        self.assertLessEqual(len(plan), F.PLAN_MAX_STEPS)
+        self.assertEqual(fm, 50)
+        self.assertEqual(sum(U(s)[1] for s in plan if U(s)[0] == F.STEP_TOUCH_FRAME), 20000)
+        phases = [U(s)[5] for s in plan if U(s)[0] == F.STEP_FINGER]
+        self.assertEqual((phases[0], phases[-1]), (F.PH_DOWN, F.PH_UP))
+
+    def test_long_drag_resampled(self):
+        plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (300, 185, 165), (20000, 186, 110)]], 50)
+        self.assertLessEqual(len(plan), F.PLAN_MAX_STEPS)
+        self.assertGreater(fm, 50)
+
+
+class RecordTimeScale(unittest.TestCase):
+    def test_host_to_device(self):
+        r = REC.Recorder('/nonexistent', tempfile.mkdtemp(), 1, time_scale=(4, 1000))
+        self.assertEqual(r.dev_ns(5000), 2000)   # E + (h - E) / N
+        r1 = REC.Recorder('/nonexistent', tempfile.mkdtemp(), 1)
+        self.assertEqual(r1.dev_ns(5000), 5000)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -104,11 +104,21 @@ def mux(d, frames_dir, out, fps=60, w=402, h=874, clock='monotonic_ns', crf=20):
     d, fd = Path(d), Path(frames_dir)
     m = meta(d)
     fj = json.loads((fd / 'frames.json').read_text())
-    times = fj['mono']
-    w, h = fj.get('w', w), fj.get('h', h)
+    rows = fj.get('frames') if isinstance(fj.get('frames'), list) else None
+    if rows and 'present_ns' in rows[0]:
+        # lab 4 L4-0155: `frostline record` (L4-0152): every kept frame with DisplayHost's present time (device CLOCK_MONOTONIC,
+        # app time under --time-scale, the clock device.json's epoch is on); frames.raw, or frames/NNNNNN.png by row 'i'
+        times = [r['present_ns'] / 1e9 for r in rows]
+        w, h = fj.get('width', w), fj.get('height', h)
+        t0 = times[0]
+        if not (fd / 'frames.raw').is_file():
+            return _mux_pngs(d, fd, rows, times, out, fps, w, h, m, clock, crf)
+    else:
+        times = fj['mono']
+        w, h = fj.get('w', w), fj.get('h', h)
+        t0 = fj.get('t0_mono', times[0]) if times else None
     if not times:
         raise ValueError('no frames')
-    t0 = fj.get('t0_mono', times[0])
     end = times[-1] + 1.0 / fps
     epoch = m['epoch'][clock] / 1e9
     a_off = epoch - t0          # audio frame 0 at video time a_off
@@ -136,3 +146,35 @@ def mux(d, frames_dir, out, fps=60, w=402, h=874, clock='monotonic_ns', crf=20):
     tmp.unlink()
     return {'ok': rc == 0, 'path': str(out), 'video_s': round(nslots / fps, 3), 'frames': len(times), 'fps_grid': fps,
             'audio_offset_s': round(a_off, 6), 'clock': clock}
+
+
+def _mux_pngs(d, fd, rows, times, out, fps, w, h, m, clock, crf):
+    """lab 4 L4-0155: mux() for a `frostline record` take kept as PNGs: the same fps grid and audio placement as frames.raw,
+    each slot decoded from the newest kept frame (PIL)."""
+    from PIL import Image
+    t0, end = times[0], times[-1] + 1.0 / fps
+    epoch = m['epoch'][clock] / 1e9
+    a_off = epoch - t0
+    tmp = d / 'mux.wav'
+    copy(d, tmp)
+    nslots = int(math.ceil((end - t0) * fps))
+    af = ('adelay=%d:all=1' % round(a_off * 1000)) if a_off >= 0 else ('atrim=start=%.6f,asetpts=PTS-STARTPTS' % -a_off)
+    cmd = [ffmpeg(), '-hide_banner', '-loglevel', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', '%dx%d' % (w, h), '-r', str(fps),
+           '-i', '-', '-i', str(tmp), '-filter_complex', '[1:a]%s[a]' % af, '-map', '0:v', '-map', '[a]', '-c:v', 'libx264',
+           '-pix_fmt', 'yuv420p', '-crf', str(crf), '-c:a', 'aac', '-b:a', '160k', '-t', '%.3f' % (nslots / fps), str(out)]
+    p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    idx, cur = -1, None
+    for slot in range(nslots):
+        t = t0 + slot / fps
+        j = idx
+        while j + 1 < len(times) and times[j + 1] <= t:
+            j += 1
+        if j != idx:
+            idx = j
+            cur = Image.open(fd / 'frames' / ('%06d.png' % rows[idx]['i'])).convert('RGBA').tobytes()
+        p.stdin.write(cur if cur else bytes(w * h * 4))
+    p.stdin.close()
+    rc = p.wait()
+    tmp.unlink()
+    return {'ok': rc == 0, 'path': str(out), 'video_s': round(nslots / fps, 3), 'frames': len(times), 'fps_grid': fps,
+            'audio_offset_s': round(a_off, 6), 'clock': clock, 'source': 'frostline record (present record, PNG frames)'}

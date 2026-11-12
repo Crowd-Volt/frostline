@@ -1,9 +1,16 @@
 {
  "wave": "games",
- "notes": "lab 4 t55 (L4-0154): SuperTuxKart pair flow, the clean Linux build (apps/linux-built/supertuxkart/app-clean.tar.gz) and its Xcode twin (apps/mac-gt/games/supertuxkart), the same race: Volcan Island time trial, Tux, 1 kart, 3 laps (--race-now). Internal only: no shot or clip leaves the lab. Coordinates MEASURED on canon4.28 402x874: both builds draw the landscape game rotated inside the portrait frame (top of the game = right edge of the frame; lab 2's landscape-start cluster); touches land where the HUD is drawn (the pause button at 350,140 pauses).",
+ "notes": "lab 4 t55 (L4-0154): SuperTuxKart pair flow, the clean Linux build (apps/linux-built/supertuxkart/app-clean.tar.gz) and its Xcode twin (apps/mac-gt/games/supertuxkart), the same race: Volcan Island time trial, Tux, 1 kart, 3 laps (--race-now). Internal only: no shot or clip leaves the lab. Coordinates MEASURED on canon4.28 402x874: both builds draw the landscape game rotated inside the portrait frame (top of the game = right edge of the frame; lab 2's landscape-start cluster); touches land where the HUD is drawn (the pause button at 350,140 pauses). L4-0155 (t56): the race is driven with the hardware keyboard (frostline key): accelerate (up) and steer (left 1.5 s, then right 1.5 s); each take's camera yaw is checked by framecheck.pan (left moves the 3D band's content toward +y, right toward -y; MEASURED t56 on the Linux build, fresh launches: +190/+196/+208 vs -149/-151/-178, accelerate only +2/+4.5). canon4.31: the HUD pause touch ported to C119 interface points (orientation 3, INFERRED from the game drawn with its top at the frame's right edge); record regions and pan axes stay in display space (record is not oriented in canon4.31; lab 4 #251 L4-0157 is not carried).",
  "launch": {
   "timeout_s": 180,
-  "app_args": ["--race-now", "--track=volcano_island", "--kart=tux", "--numkarts=1", "--mode=1", "--laps=3"]
+  "app_args": [
+   "--race-now",
+   "--track=volcano_island",
+   "--kart=tux",
+   "--numkarts=1",
+   "--mode=1",
+   "--laps=3"
+  ]
  },
  "budget_s": 300,
  "usable": {
@@ -13,26 +20,136 @@
  },
  "core": {
   "steps": [
-   {"wait": 20, "note": "the race is running ~30 s after launch (first UI ~7-8 s)"},
-   {"screenshot": "race-30s"},
-   {"record_start": "race", "seconds": 45, "region": [0, 250, 402, 380],
-    "note": "the 3D band (water, kart, track, sky); excludes the wheel (top-left), the timer and the minimap (bottom)"},
-   {"wait": 3},
-   {"multitouch": [[[0, 105, 165], [300, 185, 165], [5000, 186, 165], [5300, 186, 110], [8000, 186, 108]]], "frame_ms": 33,
-    "note": "steering wheel: push toward the game's top (accelerate) for 5 s, then steer. Known (code read, stk-code 1.5 multitouch_device.cpp updateController): under --race-now the player is bound to the keyboard, so the wheel has no controller and the kart stays on the grid (the Mac twin notes give no input either)"},
-   {"wait": 2},
-   {"screenshot": "after-wheel"},
-   {"multitouch": [[[0, 350, 140], [150, 350, 140]]], "frame_ms": 16, "note": "the HUD pause button (BUTTON_ESCAPE works without a player): proves the touch reaches the game"},
-   {"wait": 3},
-   {"screenshot": "paused"},
-   {"tap": [240, 440], "note": "Back to Race"},
-   {"wait": 6},
-   {"record_stop": "race", "min_fps": 5, "min_new_frames": 20,
-    "note": "new 3D pictures in the band and a frame-rate floor of 5 fps (the Mac twin presents ~6.1 fps: 178 frames in 29.2 s, root's NOTES)"},
-   {"audio": {"min_rms": 0.001, "seconds": 5},
-    "note": "skipped with the reason on a kit without lab 2's C109 device audio capture (canon4.28 stock)"},
-   {"screenshot": "end"},
-   {"alive": true}
+   {
+    "wait": 20,
+    "note": "the race is running ~30 s after launch (first UI ~7-8 s)"
+   },
+   {
+    "screenshot": "race-30s"
+   },
+   {
+    "record_start": "left",
+    "seconds": 12,
+    "region": [
+     0,
+     250,
+     402,
+     380
+    ],
+    "note": "the 3D band (water, kart, track, sky); excludes the wheel (top-left), the timer and the minimap (bottom)"
+   },
+   {
+    "wait": 0.5
+   },
+   {
+    "key_timeline": "up@0-3500,left@1000-2500",
+    "note": "accelerate 3.5 s, steer left for 1.5 s from 1 s (keyboard player 1 under --race-now); short enough that the kart stays on the track for the next take"
+   },
+   {
+    "wait": 2.5
+   },
+   {
+    "record_stop": "left",
+    "min_fps": 5,
+    "min_new_frames": 20,
+    "pan": {
+     "axis": "y",
+     "sign": 1,
+     "min_px": 30,
+     "from_s": 1.2,
+     "to_s": 3.8
+    },
+    "note": "a frame-rate floor of 5 fps (the Mac twin presents ~6.1 fps) and the camera yaws left"
+   },
+   {
+    "screenshot": "after-left"
+   },
+   {
+    "record_start": "right",
+    "seconds": 12,
+    "region": [
+     0,
+     250,
+     402,
+     380
+    ]
+   },
+   {
+    "wait": 0.5
+   },
+   {
+    "key_timeline": "up@0-3500,right@1000-2500",
+    "note": "accelerate 3.5 s, steer right for 1.5 s from 1 s (keyboard player 1 under --race-now); short enough that the kart stays on the track for the next take"
+   },
+   {
+    "wait": 2.5
+   },
+   {
+    "record_stop": "right",
+    "min_fps": 5,
+    "min_new_frames": 20,
+    "pan": {
+     "axis": "y",
+     "sign": -1,
+     "vs": "left",
+     "min_diff": 60,
+     "from_s": 1.2,
+     "to_s": 3.8
+    },
+    "note": "the right steer moved the camera the other way from the left take by at least 60 (a differential: the second take starts from the heading the first left; MEASURED t56: left - right = 83..178 in every run at the normal frame rate)"
+   },
+   {
+    "screenshot": "after-right"
+   },
+   {
+    "multitouch": [
+     [
+      [
+       0,
+       140,
+       52
+      ],
+      [
+       150,
+       140,
+       52
+      ]
+     ]
+    ],
+    "frame_ms": 16,
+    "note": "the HUD pause button: proves touch reaches the game too (canon4.31: C119 interface points, orientation 3: screen (x, y) -> (y, 402 - x); was [[[0, 350, 140], [150, 350, 140]]])"
+   },
+   {
+    "wait": 3
+   },
+   {
+    "screenshot": "paused"
+   },
+   {
+    "key": "escape",
+    "note": "Escape resumes the race (keyboard)"
+   },
+   {
+    "wait": 3
+   },
+   {
+    "changed": "paused",
+    "min_pct": 5,
+    "note": "the pause dialog went away"
+   },
+   {
+    "audio": {
+     "min_rms": 0.001,
+     "seconds": 5
+    },
+    "note": "skipped with the reason on a kit without lab 2's C109 device audio capture (canon4.28 stock)"
+   },
+   {
+    "screenshot": "end"
+   },
+   {
+    "alive": true
+   }
   ]
  }
 }
