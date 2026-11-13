@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""lab 4 L4-0185: `bundle_tests` reads a test class's methods from __objc_catlist too (Swift extension tests).
+
+  python3 canon/stack/tools/tests/test_frostline_test_catlist.py     (exit 0 = pass, < 1 s)
+
+Builds a minimal 64-bit Mach-O in memory: one __DATA segment (fileoff 0) holding __objc_classlist and
+__objc_catlist, one XCTestCase subclass whose superclass is bound to _OBJC_CLASS_$_XCTestCase, a category of the
+class declaring test methods in an extension, and two categories that must NOT contribute (a non-test method, and
+a category attached to an external class). `bundle_tests` must list only the test* methods of the class and its
+extension category.
+"""
+import struct
+import sys, types, tempfile   # noqa: E402
+from pathlib import Path
+sys.modules.setdefault('frostline_config', types.SimpleNamespace(resolve=lambda: types.SimpleNamespace(apps=Path(tempfile.gettempdir()))))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import frostline_test as ft   # noqa: E402
+
+BASE = 0x100000000
+LC_SEGMENT_64 = 0x19
+LC_DYLD_INFO = 0x22
+NSECT = 2
+HEADER = 32 + (72 + NSECT * 80) + (8 + 40)   # header + one segment command (2 sections) + one dyld_info command
+
+
+def _uleb(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7f
+        n >>= 7
+        if n:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def _macho():
+    """assemble header (file 0..HEADER) + content (file HEADER..); content offset o has vmaddr BASE+HEADER+o.
+
+    The superclass pointer (class_t + 8) and the external category's cls (category_t + 8) are bound via
+    LC_DYLD_INFO to _OBJC_CLASS_$_XCTestCase and _OBJC_CLASS_$_ExternalThing; every other pointer is a raw
+    load address (the image has no chained fixups, so _MachO.ptr returns the stored value)."""
+    buf = bytearray()
+    labels = {}
+
+    def rsv(label, n):
+        o = (len(buf) + 7) & ~7
+        buf.extend(b'\0' * ((o - len(buf)) + n))
+        if label:
+            labels[label] = o
+        return o
+
+    def cstr(label, s):
+        o = len(buf)
+        buf.extend(s.encode() + b'\0')
+        labels[label] = o
+        return o
+
+    def vm(o):
+        return BASE + HEADER + o
+
+    def method_list(label, sels):
+        o = rsv(label, 8 + 24 * len(sels))
+        struct.pack_into('<II', buf, o, 24, len(sels))   # entsize_and_flags 24 (non-relative), count
+        for k, s in enumerate(sels):
+            struct.pack_into('<Q', buf, o + 8 + 24 * k, vm(sel_off[s]))   # method_t.name
+        return o
+
+    name = cstr('n', 'MyTests')
+    sel_off = {s: cstr('s.' + s, s) for s in
+               ('helperInline', 'testInline', 'testExtension', 'helperExtension', 'testAnotherExtension',
+                'testExternalShouldNotAppear')}
+    ro = rsv('ro', 40)                       # class_ro_t: name @+24, baseMethods @+32
+    cls = rsv('cls', 40)                     # class_t: super @+8, bits/data @+32
+    base_ml = method_list('ml.b', ['helperInline', 'testInline'])
+    cat1_ml = method_list('ml.1', ['testExtension', 'helperExtension'])
+    cat2_ml = method_list('ml.2', ['testAnotherExtension'])
+    cat3_ml = method_list('ml.3', ['testExternalShouldNotAppear'])
+    cat1 = rsv('c1', 24)                     # category_t: name @+0, cls @+8, instanceMethods @+16
+    cat2 = rsv('c2', 24)
+    cat3 = rsv('c3', 24)
+    classlist = rsv('cl', 8)
+    catlist = rsv('ctl', 24)
+
+    # dyld bind opcodes: SET_SYMBOL_TRAILING_FLAGS_IMM + inline name + SET_SEGMENT_AND_OFFSET_ULEB(seg 0) + DO_BIND
+    bind = (b'\x40' + b'_OBJC_CLASS_$_XCTestCase\0' + b'\x70' + _uleb(HEADER + cls + 8) + b'\x90' +
+            b'\x40' + b'_OBJC_CLASS_$_ExternalThing\0' + b'\x70' + _uleb(HEADER + cat3 + 8) + b'\x90' + b'\x00')
+    bind_off = rsv('bind', len(bind))
+    buf[bind_off:bind_off + len(bind)] = bind
+
+    struct.pack_into('<Q', buf, ro + 24, vm(name))
+    struct.pack_into('<Q', buf, ro + 32, vm(base_ml))
+    struct.pack_into('<Q', buf, cls + 8, 0)                        # bound -> _OBJC_CLASS_$_XCTestCase
+    struct.pack_into('<Q', buf, cls + 32, vm(ro))
+    struct.pack_into('<QQQ', buf, cat1, vm(name), vm(cls), vm(cat1_ml))
+    struct.pack_into('<QQQ', buf, cat2, vm(name), vm(cls), vm(cat2_ml))
+    struct.pack_into('<QQQ', buf, cat3, vm(name), 0, vm(cat3_ml))  # cls bound -> _OBJC_CLASS_$_ExternalThing
+    struct.pack_into('<Q', buf, classlist, vm(cls))
+    struct.pack_into('<QQQ', buf, catlist, vm(cat1), vm(cat2), vm(cat3))
+
+    # header + load commands
+    cmds = (72 + NSECT * 80) + (8 + 40)
+    total = HEADER + len(buf)
+    out = bytearray(total)
+    out[HEADER:HEADER + len(buf)] = buf
+    struct.pack_into('<IIIIIIII', out, 0, 0xfeedfacf, 0x0100000c, 0, 8, 2, cmds, 0, 0)
+    c = 32
+    struct.pack_into('<II', out, c, LC_SEGMENT_64, 72 + NSECT * 80)
+    out[c + 8:c + 24] = b'__DATA\0' + b'\0' * 9
+    struct.pack_into('<QQQQ', out, c + 24, BASE, total, 0, total)
+    struct.pack_into('<IIII', out, c + 56, 7, 7, NSECT, 0)
+
+    def sect(si, sname, fo):
+        so = c + 72 + si * 80
+        out[so:so + 16] = sname.encode() + b'\0' * (16 - len(sname))
+        out[so + 16:so + 32] = b'__DATA\0' + b'\0' * 9
+        struct.pack_into('<QQ', out, so + 32, vm(fo), 8 if si == 0 else 24)
+        struct.pack_into('<I', out, so + 48, HEADER + fo)
+
+    sect(0, '__objc_classlist', classlist)
+    sect(1, '__objc_catlist', catlist)
+    d = 32 + (72 + NSECT * 80)
+    struct.pack_into('<II', out, d, LC_DYLD_INFO, 48)
+    struct.pack_into('<IIIIIIIIII', out, d + 8, 0, 0, HEADER + bind_off, len(bind), 0, 0, 0, 0, 0, 0)
+    return bytes(out)
+
+
+raw = _macho()
+tmp = Path(tempfile.mkdtemp()) / 'MyTests'
+tmp.write_bytes(raw)
+found = ft.bundle_tests(tmp)
+assert found == {'MyTests': ['testAnotherExtension', 'testExtension', 'testInline']}, found
+print('ok: category-declared test methods are listed, non-test and external-category methods are not (%d bytes)' % len(raw))

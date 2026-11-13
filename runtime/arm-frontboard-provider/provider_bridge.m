@@ -398,6 +398,8 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     if(!e && (!S_ISREG(st.st_mode)||st.st_size!=(off_t)r->framebuffer_bytes))e=EINVAL;
     candidate->device=st.st_dev;candidate->inode=st.st_ino;
     /* This string identifies OUR scene record, never an Apple process. */
+    /* lab 3 v75 (L3-0387): cv_provider_bridge_scene_identifier writes this same format for the initialization context's
+     * defaultSceneToken; change both together. */
     if(!e)candidate->sceneIdentifier=[NSString stringWithFormat:@"org.ios-linux-lab.host.%u.%llu.legacy",
         r->provider_pid,(unsigned long long)r->generation];
     if(!e && secondary)candidate->sceneIdentifier=[candidate->sceneIdentifier stringByAppendingFormat:@".%u",child.val[5]];
@@ -800,4 +802,12 @@ void cv_provider_bridge_close(void *opaque) {
 }
 void cv_provider_bridge_release(void *opaque) {
     if(opaque){@autoreleasepool { CVProviderBridge *bridge=(__bridge_transfer CVProviderBridge *)opaque;[bridge close]; }}
+}
+
+/* lab 3 v75 (L3-0387): the legacy scene identifier the bridge assigns (candidate->sceneIdentifier above, same format), for the
+ * initialization context's defaultSceneToken (display.c -> UIS listener). */
+int cv_provider_bridge_scene_identifier(uint32_t provider_pid,uint64_t generation,char *buf,size_t size){
+    if(!buf || !size)return EINVAL;
+    int n=snprintf(buf,size,"org.ios-linux-lab.host.%u.%llu.legacy",provider_pid,(unsigned long long)generation);
+    return n<0 || (size_t)n>=size ? ENOSPC : 0;
 }

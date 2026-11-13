@@ -52,7 +52,8 @@ static int pid_owner_match(long pid,long owner) {
 		if(sscanf(p+2,"%*c %ld",&ppid)!=1) { fprintf(stderr,"linux-display pidmatch-parse-fail pid=%ld buf=%.40s\n",pid,buf); return 0; }
 		pid=ppid;
 	}
-	fprintf(stderr,"linux-display pidmatch-chain-ended pid=%ld owner=%ld\n",pid,owner);
+	/* lab 2 t61 C168: bounded; the walk runs once per reserved name per request (MEASURED t61: 9.4M lines in one session) */
+	{ static unsigned long ended; if(ended++<64||ended%100000==0)fprintf(stderr,"linux-display pidmatch-chain-ended pid=%ld owner=%ld n=%lu\n",pid,owner,ended); }
 	return 0;
 }
 
@@ -2265,6 +2266,14 @@ static void *ca_main(void *unused) {
  }
 }
 #ifdef ARM_FRONTBOARD_PROVIDER
+/* lab 3 v75 (L3-0387): the identifier of the scene the provider bridge will create for the app child that is now asking for its
+ * initialization context: this provider and the current resource generation. Off with LINUX_DISPLAY_DEFAULT_SCENE_TOKEN=0. */
+static int frontboard_default_scene_identifier(void *unused,char *buf,size_t size) {
+ (void)unused;
+ uint64_t generation=atomic_load_explicit(&frontboard_resource_generation,memory_order_acquire);
+ if(!generation)return ESTALE;
+ return cv_provider_bridge_scene_identifier((uint32_t)getpid(),generation,buf,size);
+}
 static int frontboard_read_resource(void *unused,struct cv_provider_resource *out) {
  (void)unused;
  if(!out || !frontboard_provider_enabled || !atomic_load_explicit(&frontboard_resource_live,memory_order_acquire) ||
@@ -2408,9 +2417,17 @@ static int scene_configure_secondary(void *primary,void *connection,const audit_
  if(!scene_experiment()||!token||!linux_display_job_is_view_service||linux_display_job_is_view_service(token->val[5]))return EACCES;
  audit_token_t actual;int e=scene_read_child_audit(NULL,token->val[5],&actual);
  if(e||memcmp(&actual,token,sizeof(actual)))return EACCES;
- static void *owners[8];static unsigned count;if(count>=8)return ENOSPC;
+ static void *owners[8];static unsigned count;
+ /* lab 2 t59 C162: the bound is 8 LIVE scenes. The foreground scene this call replaces is closed below, so its slot is
+  * freed; before, the count only grew and a UI-test run's 9th app launch got ENOSPC (no scene, no UI: MEASURED t59).
+  * LINUX_DISPLAY_UIS_PRUNE=0 = the old fixed count. */
+ const char *prune=getenv("LINUX_DISPLAY_UIS_PRUNE");unsigned closing=0;
+ if(!(prune&&!strcmp(prune,"0"))&&scene_foreground_owner)for(unsigned i=0;i<count;i++)if(owners[i]==scene_foreground_owner){closing=1;break;}
+ if(count-closing>=8)return ENOSPC;
  pthread_mutex_lock(&frontboard_lease_lock);atomic_store(&scene_foreground_pid,token->val[5]);pthread_mutex_unlock(&frontboard_lease_lock);
- if(scene_foreground_owner)cv_provider_bridge_close(scene_foreground_owner);
+ if(scene_foreground_owner){cv_provider_bridge_close(scene_foreground_owner);
+  if(closing)for(unsigned i=0;i<count;i++)if(owners[i]==scene_foreground_owner){owners[i]=owners[--count];break;}
+  scene_foreground_owner=NULL;}
  for(unsigned i=0;i<100;i++){e=cv_gca_reset_for_next_child(genuine_ca_owner);if(e!=EBUSY)break;usleep(10000);}
  void *made=NULL;if(!e)e=cv_provider_bridge_configure_secondary(primary,connection,token,&made);
  if(!e){owners[count++]=made;scene_foreground_owner=made;}
@@ -2875,6 +2892,8 @@ int linux_display_start(const char *path) {
    if(scene_experiment())inputs.frontboard_configure_secondary=scene_configure_secondary;
 #endif
    inputs.frontboard_open_url=cv_provider_bridge_open_url;   /* lab 2 C18 */
+   {const char *t=getenv("LINUX_DISPLAY_DEFAULT_SCENE_TOKEN");   /* lab 3 v75 (L3-0387) */
+    if(!t || strcmp(t,"0"))inputs.default_scene_identifier=frontboard_default_scene_identifier;}
   }
 #endif
 #ifdef ARM_HID_DELIVERY_REFUSAL

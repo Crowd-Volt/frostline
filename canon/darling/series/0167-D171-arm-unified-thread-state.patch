@@ -1,0 +1,82 @@
+From 5b34ff8744ee2107d9122bb2172d635779684119 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 20:31:20 +0000
+Subject: [PATCH 2/2] fix(darling): ARM_THREAD_STATE uses XNU's unified layout
+ (D171)
+
+MEASURED lab 3 v70: wave 6 N1 (.NET MAUI) never reached its first UI; its main thread sat in Mono's GC stop-the-world
+(sgen_perform_collection -> unified_suspend_stop_world: g_usleep + mono_threads_suspend_begin_async_suspend, 32/32
+tsamp samples). Mono reads other threads with thread_get_state(t, ARM_THREAD_STATE, count 70) and takes the registers
+from offset 8 (arm_unified_thread_state_t). Darling answered ARM_THREAD_STATE with the bare 64-bit state at offset 0
+(count 68), so every pc/sp was two words off. get/set now use XNU's layout: ash {ARM_THREAD_STATE64, 68} then ts_64,
+count ARM_UNIFIED_THREAD_STATE_COUNT. N1: ready 28.2 / 20.0 / 18.9 s with UI (kill switch: 240 s timeout again).
+Kill switch: DARLINGSERVER_ARM_UNIFIED_STATE=0.
+---
+ .../darlingserver/duct-tape/src/thread.c      | 37 +++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 16d176d..c4dda0a 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -971,6 +971,26 @@ void thread_syscall_return(kern_return_t ret) {
+ 	__builtin_unreachable();
+ };
+ 
++
++extern char* getenv(const char* name);   /* Darling D171 */
++/*
++ * Darling D171 (lab 3 v70): ARM_THREAD_STATE (ARM_UNIFIED_THREAD_STATE, MACHINE_THREAD_STATE) is XNU's unified layout: an
++ * arm_state_hdr_t (flavor ARM_THREAD_STATE64, count ARM_THREAD_STATE64_COUNT) and then the 64-bit state, count
++ * ARM_UNIFIED_THREAD_STATE_COUNT (70). Darling read and wrote the bare 64-bit state at offset 0 (count 68), so a caller
++ * that asks for the unified flavor saw every register two words off. MEASURED: .NET Mono's async suspend
++ * (mono_mach_arch_get_thread_states: thread_get_state(t, ARM_THREAD_STATE, count 70), registers read from offset 8) took a
++ * shifted pc/sp for every thread it stopped, and the GC's stop-the-world retried for ever on the main thread (wave 6 N1
++ * MAUI: no first UI). Kill switch: DARLINGSERVER_ARM_UNIFIED_STATE=0 in darlingserver's environment keeps the bare layout.
++ */
++static int dtape_arm_unified_state_enabled(void) {
++	static int on = -1;
++	if (on < 0) {
++		const char* e = getenv("DARLINGSERVER_ARM_UNIFIED_STATE");
++		on = !(e && e[0] == '0');
++	}
++	return on;
++}
++
+ kern_return_t
+ thread_set_state(
+     register thread_t       thread,
+@@ -1238,6 +1258,13 @@ thread_set_state(
+ 			}
+ 			case ARM_THREAD_STATE:
+ 			{
++				if (dtape_arm_unified_state_enabled()) {   // Darling D171: XNU's unified layout
++					const arm_unified_thread_state_t* u = (const arm_unified_thread_state_t*) state;
++					if (state_count < ARM_UNIFIED_THREAD_STATE_COUNT || u->ash.flavor != ARM_THREAD_STATE64 || u->ash.count < ARM_THREAD_STATE64_COUNT)
++						return KERN_INVALID_ARGUMENT;
++					memcpy(&user_state->thread_state.ts_64, &u->ts_64, sizeof(u->ts_64));
++					return KERN_SUCCESS;
++				}
+ 				// Unified thread state: auto-select 64-bit for ARM64 tasks
+ 				arm_thread_state64_t* s64 = (arm_thread_state64_t*) state;
+ 				if (state_count < ARM_THREAD_STATE64_COUNT)
+@@ -1539,6 +1566,16 @@ thread_get_state_internal(
+ 			}
+ 			case ARM_THREAD_STATE:
+ 			{
++				if (dtape_arm_unified_state_enabled()) {   // Darling D171: XNU's unified layout
++					arm_unified_thread_state_t* u = (arm_unified_thread_state_t*) state;
++					if (*state_count < ARM_UNIFIED_THREAD_STATE_COUNT)
++						return KERN_INVALID_ARGUMENT;
++					u->ash.flavor = ARM_THREAD_STATE64;
++					u->ash.count = ARM_THREAD_STATE64_COUNT;
++					memcpy(&u->ts_64, &user_state->thread_state.ts_64, sizeof(u->ts_64));
++					*state_count = ARM_UNIFIED_THREAD_STATE_COUNT;
++					return KERN_SUCCESS;
++				}
+ 				// Unified thread state: return 64-bit for ARM64 tasks
+ 				arm_thread_state64_t* s = (arm_thread_state64_t*) state;
+ 				if (*state_count < ARM_THREAD_STATE64_COUNT)
+-- 
+2.43.0
+

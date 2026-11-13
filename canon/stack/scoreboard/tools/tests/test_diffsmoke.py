@@ -121,7 +121,9 @@ def test_mac_back_replays_agent_device_tap():
         stack.append(n)
     snap = D.parse_agent('@e1 [application] "Example"\n@e2 [navigation-bar] "Example"\n@e3 [text] "Example"\n@e4 [button] "More"\n@e5 [scroll-area]\n')
     st, how = D.mac_back_target(snap, [xc], set())
-    assert st['tap'] == [358, 84] and how['how'] == 'first nav-bar button'
+    # L4-0178: a nav-bar menu/settings toggle (not a back button) is tapped by label, not the Mac's fixed frame,
+    # so it lands where Frostline draws it now (landscape and sheet layouts move nav-bar buttons)
+    assert st['tap_label'] == 'More' and st.get('exact') and how['how'] == 'first nav-bar button (by label)'
     # a real back button (it names an earlier screen) with no Mac frame: frostline back presses the same button
     snap2 = D.parse_agent('@e1 [application] "A"\n@e2 [navigation-bar] "Wilfried"\n@e3 [button] "8 Players"\n@e4 [text] "Wilfried"\n')
     assert D.mac_back_target(snap2, [xc], {'8 players'})[0] == {'back': True}
@@ -158,3 +160,15 @@ def test_location_prelude_replayed_without_hiding_later_changes():
     assert len(unmapped) == 1 and '10 20' in unmapped[0]
     assert D.mac_location(['location','set','nan','0']) is None
     assert D.mac_location(['location','set','91','0']) is None
+
+
+def test_day_first_dates_fold_to_month_first():
+    # lab 2 t61 C166: a day-first Mac region and Frostline's en_US label the same calendar day differently (W1 Logseq)
+    mac = D.labels([{'label': 'Sunday, 1 November', 'type': 'Button', 'f': [42, 358, 45, 45]},
+                    {'label': 'Today, Friday, 13 November', 'type': 'Button', 'f': [267, 403, 45, 45]},
+                    {'label': '13 Nov 2026', 'type': 'StaticText', 'f': [20, 200, 100, 20]}])
+    lin = D.labels([{'label': 'Sunday, November 1', 'button': True, 'f': [42, 358, 45, 45]},
+                    {'label': 'Today, Friday, November 13', 'button': True, 'f': [267, 403, 45, 45]},
+                    {'label': 'Nov 13, 2026', 'f': [20, 200, 100, 20]}])
+    assert set(mac) == set(lin), (mac, lin)
+    assert D.date_order('2 maybe') == '2 maybe'

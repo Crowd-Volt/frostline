@@ -1,0 +1,81 @@
+From e67e2cc94fe0757bac41391ea65e6495ff32848b Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 18:01:00 +0000
+Subject: [PATCH] fix(darling): task_policy_get answers the foreground role
+ instead of aborting darlingserver (D166)
+
+MEASURED lab 4 t61: Rocket.Chat (Bugsnag's BSGRunContextInit) calls task_policy_get(TASK_CATEGORY_POLICY);
+the MIG server's task_policy_get_deallocate was dtape_stub_unsafe, so darlingserver aborted in 5/5 launches.
+TASK_CATEGORY_POLICY now answers TASK_FOREGROUND_APPLICATION (TASK_UNSPECIFIED for the default), other
+flavors KERN_INVALID_ARGUMENT, and the deallocate drops the port's task reference like task_policy_set's.
+Kill switch: DARLINGSERVER_TASK_POLICY_GET=0 answers KERN_NOT_SUPPORTED (the deallocate stays fixed).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/task.c        | 46 ++++++++++++++++++-
+ 1 file changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 64524bf..a2c98b2 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -573,12 +573,54 @@ void task_name_deallocate(task_name_t task_name) {
+ 	dtape_stub_unsafe();
+ };
+ 
++// Darling D166 (lab 3 v69): Bugsnag's BSGRunContextInit asks for TASK_CATEGORY_POLICY (lab 4 t61: Rocket.Chat, darlingserver
++// aborted in 5/5 launches). A simulator app runs as the foreground application, so the role is TASK_FOREGROUND_APPLICATION
++// (TASK_UNSPECIFIED when the default is asked for, as XNU answers); other flavors are KERN_INVALID_ARGUMENT.
++// Kill switch: DARLINGSERVER_TASK_POLICY_GET=0 in darlingserver's environment answers KERN_NOT_SUPPORTED as before
++// (the MIG deallocate below no longer aborts either way).
++static int dtape_task_policy_get_enabled(void) {
++	static int on = -1;
++	if (on < 0) {
++		const char* e = getenv("DARLINGSERVER_TASK_POLICY_GET");
++		on = !(e && e[0] == '0');
++	}
++	return on;
++};
++
+ kern_return_t task_policy_get(task_t task, task_policy_flavor_t flavor, task_policy_t policy_info, mach_msg_type_number_t* count, boolean_t* get_default) {
+-	dtape_stub_unsupported_kr();
++	if (!dtape_task_policy_get_enabled()) {
++		return KERN_NOT_SUPPORTED;
++	}
++	if (task == TASK_NULL || policy_info == NULL || count == NULL) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	switch (flavor) {
++		case TASK_CATEGORY_POLICY: {
++			if (*count < TASK_CATEGORY_POLICY_COUNT) {
++				return KERN_INVALID_ARGUMENT;
++			}
++			struct task_category_policy* info = (struct task_category_policy*)policy_info;
++			info->role = (get_default && *get_default) ? TASK_UNSPECIFIED : TASK_FOREGROUND_APPLICATION;
++			*count = TASK_CATEGORY_POLICY_COUNT;
++			if (get_default) {
++				*get_default = FALSE;
++			}
++			return KERN_SUCCESS;
++		}
++		default: {
++			static int warned = 0;
++			if (warned++ < 16) {
++				dtape_log_warning("task_policy_get: flavor %d not supported (D166: KERN_INVALID_ARGUMENT)", (int)flavor);
++			}
++			return KERN_INVALID_ARGUMENT;
++		}
++	}
+ };
+ 
+ void task_policy_get_deallocate(task_policy_get_t task_policy_get) {
+-	dtape_stub_unsafe();
++	// D166: drop the task reference convert_port_to_task_policy_get took, as task_policy_set_deallocate does
++	// (was dtape_stub_unsafe: darlingserver aborted after every task_policy_get)
++	task_deallocate((task_t)task_policy_get);
+ };
+ 
+ kern_return_t task_policy_set(task_t task, task_policy_flavor_t flavor, task_policy_t policy_info, mach_msg_type_number_t count) {
+-- 
+2.43.0
+

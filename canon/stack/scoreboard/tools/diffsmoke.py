@@ -248,6 +248,22 @@ CLOCK = re.compile(r'^\s*\d{1,2}:\d{2}(\s*[AP]M)?\s*$|^\s*\d+\s*%\s*$')
 NOISE = re.compile(r'^_Tt|^[A-Z][A-Za-z]+(View|Controller|Hosting)\b|^UI[A-Z]|^\W*$')
 FOLD = str.maketrans({'‘': "'", '’': "'", '“': '"', '”': '"', ' ': ' ', '…': '...'})
 
+# lab 2 t61 (C166): calendar dates compare in one order. A simulator takes its region from the host Mac, so a Mac on a day-first
+# region labels a date "Sunday, 1 November" where Frostline's en_US device says "Sunday, November 1" (MEASURED W1 Logseq, lab 4
+# t67: the calendar popover's 30 date buttons are all in Frostline's ui-tree, yet 04-back/05-tab-1 scored recall 0.147 and
+# ax:missing:sunday-1-november). Folded labels put the day after the month and drop the comma before a year.
+_MONTHS = r'(january|february|march|april|may|june|july|august|september|october|november|december|' \
+          r'jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)'
+DAY_FIRST = re.compile(r'\b(\d{1,2}) ' + _MONTHS + r'\b')
+DAY_YEAR = re.compile(r'\b' + _MONTHS + r' (\d{1,2}),? (\d{4})\b')
+
+
+def date_order(v):
+    """a folded label with English day-first dates as month-first ("sunday, 1 november" -> "sunday, november 1")"""
+    if not any(ch.isdigit() for ch in v):
+        return v
+    return DAY_YEAR.sub(r'\1 \2 \3', DAY_FIRST.sub(r'\2 \1', v))
+
 
 def on_screen(n, size=(W1, H1)):
     f = n.get('f')
@@ -294,7 +310,7 @@ def labels(nodes, size=(W1, H1)):
             v = n.get(k)
             if not v:
                 continue
-            v = ' '.join(str(v).translate(FOLD).split()).casefold()
+            v = date_order(' '.join(str(v).translate(FOLD).split()).casefold())   # lab 2 t61 C166
             if len(v) < 2 or CLOCK.match(v) or NOISE.match(str(n.get(k))) or v in KEYBOARD or v.startswith('memoji_'):
                 continue
             if out.get(v[:80]) != 'chrome':
@@ -563,7 +579,8 @@ def xcui_trees(mac_dir):
 def mac_back_target(snap_nodes, xtrees, nav_titles):
     """the step that replays the Mac's `agent-device back` on the screen the Mac had (its snapshot just before the back):
     {'tap': [x, y]} at the point agent-device tapped, or {'back': True} when that was a real back button (its label is an
-    earlier navigation title, or 'Back'), or a tap_label when the Mac's frame for it is unknown. Also returns how."""
+    earlier navigation title, or 'Back'), or a tap_label for a nav-bar menu/settings toggle (tapped by label, so it lands
+    where Frostline draws it now: landscape and sheet layouts move nav-bar buttons). Also returns how."""
     def frame_of(label, nav):
         for nodes in xtrees:
             for n in nodes:
@@ -582,14 +599,17 @@ def mac_back_target(snap_nodes, xtrees, nav_titles):
                 break
             if k.get('type') == 'button' and k.get('label'):
                 lab = k['label']
+                real_back = lab.casefold() == 'back' or (lab.casefold() in nav_titles and lab.casefold() not in here)
                 f = frame_of(lab, True)
-                if f:   # the Mac's own frame for it: tap where agent-device tapped (the element's centre)
+                if f and real_back:   # a real back button with a Mac frame: tap where agent-device tapped (the element's centre)
                     return {'tap': [round(f[0] + f[2] / 2), round(f[1] + f[3] / 2)], 'wait': 1, 'label_on_mac': lab}, \
                         {'how': 'first nav-bar button', 'label': lab}
-                if lab.casefold() == 'back' or (lab.casefold() in nav_titles and lab.casefold() not in here):
+                if real_back:
                     # a real back button (it names the screen before; no Mac frame): frostline back presses that same button
                     return {'back': True}, {'how': 'nav-bar back button (frostline back presses it)', 'label': lab}
-                return {'tap_label': lab, 'exact': True, 'wait': 4}, {'how': 'first nav-bar button (no Mac frame: by label)', 'label': lab}
+                # a nav-bar menu/settings toggle (not a back button): tap it by label so it lands where Frostline
+                # draws it now (landscape and sheet layouts move nav-bar buttons; the Mac's first-screen frame does not)
+                return {'tap_label': lab, 'exact': True, 'wait': 4}, {'how': 'first nav-bar button (by label)', 'label': lab}
     top = win[1] + min(max(win[3] * 0.22, 96), 180)
     cands = []
     for n in nodes:                         # (2) back / close / cancel in the top region

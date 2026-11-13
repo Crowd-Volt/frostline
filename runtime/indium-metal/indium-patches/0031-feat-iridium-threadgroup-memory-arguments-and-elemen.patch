@@ -1,0 +1,535 @@
+From e88c9336577df49ad326f19dfd56721801a5c93c Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 18:27:32 +0000
+Subject: [PATCH] feat(iridium): threadgroup memory arguments and
+ element-addressed threadgroup arrays; Indium sizes them per dispatch
+
+A kernel's `threadgroup T* p [[threadgroup(k)]]` argument (AIR: air.buffer in address space 3, as in 267 MPSImage and 35
+MPSCore kernels) is a Workgroup array whose length is specialisation constant 64+k; Indium records
+setThreadgroupMemoryLength:atIndex: (it threw "TODO") and specialises the compute pipeline with length / element size at
+dispatch. A pointer into threadgroup memory that LLVM addresses by element (the argument itself, LLVM 19's
+`getelementptr T, ptr @array, i` without the leading zero, byte-offset `getelementptr i8` landing on an element) becomes an
+access chain into the array; it was "getelementptr steps past a local or constant object". Reflection: FunctionInfo
+carries the threadgroup arguments and the static threadgroup length (16-byte rounded); MTLComputePipelineState's
+staticThreadgroupMemoryLength is that length, not the device limit. Translation cache format 2.
+Kill switch: FROSTLINE_INDIUM_THREADGROUP_ARGS=0 refuses threadgroup arguments (as before: no translation).
+
+Test (lab 3 v69): three kernels with threadgroup scratch + threadgroup_barrier (static array, element-addressed static
+array, two threadgroup arguments) give 256/256 correct outputs each on lavapipe, x3; spirv-val vulkan1.3 clean.
+---
+ include/iridium/iridium.hpp                   |  13 ++
+ .../compute-command-encoder.private.hpp       |   4 +
+ .../indium/compute-pipeline.private.hpp       |   6 +-
+ private-include/indium/library.private.hpp    |   8 +
+ private-include/iridium/spirv.hpp             |   3 +
+ src/indium/compute-command-encoder.cpp        |   6 +-
+ src/indium/compute-pipeline.cpp               |  36 ++++-
+ src/indium/device.cpp                         |   5 +
+ src/iridium/air.cpp                           | 149 +++++++++++++++++-
+ src/iridium/cache.cpp                         |  12 +-
+ src/iridium/spirv.cpp                         |   6 +-
+ 11 files changed, 236 insertions(+), 12 deletions(-)
+
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index c93a74b..cf74bc7 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -112,11 +112,24 @@ namespace Iridium {
+ 		std::vector<StructMemberInfo> members;
+ 	};
+ 
++	// lab 3 v69: a kernel's threadgroup-memory argument (`threadgroup T* p [[threadgroup(index)]]`: AIR describes it as
++	// air.buffer in address space 3). It is a Workgroup array whose length is the specialisation constant
++	// `specializationID`; Indium sets it from -[MTLComputeCommandEncoder setThreadgroupMemoryLength:atIndex:] / elementSize.
++	struct ThreadgroupArgumentInfo {
++		size_t index = 0;
++		size_t elementSize = 0;
++		size_t elementAlignment = 0;
++		uint32_t specializationID = 0;
++	};
++
+ 	struct FunctionInfo {
+ 		FunctionType type;
+ 		std::vector<BindingInfo> bindings;
+ 		std::vector<EmbeddedSampler> embeddedSamplers;
+ 		std::vector<ArgumentInfo> arguments;
++		std::vector<ThreadgroupArgumentInfo> threadgroupArguments;
++		// bytes of the static threadgroup arrays (`threadgroup T x[N];`, addrspace(3) globals) the function uses, 16-byte rounded
++		size_t staticThreadgroupMemoryLength = 0;
+ 	};
+ 
+ 	struct OutputInfo {
+diff --git a/private-include/indium/compute-command-encoder.private.hpp b/private-include/indium/compute-command-encoder.private.hpp
+index 94d1657..fd83268 100644
+--- a/private-include/indium/compute-command-encoder.private.hpp
++++ b/private-include/indium/compute-command-encoder.private.hpp
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <map>
++
+ #include <indium/compute-command-encoder.hpp>
+ #include <indium/command-buffer.private.hpp>
+ #include <indium/command-encoder.private.hpp>
+@@ -22,6 +24,8 @@ namespace Indium {
+ 		std::vector<FunctionResources> _savedFunctionResources;
+ 		std::vector<std::shared_ptr<Buffer>> _keepAliveBuffers;
+ 		ScratchArena _scratch;
++		// lab 3 v69: setThreadgroupMemoryLength:atIndex: (index -> bytes)
++		std::map<size_t, size_t> _threadgroupMemoryLengths;
+ 
+ 		void updateBindings();
+ 
+diff --git a/private-include/indium/compute-pipeline.private.hpp b/private-include/indium/compute-pipeline.private.hpp
+index 759a4df..e0d321f 100644
+--- a/private-include/indium/compute-pipeline.private.hpp
++++ b/private-include/indium/compute-pipeline.private.hpp
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <map>
++
+ #include <indium/compute-pipeline.hpp>
+ #include <indium/pipeline.private.hpp>
+ 
+@@ -10,6 +12,7 @@ namespace Indium {
+ 	private:
+ 		std::shared_ptr<PrivateDevice> _privateDevice;
+ 		ComputePipelineDescriptor _descriptor;
++		size_t _maxThreadgroupMemory = 0;
+ 
+ 	public:
+ 		PrivateComputePipelineState(std::shared_ptr<PrivateDevice> device, const ComputePipelineDescriptor& descriptor);
+@@ -20,7 +23,8 @@ namespace Indium {
+ 		// shader compilation time. however, Vulkan *does* allow it to be set with a specialization constant within the shader, which means
+ 		// that we can set it at pipeline-creation time. thus, we have to create a new pipeline with an updated set of specialization constants
+ 		// when dispatching the work.
+-		VkPipeline createPipeline(Size threadsPerThreadgroup);
++		// lab 3 v69: threadgroupMemoryLengths (index -> bytes, from the encoder) size the function's threadgroup arguments
++		VkPipeline createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths = {});
+ 
+ 		const FunctionInfo& functionInfo() const;
+ 
+diff --git a/private-include/indium/library.private.hpp b/private-include/indium/library.private.hpp
+index 4e62192..af1eadf 100644
+--- a/private-include/indium/library.private.hpp
++++ b/private-include/indium/library.private.hpp
+@@ -27,6 +27,14 @@ namespace Indium {
+ 		std::vector<EmbeddedSamplerDescriptor> embeddedSamplers;
+ 		std::vector<std::shared_ptr<SamplerState>> embeddedSamplerStates;
+ 		std::vector<ArgumentInfo> arguments;
++		// lab 3 v69 (L3-0369): threadgroup-memory arguments ([[threadgroup(index)]]), each sized by its specialisation constant
++		struct ThreadgroupArgument {
++			size_t index = 0;
++			size_t elementSize = 0;
++			uint32_t specializationID = 0;
++		};
++		std::vector<ThreadgroupArgument> threadgroupArguments;
++		size_t staticThreadgroupMemoryLength = 0;
+ 	};
+ 
+ 	class PrivateFunction: public Function {
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index 71c5553..3f71d9d 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -282,6 +282,9 @@ namespace Iridium {
+ 			// this does NOT need to be considered for equality
+ 			ResultID arrayLengthID = ResultIDInvalid;
+ 
++			// lab 3 v69: an array whose length is OpSpecConstant (SpecId arrayLengthSpecID, default entryCount)
++			uint32_t arrayLengthSpecID = UINT32_MAX;
++
+ 			Type() {};
+ 			explicit Type(const VoidTag&):
+ 				backingType(BackingType::Void)
+diff --git a/src/indium/compute-command-encoder.cpp b/src/indium/compute-command-encoder.cpp
+index 111b678..8292dfa 100644
+--- a/src/indium/compute-command-encoder.cpp
++++ b/src/indium/compute-command-encoder.cpp
+@@ -76,14 +76,16 @@ void Indium::PrivateComputeCommandEncoder::setTextures(const std::vector<std::sh
+ 	}
+ };
+ 
++// lab 3 v69 (L3-0369): Metal sizes a kernel's `threadgroup T* [[threadgroup(index)]]` argument here. The length is recorded and
++// becomes that argument's specialisation constant at dispatch; a kernel with only static threadgroup arrays ignores it.
+ void Indium::PrivateComputeCommandEncoder::setThreadgroupMemoryLength(size_t length, size_t index) {
+-	throw std::runtime_error("TODO");
++	_threadgroupMemoryLengths[index] = length;
+ };
+ 
+ void Indium::PrivateComputeCommandEncoder::dispatchThreadgroups(Size threadgroupsPerGrid, Size threadsPerThreadgroup) {
+ 	auto buf = _privateCommandBuffer.lock();
+ 
+-	auto pipeline = _pso->createPipeline(threadsPerThreadgroup);
++	auto pipeline = _pso->createPipeline(threadsPerThreadgroup, _threadgroupMemoryLengths);
+ 	if (pipeline == VK_NULL_HANDLE) {
+ 		return;   // L3-0350: not created (logged there)
+ 	}
+diff --git a/src/indium/compute-pipeline.cpp b/src/indium/compute-pipeline.cpp
+index d75ed64..c965205 100644
+--- a/src/indium/compute-pipeline.cpp
++++ b/src/indium/compute-pipeline.cpp
+@@ -42,7 +42,9 @@ Indium::PrivateComputePipelineState::PrivateComputePipelineState(std::shared_ptr
+ 
+ 	_maxTotalThreadsPerThreadgroup = vk13Props.maxSubgroupSize;
+ 	_threadExecutionWidth = props.properties.limits.maxComputeWorkGroupInvocations;
+-	_staticThreadgroupMemoryLength = props.properties.limits.maxComputeSharedMemorySize; // not entirely sure about this one, but it seems close enough
++	// lab 3 v69: the function's static threadgroup arrays (MTLComputePipelineState.staticThreadgroupMemoryLength), not the device limit
++	_staticThreadgroupMemoryLength = functionInfo().staticThreadgroupMemoryLength;
++	_maxThreadgroupMemory = props.properties.limits.maxComputeSharedMemorySize;
+ };
+ 
+ Indium::PrivateComputePipelineState::~PrivateComputePipelineState() {
+@@ -51,7 +53,7 @@ Indium::PrivateComputePipelineState::~PrivateComputePipelineState() {
+ 	}
+ };
+ 
+-VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerThreadgroup) {
++VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerThreadgroup, const std::map<size_t, size_t>& threadgroupMemoryLengths) {
+ 	// TODO: optimize this by using pipeline caches.
+ 	//       also, we can store the most recent pipeline and, if the number of threads per threadgroup stays the same,
+ 	//       we can just return that instead (wrapped in a reference counting object).
+@@ -61,12 +63,36 @@ VkPipeline Indium::PrivateComputePipelineState::createPipeline(Size threadsPerTh
+ 	auto func = std::dynamic_pointer_cast<PrivateFunction>(_descriptor.computeFunction);
+ 	auto funcName = func->name();
+ 
+-	std::array<uint32_t, 3> threadsPerThreadgroupData = { static_cast<uint32_t>(threadsPerThreadgroup.width), static_cast<uint32_t>(threadsPerThreadgroup.height), static_cast<uint32_t>(threadsPerThreadgroup.depth) };
++	std::vector<uint32_t> threadsPerThreadgroupData = { static_cast<uint32_t>(threadsPerThreadgroup.width), static_cast<uint32_t>(threadsPerThreadgroup.height), static_cast<uint32_t>(threadsPerThreadgroup.depth) };
++
++	// lab 3 v69 (L3-0369): each threadgroup argument's element count = setThreadgroupMemoryLength:atIndex: / element size
++	// (Metal: the length is a multiple of 16; an unset length is 0, which Vulkan cannot declare, so 1 element)
++	size_t dynamicBytes = 0;
++	for (const auto& tg: functionInfo().threadgroupArguments) {
++		auto it = threadgroupMemoryLengths.find(tg.index);
++		size_t bytes = it == threadgroupMemoryLengths.end() ? 0 : it->second;
++		size_t count = tg.elementSize ? bytes / tg.elementSize : 0;
++		if (count == 0) {
++			static int warned = 0;
++			if (warned++ < 8) {
++				fprintf(stderr, "Indium: compute %s threadgroup(%zu) has length %zu (element %zu bytes); using 1 element\n", funcName.c_str(), tg.index, bytes, tg.elementSize);
++			}
++			count = 1;
++		}
++		dynamicBytes += count * tg.elementSize;
++		threadsPerThreadgroupData.push_back(static_cast<uint32_t>(count));
++	}
++	if (_maxThreadgroupMemory && staticThreadgroupMemoryLength() + dynamicBytes > _maxThreadgroupMemory) {
++		static int warned = 0;
++		if (warned++ < 8) {
++			fprintf(stderr, "Indium: compute %s needs %zu bytes of threadgroup memory; the device has %zu\n", funcName.c_str(), staticThreadgroupMemoryLength() + dynamicBytes, _maxThreadgroupMemory);
++		}
++	}
+ 
+-	std::array<VkSpecializationMapEntry, 3> mapEntries {};
++	std::vector<VkSpecializationMapEntry> mapEntries(threadsPerThreadgroupData.size());
+ 
+ 	for (size_t i = 0; i < mapEntries.size(); ++i) {
+-		mapEntries[i].constantID = i;
++		mapEntries[i].constantID = i < 3 ? i : functionInfo().threadgroupArguments[i - 3].specializationID;
+ 		mapEntries[i].offset = i * sizeof(uint32_t);
+ 		mapEntries[i].size = sizeof(uint32_t);
+ 	}
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 23bdccf..2510335 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -119,6 +119,11 @@ namespace {
+ 			for (const auto& argument: info.arguments) {
+ 				functionInfo.arguments.push_back(argumentInfoFromIridium(argument));
+ 			}
++
++			for (const auto& tg: info.threadgroupArguments) {
++				functionInfo.threadgroupArguments.push_back({ tg.index, tg.elementSize, tg.specializationID });
++			}
++			functionInfo.staticThreadgroupMemoryLength = info.staticThreadgroupMemoryLength;
+ 		}
+ 
+ 		return functionInfos;
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 06bb0f4..8439ead 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -561,6 +561,39 @@ static Iridium::SPIRV::ResultID spirvTypeForAIRTypeName(Iridium::SPIRV::Builder&
+ 
+ static Iridium::SPIRV::ResultID llvmGEPToResultID(Iridium::SPIRV::Builder& builder, LLVMValueRef inst);
+ 
++// lab 3 v69 (L3-0369): threadgroup memory. A pointer into a Workgroup array that LLVM addresses by element (a threadgroup
++// argument is a pointer to its first element; LLVM 19 also writes `getelementptr T, ptr @array, i` and byte-offset
++// `getelementptr i8` for static arrays) is kept as (array object, element index), so each step is an access chain into the array.
++struct IridiumElementView {
++	Iridium::SPIRV::ResultID object = Iridium::SPIRV::ResultIDInvalid;
++	Iridium::SPIRV::ResultID index = Iridium::SPIRV::ResultIDInvalid;   // signed 64-bit element index
++	Iridium::SPIRV::ResultID elementType = Iridium::SPIRV::ResultIDInvalid;
++	size_t elementSize = 0;
++};
++static thread_local std::unordered_map<Iridium::SPIRV::ResultID, IridiumElementView>* tlsElementViews = nullptr;
++// bytes of static threadgroup arrays translated for the function being analyzed
++static thread_local size_t* tlsStaticThreadgroupBytes = nullptr;
++// a threadgroup argument [[threadgroup(k)]] is sized by specialisation constant kThreadgroupSpecBase + k (0-2 are the local size)
++static constexpr uint32_t kThreadgroupSpecBase = 64;
++
++static bool threadgroupArgumentsEnabled() {
++	static int on = -1;
++	if (on < 0) {
++		const char* e = getenv("FROSTLINE_INDIUM_THREADGROUP_ARGS");
++		on = !(e && e[0] == '0');
++	}
++	return on;
++}
++
++static bool airIsThreadgroupBuffer(LLVMValueRef parameterOperand) {
++	auto space = findAIMDValue(parameterOperand, "air.address_space");
++	return space && DynamicLLVM::LLVMIsAConstantInt(space) && DynamicLLVM::LLVMConstIntGetZExtValue(space) == 3;
++}
++
++// Returns ResultIDInvalid when the getelementptr is not an element step into threadgroup memory (the caller's paths apply).
++static Iridium::SPIRV::ResultID threadgroupElementGEP(Iridium::SPIRV::Builder& builder, LLVMValueRef inst, Iridium::SPIRV::ResultID base,
++	const Iridium::SPIRV::Type& baseType, Iridium::SPIRV::ResultID& resultType, const std::vector<Iridium::SPIRV::ResultID>& indices, size_t operandCount);
++
+ // The interface location of a vertex output, fragment input or fragment output, from its AIR descriptor.
+ // [[user(locnN)]] varyings name their location explicitly (it is what links the two stages), and a
+ // fragment output carries its color attachment index after air.render_target. Anything else keeps the
+@@ -684,6 +717,11 @@ static Iridium::SPIRV::ResultID llvmValueToResultID(Iridium::SPIRV::Builder& bui
+ 			builder.setResultType(result, pointerType);
+ 			builder.associateExistingResultID(result, reinterpret_cast<uintptr_t>(llvmValue));
+ 			builder.referenceGlobalVariable(result);
++			if (threadgroup && tlsStaticThreadgroupBytes) {
++				if (auto declared = builder.reverseLookupType(valueType)) {
++					*tlsStaticThreadgroupBytes += allocationSize(*declared);
++				}
++			}
+ 			return result;
+ 		} break;
+ 
+@@ -977,6 +1015,8 @@ static Iridium::SPIRV::ResultID llvmGEPToResultID(Iridium::SPIRV::Builder& build
+ 		auto asInteger = builder.encodeConvertPtrToU(uint64Type, tmp2);
+ 		auto added = builder.encodeArithBinop(SPIRV::Opcode::IAdd, uint64Type, asInteger, offset);
+ 		resID = builder.encodeConvertUToPtr(resultType, added);
++	} else if (logical && (resID = threadgroupElementGEP(builder, inst, tmp2, origType, resultType, indices, operandCount)) != SPIRV::ResultIDInvalid) {
++		// lab 3 v69: an element step into threadgroup memory
+ 	} else if (logical) {
+ 		// A local variable or global constant has no address to offset, but it is a single object of
+ 		// the source element type, so a getelementptr into it always starts with a zero index and
+@@ -1002,6 +1042,61 @@ static Iridium::SPIRV::ResultID llvmGEPToResultID(Iridium::SPIRV::Builder& build
+ 	return resID;
+ }
+ 
++static Iridium::SPIRV::ResultID threadgroupElementGEP(Iridium::SPIRV::Builder& builder, LLVMValueRef inst, Iridium::SPIRV::ResultID base,
++	const Iridium::SPIRV::Type& baseType, Iridium::SPIRV::ResultID& resultType, const std::vector<Iridium::SPIRV::ResultID>& indices, size_t operandCount) {
++	using namespace Iridium;
++	if (baseType.pointerStorageClass != SPIRV::StorageClass::Workgroup || indices.empty()) {
++		return SPIRV::ResultIDInvalid;
++	}
++	auto llSource = DynamicLLVM::LLVMGetGEPSourceElementType(inst);
++	auto first = DynamicLLVM::LLVMGetOperand(inst, 1);
++	bool firstConstant = DynamicLLVM::LLVMIsAConstantInt(first);
++	bool firstZero = firstConstant && DynamicLLVM::LLVMConstIntGetZExtValue(first) == 0;
++
++	IridiumElementView view {};
++	bool known = false;
++	if (tlsElementViews) {
++		if (auto it = tlsElementViews->find(base); it != tlsElementViews->end()) {
++			view = it->second;
++			known = true;
++		}
++	}
++	if (!known) {
++		// the whole object (getelementptr [N x T], ptr @a, 0, ...) keeps the plain access-chain path
++		if (firstZero && llvmTypeToSPIRVType(builder, llSource) == baseType.targetType) {
++			return SPIRV::ResultIDInvalid;
++		}
++		auto object = builder.reverseLookupType(baseType.targetType);
++		if (!object || object->backingType != SPIRV::Type::BackingType::Array) {
++			return SPIRV::ResultIDInvalid;
++		}
++		auto element = builder.reverseLookupType(object->targetType);
++		view = IridiumElementView { base, builder.declareConstantScalar<int64_t>(0), object->targetType, element ? allocationSize(*element) : 0 };
++	}
++
++	auto signed64Type = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, true));
++	SPIRV::ResultID step = SPIRV::ResultIDInvalid;
++	if (llvmTypeToSPIRVType(builder, llSource) == view.elementType) {
++		step = indices[0];
++	} else if (DynamicLLVM::LLVMGetTypeKind(llSource) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(llSource) == 8 &&
++		operandCount == 2 && firstConstant && view.elementSize != 0 && DynamicLLVM::LLVMConstIntGetSExtValue(first) % int64_t(view.elementSize) == 0) {
++		// a byte offset that lands on an element: the result points at that element
++		step = builder.declareConstantScalar<int64_t>(DynamicLLVM::LLVMConstIntGetSExtValue(first) / int64_t(view.elementSize));
++		resultType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Workgroup, view.elementType, 8));
++	} else {
++		throw ImpossibleResultID("getelementptr reinterprets threadgroup memory");
++	}
++	auto index = builder.encodeArithBinop(SPIRV::Opcode::IAdd, signed64Type, view.index, step);
++	builder.setResultType(index, signed64Type);
++	std::vector<SPIRV::ResultID> chain { index };
++	chain.insert(chain.end(), indices.begin() + 1, indices.end());
++	auto resID = builder.encodeAccessChain(resultType, view.object, chain);
++	if (tlsElementViews && chain.size() == 1) {
++		(*tlsElementViews)[resID] = IridiumElementView { view.object, index, view.elementType, view.elementSize };
++	}
++	return resID;
++}
++
+ // Vulkan needs StorageInputOutput16 (an optional feature) for 16-bit stage inputs and outputs, and a driver may
+ // still mishandle them (lavapipe wrote garbage for a half4 color output). Metal's half interface values are
+ // widened to 32-bit float in the interface and converted at the load or store; this is exact.
+@@ -1651,6 +1746,8 @@ static std::optional<Iridium::ArgumentInfo> airArgumentInfo(LLVMValueRef paramet
+ 			argument.size = integer(value);
+ 		} else if (key == "air.arg_type_align_size") {
+ 			argument.alignment = integer(value);
++		} else if (key == "air.address_space" && integer(value) == 3) {
++			return std::nullopt;   // lab 3 v69: threadgroup memory (FunctionInfo::threadgroupArguments), not a buffer
+ 		} else if (key == "air.struct_type_info" && value && !DynamicLLVM::LLVMIsAMDString(value)) {
+ 			argument.members = airStructMembers(value);
+ 		}
+@@ -1869,6 +1966,17 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 	auto& funcInfo = outputInfo.functionInfos[_name];
+ 
++	// lab 3 v69: threadgroup element views and the static threadgroup length, for this function only
++	std::unordered_map<SPIRV::ResultID, IridiumElementView> elementViews;
++	size_t staticThreadgroupBytes = 0;
++	struct ThreadgroupScope {
++		FunctionInfo& info; size_t& bytes;
++		std::unordered_map<SPIRV::ResultID, IridiumElementView>* savedViews; size_t* savedBytes;
++		ThreadgroupScope(FunctionInfo& i, size_t& b, std::unordered_map<SPIRV::ResultID, IridiumElementView>* v):
++			info(i), bytes(b), savedViews(tlsElementViews), savedBytes(tlsStaticThreadgroupBytes) { tlsElementViews = v; tlsStaticThreadgroupBytes = &b; }
++		~ThreadgroupScope() { info.staticThreadgroupMemoryLength = (bytes + 15) & ~size_t(15); tlsElementViews = savedViews; tlsStaticThreadgroupBytes = savedBytes; }
++	} threadgroupScope(funcInfo, staticThreadgroupBytes, &elementViews);
++
+ 	auto namedMD = DynamicLLVM::LLVMGetFirstNamedMetadata(_module.get());
+ 
+ 	auto voidType = builder.declareType(SPIRV::Type(SPIRV::Type::VoidTag {}));
+@@ -2149,7 +2257,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 		auto kind = llvmMDStringToStringView(parameterInfo[1]);
+ 
+-		if (kind == "air.buffer") {
++		if (kind == "air.buffer" && !airIsThreadgroupBuffer(parameterOperand)) {
+ 			++bufferCount;
+ 		}
+ 	}
+@@ -2170,7 +2278,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 			auto kind = llvmMDStringToStringView(parameterInfo[1]);
+ 
+-			if (kind == "air.buffer") {
++			if (kind == "air.buffer" && !airIsThreadgroupBuffer(parameterOperand)) {
+ 				auto typeNameNode = findAIMDValue(parameterOperand, "air.arg_type_name");
+ 				if (!typeNameNode) {
+ 					throw ImpossibleResultID("air.buffer descriptor has no air.arg_type_name");
+@@ -2252,6 +2360,43 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			_parameterIDs.push_back(value);
+ 			builder.associateExistingResultID(value, llparamVal);
+ 			builder.setResultType(value, type);
++		} else if (kind == "air.buffer" && airIsThreadgroupBuffer(parameterOperand)) {
++			// lab 3 v69 (L3-0369): a threadgroup-memory argument (`threadgroup T* p [[threadgroup(k)]]`: air.buffer in address space 3,
++			// air.location_index k). Its length is the host's setThreadgroupMemoryLength:atIndex:k, so it is a Workgroup array whose
++			// length is specialisation constant kThreadgroupSpecBase + k (Indium sets it per dispatch); the parameter points at element 0.
++			if (!threadgroupArgumentsEnabled()) {
++				throw ImpossibleResultID("threadgroup memory argument (FROSTLINE_INDIUM_THREADGROUP_ARGS=0)");
++			}
++			auto intValue = [&](const char* key) -> size_t {
++				auto node = findAIMDValue(parameterOperand, key);
++				return node && DynamicLLVM::LLVMIsAConstantInt(node) ? DynamicLLVM::LLVMConstIntGetZExtValue(node) : 0;
++			};
++			size_t location = intValue("air.location_index");
++			size_t elementSize = intValue("air.arg_type_size");
++			size_t elementAlignment = intValue("air.arg_type_align_size");
++			auto typeNameNode = findAIMDValue(parameterOperand, "air.arg_type_name");
++			if (!typeNameNode || elementSize == 0 || location > 30) {
++				throw ImpossibleResultID("threadgroup memory argument without a type, a size or a valid index");
++			}
++			LayoutFreeScope layoutFree(true);
++			auto elementType = spirvTypeForAIRTypeName(builder, _module.get(), llvmMDStringToStringView(typeNameNode), llparam, elementSize);
++			auto element = builder.reverseLookupType(elementType);
++			size_t stride = element ? allocationSize(*element) : elementSize;
++			SPIRV::Type arrayTypeInst(SPIRV::Type::ArrayTag {}, elementType, 1, stride, element ? element->alignment : std::max<size_t>(elementAlignment, 1));
++			arrayTypeInst.layoutFree = true;
++			arrayTypeInst.arrayLengthSpecID = kThreadgroupSpecBase + uint32_t(location);
++			auto arrayType = builder.declareType(arrayTypeInst);
++			auto arrayPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Workgroup, arrayType, 8));
++			auto var = builder.addGlobalVariable(arrayPtrType, SPIRV::StorageClass::Workgroup);
++			builder.referenceGlobalVariable(var);
++			auto elementPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Workgroup, elementType, 8));
++			auto zero = builder.declareConstantScalar<int64_t>(0);
++			auto first = builder.encodeAccessChain(elementPtrType, var, { zero });
++			_parameterIDs.push_back(first);
++			builder.associateExistingResultID(first, llparamVal);
++			builder.setResultType(first, elementPtrType);
++			elementViews[first] = IridiumElementView { var, zero, elementType, stride };
++			funcInfo.threadgroupArguments.push_back(ThreadgroupArgumentInfo { location, stride, elementAlignment, kThreadgroupSpecBase + uint32_t(location) });
+ 		} else if (kind == "air.buffer") {
+ 			// find the location index info
+ 			size_t infoIdx = 0;
+diff --git a/src/iridium/cache.cpp b/src/iridium/cache.cpp
+index 7217280..612348f 100644
+--- a/src/iridium/cache.cpp
++++ b/src/iridium/cache.cpp
+@@ -17,7 +17,7 @@ namespace {
+ 	std::mutex gCacheLock;
+ 
+ 	constexpr uint32_t kMagic = 0x43545249; // "IRTC"
+-	constexpr uint32_t kFormat = 1;
++	constexpr uint32_t kFormat = 2;   // lab 3 v69: + threadgroup arguments, static threadgroup length
+ 
+ 	uint64_t fnv1a(const uint8_t* p, size_t n) {
+ 		uint64_t h = 1469598103934665603ull;
+@@ -76,6 +76,9 @@ namespace {
+ 				w.u32(static_cast<uint32_t>(a.members.size()));
+ 				for (const auto& m: a.members) { w.u64(m.offset); w.str(m.typeName); w.str(m.name); }
+ 			}
++			w.u32(static_cast<uint32_t>(f.threadgroupArguments.size()));
++			for (const auto& t: f.threadgroupArguments) { w.u64(t.index); w.u64(t.elementSize); w.u64(t.elementAlignment); w.u32(t.specializationID); }
++			w.u64(f.staticThreadgroupMemoryLength);
+ 		}
+ 		w.u64(fnv1a(w.out.data(), w.out.size()));
+ 		return w.out;
+@@ -129,6 +132,13 @@ namespace {
+ 				}
+ 				f.arguments.push_back(a);
+ 			}
++			uint32_t nt = r.count(28);
++			for (uint32_t j = 0; r.ok && j < nt; ++j) {
++				Iridium::ThreadgroupArgumentInfo t {};
++				t.index = r.u64(); t.elementSize = r.u64(); t.elementAlignment = r.u64(); t.specializationID = r.u32();
++				f.threadgroupArguments.push_back(t);
++			}
++			f.staticThreadgroupMemoryLength = r.u64();
+ 			if (r.ok) info.functionInfos.emplace(std::move(name), std::move(f));
+ 		}
+ 		if (!r.ok || r.at != r.n) return nullptr;
+diff --git a/src/iridium/spirv.cpp b/src/iridium/spirv.cpp
+index a917884..e93a14a 100644
+--- a/src/iridium/spirv.cpp
++++ b/src/iridium/spirv.cpp
+@@ -31,6 +31,7 @@ bool Iridium::SPIRV::Type::operator==(const Type& other) const {
+ 		integerIsSigned != other.integerIsSigned ||
+ 		layoutFree != other.layoutFree ||
+ 		entryCount != other.entryCount ||
++		arrayLengthSpecID != other.arrayLengthSpecID ||
+ 		structureMembers.size() != other.structureMembers.size() ||
+ 		pointerStorageClass != other.pointerStorageClass ||
+ 		targetType != other.targetType ||
+@@ -120,6 +121,9 @@ Iridium::SPIRV::ResultID Iridium::SPIRV::Builder::declareType(const Type& type)
+ 	if (typeCopy.backingType == Type::BackingType::Array) {
+ 		declareType(Type(Type::IntegerTag {}, 32, false));
+ 		typeCopy.arrayLengthID = reserveResultID();
++		if (typeCopy.arrayLengthSpecID != UINT32_MAX) {
++			addDecoration(typeCopy.arrayLengthID, Decoration { DecorationType::SpecId, { typeCopy.arrayLengthSpecID } });
++		}
+ 	}
+ 
+ 	// One layout per vector, whoever declares it first: LLVM's natural vector
+@@ -1172,7 +1176,7 @@ void* Iridium::SPIRV::Builder::finalize(size_t& outputSize) {
+ 			case Type::BackingType::Array: {
+ 				auto intTypeInst = Type(Type::IntegerTag {}, 32, false);
+ 				auto intType = lookupType(intTypeInst);
+-				tmp = beginInstruction(Opcode::Constant, _writer);
++				tmp = beginInstruction(type.arrayLengthSpecID != UINT32_MAX ? Opcode::SpecConstant : Opcode::Constant, _writer);
+ 				_writer.writeIntegerLE<uint32_t>(intType);
+ 				_writer.writeIntegerLE<uint32_t>(type.arrayLengthID);
+ 				_writer.writeIntegerLE<uint32_t>(type.entryCount);
+-- 
+2.43.0
+

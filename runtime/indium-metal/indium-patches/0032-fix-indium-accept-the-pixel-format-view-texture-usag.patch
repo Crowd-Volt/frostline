@@ -1,0 +1,38 @@
+From 0d901a0251f8381ff0aeb77d1549a40515690715 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 21:49:34 +0000
+Subject: [PATCH 32/33] fix(indium): accept the pixel-format-view texture usage
+
+Metal's MTLTextureUsagePixelFormatView (0x10) let a texture be viewed with another compatible pixel format; the usage
+check refused it ("Unsupported texture usage flags"), so the first texture VectorKit (MKMapView's renderer) makes failed
+and the app faulted on the nil. It now creates the image with VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT. Lab 3 v71 (L3-0374).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/indium/texture.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 76e54b7..26d06d7 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -427,10 +427,15 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		info.pNext = &externalInfo;
+ 	}
+ 
+-	constexpr auto knownUsage = TextureUsage::ShaderRead | TextureUsage::ShaderWrite | TextureUsage::RenderTarget;
++	constexpr auto knownUsage = TextureUsage::ShaderRead | TextureUsage::ShaderWrite | TextureUsage::RenderTarget | TextureUsage::PixelFormatView;
+ 	if ((static_cast<uint32_t>(descriptor.usage) & ~static_cast<uint32_t>(knownUsage)) != 0) {
+ 		throw std::runtime_error("Unsupported texture usage flags");
+ 	}
++	// Metal's pixel-format-view usage: views of this texture may use another (compatible) pixel format.
++	// Vulkan needs the image created mutable-format for any view whose format differs from the image's.
++	if ((descriptor.usage & TextureUsage::PixelFormatView) != TextureUsage::Unknown) {
++		info.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
++	}
+ 	VkFormatProperties formatProperties {};
+ 	DynamicVK::vkGetPhysicalDeviceFormatProperties(_device->physicalDevice(), info.format, &formatProperties);
+ 	auto features = info.tiling == VK_IMAGE_TILING_OPTIMAL ? formatProperties.optimalTilingFeatures : formatProperties.linearTilingFeatures;
+-- 
+2.43.0
+

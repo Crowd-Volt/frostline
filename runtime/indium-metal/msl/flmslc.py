@@ -39,9 +39,9 @@ class CompileError(Exception):
     pass
 
 class UnsupportedThreadgroupMemory(CompileError):
-    def __init__(self, functions):
+    def __init__(self, functions, reason=None):
         self.functions = functions
-        super().__init__('threadgroup memory parameters are not supported yet: ' + ', '.join(functions))
+        super().__init__((reason + ': ' if reason else 'threadgroup memory parameters are not supported yet: ') + ', '.join(functions))
 
 
 
@@ -136,10 +136,46 @@ def split_top(s, sep=','):
 ATTR_RE = re.compile(r'\[\[(.*?)\]\]', re.S)
 
 
+ATTR_NAME_RE = re.compile(r'[A-Za-z_][\w:]*')
+
+
+def attr_items(body):
+    """lab 3 v77 L3-0392: the attributes of one [[...]], separated by commas or by white space. Skia's SkSL->MSL writes
+    'user(locn0) flat' in one bracket, which Metal accepts; read as one item that matched nothing, so the stage struct
+    had no attributes: its half fields got 16-bit storage and the entry wrapper stored a float4 into an 8-byte struct
+    (the pass-through fragment returned undef: Flutter/Skia partial repaints drew transparent black, AppFlowy's empty
+    page, MEASURED lab 3 v77), and 'flat' was lost. None when the text is not a plain attribute list."""
+    out, i, n = [], 0, len(body)
+    while True:
+        while i < n and (body[i].isspace() or body[i] == ','):
+            i += 1
+        if i >= n:
+            return out
+        m = ATTR_NAME_RE.match(body, i)
+        if not m:
+            return None
+        i = m.end()
+        j = i
+        while j < n and body[j].isspace():
+            j += 1
+        arg = None
+        if j < n and body[j] == '(':
+            try:
+                e = match_close(body, j, '(', ')')
+            except CompileError:
+                return None
+            arg, i = body[j + 1:e].strip(), e + 1
+        out.append((m.group(0), arg))
+
+
 def parse_attrs(text):
-    """'x [[buffer(1), flat]]' -> ('x', [('buffer','1'), ('flat',None)])"""
+    """'x [[buffer(1), flat]]' -> ('x', [('buffer','1'), ('flat',None)]); 'x [[user(locn0) flat]]' likewise (L3-0392)"""
     attrs = []
     for m in ATTR_RE.finditer(text):
+        items = attr_items(m.group(1))
+        if items is not None:
+            attrs.extend(items)
+            continue
         for a in split_top(m.group(1)):
             a = a.strip()
             mm = re.fullmatch(r'([A-Za-z_][\w:]*)\s*(?:\((.*)\))?', a, re.S)
@@ -244,6 +280,9 @@ def find_entries(src):
 VEC_CTOR = re.compile(r'(?<![\w:.])(?:(?:::)?metal::)?(float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)([234])\(')
 
 
+VEC_CAST = re.compile(r'(?<![\w:.])static_cast\s*<\s*(?:(?:::)?metal::)?(float|half|int|uint|short|ushort|char|uchar|long|ulong)([234])\s*>\s*\(')
+
+
 def rewrite(src, entries):
     """strip stage keywords and MSL attributes, rename entry points, rewrite vector constructors"""
     edits = []  # (start, end, text)
@@ -264,7 +303,35 @@ def rewrite(src, entries):
         return m.group(0) if all(n in STD_ATTRS or n.startswith('clang::') for n in names) else ' '
     s = ATTR_RE.sub(attr_sub, s)
     s = VEC_CTOR.sub(lambda m: f'::__msl::make<{m.group(1)}{m.group(2)}>(', s)
+    # C++ cast syntax inside comments/string literals is data, not shader code.
+    parts, pos = [], 0
+    for token in _DIALECT_TOKENS.finditer(s):
+        if token.group('quoted'):
+            parts.append(VEC_CAST.sub(lambda m: f'::__msl::make<{m.group(1)}{m.group(2)}>(', s[pos:token.start()]))
+            parts.append(token.group(0)); pos = token.end()
+    parts.append(VEC_CAST.sub(lambda m: f'::__msl::make<{m.group(1)}{m.group(2)}>(', s[pos:]))
+    s = ''.join(parts)
     return s
+
+
+# Clang's __identifier operator makes a keyword an identifier with the SAME
+# spelling. No generated symbol name can collide with a user's identifier.
+# Inventory: llvmorg-19.1.1 TokenKinds.def/OpenCLImageTypes.def, classified in
+# C++17 vs OpenCL C++2021; include keywords newly enabled by -fms-extensions.
+_DIALECT_WORDS = json.load(open(os.path.join(HERE, 'dialect-keywords.json')))
+_DIALECT_WORDS = set(_DIALECT_WORDS['opencl']) | set(_DIALECT_WORDS['ms_extensions'])
+_DIALECT_TOKENS = re.compile(
+    r'(?P<quoted>(?:u8|u|U|L)?R"(?P<delimiter>[^\s()\\]{0,16})\(.*?\)(?P=delimiter)"'
+    r'|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*)'
+    r'|(?<![\w\x80-\U0010ffff])(?P<word>[A-Za-z_]\w*)(?![\w\x80-\U0010ffff])', re.S)
+
+
+def dialect_identifiers(source):
+    if any(match['word'] == '__identifier' for match in _DIALECT_TOKENS.finditer(source)):
+        raise CompileError("Metal identifier '__identifier' cannot be represented by the OpenCL identifier escape")
+    return _DIALECT_TOKENS.sub(
+        lambda match: '__identifier(' + match['word'] + ')'
+        if match['word'] in _DIALECT_WORDS else match[0], source)
 
 
 HALF_FIELD = re.compile(r'^(\s*(?:const\s+)?)half([234]?)(?=\s+[A-Za-z_])')
@@ -409,15 +476,134 @@ def reflection_type_name(ty, size):
     return ty
 
 
-def plan(entries, structs, gen):
+def refuse_namespaced_threadgroup(source):
+    """Refuse unsupported namespace layouts before generating out-of-scope probes."""
+    masked = _DIALECT_TOKENS.sub(
+        lambda m: re.sub(r'[^\n]', ' ', m[0]) if m.group('quoted') else m[0], source)
+    ranges = []
+    for namespace in re.finditer(r'\bnamespace(?:\s+[\w:]+)?\s*\{', masked):
+        begin = namespace.end()-1
+        ranges.append((begin, match_close(masked, begin, '{', '}')))
+    if not ranges or not re.search(r'\bthreadgroup\b', masked):
+        return
+    entries = find_entries(source)
+    inside = lambda position: any(begin < position < end for begin, end in ranges)
+    scoped, plain = set(), set()
+    for declaration in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?(\w+)\s*\{', masked):
+        (scoped if inside(declaration.start()) else plain).add(declaration[1])
+    for entry in entries:
+        params = [p for p in entry['params'] if 'threadgroup' in p['quals']]
+        for param in params:
+            ty = strip_type(param['type'])
+            if inside(entry['kw'][0]) or '::' in re.sub(r'\bmetal::', '', ty) or (ty in scoped and ty not in plain):
+                raise UnsupportedThreadgroupMemory([e['name'] for e in entries],
+                    f'namespace threadgroup types are unsupported ({param["name"]}, kernel {entry["name"]})')
+
+
+def workgroup_aliases(source):
+    aliases = {}
+    for match in re.finditer(r'\btypedef\s+([^;{}]+?)\s+(\w+)\s*(\[[^\]]*\])?\s*;', source):
+        aliases[match[2]] = dict(type=match[1], array=match[3])
+    for match in re.finditer(r'\busing\s+(\w+)\s*=\s*([^;]+);', source):
+        aliases[match[1]] = dict(type=match[2], array=None)
+    return aliases
+
+
+def threadgroup_shape(ty, structs, aliases, seen=()):
+    """Only fixed, recursively known storage types have a source-derived extent."""
+    ty = re.sub(r'\bmetal::', '', strip_type(ty))
+    if ty in seen:
+        return 'recursive type ' + ty
+    if metal_type(ty) or re.fullmatch(r'(?:float|half)[234]x[234]', ty):
+        return None
+    array = re.fullmatch(r'array\s*<(.*)>', ty)
+    if array:
+        parts = split_top(array[1])
+        if len(parts) == 2 and re.fullmatch(r'0[uUlL]*', parts[1].strip()):
+            return 'zero-length threadgroup array'
+        if len(parts) == 2 and parts[1].strip():
+            return threadgroup_shape(parts[0].strip(), structs, aliases, seen + (ty,))
+    fields = structs.get(ty)
+    if fields is None:
+        alias = aliases.get(ty)
+        if not alias:
+            return 'unknown storage type ' + ty
+        fields = [alias]
+    for field in fields:
+        name = field.get('name', ty)
+        if field.get('ref'):
+            return 'pointer/reference member ' + name
+        if field.get('array') and re.fullmatch(r'\[\s*\]', field['array']):
+            return 'unsized array member ' + name
+        nested = threadgroup_shape(field['type'], structs, aliases, seen + (ty,))
+        if nested:
+            return nested
+    return None
+
+
+def workgroup_probes(entries):
+    """Clang types/layouts come from extern declarations, without constructing T."""
+    lines = []
+    for entry in entries:
+        for item in entry['workgroup']:
+            probe, ty = item['probe'], item['source_type']
+            lines.append(f'extern "C" {{ extern device {ty} {probe}; device {ty}* {probe}_keep() {{ return &{probe}; }} }}')
+    return '\n'.join(lines)
+
+
+def extract_workgroup_types(ll, entries, vals):
+    for entry in entries:
+        slots = set()
+        for item in entry['workgroup']:
+            probe = item['probe']
+            match = re.search(r'^@' + probe + r' = external .*?addrspace\(1\) global (.*), align (\d+)\s*$', ll, re.M)
+            if not match:
+                raise CompileError(entry['name'] + ': cannot recover threadgroup type ' + item['name'])
+            item['llvm_type'] = match[1]
+            slot, size, align = (vals[item[key]] for key in ('slot', 'size', 'align'))
+            if slot < 0 or slot > 0xffffffff or slot in slots:
+                raise UnsupportedThreadgroupMemory([e['name'] for e in entries], f'invalid or duplicate threadgroup slot {slot} ({item["name"]}, kernel {entry["name"]})')
+            if size <= 0 or size > 0xffffffff or align <= 0 or align & (align - 1):
+                raise UnsupportedThreadgroupMemory([e['name'] for e in entries], f'unsized threadgroup parameter {item["name"]} (kernel {entry["name"]})')
+            slots.add(slot)
+            ll = ll[:match.start()] + ll[match.end():]
+            ll = re.sub(r'^define [^\n]*@' + probe + r'_keep\([^\n]*\{\n.*?^}\n', '', ll, flags=re.M | re.S)
+    return ll
+
+
+def plan(entries, structs, gen, aliases=None):
     """decide each entry's AIR parameters; numbers needing clang (indices, sizes, offsets) become eval globals"""
     for e in entries:
         e['air'] = []      # AIR params: dict(kind, ty(llvm), meta(list), src=...)
         e['bind'] = []     # how each impl param is fed: ('direct', airidx) | ('struct', size_g, [(off_g, llty, airidx)]) | ('byvalptr', airidx)
-        for p in e['params']:
+        e['workgroup'] = []
+        workgroup_params = [p for p in e['params'] if 'threadgroup' in p['quals']]
+        explicit = sum('threadgroup' in dict(p['attrs']) for p in workgroup_params)
+        if 0 < explicit < len(workgroup_params):
+            raise UnsupportedThreadgroupMemory([entry['name'] for entry in entries],
+                f'mixed explicit and implicit threadgroup slots (kernel {e["name"]})')
+        for parameter_index, p in enumerate(e['params']):
             an = dict(p['attrs'])
             ty = strip_type(p['type'])
-            if 'stage_in' in an:
+            if 'threadgroup' in p['quals']:
+                reason = None
+                if e['stage'] != 'kernel':
+                    reason = 'threadgroup storage requires a kernel'
+                elif p['ref'] != '&' or p.get('array'):
+                    reason = 'threadgroup pointer/array parameter has no known allocation extent'
+                elif set(an) - {'threadgroup'}:
+                    reason = 'unsupported threadgroup parameter attributes'
+                else:
+                    reason = threadgroup_shape(ty, structs, aliases or {})
+                if reason:
+                    raise UnsupportedThreadgroupMemory([entry['name'] for entry in entries], f'{reason} ({p["name"]}, kernel {e["name"]})')
+                symbol = f'__flmsl_workgroup_{e["name"]}_{parameter_index}'
+                item = dict(symbol=symbol, probe=symbol + '_type', source_type=ty, name=p['name'],
+                            parameter_index=parameter_index, slot=gen.ev(an.get('threadgroup') or str(len(e['workgroup']))),
+                            size=gen.ev(f'sizeof({ty})'), align=gen.ev(f'alignof({ty})'))
+                e['workgroup'].append(item)
+                e['bind'].append(('threadgroup', item))
+            elif 'stage_in' in an:
                 fields = structs.get(ty)
                 if fields is None:
                     raise CompileError(f'{e["name"]}: stage_in struct {ty} not found')
@@ -537,8 +723,13 @@ def parse_impl(ll, entries):
 def gen_wrappers(entries, vals, gen):
     V = lambda g: vals[g]
     lines, roots = [], {'vertex': [], 'fragment': [], 'kernel': []}
+    workgroup_nodes = []
     for e in entries:
         air = e['air']
+        for item in e['workgroup']:
+            symbol = item['symbol']
+            lines.append(f'@{symbol} = internal addrspace(3) global {item["llvm_type"]} undef, align {V(item["align"])}')
+            workgroup_nodes.append(gen.mdnode(f'!{{ptr @{e["name"]}, i32 {item["parameter_index"]}, i32 {V(item["slot"])}, i32 {V(item["size"])}, i32 {V(item["align"])}, !"{symbol}", !"{item["name"]}"}}'))
         outs = e['outs']
         if outs and e['retstruct'] is not None:
             rty = '{ ' + ', '.join(o['ty'] for o in outs) + ' }'
@@ -561,7 +752,16 @@ def gen_wrappers(entries, vals, gen):
             raise CompileError(f'{e["name"]}: impl takes {len(ip)} parameters, {len(e["bind"])} expected: {ip}')
         for k, (bind, pty) in enumerate(zip(e['bind'], ip)):
             ptyt = re.match(r'(ptr(?: addrspace\(\d+\))?|<\d+ x \w+>|\{[^}]*\}|[\w.%]+)', pty).group(1)
-            if bind[0] == 'struct':
+            if bind[0] == 'threadgroup':
+                symbol = bind[1]['symbol']
+                if ptyt == 'ptr addrspace(3)':
+                    callargs.append(f'ptr addrspace(3) @{symbol}')
+                elif ptyt == 'ptr addrspace(4)':
+                    b.append(f'  %wg{k} = addrspacecast ptr addrspace(3) @{symbol} to ptr addrspace(4)')
+                    callargs.append(f'ptr addrspace(4) %wg{k}')
+                else:
+                    raise CompileError(f'{e["name"]}: unsupported threadgroup reference ABI {pty}')
+            elif bind[0] == 'struct':
                 size, align, parts = V(bind[1]), V(bind[2]), bind[3]
                 b.append(f'  %s{k} = alloca [{size} x i8], align {max(align, 4)}')
                 for j, (off, lt, ai, mty) in enumerate(parts):
@@ -688,6 +888,8 @@ def gen_wrappers(entries, vals, gen):
         roots[e['stage']].append(root)
     lines.append('attributes #900 = { nounwind }')
     named = [f'!air.{s} = !{{{", ".join(r)}}}' for s, r in roots.items() if r]
+    if workgroup_nodes:
+        named.append('!flmsl.threadgroup = !{' + ', '.join(workgroup_nodes) + '}')
     named.append(f'!air.version = !{{{gen.mdnode("!{i32 2, i32 6, i32 0}")}}}')
     named.append(f'!air.language_version = !{{{gen.mdnode("!{!\"Metal\", i32 3, i32 0, i32 0}")}}}')
     mds = [f'!{gen.mdbase + i} = {m}' for i, m in enumerate(gen.md)]
@@ -716,6 +918,87 @@ def _inline_resource_wrappers(ir):
     return '\n'.join(lines + additions) + '\n' if additions else ir
 
 
+def workgroup_geps(ir):
+    """One unrepresentable address view preserves only its own function."""
+    types = dict(re.findall(r'^(%[^ ]+) = type (.*)$', ir, re.M))
+    globals = {'@' + name: ty for name, ty in re.findall(
+        r'^@(__flmsl_workgroup_[\w.]+) = .*addrspace\(3\) global (.*) undef, align \d+', ir, re.M)}
+    if not globals:
+        return ir
+    def rebuild(match):
+        original = match.group(0)
+        try:
+            return _workgroup_function(original, types, globals)
+        except CompileError:
+            return original
+    return re.sub(r'^define [^\n]*\{\n.*?^}\n?', rebuild, ir, flags=re.M | re.S)
+
+
+def _workgroup_function(ir, types, globals):
+    """Retain typed subobject paths that opaque-pointer optimization erases."""
+    def child(ty, index):
+        body = types.get(ty, ty).strip()
+        if body.startswith('{'):
+            return split_top(body[1:-1])[int(index.split()[-1])].strip(), 'i32 0'
+        array = re.fullmatch(r'[\[<]\d+ x (.*)[\]>]', body)
+        if array:
+            return array[1], 'i64 0'
+        raise CompileError(function + ': cannot recover typed threadgroup subobject of ' + ty)
+
+    def path(ty, target):
+        indices, seen = [], set()
+        while ty != target and ty not in seen:
+            seen.add(ty)
+            ty, index = child(ty, 'i32 0')
+            indices.append(index)
+        if ty != target:
+            raise CompileError(function + ': unsupported threadgroup reinterpretation as ' + target)
+        return indices
+
+    result, pointers, number, function = [], dict(globals), 0, '<module>'
+    for line in ir.splitlines():
+        if line.startswith('define '):
+            function = re.search(r'@([^ (]+)', line)[1];pointers = dict(globals)
+        gep = re.search(r'(%[\w.]+) = (getelementptr(?: inbounds)?) (.+?), ptr addrspace\(3\) ([@%][\w.]+), (.*)', line)
+        if gep and gep[4] in pointers:
+            original = pointers[gep[4]]
+            operands = [x.strip() for x in split_top(gep[5])]
+            # Preserve any trailing instruction metadata, which is not an index.
+            indices = [x for x in operands if not x.startswith('!')]
+            extra = path(original, gep[3])
+            if extra:
+                if not re.fullmatch(r'i\d+ 0', indices[0]):
+                    raise CompileError(function + ': unsupported threadgroup pointer arithmetic')
+                operands = [operands[0], *extra, *operands[1:]]
+                indices = [indices[0], *extra, *indices[1:]]
+                line = '  ' + gep[1] + ' = ' + gep[2] + ' ' + original + ', ptr addrspace(3) ' + gep[4] + ', ' + ', '.join(operands)
+            pointed = original
+            for index in indices[1:]:
+                pointed, _ = child(pointed, index)
+            pointers[gep[1]] = pointed
+        memory = re.search(r'\b(load|store)\s+(?:atomic\s+)?(?:volatile\s+)?(.*)', line)
+        operands = split_top(memory[2]) if memory else []
+        pointer = re.fullmatch(r'ptr addrspace\(3\) ([@%][\w.]+)', operands[1].strip()) if len(operands)>1 else None
+        if memory and pointer and pointer[1] in pointers:
+            rest = memory[2]
+            if rest[0] in '[<{':
+                closing = {'[':']', '<':'>', '{':'}'}[rest[0]]
+                value_type = rest[:match_close(rest, 0, rest[0], closing) + 1]
+            else:
+                value_type = re.match(r'[^ ,]+', rest)[0]
+            original = pointers[pointer[1]]
+            indices = path(original, value_type)
+            if indices:
+                while '%flmsl_wg_access_' + str(number) in ir: number += 1
+                temporary = '%flmsl_wg_access_' + str(number);number += 1
+                result.append('  ' + temporary + ' = getelementptr inbounds ' + original + ', ' + pointer[0] + ', i64 0, ' + ', '.join(indices))
+                start = line.index(operands[1].strip()) + pointer.start(1)
+                line = line[:start] + temporary + line[start+len(pointer[1]):]
+                pointers[temporary] = value_type
+        result.append(line)
+    return '\n'.join(result) + '\n'
+
+
 def _finish_module(w, entries, inline_resources=False):
     linked = open(f'{w}/linked.ll').read()
     lowered = _inline_resource_wrappers(linked) if inline_resources else linked
@@ -726,9 +1009,10 @@ def _finish_module(w, entries, inline_resources=False):
     # palette loop `for k < 5: if (k == i0)`, `if (mode == 1) ... else if (mode == 2)`), and Iridium translates no switch
     # (only br): every switch took its default. Lowered, they are compare-and-branch trees Iridium structures.
     run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}',
-         '-passes=internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce',
+         '-passes=internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce,function(flmsl-wg-constants)',
          '-S', f'{w}/linked.ll', '-o', f'{w}/opt.ll'])
     out = open(f'{w}/opt.ll').read()
+    out = workgroup_geps(out)
     out = out.replace('spir_func ', '').replace('spir_kernel ', '')
     out = re.sub(r'^\s*call void @llvm\.lifetime\.(?:start|end)\.[^\n]*\n', '', out, flags=re.M)
     out = re.sub(r'^target datalayout = .*$', f'target datalayout = "{AIR_DL}"', out, flags=re.M)
@@ -791,27 +1075,27 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         t['preprocess'] = time.time() - t0
         # GNU attributes on entry points (Rive exports its entry points with visibility("default")) carry nothing AIR needs
         pre = re.sub(r'__attribute__\s*\(\(\s*visibility\s*\(\s*"[^"]*"\s*\)\s*\)\)', ' ', pre)
+        refuse_namespaced_threadgroup(pre)
         structs = find_structs(pre)
         entries = find_entries(pre)
         if not entries and not object_only:
             raise CompileError('no vertex, fragment or kernel function')
-        unsupported = [e for e in entries if any('threadgroup' in p['quals'] and not p['attrs'] for p in e['params'])]
-        if unsupported:
-            # No argument kind or memory allocation ABI is invented. Callers may
-            # explicitly record these missing source functions, never compile them.
-            raise UnsupportedThreadgroupMemory([e['name'] for e in entries])
         gen = Gen()
-        plan(entries, structs, gen)
+        plan(entries, structs, gen, workgroup_aliases(pre))
         body = rewrite(pre, entries)
-        evaluations = '\n'.join(f'extern "C" __constant long {g} = (long)({x});' for g, x in gen.evals)
+        escape_identifiers = dialect_identifiers(body) != body
+        storage = 'constant' if escape_identifiers else '__constant'
+        evaluations = '\n'.join(f'extern "C" {storage} long {g} = (long)({x});' for g, x in gen.evals)
         if options is not None:
             evaluations = '#pragma clang diagnostic push\n#pragma clang diagnostic ignored "-Weverything"\n' + evaluations + '\n#pragma clang diagnostic pop'
-        body += '\n' + evaluations + '\n'
+        body += '\n' + evaluations + '\n' + (workgroup_probes(entries) + '\n' if any(e['workgroup'] for e in entries) else '')
         t1 = time.time()
         # lab 3 v55 L3-0307: half fields of buffer structs in Metal's 16-bit layout; a source that does not compile that way
         # (e.g. a swizzle on such a field) compiles as before
         hbody = half_storage(body, structs)
         for k, text in enumerate([hbody, body] if hbody != body else [body]):
+            original_text = text
+            text = dialect_identifiers(text) if escape_identifiers else text
             open(f'{w}/rewritten.metal', 'w').write(text)
             try:
                 command = [CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
@@ -828,9 +1112,10 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
                     if options.diagnostics:
                         diagnostic_source = f'{w}/source.dia'
                         command[1:1] = ['--serialize-diagnostics', diagnostic_source]
+                if escape_identifiers: command[1:1] = ['-fms-extensions']
                 result = run(command)
                 if options is not None and result.stderr: sys.stderr.write(result.stderr)
-                t['half_storage'] = 'metal' if text is hbody and hbody != body else ('fallback' if k else 'none')
+                t['half_storage'] = 'metal' if original_text is hbody and hbody != body else ('fallback' if k else 'none')
                 break
             except CompileError:
                 if k or hbody == body:
@@ -838,6 +1123,9 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         t['clang'] = time.time() - t1
         ll = open(f'{w}/impl.ll').read()
         vals = parse_impl(ll, entries)
+        if any(e['workgroup'] for e in entries):
+            ll = extract_workgroup_types(ll, entries, vals)
+            open(f'{w}/impl.ll', 'w').write(ll)
         hdr = ll.split('\n', 4)
         mdmax = max([int(x) for x in re.findall(r'^!(\d+) = ', ll, re.M)] or [0])
         gen.mdbase = mdmax + 1000

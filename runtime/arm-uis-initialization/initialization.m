@@ -33,6 +33,9 @@ extern kern_return_t bootstrap_look_up(mach_port_t bp, const char *service_name,
       persistedSceneIdentifiers:(NSSet<NSString *> *)identifiers
         supportAppSceneRequests:(BOOL)support;
 - (id)displayConfiguration;
+- (void)setDefaultSceneToken:(id)token;              /* UISMutableApplicationInitializationContext (L3-0387) */
+- (id)defaultSceneToken;
+- (id)initWithUISApplicationInitializationContext:(id)context;
 - (id)currentMode;
 - (id)remoteProcess;
 - (id)auditToken;
@@ -438,6 +441,38 @@ edge_done:;
      * with its protocol metadata, and sends the original XPC request's reply.
      * There is no hand-built dictionary, empty ack, activation or scene edit. */
     if (completion) completion(context, error);
+}
+
+- (NSString *)applyDefaultSceneToken:(id)token {
+    /* FrontBoard's initialization context names the app's default scene. UIKit relies on it before that scene exists: a
+     * window a legacy app delegate creates in its initializer (UIApplicationMain instantiates the delegate before -[UIApplication
+     * _run]) goes to the screen's placeholder window scene only when defaultSceneToken is set (-[UIWindow
+     * _uiWindowSceneFromFBSScene:]), and the scene connection handler moves the placeholder's windows into the default scene.
+     * Without it the window had no scene at all, never got a layer context and the app stayed black (MEASURED lab 3 v75,
+     * Authenticator: windowScene nil, contextId 0, defaultSceneToken nil). */
+    Class mutableClass = NSClassFromString(@"UISMutableApplicationInitializationContext");
+    Class contextClass = NSClassFromString(@"UISApplicationInitializationContext");
+    if (!token || !mutableClass || !contextClass || ![token isKindOfClass:NSClassFromString(@"FBSSceneIdentityToken")])
+        return @"no FBSSceneIdentityToken or context classes";
+    if (![mutableClass instancesRespondToSelector:@selector(setDefaultSceneToken:)] ||
+        ![contextClass instancesRespondToSelector:@selector(initWithUISApplicationInitializationContext:)] ||
+        ![contextClass instancesRespondToSelector:@selector(defaultSceneToken)])
+        return @"pinned defaultSceneToken API unavailable";
+    @synchronized (self) {
+        if (!_context) return @"no context";
+        @try {
+            id mutable = [_context mutableCopy];
+            if (![mutable isKindOfClass:mutableClass]) return @"mutableCopy is not the mutable context";
+            [mutable setDefaultSceneToken:token];
+            id context = [[contextClass alloc] initWithUISApplicationInitializationContext:mutable];
+            if (![context isKindOfClass:contextClass] || ![[context defaultSceneToken] isEqual:token])
+                return @"token did not survive the genuine copy";
+            _context = context;
+        } @catch (NSException *exception) {
+            return [NSString stringWithFormat:@"raised %@", exception.name];
+        }
+    }
+    return nil;
 }
 
 - (void)invalidate {

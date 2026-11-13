@@ -20,7 +20,7 @@ from pathlib import Path
 
 TOOLS = ('clang-19', 'opt-19', 'llvm-link-19', 'llvm-as-19')
 PLUGIN_TOOLS = ('clang++-19', 'llvm-config-19')
-SOURCES = ('flmslc.py', 'metal_prelude.h', 'flmsl-plugin.cpp', 'make-metallib.py', 'stub-include/metal_stdlib', 'stub-include/simd/simd.h')
+SOURCES = ('dialect-keywords.json', 'flmslc.py', 'metal_prelude.h', 'flmsl-plugin.cpp', 'make-metallib.py', 'stub-include/metal_stdlib', 'stub-include/simd/simd.h')
 
 
 def receipt(msl_dir):

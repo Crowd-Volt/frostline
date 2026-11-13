@@ -1,8 +1,8 @@
 {
  "dylib": "libFrostlineXCTConfig2.dylib",
- "sha256": "eaa42722f1ac6695d6ec9ae5bb747600737fab717f23fcf2d60cbba849334d64",
+ "sha256": "9ad0d5a9cb3f6178a23d8019b1758e5e3ea7df486ccd2693c6f300eef94ee5fe",
  "source": "xctconfig2.m",
- "source_sha256": "7add82cb76d874d44d29cdbd0ff0c9fc264fcb070f7378ad29112b7c60d94602",
+ "source_sha256": "0d90e38d61b2a49cde273562d899094f19e3d1313d430a05e0748ac07a243964",
  "origin": "lab 3 verdict24 0174 (v24/xctconfig/xctconfig2.m, built by lab 3); Frostline code, not an Apple file; canon4.27 r2: rebuilt by canon for lab 2 C103; canon4.28 r1: rebuilt by canon from lab 2 C103 + lab 3 v58 L3-0320 merged (valtools/c428/build_xct_helper.sh, reproduces 4.27's 2a8b5497 from its source); lab 2 turn 55 C151: rebuilt with valtools/c428/build_xct_helper.sh for native OnlyTestIdentifiers selection",
  "what": "hosted: archives a genuine XCTestCore XCTestConfiguration and sets XCTestConfigurationFilePath (no testmanagerd: exit 78 without it); +[XCTestConfiguration setActiveTestConfiguration:] adds FROSTLINE_XCT_SKIP_FILE to testsToSkip and the optional FROSTLINE_XCT_TIMEOUT; FROSTLINE_XCT_ONLY_FILE applies testsToRun and refuses an unfiltered run if selection is unavailable"
 }

@@ -65,6 +65,10 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 |---|---|
 | `FROSTLINE_INDIUM_METAL=0` | off |
 | `FROSTLINE_INDIUM_METAL_SCOPE=all` | rebind in system images too |
+| `FROSTLINE_INDIUM_METAL_IMAGES=A,B` | system frameworks that get the device besides app images (default `VectorKit`, MKMapView's renderer; `none` = app images only; lab 3 v71) |
+| `FROSTLINE_INDIUM_IMAGE_TRACE=1` | log the images the rebind hook sees (map frameworks and every 100th) |
+| `FROSTLINE_IRIDIUM_FIRST_MEMBER=0` | refuse offset-0 first-member, byte-offset and vector-lane accesses to logical objects again (0033) |
+| `FROSTLINE_METAL_RULE=nomap` | the auto rule ignores MapKit links (launch.py; lab 3 v71) |
 | `FROSTLINE_INDIUM_TRACE=1` | first-call selector trace, pass log, the engine's syslog copied to stderr (capped) |
 | `FROSTLINE_INDIUM_SYSLOG=1` | the syslog copy alone |
 | `FROSTLINE_INDIUM_KEEP_FML=1` | keep `FlutterMetalLayer` |

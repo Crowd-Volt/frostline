@@ -1,0 +1,208 @@
+{
+ "_doc": "canon4.34: every third-party component a Frostline kit carries, with the kit paths that hold it. gen_legal.py checks each against a kit listing (every glob must match) and refuses a kit with a native binary (ELF/Mach-O) or archive that no entry and no 'ours' rule covers. Licence texts are appended from 'texts'.",
+ "run_kit": [
+  {
+   "name": "Darling (modified)",
+   "version": "upstream kkHAIKE/darling b91f0948 + series D01-D172",
+   "url": "https://github.com/darlinghq/darling",
+   "licence": "GPL-3.0; parts APSL-2.0 and ISC (see LICENSE section 2)",
+   "paths": [
+    "./core/artifacts/*"
+   ],
+   "copyright": "Copyright (C) the Darling Team and contributors; Copyright (c) Apple Inc. for the APSL parts",
+   "note": "source: stack/SOURCE-OFFER.json"
+  },
+  {
+   "name": "Mesa (lavapipe Vulkan driver)",
+   "version": "25.2.8 (Ubuntu 24.04 mesa-vulkan-drivers 25.2.8-0ubuntu0.24.04.4), unmodified",
+   "url": "https://mesa3d.org",
+   "licence": "MIT",
+   "paths": [
+    "./derive/additions*/files/resources/usr/lib/frostline-vulkan/libvulkan_lvp.so",
+    "./derive/additions*/files/resources/usr/lib/frostline-vulkan/lvp_icd.json"
+   ],
+   "copyright": "Copyright (C) The Mesa 3D contributors (see the Mesa source for per-file holders)",
+   "text": "MIT"
+  },
+  {
+   "name": "Khronos Vulkan loader",
+   "version": "1.3.275 (Ubuntu 24.04 libvulkan1 1.3.275.0-1build1), unmodified",
+   "url": "https://github.com/KhronosGroup/Vulkan-Loader",
+   "licence": "Apache-2.0",
+   "paths": [
+    "./derive/additions*/files/resources/usr/lib/frostline-vulkan/libvulkan.so.1"
+   ],
+   "copyright": "Copyright (c) The Khronos Group Inc., Valve Corporation, LunarG, Inc.",
+   "text": "Apache-2.0"
+  },
+  {
+   "name": "Indium (with its Iridium shader translator)",
+   "version": "darlinghq/indium 15e3a7b + Frostline patches 0001-0034",
+   "url": "https://github.com/darlinghq/indium",
+   "licence": "0BSD",
+   "paths": [
+    "./derive/additions*/files/resources/usr/lib/libFrostlineIndiumMetal.dylib"
+   ],
+   "copyright": "Copyright (C) 2022 by Ella Stanforth; Copyright (C) 2022 Darling developers",
+   "text": "0BSD",
+   "note": "compiled into libFrostlineIndiumMetal.dylib with Frostline's FLIndiumMetal.mm"
+  },
+  {
+   "name": "LLVM (headers)",
+   "version": "19",
+   "url": "https://llvm.org",
+   "licence": "Apache-2.0 WITH LLVM-exception",
+   "paths": [
+    "./derive/additions*/files/resources/usr/lib/libFrostlineIndiumMetal.dylib"
+   ],
+   "copyright": "Copyright (c) LLVM Project contributors",
+   "text": "Apache-2.0",
+   "note": "Iridium is compiled against LLVM 19's headers; the LLVM libraries themselves are the host's (libllvm19/libllvm20), not shipped. flmslc runs the host's clang-19."
+  },
+  {
+   "name": "Skia (C++ headers)",
+   "version": "as bundled by @shopify/react-native-skia",
+   "url": "https://skia.org",
+   "licence": "BSD-3-Clause (Vulkan headers inside: Apache-2.0 OR MIT)",
+   "paths": [
+    "./stack/rnskia/cpp/skia/*"
+   ],
+   "copyright": "Copyright (c) Google Inc. and the Skia authors",
+   "text": "BSD-3-Clause",
+   "note": "headers only, to compile React Native Skia apps' native code against"
+  },
+  {
+   "name": "mDNSResponder (mdnsd)",
+   "version": "Apple open source, built with Frostline's patches (runtime/arm-dnssd)",
+   "url": "https://github.com/apple-oss-distributions/mDNSResponder",
+   "licence": "Apache-2.0",
+   "paths": [
+    "./prebuilt-dnssd/*/bin/mdnsd"
+   ],
+   "copyright": "Copyright (c) Apple Inc.",
+   "text": "Apache-2.0"
+  },
+  {
+   "name": "lzfse",
+   "version": "lzfse e634ca58b482, decoder only",
+   "url": "https://github.com/lzfse/lzfse",
+   "licence": "BSD-3-Clause",
+   "paths": [
+    "./prebuilt-native/lzfse-*/liblzfse-decode.so"
+   ],
+   "copyright": "Copyright (c) 2015-2016, Apple Inc.",
+   "text": "BSD-3-Clause"
+  },
+  {
+   "name": "ipsw",
+   "version": "3.1.742 (commit 9d9a57ce), unmodified release binary",
+   "url": "https://github.com/blacktop/ipsw",
+   "licence": "MIT",
+   "paths": [
+    "./stack/setup/vendor/ipsw/ipsw",
+    "./stack/setup/vendor/ipsw/LICENSE"
+   ],
+   "copyright": "Copyright (c) 2018-2026 blacktop",
+   "text": "MIT"
+  },
+  {
+   "name": "7-Zip (7zzs)",
+   "version": "23.01 static, unmodified release binary",
+   "url": "https://www.7-zip.org",
+   "licence": "LGPL-2.1 (most code), LGPL-2.1 with the unRAR restriction (some code), BSD-3-Clause (some code)",
+   "paths": [
+    "./stack/setup/vendor/7zip/7zzs",
+    "./stack/setup/vendor/7zip/License.txt"
+   ],
+   "copyright": "Copyright (C) 1999-2023 Igor Pavlov",
+   "text": "LGPL-2.1",
+   "note": "its own License.txt ships beside it"
+  }
+ ],
+ "ours": [
+  "./core/core.template.json",
+  "./prebuilt/*",
+  "./prebuilt-dnssd/*/build.json",
+  "./prebuilt-dnssd/*/template.json",
+  "./prebuilt-native/*/meta.json",
+  "./derive/additions*/files/resources/usr/lib/libFrostline*.dylib",
+  "./derive/additions*/files/resources/usr/lib/libnetwork.dylib",
+  "./frostline/*",
+  "./stack/*",
+  "./infra/*",
+  "./bin/*",
+  "./install/*",
+  "./docs/*",
+  "./derive/*",
+  "./LICENSE",
+  "./THIRD-PARTY-NOTICES",
+  "./KIT-MANIFEST.sha256"
+ ],
+ "apple_derived_data": [
+  "./stack/setup/manifests/ios-26.5-23F77-arm64.manifest.jsonl.xz: the pinned manifest of Apple's iOS 26.5 (23F77) simulator runtime (paths, sizes, sha256, symlink targets) that setup checks every downloaded file against",
+  "./stack/setup/layouts/ios-26.5-23F77-arm64.apfs-layout.xz: where each of those files sits in Apple's APFS image (structural metadata for the streaming unpack)",
+  "./infra/runtime-transfer/manifest.jsonl.xz: the subset of that runtime bundle's file metadata (paths, modes, sizes, sha256) the launch infrastructure transfers",
+  "./stack/setup/images.json: the sha256 of a squashfs image of that runtime (the image itself is never shipped)",
+  "./derive/additions*/files/resources/Library/Frostline/DeviceTypes/iPhone-17/capabilities.plist: an iPhone 17 device-type capabilities record from a Mac's CoreSimulator, with Frostline's own screen values",
+  "measured numbers in Frostline code: CoreGlyphs metrics (frostline/runtime/ui-runtime-inputs/metadata/CoreGlyphs-23F77.json), the iPhone 17 class screen geometry (402 x 874 pt), byte-pattern checks of Apple binaries (original bytes are checked, never shipped)"
+ ],
+ "build_kit": [
+  {
+   "name": "swift-build (swbuild)",
+   "version": "swiftlang/swift-build swift-6.3.3-RELEASE + buildkit/swb/patches",
+   "url": "https://github.com/swiftlang/swift-build",
+   "licence": "Apache-2.0 WITH Swift Runtime Library Exception",
+   "where": "swbuild-aarch64-*.tar.gz: libexec/swbuild/",
+   "copyright": "Copyright (c) Apple Inc. and the Swift project authors",
+   "text": "Apache-2.0"
+  },
+  {
+   "name": "swift-foundation (FoundationMacros sources)",
+   "version": "swiftlang/swift-foundation swift-6.3.3-RELEASE, unchanged copies",
+   "url": "https://github.com/swiftlang/swift-foundation",
+   "licence": "Apache-2.0 WITH Swift Runtime Library Exception",
+   "where": "macros-aarch64-*.tar.gz: macros/bin/FoundationMacros, macros/bin/TipKitMacros (buildkit/macros/Sources/FoundationMacros/PredicateMacro.swift, BundleMacro.swift)",
+   "copyright": "Copyright (c) Apple Inc. and the Swift project authors",
+   "text": "Apache-2.0"
+  },
+  {
+   "name": "swift-syntax",
+   "version": "603.0.2 (79e4b74a295b6eb74a8b585e3a39d29e70c1dbd1)",
+   "url": "https://github.com/swiftlang/swift-syntax",
+   "licence": "Apache-2.0 WITH Swift Runtime Library Exception",
+   "where": "macros-aarch64-*.tar.gz: linked into every macros/bin/* plugin",
+   "copyright": "Copyright (c) Apple Inc. and the Swift project authors",
+   "text": "Apache-2.0"
+  },
+  {
+   "name": "accord (dine-accord)",
+   "version": "pinned commit + buildkit/assets patches (accord/PATCHES)",
+   "url": "https://github.com/MiloLug/dine-accord",
+   "licence": "MIT",
+   "where": "accord-aarch64-*.tar.gz: bin/accord",
+   "copyright": "Copyright (c) the dine-accord authors",
+   "text": "MIT"
+  }
+ ],
+ "texts": {
+  "Apache-2.0": "/usr/share/common-licenses/Apache-2.0",
+  "LGPL-2.1": "/usr/share/common-licenses/LGPL-2.1",
+  "GPL-3.0": "/usr/share/common-licenses/GPL-3",
+  "APSL-2.0": "DARLING:src/external/xnu/APPLE_LICENSE",
+  "ISC-libkqueue": "DARLING:src/external/libkqueue/LICENSE",
+  "MIT": "INLINE",
+  "0BSD": "INDIUM:LICENSE",
+  "BSD-3-Clause": "INLINE"
+ },
+ "ours_native": [
+  "./prebuilt/*",
+  "./derive/additions*/files/resources/usr/lib/libFrostline*.dylib",
+  "./derive/additions*/files/resources/usr/lib/libnetwork.dylib",
+  "./stack/xct/*.dylib"
+ ],
+ "apple_derived_paths": [
+  "./stack/setup/manifests/*",
+  "./stack/setup/layouts/*",
+  "./infra/runtime-transfer/manifest.jsonl.xz"
+ ]
+}

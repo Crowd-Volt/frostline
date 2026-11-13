@@ -1395,7 +1395,11 @@ def start_lab2_check():
     def _warm():
         t0 = time.monotonic()
         try:
-            chk['n'] = warm_metadata(LAB2_VERIFY['root'])
+            # canon4.34 (install <= 600 s): one parallel walk in processes first (warm_processes), so the verify's own walks
+            # (the custody find and base_layer.verify's stat digest) run on warm inodes; threads only if that is unavailable
+            n = warm_processes(LAB2_VERIFY['root']) if os.environ.get('FROSTLINE_SETUP_WARM') != 'threads' else None
+            chk['warm_mode'] = 'processes' if n is not None else 'threads'
+            chk['n'] = n if n is not None else warm_metadata(LAB2_VERIFY['root'])
         except Exception as e:   # noqa: BLE001 - only a cache warmer
             chk['warm_error'] = repr(e)
         chk['warm_s'] = round(time.monotonic() - t0, 1)
@@ -1405,7 +1409,10 @@ def start_lab2_check():
         # verify no longer waits for it. Both run at once (the verify's own walk shares the warmed inodes), and setup's
         # first launch starts when the verify has recorded custody, while the walk may still be running (MEASURED canon4.23
         # VM d: walk 58.5 s then verify ~18 s, serial). FROSTLINE_SETUP_CHECK=serial: as before (the A/B).
-        serial = os.environ.get('FROSTLINE_SETUP_CHECK') == 'serial'
+        # canon4.34: serial is the default again. The 4.33 VMs ran the 16-thread walk (59.9 s) beside the verify's cold single-threaded
+        # find (51 s): the stage took 74 s from the publish, 23.7 s past the tools + derive it hides behind. The process walk
+        # (lab 4 PERF.md: 48 processes 16.8 s cold) then a warm verify is shorter than either. FROSTLINE_SETUP_CHECK=concurrent: 4.33.
+        serial = os.environ.get('FROSTLINE_SETUP_CHECK', 'serial') != 'concurrent'
         if serial:
             _warm()
         else:
@@ -1764,6 +1771,22 @@ def run_setup_stream(a, ui):
                 sampler.stop()
 
 
+def warm_processes(root, processes=48):
+    """canon4.34: lstat (and readlink) every entry under root with the launch's own parallel walker (base_layer_cache.py
+    walk_digest: a fork pool of `processes`, in a fresh single-threaded interpreter, so this threaded caller never forks).
+    Returns the entry count, or None when the launch module is not beside this kit (then warm_metadata's threads)."""
+    module = HERE.parents[1] / 'frostline/runtime/ui-runtime-inputs/base_layer_cache.py'
+    if not module.is_file():
+        return None
+    code = ('import importlib.util,sys;s=importlib.util.spec_from_file_location("blc",sys.argv[1]);m=importlib.util.module_from_spec(s);sys.modules["blc"]=m;'
+            's.loader.exec_module(m);print(m.walk_digest(sys.argv[2],int(sys.argv[3]))[1])')
+    out = subprocess.run([sys.executable, '-B', '-I', '-c', code, str(module), str(root), str(processes)], capture_output=True,
+                         text=True, timeout=1800, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, cwd='/')
+    if out.returncode != 0:
+        raise RuntimeError('parallel walk failed: ' + out.stderr[-300:])
+    return int(out.stdout.split()[-1])
+
+
 def warm_metadata(root, threads=16):
     """lstat every entry under root from `threads` threads (the kernel overlaps the inode reads; one walker waits on
     each). After the 17 GB unpack the layer's dentries and inodes are mostly evicted; the first launch's fingerprint
@@ -1814,6 +1837,22 @@ def _ht(s):
     return '%d s' % s if s < 60 else '%dm %02ds' % divmod(s, 60)
 
 
+def gc_views_after_derive(res):
+    """canon4.34 (alpha gate 2): after a derive (a new kit's launch inputs), drop the cached resource views of kits older than
+    the active one and the last FROSTLINE_VIEW_KEEP (default 2). Pinned, mounted and recently used views stay (frostline_views.py).
+    FROSTLINE_VIEW_GC=off keeps every view. Never fails setup."""
+    if os.environ.get('FROSTLINE_VIEW_GC', 'on') == 'off' or not (res or {}).get('done'):
+        return None
+    try:
+        sys.path.insert(0, str(HERE))
+        import frostline_config as FC
+        import frostline_views as FV
+        out = FV.gc_for(FC.resolve(export=False))
+        return {k: (len(v) if isinstance(v, list) and k in ('kept', 'removed') else v) for k, v in out.items() if k != 'views_dir'}
+    except Exception as e:   # noqa: BLE001 - housekeeping only
+        return {'error': repr(e)[:200]}
+
+
 def derive_with_progress(a, ui):
     home = os.environ.get('FROSTLINE_HOME')
     if not home:
@@ -1861,6 +1900,30 @@ def _prewarm_core():
     except (OSError, ValueError, AttributeError):
         last = None
     return marker, core, last
+
+
+PREWARM_KITS_KEPT = 8
+
+
+def _prewarm_kits():
+    """canon4.34 r8: (this kit's content id, the kit content ids already prewarmed on this box). A kit that changes the runtime
+    receipt without changing the core (MEASURED: canon4.34 r5 -> r7 on a fresh VM) gets a new LaunchServices store key; its first
+    launches each start lsd's 3-minute scan and quit before run.py can save the store (16 s stable), so every launch re-seeded:
+    first app 100.6 s, the next four 65-72 s until the shared cache settled ~13 min later. The prewarm launch holds Settings open
+    until the store is saved (frostline prewarm), so setup prewarms once per kit, not only once per core. A kit already prewarmed
+    here (a rollback, an update back to it) is not prewarmed again. FROSTLINE_SETUP_PREWARM_PER_KIT=0 = the canon4.12 r5 rule."""
+    if os.environ.get('FROSTLINE_SETUP_PREWARM_PER_KIT', '1') == '0':
+        return None, []
+    try:
+        kit = json.loads((Path(os.environ.get('FROSTLINE_HOME', '')) / 'stack/KIT-FILES.json').read_text()).get('content_sha256')
+    except (OSError, ValueError, AttributeError):
+        kit = None
+    marker = _prewarm_core()[0]
+    try:
+        done = json.loads(marker.read_text()).get('kits') or []
+    except (OSError, ValueError, AttributeError):
+        done = []
+    return kit, [k for k in done if isinstance(k, str)]
 
 
 def prewarm(a, ui, layer):
@@ -1920,9 +1983,12 @@ def prewarm(a, ui, layer):
             if (out.get('shared_cache') or {}).get('state') == 'building':
                 ui.detail('the shared cache builds in the background (about 3 min); apps launch meanwhile, a little slower')
             marker, core, _ = _prewarm_core()
-            if core:   # canon4.12 r5: the shared-cache generation and the view now match this core
+            kit, kits = _prewarm_kits()   # canon4.34 r8: and this kit's view and LaunchServices store
+            kits = ([kit] if kit else []) + [k for k in kits if k != kit]
+            if core or kit:   # canon4.12 r5: the shared-cache generation and the view now match this core
                 try:
-                    marker.write_text(json.dumps({'core_sha256': core, 'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
+                    marker.write_text(json.dumps({'core_sha256': core, 'kits': kits[:PREWARM_KITS_KEPT],
+                                                  'at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}) + '\n')
                 except OSError:
                     pass
         elif r.get('error') == 'busy':
@@ -2835,6 +2901,7 @@ def main(argv=None):
             return 0
         if a.derive:
             res = derive_with_progress(a, ui)
+            res['views_gc'] = gc_views_after_derive(res)   # canon4.34
             ui.result(res, '%s Launch inputs ready.' % ui.mark('ok'))
             return 0
         key, row = (a.key, BUILDS[a.key]) if a.key else build_for(a.build, a.arch)
@@ -2866,6 +2933,7 @@ def main(argv=None):
         chk = LAB2_VERIFY.get('chk', {})
         res['derive'] = derive_with_progress(a, ui) if (not prov.get('already') or a.force or derive_stale()) \
             else {'skipped': 'already derived'}
+        res['views_gc'] = gc_views_after_derive(res['derive'])   # canon4.34
         if LAB2_VERIFY.get('run'):
             with ui.stage('Check the sealed runtime') as stg:
                 t = LAB2_VERIFY['t0']
@@ -2883,9 +2951,11 @@ def main(argv=None):
                        ('base layer verified in {}'.format(_ht(time.monotonic() - t))))
         # canon4.12 r5: an already set-up runtime is prewarmed again when the kit's core changed since the last prewarm (the
         # shared cache holds the core's own libraries: lab 4 turn 12 measured a cache refusal on the first launch of a new core)
+        # canon4.34 r8: and when this kit has not been prewarmed on this box (_prewarm_kits: a new runtime receipt, a new store key)
         _, core_now, core_last = _prewarm_core()
+        kit_now, kits_done = _prewarm_kits()
         res['prewarm'] = prewarm(a, ui, prov.get('path') or str(cache / 'runtimes' / key)) if not prov.get('already') or a.force or \
-            (core_now and core_now != core_last) else {'skipped': 'already set up'}
+            (core_now and core_now != core_last) or (kit_now and kit_now not in kits_done) else {'skipped': 'already set up'}
         if (res['prewarm'] or {}).get('skipped') == 'already set up':
             res['shared_cache'] = kick_shared_cache(prov.get('path') or str(cache / 'runtimes' / key))   # canon4.24 (lab 3 v52)
         res['seconds'] = round(ui.elapsed(), 1)

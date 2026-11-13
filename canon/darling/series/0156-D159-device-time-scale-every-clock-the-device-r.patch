@@ -1,4 +1,3 @@
-daeee9a L3-0331: device time scale: every clock the device reads runs at 1/N from one epoch; relative waits last N times longer; darlingserver's Mach time and its timer deadline follow
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Frostline lab 3 <lab3@frostline.invalid>
 Date: Thu, 12 Nov 2026 01:37:51 +0000

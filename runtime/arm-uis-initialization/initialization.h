@@ -36,6 +36,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)invalidate;
 
+/* lab 3 v75 (L3-0387): give the produced context the identity token of the scene the host will create
+ * (UISMutableApplicationInitializationContext setDefaultSceneToken:, the genuine setter), before any client request.
+ * Returns nil when applied, else the reason (the context is then unchanged). */
+- (nullable NSString *)applyDefaultSceneToken:(id)token;
+
 @end
 
 NS_ASSUME_NONNULL_END

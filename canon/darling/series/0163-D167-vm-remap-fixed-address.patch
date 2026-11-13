@@ -1,0 +1,65 @@
+From 22ae8b2794394e0902b9858e77eb4a97f488daa3 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 18:16:38 +0000
+Subject: [PATCH] fix(darling): a shared vm_remap without VM_FLAGS_ANYWHERE
+ maps at the caller's address (D167)
+
+MEASURED lab 3 v69: .NET Mono (wave 6 N1 MAUI, N2 eShop) faulted before the first UI in get_new_trampoline_from_page:
+it allocates two pages, frees the second and vm_remaps its trampoline page there with anywhere=FALSE, then writes the
+data page just before the returned address. mach_vm_remap_external_shared mapped the target anywhere, so the write hit
+an unmapped page (SIGSEGV in libmonosgen). FIXED now maps at *address (MAP_FIXED_NOREPLACE, KERN_NO_SPACE if taken),
+VM_FLAGS_OVERWRITE replaces, as XNU and Darling's copy path do. Kill switch: DARLINGSERVER_REMAP_FIXED=0.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/memory.c      | 34 ++++++++++++++++---
+ 1 file changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 1156171..a30d983 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -2063,10 +2063,36 @@ static kern_return_t mach_vm_remap_external_shared(vm_map_t target_map, mach_vm_
+ 	src_shared_entry = NULL; // the map now owns the shared entry
+ 
+ src_setup_done:
+-	target_addr = dtape_hooks->task_map_file(target_map->dtape_task->context, descriptor->memfd, dtape_byte_count_to_page_count_round_up(map_size), prot, 0, 0, dtape_memory_flag_none);
+-	if (!target_addr) {
+-		kr = KERN_FAILURE;
+-		goto out;
++	// Darling D167 (lab 3 v69): a remap without VM_FLAGS_ANYWHERE goes at *address (VM_FLAGS_OVERWRITE replaces what is there),
++	// as XNU does and as the copy path below already did. .NET's Mono (get_new_trampoline_from_page) allocates two pages, frees the
++	// second and remaps its trampoline page there with anywhere=FALSE; placed elsewhere, its write to the data page before the
++	// remapped code faulted (wave 6 N1 MAUI, N2 eShop: SIGSEGV in libmonosgen before the first UI).
++	// Kill switch: DARLINGSERVER_REMAP_FIXED=0 in darlingserver's environment maps anywhere, as before.
++	{
++		static int honour_fixed = -1;
++		if (honour_fixed < 0) {
++			const char* e = getenv("DARLINGSERVER_REMAP_FIXED");
++			honour_fixed = !(e && e[0] == '0');
++		}
++		dtape_memory_flags_t target_flags = dtape_memory_flag_none;
++		vm_map_address_t wanted = 0;
++		if (honour_fixed && !(flags & VM_FLAGS_ANYWHERE)) {
++			wanted = mach_vm_trunc_page(*address);
++			target_flags = dtape_memory_flag_fixed;
++			if (flags & VM_FLAGS_OVERWRITE) {
++				target_flags |= dtape_memory_flag_overwrite;
++			}
++		}
++		target_addr = dtape_hooks->task_map_file(target_map->dtape_task->context, descriptor->memfd, dtape_byte_count_to_page_count_round_up(map_size), prot, wanted, 0, target_flags);
++		if (target_addr && wanted && target_addr != wanted) {
++			// the host placed it elsewhere: refuse rather than hand back an address the caller did not ask for
++			dtape_hooks->task_free_pages(target_map->dtape_task->context, target_addr, dtape_byte_count_to_page_count_round_up(map_size));
++			target_addr = 0;
++		}
++		if (!target_addr) {
++			kr = wanted ? KERN_NO_SPACE : KERN_FAILURE;
++			goto out;
++		}
+ 	}
+ 
+ 	target_shared_entry = dtape_map_shared_entry_create(target_addr, map_size, 0, descriptor);
+-- 
+2.43.0
+

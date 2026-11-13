@@ -1,0 +1,52 @@
+From 6c0b308f4a02ce61700b1f3fa6bc3c10920b17d2 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 18:30:11 +0000
+Subject: [PATCH] fix(darling): the main thread's stack address is the
+ page-aligned top of the stack mapping (D169)
+
+kern.usrstack64 (libpthread's main-thread stackaddr when apple[] has no main_stack) returned mldr's entry sp, which sits
+under the argument and apple strings and is not page-aligned (0x...fbba0). .NET Mono rounds the stack bottom down to a
+page and keeps the size, so its stack_end fell ~15 KB under the real top, and a GC on the main thread at a shallow depth
+failed sgen-stw.c:81 (MEASURED lab 3 v69: wave 6 N1 MAUI x2 after D167). It is now the top of the mapping setup_space
+made (page-aligned, as XNU's user_stack). FROSTLINE_MAIN_STACK_TOP=entry keeps the old answer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/startup/mldr/mldr.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/src/startup/mldr/mldr.c b/src/startup/mldr/mldr.c
+index 0f24306..7f29aca 100644
+--- a/src/startup/mldr/mldr.c
++++ b/src/startup/mldr/mldr.c
+@@ -307,6 +307,10 @@ int main(int argc, char** argv, char** envp)
+ 		}
+ 	}
+ 
++	// Darling D169 (lab 3 v69): the top of the main stack mapping (setup_space: page-aligned, below the commpage), before
++	// setup_stack moves stack_top down to the entry sp under the argument and apple strings
++	unsigned long mapped_stack_top = mldr_load_results.stack_top;
++
+ 	if (mldr_load_results._32on64)
+ 		setup_stack32(filename, &mldr_load_results);
+ 	else
+@@ -327,7 +331,15 @@ int main(int argc, char** argv, char** envp)
+ 		exit(1);
+ 	}
+ 
+-	__mldr_main_stack_top = (void*)mldr_load_results.stack_top;
++	// D169: kern.usrstack(64), and so libpthread's main-thread stack address, is the page-aligned top of the stack mapping, as XNU's
++	// user_stack is. It was the entry sp (0x...fbba0 under the strings): .NET Mono rounds the stack bottom down to a page and
++	// keeps the size, so its stack_end fell ~15 KB under the real top and a GC on the main thread at a shallow depth failed
++	// sgen-stw.c:81 (wave 6 N1 MAUI). FROSTLINE_MAIN_STACK_TOP=entry keeps the old answer.
++	{
++		const char* e = getenv("FROSTLINE_MAIN_STACK_TOP");
++		bool entry = e && strcmp(e, "entry") == 0;
++		__mldr_main_stack_top = (void*)((entry || mapped_stack_top < mldr_load_results.stack_top) ? mldr_load_results.stack_top : mapped_stack_top);
++	}
+ 
+ 	// arm-hello: the main thread's Darwin thread is host dyld's _main_thread. dyld's libpthread
+ 	// makes it the first TSD base (_pthread_set_self_dyld) and libSystem's libpthread adopts it
+-- 
+2.43.0
+

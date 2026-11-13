@@ -95,6 +95,31 @@ def image_set(relatives, base_layer=False):
         s |= set(UIKITCORE_IMAGE_HASHES)
     return s
 RUNTIME_PREFIX = 'Contents/Resources/RuntimeRoot/'
+# lab 3 v73 (L3-0380): view reuse. An ext4 symlink whose target is 60 bytes or longer gets its own 4 KiB block, journaled as
+# metadata: the 68,137 such links of a view (median target 170 bytes) are ~270 MB through a 64 MB journal (the lab disks' size),
+# so every creating call ended up in __jbd2_log_wait_for_space -> jbd2_log_do_checkpoint (MEASURED lab 3 v73: 436 us per link
+# alone on the lab disk, 99% off-CPU there; a 40-byte target 10.5 us; link() of an existing symlink inode 9.3 us). A kit update
+# changes few view entries, so view_cache sets LINK_DONOR to the previous generation's links ({'root', 'cut', 'links': relative
+# -> target text}) and a link whose text is identical becomes a hard link of that donor's symlink inode (a symlink's text is
+# fixed for the life of its inode). after() still reads every link back against the record, so a reused view is checked exactly
+# as a fresh one. Kill switch: FROSTLINE_VIEW_REUSE=0 (view_cache does not set a donor).
+LINK_DONOR = None
+
+
+def _symlink(q, target):
+    d = LINK_DONOR
+    if d is not None:
+        rel = os.fspath(q)[d['cut']:]
+        if d['links'].get(rel) == target:
+            try:
+                os.link(d['root'] + '/' + rel, q, follow_symlinks=False)
+                d['linked'] += 1
+                return
+            except OSError:
+                d['failed'] += 1
+        else:
+            d['new'] += 1
+    os.symlink(target, q)
 _textinputui_spec = importlib.util.spec_from_file_location('pinned_textinputui', Path(__file__).with_name('textinputui.py'))
 textinputui = importlib.util.module_from_spec(_textinputui_spec)
 _textinputui_spec.loader.exec_module(textinputui)
@@ -758,7 +783,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         source = plan['root'] / rel
         if kind == 'l':
             view_target, _ = _view_symlink_target(rel, target)
-            q.symlink_to(view_target)
+            _symlink(q, view_target)   # lab 3 v73 (L3-0380)
             layer_symlinks.append({'relative': rel, 'target': view_target, 'layer_target': target})
         elif kind == 'd' and rel in plan['expand']:
             q.mkdir(mode=0o700)
@@ -782,7 +807,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     # catalogs stay copies (+0.57 GB): behind escape links Settings drew every row icon as a missing-symbol glyph
                     # where the ext4 layer draws its placeholder (MEASURED canon4.26 fresh426s1, one A/B run each).
                     link = DARLING_HOST_ROOT + _resolved(source)
-                    q.symlink_to(link)
+                    _symlink(q, link)   # lab 3 v73 (L3-0380)
                     layer_links.append({'relative': rel, 'target': link, 'source': str(source), 'resolved': _resolved(source),
                                         'escape': True, 'image_payload': True})
                     return
@@ -795,7 +820,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             if not escape and q.parent in resource_sibling_dirs:   # canon4.13 P192
                 link, escape = DARLING_HOST_ROOT + _resolved(source), True
             link, escape = bundle_dir_link(q, source, kind == 'd', link, escape)   # lab 2 C62
-            q.symlink_to(link, target_is_directory=kind == 'd')
+            _symlink(q, link)   # lab 3 v73 (L3-0380)
             layer_links.append({'relative': rel, 'target': link, 'source': str(source),
                                 'resolved': _resolved(source), **({'escape': True} if escape else {})})
 
@@ -1080,7 +1105,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
             # an external relative link works from a bare guest resource path.
             target, escape = sibling_link(q, p, _link_target(p, q.parent, relative_parents))   # lab 2 C14
             target, escape = bundle_dir_link(q, p, p.is_dir() and not p.is_symlink(), target, escape)   # lab 2 C62
-            q.symlink_to(target, target_is_directory=p.is_dir())
+            _symlink(q, target)   # lab 3 v73 (L3-0380)
             links.append({'relative': str(q)[root_cut:], 'target': target, 'source': str(p),
                           'resolved': _resolved(p), **({'escape': True} if escape else {})})
         for name in sorted(selected):
@@ -1109,7 +1134,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 assert not os.path.lexists(original) or (
                     original.is_symlink() and os.readlink(original) == GLYPH_ALIAS_TARGET
                 ), 'CoreGlyphs alias differs in base runtime'
-                q.symlink_to(GLYPH_ALIAS_TARGET, target_is_directory=True)
+                _symlink(q, GLYPH_ALIAS_TARGET)   # lab 3 v73 (L3-0380)
             elif kind == 'image':
                 image = images[str(q.relative_to(root))]
                 with open(image['source'], 'rb') as f, q.open('xb') as out:
@@ -1132,7 +1157,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                     item = icu_sources[str(q.relative_to(root))]
                     if icu_shared:
                         link = _icu_data_link(item, root)
-                        q.symlink_to(link['target'])
+                        _symlink(q, link['target'])   # lab 3 v73 (L3-0380)
                         icu_links.append(dict(link, installed_identity=_identity(q)))
                         continue
                     with os.fdopen(os.open(item['source'], os.O_RDONLY | os.O_NOFOLLOW), 'rb') as f, q.open('xb') as out:
@@ -1151,7 +1176,7 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 else:
                     # A relative escape above the process vchroot is clamped
                     # when NSBundle reopens the bare /runtime-resources path.
-                    q.symlink_to(glyph_link['target'], target_is_directory=True)
+                    _symlink(q, glyph_link['target'])   # lab 3 v73 (L3-0380)
 
     branch(base, root, 0, additions)
     if plan is not None:

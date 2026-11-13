@@ -51,9 +51,10 @@ Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_la
   L4-0152 "rgb": true compares colour, not luminance)
   {"swipe": [...], "ease": "ease-in-out", "ms": MS}  (L4-0152: an eased swipe; linear = constant speed stays the default)
   {"multitouch": [[[T_MS, X, Y], ...], ...], "frame_ms": 16}  (L4-0152: up to 5 fingers, e.g. a joystick walk + a look drag)
-  {"record_start": NAME, "seconds": S, "region": [X, Y, W, H]} ... {"record_stop": NAME, "min_fps": F, "min_new_frames": N,
+  {"record_start": NAME, "seconds": S, "region": [X, Y, W, H], "video": true} ... {"record_stop": NAME, "min_fps": F, "min_new_frames": N,
   "min_new_per_s": X, "min_kept_pct": P}  (L4-0152: `frostline record` in the background; every presented frame with its
-  present time; the floors fail the step)
+  present time; the floors fail the step. "video": true (L4-0181) also encodes a VFR MKV with the device audio track muxed in,
+  and the summary exposes the DisplayHost composed fps and the audio track)
   {"audio": {"min_rms": 0.001, "seconds": 5}}  (L4-0152: a non-silent device audio track; skipped, with the reason, until the kit
   has an audio sink file)
   {"color_frac": [X, Y, W, H], "rgb": [R, G, B], "min": 0.5}  (a known fixture colour covers that region) {"alive": true} {"min_interactive": N}
@@ -1065,10 +1066,11 @@ def _run_step(dev, st, adir, remaining):
         mt.write_text(json.dumps({'fingers': v, 'frame_ms': int(st.get('frame_ms', 16))}))
         dur = max(f[-1][0] for f in v) - min(f[0][0] for f in v)
         r = fl(dev, ['multitouch', mt], min(30 + dur / 1000.0, remaining))
-    elif k == 'record_start':   # L4-0152: {"record_start": NAME, "seconds": S, "region": [x, y, w, h]}: a background recording
+    elif k == 'record_start':   # L4-0152: {"record_start": NAME, "seconds": S, "region": [x, y, w, h], "video": true}: a background recording
         d = adir / ('rec-%s' % v)
         r = fl(dev, ['record', d, '--background', '--seconds', min(float(st.get('seconds', 60)), 300)] +
-               (['--region', ','.join(str(int(x)) for x in st['region'])] if st.get('region') else []), min(30, remaining))
+               (['--region', ','.join(str(int(x)) for x in st['region'])] if st.get('region') else []) +
+               (['--video'] if st.get('video') else []), min(30, remaining))   # L4-0181: video.mkv with the device audio muxed
         if r.get('ok'):
             RECORDING.setdefault(str(adir), {})[v] = (dev, d)
             if st.get('region'):
@@ -1078,7 +1080,9 @@ def _run_step(dev, st, adir, remaining):
         d = adir / ('rec-%s' % v)
         RECORDING.get(str(adir), {}).pop(v, None)
         r = fl(dev, ['record', d, '--stop'], min(90, remaining))
-        keep = ('clock', 'kept', 'presented', 'missed', 'kept_pct', 'fps', 'fps_basis', 'capture_fps', 'capture_fps_wall', 'kept_in_window', 'composed', 'fps_per_second', 'span_s', 'content', 'interval_ms', 'grid_jitter_ms', 'orientation', 'display_size')   # L4-0174: the frame orientation of the take
+        keep = ('clock', 'kept', 'presented', 'missed', 'kept_pct', 'fps', 'fps_basis', 'capture_fps', 'capture_fps_wall',
+                'kept_in_window', 'composed', 'fps_per_second', 'span_s', 'content', 'interval_ms', 'grid_jitter_ms',
+                'orientation', 'display_size', 'time_base', 'time_scale', 'video', 'audio')   # L4-0174 orientation, L4-0181 composed fps + mux evidence
         row['record'] = {x: r.get(x) for x in keep if x in r}
         bad = []
         if r.get('ok'):

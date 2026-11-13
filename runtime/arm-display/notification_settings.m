@@ -755,7 +755,14 @@ __attribute__((visibility("default"))) int cv_user_notification_service_start(ma
     BOOL r = NO;
     @try { r = [(id<NSXPCListenerDelegate>)_genuine listener:listener shouldAcceptNewConnection:connection]; }
     @catch (NSException *x) { NSET_LOG("remote-accept-exception %s\n", x.reason.UTF8String); }
-    NSET_LOG("remote-accept pid=%d ok=%d\n", connection.processIdentifier, r);
+    {   /* lab 2 t57: the identity UserNotificationsServer checks (BSBundleIDForPID over proc_pidpath), not values */
+        extern int proc_pidpath(int, void *, uint32_t);
+        char path[1024] = {0}; int pn = proc_pidpath(connection.processIdentifier, path, sizeof path);
+        NSString *(*bid)(pid_t) = (NSString *(*)(pid_t))dlsym(RTLD_DEFAULT, "BSBundleIDForPID");
+        NSString *b = bid ? bid(connection.processIdentifier) : nil;
+        NSET_LOG("remote-accept pid=%d ok=%d pidpath-len=%d pidpath-guest=%d bundle=%s\n", connection.processIdentifier, r, pn,
+                 !strncmp(path, "/Volumes/SystemRoot/", 20), b.UTF8String ?: "(nil)");
+    }
     return r;
 }
 @end

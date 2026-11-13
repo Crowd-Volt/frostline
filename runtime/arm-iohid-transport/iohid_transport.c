@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* The iOS SDK withholds <mach/mach_vm.h>; these are the libsystem_kernel exports. */
 extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
@@ -883,11 +884,17 @@ typedef struct __IOHIDEvent *CVInjectorEventRef;
 extern CVInjectorEventRef IOHIDEventCreateWithDataInternal(CFAllocatorRef, CFDataRef);
 enum { INJ_DISPATCH_EVENT = 70005, INJ_CREATE_VS = 70026, INJ_REMOVE_VS = 70027, INJ_DISPATCH_VS = 70028,
        INJ_MAX_CONNECTIONS = 16 };
+/* lab 2 t59 C161: IOKit's own sender for the client callback subsystem (iohideventsystem_client, request 75007), as the
+ * event system uses it to set a property on a client's virtual service: one binary plist {Key, Value}, the service id,
+ * and the client's Boolean answer. */
+extern kern_return_t iohideventsystem_client_dispatch_virtual_service_set_property(mach_port_t client, uint64_t service,
+    vm_offset_t property, mach_msg_type_number_t property_length, int32_t *result, mach_msg_timeout_t timeout);
 struct cv_iohid_injector {
  cv_iohid_injector_sink sink; void *sink_context;
  void (*record_json)(void *, const char *, size_t); void *record_context;
  mach_port_t service, set;
  mach_port_t connections[INJ_MAX_CONNECTIONS]; int pids[INJ_MAX_CONNECTIONS];
+ mach_port_t callbacks[INJ_MAX_CONNECTIONS];   /* C161: each client's callback port (open descriptor 2), a send right */
  uint64_t next_service;
  unsigned opens, creates, dispatched, decoded, unsupported;
 };
@@ -925,6 +932,47 @@ static void inj_dispatch(struct cv_iohid_injector *j, mach_msg_header_t *h, int 
  if(plist)CFRelease(plist);
  inj_reply_code(h, code);mach_msg_destroy(h);
 }
+/* lab 2 t59 C161: the event system opens every service it matches and sets DeviceOpenedByEventSystem on it; for a client's
+ * virtual service that arrives as a property set on the client's callback port. Recap (testmanagerd's XCTest event
+ * player) waits for it after creating each virtual service: -[RCPVirtualHIDService initWithIdentifier:properties:]
+ * dispatch_group_waits up to 10 s, left only by -setProperty:forKey:forService: with that key. Without it every
+ * synthesized gesture (each XCUIElement tap) started 10.0 s late (MEASURED t59). The set is sent from a short-lived thread,
+ * retried while the client has not yet registered the new service id; LINUX_DISPLAY_IOHID_VS_OPENED=0 = off. */
+struct inj_vs_open { struct cv_iohid_injector *j; mach_port_t callback; uint64_t service; int pid; };
+static void *inj_vs_open_thread(void *argument) {
+ struct inj_vs_open *o = argument;struct cv_iohid_injector *j = o->j;task_t self = mach_task_self();
+ const void *keys[2] = {CFSTR("Key"), CFSTR("Value")}, *values[2] = {CFSTR("DeviceOpenedByEventSystem"), kCFBooleanTrue};
+ CFDictionaryRef d = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+ CFDataRef data = d ? serialize_plist(d) : NULL;
+ kern_return_t kr = KERN_RESOURCE_SHORTAGE;int32_t result = 0;int attempt = 0;
+ for(; data && attempt < 50; attempt++) {
+  if(attempt)usleep(20000);
+  mach_vm_address_t region = 0;mach_vm_size_t size = (mach_vm_size_t)CFDataGetLength(data);
+  if(mach_vm_allocate(self, &region, size, VM_FLAGS_ANYWHERE)){kr = KERN_RESOURCE_SHORTAGE;break;}
+  memcpy((void *)(uintptr_t)region, CFDataGetBytePtr(data), (size_t)size);result = 0;
+  kr = iohideventsystem_client_dispatch_virtual_service_set_property(o->callback, o->service, (vm_offset_t)region,
+                                                                       (mach_msg_type_number_t)size, &result, 1000);
+  mach_vm_deallocate(self, region, size);
+  if(kr == MACH_SEND_INVALID_DEST || kr == MACH_SEND_INVALID_RIGHT)break;
+  if(!kr && result)break;
+ }
+ inj_record(j, "{\"event\":\"iohid-injector-virtual-service-opened\",\"pid\":%d,\"service\":%llu,\"kr\":%d,\"result\":%d,\"attempts\":%d}",
+            o->pid, (unsigned long long)o->service, kr, (int)result, attempt + (attempt < 50 ? 1 : 0));
+ if(data)CFRelease(data);
+ if(d)CFRelease(d);
+ mach_port_deallocate(self, o->callback);free(o);
+ return NULL;
+}
+static void inj_vs_opened(struct cv_iohid_injector *j, mach_port_t callback, uint64_t service, int pid) {
+ const char *sw = getenv("LINUX_DISPLAY_IOHID_VS_OPENED");
+ if((sw && !strcmp(sw, "0")) || !MACH_PORT_VALID(callback))return;
+ struct inj_vs_open *o = calloc(1, sizeof(*o));pthread_t thread;
+ if(!o)return;
+ if(mach_port_mod_refs(mach_task_self(), callback, MACH_PORT_RIGHT_SEND, 1)){free(o);return;}   /* the thread's own reference */
+ o->j = j;o->callback = callback;o->service = service;o->pid = pid;
+ if(pthread_create(&thread, NULL, inj_vs_open_thread, o)){mach_port_deallocate(mach_task_self(), callback);free(o);return;}
+ pthread_detach(thread);
+}
 static void inj_handle(struct cv_iohid_injector *j, mach_msg_header_t *h, size_t capacity) {
  size_t offset = ((size_t)h->msgh_size + 3) & ~(size_t)3;mach_msg_audit_trailer_t trailer;
  int pid = 0;
@@ -945,6 +993,9 @@ static void inj_handle(struct cv_iohid_injector *j, mach_msg_header_t *h, size_t
    inj_reply_code(h, IO_RETURN_NO_MEMORY);mach_msg_destroy(h);return;}
   mach_port_request_notification(self, connection, MACH_NOTIFY_NO_SENDERS, 1, connection, MACH_MSG_TYPE_MAKE_SEND_ONCE, &previous);
   j->connections[slot] = connection;j->pids[slot] = pid;j->opens++;
+  /* C161: keep the client's callback port (descriptor 2, a received send right) for virtual-service callbacks */
+  j->callbacks[slot] = MACH_PORT_NULL;
+  if(rd32(b, 0x18) == 4 && rd16(b, 0x52) == PORT_SEND && MACH_PORT_VALID(rd32(b, 0x48))){j->callbacks[slot] = rd32(b, 0x48);memset(b + 0x48, 0, 4);}
   uint32_t type = rd32(b, 0x5c);mach_port_t reply = h->msgh_remote_port;h->msgh_remote_port = MACH_PORT_NULL;
   kr = port_reply(reply, ID_OPEN, connection, MACH_MSG_TYPE_MOVE_SEND);
   inj_record(j, "{\"event\":\"iohid-injector-open\",\"pid\":%d,\"client_type\":%u,\"reply_kr\":%d,\"slot\":%d}", pid, type, kr, slot);
@@ -955,7 +1006,8 @@ static void inj_handle(struct cv_iohid_injector *j, mach_msg_header_t *h, size_t
  if(h->msgh_id == MACH_NOTIFY_NO_SENDERS && !(h->msgh_bits & MACH_MSGH_BITS_COMPLEX)) {
   mach_msg_destroy(h);mach_port_mod_refs(self, j->connections[slot], MACH_PORT_RIGHT_RECEIVE, -1);
   inj_record(j, "{\"event\":\"iohid-injector-closed\",\"pid\":%d,\"dispatched\":%u,\"decoded\":%u}", j->pids[slot], j->dispatched, j->decoded);
-  j->connections[slot] = MACH_PORT_NULL;j->pids[slot] = 0;return;
+  if(j->callbacks[slot])mach_port_deallocate(self, j->callbacks[slot]);
+  j->connections[slot] = MACH_PORT_NULL;j->pids[slot] = 0;j->callbacks[slot] = MACH_PORT_NULL;return;
  }
  switch(h->msgh_id) {
  case INJ_CREATE_VS: {
@@ -970,6 +1022,7 @@ static void inj_handle(struct cv_iohid_injector *j, mach_msg_header_t *h, size_t
   kern_return_t kr = mach_msg(&r.h, MACH_SEND_MSG | MACH_SEND_TIMEOUT, 44, 0, MACH_PORT_NULL, 1000, MACH_PORT_NULL);
   if(kr)mach_msg_destroy(&r.h);
   inj_record(j, "{\"event\":\"iohid-injector-virtual-service\",\"pid\":%d,\"service\":%llu,\"reply_kr\":%d}", pid, (unsigned long long)id, kr);
+  if(!kr)inj_vs_opened(j, j->callbacks[slot], id, pid);
   mach_msg_destroy(h);return; }
  case INJ_REMOVE_VS:
   inj_record(j, "{\"event\":\"iohid-injector-virtual-service-removed\",\"pid\":%d}", pid);

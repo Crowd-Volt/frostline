@@ -462,7 +462,15 @@ def main():
     # Ice Cubes fail first try 2 of 2 at step 19 ("'Send' is in the ui-tree but not drawn", also its retry in c426r4-sb5) and one
     # iSH tree timeout; Ice Cubes passed in all three r2/r3 runs with C96 off (MEASURED). INFERRED: the occlusion verdict sees a
     # hosted view (the prewarmed, parked document-picker extension, C97) above the app. hostedtree = on; nohostedtree accepted.
-    if 'hostedtree' in tokens and 'nohostedtree' not in tokens:
+    # lab 2 t61 C169: on by default again. The canon4.26 r5 failure that made it opt-in (Ice Cubes 'Send' "in the ui-tree but not
+    # drawn") matched the app's own nodes, not hosted ones (MEASURED: c426r4-sb5 last.tree.json, no hosted tag); and hosted nodes the
+    # app covers are now not visible (C169). Without it the hosted pickers and browsers had no labels at all (lab 4 t67/t68: U13
+    # Readium, G2 ShapeScript ax:missing). nohostedtree = off (FROSTLINE_HOSTED_TREE_DEFAULT=0 = the canon4.26 opt-in).
+    # canon4.34 r9: the default stays OFF for 4.34 (root: take C169's default only if the 27-app scoreboard passes with it).
+    # MEASURED canon4.34 r8 (C169 on), 5 scoreboards: Mac-valid usable 26, 26, 27, 27, 26 (r3 without it: 27 x5); two first tries
+    # failed with "ui-tree failed: timeout" on Flutter apps (Habo sb1, OpenFoodFacts sb5), never in r1/r3's ten. The occlusion
+    # (hitremote) ships; `--variant hostedtree` or FROSTLINE_HOSTED_TREE_DEFAULT=1 turn the hosted tree on. UI tests turn it on.
+    if 'nohostedtree' not in tokens and ('hostedtree' in tokens or os.environ.get('FROSTLINE_HOSTED_TREE_DEFAULT', '0') != '0'):
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1']
     if 'indiummetal' in tokens and 'noshadercache' not in tokens:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
@@ -515,7 +523,9 @@ def main():
     # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these, short values only, in child-env form.
     for k in ('FROSTLINE_HOST_HOME', 'FROSTLINE_TOUCH_SECURITY_ANALYSIS', 'FROSTLINE_AUDIO_CAPTURE', 'FROSTLINE_UITEST_TARGET_JOB',
               'FROSTLINE_UITEST_OPEN', 'FROSTLINE_UITEST_APP_UI', 'FROSTLINE_UITEST_APP_SCENE', 'FROSTLINE_UITEST_SYNTH_EVENTS', 'FROSTLINE_AXSW_PID_STATUS', 'FROSTLINE_JOB_VOLUME_APFS',   # lab 2 C111-C113
-              'FROSTLINE_EXTENSION_ENDPOINT_NONLAUNCHING', 'FROSTLINE_XPC_FS_COMPAT', 'FROSTLINE_VIEW_MODULE_DIRS', 'FROSTLINE_SSRD_HOME'):   # + lab 2 C115, C116
+              'FROSTLINE_EXTENSION_ENDPOINT_NONLAUNCHING', 'FROSTLINE_XPC_FS_COMPAT', 'FROSTLINE_VIEW_MODULE_DIRS', 'FROSTLINE_SSRD_HOME',   # + lab 2 C115, C116
+              'FROSTLINE_DYLD_LEAF_ALIASES', 'FROSTLINE_TOUCH_FINGER', 'FROSTLINE_UITEST_REGISTER_TARGET',   # lab 2 C156-C158
+              'FROSTLINE_AXSW_HOSTED_IDENTITY', 'FROSTLINE_UITEST_DAEMON_UIS'):   # lab 2 C159, C160
         if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(r'[A-Za-z0-9_.-]{0,16}', os.environ[k]):
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
     flags += ['--no-device-environment'] if 'nodevenv' in tokens else []   # canon4.12: lab 3 0203 off
@@ -702,9 +712,20 @@ def main():
     # that can present one (links SafariServices or AuthenticationServices), or with an explicit viewsvc
     auth_image = app_links_webkit(args.app_directory, (b'/SafariServices.framework/', b'/AuthenticationServices.framework/')) \
         if 'viewsvc' in tokens and not viewsvc_asked and webkit_image is None and args.app_directory and 'nowebkit' not in tokens else None
-    webkit = ('webkit' in tokens or webkit_image is not None or viewsvc_asked or auth_image is not None) and 'nowebkit' not in tokens
+    # lab 3 v74 L3-0383: a UI test's app under test (xct ui_target, run.py's UIKitApplication demand job) is the WKWebView's UI
+    # process, not the XCTRunner host the rule above reads: it gets the bridge by its own load commands, and run.py puts the bridge
+    # into that job (launcher.c, LINUX_DISPLAY_UITARGET_WEBKIT_BRIDGE). Without it the target's WebKit helpers launched through the
+    # stock ExtensionKit path, with a GPU process, and the web content never loaded (MEASURED lab 2 t59: Wikipedia's article blank,
+    # 24 of 34 UI-test failures; no webkit_bridge record, WebKit.GPU requested by every target). FROSTLINE_UITEST_WEBKIT=0 = off.
+    ui_target_webkit = None
+    if xct_hosted and (xct.get('ui_target') or {}).get('path') and 'nowebkit' not in tokens and \
+            os.environ.get('FROSTLINE_UITEST_WEBKIT', os.environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_UITEST_WEBKIT', '1')) != '0':
+        ui_target_webkit = app_bundle_links(Path(xct['ui_target']['path']))
+    webkit = ('webkit' in tokens or webkit_image is not None or viewsvc_asked or auth_image is not None or ui_target_webkit is not None) \
+        and 'nowebkit' not in tokens
     if webkit:
         print('canon3 webkit bridge on:', ('the app links SafariServices/AuthenticationServices (%s), view services' % auth_image) if auth_image else
+              ('the UI test\'s app under test links WebKit.framework (%s)' % ui_target_webkit) if ui_target_webkit and not webkit_image else
               'variant' if not webkit_image else 'the app links WebKit.framework (%s)' % webkit_image, flush=True)
     # canon4.12 r12: one hosted extensionkitservice (lab 2 C17: XPC-service role library, no bridge needed), not tied to WebKit
     flags += ['--extensionkit-service'] if 'extkit' in tokens and 'noextkit' not in tokens and '--runtime-base-layer' in flags else []
@@ -898,6 +919,10 @@ FLUTTER_METAL_NEED = ('libFrostlineIndiumMetal.dylib', 'frostline-vulkan/libvulk
 
 
 METAL_DEVICE_SYMBOLS = (b'\x00_MTLCreateSystemDefaultDevice\x00', b'\x00_MTLCopyAllDevices\x00')
+# lab 3 v71 (L3-0374): an image that links MapKit (or SwiftUI's Map) draws maps through VectorKit, whose Metal device request
+# the layer answers (FLIndiumMetal's system renderer list). FROSTLINE_METAL_RULE=nomap leaves them out (the A/B).
+MAPKIT_IMAGES = (b'/System/Library/Frameworks/MapKit.framework/MapKit\x00',
+                 b'/System/Library/Frameworks/_MapKit_SwiftUI.framework/_MapKit_SwiftUI\x00')
 
 
 def _bundle_execs(app):
@@ -939,6 +964,14 @@ def metal_device_users(app):
             with open(im, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
                 if any(mm.find(s) >= 0 for s in METAL_DEVICE_SYMBOLS):
                     users.append(im.name)
+                elif os.environ.get('FROSTLINE_METAL_RULE') != 'nomap' and any(mm.find(s) >= 0 for s in MAPKIT_IMAGES):
+                    users.append(im.name + ' (MapKit)')
+                elif os.environ.get('FROSTLINE_METAL_RULE') != 'imports' and _image_links(im, (b'/Metal.framework/',)):
+                    # lab 3 v74 L3-0384: an image that links Metal.framework (strong or weak) reaches a device some other way
+                    # (MTKView/CAMetalLayer preferredDevice, a device from a framework it embeds). MEASURED lab 3: 0 of 62 apps
+                    # change (every Metal-linking image there also imports MTLCreateSystemDefaultDevice); GL apps (ClassiCube,
+                    # STK, SpriteKit/SceneKit) and Flutter do not link it from their own images. FROSTLINE_METAL_RULE=imports = off.
+                    users.append(im.name + ' (Metal.framework)')
         except (OSError, ValueError):
             continue
     return users
@@ -957,7 +990,7 @@ def flutter_metal_auto(app_directory, recipe):
         users = [] if not apps or flutter or os.environ.get('FROSTLINE_METAL_RULE') == 'flutter' else metal_device_users(apps[0])
         if not flutter and not users:
             return {'flutter': False, 'on': False, 'why': 'no Metal device use'}
-        why = 'Flutter.framework' if flutter else 'imports MTLCreateSystemDefaultDevice: %s' % ', '.join(users[:3])
+        why = 'Flutter.framework' if flutter else 'imports MTLCreateSystemDefaultDevice or links MapKit/Metal: %s' % ', '.join(users[:3])
         trees = [recipe[k]['path'] for k in ('additions', 'additions_glass', 'additions_car') if isinstance(recipe.get(k), dict)]
         libs = [Path(t) / 'resources/usr/lib' for t in trees]   # the dir that holds receipt.json (launch asserts it)
         if not libs or any(not (l / n).is_file() for l in libs for n in FLUTTER_METAL_NEED):
@@ -1018,11 +1051,16 @@ def app_links_webkit(app_directory, needles=(b'/WebKit.framework/',)):
     """lab 3 v32 WebKit on canon: the app's main executable, or a framework/dylib it embeds, links WebKit.framework (its
     LC_LOAD_DYLIB-family load commands; the arm64 slice of a fat file). Returns the first such image, or None.
     canon4.20: needles = other framework paths to look for (SafariServices / AuthenticationServices for the view services)."""
-    import plistlib, struct
     apps = sorted((Path(app_directory) / 'expanded').glob('*.app'))
-    if not apps:
+    return app_bundle_links(apps[0], needles) if apps else None
+
+
+def app_bundle_links(app, needles=(b'/WebKit.framework/',)):
+    """lab 3 v74 L3-0383: app_links_webkit for one .app bundle path (a UI test's app under test is not an input directory)."""
+    import plistlib, struct
+    app = Path(app)
+    if not app.is_dir():
         return None
-    app = apps[0]
     try:
         exe = plistlib.loads((app / 'Info.plist').read_bytes()).get('CFBundleExecutable')
     except Exception:
@@ -1030,8 +1068,18 @@ def app_links_webkit(app_directory, needles=(b'/WebKit.framework/',)):
     # the main executable, an Xcode debug build's <App>.debug.dylib beside it, embedded frameworks and dylibs
     images = ([app / exe] if exe else []) + sorted(app.glob('*.dylib')) + sorted(app.glob('Frameworks/*.framework/*')) + sorted(app.glob('Frameworks/*.dylib'))
     for img in images:
+        if _image_links(img, needles):
+            return str(img.relative_to(app))
+    return None
+
+
+def _image_links(img, needles):
+    """lab 3 v74: whether one Mach-O image (the arm64 slice of a fat file) names any of needles in a LC_LOAD_DYLIB-family
+    command (LOAD, WEAK, REEXPORT, LAZY, UPWARD). Unreadable or non-Mach-O files count as no."""
+    import struct
+    try:
         if not img.is_file() or img.is_symlink() or img.stat().st_size < 4096:
-            continue
+            return False
         with img.open('rb') as f:
             head = f.read(4096 * 16)
             base = 0
@@ -1044,22 +1092,23 @@ def app_links_webkit(app_directory, needles=(b'/WebKit.framework/',)):
                 f.seek(base)
                 head = f.read(4096 * 16)
             if head[:4] != b'\xcf\xfa\xed\xfe':
-                continue
+                return False
             ncmds, sizeofcmds = struct.unpack('<II', head[16:24])
             if 32 + sizeofcmds > len(head):
                 f.seek(base); head = f.read(32 + sizeofcmds)
             off = 32
             for _ in range(ncmds):
                 cmd, size = struct.unpack('<II', head[off:off + 8])
-                if cmd in (0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023):   # LOAD, WEAK, REEXPORT, LAZY, UPWARD
+                if cmd in (0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023):
                     name = head[off + struct.unpack('<I', head[off + 8:off + 12])[0]:off + size].split(b'\0')[0]
                     if any(x in name for x in needles):
-                        return str(img.relative_to(app))
+                        return True
                 if size < 8:
                     break
                 off += size
-    return None
-
+    except (OSError, struct.error):
+        return False
+    return False
 
 def xct_label(xct, label):
     """lab 3 0232: the prebuilt label of a record launch. `frostline test` launches (frostline test --variant pbrec) are

@@ -1,0 +1,45 @@
+From e637b4965a9bdba9dc7f8dc338cfb67f71ed7a90 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 21:51:41 +0000
+Subject: [PATCH] feat(iridium): inverse hyperbolic and pi-scaled math calls
+
+air.asinh / air.acosh / air.atanh are GLSL.std.450 Asinh / Acosh / Atanh; air.sinpi / cospi / tanpi(x) are Sin / Cos /
+Tan of pi * x. The build stream's math-table audit (a private note) named these six as
+calls a prelude declaration would emit with no runtime translation. Host checker: all 24 forms (f32, v2/v3/v4 f32)
+translate and pass spirv-val. Lab 3 v71 (L3-0375).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/iridium/air.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index d88ddc8..7a816f4 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1397,6 +1397,8 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			{ "clamp", GLSLOpcode::FClamp, 3 }, { "step", GLSLOpcode::Step, 2 }, { "smoothstep", GLSLOpcode::SmoothStep, 3 },
+ 			{ "normalize", GLSLOpcode::Normalize, 1 }, { "length", GLSLOpcode::Length, 1 }, { "distance", GLSLOpcode::Distance, 2 },
+ 			{ "cross", GLSLOpcode::Cross, 2 }, { "reflect", GLSLOpcode::Reflect, 2 },
++			// lab 3 v71 (L3-0375): the inverse hyperbolic functions (the build stream's math-table audit)
++			{ "asinh", GLSLOpcode::Asinh, 1 }, { "acosh", GLSLOpcode::Acosh, 1 }, { "atanh", GLSLOpcode::Atanh, 1 },
+ 		};
+ 
+ 		// MSL fract(x) = min(x - floor(x), the largest value below 1): GLSL Fract alone gives 1.0 for tiny negative x
+@@ -1438,6 +1440,13 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			}
+ 			return true;
+ 		}
++		// sinpi / cospi / tanpi (x): the function of pi * x (lab 3 v71, L3-0375)
++		if (fn == "sinpi" || fn == "cospi" || fn == "tanpi") {
++			auto scaled = builder.encodeArithBinop(Opcode::FMul, type, operand(0), floatConstantOfType(builder, type, 3.14159265358979323846));
++			builder.setResultType(scaled, type);
++			resID = builder.encodeGLSLOp(fn == "sinpi" ? GLSLOpcode::Sin : (fn == "cospi" ? GLSLOpcode::Cos : GLSLOpcode::Tan), type, { scaled });
++			return true;
++		}
+ 		if (fn == "saturate") {
+ 			resID = builder.encodeGLSLOp(GLSLOpcode::FClamp, type, { operand(0), floatConstantOfType(builder, type, 0), floatConstantOfType(builder, type, 1) });
+ 			return true;
+-- 
+2.43.0
+

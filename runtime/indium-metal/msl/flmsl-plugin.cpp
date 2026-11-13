@@ -13,6 +13,7 @@
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/NoFolder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
@@ -133,6 +134,69 @@ struct PtrOffsets : PassInfoMixin<PtrOffsets> {
 	}
 };
 
+// Keep constant-offset Workgroup accesses typed without modifying a constant
+// expression as text. DataLayout supplies all struct offsets and array strides.
+struct WorkgroupConstants : PassInfoMixin<WorkgroupConstants> {
+ static bool indices(Type* type, Type* value, uint64_t offset,
+                     const DataLayout& dl, IRBuilder<NoFolder>& b,
+                     SmallVectorImpl<Value*>& path) {
+  if (!offset && type == value) return true;
+  if (!type->isSized()) return false;
+  auto size = dl.getTypeAllocSize(type);
+  if (size.isScalable() || offset >= size.getFixedValue()) return false;
+  if (auto* structure = dyn_cast<StructType>(type)) {
+   const StructLayout* layout = dl.getStructLayout(structure);
+   for (unsigned i=0;i<structure->getNumElements();++i) {
+    uint64_t field = layout->getElementOffset(i);
+    if (field > offset) break;
+    auto saved = path.size(); path.push_back(b.getInt32(i));
+    if (indices(structure->getElementType(i),value,offset-field,dl,b,path)) return true;
+    path.resize(saved);
+   }
+  } else if (auto* array = dyn_cast<ArrayType>(type)) {
+   auto stride = dl.getTypeAllocSize(array->getElementType());
+   if (stride.isScalable() || !stride.getFixedValue()) return false;
+   uint64_t index=offset/stride.getFixedValue();
+   if (index >= array->getNumElements()) return false;
+   path.push_back(b.getInt64(index));
+   if (indices(array->getElementType(),value,offset%stride.getFixedValue(),dl,b,path)) return true;
+   path.pop_back();
+  } else if (auto* vector = dyn_cast<FixedVectorType>(type)) {
+   auto stride = dl.getTypeStoreSize(vector->getElementType());
+   if (stride.isScalable() || !stride.getFixedValue()) return false;
+   uint64_t index=offset/stride.getFixedValue();
+   if (index >= vector->getNumElements()) return false;
+   path.push_back(b.getInt64(index));
+   if (indices(vector->getElementType(),value,offset%stride.getFixedValue(),dl,b,path)) return true;
+   path.pop_back();
+  }
+  return false;
+ }
+
+ PreservedAnalyses run(Function& f, FunctionAnalysisManager&) {
+  const DataLayout& dl=f.getParent()->getDataLayout();
+  bool changed=false;
+  for (auto& bb:f) for (auto& i:bb) {
+   Value* pointer=nullptr; Type* value=nullptr; unsigned operand=0;
+   if (auto* load=dyn_cast<LoadInst>(&i)) {
+    pointer=load->getPointerOperand();value=load->getType();
+   } else if (auto* store=dyn_cast<StoreInst>(&i)) {
+    pointer=store->getPointerOperand();value=store->getValueOperand()->getType();operand=1;
+   }
+   if (!pointer || pointer->getType()->getPointerAddressSpace()!=3) continue;
+   APInt offset(dl.getIndexSizeInBits(3),0);
+   auto* global=dyn_cast<GlobalVariable>(pointer->stripAndAccumulateConstantOffsets(dl,offset,true));
+   if (!global || global->getAddressSpace()!=3 || offset.isNegative() || offset.getActiveBits()>63) continue;
+   IRBuilder<NoFolder> b(&i);
+   SmallVector<Value*,8> path;path.push_back(b.getInt64(0));
+   if (!indices(global->getValueType(),value,offset.getZExtValue(),dl,b,path)) continue;
+   Value* typed=b.CreateInBoundsGEP(global->getValueType(),global,path,"flmsl.wg.constant");
+   i.setOperand(operand,typed);changed=true;
+  }
+  return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+ }
+};
+
 }  // namespace
 
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
@@ -142,6 +206,10 @@ extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
 				fpm.addPass(InferAddressSpacesPass(4));
 				return true;
 			}
+			if (name == "flmsl-wg-constants") {
+                fpm.addPass(WorkgroupConstants());
+                return true;
+            }
 			if (name == "flmsl-ptr-offsets") {
 				fpm.addPass(PtrOffsets());
 				return true;

@@ -214,6 +214,111 @@ using ::packed_uchar2;
 using ::packed_uchar3;
 using ::packed_uchar4;
 }
+// Frostline 0BSD. MSL 4.1 section 6.6, Table 6.4.
+// Binary32 operations preserve subnormals without floating-point arithmetic.
+// half follows flmslc's documented float-computation model.
+namespace __msl_math {
+template<class E> FLMSL_INLINE float ldexp(float x, E k) {
+  uint bits = __builtin_bit_cast(uint, x);
+  uint sign = bits & 0x80000000u;
+  uint sig = bits & 0x007fffffu;
+  int raw = (bits >> 23) & 255;
+  if (raw == 255 || (raw == 0 && sig == 0)) return x;
+  if (k > 512) return __builtin_bit_cast(float, sign | 0x7f800000u);
+  if constexpr (__is_signed(E)) { if (k < -512) return __builtin_bit_cast(float, sign); }
+  int exponent = raw ? raw - 127 : -126;
+  if (raw) sig |= 0x00800000u;
+  else while (sig < 0x00800000u) { sig <<= 1; --exponent; }
+  exponent += int(k);
+  if (exponent > 127) return __builtin_bit_cast(float, sign | 0x7f800000u);
+  if (exponent >= -126)
+    return __builtin_bit_cast(float, sign | (uint(exponent + 127) << 23) | (sig & 0x007fffffu));
+  if (exponent < -150) return __builtin_bit_cast(float, sign);
+  uint shift = uint(-126 - exponent);
+  uint result = sig >> shift;
+  uint remainder = sig & ((1u << shift) - 1u);
+  uint halfway = 1u << (shift - 1u);
+  if (remainder > halfway || (remainder == halfway && (result & 1u))) ++result;
+  return __builtin_bit_cast(float, sign | result);
+}
+FLMSL_INLINE float frexp(float x, int& exponent) {
+  uint bits = __builtin_bit_cast(uint, x);
+  uint sig = bits & 0x007fffffu;
+  int raw = (bits >> 23) & 255;
+  exponent = 0;
+  if (raw == 255 || (raw == 0 && sig == 0)) return x;
+  if (raw) exponent = raw - 126;
+  else {
+    exponent = -125;
+    while (sig < 0x00800000u) { sig <<= 1; --exponent; }
+  }
+  return __builtin_bit_cast(float, (bits & 0x80000000u) | 0x3f000000u | (sig & 0x007fffffu));
+}
+FLMSL_INLINE float modf(float x, float& integral) {
+  uint bits = __builtin_bit_cast(uint, x);
+  uint sign = bits & 0x80000000u;
+  int raw = (bits >> 23) & 255;
+  if (raw >= 150) {
+    integral = x;
+    if (raw == 255 && (bits & 0x007fffffu)) return x;
+    return __builtin_bit_cast(float, sign);
+  }
+  if (raw < 127) { integral = __builtin_bit_cast(float, sign); return x; }
+  uint mask = (1u << uint(150 - raw)) - 1u;
+  integral = __builtin_bit_cast(float, bits & ~mask);
+  return (bits & mask) ? x - integral : __builtin_bit_cast(float, sign);
+}
+}
+namespace metal {
+template<class E> FLMSL_INLINE float ldexp(float x, E k) {
+  static_assert(__is_integral(E), "ldexp exponent must be an integer");
+  return __msl_math::ldexp(x, k);
+}
+template<class E> FLMSL_INLINE float frexp(float x, E& exponent) {
+  static_assert(__is_integral(E), "frexp exponent must be an integer");
+  int e; float result = __msl_math::frexp(x, e); exponent = E(e); return result;
+}
+FLMSL_INLINE float modf(float x, float& integral) { return __msl_math::modf(x, integral); }
+}
+
+namespace metal {
+template<class E> FLMSL_INLINE float2 ldexp(float2 x, E k) {
+  static_assert(__msl::vtr<E>::n == 1 || __msl::vtr<E>::n == 2, "ldexp exponent width must match its argument");
+  float2 r; for (int i = 0; i < 2; ++i) { if constexpr (__msl::vtr<E>::vec) r[i] = metal::ldexp(x[i], k[i]); else r[i] = metal::ldexp(x[i], k); } return r; }
+FLMSL_INLINE float2 frexp(float2 x, int2& exponent) { float2 r; for (int i = 0; i < 2; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float2 frexp(float2 x, uint2& exponent) { float2 r; for (int i = 0; i < 2; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float2 frexp(float2 x, long2& exponent) { float2 r; for (int i = 0; i < 2; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float2 frexp(float2 x, ulong2& exponent) { float2 r; for (int i = 0; i < 2; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float2 frexp(float2 x, char2& exponent) { float2 r; for (int i = 0; i < 2; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float2 frexp(float2 x, uchar2& exponent) { float2 r; for (int i = 0; i < 2; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float2 modf(float2 x, float2& integral) { float2 r; for (int i = 0; i < 2; ++i) { float whole; r[i] = __msl_math::modf(x[i], whole); integral[i] = whole; } return r; }
+template<class E> FLMSL_INLINE float3 ldexp(float3 x, E k) {
+  static_assert(__msl::vtr<E>::n == 1 || __msl::vtr<E>::n == 3, "ldexp exponent width must match its argument");
+  float3 r; for (int i = 0; i < 3; ++i) { if constexpr (__msl::vtr<E>::vec) r[i] = metal::ldexp(x[i], k[i]); else r[i] = metal::ldexp(x[i], k); } return r; }
+FLMSL_INLINE float3 frexp(float3 x, int3& exponent) { float3 r; for (int i = 0; i < 3; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float3 frexp(float3 x, uint3& exponent) { float3 r; for (int i = 0; i < 3; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float3 frexp(float3 x, long3& exponent) { float3 r; for (int i = 0; i < 3; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float3 frexp(float3 x, ulong3& exponent) { float3 r; for (int i = 0; i < 3; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float3 frexp(float3 x, char3& exponent) { float3 r; for (int i = 0; i < 3; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float3 frexp(float3 x, uchar3& exponent) { float3 r; for (int i = 0; i < 3; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float3 modf(float3 x, float3& integral) { float3 r; for (int i = 0; i < 3; ++i) { float whole; r[i] = __msl_math::modf(x[i], whole); integral[i] = whole; } return r; }
+template<class E> FLMSL_INLINE float4 ldexp(float4 x, E k) {
+  static_assert(__msl::vtr<E>::n == 1 || __msl::vtr<E>::n == 4, "ldexp exponent width must match its argument");
+  float4 r; for (int i = 0; i < 4; ++i) { if constexpr (__msl::vtr<E>::vec) r[i] = metal::ldexp(x[i], k[i]); else r[i] = metal::ldexp(x[i], k); } return r; }
+FLMSL_INLINE float4 frexp(float4 x, int4& exponent) { float4 r; for (int i = 0; i < 4; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float4 frexp(float4 x, uint4& exponent) { float4 r; for (int i = 0; i < 4; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float4 frexp(float4 x, long4& exponent) { float4 r; for (int i = 0; i < 4; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float4 frexp(float4 x, ulong4& exponent) { float4 r; for (int i = 0; i < 4; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float4 frexp(float4 x, char4& exponent) { float4 r; for (int i = 0; i < 4; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float4 frexp(float4 x, uchar4& exponent) { float4 r; for (int i = 0; i < 4; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
+FLMSL_INLINE float4 modf(float4 x, float4& integral) { float4 r; for (int i = 0; i < 4; ++i) { float whole; r[i] = __msl_math::modf(x[i], whole); integral[i] = whole; } return r; }
+}
+namespace metal {
+enum class mem_flags : uint { mem_none=0, mem_device=1, mem_threadgroup=2, mem_texture=4 };
+FLMSL_INLINE mem_flags operator|(mem_flags a, mem_flags b) { return mem_flags(uint(a)|uint(b)); }
+void __air_workgroup_barrier(uint) __asm__("air.wg.barrier") __attribute__((convergent, noduplicate));
+FLMSL_INLINE __attribute__((convergent)) void threadgroup_barrier(mem_flags flags) { __air_workgroup_barrier(uint(flags)); }
+}
 namespace metal {
 float __air_floor_f32(float) __asm__("air.floor.f32");
 FLMSL_INLINE float floor(float x) { return __air_floor_f32(x); }
@@ -728,6 +833,92 @@ uchar4 __air_clamp_u_v4i8(uchar4, uchar4, uchar4) __asm__("air.clamp.u.v4i8");
 FLMSL_INLINE uchar4 clamp(uchar4 x, uchar4 a, uchar4 b) { return __air_clamp_u_v4i8(x, a, b); }
 uchar4 __air_abs_u_v4i8(uchar4) __asm__("air.abs.u.v4i8");
 FLMSL_INLINE uchar4 abs(uchar4 x) { return __air_abs_u_v4i8(x); }
+} // namespace metal
+// Frostline 0BSD. MSL 4.1 section 6.4, Table 6.2.
+// The zero/full-width branches avoid undefined shifts for defined MSL inputs.
+namespace __msl_bits {
+template<class T> struct unsigned_type;
+template<> struct unsigned_type<char> { using type = unsigned char; };
+template<> struct unsigned_type<signed char> { using type = unsigned char; };
+template<> struct unsigned_type<unsigned char> { using type = unsigned char; };
+#ifndef short
+template<> struct unsigned_type<short> { using type = unsigned short; };
+template<> struct unsigned_type<unsigned short> { using type = unsigned short; };
+#endif
+template<> struct unsigned_type<int> { using type = unsigned int; };
+template<> struct unsigned_type<unsigned int> { using type = unsigned int; };
+template<> struct unsigned_type<long> { using type = unsigned long; };
+template<> struct unsigned_type<unsigned long> { using type = unsigned long; };
+template<class T> FLMSL_INLINE T extract(T x, uint offset, uint count) {
+  using U = typename unsigned_type<T>::type;
+  constexpr uint width = sizeof(T) * 8;
+  if (!count) return T(0);
+  if (count >= width) return x;
+  U bits = (__builtin_bit_cast(U, x) >> offset) & ((U(1) << count) - 1);
+  if constexpr (__is_signed(T)) {
+    U sign = U(1) << (count - 1);
+    bits = (bits ^ sign) - sign;
+  }
+  return __builtin_bit_cast(T, bits);
+}
+template<class T> FLMSL_INLINE T insert(T base, T value, uint offset, uint count) {
+  using U = typename unsigned_type<T>::type;
+  constexpr uint width = sizeof(T) * 8;
+  if (!count) return base;
+  if (count >= width) return value;
+  U mask = ((U(1) << count) - 1) << offset;
+  U bits = (__builtin_bit_cast(U, base) & ~mask) | ((__builtin_bit_cast(U, value) << offset) & mask);
+  return __builtin_bit_cast(T, bits);
+}
+}
+namespace metal {
+template<class T> FLMSL_INLINE T extract_bits(T x, uint offset, uint count) {
+  return __msl_bits::extract(x, offset, count);
+}
+template<class T> FLMSL_INLINE T insert_bits(T base, T value, uint offset, uint count) {
+  return __msl_bits::insert(base, value, offset, count);
+}
+}
+
+namespace metal {
+FLMSL_INLINE int2 extract_bits(int2 x, uint offset, uint count) { int2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE int2 insert_bits(int2 x, int2 value, uint offset, uint count) { int2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE int3 extract_bits(int3 x, uint offset, uint count) { int3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE int3 insert_bits(int3 x, int3 value, uint offset, uint count) { int3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE int4 extract_bits(int4 x, uint offset, uint count) { int4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE int4 insert_bits(int4 x, int4 value, uint offset, uint count) { int4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE uint2 extract_bits(uint2 x, uint offset, uint count) { uint2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE uint2 insert_bits(uint2 x, uint2 value, uint offset, uint count) { uint2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE uint3 extract_bits(uint3 x, uint offset, uint count) { uint3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE uint3 insert_bits(uint3 x, uint3 value, uint offset, uint count) { uint3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE uint4 extract_bits(uint4 x, uint offset, uint count) { uint4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE uint4 insert_bits(uint4 x, uint4 value, uint offset, uint count) { uint4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE char2 extract_bits(char2 x, uint offset, uint count) { char2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE char2 insert_bits(char2 x, char2 value, uint offset, uint count) { char2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE char3 extract_bits(char3 x, uint offset, uint count) { char3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE char3 insert_bits(char3 x, char3 value, uint offset, uint count) { char3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE char4 extract_bits(char4 x, uint offset, uint count) { char4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE char4 insert_bits(char4 x, char4 value, uint offset, uint count) { char4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE uchar2 extract_bits(uchar2 x, uint offset, uint count) { uchar2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE uchar2 insert_bits(uchar2 x, uchar2 value, uint offset, uint count) { uchar2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE uchar3 extract_bits(uchar3 x, uint offset, uint count) { uchar3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE uchar3 insert_bits(uchar3 x, uchar3 value, uint offset, uint count) { uchar3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE uchar4 extract_bits(uchar4 x, uint offset, uint count) { uchar4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE uchar4 insert_bits(uchar4 x, uchar4 value, uint offset, uint count) { uchar4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE long2 extract_bits(long2 x, uint offset, uint count) { long2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE long2 insert_bits(long2 x, long2 value, uint offset, uint count) { long2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE long3 extract_bits(long3 x, uint offset, uint count) { long3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE long3 insert_bits(long3 x, long3 value, uint offset, uint count) { long3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE long4 extract_bits(long4 x, uint offset, uint count) { long4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE long4 insert_bits(long4 x, long4 value, uint offset, uint count) { long4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE ulong2 extract_bits(ulong2 x, uint offset, uint count) { ulong2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE ulong2 insert_bits(ulong2 x, ulong2 value, uint offset, uint count) { ulong2 r; for (int i=0;i<2;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE ulong3 extract_bits(ulong3 x, uint offset, uint count) { ulong3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE ulong3 insert_bits(ulong3 x, ulong3 value, uint offset, uint count) { ulong3 r; for (int i=0;i<3;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+FLMSL_INLINE ulong4 extract_bits(ulong4 x, uint offset, uint count) { ulong4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }
+FLMSL_INLINE ulong4 insert_bits(ulong4 x, ulong4 value, uint offset, uint count) { ulong4 r; for (int i=0;i<4;++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }
+}
+namespace metal {
 
 template<class T> FLMSL_INLINE T select(T a, T b, bool c) { return c ? b : a; }
 
@@ -1059,17 +1250,29 @@ template<access A> struct texture2d<uint, A> { __global _texture_2d_t* t;
 };
 template<class T, access A = access::sample> struct texture2d_array;
 float4 __air_sample_2da_float(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d_array.v4f32");
+float4 __air_read_2da_float(__global _texture_2d_t*, uint2, uint, uint) __asm__("air.read_texture_2d_array.v4f32");
+void __air_write_2da_float(__global _texture_2d_t*, uint2, uint, float4, uint) __asm__("air.write_texture_2d_array.v4f32");
 template<access A> struct texture2d_array<float, A> { __global _texture_2d_t* t;
+  FLMSL_INLINE float4 read(uint2 coord, uint layer, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_float(t, coord, layer, lod); }
+  FLMSL_INLINE void write(float4 value, uint2 coord, uint layer, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_float(t, coord, layer, value, lod); }
   FLMSL_INLINE float4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_float(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
   FLMSL_INLINE float4 sample(sampler s, float2 c, uint layer, level l) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_float(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }
 };
 int4 __air_sample_2da_int(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d_array.v4i32");
+int4 __air_read_2da_int(__global _texture_2d_t*, uint2, uint, uint) __asm__("air.read_texture_2d_array.v4i32");
+void __air_write_2da_int(__global _texture_2d_t*, uint2, uint, int4, uint) __asm__("air.write_texture_2d_array.v4i32");
 template<access A> struct texture2d_array<int, A> { __global _texture_2d_t* t;
+  FLMSL_INLINE int4 read(uint2 coord, uint layer, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_int(t, coord, layer, lod); }
+  FLMSL_INLINE void write(int4 value, uint2 coord, uint layer, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_int(t, coord, layer, value, lod); }
   FLMSL_INLINE int4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_int(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
   FLMSL_INLINE int4 sample(sampler s, float2 c, uint layer, level l) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_int(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }
 };
 uint4 __air_sample_2da_uint(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d_array.v4i32");
+uint4 __air_read_2da_uint(__global _texture_2d_t*, uint2, uint, uint) __asm__("air.read_texture_2d_array.v4i32");
+void __air_write_2da_uint(__global _texture_2d_t*, uint2, uint, uint4, uint) __asm__("air.write_texture_2d_array.v4i32");
 template<access A> struct texture2d_array<uint, A> { __global _texture_2d_t* t;
+  FLMSL_INLINE uint4 read(uint2 coord, uint layer, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_uint(t, coord, layer, lod); }
+  FLMSL_INLINE void write(uint4 value, uint2 coord, uint layer, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_uint(t, coord, layer, value, lod); }
   FLMSL_INLINE uint4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_uint(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
   FLMSL_INLINE uint4 sample(sampler s, float2 c, uint layer, level l) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_uint(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }
 };

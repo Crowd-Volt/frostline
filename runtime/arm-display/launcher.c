@@ -340,7 +340,12 @@ static long daemon_spawn(int idx) {
       /* lab 2 C68: the WebKit bridge (canon L4-0003) in a view-service job when the launch has it for the app child: an
        * app-based view service such as SafariViewService is the WKWebView's UI process, so its WebKit helpers launch through the
        * bridge's BrowserEngineKit factories as the app's do (LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE, run.py). */
-      const char *vwk=!strncmp(tag,"vs_",3)&&!sp->ext?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE"):NULL;   /* lab 2 C95: not in an extension job (its XPC-service role is FrostlineXPCServiceRole's) */
+      /* lab 3 v74 L3-0383: and in a top-level UIKitApplication job (a UI test's app under test, launchd label
+       * UIKitApplication:<bundle id> = its XPC_SERVICE_NAME above) when the launch has it for that job
+       * (LINUX_DISPLAY_UITARGET_WEBKIT_BRIDGE, run.py): that app is its WKWebView's UI process, as the app child is. */
+      const char *wkjob=denv_get(&e,"XPC_SERVICE_NAME");
+      const char *vwk=sp->ext?NULL:!strncmp(tag,"vs_",3)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE"):   /* lab 2 C95: not in an extension job (its XPC-service role is FrostlineXPCServiceRole's) */
+                      wkjob&&!strncmp(wkjob,"UIKitApplication:",17)?denv_get(&e,"LINUX_DISPLAY_UITARGET_WEBKIT_BRIDGE"):NULL;
       if(vwk && strcmp(vwk,"/bin/FrostlineWebKitBridge.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
       /* lab 4 L4-0139: the AX negative connect cache in every provider-spawned job (MEASURED turn 40: with the app and its
        * WebKit helpers covered, iMessageAppsViewService still made 10-99 AXBackBoardServer lookups per iSH launch). It does
@@ -363,9 +368,19 @@ static long daemon_spawn(int idx) {
           if(!jid||strcmp(jid,"/bin/FrostlineJobIdentity.dylib")||denv_set(&e,"FROSTLINE_JOB_UID",uidv)){pthread_mutex_unlock(&daemon_env_lock);return -15;}
           /* lab 2 C111: the data volume presented as APFS in the same jobs (job_identity.c); LINUX_DISPLAY_JOB_VOLUME_APFS=0 = off */
           { const char *va=denv_get(&e,"LINUX_DISPLAY_JOB_VOLUME_APFS"); if(va&&denv_set(&e,"FROSTLINE_JOB_VOLUME_APFS",va)){pthread_mutex_unlock(&daemon_env_lock);return -15;} } } }
-      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid){ char ins[1024]; const char *parts[10]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid};
+      /* lab 2 t60 C163 (DIAGNOSTIC, lab only, off by default): LINUX_DISPLAY_UITEST_TARGET_INSERT=<host path .dylib> (run.py
+       * FROSTLINE_UITEST_TARGET_INSERT, or FROSTLINE_CHILD_ENV_ of it) loads one diagnostic library into the UI test's app
+       * under test (the top-level UIKitApplication job), after the runtime's own inserts. The app child's
+       * FROSTLINE_CHILD_ENV_DYLD_INSERT_LIBRARIES reaches the XCTest runner only. A host path under the device's
+       * /Volumes/SystemRoot ending in .dylib, no ':'; anything else refuses the spawn rather than loading nothing silently. */
+      const char *tdiag=top_ui?denv_get(&e,"LINUX_DISPLAY_UITEST_TARGET_INSERT"):NULL;
+      if(tdiag&&!*tdiag)tdiag=NULL;
+      if(tdiag){ size_t tdl=strlen(tdiag);
+        if(strncmp(tdiag,"/Volumes/SystemRoot/",20)||tdl<26||strcmp(tdiag+tdl-6,".dylib")||strchr(tdiag,':')){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+        fprintf(stderr,"linux-display uitest-target-insert tag=%s path=%s\n",tag,tdiag); }
+      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag){ char ins[1024]; const char *parts[11]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<10;k++){ if(!parts[k])continue;
+        for(int k=0;k<11;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){pthread_mutex_unlock(&daemon_env_lock);return -15;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }

@@ -313,10 +313,39 @@ def _swift_class_name(n):
 
 
 def bundle_tests(binary):
-    """{class name: [test names]} for every XCTestCase subclass in a test bundle's Mach-O binary (C155)."""
+    """{class name: [test names]} for every XCTestCase subclass in a test bundle's Mach-O binary (C155).
+
+    lab 4 L4-0185: a Swift test method declared in an extension is compiled into an Objective-C category
+    (__objc_catlist) that attaches to the class at run time, not into the class's own method list read from
+    __objc_classlist, so `frostline test --list` used to miss them (MEASURED: SimplenoteTests 149 of 166 —
+    AccountVerificationControllerTests and StringSimplenoteTests extensions). Read both lists: a category
+    whose cls is one of the listed classes contributes its instance-method selectors."""
     mo = _MachO(Path(binary).read_bytes())
     addr, size = mo.section('__objc_classlist')
     classes = {}
+
+    def methods(meth_p):
+        """selector names of the method_list_t at meth_p (relative or absolute selector pointers; the same layout as a
+        class's baseMethods, shared by category_t.instanceMethods)."""
+        names = []
+        if not meth_p:
+            return names
+        o = mo.fileoff(meth_p)
+        if o is None:
+            return names
+        ent, cnt = _st.unpack_from('<II', mo.d, o)
+        rel, esz = bool(ent & 0x80000000), ent & 0xfffc
+        for k in range(cnt):
+            e = meth_p + 8 + k * esz
+            if rel:
+                roff = _st.unpack_from('<i', mo.d, mo.fileoff(e))[0]
+                sel_p, _ = mo.ptr(e + roff)
+                names.append(mo.cstr(sel_p) if sel_p else None)
+            else:
+                sp, _ = mo.ptr(e)
+                names.append(mo.cstr(sp) if sp else None)
+        return names
+
     for i in range(0, size if addr else 0, 8):
         cls, _ = mo.ptr(addr + i)
         if not cls:
@@ -328,22 +357,21 @@ def bundle_tests(binary):
             continue
         name_p, _ = mo.ptr(ro + 24)
         meth_p, _ = mo.ptr(ro + 32)
-        names = []
-        if meth_p:
-            o = mo.fileoff(meth_p)
-            ent, cnt = _st.unpack_from('<II', mo.d, o)
-            rel, esz = bool(ent & 0x80000000), ent & 0xfffc
-            for k in range(cnt):
-                e = meth_p + 8 + k * esz
-                if rel:
-                    roff = _st.unpack_from('<i', mo.d, mo.fileoff(e))[0]
-                    sel_p, _ = mo.ptr(e + roff)
-                    names.append(mo.cstr(sel_p) if sel_p else None)
-                else:
-                    sp, _ = mo.ptr(e)
-                    names.append(mo.cstr(sp) if sp else None)
         classes[cls] = {'name': _swift_class_name(mo.cstr(name_p) if name_p else None), 'super': sup_local, 'super_ext': sup_ext,
-                        'methods': [x for x in names if x]}
+                        'methods': [x for x in methods(meth_p) if x]}
+    cat_addr, cat_size = mo.section('__objc_catlist')
+    for i in range(0, cat_size if cat_addr else 0, 8):
+        cat, _ = mo.ptr(cat_addr + i)
+        if not cat:
+            continue
+        cls, _ = mo.ptr(cat + 8)        # category_t.cls (a classref to the class it attaches to)
+        if not cls or cls not in classes:
+            continue                    # a category on a class outside this image, or a non-listed class
+        meth_p, _ = mo.ptr(cat + 16)    # category_t.instanceMethods (test methods are instance methods)
+        sel_names = classes[cls]['methods']
+        for sel in methods(meth_p):
+            if sel and sel not in sel_names:
+                sel_names.append(sel)
     def test_name(sel):
         if not sel.startswith('test'):
             return None

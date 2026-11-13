@@ -37,6 +37,8 @@ _Static_assert(offsetof(mach_msg_audit_trailer_t, msgh_audit) == 20, "pinned aud
 + (id)listenerWithConfiguration:(id)configuration handler:(void (^)(id connection))handler;
 - (id)endpoint;
 - (void)encodeWithXPCDictionary:(xpc_object_t)dictionary;
+- (id)targetDescription;                          /* BSServiceConnectionEndpoint (lab 3 v75, L3-0387) */
+- (id)initWithXPCDictionary:(xpc_object_t)dictionary;
 - (void)activate;
 - (void)invalidate;
 @end
@@ -271,6 +273,7 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
 - (int)startViewServiceListener;   /* lab 2 C64 */
 - (void)acceptedViewServiceConnection:(id)connection;
 - (mach_port_t)viewServiceSendRight;
+- (BOOL)acceptedDaemonApplicationSupport:(id)connection;   /* lab 2 t58 C160 */
 - (void)close;
 - (int)reopen;   /* lab 4 L4-0141 */
 @end
@@ -386,6 +389,7 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
             framebufferPixels:CGSizeMake(_inputs.framebuffer_width,_inputs.framebuffer_height)
             scale:_inputs.framebuffer_scale freshProviderNamespace:YES
             evidence:^(NSDictionary *r){[weakSelf record:r];} error:&error];
+        if(!status && target)[self applyDefaultSceneTokenTo:target];   /* lab 3 v75 (L3-0387) */
         if(!status && (!target || ![target configureAcceptedConnection:connection error:&error]))status=EPROTO;
     } @catch(NSException *exception) {status=EPROTO;[self record:@{@"event":@"uis-configuration-exception",@"name":exception.name}];}
     @synchronized(self) {
@@ -782,8 +786,11 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
     for(NSString *r in refused){
         id rc=[configurations configurationWithDomain:domain service:r];if(!rc)return EPROTO;
         id rl=[listeners listenerWithConfiguration:rc handler:^(id connection){
-            [connection invalidate];
             ArmUISOwnedListener *owner=weakSelf;
+            /* lab 2 t58 C160: on the UI-test route the hosted UIKit daemon this endpoint is handed to (testmanagerd) gets its
+             * own genuine initialization context, as a view service does (C64), instead of an invalidated connection. */
+            if(owner&&[r isEqualToString:@"com.apple.uis.applicationSupportService"]&&[owner acceptedDaemonApplicationSupport:connection])return;
+            [connection invalidate];
             if(owner)[owner record:@{@"event":@"open-domain-service-refused",@"service":r}];
         }];
         if(!rl)return EPROTO;
@@ -857,6 +864,7 @@ static int arm_open_set_launch_options(NSString *tag,NSDictionary *dict,NSUInteg
  * same producer as the app's). Its scene comes from the host's FrontBoard (C59 endowment), so workspace and open are refused
  * here (connections invalidated at once, never left unanswered). Bound: 8 view-service connections per launch. */
 static id c64Registration, c64Listener, c64Activation, c64Endpoint; static NSArray *c64Refusers; static NSMutableArray *c64Targets;
+static NSMutableArray<NSNumber *> *c64Pids;   /* lab 2 t59 C162: the pid each target serves (same index) */
 static mach_port_t c64SendRight;
 extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
 - (int)startViewServiceListener {
@@ -904,7 +912,7 @@ extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
     mach_port_t port=_inputs.copy_listener_port((xpc_endpoint_t)endpoint);
     mach_port_type_t type=0;
     if(!MACH_PORT_VALID(port)||mach_port_type(mach_task_self(),port,&type)||!(type&MACH_PORT_TYPE_SEND))return EPROTO;
-    @synchronized(self){c64SendRight=port;c64Targets=[NSMutableArray array];}
+    @synchronized(self){c64SendRight=port;c64Targets=[NSMutableArray array];c64Pids=[NSMutableArray array];}
     fprintf(stderr,"frostline-viewsvc-uis listener-ready domain=%s send_right=%u\n",domain.UTF8String,port);
     return 0;
 }
@@ -915,8 +923,18 @@ extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
     if(!m||strcmp(m.methodReturnType,@encode(audit_token_t))){
         fprintf(stderr,"frostline-viewsvc-uis refused: no typed audit token\n");[connection invalidate];return; }
     audit_token_t token=((audit_token_t (*)(id,SEL))objc_msgSend)(tokenObject,@selector(realToken)); long pid=(long)token.val[5];
-    BOOL admit=NO;
-    @synchronized(self){ admit=!_closed&&c64Targets.count<8&&linux_display_job_is_ui_application(pid); }
+    BOOL admit=NO; unsigned pruned=0;
+    /* lab 2 t59 C162: the bound is 8 LIVE targets. A target whose process is no longer a running UI job (exited, or a
+     * relaunched job's previous pid) frees its slot. Before, slots were never freed: a UI-test run relaunches the app
+     * under test for every test, and the 9th launch's UIKit was refused without end (MEASURED t59: 3,199 refusals,
+     * "has not loaded accessibility"). LINUX_DISPLAY_UIS_PRUNE=0 = the old fixed count. */
+    const char *prune=getenv("LINUX_DISPLAY_UIS_PRUNE");
+    @synchronized(self){
+        if(!(prune&&!strcmp(prune,"0")))
+            for(NSInteger i=(NSInteger)c64Pids.count-1;i>=0;i--){ long p=c64Pids[(NSUInteger)i].longValue;
+                if(!linux_display_job_is_ui_application(p)){[c64Targets removeObjectAtIndex:(NSUInteger)i];[c64Pids removeObjectAtIndex:(NSUInteger)i];pruned++;} }
+        admit=!_closed&&c64Targets.count<8&&linux_display_job_is_ui_application(pid); }
+    if(pruned)fprintf(stderr,"frostline-viewsvc-uis pruned=%u (exited jobs) live=%lu\n",pruned,(unsigned long)c64Targets.count);
     if(!admit){ fprintf(stderr,"frostline-viewsvc-uis refused pid=%ld (not a running view-service job, or bound)\n",pid);
         [connection invalidate];return; }
     NSError *error=nil; ArmUISInitializationTarget *target=nil;
@@ -930,15 +948,113 @@ extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
     } @catch(NSException *e){ target=nil; fprintf(stderr,"frostline-viewsvc-uis exception %s\n",e.name.UTF8String); }
     if(!target){ fprintf(stderr,"frostline-viewsvc-uis refused pid=%ld: %s\n",pid,error.localizedDescription.UTF8String?:"?");
         [connection invalidate];return; }
-    @synchronized(self){[c64Targets addObject:target];}
+    @synchronized(self){[c64Targets addObject:target];[c64Pids addObject:@(pid)];}
     [connection activate];
     fprintf(stderr,"frostline-viewsvc-uis admitted pid=%ld\n",pid);
+}
+/* lab 2 t58 C160: UIKit in a hosted daemon (testmanagerd: +[UIScreen initialize] for every XCTest screenshot) asks
+ * com.apple.frontboard.systemappservices for com.apple.uis.applicationSupportService. On the UI-test route (C106) its lookup
+ * gets this open-application endpoint, which invalidated the connection; UIKitServices then looked the name up again without
+ * end inside -[_UIApplicationConfigurationLoader _loadInitializationContext]'s dispatch_once, so +[UIScreen initialize] never
+ * returned. MEASURED t58: each XCTest diagnostic screenshot (attached to every element resolution) waited ~14 s for its
+ * timeout, which spent the 15 s budget of a hittability wait, and the frame faults after it failed at once
+ * (XCTFuture 1001): "Activation point invalid and no suggested hit points". A device's SpringBoard serves this service
+ * to such daemons. The daemon gets its own context under its own audit token (initialization.m, the producer the app and
+ * view services use). Only clients of this endpoint (hosted jobs, display.c) reach here; bound 4.
+ * Switch: FROSTLINE_UITEST_DAEMON_UIS=0 (run.py LINUX_DISPLAY_DAEMON_UIS). */
+static NSMutableArray *c160Targets;
+static NSMutableArray<NSNumber *> *c160Pids;   /* lab 2 t61 C168 */
+- (BOOL)acceptedDaemonApplicationSupport:(id)connection {
+    const char *on=getenv("LINUX_DISPLAY_DAEMON_UIS");
+    if(!on||strcmp(on,"1")||!getenv("LINUX_DISPLAY_OPEN_FOR_UIKIT_JOBS"))return NO;
+    id process=[connection respondsToSelector:@selector(remoteProcess)]?((id (*)(id,SEL))objc_msgSend)(connection,@selector(remoteProcess)):nil;
+    id tokenObject=[process respondsToSelector:@selector(auditToken)]?((id (*)(id,SEL))objc_msgSend)(process,@selector(auditToken)):nil;
+    NSMethodSignature *m=[tokenObject methodSignatureForSelector:@selector(realToken)];
+    if(!m||strcmp(m.methodReturnType,@encode(audit_token_t))){fprintf(stderr,"frostline-daemon-uis refused: no typed audit token\n");return NO;}
+    audit_token_t token=((audit_token_t (*)(id,SEL))objc_msgSend)(tokenObject,@selector(realToken));long pid=(long)token.val[5];
+    BOOL admit=NO; unsigned pruned=0;
+    /* lab 2 t61 C168: a slot is freed when its process has exited (C162's rule for view services). With the WebKit bridge in the
+     * UI test's app under test (L3-0383) each relaunched target's WebContent is such a client; the 5th test's was refused and
+     * looked the name up again every ~33 ms for the rest of the session (MEASURED t61: 4 admitted, then 9.4M log lines and a
+     * WebContent busy loop in one 25-test session). FROSTLINE_UITEST_DAEMON_UIS_PRUNE=0 (LINUX_DISPLAY_DAEMON_UIS_PRUNE) = off. */
+    const char *c168=getenv("LINUX_DISPLAY_DAEMON_UIS_PRUNE");
+    @synchronized(self){ if(!c160Targets){c160Targets=[NSMutableArray array];c160Pids=[NSMutableArray array];}
+        if(!(c168&&!strcmp(c168,"0")))
+            for(NSInteger i=(NSInteger)c160Pids.count-1;i>=0;i--){ pid_t p=(pid_t)c160Pids[(NSUInteger)i].longValue;
+                if(p>1&&kill(p,0)&&errno==ESRCH){[c160Targets removeObjectAtIndex:(NSUInteger)i];[c160Pids removeObjectAtIndex:(NSUInteger)i];pruned++;} }
+        admit=!_closed&&c160Targets.count<4&&pid>1&&pid!=(long)getpid(); }
+    if(pruned)fprintf(stderr,"frostline-daemon-uis pruned=%u (exited) live=%lu\n",pruned,(unsigned long)c160Targets.count);
+    if(!admit){fprintf(stderr,"frostline-daemon-uis refused pid=%ld (bound or provider)\n",pid);return NO;}
+    NSError *error=nil;ArmUISInitializationTarget *target=nil;
+    @try {
+        target=[[ArmUISInitializationTarget alloc] initWithOwnedChildAuditToken:token
+            framebufferPixels:CGSizeMake(_inputs.framebuffer_width,_inputs.framebuffer_height)
+            scale:_inputs.framebuffer_scale freshProviderNamespace:YES
+            evidence:^(NSDictionary *r){ fprintf(stderr,"frostline-daemon-uis pid=%ld %s\n",pid,[[r[@"event"] description] UTF8String]?:"?"); }
+            error:&error];
+        if(target&&![target configureAcceptedConnection:connection error:&error])target=nil;
+    } @catch(NSException *e){ target=nil; fprintf(stderr,"frostline-daemon-uis exception %s\n",e.name.UTF8String); }
+    if(!target){fprintf(stderr,"frostline-daemon-uis refused pid=%ld: %s\n",pid,error.localizedDescription.UTF8String?:"?");return NO;}
+    @synchronized(self){[c160Targets addObject:target];[c160Pids addObject:@(pid)];}
+    [connection activate];
+    fprintf(stderr,"frostline-daemon-uis admitted pid=%ld\n",pid);
+    return YES;
 }
 - (mach_port_t)viewServiceSendRight { @synchronized(self){return _closed?MACH_PORT_NULL:c64SendRight;} }
 - (mach_port_t)openSendRight { @synchronized(self){return _closed?MACH_PORT_NULL:_openSendRight;} }
 
 - (mach_port_t)sendRight { return _sendRight; }
 - (mach_port_t)hidSendRight { return _hidSendRight; }
+/* lab 3 v75 (L3-0387): the identity token of the legacy scene the host will create for this child, made by the genuine
+ * factories: the endpoint the app's FBSWorkspace client builds for FrontBoard's workspace service (target Mach name
+ * com.apple.frontboard.systemappservices, service com.apple.frontboard.workspace-service: MEASURED from the app's own scene
+ * token's hostEndpoint), FrontBoard's legacy workspace and the host's scene identifier. FBSSceneIdentityToken equality is its
+ * string form, "<target>/<workspace>:<identifier>", so this equals the token of the app's FBSScene. */
+- (void)applyDefaultSceneTokenTo:(ArmUISInitializationTarget *)target {
+    if(!_inputs.default_scene_identifier)return;
+    char buf[256]={0};NSString *problem=nil;id token=nil;
+    int e=_inputs.default_scene_identifier(_inputs.frontboard_owner,buf,sizeof(buf));
+    /* No Mach-name lookup here: +[BSServiceConnectionEndpoint endpointForMachName:service:instance:] makes an XPC endpoint for
+     * the name, which this provider then answers as an unauthenticated peer: the child's audit was refused and no scene was
+     * created (MEASURED lab 3 v75, Settings). The endpoint's own initializers are direct methods (not message-sendable). The token
+     * is the endpoint's target description, so the endpoint is decoded by its genuine BSXPC decoder from this listener's own scene
+     * XPC endpoint ("e") with FrontBoard's target description ("t") and workspace service ("s"): the three keys the app's own
+     * endpoint encodes (MEASURED). It is never connected. */
+    static NSString *const frontboardTarget=@"com.apple.frontboard.systemappservices";
+    id endpoint=nil;NSString *endpointProblem=nil;
+    if(!e){
+        Class endpoints=NSClassFromString(@"BSServiceConnectionEndpoint");id scene=[self sceneEndpoint];
+        if(!endpoints || ![endpoints instancesRespondToSelector:@selector(initWithXPCDictionary:)] ||
+           ![endpoints instancesRespondToSelector:@selector(targetDescription)])endpointProblem=@"endpoint XPC decoder unavailable";
+        else if(!scene || ![scene respondsToSelector:@selector(encodeWithXPCDictionary:)])endpointProblem=@"no scene endpoint";
+        else @try {
+            xpc_object_t own=xpc_dictionary_create(NULL,NULL,0);[scene encodeWithXPCDictionary:own];
+            xpc_object_t x=xpc_dictionary_get_value(own,"e");
+            if(!x || xpc_get_type(x)!=XPC_TYPE_ENDPOINT)endpointProblem=@"scene endpoint has no XPC endpoint";
+            else {
+                xpc_object_t d=xpc_dictionary_create(NULL,NULL,0);
+                xpc_dictionary_set_value(d,"e",x);xpc_dictionary_set_string(d,"t",frontboardTarget.UTF8String);
+                xpc_dictionary_set_string(d,"s","com.apple.frontboard.workspace-service");
+                endpoint=[[endpoints alloc] initWithXPCDictionary:d];
+                if(endpoint && ![[endpoint targetDescription] isEqual:frontboardTarget]){endpointProblem=@"decoded endpoint has another target";endpoint=nil;}
+            }
+        } @catch(NSException *exception){endpointProblem=[NSString stringWithFormat:@"endpoint decode raised %@",exception.name];}
+    }
+    Class tokens=NSClassFromString(@"FBSSceneIdentityToken");
+    SEL factory=@selector(tokenWithHostEndpoint:workspace:identifier:);
+    if(e)problem=[NSString stringWithFormat:@"no scene identifier (errno %d)",e];
+    else if(!endpoint)problem=endpointProblem ?: @"no FrontBoard workspace endpoint";
+    else if(!tokens || ![tokens respondsToSelector:factory])problem=@"no FBSSceneIdentityToken factory";
+    else @try {
+        token=((id (*)(id,SEL,id,id,id))objc_msgSend)(tokens,factory,endpoint,@"FBSceneManager",[NSString stringWithUTF8String:buf]);
+        if(!token)problem=@"factory returned nil";
+    } @catch(NSException *exception){problem=[NSString stringWithFormat:@"factory raised %@",exception.name];}
+    if(!problem)problem=[target applyDefaultSceneToken:token];
+    NSString *text=token && [token respondsToSelector:@selector(stringRepresentation)]?[token performSelector:@selector(stringRepresentation)]:nil;
+    fprintf(stderr,"frostline-default-scene-token %s token=%s%s%s\n",problem?"not-applied":"applied",text.UTF8String ?: "-",
+            problem?" reason=":"",problem?problem.UTF8String:"");
+}
+
 - (id)sceneEndpoint {
     id listener;@synchronized(self){if(_closed)return nil;listener=_sceneListener;}
     if(!listener || ![listener respondsToSelector:@selector(endpoint)])return nil;

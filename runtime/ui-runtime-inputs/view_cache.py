@@ -63,7 +63,12 @@ def _sha(path):
 # the identity is (device, inode, size, mtime): a content write still changes it, another link does not. Everything else keeps
 # the full lstat identity (ctime included). The kind enters the key, so views recorded with the old identity are rebuilt, not
 # revoked.
-IDENTITY_KIND = 'lstat-shared-inode-tolerant/1'
+IDENTITY_KIND = 'lstat-shared-inode-tolerant/2'
+# lab 3 v73 (L3-0381): /2 = a symlink's identity is (device, inode, size, mtime) too, whatever its link count: its target text
+# is fixed for the life of the inode (no write reaches it; replacing it is a new inode), and view reuse (L3-0380) hard-links one
+# generation's symlink inodes into the next, which changes their ctime. Without this the donor view's own background check
+# would revoke it at its next launch (as C15 found for shared regular files). The kind is in the key: /1 views are not reused
+# as donors and are rebuilt once.
 
 
 def _link_tolerant(tree_identity):
@@ -86,7 +91,7 @@ def _link_tolerant(tree_identity):
                 st = e.stat(follow_symlinks=False)
                 if st.st_dev != s.st_dev:
                     return None, 0
-                shared = stat.S_ISREG(st.st_mode) and st.st_nlink > 1
+                shared = (stat.S_ISREG(st.st_mode) and st.st_nlink > 1) or stat.S_ISLNK(st.st_mode)   # lab 3 v73 (L3-0381)
                 ident = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) + (() if shared else (st.st_ctime_ns,))
                 h.update(('%s\0%o\0%r\n' % (p, st.st_mode, ident)).encode('utf-8', 'surrogateescape'))
                 count += 1
@@ -94,6 +99,109 @@ def _link_tolerant(tree_identity):
                     stack.append(p)
         return h.hexdigest(), count
     return identity
+
+
+# lab 3 v73 (L3-0380): view reuse. A kit update gives a new view key (new runtime additions or view code) but most of the 81k
+# entries are the same links as in the previous generation. The donor is the newest other stored generation of this namespace
+# and identity kind (a small donor.json beside its record; generations built before this have none and are never donors).
+# Its links are read with 64 threads in inode order (MEASURED cold: 68k links 1.5 s + walk 1.2 s; one thread 19 s), which also
+# leaves their blocks cached for after()'s read-back of the new view.
+REUSE_ENV = 'FROSTLINE_VIEW_REUSE'
+DONOR_THREADS = 64
+
+
+def _donor(views, view_key, key_doc):
+    best = None
+    for p in views.iterdir():
+        if p.name == view_key or not re.fullmatch(r'[0-9a-f]{64}', p.name):
+            continue
+        try:
+            d = json.loads((p / 'donor.json').read_text())
+        except (OSError, ValueError):
+            continue
+        k = d.get('key') or {}
+        if k.get('identity') != IDENTITY_KIND or k.get('namespace') != key_doc['namespace'] or \
+                not (p / 'runtime-resources').is_dir() or not (p / 'record.json').is_file():
+            continue
+        score = (k.get('runtime_tree') == key_doc['runtime_tree'], k.get('base_key') == key_doc['base_key'], d.get('built') or 0)
+        if best is None or score > best[0]:
+            best = (score, p)
+    return best[1] if best else None
+
+
+def _donor_links(root):
+    from concurrent.futures import ThreadPoolExecutor
+    root = str(root)
+    cut = len(root) + 1
+    links, stack = [], [root]
+    while stack:
+        d = stack.pop()
+        with os.scandir(d) as it:
+            for e in it:
+                if e.is_symlink():
+                    links.append((e.inode(), e.path))
+                elif e.is_dir(follow_symlinks=False):
+                    stack.append(e.path)
+    links.sort()
+    out = {}
+
+    def read(chunk):
+        got = []
+        for _, p in chunk:
+            try:
+                got.append((p[cut:], os.readlink(p)))
+            except OSError:
+                pass
+        return got
+    n = DONOR_THREADS
+    with ThreadPoolExecutor(n) as pool:
+        for got in pool.map(read, [links[i * len(links) // n:(i + 1) * len(links) // n] for i in range(n)]):
+            out.update(got)
+    return out
+
+
+def _kinds(root):
+    """lab 3 v73 (L3-0382): relative path -> ('l', target) | ('d',) | ('h', dev, ino) (a regular file with other links: a file of
+    the composed runtime or base layer) | ('f',) (a single-link copy). Link targets come from donor_links when given."""
+    root = str(root)
+    cut = len(root) + 1
+    out, stack = {}, [root]
+    while stack:
+        d = stack.pop()
+        with os.scandir(d) as it:
+            for e in it:
+                rel = e.path[cut:]
+                if e.is_symlink():
+                    out[rel] = ('l',)
+                elif e.is_dir(follow_symlinks=False):
+                    out[rel] = ('d',)
+                    stack.append(e.path)
+                else:
+                    s = e.stat(follow_symlinks=False)
+                    out[rel] = ('h', s.st_dev, s.st_ino) if s.st_nlink > 1 else ('f',)
+    return out
+
+
+def _lineage(new_root, donor, donor_links, new_links, key_doc):
+    """the delta between a view built with a donor and that donor, by what the dyld cache's alias walk depends on: the tree's
+    shape (directories, links and their text), the files shared with the runtime (device, inode), and where single-link copies
+    are (their bytes are checked per cached image by the carry's digest test)."""
+    a, b = _kinds(new_root), _kinds(donor / 'runtime-resources')
+    for rel, kind in a.items():
+        if kind[0] == 'l':
+            a[rel] = ('l', new_links.get(rel))
+    for rel, kind in b.items():
+        if kind[0] == 'l':
+            b[rel] = ('l', donor_links.get(rel))
+    changed = [r for r in set(a) | set(b) if a.get(r) != b.get(r)]
+    kinds = {r: {(a.get(r) or ('-',))[0], (b.get(r) or ('-',))[0]} for r in changed}
+    structure = [r for r in changed if kinds[r] & {'l', 'd'}]
+    hard = [r for r in changed if not kinds[r] & {'l', 'd'} and 'h' in kinds[r]]
+    files = sorted(set(changed) - set(structure) - set(hard))
+    dk = json.loads((donor / 'donor.json').read_text()).get('key') or {}
+    return {'donor': donor.name, 'same_runtime': all(dk.get(k) == key_doc.get(k) for k in ('runtime_root', 'runtime_tree', 'base_key')),
+            'entries': len(a), 'structure': len(structure), 'structure_sample': sorted(structure)[:5], 'hard': len(hard),
+            'files': files[:5000], 'files_n': len(files)}
 
 
 def key(view_source, install_args, runtime_root, runtime_tree_identity, base_key, additions_receipt, prefix):
@@ -136,7 +244,7 @@ def unmount(target):
     subprocess.run(UMOUNT + [str(target)], timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, tree_identity, revoke=None):
+def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, tree_identity, revoke=None, reuse=True):
     """(record, info): the generation's view mounted at prefix/runtime-resources; builds it on a miss."""
     t0 = time.monotonic()
     tree_identity = _link_tolerant(tree_identity)   # lab 2 C15
@@ -152,15 +260,52 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
         try:
             build_prefix = build_ns / 'p'
             build_prefix.mkdir(mode=0o700)
-            r = resource_view.install(**dict(install_args, prefix=str(build_prefix)))
+            d = None
+            donor = _donor(views, view_key, key_doc) if reuse and os.environ.get(REUSE_ENV, '1') != '0' else None   # lab 3 v73 (L3-0380)
+            if donor is not None and hasattr(resource_view, 'LINK_DONOR'):
+                t_donor = time.monotonic()
+                try:
+                    resource_view.LINK_DONOR = {'root': str(donor / 'runtime-resources'), 'links': _donor_links(donor / 'runtime-resources'),
+                                                'cut': len(str(build_prefix / 'runtime-resources')) + 1, 'linked': 0, 'new': 0, 'failed': 0}
+                except OSError as error:
+                    info['reuse'] = {'state': 'donor-unreadable', 'from': donor.name, 'error': repr(error)[:200]}
+                else:
+                    info['reuse'] = {'from': donor.name, 'donor_links': len(resource_view.LINK_DONOR['links']),
+                                     'read_s': round(time.monotonic() - t_donor, 2)}
+            try:
+                r = resource_view.install(**dict(install_args, prefix=str(build_prefix)))
+            finally:
+                d = getattr(resource_view, 'LINK_DONOR', None)
+                if d is not None:
+                    info['reuse'].update(state='reused', linked=d['linked'], new=d['new'], failed=d['failed'])
+                    resource_view.LINK_DONOR = None
+            lineage = None
+            if d is not None:   # lab 3 v73 (L3-0382)
+                t_lin = time.monotonic()
+                try:
+                    new_links = {x['relative']: x['target'] for k in ('symlinks', 'base_layer_links', 'base_layer_symlinks') for x in r.get(k, [])}
+                    for rel, kind in _kinds(build_prefix / 'runtime-resources').items():
+                        if kind[0] == 'l' and rel not in new_links:
+                            new_links[rel] = os.readlink(build_prefix / 'runtime-resources' / rel)
+                    lineage = _lineage(build_prefix / 'runtime-resources', donor, d['links'], new_links, key_doc)
+                    info['reuse'].update(lineage_s=round(time.monotonic() - t_lin, 2), structure=lineage['structure'], hard=lineage['hard'],
+                                         files=lineage['files_n'])
+                except (OSError, ValueError) as error:
+                    info['reuse']['lineage_error'] = repr(error)[:200]
             identity, entries = tree_identity(build_prefix / 'runtime-resources')
             assert identity is not None, 'view tree identity unavailable'
             staging = views / ('.build-%s-%s' % (view_key[:16], secrets.token_hex(4)))
             staging.mkdir(mode=0o700)
             os.rename(build_prefix / 'runtime-resources', staging / 'runtime-resources')
             moved, _ = tree_identity(staging / 'runtime-resources')
+            built = time.time()
             (staging / 'record.json').write_text(json.dumps({'build_prefix': str(build_prefix), 'record': r, 'key': key_doc,
-                                                            'identity': moved, 'entries': entries, 'built': time.time()}))
+                                                            'identity': moved, 'entries': entries, 'built': built}))
+            # lab 3 v73 (L3-0380): what a later build needs to pick this generation as its donor, without parsing the record
+            (staging / 'donor.json').write_text(json.dumps({'key': key_doc, 'built': built, 'entries': entries,
+                                                           'reuse': info.get('reuse')}))
+            if lineage is not None:   # lab 3 v73 (L3-0382): read by dyld_cache.carry through the view record's home
+                (staging / 'lineage.json').write_text(json.dumps(lineage))
             try:
                 os.rename(staging, home)
                 info['state'] = 'built'
@@ -171,6 +316,10 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
             shutil.rmtree(build_ns, ignore_errors=True)
         info['build_s'] = round(time.monotonic() - t0, 3)
     stored = json.loads((home / 'record.json').read_text())
+    try:   # canon4.34: the view GC (stack/tools/frostline_views.py) keeps views used recently and by the last kits
+        (home / '.used').touch()
+    except OSError:
+        pass
     build_prefix = stored['build_prefix']
     assert len(build_prefix) == len(str(prefix)) and Path(build_prefix).parent.parent == prefix.parent.parent, \
         'view built for another prefix shape'

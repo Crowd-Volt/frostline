@@ -5,6 +5,7 @@
 # functions are declared with asm labels that name the AIR intrinsics Iridium translates (air.<fn>.<type>).
 # Written from the MSL specification's function list; no Apple header is used. License: 0BSD (Frostline).
 import sys
+from pathlib import Path
 HALF_IS_FLOAT = True  # flmslc.py assumes the same (stage I/O types, texture names)
 # short/ushort are computed as 32-bit integers: lavapipe's aarch64 JIT (LLVM 20) aborts on 16-bit integer vectors
 # ("Cannot select: v4i16 = bitcast", lab 3 v45, M). Stage I/O and buffers of MapLibre and Rive use none in memory.
@@ -132,6 +133,28 @@ for base in ["float","int","uint","char","uchar"]:
         w(f"using ::packed_{base}{n};")
 w("}")
 
+# Keep the bit-based scalar algorithms independently executable in host value tests.
+w((Path(__file__).with_name("math_decomposition.h")).read_text())
+w("namespace metal {")
+for n in (2, 3, 4):
+    T = vt("float", n)
+    w(f"template<class E> FLMSL_INLINE {T} ldexp({T} x, E k) {{")
+    w(f"  static_assert(__msl::vtr<E>::n == 1 || __msl::vtr<E>::n == {n}, \"ldexp exponent width must match its argument\");")
+    w(f"  {T} r; for (int i = 0; i < {n}; ++i) {{ if constexpr (__msl::vtr<E>::vec) r[i] = metal::ldexp(x[i], k[i]); else r[i] = metal::ldexp(x[i], k); }} return r; }}")
+    for base in ["int", "uint", "long", "ulong", "char", "uchar"]:
+        E = vt(base, n)
+        w(f"FLMSL_INLINE {T} frexp({T} x, {E}& exponent) {{ {T} r; for (int i = 0; i < {n}; ++i) {{ int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; }} return r; }}")
+    w(f"FLMSL_INLINE {T} modf({T} x, {T}& integral) {{ {T} r; for (int i = 0; i < {n}; ++i) {{ float whole; r[i] = __msl_math::modf(x[i], whole); integral[i] = whole; }} return r; }}")
+w("}")
+# MSL 4.1 section 6.10.1: an execution rendezvous plus selected memory fences.
+# L3-0334 consumes the first air.wg.barrier argument as the Metal memory flags.
+w("""namespace metal {
+enum class mem_flags : uint { mem_none=0, mem_device=1, mem_threadgroup=2, mem_texture=4 };
+FLMSL_INLINE mem_flags operator|(mem_flags a, mem_flags b) { return mem_flags(uint(a)|uint(b)); }
+void __air_workgroup_barrier(uint) __asm__("air.wg.barrier") __attribute__((convergent, noduplicate));
+FLMSL_INLINE __attribute__((convergent)) void threadgroup_barrier(mem_flags flags) { __air_workgroup_barrier(uint(flags)); }
+}""")
+
 # AIR intrinsic declarations and the metal:: wrappers
 w("namespace metal {")
 UN = ["floor", "ceil", "trunc", "round", "rint", "fract", "sqrt", "rsqrt", "exp", "exp2", "log", "log2", "sin", "cos",
@@ -193,6 +216,17 @@ for t, tt, sg in I:
         w(f"FLMSL_INLINE {T} clamp({T} x, {T} a, {T} b) {{ return __air_clamp_{sg}_{K}(x, a, b); }}")
         w(f"{T} __air_abs_{sg}_{K}({T}) __asm__(\"air.abs.{sg}.{K}\");")
         w(f"FLMSL_INLINE {T} abs({T} x) {{ return __air_abs_{sg}_{K}(x); }}")
+w("} // namespace metal")
+# Integer bitfields use the specification's componentwise scalar semantics.
+w((Path(__file__).with_name("bitfield_functions.h")).read_text())
+w("namespace metal {")
+for base in ["int", "uint", "char", "uchar", "long", "ulong"]:
+    for n in (2, 3, 4):
+        T = vt(base, n)
+        w(f"FLMSL_INLINE {T} extract_bits({T} x, uint offset, uint count) {{ {T} r; for (int i=0;i<{n};++i) r[i]=__msl_bits::extract(x[i],offset,count); return r; }}")
+        w(f"FLMSL_INLINE {T} insert_bits({T} x, {T} value, uint offset, uint count) {{ {T} r; for (int i=0;i<{n};++i) r[i]=__msl_bits::insert(x[i],value[i],offset,count); return r; }}")
+w("}")
+w("namespace metal {")
 w("""
 template<class T> FLMSL_INLINE T select(T a, T b, bool c) { return c ? b : a; }
 """)
@@ -356,7 +390,11 @@ for t in ["float", "int", "uint"] + ([] if HALF_IS_FLOAT else ["half"]):
 w("template<class T, access A = access::sample> struct texture2d_array;")
 for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")]:
     w(f"{t}4 __air_sample_2da_{t}(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__(\"air.sample_texture_2d_array.v4{tt}\");")
+    w(f"{t}4 __air_read_2da_{t}(__global _texture_2d_t*, uint2, uint, uint) __asm__(\"air.read_texture_2d_array.v4{tt}\");")
+    w(f"void __air_write_2da_{t}(__global _texture_2d_t*, uint2, uint, {t}4, uint) __asm__(\"air.write_texture_2d_array.v4{tt}\");")
     w(f"""template<access A> struct texture2d_array<{t}, A> {{ __global _texture_2d_t* t;
+  FLMSL_INLINE {t}4 read(uint2 coord, uint layer, uint lod = 0) const {{ static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_{t}(t, coord, layer, lod); }}
+  FLMSL_INLINE void write({t}4 value, uint2 coord, uint layer, uint lod = 0) const {{ static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_{t}(t, coord, layer, value, lod); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, uint layer) const {{ static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_{t}(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, uint layer, level l) const {{ static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_{t}(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }}
 }};""")

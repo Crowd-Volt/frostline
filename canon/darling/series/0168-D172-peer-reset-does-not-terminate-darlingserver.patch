@@ -1,0 +1,114 @@
+From 523c55db20f9ee365a261a7982725e20fb48e0f5 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 22:45:24 +0000
+Subject: [PATCH] fix(darling): a peer's ECONNRESET no longer terminates
+ darlingserver (D172)
+
+MEASURED lab 2 t58 (CompatProbe uikit.document-picker): server.log ended with "terminate called after throwing an instance
+of std::system_error: Failed to send messages through socket: Connection reset by peer"; every process of the device then
+aborted on its next RPC with -ECONNREFUSED (psynch_mutexdrop failed internally: -111, SIGTRAP). kqchan sockets are
+SOCK_SEQPACKET pairs; a process that closes its end with unread notifications leaves ECONNRESET pending on ours.
+MessageQueue::sendMany()/receiveMany() now retry once on ECONNRESET (the pending error is consumed; nothing moved) and
+then treat it as EPIPE (drop the dead peer's message). Kill switch: DARLINGSERVER_PEER_RESET=0.
+---
+ src/external/darlingserver/src/message.cpp | 47 +++++++++++++++++++++-
+ 1 file changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index 996a72c..8c3ab64 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -17,6 +17,8 @@
+  * along with Darling.  If not, see <http://www.gnu.org/licenses/>.
+  */
+ 
++#include <cstring>
++#include <cstdio>
+ #include <darlingserver/message.hpp>
+ #include <unistd.h>
+ #include <cstdlib>
+@@ -571,8 +573,34 @@ std::optional<DarlingServer::Message> DarlingServer::MessageQueue::pop() {
+ 	}
+ };
+ 
++/* lab 3 v72 D172: ECONNRESET is a peer that went away, not a server failure. kqchan sockets are SOCK_SEQPACKET pairs: when a
++ * process closes its end while notifications it never read are queued there (a knote removed, the process exiting), Linux
++ * sets ECONNRESET as the pending error of our end, and the next send or receive returns it once (then EPIPE / EOF). sendMany()
++ * and receiveMany() threw on it, the throw escaped the epoll loop and terminate() ended darlingserver, so every process of the
++ * device aborted on its next RPC with -ECONNREFUSED (MEASURED lab 2 t58: "psynch_mutexdrop failed internally: -111" SIGTRAP
++ * in CompatProbe after server.log "Failed to send messages through socket: Connection reset by peer"). The pending error is
++ * consumed by the call that returns it, so the first ECONNRESET retries (nothing was sent or received); a second in a row
++ * is handled as EPIPE (the message to the dead peer is dropped). Kill switch: DARLINGSERVER_PEER_RESET=0. */
++static bool dserverPeerResetTolerated() {
++	static const bool tolerated = [] {
++		const char* e = getenv("DARLINGSERVER_PEER_RESET");
++		return !(e && strcmp(e, "0") == 0);
++	}();
++	return tolerated;
++}
++
++// D172 evidence: server.log gets "darlingserver: D172 peer-reset where=W n=N" for N = 1, 2, 4, 8, ...
++static void dserverPeerResetNote(const char* where) {
++	static std::atomic<uint64_t> count{0};
++	uint64_t n = ++count;
++	if ((n & (n - 1)) == 0) {
++		fprintf(stderr, "darlingserver: D172 peer-reset where=%s n=%llu\n", where, (unsigned long long)n);
++	}
++}
++
+ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 	bool canSendMore = true;
++	bool resetRetried = false;   // D172
+ 	std::scoped_lock lock(_lock);
+ 	struct mmsghdr mmsgs[16];
+ 	size_t len = 0;
+@@ -613,7 +641,11 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 				break;
+ 			} else if (errno == EINTR) {
+ 				ret = 0;
+-			} else if (errno == EPIPE || errno == ECONNREFUSED) {
++			} else if (errno == ECONNRESET && !resetRetried && dserverPeerResetTolerated()) {
++				resetRetried = true;   // D172: the pending reset is consumed; nothing was sent
++				dserverPeerResetNote("send");
++				ret = 0;
++			} else if (errno == EPIPE || errno == ECONNREFUSED || (errno == ECONNRESET && dserverPeerResetTolerated())) {
+ 				// this means that peer of the first message we tried to send has died.
+ 				// we'll just drop that message and try the others.
+ 				_messages.pop_front();
+@@ -623,6 +655,9 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 			}
+ 		}
+ 
++		if (ret > 0) {
++			resetRetried = false;   // D172: progress; a later reset is another peer's
++		}
+ 		for (size_t i = 0; i < ret; ++i) {
+ 			auto cb = _messages.front().sendNotificationCallback();
+ 			_messages.pop_front();
+@@ -637,6 +672,7 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 
+ bool DarlingServer::MessageQueue::receiveMany(int socket) {
+ 	bool canReadMore = true;
++	bool resetRetried = false;   // D172
+ 	std::unique_lock lock(_lock);
+ 	struct mmsghdr mmsgs[16];
+ 	int ret = 0;
+@@ -660,6 +696,15 @@ bool DarlingServer::MessageQueue::receiveMany(int socket) {
+ 				break;
+ 			} else if (errno == EINTR) {
+ 				ret = 0;
++			} else if (errno == ECONNRESET && dserverPeerResetTolerated()) {
++				// D172: a peer's reset, reported once; retry once, then wait for the next readiness (the hang-up cleans up)
++				if (resetRetried) {
++					canReadMore = false;
++					break;
++				}
++				resetRetried = true;
++				dserverPeerResetNote("receive");
++				ret = 0;
+ 			} else {
+ 				throw std::system_error(errno, std::generic_category(), "Failed to receive messages through socket");
+ 			}
+-- 
+2.43.0
+

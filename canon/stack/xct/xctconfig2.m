@@ -25,7 +25,38 @@
 - (instancetype)initWithClassName:(NSString *)className methodName:(NSString *)methodName;
 - (instancetype)initWithClassName:(NSString *)className;
 - (instancetype)initWithArray:(NSArray *)array;
+- (instancetype)initWithSwiftTestingStringRepresentation:(NSString *)representation;
 @end
+
+/* lab 3 v69 (L3-0370): a Swift Testing id ("Module.Suite/function(label:)", or a whole "Module.Suite") also becomes an
+ * XCTTestIdentifier made by XCTestCore's own Swift Testing constructor. XCTestCore hands Testing.framework only the
+ * identifiers flagged as Swift Testing ones; the className/methodName form of the same string never reached it (MEASURED
+ * build stream, canon4.32 DuckDuckGo: 24/24 Swift Testing tests ran with their exact ids in SkipTestIdentifiers, while
+ * the XCTest ids of the same list were honoured). Both the module-qualified and the module-less spelling are added.
+ * FROSTLINE_XCT_SWIFT_TESTING_IDS=0 = className/methodName only, as before. */
+static int frostline_swift_ids_count;
+static void frostline_add_swift_testing(NSMutableArray *ids, Class ident, NSString *rep) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("FROSTLINE_XCT_SWIFT_TESTING_IDS"); on = !(e && e[0] == '0'); }
+    SEL s = sel_registerName("initWithSwiftTestingStringRepresentation:");
+    if (!on || ![rep length] || ![ident instancesRespondToSelector:s]) return;
+    @try {
+        id a = [[ident alloc] initWithSwiftTestingStringRepresentation:rep];
+        if (a) { [ids addObject:a]; frostline_swift_ids_count++; }
+    } @catch (id e) {
+        fprintf(stderr, "frostline-xctconfig swift-testing id refused: %s\n", rep.UTF8String);
+    }
+}
+static BOOL frostline_swift_testing_shaped(NSString *method) { return method == nil || [method rangeOfString:@"("].location != NSNotFound; }
+static void frostline_add_swift_testing_forms(NSMutableArray *ids, Class ident, NSString *cls, NSString *method) {
+    NSString *full = method ? [NSString stringWithFormat:@"%@/%@", cls, method] : cls;
+    frostline_add_swift_testing(ids, ident, full);
+    NSRange dot = [cls rangeOfString:@"." options:NSBackwardsSearch];
+    if (dot.location != NSNotFound) {
+        NSString *bare = [cls substringFromIndex:dot.location + 1];
+        frostline_add_swift_testing(ids, ident, method ? [NSString stringWithFormat:@"%@/%@", bare, method] : bare);
+    }
+}
 static id frostline_skip_set;           // XCTTestIdentifierSet of the relaunch skip list
 static double frostline_timeout;        // 0 = unchanged
 static IMP orig_skip, orig_tt, orig_def, orig_max;
@@ -61,6 +92,7 @@ static NSArray *frostline_identifiers(NSString *text, BOOL aliases) {
             NSString *cls = [p[0] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
             id a = [[ident alloc] initWithClassName:cls];
             if (a) [ids addObject:a];
+            frostline_add_swift_testing_forms(ids, ident, cls, nil);   /* L3-0370: a whole Swift Testing suite */
             NSRange dot = [cls rangeOfString:@"." options:NSBackwardsSearch];
             if (aliases && dot.location != NSNotFound) {
                 id b = [[ident alloc] initWithClassName:[cls substringFromIndex:dot.location + 1]];
@@ -72,6 +104,7 @@ static NSArray *frostline_identifiers(NSString *text, BOOL aliases) {
         NSString *cls = p[0];
         id a = [[ident alloc] initWithClassName:cls methodName:p[1]];
         if (a) [ids addObject:a];
+        if (frostline_swift_testing_shaped(p[1])) frostline_add_swift_testing_forms(ids, ident, cls, p[1]);   /* L3-0370 */
         NSRange dot = [cls rangeOfString:@"." options:NSBackwardsSearch];
         if (aliases && dot.location != NSNotFound) {   // also the module-less form
             id b = [[ident alloc] initWithClassName:[cls substringFromIndex:dot.location + 1] methodName:p[1]];
@@ -85,14 +118,16 @@ static void frostline_build_skip(void) {
     const char *f = getenv("FROSTLINE_XCT_SKIP_FILE");
     if (!f || !*f) return;
     NSString *text = [NSString stringWithContentsOfFile:@(f) encoding:NSUTF8StringEncoding error:nil];
+    frostline_swift_ids_count = 0;
     frostline_skip_set = frostline_identifiers(text, YES);
-    fprintf(stderr, "frostline-xctconfig skip identifiers=%lu\n", (unsigned long)[frostline_skip_set count]);
+    fprintf(stderr, "frostline-xctconfig skip identifiers=%lu swift-testing=%d\n", (unsigned long)[frostline_skip_set count], frostline_swift_ids_count);
 }
 
 static void frostline_apply_only(id cfg) {
     const char *f = getenv("FROSTLINE_XCT_ONLY_FILE");
     if (!f || !*f) return;
     NSString *text = [NSString stringWithContentsOfFile:@(f) encoding:NSUTF8StringEncoding error:nil];
+    frostline_swift_ids_count = 0;
     NSArray *ids = frostline_identifiers(text, NO);
     Class set = objc_getClass("XCTTestIdentifierSet");
     SEL setter = sel_registerName("setTestsToRun:");
@@ -102,7 +137,7 @@ static void frostline_apply_only(id cfg) {
     }
     id selected = [[set alloc] initWithArray:ids];
     ((void (*)(id, SEL, id))objc_msgSend)(cfg, setter, selected);
-    fprintf(stderr, "frostline-xctconfig only identifiers=%lu\n", (unsigned long)ids.count);
+    fprintf(stderr, "frostline-xctconfig only identifiers=%lu swift-testing=%d\n", (unsigned long)ids.count, frostline_swift_ids_count);
 }
 
 static IMP orig_set_active;

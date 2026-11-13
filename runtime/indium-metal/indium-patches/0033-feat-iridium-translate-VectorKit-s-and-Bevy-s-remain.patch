@@ -1,0 +1,575 @@
+From 38344f128b300ad5d57d19350a6bceb6e1f504cf Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 21:49:34 +0000
+Subject: [PATCH 33/33] feat(iridium): translate VectorKit's and Bevy's
+ remaining shader forms
+
+Lab 3 v71 (L3-0374). Host checker, one function at a time with spirv-val: VectorKit's default.metallib (MapKit's
+renderer, 330 functions) 216 -> 309 translate and validate; Bevy's four naga libraries (flmslc of #307) 2 -> 4.
+
+- Function-constant predicates: air.normalize_function_constant_predicate.<iN> becomes zext(x != 0), and an argument
+  described {index, "air.function_constant", !pred, kind, ...} reads as its kind (the predicate is a specialised
+  constant by then).
+- fmin3 / fmax3 / fmedian3 and integer min3 / max3 / median3; extract_bits / insert_bits (OpBitField*).
+- air.sample_depth_<dim> (a depth texture sampled without a comparison): air.sample_texture's operands with one i32
+  after the sampler; the result is component 0.
+- fract clamps to the largest value below 1, as Metal specifies (fract(-1e-9f) was 1.0).
+- Derivatives of half values are taken in float (Vulkan derivatives are 32-bit only).
+- A half and a float texture no longer declare two identical OpTypeImage (invalid SPIR-V): the real sample type is not
+  part of the SPIR-V type.
+- Offset-0 views of a logical object's first member (LLVM drops a leading zero field / element step): getelementptr,
+  load and store follow member 0 / element 0 to the named type; a threadgroup element view of the same size likewise.
+- A constant byte offset into a logical object (getelementptr i8, +16) lands on the member that starts there.
+- A vector load / store over a logical array of its scalars (LLVM's load-store vectorizer) becomes one access per lane.
+- An array texture's coordinate type comes from the LLVM operand (a constant coordinate has no recorded type).
+FROSTLINE_IRIDIUM_FIRST_MEMBER=0 turns the offset-0 / byte-offset / lane rules off.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ private-include/iridium/dynamic-llvm.hpp |   4 +-
+ private-include/iridium/spirv.hpp        |   6 +-
+ src/iridium/air.cpp                      | 299 ++++++++++++++++++++++-
+ src/iridium/spirv.cpp                    |   5 +-
+ 4 files changed, 298 insertions(+), 16 deletions(-)
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 09661ca..2c70fa8 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -167,7 +167,9 @@ namespace Iridium {
+ 			_macro(LLVMGetEntryBasicBlock) \
+ 			_macro(LLVMInt1TypeInContext) \
+ 			_macro(LLVMConstNull) \
+-			_macro(LLVMTypeOf)
++			_macro(LLVMTypeOf) \
++			_macro(LLVMBuildICmp) \
++			_macro(LLVMBuildZExt)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+ 			extern DynamicFunction<decltype(_name)> _name;
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index 3f71d9d..8a99526 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -417,7 +417,6 @@ struct std::hash<Iridium::SPIRV::Type> {
+ 		result = ((result << 1) ^ std::hash<bool>()(type.imageIsMultisampled)) >> 1;
+ 		result = ((result << 1) ^ std::hash<uint8_t>()(type.imageIsSampledIndication)) >> 1;
+ 		result = ((result << 1) ^ std::hash<Iridium::SPIRV::ImageFormat>()(type.imageFormat)) >> 1;
+-		result = ((result << 1) ^ std::hash<Iridium::SPIRV::ResultID>()(type.imageRealSampleTypeID)) >> 1;
+ 		return result;
+ 	};
+ };
+@@ -576,6 +575,11 @@ namespace Iridium {
+ 			BitwiseXor = 198,
+ 			BitwiseAnd = 199,
+ 			Not = 200,
++			BitFieldInsert = 201,
++			BitFieldSExtract = 202,
++			BitFieldUExtract = 203,
++			BitReverse = 204,
++			BitCount = 205,
+ 			DPdx = 207,
+ 			DPdy = 208,
+ 			Fwidth = 209,
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 8439ead..d88ddc8 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -83,6 +83,28 @@ static void specializeFunctionConstants(LLVMModuleRef module, LLVMValueRef entry
+ 			}
+ 		}
+ 	}
++	// A function-constant predicate (a bool constant that decides whether an argument exists, or one the shader tests) is
++	// passed through air.normalize_function_constant_predicate.<iN>, which maps any non-zero value to 1: x != 0, widened
++	// back to the call's type (lab 3 v71, VectorKit's shaders; L3-0374).
++	for (auto func = DynamicLLVM::LLVMGetFirstFunction(module); func; func = DynamicLLVM::LLVMGetNextFunction(func)) {
++		size_t length = 0;
++		const char* name = DynamicLLVM::LLVMGetValueName2(func, &length);
++		if (std::string_view(name, length).rfind("air.normalize_function_constant_predicate.", 0) != 0) continue;
++		auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++		for (auto use = DynamicLLVM::LLVMGetFirstUse(func); use; ) {
++			auto user = DynamicLLVM::LLVMGetUser(use);
++			use = DynamicLLVM::LLVMGetNextUse(use);
++			if (!DynamicLLVM::LLVMIsACallInst(user) || DynamicLLVM::LLVMGetCalledValue(user) != func) continue;
++			auto argument = DynamicLLVM::LLVMGetOperand(user, 0);
++			DynamicLLVM::LLVMPositionBuilderBefore(builder, user);
++			auto nonzero = DynamicLLVM::LLVMBuildICmp(builder, LLVMIntNE, argument, DynamicLLVM::LLVMConstNull(DynamicLLVM::LLVMTypeOf(argument)), "");
++			auto type = DynamicLLVM::LLVMTypeOf(user);
++			auto value = type == bool1 ? nonzero : DynamicLLVM::LLVMBuildZExt(builder, nonzero, type, "");
++			DynamicLLVM::LLVMReplaceAllUsesWith(user, value);
++			DynamicLLVM::LLVMInstructionEraseFromParent(user);
++		}
++		DynamicLLVM::LLVMDisposeBuilder(builder);
++	}
+ 	std::vector<LLVMValueRef> initializers;
+ 	for (auto func = DynamicLLVM::LLVMGetFirstFunction(module); func; func = DynamicLLVM::LLVMGetNextFunction(func)) {
+ 		const char* section = DynamicLLVM::LLVMGetSection(func);
+@@ -590,6 +612,91 @@ static bool airIsThreadgroupBuffer(LLVMValueRef parameterOperand) {
+ 	return space && DynamicLLVM::LLVMIsAConstantInt(space) && DynamicLLVM::LLVMConstIntGetZExtValue(space) == 3;
+ }
+ 
++// lab 3 v71 (L3-0374): an access through an object's first member at offset 0. LLVM drops a leading zero struct-field or
++// array-element step ("getelementptr [16 x Row], ptr %grid" for Grid { [16 x Row] }, "store <4 x float>, ptr %m" for
++// { [2 x <4 x float>] }) because the address is the same. A logical object (local, constant, threadgroup) has no address to
++// reinterpret, so follow member 0 / element 0 from the object's type until it is the type the instruction names; `path`
++// gets one zero index per step, to put in front of the access chain. False when no such path exists (still refused).
++// FROSTLINE_IRIDIUM_FIRST_MEMBER=0 turns it off (the earlier refusals).
++static bool firstMemberPath(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID from, Iridium::SPIRV::ResultID want, std::vector<Iridium::SPIRV::ResultID>& path) {
++	using namespace Iridium;
++	static const bool off = [] { const char* v = getenv("FROSTLINE_IRIDIUM_FIRST_MEMBER"); return v && !strcmp(v, "0"); }();
++	if (off) return false;
++	for (int depth = 0; depth < 8 && from != want; ++depth) {
++		auto type = builder.reverseLookupType(from);
++		if (!type) return false;
++		if (type->backingType == SPIRV::Type::BackingType::Structure && !type->structureMembers.empty()) {
++			from = type->structureMembers[0].id;
++		} else if (type->backingType == SPIRV::Type::BackingType::Array || type->backingType == SPIRV::Type::BackingType::Vector) {
++			from = type->targetType;
++		} else {
++			return false;
++		}
++		path.push_back(builder.declareConstantScalar<int32_t>(0));
++	}
++	return from == want && !path.empty();
++}
++
++// lab 3 v71 (L3-0374): a vector access to a logical object that holds scalars ("load <4 x float>, ptr %row" for Row
++// { [16 x float] }: LLVM's load/store vectorizer merges adjacent element accesses). Follow member 0 / element 0 to an array
++// (or vector) of the vector's scalar type with room for every lane; `path` leads to that container, and lane k is element k.
++static bool scalarRunPath(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID from, Iridium::SPIRV::ResultID scalar, size_t lanes, std::vector<Iridium::SPIRV::ResultID>& path) {
++	using namespace Iridium;
++	static const bool off = [] { const char* v = getenv("FROSTLINE_IRIDIUM_FIRST_MEMBER"); return v && !strcmp(v, "0"); }();
++	if (off) return false;
++	for (int depth = 0; depth < 8; ++depth) {
++		auto type = builder.reverseLookupType(from);
++		if (!type) return false;
++		if ((type->backingType == SPIRV::Type::BackingType::Array || type->backingType == SPIRV::Type::BackingType::Vector) && type->targetType == scalar) {
++			return type->entryCount >= lanes;
++		}
++		if (type->backingType == SPIRV::Type::BackingType::Structure && !type->structureMembers.empty()) {
++			from = type->structureMembers[0].id;
++		} else if (type->backingType == SPIRV::Type::BackingType::Array) {
++			from = type->targetType;
++		} else {
++			return false;
++		}
++		path.push_back(builder.declareConstantScalar<int32_t>(0));
++	}
++	return false;
++}
++
++// lab 3 v71 (L3-0374): a constant byte offset into a logical object ("getelementptr i8, ptr %local, i64 16") lands on the
++// member that starts there: walk struct member offsets and array / vector strides until the offset is used up. `reached`
++// is that member's type; false when the offset falls inside a scalar or past the object.
++static bool byteOffsetPath(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID from, uint64_t offset, std::vector<Iridium::SPIRV::ResultID>& path, Iridium::SPIRV::ResultID& reached) {
++	using namespace Iridium;
++	static const bool off = [] { const char* v = getenv("FROSTLINE_IRIDIUM_FIRST_MEMBER"); return v && !strcmp(v, "0"); }();
++	if (off) return false;
++	for (int depth = 0; depth < 8 && offset != 0; ++depth) {
++		auto type = builder.reverseLookupType(from);
++		if (!type) return false;
++		if (type->backingType == SPIRV::Type::BackingType::Structure) {
++			size_t member = SIZE_MAX;
++			for (size_t i = 0; i < type->structureMembers.size(); ++i) {
++				if (type->structureMembers[i].offset <= offset) member = i;
++			}
++			if (member == SIZE_MAX) return false;
++			offset -= type->structureMembers[member].offset;
++			from = type->structureMembers[member].id;
++			path.push_back(builder.declareConstantScalar<int32_t>(static_cast<int32_t>(member)));
++		} else if (type->backingType == SPIRV::Type::BackingType::Array || type->backingType == SPIRV::Type::BackingType::Vector) {
++			auto element = builder.reverseLookupType(type->targetType);
++			if (!element) return false;
++			size_t stride = type->backingType == SPIRV::Type::BackingType::Array ? allocationSize(*element) : element->size;
++			if (stride == 0 || offset / stride >= type->entryCount) return false;
++			path.push_back(builder.declareConstantScalar<int32_t>(static_cast<int32_t>(offset / stride)));
++			offset %= stride;
++			from = type->targetType;
++		} else {
++			return false;
++		}
++	}
++	reached = from;
++	return offset == 0 && !path.empty();
++}
++
+ // Returns ResultIDInvalid when the getelementptr is not an element step into threadgroup memory (the caller's paths apply).
+ static Iridium::SPIRV::ResultID threadgroupElementGEP(Iridium::SPIRV::Builder& builder, LLVMValueRef inst, Iridium::SPIRV::ResultID base,
+ 	const Iridium::SPIRV::Type& baseType, Iridium::SPIRV::ResultID& resultType, const std::vector<Iridium::SPIRV::ResultID>& indices, size_t operandCount);
+@@ -1022,13 +1129,28 @@ static Iridium::SPIRV::ResultID llvmGEPToResultID(Iridium::SPIRV::Builder& build
+ 		// the source element type, so a getelementptr into it always starts with a zero index and
+ 		// becomes an access chain through the remaining ones.
+ 		auto first = DynamicLLVM::LLVMGetOperand(inst, 1);
++		auto llSource = DynamicLLVM::LLVMGetGEPSourceElementType(inst);
++		std::vector<SPIRV::ResultID> bytePath;
++		SPIRV::ResultID reached = SPIRV::ResultIDInvalid;
++		if (operandCount == 2 && DynamicLLVM::LLVMIsAConstantInt(first) && DynamicLLVM::LLVMConstIntGetSExtValue(first) > 0 &&
++			DynamicLLVM::LLVMGetTypeKind(llSource) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(llSource) == 8 &&
++			byteOffsetPath(builder, origType.targetType, DynamicLLVM::LLVMConstIntGetZExtValue(first), bytePath, reached)) {
++			resultType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, origType.pointerStorageClass, reached, 8));
++			resID = builder.encodeAccessChain(resultType, tmp2, bytePath);
++			builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++			builder.setResultType(resID, resultType);
++			return resID;
++		}
+ 		if (!DynamicLLVM::LLVMIsAConstantInt(first) || DynamicLLVM::LLVMConstIntGetZExtValue(first) != 0) {
+ 			throw ImpossibleResultID("getelementptr steps past a local or constant object");
+ 		}
+-		if (llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMGetGEPSourceElementType(inst)) != origType.targetType) {
++		std::vector<SPIRV::ResultID> prefix;
++		auto gepSource = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMGetGEPSourceElementType(inst));
++		if (gepSource != origType.targetType && !firstMemberPath(builder, origType.targetType, gepSource, prefix)) {
+ 			throw ImpossibleResultID("getelementptr reinterprets a local or constant object");
+ 		}
+ 		indices.erase(indices.begin());
++		indices.insert(indices.begin(), prefix.begin(), prefix.end());
+ 		resID = indices.empty() ? tmp2 : builder.encodeAccessChain(resultType, tmp2, indices);
+ 	} else {
+ 		// Every buffer argument is a physical pointer; the other storage classes
+@@ -1076,8 +1198,14 @@ static Iridium::SPIRV::ResultID threadgroupElementGEP(Iridium::SPIRV::Builder& b
+ 
+ 	auto signed64Type = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, true));
+ 	SPIRV::ResultID step = SPIRV::ResultIDInvalid;
++	std::vector<SPIRV::ResultID> prefix;
++	auto sourceInfo = builder.reverseLookupType(llvmTypeToSPIRVType(builder, llSource));
+ 	if (llvmTypeToSPIRVType(builder, llSource) == view.elementType) {
+ 		step = indices[0];
++	} else if (sourceInfo && view.elementSize != 0 && allocationSize(*sourceInfo) == view.elementSize &&
++		firstMemberPath(builder, view.elementType, llvmTypeToSPIRVType(builder, llSource), prefix)) {
++		// the element's first member, as big as the element: the first index still counts elements
++		step = indices[0];
+ 	} else if (DynamicLLVM::LLVMGetTypeKind(llSource) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(llSource) == 8 &&
+ 		operandCount == 2 && firstConstant && view.elementSize != 0 && DynamicLLVM::LLVMConstIntGetSExtValue(first) % int64_t(view.elementSize) == 0) {
+ 		// a byte offset that lands on an element: the result points at that element
+@@ -1089,6 +1217,7 @@ static Iridium::SPIRV::ResultID threadgroupElementGEP(Iridium::SPIRV::Builder& b
+ 	auto index = builder.encodeArithBinop(SPIRV::Opcode::IAdd, signed64Type, view.index, step);
+ 	builder.setResultType(index, signed64Type);
+ 	std::vector<SPIRV::ResultID> chain { index };
++	chain.insert(chain.end(), prefix.begin(), prefix.end());
+ 	chain.insert(chain.end(), indices.begin() + 1, indices.end());
+ 	auto resID = builder.encodeAccessChain(resultType, view.object, chain);
+ 	if (tlsElementViews && chain.size() == 1) {
+@@ -1270,6 +1399,15 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			{ "cross", GLSLOpcode::Cross, 2 }, { "reflect", GLSLOpcode::Reflect, 2 },
+ 		};
+ 
++		// MSL fract(x) = min(x - floor(x), the largest value below 1): GLSL Fract alone gives 1.0 for tiny negative x
++		// (fract(-1e-9f) is 1 - 1e-9, which rounds to 1.0f). Lab 3 v71 (L3-0374), from the build stream's math-table audit.
++		if (fn == "fract") {
++			auto raw = builder.encodeGLSLOp(GLSLOpcode::Fract, type, { operand(0) });
++			builder.setResultType(raw, type);
++			bool half = parts[2].find("f16") != std::string_view::npos;
++			resID = builder.encodeGLSLOp(GLSLOpcode::FMin, type, { raw, floatConstantOfType(builder, type, half ? 0x1.ffcp-1 : 0x1.fffffep-1) });
++			return true;
++		}
+ 		for (auto& op: mathOps) {
+ 			if (op.name == fn) {
+ 				std::vector<ResultID> arguments;
+@@ -1281,6 +1419,25 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			}
+ 		}
+ 
++		// three-operand min / max / median (lab 3 v71, L3-0374; VectorKit's overlay fragments)
++		if (fn == "fmin3" || fn == "fmax3" || fn == "fmedian3") {
++			auto lo = builder.encodeGLSLOp(GLSLOpcode::FMin, type, { operand(0), operand(1) });
++			builder.setResultType(lo, type);
++			if (fn == "fmedian3") {
++				auto hi = builder.encodeGLSLOp(GLSLOpcode::FMax, type, { operand(0), operand(1) });
++				builder.setResultType(hi, type);
++				auto upper = builder.encodeGLSLOp(GLSLOpcode::FMin, type, { hi, operand(2) });
++				builder.setResultType(upper, type);
++				resID = builder.encodeGLSLOp(GLSLOpcode::FMax, type, { lo, upper });
++			} else if (fn == "fmin3") {
++				resID = builder.encodeGLSLOp(GLSLOpcode::FMin, type, { lo, operand(2) });
++			} else {
++				auto hi = builder.encodeGLSLOp(GLSLOpcode::FMax, type, { operand(0), operand(1) });
++				builder.setResultType(hi, type);
++				resID = builder.encodeGLSLOp(GLSLOpcode::FMax, type, { hi, operand(2) });
++			}
++			return true;
++		}
+ 		if (fn == "saturate") {
+ 			resID = builder.encodeGLSLOp(GLSLOpcode::FClamp, type, { operand(0), floatConstantOfType(builder, type, 0), floatConstantOfType(builder, type, 1) });
+ 			return true;
+@@ -1303,7 +1460,18 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			return true;
+ 		}
+ 		if (fn == "dfdx" || fn == "dfdy" || fn == "fwidth") {
+-			resID = builder.encodeOp(fn == "dfdx" ? Opcode::DPdx : (fn == "dfdy" ? Opcode::DPdy : Opcode::Fwidth), type, { operand(0) });
++			auto opcode = fn == "dfdx" ? Opcode::DPdx : (fn == "dfdy" ? Opcode::DPdy : Opcode::Fwidth);
++			// Vulkan derivatives are 32-bit only: a half value is widened, derived and narrowed (lab 3 v71, L3-0374)
++			if (parts[2].find("f16") != std::string_view::npos) {
++				auto float32 = builder.declareType(Type(Type::FloatTag {}, 32));
++				auto typeInfo = *builder.reverseLookupType(type);
++				auto wide = typeInfo.backingType == Type::BackingType::Vector ? builder.declareType(Type(Type::VectorTag {}, typeInfo.entryCount, float32)) : float32;
++				auto derived = builder.encodeOp(opcode, wide, { builder.encodeFConvert(wide, operand(0)) });
++				builder.setResultType(derived, wide);
++				resID = builder.encodeFConvert(type, derived);
++				return true;
++			}
++			resID = builder.encodeOp(opcode, type, { operand(0) });
+ 			return true;
+ 		}
+ 		return false;
+@@ -1358,6 +1526,34 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 			resID = builder.encodeGLSLOp(opcode, type, { operand(0), operand(1) });
+ 			return true;
+ 		}
++		// lab 3 v71 (L3-0374): three-operand min / max / median and bit-field extract / insert
++		if (fn == "min3" || fn == "max3" || fn == "median3") {
++			auto mn = isSigned ? GLSLOpcode::SMin : GLSLOpcode::UMin, mx = isSigned ? GLSLOpcode::SMax : GLSLOpcode::UMax;
++			auto lo = builder.encodeGLSLOp(mn, type, { operand(0), operand(1) });
++			builder.setResultType(lo, type);
++			auto hi = builder.encodeGLSLOp(mx, type, { operand(0), operand(1) });
++			builder.setResultType(hi, type);
++			if (fn == "min3") {
++				resID = builder.encodeGLSLOp(mn, type, { lo, operand(2) });
++			} else if (fn == "max3") {
++				resID = builder.encodeGLSLOp(mx, type, { hi, operand(2) });
++			} else {
++				auto upper = builder.encodeGLSLOp(mn, type, { hi, operand(2) });
++				builder.setResultType(upper, type);
++				resID = builder.encodeGLSLOp(mx, type, { lo, upper });
++			}
++			return true;
++		}
++		if (fn == "extract_bits") {
++			// MSL extract_bits(x, offset, bits): unsigned zero-extends, signed sign-extends the field
++			resID = builder.encodeOp(isSigned ? Opcode::BitFieldSExtract : Opcode::BitFieldUExtract, type, { operand(0), operand(1), operand(2) });
++			return true;
++		}
++		if (fn == "insert_bits") {
++			// MSL insert_bits(base, insert, offset, bits)
++			resID = builder.encodeOp(Opcode::BitFieldInsert, type, { operand(0), operand(1), operand(2), operand(3) });
++			return true;
++		}
+ 		if (fn == "clamp") {
+ 			resID = builder.encodeGLSLOp(isSigned ? GLSLOpcode::SClamp : GLSLOpcode::UClamp, type, { operand(0), operand(1), operand(2) });
+ 			return true;
+@@ -1434,7 +1630,12 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	using namespace Iridium::SPIRV;
+ 
+ 	bool compare = name.substr(0, 25) == "air.sample_compare_depth_";
+-	bool sample = name.substr(0, 19) == "air.sample_texture_" || compare;
++	// lab 3 v71 (L3-0374): a depth texture sampled without a comparison. The one call shape measured (VectorKit):
++	//   { float, i8 } air.sample_depth_2d.f32(texture, sampler, i32, float2 coord, i1, int2 offset, i1 lod flag, float lod, float, i32)
++	// is air.sample_texture_2d's with one i32 after the sampler; the result is the depth (component 0 of the sample).
++	bool sampleDepth = name.substr(0, 17) == "air.sample_depth_";
++	unsigned depthShift = sampleDepth ? 1 : 0;
++	bool sample = name.substr(0, 19) == "air.sample_texture_" || compare || sampleDepth;
+ 	bool read = name.substr(0, 17) == "air.read_texture_";
+ 	bool write = name.substr(0, 18) == "air.write_texture_";
+ 	bool width = name == "air.get_width_texture_2d";
+@@ -1483,8 +1684,10 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		unsigned next = 1;
+ 		auto coordinates = operand(next++);
+ 		if (arrayed) {
+-			auto coordinateType = *builder.reverseLookupType(builder.lookupResultType(coordinates));
+-			auto componentType = coordinateType.backingType == Type::BackingType::Vector ? coordinateType.targetType : builder.lookupResultType(coordinates);
++			// from the LLVM operand: a constant coordinate has no recorded result type (lab 3 v71, L3-0374)
++			auto coordinateTypeID = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, 1)));
++			auto coordinateType = *builder.reverseLookupType(coordinateTypeID);
++			auto componentType = coordinateType.backingType == Type::BackingType::Vector ? coordinateType.targetType : coordinateTypeID;
+ 			std::vector<uint32_t> components;
+ 			for (unsigned i = 0; i < dims; ++i) {
+ 				components.push_back(dims == 1 ? coordinates : builder.encodeCompositeExtract(componentType, coordinates, { i }));
+@@ -1591,15 +1794,18 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		}
+ 	}
+ 	// an array texture takes the layer as another coordinate (a float one when sampling)
+-	auto coordinates = operand(compare ? 3 : (sample ? 2 : 1 + readShift));
++	unsigned coordinateIndex = compare ? 3 : (sample ? 2 + depthShift : 1 + readShift);
++	auto coordinates = operand(coordinateIndex);
+ 	if (arrayed) {
+-		auto coordinateType = *builder.reverseLookupType(builder.lookupResultType(coordinates));
+-		auto componentType = coordinateType.backingType == Type::BackingType::Vector ? coordinateType.targetType : builder.lookupResultType(coordinates);
++		// from the LLVM operand: a constant coordinate has no recorded result type (lab 3 v71, L3-0374)
++		auto coordinateTypeID = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, coordinateIndex)));
++		auto coordinateType = *builder.reverseLookupType(coordinateTypeID);
++		auto componentType = coordinateType.backingType == Type::BackingType::Vector ? coordinateType.targetType : coordinateTypeID;
+ 		std::vector<uint32_t> components;
+ 		for (unsigned i = 0; i < dims; ++i) {
+ 			components.push_back(dims == 1 ? coordinates : builder.encodeCompositeExtract(componentType, coordinates, { i }));
+ 		}
+-		auto layer = operand(sample ? 3 : 2 + readShift);
++		auto layer = operand(sample ? 3 + depthShift : 2 + readShift);
+ 		if (sample) {
+ 			layer = builder.encodeOp(Opcode::ConvertSToF, componentType, { layer });
+ 		}
+@@ -1622,7 +1828,7 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		// The operands that follow the coordinates (and the layer, or the depth reference) are an offset
+ 		// (not for cube textures), a flag that selects an explicit LOD, and that LOD.
+ 		bool cube = imageType.imageDimensionality == Dim::eCube;
+-		unsigned lodFlagIndex = compare ? (cube ? 5 : 7) : (cube ? 3 : 5) + layerOperands;
++		unsigned lodFlagIndex = compare ? (cube ? 5 : 7) : (cube ? 3 : 5) + layerOperands + depthShift;
+ 		auto offset = cube ? nullptr : DynamicLLVM::LLVMGetOperand(inst, lodFlagIndex - 1);
+ 		auto lodFlag = DynamicLLVM::LLVMGetOperand(inst, lodFlagIndex);
+ 		if (!DynamicLLVM::LLVMIsAConstantInt(lodFlag)) {
+@@ -1657,6 +1863,11 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 			return true;
+ 		}
+ 		value = builder.encodeOp(explicitLod ? Opcode::ImageSampleExplicitLod : Opcode::ImageSampleImplicitLod, texelType, arguments);
++		if (sampleDepth) {
++			builder.setResultType(value, texelType);
++			finish(convertTexel(builder, builder.encodeCompositeExtract(imageType.targetType, value, { 0 }), imageType.targetType, valueTypeID));
++			return true;
++		}
+ 	} else {
+ 		std::vector<uint32_t> arguments { image, coordinates };
+ 		if (!storage) {
+@@ -1699,12 +1910,23 @@ static std::vector<Iridium::StructMemberInfo> airStructMembers(LLVMValueRef node
+ 	return members;
+ }
+ 
++// An argument that exists only when a function constant holds is described as
++// {index, "air.function_constant", !{predicate global, type, name}, kind, ...}; the rest reads like any other argument.
++// Drop the two-operand prefix so the kind is at [1] (lab 3 v71, L3-0374). The predicate is a specialised constant by
++// then, so code that reads an absent argument is dead.
++static void airStripFunctionConstant(std::vector<LLVMValueRef>& info) {
++	if (info.size() > 3 && DynamicLLVM::LLVMIsAMDString(info[1]) && llvmMDStringToStringView(info[1]) == "air.function_constant") {
++		info.erase(info.begin() + 1, info.begin() + 3);
++	}
++}
++
+ // The reflection information for a buffer, texture, sampler or vertex stage-input parameter (lab 3 v64: a
+ // vertex input's index is its attribute index, air.location_index, for -[MTLFunction vertexAttributes]);
+ // other parameters (fragment inputs and built-ins) have none.
+ static std::optional<Iridium::ArgumentInfo> airArgumentInfo(LLVMValueRef parameterOperand) {
+ 	std::vector<LLVMValueRef> info(DynamicLLVM::LLVMGetMDNodeNumOperands(parameterOperand));
+ 	DynamicLLVM::LLVMGetMDNodeOperands(parameterOperand, info.data());
++	airStripFunctionConstant(info);
+ 	if (info.size() < 2 || !DynamicLLVM::LLVMIsAMDString(info[1])) {
+ 		return std::nullopt;
+ 	}
+@@ -2254,6 +2476,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		// everything after that depends on the kind
+ 		std::vector<LLVMValueRef> parameterInfo(DynamicLLVM::LLVMGetMDNodeNumOperands(parameterOperand));
+ 		DynamicLLVM::LLVMGetMDNodeOperands(parameterOperand, parameterInfo.data());
++		airStripFunctionConstant(parameterInfo);
+ 
+ 		auto kind = llvmMDStringToStringView(parameterInfo[1]);
+ 
+@@ -2275,6 +2498,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			// everything after that depends on the kind
+ 			std::vector<LLVMValueRef> parameterInfo(DynamicLLVM::LLVMGetMDNodeNumOperands(parameterOperand));
+ 			DynamicLLVM::LLVMGetMDNodeOperands(parameterOperand, parameterInfo.data());
++			airStripFunctionConstant(parameterInfo);
+ 
+ 			auto kind = llvmMDStringToStringView(parameterInfo[1]);
+ 
+@@ -2341,6 +2565,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		// everything after that depends on the kind
+ 		std::vector<LLVMValueRef> parameterInfo(DynamicLLVM::LLVMGetMDNodeNumOperands(parameterOperand));
+ 		DynamicLLVM::LLVMGetMDNodeOperands(parameterOperand, parameterInfo.data());
++		airStripFunctionConstant(parameterInfo);
+ 
+ 		auto kind = llvmMDStringToStringView(parameterInfo[1]);
+ 		auto llparam = DynamicLLVM::LLVMGetParam(_function, i);
+@@ -2634,6 +2859,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		// everything after that depends on the kind
+ 		std::vector<LLVMValueRef> parameterInfo(DynamicLLVM::LLVMGetMDNodeNumOperands(parameterOperand));
+ 		DynamicLLVM::LLVMGetMDNodeOperands(parameterOperand, parameterInfo.data());
++		airStripFunctionConstant(parameterInfo);
+ 
+ 		auto kind = llvmMDStringToStringView(parameterInfo[1]);
+ 
+@@ -2774,6 +3000,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		// everything after that depends on the kind
+ 		std::vector<LLVMValueRef> parameterInfo(DynamicLLVM::LLVMGetMDNodeNumOperands(parameterOperand));
+ 		DynamicLLVM::LLVMGetMDNodeOperands(parameterOperand, parameterInfo.data());
++		airStripFunctionConstant(parameterInfo);
+ 
+ 		auto kind = llvmMDStringToStringView(parameterInfo[1]);
+ 
+@@ -2956,6 +3183,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		for (size_t i = 0; i < parameterOperands.size(); ++i) {
+ 			std::vector<LLVMValueRef> parameterInfo(DynamicLLVM::LLVMGetMDNodeNumOperands(parameterOperands[i]));
+ 			DynamicLLVM::LLVMGetMDNodeOperands(parameterOperands[i], parameterInfo.data());
++			airStripFunctionConstant(parameterInfo);
+ 			if (parameterInfo.size() < 3 || !DynamicLLVM::LLVMIsAMDString(parameterInfo[1]) || llvmMDStringToStringView(parameterInfo[1]) != "air.render_target" ||
+ 				!DynamicLLVM::LLVMIsAConstantInt(parameterInfo[2])) {
+ 				continue;
+@@ -3392,7 +3620,33 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						LayoutFreeScope layoutFree(true);
+ 						type = llvmTypeToSPIRVType(builder, targetType);
+ 						if (type != opType.targetType) {
+-							throw ImpossibleResultID("load reinterprets a local or constant object");
++							std::vector<SPIRV::ResultID> path;
++							auto loadType = builder.reverseLookupType(type);
++							if (firstMemberPath(builder, opType.targetType, type, path)) {
++								auto memberPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, opType.pointerStorageClass, type, 8));
++								op = builder.encodeAccessChain(memberPtrType, op, path);
++								builder.setResultType(op, memberPtrType);
++							} else if (loadType && loadType->backingType == SPIRV::Type::BackingType::Vector &&
++								scalarRunPath(builder, opType.targetType, loadType->targetType, loadType->entryCount, (path = {}, path))) {
++								// one load per lane, then the vector
++								auto lanePtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, opType.pointerStorageClass, loadType->targetType, 8));
++								std::vector<SPIRV::ResultID> lanes;
++								for (size_t k = 0; k < loadType->entryCount; ++k) {
++									auto chain = path;
++									chain.push_back(builder.declareConstantScalar<int32_t>(static_cast<int32_t>(k)));
++									auto lanePtr = builder.encodeAccessChain(lanePtrType, op, chain);
++									builder.setResultType(lanePtr, lanePtrType);
++									auto lane = builder.encodeLoad(loadType->targetType, lanePtr, 0);
++									builder.setResultType(lane, loadType->targetType);
++									lanes.push_back(lane);
++								}
++								auto resID = builder.encodeOp(SPIRV::Opcode::CompositeConstruct, type, lanes);
++								builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++								builder.setResultType(resID, type);
++								break;
++							} else {
++								throw ImpossibleResultID("load reinterprets a local or constant object");
++							}
+ 						}
+ 						alignment = 0;
+ 					} else if (opDerefType.backingType == SPIRV::Type::BackingType::RuntimeArray) {
+@@ -3459,7 +3713,28 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					if (logical) {
+ 						// see the LLVMLoad case
+ 						if (storePtrType != builder.lookupResultType(ptr)) {
+-							throw ImpossibleResultID("store reinterprets a local object");
++							std::vector<SPIRV::ResultID> path;
++							auto valueTypeID = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(llval));
++							auto valueType = builder.reverseLookupType(valueTypeID);
++							if (firstMemberPath(builder, opType.targetType, valueTypeID, path)) {
++								ptr = builder.encodeAccessChain(storePtrType, ptr, path);
++								builder.setResultType(ptr, storePtrType);
++							} else if (valueType && valueType->backingType == SPIRV::Type::BackingType::Vector &&
++								scalarRunPath(builder, opType.targetType, valueType->targetType, valueType->entryCount, (path = {}, path))) {
++								// one store per lane
++								auto lanePtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, opType.pointerStorageClass, valueType->targetType, 8));
++								for (size_t k = 0; k < valueType->entryCount; ++k) {
++									auto chain = path;
++									chain.push_back(builder.declareConstantScalar<int32_t>(static_cast<int32_t>(k)));
++									auto lanePtr = builder.encodeAccessChain(lanePtrType, ptr, chain);
++									builder.setResultType(lanePtr, lanePtrType);
++									auto lane = builder.encodeCompositeExtract(valueType->targetType, val, { static_cast<uint32_t>(k) });
++									builder.encodeStore(lanePtr, lane, 0);
++								}
++								break;
++							} else {
++								throw ImpossibleResultID("store reinterprets a local object");
++							}
+ 						}
+ 						alignment = 0;
+ 					} else if (storePtrType != builder.lookupResultType(ptr)) {
+diff --git a/src/iridium/spirv.cpp b/src/iridium/spirv.cpp
+index e93a14a..c44a51b 100644
+--- a/src/iridium/spirv.cpp
++++ b/src/iridium/spirv.cpp
+@@ -42,8 +42,9 @@ bool Iridium::SPIRV::Type::operator==(const Type& other) const {
+ 		imageIsArrayed != other.imageIsArrayed ||
+ 		imageIsMultisampled != other.imageIsMultisampled ||
+ 		imageIsSampledIndication != other.imageIsSampledIndication ||
+-		imageFormat != other.imageFormat ||
+-		imageRealSampleTypeID != other.imageRealSampleTypeID
++		imageFormat != other.imageFormat
++		// imageRealSampleTypeID is not part of the SPIR-V type: a half and a float texture are both OpTypeImage %float,
++		// and two equal declarations are invalid SPIR-V ("Duplicate non-aggregate type declarations"; lab 3 v71, L3-0374)
+ 	) {
+ 		return false;
+ 	}
+-- 
+2.43.0
+

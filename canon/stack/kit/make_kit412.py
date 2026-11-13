@@ -47,7 +47,12 @@ def sha(p):
     return h.hexdigest()
 
 
+BACKUP = __import__('re').compile(r'\.(pre-[\w.-]+|bak\w*|orig)$')   # canon4.34: the 4.33 kit shipped stack/xct/libFrostlineXCTConfig2.dylib.pre-c427r2
+
+
 def put(rel, src=None, text=None, mode=0o644):
+    if src is not None and BACKUP.search(Path(rel).name):   # canon4.34: a lab backup (.pre-*, .bak, .orig) never ships
+        return None
     d = STAGE / rel
     d.parent.mkdir(parents=True, exist_ok=True)
     if text is not None:
@@ -80,7 +85,7 @@ put('frostline/PROVIDER-HEAD', text=head + '\n')
 # 2. stack: tools, runner (kit-generated), setup inputs, xct helper, rnskia headers
 TOOLS = ['frostline.py', 'frostline_mcp.py', 'frostline_test.py', 'frostline_setup.py', 'frostline_doctor.py', 'killrun.py',
          'stallsnap.py', 'sigtrace.sh', 'sample.sh', 'monitor.py', 'metro-ws-front.py', 'make_additions_xct49.py', 'trust_roots.py',
-         'frostline_config.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py']   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
+         'frostline_config.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py']   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
 for t in TOOLS:
     put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
 for t in ('kit_verify.py', 'frostline_derive.py'):
@@ -139,6 +144,12 @@ put('bin/frostline', text='#!/bin/sh\n# frostline CLI (installed kit). FROSTLINE
     '  exec python3 -P -c \'import sys; sys.argv[0] = sys.argv.pop(1); sys.path.insert(0, sys.argv[0].rpartition("/")[0]); import frostline; frostline.main()\' "$FROSTLINE_HOME/stack/tools/frostline.py" "$@"\n'
     'fi\n'
     'exec python3 -B "$FROSTLINE_HOME/stack/tools/frostline.py" "$@"\n', mode=0o755)
+# canon4.34: the licences and the GPL source offer for the Darling fork (stack/legal; `frostline --version` prints the offer)
+LEGAL = S / 'legal'
+for name, dest in (('LICENSE', 'LICENSE'), ('THIRD-PARTY-NOTICES', 'THIRD-PARTY-NOTICES'), ('SOURCE-OFFER.json', 'stack/SOURCE-OFFER.json')):
+    if not (LEGAL / name).is_file():
+        raise SystemExit('make_kit: stack/legal/%s is missing (canon4.34: every kit carries its licences and source offer)' % name)
+    put(dest, LEGAL / name)
 # docs + the installer (also shipped next to the kit tar)
 DOCS = S / 'kit/docs'
 for d in sorted(DOCS.glob('*.md')) if DOCS.is_dir() else []:

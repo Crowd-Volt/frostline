@@ -15,6 +15,7 @@
 #                     on a set-up machine) instead of downloading it: about 13 GB of disk instead of 80, mounted read-only;
 #                     - reads it from stdin (curl URL | sudo ./install.sh --yes --image -), so it is on disk only once
 #   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
+#   --keep-prev       on an upgrade, keep the old kit in PREFIX.prev (frostline update --rollback goes back to it)
 #   --no-admin-rule   do not let the installing admin run frostline without a password
 #   -v, --verbose     every check and every command's output (the log always has them)
 #   --force           continue although a platform check failed (unsupported; for experiments)
@@ -32,7 +33,7 @@
 set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0
-VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1
+VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -44,6 +45,7 @@ while [ $# -gt 0 ]; do
     --no-setup) RUN_SETUP=0 ;;
     --image) IMAGE="$2"; shift ;;
     --no-prewarm) PREWARM=0 ;;
+    --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
     --no-admin-rule) ADMIN_RULE=0 ;;
     --force) FORCE=1 ;;
     -v|--verbose) VERBOSE=1 ;;
@@ -261,6 +263,14 @@ else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c "chmod 0440
 # ---- 6. files ---------------------------------------------------------------------------------------------------------
 if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's devices and background jobs run in the service user's own systemd manager
   SVC_UID=$(id -u "$SVC_USER")
+  # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
+  # background lock (reorder passes, ~30 min), so the new kit's cache never built and every launch ran uncached beside its launches
+  # (MEASURED fresh VM, 65-75 s per app). Stop it by the PID in its own holder file, after checking that PID is that job.
+  BGH="$STATE/frostline-agent/bgcache.holder"; BGP=0
+  [ -f "$BGH" ] && BGP=$(python3 -c 'import json,sys;print(int(json.load(open(sys.argv[1])).get("pid") or 0))' "$BGH" 2>/dev/null || echo 0)
+  if [ "${BGP:-0}" -gt 1 ] && tr '\000' ' ' < "/proc/$BGP/cmdline" 2>/dev/null | grep -q "frostline.py _cache-build" && [ "$(stat -c %U "/proc/$BGP" 2>/dev/null)" = "$SVC_USER" ]; then
+    doit "Stop the background shared-cache job" kill "$BGP"
+  fi
   doit "Stop the running Frostline" systemctl stop "user@$SVC_UID.service"
   doit "Old kit to $PREFIX.prev" sh -c "rm -rf '$PREFIX.prev' && mv '$PREFIX' '$PREFIX.prev'"
   doit "Start the service user's manager" systemctl start "user@$SVC_UID.service"
@@ -273,9 +283,14 @@ WRAPPER="#!/bin/sh
 # frostline (install.sh): the CLI runs as the service user; from any other account it is handed over with sudo
 export FROSTLINE_HOME=$PREFIX FROSTLINE_STATE=$STATE
 if [ \"\$(id -un)\" = $SVC_USER ]; then exec $PREFIX/bin/frostline \"\$@\"; fi
+if [ \"\${1:-}\" = update ] && [ -f /usr/local/lib/frostline/frostline_update.py ]; then exec python3 -B /usr/local/lib/frostline/frostline_update.py \"\$@\"; fi
 exec python3 -B $PREFIX/stack/tools/frostline_client.py \"\$@\"
 "
 doit "The frostline command" sh -c "printf '%s' '$WRAPPER' > '$WRAP.tmp.$$' && chmod 0755 '$WRAP.tmp.$$' && mv -f '$WRAP.tmp.$$' '$WRAP'"
+# canon4.34: `frostline update` (run as the admin) lives outside the kit, so it works from whichever kit is active after a rollback
+if [ "$PHASE" = preflight ] || [ -f "$PREFIX/stack/tools/frostline_update.py" ]; then
+  doit "The frostline update command" sh -c "install -d -m 0755 /usr/local/lib/frostline && install -m 0644 '$PREFIX/stack/tools/frostline_update.py' /usr/local/lib/frostline/frostline_update.py"
+fi
 
 # ---- 7. systemd housekeeping -----------------------------------------------------------------------------------------
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-gc.timer" ]; then
@@ -326,7 +341,7 @@ echo
 if [ "$MODE" = check ]; then
   echo "  ${D}$WOULD change$([ $WOULD = 1 ] || echo s) would be made. Nothing was changed.${N}"; [ "$FAIL" -eq 0 ]; exit $?
 fi
-if [ "$UPGRADE" = 1 ] && [ "$RUN_SETUP" = 1 ]; then rm -rf "$PREFIX.prev"; log "upgrade: removed $PREFIX.prev"; fi   # canon4.23
+if [ "$UPGRADE" = 1 ] && [ "$RUN_SETUP" = 1 ] && [ "$KEEP_PREV" = 0 ]; then rm -rf "$PREFIX.prev"; log "upgrade: removed $PREFIX.prev"; fi   # canon4.23 (canon4.34: unless --keep-prev)
 ELAPSED=$(( $(date +%s) - T0 ))
 HOSTIP=$(hostname -I 2>/dev/null | awk '{print $1}')
 [ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${N}  ${D}(your apps and their data are kept)${N}"

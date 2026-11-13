@@ -394,6 +394,17 @@ def r_screenshot(ui, o, cfg):
     return [_ok(ui, 'Saved %s  %s' % (o.get('path'), _dim(ui, '(%dx%d)' % (o.get('w', 0), o.get('h', 0)))))]
 
 
+def r_report(ui, o, cfg):
+    lines = [_ok(ui, 'Report  %s' % o.get('session'))]
+    lines.append('  Bundle  %s' % o.get('path'))
+    lines.append('  Size    %.1f MB · %d screenshot%s' % (o.get('size_mb', 0), o.get('screenshots', 0),
+                                                       '' if o.get('screenshots', 0) == 1 else 's'))
+    tree = (o.get('ui_tree') or {}).get('source', 'unavailable')
+    lines.append('  Audit   0 secret values · %d crash report(s) · ui-tree %s' % (o.get('ips', 0), tree))
+    lines.append('  Send    the .tar.gz yourself (report never uploads)')
+    return lines
+
+
 def r_point(ui, o, cfg):
     return [_ok(ui, '%s %s' % (o.get('cmd'), ' '.join(str(int(o[k])) for k in ('x', 'y') if k in o)))]
 
@@ -509,7 +520,8 @@ RENDER = {'push-file': r_push, 'up': r_up, 'data': r_data, 'down': r_down, 'stat
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
           'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still')],
-          'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))]}
+          'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
+          'report': r_report}
 
 
 # ---------------------------------------------------------------------------------------------------- failures
@@ -596,6 +608,7 @@ HELP = [
                         ('swipe X1 Y1 X2 Y2 · back', 'swipe, go back'),
                         ('wait-stable', 'wait until the screen stops changing')]),
     ('When things go wrong', [('doctor', 'check this machine, or explain the last launch'),
+                              ('report', 'one scrubbed, audited bug bundle (.tar.gz) to send us'),
                               ('logs [--native]', "the app's logs"),
                               ('status', 'is something running?')]),
     ('Agents and CI', [('mcp', 'MCP server on stdio (Claude Code: frostline mcp --connect)'),

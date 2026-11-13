@@ -58,9 +58,10 @@ def prune(root, keep_key):
     removed = []
     for p in gens[KEEP_GENERATIONS:]:
         if p.name != keep_key:
-            for f in p.rglob('*'):
-                if f.is_file():
-                    f.chmod(0o600)
+            # lab 3 v72 (L3-0376) / v75 (L3-0385): no file is chmod-ed. A carried generation hard-links its cache files and
+            # host copies, and the mode lives on the inode: a chmod here made the other generation's copy writable, so it was
+            # refused at admission (MEASURED lab 3 v74: canon 4.33's prune chmod-ed 0600 every file it removed). Unlinking
+            # needs write permission on the (0700) directories only.
             shutil.rmtree(p)
             removed.append(p.name)
     return removed
@@ -148,6 +149,61 @@ def _owned_read_only(p):
     return stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and not s.st_mode & 0o222
 
 
+HEAL_ENV = 'FROSTLINE_DYLD_HEAL'   # lab 3 v75 (L3-0385): '0' = refuse a cache file whose mode alone changed (as before)
+CTIME_STRICT_ENV = 'FROSTLINE_DYLD_CTIME_STRICT'   # lab 3 v75 (L3-0386): '1' = an image's ctime must match too (as before)
+WITHDRAW_ENV = 'FROSTLINE_DYLD_WITHDRAW'   # lab 3 v75 (L3-0385): '0' = keep a refused generation in place (as before)
+
+
+def _read_only_or_healed(p, healed):
+    """lab 3 v75 (L3-0385): _owned_read_only, except that a regular file of this user whose only problem is a write bit is
+    made read-only again (and named in healed). Generations share cache files and host copies by hard link (carry, L3-0376),
+    and a mode is the inode's: a kit whose prune() chmod-ed every file of a generation it removed (canon <= 4.33) made the
+    surviving generation's copy 0600 with its bytes intact (MEASURED lab 3 v74/v75: d1a1523f's .01 and host copies, ctime =
+    476ce765's publication, digests equal to the receipt), and admission refused it as 'cache output differs' for good. The
+    caller's digest check follows, after the mode is restored, so a changed content is still refused."""
+    s = p.lstat()
+    if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid():
+        return False
+    if not s.st_mode & 0o222:
+        return True
+    if os.environ.get(HEAL_ENV, '1') == '0':
+        return False
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if os.fstat(fd).st_ino != s.st_ino:
+            return False
+        os.fchmod(fd, 0o444)
+    finally:
+        os.close(fd)
+    healed.append(str(p.name if p.parent.name != 'host' else 'host/' + p.name))
+    return True
+
+
+# refusals that mean the generation's own files or recorded identities no longer hold: a launch withdraws such a generation
+# (L3-0385) so carry-forward or the background build can publish a good one under the same key. Protection problems (a
+# directory a guest could write) and a receipt changing during admission (a concurrent writer) are not acted on.
+WITHDRAW_REASONS = ('cache output differs', 'host-support copy differs', 'image count differs', 'image identity differs',
+                    'image file changed since generation', 'alias identity differs', 'invalid cache file list',
+                    'cache directory holds other cache files')
+
+
+def withdraw(root, gen_key, reason):
+    """lab 3 v75 (L3-0385): move a refused generation out of its key (renamed, then removed) so the key can be published
+    again. Before, a generation refused once stayed under its key: carry and the background build both skip an existing key,
+    so every later launch of that kit ran uncached (MEASURED lab 3 v74: 'cache output differs' on every setup and up).
+    Returns the record, or None when the reason is not one of WITHDRAW_REASONS or the switch is off."""
+    if os.environ.get(WITHDRAW_ENV, '1') == '0' or not any(str(reason).startswith(r) for r in WITHDRAW_REASONS):
+        return None
+    root = Path(root)
+    d = root / gen_key
+    if not re.fullmatch(r'[0-9a-f]{64}', gen_key) or d.is_symlink() or not d.is_dir():
+        return None
+    aside = root / ('%s.refused-%d' % (gen_key, os.getpid()))
+    os.rename(d, aside)
+    shutil.rmtree(aside, ignore_errors=True)
+    return {'withdrawn': gen_key, 'reason': str(reason)[:200]}
+
+
 ADMISSION_VERDICT_VERSION = 1
 
 
@@ -198,10 +254,13 @@ def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=No
     present = sorted(p.name for p in directory.iterdir() if NAME.fullmatch(p.name))
     if present != sorted(names):
         raise ValueError('cache directory holds other cache files')
+    healed = []
     for row in receipt['files']:
         p = directory / row['name']
-        if not _owned_read_only(p) or p.stat().st_size != row['bytes'] or sha(p) != row['sha256']:
+        if not _read_only_or_healed(p, healed) or p.stat().st_size != row['bytes'] or sha(p) != row['sha256']:
             raise ValueError('cache output differs: ' + row['name'])
+    if healed:
+        timing['healed'] = healed
     host = directory / 'host'
     t_prot = time.monotonic()
     problem = protection(host, writable_roots)
@@ -210,8 +269,10 @@ def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=No
         raise ValueError(problem)
     for n in HOST:
         p = host / n
-        if not _owned_read_only(p) or sha(p) != gen['host'][n]:
+        if not _read_only_or_healed(p, healed) or sha(p) != gen['host'][n]:
             raise ValueError('host-support copy differs: ' + n)
+    if healed:
+        timing['healed'] = healed
     timing['receipt_files_s'] = round(time.monotonic() - t_start, 4)
     bound = None
     if view_binding is not None and verdict_dir is not None and view_binding.get('key') and view_binding.get('identity'):
@@ -241,13 +302,24 @@ def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=No
     timing['image_identities_s'] = round(time.monotonic() - t_start, 4)
     if problems:
         raise ValueError('image identity differs: %s: %s' % problems[0])
+    # lab 3 v75 (L3-0386): a difference in ctime alone is accepted (the carry's rule, _carry_check): another kit's view build
+    # hard-links the same runtime inodes, which bumps their ctime only, and the kit rolled back to was refused for good
+    # (MEASURED lab 3 v75 R2 step 3: 'image file changed since generation: .../RawCamera' after kit B's view build). Device,
+    # inode, size and mtime_ns must still match, and dyld_sim's own identity test above still runs. Kill switch
+    # FROSTLINE_DYLD_CTIME_STRICT=1.
+    strict = os.environ.get(CTIME_STRICT_ENV, '0') == '1'
+    ctime_only = 0
     for name, ident in receipt.get('identities', {}).items():
         try:
             s = os.stat(Path(view_root) / name.lstrip('/'))
         except FileNotFoundError:
             continue
         if [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns] != ident:
-            raise ValueError('image file changed since generation: ' + name)
+            if strict or [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns] != list(ident[:4]):
+                raise ValueError('image file changed since generation: ' + name)
+            ctime_only += 1
+    if ctime_only:
+        timing['ctime_only'] = ctime_only
     if 'identities' not in receipt:
         raise ValueError('generation has no full image identities')
     recorded = {name: (mtime, inode) for name, mtime, inode in rows}
@@ -411,6 +483,266 @@ def _input_tree(view_root, input_dir):
     return identities, aliases, full
 
 
+def _file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for block in iter(lambda: f.read(1 << 20), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+LINEAGE_ENV = 'FROSTLINE_DYLD_CARRY_LINEAGE'   # lab 3 v73 (L3-0382): '0' = always walk the view for aliases
+CARRY_ENV = 'FROSTLINE_DYLD_CARRY'   # lab 3 v72 (L3-0376): '0' = never carry a generation forward (always build)
+
+
+def _view_links(view_root, targets):
+    """Every view path under usr/lib and System/Library (the tree _input_tree walks: directory links followed, cycles cut)
+    whose file has one of the (st_dev, st_ino, int mtime) identities in targets: a path with the identity of an image's file
+    is a path to that very file, which is what _input_tree's alias filter keeps. Cycles are cut by directory identity (the
+    same directory as its realpath); a regular file is ruled out by its directory-entry inode without a stat, a link is
+    stat()ed once; the top-level subtrees are walked on threads (stat releases the GIL)."""
+    from concurrent.futures import ThreadPoolExecutor
+    view_root = Path(view_root)
+    found = []
+    inodes = {ino for _, ino, _ in targets}
+
+    def entries(d):
+        try:
+            return sorted(os.scandir(d), key=lambda e: e.name)
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            return []
+
+    def step(e, dev, ancestors, jobs):
+        """one directory entry: a directory to descend into goes to jobs as (path, dev, ancestors); a file is checked."""
+        try:
+            if e.is_symlink():
+                s = os.stat(e.path)
+                if stat.S_ISDIR(s.st_mode):
+                    key = (s.st_dev, s.st_ino)
+                    if key not in ancestors:
+                        jobs.append((e.path, s.st_dev, ancestors | {key}))
+                    return
+            elif e.is_dir(follow_symlinks=False):
+                key = (dev, e.inode())
+                if key not in ancestors:
+                    jobs.append((e.path, dev, ancestors | {key}))
+                return
+            elif e.inode() not in inodes:
+                return
+            else:
+                s = os.stat(e.path)
+        except (FileNotFoundError, NotADirectoryError):
+            return
+        if stat.S_ISREG(s.st_mode) and (s.st_dev, s.st_ino, int(s.st_mtime)) in targets:
+            found.append(('/' + os.path.relpath(e.path, view_root), targets[(s.st_dev, s.st_ino, int(s.st_mtime))]))
+
+    def walk(d, dev, ancestors):
+        jobs = []
+        for e in entries(d):
+            step(e, dev, ancestors, jobs)
+        for job in jobs:
+            walk(*job)
+
+    tops = []
+    for top in ('usr/lib', 'System/Library'):
+        root = view_root / top
+        try:
+            s = os.stat(root)
+        except FileNotFoundError:
+            continue
+        for e in entries(root):
+            step(e, s.st_dev, {(s.st_dev, s.st_ino)}, tops)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda j: walk(*j), tops))
+    return found
+
+
+def _trie_names(directory):
+    """The install names and alias paths in a generation's dylib path trie."""
+    import mmap
+    path = Path(directory) / BASE
+    with open(path, 'rb') as f:
+        mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            trie_addr, trie_size = struct.unpack_from('<QQ', mm, 0x108)
+        finally:
+            mm.close()
+    for p in [path] + sorted(Path(directory).glob(BASE + '.[0-9][0-9]')):
+        with open(p, 'rb') as g:
+            sub = mmap.mmap(g.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                so, sc = struct.unpack_from('<II', sub, 16)
+                for i in range(sc):
+                    a, size, off, _, _ = struct.unpack_from('<QQQII', sub, so + 32 * i)
+                    if a <= trie_addr < a + size:
+                        return set(_trie_parse(bytes(sub[off + trie_addr - a:off + trie_addr - a + trie_size])))
+            finally:
+                sub.close()
+    raise ValueError('cache path trie not found')
+
+
+def _carry_check(directory, receipt, view_root, protection, writable_roots, lineage=None):
+    """None when the generation in directory is exactly what a build for view_root would produce, else the reason.
+    A build's bytes depend on the view only through the images it caches (copied by content, identity rebound to the view
+    file) and the alias paths it adds to the trie. So: every cached image's view file is the same file (device, inode,
+    size, mtime_ns; only ctime may differ: a new view's hard links bump the shared inode's ctime), dyld_sim's own identity
+    test passes for every image, and the view's alias paths to cached images are exactly the trie's aliases."""
+    for d in (directory, directory / 'host'):
+        problem = protection(d, writable_roots)
+        if problem:
+            return problem
+    if not _owned_read_only(directory / 'receipt.json'):
+        return 'unprotected receipt'
+    view_root = Path(view_root)
+    ids = receipt.get('identities') or {}
+    digests = receipt.get('digests') or {}
+    full, rebind = {}, {}
+    timing, t0 = {}, time.monotonic()
+    for name, ident in ids.items():
+        try:
+            s = os.stat(view_root / name.lstrip('/'))
+        except FileNotFoundError:
+            return 'cached image left the view: ' + name
+        if [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns] != list(ident[:4]):
+            # another file: acceptable only as a copy of the very bytes the generation cached (then its identity is rebound)
+            if s.st_size != ident[2] or name not in digests:
+                return 'cached image file differs: ' + name
+            if _file_sha256(view_root / name.lstrip('/')) != digests[name]:
+                return 'cached image content differs: ' + name
+            rebind[name] = (s.st_dev, s.st_ino, int(s.st_mtime))
+        full[name] = [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
+    timing['images_s'] = round(time.monotonic() - t0, 2)
+    rows = image_table(directory / BASE)
+    if len(rows) != receipt.get('images'):
+        return 'image count differs from the receipt'
+    problems, _, _ = identity_problems([r for r in rows if r[0] not in rebind], view_root, directory / 'host')
+    timing['table_s'] = round(time.monotonic() - t0 - timing['images_s'], 2)
+    if problems:
+        return 'image identity differs: %s: %s' % problems[0]
+    cached = {name: (full[name][0], full[name][1], int(full[name][3] // 1000000000)) for name in full}
+    targets = {v: k for k, v in cached.items()}
+    entries = _trie_names(directory)
+    old = sorted([a, n] for a, n in receipt.get('aliases', []))
+    native = entries - {a for a, _ in old}
+    # lab 3 v73 (L3-0382): the view was built from the very view this generation was made for (built, or carried and checked),
+    # and its recorded delta from it holds no directory or link change, no file shared with the runtime and no copy at a cached
+    # image's path: then this walk would find exactly that view's aliases, which are the generation's. Kill switch
+    # FROSTLINE_DYLD_CARRY_LINEAGE=0.
+    lin = lineage or {}
+    if lin and os.environ.get(LINEAGE_ENV, '1') != '0' and lin.get('donor') == (receipt.get('generation') or {}).get('view') \
+            and lin.get('same_runtime') and lin.get('structure') == 0 and lin.get('hard') == 0 \
+            and lin.get('files_n') == len(lin.get('files') or []) \
+            and not {f.lstrip('/') for f in lin.get('files') or []} & {n.lstrip('/') for n in ids}:
+        timing.update(links_s=0.0, aliases='lineage:' + lin['donor'][:12])
+        return None, full, rebind, timing
+    t_links = time.monotonic()
+    found = _view_links(view_root, targets)
+    timing['links_s'] = round(time.monotonic() - t_links, 2)
+    new = sorted([a, n] for a, n in set(found) if a != n and a not in native and n in entries)
+    if new != old:
+        extra = [x for x in new if x not in old][:1] or [x for x in old if x not in new][:1]
+        return 'alias paths differ: %s' % (extra,)
+    return None, full, rebind, timing
+
+
+def carry(root, gen, sha, protection, writable_roots, view_root, log=None, lineage=None):
+    """lab 3 v72 (L3-0376): publish generation gen by carrying forward an existing generation of the same runtime receipts,
+    host-support libraries, builder tools and generator that is exactly what a build for this launch's view would produce
+    (_carry_check). Its cache files are hard-linked (same bytes, same digests), the host copies are copied and re-hashed, and
+    the receipt names gen with the view's current full identities. A kit update that changes only runtime additions (the
+    usual fix) gives a new view key and so a new generation key, but caches none of the changed files: before this, the first
+    launch after it ran without the cache (MEASURED lab 3 v71: MapTiles56 117 s, Toga failed) and a 2.5-4 min build followed.
+    Returns the record; raises ValueError (the caller keeps today's path: launch uncached, build in the background)."""
+    started = time.monotonic()
+    if os.environ.get(CARRY_ENV, '1') == '0':
+        raise ValueError('carry-forward off (%s=0)' % CARRY_ENV)
+    root = Path(root).resolve(strict=True)
+    problem = protection(root, writable_roots)
+    if problem:
+        raise ValueError(problem)
+    for p in root.iterdir():   # a carry killed mid-way (its process gone) leaves its staging directory: remove it
+        m = re.fullmatch(r'[0-9a-f]{64}\.carry-(\d+)', p.name)
+        if m and not os.path.exists('/proc/%s' % m.group(1)):
+            shutil.rmtree(p, ignore_errors=True)
+    final = root / key(gen)
+    if final.exists():
+        raise ValueError('generation already present')
+    same = {k: v for k, v in gen.items() if k != 'view'}
+    cands = []
+    for p in root.iterdir():
+        if not (re.fullmatch(r'[0-9a-f]{64}', p.name) and p.is_dir()):
+            continue
+        try:
+            r = json.loads((p / 'receipt.json').read_text())
+        except (OSError, ValueError):
+            continue
+        g = r.get('generation') or {}
+        if r.get('kind') == 'frostline-derived-dyld-cache' and 'identities' in r and {k: v for k, v in g.items() if k != 'view'} == same:
+            cands.append((p.stat().st_mtime, p, r))
+    if not cands:
+        raise ValueError('no generation of the same runtime, host libraries, tools and generator')
+    reasons = []
+    for _, p, r in sorted(cands, key=lambda c: c[0], reverse=True)[:KEEP_GENERATIONS]:
+        try:
+            checked = _carry_check(p, r, view_root, protection, writable_roots, lineage)
+        except (OSError, ValueError, struct.error) as error:
+            checked = repr(error)
+        if not isinstance(checked, tuple):
+            reasons.append('%s: %s' % (p.name[:12], checked))
+            continue
+        full, rebind, timing = checked[1], checked[2], checked[3]
+        t_check = time.monotonic() - started
+        staging = root / ('%s.carry-%d' % (key(gen), os.getpid()))
+        staging.mkdir(mode=0o700)
+        try:
+            (staging / 'host').mkdir(mode=0o700)
+            names = sorted(f.name for f in p.iterdir() if NAME.fullmatch(f.name))
+            if sorted(x['name'] for x in r['files']) != names:
+                raise ValueError('cache directory holds other cache files')
+            files = {x['name']: x for x in r['files']}
+            for n in names:
+                if rebind and n == BASE:   # the image table lives in the main file: a private copy, rebound
+                    t_copy = time.monotonic()
+                    shutil.copyfile(p / n, staging / n)
+                    timing['copy_s'] = round(time.monotonic() - t_copy, 2)
+                    rebound = _rebind(staging / n, rebind, sync=False)
+                    if rebound != len(rebind):
+                        raise ValueError('rebound %d of %d images' % (rebound, len(rebind)))
+                    (staging / n).chmod(0o444)
+                    files[n] = {'name': n, 'bytes': (staging / n).stat().st_size, 'sha256': sha(staging / n)}
+                else:
+                    os.link(p / n, staging / n)
+            for n in HOST:   # hard links: the cache recorded these copies' identities (dyld_sim checks them)
+                os.link(p / 'host' / n, staging / 'host' / n)
+                if sha(staging / 'host' / n) != gen['host'][n]:
+                    raise ValueError('host-support copy differs: ' + n)
+            if (p / 'cache.map').is_file():
+                os.link(p / 'cache.map', staging / 'cache.map')
+            receipt = dict(r, generation=gen, identities=full, created=time.time(), files=[files[n] for n in sorted(files)],
+                           carried={'from': p.name, 'from_view': (r.get('generation') or {}).get('view'), 'check_s': round(t_check, 2),
+                                    'rebound': sorted(rebind),
+                                    'rule': 'same runtime, host libraries, tools, generator; cached images (same file, or a copy '
+                                            'of the same bytes, rebound) and aliases unchanged'})
+            (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True))
+            (staging / 'receipt.json').chmod(0o444)
+            try:
+                os.rename(staging, final)   # atomic publication
+            except OSError:
+                if not final.exists():
+                    raise
+                shutil.rmtree(staging, ignore_errors=True)   # another launch published it first
+            out = {'state': 'carried', 'from': p.name, 'from_view': receipt['carried']['from_view'], 'check_s': round(t_check, 2),
+                   'rebound': len(rebind), 'timing': timing,
+                   'seconds': round(time.monotonic() - started, 2), 'images': r.get('images'), 'aliases': len(r.get('aliases', [])),
+                   'refused': reasons}
+            out['pruned'] = prune(root, final.name)
+            return out
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+    raise ValueError('; '.join(reasons)[:600])
+
+
 def _uleb(value):
     out = bytearray()
     while True:
@@ -551,6 +883,8 @@ def _add_aliases(directory, aliases, map_path):
             if len(parts) >= 4 and parts[0].startswith('__') and parts[2] == '->':
                 segments.append((int(parts[1], 16), int(parts[3], 16)))
     with open(path, 'r+b') as f:
+        if os.fstat(f.fileno()).st_nlink != 1:   # lab 3 v75 (L3-0385): never write a file another generation shares
+            raise ValueError('refusing to write a shared cache file in place: ' + str(path))
         mm = mmap.mmap(f.fileno(), 0)
         try:
             trie_addr, trie_size = struct.unpack_from('<QQ', mm, 0x108)
@@ -601,12 +935,14 @@ def _add_aliases(directory, aliases, map_path):
             mm.close()
 
 
-def _rebind(cache_path, identities):
+def _rebind(cache_path, identities, sync=True):
     """Record, for every image copied from the view, the identity of the view file it is a copy of (the builder
     recorded the copy's), and renew the cache's CodeDirectory page hashes over the changed pages. Returns the count."""
     import mmap
     changed, n = set(), 0
     with open(cache_path, 'r+b') as f:
+        if os.fstat(f.fileno()).st_nlink != 1:   # lab 3 v75 (L3-0385): never write a file another generation shares
+            raise ValueError('refusing to write a shared cache file in place: ' + str(cache_path))
         mm = mmap.mmap(f.fileno(), 0)
         try:
             offset, count = struct.unpack_from('<II', mm, 0x1c0)
@@ -620,7 +956,8 @@ def _rebind(cache_path, identities):
                     changed.update(range((e + 8) >> 12, ((e + 23) >> 12) + 1))
                     n += 1
             _refresh_code_directory(mm, changed)
-            mm.flush()
+            if sync:   # lab 3 v72: a carry skips the msync (2.8 GB of fresh copy written back first: MEASURED ~20 s); its
+                mm.flush()   # receipt digest, checked at every admission, refuses a file a crash left torn
         finally:
             mm.close()
     return n
@@ -721,6 +1058,10 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
         problems, matched, absent = identity_problems(rows, view_root, host)
         if problems:
             raise ValueError('generated cache does not match the view: %s: %s' % problems[0])
+        # lab 3 v72 (L3-0376): each cached image's content digest (its input copy), so a later carry can accept a view whose
+        # file for it is another copy of the same bytes (the view copies some images per build: UIKitCore, CoreUI, ...)
+        digests = {name: _file_sha256(staging / 'input' / name.lstrip('/')) for name, _, _ in rows
+                   if name in full and (staging / 'input' / name.lstrip('/')).is_file()}
         files = []
         for p in sorted(staging.iterdir()):
             if NAME.fullmatch(p.name):
@@ -732,6 +1073,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
                    # admission checks more than dyld_sim does (inode and mtime seconds): a replacement that reuses the inode
                    # within the same second still changes size, mtime_ns or ctime_ns
                    'identities': {name: list(full[name]) for name, _, _ in rows if name in full},
+                   'digests': digests,
                    'identity_source': 'builder input copies rebound to the view files they were copied from', 'builder_rc': rc, 'log_bytes': logged,
                    'build_s': round(built - started, 1), 'created': time.time()}
         (staging / 'receipt.json').write_text(json.dumps(receipt, indent=1, sort_keys=True))

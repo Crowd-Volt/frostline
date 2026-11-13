@@ -1,0 +1,55 @@
+From 0aabd09afb4f2337409a399b6549f361a2872274 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 18:21:15 +0000
+Subject: [PATCH] fix(darling): a duct-tape panic prints its backtrace as image
+ offsets (D168)
+
+Diagnostics. panic() printed only its message, so a panic inside shared XNU code (queue.h's element checks: lab 3 v69,
+wave 6 N1 MAUI "Invalid queue element pointers ... next (nil) prev (nil)") could not be placed without a core. It now
+prints up to 48 frames as image+offset; darlingserver ships with debug info, so addr2line names them.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/stubs.c       | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/stubs.c b/src/external/darlingserver/duct-tape/src/stubs.c
+index ee03403..9d98919 100644
+--- a/src/external/darlingserver/duct-tape/src/stubs.c
++++ b/src/external/darlingserver/duct-tape/src/stubs.c
+@@ -80,6 +80,13 @@ void dtape_stub_log(const char* function_name, int safety, const char* subsectio
+ 	}
+ };
+ 
++// Darling D168 (lab 3 v69): a duct-tape panic also prints the panicking thread's backtrace as image offsets (darlingserver is
++// PIE and ships with debug info, so `addr2line -f -e darlingserver OFFSET` names each frame). It used to print the message only,
++// so a panic in shared XNU code (queue.h's element checks) could not be placed without a core.
++struct dtape_dl_info { const char* dli_fname; void* dli_fbase; const char* dli_sname; void* dli_saddr; };
++extern int backtrace(void** buffer, int size);
++extern int dladdr(const void* addr, struct dtape_dl_info* info);
++
+ void panic(const char* message, ...) {
+ 	va_list args;
+ 	va_start(args, message);
+@@ -88,6 +95,18 @@ void panic(const char* message, ...) {
+ 	va_end(args);
+ 	printf("\n");
+ 	fflush(stdout);
++	void* frames[48];
++	int count = backtrace(frames, 48);
++	for (int i = 0; i < count; ++i) {
++		struct dtape_dl_info info = { 0 };
++		if (dladdr(frames[i], &info) && info.dli_fbase) {
++			printf("darlingserver duct-tape panic frame %d pc=%p image=%s offset=0x%lx\n", i, frames[i],
++				info.dli_fname ? info.dli_fname : "?", (unsigned long)((char*)frames[i] - (char*)info.dli_fbase));
++		} else {
++			printf("darlingserver duct-tape panic frame %d pc=%p\n", i, frames[i]);
++		}
++	}
++	fflush(stdout);
+ 	abort();
+ };
+ 
+-- 
+2.43.0
+

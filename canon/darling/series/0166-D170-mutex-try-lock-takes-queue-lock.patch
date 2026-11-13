@@ -1,0 +1,82 @@
+From bc40f72ae7c2af21af952eeeac87f0cdc2df4056 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Thu, 12 Nov 2026 20:31:20 +0000
+Subject: [PATCH 1/2] fix(darling): a microthread's mutex try-lock takes the
+ owner's queue lock (D170)
+
+MEASURED lab 3 v69/v70: darlingserver panicked on app death with "Invalid queue element pointers ... next (nil)
+prev (nil)" (D168 backtrace: __QUEUE_ELT_VALIDATE <- waitq_select_one_locked <- semaphore_signal <- dtape_semaphore_up
+<- Thread::kernelAsync <- Server::start, server.cpp's kernelAsync(dtape_timer_fired)). dtape_mutex_try_lock() in a
+microthread read and set the owner without the native queue lock, then released that queue lock (libsimple_lock_unlock
+always releases). A thread-less holder (darlingserver's main thread) holds a duct-tape mutex as that queue lock with the
+owner left 0, so a runner expiring another runner's timed wait (thread_timer_expire -> clear_wait_internal ->
+waitq_lock_try) entered the kernel-runner semaphore's waitq while the main thread walked it, and removed a waiter under
+it. The try now takes the queue lock with libsimple_lock_try_lock (never blocking: a thread-less waitq holder may be
+spinning for a thread lock the caller holds); every caller retries a failed try.
+N1 MAUI deaths (Mono GC abort): kill switch 3/12 panicked; D170 0/14; 30 deaths across N1, eShop, Wikipedia,
+Rocket.Chat: 0 panics. Kill switch: DARLINGSERVER_MUTEX_TRYLOCK=0.
+---
+ .../darlingserver/duct-tape/src/locks.c       | 40 +++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/locks.c b/src/external/darlingserver/duct-tape/src/locks.c
+index a597c5a..5830c95 100644
+--- a/src/external/darlingserver/duct-tape/src/locks.c
++++ b/src/external/darlingserver/duct-tape/src/locks.c
+@@ -10,6 +10,8 @@ extern void dserver_lab3_0230_spurious(int kind);   /* lab 3 0230: server.cpp (c
+ 
+ #include <stdlib.h>
+ 
++extern int dprintf(int fd, const char* format, ...);   /* Darling D170 */
++
+ //
+ // mutex
+ //
+@@ -127,6 +129,44 @@ bool dtape_mutex_try_lock(dtape_mutex_t* mutex) {
+ 
+ 	dtape_mutex_assert(mutex, false);
+ 
++	// Darling D170 (lab 3 v70): a microthread's try-lock takes the queue lock that guards the owner, as dtape_mutex_lock() does.
++	// It used to read and set the owner without it and then release the queue lock it never took (libsimple_lock_unlock()
++	// always releases). A thread-less holder (dtape_mutex_lock() above: darlingserver's main thread) holds the mutex as that
++	// very queue lock with the owner left 0, so the try "succeeded" inside the holder's critical section and also unlocked it.
++	// MEASURED shape (D168 backtrace, wave 6 N1 deaths): the main thread's kernelAsync(dtape_timer_fired) -> semaphore_signal()
++	// walked the kernel runners' semaphore waitq while a runner, expiring another runner's timed wait (thread_timer_expire ->
++	// clear_wait_internal -> waitq_lock_try), removed that waiter: "Invalid queue element pointers ... next (nil) prev (nil)".
++	// The try never blocks: a thread-less holder of a waitq lock may be spinning for a thread lock the caller holds (XNU's
++	// thread-then-waitq order is why these callers try); every caller (clear_wait_internal, the named-entry lookup, the lab
++	// watchdog) retries a failed try.
++	// Kill switch: DARLINGSERVER_MUTEX_TRYLOCK=0 in darlingserver's environment restores the old try.
++	static int fixed = -1;
++	if (fixed < 0) {
++		const char* e = getenv("DARLINGSERVER_MUTEX_TRYLOCK");
++		fixed = !(e && e[0] == '0');
++	}
++	if (fixed) {
++		if (!libsimple_lock_try_lock(&mutex->dtape_queue_lock)) {
++			// the old try would have taken the mutex here whenever its owner reads 0 (a thread-less holder; racy read, count only)
++			if (__atomic_load_n(&mutex->dtape_owner, __ATOMIC_RELAXED) == 0) {
++				static unsigned long busy = 0;
++				unsigned long n = __atomic_add_fetch(&busy, 1, __ATOMIC_RELAXED);
++				if (n <= 20 || !(n & (n - 1))) {
++					dprintf(2, "darlingserver: lab3-v70 trylock-busy n=%lu (the queue lock was held with no owner: the old try took it)\n", n);
++				}
++			}
++			return FALSE;
++		}
++		if (mutex->dtape_owner == 0) {
++			mutex->dtape_owner = (uintptr_t)xthread;
++			libsimple_lock_unlock(&mutex->dtape_queue_lock);
++			__atomic_thread_fence(__ATOMIC_ACQUIRE);
++			return TRUE;
++		}
++		libsimple_lock_unlock(&mutex->dtape_queue_lock);
++		return FALSE;
++	}
++
+ 	if (mutex->dtape_owner == 0 || mutex->dtape_owner == (uintptr_t)xthread) {
+ 		// lock successfully acquired
+ 		mutex->dtape_owner = (uintptr_t)xthread;
+-- 
+2.43.0
+

@@ -3,6 +3,8 @@
 // and CAMetalLayer presentation it keeps.
 //
 // * MTLCreateSystemDefaultDevice() / MTLCopyAllDevices() return this device in app images (not /System, /usr/lib)
+//   and in the system frameworks that render an app's own content with Metal only (VectorKit, MKMapView's renderer;
+//   FROSTLINE_INDIUM_METAL_IMAGES, lab 3 v71)
 //   when the simulator's own driver yields none. Apple's Metal.framework stays loaded and keeps serving the runtime.
 // * The ObjC objects are thin: they read Apple's own descriptor objects through public properties and forward to
 //   Indium's C++ runtime, whose API mirrors Metal (enum values are Metal's own, so they cast directly).
@@ -35,6 +37,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <vector>
+#include <string>
 #include <algorithm>
 #include <indium/indium.hpp>
 #include <iridium/iridium.hpp>
@@ -462,7 +465,7 @@ static void fl_record_constants(void) {
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return 256; }
 - (NSUInteger)threadExecutionWidth { return 32; }
-- (NSUInteger)staticThreadgroupMemoryLength { return 0; }
+- (NSUInteger)staticThreadgroupMemoryLength { return _p ? _p->staticThreadgroupMemoryLength() : 0; }   // lab 3 v69 (L3-0369): the static threadgroup arrays' bytes
 @end
 
 // Command buffers and encoders ---------------------------------------------------------------------------------
@@ -515,6 +518,20 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setFragmentSamplerState(S(s), a, b, i); }
 - (void)setViewport:(MTLViewport)v { FLHIT(); if (fl_trace && !_vp) _vp = [NSString stringWithFormat:@"%.0f,%.0f %.0fx%.0f z%.2f-%.2f", v.originX, v.originY, v.width, v.height, v.znear, v.zfar]; _e->setViewport({ v.originX, v.originY, v.width, v.height, v.znear, v.zfar }); }
 - (void)setScissorRect:(MTLScissorRect)r { FLHIT(); Indium::ScissorRect s {}; s.x = r.x; s.y = r.y; s.width = r.width; s.height = r.height; _e->setScissorRect(s); }
+// lab 3 v71 (L3-0374): the ranged / plural setters (VectorKit binds its buffers with them; they answered nothing before, so
+// its draws ran with nothing bound and lavapipe's shader faulted). Each forwards to the single-index path; a viewport or
+// scissor array uses its first entry (the device has one viewport).
+- (void)setVertexBuffers:(id<MTLBuffer> const *)b offsets:(const NSUInteger *)o withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setVertexBuffer:b[k] offset:o ? o[k] : 0 atIndex:r.location + k]; }
+- (void)setFragmentBuffers:(id<MTLBuffer> const *)b offsets:(const NSUInteger *)o withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setFragmentBuffer:b[k] offset:o ? o[k] : 0 atIndex:r.location + k]; }
+- (void)setVertexTextures:(id<MTLTexture> const *)t withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setVertexTexture:t[k] atIndex:r.location + k]; }
+- (void)setFragmentTextures:(id<MTLTexture> const *)t withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setFragmentTexture:t[k] atIndex:r.location + k]; }
+- (void)setVertexSamplerStates:(id<MTLSamplerState> const *)s withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setVertexSamplerState:s[k] atIndex:r.location + k]; }
+- (void)setFragmentSamplerStates:(id<MTLSamplerState> const *)s withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setFragmentSamplerState:s[k] atIndex:r.location + k]; }
+- (void)setVertexSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setVertexSamplerState(S(s), a, b, i); }
+- (void)setVertexSamplerStates:(id<MTLSamplerState> const *)s lodMinClamps:(const float *)a lodMaxClamps:(const float *)b withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setVertexSamplerState:s[k] lodMinClamp:a[k] lodMaxClamp:b[k] atIndex:r.location + k]; }
+- (void)setFragmentSamplerStates:(id<MTLSamplerState> const *)s lodMinClamps:(const float *)a lodMaxClamps:(const float *)b withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setFragmentSamplerState:s[k] lodMinClamp:a[k] lodMaxClamp:b[k] atIndex:r.location + k]; }
+- (void)setViewports:(const MTLViewport *)v count:(NSUInteger)n { FLHIT(); if (n) [self setViewport:v[0]]; }
+- (void)setScissorRects:(const MTLScissorRect *)r count:(NSUInteger)n { FLHIT(); if (n) [self setScissorRect:r[0]]; }
 - (void)setCullMode:(MTLCullMode)m { FLHIT(); _e->setCullMode(fl_cast<Indium::CullMode>(m)); }
 - (void)setFrontFacingWinding:(MTLWinding)w { FLHIT(); _e->setFrontFacingWinding(fl_cast<Indium::Winding>(w)); }
 - (void)setTriangleFillMode:(MTLTriangleFillMode)m { FLHIT(); _e->setTriangleFillMode(fl_cast<Indium::TriangleFillMode>(m)); }
@@ -604,6 +621,9 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)setTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t); _e->setTexture(T(t), i); }
 - (void)setSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setSamplerState(S(s), i); }
 - (void)setThreadgroupMemoryLength:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT(); _e->setThreadgroupMemoryLength(l, i); }
+- (void)setBuffers:(id<MTLBuffer> const *)b offsets:(const NSUInteger *)o withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setBuffer:b[k] offset:o ? o[k] : 0 atIndex:r.location + k]; }
+- (void)setTextures:(id<MTLTexture> const *)t withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setTexture:t[k] atIndex:r.location + k]; }
+- (void)setSamplerStates:(id<MTLSamplerState> const *)s withRange:(NSRange)r { FLHIT(); for (NSUInteger k = 0; k < r.length; k++) [self setSamplerState:s[k] atIndex:r.location + k]; }
 - (void)dispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); _e->dispatchThreadgroups({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
 - (void)dispatchThreads:(MTLSize)g threadsPerThreadgroup:(MTLSize)t { FLHIT(); _e->dispatchThreads({ g.width, g.height, g.depth }, { t.width, t.height, t.depth }); }
 - (void)memoryBarrierWithScope:(MTLBarrierScope)s {}
@@ -1874,12 +1894,33 @@ static void fl_rebind_section(intptr_t slide, const struct section_64 *sect, con
         }
     }
 }
+// lab 3 v71 (L3-0374): system frameworks whose only renderer is Metal and that draw an app's own content get this device
+// too: VectorKit (MKMapView's renderer: Apple's basemap and every MKOverlay / MKTileOverlay). Matched by framework name;
+// FROSTLINE_INDIUM_METAL_IMAGES=A,B replaces the list, =none turns it off (v69 behaviour: app images only).
+// A pointer, not a std::vector object: fl_init (a constructor attribute) runs before this file's C++ dynamic
+// initialisers, which would reset a vector filled there, so images loaded later (a dlopen) saw an empty list.
+static std::vector<std::string> *fl_renderers;
+static void fl_renderers_init(void) {
+    fl_renderers = new std::vector<std::string>();
+    const char *v = getenv("FROSTLINE_INDIUM_METAL_IMAGES"); std::string list = v ? v : "VectorKit";
+    if (list == "none") return;
+    size_t a = 0; while (a <= list.size()) { size_t b = list.find(',', a); if (b == std::string::npos) b = list.size();
+        if (b > a) fl_renderers->push_back("/" + list.substr(a, b - a) + ".framework/"); a = b + 1; }
+}
+static bool fl_system_renderer(const char *path) {
+    if (fl_renderers) for (auto &r : *fl_renderers) if (strstr(path, r.c_str())) return true;
+    return false;
+}
 static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
     Dl_info info; if (!dladdr(mh, &info) || !info.dli_fname) return;
     const char *path = info.dli_fname;
+    {   // FROSTLINE_INDIUM_IMAGE_TRACE=1: the images the hook sees (map frameworks and every 100th; lab 3 v71)
+        static const bool itrace = getenv("FROSTLINE_INDIUM_IMAGE_TRACE") != NULL; static std::atomic<long> seen{0};
+        long k = ++seen; if (itrace && (strstr(path, "Map") || strstr(path, "Vector") || k % 100 == 0)) FLLOG("image #%ld %s", k, path); }
     if (strstr(path, "libFrostlineIndiumMetal")) return;
-    if (!fl_scope_all && (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/"))) return;
+    if (!fl_scope_all && (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/")) && !fl_system_renderer(path)) return;
+    if (fl_trace && fl_system_renderer(path)) FLLOG("renderer image %s", path);
     const struct segment_command_64 *linkedit = NULL; const struct symtab_command *st = NULL; const struct dysymtab_command *dst = NULL;
     const uint8_t *p = (const uint8_t *)(mh + 1);
     for (uint32_t i = 0; i < mh->ncmds; i++, p += ((const struct load_command *)p)->cmdsize) {
@@ -1888,7 +1929,7 @@ static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
         else if (lc->cmd == LC_SYMTAB) st = (const struct symtab_command *)lc;
         else if (lc->cmd == LC_DYSYMTAB) dst = (const struct dysymtab_command *)lc;
     }
-    if (!linkedit || !st || !dst || !dst->nindirectsyms) return;
+    if (!linkedit || !st || !dst || !dst->nindirectsyms) { if (fl_trace && fl_system_renderer(path)) FLLOG("renderer image without indirect symbols: %s", path); return; }
     uintptr_t base = (uintptr_t)slide + linkedit->vmaddr - linkedit->fileoff;
     const struct nlist_64 *symtab = (const struct nlist_64 *)(base + st->symoff);
     const char *strtab = (const char *)(base + st->stroff);
@@ -1925,8 +1966,10 @@ __attribute__((constructor)) static void fl_init(void) {
     if (fl_trace) { Method sd = class_getInstanceMethod([CAMetalLayer class], @selector(setDevice:));
         if (sd) fl_orig_setDevice = (void (*)(id, SEL, id))method_setImplementation(sd, (IMP)fl_setDevice); }
     fl_record_constants();
+    fl_renderers_init();
     _dyld_register_func_for_add_image(fl_image_added);
-    FLLOG("loaded (scope=%s trace=%d present=%s pool_cool=%ldf/%.0fms)", fl_scope_all ? "all" : "app", fl_trace, fl_present_readback ? "readback" : "linear", fl_cool_frames, fl_cool_ms);
+    std::string rl; for (auto &r : *fl_renderers) rl += (rl.empty() ? "" : ",") + r.substr(1, r.size() - 12);
+    FLLOG("loaded (scope=%s%s%s trace=%d present=%s pool_cool=%ldf/%.0fms)", fl_scope_all ? "all" : "app", rl.empty() ? "" : "+", rl.c_str(), fl_trace, fl_present_readback ? "readback" : "linear", fl_cool_frames, fl_cool_ms);
 }
 
 extern "C" __attribute__((visibility("default"))) id<MTLDevice> FLIndiumMetalCreateDevice(void) { return fl_device(); }

@@ -85,6 +85,9 @@ int cv_provider_bridge_set_foreground(void *, int, const char *);   /* lab 2 C10
 int cv_provider_bridge_copy_hid_binding(void *bridge, const audit_token_t *child, uint64_t generation,
                                         void *workspace_endpoint, void **out);
 void cv_provider_bridge_release(void *);
+/* lab 3 v75 (L3-0387): the identifier of the host's legacy scene for provider pid and resource generation (the format the
+ * bridge assigns); 0, or ENOSPC when buf is too small. */
+int cv_provider_bridge_scene_identifier(uint32_t provider_pid, uint64_t generation, char *buf, size_t size);
 #ifdef __cplusplus
 }
 #endif

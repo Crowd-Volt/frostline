@@ -30,6 +30,9 @@ extern CVTouchEventRef IOHIDEventCreateDigitizerEvent(const void *, uint64_t,
 extern CVTouchEventRef IOHIDEventCreateDigitizerFingerEventWithQuality(const void *, uint64_t,
     uint32_t, uint32_t, uint32_t, double, double, double, double, double,
     double, double, double, double, double, uint32_t, uint32_t, uint32_t);
+extern CVTouchEventRef IOHIDEventCreateDigitizerFingerEvent(const void *, uint64_t,
+    uint32_t, uint32_t, uint32_t, double, double, double, double, double, uint32_t, uint32_t, uint32_t);
+extern void IOHIDEventSetFloatValue(CVTouchEventRef, uint32_t, double);
 extern CVTouchEventRef IOHIDEventCreateKeyboardEvent(const void *, uint64_t,
     uint32_t, uint32_t, Boolean, uint32_t);
 extern void IOHIDEventAppendEvent(CVTouchEventRef, CVTouchEventRef, uint32_t);
@@ -268,11 +271,34 @@ static id attributes(uint32_t context, double x, double y, double initial_second
     }
 }
 
+/* lab 2 C157: the finger's contact shape. Apple's own synthetic touches (Recap's RCPSyntheticEventStream, which testmanagerd
+ * uses for every XCUIElement/XCUICoordinate tap) create IOHIDEventCreateDigitizerFingerEvent and then set only
+ * kIOHIDEventFieldDigitizerMajorRadius, default 0.027 (-defaultRadius, transducer type 2; minor radius, quality and density stay 0;
+ * VERIFIED in the 23F77 Recap image). Frostline's finger had minor 5 / major 7 / quality 1 / density 1, which UIKit reports as a
+ * 20 pt contact; SwiftUI then reached a second control and the list row won where the simulator's tap hit "Add" (Fruitties K6,
+ * MEASURED t57). LINUX_DISPLAY_TOUCH_FINGER=legacy restores the old shape. */
+#define CV_FIELD_DIGITIZER_MAJOR_RADIUS ((11u << 16) | 20u)
+#define CV_RECAP_DEFAULT_RADIUS 0.027
+static int legacy_finger(void) {
+    static int cached = -1;
+    if (cached < 0) { const char *e = getenv("LINUX_DISPLAY_TOUCH_FINGER"); cached = e && !strcmp(e, "legacy"); }
+    return cached;
+}
+static CVTouchEventRef make_finger(uint64_t ticks, uint32_t index, uint32_t mask, double x, double y, BOOL active, double major) {
+    if (legacy_finger())
+        return IOHIDEventCreateDigitizerFingerEventWithQuality(NULL, ticks, index, index, mask, x, y, 0, active ? 0.5 : 0, 0,
+                                                               5, 7, 1, 1, 0, active, active, 0);
+    CVTouchEventRef finger = IOHIDEventCreateDigitizerFingerEvent(NULL, ticks, index, index, mask, x, y, 0, active ? 0.5 : 0, 0,
+                                                                  active, active, 0);
+    if (finger) IOHIDEventSetFloatValue(finger, CV_FIELD_DIGITIZER_MAJOR_RADIUS,
+                                        isfinite(major) && major >= 0 ? major : CV_RECAP_DEFAULT_RADIUS);
+    return finger;
+}
 /* phase: 0 down, 1 move, 2 up. A move keeps the touch in range and touching, so
  * UIKit sees it as the same touch at a new location (UITouchPhaseMoved). */
 static CVTouchEventRef make_touch(uint32_t context, double x, double y, int phase,
                                   uint64_t ticks, double initial_seconds, uint64_t sender_id,
-                                  char *attribute_stage, size_t attribute_stage_capacity) {
+                                  char *attribute_stage, size_t attribute_stage_capacity, double major) {
     BOOL active = phase != 2;
     /* A move marks only the position (kIOHIDDigitizerEventPosition); range and
      * touch are unchanged, so their bits must not be set. Down keeps the
@@ -283,9 +309,7 @@ static CVTouchEventRef make_touch(uint32_t context, double x, double y, int phas
         x, y, 0, active ? 0.5 : 0, 0, active, active, 0);
     /* pathIndex 2: the value every lab flow (lab 3 flow35-53, canon1-14; lab 2 r/s/agent; main lab
      * k/f runs) validated. The working tree's 0 ("raw digitizer index") has no run behind it. */
-    CVTouchEventRef finger = IOHIDEventCreateDigitizerFingerEventWithQuality(NULL, ticks,
-        2, 2, mask, x, y, 0, active ? 0.5 : 0, 0,
-        5, 7, 1, 1, 0, active, active, 0);
+    CVTouchEventRef finger = make_finger(ticks, 2, mask, x, y, active, major);
     if (!hand || !finger) {
         if (finger) CFRelease(finger);
         if (hand) CFRelease(hand);
@@ -332,8 +356,7 @@ static CVTouchEventRef make_multitouch(uint32_t context, const struct cv_finger 
     for (uint32_t i = 0; i < n; ++i) {
         uint32_t ph = fingers[i].phase, idx = 2 + fingers[i].slot; BOOL on = ph != 2;
         uint32_t mask = ph == 0 ? 0x23 : ph == 1 ? 0x04 : ph == 2 ? 0x27 : 0;
-        CVTouchEventRef finger = IOHIDEventCreateDigitizerFingerEventWithQuality(NULL, ticks,
-            idx, idx, mask, fingers[i].x, fingers[i].y, 0, on ? 0.5 : 0, 0, 5, 7, 1, 1, 0, on, on, 0);
+        CVTouchEventRef finger = make_finger(ticks, idx, mask, fingers[i].x, fingers[i].y, on, -1);
         if (!finger) { CFRelease(hand); snprintf(stage, capacity, "iohid-finger-constructor"); return NULL; }
         IOHIDEventSetTimeStamp(finger, ticks);
         IOHIDEventSetIntegerValue(finger, 0xb0019, 1);
@@ -532,7 +555,8 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             route=contact;
             if(!route.transport||!route.read_live_lease||!route.context_id){error=ENODEV;goto done;}
             event=make_touch(route.context_id,x+route.dx,y+route.dy,phase,ticks,initial,
-                             cv_iohid_transport_registry_id(route.transport),stage,sizeof(stage));
+                             cv_iohid_transport_registry_id(route.transport),stage,sizeof(stage),
+                             IOHIDEventGetFloatValue(source,CV_FIELD_DIGITIZER_MAJOR_RADIUS));   /* C157: XCTest's own radius */
         }else if(type==3){
             uint32_t page=(uint32_t)IOHIDEventGetIntegerValue(source,(3<<16)|0);
             uint32_t usage=(uint32_t)IOHIDEventGetIntegerValue(source,(3<<16)|1);
@@ -698,7 +722,7 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
             double tx = s->x + rdx, ty = s->y + rdy;   /* C69: rdx/rdy */
             if (i != &routed) display_to_scene(&tx, &ty);   /* C90 */
             event = make_touch(context, tx, ty, phase, ticks, initial_seconds, sender_id,
-                               attribute_stage, sizeof(attribute_stage));
+                               attribute_stage, sizeof(attribute_stage), -1);
             if (phase == 1) ++moves;
             if (phase == 2) { to_x = s->x; to_y = s->y; }
             if (!event) {
