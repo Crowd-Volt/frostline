@@ -1,7 +1,7 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.35.2 (4.35 plus install, shared-box and security fixes; the numbers are 4.35's unless
-marked 4.35.1). Every number was measured on this release unless it says otherwise. "Fresh machine" means a new 4-CPU,
+For the private alpha, release 4.35.3 (4.35 plus install, shared-box, security and runtime fixes; the numbers are 4.35's unless
+marked 4.35.1 or 4.35.3). Every number was measured on this release unless it says otherwise. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
 ## Timings you can expect
@@ -25,6 +25,16 @@ marked 4.35.1). Every number was measured on this release unless it says otherwi
 - **`--rollback`** takes 16-22 s; the previous kit's apps start from its cache (about 10 s).
 - An update to the kit you already run says so and changes nothing. A kit older than the alpha (4.33 and before) is
   refused as an update target.
+
+## Fixed in 4.35.3
+
+- **The runtime's background server could run out of file descriptors under load**, and the app then stopped inside
+  Apple's XPC library ("BUG IN CLIENT OF LIBXPC"; our probe app, which exercises about a hundred system frameworks, stopped
+  that way in 6 of 10 runs on 4.35.2 on our busiest test machine, mostly right after its MapKit checks). The server holds one
+  connection per app and system-service thread, about 1,000 at that point, and was limited to 1,024. It now starts with a
+  limit of 65,536 (apps and system services keep theirs): 0 of 10 runs on 4.35.3 on the same machine, with the server
+  peaking at 995-1,084.
+  `FROSTLINE_CHILD_ENV_DARLINGSERVER_NOFILE=0` keeps the old limit (for a comparison), `=N` sets another.
 
 ## Fixed in 4.35.2
 
@@ -67,10 +77,6 @@ marked 4.35.1). Every number was measured on this release unless it says otherwi
 
 - **Maps show a grid, not a map.** Apple's map tiles do not load, with or without internet: MapKit draws its placeholder
   grid, with the scale bar, the Apple Maps logo and your location dot on top. Map overlays an app draws itself do draw.
-- **An app that opens many system connections can stop inside Apple's XPC library.** Our probe app, which exercises
-  about a hundred system frameworks in one run, stopped right after its MapKit checks in 12 of 20 runs on our busiest test
-  machine (0 of 8 on fresh machines). The runtime's background server runs out of file descriptors at that
-  point; it is being fixed. If an app stops with "BUG IN CLIENT OF LIBXPC" in `frostline doctor`, send us `frostline report`.
 - **React Native Skia apps on Skia's Graphite renderer draw blank canvases** (the React Native Skia example's Breathe and
   Hue screens: header only; "failed to get the MTLFunction 'dawn_entry_point'" in `frostline logs --native`). Apps on
   Skia's Ganesh Metal renderer (most React Native Skia apps today) draw.
@@ -93,6 +99,10 @@ marked 4.35.1). Every number was measured on this release unless it says otherwi
 - **.NET apps (MAUI, Mono)** reach their first screen.
 - **Apps that link MapKit, Metal or RealityKit draw through the software Metal layer by default.** `--variant
   noindiummetal` turns it off for an app.
+- **A device left up for many hours slowly grows.** The runtime's background server keeps one small memory object per
+  minute that it never releases (I: the status bar clock's redraw; about 60 an hour, about 15 MB an hour, measured on 4.35.2
+  over 40 minutes). Sessions end after 23 minutes by default and are not affected; take a device you keep up for hours down
+  and up again now and then. A fix is in progress.
 - **Typing under heavy load** (four devices at once) can still need a retry; one app at a time is reliable.
 - **Very large 3D scenes** run at the speed of the CPU renderer; OpenGL ES games like ClassiCube run at 54-58 fps.
 
@@ -103,6 +113,8 @@ marked 4.35.1). Every number was measured on this release unless it says otherwi
 
 ## Rare
 
+- Our probe app's media-decoding check (AVAssetReader) stopped the app in 1 of 10 runs on both 4.35.2 and 4.35.3 (a
+  different fault from the one fixed in 4.35.3). If an app of yours stops while reading media, send us `frostline report`.
 - An app very occasionally ends with a runtime fault when its background server connection drops; this release makes
   the background server survive more of those cases. Report any you see.
 

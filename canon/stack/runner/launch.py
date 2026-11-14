@@ -538,7 +538,8 @@ def main():
               'FROSTLINE_UITEST_OPEN', 'FROSTLINE_UITEST_APP_UI', 'FROSTLINE_UITEST_APP_SCENE', 'FROSTLINE_UITEST_SYNTH_EVENTS', 'FROSTLINE_AXSW_PID_STATUS', 'FROSTLINE_JOB_VOLUME_APFS',   # lab 2 C111-C113
               'FROSTLINE_EXTENSION_ENDPOINT_NONLAUNCHING', 'FROSTLINE_XPC_FS_COMPAT', 'FROSTLINE_VIEW_MODULE_DIRS', 'FROSTLINE_VIEW_ASSET_DATA', 'FROSTLINE_SSRD_HOME',   # + lab 2 C115, C116
               'FROSTLINE_DYLD_LEAF_ALIASES', 'FROSTLINE_TOUCH_FINGER', 'FROSTLINE_UITEST_REGISTER_TARGET',   # lab 2 C156-C158
-              'FROSTLINE_AXSW_HOSTED_IDENTITY', 'FROSTLINE_UITEST_DAEMON_UIS'):   # lab 2 C159, C160
+              'FROSTLINE_AXSW_HOSTED_IDENTITY', 'FROSTLINE_UITEST_DAEMON_UIS',   # lab 2 C159, C160
+              'DARLINGSERVER_NOFILE'):   # canon4.35.3: darlingserver's soft fd limit (0 = keep the inherited one)
         if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(r'[A-Za-z0-9_.-]{0,16}', os.environ[k]):
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
     flags += ['--no-device-environment'] if 'nodevenv' in tokens else []   # canon4.12: lab 3 0203 off

@@ -6,8 +6,8 @@ by the CLI's own argument parser before each release: `canon/stack/kit/alpha_doc
 object when piped or with `--json`; on a terminal it prints short text.
 
 Everything below assumes the machine is set up. If not, run the installer you downloaded next to the kit first:
-`sudo ./install-canon4.35.2.sh` (the name carries the release; one line per step; the full log is
-`/var/log/frostline-install.log`). `frostline --version` names the release you are on (for example `canon 4.35.2`) and the
+`sudo ./install-canon4.35.3.sh` (the name carries the release; one line per step; the full log is
+`/var/log/frostline-install.log`). `frostline --version` names the release you are on (for example `canon 4.35.3`) and the
 kit's content hash.
 
 What needs more than the installer:
@@ -125,7 +125,7 @@ frostline data clear MyApp                # or erase one app's saved data (frost
 ```sh
 frostline update --from ./frostline-kit.tar --sha256 HEX   # from your admin account; your apps and data are kept
 frostline update --rollback                                # back to the kit you came from
-frostline --version                                        # the release (canon 4.35.2) and kit hash, and where its source is
+frostline --version                                        # the release (canon 4.35.3) and kit hash, and where its source is
 ```
 
 The first app after an update builds the new kit's runtime view (about 30 s). See ALPHA-UPDATE.md.
