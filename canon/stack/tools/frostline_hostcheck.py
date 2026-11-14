@@ -92,9 +92,20 @@ def run(cfg, read_session=None):
         ok = False
     out.append(_check('systemd --user', 'ok' if ok else 'fail', 'reachable' if ok else 'not reachable for %s' % svc,
                       None if ok else 'sudo loginctl enable-linger %s' % svc))
+    # canon4.35.1 (root: team box doctor FAILED "no gcc" on a fresh 4.34 install while launches worked): since canon4.15 the kit
+    # carries the DNS-SD daemon prebuilt (prebuilt-dnssd, dnssd_reuse.py --kit-store) and launches use it with no compiler; gcc
+    # is only the fallback when the kit template does not fit. The installer adds build-essential after the install.
     cc = shutil.which('gcc') or shutil.which('cc')
-    out.append(_check('compiler', 'ok' if cc else 'fail', cc or 'no gcc',
-                      None if cc else 'sudo apt-get install -y build-essential   (each launch builds a small DNS-SD daemon)'))
+    home = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
+    kit_dns = any((home / 'prebuilt-dnssd').glob('*/template.json'))
+    if cc:
+        out.append(_check('compiler', 'ok', cc))
+    elif kit_dns:
+        out.append(_check('compiler', 'ok', 'no gcc; not needed: launches use the kit\'s prebuilt DNS-SD daemon',
+                          None))
+    else:
+        out.append(_check('compiler', 'fail', 'no gcc and no prebuilt DNS-SD daemon in the kit',
+                          'sudo apt-get install -y build-essential   (launches build the DNS-SD daemon when the kit has none)'))
     if cfg.installed:
         p = subprocess.run(['sudo', '-n', '-l'], capture_output=True, text=True)
         ok = 'killrun.py' in p.stdout

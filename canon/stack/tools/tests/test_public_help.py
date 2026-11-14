@@ -64,7 +64,15 @@ class PublicHelp(unittest.TestCase):
         self.assertIn('dddddddddddd', fl.version_lines(v)[0])
         # a newer kit names its release itself
         (home / 'stack/KIT-FILES.json').write_text(json.dumps({'version': '4.12.0', 'release': 'canon4.35', 'content_sha256': 'e' * 64}))
-        self.assertEqual(fl.kit_version()['release'], 'canon 4.35')
+        (home / 'stack/core.json').write_text(json.dumps({'version': '4.12.0', 'kit': {'recipe_content_sha256': 'f' * 64}}))
+        v = fl.kit_version()
+        self.assertEqual(v['release'], 'canon 4.35')
+        self.assertEqual(v['format'], '4.12.0')
+        self.assertIn('format 4.12.0', fl.version_lines(v)[0])
+        # canon4.35.1: `version` is the release number; the recipe format is `format`, never `version`
+        self.assertEqual(v['version'], '4.35')
+        self.assertNotEqual(v.get('version'), '4.12.0')
+        self.assertIn('4.35', fl.version_lines(v)[0])
 
 
 if __name__ == '__main__':

@@ -1,13 +1,14 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.35. Every number was measured on this release unless it says otherwise. "Fresh machine"
+For the private alpha, release 4.35.1 (4.35 plus two install fixes; the numbers are 4.35's unless marked 4.35.1). Every number was
+measured on this release unless it says otherwise. "Fresh machine"
 means a new 4-CPU, 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
 ## Timings you can expect
 
 - **Install:** about 10 minutes (596 and 598 s on our last two fresh machines). Most of it is downloading and unpacking Apple's simulator runtime and checking it; a slower
-  download or disk makes it longer. The shader compiler (clang-19, llvm-19) and ffmpeg install after that, in the
-  background, for a minute or two; `frostline selftest` warns until they are in.
+  download or disk makes it longer. The shader compiler (clang-19, llvm-19), ffmpeg and a C compiler (build-essential)
+  install after that, in the background, for a minute or two; `frostline selftest` warns until they are in.
 - **First app after install:** about 14 s (13.6 s for an app that does not wait on the internet, 13.9 s for one that does; 11.4-15.7 s across
   eight fresh-machine runs during this release). The shared cache builds in the background for about 10-15 minutes after
   install; launches meanwhile take 12-16 s.
@@ -24,6 +25,17 @@ means a new 4-CPU, 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard 
 - **`--rollback`** takes 16-22 s; the previous kit's apps start from its cache (about 10 s).
 - An update to the kit you already run says so and changes nothing. A kit older than the alpha (4.33 and before) is
   refused as an update target.
+
+## Fixed in 4.35.1
+
+- **`frostline doctor` no longer fails with "no gcc"** on a fresh machine. Launches never needed it (the kit carries the
+  small DNS-SD daemon prebuilt); the installer now also adds build-essential after the install for the fallback build.
+- **`frostline --version`** reports the release number as `version` (`4.35.1`); the kit's format number is `format`.
+- **Several people on one box:** `FROSTLINE_DEVICE=NAME` now works for everyone, not only the service user (the installer
+  keeps it, and the client passes it on as `--device`). A plain `frostline up` still takes the default session, which uses
+  the whole host: while it runs, no device can start. On a shared box, everyone (the admin too) uses their own device.
+- **`screenshot PATH`, `record DIR`, `report` and `audio --out` with `--device`** (before or after the command) write the
+  file as you; `--device` before the command used to make the service user try to write into your home.
 
 ## Fixed in 4.35
 
@@ -62,6 +74,10 @@ means a new 4-CPU, 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard 
 
 ## Works, with caveats
 
+- **Shared boxes: members must be trusted like admins.** The sudo rule that lets a member run `frostline` gives them the
+  whole CLI as the `frostline` service user (its apps, data and devices, everyone's). Everyone's apps and devices share one
+  namespace, and any member can stop any device. Give each person their own device (`--device NAME` or
+  `FROSTLINE_DEVICE`). Per-person devices and ownership are planned.
 - **UI tests of apps that show web pages** (WKWebView) work: Wikipedia's 84-test UI suite passed 81, skipped 2 and failed 1.
   A UI-test session stops after 60 minutes, so run long suites in parts: `frostline test DIR --max-tests-per-session 7`.
 - **Wikipedia's home tab sometimes waits about a minute in UI tests.** That is the app's own refresh spinner never

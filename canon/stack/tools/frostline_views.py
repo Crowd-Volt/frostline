@@ -299,11 +299,13 @@ def _pid_alive(pid):
 def sweep_dead_cache_builds(dyld_dir, dry_run=False, log=None):
     """canon4.35 (lab 3 v81, MEASURED: 10 interrupted builds = 52 GB): a shared-cache build stages in
     protected/dyld/<key>.staging-<builder pid> and renames it into place when done; a builder that was stopped or died leaves
-    3-6 GB behind that nothing removed. Remove a staging directory only when its builder PID no longer exists."""
+    3-6 GB behind that nothing removed. Remove a staging directory only when its builder PID no longer exists.
+    canon4.35.1 (lab 3 v82 L3-0405: 9 x 5.3 GB in one round): a carry's <key>.carry-<pid> too; the builds themselves now
+    sweep first as well (dyld_cache.remove_dead_partials)."""
     out = {'removed': [], 'kept_live': [], 'errors': [], 'freed_bytes': 0}
     dyld_dir = Path(dyld_dir)
     for p in sorted(dyld_dir.iterdir()) if dyld_dir.is_dir() else []:
-        m = re.fullmatch(r'(.+)\.staging-(\d+)', p.name)
+        m = re.fullmatch(r'(.+)\.(?:staging|carry)-(\d+)', p.name)
         if not m or not p.is_dir() or p.is_symlink():
             continue
         if _pid_alive(int(m.group(2))):
@@ -324,7 +326,7 @@ def sweep_dead_cache_builds(dyld_dir, dry_run=False, log=None):
                 log('removed interrupted shared-cache build %s (builder pid %s gone, %.1f GB)' % (p.name[:40], m.group(2), n / 1e9))
         except OSError as e:
             out['errors'].append({'dir': p.name[:40], 'error': repr(e)})
-    for p in dyld_dir.glob('.gc-*.staging-*') if dyld_dir.is_dir() else []:   # a sweep that was itself interrupted
+    for p in [*dyld_dir.glob('.gc-*.staging-*'), *dyld_dir.glob('.gc-*.carry-*')] if dyld_dir.is_dir() else []:   # a sweep that was itself interrupted
         if not dry_run:
             try:
                 _rmtree(p)

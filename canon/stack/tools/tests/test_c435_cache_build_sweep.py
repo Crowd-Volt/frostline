@@ -37,6 +37,18 @@ class Sweep(unittest.TestCase):
         self.assertEqual(len(out['removed']), 1)
         self.assertEqual(out['errors'], [])
 
+    def test_dead_carry_removed_live_carry_kept(self):
+        """canon4.35.1 (lab 3 v82 L3-0405): <key>.carry-<pid> as well"""
+        p = subprocess.Popen(['true']); p.wait()
+        dead = self.d / ('k1.carry-%d' % p.pid); (dead / 'host').mkdir(parents=True)
+        live = self.d / ('k2.carry-%d' % os.getpid()); live.mkdir()
+        other = self.d / ('k3.carried-%d' % p.pid); other.mkdir()   # not a working directory name
+        out = V.sweep_dead_cache_builds(self.d)
+        self.assertFalse(dead.exists())
+        self.assertTrue(live.exists())
+        self.assertTrue(other.exists())
+        self.assertEqual(len(out['removed']), 1)
+
     def test_dry_run_keeps(self):
         p = subprocess.Popen(['true']); p.wait()
         dead = self.d / ('k1.staging-%d' % p.pid); dead.mkdir()

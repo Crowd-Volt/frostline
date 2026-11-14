@@ -27,8 +27,8 @@
 #
 # What it does: checks the machine (arm64, Ubuntu 24.04, kernel >= 6.8, 4 KiB pages, >= 2 CPUs, >= 15 GiB RAM,
 # >= 80 GB free), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
-# binutils; build-essential is optional; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal, ffmpeg for
-# record --video), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
+# binutils; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal; after the install: clang-19/llvm-19 for
+# Metal shaders, ffmpeg for record --video, build-essential for the DNS-SD fallback build), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
 # drop-in (PID-scoped teardown helpers for the service user; `frostline` for the admin), unpacks the kit, adds the
 # `frostline` command and the daily cleanup timer, then runs `frostline setup` and `frostline selftest`.
 set -euo pipefail
@@ -179,7 +179,7 @@ command -v systemctl >/dev/null && [ -d /run/systemd/system ] && ok "systemd" "$
 # ---- 2. packages -----------------------------------------------------------------------------------------------------
 # canon4.15 (lab 3 v34 0223): the kit carries prebuilt DNS-SD and LZFSE helpers, so a C compiler is optional (local fallbacks only)
 PKGS=(python3 git xz-utils zstd curl ca-certificates iproute2 util-linux binutils)
-OPT=(gdb strace bpftrace build-essential)
+OPT=(gdb strace bpftrace)   # canon4.35.1: build-essential installs after the install (below)
 missing=(); for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
 pyv=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
 mo=(); for p in "${OPT[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || mo+=("$p"); done
@@ -250,7 +250,12 @@ SHADER_PKGS=(clang-19 llvm-19 llvm-19-dev); sm=(); for p in "${SHADER_PKGS[@]}";
 # lab 4 L4-0189 (dogfood 4.34 #5): `frostline record --video` encodes with ffmpeg; FROSTLINE_NO_FFMPEG=1 skips it.
 VIDEO_PKGS=(ffmpeg); vm=(); for p in "${VIDEO_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || vm+=("$p"); done
 [ "${FROSTLINE_NO_FFMPEG:-0}" = 1 ] && vm=()
-optional_after_install(){   # writes and starts the detached optional-packages job (shader compiler, video encoder)
+# canon4.35.1 (root: the team box's fresh 4.34 install had no gcc, so `frostline doctor` failed "no gcc"): launches use the kit's
+# prebuilt DNS-SD daemon, and gcc is only the fallback build when it does not fit; build-essential installs with the packages
+# above, after the install. FROSTLINE_NO_BUILD_ESSENTIAL=1 skips it.
+BUILD_PKGS=(build-essential); bm=(); for p in "${BUILD_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || bm+=("$p"); done
+[ "${FROSTLINE_NO_BUILD_ESSENTIAL:-0}" = 1 ] && bm=()
+optional_after_install(){   # writes and starts the detached optional-packages job (shader compiler, video encoder, C compiler)
   local job="$LOG.optional.sh"
   { printf '#!/bin/bash\n# Frostline install: optional packages after the install (shader compiler: pinned LLVM 19; video encoder)\n'
     printf 'exec >> %q 2>&1\n' "$LOG.optional"
@@ -263,13 +268,16 @@ optional_after_install(){   # writes and starts the detached optional-packages j
     if [ ${#vm[@]} -gt 0 ]; then
       printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s && echo "video encoder: ok" || echo "video encoder: FAILED (sudo apt install %s)"\n' "${vm[*]}" "${vm[*]}"
     fi
+    if [ ${#bm[@]} -gt 0 ]; then
+      printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s && echo "C compiler: ok" || echo "C compiler: FAILED (sudo apt install %s)"\n' "${bm[*]}" "${bm[*]}"
+    fi
     printf 'echo "$(date -u +%%FT%%TZ) done"\n'; } > "$job"
   chmod 0700 "$job"
   setsid nohup bash "$job" > /dev/null 2>&1 < /dev/null &
 }
-if [ $(( ${#sm[@]} + ${#vm[@]} )) -gt 0 ] && [ "$PHASE" = apply ]; then
-  printf '  %s%s%s %-30s %safter the install, in the background (run-time Metal shaders, record --video; optional)%s\n' "$G" "$OKM" "$N" "Shader compiler, video encoder" "$D" "$N"
-elif [ $(( ${#sm[@]} + ${#vm[@]} )) -gt 0 ]; then say INFO "Shader compiler, video encoder (optional)" "after the install: ${sm[*]} ${vm[*]}"; fi
+if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ] && [ "$PHASE" = apply ]; then
+  printf '  %s%s%s %-30s %safter the install, in the background (run-time Metal shaders, record --video, C compiler; optional)%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "$N"
+elif [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then say INFO "Shader compiler, video, gcc (optional)" "after the install: ${sm[*]} ${vm[*]} ${bm[*]}"; fi
 if [ ${#want[@]} -gt 0 ]; then
   doit "Kernel setting (inotify watches)" sh -c "printf '%s\n' '# Frostline (install.sh)' $(printf "'%s' " "${want[@]}") > $SYSCTL_FILE && sysctl --system >/dev/null"
 fi
@@ -291,6 +299,9 @@ SUDOERS=/etc/sudoers.d/frostline
   # canon4.33: and the UI-test overrides and app-child variables (sudoers env_keep '*' wildcards; MEASURED build stream: without
   # them `frostline test` from the admin's client lost FROSTLINE_UITEST_* and FROSTLINE_CHILD_ENV_* on the way to the service user)
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_UITEST_* FROSTLINE_CHILD_ENV_*\""
+  # canon4.35.1 (build stream, team box: several frostline-users): the variables the docs tell callers to set; without them
+  # FROSTLINE_DEVICE silently did nothing for anyone but the service user (--device worked)
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_DEVICE FROSTLINE_DEVICE_SLOTS FROSTLINE_EXEC_SLOTS\""
   if [ "$ADMIN_RULE" = 1 ] && [ -n "$ADMIN" ]; then
     printf '%s\n' "# The admin who installed Frostline runs it without a password (only this command, only as $SVC_USER):"
     printf '%s\n' "$ADMIN ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline"
@@ -373,8 +384,8 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
   doit "Self-test" sudo -u "$SVC_USER" -H "$WRAP" selftest --json
-  if [ $(( ${#sm[@]} + ${#vm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
-    printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video encoder" "$D" "${sm[*]} ${vm[*]}" "$LOG.optional" "$N"; fi
+  if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
+    printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "${sm[*]} ${vm[*]} ${bm[*]}" "$LOG.optional" "$N"; fi
 elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + selftest"
 else say INFO "runtime" "skipped (--no-setup); later: frostline setup"; fi
 

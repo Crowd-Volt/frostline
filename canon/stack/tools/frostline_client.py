@@ -42,7 +42,36 @@ sys.path.insert(0, os.path.join(HOME, 'stack/tools'))
 
 def sudo_argv(args, interactive):
     base = [SUDO] + ([] if interactive else ['-n']) + ['-u', SVC, '-H', BIN]
-    return base + list(args)
+    return base + device_args(args) + list(args)
+
+
+def strip_device(args):
+    """canon4.35.1 (build stream, team box): (args without --device NAME / --device=NAME, NAME or None). The client decides
+    by the command word and reads positions (screenshot PATH, record DIR, --out), so a --device before the command handed
+    `screenshot ~/x.png` to the service user raw (it tried to write the caller's home) and one after the path broke the
+    screenshot branch (ok:false). main() strips it once and sets FROSTLINE_DEVICE; sudo_argv puts it back as --device."""
+    out, dev, i = [], None, 0
+    while i < len(args):
+        a = args[i]
+        if a == '--device' and i + 1 < len(args):
+            dev, i = args[i + 1], i + 2
+            continue
+        if a.startswith('--device='):
+            dev, i = a.split('=', 1)[1], i + 1
+            continue
+        out.append(a)
+        i += 1
+    return out, dev
+
+
+def device_args(args):
+    """canon4.35.1 (build stream, team box): FROSTLINE_DEVICE reaches the service user as --device NAME, so it works even where
+    the sudoers drop-in predates FROSTLINE_DEVICE in env_keep (a box moved up with `frostline update` keeps its old drop-in).
+    An explicit --device on the command line wins."""
+    dev = os.environ.get('FROSTLINE_DEVICE')
+    if not dev or any(a == '--device' or str(a).startswith('--device=') for a in args):
+        return []
+    return ['--device', dev]
 
 
 def env_for(json_out):
@@ -681,14 +710,14 @@ def main():
     json_out = H.wants_json(flags['json'])
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
+    passthrough, dev_flag = strip_device(passthrough)   # canon4.35.1: one place for --device (sudo_argv adds it back)
+    argv, _ = strip_device(argv)
+    if dev_flag:
+        os.environ['FROSTLINE_DEVICE'] = dev_flag
     if argv and argv[0] == 'flow' and '-h' not in argv and '--help' not in argv:
         # lab 4 L4-0151: a scoreboard flow (.json) runs as you: its fixtures (local servers) and the runner are yours, its
         # files are read with your permissions, and each step is one `frostline ...` call handed over like any other
-        dev = None
-        if '--device' in argv[:-1]:
-            i = argv.index('--device')
-            dev = argv[i + 1]
-            argv = argv[:i] + argv[i + 2:]
+        dev = os.environ.get('FROSTLINE_DEVICE') or None
         sb = H.scoreboard_flow(argv, os.environ.get('FROSTLINE_CLI') or shutil.which('frostline') or BIN, dev)
         if sb and sb.get('error'):
             print(json.dumps({'ok': False, 'cmd': 'flow', 'error': sb['error'], 'message': sb['message']})) if json_out else \

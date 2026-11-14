@@ -67,6 +67,36 @@ def prune(root, keep_key):
     return removed
 
 
+def remove_dead_partials(root):
+    """lab 3 v82 (L3-0405): an interrupted build leaves its working directory. `frostline down` (or a timeout) kills the
+    builder's process group, and the `except` in generate() never runs: each <key>.staging-<pid> kept the 3-6 GB copy of its
+    inputs and output (MEASURED lab 3: 5 of them, 26.5 GB, after five launches on new kits; 37 GB on lab 3 earlier). On
+    start, every <64 hex>.staging-<pid> and .carry-<pid> whose process is gone is removed; a live pid (a build running in
+    another launch, or a reused pid) is left alone. Nothing is chmod-ed: unlinking needs only the 0700 directories.
+    Returns [(name, bytes)] of what was removed."""
+    removed = []
+    root = Path(root)
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return removed
+    for p in entries:
+        m = re.fullmatch(r'[0-9a-f]{64}\.(?:staging|carry)-(\d+)', p.name)
+        if not m or os.path.exists('/proc/%s' % m.group(1)) or p.is_symlink() or not p.is_dir():
+            continue
+        size = 0
+        for dirpath, _, names in os.walk(p):
+            for n in names:
+                try:
+                    size += os.lstat(os.path.join(dirpath, n)).st_size
+                except OSError:
+                    pass
+        shutil.rmtree(p, ignore_errors=True)
+        if not p.exists():
+            removed.append((p.name, size))
+    return removed
+
+
 def key(gen):
     return hashlib.sha256(json.dumps(gen, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
@@ -693,10 +723,7 @@ def carry(root, gen, sha, protection, writable_roots, view_root, log=None, linea
     problem = protection(root, writable_roots)
     if problem:
         raise ValueError(problem)
-    for p in root.iterdir():   # a carry killed mid-way (its process gone) leaves its staging directory: remove it
-        m = re.fullmatch(r'[0-9a-f]{64}\.carry-(\d+)', p.name)
-        if m and not os.path.exists('/proc/%s' % m.group(1)):
-            shutil.rmtree(p, ignore_errors=True)
+    remove_dead_partials(root)   # a carry or build killed mid-way (its process gone) leaves its working directory
     final = root / key(gen)
     if final.exists():
         raise ValueError('generation already present')
@@ -1045,6 +1072,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
     final = root / key(gen)
     if final.exists():
         raise ValueError('generation already present')
+    remove_dead_partials(root)   # lab 3 v82 (L3-0405)
     staging = root / ('%s.staging-%d' % (key(gen), os.getpid()))
     staging.mkdir(mode=0o700)
     try:
