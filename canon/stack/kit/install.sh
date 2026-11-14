@@ -72,7 +72,12 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then G=$'\e[32
 case "${LANG:-}${LC_ALL:-}" in (*UTF-8*|*utf8*) OKM='✓'; BADM='✗'; WARNM='!';; (*) OKM='+'; BADM='x'; WARNM='!';; esac
 LOG=/var/log/frostline-install.log
 if [ "$MODE" = install ] && [ "$(id -u)" -ne 0 ]; then echo "install.sh: run it with sudo: sudo $0 $*" >&2; exit 2; fi
-if [ "$MODE" = install ]; then : > "$LOG" 2>/dev/null || LOG=/tmp/frostline-install.log; else LOG=/dev/null; fi
+# canon4.35.2 (review): the fallback log is a fresh mktemp file, never a fixed /tmp name a local user could create (or link) first
+# and every file derived from it ($LOG.optional.sh, which root runs, $LOG.packages, $LOG.metal ...) lives in a private mktemp
+# folder (review of N1: a predictable sibling of a visible log name could be planted and run as root)
+if [ "$MODE" = install ]; then
+  if ! : > "$LOG" 2>/dev/null; then LOGDIR=$(mktemp -d /tmp/frostline-install.XXXXXXXX) && LOG=$LOGDIR/install.log && : > "$LOG" || LOG=/dev/null; fi
+else LOG=/dev/null; fi
 T0=$(date +%s)
 FAIL=0; WOULD=0; WARNS=()
 log()  { printf '%s %s\n' "$(date +%H:%M:%S)" "$*" >> "$LOG"; }
@@ -99,6 +104,64 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
   if [ "$rc" = 0 ]; then printf '  %s%s%s %-30s %s%ss%s\n' "$G" "$OKM" "$N" "$d" "$D" "$(( $(date +%s) - t ))" "$N"
   else printf '  %s%s%s %s\n' "$R" "$BADM" "$N" "$d"; tail -n 8 "$LOG" | sed 's/^/      /'
        printf '    %sLog:%s %s\n    %sNext:%s fix the error above, then run this installer again (it resumes)\n' "$D" "$N" "$LOG" "$D" "$N"; exit 1; fi
+}
+# canon4.35.2 (review): stop the background shared-cache job named in the service user's holder file. The file is read with
+# O_NOFOLLOW (a regular file only); the PID is pinned with a pidfd first, then checked (the service user's frostline.py
+# _cache-build), then signalled through the pidfd: a PID reused after the check is never hit. Exit 0 when there is nothing to stop.
+STOP_BG_PY='
+import json, os, pwd, signal, stat, sys
+holder, svc = sys.argv[1:3]
+try:
+    dfd = os.open(os.path.dirname(holder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(os.path.basename(holder), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        print("holder is not a regular file: left alone"); sys.exit(0)
+    pid = int(json.loads(os.read(fd, 65536) or b"{}").get("pid") or 0)
+    if not 1 < pid < 1 << 22:
+        sys.exit(0)
+    pfd = os.pidfd_open(pid)
+except SystemExit:
+    raise
+except Exception as e:
+    print("nothing to stop (%s)" % e.__class__.__name__); sys.exit(0)
+try:
+    uid = os.stat("/proc/%d" % pid).st_uid
+    argv = open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
+except OSError:
+    sys.exit(0)
+if uid != pwd.getpwnam(svc).pw_uid or b"_cache-build" not in argv or not any(x.endswith(b"frostline.py") for x in argv):
+    print("pid %d is not the service user'"'"'s cache job: left alone" % pid); sys.exit(0)
+try:
+    signal.pidfd_send_signal(pfd, signal.SIGTERM)
+    print("stopped pid %d (pidfd)" % pid)
+except ProcessLookupError:
+    print("pid %d already exited" % pid)
+'
+# canon4.35.2 (review N1): the state folders belong to the service user, who may already own (and so can replace) any entry
+# under STATE. `install -d -o USER` on an existing path followed a planted link and chowned its target to the service user (root
+# on upgrade). Create only what is missing (mkdir never follows a link; chown -h never does either), never chown or chmod an
+# existing entry, and refuse a link or a non-directory, or an existing folder the service user does not own, with a clear error.
+state_dirs() {   # state_dirs STATE SUB...: STATE (its parent is root's) by root, each SUB inside it by the service user
+  local d top=$1 par
+  for d in "$@"; do
+    if [ -L "$d" ]; then echo "install.sh: refusing: $d is a symbolic link (remove it and run the installer again)" >&2; return 1; fi
+    if [ -e "$d" ]; then
+      [ -d "$d" ] || { echo "install.sh: refusing: $d exists and is not a folder" >&2; return 1; }
+      if [ "$(stat -c %U -- "$d")" != "$SVC_USER" ]; then
+        # a fresh disk mounted at STATE is root's: STATE alone may be handed over once, when its parent is root's and not
+        # writable by others (nothing but root could have put it there)
+        par=$(dirname -- "$d")
+        if [ "$d" = "$top" ] && [ "$(stat -c %U -- "$d")" = root ] && [ "$(stat -c %U -- "$par")" = root ] && \
+           [ $(( 0$(stat -c %a -- "$par") & 022 )) = 0 ]; then
+          chown -h -- "$SVC_USER:$SVC_USER" "$d" && chmod 0700 -- "$d" || return 1; continue
+        fi
+        echo "install.sh: refusing: $d exists and is not owned by $SVC_USER" >&2; return 1
+      fi
+      continue
+    fi
+    if [ "$d" = "$top" ]; then mkdir -m 0700 -- "$d" && chown -h -- "$SVC_USER:$SVC_USER" "$d" || return 1
+    else runuser -u "$SVC_USER" -- mkdir -m 0700 -- "$d" || return 1; fi   # inside STATE: made by its owner, nothing to chown
+  done
 }
 set +e   # doit handles exit codes itself
 trap 'printf "\n  %sStopped.%s Run the installer again to resume.\n" "$Y" "$N"; exit 130' INT
@@ -291,6 +354,8 @@ lg=$(loginctl show-user "$SVC_USER" -p Linger --value 2>/dev/null || echo no)
 # ---- 5. sudo drop-in --------------------------------------------------------------------------------------------------
 ADMIN="${SUDO_USER:-}"; [ "$ADMIN" = root ] && ADMIN=""
 SUDOERS=/etc/sudoers.d/frostline
+# lab 4 L4-0240 (review #3 R6): the draft goes into a fresh mktemp file (not a predictable /tmp name a local user could create first)
+SUDOERS_TMP=$(mktemp /tmp/frostline-sudoers.XXXXXXXX) || { echo "install.sh: cannot create a temporary file" >&2; exit 1; }
 {
   printf '%s\n' "# Frostline (install.sh). The service user's PID-scoped teardown and diagnostics helpers:"
   printf '%s\n' "$SVC_USER ALL=(root) NOPASSWD: /usr/bin/python3 -B $PREFIX/stack/tools/killrun.py *, /usr/bin/python3 -B $PREFIX/stack/tools/frostline_mount.py *, /usr/bin/python3 -B $PREFIX/stack/tools/stallsnap.py *, /usr/bin/bash $PREFIX/stack/tools/sigtrace.sh *"
@@ -306,9 +371,10 @@ SUDOERS=/etc/sudoers.d/frostline
     printf '%s\n' "# The admin who installed Frostline runs it without a password (only this command, only as $SVC_USER):"
     printf '%s\n' "$ADMIN ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline"
   fi
-} > /tmp/frostline-sudoers.$$
-if [ -e "$SUDOERS" ] && cmp -s "$SUDOERS" /tmp/frostline-sudoers.$$; then ok "sudoers" "$SUDOERS"; rm -f /tmp/frostline-sudoers.$$
-else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c "chmod 0440 /tmp/frostline-sudoers.$$ && visudo -cf /tmp/frostline-sudoers.$$ >/dev/null && mv /tmp/frostline-sudoers.$$ $SUDOERS"; fi
+} > $SUDOERS_TMP
+if [ -e "$SUDOERS" ] && cmp -s "$SUDOERS" $SUDOERS_TMP; then ok "sudoers" "$SUDOERS"; rm -f $SUDOERS_TMP
+else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c "chmod 0440 $SUDOERS_TMP && visudo -cf $SUDOERS_TMP >/dev/null && mv $SUDOERS_TMP $SUDOERS"; fi
+rm -f "$SUDOERS_TMP"   # L4-0240: a plan run (or a refused draft) leaves no file behind
 
 # ---- 6. files ---------------------------------------------------------------------------------------------------------
 if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's devices and background jobs run in the service user's own systemd manager
@@ -316,10 +382,11 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's devices and background 
   # canon4.34: the background shared-cache job setup starts runs outside that manager and outlived it: after an update it kept the
   # background lock (reorder passes, ~30 min), so the new kit's cache never built and every launch ran uncached beside its launches
   # (MEASURED fresh VM, 65-75 s per app). Stop it by the PID in its own holder file, after checking that PID is that job.
-  BGH="$STATE/frostline-agent/bgcache.holder"; BGP=0
-  [ -f "$BGH" ] && BGP=$(python3 -c 'import json,sys;print(int(json.load(open(sys.argv[1])).get("pid") or 0))' "$BGH" 2>/dev/null || echo 0)
-  if [ "${BGP:-0}" -gt 1 ] && tr '\000' ' ' < "/proc/$BGP/cmdline" 2>/dev/null | grep -q "frostline.py _cache-build" && [ "$(stat -c %U "/proc/$BGP" 2>/dev/null)" = "$SVC_USER" ]; then
-    doit "Stop the background shared-cache job" kill "$BGP"
+  # canon4.35.2 (review): the holder file is the service user's, so root reads it without following a link and signals a pidfd
+  # opened BEFORE the identity check (that job, that user), never a bare PID that could be reused after the check.
+  BGH="$STATE/frostline-agent/bgcache.holder"
+  if [ -e "$BGH" ] || [ -L "$BGH" ]; then
+    doit "Stop the background shared-cache job" python3 -I -c "$STOP_BG_PY" "$BGH" "$SVC_USER"
   fi
   doit "Stop the running Frostline" systemctl stop "user@$SVC_UID.service"
   doit "Old kit to $PREFIX.prev" sh -c "rm -rf '$PREFIX.prev' && mv '$PREFIX' '$PREFIX.prev'"
@@ -328,7 +395,11 @@ fi
 if [ "$RESUME" = 0 ]; then
   doit "Files in $PREFIX" sh -c "mkdir -p '$PREFIX' && tar -xf '$KIT' -C '$PREFIX' --no-same-owner && chown -R root:root '$PREFIX' && chmod -R a+rX,go-w '$PREFIX'"
 fi
-doit "State in $STATE" sh -c "mkdir -p /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user && install -d -o '$SVC_USER' -g '$SVC_USER' -m 0700 '$STATE' '$STATE/home' '$STATE/cache' '$STATE/apps' '$STATE/logs'"
+doit "State in $STATE" sh -c "mkdir -p /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user"
+doit "State folders in $STATE" state_dirs "$STATE" "$STATE/home" "$STATE/cache" "$STATE/apps" "$STATE/logs"
+# lab 4 L4-0243 (review #4 F2): the image store, made by root (root-owned 0755 from the start; mkdir never follows a link and
+# an existing entry is left alone: frostline_mount.py checks it on a descriptor before every use)
+doit "The image store in $STATE/images" sh -c "mkdir -m 0755 '$STATE/images' 2>/dev/null || true"
 WRAPPER="#!/bin/sh
 # frostline (install.sh): the CLI runs as the service user; from any other account it is handed over with sudo
 export FROSTLINE_HOME=$PREFIX FROSTLINE_STATE=$STATE

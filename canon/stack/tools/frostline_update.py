@@ -649,13 +649,42 @@ def _stop_bg_job(svc, interactive):
     stopping the manager left it holding the background lock with the old kit's code (MEASURED: the new kit's cache never built and
     launches ran 65-75 s beside its reorder passes). Only the PID in its own holder file, checked to be that job and that user."""
     state = _etc('state', '/var/lib/frostline')
-    script = ('h={h}; [ -f "$h" ] || exit 0; '
-              'b=$(python3 -c "import json,sys;print(int(json.load(open(sys.argv[1])).get(\'pid\') or 0))" "$h" 2>/dev/null || echo 0); '
-              '[ "${{b:-0}}" -gt 1 ] || exit 0; '
-              'tr "\\000" " " < /proc/$b/cmdline 2>/dev/null | grep -q "frostline.py _cache-build" || exit 0; '
-              '[ "$(stat -c %U /proc/$b 2>/dev/null)" = {u} ] || exit 0; kill "$b"').format(
-        h=shlex.quote(state + '/frostline-agent/bgcache.holder'), u=shlex.quote(svc))
-    return _root(['sh', '-c', script], interactive)
+    holder = state + '/frostline-agent/bgcache.holder'
+    # no existence check here: this runs as the admin, who cannot see into the service user's 0700 state (review of N1); the
+    # root snippet exits 0 when there is nothing to stop
+    # canon4.35.2 (review): as install.sh: the holder is read without following a link and the job is signalled through a pidfd
+    # opened before its identity check, never a bare PID that could be reused after the check
+    return _root(['python3', '-I', '-c', STOP_BG_PY, holder, svc], interactive)
+
+
+STOP_BG_PY = r"""
+import json, os, pwd, signal, stat, sys
+holder, svc = sys.argv[1:3]
+try:
+    dfd = os.open(os.path.dirname(holder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = os.open(os.path.basename(holder), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        sys.exit(0)
+    pid = int(json.loads(os.read(fd, 65536) or b"{}").get("pid") or 0)
+    if not 1 < pid < 1 << 22:
+        sys.exit(0)
+    pfd = os.pidfd_open(pid)
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(0)
+try:
+    uid = os.stat("/proc/%d" % pid).st_uid
+    argv = open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
+except OSError:
+    sys.exit(0)
+if uid != pwd.getpwnam(svc).pw_uid or b"_cache-build" not in argv or not any(x.endswith(b"frostline.py") for x in argv):
+    sys.exit(0)
+try:
+    signal.pidfd_send_signal(pfd, signal.SIGTERM)
+except ProcessLookupError:
+    pass
+"""
 
 
 def _warm_installed(home, since, args, interactive):

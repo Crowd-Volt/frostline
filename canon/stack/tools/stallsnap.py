@@ -14,14 +14,216 @@ request file PREFIX/private/var/run/frostline-dserver-snapshot.req, answered on 
 Caps: 3 automatic + 3 requested snapshots, 400 threads per process, 4 MB per maps copy, 1 s poll; exits at the
 deadline or when the run's run.sh (RUNSH_PID) is gone.
 """
-import json, os, re, sys, time
+import contextlib, json, os, re, sys, time
 from pathlib import Path
 
-PREFIX, RUN = sys.argv[1], Path(sys.argv[2])
-DEADLINE = time.time() + float(sys.argv[3])
-RUNSH = int(sys.argv[4])
-OUT = RUN / 'stallsnap'
-REQ = RUN / 'stallsnap.req'
+# lab 4 L4-0240 (review #3 R1b): the service user may run this as root with any arguments (sudoers). PREFIX and RUN must be
+# STATE/dn-<8 hex>/p and STATE/runs/<run> (STATE from /etc/frostline/state, never from the caller), reached from the state
+# root one component at a time without following links, and owned by SUDO_UID. Every file this helper reads or writes in
+# them goes through those directory fds with O_NOFOLLOW while the effective uid/gid are the caller's (as_user), so a planted
+# link reaches only what the caller could write anyway and new files belong to the caller (no chown by path). Root is kept
+# only for /proc reads, and only of the caller's own processes. lab 4 L4-0243 (review #4 F5): "own" now means every uid AND
+# every gid (real, effective, saved, fs) equal the caller's, read through a /proc/<pid> directory fd that every later read of
+# that process goes through (a reused pid makes those reads fail instead of reading another process); maps and syscall are
+# read with the caller's credentials (the kernel's ptrace check applies: a setuid or non-dumpable process is refused); root
+# is used only for the kernel stack. F7: outputs are opened O_NONBLOCK (a FIFO planted at an output name is refused, not
+# waited on) and the deadline is capped at 25 h (the longest session, an exec host's 24 h, plus its 300 s).
+
+
+def refuse(why):
+    print('stallsnap: refused: ' + why, file=sys.stderr)
+    sys.exit(2)
+
+
+def _int_env(k):
+    v = os.environ.get(k, '')
+    return int(v) if re.fullmatch(r'[0-9]{1,10}', v) else -1
+
+
+UID, GID = _int_env('SUDO_UID'), _int_env('SUDO_GID')
+DIRF = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+@contextlib.contextmanager
+def as_user():
+    """the caller's effective uid/gid for file system access (root's supplementary groups were dropped at start)"""
+    if os.geteuid() != 0:
+        yield
+        return
+    os.setegid(GID)
+    os.seteuid(UID)
+    try:
+        yield
+    finally:
+        os.seteuid(0)
+        os.setegid(0)
+
+
+def state_root():
+    try:
+        s = open('/etc/frostline/state').readline().strip()
+    except OSError:
+        refuse('no /etc/frostline/state')
+    if not s.startswith('/') or os.path.realpath(s) != s or s == '/':
+        refuse('state root is not a canonical absolute path')
+    return s
+
+
+def open_under(state, path, want):
+    """fd of the directory PATH = STATE/<parts>, opened one component at a time with O_NOFOLLOW; it must match WANT (a list
+    of regexes, one per component) and belong to the caller"""
+    if not path.startswith(state + '/'):
+        refuse('%s is not under the state root %s' % (path, state))
+    parts = path[len(state) + 1:].split('/')
+    if len(parts) != len(want) or not all(re.fullmatch(w, x) for w, x in zip(want, parts)):
+        refuse('%s is not STATE/%s' % (path, '/'.join(want)))
+    fd = os.open(state, DIRF)
+    try:
+        for x in parts:
+            nfd = os.open(x, DIRF, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except OSError as e:
+        os.close(fd)
+        refuse('%s: %s (a link or not a directory)' % (path, e.strerror))
+    if os.fstat(fd).st_uid != UID:
+        os.close(fd)
+        refuse('%s is not owned by uid %d' % (path, UID))
+    return fd
+
+
+def read_at(dfd, name, limit=1 << 20):
+    """a regular file under a directory fd, as the caller, without following links (None if missing or not regular)"""
+    try:
+        with as_user():
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dfd)
+        try:
+            if not (os.fstat(fd).st_mode & 0o170000) == 0o100000:
+                return None
+            return os.read(fd, limit).decode(errors='replace')
+        finally:
+            os.close(fd)
+    except OSError:
+        return None
+
+
+def write_at(dfd, name, data):
+    with as_user():
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, 0o644, dir_fd=dfd)
+    try:
+        if (os.fstat(fd).st_mode & 0o170000) != 0o100000:   # L4-0243 F7: a FIFO or device at an output name
+            raise OSError(22, 'not a regular file: ' + name)
+        os.set_blocking(fd, True)
+        b = data.encode() if isinstance(data, str) else data
+        while b:
+            b = b[os.write(fd, b):]
+    finally:
+        os.close(fd)
+
+
+def write_soft(dfd, name, data):
+    """write_at for snapshot outputs: an output name that cannot be written (a FIFO or link planted there, ENXIO/ELOOP/EINVAL)
+    is skipped with a note; the snapshot and the helper go on (L4-0243 F7)"""
+    try:
+        write_at(dfd, name, data)
+    except OSError as e:
+        print(json.dumps({'skipped_output': name, 'error': e.strerror}), flush=True)
+
+
+def mkdir_at(dfd, name):
+    with as_user():
+        try:
+            os.mkdir(name, 0o755, dir_fd=dfd)
+        except FileExistsError:
+            pass
+        return os.open(name, DIRF, dir_fd=dfd)
+
+
+def proc_fd(pid):
+    """L4-0243 (review #4 F5): a /proc/<pid> directory fd when PID is wholly the caller's: Uid and Gid real, effective, saved and
+    fs all equal SUDO_UID/SUDO_GID (a setuid-root program the caller started has euid 0: refused). Reads through the fd fail
+    once that process is gone, so a reused pid is never read. None otherwise."""
+    try:
+        fd = os.open('/proc/%d' % int(pid), DIRF)
+    except (OSError, ValueError):
+        return None
+    ok = False
+    try:
+        sfd = os.open('status', os.O_RDONLY | os.O_CLOEXEC, dir_fd=fd)
+        try:
+            text = os.read(sfd, 8192).decode(errors='replace')
+        finally:
+            os.close(sfd)
+        ids = {}
+        for line in text.splitlines():
+            k, _, v = line.partition(':')
+            if k in ('Uid', 'Gid'):
+                ids[k] = [int(x) for x in v.split()]
+        # the /proc/<pid> directory is owned by the process's uid only while it is dumpable (task_dump_owner): a setuid or
+        # prctl(PR_SET_DUMPABLE, 0) process shows root here and is refused too
+        ok = ids.get('Uid') == [UID] * 4 and ids.get('Gid') == [GID] * 4 and os.fstat(fd).st_uid == UID
+    except (OSError, ValueError):
+        ok = False
+    if not ok:
+        os.close(fd)
+        return None
+    return fd
+
+
+def own_pid(pid):
+    """True when PID is wholly a process of the caller (proc_fd)"""
+    fd = proc_fd(pid)
+    if fd is None:
+        return False
+    os.close(fd)
+    return True
+
+
+def rd_at(dfd, rel, limit=None, user=False):
+    """a /proc file relative to a /proc/<pid> fd; user=True opens it with the caller's credentials first (the kernel's ptrace
+    check applies). Yama's ptrace_scope 1 refuses that for a process that is not the caller's descendant even when it is the
+    caller's own dumpable process; root is used then, and only for a process proc_fd accepted (all ids the caller's, dumpable):
+    what the caller could read with ptrace itself under ptrace_scope 0."""
+    fd = None
+    if user:
+        try:
+            with as_user():
+                fd = os.open(rel, os.O_RDONLY | os.O_CLOEXEC, dir_fd=dfd)
+        except OSError:
+            fd = None
+    if fd is None:
+        try:
+            fd = os.open(rel, os.O_RDONLY | os.O_CLOEXEC, dir_fd=dfd)
+        except OSError:
+            return None
+    try:
+        with os.fdopen(fd, 'rb', closefd=False) as f:
+            return (f.read(limit) if limit else f.read()).decode(errors='replace')
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _args(argv):
+    if os.geteuid() == 0 and UID <= 0:
+        refuse('no unprivileged SUDO_UID')
+    if len(argv) != 4 or not re.fullmatch(r'[0-9]{1,7}(\.[0-9]{1,6})?', argv[2]) or not re.fullmatch(r'[1-9][0-9]{0,9}', argv[3]):
+        refuse('usage: stallsnap.py PREFIX RUN DEADLINE_S RUNSH_PID')
+    if os.geteuid() == 0:
+        os.setgroups([])
+    state = state_root()
+    pfd = open_under(state, argv[0], [r'dn-[0-9a-f]{8}', r'p'])
+    rfd = open_under(state, str(Path(argv[1])), [r'runs', r'[A-Za-z0-9][A-Za-z0-9._-]{0,200}'])
+    runsh = int(argv[3])
+    if not own_pid(runsh):
+        refuse('pid %d is not a process of uid %d' % (runsh, UID))
+    return argv[0], Path(argv[1]), pfd, rfd, time.time() + min(float(argv[2]), 90000), runsh
+
+
+if __name__ == '__main__':
+    PREFIX, RUN, PFD, RFD, DEADLINE, RUNSH = _args(sys.argv[1:])
+OUT = None if __name__ != '__main__' else RUN / 'stallsnap'
 AUTO_CAP, REQ_CAP = 3, 3
 
 
@@ -47,19 +249,33 @@ def run_processes():
     """(pid, role): darlingserver (its argv names PREFIX), the app and DisplayHost stage two (PREFIX/frames/client-pid.txt,
     provider-stage-pid.txt; mldr images carry their Darwin argv, not the prefix) and DisplayHost's mldr children (daemons)."""
     out = []
+    try:
+        with as_user():
+            ffd = os.open('frames', DIRF, dir_fd=PFD)
+    except OSError:
+        ffd = None
     def pidfile(name):
         try:
-            return int((Path(PREFIX) / 'frames' / name).read_text().strip())
-        except (OSError, ValueError):
+            return int((read_at(ffd, name, 64) or '').strip()) if ffd is not None else None
+        except ValueError:
             return None
     app, stage = pidfile('client-pid.txt'), pidfile('provider-stage-pid.txt')
+    if ffd is not None:
+        os.close(ffd)
     for p in os.listdir('/proc'):
         if not p.isdigit():
             continue
         pid = int(p)
-        raw = rd('/proc/%s/cmdline' % p) or ''
+        pfd = proc_fd(pid)   # L4-0240/L4-0243: never another account's (or root's, or a setuid) process
+        if pfd is None:
+            continue
+        try:
+            raw = rd_at(pfd, 'cmdline') or ''
+            comm = (rd_at(pfd, 'comm') or '').strip()
+            status = rd_at(pfd, 'status') or ''
+        finally:
+            os.close(pfd)
         argv = raw.split('\0')
-        comm = (rd('/proc/%s/comm' % p) or '').strip()
         if comm == 'darlingserver' and PREFIX in raw:
             out.append((pid, 'darlingserver'))
         elif pid == app:
@@ -68,7 +284,7 @@ def run_processes():
             out.append((pid, 'displayhost'))
         elif stage and comm == 'mldr':
             ppid = None
-            for line in (rd('/proc/%s/status' % p) or '').splitlines():
+            for line in status.splitlines():
                 if line.startswith('PPid:'):
                     ppid = int(line.split()[1])
             if ppid == stage:
@@ -78,74 +294,124 @@ def run_processes():
 
 def snap_threads(pid):
     rows = []
-    try:
-        tids = sorted(os.listdir('/proc/%d/task' % pid), key=int)
-    except OSError:
+    pfd = proc_fd(pid)   # L4-0243: checked again at capture time; every read below goes through this fd
+    if pfd is None:
         return {'gone': True}
-    for t in tids[:400]:
-        b = '/proc/%d/task/%s/' % (pid, t)
-        st = rd(b + 'stat') or ''
-        f = st[st.rfind(')') + 2:].split() if ')' in st else []
-        rows.append({'tid': int(t), 'comm': (rd(b + 'comm') or '').strip(), 'state': f[0] if f else '?',
-                     'utime': int(f[11]) if len(f) > 12 else None, 'stime': int(f[12]) if len(f) > 12 else None,
-                     'wchan': (rd(b + 'wchan') or '').strip(), 'syscall': (rd(b + 'syscall') or '').strip()[:120],
-                     'kstack': [l.split(' ', 1)[-1] for l in (rd(b + 'stack') or '').splitlines()[:12]]})
+    try:
+        try:
+            tfd = os.open('task', DIRF, dir_fd=pfd)
+        except OSError:
+            return {'gone': True}
+        try:
+            tids = sorted(os.listdir(tfd), key=int)
+            for t in tids[:400]:
+                try:
+                    b = os.open(t, DIRF, dir_fd=tfd)
+                except OSError:
+                    continue
+                try:
+                    st = rd_at(b, 'stat') or ''
+                    f = st[st.rfind(')') + 2:].split() if ')' in st else []
+                    rows.append({'tid': int(t), 'comm': (rd_at(b, 'comm') or '').strip(), 'state': f[0] if f else '?',
+                                 'utime': int(f[11]) if len(f) > 12 else None, 'stime': int(f[12]) if len(f) > 12 else None,
+                                 'wchan': (rd_at(b, 'wchan') or '').strip(),
+                                 'syscall': (rd_at(b, 'syscall', user=True) or '').strip()[:120],   # registers: as the caller
+                                 'kstack': [l.split(' ', 1)[-1] for l in (rd_at(b, 'stack') or '').splitlines()[:12]]})   # root only
+                finally:
+                    os.close(b)
+        finally:
+            os.close(tfd)
+        maps = rd_at(pfd, 'maps', 4 << 20, user=True)   # as the caller: the kernel's ptrace check applies
+    finally:
+        os.close(pfd)
     states = {}
     for r in rows:
         states[r['state']] = states.get(r['state'], 0) + 1
-    return {'threads': len(tids), 'states': states, 'rows': rows}
+    return {'threads': len(tids), 'states': states, 'rows': rows, 'maps': maps}
 
 
 def dserver_request():
-    d = Path(PREFIX) / 'private/var/run'
     try:
-        st = os.stat(PREFIX)
-        if not d.is_dir():
-            return 'server request directory not ready'
-        if d.stat().st_uid != st.st_uid:
-            return 'server request directory owner differs'
-        req = d / 'frostline-dserver-snapshot.req'
-        req.write_text('%f\n' % time.time())
-        os.chown(req, st.st_uid, st.st_gid)
+        with as_user():
+            d = os.open('private', DIRF, dir_fd=PFD)
+            try:
+                for x in ('var', 'run'):
+                    n = os.open(x, DIRF, dir_fd=d)
+                    os.close(d)
+                    d = n
+            except OSError:
+                os.close(d)
+                raise
+    except OSError:
+        return 'server request directory not ready'
+    try:
+        write_at(d, 'frostline-dserver-snapshot.req', '%f\n' % time.time())
+        for _ in range(30):
+            try:
+                os.stat('frostline-dserver-snapshot.req', dir_fd=d, follow_symlinks=False)
+            except FileNotFoundError:
+                return 'answered'
+            time.sleep(0.1)
+        return 'not answered in 3 s'
     except OSError as e:
-        return 'request failed: %s' % e
-    for _ in range(30):
-        if not req.exists():
-            return 'answered'
-        time.sleep(0.1)
-    return 'not answered in 3 s'
+        return 'request failed: %s' % e.strerror
+    finally:
+        os.close(d)
 
 
 def capture(n, trigger, detail):
-    d = OUT / ('%d-%s' % (n, trigger))
-    d.mkdir(parents=True, exist_ok=True)
-    rec = {'n': n, 'trigger': trigger, 'detail': detail, 'wall': time.time(), 'mono': time.monotonic(), 'processes': []}
-    for pid, role in run_processes():
-        t = snap_threads(pid)
-        rec['processes'].append({'pid': pid, 'role': role, 'threads': t.get('threads'), 'states': t.get('states')})
-        (d / ('threads-%s-%d.json' % (role.replace(':', '_'), pid))).write_text(json.dumps(t, indent=0) + '\n')
-        if role in ('app', 'displayhost'):
-            m = rd('/proc/%d/maps' % pid, 4 << 20)
-            if m:
-                (d / ('maps-%s-%d.txt' % (role, pid))).write_text(m)
-    rec['darlingserver_microthreads'] = dserver_request()
-    rec['done_wall'] = time.time()
-    (d / 'summary.json').write_text(json.dumps(rec, indent=1) + '\n')
-    (d / 'done').write_text('')
+    name = '%d-%s' % (n, trigger)
+    ofd = mkdir_at(RFD, 'stallsnap')
+    try:
+        dfd = mkdir_at(ofd, name)
+    finally:
+        os.close(ofd)
+    d = OUT / name
+    try:
+        rec = {'n': n, 'trigger': trigger, 'detail': detail, 'wall': time.time(), 'mono': time.monotonic(), 'processes': []}
+        for pid, role in run_processes():
+            t = snap_threads(pid)
+            maps = t.pop('maps', None)
+            rec['processes'].append({'pid': pid, 'role': role, 'threads': t.get('threads'), 'states': t.get('states')})
+            write_soft(dfd, 'threads-%s-%d.json' % (re.sub(r'[^A-Za-z0-9._-]', '_', role), pid), json.dumps(t, indent=0) + '\n')
+            if role in ('app', 'displayhost') and maps:
+                write_soft(dfd, 'maps-%s-%d.txt' % (role, pid), maps)
+        rec['darlingserver_microthreads'] = dserver_request()
+        rec['done_wall'] = time.time()
+        write_soft(dfd, 'summary.json', json.dumps(rec, indent=1) + '\n')
+        write_soft(dfd, 'done', '')
+    finally:
+        os.close(dfd)
     print(json.dumps({'snapshot': str(d), 'trigger': trigger}), flush=True)
+
+
+def run_file(rel):
+    """RUN/rel (rel = name or run/name) as the caller, without following links"""
+    if '/' not in rel:
+        return read_at(RFD, rel, 64 << 20)
+    sub, name = rel.split('/', 1)
+    try:
+        with as_user():
+            fd = os.open(sub, DIRF, dir_fd=RFD)
+    except OSError:
+        return None
+    try:
+        return read_at(fd, name, 64 << 20)
+    finally:
+        os.close(fd)
 
 
 def first_ui_missing():
     try:
         ls = None
-        for line in open(RUN / 'run/phases.jsonl'):
+        for line in (run_file('run/phases.jsonl') or '').splitlines():
             r = json.loads(line)
             if r.get('phase') == 'launch-start':
                 ls = r.get('t')
         if ls is None or time.time() - ls < 90:
             return False
-        return 'first-ui-frame' not in (RUN / 'run/timeline.jsonl').read_text(errors='replace')
-    except (OSError, ValueError):
+        return 'first-ui-frame' not in (run_file('run/timeline.jsonl') or '')
+    except (ValueError, AttributeError):
         return False
 
 
@@ -153,10 +419,10 @@ def app_run_dir():
     """The app's launch directory (demoapp-launch/r/<id>/, where P70 keeps the relaunch .req/.taken files): the parent
     of the monitor's stderr-open path."""
     try:
-        for line in open(RUN / 'run/timeline.jsonl'):
+        for line in (run_file('run/timeline.jsonl') or '').splitlines():
             if '"stderr-open"' in line:
                 return Path(json.loads(line)['path']).parent
-    except (OSError, ValueError, KeyError):
+    except (ValueError, KeyError, TypeError):
         pass
     return None
 
@@ -166,10 +432,14 @@ def relaunch_without_app():
     d = app_run_dir()
     if d is None:
         return None
-    for p in d.glob('frostline-relaunch-*.taken'):
-        if newest is None or p.stat().st_mtime > newest.stat().st_mtime:
-            newest = p
-    if newest is None or time.time() - newest.stat().st_mtime < 35:
+    try:
+        with as_user():   # L4-0240: the folder comes from a file the caller writes: look at it as the caller
+            for p in d.glob('frostline-relaunch-*.taken'):
+                if newest is None or p.lstat().st_mtime > newest.lstat().st_mtime:
+                    newest = p
+            if newest is None or time.time() - newest.lstat().st_mtime < 35:
+                return None
+    except OSError:
         return None
     if any(role == 'app' for _, role in run_processes()):
         return None
@@ -181,17 +451,21 @@ def main():
     seen_first_ui_check = False
     seen_relaunch = set()
     while time.time() < DEADLINE and alive(RUNSH):
-        if REQ.exists() and req < REQ_CAP:
+        body = read_at(RFD, 'stallsnap.req', 1 << 16)
+        if body is not None and req < REQ_CAP:
             try:
-                body = json.loads(REQ.read_text() or '{}')
+                body = json.loads(body or '{}')
             except ValueError:
                 body = {}
+            if not isinstance(body, dict):
+                body = {}
             try:
-                REQ.unlink()
+                with as_user():
+                    os.unlink('stallsnap.req', dir_fd=RFD)
             except OSError:
                 pass
             req += 1; n += 1
-            capture(n, re.sub(r'[^a-z0-9-]', '', str(body.get('trigger', 'request'))) or 'request', body)
+            capture(n, re.sub(r'[^a-z0-9-]', '', str(body.get('trigger', 'request')))[:40] or 'request', body)
         if auto < AUTO_CAP:
             if not seen_first_ui_check and first_ui_missing():
                 seen_first_ui_check = True; auto += 1; n += 1

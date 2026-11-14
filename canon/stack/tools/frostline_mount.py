@@ -21,12 +21,17 @@ canon4.26 (SLIM-PROFILE §1): the sealed runtime layer as a read-only squashfs i
                                    image whose target exists, for the owner of the state root
 
 Root only ever mounts an image whose bytes it hashed itself on the way in, so the service user cannot hand the kernel a
-crafted file system: the image is root-owned after the check and is never rewritten.
+crafted file system: the image is root-owned after the check and is never rewritten. lab 4 L4-0243 (review #4 F1-F3): every
+image step works on descriptors (see images_fd), because the service user can rename any folder under its STATE at any time.
 
 STATE comes from /etc/frostline/state (written by install.sh), never from the caller. Every path is resolved and checked
-(no symlink components, owner = SUDO_UID); anything else is refused with exit 2. STOPGAP (removal plan): the launch
+(no symlink components, owner = SUDO_UID); anything else is refused with exit 2. lab 4 L4-0240 (review #3 R1c): the bind,
+tmpfs and umount targets (and the bind source) are then opened from the state root one component at a time without following
+links, checked on the descriptor, and mounted or unmounted through /proc/self/fd/N (as image_mount does), so swapping a
+folder for a link between the check and the mount can no longer move the mount onto a system folder. STOPGAP (removal plan): the launch
 unit's private mount namespace owns prefix mounts.
 """
+import ctypes
 import hashlib
 import json
 import os
@@ -84,6 +89,114 @@ def is_mountpoint(p):
         return any(line.split()[4] == str(p) for line in f)
 
 
+DIRF = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def open_walk(state, p, uid):
+    """L4-0240: fd of the directory P = STATE/<parts>, opened from the state root one component at a time with O_NOFOLLOW
+    (a mount on a component is crossed, a link is refused); the directory itself must belong to uid"""
+    try:
+        rel = Path(p).relative_to(state).parts
+    except ValueError:
+        refuse('%s is not under the state root' % p)
+    if not rel or any(x in ('.', '..') for x in rel):
+        refuse('%s is not a folder under the state root' % p)
+    fd = os.open(state, DIRF)
+    try:
+        for x in rel:
+            nfd = os.open(x, DIRF, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+    except OSError as e:
+        os.close(fd)
+        refuse('%s: %s (a link or not a directory)' % (p, e.strerror))
+    if os.fstat(fd).st_uid != uid:
+        os.close(fd)
+        refuse('%s is not a directory owned by uid %d' % (p, uid))
+    return fd
+
+
+def mnt_id(fd):
+    with open('/proc/self/fdinfo/%d' % fd) as f:
+        for line in f:
+            if line.startswith('mnt_id:'):
+                return int(line.split()[1])
+    return None
+
+
+def fd_is_mount_root(fd):
+    """True when the directory open on fd is the root of a mount (its mount differs from its parent's)"""
+    pfd = os.open('..', DIRF, dir_fd=fd)
+    try:
+        return mnt_id(fd) != mnt_id(pfd) or os.fstat(fd).st_dev != os.fstat(pfd).st_dev
+    finally:
+        os.close(pfd)
+
+
+def umount_fd(fd):
+    """lazily unmount exactly the mount whose root is open on fd (umount2 MNT_DETACH through /proc/self/fd/N)"""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.umount2(('/proc/self/fd/%d' % fd).encode(), 2) != 0:
+        e = ctypes.get_errno()
+        print('frostline_mount: umount: %s' % os.strerror(e), file=sys.stderr)
+        return 32
+    return 0
+
+
+_LIBC = None
+
+
+def libc():
+    global _LIBC
+    if _LIBC is None:
+        _LIBC = ctypes.CDLL(None, use_errno=True)
+        _LIBC.syscall.restype = ctypes.c_long
+    return _LIBC
+
+
+# generic syscall numbers (the same on arm64 and x86_64): open_tree 428, move_mount 429, mount_setattr 442 (Linux >= 5.12)
+SYS_OPEN_TREE, SYS_MOVE_MOUNT, SYS_MOUNT_SETATTR = 428, 429, 442
+OPEN_TREE_CLONE, AT_EMPTY_PATH, MOVE_F_EMPTY, MOVE_T_EMPTY = 1, 0x1000, 0x4, 0x40
+MOUNT_ATTR_RDONLY, MOUNT_ATTR_NOSUID, MOUNT_ATTR_NODEV = 1, 2, 4
+
+
+class _MountAttr(ctypes.Structure):
+    _fields_ = [('attr_set', ctypes.c_uint64), ('attr_clr', ctypes.c_uint64), ('propagation', ctypes.c_uint64),
+                ('userns_fd', ctypes.c_uint64)]
+
+
+def bind_ro_fd(vfd, tfd):
+    """lab 4 L4-0243 (review #4 F6): a non-recursive bind of the directory on vfd onto the directory on tfd that is read-only,
+    nosuid and nodev BEFORE it is attached: open_tree(OPEN_TREE_CLONE) makes a detached copy, mount_setattr sets the flags on
+    it, move_mount attaches it. No window with a writable bind, and nothing to undo when a check fails. Returns 0, or None
+    when the kernel lacks the new mount API (ENOSYS: refused; the old bind + remount left a window with a writable bind)."""
+    L = libc()
+    tree = L.syscall(ctypes.c_long(SYS_OPEN_TREE), ctypes.c_int(vfd), ctypes.c_char_p(b''),
+                     ctypes.c_uint(OPEN_TREE_CLONE | os.O_CLOEXEC | AT_EMPTY_PATH))
+    if tree < 0:
+        e = ctypes.get_errno()
+        if e == 38:
+            return None
+        print('frostline_mount: open_tree: %s' % os.strerror(e), file=sys.stderr)
+        return 32
+    try:
+        attr = _MountAttr(MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV, 0, 0, 0)
+        if L.syscall(ctypes.c_long(SYS_MOUNT_SETATTR), ctypes.c_int(tree), ctypes.c_char_p(b''), ctypes.c_uint(AT_EMPTY_PATH),
+                     ctypes.byref(attr), ctypes.c_size_t(ctypes.sizeof(attr))) < 0:
+            e = ctypes.get_errno()
+            if e == 38:
+                return None
+            print('frostline_mount: mount_setattr: %s' % os.strerror(e), file=sys.stderr)
+            return 32
+        if L.syscall(ctypes.c_long(SYS_MOVE_MOUNT), ctypes.c_int(tree), ctypes.c_char_p(b''), ctypes.c_int(tfd), ctypes.c_char_p(b''),
+                     ctypes.c_uint(MOVE_F_EMPTY | MOVE_T_EMPTY)) < 0:
+            print('frostline_mount: move_mount: %s' % os.strerror(ctypes.get_errno()), file=sys.stderr)
+            return 32
+        return 0
+    finally:
+        os.close(tree)
+
+
 def image_pin(key):
     if not KEY.fullmatch(key):
         refuse('%r is not a runtime key' % key)
@@ -97,97 +210,224 @@ def image_pin(key):
     return pin
 
 
-def images_dir(state):
-    d = state / 'images'
-    if not os.path.lexists(d):
-        os.mkdir(d, 0o755)
-        os.chown(d, 0, 0)
-    st = os.lstat(d)
-    if not os.path.isdir(d) or os.path.islink(d) or st.st_uid != 0 or st.st_mode & 0o022:
-        refuse('%s is not a root-owned directory' % d)
-    return d
+# lab 4 L4-0243 (review #4 F1-F3): STATE belongs to the service user, so it can rename STATE/images (or any folder under it) at
+# any moment and put a link or its own folder in its place. Every image step therefore works on descriptors: the images folder
+# is opened once from the state root without following links and checked on the fd (root-owned, no group/other write); the
+# partial file is created, fchmod-ed and renamed relative to that fd; an image is opened by fd, checked on the fd and
+# loop-mounted through /proc/self/fd/N; the layer target is reached with open_walk and unmounted with umount_fd. The folder is
+# made by root with mkdirat (root-owned from the start: no chown by path). install.sh also creates it.
+FILEF = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+ROOT = 0   # the owner the store and the images must have (tests set their own uid)
 
 
-def image_target(state, key, uid):
-    layer = state / 'cache' / 'runtimes' / key
-    target = layer / 'RuntimeRoot'
-    for p in (state / 'cache', state / 'cache' / 'runtimes', layer, target):
-        if os.path.realpath(p) != str(p):
-            refuse('%s is not canonical (symlink component)' % p)
-    owned_dir(layer, uid)
-    owned_dir(target, uid)
-    return target
+def images_fd(state, create=False):
+    """fd of STATE/images: a root-owned directory without group/other write, reached from the state root without links"""
+    sfd = os.open(state, DIRF)
+    try:
+        if create:
+            try:
+                os.mkdir('images', 0o755, dir_fd=sfd)   # as root: root-owned from the start
+            except FileExistsError:
+                pass
+        try:
+            fd = os.open('images', DIRF, dir_fd=sfd)
+        except OSError as e:
+            refuse('%s/images: %s (a link, missing or not a directory)' % (state, e.strerror))
+    finally:
+        os.close(sfd)
+    st = os.fstat(fd)
+    if st.st_uid != ROOT or st.st_mode & 0o022:
+        os.close(fd)
+        refuse('%s/images is not a root-owned directory without group/other write' % state)
+    return fd
+
+
+def image_target_fd(state, key, uid):
+    """fd of STATE/cache/runtimes/KEY/RuntimeRoot (owned by uid), reached with open_walk (a mount on it is crossed)"""
+    return open_walk(state, state / 'cache' / 'runtimes' / key / 'RuntimeRoot', uid)
 
 
 def image_install(state, key):
     pin = image_pin(key)
-    d = images_dir(state)
-    final, tmp = d / (key + '.sqsh'), d / ('.%s.%d.partial' % (key, os.getpid()))
-    if os.path.lexists(final):
-        refuse('%s exists (image-remove it first)' % final)
-    t0, h, n = time.monotonic(), hashlib.sha256(), 0
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    ok = False
+    d = images_fd(state, create=True)
+    final, tmp = key + '.sqsh', '.%s.%d.partial' % (key, os.getpid())
     try:
-        src = sys.stdin.buffer
-        while True:
-            b = src.read(1 << 22)
-            if not b:
-                break
-            n += len(b)
-            if n > pin['bytes']:
-                break
-            h.update(b)
-            mv = memoryview(b)
-            while mv:
-                mv = mv[os.write(fd, mv):]
-        os.fsync(fd)
-        ok = n == pin['bytes'] and h.hexdigest() == pin['sha256']
-    finally:
-        os.close(fd)
+        try:
+            os.stat(final, dir_fd=d, follow_symlinks=False)
+            refuse('%s/images/%s exists (image-remove it first)' % (state, final))
+        except FileNotFoundError:
+            pass
+        t0, h, n = time.monotonic(), hashlib.sha256(), 0
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=d)
+        ok = False
+        try:
+            src = sys.stdin.buffer
+            while True:
+                b = src.read(1 << 22)
+                if not b:
+                    break
+                n += len(b)
+                if n > pin['bytes']:
+                    break
+                h.update(b)
+                mv = memoryview(b)
+                while mv:
+                    mv = mv[os.write(fd, mv):]
+            os.fsync(fd)
+            ok = n == pin['bytes'] and h.hexdigest() == pin['sha256']
+            if ok:
+                os.fchmod(fd, 0o444)   # on the descriptor, before close (was: chmod by path, review #4 F1)
+        finally:
+            os.close(fd)
+            if not ok:
+                os.unlink(tmp, dir_fd=d)
         if not ok:
-            os.unlink(tmp)
-    if not ok:
-        print(json.dumps({'ok': False, 'bytes': n, 'want_bytes': pin['bytes']}))
-        refuse('the image is not the one this kit pins for %s (%d bytes read; nothing was kept)' % (key, n))
-    os.chmod(tmp, 0o444)
-    os.rename(tmp, final)
-    dfd = os.open(d, os.O_RDONLY)
-    os.fsync(dfd)
-    os.close(dfd)
-    print(json.dumps({'ok': True, 'path': str(final), 'bytes': n, 'sha256': h.hexdigest(), 'seconds': round(time.monotonic() - t0, 1)}))
+            print(json.dumps({'ok': False, 'bytes': n, 'want_bytes': pin['bytes']}))
+            refuse('the image is not the one this kit pins for %s (%d bytes read; nothing was kept)' % (key, n))
+        os.rename(tmp, final, src_dir_fd=d, dst_dir_fd=d)
+        os.fsync(d)
+    finally:
+        os.close(d)
+    print(json.dumps({'ok': True, 'path': str(state / 'images' / final), 'bytes': n, 'sha256': h.hexdigest(),
+                      'seconds': round(time.monotonic() - t0, 1)}))
     return 0
 
 
-def image_file(state, key):
+def image_open(state, key):
+    """fd of the installed image STATE/images/KEY.sqsh: opened without following links inside the checked images fd, and on the
+    fd a regular root-owned file without write bits and with one link, starting with the squashfs magic"""
     image_pin(key)
-    f = images_dir(state) / (key + '.sqsh')
-    st = os.lstat(f) if os.path.lexists(f) else None
-    if st is None or not os.path.isfile(f) or os.path.islink(f) or st.st_uid != 0 or st.st_mode & 0o222:
-        refuse('%s is not an installed image (frostline setup --import-image)' % f)
-    with open(f, 'rb') as fh:
-        if fh.read(4) != b'hsqs':
-            refuse('%s is not a squashfs image' % f)
-    return f
+    d = images_fd(state)
+    try:
+        fd = os.open(key + '.sqsh', FILEF, dir_fd=d)
+    except OSError:
+        refuse('%s/images/%s.sqsh is not an installed image (frostline setup --import-image)' % (state, key))
+    finally:
+        os.close(d)
+    st = os.fstat(fd)
+    if (st.st_mode & 0o170000) != 0o100000 or st.st_uid != ROOT or st.st_mode & 0o222 or st.st_nlink != 1:
+        os.close(fd)
+        refuse('%s/images/%s.sqsh is not an installed image (frostline setup --import-image)' % (state, key))
+    if os.pread(fd, 4, 0) != b'hsqs':
+        os.close(fd)
+        refuse('%s/images/%s.sqsh is not a squashfs image' % (state, key))
+    return fd
 
 
 def image_mount(state, key, uid):
-    f, target = image_file(state, key), image_target(state, key, uid)
-    if is_mountpoint(target):
-        return 0
-    # the target is opened without following links and mounted through its descriptor (no path swap between the check
-    # and the mount: the calling user owns the layer directory)
-    fd = os.open(target, os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY)
+    ifd = image_open(state, key)
     try:
-        st = os.fstat(fd)
-        if st.st_uid != uid or os.listdir(target):
-            refuse('target %s is not an empty directory owned by uid %d' % (target, uid))
-        if (st.st_dev, st.st_ino) != (os.lstat(target).st_dev, os.lstat(target).st_ino):
-            refuse('target %s changed while it was checked' % target)
-        return subprocess.run(['mount', '--no-canonicalize', '-t', 'squashfs', '-o', 'loop,ro,nodev,nosuid', str(f),
-                               '/proc/self/fd/%d' % fd], stdin=subprocess.DEVNULL, pass_fds=(fd,)).returncode
+        tfd = image_target_fd(state, key, uid)
+        try:
+            if fd_is_mount_root(tfd):
+                return 0
+            if os.listdir(tfd):
+                refuse('target %s/cache/runtimes/%s/RuntimeRoot is not an empty directory' % (state, key))
+            # both ends by descriptor: the loop device is bound to the file open on ifd (the inode checked above; mount(8) -o loop
+            # would canonicalise /proc/self/fd/N back to a path and reopen it), the mount lands on the directory open on tfd
+            return loop_mount_fd(ifd, tfd)
+        finally:
+            os.close(tfd)
     finally:
-        os.close(fd)
+        os.close(ifd)
+
+
+class _LoopInfo64(ctypes.Structure):
+    _fields_ = [('lo_device', ctypes.c_uint64), ('lo_inode', ctypes.c_uint64), ('lo_rdevice', ctypes.c_uint64),
+                ('lo_offset', ctypes.c_uint64), ('lo_sizelimit', ctypes.c_uint64), ('lo_number', ctypes.c_uint32),
+                ('lo_encrypt_type', ctypes.c_uint32), ('lo_encrypt_key_size', ctypes.c_uint32), ('lo_flags', ctypes.c_uint32),
+                ('lo_file_name', ctypes.c_char * 64), ('lo_crypt_name', ctypes.c_char * 64), ('lo_encrypt_key', ctypes.c_char * 32),
+                ('lo_init', ctypes.c_uint64 * 2)]
+
+
+class _LoopConfig(ctypes.Structure):
+    _fields_ = [('fd', ctypes.c_uint32), ('block_size', ctypes.c_uint32), ('info', _LoopInfo64), ('reserved', ctypes.c_uint64 * 8)]
+
+
+LOOP_CTL_GET_FREE, LOOP_CONFIGURE, LOOP_CLR_FD = 0x4C82, 0x4C0A, 0x4C01
+LO_FLAGS_READ_ONLY, LO_FLAGS_AUTOCLEAR = 1, 4
+
+
+def loop_mount_fd(ifd, tfd):
+    """L4-0243: a free loop device configured on the file open on ifd (read-only, autoclear: it goes with the unmount), then
+    mount(2) of it as squashfs ro,nodev,nosuid onto the directory open on tfd"""
+    import fcntl
+    L = libc()
+    cfd = os.open('/dev/loop-control', os.O_RDWR | os.O_CLOEXEC)
+    try:
+        for _ in range(8):
+            n = fcntl.ioctl(cfd, LOOP_CTL_GET_FREE)
+            try:
+                lfd = os.open('/dev/loop%d' % n, os.O_RDWR | os.O_CLOEXEC)
+            except OSError:
+                continue
+            cfg = _LoopConfig()
+            cfg.fd = ifd
+            cfg.info.lo_flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR
+            cfg.info.lo_file_name = b'frostline-image'
+            try:
+                fcntl.ioctl(lfd, LOOP_CONFIGURE, cfg)
+            except OSError as e:
+                os.close(lfd)
+                if e.errno == 16:   # EBUSY: taken by someone else since GET_FREE
+                    continue
+                print('frostline_mount: loop configure: %s' % e.strerror, file=sys.stderr)
+                return 32
+            break
+        else:
+            print('frostline_mount: no free loop device', file=sys.stderr)
+            return 32
+    finally:
+        os.close(cfd)
+    try:
+        L.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_void_p]
+        MS_RDONLY, MS_NOSUID, MS_NODEV = 1, 2, 4
+        if L.mount(('/dev/loop%d' % n).encode(), ('/proc/self/fd/%d' % tfd).encode(), b'squashfs',
+                   MS_RDONLY | MS_NOSUID | MS_NODEV, None) != 0:
+            e = ctypes.get_errno()
+            try:
+                fcntl.ioctl(lfd, LOOP_CLR_FD)
+            except OSError:
+                pass
+            print('frostline_mount: mount: %s' % os.strerror(e), file=sys.stderr)
+            return 32
+        return 0
+    finally:
+        os.close(lfd)   # autoclear: the device detaches when the mount goes
+
+
+def image_umount(state, key, uid):
+    image_pin(key)
+    if not os.path.lexists(state / 'cache' / 'runtimes' / key / 'RuntimeRoot'):
+        return 0
+    tfd = image_target_fd(state, key, uid)
+    try:
+        return umount_fd(tfd) if fd_is_mount_root(tfd) else 0
+    finally:
+        os.close(tfd)
+
+
+def image_remove(state, key, uid):
+    image_pin(key)
+    if os.path.lexists(state / 'cache' / 'runtimes' / key / 'RuntimeRoot'):
+        tfd = image_target_fd(state, key, uid)
+        try:
+            if fd_is_mount_root(tfd):
+                refuse('%s/images/%s.sqsh is mounted (image-umount it first)' % (state, key))
+        finally:
+            os.close(tfd)
+    d = images_fd(state)
+    try:
+        try:
+            st = os.stat(key + '.sqsh', dir_fd=d, follow_symlinks=False)
+        except FileNotFoundError:
+            return 0
+        if (st.st_mode & 0o170000) != 0o100000 or st.st_uid != ROOT:
+            refuse('%s/images/%s.sqsh is not an installed image' % (state, key))
+        os.unlink(key + '.sqsh', dir_fd=d)   # inside the checked images folder only
+    finally:
+        os.close(d)
+    return 0
 
 
 def main(argv):
@@ -196,11 +436,21 @@ def main(argv):
     if argv == ['image-boot'] and 'SUDO_UID' not in os.environ:   # canon4.26: systemd at boot, as root
         state = state_root()
         uid, rc = os.lstat(state).st_uid, 0
-        d = state / 'images'
-        for f in sorted(d.glob('*.sqsh')) if d.is_dir() else []:
-            key = f.name[:-len('.sqsh')]
+        try:
+            d = images_fd(state)
+        except SystemExit:
+            return 0
+        try:
+            names = sorted(os.listdir(d))
+        finally:
+            os.close(d)
+        for name in names:
+            key = name[:-len('.sqsh')] if name.endswith('.sqsh') else ''
             if KEY.fullmatch(key) and (state / 'cache' / 'runtimes' / key / 'RuntimeRoot').is_dir():
-                rc |= image_mount(state, key, uid)
+                try:
+                    rc |= image_mount(state, key, uid)
+                except SystemExit as e:   # one refused image does not stop the others
+                    rc |= int(e.code or 2)
         return rc
     uid, gid = int(os.environ.get('SUDO_UID', '-1')), int(os.environ.get('SUDO_GID', '-1'))
     if uid <= 0:
@@ -213,16 +463,8 @@ def main(argv):
         if argv[0] == 'image-mount':
             return image_mount(state, key, uid)
         if argv[0] == 'image-umount':
-            target = image_target(state, key, uid)
-            return subprocess.run(['umount', str(target)], stdin=subprocess.DEVNULL).returncode if is_mountpoint(target) else 0
-        f = images_dir(state) / (key + '.sqsh')
-        image_pin(key)
-        layer_target = state / 'cache' / 'runtimes' / key / 'RuntimeRoot'
-        if os.path.isdir(layer_target) and is_mountpoint(layer_target):
-            refuse('%s is mounted (image-umount it first)' % f)
-        if os.path.lexists(f):
-            os.unlink(f)
-        return 0
+            return image_umount(state, key, uid)
+        return image_remove(state, key, uid)
     if argv[:4] == ['mount', '--bind', '-o', 'ro'] and len(argv) == 6:
         view, target = canonical(argv[4]), canonical(argv[5])
         views = state / 'protected' / 'views'
@@ -230,33 +472,53 @@ def main(argv):
             refuse('view %s is not STATE/protected/views/<generation>/runtime-resources' % view)
         if not is_view_target(target, state):
             refuse('target %s is not STATE/dn-*/p/runtime-resources' % target)
-        owned_dir(view, uid)
-        owned_dir(target, uid)
-        if os.listdir(target):
-            refuse('target %s is not empty' % target)
-        cmd = ['mount', '--bind', '-o', 'ro', str(view), str(target)]
+        vfd = open_walk(state, view, uid)
+        tfd = open_walk(state, target, uid)
+        try:
+            if os.listdir(tfd):
+                refuse('target %s is not empty' % target)
+            # mount(8)'s own `--bind -o ro` on a /proc/self/fd target left a WRITABLE bind (MEASURED lab 4 t81), and the t81 bind +
+            # remount had a window and a refusal path that left it writable (review #4 F6): the new mount API instead
+            rc = bind_ro_fd(vfd, tfd)   # L4-0243 (review #4 F6): read-only before it is attached
+            if rc is None:
+                refuse('this kernel has no mount_setattr (Linux 5.12 or newer is needed for a read-only view)')
+            return rc
+        finally:
+            os.close(vfd)
+            os.close(tfd)
     elif argv[:1] == ['tmpfs'] and len(argv) == 3:
         prefix = canonical(argv[1])
         if not is_prefix(prefix, state):
             refuse('prefix %s is not STATE/dn-*/p' % prefix)
-        owned_dir(prefix, uid)
-        if os.listdir(prefix):
-            refuse('prefix %s is not empty' % prefix)
+        if not re.fullmatch(r'[0-9]{1,15}', argv[2]):
+            refuse('size %r is not a byte count' % argv[2])
         size = int(argv[2])
         total = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
         if not (256 << 20) <= size <= total // 4:
             refuse('size %d outside 256 MiB .. 1/4 of memory' % size)
-        cmd = ['mount', '-t', 'tmpfs', '-o', 'size=%d,mode=0700,uid=%d,gid=%d,nosuid,nodev' % (size, uid, gid), 'tmpfs', str(prefix)]
-    elif argv[:1] == ['umount'] and len(argv) in (2, 3):
+        pfd = open_walk(state, prefix, uid)
+        try:
+            if os.listdir(pfd):
+                refuse('prefix %s is not empty' % prefix)
+            return subprocess.run(['mount', '--no-canonicalize', '-t', 'tmpfs', '-o', 'size=%d,mode=0700,uid=%d,gid=%d,nosuid,nodev' % (size, uid, gid),
+                                   'tmpfs', '/proc/self/fd/%d' % pfd], stdin=subprocess.DEVNULL, pass_fds=(pfd,)).returncode
+        finally:
+            os.close(pfd)
+    elif argv[:1] == ['umount'] and (len(argv) == 2 or (len(argv) == 3 and argv[1] == '-l')):
         path = canonical(argv[-1])
         if not (is_prefix(path, state) or is_view_target(path, state)):
             refuse('%s is not a frostline prefix or view mount point' % path)
-        if not is_mountpoint(path):
+        if not os.path.isdir(path):
             return 0
-        cmd = ['umount', '-l', str(path)]
+        fd = open_walk(state, path, uid)   # a mount on the target is crossed: fd is that mount's root
+        try:
+            if not fd_is_mount_root(fd):
+                return 0
+            return umount_fd(fd)
+        finally:
+            os.close(fd)
     else:
         refuse('unsupported arguments %r' % (argv,))
-    return subprocess.run(cmd, stdin=subprocess.DEVNULL).returncode
 
 
 if __name__ == '__main__':

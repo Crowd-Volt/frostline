@@ -1,8 +1,8 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.35.1 (4.35 plus two install fixes; the numbers are 4.35's unless marked 4.35.1). Every number was
-measured on this release unless it says otherwise. "Fresh machine"
-means a new 4-CPU, 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
+For the private alpha, release 4.35.2 (4.35 plus install, shared-box and security fixes; the numbers are 4.35's unless
+marked 4.35.1). Every number was measured on this release unless it says otherwise. "Fresh machine" means a new 4-CPU,
+16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
 ## Timings you can expect
 
@@ -25,6 +25,13 @@ means a new 4-CPU, 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard 
 - **`--rollback`** takes 16-22 s; the previous kit's apps start from its cache (about 10 s).
 - An update to the kit you already run says so and changes nothing. A kit older than the alpha (4.33 and before) is
   refused as an update target.
+
+## Fixed in 4.35.2
+
+- **Security: the `frostline` service user could escalate to root through its helpers** (the stall snapshot, signal trace,
+  mount and teardown helpers its sudo rule lets it run; all alpha kits up to 4.35.1, single-user installs included). The
+  helpers now check every argument, write and mount through descriptors that refuse symlinks, and the installer writes its
+  sudo rules through a private temporary file. Update to 4.35.2.
 
 ## Fixed in 4.35.1
 
