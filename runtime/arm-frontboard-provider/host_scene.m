@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <time.h>
+#include <sys/stat.h>   /* lab 2 C170 */
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
 #ifndef ARM_GENUINE_CA_FOLLOW_SCENE
 #error "the owned portrait policy requires the follow-scene build"
@@ -600,6 +601,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     /* lab 3 v55 L3-0306: launch activation */
     unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated;
     long _rotLastRequested; BOOL _rotRequestSeen; NSUInteger _emptyDiffsAccepted;   /* lab 2 C99: the client's last requested orientation (C98 acts on a change) */
+    long _devicePending, _deviceApplied;   /* lab 2 C170: the device orientation to apply once the scene is up / the last one sent */
     id _sceneSettings; uint64_t _createNS;
 }
 @end
@@ -1273,6 +1275,160 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     return 0;
 }
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
+/* lab 2 C170 (from C98): C90's landscape insets on settings turned to a landscape orientation, if the launch did not grant them */
+static void CVApplyLandscapeInsets(id next, long want) {
+    if (want<3) return;
+    const char *sa=getenv("FROSTLINE_SCENE_SAFE_AREA"); double top=-1,bottom=-1;
+    if (sa && sscanf(sa,"%lf,%lf",&top,&bottom)==2 && top>=0 && bottom>=0) {
+        typedef struct { double top,left,bottom,right; } CVSceneInsets;
+        SEL sides[2]={@selector(setSafeAreaInsetsLandscapeLeft:),@selector(setSafeAreaInsetsLandscapeRight:)};
+        for (int k=0;k<2;k++) if (signature(next,sides[k],"v48@0:8{UIEdgeInsets=dddd}16"))
+            ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(next,sides[k],(CVSceneInsets){0,top,bottom>0?21:0,top});
+    }
+}
+/* lab 2 C170 (from C98): send changed scene settings as a settings diff on the scene's workspace connection, keep them as the
+ * scene's (the compositor rotates from them) and, for an interface orientation, publish it to the touch injector. */
+- (BOOL)sendSceneSettings:(id)next base:(id)settings parameters:(id)params connection:(id)connection identity:(id)identity
+              orientation:(long)want tag:(const char *)tag {
+    id frozen=[next copy];
+    Class diffClass=NSClassFromString(@"FBSSceneSettingsDiff");
+    id diff=[diffClass respondsToSelector:@selector(diffFromSettings:toSettings:)] ?
+        ((id (*)(id,SEL,id,id))objc_msgSend)(diffClass,@selector(diffFromSettings:toSettings:),settings,frozen) : nil;
+    id mutableParams=[params mutableCopy];
+    if (!diff || !frozen || ![mutableParams respondsToSelector:@selector(setSettings:)]) {
+        fprintf(stderr,"frostline-scene-%s refused: no diff/parameters\n",tag);return NO;
+    }
+    ((void (*)(id,SEL,id))objc_msgSend)(mutableParams,@selector(setSettings:),frozen);
+    id nextParams=[mutableParams copy];
+    if (!signature(connection,@selector(remoteTarget),"@16@0:8")) return NO;
+    id remote=[connection remoteTarget];
+    SEL update=@selector(sceneID:updateWithSettingsDiff:transitionContext:completion:);
+    if (!remote || ![remote respondsToSelector:update]) { fprintf(stderr,"frostline-scene-%s refused: no remote update\n",tag);return NO; }
+    @synchronized(self) {
+        if (_closed || _parameters!=params) return NO;   /* a concurrent change won; the next diff re-evaluates */
+        [self ownedBeginUpdate];
+        _parameters=nextParams; _sceneSettings=frozen;   /* lab 2 t43: L3-0306's activation diffs from these */
+    }
+    if (want) atomic_store(&cv_live_scene_orientation,want);
+    __weak CVFrontBoardHostScene *weakSelf=self;
+    NSString *event=[NSString stringWithFormat:@"scene-%s-completion",tag];
+    ((void (*)(id,SEL,id,id,id,id))objc_msgSend)(remote,update,identity,diff,nil,^(NSError *error) {
+        CVFrontBoardHostScene *owner=weakSelf;
+        fprintf(stderr,"frostline-scene-%s update-completion orientation=%ld error=%s\n",tag,want,
+            error ? error.localizedDescription.UTF8String : "none");
+        if (owner) [owner record:@{@"event":event,@"orientation":@(want),@"error":error.localizedDescription ?: [NSNull null]}];
+    });
+    return YES;
+}
+/* lab 2 C170: the interface follows the device orientation. On a device backboardd publishes the accelerometer's orientation
+ * (com.apple.backboardd.rawOrientation) and SpringBoard updates the foreground app's scene: UIApplicationSceneSettings
+ * .deviceOrientation (UIKit's UIDevice.orientation and UIDeviceOrientationDidChangeNotification come from it) and, when the app
+ * supports it, interfaceOrientation (device LandscapeLeft 3 = interface LandscapeRight 4 and the reverse; PortraitUpsideDown
+ * only for an app that launched so, as C98: Face ID iPhones never grant it; FaceUp/FaceDown keep the interface). Here the
+ * publishers are C164's backboardd stand-in (XCUIDevice.orientation on the UI-test route) and the touch injector (`frostline
+ * rotate`); both write FRAMES/device-orientation (UIDeviceOrientation 1..6; tmp + rename). DisplayHost cannot use the notify
+ * name: it is not in the app's bootstrap namespace (MEASURED t62: notify_register_dispatch = 9, server not found), so this
+ * host stats the file every 100 ms. The interface change reuses C98's path (DisplayHost rotates the composited scene, the
+ * injector maps touches, FRAMES/scene-orientation feeds screenshots and the ui-tree). FROSTLINE_DEVICE_ORIENTATION=0 (or
+ * FROSTLINE_RUNTIME_ROTATION=0): off. */
+#define CV_DEVICE_ORIENTATION_FILE "/frames/device-orientation"
+static NSHashTable *cv_device_scenes;   /* every scene this host made (weak): the app's, a UI-test target's, view services' */
+static BOOL CVDeviceOrientationEnabled(void) {
+    const char *e=getenv("FROSTLINE_DEVICE_ORIENTATION"); return CVRuntimeRotationEnabled() && !(e && e[0]=='0' && !e[1]);
+}
+static long CVInterfaceForDevice(long d) { return d==1 ? 1 : d==2 ? 2 : d==3 ? 4 : d==4 ? 3 : 0; }
+static long CVReadDeviceOrientation(void) {
+    int fd=open(CV_DEVICE_ORIENTATION_FILE,O_RDONLY|O_CLOEXEC); if (fd<0) return 0;
+    char b[16]={0}; ssize_t n=read(fd,b,sizeof(b)-1); close(fd);
+    long v=n>0 ? strtol(b,NULL,10) : 0; return v>=1 && v<=6 ? v : 0;
+}
+- (void)followDeviceOrientation {
+    if (!CVDeviceOrientationEnabled()) { fprintf(stderr,"frostline-device-orientation off\n"); return; }
+    @synchronized([CVFrontBoardHostScene class]) {
+        if (!cv_device_scenes) cv_device_scenes=[NSHashTable weakObjectsHashTable];
+        [cv_device_scenes addObject:self];
+    }
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.device-orientation",DISPATCH_QUEUE_SERIAL);
+        dispatch_source_t t=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,q);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!stat(CV_DEVICE_ORIENTATION_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        dispatch_source_set_timer(t,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),100*NSEC_PER_MSEC,20*NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(t,^{
+            struct stat st; if (stat(CV_DEVICE_ORIENTATION_FILE,&st)) return;
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) return;
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            long v=CVReadDeviceOrientation();
+            NSArray *scenes=nil; @synchronized([CVFrontBoardHostScene class]) { scenes=cv_device_scenes.allObjects; }
+            fprintf(stderr,"frostline-device-orientation published=%ld scenes=%lu\n",v,(unsigned long)scenes.count);
+            if (v) for (CVFrontBoardHostScene *scene in scenes) [scene applyDeviceOrientation:v];
+        });
+        dispatch_resume(t);
+        static dispatch_source_t keep; keep=t;
+        fprintf(stderr,"frostline-device-orientation watching %s\n",CV_DEVICE_ORIENTATION_FILE);
+    });
+    /* a scene made after a rotation starts in the device's orientation (the app relaunched by a UI test) */
+    long v=CVReadDeviceOrientation();
+    if (v) @synchronized(self) { _devicePending=v; }
+}
+- (void)applyPendingDeviceOrientation {
+    long pending=0;
+    @synchronized(self) { pending=_devicePending; }
+    if (pending) [self applyDeviceOrientation:pending];
+}
+- (void)applyDeviceOrientation:(long)device {
+    if (device<1 || device>6 || !CVDeviceOrientationEnabled()) return;
+    id client=nil, params=nil, connection=nil, identity=nil;
+    @synchronized(self) {
+        if (_closed) return;
+        if (!_ownedPortrait || !_createSent || !_parameters || !_clientSettings || !_connection || !_identity) { _devicePending=device; return; }
+        _devicePending=0;
+        client=_clientSettings; params=_parameters; connection=_connection; identity=_identity;
+    }
+    id settings=[params settings];
+    if (!ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL)) return;
+    long current=(long)[(id<CVPinnedOwnedPortraitSettings>)settings interfaceOrientation], launch=CVLaunchInterfaceOrientation();
+    unsigned long mask=signature(client,@selector(supportedInterfaceOrientations),"Q16@0:8") ?
+        ((unsigned long (*)(id,SEL))objc_msgSend)(client,@selector(supportedInterfaceOrientations)) : 0;
+    long want=CVInterfaceForDevice(device);
+    if (want && (!mask || !(mask & (1UL<<want)) || (want==2 && launch!=2))) want=0;   /* the app does not support it: keep */
+    if (want==current) want=0;
+    /* only a foreground scene turns (on the UI-test route the runner is backgrounded while the target runs); a background one
+     * still learns the device orientation */
+    BOOL foreground=!signature(settings,@selector(isForeground),"B16@0:8") || ((BOOL (*)(id,SEL))objc_msgSend)(settings,@selector(isForeground));
+    if (!foreground) want=0;
+    BOOL hasDevice=signature(settings,@selector(deviceOrientation),"q16@0:8");
+    long sceneDevice=hasDevice ? ((long (*)(id,SEL))objc_msgSend)(settings,@selector(deviceOrientation)) : 0;
+    /* UIDevice.orientation follows deviceOrientation alone (MEASURED t62 Table60: "device 3" after landscape-left) */
+    BOOL deviceChange=hasDevice && sceneDevice!=device;
+    if (!want && !deviceChange) {
+        fprintf(stderr,"frostline-device-orientation device=%ld interface=%ld mask=0x%lx fg=%d: no change\n",device,current,mask,foreground);
+        return;
+    }
+    id next=[settings mutableCopy];
+    if (![next isKindOfClass:NSClassFromString(@"UIMutableApplicationSceneSettings")]) {
+        fprintf(stderr,"frostline-device-orientation refused: settings class %s\n",object_getClassName(next));return;
+    }
+    if (deviceChange && signature(next,@selector(setDeviceOrientation:),"v24@0:8q16"))
+        ((void (*)(id,SEL,long))objc_msgSend)(next,@selector(setDeviceOrientation:),device);
+    if (want) {
+        if (!ownedFBSDispatch(next,@selector(setInterfaceOrientation:),"v24@0:8q16",CVOwnedOrientationSetterOffset,NULL)) {
+            fprintf(stderr,"frostline-device-orientation refused: settings setter ABI differs\n");return;
+        }
+        [(id<CVPinnedOwnedPortraitSettings>)next setInterfaceOrientation:want];
+        CVApplyLandscapeInsets(next,want);
+    }
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+    fprintf(stderr,"frostline-device-orientation device=%ld (scene %ld) interface %ld -> %ld mask=0x%lx fg=%d mono_ms=%lld\n",
+        device,sceneDevice,current,want?want:current,mask,foreground,(long long)ts.tv_sec*1000+ts.tv_nsec/1000000);
+    if ([self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:want
+                            tag:"device"]) {
+        @synchronized(self) { _deviceApplied=device; }
+        [self record:@{@"event":@"scene-device-orientation-sent",@"device":@(device),@"from":@(current),@"to":@(want?want:current),
+            @"mask":@(mask)}];
+    } else @synchronized(self) { if (!_closed) _devicePending=device; }   /* retried after the next settings diff */
+}
 /* lab 2 C98: runtime rotation. On a device the app asks for an interface orientation through its scene's client settings
  * (-[UIWindowScene _updateClientSettingsToInterfaceOrientation:withAnimationDuration:] writes UIApplicationSceneClientSettings
  * interfaceOrientation, after setNeedsUpdateOfSupportedInterfaceOrientations / requestGeometryUpdate / a presented
@@ -1363,46 +1519,12 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
         fprintf(stderr,"frostline-scene-rotation refused: settings setter ABI differs\n");return;
     }
     [(id<CVPinnedOwnedPortraitSettings>)next setInterfaceOrientation:want];
-    if (want>=3) {   /* C90's landscape insets, if the launch did not grant them */
-        const char *sa=getenv("FROSTLINE_SCENE_SAFE_AREA"); double top=-1,bottom=-1;
-        if (sa && sscanf(sa,"%lf,%lf",&top,&bottom)==2 && top>=0 && bottom>=0) {
-            typedef struct { double top,left,bottom,right; } CVSceneInsets;
-            SEL sides[2]={@selector(setSafeAreaInsetsLandscapeLeft:),@selector(setSafeAreaInsetsLandscapeRight:)};
-            for (int k=0;k<2;k++) if (signature(next,sides[k],"v48@0:8{UIEdgeInsets=dddd}16"))
-                ((void (*)(id,SEL,CVSceneInsets))objc_msgSend)(next,sides[k],(CVSceneInsets){0,top,bottom>0?21:0,top});
-        }
-    }
-    id frozen=[next copy];
-    Class diffClass=NSClassFromString(@"FBSSceneSettingsDiff");
-    id diff=[diffClass respondsToSelector:@selector(diffFromSettings:toSettings:)] ?
-        ((id (*)(id,SEL,id,id))objc_msgSend)(diffClass,@selector(diffFromSettings:toSettings:),settings,frozen) : nil;
-    id mutableParams=[params mutableCopy];
-    if (!diff || !frozen || ![mutableParams respondsToSelector:@selector(setSettings:)]) {
-        fprintf(stderr,"frostline-scene-rotation refused: no diff/parameters\n");return;
-    }
-    ((void (*)(id,SEL,id))objc_msgSend)(mutableParams,@selector(setSettings:),frozen);
-    id nextParams=[mutableParams copy];
-    if (!signature(connection,@selector(remoteTarget),"@16@0:8")) return;
-    id remote=[connection remoteTarget];
-    SEL update=@selector(sceneID:updateWithSettingsDiff:transitionContext:completion:);
-    if (!remote || ![remote respondsToSelector:update]) { fprintf(stderr,"frostline-scene-rotation refused: no remote update\n");return; }
-    @synchronized(self) {
-        if (_closed || _parameters!=params) return;   /* a concurrent change won; the next diff re-evaluates */
-        [self ownedBeginUpdate];
-        _parameters=nextParams; _sceneSettings=frozen;   /* lab 2 t43: L3-0306's activation diffs from these */
-    }
-    atomic_store(&cv_live_scene_orientation,want);
+    CVApplyLandscapeInsets(next,want);
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
     fprintf(stderr,"frostline-scene-rotation request=%ld mask=0x%lx current=%ld -> %ld mono_ms=%lld\n",requested,mask,current,want,
         (long long)ts.tv_sec*1000+ts.tv_nsec/1000000);
-    __weak CVFrontBoardHostScene *weakSelf=self;
-    ((void (*)(id,SEL,id,id,id,id))objc_msgSend)(remote,update,identity,diff,nil,^(NSError *error) {
-        CVFrontBoardHostScene *owner=weakSelf;
-        fprintf(stderr,"frostline-scene-rotation update-completion orientation=%ld error=%s\n",want,
-            error ? error.localizedDescription.UTF8String : "none");
-        if (owner) [owner record:@{@"event":@"scene-rotation-completion",@"orientation":@(want),
-            @"error":error.localizedDescription ?: [NSNull null]}];
-    });
+    if (![self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:want
+                             tag:"rotation"]) return;
     respond();
     [self record:@{@"event":@"scene-rotation-sent",@"from":@(current),@"to":@(want),@"requested":@(requested),@"mask":@(mask)}];
 }
@@ -2243,6 +2365,7 @@ static uint32_t cvKeyboardContext(void) {
         if (!callError) [self launchActivationAfterDiff];   /* lab 3 v55 L3-0306 */
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
         if (!callError) [self answerOrientationRequest:argumentAt(arguments,2)];   /* lab 2 C98: the transition context carries requests */
+        if (!callError) [self applyPendingDeviceOrientation];   /* lab 2 C170 */
 #endif
         break;
     case CVInReceiveActions:

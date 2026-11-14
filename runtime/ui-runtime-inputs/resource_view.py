@@ -522,6 +522,7 @@ def _is_framework_plugins(rel):
             and any(rel.startswith(r + '/') for r in LS_SCAN_ROOTS))
 LS_HARDLINK_SUFFIXES = LS_BUNDLE_SUFFIXES + ('.framework', '.bundle')   # a framework that carries scanned bundles is scanned itself
 MODULE_DIRS_ON = os.environ.get('FROSTLINE_VIEW_MODULE_DIRS', '1') != '0'   # lab 2 C115 (framework bundle-module directories)
+ASSET_DATA_ON = os.environ.get('FROSTLINE_VIEW_ASSET_DATA', '1') != '0'   # lab 2 C171 (bundled MobileAsset AssetData directories)
 
 
 def _macho_identity(path):
@@ -900,7 +901,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         # code directories such as vImage.framework/Libraries into /Volumes/SystemRoot links: with the dyld shared cache admitted,
         # libCGInterfaces.dylib no longer loaded there and UISwitch's gradient got a nil colour (MEASURED canon4.19 fresh VMs r1:
         # Bluesky aborted in CGGradientCreateWithColorsAndOptions before React Native started; home at 65-70 s instead of ~8 s)
-        if is_dir and not q.name.endswith('.lproj'):
+        # lab 2 C171: and a bundled MobileAsset's AssetData directory (see the canon source)
+        if is_dir and not q.name.endswith('.lproj') and not (ASSET_DATA_ON and q.name == 'AssetData' and q.parent.name.endswith('.bundle')):
             return default, escape
         # lab 2 C71: in a cryptex bundle (System/Cryptexes/...) the bundle's own resource files (Info.plist, localization tables,
         # asset catalogs) are host escapes as well. A guest that reaches the bundle through the bare /runtime-resources path

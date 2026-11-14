@@ -12,6 +12,8 @@ the installing admin, for exactly /opt/frostline/bin/frostline as the service us
   frostline up --app P / relaunch --app P / test TARGET [--xctestrun F] [--junit OUT]
                             (lab 3 v50) a path the service user cannot read (a mode-750 home) is copied, as you, to
                             /var/tmp/frostline-stage-UID/ first; --junit is written there and copied back to you
+  frostline report / record (L4-0189) written into a private stage by the CLI, then copied into your directory by you, so
+                            the bundle and the frames are your files (a directory you cannot write is refused up front)
   frostline exec ...        (lab 3 v50) the --map dirs, a host PROGRAM, --report and --diag are staged under
                             /var/tmp/frostline-exec-UID/ (the service user cannot read a mode-750 home), the tool runs
                             with umask 000, and what it wrote comes back into your directories as your own files
@@ -435,6 +437,219 @@ def stream_sources(argv2, sources, flags, interactive):
     return p.wait()
 
 
+OUTPUT_OPTS = {'report': {'--run', '--out', '--max-mb', '--shots', '--redact'},
+               'record': {'--seconds', '--region', '--scale', '--max-mb'},
+               'audio': {'--out', '--mux', '--fps', '--window'}}
+STAGE_MARK = '.frostline-stage'
+
+
+def _parse_rest(rest, value_opts):
+    """[(index, option or None, value)] for the tokens after the command: options with values, and positionals (option None)"""
+    out, k = [], 0
+    while k < len(rest):
+        tok = rest[k]
+        opt, eq, val = tok.partition('=')
+        if opt in value_opts:
+            if eq:
+                out.append((k, opt, val))
+            elif k + 1 < len(rest):
+                out.append((k + 1, opt, rest[k + 1]))
+                k += 1
+        elif not tok.startswith('-') or tok == '-':
+            out.append((k, None, tok))
+        k += 1
+    return out
+
+
+def _set_value(rest, idx, opt, new):
+    rest = list(rest)
+    tok = rest[idx]
+    rest[idx] = '%s=%s' % (opt, new) if opt and tok.startswith(opt + '=') else new
+    return rest
+
+
+def _out_fail(cmd, json_out, msg, nxt, code=2, error='permission'):
+    sys.stderr.write('x %s\n  Next:  %s\n' % (msg[0].upper() + msg[1:], nxt))
+    if json_out:
+        print(json.dumps({'ok': False, 'cmd': cmd, 'error': error, 'message': msg, 'next': nxt, 'exit': code}))
+    return code
+
+
+def copy_back(stage, target):
+    """every file and directory under STAGE into TARGET, written by you (so they are yours: you can read, move and remove them).
+    Returns a list of problems."""
+    problems = []
+    target.mkdir(parents=True, exist_ok=True)
+    for r, ds, fs in os.walk(stage):
+        rel = Path(r).relative_to(stage)
+        for d in ds:
+            try:
+                (target / rel / d).mkdir(exist_ok=True)
+            except OSError as e:
+                problems.append('%s: %s' % (target / rel / d, e.strerror or e))
+        for f in fs:
+            if rel == Path('.') and f == STAGE_MARK:
+                continue
+            src, dst = Path(r) / f, target / rel / f
+            try:
+                if src.is_symlink():
+                    continue
+                tmp = dst.with_name('.%s.frostline-out' % dst.name)
+                shutil.copyfile(src, tmp)
+                os.chmod(tmp, (0o666 | (0o111 if os.stat(src).st_mode & 0o111 else 0)) & ~CALLER_UMASK)
+                os.replace(tmp, dst)
+            except OSError as e:
+                problems.append('%s: %s' % (dst, e.strerror or e))
+    return problems
+
+
+def outputs_as_caller(raw, cmd, json_out, interactive):
+    """lab 4 L4-0189 (dogfood 4.34 #1/#2/#3): `report` and `record` write files. The CLI runs as the service user, which cannot
+    write your home (a bare PermissionError(13)) and whose files you cannot remove from a sticky /tmp (MEASURED dogfood VM on
+    4.34). So the output goes to a private stage under /var/tmp/frostline-stage-UID/ (the CLI writes it with umask 000), and
+    this client, as you, copies it into the directory you named and removes the stage: the files are yours. A directory you
+    cannot write is refused up front with the path and a next step. `record --background` keeps its stage until
+    `record --stop DIR` (DIR/.frostline-stage says where it is). Returns the exit status, or None to hand the command over as is."""
+    import signal
+    import tempfile
+    i = raw.index(cmd)
+    head, rest = raw[:i + 1], raw[i + 1:]
+    if any(x in ('-h', '--help', '--help-all') for x in rest):
+        return None
+    toks = _parse_rest(rest, OUTPUT_OPTS[cmd])
+    opts = {o: (k, v) for k, o, v in toks if o}
+    pos = [(k, v) for k, o, v in toks if o is None]
+    stop = cmd == 'record' and '--stop' in rest
+    background = cmd == 'record' and '--background' in rest
+    if cmd == 'audio':
+        return audio_as_caller(head, rest, opts, json_out, interactive)
+    if cmd == 'report':
+        idx, val = opts.get('--out', (None, '.'))
+        target = Path(val).expanduser().absolute()
+        nxt = 'frostline report --out /tmp'
+    else:
+        if not pos:
+            return None   # the CLI's own usage error
+        idx, val = pos[0]
+        target = Path(val).expanduser().absolute()
+        nxt = 'frostline record /tmp/take ...'
+    stage = None
+    if stop:
+        mark = target / STAGE_MARK
+        try:
+            stage = Path(mark.read_text().strip())
+        except OSError:
+            return None   # not a recording this client staged: as before
+        if not str(stage).startswith(str(stage_root()) + '/') or not stage.is_dir():
+            return _out_fail(cmd, json_out, '%s does not name a recording stage of yours' % mark, 'frostline record --stop DIR')
+    else:
+        probe = target if target.exists() else target.parent
+        if cmd == 'report' and not target.is_dir():
+            return _out_fail(cmd, json_out, 'no directory at %s' % target, nxt, error='usage')
+        if not os.access(probe, os.W_OK | os.X_OK):
+            return _out_fail(cmd, json_out, 'cannot write into %s as you (permission denied)' % probe, nxt)
+        try:
+            stage = Path(tempfile.mkdtemp(prefix='out-', dir=str(stage_root())))
+            os.chmod(stage, 0o777)
+        except OSError as e:
+            return _out_fail(cmd, json_out, 'cannot make a staging dir under /var/tmp: %s' % e, nxt, code=125, error='stage')
+    new_rest = _set_value(rest, idx, '--out' if cmd == 'report' else None, str(stage)) if idx is not None else \
+        rest + ['--out', str(stage)]
+    if cmd == 'report' and '--redact' in opts:   # read as you, like every other input path
+        k, rv = opts['--redact']
+        rp = Path(rv).expanduser()
+        if caller_can_see(rp) and not others_can_read(rp):
+            try:
+                shutil.copyfile(rp, stage / '.redact.json')
+                os.chmod(stage / '.redact.json', 0o644)
+                new_rest = _set_value(new_rest, k, '--redact', str(stage / '.redact.json'))
+            except OSError as e:
+                return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (rp, e.strerror or e), 'frostline report', code=125)
+    child = subprocess.Popen(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):   # the child ends the recording; this process copies back after
+        signal.signal(sig, lambda n, _f: child.send_signal(n))
+    data = child.stdout.read()
+    rc = child.wait()
+    rep = (json.dumps(str(target))[1:-1] if json_out else str(target)).encode()
+    data = data.replace(str(stage).encode(), rep)
+    (stage / '.redact.json').unlink(missing_ok=True)
+    if background and rc == 0:
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            (target / STAGE_MARK).write_text(str(stage) + '\n')
+        except OSError as e:
+            sys.stderr.write('frostline record: cannot write %s: %s (the recording is in %s)\n' % (target / STAGE_MARK, e.strerror, stage))
+        sys.stdout.buffer.write(data)
+        sys.stdout.flush()
+        return rc
+    problems = copy_back(stage, target) if any(stage.iterdir()) else []
+    sys.stdout.buffer.write(data)
+    sys.stdout.flush()
+    if problems:
+        sys.stderr.write('frostline %s: could not copy %d item(s) into %s: %s (everything is still in %s)\n' % (
+            cmd, len(problems), target, '; '.join(problems[:3]), stage))
+        return rc or 125
+    shutil.rmtree(stage, ignore_errors=True)
+    if stop:
+        (target / STAGE_MARK).unlink(missing_ok=True)
+    return rc
+
+
+def audio_as_caller(head, rest, opts, json_out, interactive):
+    """L4-0189: `audio --out FILE` (the WAV, or with --mux the MP4) is written into a stage and copied to FILE by you;
+    a --mux frame capture the service user cannot read (your home) is staged as you first."""
+    import tempfile
+    if '--out' not in opts and '--mux' not in opts:
+        return None
+    stage = None
+    new_rest = list(rest)
+    dst = None
+    try:
+        if '--mux' in opts:
+            k, mv = opts['--mux']
+            mp = Path(mv).expanduser()
+            if caller_can_see(mp) and not others_can_read_tree(mp):
+                staged, d = stage_copy(mp)
+                stage = d
+                new_rest = _set_value(new_rest, k, '--mux', str(staged))
+        if '--out' in opts:
+            k, ov = opts['--out']
+            dst = Path(ov).expanduser().absolute()
+            if not os.access(dst.parent, os.W_OK | os.X_OK):
+                return _out_fail('audio', json_out, 'cannot write into %s as you (permission denied)' % dst.parent,
+                                 'frostline audio --out /tmp/%s' % dst.name)
+            if stage is None:
+                stage = Path(tempfile.mkdtemp(prefix='out-', dir=str(stage_root())))
+            os.chmod(stage, 0o777)
+            new_rest = _set_value(new_rest, k, '--out', str(stage / dst.name))
+    except OSError as e:
+        if stage:
+            shutil.rmtree(stage, ignore_errors=True)
+        return _out_fail('audio', json_out, 'could not stage a path as you: %s' % e, 'frostline audio', code=125, error='stage')
+    p = subprocess.run(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+    data = p.stdout
+    problems = []
+    if dst is not None:
+        src = stage / dst.name
+        rep = (json.dumps(str(dst))[1:-1] if json_out else str(dst)).encode()
+        data = data.replace(str(src).encode(), rep)
+        if src.is_file():
+            try:
+                tmp = dst.with_name('.%s.frostline-out' % dst.name)
+                shutil.copyfile(src, tmp)
+                os.chmod(tmp, 0o666 & ~CALLER_UMASK)
+                os.replace(tmp, dst)
+            except OSError as e:
+                problems.append('%s: %s' % (dst, e.strerror or e))
+    sys.stdout.buffer.write(data)
+    sys.stdout.flush()
+    if problems:
+        sys.stderr.write('frostline audio: could not copy %s (it is still in %s)\n' % (problems[0], stage))
+        return p.returncode or 125
+    shutil.rmtree(stage, ignore_errors=True)
+    return p.returncode
+
+
 def secrets_over_stdin(raw, interactive, json_out):
     """canon4.26 goal 2: `up/relaunch --secrets FILE`: FILE (a JSON object of name -> value, e.g. a fixture's 0600 secrets.json)
     is read as you and handed over on stdin (`--secrets -`), never on a command line or in the environment."""
@@ -481,6 +696,9 @@ def main():
             sys.exit(12)
         if sb:
             os.execv(sb['argv'][0], sb['argv'])
+    if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user
+        import frostline_skill
+        sys.exit(frostline_skill.run(argv[1:], json_out=json_out))
     if argv and argv[0] == 'exec':   # lab 3 v50: staged for the service user, outputs back as the caller's files
         sys.exit(exec_staged(passthrough, json_out, interactive))
     if argv and argv[0] in ('up', 'relaunch', 'test'):
@@ -490,6 +708,10 @@ def main():
     if argv and argv[:2] == ['photos', 'add'] and len(argv) > 2 and '-' not in argv[2:]:   # canon4.26: images read as you
         imgs = [x for x in argv[2:] if not x.startswith('-')]
         sys.exit(stream_sources(['photos', 'add', '-'] + [x for x in argv[2:] if x.startswith('-')], imgs, flags, interactive))
+    if argv and argv[0] in OUTPUT_OPTS:   # lab 4 L4-0189: report/record outputs are written as yours
+        rc = outputs_as_caller(passthrough, argv[0], json_out, interactive)
+        if rc is not None:
+            sys.exit(rc)
     if argv and argv[0] == 'up' and any(x == '--secrets' or x.startswith('--secrets=') for x in argv):
         sys.exit(secrets_over_stdin(passthrough, interactive, json_out))
     if not argv or argv[0] not in ('add', 'screenshot', 'up'):

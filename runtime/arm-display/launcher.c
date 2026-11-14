@@ -238,6 +238,12 @@ static void denv_unset(struct denv *e,const char *k) {
  size_t kl=strlen(k);
  for(int i=0;i<e->n;i++) if(!strncmp(e->v[i],k,kl)&&e->v[i][kl]=='='){ e->v[i]=e->v[--e->n]; e->v[e->n]=NULL; i--; }
 }
+/* lab 2 t65 (security review 4.35 F11): a per-DisplayHost random token, given only to view-service jobs (vs_ tags, not a UI
+ * test's top-level app) as FROSTLINE_GLASS_VS_TOKEN. A service's glass hint file must start with "W <token>" or DisplayHost
+ * (glass_ca.c fg_vs_files) ignores it, so an app cannot plant service hint files in the shared tmp. */
+static pthread_once_t cv_gvt_once=PTHREAD_ONCE_INIT; static char cv_gvt[33];
+static void cv_gvt_init(void){ unsigned char b[16]; arc4random_buf(b,sizeof(b)); for(int i=0;i<16;i++) snprintf(cv_gvt+2*i,3,"%02x",b[i]); }
+const char *cv_glass_vs_token(void){ pthread_once(&cv_gvt_once,cv_gvt_init); return cv_gvt; }
 static int denv_set(struct denv *e,const char *k,const char *val) {
  denv_unset(e,k);
  if(e->n+1>=e->cap)return -1;
@@ -358,6 +364,7 @@ static long daemon_spawn(int idx) {
       if(top_ui&&denv_set(&e,"OS_ACTIVITY_MODE","disable")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
       const char *vtree=(!strncmp(tag,"vs_",3)||top_ui)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_TREE"):NULL;
       if(vtree && strcmp(vtree,"/bin/FrostlineHostedTree.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(!strncmp(tag,"vs_",3)&&!top_ui&&denv_set(&e,"FROSTLINE_GLASS_VS_TOKEN",cv_glass_vs_token())){pthread_mutex_unlock(&daemon_env_lock);return -15;}   /* lab 2 t65 */
       /* lab 2 C105: launchd's UserName. A job listed in LINUX_DISPLAY_JOB_USERS=<tag>=<uid>,... (run.py: plist UserName other
        * than root) sees that uid/gid from getuid/geteuid/getgid/getegid (FrostlineJobIdentity.dylib, FROSTLINE_JOB_UID). */
       const char *jid=NULL; { const char *ju=denv_get(&e,"LINUX_DISPLAY_JOB_USERS"); size_t tl=strlen(tag); char uidv[16]={0};

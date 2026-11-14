@@ -23,7 +23,11 @@ RECORD = Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or LABR / 'tmp/frostli
 # canon4.11 (fresh-VM K3): every variant the CLI/MCP documents must have recorded entries (build.sh --record-prebuilt)
 VARIANTS = [l.split('#')[0].strip() for l in (S / 'kit/variants.txt').read_text().splitlines() if l.split('#')[0].strip()]
 STAGE = Path(sys.argv[1])
-VERSION = '4.12.0'
+VERSION = '4.12.0'   # the recipe format (frostline_update.py and install.sh read it); the release is RELEASE
+# lab 4 L4-0189 (dogfood 4.34 #9): the release name users see (`frostline --version`, `update --list`, the installer banner):
+# FROSTLINE_KIT_RELEASE, else canon/LABEL next to this stack (e.g. canon4.35)
+_label = S.parent / 'LABEL'
+RELEASE = os.environ.get('FROSTLINE_KIT_RELEASE') or (_label.read_text().strip() if _label.is_file() else '')
 
 
 def prebuilt_coverage_missing(labels, variants):
@@ -85,7 +89,7 @@ put('frostline/PROVIDER-HEAD', text=head + '\n')
 # 2. stack: tools, runner (kit-generated), setup inputs, xct helper, rnskia headers
 TOOLS = ['frostline.py', 'frostline_mcp.py', 'frostline_test.py', 'frostline_setup.py', 'frostline_doctor.py', 'killrun.py',
          'stallsnap.py', 'sigtrace.sh', 'sample.sh', 'monitor.py', 'metro-ws-front.py', 'make_additions_xct49.py', 'trust_roots.py',
-         'frostline_config.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py']   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
+         'frostline_config.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py']   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
 for t in TOOLS:
     put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
 for t in ('kit_verify.py', 'frostline_derive.py'):
@@ -154,8 +158,33 @@ for name, dest in (('LICENSE', 'LICENSE'), ('THIRD-PARTY-NOTICES', 'THIRD-PARTY-
 DOCS = S / 'kit/docs'
 for d in sorted(DOCS.glob('*.md')) if DOCS.is_dir() else []:
     put('docs/' + d.name, d)
+# the agent skill (docs/agent/SKILL.md, AGENTS.md; `frostline skill` prints the path) and the alpha known-issues page it links
+AGENT_DOCS = C / 'docs/agent'
+for d in [AGENT_DOCS / n for n in ('SKILL.md', 'AGENTS.md')] if AGENT_DOCS.is_dir() else []:   # canon4.35: not the internal proposal
+    put('docs/agent/' + d.name, d)
+if (C / 'docs/ALPHA-KNOWN-ISSUES.md').is_file() and not (DOCS / 'ALPHA-KNOWN-ISSUES.md').is_file():
+    put('docs/ALPHA-KNOWN-ISSUES.md', C / 'docs/ALPHA-KNOWN-ISSUES.md')
 if (S / 'kit/install.sh').is_file():
     put('install/install.sh', S / 'kit/install.sh', mode=0o755)
+
+# lab 4 L4-0189 (dogfood 4.34 #8): the alpha docs point at ALPHA-KNOWN-ISSUES.md; the 4.34 kit did not carry it.
+# Shipped by the docs loop above from stack/kit/docs (a copy of canon/docs, kept equal by alpha_doc_check.py)
+for _need in ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md'):
+    if not (DOCS / _need).is_file():
+        raise SystemExit('make_kit: stack/kit/docs/%s is missing (every alpha kit ships it)' % _need)
+# canon4.35 (root, dogfood 4.34 #10): no shipped doc names the founder's app or a lab round (the 4.34 kit's ALPHA-PLAN,
+# AGENT-INTERFACE and QUICKSTART did)
+_leak = re.compile(r'demoapp|demoorb|\blab ?[1-4] (?:v|t|turn )\d+|\bfastloop/', re.I)
+for _d in sorted(STAGE.glob('docs/**/*.md')):
+    _m = _leak.search(_d.read_text(errors='replace'))
+    if _m:
+        raise SystemExit('make_kit: %s names %r (internal: no shipped doc may)' % (_d.relative_to(STAGE), _m.group(0)))
+# canon4.35 (root): the MCP server's tool descriptions and server info are user-facing text too
+_mcp = STAGE / 'stack/tools/frostline_mcp.py'
+if _mcp.is_file():
+    _m = re.search(r'demoapp|demoorb', _mcp.read_text(errors='replace'), re.I)
+    if _m:
+        raise SystemExit('make_kit: stack/tools/frostline_mcp.py names %r (its tool descriptions are user-facing)' % _m.group(0))
 
 # 3. core artifacts + templates (canon core record; paths are bound per machine by launch.py)
 core = json.loads((C / 'core/core.json').read_text())
@@ -316,7 +345,9 @@ print('derive runtime', len(rows), 'entries (dropped', len(DROP), ')')
 # 7. install units, docs placeholder dir
 put('install/systemd/frostline-gc.service', text='[Unit]\nDescription=Frostline: remove launch prefixes and runs older than 7 days\n\n'
     '[Service]\nType=oneshot\nUser=frostline\nExecStart=/bin/sh -c \'S=$(cat /etc/frostline/state); '
-    'find "$S" -maxdepth 1 -name "dn-*" -mtime +1 -exec rm -rf {} +; find "$S/runs" "$S/demoapp-launch/r" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} +\'\n')
+    'find "$S" -maxdepth 1 -name "dn-*" -mtime +1 -exec rm -rf {} +; find "$S/runs" "$S/demoapp-launch/r" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} +\'\n'
+    # canon4.35: and interrupted shared-cache builds whose builder exited, plus views the GC rules let go (frostline _views-gc)
+    'ExecStartPost=-/opt/frostline/bin/frostline _views-gc\n')
 put('install/systemd/frostline-gc.timer', text='[Unit]\nDescription=Frostline daily state cleanup\n\n[Timer]\nOnCalendar=daily\nPersistent=true\n\n'
     '[Install]\nWantedBy=timers.target\n')
 
@@ -352,7 +383,7 @@ derived_pin = {}
 for name in list(INPUTS) + ['additions-xct']:
     derived_pin[name] = json.loads((STAGE / 'derive' / name / 'layout.json').read_text())['receipt_sha256']
 kit = {
-    'kind': 'frostline-canon3-recipe', 'version': VERSION, 'lab': 'installed kit (built on the main lab)',
+    'kind': 'frostline-canon3-recipe', 'version': VERSION, 'release': RELEASE or None, 'lab': 'installed kit (built on the main lab)',
     'core': {'name': 'frostline-canon3', 'path': '${STATE}/core/core.json', 'sha256': None,
              'artifacts': {k: v['sha256'] for k, v in core['build']['artifacts'].items()}},
     'runner': {'path': '${HOME}/stack/runner/run.py', 'sha256': sha(STAGE / 'stack/runner/run.py')},
@@ -378,7 +409,7 @@ for p in sorted(STAGE.rglob('*')):
 content = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 kit['kit'] = {'recipe_content_sha256': content, 'files': len(files)}
 put('stack/core.json', text=json.dumps(kit, indent=1, sort_keys=True) + '\n')
-put('stack/KIT-FILES.json', text=json.dumps({'version': VERSION, 'content_sha256': content, 'files': files}, indent=0, sort_keys=True) + '\n')
+put('stack/KIT-FILES.json', text=json.dumps({'version': VERSION, 'release': RELEASE or None, 'content_sha256': content, 'files': files}, indent=0, sort_keys=True) + '\n')
 # 9. hygiene: modes, no byte code
 for p in STAGE.rglob('__pycache__'):
     shutil.rmtree(p)

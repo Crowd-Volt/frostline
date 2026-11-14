@@ -1,0 +1,48 @@
+From 23bee3104aecb36359f53c654faa5f8069243f21 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Fri, 13 Nov 2026 07:30:06 +0000
+Subject: [PATCH] feat(iridium): map vertex amplification inputs (id 0, count
+ 1)
+
+A vertex function may take air.amplification_id and air.amplification_count. Indium offers no vertex
+amplification (the device answers supportsVertexAmplificationCount: for 1 only), so the function runs
+once per vertex: amplification_id is the constant 0 and amplification_count the constant 1. Before,
+the parameters had no value and translation failed with "unsupported LLVM value kind 0"
+(RealityKit's vsPrimitivePoint).
+---
+ src/iridium/air.cpp | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 7a816f4..694e59f 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2673,6 +2673,25 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			_parameterIDs.push_back(load);
+ 			builder.associateExistingResultID(load, llparamVal);
+ 			builder.setResultType(load, intType);
++		} else if (kind == "air.amplification_id" || kind == "air.amplification_count") {
++			// Vertex amplification is not offered (Frostline's device answers supportsVertexAmplificationCount: for 1 only), so a
++			// shader written for it runs once per vertex: amplification_id is 0 and amplification_count is 1, as on a device
++			// drawing with an amplification count of 1. RealityKit's vertex shaders take both.
++			auto parameterType = DynamicLLVM::LLVMTypeOf(llparam);
++			if (DynamicLLVM::LLVMGetTypeKind(parameterType) != LLVMIntegerTypeKind) {
++				throw ImpossibleResultID(std::string(kind) + " must be an integer");
++			}
++			int64_t v = kind == "air.amplification_count" ? 1 : 0;
++			Iridium::SPIRV::ResultID value;
++			switch (DynamicLLVM::LLVMGetIntTypeWidth(parameterType)) {
++				case 8: value = builder.declareConstantScalar<int8_t>(v); break;
++				case 16: value = builder.declareConstantScalar<int16_t>(v); break;
++				case 32: value = builder.declareConstantScalar<int32_t>(v); break;
++				case 64: value = builder.declareConstantScalar<int64_t>(v); break;
++				default: throw ImpossibleResultID(std::string(kind) + " has an unsupported width");
++			}
++			_parameterIDs.push_back(value);
++			builder.associateExistingResultID(value, llparamVal);
+ 		} else if (kind == "air.front_facing") {
+ 			auto boolType = builder.declareType(SPIRV::Type(SPIRV::Type::BooleanTag {}));
+ 			auto boolPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Input, boolType, 8));
+-- 
+2.43.0
+

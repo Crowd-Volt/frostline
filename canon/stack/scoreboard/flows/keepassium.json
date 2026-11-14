@@ -113,6 +113,11 @@
         "note": "VERIFIED KeePassium/database/unlocker/Base.lproj/DatabaseUnlockerVC.storyboard:181 visible Unlock button; no identifier matching."
       },
       {
+        "tap_label": "Lab, Group",
+        "wait": 20,
+        "note": "lab 2 t64 (MEASURED kpq2/kpq3/kpr1): labfiles puts Lab Router inside group Lab; the unlocked root lists 'Lab, Group' and 'Wave 5 Notes'. L4-0187"
+      },
+      {
         "tap_label": "Lab Router",
         "contains": true,
         "wait": 30,

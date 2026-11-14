@@ -1,0 +1,148 @@
+From 3cec08231f594fcf8723c111f44a3af387443932 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Fri, 13 Nov 2026 05:11:35 +0000
+Subject: [PATCH] D173: ipv6 bind retry beside own ipv4 listener
+
+fix(darling): an IPv6 wildcard TCP bind beside this process's own listening IPv4 wildcard socket succeeds, as on Darwin (D173, revised for review 4.35 F2)
+---
+ .../src/xnu_syscall/bsd/impl/network/bind.c   | 89 +++++++++++++++++++
+ .../src/xnu_syscall/mach/impl/mach_traps.c    |  2 +
+ 2 files changed, 91 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/bind.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/bind.c
+index 62d9db0..69576b8 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/bind.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/bind.c
+@@ -5,6 +5,8 @@
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/common/simple.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/duct.h>
+ 
+@@ -17,6 +19,67 @@ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
+ #include <darling/emulation/linux_premigration/vchroot_expand.h>
+ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+ 
++/* lab 3 v75 D173: Darwin binds an AF_INET6 wildcard socket ([::]:port) beside an IPv4 wildcard socket of the same port that
++ * is already listening, with IPV6_V6ONLY off (its default): the IPv4 socket keeps the IPv4 connections. Linux refuses that bind
++ * with EADDRINUSE (net.ipv6.bindv6only=0 makes the IPv6 socket claim IPv4 too), so a server that listens on 0.0.0.0 and then
++ * [::] -- GCDWebServer's default, e.g. Code App's editor server on port 20234 -- failed to start, and a WKWebView loading
++ * http://localhost:<port> waited forever (MEASURED lab 3 v75: nothing listened on 20234; the loopback-only server on 20233
++ * worked). On exactly that refusal the bind is retried once with IPV6_V6ONLY on: IPv6 connections reach this socket and IPv4
++ * ones the IPv4 socket, as on Darwin. If the retry fails too, the option is restored and the first error returned.
++ * Kill switch: FROSTLINE_BIND_V6ONLY=0.
++ * lab 3 v81 (review 4.35 F2): only for a TCP socket, and only when the IPv4 holder is this process's own listening TCP socket
++ * on 0.0.0.0 and the same port (found among this process's descriptors). XNU refuses the bind when another owner holds the
++ * IPv4 port; on Linux every device and host service share one network namespace, so a retry beside someone else's socket
++ * would silently hand them this app's IPv4 clients. A holder in TIME_WAIT or a UDP holder is never one of our descriptors,
++ * so it never qualifies. Each retry is logged (bounded). */
++static int __fl_d173_off;
++void __fl_d173_init(const char* v)
++{
++	__fl_d173_off = v && v[0] == '0' && !v[1];
++}
++
++static int __fl_d173_wildcard6(const struct sockaddr_fixup* fixed, int len)
++{
++	const unsigned char* a = (const unsigned char*) fixed;
++	if (len < 24 || fixed->linux_family != 10 /* Linux AF_INET6 */)
++		return 0;
++	for (int i = 8; i < 24; i++)   /* sin6_addr */
++		if (a[i])
++			return 0;
++	return 1;
++}
++
++/* the process's own listening IPv4 wildcard TCP socket on port (network order), other than fd */
++static int __fl_d173_own_listener4(int fd, unsigned short port)
++{
++	struct { unsigned long cur, max; } rl = { 0, 0 };
++	long n = 1024;
++	if (LINUX_SYSCALL(__NR_prlimit64, 0, 7 /* RLIMIT_NOFILE */, 0, &rl) == 0 && rl.cur > 0)
++		n = rl.cur > 65536 ? 65536 : (long) rl.cur;
++	for (int i = 0; i < n; i++)
++	{
++		int v = 0, l = sizeof(v);
++		if (i == fd)
++			continue;
++		if (LINUX_SYSCALL(__NR_getsockopt, i, 1 /* SOL_SOCKET */, 39 /* SO_DOMAIN */, &v, &l) != 0 || v != 2 /* AF_INET */)
++			continue;
++		l = sizeof(v);
++		if (LINUX_SYSCALL(__NR_getsockopt, i, 1, 3 /* SO_TYPE */, &v, &l) != 0 || v != 1 /* SOCK_STREAM */)
++			continue;
++		l = sizeof(v);
++		if (LINUX_SYSCALL(__NR_getsockopt, i, 1, 30 /* SO_ACCEPTCONN */, &v, &l) != 0 || v != 1)
++			continue;
++		unsigned char sa[16] = { 0 };
++		int sl = sizeof(sa);
++		if (LINUX_SYSCALL(__NR_getsockname, i, sa, &sl) != 0 || sl < 8)
++			continue;
++		if (sa[0] == 2 && sa[1] == 0 && sa[4] == 0 && sa[5] == 0 && sa[6] == 0 && sa[7] == 0 &&
++			((unsigned short) (sa[2] | sa[3] << 8)) == port)
++			return 1;
++	}
++	return 0;
++}
++
+ long sys_bind(int fd, const void* name, int socklen)
+ {
+ 	int ret;
+@@ -34,6 +97,32 @@ long sys_bind(int fd, const void* name, int socklen)
+ 	ret = LINUX_SYSCALL(__NR_socketcall, LINUX_SYS_BIND, ((long[6]) { fd, fixed, socklen }));
+ #else
+ 	ret = LINUX_SYSCALL(__NR_bind, fd, fixed, socklen);
++	if (ret == -LINUX_EADDRINUSE && !__fl_d173_off && __fl_d173_wildcard6(fixed, socklen))
++	{
++		int v6only = 1, one = 1, zero = 0, type = 0;
++		int len = sizeof(v6only), tlen = sizeof(type);
++		const unsigned char* a = (const unsigned char*) fixed;
++		unsigned short port = (unsigned short) (a[2] | a[3] << 8);
++		if (port != 0 &&
++			LINUX_SYSCALL(__NR_getsockopt, fd, 1 /* SOL_SOCKET */, 3 /* SO_TYPE */, &type, &tlen) == 0 && type == 1 /* SOCK_STREAM */ &&
++			LINUX_SYSCALL(__NR_getsockopt, fd, 41 /* IPPROTO_IPV6 */, 26 /* IPV6_V6ONLY */, &v6only, &len) == 0 && v6only == 0 &&
++			__fl_d173_own_listener4(fd, port) &&
++			LINUX_SYSCALL(__NR_setsockopt, fd, 41, 26, &one, sizeof(one)) == 0)
++		{
++			long again = LINUX_SYSCALL(__NR_bind, fd, fixed, socklen);
++			if (again == 0)
++				ret = 0;
++			else
++				LINUX_SYSCALL(__NR_setsockopt, fd, 41, 26, &zero, sizeof(zero));
++			static int logged;
++			if (logged < 8)
++			{
++				logged++;
++				__simple_fprintf(2, "darling: d173-bind-v6only-retry port=%u result=%ld (beside this process's own IPv4 listener)\n",
++					(unsigned) ((port >> 8) | (port & 0xff) << 8), again);
++			}
++		}
++	}
+ #endif
+ 
+ 	if (ret < 0)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index a65e78c..847c8de 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -284,6 +284,7 @@ long __lab3_rseq_off;
+ int __lab3_rseq_ok;
+ 
+ void __fl_ts_init(const char* n, const char* e, const char* er);   /* lab 3 L3-0331 (clock_gettime.c) */
++void __fl_d173_init(const char* v);   /* lab 3 v75 D173 (network/bind.c) */
+ void __lab3_0255_init(void)
+ {
+ #if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
+@@ -298,6 +299,7 @@ void __lab3_0255_init(void)
+ 		__fl_ts_init(ge("FROSTLINE_TIME_SCALE"), ge("FROSTLINE_TIME_EPOCH_NS"), ge("FROSTLINE_TIME_EPOCH_REAL_NS"));   /* lab 3 L3-0331 */
+ 	const char* rv = ge ? ge("FROSTLINE_RSEQ_CPU") : NULL;
+ 	__lab3_0295_init(ge ? ge("FROSTLINE_OBJC_SCAN") : NULL, ge ? ge("FROSTLINE_OBJC_SCAN_LOG") : NULL);   /* lab 3 v52 */
++	__fl_d173_init(ge ? ge("FROSTLINE_BIND_V6ONLY") : NULL);   /* lab 3 v75 D173 */
+ 	if (ev && ev[0] >= '0' && ev[0] <= '9')
+ 		__lab3_elide_mode = (int)__simple_atoi(ev, NULL);
+ 	const long* off = (const long*)_elfcalls->dlsym(h, "__rseq_offset");
+-- 
+2.43.0
+

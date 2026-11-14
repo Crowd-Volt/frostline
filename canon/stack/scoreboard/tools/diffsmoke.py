@@ -1068,6 +1068,8 @@ def run_app(a):
         cmd += ['--cli', a.cli]
     if a.device:
         cmd += ['--device', a.device]
+    if getattr(a, 'variant', None):
+        cmd += ['--variant', a.variant]
     t0 = time.time()
     env = dict(os.environ, OS_ACTIVITY_MODE='disable', PYTHONDONTWRITEBYTECODE='1')
     try:
@@ -1313,6 +1315,7 @@ def main():
     r.add_argument('--cli')
     r.add_argument('--device')
     r.add_argument('--kit-label', default='')
+    r.add_argument('--variant', help='canon variant tokens (e.g. hostedtree) passed through to run.py --variant')
     r.add_argument('--timeout', type=int, default=900)
     c = sub.add_parser('compare')
     c.add_argument('--mac', required=True)

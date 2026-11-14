@@ -25,7 +25,7 @@
  *     selected-tab lens ("L x y w h r"); without a tab bar hint, a coarse tab bar box (h 62, sat 1.3) is split into
  *     the platter + 8 pt gap + 62 pt search platter (INFERRED from the reference proportions).
  *   - selected-tab lens (spec §4 item 8): after the tab bar glass, fg_lens() blurs (sigma 2) and lifts (sat 1.08,
- *     +0.135) the area inside the lens capsule. Phase D: opt-in again (file LENS_ON): the pill is _UITabSelectionView's
+ *     +0.135) the area inside the lens capsule. Phase D: opt-in again (FROSTLINE_GLASS_LENS=1): the pill is _UITabSelectionView's
  *     own CABackdropLayer (gaussianBlur 2 + colorMatrix), which CA renders, so the lens would apply twice.
  *
  * Phase D (lab 2): the result now goes where CA composites it. CA pushes the filter's output surface before
@@ -36,7 +36,7 @@
  * surfaces[0] when it is a fresh intermediate; inputs are never written. glass_hint.m lifts the glass backdrops'
  * scale from 0.25/0.5 to 1, so the glass is shaded at device resolution; at k = 1/scale > 1 it is rendered into a
  * k-times upsampled copy and box-downsampled. variableBlur writes fg_vblur into its output the same way and no longer
- * calls the original (file VB_ORIGINAL restores it for comparison).
+ * calls the original (FROSTLINE_GLASS_VBLUR_ORIGINAL=1 restores it for comparison).
  *
  * Phase E (lab 2): tab bar icons. UIKit gives each tab glyph (_UIMultiLayer / UIImageView) a vibrantColorMatrix filter
  * with inputBackdropAware = 1 (MEASURED, live layer probe). CA::OGL::render_vibrant_color_matrix (+0xd3390) then
@@ -50,7 +50,7 @@
  * removing the glyph filters makes them appear). So in this process's QuartzCore the SW renderer ignores
  * inputBackdropAware consistently: each of the five KeyValueArray::get_int_key(331 = inputBackdropAware) calls, all
  * under a vibrantColorMatrix type check, becomes "mov w0, #0". Every word is checked before it is written (bl to
- * get_int_key +0x52578 at that site); any mismatch -> nothing is patched, one log line. Opt-out file VIBRANT_ORIGINAL.
+ * get_int_key +0x52578 at that site); any mismatch -> nothing is patched, one log line. Opt-out FROSTLINE_GLASS_VIBRANT_ORIGINAL=1.
  */
 #include "glass_cpu.h"
 #include "../screen_geometry.h"
@@ -68,6 +68,10 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
 
 #define QC_START 0x1431e0
 #define QC_GB_RENDER 0x0ccc24
@@ -89,16 +93,51 @@ static const uint32_t fg_vba_sites[] = { /* bl get_int_key with w1 = 331 (inputB
 #define A_RADIUS 400
 #define HINTS "/Users/runner/tmp/frostline-glass-hints.txt"   /* phase C: the app TMPDIR (the prefix has no private/tmp) */
 #define HINTS_OLD "/private/tmp/frostline-glass-hints.txt"
-#define TUNING "/private/tmp/frostline-glass-tuning.txt"   /* optional: "<knob> <value>" lines, re-read on change */
-#define DUMP_ON "/private/tmp/frostline-glass-dump-on"     /* calibration: while present, dump each group's B */
-#define DUMP_DIR "/private/tmp/fgdump"
-#define XRAY_ON "/private/tmp/frostline-glass-xray-on"     /* SHOWCASE-1 (diagnostic, off by default): once per arming, each glass
-                                                             * slot writes its real fg_render stage buffers to XRAY_DIR */
-#define XRAY_DIR "/private/tmp/fgxray"
-#define VB_ORIGINAL "/Users/runner/tmp/frostline-glass-vblur-original" /* opt-in: run the original variableBlur instead */
-#define LENS_ON "/Users/runner/tmp/frostline-glass-lens-on"           /* opt-in: CA draws the pill itself (phase D) */
-#define VIBRANT_ORIGINAL "/Users/runner/tmp/frostline-vibrant-original" /* opt-out: keep the backdrop-aware vibrant path (phase E) */
-#define DIAG_ON "/Users/runner/tmp/frostline-glass-diag"   /* lab 2 glass phase L: per-geometry call-path + surface diagnostics */
+/* lab 2 t66 (C177): DisplayHost's own diagnostic switches no longer come from files in the guest tmp (/private/tmp and
+ * /Users/runner/tmp, which every app of the device can write); they are DisplayHost's environment, set by the runner only:
+ *   FROSTLINE_GLASS_LENS=1             CA draws the selected-tab pill itself (phase D; was the file frostline-glass-lens-on)
+ *   FROSTLINE_GLASS_VBLUR_ORIGINAL=1   run the original variableBlur (was frostline-glass-vblur-original)
+ *   FROSTLINE_GLASS_VIBRANT_ORIGINAL=1 keep the backdrop-aware vibrant path unpatched (phase E; was frostline-vibrant-original)
+ *   FROSTLINE_GLASS_DIAG=1             per-geometry call-path + surface diagnostics (phase L; was frostline-glass-diag)
+ *   FROSTLINE_GLASS_DIAG_DIR=<dir>     calibration only: an absolute directory the runner owns. Then, and only then, DisplayHost
+ *                                      re-reads <dir>/frostline-glass-tuning.txt on change, dumps while <dir>/frostline-glass-dump-on
+ *                                      exists (into <dir>/fgdump) and x-rays once per arming of <dir>/frostline-glass-xray-on (into
+ *                                      <dir>/fgxray). Inputs are opened without following a symlink; outputs are created with
+ *                                      O_NOFOLLOW. Unset (the default): no tuning, dump or x-ray file is ever looked at.
+ * Read once, at the first hint load. The app's own hint file (HINTS) stays where it is: it is the app's channel, not a switch. */
+static int fg_env_on(const char *name) { const char *v = getenv(name); return v && !strcmp(v, "1"); }
+static char fg_diag_dir[200];   /* FROSTLINE_GLASS_DIAG_DIR, "" = calibration files off */
+static int fg_switches_read;
+static void fg_read_switches(void) {
+    if (fg_switches_read) return;
+    fg_switches_read = 1;
+    const char *d = getenv("FROSTLINE_GLASS_DIAG_DIR");
+    if (d && d[0] == '/' && strlen(d) < sizeof(fg_diag_dir) - 40 && !strstr(d, "..")) snprintf(fg_diag_dir, sizeof(fg_diag_dir), "%s", d);
+    if (fg_env_on("FROSTLINE_GLASS_LENS") || fg_env_on("FROSTLINE_GLASS_VBLUR_ORIGINAL") || fg_env_on("FROSTLINE_GLASS_DIAG") || fg_diag_dir[0])
+        fprintf(stderr, "frostline-glass-ca switches lens=%d vblur_original=%d diag=%d diag_dir=%s\n", fg_env_on("FROSTLINE_GLASS_LENS"),
+                fg_env_on("FROSTLINE_GLASS_VBLUR_ORIGINAL"), fg_env_on("FROSTLINE_GLASS_DIAG"), fg_diag_dir[0] ? "set" : "unset");
+}
+static int fg_diag_path(char *out, size_t n, const char *name) {   /* 0 = calibration files off */
+    if (!fg_diag_dir[0]) return 0;
+    return snprintf(out, n, "%s/%s", fg_diag_dir, name) < (int)n;
+}
+static int fg_diag_exists(const char *name) {
+    char p[256]; struct stat st;
+    return fg_diag_path(p, sizeof(p), name) && !lstat(p, &st) && S_ISREG(st.st_mode);
+}
+static FILE *fg_diag_create(const char *sub, const char *file) {   /* <dir>/<sub>/<file>, never through a symlink */
+    char dir[256], p[320];
+    if (!fg_diag_path(dir, sizeof(dir), sub)) return NULL;
+    mkdir(dir, 0700);
+    struct stat st;
+    if (lstat(dir, &st) || !S_ISDIR(st.st_mode)) return NULL;
+    snprintf(p, sizeof(p), "%s/%s", dir, file);
+    int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return NULL;
+    FILE *f = fdopen(fd, "wb");
+    if (!f) close(fd);
+    return f;
+}
 
 typedef void (*gb_render_fn)(const void *, const void *, const void *, void *, float, void **, float *, const void *, const void *);
 typedef void (*vb_render_fn)(const void *, const void *, const void *, void *, float, void **, float *, const void *, int,
@@ -131,6 +170,63 @@ static fg_hint fg_hints[24]; static int fg_nhints;
 static fg_vhint fg_vhints[8]; static int fg_nvhints;
 static fg_vhint fg_lenses[4]; static int fg_nlenses; static int fg_lens_off, fg_vb_original;
 static uint64_t fg_hint_checked; static long fg_hint_mtime_ns; static long fg_hint_size;
+/* lab 2 C174: view services (the document picker) write their own hints, frostline-glass-hints-vs-<pid>.txt (glass_hint.m built
+ * into FrostlineHostedTree.dylib); their windows are full screen at 0,0, so the shapes are in the same screen points. Files of
+ * exited services are skipped.
+ * lab 2 t65 (security review 4.35 F11): the directory is the guest tmp the app can write, so a file is merged only when
+ *  - its first line is "W <token>", the token this DisplayHost's launcher gave its view-service jobs only (launcher.c
+ *    cv_glass_vs_token; an app never receives it);
+ *  - its pid is a live process other than pid 1 and DisplayHost itself;
+ *  - it is a regular file with one link, at most 64 KB, opened without following a symlink (and read from that descriptor).
+ * Services get their own slots (8 groups, 2 variable blurs, 2 lenses, parsed first), so the app's file cannot crowd them out.
+ * The opt-out is DisplayHost's environment, FROSTLINE_GLASS_VS_HINTS=0 (the runner's), no longer a file in the guest tmp;
+ * FROSTLINE_HOSTED_GLASS=0 still leaves the services without the hinter. */
+#define VS_HINTS_DIR "/Users/runner/tmp"
+#define VS_HINTS_PREFIX "frostline-glass-hints-vs-"
+#define FG_VS_MAX 4
+extern const char *cv_glass_vs_token(void);   /* launcher.c (same DisplayHost image) */
+static int fg_hint_nvs;
+static FILE *fg_open_nofollow(const char *path) {   /* t65: the app's hint file too, never through a symlink */
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) return NULL;
+    struct stat st;
+    FILE *f = fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > 262144 ? NULL : fdopen(fd, "r");
+    if (!f) close(fd);
+    return f;
+}
+static void fg_vs_reject(const char *name, const char *why) {   /* t65: evidence, the first 16 only */
+    static int n;
+    if (n++ < 16) fprintf(stderr, "frostline-glass vs-hints refused file=%.80s why=%s\n", name, why);
+}
+static int fg_vs_files(FILE *out[], unsigned long *m, long *sz) {
+    const char *off = getenv("FROSTLINE_GLASS_VS_HINTS");
+    if (off && !strcmp(off, "0")) return 0;
+    const char *tok = cv_glass_vs_token();
+    if (!tok || strlen(tok) < 16) return 0;
+    char want[96]; snprintf(want, sizeof(want), "W %s\n", tok);
+    DIR *d = opendir(VS_HINTS_DIR);
+    if (!d) return 0;
+    struct dirent *e; int k = 0; size_t pl = strlen(VS_HINTS_PREFIX);
+    while ((e = readdir(d)) && k < FG_VS_MAX) {
+        if (strncmp(e->d_name, VS_HINTS_PREFIX, pl)) continue;
+        int pid = atoi(e->d_name + pl);
+        if (pid <= 1 || pid == (int)getpid()) { fg_vs_reject(e->d_name, "pid"); continue; }
+        if (kill(pid, 0) != 0 && errno == ESRCH) continue;   /* an exited service's last file: normal */
+        char path[160]; snprintf(path, sizeof(path), VS_HINTS_DIR "/%s", e->d_name);
+        int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+        if (fd < 0) { fg_vs_reject(e->d_name, errno == ELOOP ? "symlink" : "open"); continue; }
+        struct stat st;
+        if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1 || st.st_size > 65536) { fg_vs_reject(e->d_name, "not-a-plain-file"); close(fd); continue; }
+        FILE *f = fdopen(fd, "r");
+        if (!f) { close(fd); continue; }
+        char first[96];
+        if (!fgets(first, sizeof(first), f) || strcmp(first, want)) { fg_vs_reject(e->d_name, "no-token"); fclose(f); continue; }
+        *m = *m * 31u + (unsigned long)st.st_mtimespec.tv_sec * 1000000000ul + (unsigned long)st.st_mtimespec.tv_nsec + (unsigned long)pid;
+        *sz += (long)st.st_size; out[k++] = f;
+    }
+    closedir(d);
+    return k;
+}
 
 static fg_tuning fg_tune;
 static int fg_tune_ready;
@@ -303,12 +399,13 @@ static void fg_downsample(const fg_dst *d, int k) {
 static int fg_dest_log, fg_space_log;
 
 static void fg_load_tuning(void) {
-    struct stat st;
-    if (stat(TUNING, &st)) return;
+    struct stat st; char tp[256];
+    if (!fg_diag_path(tp, sizeof(tp), "frostline-glass-tuning.txt") || lstat(tp, &st) || !S_ISREG(st.st_mode)) return;
     long m = (long)st.st_mtimespec.tv_sec * 1000000000L + st.st_mtimespec.tv_nsec;
     if (m == fg_tune_mtime_ns) return;
-    FILE *f = fopen(TUNING, "r");
-    if (!f) return;
+    int tfd = open(tp, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    FILE *f = tfd < 0 ? NULL : fdopen(tfd, "r");
+    if (!f) { if (tfd >= 0) close(tfd); return; }
     fg_tune_mtime_ns = m;
     char k[64]; float v;
     while (fscanf(f, "%63s %f", k, &v) == 2) {
@@ -334,22 +431,29 @@ static void fg_load_hints(uint64_t now) {
     fg_hint_checked = now;
     struct stat st;
     if (!fg_tune_ready) { fg_default_tuning(&fg_tune); fg_tune_ready = 1; }
+    fg_read_switches();   /* t66 C177: the runner's environment, not guest-tmp files */
     fg_load_tuning();
-    fg_dump_on = stat(DUMP_ON, &st) == 0;
-    { int xo = stat(XRAY_ON, &st) == 0; if (xo && !fg_xray_on) { fg_xray_done = 0; fg_xray_seq++; } fg_xray_on = xo; }
-    fg_lens_off = stat(LENS_ON, &st) != 0;
-    fg_vb_original = stat(VB_ORIGINAL, &st) == 0;
-    fg_diag_on = stat(DIAG_ON, &st) == 0;
+    fg_dump_on = fg_diag_exists("frostline-glass-dump-on");
+    { int xo = fg_diag_exists("frostline-glass-xray-on"); if (xo && !fg_xray_on) { fg_xray_done = 0; fg_xray_seq++; } fg_xray_on = xo; }
+    fg_lens_off = !fg_env_on("FROSTLINE_GLASS_LENS");
+    fg_vb_original = fg_env_on("FROSTLINE_GLASS_VBLUR_ORIGINAL");
+    fg_diag_on = fg_env_on("FROSTLINE_GLASS_DIAG");
     const char *hp = HINTS;
-    if (stat(hp, &st)) { hp = HINTS_OLD; if (stat(hp, &st)) return; }
-    long m = (long)st.st_mtimespec.tv_sec * 1000000000L + st.st_mtimespec.tv_nsec;
-    if (m == fg_hint_mtime_ns && st.st_size == fg_hint_size) return;
-    FILE *f = fopen(hp, "r");
-    if (!f) return;
-    fg_hint_mtime_ns = m; fg_hint_size = st.st_size;
-    char line[1024]; int n = 0, nv = 0, nl = 0; fg_hint *cur = NULL;
+    if (stat(hp, &st)) { hp = HINTS_OLD; if (stat(hp, &st)) hp = NULL; }
+    unsigned long m = hp ? (unsigned long)st.st_mtimespec.tv_sec * 1000000000ul + (unsigned long)st.st_mtimespec.tv_nsec : 0;
+    long sz = hp ? (long)st.st_size : 0;
+    FILE *vsf[FG_VS_MAX]; int nvs = fg_vs_files(vsf, &m, &sz);   /* lab 2 C174, t65: verified, open */
+    if (!hp && !nvs) return;
+    if ((long)m == fg_hint_mtime_ns && sz == fg_hint_size && nvs == fg_hint_nvs) { for (int i = 0; i < nvs; i++) fclose(vsf[i]); return; }
+    char line[1024]; int n = 0, nv = 0, nl = 0, files = 0; fg_hint *cur = NULL;
+    for (int fi = 0; fi <= nvs; fi++) {   /* lab 2 t65: each verified view service's file first (own slots), then the app's */
+    int app = fi == nvs;
+    int gcap = app ? 24 : 8, vcap = app ? 8 : 2, lcap = app ? 4 : 2;   /* t65: services cannot be crowded out by the app file */
+    FILE *f = app ? (hp ? fg_open_nofollow(hp) : NULL) : vsf[fi];
+    if (!f) continue;
+    files++; cur = NULL;
     while (fgets(line, sizeof(line), f)) {
-        if (line[0] == 'G' && n < 24) {
+        if (line[0] == 'G' && n < gcap) {
             cur = &fg_hints[n++]; memset(cur, 0, sizeof(*cur));
             float scale; int ns, tf = 0, off = 0;
             sscanf(line + 1, "%f %f %f %f %f %d %d%n", &cur->x, &cur->y, &cur->w, &cur->h, &scale, &ns, &tf, &off);
@@ -403,17 +507,20 @@ static void fg_load_hints(uint64_t now) {
             cur->tintm = k == 20;
         } else if (line[0] == 'K' && cur) {
             sscanf(line + 1, "%f", &cur->smooth);   /* lab 2 glass phase M: the union CASDFLayer's smoothness */
-        } else if (line[0] == 'V' && nv < 8) {
+        } else if (line[0] == 'V' && nv < vcap) {
             fg_vhint *v = &fg_vhints[nv++];
             sscanf(line + 1, "%f %f %f %f %f", &v->x, &v->y, &v->w, &v->h, &v->radius);
-        } else if (line[0] == 'A') {
+        } else if (line[0] == 'A' && app) {   /* lab 2 C174: the app's appearance only */
             sscanf(line + 1, "%d", &fg_style);
-        } else if (line[0] == 'L' && nl < 4) {
+        } else if (line[0] == 'L' && nl < lcap) {
             fg_vhint *v = &fg_lenses[nl++];
             sscanf(line + 1, "%f %f %f %f %f", &v->x, &v->y, &v->w, &v->h, &v->radius);
         }
     }
     fclose(f);
+    }
+    if (!files) return;
+    fg_hint_mtime_ns = (long)m; fg_hint_size = sz; fg_hint_nvs = nvs;
     fg_nhints = n; fg_nvhints = nv; fg_nlenses = nl;
 }
 
@@ -460,9 +567,8 @@ static void fg_report(void) {
  * destination (tx0, ty0 = its origin; dest_x0/dest_y0 = the surface's own origin; k = its upsampling factor). */
 static void fg_xray_write(const fg_xray *x, const float *post, int slot, uint64_t now, int k, int tx0, int ty0, int tw, int th,
                           const fg_dst *d, float scale, const fg_shape *s, int tinted_drawn, int lens_drawn, long frame) {
-    mkdir(XRAY_DIR, 0755);
-    char path[160]; snprintf(path, sizeof(path), XRAY_DIR "/x%02d-s%02d.bin", fg_xray_seq, slot);
-    FILE *f = fopen(path, "wb");
+    char path[64]; snprintf(path, sizeof(path), "x%02d-s%02d.bin", fg_xray_seq, slot);
+    FILE *f = fg_diag_create("fgxray", path);   /* t66 C177 */
     if (!f) return;
     char hdr[1024]; memset(hdr, ' ', sizeof(hdr));
     int n = snprintf(hdr, sizeof(hdr), "FGX1 seq=%d slot=%d frame=%ld now_ns=%llu k=%d top=%d,%d,%d,%d dest=%d,%d,%d,%d scale=%.4f region=%d,%d,%d,%d grid=%d,%d,%.3f fast=%d "
@@ -502,9 +608,8 @@ static void fg_dump(const uint8_t *top, long tst, int tx0, int ty0, int tw, int 
     if (rx < tx0) rx = tx0; if (ry < ty0) ry = ty0; if (rx1 > tx0 + tw) rx1 = tx0 + tw; if (ry1 > ty0 + th) ry1 = ty0 + th;
     int rw = rx1 - rx, rh = ry1 - ry;
     if (rw < 2 || rh < 2) return;
-    mkdir(DUMP_DIR, 0755);
-    char path[128]; snprintf(path, sizeof(path), DUMP_DIR "/d%04d-s%02d.bin", fg_dump_n, slot);
-    FILE *f = fopen(path, "wb");
+    char path[64]; snprintf(path, sizeof(path), "d%04d-s%02d.bin", fg_dump_n, slot);
+    FILE *f = fg_diag_create("fgdump", path);   /* t66 C177 */
     if (!f) return;
     fg_dump_n++;
     char hdr[512]; memset(hdr, ' ', sizeof(hdr));
@@ -863,7 +968,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     }
     if (fg_dump_on) fg_dump(top, tst, tx0, ty0, tw, th, &sh, st, (int)(((fg_slot *)((char *)st - offsetof(fg_slot, st))) - fg_slots));
     fg_stats stats;
-    /* SHOWCASE-1 x-ray: off unless XRAY_ON exists; then one recorded (cache-bypassing, byte-identical) render per slot per arming */
+    /* SHOWCASE-1 x-ray: off unless FROSTLINE_GLASS_DIAG_DIR is set and its frostline-glass-xray-on exists; then one recorded (cache-bypassing, byte-identical) render per slot per arming */
     fg_xray xrb; float *xplanes = NULL; int xslot = (int)(((fg_slot *)((char *)st - offsetof(fg_slot, st))) - fg_slots);
     if (fg_xray_on && xslot >= 0 && xslot < 24 && !(fg_xray_done & (1u << xslot)) && tw > 0 && th > 0) {
         size_t pn = (size_t)tw * th * 4;
@@ -889,7 +994,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         fg_tint_over(top, tst, tx0, ty0, tw, th, &ts, tint_m, tint_op, &stats);
         x_tint = 1;
     }
-    /* the selected-tab lens is the app's own CABackdropLayer (gaussianBlur + colorMatrix), drawn by CA; LENS_ON (diagnostic) draws it
+    /* the selected-tab lens is the app's own CABackdropLayer (gaussianBlur + colorMatrix), drawn by CA; FROSTLINE_GLASS_LENS=1 (diagnostic) draws it
      * here as well, with the spec's MEASURED lens inputs (blur 2, saturation 1.08, +0.135) */
     if (!fg_lens_off && best >= 0) {
         float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
@@ -1074,8 +1179,7 @@ static int fg_poke(uintptr_t addr, uint32_t word) {
 
 /* Phase E (see header): the SW renderer ignores inputBackdropAware. Returns the number of sites patched, <0 refused. */
 static int fg_patch_vibrant(uintptr_t base) {
-    struct stat sb;
-    if (!stat(VIBRANT_ORIGINAL, &sb)) return -3;
+    if (fg_env_on("FROSTLINE_GLASS_VIBRANT_ORIGINAL")) return -3;   /* t66 C177: was a file in the guest tmp */
     const int n = (int)(sizeof(fg_vba_sites) / sizeof(fg_vba_sites[0]));
     for (int i = 0; i < n; i++) {   /* verify every site first: all or nothing */
         uint32_t want = 0x94000000u | (((uint32_t)((QC_KVA_GET_INT - (long)fg_vba_sites[i]) >> 2)) & 0x03ffffffu);

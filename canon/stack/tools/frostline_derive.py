@@ -267,6 +267,29 @@ def derived_xct_layout(layout, plat_root, version, build):
     return dict(layout, entries=entries, receipt_sha256=rd), srcs, rp
 
 
+# lab 4 L4-0189 (dogfood 4.34 #4): what --xctest-platform may name, and where the platform's Developer folder is inside each
+PLATFORM_FORMS = (('Contents/Developer/Platforms/iPhoneSimulator.platform/Developer', 'Xcode.app'),
+                  ('Developer/Platforms/iPhoneSimulator.platform/Developer', 'Xcode.app/Contents'),
+                  ('Platforms/iPhoneSimulator.platform/Developer', 'Xcode.app/Contents/Developer'),
+                  ('Developer', 'iPhoneSimulator.platform'),
+                  ('', 'iPhoneSimulator.platform/Developer'))
+
+
+def platform_developer(root, arg=None):
+    """the iPhoneSimulator.platform/Developer directory inside ROOT (Xcode.app, Contents, Contents/Developer, the platform, or
+    the platform's Developer itself), or SystemExit naming every place that was looked at"""
+    for rel, _form in PLATFORM_FORMS:
+        cand = root / rel if rel else root
+        if (cand / 'Library/Frameworks').is_dir():
+            return cand
+    looked = '; '.join('%s (%s)' % ((root / rel / 'Library/Frameworks') if rel else (root / 'Library/Frameworks'), form)
+                       for rel, form in PLATFORM_FORMS)
+    # the needle setup's hint table matches ('holds no iPhoneSimulator platform') stays at the end: setup keeps the last 600 chars
+    raise SystemExit('derive: --xctest-platform %s: looked for Library/Frameworks at %s. It holds no iPhoneSimulator platform: '
+                     'pass Xcode.app (26.6 or later) as copied from a Mac, with Contents/Developer/Platforms/iPhoneSimulator.platform '
+                     'inside it' % (arg or root, looked))
+
+
 def xctest_platform_files(arg, layout):
     """lab 3 0231: {sha256: path} of the user's XCTest files. ARG may be Xcode.app, its Contents/Developer, the
     iPhoneSimulator.platform or that platform's Developer directory. Only files whose size matches a pinned entry are hashed
@@ -276,13 +299,9 @@ def xctest_platform_files(arg, layout):
         import getpass
         raise SystemExit('derive: --xctest-platform %s is not readable by the %s user that runs Frostline; copy it where that '
                          'user can read it (for example cp -r %s /var/tmp/) and pass that path' % (arg, getpass.getuser(), arg))
-    for rel in ('Contents/Developer/Platforms/iPhoneSimulator.platform/Developer', 'Platforms/iPhoneSimulator.platform/Developer',
-                'Developer'):
-        if (root / rel / 'Library/Frameworks').is_dir():
-            root = root / rel
-            break
     if not root.is_dir():
         raise SystemExit('derive: --xctest-platform %s is not a directory' % arg)
+    root = platform_developer(root, arg)
     sizes = {e['s'] for e in layout['entries'] if e.get('src') == 'xcode' and 's' in e}
     found = {}
     for p in root.rglob('*'):
@@ -340,8 +359,8 @@ def runtime_receipt(dest, layout):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
-    ap.add_argument('--xctest-platform', type=Path, help='your Xcode (26.6 or later, e.g. 27.2): Xcode.app, or a copy of its '
-                    'iPhoneSimulator.platform/Developer')
+    ap.add_argument('--xctest-platform', type=Path, help='your Xcode (26.6 or later, e.g. 27.2): Xcode.app, its Contents/Developer, '
+                    'its iPhoneSimulator.platform, or that platform\'s Developer folder')
     ap.add_argument('--force', action='store_true')
     a = ap.parse_args()
     recipe = json.loads((HOME / 'stack/core.json').read_text())

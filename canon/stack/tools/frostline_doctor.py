@@ -507,7 +507,7 @@ class Finding:
                 'first_seen_clock': self.t_src, 'first_source': self.first_src, 'examples': self.examples,
                 'callers': [{'caller': c, 'count': n} for c, n in self.callers.most_common(8)],
                 'details': self.details, 'next_step': self.next, 'evidence': self.evidence[:12],
-                'claim': 'MEASURED' if self.measured else 'INFERRED'}
+                'claim': 'MEASURED' if self.measured else 'INFERRED', 'known_noise': known_noise(self)}
 
 
 class Run:
@@ -735,8 +735,32 @@ RX = {
     'redbox': re.compile(r'RCTRedBox|Unhandled JS Exception|\[LogBox\]|uncaught exception|Unhandled promise rejection', re.I),
     'connect_fail': re.compile(r'Could not connect to the server|Connection refused'),
 }
+# lab 4 L4-0189 (dogfood 4.34 #11): the app's own error lines. A blank React Native Skia canvas logged 400+
+# "[skia] ** ERROR ** Failed to create render pipeline ..." lines, and doctor's top five were bootstrap and dlopen noise.
+APP_ERROR = re.compile(r'^(?:\[([\w.+-]{1,32})\] )?\*\* (?:ERROR|CRITICAL|FATAL) \*\* (.+)')
+# Runtime lines every launch prints and the app runs past (MEASURED: on every alpha dogfood app, Ice Cubes and RN Skia alike).
+# They keep their severity in doctor.json, but rank below other findings of the same severity (`known_noise` in the JSON).
+KNOWN_NOISE = (
+    re.compile(r'^Bootstrap lookup failed: com\.apple\.(?:system\.notification_center|runningboard) '),
+    re.compile(r'^dlopen failed: \S*/(?:AccessibilityBundles/[^/]+\.axbundle/|PrivateFrameworks/AccessibilityUtilities\.framework/'
+               r'|AccessibilityBundles/AccessibilitySettingsLoader\.bundle/)'),
+)
+
+
+def known_noise(f):
+    return any(rx.search(f.title) for rx in KNOWN_NOISE)
+
+
+def rank_tier(f):
+    """0: the app's own errors (its `** ERROR **` lines, JS exceptions and RN js-exception rows), 1: everything else,
+    2: KNOWN_NOISE. Ranking is (-severity, tier, -impact, first seen), so a fatal runtime fault still leads."""
+    if f.key.startswith('app:error:') or (f.key.startswith('app:js:') and f.sev >= 3):
+        return 0
+    return 2 if known_noise(f) else 1
+
+
 PREFILTER = re.compile(
-    r'linux-display |darling: |frostline-|MEASURED cv|Unimplemented|Passing thru|objc\[|dyld|dlopen|Library not|'
+    r'\*\* (?:ERROR|CRITICAL|FATAL) \*\*|linux-display |darling: |frostline-|MEASURED cv|Unimplemented|Passing thru|objc\[|dyld|dlopen|Library not|'
     r'Symbol not|errSec|OSStatus|NSURLErrorDomain|NSCocoaErrorDomain|bootstrap_check_in|nwi_state|notification handler|'
     r'failed|Failed|error|Error|IOSurface|Metal|MTL|[Ss]hader|abort|Assertion|BUG IN|Invalid wlh|precondition|EXC_|'
     r'Terminating|terminating|Fatal|fatal|Too many|EMFILE|errno=24|pthread_create|ENOSYS|ENOTTY|Inappropriate|[Ss]andbox|'
@@ -827,6 +851,15 @@ class LogParser:
 
     def line(self, line, off, lineno):
         run, src = self.run, '%s:%d' % (self.rel, lineno)
+        if '** ' in line and self.role == 'app-stderr':   # lab 4 L4-0189: the app's own error lines
+            m = APP_ERROR.match(line)
+            if m:
+                tag, msg = m.group(1), m.group(2)
+                t, ts = self.when(off, line)
+                run.add('app:error:%s:%s' % (tag or '-', norm_msg(msg, 60)), 'app',
+                        'App error%s: %s' % (' [%s]' % tag if tag else '', norm_msg(msg, 110)), 'app', 3, t, ts, src, line[:240],
+                        nxt='The app reported this itself: start here (frostline logs --native; frostline report for a bundle)')
+                return
         if line.startswith('linux-display bootstrap-reply'):
             m = RX['bs_reply'].search(line)
             if m:
@@ -2314,9 +2347,11 @@ PARSERS = [
      (b.startswith('maps') and re.match(rb'^[0-9a-f]+-[0-9a-f]+ [r-]', h) is not None), p_maps, 1,
      '/proc maps snapshots for module+offset symbolization'),
     ('stop', lambda r, b, h: re.match(r'stop\d*-\d+\.json$', b) is not None, p_stop_json, 1, 'lab 3 stop records'),
-    ('app-stderr', lambda r, b, h: b in ('stderr.log', 'stderr.log.gz') and ('app' in r.split(os.sep) or 'demoapp-launch' in r),
+    ('app-stderr', lambda r, b, h: b in ('stderr.log', 'stderr.log.gz') and ('app' in r.split(os.sep) or 'demoapp-launch' in r or
+                                                                           'launch' in r.split(os.sep)),
      None, 2, 'app process stderr: darling/linux-display/frostline lines, NSLog, glog'),
-    ('app-stdout', lambda r, b, h: b in ('stdout.log', 'stdout.log.gz') and ('app' in r.split(os.sep) or 'demoapp-launch' in r),
+    ('app-stdout', lambda r, b, h: b in ('stdout.log', 'stdout.log.gz') and ('app' in r.split(os.sep) or 'demoapp-launch' in r or
+                                                                           'launch' in r.split(os.sep)),
      None, 2, 'app stdout: libsystem_kernel prints (Unimplemented syscall, ioctl passthrough)'),
     ('daemon-stderr', lambda r, b, h: re.match(r'(securityd|trustd|\w+d)\.stderr$', b) is not None, None, 2,
      'daemon stderr (securityd, trustd, ...)'),
@@ -3370,7 +3405,7 @@ def analyze(path, extras=(), siblings=True, symbolizer=None, label=None, max_byt
 
 
 def report_json(run):
-    fs = sorted(run.findings.values(), key=lambda f: (-f.sev, -f.impact(), f.first_t if f.first_t is not None else 1e9))
+    fs = sorted(run.findings.values(), key=lambda f: (-f.sev, rank_tier(f), -f.impact(), f.first_t if f.first_t is not None else 1e9))
     resources = run.perf.pop('_resources', {})
     by_cat = collections.defaultdict(list)
     for f in fs:

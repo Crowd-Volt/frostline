@@ -1,0 +1,37 @@
+From 8f279c6e4399065c45ea5e153a525019c5d979b5 Mon Sep 17 00:00:00 2001
+From: Frostline lab 2 <lab2@frostline.invalid>
+Date: Fri, 13 Nov 2026 21:55:49 +0000
+Subject: [PATCH] D184: duct tape thread deallocate null
+
+fix(darling): duct-tape thread_reference/thread_deallocate ignore THREAD_NULL, as XNU does (D184)
+---
+ src/external/darlingserver/duct-tape/src/thread.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index c4dda0a..6005dcd 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -800,10 +800,19 @@ thread_t current_thread(void) {
+ };
+ 
+ void (thread_reference)(thread_t thread) {
++	/* Darling D184 (lab 2 t67): THREAD_NULL is a no-op, as in XNU (osfmk/kern/thread.c) */
++	if (thread == THREAD_NULL) {
++		return;
++	}
+ 	os_ref_retain(&thread->ref_count);
+ };
+ 
+ void thread_deallocate(thread_t xthread) {
++	/* Darling D184 (lab 2 t67): THREAD_NULL is a no-op, as in XNU. MEASURED: mach_eventlink_associate with a null thread port
++	 * (MELA_OPTION_ASSOCIATE_ON_WAIT, AudioToolbox) reaches here from its MIG server and killed darlingserver. */
++	if (xthread == THREAD_NULL) {
++		return;
++	}
+ 	dtape_thread_t* thread = dtape_thread_for_xnu_thread(xthread);
+ 	if (os_ref_release(&xthread->ref_count) > 0) {
+ 		return;
+-- 
+2.43.0
+

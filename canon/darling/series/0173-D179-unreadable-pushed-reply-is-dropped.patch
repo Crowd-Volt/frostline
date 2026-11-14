@@ -1,0 +1,47 @@
+From 94b0d4fe7be3ca7c2615bc948a0cc6cb30a5899b Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 16:36:49 +0000
+Subject: [PATCH] D179: unreadable pushed reply is dropped
+
+fix(darling): an unreadable client-pushed reply is dropped instead of terminating darlingserver (D179)
+---
+ src/external/darlingserver/src/call.cpp | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index d5922c5..4ebf6ae 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -190,7 +190,28 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 		}
+ 
+ 		if (!process->readMemory(pushReplyCall->reply, replyToSave.data().data(), pushReplyCall->reply_size)) {
+-			throw std::runtime_error("Failed to read client-pushed reply body");
++			// lab 3 v80 D179: the client pushed a reply and then exited (or unmapped it) before we read it. That is the client's
++			// problem, not the device's: throwing here terminated darlingserver ("terminate called ... Failed to read
++			// client-pushed reply body"; MEASURED lab 3 v80, CompatProbe at cloudkit.account-status), and every process of the
++			// device then trapped on its next RPC (psynch_mutexwait failed internally: -111). The push is dropped and the
++			// client's synchronization pipe is released (a live client continues; a dead one never reads it), as D172 does for a
++			// peer's ECONNRESET. DARLINGSERVER_PUSH_REPLY_DROP=0 = terminate as before.
++			static int dropEnabled = -1;
++			if (dropEnabled < 0) {
++				const char* e = getenv("DARLINGSERVER_PUSH_REPLY_DROP");
++				dropEnabled = !(e && e[0] == '0');
++			}
++			if (!dropEnabled) {
++				throw std::runtime_error("Failed to read client-pushed reply body");
++			}
++			static unsigned d179Dropped;
++			unsigned n = ++d179Dropped;
++			if (n <= 4 || !(n & (n - 1))) {
++				dprintf(2, "darlingserver: d179-pushed-reply-unreadable tid=%d size=%llu n=%u\n", (int)thread->id(), (unsigned long long)pushReplyCall->reply_size, n);
++			}
++			write(pipeDesc, &tmp, sizeof(tmp));
++			close(pipeDesc);
++			return nullptr;
+ 		}
+ 
+ 		replyToSave.replaceDescriptors(requestMessage.descriptors());
+-- 
+2.43.0
+

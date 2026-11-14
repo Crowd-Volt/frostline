@@ -1,0 +1,29 @@
+From 8d0b1c0d9e1196abe3b5d464637e80a242e93fb9 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 15:06:59 +0000
+Subject: [PATCH 38/43] fix(iridium): a depth comparison's reference is the
+ operand after the coordinate
+
+---
+ src/iridium/air.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 7fc0add..b26d012 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2290,7 +2290,10 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 
+ 		std::vector<uint32_t> arguments { sampled, coordinates };
+ 		if (compare) {
+-			arguments.push_back(operand(3 + layerOperands));
++			// lab 3 v80 (L3-0399): the reference value follows the coordinate (operand 4 in the measured 2D shape: texture,
++			// sampler, i32, coord, reference, i1, offset, lod flag, lod, ...). Operand 3 is the coordinate itself: passing it made
++			// OpImageSampleDref* take a float2 Dref, which spirv-val rejects ("Expected Dref to be of 32-bit float type").
++			arguments.push_back(operand(coordinateIndex + 1));
+ 		}
+ 		// image operands: Lod = 0x2, ConstOffset = 0x8
+ 		uint32_t imageOperands = (explicitLod ? 0x2 : 0) | (hasOffset ? 0x8 : 0);
+-- 
+2.43.0
+

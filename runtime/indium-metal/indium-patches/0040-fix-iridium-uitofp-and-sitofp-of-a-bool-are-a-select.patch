@@ -1,0 +1,40 @@
+From 311a8567aace5341a7e416fb87ff575c6cd1bafe Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 15:20:48 +0000
+Subject: [PATCH 40/43] fix(iridium): uitofp and sitofp of a bool are a select
+ of the two values
+
+---
+ src/iridium/air.cpp | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 04655b1..3b512ec 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -4452,6 +4452,22 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					auto argument = llvmValueToResultID(builder, source);
+ 					auto type = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(inst));
+ 					SPIRV::ResultID resID = SPIRV::ResultIDInvalid;
++					// lab 3 v80 (L3-0401, indium 0040): an i1 (or <N x i1>) source is a SPIR-V bool, which has no numeric
++					// conversion: uitofp/sitofp of a bool is a select of 1.0 (sitofp: -1.0, i1 true being -1 signed) and 0.0 in
++					// the result type (MSL float(a > b); Bevy's atmosphere kernel). Before: "expected an integer type".
++					{
++						auto sourceType = DynamicLLVM::LLVMTypeOf(source);
++						auto scalarSource = DynamicLLVM::LLVMGetTypeKind(sourceType) == LLVMVectorTypeKind ? DynamicLLVM::LLVMGetElementType(sourceType) : sourceType;
++						if ((opcode == LLVMUIToFP || opcode == LLVMSIToFP) && DynamicLLVM::LLVMGetTypeKind(scalarSource) == LLVMIntegerTypeKind &&
++							DynamicLLVM::LLVMGetIntTypeWidth(scalarSource) == 1) {
++							auto resultType = DynamicLLVM::LLVMTypeOf(inst);
++							auto one = llvmValueToResultID(builder, DynamicLLVM::LLVMConstReal(resultType, opcode == LLVMSIToFP ? -1.0 : 1.0));
++							auto zero = llvmValueToResultID(builder, DynamicLLVM::LLVMConstReal(resultType, 0.0));
++							resID = builder.encodeOp(SPIRV::Opcode::Select, type, { argument, one, zero });
++							builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++							builder.setResultType(resID, type);
++							break;
++						}
+ 					}
+ 
+ 					switch (opcode) {
+-- 
+2.43.0
+

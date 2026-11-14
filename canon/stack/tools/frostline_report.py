@@ -143,6 +143,19 @@ TOKEN_RE = _compile_shapes()
 ASSIGN_VALUE_RE = re.compile(ASSIGN_RE)
 
 
+# lab 4 L4-0189 (dogfood 4.34 #10): internal names that must not reach a user's bundle, with their public spelling. The runner's
+# run directory is STATE/demoapp-launch/r/ (the CLI prints STATE/launch/r/, a symlink to it); every path in run records, the
+# session and the logs is rewritten. The audit refuses a bundle that still holds one (BANNED, in file contents or names).
+INTERNAL_NAMES = ((re.compile(rb'(?i)demoapp-launch'), b'launch'),)
+BANNED = (re.compile(r'(?i)demoapp-launch'),)
+
+
+def neutral_names(data):
+    for rx, public in INTERNAL_NAMES:
+        data = rx.sub(public, data)
+    return data
+
+
 def scrub_bytes(data, secrets=(), redact_ip_email=True):
     """Redact secret values and sensitive shapes from bytes. Returns the redacted bytes. Secrets may be str or bytes;
     the longest values are replaced first so a whole value is never masked by its own local part."""
@@ -158,7 +171,7 @@ def scrub_bytes(data, secrets=(), redact_ip_email=True):
     if redact_ip_email:
         data = re.sub(EMAIL_RE, _redact_email, data)
         data = re.sub(IP_RE, _redact_ip, data)
-    return data
+    return neutral_names(data)
 
 
 def _b(v):
@@ -217,9 +230,15 @@ def audit_dir(root, secrets=()):
     again would change them). Returns {'files_with_values': N, 'paths': [...], 'bytes': M}. 0 means clean."""
     root = Path(root)
     found, nbytes = [], 0
-    for d, _, names in os.walk(root):
+    for d, dnames, names in os.walk(root):
+        for n in dnames:   # L4-0189: a banned internal name in a directory name
+            if any(rx.search(n) for rx in BANNED):
+                found.append(str((Path(d) / n).relative_to(root)))
         for n in names:
             p = Path(d) / n
+            if any(rx.search(n) for rx in BANNED):
+                found.append(str(p.relative_to(root)))
+                continue
             if p.suffix.lower() in SCRUB_SKIP or p.is_symlink():
                 continue
             try:
@@ -233,6 +252,26 @@ def audit_dir(root, secrets=()):
             except OSError:
                 continue
     return {'files_with_values': len(found), 'paths': found[:50], 'bytes': nbytes}
+
+
+def neutralize_dir(root):
+    """L4-0189: rewrite INTERNAL_NAMES in every text file under ROOT (secrets are not touched here: the audit still refuses
+    a copied file that holds one). Returns the number of files changed."""
+    n = 0
+    for d, _, names in os.walk(root):
+        for name in names:
+            p = Path(d) / name
+            if p.suffix.lower() in SCRUB_SKIP or p.is_symlink():
+                continue
+            try:
+                b = p.read_bytes()
+                nb = neutral_names(b)
+                if nb != b:
+                    p.write_bytes(nb)
+                    n += 1
+            except OSError:
+                continue
+    return n
 
 
 # ------------------------------------------------------------------------------------------------ collection
@@ -627,7 +666,9 @@ def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOT
         # 8) crash reports + doctor top frames
         collected['ips'] = collect_crash(run_dir, session, work)
 
-        # 9) audit the whole staging tree; refuse on any leftover
+        # 9) internal names out of every collected file (crash reports, doctor.json and flow files are copied as they are),
+        # then audit the whole staging tree; refuse on any leftover
+        neutralize_dir(work)
         audit = audit_dir(work, secrets)
         if audit['files_with_values']:
             shutil.rmtree(work, ignore_errors=True)

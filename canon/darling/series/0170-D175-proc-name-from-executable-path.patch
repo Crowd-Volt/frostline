@@ -1,0 +1,64 @@
+From a1e6a7c3df8d5a8cc72666d6ed4e0bd7a57cb7c9 Mon Sep 17 00:00:00 2001
+From: lab2 <lab2@frostline.invalid>
+Date: Fri, 13 Nov 2026 04:53:35 +0000
+Subject: [PATCH] D175: proc name from executable path
+
+fix(darling): proc_name is the executable name, not mldr (D175)
+
+Every Darwin process runs as mldr, so the Linux comm in /proc/<pid>/stat was mldr for all of them and proc_name() answered mldr everywhere (MEASURED lab 2 t60). For a process whose comm is mldr, pbsi_comm comes from darlingserver executable path (as PROC_PIDPATHINFO). DARLING_PROC_COMM_LINUX=1 = off.
+---
+ .../src/xnu_syscall/bsd/impl/misc/proc_info.c | 31 +++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+index 9b57d6b..bb4bcf5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -349,6 +349,14 @@ static long _proc_pidinfo_pidthreadinfo(int32_t pid, uint64_t thread_handle, voi
+ 	return sizeof(struct proc_threadinfo);
+ }
+ 
++// D175: DARLING_PROC_COMM_LINUX=1 keeps the Linux comm (as before D175)
++extern char* getenv(const char*);
++static int _proc_comm_linux_only(void)
++{
++	const char* v = getenv("DARLING_PROC_COMM_LINUX");
++	return v && v[0] == '1' && !v[1];
++}
++
+ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsize)
+ {
+ 	char path[64], stat[1024];
+@@ -377,6 +385,29 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
+ 	// comm
+ 	READELEM();
+ 	strncpy(info->pbsi_comm, elem, sizeof(info->pbsi_comm));
++	// D175 (Frostline lab 2 t60): every Darwin process runs as mldr, so the Linux comm in /proc/<pid>/stat is "mldr" for all
++	// of them, and proc_name() answered "mldr" everywhere (MEASURED t60). XNU's p_comm is the executable's name (MAXCOMLEN);
++	// AXRuntime names its requesting client by it (testmanagerd -> XCTest automation), and other system code matches process
++	// names the same way. For a process whose comm is the loader, take the name from its executable path (darlingserver's,
++	// as PROC_PIDPATHINFO does); any other comm, or a failed lookup, keeps the Linux comm. DARLING_PROC_COMM_LINUX=1 = off.
++	if (strncmp(info->pbsi_comm, "mldr", 5) == 0 && !_proc_comm_linux_only())
++	{
++		char exe[1024];
++		uint64_t full = 0;
++		if (dserver_rpc_get_executable_path(pid, exe, sizeof(exe), &full) == 0 && full < sizeof(exe))
++		{
++			exe[sizeof(exe) - 1] = 0;
++			const char* base = exe;
++			for (const char* q = exe; *q; q++)
++				if (*q == '/' && q[1])
++					base = q + 1;
++			if (*base)
++			{
++				memset(info->pbsi_comm, 0, sizeof(info->pbsi_comm));
++				strncpy(info->pbsi_comm, base, sizeof(info->pbsi_comm) - 1);
++			}
++		}
++	}
+ 
+ 	// process state
+ 	READELEM();
+-- 
+2.43.0
+

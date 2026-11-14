@@ -1,0 +1,77 @@
+From 60a3d0f0ebe0eb1863f3adb91d39bb26ea2b6c8e Mon Sep 17 00:00:00 2001
+From: Frostline-lab-3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 18:46:43 +0000
+Subject: [PATCH] D183: darlingserver survives a failing call
+
+fix(darling): darlingserver survives a malformed or failing client call; push_reply size checked and capped (D183, review 4.35 F1)
+---
+ src/external/darlingserver/src/call.cpp   |  8 ++++++++
+ src/external/darlingserver/src/server.cpp | 25 ++++++++++++++++++++++-
+ 2 files changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 4ebf6ae..9e27605 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -178,7 +178,15 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 		// this is a reply push
+ 		// (used to send interrupted replies back to the server)
+ 
++		// Darling D183 (lab 3 v81, review 4.35 F1): the call body is read only when the message holds one, and the client-chosen
++		// reply size is bounded before anything is allocated for it (a huge size threw bad_alloc and terminated the server)
++		if (requestMessage.data().size() < sizeof(dserver_rpc_call_push_reply_t)) {
++			throw std::runtime_error("push_reply message too small");
++		}
+ 		auto pushReplyCall = reinterpret_cast<const dserver_rpc_call_push_reply_t*>(requestMessage.data().data());
++		if (pushReplyCall->reply_size == 0 || pushReplyCall->reply_size > (1ull << 20)) {
++			throw std::runtime_error("push_reply size out of range");
++		}
+ 		Message replyToSave(pushReplyCall->reply_size, 0);
+ 
+ 		// extract the reply-push synchronization pipe
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 5410426..a634cf2 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -26,6 +26,7 @@
+ #include <errno.h>
+ #include <cstring>
+ #include <unistd.h>
++#include <cstdlib>
+ #include <sys/un.h>
+ #include <sys/epoll.h>
+ #include <fcntl.h>
+@@ -781,7 +782,29 @@ void DarlingServer::Server::start() {
+ 
+ 			while (auto msg = _inbox.pop()) {
+ 				// TODO: this could be done concurrently
+-				auto call = DarlingServer::Call::callFromMessage(std::move(*msg));
++				// Darling D183 (lab 3 v81, review 4.35 F1): a message that makes callFromMessage throw (an unknown call
++				// number, a malformed push_reply, a PID mismatch, an allocation failure) is the sending client's problem.
++				// Uncaught, it terminated darlingserver and with it every process of the device. The message (and the
++				// descriptors it carried) is dropped and the server continues. DARLINGSERVER_STRICT=1 rethrows (debugging).
++				std::shared_ptr<DarlingServer::Call> call;
++				try {
++					call = DarlingServer::Call::callFromMessage(std::move(*msg));
++				} catch (const std::exception& e) {
++					static int strict = -1;
++					if (strict < 0) {
++						const char* s = getenv("DARLINGSERVER_STRICT");
++						strict = s && s[0] == '1';
++					}
++					if (strict) {
++						throw;
++					}
++					static unsigned d183n;
++					unsigned n = ++d183n;
++					if (n <= 8 || !(n & (n - 1))) {
++						dprintf(2, "darlingserver: d183-call-dropped what=%.160s n=%u\n", e.what(), n);
++					}
++					continue;
++				}
+ 				if (call) {
+ 					_workQueue.push(call->thread());
+ 				}
+-- 
+2.43.0
+

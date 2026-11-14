@@ -338,6 +338,35 @@ HALF_FIELD = re.compile(r'^(\s*(?:const\s+)?)half([234]?)(?=\s+[A-Za-z_])')
 HALF_ARRAY = re.compile(r'\barray<\s*half([234]?)\s*,')
 
 
+
+def record_copy_declarations(src):
+    """Keep plain MSL records copyable from both constant and thread storage.
+
+    OpenCL C++ can infer the implicit record copy constructor's address space
+    from its first use, leaving a later thread copy unable to bind. Explicitly
+    defaulted constructors retain C++17 aggregate initialization and layout.
+    Records with methods/constructors keep their own copy semantics.
+    """
+    edits = []
+    for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\{', src):
+        end = match_close(src, m.end() - 1, '{', '}')
+        body = ATTR_RE.sub('', src[m.end():end])
+        if '(' in body or re.search(r'\b(?:struct|union|class)\b', body):
+            continue
+        name = m[1]
+        declarations = f' {name}() = default; {name}(const {name}&) = default; {name}(const constant {name}&) = default; '
+        # A valid aggregate with const fields can have an unused deleted default
+        # constructor. That is generated-code diagnostics, not a shader warning.
+        pragma = lambda message: '_Pragma(' + json.dumps(message) + ') '
+        edits.append((end, pragma('clang diagnostic push')
+                      + pragma('clang diagnostic ignored "-Wdefaulted-function-deleted"')
+                      + declarations + pragma('clang diagnostic pop')))
+
+    for at, text in reversed(edits):
+        src = src[:at] + text + src[at:]
+    return src
+
+
 def half_storage(src, structs):
     """lab 3 v55 L3-0307: half/halfN fields (and array<halfN, K>) of structs that are not stage in/out get Metal's 16-bit
     storage (::__msl::hstoreN), so buffer blocks keep Metal's field offsets while half is computed as float. Field
@@ -405,6 +434,11 @@ class Gen:
         return f'!{len(self.md) - 1 + self.mdbase}'
 
 
+def validate_new_depth_channel(match, entry):
+    if match.group(1) in ('depthcube', 'depth2d_array', 'depthcube_array') and match.group(2) != 'float':
+        raise CompileError(f'{entry}: {match.group(1)} channel {match.group(2)} is not supported; requires float')
+
+
 def resource_param(e, an, ty, quals, name, gen):
     """the AIR argument for one [[buffer]], [[texture]] or [[sampler]] declaration"""
     if 'buffer' in an:
@@ -417,6 +451,7 @@ def resource_param(e, an, ty, quals, name, gen):
         m = re.fullmatch(r'(?:metal::)?(\w+)\s*<\s*(\w+)\s*(?:,\s*(?:metal::)?(?:access::)?(\w+)\s*)?>', ty)
         if not m:
             raise CompileError(f'{e["name"]}: unsupported texture type {ty}')
+        validate_new_depth_channel(m, e['name'])
         acc = m.group(3) or 'sample'
         return dict(kind='texture', ty='ptr addrspace(1)', loc=gen.ev(an['texture']),
                     tname=f'{m.group(1)}<{"float" if HALF_IS_FLOAT and m.group(2) == "half" else m.group(2)}, {acc}>', name=name, access=acc)
@@ -651,6 +686,7 @@ def plan(entries, structs, gen, aliases=None):
                 m = re.fullmatch(r'(?:metal::)?(\w+)\s*<\s*(\w+)\s*(?:,\s*(?:metal::)?(?:access::)?(\w+)\s*)?>', ty)
                 if not m:
                     raise CompileError(f'{e["name"]}: unsupported texture type {ty}')
+                validate_new_depth_channel(m, e['name'])
                 acc = m.group(3) or 'sample'
                 e['air'].append(dict(kind='texture', ty='ptr addrspace(1)', loc=gen.ev(an['texture']), tname=f'{m.group(1)}<{"float" if HALF_IS_FLOAT and m.group(2) == "half" else m.group(2)}, {acc}>',
                                      name=p['name'], access=acc))
@@ -665,7 +701,7 @@ def plan(entries, structs, gen, aliases=None):
                 e['air'].append(dict(kind='render_target_in', ty=llvm_type(ty), loc=gen.ev(an['color'] or '0'), tname=metal_name(ty), name=p['name']))
                 e['bind'].append(('direct', idx))
             else:
-                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'thread_position_in_grid', 'threadgroup_position_in_grid', 'thread_index_in_threadgroup', 'position') if k in an), None)
+                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'thread_position_in_grid', 'thread_position_in_threadgroup', 'threadgroup_position_in_grid', 'thread_index_in_threadgroup', 'position') if k in an), None)
                 if not builtin:
                     raise CompileError(f'{e["name"]}: parameter {p["name"]} has no supported attribute {p["attrs"]}')
                 idx = len(e['air'])
@@ -1009,7 +1045,7 @@ def _finish_module(w, entries, inline_resources=False):
     # palette loop `for k < 5: if (k == i0)`, `if (mode == 1) ... else if (mode == 2)`), and Iridium translates no switch
     # (only br): every switch took its default. Lowered, they are compare-and-branch trees Iridium structures.
     run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}',
-         '-passes=internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce,function(flmsl-wg-constants)',
+         '-passes=flmsl-depth-comparison-results,internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce,function(flmsl-wg-constants)',
          '-S', f'{w}/linked.ll', '-o', f'{w}/opt.ll'])
     out = open(f'{w}/opt.ll').read()
     out = workgroup_geps(out)
@@ -1082,7 +1118,7 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
             raise CompileError('no vertex, fragment or kernel function')
         gen = Gen()
         plan(entries, structs, gen, workgroup_aliases(pre))
-        body = rewrite(pre, entries)
+        body = record_copy_declarations(rewrite(pre, entries))
         escape_identifiers = dialect_identifiers(body) != body
         storage = 'constant' if escape_identifiers else '__constant'
         evaluations = '\n'.join(f'extern "C" {storage} long {g} = (long)({x});' for g, x in gen.evals)
@@ -1113,6 +1149,21 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
                         diagnostic_source = f'{w}/source.dia'
                         command[1:1] = ['--serialize-diagnostics', diagnostic_source]
                 if escape_identifiers: command[1:1] = ['-fms-extensions']
+                if re.search(r'\breverse_bits\b', pre):
+                    # Preserve native short types solely for overload diagnostics. No IR
+                    # from this check is used: normal code generation still widens short.
+                    check = command[:]
+                    check.remove('-S'); check.remove('-emit-llvm')
+                    at = check.index('-o'); del check[at:at+2]
+                    if '--serialize-diagnostics' in check:
+                        at = check.index('--serialize-diagnostics'); del check[at:at+2]
+                    check[1:1] = ['-fsyntax-only', '-DFLMSL_REVERSE_BITS_TYPECHECK=1']
+                    try:
+                        run(check)
+                    except CompileError as error:
+                        if 'reverse_bits: 16-bit source arguments are not supported' in str(error):
+                            raise
+                        raise CompileError('reverse_bits: cannot verify source integer width before short widening\n' + str(error)) from error
                 result = run(command)
                 if options is not None and result.stderr: sys.stderr.write(result.stderr)
                 t['half_storage'] = 'metal' if original_text is hbody and hbody != body else ('fallback' if k else 'none')

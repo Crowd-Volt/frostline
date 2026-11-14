@@ -1,0 +1,46 @@
+"""lab 4 L4-0189 (dogfood 4.34 #6): every `frostline ...` command in the alpha docs the kit ships parses with the CLI's own
+argparse (stack/kit/alpha_doc_check.py), the kit carries ALPHA-KNOWN-ISSUES.md, and canon/docs and the kit's copies agree.
+Run: python3 -m unittest canon/stack/tools/tests/test_alpha_doc_check.py"""
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+KIT = Path(__file__).resolve().parents[2] / 'kit'
+spec = importlib.util.spec_from_file_location('alpha_doc_check_t', KIT / 'alpha_doc_check.py')
+DC = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True
+spec.loader.exec_module(DC)
+
+
+class AlphaDocCheck(unittest.TestCase):
+    def test_shipped_docs_match_the_cli(self):
+        rows = DC.run()
+        self.assertGreater(len(rows), 50)
+        self.assertEqual([r for r in rows if not r['ok']], [])
+
+    def test_kit_ships_the_alpha_docs_in_sync(self):
+        self.assertEqual(DC.docs_in_sync(), [])
+        for name in DC.DOCS:
+            self.assertTrue((KIT / 'docs' / name).is_file(), name)
+
+    def test_the_434_mistakes_are_caught(self):
+        d = Path(tempfile.mkdtemp())
+        (d / 'ALPHA-QUICKSTART.md').write_text(
+            '```sh\nfrostline data --erase MyApp              # erase\nfrostline audio --stats\n'
+            'frostline data clear MyApp\nfrostline up MyApp --minutes 60\nfrostline type --secret < pw.txt\n```\n'
+            'Inline: `frostline test` and `frostline report --nope`.\n')
+        rows = DC.run(d, ('ALPHA-QUICKSTART.md',))
+        bad = {r['command'] for r in rows if not r['ok']}
+        self.assertEqual(bad, {'frostline data --erase MyApp', 'frostline audio --stats', 'frostline report --nope'})
+        self.assertEqual(len(rows), 7)
+
+    def test_commands_and_tokens(self):
+        c = DC.commands('```\nfrostline up X --json   # c\n```\nsee `frostline down` now\n')
+        self.assertEqual(c, [(2, 'frostline up X --json', False), (4, 'frostline down', True)])
+        self.assertEqual(DC.tokens('frostline --device d1 up X --json < f | tee'), ['up', 'X'])
+
+
+if __name__ == '__main__':
+    unittest.main()

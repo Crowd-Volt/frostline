@@ -1,0 +1,29 @@
+From 477d0878c637a443f14b6353bb0b74dc96eeae03 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 16:20:22 +0000
+Subject: [PATCH 43/43] fix(indium): a dispatch without a compute pipeline is
+ skipped
+
+---
+ src/indium/compute-command-encoder.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/indium/compute-command-encoder.cpp b/src/indium/compute-command-encoder.cpp
+index 8292dfa..3cf1591 100644
+--- a/src/indium/compute-command-encoder.cpp
++++ b/src/indium/compute-command-encoder.cpp
+@@ -83,6 +83,11 @@ void Indium::PrivateComputeCommandEncoder::setThreadgroupMemoryLength(size_t len
+ };
+ 
+ void Indium::PrivateComputeCommandEncoder::dispatchThreadgroups(Size threadgroupsPerGrid, Size threadsPerThreadgroup) {
++	// lab 3 v80 (L3-0404): no compute pipeline (none set, or set to nil after it failed to build) = the dispatch is skipped,
++	// as the render encoder's draws already are
++	if (!_pso) {
++		return;
++	}
+ 	auto buf = _privateCommandBuffer.lock();
+ 
+ 	auto pipeline = _pso->createPipeline(threadsPerThreadgroup, _threadgroupMemoryLengths);
+-- 
+2.43.0
+

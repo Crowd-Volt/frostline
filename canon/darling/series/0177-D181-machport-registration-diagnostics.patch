@@ -1,0 +1,77 @@
+From 486f22a63d2cac2b86af11bad5a8901fc0c117ab Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 18:21:11 +0000
+Subject: [PATCH] D181: machport registration diagnostics
+
+chore(darling): bounded diagnostics for refused Mach-port registrations and errored Mach-port events (D181)
+---
+ src/external/libkqueue/src/linux/machport.c     | 17 +++++++++++++++++
+ .../xnu_syscall/bsd/impl/kqueue/kevent_qos.c    | 10 ++++++++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/src/external/libkqueue/src/linux/machport.c b/src/external/libkqueue/src/linux/machport.c
+index d499b63..b31923b 100644
+--- a/src/external/libkqueue/src/linux/machport.c
++++ b/src/external/libkqueue/src/linux/machport.c
+@@ -179,6 +179,10 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+ 	if (reply.header.code != 0) {
+ 		// FIXME: the returned code is actually a Linux code (but strerror is provided by Darwin libc here)
+ 		dbg_printf("evfilt_machport_copyout() server indicated failure: %d (%s)", -reply.header.code, strerror(-reply.header.code));
++		{   /* Darling D181 (lab 3 v81): always on, bounded */
++			static unsigned d181f;unsigned n=__sync_add_and_fetch(&d181f,1);
++			if(n<=16 || !(n&(n-1)))fprintf(stderr,"darling: d181-machport-read-failed port=%llx code=%d n=%u\n",(unsigned long long)src->kev.ident,reply.header.code,n);
++		}
+ 		return -1;
+ 	}
+ 
+@@ -206,6 +210,14 @@ evfilt_machport_copyout(struct kevent64_s *dst, struct knote *src, void *ptr)
+         m->event=*dst;m->ext[0]=reply.kev.ext[2];m->ext[1]=reply.kev.ext[3];m->used=0;
+     }
+     if(trace_machport("copyout",dst,src->kev.flags))trace_received_header(dst);
++    if((dst->fflags!=MACH_MSG_SUCCESS && dst->fflags!=MACH_RCV_TOO_LARGE) || (dst->flags&(EV_EOF|EV_ERROR))) {
++        /* Darling D181 (lab 3 v81): a Mach-port event that carries no message (an error or end of file) is the other way
++         * libdispatch disconnects a reply port; always on, bounded */
++        static unsigned d181e;unsigned n=__sync_add_and_fetch(&d181e,1);
++        if(n<=16 || !(n&(n-1)))
++            fprintf(stderr,"darling: d181-machport-event-error port=%llx flags=%x fflags=%x data=%lld size=%llu n=%u\n",
++                (unsigned long long)dst->ident,dst->flags,dst->fflags,(long long)dst->data,(unsigned long long)dst->ext[1],n);
++    }
+     return (0);
+ }
+ 
+@@ -227,6 +239,11 @@ evfilt_machport_knote_create(struct filter *filt, struct knote *kn)
+ 	int status = _dserver_rpc_kqchan_mach_port_open_4libkqueue(port, (void*)kn->kev.ext[0], kn->kev.ext[1], kn->kev.fflags, &kn->kdata.kn_dupfd);
+ 	if (status < 0) {
+ 		dbg_printf("evfilt_machport_open: %s", strerror(-status));
++		/* Darling D181 (lab 3 v81): a refused Mach-port knote (see kevent_qos.c d181); always on, bounded */
++		static unsigned d181n;unsigned n=__sync_add_and_fetch(&d181n,1);
++		if(n<=16 || !(n&(n-1)))
++			fprintf(stderr,"darling: d181-machport-knote-open-refused port=%x status=%d flags=%x udata=%llx n=%u\n",
++				port,status,kn->kev.flags,(unsigned long long)kn->kev.udata,n);
+ 		return (-1);
+ 	}
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+index 209c287..58f3db7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/kqueue/kevent_qos.c
+@@ -1492,6 +1492,16 @@ retry_locked:
+         int err=(input[i].filter==EVFILT_MACHPORT || input[i].filter==EVFILT_TIMER ||
+             input[i].filter==EVFILT_READ || input[i].filter==EVFILT_WRITE)?
+             wl_native_change(id,&input[i]):wl_change(id,&input[i],&waiter);
++        if(err && input[i].filter==EVFILT_MACHPORT && (input[i].flags&EV_ADD)) {
++            /* Darling D181 (lab 3 v81): a refused Mach-port registration is what libdispatch turns into a DISCONNECTED
++             * message on that port (mach.c: a failed reply-knote EV_ADD), the libxpc "Disconnect with invalid receive
++             * port" trap when the port is not the connection's. Always on, bounded; observes only. */
++            static unsigned d181n;unsigned n=__sync_add_and_fetch(&d181n,1);
++            if(n<=16 || !(n&(n-1)))
++                __simple_fprintf(2,"darling: d181-wl-machport-add-refused id=%llx ident=%llx flags=%x udata=%llx fflags=%x err=%d n=%u\n",
++                    (unsigned long long)id,(unsigned long long)input[i].ident,input[i].flags,
++                    (unsigned long long)input[i].udata,input[i].fflags,err,n);
++        }
+         if(err || (input[i].flags&EV_RECEIPT)) {
+             if(count==nevents) {failure=err?err:ENOBUFS;goto unlock;}
+             output[count]=input[i];output[count].flags|=EV_ERROR;output[count++].data=err;
+-- 
+2.43.0
+

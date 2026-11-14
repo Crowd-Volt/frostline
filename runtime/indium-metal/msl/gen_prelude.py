@@ -46,7 +46,7 @@ typedef int int32_t; typedef unsigned int uint32_t; typedef long int64_t; typede
 """)
 VTYPES = ["float", "int", "uint", "char", "uchar", "long", "ulong"] + ([] if HALF_IS_FLOAT else ["half"]) + ([] if SHORT_IS_INT else ["short", "ushort"])
 if SHORT_IS_INT:
-    w("#define short int\ntypedef uint ushort;")
+    w("#ifndef FLMSL_REVERSE_BITS_TYPECHECK\n#define short int\ntypedef uint ushort;\n#else\ntypedef unsigned short ushort;\n#endif")
 else:
     w("typedef unsigned short ushort;")
 w("#define atomic_uint __msl_atomic_uint\n#define atomic_int __msl_atomic_int")
@@ -62,7 +62,7 @@ if HALF_IS_FLOAT:
 for n in (2, 3, 4):
     w(f"typedef int{n} bool{n};")
     if SHORT_IS_INT:
-        w(f"typedef int{n} short{n}; typedef uint{n} ushort{n};")
+        w(f"#ifndef FLMSL_REVERSE_BITS_TYPECHECK\ntypedef int{n} short{n}; typedef uint{n} ushort{n};\n#else\ntypedef short short{n} __attribute__((ext_vector_type({n}))); typedef ushort ushort{n} __attribute__((ext_vector_type({n})));\n#endif")
 for pt in ["float", "int", "uint", "char", "uchar"]:
     for pn in (2, 3, 4):
         w(f"struct packed_{pt}{pn};")
@@ -80,6 +80,11 @@ template<class V> struct vtr { static constexpr int n = 1; typedef V e; static c
 for t in VTYPES:
     for n in (2, 3, 4):
         w(f"template<> struct vtr<{t}{n}> {{ static constexpr int n = {n}; typedef {t} e; static constexpr bool vec = true; }};")
+w("#ifdef FLMSL_REVERSE_BITS_TYPECHECK")
+for t in ("short", "ushort"):
+    for n in (2,3,4):
+        w(f"template<> struct vtr<{t}{n}> {{ static constexpr int n = {n}; typedef {t} e; static constexpr bool vec = true; }};")
+w("#endif")
 w("""
 template<class E, class A> FLMSL_INLINE void put(E* b, int& k, A a) {
   if constexpr (vtr<A>::vec) { for (int i = 0; i < vtr<A>::n; i++) b[k++] = (E)a[i]; } else { b[k++] = (E)a; }
@@ -252,6 +257,20 @@ void __air_discard() __asm__("air.discard_fragment");
 FLMSL_INLINE void discard_fragment() { __air_discard(); }
 """)
 
+# MSL 6.4: reverse bits within each integer lane, preserving signedness and width.
+# 16-bit source types are checked before the normal short-as-int computation mode.
+for t in ("char", "uchar", "int", "uint", "long", "ulong"):
+    bits = 8 if t in ("char", "uchar") else 64 if t in ("long", "ulong") else 32
+    w(f"FLMSL_INLINE {t} reverse_bits({t} x) {{ ulong u=(ulong)x, result=0; for (uint i=0;i<{bits};++i) result=(result<<1)|((u>>i)&1ul); return ({t})result; }}")
+    for n in (2,3,4):
+        w(f"FLMSL_INLINE {t}{n} reverse_bits({t}{n} x) {{ {t}{n} result; for (uint i=0;i<{n};++i) result[i]=reverse_bits(x[i]); return result; }}")
+w("#ifdef FLMSL_REVERSE_BITS_TYPECHECK")
+for t in ("short", "ushort"):
+    for n in (1,2,3,4):
+        ty=t+(str(n) if n>1 else "")
+        w(f'{ty} reverse_bits({ty}) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));')
+w("#endif")
+
 # matrices: column-major, columns[c]
 for t in ["float"] + ([] if HALF_IS_FLOAT else ["half"]):
     for c in (2, 3, 4):
@@ -282,11 +301,19 @@ for t in ["float"] + ([] if HALF_IS_FLOAT else ["half"]):
         w(f"FLMSL_INLINE {M} operator*({M} a, {M} b) {{ {M} r; for (int i = 0; i < {n}; i++) r.columns[i] = a * b.columns[i]; return r; }}")
         w(f"FLMSL_INLINE {M} transpose({M} a) {{ {M} r; for (int i = 0; i < {n}; i++) for (int j = 0; j < {n}; j++) r.columns[i][j] = a.columns[j][i]; return r; }}")
 
+# MSL transpose exchanges the column and row counts, including rectangular matrices.
+for c in (2, 3, 4):
+    for r in (2, 3, 4):
+        if c != r:
+            w(f"FLMSL_INLINE float{r}x{c} transpose(float{c}x{r} a) {{ float{r}x{c} result; for (int i = 0; i < {r}; ++i) for (int j = 0; j < {c}; ++j) result.columns[i][j] = a.columns[j][i]; return result; }}")
+
 # textures and samplers
 w("""
 struct _texture_1d_t; struct _texture_2d_t; struct _texture_2d_array_t; struct _texture_3d_t; struct _texture_cube_t; struct _depth_2d_t;
+struct _depth_cube_t; struct _depth_2d_array_t; struct _depth_cube_array_t;
 struct _sampler_t;
 enum class access { sample, read, write, read_write };
+enum class component { x, y, z, w };
 struct level { float lod; FLMSL_INLINE explicit level(float l) : lod(l) {} };
 // lab 3 v54 L3-0304: gradient2d (Skia's sampleGrad). Iridium has no gradient sample, so texture2d::sample(s, c, gradient2d)
 // samples at the explicit LOD the gradients select (log2 of the longer texel-space derivative: the isotropic choice).
@@ -333,11 +360,15 @@ struct sampler { __constant _sampler_t* s; ulong st;
   constexpr sampler() : s(nullptr), st(__msl_s::sdefault) {}
   template<class... A> constexpr explicit sampler(A... a) : s(nullptr), st(__msl_s::spack(a...)) {}
   FLMSL_INLINE __constant _sampler_t* ptr() const { return s ? s : (__constant _sampler_t*)st; }
+  // Only comparison calls select the measured default 'never'; ordinary sampling
+  // retains its existing bytes. Explicit compare_func encodings are unchanged.
+  FLMSL_INLINE __constant _sampler_t* compare_ptr() const { return s ? s : (__constant _sampler_t*)((st & (15ul<<16)) ? st : (st | (8ul<<16))); }
 };
 """)
 for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")] + ([] if HALF_IS_FLOAT else [("half", "f16")]):
     K = f"v4{tt}"; V4 = f"{t}4"
     w(f"{V4} __air_sample_2d_{t}(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, bool, float, float, int) __asm__(\"air.sample_texture_2d.{K}\");")
+    w(f"{V4} __air_gather_2d_{t}(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, int, int) __asm__(\"air.gather_texture_2d.{K}\");")
     w(f"{V4} __air_read_2d_{t}(__global _texture_2d_t*, uint2, uint) __asm__(\"air.read_texture_2d.{K}\");")
     w(f"void __air_write_2d_{t}(__global _texture_2d_t*, uint2, {V4}, uint) __asm__(\"air.write_texture_2d.{K}\");")
 # 1D array textures (Rive's gradient ramps)
@@ -380,6 +411,7 @@ for t in ["float", "int", "uint"] + ([] if HALF_IS_FLOAT else ["half"]):
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, gradient2d g) const {{ float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
     return __air_sample_2d_{t}(t, s.ptr(), c, true, (int2)0, true, fmax(l, 0.0f), 0.0f, 0); }}
+  FLMSL_INLINE {t}4 gather(sampler s, float2 c, int2 offset = (int2)0, component channel = component::x) const {{ static_assert(A == access::sample, "gather requires sample access"); return __air_gather_2d_{t}(t, s.ptr(), c, true, offset, (int)channel, (int)channel); }}
   FLMSL_INLINE {t}4 read(uint2 c, uint lod = 0) const {{ static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2d_{t}(t, c, lod); }}
   FLMSL_INLINE void write({t}4 value, uint2 c, uint lod = 0) const {{ static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2d_{t}(t, c, value, lod); }}
 {"" if SHORT_IS_INT else f"  FLMSL_INLINE {t}4 read(ushort2 c, uint lod = 0) const {{{{ return __air_read_2d_{t}(t, __builtin_convertvector(c, uint2), lod); }}}}"}
@@ -393,11 +425,104 @@ for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")]:
     w(f"{t}4 __air_read_2da_{t}(__global _texture_2d_t*, uint2, uint, uint) __asm__(\"air.read_texture_2d_array.v4{tt}\");")
     w(f"void __air_write_2da_{t}(__global _texture_2d_t*, uint2, uint, {t}4, uint) __asm__(\"air.write_texture_2d_array.v4{tt}\");")
     w(f"""template<access A> struct texture2d_array<{t}, A> {{ __global _texture_2d_t* t;
+  FLMSL_INLINE uint get_width(uint lod = 0) const {{ return (uint)__air_tex_width_2d(t, lod); }}
+  FLMSL_INLINE uint get_height(uint lod = 0) const {{ return (uint)__air_tex_height_2d(t, lod); }}
   FLMSL_INLINE {t}4 read(uint2 coord, uint layer, uint lod = 0) const {{ static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_{t}(t, coord, layer, lod); }}
   FLMSL_INLINE void write({t}4 value, uint2 coord, uint layer, uint lod = 0) const {{ static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_{t}(t, coord, layer, value, lod); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, uint layer) const {{ static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_{t}(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, uint layer, level l) const {{ static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_{t}(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }}
 }};""")
+# MSL depth reads return the depth scalar; the underlying AIR fetch returns four lanes.
+w("""float4 __air_gather_depth_2d(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, int, int) __asm__("air.gather_texture_2d.v4f32");
+template<class T, access A = access::sample> struct depth2d;
+template<access A> struct depth2d<float, A> {
+  static_assert(A == access::sample || A == access::read, "depth textures require sample or read access");
+  __global _texture_2d_t* t;
+  FLMSL_INLINE float read(uint2 coord, uint lod = 0) const { return __air_read_2d_float(t, coord, lod).x; }
+  FLMSL_INLINE float4 gather(sampler s, float2 coord, int2 offset = (int2)0) const { static_assert(A == access::sample, "gather requires sample access"); return __air_gather_depth_2d(t, s.ptr(), coord, true, offset, 0, 0); }
+  FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
+  FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
+};""")
+# MSL 6.13.5: three-dimensional coordinates remain three-dimensional throughout.
+w("template<class T, access A = access::sample> struct texture3d;")
+for t,tt in (("float","f32"),("int","i32"),("uint","i32")):
+    w(f'{t}4 __air_sample_3d_{t}(__global _texture_3d_t*, __constant _sampler_t*, float3, bool, int3, bool, float, float, int) __asm__("air.sample_texture_3d.v4{tt}");')
+    w(f'{t}4 __air_read_3d_{t}(__global _texture_3d_t*, uint3, uint) __asm__("air.read_texture_3d.v4{tt}");')
+    w(f'void __air_write_3d_{t}(__global _texture_3d_t*, uint3, {t}4, uint) __asm__("air.write_texture_3d.v4{tt}");')
+for dim in ("width","height","depth"):
+    w(f'uint __air_{dim}_3d(__global _texture_3d_t*, uint) __asm__("air.get_{dim}_texture_3d");')
+for t in ("float","int","uint"):
+    w(f'''template<access A> struct texture3d<{t}, A> {{ __global _texture_3d_t* t;
+ FLMSL_INLINE {t}4 read(uint3 c, uint lod=0) const {{ static_assert(A!=access::write,"read requires sample/read/read_write access"); return __air_read_3d_{t}(t,c,lod); }}
+ FLMSL_INLINE void write({t}4 v, uint3 c, uint lod=0) const {{ static_assert(A==access::write || A==access::read_write,"write requires write/read_write access"); __air_write_3d_{t}(t,c,v,lod); }}
+ FLMSL_INLINE {t}4 sample(sampler s, float3 c, int3 offset=(int3)0) const {{ static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_3d_{t}(t,s.ptr(),c,true,offset,false,0.0f,0.0f,0); }}
+ FLMSL_INLINE {t}4 sample(sampler s, float3 c, level l, int3 offset=(int3)0) const {{ static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_3d_{t}(t,s.ptr(),c,true,offset,true,l.lod,0.0f,0); }}
+ FLMSL_INLINE {t}4 sample(sampler s, float3 c, bias b, int3 offset=(int3)0) const {{ static_assert(A==access::sample,"sampling requires sample access"); static_assert(A!=A,"texture3d bias sampling is not supported yet"); return ({t}4)0; }}
+ FLMSL_INLINE uint get_width(uint lod=0) const {{ return __air_width_3d(t,lod); }}
+ FLMSL_INLINE uint get_height(uint lod=0) const {{ return __air_height_3d(t,lod); }}
+ FLMSL_INLINE uint get_depth(uint lod=0) const {{ return __air_depth_3d(t,lod); }}
+}};''')
+# Reference: sample-compare-air.md, SHA256 745bf0175b7f984b5873f6f1e9604239aeb713360ce29247246baf3eba2fef9a.
+# Source-level helpers expose a scalar. The LLVM module pass emits the measured
+# {float,i8} AIR return and extracts field zero; C++ aggregate returns use sret.
+
+w('struct min_lod_clamp { float value; FLMSL_INLINE explicit min_lod_clamp(float v) : value(v) {} };')
+w('struct gradientcube { float3 dx,dy; FLMSL_INLINE gradientcube(float3 x,float3 y) : dx(x),dy(y) {} };')
+for arrayed in (False, True):
+    dim='2d_array' if arrayed else 'cube';coord='float2' if arrayed else 'float3';opaque='_depth_2d_array_t' if arrayed else '_depth_cube_t'
+    prefix=f'__global {opaque}*, __constant _sampler_t*, int, {coord}, '+('int, ' if arrayed else '')+'float, '
+    normal=('bool, int2, ' if arrayed else '')+'bool, float, float, int'
+    gradient=f'{coord}, {coord}, float, '+('bool, int2, ' if arrayed else '')+'int'
+    w(f'float __air_compare_{dim}({prefix}{normal}) __asm__("air.sample_compare_depth_{dim}.f32");')
+    w(f'float __air_compare_{dim}_grad({prefix}{gradient}) __asm__("air.sample_compare_depth_{dim}_grad.f32");')
+
+# MSL 6.13.11 and 6.13.14: depth is a scalar; gather retains four depth lanes.
+# Cube/array comparison signatures have no reference: do not emit either form.
+w('template<class T, access A = access::sample> struct depthcube;')
+w('template<class T, access A = access::sample> struct depth2d_array;')
+for ty,dim,opaque,coord,icoord,layer in (("depthcube","cube","_depth_cube_t","float3","uint2",False),("depth2d_array","2d_array","_depth_2d_array_t","float2","uint2",True)):
+    sampleargs=f'{coord}, '+('int, bool, int2, ' if layer else '')+'bool, float, float, int'
+    w(f'float __air_sample_{ty}(__global {opaque}*, __constant _sampler_t*, int, {sampleargs}) __asm__("air.sample_depth_{dim}.f32");')
+    w(f'float4 __air_read_{ty}(__global {opaque}*, {icoord}, uint, uint) __asm__("air.read_texture_{dim}.v4f32");')
+    w(f'float4 __air_gather_{ty}(__global {opaque}*, __constant _sampler_t*, {coord}, '+('int, bool, int2, ' if layer else '')+f'int, int) __asm__("air.gather_texture_{dim}.v4f32");')
+    for axis in ("width","height"):
+        w(f'uint __air_{axis}_{ty}(__global {opaque}*, uint) __asm__("air.get_{axis}_texture_{dim}");')
+    if layer:w(f'uint __air_array_size_{ty}(__global {opaque}*) __asm__("air.get_array_size_texture_{dim}");')
+    w(f'''template<access A> struct {ty}<float,A> {{ __global {opaque}* t;
+ static_assert(A==access::sample || A==access::read,"depth textures require sample or read access");
+ FLMSL_INLINE float read({icoord} c, uint {'layer' if layer else 'face'}, uint lod=0) const {{ return __air_read_{ty}(t,c,{'layer' if layer else 'face'},lod).x; }}
+ FLMSL_INLINE float sample(sampler s, {coord} c, {'uint layer, ' if layer else ''}{'int2 offset=(int2)0' if layer else ''}) const {{ static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_{ty}(t,s.ptr(),1,c,{('(int)layer,true,offset,' if layer else '')}false,0.0f,0.0f,0); }}
+ FLMSL_INLINE float sample(sampler s, {coord} c, {'uint layer, ' if layer else ''}level l{', int2 offset=(int2)0' if layer else ''}) const {{ static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_{ty}(t,s.ptr(),1,c,{('(int)layer,true,offset,' if layer else '')}true,l.lod,0.0f,0); }}
+ FLMSL_INLINE float4 gather(sampler s, {coord} c{', uint layer, int2 offset=(int2)0' if layer else ''}) const {{ static_assert(A==access::sample,"gather requires sample access"); return __air_gather_{ty}(t,s.ptr(),c,{('(int)layer,true,offset,' if layer else '')}0,0); }}
+ FLMSL_INLINE uint get_width(uint lod=0) const {{ return __air_width_{ty}(t,lod); }}
+ FLMSL_INLINE uint get_height(uint lod=0) const {{ return __air_height_{ty}(t,lod); }}
+ template<class... Args> float4 gather_compare(Args...) const {{ static_assert(sizeof...(Args)==size_t(-1),"gather_compare on {ty} is not supported: awaiting reference AIR signature"); return (float4)0; }}
+'''.replace('c, )','c)'))
+    # Exact forms measured in the reference. Unknown combinations have no matching
+    # sample_compare overload; gather_compare remains an explicit named refusal.
+    coord_arg=f"{coord} c, "+("uint layer, " if layer else "")+"float reference"
+    common="t,s.compare_ptr(),1,c,"+("(int)layer," if layer else "")+"reference,"
+    for kind in ("plain","level","bias","min","gradient","gradient_min"):
+        if layer and kind=="min":
+            continue  # No standalone array min-LOD call was measured.
+        option={"plain":"", "level":", level option", "bias":", bias option", "min":", min_lod_clamp option", "gradient":", "+("gradient2d" if layer else "gradientcube")+" option", "gradient_min":", "+("gradient2d" if layer else "gradientcube")+" option, min_lod_clamp minimum"}[kind]
+        offset=", int2 offset=(int2)0" if layer and kind in ("plain","level") else ""
+        if kind.startswith("gradient"):
+            suffix="_grad";arguments="option.dx,option.dy,"+("minimum.value," if kind=="gradient_min" else "0.0f,")+("true,(int2)0," if layer else "")+"0"
+        else:
+            suffix="";arguments=("true,"+("offset," if offset else "(int2)0,") if layer else "")+("true," if kind=="level" else "false,")+("option.lod," if kind=="level" else "option.value," if kind=="bias" else "0.0f,")+("option.value," if kind=="min" else "0.0f,")+"0"
+        w(f' FLMSL_INLINE float sample_compare(sampler s, {coord_arg}{option}{offset}) const {{ static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_{dim}{suffix}({common}{arguments}); }}')
+    if layer:w(f' FLMSL_INLINE uint get_array_size() const {{ return __air_array_size_{ty}(t); }}')
+    w('};')
+
+# Only the plain and level cube-array comparisons are measured in the reference.
+w("""float __air_compare_cube_array(__global _depth_cube_array_t*, __constant _sampler_t*, int, float3, int, float, bool, float, float, int) __asm__("air.sample_compare_depth_cube_array.f32");
+template<class T, access A = access::sample> struct depthcube_array;
+template<access A> struct depthcube_array<float,A> { __global _depth_cube_array_t* t;
+ FLMSL_INLINE float sample_compare(sampler s,float3 c,uint layer,float reference) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube_array(t,s.compare_ptr(),1,c,(int)layer,reference,false,0.0f,0.0f,0); }
+ FLMSL_INLINE float sample_compare(sampler s,float3 c,uint layer,float reference,level l) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube_array(t,s.compare_ptr(),1,c,(int)layer,reference,true,l.lod,0.0f,0); }
+ template<class... Args> float4 gather_compare(Args...) const { static_assert(sizeof...(Args)==size_t(-1),"gather_compare on depthcube_array is not supported: awaiting reference AIR signature"); return (float4)0; }
+};""")
 # lab 3 v54 L3-0304: metal::fast:: and metal::precise:: name the same functions (no fast-math distinction here); qualified
 # lookup follows the using-directive. Seen in runtime MSL with thousands of fast::max/min/clamp calls.
 w("namespace fast { using namespace ::metal; } namespace precise { using namespace ::metal; }")

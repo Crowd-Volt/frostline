@@ -55,6 +55,11 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 - The presented image is a CGImage over the drawable's memory on a private sublayer; CoreAnimation still encodes it into
   each transaction (no shared-memory surface to DisplayHost yet).
 - `newBufferWithBytesNoCopy` copies once.
+- Heaps (lab 3 v76): each heap resource is its own Indium allocation; the heap keeps Metal's accounting only, so
+  aliasing never shares memory (`makeAliasable` returns the bytes to the heap's accounting) and sparse heaps are automatic ones.
+- Visible functions (`[[visible]]`, function tables, linked functions) are answered as functions of type Visible with no
+  translation; a pipeline that needs a visible function table or a device pointer read from a buffer (RealityKit's
+  `vsRealityPbr`) is not translated yet (lab 3 v76).
 - `newLibraryWithSource:` (runtime MSL compilation) needs the flmslc host service (`msl/`, lab 3 v45): with
   `FROSTLINE_INDIUM_MSL_CACHE` set, MapLibre's maps and Rive's runtime shaders draw; without it the call fails as in v43.
   The service is started by hand on the lab; the ship form (run.py starts it with the variant) is not written yet.
@@ -65,7 +70,7 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 |---|---|
 | `FROSTLINE_INDIUM_METAL=0` | off |
 | `FROSTLINE_INDIUM_METAL_SCOPE=all` | rebind in system images too |
-| `FROSTLINE_INDIUM_METAL_IMAGES=A,B` | system frameworks that get the device besides app images (default `VectorKit`, MKMapView's renderer; `none` = app images only; lab 3 v71) |
+| `FROSTLINE_INDIUM_METAL_IMAGES=A,B` | system frameworks that get the device besides app images (default `VectorKit,CoreRE`: MKMapView's renderer, lab 3 v71; RealityKit's engine, lab 3 v76; `none` = app images only) |
 | `FROSTLINE_INDIUM_IMAGE_TRACE=1` | log the images the rebind hook sees (map frameworks and every 100th) |
 | `FROSTLINE_IRIDIUM_FIRST_MEMBER=0` | refuse offset-0 first-member, byte-offset and vector-lane accesses to logical objects again (0033) |
 | `FROSTLINE_METAL_RULE=nomap` | the auto rule ignores MapKit links (launch.py; lab 3 v71) |
@@ -77,6 +82,9 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 | `FROSTLINE_INDIUM_MSL_CACHE=DIR` | lab 3 v45: serve `newLibraryWithSource:` from flmslc's cache in DIR (a host path under `$FROSTLINE_STATE/tmp/`; `msl/README.md`) |
 | `FROSTLINE_INDIUM_MSL_WAIT_MS=N` | how long a cache miss waits for the compiler (default 20000) |
 | `FROSTLINE_INDIUM_APPLE_FAMILY=N` | also claim `MTLGPUFamilyApple1..AppleN` (default 0: Common1 only); each family asked for is logged once |
+| `FROSTLINE_INDIUM_HEAPS=0` | `newHeapWithDescriptor:` answers nil again (lab 3 v76 L3-0388 heaps off) |
+| `FROSTLINE_INDIUM_VISIBLE=0` | a visible function is answered nil again, not as a Visible function without a translation (lab 3 v76 L3-0389) |
+| `FROSTLINE_INDIUM_LIB_DUMP=DIR` | diagnostic: write every library the device is given to DIR (host path under `$FROSTLINE_STATE/tmp/`), for the host Iridium checker (lab 3 v76) |
 | `FROSTLINE_INDIUM_DUMP_DIR=DIR` | diagnostic: write the first `FROSTLINE_INDIUM_DUMP_FRAMES` (16) presented drawables as raw rows to DIR (host path) |
 | `FROSTLINE_INDIUM_POLL_NS=N` | the event thread's wait timeout (default 50 ms; 0 = none). With L3-0254 a wait on pending work is bounded to 4 ms anyway |
 | `FROSTLINE_INDIUM_CACHE=DIR` | lab 3 v51 (L3-0290): the shader caches' root, a host dir under the state's `tmp/` (launch.py passes `$FROSTLINE_STATE/tmp/flindium-cache` with the variant; token `noshadercache` = off). `DIR/iridium/`: Iridium's translations, one `<sha256>.irtc` per (layer LC_UUID, request, metallib); `DIR/mesa/`: Mesa's own shader cache (`MESA_SHADER_CACHE_DIR`, max 256 MB). Unset, empty or `0` = off |

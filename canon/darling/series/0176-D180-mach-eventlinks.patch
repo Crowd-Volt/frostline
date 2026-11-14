@@ -1,0 +1,1376 @@
+From 976655884beb86d783f82876f04bd214a8e73556 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 19:47:01 +0000
+Subject: [PATCH] D180: mach eventlinks
+
+feat(darling): Mach eventlinks: MIG client stubs, signal/wait traps 496-498 through darlingserver, eventlink zone at init (D180)
+---
+ .../include/darlingserver/duct-tape.h         |    4 +
+ .../darlingserver/duct-tape/src/init.c        |    1 +
+ .../darlingserver/duct-tape/src/traps.c       |   20 +
+ .../duct-tape/xnu/osfmk/ipc/ipc_eventlink.c   |   19 +
+ .../scripts/generate-rpc-wrappers.py          |   30 +
+ src/external/darlingserver/src/call.cpp       |   13 +
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   |    7 +
+ .../src/xnu_syscall/mach/impl/mach_traps.c    |   33 +
+ .../wrappers/arm_hello_unimplemented.c        | 1108 ++++++++++++++++-
+ 9 files changed, 1231 insertions(+), 4 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 7e11004..9fd7522 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -32,6 +32,10 @@ uint32_t dtape_thread_self_trap(void);
+ uint32_t dtape_mach_reply_port(void);
+ uint32_t dtape_thread_get_special_reply_port(void);
+ uint32_t dtape_mk_timer_create(void);
++/* Darling D180 (lab 3 v81) */
++uint64_t dtape_mach_eventlink_signal(uint32_t eventlink_port, uint64_t signal_count);
++uint64_t dtape_mach_eventlink_wait_until(uint32_t eventlink_port, uint64_t wait_count, uint64_t deadline, uint32_t clock_id, uint32_t option);
++uint64_t dtape_mach_eventlink_signal_wait_until(uint32_t eventlink_port, uint64_t wait_count, uint64_t signal_count, uint64_t deadline, uint32_t clock_id, uint32_t option);
+ 
+ DSERVER_DTAPE_DECLS;
+ 
+diff --git a/src/external/darlingserver/duct-tape/src/init.c b/src/external/darlingserver/duct-tape/src/init.c
+index 4beed46..4403f0f 100644
+--- a/src/external/darlingserver/duct-tape/src/init.c
++++ b/src/external/darlingserver/duct-tape/src/init.c
+@@ -52,6 +52,7 @@ void dtape_init(const dtape_hooks_t* hooks) {
+ 	ipc_space_zone = zone_create("ipc spaces", sizeof(struct ipc_space), ZC_NOENCRYPT);
+ 	ipc_kmsg_zone = zone_create("ipc kmsgs", IKM_SAVED_KMSG_SIZE, ZC_CACHING | ZC_ZFREE_CLEARMEM);
+ 	semaphore_zone = zone_create("semaphores", sizeof(struct semaphore), ZC_NONE);
++	{ extern void dtape_ipc_eventlink_init(void); dtape_ipc_eventlink_init(); }   /* Darling D180 (lab 3 v81) */
+ 
+ 	ipc_object_zones[IOT_PORT] = zone_create("ipc ports", sizeof(struct ipc_port), ZC_NOENCRYPT | ZC_CACHING | ZC_ZFREE_CLEARMEM | ZC_NOSEQUESTER);
+ 	ipc_object_zones[IOT_PORT_SET] = zone_create("ipc port sets", sizeof(struct ipc_pset), ZC_NOENCRYPT | ZC_ZFREE_CLEARMEM | ZC_NOSEQUESTER);
+diff --git a/src/external/darlingserver/duct-tape/src/traps.c b/src/external/darlingserver/duct-tape/src/traps.c
+index b968fd8..09ef44c 100644
+--- a/src/external/darlingserver/duct-tape/src/traps.c
++++ b/src/external/darlingserver/duct-tape/src/traps.c
+@@ -1,6 +1,7 @@
+ #include <darlingserver/duct-tape.h>
+ 
+ #include <mach/mach_traps.h>
++#include <mach/mach_eventlink_types.h>
+ 
+ uint32_t dtape_task_self_trap(void) {
+ 	return task_self_trap(NULL);
+@@ -41,3 +42,22 @@ int dtape_workloop_sync_ipc_check(uint32_t name) {
+ #endif /* __DARLING__ */
+ 
+ DSERVER_DTAPE_DEFS;
++
++/* Darling D180 (lab 3 v81): Mach eventlink traps (xnu osfmk/ipc/ipc_eventlink.c, as bsd/kern/sys_eventlink.c calls them) */
++extern uint64_t mach_eventlink_signal_trap(mach_port_name_t port, uint64_t signal_count);
++extern uint64_t mach_eventlink_wait_until_trap(mach_port_name_t eventlink_port, uint64_t wait_count,
++    mach_eventlink_signal_wait_option_t option, kern_clock_id_t clock_id, uint64_t deadline);
++extern uint64_t mach_eventlink_signal_wait_until_trap(mach_port_name_t eventlink_port, uint64_t wait_count,
++    uint64_t signal_count, mach_eventlink_signal_wait_option_t option, kern_clock_id_t clock_id, uint64_t deadline);
++
++uint64_t dtape_mach_eventlink_signal(uint32_t eventlink_port, uint64_t signal_count) {
++	return mach_eventlink_signal_trap(eventlink_port, signal_count);
++};
++
++uint64_t dtape_mach_eventlink_wait_until(uint32_t eventlink_port, uint64_t wait_count, uint64_t deadline, uint32_t clock_id, uint32_t option) {
++	return mach_eventlink_wait_until_trap(eventlink_port, wait_count, option, clock_id, deadline);
++};
++
++uint64_t dtape_mach_eventlink_signal_wait_until(uint32_t eventlink_port, uint64_t wait_count, uint64_t signal_count, uint64_t deadline, uint32_t clock_id, uint32_t option) {
++	return mach_eventlink_signal_wait_until_trap(eventlink_port, wait_count, signal_count, option, clock_id, deadline);
++};
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_eventlink.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_eventlink.c
+index 7e46145..9f702a7 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_eventlink.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_eventlink.c
+@@ -50,8 +50,17 @@
+ 
+ #include <libkern/OSAtomic.h>
+ 
++#ifdef __DARLING__
++/* Darling D180 (lab 3 v81): duct-tape runs no STARTUP zone registrations; like its other zones (src/init.c) this one is created
++ * at init (MEASURED: zalloc on the never-created zone killed darlingserver at the first mach_eventlink_create). */
++zone_t ipc_eventlink_zone;
++void dtape_ipc_eventlink_init(void) {
++	ipc_eventlink_zone = zone_create("ipc_eventlink", sizeof(struct ipc_eventlink_base), ZC_NONE);
++}
++#else
+ static ZONE_DECLARE(ipc_eventlink_zone, "ipc_eventlink",
+     sizeof(struct ipc_eventlink_base), ZC_NONE);
++#endif
+ 
+ os_refgrp_decl(static, ipc_eventlink_refgrp, "eventlink", NULL);
+ 
+@@ -212,6 +221,16 @@ mach_eventlink_create(
+ 	    elc_option != MELC_OPTION_NO_COPYIN) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
++#ifdef __DARLING__
++	/* Darling D180 (lab 3 v81): kill switch DARLINGSERVER_MACH_EVENTLINK=0 refuses eventlinks as before D180 */
++	{
++		extern char* getenv(const char* name);
++		const char* sw = getenv("DARLINGSERVER_MACH_EVENTLINK");
++		if (sw && sw[0] == '0' && sw[1] == 0) {
++			return KERN_NOT_SUPPORTED;
++		}
++	}
++#endif
+ 
+ 	ipc_eventlink_base = ipc_eventlink_alloc();
+ 
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index c9e8bf0..d11134b 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -490,6 +490,36 @@ calls = [
+ 	# mk_timer traps
+ 	#
+ 
++	# Darling D180 (lab 3 v81): Mach eventlink traps (BSD syscalls 496-498); the reply is the trap's 64-bit
++	# count | error << 56 value, so these are plain calls with a 64-bit reply, not XNU_BSD_TRAP_CALLs (32-bit retval)
++	('mach_eventlink_signal', [
++		('eventlink_port', 'uint32_t'),
++		('signal_count', 'uint64_t'),
++	], [
++		('retval', 'uint64_t'),
++	]),
++
++	('mach_eventlink_wait_until', [
++		('eventlink_port', 'uint32_t'),
++		('wait_count', 'uint64_t'),
++		('deadline', 'uint64_t'),
++		('clock_id', 'uint32_t'),
++		('option', 'uint32_t'),
++	], [
++		('retval', 'uint64_t'),
++	], ALLOW_INTERRUPTIONS),
++
++	('mach_eventlink_signal_wait_until', [
++		('eventlink_port', 'uint32_t'),
++		('wait_count', 'uint64_t'),
++		('signal_count', 'uint64_t'),
++		('deadline', 'uint64_t'),
++		('clock_id', 'uint32_t'),
++		('option', 'uint32_t'),
++	], [
++		('retval', 'uint64_t'),
++	], ALLOW_INTERRUPTIONS),
++
+ 	('mk_timer_create', [], [
+ 		('port_name', 'uint32_t'),
+ 	]),
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 9e27605..8155430 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -722,6 +722,19 @@ void DarlingServer::Call::ThreadGetSpecialReplyPort::processCall() {
+ 	_sendReply(0, dtape_thread_get_special_reply_port());
+ };
+ 
++// Darling D180 (lab 3 v81): Mach eventlink traps, run on the calling thread's microthread like the semaphore traps
++void DarlingServer::Call::MachEventlinkSignal::processCall() {
++	_sendReply(0, dtape_mach_eventlink_signal(_body.eventlink_port, _body.signal_count));
++};
++
++void DarlingServer::Call::MachEventlinkWaitUntil::processCall() {
++	_sendReply(0, dtape_mach_eventlink_wait_until(_body.eventlink_port, _body.wait_count, _body.deadline, _body.clock_id, _body.option));
++};
++
++void DarlingServer::Call::MachEventlinkSignalWaitUntil::processCall() {
++	_sendReply(0, dtape_mach_eventlink_signal_wait_until(_body.eventlink_port, _body.wait_count, _body.signal_count, _body.deadline, _body.clock_id, _body.option));
++};
++
+ void DarlingServer::Call::MkTimerCreate::processCall() {
+ 	_sendReply(0, dtape_mk_timer_create());
+ };
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 79e7dbc..5cf91b6 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -4,6 +4,10 @@
+ 
+ /* Frostline lab3: work_interval_ctl(2), syscall 499, implemented locally below. */
+ long sys_work_interval_ctl(uint32_t operation, uint64_t work_interval_id, void* arg, uint64_t len);
++/* Darling D180 (lab 3 v81): mach_eventlink_signal / _wait_until / _signal_wait_until, syscalls 496-498 (mach_traps.c). */
++long sys_mach_eventlink_signal(uint32_t port, uint64_t signal_count);
++long sys_mach_eventlink_wait_until(uint32_t port, uint64_t wait_count, uint64_t deadline, uint32_t clock_id, uint32_t option);
++long sys_mach_eventlink_signal_wait_until(uint32_t port, uint64_t wait_count, uint64_t signal_count, uint64_t deadline, uint32_t clock_id, uint32_t option);
+ /* Darling D37: kqueue_workloop_ctl(2), syscall 530, answered by the workloop emulation (kevent_qos.c). */
+ long sys_kqueue_workloop_ctl(uint64_t cmd, uint64_t options, void* addr, uint64_t sz);
+ 
+@@ -744,6 +748,9 @@ void* __bsd_syscall_table[600] = {
+ 	[486] = sys_guarded_pwrite_np,
+ 	[487] = sys_guarded_writev_np,
+ 	[488] = sys_renameatx_np,
++	[496] = sys_mach_eventlink_signal, /* D180 */
++	[497] = sys_mach_eventlink_wait_until, /* D180 */
++	[498] = sys_mach_eventlink_signal_wait_until, /* D180 */
+ 	[499] = sys_work_interval_ctl,
+ 	[500] = sys_getentropy,
+ 	[515] = sys_ulock_wait,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 847c8de..7a8e0ea 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -2001,3 +2001,36 @@ void __darling_vm_remap_note(int flags, int copy, unsigned long src, unsigned lo
+ 		returned, kr, (kr == 0 && returned != requested) ? " MOVED" : "");
+ }
+ #endif
++
++/*
++ * Darling D180 (lab 3 v81): Mach eventlink traps, BSD syscalls 496-498 (bsd/kern/sys_eventlink.c). The return value is the
++ * kernel's: the count in bits 0-55 and a kern_return_t in bits 56-63 (libsyscall/mach/mach_eventlink.c decodes it), so a
++ * failure is never a negative errno. A wait interrupted by a signal returns KERN_ABORTED, as on Darwin.
++ */
++#define D180_EVENTLINK_RET(count, kr) (((uint64_t)(count) & 0x00ffffffffffffffull) | (((uint64_t)(kr) & 0xff) << 56))
++
++static long d180_eventlink_result(int code, uint64_t retval) {
++	if (code == -LINUX_EINTR)
++		return (long)D180_EVENTLINK_RET(0, KERN_ABORTED);
++	if (code < 0)
++		return (long)D180_EVENTLINK_RET(0, KERN_FAILURE);
++	return (long)retval;
++}
++
++long sys_mach_eventlink_signal(uint32_t port, uint64_t signal_count) {
++	uint64_t retval = 0;
++	int code = dserver_rpc_mach_eventlink_signal(port, signal_count, &retval);
++	return d180_eventlink_result(code, retval);
++}
++
++long sys_mach_eventlink_wait_until(uint32_t port, uint64_t wait_count, uint64_t deadline, uint32_t clock_id, uint32_t option) {
++	uint64_t retval = 0;
++	int code = dserver_rpc_mach_eventlink_wait_until(port, wait_count, deadline, clock_id, option, &retval);
++	return d180_eventlink_result(code, retval);
++}
++
++long sys_mach_eventlink_signal_wait_until(uint32_t port, uint64_t wait_count, uint64_t signal_count, uint64_t deadline, uint32_t clock_id, uint32_t option) {
++	uint64_t retval = 0;
++	int code = dserver_rpc_mach_eventlink_signal_wait_until(port, wait_count, signal_count, deadline, clock_id, option, &retval);
++	return d180_eventlink_result(code, retval);
++}
+diff --git a/src/external/xnu/libsyscall/wrappers/arm_hello_unimplemented.c b/src/external/xnu/libsyscall/wrappers/arm_hello_unimplemented.c
+index 2cdf0db..1a49595 100644
+--- a/src/external/xnu/libsyscall/wrappers/arm_hello_unimplemented.c
++++ b/src/external/xnu/libsyscall/wrappers/arm_hello_unimplemented.c
+@@ -23,10 +23,6 @@
+ 		abort_with_reason(OS_REASON_LIBSYSTEM, 1, #name " is not implemented by this Darling host libsystem_kernel", 0); \
+ 	}
+ 
+-ARM_HELLO_UNIMPLEMENTED(mach_eventlink_associate)
+-ARM_HELLO_UNIMPLEMENTED(mach_eventlink_create)
+-ARM_HELLO_UNIMPLEMENTED(mach_eventlink_destroy)
+-ARM_HELLO_UNIMPLEMENTED(mach_eventlink_disassociate)
+ ARM_HELLO_UNIMPLEMENTED(mkfifoat)
+ ARM_HELLO_UNIMPLEMENTED(mknodat)
+ ARM_HELLO_UNIMPLEMENTED(openat_authenticated_np)
+@@ -47,3 +43,1107 @@ ARM_HELLO_UNIMPLEMENTED(os_channel_tx_ring)
+ /* Frostline lab3: work_interval_instance_set_complexity is implemented for real in
+  * libsyscall/wrappers/work_interval.c (it aborted here, killing UIScrollView's
+  * managed commits); it is no longer an unimplemented entry point. */
++
++/*
++ * Darling D180 (lab 3 v81): Mach eventlinks. mach_eventlink_create/destroy/associate/disassociate were aborting entries
++ * above (MEASURED lab 2 t64: Pocket Casts' Play aborted with "mach_eventlink_create is not implemented"; the caller is
++ * libdispatch's os_eventlink, used by audio IO threads). They are MIG routines served by the kernel (subsystem 716200):
++ * what follows is migcom's user-side output for xnu's mach_eventlink.defs, unchanged, so the messages go to darlingserver,
++ * whose duct-tape xnu already builds ipc_eventlink.c and its MIG server. The signal/wait traps are BSD syscalls 496-498
++ * (emulation: mach_traps.c). Kill switch: DARLINGSERVER_MACH_EVENTLINK=0 in darlingserver's environment refuses create
++ * with KERN_NOT_SUPPORTED.
++ */
++#ifndef	_mach_eventlink_user_
++#define	_mach_eventlink_user_
++
++/* Module mach_eventlink */
++
++#include <string.h>
++#include <mach/ndr.h>
++#include <mach/boolean.h>
++#include <mach/kern_return.h>
++#include <mach/notify.h>
++#include <mach/mach_types.h>
++#include <mach/message.h>
++#include <mach/mig_errors.h>
++#include <mach/port.h>
++	
++/* BEGIN VOUCHER CODE */
++
++#ifndef KERNEL
++#if defined(__has_include)
++#if __has_include(<mach/mig_voucher_support.h>)
++#ifndef USING_VOUCHERS
++#define USING_VOUCHERS
++#endif
++#ifndef __VOUCHER_FORWARD_TYPE_DECLS__
++#define __VOUCHER_FORWARD_TYPE_DECLS__
++#ifdef __cplusplus
++extern "C" {
++#endif
++	extern boolean_t voucher_mach_msg_set(mach_msg_header_t *msg) __attribute__((weak_import));
++#ifdef __cplusplus
++}
++#endif
++#endif // __VOUCHER_FORWARD_TYPE_DECLS__
++#endif // __has_include(<mach/mach_voucher_types.h>)
++#endif // __has_include
++#endif // !KERNEL
++	
++/* END VOUCHER CODE */
++
++	
++/* BEGIN MIG_STRNCPY_ZEROFILL CODE */
++
++#if defined(__has_include)
++#if __has_include(<mach/mig_strncpy_zerofill_support.h>)
++#ifndef USING_MIG_STRNCPY_ZEROFILL
++#define USING_MIG_STRNCPY_ZEROFILL
++#endif
++#ifndef __MIG_STRNCPY_ZEROFILL_FORWARD_TYPE_DECLS__
++#define __MIG_STRNCPY_ZEROFILL_FORWARD_TYPE_DECLS__
++#ifdef __cplusplus
++extern "C" {
++#endif
++	extern int mig_strncpy_zerofill(char *dest, const char *src, int len) __attribute__((weak_import));
++#ifdef __cplusplus
++}
++#endif
++#endif /* __MIG_STRNCPY_ZEROFILL_FORWARD_TYPE_DECLS__ */
++#endif /* __has_include(<mach/mig_strncpy_zerofill_support.h>) */
++#endif /* __has_include */
++	
++/* END MIG_STRNCPY_ZEROFILL CODE */
++
++
++#ifdef AUTOTEST
++#ifndef FUNCTION_PTR_T
++#define FUNCTION_PTR_T
++typedef void (*function_ptr_t)(mach_port_t, char *, mach_msg_type_number_t);
++typedef struct {
++        char            *name;
++        function_ptr_t  function;
++} function_table_entry;
++typedef function_table_entry   *function_table_t;
++#endif /* FUNCTION_PTR_T */
++#endif /* AUTOTEST */
++
++#ifndef	mach_eventlink_MSG_COUNT
++#define	mach_eventlink_MSG_COUNT	4
++#endif	/* mach_eventlink_MSG_COUNT */
++
++#include <mach/mach_eventlink_types.h>
++#include <mach/std_types.h>
++#include <mach/mig.h>
++#include <mach/mig.h>
++#include <mach/mach_types.h>
++#include <mach/mach_types.h>
++
++#ifdef __BeforeMigUserHeader
++__BeforeMigUserHeader
++#endif /* __BeforeMigUserHeader */
++
++#include <sys/cdefs.h>
++__BEGIN_DECLS
++
++
++/* Routine mach_eventlink_create */
++#ifdef	mig_external
++mig_external
++#else
++extern
++#endif	/* mig_external */
++kern_return_t mach_eventlink_create
++(
++	task_t task,
++	mach_eventlink_create_option_t option,
++	eventlink_port_pair_t eventlink_pair
++);
++
++/* Routine mach_eventlink_destroy */
++#ifdef	mig_external
++mig_external
++#else
++extern
++#endif	/* mig_external */
++kern_return_t mach_eventlink_destroy
++(
++	mach_port_t eventlink
++);
++
++/* Routine mach_eventlink_associate */
++#ifdef	mig_external
++mig_external
++#else
++extern
++#endif	/* mig_external */
++kern_return_t mach_eventlink_associate
++(
++	mach_port_t eventlink,
++	thread_t thread,
++	mach_vm_address_t copyin_addr_wait,
++	uint64_t copyin_mask_wait,
++	mach_vm_address_t copyin_addr_signal,
++	uint64_t copyin_mask_signal,
++	mach_eventlink_associate_option_t option
++);
++
++/* Routine mach_eventlink_disassociate */
++#ifdef	mig_external
++mig_external
++#else
++extern
++#endif	/* mig_external */
++kern_return_t mach_eventlink_disassociate
++(
++	mach_port_t eventlink,
++	mach_eventlink_disassociate_option_t option
++);
++
++__END_DECLS
++
++/********************** Caution **************************/
++/* The following data types should be used to calculate  */
++/* maximum message sizes only. The actual message may be */
++/* smaller, and the position of the arguments within the */
++/* message layout may vary from what is presented here.  */
++/* For example, if any of the arguments are variable-    */
++/* sized, and less than the maximum is sent, the data    */
++/* will be packed tight in the actual message to reduce  */
++/* the presence of holes.                                */
++/********************** Caution **************************/
++
++/* typedefs for all requests */
++
++#ifndef __Request__mach_eventlink_subsystem__defined
++#define __Request__mach_eventlink_subsystem__defined
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		mach_eventlink_create_option_t option;
++	} __Request__mach_eventlink_create_t __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++	} __Request__mach_eventlink_destroy_t __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		/* start of the kernel processed data */
++		mach_msg_body_t msgh_body;
++		mach_msg_port_descriptor_t thread;
++		/* end of the kernel processed data */
++		NDR_record_t NDR;
++		mach_vm_address_t copyin_addr_wait;
++		uint64_t copyin_mask_wait;
++		mach_vm_address_t copyin_addr_signal;
++		uint64_t copyin_mask_signal;
++		mach_eventlink_associate_option_t option;
++	} __Request__mach_eventlink_associate_t __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		mach_eventlink_disassociate_option_t option;
++	} __Request__mach_eventlink_disassociate_t __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++#endif /* !__Request__mach_eventlink_subsystem__defined */
++
++/* union of all requests */
++
++#ifndef __RequestUnion__mach_eventlink_subsystem__defined
++#define __RequestUnion__mach_eventlink_subsystem__defined
++union __RequestUnion__mach_eventlink_subsystem {
++	__Request__mach_eventlink_create_t Request_mach_eventlink_create;
++	__Request__mach_eventlink_destroy_t Request_mach_eventlink_destroy;
++	__Request__mach_eventlink_associate_t Request_mach_eventlink_associate;
++	__Request__mach_eventlink_disassociate_t Request_mach_eventlink_disassociate;
++};
++#endif /* !__RequestUnion__mach_eventlink_subsystem__defined */
++/* typedefs for all replies */
++
++#ifndef __Reply__mach_eventlink_subsystem__defined
++#define __Reply__mach_eventlink_subsystem__defined
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		/* start of the kernel processed data */
++		mach_msg_body_t msgh_body;
++		mach_msg_port_descriptor_t eventlink_pair[2];
++		/* end of the kernel processed data */
++	} __Reply__mach_eventlink_create_t __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		kern_return_t RetCode;
++	} __Reply__mach_eventlink_destroy_t __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		kern_return_t RetCode;
++	} __Reply__mach_eventlink_associate_t __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		kern_return_t RetCode;
++	} __Reply__mach_eventlink_disassociate_t __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++#endif /* !__Reply__mach_eventlink_subsystem__defined */
++
++/* union of all replies */
++
++#ifndef __ReplyUnion__mach_eventlink_subsystem__defined
++#define __ReplyUnion__mach_eventlink_subsystem__defined
++union __ReplyUnion__mach_eventlink_subsystem {
++	__Reply__mach_eventlink_create_t Reply_mach_eventlink_create;
++	__Reply__mach_eventlink_destroy_t Reply_mach_eventlink_destroy;
++	__Reply__mach_eventlink_associate_t Reply_mach_eventlink_associate;
++	__Reply__mach_eventlink_disassociate_t Reply_mach_eventlink_disassociate;
++};
++#endif /* !__RequestUnion__mach_eventlink_subsystem__defined */
++
++#ifndef subsystem_to_name_map_mach_eventlink
++#define subsystem_to_name_map_mach_eventlink \
++    { "mach_eventlink_create", 716200 },\
++    { "mach_eventlink_destroy", 716201 },\
++    { "mach_eventlink_associate", 716202 },\
++    { "mach_eventlink_disassociate", 716203 }
++#endif
++
++#ifdef __AfterMigUserHeader
++__AfterMigUserHeader
++#endif /* __AfterMigUserHeader */
++
++#endif	 /* _mach_eventlink_user_ */
++
++/*
++ * IDENTIFICATION:
++ * stub generated by migcom 1.0 (bootstrap_cmds) from libsyscall/mach/mach_eventlink.defs
++ * with a MiG generated by 1.0
++ * OPTIONS: 
++ */
++#define	__MIG_check__Reply__mach_eventlink_subsystem__ 1
++
++
++/* TODO: #include <mach/mach.h> */
++#ifdef __cplusplus
++extern "C" {
++#endif /* __cplusplus */
++extern void mach_msg_destroy(mach_msg_header_t *);
++#ifdef __cplusplus
++}
++#endif /* __cplusplus */
++
++#ifndef	mig_internal
++#define	mig_internal	static __inline__
++#endif	/* mig_internal */
++
++#ifndef	mig_external
++#define mig_external
++#endif	/* mig_external */
++
++#if	!defined(__MigTypeCheck) && defined(TypeCheck)
++#define	__MigTypeCheck		TypeCheck	/* Legacy setting */
++#endif	/* !defined(__MigTypeCheck) */
++
++#if	!defined(__MigKernelSpecificCode) && defined(_MIG_KERNEL_SPECIFIC_CODE_)
++#define	__MigKernelSpecificCode	_MIG_KERNEL_SPECIFIC_CODE_	/* Legacy setting */
++#endif	/* !defined(__MigKernelSpecificCode) */
++
++#ifndef	LimitCheck
++#define	LimitCheck 0
++#endif	/* LimitCheck */
++
++#ifndef	min
++#define	min(a,b)  ( ((a) < (b))? (a): (b) )
++#endif	/* min */
++
++#if !defined(_WALIGN_)
++#define _WALIGN_(x) (((x) + 3) & ~3)
++#endif /* !defined(_WALIGN_) */
++
++#if !defined(_WALIGNSZ_)
++#define _WALIGNSZ_(x) _WALIGN_(sizeof(x))
++#endif /* !defined(_WALIGNSZ_) */
++
++#ifndef	UseStaticTemplates
++#define	UseStaticTemplates	0
++#endif	/* UseStaticTemplates */
++
++#ifndef MIG_SERVER_ROUTINE
++#define MIG_SERVER_ROUTINE
++#endif
++
++#ifndef	__MachMsgErrorWithTimeout
++#define	__MachMsgErrorWithTimeout(_R_) { \
++	switch (_R_) { \
++	case MACH_SEND_INVALID_DATA: \
++	case MACH_SEND_INVALID_DEST: \
++	case MACH_SEND_INVALID_HEADER: \
++		mig_put_reply_port(InP->Head.msgh_reply_port); \
++		break; \
++	case MACH_SEND_TIMED_OUT: \
++	case MACH_RCV_TIMED_OUT: \
++	default: \
++		mig_dealloc_reply_port(InP->Head.msgh_reply_port); \
++	} \
++}
++#endif	/* __MachMsgErrorWithTimeout */
++
++#ifndef	__MachMsgErrorWithoutTimeout
++#define	__MachMsgErrorWithoutTimeout(_R_) { \
++	switch (_R_) { \
++	case MACH_SEND_INVALID_DATA: \
++	case MACH_SEND_INVALID_DEST: \
++	case MACH_SEND_INVALID_HEADER: \
++		mig_put_reply_port(InP->Head.msgh_reply_port); \
++		break; \
++	default: \
++		mig_dealloc_reply_port(InP->Head.msgh_reply_port); \
++	} \
++}
++#endif	/* __MachMsgErrorWithoutTimeout */
++
++#ifndef	__DeclareSendRpc
++#define	__DeclareSendRpc(_NUM_, _NAME_)
++#endif	/* __DeclareSendRpc */
++
++#ifndef	__BeforeSendRpc
++#define	__BeforeSendRpc(_NUM_, _NAME_)
++#endif	/* __BeforeSendRpc */
++
++#ifndef	__AfterSendRpc
++#define	__AfterSendRpc(_NUM_, _NAME_)
++#endif	/* __AfterSendRpc */
++
++#ifndef	__DeclareSendSimple
++#define	__DeclareSendSimple(_NUM_, _NAME_)
++#endif	/* __DeclareSendSimple */
++
++#ifndef	__BeforeSendSimple
++#define	__BeforeSendSimple(_NUM_, _NAME_)
++#endif	/* __BeforeSendSimple */
++
++#ifndef	__AfterSendSimple
++#define	__AfterSendSimple(_NUM_, _NAME_)
++#endif	/* __AfterSendSimple */
++
++#define msgh_request_port	msgh_remote_port
++#define msgh_reply_port		msgh_local_port
++
++
++
++#if ( __MigTypeCheck )
++#if __MIG_check__Reply__mach_eventlink_subsystem__
++#if !defined(__MIG_check__Reply__mach_eventlink_create_t__defined)
++#define __MIG_check__Reply__mach_eventlink_create_t__defined
++
++mig_internal kern_return_t __MIG_check__Reply__mach_eventlink_create_t(__Reply__mach_eventlink_create_t *Out0P)
++{
++
++	typedef __Reply__mach_eventlink_create_t __Reply __attribute__((unused));
++	boolean_t msgh_simple;
++#if	__MigTypeCheck
++	unsigned int msgh_size;
++#endif	/* __MigTypeCheck */
++	if (Out0P->Head.msgh_id != 716300) {
++	    if (Out0P->Head.msgh_id == MACH_NOTIFY_SEND_ONCE)
++		{ return MIG_SERVER_DIED; }
++	    else
++		{ return MIG_REPLY_MISMATCH; }
++	}
++
++	msgh_simple = !(Out0P->Head.msgh_bits & MACH_MSGH_BITS_COMPLEX);
++#if	__MigTypeCheck
++	msgh_size = Out0P->Head.msgh_size;
++
++	if ((msgh_simple || Out0P->msgh_body.msgh_descriptor_count != 2 ||
++	    msgh_size != (mach_msg_size_t)sizeof(__Reply)) &&
++	    (!msgh_simple || msgh_size != (mach_msg_size_t)sizeof(mig_reply_error_t) ||
++	    ((mig_reply_error_t *)Out0P)->RetCode == KERN_SUCCESS))
++		{ return MIG_TYPE_ERROR ; }
++#endif	/* __MigTypeCheck */
++
++#if	__MigTypeCheck
++	if (Out0P->Head.msgh_request_port != MACH_PORT_NULL) {
++		return MIG_TYPE_ERROR;
++	}
++#endif	/* __MigTypeCheck */
++	if (msgh_simple) {
++		return ((mig_reply_error_t *)Out0P)->RetCode;
++	}
++
++#if	__MigTypeCheck
++	{
++	    mach_msg_port_descriptor_t	*ptr;
++	    int	i;
++
++	    ptr = &Out0P->eventlink_pair[0];
++	    for (i = 0; i < 2; ptr++, i++) {
++		if (ptr->type != MACH_MSG_PORT_DESCRIPTOR ||
++		    ptr->disposition != 17) {
++			return MIG_TYPE_ERROR;
++		}
++	    }
++	}
++#endif	/* __MigTypeCheck */
++
++	return MACH_MSG_SUCCESS;
++}
++#endif /* !defined(__MIG_check__Reply__mach_eventlink_create_t__defined) */
++#endif /* __MIG_check__Reply__mach_eventlink_subsystem__ */
++#endif /* ( __MigTypeCheck ) */
++
++
++/* Routine mach_eventlink_create */
++mig_external kern_return_t mach_eventlink_create
++(
++	task_t task,
++	mach_eventlink_create_option_t option,
++	eventlink_port_pair_t eventlink_pair
++)
++{
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		mach_eventlink_create_option_t option;
++	} Request __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		/* start of the kernel processed data */
++		mach_msg_body_t msgh_body;
++		mach_msg_port_descriptor_t eventlink_pair[2];
++		/* end of the kernel processed data */
++		mach_msg_trailer_t trailer;
++	} Reply __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		/* start of the kernel processed data */
++		mach_msg_body_t msgh_body;
++		mach_msg_port_descriptor_t eventlink_pair[2];
++		/* end of the kernel processed data */
++	} __Reply __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++	/*
++	 * typedef struct {
++	 * 	mach_msg_header_t Head;
++	 * 	NDR_record_t NDR;
++	 * 	kern_return_t RetCode;
++	 * } mig_reply_error_t;
++	 */
++
++	union {
++		Request In;
++		Reply Out;
++	} Mess;
++
++	Request *InP = &Mess.In;
++	Reply *Out0P = &Mess.Out;
++
++	mach_msg_return_t msg_result;
++
++#ifdef	__MIG_check__Reply__mach_eventlink_create_t__defined
++	kern_return_t check_result;
++#endif	/* __MIG_check__Reply__mach_eventlink_create_t__defined */
++
++	__DeclareSendRpc(716200, "mach_eventlink_create")
++
++	InP->NDR = NDR_record;
++
++	InP->option = option;
++
++	InP->Head.msgh_bits =
++		MACH_MSGH_BITS(19, MACH_MSG_TYPE_MAKE_SEND_ONCE);
++	/* msgh_size passed as argument */
++	InP->Head.msgh_request_port = task;
++	InP->Head.msgh_reply_port = mig_get_reply_port();
++	InP->Head.msgh_id = 716200;
++	InP->Head.msgh_reserved = 0;
++	
++/* BEGIN VOUCHER CODE */
++
++#ifdef USING_VOUCHERS
++	if (voucher_mach_msg_set != NULL) {
++		voucher_mach_msg_set(&InP->Head);
++	}
++#endif // USING_VOUCHERS
++	
++/* END VOUCHER CODE */
++
++	__BeforeSendRpc(716200, "mach_eventlink_create")
++	msg_result = mach_msg(&InP->Head, MACH_SEND_MSG|MACH_RCV_MSG|MACH_MSG_OPTION_NONE, (mach_msg_size_t)sizeof(Request), (mach_msg_size_t)sizeof(Reply), InP->Head.msgh_reply_port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
++	__AfterSendRpc(716200, "mach_eventlink_create")
++	if (msg_result != MACH_MSG_SUCCESS) {
++		__MachMsgErrorWithoutTimeout(msg_result);
++	}
++	if (msg_result != MACH_MSG_SUCCESS) {
++		{ return msg_result; }
++	}
++
++
++#if	defined(__MIG_check__Reply__mach_eventlink_create_t__defined)
++	check_result = __MIG_check__Reply__mach_eventlink_create_t((__Reply__mach_eventlink_create_t *)Out0P);
++	if (check_result != MACH_MSG_SUCCESS) {
++		mach_msg_destroy(&Out0P->Head);
++		{ return check_result; }
++	}
++#endif	/* defined(__MIG_check__Reply__mach_eventlink_create_t__defined) */
++
++	{
++	    mach_msg_port_descriptor_t	*ptr;
++	    int	i;
++
++	    ptr = &Out0P->eventlink_pair[0];
++	    for (i = 0; i < 2; ptr++, i++) 
++		eventlink_pair[i] = ptr->name;
++	}
++	return KERN_SUCCESS;
++}
++
++#if ( __MigTypeCheck )
++#if __MIG_check__Reply__mach_eventlink_subsystem__
++#if !defined(__MIG_check__Reply__mach_eventlink_destroy_t__defined)
++#define __MIG_check__Reply__mach_eventlink_destroy_t__defined
++
++mig_internal kern_return_t __MIG_check__Reply__mach_eventlink_destroy_t(__Reply__mach_eventlink_destroy_t *Out0P)
++{
++
++	typedef __Reply__mach_eventlink_destroy_t __Reply __attribute__((unused));
++	if (Out0P->Head.msgh_id != 716301) {
++	    if (Out0P->Head.msgh_id == MACH_NOTIFY_SEND_ONCE)
++		{ return MIG_SERVER_DIED; }
++	    else
++		{ return MIG_REPLY_MISMATCH; }
++	}
++
++#if	__MigTypeCheck
++	if ((Out0P->Head.msgh_bits & MACH_MSGH_BITS_COMPLEX) ||
++	    (Out0P->Head.msgh_size != (mach_msg_size_t)sizeof(__Reply)))
++		{ return MIG_TYPE_ERROR ; }
++#endif	/* __MigTypeCheck */
++
++#if	__MigTypeCheck
++	if (Out0P->Head.msgh_request_port != MACH_PORT_NULL) {
++		return MIG_TYPE_ERROR;
++	}
++#endif	/* __MigTypeCheck */
++	{
++		return Out0P->RetCode;
++	}
++}
++#endif /* !defined(__MIG_check__Reply__mach_eventlink_destroy_t__defined) */
++#endif /* __MIG_check__Reply__mach_eventlink_subsystem__ */
++#endif /* ( __MigTypeCheck ) */
++
++
++/* Routine mach_eventlink_destroy */
++mig_external kern_return_t mach_eventlink_destroy
++(
++	mach_port_t eventlink
++)
++{
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++	} Request __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		kern_return_t RetCode;
++		mach_msg_trailer_t trailer;
++	} Reply __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		kern_return_t RetCode;
++	} __Reply __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++	/*
++	 * typedef struct {
++	 * 	mach_msg_header_t Head;
++	 * 	NDR_record_t NDR;
++	 * 	kern_return_t RetCode;
++	 * } mig_reply_error_t;
++	 */
++
++	union {
++		Request In;
++		Reply Out;
++	} Mess;
++
++	Request *InP = &Mess.In;
++	Reply *Out0P = &Mess.Out;
++
++	mach_msg_return_t msg_result;
++
++#ifdef	__MIG_check__Reply__mach_eventlink_destroy_t__defined
++	kern_return_t check_result;
++#endif	/* __MIG_check__Reply__mach_eventlink_destroy_t__defined */
++
++	__DeclareSendRpc(716201, "mach_eventlink_destroy")
++
++	InP->Head.msgh_bits =
++		MACH_MSGH_BITS(17, MACH_MSG_TYPE_MAKE_SEND_ONCE);
++	/* msgh_size passed as argument */
++	InP->Head.msgh_request_port = eventlink;
++	InP->Head.msgh_reply_port = mig_get_reply_port();
++	InP->Head.msgh_id = 716201;
++	InP->Head.msgh_reserved = 0;
++	
++/* BEGIN VOUCHER CODE */
++
++#ifdef USING_VOUCHERS
++	if (voucher_mach_msg_set != NULL) {
++		voucher_mach_msg_set(&InP->Head);
++	}
++#endif // USING_VOUCHERS
++	
++/* END VOUCHER CODE */
++
++	__BeforeSendRpc(716201, "mach_eventlink_destroy")
++	msg_result = mach_msg(&InP->Head, MACH_SEND_MSG|MACH_RCV_MSG|MACH_MSG_OPTION_NONE, (mach_msg_size_t)sizeof(Request), (mach_msg_size_t)sizeof(Reply), InP->Head.msgh_reply_port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
++	__AfterSendRpc(716201, "mach_eventlink_destroy")
++	if (msg_result != MACH_MSG_SUCCESS) {
++		__MachMsgErrorWithoutTimeout(msg_result);
++	}
++	if (msg_result != MACH_MSG_SUCCESS) {
++		{ return msg_result; }
++	}
++
++
++#if	defined(__MIG_check__Reply__mach_eventlink_destroy_t__defined)
++	check_result = __MIG_check__Reply__mach_eventlink_destroy_t((__Reply__mach_eventlink_destroy_t *)Out0P);
++	if (check_result != MACH_MSG_SUCCESS) {
++		mach_msg_destroy(&Out0P->Head);
++		{ return check_result; }
++	}
++#endif	/* defined(__MIG_check__Reply__mach_eventlink_destroy_t__defined) */
++
++	return KERN_SUCCESS;
++}
++
++#if ( __MigTypeCheck )
++#if __MIG_check__Reply__mach_eventlink_subsystem__
++#if !defined(__MIG_check__Reply__mach_eventlink_associate_t__defined)
++#define __MIG_check__Reply__mach_eventlink_associate_t__defined
++
++mig_internal kern_return_t __MIG_check__Reply__mach_eventlink_associate_t(__Reply__mach_eventlink_associate_t *Out0P)
++{
++
++	typedef __Reply__mach_eventlink_associate_t __Reply __attribute__((unused));
++	if (Out0P->Head.msgh_id != 716302) {
++	    if (Out0P->Head.msgh_id == MACH_NOTIFY_SEND_ONCE)
++		{ return MIG_SERVER_DIED; }
++	    else
++		{ return MIG_REPLY_MISMATCH; }
++	}
++
++#if	__MigTypeCheck
++	if ((Out0P->Head.msgh_bits & MACH_MSGH_BITS_COMPLEX) ||
++	    (Out0P->Head.msgh_size != (mach_msg_size_t)sizeof(__Reply)))
++		{ return MIG_TYPE_ERROR ; }
++#endif	/* __MigTypeCheck */
++
++#if	__MigTypeCheck
++	if (Out0P->Head.msgh_request_port != MACH_PORT_NULL) {
++		return MIG_TYPE_ERROR;
++	}
++#endif	/* __MigTypeCheck */
++	{
++		return Out0P->RetCode;
++	}
++}
++#endif /* !defined(__MIG_check__Reply__mach_eventlink_associate_t__defined) */
++#endif /* __MIG_check__Reply__mach_eventlink_subsystem__ */
++#endif /* ( __MigTypeCheck ) */
++
++
++/* Routine mach_eventlink_associate */
++mig_external kern_return_t mach_eventlink_associate
++(
++	mach_port_t eventlink,
++	thread_t thread,
++	mach_vm_address_t copyin_addr_wait,
++	uint64_t copyin_mask_wait,
++	mach_vm_address_t copyin_addr_signal,
++	uint64_t copyin_mask_signal,
++	mach_eventlink_associate_option_t option
++)
++{
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		/* start of the kernel processed data */
++		mach_msg_body_t msgh_body;
++		mach_msg_port_descriptor_t thread;
++		/* end of the kernel processed data */
++		NDR_record_t NDR;
++		mach_vm_address_t copyin_addr_wait;
++		uint64_t copyin_mask_wait;
++		mach_vm_address_t copyin_addr_signal;
++		uint64_t copyin_mask_signal;
++		mach_eventlink_associate_option_t option;
++	} Request __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		kern_return_t RetCode;
++		mach_msg_trailer_t trailer;
++	} Reply __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		kern_return_t RetCode;
++	} __Reply __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++	/*
++	 * typedef struct {
++	 * 	mach_msg_header_t Head;
++	 * 	NDR_record_t NDR;
++	 * 	kern_return_t RetCode;
++	 * } mig_reply_error_t;
++	 */
++
++	union {
++		Request In;
++		Reply Out;
++	} Mess;
++
++	Request *InP = &Mess.In;
++	Reply *Out0P = &Mess.Out;
++
++	mach_msg_return_t msg_result;
++
++#ifdef	__MIG_check__Reply__mach_eventlink_associate_t__defined
++	kern_return_t check_result;
++#endif	/* __MIG_check__Reply__mach_eventlink_associate_t__defined */
++
++	__DeclareSendRpc(716202, "mach_eventlink_associate")
++
++#if	UseStaticTemplates
++	const static mach_msg_port_descriptor_t threadTemplate = {
++		/* name = */		MACH_PORT_NULL,
++		/* pad1 = */		0,
++		/* pad2 = */		0,
++		/* disp = */		19,
++		/* type = */		MACH_MSG_PORT_DESCRIPTOR,
++	};
++#endif	/* UseStaticTemplates */
++
++	InP->msgh_body.msgh_descriptor_count = 1;
++#if	UseStaticTemplates
++	InP->thread = threadTemplate;
++	InP->thread.name = thread;
++#else	/* UseStaticTemplates */
++	InP->thread.name = thread;
++	InP->thread.disposition = 19;
++	InP->thread.type = MACH_MSG_PORT_DESCRIPTOR;
++#endif	/* UseStaticTemplates */
++
++	InP->NDR = NDR_record;
++
++	InP->copyin_addr_wait = copyin_addr_wait;
++
++	InP->copyin_mask_wait = copyin_mask_wait;
++
++	InP->copyin_addr_signal = copyin_addr_signal;
++
++	InP->copyin_mask_signal = copyin_mask_signal;
++
++	InP->option = option;
++
++	InP->Head.msgh_bits = MACH_MSGH_BITS_COMPLEX|
++		MACH_MSGH_BITS(19, MACH_MSG_TYPE_MAKE_SEND_ONCE);
++	/* msgh_size passed as argument */
++	InP->Head.msgh_request_port = eventlink;
++	InP->Head.msgh_reply_port = mig_get_reply_port();
++	InP->Head.msgh_id = 716202;
++	InP->Head.msgh_reserved = 0;
++	
++/* BEGIN VOUCHER CODE */
++
++#ifdef USING_VOUCHERS
++	if (voucher_mach_msg_set != NULL) {
++		voucher_mach_msg_set(&InP->Head);
++	}
++#endif // USING_VOUCHERS
++	
++/* END VOUCHER CODE */
++
++	__BeforeSendRpc(716202, "mach_eventlink_associate")
++	msg_result = mach_msg(&InP->Head, MACH_SEND_MSG|MACH_RCV_MSG|MACH_MSG_OPTION_NONE, (mach_msg_size_t)sizeof(Request), (mach_msg_size_t)sizeof(Reply), InP->Head.msgh_reply_port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
++	__AfterSendRpc(716202, "mach_eventlink_associate")
++	if (msg_result != MACH_MSG_SUCCESS) {
++		__MachMsgErrorWithoutTimeout(msg_result);
++	}
++	if (msg_result != MACH_MSG_SUCCESS) {
++		{ return msg_result; }
++	}
++
++
++#if	defined(__MIG_check__Reply__mach_eventlink_associate_t__defined)
++	check_result = __MIG_check__Reply__mach_eventlink_associate_t((__Reply__mach_eventlink_associate_t *)Out0P);
++	if (check_result != MACH_MSG_SUCCESS) {
++		mach_msg_destroy(&Out0P->Head);
++		{ return check_result; }
++	}
++#endif	/* defined(__MIG_check__Reply__mach_eventlink_associate_t__defined) */
++
++	return KERN_SUCCESS;
++}
++
++#if ( __MigTypeCheck )
++#if __MIG_check__Reply__mach_eventlink_subsystem__
++#if !defined(__MIG_check__Reply__mach_eventlink_disassociate_t__defined)
++#define __MIG_check__Reply__mach_eventlink_disassociate_t__defined
++
++mig_internal kern_return_t __MIG_check__Reply__mach_eventlink_disassociate_t(__Reply__mach_eventlink_disassociate_t *Out0P)
++{
++
++	typedef __Reply__mach_eventlink_disassociate_t __Reply __attribute__((unused));
++	if (Out0P->Head.msgh_id != 716303) {
++	    if (Out0P->Head.msgh_id == MACH_NOTIFY_SEND_ONCE)
++		{ return MIG_SERVER_DIED; }
++	    else
++		{ return MIG_REPLY_MISMATCH; }
++	}
++
++#if	__MigTypeCheck
++	if ((Out0P->Head.msgh_bits & MACH_MSGH_BITS_COMPLEX) ||
++	    (Out0P->Head.msgh_size != (mach_msg_size_t)sizeof(__Reply)))
++		{ return MIG_TYPE_ERROR ; }
++#endif	/* __MigTypeCheck */
++
++#if	__MigTypeCheck
++	if (Out0P->Head.msgh_request_port != MACH_PORT_NULL) {
++		return MIG_TYPE_ERROR;
++	}
++#endif	/* __MigTypeCheck */
++	{
++		return Out0P->RetCode;
++	}
++}
++#endif /* !defined(__MIG_check__Reply__mach_eventlink_disassociate_t__defined) */
++#endif /* __MIG_check__Reply__mach_eventlink_subsystem__ */
++#endif /* ( __MigTypeCheck ) */
++
++
++/* Routine mach_eventlink_disassociate */
++mig_external kern_return_t mach_eventlink_disassociate
++(
++	mach_port_t eventlink,
++	mach_eventlink_disassociate_option_t option
++)
++{
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		mach_eventlink_disassociate_option_t option;
++	} Request __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		kern_return_t RetCode;
++		mach_msg_trailer_t trailer;
++	} Reply __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++
++#ifdef  __MigPackStructs
++#pragma pack(push, 4)
++#endif
++	typedef struct {
++		mach_msg_header_t Head;
++		NDR_record_t NDR;
++		kern_return_t RetCode;
++	} __Reply __attribute__((unused));
++#ifdef  __MigPackStructs
++#pragma pack(pop)
++#endif
++	/*
++	 * typedef struct {
++	 * 	mach_msg_header_t Head;
++	 * 	NDR_record_t NDR;
++	 * 	kern_return_t RetCode;
++	 * } mig_reply_error_t;
++	 */
++
++	union {
++		Request In;
++		Reply Out;
++	} Mess;
++
++	Request *InP = &Mess.In;
++	Reply *Out0P = &Mess.Out;
++
++	mach_msg_return_t msg_result;
++
++#ifdef	__MIG_check__Reply__mach_eventlink_disassociate_t__defined
++	kern_return_t check_result;
++#endif	/* __MIG_check__Reply__mach_eventlink_disassociate_t__defined */
++
++	__DeclareSendRpc(716203, "mach_eventlink_disassociate")
++
++	InP->NDR = NDR_record;
++
++	InP->option = option;
++
++	InP->Head.msgh_bits =
++		MACH_MSGH_BITS(19, MACH_MSG_TYPE_MAKE_SEND_ONCE);
++	/* msgh_size passed as argument */
++	InP->Head.msgh_request_port = eventlink;
++	InP->Head.msgh_reply_port = mig_get_reply_port();
++	InP->Head.msgh_id = 716203;
++	InP->Head.msgh_reserved = 0;
++	
++/* BEGIN VOUCHER CODE */
++
++#ifdef USING_VOUCHERS
++	if (voucher_mach_msg_set != NULL) {
++		voucher_mach_msg_set(&InP->Head);
++	}
++#endif // USING_VOUCHERS
++	
++/* END VOUCHER CODE */
++
++	__BeforeSendRpc(716203, "mach_eventlink_disassociate")
++	msg_result = mach_msg(&InP->Head, MACH_SEND_MSG|MACH_RCV_MSG|MACH_MSG_OPTION_NONE, (mach_msg_size_t)sizeof(Request), (mach_msg_size_t)sizeof(Reply), InP->Head.msgh_reply_port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
++	__AfterSendRpc(716203, "mach_eventlink_disassociate")
++	if (msg_result != MACH_MSG_SUCCESS) {
++		__MachMsgErrorWithoutTimeout(msg_result);
++	}
++	if (msg_result != MACH_MSG_SUCCESS) {
++		{ return msg_result; }
++	}
++
++
++#if	defined(__MIG_check__Reply__mach_eventlink_disassociate_t__defined)
++	check_result = __MIG_check__Reply__mach_eventlink_disassociate_t((__Reply__mach_eventlink_disassociate_t *)Out0P);
++	if (check_result != MACH_MSG_SUCCESS) {
++		mach_msg_destroy(&Out0P->Head);
++		{ return check_result; }
++	}
++#endif	/* defined(__MIG_check__Reply__mach_eventlink_disassociate_t__defined) */
++
++	return KERN_SUCCESS;
++}
+-- 
+2.43.0
+

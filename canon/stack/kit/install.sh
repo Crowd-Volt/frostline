@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Frostline installer (canon4.11 + devx). Target: a fresh Ubuntu 24.04 LTS arm64 machine (VM or bare metal).
+# Frostline installer. Target: a fresh Ubuntu 24.04 LTS arm64 machine (VM or bare metal).
 #
 #   sudo ./install.sh                      show what it will do, ask once, install (finds the kit next to this script)
 #   sudo ./install.sh --yes                the same without the question (CI, scripts, agents)
@@ -27,7 +27,8 @@
 #
 # What it does: checks the machine (arm64, Ubuntu 24.04, kernel >= 6.8, 4 KiB pages, >= 2 CPUs, >= 15 GiB RAM,
 # >= 80 GB free), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
-# binutils; build-essential is optional), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
+# binutils; build-essential is optional; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal, ffmpeg for
+# record --video), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
 # drop-in (PID-scoped teardown helpers for the service user; `frostline` for the admin), unpacks the kit, adds the
 # `frostline` command and the daily cleanup timer, then runs `frostline setup` and `frostline selftest`.
 set -euo pipefail
@@ -110,7 +111,7 @@ if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/fr
   elif [ "$MODE" = install ]; then bad "not a Frostline lab" "lab tree detected: refusing to install here"; exit 1
   else warn "not a Frostline lab" "lab tree detected: an install would refuse"; fi
 else ok "not a Frostline lab"; fi
-KIT_SHA=""; KIT_VER=""
+KIT_SHA=""; KIT_VER=""; KIT_REL=""
 if [ -n "$KIT" ]; then
   if [ -f "$KIT" ]; then
     members=$(tar -tf "$KIT" 2>/dev/null) || { bad "kit" "$KIT is not a readable tar"; members=""; }
@@ -123,7 +124,11 @@ if [ -n "$KIT" ]; then
     if [ ${#missing_k[@]} -eq 0 ]; then
       KIT_SHA=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin)["content_sha256"])')
       KIT_VER=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,sys;print(json.load(sys.stdin).get("version",""))')
-      ok "kit" "$(basename "$KIT") ($(du -h "$KIT" | cut -f1), version $KIT_VER, content ${KIT_SHA:0:12})"
+      # lab 4 L4-0189 (dogfood 4.34 #9): the release name (KIT-FILES.json "release"; older kits: the source-offer tarball name)
+      KIT_REL=$(tar -xOf "$KIT" ./stack/KIT-FILES.json | python3 -c 'import json,re,sys;m=re.search(r"canon(\d+\.\d+(?:\.\d+)?)",str(json.load(sys.stdin).get("release") or ""));print("canon "+m.group(1) if m else "")')
+      [ -n "$KIT_REL" ] || KIT_REL=$(tar -xOf "$KIT" ./stack/SOURCE-OFFER.json 2>/dev/null | python3 -c 'import json,re,sys;m=re.search(r"canon(\d+\.\d+(?:\.\d+)?)",str(json.load(sys.stdin).get("tarball") or ""));print("canon "+m.group(1) if m else "")' 2>/dev/null || true)
+      [ -n "$KIT_REL" ] && KIT_VER="$KIT_REL"
+      ok "kit" "$(basename "$KIT") ($(du -h "$KIT" | cut -f1), $KIT_VER, content ${KIT_SHA:0:12})"
     else bad "kit" "$KIT lacks: ${missing_k[*]}"; fi
   else bad "kit" "$KIT not found"; fi
 else
@@ -231,6 +236,40 @@ if [ ${#mm[@]} -gt 0 ] && [ "${FROSTLINE_NO_METAL_LIBS:-0}" != 1 ] && [ "$PHASE"
   METAL_PID=$!
   printf '  %s%s%s %-30s %sin the background (Flutter apps; optional)%s\n' "$G" "$OKM" "$N" "Metal libraries" "$D" "$N"
 elif [ ${#mm[@]} -gt 0 ]; then say INFO "Metal libraries (optional)" "not installed: ${mm[*]} (Flutter apps launch without Metal)"; fi
+# canon4.35 (alpha dogfood 4.34: React Native Skia blank on a fresh install, "MSL source compilation is not configured"): run-time
+# Metal shader compilation needs clang-19, llvm-19, llvm-19-dev (universe), pinned to the build the labs run (the MSL compiler
+# plugin is built against it; root); the current build when the archive no longer has it. Its own optional step after the Metal
+# libraries: a fresh cloud image may not have universe's package lists yet (MEASURED canon4.35 r3 VM: "Unable to locate package
+# clang-19" took the Metal libraries down with it when they shared one apt call), so the lists are refreshed first when needed.
+# FROSTLINE_NO_SHADER_COMPILER=1 skips it.
+# canon4.35 r8 (MEASURED r5 VMs: with these apt steps running during the runtime unpack, "Unpack and check" took 6m32s instead
+# of about 5m and the install 693-716 s): they run AFTER the install, detached (frostline selftest warns until they land).
+LLVM_PIN="1:19.1.1-1ubuntu1~24.04.2"
+SHADER_PKGS=(clang-19 llvm-19 llvm-19-dev); sm=(); for p in "${SHADER_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || sm+=("$p"); done
+[ "${FROSTLINE_NO_SHADER_COMPILER:-0}" = 1 ] && sm=()
+# lab 4 L4-0189 (dogfood 4.34 #5): `frostline record --video` encodes with ffmpeg; FROSTLINE_NO_FFMPEG=1 skips it.
+VIDEO_PKGS=(ffmpeg); vm=(); for p in "${VIDEO_PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || vm+=("$p"); done
+[ "${FROSTLINE_NO_FFMPEG:-0}" = 1 ] && vm=()
+optional_after_install(){   # writes and starts the detached optional-packages job (shader compiler, video encoder)
+  local job="$LOG.optional.sh"
+  { printf '#!/bin/bash\n# Frostline install: optional packages after the install (shader compiler: pinned LLVM 19; video encoder)\n'
+    printf 'exec >> %q 2>&1\n' "$LOG.optional"
+    printf 'echo "$(date -u +%%FT%%TZ) start"\n'
+    printf 'apt-cache show clang-19 >/dev/null 2>&1 && apt-cache show ffmpeg >/dev/null 2>&1 || apt-get update -qq\n'
+    if [ ${#sm[@]} -gt 0 ]; then
+      printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s || { echo "LLVM 19 %s is not in the archive; installing the current build"; apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s; } && echo "shader compiler: ok" || echo "shader compiler: FAILED (sudo apt install %s)"\n' \
+        "$(for p in "${sm[@]}"; do printf '%s=%s ' "$p" "$LLVM_PIN"; done)" "$LLVM_PIN" "${sm[*]}" "${sm[*]}"
+    fi
+    if [ ${#vm[@]} -gt 0 ]; then
+      printf 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=900 %s && echo "video encoder: ok" || echo "video encoder: FAILED (sudo apt install %s)"\n' "${vm[*]}" "${vm[*]}"
+    fi
+    printf 'echo "$(date -u +%%FT%%TZ) done"\n'; } > "$job"
+  chmod 0700 "$job"
+  setsid nohup bash "$job" > /dev/null 2>&1 < /dev/null &
+}
+if [ $(( ${#sm[@]} + ${#vm[@]} )) -gt 0 ] && [ "$PHASE" = apply ]; then
+  printf '  %s%s%s %-30s %safter the install, in the background (run-time Metal shaders, record --video; optional)%s\n' "$G" "$OKM" "$N" "Shader compiler, video encoder" "$D" "$N"
+elif [ $(( ${#sm[@]} + ${#vm[@]} )) -gt 0 ]; then say INFO "Shader compiler, video encoder (optional)" "after the install: ${sm[*]} ${vm[*]}"; fi
 if [ ${#want[@]} -gt 0 ]; then
   doit "Kernel setting (inotify watches)" sh -c "printf '%s\n' '# Frostline (install.sh)' $(printf "'%s' " "${want[@]}") > $SYSCTL_FILE && sysctl --system >/dev/null"
 fi
@@ -334,6 +373,8 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
   doit "Self-test" sudo -u "$SVC_USER" -H "$WRAP" selftest --json
+  if [ $(( ${#sm[@]} + ${#vm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
+    printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video encoder" "$D" "${sm[*]} ${vm[*]}" "$LOG.optional" "$N"; fi
 elif [ "$RUN_SETUP" = 1 ]; then would "runtime" "frostline setup (Apple iOS 26.5, about 12 min) + selftest"
 else say INFO "runtime" "skipped (--no-setup); later: frostline setup"; fi
 

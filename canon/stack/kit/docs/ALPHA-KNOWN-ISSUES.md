@@ -1,0 +1,102 @@
+# Frostline alpha: known issues
+
+For the private alpha, release 4.35. Every number was measured on this release unless it says otherwise. "Fresh machine"
+means a new 4-CPU, 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
+
+## Timings you can expect
+
+- **Install:** about 10 minutes (596 and 598 s on our last two fresh machines). Most of it is downloading and unpacking Apple's simulator runtime and checking it; a slower
+  download or disk makes it longer. The shader compiler (clang-19, llvm-19) and ffmpeg install after that, in the
+  background, for a minute or two; `frostline selftest` warns until they are in.
+- **First app after install:** about 14 s (13.6 s for an app that does not wait on the internet, 13.9 s for one that does; 11.4-15.7 s across
+  eight fresh-machine runs during this release). The shared cache builds in the background for about 10-15 minutes after
+  install; launches meanwhile take 12-16 s.
+- **Later launches:** 10-12.5 s cold (after the page cache is dropped); 7-10 s warm.
+- **UI tests (XCUITest):** the first test of a session about 2 minutes, each later run about 35 s.
+
+## Updates
+
+- **`frostline update` from 4.34 to 4.35** changes the runtime core, so the first time takes about 2.5 minutes (155 s measured): it launches
+  Settings once to build the new runtime view and LaunchServices' store. Your first app is then ready in about
+  18 s, and later apps start in 12-16 s while the shared cache rebuilds in the background (about 12 minutes).
+- **Updating to a kit this machine has set up before** (for example after a rollback) takes about 20 s, and apps start at
+  their normal speed.
+- **`--rollback`** takes 16-22 s; the previous kit's apps start from its cache (about 10 s).
+- An update to the kit you already run says so and changes nothing. A kit older than the alpha (4.33 and before) is
+  refused as an update target.
+
+## Fixed in 4.35
+
+- **Picking files from "On My iPhone"** works (KeePassium, Pocket Casts): the picker's tab bar (Recents / Shared / Browse)
+  now draws. The Recents tab can show "Content Unavailable" the first time; tap Browse (On My iPhone works) or Try Again.
+- **Pocket Casts plays a downloaded file**, and **reading media samples with AVAssetReader** works (both stopped the app
+  on 4.34).
+- **Go apps** (for example Outline, the VPN client) reach their first screen.
+- **Bevy (Rust game engine) apps** no longer crash on their first frame, and **RetroArch** draws its main menu.
+- **Saber (Flutter)** draws (it showed a blank screen on 4.34).
+- **Rotation:** `frostline rotate landscape-left` (and `XCUIDevice.shared.orientation` in UI tests) turns the device; apps
+  that support the orientation rotate.
+- **A tap outside an open menu** only dismisses the menu, as on iOS (it used to reach the control underneath).
+- **System pickers and browsers in your app's ui-tree** are on by default: `frostline ui-tree` lists what a system sheet
+  shows inside your app and hides it while your app covers it; taps on those labels work. `--variant nohostedtree` turns it off.
+- **`--clear-state`** now also resets app-group containers, preferences, cookies and caches, and works on `relaunch` and
+  `test`. It removes the app's keychain items too; `--keep-keychain` keeps them (as a Mac simulator reinstall does).
+- **`report` and `record`** write into your home folder (or `--out DIR`) as your own files.
+- **`frostline --version`** names the release.
+
+## Does not work yet
+
+- **Maps show a grid, not a map.** Apple's map tiles do not load, with or without internet: MapKit draws its placeholder
+  grid, with the scale bar, the Apple Maps logo and your location dot on top. Map overlays an app draws itself do draw.
+- **An app that opens many system connections can stop inside Apple's XPC library.** Our probe app, which exercises
+  about a hundred system frameworks in one run, stopped right after its MapKit checks in 12 of 20 runs on our busiest test
+  machine (0 of 8 on fresh machines). The runtime's background server runs out of file descriptors at that
+  point; it is being fixed. If an app stops with "BUG IN CLIENT OF LIBXPC" in `frostline doctor`, send us `frostline report`.
+- **React Native Skia apps on Skia's Graphite renderer draw blank canvases** (the React Native Skia example's Breathe and
+  Hue screens: header only; "failed to get the MTLFunction 'dawn_entry_point'" in `frostline logs --native`). Apps on
+  Skia's Ganesh Metal renderer (most React Native Skia apps today) draw.
+- **Bevy's 3D scenes do not draw yet:** the app runs and its UI draws, but the lit scene needs shader features the Metal
+  layer does not have yet.
+- **Some sign-up and server steps:** openHAB's and ownCloud's server setup, Delta's save state, Clipbara's rename and the
+  SwiftUI-Games menu do not complete in our tests.
+
+## Works, with caveats
+
+- **UI tests of apps that show web pages** (WKWebView) work: Wikipedia's 84-test UI suite passed 81, skipped 2 and failed 1.
+  A UI-test session stops after 60 minutes, so run long suites in parts: `frostline test DIR --max-tests-per-session 7`.
+- **Wikipedia's home tab sometimes waits about a minute in UI tests.** That is the app's own refresh spinner never
+  stopping (a bug in the app, not in Frostline).
+- **Web pages in apps (WKWebView)** load over HTTPS and render text in every script we tried, with images and scrolling.
+- **.NET apps (MAUI, Mono)** reach their first screen.
+- **Apps that link MapKit, Metal or RealityKit draw through the software Metal layer by default.** `--variant
+  noindiummetal` turns it off for an app.
+- **Typing under heavy load** (four devices at once) can still need a retry; one app at a time is reliable.
+- **Very large 3D scenes** run at the speed of the CPU renderer; OpenGL ES games like ClassiCube run at 54-58 fps.
+
+## Mac-only or hardware
+
+- Element X's logout crashes on the real Mac simulator too.
+- Camera apps have no camera.
+
+## Rare
+
+- An app very occasionally ends with a runtime fault when its background server connection drops; this release makes
+  the background server survive more of those cases. Report any you see.
+
+## Disk
+
+- Each kit keeps its own runtime views (about 0.5 GB). Setup, `update` and the daily cleanup keep the current kit's, the
+  last two kits' and the one the next update reuses, and remove the rest, plus any interrupted shared-cache build.
+
+## When something goes wrong
+
+- **A launch failed:** `frostline doctor` explains it; the app's own errors come first.
+- **An app is blank or stuck:** `frostline ui-tree` (is anything on screen?), `frostline screenshot`,
+  `frostline logs --native --tail 40`.
+- **Fresh app state:** `frostline up MyApp --clear-state`, or `frostline data clear MyApp`.
+- **Send us a bug:** `frostline report` writes one scrubbed `.tar.gz` into the current directory (or `--out DIR`) as your
+  file; it never uploads anything, and you send it.
+- **Tests need a Mac once:** `frostline test` needs Xcode 26.6 or later copied from a Mac
+  (`frostline setup --derive --xctest-platform /path/to/Xcode.app`); `frostline test DIR --list` works without it.
+- **Sessions end after 23 minutes** by default (`frostline up MyApp --minutes 60` for longer; `frostline status` shows
+  `remaining_s`).

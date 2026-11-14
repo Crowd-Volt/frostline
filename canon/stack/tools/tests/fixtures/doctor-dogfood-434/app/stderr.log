@@ -1,0 +1,7 @@
+linux-display bootstrap-reply routine=207 service=com.apple.system.notification_center decoded=1 error=124 provided=0 port=0 rc=0 n=1 sender=15471
+linux-display bootstrap-reply routine=804 service=com.apple.runningboard decoded=1 error=124 provided=0 port=0 rc=0 n=1 sender=15471
+frostline-dlopen-failed n=1 caller=CoreFoundation+0x54a78 path=/Volumes/SystemRoot/var/lib/frostline/sr-2717f2ba/p/runtime-resources/System/Library/PrivateFrameworks/AccessibilityUtilities.framework/AccessibilityUtilities error=dlopen(...): image not found
+frostline-dlopen-failed n=1 caller=CoreFoundation+0x54a78 path=/Volumes/SystemRoot/var/lib/frostline/cache/runtimes/ios-26.5-23F77-arm64/RuntimeRoot/System/Library/AccessibilityBundles/UIKit.axbundle/UIKit error=dlopen(...): image not found
+[skia] ** ERROR ** Async pipeline compiles failed, unable to add Recording commands
+[skia] ** ERROR ** Failed to create render pipeline (4): ShaderModuleMTL: Unable to create library object: Frostline Indium: MSL source compilation is not configured from produced MSL shader below:
+[skia] ** ERROR ** Async pipeline compiles failed, unable to add Recording commands

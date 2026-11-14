@@ -516,7 +516,22 @@ def r_push(ui, o, cfg):   # canon4.26: frostline push-file
     return lines
 
 
-RENDER = {'push-file': r_push, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
+def r_record(ui, o, cfg):
+    """lab 4 L4-0189 (dogfood 4.34 #5): say where the frames went and, with --video, whether a video was made and why not"""
+    if o.get('stop') and o.get('pid'):   # --background
+        return [_ok(ui, 'Recording in the background  %s' % _dim(ui, '(pid %s)' % o['pid'])), '  Stop  %s' % o['stop']]
+    lines = [_ok(ui, 'Recorded %s frames%s  %s' % (o.get('kept', '?'), (' at %s fps' % o['fps']) if o.get('fps') else '',
+                                                   _dim(ui, '(%s)' % o.get('out', ''))))]
+    if o.get('video'):
+        lines.append('  Video  %s' % o['video'])
+    elif o.get('video_wanted'):
+        lines.append('%s No video: %s' % (ui.mark('warn'), o.get('why') or 'the encoder failed'))
+        if o.get('next'):
+            lines.append('  %s  %s' % (_dim(ui, 'Next:'), o['next']))
+    return lines
+
+
+RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
           'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still')],
@@ -571,6 +586,11 @@ def overview(ui, cfg, read_session):
         version = json.loads((cfg.stack / 'KIT-FILES.json').read_text()).get('version') or '?'
     except (OSError, ValueError):
         pass
+    try:   # lab 4 L4-0189: the release (canon 4.34), not the recipe format
+        import frostline_config as FC
+        version = FC.kit_release(cfg.stack.parent) or version
+    except (ImportError, AttributeError):
+        pass
     layer = runtime_layer(cfg)
     ready = bool(layer) and (cfg.state / 'machine.json').is_file()
     apps = list_apps(cfg)
@@ -611,7 +631,8 @@ HELP = [
                               ('report', 'one scrubbed, audited bug bundle (.tar.gz) to send us'),
                               ('logs [--native]', "the app's logs"),
                               ('status', 'is something running?')]),
-    ('Agents and CI', [('mcp', 'MCP server on stdio (Claude Code: frostline mcp --connect)'),
+    ('Agents and CI', [('skill [--install]', 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code'),
+                       ('mcp', 'MCP server on stdio (Claude Code: frostline mcp --connect)'),
                        ('test DIR', 'run XCTest bundles, write JUnit XML'),
                        ('flow FILE.yaml', 'run a Maestro flow')]),
 ]

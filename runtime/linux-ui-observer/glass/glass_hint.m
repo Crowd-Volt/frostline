@@ -32,6 +32,23 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <string.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <stdlib.h>
+
+/* lab 2 t65 (security review 4.35 F3): every trigger and opt-out file of this hinter lives in the guest TMPDIR
+ * (/Users/runner/tmp), which the app can write. In the app's own process that is the app acting on itself. Built into a view
+ * service (FROSTLINE_GLASS_HINT_HOSTED, FrostlineHostedTree.dylib), the same files would let the app switch on diagnostics
+ * inside a system service (the layer/label probe wrote the service's label text where the app can read it). In that build
+ * no file is consulted: every flag reads as absent, and the probe, the image/gradient diagnostics and the gesture trace are
+ * compiled out. */
+static int gh_tmpflag(const char *path) {
+#ifdef FROSTLINE_GLASS_HINT_HOSTED
+    (void)path; return 0;
+#else
+    return access(path, F_OK) == 0;
+#endif
+}
 
 static NSPointerArray *gh_backdrops;   /* weak CABackdropLayer references from the last rescan */
 static NSPointerArray *gh_vblurs;      /* weak CABackdropLayers whose filter is variableBlur (app header) */
@@ -103,7 +120,7 @@ static double gh_vblur_radius(CALayer *l) {
 static int gh_vdrop_n;
 static void gh_drop_vibrant(CALayer *l) {
     static int keep = -1;
-    if (keep < 0) keep = access("/Users/runner/tmp/frostline-glass-keep-vibrant", F_OK) == 0;
+    if (keep < 0) keep = gh_tmpflag("/Users/runner/tmp/frostline-glass-keep-vibrant");
     if (keep || !l.filters.count || ![NSStringFromClass([l class]) isEqualToString:@"_UIMultiLayer"]) return;
     CALayer *button = l.superlayer, *content = button.superlayer, *platter = content.superlayer;
     NSString *cc = content.delegate ? NSStringFromClass([content.delegate class]) : @"";
@@ -490,7 +507,7 @@ static unsigned gh_lifted;
 static void gh_lift_scale(CALayer *b, double scale) {
     if (!(scale > 0 && scale < 0.999)) return;
     static int keep = -1;
-    if (keep < 0) keep = access("/Users/runner/tmp/frostline-glass-keep-scale", F_OK) == 0;
+    if (keep < 0) keep = gh_tmpflag("/Users/runner/tmp/frostline-glass-keep-scale");
     if (keep) return;
     @try {
         [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -743,6 +760,9 @@ static void gh_find_effects(UIView *v, NSMutableString *o, CALayer *root, int de
     for (UIView *s in v.subviews) gh_find_effects(s, o, root, depth + 1);
 }
 static void gh_probe(void) {
+#ifdef FROSTLINE_GLASS_HINT_HOSTED
+    return;   /* t65 (review F3): never in a view service */
+#endif
     static const char *trig = "/Users/runner/tmp/frostline-glass-probe-now";
     if (access(trig, F_OK) != 0 || gh_probe_k >= 40) return;
     double rx = 0, ry = 0, rw = 0, rh = 0; int region = 0;
@@ -863,7 +883,7 @@ static void gh_glyphs(CALayer *root, double t) {
  * (Darling networking), then delete this guard; until then it only acts when the app clears an image it already has. */
 static IMP gh_tab_orig[4]; static int gh_tab_kept, gh_tab_seen, gh_tab_off = -1;
 static BOOL gh_tab_guard_on(void) {
-    if (gh_tab_off < 0) gh_tab_off = access("/Users/runner/tmp/frostline-tab-guard-off", F_OK) == 0;
+    if (gh_tab_off < 0) gh_tab_off = gh_tmpflag("/Users/runner/tmp/frostline-tab-guard-off");
     return !gh_tab_off;
 }
 static void gh_tab_set(id self, SEL cmd, id img, int k, SEL getter) {
@@ -936,7 +956,7 @@ static void gh_gr_dump_view(UIView *v, double now) {
 }
 static void gh_gr_set_state(UIGestureRecognizer *self, SEL cmd, UIGestureRecognizerState st) {
     double now = gh_now_ms();
-    if (now - gh_gr_checked > 500) { gh_gr_checked = now; gh_gr_on = access("/Users/runner/tmp/frostline-gesture-trace", F_OK) == 0; }
+    if (now - gh_gr_checked > 500) { gh_gr_checked = now; gh_gr_on = gh_tmpflag("/Users/runner/tmp/frostline-gesture-trace"); }
     if (gh_gr_on && gh_gr_lines < 4000) {
         gh_gr_lines++;
         long taps = -1, touches = -1;
@@ -954,7 +974,7 @@ static void gh_gr_set_state(UIGestureRecognizer *self, SEL cmd, UIGestureRecogni
  * -[UIGestureRecognizer setEnabled:NO] on a recognizer requiring 2 taps or a long press requiring 1 tap (zoom gestures). */
 static IMP gh_ge_orig;
 static void gh_gr_set_enabled(UIGestureRecognizer *self, SEL cmd, BOOL en) {
-    if (!en && access("/Users/runner/tmp/frostline-gesture-trace", F_OK) == 0 && [self respondsToSelector:@selector(numberOfTapsRequired)]) {
+    if (!en && gh_tmpflag("/Users/runner/tmp/frostline-gesture-trace") && [self respondsToSelector:@selector(numberOfTapsRequired)]) {
         long taps = (long)((NSUInteger (*)(id, SEL))objc_msgSend)(self, @selector(numberOfTapsRequired));
         BOOL lp = [self isKindOfClass:[UILongPressGestureRecognizer class]];
         if ((!lp && taps == 2) || (lp && taps == 1)) {
@@ -996,10 +1016,10 @@ static NSArray<UIWindow *> *gh_windows(void) {
         for (UIWindow *w in ((UIWindowScene *)scene).windows) add(w);
     }
     SEL all = NSSelectorFromString(@"allWindowsIncludingInternalWindows:onlyVisibleWindows:");
-    if ([UIWindow respondsToSelector:all] && access("/Users/runner/tmp/frostline-glass-keywindow-only", F_OK) != 0) {
+    if ([UIWindow respondsToSelector:all] && !gh_tmpflag("/Users/runner/tmp/frostline-glass-keywindow-only")) {
         NSArray *ws = ((NSArray *(*)(id, SEL, BOOL, BOOL))objc_msgSend)([UIWindow class], all, YES, YES);
         if ([ws isKindOfClass:[NSArray class]]) for (UIWindow *w in ws) add(w);
-    } else if (access("/Users/runner/tmp/frostline-glass-keywindow-only", F_OK) == 0) {
+    } else if (gh_tmpflag("/Users/runner/tmp/frostline-glass-keywindow-only")) {
         UIWindow *key = nil; for (UIWindow *w in out) if (!key || w.isKeyWindow) key = w;
         [out removeAllObjects]; if (key) [out addObject:key];
     }
@@ -1013,20 +1033,60 @@ static CALayer *gh_root_of(CALayer *l) {
     while (t.superlayer && hops++ < 200) t = t.superlayer;
     return t;
 }
+#ifdef FROSTLINE_GLASS_HINT_HOSTED
+static char gh_vs_token[80];   /* t65 (review F11): see frostline_glass_hint_install */
+#endif
+/* t65 (review F4): the hint file is written to a fresh, unpredictable name created with O_CREAT|O_EXCL|O_NOFOLLOW (an app can
+ * plant no symlink or file there in advance), then renamed over the published name (rename replaces a planted symlink itself,
+ * never its target). Before, the fixed .tmp name was opened following symlinks: from a view service, that let the app point
+ * the service's write at any file the service can write. */
+static BOOL gh_write_file(const char *dir, const char *dst, NSData *bytes) {
+    char tmp[256]; int fd = -1;
+    for (int tries = 0; tries < 4 && fd < 0; tries++) {
+        snprintf(tmp, sizeof(tmp), "%s/.frostline-glass-hints-%d-%08x%08x.tmp", dir, (int)getpid(), arc4random(), arc4random());
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
+        if (fd < 0 && errno != EEXIST) return NO;
+    }
+    if (fd < 0) return NO;
+    const char *p = bytes.bytes; size_t left = bytes.length; BOOL ok = YES;
+    while (left) { ssize_t w = write(fd, p, left); if (w < 0) { if (errno == EINTR) continue; ok = NO; break; } p += w; left -= (size_t)w; }
+    close(fd);
+    if (ok && rename(tmp, dst) == 0) return YES;
+    unlink(tmp);
+    return NO;
+}
 static unsigned gh_hot_until;   /* lab 2 glass phase M: rescan every tick until this tick */
+#ifdef FROSTLINE_GLASS_HINT_HOSTED
+static void gh_hosted_clear(void) {   /* lab 2 C174: the service's window went away (picker dismissed): drop its hints once */
+    if (!gh_last.length) return;
+    gh_last = @"";
+    char p[128]; snprintf(p, sizeof(p), "/Users/runner/tmp/frostline-glass-hints-vs-%d.txt", (int)getpid());
+    unlink(p);
+}
+#endif
 static void gh_grad_diag_now(void);
 static void gh_tick(void) {
+#ifndef FROSTLINE_GLASS_HINT_HOSTED   /* t65 (review F3): the on-demand diagnostics never run in a view service */
     if (access("/Users/runner/tmp/frostline-image-diag-now", F_OK) == 0) { unlink("/Users/runner/tmp/frostline-image-diag-now"); gh_img_diag_now(); }
     if (access("/Users/runner/tmp/frostline-grad-diag-now", F_OK) == 0) { unlink("/Users/runner/tmp/frostline-grad-diag-now"); gh_grad_diag_now(); }
+#endif
     @try {
         UIWindow *key = nil;
         for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
             if (![scene isKindOfClass:[UIWindowScene class]]) continue;
             for (UIWindow *w in ((UIWindowScene *)scene).windows) if (!w.hidden && (!key || w.isKeyWindow)) key = w;
         }
+        NSArray<UIWindow *> *wins = gh_windows();   /* lab 2 C43 */
+        /* lab 2 C174 (MEASURED t64 kpg3): a view service (the document picker's DocumentManager service) has no connected scene; its
+         * one window is full screen at 0,0 (window points = screen points) and key. Without this the service's glass was never
+         * lifted, its tab glyphs kept the backdrop-aware vibrancy the lens erases, and no hint reached DisplayHost: the picker's tab
+         * bar (Recents / Shared / Browse) was not drawn. */
+        if (!key) for (UIWindow *w in wins) if (!key || w.isKeyWindow) key = w;
+#ifdef FROSTLINE_GLASS_HINT_HOSTED
+        if (!key) { gh_hosted_clear(); return; }   /* lab 2 C174: a dismissed service's shapes must not match the app's glass */
+#endif
         if (!key) return;
         CALayer *root = key.layer;
-        NSArray<UIWindow *> *wins = gh_windows();   /* lab 2 C43 */
         /* lab 2 glass phase M (MEASURED, GlassEffectContainer morph): SwiftUI replaces the group's backdrop at the transition's start
          * (scale 0.25); found only by the 1 s rescan, it stayed unlifted and DisplayHost skipped its glass for up to 1.6 s. While the
          * hints are changing (an animation in flight, gh_hot_until) the tree is rescanned every tick (100 ms); idle stays 1 s. */
@@ -1114,13 +1174,21 @@ static void gh_tick(void) {
         /* phase C (MEASURED g37): the Darling prefix has no private/tmp, so the original path never existed; the app
          * TMPDIR (/Users/runner/tmp, recipe --tmpdir) does and DisplayHost (same prefix) reads it */
         static const char *dirs[] = {"/Users/runner/tmp", "/private/tmp"};
+#ifdef FROSTLINE_GLASS_HINT_HOSTED
+        if (!gh_vs_token[0]) return;   /* t65: no DisplayHost token, no service file */
+        out = [NSMutableString stringWithFormat:@"W %s\n%@", gh_vs_token, out];
+#endif
+        NSData *bytes = [out dataUsingEncoding:NSUTF8StringEncoding];
         for (int i = 0; i < 2; i++) {
-            NSString *tmp = [NSString stringWithFormat:@"%s/.frostline-glass-hints.tmp", dirs[i]];
-            if (![out writeToFile:tmp atomically:NO encoding:NSUTF8StringEncoding error:nil]) continue;
-            char dst[256]; snprintf(dst, sizeof(dst), "%s/frostline-glass-hints.txt", dirs[i]);
-            if (rename(tmp.fileSystemRepresentation, dst) == 0) break;
-        }
-    } @catch (NSException *x) { (void)x; }
+            char dst[256];
+#ifdef FROSTLINE_GLASS_HINT_HOSTED
+            /* lab 2 C174: a view service's hints go to their own file; DisplayHost (glass_ca.c) merges the live ones */
+            snprintf(dst, sizeof(dst), "%s/frostline-glass-hints-vs-%d.txt", dirs[i], (int)getpid());
+#else
+            snprintf(dst, sizeof(dst), "%s/frostline-glass-hints.txt", dirs[i]);
+#endif
+            if (gh_write_file(dirs[i], dst, bytes)) break;
+        }    } @catch (NSException *x) { (void)x; }
 }
 
 /* ---- lab 2 phase J (runtime): catalog system colour fallback ----
@@ -1170,7 +1238,7 @@ static id gh_catres(id self, SEL cmd, id tc) {
     static ptrdiff_t ivoff = -1; static dispatch_once_t once; static int off = -1;
     dispatch_once(&once, ^{ Ivar iv = class_getInstanceVariable(NSClassFromString(@"UIDynamicCatalogSystemColor"), "_cuiColorName");
                             if (iv) ivoff = ivar_getOffset(iv);
-                            off = access("/Users/runner/tmp/frostline-color-fallback-off", F_OK) == 0; gh_catcache = [NSMutableDictionary dictionary]; gh_catlogged = [NSMutableSet set]; });
+                            off = gh_tmpflag("/Users/runner/tmp/frostline-color-fallback-off"); gh_catcache = [NSMutableDictionary dictionary]; gh_catlogged = [NSMutableSet set]; });
     if (off || ivoff < 0) return r;
     /* MEASURED (l2j-m14): _cuiColorName is a small integer id (7 = labelColor's), not an object; the name is taken from
      * the colour's own description ("...; name = labelColor>") and cached by that id */
@@ -1277,9 +1345,23 @@ static void gh_grad_diag_now(void) {
     fprintf(stderr, "frostline-grad diag done\n");
 }
 __attribute__((constructor)) static void frostline_glass_hint_install(void) {
+#ifdef FROSTLINE_GLASS_HINT_HOSTED
+    /* lab 2 C174: built into FrostlineHostedTree.dylib for view-service jobs. The same library is inserted into a UI test's
+     * top-level app under test (launchd UIKitApplication:<id>), which is not a view service: unchanged there. */
+    { const char *role = getenv("XPC_SERVICE_NAME"); if (role && !strncmp(role, "UIKitApplication:", 17)) return; }
+#endif
     gh_catcolor_install();
     gh_tab_guard_install();
-    gh_gr_install();
+#ifdef FROSTLINE_GLASS_HINT_HOSTED
+    /* t65 (review F11): the service proves its hint file to DisplayHost with the token DisplayHost's launcher gave this job
+     * (launcher.c, vs_ jobs only); no token = no service file at all. Removed from the environment so children do not inherit it. */
+    { const char *t = getenv("FROSTLINE_GLASS_VS_TOKEN");
+      if (t && strlen(t) >= 16 && strlen(t) < sizeof(gh_vs_token)) { strcpy(gh_vs_token, t); }
+      unsetenv("FROSTLINE_GLASS_VS_TOKEN"); }
+    (void)gh_gr_install; (void)gh_img_diag_now; (void)gh_grad_diag_now;
+#else
+    gh_gr_install();   /* t65 (review F3): the gesture trace is not built into view services */
+#endif
     dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
     dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), NSEC_PER_SEC / 10, NSEC_PER_SEC / 50);
     dispatch_source_set_event_handler(timer, ^{ gh_tick(); });

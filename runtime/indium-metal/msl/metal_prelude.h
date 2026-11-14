@@ -15,8 +15,12 @@ typedef __PTRDIFF_TYPE__ ptrdiff_t;
 typedef signed char int8_t; typedef unsigned char uint8_t; typedef short int16_t; typedef unsigned short uint16_t;
 typedef int int32_t; typedef unsigned int uint32_t; typedef long int64_t; typedef unsigned long uint64_t;
 
+#ifndef FLMSL_REVERSE_BITS_TYPECHECK
 #define short int
 typedef uint ushort;
+#else
+typedef unsigned short ushort;
+#endif
 #define atomic_uint __msl_atomic_uint
 #define atomic_int __msl_atomic_int
 typedef half __msl_real_half; typedef half __msl_real_half2 __attribute__((ext_vector_type(2))); typedef half __msl_real_half3 __attribute__((ext_vector_type(3))); typedef half __msl_real_half4 __attribute__((ext_vector_type(4)));
@@ -46,11 +50,23 @@ typedef float2 half2;
 typedef float3 half3;
 typedef float4 half4;
 typedef int2 bool2;
+#ifndef FLMSL_REVERSE_BITS_TYPECHECK
 typedef int2 short2; typedef uint2 ushort2;
+#else
+typedef short short2 __attribute__((ext_vector_type(2))); typedef ushort ushort2 __attribute__((ext_vector_type(2)));
+#endif
 typedef int3 bool3;
+#ifndef FLMSL_REVERSE_BITS_TYPECHECK
 typedef int3 short3; typedef uint3 ushort3;
+#else
+typedef short short3 __attribute__((ext_vector_type(3))); typedef ushort ushort3 __attribute__((ext_vector_type(3)));
+#endif
 typedef int4 bool4;
+#ifndef FLMSL_REVERSE_BITS_TYPECHECK
 typedef int4 short4; typedef uint4 ushort4;
+#else
+typedef short short4 __attribute__((ext_vector_type(4))); typedef ushort ushort4 __attribute__((ext_vector_type(4)));
+#endif
 struct packed_float2;
 struct packed_float3;
 struct packed_float4;
@@ -110,6 +126,14 @@ template<> struct vtr<long4> { static constexpr int n = 4; typedef long e; stati
 template<> struct vtr<ulong2> { static constexpr int n = 2; typedef ulong e; static constexpr bool vec = true; };
 template<> struct vtr<ulong3> { static constexpr int n = 3; typedef ulong e; static constexpr bool vec = true; };
 template<> struct vtr<ulong4> { static constexpr int n = 4; typedef ulong e; static constexpr bool vec = true; };
+#ifdef FLMSL_REVERSE_BITS_TYPECHECK
+template<> struct vtr<short2> { static constexpr int n = 2; typedef short e; static constexpr bool vec = true; };
+template<> struct vtr<short3> { static constexpr int n = 3; typedef short e; static constexpr bool vec = true; };
+template<> struct vtr<short4> { static constexpr int n = 4; typedef short e; static constexpr bool vec = true; };
+template<> struct vtr<ushort2> { static constexpr int n = 2; typedef ushort e; static constexpr bool vec = true; };
+template<> struct vtr<ushort3> { static constexpr int n = 3; typedef ushort e; static constexpr bool vec = true; };
+template<> struct vtr<ushort4> { static constexpr int n = 4; typedef ushort e; static constexpr bool vec = true; };
+#endif
 
 template<class E, class A> FLMSL_INLINE void put(E* b, int& k, A a) {
   if constexpr (vtr<A>::vec) { for (int i = 0; i < vtr<A>::n; i++) b[k++] = (E)a[i]; } else { b[k++] = (E)a; }
@@ -947,6 +971,40 @@ template<class V> FLMSL_INLINE bool any(V v) { for (int i = 0; i < __msl::vtr<V>
 void __air_discard() __asm__("air.discard_fragment");
 FLMSL_INLINE void discard_fragment() { __air_discard(); }
 
+FLMSL_INLINE char reverse_bits(char x) { ulong u=(ulong)x, result=0; for (uint i=0;i<8;++i) result=(result<<1)|((u>>i)&1ul); return (char)result; }
+FLMSL_INLINE char2 reverse_bits(char2 x) { char2 result; for (uint i=0;i<2;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE char3 reverse_bits(char3 x) { char3 result; for (uint i=0;i<3;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE char4 reverse_bits(char4 x) { char4 result; for (uint i=0;i<4;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE uchar reverse_bits(uchar x) { ulong u=(ulong)x, result=0; for (uint i=0;i<8;++i) result=(result<<1)|((u>>i)&1ul); return (uchar)result; }
+FLMSL_INLINE uchar2 reverse_bits(uchar2 x) { uchar2 result; for (uint i=0;i<2;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE uchar3 reverse_bits(uchar3 x) { uchar3 result; for (uint i=0;i<3;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE uchar4 reverse_bits(uchar4 x) { uchar4 result; for (uint i=0;i<4;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE int reverse_bits(int x) { ulong u=(ulong)x, result=0; for (uint i=0;i<32;++i) result=(result<<1)|((u>>i)&1ul); return (int)result; }
+FLMSL_INLINE int2 reverse_bits(int2 x) { int2 result; for (uint i=0;i<2;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE int3 reverse_bits(int3 x) { int3 result; for (uint i=0;i<3;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE int4 reverse_bits(int4 x) { int4 result; for (uint i=0;i<4;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE uint reverse_bits(uint x) { ulong u=(ulong)x, result=0; for (uint i=0;i<32;++i) result=(result<<1)|((u>>i)&1ul); return (uint)result; }
+FLMSL_INLINE uint2 reverse_bits(uint2 x) { uint2 result; for (uint i=0;i<2;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE uint3 reverse_bits(uint3 x) { uint3 result; for (uint i=0;i<3;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE uint4 reverse_bits(uint4 x) { uint4 result; for (uint i=0;i<4;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE long reverse_bits(long x) { ulong u=(ulong)x, result=0; for (uint i=0;i<64;++i) result=(result<<1)|((u>>i)&1ul); return (long)result; }
+FLMSL_INLINE long2 reverse_bits(long2 x) { long2 result; for (uint i=0;i<2;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE long3 reverse_bits(long3 x) { long3 result; for (uint i=0;i<3;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE long4 reverse_bits(long4 x) { long4 result; for (uint i=0;i<4;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE ulong reverse_bits(ulong x) { ulong u=(ulong)x, result=0; for (uint i=0;i<64;++i) result=(result<<1)|((u>>i)&1ul); return (ulong)result; }
+FLMSL_INLINE ulong2 reverse_bits(ulong2 x) { ulong2 result; for (uint i=0;i<2;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE ulong3 reverse_bits(ulong3 x) { ulong3 result; for (uint i=0;i<3;++i) result[i]=reverse_bits(x[i]); return result; }
+FLMSL_INLINE ulong4 reverse_bits(ulong4 x) { ulong4 result; for (uint i=0;i<4;++i) result[i]=reverse_bits(x[i]); return result; }
+#ifdef FLMSL_REVERSE_BITS_TYPECHECK
+short reverse_bits(short) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
+short2 reverse_bits(short2) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
+short3 reverse_bits(short3) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
+short4 reverse_bits(short4) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
+ushort reverse_bits(ushort) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
+ushort2 reverse_bits(ushort2) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
+ushort3 reverse_bits(ushort3) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
+ushort4 reverse_bits(ushort4) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
+#endif
 struct float2x2 { float2 columns[2];
   float2x2() = default;
   FLMSL_INLINE constexpr float2x2(float2 c0, float2 c1) : columns{c0, c1} {}
@@ -1088,10 +1146,18 @@ FLMSL_INLINE float3x3 operator*(float3x3 a, float3x3 b) { float3x3 r; for (int i
 FLMSL_INLINE float3x3 transpose(float3x3 a) { float3x3 r; for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) r.columns[i][j] = a.columns[j][i]; return r; }
 FLMSL_INLINE float4x4 operator*(float4x4 a, float4x4 b) { float4x4 r; for (int i = 0; i < 4; i++) r.columns[i] = a * b.columns[i]; return r; }
 FLMSL_INLINE float4x4 transpose(float4x4 a) { float4x4 r; for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) r.columns[i][j] = a.columns[j][i]; return r; }
+FLMSL_INLINE float3x2 transpose(float2x3 a) { float3x2 result; for (int i = 0; i < 3; ++i) for (int j = 0; j < 2; ++j) result.columns[i][j] = a.columns[j][i]; return result; }
+FLMSL_INLINE float4x2 transpose(float2x4 a) { float4x2 result; for (int i = 0; i < 4; ++i) for (int j = 0; j < 2; ++j) result.columns[i][j] = a.columns[j][i]; return result; }
+FLMSL_INLINE float2x3 transpose(float3x2 a) { float2x3 result; for (int i = 0; i < 2; ++i) for (int j = 0; j < 3; ++j) result.columns[i][j] = a.columns[j][i]; return result; }
+FLMSL_INLINE float4x3 transpose(float3x4 a) { float4x3 result; for (int i = 0; i < 4; ++i) for (int j = 0; j < 3; ++j) result.columns[i][j] = a.columns[j][i]; return result; }
+FLMSL_INLINE float2x4 transpose(float4x2 a) { float2x4 result; for (int i = 0; i < 2; ++i) for (int j = 0; j < 4; ++j) result.columns[i][j] = a.columns[j][i]; return result; }
+FLMSL_INLINE float3x4 transpose(float4x3 a) { float3x4 result; for (int i = 0; i < 3; ++i) for (int j = 0; j < 4; ++j) result.columns[i][j] = a.columns[j][i]; return result; }
 
 struct _texture_1d_t; struct _texture_2d_t; struct _texture_2d_array_t; struct _texture_3d_t; struct _texture_cube_t; struct _depth_2d_t;
+struct _depth_cube_t; struct _depth_2d_array_t; struct _depth_cube_array_t;
 struct _sampler_t;
 enum class access { sample, read, write, read_write };
+enum class component { x, y, z, w };
 struct level { float lod; FLMSL_INLINE explicit level(float l) : lod(l) {} };
 // lab 3 v54 L3-0304: gradient2d (Skia's sampleGrad). Iridium has no gradient sample, so texture2d::sample(s, c, gradient2d)
 // samples at the explicit LOD the gradients select (log2 of the longer texel-space derivative: the isotropic choice).
@@ -1138,15 +1204,21 @@ struct sampler { __constant _sampler_t* s; ulong st;
   constexpr sampler() : s(nullptr), st(__msl_s::sdefault) {}
   template<class... A> constexpr explicit sampler(A... a) : s(nullptr), st(__msl_s::spack(a...)) {}
   FLMSL_INLINE __constant _sampler_t* ptr() const { return s ? s : (__constant _sampler_t*)st; }
+  // Only comparison calls select the measured default 'never'; ordinary sampling
+  // retains its existing bytes. Explicit compare_func encodings are unchanged.
+  FLMSL_INLINE __constant _sampler_t* compare_ptr() const { return s ? s : (__constant _sampler_t*)((st & (15ul<<16)) ? st : (st | (8ul<<16))); }
 };
 
 float4 __air_sample_2d_float(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d.v4f32");
+float4 __air_gather_2d_float(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, int, int) __asm__("air.gather_texture_2d.v4f32");
 float4 __air_read_2d_float(__global _texture_2d_t*, uint2, uint) __asm__("air.read_texture_2d.v4f32");
 void __air_write_2d_float(__global _texture_2d_t*, uint2, float4, uint) __asm__("air.write_texture_2d.v4f32");
 int4 __air_sample_2d_int(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d.v4i32");
+int4 __air_gather_2d_int(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, int, int) __asm__("air.gather_texture_2d.v4i32");
 int4 __air_read_2d_int(__global _texture_2d_t*, uint2, uint) __asm__("air.read_texture_2d.v4i32");
 void __air_write_2d_int(__global _texture_2d_t*, uint2, int4, uint) __asm__("air.write_texture_2d.v4i32");
 uint4 __air_sample_2d_uint(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d.v4i32");
+uint4 __air_gather_2d_uint(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, int, int) __asm__("air.gather_texture_2d.v4i32");
 uint4 __air_read_2d_uint(__global _texture_2d_t*, uint2, uint) __asm__("air.read_texture_2d.v4i32");
 void __air_write_2d_uint(__global _texture_2d_t*, uint2, uint4, uint) __asm__("air.write_texture_2d.v4i32");
 float4 __air_sample_1da_float(__global _texture_1d_t*, __constant _sampler_t*, float, int, bool, int, bool, float, float, int) __asm__("air.sample_texture_1d_array.v4f32");
@@ -1214,6 +1286,7 @@ template<access A> struct texture2d<float, A> { __global _texture_2d_t* t;
   FLMSL_INLINE float4 sample(sampler s, float2 c, gradient2d g) const { float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
     return __air_sample_2d_float(t, s.ptr(), c, true, (int2)0, true, fmax(l, 0.0f), 0.0f, 0); }
+  FLMSL_INLINE float4 gather(sampler s, float2 c, int2 offset = (int2)0, component channel = component::x) const { static_assert(A == access::sample, "gather requires sample access"); return __air_gather_2d_float(t, s.ptr(), c, true, offset, (int)channel, (int)channel); }
   FLMSL_INLINE float4 read(uint2 c, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2d_float(t, c, lod); }
   FLMSL_INLINE void write(float4 value, uint2 c, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2d_float(t, c, value, lod); }
 
@@ -1228,6 +1301,7 @@ template<access A> struct texture2d<int, A> { __global _texture_2d_t* t;
   FLMSL_INLINE int4 sample(sampler s, float2 c, gradient2d g) const { float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
     return __air_sample_2d_int(t, s.ptr(), c, true, (int2)0, true, fmax(l, 0.0f), 0.0f, 0); }
+  FLMSL_INLINE int4 gather(sampler s, float2 c, int2 offset = (int2)0, component channel = component::x) const { static_assert(A == access::sample, "gather requires sample access"); return __air_gather_2d_int(t, s.ptr(), c, true, offset, (int)channel, (int)channel); }
   FLMSL_INLINE int4 read(uint2 c, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2d_int(t, c, lod); }
   FLMSL_INLINE void write(int4 value, uint2 c, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2d_int(t, c, value, lod); }
 
@@ -1242,6 +1316,7 @@ template<access A> struct texture2d<uint, A> { __global _texture_2d_t* t;
   FLMSL_INLINE uint4 sample(sampler s, float2 c, gradient2d g) const { float2 sz = __msl::make<float2>((float)get_width(), (float)get_height());
     float2 a = g.dx * sz, b = g.dy * sz; float l = 0.5f * log2(fmax(fmax(dot(a, a), dot(b, b)), 1e-20f));
     return __air_sample_2d_uint(t, s.ptr(), c, true, (int2)0, true, fmax(l, 0.0f), 0.0f, 0); }
+  FLMSL_INLINE uint4 gather(sampler s, float2 c, int2 offset = (int2)0, component channel = component::x) const { static_assert(A == access::sample, "gather requires sample access"); return __air_gather_2d_uint(t, s.ptr(), c, true, offset, (int)channel, (int)channel); }
   FLMSL_INLINE uint4 read(uint2 c, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2d_uint(t, c, lod); }
   FLMSL_INLINE void write(uint4 value, uint2 c, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2d_uint(t, c, value, lod); }
 
@@ -1253,6 +1328,8 @@ float4 __air_sample_2da_float(__global _texture_2d_t*, __constant _sampler_t*, f
 float4 __air_read_2da_float(__global _texture_2d_t*, uint2, uint, uint) __asm__("air.read_texture_2d_array.v4f32");
 void __air_write_2da_float(__global _texture_2d_t*, uint2, uint, float4, uint) __asm__("air.write_texture_2d_array.v4f32");
 template<access A> struct texture2d_array<float, A> { __global _texture_2d_t* t;
+  FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
+  FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
   FLMSL_INLINE float4 read(uint2 coord, uint layer, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_float(t, coord, layer, lod); }
   FLMSL_INLINE void write(float4 value, uint2 coord, uint layer, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_float(t, coord, layer, value, lod); }
   FLMSL_INLINE float4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_float(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
@@ -1262,6 +1339,8 @@ int4 __air_sample_2da_int(__global _texture_2d_t*, __constant _sampler_t*, float
 int4 __air_read_2da_int(__global _texture_2d_t*, uint2, uint, uint) __asm__("air.read_texture_2d_array.v4i32");
 void __air_write_2da_int(__global _texture_2d_t*, uint2, uint, int4, uint) __asm__("air.write_texture_2d_array.v4i32");
 template<access A> struct texture2d_array<int, A> { __global _texture_2d_t* t;
+  FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
+  FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
   FLMSL_INLINE int4 read(uint2 coord, uint layer, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_int(t, coord, layer, lod); }
   FLMSL_INLINE void write(int4 value, uint2 coord, uint layer, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_int(t, coord, layer, value, lod); }
   FLMSL_INLINE int4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_int(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
@@ -1271,10 +1350,125 @@ uint4 __air_sample_2da_uint(__global _texture_2d_t*, __constant _sampler_t*, flo
 uint4 __air_read_2da_uint(__global _texture_2d_t*, uint2, uint, uint) __asm__("air.read_texture_2d_array.v4i32");
 void __air_write_2da_uint(__global _texture_2d_t*, uint2, uint, uint4, uint) __asm__("air.write_texture_2d_array.v4i32");
 template<access A> struct texture2d_array<uint, A> { __global _texture_2d_t* t;
+  FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
+  FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
   FLMSL_INLINE uint4 read(uint2 coord, uint layer, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_uint(t, coord, layer, lod); }
   FLMSL_INLINE void write(uint4 value, uint2 coord, uint layer, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_uint(t, coord, layer, value, lod); }
   FLMSL_INLINE uint4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_uint(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
   FLMSL_INLINE uint4 sample(sampler s, float2 c, uint layer, level l) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_uint(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }
+};
+float4 __air_gather_depth_2d(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, int, int) __asm__("air.gather_texture_2d.v4f32");
+template<class T, access A = access::sample> struct depth2d;
+template<access A> struct depth2d<float, A> {
+  static_assert(A == access::sample || A == access::read, "depth textures require sample or read access");
+  __global _texture_2d_t* t;
+  FLMSL_INLINE float read(uint2 coord, uint lod = 0) const { return __air_read_2d_float(t, coord, lod).x; }
+  FLMSL_INLINE float4 gather(sampler s, float2 coord, int2 offset = (int2)0) const { static_assert(A == access::sample, "gather requires sample access"); return __air_gather_depth_2d(t, s.ptr(), coord, true, offset, 0, 0); }
+  FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
+  FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
+};
+template<class T, access A = access::sample> struct texture3d;
+float4 __air_sample_3d_float(__global _texture_3d_t*, __constant _sampler_t*, float3, bool, int3, bool, float, float, int) __asm__("air.sample_texture_3d.v4f32");
+float4 __air_read_3d_float(__global _texture_3d_t*, uint3, uint) __asm__("air.read_texture_3d.v4f32");
+void __air_write_3d_float(__global _texture_3d_t*, uint3, float4, uint) __asm__("air.write_texture_3d.v4f32");
+int4 __air_sample_3d_int(__global _texture_3d_t*, __constant _sampler_t*, float3, bool, int3, bool, float, float, int) __asm__("air.sample_texture_3d.v4i32");
+int4 __air_read_3d_int(__global _texture_3d_t*, uint3, uint) __asm__("air.read_texture_3d.v4i32");
+void __air_write_3d_int(__global _texture_3d_t*, uint3, int4, uint) __asm__("air.write_texture_3d.v4i32");
+uint4 __air_sample_3d_uint(__global _texture_3d_t*, __constant _sampler_t*, float3, bool, int3, bool, float, float, int) __asm__("air.sample_texture_3d.v4i32");
+uint4 __air_read_3d_uint(__global _texture_3d_t*, uint3, uint) __asm__("air.read_texture_3d.v4i32");
+void __air_write_3d_uint(__global _texture_3d_t*, uint3, uint4, uint) __asm__("air.write_texture_3d.v4i32");
+uint __air_width_3d(__global _texture_3d_t*, uint) __asm__("air.get_width_texture_3d");
+uint __air_height_3d(__global _texture_3d_t*, uint) __asm__("air.get_height_texture_3d");
+uint __air_depth_3d(__global _texture_3d_t*, uint) __asm__("air.get_depth_texture_3d");
+template<access A> struct texture3d<float, A> { __global _texture_3d_t* t;
+ FLMSL_INLINE float4 read(uint3 c, uint lod=0) const { static_assert(A!=access::write,"read requires sample/read/read_write access"); return __air_read_3d_float(t,c,lod); }
+ FLMSL_INLINE void write(float4 v, uint3 c, uint lod=0) const { static_assert(A==access::write || A==access::read_write,"write requires write/read_write access"); __air_write_3d_float(t,c,v,lod); }
+ FLMSL_INLINE float4 sample(sampler s, float3 c, int3 offset=(int3)0) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_3d_float(t,s.ptr(),c,true,offset,false,0.0f,0.0f,0); }
+ FLMSL_INLINE float4 sample(sampler s, float3 c, level l, int3 offset=(int3)0) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_3d_float(t,s.ptr(),c,true,offset,true,l.lod,0.0f,0); }
+ FLMSL_INLINE float4 sample(sampler s, float3 c, bias b, int3 offset=(int3)0) const { static_assert(A==access::sample,"sampling requires sample access"); static_assert(A!=A,"texture3d bias sampling is not supported yet"); return (float4)0; }
+ FLMSL_INLINE uint get_width(uint lod=0) const { return __air_width_3d(t,lod); }
+ FLMSL_INLINE uint get_height(uint lod=0) const { return __air_height_3d(t,lod); }
+ FLMSL_INLINE uint get_depth(uint lod=0) const { return __air_depth_3d(t,lod); }
+};
+template<access A> struct texture3d<int, A> { __global _texture_3d_t* t;
+ FLMSL_INLINE int4 read(uint3 c, uint lod=0) const { static_assert(A!=access::write,"read requires sample/read/read_write access"); return __air_read_3d_int(t,c,lod); }
+ FLMSL_INLINE void write(int4 v, uint3 c, uint lod=0) const { static_assert(A==access::write || A==access::read_write,"write requires write/read_write access"); __air_write_3d_int(t,c,v,lod); }
+ FLMSL_INLINE int4 sample(sampler s, float3 c, int3 offset=(int3)0) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_3d_int(t,s.ptr(),c,true,offset,false,0.0f,0.0f,0); }
+ FLMSL_INLINE int4 sample(sampler s, float3 c, level l, int3 offset=(int3)0) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_3d_int(t,s.ptr(),c,true,offset,true,l.lod,0.0f,0); }
+ FLMSL_INLINE int4 sample(sampler s, float3 c, bias b, int3 offset=(int3)0) const { static_assert(A==access::sample,"sampling requires sample access"); static_assert(A!=A,"texture3d bias sampling is not supported yet"); return (int4)0; }
+ FLMSL_INLINE uint get_width(uint lod=0) const { return __air_width_3d(t,lod); }
+ FLMSL_INLINE uint get_height(uint lod=0) const { return __air_height_3d(t,lod); }
+ FLMSL_INLINE uint get_depth(uint lod=0) const { return __air_depth_3d(t,lod); }
+};
+template<access A> struct texture3d<uint, A> { __global _texture_3d_t* t;
+ FLMSL_INLINE uint4 read(uint3 c, uint lod=0) const { static_assert(A!=access::write,"read requires sample/read/read_write access"); return __air_read_3d_uint(t,c,lod); }
+ FLMSL_INLINE void write(uint4 v, uint3 c, uint lod=0) const { static_assert(A==access::write || A==access::read_write,"write requires write/read_write access"); __air_write_3d_uint(t,c,v,lod); }
+ FLMSL_INLINE uint4 sample(sampler s, float3 c, int3 offset=(int3)0) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_3d_uint(t,s.ptr(),c,true,offset,false,0.0f,0.0f,0); }
+ FLMSL_INLINE uint4 sample(sampler s, float3 c, level l, int3 offset=(int3)0) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_3d_uint(t,s.ptr(),c,true,offset,true,l.lod,0.0f,0); }
+ FLMSL_INLINE uint4 sample(sampler s, float3 c, bias b, int3 offset=(int3)0) const { static_assert(A==access::sample,"sampling requires sample access"); static_assert(A!=A,"texture3d bias sampling is not supported yet"); return (uint4)0; }
+ FLMSL_INLINE uint get_width(uint lod=0) const { return __air_width_3d(t,lod); }
+ FLMSL_INLINE uint get_height(uint lod=0) const { return __air_height_3d(t,lod); }
+ FLMSL_INLINE uint get_depth(uint lod=0) const { return __air_depth_3d(t,lod); }
+};
+struct min_lod_clamp { float value; FLMSL_INLINE explicit min_lod_clamp(float v) : value(v) {} };
+struct gradientcube { float3 dx,dy; FLMSL_INLINE gradientcube(float3 x,float3 y) : dx(x),dy(y) {} };
+float __air_compare_cube(__global _depth_cube_t*, __constant _sampler_t*, int, float3, float, bool, float, float, int) __asm__("air.sample_compare_depth_cube.f32");
+float __air_compare_cube_grad(__global _depth_cube_t*, __constant _sampler_t*, int, float3, float, float3, float3, float, int) __asm__("air.sample_compare_depth_cube_grad.f32");
+float __air_compare_2d_array(__global _depth_2d_array_t*, __constant _sampler_t*, int, float2, int, float, bool, int2, bool, float, float, int) __asm__("air.sample_compare_depth_2d_array.f32");
+float __air_compare_2d_array_grad(__global _depth_2d_array_t*, __constant _sampler_t*, int, float2, int, float, float2, float2, float, bool, int2, int) __asm__("air.sample_compare_depth_2d_array_grad.f32");
+template<class T, access A = access::sample> struct depthcube;
+template<class T, access A = access::sample> struct depth2d_array;
+float __air_sample_depthcube(__global _depth_cube_t*, __constant _sampler_t*, int, float3, bool, float, float, int) __asm__("air.sample_depth_cube.f32");
+float4 __air_read_depthcube(__global _depth_cube_t*, uint2, uint, uint) __asm__("air.read_texture_cube.v4f32");
+float4 __air_gather_depthcube(__global _depth_cube_t*, __constant _sampler_t*, float3, int, int) __asm__("air.gather_texture_cube.v4f32");
+uint __air_width_depthcube(__global _depth_cube_t*, uint) __asm__("air.get_width_texture_cube");
+uint __air_height_depthcube(__global _depth_cube_t*, uint) __asm__("air.get_height_texture_cube");
+template<access A> struct depthcube<float,A> { __global _depth_cube_t* t;
+ static_assert(A==access::sample || A==access::read,"depth textures require sample or read access");
+ FLMSL_INLINE float read(uint2 c, uint face, uint lod=0) const { return __air_read_depthcube(t,c,face,lod).x; }
+ FLMSL_INLINE float sample(sampler s, float3 c) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_depthcube(t,s.ptr(),1,c,false,0.0f,0.0f,0); }
+ FLMSL_INLINE float sample(sampler s, float3 c, level l) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_depthcube(t,s.ptr(),1,c,true,l.lod,0.0f,0); }
+ FLMSL_INLINE float4 gather(sampler s, float3 c) const { static_assert(A==access::sample,"gather requires sample access"); return __air_gather_depthcube(t,s.ptr(),c,0,0); }
+ FLMSL_INLINE uint get_width(uint lod=0) const { return __air_width_depthcube(t,lod); }
+ FLMSL_INLINE uint get_height(uint lod=0) const { return __air_height_depthcube(t,lod); }
+ template<class... Args> float4 gather_compare(Args...) const { static_assert(sizeof...(Args)==size_t(-1),"gather_compare on depthcube is not supported: awaiting reference AIR signature"); return (float4)0; }
+
+ FLMSL_INLINE float sample_compare(sampler s, float3 c, float reference) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube(t,s.compare_ptr(),1,c,reference,false,0.0f,0.0f,0); }
+ FLMSL_INLINE float sample_compare(sampler s, float3 c, float reference, level option) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube(t,s.compare_ptr(),1,c,reference,true,option.lod,0.0f,0); }
+ FLMSL_INLINE float sample_compare(sampler s, float3 c, float reference, bias option) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube(t,s.compare_ptr(),1,c,reference,false,option.value,0.0f,0); }
+ FLMSL_INLINE float sample_compare(sampler s, float3 c, float reference, min_lod_clamp option) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube(t,s.compare_ptr(),1,c,reference,false,0.0f,option.value,0); }
+ FLMSL_INLINE float sample_compare(sampler s, float3 c, float reference, gradientcube option) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube_grad(t,s.compare_ptr(),1,c,reference,option.dx,option.dy,0.0f,0); }
+ FLMSL_INLINE float sample_compare(sampler s, float3 c, float reference, gradientcube option, min_lod_clamp minimum) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube_grad(t,s.compare_ptr(),1,c,reference,option.dx,option.dy,minimum.value,0); }
+};
+float __air_sample_depth2d_array(__global _depth_2d_array_t*, __constant _sampler_t*, int, float2, int, bool, int2, bool, float, float, int) __asm__("air.sample_depth_2d_array.f32");
+float4 __air_read_depth2d_array(__global _depth_2d_array_t*, uint2, uint, uint) __asm__("air.read_texture_2d_array.v4f32");
+float4 __air_gather_depth2d_array(__global _depth_2d_array_t*, __constant _sampler_t*, float2, int, bool, int2, int, int) __asm__("air.gather_texture_2d_array.v4f32");
+uint __air_width_depth2d_array(__global _depth_2d_array_t*, uint) __asm__("air.get_width_texture_2d_array");
+uint __air_height_depth2d_array(__global _depth_2d_array_t*, uint) __asm__("air.get_height_texture_2d_array");
+uint __air_array_size_depth2d_array(__global _depth_2d_array_t*) __asm__("air.get_array_size_texture_2d_array");
+template<access A> struct depth2d_array<float,A> { __global _depth_2d_array_t* t;
+ static_assert(A==access::sample || A==access::read,"depth textures require sample or read access");
+ FLMSL_INLINE float read(uint2 c, uint layer, uint lod=0) const { return __air_read_depth2d_array(t,c,layer,lod).x; }
+ FLMSL_INLINE float sample(sampler s, float2 c, uint layer, int2 offset=(int2)0) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_depth2d_array(t,s.ptr(),1,c,(int)layer,true,offset,false,0.0f,0.0f,0); }
+ FLMSL_INLINE float sample(sampler s, float2 c, uint layer, level l, int2 offset=(int2)0) const { static_assert(A==access::sample,"sampling requires sample access"); return __air_sample_depth2d_array(t,s.ptr(),1,c,(int)layer,true,offset,true,l.lod,0.0f,0); }
+ FLMSL_INLINE float4 gather(sampler s, float2 c, uint layer, int2 offset=(int2)0) const { static_assert(A==access::sample,"gather requires sample access"); return __air_gather_depth2d_array(t,s.ptr(),c,(int)layer,true,offset,0,0); }
+ FLMSL_INLINE uint get_width(uint lod=0) const { return __air_width_depth2d_array(t,lod); }
+ FLMSL_INLINE uint get_height(uint lod=0) const { return __air_height_depth2d_array(t,lod); }
+ template<class... Args> float4 gather_compare(Args...) const { static_assert(sizeof...(Args)==size_t(-1),"gather_compare on depth2d_array is not supported: awaiting reference AIR signature"); return (float4)0; }
+
+ FLMSL_INLINE float sample_compare(sampler s, float2 c, uint layer, float reference, int2 offset=(int2)0) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_2d_array(t,s.compare_ptr(),1,c,(int)layer,reference,true,offset,false,0.0f,0.0f,0); }
+ FLMSL_INLINE float sample_compare(sampler s, float2 c, uint layer, float reference, level option, int2 offset=(int2)0) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_2d_array(t,s.compare_ptr(),1,c,(int)layer,reference,true,offset,true,option.lod,0.0f,0); }
+ FLMSL_INLINE float sample_compare(sampler s, float2 c, uint layer, float reference, bias option) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_2d_array(t,s.compare_ptr(),1,c,(int)layer,reference,true,(int2)0,false,option.value,0.0f,0); }
+ FLMSL_INLINE float sample_compare(sampler s, float2 c, uint layer, float reference, gradient2d option) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_2d_array_grad(t,s.compare_ptr(),1,c,(int)layer,reference,option.dx,option.dy,0.0f,true,(int2)0,0); }
+ FLMSL_INLINE float sample_compare(sampler s, float2 c, uint layer, float reference, gradient2d option, min_lod_clamp minimum) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_2d_array_grad(t,s.compare_ptr(),1,c,(int)layer,reference,option.dx,option.dy,minimum.value,true,(int2)0,0); }
+ FLMSL_INLINE uint get_array_size() const { return __air_array_size_depth2d_array(t); }
+};
+float __air_compare_cube_array(__global _depth_cube_array_t*, __constant _sampler_t*, int, float3, int, float, bool, float, float, int) __asm__("air.sample_compare_depth_cube_array.f32");
+template<class T, access A = access::sample> struct depthcube_array;
+template<access A> struct depthcube_array<float,A> { __global _depth_cube_array_t* t;
+ FLMSL_INLINE float sample_compare(sampler s,float3 c,uint layer,float reference) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube_array(t,s.compare_ptr(),1,c,(int)layer,reference,false,0.0f,0.0f,0); }
+ FLMSL_INLINE float sample_compare(sampler s,float3 c,uint layer,float reference,level l) const { static_assert(A==access::sample,"comparison sampling requires sample access"); return __air_compare_cube_array(t,s.compare_ptr(),1,c,(int)layer,reference,true,l.lod,0.0f,0); }
+ template<class... Args> float4 gather_compare(Args...) const { static_assert(sizeof...(Args)==size_t(-1),"gather_compare on depthcube_array is not supported: awaiting reference AIR signature"); return (float4)0; }
 };
 namespace fast { using namespace ::metal; } namespace precise { using namespace ::metal; }
 } // namespace metal

@@ -1,6 +1,6 @@
 # frostline exec: headless tool mode
 
-Lab 3 v48 (2026-11-10), exec-named guest paths lab 3 v50. **M** = MEASURED on lab 3, **I** = INFERRED.
+**M** = measured, **I** = inferred.
 
 `frostline exec` runs one simulator-runtime Mach-O to completion on a device that is already up: no DisplayHost of its
 own, no install, no LaunchServices registration. stdin, stdout, stderr and the exit status are the tool's. It is the
@@ -39,7 +39,7 @@ frostline test --headless TARGET [--target NAME] [--only Class[/method]]... [--j
 
 `--json`, `-v` and `-q` after `exec` belong to exec and the tool: the CLI's global-flag stripping does not touch them.
 
-## Exec-host devices (canon4.25)
+## Exec-host devices
 
 For tools that need a device kept up for hours (the build stream's storyboard and asset compilers), start one with
 `frostline up --exec-host`:
@@ -80,7 +80,7 @@ Without L3-0272 a UIKit tool works but `+[CADisplay displays]` polls 5 s for a d
 (**M**: hello-uikit 5.35 s, label frame `{{179, 427}, {45, 21}}`); with it the tool reaches the device's display server
 (1.1 s uncached, 0.49 s cached, frame `{{178.5, 427}, {45, 20.5}}`, the 3x scale of the device).
 
-## Measured (lab 3, kit canon4.20 + core c48, iPhone 17 device with Settings up, dyld cache admitted)
+## Measured (iPhone 17 device with Settings up, dyld cache admitted)
 
 | | wall (CLI) | tool (spawn to exit) |
 |---|---|---|
@@ -130,14 +130,14 @@ read (a check of the parent directories' and the path's "other" bits) into `/var
 and remove it when the command returns (`relaunch --app` keeps it for the running device; kept stages are pruned
 after 6 h); `test --junit FILE` is written there and copied back to you. `add PATH` already streamed the app as you.
 Run as the service user itself, `up --app` / `relaunch --app` now name the permission problem instead of
-"no app at PATH" (`test` has said so since canon4.17, exec since v50). **M** (stand-in service user `nobody`,
+"no app at PATH" . **M** (stand-in service user `nobody`,
 caller home 750): add, `up --app`, `up PATH.app`, `relaunch --app`, `test --junit`, `test --headless --xctestrun
 --junit` and `exec --map` all read the caller's private files and returned 0; both JUnit files came back owned by the
 caller; no temporary stage was left (one `relaunch` stage kept, as designed). Costs: each map is copied in
-both directions, so map the directories the job needs, not a whole tree. `{MAP}` works as on the lab route; host paths
+both directions, so map the directories the job needs, not a whole tree. `{MAP}` works as in a run; host paths
 inside ARGS are not rewritten (use `{MAPn}`).
 
-**M** (lab 3, a stand-in service user `nobody`, the caller's home mode 750): the tool ran as uid 65534, read the
+**M** (a stand-in service user `nobody`, the caller's home mode 750): the tool ran as uid 65534, read the
 private input through the stage, its exit status 3 came back, its outputs (a new file, an appended file, a new 0755
 subtree) arrived owned by the caller, a file it deleted was deleted, the report was copied back and nothing was left
 in `/var/tmp/frostline-exec-1000`. Run directly as that user against the 750 home, exec now says
@@ -148,7 +148,7 @@ the build stream measured a PermissionError traceback, and the same for a PROGRA
 
 Each exec starts one Darwin process: mldr, dyld (the device's shared cache when it is admitted), the frameworks the
 tool links, then the tool. That start, not the tool's work, is most of a short job: the build stream measured
-0.57 s inside the runtime and 0.79 s of wall per Core Data compile whose own work is about 6 ms (canon4.22.1, 4 vCPUs,
+0.57 s inside the runtime and 0.79 s of wall per Core Data compile whose own work is about 6 ms (4 vCPUs,
 load about 10). A pre-started spawn path is not built (I: the dyld and framework start would have to be shared across
 tools). Until then:
 
@@ -168,7 +168,7 @@ frostline exec --map "$OUT" --map "$SRC" --map "$BIN" -- '{MAP2}/flmomc' '{MAP1}
 `$OUT` differs per job, so its guest name does too; `$SRC` and `$BIN` are the same for every job, so those guests are
 shared (held shared, removed by the last user). Quote `{MAP…}` so the shell leaves it alone.
 
-| (M, lab 3, kit canon4.22 + core c50g, iPhone 17 device with Settings up, no dyld cache yet, a cache build running) | result |
+| (M, iPhone 17 device with Settings up, no dyld cache yet, a cache build running) | result |
 |---|---|
 | 16 × `hello-c {MAP0}/h.txt 0` at once, each `--map OUT_i --map BIN`, `FROSTLINE_EXEC_SLOTS` 8 | 16/16 exit 0, 16 files, 16 distinct output guests, 1.92 s for all, longest slot wait 0.92 s |
 | the same with 16 slots | 16/16, 1.94 s, longest slot wait 0.002 s |

@@ -286,15 +286,67 @@ def gc(views_dir, machine, keep=None, dry_run=False, measure=False, log=None):
     return out
 
 
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def sweep_dead_cache_builds(dyld_dir, dry_run=False, log=None):
+    """canon4.35 (lab 3 v81, MEASURED: 10 interrupted builds = 52 GB): a shared-cache build stages in
+    protected/dyld/<key>.staging-<builder pid> and renames it into place when done; a builder that was stopped or died leaves
+    3-6 GB behind that nothing removed. Remove a staging directory only when its builder PID no longer exists."""
+    out = {'removed': [], 'kept_live': [], 'errors': [], 'freed_bytes': 0}
+    dyld_dir = Path(dyld_dir)
+    for p in sorted(dyld_dir.iterdir()) if dyld_dir.is_dir() else []:
+        m = re.fullmatch(r'(.+)\.staging-(\d+)', p.name)
+        if not m or not p.is_dir() or p.is_symlink():
+            continue
+        if _pid_alive(int(m.group(2))):
+            out['kept_live'].append(p.name[:40])
+            continue
+        n = _bytes(p)
+        if dry_run:
+            out['removed'].append(p.name[:40])
+            out['freed_bytes'] += n
+            continue
+        try:
+            dst = dyld_dir / ('.gc-%s' % p.name)
+            os.rename(p, dst)
+            _rmtree(dst)
+            out['removed'].append(p.name[:40])
+            out['freed_bytes'] += n
+            if log:
+                log('removed interrupted shared-cache build %s (builder pid %s gone, %.1f GB)' % (p.name[:40], m.group(2), n / 1e9))
+        except OSError as e:
+            out['errors'].append({'dir': p.name[:40], 'error': repr(e)})
+    for p in dyld_dir.glob('.gc-*.staging-*') if dyld_dir.is_dir() else []:   # a sweep that was itself interrupted
+        if not dry_run:
+            try:
+                _rmtree(p)
+            except OSError:
+                pass
+    return out
+
+
 def gc_for(cfg, **kw):
-    """gc() for a resolved frostline config (frostline_config.resolve): its protected views and machine.json."""
+    """gc() for a resolved frostline config (frostline_config.resolve): its protected views and machine.json, and (canon4.35)
+    the shared-cache builds whose builder exited."""
+    try:
+        swept = sweep_dead_cache_builds(Path(cfg.protected) / 'dyld', dry_run=kw.get('dry_run', False), log=kw.get('log'))
+    except OSError as e:
+        swept = {'error': repr(e)}
     try:
         machine = json.loads((Path(cfg.state) / 'machine.json').read_text())
     except (OSError, ValueError):
-        return {'skipped': 'no machine.json (not derived yet)'}
+        return {'skipped': 'no machine.json (not derived yet)', 'cache_builds': swept}
     if not ((machine.get('derived') or {}).get('runtime') or {}).get('receipt_sha256'):
-        return {'skipped': 'machine.json has no derived runtime receipt'}
-    return gc(Path(cfg.protected) / 'views', machine, **kw)
+        return {'skipped': 'machine.json has no derived runtime receipt', 'cache_builds': swept}
+    return dict(gc(Path(cfg.protected) / 'views', machine, **kw), cache_builds=swept)
 
 
 def main(argv):

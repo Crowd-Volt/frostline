@@ -154,6 +154,9 @@ typedef BOOL (^CVHostOwnedSnapshotConsumer)(CVFrontBoardHostScene *host, NSUInte
 /* lab 2 C51: send genuine scene actions (e.g. UIWillPresentNotificationAction, UINotificationResponseAction) to the created
  * scene through the same workspace remote target. Returns 0 when sent, EAGAIN before the scene exists. */
 - (int)deliverActions:(NSSet *)actions;
+/* lab 2 C170: this scene follows the device orientation published in FRAMES/device-orientation (XCUIDevice via C164,
+ * `frostline rotate`); only a foreground scene turns its interface. FROSTLINE_DEVICE_ORIENTATION=0: off. */
+- (void)followDeviceOrientation;
 - (void)invalidate;
 @end
 NS_ASSUME_NONNULL_END

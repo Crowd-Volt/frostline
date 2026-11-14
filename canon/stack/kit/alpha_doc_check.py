@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""alpha_doc_check.py (lab 4 L4-0189, dogfood 4.34 #6): every `frostline ...` command in the alpha docs exists in the CLI.
+
+The 4.34 alpha docs told users `frostline data --erase NAME` and `frostline audio --stats`, which the CLI refuses. This check
+extracts every command from the ALPHA-*.md docs the kit ships (stack/kit/docs: fenced code lines and inline `frostline ...`
+spans), and parses each with the CLI's own argparse parsers: frostline.py's, and setup's, update's and exec's (they build
+their own). A command passes when the parser accepts it (subcommand, every flag, choices, required options). Nothing runs:
+each parser stops right after parsing. It also checks that canon/docs/ALPHA-*.md and the kit's copies are the same text.
+
+  python3 canon/stack/kit/alpha_doc_check.py            # one line per command, a summary, exit 1 on any mismatch
+  python3 canon/stack/kit/alpha_doc_check.py --json
+
+Placeholders in the docs (NAME, MyApp, /path/to/Xcode.app, HEX) are plain strings to argparse, so they parse; a doc that
+needs a number writes one. Shell around a command (`< file`, `| ...`, `&& ...`, `# comment`) is cut off first.
+"""
+import argparse
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import re
+import shlex
+import sys
+import tempfile
+from pathlib import Path
+
+STACK = Path(__file__).resolve().parents[1]
+TOOLS = STACK / 'tools'
+KIT_DOCS = STACK / 'kit/docs'
+CANON_DOCS = STACK.parent / 'docs'
+DOCS = ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md')
+GLOBAL_FLAGS = {'--json', '-q', '--quiet', '-v', '--verbose'}
+CUT = {'<', '>', '>>', '|', '||', '&&', ';', '&', '2>&1'}
+
+
+class Parsed(Exception):
+    """raised by the patched parse_args right after a successful parse (nothing after it runs)"""
+
+
+class Refused(Exception):
+    pass
+
+
+def commands(text):
+    """[(line number, command text, inline)] for every `frostline ...` in TEXT: lines of fenced blocks (inline False), and
+    inline code spans (inline True: prose may name a command without its operands, so only flags and choices count)"""
+    out, fence = [], False
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith('```'):
+            fence = not fence
+            continue
+        if fence:
+            s = line.strip()
+            if s.startswith('frostline ') or s == 'frostline':
+                out.append((n, re.split(r'\s{2,}#|\s#\s', s)[0].strip(), False))
+            continue
+        for m in re.finditer(r'`(frostline(?: [^`]*)?)`', line):
+            out.append((n, m.group(1).strip(), True))
+    return out
+
+
+def tokens(cmd):
+    try:
+        t = shlex.split(cmd, comments=False)
+    except ValueError as e:
+        raise Refused('cannot split: %s' % e)
+    for i, x in enumerate(t):
+        if x in CUT or x.startswith(('<', '>', '2>')):
+            t = t[:i]
+            break
+    t = t[1:]   # 'frostline'
+    out, k = [], 0
+    while k < len(t):   # global flags are accepted anywhere (frostline_human.strip_global_flags), --device takes a value
+        if t[k] in GLOBAL_FLAGS:
+            k += 1
+            continue
+        if t[k] == '--device':
+            k += 2
+            continue
+        if t[k].startswith('--device='):
+            k += 1
+            continue
+        out.append(t[k])
+        k += 1
+    return out
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class CLI:
+    """the CLI's parsers, loaded once with a throwaway FROSTLINE_HOME/STATE (nothing is read from or written to a real box)"""
+
+    def __init__(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ.setdefault('FROSTLINE_HOME', self.tmp.name)
+        os.environ.setdefault('FROSTLINE_STATE', self.tmp.name)
+        os.environ['FROSTLINE_OUTPUT'] = 'json'
+        sys.path.insert(0, str(TOOLS))
+        argv0 = sys.argv
+        sys.argv = ['frostline', '--help-all']   # build the --help-all options too (they exist; help only hides them)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.fl = _load('frostline_doccheck', TOOLS / 'frostline.py')
+        finally:
+            sys.argv = argv0
+        self.parser = self.fl.parser()
+
+    def _guarded(self, fn):
+        """run FN with every ArgumentParser raising Refused on an error and Parsed after a successful parse"""
+        real_parse, real_error = argparse.ArgumentParser.parse_args, argparse.ArgumentParser.error
+
+        def parse_args(p, args=None, namespace=None):
+            ns = real_parse(p, args, namespace)
+            raise Parsed(ns)
+
+        def error(p, message):
+            raise Refused(message)
+        argparse.ArgumentParser.parse_args, argparse.ArgumentParser.error = parse_args, error
+        self.fl.JsonParser.error = error
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                fn()
+        except Parsed:
+            return None
+        except Refused as e:
+            return str(e)
+        except SystemExit as e:   # -h/--help, --version
+            return None if not e.code else 'exit %s' % e.code
+        finally:
+            argparse.ArgumentParser.parse_args, argparse.ArgumentParser.error = real_parse, real_error
+        return None
+
+    def check(self, toks):
+        """None when the CLI accepts TOKS (the words after `frostline`), else why not"""
+        if not toks or toks[0] in ('--version', 'version', '--help', '-h', '--help-all'):
+            return None
+        cmd = toks[0]
+        if cmd == 'setup':
+            m = _load('frostline_setup_doccheck', TOOLS / 'frostline_setup.py')
+            return self._guarded(lambda: m.main(toks[1:]))
+        if cmd == 'update':
+            m = _load('frostline_update_doccheck', TOOLS / 'frostline_update.py')
+            return self._guarded(lambda: m.main(toks[1:]))
+        if cmd == 'exec':
+            m = _load('frostline_exec_doccheck', TOOLS / 'frostline_exec.py')
+            return self._guarded(lambda: m.parse(toks[1:]))
+        if cmd == 'mcp':
+            return None if toks[1:] in ([], ['--connect']) else 'mcp takes only --connect'
+        return self._guarded(lambda: self.parser.parse_args(toks))
+
+
+def docs_in_sync():
+    """[(name, problem)] for canon/docs/ALPHA-*.md that differ from the kit's copy (the kit ships stack/kit/docs)"""
+    out = []
+    for name in DOCS:
+        k, c = KIT_DOCS / name, CANON_DOCS / name
+        if not k.is_file():
+            out.append((name, 'not in the kit (stack/kit/docs)'))
+        elif c.is_file() and c.read_text() != k.read_text():
+            out.append((name, 'canon/docs and stack/kit/docs differ'))
+    return out
+
+
+def run(docs_dir=KIT_DOCS, names=DOCS):
+    cli = CLI()
+    rows = []
+    for name in names:
+        p = Path(docs_dir) / name
+        if not p.is_file():
+            continue
+        for n, cmd, inline in commands(p.read_text()):
+            try:
+                why = cli.check(tokens(cmd))
+            except Refused as e:
+                why = str(e)
+            if inline and why and why.startswith('the following arguments are required'):
+                why = None   # a command named in prose (`frostline test`), not a command line
+            rows.append({'doc': name, 'line': n, 'command': cmd, 'ok': why is None, 'why': why})
+    return rows
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='alpha_doc_check.py', description=__doc__.split('\n\n')[0])
+    ap.add_argument('--json', action='store_true')
+    ap.add_argument('--docs', default=str(KIT_DOCS), help='the docs directory (default: stack/kit/docs, what the kit ships)')
+    a = ap.parse_args(argv)
+    rows = run(a.docs)
+    sync = docs_in_sync() if Path(a.docs) == KIT_DOCS else []
+    bad = [r for r in rows if not r['ok']]
+    if a.json:
+        print(json.dumps({'ok': not bad and not sync, 'checked': len(rows), 'mismatches': bad,
+                          'out_of_sync': [{'doc': d, 'why': w} for d, w in sync]}))
+    else:
+        for r in rows:
+            print('%s %s:%d  %s%s' % ('ok ' if r['ok'] else 'BAD', r['doc'], r['line'], r['command'],
+                                       '' if r['ok'] else '   <- ' + r['why']))
+        for d, w in sync:
+            print('BAD %s: %s' % (d, w))
+        print('%d commands checked, %d mismatches, %d docs out of sync' % (len(rows), len(bad), len(sync)))
+    return 1 if bad or sync else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

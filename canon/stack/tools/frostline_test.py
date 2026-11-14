@@ -692,6 +692,11 @@ def started(app_run):
     return ['%s/%s' % (c, m) for c, m, r, _ in CASE.findall(logs(app_run)) if r == 'started']
 
 
+def started_all(iterations):
+    """lab 2 C173: every test identifier that started in any of the iterations"""
+    return [x for it in iterations if it.get('app_run') for x in started(it['app_run'])]
+
+
 def aggregate(iterations):
     """iterations: [{'name', 'app_run', 'stop'}...] in order -> summary (lab 3 xct_agg semantics)."""
     seen, res = {}, {'passed': 0, 'failed': 0, 'skipped': 0, 'crashed': 0}

@@ -1,0 +1,55 @@
+"""lab 4 L4-0189 (dogfood 4.34 #4): `frostline setup --derive --xctest-platform` takes Xcode.app (as the alpha docs say), its
+Contents or Contents/Developer, the iPhoneSimulator.platform, or that platform's Developer folder; anything else is refused
+with every place it looked at, and setup's hint table turns that into one line with the Xcode.app form.
+Run: python3 -m unittest canon/stack/tools/tests/test_xctest_platform_forms.py"""
+import importlib.util
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('frostline_derive_xf', TOOLS / 'frostline_derive.py')
+D = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True
+spec.loader.exec_module(D)
+
+PLAT = 'Contents/Developer/Platforms/iPhoneSimulator.platform/Developer'
+
+
+class PlatformForms(unittest.TestCase):
+    def setUp(self):
+        self.t = Path(tempfile.mkdtemp())
+        self.xcode = self.t / 'Xcode.app'
+        self.dev = self.xcode / PLAT
+        (self.dev / 'Library/Frameworks/XCTest.framework').mkdir(parents=True)
+        (self.dev / 'Library/Frameworks/XCTest.framework/XCTest').write_bytes(b'x' * 64)
+
+    def test_every_documented_form_resolves_to_the_platform_developer_dir(self):
+        for p in (self.xcode, self.xcode / 'Contents', self.xcode / 'Contents/Developer',
+                  self.xcode / 'Contents/Developer/Platforms/iPhoneSimulator.platform', self.dev):
+            self.assertEqual(D.platform_developer(p), self.dev, p)
+
+    def test_files_are_found_from_xcode_app(self):
+        found = D.xctest_platform_files(str(self.xcode), {'entries': []})
+        self.assertEqual(found['_root'], str(self.dev))
+        self.assertEqual(len([k for k in found if k != '_root']), 1)
+
+    def test_a_folder_without_the_platform_names_what_is_missing(self):
+        empty = self.t / 'NotXcode.app'
+        (empty / 'Contents/Developer').mkdir(parents=True)
+        with self.assertRaises(SystemExit) as cm:
+            D.platform_developer(empty, str(empty))
+        msg = str(cm.exception)
+        self.assertIn(str(empty / PLAT / 'Library/Frameworks'), msg)
+        self.assertIn('Xcode.app (26.6 or later)', msg)
+        self.assertTrue(msg[-600:].find('holds no iPhoneSimulator platform') >= 0)   # setup keeps the last 600 chars
+
+    def test_setup_hint_matches(self):
+        src = (TOOLS / 'frostline_setup.py').read_text()
+        self.assertIn("('holds no iPhoneSimulator platform'", src)
+        self.assertLess(src.index("('holds no iPhoneSimulator platform'"), src.index("('needs ', 'Not enough free disk space.'"))
+
+
+if __name__ == '__main__':
+    unittest.main()

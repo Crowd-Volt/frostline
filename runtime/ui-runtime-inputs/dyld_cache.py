@@ -160,7 +160,13 @@ def _read_only_or_healed(p, healed):
     and a mode is the inode's: a kit whose prune() chmod-ed every file of a generation it removed (canon <= 4.33) made the
     surviving generation's copy 0600 with its bytes intact (MEASURED lab 3 v74/v75: d1a1523f's .01 and host copies, ctime =
     476ce765's publication, digests equal to the receipt), and admission refused it as 'cache output differs' for good. The
-    caller's digest check follows, after the mode is restored, so a changed content is still refused."""
+    caller's digest check follows, after the mode is restored, so a changed content is still refused.
+
+    lab 3 v81 (review 4.35 F5): the heal re-materializes the file instead of chmod-ing it. A chmod keeps the inode, and a
+    write descriptor opened while the file was writable stays valid: its holder could rewrite the bytes after the digest
+    check, and dyld would map them. The bytes are copied (a reflink where the file system has one) into a new 0444 file in the
+    same directory, fsync-ed, and renamed over the name, so the caller's digest check reads an inode no earlier descriptor can
+    write. The old inode is left to its other hard links (another generation heals its own copy when it is admitted)."""
     s = p.lstat()
     if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid():
         return False
@@ -168,13 +174,40 @@ def _read_only_or_healed(p, healed):
         return True
     if os.environ.get(HEAL_ENV, '1') == '0':
         return False
-    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    src = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    tmp = p.parent / ('.%s.heal-%d' % (p.name, os.getpid()))
+    dst = -1
     try:
-        if os.fstat(fd).st_ino != s.st_ino:
+        if os.fstat(src).st_ino != s.st_ino:
             return False
-        os.fchmod(fd, 0o444)
+        dst = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            import fcntl
+            fcntl.ioctl(dst, 0x40049409, src)   # FICLONE: a reflink shares no writable state with the old inode
+        except OSError:
+            os.lseek(src, 0, os.SEEK_SET)
+            while True:
+                chunk = os.read(src, 1 << 20)
+                if not chunk:
+                    break
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(dst, view):]
+        os.fsync(dst)
+        os.fchmod(dst, 0o444)
+        os.close(dst)
+        dst = -1
+        os.rename(tmp, p)
+    except OSError:
+        if dst >= 0:
+            os.close(dst)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
     finally:
-        os.close(fd)
+        os.close(src)
     healed.append(str(p.name if p.parent.name != 'host' else 'host/' + p.name))
     return True
 

@@ -1,0 +1,144 @@
+From 4d7dca9692ac5be5edc5f7711cdc642b8c071f5c Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 19:45:45 +0000
+Subject: [PATCH] fix(iridium): any/all over a bool vector bitcast to an
+ integer, llvm.vector.reduce.fadd/fmul, sext of a bool (0044)
+
+---
+ src/iridium/air.cpp | 92 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 92 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index b80893b..1578dc8 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -14,6 +14,57 @@
+ 
+ namespace DynamicLLVM = Iridium::DynamicLLVM;
+ 
++// lab 3 v81 (Iridium 0044): LLVM's instcombine writes any(v) / all(v) over a bool vector <N x i1> as an integer test of
++// the vector's bits: `icmp eq|ne (bitcast <N x i1> %v to iN), 0` (none / any) or `..., -1` (all / not all). iN (N < 8) has
++// no SPIR-V type (MEASURED lab 3 v81: Skia Graphite's Dawn shaders, "unsupported integer constant width 4"). Such a
++// bitcast is translated only through its comparisons: OpAny / OpAll on the bool vector (and OpLogicalNot).
++static LLVMValueRef boolVectorMaskSource(LLVMValueRef value) {
++	if (!value || !DynamicLLVM::LLVMIsABitCastInst(value)) {
++		return nullptr;
++	}
++	auto src = DynamicLLVM::LLVMGetOperand(value, 0);
++	auto st = DynamicLLVM::LLVMTypeOf(src), dt = DynamicLLVM::LLVMTypeOf(value);
++	if (DynamicLLVM::LLVMGetTypeKind(st) != LLVMVectorTypeKind || DynamicLLVM::LLVMGetTypeKind(dt) != LLVMIntegerTypeKind) {
++		return nullptr;
++	}
++	auto et = DynamicLLVM::LLVMGetElementType(st);
++	if (DynamicLLVM::LLVMGetTypeKind(et) != LLVMIntegerTypeKind || DynamicLLVM::LLVMGetIntTypeWidth(et) != 1 ||
++		DynamicLLVM::LLVMGetVectorSize(st) != DynamicLLVM::LLVMGetIntTypeWidth(dt)) {
++		return nullptr;
++	}
++	return src;
++}
++// 0 = none of the lanes, 1 = all of the lanes (the integer constant compared with), -1 = neither
++static int boolVectorMaskConstant(LLVMValueRef c, unsigned lanes) {
++	if (!c || !DynamicLLVM::LLVMIsAConstantInt(c)) {
++		return -1;
++	}
++	uint64_t v = DynamicLLVM::LLVMConstIntGetZExtValue(c), all = lanes >= 64 ? ~0ull : ((1ull << lanes) - 1);
++	return v == 0 ? 0 : (v & all) == all ? 1 : -1;
++}
++static bool isBoolVectorMaskTest(LLVMValueRef user) {
++	if (!user || !DynamicLLVM::LLVMIsAInstruction(user) || DynamicLLVM::LLVMGetInstructionOpcode(user) != LLVMICmp) {
++		return false;
++	}
++	auto pred = DynamicLLVM::LLVMGetICmpPredicate(user);
++	auto src = boolVectorMaskSource(DynamicLLVM::LLVMGetOperand(user, 0));
++	return (pred == LLVMIntEQ || pred == LLVMIntNE) && src &&
++		boolVectorMaskConstant(DynamicLLVM::LLVMGetOperand(user, 1), DynamicLLVM::LLVMGetVectorSize(DynamicLLVM::LLVMTypeOf(src))) >= 0;
++}
++static bool onlyBoolVectorMaskTests(LLVMValueRef bitcast) {
++	auto use = DynamicLLVM::LLVMGetFirstUse(bitcast);
++	if (!use) {
++		return false;
++	}
++	for (; use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++		if (!isBoolVectorMaskTest(DynamicLLVM::LLVMGetUser(use))) {
++			return false;
++		}
++	}
++	return true;
++}
++
++
+ // special thanks to https://github.com/YuAo/MetalLibraryArchive for information on the library format
+ 
+ // we use LLVM's C API because it's much more stable than the C++ API and it's good enough for our needs
+@@ -4469,6 +4520,18 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 							break;
+ 						}
+ 					}
++					// lab 3 v81 (Iridium 0044): sext of an i1 (or <N x i1>), a SPIR-V bool, is a select of -1 and 0 (OpSConvert takes
++					// only integers; MEASURED: Skia Graphite Dawn shaders, sext <4 x i1> of a vector compare)
++					if (opcode == LLVMSExt) {
++						auto sourceType = DynamicLLVM::LLVMTypeOf(source);
++						auto scalarSource = DynamicLLVM::LLVMGetTypeKind(sourceType) == LLVMVectorTypeKind ? DynamicLLVM::LLVMGetElementType(sourceType) : sourceType;
++						if (DynamicLLVM::LLVMGetTypeKind(scalarSource) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(scalarSource) == 1) {
++							resID = builder.encodeOp(SPIRV::Opcode::Select, type, { argument, integerConstantOfType(builder, type, -1), integerConstantOfType(builder, type, 0) });
++							builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++							builder.setResultType(resID, type);
++							break;
++						}
++					}
+ 
+ 					switch (opcode) {
+ 						case LLVMSExt: resID = builder.encodeOp(SPIRV::Opcode::SConvert, type, { argument }); break;
+@@ -4831,6 +4894,18 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						uint32_t scope = name == "air.wg.barrier" ? 2 : 3;
+ 						builder.encodeOpWithoutResult(static_cast<SPIRV::Opcode>(224), { builder.declareConstantScalar<uint32_t>(scope),
+ 							builder.declareConstantScalar<uint32_t>(scope), builder.declareConstantScalar<uint32_t>(semantics) });
++					} else if (name.substr(0, 23) == "llvm.vector.reduce.fadd" || name.substr(0, 23) == "llvm.vector.reduce.fmul") {
++						// lab 3 v81 (Iridium 0044): start + v[0] + ... + v[n-1] (fmul: *), in lane order: the strict form's order,
++						// and one valid order for a reassoc call (MEASURED lab 3 v81: Skia Graphite's Dawn shaders after SLP)
++						bool mul = name[20] == 'm';
++						auto vec = DynamicLLVM::LLVMGetOperand(inst, 1);
++						auto vecID = llvmValueToResultID(builder, vec);
++						unsigned lanes = DynamicLLVM::LLVMGetVectorSize(DynamicLLVM::LLVMTypeOf(vec));
++						resID = llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(inst, 0));
++						for (unsigned k = 0; k < lanes; k++) {
++							auto lane = builder.encodeCompositeExtract(type, vecID, { k });
++							resID = builder.encodeArithBinop(mul ? SPIRV::Opcode::FMul : SPIRV::Opcode::FAdd, type, resID, lane);
++						}
+ 					} else if (name.substr(0, 14) == "llvm.lifetime." || name.substr(0, 21) == "llvm.invariant.start." || name.substr(0, 19) == "llvm.invariant.end.") {
+ 						// optimizer markers around a local that stays in memory (Organic Maps' vsMyPosition indexes a local array
+ 						// dynamically): they generate no code, and nothing uses their result
+@@ -4917,6 +4992,20 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					auto type = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(inst));
+ 					SPIRV::Opcode comparison;
+ 
++					if (isBoolVectorMaskTest(inst)) {   // lab 3 v81 (Iridium 0044)
++						auto vec = boolVectorMaskSource(op1);
++						bool eq = DynamicLLVM::LLVMGetICmpPredicate(inst) == LLVMIntEQ;
++						bool allLanes = boolVectorMaskConstant(op2, DynamicLLVM::LLVMGetVectorSize(DynamicLLVM::LLVMTypeOf(vec))) == 1;
++						// eq 0: none = !any; ne 0: any; eq all: all; ne all: !all
++						auto test = builder.encodeOp(allLanes ? SPIRV::Opcode::All : SPIRV::Opcode::Any, type, { llvmValueToResultID(builder, vec) });
++						builder.setResultType(test, type);
++						bool negate = allLanes ? !eq : eq;
++						auto resID = negate ? builder.encodeOp(static_cast<SPIRV::Opcode>(168) /* OpLogicalNot */, type, { test }) : test;
++						builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++						builder.setResultType(resID, type);
++						break;
++					}
++
+ 					switch (DynamicLLVM::LLVMGetICmpPredicate(inst)) {
+ 						case LLVMIntEQ: comparison = SPIRV::Opcode::IEqual; break;
+ 						case LLVMIntNE: comparison = SPIRV::Opcode::INotEqual; break;
+@@ -5296,6 +5385,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				} break;
+ 
+ 				case LLVMBitCast: {
++					if (boolVectorMaskSource(inst) && onlyBoolVectorMaskTests(inst)) {
++						break;   // lab 3 v81 (Iridium 0044): translated by its comparisons (OpAny / OpAll)
++					}
+ 					auto arg = DynamicLLVM::LLVMGetOperand(inst, 0);
+ 					auto argID = llvmValueToResultID(builder, arg);
+ 					auto origType = builder.lookupResultType(argID);
+-- 
+2.43.0
+

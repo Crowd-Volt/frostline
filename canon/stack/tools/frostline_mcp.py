@@ -26,7 +26,19 @@ CLI = Path(__file__).resolve().with_name('frostline.py')
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_config as FC   # noqa: E402  canon4.11 H13: one resolver
 STATE = FC.resolve().agent
-SERVER = {'name': 'frostline', 'version': '4.12.0'}
+def _server_version():
+    """canon4.35 (root): the release the kit says it is (as #388's --version: frostline_config.kit_release), not the kit format"""
+    try:
+        home = os.environ.get('FROSTLINE_HOME') or str(Path(__file__).resolve().parents[2])
+        rel = FC.kit_release(home)
+        if rel:
+            return rel.replace('canon ', '')
+    except Exception:   # noqa: BLE001 - the server still starts
+        pass
+    return '4.35'
+
+
+SERVER = {'name': 'frostline', 'version': _server_version()}
 PROTOCOLS = ('2025-06-18', '2025-03-26', '2024-11-05')
 KEYS = ['return', 'enter', 'escape', 'backspace', 'tab', 'space']   # the common ones; `name` also takes any `frostline key` name or chord (L4-0155)
 
@@ -40,8 +52,7 @@ def obj(props=None, required=()):
 
 
 TOOLS = [
-    ('up', 'Boot the stack and an iOS simulator app (app = a .app path on this host; without app: the main lab\'s DemoApp fixture '
-           'product); returns at the first UI frame (about 30-80 s). Holds LAUNCH.lock: refuses (busy) while another launch is live.',
+    ('up', 'Boot the stack and an iOS simulator app (app = an added app or a .app path on this host); returns at the first UI frame (about 30-80 s). Holds LAUNCH.lock: refuses (busy) while another launch is live.',
      obj({'app': {'type': 'string', 'description': 'an added app by name (see the apps tool), "settings" for iOS Settings, or the path of a simulator .app on this host'},
           'metro': {'type': 'boolean', 'description': 'with app: keep the per-run Metro front (dev-client apps)'},
           'ui_timeout': num('seconds to wait for the first UI frame (default 300)'),
@@ -52,16 +63,22 @@ TOOLS = [
           'minutes': {'type': 'integer', 'enum': [10, 23, 60], 'description': 'launch bound in minutes (default 23)'},
           'variant': {'type': 'string', 'description': 'diagnostic launch variant tokens joined by "+" (default canon)'},
           'timeout': num('seconds to wait for home (default 240)'),
-          'cpus': {'type': 'string', 'description': 'lab 4 L4-0100, devices: CPU budget auto (default: a fair block of the host CPUs), share, '
+          'clear_state': {'type': 'boolean', 'description': 'erase the app\'s saved data first (a fresh install, keychain included; keep_keychain keeps it)'},
+          'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the app\'s keychain items (the default)'},
+          'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the app\'s keychain items'},
+          'cpus': {'type': 'string', 'description': 'devices: CPU budget auto (default: a fair block of the host CPUs), share, '
                    'all, or a list like 0-2,5'},
-          'slots': {'type': 'integer', 'description': 'lab 4 L4-0100: with cpus auto, split the host into at least this many blocks'}})),
+          'slots': {'type': 'integer', 'description': 'with cpus auto, split the host into at least this many blocks'}})),
     ('apps', 'List the apps added on this box (frostline add): name, version, bundle id. Pass a name as up\'s app.', obj()),
     ('down', 'End the session: PID-scoped teardown of this launch only; reports leftover processes (should be []).', obj()),
     ('relaunch', 'Native app relaunch: kill and restart the app process (with its DisplayHost/FrontBoard host, daemons and '
                  'darlingserver) while DNS-SD, the Metro front, the app data and the caches stay warm. Returns when home shows data, '
                  'with relaunch_s and per-phase times. Also recovers an app that died within the last 60 s.',
      obj({'timeout': num('seconds to wait for home after the new app starts (default 120)'),
-          'clear_state': {'type': 'boolean', 'description': 'start from the launch-time app data (like Maestro clearState)'}})),
+          'clear_state': {'type': 'boolean', 'description': 'start from the launch-time app data (like Maestro clearState)'},
+          'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the app\'s keychain items (the default)'},
+          'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the app\'s keychain items'},
+          'force': {'type': 'boolean', 'description': 'with clear_state: also delete a shared group container'}})),
     ('status', 'Session state, app pid, uptime, remaining launch time, boot timeline.', obj()),
     ('screenshot', 'The current screen as a 402x874 PNG (1 px = 1 pt).', obj()),
     ('tap', 'Tap at a point (points = pixels; 402x874, origin top-left).',
@@ -72,7 +89,7 @@ TOOLS = [
      obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean', 'description': 'substring match (default exact)'},
           'index': {'type': 'integer', 'description': 'pick the k-th match (0-based)'},
           'wait': num('seconds to keep looking (default 0)')}, ('label',))),
-    ('tap_text', 'Tap visible text when no label fits (lab 4 L4-0109): unlabelled buttons, canvas and game UIs. Looks for a '
+    ('tap_text', 'Tap visible text when no label fits: unlabelled buttons, canvas and game UIs. Looks for a '
                  'ui-tree label first (as tap_label), else reads the current frame with on-box OCR and taps the centre of the '
                  'matching words. Refuses when several places show the text unless nth picks one. Order: tap_label, then '
                  'tap_text, then tap with coordinates. Reports via (label/ocr), the matched text, its box and confidence.',
@@ -80,7 +97,7 @@ TOOLS = [
           'nth': {'type': 'integer', 'description': 'which match when several places show it (0 = top-left first)'},
           'wait': num('seconds to keep looking (default 0)'),
           'ocr_only': {'type': 'boolean', 'description': 'skip the ui-tree, read the frame only'}}, ('text',))),
-    ('ocr', 'Visible text on the current frame (on-box OCR, lab 4 L4-0109): lines with boxes in points and confidence; with text, '
+    ('ocr', 'Visible text on the current frame (on-box OCR): lines with boxes in points and confidence; with text, '
             'only the places showing it. For screens whose ui-tree has no labels.',
      obj({'text': {'type': 'string'}, 'contains': {'type': 'boolean'}})),
     ('swipe', 'Swipe from (x1,y1) to (x2,y2) over ms milliseconds (scroll content: swipe up = y1 > y2).',
@@ -123,26 +140,29 @@ TOOLS = [
                     'description': 'js only: this level and above (React Native boundary-caught errors are error)'}})),
     ('doctor', 'Compatibility report of a run (frostline-doctor): outcome, root-cause signatures and the ranked missing '
                'links (owner, next step). Default: the current or last session; read-only.',
-     obj({'run': {'type': 'string', 'description': 'run directory on the lab (default: the session run)'}})),
+     obj({'run': {'type': 'string', 'description': 'run directory on this host (default: the session run)'}})),
     ('test', 'canon4.9: run an XCTest bundle from an .xctestrun (xcodebuild test-without-building on Linux): hosted bundles in '
              'their test host app, logic bundles in the xctest agent; relaunches after a crash or hang, skipping tests that already '
              'started. Returns run/passed/failed/skipped/crashed and the paths of summary.json and the JUnit XML. Holds LAUNCH.lock '
              'like up (one session at a time); minutes per iteration.',
-     obj({'target': {'type': 'string', 'description': 'test products directory on the lab (with the .xctestrun), or the .app/.xctest in it'},
+     obj({'target': {'type': 'string', 'description': 'test products directory on this host (with the .xctestrun), or the .app/.xctest in it'},
           'xctestrun': {'type': 'string', 'description': 'the .xctestrun path (default: the only one next to target)'},
           'test_target': {'type': 'string', 'description': 'TestTarget BlueprintName when the .xctestrun has several'},
           'name': {'type': 'string', 'description': 'run name ([0-9A-Za-z.-]+)'},
           'max_iterations': {'type': 'integer', 'description': 'relaunches after a crash or hang (default 6)'},
           'test_hang': {'type': 'integer', 'description': 'seconds before a test without a result line is stopped (default 150)'},
-          'junit': {'type': 'string', 'description': 'JUnit XML output path on the lab'}}, ('target',))),
+          'clear_state': {'type': 'boolean', 'description': 'erase the test host app\'s saved data first (a fresh target app)'},
+          'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the host app\'s keychain items (the default)'},
+          'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the host app\'s keychain items'},
+          'junit': {'type': 'string', 'description': 'JUnit XML output path on this host'}}, ('target',))),
     ('snapshot', 'Thread + darlingserver microthread snapshot of the running session (for a hang: which threads wait '
                  'where). Also taken automatically on the first input timeout and when first UI is missing at +90 s.',
      obj({})),
-    ('flow', 'Run a Maestro-format flow (supported subset: AGENT-INTERFACE.md). Pass `yaml` (the flow text) or `file` '
-             '(a path on the lab). Returns the per-step report; launchApp boots a session when none is up.',
-     obj({'yaml': {'type': 'string', 'description': 'flow file contents'}, 'file': {'type': 'string', 'description': 'path on the lab'},
+    ('flow', 'Run a Maestro-format flow (supported subset: docs/agent/SKILL.md). Pass `yaml` (the flow text) or `file` '
+             '(a path on this host). Returns the per-step report; launchApp boots a session when none is up.',
+     obj({'yaml': {'type': 'string', 'description': 'flow file contents'}, 'file': {'type': 'string', 'description': 'path on this host'},
           'dry_run': {'type': 'boolean', 'description': 'only check the file against the supported subset'}})),
-    ('devices', 'List every device on this host (lab 4 L4-0097): device name, session, state, app.', obj({})),
+    ('devices', 'List every device on this host: device name, session, state, app.', obj({})),
 ]
 # lab 4 L4-0097: every tool may target one device
 DEVICE_PROP = {'type': 'string', 'description': 'device name (d1, d2, ... or your own [0-9A-Za-z-]); "auto" for up = the first '
@@ -190,6 +210,9 @@ def argv_for(name, a):
         flag(args, 'ui-timeout', a.get('ui_timeout'))
         flag(args, 'metro', bool(a.get('metro')))
         flag(args, 'doctor', bool(a.get('doctor')))
+        flag(args, 'clear-state', bool(a.get('clear_state')))
+        flag(args, 'keychain', bool(a.get('keychain')))
+        flag(args, 'keep-keychain', bool(a.get('keep_keychain')))
         v = '+'.join(x for x in [a.get('variant') or '', 'swkbd' if a.get('software_keyboard') else ''] if x)
         flag(args, 'variant', v or None)
         for k in ('cpus', 'slots'):   # lab 4 L4-0100
@@ -201,6 +224,9 @@ def argv_for(name, a):
         args = ['relaunch']
         flag(args, 'timeout', a.get('timeout'))
         flag(args, 'clear-state', bool(a.get('clear_state')))
+        flag(args, 'keychain', bool(a.get('keychain')))
+        flag(args, 'keep-keychain', bool(a.get('keep_keychain')))
+        flag(args, 'force', bool(a.get('force')))
         return args
     if name == 'tap':
         args = ['tap', a['x'], a['y']]
@@ -285,6 +311,9 @@ def argv_for(name, a):
         for k, f in (('xctestrun', 'xctestrun'), ('test_target', 'target'), ('name', 'name'), ('max_iterations', 'max-iterations'),
                      ('test_hang', 'test-hang'), ('junit', 'junit')):
             flag(args, f, a.get(k))
+        flag(args, 'clear-state', bool(a.get('clear_state')))
+        flag(args, 'keychain', bool(a.get('keychain')))
+        flag(args, 'keep-keychain', bool(a.get('keep_keychain')))
         return args
     if name == 'flow':
         if bool(a.get('yaml')) == bool(a.get('file')):

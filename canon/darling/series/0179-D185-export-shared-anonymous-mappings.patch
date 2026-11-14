@@ -1,0 +1,147 @@
+From 950ea5c9b7017aa13428797c41d30425326126fd Mon Sep 17 00:00:00 2001
+From: Frostline lab 2 <lab2@frostline.invalid>
+Date: Fri, 13 Nov 2026 22:07:31 +0000
+Subject: [PATCH] D185: export shared anonymous mappings
+
+fix(darling): export whole shared-anonymous mappings as memory entries, so xpc_shmem_create works (D185)
+---
+ .../include/darlingserver/duct-tape/hooks.h   |  4 ++
+ .../darlingserver/duct-tape/src/memory.c      | 25 ++++++++++-
+ src/external/darlingserver/src/server.cpp     | 42 +++++++++++++++++++
+ 3 files changed, 69 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+index d5af76b..d397e80 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
+@@ -71,6 +71,9 @@ typedef bool (*dtape_hook_task_iterate_shared_regions_f)(void* task_context, dta
+ /* lab 2 C36: true when no page of the range holds private (anonymous / copy-on-write) data: every page is absent or a file
+  * page, read from /proc/<pid>/pagemap. A private file mapping that passes still shows only its file's contents. */
+ typedef bool (*dtape_hook_task_range_unmodified_f)(void* task_context, uintptr_t address, size_t page_count);
++/* Darling D185 (lab 2 t67): true when the VMA at address is exactly page_count pages of shared anonymous memory (mmap
++ * MAP_SHARED | MAP_ANONYMOUS, which Linux names "/dev/zero (deleted)") with that inode; one /proc/<pid>/maps read, no S2C. */
++typedef bool (*dtape_hook_task_region_is_shared_anonymous_f)(void* task_context, uintptr_t address, uint64_t page_count, uint64_t inode);
+ 
+ #if DSERVER_EXTENDED_DEBUG
+ 	typedef void (*dtape_hook_task_register_name_f)(void* task_context, uint32_t name, uintptr_t pointer);
+@@ -135,6 +138,7 @@ typedef struct dtape_hooks {
+ 	/* Appended last: memory-entry record sweep (memory.c). */
+ 	dtape_hook_task_iterate_shared_regions_f task_iterate_shared_regions;
+ 	dtape_hook_task_range_unmodified_f task_range_unmodified;   /* lab 2 C36 */
++	dtape_hook_task_region_is_shared_anonymous_f task_region_is_shared_anonymous;   /* Darling D185 */
+ } dtape_hooks_t;
+ 
+ #ifdef __cplusplus
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 0fac2de..b6b01e1 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1127,6 +1127,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 	dtape_map_shared_entry_t* live = NULL;
+ 	size_t live_count = 0;
+ 	uint64_t page_size = dtape_page_size();
++	bool shared_anonymous = false;   /* Darling D185 */
+ 
+ 	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &source_region)) {
+ 		kr = KERN_INVALID_ADDRESS;
+@@ -1195,7 +1196,27 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 		kr = KERN_SUCCESS;
+ 		goto cache_out;
+ 	}
+-	if (live_count != 0 || source_region.shared) {
++	/* Darling D185 (lab 2 t67): an untracked shared range that is one whole mapping of shared anonymous memory (mmap
++	 * MAP_SHARED | MAP_ANONYMOUS; on Linux a /dev/zero shmem object no memfd names) is exported like private memory: copied into
++	 * a memfd that is mapped over it in place. On Darwin such memory is shared only with fork children, which iOS processes do
++	 * not have. caulk's ipc::mapped_memory (AudioToolbox's AudioQueue XPC server: every queue's and offline mixer's shared audio
++	 * buffers) allocates exactly this and sends it with xpc_shmem_create, which needs a MAP_MEM_VM_SHARE entry; the refusal
++	 * (KERN_NOT_SUPPORTED) made every xpc_shmem_create return NULL (MEASURED lab 2 t67 shm self-test, 16 KiB to 1 MiB), so
++	 * AVAssetReader's offline mixer asserted "e < mElements.size()" and AudioQueue playback threw "failed to map in shared
++	 * memory" (Pocket Casts). Only whole mappings: nothing else lives in the pages that the remap replaces. A memfd alias left
++	 * unrecorded by D162 is not /dev/zero and stays refused. DARLINGSERVER_SHARED_ANON_EXPORT=0 = refused as before. */
++	if (live_count == 0 && source_region.shared) {
++		static int shared_anon_export = -1;
++		if (shared_anon_export < 0) {
++			const char* e = getenv("DARLINGSERVER_SHARED_ANON_EXPORT");
++			shared_anon_export = !(e && e[0] == '0');
++		}
++		shared_anonymous = shared_anon_export && source_region.start_address == start &&
++			source_region.page_count * page_size == size && source_region.backing_identity.device_major == 0 &&
++			dtape_hooks->task_region_is_shared_anonymous &&
++			dtape_hooks->task_region_is_shared_anonymous(map->dtape_task->context, start, source_region.page_count, source_region.backing_identity.inode);
++	}
++	if (live_count != 0 || (source_region.shared && !shared_anonymous)) {
+ 		dtape_export_refusal(live_count ? "live record does not cover the range" : "untracked shared range", start, size, &source_region, NULL);
+ 		goto cache_out;
+ 	}
+@@ -1231,7 +1252,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 	}
+ 	kr = KERN_NOT_SUPPORTED;
+ 	/* Recheck after copying, before MAP_FIXED. Client writes/unmaps are still outside this reservation. */
+-	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &region_info) || region_info.shared ||
++	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &region_info) || region_info.shared != shared_anonymous ||
+ 		!dtape_memory_region_covers(&region_info, start, size) || region_info.start_address != source_region.start_address ||
+ 		region_info.page_count != source_region.page_count || region_info.map_offset != source_region.map_offset ||
+ 		region_info.protection != source_region.protection ||
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index a634cf2..4bce530 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -450,6 +450,47 @@ struct DTapeHooks {
+ 		return unmodified;
+ 	};
+ 
++	/* Darling D185 (lab 2 t67): see hooks.h. */
++	static bool dtape_hook_task_region_is_shared_anonymous(void* task_context, uintptr_t address, uint64_t page_count, uint64_t inode) {
++		pid_t pid;
++		try {
++			auto process = static_cast<DarlingServer::Process*>(task_context);
++			if (process->isDead()) {
++				return false;
++			}
++			pid = process->id();
++		} catch (...) {
++			return false;
++		}
++		char path[64];
++		snprintf(path, sizeof(path), "/proc/%d/maps", (int)pid);
++		FILE* file = fopen(path, "re");
++		if (!file) {
++			return false;
++		}
++		char line[512];
++		const unsigned long page_size = sysconf(_SC_PAGESIZE);
++		bool result = false;
++		while (fgets(line, sizeof(line), file)) {
++			unsigned long start, end, offset, ino;
++			unsigned int major, minor;
++			char perms[8];
++			int name = 0;
++			if (!strchr(line, '\n') && !feof(file)) {
++				int c;
++				while ((c = fgetc(file)) != EOF && c != '\n') {}
++			}
++			if (sscanf(line, "%lx-%lx %7s %lx %x:%x %lu %n", &start, &end, perms, &offset, &major, &minor, &ino, &name) < 7 || start != address) {
++				continue;
++			}
++			result = end - start == page_count * page_size && ino == inode && perms[3] == 's' && name > 0 &&
++				strncmp(line + name, "/dev/zero", 9) == 0;
++			break;
++		}
++		fclose(file);
++		return result;
++	};
++
+ 	static bool dtape_hook_task_iterate_shared_regions(void* task_context, dtape_hook_shared_region_callback_f callback, void* arg) {
+ 		pid_t pid;
+ 		try {
+@@ -638,6 +679,7 @@ struct DTapeHooks {
+ 
+ 		.task_iterate_shared_regions = dtape_hook_task_iterate_shared_regions,
+ 		.task_range_unmodified = dtape_hook_task_range_unmodified,   // lab 2 C36
++		.task_region_is_shared_anonymous = dtape_hook_task_region_is_shared_anonymous,   // Darling D185
+ 	};
+ };
+ 
+-- 
+2.43.0
+

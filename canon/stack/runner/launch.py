@@ -43,10 +43,11 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'audio', 'audiowav', 'noaudio',   # lab 2 C78/C79: audiohald server in DisplayHost (default; `audio` kept as a no-op) / + a WAV per IO session / off
                       'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
+                      'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
-                      'noguards', 'notls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
+                      'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
                       'pace60', 'pace120', 'pacediag', 'nopace', 'noverdict', 'swpool', 'swserial', 'noswpool', 'sdfmemo', 'nosdfmemo',
@@ -114,7 +115,12 @@ SYSTEM_DEMAND_JOBS = ('com.apple.CoreAuthentication.daemon', 'com.apple.wcd', 'c
                       # (nofileprovider = off; it stays an explicit job with job.com.apple.FileProvider)
                       'com.apple.FileProvider',
                       # C145: MapKit's configuration/cache/tile broker, started only on demand.
-                      'com.apple.geod')
+                      'com.apple.geod',
+                      # lab 2 C172 (with C171): Spotlight's searchd. The document browser's and picker's Recents and Favorites are
+                      # Spotlight queries (DocumentManager's FPSpotlightCollector); unserved, they ended CSSearchQueryErrorDomain -2001
+                      # and the tab showed "Content Unavailable" where a Mac shows "No Recents" (G2 ShapeScript, U13 Readium).
+                      # nosearchd = off
+                      'com.apple.searchd')
 SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (token services). r18 (canon4.13): still opt-in:
                            # registration 30 -> 4 s and CompatProbe 70 PASS, but a cloudkit.account-status app death ~1 in 6 runs,
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
@@ -470,7 +476,9 @@ def main():
     # MEASURED canon4.34 r8 (C169 on), 5 scoreboards: Mac-valid usable 26, 26, 27, 27, 26 (r3 without it: 27 x5); two first tries
     # failed with "ui-tree failed: timeout" on Flutter apps (Habo sb1, OpenFoodFacts sb5), never in r1/r3's ten. The occlusion
     # (hitremote) ships; `--variant hostedtree` or FROSTLINE_HOSTED_TREE_DEFAULT=1 turn the hosted tree on. UI tests turn it on.
-    if 'nohostedtree' not in tokens and ('hostedtree' in tokens or os.environ.get('FROSTLINE_HOSTED_TREE_DEFAULT', '0') != '0'):
+    # canon4.35: ON by default (root). Lab 4 t71 measured U13 Readium 11/11 and G2 ShapeScript 6/6 with it; canon4.34 r9's one-device
+    # A/B showed no tree-read cost. nohostedtree (or FROSTLINE_HOSTED_TREE_DEFAULT=0) = off.
+    if 'nohostedtree' not in tokens and ('hostedtree' in tokens or os.environ.get('FROSTLINE_HOSTED_TREE_DEFAULT', '1') != '0'):
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1']
     if 'indiummetal' in tokens and 'noshadercache' not in tokens:
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
@@ -494,6 +502,11 @@ def main():
         except Exception as e:   # never fails the launch: the layer then refuses newLibraryWithSource: as in v43
             print('frostline: indiummetal: MSL source compilation off (%r)' % e, file=sys.stderr)
     FLMSL = flmsl   # canon4.21: installed_launch() reads it (L3-0268 referenced main()'s local there: NameError on every installed launch)
+    # lab 3 v78 L3-0394: the TLS guard also rewrites Go's pinned TPIDRRO_EL0 reads (runtime.rt0_go/load_g/save_g) in images
+    # that carry Go's build info (Outline, gomobile and WireGuard-go apps). nogotls = off (FROSTLINE_GO_TLS=0 in the app child;
+    # run.py also puts it in DisplayHost's environment, which every daemon and extension job inherits: review 4.35 F10).
+    if 'nogotls' in tokens:
+        flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_GO_TLS=0']
     flags += ([] if 'notls' in tokens else ['--tls-fast-guard'] + (['--no-daemon-tls-guard'] if 'nodaemontls' in tokens else [])) + \
              ([] if 'noedge' in tokens or 'idonly' in tokens else ['--uis-display-edge']) + \
              ([] if 'sbdemo' in tokens or 'nostatusbar' in tokens else ['--status-bar-host'])
@@ -523,7 +536,7 @@ def main():
     # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these, short values only, in child-env form.
     for k in ('FROSTLINE_HOST_HOME', 'FROSTLINE_TOUCH_SECURITY_ANALYSIS', 'FROSTLINE_AUDIO_CAPTURE', 'FROSTLINE_UITEST_TARGET_JOB',
               'FROSTLINE_UITEST_OPEN', 'FROSTLINE_UITEST_APP_UI', 'FROSTLINE_UITEST_APP_SCENE', 'FROSTLINE_UITEST_SYNTH_EVENTS', 'FROSTLINE_AXSW_PID_STATUS', 'FROSTLINE_JOB_VOLUME_APFS',   # lab 2 C111-C113
-              'FROSTLINE_EXTENSION_ENDPOINT_NONLAUNCHING', 'FROSTLINE_XPC_FS_COMPAT', 'FROSTLINE_VIEW_MODULE_DIRS', 'FROSTLINE_SSRD_HOME',   # + lab 2 C115, C116
+              'FROSTLINE_EXTENSION_ENDPOINT_NONLAUNCHING', 'FROSTLINE_XPC_FS_COMPAT', 'FROSTLINE_VIEW_MODULE_DIRS', 'FROSTLINE_VIEW_ASSET_DATA', 'FROSTLINE_SSRD_HOME',   # + lab 2 C115, C116
               'FROSTLINE_DYLD_LEAF_ALIASES', 'FROSTLINE_TOUCH_FINGER', 'FROSTLINE_UITEST_REGISTER_TARGET',   # lab 2 C156-C158
               'FROSTLINE_AXSW_HOSTED_IDENTITY', 'FROSTLINE_UITEST_DAEMON_UIS'):   # lab 2 C159, C160
         if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(r'[A-Za-z0-9_.-]{0,16}', os.environ[k]):
@@ -626,6 +639,8 @@ def main():
                 continue
             if j == 'com.apple.FileProvider' and (no_fileprovider or j in jobs):   # lab 2 C117
                 continue
+            if j == 'com.apple.searchd' and ('nosearchd' in tokens or j in jobs):   # lab 2 C172
+                continue
             flags += ['--launchd-demand-job', j]
     # lab 2 C53 (C54: on with the services, nospeechxpc = off; was opt-in) (speechxpc): Speech's own framework XPC service (com.apple.speech.localspeechrecognition), which SFSpeechRecognizer
     # dials; without it the lookup answers 124 and the client runs its NSXPCConnection error path (the DuckDuckGo triage crash's frame).
@@ -661,6 +676,11 @@ def main():
         # uikit.share-sheet, document-picker and WebKit probes timed out on their cold start: MEASURED lab 2 t27 cp-def)
         pw += ['sharingd@ui'] if 'sharingd' in tokens and 'noprewarmui' not in tokens else []
         pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'pwlsd' not in tokens and 'noprewarmui' not in tokens else []
+        # lab 2 C172: searchd after the first UI is opt-in (pwsearchd). Prewarmed, it cost the CompatProbe AVPlayer timing probe
+        # (avfoundation.avplayer-m4a FAIL 6 of 6; on demand only PASS 3 of 3, MEASURED lab 2 t63), and it did not make the
+        # picker's first Recents query succeed: searchd builds its index on the first query (~3.7 s), not at start.
+        pw += ['searchd@ui'] if ('--runtime-base-layer' in flags and not args.xct and 'pwsearchd' in tokens
+                                 and not tokens & {'nosysd', 'nosearchd'} and 'com.apple.searchd' not in jobs) else []
         flags += ['--launchd-job-prewarm', ','.join(pw)] if pw else []
     # lab 2 L2-LS-0019/0020: lsd scans the generation view (real bundle directories) and every process shares one stable simulator
     # root per generation; jobroot = the turn 3 genuine-RuntimeRoot jobs instead (A/B; clients refuse that store's stamp).
@@ -966,6 +986,10 @@ def metal_device_users(app):
                     users.append(im.name)
                 elif os.environ.get('FROSTLINE_METAL_RULE') != 'nomap' and any(mm.find(s) >= 0 for s in MAPKIT_IMAGES):
                     users.append(im.name + ' (MapKit)')
+                elif os.environ.get('FROSTLINE_METAL_RULE') != 'imports' and _image_links(im, (b'/RealityKit.framework/',)):
+                    # lab 3 v76 L3-0388: RealityKit renders through CoreRE, which asks for the default device itself (the layer's
+                    # renderer list answers it). FROSTLINE_METAL_RULE=imports = off.
+                    users.append(im.name + ' (RealityKit)')
                 elif os.environ.get('FROSTLINE_METAL_RULE') != 'imports' and _image_links(im, (b'/Metal.framework/',)):
                     # lab 3 v74 L3-0384: an image that links Metal.framework (strong or weak) reaches a device some other way
                     # (MTKView/CAMetalLayer preferredDevice, a device from a framework it embeds). MEASURED lab 3: 0 of 62 apps

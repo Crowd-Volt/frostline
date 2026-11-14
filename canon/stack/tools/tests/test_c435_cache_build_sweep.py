@@ -1,0 +1,49 @@
+"""canon4.35: frostline_views.sweep_dead_cache_builds removes protected/dyld/<key>.staging-<pid> only when that pid is gone."""
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+spec = importlib.util.spec_from_file_location('fl_views_c435', HERE / 'frostline_views.py')
+V = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(V)
+
+
+class Sweep(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def test_dead_builder_removed_live_kept_final_untouched(self):
+        p = subprocess.Popen(['true']); p.wait()
+        dead = self.d / ('k1.staging-%d' % p.pid)
+        (dead / 'host').mkdir(parents=True)
+        (dead / 'host' / 'f').write_bytes(b'x' * 4096)
+        os.chmod(dead / 'host' / 'f', 0o444); os.chmod(dead / 'host', 0o500)
+        live = self.d / ('k2.staging-%d' % os.getpid()); live.mkdir()
+        final = self.d / 'k3'; final.mkdir()
+        out = V.sweep_dead_cache_builds(self.d)
+        self.assertFalse(dead.exists())
+        self.assertTrue(live.exists())
+        self.assertTrue(final.exists())
+        self.assertEqual(len(out['removed']), 1)
+        self.assertEqual(out['errors'], [])
+
+    def test_dry_run_keeps(self):
+        p = subprocess.Popen(['true']); p.wait()
+        dead = self.d / ('k1.staging-%d' % p.pid); dead.mkdir()
+        out = V.sweep_dead_cache_builds(self.d, dry_run=True)
+        self.assertTrue(dead.exists())
+        self.assertEqual(len(out['removed']), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

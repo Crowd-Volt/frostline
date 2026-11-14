@@ -2729,6 +2729,9 @@ ERRORS = (   # SetupError text -> (what, why, next command). COPY.md has the voi
     ('pins no runtime image', 'This kit has no runtime image pin.', None, 'frostline setup   (download from Apple instead)'),
     ('mount helper refused', 'The runtime image could not be mounted.', None, 'frostline doctor'),
     ('nothing to export', 'There is no runtime to export on this machine.', None, 'frostline setup'),
+    # lab 4 L4-0189: a path with no simulator platform inside (before 'needs ')
+    ('holds no iPhoneSimulator platform', "That folder isn't an Xcode with the iOS simulator platform.", None,
+     'frostline setup --derive --xctest-platform /path/to/Xcode.app   (Xcode 26.6 or later, copied from a Mac)'),
     # lab 3 0231: before 'needs ' (disk); a wrong Xcode is not a disk problem
     ('XCTest files this kit pins', "Those aren't the XCTest files of Xcode 26.6 (17F113).",
      None, 'frostline setup --derive --xctest-platform PATH/TO/Xcode.app   (Xcode 26.6, copied from a Mac)'),
@@ -2828,7 +2831,8 @@ def main(argv=None):
     ap.add_argument('--no-stream-apfs', action='store_true', help='canon4.26: the DMG path (the default)')
     ap.add_argument('--log', help='write the full log here (default $FROSTLINE_STATE/logs/setup-TIME.log)')
     ap.add_argument('--derive', action='store_true', help='only (re)build the launch inputs from the installed runtime')
-    ap.add_argument('--xctest-platform', help='Xcode 26.6 iPhoneSimulator.platform/Developer copy, for frostline test')
+    ap.add_argument('--xctest-platform', help='your Xcode (26.6 or later), copied from a Mac: Xcode.app, or its iPhoneSimulator.platform '
+                    '(or that platform\'s Developer folder); only frostline test needs it')
     a = ap.parse_args(argv)
     if a.min_free_gb is None:   # canon4.26: an image import fits a 14 GB CI disk (SLIM-PROFILE)
         a.min_free_gb = 1.0 if a.import_image else 10.0

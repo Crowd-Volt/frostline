@@ -1,0 +1,301 @@
+From 49280fc310a992a122010e50cca2d2fe6f2ae38f Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 15:20:48 +0000
+Subject: [PATCH 39/43] feat(iridium): a load of a possibly-null pointer select
+ becomes a branch; decided pointer values fold; pointer members in SSA
+ aggregates
+
+---
+ private-include/iridium/dynamic-llvm.hpp |   8 +-
+ src/iridium/air.cpp                      | 214 ++++++++++++++++++++++-
+ 2 files changed, 219 insertions(+), 3 deletions(-)
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index 1eb2867..a49a1f2 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -192,7 +192,13 @@ namespace Iridium {
+ 			_macro(LLVMGetPreviousInstruction) \
+ 			_macro(LLVMGetInstructionParent) \
+ 			_macro(LLVMGetBasicBlockParent) \
+-			_macro(LLVMBuildSelect)
++			_macro(LLVMBuildSelect) \
++			_macro(LLVMInsertBasicBlockInContext) \
++			_macro(LLVMInstructionRemoveFromParent) \
++			_macro(LLVMInsertIntoBuilder) \
++			_macro(LLVMBuildBr) \
++			_macro(LLVMBuildPhi) \
++			_macro(LLVMAddIncoming)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+ 			extern DynamicFunction<decltype(_name)> _name;
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index b26d012..04655b1 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -490,6 +490,176 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 		DynamicLLVM::LLVMDisposeBuilder(builder);
+ 		if (selects.empty()) break;
+ 	}
++	// lab 3 v80 (L3-0400, indium 0039): the pointer selects the rewrite above leaves alone, because a side may be null
++	// (RealityKit's fsRealityPbr: select(flag == 0 || p == null, @kConstant, gep(p)), 108 of them, each feeding an i8 load),
++	// become a branch per load: the block is split at the load into
++	//     cond br c, A, B;   A: load sideA; br M;   B: load sideB; br M;   M: phi [A, B]; <the rest of the block>
++	// so only the chosen side is ever loaded (never gep(null)) and no pointer select reaches SPIR-V. The new blocks sit right
++	// after the split block, so the block order still lists every dominator first; successors' phis take M for the split
++	// block. Runs after structurizecfg: a diamond is a structured selection (its merge is M, the nearest post-dominator).
++	// FROSTLINE_IRIDIUM_SELECT_BRANCH=0 leaves them (the function then fails as before).
++	static const bool selectBranches = [] { const char* v = getenv("FROSTLINE_IRIDIUM_SELECT_BRANCH"); return !(v && v[0] == '0' && !v[1]); }();
++	if (devicePointersEnabled() && selectBranches) {
++		auto context = DynamicLLVM::LLVMGetModuleContext(_module.get());
++		auto builder = DynamicLLVM::LLVMCreateBuilderInContext(context);
++		auto isPointerSelect = [&](LLVMValueRef inst) {
++			if (DynamicLLVM::LLVMGetInstructionOpcode(inst) != LLVMSelect) return false;
++			auto t = DynamicLLVM::LLVMTypeOf(inst);
++			if (DynamicLLVM::LLVMGetTypeKind(t) != LLVMPointerTypeKind) return false;
++			auto space = DynamicLLVM::LLVMGetPointerAddressSpace(t);
++			if (space != 1 && space != 2) return false;
++			if (!DynamicLLVM::LLVMGetFirstUse(inst)) return false;
++			for (auto use = DynamicLLVM::LLVMGetFirstUse(inst); use; use = DynamicLLVM::LLVMGetNextUse(use)) {
++				auto user = DynamicLLVM::LLVMGetUser(use);
++				if (!DynamicLLVM::LLVMIsAInstruction(user) || DynamicLLVM::LLVMGetInstructionOpcode(user) != LLVMLoad) return false;
++			}
++			return true;
++		};
++		size_t lowered = 0, folded = 0;
++		// Inlining a null argument leaves pointer values that are decided but not folded (no instcombine runs): `icmp eq ptr null,
++		// null`, an extractvalue of the pointer member an insertvalue just set (RealityKit's FragmentMaterial { ..., constant
++		// T* }), a phi whose incoming pointers are all the same, a select with a constant condition. They are folded to a
++		// fixpoint first, so selects they decide pick their side statically instead of keeping a load of gep(null) on a dead
++		// path. Pointer-typed values only.
++		auto isPtr = [&](LLVMValueRef v) { return DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(v)) == LLVMPointerTypeKind; };
++		auto isNullConst = [&](LLVMValueRef v) { return DynamicLLVM::LLVMIsConstant(v) && DynamicLLVM::LLVMIsNull(v); };
++		for (bool again = true; again; ) {
++			again = false;
++			std::vector<std::pair<LLVMValueRef, LLVMValueRef>> repl;
++			for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(_function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++				for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++					auto op = DynamicLLVM::LLVMGetInstructionOpcode(inst);
++					if (op == LLVMICmp) {
++						auto a = DynamicLLVM::LLVMGetOperand(inst, 0), b = DynamicLLVM::LLVMGetOperand(inst, 1);
++						auto pred = DynamicLLVM::LLVMGetICmpPredicate(inst);
++						if (isPtr(a) && isNullConst(a) && isNullConst(b) && (pred == LLVMIntEQ || pred == LLVMIntNE))
++							repl.push_back({ inst, DynamicLLVM::LLVMConstInt(DynamicLLVM::LLVMInt1TypeInContext(context), pred == LLVMIntEQ, false) });
++					} else if (op == LLVMSelect && isPtr(inst) && DynamicLLVM::LLVMIsAConstantInt(DynamicLLVM::LLVMGetOperand(inst, 0))) {
++						repl.push_back({ inst, DynamicLLVM::LLVMGetOperand(inst, DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(inst, 0)) ? 1 : 2) });
++					} else if (op == LLVMPHI && isPtr(inst)) {
++						unsigned n = DynamicLLVM::LLVMCountIncoming(inst);
++						LLVMValueRef same = n ? DynamicLLVM::LLVMGetIncomingValue(inst, 0) : nullptr;
++						for (unsigned k = 1; k < n && same; ++k) if (DynamicLLVM::LLVMGetIncomingValue(inst, k) != same) same = nullptr;
++						if (same && same != inst && DynamicLLVM::LLVMIsConstant(same)) repl.push_back({ inst, same });
++					} else if (op == LLVMExtractValue && isPtr(inst)) {
++						unsigned n = DynamicLLVM::LLVMGetNumIndices(inst);
++						std::vector<unsigned> want(DynamicLLVM::LLVMGetIndices(inst), DynamicLLVM::LLVMGetIndices(inst) + n);
++						auto agg = DynamicLLVM::LLVMGetOperand(inst, 0);
++						// extractvalue(extractvalue(S, a), b) reads S at path (a, b)
++						while (DynamicLLVM::LLVMIsAInstruction(agg) && DynamicLLVM::LLVMGetInstructionOpcode(agg) == LLVMExtractValue) {
++							auto ai = DynamicLLVM::LLVMGetIndices(agg);
++							want.insert(want.begin(), ai, ai + DynamicLLVM::LLVMGetNumIndices(agg));
++							agg = DynamicLLVM::LLVMGetOperand(agg, 0);
++						}
++						while (DynamicLLVM::LLVMIsAInstruction(agg) && DynamicLLVM::LLVMGetInstructionOpcode(agg) == LLVMInsertValue) {
++							unsigned m = DynamicLLVM::LLVMGetNumIndices(agg);
++							std::vector<unsigned> at(DynamicLLVM::LLVMGetIndices(agg), DynamicLLVM::LLVMGetIndices(agg) + m);
++							if (at == want) { repl.push_back({ inst, DynamicLLVM::LLVMGetOperand(agg, 1) }); break; }
++							size_t common = 0;
++							while (common < at.size() && common < want.size() && at[common] == want[common]) ++common;
++							if (common == at.size() || common == want.size()) break;   // one path contains the other: not a plain overwrite
++							agg = DynamicLLVM::LLVMGetOperand(agg, 0);   // another member: look further back
++						}
++					}
++				}
++			for (auto& [from, to]: repl) {
++				DynamicLLVM::LLVMReplaceAllUsesWith(from, to);
++				DynamicLLVM::LLVMInstructionEraseFromParent(from);
++				++folded; again = true;
++			}
++		}
++		for (size_t guard = 0; guard < 65536; ++guard) {
++			LLVMValueRef sel = nullptr;
++			for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(_function); bb && !sel; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++				for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst && !sel; inst = DynamicLLVM::LLVMGetNextInstruction(inst))
++					if (isPointerSelect(inst)) sel = inst;
++			if (!sel) break;
++			auto load = DynamicLLVM::LLVMGetUser(DynamicLLVM::LLVMGetFirstUse(sel));
++			auto cond = DynamicLLVM::LLVMGetOperand(sel, 0);
++			if (DynamicLLVM::LLVMIsAConstantInt(cond)) {
++				// a decided select: every load reads the chosen side (the other side is never loaded)
++				auto chosen = DynamicLLVM::LLVMGetOperand(sel, DynamicLLVM::LLVMConstIntGetZExtValue(cond) ? 1 : 2);
++				DynamicLLVM::LLVMReplaceAllUsesWith(sel, chosen);
++				DynamicLLVM::LLVMInstructionEraseFromParent(sel);
++				++lowered;
++				continue;
++			}
++			auto bb = DynamicLLVM::LLVMGetInstructionParent(load);
++			auto next = DynamicLLVM::LLVMGetNextBasicBlock(bb);
++			auto newBlock = [&](const char* n) {
++				return next ? DynamicLLVM::LLVMInsertBasicBlockInContext(context, next, n) : DynamicLLVM::LLVMAppendBasicBlockInContext(context, _function, n);
++			};
++			auto blockA = newBlock("sel.a"), blockB = newBlock("sel.b"), merge = newBlock("sel.m");
++			// the rest of the block (terminator included) moves to the merge block
++			std::vector<LLVMValueRef> rest;
++			for (auto i = DynamicLLVM::LLVMGetNextInstruction(load); i; i = DynamicLLVM::LLVMGetNextInstruction(i)) rest.push_back(i);
++			for (auto i: rest) {
++				DynamicLLVM::LLVMInstructionRemoveFromParent(i);
++				DynamicLLVM::LLVMPositionBuilderAtEnd(builder, merge);
++				DynamicLLVM::LLVMInsertIntoBuilder(builder, i);
++			}
++			auto type = DynamicLLVM::LLVMTypeOf(load);
++			auto align = DynamicLLVM::LLVMGetAlignment(load);
++			LLVMValueRef loaded[2]; LLVMBasicBlockRef from[2] = { blockA, blockB };
++			for (int k = 0; k < 2; ++k) {
++				DynamicLLVM::LLVMPositionBuilderAtEnd(builder, from[k]);
++				loaded[k] = DynamicLLVM::LLVMBuildLoad2(builder, type, DynamicLLVM::LLVMGetOperand(sel, 1 + k), "");
++				DynamicLLVM::LLVMSetAlignment(loaded[k], align);
++				DynamicLLVM::LLVMBuildBr(builder, merge);
++			}
++			auto first = DynamicLLVM::LLVMGetFirstInstruction(merge);
++			if (first) DynamicLLVM::LLVMPositionBuilderBefore(builder, first); else DynamicLLVM::LLVMPositionBuilderAtEnd(builder, merge);
++			auto phi = DynamicLLVM::LLVMBuildPhi(builder, type, "");
++			DynamicLLVM::LLVMAddIncoming(phi, loaded, from, 2);
++			DynamicLLVM::LLVMReplaceAllUsesWith(load, phi);
++			DynamicLLVM::LLVMInstructionEraseFromParent(load);
++			DynamicLLVM::LLVMPositionBuilderAtEnd(builder, bb);
++			DynamicLLVM::LLVMBuildCondBr(builder, DynamicLLVM::LLVMGetOperand(sel, 0), blockA, blockB);
++			// the old block's successors now come from the merge block: their phis name it instead
++			auto term = DynamicLLVM::LLVMGetLastInstruction(merge);
++			unsigned successors = term ? DynamicLLVM::LLVMGetNumSuccessors(term) : 0;
++			for (unsigned s = 0; s < successors; ++s) {
++				auto succ = DynamicLLVM::LLVMGetSuccessor(term, s);
++				std::vector<LLVMValueRef> phis;
++				for (auto i = DynamicLLVM::LLVMGetFirstInstruction(succ); i && DynamicLLVM::LLVMGetInstructionOpcode(i) == LLVMPHI; i = DynamicLLVM::LLVMGetNextInstruction(i)) phis.push_back(i);
++				for (auto old: phis) {
++					unsigned n = DynamicLLVM::LLVMCountIncoming(old);
++					bool touches = false;
++					for (unsigned k = 0; k < n; ++k) touches |= DynamicLLVM::LLVMGetIncomingBlock(old, k) == bb;
++					if (!touches) continue;   // already rebuilt (a successor listed twice) or not from this block
++					DynamicLLVM::LLVMPositionBuilderBefore(builder, old);
++					auto fresh = DynamicLLVM::LLVMBuildPhi(builder, DynamicLLVM::LLVMTypeOf(old), "");
++					for (unsigned k = 0; k < n; ++k) {
++						LLVMValueRef v = DynamicLLVM::LLVMGetIncomingValue(old, k);
++						LLVMBasicBlockRef b = DynamicLLVM::LLVMGetIncomingBlock(old, k);
++						if (b == bb) b = merge;
++						DynamicLLVM::LLVMAddIncoming(fresh, &v, &b, 1);
++					}
++					DynamicLLVM::LLVMReplaceAllUsesWith(old, fresh);
++					DynamicLLVM::LLVMInstructionEraseFromParent(old);
++				}
++			}
++			if (!DynamicLLVM::LLVMGetFirstUse(sel)) DynamicLLVM::LLVMInstructionEraseFromParent(sel);
++			++lowered;
++		}
++		// the unchosen sides (gep(null) above) and anything only they used: removed, so no dead pointer arithmetic on a null
++		// constant reaches the translation. Only side-effect-free instructions, only in a function this rewrite changed.
++		size_t removed = 0;
++		for (bool again = lowered || folded; again; ) {
++			again = false;
++			std::vector<LLVMValueRef> dead;
++			for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(_function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb))
++				for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++					auto op = DynamicLLVM::LLVMGetInstructionOpcode(inst);
++					if (DynamicLLVM::LLVMGetFirstUse(inst)) continue;
++					if (op == LLVMGetElementPtr || op == LLVMBitCast || op == LLVMICmp || op == LLVMSelect || op == LLVMAddrSpaceCast) dead.push_back(inst);
++				}
++			for (auto d: dead) { DynamicLLVM::LLVMInstructionEraseFromParent(d); ++removed; again = true; }
++		}
++		DynamicLLVM::LLVMDisposeBuilder(builder);
++		if ((lowered || folded) && getenv("FROSTLINE_IRIDIUM_SELECT_TRACE")) fprintf(stderr, "Iridium: %s: %zu decided pointer values folded, %zu dead removed\n", _name.c_str(), folded, removed);
++		if (lowered && getenv("FROSTLINE_IRIDIUM_SELECT_TRACE")) fprintf(stderr, "Iridium: %s: %zu pointer-select loads lowered to branches\n", _name.c_str(), lowered);
++	}
+ 	// lab 3 v79 diagnostic: FROSTLINE_IRIDIUM_DUMP_IR=<directory> writes each function's module after the passes (<name>.ll)
+ 	if (const char* dir = getenv("FROSTLINE_IRIDIUM_DUMP_IR")) {
+ 		if (char* text = DynamicLLVM::LLVMPrintModuleToString(_module.get())) {
+@@ -610,6 +780,10 @@ static Iridium::SPIRV::ResultID llvmTypeToSPIRVType(Iridium::SPIRV::Builder& bui
+ 		} break;
+ 
+ 		case LLVMStructTypeKind: {
++			// lab 3 v80 (L3-0400): a struct's device or constant pointer member is its 64-bit address in an SSA aggregate too
++			// (RealityKit's FragmentMaterial { ..., constant T* }), the layout memory already gives it; inserting a pointer
++			// stores its address, and reading one back is refused (see LLVMInsertValue / LLVMExtractValue)
++			AggregateScope pointerMembers;
+ 			std::vector<Type::Member> members;
+ 			auto len = DynamicLLVM::LLVMCountStructElementTypes(llvmType);
+ 			// unfortunately, LLVM's C API provides no way to determine the offset of a structure member.
+@@ -4191,7 +4365,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					builder.setResultType(id, bytePointerType);
+ 					for (unsigned k = 0; k < DynamicLLVM::LLVMCountIncoming(inst); ++k) {
+ 						auto v = DynamicLLVM::LLVMGetIncomingValue(inst, k);
+-						if (DynamicLLVM::LLVMIsConstant(v)) throw ImpossibleResultID("pointer phi over a constant pointer");
++						// lab 3 v80 (L3-0400): a null input is the byte pointer at address 0 (made once in the entry block, below);
++						// any other constant pointer (a global) is still refused
++						if (DynamicLLVM::LLVMIsConstant(v) && !DynamicLLVM::LLVMIsNull(v)) throw ImpossibleResultID("pointer phi over a constant pointer");
+ 						if (DynamicLLVM::LLVMIsAInstruction(v) && DynamicLLVM::LLVMGetInstructionOpcode(v) == LLVMPHI) continue;
+ 						pointerPhiInputs.insert(v);
+ 					}
+@@ -4210,6 +4386,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		pointerPhiCasts[v] = loaded;
+ 	}
+ 	for (auto v: pointerPhiInputs) {
++		if (DynamicLLVM::LLVMIsConstant(v) && DynamicLLVM::LLVMIsNull(v)) {   // lab 3 v80 (L3-0400): null = address 0
++			auto u64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, false));
++			auto null = builder.encodeOp(static_cast<SPIRV::Opcode>(120) /* OpConvertUToPtr */, bytePointerType, { builder.declareConstantScalar<uint64_t>(0) });
++			builder.setResultType(null, bytePointerType);
++			pointerPhiCasts[v] = null;
++			(void)u64;
++			continue;
++		}
+ 		if (DynamicLLVM::LLVMGetValueKind(v) == LLVMArgumentValueKind) {
+ 			auto id = builder.lookupResultID(reinterpret_cast<uintptr_t>(v));
+ 			if (id == SPIRV::ResultIDInvalid) throw ImpossibleResultID("pointer phi over an argument without a value");
+@@ -4268,6 +4452,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					auto argument = llvmValueToResultID(builder, source);
+ 					auto type = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(inst));
+ 					SPIRV::ResultID resID = SPIRV::ResultIDInvalid;
++					}
+ 
+ 					switch (opcode) {
+ 						case LLVMSExt: resID = builder.encodeOp(SPIRV::Opcode::SConvert, type, { argument }); break;
+@@ -4848,7 +5033,28 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					auto llindices = DynamicLLVM::LLVMGetIndices(inst);
+ 					std::vector<uint32_t> indices(llindices, llindices + DynamicLLVM::LLVMGetNumIndices(inst));
+ 
+-					auto resID = builder.encodeCompositeInsert(type, llvmValueToResultID(builder, part), llvmValueToResultID(builder, composite), indices);
++					SPIRV::ResultID partID;
++					if (DynamicLLVM::LLVMGetTypeKind(DynamicLLVM::LLVMTypeOf(part)) == LLVMPointerTypeKind && devicePointersEnabled()) {
++						// lab 3 v80 (L3-0400): a pointer member holds the 64-bit address (null = 0)
++						auto i64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, true));
++						if (DynamicLLVM::LLVMIsConstant(part) && DynamicLLVM::LLVMIsNull(part)) {
++							partID = builder.declareConstantScalar<int64_t>(0);
++						} else {
++							auto value = llvmValueToResultID(builder, part);
++							auto valueType = builder.reverseLookupType(builder.lookupResultType(value));
++							if (!valueType || valueType->backingType != SPIRV::Type::BackingType::Pointer || valueType->pointerStorageClass != SPIRV::StorageClass::PhysicalStorageBuffer) {
++								throw ImpossibleResultID("insertvalue of a pointer that is not a buffer address");
++							}
++							auto u64 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 64, false));
++							auto bits = builder.encodeOp(static_cast<SPIRV::Opcode>(117) /* OpConvertPtrToU */, u64, { value });
++							builder.setResultType(bits, u64);
++							partID = builder.encodeBitcast(i64, bits);
++							builder.setResultType(partID, i64);
++						}
++					} else {
++						partID = llvmValueToResultID(builder, part);
++					}
++					auto resID = builder.encodeCompositeInsert(type, partID, llvmValueToResultID(builder, composite), indices);
+ 
+ 					builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
+ 					builder.setResultType(resID, type);
+@@ -4868,6 +5074,10 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					auto llindices = DynamicLLVM::LLVMGetIndices(inst);
+ 					std::vector<uint32_t> indices(llindices, llindices + DynamicLLVM::LLVMGetNumIndices(inst));
+ 
++					if (DynamicLLVM::LLVMGetTypeKind(targetType) == LLVMPointerTypeKind) {
++						// lab 3 v80 (L3-0400): the member is an address with no pointee left to type it by
++						throw ImpossibleResultID("extractvalue of a pointer member of an SSA aggregate");
++					}
+ 					auto resID = builder.encodeCompositeExtract(type, llvmValueToResultID(builder, composite), indices);
+ 
+ 					builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
+-- 
+2.43.0
+

@@ -1,0 +1,27 @@
+From 0fcf9024f28d7ed103ac93dceb3413ae9f09b665 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 20:52:32 +0000
+Subject: [PATCH] fix(iridium): gather of an integer 2D texture (0045)
+
+---
+ src/iridium/air.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 1578dc8..8875259 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2293,7 +2293,9 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	// called with (true, zeroinitializer, 0, 0). Which i32 is the component is not settled by that call, so only a
+ 	// non-array 2D gather whose two i32s are constants and equal, and whose offset is constant, is translated: both
+ 	// readings then agree. Anything else is still refused.
+-	bool gather = name.substr(0, 26) == "air.gather_texture_2d.v4f1" || name.substr(0, 26) == "air.gather_texture_2d.v4f3";
++	// lab 3 v81 (Iridium 0045): and of an integer texture (texture2d<uint|int>.gather; Bevy's spatial_denoise), v4i32 / v4i16
++	bool gather = name.substr(0, 26) == "air.gather_texture_2d.v4f1" || name.substr(0, 26) == "air.gather_texture_2d.v4f3" ||
++		name.substr(0, 26) == "air.gather_texture_2d.v4i3" || name.substr(0, 26) == "air.gather_texture_2d.v4i1";
+ 	if (!sample && !read && !write && !width && !height && !gather && !levels) {
+ 		return false;
+ 	}
+-- 
+2.43.0
+

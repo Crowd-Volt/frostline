@@ -1,0 +1,33 @@
+From 328a1815db76b9fe7583c0c286df6a0d3c82f216 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 16:11:42 +0000
+Subject: [PATCH 42/43] fix(iridium): freeze is a copy of its operand
+
+---
+ src/iridium/air.cpp | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 3b512ec..b80893b 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -5361,6 +5361,16 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					builder.encodeUnreachable();
+ 				} break;
+ 
++				case LLVMFreeze: {
++					// lab 3 v80 (L3-0403, indium 0042): freeze stops poison/undef from propagating by picking some value; a SPIR-V
++					// value is already a fixed value, so freeze x is a copy of x (flmslc output for Bevy shaders)
++					auto value = llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(inst, 0));
++					auto type = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(inst));
++					auto resID = builder.encodeOp(static_cast<SPIRV::Opcode>(83) /* OpCopyObject */, type, { value });
++					builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++					builder.setResultType(resID, type);
++				} break;
++
+ 				default:
+ 					throw std::runtime_error("Unhandled instruction opcode: " + std::to_string(opcode));
+ 			}
+-- 
+2.43.0
+

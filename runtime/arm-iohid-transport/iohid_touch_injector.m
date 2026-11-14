@@ -96,6 +96,10 @@ enum {
      * contact is in every frame, as on a device), so UIKit sees n simultaneous UITouches (pinch, rotate, two-finger pan). */
     CV_STEP_TOUCH_FRAME = 7,
     CV_STEP_FINGER = 8,
+    /* lab 2 C170: the device's orientation (`frostline rotate`): arg = UIDeviceOrientation 1..6, the plan's only step. Written to
+     * FRAMES/device-orientation; the FrontBoard host (host_scene.m) turns the app's scene to follow. FROSTLINE_DEVICE_ORIENTATION=0:
+     * refused (EPERM). */
+    CV_STEP_DEVICE_ORIENTATION = 9,
 };
 enum { CV_MAX_FINGERS = 5 };
 struct cv_plan_header {
@@ -470,6 +474,10 @@ static int read_plan(int plan, struct cv_plan *out) {
     if (trailing != 0 || close_error) return trailing < 0 ? errno : (close_error ?: EBADMSG);
     for (uint32_t k = 0; k < out->header.step_count; ++k) {
         struct cv_plan_step *s = &out->steps[k];
+        if (s->kind == CV_STEP_DEVICE_ORIENTATION) {   /* lab 2 C170: alone, 1..6 */
+            if (out->header.step_count != 1 || s->arg < 1 || s->arg > 6) return EINVAL;
+            continue;
+        }
         if (s->kind < CV_STEP_DOWN || s->kind > CV_STEP_FINGER) return EINVAL;
         if ((s->kind == CV_STEP_DOWN || s->kind == CV_STEP_MOVE || s->kind == CV_STEP_UP || s->kind == CV_STEP_FINGER) &&
             (s->x < 0 || s->x >= FL_SCREEN_PT_W || s->y < 0 || s->y >= FL_SCREEN_PT_H)) return EINVAL;
@@ -608,7 +616,28 @@ static int plan_anchor(const struct cv_plan *plan, double *x, double *y, int *ke
     return keys;
 }
 
+/* lab 2 C170: FRAMES/device-orientation, which the FrontBoard host in this DisplayHost follows (host_scene.m) */
+static int publish_device_orientation(struct injector *i, int plan_index, uint32_t orientation) {
+    const char *e = getenv("FROSTLINE_DEVICE_ORIENTATION");
+    if (e && e[0] == '0' && !e[1]) {
+        record(i, "{\"event\":\"frostline-device-orientation\",\"plan\":%d,\"refused\":\"off\"}", plan_index);
+        return EPERM;
+    }
+    char line[16]; int n = snprintf(line, sizeof(line), "%u\n", orientation), error = 0;
+    int fd = open("/frames/.device-orientation.tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) error = errno;
+    else {
+        if (write(fd, line, (size_t)n) != n) error = errno ?: EIO;
+        if (close(fd) && !error) error = errno;
+        if (!error && rename("/frames/.device-orientation.tmp", "/frames/device-orientation")) error = errno;
+    }
+    record(i, "{\"event\":\"frostline-device-orientation\",\"plan\":%d,\"orientation\":%u,\"errno\":%d}", plan_index, orientation, error);
+    return error;
+}
+
 static int run_plan(struct injector *i, int plan_index, const struct cv_plan *plan) {
+    if (plan->header.step_count == 1 && plan->steps[0].kind == CV_STEP_DEVICE_ORIENTATION)
+        return publish_device_orientation(i, plan_index, plan->steps[0].arg);
     uint32_t context = plan->header.context_id;
     audit_token_t audit = {{0}};
     uint64_t generation = 0;

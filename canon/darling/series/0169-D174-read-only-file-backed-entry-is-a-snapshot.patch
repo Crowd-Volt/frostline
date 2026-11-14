@@ -1,0 +1,43 @@
+From 252ba0dfe78adf964f6cdb74c1aa4a2d4161135a Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 12:49:32 +0000
+Subject: [PATCH] D174: read only file backed entry is a snapshot
+
+fix(darling): a read-only entry of read-only file-backed pages is a snapshot (D174)
+---
+ .../darlingserver/duct-tape/src/memory.c      | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 118d5ea..0fac2de 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1485,6 +1485,25 @@ kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t*
+ 	bool whole_mapping = region_info.start_address == start && region_info.page_count * page_size == end - start &&
+ 		region_info.backing_identity.inode == 0;
+ 	bool snapshot = vm_copy || (mask_protections && !(protection & VM_PROT_WRITE) && !(whole_mapping || region_info.shared)) || partial_pages;   /* canon: D73 vm_copy kept */
++	/* lab 3 v79 D174: a read-only entry (no VM_PROT_WRITE requested) of a private, file-backed range that is not writable
++	 * (image text and constant pages: the dyld shared cache, an app's dylibs) is exported as a snapshot. Nobody can write those
++	 * pages without first changing the mapping, so the copy reads exactly what XNU's shared object would. The share path instead
++	 * copied each range into a memfd, remapped it over the image in place and kept that memfd in the map's record for as long as
++	 * the range stayed mapped: one darlingserver descriptor per range. PLCrashReporter's
++	 * plcrash_async_mobject_remap_pages_workaround makes a VM_PROT_READ default entry (D156: shared) of every loaded image's
++	 * header pages at +[PLCrashReporter initialize], about 800 ranges of 4-12 KiB, which took darlingserver from ~250 to its
++	 * 1024-descriptor limit in under a second; every later kqchan registration then failed (EBADF) and libxpc aborted the app
++	 * ("libdispatch bug: Disconnect with invalid receive port"; MEASURED lab 3 v79, ownCloud, since D156). A snapshot's memfd
++	 * belongs to the entry and closes when the entry's port dies. DARLINGSERVER_RO_FILE_ENTRY_SNAPSHOT=0 = shared as before. */
++	if (!snapshot && !(protection & VM_PROT_WRITE) && !(region_protection & VM_PROT_WRITE) && !region_info.shared &&
++		region_info.backing_identity.inode != 0) {
++		static int ro_file_snapshot = -1;
++		if (ro_file_snapshot < 0) {
++			const char* e = getenv("DARLINGSERVER_RO_FILE_ENTRY_SNAPSHOT");
++			ro_file_snapshot = !(e && e[0] == '0');
++		}
++		snapshot = ro_file_snapshot != 0;
++	}
+ 	{
+ 		static int lab4_logged;
+ 		if (lab4_logged < 400) {
+-- 
+2.43.0
+

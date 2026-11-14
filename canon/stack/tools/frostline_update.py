@@ -56,7 +56,9 @@ KIT_REQUIRED = ("./bin/frostline", "./stack/tools/frostline.py", "./stack/tools/
 
 
 class UpdateError(Exception):
-    pass
+    def __init__(self, message, next=None):
+        super().__init__(message)
+        self.next = next    # canon4.35: the command that helps, when it is not the default (frostline update --list)
 
 
 # ------------------------------------------------------------------------------------------------ discovery
@@ -147,9 +149,17 @@ def read_version(kit):
         return None
 
 
+def read_release(kit):
+    """canon4.35: the release name users see ("canon 4.35"), from the kit's KIT-FILES.json; None for older kits."""
+    try:
+        return json.loads((Path(kit) / 'stack/KIT-FILES.json').read_text()).get('release') or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def list_kits(cfg):
     root = kits_root(cfg)
-    out = {'kits_root': str(root), 'current_home': str(cfg.home), 'current_version': read_version(cfg.home),
+    out = {'kits_root': str(root), 'current_home': str(cfg.home), 'current_version': read_version(cfg.home), 'current_release': kit_release(cfg.home),
            'active': None, 'prev': None, 'prev2': None, 'kits': []}
     for name in ('current', 'prev', 'prev2'):
         p = root / name
@@ -160,7 +170,7 @@ def list_kits(cfg):
         if k.name in ('current', 'prev', 'prev2') or k.name.startswith('.'):
             continue
         if k.is_dir():
-            out['kits'].append({'name': k.name, 'path': str(k), 'version': read_version(k)})
+            out['kits'].append({'name': k.name, 'path': str(k), 'version': read_version(k), 'release': kit_release(k)})
     out['active'] = os.readlink(root / 'current') if (root / 'current').is_symlink() else None
     return out
 
@@ -383,7 +393,7 @@ def gc_views(kit, cfg, args):
 # lab 3 v73 (MEASURED, PR #327): with view reuse, update -> first app is 29-37 s when the first launch builds the view and carries
 # the shared cache itself, and 51-65 s through the background warm-up below (a full probe launch at idle CPU weight first). So
 # update no longer waits by default; --warm still does (useful after a core change, when the cache has to be rebuilt anyway).
-WARM_DEFAULT = 'not by default: the first launch builds the resource view and carries the shared cache (lab 3 v73); --warm waits for the background warm-up instead'
+WARM_DEFAULT = 'not by default: the first launch builds the resource view and carries the shared cache; --warm waits for the background warm-up instead'
 
 
 def warm_up(kit, cfg, args, say=None):
@@ -568,12 +578,52 @@ def _etc(name, default):
         return default
 
 
+RELEASE_RE = r'canon(\d+\.\d+(?:\.\d+)?)'
+
+
+def kit_release(home):
+    """lab 4 L4-0189 (dogfood 4.34 #9): 'canon 4.34' for the kit at HOME, or None (as frostline_config.kit_release; this file runs
+    outside the kit, from /usr/local/lib/frostline, so it carries its own copy). KIT-FILES.json/core.json "release", else the
+    source-offer tarball name (kits before 4.35)."""
+    for rel, key in (('stack/KIT-FILES.json', 'release'), ('stack/core.json', 'release'), ('stack/SOURCE-OFFER.json', 'tarball')):
+        try:
+            m = re.search(RELEASE_RE, str(json.loads((Path(home) / rel).read_text()).get(key) or ''))
+        except (OSError, ValueError, AttributeError):
+            m = None
+        if m:
+            return 'canon ' + m.group(1)
+    return None
+
+
 def _kit_label(home):
+    """the kit as users know it: its release name ("canon 4.35", KIT-FILES.json from canon4.35 on), else the kit format
+    version, then the first 12 hex of its sealed content."""
     try:
         kf = json.loads((Path(home) / 'stack/KIT-FILES.json').read_text())
-        return '%s (%s)' % (kf.get('version') or read_version(home) or '?', (kf.get('content_sha256') or '?')[:12])
+        return '%s (kit %s, format %s)' % (kit_release(home) or kf.get('version') or read_version(home) or '?',
+                                           (kf.get('content_sha256') or '?')[:12], kf.get('version') or read_version(home) or '?')
     except (OSError, ValueError):
         return None
+
+
+def _kit_sha(home):
+    try:
+        return json.loads((Path(home) / 'stack/KIT-FILES.json').read_text()).get('content_sha256') or None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+# canon4.35 (DOGFOOD-4.34 row 15): `update` hands the switch to the new kit's install.sh with --keep-prev, which kits from
+# before the alpha release do not know (they fail with "unknown option --keep-prev" after the download). Checked up front.
+OLD_KIT_NEXT = 'frostline update --list   (you stay on the active kit; update to a kit from the alpha release or newer)'
+
+
+def installer_supports_keep_prev(inst):
+    return b'--keep-prev' in (inst or b'')
+
+
+def _tar_kit_label(kf):
+    return '%s (%s)' % (kf.get('release') or kf.get('version') or '?', (kf.get('content_sha256') or '?')[:12])
 
 
 def _root(argv, interactive):
@@ -653,8 +703,13 @@ def installed_update(a, home):
                 inst = t.extractfile('./install/install.sh').read()
             except (KeyError, AttributeError):
                 raise UpdateError('the kit carries no install/install.sh')
+        if not installer_supports_keep_prev(inst):
+            raise UpdateError('%s is older than the alpha release and can\'t be an update target (its installer cannot keep '
+                              'the active kit for --rollback); nothing was changed' % _tar_kit_label(kf), next=OLD_KIT_NEXT)
         (work / 'install.sh').write_bytes(inst)
         frm = _kit_label(home)
+        same = bool(kf.get('content_sha256')) and kf.get('content_sha256') == _kit_sha(home)
+        prev_before = _kit_label(prev) if (prev / 'stack/KIT-FILES.json').is_file() else None
         argv = ['bash', str(work / 'install.sh'), '--yes', '--kit', str(Path(tar_path).resolve()), '--keep-prev']
         if getattr(a, 'no_warm', False):
             # canon4.34: setup's prewarm (one Settings launch, once per kit (canon4.34 r8; was: when the core changed)) is kept by default on this route. It
@@ -664,16 +719,32 @@ def installed_update(a, home):
             argv.append('--no-prewarm')
         t1 = time.time()
         if _root(argv, interactive):
-            raise UpdateError('the kit installer failed (see above); the previous kit is in %s' % prev)
+            raise UpdateError(installer_failed_message(home, prev, frm, prev_before))
         install_s = round(time.time() - t1, 1)
         warm = _warm_installed(home, t1, a, interactive)
-        return {'ok': True, 'cmd': 'update', 'route': 'installed', 'from': frm, 'to': _kit_label(home),
-                'content_sha256': (kf.get('content_sha256') or '')[:12], 'install_s': install_s, 'warm_up': warm,
-                'seconds': round(time.time() - t0, 1), 'rollback_to': _kit_label(prev),
-                'next': 'frostline up --app ...   (frostline update --rollback goes back to the previous kit)'}
+        has_prev = (prev / 'stack/KIT-FILES.json').is_file()
+        out = {'ok': True, 'cmd': 'update', 'route': 'installed', 'from': frm, 'to': _kit_label(home),
+               'content_sha256': (kf.get('content_sha256') or '')[:12], 'install_s': install_s, 'warm_up': warm,
+               'seconds': round(time.time() - t0, 1), 'rollback_to': _kit_label(prev) if has_prev else None,
+               'next': 'frostline up --app ...' + ('   (frostline update --rollback goes back to the previous kit)'
+                                                  if has_prev and not same else '')}
+        if same:   # canon4.35 (DOGFOOD-4.34 row 14): the installer only re-checked the kit already active
+            out.update(unchanged=True, message='already on this kit; nothing changed')
+        return out
     finally:
         import shutil
         shutil.rmtree(work, ignore_errors=True)
+
+def installer_failed_message(home, prev, frm, prev_before):
+    """canon4.35 (DOGFOOD-4.34 row 15): name PREFIX.prev only when it exists and holds the kit we came from."""
+    msg = 'the kit installer failed (see above)'
+    now_prev = _kit_label(prev) if (Path(prev) / 'stack/KIT-FILES.json').is_file() else None
+    if now_prev and now_prev != prev_before:
+        return msg + '; the previous kit is in %s' % prev
+    if frm and _kit_label(home) == frm:
+        return msg + '; nothing was switched: %s is still the active kit' % frm
+    return msg
+
 
 # ------------------------------------------------------------------------------------------------ CLI
 
@@ -722,7 +793,7 @@ def main(argv=None):
         return 0 if res.get('ok', True) else 1
     except UpdateError as e:
         emit({'ok': False, 'cmd': 'update', 'error': 'update-refused', 'message': str(e),
-              'next': 'frostline update --list' if 'device' not in str(e) else 'frostline down'})
+              'next': getattr(e, 'next', None) or ('frostline update --list' if 'device' not in str(e) else 'frostline down')})
         return 1
 
 

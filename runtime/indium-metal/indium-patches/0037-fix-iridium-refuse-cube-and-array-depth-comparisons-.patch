@@ -1,0 +1,45 @@
+From 172aa5ad72b5f3b4125c4dcbc65d141458d2f798 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 15:04:23 +0000
+Subject: [PATCH 37/43] fix(iridium): refuse cube and array depth comparisons
+ by name until a reference signature exists
+
+---
+ src/iridium/air.cpp | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index cea9ddd..7fc0add 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2209,8 +2209,25 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		return true;
+ 	}
+ 
+-	if (compare && arrayed) {
+-		throw ImpossibleResultID("depth comparison on an array texture is unsupported");
++	// lab 3 v80 (L3-0398, indium 0037): a depth comparison is translated only in the one form with a measured reference,
++	// air.sample_compare_depth_2d.<T> on a non-array 2D depth texture (RealityKit's fsRealityPbr; LAB3-sample-compare.md).
++	// The cube, 2D-array and cube-array forms (air.sample_compare_depth_cube.*, _2d_array.*, _cube_array.*) have no Apple
++	// reference signature yet: the 23F77 runtime holds none, and the Mac that would compile one is offline. Before this, a cube
++	// comparison reached the 2D path with the coordinate at operand 3 and the LOD flag guessed at operand 5: if that guess is
++	// wrong it draws wrong shadows without any error. Each of these forms is now refused by its intrinsic name (and a 2D name on
++	// any other image type is refused too), so the function is left out of the library and the app sees it missing.
++	// FROSTLINE_IRIDIUM_CUBE_DEPTH_COMPARE=1 translates the unverified cube form as before (array forms stay refused).
++	if (compare) {
++		std::string_view form = name.substr(25);
++		bool form2d = form.substr(0, 3) == "2d.";
++		bool formCube = form.substr(0, 5) == "cube.";
++		bool image2d = imageType.imageDimensionality == Dim::e2D && !arrayed;
++		bool imageCube = imageType.imageDimensionality == Dim::eCube && !arrayed;
++		static const bool cubeOn = [] { const char* v = getenv("FROSTLINE_IRIDIUM_CUBE_DEPTH_COMPARE"); return v && !strcmp(v, "1"); }();
++		if (!(form2d && image2d) && !(cubeOn && formCube && imageCube)) {
++			throw ImpossibleResultID(std::string("depth comparison ") + std::string(name) +
++				" is refused: only air.sample_compare_depth_2d on a 2D depth texture has a reference signature (cube and array forms: no reference yet)");
++		}
+ 	}
+ 
+ 	// lab 3 v61: Xcode 27's air.read_texture_<dim>(texture, read sampler, coord, [layer,] offset, lod, access) has the
+-- 
+2.43.0
+

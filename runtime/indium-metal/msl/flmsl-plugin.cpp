@@ -11,6 +11,7 @@
 // Build: clang++-19 -shared -fPIC -O2 $(llvm-config-19 --cxxflags) flmsl-plugin.cpp -o flmsl-plugin.so
 // Use:   opt-19 -load-pass-plugin=./flmsl-plugin.so -passes='function(flmsl-infer-as,flmsl-ptr-offsets)' ...
 #include "llvm/IR/Dominators.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/NoFolder.h"
@@ -197,10 +198,58 @@ struct WorkgroupConstants : PassInfoMixin<WorkgroupConstants> {
  }
 };
 
+// C++ for OpenCL does not use AIR's aggregate-return ABI for a depth
+// comparison result. Source helpers expose the scalar; AIR returns {float,i8}
+// and field zero is the scalar. Only these measured declarations are lowered.
+struct DepthComparisonResults : PassInfoMixin<DepthComparisonResults> {
+ PreservedAnalyses run(Module& module, ModuleAnalysisManager&) {
+  SmallVector<Function*,4> work;
+  for (Function& function:module) {
+   StringRef name=function.getName();
+   if (name=="air.sample_compare_depth_cube.f32" || name=="air.sample_compare_depth_cube_grad.f32" ||
+       name=="air.sample_compare_depth_2d_array.f32" || name=="air.sample_compare_depth_2d_array_grad.f32" || name=="air.sample_compare_depth_cube_array.f32") {
+    if (function.isDeclaration() && function.getReturnType()->isFloatTy()) work.push_back(&function);
+   }
+  }
+  for (Function* function:work) {
+   SmallVector<CallInst*,8> calls;
+   for (User* user:function->users()) {
+    auto* call=dyn_cast<CallInst>(user);
+    if (!call || call->getCalledFunction()!=function || call->isMustTailCall())
+     report_fatal_error("sample_compare: unsupported intrinsic use while lowering the measured AIR result");
+    calls.push_back(call);
+   }
+   std::string name=function->getName().str();
+   function->setName(name+".flmsl.scalar");
+   auto& context=module.getContext();
+   Type* result=StructType::get(context,{Type::getFloatTy(context),Type::getInt8Ty(context)});
+   FunctionType* type=FunctionType::get(result,function->getFunctionType()->params(),false);
+   Function* replacement=Function::Create(type,function->getLinkage(),name,&module);
+   replacement->setCallingConv(function->getCallingConv());
+   replacement->setDSOLocal(function->isDSOLocal());
+   for (CallInst* call:calls) {
+    IRBuilder<> builder(call);
+    SmallVector<Value*,12> args(call->args());
+    auto* pair=builder.CreateCall(replacement,args,"depth.comparison.result");
+    pair->setCallingConv(call->getCallingConv());
+    pair->setDebugLoc(call->getDebugLoc());
+    Value* scalar=builder.CreateExtractValue(pair,0,"depth.comparison.value");
+    call->replaceAllUsesWith(scalar);call->eraseFromParent();
+   }
+   function->eraseFromParent();
+  }
+  return work.empty() ? PreservedAnalyses::all() : PreservedAnalyses::none();
+ }
+};
+
 }  // namespace
 
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
 	return { LLVM_PLUGIN_API_VERSION, "flmsl", "0.2", [](PassBuilder& pb) {
+        pb.registerPipelineParsingCallback([](StringRef name, ModulePassManager& mpm, ArrayRef<PassBuilder::PipelineElement>) {
+            if (name != "flmsl-depth-comparison-results") return false;
+            mpm.addPass(DepthComparisonResults());return true;
+        });
 		pb.registerPipelineParsingCallback([](StringRef name, FunctionPassManager& fpm, ArrayRef<PassBuilder::PipelineElement>) {
 			if (name == "flmsl-infer-as") {
 				fpm.addPass(InferAddressSpacesPass(4));

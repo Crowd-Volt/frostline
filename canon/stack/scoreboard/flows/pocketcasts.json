@@ -99,14 +99,15 @@
     "contains": true,
     "until": "sample",
     "until_wait": 15,
-    "note": "pending Mac tree; INFERRED picker location holding the labfiles copies placed in Files 'On My iPhone' root before launch (brief: labfiles contract)"
+    "note": "pending Mac tree; INFERRED picker location holding the labfiles copies placed in Files 'On My iPhone' root before launch (brief: labfiles contract); lab 2 t64 (MEASURED pcq1/pcq2): wait 10, the step polled 0.3 s after Browse, before the picker moved. L4-0187",
+    "wait": 10
    },
    {
-    "tap_label": "sample",
+    "tap_label": "sample, Audio",
     "contains": true,
     "until": "Save",
     "until_wait": 20,
-    "note": "pending Mac tree; INFERRED file cell 'sample' / 'sample.mp3'; single selection picks on tap. VERIFIED didPickDocumentsAt presents AddCustomViewController(fileUrl:) (UploadedViewController.swift:385-392), titled 'Add File' with nav bar 'Save' (AddCustomViewController.swift:220-226,248; Localizable.strings:974); name defaults to the file name without extension, 'sample' (AddCustomViewController.swift:163-165)"
+    "note": "lab 2 t64 (MEASURED pcc2): tap the file cell 'sample, Audio' (as KeePassium's 'wave5.kdbx, File'); a bare 'sample' matched another node and the pick never ran. L4-0187. pending Mac tree; INFERRED file cell 'sample' / 'sample.mp3'; single selection picks on tap. VERIFIED didPickDocumentsAt presents AddCustomViewController(fileUrl:) (UploadedViewController.swift:385-392), titled 'Add File' with nav bar 'Save' (AddCustomViewController.swift:220-226,248; Localizable.strings:974); name defaults to the file name without extension, 'sample' (AddCustomViewController.swift:163-165)"
    },
    {
     "tap_label": "Save",

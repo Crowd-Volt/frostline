@@ -675,6 +675,25 @@ static long wkb_linux(long n, long a, long b, long c, long d, long e) {
 #define WKB_L_CLONE 220
 #define WKB_L_EXECVE 221
 #define WKB_L_WAIT4 260
+#define WKB_L_CLOSE_RANGE 436
+#define WKB_CLOSE_RANGE_CLOEXEC 4
+/* lab 3 v76 (L3-0391): a helper starts with only its standard descriptors, as launchd starts an XPC service on iOS. The raw
+ * clone child used to execve with the app's whole table (no O_CLOEXEC in Darwin code), so WebContent, Networking and GPU held
+ * the app's listening sockets (Code App's GCDWebServer on 20233/20234, MEASURED v75), files and pipes for their lifetime.
+ * The child marks every descriptor from 3 up close-on-exec with close_range(CLOSE_RANGE_CLOEXEC) (Linux 5.11), except any a
+ * launch variable names (NAME_FD=<n> in the helper's environment), so execve drops them; mldr then opens its own
+ * darlingserver connection from __mldr_sockpath. The ranges are computed before clone (the child only makes syscalls).
+ * FROSTLINE_WK_KEEP_FDS=1 keeps the old inheritance. */
+#define WKB_KEEP_MAX 16
+static int wkb_keep_fds(char **envp, long *keep) {
+    int n = 0;
+    for (char **e = envp; *e && n < WKB_KEEP_MAX; e++) {
+        const char *eq = strchr(*e, '='); if (!eq || eq - *e < 3 || strncmp(eq - 3, "_FD", 3)) continue;
+        char *end = NULL; long v = strtol(eq + 1, &end, 10); if (end != eq + 1 && !*end && v >= 3 && v < 65536) keep[n++] = v;
+    }
+    for (int i = 1; i < n; i++) for (int j = i; j > 0 && keep[j - 1] > keep[j]; j--) { long t = keep[j]; keep[j] = keep[j - 1]; keep[j - 1] = t; }
+    return n;
+}
 static char wkb_mldr[1024];
 static NSMutableArray<NSString *> *wkb_mldr_env;   /* __mldr_* from this process's own Linux launch environment */
 static void wkb_linux_launch_info(void) {
@@ -869,8 +888,17 @@ static void wkb_launch(Class genuine, NSString *bundleID, id interruption, id co
     }
     char **envp = wkb_child_env(service.UTF8String, bundleID.UTF8String);
     char *argv[] = { wkb_mldr, (char *)host.fileSystemRepresentation, NULL };
+    long keep[WKB_KEEP_MAX]; int nkeep = wkb_keep_fds(envp, keep);
+    static int cloexec = -1;   /* close_range(CLOEXEC) available: probed once on an empty range */
+    if (cloexec < 0) cloexec = getenv("FROSTLINE_WK_KEEP_FDS") && !strcmp(getenv("FROSTLINE_WK_KEEP_FDS"), "1") ? 0
+                               : wkb_linux(WKB_L_CLOSE_RANGE, 0x7ffffffe, 0x7ffffffe, WKB_CLOSE_RANGE_CLOEXEC, 0, 0) == 0;
     long child = wkb_mldr[0] ? wkb_linux(WKB_L_CLONE, 17 /* SIGCHLD */, 0, 0, 0, 0) : -2;
     if (child == 0) {   /* raw clone child: only execve or exit, no Darwin code */
+        if (cloexec > 0) {   /* L3-0391: [3, keep0-1], [keep0+1, keep1-1], ..., [last+1, max] close-on-exec */
+            long lo = 3;
+            for (int i = 0; i < nkeep; i++) { if (keep[i] > lo) wkb_linux(WKB_L_CLOSE_RANGE, lo, keep[i] - 1, WKB_CLOSE_RANGE_CLOEXEC, 0, 0); if (keep[i] + 1 > lo) lo = keep[i] + 1; }
+            wkb_linux(WKB_L_CLOSE_RANGE, lo, 0xffffffffL, WKB_CLOSE_RANGE_CLOEXEC, 0, 0);
+        }
         wkb_linux(WKB_L_EXECVE, (long)argv[0], (long)argv, (long)envp, 0, 0);
         wkb_linux(WKB_L_EXIT, 127, 0, 0, 0, 0);
         __builtin_unreachable();
@@ -879,7 +907,8 @@ static void wkb_launch(Class genuine, NSString *bundleID, id interruption, id co
     free(envp);
     pid_t pid = child > 0 ? (pid_t)child : 0;
     int rc = child > 0 ? 0 : (int)-child;
-    WKB_LOG("ui spawn %s via mldr=%s host=%s rc=%d pid=%d", bundleID.UTF8String, wkb_mldr, host.UTF8String, rc, pid);
+    WKB_LOG("ui spawn %s via mldr=%s host=%s rc=%d pid=%d fds=%s kept=%d", bundleID.UTF8String, wkb_mldr, host.UTF8String, rc, pid,
+            cloexec > 0 ? "standard" : "inherited", nkeep);
     if (rc) {
         NSError *e = [NSError errorWithDomain:NSPOSIXErrorDomain code:rc userInfo:nil];
         dispatch_async(dispatch_get_main_queue(), ^{ done(nil, e); });
