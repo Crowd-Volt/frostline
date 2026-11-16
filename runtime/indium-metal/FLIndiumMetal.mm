@@ -46,7 +46,7 @@ struct fl_elf_head { void* (*dlopen)(const char*); int (*dlclose)(void*); void* 
 extern "C" fl_elf_head *fl_elfcalls_head __asm__("_fl_elfcalls");
 #define FLLOG(...) do { fprintf(stderr, "FLIndiumMetal: " __VA_ARGS__); fputc('\n', stderr); } while (0)
 
-static int fl_scope_all = 0, fl_trace = 0, fl_syslog_copy = 0;
+static int fl_scope_all = 0, fl_trace = 0, fl_syslog_copy = 0, fl_layer_on = 0;
 // lab 3 v77 (L3-0392, diagnostic): FROSTLINE_INDIUM_PASSLOG=<host file under the state's tmp/> waits until that file exists,
 // then logs the next FROSTLINE_INDIUM_PASSLOG_N (default 400) lines: every command buffer, render pass (targets, actions,
 // clear colours, pipelines with their blend state, fragment textures, draw counts), blit and new texture. Off when unset.
@@ -2206,6 +2206,16 @@ static bool fl_system_renderer(const char *path) {
     if (fl_renderers) for (auto &r : *fl_renderers) if (strstr(path, r.c_str())) return true;
     return false;
 }
+// lab 3 v115: whether this layer answers MTLCreateSystemDefaultDevice() for the image at PATH (an app image; every image with
+// FROSTLINE_INDIUM_METAL_SCOPE=all; a listed system renderer). LinuxUIObserver's SpriteKit Metal switch (L3-0332) asks it:
+// SpriteKit draws with Metal when this layer gives it the device, so SceneKit's Metal renderer gets a Metal SpriteKit
+// overlay renderer (Bananas' HUD; with OpenGL SpriteKit the overlay pass drew nothing and the scene never reached the screen).
+// It does not create the device (it is called from image initialisers).
+extern "C" __attribute__((visibility("default"))) int FLIndiumMetalProvidesDevice(const char *path) {
+    if (!fl_layer_on || !path) return 0;
+    if (strstr(path, "/System/Library/") || strstr(path, "/usr/lib/")) return fl_scope_all || fl_system_renderer(path);
+    return 1;
+}
 static void fl_image_added(const struct mach_header *mh0, intptr_t slide) {
     const struct mach_header_64 *mh = (const struct mach_header_64 *)mh0;
     Dl_info info; if (!dladdr(mh, &info) || !info.dli_fname) return;
@@ -2246,6 +2256,7 @@ __attribute__((constructor)) static void fl_init(void) {
     const char *on = getenv("FROSTLINE_INDIUM_METAL");
     if (on && !strcmp(on, "0")) { FLLOG("disabled (FROSTLINE_INDIUM_METAL=0)"); return; }
     const char *scope = getenv("FROSTLINE_INDIUM_METAL_SCOPE"); fl_scope_all = scope && !strcmp(scope, "all");
+    fl_layer_on = 1;
     const char *tr = getenv("FROSTLINE_INDIUM_TRACE"); fl_trace = tr && !strcmp(tr, "1");
     fl_plog_path = getenv("FROSTLINE_INDIUM_PASSLOG"); if (fl_plog_path && !*fl_plog_path) fl_plog_path = NULL;
     if (fl_plog_path && getenv("FROSTLINE_INDIUM_PASSLOG_N")) fl_plog_left = atol(getenv("FROSTLINE_INDIUM_PASSLOG_N"));

@@ -17,6 +17,13 @@ __attribute__((constructor)) static void fl_sk_metal_switch_init(void) {
     const char *k = getenv("FROSTLINE_SK_METAL_SWITCH");
     if (k && !strcmp(k, "off")) return;
     if (!dlopen("/System/Library/Frameworks/SpriteKit.framework/SpriteKit", RTLD_NOLOAD | RTLD_LAZY)) return;   // no SpriteKit in this app
+    // lab 3 v115: under the Indium Metal layer, Metal.framework's own MTLCreateSystemDefaultDevice() stays nil but SpriteKit's
+    // call is answered by the layer (scope=all): ask the layer first, without creating the device (an initialiser runs this).
+    int (*provides)(const char *) = (int (*)(const char *))dlsym(RTLD_DEFAULT, "FLIndiumMetalProvidesDevice");
+    if (provides && provides("/System/Library/Frameworks/SpriteKit.framework/SpriteKit")) {
+        fprintf(stderr, "frostline-sk-metal-switch: the Indium Metal layer gives SpriteKit a Metal device; SKDefaults unchanged\n");
+        return;
+    }
     void *mtl = dlopen("/System/Library/Frameworks/Metal.framework/Metal", RTLD_LAZY);
     id (*create)(void) = mtl ? (id (*)(void))dlsym(mtl, "MTLCreateSystemDefaultDevice") : NULL;
     @autoreleasepool {

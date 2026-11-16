@@ -54,6 +54,7 @@
 | 0047 | L3-0407 | Iridium: depth comparison in every Mac-measured form (2d, 2d_grad, 2d_array, 2d_array_grad, cube, cube_grad, cube_array; level, bias, min_lod_clamp; `SampledCubeArray`, `MinLod`) by the reference operand layout; a name/texture mismatch is refused. Test `test/depth-compare-forms` |
 | 0048 | L3-0408 | Iridium: `inttoptr(ptrtoint P)` folded back to the texture or sampler P after inlining (also through a phi/select that carries the same P); `FROSTLINE_IRIDIUM_HANDLE_FOLD=0`. Test `test/handle-fold` |
 | 0049 | L3-0409 | Iridium: a zero `llvm.memset` / an `llvm.memcpy` into a local object lowered to typed field stores; `<4 x T>` stores/loads over Metal `float3` slots; a vector load spanning members of a local; `trunc` to i1. Bevy's PBR fragment and atmosphere compute (build stream 0073) translate; `FROSTLINE_IRIDIUM_MEMSET=0` |
+| 0050 | L3-0425 | Iridium: a fragment's `[[point_coord]]` is the PointCoord builtin. SpriteKit's `PointSprite_FragFunc` translates, so SpriteKit's Metal renderer (and a SceneKit view's SpriteKit overlay) builds its programs |
 
 The upstream-form copies (subjects in upstream's style, one directory per PR) are in `../upstream/`.
 0010–0014 (lab 3 v44) take Rive's Metal library from 3 to 11 of 17 functions; upstream form: `../upstream/rive-translation/` (PR 5).

@@ -1,0 +1,43 @@
+From 97d69bca6abf1f924babbc3208d9069b830b6bb5 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 01:31:39 +0000
+Subject: [PATCH] feat(iridium): fragment point_coord as the PointCoord builtin
+ (0050)
+
+SpriteKit's PointSprite_FragFunc takes [[point_coord]]; Iridium left the function out, and SpriteKit's Metal
+renderer asserted in create_program (jet_context_Metal.mm:853), so a SceneKit view with a SpriteKit overlay on
+the Indium layer died at launch. Lab 3 v115.
+---
+ src/iridium/air.cpp | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index f91162c..ee2ee95 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -3887,6 +3887,22 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			_parameterIDs.push_back(load);
+ 			builder.associateExistingResultID(load, llparamVal);
+ 			builder.setResultType(load, parameterType);
++		} else if (kind == "air.point_coord") {
++			// lab 3 v115: a point sprite's coordinate within the point (gl_PointCoord; SpriteKit's PointSprite_FragFunc, so
++			// SpriteKit's Metal renderer can build its point programs). Metal's [[point_coord]] is float2 in [0,1], origin top left,
++			// as Vulkan's PointCoord.
++			auto parameterType = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(llparam));
++			auto floatType = builder.declareType(SPIRV::Type(SPIRV::Type::FloatTag {}, 32));
++			auto vec2Type = builder.declareType(SPIRV::Type(SPIRV::Type::VectorTag {}, 2, floatType));
++			auto vec2PtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Input, vec2Type, 8));
++			auto var = builder.addGlobalVariable(vec2PtrType, SPIRV::StorageClass::Input);
++			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Builtin, { static_cast<uint32_t>(SPIRV::BuiltinID::PointCoord) } });
++			builder.referenceGlobalVariable(var);
++			auto load = builder.encodeLoad(vec2Type, var);
++			if (parameterType != vec2Type) load = builder.encodeFConvert(parameterType, load);
++			_parameterIDs.push_back(load);
++			builder.associateExistingResultID(load, llparamVal);
++			builder.setResultType(load, parameterType);
+ 		} else if (kind == "air.front_facing") {
+ 			auto boolType = builder.declareType(SPIRV::Type(SPIRV::Type::BooleanTag {}));
+ 			auto boolPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Input, boolType, 8));
+-- 
+2.43.0
+
