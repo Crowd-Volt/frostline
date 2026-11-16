@@ -1,0 +1,45 @@
+From 208072604d85d123435bf3a21d4c85af948527cf Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 05:41:15 +0000
+Subject: [PATCH] feat(iridium): size queries of a cube texture (0052)
+
+air.get_width_texture_cube / air.get_height_texture_cube(texture, i32 lod) are translated like the 2D ones. A cube face
+is 2D, so OpImageQuerySizeLod on a Cube image has two components (three when arrayed), not dims (3). SceneKit's own
+library (runtime default.metallib) goes from 256 to 262 translated functions, spirv-val clean; Fox 2's runtime-compiled
+cube shaders (through flmslc) translate.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/iridium/air.cpp | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index cc5c4bc..d5e70d6 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2587,8 +2587,9 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	bool read = name.substr(0, 17) == "air.read_texture_";
+ 	bool write = name.substr(0, 18) == "air.write_texture_";
+ 	// lab 3 v79: and of a 2D array texture (RealityKit's vsRealityPbr); the size query already answers arrayed images
+-	bool width = name == "air.get_width_texture_2d" || name == "air.get_width_texture_2d_array";
+-	bool height = name == "air.get_height_texture_2d" || name == "air.get_height_texture_2d_array";
++	// lab 3 v118 (Iridium 0052): and of a cube texture (SceneKit air.get_width_texture_cube(texture, i32 lod), Fox 2)
++	bool width = name == "air.get_width_texture_2d" || name == "air.get_width_texture_2d_array" || name == "air.get_width_texture_cube";
++	bool height = name == "air.get_height_texture_2d" || name == "air.get_height_texture_2d_array" || name == "air.get_height_texture_cube";
+ 	// lab 3 v79: air.get_num_mip_levels_texture_<dim>(texture): OpImageQueryLevels (RealityKit's fsRealityPbr)
+ 	bool levels = name.rfind("air.get_num_mip_levels_texture_", 0) == 0;
+ 	// lab 3 v52: gather. The one call shape measured (Rive's library in Habo, LLVM 19 disassembly):
+@@ -2694,7 +2695,9 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 
+ 	if (width || height) {
+ 		builder.requireCapability(Capability::ImageQuery);
+-		auto sizeType = builder.declareType(Type(Type::VectorTag {}, dims + (arrayed ? 1 : 0), int32Type));
++		// a cube face is 2D: OpImageQuerySizeLod on a Cube image has two components (three when arrayed)
++		unsigned sizeDims = imageType.imageDimensionality == Dim::eCube ? 2 : dims;
++		auto sizeType = builder.declareType(Type(Type::VectorTag {}, sizeDims + (arrayed ? 1 : 0), int32Type));
+ 		// a storage image has no levels to choose from
+ 		auto sizes = storage
+ 			? builder.encodeOp(Opcode::ImageQuerySize, sizeType, { image })
+-- 
+2.43.0
+

@@ -19,7 +19,8 @@ def harness(results):
               subprocess=types.SimpleNamespace(run=run),
               roots=lambda s: [s['prefix']], read_session=lambda: session,
               supervisor_alive=lambda s: False,
-              shutdown_resources=lambda s, left: {'cleanup_verified': not left})
+              shutdown_resources=lambda s, left: {'cleanup_verified': not left},
+              stop_execs=lambda: [])
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
     return ns, run
 

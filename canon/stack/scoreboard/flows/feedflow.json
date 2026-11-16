@@ -61,8 +61,10 @@
    },
    {
     "tap_label": "Save",
-    "until": "Timeline, 2",
-    "until_wait": 20
+    "note": "lab 2 t114 (#567): 'Timeline, 2' is in the navigation drawer under the feed sheets, hidden until they close; checked after Close (step 11)"
+   },
+   {
+    "wait": 3
    },
    {
     "tap_label": "Close"
@@ -71,7 +73,8 @@
     "wait": 1.5
    },
    {
-    "tap_label": "Timeline, 2"
+    "tap_label": "Timeline, 2",
+    "wait": 20
    },
    {
     "expect": "Hello from the scoreboard",

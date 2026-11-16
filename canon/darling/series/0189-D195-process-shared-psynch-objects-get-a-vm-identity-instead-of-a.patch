@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lab3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 07:30:09 +0000
+Subject: [PATCH 188/202] fix(darlingserver): process-shared psynch objects get
+ a VM identity instead of a NULL callback (D195)
+
+libpthread kern_synch.c keys process-shared mutexes, conds and rwlocks by (VM object, offset) through
+pthread_kern->vm_map_page_info, which darlingserver never set: the first contended process-shared
+object called NULL and the server died (SIGSEGV), taking every device with it. The identity now comes
+from the client /proc/PID/maps (shared mapping: device:inode + file offset; private: a per-process key).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/psynch.c      | 21 ++++++++++
+ src/external/darlingserver/src/call.cpp       | 38 +++++++++++++++++++
+ 2 files changed, 59 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/psynch.c b/src/external/darlingserver/duct-tape/src/psynch.c
+index 748d083..2f79fb5 100644
+--- a/src/external/darlingserver/duct-tape/src/psynch.c
++++ b/src/external/darlingserver/duct-tape/src/psynch.c
+@@ -622,6 +622,26 @@ static void shim___pthread_testcancel(int presyscall) {
+ 	dtape_stub();
+ };
+ 
++// lab 3 v85 D195: process-shared objects (src/call.cpp dserver_lab3_shared_identity); before, this callback was NULL
++extern int dserver_lab3_shared_identity(int pid, uint64_t addr, uint64_t* object, uint64_t* offset);
++
++static kern_return_t shim_vm_map_page_info(vm_map_t map, vm_map_offset_t offset, vm_page_info_flavor_t flavor, vm_page_info_t info, mach_msg_type_number_t* count) {
++	if (flavor != VM_PAGE_INFO_BASIC || count == NULL || *count < VM_PAGE_INFO_BASIC_COUNT) {
++		return KERN_INVALID_ARGUMENT;
++	}
++	dtape_task_t* task = (void*)current_proc();
++	uint64_t object = 0, off = 0;
++	if (dserver_lab3_shared_identity((int)task->saved_pid, (uint64_t)offset, &object, &off) != 0) {
++		return KERN_INVALID_ADDRESS;
++	}
++	vm_page_info_basic_t basic = (vm_page_info_basic_t)info;
++	__builtin_memset(basic, 0, sizeof(*basic));
++	basic->object_id = object;
++	basic->offset = off;
++	*count = VM_PAGE_INFO_BASIC_COUNT;
++	return KERN_SUCCESS;
++};
++
+ static void* shim_uthread_get_uukwe(struct uthread* uthread) {
+ 	dtape_thread_t* thread = (void*)uthread;
+ 	return &thread->kwe;
+@@ -655,6 +675,7 @@ static const struct pthread_callbacks_s pthread_kern_real = {
+ 	.uthread_get_uukwe           = shim_uthread_get_uukwe,
+ 	.uthread_is_cancelled        = shim_uthread_is_cancelled,
+ 	.uthread_set_returnval       = shim_uthread_set_returnval,
++	.vm_map_page_info            = shim_vm_map_page_info,   // lab 3 v85 D195
+ };
+ 
+ pthread_callbacks_t pthread_kern = &pthread_kern_real;
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 182c13e..f156d27 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -1410,3 +1410,41 @@ void DarlingServer::Call::ProcIdentitySelf::processCall() {
+     }
+     _sendReply(code,uniqueid,parent_uniqueid,generation,uuid_low,uuid_high);
+ }
++
++/* lab 3 v85 D195: the identity of the memory behind a process-shared pthread object (duct-tape psynch.c vm_map_page_info).
++ * XNU keys process-shared mutexes, condition variables and rwlocks by (VM object, offset) so that every process mapping
++ * the same memory finds the same wait queue. darlingserver gave libpthread's kernel side no vm_map_page_info callback:
++ * the first contended process-shared object called a NULL pointer and the server died with SIGSEGV, taking every device
++ * with it (MEASURED lab 3 v85: ps85 phase G, 3/3). Here a shared mapping ('s' in /proc/PID/maps: MAP_SHARED anonymous
++ * memory is a shmem inode, a file mapping its file) is identified by device:inode and the offset in it, the same in
++ * every process; a private mapping gets a key that only this process can produce (it can share with nobody anyway). */
++extern "C" int dserver_lab3_shared_identity(int pid, uint64_t addr, uint64_t* object, uint64_t* offset)
++{
++	char path[64];
++	snprintf(path, sizeof(path), "/proc/%d/maps", pid);
++	FILE* f = fopen(path, "re");
++	if (!f)
++		return -1;
++	char line[640];
++	int rc = -1;
++	while (fgets(line, sizeof(line), f)) {
++		unsigned long long s, e, off, ino;
++		unsigned int maj, min;
++		char perms[8];
++		if (sscanf(line, "%llx-%llx %7s %llx %x:%x %llu", &s, &e, perms, &off, &maj, &min, &ino) != 7)
++			continue;
++		if (addr < s || addr >= e)
++			continue;
++		if (perms[3] == 's' && ino != 0) {
++			*object = ((uint64_t)maj << 52) ^ ((uint64_t)min << 40) ^ (uint64_t)ino;
++			*offset = off + (addr - s);
++		} else {
++			*object = (1ull << 63) | ((uint64_t)(uint32_t)pid << 31) | ((s >> 12) & 0x7fffffffull);
++			*offset = addr - s;
++		}
++		rc = 0;
++		break;
++	}
++	fclose(f);
++	return rc;
++}
+-- 
+2.43.0
+

@@ -66,7 +66,7 @@ class UpdateError(Exception):
 def resolve():
     """cfg.home / cfg.state / cfg.cache for the box this update runs on (the same resolver the rest of the CLI uses)."""
     if FC is None:
-        raise UpdateError('no Frostline kit here (this is the installed updater copy and /etc/frostline/home names no kit)')
+        raise UpdateError(*no_kit_reason())
     try:
         cfg = FC.resolve(export=False)
     except SystemExit as e:
@@ -556,6 +556,36 @@ def cmd_list(args, cfg):
 SUDO = next((s for s in ('/usr/bin/sudo', '/bin/sudo', '/usr/local/bin/sudo') if os.access(s, os.X_OK)), '/usr/bin/sudo')
 
 
+def _etc_home_kit():
+    """(path, why-not) for /etc/frostline/home: the kit it names whatever the caller (None when there is no usable one)"""
+    try:
+        home = Path(Path('/etc/frostline/home').read_text().strip())
+    except (OSError, ValueError):
+        return None, 'no /etc/frostline/home'
+    try:
+        st = os.stat(home)
+    except OSError:
+        return None, '/etc/frostline/home names %s, which does not exist' % home
+    if st.st_uid != 0 or not (home / 'stack/KIT-FILES.json').is_file():
+        return None, '/etc/frostline/home names %s, which is not a root-owned installed kit' % home
+    return home, None
+
+
+def no_kit_reason():
+    """lab 4 t86 (first-run polish): say why there is nothing to update here and what to run instead (message, next)"""
+    home, why = _etc_home_kit()
+    env_home = os.environ.get('FROSTLINE_HOME')
+    if home is not None and env_home and os.path.realpath(env_home) != os.path.realpath(home):
+        return ('FROSTLINE_HOME=%s selects a lab tree, not the installed kit at %s; this updater only moves the installed kit'
+                % (env_home, home),
+                'unset FROSTLINE_HOME and run `frostline update` (installed kit), or `%s/bin/frostline update --from ...` '
+                '(the lab tree)' % env_home)
+    if home is None:
+        return ('no installed Frostline kit on this box (%s)' % why,
+                'install one with install-canon<version>.sh, or run a kit\'s own `<kit>/bin/frostline update --from ...`')
+    return ('no Frostline kit here', 'frostline update --list')
+
+
 def installed_home():
     """the root-owned installed kit (from /etc/frostline/home), or None on a lab tree."""
     try:
@@ -799,6 +829,12 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         home = installed_home()
+        if home is not None and os.geteuid() == 0:
+            # lab 4 t86: `sudo frostline update` used to fall through to the lab-tree path and say "no Frostline kit here"
+            admin = os.environ.get('SUDO_USER') or 'your admin account'
+            raise UpdateError('run `frostline update` as %s, without sudo: it asks for sudo itself for the steps that need '
+                              'root, and runs the rest as the service user' % admin,
+                              next='frostline update %s' % ' '.join(argv) if argv else 'frostline update --from <tarball>')
         if home is not None and os.geteuid() != 0:
             if _etc('user', 'frostline') == (os.environ.get('USER') or subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()):
                 raise UpdateError('on an installed box run `frostline update` from your admin account: it needs sudo for %s' % home)

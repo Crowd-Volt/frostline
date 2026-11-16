@@ -218,7 +218,14 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 @implementation FLITexture {
     @public std::shared_ptr<Indium::Texture> _t; MTLTextureType _type; MTLPixelFormat _fmt; NSUInteger _w, _h, _d, _mips, _array, _samples;
     MTLTextureUsage _usage; MTLStorageMode _storage; BOOL _framebufferOnly; FLITexture *_parent; IOSurfaceRef _surface;
-    FLICommandBuffer *_lastWriter;
+    // lab 3 v86 (L3-0418): weak. It was a strong ivar written with a plain ARC store from every thread that encodes into the
+    // texture (render-pass attachments, blit/compute writes). objc_storeStrong is load-old / retain-new / store / release-old,
+    // not atomic: two threads encoding passes on one texture at once (Bevy/wgpu record command buffers in parallel tasks)
+    // both released the same old command buffer, which wgpu later dropped as freed memory (Release Bevy with in-process
+    // psynch: SIGSEGV in objc_msgSend from Queue::submit -> triage_submissions -> drop(CommandBuffer), 4/4 in v85).
+    // objc_storeWeak / objc_loadWeakRetained are atomic. A committed command buffer stays alive until it completes (the
+    // Indium completion handler holds it), so a nil weak writer means there is nothing left to wait for.
+    __weak FLICommandBuffer *_lastWriter;
     @public long _relFrame; double _relMs;   // L3-0310: when the presented image over it was released
     @public id _heap; NSUInteger _heapOffset, _heapBytes; std::atomic<bool> _aliasable;   // L3-0388
 }
@@ -591,7 +598,7 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 
 @interface FLIRenderEncoder : FLIObject <MTLRenderCommandEncoder>
 @end
-@implementation FLIRenderEncoder { @public std::shared_ptr<Indium::RenderCommandEncoder> _e; __unsafe_unretained FLICommandBuffer *_cb; NSMutableOrderedSet *_used; NSString *_desc, *_vp; long _nd; bool _plog; NSMutableString *_seq; long _pn; __unsafe_unretained id<MTLBuffer> _vb1, _vb0; NSUInteger _vb1o, _stride1, _vb0o; }
+@implementation FLIRenderEncoder { @public std::shared_ptr<Indium::RenderCommandEncoder> _e; FLICommandBuffer *_cb; NSMutableOrderedSet *_used; NSString *_desc, *_vp; long _nd; bool _plog; NSMutableString *_seq; long _pn; __unsafe_unretained id<MTLBuffer> _vb1, _vb0; NSUInteger _vb1o, _stride1, _vb0o; }
 + (Protocol *)fl_protocol { return @protocol(MTLRenderCommandEncoder); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (void)endEncoding {
@@ -706,7 +713,7 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 @interface FLIBlitEncoder : FLIObject <MTLBlitCommandEncoder>
 @end
 #define FLBLIT(...) do { static std::atomic<long> bn{0}; if (fl_plog_state.load() == 1) fl_plog_line(__VA_ARGS__); else if (fl_trace && getenv("FROSTLINE_INDIUM_SYNC") && ++bn <= 12) { FLLOG(__VA_ARGS__); fflush(stderr); } } while (0)
-@implementation FLIBlitEncoder { @public std::shared_ptr<Indium::BlitCommandEncoder> _e; __unsafe_unretained FLICommandBuffer *_cb; }
+@implementation FLIBlitEncoder { @public std::shared_ptr<Indium::BlitCommandEncoder> _e; FLICommandBuffer *_cb; }
 + (Protocol *)fl_protocol { return @protocol(MTLBlitCommandEncoder); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (void)endEncoding { FLHIT(); _e->endEncoding(); }
@@ -745,7 +752,7 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 
 @interface FLIComputeEncoder : FLIObject <MTLComputeCommandEncoder>
 @end
-@implementation FLIComputeEncoder { @public std::shared_ptr<Indium::ComputeCommandEncoder> _e; __unsafe_unretained FLICommandBuffer *_cb; }
+@implementation FLIComputeEncoder { @public std::shared_ptr<Indium::ComputeCommandEncoder> _e; FLICommandBuffer *_cb; }
 + (Protocol *)fl_protocol { return @protocol(MTLComputeCommandEncoder); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (void)endEncoding { FLHIT(); _e->endEncoding(); }
@@ -851,9 +858,19 @@ static void fl_surface_writeback(FLITexture *t) {
 }
 @end
 
+// L3-0418 kill switch: FROSTLINE_INDIUM_CB_ORDER=0 reports completion as soon as Indium does (pre-v86), even before the
+// scheduled handlers ran. Default 1. (The weak _lastWriter and the monotonic status have no switch: the old forms are the bug.)
+static bool fl_cb_order(void) {
+    static const bool enabled = [] {
+        const char *e = getenv("FROSTLINE_INDIUM_CB_ORDER");
+        return !(e && e[0] == '0');
+    }();
+    return enabled;
+}
 @implementation FLICommandBuffer {
     @public std::shared_ptr<Indium::CommandBuffer> _cb; id<MTLCommandQueue> _queue; NSMutableArray *_completed, *_scheduled, *_present;
-    MTLCommandBufferStatus _status; BOOL _committed; dispatch_group_t _done; double _commitMs; NSMutableSet *_refs;
+    std::atomic<NSUInteger> _status; BOOL _committed; dispatch_group_t _done; double _commitMs; NSMutableSet *_refs;
+    BOOL _schedDone, _gpuDone;   // L3-0418: completion waits for the scheduled handlers (Metal's order)
     NSMutableArray *_signals;   // lab 3 v61 L3-0333: (shared event, value) pairs set at completion
     NSMutableDictionary *_userDictionary;
     @public NSMutableArray *_vsnap;   // L3-0392 diagnostic: [buffer, offset, bytes at encode] of small draws (pass log)
@@ -872,7 +889,10 @@ static void fl_surface_writeback(FLITexture *t) {
 - (id<MTLCommandQueue>)commandQueue { return _queue; }
 - (BOOL)retainedReferences { return YES; }
 - (MTLCommandBufferErrorOption)errorOptions { return MTLCommandBufferErrorOptionNone; }
-- (MTLCommandBufferStatus)status { return _status; }
+- (MTLCommandBufferStatus)status { return (MTLCommandBufferStatus)_status.load(); }
+// L3-0418: status only moves forward. commit used to store Scheduled after Indium had already reported completion on its
+// event thread (or inside commit), leaving a finished command buffer Scheduled for good.
+- (void)fl_advance:(MTLCommandBufferStatus)s { NSUInteger c = _status.load(); while (c < (NSUInteger)s && !_status.compare_exchange_weak(c, (NSUInteger)s)) {} }
 - (NSError *)error { return nil; }
 - (id<MTLLogContainer>)logs { return nil; }
 - (CFTimeInterval)kernelStartTime { return 0; }
@@ -881,7 +901,7 @@ static void fl_surface_writeback(FLITexture *t) {
 - (CFTimeInterval)GPUEndTime { return 0; }
 - (void)pushDebugGroup:(NSString *)s {}
 - (void)popDebugGroup {}
-- (void)enqueue { if (_status == MTLCommandBufferStatusNotEnqueued) _status = MTLCommandBufferStatusEnqueued; }
+- (void)enqueue { [self fl_advance:MTLCommandBufferStatusEnqueued]; }
 - (void)addScheduledHandler:(MTLCommandBufferHandler)h { FLHIT(); @synchronized (self) { [_scheduled addObject:[h copy]]; } }
 - (void)addCompletedHandler:(MTLCommandBufferHandler)h { FLHIT(); @synchronized (self) { [_completed addObject:[h copy]]; } }
 - (void)presentDrawable:(id<MTLDrawable>)d { FLHIT(); [_present addObject:d]; }
@@ -959,7 +979,7 @@ static void fl_surface_writeback(FLITexture *t) {
     }
     { double d = fl_now_ms() - _commitMs; double cur = fl_cb_ms.load(); while (!fl_cb_ms.compare_exchange_weak(cur, cur + d)) {} fl_cb_n++; }
     if (dn <= 2 || (fl_trace && (dn & (dn - 1)) == 0)) FLLOG("command buffer completed #%ld (%.1f ms after commit)", dn, fl_now_ms() - _commitMs);
-    _status = MTLCommandBufferStatusCompleted;
+    [self fl_advance:MTLCommandBufferStatusCompleted];
     NSArray *present, *hs;
     @synchronized (self) { present = [_present copy]; hs = [_completed copy]; [_completed removeAllObjects]; }
     NSSet *refs; @synchronized (self) { refs = _refs; _refs = nil; }
@@ -998,17 +1018,24 @@ static void fl_surface_writeback(FLITexture *t) {
 - (void)commit {
     FLHIT();
     @synchronized (self) { if (_committed) return; _committed = YES; }
-    _status = MTLCommandBufferStatusCommitted; _commitMs = fl_now_ms();
+    [self fl_advance:MTLCommandBufferStatusCommitted]; _commitMs = fl_now_ms();
     if (fl_plog_state.load() == 1) { static std::atomic<long> cn{0}; fl_plog_line("commit cb#%ld present=%lu", ++cn, (unsigned long)_present.count); }
     dispatch_group_enter(_done);
     NSArray *sched; @synchronized (self) { sched = [_scheduled copy]; }
     FLICommandBuffer *me = self;   // retained until completion
-    _cb->addCompletedHandler([me](std::shared_ptr<Indium::CommandBuffer>) { [me fl_finish]; });
+    _cb->addCompletedHandler([me](std::shared_ptr<Indium::CommandBuffer>) { [me fl_gpuCompleted]; });
     try { FLLOCK; _cb->commit(); }
-    catch (const std::exception& e) { FLLOG("commit: %s", e.what()); [self fl_finish]; return; }
-    _status = MTLCommandBufferStatusScheduled;
+    catch (const std::exception& e) { FLLOG("commit: %s", e.what()); @synchronized (self) { _schedDone = YES; } [self fl_finish]; return; }
+    [self fl_advance:MTLCommandBufferStatusScheduled];
     for (MTLCommandBufferHandler h in sched) h(self);
+    // L3-0418: if the GPU finished while the scheduled handlers ran (or before), completion is reported now, after them
+    BOOL fin; @synchronized (self) { _schedDone = YES; fin = _gpuDone && fl_cb_order(); }
+    if (fin) [self fl_finish];
     if (fl_trace && getenv("FROSTLINE_INDIUM_SYNC")) { static std::atomic<long> n{0}; long k = ++n; [self fl_wait]; if (k <= 40) FLLOG("command buffer #%ld done (sync)", k); }
+}
+- (void)fl_gpuCompleted {
+    BOOL now; @synchronized (self) { _gpuDone = YES; now = _schedDone || !fl_cb_order(); }
+    if (now) [self fl_finish];   // else commit reports it once its scheduled handlers have run
 }
 - (void)fl_wait { if (_committed) dispatch_group_wait(_done, DISPATCH_TIME_FOREVER); }
 - (void)waitUntilScheduled { FLHIT(); }
@@ -1104,7 +1131,7 @@ static void fl_present_release(void *info, const void *data, size_t size) {
     if (fl_plog_state.load() == 1) fl_plog_line("presentNow tex=%p layer=%p", (__bridge void *)t, (__bridge void *)layer);
     if (!t || !layer) { [self fl_return]; return; }
     double t0 = fl_now_ms();
-    [t->_lastWriter fl_wait];
+    { FLICommandBuffer *lw = t->_lastWriter; [lw fl_wait]; }   // L3-0418: a retained load, never a message to a dying writer
     double tw = fl_now_ms();
     Indium::TextureHostMapping hm;
     if (_linear && t->_t->hostMapping(0, 0, hm) && hm.bytesPerRow >= t->_w * 4) {
@@ -2135,7 +2162,9 @@ static id<MTLDevice> fl_device(void) {
         // A/B: with 50 ms, lavapipe's timed semaphore wait was measured spinning in FUTEX_WAIT_BITSET (227k calls/s).
         const char *pn = getenv("FROSTLINE_INDIUM_POLL_NS"); uint64_t pollNs = pn ? strtoull(pn, NULL, 0) : 50000000ull;
         if (pollNs == 0) pollNs = UINT64_MAX;   // Vulkan's infinite wait; wakeupEventLoop() wakes it for new work
-        std::thread([pollNs] { for (;;) fl_idev->pollEvents(pollNs); }).detach();
+        // L3-0418: one autorelease pool per poll. Completion handlers (the app's and ours) run on this thread; without a pool
+        // whatever they autoreleased stayed in the thread's implicit pool for the life of the process.
+        std::thread([pollNs] { for (;;) { @autoreleasepool { fl_idev->pollEvents(pollNs); } } }).detach();
         fl_shared = [FLIDevice new];
         FLLOG("created device \"%s\" in %.0f ms", fl_shared.name.UTF8String, fl_now_ms() - t0);
     });

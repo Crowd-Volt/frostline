@@ -208,12 +208,30 @@ class Recorder:
         threads = [threading.Thread(target=self._writer, daemon=True) for _ in range(self.writers)]
         for t in threads:
             t.start()
-        fb_f = open(fb_path, 'rb')
-        fb = mmap.mmap(fb_f.fileno(), n, prot=mmap.PROT_READ)
-        hf = hm = None
-        if first:
-            hf = open(hdr_path, 'rb')
-            hm = mmap.mmap(hf.fileno(), HDR.size, prot=mmap.PROT_READ)
+        def mapped():
+            # lab 4 t86: a native relaunch keeps the old generation as frames.g<N> and starts DisplayHost on a fresh frames/;
+            # the take follows the path, so it maps the new files whenever the path names other files than the maps
+            f = open(fb_path, 'rb')
+            if os.fstat(f.fileno()).st_size < n:
+                f.close()
+                raise OSError('display.rgba smaller than %dx%d' % (self.display_w, self.display_h))
+            m = mmap.mmap(f.fileno(), n, prot=mmap.PROT_READ)
+            g = gm = None
+            if first:
+                g = open(hdr_path, 'rb')
+                gm = mmap.mmap(g.fileno(), HDR.size, prot=mmap.PROT_READ)
+            ids = [(st.st_dev, st.st_ino) for st in (os.fstat(f.fileno()),) + ((os.fstat(g.fileno()),) if g else ())]
+            return f, m, g, gm, ids
+
+        def replaced(ids):
+            try:
+                now = [(st.st_dev, st.st_ino) for st in (os.stat(fb_path),) + ((os.stat(hdr_path),) if first else ())]
+            except OSError:
+                return False   # the new generation is not there yet: keep the old maps until it is
+            return now != ids
+
+        fb_f, fb, hf, hm, map_ids = mapped()
+        switches = []
         t0 = time.monotonic()
         if self.ts_n > 1 and self.ts_epoch is None and hm is not None:
             # no epoch on record: P = E + (H - E) / N  =>  E = (N P - H) / (N - 1), from the newest present (its copy lag, a few
@@ -242,6 +260,20 @@ class Recorder:
                     if self.written_bytes > self.max_mb * 1e6:
                         self.err = 'stopped at --max-mb %d' % self.max_mb
                         break
+                    if replaced(map_ids):
+                        hdr_new = read_header(hdr_path) if first else None
+                        if first and (not hdr_new or (hdr_new['width'], hdr_new['height']) != (self.display_w, self.display_h)):
+                            continue   # not written yet (or another size: keep polling the old one until it is valid)
+                        try:
+                            nf, nm, ng, ngm, nids = mapped()
+                        except (OSError, ValueError):
+                            continue
+                        for x in (fb, fb_f) + ((hm, hf) if hm is not None else ()):
+                            x.close()
+                        fb_f, fb, hf, hm, map_ids = nf, nm, ng, ngm, nids
+                        restarts += 1
+                        last_count = None   # the new DisplayHost counts from 1 again
+                        switches.append({'at_frame': len(self.rows), 'host_s': round(now - t0, 3)})
                 polls += 1
                 if hm is not None:
                     s1, c = struct.unpack_from('<QQ', hm, 8)
@@ -302,7 +334,7 @@ class Recorder:
                 hm.close()
                 hf.close()
         end = read_header(hdr_path) if first else None
-        self.counts = {'missed': missed, 'torn_retries': torn, 'restarts': restarts, 'polls': polls,
+        self.counts = {'missed': missed, 'torn_retries': torn, 'restarts': restarts, 'polls': polls, 'generation_switches': switches,
                        'first_count': base_count, 'last_count': last_count, 'end_count': end and end['count']}
         return self.finish()
 

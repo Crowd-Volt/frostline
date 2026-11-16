@@ -1,0 +1,54 @@
+From 07c30f03ac9a50453a387633155c551ea3ea5654 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 05:29:24 +0000
+Subject: [PATCH] fix(darling): a remap source that is the process's own D31
+ alias keeps the copy-over path (D222)
+
+D213 refused every alias source darlingserver had no record of. D31's own alias memfds are never recorded, so
+AttributeGraph's table growth (copy=0 OVERWRITE remap of its own earlier alias) was refused and the app aborted
+with "vm_remap failure: 0x5" (Ice Cubes, lab 2 t113: 3/3 on core-v117; sealed 4.36 22/23). A live fl_aliases
+entry for the source now goes through D31's reuse/extend path as before; other unknown sources stay refused.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 24 ++++++++++++++++---
+ 1 file changed, 21 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index f15def5..4d6efd4 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1967,9 +1967,27 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 		}
+ 		if (sfd >= 0) LINUX_SYSCALL1(__NR_close, sfd);
+ 		if (lookup != -61 /* ENODATA: server verified the entire source private */) {
+-			if (reserved) LINUX_SYSCALL2(__NR_munmap, dst, size);
+-			fl_log("alias-source-refused", src, dst, size, flags, copy, KERN_FAILURE);
+-			return KERN_FAILURE;
++			/* Darling D222 (lab 2 t113, lab 3 v118): a source that is this process's own D31 alias (a live fl_aliases entry
++			 * whose memfd still backs src) keeps D31's reuse/extend path below, as before D213. darlingserver never records
++			 * those memfds, so its lookup answers ENOENT (shared and unrecorded, or a split range: memfd + private tail).
++			 * Refusing them aborted AttributeGraph when its attribute table grew again ("vm_remap failure: 0x5", Ice Cubes,
++			 * MEASURED lab 2: 3/3 on core-v117, sealed 4.36 22/23). A source that is not ours is still refused (D213). */
++			int own = 0, k;
++			while (__sync_lock_test_and_set(&fl_alias_lock, 1)) { }
++			for (k = 0; k < fl_alias_n; k++) {
++				if (fl_aliases[k].base == src) {
++					unsigned long ino = fl_fd_ino(fl_aliases[k].fd);
++					own = ino && fl_maps_ino(src) == ino;
++					break;
++				}
++			}
++			__sync_lock_release(&fl_alias_lock);
++			if (!own) {
++				if (reserved) LINUX_SYSCALL2(__NR_munmap, dst, size);
++				fl_log("alias-source-refused", src, dst, size, flags, copy, KERN_FAILURE);
++				return KERN_FAILURE;
++			}
++			fl_log("alias-own-source", src, dst, size, flags, copy, lookup);
+ 		}
+ 	}
+ 	while (__sync_lock_test_and_set(&fl_alias_lock, 1)) { }
+-- 
+2.43.0
+

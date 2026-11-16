@@ -30,10 +30,12 @@
    "Profile",
    "Discover",
    "Get Started",
-   "Log in"
+   "Log in",
+   "View My Playback 2026",
+   "dismiss popup"
   ],
-  "min_interactive": 2,
-  "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/pocketcasts/step04): each floating tab listed once. from source podcasts/Main/MainTabBarController.swift:222-250 (with -shouldShowInitialOnboardingFlow NO the intro carousel is skipped and, logged out, the encourage-account-creation modal shows once: Onboarding/OnboardingFlow.swift:67-68, Encourage Account Creation/Modal/InformationalModalView.swift:57, title 'We noticed you’re not logged in' en.lproj/Localizable.strings:5578); tab bar 'Podcasts' / 'Playlists' / 'Discover' / 'Profile' (MainTabBarController.swift:23,98-108; Localizable.strings:2203,5805,506,2215); lab 4 t49: + 'Get Started' / 'Log in' from the Mac first screen apps/mac-gt/wave5/pocketcasts.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26) (the onboarding carousel the Mac shows without the flow's -shouldShowInitialOnboardingFlow NO launch argument)"
+  "min_interactive": 1,
+  "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/pocketcasts/step04): each floating tab listed once. from source podcasts/Main/MainTabBarController.swift:222-250 (with -shouldShowInitialOnboardingFlow NO the intro carousel is skipped and, logged out, the encourage-account-creation modal shows once: Onboarding/OnboardingFlow.swift:67-68, Encourage Account Creation/Modal/InformationalModalView.swift:57, title 'We noticed you’re not logged in' en.lproj/Localizable.strings:5578); tab bar 'Podcasts' / 'Playlists' / 'Discover' / 'Profile' (MainTabBarController.swift:23,98-108; Localizable.strings:2203,5805,506,2215); lab 4 t49: + 'Get Started' / 'Log in' from the Mac first screen apps/mac-gt/wave5/pocketcasts.png (iOS 26.5 23F77, Blacksmith Xcode 27.1 build, shot on macos-26) (the onboarding carousel the Mac shows without the flow's -shouldShowInitialOnboardingFlow NO launch argument) canon4.37: with #567 the UI tree hides what a modal covers, as the simulator does. Pocket Casts now opens under its own 'Playback 2026' popup (MEASURED 11-16, also there on 4.36.1, where the covered tab bar was still listed): the first screen is that popup, one button plus the dimming view, so its labels count and min_interactive is 1. The flow's first steps already dismiss it."
  },
  "core": {
   "gate": null,
@@ -92,7 +94,9 @@
     "exact": true,
     "optional": true,
     "wait": 10,
-    "note": "MEASURED Mac step12: Browse is a picker tab; system document picker tab (Recents/Browse); may already be on Browse"
+    "note": "MEASURED Mac step12: Browse is a picker tab; system document picker tab (Recents/Browse); may already be on Browse canon4.37: `until` added. MEASURED main lab (installed 4.36.1): the flow tapped Browse 0.2 s after the picker appeared, while the sheet was still presenting; the tap was delivered and ignored and the picker stayed on Recents. By hand, with a pause, the same tap-label switches the tab (tab bar in the hosted tree, 27 hosted nodes).",
+    "until": "On My iPhone",
+    "until_wait": 10
    },
    {
     "tap_label": "On My iPhone",

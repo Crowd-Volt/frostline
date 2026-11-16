@@ -18,8 +18,8 @@
    "Done",
    "File Sync"
   ],
-  "min_interactive": 2,
-  "note": "Mac first screen: onboarding sheet page 1/4 (File Sync, Done)"
+  "min_interactive": 1,
+  "note": "Mac first screen: onboarding sheet page 1/4 (File Sync, Done); lab 2 t114 (#567): the onboarding sheet covers the home tabs, so only Done is interactive in the tree"
  },
  "core": {
   "gate": null,

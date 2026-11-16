@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 18:57:33 +0000
+Subject: [PATCH 199/202] fix(darling): retain shared memfd identity across
+ remap aliases (D211)
+
+Replay agreed lab2 69f242b paired protocol extension after D210.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../include/darlingserver/duct-tape.h         |  2 +
+ .../darlingserver/duct-tape/src/memory.c      | 47 +++++++++++++++++++
+ .../scripts/generate-rpc-wrappers.py          | 10 ++++
+ src/external/darlingserver/src/call.cpp       | 13 +++++
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 24 ++++++++++
+ 5 files changed, 96 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 3e3b005..ac815c0 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -128,6 +128,8 @@ void dtape_task_dying(dtape_task_t* task);
+ void dtape_task_set_dyld_info(dtape_task_t* task, uint64_t address, uint64_t length);
+ /* Darling D210: record a memfd-backed MAP_SHARED|MAP_ANONYMOUS mapping of the task; takes ownership of fd. 0 or -errno. */
+ int dtape_memory_shanon_register(dtape_task_t* task, uint64_t address, uint64_t size, uint64_t offset, int fd);
++/* Darling D211: a dup of the memfd one live record maps at [address, address + size), and the byte offset. 0 or -errno. */
++int dtape_memory_shanon_fd(dtape_task_t* task, uint64_t address, uint64_t size, uint64_t* out_offset, int* out_fd);
+ void dtape_task_set_sigexc_enabled(dtape_task_t* task, bool enabled);
+ bool dtape_task_try_resume(dtape_task_t* task);
+ 
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 7d026eb..3e2e772 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1509,6 +1509,53 @@ int dtape_memory_shanon_register(dtape_task_t* task, uint64_t address, uint64_t
+ 	return 0;
+ };
+ 
++/* Darling D211 (lab 2 t71): libsystem_kernel's in-task vm_remap alias (copy = FALSE: D31, L4-D06) copied the source into a new
++ * memfd and mapped that over the source, so a range that already was a recorded memfd (a D210 shared-anonymous mapping, an
++ * imported memory entry, or an export) stopped sharing with every peer and fork child that maps the old object. When exactly
++ * one live record covers the source, the client maps that record's memfd at the alias instead (and registers the alias). */
++int dtape_memory_shanon_fd(dtape_task_t* task, uint64_t address, uint64_t size, uint64_t* out_offset, int* out_fd) {
++	static int on = -1;
++	if (on < 0) {
++		const char* e = getenv("DARLINGSERVER_SHANON_ALIAS");
++		on = !(e && e[0] == '0');
++	}
++	*out_fd = -1;
++	*out_offset = 0;
++	if (!on || !task || !task->xnu_task.map || size == 0 || address + size < address) {
++		return -95 /* EOPNOTSUPP */;
++	}
++	vm_map_t map = task->xnu_task.map;
++	uint64_t page_size = dtape_page_size();
++	dtape_memory_region_info_t region;
++	if (!dtape_hooks->task_get_memory_region_info(task->context, address, &region) || !region.shared ||
++		!dtape_memory_region_covers(&region, address, size)) {
++		return -2 /* ENOENT */;
++	}
++	dtape_map_shared_entry_t* entries[2];
++	int code = -2 /* ENOENT */;
++	dtape_mutex_lock(&map->shared_entry_lock);
++	size_t count = dtape_map_find_shared_entries_locked(map, address, size, entries, 2);
++	if (count == 1 && entries[0]->address <= address && address - entries[0]->address <= entries[0]->size &&
++		size <= entries[0]->size - (address - entries[0]->address) && dtape_memory_entry_is_live(entries[0], &region) &&
++		!entries[0]->descriptor->sealed) {
++		int fd = dup(entries[0]->descriptor->memfd);
++		if (fd >= 0) {
++			*out_fd = fd;
++			*out_offset = entries[0]->page_offset * page_size + (address - entries[0]->address);
++			code = 0;
++		} else {
++			code = -24 /* EMFILE */;
++		}
++	}
++	dtape_mutex_unlock(&map->shared_entry_lock);
++	static unsigned logged;
++	if (dtape_shanon_log() && logged++ < 64) {
++		dtape_log_error("d211 alias source range=0x%llx+0x%llx records=%zu code=%d offset=0x%llx", (unsigned long long)address,
++			(unsigned long long)size, count, code, (unsigned long long)*out_offset);
++	}
++	return code;
++};
++
+ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start, uint64_t size, int prot, dtape_map_shared_descriptor_t** out_descriptor, uint64_t* out_offset) {
+ 	if (!dtape_memory_entry_export_begin(map)) {
+ 		dtape_export_refusal("concurrent export in this task", start, size, NULL, NULL);
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index 28d9fe8..5abc57a 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -741,6 +741,16 @@ calls = [
+ 		('offset', 'uint64_t'),
+ 		('fd', '@fd'),
+ 	], []),
++
++	# Darling D211 (lab 2 t71, append-only): the memfd (a dup) and byte offset behind [address, address + size) of the caller,
++	# when one live record covers it, so an in-task vm_remap alias maps the same object instead of copying it.
++	('shanon_fd', [
++		('address', 'uint64_t'),
++		('size', 'uint64_t'),
++	], [
++		('offset', 'uint64_t'),
++		('fd', '@fd'),
++	]),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 40f521a..e6c5e95 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -461,6 +461,19 @@ void DarlingServer::Call::ShanonRegister::processCall() {
+ 	_sendReply(code);
+ };
+ 
++/* Darling D211 (lab 2 t71): see dtape_memory_shanon_fd (duct-tape memory.c). */
++void DarlingServer::Call::ShanonFd::processCall() {
++	int code = -ESRCH;
++	int fd = -1;
++	uint64_t offset = 0;
++	if (auto thread = _thread.lock()) {
++		if (auto process = thread->process()) {
++			code = dtape_memory_shanon_fd(process->_dtapeTask, _body.address, _body.size, &offset, &fd);
++		}
++	}
++	_sendReply(code, offset, fd); // the reply message owns fd (closed after it is sent)
++};
++
+ void DarlingServer::Call::FileportMakefd::processCall() {
+ 	int code = 0;
+ 	int fd = -1;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 616077e..fc54971 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1936,6 +1936,30 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 		fl_log(why, src, dst, size, flags, copy, -1);
+ 		return -1;
+ 	}
++	/* Darling D211 (lab 2 t71): a source darlingserver records as a memfd (D210 shared anonymous memory, an imported or exported
++	 * memory entry) is aliased by mapping that same memfd: the copy below would replace the source with a new object and
++	 * disconnect every peer and fork child that shares the old one. The alias is registered too, so it can be exported.
++	 * DARLINGSERVER_SHANON_ALIAS=0 = the copy, as before. */
++	{
++		uint64_t soff = 0;
++		int sfd = -1;
++		if (dserver_rpc_shanon_fd(src, size, &soff, &sfd) == 0 && sfd >= 0) {
++			long m = fl_map_fd(dst, size, sfd, soff);   /* read-write, as the copy path maps the alias */
++			int reg = -1;
++			if (m == (long)dst)
++				reg = dserver_rpc_shanon_register(dst, size, soff, sfd);
++			LINUX_SYSCALL1(__NR_close, sfd);
++			if (m == (long)dst) {
++				if (anywhere && address) *address = dst;
++				if (cur) *cur = VM_PROT_READ | VM_PROT_WRITE;
++				if (max) *max = VM_PROT_ALL;
++				__sync_add_and_fetch(&fl_n_alias, 1);
++				fl_log(reg == 0 ? "alias-memfd" : "alias-memfd-unrecorded", src, dst, size, flags, copy, KERN_SUCCESS);
++				return KERN_SUCCESS;
++			}
++			fl_log("alias-memfd-map-failed", src, dst, size, flags, copy, -1);
++		}
++	}
+ 	while (__sync_lock_test_and_set(&fl_alias_lock, 1)) { }
+ 	int kr = KERN_FAILURE, i, e = -1, fd = -1;
+ 	why = "fail";
+-- 
+2.43.0
+

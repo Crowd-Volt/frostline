@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 13:05:50 +0000
+Subject: [PATCH 195/202] fix(darlingserver): async-signal-safe fatal record;
+ send errors: PEER_RESET=0 rollback, bounded retry on ENOBUFS/ENOMEM, logged
+ drops by class (D202)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/src/darlingserver.cpp       | 45 +++++++++---
+ src/external/darlingserver/src/message.cpp    | 69 ++++++++++++++-----
+ 2 files changed, 88 insertions(+), 26 deletions(-)
+
+diff --git a/src/external/darlingserver/src/darlingserver.cpp b/src/external/darlingserver/src/darlingserver.cpp
+index fc12a0e..729dd08 100644
+--- a/src/external/darlingserver/src/darlingserver.cpp
++++ b/src/external/darlingserver/src/darlingserver.cpp
+@@ -503,15 +503,38 @@ static void handle_sigusr1(int signum) {
+  * A fatal signal now leaves one line (signal, si_code, fault address, sending pid for a kill) and a backtrace on stderr
+  * (server.log) before the default action runs (core dump, exit status unchanged). On an alternate stack: a stack overflow
+  * is logged too. Async-signal-safe: only write(2), backtrace (preloaded below) and raise. */
++/* lab 3 v86 (D202, review 4.36 #421): the handler is async-signal-safe now. It formats its one line by hand and writes it
++ * with write(2) only (no snprintf, no unwinding: a fatal signal that interrupted malloc or the loader could stall in
++ * them, also on SIGTERM/SIGINT). The stack comes from the core dump (out of process). DARLINGSERVER_FATAL_BACKTRACE=1 adds
++ * the in-process backtrace as before (not async-signal-safe: diagnostics only). Then the default action runs. */
++static int dserver_fatal_backtrace = 0;
++static size_t dserver_fmt_u(char* p, unsigned long long v, int base) {
++	char t[24]; size_t n = 0;
++	do { unsigned d = (unsigned)(v % base); t[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); v /= base; } while (v && n < sizeof t);
++	for (size_t i = 0; i < n; i++) p[i] = t[n - 1 - i];
++	return n;
++}
++static size_t dserver_fmt_s(char* p, const char* s) { size_t n = 0; while (s[n]) { p[n] = s[n]; n++; } return n; }
+ static void dserver_fatal_signal(int sig, siginfo_t* info, void* ctx) {
+ 	(void)ctx;
+-	char buf[192];
+-	int n = snprintf(buf, sizeof buf, "darlingserver: d187-fatal-signal sig=%d code=%d addr=%p sender_pid=%d\n", sig,
+-		info ? info->si_code : 0, info ? info->si_addr : NULL, info ? (int)info->si_pid : 0);
+-	if (n > 0) write(2, buf, (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1);
+-	void* frames[48];
+-	int count = backtrace(frames, 48);
+-	backtrace_symbols_fd(frames, count, 2);
++	char buf[192]; size_t n = 0;
++	n += dserver_fmt_s(buf + n, "darlingserver: d187-fatal-signal sig=");
++	n += dserver_fmt_u(buf + n, (unsigned)sig, 10);
++	n += dserver_fmt_s(buf + n, " code=");
++	int code = info ? info->si_code : 0;
++	if (code < 0) { buf[n++] = '-'; code = -code; }
++	n += dserver_fmt_u(buf + n, (unsigned)code, 10);
++	n += dserver_fmt_s(buf + n, " addr=0x");
++	n += dserver_fmt_u(buf + n, (unsigned long long)(uintptr_t)(info ? info->si_addr : NULL), 16);
++	n += dserver_fmt_s(buf + n, " sender_pid=");
++	n += dserver_fmt_u(buf + n, (unsigned)(info ? info->si_pid : 0), 10);
++	buf[n++] = '\n';
++	ssize_t w = write(2, buf, n); (void)w;
++	if (dserver_fatal_backtrace) {
++		void* frames[48];
++		int count = backtrace(frames, 48);
++		backtrace_symbols_fd(frames, count, 2);
++	}
+ 	signal(sig, SIG_DFL);
+ 	raise(sig);
+ }
+@@ -521,8 +544,12 @@ static void dserver_install_fatal_signal_log(void) {
+ 	ss.ss_sp = altstack;
+ 	ss.ss_size = sizeof altstack;
+ 	sigaltstack(&ss, NULL);
+-	void* warm[2];
+-	backtrace(warm, 2);   // loads libgcc's unwinder now, not inside a signal handler
++	const char* bt = getenv("DARLINGSERVER_FATAL_BACKTRACE");
++	dserver_fatal_backtrace = bt && bt[0] == '1';
++	if (dserver_fatal_backtrace) {
++		void* warm[2];
++		backtrace(warm, 2);   // loads libgcc's unwinder now, not inside a signal handler
++	}
+ 	struct sigaction sa = {};
+ 	sa.sa_sigaction = dserver_fatal_signal;
+ 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index dd438a2..b45a978 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -598,8 +598,26 @@ static void dserverPeerResetNote(const char* where) {
+ 	}
+ }
+ 
++/* lab 3 v86 (D202): send-error helpers (DARLINGSERVER_STRICT=1 rethrows; drops are logged, first 16 then powers of two) */
++static bool dserverSendStrict() {
++	static int strict = -1;
++	if (strict < 0) {
++		const char* e = getenv("DARLINGSERVER_STRICT");
++		strict = e && e[0] == '1';
++	}
++	return strict;
++}
++static void dserverSendDropped(const char* why, int err) {
++	static std::atomic<unsigned> dropped{0};
++	unsigned n = ++dropped;
++	if (n <= 16 || !(n & (n - 1))) {
++		dprintf(2, "darlingserver: d202-send-dropped why=%s errno=%d n=%u\n", why, err, n);
++	}
++}
++
+ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 	bool canSendMore = true;
++	unsigned transientRetries = 0;   // D202
+ 	bool resetRetried = false;   // D172
+ 	std::scoped_lock lock(_lock);
+ 	struct mmsghdr mmsgs[16];
+@@ -645,31 +663,47 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 				resetRetried = true;   // D172: the pending reset is consumed; nothing was sent
+ 				dserverPeerResetNote("send");
+ 				ret = 0;
+-			} else if (errno == EPIPE || errno == ECONNREFUSED || (errno == ECONNRESET && dserverPeerResetTolerated())) {
++			} else if (errno == ECONNRESET && !dserverPeerResetTolerated()) {
++				/* lab 3 v86 (D202, review 4.36 #421): DARLINGSERVER_PEER_RESET=0 restores the pre-D172 handling exactly (a
++				 * reset is a server error), instead of D187's generic drop catching it. */
++				throw std::system_error(errno, std::generic_category(), "Failed to send messages through socket");
++			} else if (errno == ENOBUFS || errno == ENOMEM || errno == ETOOMANYREFS) {
++				/* D202: transient resource shortage (no buffer space, memory, too many in-flight descriptors): nothing was
++				 * sent, the recipient is alive and waits for this reply. Back off and resend the same messages, up to
++				 * 50 x 1 ms per call; only then drop and log, so a live waiter is not abandoned on the first ENOBUFS. */
++				if (++transientRetries <= 50) {
++					usleep(1000);
++					ret = 0;
++					continue;
++				}
++				dserverSendDropped("transient-exhausted", errno);
++				_messages.pop_front();
++				transientRetries = 0;
++				ret = 0;
++			} else if (errno == EPIPE || errno == ECONNREFUSED || errno == ECONNRESET) {
+ 				// this means that peer of the first message we tried to send has died.
+ 				// we'll just drop that message and try the others.
+ 				_messages.pop_front();
+ 				ret = 0;
+-			} else {
+-				/* lab 3 v82 (D187, review 4.35 F1): any other error belongs to the first message's recipient, not to the
++			} else if (errno == ENOTCONN || errno == ENOENT || errno == EMSGSIZE || errno == EDESTADDRREQ || errno == EINVAL) {
++				/* lab 3 v82 (D187, review 4.35 F1) + D202: errors that belong to the first message's recipient, not to the
+ 				 * server: a reply to a client socket that has no address (ENOTCONN), a vanished path (ENOENT), a datagram
+-				 * too large (EMSGSIZE). The throw escaped the epoll loop and terminate() ended darlingserver for every
+-				 * process of the device (MEASURED lab 3 v82 fuzz82: one unmanaged debug call from an unbound socket,
+-				 * "Failed to send messages through socket: Transport endpoint is not connected"). That message is dropped
+-				 * and logged; DARLINGSERVER_STRICT=1 throws as before (debugging). */
+-				static int strict = -1;
+-				if (strict < 0) {
+-					const char* e = getenv("DARLINGSERVER_STRICT");
+-					strict = e && e[0] == '1';
+-				}
+-				if (strict) {
++				 * too large (EMSGSIZE), a bad address. The throw used to escape the epoll loop and terminate() ended
++				 * darlingserver for every process of the device (MEASURED lab 3 v82 fuzz82). That message is dropped and
++				 * logged; DARLINGSERVER_STRICT=1 throws as before (debugging). */
++				if (dserverSendStrict()) {
+ 					throw std::system_error(errno, std::generic_category(), "Failed to send messages through socket");
+ 				}
+-				static unsigned dropped;
+-				unsigned n = ++dropped;
+-				if (n <= 16 || !(n & (n - 1))) {
+-					dprintf(2, "darlingserver: d187-send-dropped errno=%d n=%u\n", errno, n);
++				dserverSendDropped("bad-recipient", errno);
++				_messages.pop_front();
++				ret = 0;
++			} else {
++				/* D202: an errno not classified above. The server still survives (D187), but it is logged as unknown so a
++				 * new failure class shows up in server.log; STRICT=1 throws. */
++				if (dserverSendStrict()) {
++					throw std::system_error(errno, std::generic_category(), "Failed to send messages through socket");
+ 				}
++				dserverSendDropped("unknown", errno);
+ 				_messages.pop_front();
+ 				ret = 0;
+ 			}
+@@ -677,6 +711,7 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 
+ 		if (ret > 0) {
+ 			resetRetried = false;   // D172: progress; a later reset is another peer's
++			transientRetries = 0;   // D202
+ 		}
+ 		for (size_t i = 0; i < ret; ++i) {
+ 			auto cb = _messages.front().sendNotificationCallback();
+-- 
+2.43.0
+

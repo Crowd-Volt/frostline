@@ -1,0 +1,344 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 18:57:21 +0000
+Subject: [PATCH 198/202] fix(darling): register shared anonymous memfds at
+ mmap (D210)
+
+Replay 90a3f7e; retain D201 sweep timestamp and D194 psynch initializer when resolving context. RPCs append after existing psynch owner call.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../include/darlingserver/duct-tape.h         |   2 +
+ .../darlingserver/duct-tape/memory.h          |   2 +
+ .../darlingserver/duct-tape/src/memory.c      | 102 ++++++++++++++++++
+ .../scripts/generate-rpc-wrappers.py          |  10 ++
+ src/external/darlingserver/src/call.cpp       |  19 ++++
+ .../src/xnu_syscall/bsd/impl/mman/mman.c      |  80 ++++++++++++++
+ .../src/xnu_syscall/mach/impl/mach_traps.c    |   2 +
+ 7 files changed, 217 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 902df6a..3e3b005 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -126,6 +126,8 @@ void dtape_task_retain(dtape_task_t* task);
+ void dtape_task_release(dtape_task_t* task);
+ void dtape_task_dying(dtape_task_t* task);
+ void dtape_task_set_dyld_info(dtape_task_t* task, uint64_t address, uint64_t length);
++/* Darling D210: record a memfd-backed MAP_SHARED|MAP_ANONYMOUS mapping of the task; takes ownership of fd. 0 or -errno. */
++int dtape_memory_shanon_register(dtape_task_t* task, uint64_t address, uint64_t size, uint64_t offset, int fd);
+ void dtape_task_set_sigexc_enabled(dtape_task_t* task, bool enabled);
+ bool dtape_task_try_resume(dtape_task_t* task);
+ 
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+index e29c77c..0d636d4 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+@@ -49,6 +49,8 @@ struct _vm_map {
+ 	 * Each holds a descriptor reference (one fd), so the list is short and the oldest is dropped when it is full. */
+ 	dtape_map_shared_entry_t* private_entries[16];
+ 	unsigned private_entry_count;
++	/* Darling D210: bytes of memfd-backed shared-anonymous records registered since the last liveness sweep (shared_entry_lock). */
++	uint64_t shanon_bytes_since_sweep;
+ };
+ 
+ typedef struct _vm_map dtape_map_t;
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 7a6cd1b..7d026eb 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -39,6 +39,8 @@ long sysconf(int name);
+ int memfd_create(const char *name, unsigned int flags);
+ 
+ int close(int fd);
++long lseek(int fd, long offset, int whence);   /* Darling D210 */
++int dup(int fd);   /* Darling D211 */
+ int ftruncate(int fd, off_t length);
+ long pread(int fd, void* buf, size_t count, off_t offset);   /* lab 2 L2-LS-0017 */
+ long pwrite(int fd, const void* buf, size_t count, off_t offset);
+@@ -113,6 +115,7 @@ vm_map_t dtape_vm_map_create(struct dtape_task* task) {
+ 	map->shared_entry_sweep_at = DTAPE_SHARED_ENTRY_SWEEP_SLACK;
+ 	map->shared_entry_swept_ms = 0;   /* D201 */
+ 	map->private_entry_count = 0;   /* lab 2 C36 */
++	map->shanon_bytes_since_sweep = 0;   /* Darling D210 */
+ 
+ 	return map;
+ };
+@@ -1407,6 +1410,105 @@ static bool dtape_d190_fresh_shared_anonymous(vm_map_t map, uint64_t start, uint
+ 		dtape_hooks->task_region_is_shared_anonymous(map->dtape_task->context, start, region->page_count, region->backing_identity.inode);
+ };
+ 
++/* Darling D210 (lab 2 t71): libsystem_kernel backs MAP_SHARED|MAP_ANONYMOUS memory (and MAP_SHARED of /dev/zero) with a memfd
++ * from mmap time and sends it here before mmap returns, so nothing else in the task can know the address yet. The memfd becomes
++ * an ordinary record (descriptor + shared entry), exactly what darlingserver keeps for a range it mapped itself: exporting any
++ * part of it with mach_make_memory_entry(MAP_MEM_VM_SHARE) takes the live-record path below (retain the descriptor; no copy-in,
++ * no MAP_FIXED remap), so concurrent writers lose nothing (D185's copy lost them: lab 2 t70 fixture/shmrace 96/120 rounds) and
++ * fork children and aliases keep sharing the same object. The record is verified like every other one when it is used
++ * (dtape_memory_entry_is_live against a fresh read of the VMA), so registration needs no /proc read: one fstat and an RB insert.
++ * Lifetime: darlingserver is not told about munmap; the liveness sweep retires records whose range no longer maps the memfd.
++ * Besides the record-count slack, a sweep also runs once DTAPE_SHANON_SWEEP_BYTES of shared-anonymous memory have been
++ * registered since the last one, so unmapped memfds darlingserver alone still holds stay bounded in bytes as well as fds.
++ * One fd per live mapping is held (darlingserver NOFILE 65536 since canon4.35.3). DARLINGSERVER_SHANON_MEMFD=0 refuses
++ * registration (the client then maps plain shared anonymous memory, and D185's copy export applies as before). */
++#define DTAPE_SHANON_SWEEP_BYTES (64ull << 20)
++static struct {
++	uint64_t registered, refused, bytes, swept;
++} dtape_shanon_stats;
++
++static int dtape_shanon_log(void) {
++	static int on = -1;
++	if (on < 0) {
++		const char* e = getenv("DARLINGSERVER_D190_LOG");
++		on = !(e && e[0] == '0');
++	}
++	return on;
++};
++
++static int dtape_shanon_refuse(int code, const char* why, uint64_t address, uint64_t size) {
++	uint64_t n = ++dtape_shanon_stats.refused;
++	if (dtape_shanon_log() && n <= 64) {
++		dtape_log_error("d210 shanon register refused (%s): range=0x%llx+0x%llx refused=%llu registered=%llu", why,
++			(unsigned long long)address, (unsigned long long)size, (unsigned long long)n, (unsigned long long)dtape_shanon_stats.registered);
++	}
++	return code;
++};
++
++int dtape_memory_shanon_register(dtape_task_t* task, uint64_t address, uint64_t size, uint64_t offset, int fd) {
++	static int on = -1;
++	if (on < 0) {
++		const char* e = getenv("DARLINGSERVER_SHANON_MEMFD");
++		on = !(e && e[0] == '0');
++	}
++	uint64_t page_size = dtape_page_size();
++	if (!on) {
++		close(fd);
++		return -95 /* Linux EOPNOTSUPP */;   /* quiet: the switch is off on purpose */
++	}
++	if (!task || !task->xnu_task.map) {
++		close(fd);
++		return dtape_shanon_refuse(-3 /* ESRCH */, "no task map", address, size);
++	}
++	if (size == 0 || (address & (page_size - 1)) || (size & (page_size - 1)) || (offset & (page_size - 1)) || address + size < address ||
++		offset + size < offset) {
++		close(fd);
++		return dtape_shanon_refuse(-22 /* EINVAL */, "unaligned range", address, size);
++	}
++	vm_map_t map = task->xnu_task.map;
++	long fd_size = lseek(fd, 0, 2 /* SEEK_END */);
++	if (fd_size < 0 || (uint64_t)fd_size < offset + size) {
++		close(fd);
++		return dtape_shanon_refuse(-22 /* EINVAL */, "memfd smaller than offset + size", address, size);
++	}
++	dtape_map_shared_descriptor_t* descriptor = dtape_map_shared_descriptor_create(fd, (uint64_t)fd_size);
++	if (!descriptor) {
++		close(fd);
++		return dtape_shanon_refuse(-12 /* ENOMEM */, "descriptor", address, size);
++	}
++	unsigned long long inode = (unsigned long long)descriptor->backing_identity.inode;
++	dtape_map_shared_entry_t* entry = dtape_map_shared_entry_create(address, size, offset / page_size, descriptor);
++	dtape_map_shared_descriptor_release(descriptor);   /* the record holds the only reference (and the fd) */
++	if (!entry) {
++		return dtape_shanon_refuse(-12 /* ENOMEM */, "record", address, size);
++	}
++	/* A record still overlapping the fresh mapping is stale (that range was unmapped and reused): retired whole, as for imports. */
++	if (!dtape_map_record_fresh_mapping(map, entry)) {
++		dtape_map_shared_entry_destroy(entry);
++		return dtape_shanon_refuse(-17 /* EEXIST */, "record insert", address, size);
++	}
++	uint64_t n = ++dtape_shanon_stats.registered;
++	dtape_shanon_stats.bytes += size;
++	bool sweep = false;
++	dtape_mutex_lock(&map->shared_entry_lock);
++	map->shanon_bytes_since_sweep += size;
++	if (map->shanon_bytes_since_sweep >= DTAPE_SHANON_SWEEP_BYTES) {
++		map->shanon_bytes_since_sweep = 0;
++		dtape_map_sweep_shared_entries_locked(map);
++		sweep = true;
++	}
++	dtape_mutex_unlock(&map->shared_entry_lock);
++	if (sweep) {
++		++dtape_shanon_stats.swept;
++	}
++	if (dtape_shanon_log() && (n <= 16 || (n & (n - 1)) == 0)) {
++		dtape_log_error("d210 shanon registered range=0x%llx+0x%llx inode=%llu n=%llu bytes=%llu byte_sweeps=%llu", (unsigned long long)address,
++			(unsigned long long)size, inode, (unsigned long long)n,
++			(unsigned long long)dtape_shanon_stats.bytes, (unsigned long long)dtape_shanon_stats.swept);
++	}
++	return 0;
++};
++
+ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start, uint64_t size, int prot, dtape_map_shared_descriptor_t** out_descriptor, uint64_t* out_offset) {
+ 	if (!dtape_memory_entry_export_begin(map)) {
+ 		dtape_export_refusal("concurrent export in this task", start, size, NULL, NULL);
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index d11134b..28d9fe8 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -731,6 +731,16 @@ calls = [
+ 	], [
+ 		('fd', '@fd'),
+ 	]),
++
++	# Darling D210 (lab 2 t71, append-only): libsystem_kernel's mmap backs MAP_SHARED|MAP_ANONYMOUS (and shared /dev/zero)
++	# memory with a memfd and registers it here (address, size, the memfd): darlingserver records it as a live shared entry,
++	# so mach_make_memory_entry(MAP_MEM_VM_SHARE) of it is the zero-copy record path (no copy-in, no MAP_FIXED remap).
++	('shanon_register', [
++		('address', 'uint64_t'),
++		('size', 'uint64_t'),
++		('offset', 'uint64_t'),
++		('fd', '@fd'),
++	], []),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index f156d27..40f521a 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -442,6 +442,25 @@ void DarlingServer::Call::FileportMakeport::processCall() {
+ 	_sendReply(code, port);
+ };
+ 
++/* Darling D210 (lab 2 t71): see dtape_memory_shanon_register (duct-tape memory.c). */
++void DarlingServer::Call::ShanonRegister::processCall() {
++	int code = -ESRCH;
++	int fd = _body.fd;
++	_body.fd = -1; // dtape owns it now (also on failure: it is closed)
++	if (fd < 0) {
++		code = -EBADF;
++	} else if (auto thread = _thread.lock()) {
++		if (auto process = thread->process()) {
++			code = dtape_memory_shanon_register(process->_dtapeTask, _body.address, _body.size, _body.offset, fd);
++			fd = -1;
++		}
++	}
++	if (fd >= 0) {
++		close(fd);
++	}
++	_sendReply(code);
++};
++
+ void DarlingServer::Call::FileportMakefd::processCall() {
+ 	int code = 0;
+ 	int fd = -1;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
+index 4ef2486..7e424e2 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
+@@ -10,6 +10,78 @@
+ extern struct elf_calls* _elfcalls;
+ #endif
+ 
++#if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
++#include <darlingserver/rpc.h>
++#include <darling/emulation/common/simple.h>
++/*
++ * Darling D210 (lab 2 t71): shared anonymous memory is a memfd from mmap time.
++ *
++ * Linux backs MAP_SHARED|MAP_ANONYMOUS with a shmem object no descriptor names ("/dev/zero (deleted)"), so darlingserver
++ * could export it as a Mach memory entry (MAP_MEM_VM_SHARE: xpc_shmem_create, caulk's AudioQueue buffers) only by copying it
++ * into a memfd and remapping that over the range (D185), which loses a concurrent writer's stores and disconnects fork
++ * children and aliases. Here the same request maps a fresh memfd instead (same semantics: zero-filled, shared, survives fork)
++ * and hands it to darlingserver (shanon_register, SCM_RIGHTS) before returning, so an export is darlingserver's live-record
++ * path. This process keeps no descriptor: the mapping holds the object and darlingserver holds one fd per live mapping.
++ * Any failure falls back to the plain shared anonymous mapping (D185 applies to it). DARLING_SHANON_MEMFD=0 = off; =2 also
++ * logs the first 16 mappings.
++ */
++static int d210_mode = 1;
++static unsigned d210_count;
++
++void __fl_d210_init(const char* v)
++{
++	if (v && v[0] >= '0' && v[0] <= '2' && !v[1])
++		d210_mode = v[0] - '0';
++}
++
++/* MAP_SHARED of the Linux /dev/zero character device (1:5): the same anonymous shmem object. aarch64 struct stat: st_mode
++ * at 16, st_rdev at 32. */
++static int d210_is_dev_zero(int fd)
++{
++	unsigned long long st[16];
++	if (fd < 0 || LINUX_SYSCALL2(__NR_fstat, fd, st) < 0)
++		return 0;
++	unsigned int mode = *(unsigned int*)((char*)st + 16);
++	unsigned long long rdev = *(unsigned long long*)((char*)st + 32);
++	return (mode & 0170000) == 0020000 && ((rdev >> 8) & 0xfff) == 1 && (rdev & 0xff) == 5;
++}
++
++/* Returns the mapping, or 0 when the caller should map as before. */
++static long d210_map_shared_anonymous(void* start, unsigned long len, int linux_prot, int linux_flags)
++{
++	unsigned long size = (len + 4095UL) & ~4095UL;
++	if (!size || size < len)
++		return 0;
++	int fd = (int)LINUX_SYSCALL3(__NR_memfd_create, (long)"darling-shanon", 1 /* MFD_CLOEXEC */, 0);
++	if (fd < 0)
++		return 0;
++	long r = 0;
++	if (LINUX_SYSCALL2(__NR_ftruncate, fd, size) == 0)
++		r = LINUX_SYSCALL6(__NR_mmap, start, len, linux_prot, (linux_flags & ~LINUX_MAP_ANONYMOUS) | LINUX_MAP_SHARED, fd, 0);
++	if (r == 0 || (unsigned long)r > (unsigned long)-4096) {
++		LINUX_SYSCALL1(__NR_close, fd);
++		return 0;
++	}
++	int rc = dserver_rpc_shanon_register((uint64_t)r, size, 0, fd);
++	LINUX_SYSCALL1(__NR_close, fd);
++	if (rc != 0) {
++		/* Not registered: replace it in place with plain shared anonymous memory, which D185 can still export. */
++		long r2 = LINUX_SYSCALL6(__NR_mmap, r, len, linux_prot, LINUX_MAP_SHARED | LINUX_MAP_ANONYMOUS | LINUX_MAP_FIXED, -1, 0);
++		if (r2 != r) {
++			LINUX_SYSCALL2(__NR_munmap, r, len);
++			if (linux_flags & LINUX_MAP_FIXED)
++				return r2;   /* the caller's fixed range is gone either way: report what the kernel said */
++			return 0;
++		}
++	}
++	unsigned n = __sync_add_and_fetch(&d210_count, 1);
++	if (d210_mode == 2 && n <= 16)
++		__simple_fprintf(2, "darling: d210 shanon #%u addr=%lx size=%lx prot=%d fixed=%d registered=%d\n", n, (unsigned long)r, size,
++			linux_prot, !!(linux_flags & LINUX_MAP_FIXED), rc == 0);
++	return r;
++}
++#endif
++
+ static int prot_bsd_to_linux(int prot)
+ {
+ 	int linux_prot = 0;
+@@ -51,6 +123,14 @@ void* sys_mmap(void* start, unsigned long len, int prot, int flags, int fd, long
+ #endif
+ 	ret = (void*) LINUX_SYSCALL6(__NR_mmap2, start, len, linux_prot, linux_flags, fd, pos / 4096);
+ #else
++	ret = 0;
++#if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
++	/* Darling D210: shared anonymous memory (or shared /dev/zero) is a registered memfd */
++	if (d210_mode && (flags & MAP_SHARED) && !(flags & MAP_PRIVATE) &&
++	    ((flags & MAP_ANON) || (pos == 0 && d210_is_dev_zero(fd))))
++		ret = (void*) d210_map_shared_anonymous(start, len, linux_prot, linux_flags);
++	if (!ret)
++#endif
+ 	ret = (void*) LINUX_SYSCALL6(__NR_mmap, start, len, linux_prot, linux_flags, fd, pos);
+ #endif
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 64e1cec..616077e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -285,6 +285,7 @@ int __lab3_rseq_ok;
+ 
+ void __fl_ts_init(const char* n, const char* e, const char* er);   /* lab 3 L3-0331 (clock_gettime.c) */
+ void __fl_d173_init(const char* v);   /* lab 3 v75 D173 (network/bind.c) */
++void __fl_d210_init(const char* v);   /* Darling D210 (mman/mman.c) */
+ void __psynch_inproc_init(const char* v);   /* lab 3 v85 D194 (psynch/psynch_inproc.c) */
+ void __psynch_inproc_postfork(void);
+ void __lab3_0255_init(void)
+@@ -302,6 +303,7 @@ void __lab3_0255_init(void)
+ 	const char* rv = ge ? ge("FROSTLINE_RSEQ_CPU") : NULL;
+ 	__lab3_0295_init(ge ? ge("FROSTLINE_OBJC_SCAN") : NULL, ge ? ge("FROSTLINE_OBJC_SCAN_LOG") : NULL);   /* lab 3 v52 */
+ 	__fl_d173_init(ge ? ge("FROSTLINE_BIND_V6ONLY") : NULL);   /* lab 3 v75 D173 */
++	__fl_d210_init(ge ? ge("DARLING_SHANON_MEMFD") : NULL);   /* Darling D210 */
+ 	__psynch_inproc_init(ge ? ge("DARLING_PSYNCH_INPROC") : NULL);   /* lab 3 v85 D194 kill switch */
+ 	if (ev && ev[0] >= '0' && ev[0] <= '9')
+ 		__lab3_elide_mode = (int)__simple_atoi(ev, NULL);
+-- 
+2.43.0
+

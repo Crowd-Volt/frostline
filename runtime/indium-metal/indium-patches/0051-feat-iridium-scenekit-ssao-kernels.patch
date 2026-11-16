@@ -1,0 +1,132 @@
+From db0d7f102e93bbf5a48959b4861508f85d9d943b Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 04:53:00 +0000
+Subject: [PATCH] feat(iridium): SceneKit SSAO kernels: gather component,
+ threads_per_threadgroup, 16-bit image coordinates widened, one-component
+ vectors left out (0051)
+
+- gather: the component is the first i32; Apple writes 0 in the second (SSAO gathers .w as (3, 0)).
+- air.threads_per_threadgroup = the LocalSizeId spec constants (SSAO blur tileSize).
+- image read/write/fetch coordinates, layer and fetch level narrower than 32 bits are zero-extended to 32 bits:
+  lavapipe aarch64 (LLVM 20) aborts on 16-bit coordinates (Cannot select: v4i32 = bitcast). FROSTLINE_IRIDIUM_WIDE_COORDS=0 = off.
+- a <1 x T> vector leaves the function out (SPIR-V has no 1-component vectors; it made the whole module invalid).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/iridium/air.cpp | 49 ++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 44 insertions(+), 5 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index ee2ee95..cc5c4bc 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -1169,6 +1169,12 @@ static Iridium::SPIRV::ResultID llvmTypeToSPIRVType(Iridium::SPIRV::Builder& bui
+ 		} break;
+ 
+ 		case LLVMVectorTypeKind: {
++			// SPIR-V vectors have 2-4 (or 8/16) components; MSL float1/uint1 lower
++			// to <1 x T>, which would make the whole module invalid. Leave the
++			// function out instead (it was left out before threads_per_threadgroup).
++			if (DynamicLLVM::LLVMGetVectorSize(llvmType) < 2) {
++				throw ImpossibleResultID("one-component vector type");
++			}
+ 			auto type = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMGetElementType(llvmType));
+ 			return builder.declareType(Type(Type::VectorTag {}, DynamicLLVM::LLVMGetVectorSize(llvmType), type));
+ 		} break;
+@@ -2136,6 +2142,25 @@ static Iridium::SPIRV::ResultID encodeUnsignedResultOp(Iridium::SPIRV::Builder&
+ 	return unsignedType == typeID ? result : builder.encodeBitcast(typeID, result);
+ }
+ 
++// lab 3 v118: an image coordinate, layer or level of an integer type narrower than 32 bits (SceneKit's SSAO kernels read and
++// write with ushort2 thread positions: air.read_texture_2d.i16 / air.write_texture_2d.i16) is zero-extended to 32 bits.
++// lavapipe's aarch64 JIT (LLVM 20) aborts on 16-bit image coordinates at dispatch ("Cannot select: v4i32 = bitcast", MEASURED:
++// the same kernels with 32-bit coordinates compile and run). Coordinates are never negative. FROSTLINE_IRIDIUM_WIDE_COORDS=0 = off.
++static Iridium::SPIRV::ResultID widenImageInteger(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID value, Iridium::SPIRV::ResultID typeID) {
++	using namespace Iridium::SPIRV;
++	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_WIDE_COORDS"); return !(v && !strcmp(v, "0")); }();
++	auto t = builder.reverseLookupType(typeID);
++	if (!on || !t) return value;
++	bool vector = t->backingType == Type::BackingType::Vector;
++	auto scalar = vector ? builder.reverseLookupType(t->targetType) : t;
++	if (!scalar || scalar->backingType != Type::BackingType::Integer || scalar->scalarWidth >= 32) return value;
++	auto u32 = builder.declareType(Type(Type::IntegerTag {}, 32, false));
++	auto wide = vector ? builder.declareType(Type(Type::VectorTag {}, t->entryCount, u32)) : u32;
++	auto result = builder.encodeOp(Opcode::UConvert, wide, { value });
++	builder.setResultType(result, wide);
++	return result;
++}
++
+ static std::vector<std::string_view> splitAirName(std::string_view name) {
+ 	std::vector<std::string_view> parts;
+ 	while (true) {
+@@ -2622,6 +2647,9 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 			}
+ 			components.push_back(operand(next++));
+ 			coordinates = builder.encodeOp(Opcode::CompositeConstruct, builder.declareType(Type(Type::VectorTag {}, dims + 1, componentType)), components);
++			coordinates = widenImageInteger(builder, coordinates, builder.declareType(Type(Type::VectorTag {}, dims + 1, componentType)));
++		} else {
++			coordinates = widenImageInteger(builder, coordinates, llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, 1))));
+ 		}
+ 		if (next >= operandCount) {
+ 			throw ImpossibleResultID("texture write without a texel");
+@@ -2691,7 +2719,10 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		auto a = DynamicLLVM::LLVMGetOperand(inst, 5);
+ 		auto b = DynamicLLVM::LLVMGetOperand(inst, 6);
+ 		auto offset = DynamicLLVM::LLVMGetOperand(inst, 4);
+-		if (!DynamicLLVM::LLVMIsAConstantInt(a) || !DynamicLLVM::LLVMIsAConstantInt(b) || DynamicLLVM::LLVMConstIntGetZExtValue(a) != DynamicLLVM::LLVMConstIntGetZExtValue(b) || DynamicLLVM::LLVMConstIntGetZExtValue(a) > 3) {
++		// lab 3 v115: the component is the first i32; Apple's compiler writes 0 in the second (SceneKit's SSAO gathers .w as
++		// (3, 0)), flmslc's prelude repeats the component. Any other second operand is still refused.
++		if (!DynamicLLVM::LLVMIsAConstantInt(a) || !DynamicLLVM::LLVMIsAConstantInt(b) || DynamicLLVM::LLVMConstIntGetZExtValue(a) > 3 ||
++		    (DynamicLLVM::LLVMConstIntGetZExtValue(b) != 0 && DynamicLLVM::LLVMConstIntGetZExtValue(a) != DynamicLLVM::LLVMConstIntGetZExtValue(b))) {
+ 			throw ImpossibleResultID("gather: component operands not constant and equal");
+ 		}
+ 		if (!DynamicLLVM::LLVMIsConstant(offset)) {
+@@ -2843,6 +2874,9 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		components.push_back(layer);
+ 		auto compositeType = builder.declareType(Type(Type::VectorTag {}, dims + 1, componentType));
+ 		coordinates = builder.encodeOp(Opcode::CompositeConstruct, compositeType, components);
++		if (!sample) coordinates = widenImageInteger(builder, coordinates, compositeType);
++	} else if (!sample) {
++		coordinates = widenImageInteger(builder, coordinates, llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, coordinateIndex))));
+ 	}
+ 	unsigned layerOperands = arrayed ? 1 : 0;
+ 
+@@ -2907,7 +2941,8 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		if (!storage) {
+ 			// a sampled image is read with OpImageFetch, which takes the level (after the offset in the newer form)
+ 			arguments.push_back(0x2);
+-			arguments.push_back(operand(2 + layerOperands + 2 * readShift));
++			unsigned lodIndex = 2 + layerOperands + 2 * readShift;
++			arguments.push_back(widenImageInteger(builder, operand(lodIndex), llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(DynamicLLVM::LLVMGetOperand(inst, lodIndex)))));
+ 		} else {
+ 			builder.requireCapability(Capability::StorageImageReadWithoutFormat);
+ 		}
+@@ -4042,10 +4077,10 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			builder.associateExistingResultID(value, llparamVal);
+ 			builder.setResultType(value, type);
+ 		} else if (kind == "air.thread_position_in_grid" || kind == "air.thread_position_in_threadgroup" || kind == "air.threadgroup_position_in_grid" ||
+-		           kind == "air.threadgroups_per_grid") {
++		           kind == "air.threadgroups_per_grid" || kind == "air.threads_per_threadgroup") {
+ 			// lab 3 v61: the other uint3-shaped compute positions use the same component rule as thread_position_in_grid
+ 			auto builtinVar = globalInvocationIdVar;
+-			if (kind != "air.thread_position_in_grid") {
++			if (kind != "air.thread_position_in_grid" && kind != "air.threads_per_threadgroup") {
+ 				auto ptrUVec3 = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Input, uvec3Type, 8));
+ 				builtinVar = builder.addGlobalVariable(ptrUVec3, SPIRV::StorageClass::Input);
+ 				auto id = kind == "air.thread_position_in_threadgroup" ? SPIRV::BuiltinID::LocalInvocationId
+@@ -4054,7 +4089,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				builder.referenceGlobalVariable(builtinVar);
+ 			}
+ 			auto type = llvmTypeToSPIRVType(builder, funcParamTypes[i]);
+-			auto load = builder.encodeLoad(uvec3Type, builtinVar);
++			// lab 3 v115: threads_per_threadgroup (SceneKit's SSAO blur "tileSize") is the local size, which Iridium already
++			// declares as the specialisation constants LocalSizeId takes; the dispatch supplies them
++			auto load = kind == "air.threads_per_threadgroup"
++				? builder.encodeOp(SPIRV::Opcode::CompositeConstruct, uvec3Type, { computeLocalSizeX, computeLocalSizeY, computeLocalSizeZ })
++				: builder.encodeLoad(uvec3Type, builtinVar);
+ 			auto typeInst = *builder.reverseLookupType(type);
+ 			auto target = load;
+ 			auto resultType = uvec3Type;
+-- 
+2.43.0
+

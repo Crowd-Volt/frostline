@@ -63,4 +63,9 @@ template<class E> FLMSL_INLINE float frexp(float x, E& exponent) {
   int e; float result = __msl_math::frexp(x, e); exponent = E(e); return result;
 }
 FLMSL_INLINE float modf(float x, float& integral) { return __msl_math::modf(x, integral); }
+// lab 3 v118 (SceneKit's runtime shaders, Fox 2): copysign is the magnitude of x with the sign bit of y (MATH-AUDIT
+// follow-up: integer bitcast, mask and combine; exact for every input, NaN and infinity included).
+FLMSL_INLINE float copysign(float x, float y) {
+  return __builtin_bit_cast(float, (__builtin_bit_cast(uint, x) & 0x7fffffffu) | (__builtin_bit_cast(uint, y) & 0x80000000u));
+}
 }

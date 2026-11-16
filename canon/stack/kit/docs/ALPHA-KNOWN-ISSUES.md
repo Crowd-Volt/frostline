@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.36.1 (4.36 plus the fixes under "Fixed in 4.36.1"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37 (4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -30,6 +30,53 @@ For the private alpha, release 4.36.1 (4.36 plus the fixes under "Fixed in 4.36.
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37
+
+- **Faster thread locking inside apps, opt-in.** Locks and condition variables that only one app uses can be handled
+  inside the app instead of by the runtime's background server. Games gain the most (our Bevy sample presents about 21
+  frames a second with it against about 13 without, counted at the graphics layer's own present call: about 1.65 times).
+  It is off by default in 4.37: with it on, a device's background processes can outlive a
+  relaunch and keep a CPU busy until `frostline down`, which makes the next relaunches slow (seen in 2 of 7 relaunch
+  sessions). Turn it on for a device with `FROSTLINE_CHILD_ENV_DARLING_PSYNCH_INPROC=1 frostline up ...`; if relaunches
+  get slow, `frostline down` and `up` again.
+- **SceneKit and SpriteKit on the Metal layer:** SceneKit's own run-time shaders compile, and SpriteKit draws through the
+  layer, so SceneKit scenes with a SpriteKit overlay show both.
+- **`frostline exec` has a time limit:** 30 minutes by default (`--timeout S` or `FROSTLINE_EXEC_TIMEOUT=S`; `0` = none),
+  and `frostline down` now ends a device whose `exec` is stuck instead of waiting behind it.
+- **`frostline record --background` keeps recording across a relaunch** of the app (it stopped getting frames before).
+- **`frostline doctor --bundle`** writes one archive to send us: the host check, the last launch's report and scrubbed logs.
+- **`frostline update` says what to do** when it is run with `sudo` or when a developer tree blocks it.
+- **Writing movie files** (AVAssetWriter and export sessions) no longer fails with "function not implemented".
+- **SceneKit ambient occlusion on the Metal layer:** SceneKit's SSAO kernels now compile and run (they used to stop the
+  frame from ever finishing).
+- **`ui-tree` can leave out what a modal presentation covers, opt-in:**
+  `FROSTLINE_CHILD_ENV_FROSTLINE_TREE_MODAL=1 frostline up ...` hides the screen under a sheet or cover for that device,
+  so `tap --label` does not find a covered control with the same name. It is off by default because it differs from
+  Apple's simulator (measured with XCUITest on Xcode 27.2, iOS 26.5): there, covered elements leave the tree only under
+  a full-screen presentation; under form and page sheets they stay in the tree (not hittable), and a small view an app
+  marks as modal (a tooltip, a first-use hint) hides nothing. With the option on, Frostline removes them in all three
+  cases. It is being reworked to Apple's rule for 4.37.1.
+- **For tools that drive the CLI (behaviour since 4.36):** a plain `frostline up` while only a tool device is up (the one
+  `frostline exec` starts) puts the app on a free device, usually `d1`, not in the default session. The result of `up`
+  says so (`"device": "d1"`, `"moved": ...`). Later commands without `--device` still look at the default session:
+  `screenshot` answers "no app is running" and a second plain `up` is refused as busy. Read `device` from the result of
+  `up` and pass `--device` (or set `FROSTLINE_DEVICE`) on every later command.
+- **The runtime server guards its own limits better:** it counts the file descriptors each app makes it hold, refuses
+  past a budget instead of running out, and survives a failing request.
+
+### Known at the 4.37 seal
+
+- **`enabled: true` waits can pass on a button's label while the button is still disabled** (Maestro-style flows:
+  `extendedWaitUntil {text: ..., enabled: true}`); the next tap then lands on a disabled button and is ignored. It
+  exists on 4.36.1 and was hit more often on 4.37 in one run (the wait matched only the label in 6 of 16 against 2 of
+  24; small counts). One React Native app's purchase flows: 13 of 18 on 4.37 against 14 of 18 on 4.36.1. Fix planned
+  for 4.37.1.
+- **An app sometimes shows no first screen within 150 s** although its process is alive: 3 of about 150 launches on the
+  4.37 scoreboards (Ice Cubes, Wikipedia, Loop) against 1 of about 150 on 4.36/4.36.1. `frostline down` and `up` again
+  worked every time.
+- **Fox 2's character** (SceneKit GPU skinning on the Metal layer) still does not draw: its fix came after this kit was
+  built. The steadier time-left display during install is also not in this kit. Both come with 4.37.1.
 
 ## Fixed in 4.36.1
 
@@ -154,7 +201,8 @@ For the private alpha, release 4.36.1 (4.36 plus the fixes under "Fixed in 4.36.
   (inferred for other sizes: 2 on 4 CPUs, 10 on 16), and a new device needs 2.5 GB of free memory. When the box is full,
   `frostline up` stops at once with `error: full`, lists who holds each device and how to free one (set
   `FROSTLINE_MAX_DEVICES` to change the limit). More RAM helps only heavy apps (WebKit, games) and many record or test jobs.
-- **Very large 3D scenes** run at the speed of the CPU renderer; OpenGL ES games like ClassiCube run at 54-58 fps.
+- **Very large 3D scenes** run at the speed of the CPU renderer; OpenGL ES games like ClassiCube show 54-58 frames a second at
+  the display's compositor, which is how often the screen is redrawn, not yet the game's own frame rate (being re-measured).
 - **FUSE's `user_allow_other`:** keep it off in `/etc/fuse.conf` (the default). With it on, a FUSE mount inside a launch
   folder can make `frostline snapshot` and the runtime image helper wait forever. The installer warns when it is on.
 - **Shared boxes (`install --team`, 4.36):** `frostline up` as root or as the service user itself (not through your own

@@ -18,7 +18,8 @@
      "Continue"
     ],
     "wait": 15,
-    "note": "the consent pre-prompt (UIKit)"
+    "note": "the consent pre-prompt (UIKit) MEASURED lab 2 t113: the pre-prompt is Google UMP's consent form (AdPrivacyManager.start -> ConsentForm.loadAndPresentIfRequired); UMP shows it only when its network check says consent is required for the region, so the Linux lab gets the menu directly.",
+    "optional": true
    },
    {
     "wait": 3
@@ -41,11 +42,8 @@
     "screenshot": "menu"
    },
    {
-    "tap": [
-     371,
-     437
-    ],
-    "note": "\"Continue: Level 1\" (SpriteKit node; on the Mac frame at 1113,1310 px, portrait device coords)"
+    "tap_label": "Continue: Level 1",
+    "note": "MEASURED lab 2 t113: SpriteKit exposes the menu as accessibility nodes (Continue: Level 1, button, frame 331,7 212x48 in the 874x402 landscape screen). The game runs landscape, so the portrait point 371,437 was outside the screen."
    },
    {
     "wait": 4
@@ -60,10 +58,10 @@
    },
    {
     "tap": [
-     201,
-     437
+     437,
+     201
     ],
-    "note": "a tap in the middle of the scene (blocks are removed by tapping)"
+    "note": "a tap in the middle of the scene (blocks are removed by tapping); MEASURED lab 2 t113: landscape 874x402 (was the portrait point 201,437)"
    },
    {
     "wait": 3

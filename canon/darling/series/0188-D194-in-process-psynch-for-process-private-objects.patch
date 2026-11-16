@@ -1,0 +1,1171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lab3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 07:09:25 +0000
+Subject: [PATCH 187/202] perf(darling): in-process psynch for process-private
+ objects (D194)
+
+libsystem_kernel compiles darlingserver's kern_synch.c with a userspace shim (futex per waiter,
+futex locks with signals blocked, __thread uthreads, CLOCK_MONOTONIC deadlines). Process-shared
+objects stay with darlingserver. Kill switch: DARLING_PSYNCH_INPROC=0.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../duct-tape/pthread/kern_synch.c            |  23 +-
+ .../src/xnu_syscall/bsd/impl/process/execve.c |  26 +
+ .../bsd/impl/psynch/psynch_cvbroad.c          |   8 +
+ .../bsd/impl/psynch/psynch_cvclrprepost.c     |   8 +
+ .../bsd/impl/psynch/psynch_cvsignal.c         |   8 +
+ .../bsd/impl/psynch/psynch_cvwait.c           |   8 +
+ .../bsd/impl/psynch/psynch_inproc.c           | 794 ++++++++++++++++++
+ .../bsd/impl/psynch/psynch_mutexdrop.c        |   8 +
+ .../bsd/impl/psynch/psynch_mutexwait.c        |   8 +
+ .../bsd/impl/psynch/psynch_rw_rdlock.c        |   8 +
+ .../bsd/impl/psynch/psynch_rw_unlock.c        |   8 +
+ .../bsd/impl/psynch/psynch_rw_wrlock.c        |   8 +
+ .../src/xnu_syscall/mach/impl/mach_traps.c    |   6 +
+ 13 files changed, 920 insertions(+), 1 deletion(-)
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+
+diff --git a/src/external/darlingserver/duct-tape/pthread/kern_synch.c b/src/external/darlingserver/duct-tape/pthread/kern_synch.c
+index aa2b6d3..09535b0 100644
+--- a/src/external/darlingserver/duct-tape/pthread/kern_synch.c
++++ b/src/external/darlingserver/duct-tape/pthread/kern_synch.c
+@@ -30,6 +30,11 @@
+  *	pthread_support.c
+  */
+ 
++/* lab 3 v85 D194: libsystem_kernel compiles this file for in-process psynch (psynch_inproc.c defines the few kernel
++ * services it needs before including it); darlingserver builds it as before. */
++#ifdef DARLING_PSYNCH_INPROC
++#include "synch_internal.h"
++#else
+ #ifdef __DARLING__
+ #undef _NLINK_T
+ #include <sys/proc.h>
+@@ -96,6 +101,7 @@
+ #include "kern_internal.h"
+ #include "synch_internal.h"
+ #include "kern_trace.h"
++#endif /* DARLING_PSYNCH_INPROC */
+ 
+ typedef struct uthread *uthread_t;
+ 
+@@ -943,10 +949,17 @@ ksyn_cvsignal(ksyn_wait_queue_t ckwq, thread_t th, uint32_t uptoseq,
+ 
+ 	// Find the specified thread to wake.
+ 	if (th != THREAD_NULL) {
++#ifdef DARLING_PSYNCH_INPROC
++		// lab 3 v85 D194: in-process, a thread is its Mach port name; its element is found in this cv's queue
++		kwe = pi_find_port_kwe(&kq->ksynq_kwelist, th);
++		if (kwe == NULL ||
++		    is_seqhigher(kwe->kwe_lockseq, uptoseq)) {
++#else
+ 		uthread_t uth = pthread_kern->get_bsdthread_info(th);
+ 		kwe = pthread_kern->uthread_get_uukwe(uth);
+ 		if (kwe->kwe_kwqqueue != ckwq ||
+ 		    is_seqhigher(kwe->kwe_lockseq, uptoseq)) {
++#endif
+ 			// Unless it's no longer waiting on this CV...
+ 			kwe = NULL;
+ 			// ...in which case we post a broadcast instead.
+@@ -1999,6 +2012,10 @@ ksyn_signal(ksyn_wait_queue_t kwq, kwq_queue_type_t kqi,
+ int
+ ksyn_findobj(user_addr_t uaddr, uint64_t *objectp, uint64_t *offsetp)
+ {
++#ifdef DARLING_PSYNCH_INPROC
++	(void)uaddr; (void)objectp; (void)offsetp;
++	return EINVAL;	// lab 3 v85 D194: process-shared objects stay with darlingserver
++#else
+ 	kern_return_t ret;
+ 	vm_page_info_basic_data_t info;
+ 	mach_msg_type_number_t count = VM_PAGE_INFO_BASIC_COUNT;
+@@ -2016,6 +2033,7 @@ ksyn_findobj(user_addr_t uaddr, uint64_t *objectp, uint64_t *offsetp)
+ 	}
+ 	
+ 	return(0);
++#endif
+ }
+ 
+ 
+@@ -2745,6 +2763,7 @@ psynch_zoneinit(void)
+ 			8192 * sizeof(struct ksyn_waitq_element), 4096, "ksyn_waitq_element");
+ }
+ 
++#ifndef DARLING_PSYNCH_INPROC
+ void *
+ _pthread_get_thread_kwq(thread_t thread)
+ {
+@@ -2795,7 +2814,9 @@ _pthread_find_owner(thread_t thread,
+ 	}
+ }
+ 
+-#ifdef __DARLING__
++#endif /* !DARLING_PSYNCH_INPROC */
++
++#if defined(__DARLING__) && !defined(DARLING_PSYNCH_INPROC)
+ void dtape_psynch_thread_dying(thread_t thread, struct ksyn_waitq_element* kwe) {
+ 	if (kwe->kwe_kwqqueue) {
+ 		kq_index_t kqi = (thread->block_hint == kThreadWaitPThreadRWLockRead) ? KSYN_QUEUE_READ : KSYN_QUEUE_WRITE;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+index e79da46..5a4da1a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+@@ -270,6 +270,32 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 		}
+ 	}
+ 
++	/* lab 3 v85 D194: the psynch kill switch (DARLING_PSYNCH_INPROC=0) also reaches programs started with a replaced
++	 * environment, as the time scale above */
++	extern int __psynch_inproc_on;
++	if (__builtin_expect(!__psynch_inproc_on, 0))
++	{
++		int n = 0, has = 0;
++		while (envp[n])
++		{
++			const char* k = "DARLING_PSYNCH_INPROC=";
++			int j = 0;
++			while (k[j] && envp[n][j] == k[j])
++				j++;
++			if (!k[j])
++				has = 1;
++			n++;
++		}
++		if (!has)
++		{
++			const char** e2 = (const char**)__builtin_alloca(sizeof(void*) * (n + 2));
++			e2[0] = "DARLING_PSYNCH_INPROC=0";
++			for (int i = 0; i <= n; i++)
++				e2[1 + i] = envp[i];
++			envp = e2;
++		}
++	}
++
+ 	ret = LINUX_SYSCALL(__NR_execve, path_to_exec, argvp, envp);
+ 	/* lab 3 v52 L3-0296: the server's mldr path is darlingserver's compile-time LIBEXEC_PATH/usr/libexec/darling/mldr,
+ 	 * which exists only inside a device's mount namespace (the device binds the kit's mldr there). A program that
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c
+index f3631a8..dc3e5d0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvbroad.c
+@@ -6,9 +6,17 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 v85 D194: process-private objects are handled in this process (psynch_inproc.c); DARLING_PSYNCH_INPROC=0 = RPC */
++extern int __psynch_inproc_on;
++#define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
++long __psynch_inproc_cvbroad(void*, uint64_t, uint64_t, uint32_t, void*, uint64_t, uint64_t);
++
+ long sys_psynch_cvbroad(void* cv, uint64_t cvlsgen, uint64_t cvudgen, uint32_t flags, void* mutex, uint64_t mugen,
+ 		uint64_t tid)
+ {
++	if (PSYNCH_INPROC(flags))
++		return __psynch_inproc_cvbroad(cv, cvlsgen, cvudgen, flags, (void*)(uintptr_t)mugen, mugen, tid);
++
+ 	uint32_t retval;
+ 	int ret = dserver_rpc_psynch_cvbroad(cv, cvlsgen, cvudgen, flags, mugen, mugen, tid, &retval);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvclrprepost.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvclrprepost.c
+index 26dfd4a..a9a3aff 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvclrprepost.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvclrprepost.c
+@@ -6,8 +6,16 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 v85 D194: process-private objects are handled in this process (psynch_inproc.c); DARLING_PSYNCH_INPROC=0 = RPC */
++extern int __psynch_inproc_on;
++#define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
++long __psynch_inproc_cvclrprepost(void*, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
++
+ long sys_psynch_cvclrprepost(void* cv, uint32_t cvgen, uint32_t cvugen, uint32_t cvsgen, uint32_t prepocnt, uint32_t preposeq, uint32_t flags)
+ {
++	if (PSYNCH_INPROC(flags))
++		return __psynch_inproc_cvclrprepost(cv, cvgen, cvugen, cvsgen, prepocnt, preposeq, flags);
++
+ 	uint32_t retval;
+ 	int ret = dserver_rpc_psynch_cvclrprepost(cv, cvgen, cvugen, cvsgen, prepocnt, preposeq, flags, &retval);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c
+index 9886c13..10cb662 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvsignal.c
+@@ -6,9 +6,17 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 v85 D194: process-private objects are handled in this process (psynch_inproc.c); DARLING_PSYNCH_INPROC=0 = RPC */
++extern int __psynch_inproc_on;
++#define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
++long __psynch_inproc_cvsignal(void*, uint64_t, uint32_t, int32_t, void*, uint64_t, uint64_t, uint32_t);
++
+ long sys_psynch_cvsignal(void* cv, uint32_t cvlsgen, uint32_t cvugen, int thread_port, void* mutex, uint32_t mugen,
+ 		uint64_t tid, uint32_t flags)
+ {
++	if (PSYNCH_INPROC(flags))
++		return __psynch_inproc_cvsignal(cv, cvlsgen, cvugen, thread_port, mutex, mugen, tid, flags);
++
+ 	uint32_t retval;
+ 	int ret = dserver_rpc_psynch_cvsignal(cv, cvlsgen, cvugen, thread_port, mutex, mugen, tid, flags, &retval);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c
+index 12b5da1..af89d3b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_cvwait.c
+@@ -7,9 +7,17 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 v85 D194: process-private objects are handled in this process (psynch_inproc.c); DARLING_PSYNCH_INPROC=0 = RPC */
++extern int __psynch_inproc_on;
++#define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
++long __psynch_inproc_cvwait(void*, uint64_t, uint32_t, void*, uint64_t, uint32_t, int64_t, uint32_t);
++
+ long sys_psynch_cvwait(void* cv, uint64_t cvlsgen, uint32_t cvugen, void * mutex, uint64_t mugen, 
+ 		uint32_t flags, int64_t sec, uint32_t nsec)
+ {
++	if (PSYNCH_INPROC(flags))
++		return __psynch_inproc_cvwait(cv, cvlsgen, cvugen, mutex, mugen, flags, sec, nsec);
++
+ 	uint32_t retval;
+ 	int ret = dserver_rpc_psynch_cvwait(cv, cvlsgen, cvugen, mutex, mugen, flags, sec, nsec, &retval);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+new file mode 100644
+index 0000000..8e3718c
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+@@ -0,0 +1,794 @@
++/*
++ * lab 3 v85 D194: in-process psynch (process-private pthread mutexes, condition variables and rwlocks).
++ *
++ * Before: every contended psynch call (psynch_mutexwait/mutexdrop, cvwait/cvsignal/cvbroad/cvclrprepost, rw_*) was an RPC
++ * to darlingserver, which runs libpthread's kernel side (duct-tape/pthread/kern_synch.c) on its duct-taped XNU threads.
++ * A cond ping-pong cost 63-68 us per round trip vs 14.6 us native, and Bevy's frame (a chain of thread handoffs) made
++ * ~11,600 such RPCs per second (MEASURED lab 3 v84/v85).
++ *
++ * Now: the same kern_synch.c is compiled into libsystem_kernel (#included below, DARLING_PSYNCH_INPROC selects a userspace
++ * shim for the few kernel services it uses). The psynch state machine (L/U/S sequence words, preposts, interrupted
++ * wakeups, broadcasts, first-fit and fair-share mutexes, rwlock overlap) is therefore the very code darlingserver runs;
++ * only the waiting changes:
++ *   - a waiter blocks on a futex word of its own (its uthread's wstate); a waker moves it WAITING -> AWAKENED with a CAS
++ *     under the wait-queue lock and FUTEX_WAKEs it. A timeout moves WAITING -> TIMEDOUT with the same CAS, so a waker
++ *     that loses the race sees KERN_NOT_WAITING exactly as thread_wakeup_thread reports it in XNU;
++ *   - a signal arriving during the wait runs its handler and the wait continues (FUTEX_WAIT EINTR is retried). That is
++ *     what darlingserver does today: L3-0288/L3-0291 save the thread's wait across sigexc and restore it;
++ *   - the kernel's locks (the wait-queue spinlock, pthread_list_mlock) are futex locks, and Linux signals are blocked
++ *     while any of them can be held (the whole call except the futex wait), so a handler can never re-enter a held lock;
++ *   - per-thread state (the uthread and its ksyn_waitq_element) lives in a table keyed by the Linux thread pointer
++ *     (TPIDR_EL0, a register read). Not __thread: a TLV access here goes through dyld_sim's __tlv_get_addr, whose
++ *     TPIDRRO_EL0 read is emulated by a trap (MEASURED v85a: ~28 process_vm_readv + getpid per call, the ping-pong no
++ *     faster than the RPC path). A handler that itself waits on a psynch object while the thread is parked uses the
++ *     next nesting level, so the parked element is never reused;
++ *   - deadlines are CLOCK_MONOTONIC (relative waits scaled by --time-scale, as ulock_wait does);
++ *   - the delayed free of idle rwlock queues (psynch_wq_cleanup's thread_call) runs from the next psynch call after its
++ *     deadline.
++ * Only process-private objects take this path: a process-shared object ((flags & 0x30) == 0x10, the hash keyed by VM
++ * object) still goes to darlingserver, so the two never share a wait queue (XNU keeps them in separate hashes too).
++ * A forked child starts with an empty table (XNU gives a new process a new hash).
++ *
++ * Kill switch: DARLING_PSYNCH_INPROC=0 in a process's environment (read once at start; execve passes an explicit 0 on to
++ * programs started with a replaced environment): every psynch call is an RPC again, as before D194.
++ */
++#ifndef VARIANT_DYLD
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++#include <sys/cdefs.h>
++#include <sys/errno.h>
++#include <sys/queue.h>
++
++#include <pthread/tsd_private.h>
++void* sys_thread_get_tsd_base(void);
++#include <darling/emulation/common/base.h>
++#include <darling/emulation/common/simple.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++
++#pragma GCC visibility push(hidden)
++
++/* ---- switch ---------------------------------------------------------------------------------------------------- */
++int __psynch_inproc_on = 1;
++
++void __psynch_inproc_init(const char* v)
++{
++	if (v && v[0] == '0' && v[1] == '\0')
++		__psynch_inproc_on = 0;
++	if (v && v[0])
++		__simple_fprintf(2, "darling: psynch in-process %s (DARLING_PSYNCH_INPROC=%s, lab 3 D194)\n",
++				__psynch_inproc_on ? "on" : "off", v);
++}
++
++/* ---- Linux helpers --------------------------------------------------------------------------------------------- */
++#define PI_FUTEX_WAIT_BITSET 9
++#define PI_FUTEX_WAKE 1
++#define PI_FUTEX_PRIVATE 128
++#define PI_LINUX_ETIMEDOUT 110
++#define PI_LINUX_EINTR 4
++#define PI_LINUX_EAGAIN 11
++#define PI_CLOCK_MONOTONIC 1
++
++struct pi_ts { long tv_sec; long tv_nsec; };
++
++static inline long pi_futex_wait(uint32_t* addr, uint32_t val, const struct pi_ts* abs)
++{
++	return LINUX_SYSCALL(__NR_futex, addr, PI_FUTEX_WAIT_BITSET | PI_FUTEX_PRIVATE, val, abs, NULL, 0xffffffffu);
++}
++
++static inline void pi_futex_wake(uint32_t* addr, int n)
++{
++	LINUX_SYSCALL(__NR_futex, addr, PI_FUTEX_WAKE | PI_FUTEX_PRIVATE, n);
++}
++
++static uint64_t pi_now_ns(void)
++{
++	struct pi_ts t;
++	LINUX_SYSCALL(__NR_clock_gettime, PI_CLOCK_MONOTONIC, &t);
++	return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
++}
++
++/* lab 3 L3-0331 --time-scale (clock_gettime.c): a relative device wait lasts N times longer on the host */
++extern long long __fl_ts_n;
++extern unsigned long long __fl_ts_rel_ns(unsigned long long ns);
++
++/* all signals except the synchronous fault signals (a fault inside this code must still reach Darling's handler) */
++static const uint64_t pi_block_set = ~((1ull << (4 - 1)) | (1ull << (5 - 1)) | (1ull << (7 - 1)) | (1ull << (8 - 1)) | (1ull << (11 - 1)));
++
++static inline void pi_sigblock(uint64_t* old)
++{
++	LINUX_SYSCALL(__NR_rt_sigprocmask, 0 /* SIG_BLOCK */, &pi_block_set, old, 8);
++}
++
++static inline void pi_sigrestore(const uint64_t* old)
++{
++	LINUX_SYSCALL(__NR_rt_sigprocmask, 2 /* SIG_SETMASK */, old, NULL, 8);
++}
++
++/* ---- locks: 0 free, 1 held, 2 held with waiters (signals are blocked by the caller) --------------------------------- */
++typedef struct { uint32_t v; } pi_lock_t;
++
++static void pi_lock(pi_lock_t* l)
++{
++	uint32_t c = 0;
++	if (__atomic_compare_exchange_n(&l->v, &c, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++		return;
++	for (int i = 0; i < 100; i++)
++	{
++		c = 0;
++		if (__atomic_load_n(&l->v, __ATOMIC_RELAXED) == 0 &&
++				__atomic_compare_exchange_n(&l->v, &c, 1, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED))
++			return;
++		__asm__ volatile("yield");
++	}
++	while (__atomic_exchange_n(&l->v, 2, __ATOMIC_ACQUIRE) != 0)
++		pi_futex_wait(&l->v, 2, NULL);
++}
++
++static void pi_unlock(pi_lock_t* l)
++{
++	if (__atomic_exchange_n(&l->v, 0, __ATOMIC_RELEASE) == 2)
++		pi_futex_wake(&l->v, 1);
++}
++
++/* ---- zones: fixed-size blocks carved from mmap'd chunks ------------------------------------------------------------ */
++struct pi_zone { pi_lock_t lock; uint32_t size; void* free; char* cur; char* end; };
++typedef struct pi_zone* zone_t;
++static struct pi_zone pi_zones[3];
++static int pi_nzones;
++
++static zone_t zinit(size_t size, size_t max, size_t alloc, const char* name)
++{
++	(void)max; (void)alloc; (void)name;
++	zone_t z = &pi_zones[pi_nzones++];
++	z->size = (uint32_t)((size + 15) & ~(size_t)15);
++	return z;
++}
++
++static void* zalloc(zone_t z)
++{
++	void* p;
++	pi_lock(&z->lock);
++	p = z->free;
++	if (p)
++		z->free = *(void**)p;
++	else
++	{
++		if (z->cur == NULL || z->cur + z->size > z->end)
++		{
++			long m = LINUX_SYSCALL(__NR_mmap, NULL, 1 << 16, 3 /* RW */, 0x22 /* MAP_PRIVATE|MAP_ANONYMOUS */, -1, 0);
++			if (m < 0 && m > -4096)
++			{
++				pi_unlock(&z->lock);
++				__simple_printf("darling: psynch in-process: out of memory\n");
++				__builtin_trap();
++			}
++			z->cur = (char*)m;
++			z->end = z->cur + (1 << 16);
++		}
++		p = z->cur;
++		z->cur += z->size;
++	}
++	pi_unlock(&z->lock);
++	return p;
++}
++
++static void zfree(zone_t z, void* p)
++{
++	pi_lock(&z->lock);
++	*(void**)p = z->free;
++	z->free = p;
++	pi_unlock(&z->lock);
++}
++
++/* ---- the kernel types kern_synch.c uses ---------------------------------------------------------------------------- */
++/* the Mach headers this unit includes (TSD, base) name some of these as user-space types: kernel meanings win here */
++#define thread_t pi_thread_t
++#define task_t pi_task_t
++#define kern_return_t pi_kern_return_t
++#define mach_port_name_t pi_port_name_t
++#define proc_t pi_proc_t
++#define user_addr_t pi_user_addr_t
++#undef current_task
++#undef current_thread
++#undef KERN_SUCCESS
++#undef KERN_NOT_WAITING
++#undef THREAD_NULL
++#undef bzero
++typedef uint64_t user_addr_t;
++typedef void* proc_t;
++typedef void* thread_t;
++typedef void* task_t;
++typedef int kern_return_t;
++typedef int wait_result_t;
++typedef int block_hint_t;
++typedef int kq_index_t;
++typedef uint32_t mach_port_name_t;
++typedef void (*thread_continue_t)(void*, wait_result_t);
++typedef struct pi_thread_call* thread_call_t;
++typedef pi_lock_t lck_spin_t;
++typedef pi_lock_t lck_mtx_t;
++struct turnstile;
++struct pi_timeval { long tv_sec; long tv_usec; };
++struct pi_timespec { long tv_sec; long tv_nsec; };
++#define timeval pi_timeval
++#define timespec pi_timespec
++typedef long __pi_time_t;
++#define __darwin_time_t __pi_time_t
++
++#define KERN_SUCCESS 0
++#define KERN_NOT_WAITING 18
++#define THREAD_WAITING (-1)
++#define THREAD_AWAKENED 0
++#define THREAD_TIMED_OUT 1
++#define THREAD_INTERRUPTED 2
++#define THREAD_RESTART 3
++#define THREAD_NULL ((thread_t)0)
++#define THREAD_QOS_UNSPECIFIED 0
++#define NSEC_PER_SEC 1000000000ull
++#define M_PROC 0
++#define M_PCB 0
++#define PDROP 0x200
++/* darlingserver's CONFIG_THREAD_MAX (cvbroad's sanity bound on the waiter count) */
++#define PI_THREAD_MAX 1024
++enum { kThreadWaitNone = 0, kThreadWaitPThreadMutex = 0x10, kThreadWaitPThreadRWLockRead, kThreadWaitPThreadRWLockWrite,
++	kThreadWaitPThreadCondVar };
++
++/* kern_internal.h (darlingserver duct-tape/pthread) */
++struct ksyn_waitq_element {
++	TAILQ_ENTRY(ksyn_waitq_element) kwe_list;
++	void*		kwe_kwqqueue;
++	thread_t	kwe_thread;
++	uint16_t	kwe_state;
++	uint16_t	kwe_flags;
++	uint32_t	kwe_lockseq;
++	uint32_t	kwe_count;
++	uint32_t	kwe_psynchretval;
++	void*		kwe_uth;
++};
++typedef struct ksyn_waitq_element* ksyn_waitq_element_t;
++#define ECVCLEARED	0x100
++#define ECVPREPOST	0x200
++
++/* ---- per-thread state ---------------------------------------------------------------------------------------------- */
++enum { WS_IDLE = 0, WS_WAITING = 1, WS_AWAKENED = 2, WS_TIMEDOUT = 3 };
++#define PI_DEPTH 6
++
++struct uthread {
++	struct ksyn_waitq_element kwe;
++	uint32_t wstate;          /* the futex word this level waits on */
++	uint32_t port;            /* the thread's Mach port name (pthread_cond_signal_thread_np) */
++	uint64_t deadline;        /* CLOCK_MONOTONIC ns, 0 = none */
++	uint32_t retval;
++	int error;
++	uint64_t jb[21];          /* pi_setjmp buffer: unix_syscall_return lands back in the call's entry */
++	uint64_t oldmask;         /* the caller's signal mask, restored for the futex wait and at return */
++	struct uthread* prev_self; /* the level this call interrupted (a handler's nested wait), restored at return */
++};
++
++/* per-thread block, found by the Linux thread pointer. Entries are never removed: glibc reuses a dead thread's pointer
++ * (and its cached stack) for a new thread, which then reuses the block; a live thread's pointer is unique. */
++struct pi_thread { int depth; struct uthread* self; struct uthread ut[PI_DEPTH]; };
++#define PI_TT_SIZE 16384
++struct pi_tt_entry { uintptr_t tp; struct pi_thread* t; };
++static struct pi_tt_entry* pi_tt;
++static pi_lock_t pi_tt_lock;
++static zone_t pi_thread_zone;
++
++static inline uintptr_t pi_tp(void) { uintptr_t v; __asm__("mrs %0, tpidr_el0" : "=r"(v)); return v; }
++static inline unsigned pi_tt_hash(uintptr_t tp) { return (unsigned)((tp >> 4) * 2654435761u) & (PI_TT_SIZE - 1); }
++
++static struct pi_thread* pi_thread_slow(uintptr_t tp);
++static inline struct pi_thread* pi_thread(void)
++{
++	uintptr_t tp = pi_tp();
++	unsigned i = pi_tt_hash(tp);
++	for (unsigned n = 0; n < 8; n++)
++	{
++		struct pi_tt_entry* e = &pi_tt[(i + n) & (PI_TT_SIZE - 1)];
++		uintptr_t k = __atomic_load_n(&e->tp, __ATOMIC_ACQUIRE);
++		if (k == tp)
++			return e->t;
++		if (k == 0)
++			break;
++	}
++	return pi_thread_slow(tp);
++}
++
++static struct uthread* pi_cur;   /* current_proc()'s non-NULL token */
++
++static inline struct uthread* current_uthread(void) { return pi_thread()->self; }
++static inline thread_t current_thread(void) { return (thread_t)current_uthread(); }
++static inline proc_t current_proc(void) { return (proc_t)&pi_cur; }
++static inline task_t current_task(void) { return NULL; }
++static inline int proc_pid(proc_t p) { (void)p; return (int)LINUX_SYSCALL(__NR_getpid); }
++
++/* a mutex owner is only bookkeeping here (XNU uses it for the turnstile push and stackshots): a tid hint resolves to a
++ * tagged handle that carries the tid, and the current thread's own handle reports tid 0 */
++static inline uint64_t thread_tid(thread_t th)
++{
++	uintptr_t v = (uintptr_t)th;
++	return (v & 1) ? (uint64_t)(v >> 1) : 0;
++}
++static inline void thread_reference(thread_t th) { (void)th; }
++static inline void thread_deallocate(thread_t th) { (void)th; }
++static inline thread_t port_name_to_thread(mach_port_name_t port) { return (thread_t)(((uintptr_t)port << 1) | 1); }
++
++/* ---- logging, panics ------------------------------------------------------------------------------------------------ */
++static int pi_log_budget = 32;
++#define dtape_log_error(fmt, ...) do { if (__atomic_fetch_sub(&pi_log_budget, 1, __ATOMIC_RELAXED) > 0) \
++	__simple_printf("darling: psynch in-process: " fmt, ##__VA_ARGS__); } while (0)
++#define printf(fmt, ...) dtape_log_error(fmt, ##__VA_ARGS__)
++#define panic(fmt, ...) do { __simple_printf("darling: psynch in-process panic: " fmt "\n", ##__VA_ARGS__); __builtin_trap(); } while (0)
++#undef assert
++#define assert(x) ((void)0)
++#define PTHREAD_TRACE(...) do { } while (0)
++#define bzero(p, n) __builtin_memset((p), 0, (n))
++#define FREE(p, t) do { } while (0)
++
++/* ---- locks as kern_synch.c names them ------------------------------------------------------------------------------- */
++#define pthread_lck_grp 0
++#define pthread_lck_attr 0
++#define lck_spin_init(l, g, a) ((l)->v = 0)
++#define lck_spin_destroy(l, g) ((void)0)
++#define lck_spin_lock(l) pi_lock(l)
++#define lck_spin_unlock(l) pi_unlock(l)
++#define lck_mtx_lock_spin(l) pi_lock(l)
++#define lck_mtx_unlock(l) pi_unlock(l)
++
++/* msleep/wakeup: only ksyn_wqfind's wait for a queue whose last unlocker is still inside (KSYN_WQ_WAITING, PDROP) */
++static uint32_t pi_wakeup_gen;
++static int msleep(void* chan, lck_mtx_t* mtx, int pri, const char* wmesg, struct timespec* ts)
++{
++	(void)chan; (void)pri; (void)wmesg; (void)ts;
++	uint32_t g = __atomic_load_n(&pi_wakeup_gen, __ATOMIC_ACQUIRE);
++	pi_unlock(mtx);   /* PDROP */
++	struct pi_ts abs;
++	uint64_t d = pi_now_ns() + 2000000ull;   /* bounded: the caller re-checks the queue anyway */
++	abs.tv_sec = (long)(d / 1000000000ull);
++	abs.tv_nsec = (long)(d % 1000000000ull);
++	pi_futex_wait(&pi_wakeup_gen, g, &abs);
++	return 0;
++}
++static void wakeup(void* chan)
++{
++	(void)chan;
++	__atomic_add_fetch(&pi_wakeup_gen, 1, __ATOMIC_RELEASE);
++	pi_futex_wake(&pi_wakeup_gen, 0x7fffffff);
++}
++
++/* ---- time ---------------------------------------------------------------------------------------------------------- */
++static void microuptime(struct timeval* tv)
++{
++	uint64_t n = pi_now_ns();
++	tv->tv_sec = (long)(n / 1000000000ull);
++	tv->tv_usec = (long)((n % 1000000000ull) / 1000);
++}
++static uint64_t tvtoabstime(struct timeval* tv)
++{
++	return (uint64_t)tv->tv_sec * 1000000000ull + (uint64_t)tv->tv_usec * 1000ull;
++}
++static void nanoseconds_to_absolutetime(uint64_t ns, uint64_t* abs)
++{
++	if (__builtin_expect(__fl_ts_n > 1, 0))
++		ns = __fl_ts_rel_ns(ns);
++	*abs = ns;
++}
++static void clock_absolutetime_interval_to_deadline(uint64_t interval, uint64_t* deadline)
++{
++	*deadline = pi_now_ns() + interval;
++}
++
++/* psynch_wq_cleanup's delayed call: run by the next psynch call after the deadline */
++struct pi_thread_call { int unused; };
++static uint64_t pi_cleanup_at;
++static void thread_call_enter_delayed(thread_call_t c, uint64_t deadline)
++{
++	(void)c;
++	__atomic_store_n(&pi_cleanup_at, deadline, __ATOMIC_RELEASE);
++}
++
++/* ---- hash ---------------------------------------------------------------------------------------------------------- */
++static void* pi_hash;
++static void* hashinit(int elements, int type, unsigned long* hashmask)
++{
++	(void)type;
++	unsigned long n = 1;
++	while (n * 2 <= (unsigned long)elements)
++		n *= 2;
++	size_t bytes = (n * sizeof(void*) + 4095) & ~(size_t)4095;
++	long m = LINUX_SYSCALL(__NR_mmap, NULL, bytes, 3, 0x22, -1, 0);
++	if (m < 0 && m > -4096)
++		return NULL;
++	*hashmask = n - 1;
++	return (void*)m;
++}
++
++/* ---- setjmp/longjmp (AArch64 callee-saved state; clang has no __builtin_setjmp for this target) ---------------------- */
++__attribute__((naked, returns_twice)) static int pi_setjmp(uint64_t* b)
++{
++	__asm__ volatile(
++		"stp x19, x20, [x0, #0]\n\t"
++		"stp x21, x22, [x0, #16]\n\t"
++		"stp x23, x24, [x0, #32]\n\t"
++		"stp x25, x26, [x0, #48]\n\t"
++		"stp x27, x28, [x0, #64]\n\t"
++		"stp x29, x30, [x0, #80]\n\t"
++		"mov x16, sp\n\t"
++		"str x16, [x0, #96]\n\t"
++		"stp d8, d9, [x0, #104]\n\t"
++		"stp d10, d11, [x0, #120]\n\t"
++		"stp d12, d13, [x0, #136]\n\t"
++		"stp d14, d15, [x0, #152]\n\t"
++		"mov w0, #0\n\t"
++		"ret");
++}
++
++__attribute__((naked, noreturn)) static void pi_longjmp(uint64_t* b)
++{
++	__asm__ volatile(
++		"ldp x19, x20, [x0, #0]\n\t"
++		"ldp x21, x22, [x0, #16]\n\t"
++		"ldp x23, x24, [x0, #32]\n\t"
++		"ldp x25, x26, [x0, #48]\n\t"
++		"ldp x27, x28, [x0, #64]\n\t"
++		"ldp x29, x30, [x0, #80]\n\t"
++		"ldr x16, [x0, #96]\n\t"
++		"mov sp, x16\n\t"
++		"ldp d8, d9, [x0, #104]\n\t"
++		"ldp d10, d11, [x0, #120]\n\t"
++		"ldp d12, d13, [x0, #136]\n\t"
++		"ldp d14, d15, [x0, #152]\n\t"
++		"mov w0, #1\n\t"
++		"ret");
++}
++
++/* ---- waiting ------------------------------------------------------------------------------------------------------- */
++static void pi_block(struct uthread* ut)
++{
++	pi_sigrestore(&ut->oldmask);   /* signals run their handlers while the thread is parked */
++	struct pi_ts abs, *absp = NULL;
++	if (ut->deadline)
++	{
++		abs.tv_sec = (long)(ut->deadline / 1000000000ull);
++		abs.tv_nsec = (long)(ut->deadline % 1000000000ull);
++		absp = &abs;
++	}
++	while (__atomic_load_n(&ut->wstate, __ATOMIC_ACQUIRE) == WS_WAITING)
++	{
++		long r = pi_futex_wait(&ut->wstate, WS_WAITING, absp);
++		if (r == -PI_LINUX_ETIMEDOUT)
++		{
++			uint32_t w = WS_WAITING;
++			__atomic_compare_exchange_n(&ut->wstate, &w, WS_TIMEDOUT, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
++		}
++		/* EINTR (a handler ran) and EAGAIN (already woken) re-check the state */
++	}
++	uint64_t ignored;
++	pi_sigblock(&ignored);
++}
++
++__attribute__((noreturn)) static void thread_block_parameter(thread_continue_t cont, void* param)
++{
++	struct uthread* ut = current_uthread();
++	pi_block(ut);
++	wait_result_t wr = __atomic_load_n(&ut->wstate, __ATOMIC_ACQUIRE) == WS_TIMEDOUT ? THREAD_TIMED_OUT : THREAD_AWAKENED;
++	ut->wstate = WS_IDLE;
++	cont(param, wr);
++	__builtin_unreachable();
++}
++
++/* ---- the pthread_kern callbacks ------------------------------------------------------------------------------------- */
++static void* pi_get_bsdthread_info(thread_t th) { return th; }
++static uint32_t pi_get_task_threadmax(void) { return PI_THREAD_MAX; }
++static void* pi_proc_get_pthhash(proc_t p) { (void)p; return pi_hash; }
++static void pi_proc_set_pthhash(proc_t p, void* h) { (void)p; pi_hash = h; }
++static void pi_psynch_wait_cleanup(void) { }
++static void pi_psynch_wait_complete(uintptr_t kwq, struct turnstile** ts) { (void)kwq; (void)ts; }
++static wait_result_t pi_psynch_wait_prepare(uintptr_t kwq, struct turnstile** ts, thread_t owner, block_hint_t hint, uint64_t deadline)
++{
++	(void)kwq; (void)ts; (void)owner; (void)hint;
++	struct uthread* ut = current_uthread();
++	ut->deadline = deadline;
++	void** tsd = (void**)sys_thread_get_tsd_base();   /* pthread_cond_signal_thread_np finds a waiter by its port */
++	ut->port = tsd ? (uint32_t)(uintptr_t)tsd[_PTHREAD_TSD_SLOT_MACH_THREAD_SELF] : 0;
++	__atomic_store_n(&ut->wstate, WS_WAITING, __ATOMIC_RELEASE);   /* under the wait-queue lock */
++	return THREAD_WAITING;
++}
++static void pi_psynch_wait_update_complete(struct turnstile* ts) { (void)ts; }
++static void pi_psynch_wait_update_owner(uintptr_t kwq, thread_t owner, struct turnstile** ts) { (void)kwq; (void)owner; (void)ts; }
++static kern_return_t pi_psynch_wait_wakeup(uintptr_t kwq, struct ksyn_waitq_element* kwe, struct turnstile** ts)
++{
++	(void)kwq; (void)ts;
++	struct uthread* ut = (struct uthread*)((char*)kwe - offsetof(struct uthread, kwe));
++	uint32_t w = WS_WAITING;
++	if (!__atomic_compare_exchange_n(&ut->wstate, &w, WS_AWAKENED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++		return KERN_NOT_WAITING;
++	pi_futex_wake(&ut->wstate, 1);
++	return KERN_SUCCESS;
++}
++static void pi___pthread_testcancel(int pre) { (void)pre; }
++static thread_t pi_task_findtid(task_t t, uint64_t tid) { (void)t; return (thread_t)(uintptr_t)((tid << 1) | 1); }
++static void pi_thread_deallocate_safe(thread_t th) { (void)th; }
++__attribute__((noreturn)) static void pi_unix_syscall_return(int error)
++{
++	struct uthread* ut = current_uthread();
++	ut->error = error;
++	pi_longjmp(ut->jb);
++}
++static void* pi_uthread_get_uukwe(struct uthread* ut) { return &ut->kwe; }
++static int pi_uthread_is_cancelled(struct uthread* ut) { (void)ut; return 0; }
++static void pi_uthread_set_returnval(struct uthread* ut, int v) { ut->retval = (uint32_t)v; }
++static kern_return_t pi_vm_map_page_info(void* map, user_addr_t a, int f, void* info, void* count)
++{
++	(void)map; (void)a; (void)f; (void)info; (void)count;
++	return 5 /* KERN_FAILURE: process-shared objects never come here */;
++}
++static void* pi_current_map(void) { return NULL; }
++
++static const struct {
++	void* (*current_map)(void);
++	void* (*get_bsdthread_info)(thread_t);
++	uint32_t (*get_task_threadmax)(void);
++	void* (*proc_get_pthhash)(proc_t);
++	void (*proc_set_pthhash)(proc_t, void*);
++	void (*psynch_wait_cleanup)(void);
++	void (*psynch_wait_complete)(uintptr_t, struct turnstile**);
++	wait_result_t (*psynch_wait_prepare)(uintptr_t, struct turnstile**, thread_t, block_hint_t, uint64_t);
++	void (*psynch_wait_update_complete)(struct turnstile*);
++	void (*psynch_wait_update_owner)(uintptr_t, thread_t, struct turnstile**);
++	kern_return_t (*psynch_wait_wakeup)(uintptr_t, struct ksyn_waitq_element*, struct turnstile**);
++	void (*__pthread_testcancel)(int);
++	thread_t (*task_findtid)(task_t, uint64_t);
++	void (*thread_deallocate_safe)(thread_t);
++	void (*unix_syscall_return)(int) __attribute__((noreturn));
++	void* (*uthread_get_uukwe)(struct uthread*);
++	int (*uthread_is_cancelled)(struct uthread*);
++	void (*uthread_set_returnval)(struct uthread*, int);
++	kern_return_t (*vm_map_page_info)(void*, user_addr_t, int, void*, void*);
++} pi_kern = {
++	pi_current_map, pi_get_bsdthread_info, pi_get_task_threadmax, pi_proc_get_pthhash, pi_proc_set_pthhash,
++	pi_psynch_wait_cleanup, pi_psynch_wait_complete, pi_psynch_wait_prepare, pi_psynch_wait_update_complete,
++	pi_psynch_wait_update_owner, pi_psynch_wait_wakeup, pi___pthread_testcancel, pi_task_findtid,
++	pi_thread_deallocate_safe, pi_unix_syscall_return, pi_uthread_get_uukwe, pi_uthread_is_cancelled,
++	pi_uthread_set_returnval, pi_vm_map_page_info,
++};
++#define pthread_kern (&pi_kern)
++
++/* pthread_cond_signal_thread_np: the named thread's element, if it waits on this cv (kern_synch.c, DARLING_PSYNCH_INPROC) */
++struct ksyn_queue;
++static struct ksyn_waitq_element* pi_find_port_kwe(void* kq_list_head, thread_t th);
++
++/* the kernel's exported names stay inside this unit */
++#define _psynch_mutexwait pi_psynch_mutexwait
++#define _psynch_mutexdrop pi_psynch_mutexdrop
++#define _psynch_cvbroad pi_psynch_cvbroad
++#define _psynch_cvsignal pi_psynch_cvsignal
++#define _psynch_cvwait pi_psynch_cvwait
++#define _psynch_cvclrprepost pi_psynch_cvclrprepost
++#define _psynch_rw_rdlock pi_psynch_rw_rdlock
++#define _psynch_rw_wrlock pi_psynch_rw_wrlock
++#define _psynch_rw_unlock pi_psynch_rw_unlock
++#define _psynch_rw_longrdlock pi_psynch_rw_longrdlock
++#define _psynch_rw_yieldwrlock pi_psynch_rw_yieldwrlock
++#define psynch_wq_cleanup pi_psynch_wq_cleanup
++#define psynch_zoneinit pi_psynch_zoneinit
++#define pth_global_hashinit pi_pth_global_hashinit
++#define _pth_proc_hashinit pi_pth_proc_hashinit
++#define _pth_proc_hashdelete pi_pth_proc_hashdelete
++#define pthread_list_mlock pi_pthread_list_mlock
++#define psynch_thcall pi_psynch_thcall
++
++#define DARLING_PSYNCH_INPROC 1
++#include "../../../../../../../../../../darlingserver/duct-tape/pthread/kern_synch.c"
++
++static struct ksyn_waitq_element* pi_find_port_kwe(void* head, thread_t th)
++{
++	uint32_t port = (uint32_t)((uintptr_t)th >> 1);
++	struct ksynq_kwelist_head* h = head;
++	struct ksyn_waitq_element* kwe;
++	TAILQ_FOREACH(kwe, h, kwe_list)
++	{
++		if (kwe->kwe_state == KWE_THREAD_INWAIT && ((struct uthread*)kwe->kwe_uth)->port == port)
++			return kwe;
++	}
++	return NULL;
++}
++
++/* ---- process state: set up on first use, reset in a fork child ------------------------------------------------------ */
++static pi_lock_t pi_list_lock_storage;
++static uint32_t pi_ready;   /* 0 none, 1 initialising, 2 ready */
++
++static void pi_setup(void)
++{
++	uint32_t s = 0;
++	if (__atomic_compare_exchange_n(&pi_ready, &s, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
++	{
++		pi_pthread_list_mlock = &pi_list_lock_storage;
++		if (pi_nzones == 0)
++		{
++			pi_psynch_zoneinit();
++			pi_thread_zone = zinit(sizeof(struct pi_thread), 0, 0, "pi_thread");
++		}
++		if (pi_tt == NULL)
++		{
++			long m = LINUX_SYSCALL(__NR_mmap, NULL, sizeof(struct pi_tt_entry) * PI_TT_SIZE, 3, 0x22, -1, 0);
++			if (m < 0 && m > -4096)
++				panic("no memory for the thread table");
++			pi_tt = (struct pi_tt_entry*)m;
++		}
++		pi_pth_proc_hashinit(current_proc());
++		__atomic_store_n(&pi_ready, 2, __ATOMIC_RELEASE);
++		return;
++	}
++	while (__atomic_load_n(&pi_ready, __ATOMIC_ACQUIRE) != 2)
++		LINUX_SYSCALL(__NR_sched_yield);
++}
++
++static struct pi_thread* pi_thread_slow(uintptr_t tp)
++{
++	pi_lock(&pi_tt_lock);
++	unsigned i = pi_tt_hash(tp);
++	struct pi_thread* t = NULL;
++	for (unsigned n = 0; n < PI_TT_SIZE; n++)
++	{
++		struct pi_tt_entry* e = &pi_tt[(i + n) & (PI_TT_SIZE - 1)];
++		if (e->tp == tp) { t = e->t; break; }
++		if (e->tp == 0)
++		{
++			t = zalloc(pi_thread_zone);
++			__builtin_memset(t, 0, sizeof(*t));
++			e->t = t;
++			__atomic_store_n(&e->tp, tp, __ATOMIC_RELEASE);
++			break;
++		}
++	}
++	pi_unlock(&pi_tt_lock);
++	if (t == NULL)
++		panic("more than %d threads used psynch in this process", PI_TT_SIZE);
++	return t;
++}
++
++/* fork child: the parent's queues hold the parent's threads; the child starts with an empty table (its memory leaks) */
++void __psynch_inproc_postfork(void)
++{
++	pi_list_lock_storage.v = 0;
++	for (int i = 0; i < pi_nzones; i++)
++	{
++		pi_zones[i].lock.v = 0;
++		if (&pi_zones[i] == pi_thread_zone)
++			continue;   /* thread blocks stay: the table still points at them */
++		pi_zones[i].free = NULL;
++		pi_zones[i].cur = pi_zones[i].end = NULL;
++	}
++	pi_hash = NULL;
++	pi_cleanup_at = 0;
++	psynch_cleanupset = 0;
++	LIST_INIT(&pth_free_list);
++	pi_tt_lock.v = 0;
++	if (pi_tt)   /* the parent's threads are gone; a child thread that gets one of their pointers starts at depth 0 */
++		for (unsigned i = 0; i < PI_TT_SIZE; i++)
++			if (pi_tt[i].tp)
++				pi_tt[i].t->depth = 0, pi_tt[i].t->self = NULL;
++	pi_ready = 0;
++}
++
++/* ---- entry ---------------------------------------------------------------------------------------------------------- */
++static inline struct uthread* pi_enter(void)
++{
++	if (__builtin_expect(__atomic_load_n(&pi_ready, __ATOMIC_ACQUIRE) != 2, 0))
++		pi_setup();
++	uint64_t old;
++	pi_sigblock(&old);
++	struct pi_thread* t = pi_thread();
++	int d = t->depth;
++	if (__builtin_expect(d >= PI_DEPTH, 0))
++		panic("psynch nesting deeper than %d", PI_DEPTH);
++	struct uthread* ut = &t->ut[d];
++	t->depth = d + 1;
++	ut->oldmask = old;
++	ut->retval = 0;
++	ut->error = 0;
++	ut->wstate = WS_IDLE;
++	ut->prev_self = t->self;
++	t->self = ut;
++	uint64_t at = __atomic_load_n(&pi_cleanup_at, __ATOMIC_ACQUIRE);
++	if (__builtin_expect(at != 0, 0) && pi_now_ns() >= at)
++	{
++		__atomic_store_n(&pi_cleanup_at, 0, __ATOMIC_RELEASE);
++		pi_psynch_wq_cleanup(NULL, NULL);
++	}
++	return ut;
++}
++
++static inline long pi_leave(struct uthread* ut, int error, uint32_t rv)
++{
++	struct pi_thread* t = pi_thread();
++	t->self = ut->prev_self;
++	t->depth--;
++	pi_sigrestore(&ut->oldmask);
++	return error ? -(long)error : (long)rv;
++}
++
++/* Every entry: kern_synch.c either returns (no wait: error and *retval) or blocks in thread_block_parameter, whose
++ * continuation ends in unix_syscall_return(error) -> __builtin_longjmp back here with uthread_set_returnval's value. */
++#define PI_CALL(expr) do { \
++		struct uthread* volatile ut_ = pi_enter(); \
++		uint32_t rv_ = 0; \
++		int err_; \
++		if (pi_setjmp(ut_->jb) == 0) { \
++			err_ = (expr); \
++		} else { \
++			err_ = ut_->error; \
++			rv_ = ut_->retval; \
++		} \
++		return pi_leave(ut_, err_, rv_); \
++	} while (0)
++#define RV (&rv_)
++
++long __psynch_inproc_mutexwait(void* mutex, uint32_t mgen, uint32_t ugen, uint64_t tid, uint32_t flags)
++{
++	PI_CALL(pi_psynch_mutexwait(NULL, (user_addr_t)mutex, mgen, ugen, tid, flags, RV));
++}
++
++long __psynch_inproc_mutexdrop(void* mutex, uint32_t mgen, uint32_t ugen, uint64_t tid, uint32_t flags)
++{
++	PI_CALL(pi_psynch_mutexdrop(NULL, (user_addr_t)mutex, mgen, ugen, tid, flags, RV));
++}
++
++long __psynch_inproc_cvwait(void* cv, uint64_t cvlsgen, uint32_t cvugen, void* mutex, uint64_t mugen, uint32_t flags, int64_t sec, uint32_t nsec)
++{
++	PI_CALL(pi_psynch_cvwait(NULL, (user_addr_t)cv, cvlsgen, cvugen, (user_addr_t)mutex, mugen, flags, sec, nsec, RV));
++}
++
++long __psynch_inproc_cvsignal(void* cv, uint64_t cvlsgen, uint32_t cvugen, int32_t thread_port, void* mutex, uint64_t mugen, uint64_t tid, uint32_t flags)
++{
++	PI_CALL(pi_psynch_cvsignal(NULL, (user_addr_t)cv, cvlsgen, cvugen, thread_port, (user_addr_t)mutex, mugen, tid, flags, RV));
++}
++
++long __psynch_inproc_cvbroad(void* cv, uint64_t cvlsgen, uint64_t cvudgen, uint32_t flags, void* mutex, uint64_t mugen, uint64_t tid)
++{
++	PI_CALL(pi_psynch_cvbroad(NULL, (user_addr_t)cv, cvlsgen, cvudgen, flags, (user_addr_t)mutex, mugen, tid, RV));
++}
++
++long __psynch_inproc_cvclrprepost(void* cv, uint32_t cvgen, uint32_t cvugen, uint32_t cvsgen, uint32_t prepocnt, uint32_t preposeq, uint32_t flags)
++{
++	PI_CALL(pi_psynch_cvclrprepost(NULL, (user_addr_t)cv, cvgen, cvugen, cvsgen, prepocnt, preposeq, flags, (int*)RV));
++}
++
++long __psynch_inproc_rw_rdlock(void* rwlock, uint32_t lgenval, uint32_t ugenval, uint32_t rw_wc, int flags)
++{
++	PI_CALL(pi_psynch_rw_rdlock(NULL, (user_addr_t)rwlock, lgenval, ugenval, rw_wc, flags, RV));
++}
++
++long __psynch_inproc_rw_wrlock(void* rwlock, uint32_t lgenval, uint32_t ugenval, uint32_t rw_wc, int flags)
++{
++	PI_CALL(pi_psynch_rw_wrlock(NULL, (user_addr_t)rwlock, lgenval, ugenval, rw_wc, flags, RV));
++}
++
++long __psynch_inproc_rw_unlock(void* rwlock, uint32_t lgenval, uint32_t ugenval, uint32_t rw_wc, int flags)
++{
++	PI_CALL(pi_psynch_rw_unlock(NULL, (user_addr_t)rwlock, lgenval, ugenval, rw_wc, flags, RV));
++}
++
++#pragma GCC visibility pop
++
++#else /* VARIANT_DYLD: dyld's copy of the emulation always uses darlingserver */
++
++__attribute__((visibility("hidden"))) int __psynch_inproc_on = 0;
++__attribute__((visibility("hidden"))) void __psynch_inproc_init(const char* v) { (void)v; }
++__attribute__((visibility("hidden"))) void __psynch_inproc_postfork(void) { }
++#define PI_NONE(name, ...) __attribute__((visibility("hidden"))) long name(__VA_ARGS__) { return -78 /* ENOSYS */; }
++#include <stdint.h>
++PI_NONE(__psynch_inproc_mutexwait, void* a, uint32_t b, uint32_t c, uint64_t d, uint32_t e)
++PI_NONE(__psynch_inproc_mutexdrop, void* a, uint32_t b, uint32_t c, uint64_t d, uint32_t e)
++PI_NONE(__psynch_inproc_cvwait, void* a, uint64_t b, uint32_t c, void* d, uint64_t e, uint32_t f, int64_t g, uint32_t h)
++PI_NONE(__psynch_inproc_cvsignal, void* a, uint64_t b, uint32_t c, int32_t d, void* e, uint64_t f, uint64_t g, uint32_t h)
++PI_NONE(__psynch_inproc_cvbroad, void* a, uint64_t b, uint64_t c, uint32_t d, void* e, uint64_t f, uint64_t g)
++PI_NONE(__psynch_inproc_cvclrprepost, void* a, uint32_t b, uint32_t c, uint32_t d, uint32_t e, uint32_t f, uint32_t g)
++PI_NONE(__psynch_inproc_rw_rdlock, void* a, uint32_t b, uint32_t c, uint32_t d, int e)
++PI_NONE(__psynch_inproc_rw_wrlock, void* a, uint32_t b, uint32_t c, uint32_t d, int e)
++PI_NONE(__psynch_inproc_rw_unlock, void* a, uint32_t b, uint32_t c, uint32_t d, int e)
++
++#endif
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexdrop.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexdrop.c
+index 45bcda2..b6a4978 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexdrop.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexdrop.c
+@@ -6,8 +6,16 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 v85 D194: process-private objects are handled in this process (psynch_inproc.c); DARLING_PSYNCH_INPROC=0 = RPC */
++extern int __psynch_inproc_on;
++#define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
++long __psynch_inproc_mutexdrop(void*, uint32_t, uint32_t, uint64_t, uint32_t);
++
+ long sys_psynch_mutexdrop(void* mutex, uint32_t mgen, uint32_t ugen, uint64_t tid, uint32_t flags)
+ {
++	if (PSYNCH_INPROC(flags))
++		return __psynch_inproc_mutexdrop(mutex, mgen, ugen, tid, flags);
++
+ 	uint32_t retval;
+ 	int ret = dserver_rpc_psynch_mutexdrop(mutex, mgen, ugen, tid, flags, &retval);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexwait.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexwait.c
+index 23109ba..baff78a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexwait.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_mutexwait.c
+@@ -8,8 +8,16 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 v85 D194: process-private objects are handled in this process (psynch_inproc.c); DARLING_PSYNCH_INPROC=0 = RPC */
++extern int __psynch_inproc_on;
++#define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
++long __psynch_inproc_mutexwait(void*, uint32_t, uint32_t, uint64_t, uint32_t);
++
+ long sys_psynch_mutexwait(void* mutex, uint32_t mgen, uint32_t ugen, uint64_t tid, uint32_t flags)
+ {
++	if (PSYNCH_INPROC(flags))
++		return __psynch_inproc_mutexwait(mutex, mgen, ugen, tid, flags);
++
+ 	uint32_t retval;
+ 	int ret = dserver_rpc_psynch_mutexwait(mutex, mgen, ugen, tid, flags, &retval);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_rdlock.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_rdlock.c
+index 699afb9..0b7ab0f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_rdlock.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_rdlock.c
+@@ -7,8 +7,16 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 v85 D194: process-private objects are handled in this process (psynch_inproc.c); DARLING_PSYNCH_INPROC=0 = RPC */
++extern int __psynch_inproc_on;
++#define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
++long __psynch_inproc_rw_rdlock(void*, uint32_t, uint32_t, uint32_t, int);
++
+ long sys_psynch_rw_rdlock(void* rwlock, uint32_t lgenval, uint32_t ugenval, uint32_t rw_wc, int flags)
+ {
++	if (PSYNCH_INPROC(flags))
++		return __psynch_inproc_rw_rdlock(rwlock, lgenval, ugenval, rw_wc, flags);
++
+ 	uint32_t retval;
+ 	int ret = dserver_rpc_psynch_rw_rdlock(rwlock, lgenval, ugenval, rw_wc, flags, &retval);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_unlock.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_unlock.c
+index d0e3679..6def3a7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_unlock.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_unlock.c
+@@ -6,8 +6,16 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 v85 D194: process-private objects are handled in this process (psynch_inproc.c); DARLING_PSYNCH_INPROC=0 = RPC */
++extern int __psynch_inproc_on;
++#define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
++long __psynch_inproc_rw_unlock(void*, uint32_t, uint32_t, uint32_t, int);
++
+ long sys_psynch_rw_unlock(void* rwlock, uint32_t lgenval, uint32_t ugenval, uint32_t rw_wc, int flags)
+ {
++	if (PSYNCH_INPROC(flags))
++		return __psynch_inproc_rw_unlock(rwlock, lgenval, ugenval, rw_wc, flags);
++
+ 	uint32_t retval;
+ 	int ret = dserver_rpc_psynch_rw_unlock(rwlock, lgenval, ugenval, rw_wc, flags, &retval);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_wrlock.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_wrlock.c
+index 3f677ef..ebe0800 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_wrlock.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_rw_wrlock.c
+@@ -7,8 +7,16 @@
+ 
+ #include <darlingserver/rpc.h>
+ 
++/* lab 3 v85 D194: process-private objects are handled in this process (psynch_inproc.c); DARLING_PSYNCH_INPROC=0 = RPC */
++extern int __psynch_inproc_on;
++#define PSYNCH_INPROC(flags) (__builtin_expect(__psynch_inproc_on, 1) && ((flags) & 0x30) != 0x10)
++long __psynch_inproc_rw_wrlock(void*, uint32_t, uint32_t, uint32_t, int);
++
+ long sys_psynch_rw_wrlock(void* rwlock, uint32_t lgenval, uint32_t ugenval, uint32_t rw_wc, int flags)
+ {
++	if (PSYNCH_INPROC(flags))
++		return __psynch_inproc_rw_wrlock(rwlock, lgenval, ugenval, rw_wc, flags);
++
+ 	uint32_t retval;
+ 	int ret = dserver_rpc_psynch_rw_wrlock(rwlock, lgenval, ugenval, rw_wc, flags, &retval);
+ 
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 7a8e0ea..64e1cec 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -285,6 +285,8 @@ int __lab3_rseq_ok;
+ 
+ void __fl_ts_init(const char* n, const char* e, const char* er);   /* lab 3 L3-0331 (clock_gettime.c) */
+ void __fl_d173_init(const char* v);   /* lab 3 v75 D173 (network/bind.c) */
++void __psynch_inproc_init(const char* v);   /* lab 3 v85 D194 (psynch/psynch_inproc.c) */
++void __psynch_inproc_postfork(void);
+ void __lab3_0255_init(void)
+ {
+ #if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
+@@ -300,6 +302,7 @@ void __lab3_0255_init(void)
+ 	const char* rv = ge ? ge("FROSTLINE_RSEQ_CPU") : NULL;
+ 	__lab3_0295_init(ge ? ge("FROSTLINE_OBJC_SCAN") : NULL, ge ? ge("FROSTLINE_OBJC_SCAN_LOG") : NULL);   /* lab 3 v52 */
+ 	__fl_d173_init(ge ? ge("FROSTLINE_BIND_V6ONLY") : NULL);   /* lab 3 v75 D173 */
++	__psynch_inproc_init(ge ? ge("DARLING_PSYNCH_INPROC") : NULL);   /* lab 3 v85 D194 kill switch */
+ 	if (ev && ev[0] >= '0' && ev[0] <= '9')
+ 		__lab3_elide_mode = (int)__simple_atoi(ev, NULL);
+ 	const long* off = (const long*)_elfcalls->dlsym(h, "__rseq_offset");
+@@ -323,6 +326,9 @@ void __lab3_0255_init(void)
+ /* fork child: per-thread sockets are new and the child's port space has none of the parent's port sets or timers */
+ void __lab3_0255_postfork(void)
+ {
++#if !defined(VARIANT_DYLD)
++	__psynch_inproc_postfork();   /* lab 3 v85 D194: the child's psynch table starts empty */
++#endif
+ #ifdef LAB3_TGS
+ 	__lab3_0295_postfork();   /* lab 3 v52 L3-0295 */
+ #endif
+-- 
+2.43.0
+

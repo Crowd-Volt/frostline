@@ -94,6 +94,38 @@
     "note": "the composer takes the text before Publish enables (a tap 0.25 s after typing did nothing)"
    },
    {
+    "tap_any": [
+     "Not Now"
+    ],
+    "wait": 12,
+    "optional": true,
+    "note": "canon4.37: wait for iOS's \"Save Password?\" sheet (it comes 5-10 s after the sign-in; MEASURED 11-16: not yet up 2 s after typing in one run, up in the next) and answer Not Now through the hosted tree."
+   },
+   {
+    "tap_hosted": [
+     201,
+     545
+    ],
+    "process": "safariviewservice",
+    "ready_text": "Not Now",
+    "wait": 6,
+    "tries": 2,
+    "optional": true,
+    "note": "canon4.37: iOS's \"Save Password?\" sheet (SafariViewService) comes up a few seconds after the sign-in, here over the composer. With #567 the UI tree hides what it covers, as the simulator does, so \"Publish post\" is not in the tree until the sheet is answered (MEASURED 11-16 c437r5-sb1: step \"Publish post\" found no node twice; the last tree was the sheet and the composer's hint). Not Now, as the other flows do. Second chance by the hosted tap when the label tap did not close it.",
+    "until_gone_text": "Not Now"
+   },
+   {
+    "tap": [
+     201,
+     250
+    ],
+    "optional": true,
+    "note": "canon4.37: the composer's first-use hint (\"Psst! You can edit who can interact with this post.\") is a modal view: with #567 it hides the composer, Publish included (MEASURED 11-16: after Not Now the tree was the hint and the keyboard only), and a tap ON the hint does not close it (MEASURED: tapped, still there). A tap outside it does: here in the composer's text area, harmless when no hint is up. Before #567 the first Publish tap behind the hint did this."
+   },
+   {
+    "wait": 1
+   },
+   {
     "tap_label": "Publish post",
     "until_gone": "Publish post",
     "until_wait": 8,

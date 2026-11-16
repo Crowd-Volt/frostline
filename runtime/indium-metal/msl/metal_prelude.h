@@ -317,6 +317,11 @@ template<class E> FLMSL_INLINE float frexp(float x, E& exponent) {
   int e; float result = __msl_math::frexp(x, e); exponent = E(e); return result;
 }
 FLMSL_INLINE float modf(float x, float& integral) { return __msl_math::modf(x, integral); }
+// lab 3 v118 (SceneKit's runtime shaders, Fox 2): copysign is the magnitude of x with the sign bit of y (MATH-AUDIT
+// follow-up: integer bitcast, mask and combine; exact for every input, NaN and infinity included).
+FLMSL_INLINE float copysign(float x, float y) {
+  return __builtin_bit_cast(float, (__builtin_bit_cast(uint, x) & 0x7fffffffu) | (__builtin_bit_cast(uint, y) & 0x80000000u));
+}
 }
 
 namespace metal {
@@ -330,6 +335,7 @@ FLMSL_INLINE float2 frexp(float2 x, ulong2& exponent) { float2 r; for (int i = 0
 FLMSL_INLINE float2 frexp(float2 x, char2& exponent) { float2 r; for (int i = 0; i < 2; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
 FLMSL_INLINE float2 frexp(float2 x, uchar2& exponent) { float2 r; for (int i = 0; i < 2; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
 FLMSL_INLINE float2 modf(float2 x, float2& integral) { float2 r; for (int i = 0; i < 2; ++i) { float whole; r[i] = __msl_math::modf(x[i], whole); integral[i] = whole; } return r; }
+FLMSL_INLINE float2 copysign(float2 x, float2 y) { float2 r; for (int i = 0; i < 2; ++i) r[i] = metal::copysign(x[i], y[i]); return r; }
 template<class E> FLMSL_INLINE float3 ldexp(float3 x, E k) {
   static_assert(__msl::vtr<E>::n == 1 || __msl::vtr<E>::n == 3, "ldexp exponent width must match its argument");
   float3 r; for (int i = 0; i < 3; ++i) { if constexpr (__msl::vtr<E>::vec) r[i] = metal::ldexp(x[i], k[i]); else r[i] = metal::ldexp(x[i], k); } return r; }
@@ -340,6 +346,7 @@ FLMSL_INLINE float3 frexp(float3 x, ulong3& exponent) { float3 r; for (int i = 0
 FLMSL_INLINE float3 frexp(float3 x, char3& exponent) { float3 r; for (int i = 0; i < 3; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
 FLMSL_INLINE float3 frexp(float3 x, uchar3& exponent) { float3 r; for (int i = 0; i < 3; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
 FLMSL_INLINE float3 modf(float3 x, float3& integral) { float3 r; for (int i = 0; i < 3; ++i) { float whole; r[i] = __msl_math::modf(x[i], whole); integral[i] = whole; } return r; }
+FLMSL_INLINE float3 copysign(float3 x, float3 y) { float3 r; for (int i = 0; i < 3; ++i) r[i] = metal::copysign(x[i], y[i]); return r; }
 template<class E> FLMSL_INLINE float4 ldexp(float4 x, E k) {
   static_assert(__msl::vtr<E>::n == 1 || __msl::vtr<E>::n == 4, "ldexp exponent width must match its argument");
   float4 r; for (int i = 0; i < 4; ++i) { if constexpr (__msl::vtr<E>::vec) r[i] = metal::ldexp(x[i], k[i]); else r[i] = metal::ldexp(x[i], k); } return r; }
@@ -350,6 +357,7 @@ FLMSL_INLINE float4 frexp(float4 x, ulong4& exponent) { float4 r; for (int i = 0
 FLMSL_INLINE float4 frexp(float4 x, char4& exponent) { float4 r; for (int i = 0; i < 4; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
 FLMSL_INLINE float4 frexp(float4 x, uchar4& exponent) { float4 r; for (int i = 0; i < 4; ++i) { int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; } return r; }
 FLMSL_INLINE float4 modf(float4 x, float4& integral) { float4 r; for (int i = 0; i < 4; ++i) { float whole; r[i] = __msl_math::modf(x[i], whole); integral[i] = whole; } return r; }
+FLMSL_INLINE float4 copysign(float4 x, float4 y) { float4 r; for (int i = 0; i < 4; ++i) r[i] = metal::copysign(x[i], y[i]); return r; }
 }
 namespace metal {
 enum class mem_flags : uint { mem_none=0, mem_device=1, mem_threadgroup=2, mem_texture=4 };
@@ -1303,6 +1311,7 @@ FLMSL_INLINE float determinant(float2x2 m) { return m.columns[0].x * m.columns[1
 FLMSL_INLINE float determinant(float3x3 m) { return dot(m.columns[0], cross(m.columns[1], m.columns[2])); }
 int __air_tex_width_2d(__global _texture_2d_t*, uint) __asm__("air.get_width_texture_2d");
 int __air_tex_height_2d(__global _texture_2d_t*, uint) __asm__("air.get_height_texture_2d");
+int __air_tex_levels_2d(__global _texture_2d_t*) __asm__("air.get_num_mip_levels_texture_2d");   // lab 3 v118: measured (SceneKit)
 template<class T, access A = access::sample> struct texture2d;
 
 template<access A> struct texture2d<float, A> { __global _texture_2d_t* t;
@@ -1319,6 +1328,7 @@ template<access A> struct texture2d<float, A> { __global _texture_2d_t* t;
 
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
+  FLMSL_INLINE uint get_num_mip_levels() const { return (uint)__air_tex_levels_2d(t); }
 };
 template<access A> struct texture2d<int, A> { __global _texture_2d_t* t;
   FLMSL_INLINE int4 sample(sampler s, float2 c) const { return __air_sample_2d_int(t, s.ptr(), c, true, (int2)0, false, 0.0f, 0.0f, 0); }
@@ -1334,6 +1344,7 @@ template<access A> struct texture2d<int, A> { __global _texture_2d_t* t;
 
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
+  FLMSL_INLINE uint get_num_mip_levels() const { return (uint)__air_tex_levels_2d(t); }
 };
 template<access A> struct texture2d<uint, A> { __global _texture_2d_t* t;
   FLMSL_INLINE uint4 sample(sampler s, float2 c) const { return __air_sample_2d_uint(t, s.ptr(), c, true, (int2)0, false, 0.0f, 0.0f, 0); }
@@ -1349,6 +1360,20 @@ template<access A> struct texture2d<uint, A> { __global _texture_2d_t* t;
 
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
+  FLMSL_INLINE uint get_num_mip_levels() const { return (uint)__air_tex_levels_2d(t); }
+};
+float4 __air_sample_cube_float(__global _texture_cube_t*, __constant _sampler_t*, float3, bool, float, float, int) __asm__("air.sample_texture_cube.v4f32");
+int __air_tex_width_cube(__global _texture_cube_t*, uint) __asm__("air.get_width_texture_cube");
+int __air_tex_height_cube(__global _texture_cube_t*, uint) __asm__("air.get_height_texture_cube");
+int __air_tex_levels_cube(__global _texture_cube_t*) __asm__("air.get_num_mip_levels_texture_cube");
+template<class T, access A = access::sample> struct texturecube;
+template<access A> struct texturecube<float, A> { __global _texture_cube_t* t;
+  FLMSL_INLINE float4 sample(sampler s, float3 c) const { return __air_sample_cube_float(t, s.ptr(), c, false, 0.0f, 0.0f, 0); }
+  FLMSL_INLINE float4 sample(sampler s, float3 c, level l) const { return __air_sample_cube_float(t, s.ptr(), c, true, l.lod, 0.0f, 0); }
+  FLMSL_INLINE float4 sample(sampler s, float3 c, bias b) const { return __air_sample_cube_float(t, s.ptr(), c, false, b.value, 0.0f, 0); }
+  FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_cube(t, lod); }
+  FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_cube(t, lod); }
+  FLMSL_INLINE uint get_num_mip_levels() const { return (uint)__air_tex_levels_cube(t); }
 };
 template<class T, access A = access::sample> struct texture2d_array;
 float4 __air_sample_2da_float(__global _texture_2d_t*, __constant _sampler_t*, float2, int, bool, int2, bool, float, float, int) __asm__("air.sample_texture_2d_array.v4f32");
@@ -1357,6 +1382,7 @@ void __air_write_2da_float(__global _texture_2d_t*, uint2, uint, float4, uint) _
 template<access A> struct texture2d_array<float, A> { __global _texture_2d_t* t;
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
+  FLMSL_INLINE uint get_num_mip_levels() const { return (uint)__air_tex_levels_2d(t); }   // lab 3 v118: the 2D query, as get_width (SceneKit probe arrays)
   FLMSL_INLINE float4 read(uint2 coord, uint layer, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_float(t, coord, layer, lod); }
   FLMSL_INLINE void write(float4 value, uint2 coord, uint layer, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_float(t, coord, layer, value, lod); }
   FLMSL_INLINE float4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_float(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
@@ -1368,6 +1394,7 @@ void __air_write_2da_int(__global _texture_2d_t*, uint2, uint, int4, uint) __asm
 template<access A> struct texture2d_array<int, A> { __global _texture_2d_t* t;
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
+  FLMSL_INLINE uint get_num_mip_levels() const { return (uint)__air_tex_levels_2d(t); }   // lab 3 v118: the 2D query, as get_width (SceneKit probe arrays)
   FLMSL_INLINE int4 read(uint2 coord, uint layer, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_int(t, coord, layer, lod); }
   FLMSL_INLINE void write(int4 value, uint2 coord, uint layer, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_int(t, coord, layer, value, lod); }
   FLMSL_INLINE int4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_int(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }
@@ -1379,6 +1406,7 @@ void __air_write_2da_uint(__global _texture_2d_t*, uint2, uint, uint4, uint) __a
 template<access A> struct texture2d_array<uint, A> { __global _texture_2d_t* t;
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
+  FLMSL_INLINE uint get_num_mip_levels() const { return (uint)__air_tex_levels_2d(t); }   // lab 3 v118: the 2D query, as get_width (SceneKit probe arrays)
   FLMSL_INLINE uint4 read(uint2 coord, uint layer, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_uint(t, coord, layer, lod); }
   FLMSL_INLINE void write(uint4 value, uint2 coord, uint layer, uint lod = 0) const { static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_uint(t, coord, layer, value, lod); }
   FLMSL_INLINE uint4 sample(sampler s, float2 c, uint layer) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_uint(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }

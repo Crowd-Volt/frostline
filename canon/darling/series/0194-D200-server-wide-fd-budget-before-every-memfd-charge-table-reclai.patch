@@ -1,0 +1,311 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 12:54:44 +0000
+Subject: [PATCH 193/202] fix(darlingserver): server-wide fd budget before
+ every memfd, charge table reclaims and fails closed (D200)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/memory.c      | 221 ++++++++++++++----
+ 1 file changed, 177 insertions(+), 44 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 48ec4e7..d65777a 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -117,13 +117,27 @@ vm_map_t dtape_vm_map_create(struct dtape_task* task) {
+ };
+ 
+ 
+-/* lab 3 v82 (D188, review 4.35 F13): every shared descriptor holds one darlingserver fd (its memfd) until its last port or
+- * mapping record goes away. One app could make ~1,000 memory entries (MAP_MEM_VM_COPY or read-only snapshots, D174) and keep
+- * the send rights: darlingserver reached its 1,024-fd limit and every kqchan registration of the device failed (the ownCloud
+- * symptom, now on purpose). Each descriptor is charged to the task that made it; a task over DARLINGSERVER_TASK_FD_CAP
+- * (default 512, half the limit; 0 = no cap) gets KERN_RESOURCE_SHORTAGE for new ones, as XNU answers when out of memory
+- * objects. The darlingserver fd limit is not raised. Each task's high-water marks are logged at 64, 128, 256, ... */
+-#define DTAPE_FD_CHARGE_SLOTS 1024
++/* lab 3 v82 (D188, review 4.35 F13) + lab 3 v86 (D200, review 4.36 #421 blocking items): darlingserver's descriptors.
++ *
++ * Every shared descriptor holds one darlingserver fd (its memfd) until its last port or mapping record goes away, and every
++ * other class (kqchan sockets: one per live Mach-port/proc knote, pidfds, run-dir files) lives in the same table. EMFILE is a
++ * server-wide limit, so two protections:
++ *
++ * 1. A server-wide budget (D200). Before any memfd is created, darlingserver's open descriptors of EVERY class are counted
++ *    (/proc/self/fd) against the soft RLIMIT_NOFILE minus a reserve kept for the classes that must not fail (kqchan sockets,
++ *    RPC/lifetime pidfds, files). Over budget, the memfd is not created and the caller answers KERN_RESOURCE_SHORTAGE (as XNU
++ *    does when out of memory objects) instead of the next knote or process registration hitting EMFILE.
++ *    DARLINGSERVER_FD_RESERVE=N sets the reserve (default max(128, limit/8); 0 turns the budget off). The count is a rescan
++ *    every 32 admissions or 100 ms, and on every admission once within 64 of the budget; between rescans it adds the memfds
++ *    made since (closes are not subtracted, so it only errs high). Admission and creation do not yield, so concurrent
++ *    admissions can overshoot by at most the number of server worker threads, well inside the reserve.
++ * 2. A per-task cap (D188, DARLINGSERVER_TASK_FD_CAP, default 512, 0 = none): each descriptor is charged to the task that made
++ *    it; a task at its cap is refused before its memfd is made. D200 fixes the charge table: a slot whose count returns to 0 is
++ *    deleted (backward-shift deletion keeps the open-addressing chains intact), so the table holds only tasks with live
++ *    descriptors; when it is full (4,096 such tasks) the descriptor is refused (fail closed), never left uncharged. A reused
++ *    pid inherits the old task's still-live count (conservative).
++ * The darlingserver fd limit is not raised here (canon 4.35.3 raises the soft limit at start; the budget follows it). */
++#define DTAPE_FD_CHARGE_SLOTS 4096
+ static struct { int pid; unsigned count, high; } dtape_fd_charges[DTAPE_FD_CHARGE_SLOTS];
+ static int dtape_fd_charge_lock;   /* a spinlock: the sections are a few array operations (pthread.h clashes with the XNU headers here) */
+ static void dtape_fd_lock(void) { while (__atomic_exchange_n(&dtape_fd_charge_lock, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&dtape_fd_charge_lock, __ATOMIC_RELAXED)) {} } }
+@@ -142,35 +156,61 @@ static int dtape_fd_charge_pid(void) {
+ 	if (!th || !th->task || th->task == kernel_task) return 0;
+ 	return pid_from_task(th->task);
+ }
+-/* returns the charged pid (0 = not charged), or -1 when the task is over its cap */
++/* the slot holding pid, or DTAPE_FD_CHARGE_SLOTS (not found); *empty = the first empty slot of its chain (or SLOTS: full) */
++static unsigned dtape_fd_find(int pid, unsigned* empty) {
++	unsigned i = (unsigned)pid % DTAPE_FD_CHARGE_SLOTS;
++	*empty = DTAPE_FD_CHARGE_SLOTS;
++	for (unsigned n = 0; n < DTAPE_FD_CHARGE_SLOTS; n++, i = (i + 1) % DTAPE_FD_CHARGE_SLOTS) {
++		if (dtape_fd_charges[i].pid == pid) return i;
++		if (dtape_fd_charges[i].pid == 0) { *empty = i; return DTAPE_FD_CHARGE_SLOTS; }
++	}
++	return DTAPE_FD_CHARGE_SLOTS;
++}
++/* backward-shift deletion of slot i (linear probing): later entries of the chain move up so no lookup stops early. The
++ * slot is emptied first, so the scan always meets an empty slot (also when the table was full); bounded anyway. */
++static void dtape_fd_delete(unsigned i) {
++	dtape_fd_charges[i].pid = 0; dtape_fd_charges[i].count = 0; dtape_fd_charges[i].high = 0;
++	unsigned j = i;
++	for (unsigned n = 1; n < DTAPE_FD_CHARGE_SLOTS; n++) {
++		j = (j + 1) % DTAPE_FD_CHARGE_SLOTS;
++		if (dtape_fd_charges[j].pid == 0) break;
++		unsigned home = (unsigned)dtape_fd_charges[j].pid % DTAPE_FD_CHARGE_SLOTS;
++		/* j stays unless the hole at i lies cyclically in [home, j) */
++		bool stays = (i <= j) ? (i < home && home <= j) : (i < home || home <= j);
++		if (stays) continue;
++		dtape_fd_charges[i] = dtape_fd_charges[j];
++		dtape_fd_charges[j].pid = 0; dtape_fd_charges[j].count = 0; dtape_fd_charges[j].high = 0;
++		i = j;
++	}
++}
++static unsigned dtape_fd_refused(const char* why, int pid, unsigned live, unsigned limit) {
++	static unsigned refused;
++	unsigned r = __atomic_add_fetch(&refused, 1, __ATOMIC_RELAXED);
++	if (r <= 8 || !(r & (r - 1)))
++		dtape_log_error("d200-fd-refused why=%s pid=%d live=%u limit=%u refused=%u", why, pid, live, limit, r);
++	return r;
++}
++/* returns the charged pid (0 = not charged: no cap or no task), or -1 when refused (task at its cap, or table full) */
+ static int dtape_fd_charge(void) {
+ 	unsigned cap = dtape_fd_cap();
+ 	int pid = cap ? dtape_fd_charge_pid() : 0;
+ 	if (pid <= 0) return 0;
+ 	int result = pid;
+ 	dtape_fd_lock();
+-	unsigned i = (unsigned)pid % DTAPE_FD_CHARGE_SLOTS, free_slot = DTAPE_FD_CHARGE_SLOTS;
+-	for (unsigned n = 0; n < DTAPE_FD_CHARGE_SLOTS; n++, i = (i + 1) % DTAPE_FD_CHARGE_SLOTS) {
+-		if (dtape_fd_charges[i].pid == pid) { free_slot = i; break; }
+-		if (dtape_fd_charges[i].pid == 0 && free_slot == DTAPE_FD_CHARGE_SLOTS) free_slot = i;
+-		if (dtape_fd_charges[i].pid == 0) break;
+-	}
+-	if (free_slot == DTAPE_FD_CHARGE_SLOTS) {
+-		result = 0;   /* table full (1,024 tasks with live descriptors): not charged */
+-	} else if (dtape_fd_charges[free_slot].pid == pid && dtape_fd_charges[free_slot].count >= cap) {
+-		static unsigned refused;
+-		unsigned r = ++refused;
+-		if (r <= 8 || !(r & (r - 1)))
+-			dtape_log_error("d188-task-fd-cap pid=%d live=%u cap=%u refused=%u", pid, dtape_fd_charges[free_slot].count, cap, r);
+-		result = -1;
+-	} else {
+-		dtape_fd_charges[free_slot].pid = pid;
+-		unsigned c = ++dtape_fd_charges[free_slot].count;
+-		if (c > dtape_fd_charges[free_slot].high) {
+-			dtape_fd_charges[free_slot].high = c;
+-			if (c >= 64 && !(c & (c - 1)))
+-				dtape_log_error("d188-task-fd-high pid=%d live=%u", pid, c);
+-		}
++	unsigned empty, i = dtape_fd_find(pid, &empty);
++	if (i == DTAPE_FD_CHARGE_SLOTS && empty == DTAPE_FD_CHARGE_SLOTS) {
++		dtape_fd_unlock(); dtape_fd_refused("charge-table-full", pid, DTAPE_FD_CHARGE_SLOTS, DTAPE_FD_CHARGE_SLOTS); return -1;
++	}
++	if (i == DTAPE_FD_CHARGE_SLOTS) { i = empty; dtape_fd_charges[i].pid = pid; dtape_fd_charges[i].count = 0; dtape_fd_charges[i].high = 0; }
++	if (dtape_fd_charges[i].count >= cap) {
++		unsigned live = dtape_fd_charges[i].count;
++		dtape_fd_unlock(); dtape_fd_refused("task-cap", pid, live, cap); return -1;
++	}
++	unsigned c = ++dtape_fd_charges[i].count;
++	if (c > dtape_fd_charges[i].high) {
++		dtape_fd_charges[i].high = c;
++		if (c >= 64 && !(c & (c - 1)))
++			dtape_log_error("d188-task-fd-high pid=%d live=%u", pid, c);
+ 	}
+ 	dtape_fd_unlock();
+ 	return result;
+@@ -178,17 +218,110 @@ static int dtape_fd_charge(void) {
+ static void dtape_fd_uncharge(int pid) {
+ 	if (pid <= 0) return;
+ 	dtape_fd_lock();
+-	unsigned i = (unsigned)pid % DTAPE_FD_CHARGE_SLOTS;
+-	for (unsigned n = 0; n < DTAPE_FD_CHARGE_SLOTS; n++, i = (i + 1) % DTAPE_FD_CHARGE_SLOTS) {
+-		if (dtape_fd_charges[i].pid == pid) {
+-			if (dtape_fd_charges[i].count) dtape_fd_charges[i].count--;
+-			/* the slot stays (an open-addressing chain must not break); a later task with this pid reuses it */
+-			break;
+-		}
+-		if (dtape_fd_charges[i].pid == 0) break;
++	unsigned empty, i = dtape_fd_find(pid, &empty);
++	if (i != DTAPE_FD_CHARGE_SLOTS) {
++		if (dtape_fd_charges[i].count) dtape_fd_charges[i].count--;
++		if (!dtape_fd_charges[i].count) dtape_fd_delete(i);
+ 	}
+ 	dtape_fd_unlock();
+ }
++static bool dtape_fd_task_at_cap(void) {
++	unsigned cap = dtape_fd_cap();
++	int pid = cap ? dtape_fd_charge_pid() : 0;
++	if (pid <= 0) return false;
++	dtape_fd_lock();
++	unsigned empty, i = dtape_fd_find(pid, &empty);
++	bool at = (i != DTAPE_FD_CHARGE_SLOTS && dtape_fd_charges[i].count >= cap) || (i == DTAPE_FD_CHARGE_SLOTS && empty == DTAPE_FD_CHARGE_SLOTS);
++	dtape_fd_unlock();
++	return at;
++}
++
++/* D200 server-wide budget. Raw syscalls: the libc prototypes (open, getrlimit, clock_gettime) clash with XNU's sysproto.h. */
++long syscall(long number, ...);
++#if defined(__aarch64__)
++#define DT_NR_OPENAT 56
++#define DT_NR_CLOSE 57
++#define DT_NR_GETDENTS64 61
++#define DT_NR_PRLIMIT64 261
++#define DT_NR_CLOCK_GETTIME 113
++#elif defined(__x86_64__)
++#define DT_NR_OPENAT 257
++#define DT_NR_CLOSE 3
++#define DT_NR_GETDENTS64 217
++#define DT_NR_PRLIMIT64 302
++#define DT_NR_CLOCK_GETTIME 228
++#else
++#error "D200: syscall numbers for this architecture"
++#endif
++#define DT_AT_FDCWD (-100)
++#define DT_O_DIRECTORY_CLOEXEC (0200000 | 02000000)   /* Linux O_DIRECTORY | O_CLOEXEC (asm-generic and x86_64 alike) */
++#define DT_RLIMIT_NOFILE 7
++static long dtape_fd_now_ms(void) { struct { long s, ns; } t = { 0, 0 }; syscall(DT_NR_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, &t); return t.s * 1000 + t.ns / 1000000; }
++/* darlingserver's open descriptors (every class), not counting the directory fd used to count them; -1 on failure */
++static long dtape_fd_count_open(void) {
++	long dfd = syscall(DT_NR_OPENAT, DT_AT_FDCWD, "/proc/self/fd", DT_O_DIRECTORY_CLOEXEC, 0);
++	if (dfd < 0) return -1;
++	char buf[4096]; long n, count = 0;
++	while ((n = syscall(DT_NR_GETDENTS64, dfd, buf, sizeof(buf))) > 0) {
++		for (long off = 0; off < n;) {
++			unsigned short reclen = *(unsigned short*)(buf + off + 16);
++			const char* name = buf + off + 19;
++			if (name[0] != '.') count++;
++			off += reclen;
++		}
++	}
++	syscall(DT_NR_CLOSE, dfd);
++	return count > 0 ? count - 1 : count;
++}
++static long dtape_fd_soft_limit(void) {
++	struct { unsigned long long cur, max; } r = { 0, 0 };
++	if (syscall(DT_NR_PRLIMIT64, 0, DT_RLIMIT_NOFILE, NULL, &r) != 0 || !r.cur || r.cur > (1ull << 30)) return 1024;
++	return (long)r.cur;
++}
++static long dtape_fd_reserve_for(long limit) {
++	static long fixed = -2;
++	if (fixed == -2) { const char* e = getenv("DARLINGSERVER_FD_RESERVE"); fixed = e ? atoi(e) : -1; if (fixed < -1) fixed = -1; }
++	if (fixed >= 0) return fixed;
++	return limit / 8 > 128 ? limit / 8 : 128;
++}
++static long dtape_fd_scanned = -1, dtape_fd_limit = 1024, dtape_fd_since, dtape_fd_scan_ms;
++static int dtape_fd_scan_lock;
++static void dtape_fd_slock(void) { while (__atomic_exchange_n(&dtape_fd_scan_lock, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&dtape_fd_scan_lock, __ATOMIC_RELAXED)) {} } }
++static void dtape_fd_sunlock(void) { __atomic_store_n(&dtape_fd_scan_lock, 0, __ATOMIC_RELEASE); }
++/* true when one more darlingserver descriptor fits the server-wide budget (counted before the memfd exists) */
++static bool dtape_fd_budget_admits(long* live_out, long* budget_out) {
++	dtape_fd_slock();
++	long now = dtape_fd_now_ms();
++	long reserve = dtape_fd_reserve_for(dtape_fd_limit);
++	long estimate = dtape_fd_scanned + dtape_fd_since;
++	if (dtape_fd_scanned < 0 || dtape_fd_since >= 32 || now - dtape_fd_scan_ms >= 100 || estimate + 64 >= dtape_fd_limit - reserve) {
++		dtape_fd_limit = dtape_fd_soft_limit();
++		reserve = dtape_fd_reserve_for(dtape_fd_limit);
++		long c = dtape_fd_count_open();
++		if (c >= 0) { dtape_fd_scanned = c; dtape_fd_since = 0; dtape_fd_scan_ms = now; }
++		estimate = dtape_fd_scanned + dtape_fd_since;
++	}
++	long budget = dtape_fd_limit - reserve;
++	bool ok = reserve == 0 || dtape_fd_scanned < 0 || estimate + 1 <= budget;
++	if (ok) dtape_fd_since++;
++	dtape_fd_sunlock();
++	*live_out = estimate; *budget_out = budget;
++	return ok;
++}
++/* every darlingserver memfd is made here: per-task cap, then the server-wide budget, then memfd_create. -1 (EMFILE-like) on
++ * refusal; all callers already answer a failed memfd with KERN_RESOURCE_SHORTAGE. */
++static int dtape_fd_memfd_create(const char* name, unsigned int flags) {
++	if (dtape_fd_task_at_cap()) {
++		dtape_fd_refused("task-cap", dtape_fd_charge_pid(), dtape_fd_cap(), dtape_fd_cap());
++		return -1;
++	}
++	long live, budget;
++	if (!dtape_fd_budget_admits(&live, &budget)) {
++		dtape_fd_refused("server-budget", dtape_fd_charge_pid(), (unsigned)live, (unsigned)budget);
++		return -1;
++	}
++	return memfd_create(name, flags);
++}
+ 
+ static dtape_map_shared_descriptor_t* dtape_map_shared_descriptor_create(int memfd, uint64_t size) {
+ 	dtape_memory_backing_identity_t identity;
+@@ -825,7 +958,7 @@ static kern_return_t dtape_copyin_memfd(vm_map_t src_map, vm_map_address_t src_a
+ 		return KERN_SUCCESS;
+ 	}
+ 
+-	int memfd = memfd_create("darling-ool", MFD_CLOEXEC | DT_MFD_ALLOW_SEALING);
++	int memfd = dtape_fd_memfd_create("darling-ool", MFD_CLOEXEC | DT_MFD_ALLOW_SEALING);
+ 	if (memfd < 0 || ftruncate(memfd, span) < 0) {
+ 		if (memfd >= 0) close(memfd);
+ 		free(copy);
+@@ -1350,7 +1483,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+ 
+-	memfd = memfd_create("darling-memory-entry", MFD_CLOEXEC);
++	memfd = dtape_fd_memfd_create("darling-memory-entry", MFD_CLOEXEC);
+ 	if (memfd < 0 || ftruncate(memfd, size) < 0) {
+ 		kr = KERN_RESOURCE_SHORTAGE;
+ 		goto out;
+@@ -1457,7 +1590,7 @@ static kern_return_t dtape_memory_entry_snapshot_range(vm_map_t map, uint64_t st
+ 		dtape_zc_event();
+ 		return KERN_SUCCESS;
+ 	}
+-	int memfd = memfd_create("darling-memory-entry-ro", MFD_CLOEXEC | (dtape_ool_zerocopy ? DT_MFD_ALLOW_SEALING : 0));
++	int memfd = dtape_fd_memfd_create("darling-memory-entry-ro", MFD_CLOEXEC | (dtape_ool_zerocopy ? DT_MFD_ALLOW_SEALING : 0));
+ 	if (memfd < 0) {
+ 		return KERN_RESOURCE_SHORTAGE;
+ 	}
+@@ -1538,7 +1671,7 @@ static kern_return_t dtape_make_memory_entry_impl(vm_map_t target_map, memory_ob
+ 			return KERN_INVALID_ARGUMENT;
+ 		}
+ 		uint64_t object_size = (*size + page_size - 1) & ~(page_size - 1);
+-		int memfd = memfd_create("darling-named-entry", MFD_CLOEXEC);
++		int memfd = dtape_fd_memfd_create("darling-named-entry", MFD_CLOEXEC);
+ 		if (memfd < 0) {
+ 			return KERN_RESOURCE_SHORTAGE;
+ 		}
+@@ -1866,7 +1999,7 @@ static kern_return_t dtape_vm_map_external_impl(vm_map_t target_map, mach_vm_off
+ 	if (private_map) {
+ 		dtape_zc_stats.private_entry_maps++;
+ 	} else if (copy) {
+-		int cfd = memfd_create("darling-vm-map-copy", MFD_CLOEXEC);
++		int cfd = dtape_fd_memfd_create("darling-vm-map-copy", MFD_CLOEXEC);
+ 		if (cfd < 0) {
+ 			return KERN_RESOURCE_SHORTAGE;
+ 		}
+@@ -2233,7 +2366,7 @@ static kern_return_t mach_vm_remap_external_shared(vm_map_t target_map, mach_vm_
+ 
+ 	dtape_mutex_unlock(&src_map->shared_entry_lock);
+ 
+-	memfd = memfd_create("darling-remapped", MFD_CLOEXEC);
++	memfd = dtape_fd_memfd_create("darling-remapped", MFD_CLOEXEC);
+ 	if (memfd < 0) {
+ 		kr = KERN_RESOURCE_SHORTAGE;
+ 		goto out;
+-- 
+2.43.0
+

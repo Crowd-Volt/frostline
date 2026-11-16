@@ -120,7 +120,7 @@ TOKEN_SHAPES = (
 )
 
 KEYS_RE = rb'(?i)\b(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|pwd|token|secret)\b'
-ASSIGN_RE = rb'(?i)(\b(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|pwd|token|secret)\b\s*[:=]\s*)("[^"]{1,128}"|\'[^\']{1,128}\'|[^\s"\'&,;}\]]{1,128})'
+ASSIGN_RE = rb'(?i)(\b(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|pwd|token|secret)\b["\']?\s*[:=]\s*)("[^"]{1,128}"|\'[^\']{1,128}\'|[^\s"\'&,;}\]]{1,128})'
 
 EMAIL_RE = rb'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}'
 IP_RE = rb'(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])'
@@ -156,6 +156,13 @@ def neutral_names(data):
     return data
 
 
+# lab 4 t86: before canon4.26 (and with FROSTLINE_TEXT_LOG=1) the observer logged a text field's content on its stderr line,
+# secure fields included: `frostline-text-cmd n=3 verb=type status=ok responder=UITextField after=<the text> queued_ms=4`.
+# Only the length form `<N chars>` and `<nil>` stay.
+TEXT_CMD_AFTER_RE = re.compile(rb'(frostline-text-cmd [^\n]*?\bafter=)(?!<\d+ chars>(?: |$)|<nil>(?: |$)|<redacted>)([^\n]*?)( queued_ms=|$)',
+                               re.MULTILINE)
+
+
 def scrub_bytes(data, secrets=(), redact_ip_email=True):
     """Redact secret values and sensitive shapes from bytes. Returns the redacted bytes. Secrets may be str or bytes;
     the longest values are replaced first so a whole value is never masked by its own local part."""
@@ -164,6 +171,7 @@ def scrub_bytes(data, secrets=(), redact_ip_email=True):
     vals = sorted({_b(v) for v in secrets if v}, key=len, reverse=True)
     for v in vals:
         data = data.replace(v, b'<redacted>')
+    data = TEXT_CMD_AFTER_RE.sub(lambda m: m.group(1) + b'<redacted>' + m.group(3), data)
     # key=value assignments: keep the key, redact the value (and re-run the bare-shape list inside the value)
     data = ASSIGN_VALUE_RE.sub(lambda m: m.group(1) + b'<redacted>', data)
     for rx in TOKEN_RE:
@@ -577,11 +585,18 @@ def collect_flow(run_dir, work):
     return found
 
 
-def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOTS_N, json_out=False):
-    """Build the bundle. Returns a result dict. Raises RuntimeError when the audit is not 0 (the archive is removed)."""
+def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOTS_N, json_out=False, extra=None):
+    """Build the bundle. Returns a result dict. Raises RuntimeError when the audit is not 0 (the archive is removed).
+    lab 4 t86 (`frostline doctor --bundle`): RUN_DIR may be None (a machine that never launched: host facts only), and EXTRA
+    maps file names to text written, scrubbed, under doctor/ (the host check and the run's doctor report)."""
     cfg = FC.resolve(export=False) if FC else None
-    run_dir = Path(run_dir)
-    session = session_for_run(cfg, run_dir) if cfg else None
+    if run_dir is None:
+        run_dir = Path(tempfile.mkdtemp(prefix='frostline-norun-')) / 'no-run'
+        run_dir.mkdir()
+        session = None
+    else:
+        run_dir = Path(run_dir)
+        session = session_for_run(cfg, run_dir) if cfg else None
     sid = run_dir.name
     stamp = time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())
     bundle = Path(out_dir) / ('frostline-report-%s-%s.tar.gz' % (sid, stamp))
@@ -619,6 +634,11 @@ def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOT
             for p in doctor.iterdir():
                 if p.is_file():
                     _scrubbed_copy(p, d / p.name, secrets)
+
+        for name, text in (extra or {}).items():
+            d = work / 'doctor'
+            d.mkdir(exist_ok=True)
+            (d / Path(name).name).write_bytes(scrub_bytes(_b(text), secrets))
 
         # 4) app/system log excerpt (last 2000 lines)
         logw = work / 'logs'
@@ -755,13 +775,13 @@ def run(a):
         raise SystemExit('frostline report: no config (set FROSTLINE_HOME / FROSTLINE_STATE)')
     cfg = FC.resolve(export=False)
     run_dir = find_run(a.run, cfg)
-    if run_dir is None:
+    if run_dir is None and not getattr(a, 'allow_no_run', False):
         raise FileNotFoundError('no session or run to report (--run DIR/SID, or run an app first)')
     secrets = gather_secrets(cfg, run_dir, getattr(a, 'redact', None))
     out_dir = Path(getattr(a, 'out', None) or '.')
     try:
         res = build_report(run_dir, out_dir, secrets, max_mb=getattr(a, 'max_mb', DEFAULT_MAX_MB),
-                           shots=getattr(a, 'shots', SHOTS_N))
+                           shots=getattr(a, 'shots', SHOTS_N), extra=getattr(a, 'extra', None))
     except RuntimeError as e:
         return {'ok': False, 'error': 'audit', 'message': str(e), 'path': None}
     res['summary'] = human_summary(res)

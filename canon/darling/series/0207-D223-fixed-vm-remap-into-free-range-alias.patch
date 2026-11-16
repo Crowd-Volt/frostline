@@ -1,0 +1,66 @@
+From d8b35be279bb1d34f1cd7a6900a5d29dc09ec493 Mon Sep 17 00:00:00 2001
+From: Frostline lab 2 <lab2@frostline.invalid>
+Date: Mon, 16 Nov 2026 06:29:33 +0000
+Subject: [PATCH] fix(darling): a copy=FALSE FIXED vm_remap into a free range
+ is aliased (D223)
+
+The TPCircularBuffer mirror (vm_allocate 2n, vm_deallocate the upper n, vm_remap the lower n into that hole,
+flags=0) went to darlingserver, failed every try, and DeltaCore's RingBuffer init returned nil (Delta crashes
+when a game starts, lab 2 t113). It is now aliased like OVERWRITE/ANYWHERE when the whole destination is free
+(MAP_FIXED_NOREPLACE probe, before the D213 source lookup); an occupied destination goes to darlingserver as
+before. Patch by lab 2 (t113), rebased onto D213/D222 by lab 3.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 21 ++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 4d6efd4..dd57be7 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1919,7 +1919,14 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 	 * SIGILL on a zero instruction, src=pool flags=9 copy=0 passed to the server). */
+ 	int anywhere = !copy && (flags & VM_FLAGS_ANYWHERE) && !(flags & VM_FLAGS_OVERWRITE);
+ 	int reserved = 0;
+-	if (copy || (!(flags & VM_FLAGS_OVERWRITE) && !anywhere) || ((flags & VM_FLAGS_ANYWHERE) && !anywhere)) {
++	/* Darling D223 (lab 2 t113): copy=FALSE VM_FLAGS_FIXED (no ANYWHERE, no OVERWRITE) into a free range of the own task is
++	 * aliased the same way: the TPCircularBuffer mirror (vm_allocate 2n, vm_deallocate the upper n, vm_remap the lower n
++	 * there). darlingserver could not alias it, every try failed and DeltaCore's RingBuffer init returned nil (Swift
++	 * nil-unwrap crash when a game starts, MEASURED lab 2 t113 Delta). Only when the whole destination is free (probed with
++	 * MAP_FIXED_NOREPLACE, before the D213 source lookup); an occupied destination goes to darlingserver as before. */
++	int fixed = !copy && !(flags & (VM_FLAGS_ANYWHERE | VM_FLAGS_OVERWRITE));
++	int fixed_reserved = 0;
++	if (copy || (!(flags & VM_FLAGS_OVERWRITE) && !anywhere && !fixed) || ((flags & VM_FLAGS_ANYWHERE) && !anywhere)) {
+ 		if (n <= 16) fl_log("pass-other", src, dst, size, flags, copy, -1);
+ 		return -1;
+ 	}
+@@ -1941,6 +1948,17 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 		fl_log(why, src, dst, size, flags, copy, -1);
+ 		return -1;
+ 	}
++	if (fixed) {
++		long r = LINUX_SYSCALL6(__NR_mmap, dst, size, 0 /* PROT_NONE */,
++			0x104022 /* MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE|MAP_FIXED_NOREPLACE */, -1, 0);
++		if (r != (long)dst) {
++			if (!(r < 0 && r > -4096)) LINUX_SYSCALL2(__NR_munmap, r, size);   /* a kernel without NOREPLACE placed it elsewhere */
++			__sync_add_and_fetch(&fl_n_pass, 1);
++			fl_log("pass-fixed-occupied", src, dst, size, flags, copy, -1);
++			return -1;
++		}
++		fixed_reserved = reserved = 1;   /* the D213 refusals below release it like an ANYWHERE reservation */
++	}
+ 	/* D213: copy-over-source is permitted only for an explicitly verified private
+ 	 * range. All shared/unknown failures preserve the source, including fork,
+ 	 * split records, lookup/dup/map failures and admission refusal. */
+@@ -2034,6 +2052,7 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 	if (max) *max = VM_PROT_ALL;
+ 	kr = KERN_SUCCESS;
+ out:
++	if (kr != KERN_SUCCESS && fixed_reserved) LINUX_SYSCALL2(__NR_munmap, dst, size);
+ 	if (kr == KERN_SUCCESS) fl_n_alias++; else fl_n_fail++;
+ 	fl_log(why, src, dst, size, flags, copy, kr);
+ 	__sync_lock_release(&fl_alias_lock);
+-- 
+2.43.0
+

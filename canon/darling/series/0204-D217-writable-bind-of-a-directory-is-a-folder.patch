@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 01:49:38 +0000
+Subject: [PATCH 204/205] fix(darling): a writable bind of a directory inside
+ the prefix is a folder, not a volume (D217)
+
+The in-place app home (lab 2 t106) is bind-mounted over Users/runner; statfs/fstatfs/getattrlist named it a volume of its
+own and getfsstat listed it, so FileProvider refused the home as a separate volume (MEASURED lab 2, same st_dev with the
+prefix on disk). The mount lookup now names the enclosing mount for such a bind and getfsstat skips it; st_dev, inodes and
+f_fsid are unchanged. DARLING_FOLDER_BINDS=0 = off.
+---
+ .../linux_premigration/vchroot_userspace.c    | 54 ++++++++++++++++++-
+ .../src/xnu_syscall/bsd/impl/stat/getfsstat.c |  8 +++
+ .../src/xnu_syscall/mach/impl/mach_traps.c    |  2 +
+ 3 files changed, 62 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+index a426c9a..09b3b99 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -603,11 +603,57 @@ void vchroot_guest_mount_name(const char* host_mount, int file_inside, char* out
+ 	}
+ }
+ 
++/* Darling D217 (lab 3 v117, lab 2 t106/t107): a writable bind mount of a directory inside the device prefix (the app's saved
++ * home bind-mounted over Users/runner in place) is a folder of the volume it sits in, not a volume: a Mac simulator's home is a
++ * folder of the data volume. FileProvider rejected the home as a separate volume (MEASURED lab 2: same st_dev 2049 with the
++ * prefix on disk, the pick still failed). Mount names (statfs, fstatfs, getattrlist MOUNTPOINT/NAME/mount status) come from
++ * the enclosing mount and getfsstat does not list it; st_dev, inode numbers and f_fsid (= st_dev, lab 2 C11) are unchanged.
++ * Read-only binds (the runtime resource views) and whole-filesystem mounts stay volumes. DARLING_FOLDER_BINDS=0 = off. */
++int __fl_d217_on = 1;
++void __fl_d217_init(const char* v)
++{
++	if (v && v[0] == '0' && !v[1])
++		__fl_d217_on = 0;
++}
++
++int vchroot_is_folder_bind(const char* host_mp)
++{
++	struct simple_readline_buf rbuf;
++	char line[2048];
++	int folder = 0;
++	if (!__fl_d217_on)
++		return 0;
++	if (prefix_path_len == -1)
++		init_vchroot_path();
++	if (prefix_path_len <= 0 || !vchroot_path_within(host_mp, prefix_path, prefix_path_len) || !host_mp[prefix_path_len])
++		return 0;   /* only mounts strictly inside the vchroot */
++	int fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc/self/mountinfo", 0 /* O_RDONLY */ | 02000000 /* O_CLOEXEC */);
++	if (fd < 0)
++		return 0;
++	__simple_readline_init(&rbuf);
++	while (__simple_readline(fd, &rbuf, line, sizeof(line))) {
++		/* id parent major:minor root mount-point options ... */
++		char *saveptr, *root, *mp, *opts;
++		if (!strtok_r(line, " ", &saveptr) || !strtok_r(NULL, " ", &saveptr) || !strtok_r(NULL, " ", &saveptr) ||
++			!(root = strtok_r(NULL, " ", &saveptr)) || !(mp = strtok_r(NULL, " ", &saveptr)) || !(opts = strtok_r(NULL, " ", &saveptr)))
++			continue;
++		vchroot_unescape_mount(mp);
++		if (strcmp(mp, host_mp))
++			continue;
++		/* the last entry for a mount point is the one mounted over the others, as the kernel's view */
++		folder = !(root[0] == '/' && root[1] == '\0') && opts[0] == 'r' && opts[1] == 'w' && (opts[2] == ',' || opts[2] == '\0');
++	}
++	close_internal(fd);
++	return folder;
++}
++
+ /* host_path: a host (expanded) path. Fills the guest mount point, the mount source and the Linux fs type name of the mount that
+- * holds it. Returns 0, or a negative Linux errno. */
++ * holds it (D217: of the enclosing mount when that one is a folder bind). Returns 0, or a negative Linux errno. */
+ int vchroot_mount_for_host_path(const char* host_path, char* mnton, unsigned long onsz, char* mntfrom, unsigned long fromsz,
+ 	char* fstype, unsigned long typesz)
+ {
++	int limit = 1 << 30;
++again:;
+ 	struct simple_readline_buf rbuf;
+ 	char line[1024], best[1024];
+ 	int best_len = -1;
+@@ -625,7 +671,7 @@ int vchroot_mount_for_host_path(const char* host_path, char* mnton, unsigned lon
+ 			continue;
+ 		vchroot_unescape_mount(on);
+ 		int len = strlen(on);
+-		if (len < best_len || !vchroot_path_within(host_path, on, len))
++		if (len >= limit || len < best_len || !vchroot_path_within(host_path, on, len))
+ 			continue;   /* a later, equally deep entry (mounted over) wins, as the kernel's view does */
+ 		best_len = len;
+ 		strlcpy(best, on, sizeof(best));
+@@ -636,6 +682,10 @@ int vchroot_mount_for_host_path(const char* host_path, char* mnton, unsigned lon
+ 	close_internal(fd);
+ 	if (best_len < 0)
+ 		return 0;
++	if (best_len > 1 && vchroot_is_folder_bind(best)) {   /* D217: a folder bind; name the mount that holds it */
++		limit = best_len;
++		goto again;
++	}
+ 	vchroot_guest_mount_name(best, vchroot_path_within(host_path, prefix_path, prefix_path_len), mnton, onsz);
+ 	return 0;
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
+index 628d322..8571452 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/getfsstat.c
+@@ -8,6 +8,7 @@ void statfs_fstypename_linux_to_bsd(char *name, unsigned long size); /* 0176, co
+ int vchroot_mount_for_host_path(const char* host_path, char* mnton, unsigned long onsz, char* mntfrom, unsigned long fromsz,
+ 	char* fstype, unsigned long typesz);   /* lab 2 C11, linux_premigration/vchroot_userspace.c */
+ void vchroot_guest_mount_name(const char* host_mount, int file_inside, char* out, unsigned long outsz);
++int vchroot_is_folder_bind(const char* host_mp);   /* Darling D217, linux_premigration/vchroot_userspace.c */
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/common/simple.h>
+@@ -52,6 +53,13 @@ long sys_getfsstat64(struct bsd_statfs64* buf, int bufsize, int flags)
+ 		char* saveptr;
+ 		struct linux_statfs64 lbuf;
+ 
++		{   /* Darling D217: a folder bind (the in-place app home) is not a volume of its own */
++			char copy[512], *sp, *mp;
++			strlcpy(copy, line, sizeof(copy));
++			if (strtok_r(copy, " ", &sp) && (mp = strtok_r(NULL, " ", &sp)) && vchroot_is_folder_bind(mp))
++				continue;
++		}
++
+ 		if (buf != NULL)
+ 		{
+ 			if (bufsize < sizeof(struct bsd_statfs64) * (count+1))
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 96e1017..f15def5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -288,6 +288,7 @@ void __fl_d173_init(const char* v);   /* lab 3 v75 D173 (network/bind.c) */
+ void __fl_d210_init(const char* v);   /* Darling D210 (mman/mman.c) */
+ void __psynch_inproc_init(const char* v);   /* lab 3 v85 D194 (psynch/psynch_inproc.c) */
+ void __psynch_inproc_postfork(void);
++void __fl_d217_init(const char* v);   /* Darling D217 (linux_premigration/vchroot_userspace.c) */
+ void __lab3_0255_init(void)
+ {
+ #if (defined(__aarch64__) || defined(__arm64__)) && !defined(VARIANT_DYLD)
+@@ -305,6 +306,7 @@ void __lab3_0255_init(void)
+ 	__fl_d173_init(ge ? ge("FROSTLINE_BIND_V6ONLY") : NULL);   /* lab 3 v75 D173 */
+ 	__fl_d210_init(ge ? ge("DARLING_SHANON_MEMFD") : NULL);   /* Darling D210 */
+ 	__psynch_inproc_init(ge ? ge("DARLING_PSYNCH_INPROC") : NULL);   /* lab 3 v85 D194 kill switch */
++	__fl_d217_init(ge ? ge("DARLING_FOLDER_BINDS") : NULL);   /* Darling D217 kill switch */
+ 	if (ev && ev[0] >= '0' && ev[0] <= '9')
+ 		__lab3_elide_mode = (int)__simple_atoi(ev, NULL);
+ 	const long* off = (const long*)_elfcalls->dlsym(h, "__rseq_offset");
+-- 
+2.43.0
+

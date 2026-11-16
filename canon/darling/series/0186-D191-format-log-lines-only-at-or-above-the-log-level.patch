@@ -1,0 +1,183 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 03:31:54 +0000
+Subject: [PATCH 185/202] perf(darlingserver): format log lines only at or
+ above the log level (D191)
+
+Every RPC built several debug lines (the reply line, duct-tape lines) into an ostringstream and
+formatted them before Log::_log dropped them below DSERVER_LOG_LEVEL; duct-tape vsnprintf-ed
+every line into 4 KiB first. Streams now carry an enabled flag and only enabled lines get a
+buffer; duct-tape checks a level cutoff the server sets at start. DARLINGSERVER_LOG_EAGER=1
+restores eager formatting.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/misc.c        |  6 +++
+ .../darlingserver/logging.hpp                 | 13 ++++-
+ src/external/darlingserver/src/logging.cpp    | 53 +++++++++++++++++--
+ src/external/darlingserver/src/server.cpp     |  2 +
+ 4 files changed, 67 insertions(+), 7 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/misc.c b/src/external/darlingserver/duct-tape/src/misc.c
+index b31f036..a04f22f 100644
+--- a/src/external/darlingserver/duct-tape/src/misc.c
++++ b/src/external/darlingserver/duct-tape/src/misc.c
+@@ -66,7 +66,13 @@ int vsnprintf(char* buffer, size_t buffer_size, const char* format, va_list args
+ ssize_t getrandom(void* buf, size_t buflen, unsigned int flags);
+ 
+ 
++// Darling D191: lines below this level are not formatted (darlingserver sets it from DSERVER_LOG_LEVEL at start; 0 = all)
++int dtape_log_cutoff = 0;
++
+ void dtape_logv(dtape_log_level_t level, const char* format, va_list args) {
++	if ((int)level < dtape_log_cutoff) {
++		return;
++	}
+ 	char message[4096];
+ 	vsnprintf(message, sizeof(message), format, args);
+ 	dtape_hooks->log(level, message);
+diff --git a/src/external/darlingserver/internal-include/darlingserver/logging.hpp b/src/external/darlingserver/internal-include/darlingserver/logging.hpp
+index d46bdb4..738bd6f 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/logging.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/logging.hpp
+@@ -24,6 +24,7 @@
+ #include <string>
+ #include <sstream>
+ #include <memory>
++#include <optional>
+ 
+ namespace DarlingServer {
+ 	class Thread;
+@@ -43,6 +44,8 @@ namespace DarlingServer {
+ 
+ 		void _log(Type type, std::string message) const;
+ 		static std::string _typeToString(Type type);
++		// Darling D191: whether a line of this type reaches the log at all (DSERVER_LOG_LEVEL, always-logged categories)
++		bool _enabled(Type type) const;
+ 
+ 	public:
+ 		Log(std::string category);
+@@ -74,7 +77,11 @@ namespace DarlingServer {
+ 	private:
+ 		Type _type;
+ 		const Log& _log;
+-		std::ostringstream _buffer;
++		// Darling D191: a line below the log level is never formatted. Every RPC made several debug lines (the reply line,
++		// duct-tape's), each building an ostringstream and formatting into it before _log() dropped it. The buffer exists
++		// only for enabled lines; DARLINGSERVER_LOG_EAGER=1 formats every line again (kill switch).
++		bool _on;
++		std::optional<std::ostringstream> _buffer;
+ 
+ 		Stream(Type type, const Log& log);
+ 
+@@ -91,7 +98,9 @@ namespace DarlingServer {
+ 
+ 		template<class T>
+ 		std::enable_if_t<!std::is_base_of_v<Loggable, T>, Stream&> operator<<(const T& value) {
+-			_buffer << value;
++			if (_on) {
++				*_buffer << value;
++			}
+ 			return *this;
+ 		};
+ 	};
+diff --git a/src/external/darlingserver/src/logging.cpp b/src/external/darlingserver/src/logging.cpp
+index d4006a4..05b5ce7 100644
+--- a/src/external/darlingserver/src/logging.cpp
++++ b/src/external/darlingserver/src/logging.cpp
+@@ -45,24 +45,67 @@ DarlingServer::Log::Log(std::string category):
+ 
+ DarlingServer::Log::Stream::Stream(Type type, const Log& log):
+ 	_type(type),
+-	_log(log)
+-	{};
++	_log(log),
++	_on(log._enabled(type))
++{
++	if (_on) {
++		_buffer.emplace();
++	}
++};
++
++// Darling D191: the level DSERVER_LOG_LEVEL selects (read once), for _enabled() and _log()
++static int dserverLogMinLevel() {
++	static int level = []() {
++		auto val = getenv("DSERVER_LOG_LEVEL");
++		int l = 4;   // DEFAULT_LOG_CUTOFF (Error)
++		if (val) {
++			if (strncmp(val, "err", 3) == 0) l = 4;
++			else if (strncmp(val, "warn", 4) == 0) l = 3;
++			else if (strncmp(val, "info", 4) == 0) l = 2;
++			else if (strncmp(val, "debug", 5) == 0) l = 1;
++		}
++		return l;
++	}();
++	return level;
++}
++
++static bool dserverLogEager() {
++	static bool eager = []() { auto v = getenv("DARLINGSERVER_LOG_EAGER"); return v && v[0] == '1'; }();
++	return eager;
++}
++
++bool DarlingServer::Log::_enabled(Type type) const {
++	return dserverLogEager() || _alwaysLog || static_cast<int>(type) >= dserverLogMinLevel();
++};
++
++// Darling D191: duct-tape formats its lines (vsnprintf into 4 KiB) only at or above this level (dtape_log_level_t order)
++extern "C" int dtape_log_cutoff;
++extern "C" void dserver_frostline_dtape_log_cutoff_init(void) {
++	// dtape levels are Log::Type - 1; the "dtape" category is not always-logged
++	dtape_log_cutoff = dserverLogEager() ? 0 : dserverLogMinLevel() - 1;
++}
+ 
+ DarlingServer::Log::Stream::~Stream() {
+ 	*this << endLog;
+ };
+ 
+ DarlingServer::Log::Stream& DarlingServer::Log::Stream::operator<<(EndLog value) {
+-	auto str = _buffer.str();
++	if (!_on) {
++		return *this;
++	}
++	auto str = _buffer->str();
+ 	if (!str.empty()) {
+ 		_log._log(_type, str);
+-		_buffer.str(std::string());
+-		_buffer.clear();
++		_buffer->str(std::string());
++		_buffer->clear();
+ 	}
+ 	return *this;
+ };
+ 
+ DarlingServer::Log::Stream& DarlingServer::Log::Stream::operator<<(const Loggable& loggable) {
++	if (!_on) {
++		return *this;
++	}
+ 	loggable.logToStream(*this);
+ 	return *this;
+ };
+diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
+index 29383b6..7275244 100644
+--- a/src/external/darlingserver/src/server.cpp
++++ b/src/external/darlingserver/src/server.cpp
+@@ -50,6 +50,7 @@ extern "C" bool dtape_ool_zerocopy;   /* lab 2 C36: duct-tape memory.c */
+ extern "C" uint64_t dtape_fl_ts_host_deadline(uint64_t deadline);   /* lab 3 L3-0331: duct-tape rtclock_arm64.c */
+ 
+ #include <darlingserver/logging.hpp>
++extern "C" void dserver_frostline_dtape_log_cutoff_init(void);   // Darling D191 (logging.cpp)
+ 
+ static DarlingServer::Server* sharedInstancePointer = nullptr;
+ 
+@@ -823,6 +824,7 @@ extern "C" void dserver_frostline_count_call(int pid, unsigned int number) {
+ 
+ void DarlingServer::Server::start() {
+ 	Thread::interruptDisable();
++	dserver_frostline_dtape_log_cutoff_init();   // Darling D191
+ 	dtape_init(&DTapeHooks::dtape_hooks);
+ 	Thread::interruptEnable();
+ 
+-- 
+2.43.0
+

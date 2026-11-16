@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 01:50:07 +0000
+Subject: [PATCH 205/205] perf(darling): in-process psynch for process-private
+ objects is on by default (D218)
+
+D197 kept it opt-in for a Release Bevy crash (fixed by the Indium layer L3-0418) and DuckDuckGo tccd traps seen in both
+modes (fixed by the runner /var/tmp fallback, #553). DARLING_PSYNCH_INPROC=0 is the kill switch; execve passes it on.
+---
+ .../emulation/src/xnu_syscall/bsd/impl/process/execve.c   | 8 ++++----
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c       | 8 +++++---
+ 2 files changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+index 756f21a..17ba638 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/process/execve.c
+@@ -270,10 +270,10 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 		}
+ 	}
+ 
+-	/* lab 3 v85 D194/D197: the psynch switch (opt-in DARLING_PSYNCH_INPROC=1) also reaches programs started with a
+-	 * replaced environment, as the time scale above */
++	/* lab 3 v85 D194/D197, Darling D218: the psynch switch also reaches programs started with a replaced environment, as the
++	 * time scale above. On is the default since D218, so only the kill switch (DARLING_PSYNCH_INPROC=0) is passed on. */
+ 	extern int __psynch_inproc_on;
+-	if (__builtin_expect(__psynch_inproc_on, 0))
++	if (__builtin_expect(!__psynch_inproc_on, 0))
+ 	{
+ 		int n = 0, has = 0;
+ 		while (envp[n])
+@@ -289,7 +289,7 @@ long sys_execve(const char* fname, const char** argvp, const char** envp)
+ 		if (!has)
+ 		{
+ 			const char** e2 = (const char**)__builtin_alloca(sizeof(void*) * (n + 2));
+-			e2[0] = "DARLING_PSYNCH_INPROC=1";
++			e2[0] = "DARLING_PSYNCH_INPROC=0";
+ 			for (int i = 0; i <= n; i++)
+ 				e2[1 + i] = envp[i];
+ 			envp = e2;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+index 4e7be7f..24cedf0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+@@ -50,9 +50,11 @@ void* sys_thread_get_tsd_base(void);
+ #pragma GCC visibility push(hidden)
+ 
+ /* ---- switch ---------------------------------------------------------------------------------------------------- */
+-/* lab 3 v85 D197: opt-in until the Linux-built Release Bevy crash is understood (wgpu releases a freed MTLCommandBuffer
+- * 3/3 with this path on, 0/2 with it off; MEASURED lab 3 v85b). DARLING_PSYNCH_INPROC=1 turns it on. */
+-int __psynch_inproc_on = 0;
++/* lab 3 v85 D197 made it opt-in until the Linux-built Release Bevy crash was understood (wgpu released a freed
++ * MTLCommandBuffer; the Indium layer's L3-0418 fixed the command-buffer lifetime). Darling D218 (lab 3 v117): on by default
++ * (A/B on one kit: 27-app bar x2, CompatProbe x10, fd gate, shmrace, 45 relaunches; Bevy 29 vs 15 fps).
++ * DARLING_PSYNCH_INPROC=0 turns it off. */
++int __psynch_inproc_on = 1;
+ 
+ void __psynch_inproc_init(const char* v)
+ {
+-- 
+2.43.0
+

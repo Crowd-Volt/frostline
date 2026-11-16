@@ -24,6 +24,11 @@ int main() {
    if (!std::isnan(x) && (bits(actual_f) != bits(expected_f) || bits(actual_i) != bits(expected_i))) {
      std::fprintf(stderr, "modf %08x: %08x/%08x != %08x/%08x\\n", b, bits(actual_f), bits(actual_i), bits(expected_f), bits(expected_i)); return 3;
    }
+   // lab 3 v118: copysign takes x's magnitude and y's sign bit, bit for bit (NaN payloads included)
+   for (uint sb : samples) {
+     float y = value(sb), actual_c = metal::copysign(x, y), expected_c = std::copysign(x, y);
+     if (bits(actual_c) != bits(expected_c)) { std::fprintf(stderr, "copysign %08x %08x: %08x != %08x\n", b, sb, bits(actual_c), bits(expected_c)); return 5; }
+   }
    int actual_e = 999, expected_e = 999;
    float actual_m = metal::frexp(x, actual_e), expected_m = std::frexp(x, &expected_e);
    if (std::isfinite(x) && (bits(actual_m) != bits(expected_m) || actual_e != expected_e)) {

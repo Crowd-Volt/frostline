@@ -24,8 +24,9 @@
     "note": "the row's text (the cell has no ui-tree node of its own)"
    },
    {
-    "expect": "Add a Server",
-    "wait": 10
+    "expect": "Server List",
+    "wait": 10,
+    "note": "lab 2 t114 (#567): 'Add a Server' is on the screen the Server List sheet covers; the tree (as XCUITest) no longer lists it. The sheet's own title."
    },
    {
     "expect": "api.day.app",

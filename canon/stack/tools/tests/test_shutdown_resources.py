@@ -135,7 +135,8 @@ class PublicPaths(unittest.TestCase):
             _keep_audio=lambda s: None, app_pid=lambda s: None, _drop_launch_secrets=lambda s: None,
             write_session=lambda *a, **k: None, _comm=lambda p: b'', T_START=time.time(),
             _learn_services_at_down=lambda *a: None, _trace_abort=lambda s: None,
-            _cache_reorder_kick=lambda: {'state': 'scheduled', 'kind': 'cache-builder'})
+            _cache_reorder_kick=lambda: {'state': 'scheduled', 'kind': 'cache-builder'},
+            stop_execs=lambda: [])
         exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source), 'exec'), ns)
         return ns, types.SimpleNamespace(timeout=1)
 

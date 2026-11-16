@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 18:56:40 +0000
+Subject: [PATCH 197/202] fix(darling): preserve pending fd reservations across
+ census (D215 common)
+
+Apply lab2 t74 split common patch after exact D203; do not stack monolithic D215.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/memory.c      | 44 +++++++++++++++----
+ 1 file changed, 36 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index b3fe3d2..7a6cd1b 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -287,35 +287,61 @@ static long dtape_fd_reserve_for(long limit) {
+ 	if (fixed >= 0) return fixed;
+ 	return limit / 8 > 128 ? limit / 8 : 128;
+ }
+-static long dtape_fd_scanned = -1, dtape_fd_limit = 1024, dtape_fd_since, dtape_fd_scan_ms;
++static long dtape_fd_scanned = -1, dtape_fd_limit = 1024, dtape_fd_since, dtape_fd_scan_ms, dtape_fd_pending;
+ static int dtape_fd_scan_lock;
+ static void dtape_fd_slock(void) { while (__atomic_exchange_n(&dtape_fd_scan_lock, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&dtape_fd_scan_lock, __ATOMIC_RELAXED)) {} } }
+ static void dtape_fd_sunlock(void) { __atomic_store_n(&dtape_fd_scan_lock, 0, __ATOMIC_RELEASE); }
+ /* true when one more darlingserver descriptor fits the server-wide budget (counted before the memfd exists) */
+-static bool dtape_fd_budget_admits(long* live_out, long* budget_out) {
++static bool dtape_fd_budget_check(bool allocate, long* live_out, long* budget_out) {
+ 	dtape_fd_slock();
+ 	long now = dtape_fd_now_ms();
+ 	long reserve = dtape_fd_reserve_for(dtape_fd_limit);
+-	long estimate = dtape_fd_scanned + dtape_fd_since;
+-	if (dtape_fd_scanned < 0 || dtape_fd_since >= 32 || now - dtape_fd_scan_ms >= 100 || estimate + 64 >= dtape_fd_limit - reserve) {
++	long estimate = dtape_fd_scanned + dtape_fd_since + dtape_fd_pending;
++	if (!allocate || dtape_fd_scanned < 0 || dtape_fd_since >= 32 || now - dtape_fd_scan_ms >= 100 || estimate + 64 >= dtape_fd_limit - reserve) {
+ 		dtape_fd_limit = dtape_fd_soft_limit();
+ 		reserve = dtape_fd_reserve_for(dtape_fd_limit);
+ 		long c = dtape_fd_count_open();
+ 		if (c < 0) {
++            if (reserve == 0 && allocate) ++dtape_fd_pending;
+             dtape_fd_sunlock();
+             *live_out = -1; *budget_out = dtape_fd_limit - reserve;
+             return reserve == 0;   /* D203: a failed census must not disable the budget */
+         }
+         dtape_fd_scanned = c; dtape_fd_since = 0; dtape_fd_scan_ms = now;
+-		estimate = dtape_fd_scanned + dtape_fd_since;
++		estimate = dtape_fd_scanned + dtape_fd_since + dtape_fd_pending;
+ 	}
+ 	long budget = dtape_fd_limit - reserve;
+-	bool ok = reserve == 0 || estimate + 1 <= budget;
+-	if (ok) dtape_fd_since++;
++	bool ok = reserve == 0 || estimate + (allocate ? 1 : 0) <= budget;
++	if (ok && allocate) dtape_fd_pending++;
+ 	dtape_fd_sunlock();
+ 	*live_out = estimate; *budget_out = budget;
+ 	return ok;
+ }
++/* D215: one successful admission owns one pending token until finish. Rescans
++ * never erase pending tokens. Creation outside the lock may be counted both by
++ * /proc and by pending/since; this is conservative until the next scan.
++ * No map/charge locks are acquired under scan_lock; no lock spans allocation. */
++static bool dtape_fd_budget_admits(long* live_out, long* budget_out) {
++	return dtape_fd_budget_check(true, live_out, budget_out);
++}
++static void dtape_fd_budget_finish(bool created) {
++	dtape_fd_slock();
++	--dtape_fd_pending;
++	if (created) ++dtape_fd_since;
++	dtape_fd_sunlock();
++}
++/* SCM_RIGHTS already installed this fd: force a fresh census, including it,
++ * and reserve nothing. This bounds retention, NOT kernel receive admission. */
++static bool dtape_fd_budget_retains(long* live_out, long* budget_out) {
++	return dtape_fd_budget_check(false, live_out, budget_out);
++}
++static int dtape_fd_budget_dup(int source) {
++	long live, budget;
++	if (!dtape_fd_budget_admits(&live, &budget)) return -1;
++	int fd = dup(source);
++	dtape_fd_budget_finish(fd >= 0);
++	return fd;
++}
+ /* every darlingserver memfd is made here: per-task cap, then the server-wide budget, then memfd_create. -1 (EMFILE-like) on
+  * refusal; all callers already answer a failed memfd with KERN_RESOURCE_SHORTAGE. */
+ static int dtape_fd_memfd_create(const char* name, unsigned int flags) {
+@@ -328,7 +354,9 @@ static int dtape_fd_memfd_create(const char* name, unsigned int flags) {
+ 		dtape_fd_refused(live < 0 ? "fd-census" : "server-budget", dtape_fd_charge_pid(), live < 0 ? 0 : (unsigned)live, (unsigned)budget);
+ 		return -1;
+ 	}
+-	return memfd_create(name, flags);
++	int fd = memfd_create(name, flags);
++	dtape_fd_budget_finish(fd >= 0);
++	return fd;
+ }
+ 
+ static dtape_map_shared_descriptor_t* dtape_map_shared_descriptor_create(int memfd, uint64_t size) {
+-- 
+2.43.0
+

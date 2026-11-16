@@ -69,11 +69,6 @@
     "wait": 20
    },
    {
-    "expect": "Frostline",
-    "wait": 40,
-    "contains": true
-   },
-   {
     "tap_hosted": [
      201,
      545
@@ -83,7 +78,7 @@
     "wait": 6,
     "tries": 2,
     "optional": true,
-    "note": "iOS's \"Save Password?\" sheet after a password sign-in is drawn by SafariViewService, outside the app's ui-tree; it covers the app and takes the next tap (MEASURED t46-diag3: the Town Square row and the intro sheet's Done went to the sheet). Dismissed with Not Now as Swiftfin's flow does (L4-0142's hosted tap, checked against the hit-test pid). Sign-in uses a password field, as Swiftfin's (L4-0145)",
+    "note": "iOS's \"Save Password?\" sheet after a password sign-in is drawn by SafariViewService, outside the app's ui-tree; it covers the app and takes the next tap (MEASURED t46-diag3: the Town Square row and the intro sheet's Done went to the sheet). Dismissed with Not Now as Swiftfin's flow does (L4-0142's hosted tap, checked against the hit-test pid). Sign-in uses a password field, as Swiftfin's (L4-0145) lab 2 t114 (#567): the Save Password sheet covers the app after login, so it is dismissed before Frostline is expected",
     "until_gone_text": "Not Now"
    },
    {
@@ -92,7 +87,12 @@
     ],
     "wait": 10,
     "optional": true,
-    "note": "VERIFIED components/IntroSheet.tsx: the first-run intro sheet (storage hasShownIntro), button t('home.intro.done_button') = 'Done' (L4-0145)"
+    "note": "VERIFIED components/IntroSheet.tsx: the first-run intro sheet (storage hasShownIntro), button t('home.intro.done_button') = 'Done' (L4-0145) lab 2 t114 (#567): the \"Welcome to Streamyfin\" bottom sheet covers the library after login, so Done closes it before Frostline is expected"
+   },
+   {
+    "expect": "Frostline",
+    "wait": 40,
+    "contains": true
    },
    {
     "tap_label": "Frostline Test Pattern",

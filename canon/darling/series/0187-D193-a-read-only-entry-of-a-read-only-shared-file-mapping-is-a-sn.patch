@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 05:24:52 +0000
+Subject: [PATCH 186/202] fix(darling): a read-only entry of a read-only shared
+ file mapping is a snapshot (D193)
+
+The share path refused an untracked shared range (KERN_NOT_SUPPORTED), so
+xpc_shmem_create_readonly returned NULL for mmap(PROT_READ, MAP_SHARED) file memory (NSData's
+mapped files). iconservicesagent builds every icon reply that way and crashed in
+_xpc_retain(NULL) under xpc_array_create while encoding it (lab 3 v84: shm84 probe, 10 daemon
+faults in one validation). Such entries now take D174's snapshot path; shared anonymous memory
+keeps D185's. DARLINGSERVER_RO_SHARED_FILE_SNAPSHOT=0 refuses as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/memory.c      | 21 +++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 4b2baac..48ec4e7 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1668,6 +1668,27 @@ static kern_return_t dtape_make_memory_entry_impl(vm_map_t target_map, memory_ob
+ 		}
+ 		snapshot = ro_file_snapshot != 0;
+ 	}
++	/* lab 3 v84 D193: the same for a read-only entry of a SHARED file mapping that is not writable (mmap PROT_READ, MAP_SHARED
++	 * of a file: NSData's mapped files). The share path refuses an untracked shared range (KERN_NOT_SUPPORTED), so
++	 * xpc_shmem_create_readonly returned NULL for such memory. iconservicesagent builds every icon reply that way
++	 * (-[ISGenerationResponse initWithData:...] -> xpc_shmem_create_readonly(data.bytes, data.length)) and then crashed in
++	 * _xpc_retain(NULL) under xpc_array_create while encoding it (MEASURED lab 3 v84: shm84 probe, MAP_SHARED file RO -> NULL,
++	 * MAP_PRIVATE -> object; 10 iconservicesagent faults in one validation). The snapshot reads what the file holds when the
++	 * entry is made; XNU's entry would also show later writes to the file through other mappings (I: icon and asset stores
++	 * are written before they are mapped). Shared anonymous memory keeps D185's path. DARLINGSERVER_RO_SHARED_FILE_SNAPSHOT=0 =
++	 * refused as before. */
++	if (!snapshot && !(protection & VM_PROT_WRITE) && !(region_protection & VM_PROT_WRITE) && region_info.shared &&
++		region_info.backing_identity.inode != 0 &&
++		!(region_info.backing_identity.device_major == 0 && dtape_hooks->task_region_is_shared_anonymous &&
++		  dtape_hooks->task_region_is_shared_anonymous(target_map->dtape_task->context, region_info.start_address,
++			region_info.page_count, region_info.backing_identity.inode))) {
++		static int ro_shared_file_snapshot = -1;
++		if (ro_shared_file_snapshot < 0) {
++			const char* e = getenv("DARLINGSERVER_RO_SHARED_FILE_SNAPSHOT");
++			ro_shared_file_snapshot = !(e && e[0] == '0');
++		}
++		snapshot = ro_shared_file_snapshot != 0;
++	}
+ 	{
+ 		static int lab4_logged;
+ 		if (lab4_logged < 400) {
+-- 
+2.43.0
+

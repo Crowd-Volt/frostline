@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 18:57:46 +0000
+Subject: [PATCH 201/202] fix(darling): refuse unrecorded shared aliases
+ without copying (D213)
+
+Replay lab2 paired ENODATA protocol; retain existing map and memory-entry semantics.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/memory.c      |  7 ++--
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 34 ++++++++++++-------
+ 2 files changed, 27 insertions(+), 14 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 56849cb..5ed7aa2 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1537,10 +1537,13 @@ int dtape_memory_shanon_fd(dtape_task_t* task, uint64_t address, uint64_t size,
+ 	vm_map_t map = task->xnu_task.map;
+ 	uint64_t page_size = dtape_page_size();
+ 	dtape_memory_region_info_t region;
+-	if (!dtape_hooks->task_get_memory_region_info(task->context, address, &region) || !region.shared ||
++	if (!dtape_hooks->task_get_memory_region_info(task->context, address, &region) ||
+ 		!dtape_memory_region_covers(&region, address, size)) {
+-		return -2 /* ENOENT */;
++		return -2 /* ENOENT: unknown or split range must fail closed */;
+ 	}
++	/* D213: only this explicit result authorizes the client's private-copy path.
++	 * An inherited shared mapping with no record must never be copied over. */
++	if (!region.shared) return -61 /* ENODATA: verified wholly private source */;
+ 	dtape_map_shared_entry_t* entries[2];
+ 	int code = -2 /* ENOENT */;
+ 	dtape_mutex_lock(&map->shared_entry_lock);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index fc54971..96e1017 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1916,6 +1916,7 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 	 * it: JIT code written through the view never appeared in the executable pool (MEASURED lab 4: CSS selector JIT
+ 	 * SIGILL on a zero instruction, src=pool flags=9 copy=0 passed to the server). */
+ 	int anywhere = !copy && (flags & VM_FLAGS_ANYWHERE) && !(flags & VM_FLAGS_OVERWRITE);
++	int reserved = 0;
+ 	if (copy || (!(flags & VM_FLAGS_OVERWRITE) && !anywhere) || ((flags & VM_FLAGS_ANYWHERE) && !anywhere)) {
+ 		if (n <= 16) fl_log("pass-other", src, dst, size, flags, copy, -1);
+ 		return -1;
+@@ -1924,6 +1925,7 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 		long r = LINUX_SYSCALL6(__NR_mmap, 0, size, 0 /* PROT_NONE */, 0x4022 /* MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE */, -1, 0);
+ 		if (r < 0 && r > -4096) { fl_log("pass-anywhere-reserve", src, 0, size, flags, copy, -1); return -1; }
+ 		dst = (unsigned long)r;
++		reserved = 1;
+ 	}
+ 	if ((target != 0 && target != mach_task_self()) || (src_task != 0 && src_task != mach_task_self())) why = "pass-task";
+ 	else if (!size || (size & 0xfff) || (src & 0xfff) || (dst & 0xfff) || !dst || dst == src) why = "pass-align";
+@@ -1932,32 +1934,40 @@ int __darling_vm_remap_alias(mach_port_name_t target, unsigned long *address, un
+ 	else why = "pass-disabled";
+ #endif
+ 	if (why) {
++		if (reserved) LINUX_SYSCALL2(__NR_munmap, dst, size);
+ 		__sync_add_and_fetch(&fl_n_pass, 1);
+ 		fl_log(why, src, dst, size, flags, copy, -1);
+ 		return -1;
+ 	}
+-	/* Darling D211 (lab 2 t71): a source darlingserver records as a memfd (D210 shared anonymous memory, an imported or exported
+-	 * memory entry) is aliased by mapping that same memfd: the copy below would replace the source with a new object and
+-	 * disconnect every peer and fork child that shares the old one. The alias is registered too, so it can be exported.
+-	 * DARLINGSERVER_SHANON_ALIAS=0 = the copy, as before. */
++	/* D213: copy-over-source is permitted only for an explicitly verified private
++	 * range. All shared/unknown failures preserve the source, including fork,
++	 * split records, lookup/dup/map failures and admission refusal. */
+ 	{
+ 		uint64_t soff = 0;
+ 		int sfd = -1;
+-		if (dserver_rpc_shanon_fd(src, size, &soff, &sfd) == 0 && sfd >= 0) {
+-			long m = fl_map_fd(dst, size, sfd, soff);   /* read-write, as the copy path maps the alias */
+-			int reg = -1;
+-			if (m == (long)dst)
+-				reg = dserver_rpc_shanon_register(dst, size, soff, sfd);
++		int lookup = dserver_rpc_shanon_fd(src, size, &soff, &sfd);
++		if (lookup == 0 && sfd >= 0) {
++			long m = fl_map_fd(dst, size, sfd, soff);
++			int reg = m == (long)dst ? dserver_rpc_shanon_register(dst, size, soff, sfd) : KERN_FAILURE;
+ 			LINUX_SYSCALL1(__NR_close, sfd);
+-			if (m == (long)dst) {
++			if (m == (long)dst && reg == 0) {
+ 				if (anywhere && address) *address = dst;
+ 				if (cur) *cur = VM_PROT_READ | VM_PROT_WRITE;
+ 				if (max) *max = VM_PROT_ALL;
+ 				__sync_add_and_fetch(&fl_n_alias, 1);
+-				fl_log(reg == 0 ? "alias-memfd" : "alias-memfd-unrecorded", src, dst, size, flags, copy, KERN_SUCCESS);
++				fl_log("alias-memfd", src, dst, size, flags, copy, KERN_SUCCESS);
+ 				return KERN_SUCCESS;
+ 			}
+-			fl_log("alias-memfd-map-failed", src, dst, size, flags, copy, -1);
++			/* A mapped but unrecorded alias is not a supported success. */
++			if (reserved || m == (long)dst) LINUX_SYSCALL2(__NR_munmap, dst, size);
++			fl_log("alias-memfd-refused", src, dst, size, flags, copy, KERN_RESOURCE_SHORTAGE);
++			return KERN_RESOURCE_SHORTAGE;
++		}
++		if (sfd >= 0) LINUX_SYSCALL1(__NR_close, sfd);
++		if (lookup != -61 /* ENODATA: server verified the entire source private */) {
++			if (reserved) LINUX_SYSCALL2(__NR_munmap, dst, size);
++			fl_log("alias-source-refused", src, dst, size, flags, copy, KERN_FAILURE);
++			return KERN_FAILURE;
+ 		}
+ 	}
+ 	while (__sync_lock_test_and_set(&fl_alias_lock, 1)) { }
+-- 
+2.43.0
+

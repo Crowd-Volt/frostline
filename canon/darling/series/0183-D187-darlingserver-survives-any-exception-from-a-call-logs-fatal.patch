@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 22:38:24 +0000
+Subject: [PATCH 182/202] fix(darling): darlingserver survives any exception
+ from a call, logs fatal signals, checks the checkin size and answers a lost
+ interrupted reply (D187, review 4.35 F1/F14)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/src/call.cpp       | 19 +++++++++
+ .../darlingserver/src/darlingserver.cpp       | 39 +++++++++++++++++++
+ src/external/darlingserver/src/message.cpp    | 22 ++++++++++-
+ src/external/darlingserver/src/thread.cpp     | 33 ++++++++++++++++
+ 4 files changed, 112 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index 8155430..182c13e 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -76,6 +76,12 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 
+ 	dserver_frostline_count_call(requestMessage.pid(), header->number);   // lab 2 C24 (diagnostic counters, off by default)
+ 
++	// lab 3 v82 (D187, review 4.35 F1): the checkin body (stack hint, lifetime pipe index) is read below, before CALL_CASE's size
++	// check; a short checkin message was an out-of-bounds heap read in the server
++	if (header->number == dserver_callnum_checkin && requestMessage.data().size() < sizeof(dserver_rpc_call_checkin_t)) {
++		throw std::invalid_argument("Message buffer was too small for dserver_call_checkin_t");
++	}
++
+ 	if ((header->number & DSERVER_CALL_UNMANAGED_FLAG) == 0) {
+ 		// now let's lookup (and possibly create) the process and thread making this call
+ 		process = processRegistry().registerIfAbsent(header->pid, [&]() {
+@@ -217,6 +223,19 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Call::callFromMessage(Messag
+ 			if (n <= 4 || !(n & (n - 1))) {
+ 				dprintf(2, "darlingserver: d179-pushed-reply-unreadable tid=%d size=%llu n=%u\n", (int)thread->id(), (unsigned long long)pushReplyCall->reply_size, n);
+ 			}
++			// lab 3 v82 (D187, review 4.35 F14): the server no longer holds the interrupted call's reply. A client that is still
++			// alive leaves its interrupt and waits for that reply: it would wait forever. It gets an error reply for that call
++			// instead (header only: the generated client returns its communication-error status on the short reply)
++			{
++				std::unique_lock lock(thread->_rwlock);
++				if (!thread->_interrupts.empty() && !thread->_interrupts.top().savedReply && thread->_interrupts.top().interruptedCall) {
++					auto failure = thread->_interrupts.top().interruptedCall->lab3FailureReply(-EFAULT);
++					failure.data().resize(sizeof(dserver_rpc_replyhdr_t));
++					failure.setAddress(requestMessage.address());
++					thread->_interrupts.top().savedReply = std::move(failure);
++					dprintf(2, "darlingserver: d187-lost-reply-error tid=%d call=%s\n", (int)thread->id(), Call::callNumberToString(thread->_interrupts.top().interruptedCall->number()));
++				}
++			}
+ 			write(pipeDesc, &tmp, sizeof(tmp));
+ 			close(pipeDesc);
+ 			return nullptr;
+diff --git a/src/external/darlingserver/src/darlingserver.cpp b/src/external/darlingserver/src/darlingserver.cpp
+index cb4e9a9..fc12a0e 100644
+--- a/src/external/darlingserver/src/darlingserver.cpp
++++ b/src/external/darlingserver/src/darlingserver.cpp
+@@ -497,6 +497,41 @@ static void handle_sigusr1(int signum) {
+ };
+ #endif
+ 
++
++#include <execinfo.h>
++/* lab 3 v82 (D187): darlingserver went away under KeePassium/Pocket Casts with nothing in server.log (lab 2 t65, C175 kits).
++ * A fatal signal now leaves one line (signal, si_code, fault address, sending pid for a kill) and a backtrace on stderr
++ * (server.log) before the default action runs (core dump, exit status unchanged). On an alternate stack: a stack overflow
++ * is logged too. Async-signal-safe: only write(2), backtrace (preloaded below) and raise. */
++static void dserver_fatal_signal(int sig, siginfo_t* info, void* ctx) {
++	(void)ctx;
++	char buf[192];
++	int n = snprintf(buf, sizeof buf, "darlingserver: d187-fatal-signal sig=%d code=%d addr=%p sender_pid=%d\n", sig,
++		info ? info->si_code : 0, info ? info->si_addr : NULL, info ? (int)info->si_pid : 0);
++	if (n > 0) write(2, buf, (size_t)n < sizeof buf ? (size_t)n : sizeof buf - 1);
++	void* frames[48];
++	int count = backtrace(frames, 48);
++	backtrace_symbols_fd(frames, count, 2);
++	signal(sig, SIG_DFL);
++	raise(sig);
++}
++static void dserver_install_fatal_signal_log(void) {
++	static char altstack[64 * 1024];
++	stack_t ss = {};
++	ss.ss_sp = altstack;
++	ss.ss_size = sizeof altstack;
++	sigaltstack(&ss, NULL);
++	void* warm[2];
++	backtrace(warm, 2);   // loads libgcc's unwinder now, not inside a signal handler
++	struct sigaction sa = {};
++	sa.sa_sigaction = dserver_fatal_signal;
++	sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
++	sigemptyset(&sa.sa_mask);
++	for (int sig : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP, SIGTERM, SIGHUP, SIGINT, SIGQUIT }) {
++		sigaction(sig, &sa, NULL);
++	}
++}
++
+ int main(int argc, char** argv) {
+ 	const char* prefix = NULL;
+ 	uid_t originalUID = -1;
+@@ -771,6 +806,10 @@ int main(int argc, char** argv) {
+ 	sigaction(SIGUSR1, &leak_info_action, NULL);
+ #endif
+ 
++	if (!getenv("DARLINGSERVER_NO_FATAL_LOG")) {
++		dserver_install_fatal_signal_log();   // lab 3 v82 D187
++	}
++
+ 	// create the server
+ 	auto server = new DarlingServer::Server(prefix);
+ 
+diff --git a/src/external/darlingserver/src/message.cpp b/src/external/darlingserver/src/message.cpp
+index 8c3ab64..dd438a2 100644
+--- a/src/external/darlingserver/src/message.cpp
++++ b/src/external/darlingserver/src/message.cpp
+@@ -651,7 +651,27 @@ bool DarlingServer::MessageQueue::sendMany(int socket) {
+ 				_messages.pop_front();
+ 				ret = 0;
+ 			} else {
+-				throw std::system_error(errno, std::generic_category(), "Failed to send messages through socket");
++				/* lab 3 v82 (D187, review 4.35 F1): any other error belongs to the first message's recipient, not to the
++				 * server: a reply to a client socket that has no address (ENOTCONN), a vanished path (ENOENT), a datagram
++				 * too large (EMSGSIZE). The throw escaped the epoll loop and terminate() ended darlingserver for every
++				 * process of the device (MEASURED lab 3 v82 fuzz82: one unmanaged debug call from an unbound socket,
++				 * "Failed to send messages through socket: Transport endpoint is not connected"). That message is dropped
++				 * and logged; DARLINGSERVER_STRICT=1 throws as before (debugging). */
++				static int strict = -1;
++				if (strict < 0) {
++					const char* e = getenv("DARLINGSERVER_STRICT");
++					strict = e && e[0] == '1';
++				}
++				if (strict) {
++					throw std::system_error(errno, std::generic_category(), "Failed to send messages through socket");
++				}
++				static unsigned dropped;
++				unsigned n = ++dropped;
++				if (n <= 16 || !(n & (n - 1))) {
++					dprintf(2, "darlingserver: d187-send-dropped errno=%d n=%u\n", errno, n);
++				}
++				_messages.pop_front();
++				ret = 0;
+ 			}
+ 		}
+ 
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 03ccdf4..1cb3176 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -550,6 +550,8 @@ std::shared_ptr<DarlingServer::Call> DarlingServer::Thread::pendingCall() const
+ 
+ #include <stdio.h>
+ #include <queue>
++#include <cerrno>
++#include <cstdlib>
+ 
+ /* lab 3 0228: counters for the S2C interrupt hold and the microthread run guard (first lines only, then every 1000th) */
+ static std::atomic<unsigned long> lab3Counts[5];
+@@ -699,6 +701,37 @@ void DarlingServer::Thread::microthreadWorker() {
+ 			if (call) {
+ 				self->pushCallReply(call, call->lab3FailureReply(-e.code().value()));
+ 			}
++		} catch (const std::exception& e) {
++			/* lab 3 v82 (D187, review 4.35 F1): any other exception from one call's processing (a malformed request, a
++			 * call that cannot send a basic reply, an allocation failure, an out-of-range value) escaped the microthread and
++			 * terminated darlingserver for every process of the device. It now fails only that call, as above, with -EFAULT.
++			 * DARLINGSERVER_STRICT=1 rethrows (debugging). */
++			static int strict = -1;
++			if (strict < 0) {
++				const char* s = getenv("DARLINGSERVER_STRICT");
++				strict = s && s[0] == '1';
++			}
++			if (strict) {
++				throw;
++			}
++			auto self = currentThreadVar;
++			std::shared_ptr<Call> call;
++			{
++				std::shared_lock lock(self->_rwlock);
++				auto& pending = (self->_interruptedForSignal && !self->_interrupts.empty()) ? self->_interrupts.top().interruptedCall : self->_activeCall;
++				if (pending.get() == callRaw) {
++					call = pending;
++				}
++			}
++			static unsigned d187n;
++			unsigned n = ++d187n;
++			if (n <= 16 || !(n & (n - 1))) {
++				dprintf(2, "darlingserver: d187-call-threw tid=%d call=%s what=%.160s replied=%d n=%u\n", (int)self->id(),
++					Call::callNumberToString(callNumber), e.what(), call ? 1 : 0, n);
++			}
++			if (call) {
++				self->pushCallReply(call, call->lab3FailureReply(-EFAULT));
++			}
+ 		}
+ 	}
+ 
+-- 
+2.43.0
+

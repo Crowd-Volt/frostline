@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 22:38:24 +0000
+Subject: [PATCH 183/202] fix(darling): per-task cap on darlingserver fds held
+ by shared memory descriptors (D188, review 4.35 F13)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/memory.h          |  1 +
+ .../darlingserver/duct-tape/src/memory.c      | 81 +++++++++++++++++++
+ 2 files changed, 82 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+index 09635a6..773f6a6 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+@@ -18,6 +18,7 @@ typedef struct dtape_map_shared_descriptor {
+ 	uint64_t size;
+ 	dtape_memory_backing_identity_t backing_identity;
+ 	bool sealed;   /* lab 2 C36: F_SEAL_WRITE|SHRINK|GROW applied: the pages never change, so private maps of it are copies */
++	int owner_pid;   /* lab 3 v82 D188: the task charged for this descriptor's fd (0: none) */
+ } dtape_map_shared_descriptor_t;
+ 
+ typedef struct dtape_map_shared_entry {
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 857d6bd..4b2baac 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -116,17 +116,97 @@ vm_map_t dtape_vm_map_create(struct dtape_task* task) {
+ 	return map;
+ };
+ 
++
++/* lab 3 v82 (D188, review 4.35 F13): every shared descriptor holds one darlingserver fd (its memfd) until its last port or
++ * mapping record goes away. One app could make ~1,000 memory entries (MAP_MEM_VM_COPY or read-only snapshots, D174) and keep
++ * the send rights: darlingserver reached its 1,024-fd limit and every kqchan registration of the device failed (the ownCloud
++ * symptom, now on purpose). Each descriptor is charged to the task that made it; a task over DARLINGSERVER_TASK_FD_CAP
++ * (default 512, half the limit; 0 = no cap) gets KERN_RESOURCE_SHORTAGE for new ones, as XNU answers when out of memory
++ * objects. The darlingserver fd limit is not raised. Each task's high-water marks are logged at 64, 128, 256, ... */
++#define DTAPE_FD_CHARGE_SLOTS 1024
++static struct { int pid; unsigned count, high; } dtape_fd_charges[DTAPE_FD_CHARGE_SLOTS];
++static int dtape_fd_charge_lock;   /* a spinlock: the sections are a few array operations (pthread.h clashes with the XNU headers here) */
++static void dtape_fd_lock(void) { while (__atomic_exchange_n(&dtape_fd_charge_lock, 1, __ATOMIC_ACQUIRE)) { while (__atomic_load_n(&dtape_fd_charge_lock, __ATOMIC_RELAXED)) {} } }
++static void dtape_fd_unlock(void) { __atomic_store_n(&dtape_fd_charge_lock, 0, __ATOMIC_RELEASE); }
++static unsigned dtape_fd_cap(void) {
++	static int cap = -1;
++	if (cap < 0) {
++		const char* e = getenv("DARLINGSERVER_TASK_FD_CAP");
++		cap = e ? atoi(e) : 512;
++		if (cap < 0) cap = 0;
++	}
++	return (unsigned)cap;
++}
++static int dtape_fd_charge_pid(void) {
++	thread_t th = current_thread();
++	if (!th || !th->task || th->task == kernel_task) return 0;
++	return pid_from_task(th->task);
++}
++/* returns the charged pid (0 = not charged), or -1 when the task is over its cap */
++static int dtape_fd_charge(void) {
++	unsigned cap = dtape_fd_cap();
++	int pid = cap ? dtape_fd_charge_pid() : 0;
++	if (pid <= 0) return 0;
++	int result = pid;
++	dtape_fd_lock();
++	unsigned i = (unsigned)pid % DTAPE_FD_CHARGE_SLOTS, free_slot = DTAPE_FD_CHARGE_SLOTS;
++	for (unsigned n = 0; n < DTAPE_FD_CHARGE_SLOTS; n++, i = (i + 1) % DTAPE_FD_CHARGE_SLOTS) {
++		if (dtape_fd_charges[i].pid == pid) { free_slot = i; break; }
++		if (dtape_fd_charges[i].pid == 0 && free_slot == DTAPE_FD_CHARGE_SLOTS) free_slot = i;
++		if (dtape_fd_charges[i].pid == 0) break;
++	}
++	if (free_slot == DTAPE_FD_CHARGE_SLOTS) {
++		result = 0;   /* table full (1,024 tasks with live descriptors): not charged */
++	} else if (dtape_fd_charges[free_slot].pid == pid && dtape_fd_charges[free_slot].count >= cap) {
++		static unsigned refused;
++		unsigned r = ++refused;
++		if (r <= 8 || !(r & (r - 1)))
++			dtape_log_error("d188-task-fd-cap pid=%d live=%u cap=%u refused=%u", pid, dtape_fd_charges[free_slot].count, cap, r);
++		result = -1;
++	} else {
++		dtape_fd_charges[free_slot].pid = pid;
++		unsigned c = ++dtape_fd_charges[free_slot].count;
++		if (c > dtape_fd_charges[free_slot].high) {
++			dtape_fd_charges[free_slot].high = c;
++			if (c >= 64 && !(c & (c - 1)))
++				dtape_log_error("d188-task-fd-high pid=%d live=%u", pid, c);
++		}
++	}
++	dtape_fd_unlock();
++	return result;
++}
++static void dtape_fd_uncharge(int pid) {
++	if (pid <= 0) return;
++	dtape_fd_lock();
++	unsigned i = (unsigned)pid % DTAPE_FD_CHARGE_SLOTS;
++	for (unsigned n = 0; n < DTAPE_FD_CHARGE_SLOTS; n++, i = (i + 1) % DTAPE_FD_CHARGE_SLOTS) {
++		if (dtape_fd_charges[i].pid == pid) {
++			if (dtape_fd_charges[i].count) dtape_fd_charges[i].count--;
++			/* the slot stays (an open-addressing chain must not break); a later task with this pid reuses it */
++			break;
++		}
++		if (dtape_fd_charges[i].pid == 0) break;
++	}
++	dtape_fd_unlock();
++}
++
+ static dtape_map_shared_descriptor_t* dtape_map_shared_descriptor_create(int memfd, uint64_t size) {
+ 	dtape_memory_backing_identity_t identity;
+ 	if (!dtape_hooks->get_file_identity || !dtape_hooks->get_file_identity(memfd, &identity)) {
+ 		return NULL;
+ 	}
++	int owner = dtape_fd_charge();
++	if (owner < 0) {
++		return NULL;   /* the callers answer KERN_RESOURCE_SHORTAGE and close the memfd */
++	}
+ 	dtape_map_shared_descriptor_t* desc = malloc(sizeof(dtape_map_shared_descriptor_t));
+ 	if (!desc) {
++		dtape_fd_uncharge(owner);
+ 		return NULL;
+ 	}
+ 
+ 	os_ref_init(&desc->refcount, NULL);
++	desc->owner_pid = owner;
+ 
+ 	desc->memfd = memfd;
+ 	desc->size = size;
+@@ -146,6 +226,7 @@ static void dtape_map_shared_descriptor_release(dtape_map_shared_descriptor_t* d
+ 	}
+ 
+ 	close(desc->memfd);
++	dtape_fd_uncharge(desc->owner_pid);
+ 	free(desc);
+ };
+ 
+-- 
+2.43.0
+

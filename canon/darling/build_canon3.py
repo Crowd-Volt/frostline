@@ -27,6 +27,15 @@ H84 = Path('/run/ios-linux-lab-1000/arm-workqueue/src/darling-wq-h84')
 BASE = Path('/run/ios-linux-lab-1000/fastloop-speed/o2')
 O2SRC = BASE / 'source'
 owner = Path(sys.argv[1]).resolve()
+# lab 3 v84 (L3-0415): a core linked without FROSTLINE_SYSTEM_LINK_ROOT keeps libsystem_kernel's flat-namespace calloc and
+# os_unfair_lock binds (-U); the simulator cache builder then refuses the image ("Could not find dependency libsystem_kernel"),
+# the cache is never admitted and VectorKit maps get CommonLibrary 0 bytes (red maps). MEASURED lab 3 v83: core-v83a.
+# Refuse such a build unless FROSTLINE_ALLOW_UNLINKED_CORE=1 asks for one (diagnostics only).
+if not os.environ.get('FROSTLINE_SYSTEM_LINK_ROOT') and os.environ.get('FROSTLINE_ALLOW_UNLINKED_CORE') != '1':
+    sys.exit('build_canon3: FROSTLINE_SYSTEM_LINK_ROOT is not set. A core linked without it is never admitted to the simulator '
+             'dyld cache (flat-namespace calloc/os_unfair_lock binds in libsystem_kernel). Set it to the admitted simulator '
+             'RuntimeRoot (<state>/cache/runtimes/ios-26.5-23F77-arm64/RuntimeRoot), or FROSTLINE_ALLOW_UNLINKED_CORE=1 for a '
+             'diagnostic core.')
 build, logs, art = owner / 'build', owner / 'logs', owner / 'artifacts'
 for d in (build, logs, art):
     d.mkdir(parents=True, exist_ok=True)
@@ -225,20 +234,24 @@ if rpc_changed:
 print('  rpc regenerated:', rpc_changed, 'units', len(rpc_units))
 
 # New sources (no plan unit): clone the csrctl.c unit of each emulation variant.
-NEW = 'src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/work_interval_ctl.c'
-assert NEW in changed
+# lab 3 v85 L3-0416: a list (D01's work_interval_ctl.c, D194's psynch_inproc.c); each is linked right after csrctl.c.o
+NEWS = ['src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/work_interval_ctl.c',
+        'src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c']
+NEWS = [n for n in NEWS if (T / n).exists()]
+assert NEWS[0].endswith('work_interval_ctl.c') and NEWS[0] in changed
 inserted_objs = {}
-for out, args in list(plan['compiles'].items()):
-    if out.endswith('/src/xnu_syscall/bsd/impl/misc/csrctl.c.o') and out.startswith(KERNEL + 'emulation/'):
-        nout = out.replace('csrctl.c.o', 'work_interval_ctl.c.o')
-        a = list(args)
-        a[a.index('-c') + 1] = str(T / NEW)
-        a[a.index('-o') + 1] = str(build / nout)
-        if '-MF' in a:
-            a[a.index('-MF') + 1] = str(build / nout) + '.d'
-        (checks if '/emulation_dyld.dir/' in out else compiles)[nout] = a
-        inserted_objs[out] = nout
-used.add(NEW)
+for NEW in NEWS:
+    for out, args in list(plan['compiles'].items()):
+        if out.endswith('/src/xnu_syscall/bsd/impl/misc/csrctl.c.o') and out.startswith(KERNEL + 'emulation/'):
+            nout = out.replace('misc/csrctl.c.o', NEW.split('/bsd/impl/')[1] + '.o')
+            a = list(args)
+            a[a.index('-c') + 1] = str(T / NEW)
+            a[a.index('-o') + 1] = str(build / nout)
+            if '-MF' in a:
+                a[a.index('-MF') + 1] = str(build / nout) + '.d'
+            (checks if '/emulation_dyld.dir/' in out else compiles)[nout] = a
+            inserted_objs.setdefault(out, []).append(nout)
+    used.add(NEW)
 
 # Every changed C source must be covered by at least one recompiled unit.
 csrc = {f for f in changed if f.endswith('.c') or f.endswith('.cpp')}
@@ -280,9 +293,10 @@ for line in rsp.read_text().splitlines():
     p, _, rest = line.strip().partition(' ')   # canon4.11: the last rsp line carries linker flags after its object (rpc.c.o)
     rel = p[len(B) + 1:] if p.startswith(B + '/') else p
     mapped.append((str(build / rel) if rel in compiles else p) + ((' ' + rest) if rest else ''))
-    if rel in inserted_objs and inserted_objs[rel] in compiles:
-        mapped.append(str(build / inserted_objs[rel])); n_ins += 1
-assert n_ins == 1, 'work_interval_ctl.o not inserted'
+    for nobj in inserted_objs.get(rel, []):
+        if nobj in compiles:
+            mapped.append(str(build / nobj)); n_ins += 1
+assert n_ins == len(NEWS), ('new objects not inserted', n_ins, NEWS)
 assert sum(1 for m in mapped if m.startswith(str(build))) == sum(1 for o in compiles if o.startswith(KERNEL) or o.startswith(LIBKQ)), 'rsp coverage'
 new_rsp = build / 'system_kernel.rsp'
 new_rsp.write_text('\n'.join(mapped) + '\n')

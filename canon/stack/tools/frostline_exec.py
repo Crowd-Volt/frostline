@@ -23,6 +23,7 @@ The tool may write only the mapped directories, the device prefix and the state'
 write boundary). Files it writes are owned by the invoking user.
 """
 import argparse
+import contextlib
 import fcntl
 import hashlib
 import importlib.util
@@ -59,6 +60,46 @@ def say(msg):
     sys.stderr.flush()
 
 
+# lab 4 t86: a tool that never returns held its device for 72 min and blocked `down` (CI runner lab-run, 4.36: the mldr main
+# thread sat in recvmsg). Every exec now ends by default; long builds pass --timeout or FROSTLINE_EXEC_TIMEOUT, 0 = none.
+DEFAULT_TIMEOUT_S = 1800
+
+
+def default_timeout():
+    v = os.environ.get('FROSTLINE_EXEC_TIMEOUT', '')
+    try:
+        t = float(v) if v.strip() else float(DEFAULT_TIMEOUT_S)
+    except ValueError:
+        raise ExecError(EXIT_EXEC, 'FROSTLINE_EXEC_TIMEOUT=%r is not a number of seconds' % v)
+    return max(t, 0.0)
+
+
+_SLOT_RECORD = {}
+
+
+def slot_record(statedir, i, **fields):
+    """lab 4 t86: who holds exec slot I (pid + its /proc start time), so `down` can end a stuck exec by exact PID.
+    No fields: the record is removed (the slot is being released)."""
+    p = Path(statedir) / 'exec-slots' / ('%d.json' % i)
+    if not fields:
+        _SLOT_RECORD.pop(i, None)
+        with contextlib.suppress(OSError):
+            p.unlink()
+        return
+    rec = _SLOT_RECORD.setdefault(i, {'pid': os.getpid(), 'start': proc_start(os.getpid())})
+    rec.update(fields)
+    tmp = p.with_name('.%d.json.%d' % (i, os.getpid()))
+    tmp.write_text(json.dumps(rec))
+    os.replace(tmp, p)
+
+
+def proc_start(pid):
+    try:
+        return int(open('/proc/%d/stat' % pid).read().rsplit(')', 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def parse(argv):
     ap = argparse.ArgumentParser(prog='frostline exec', description=__doc__.split('\n\n')[0])
     ap.add_argument('--map', action='append', default=[], metavar='HOST[:/GUEST]',
@@ -68,7 +109,8 @@ def parse(argv):
                          'read-only); HOST=GUEST shows HOST at the absolute path GUEST (a staged copy at its original path)')
     ap.add_argument('--same-path-rw', action='store_true', help='the --same-path directories are writable too (Landlock)')
     ap.add_argument('--env', action='append', default=[], metavar='K=V', help='extra environment for the tool')
-    ap.add_argument('--timeout', type=float, default=0, help='kill the tool after S seconds (exit 124); 0 = none')
+    ap.add_argument('--timeout', type=float, default=None,
+                    help='kill the tool after S seconds (exit 124); 0 = none (default %d, or FROSTLINE_EXEC_TIMEOUT)' % DEFAULT_TIMEOUT_S)
     ap.add_argument('--cwd', help='working directory: a mapped guest path (default: the first map, else a scratch dir)')
     ap.add_argument('--up', nargs='?', const='settings', metavar='APP',
                     help='no device up: start one with this app first (default Settings) and leave it up')
@@ -658,6 +700,8 @@ def main(argv, fl):
     rep = {'ok': False, 'cmd': 'exec'}
     try:
         a = parse(argv)
+        if getattr(a, 'timeout', 0) is None:
+            a.timeout = default_timeout()
         validate_program_path(a.program)
         member_environment(a, fl)
     except ExecError as e:
@@ -943,7 +987,9 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         rep['_member_fds'] = len(member_fds)
         guard = load_guard(fl)
         slot_fd, slot_i, slot_wait = slot(fl.STATE, a.timeout)
-        rep.update(slot=slot_i, slot_wait_s=slot_wait, landlock=outputs)
+        rep.update(slot=slot_i, slot_wait_s=slot_wait, landlock=outputs, timeout_s=a.timeout)
+        with contextlib.suppress(OSError):
+            slot_record(fl.STATE, slot_i, program=os.path.basename(a.program or ''), t=time.time())
         activity(fl)   # canon4.25 goal 6: an exec-host device's idle clock restarts (and while the slot is held it never ends)
         try:
             libc = __import__('ctypes').CDLL(None, use_errno=True)
@@ -962,6 +1008,8 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             proc = subprocess.Popen([mldr, host_prog] + list(a.args), env=env, cwd=cwd, preexec_fn=confine,
                                     close_fds=True, stdout=pipe, stderr=pipe)
             rep['pid'] = proc.pid
+            with contextlib.suppress(OSError):
+                slot_record(fl.STATE, slot_i, tool=proc.pid)
             for fd in member_fds:
                 os.close(fd)
             member_fds = []
@@ -1008,6 +1056,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             for fd in member_fds:
                 os.close(fd)
             activity(fl)
+            slot_record(fl.STATE, slot_i)
             os.close(slot_fd)
     keep_diag = bool(a.diag)
     if timed_out:

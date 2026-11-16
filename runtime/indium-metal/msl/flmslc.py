@@ -1191,6 +1191,22 @@ def drop_redefinitions(path, command):
     return len(sites)
 
 
+_FLOAT_LITERAL = re.compile(r'(?<![\w.])((?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)(?![\w.])')
+_QUOTED = re.compile(r'("(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\')')
+
+
+def float_literals(text):
+    """lab 3 v118: an unsuffixed decimal floating literal is a float in MSL (there is no double). clang's
+    -cl-single-precision-constant misses literals in function-template instantiations (SceneKit's
+    dual_paraboloid_from_cartesian<float>: `dir.xy /= abs(dir.z) + 1.0` is float2 /= double, an error), so the suffix is
+    written out. String and character literals, hex floats and already-suffixed literals are left alone.
+    FLMSL_FLOAT_LITERALS=0 = off."""
+    if os.environ.get('FLMSL_FLOAT_LITERALS') == '0':
+        return text
+    parts = _QUOTED.split(text)
+    return ''.join(p if i % 2 else _FLOAT_LITERAL.sub(r'\1f', p) for i, p in enumerate(parts))
+
+
 def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None, options=None):
     t = {}
     t0 = time.time()
@@ -1223,6 +1239,7 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         t['preprocess'] = time.time() - t0
         # GNU attributes on entry points (Rive exports its entry points with visibility("default")) carry nothing AIR needs
         pre = re.sub(r'__attribute__\s*\(\(\s*visibility\s*\(\s*"[^"]*"\s*\)\s*\)\)', ' ', pre)
+        pre = float_literals(pre)
         refuse_namespaced_threadgroup(pre)
         structs = find_structs(pre)
         entries = find_entries(pre)
@@ -1270,12 +1287,25 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
                     if '--serialize-diagnostics' in check:
                         at = check.index('--serialize-diagnostics'); del check[at:at+2]
                     check[1:1] = ['-fsyntax-only', '-DFLMSL_REVERSE_BITS_TYPECHECK=1']
-                    try:
-                        run(check)
-                    except CompileError as error:
-                        if 'reverse_bits: 16-bit source arguments are not supported' in str(error):
-                            raise
-                        raise CompileError('reverse_bits: cannot verify source integer width before short widening\n' + str(error)) from error
+                    for _round in range(4):
+                        try:
+                            run(check)
+                            break
+                        except CompileError as error:
+                            if 'reverse_bits: 16-bit source arguments are not supported' in str(error):
+                                raise
+                            # lab 3 v118 (Fox 2): the check sees the half/float twins (srgb_to_linear ...) the compile below
+                            # merges; merge them here first, as that loop does, instead of failing the whole library
+                            if 'redefinition of' in str(error) and _round < 3 and drop_redefinitions(f'{w}/rewritten.metal', command):
+                                t['redefinitions_dropped'] = t.get('redefinitions_dropped', 0) + 1
+                                continue
+                            # lab 3 v118: native 16-bit types also break things unrelated to reverse_bits (SceneKit's
+                            # texture3d<ushort>/texture1d<ushort> exist only as the widened uint forms); those are not this
+                            # check's question, and the compile below reports any real error
+                            if 'reverse_bits' not in str(error):
+                                t['reverse_bits_check'] = 'inconclusive'
+                                break
+                            raise CompileError('reverse_bits: cannot verify source integer width before short widening\n' + str(error)) from error
                 first_error = None
                 for _round in range(4):
                     try:

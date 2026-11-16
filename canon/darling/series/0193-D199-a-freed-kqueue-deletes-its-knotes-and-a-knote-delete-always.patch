@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lab3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 11:35:51 +0000
+Subject: [PATCH 192/202] fix(libkqueue): a freed kqueue deletes its knotes,
+ and a knote delete always closes its descriptor (D199)
+
+filter_unregister_all had knote_free_all commented out (XXX-FIXME): closing a kqueue left every knote behind, and a
+Mach-port or proc knote holds a kqchan socket whose peer is a darlingserver descriptor. The machport/proc delete also
+returned before closing when EPOLL_CTL_DEL failed. darlingserver reached 936-1,023 descriptors (655-700 kqchan
+sockets, all of live processes) during CompatProbe and refused the next Mach-port knote with EMFILE (canon 4.35 gate
+trap). Bounded diagnostics: d199-kqueue-free, d199-knote-delete-epoll-del-failed.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/external/libkqueue/src/common/filter.c  | 36 +++++++++++++++++++--
+ src/external/libkqueue/src/linux/machport.c |  8 +++--
+ src/external/libkqueue/src/linux/proc.c     |  8 +++--
+ 3 files changed, 45 insertions(+), 7 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/filter.c b/src/external/libkqueue/src/common/filter.c
+index a9a6512..b8528e3 100644
+--- a/src/external/libkqueue/src/common/filter.c
++++ b/src/external/libkqueue/src/common/filter.c
+@@ -116,6 +116,8 @@ filter_register_all(struct kqueue *kq)
+     }
+ }
+ 
++RB_PROTOTYPE(knt, knote, kn_entries, knote_cmp)   /* Darling D199: knote.c generates it */
++
+ void
+ filter_unregister_all(struct kqueue *kq)
+ {
+@@ -125,12 +127,40 @@ filter_unregister_all(struct kqueue *kq)
+         if (kq->kq_filt[i].kf_id == 0)
+             continue;
+ 
++        /* Darling D199 (lab 3 v85): free every knote still registered on this kqueue. This used to be an XXX-FIXME: a
++         * closed kqueue left its knotes behind, and a Mach-port or proc knote holds a kqchan socket whose other end is a
++         * darlingserver descriptor. Processes that create and close kqueues (workloops, XPC) leaked them until
++         * darlingserver hit its descriptor limit and refused the next Mach-port knote with EMFILE (canon 4.35's gate
++         * trap). Done before kf_destroy and filter_free, as an EV_DELETE would. */
++        {
++            struct filter *filt = &kq->kq_filt[i];
++            struct knote *kn;
++            unsigned freed = 0;
++            for (;;) {
++                pthread_rwlock_wrlock(&filt->kf_knote_mtx);
++                kn = RB_MIN(knt, &filt->kf_knote);
++                if (kn != NULL)
++                    RB_REMOVE(knt, &filt->kf_knote, kn);
++                pthread_rwlock_unlock(&filt->kf_knote_mtx);
++                if (kn == NULL)
++                    break;
++                if (!(kn->kn_flags & KNFL_KNOTE_DELETED)) {
++                    filt->kn_delete(filt, kn);
++                    kn->kn_flags |= KNFL_KNOTE_DELETED;
++                    knote_release(kn);
++                }
++                freed++;
++            }
++            if (freed) {   /* bounded: the first 8, then powers of two */
++                static unsigned d199k; unsigned n = __sync_add_and_fetch(&d199k, 1);
++                if (n <= 8 || !(n & (n - 1)))
++                    fprintf(stderr, "darling: d199-kqueue-free filter=%d knotes=%u n=%u\n", filt->kf_id, freed, n);
++            }
++        }
++
+         if (kq->kq_filt[i].kf_destroy != NULL) 
+             kq->kq_filt[i].kf_destroy(&kq->kq_filt[i]);
+ 
+-        //XXX-FIXME
+-        //knote_free_all(&kq->kq_filt[i]);
+-
+         if (kqops.filter_free != NULL)
+             kqops.filter_free(kq, &kq->kq_filt[i]);
+ 	}
+diff --git a/src/external/libkqueue/src/linux/machport.c b/src/external/libkqueue/src/linux/machport.c
+index b31923b..a565b39 100644
+--- a/src/external/libkqueue/src/linux/machport.c
++++ b/src/external/libkqueue/src/linux/machport.c
+@@ -319,8 +319,12 @@ evfilt_machport_knote_delete(struct filter *filt, struct knote *kn)
+     trace_knote("delete",kn);
+     if ((kn->kev.flags & EV_DISABLE) == 0) {
+         if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_DEL, kn->kdata.kn_dupfd, NULL) < 0) {
+-            dbg_perror("epoll_ctl(2)");
+-            return (-1);
++            /* Darling D199 (lab 3 v85): the knote is being freed either way, so its descriptor must be closed even when
++             * epoll no longer has it. The early return leaked the kqchan socket here, and darlingserver's end with it
++             * (darlingserver ran out of descriptors in canon 4.35's gate). Bounded diagnostic. */
++            static unsigned d199n; unsigned n = __sync_add_and_fetch(&d199n, 1);
++            if (n <= 8 || !(n & (n - 1)))
++                fprintf(stderr, "darling: d199-knote-delete-epoll-del-failed filter=machport errno=%d fd=%d n=%u\n", errno, kn->kdata.kn_dupfd, n);
+         }
+     }
+ 
+diff --git a/src/external/libkqueue/src/linux/proc.c b/src/external/libkqueue/src/linux/proc.c
+index 433a9b3..8ffdadd 100644
+--- a/src/external/libkqueue/src/linux/proc.c
++++ b/src/external/libkqueue/src/linux/proc.c
+@@ -255,8 +255,12 @@ evfilt_proc_knote_delete(struct filter *filt, struct knote *kn)
+ {
+     if ((kn->kev.flags & EV_DISABLE) == 0) {
+         if (epoll_ctl(kn->kn_epollfd, EPOLL_CTL_DEL, kn->kdata.kn_dupfd, NULL) < 0) {
+-            dbg_perror("epoll_ctl(2)");
+-            return (-1);
++            /* Darling D199 (lab 3 v85): the knote is being freed either way, so its descriptor must be closed even when
++             * epoll no longer has it. The early return leaked the kqchan socket here, and darlingserver's end with it
++             * (darlingserver ran out of descriptors in canon 4.35's gate). Bounded diagnostic. */
++            static unsigned d199n; unsigned n = __sync_add_and_fetch(&d199n, 1);
++            if (n <= 8 || !(n & (n - 1)))
++                fprintf(stderr, "darling: d199-knote-delete-epoll-del-failed filter=proc errno=%d fd=%d n=%u\n", errno, kn->kdata.kn_dupfd, n);
+         }
+     }
+ 
+-- 
+2.43.0
+

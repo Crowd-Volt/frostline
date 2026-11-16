@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 18:57:33 +0000
+Subject: [PATCH 200/202] fix(darling): pair shared fd callers with reservation
+ tokens (D212 split)
+
+Use lab2 t74 callers-only patch after common D215 and D203; no original D212 or monolithic D215.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/memory.c         | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 3e2e772..56849cb 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1466,6 +1466,16 @@ int dtape_memory_shanon_register(dtape_task_t* task, uint64_t address, uint64_t
+ 		return dtape_shanon_refuse(-22 /* EINVAL */, "unaligned range", address, size);
+ 	}
+ 	vm_map_t map = task->xnu_task.map;
++	/* D215: SCM_RIGHTS has already installed fd. Sweep before a fresh
++	 * retention census; this cannot prevent receive-table exhaustion. */
++	dtape_mutex_lock(&map->shared_entry_lock);
++	dtape_map_sweep_shared_entries_locked(map);
++	dtape_mutex_unlock(&map->shared_entry_lock);
++	long live, budget;
++	if (!dtape_fd_budget_retains(&live, &budget)) {
++		close(fd);
++		return dtape_shanon_refuse(KERN_RESOURCE_SHORTAGE, "server fd budget", address, size);
++	}
+ 	long fd_size = lseek(fd, 0, 2 /* SEEK_END */);
+ 	if (fd_size < 0 || (uint64_t)fd_size < offset + size) {
+ 		close(fd);
+@@ -1474,7 +1484,7 @@ int dtape_memory_shanon_register(dtape_task_t* task, uint64_t address, uint64_t
+ 	dtape_map_shared_descriptor_t* descriptor = dtape_map_shared_descriptor_create(fd, (uint64_t)fd_size);
+ 	if (!descriptor) {
+ 		close(fd);
+-		return dtape_shanon_refuse(-12 /* ENOMEM */, "descriptor", address, size);
++		return dtape_shanon_refuse(KERN_RESOURCE_SHORTAGE, "descriptor", address, size);
+ 	}
+ 	unsigned long long inode = (unsigned long long)descriptor->backing_identity.inode;
+ 	dtape_map_shared_entry_t* entry = dtape_map_shared_entry_create(address, size, offset / page_size, descriptor);
+@@ -1538,13 +1548,13 @@ int dtape_memory_shanon_fd(dtape_task_t* task, uint64_t address, uint64_t size,
+ 	if (count == 1 && entries[0]->address <= address && address - entries[0]->address <= entries[0]->size &&
+ 		size <= entries[0]->size - (address - entries[0]->address) && dtape_memory_entry_is_live(entries[0], &region) &&
+ 		!entries[0]->descriptor->sealed) {
+-		int fd = dup(entries[0]->descriptor->memfd);
++		int fd = dtape_fd_budget_dup(entries[0]->descriptor->memfd);
+ 		if (fd >= 0) {
+ 			*out_fd = fd;
+ 			*out_offset = entries[0]->page_offset * page_size + (address - entries[0]->address);
+ 			code = 0;
+ 		} else {
+-			code = -24 /* EMFILE */;
++			code = KERN_RESOURCE_SHORTAGE;
+ 		}
+ 	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+-- 
+2.43.0
+

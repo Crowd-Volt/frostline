@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 18:57:46 +0000
+Subject: [PATCH 202/202] fix(darling): classify devzero mappings by access
+ flags (D214)
+
+Replay lab2 access-mode correction after paired shared-anon protocol.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../emulation/src/xnu_syscall/bsd/impl/mman/mman.c           | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
+index 7e424e2..5568896 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/mman.c
+@@ -39,7 +39,10 @@ void __fl_d210_init(const char* v)
+ static int d210_is_dev_zero(int fd)
+ {
+ 	unsigned long long st[16];
+-	if (fd < 0 || LINUX_SYSCALL2(__NR_fstat, fd, st) < 0)
++	/* D214: retain the kernel's original access checks and VM_MAYWRITE for
++	 * RO/WO descriptors, including later mprotect upgrades. Linux F_GETFL=3. */
++	if (fd < 0 || (LINUX_SYSCALL3(__NR_fcntl, fd, 3, 0) & 3) != 2 ||
++	    LINUX_SYSCALL2(__NR_fstat, fd, st) < 0)
+ 		return 0;
+ 	unsigned int mode = *(unsigned int*)((char*)st + 16);
+ 	unsigned long long rdev = *(unsigned long long*)((char*)st + 32);
+-- 
+2.43.0
+

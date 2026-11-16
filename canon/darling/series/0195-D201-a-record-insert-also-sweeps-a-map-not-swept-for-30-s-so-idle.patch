@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 13:00:59 +0000
+Subject: [PATCH 194/202] fix(darlingserver): a record insert also sweeps a map
+ not swept for 30 s, so idle tasks drop dead memory-entry records (D201)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/memory.h            |  1 +
+ .../darlingserver/duct-tape/src/memory.c        | 17 +++++++++++++++++
+ 2 files changed, 18 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+index 773f6a6..e29c77c 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/memory.h
+@@ -44,6 +44,7 @@ struct _vm_map {
+ 	/* Records in shared_entries, and the count at which the next liveness sweep runs (shared_entry_lock). */
+ 	size_t shared_entry_count;
+ 	size_t shared_entry_sweep_at;
++	long shared_entry_swept_ms;   /* lab 3 v86 D201: monotonic ms of the last liveness sweep (0: never) */
+ 	/* lab 2 C36: recent private (copy-on-write) mappings of sealed memfds made by darlingserver, oldest first (shared_entry_lock).
+ 	 * Each holds a descriptor reference (one fd), so the list is short and the oldest is dropped when it is full. */
+ 	dtape_map_shared_entry_t* private_entries[16];
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index d65777a..f557ba8 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -111,6 +111,7 @@ vm_map_t dtape_vm_map_create(struct dtape_task* task) {
+ 	map->memory_entry_export_active = false;
+ 	map->shared_entry_count = 0;
+ 	map->shared_entry_sweep_at = DTAPE_SHARED_ENTRY_SWEEP_SLACK;
++	map->shared_entry_swept_ms = 0;   /* D201 */
+ 	map->private_entry_count = 0;   /* lab 2 C36 */
+ 
+ 	return map;
+@@ -460,6 +461,7 @@ static bool dtape_shared_entry_still_mapped(const dtape_shared_region_list_t* li
+ 
+ static void dtape_map_sweep_shared_entries_locked(dtape_map_t* map) {
+ 	size_t before = map->shared_entry_count;
++	map->shared_entry_swept_ms = dtape_fd_now_ms();   /* D201 */
+ 	dtape_shared_region_list_t list = {0};
+ 	if (!map->dtape_task || !dtape_hooks->task_iterate_shared_regions ||
+ 		!dtape_hooks->task_iterate_shared_regions(map->dtape_task->context, dtape_shared_region_collect, &list) || list.failed) {
+@@ -489,9 +491,24 @@ static void dtape_map_sweep_shared_entries_locked(dtape_map_t* map) {
+ 		before, dropped, live, list.count, map->shared_entry_sweep_at);
+ };
+ 
++/* lab 3 v86 (D201): the growth trigger alone let an idle task keep up to 64 dead records, each holding its memfd: a device
++ * that makes one memory entry a minute (the status bar's new backing store, mapped by the render host, the old one unmapped)
++ * gained one unmapped `darling-memory-entry` memfd per minute that no sweep ever reached (canon 4.35.2 fd gate: 60 per hour
++ * per device). A record insert now also sweeps the map when its last sweep is older than DARLINGSERVER_RECORD_SWEEP_MS
++ * (default 30000; 0 = growth only, as before). One /proc/PID/maps read per map per interval at most, and only on inserts. */
++static long dtape_record_sweep_ms(void) {
++	static int v = -2;
++	if (v == -2) { const char* e = getenv("DARLINGSERVER_RECORD_SWEEP_MS"); v = e ? atoi(e) : 30000; if (v < 0) v = 0; }
++	return v;
++}
+ static void dtape_map_maybe_sweep_shared_entries_locked(dtape_map_t* map) {
+ 	if (map->shared_entry_count >= map->shared_entry_sweep_at) {
+ 		dtape_map_sweep_shared_entries_locked(map);
++		return;
++	}
++	long every = dtape_record_sweep_ms();
++	if (every && map->shared_entry_count > 1 && dtape_fd_now_ms() - map->shared_entry_swept_ms >= every) {
++		dtape_map_sweep_shared_entries_locked(map);
+ 	}
+ };
+ 
+-- 
+2.43.0
+

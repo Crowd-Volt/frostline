@@ -21,17 +21,17 @@
   "usable": {
     "wait_s": 40,
     "any_label": [
-      "What\u2019s New",
+      "What’s New",
       "Games"
     ],
     "min_interactive": 1,
-    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/delta/step00): What\u2019s New sheet, close \"Close\" {16,88}. from source Delta/Base.lproj/Main.storyboard:174,41; Game Selection/GamesViewController.swift:291-298 presents What\u2019s New on fresh launch.",
+    "note": "MEASURED Mac 11-12 (apps/mac-gt/wave5-ax/delta/step00): What’s New sheet, close \"Close\" {16,88}. from source Delta/Base.lproj/Main.storyboard:174,41; Game Selection/GamesViewController.swift:291-298 presents What’s New on fresh launch.",
     "before": [
       {
         "tap_label": "Close",
         "optional": true,
         "wait": 10,
-        "note": "VERIFIED Delta/Game Selection/GamesViewController.swift:291-298 presents first-run What\u2019s New; Delta/Base.lproj/Main.storyboard:188-192 buttonType close -> dismissWhatsNew. INFERRED UIKit standard close AX label Close."
+        "note": "VERIFIED Delta/Game Selection/GamesViewController.swift:291-298 presents first-run What’s New; Delta/Base.lproj/Main.storyboard:188-192 buttonType close -> dismissWhatsNew. INFERRED UIKit standard close AX label Close."
       }
     ]
   },
@@ -67,20 +67,26 @@
       {
         "tap_label": "wave5.nes, File",
         "contains": true,
-        "wait": 15,
-        "note": "MEASURED lab 2 t53 picking steps: choose the File row, avoiding the app container with the same basename. Fixture seed unchanged."
+        "wait": 3,
+        "note": "MEASURED lab 2 t53 picking steps: choose the File row, avoiding the app container with the same basename. Fixture seed unchanged. MEASURED lab 2 t113: the importer allows multiple selection; this tap only selects (checkmark); the picker's Open bar button then appears."
+      },
+      {
+        "wait": 2,
+        "note": "MEASURED lab 2 t113: Open tapped right after the selection imported 1 of 2 times (the hosted bar button's appearance; tap-label's settle saw the app's screen stable after 0.2 s), 2 of 2 with 2 s between."
       },
       {
         "tap_label": "Open",
         "wait": 10,
-        "optional": true,
-        "note": "MEASURED lab 2 t53: confirm document selection with Open when the picker offers it."
+        "note": "MEASURED lab 2 t113: Open imports the selection (wave5 appears in the NES list). Required: optional, a lost tap passed silently and the game never launched."
+      },
+      {
+        "wait": 5,
+        "note": "MEASURED lab 2 t113: after Open the hosted picker takes over 1 s to dismiss; the app's list (and its new wave5 tile) is in the tree at once, so a tile tap 0.9 s after Open landed on the dismissing picker and the game never launched (4.36, also with #567)."
       },
       {
         "tap_label": "wave5",
-        "contains": true,
         "wait": 30,
-        "note": "VERIFIED Delta/Database/DatabaseManager.swift:416 derives game name from basename without extension; Delta/Game Selection/GameCollectionViewController.swift:586-599 launches selected game. INFERRED novel homebrew has no metadata match."
+        "note": "VERIFIED Delta/Database/DatabaseManager.swift:416 derives game name from basename without extension; Delta/Game Selection/GameCollectionViewController.swift:586-599 launches selected game. INFERRED novel homebrew has no metadata match. MEASURED lab 2 t113: exact label (the game tile is \"wave5\"); with contains it matched the picker row \"wave5.nes, File\" while the import still dismissed the picker, and the game never launched."
       },
       {
         "screenshot": "nes-running",

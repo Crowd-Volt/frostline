@@ -164,6 +164,7 @@ for n in (2, 3, 4):
         E = vt(base, n)
         w(f"FLMSL_INLINE {T} frexp({T} x, {E}& exponent) {{ {T} r; for (int i = 0; i < {n}; ++i) {{ int e; r[i] = __msl_math::frexp(x[i], e); exponent[i] = e; }} return r; }}")
     w(f"FLMSL_INLINE {T} modf({T} x, {T}& integral) {{ {T} r; for (int i = 0; i < {n}; ++i) {{ float whole; r[i] = __msl_math::modf(x[i], whole); integral[i] = whole; }} return r; }}")
+    w(f"FLMSL_INLINE {T} copysign({T} x, {T} y) {{ {T} r; for (int i = 0; i < {n}; ++i) r[i] = metal::copysign(x[i], y[i]); return r; }}")   # lab 3 v118
 w("}")
 # MSL 4.1 section 6.10.1: an execution rendezvous plus selected memory fences.
 # L3-0334 consumes the first air.wg.barrier argument as the Metal memory flags.
@@ -423,6 +424,7 @@ FLMSL_INLINE float determinant(float2x2 m) { return m.columns[0].x * m.columns[1
 FLMSL_INLINE float determinant(float3x3 m) { return dot(m.columns[0], cross(m.columns[1], m.columns[2])); }""")
 w("""int __air_tex_width_2d(__global _texture_2d_t*, uint) __asm__("air.get_width_texture_2d");
 int __air_tex_height_2d(__global _texture_2d_t*, uint) __asm__("air.get_height_texture_2d");
+int __air_tex_levels_2d(__global _texture_2d_t*) __asm__("air.get_num_mip_levels_texture_2d");   // lab 3 v118: measured (SceneKit)
 template<class T, access A = access::sample> struct texture2d;
 """)
 for t in ["float", "int", "uint"] + ([] if HALF_IS_FLOAT else ["half"]):
@@ -440,7 +442,27 @@ for t in ["float", "int", "uint"] + ([] if HALF_IS_FLOAT else ["half"]):
 {"" if SHORT_IS_INT else f"  FLMSL_INLINE {t}4 read(ushort2 c, uint lod = 0) const {{{{ return __air_read_2d_{t}(t, __builtin_convertvector(c, uint2), lod); }}}}"}
   FLMSL_INLINE uint get_width(uint lod = 0) const {{ return (uint)__air_tex_width_2d(t, lod); }}
   FLMSL_INLINE uint get_height(uint lod = 0) const {{ return (uint)__air_tex_height_2d(t, lod); }}
+  FLMSL_INLINE uint get_num_mip_levels() const {{ return (uint)__air_tex_levels_2d(t); }}
 }};""")
+# lab 3 v118 (Fox 2): cube textures, sample and size only. Measured AIR shapes (SceneKit's default.metallib, LLVM 19):
+#   { <4 x float>, i8 } air.sample_texture_cube.v4f32(texture, sampler, <3 x float>, i1 lod-is-level, float lod-or-bias, float min_lod_clamp, i32 0)
+#   i32 air.get_width_texture_cube(texture, i32 lod) / air.get_height_texture_cube
+#   i32 air.get_num_mip_levels_texture_cube(texture) (and _2d)
+# Only the float form is measured, so texturecube<int|uint> stays undeclared; read/write/gather/gradient have no measured
+# shape here and are not declared (a source using them fails to compile, as before).
+w("""float4 __air_sample_cube_float(__global _texture_cube_t*, __constant _sampler_t*, float3, bool, float, float, int) __asm__("air.sample_texture_cube.v4f32");
+int __air_tex_width_cube(__global _texture_cube_t*, uint) __asm__("air.get_width_texture_cube");
+int __air_tex_height_cube(__global _texture_cube_t*, uint) __asm__("air.get_height_texture_cube");
+int __air_tex_levels_cube(__global _texture_cube_t*) __asm__("air.get_num_mip_levels_texture_cube");
+template<class T, access A = access::sample> struct texturecube;
+template<access A> struct texturecube<float, A> { __global _texture_cube_t* t;
+  FLMSL_INLINE float4 sample(sampler s, float3 c) const { return __air_sample_cube_float(t, s.ptr(), c, false, 0.0f, 0.0f, 0); }
+  FLMSL_INLINE float4 sample(sampler s, float3 c, level l) const { return __air_sample_cube_float(t, s.ptr(), c, true, l.lod, 0.0f, 0); }
+  FLMSL_INLINE float4 sample(sampler s, float3 c, bias b) const { return __air_sample_cube_float(t, s.ptr(), c, false, b.value, 0.0f, 0); }
+  FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_cube(t, lod); }
+  FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_cube(t, lod); }
+  FLMSL_INLINE uint get_num_mip_levels() const { return (uint)__air_tex_levels_cube(t); }
+};""")
 # MSL 6.13.4: array coordinates contain spatial coordinates plus a separate layer.
 w("template<class T, access A = access::sample> struct texture2d_array;")
 for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")]:
@@ -450,6 +472,7 @@ for t, tt in [("float", "f32"), ("int", "i32"), ("uint", "i32")]:
     w(f"""template<access A> struct texture2d_array<{t}, A> {{ __global _texture_2d_t* t;
   FLMSL_INLINE uint get_width(uint lod = 0) const {{ return (uint)__air_tex_width_2d(t, lod); }}
   FLMSL_INLINE uint get_height(uint lod = 0) const {{ return (uint)__air_tex_height_2d(t, lod); }}
+  FLMSL_INLINE uint get_num_mip_levels() const {{ return (uint)__air_tex_levels_2d(t); }}   // lab 3 v118: the 2D query, as get_width (SceneKit probe arrays)
   FLMSL_INLINE {t}4 read(uint2 coord, uint layer, uint lod = 0) const {{ static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_2da_{t}(t, coord, layer, lod); }}
   FLMSL_INLINE void write({t}4 value, uint2 coord, uint layer, uint lod = 0) const {{ static_assert(A == access::write || A == access::read_write, "write requires write/read_write access"); __air_write_2da_{t}(t, coord, layer, value, lod); }}
   FLMSL_INLINE {t}4 sample(sampler s, float2 c, uint layer) const {{ static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_{t}(t, s.ptr(), c, (int)layer, true, (int2)0, false, 0.0f, 0.0f, 0); }}

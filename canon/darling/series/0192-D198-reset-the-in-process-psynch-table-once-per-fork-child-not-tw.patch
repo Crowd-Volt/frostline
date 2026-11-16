@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lab3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 10:55:15 +0000
+Subject: [PATCH 191/202] fix(darling): reset the in-process psynch table once
+ per fork child, not twice (D198)
+
+A fork child ran __psynch_inproc_postfork twice (sys_fork, then mach_driver_init(NULL) during libSystem atfork-child
+handling); psynch state created in between (an atfork unlock prepost) was wiped and a later lock could sleep for ever.
+The reset is now keyed by pid.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+index 85dc5ba..4e7be7f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/psynch/psynch_inproc.c
+@@ -603,6 +603,7 @@ static struct ksyn_waitq_element* pi_find_port_kwe(void* head, thread_t th)
+ /* ---- process state: set up on first use, reset in a fork child ------------------------------------------------------ */
+ static pi_lock_t pi_list_lock_storage;
+ static uint32_t pi_ready;   /* 0 none, 1 initialising, 2 ready */
++static int pi_table_pid;    /* the process the table belongs to (D198) */
+ 
+ static void pi_setup(void)
+ {
+@@ -623,6 +624,8 @@ static void pi_setup(void)
+ 			pi_tt = (struct pi_tt_entry*)m;
+ 		}
+ 		pi_pth_proc_hashinit(current_proc());
++		if (pi_table_pid == 0)
++			pi_table_pid = (int)LINUX_SYSCALL(__NR_getpid);
+ 		__atomic_store_n(&pi_ready, 2, __ATOMIC_RELEASE);
+ 		return;
+ 	}
+@@ -654,9 +657,17 @@ static struct pi_thread* pi_thread_slow(uintptr_t tp)
+ 	return t;
+ }
+ 
+-/* fork child: the parent's queues hold the parent's threads; the child starts with an empty table (its memory leaks) */
++/* fork child: the parent's queues hold the parent's threads; the child starts with an empty table (its memory leaks).
++ * lab 3 v85 D198: a child calls this twice (sys_fork, then mach_driver_init(NULL) in libSystem's atfork-child sequence).
++ * Whatever psynch state the child made in between (an atfork unlock's mutexdrop prepost) was wiped by the second call, and
++ * the next lock of that mutex could sleep for ever (ps85's fork phase hung once in ~80 rounds on v85e, MEASURED; this is the
++ * suspected mechanism, INFERRED). Reset once per pid. */
+ void __psynch_inproc_postfork(void)
+ {
++	int pid = (int)LINUX_SYSCALL(__NR_getpid);
++	if (pid == __atomic_load_n(&pi_table_pid, __ATOMIC_ACQUIRE))
++		return;
++	__atomic_store_n(&pi_table_pid, pid, __ATOMIC_RELEASE);
+ 	pi_list_lock_storage.v = 0;
+ 	for (int i = 0; i < pi_nzones; i++)
+ 	{
+-- 
+2.43.0
+

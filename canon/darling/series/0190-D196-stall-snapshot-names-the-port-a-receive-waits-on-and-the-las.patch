@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: lab3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 07:41:55 +0000
+Subject: [PATCH 189/202] feat(darlingserver): stall snapshot names the port a
+ receive waits on and the last send (D196, diagnostic)
+
+Every snapshot line of a thread in a Mach receive adds the waited port (address, receiver pid, msgcount/qlimit);
+every thread adds its last send (msgh_id, destination name and port, receiver pid, queue n/q at send, reply port).
+A full queue and its blocked senders and drainer correlate by port address across lines.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../include/darlingserver/duct-tape.h         |  1 +
+ .../darlingserver/duct-tape/thread.h          |  5 ++
+ .../darlingserver/duct-tape/src/thread.c      | 55 +++++++++++++++++++
+ .../duct-tape/xnu/osfmk/ipc/mach_msg.c        | 10 ++++
+ src/external/darlingserver/src/thread.cpp     |  3 +
+ 5 files changed, 74 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+index 9fd7522..902df6a 100644
+--- a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
++++ b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape.h
+@@ -106,6 +106,7 @@ int dtape_thread_lab3_receive_stranded(dtape_thread_t* thread, uint64_t* waitq_o
+ int dtape_thread_lab3_receive_unstrand(dtape_thread_t* thread, uint64_t expected_waitq);
+ /* racy diagnostic read: TH_* state, wait_result, block_hint, ith_state, waitq type (0 = none) */
+ void dtape_thread_lab3_describe(dtape_thread_t* thread, uint32_t out[5]);
++void dtape_thread_lab3_ipc_describe(dtape_thread_t* thread, char* buf, size_t size);   /* lab 3 v85 D196 (DIAG) */
+ /* lab 3 v49 L3-0275 (DIAG): the bootstrap request ledger (DARLINGSERVER_LAB3_BSLEDGER=1) */
+ int dtape_lab3_bsl_enabled(void);
+ int dtape_thread_lab3_rescue_handoff(dtape_thread_t* thread, int recover, uint64_t* port_out);   /* lab 3 v49 L3-0279 */
+diff --git a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+index 03c2b7c..354b6e4 100644
+--- a/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
++++ b/src/external/darlingserver/duct-tape/internal-include/darlingserver/duct-tape/thread.h
+@@ -51,6 +51,11 @@ struct dtape_thread {
+ 	 * handed message over a later result or the L3-0274 watchdog recovers a lost resume, to name the late writer */
+ 	struct { unsigned long long ns, writer; int result; unsigned int where; unsigned long pc[6]; } lab3_wr[8];
+ 	unsigned int lab3_wr_n;
++	/* lab 3 v85 D196 (DIAG): this thread's last Mach send, for the stall snapshot (written by the thread itself in
++	 * mach_msg_overwrite_trap after copyin; racy reads by the snapshot) */
++	int lab3_ls_id, lab3_ls_pid, lab3_ls_reply;
++	unsigned int lab3_ls_name, lab3_ls_n, lab3_ls_q, lab3_ls_count;
++	uintptr_t lab3_ls_port;
+ 	dtape_mutex_t suspension_mutex;
+ 	dtape_condvar_t suspension_condvar;
+ 
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 6005dcd..23c0756 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -92,6 +92,9 @@ dtape_thread_t* dtape_thread_create(dtape_task_t* task, uint64_t nsid, void* con
+ 	dtape_condvar_init(&thread->suspension_condvar);
+ 	memset(&thread->xnu_thread, 0, sizeof(thread->xnu_thread));
+ 	memset(&thread->kwe, 0, sizeof(thread->kwe));
++	thread->lab3_ls_id = thread->lab3_ls_pid = thread->lab3_ls_reply = 0;   /* lab 3 v85 D196: malloc does not zero them */
++	thread->lab3_ls_name = thread->lab3_ls_n = thread->lab3_ls_q = thread->lab3_ls_count = 0;
++	thread->lab3_ls_port = 0;
+ 
+ 	memset(&thread->default_state, 0, sizeof(thread->default_state));
+ 	LIST_INSERT_HEAD(&thread->user_states, &thread->default_state, link);
+@@ -3112,3 +3115,55 @@ int dtape_thread_lab3_reply_wait(dtape_thread_t* thread, uint64_t* waitq_out, ch
+ 	}
+ 	return is;
+ };
++
++#include <ipc/ipc_port.h>
++#include <ipc/ipc_space.h>
++#include <ipc/ipc_object.h>
++
++/* lab 3 v85 D196 (DIAG): who a waiting thread depends on. The receiver pid of a port (0: the kernel/server, -1: in transit
++ * or dead), read without locks: only the stall snapshot and the sending thread itself call these. */
++static int lab3_port_pid(ipc_port_t p)
++{
++	if (p == IP_NULL || !ip_active(p) || p->ip_receiver_name == MACH_PORT_NULL)
++		return -1;
++	ipc_space_t sp = p->ip_receiver;
++	if (sp == IS_NULL || sp == ipc_space_kernel || sp->is_task == TASK_NULL)
++		return 0;
++	return (int)dtape_task_for_xnu_task(sp->is_task)->saved_pid;
++}
++
++void dtape_thread_lab3_note_send(thread_t th, int id, unsigned int name, void* port, int reply)
++{
++	dtape_thread_t* t = dtape_thread_for_xnu_thread(th);
++	ipc_port_t p = (ipc_port_t)port;
++	t->lab3_ls_id = id;
++	t->lab3_ls_name = name;
++	t->lab3_ls_port = (uintptr_t)p;
++	t->lab3_ls_reply = reply;
++	t->lab3_ls_pid = lab3_port_pid(p);
++	t->lab3_ls_n = p ? p->ip_messages.imq_msgcount : 0;
++	t->lab3_ls_q = p ? p->ip_messages.imq_qlimit : 0;
++	t->lab3_ls_count++;
++}
++
++void dtape_thread_lab3_ipc_describe(dtape_thread_t* thread, char* buf, size_t size)
++{
++	thread_t th = &thread->xnu_thread;
++	char rcv[128] = "";
++	if (th->ith_state == MACH_RCV_IN_PROGRESS && th->ith_object != IO_NULL) {
++		ipc_object_t o = th->ith_object;   /* the receive holds a reference while it waits */
++		if (io_otype(o) == IOT_PORT) {
++			ipc_port_t p = ip_object_to_port(o);
++			snprintf(rcv, sizeof(rcv), " rcv=[port=0x%lx pid=%d n=%u q=%u]", (unsigned long)((uintptr_t)p & 0xffffffffffUL),
++			    lab3_port_pid(p), p->ip_messages.imq_msgcount, p->ip_messages.imq_qlimit);
++		} else {
++			snprintf(rcv, sizeof(rcv), " rcv=[pset=0x%lx]", (unsigned long)((uintptr_t)o & 0xffffffffffUL));
++		}
++	}
++	if (thread->lab3_ls_count)
++		snprintf(buf, size, "%s last_send=[id=%d name=0x%x port=0x%lx pid=%d n=%u q=%u reply=%d sends=%u]", rcv, thread->lab3_ls_id,
++		    thread->lab3_ls_name, (unsigned long)(thread->lab3_ls_port & 0xffffffffffUL), thread->lab3_ls_pid, thread->lab3_ls_n,
++		    thread->lab3_ls_q, thread->lab3_ls_reply, thread->lab3_ls_count);
++	else
++		snprintf(buf, size, "%s last_send=-", rcv);
++}
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+index 0b76983..fb54ba5 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+@@ -523,6 +523,15 @@ mach_msg_receive_continue(void)
+  *		All of mach_msg_send and mach_msg_receive error codes.
+  */
+ 
++/* lab 3 v85 D196 (DIAG): remember the thread's last send for the stall snapshot (dtape_thread_lab3_ipc_describe) */
++extern void dtape_thread_lab3_note_send(thread_t th, int id, unsigned int name, void* port, int reply);
++static void
++lab3_note_send(ipc_kmsg_t kmsg, mach_msg_id_t id, mach_port_name_t name)
++{
++	dtape_thread_lab3_note_send(current_thread(), id, name, (void*)kmsg->ikm_header->msgh_remote_port,
++	    kmsg->ikm_header->msgh_local_port != IP_NULL);
++}
++
+ mach_msg_return_t
+ mach_msg_overwrite_trap(
+ 	struct mach_msg_overwrite_trap_args *args)
+@@ -575,6 +584,7 @@ mach_msg_overwrite_trap(
+ 			goto end;
+ 		}
+ 
++		lab3_note_send(kmsg, frostline_id, frostline_dest);   /* lab 3 v85 D196 (DIAG) */
+ 		mr = ipc_kmsg_send(kmsg, option, msg_timeout);
+ 
+ 		if (mr != MACH_MSG_SUCCESS) {
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 1cb3176..19f2cef 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -2134,6 +2134,9 @@ std::string DarlingServer::Thread::frostlineSnapshotLine() const {
+ 		snprintf(buf, sizeof(buf), " th_state=0x%x wait_result=%d hint=%u ith_state=0x%x waitq_type=%d block_wait=%d", d[0], (int)d[1], d[2], d[3], (int)d[4] - 1,
+ 			(int)dtape_thread_block_wait_satisfied(_dtapeThread) + 2 * (int)dtape_thread_block_wait_unsatisfied(_dtapeThread));
+ 		line += buf;
++		char ipc[320];   /* lab 3 v85 D196 (DIAG): the port a receive waits on and the last send (receiver pid, queue n/q) */
++		dtape_thread_lab3_ipc_describe(_dtapeThread, ipc, sizeof(ipc));
++		line += ipc;
+ 	}
+ 	return line;
+ }
+-- 
+2.43.0
+

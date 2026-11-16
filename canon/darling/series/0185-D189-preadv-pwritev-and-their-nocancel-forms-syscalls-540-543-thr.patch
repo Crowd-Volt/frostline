@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Sat, 14 Nov 2026 02:30:27 +0000
+Subject: [PATCH 184/202] fix(darling): preadv, pwritev and their nocancel
+ forms (syscalls 540-543) through Linux preadv/pwritev (D189)
+
+CoreMedia writes movie files with pwritev (541); it was an unknown syscall, so every AVAssetWriter / AVAssetExportSession
+run failed with ENOSYS (lab 2 t68, #427). The iovec array is passed as is; the 64-bit offset goes in Linux's low offset
+word; a negative offset is EINVAL, as on XNU.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../xnu_syscall/bsd/impl/unistd/pread.h       |  4 +++
+ .../xnu_syscall/bsd/impl/unistd/pwrite.h      |  4 +++
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   |  4 +++
+ .../src/xnu_syscall/bsd/impl/unistd/pread.c   | 24 ++++++++++++++++
+ .../src/xnu_syscall/bsd/impl/unistd/pwrite.c  | 28 +++++++++++++++++++
+ 5 files changed, 64 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pread.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pread.h
+index 7fa54e4..196308e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pread.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pread.h
+@@ -4,4 +4,8 @@
+ long sys_pread(int fd, void* mem, int len, long long ofs);
+ long sys_pread_nocancel(int fd, void* mem, int len, long long ofs);
+ 
++struct iovec;   /* lab 3 v83 (D189) */
++long sys_preadv(int fd, const struct iovec* iov, int iovcnt, long long ofs);
++long sys_preadv_nocancel(int fd, const struct iovec* iov, int iovcnt, long long ofs);
++
+ #endif // LINUX_PREAD_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pwrite.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pwrite.h
+index c2449e0..bd3727b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pwrite.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pwrite.h
+@@ -4,4 +4,8 @@
+ long sys_pwrite(int fd, const void* mem, int len, long long ofs);
+ long sys_pwrite_nocancel(int fd, const void* mem, int len, long long ofs);
+ 
++struct iovec;   /* lab 3 v83 (D189) */
++long sys_pwritev(int fd, const struct iovec* iov, int iovcnt, long long ofs);
++long sys_pwritev_nocancel(int fd, const struct iovec* iov, int iovcnt, long long ofs);
++
+ #endif // LINUX_PWRITE_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 3493b55..14c5424 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -757,5 +757,9 @@ void* __bsd_syscall_table[600] = {
+ 	[521] = sys_abort_with_payload,
+ 	[524] = sys_setattrlistat,
+ 	[530] = sys_kqueue_workloop_ctl,
++	[540] = sys_preadv,   /* lab 3 v83 D189 */
++	[541] = sys_pwritev,   /* lab 3 v83 D189 */
++	[542] = sys_preadv_nocancel,   /* lab 3 v83 D189 */
++	[543] = sys_pwritev_nocancel,   /* lab 3 v83 D189 */
+ 	[545] = sys_proc_info_extended_id,   // lab 2 L2-SS-0013
+ };
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pread.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pread.c
+index 411c523..832fffd 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pread.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pread.c
+@@ -21,3 +21,27 @@ long sys_pread_nocancel(int fd, void* mem, int len, long long ofs)
+ 
+ 	return ret;
+ }
++
++/* lab 3 v83 (D189): see pwrite.c */
++long sys_preadv(int fd, const struct iovec* iov, int iovcnt, long long ofs)
++{
++	CANCELATION_POINT();
++	return sys_preadv_nocancel(fd, iov, iovcnt, ofs);
++}
++
++long sys_preadv_nocancel(int fd, const struct iovec* iov, int iovcnt, long long ofs)
++{
++	long ret;
++
++	if (ofs < 0 || iovcnt <= 0 || iovcnt > 1024)   /* XNU: EINVAL (UIO_MAXIOV); Linux would return 0 for iovcnt 0 */
++		return -EINVAL;
++#if defined(__LP64__)
++	ret = LINUX_SYSCALL(__NR_preadv, fd, iov, iovcnt, ofs, 0);
++#else
++	ret = LINUX_SYSCALL(__NR_preadv, fd, iov, iovcnt, (unsigned long) ofs, (unsigned long) ((unsigned long long) ofs >> 32));
++#endif
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	return ret;
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pwrite.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pwrite.c
+index 3e8b107..bf15eb1 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pwrite.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pwrite.c
+@@ -21,3 +21,31 @@ long sys_pwrite_nocancel(int fd, const void* mem, int len, long long ofs)
+ 
+ 	return ret;
+ }
++
++/* lab 3 v83 (D189): preadv (540), pwritev (541) and their nocancel forms (542, 543) were unknown syscalls (ENOSYS). MEASURED
++ * lab 2 t68: CoreMedia writes movie files with pwritev, so every AVAssetWriter / AVAssetExportSession run failed
++ * (AVFoundationErrorDomain -11800, NSPOSIXErrorDomain 78) with the file left at 36 bytes. Linux takes the same iovec array
++ * (identical layout on arm64 and x86_64); its offset is split in two longs, low first: on a 64-bit kernel the whole offset goes
++ * in the low word. XNU and Linux both refuse a negative offset or an iovec count outside 1..1024 with EINVAL. */
++long sys_pwritev(int fd, const struct iovec* iov, int iovcnt, long long ofs)
++{
++	CANCELATION_POINT();
++	return sys_pwritev_nocancel(fd, iov, iovcnt, ofs);
++}
++
++long sys_pwritev_nocancel(int fd, const struct iovec* iov, int iovcnt, long long ofs)
++{
++	long ret;
++
++	if (ofs < 0 || iovcnt <= 0 || iovcnt > 1024)   /* XNU: EINVAL (UIO_MAXIOV); Linux would return 0 for iovcnt 0 */
++		return -EINVAL;
++#if defined(__LP64__)
++	ret = LINUX_SYSCALL(__NR_pwritev, fd, iov, iovcnt, ofs, 0);
++#else
++	ret = LINUX_SYSCALL(__NR_pwritev, fd, iov, iovcnt, (unsigned long) ofs, (unsigned long) ((unsigned long long) ofs >> 32));
++#endif
++	if (ret < 0)
++		return errno_linux_to_bsd(ret);
++
++	return ret;
++}
+-- 
+2.43.0
+
