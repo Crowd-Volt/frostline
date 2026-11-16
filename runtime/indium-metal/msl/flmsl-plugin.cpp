@@ -352,7 +352,7 @@ struct DepthComparisonResults : PassInfoMixin<DepthComparisonResults> {
   SmallVector<Function*,4> work;
   for (Function& function:module) {
    StringRef name=function.getName();
-   if (name=="air.sample_compare_depth_cube.f32" || name=="air.sample_compare_depth_cube_grad.f32" ||
+   if (name=="air.sample_compare_depth_2d.f32" || name=="air.sample_compare_depth_cube.f32" || name=="air.sample_compare_depth_cube_grad.f32" ||
        name=="air.sample_compare_depth_2d_array.f32" || name=="air.sample_compare_depth_2d_array_grad.f32" || name=="air.sample_compare_depth_cube_array.f32") {
     if (function.isDeclaration() && function.getReturnType()->isFloatTy()) work.push_back(&function);
    }

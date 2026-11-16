@@ -164,6 +164,20 @@ template<class V, class... A> FLMSL_INLINE constexpr V make(A... a) {
 #define M_2_SQRTPI_F 1.128379167095512573896158903121545172f
 #define M_SQRT2_F 1.414213562373095048801688724209698079f
 #define M_SQRT1_2_F 0.707106781186547524400844362104849039f
+// MSL Table 6.6: the half-precision symbolic constants (half is computed as float; SceneKit uses M_1_PI_H).
+#define M_E_H ((half)2.71828182845904523536028747135266250f)
+#define M_LOG2E_H ((half)1.442695040888963407359924681001892137f)
+#define M_LOG10E_H ((half)0.434294481903251827651128918916605082f)
+#define M_LN2_H ((half)0.693147180559945309417232121458176568f)
+#define M_LN10_H ((half)2.302585092994045684017991454684364208f)
+#define M_PI_H ((half)3.14159265358979323846264338327950288f)
+#define M_PI_2_H ((half)1.57079632679489661923132169163975144f)
+#define M_PI_4_H ((half)0.785398163397448309615660845819875721f)
+#define M_1_PI_H ((half)0.318309886183790671537767526745028724f)
+#define M_2_PI_H ((half)0.636619772367581343075535053490057448f)
+#define M_2_SQRTPI_H ((half)1.128379167095512573896158903121545172f)
+#define M_SQRT2_H ((half)1.414213562373095048801688724209698079f)
+#define M_SQRT1_2_H ((half)0.707106781186547524400844362104849039f)
 #define HUGE_VALF __builtin_inff()
 #define MAXFLOAT 3.402823466e+38f
 #define FLT_MAX 3.402823466e+38f
@@ -1224,6 +1238,19 @@ void __air_write_2d_uint(__global _texture_2d_t*, uint2, uint4, uint) __asm__("a
 float4 __air_sample_1da_float(__global _texture_1d_t*, __constant _sampler_t*, float, int, bool, int, bool, float, float, int) __asm__("air.sample_texture_1d_array.v4f32");
 int4 __air_sample_1da_int(__global _texture_1d_t*, __constant _sampler_t*, float, int, bool, int, bool, float, float, int) __asm__("air.sample_texture_1d_array.v4i32");
 uint4 __air_sample_1da_uint(__global _texture_1d_t*, __constant _sampler_t*, float, int, bool, int, bool, float, float, int) __asm__("air.sample_texture_1d_array.v4i32");
+float4 __air_read_1d_float(__global _texture_1d_t*, uint, uint) __asm__("air.read_texture_1d.v4f32");
+int4 __air_read_1d_int(__global _texture_1d_t*, uint, uint) __asm__("air.read_texture_1d.v4i32");
+uint4 __air_read_1d_uint(__global _texture_1d_t*, uint, uint) __asm__("air.read_texture_1d.v4i32");
+template<class T, access A = access::sample> struct texture1d;
+template<access A> struct texture1d<float, A> { __global _texture_1d_t* t;
+  FLMSL_INLINE float4 read(uint c, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_1d_float(t, c, lod); }
+};
+template<access A> struct texture1d<int, A> { __global _texture_1d_t* t;
+  FLMSL_INLINE int4 read(uint c, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_1d_int(t, c, lod); }
+};
+template<access A> struct texture1d<uint, A> { __global _texture_1d_t* t;
+  FLMSL_INLINE uint4 read(uint c, uint lod = 0) const { static_assert(A != access::write, "read requires sample/read/read_write access"); return __air_read_1d_uint(t, c, lod); }
+};
 template<class T, access A = access::sample> struct texture1d_array;
 template<access A> struct texture1d_array<float, A> { __global _texture_1d_t* t;
   FLMSL_INLINE float4 sample(sampler s, float c, uint layer) const { return __air_sample_1da_float(t, s.ptr(), c, (int)layer, false, 0, false, 0.0f, 0.0f, 0); }
@@ -1358,12 +1385,17 @@ template<access A> struct texture2d_array<uint, A> { __global _texture_2d_t* t;
   FLMSL_INLINE uint4 sample(sampler s, float2 c, uint layer, level l) const { static_assert(A == access::sample, "sampling requires sample access"); return __air_sample_2da_uint(t, s.ptr(), c, (int)layer, true, (int2)0, true, l.lod, 0.0f, 0); }
 };
 float4 __air_gather_depth_2d(__global _texture_2d_t*, __constant _sampler_t*, float2, bool, int2, int, int) __asm__("air.gather_texture_2d.v4f32");
+float __air_compare_2d(__global _texture_2d_t*, __constant _sampler_t*, int, float2, float, bool, int2, bool, float, float, int) __asm__("air.sample_compare_depth_2d.f32");
 template<class T, access A = access::sample> struct depth2d;
 template<access A> struct depth2d<float, A> {
   static_assert(A == access::sample || A == access::read, "depth textures require sample or read access");
   __global _texture_2d_t* t;
   FLMSL_INLINE float read(uint2 coord, uint lod = 0) const { return __air_read_2d_float(t, coord, lod).x; }
   FLMSL_INLINE float4 gather(sampler s, float2 coord, int2 offset = (int2)0) const { static_assert(A == access::sample, "gather requires sample access"); return __air_gather_depth_2d(t, s.ptr(), coord, true, offset, 0, 0); }
+  // lab 3 v115: comparison sampling (SceneKit's shadow maps), the 2d shape Iridium reads (sample-compare-air.md):
+  // (texture, sampler, i32 1, coord2, ref, i1 true, int2 offset, i1 lod-is-level, float lod-or-bias, float min_lod_clamp, i32 0)
+  FLMSL_INLINE float sample_compare(sampler s, float2 c, float reference, int2 offset = (int2)0) const { static_assert(A == access::sample, "comparison sampling requires sample access"); return __air_compare_2d(t, s.compare_ptr(), 1, c, reference, true, offset, false, 0.0f, 0.0f, 0); }
+  FLMSL_INLINE float sample_compare(sampler s, float2 c, float reference, level option, int2 offset = (int2)0) const { static_assert(A == access::sample, "comparison sampling requires sample access"); return __air_compare_2d(t, s.compare_ptr(), 1, c, reference, true, offset, true, option.lod, 0.0f, 0); }
   FLMSL_INLINE uint get_width(uint lod = 0) const { return (uint)__air_tex_width_2d(t, lod); }
   FLMSL_INLINE uint get_height(uint lod = 0) const { return (uint)__air_tex_height_2d(t, lod); }
 };

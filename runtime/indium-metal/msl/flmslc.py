@@ -351,10 +351,18 @@ def record_copy_declarations(src):
     for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\{', src):
         end = match_close(src, m.end() - 1, '{', '}')
         body = ATTR_RE.sub('', src[m.end():end])
-        if '(' in body or re.search(r'\b(?:struct|union|class)\b', body):
+        if '(' in body:
             continue
         name = m[1]
         declarations = f' {name}() = default; {name}(const {name}&) = default; {name}(const constant {name}&) = default; '
+        if re.search(r'\b(?:struct|union|class)\b', body):
+            if not re.search(r'\b(?:struct|union)\s*\{', body):
+                continue
+            # lab 3 v115: a nested anonymous struct/union (SceneKit's scn_light) has no constructor of its own, so the
+            # defaulted constant copy cannot be formed: copy the bytes. The record stops being an aggregate.
+            declarations = (f' {name}() = default; {name}(const {name}&) = default; {name}(const constant {name}& o) {{ '
+                            f'const constant uchar* s = (const constant uchar*)&o; uchar* d = (uchar*)this; '
+                            f'for (ulong i = 0; i < sizeof({name}); ++i) d[i] = s[i]; }} ')
         # A valid aggregate with const fields can have an unused deleted default
         # constructor. That is generated-code diagnostics, not a shader warning.
         pragma = lambda message: '_Pragma(' + json.dumps(message) + ') '
@@ -439,6 +447,12 @@ def validate_new_depth_channel(match, entry):
         raise CompileError(f'{entry}: {match.group(1)} channel {match.group(2)} is not supported; requires float')
 
 
+def texel_name(t):
+    """a texture's element type as the compiled code holds it: half is float, short/ushort are int/uint (lab 3 v115:
+    SceneKit's texture1d<ushort>; Iridium has no ushort sample type)"""
+    return CANON.get(t, t) if t in ('half', 'short', 'ushort') else t
+
+
 def resource_param(e, an, ty, quals, name, gen):
     """the AIR argument for one [[buffer]], [[texture]] or [[sampler]] declaration"""
     if 'buffer' in an:
@@ -454,7 +468,7 @@ def resource_param(e, an, ty, quals, name, gen):
         validate_new_depth_channel(m, e['name'])
         acc = m.group(3) or 'sample'
         return dict(kind='texture', ty='ptr addrspace(1)', loc=gen.ev(an['texture']),
-                    tname=f'{m.group(1)}<{"float" if HALF_IS_FLOAT and m.group(2) == "half" else m.group(2)}, {acc}>', name=name, access=acc)
+                    tname=f'{m.group(1)}<{texel_name(m.group(2))}, {acc}>', name=name, access=acc)
     if 'sampler' in an:
         return dict(kind='sampler', ty='ptr addrspace(2)', attrs='nonnull', loc=gen.ev(an['sampler']), tname='sampler', name=name)
     raise CompileError(f'{e["name"]}: {name} is not a resource')
@@ -606,6 +620,53 @@ def extract_workgroup_types(ll, entries, vals):
     return ll
 
 
+def implicit_slots(e, structs):
+    """MSL: a buffer, texture or sampler parameter declared without an index attribute takes the lowest index of its class
+    that no other parameter of the entry names, in declaration order. SceneKit's commonprofile_vert/_frag leave several
+    (scn_commonprofile, u_shadowKernel, u_*Texture/Sampler) to this and bind them by name through pipeline reflection.
+    -> {id(param): (class, index text)}"""
+    explicit = {'buffer': [], 'texture': [], 'sampler': []}
+    implicit = []
+    for p in e['params']:
+        an = dict(p['attrs'])
+        ty = strip_type(p['type'])
+        for k in explicit:
+            if k in an:
+                explicit[k].append(an[k])
+        if not an and not p['ref'] and ty in structs and structs[ty] and \
+                all(any(k in dict(f['attrs']) for k in explicit) for f in structs[ty]):   # resources passed by value
+            for f in structs[ty]:
+                fa = dict(f['attrs'])
+                for k in explicit:
+                    if k in fa:
+                        explicit[k].append(fa[k])
+            continue
+        if an or 'threadgroup' in p['quals']:
+            continue
+        if re.match(r'(?:metal::)?(?:texture|depth)\w*\s*<', ty):
+            implicit.append((p, 'texture'))
+        elif ty in ('sampler', 'metal::sampler'):
+            implicit.append((p, 'sampler'))
+        elif ('constant' in p['quals'] or 'device' in p['quals']) and p['ref'] in ('&', '*'):
+            implicit.append((p, 'buffer'))
+    out = {}
+    for k, used in explicit.items():
+        mine = [p for p, c in implicit if c == k]
+        if not mine:
+            continue
+        try:
+            taken = {int(x, 0) for x in used}
+        except ValueError:
+            raise CompileError(f'{e["name"]}: implicit [[{k}]] index next to a non-literal explicit one ({", ".join(used)})')
+        n = 0
+        for p in mine:
+            while n in taken:
+                n += 1
+            out[id(p)] = (k, str(n))
+            n += 1
+    return out
+
+
 def plan(entries, structs, gen, aliases=None):
     """decide each entry's AIR parameters; numbers needing clang (indices, sizes, offsets) become eval globals"""
     for e in entries:
@@ -617,9 +678,13 @@ def plan(entries, structs, gen, aliases=None):
         if 0 < explicit < len(workgroup_params):
             raise UnsupportedThreadgroupMemory([entry['name'] for entry in entries],
                 f'mixed explicit and implicit threadgroup slots (kernel {e["name"]})')
+        implicit = implicit_slots(e, structs)
         for parameter_index, p in enumerate(e['params']):
             an = dict(p['attrs'])
             ty = strip_type(p['type'])
+            if id(p) in implicit:
+                k, n = implicit[id(p)]
+                an[k] = n
             if 'threadgroup' in p['quals']:
                 reason = None
                 if e['stage'] != 'kernel':
@@ -688,7 +753,7 @@ def plan(entries, structs, gen, aliases=None):
                     raise CompileError(f'{e["name"]}: unsupported texture type {ty}')
                 validate_new_depth_channel(m, e['name'])
                 acc = m.group(3) or 'sample'
-                e['air'].append(dict(kind='texture', ty='ptr addrspace(1)', loc=gen.ev(an['texture']), tname=f'{m.group(1)}<{"float" if HALF_IS_FLOAT and m.group(2) == "half" else m.group(2)}, {acc}>',
+                e['air'].append(dict(kind='texture', ty='ptr addrspace(1)', loc=gen.ev(an['texture']), tname=f'{m.group(1)}<{texel_name(m.group(2))}, {acc}>',
                                      name=p['name'], access=acc))
                 e['bind'].append(('byvalptr', idx))
             elif 'sampler' in an:
@@ -1084,6 +1149,48 @@ class CompileOptions:
             raise CompileError('unsupported Metal math policy')
 
 
+def drop_redefinitions(path, command):
+    """half is computed as float (HALF_IS_FLOAT), so a source's half and float overloads of one function (SceneKit:
+    sq(half)/sq(float), srgb_to_linear, texture2DProj(texture2d<half>) ...) become one signature. clang names each
+    later twin ('redefinition of'); its definition is blanked (line count kept) and the first one serves both.
+    Returns the number dropped (0: nothing clang called a redefinition)."""
+    check = [a for a in command if a not in ('-S', '-emit-llvm')]
+    at = check.index('-o'); del check[at:at + 2]
+    check[1:1] = ['-fsyntax-only', '-ferror-limit=0']
+    r = subprocess.run(check, capture_output=True, text=True)
+    sites = sorted({(int(l), int(c)) for l, c in re.findall(re.escape(path) + r":(\d+):(\d+): error: redefinition of '\w+'", r.stderr)},
+                   reverse=True)
+    if not sites:
+        return 0
+    text = open(path).read()
+    starts = [0] + [i + 1 for i, ch in enumerate(text) if ch == '\n']
+    for line, col in sites:
+        pos = starts[line - 1] + col - 1
+        paren = text.find('(', pos)
+        depth, i = 0, paren
+        while i < len(text):
+            depth += text[i] == '('; depth -= text[i] == ')'
+            if depth == 0: break
+            i += 1
+        brace = text.find('{', i)
+        if paren < 0 or brace < 0 or text[i + 1:brace].strip() not in ('', 'const'):
+            continue   # a redefined variable or type, not a function body: left for clang to report
+        depth, j = 0, brace
+        while j < len(text):
+            depth += text[j] == '{'; depth -= text[j] == '}'
+            if depth == 0: break
+            j += 1
+        a = starts[line - 1]
+        while True:   # its template header(s): `template <class U>` on the lines above
+            prev = text.rfind('\n', 0, max(a - 1, 0)) + 1
+            if a == 0 or not re.fullmatch(r'\s*template\s*<[^<>]*(?:<[^<>]*>[^<>]*)*>\s*', text[prev:a]):
+                break
+            a = prev
+        text = text[:a] + re.sub(r'[^\n]', ' ', text[a:j + 1]) + text[j + 1:]
+    open(path, 'w').write(text)
+    return len(sites)
+
+
 def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None, options=None):
     t = {}
     t0 = time.time()
@@ -1169,7 +1276,17 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
                         if 'reverse_bits: 16-bit source arguments are not supported' in str(error):
                             raise
                         raise CompileError('reverse_bits: cannot verify source integer width before short widening\n' + str(error)) from error
-                result = run(command)
+                first_error = None
+                for _round in range(4):
+                    try:
+                        result = run(command)
+                        break
+                    except CompileError as error:
+                        first_error = first_error or error
+                        # a source that still fails after its twins are dropped reports the compiler's original error
+                        if 'redefinition of' not in str(error) or _round == 3 or not drop_redefinitions(f'{w}/rewritten.metal', command):
+                            raise first_error
+                        t['redefinitions_dropped'] = t.get('redefinitions_dropped', 0) + 1
                 if options is not None and result.stderr: sys.stderr.write(result.stderr)
                 t['half_storage'] = 'metal' if original_text is hbody and hbody != body else ('fallback' if k else 'none')
                 break
@@ -1298,6 +1415,8 @@ def serve(cache):
                 tmp = os.path.join(cache, f'.{key}.tmp')
                 open(tmp, 'w').write(str(ex)); os.rename(tmp, os.path.join(cache, key + '.err'))
                 open(os.path.join(cache, key + '.metal'), 'w').write(r['source'])
+                # lab 3 v115: and its macros, so `flmslc.py compile KEY.metal OUT -D ...` replays the failure offline
+                json.dump(r.get('macros') or {}, open(os.path.join(cache, key + '.macros.json'), 'w'), sort_keys=True)
                 log.write(f'{time.strftime("%FT%T")} FAIL {key[:16]} {round((time.time() - t0) * 1000)}ms {str(ex)[:300]!r}\n')
             os.unlink(p)
         time.sleep(0.02)
