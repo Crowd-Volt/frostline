@@ -1326,6 +1326,11 @@ SERIES = [
          origin='lab 2 t70/t72 (#476 c46551c3; review fixes; canon4.36)', evidence='D190-only t72: ARFix 10 log-on + 10 log-off PASS; zero app/daemon native faults; logging off emits no D190 lines',
          what='retire stale records over a quiescent shared-anonymous export and bound switchable diagnostics; snapshot records under lock (DARLINGSERVER_D190_STALE_RETIRE=0, DARLINGSERVER_D190_LOG=0 = off)',
          why='AudioIPC reused a shared-anonymous address while an obsolete import record still occupied it'),
+    dict(id='D216', slug='duct-tape-task-deallocate-null',
+         fn=lambda: apply_patch(I / 'main/c420/d216-0181-D216-duct-tape-task-deallocate-null.patch'),
+         origin='lab 2 t109 (#565; canon4.36.1), the same patch as lab 3 #562 0203', evidence='lab 2 t109: caller trace task_deallocate <- _Xmach_memory_entry_ownership <- ipc_kobject_server; 4.36 + D216 (darlingserver only): relaunch after an On My iPhone pick 8/8 (was 1/6), no darlingserver fault',
+         what='duct-tape task_deallocate ignores TASK_NULL, as XNU does (same rule as D184 for threads)',
+         why='the MIG server for mach_memory_entry_ownership converted a non-task owner port to TASK_NULL and released it: os_ref_release on NULL+0x20 killed darlingserver whenever searchd ran (document picker, Spotlight index)'),
     # ---- pending: lab 3's core-sbx6 entries, superseded by D15 (= D90's source) and D17 (dead-thread reap) ----
     dict(id='D90', slug='xnu-emulation-bsdthread-terminate-releases-thread-port', fn=d_thread_port_release, pending='superseded by D15 and D17 (lab 3 core-sbx16; the core-sbx6 dispatcher pool stalled launch)',
          origin='lab 3 (core-sbx4)', evidence='lab3 ui-canon2 core-sbx4 receipt; task_threads 12,013 at +120 s before',

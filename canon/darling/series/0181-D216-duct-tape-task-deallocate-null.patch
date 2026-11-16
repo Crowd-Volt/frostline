@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 01:48:09 +0000
+Subject: [PATCH 203/205] fix(darlingserver): duct-tape task_deallocate ignores
+ TASK_NULL, as XNU does (D216)
+
+A MIG server that converts a null task port releases it; os_ref_release on the NULL task killed darlingserver
+(KeePassium searchd and Pocket Casts, 4/4, lab 2 #384/C175). Same rule as D184 for threads.
+---
+ src/external/darlingserver/duct-tape/src/task.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index a2c98b2..ec94023 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -236,6 +236,12 @@ bool dtape_task_try_resume(dtape_task_t* task) {
+ };
+ 
+ void task_deallocate(task_t xtask) {
++	/* Darling D216 (lab 2 C175 / lab 3 v117): TASK_NULL is a no-op, as in XNU (osfmk/kern/task.c), and as D184 made
++	 * thread_deallocate. A MIG server converting a null task port released it: os_ref_release on a NULL task, SIGSEGV in
++	 * darlingserver (KeePassium searchd and Pocket Casts, 4/4, lab 2). */
++	if (xtask == TASK_NULL) {
++		return;
++	}
+ 	dtape_task_t* task = dtape_task_for_xnu_task(xtask);
+ 	os_ref_count_t count = os_ref_release(&xtask->ref_count);
+ 	if (count > 0) {
+-- 
+2.43.0
+

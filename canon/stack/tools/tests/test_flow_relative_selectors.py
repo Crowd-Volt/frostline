@@ -54,11 +54,13 @@ class RelativeSelectors(unittest.TestCase):
                     self.assertEqual(F.flow_matches([target, no], selector), [])
                     self.assertEqual(F.flow_matches([target], selector), [])
 
-    def test_attachment_label_still_does_not_fullmatch(self):
+    def test_attachment_label_matches_without_the_attachment(self):
+        # lab 4 t85: the iOS label carries no U+FFFC (flows written on iOS match
+        # "heading[\u00a0 ]?"), so a trailing inline icon no longer blocks the match.
         pattern = r'Example heading[\u00a0 ]?'
-        for suffix in ('', ' ', '\u00a0'):
+        for suffix in ('', ' ', '\u00a0', '\ufffc', '\u00a0\ufffc'):
             self.assertTrue(F._name_matches(pattern, 'Example heading'+suffix))
-        for suffix in ('\ufffc', '\u00a0\ufffc', 'suffix'):
+        for suffix in ('suffix', '\ufffcsuffix'):
             self.assertFalse(F._name_matches(pattern, 'Example heading'+suffix))
 
     def test_indexed_anchor_does_not_expand_to_all_matches(self):

@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.36 (4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.36.1 (4.36 plus the fixes under "Fixed in 4.36.1"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -22,13 +22,25 @@ For the private alpha, release 4.36 (4.35.3 plus the team-box, flow, recording, 
   18 s, and later apps start in 12-16 s while the shared cache rebuilds in the background (about 12 minutes).
 - **Updating to a kit this machine has set up before** (for example after a rollback) takes about 20 s, and apps start at
   their normal speed.
-- **`--rollback`** takes 16-22 s; the previous kit's apps start from its cache (about 10 s).
+- **`--rollback`** takes 16-25 s (24 s from 4.36 back to 4.35.3 on our 8-CPU shared box); the previous kit's apps start from
+  its cache (about 10 s). Updating again to a kit the machine has already set up takes about as long.
 - An update to the kit you already run says so and changes nothing. A kit older than the alpha (4.33 and before) is
   refused as an update target.
 - **The state folder's parents must be root's (4.36).** Install and update refuse a `--state` path whose folders above it
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## Fixed in 4.36.1
+
+- **Picking a file from "On My iPhone" could take the whole device down a few seconds later** (the app then never came back
+  from `frostline relaunch`; 4 of 6 tries on 4.35.3 and 5 of 6 on 4.36 in KeePassium). The runtime server crashed when the
+  search service released a missing object. Fixed in the server; with it the picker's Recents tab also loads its index.
+- **Flows:** labels that end in an inline image match the text as written on iOS; `tapOn` retries once when nothing changed
+  (Maestro's default `retryTapIfNoChange`); a blinking text cursor no longer keeps a step waiting; `enabled:` selectors see
+  disabled buttons (`disabled` in `frostline ui-tree`).
+- **An app that deletes its own temporary folder at launch** (DuckDuckGo does) no longer stops the permission service.
+- **`FROSTLINE_DYLD_CACHE=off`** now really runs without the shared cache (it still carried and pruned it before).
 
 ## New in 4.36
 

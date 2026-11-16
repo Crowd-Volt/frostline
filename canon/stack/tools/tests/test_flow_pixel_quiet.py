@@ -105,15 +105,60 @@ class Detector(unittest.TestCase):
                             for dx in range(2):
                                 raw[((y+dy)*402+85+dx)*4] = 255
                 return self.sample(bytes(raw))
-            ok, elapsed, e = self.run_case(sample, trace=True)
+            with patch.dict(os.environ, FROSTLINE_PIXEL_QUIET_MASK='0'):
+                ok, elapsed, e = self.run_case(sample, trace=True)
             self.assertEqual(ok, mode == 'status')
             if mode != 'status':
                 self.assertEqual(e['reason'], 'content-changed')
+                self.assertNotIn('masked', e)
                 changed = [r for r in e['trace']['records'] if r['change'] and r['change']['pixels']]
                 self.assertEqual(changed[0]['change']['pixels'], 1 if mode == 'alpha' else 48)
                 self.assertEqual(changed[0]['change']['bounds'], [85,497,86,498] if mode == 'alpha' else [85,497,87,521])
                 a, b = e['trace']['records'][0], changed[0]
                 self.assertEqual(a['rgb_sha256'] == b['rgb_sha256'], mode == 'alpha')
+
+    @staticmethod
+    def frame(*boxes):
+        raw = bytearray(F.FB_BYTES)
+        for x0, y0, x1, y1 in boxes:
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    raw[(y*402+x)*4] = 255
+        return bytes(raw)
+
+    def test_caret_blink_is_masked(self):
+        # iOS fades the caret: several distinct states per second, all inside 2x24 px.
+        caret = [self.frame((85, 497, 87, 521)), self.frame(), self.frame((85, 497, 86, 521))]
+        ok, elapsed, e = self.run_case(lambda t: self.sample(caret[int(t*1000)//150 % 3]))
+        self.assertTrue(ok)
+        self.assertEqual(elapsed, 1)
+        self.assertEqual(e['reason'], 'quiet')
+        self.assertEqual(e['masked']['bounds'], [85, 497, 87, 521])
+        self.assertGreater(e['masked']['changes'], 3)
+        self.assertEqual(e['counts']['changes'], 0)
+
+    def test_change_outside_caret_still_resets(self):
+        def sample(t):
+            boxes = [(85, 497, 87, 521)] if int(t*1000)//150 % 2 else []
+            if t >= .6:
+                boxes.append((10, 200, 200, 300))   # real content change at 0.6 s
+            return self.sample(self.frame(*boxes))
+        ok, elapsed, e = self.run_case(sample)
+        self.assertTrue(ok)
+        self.assertAlmostEqual(elapsed, 1.6, places=6)
+        self.assertEqual(e['counts']['changes'], 1)
+
+    def test_moving_or_wide_change_is_not_masked(self):
+        cases = {
+            'moving-line': lambda t: self.frame((20 + int(t*20)*5, 497, 22 + int(t*20)*5, 521)),
+            'wide-box': lambda t: self.frame((85, 497, 85 + (8 if int(t*1000)//150 % 2 else 2), 521)),
+            'tall-line': lambda t: self.frame((85, 200, 87, 200 + (100 if int(t*1000)//150 % 2 else 10))),
+        }
+        for name, make in cases.items():
+            with self.subTest(name):
+                ok, elapsed, e = self.run_case(lambda t: self.sample(make(t)), timeout=3)
+                self.assertFalse(ok)
+                self.assertEqual(e['reason'], 'content-changed')
 
     def test_trace_caps_and_disabled(self):
         import json

@@ -596,7 +596,9 @@ def main():
         # `frostline prewarm` from the setup-verified runtime tools next to the layer). The runner admits it only when every
         # check passes (core capability tpidrro-shared-cache, view, identities), else launches without it. nodyldcache = off.
         dyld_tools = Path(rb['path'] + '.tools')
-        if 'nodyldcache' not in tokens and args.app_directory and not args.xct and dyld_tools.is_dir():
+        if 'nodyldcache' not in tokens and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
+                os.environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
+                args.app_directory and not args.xct and dyld_tools.is_dir():
             flags += ['--dyld-cache-root', str(FC.protected_dir(pcfg, 'dyld')), '--dyld-cache-tools', str(dyld_tools)]
             flags += ['--dyld-cache-generate'] if os.environ.get('FROSTLINE_DYLD_CACHE_GENERATE') == '1' else []
     else:
