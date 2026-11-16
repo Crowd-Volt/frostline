@@ -1,0 +1,127 @@
+From 335e5d1abbc6eb4e332e75b96c689f38b2aeff78 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 12:31:22 +0000
+Subject: [PATCH] feat(iridium): select of buffer pointers, air.gather_depth_2d
+ and air.reverse_bits (0054)
+
+---
+ src/iridium/air.cpp | 71 ++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 64 insertions(+), 7 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index afff734..9783cc8 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2567,6 +2567,13 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 		return true;
+ 	}
+ 
++	// lab 3 v121 (Iridium 0054): air.reverse_bits.<i32|vNi32>(x): OpBitReverse (SceneKit's Hammersley sequence in
++	// compute_specularPreIntegrated*, the image-based lighting tables Fox 2 needs)
++	if (parts.size() == 3 && fn == "reverse_bits") {
++		resID = builder.encodeOp(Opcode::BitReverse, type, { operand(0) });
++		return true;
++	}
++
+ 	// integer functions: air.<fn>.<s|u>.<type>
+ 	if (parts.size() == 4 && (parts[2] == "s" || parts[2] == "u")) {
+ 		bool isSigned = parts[2] == "s";
+@@ -2700,8 +2707,12 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 	// non-array 2D gather whose two i32s are constants and equal, and whose offset is constant, is translated: both
+ 	// readings then agree. Anything else is still refused.
+ 	// lab 3 v81 (Iridium 0045): and of an integer texture (texture2d<uint|int>.gather; Bevy's spatial_denoise), v4i32 / v4i16
++	// lab 3 v121 (Iridium 0054): a depth texture's gather (SceneKit's downsample_*_dof, Fox 2's depth of field):
++	//   { <4 x float>, i8 } air.gather_depth_2d.v4f32(texture, sampler, i32 1, float2 coord, i1 true, int2 offset, i32 0)
++	// air.sample_depth's extra i32 after the sampler and no component operand: the depth is component 0.
++	bool gatherDepth = name.substr(0, 25) == "air.gather_depth_2d.v4f32";
+ 	bool gather = name.substr(0, 26) == "air.gather_texture_2d.v4f1" || name.substr(0, 26) == "air.gather_texture_2d.v4f3" ||
+-		name.substr(0, 26) == "air.gather_texture_2d.v4i3" || name.substr(0, 26) == "air.gather_texture_2d.v4i1";
++		name.substr(0, 26) == "air.gather_texture_2d.v4i3" || name.substr(0, 26) == "air.gather_texture_2d.v4i1" || gatherDepth;
+ 	if (!sample && !read && !write && !width && !height && !gather && !levels) {
+ 		return false;
+ 	}
+@@ -2821,13 +2832,15 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		if (arrayed || imageType.imageDimensionality != Dim::e2D || storage || DynamicLLVM::LLVMGetNumOperands(inst) != 8 /* 7 arguments and the callee */) {
+ 			throw ImpossibleResultID("gather: only the measured non-array 2D form is translated");
+ 		}
+-		auto a = DynamicLLVM::LLVMGetOperand(inst, 5);
++		unsigned shift = gatherDepth ? 1 : 0;
++		auto a = DynamicLLVM::LLVMGetOperand(inst, gatherDepth ? 6 : 5);
+ 		auto b = DynamicLLVM::LLVMGetOperand(inst, 6);
+-		auto offset = DynamicLLVM::LLVMGetOperand(inst, 4);
++		auto offset = DynamicLLVM::LLVMGetOperand(inst, 4 + shift);
+ 		// lab 3 v115: the component is the first i32; Apple's compiler writes 0 in the second (SceneKit's SSAO gathers .w as
+ 		// (3, 0)), flmslc's prelude repeats the component. Any other second operand is still refused.
+-		if (!DynamicLLVM::LLVMIsAConstantInt(a) || !DynamicLLVM::LLVMIsAConstantInt(b) || DynamicLLVM::LLVMConstIntGetZExtValue(a) > 3 ||
+-		    (DynamicLLVM::LLVMConstIntGetZExtValue(b) != 0 && DynamicLLVM::LLVMConstIntGetZExtValue(a) != DynamicLLVM::LLVMConstIntGetZExtValue(b))) {
++		if (gatherDepth ? (!DynamicLLVM::LLVMIsAConstantInt(a) || DynamicLLVM::LLVMConstIntGetZExtValue(a) != 0) :
++		    (!DynamicLLVM::LLVMIsAConstantInt(a) || !DynamicLLVM::LLVMIsAConstantInt(b) || DynamicLLVM::LLVMConstIntGetZExtValue(a) > 3 ||
++		    (DynamicLLVM::LLVMConstIntGetZExtValue(b) != 0 && DynamicLLVM::LLVMConstIntGetZExtValue(a) != DynamicLLVM::LLVMConstIntGetZExtValue(b)))) {
+ 			throw ImpossibleResultID("gather: component operands not constant and equal");
+ 		}
+ 		if (!DynamicLLVM::LLVMIsConstant(offset)) {
+@@ -2838,8 +2851,8 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		auto sampler = builder.lookupResultType(samplerPointer) == samplerType ? samplerPointer : builder.encodeLoad(samplerType, samplerPointer);   // lab 3 v79: a sampler phi's value
+ 		auto sampledType = builder.declareType(Type(Type::SampledImageTag {}, imageTypeID));
+ 		auto sampled = builder.encodeSampledImage(sampledType, image, sampler);
+-		auto component = builder.declareConstantScalar<int32_t>(static_cast<int32_t>(DynamicLLVM::LLVMConstIntGetZExtValue(a)));
+-		std::vector<uint32_t> arguments { sampled, operand(2), component };
++		auto component = builder.declareConstantScalar<int32_t>(gatherDepth ? 0 : static_cast<int32_t>(DynamicLLVM::LLVMConstIntGetZExtValue(a)));
++		std::vector<uint32_t> arguments { sampled, operand(2 + shift), component };
+ 		if (!DynamicLLVM::LLVMIsNull(offset)) {
+ 			arguments.push_back(0x8);   // ConstOffset
+ 			arguments.push_back(llvmValueToResultID(builder, offset));
+@@ -5774,6 +5787,50 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				} break;
+ 
+ 				case LLVMSelect: {
++					// lab 3 v121 (Iridium 0054): a select of device or constant pointers (SceneKit's uberparticle_vert picks one of
++					// two constant buffers: Fox 2's lava particles). Like a pointer phi: both values keep their buffer pointer type
++					// when it is the same, else both are cast to the byte pointer; a null value is address 0. PhysicalStorageBuffer64
++					// addressing allows OpSelect on these pointers. Kill switch FROSTLINE_IRIDIUM_POINTER_SELECT=0 (refused as before).
++					if (isPointerPhi(inst) && !(getenv("FROSTLINE_IRIDIUM_POINTER_SELECT") && !strcmp(getenv("FROSTLINE_IRIDIUM_POINTER_SELECT"), "0"))) {
++						LLVMValueRef vs[2] = { DynamicLLVM::LLVMGetOperand(inst, 1), DynamicLLVM::LLVMGetOperand(inst, 2) };
++						SPIRV::ResultID ids[2] = { SPIRV::ResultIDInvalid, SPIRV::ResultIDInvalid };
++						auto cond = llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(inst, 0));
++						for (int k = 0; k < 2; ++k) {
++							if (!(DynamicLLVM::LLVMIsConstant(vs[k]) && DynamicLLVM::LLVMIsNull(vs[k]))) ids[k] = llvmValueToResultID(builder, vs[k]);
++						}
++						auto isBufferPointer = [&](SPIRV::ResultID id) {
++							auto t = builder.reverseLookupType(builder.lookupResultType(id));
++							return t && t->backingType == SPIRV::Type::BackingType::Pointer && t->pointerStorageClass == SPIRV::StorageClass::PhysicalStorageBuffer;
++						};
++						for (int k = 0; k < 2; ++k) {
++							if (ids[k] != SPIRV::ResultIDInvalid && !isBufferPointer(ids[k])) throw ImpossibleResultID("pointer select over a pointer that is not a buffer address");
++						}
++						if (ids[0] == SPIRV::ResultIDInvalid && ids[1] == SPIRV::ResultIDInvalid) throw ImpossibleResultID("pointer select over two null pointers");
++						SPIRV::ResultID ptype;
++						if (ids[0] != SPIRV::ResultIDInvalid && ids[1] != SPIRV::ResultIDInvalid && builder.lookupResultType(ids[0]) != builder.lookupResultType(ids[1])) {
++							if (bytePointerType == SPIRV::ResultIDInvalid) {
++								auto i8 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 8, true));
++								bytePointerType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, i8, 8));
++							}
++							ptype = bytePointerType;
++							for (int k = 0; k < 2; ++k) {
++								if (builder.lookupResultType(ids[k]) == ptype) continue;
++								ids[k] = builder.encodeBitcast(ptype, ids[k]);
++								builder.setResultType(ids[k], ptype);
++							}
++						} else {
++							ptype = builder.lookupResultType(ids[0] != SPIRV::ResultIDInvalid ? ids[0] : ids[1]);
++						}
++						for (int k = 0; k < 2; ++k) {
++							if (ids[k] != SPIRV::ResultIDInvalid) continue;
++							ids[k] = builder.encodeOp(static_cast<SPIRV::Opcode>(120) /* OpConvertUToPtr */, ptype, { builder.declareConstantScalar<uint64_t>(0) });
++							builder.setResultType(ids[k], ptype);
++						}
++						auto resID = builder.encodeOp(SPIRV::Opcode::Select, ptype, { cond, ids[0], ids[1] });
++						builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++						builder.setResultType(resID, ptype);
++						break;
++					}
+ 					auto type = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(inst));
+ 					auto resID = builder.encodeOp(SPIRV::Opcode::Select, type, {
+ 						llvmValueToResultID(builder, DynamicLLVM::LLVMGetOperand(inst, 0)),
+-- 
+2.43.0
+

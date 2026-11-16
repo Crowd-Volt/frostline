@@ -78,7 +78,7 @@ typedef void (*CVSetDigitizerAttributes)(CVTouchEventRef, id);
 enum {
     CV_PLAN_MAGIC = 0x4652504c,   /* "FRPL" */
     CV_PLAN_VERSION = 2,
-    CV_PLAN_MAX_STEPS = 512,
+    CV_PLAN_MAX_STEPS = 8192,   /* lab 3 v122 (L3-0434): was 512; 60 s of 8 ms moves fit (the plan is heap-allocated: 256 KiB) */
     CV_PLAN_POLL_MS = 8,     /* reliability: no plan-count cap and no give-up; canon4.5: 25 ms (was 100); lab 4 L4-0096: 8 ms idle */
     CV_PLAN_POLL_ACTIVE_MS = 2,      /* lab 4 L4-0096: for CV_PLAN_ACTIVE_MS after a plan (gestures come in bursts) */
     CV_PLAN_ACTIVE_MS = 3000,

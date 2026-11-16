@@ -17,8 +17,9 @@ memory limit, MemTotal, the state file system):
   app_cpus(tokens, caps) the CPUs the app, DisplayHost, daemons and helper steps run on (FROSTLINE_CPUS overrides);
                         caps = the launch core's capabilities (default: the recipe core's, digest-checked); at most
                         APP_CPU_CAP unless the core declares workloop-gate-handoff; token cpuall = no reservation;
-                        reserved = FROSTLINE_RESERVED_CPUS, else the first 4 on >= 8 allowed CPUs (the main lab: 4-7),
-                        the first one on 2-7, none on 1; on >= 8 the first 4 of the rest are used.
+                        reserved = FROSTLINE_RESERVED_CPUS, else the first RESERVE_ON_8 (2) on 8-15 allowed CPUs (an 8-CPU
+                        box: 2-7), the first 4 on >= 16, the first one on 2-7, none on 1. FROSTLINE_RESERVE_ON_8=4 restores
+                        the old 8-15 reservation (4-7 on an 8-CPU box).
   unit_memory_max()     the launch unit's resident backstop: FROSTLINE_MEMORY_MAX (bytes, or with a G suffix), else
                         min(20 GiB, available limit - 2 GiB headroom), at least 4 GiB.
   min_free_gb()         the free-space gate for a launch on the state file system: FROSTLINE_MIN_FREE_GB, else 50 on
@@ -128,6 +129,22 @@ def allowed_cpus():
     return sorted(allowed) or online
 
 
+# lab 3 L3-0431: on 8-15 allowed CPUs reserve 2, not 4. MEASURED lab 3 (8 x Neoverse-N2, canon 4.37 core, single device, app
+# CPUs 4-7 / 2-7 / 0-7): ui-tree p50 146/137/136 ms (max 496/417/418), type p50 801/746/777 ms (max 3460/951/851), Fox 2
+# (SceneKit on Metal) 3.5/4.5/5.0 fps, Bevy 29.0/34.5/36.2 fps, bar 27/27 on each with launch p50 13.3/10.7/11.0 s,
+# CompatProbe 90/90/90, 90/89/90, 90/90/89 with 0 faults. 2 stay reserved for the host (ssh, the agent, encoders).
+# FROSTLINE_RESERVE_ON_8=4 is the kill switch; FROSTLINE_RESERVED_CPUS / FROSTLINE_CPUS / cpuall still win.
+RESERVE_ON_8 = 2
+
+
+def _reserve_on_8():
+    try:
+        n = int(os.environ.get('FROSTLINE_RESERVE_ON_8') or RESERVE_ON_8)
+    except ValueError:
+        n = RESERVE_ON_8
+    return min(max(n, 0), 4)
+
+
 APP_CPU_CAP = 4   # canon4.12 (lab 4 L4-0055) STOPGAP, see app_cpus: only for cores without workloop-gate-handoff (r5)
 
 
@@ -154,7 +171,8 @@ def app_cpus(tokens=(), caps=None):
         if 'FROSTLINE_RESERVED_CPUS' in os.environ:
             reserved = cpu_set(os.environ['FROSTLINE_RESERVED_CPUS'])
         else:
-            reserved = set(online[:4]) if len(online) >= 8 else set(online[:1]) if len(online) >= 2 else set()
+            n = len(online)
+            reserved = set(online[:4 if n >= 16 else _reserve_on_8()]) if n >= 8 else set(online[:1]) if n >= 2 else set()
         if 'cpuall' in tokens:   # lab 4 L4-0078: every allowed CPU (A/B, own box)
             reserved = set()
         cpus = [c for c in online if c not in reserved] or online

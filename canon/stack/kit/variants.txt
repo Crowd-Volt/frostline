@@ -21,6 +21,9 @@ webkit
 services
 # canon4.26: lab 2 C96 hosted sheets in ui-tree, opt-in (hostedtree): its hosted-tree compile/link are prebuilt
 hostedtree
+# canon4.37.1: the documented switch that turns the hosted tree off (ALPHA-KNOWN-ISSUES: `--variant nohostedtree`). It has
+# its own hosted-tree link, which the 4.26-4.37 kits never recorded, so the installed route refused it (build stream, 11-16)
+nohostedtree
 # lab 3 0232: frostline test (logic: the xctest agent; hosted: a test host app). Recorded by build.sh --record-xct, not `up` variants
 xct.logic
 xct.hosted

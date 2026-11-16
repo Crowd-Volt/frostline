@@ -49,7 +49,11 @@ class Hold(unittest.TestCase):
         self.assertEqual((phases[0], phases[-1]), (F.PH_DOWN, F.PH_UP))
 
     def test_long_drag_resampled(self):
+        # lab 3 v122 (L3-0434): the injector takes 8192 steps, so a 20 s drag keeps its frames; only a longer one is resampled
         plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (300, 185, 165), (20000, 186, 110)]], 50)
+        self.assertLessEqual(len(plan), F.PLAN_MAX_STEPS)
+        self.assertEqual(fm, 50)
+        plan, fm = F.plan_multitouch_fit([[(0, 105, 165), (300, 185, 165), (600000, 186, 110)]], 50)
         self.assertLessEqual(len(plan), F.PLAN_MAX_STEPS)
         self.assertGreater(fm, 50)
 

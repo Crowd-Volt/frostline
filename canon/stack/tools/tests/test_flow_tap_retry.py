@@ -26,7 +26,8 @@ class TapRetry(unittest.TestCase):
              patch.object(F, 'get_tree', side_effect=lambda s: {'nodes': trees[-1]}), \
              patch.object(F, 'flow_frame', side_effect=lambda s: (frames.pop(0) if len(frames) > 1 else frames[0], {})), \
              patch.object(F, 'send_plan', side_effect=lambda s, plan, **k: taps.append(plan)), \
-             patch.object(F, 'flow_settle', return_value=True), patch.object(F, 'plan_tap', side_effect=lambda x, y, **k: (x, y)):
+             patch.object(F, 'flow_settle', return_value=True), patch.object(F, 'plan_tap', side_effect=lambda x, y, **k: (x, y)), \
+             patch.object(F, '_ready_to_tap', return_value={'waited': False}):
             out = F.flow_step({}, {'cmd': 'tapOn', 'arg': arg or {'text': 'Text me a code'}}, Path('/tmp'), {'session': {'device': 't'}})
         return out, taps
 

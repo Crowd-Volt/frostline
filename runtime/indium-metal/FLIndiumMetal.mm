@@ -364,7 +364,8 @@ static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) 
 @interface FLIFunction : FLIObject <MTLFunction>
 @end
 static NSArray *fl_vertex_attributes(id fn);   // lab 3 v64 (L3-0354), below
-@implementation FLIFunction { @public std::shared_ptr<Indium::Function> _f; NSString *_name; MTLFunctionType _type; NSString *_libKey; }
+@implementation FLIFunction { @public std::shared_ptr<Indium::Function> _f; NSString *_name; MTLFunctionType _type; NSString *_libKey;
+    __weak id _lib; NSArray *_consts; }   // lab 3 v119 (L3-0428): to re-specialise a kernel with its compute stage-in layout
 + (Protocol *)fl_protocol { return @protocol(MTLFunction); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (NSString *)name { return _name; }
@@ -446,7 +447,7 @@ static void fl_record_constants(void) {
         }
         if (fl_trace) FLLOG("newFunctionWithName:%s -> nil (absent or not translated)", name.UTF8String); return nil;
     }
-    FLIFunction *fn = [FLIFunction new]; fn->_f = f; fn->_name = [name copy]; fn->_libKey = _key;
+    FLIFunction *fn = [FLIFunction new]; fn->_f = f; fn->_name = [name copy]; fn->_libKey = _key; fn->_lib = self;
     switch (f->functionType()) {
         case Indium::FunctionType::Vertex: fn->_type = MTLFunctionTypeVertex; break;
         case Indium::FunctionType::Fragment: fn->_type = MTLFunctionTypeFragment; break;
@@ -454,8 +455,28 @@ static void fl_record_constants(void) {
     }
     return fn;
 }
+// lab 3 v119 (L3-0428): the kernel `name` with the app's constants plus the reserved constant "__frostline_stage_in" (the
+// compute stage-input layout, see fl_stage_in_layout), which Iridium 0053 lowers [[stage_in]] parameters with.
+- (id<MTLFunction>)fl_function:(NSString *)name constants:(NSArray *)consts stageIn:(NSString *)layout {
+    std::vector<Indium::FunctionConstantValue> values;
+    NSMutableString *key = [NSMutableString stringWithFormat:@"%@|stagein=%@", name, layout];
+    for (NSArray *c in consts) {
+        Indium::FunctionConstantValue cv; NSUInteger i = [c[0] unsignedIntegerValue]; NSData *d = c[2];
+        cv.index = i == NSNotFound ? SIZE_MAX : i; cv.name = [c[1] UTF8String]; cv.bytes.assign((const uint8_t *)d.bytes, (const uint8_t *)d.bytes + d.length);
+        values.push_back(cv); [key appendFormat:@"|%lu:%@:%@", (unsigned long)i, c[1], d];
+    }
+    Indium::FunctionConstantValue sv; sv.name = "__frostline_stage_in"; const char *u = layout.UTF8String; sv.bytes.assign(u, u + strlen(u)); values.push_back(sv);
+    @synchronized (self) { if (!_specialised) _specialised = [NSMutableDictionary dictionary]; id f = _specialised[key]; if (f) return f; }
+    std::shared_ptr<Indium::Function> sf; double t0 = fl_now_ms();
+    try { sf = _l->newFunction(name.UTF8String, values); } catch (const std::exception& ex) { FLLOG("stage-in specialise %s: %s", name.UTF8String, ex.what()); }
+    FLLOG("compute stage-in %s [%s]: %s (%.0f ms)", name.UTF8String, u, sf ? "translated" : "not translated", fl_now_ms() - t0);
+    if (!sf) return nil;
+    FLIFunction *fn = [self fl_wrap:sf name:name]; fn->_consts = consts;
+    @synchronized (self) { _specialised[key] = fn; }
+    return fn;
+}
 - (FLIFunction *)fl_wrap:(std::shared_ptr<Indium::Function>)f name:(NSString *)name {
-    FLIFunction *fn = [FLIFunction new]; fn->_f = f; fn->_name = [name copy]; fn->_libKey = _key;
+    FLIFunction *fn = [FLIFunction new]; fn->_f = f; fn->_name = [name copy]; fn->_libKey = _key; fn->_lib = self;
     switch (f->functionType()) {
         case Indium::FunctionType::Vertex: fn->_type = MTLFunctionTypeVertex; break;
         case Indium::FunctionType::Fragment: fn->_type = MTLFunctionTypeFragment; break;
@@ -479,7 +500,7 @@ static void fl_record_constants(void) {
         if (!f) {
             std::shared_ptr<Indium::Function> sf; double t0 = fl_now_ms();
             try { sf = _l->newFunction(name.UTF8String, values); } catch (const std::exception& ex) { FLLOG("specialise %s: %s", name.UTF8String, ex.what()); }
-            if (sf) { f = [self fl_wrap:sf name:name]; @synchronized (self) { _specialised[key] = f; } }
+            if (sf) { f = [self fl_wrap:sf name:name]; ((FLIFunction *)f)->_consts = consts; @synchronized (self) { _specialised[key] = f; } }
             if (fl_trace) FLLOG("specialised %s with %lu constants: %s (%.0f ms)", name.UTF8String, (unsigned long)consts.count, sf ? "ok" : "nil", fl_now_ms() - t0);
         }
     } else {
@@ -753,6 +774,10 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 @interface FLIComputeEncoder : FLIObject <MTLComputeCommandEncoder>
 @end
 @implementation FLIComputeEncoder { @public std::shared_ptr<Indium::ComputeCommandEncoder> _e; FLICommandBuffer *_cb; }
+// lab 3 v119 (L3-0428): the stage-in region; Iridium 0053 fetches element thread_position_in_grid, i.e. an origin of 0
+- (void)setStageInRegion:(MTLRegion)r {
+    if (r.origin.x || r.origin.y || r.origin.z) { static std::atomic<int> n{0}; if (n++ < 4) FLLOG("setStageInRegion origin (%lu,%lu,%lu) is read as 0", (unsigned long)r.origin.x, (unsigned long)r.origin.y, (unsigned long)r.origin.z); }
+}
 + (Protocol *)fl_protocol { return @protocol(MTLComputeCommandEncoder); }
 - (id<MTLDevice>)device { return (id<MTLDevice>)fl_shared; }
 - (void)endEncoding { FLHIT(); _e->endEncoding(); }
@@ -1861,6 +1886,34 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
     FLHIT(); MTLRenderPipelineDescriptor *c = [d copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ NSError *e = nil; id<MTLRenderPipelineState> p = [self newRenderPipelineStateWithDescriptor:c error:&e]; h(p, p ? fl_render_reflection(c) : nil, e); });
 }
+// lab 3 v119 (L3-0428): MTLComputePipelineDescriptor.stageInputDescriptor as Iridium 0053's layout text:
+// "a<attribute>,<MTLAttributeFormat>,<offset>,<bufferIndex>;" per described attribute and
+// "b<bufferIndex>,<stride>,<MTLStepFunction>,<stepRate>;" per buffer an attribute reads. nil when no attribute is described.
+static NSString *fl_stage_in_layout(MTLStageInputOutputDescriptor *sd) {
+    if (!sd) return nil;
+    NSMutableString *t = [NSMutableString string]; NSMutableIndexSet *buffers = [NSMutableIndexSet indexSet];
+    for (NSUInteger i = 0; i < 31; ++i) {
+        MTLAttributeDescriptor *a = sd.attributes[i];
+        if (a.format == MTLAttributeFormatInvalid) continue;
+        [t appendFormat:@"a%lu,%lu,%lu,%lu;", (unsigned long)i, (unsigned long)a.format, (unsigned long)a.offset, (unsigned long)a.bufferIndex];
+        [buffers addIndex:a.bufferIndex];
+    }
+    if (!t.length) return nil;
+    [buffers enumerateIndexesUsingBlock:^(NSUInteger b, BOOL *stop) {
+        MTLBufferLayoutDescriptor *l = sd.layouts[b];
+        [t appendFormat:@"b%lu,%lu,%lu,%lu;", (unsigned long)b, (unsigned long)l.stride, (unsigned long)l.stepFunction, (unsigned long)l.stepRate];
+    }];
+    return t;
+}
+static id<MTLFunction> fl_compute_function(MTLComputePipelineDescriptor *d) {
+    id<MTLFunction> f = d.computeFunction;
+    static int on = -1; if (on < 0) { const char *v = getenv("FROSTLINE_INDIUM_STAGE_IN"); on = !(v && !strcmp(v, "0")); }
+    NSString *layout = on ? fl_stage_in_layout(d.stageInputDescriptor) : nil;
+    if (!layout || ![(id)f isKindOfClass:[FLIFunction class]]) return f;
+    FLIFunction *fn = (FLIFunction *)f; id lib = fn->_lib;
+    id<MTLFunction> g = lib ? [lib fl_function:fn->_name constants:fn->_consts stageIn:layout] : nil;
+    return g ?: f;
+}
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f error:(NSError **)e {
     FLHIT();
     if (![(id)f isKindOfClass:[FLIFunction class]]) { if (e) *e = fl_err(MTLLibraryErrorUnsupported, @"function is not from this device"); return nil; }
@@ -1872,12 +1925,12 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
 }
 - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o
                                                           reflection:(MTLAutoreleasedComputePipelineReflection *)r error:(NSError **)e {
-    id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:d.computeFunction error:e];
+    id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:fl_compute_function(d) error:e];
     if (r) *r = p ? fl_compute_reflection(d.computeFunction) : nil;   // lab 3 v62 (L3-0345)
     return p;
 }
 - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)h {
-    FLHIT(); NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:d.computeFunction error:&e]; h(p, p ? fl_compute_reflection(d.computeFunction) : nil, e);
+    FLHIT(); NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:fl_compute_function(d) error:&e]; h(p, p ? fl_compute_reflection(d.computeFunction) : nil, e);
 }
 - (void)newComputePipelineStateWithFunction:(id<MTLFunction>)f completionHandler:(MTLNewComputePipelineStateCompletionHandler)h {
     NSError *e = nil; id<MTLComputePipelineState> p = [self newComputePipelineStateWithFunction:f error:&e]; h(p, e);

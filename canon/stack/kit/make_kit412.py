@@ -180,6 +180,16 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
     _m = _leak.search(_d.read_text(errors='replace'))
     if _m:
         raise SystemExit('make_kit: %s names %r (internal: no shipped doc may)' % (_d.relative_to(STAGE), _m.group(0)))
+# canon4.37.1 (build stream via root, 11-16): every `--variant TOKEN` a shipped doc names must launch on an installed kit. A
+# token with its own link steps needs its entries recorded (kit/variants.txt; `nohostedtree` was documented and refused);
+# the tokens below were MEASURED on installed 4.37 to launch on the default entries. The installed bar launches each one.
+_DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt'}
+for _d in sorted(STAGE.glob('docs/**/*.md')):
+    for _tok in re.findall(r'--variant[ =]([a-z0-9.]+(?:\+[a-z0-9.]+)*)', _d.read_text()):
+        for _t in _tok.split('+'):
+            if _t not in VARIANTS and _t not in _DOC_VARIANTS_ON_DEFAULT:
+                raise SystemExit('make_kit: %s names --variant %s, which this kit does not record (kit/variants.txt)'
+                                 % (_d.relative_to(STAGE), _t))
 # canon4.35 (root): the MCP server's tool descriptions and server info are user-facing text too
 _mcp = STAGE / 'stack/tools/frostline_mcp.py'
 if _mcp.is_file():

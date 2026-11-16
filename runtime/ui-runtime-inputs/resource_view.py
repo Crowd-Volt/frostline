@@ -697,6 +697,42 @@ def _layer_plan(base, layer, branches=(), ls_bundles=False):
             'hardlink_dirs': hardlink_dirs, 'root': Path(layer['root'])}
 
 
+_RESOURCE_ONLY = {}
+
+
+def _resource_only_dir(source):
+    """lab 3 v120 (L3-0430): a directory linked into a materialised bundle that holds no Mach-O image (VectorKit.framework/
+    metal_libraries: AlloyCommonLibrary.metallib) is a resource directory like an .lproj: the exact Darling host escape. Its
+    relative link climbs out of the vchroot and is clamped when the guest reaches the bundle through /runtime-resources, as
+    every process does when the dyld shared cache is off (dyld names images by their guest path): NSBundle found no
+    metal_libraries, VectorKit built its CommonLibrary from 0 bytes and every MapKit map was blank (MEASURED lab 3 v120:
+    OpenGpxTracker, Toga MapView). Code directories (a Mach-O anywhere inside, as vImage.framework/Libraries) keep their
+    relative links (canon4.19 P225). Up to 2,000 entries are checked; more is treated as code. FROSTLINE_VIEW_RESOURCE_DIR_ESCAPE=0
+    = .lproj only, as before."""
+    if os.environ.get('FROSTLINE_VIEW_RESOURCE_DIR_ESCAPE', '1') == '0':
+        return False
+    key = os.fspath(source)
+    if key not in _RESOURCE_ONLY:
+        ok, n = True, 0
+        for top, dirs, files in os.walk(key):
+            for f in files:
+                n += 1
+                if n > 2000:
+                    ok = False
+                    break
+                try:
+                    with open(os.path.join(top, f), 'rb') as h:
+                        if h.read(4) in (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca'):
+                            ok = False
+                            break
+                except OSError:
+                    pass
+            if not ok:
+                break
+        _RESOURCE_ONLY[key] = ok
+    return _RESOURCE_ONLY[key]
+
+
 def _link_target(source, parent, memo):
     source = os.fspath(source)
     parent = os.fspath(parent)
@@ -902,7 +938,8 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
         # libCGInterfaces.dylib no longer loaded there and UISwitch's gradient got a nil colour (MEASURED canon4.19 fresh VMs r1:
         # Bluesky aborted in CGGradientCreateWithColorsAndOptions before React Native started; home at 65-70 s instead of ~8 s)
         # lab 2 C171: and a bundled MobileAsset's AssetData directory (see the canon source)
-        if is_dir and not q.name.endswith('.lproj') and not (ASSET_DATA_ON and q.name == 'AssetData' and q.parent.name.endswith('.bundle')):
+        if is_dir and not q.name.endswith('.lproj') and not (ASSET_DATA_ON and q.name == 'AssetData' and q.parent.name.endswith('.bundle')) \
+                and not _resource_only_dir(source):   # lab 3 v120 (L3-0430)
             return default, escape
         # lab 2 C71: in a cryptex bundle (System/Cryptexes/...) the bundle's own resource files (Info.plist, localization tables,
         # asset catalogs) are host escapes as well. A guest that reaches the bundle through the bare /runtime-resources path

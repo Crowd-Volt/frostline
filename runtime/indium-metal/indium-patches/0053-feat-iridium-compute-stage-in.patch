@@ -1,0 +1,240 @@
+ M private-include/iridium/air.hpp
+ M src/iridium/air.cpp
+From 908944419413899a53f8088e2244564d7f0e6af1 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Mon, 16 Nov 2026 08:38:55 +0000
+Subject: [PATCH] feat(iridium): a kernel's [[stage_in]] is fetched from its
+ stage-input layout (0053)
+
+Metal fills a compute kernel's [[stage_in]] parameters from MTLComputePipelineDescriptor.stageInputDescriptor
+(format, offset and buffer per attribute; stride and step function per buffer) and setStageInRegion. The embedder
+passes the layout as the reserved function constant "__frostline_stage_in"
+("a<loc>,<format>,<offset>,<buffer>;" and "b<buffer>,<stride>,<step>,<rate>;"). Each described parameter becomes a
+read of the buffer bound at that index (its device address, an extra member of the buffer-address UBO) at
+thread_position_in_grid.x (.y) / stepRate * stride + offset, in 4-byte words, converted from float1-4, int1-4,
+uint1-4, half2/half4, uchar4/char4 normalized; missing components are (0, 0, 0, 1). A location the layout does not
+describe, or no layout at all (the function is specialised before its pipeline), is a null value. Other formats or
+step functions leave the function out. The stage-in region origin is taken as 0.
+
+SceneKit's GPU skinning (skin_var) translates; Fox 2's character draws and animates. SceneKit's runtime library
+262 -> 279 translated functions, spirv-val clean; the other libraries with air.stage_in are unchanged in validity.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ private-include/iridium/air.hpp |   7 ++
+ src/iridium/air.cpp             | 146 ++++++++++++++++++++++++++++++++
+ 2 files changed, 153 insertions(+)
+
+diff --git a/private-include/iridium/air.hpp b/private-include/iridium/air.hpp
+index 346496d..5ed650d 100644
+--- a/private-include/iridium/air.hpp
++++ b/private-include/iridium/air.hpp
+@@ -54,6 +54,13 @@ namespace Iridium {
+ 			size_t _vertexIDInputIndex = SIZE_MAX;
+ 			std::vector<SPIRV::ResultID> _outputValueIDs;
+ 			std::vector<SPIRV::ResultID> _parameterIDs;
++			// lab 3 v119 (Iridium 0053): a kernel's [[stage_in]] layout (MTLComputePipelineDescriptor.stageInputDescriptor), given by
++			// the embedder as the reserved function constant "__frostline_stage_in"
++			struct StageInAttribute { uint32_t format = 0, offset = 0, bufferIndex = 0; };
++			struct StageInLayout { uint32_t stride = 0, stepFunction = 5, stepRate = 1; };
++			bool _stageInGiven = false;
++			std::unordered_map<uint32_t, StageInAttribute> _stageInAttributes;
++			std::unordered_map<uint32_t, StageInLayout> _stageInLayouts;
+ 
+ 		public:
+ 			Function(Type type, const std::string& name, const void* bitcode, size_t bitcodeSize, const std::vector<FunctionConstant>* constants = nullptr,
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index d5e70d6..afff734 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -698,6 +698,22 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	DynamicLLVM::LLVMSetTarget(moduleRef, "spirv64-unknown-unknown");
+ 	auto passOptions = DynamicLLVM::LLVMCreatePassBuilderOptions();
+ 	specializeFunctionConstants(moduleRef, DynamicLLVM::LLVMGetNamedFunction(moduleRef, _name.c_str()), constants);
++	// lab 3 v119 (Iridium 0053): "a<location>,<format>,<offset>,<buffer>;" and "b<buffer>,<stride>,<stepFunction>,<stepRate>;"
++	if (constants) for (auto& c: *constants) {
++		if (c.index != SIZE_MAX || c.name != "__frostline_stage_in") continue;
++		_stageInGiven = true;
++		std::string text(c.bytes.begin(), c.bytes.end());
++		size_t at = 0;
++		while (at < text.size()) {
++			size_t end = text.find(';', at); if (end == std::string::npos) end = text.size();
++			std::string item = text.substr(at, end - at); at = end + 1;
++			if (item.size() < 2) continue;
++			unsigned v[4] = { 0, 0, 0, 0 };
++			if (sscanf(item.c_str() + 1, "%u,%u,%u,%u", &v[0], &v[1], &v[2], &v[3]) != 4) continue;
++			if (item[0] == 'a') _stageInAttributes[v[0]] = StageInAttribute { v[1], v[2], v[3] };
++			else if (item[0] == 'b') _stageInLayouts[v[0]] = StageInLayout { v[1], v[2], v[3] ? v[3] : 1 };
++		}
++	}
+ 	// lab 3 v79: before inlining, which then inlines the dispatch. simplifycfg turns the dispatch's if-chain into a switch,
+ 	// and structurizecfg needs switches lowered first: without lower-switch it folded every comparison to false (MEASURED:
+ 	// the probe's lanes all took the fall-through; `br i1 false` in the dumped IR).
+@@ -2161,6 +2177,92 @@ static Iridium::SPIRV::ResultID widenImageInteger(Iridium::SPIRV::Builder& build
+ 	return result;
+ }
+ 
++// lab 3 v119 (Iridium 0053): one [[stage_in]] value of a kernel, fetched the way Metal's compute stage-in does it: element
++// index = thread_position_in_grid.x (.y for ThreadPositionInGridY; 0 for Constant) / stepRate, read from the buffer bound at
++// the attribute's index at index * stride + offset (4-byte aligned words through the buffer's device address), converted
++// from the attribute format, missing components filled as (0, 0, 0, 1). Formats: float1-4, int1-4, uint1-4, half2/half4,
++// uchar4/char4 normalized; anything else leaves the function out. The stage-in region's origin is taken as 0.
++static Iridium::SPIRV::ResultID stageInFetch(Iridium::SPIRV::Builder& builder, Iridium::SPIRV::ResultID basePointer,
++	Iridium::SPIRV::ResultID gidVar, uint32_t format, uint32_t offset, uint32_t stride, uint32_t step, uint32_t rate,
++	Iridium::SPIRV::ResultID paramType) {
++	using namespace Iridium::SPIRV;
++	builder.requireCapability(Capability::Int64);
++	auto u32 = builder.declareType(Type(Type::IntegerTag {}, 32, false));
++	auto i32 = builder.declareType(Type(Type::IntegerTag {}, 32, true));
++	auto u64 = builder.declareType(Type(Type::IntegerTag {}, 64, false));
++	auto f32 = builder.declareType(Type(Type::FloatTag {}, 32));
++	auto op = [&](Opcode o, ResultID type, std::vector<ResultID> args) { auto r = builder.encodeOp(o, type, args); builder.setResultType(r, type); return r; };
++	ResultID index;
++	if (step == 0 || gidVar == ResultIDInvalid) {
++		if (step != 0) throw ImpossibleResultID("compute stage_in without thread_position_in_grid");
++		index = builder.declareConstantScalar<uint32_t>(0);
++	} else {
++		if (step != 5 && step != 6) throw ImpossibleResultID("compute stage_in step function " + std::to_string(step));
++		auto uvec3 = builder.declareType(Type(Type::VectorTag {}, 3, u32));
++		auto gid = builder.encodeLoad(uvec3, gidVar);
++		index = builder.encodeCompositeExtract(u32, gid, { step == 6 ? 1u : 0u });
++		if (rate > 1) index = op(Opcode::UDiv, u32, { index, builder.declareConstantScalar<uint32_t>(rate) });
++	}
++	auto index64 = op(Opcode::UConvert, u64, { index });
++	auto bytes = op(Opcode::IAdd, u64, { op(Opcode::IMul, u64, { index64, builder.declareConstantScalar<uint64_t>(stride) }), builder.declareConstantScalar<uint64_t>(offset) });
++	auto address = op(Opcode::IAdd, u64, { builder.encodeConvertPtrToU(u64, basePointer), bytes });
++	auto wordPointer = builder.declareType(Type(Type::PointerTag {}, StorageClass::PhysicalStorageBuffer, u32, 8));
++	auto word = [&](uint32_t k) {
++		auto a = k ? op(Opcode::IAdd, u64, { address, builder.declareConstantScalar<uint64_t>(4 * k) }) : address;
++		auto load = builder.encodeLoad(u32, builder.encodeConvertUToPtr(wordPointer, a), 4);
++		builder.setResultType(load, u32);
++		return load;
++	};
++	std::vector<ResultID> parts; bool isFloat = true;
++	auto unpack = [&](GLSLOpcode o, uint32_t lanes, ResultID w) {
++		auto vt = builder.declareType(Type(Type::VectorTag {}, lanes, f32));
++		auto v = builder.encodeGLSLOp(o, vt, { w }); builder.setResultType(v, vt);
++		for (uint32_t l = 0; l < lanes; ++l) parts.push_back(builder.encodeCompositeExtract(f32, v, { l }));
++	};
++	if (format >= 28 && format <= 31) {
++		for (uint32_t k = 0; k < format - 27; ++k) parts.push_back(builder.encodeBitcast(f32, word(k)));
++	} else if (format >= 32 && format <= 35) {
++		isFloat = false; for (uint32_t k = 0; k < format - 31; ++k) parts.push_back(builder.encodeBitcast(i32, word(k)));
++	} else if (format >= 36 && format <= 39) {
++		isFloat = false; for (uint32_t k = 0; k < format - 35; ++k) parts.push_back(word(k));
++	} else if (format == 25) {
++		unpack(GLSLOpcode::UnpackHalf2x16, 2, word(0));
++	} else if (format == 27) {
++		unpack(GLSLOpcode::UnpackHalf2x16, 2, word(0)); unpack(GLSLOpcode::UnpackHalf2x16, 2, word(1));
++	} else if (format == 9) {
++		unpack(GLSLOpcode::UnpackUnorm4x8, 4, word(0));
++	} else if (format == 12) {
++		unpack(GLSLOpcode::UnpackSnorm4x8, 4, word(0));
++	} else {
++		throw ImpossibleResultID("compute stage_in attribute format " + std::to_string(format));
++	}
++	auto info = *builder.reverseLookupType(paramType);
++	bool vector = info.backingType == Type::BackingType::Vector;
++	uint32_t count = vector ? info.entryCount : 1;
++	auto scalarType = vector ? info.targetType : paramType;
++	auto scalar = *builder.reverseLookupType(scalarType);
++	bool paramFloat = scalar.backingType == Type::BackingType::FloatingPoint;
++	if (paramFloat != isFloat || (paramFloat && scalar.scalarWidth != 32) || (!paramFloat && (scalar.backingType != Type::BackingType::Integer || scalar.scalarWidth != 32))) {
++		throw ImpossibleResultID("compute stage_in: attribute format " + std::to_string(format) + " does not match the argument type");
++	}
++	std::vector<ResultID> out;
++	for (uint32_t c = 0; c < count; ++c) {
++		if (c < parts.size()) {
++			auto v = parts[c];
++			if (builder.lookupResultType(v) != scalarType) v = builder.encodeBitcast(scalarType, v);
++			out.push_back(v);
++		} else {
++			bool one = c == 3;
++			out.push_back(paramFloat ? builder.declareConstantScalar<float>(one ? 1.0f : 0.0f)
++				: (scalar.integerIsSigned ? builder.declareConstantScalar<int32_t>(one ? 1 : 0) : builder.declareConstantScalar<uint32_t>(one ? 1u : 0u)));
++		}
++	}
++	if (!vector) return out[0];
++	auto value = builder.encodeOp(Opcode::CompositeConstruct, paramType, out);
++	builder.setResultType(value, paramType);
++	return value;
++}
++
+ static std::vector<std::string_view> splitAirName(std::string_view name) {
+ 	std::vector<std::string_view> parts;
+ 	while (true) {
+@@ -3568,6 +3670,14 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 	auto funcRetType = DynamicLLVM::LLVMGetReturnType(llfuncType);
+ 	std::vector<LLVMTypeRef> funcParamTypes(DynamicLLVM::LLVMCountParamTypes(llfuncType));
+ 	DynamicLLVM::LLVMGetParamTypes(llfuncType, funcParamTypes.data());
++	// lab 3 v119 (Iridium 0053): the stage-in attribute a kernel's [[stage_in]] parameter reads (its air.location_index), if given
++	auto stageInAttributeFor = [&](LLVMValueRef parameterOperand) -> const StageInAttribute* {
++		if (!_stageInGiven) return nullptr;
++		auto node = findAIMDValue(parameterOperand, "air.location_index");
++		if (!node || !DynamicLLVM::LLVMIsAConstantInt(node)) return nullptr;
++		auto found = _stageInAttributes.find(uint32_t(DynamicLLVM::LLVMConstIntGetZExtValue(node)));
++		return found == _stageInAttributes.end() ? nullptr : &found->second;
++	};
+ 
+ 	// With opaque pointers an argument's LLVM type is just "ptr addrspace(n)",
+ 	// so the real type of every non-buffer argument has to come from its AIR
+@@ -3668,6 +3778,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 
+ 		if ((kind == "air.buffer" && !airIsThreadgroupBuffer(parameterOperand)) || kind == "air.visible_function_table") {
+ 			++bufferCount;
++		} else if (kind == "air.stage_in" && stageInAttributeFor(parameterOperand)) {
++			++bufferCount;   // lab 3 v119 (Iridium 0053): the address of the buffer it is fetched from
+ 		}
+ 	}
+ 
+@@ -3718,6 +3830,11 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 				auto addrPtrType = builder.declareType(addrPtrTypeInst);
+ 				bufferMembers.push_back(SPIRV::Type::Member { addrPtrType, 8 * bufferIndex, {} });
+ 				++bufferIndex;
++			} else if (kind == "air.stage_in" && stageInAttributeFor(parameterOperand)) {
++				auto u32 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 32, false));
++				auto addrPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, u32, 8));
++				bufferMembers.push_back(SPIRV::Type::Member { addrPtrType, 8 * bufferIndex, {} });
++				++bufferIndex;
+ 			}
+ 		}
+ 
+@@ -3850,6 +3967,35 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			builder.setResultType(load, ptrType);
+ 
+ 			++bufferIndex;
++		} else if (kind == "air.stage_in") {
++			// lab 3 v119 (Iridium 0053): a kernel's [[stage_in]] (SceneKit's GPU skinning, skin_var). A location the layout
++			// does not describe (an argument whose function constant is off) is a null value: nothing is bound to read.
++			// Without any layout (the function is specialised before a pipeline names its stageInputDescriptor: SceneKit's
++			// newFunctionWithName:constantValues:) every stage-in value is null, so the function exists; the pipeline made
++			// from the descriptor translates it again with the layout (FLIndiumMetal fl_compute_function). Metal runs a
++			// stage_in kernel only through such a descriptor.
++			auto type = llvmTypeToSPIRVType(builder, funcParamTypes[i]);
++			SPIRV::ResultID value;
++			if (auto attribute = stageInAttributeFor(parameterOperand)) {
++				auto layout = _stageInLayouts.find(attribute->bufferIndex);
++				if (layout == _stageInLayouts.end() || layout->second.stride == 0) {
++					throw ImpossibleResultID("compute stage_in attribute without a buffer layout");
++				}
++				funcInfo.bindings.push_back(BindingInfo { BindingType::Buffer, attribute->bufferIndex, 0 });
++				auto ptrType = bufferMembers[bufferIndex].id;
++				auto ptrPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Uniform, ptrType, 8));
++				auto access = builder.encodeAccessChain(ptrPtrType, uboPointersVar, { builder.declareConstantScalar<int32_t>(bufferIndex) });
++				auto base = builder.encodeLoad(ptrType, access);
++				builder.setResultType(base, ptrType);
++				++bufferIndex;
++				value = stageInFetch(builder, base, globalInvocationIdVar, attribute->format, attribute->offset, layout->second.stride,
++					layout->second.stepFunction, layout->second.stepRate, type);
++			} else {
++				value = builder.declareNullValue(type);
++			}
++			_parameterIDs.push_back(value);
++			builder.associateExistingResultID(value, llparamVal);
++			builder.setResultType(value, type);
+ 		} else if (kind == "air.instance_id") {
+ 			auto var = builder.addGlobalVariable(ptrIntType, SPIRV::StorageClass::Input);
+ 			builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Builtin, { static_cast<uint32_t>(SPIRV::BuiltinID::InstanceIndex) } });
+-- 
+2.43.0
+

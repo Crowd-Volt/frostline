@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37 (4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.1 (4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -30,6 +30,30 @@ For the private alpha, release 4.37 (4.36.1 plus what is listed under "New in 4.
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.1
+
+- **Swipes and drags are smooth at any length.** A long `frostline swipe` or drag used to move in coarse steps (a 5 s
+  scroll moved 24 times a second); it now moves at the display's rate, and a swipe may last up to 60 s. Swipes of a second
+  or less are exactly as before.
+- **Game controllers and keyboard shortcuts reach apps that check for keyboard focus** (an emulator's pause menu, for
+  example): the app in front now has it, as on a device. `FROSTLINE_CHILD_ENV_FROSTLINE_SCENE_KEYBOARD_FOCUS=0` turns it off.
+- **One app at a time gets more of an 8-CPU machine:** 6 of its CPUs instead of 4 (typing and launches are quicker).
+  `FROSTLINE_RESERVE_ON_8=4` gives the old split back (see the note under "Known at the 4.37.1 seal").
+- **Going back with `frostline update --rollback` keeps that kit's shared cache**, also on a machine that has installed
+  several kits, so the first launch after a rollback is not slow.
+- **SceneKit characters with GPU skinning draw on the Metal layer** (the Fox 2 sample's character, its lit rocks, embers and
+  haze), and more of SceneKit's and MapKit's own shaders translate.
+- **Maps draw when the shared cache is off** (`FROSTLINE_DYLD_CACHE=off`, as on CI machines).
+- **Flows wait for the button, not its label.** `extendedWaitUntil {text: ..., enabled: true}` could pass on a button's
+  text while the button was still disabled, and the next tap was ignored (one React Native app's purchase flows: 2 ignored
+  taps in 36 runs on 4.37, 0 in 24 now). A tap also waits while the screen is still changing, up to about 2 s.
+- **`frostline record` from your own account saves its recording again.** In 4.36 and 4.37, `record ... --stop` (and a
+  flow's recording step) ended with "output copy incomplete" and no video unless it ran as the service user.
+- **`--variant nohostedtree` works on an installed kit** (it turns off listing other processes' sheets in `ui-tree`); the
+  4.37 kit refused it with "no prebuilt entry".
+- **The installer's time-left line is steadier**, and each stage says what it is doing.
+- **Docs:** run the installer as `sudo bash ./install-canon4.NN.sh --yes`, and `frostline update` without `sudo`.
 
 ## New in 4.37
 
@@ -65,18 +89,18 @@ For the private alpha, release 4.37 (4.36.1 plus what is listed under "New in 4.
 - **The runtime server guards its own limits better:** it counts the file descriptors each app makes it hold, refuses
   past a budget instead of running out, and survives a failing request.
 
-### Known at the 4.37 seal
+### Known at the 4.37.1 seal
 
-- **`enabled: true` waits can pass on a button's label while the button is still disabled** (Maestro-style flows:
-  `extendedWaitUntil {text: ..., enabled: true}`); the next tap then lands on a disabled button and is ignored. It
-  exists on 4.36.1 and was hit more often on 4.37 in one run (the wait matched only the label in 6 of 16 against 2 of
-  24; small counts). One React Native app's purchase flows: 13 of 18 on 4.37 against 14 of 18 on 4.36.1. Fix planned
-  for 4.37.1.
-- **An app sometimes shows no first screen within 150 s** although its process is alive: 3 of about 150 launches on the
-  4.37 scoreboards (Ice Cubes, Wikipedia, Loop) against 1 of about 150 on 4.36/4.36.1. `frostline down` and `up` again
-  worked every time.
-- **Fox 2's character** (SceneKit GPU skinning on the Metal layer) still does not draw: its fix came after this kit was
-  built. The steadier time-left display during install is also not in this kit. Both come with 4.37.1.
+- **An app sometimes shows no first screen within 150 s** although its process is alive: about 1 launch in 80 (5 of about
+  300 on the 4.37 scoreboards, 2 of 160 in a cold-launch loop; 1 of about 150 on 4.36/4.36.1). The app is waiting for an
+  answer from the notification service that never comes. `frostline down` and `up` again worked every time.
+- **Do not set `FROSTLINE_CHILD_ENV_FROSTLINE_RUNLOOP_FAIRNESS=0`.** Earlier notes named it as an off switch. On an
+  installed kit it makes every launch fail ("hosted-tree-link: no prebuilt entry"); unset it and launches work again.
+- **`FROSTLINE_RESERVE_ON_8=4` is ignored from your own account.** The `frostline` command hands over to the service
+  account and does not pass this name on, so the app keeps 6 CPUs. It takes effect only when the command runs as the
+  service account itself.
+- **Delta's save state:** the Save State screen now opens, but the app then stops answering for about 15 s and the
+  screen's + button is not in the UI tree, so a save state cannot be made by label yet. Games start and play.
 
 ## Fixed in 4.36.1
 
@@ -105,8 +129,7 @@ For the private alpha, release 4.37 (4.36.1 plus what is listed under "New in 4.
 - **UI tests of Metal and Flutter apps** draw: the app under test now gets the Metal layer, as it does when launched
   normally (`FROSTLINE_UITEST_INDIUM=0` turns it off).
 - **Keyboard:** the keyboard service is warmed after the first screen, and the main run loop reaches its idle work while
-  the app is busy, so the first keyboard appears sooner (`FROSTLINE_CHILD_ENV_FROSTLINE_RUNLOOP_FAIRNESS=0` and
-  `--variant nopwkbd` turn these off).
+  the app is busy, so the first keyboard appears sooner (`--variant nopwkbd` turns the warm-up off).
 - **Shaders:** more Metal shader forms translate (resource handles passed by value, depth comparison forms, constant
   samplers).
 

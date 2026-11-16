@@ -536,6 +536,7 @@ def publish_identity(out, session):
     receipt = dict(process_identity(os.getpid()), version=1, session=session,
                    output=str(out), directory=[st.st_dev, st.st_ino], owner=os.geteuid())
     fd, name = tempfile.mkstemp(prefix='.recorder-identity-', dir=out)
+    os.fchmod(fd, 0o640)   # lab 4 t89: readable by the caller that publishes the take (mkstemp makes it 0600); no group write (_receipt)
     try:
         with os.fdopen(fd, 'w') as f:
             json.dump(receipt, f)

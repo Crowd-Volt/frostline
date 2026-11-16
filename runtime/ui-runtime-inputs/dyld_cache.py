@@ -50,14 +50,98 @@ def generation(runtime_receipts, view_key, host_digests, tools_receipt, generato
             'host': {n: host_digests[n] for n in HOST}, 'tools': tools_receipt, 'generator': generator}
 
 
+KITS_FILE = 'kit-generations.json'   # canon 4.37.1 (lab 3 v122): {kit id: {"key", "at"}} written at admission
+ROLLBACK_ENV = 'FROSTLINE_ROLLBACK_KIT_PATHS'   # ':'-separated kit homes to protect (tests); default: rollback_kit_paths()
+
+
+def kit_id(home):
+    """A kit's identity across renames (/opt/frostline -> /opt/frostline.prev): the sha256 of its KIT-MANIFEST.sha256,
+    else its resolved path. None when home is not a kit."""
+    home = Path(home)
+    try:
+        return 'manifest:' + hashlib.sha256((home / 'KIT-MANIFEST.sha256').read_bytes()).hexdigest()
+    except OSError:
+        return ('path:' + str(home.resolve())) if home.is_dir() else None
+
+
+def _this_kit():
+    for parent in Path(__file__).resolve().parents:
+        if (parent / 'KIT-MANIFEST.sha256').is_file():
+            return parent
+    return Path(os.environ['FROSTLINE_HOME']) if os.environ.get('FROSTLINE_HOME') else None
+
+
+def rollback_kit_paths(root):
+    """The kits a rollback goes back to: the installer's /opt/frostline.prev and `frostline update`'s <state>/kits/prev
+    (root is <state>/protected/dyld/... on an installed box, so the state is found above it; FROSTLINE_STATE wins)."""
+    if os.environ.get(ROLLBACK_ENV) is not None:
+        return [Path(p) for p in os.environ[ROLLBACK_ENV].split(':') if p]
+    paths = [Path('/opt/frostline.prev')]
+    states = [Path(os.environ['FROSTLINE_STATE'])] if os.environ.get('FROSTLINE_STATE') else []
+    states += [p.parent for p in Path(root).resolve().parents if p.name == 'protected']
+    for st in states:
+        paths.append(st / 'kits' / 'prev')
+    return paths
+
+
+def note_kit(root, gen_key, home=None):
+    """Record which generation this kit admitted, so prune() keeps it while the kit is the rollback target. Never fails a
+    launch: returns the kit id written, or None."""
+    try:
+        home = home or _this_kit()
+        kid = kit_id(home) if home else None
+        if not kid:
+            return None
+        path = Path(root) / KITS_FILE
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            data = {}
+        if (data.get(kid) or {}).get('key') == gen_key:
+            return kid
+        data[kid] = {'key': gen_key, 'at': time.time(), 'home': str(home)}
+        tmp = path.with_name(path.name + '.%d.tmp' % os.getpid())
+        tmp.write_text(json.dumps(data, indent=1, sort_keys=True))
+        os.replace(tmp, path)
+        return kid
+    except Exception:
+        return None
+
+
+def protected_keys(root):
+    """Generation keys of the rollback kits that exist now (see rollback_kit_paths), from KITS_FILE."""
+    try:
+        data = json.loads((Path(root) / KITS_FILE).read_text())
+    except (OSError, ValueError):
+        return set()
+    keys = set()
+    for home in rollback_kit_paths(root):
+        kid = kit_id(home) if home.is_dir() else None
+        if kid and (data.get(kid) or {}).get('key'):
+            keys.add(data[kid]['key'])
+    return keys
+
+
 def prune(root, keep_key):
-    """Derived state: keep the newest KEEP_GENERATIONS published generations (and keep_key), remove the rest."""
+    """Derived state: keep this launch's generation (keep_key) and the generation of the kit a rollback goes back to
+    (canon 4.37.1, lab 3 v122: a box that installed more than KEEP_GENERATIONS differently-keyed kits lost the previous
+    release's cache, so a rollback rebuilt it: 217 s on the main lab), then the newest by directory time up to
+    KEEP_GENERATIONS in all; remove the rest. FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK=0 = newest only (as before)."""
     root = Path(root)
     gens = sorted((p for p in root.iterdir() if re.fullmatch(r'[0-9a-f]{64}', p.name) and p.is_dir()),
                   key=lambda p: p.stat().st_mtime, reverse=True)
+    pinned = {keep_key}
+    if os.environ.get('FROSTLINE_DYLD_PRUNE_KEEP_ROLLBACK', '1') != '0':
+        pinned |= protected_keys(root)
+    keep = [p.name for p in gens if p.name in pinned]
+    for p in gens:
+        if len(keep) >= KEEP_GENERATIONS:
+            break
+        if p.name not in keep:
+            keep.append(p.name)
     removed = []
-    for p in gens[KEEP_GENERATIONS:]:
-        if p.name != keep_key:
+    for p in gens:
+        if p.name not in keep:
             # lab 3 v72 (L3-0376) / v75 (L3-0385): no file is chmod-ed. A carried generation hard-links its cache files and
             # host copies, and the mode lives on the inode: a chmod here made the other generation's copy writable, so it was
             # refused at admission (MEASURED lab 3 v74: canon 4.33's prune chmod-ed 0600 every file it removed). Unlinking
@@ -280,6 +364,13 @@ def _verdict_path(verdict_dir, gen_key):
 
 
 def admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None):
+    """See _admit; an admitted generation is also recorded as this kit's (note_kit), for prune's rollback rule."""
+    out = _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=view_binding, verdict_dir=verdict_dir)
+    out['kit'] = note_kit(root, out['key'])
+    return out
+
+
+def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=None, verdict_dir=None):
     """The admitted generation for this launch, or ValueError with the reason. view_root is the Linux path of the
     DYLD_ROOT_PATH this launch gives the app (its resource view).
 
