@@ -61,7 +61,18 @@ static const uint32_t frl_doobs_bytes[4] = {0xa9ba6ffc, 0xa90167fa, 0xa9025ff8, 
 /* read by frl_stub */
 void *frl_main_rl, *frl_doobs, *frl_bw_resume, *frl_poll_path;
 static uint64_t frl_last_bw, frl_threshold, frl_forced, frl_natural, frl_last_log;
-static int frl_log;
+static int frl_log, frl_pair = 1;
+
+/* lab 3 v124 (L3-0435): a forced BeforeWaiting is followed by the mode's AfterWaiting observers, so the turn is exactly one that
+ * slept for zero time (BeforeWaiting, sleep 0, AfterWaiting, then the sources). Without them a forced turn ran BeforeWaiting
+ * observers twice in a row with no AfterWaiting between, which a real run loop never does; winit (every Rust/Bevy iOS app)
+ * moves its state machine on that pairing and aborted at launch: "winit iOS bug: ProcessingRedraws happened unexpectedly"
+ * (MEASURED lab 3 on the sealed canon 4.37 kit: Bevy main 3/3, the same build on the clean installed VM 3/3; 0/21 on kits
+ * without this patch). FROSTLINE_RUNLOOP_FAIRNESS_PAIR=0 = BeforeWaiting only, as before. Called only on a forced turn. */
+void frl_after(void *rl, void *rlm) {
+    if (!frl_pair || !(((const uint8_t *)rlm)[0x90] & 0x40)) return;   /* rlm->_observerMask & kCFRunLoopAfterWaiting */
+    ((void (*)(void *, void *, int))frl_doobs)(rl, rlm, 0x40);
+}
 
 /* called on every non-polling turn (the loop will run BeforeWaiting and sleep) */
 void frl_idle_turn(void *rl) {
@@ -105,11 +116,14 @@ __asm__(
     "    adrp x16, _frl_doobs@PAGE\n"
     "    ldr x16, [x16, _frl_doobs@PAGEOFF]\n"
     "    blr x16\n"
-    "4:  cbz w23, 3f\n"
+    "4:  cbz w23, 5f\n"
     "    ldp x29, x30, [sp], #16\n"
     "    adrp x16, _frl_bw_resume@PAGE\n"
     "    ldr x16, [x16, _frl_bw_resume@PAGEOFF]\n"
     "    br x16\n"
+    "5:  mov x0, x20\n"          /* L3-0435: a forced turn: AfterWaiting observers after the BeforeWaiting ones */
+    "    mov x1, x19\n"
+    "    bl _frl_after\n"
     "3:  ldp x29, x30, [sp], #16\n"
     "    adrp x16, _frl_poll_path@PAGE\n"
     "    ldr x16, [x16, _frl_poll_path@PAGEOFF]\n"
@@ -212,6 +226,7 @@ __attribute__((constructor)) static void frl_install(void) {
     mach_timebase_info_data_t tb; mach_timebase_info(&tb);
     frl_threshold = (uint64_t)(ms * 1e6 * tb.denom / tb.numer);
     frl_log = getenv("FROSTLINE_RUNLOOP_FAIRNESS_LOG") && !strcmp(getenv("FROSTLINE_RUNLOOP_FAIRNESS_LOG"), "1");
+    frl_pair = !(getenv("FROSTLINE_RUNLOOP_FAIRNESS_PAIR") && !strcmp(getenv("FROSTLINE_RUNLOOP_FAIRNESS_PAIR"), "0"));
     frl_main_rl = (void *)CFRunLoopGetMain();
     frl_doobs = base + FRL_DOOBS; frl_bw_resume = base + FRL_BW_RESUME; frl_poll_path = base + FRL_POLL_PATH;
     uint32_t patch[4]; memcpy(patch, jump, sizeof(jump)); *(uint64_t *)&patch[2] = (uint64_t)(uintptr_t)frl_stub;
@@ -223,5 +238,5 @@ __attribute__((constructor)) static void frl_install(void) {
     int ok = frl_patch_stopped(site, patch, &threads, &tries, &fail, &fkr);
     mprotect((void *)pg, len, PROT_READ | PROT_EXEC);
     if (!ok) { fprintf(stderr, "frostline-runloop-fairness not installed: %s (kr=%d, threads=%d, tries=%d)\n", fail, fkr, threads, tries); return; }
-    fprintf(stderr, "frostline-runloop-fairness installed (main run loop, %.1f ms, other threads suspended=%d, tries=%d)\n", ms, threads - 1, tries);
+    fprintf(stderr, "frostline-runloop-fairness installed (main run loop, %.1f ms, other threads suspended=%d, tries=%d, after-waiting=%d)\n", ms, threads - 1, tries, frl_pair);
 }
