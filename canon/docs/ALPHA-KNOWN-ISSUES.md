@@ -1,7 +1,7 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.35.3 (4.35 plus install, shared-box, security and runtime fixes; the numbers are 4.35's unless
-marked 4.35.1 or 4.35.3). Every number was measured on this release unless it says otherwise. "Fresh machine" means a new 4-CPU,
+For the private alpha, release 4.36 (4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
 ## Timings you can expect
@@ -25,6 +25,41 @@ marked 4.35.1 or 4.35.3). Every number was measured on this release unless it sa
 - **`--rollback`** takes 16-22 s; the previous kit's apps start from its cache (about 10 s).
 - An update to the kit you already run says so and changes nothing. A kit older than the alpha (4.33 and before) is
   refused as an update target.
+- **The state folder's parents must be root's (4.36).** Install and update refuse a `--state` path whose folders above it
+  are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
+  `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
+  helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.36
+
+- **Shared boxes (`install --team`):** each member gets their own default device, apps and outputs; commands on someone
+  else's device are refused with who holds it; `frostline up` stops at once with `error: full` when the box is full.
+- **Flows:** `frostline flow` runs Maestro YAML as written (nested `runFlow`, `launchApp` from a cold start, relative
+  selectors such as `below:` and `rightOf:`, `startRecording`/`stopRecording`) and waits for the screen to settle by
+  pixels before each step.
+- **Recording:** a background recording belongs to the session that started it, a second recording into the same folder is
+  refused, and `frostline down` checks its own cleanup and says what it kept (caches) and what it could not remove.
+- **`frostline view`** (a live browser view with taps, drags and the keyboard), **`frostline motion`** and
+  **`frostline strip`** (per-element motion timelines and frame strips from a recording), and more of the CLI over MCP.
+- **Permission prompts:** apps that declare microphone or motion use get the system's real permission prompt
+  (`--variant notccprompt` turns the automatic part off).
+- **UI tests of Metal and Flutter apps** draw: the app under test now gets the Metal layer, as it does when launched
+  normally (`FROSTLINE_UITEST_INDIUM=0` turns it off).
+- **Keyboard:** the keyboard service is warmed after the first screen, and the main run loop reaches its idle work while
+  the app is busy, so the first keyboard appears sooner (`FROSTLINE_CHILD_ENV_FROSTLINE_RUNLOOP_FAIRNESS=0` and
+  `--variant nopwkbd` turn these off).
+- **Shaders:** more Metal shader forms translate (resource handles passed by value, depth comparison forms, constant
+  samplers).
+
+## Fixed in 4.36
+
+- **The shared cache could fail to build on machines with many system images** ("no read-only padding large enough for
+  the path trie"), and every launch then ran without it (slower starts). The cache file now grows to hold the table.
+- **A shared-memory address reused by the audio service could stop an app** (an assertion in Apple's audio library); the
+  runtime server now retires the stale record (`FROSTLINE_CHILD_ENV_DARLINGSERVER_D190_STALE_RETIRE=0` turns it off).
+- **Root helpers, second round** (review #5 follow-ups, #458): the stall snapshot re-checks the member's identity after each
+  read as root, the signal helper re-checks before every signal and sends it with the service user's credentials only, stale
+  partial files are cleaned, and the installer refuses state parents that are not root-only (above).
 
 ## Fixed in 4.35.3
 
@@ -87,10 +122,8 @@ marked 4.35.1 or 4.35.3). Every number was measured on this release unless it sa
 
 ## Works, with caveats
 
-- **Shared boxes: members must be trusted like admins.** The sudo rule that lets a member run `frostline` gives them the
-  whole CLI as the `frostline` service user (its apps, data and devices, everyone's). Everyone's apps and devices share one
-  namespace, and any member can stop any device. Give each person their own device (`--device NAME` or
-  `FROSTLINE_DEVICE`). Per-person devices and ownership are planned.
+- **`frostline view` on a shared box:** a member opening many unfinished logins can prevent other remote users from logging in. Open streams are unaffected; local browsers usually remain usable. Team members are trusted; per-user fairness is planned.
+
 - **UI tests of apps that show web pages** (WKWebView) work: Wikipedia's 84-test UI suite passed 81, skipped 2 and failed 1.
   A UI-test session stops after 60 minutes, so run long suites in parts: `frostline test DIR --max-tests-per-session 7`.
 - **Wikipedia's home tab sometimes waits about a minute in UI tests.** That is the app's own refresh spinner never
@@ -104,7 +137,49 @@ marked 4.35.1 or 4.35.3). Every number was measured on this release unless it sa
   over 40 minutes). Sessions end after 23 minutes by default and are not affected; take a device you keep up for hours down
   and up again now and then. A fix is in progress.
 - **Typing under heavy load** (four devices at once) can still need a retry; one app at a time is reliable.
+- **How many devices a box takes** (light apps such as Settings): an 8-CPU, 32 GB box runs up to 5 at once (measured: all
+  ready in 12-26 s); from the 4th each device has 2 CPUs, so swipes are less smooth. The limit is 5 devices per 8 CPUs
+  (inferred for other sizes: 2 on 4 CPUs, 10 on 16), and a new device needs 2.5 GB of free memory. When the box is full,
+  `frostline up` stops at once with `error: full`, lists who holds each device and how to free one (set
+  `FROSTLINE_MAX_DEVICES` to change the limit). More RAM helps only heavy apps (WebKit, games) and many record or test jobs.
 - **Very large 3D scenes** run at the speed of the CPU renderer; OpenGL ES games like ClassiCube run at 54-58 fps.
+- **FUSE's `user_allow_other`:** keep it off in `/etc/fuse.conf` (the default). With it on, a FUSE mount inside a launch
+  folder can make `frostline snapshot` and the runtime image helper wait forever. The installer warns when it is on.
+- **Shared boxes (`install --team`, 4.36):** `frostline up` as root or as the service user itself (not through your own
+  account) still takes the solo session, which holds the whole box: members' launches wait 30 s and fail `busy` until it
+  ends. From your own account, admins included, a plain `up` goes to your own device; `--solo` asks for the whole box.
+  Devices started before the upgrade belong to the admins until they end.
+- **`frostline view` on a shared box: cookies and ports (until per-member isolation).** Browsers do not separate cookies
+  by port, so a page another member serves on 127.0.0.1 gets your viewer's login cookie if you open it in the browser
+  profile you use for your own viewer, and that cookie works on your viewer until it restarts. Any account can also bind
+  your usual port first: your viewer then takes the next free one and prints it (or, with all 20 taken, does not start).
+  Open only the URL your own `frostline view` prints, and open anything a teammate sends in another browser profile or a
+  private window. A per-member socket (`ssh -L 7447:/run/frostline/view-UID.sock`) is planned.
+- **Team members are trusted.** Team mode keeps members from tripping over each other (own devices, own apps, refusals
+  on others' devices), but any member's app or tool code can read shared state and can take over other members' devices.
+  Only add people you'd give admin access to the box. Why (measured on lab 4): every member's apps and `exec`/`test`
+  tools run as the one service user, so their code can read the whole Frostline state through the device's view of the
+  host (`/Volumes/SystemRoot`): other members' device records, saved app data, logs and staged files. It can also signal
+  (stop) other members' device processes, and anything it can read it can use. Landlock limits where a tool writes, and
+  the CLI refuses commands on other members' devices, but neither is a boundary against a member's own code. Real per-
+  member isolation is planned before Frostline is offered to people who do not trust each other.
+- **What team mode does guard (4.36):** paths a member names are used only inside their own stage (`/var/tmp/frostline-
+  stage-UID/`, which the `frostline` command fills and empties as you): output options (`exec --report/--diag`, `test
+  --junit`, `record DIR`, `audio --out`, `report --out`, `flow --output`, `strip --out`, `motion --plot`, `screenshot
+  PATH`) and input files (flows, `--redact`, `multitouch`) go through the command, never into the service user's own
+  files. `report`/`doctor --run` take only your own runs; `up --secrets` and `push-file` read the file as you. Owner-
+  only files (mode 600) and your home are never staged on a team box (chmod g+r a file a tool needs); a /var/tmp without
+  POSIX ACLs refuses to stage. Input paths (`add`, `up`/`relaunch --app`, `test`, `trust add-root`, `exec PROGRAM`, a
+  `.app` given to `push-file`/`data clear`) must be in your stage or readable by you; one outside your stage may
+  not hold links that lead outside it (copy the target in). `FROSTLINE_CHILD_ENV_*` and
+  `FROSTLINE_UITEST_*` take short switch values only (paths are dropped). `frostline view` keeps only a hash of each token
+  (it is shown once: `frostline view --new-token` prints a new one); on a team box a plaintext token, or a token hash an
+  older kit wrote, is replaced, not kept. The service user's root helpers were hardened in 4.35.2 (#454 and canon's installer checks): arguments are checked, mounts and writes use descriptors, and state folders never follow links. On 4.35.2 and later, member code is not known to reach root through them. Older kits should update to 4.35.2. Input paths a member names
+  directly through sudo are checked when they are named; a member who swaps their own files during the call can still
+  point the service user elsewhere (the `frostline` command stages inputs as you and is not affected).
+- **Every member can watch every device** (screen, ui-tree, screenshots, `frostline view` streams): looking is shared by
+  design. Saved app data moved to per-account folders in 4.36: data saved before the upgrade under a device name stays
+  where it was; an admin removes it with `frostline data clear` (or leaves it).
 
 ## Mac-only or hardware
 

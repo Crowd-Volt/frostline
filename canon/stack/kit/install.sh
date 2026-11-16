@@ -17,6 +17,10 @@
 #   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
 #   --keep-prev       on an upgrade, keep the old kit in PREFIX.prev (frostline update --rollback goes back to it)
 #   --no-admin-rule   do not let the installing admin run frostline without a password
+#   --team            several people on this box (lab 4 L4-0226): creates the groups frostline-users (may run frostline; each
+#                     member gets their own default device and app names) and frostline-admin (may act on anyone's device
+#                     or app with --force), and one sudo rule for the users group. Add people with
+#                     `sudo usermod -aG frostline-users NAME`. A box where frostline-users already exists keeps it on upgrade.
 #   -v, --verbose     every check and every command's output (the log always has them)
 #   --force           continue although a platform check failed (unsupported; for experiments)
 #   --lab-validation  Frostline developers only: install beside a Frostline lab tree
@@ -34,7 +38,7 @@
 set -euo pipefail
 
 LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0
-VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0
+VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; TEAM=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
@@ -48,6 +52,7 @@ while [ $# -gt 0 ]; do
     --no-prewarm) PREWARM=0 ;;
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
     --no-admin-rule) ADMIN_RULE=0 ;;
+    --team) TEAM=1 ;;   # lab 4 L4-0226
     --force) FORCE=1 ;;
     -v|--verbose) VERBOSE=1 ;;
     --lab-validation) LABVAL=1 ;;
@@ -63,6 +68,27 @@ if [ -z "$MODE" ]; then
   else echo "install.sh: pass --yes to install without a terminal (or --check to only report)" >&2; exit 2; fi
 fi
 case "$STATE" in (/run/*|/tmp/*|/dev/shm/*) echo "install.sh: --state $STATE is a tmpfs here and empties on reboot; use a disk path (default /var/lib/frostline)" >&2; exit 2;; esac
+# lab 4 L4-0246 (review #5 N6): the root helpers open STATE by name, trusting every folder above it. So each existing parent of
+# STATE (up to /) must be owned by root and not group/other-writable, and STATE must be its resolved path (the helpers refuse
+# anything else): otherwise the service user, or anyone who can write a parent, could move STATE under the helpers.
+ROOT_UID=0
+state_parents_ok() {   # state_parents_ok DIR: prints the first unsafe parent and returns 1, or returns 0
+  local d=$1 p st
+  case "$d" in (/*) ;; (*) echo "$d (not an absolute path)"; return 1;; esac
+  p=$(realpath -m -- "$d") || { echo "$d (cannot be resolved)"; return 1; }
+  [ "$p" = "$d" ] || { echo "$d (it resolves to $p; pass that path)"; return 1; }
+  while [ "$p" != / ]; do
+    p=$(dirname -- "$p")
+    [ -e "$p" ] || continue
+    st=$(stat -c '%u %a' -- "$p") || { echo "$p (cannot be read)"; return 1; }
+    if [ "${st%% *}" != "$ROOT_UID" ] || [ $(( 8#${st#* } & 8#022 )) -ne 0 ]; then
+      echo "$p (owner uid ${st%% *}, mode ${st#* }: must be root-owned and not writable by group or others)"; return 1; fi
+  done
+  return 0
+}
+if ! bad_parent=$(state_parents_ok "$STATE"); then
+  echo "install.sh: --state $STATE is refused: $bad_parent. Every folder above the state root must be root-owned and writable only by root; use a path like /var/lib/frostline or /srv/frostline" >&2; exit 2
+fi
 if [ -z "$KIT" ]; then   # the newest kit next to this script, then in the current directory
   KIT=$(ls -t "$(dirname "$0")"/frostline-kit-*.tar ./frostline-kit-*.tar 2>/dev/null | head -1 || true)
 fi
@@ -238,6 +264,8 @@ elif [ -n "$IMAGE" ]; then need_gb=13; why_gb="the 8.7 GB runtime image, 3.2 GB 
 else need_gb=80; why_gb="17 GB runtime, about 30 GB while setting up, plus launches"; fi
 [ "$free_gb" -ge "$need_gb" ] && ok "disk" "${free_gb} GB free for $STATE" || bad "disk" "${free_gb} GB free for $STATE (needs $need_gb: $why_gb)"
 command -v systemctl >/dev/null && [ -d /run/systemd/system ] && ok "systemd" "$(systemctl --version | head -1)" || bad "systemd" "systemd must be PID 1 (launches are systemd --user units)"
+# lab 4 L4-0246 (review #5 N5): with user_allow_other, a FUSE mount in a launch folder can make the root helpers wait forever
+if grep -qs '^[[:space:]]*user_allow_other' /etc/fuse.conf; then warn "fuse" "/etc/fuse.conf has user_allow_other: a FUSE mount in a launch folder can hang frostline snapshot and the image helper; remove it unless you need it"; fi
 
 # ---- 2. packages -----------------------------------------------------------------------------------------------------
 # canon4.15 (lab 3 v34 0223): the kit carries prebuilt DNS-SD and LZFSE helpers, so a C compiler is optional (local fallbacks only)
@@ -353,6 +381,19 @@ lg=$(loginctl show-user "$SVC_USER" -p Linger --value 2>/dev/null || echo no)
 
 # ---- 5. sudo drop-in --------------------------------------------------------------------------------------------------
 ADMIN="${SUDO_USER:-}"; [ "$ADMIN" = root ] && ADMIN=""
+# lab 4 L4-0226: a team box (--team, or the users group already there from an earlier --team or by hand)
+getent group frostline-users >/dev/null 2>&1 && TEAM=1
+if [ "$TEAM" = 1 ]; then
+  for g in frostline-users frostline-admin; do
+    getent group "$g" >/dev/null 2>&1 && ok "group" "$g" || doit "Group $g" groupadd "$g"
+  done
+  # lab 4 L4-0228 (#438 review L2): the installing admin's own calls carry SUDO_USER=<admin>; without the group they were an
+  # ordinary member (no --force, no solo session, no setup/update)
+  if [ -n "$ADMIN" ]; then
+    id -nG "$ADMIN" 2>/dev/null | tr ' ' '\n' | grep -qx frostline-admin && ok "admin" "$ADMIN in frostline-admin" || \
+      doit "Add $ADMIN to frostline-admin and frostline-users" usermod -aG frostline-admin,frostline-users "$ADMIN"
+  fi
+fi
 SUDOERS=/etc/sudoers.d/frostline
 # lab 4 L4-0240 (review #3 R6): the draft goes into a fresh mktemp file (not a predictable /tmp name a local user could create first)
 SUDOERS_TMP=$(mktemp /tmp/frostline-sudoers.XXXXXXXX) || { echo "install.sh: cannot create a temporary file" >&2; exit 1; }
@@ -370,6 +411,10 @@ SUDOERS_TMP=$(mktemp /tmp/frostline-sudoers.XXXXXXXX) || { echo "install.sh: can
   if [ "$ADMIN_RULE" = 1 ] && [ -n "$ADMIN" ]; then
     printf '%s\n' "# The admin who installed Frostline runs it without a password (only this command, only as $SVC_USER):"
     printf '%s\n' "$ADMIN ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline"
+  fi
+  if [ "$TEAM" = 1 ]; then   # lab 4 L4-0226: everyone in frostline-users runs it (as themselves to the CLI: sudo names them)
+    printf '%s\n' "# Team box: members of frostline-users run frostline (only this command, only as $SVC_USER):"
+    printf '%s\n' "%frostline-users ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline"
   fi
 } > $SUDOERS_TMP
 if [ -e "$SUDOERS" ] && cmp -s "$SUDOERS" $SUDOERS_TMP; then ok "sudoers" "$SUDOERS"; rm -f $SUDOERS_TMP
@@ -479,3 +524,12 @@ cat <<EOF
 
   Agents:  claude mcp add frostline -- ssh ${ADMIN:-you}@${HOSTIP:-this-host} frostline mcp
 EOF
+if [ "$TEAM" = 1 ]; then   # lab 4 L4-0236 (#438 second review): what team mode is, in plain words, where the admin sees it
+  cat <<EOF
+
+  ${B}Team box.${N} Add people with: sudo usermod -aG frostline-users NAME   ${D}(admins: -aG frostline-admin too)${N}
+  ${B}Team members are trusted.${N} Team mode keeps members from tripping over each other (own devices, own apps,
+  refusals on others' devices), but any member's app or tool code can read shared state and can take over other
+  members' devices. Only add people you'd give admin access to the box.
+EOF
+fi

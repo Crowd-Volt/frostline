@@ -6,7 +6,13 @@
     appdata.py save PREFIX STORE --periodic
                                      canon4.26: the supervisor, every FROSTLINE_APP_DATA_PERIOD s (default 300) while the app
                                      runs, so a session killed without its teardown keeps a recent save (a live copy: files that
-                                     vanish mid-copy are skipped). Saves are serialized by STORE/.save.lock.
+                                     vanish mid-copy are skipped). Saves are serialized by store_lock(STORE).
+
+canon4.36 (lab 2 t104): every writer of a store (these saves, `frostline data clear`, --clear-state, push-file) holds
+store_lock(STORE), a lock file next to the store, so clearing (which renames the store aside) cannot race a save. The teardown
+save leaves PREFIX/.frostline-appdata-final; a periodic save that gets the lock after it (or once teardown has begun) does
+nothing, so a late periodic copy never replaces the final one. A crash between the two renames below leaves home.old and no
+home; the next save (and the runner's restore) takes home.old back instead of losing it.
 
 PREFIX/Users/runner is copied to STORE/home.new, which then replaces STORE/home (the old tree is moved aside first, so a reader
 sees the old or the new tree, never half of one); STORE/meta.json records when and how much. tmp/ is not kept (CoreSimulator
@@ -14,6 +20,8 @@ clears it at boot), nor sockets, FIFOs or device nodes. Nothing is saved when PR
 runner never got to restore) or says the restore was skipped (the saved tree stays as it was rather than being replaced by a
 fresh home). One JSON line on stdout.
 """
+import contextlib
+import fcntl
 import json
 import os
 import shutil
@@ -57,13 +65,29 @@ def _entry(e, s, d, counts):
         counts['skipped_special'] += 1
 
 
+@contextlib.contextmanager
+def store_lock(store):
+    """Exclusive lock for one app's saved data (a file beside the store, so it outlives the store being renamed or removed)."""
+    store = Path(store)
+    store.parent.mkdir(parents=True, exist_ok=True)
+    with open(store.parent / ('.%s.lock' % store.name), 'w') as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        yield
+
+
 def save(prefix, store, periodic=False):
-    import fcntl
-    store_p = Path(store)
-    store_p.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(store_p / '.save.lock', 'w') as lk:
-        fcntl.flock(lk, fcntl.LOCK_EX)   # canon4.26: a periodic save and the teardown save never interleave
-        out = _save(prefix, store, periodic)
+    final = Path(prefix) / '.frostline-appdata-final'
+    with store_lock(store):   # canon4.26: a periodic save and the teardown save never interleave
+        if periodic and (final.exists() or (Path(prefix) / '.frostline-teardown').exists()):
+            return {'saved': False, 'periodic': True, 'why': 'the launch is ending; the teardown save is the last one'}
+        try:
+            out = _save(prefix, store, periodic)
+        finally:
+            if not periodic:
+                try:
+                    final.touch()
+                except OSError:
+                    pass
     return dict(out, periodic=True) if periodic else out
 
 
@@ -81,6 +105,8 @@ def _save(prefix, store, periodic):
         return {'saved': False, 'why': 'no application home in the prefix'}
     store.mkdir(parents=True, exist_ok=True, mode=0o700)
     new, old = store / 'home.new', store / 'home.old'
+    if not (store / 'home').exists() and old.is_dir():
+        os.rename(old, store / 'home')   # a save that crashed between its two renames: the last good tree comes back
     for p in (new, old):
         if p.exists():
             shutil.rmtree(p)

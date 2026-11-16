@@ -1,0 +1,270 @@
+From 440088f86273dfd56cfac9c6273cecd6523f5bb0 Mon Sep 17 00:00:00 2001
+From: Frostline lab 2 <lab2@frostline.invalid>
+Date: Sat, 14 Nov 2026 08:12:09 +0000
+Subject: [PATCH] fix(darling): retire stale records under a shared-anonymous
+ export; log every memory-entry refusal (D190)
+
+A whole MAP_SHARED|MAP_ANONYMOUS mapping (D185) that lands inside a stale record of an earlier,
+since-unmapped import was refused (overlapping record not verifiable): xpc_shmem_create returned
+NULL and AudioToolbox asserted e < mElements.size() (lab 2 t70, ARFix, D190 log). D162 retired stale
+records only under private ranges; a fresh /dev/zero shmem VMA is no memfd alias either, so its
+overlapping records are retired the same way. DARLINGSERVER_D190_STALE_RETIRE=0 = refused as before.
+
+Every failing mach_make_memory_entry and mach_vm_map of a named entry now logs its kern_return_t,
+pid, request and object ids (entry, descriptor, memfd inode); the silent share-export paths get a
+reason; large successful exports/imports are logged (first 2048 each). DARLINGSERVER_D190_LOG=0 = off.
+Review #476: the 'a record appeared during the copy' reason logs a snapshot taken under shared_entry_lock (the record could
+be destroyed once it is released); failed post-copy/post-remap VMA lookups log no region (both regions zero-initialised); every
+refusal reason and retirement line D190 added is off with DARLINGSERVER_D190_LOG=0. The freshness test assumes the VMA is
+stable between the /proc read and the retirement: it is not proven under concurrent client mmap/munmap (D210 removes the case).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/duct-tape/src/memory.c      | 149 +++++++++++++++++-
+ 1 file changed, 141 insertions(+), 8 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 3f4308a..857d6bd 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -1111,6 +1111,36 @@ static void dtape_export_retired(uint64_t start, uint64_t size, size_t count) {
+ 	dtape_log_error("memory-entry export retired %zu stale record(s) over private range=0x%llx+0x%llx", count, (unsigned long long)start, (unsigned long long)size);
+ };
+ 
++/* Darling D190 (lab 2 t70): true when the range is exactly one whole mapping of shared anonymous memory (D185's test: Linux's
++ * "/dev/zero (deleted)" shmem object with that inode). Such a VMA was mmapped fresh by the process: it is no recorded memfd alias,
++ * so every record overlapping it is stale there (the process unmapped that alias without telling us and the host reused the
++ * addresses), exactly as D162 reasons for a private range. MEASURED lab 2 t70 (ARFix arfl2, D190 log): ARFix imported a display
++ * server's 0x15d000-byte shared buffer at 0xec0be04a1000, later unmapped it, and caulk's 16 KiB MAP_SHARED|MAP_ANONYMOUS audio
++ * buffer landed at 0xec0be057f000 inside the stale record; D162 retires only under private ranges, so the export was refused
++ * ("overlapping record not verifiable", kr 46), xpc_shmem_create returned NULL, the AudioQueue server's reply carried xpc_null
++ * and AVAssetReader's offline mixer asserted "e < mElements.size()" (AudioIPCUtility.h:233; 2 in ~250 runs after D185, t69).
++ * DARLINGSERVER_D190_STALE_RETIRE=0 (or DARLINGSERVER_SHARED_ANON_EXPORT=0) = refused as before. */
++/* Darling D190 (review #476): every refusal reason and retirement line D190 added is off with DARLINGSERVER_D190_LOG=0. */
++static int dtape_d190_mode(void);
++static void dtape_d190_refusal(const char* why, uint64_t start, uint64_t size, const dtape_memory_region_info_t* region, const dtape_map_shared_entry_t* entry) {
++	if (dtape_d190_mode() != 0) {
++		dtape_export_refusal(why, start, size, region, entry);
++	}
++};
++
++static bool dtape_d190_fresh_shared_anonymous(vm_map_t map, uint64_t start, uint64_t size, const dtape_memory_region_info_t* region) {
++	static int on = -1;
++	if (on < 0) {
++		const char* e = getenv("DARLINGSERVER_D190_STALE_RETIRE");
++		const char* a = getenv("DARLINGSERVER_SHARED_ANON_EXPORT");
++		on = !(e && e[0] == '0') && !(a && a[0] == '0');
++	}
++	uint64_t page_size = dtape_page_size();
++	return on && region->shared && region->start_address == start && region->page_count * page_size == size &&
++		region->backing_identity.device_major == 0 && dtape_hooks->task_region_is_shared_anonymous &&
++		dtape_hooks->task_region_is_shared_anonymous(map->dtape_task->context, start, region->page_count, region->backing_identity.inode);
++};
++
+ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start, uint64_t size, int prot, dtape_map_shared_descriptor_t** out_descriptor, uint64_t* out_offset) {
+ 	if (!dtape_memory_entry_export_begin(map)) {
+ 		dtape_export_refusal("concurrent export in this task", start, size, NULL, NULL);
+@@ -1122,7 +1152,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 	dtape_map_shared_entry_t* shared_entry = NULL;
+ 	void* mapped_addr = NULL;
+ 	int memfd = -1;
+-	dtape_memory_region_info_t source_region, region_info;
++	dtape_memory_region_info_t source_region = {0}, region_info = {0};   /* review #476: never logged unfilled */
+ 	dtape_map_shared_entry_t* entries[8];
+ 	dtape_map_shared_entry_t* live = NULL;
+ 	size_t live_count = 0;
+@@ -1130,6 +1160,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 	bool shared_anonymous = false;   /* Darling D185 */
+ 
+ 	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &source_region)) {
++		dtape_d190_refusal("no VMA at the range", start, size, NULL, NULL);   /* Darling D190 */
+ 		kr = KERN_INVALID_ADDRESS;
+ 		goto out;
+ 	}
+@@ -1151,7 +1182,9 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 	 * mach_make_memory_entry_64(MAP_MEM_VM_SHARE)) failed this way at a reused address in 3 of 7 launches, and every
+ 	 * shader build of that run then failed CVMS_ERROR_NO_MEMORY, so GLEngine kept the GLVM interpreter (ClassiCube
+ 	 * and SuperTuxKart at ~1 fps; MEASURED lab 3 v64). DARLING_EXPORT_STALE_RETIRE=0 restores the refusal. */
+-	if (!source_region.shared && dtape_export_stale_retire()) {
++	/* Darling D190: and under one whole shared-anonymous mapping (see dtape_d190_fresh_shared_anonymous). */
++	bool fresh_shared_anonymous = source_region.shared && dtape_d190_fresh_shared_anonymous(map, start, size, &source_region);
++	if ((!source_region.shared || fresh_shared_anonymous) && dtape_export_stale_retire()) {
+ 		size_t retired = 0;
+ 		do {
+ 			count = dtape_map_find_shared_entries_locked(map, start, size, entries, sizeof(entries) / sizeof(*entries));
+@@ -1161,7 +1194,12 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 			}
+ 			retired += count;
+ 		} while (count == sizeof(entries) / sizeof(*entries));
+-		if (retired) {
++		if (retired && fresh_shared_anonymous) {
++			static unsigned d190_retired;
++			if (dtape_d190_mode() != 0 && d190_retired++ < 256) {
++				dtape_log_error("d190 retired %zu stale record(s) under shared-anonymous range=0x%llx+0x%llx n=%u", retired, (unsigned long long)start, (unsigned long long)size, d190_retired);
++			}
++		} else if (retired) {
+ 			dtape_export_retired(start, size, retired);
+ 		}
+ 	}
+@@ -1173,6 +1211,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 	for (size_t i = 0; i < count; ++i) {
+ 		dtape_map_shared_entry_t* entry = entries[i];
+ 		if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, entry->address, &region_info)) {
++			dtape_d190_refusal("overlapping record has no VMA", start, size, &source_region, entry);   /* Darling D190 */
+ 			goto cache_out;
+ 		}
+ 		if (dtape_memory_entry_is_live(entry, &region_info)) {
+@@ -1256,31 +1295,45 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+ 
+ 	kr = copyinmap(map, start, mapped_addr, size);
+ 	if (kr != KERN_SUCCESS) {
++		dtape_d190_refusal("copy-in failed", start, size, &source_region, NULL);   /* Darling D190 */
+ 		goto out;
+ 	}
+ 	kr = KERN_NOT_SUPPORTED;
+ 	/* Recheck after copying, before MAP_FIXED. Client writes/unmaps are still outside this reservation. */
+-	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &region_info) || region_info.shared != shared_anonymous ||
++	bool post_copy_region = dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &region_info);
++	if (!post_copy_region || region_info.shared != shared_anonymous ||
+ 		!dtape_memory_region_covers(&region_info, start, size) || region_info.start_address != source_region.start_address ||
+ 		region_info.page_count != source_region.page_count || region_info.map_offset != source_region.map_offset ||
+ 		region_info.protection != source_region.protection ||
+ 		region_info.backing_identity.device_major != source_region.backing_identity.device_major ||
+ 		region_info.backing_identity.device_minor != source_region.backing_identity.device_minor ||
+ 		region_info.backing_identity.inode != source_region.backing_identity.inode) {
++		dtape_d190_refusal(post_copy_region ? "VMA changed during the copy" : "VMA gone after the copy", start, size,
++			post_copy_region ? &region_info : NULL, NULL);   /* Darling D190 */
+ 		goto out;
+ 	}
++	dtape_map_shared_entry_t appeared = {0};   /* review #476: fields copied under the lock; the record may go once it is released */
+ 	dtape_mutex_lock(&map->shared_entry_lock);
+ 	count = dtape_map_find_shared_entries_locked(map, start, size, entries, sizeof(entries) / sizeof(*entries));
++	if (count != 0) {
++		appeared.address = entries[0]->address;
++		appeared.size = entries[0]->size;
++	}
+ 	dtape_mutex_unlock(&map->shared_entry_lock);
+ 	if (count != 0) {
++		dtape_d190_refusal("a record appeared during the copy", start, size, &source_region, &appeared);   /* Darling D190 */
+ 		goto out;
+ 	}
+ 	if (dtape_hooks->task_map_file(map->dtape_task->context, descriptor->memfd, dtape_byte_count_to_page_count_round_up(size), prot, start, 0, dtape_memory_flag_fixed | dtape_memory_flag_overwrite) != start) {
++		dtape_d190_refusal("in-place remap failed", start, size, &source_region, NULL);   /* Darling D190 */
+ 		kr = KERN_FAILURE;
+ 		goto out;
+ 	}
+-	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &region_info) ||
+-		!dtape_memory_entry_is_live(shared_entry, &region_info) || !dtape_map_insert_shared_entry(map, shared_entry)) {
++	bool remapped_region = dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &region_info);
++	if (!remapped_region || !dtape_memory_entry_is_live(shared_entry, &region_info) || !dtape_map_insert_shared_entry(map, shared_entry)) {
++		/* shared_entry is still this call's own record here (not inserted) */
++		dtape_d190_refusal(remapped_region ? "remapped range not live or record insert failed" : "VMA gone after the remap", start, size,
++			remapped_region ? &region_info : NULL, shared_entry);   /* Darling D190 */
+ 		kr = KERN_FAILURE;
+ 		goto out;
+ 	}
+@@ -1364,7 +1417,8 @@ static kern_return_t dtape_memory_entry_snapshot_range(vm_map_t map, uint64_t st
+  * CA::Render::Shmem::port makes for its buffers: the range is backed by a shared memfd and the entry names it, so a
+  * mach_vm_map of the entry aliases the same pages. Parent entries and every other mode are refused.
+  */
+-kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t* size, memory_object_offset_t offset, vm_prot_t permission, ipc_port_t* object_handle, ipc_port_t parent_entry) {
++kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t* size, memory_object_offset_t offset, vm_prot_t permission, ipc_port_t* object_handle, ipc_port_t parent_entry);   /* Darling D190: wrapper at the end */
++static kern_return_t dtape_make_memory_entry_impl(vm_map_t target_map, memory_object_size_t* size, memory_object_offset_t offset, vm_prot_t permission, ipc_port_t* object_handle, ipc_port_t parent_entry) {
+ 	uint64_t page_size = dtape_page_size();
+ 	vm_prot_t protection = permission & VM_PROT_ALL;
+ 	unsigned int mode = permission & ~VM_PROT_ALL;
+@@ -1635,7 +1689,8 @@ kern_return_t mach_vm_machine_attribute(vm_map_t map, mach_vm_address_t addr, ma
+ 	dtape_stub_unsupported_kr();
+ };
+ 
+-kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* address, mach_vm_size_t initial_size, mach_vm_offset_t mask, int flags, ipc_port_t port, vm_object_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance) {
++kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* address, mach_vm_size_t initial_size, mach_vm_offset_t mask, int flags, ipc_port_t port, vm_object_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance);   /* Darling D190: wrapper at the end */
++static kern_return_t dtape_vm_map_external_impl(vm_map_t target_map, mach_vm_offset_t* address, mach_vm_size_t initial_size, mach_vm_offset_t mask, int flags, ipc_port_t port, vm_object_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance) {
+ 	/* Only a shared mapping, anywhere, of a memory entry made by _mach_make_memory_entry is implemented: its memfd
+ 	 * pages at a new address. Anything else, including copies and fixed placement, is refused rather than echoing the
+ 	 * caller's hint as a successful allocation. Maximum protection and inheritance are not tracked. */
+@@ -2796,3 +2851,81 @@ convert_port_entry_to_map(
+ }
+ 
+ // </copied>
++
++/* Darling D190 (lab 2 t70): every memory-entry export (mach_make_memory_entry) and import (mach_vm_map of an entry) that fails is
++ * logged with its kern_return_t, task pid, request and object ids (named entry, descriptor, memfd inode). AudioToolbox's AQ XPC
++ * server sends each buffer with xpc_shmem_create; one in ~250 runs its reply carried xpc_null (AudioIPCUtility.h:233
++ * "e < mElements.size()", MEASURED lab 2 t69 census), and before D190 only some refusal paths of the share export logged
++ * anything, imports none. Successful exports and imports of 16 KiB or more are logged too (first 2048 each) so a refusal can be
++ * matched to the history of the same object (a second export, a stale record). DARLINGSERVER_D190_LOG=0 = off (run.py
++ * forwards it). Failures: first 4096. Logging only; no behaviour change. */
++static int dtape_d190_mode(void) {
++	static int mode = -1;   /* 0 off, 2 failures + large successes */
++	if (mode < 0) {
++		const char* e = getenv("DARLINGSERVER_D190_LOG");
++		mode = (e && e[0] == '0') ? 0 : 2;
++	}
++	return mode;
++};
++
++static unsigned long long dtape_d190_inode(const dtape_map_shared_descriptor_t* descriptor) {
++	return descriptor ? (unsigned long long)descriptor->backing_identity.inode : 0;
++};
++
++static uint32_t dtape_d190_pid(vm_map_t map) {
++	return (map && map->dtape_task) ? map->dtape_task->saved_pid : 0;
++};
++
++kern_return_t _mach_make_memory_entry(vm_map_t target_map, memory_object_size_t* size, memory_object_offset_t offset, vm_prot_t permission, ipc_port_t* object_handle, ipc_port_t parent_entry) {
++	memory_object_size_t requested = size ? *size : 0;
++	kern_return_t kr = dtape_make_memory_entry_impl(target_map, size, offset, permission, object_handle, parent_entry);
++	int mode = dtape_d190_mode();
++	if (mode == 0) {
++		return kr;
++	}
++	if (kr != KERN_SUCCESS) {
++		static unsigned failed;
++		if (failed++ < 4096) {
++			dtape_log_error("d190 export-failed kr=%d pid=%u offset=0x%llx size=0x%llx perm=0x%x parent=%d n=%u", kr, dtape_d190_pid(target_map),
++				(unsigned long long)offset, (unsigned long long)requested, (unsigned)permission, (int)IP_VALID(parent_entry), failed);
++		}
++	} else if (mode == 2 && requested >= 16384 && object_handle && IP_VALID(*object_handle)) {
++		static unsigned ok;
++		if (ok++ < 2048) {
++			vm_named_entry_t named_entry = (vm_named_entry_t)ip_get_kobject(*object_handle);
++			dtape_map_shared_descriptor_t* descriptor = named_entry ? named_entry->dtape_shared_descriptor : NULL;
++			dtape_log_error("d190 export pid=%u offset=0x%llx size=0x%llx perm=0x%x -> entry=%p desc=%p ino=%llu off=0x%llx esize=0x%llx", dtape_d190_pid(target_map),
++				(unsigned long long)offset, (unsigned long long)requested, (unsigned)permission, (void*)named_entry, (void*)descriptor,
++				dtape_d190_inode(descriptor), (unsigned long long)(named_entry ? named_entry->offset : 0), (unsigned long long)(named_entry ? named_entry->size : 0));
++		}
++	}
++	return kr;
++};
++
++kern_return_t mach_vm_map_external(vm_map_t target_map, mach_vm_offset_t* address, mach_vm_size_t initial_size, mach_vm_offset_t mask, int flags, ipc_port_t port, vm_object_offset_t offset, boolean_t copy, vm_prot_t cur_protection, vm_prot_t max_protection, vm_inherit_t inheritance) {
++	kern_return_t kr = dtape_vm_map_external_impl(target_map, address, initial_size, mask, flags, port, offset, copy, cur_protection, max_protection, inheritance);
++	int mode = dtape_d190_mode();
++	if (mode == 0 || (kr == KERN_SUCCESS && (mode != 2 || initial_size < 16384))) {
++		return kr;
++	}
++	bool named = IP_VALID(port) && ip_kotype(port) == IKOT_NAMED_ENTRY;
++	vm_named_entry_t named_entry = named ? (vm_named_entry_t)ip_get_kobject(port) : NULL;
++	dtape_map_shared_descriptor_t* descriptor = named_entry ? named_entry->dtape_shared_descriptor : NULL;
++	if (kr != KERN_SUCCESS) {
++		static unsigned failed;
++		if (failed++ < 4096) {
++			dtape_log_error("d190 import-failed kr=%d pid=%u port_valid=%d named=%d entry=%p desc=%p ino=%llu esize=0x%llx eprot=%d size=0x%llx offset=0x%llx mask=0x%llx flags=0x%x copy=%d cur=0x%x max=0x%x n=%u",
++				kr, dtape_d190_pid(target_map), (int)IP_VALID(port), (int)named, (void*)named_entry, (void*)descriptor, dtape_d190_inode(descriptor),
++				(unsigned long long)(named_entry ? named_entry->size : 0), named_entry ? (int)named_entry->protection : -1,
++				(unsigned long long)initial_size, (unsigned long long)offset, (unsigned long long)mask, flags, (int)copy, (unsigned)cur_protection, (unsigned)max_protection, failed);
++		}
++	} else {
++		static unsigned ok;
++		if (ok++ < 2048) {
++			dtape_log_error("d190 import pid=%u entry=%p desc=%p ino=%llu size=0x%llx offset=0x%llx copy=%d cur=0x%x -> 0x%llx", dtape_d190_pid(target_map),
++				(void*)named_entry, (void*)descriptor, dtape_d190_inode(descriptor), (unsigned long long)initial_size, (unsigned long long)offset, (int)copy,
++				(unsigned)cur_protection, (unsigned long long)(address ? *address : 0));
++		}
++	}
++	return kr;
++};
+-- 
+2.43.0
+

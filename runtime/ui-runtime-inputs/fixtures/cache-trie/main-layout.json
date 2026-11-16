@@ -1,0 +1,55 @@
+{
+  "original_trie_bytes": 72128,
+  "rebuilt_trie_bytes": 74689,
+  "aliases_requested": 98,
+  "aliases_added": 84,
+  "entries": 1749,
+  "main_readonly_maps": [
+    {
+      "address": 8162230272,
+      "size": 176029696,
+      "offset": 1719779328,
+      "trailing_zero_bytes": 12288,
+      "usable_bytes": 8192,
+      "required_bytes": 74689,
+      "image_overlap": false
+    },
+    {
+      "address": 8371814400,
+      "size": 16384,
+      "offset": 1895809024,
+      "trailing_zero_bytes": 16384,
+      "usable_bytes": 12288,
+      "required_bytes": 74689,
+      "image_overlap": false
+    },
+    {
+      "address": 8485912576,
+      "size": 86212608,
+      "offset": 1976352768,
+      "trailing_zero_bytes": 122880,
+      "usable_bytes": 118784,
+      "required_bytes": 74689,
+      "image_overlap": false
+    },
+    {
+      "address": 8572125184,
+      "size": 743653376,
+      "offset": 2062565376,
+      "trailing_zero_bytes": 12288,
+      "usable_bytes": 8192,
+      "required_bytes": 74689,
+      "image_overlap": true
+    }
+  ],
+  "files": [
+    {
+      "name": "dyld_sim_shared_cache_arm64",
+      "bytes": 2811707392
+    },
+    {
+      "name": "dyld_sim_shared_cache_arm64.01",
+      "bytes": 444203008
+    }
+  ]
+}

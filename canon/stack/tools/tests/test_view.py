@@ -1,0 +1,535 @@
+"""lab 4 L4-0202: frostline view. Listen rules, token file mode, auth (bearer, cookie, Host, Origin), the touch -> plan mapping,
+WebSocket framing, and a live loopback server on a fake present record: MJPEG parts arrive only for presented frames and a
+WebSocket tap becomes one CLI tap. The CLI is mocked; nothing launches.
+Phase 2 (lab 4 t76, L4-0207): the FLV -> AVCC envelope parser, live touch as ordered partial injector plans (DOWN, MOVE...,
+UP, the minimum press, a dropped viewer lifts the finger), HID keys and text as direct plans, and stream.avcc with a real
+ffmpeg + libx264 when FROSTLINE_FFMPEG has one (skipped otherwise).
+Run: python3 -m unittest canon/stack/tools/tests/test_view.py"""
+import base64
+import importlib.util
+import io
+import json
+import os
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+_kit = tempfile.TemporaryDirectory()
+os.environ['FROSTLINE_HOME'] = _kit.name
+os.environ['FROSTLINE_STATE'] = _kit.name
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location('frostline_view_t', Path(__file__).resolve().parents[1] / 'frostline_view.py')
+V = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(V)
+
+
+class Rules(unittest.TestCase):
+    def test_listen(self):
+        self.assertEqual(V.parse_listen('127.0.0.1:7447'), ('127.0.0.1', 7447, True))
+        self.assertEqual(V.parse_listen('localhost:7447'), ('127.0.0.1', 7447, True))
+        self.assertEqual(V.parse_listen('[::1]:7447'), ('::1', 7447, True))
+        self.assertEqual(V.parse_listen('192.0.2.5:7447'), ('192.0.2.5', 7447, False))
+        for bad in ('0.0.0.0:7447', '[::]:7447'):
+            with self.assertRaisesRegex(ValueError, 'every interface'):
+                V.parse_listen(bad)
+        self.assertEqual(V.parse_listen('0.0.0.0:7447', public_ok=True)[2], False)
+        for bad in ('example.com:80', '7447', '1.2.3.4:0', '1.2.3.4:99999'):
+            with self.assertRaises(ValueError):
+                V.parse_listen(bad)
+
+    def test_token_file_mode(self):
+        """lab 4 L4-0233 (#438 second review N2): only the token's hash is stored; the token is returned once"""
+        with tempfile.TemporaryDirectory() as d:
+            t, created = V.ensure_token(d)
+            self.assertTrue(created)
+            self.assertGreaterEqual(len(t), 43)
+            p = V.token_path(d)
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(p.parent.stat().st_mode & 0o777, 0o700)
+            self.assertNotIn(t, p.read_text())
+            self.assertEqual(p.read_text().strip(), V.digest(t))
+            self.assertEqual(V.ensure_token(d), (None, False))   # never shown again
+            t2, created = V.ensure_token(d, rotate=True)
+            self.assertTrue(created)
+            self.assertNotEqual(t, t2)
+            os.chmod(p, 0o644)
+            with self.assertRaises(SystemExit):
+                V.ensure_token(d)
+
+    def test_legacy_plaintext_token_migrated(self):
+        with tempfile.TemporaryDirectory() as d:
+            old = V.legacy_token_path(d)
+            old.parent.mkdir(parents=True)
+            old.write_text('y' * 43 + '\n')
+            os.chmod(old, 0o600)
+            self.assertEqual(V.ensure_token(d), (None, False))
+            self.assertFalse(old.exists())
+            self.assertTrue(V.Credential(path=V.token_path(d)).bearer_ok('y' * 43))
+
+    def test_host_and_origin(self):
+        self.assertTrue(V.host_ok('127.0.0.1:7447', 7447, True))
+        self.assertTrue(V.host_ok('localhost:7447', 7447, True))
+        self.assertFalse(V.host_ok('evil.example:7447', 7447, True))
+        self.assertTrue(V.host_ok('evil.example:7447', 7447, False))
+        self.assertTrue(V.same_origin({'Host': '127.0.0.1:7447'}))
+        self.assertTrue(V.same_origin({'Host': '127.0.0.1:7447', 'Origin': 'http://127.0.0.1:7447'}))
+        self.assertFalse(V.same_origin({'Host': '127.0.0.1:7447', 'Origin': 'http://evil.example'}))
+
+    def test_auth(self):
+        tok = 'x' * 43
+        cred = V.Credential(token=tok)
+        self.assertEqual(V.authorized({'Authorization': 'Bearer ' + tok}, cred), 'bearer')
+        self.assertIsNone(V.authorized({'Authorization': 'Bearer nope'}, cred))
+        self.assertEqual(V.authorized({'Cookie': 'a=b; flview=' + V.cookie_value(cred)}, cred), 'cookie')
+        self.assertIsNone(V.authorized({'Cookie': 'flview=' + tok}, cred))   # the cookie is not the token
+        # L4-0233 (N2): the cookie key lives in the process: another viewer (or a restart) with the same token refuses it
+        self.assertIsNone(V.authorized({'Cookie': 'flview=' + V.cookie_value(cred)}, V.Credential(token=tok)))
+
+    def test_rotation_reaches_a_running_viewer(self):
+        with tempfile.TemporaryDirectory() as d:
+            t1, _ = V.ensure_token(d)
+            cred = V.Credential(path=V.token_path(d))
+            self.assertTrue(cred.bearer_ok(t1))
+            c1 = cred.cookie()
+            time.sleep(0.01)
+            t2, _ = V.ensure_token(d, rotate=True)
+            self.assertFalse(cred.bearer_ok(t1))
+            self.assertTrue(cred.bearer_ok(t2))
+            self.assertNotEqual(c1, cred.cookie())   # rotating logs browsers out too
+
+    def test_touch_plan(self):
+        argv, plan = V.touch_plan([(0.0, 0.5, 0.5), (0.08, 0.501, 0.5)], (402, 874))
+        self.assertEqual(argv[:3], ['tap', 201.0, 437.0])
+        self.assertEqual(argv[3:], ['--hold', 80])
+        argv, plan = V.touch_plan([(0.0, 0.5, 0.5), (0.9, 0.5, 0.5)], (402, 874))
+        self.assertEqual(argv[-1], 900)   # long press
+        argv, plan = V.touch_plan([(0.0, 0.5, 0.8), (0.1, 0.5, 0.6), (0.2, 0.5, 0.3)], (402, 874))
+        self.assertEqual(argv, ['multitouch'])
+        self.assertEqual(plan['fingers'][0][0], [0, 201.0, 699.2])
+        self.assertEqual(plan['fingers'][0][-1][0], 200)
+        self.assertEqual(V.touch_plan([], (402, 874)), (None, None))
+
+    def test_ws_frame_roundtrip(self):
+        import io
+        payload = b'\x03{"type":"begin","x":0.5,"y":0.5}'
+        mask = b'\x01\x02\x03\x04'
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        frame = bytes([0x82, 0x80 | len(payload)]) + mask + masked
+        self.assertEqual(V.ws_read(io.BytesIO(frame)), (2, payload))
+        self.assertEqual(V.ws_read(io.BytesIO(bytes([0x82, len(payload)]) + payload))[0], 8)   # unmasked: refused
+        self.assertEqual(V.ws_frame(b'ab'), b'\x82\x02ab')
+        self.assertEqual(V.ws_frame(b'a' * 300)[:4], b'\x82\x7e\x01\x2c')
+
+
+def fake_frames(d, w=402, h=874):
+    d = Path(d)
+    d.mkdir(parents=True, exist_ok=True)
+    (d / 'display.rgba').write_bytes(b'\x10\x20\x30\xff' * (w * h))
+    (d / 'display.present').write_bytes(V.HDR.pack(V.MAGIC, 1, 2, 1, 0, 0.0, 0.0, w, h, 1, 0) + b'\0' * 64)
+
+
+def present(d, count, fill):
+    d = Path(d)
+    with open(d / 'display.rgba', 'r+b') as f:
+        f.write(bytes([fill, fill, fill, 255]) * (402 * 874))
+    with open(d / 'display.present', 'r+b') as f:
+        f.seek(8)
+        f.write(struct.pack('<QQ', count * 2, count))
+
+
+@unittest.skipIf(V.jpeg_encoder() is None, 'Pillow not installed')
+class Live(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.state = Path(tempfile.mkdtemp())
+        cls.frames = cls.state / 'frames'
+        fake_frames(cls.frames)
+        (cls.state / 'devices' / 'd1').mkdir(parents=True)
+        (cls.state / 'devices' / 'd1' / 'session.json').write_text(json.dumps({'state': 'ready', 'frames': str(cls.frames),
+                                                                                'id': 'sid1'}))
+        (cls.state / 'devices' / 'd1' / 'context-sid1.n').write_text('4242')
+        cls.calls = []
+
+        def fake_cli(args, binary=False, timeout=600):
+            cls.calls.append([str(a) for a in args])
+            if args[-1:] == ['devices']:
+                return 0, {'devices': [{'device': 'd1', 'state': 'ready', 'app': 'Settings'},
+                                       {'device': 'bgcache', 'internal': True, 'state': 'ready'}]}
+            if binary:
+                return 0, b'\x89PNG...', ''
+            return 0, {'ok': True}
+        cls.tok = 't' * 43
+        cls.view = V.View(cls.state, cls.tok, '127.0.0.1', 0, True, fps=60, cli_fn=fake_cli)
+
+        class S(ThreadingHTTPServer):
+            daemon_threads = True
+        cls.srv = S(('127.0.0.1', 0), V.make_handler(cls.view))
+        cls.view.port = cls.srv.server_address[1]
+        cls.base = 'http://127.0.0.1:%d' % cls.view.port
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def get(self, path, auth=True, headers=None):
+        h = dict(headers or {})
+        if auth:
+            h['Authorization'] = 'Bearer ' + self.tok
+        return urllib.request.urlopen(urllib.request.Request(self.base + path, headers=h), timeout=10)
+
+    def test_routes_need_token(self):
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.get('/v1/host', auth=False)
+        self.assertEqual(e.exception.code, 401)
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.get('/v1/host', headers={'Host': 'evil.example:%d' % self.view.port})
+        self.assertEqual(e.exception.code, 421)
+        self.assertEqual(self.get('/', auth=False).status, 200)   # the static page has no data
+
+    def test_host_devices_agent(self):
+        h = json.load(self.get('/v1/host'))
+        self.assertEqual(h['contract'], 1)
+        self.assertTrue(h['stream']['mjpeg'])
+        self.assertFalse(h['input']['rotate'])
+        d = json.load(self.get('/v1/devices'))['devices']
+        self.assertEqual([x['id'] for x in d], ['d1', 'd2'])   # the live session, then a free slot
+        self.assertEqual([x['booted'] for x in d], [True, False])
+        self.assertEqual(d[0]['name'], 'iPhone 17 Pro (d1)')
+        a = json.load(self.get('/v1/devices/d1/agent'))
+        self.assertEqual(a['argv'], ['frostline', '--device', 'd1'])
+        self.assertEqual(self.get('/v1/devices/d1/screenshot.png').read()[:4], b'\x89PNG')
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            self.get('/v1/devices/..%2fx/agent')
+        self.assertEqual(e.exception.code, 400)
+
+    def test_no_exec_file_or_install_routes(self):
+        for path in ('/v1/exec', '/v1/devices/d1/exec', '/v1/devices/d1/add', '/v1/devices/d1/push-file', '/v1/files'):
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                self.get(path)
+            self.assertEqual(e.exception.code, 404)
+
+    def test_mjpeg_only_presented_frames(self):
+        r = self.get('/v1/devices/d1/stream.mjpeg?fps=60')
+        self.assertIn('multipart/x-mixed-replace', r.headers['Content-Type'])
+        sock_file = r.fp
+        parts = []
+
+        def read_part():
+            line = sock_file.readline()
+            while line.strip() != b'--frame':
+                line = sock_file.readline()
+            n = 0
+            while True:
+                hl = sock_file.readline().strip()
+                if not hl:
+                    break
+                if hl.lower().startswith(b'content-length'):
+                    n = int(hl.split(b':')[1])
+            body = sock_file.read(n)
+            sock_file.readline()
+            parts.append((time.monotonic(), body))
+        read_part()   # the current screen at once
+        self.assertEqual(parts[0][1][:2], b'\xff\xd8')
+        t = time.monotonic()
+        read_part()   # no new present: the 120 ms repeat of the same frame (a browser paints a part when the next starts)
+        self.assertGreater(parts[1][0] - t, 0.08)
+        self.assertEqual(parts[1][1], parts[0][1])
+        present(self.frames, 5, 50)
+        read_part()
+        self.assertNotEqual(parts[2][1], parts[1][1])
+        r.close()
+        time.sleep(0.3)
+        st = json.load(self.get('/v1/stats'))['streams']
+        self.assertTrue(any(s['frames'] >= 2 for s in st))
+
+    def ws(self, path):
+        s = socket.create_connection(('127.0.0.1', self.view.port), timeout=10)
+        key = base64.b64encode(os.urandom(16)).decode()
+        s.sendall(('GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\n'
+                   'Sec-WebSocket-Version: 13\r\nAuthorization: Bearer %s\r\n\r\n' % (path, self.view.port, key, self.tok)).encode())
+        f = s.makefile('rb')
+        status = f.readline()
+        while f.readline().strip():
+            pass
+        return s, f, status
+
+    @staticmethod
+    def send(s, tag, obj):
+        payload = bytes([tag]) + json.dumps(obj).encode()
+        mask = os.urandom(4)
+        s.sendall(bytes([0x82, 0x80 | len(payload)]) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    @staticmethod
+    def recv(f):
+        h = f.read(2)
+        n = h[1] & 0x7f
+        if n == 126:
+            n = struct.unpack('>H', f.read(2))[0]
+        return h[0] & 0x0f, f.read(n)
+
+    def test_input_tap_and_key(self):
+        s, f, status = self.ws('/v1/devices/d1/input?ack=1&touch=buffered')
+        self.assertIn(b'101', status)
+        op, cfg = self.recv(f)
+        self.assertEqual(cfg[0], 0x82)
+        self.assertEqual(json.loads(cfg[1:])['width'], 402)
+        self.assertEqual(self.recv(f)[1], b'\x83')
+        self.send(s, 3, {'type': 'begin', 'x': 0.25, 'y': 0.5})
+        self.send(s, 3, {'type': 'end', 'x': 0.25, 'y': 0.5})
+        op, ack = self.recv(f)
+        self.assertEqual(ack[0], 0x90)
+        self.assertEqual(json.loads(ack[1:])['cmd'], 'tap')
+        self.send(s, 6, {'type': 'down', 'usage': 40})
+        self.send(s, 6, {'type': 'up', 'usage': 40})
+        self.recv(f)
+        s.close()
+        self.assertTrue(any(c[:5] == ['--device', 'd1', 'tap', '100.5', '437.0'] and c[5] == '--hold' for c in self.calls), self.calls)
+        self.assertIn(['--device', 'd1', 'key', 'return'], self.calls)
+
+    def plans(self):
+        out = []
+        for p in sorted(self.frames.glob('frostline-input-plan-*.bin'), key=lambda p: int(p.stem.rsplit('-', 1)[1])):
+            b = p.read_bytes()
+            magic, ver, ctx, n = struct.unpack_from('<IIII', b)
+            steps = [struct.unpack_from('<IIddII', b, 16 + 32 * k) for k in range(n)]
+            out.append((int(p.stem.rsplit('-', 1)[1]), ctx, steps))
+        return out
+
+    def test_live_touch_keys_text(self):
+        for p in self.frames.glob('frostline-input-plan-*.bin'):
+            p.unlink()
+        s, f, status = self.ws('/v1/devices/d1/input?ack=1')
+        self.recv(f), self.recv(f)
+        self.send(s, 3, {'type': 'begin', 'x': 0.5, 'y': 0.8})
+        self.assertEqual(json.loads(self.recv(f)[1][1:])['cmd'], 'begin')
+        for k in range(1, 6):
+            self.send(s, 3, {'type': 'move', 'x': 0.5, 'y': 0.8 - 0.05 * k})
+            time.sleep(0.02)
+        self.send(s, 3, {'type': 'end', 'x': 0.5, 'y': 0.5})
+        self.assertEqual(json.loads(self.recv(f)[1][1:])['cmd'], 'end')
+        self.send(s, 3, {'type': 'begin', 'x': 0.25, 'y': 0.25})   # a quick tap: the press is held LIVE_MIN_HOLD_MS
+        self.send(s, 3, {'type': 'end', 'x': 0.25, 'y': 0.25})
+        self.recv(f), self.recv(f)
+        self.send(s, 6, {'type': 'down', 'usage': 42})
+        self.send(s, 6, {'type': 'up', 'usage': 42})
+        self.send(s, 0x10, {'text': 'Hi'})
+        for _ in range(3):
+            self.assertTrue(json.loads(self.recv(f)[1][1:])['ok'])
+        self.send(s, 3, {'type': 'begin', 'x': 0.1, 'y': 0.1})   # the viewer drops mid-touch: the finger is lifted
+        self.recv(f)
+        f.close()
+        s.close()
+        time.sleep(0.3)
+        pl = self.plans()
+        kinds = [[st[0] for st in steps] for _, _, steps in pl]
+        self.assertTrue(all(ctx == 4242 for _, ctx, _ in pl))
+        self.assertEqual([n for n, _, _ in pl], list(range(pl[0][0], pl[0][0] + len(pl))))   # consecutive, in order
+        self.assertEqual(kinds[0], [1])                                                        # DOWN at begin
+        moves = [k for k in kinds[1:] if k == [2]]
+        self.assertGreaterEqual(len(moves), 2)                                                 # moves arrive before the end
+        i_up = kinds.index([2, 3]) if [2, 3] in kinds else kinds.index([3])
+        self.assertEqual(pl[0][2][0][2:4], (201.0, 699.2))
+        self.assertAlmostEqual(pl[i_up][2][-1][3], 437.0, 1)
+        self.assertEqual(kinds[i_up + 1], [1])
+        self.assertEqual(kinds[i_up + 2][0], 4)                                                # SLEEP: a minimum press
+        self.assertGreater(pl[i_up + 2][2][0][1], 0)
+        self.assertEqual(kinds[i_up + 3], [5])
+        self.assertEqual(pl[i_up + 3][2][0][5], 42)                                            # backspace down
+        self.assertEqual(kinds[i_up + 4], [6])
+        self.assertIn(5, kinds[i_up + 5])                                                      # "Hi": shift + h, i
+        self.assertEqual(kinds[-2:], [[1], [3]])                                               # dropped viewer: UP
+
+    def test_live_reaper_deletes_results(self):
+        sess = json.loads((self.state / 'devices' / 'd1' / 'session.json').read_text())
+        w = V.PlanWriter(self.state / 'devices' / 'd1', sess)
+        n = w.write(V.key_plan(40, True))
+        (self.frames / ('frostline-plan-result-%d.json' % n)).write_text('{"plan":%d,"status":"abort","errno":5}' % n)
+        for _ in range(40):
+            if w.done:
+                break
+            time.sleep(0.05)
+        w.close()
+        self.assertEqual((w.done, w.aborts), (1, 1))
+        self.assertFalse((self.frames / ('frostline-plan-result-%d.json' % n)).exists())
+
+    @unittest.skipUnless(V.ffmpeg_path() and V.ffmpeg_has_x264(V.ffmpeg_path()), 'no ffmpeg with libx264 (FROSTLINE_FFMPEG)')
+    def test_avcc_stream(self):
+        self.view.ff, self.view.avcc = V.ffmpeg_path(), True
+        r = self.get('/v1/devices/d1/stream.avcc?fps=60')
+        f = r.fp
+        got = []
+
+        def env():
+            n, tag = struct.unpack('>IB', f.read(5))
+            got.append((time.monotonic(), tag, f.read(n - 1)))
+            return got[-1]
+        self.assertEqual(env()[1], 4)                     # JPEG seed first
+        self.assertEqual(got[0][2][:2], b'\xff\xd8')
+        t, tag, avcc = env()
+        self.assertEqual(tag, 1)                          # avcC: version 1, baseline
+        self.assertEqual((avcc[0], avcc[1]), (1, 66))
+        self.assertEqual(env()[1], 2)                     # a keyframe on connect
+        t0 = time.monotonic()
+        self.assertEqual(env()[1], 3)                     # nothing presented: the 1 s keepalive (a tiny delta)
+        self.assertGreater(got[-1][0] - t0, 0.7)
+        self.assertLess(len(got[-1][2]), 200)
+        present(self.frames, 9, 200)
+        t0 = time.monotonic()
+        t, tag, data = env()
+        self.assertEqual(tag, 3)
+        self.assertLess(t - t0, 0.5)
+        r.close()
+        time.sleep(0.6)   # the stream notices a closed viewer within 250 ms and stops its encoder
+        stats = json.load(self.get('/v1/stats'))
+        st = [x for x in stats['streams'] if x['kind'] == 'avcc']
+        self.assertTrue(st and st[-1].get('ended'))
+        enc = [x for x in stats['encoders'] if x['id'] == st[-1]['encoder']][0]
+        self.assertTrue(enc.get('ended'))
+        pid = enc['pid']
+        self.assertFalse(os.path.exists('/proc/%d' % pid) and b'ffmpeg' in open('/proc/%d/cmdline' % pid, 'rb').read())
+
+    @unittest.skipUnless(V.ffmpeg_path() and V.ffmpeg_has_x264(V.ffmpeg_path()), 'no ffmpeg with libx264 (FROSTLINE_FFMPEG)')
+    def test_avcc_shared_encoder(self):
+        """L4-0214: a second viewer shares the running encoder and decodes at once: seed, avcC, the cached keyframe"""
+        self.view.ff, self.view.avcc = V.ffmpeg_path(), True
+
+        def env(f):
+            n, tag = struct.unpack('>IB', f.read(5))
+            return tag, f.read(n - 1)
+        r1 = self.get('/v1/devices/d1/stream.avcc?fps=60')
+        self.assertEqual([env(r1.fp)[0] for _ in range(3)], [4, 1, 2])
+        present(self.frames, 21, 90)
+        self.assertEqual(env(r1.fp)[0], 3)
+        t0 = time.monotonic()
+        r2 = self.get('/v1/devices/d1/stream.avcc?fps=60')
+        got = [env(r2.fp) for _ in range(4)]
+        self.assertLess(time.monotonic() - t0, 0.5)              # no wait for a new keyframe
+        self.assertEqual([t for t, _ in got], [4, 1, 2, 3])        # seed, avcC, the cached keyframe and the delta after it
+        self.assertEqual(got[0][1][:2], b'\xff\xd8')
+        present(self.frames, 22, 150)
+        self.assertEqual(env(r1.fp)[0], 3)                       # both viewers get the next frame
+        self.assertEqual(env(r2.fp)[0], 3)
+        stats = json.load(self.get('/v1/stats'))
+        live = [e for e in stats['encoders'] if not e.get('ended') and e['device'] == 'd1']
+        self.assertEqual(len(live), 1)
+        self.assertEqual((live[0]['joins'], live[0]['mid_joins'], live[0]['viewers_max'], live[0]['idr_requests']), (2, 1, 2, 0))
+        pid = live[0]['pid']
+        r1.close()
+        time.sleep(0.6)
+        self.assertTrue(os.path.exists('/proc/%d' % pid))        # one viewer left: the encoder keeps running
+        present(self.frames, 23, 60)
+        self.assertEqual(env(r2.fp)[0], 3)
+        for k in range(V.AVCC_JOIN_GOP + 2):   # a long GOP: the next joiner gets a seed, then an IDR from a new encoder
+            present(self.frames, 30 + k, 40 + k)
+            env(r2.fp)
+        t0 = time.monotonic()
+        r3 = self.get('/v1/devices/d1/stream.avcc?fps=60')
+        got = [env(r3.fp)[0] for _ in range(3)]
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertEqual(got, [4, 1, 2])
+        tags = []
+        while 2 not in tags:   # the viewer already there gets the new avcC and keyframe too
+            tags.append(env(r2.fp)[0])
+        self.assertIn(1, tags)
+        r3.close()
+        r2.close()
+        time.sleep(0.8)
+        self.assertFalse(os.path.exists('/proc/%d' % pid) and b'ffmpeg' in open('/proc/%d/cmdline' % pid, 'rb').read())
+
+    def test_buttons_and_rotate(self):
+        """L4-0216: 0x04 back -> the CLI's back; home has no Frostline meaning and is refused; 0x07 -> frostline rotate when the
+        kit has it, then a new 0x82 for the turned screen"""
+        s, f, status = self.ws('/v1/devices/d1/input?ack=1')
+        self.recv(f), self.recv(f)
+        self.send(s, 4, {'button': 'home'})
+        a = json.loads(self.recv(f)[1][1:])
+        self.assertEqual((a['ok'], a['error']), (False, 'unsupported'))
+        self.send(s, 4, {'button': 'back'})
+        self.assertEqual(json.loads(self.recv(f)[1][1:])['cmd'], 'back')
+        self.assertIn(['--device', 'd1', 'back'], self.calls)
+        self.view.rotate = False
+        self.send(s, 7, {'orientation': 'landscape_left'})
+        self.assertEqual(json.loads(self.recv(f)[1][1:])['error'], 'unsupported')
+        self.view.rotate = True
+        try:
+            (self.frames / 'scene-orientation').write_text('4\n')
+            self.send(s, 7, {'orientation': 'landscape_left'})
+            cfg = self.recv(f)[1]
+            self.assertEqual(cfg[0], 0x82)
+            self.assertEqual(json.loads(cfg[1:]), {'width': 874, 'height': 402, 'orientation': 'landscape_right'})
+            self.assertTrue(json.loads(self.recv(f)[1][1:])['ok'])
+            self.assertIn(['--device', 'd1', 'rotate', 'landscape-left', '--wait', '3'], self.calls)
+        finally:
+            self.view.rotate = False
+            (self.frames / 'scene-orientation').unlink()
+        s.close()
+
+    def test_devices_hide_ended_and_name_slots(self):
+        rows = {'devices': [{'device': None, 'state': 'ended'}, {'device': 'd1', 'state': 'ended'},
+                            {'device': 'd3', 'state': 'ready', 'app': 'Settings'}, {'device': 'd2', 'state': 'failed'},
+                            {'device': 'bg', 'internal': True, 'state': 'ready'}]}
+        v = V.View(self.state, self.tok, '127.0.0.1', 0, True, cli_fn=lambda a, **k: (0, rows), slots=2, rotate=False)
+        d = v.devices()
+        self.assertEqual([(x['id'], x['booted'], x['name']) for x in d],
+                         [('d3', True, 'iPhone 17 Pro (d3)'), ('d1', False, 'iPhone 17 Pro (d1)'), ('d2', False, 'iPhone 17 Pro (d2)')])
+        self.assertEqual(v.host_info()['input']['buttons'], ['back'])
+
+    def test_cookie_cross_origin_refused(self):
+        req = urllib.request.Request(self.base + '/v1/login', method='POST', headers={'Authorization': 'Bearer ' + self.tok})
+        cookie = urllib.request.urlopen(req, timeout=10).headers['Set-Cookie'].split(';')[0]
+        self.assertNotIn(self.tok, cookie)
+        ok = urllib.request.urlopen(urllib.request.Request(self.base + '/v1/devices', headers={'Cookie': cookie}), timeout=10)
+        self.assertEqual(ok.status, 200)
+        req = urllib.request.Request(self.base + '/v1/devices/d1/close', data=b'{}', method='POST',
+                                     headers={'Cookie': cookie, 'Origin': 'http://evil.example'})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(e.exception.code, 403)
+
+    def test_open_is_an_op(self):
+        req = urllib.request.Request(self.base + '/v1/devices/d2/open', data=b'{"app":"settings"}', method='POST',
+                                     headers={'Authorization': 'Bearer ' + self.tok})
+        r = urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(r.status, 202)
+        op = json.load(r)['opId']
+        for _ in range(50):
+            o = json.load(self.get('/v1/ops/' + op))
+            if o['state'] != 'starting':
+                break
+            time.sleep(0.05)
+        self.assertEqual(o['state'], 'ready')
+        self.assertIn(['--device', 'd2', 'up', 'settings'], self.calls)
+        req = urllib.request.Request(self.base + '/v1/devices/d2/open', data=b'{"app":"--exec-host"}', method='POST',
+                                     headers={'Authorization': 'Bearer ' + self.tok})
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=10)
+        self.assertEqual(e.exception.code, 400)
+
+
+class Flv(unittest.TestCase):
+    def test_flv_packets_and_envelope(self):
+        def tag(kind, body):
+            return bytes([kind]) + len(body).to_bytes(3, 'big') + b'\0' * 7 + body + (11 + len(body)).to_bytes(4, 'big')
+        avcc_rec = bytes([1, 0x42, 0xc0, 0x1e, 0xff, 0xe1])
+        stream = (b'FLV\x01\x01\0\0\0\x09' + b'\0' * 4 + tag(18, b'meta') + tag(9, bytes([0x17, 0, 0, 0, 0]) + avcc_rec) +
+                  tag(9, bytes([0x17, 1, 0, 0, 0]) + b'\0\0\0\x02\x65\x88') + tag(9, bytes([0x27, 1, 0, 0, 0]) + b'\0\0\0\x01\x41'))
+        out = list(V.flv_packets(io.BytesIO(stream)))
+        self.assertEqual(out, [('config', avcc_rec), ('key', b'\0\0\0\x02\x65\x88'), ('delta', b'\0\0\0\x01\x41')])
+        self.assertEqual(V.envelope(2, b'abc'), b'\0\0\0\x04\x02abc')   # length counts the tag (T3 AvccDemuxer)
+        argv = V.x264_argv('/x/ffmpeg', 402, 874)
+        for want in ('libx264', 'zerolatency', 'flv', '402x874', 'baseline'):
+            self.assertIn(want, argv)
+
+
+if __name__ == '__main__':
+    unittest.main()

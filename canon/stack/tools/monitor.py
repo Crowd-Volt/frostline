@@ -99,21 +99,92 @@ def read_stat(pid):
             'start': BTIME + int(rest[19]) / CLK, 'cmdline': cmdline}
 
 
-def scan_tree():
-    found = {}
-    for name in os.listdir('/proc'):
-        if not name.isdigit():
-            continue
-        pid = int(name)
+# lab 4 L4-0242: which processes are this launch's own. Before, every mldr/darlingserver/DisplayHost on the box was tracked, so
+# with N devices each monitor followed (and wrote a cpu row every second for) every device's processes: O(N^2) work, and other
+# devices' processes in this run's timeline and doctor (MEASURED lab 4 t80 d3: other members' exec tools in its timeline). Own =
+# the command line names this PREFIX (darlingserver, DisplayHost, the prefix's daemons), or the process is in one of the systemd
+# units this launch named in RUN/launch.stdout (the app unit, observer units): the app and daemons run from shared paths.
+UNIT_RX = __import__('re').compile(r'"unit": "([^"]+)"')
+YOUNG_S = 3.0   # a process this young may still exec into mldr: its comm is read again (fork + exec keeps the pid)
+
+
+def launch_units():
+    try:
+        text = (OUT / 'launch.stdout').read_text(errors='replace')
+    except OSError:
+        return set()
+    units = set(UNIT_RX.findall(text))
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) >= 2 and f[0] in ('OBSERVER', 'OWNED_PORTRAIT_FRAME_OBSERVER'):
+            units.add(('ios-linux-obs-' if f[0] == 'OBSERVER' else 'ios-linux-opobs85-') + f[1].rstrip('/').rsplit('/', 1)[-1])
+    return units
+
+
+class Scanner:
+    """lab 4 L4-0242: new tracked processes of this launch since the last call. Each pid's comm is read once (again while it is
+    younger than YOUNG_S), ownership is decided once the launch's units are known; a full re-read every 10 s."""
+    def __init__(self):
+        self.ignore = {}   # pid -> True (decided: not ours) | start epoch (comm not tracked yet, young)
+        self.units = set()
+        self.t_units = 0.0
+        self.t_full = time.monotonic()
+
+    def owned(self, pid, st):
+        if str(PREFIX) in st['cmdline']:
+            return True
+        if not self.units:
+            return None   # undecided: the launch has not named its unit yet
         try:
-            comm = Path('/proc/%d/comm' % pid).read_text().strip()
+            cg = Path('/proc/%d/cgroup' % pid).read_text()
         except OSError:
-            continue
-        if comm in TRACK_COMM:
+            return False
+        return any(('/' + u + '.') in cg or cg.rstrip().endswith('/' + u) for u in self.units)
+
+    def scan(self):
+        now = time.monotonic()
+        if now - self.t_full > 10:
+            self.ignore.clear(); self.t_full = now
+        if not self.units and now - self.t_units > 0.5:
+            self.t_units = now
+            self.units = launch_units()
+        found = {}
+        try:
+            names = os.listdir('/proc')
+        except OSError:
+            return found
+        live = set()
+        for name in names:
+            if not name.isdigit():
+                continue
+            pid = int(name)
+            live.add(pid)
+            if pid in seen:
+                continue
+            ig = self.ignore.get(pid)
+            if ig is True or (ig is not None and time.time() - ig > YOUNG_S):
+                continue
+            try:
+                comm = Path('/proc/%d/comm' % pid).read_text().strip()
+            except OSError:
+                continue
             st = read_stat(pid)
-            if st:
+            if not st:
+                continue
+            if comm not in TRACK_COMM:
+                self.ignore[pid] = True if time.time() - st['start'] > YOUNG_S else st['start']
+                continue
+            own = self.owned(pid, st)
+            if own:
                 found[pid] = st
-    return found
+            elif own is False:
+                self.ignore[pid] = True
+        for pid in [p for p in self.ignore if p not in live]:
+            del self.ignore[pid]
+        return found
+
+
+scanner = Scanner()
 
 
 seen = {}
@@ -154,17 +225,43 @@ diag_total = 0
 reply_total = 0
 count_pending = b''
 last_cpu = 0.0
+last_scan = 0.0
+last_full_frame = 0.0
+last_change = time.monotonic()   # a frame change, new stderr or a new process: the loop stays at its fast period for ACTIVE_S
+frame_key = None
 reason = 'bound'
+# lab 4 L4-0242 (idle devices): MEASURED lab 4 t82, 4 idle Settings devices: this monitor was 0.10 cores per device (the largest
+# single cost of an idle device): a /proc scan with a comm read of every process and a read + sha256 of the 1.4 MB framebuffer
+# 12.5 times a second. Now, after the first UI frame: processes every SCAN_S, the framebuffer only when DisplayHost's present
+# record (FRAMES/display.present, L4-0152: seq + count) changed or every FULL_FRAME_S, CPU rows every CPU_IDLE_S once UI is
+# CPU_FAST_S old, and the loop sleeps IDLE_SLEEP_S after ACTIVE_S without a change. Before the first UI everything is as before.
+SCAN_S, FULL_FRAME_S, CPU_IDLE_S, CPU_FAST_S, ACTIVE_S, IDLE_SLEEP_S = 1.0, 1.0, 5.0, 60.0, 5.0, 0.25
+PRESENT = PREFIX / 'frames/display.present'
+
+
+def present_key():
+    """(seq, count) of the present record, or None (no record: older kits, the record not written yet)"""
+    try:
+        with open(PRESENT, 'rb') as f:
+            b = f.read(24)
+    except OSError:
+        return None
+    if len(b) < 24 or int.from_bytes(b[0:4], 'little') != 0x52504c46 or int.from_bytes(b[4:8], 'little') != 1:
+        return None
+    return b[8:24]
 emit(event='monitor-start', prefix=str(PREFIX), bound=BOUND, frame_files=FRAME_FILES)
 # canon4.7 H09: CLOCK_MONOTONIC <-> wall pair, so the runtime's mono_us= stamps (D38/D39/P72) map onto t.
 emit(event='clock-pair', mono=time.monotonic(), wall_now=time.time())
 
 while time.time() - T0 < BOUND:
     now = time.monotonic()
-    for pid, st in scan_tree().items():
-        if pid in seen:
-            continue
+    new = {}
+    if ui_first is None or now - last_scan >= SCAN_S:
+        last_scan = now
+        new = scanner.scan()
+    for pid, st in new.items():
         seen[pid] = st
+        last_change = now
         emit(event='proc', pid=pid, comm=st['comm'], started_epoch=round(st['start'], 3),
              since_monitor_s=round(st['start'] - T0, 3), cmdline=st['cmdline'])
         if False:
@@ -175,7 +272,7 @@ while time.time() - T0 < BOUND:
             with (OUT / ('perf-%s.spawn.log' % tag)).open('a') as lf:
                 subprocess.Popen(cmd, stdout=lf, stderr=lf, start_new_session=True)
             emit(event='perf-start', comm=st['comm'], pid=pid, tag=tag)
-    if now - last_cpu >= 1.0:
+    if now - last_cpu >= (CPU_IDLE_S if ui_first is not None and time.time() - ui_first > CPU_FAST_S else 1.0):
         last_cpu = now
         for pid in list(seen):
             cur = read_stat(pid)
@@ -189,14 +286,20 @@ while time.time() - T0 < BOUND:
                      state=cur['state'])
             cpu_last[pid] = cur
     fp = PREFIX / 'frames/display.rgba'
-    try:
-        raw = fp.read_bytes()
-    except OSError:
-        raw = b''
+    raw = b''
+    key = present_key() if ui_first is not None else None
+    if key is None or key != frame_key or now - last_full_frame >= FULL_FRAME_S:
+        frame_key = key
+        last_full_frame = now
+        try:
+            raw = fp.read_bytes()
+        except OSError:
+            raw = b''
     if len(raw) == FRAME_BYTES:
         digest = hashlib.sha256(raw).hexdigest()
         if digest != frame_last:
             frame_last = digest
+            last_change = now
             if digest not in unique_frames and len(unique_frames) < 200:
                 idx = len(unique_frames)
                 unique_frames[digest] = {'index': idx, 't': round(time.time() - T0, 3),
@@ -266,6 +369,7 @@ while time.time() - T0 < BOUND:
         except OSError:
             chunk = b''
         if chunk:
+            last_change = now
             count_data = count_pending + chunk
             lines = count_data.split(b'\n')
             count_pending = lines.pop()
@@ -287,7 +391,7 @@ while time.time() - T0 < BOUND:
                         eval_at = time.time()
                     emit(event='marker', marker=name)
             pending = data[-4096:]
-    time.sleep(0.08)
+    time.sleep(IDLE_SLEEP_S if ui_first is not None and now - last_change > ACTIVE_S else 0.08)
 
 emit(event='monitor-end', reason=reason, unique_frames=len(unique_frames),
      eval_seen=eval_at is not None, ui_hash=ui_first_hash,

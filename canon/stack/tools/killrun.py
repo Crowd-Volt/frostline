@@ -12,7 +12,9 @@ a fixed set (no SIG_IGN/SIG_DFL lookups); a ROOT must be a plain path under the 
 empty ones); and under sudo only the caller's own processes (real uid = SUDO_UID) are listed or signalled, never root's or
 another account's, whatever their argv, environment or parent says. lab 4 L4-0243 (review #4 F4): each process is pinned
 with a pidfd when it is found (its uid checked again after the pidfd is open) and signalled through that pidfd, so a pid
-that exits and is reused by another process (a root one) during the up-to-20 s waits is never signalled.)"""
+that exits and is reused by another process (a root one) during the up-to-20 s waits is never signalled. lab 4 L4-0246 (review #5
+N4): the real uid is read again right before each signal, and the pidfd is checked alive after that read (so the /proc entry
+read was the pinned process's): a pinned process that has since exec-ed a setuid program and become root is not signalled.)"""
 import os, signal, sys, time
 args = sys.argv[1:]
 # canon4.10 H13: --state DIR names an installed box's state root; accepted only when DIR is a 0700 directory owned by the
@@ -141,17 +143,72 @@ def live(pid):
         return False
 
 
+def still_owned(pid, fd):
+    """L4-0246 (review #5 N4): the pinned process is still the caller's (real uid) just before a signal. The uid is read from
+    /proc/<pid> first and the pidfd is checked alive after that read: while the pinned process is alive (not reaped) its pid
+    cannot be reused, so the uid read was its own. A zombie or gone process is refused too (nothing to signal)."""
+    if OWNER is None:
+        return True
+    if real_uid(pid) != OWNER:
+        return False
+    try:
+        signal.pidfd_send_signal(fd, 0)
+    except OSError:
+        return False
+    return True
+
+
+def send_as_owner(fd, sig):
+    """The kernel authorizes the actual signal as the service user, on the pinned task."""
+    if OWNER is None:
+        signal.pidfd_send_signal(fd, sig)
+        return True
+    child = os.fork()
+    if child == 0:
+        try:
+            if os.geteuid() == 0:
+                os.setgroups([])
+                gid = int(os.environ['SUDO_GID'])
+                os.setresgid(gid, gid, gid)
+                # No keepcaps: dropping all root uids clears permitted/effective CAP_KILL.
+                os.setresuid(OWNER, OWNER, OWNER)
+            if os.getresuid() != (OWNER,) * 3:
+                raise PermissionError('signal uid mismatch')
+            with open('/proc/self/status') as status:
+                caps = {k: int(v.strip(), 16) for line in status
+                        for k, _, v in [line.partition(':')] if k in ('CapPrm', 'CapEff', 'CapInh', 'CapAmb')}
+            if len(caps) != 4 or any(caps.values()):
+                raise PermissionError('signal capabilities remain')
+            signal.pidfd_send_signal(fd, sig)
+        except ProcessLookupError:
+            os._exit(2)  # already gone, not a permission refusal
+        except BaseException:
+            os._exit(1)
+        os._exit(0)
+    _, status = os.waitpid(child, 0)
+    return os.waitstatus_to_exitcode(status) in (0, 2)
+
+
+REFUSED = set()   # pinned processes no longer the caller's at signal time (reported, not waited for)
+
+
 def signal_and_wait(pids):
     for pid in pids:
         fd = PIDFD.get(pid)
         if fd is None:   # never by bare pid (L4-0243)
             continue
+        if not still_owned(pid, fd):
+            if live(pid):
+                REFUSED.add(pid)
+                print('killrun: not signalling %d: it is no longer a process of uid %d' % (pid, OWNER))
+            continue
         try:
-            signal.pidfd_send_signal(fd, sig)
+            if not send_as_owner(fd, sig):
+                REFUSED.add(pid)
         except ProcessLookupError:
             pass
     deadline = time.monotonic() + 20
-    left = {pid for pid in pids if live(pid)}
+    left = {pid for pid in pids if pid not in REFUSED and live(pid)}
     while left and time.monotonic() < deadline:
         time.sleep(0.05)
         left = {pid for pid in left if live(pid)}
@@ -178,5 +235,7 @@ if not left:
     left = signal_and_wait(servers)
 else:
     left |= servers
+if REFUSED:   # L4-0246: still running, but no longer the caller's to signal
+    print('killrun not signalled (no longer uid %d):' % OWNER, sorted(REFUSED))
 print('killrun survivors:', sorted(left) if left else 'none')
-sys.exit(1 if left else 0)
+sys.exit(1 if left or REFUSED else 0)

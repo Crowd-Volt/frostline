@@ -1,0 +1,232 @@
+From 6002d899ab41e36a53a9f9375acbdd7e28394641 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 21:56:01 +0000
+Subject: [PATCH 3/4] feat(iridium): fold inttoptr(ptrtoint P) back to the
+ texture or sampler P after inlining (0048)
+
+---
+ src/iridium/air.cpp              | 81 ++++++++++++++++++++++++++++
+ test/handle-fold/README.md       | 13 +++++
+ test/handle-fold/handle-fold.cpp | 91 ++++++++++++++++++++++++++++++++
+ 3 files changed, 185 insertions(+)
+ create mode 100644 test/handle-fold/README.md
+ create mode 100644 test/handle-fold/handle-fold.cpp
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 26b031d..5f5d808 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -71,6 +71,86 @@ static bool onlyBoolVectorMaskTests(LLVMValueRef bitcast) {
+ 
+ static std::string_view llvmMDStringToStringView(LLVMValueRef value);
+ 
++// lab 3 v82 (Iridium 0048): a resource handle that the front end carried through a helper as an integer comes back as
++// `inttoptr (ptrtoint P)` once Iridium has inlined the helper (air.cpp's always-inline pipeline; there is no instcombine in it,
++// so nothing folds the pair). SPIR-V has no integer form of an image or sampler, so such a function was refused. The pair is
++// folded to P when the integer is exactly a ptrtoint of a value of the inttoptr's own pointer type, also through phis and
++// selects whose every incoming value is a ptrtoint of that same P (paths that merged after inlining). Anything else (two different handles, an
++// integer read from memory, arithmetic, a constant in one arm: the old null/state-bits sampler fallback) is left as it was
++// and fails as before. Kill switch FROSTLINE_IRIDIUM_HANDLE_FOLD=0.
++static LLVMValueRef handleFromInteger(LLVMValueRef value, LLVMTypeRef pointerType, std::unordered_map<LLVMValueRef, LLVMValueRef>& done, int depth) {
++	if (depth > 32 || !DynamicLLVM::LLVMIsAInstruction(value)) return nullptr;
++	if (auto it = done.find(value); it != done.end()) return it->second;
++	LLVMValueRef handle = nullptr;
++	switch (DynamicLLVM::LLVMGetInstructionOpcode(value)) {
++		case LLVMPtrToInt: {
++			auto source = DynamicLLVM::LLVMGetOperand(value, 0);
++			handle = DynamicLLVM::LLVMTypeOf(source) == pointerType ? source : nullptr;
++			break;
++		}
++		case LLVMSelect:
++		case LLVMPHI: {
++			// every incoming value must be the same handle: a choice between two different textures or samplers has no
++			// SPIR-V form without splitting the use, which this fold does not do
++			done[value] = nullptr;   // a loop back to this phi adds nothing
++			bool phi = DynamicLLVM::LLVMGetInstructionOpcode(value) == LLVMPHI;
++			unsigned n = phi ? DynamicLLVM::LLVMCountIncoming(value) : 2;
++			for (unsigned i = 0; i < n; ++i) {
++				auto in = phi ? DynamicLLVM::LLVMGetIncomingValue(value, i) : DynamicLLVM::LLVMGetOperand(value, 1 + i);
++				if (in == value) continue;
++				auto h = handleFromInteger(in, pointerType, done, depth + 1);
++				if (!h || (handle && h != handle)) { handle = nullptr; break; }
++				handle = h;
++			}
++			break;
++		}
++		default:
++			break;
++	}
++	done[value] = handle;
++	return handle;
++}
++
++static unsigned foldHandleIntegerRoundTrips(LLVMModuleRef module, LLVMValueRef function) {
++	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_HANDLE_FOLD"); return !(v && !strcmp(v, "0")); }();
++	if (!on || !function) return 0;
++	std::vector<LLVMValueRef> casts;
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			if (DynamicLLVM::LLVMGetInstructionOpcode(inst) == LLVMIntToPtr) casts.push_back(inst);
++		}
++	}
++	if (casts.empty()) return 0;
++	std::unordered_map<LLVMValueRef, LLVMValueRef> done;
++	unsigned folded = 0;
++	for (auto cast : casts) {
++		auto integer = DynamicLLVM::LLVMGetOperand(cast, 0);
++		if (auto handle = handleFromInteger(integer, DynamicLLVM::LLVMTypeOf(cast), done, 0)) {
++			DynamicLLVM::LLVMReplaceAllUsesWith(cast, handle);
++			DynamicLLVM::LLVMInstructionEraseFromParent(cast);
++			++folded;
++		}
++	}
++	// the integer chains are now unused, and a ptrtoint of a texture or sampler has no translation: sweep unused ptrtoints, phis
++	// and selects until none is left (each pass reads the next instruction before erasing; nothing is erased twice)
++	for (bool changed = folded > 0; changed;) {
++		changed = false;
++		for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++			for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst;) {
++				auto next = DynamicLLVM::LLVMGetNextInstruction(inst);
++				auto op = DynamicLLVM::LLVMGetInstructionOpcode(inst);
++				if ((op == LLVMPtrToInt || op == LLVMPHI || op == LLVMSelect) && !DynamicLLVM::LLVMGetFirstUse(inst)) {
++					DynamicLLVM::LLVMInstructionEraseFromParent(inst);
++					changed = true;
++				}
++				inst = next;
++			}
++		}
++	}
++	if (folded && getenv("FROSTLINE_IRIDIUM_HANDLE_FOLD_TRACE")) fprintf(stderr, "Iridium: handle fold: %u inttoptr(ptrtoint) folded\n", folded);
++	return folded;
++}
++
+ // Metal function constants. The compiler emits each as an externally initialised constant global
+ // ("x_tmp.MTL_FC_INIT_<n>_<type>", listed in !air.function_constants as {global, type, name, index, required}),
+ // and the shader's own derived globals ("x = is_function_constant_defined(x_tmp) ? x_tmp : default") are computed
+@@ -485,6 +565,7 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 	if (!_function) {
+ 		throw std::runtime_error("Function not found in LLVM module: " + _name);
+ 	}
++	foldHandleIntegerRoundTrips(moduleRef, _function);   // lab 3 v82 (Iridium 0048)
+ 	// lab 3 v79 (indium 0036): a select between two constant or device pointers whose every user is a load becomes a select of
+ 	// the two loads; SPIR-V cannot select between pointers of different storage classes. Both loads run, so only selects whose
+ 	// sides are globals or pointers the function never compares (with null or otherwise) are rewritten; RealityKit's
+diff --git a/test/handle-fold/README.md b/test/handle-fold/README.md
+new file mode 100644
+index 0000000..db4c15f
+--- /dev/null
++++ b/test/handle-fold/README.md
+@@ -0,0 +1,13 @@
++`handle-fold.cpp` authors fragment functions whose texture and sampler arguments reach `air.sample_texture_2d` as
++integers, the shape a front end leaves when a by-value helper copied the handles as i64 and Iridium has inlined it:
++`direct` (inttoptr of ptrtoint of the argument), `phi` and `select` (every path carries the same argument), and two that
++must stay refused: `two` (a choice between two different textures) and `fallback` (one arm is constant sampler state bits).
++
++```sh
++c++ -std=c++17 "-DHOST_LLVM_LIBNAME=\"libLLVM.so\"" -Iinclude -Iprivate-include test/handle-fold/handle-fold.cpp src/iridium/spirv.cpp src/iridium/dynamic-llvm.cpp -lLLVM -ldl -o "$OUT/hf"
++"$OUT/hf" "$OUT" && for s in direct phi select; do spirv-val --target-env vulkan1.3 --relax-block-layout --scalar-block-layout "$OUT/$s.spv"; done
++FROSTLINE_IRIDIUM_HANDLE_FOLD=0 "$OUT/hf" "$OUT/off"   # kill switch: all five refused, exit 0
++```
++
++Before (and with the kill switch): all five refused ("Unhandled instruction opcode: 39", ptrtoint). After: 3/3 translate and
++validate, the two others stay refused. Nothing in it comes from third-party compiler output.
+diff --git a/test/handle-fold/handle-fold.cpp b/test/handle-fold/handle-fold.cpp
+new file mode 100644
+index 0000000..9f94b0e
+--- /dev/null
++++ b/test/handle-fold/handle-fold.cpp
+@@ -0,0 +1,91 @@
++#include "../../src/iridium/air.cpp"
++#include <cstdio>
++#include <cstdlib>
++#include <llvm-c/BitWriter.h>
++// Authored fragment functions whose texture and sampler arguments reach air.sample_texture_2d as integers, the shape a
++// front end leaves when a by-value helper copied the handles as i64 (Iridium inlines the helper; the round trip stays):
++//   direct:  inttoptr(ptrtoint(arg))
++//   phi:     inttoptr(phi [ptrtoint(argA), bb1], [ptrtoint(argA), bb2]) (paths that merged after inlining)
++//   select:  inttoptr(select(c, ptrtoint(argA), ptrtoint(argA)))
++//   two:     inttoptr(select(c, ptrtoint(argA), ptrtoint(argB))): two different textures, must stay refused
++//   fallback: sampler = inttoptr(select(c, ptrtoint(arg), <state bits>)): must stay refused (no pointer behind the constant)
++// Each translated module is written to OUTDIR/<name>.spv. Nothing here is compiler output.
++static int translate(const char *shape, const char *dir) {
++    auto c = LLVMContextCreate();
++    auto m = LLVMModuleCreateWithNameInContext(shape, c);
++    auto ptr1 = LLVMPointerTypeInContext(c, 1), ptr2 = LLVMPointerTypeInContext(c, 2);
++    auto f32 = LLVMFloatTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c), i32 = LLVMInt32TypeInContext(c), i64 = LLVMInt64TypeInContext(c);
++    auto vec2 = LLVMVectorType(f32, 2), ivec2 = LLVMVectorType(i32, 2), vec4 = LLVMVectorType(f32, 4);
++    LLVMTypeRef rm[] = {vec4, i8};
++    auto result = LLVMStructTypeInContext(c, rm, 2, 0);
++    LLVMTypeRef sp[] = {ptr1, ptr2, vec2, i1, ivec2, i1, f32, i32};
++    auto sample = LLVMAddFunction(m, "air.sample_texture_2d.v4f32", LLVMFunctionType(result, sp, 8, 0));
++    LLVMTypeRef params[] = {ptr1, ptr1, ptr2, f32};
++    auto fn = LLVMAddFunction(m, "f", LLVMFunctionType(vec4, params, 4, 0));
++    auto w = LLVMCreateBuilderInContext(c);
++    auto entry = LLVMAppendBasicBlockInContext(c, fn, "entry");
++    LLVMPositionBuilderAtEnd(w, entry);
++    auto texA = LLVMGetParam(fn, 0), texB = LLVMGetParam(fn, 1), smp = LLVMGetParam(fn, 2), x = LLVMGetParam(fn, 3);
++    auto cond = LLVMBuildFCmp(w, LLVMRealOGT, x, LLVMConstReal(f32, 0.5), "c");
++    LLVMValueRef texInt, smpInt;
++    auto ia = LLVMBuildPtrToInt(w, texA, i64, "ia"), ib = LLVMBuildPtrToInt(w, texB, i64, "ib"), is = LLVMBuildPtrToInt(w, smp, i64, "is");
++    smpInt = is; texInt = ia;
++    if (!strcmp(shape, "select")) texInt = LLVMBuildSelect(w, cond, ia, LLVMBuildPtrToInt(w, texA, i64, "ia2"), "t");
++    if (!strcmp(shape, "two")) texInt = LLVMBuildSelect(w, cond, ia, ib, "t");
++    if (!strcmp(shape, "fallback")) smpInt = LLVMBuildSelect(w, cond, is, LLVMConstInt(i64, 0x7bff0000080049ull, 0), "s");
++    if (!strcmp(shape, "phi")) {
++        auto b1 = LLVMAppendBasicBlockInContext(c, fn, "b1"), b2 = LLVMAppendBasicBlockInContext(c, fn, "b2"), j = LLVMAppendBasicBlockInContext(c, fn, "join");
++        LLVMBuildCondBr(w, cond, b1, b2);
++        LLVMPositionBuilderAtEnd(w, b1); LLVMBuildBr(w, j);
++        LLVMPositionBuilderAtEnd(w, b2); LLVMBuildBr(w, j);
++        LLVMPositionBuilderAtEnd(w, j);
++        auto phi = LLVMBuildPhi(w, i64, "t");
++        LLVMValueRef v[] = {ia, ia}; LLVMBasicBlockRef bb[] = {b1, b2};
++        LLVMAddIncoming(phi, v, bb, 2);
++        texInt = phi;
++    }
++    auto tex = LLVMBuildIntToPtr(w, texInt, ptr1, "tex"), sam = LLVMBuildIntToPtr(w, smpInt, ptr2, "sam");
++    LLVMValueRef args[] = {tex, sam, LLVMConstNull(vec2), LLVMConstInt(i1, 0, 0), LLVMConstNull(ivec2), LLVMConstInt(i1, 0, 0), LLVMConstReal(f32, 0), LLVMConstInt(i32, 0, 0)};
++    auto call = LLVMBuildCall2(w, LLVMGlobalGetValueType(sample), sample, args, 8, "s");
++    LLVMBuildRet(w, LLVMBuildExtractValue(w, call, 0, "v"));
++    auto str = [&](const char *s) { return LLVMMDStringInContext(c, s, std::strlen(s)); };
++    auto n = [&](unsigned v) { return LLVMConstInt(i32, v, 0); };
++    LLVMValueRef ta[] = {n(0), str("air.texture"), str("air.location_index"), n(0), n(1), str("air.sample"), str("air.arg_type_name"), str("texture2d<float, sample>")};
++    LLVMValueRef tb[] = {n(1), str("air.texture"), str("air.location_index"), n(1), n(1), str("air.sample"), str("air.arg_type_name"), str("texture2d<float, sample>")};
++    LLVMValueRef sm[] = {n(2), str("air.sampler"), str("air.location_index"), n(0), n(1), str("air.arg_type_name"), str("sampler")};
++    LLVMValueRef xi[] = {n(3), str("air.fragment_input"), str("user(locn0)"), str("air.center"), str("air.perspective"), str("air.arg_type_name"), str("float")};
++    LLVMValueRef out[] = {str("air.render_target"), n(0), n(0), str("air.arg_type_name"), str("float4")};
++    LLVMValueRef outs[] = {LLVMMDNodeInContext(c, out, 5)};
++    LLVMValueRef ins[] = {LLVMMDNodeInContext(c, ta, 8), LLVMMDNodeInContext(c, tb, 8), LLVMMDNodeInContext(c, sm, 7), LLVMMDNodeInContext(c, xi, 7)};
++    LLVMValueRef root[] = {fn, LLVMMDNodeInContext(c, outs, 1), LLVMMDNodeInContext(c, ins, 4)};
++    LLVMAddNamedMetadataOperand(m, "air.fragment", LLVMMDNodeInContext(c, root, 3));
++    auto bitcode = LLVMWriteBitcodeToMemoryBuffer(m);
++    try {
++        Iridium::SPIRV::Builder b;
++        b.setVersion(1, 5);
++        b.requireCapability(Iridium::SPIRV::Capability::Shader);
++        b.requireCapability(Iridium::SPIRV::Capability::PhysicalStorageBufferAddresses);
++        b.requireCapability(Iridium::SPIRV::Capability::Int64);
++        b.setAddressingModel(Iridium::SPIRV::AddressingModel::PhysicalStorageBuffer64);
++        b.setMemoryModel(Iridium::SPIRV::MemoryModel::GLSL450);
++        Iridium::OutputInfo info;
++        Iridium::AIR::Function t(Iridium::AIR::Function::Type::Fragment, "f", LLVMGetBufferStart(bitcode), LLVMGetBufferSize(bitcode));
++        t.analyze(b, info);
++        size_t size; void *bytes = b.finalize(size);
++        std::string path = std::string(dir) + "/" + shape + ".spv";
++        FILE *f = std::fopen(path.c_str(), "wb"); std::fwrite(bytes, 1, size, f); std::fclose(f); std::free(bytes);
++        std::printf("%s: translated\n", shape);
++        return 1;
++    } catch (const std::exception &e) {
++        std::printf("%s: refused (%.120s)\n", shape, e.what());
++        return 0;
++    }
++}
++int main(int argc, char **argv) {
++    if (argc != 2 || !Iridium::DynamicLLVM::init()) return 2;
++    bool fold = !(getenv("FROSTLINE_IRIDIUM_HANDLE_FOLD") && !strcmp(getenv("FROSTLINE_IRIDIUM_HANDLE_FOLD"), "0"));
++    int ok = translate("direct", argv[1]) + translate("phi", argv[1]) + translate("select", argv[1]);
++    int fb = translate("fallback", argv[1]) + translate("two", argv[1]);
++    std::printf("fold=%d: %d/3 folded shapes translate, fallback/two %s\n", fold, ok, fb ? "TRANSLATED (unexpected)" : "refused");
++    return (fold ? ok == 3 : ok == 0) && !fb ? 0 : 5;
++}
+-- 
+2.43.0
+

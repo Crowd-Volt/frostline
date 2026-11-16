@@ -1,14 +1,14 @@
 From 950ea5c9b7017aa13428797c41d30425326126fd Mon Sep 17 00:00:00 2001
 From: Frostline lab 2 <lab2@frostline.invalid>
 Date: Fri, 13 Nov 2026 22:07:31 +0000
-Subject: [PATCH] D185: export shared anonymous mappings
+Subject: [PATCH] D185: export shared anonymous mappings (v2, review 4.36)
 
 fix(darling): export whole shared-anonymous mappings as memory entries, so xpc_shmem_create works (D185)
 ---
  .../include/darlingserver/duct-tape/hooks.h   |  4 ++
- .../darlingserver/duct-tape/src/memory.c      | 25 ++++++++++-
- src/external/darlingserver/src/server.cpp     | 42 +++++++++++++++++++
- 3 files changed, 69 insertions(+), 2 deletions(-)
+ .../darlingserver/duct-tape/src/memory.c      | 33 ++++++++++-
+ src/external/darlingserver/src/server.cpp     | 56 +++++++++++++++++++
+ 3 files changed, 91 insertions(+), 2 deletions(-)
 
 diff --git a/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h b/src/external/darlingserver/duct-tape/include/darlingserver/duct-tape/hooks.h
 index d5af76b..d397e80 100644
@@ -33,7 +33,7 @@ index d5af76b..d397e80 100644
  
  #ifdef __cplusplus
 diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
-index 0fac2de..b6b01e1 100644
+index 0fac2de..3f4308a 100644
 --- a/src/external/darlingserver/duct-tape/src/memory.c
 +++ b/src/external/darlingserver/duct-tape/src/memory.c
 @@ -1127,6 +1127,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
@@ -44,7 +44,7 @@ index 0fac2de..b6b01e1 100644
  
  	if (!dtape_hooks->task_get_memory_region_info(map->dtape_task->context, start, &source_region)) {
  		kr = KERN_INVALID_ADDRESS;
-@@ -1195,7 +1196,27 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+@@ -1195,7 +1196,35 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
  		kr = KERN_SUCCESS;
  		goto cache_out;
  	}
@@ -57,7 +57,15 @@ index 0fac2de..b6b01e1 100644
 +	 * (KERN_NOT_SUPPORTED) made every xpc_shmem_create return NULL (MEASURED lab 2 t67 shm self-test, 16 KiB to 1 MiB), so
 +	 * AVAssetReader's offline mixer asserted "e < mElements.size()" and AudioQueue playback threw "failed to map in shared
 +	 * memory" (Pocket Casts). Only whole mappings: nothing else lives in the pages that the remap replaces. A memfd alias left
-+	 * unrecorded by D162 is not /dev/zero and stays refused. DARLINGSERVER_SHARED_ANON_EXPORT=0 = refused as before. */
++	 * unrecorded by D162 is not /dev/zero and stays refused. DARLINGSERVER_SHARED_ANON_EXPORT=0 = refused as before.
++	 * Assumptions (lab 2 t70, pre-integration review 4.36 #416), what the copy + MAP_FIXED remap needs to be exact:
++	 *  - no other mapping of the object: enforced in this task (the hook refuses an object with a second VMA here). Another
++	 *    process could share it only as a fork child (MAP_SHARED survives fork, not exec); iOS apps do not fork, and Frostline
++	 *    starts every Darwin process with exec. Such a child would keep the old object (I: not checked across processes).
++	 *  - no concurrent writer: a store by another thread of the task between copyinmap and the MAP_FIXED remap lands in the old
++	 *    object and is lost (the VMA's identity does not change, so the post-copy recheck cannot see it). Not enforced: nothing
++	 *    here can stop the task's threads. caulk's buffers are exported right after mmap, before any producer has them (I); the
++	 *    two-thread probe in lab 2 t70 (fixture/shmrace) measures the window. */
 +	if (live_count == 0 && source_region.shared) {
 +		static int shared_anon_export = -1;
 +		if (shared_anon_export < 0) {
@@ -73,7 +81,7 @@ index 0fac2de..b6b01e1 100644
  		dtape_export_refusal(live_count ? "live record does not cover the range" : "untracked shared range", start, size, &source_region, NULL);
  		goto cache_out;
  	}
-@@ -1231,7 +1252,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
+@@ -1231,7 +1260,7 @@ static kern_return_t dtape_memory_entry_share_range(vm_map_t map, uint64_t start
  	}
  	kr = KERN_NOT_SUPPORTED;
  	/* Recheck after copying, before MAP_FIXED. Client writes/unmaps are still outside this reservation. */
@@ -83,10 +91,10 @@ index 0fac2de..b6b01e1 100644
  		region_info.page_count != source_region.page_count || region_info.map_offset != source_region.map_offset ||
  		region_info.protection != source_region.protection ||
 diff --git a/src/external/darlingserver/src/server.cpp b/src/external/darlingserver/src/server.cpp
-index a634cf2..4bce530 100644
+index a634cf2..29383b6 100644
 --- a/src/external/darlingserver/src/server.cpp
 +++ b/src/external/darlingserver/src/server.cpp
-@@ -450,6 +450,47 @@ struct DTapeHooks {
+@@ -450,6 +450,61 @@ struct DTapeHooks {
  		return unmodified;
  	};
  
@@ -111,6 +119,10 @@ index a634cf2..4bce530 100644
 +		char line[512];
 +		const unsigned long page_size = sysconf(_SC_PAGESIZE);
 +		bool result = false;
++		/* lab 2 t70 (review 4.36): every VMA of the task that maps the same shared-anonymous object is counted; the range is
++		 * accepted only when it is the object's ONLY mapping in the task. A second mapping (an alias) would keep the old
++		 * object after the in-place remap and silently stop sharing with the exported range. */
++		unsigned mappings = 0;
 +		while (fgets(line, sizeof(line), file)) {
 +			unsigned long start, end, offset, ino;
 +			unsigned int major, minor;
@@ -120,21 +132,31 @@ index a634cf2..4bce530 100644
 +				int c;
 +				while ((c = fgetc(file)) != EOF && c != '\n') {}
 +			}
-+			if (sscanf(line, "%lx-%lx %7s %lx %x:%x %lu %n", &start, &end, perms, &offset, &major, &minor, &ino, &name) < 7 || start != address) {
++			if (sscanf(line, "%lx-%lx %7s %lx %x:%x %lu %n", &start, &end, perms, &offset, &major, &minor, &ino, &name) < 7) {
 +				continue;
 +			}
-+			result = end - start == page_count * page_size && ino == inode && perms[3] == 's' && name > 0 &&
-+				strncmp(line + name, "/dev/zero", 9) == 0;
-+			break;
++			bool same_object = ino == inode && major == 0 && name > 0 && strncmp(line + name, "/dev/zero", 9) == 0;
++			mappings += same_object;
++			if (start == address) {
++				result = end - start == page_count * page_size && same_object && perms[3] == 's';
++			}
 +		}
 +		fclose(file);
++		if (result && mappings != 1) {
++			static unsigned refused;
++			if (refused++ < 64) {
++				fprintf(stderr, "darlingserver: d185-shared-anon-alias-refused pid=%d address=0x%lx inode=%llu mappings=%u\n", (int)pid,
++					(unsigned long)address, (unsigned long long)inode, mappings);
++			}
++			return false;
++		}
 +		return result;
 +	};
 +
  	static bool dtape_hook_task_iterate_shared_regions(void* task_context, dtape_hook_shared_region_callback_f callback, void* arg) {
  		pid_t pid;
  		try {
-@@ -638,6 +679,7 @@ struct DTapeHooks {
+@@ -638,6 +693,7 @@ struct DTapeHooks {
  
  		.task_iterate_shared_regions = dtape_hook_task_iterate_shared_regions,
  		.task_range_unmodified = dtape_hook_task_range_unmodified,   // lab 2 C36

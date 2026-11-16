@@ -1,0 +1,159 @@
+"""Observations for one session, not cache leases or permission to evict caches."""
+import json
+from pathlib import Path
+import re
+import stat
+
+
+def read_bounded(path, limit):
+    with Path(path).open('rb') as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError('inspection limit exceeded')
+    return data.decode('utf-8')
+
+
+def plain_path(path):
+    """Refuse observed aliases; missing cleaned-up paths are allowed.
+
+    This is an observation of ancestry, not a lease or an atomic path snapshot.
+    """
+    path = Path(path)
+    if not path.is_absolute() or '..' in path.parts:
+        raise ValueError('invalid inspection path')
+    for part in (path, *path.parents):
+        try:
+            mode = part.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(mode):
+            raise ValueError('aliased inspection path')
+    return path
+
+
+def mapping(value):
+    if not isinstance(value, dict):
+        raise ValueError('invalid receipt mapping')
+    return value
+
+
+def mount_census():
+    """Read this process's mount namespace; never return unrelated mounts publicly."""
+    rows = []
+    for line in read_bounded('/proc/self/mountinfo', 8 * 1024 * 1024).splitlines():
+        fields = line.split()
+        split = fields.index('-')
+        if split < 6 or len(fields) < split + 4:
+            raise ValueError('invalid mount census')
+        decode = lambda s: re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), s)
+        rows.append(dict(mount_id=fields[0], root=decode(fields[3]), target=decode(fields[4])))
+    if not rows:
+        raise ValueError('empty mount census')
+    return rows
+
+
+def fs_root(rows, path):
+    """PATH as mountinfo's root field names it: the root of the mount PATH lives on, plus the rest of PATH.
+
+    canon4.36: a bind mount's root is a path inside its source filesystem, not the path it was mounted from. They are the same
+    only for a state on the root filesystem; a state on its own mount (a data disk at /srv, a bind-mounted lab state) differs.
+    """
+    path, best = str(path), None
+    for row in rows:
+        target = row['target'].rstrip('/')
+        if (path == target or path.startswith(target + '/')) and (best is None or len(target) >= len(best['target'].rstrip('/'))):
+            best = row
+    if best is None:
+        return path
+    return (best['root'].rstrip('/') + path[len(best['target'].rstrip('/')):]) or '/'
+
+
+def inspect(state, session, app_run, runtime_stopped, custody=True):
+    """runtime_stopped is True/False only after successful owned-process inspection, else None.
+
+    private_mounts is clean, remaining, or unknown. retained_shared_caches contains
+    only receipt-backed current identities. errors gives bounded uncertainty codes.
+    cleanup_verified requires stopped runtime, clean private mounts and no errors.
+    Receipt validation inherits the service's run-log trust, not exclusive ownership.
+    custody=False (canon4.36): a state the kit does not hold in custody (the lab route keeps its views outside
+    protected/, so its run receipts name no receipt-backed shared cache). The receipt check is then skipped and said so;
+    the runtime and private-mount checks still decide cleanup_verified.
+    """
+    out = dict(runtime_stopped=runtime_stopped, private_mounts='unknown',
+               retained_shared_caches=[], errors=[], cleanup_verified=False)
+    try:
+        state = plain_path(state)
+        prefix = plain_path(session['prefix'])
+        ns = prefix.parent
+        if prefix.name != 'p' or ns.parent != state or not re.fullmatch(r'dn-[0-9a-f]{8}', ns.name):
+            raise ValueError('invalid private root')
+        rows = mount_census()
+        private = [ns, state / 'arm-dnssd' / ('task7-' + ns.name)]
+        for path in private:
+            plain_path(path)
+        out['private_mounts'] = 'remaining' if any(
+            r['target'] == str(p) or r['target'].startswith(str(p) + '/') for r in rows for p in private) else 'clean'
+    except (OSError, ValueError, KeyError, TypeError):
+        out['errors'].append('private-mount-inspection-unavailable')
+        return out
+    if not custody:
+        out['shared_cache_identity'] = 'not-checked: no kit custody on this state'
+        out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean'
+        return out
+    try:
+        if not app_run or Path(app_run).parent != state / 'demoapp-launch/r':
+            raise ValueError('no authenticated run')
+        if session.get('app_run') and Path(session['app_run']) != Path(app_run):
+            raise ValueError('run mismatch')
+        receipt_path = plain_path(Path(app_run) / 'result.json')
+        receipt = mapping(json.loads(read_bounded(receipt_path, 4 * 1024 * 1024)))
+        stable = mapping(receipt['stable_simulator_root'])
+        generation = stable['generation']
+        if not re.fullmatch('[0-9a-f]{64}', generation):
+            raise ValueError('generation')
+        target = plain_path(stable['path'])
+        if (target.parent.name != 'p' or target.name != 'runtime-resources'
+                or target.parent.parent.parent != state
+                or not re.fullmatch('sr-[0-9a-f]{8}', target.parent.parent.name)):
+            raise ValueError('stable target')
+        source = str(state / 'protected/views' / generation / 'runtime-resources')
+        plain_path(source)
+        source_root = fs_root(rows, source)   # what a mount of source reports as its root
+        view = mapping(receipt['resource_view'])
+        vg = mapping(view['view_generation'])
+        cache = mapping(receipt['view_cache'])
+        key = receipt.get('ls_content_key') or generation
+        if (not re.fullmatch('[0-9a-f]{64}', key)
+                or target.parent.parent.name != 'sr-' + key[:8]
+                or view['view_root'] != str(prefix / 'runtime-resources')
+                or vg['key'] != generation or vg['home'] != str(state / 'protected/views' / generation)):
+            raise ValueError('run view mismatch')
+        recorded = mapping(stable['mount'])
+        named_by = 'ls_content_key' if receipt.get('ls_content_key') else 'generation'
+        if (stable['state'] not in ('mounted', 'reused')
+                or stable['named_by'] != named_by
+                or cache['key'] != generation
+                or (stable['state'] == 'mounted' and not {'target', 'root'} <= recorded.keys())
+                or recorded.get('target', str(target)) != str(target) or recorded.get('root', source_root) != source_root
+                or not str(recorded['mount_id']).isdigit()):
+            raise ValueError('receipt mismatch')
+        if 'mount' in cache:
+            private_recorded = mapping(cache['mount'])
+            if (private_recorded.get('root', source_root) != source_root
+                    or private_recorded.get('target', str(prefix / 'runtime-resources')) != str(prefix / 'runtime-resources')
+                    or not str(private_recorded['mount_id']).isdigit()):
+                raise ValueError('private view receipt mismatch')
+            # This is a historical private view, normally already unmounted.
+            # Its old mount ID is not evidence of a current surviving mount.
+        matches = [r for r in rows if r['target'] == str(target) or r['target'].startswith(str(target) + '/')]
+        if matches:
+            if len(matches) != 1 or any(str(matches[0][k]) != str(dict(recorded, target=str(target), root=source_root)[k]) for k in ('mount_id', 'root', 'target')):
+                raise ValueError('current mount differs from receipt')
+            out['retained_shared_caches'] = [dict(path=str(target), generation=generation,
+                mount_id=matches[0]['mount_id'], source=source,
+                retention_policy='runner retains stable simulator root across launches',
+                ownership='shared; receipt proves use, not an exclusive lease')]
+    except (OSError, ValueError, KeyError, TypeError):
+        out['errors'].append('run-receipt-or-cache-identity-unverified')
+    out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean' and not out['errors']
+    return out

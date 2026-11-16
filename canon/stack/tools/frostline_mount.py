@@ -247,11 +247,54 @@ def image_target_fd(state, key, uid):
     return open_walk(state, state / 'cache' / 'runtimes' / key / 'RuntimeRoot', uid)
 
 
+PARTIAL = re.compile(r'\.(?:%s)\.(?P<pid>[1-9][0-9]{0,9})\.partial' % KEY.pattern)
+PARTIAL_STALE_S = 600
+
+
+def writer_alive(pid):
+    """an image-install by this helper is still running as PID (its argv names frostline_mount.py and image-install)"""
+    try:
+        with open('/proc/%d/cmdline' % pid, 'rb') as f:
+            argv = f.read().split(b'\0')
+    except OSError:
+        return False
+    return b'image-install' in argv and any(a.endswith(b'frostline_mount.py') for a in argv)
+
+
+def clean_partials(d, now=None):
+    """L4-0246 (review #5 N5): a SIGTERM relayed by sudo ends image-install without its finally, leaving a root-owned
+    .KEY.PID.partial (up to the pinned size) in the store. Remove each one that is a regular root-owned file, untouched for
+    PARTIAL_STALE_S, whose writer is not running. Only names this helper makes; only inside the checked store fd."""
+    now = time.time() if now is None else now
+    removed = []
+    for name in os.listdir(d):
+        m = PARTIAL.fullmatch(name)
+        if not m:
+            continue
+        try:
+            st = os.stat(name, dir_fd=d, follow_symlinks=False)
+        except OSError:
+            continue
+        if (st.st_mode & 0o170000) != 0o100000 or st.st_uid != ROOT or now - st.st_mtime < PARTIAL_STALE_S:
+            continue
+        if writer_alive(int(m.group('pid'))):
+            continue
+        try:
+            os.unlink(name, dir_fd=d)
+            removed.append(name)
+        except OSError:
+            pass
+    if removed:
+        print(json.dumps({'removed_stale_partials': removed}))
+    return removed
+
+
 def image_install(state, key):
     pin = image_pin(key)
     d = images_fd(state, create=True)
     final, tmp = key + '.sqsh', '.%s.%d.partial' % (key, os.getpid())
     try:
+        clean_partials(d)
         try:
             os.stat(final, dir_fd=d, follow_symlinks=False)
             refuse('%s/images/%s exists (image-remove it first)' % (state, final))

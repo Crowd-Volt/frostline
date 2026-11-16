@@ -87,19 +87,19 @@ class SkillFile(unittest.TestCase):
         self.assertLessEqual(len((KIT / 'docs/agent/AGENTS.md').read_text().splitlines()), 40)
 
     def test_commands_exist(self):
-        """Every `frostline WORD` in a code block is a CLI command (rotate and motion are marked as later releases)."""
+        """Every `frostline WORD` in a code block is a CLI command (rotate is marked as a later release; motion ships in 4.36, lab 4 L4-0196)."""
         sys.argv = ['frostline']
         os.environ.setdefault('FROSTLINE_HOME', str(KIT))
         os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-skill-'))
         import frostline as F
         sub = next(a for a in F.parser()._subparsers._group_actions)
-        known = set(sub.choices) | {'setup', 'update', 'mcp', 'exec', 'skill'}   # dispatched before argparse
+        known = set(sub.choices) | {'setup', 'update', 'mcp', 'exec', 'skill', 'view'}   # dispatched before argparse (view: L4-0202)
         text = SKILL.read_text()
         blocks = '\n'.join(re.findall(r'```sh\n(.*?)```', text, re.S))
         words = set(re.findall(r'(?:^|[;&|(]\s*)frostline (?:--device \S+ )?([a-z][a-z-]*)', blocks, re.M))
         self.assertTrue(words)
         self.assertEqual(sorted(words - known), [])
-        for later in ('rotate', 'motion'):
+        for later in ('rotate',):
             self.assertNotIn('frostline ' + later, blocks)
 
 

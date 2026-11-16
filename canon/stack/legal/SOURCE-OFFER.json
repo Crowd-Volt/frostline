@@ -1,12 +1,12 @@
 {
  "what": "the complete corresponding source of this kit's Darling binaries (core/artifacts: darlingserver, mldr, dyld, libsystem_kernel.dylib, libsystem_kernel_firstpass.dylib, libsystem_platform.dylib, libsystem_pthread.dylib) and the scripts that build them",
- "tarball": "frostline-darling-source-canon4.35.tar.xz",
- "sha256": "41b1881334b2036fb6391ec84b76350e6b5f2fba091bdcc00f23ca2e36735583",
- "bytes": 16645404,
+ "tarball": "frostline-darling-source-canon4.36.tar.xz",
+ "sha256": "b23d628927f5b45b521728b6eb9bc5f290ad0cfd9875fce6e7f566d2c284d564",
+ "bytes": 16635556,
  "darling_base": "63a2cef292ed0e6e7d493a3bb5f5a9173a00bc45",
- "darling_head": "950ea5c9b7017aa13428797c41d30425326126fd",
+ "darling_head": "ab7a8c42455101a7d5b28bb7d8db7dfa19aef011",
  "upstream": "kkHAIKE/darling b91f0948c47a2020245b501b87b8954c7fd2e643 (darlinghq/darling PR #1753)",
- "series": "D01-D185 (179 patches; D165, D178, D182 unused)",
+ "series": "D01-D190 (180 patches; D165, D178, D182, D186-D189 unused)",
  "licences": "GPL-3.0; APSL-2.0 (xnu, libpthread, dyld, libplatform, duct-tape/xnu); ISC-style (libkqueue)",
  "where": "TODO(founder): where this tarball is offered. Until then, ask whoever gave you this kit for it."
 }

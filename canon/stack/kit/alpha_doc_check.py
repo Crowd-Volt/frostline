@@ -150,8 +150,18 @@ class CLI:
         if cmd == 'exec':
             m = _load('frostline_exec_doccheck', TOOLS / 'frostline_exec.py')
             return self._guarded(lambda: m.parse(toks[1:]))
+        if cmd == 'view':
+            m = _load('frostline_view_doccheck', TOOLS / 'frostline_view.py')
+            return self._guarded(lambda: m.main(toks[1:]))
         if cmd == 'mcp':
             return None if toks[1:] in ([], ['--connect']) else 'mcp takes only --connect'
+        if cmd == 'view':   # lab 4 L4-0227: frostline_view.py's own options (it starts a server, so not run here)
+            opts = {'--listen', '--i-understand-public', '--fps', '--quality', '--max-viewers', '--slots', '--show-token', '--new-token'}
+            bad = [t for t in toks[1:] if t.startswith('-') and t.split('=', 1)[0] not in opts]
+            return 'view does not take %s' % ' '.join(bad) if bad else None
+        if cmd != 'add':   # lab 4 L4-0224: --force is the CLI's global owner override (add keeps its own --force)
+            toks = [t for t in toks if t != '--force']
+        toks = [t for t in toks if t != '--solo']   # lab 4 L4-0232: the CLI's global whole-box flag (taken before the parser)
         return self._guarded(lambda: self.parser.parse_args(toks))
 
 

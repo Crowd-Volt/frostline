@@ -6,8 +6,8 @@ by the CLI's own argument parser before each release: `canon/stack/kit/alpha_doc
 object when piped or with `--json`; on a terminal it prints short text.
 
 Everything below assumes the machine is set up. If not, run the installer you downloaded next to the kit first:
-`sudo ./install-canon4.35.3.sh` (the name carries the release; one line per step; the full log is
-`/var/log/frostline-install.log`). `frostline --version` names the release you are on (for example `canon 4.35.3`) and the
+`sudo ./install-canon4.36.sh` (the name carries the release; one line per step; the full log is
+`/var/log/frostline-install.log`). `frostline --version` names the release you are on (for example `canon 4.36`) and the
 kit's content hash.
 
 What needs more than the installer:
@@ -120,12 +120,40 @@ frostline up MyApp --clear-state          # next launch: a fresh app (forgets it
 frostline data clear MyApp                # or erase one app's saved data (frostline data list shows what is kept)
 ```
 
+## A box for several people
+
+**Team members are trusted.** Team mode keeps members from tripping over each other (own devices, own apps, refusals on
+others' devices), but any member's app or tool code can read shared state and can take over other members' devices. Only
+add people you'd give admin access to the box.
+
+Install with `sudo ./install-canon4.NN.sh --team`, then add each person: `sudo usermod -aG frostline-users NAME`
+(admins also `-aG frostline-admin`). Everyone ssh-es in as themselves and runs `frostline` as usual:
+
+```sh
+frostline up MyApp                        # on your own device (named after you); the others are not blocked
+frostline devices                         # every device with its owner
+frostline add MyApp.app                   # filed as you/MyApp; --shared puts it there for everyone
+frostline up bob/MyApp                    # someone else's app, on your device
+frostline remove MyApp                    # remove an app you added
+frostline --device bob down --force       # admins only: act on someone else's device
+frostline up MyApp --solo                 # admins only: the whole-box session (refused while others' devices are up)
+frostline view                            # your own viewer on your own port; it prints the URL
+claude mcp add frostline -- ssh you@BOX frostline mcp   # an agent's MCP acts as you too
+```
+
+Another person's device can be looked at (status, screenshot, ui-tree) but not changed (exit 2, `permission`, with the
+owner's name). Files you ask for (screenshots, recordings, reports, flow output) are written as your own files. A plain
+`frostline up` goes to your own device, admins included; the whole-box session needs `--solo`. Root or the service user
+itself keeps the old single-session behaviour. From your own account `frostline exec --up` starts its app on your own
+device; as root or the service user it starts a tool device (a free slot that ends when idle), so it no longer blocks
+other launches. Setup and update are for admins.
+
 ## Move to a fixed kit
 
 ```sh
 frostline update --from ./frostline-kit.tar --sha256 HEX   # from your admin account; your apps and data are kept
 frostline update --rollback                                # back to the kit you came from
-frostline --version                                        # the release (canon 4.35.3) and kit hash, and where its source is
+frostline --version                                        # the release (canon 4.36) and kit hash, and where its source is
 ```
 
 The first app after an update builds the new kit's runtime view (about 30 s). See ALPHA-UPDATE.md.

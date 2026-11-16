@@ -31,7 +31,7 @@ import time
 VERSION = 3
 # what a generation's bytes depend on in this module (input tree, identity rebinding, alias trie): change it whenever
 # generation output semantics change. Admission and prefix-link changes do not invalidate published generations.
-GENERATOR = 'lab4-s10-input-copies+identity-rebind+alias-trie+full-identities-v2'
+GENERATOR = 'lab4-s10-input-copies+identity-rebind+alias-trie+full-identities-v4-simulator-trie-extent'
 KEEP_GENERATIONS = 3
 BASE = 'dyld_sim_shared_cache_arm64'
 HOST = ('libsystem_kernel.dylib', 'libsystem_platform.dylib', 'libsystem_pthread.dylib')
@@ -926,6 +926,237 @@ def _refresh_code_directory(mm, pages4k):
             mm[slot:slot + hash_size] = algorithm(data).digest()[:hash_size]
 
 
+def _cache_metadata(mm, maps, *, include_dynamic=True):
+    """Conservative occupied VM ranges for the locally built cache header.
+
+    Image segments come from the builder map separately. Header references with
+    no extent reserve the rest of their mapping, rather than trusting zeroes.
+    """
+    ranges = []
+    header_size = struct.unpack_from('<I', mm, 16)[0]
+    if header_size > 0x228 and any(mm[0x228:header_size]):
+        raise ValueError('unsupported cache metadata header extension')
+    def file_range(off, size):
+        for a, n, f, _, _ in maps:
+            if off < f + n and off + size > f:
+                ranges.append((a + max(off, f) - f, a + min(off + size, f + n) - f))
+    header = struct.unpack_from('<I', mm, 16)[0]
+    file_range(0, header)
+    file_range(header, len(maps) * 32)
+    for pos in (0x28, 0x38, 0x48):
+        file_range(*struct.unpack_from('<QQ', mm, pos))
+    for pos, stride, wide in ((0x18, 32, False), (0x80, 32, True),
+                              (0x138, 56, False), (0x188, 56 if header >= 0x1d0 else 24, False),
+                              (0x1c0, 32, False), (0x70, 8, False), (0x200, 16, False)):
+        if pos + (16 if wide else 8) <= header:
+            off, count = struct.unpack_from('<QQ' if wide else '<II', mm, pos)
+            file_range(off, count * stride)
+    for pos in (0x90, 0xa0, 0xb0, 0xc0, 0xf8, 0x108, 0x118, 0x128,
+                0x150, 0x178, 0x1a0, 0x1b0, 0x1d0, 0x1e0, 0x1f0, 0x208):
+        if pos == 0x1f0 and not include_dynamic:
+            continue
+        if pos + 16 <= header:
+            a, n = struct.unpack_from('<QQ', mm, pos)
+            if pos in (0x178, 0x1d0, 0x1e0, 0x1f0):
+                a += maps[0][0]  # VM offsets from this file's header
+            if n:
+                ranges.append((a, a + n))
+    if header >= 0x228:
+        file_range(*struct.unpack_from('<QQ', mm, 0x218))
+    if header >= 0x140:
+        so, sc = struct.unpack_from('<II', mm, 0x138)
+        for i in range(sc):
+            file_range(*struct.unpack_from('<QQ', mm, so + 56 * i + 24))
+    # PrebuiltLoaderSet and program trie have no uint64 size partner.
+    for pos in (0x148, 0x160):
+        if pos + 8 <= header:
+            a = struct.unpack_from('<Q', mm, pos)[0]
+            for base, size, _, _, _ in maps:
+                if base <= a < base + size:
+                    ranges.append((a, base + size))
+    return ranges
+
+
+def _expanded_signature(mm, new_limit):
+    """Resize an ad-hoc SuperBlob's CodeDirectories, preserving old page hashes.
+
+    Only flat, ordinary CodeDirectories are supported. Preserve the builder's
+    empty requirements/CMS containers; refuse authenticated CMS, scatter and
+    newer layouts instead of silently invalidating an authenticated signature.
+    """
+    cs, size = struct.unpack_from('<QQ', mm, 40)
+    if not cs and not size:
+        return b''
+    if cs + size != len(mm) or new_limit >= 1 << 32:
+        raise ValueError('unsupported cache signature geometry')
+    magic, length, count = struct.unpack_from('>III', mm, cs)
+    if magic != 0xfade0cc0 or not 12 + count * 8 <= length <= size:
+        raise ValueError('invalid cache signature')
+    blobs = []
+    directories = 0
+    for i in range(count):
+        kind, off = struct.unpack_from('>II', mm, cs + 12 + i * 8)
+        if not 12 + count * 8 <= off <= length - 8:
+            raise ValueError('invalid cache signature blob offset')
+        magic, n = struct.unpack_from('>II', mm, cs + off)
+        if not 8 <= n <= length - off:
+            raise ValueError('invalid cache signature blob size')
+        # dyld_sim's local builder emits these even for ad-hoc caches. They
+        # contain no authenticated content and must survive relocation intact.
+        if ((kind == 2 and magic == 0xfade0c01 and n == 12
+                and struct.unpack_from('>I', mm, cs + off + 8)[0] == 0)
+                or (kind == 0x10000 and magic == 0xfade0b01 and n == 8)):
+            blobs.append((kind, bytes(mm[cs + off:cs + off + n])))
+            continue
+        if magic != 0xfade0c02 or not off + n <= length or n < 44:
+            raise ValueError('only ad-hoc cache CodeDirectories can grow')
+        directories += 1
+        cd = bytearray(mm[cs + off:cs + off + n])
+        version, flags, hashes, ident, special, slots, limit = struct.unpack_from('>7I', cd, 8)
+        width, algorithm, _, shift = struct.unpack_from('4B', cd, 36)
+        if (version > 0x20400 or not flags & 2 or algorithm not in (1, 2, 3, 4)
+                or width != {1: 20, 2: 32, 3: 20, 4: 48}[algorithm]
+                or shift not in (12, 14) or limit != cs or cs % (1 << shift)
+                or slots != cs >> shift or hashes < 44 + special * width
+                or hashes + slots * width > n or any(cd[hashes + slots * width:])
+                or (version >= 0x20100 and struct.unpack_from('>I', cd, 44)[0])):
+            raise ValueError('unsupported cache CodeDirectory layout')
+        new_slots = (new_limit + (1 << shift) - 1) >> shift
+        cd = cd[:hashes + slots * width] + bytes((new_slots - slots) * width)
+        struct.pack_into('>I', cd, 4, len(cd))
+        struct.pack_into('>II', cd, 28, new_slots, new_limit)
+        if version >= 0x20300:
+            struct.pack_into('>Q', cd, 56, new_limit)
+        blobs.append((kind, cd))
+    if not directories:
+        raise ValueError('cache has no CodeDirectory')
+    result = bytearray(12 + 8 * len(blobs))
+    for i, (kind, cd) in enumerate(blobs):
+        struct.pack_into('>II', result, 12 + 8 * i, kind, len(result))
+        result += cd
+    struct.pack_into('>III', result, 0, 0xfade0cc0, len(result), len(blobs))
+    return bytes(result) + bytes((-len(result)) % 16384)
+
+
+def _grow_alias_trie(directory, main, data, segments):
+    """Allocate after the final mapped byte, before a relocated ad-hoc signature.
+
+    No existing mapped data moves. UUIDs/subcache offsets stay unchanged. Both
+    mapping tables grow together. Simulator extent growth is separately bounded
+    by the architecture allocation ceiling; other layouts retain their extent.
+    The caller publishes the entire generation only after receipt hashing.
+    """
+    import mmap
+
+    def write_field(mm, dirty, offset, fmt, *values):
+        struct.pack_into(fmt, mm, offset, *values)
+        length = struct.calcsize(fmt)
+        dirty.update(range(offset >> 12, ((offset + length - 1) >> 12) + 1))
+
+    paths = [Path(directory) / BASE] + sorted(Path(directory).glob(BASE + '.[0-9][0-9]'))
+    inventory, metadata = [], []
+    for path in paths:
+        with path.open('rb') as f:
+            with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                off, count = struct.unpack_from('<II', mm, 16)
+                rows = [struct.unpack_from('<QQQII', mm, off + 32 * i) for i in range(count)]
+                metadata.extend(_cache_metadata(mm, rows, include_dynamic=(path != paths[0])))
+                for i in range(count):
+                    row = struct.unpack_from('<QQQII', mm, off + 32 * i)
+                    inventory.append((row[0] + row[1], path, i, row))
+    end, path, index, (address, size, offset, maximum, initial) = max(inventory, key=lambda x: x[0])
+    reserve, capacity, slide = struct.unpack_from('<QQQ', main, 0xe0)
+    growth = (len(data) + 16383) & -16384
+    # sharedRegionSize is the builder's totalVMSize, not the architecture's
+    # allocation ceiling (SubCache::addMainCacheHeaderInfo). For arm64
+    # simulators BuilderConfig reserves 4 GiB minus 512 MiB. Keep that more
+    # conservative ceiling, including on newer hosts with larger regions.
+    dynamic_offset, dynamic_size = struct.unpack_from('<QQ', main, 0x1f0)
+    dynamic_start = reserve + dynamic_offset
+    new_capacity, new_dynamic_offset = capacity, dynamic_offset
+    relocate_dynamic = dynamic_size and dynamic_start < end + growth
+    if end + growth > reserve + capacity or relocate_dynamic:
+        platform, flags = struct.unpack_from('<II', main, 0xd8)
+        if (bytes(main[:16]) != b'dyld_v1   arm64\0' or platform != 7
+                or not flags & (1 << 9) or slide != 0 or reserve != 0x180000000
+                or end + dynamic_size != reserve + capacity or end % 16384
+                or dynamic_size not in (0, 16384)
+                or (dynamic_size and dynamic_start != end)
+                or capacity + growth > 0xe0000000):
+            raise ValueError('unsafe final read-only mapping growth')
+        new_capacity = capacity + growth
+        if dynamic_size:
+            new_dynamic_offset += growth
+    if dynamic_size:
+        # This is anonymous runtime-created data, not bytes in any cache file.
+        # Validate both its old and new locations against every other owner.
+        new_dynamic_start = reserve + new_dynamic_offset
+        for start in (dynamic_start, new_dynamic_start):
+            if (start < reserve or start + dynamic_size > reserve + new_capacity
+                    or any(a < start + dynamic_size and b > start for a, b in metadata + segments)
+                    or any(row[0] < start + dynamic_size and e > start for e, _, _, row in inventory)):
+                raise ValueError('unsafe cache dynamic data reservation')
+        metadata.append((new_dynamic_start, new_dynamic_start + dynamic_size))
+    # Validate the whole mapping inventory, not just the selected terminal row.
+    previous_end = reserve
+    for mapping_end, mapping_path, _, row in sorted(inventory, key=lambda x: x[3][0]):
+        a, n, file_offset, _, _ = row
+        if (not n or a < previous_end or mapping_end > reserve + capacity
+                or file_offset + n > mapping_path.stat().st_size):
+            raise ValueError('unsafe cache mapping bounds or overlap')
+        previous_end = mapping_end
+    if (initial != 1 or maximum != 1 or (offset + size) % 16384
+            or end + growth > reserve + new_capacity
+            or any(a < end + growth and b > end for a, b in segments)):
+        raise ValueError('unsafe final read-only mapping growth')
+    new_slide = min(slide, (reserve + new_capacity - end - growth) & -16384)
+    with path.open('r+b') as f:
+        st = os.fstat(f.fileno())
+        if st.st_nlink != 1 or st.st_uid != os.geteuid() or path.is_symlink():
+            raise ValueError('refusing to grow a shared or unowned cache file')
+        with mmap.mmap(f.fileno(), 0) as mm:
+            cs, cs_size = struct.unpack_from('<QQ', mm, 40)
+            old_limit = offset + size
+            if (cs and cs != old_limit) or (not cs and len(mm) != old_limit):
+                raise ValueError('unmapped metadata follows final cache mapping')
+            # Validate everything before changing either file.
+            if any(a < end + growth and b > end for a, b in metadata):
+                raise ValueError('cache metadata overlaps mapping growth')
+            signature = _expanded_signature(mm, old_limit + growth)
+            so, sc = struct.unpack_from('<II', mm, 0x138)
+            matches = [so + 56 * i for i in range(sc)
+                       if struct.unpack_from('<QQQ', mm, so + 56 * i) == (address, size, offset)]
+            if sc and len(matches) != 1:
+                raise ValueError('cache mapping tables disagree')
+            if matches:
+                slide_off, slide_size, flags, mp, ip = struct.unpack_from('<QQQII', mm, matches[0] + 24)
+                if slide_off or slide_size or flags & ~32 or (mp, ip) != (maximum, initial):
+                    raise ValueError('final read-only mapping has slide info or unsupported flags')
+            mo = struct.unpack_from('<I', mm, 16)[0] + index * 32
+            dirty = set(range(old_limit >> 12, (old_limit + growth) >> 12))
+            mm.resize(old_limit + growth + len(signature))
+            mm[old_limit:old_limit + growth] = data + bytes(growth - len(data))
+            if signature:
+                mm[old_limit + growth:] = signature
+                write_field(mm, dirty, 40, '<QQ', old_limit + growth, len(signature))
+            write_field(mm, dirty, mo + 8, '<Q', size + growth)
+            if matches:
+                write_field(mm, dirty, matches[0] + 8, '<Q', size + growth)
+            if path == paths[0]:
+                write_field(mm, dirty, 0xe8, '<QQ', new_capacity, new_slide)
+                write_field(mm, dirty, 0x1f0, '<Q', new_dynamic_offset)
+                write_field(mm, dirty, 0x108, '<QQ', end, len(data))
+            _refresh_code_directory(mm, dirty)
+            mm.flush()
+    if path != paths[0]:
+        dirty = set()
+        write_field(main, dirty, 0xe8, '<QQ', new_capacity, new_slide)
+        write_field(main, dirty, 0x1f0, '<Q', new_dynamic_offset)
+        write_field(main, dirty, 0x108, '<QQ', end, len(data))
+        _refresh_code_directory(main, dirty)
+        main.flush()
+
+
 def _add_aliases(directory, aliases, map_path):
     """Add genuine runtime alias paths (symlinks to a cached image's install name, e.g. /usr/lib/swift/libswiftNetwork.dylib
     -> Network.framework/Network) to the cache's dylib path trie. A locally built simulator cache has none: on a Mac dyld
@@ -933,7 +1164,9 @@ def _add_aliases(directory, aliases, map_path):
     but the resource view is a link farm whose realpaths leave the root, so dyld loaded a second, on-disk Network beside the
     cached one and Swift conformance lookups failed (MEASURED). dyld still checks the alias path's own device, inode and
     mtime against the image's. The rebuilt trie goes to zero padding at the end of a read-only mapping that no image
-    segment covers; the header names it. Returns the [alias, install name] pairs added."""
+    segment or cache metadata covers; if none fits, extend the final read-only mapping
+    within the supported VM allocation bounds, moving the simulator dynamic-data
+    reservation when necessary, with new signature storage. The header names the final trie. Returns the [alias, install name] pairs added."""
     import mmap
     path = Path(directory) / BASE
     segments = []
@@ -943,8 +1176,9 @@ def _add_aliases(directory, aliases, map_path):
             if len(parts) >= 4 and parts[0].startswith('__') and parts[2] == '->':
                 segments.append((int(parts[1], 16), int(parts[3], 16)))
     with open(path, 'r+b') as f:
-        if os.fstat(f.fileno()).st_nlink != 1:   # lab 3 v75 (L3-0385): never write a file another generation shares
-            raise ValueError('refusing to write a shared cache file in place: ' + str(path))
+        if (os.fstat(f.fileno()).st_nlink != 1 or os.fstat(f.fileno()).st_uid != os.geteuid()
+                or path.is_symlink()):
+            raise ValueError('refusing to write a shared or unowned cache file: ' + str(path))
         mm = mmap.mmap(f.fileno(), 0)
         try:
             trie_addr, trie_size = struct.unpack_from('<QQ', mm, 0x108)
@@ -952,10 +1186,13 @@ def _add_aliases(directory, aliases, map_path):
             maps = [struct.unpack_from('<QQQII', mm, mapping_offset + 32 * i) for i in range(mapping_count)]
             # the trie may live in a sub-cache file
             trie = None
+            metadata = []
             for p in [path] + sorted(Path(directory).glob(BASE + '.[0-9][0-9]')):
                 with open(p, 'rb') as g:
                     sub = mmap.mmap(g.fileno(), 0, access=mmap.ACCESS_READ)
                     so, sc = struct.unpack_from('<II', sub, 16)
+                    submaps = [struct.unpack_from('<QQQII', sub, so + 32 * i) for i in range(sc)]
+                    metadata.extend(_cache_metadata(sub, submaps))
                     for i in range(sc):
                         a, size, off, _, _ = struct.unpack_from('<QQQII', sub, so + 32 * i)
                         if a <= trie_addr < a + size:
@@ -972,6 +1209,11 @@ def _add_aliases(directory, aliases, map_path):
             if not added:
                 return added
             data = _trie_build(entries)
+            cs = struct.unpack_from('<Q', mm, 40)[0]
+            _expanded_signature(mm, cs)  # preflight main signature before any subcache write
+            occupied = segments + metadata
+            if not segments:
+                raise ValueError('builder image map required for alias placement')
             for address, size, offset, max_prot, init_prot in maps:
                 if init_prot != 1:   # read-only data mappings only
                     continue
@@ -981,7 +1223,7 @@ def _add_aliases(directory, aliases, map_path):
                 start = address + size - zero + 4096   # keep a page of distance from the last used byte
                 if start + len(data) > address + size:
                     continue
-                if any(a < address + size and b > start for a, b in segments):
+                if any(a < address + size and b > start for a, b in occupied):
                     continue
                 foff = offset + (start - address)
                 mm[foff:foff + len(data)] = data
@@ -990,7 +1232,8 @@ def _add_aliases(directory, aliases, map_path):
                 _refresh_code_directory(mm, pages)
                 mm.flush()
                 return added
-            raise ValueError('no read-only padding large enough for the path trie with aliases')
+            _grow_alias_trie(directory, mm, data, segments)
+            return added
         finally:
             mm.close()
 

@@ -220,6 +220,25 @@ def parse_agent(text):
     return nodes
 
 
+def agent_json_nodes(raw):
+    """lab 4 L4-0203 (wave 7): agent-device `snapshot --json` ({success, data: {nodes: [{type, label, rect, ...}]}}), the Mac's
+    snap-NN-*.json -> nodes with frames; the first node (the application) is typed Application, as parse_agent does. Before
+    this the .json sorted ahead of the .txt twin and loaded as no labels, so every wave 7 step was scored on the image alone."""
+    nodes = []
+    for i, n in enumerate(raw):
+        if not isinstance(n, dict):
+            continue
+        r = n.get('rect') or {}
+        node = {'type': 'Application' if i == 0 and (n.get('subrole') == 'UIApplication' or n.get('type') == 'Application')
+                else (n.get('type') or ''), 'label': n.get('label') or n.get('value') or '', 'depth': n.get('depth', 0)}
+        if all(k in r for k in ('x', 'y', 'width', 'height')):
+            node['f'] = [r['x'], r['y'], r['width'], r['height']]
+        if n.get('identifier'):
+            node['id'] = n['identifier']
+        nodes.append(node)
+    return nodes
+
+
 def load_tree(path):
     """a Mac (.txt XCUITest dump or .json nodes) or Frostline (.tree.json / usable.full.json) tree -> node list"""
     if not path or not Path(path).exists():
@@ -230,6 +249,8 @@ def load_tree(path):
             d = json.loads(t)
         except ValueError:
             return None
+        if isinstance(d, dict) and isinstance(d.get('data'), dict) and isinstance(d['data'].get('nodes'), list):
+            return agent_json_nodes(d['data']['nodes'])
         return d.get('nodes') if isinstance(d, dict) else d
     if re.search(r'^\s*@e\d+', t, re.M):
         return parse_agent(t)
@@ -241,9 +262,12 @@ KEYBOARD = {'dictate', 'emoji', 'next keyboard', 'shift', 'delete', 'return', 's
             'hide keyboard', 'inputview', 'typing predictions', 'uicontinuouspathintroductionview', 'keyboard', 'predictive',
             'speed up your typing by sliding your finger across the letters to compose a word.',
             'speed up your typing by sliding your finger across the letters to compose a word', 'type english and hindi',
-            'tap to switch scripts.', 'tap to switch scripts'}
+            'tap to switch scripts.', 'tap to switch scripts',
+            # lab 4 L4-0203 (wave 7, Xcode 27.2 Mac): the bilingual keyboard intro card, one label over two lines
+            'type both languages on the same keyboard. tap to switch scripts.', 'type both languages on the same keyboard.'}
 KEYBOARD_INTRO = {'speed up your typing by sliding your finger across the letters to compose a word.', 'type english and hindi',
-                  'speed up your typing by sliding your finger across the letters to compose a word'}
+                  'speed up your typing by sliding your finger across the letters to compose a word',
+                  'type both languages on the same keyboard. tap to switch scripts.', 'type both languages on the same keyboard.'}
 CLOCK = re.compile(r'^\s*\d{1,2}:\d{2}(\s*[AP]M)?\s*$|^\s*\d+\s*%\s*$')
 NOISE = re.compile(r'^_Tt|^[A-Z][A-Za-z]+(View|Controller|Hosting)\b|^UI[A-Z]|^\W*$')
 FOLD = str.maketrans({'‘': "'", '’': "'", '“': '"', '”': '"', ' ': ' ', '…': '...'})
@@ -263,6 +287,21 @@ def date_order(v):
     if not any(ch.isdigit() for ch in v):
         return v
     return DAY_YEAR.sub(r'\1 \2 \3', DAY_FIRST.sub(r'\2 \1', v))
+
+
+UNITS = [(re.compile(r'(?<![\w/])(?:km/h|kph|kmh|mph|miles per hour|kilometers per hour|kilometres per hour)(?![\w/])'), '<speed>'),
+         (re.compile(r'^([\d.,]*\s?)(?:km|mi|miles?|kilomet(?:er|re)s?)$'), r'\1<dist>'),   # "km", "1km", "12.3 miles"
+         (re.compile(r'°\s?[cf]\b'), '<deg>')]
+
+
+def unit_fold(v):
+    """lab 4 L4-0208: a folded label with its measurement units neutral, so a metric Mac (km/h, km) and Frostline's en_US
+    (MPH, miles) compare equal (Overland). Whole unit words only; the numbers stay (a converted value still differs)."""
+    if not any(u in v for u in ('km', 'mi', 'mph', 'kph', '°')):
+        return v
+    for rx, rep in UNITS:
+        v = rx.sub(rep, v)
+    return v
 
 
 def on_screen(n, size=(W1, H1)):
@@ -310,7 +349,7 @@ def labels(nodes, size=(W1, H1)):
             v = n.get(k)
             if not v:
                 continue
-            v = date_order(' '.join(str(v).translate(FOLD).split()).casefold())   # lab 2 t61 C166
+            v = unit_fold(date_order(' '.join(str(v).translate(FOLD).split()).casefold()))   # lab 2 t61 C166, L4-0208
             if len(v) < 2 or CLOCK.match(v) or NOISE.match(str(n.get(k))) or v in KEYBOARD or v.startswith('memoji_'):
                 continue
             if out.get(v[:80]) != 'chrome':
@@ -649,10 +688,31 @@ def initial_location(text):
     return next((x for x in reversed(valid) if x is not None), None)
 
 
+W7_HEAD = re.compile(r'^== (\d{2}-[\w.-]+|end): ?(.*)$', re.M)
+W7_SHOT = re.compile(r'^shot (\d{2}-[\w.-]+) (\d+x\d+)', re.M)
+
+
+def normalize_mac_log(text):
+    """lab 4 L4-0203 (wave 7): the Mac's wave 7 logs name each step in its header (`== 01-close: press 357 144   # notes`)
+    and log its shot as `shot 01-close 1206x2622 portrait`; wave 6 logs carry the agent-device command line and the PNG path.
+    Rewrite wave 7 headers and shots into the wave 6 shape, so one replay reads both. Wave 6 text is returned unchanged."""
+    if not W7_HEAD.search(text) or re.search(r'^== \S*agent-device ', text, re.M):
+        return text
+
+    def head(m):
+        cmd = re.sub(r'\s+#.*$', '', m.group(2))        # the Mac operator's notes
+        cmd = re.sub(r'\s*;\s*wait \d+s?\s*$', '', cmd)  # `open X --relaunch ; wait 8s`
+        return '== agent-device ' + cmd.strip()
+    text = W7_HEAD.sub(head, text)
+    return W7_SHOT.sub(lambda m: '/mac/%s.png (%s)' % (m.group(1), m.group(2)), text)
+
+
 def replay_mac_log(text, ax_nodes=None, mac_dir=None):
     """the Mac's own smoke actions (mac/flow.log, agent-device) as scoreboard steps, in order: every action optional (the
     comparison, not the action, decides), wait_stable after each, screenshot + ui_tree at each of the Mac's screenshots.
     Returns (steps, unmapped actions)."""
+    w7 = normalize_mac_log(text)
+    wave7, text = w7 != text, w7
     steps, unmapped, labels_seen, roles = [], [], {}, {}
     caveat, known, caveats = None, set(), {}
     xtrees = xcui_trees(mac_dir) if mac_dir else []
@@ -722,6 +782,25 @@ def replay_mac_log(text, ax_nodes=None, mac_dir=None):
                 st = {'swipe': [round(float(x)) for x in args[:4]] + [300]}
             elif cmd == 'settings' and not last_shot and mac_location(args):
                 pass   # replayed as the launch location; later location changes stay explicitly unmapped
+            elif cmd in ('fill', 'type') and wave7 and ok and args:
+                # lab 4 L4-0208 (wave 7): the Mac typed into a field (`fill @e8 Lab`: agent-device focuses the element, then
+                # types). Replayed as frostline's focus + type (scoreboard type step with focus = the field's label), so a
+                # Continue the text enables is enabled here too (OutRun). Wave 6 replays keep skipping typing (unchanged scores).
+                ref = re.match(r'@e(\d+)', args[0]) if cmd == 'fill' else None
+                words = re.sub(r'^(?:fill|type)\s+(?:@e\d+\S*\s+)?', '', cmdm.group(1) + ' ' + cmdm.group(2)).strip()
+                value = re.sub(r'\s+--\S+(\s+\S+)?', '', words).strip().strip('"\'')
+                lab = (labels_now.get(ref.group(1)) or labels_seen.get(ref.group(1))) if ref else None
+                if ref and not lab and mac_dir and last_shot:   # wave 7 keeps the refs in the shot's snapshot, not the log
+                    snap = Path(mac_dir) / ('snap-%s.txt' % last_shot)
+                    m = re.search(r'^\s*@e%s(?:~\S+)?\s+\[[\w-]+\]\s+"([^"\n]+)"' % ref.group(1),
+                                  snap.read_text(errors='replace'), re.M) if snap.exists() else None
+                    lab = m.group(1) if m else None
+                if value and len(value) <= 200:
+                    st = {'type': value, 'wait': 1}
+                    if lab:
+                        st['focus'] = lab
+                else:
+                    unmapped.append(first[:120])
             elif cmd in ('fill', 'type', 'keyboard'):
                 unmapped.append('typing is not part of the wave 6 smoke: ' + cmd)
             else:
@@ -758,11 +837,36 @@ def stamp(app_dir, e=None):
     """the app's smoke flow: the Mac's own filled flow if it shipped one, else the plan's template with the FILL labels taken
     from the Mac's first-screen tree; a FILL with no Mac label drops that tap (the fallback tap point stays)"""
     app_dir = Path(app_dir)
+    f, how = _stamp(app_dir, e)
+    return f, how
+
+
+def is_cached_stamp(flow):
+    """lab 4 L4-0249: a flow.json that `diffsmoke.py stamp --out` wrote into the app dir (its source names this tool) is a
+    cache of an earlier stamp, not a flow the Mac (or a person) wrote: it carries the replay rules of the harness that wrote it."""
+    return isinstance(flow, dict) and str(flow.get('source') or '').startswith('diffsmoke.py stamp')
+
+
+def _stamp(app_dir, e=None):
+    cached = None
     for c in (app_dir / 'flow.json', app_dir / 'mac' / 'flow.json'):
         if c.exists():
             f = json.loads(c.read_text())
+            if is_cached_stamp(f):
+                # lab 4 L4-0249 (t84, MEASURED): wave 7's staged W7-05 flow.json predated L4-0208 (no `fill` replay), so a
+                # 4.35 sweep from that dir read OutRun 6/12 where the current rules give 12/12. A cached stamp is re-made from
+                # the Mac's evidence under the current rules; flows with any other source (hand-edited, the Mac's own) stay.
+                cached = cached or str(c)
+                continue
             f.setdefault('source', str(c))
             return f, {'source': 'mac flow.json'}
+    f, how = _stamp_from_mac(app_dir, e)
+    if cached:
+        how['cached_stamp_ignored'] = cached
+    return f, how
+
+
+def _stamp_from_mac(app_dir, e=None):
     e = e or plan_entry(plan_registry(app_dir.parent), app_dir)
     canvas = is_canvas(e)
     log = app_dir / 'mac' / 'flow.log'
@@ -774,7 +878,7 @@ def stamp(app_dir, e=None):
                     'usable': {'wait_s': 60, 'min_colors': 6, 'note': 'first screen drawn: non-blank, settled'},
                     'core': {'gate': None, 'steps': steps},
                     'source': 'diffsmoke.py stamp (L4-0153): the Mac smoke actions replayed from mac/flow.log'}
-            location = initial_location(log.read_text(errors='replace'))
+            location = initial_location(normalize_mac_log(log.read_text(errors='replace')))
             if location:
                 flow['launch']['variant'] = 'location.' + location
             return flow, {'location': location, 'source': 'mac flow.log', 'canvas': canvas, 'unmapped': unmapped, 'caveats': caveats, 'back_replay': backs}

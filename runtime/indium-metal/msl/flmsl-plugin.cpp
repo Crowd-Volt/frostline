@@ -11,6 +11,7 @@
 // Build: clang++-19 -shared -fPIC -O2 $(llvm-config-19 --cxxflags) flmsl-plugin.cpp -o flmsl-plugin.so
 // Use:   opt-19 -load-pass-plugin=./flmsl-plugin.so -passes='function(flmsl-infer-as,flmsl-ptr-offsets)' ...
 #include "llvm/IR/Dominators.h"
+#include "llvm/IR/CFG.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/IRBuilder.h"
@@ -198,6 +199,151 @@ struct WorkgroupConstants : PassInfoMixin<WorkgroupConstants> {
  }
 };
 
+// Resource wrappers are source-language conveniences, not addressable Vulkan
+// objects. Inline their by-value helpers before SROA sees the entry wrappers.
+// In particular this includes depth types and records nesting resources.
+struct ResourceHelpers : PassInfoMixin<ResourceHelpers> {
+ static bool containsResource(Type* type, SmallPtrSetImpl<Type*>& seen) {
+  if (!seen.insert(type).second) return false;
+  if (auto* record=dyn_cast<StructType>(type)) {
+   StringRef name=record->getName();
+   if (name.contains("metal::texture") || name.contains("metal::depth") || name.contains("metal::sampler")) return true;
+   if (!record->isOpaque()) for (Type* field:record->elements())
+    if (containsResource(field,seen)) return true;
+  } else if (auto* array=dyn_cast<ArrayType>(type)) return containsResource(array->getElementType(),seen);
+  return false;
+ }
+ PreservedAnalyses run(Module& module, ModuleAnalysisManager&) {
+  SmallVector<Function*,16> work;
+  SmallPtrSet<Function*,16> marked;
+  for (Function& function:module) {
+   if (function.isDeclaration() || function.getName().starts_with("__flmsl_")) continue;
+   bool resource=false;
+   SmallPtrSet<Type*,16> seen;
+   for (Argument& argument:function.args()) if (argument.hasByValAttr())
+    resource |= containsResource(argument.getParamByValType(),seen);
+   if (!resource) continue;
+   if (marked.insert(&function).second) work.push_back(&function);
+  }
+  // Keep the complete caller chain through the source entry implementation
+  // inline. Otherwise a second ABI boundary can reintroduce integer copies.
+  // Entries without a resource-helper call retain their previous optimization.
+  for (size_t i=0;i<work.size();++i) {
+   Function* function=work[i];
+   function->removeFnAttr(Attribute::NoInline);
+   function->removeFnAttr(Attribute::OptimizeNone);
+   function->addFnAttr(Attribute::AlwaysInline);
+   if (function->getName().starts_with("__flmsl_")) continue;
+   for (User* user:function->users()) if (auto* call=dyn_cast<CallBase>(user))
+    if (call->getCalledFunction()==function && marked.insert(call->getFunction()).second) work.push_back(call->getFunction());
+  }
+  return work.empty() ? PreservedAnalyses::all() : PreservedAnalyses::none();
+ }
+};
+
+// A non-inlinable helper must not hide loss of descriptor provenance. This is
+// diagnostic-only: legacy shaders keep compiling, and literal constexpr states
+// retain their released encoding. Indirect reachability is conservative.
+struct ResourceAudit : PassInfoMixin<ResourceAudit> {
+ enum Reason { Integer=1, NullFallback=2, ByValueRecord=4 };
+ static Value* nullTest(Value* condition) {
+  auto* compare=dyn_cast<ICmpInst>(condition);
+  if (!compare || !compare->isEquality()) return nullptr;
+  for (unsigned i=0;i<2;++i) if (isa<ConstantPointerNull>(compare->getOperand(i))) {
+   Value* other=compare->getOperand(1-i);
+   if (other->getType()->isPointerTy() && other->getType()->getPointerAddressSpace()==2) return other;
+  }
+  return nullptr;
+ }
+ static bool recordLoad(Value* pointer) {
+  SmallPtrSet<Value*,8> seen;
+  while (seen.insert(pointer).second) {
+   pointer=pointer->stripPointerCasts();
+   if (auto* gep=dyn_cast<GEPOperator>(pointer)) {pointer=gep->getPointerOperand();continue;}
+   if (auto* arg=dyn_cast<Argument>(pointer);arg && arg->hasByValAttr()) {
+    SmallPtrSet<Type*,16> types;
+    return ResourceHelpers::containsResource(arg->getParamByValType(),types);
+   }
+   return false;
+  }
+  return false;
+ }
+ static unsigned inspect(Value* value, bool sampler, SmallPtrSetImpl<Value*>& seen) {
+  if (!seen.insert(value).second) return 0;
+  if (auto* op=dyn_cast<Operator>(value)) {
+   if (op->getOpcode()==Instruction::IntToPtr) {
+    auto* word=dyn_cast<ConstantInt>(op->getOperand(0));
+    return sampler && word && word->getBitWidth()==64 ? 0 : Integer;
+   }
+   if (op->getOpcode()==Instruction::BitCast || op->getOpcode()==Instruction::AddrSpaceCast ||
+       op->getOpcode()==Instruction::GetElementPtr) return inspect(op->getOperand(0),sampler,seen);
+  }
+  if (auto* select=dyn_cast<SelectInst>(value)) {
+   Value* raw=sampler ? nullTest(select->getCondition()) : nullptr;
+   unsigned reason=raw && (select->getTrueValue()==raw || select->getFalseValue()==raw) ? NullFallback : 0;
+   return reason | inspect(select->getTrueValue(),sampler,seen) | inspect(select->getFalseValue(),sampler,seen);
+  }
+  if (auto* phi=dyn_cast<PHINode>(value)) {
+   unsigned reason=0;
+   for (Value* in:phi->incoming_values()) reason |= inspect(in,sampler,seen);
+   if (sampler) for (BasicBlock* block:phi->blocks()) {
+    SmallVector<BasicBlock*,4> guards{block};
+    for (BasicBlock* predecessor:predecessors(block)) guards.push_back(predecessor);
+    for (BasicBlock* guard:guards) if (auto* branch=dyn_cast<BranchInst>(guard->getTerminator());branch && branch->isConditional())
+     if (Value* raw=nullTest(branch->getCondition())) for (Value* in:phi->incoming_values())
+      if (raw==in) reason |= NullFallback;
+   }
+   return reason;
+  }
+  if (auto* load=dyn_cast<LoadInst>(value)) return recordLoad(load->getPointerOperand()) ? ByValueRecord : 0;
+  return 0;
+ }
+ static Function* callee(CallBase& call) {return dyn_cast<Function>(call.getCalledOperand()->stripPointerCasts());}
+ PreservedAnalyses run(Module& module, ModuleAnalysisManager&) {
+  SmallVector<Function*,16> addressTaken;
+  for (Function& function:module) if (!function.isDeclaration() && function.hasAddressTaken()) addressTaken.push_back(&function);
+  for (StringRef stage:{"air.vertex","air.fragment","air.kernel"}) if (NamedMDNode* entries=module.getNamedMetadata(stage))
+   for (MDNode* entry:entries->operands()) {
+    if (!entry || !entry->getNumOperands()) continue;
+    auto* metadata=dyn_cast_or_null<ValueAsMetadata>(entry->getOperand(0).get());
+    auto* root=metadata ? dyn_cast<Function>(metadata->getValue()->stripPointerCasts()) : nullptr;
+    if (!root) continue;
+    SmallVector<Function*,16> work{root};SmallPtrSet<Function*,16> seen;seen.insert(root);
+    std::map<std::string,unsigned> warnings;
+    for (size_t i=0;i<work.size();++i) {
+     Function* function=work[i];
+     for (BasicBlock& block:*function) for (Instruction& instruction:block) if (auto* call=dyn_cast<CallBase>(&instruction)) {
+      Function* target=callee(*call);
+      if (!target) {
+       for (Function* candidate:addressTaken) if (candidate->getFunctionType()==call->getFunctionType() && seen.insert(candidate).second) work.push_back(candidate);
+       continue;
+      }
+      if (!target->isDeclaration() && seen.insert(target).second) work.push_back(target);
+      StringRef name=target->getName();
+      if (!name.starts_with("air.") || !(name.contains("texture") || name.contains("depth") || name.contains("sampler"))) continue;
+      for (Value* argument:call->args()) {
+       if (!argument->getType()->isPointerTy()) continue;
+       unsigned space=argument->getType()->getPointerAddressSpace();
+       if (space!=1 && space!=2) continue;
+       SmallPtrSet<Value*,16> values;unsigned reason=inspect(argument,space==2,values);
+       if (!reason) continue;
+       std::string message="AIR call '"+name.str()+"' (helper '"+function->getName().str()+"') has unresolved "+(space==2 ? "sampler" : "texture")+" handle provenance:";
+       if (reason&Integer) message+=" integer reconstruction;";
+       if (reason&NullFallback) message+=" null-sampler fallback;";
+       if (reason&ByValueRecord) message+=" non-inlined by-value resource record;";
+       ++warnings[message];
+      }
+     }
+    }
+    for (auto& [message,count]:warnings) {
+     errs()<<"flmslc: warning: entry '";errs().write_escaped(root->getName());errs()<<"': ";errs().write_escaped(message);
+     errs()<<" ("<<count<<" site(s); indirect callees are conservative). Library emission continues.\n";
+    }
+   }
+  return PreservedAnalyses::all();
+ }
+};
+
 // C++ for OpenCL does not use AIR's aggregate-return ABI for a depth
 // comparison result. Source helpers expose the scalar; AIR returns {float,i8}
 // and field zero is the scalar. Only these measured declarations are lowered.
@@ -247,6 +393,8 @@ struct DepthComparisonResults : PassInfoMixin<DepthComparisonResults> {
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
 	return { LLVM_PLUGIN_API_VERSION, "flmsl", "0.2", [](PassBuilder& pb) {
         pb.registerPipelineParsingCallback([](StringRef name, ModulePassManager& mpm, ArrayRef<PassBuilder::PipelineElement>) {
+            if (name == "flmsl-resource-helpers") {mpm.addPass(ResourceHelpers());return true;}
+            if (name == "flmsl-resource-audit") {mpm.addPass(ResourceAudit());return true;}
             if (name != "flmsl-depth-comparison-results") return false;
             mpm.addPass(DepthComparisonResults());return true;
         });

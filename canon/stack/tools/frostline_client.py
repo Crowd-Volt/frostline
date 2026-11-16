@@ -18,6 +18,12 @@ the installing admin, for exactly /opt/frostline/bin/frostline as the service us
                             /var/tmp/frostline-exec-UID/ (the service user cannot read a mode-750 home), the tool runs
                             with umask 000, and what it wrote comes back into your directories as your own files
 
+  frostline flow F.yaml     (L4-0225) a flow folder the service user cannot read is staged as you; --output comes back as
+                            your files; --env-file FILE (yours, mode 600) is read by you and streamed on stdin
+  --device NAME / FROSTLINE_DEVICE
+                            (L4-0225) passed on as --device on every hand-over (sudo does not keep FROSTLINE_DEVICE on
+                            installs before 4.36, and `screenshot PATH --device X` lost it: MEASURED by the build stream)
+
 Everything else is passed through unchanged (stdin, stdout, stderr, exit code), including `frostline mcp`.
 sudo is always /usr/bin/sudo (a build system may put a refusing `sudo` first on PATH).
 Output: JSON when your stdout is not a terminal or with --json, else plain lines (FROSTLINE_OUTPUT is passed on).
@@ -40,38 +46,43 @@ SUDO = next((s for s in ('/usr/bin/sudo', '/bin/sudo', '/usr/local/bin/sudo') if
 sys.path.insert(0, os.path.join(HOME, 'stack/tools'))
 
 
-def sudo_argv(args, interactive):
-    base = [SUDO] + ([] if interactive else ['-n']) + ['-u', SVC, '-H', BIN]
-    return base + device_args(args) + list(args)
+DEVICE_ARG = None   # lab 4 L4-0225: --device NAME (or FROSTLINE_DEVICE), handed over explicitly on every sudo call
 
 
-def strip_device(args):
-    """canon4.35.1 (build stream, team box): (args without --device NAME / --device=NAME, NAME or None). The client decides
-    by the command word and reads positions (screenshot PATH, record DIR, --out), so a --device before the command handed
-    `screenshot ~/x.png` to the service user raw (it tried to write the caller's home) and one after the path broke the
-    screenshot branch (ok:false). main() strips it once and sets FROSTLINE_DEVICE; sudo_argv puts it back as --device."""
-    out, dev, i = [], None, 0
-    while i < len(args):
-        a = args[i]
-        if a == '--device' and i + 1 < len(args):
-            dev, i = args[i + 1], i + 2
+def take_device(argv):
+    """(argv without the first --device NAME / --device=NAME, NAME or None); never inside `exec`'s tool arguments or after --"""
+    out, dev, k = [], None, 0
+    while k < len(argv):
+        x = argv[k]
+        if x in ('--', 'exec'):
+            return out + argv[k:], dev
+        if dev is None and x == '--device' and k + 1 < len(argv):
+            dev = argv[k + 1]
+            k += 2
             continue
-        if a.startswith('--device='):
-            dev, i = a.split('=', 1)[1], i + 1
+        if dev is None and x.startswith('--device='):
+            dev = x.split('=', 1)[1]
+            k += 1
             continue
-        out.append(a)
-        i += 1
+        out.append(x)
+        k += 1
     return out, dev
 
 
+def sudo_argv(args, interactive, device=None):
+    base = [SUDO] + ([] if interactive else ['-n']) + ['-u', SVC, '-H', BIN]
+    dev = device or (None if take_device(args)[1] else (DEVICE_ARG or os.environ.get('FROSTLINE_DEVICE')))
+    return base + (['--device', dev] if dev else []) + list(args)
+
+
+def strip_device(args):
+    return take_device(args)
+
+
 def device_args(args):
-    """canon4.35.1 (build stream, team box): FROSTLINE_DEVICE reaches the service user as --device NAME, so it works even where
-    the sudoers drop-in predates FROSTLINE_DEVICE in env_keep (a box moved up with `frostline update` keeps its old drop-in).
-    An explicit --device on the command line wins."""
+    _, explicit = take_device(args)
     dev = os.environ.get('FROSTLINE_DEVICE')
-    if not dev or any(a == '--device' or str(a).startswith('--device=') for a in args):
-        return []
-    return ['--device', dev]
+    return ['--device', dev] if dev and not explicit else []
 
 
 def env_for(json_out):
@@ -88,11 +99,15 @@ def local_png(stem):
     return Path('/tmp') / name
 
 
-def fetch_png(interactive, dest):
-    p = subprocess.run(sudo_argv(['screenshot', '-'], interactive), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+def fetch_png(interactive, dest, device=None):
+    p = subprocess.run(sudo_argv(['screenshot', '-'], interactive, device), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        env=env_for(True))
     if p.returncode or not p.stdout.startswith(b'\x89PNG'):
-        return None, p.stderr.decode(errors='replace').strip().splitlines()[-1:] or ['']
+        try:   # L4-0225: the CLI's own JSON error (no session, not your device) rather than an empty message
+            o = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
+            return None, [o.get('message') or o.get('error') or '']
+        except (ValueError, IndexError, AttributeError):
+            return None, p.stderr.decode(errors='replace').strip().splitlines()[-1:] or ['']
     Path(dest).write_bytes(p.stdout)
     return str(dest), None
 
@@ -133,18 +148,12 @@ def exec_staged(raw, json_out, interactive):
             return fail('%s is not yours; remove it and retry' % root)
         os.chmod(root, 0o711)
         stage = Path(tempfile.mkdtemp(prefix='x', dir=str(root)))
-        os.chmod(stage, 0o777)
+        share(stage, True)   # L4-0228: you and the service user only (was 0777)
     except OSError as e:
         return fail('cannot make a staging dir under /var/tmp: %s' % e)
 
     def open_up(top):
-        for r, ds, fs in os.walk(top):
-            os.chmod(r, 0o777)
-            for f in fs:
-                q = os.path.join(r, f)
-                if not os.path.islink(q):
-                    m = os.lstat(q).st_mode
-                    os.chmod(q, 0o666 | (0o111 if m & 0o111 else 0))
+        share_tree(top, True)
 
     def snap(top):
         out = {}
@@ -155,6 +164,7 @@ def exec_staged(raw, json_out, interactive):
                 out[os.path.relpath(q, top)] = (s.st_mode, s.st_size, s.st_mtime_ns)
         return out
     maps, plan = [], []
+    program_stage = None
     rc = 125
     try:
         for k, spec in enumerate(a.map):
@@ -164,8 +174,13 @@ def exec_staged(raw, json_out, interactive):
                 return fail('--map host directory %s does not exist' % hp)
             m = stage / ('m%d' % k)
             try:
-                shutil.copytree(hp, m, symlinks=True)
+                team = team_member()   # L4-0233 (#438 second review N9): never your home, never owner-only files on a shared box
+                if team:
+                    no_home(hp)
+                shutil.copytree(hp, m, symlinks=True, ignore=_private_file if team else None)
                 open_up(m)
+                if team:
+                    snapshot_archive(m)
             except (OSError, shutil.Error) as e:
                 return fail('cannot stage --map %s: %s' % (hp, e))
             maps.append('%s:%s' % (m, guest) if guest else str(m))
@@ -177,11 +192,14 @@ def exec_staged(raw, json_out, interactive):
             if inside:
                 prog = str(inside[0] / inside[1])
             elif caller_can_see(pp) and pp.is_file():
-                (stage / 'prog').mkdir(mode=0o777)
-                os.chmod(stage / 'prog', 0o777)
+                (stage / 'prog').mkdir(mode=0o700)
                 shutil.copy2(pp, stage / 'prog' / pp.name)
                 os.chmod(stage / 'prog' / pp.name, 0o755)
+                share_tree(stage / 'prog', False)
                 prog = str(stage / 'prog' / pp.name)
+        if team_member() and prog and os.path.isabs(prog) and not prog.startswith(RUNTIME_PREFIXES):
+            prog, program_stage = stage_copy(prog)
+            prog = str(prog)
         argv = []
         for x in maps:
             argv += ['--map', x]
@@ -248,6 +266,8 @@ def exec_staged(raw, json_out, interactive):
                 rc = 125
         return rc
     finally:
+        if program_stage is not None:
+            shutil.rmtree(program_stage, ignore_errors=True)
         shutil.rmtree(stage, ignore_errors=True)
         if stage.exists():   # something the tool made with its own restrictive mode: the service user removes it
             subprocess.call(sudo_argv(['exec', '--cleanup', str(stage)], False), env=env_for(True),
@@ -311,6 +331,125 @@ def caller_can_see(path):
     return True
 
 
+# lab 4 L4-0228 (#438 review H3/M1/M2): a stage is private to you and the service user. Stages used to be world-readable
+# (inputs 0755/0644) or world-writable (outputs 0777) under a 0711 root, and their paths are in the sudo argv (ps): any account
+# on the box could read a staged flow folder (mode-600 files and all) or plant files and links in an output stage. Now every
+# stage folder is 0700 with a POSIX ACL that gives the service user (and, by default ACL, you) access; files the service user
+# writes there inherit it. A filesystem without ACLs falls back to the old modes, with one warning, and private files are
+# still never staged for a flow.
+ACL_ACCESS, ACL_DEFAULT = 'system.posix_acl_access', 'system.posix_acl_default'
+_ACL = {}
+
+
+def _svc_uid():
+    if 'svc' not in _ACL:
+        try:
+            import pwd
+            _ACL['svc'] = pwd.getpwnam(SVC).pw_uid
+        except (KeyError, ImportError):
+            _ACL['svc'] = None
+    return _ACL['svc']
+
+
+def _acl_bytes(entries):
+    import struct
+    return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', t, perm, i) for t, perm, i in sorted(entries))
+
+
+def share(path, write=True):
+    """PATH (yours; a folder or file in a stage) for you and the service user only. True when an ACL did it."""
+    st = os.lstat(path)
+    if os.path.islink(path):
+        return True
+    import stat as st_
+    is_dir = st_.S_ISDIR(st.st_mode)
+    x = 1 if (is_dir or st.st_mode & 0o111) else 0
+    me, svc, undef = os.getuid(), _svc_uid(), 0xFFFFFFFF
+    own = 6 | x
+    if svc is None or svc == me:
+        os.chmod(path, 0o700 if is_dir else (0o600 | (0o100 if x else 0)))
+        return True
+    sp = (6 if write or is_dir else 4) | x
+    try:
+        os.setxattr(path, ACL_ACCESS, _acl_bytes([(1, own, undef), (2, sp, svc), (4, 0, undef), (0x10, sp, undef),
+                                                  (0x20, 0, undef)]), follow_symlinks=False)
+        if is_dir:
+            os.setxattr(path, ACL_DEFAULT, _acl_bytes([(1, 7, undef), (2, 7, me), (2, 7, svc), (4, 0, undef), (0x10, 7, undef),
+                                                       (0x20, 0, undef)]), follow_symlinks=False)
+        return True
+    except OSError as e:
+        if team_member():   # lab 4 L4-0233 (#438 second review N11): on a shared box, no ACL means no stage (never 0777)
+            raise OSError(e.errno or 95, '%s has no POSIX ACLs, so it cannot be staged for the service user alone on a shared box '
+                          '(ask an admin to mount /var/tmp with ACL support)' % path)
+        if not _ACL.get('warned'):
+            _ACL['warned'] = True
+            sys.stderr.write('frostline: %s has no POSIX ACLs: staged files fall back to modes other accounts can read\n' % path)
+        os.chmod(path, (0o777 if write else 0o755) if is_dir else ((0o666 if write else 0o644) | (0o111 if x else 0)))
+        return False
+
+
+def share_tree(top, write=True):
+    """share() TOP and everything under it (symlinks are left alone)"""
+    share(top, write)
+    if os.path.isdir(top) and not os.path.islink(top):
+        for r, ds, fs in os.walk(top):
+            for n in ds + fs:
+                share(os.path.join(r, n), write)
+
+
+def team_member():
+    """whether this box is a shared one (group frostline-users) and you are not its service user"""
+    try:
+        import grp
+        import pwd
+        grp.getgrnam('frostline-users')
+        return pwd.getpwuid(os.getuid()).pw_name != SVC
+    except (KeyError, ImportError):
+        return False
+
+
+def must_stage(path):
+    """lab 4 L4-0233 (#438 second review N3/N6): on a shared box the CLI reads a member's input paths only from their stage
+    (through a stage fd), so every input is staged; on a single-user box only what the service user cannot read"""
+    return team_member() or not others_can_read_tree(path)
+
+
+def private_stage(prefix='out-'):
+    """a fresh stage folder (yours, the service user may write it)"""
+    import tempfile
+    d = Path(tempfile.mkdtemp(prefix=prefix, dir=str(stage_root())))
+    share(d, True)
+    return d
+
+
+def _private_file(dirpath, name):
+    """copytree ignore: files only their owner can read (secrets: an env file, keys) are never staged"""
+    out = []
+    for n in name:
+        try:
+            st = os.lstat(os.path.join(dirpath, n))
+        except OSError:
+            continue
+        if not (st.st_mode & 0o044) and not os.path.isdir(os.path.join(dirpath, n)):
+            out.append(n)
+            if not SKIPPED:
+                sys.stderr.write('frostline: owner-only files (mode 600, e.g. %s) are never staged on a shared box: every member\'s '
+                                 'code could read them there (chmod g+r a file the tool needs)\n' % os.path.join(dirpath, n))
+            SKIPPED.append(n)
+    return out
+
+
+SKIPPED = []
+
+
+def no_home(src):
+    """lab 4 L4-0228/L4-0233: your home itself (or / or above) is never copied whole into a stage"""
+    src = Path(src).resolve()
+    home = Path.home().resolve()
+    if src.is_dir() and (src == Path('/') or src == home or src in home.parents):
+        raise PermissionError(13, 'will not copy %s (your home or above) into a stage: use a folder of its own' % src)
+
+
 def stage_root():
     root = Path('/var/tmp/frostline-stage-%d' % os.getuid())
     root.mkdir(mode=0o711, exist_ok=True)
@@ -328,27 +467,127 @@ def stage_root():
     return root
 
 
-def stage_copy(src, keep=False):
-    """copy SRC (a dir or a file) as you into a fresh dir under /var/tmp/frostline-stage-UID/, readable by everyone;
-    returns (the staged path, the stage dir to remove afterwards or None to keep)"""
+def snapshot_archive(path):
+    """Read snapshot bytes under the client's member credentials, before handover."""
+    import tarfile
+    path = Path(path)
+    archive = Path(str(path) + '.fl-input.tar')
+    with tarfile.open(archive, 'w', dereference=True) as tf:
+        tf.add(path, arcname=path.name)
+    share(archive, False)
+
+
+FLOW_STAGE_BYTES = 64 * 1024 * 1024
+FLOW_STAGE_FILES = 10000
+
+
+def _copy_flow_tree(src, dst):
+    """No links or special files; check opened objects, never a prior path stat.
+
+    The destination remains private until the complete bounded snapshot succeeds.
+    Reject internal links too, so neither link swaps nor link cycles need resolution.
+    """
+    import stat
+    budget = [0, 0]
+
+    def copy(fd, target, depth=0):
+        st = os.fstat(fd)
+        if stat.S_ISDIR(st.st_mode):
+            if depth > 32:
+                raise OSError('flow staging depth exceeds 32')
+            target.mkdir(mode=0o700)
+            for name in os.listdir(fd):
+                budget[1] += 1
+                if budget[1] > FLOW_STAGE_FILES:
+                    raise OSError('flow staging exceeds file limit')
+                child = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+                try:
+                    copy(child, target / name, depth + 1)
+                finally:
+                    os.close(child)
+        elif stat.S_ISREG(st.st_mode):
+            if not st.st_mode & 0o044:
+                return
+            with target.open('xb') as out:
+                while True:
+                    block = os.read(fd, min(1024 * 1024, FLOW_STAGE_BYTES - budget[0] + 1))
+                    if not block:
+                        break
+                    budget[0] += len(block)
+                    if budget[0] > FLOW_STAGE_BYTES:
+                        raise OSError('flow staging exceeds 64 MiB')
+                    out.write(block)
+            after = os.fstat(fd)
+            if not after.st_mode & 0o044 or (after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (st.st_size, st.st_mtime_ns, st.st_ctime_ns):
+                raise OSError('flow source changed during staging')
+        else:
+            raise OSError('flow staging accepts only regular files and directories')
+
+    fd = os.open('/', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        for part in src.parts[1:]:
+            child = os.open(part, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        copy(fd, dst)
+    finally:
+        os.close(fd)
+
+
+def stage_copy(src, keep=False, skip_private=False):
+    """copy SRC (a dir or a file) as you into a fresh dir under /var/tmp/frostline-stage-UID/, for you and the service user
+    (L4-0228: share_tree); returns (the staged path, the stage dir to remove afterwards or None to keep). SKIP_PRIVATE (a
+    flow's folder): files only you can read are left out, and your home itself (or /) is never copied whole."""
     import shutil
     import tempfile
-    src = Path(src).resolve()
+    flow_snapshot = skip_private
+    src = Path(src).absolute() if flow_snapshot else Path(src).resolve()
+    skip_private = skip_private or team_member()   # L4-0233 (#438 second review N9): test products, recordings, every tree
+    if skip_private:
+        no_home(src)
     d = Path(tempfile.mkdtemp(prefix='keep-' if keep else 'x', dir=str(stage_root())))
-    os.chmod(d, 0o755)
     dst = d / src.name
-    if src.is_dir():
-        shutil.copytree(src, dst, symlinks=True)
-        for r, ds, fs in os.walk(dst):
-            os.chmod(r, 0o755)
-            for f in fs:
-                q = os.path.join(r, f)
-                if not os.path.islink(q):
-                    os.chmod(q, 0o755 if os.lstat(q).st_mode & 0o111 else 0o644)
-    else:
-        shutil.copy2(src, dst)
-        os.chmod(dst, 0o755 if os.stat(dst).st_mode & 0o111 else 0o644)
-    return dst, (None if keep else d)
+    try:
+        if flow_snapshot:
+            _copy_flow_tree(src, dst)
+        elif src.is_dir():
+            shutil.copytree(src, dst, symlinks=not team_member(), ignore=_private_file if skip_private else None)
+        else:
+            shutil.copy2(src, dst)
+        share_tree(dst, False)
+        if team_member():
+            snapshot_archive(dst)
+        share(d, False)
+        return dst, (None if keep else d)
+    except BaseException:
+        shutil.rmtree(d, ignore_errors=True)
+        raise
+
+
+def stage_member_input_args(raw, argv):
+    """Stage the path-valued inputs of commands that do not use staged_paths()."""
+    if not team_member() or not argv:
+        return raw
+    index = None
+    if argv[:2] == ['trust', 'add-root'] or argv[:2] == ['data', 'clear']:
+        index = 2
+    elif argv[0] == 'push-file':
+        index = 1
+    if index is None or len(argv) <= index:
+        return raw
+    value = argv[index]
+    if argv[0] != 'trust' and not caller_can_see(Path(value).expanduser()):
+        return raw  # an added app name, not an input path
+    staged, directory = stage_copy(Path(value).expanduser())
+    import atexit
+    import shutil
+    atexit.register(shutil.rmtree, directory, True)
+    STAGED.append(True)
+    result = list(raw)
+    position = result.index(value, result.index(argv[0]) + 1)
+    result[position] = str(staged)
+    argv[index] = str(staged)
+    return result
 
 
 STAGED = []   # lab 3 v50: set when an argument was staged: the hand-over then runs (not execs) so cleanup runs at exit
@@ -382,13 +621,12 @@ def staged_paths(raw, json_out, interactive):
                     k += 1
                     val = rest[k]
                 if cmd == 'test' and opt == '--junit':
-                    jd = Path(__import__('tempfile').mkdtemp(prefix='x', dir=str(stage_root())))
-                    os.chmod(jd, 0o777)
+                    jd = private_stage('x')
                     stages.append(jd)
                     copy_back.append((jd / 'junit.xml', Path(val).expanduser()))
                     out += [opt, str(jd / 'junit.xml')]
                     changed = True
-                elif caller_can_see(val) and not others_can_read(os.path.expanduser(val)):
+                elif caller_can_see(val) and must_stage(os.path.expanduser(val)):
                     staged, d = stage_copy(os.path.expanduser(val), keep=(cmd == 'relaunch'))
                     if d:
                         stages.append(d)
@@ -400,7 +638,8 @@ def staged_paths(raw, json_out, interactive):
                   ((cmd == 'test') or (cmd == 'up' and tok.endswith('.app'))) and caller_can_see(tok)):
                 target_done = True
                 src = Path(tok).expanduser().resolve()
-                if (others_can_read_tree(src) if cmd == 'test' else others_can_read(src)):
+                # L4-0228 (#438 review C3): on a shared box a test's products are always staged (exec maps only your stage)
+                if not must_stage(src):
                     out.append(tok)
                 else:
                     # a test target is read with what sits next to it (the .xctestrun and its products): stage the folder
@@ -467,7 +706,10 @@ def stream_sources(argv2, sources, flags, interactive):
 
 
 OUTPUT_OPTS = {'report': {'--run', '--out', '--max-mb', '--shots', '--redact'},
-               'record': {'--seconds', '--region', '--scale', '--max-mb'},
+               'record': {'--seconds', '--region', '--scale', '--max-mb', '--slowmo', '--strip-every', '--strip-count'},
+               'strip': {'--out', '--every', '--count', '--from', '--to', '--cols', '--crop', '--element', '--motion', '--name'},
+               'motion': {'--element', '--channel', '--plot', '--every', '--fields', '--top', '--target-fps', '--layers',
+                          '--frames', '--mb', '--max-mb'},
                'audio': {'--out', '--mux', '--fps', '--window'}}
 STAGE_MARK = '.frostline-stage'
 
@@ -497,42 +739,243 @@ def _set_value(rest, idx, opt, new):
     return rest
 
 
-def _out_fail(cmd, json_out, msg, nxt, code=2, error='permission'):
+def _out_fail(cmd, json_out, msg, nxt, code=2, error='permission', recovery=None):
     sys.stderr.write('x %s\n  Next:  %s\n' % (msg[0].upper() + msg[1:], nxt))
     if json_out:
-        print(json.dumps({'ok': False, 'cmd': cmd, 'error': error, 'message': msg, 'next': nxt, 'exit': code}))
+        print(json.dumps({'ok': False, 'cmd': cmd, 'error': error, 'message': msg, 'next': nxt, 'exit': code, **({'recovery': recovery} if recovery else {})}))
     return code
 
 
-def copy_back(stage, target):
-    """every file and directory under STAGE into TARGET, written by you (so they are yours: you can read, move and remove them).
-    Returns a list of problems."""
+def _copy_nofollow(src, dst):
+    """copy the regular file SRC to DST without following a link at SRC (O_NOFOLLOW, and the opened file must be regular)"""
+    import stat as st_
+    fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        if not st_.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(22, 'not a regular file')
+        with os.fdopen(os.dup(fd), 'rb') as f, open(dst, 'wb') as g:
+            shutil.copyfileobj(f, g)
+    finally:
+        os.close(fd)
+
+
+class OutputDirectory:
+    """Pin every destination component before dispatch and keep it through publication.
+
+    Relative paths and missing directories are supported. Symlink components and
+    '..' are refused: callers must supply the physical directory path instead.
+    Descriptors prevent redirected writes; validation detects renamed/replaced
+    components without reopening or adopting their replacements.
+    """
+    def __init__(self, target):
+        self.fds, self.edges = [], []
+        flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+        try:
+            path = Path(target).absolute()
+            if '..' in path.parts:
+                raise OSError(22, 'output path must not contain ..')
+            self.fds.append(os.open('/', flags))
+            for name in path.parts[1:]:
+                parent = self.fds[-1]
+                try:
+                    os.mkdir(name, dir_fd=parent)
+                except FileExistsError:
+                    pass
+                expected = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                fd = os.open(name, flags, dir_fd=parent)
+                self.fds.append(fd)
+                actual = os.fstat(fd)
+                if (expected.st_dev, expected.st_ino) != (actual.st_dev, actual.st_ino):
+                    raise OSError(116, "output directory changed while opening")
+                self.edges.append((parent, name, fd))
+            self.fd = self.fds[-1]
+            self.validate()
+        except BaseException:
+            self.close()
+            raise
+
+    def validate(self):
+        for parent, name, fd in self.edges:
+            current = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            pinned = os.fstat(fd)
+            if (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino):
+                raise OSError(116, 'output directory identity changed; stage retained')
+
+    def close(self):
+        for fd in reversed(self.fds):
+            os.close(fd)
+        self.fds = []
+
+
+def recovery_records(data):
+    records = []
+    for line in data.splitlines():
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict) and isinstance(obj.get('recovery'), list):
+                records.extend(obj['recovery'])
+        except (ValueError, UnicodeError):
+            pass
+    return records
+
+
+def translate_output(data, source, target):
+    """Translate output paths, preserving structured recovery records verbatim.
+
+    Service stdout is JSON lines even when the client renders human output.
+    Non-JSON lines retain their original diagnostic paths.
+    """
+    lines = []
+    for line in data.splitlines(keepends=True):
+        try:
+            obj = json.loads(line)
+            if not isinstance(obj, dict):
+                raise ValueError('not an object')
+        except (ValueError, UnicodeError):
+            lines.append(line)
+            continue
+        recovery = obj.pop('recovery', None)
+        def translate(value):
+            if isinstance(value, str):
+                return value.replace(str(source), str(target))
+            if isinstance(value, list):
+                return [translate(v) for v in value]
+            if isinstance(value, dict):
+                return {k: translate(v) for k, v in value.items()}
+            return value
+        obj = translate(obj)
+        if recovery is not None:
+            obj['recovery'] = recovery
+        lines.append(json.dumps(obj).encode() + b'\n')
+    return b''.join(lines)
+
+
+def copy_back(stage, target, destination=None):
+    """Copy through directory descriptors; any unreadable or unsafe entry fails.
+
+    Keep the source intact on partial failure so the caller can recover it.
+    """
+    import stat
+    import uuid
     problems = []
-    target.mkdir(parents=True, exist_ok=True)
-    for r, ds, fs in os.walk(stage):
-        rel = Path(r).relative_to(stage)
-        for d in ds:
-            try:
-                (target / rel / d).mkdir(exist_ok=True)
-            except OSError as e:
-                problems.append('%s: %s' % (target / rel / d, e.strerror or e))
-        for f in fs:
-            if rel == Path('.') and f == STAGE_MARK:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+
+    def copy_dir(src, dst, rel, edges=()):
+        def validate():
+            destination.validate()
+            for parent, name, fd in edges:
+                current, pinned = os.stat(name, dir_fd=parent, follow_symlinks=False), os.fstat(fd)
+                if (current.st_dev, current.st_ino) != (pinned.st_dev, pinned.st_ino):
+                    raise OSError(116, "output subtree identity changed")
+        validate()
+        for name in os.listdir(src):
+            validate()
+            if not rel.parts and name == STAGE_MARK:
                 continue
-            src, dst = Path(r) / f, target / rel / f
+            child = rel / name
             try:
-                if src.is_symlink():
-                    continue
-                tmp = dst.with_name('.%s.frostline-out' % dst.name)
-                shutil.copyfile(src, tmp)
-                os.chmod(tmp, (0o666 | (0o111 if os.stat(src).st_mode & 0o111 else 0)) & ~CALLER_UMASK)
-                os.replace(tmp, dst)
+                fd = os.open(name, flags, dir_fd=src)
+                try:
+                    st = os.fstat(fd)
+                    if stat.S_ISDIR(st.st_mode):
+                        try:
+                            os.mkdir(name, dir_fd=dst)
+                        except FileExistsError:
+                            pass
+                        expected = os.stat(name, dir_fd=dst, follow_symlinks=False)
+                        sub = os.open(name, flags | os.O_DIRECTORY, dir_fd=dst)
+                        try:
+                            actual = os.fstat(sub)
+                            if (expected.st_dev, expected.st_ino) != (actual.st_dev, actual.st_ino):
+                                raise OSError(116, 'output subtree changed while opening')
+                            copy_dir(fd, sub, child, edges + ((dst, name, sub),))
+                        finally:
+                            os.close(sub)
+                    elif stat.S_ISREG(st.st_mode):
+                        tmp = '.frostline-out-' + uuid.uuid4().hex
+                        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                                      0o600, dir_fd=dst)
+                        identity = os.fstat(out)
+                        try:
+                            with os.fdopen(os.dup(fd), 'rb') as f, os.fdopen(os.dup(out), 'wb') as g:
+                                shutil.copyfileobj(f, g)
+                            os.fchmod(out, (0o666 | (0o111 if st.st_mode & 0o111 else 0)) & ~CALLER_UMASK)
+                            validate()
+                            current = os.stat(tmp, dir_fd=dst, follow_symlinks=False)
+                            if (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
+                                raise OSError(116, 'output temporary identity changed; stage retained')
+                            os.replace(tmp, name, src_dir_fd=dst, dst_dir_fd=dst)
+                            published = os.stat(name, dir_fd=dst, follow_symlinks=False)
+                            if (published.st_dev, published.st_ino) != (identity.st_dev, identity.st_ino):
+                                raise OSError(116, 'published output identity changed; stage retained')
+                            validate()
+                        finally:
+                            os.close(out)
+                            try:
+                                current = os.stat(tmp, dir_fd=dst, follow_symlinks=False)
+                                if (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
+                                    os.unlink(tmp, dir_fd=dst)
+                            except FileNotFoundError:
+                                pass
+                    else:
+                        raise OSError(22, 'not a regular output file or directory')
+                finally:
+                    os.close(fd)
             except OSError as e:
-                problems.append('%s: %s' % (dst, e.strerror or e))
+                problems.append('%s: %s' % (stage / child, e.strerror or e))
+
+    owned = destination is None
+    try:
+        if owned:
+            destination = OutputDirectory(target)
+        destination.validate()
+        src = os.open(stage, flags | os.O_DIRECTORY)
+        try:
+            copy_dir(src, destination.fd, Path())
+            destination.validate()
+        finally:
+            os.close(src)
+    except OSError as e:
+        problems.append('%s: %s' % (stage, e.strerror or e))
+    finally:
+        if owned and destination is not None:
+            destination.close()
     return problems
 
 
+def cleanup_output_stage(stage, identity):
+    """Remove only the stage inode created/opened for this invocation."""
+    fd = None
+    try:
+        fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) != identity or st.st_uid != os.getuid():
+            raise OSError(13, 'stage identity changed; cleanup refused')
+        for name in os.listdir(fd):
+            import stat
+            if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                shutil.rmtree(name, dir_fd=fd)
+            else:
+                os.unlink(name, dir_fd=fd)
+        current = os.stat(stage, follow_symlinks=False)
+        if (current.st_dev, current.st_ino) != identity:
+            raise OSError(13, 'stage identity changed; cleanup refused')
+        os.rmdir(stage)
+    except OSError as e:
+        return ['cleanup %s: %s' % (stage, e.strerror or e)]
+    finally:
+        if fd is not None:
+            os.close(fd)
+    return []
+
+
 def outputs_as_caller(raw, cmd, json_out, interactive):
+    from contextlib import ExitStack
+    with ExitStack() as resources:
+        return _outputs_as_caller(raw, cmd, json_out, interactive, resources)
+
+
+def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     """lab 4 L4-0189 (dogfood 4.34 #1/#2/#3): `report` and `record` write files. The CLI runs as the service user, which cannot
     write your home (a bare PermissionError(13)) and whose files you cannot remove from a sticky /tmp (MEASURED dogfood VM on
     4.34). So the output goes to a private stage under /var/tmp/frostline-stage-UID/ (the CLI writes it with umask 000), and
@@ -556,17 +999,40 @@ def outputs_as_caller(raw, cmd, json_out, interactive):
         idx, val = opts.get('--out', (None, '.'))
         target = Path(val).expanduser().absolute()
         nxt = 'frostline report --out /tmp'
+    elif cmd == 'motion':   # lab 4 L4-0196: only `motion stop DIR` writes (the other actions read)
+        if len(pos) >= 2 and pos[0][1] in ('timeline', 'analyze', 'stutter', 'list'):
+            return motion_read_as_caller(head, rest, pos, opts, json_out, interactive)   # L4-0225
+        if len(pos) < 2 or pos[0][1] != 'stop':
+            return None
+        idx, val = pos[1]
+        target = Path(val).expanduser().absolute()
+        nxt = 'frostline motion stop /tmp/motion'
+    elif cmd == 'strip':   # lab 4 L4-0197: strip.png into --out, else into the recording
+        if not pos:
+            return None
+        idx, val = opts.get('--out', (None, pos[0][1]))
+        target = Path(val).expanduser().absolute()
+        nxt = 'frostline strip DIR --out /tmp'
     else:
         if not pos:
             return None   # the CLI's own usage error
         idx, val = pos[0]
         target = Path(val).expanduser().absolute()
         nxt = 'frostline record /tmp/take ...'
+    try:
+        destination = OutputDirectory(target)
+        resources.callback(destination.close)
+    except OSError as e:
+        return _out_fail(cmd, json_out, 'cannot pin output directory: %s' % e, nxt)
     stage = None
     if stop:
         mark = target / STAGE_MARK
         try:
-            stage = Path(mark.read_text().strip())
+            destination.validate()
+            marker = os.open(STAGE_MARK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=destination.fd)
+            with os.fdopen(marker) as f:
+                stage = Path(f.read(4096).strip())
+            destination.validate()
         except OSError:
             return None   # not a recording this client staged: as before
         if not str(stage).startswith(str(stage_root()) + '/') or not stage.is_dir():
@@ -578,19 +1044,34 @@ def outputs_as_caller(raw, cmd, json_out, interactive):
         if not os.access(probe, os.W_OK | os.X_OK):
             return _out_fail(cmd, json_out, 'cannot write into %s as you (permission denied)' % probe, nxt)
         try:
-            stage = Path(tempfile.mkdtemp(prefix='out-', dir=str(stage_root())))
-            os.chmod(stage, 0o777)
+            stage = private_stage()
         except OSError as e:
             return _out_fail(cmd, json_out, 'cannot make a staging dir under /var/tmp: %s' % e, nxt, code=125, error='stage')
-    new_rest = _set_value(rest, idx, '--out' if cmd == 'report' else None, str(stage)) if idx is not None else \
+    stage_stat = stage.lstat()
+    stage_identity = (stage_stat.st_dev, stage_stat.st_ino)
+    new_rest = _set_value(rest, idx, '--out' if cmd in ('report', 'strip') else None, str(stage)) if idx is not None else \
         rest + ['--out', str(stage)]
+    in_stage = None
+    if cmd == 'strip':   # L4-0225: the recording it reads, from a folder the service user cannot read, is staged as you
+        rk, rv = pos[0]
+        rp = Path(rv).expanduser()
+        if not caller_can_see(rp):
+            shutil.rmtree(stage, ignore_errors=True)
+            return _out_fail(cmd, json_out, 'no recording at %s' % rp, 'frostline record /tmp/take --seconds 5, then frostline strip /tmp/take',
+                             error='usage')
+        if rp.is_dir() and must_stage(rp):
+            try:
+                staged, in_stage = stage_copy(rp)
+                new_rest = _set_value(new_rest, rk, None, str(staged))
+            except OSError as e:
+                return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (rp, e.strerror or e), 'frostline strip', code=125)
     if cmd == 'report' and '--redact' in opts:   # read as you, like every other input path
         k, rv = opts['--redact']
         rp = Path(rv).expanduser()
-        if caller_can_see(rp) and not others_can_read(rp):
+        if caller_can_see(rp) and (team_member() or not others_can_read(rp)):
             try:
                 shutil.copyfile(rp, stage / '.redact.json')
-                os.chmod(stage / '.redact.json', 0o644)
+                share(stage / '.redact.json', False)
                 new_rest = _set_value(new_rest, k, '--redact', str(stage / '.redact.json'))
             except OSError as e:
                 return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (rp, e.strerror or e), 'frostline report', code=125)
@@ -599,29 +1080,102 @@ def outputs_as_caller(raw, cmd, json_out, interactive):
         signal.signal(sig, lambda n, _f: child.send_signal(n))
     data = child.stdout.read()
     rc = child.wait()
+    input_cleanup = []
+    if in_stage is not None:
+        try:
+            shutil.rmtree(in_stage)
+        except OSError as e:
+            input_cleanup.append('cleanup %s: %s' % (in_stage, e.strerror or e))
     rep = (json.dumps(str(target))[1:-1] if json_out else str(target)).encode()
-    data = data.replace(str(stage).encode(), rep)
+    data = translate_output(data, stage, target)
     (stage / '.redact.json').unlink(missing_ok=True)
     if background and rc == 0:
         try:
-            target.mkdir(parents=True, exist_ok=True)
-            (target / STAGE_MARK).write_text(str(stage) + '\n')
+            destination.validate()
+            marker = os.open(STAGE_MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=destination.fd)
+            with os.fdopen(marker, 'w') as f:
+                f.write(str(stage) + '\n')
+            destination.validate()
         except OSError as e:
-            sys.stderr.write('frostline record: cannot write %s: %s (the recording is in %s)\n' % (target / STAGE_MARK, e.strerror, stage))
+            return _out_fail(cmd, json_out, 'cannot publish recording marker; stage retained at %s' % stage,
+                             'inspect retained stage', code=125, error='publication')
         sys.stdout.buffer.write(data)
         sys.stdout.flush()
         return rc
-    problems = copy_back(stage, target) if any(stage.iterdir()) else []
+    problems = copy_back(stage, target, destination)
     sys.stdout.buffer.write(data)
     sys.stdout.flush()
     if problems:
         sys.stderr.write('frostline %s: could not copy %d item(s) into %s: %s (everything is still in %s)\n' % (
             cmd, len(problems), target, '; '.join(problems[:3]), stage))
-        return rc or 125
-    shutil.rmtree(stage, ignore_errors=True)
+        return _out_fail(cmd, json_out, 'output copy incomplete; stage retained at %s' % stage,
+                         'recover the retained stage before retrying', code=rc or 125, error='publication',
+                         recovery=recovery_records(data) + [{'path': str(stage), 'role': 'client-stage', 'target': str(target),
+                                    'state': 'copy-failed; target may be partial', 'authorization': 'caller'}])
+    cleanup = input_cleanup + (cleanup_output_stage(stage, stage_identity) if rc == 0 else [])
+    if rc != 0:
+        return _out_fail(cmd, json_out, 'service failed; output stage retained at %s%s' % (
+                             stage, '; ' + '; '.join(cleanup) if cleanup else ''),
+                         'inspect partial destination and retained recovery sources before retrying', code=rc,
+                         error='publication', recovery=recovery_records(data) + [
+                             {'path': str(stage), 'role': 'client-stage', 'target': str(target),
+                              'state': 'service-failed; target may be partial', 'authorization': 'caller'}])
+    if cleanup:
+        return _out_fail(cmd, json_out, '; '.join(cleanup), 'inspect the retained stage', code=125, error='cleanup',
+                         recovery=recovery_records(data) + [{'path': str(stage), 'role': 'client-cleanup',
+                                     'authorization': 'caller', 'state': 'cleanup-failed; inspect remaining contents'}])
     if stop:
-        (target / STAGE_MARK).unlink(missing_ok=True)
+        destination.validate()
+        try:
+            os.unlink(STAGE_MARK, dir_fd=destination.fd)
+        except FileNotFoundError:
+            pass
     return rc
+
+
+def motion_read_as_caller(head, rest, pos, opts, json_out, interactive):
+    """lab 4 L4-0225: `motion timeline|analyze|stutter|list DIR [--plot PNG]`: DIR (an export `motion stop` copied into your
+    home) is read by the service user, which cannot read a mode-750 home: it is staged as you; --plot is written into the stage
+    and copied to PNG by you."""
+    k, dv = pos[1]
+    dp = Path(dv).expanduser()
+    plot = Path(opts['--plot'][1]).expanduser().absolute() if '--plot' in opts else None
+    if (not caller_can_see(dp) or not must_stage(dp)) and plot is None:
+        return None
+    stage = None
+    new_rest = list(rest)
+    try:
+        if caller_can_see(dp) and must_stage(dp):
+            staged, stage = stage_copy(dp)
+            new_rest = _set_value(new_rest, k, None, str(staged))
+        if plot is not None:
+            if not os.access(plot.parent, os.W_OK | os.X_OK):
+                return _out_fail('motion', json_out, 'cannot write into %s as you (permission denied)' % plot.parent, 'frostline motion analyze DIR --plot /tmp/curve.png')
+            if stage is None:
+                stage = private_stage()
+            share(stage, True)   # L4-0228: the service user writes the plot here (was 0777)
+            new_rest = _set_value(new_rest, opts['--plot'][0], '--plot', str(stage / plot.name))
+    except OSError as e:
+        if stage:
+            shutil.rmtree(stage, ignore_errors=True)
+        return _out_fail('motion', json_out, 'could not stage a path as you: %s' % e, 'frostline motion', code=125, error='stage')
+    p = subprocess.run(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+    data = p.stdout
+    if plot is not None and os.path.lexists(stage / plot.name):
+        try:
+            tmp = plot.with_name('.%s.frostline-out' % plot.name)
+            _copy_nofollow(stage / plot.name, tmp)   # L4-0228 (#438 review M1): never through a link planted in the stage
+            os.chmod(tmp, 0o666 & ~CALLER_UMASK)
+            os.replace(tmp, plot)
+        except OSError as e:
+            sys.stderr.write('frostline motion: could not copy %s (%s)\n' % (plot, e.strerror or e))
+        data = translate_output(data, stage / plot.name, plot)
+    if stage is not None:
+        data = translate_output(data, stage, dp)
+        shutil.rmtree(stage, ignore_errors=True)
+    sys.stdout.buffer.write(data)
+    sys.stdout.flush()
+    return p.returncode
 
 
 def audio_as_caller(head, rest, opts, json_out, interactive):
@@ -637,7 +1191,7 @@ def audio_as_caller(head, rest, opts, json_out, interactive):
         if '--mux' in opts:
             k, mv = opts['--mux']
             mp = Path(mv).expanduser()
-            if caller_can_see(mp) and not others_can_read_tree(mp):
+            if caller_can_see(mp) and must_stage(mp):
                 staged, d = stage_copy(mp)
                 stage = d
                 new_rest = _set_value(new_rest, k, '--mux', str(staged))
@@ -648,8 +1202,8 @@ def audio_as_caller(head, rest, opts, json_out, interactive):
                 return _out_fail('audio', json_out, 'cannot write into %s as you (permission denied)' % dst.parent,
                                  'frostline audio --out /tmp/%s' % dst.name)
             if stage is None:
-                stage = Path(tempfile.mkdtemp(prefix='out-', dir=str(stage_root())))
-            os.chmod(stage, 0o777)
+                stage = private_stage()
+            share(stage, True)   # L4-0228 (was 0777)
             new_rest = _set_value(new_rest, k, '--out', str(stage / dst.name))
     except OSError as e:
         if stage:
@@ -661,11 +1215,11 @@ def audio_as_caller(head, rest, opts, json_out, interactive):
     if dst is not None:
         src = stage / dst.name
         rep = (json.dumps(str(dst))[1:-1] if json_out else str(dst)).encode()
-        data = data.replace(str(src).encode(), rep)
-        if src.is_file():
+        data = translate_output(data, src, dst)
+        if os.path.lexists(src):
             try:
                 tmp = dst.with_name('.%s.frostline-out' % dst.name)
-                shutil.copyfile(src, tmp)
+                _copy_nofollow(src, tmp)
                 os.chmod(tmp, 0o666 & ~CALLER_UMASK)
                 os.replace(tmp, dst)
             except OSError as e:
@@ -704,20 +1258,147 @@ def secrets_over_stdin(raw, interactive, json_out):
                           env=env_for(json_out)).returncode
 
 
+def yaml_flow_as_caller(raw, argv, json_out, interactive):
+    from contextlib import ExitStack
+    with ExitStack() as resources:
+        return _yaml_flow_as_caller(raw, argv, json_out, interactive, resources)
+
+
+def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
+    """lab 4 L4-0225: `frostline flow F.yaml` runs as the service user, which cannot read a mode-750 home (the flow and the
+    subflows next to it), nor a caller's mode-600 --env-file, and wrote --output as itself. So: the flow's folder is copied as
+    you into a stage when the service user cannot read it, every --env-file is read by you (it must be yours and mode 600)
+    and streamed on stdin (--env-file -), and --output goes to a private stage that you copy back (your files)."""
+    import signal
+    import tempfile
+    i = raw.index('flow')
+    head, rest = raw[:i + 1], raw[i + 1:]
+    toks = _parse_rest(rest, {'--output', '--env-file', '-e', '--env', '--app', '--secrets', '--variant', '--app-id'})
+    pos = [(k, v) for k, o, v in toks if o is None]
+    if not pos or not pos[0][1].endswith(('.yaml', '.yml')):
+        return subprocess.call(sudo_argv(raw, interactive), env=env_for(json_out))
+    stages, env_text, new = [], [], []
+    input_stages, cleanup = [], []
+    target, od = None, None
+    def cleanup_inputs():
+        # Inputs have no recovery role. Own them before starting the child, so
+        # setup failures and exceptional exits cannot leak staged app bundles.
+        while input_stages:
+            d = input_stages.pop()
+            try:
+                shutil.rmtree(d)
+            except OSError as e:
+                cleanup.append('cleanup %s: %s' % (d, e.strerror or e))
+    resources.callback(cleanup_inputs)
+    try:
+        drop = set()
+        for k, o, v in toks:
+            if o == '--env-file':
+                ep = Path(v).expanduser()
+                st = os.stat(ep)
+                if st.st_mode & 0o077 or st.st_uid != os.getuid():
+                    return _out_fail('flow', json_out, 'env file %s must be yours and mode 600 (chmod 600 %s): it holds secrets' % (ep, ep),
+                                     'chmod 600 %s' % ep, error='usage')
+                env_text.append(ep.read_text())
+                drop.add(k)
+                if not rest[k].startswith('--env-file='):
+                    drop.add(k - 1)
+        for k, o, v in toks:
+            if o == '--app' and caller_can_see(v) and must_stage(os.path.expanduser(v)):
+                staged, d = stage_copy(os.path.expanduser(v))
+                if d:
+                    stages.append(d)
+                    input_stages.append(d)
+                rest = _set_value(rest, k, o, str(staged))
+        k0, fv = pos[0]
+        fp = Path(fv).expanduser()
+        if caller_can_see(fp) and must_stage(fp.parent.resolve()):
+            source = fp.resolve()
+            root = next((p for p in source.parents if p.name == '.maestro'), source.parent)
+            staged, d = stage_copy(root, skip_private=True)   # never secrets, never your home
+            stages.append(d)
+            input_stages.append(d)
+            rest = _set_value(rest, k0, None, str(staged / source.relative_to(root)))
+        target = None
+        out_idx = next(((k, v) for k, o, v in toks if o == '--output'), None)
+        if out_idx:
+            target = Path(out_idx[1]).expanduser().absolute()
+            destination = OutputDirectory(target)
+            resources.callback(destination.close)
+            probe = target if target.exists() else target.parent
+            if not os.access(probe, os.W_OK | os.X_OK):
+                return _out_fail('flow', json_out, 'cannot write into %s as you (permission denied)' % probe, 'frostline flow F.yaml --output /tmp/flow')
+            od = private_stage()
+            stages.append(od)
+            st = od.lstat()
+            output_identity = (st.st_dev, st.st_ino)
+            rest = _set_value(rest, out_idx[0], '--output', str(od))
+        new = [x for j, x in enumerate(rest) if j not in drop] + (['--env-file', '-'] if env_text else [])
+    except OSError as e:
+        cleanup_inputs()
+        if od is not None:
+            shutil.rmtree(od, ignore_errors=True)
+        return _out_fail('flow', json_out, 'could not stage the flow as you: %s' % e, 'frostline flow F.yaml', code=125, error='stage')
+    child = subprocess.Popen(sudo_argv(head + new, interactive), stdin=subprocess.PIPE if env_text else None,
+                             stdout=subprocess.PIPE, env=env_for(json_out))
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, lambda n, _f: child.send_signal(n))
+    if env_text:
+        try:
+            child.stdin.write('\n'.join(env_text).encode())
+            child.stdin.close()
+        except BrokenPipeError:
+            pass
+    data = child.stdout.read()
+    rc = child.wait()
+    problems = []
+    if target is not None:
+        od = stages[-1]
+        rep_ = (json.dumps(str(target))[1:-1] if json_out else str(target)).encode()
+        data = translate_output(data, od, target)
+        problems = copy_back(od, target, destination)
+    cleanup_inputs()
+    if target is not None and not problems and rc == 0:
+        cleanup.extend(cleanup_output_stage(od, output_identity))
+    sys.stdout.buffer.write(data)
+    sys.stdout.flush()
+    if problems:
+        sys.stderr.write('frostline flow: could not copy %d item(s) into %s: %s (everything is still in %s)\n' % (
+            len(problems), target, '; '.join(problems[:3]), stages[-1]))
+        return _out_fail('flow', json_out, 'output copy incomplete; stage retained at %s' % stages[-1],
+                         'recover the retained stage before retrying', code=rc or 125, error='publication',
+                         recovery=recovery_records(data) + [{'path': str(od), 'role': 'client-stage', 'target': str(target),
+                                    'state': 'copy-failed; target may be partial', 'authorization': 'caller'}])
+    if rc != 0 and target is not None:
+        return _out_fail('flow', json_out, 'service failed; output stage retained at %s%s' % (
+                             od, '; ' + '; '.join(cleanup) if cleanup else ''),
+                         'inspect partial destination and retained recovery sources before retrying', code=rc,
+                         error='publication', recovery=recovery_records(data) + [
+                             {'path': str(od), 'role': 'client-stage', 'target': str(target),
+                              'state': 'service-failed; target may be partial', 'authorization': 'caller'}])
+    if cleanup:
+        return _out_fail('flow', json_out, '; '.join(cleanup), 'inspect the retained stage', code=125, error='cleanup',
+                         recovery=recovery_records(data) + [{'path': str(d), 'role': 'client-cleanup',
+                                     'authorization': 'caller', 'state': 'cleanup-failed; inspect remaining contents'}
+                                    for d in stages])
+    return rc
+
+
 def main():
+    global DEVICE_ARG
     import frostline_human as H
+    sys.argv[1:], DEVICE_ARG = take_device(sys.argv[1:])
+    DEVICE_ARG = DEVICE_ARG or os.environ.get('FROSTLINE_DEVICE') or None
+    if DEVICE_ARG:
+        os.environ['FROSTLINE_DEVICE'] = DEVICE_ARG
     argv, flags = H.strip_global_flags(sys.argv[1:])
     json_out = H.wants_json(flags['json'])
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
-    passthrough, dev_flag = strip_device(passthrough)   # canon4.35.1: one place for --device (sudo_argv adds it back)
-    argv, _ = strip_device(argv)
-    if dev_flag:
-        os.environ['FROSTLINE_DEVICE'] = dev_flag
     if argv and argv[0] == 'flow' and '-h' not in argv and '--help' not in argv:
         # lab 4 L4-0151: a scoreboard flow (.json) runs as you: its fixtures (local servers) and the runner are yours, its
         # files are read with your permissions, and each step is one `frostline ...` call handed over like any other
-        dev = os.environ.get('FROSTLINE_DEVICE') or None
+        dev = DEVICE_ARG
         sb = H.scoreboard_flow(argv, os.environ.get('FROSTLINE_CLI') or shutil.which('frostline') or BIN, dev)
         if sb and sb.get('error'):
             print(json.dumps({'ok': False, 'cmd': 'flow', 'error': sb['error'], 'message': sb['message']})) if json_out else \
@@ -725,6 +1406,7 @@ def main():
             sys.exit(12)
         if sb:
             os.execv(sb['argv'][0], sb['argv'])
+        sys.exit(yaml_flow_as_caller(passthrough, argv, json_out, interactive))
     if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=json_out))
@@ -732,11 +1414,23 @@ def main():
         sys.exit(exec_staged(passthrough, json_out, interactive))
     if argv and argv[0] in ('up', 'relaunch', 'test'):
         passthrough = staged_paths(passthrough, json_out, interactive)   # lab 3 v50: caller paths read as the caller
+    passthrough = stage_member_input_args(passthrough, argv)
     if argv and argv[0] == 'push-file' and len(argv) > 2 and argv[2] != '-':   # canon4.26: SRC is read as you, streamed as a tar
         sys.exit(stream_sources(['push-file', argv[1], '-'] + argv[3:], [argv[2]], flags, interactive))
     if argv and argv[:2] == ['photos', 'add'] and len(argv) > 2 and '-' not in argv[2:]:   # canon4.26: images read as you
         imgs = [x for x in argv[2:] if not x.startswith('-')]
         sys.exit(stream_sources(['photos', 'add', '-'] + [x for x in argv[2:] if x.startswith('-')], imgs, flags, interactive))
+    if argv and argv[0] == 'multitouch' and len(argv) > 1 and team_member():   # L4-0233: the CLI reads it from your stage
+        try:
+            staged, d = stage_copy(Path(argv[1]).expanduser())
+        except OSError as e:
+            sys.exit(_out_fail('multitouch', json_out, 'could not stage %s as you: %s' % (argv[1], e.strerror or e), 'frostline multitouch FILE',
+                               code=125, error='stage'))
+        k = passthrough.index(argv[1], passthrough.index('multitouch') + 1)
+        passthrough[k] = str(staged)
+        import atexit
+        atexit.register(shutil.rmtree, d, True)
+        STAGED.append(True)
     if argv and argv[0] in OUTPUT_OPTS:   # lab 4 L4-0189: report/record outputs are written as yours
         rc = outputs_as_caller(passthrough, argv[0], json_out, interactive)
         if rc is not None:
@@ -825,7 +1519,7 @@ def main():
         ui = U.UI(json_out=False)
         if o.get('ok'):
             stem = ((o.get('app') or {}).get('display') or Path((o.get('app') or {}).get('app_name') or 'app').stem).replace(' ', '-').lower()
-            path, _ = fetch_png(interactive, local_png(stem))
+            path, _ = fetch_png(interactive, local_png(stem), o.get('device') if DEVICE_ARG == 'auto' else None)
             o['screenshot'] = path
             o['mcp'] = H.mcp_line(None)
             print('\n'.join(H.render(ui, 'up', o)))

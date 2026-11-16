@@ -1,0 +1,286 @@
+"""lab 4 L4-0220: Maestro compatibility in `frostline flow` on synthetic flows (no device): ${...} lookup order and the JS
+subset, relative selectors, the recursive parser (runFlow file relative to the caller, inline commands, env, when,
+retry, openLink, stopApp; cycle and depth guards), the executor's control flow (env passing, when, retry, optional,
+assertTrue with copyTextFrom) on a mocked step runner, and the mode-600 env file with redaction."""
+import json
+import os
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-maestro-'))
+sys.argv = ['frostline']
+import frostline as F   # noqa: E402
+import frostline_maestro as M   # noqa: E402
+
+APP = 'dev.example.app'
+ORIG = {k: getattr(F, k) for k in ('read_session', 'fixture', 'flow_step', 'live_session', 'get_tree')}
+
+
+def restore():
+    for k, v in ORIG.items():
+        setattr(F, k, v)
+
+
+def write(d, name, text):
+    p = Path(d) / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(textwrap.dedent(text))
+    return p
+
+
+class Expressions(unittest.TestCase):
+    def test_lookup_order(self):
+        e = M.Env(cli={'A': 'cli'}, process={'A': 'proc', 'B': 'proc', 'C': 'proc'})
+        h = e.child({'A': 'header', 'B': 'header'})
+        r = h.child({'B': 'runflow'})
+        self.assertEqual([r.get('A'), r.get('B'), r.get('C')], ['cli', 'runflow', 'proc'])
+        self.assertEqual(h.get('B'), 'header')
+        with self.assertRaises(KeyError):
+            r.get('NOPE')
+
+    def test_substitution_and_types(self):
+        e = M.Env(cli={'X': 'abc', 'N': '7'}, process={})
+        self.assertEqual(M.substitute('id-${X}-${N}', e), 'id-abc-7')
+        self.assertIs(M.substitute('${X === "abc"}', e), True)
+        self.assertEqual(M.substitute({'k': ['${X}']}, e), {'k': ['abc']})
+        self.assertEqual(M.substitute('${1 + 2}', e), 3)
+        self.assertEqual(M.substitute('${"a" + 1}', e), 'a1')
+        with self.assertRaises(M.ExprError):
+            M.substitute('${MISSING}', e)
+
+    def test_js_subset(self):
+        e = M.Env(cli={'PHONE': '5551234567'}, process={})
+        sc = {'maestro': {'copiedText': '(555) 123-4567', 'platform': 'ios'}}
+        expr = '${String(maestro.copiedText).replace(/\\D/g, "") === String(PHONE)}'
+        self.assertIs(M.substitute(expr, e, sc), True)
+        sc['maestro']['copiedText'] = '(555) 123-0000'
+        self.assertIs(M.substitute(expr, e, sc), False)
+        ev = lambda s: M.evaluate(s, e, sc)   # noqa: E731
+        self.assertEqual(ev('"a-b-c".replace("-", "+")'), 'a+b-c')
+        self.assertEqual(ev('"AbC".toLowerCase().includes("bc") ? "y" : "n"'), 'y')
+        self.assertEqual(ev('"" || "fallback"'), 'fallback')
+        self.assertEqual(ev('!(1 == "1") || "x".length'), 1)
+        self.assertEqual(ev('maestro.platform'), 'ios')
+        self.assertEqual(ev('"a,b".split(",").length'), 2)
+        self.assertIs(ev('parseInt("42px") === 42'), True)
+        with self.assertRaises(M.ExprError):
+            ev('require("fs")')   # a name that is not set and not a supported function
+        with self.assertRaises(M.ExprError):
+            ev('"x".codePointAt(0)')
+
+    def test_relations_and_redact(self):
+        a = {'f': [0, 100, 400, 40]}
+        self.assertTrue(M.related({'f': [0, 150, 100, 20]}, a, 'below'))
+        self.assertFalse(M.related({'f': [0, 50, 100, 20]}, a, 'below'))
+        self.assertTrue(M.related({'f': [0, 50, 100, 20]}, a, 'above'))
+        self.assertTrue(M.related({'f': [10, 105, 50, 20]}, a, 'childOf'))
+        self.assertEqual(M.redact('token=s3cr3t!', ['s3cr3t!']), 'token=<redacted>')
+
+    def test_names_used(self):
+        self.assertEqual(M.names_used([{'openLink': {'link': 'app://x?t=${TOKEN}&r=${ROUTE}'}}]), {'TOKEN', 'ROUTE'})
+
+
+class Parse(unittest.TestCase):
+    tearDown = staticmethod(restore)
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        F.read_session = lambda: {'app': {'bundle_id': APP + '.dev'}}
+        F.fixture = lambda cur: None
+
+    def test_runflow_tree_and_counts(self):
+        write(self.d, 'common/login.yaml', '''
+            appId: dev.example.app
+            ---
+            - tapOn:
+                id: login
+            - runFlow: settle.yaml
+            ''')
+        write(self.d, 'common/settle.yaml', '''
+            - waitForAnimationToEnd
+            ''')
+        main = write(self.d, 'main.yaml', '''
+            appId: dev.example.app
+            env:
+              GREETING: hi
+            ---
+            - launchApp:
+                clearState: true
+                clearKeychain: true
+                permissions: { all: allow }
+            - runFlow:
+                file: common/login.yaml
+                env:
+                  USER: ${GREETING}
+            - runFlow:
+                when:
+                  visible:
+                    id: banner
+                commands:
+                  - tapOn: { id: close, enabled: true }
+            - retry:
+                maxRetries: 2
+                commands:
+                  - assertVisible:
+                      id: total
+                      below: { id: header }
+            - openLink: app://route/${ROUTE}
+            - copyTextFrom: { id: phone }
+            - assertTrue: ${maestro.copiedText.length > 3}
+            - longPressOn: { id: item }
+            - doubleTapOn: { text: Map }
+            - startRecording: take
+            - stopRecording
+            - stopApp
+            ''')
+        header, steps = F.flow_load(main)
+        self.assertEqual(header['_alias']['why'][:9], 'a variant')     # dev.example.app.dev runs dev.example.app flows
+        self.assertEqual(header['_stats']['files'], 3)
+        self.assertEqual(header['_stats']['commands']['runFlow'], 3)
+        login = steps[1]
+        self.assertEqual(Path(login['file']).name, 'login.yaml')
+        self.assertEqual(Path(login['sub'][1]['file']).name, 'settle.yaml')   # relative to login.yaml, not main.yaml
+        self.assertEqual(steps[2]['arg']['when']['visible'], {'id': 'banner'})
+        self.assertEqual(steps[3]['arg']['maxRetries'], 2)
+        self.assertEqual(steps[3]['sub'][0]['arg']['below'], {'id': 'header'})
+        self.assertEqual(steps[4]['arg'], {'link': 'app://route/${ROUTE}'})
+
+    def test_cycle_depth_and_bad_input(self):
+        write(self.d, 'a.yaml', '- runFlow: b.yaml\n')
+        write(self.d, 'b.yaml', '- runFlow: a.yaml\n')
+        main = write(self.d, 'm.yaml', 'appId: dev.example.app\n---\n- runFlow: a.yaml\n')
+        with self.assertRaisesRegex(F.FlowSpecError, 'cycle'):
+            F.flow_load(main)
+        for body, msg in (('- retry:\n    maxRetries: 9\n    commands: [back]\n', 'maxRetries'),
+                          ('- runFlow:\n    when: { color: red }\n    commands: [back]\n', 'when'),
+                          ('- runFlow: {}\n', 'file or commands'),
+                          ('- travel: {}\n', 'not supported'),
+                          ('- stopApp: other.app\n', 'one app per session')):
+            p = write(self.d, 'x.yaml', 'appId: dev.example.app\n---\n' + body)
+            with self.assertRaisesRegex(F.FlowSpecError, msg):
+                F.flow_load(p)
+
+    def test_app_id_rules(self):
+        p = write(self.d, 'o.yaml', 'appId: other.app\n---\n- back\n')
+        with self.assertRaisesRegex(F.FlowSpecError, '--app-id'):
+            F.flow_load(p)
+        self.assertEqual(F.flow_load(p, app_id=APP + '.dev')[0]['_alias']['why'], '--app-id')
+
+
+class Run(unittest.TestCase):
+    """the executor on a mocked flow_step: what ran, in which order, with which substituted arguments"""
+    tearDown = staticmethod(restore)
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        F.read_session = lambda: {'app': {'bundle_id': APP}}
+        F.fixture = lambda cur: None
+        self.calls, self.fail_times = [], {}
+        self.visible = set()
+
+        def fake_step(s, st, out_dir, state):
+            self.calls.append((st['cmd'], json.loads(json.dumps(st['arg']))))
+            key = json.dumps([st['cmd'], st['arg']], sort_keys=True)
+            if self.fail_times.get(key, 0) > 0:
+                self.fail_times[key] -= 1
+                raise F.StepFailed('mock failure for %s' % st['arg'])
+            if st['cmd'] == 'copyTextFrom':
+                state['copied'] = '(555) 123-4567'
+            return {}
+        F.flow_step = fake_step
+        F.live_session = lambda need_ready=True: {'run': self.d, 'variant': ''}
+        F.get_tree = lambda s, *a, **k: {'nodes': [{'vis': True, 'c': [1, 1], 'f': [0, 0, 10, 10], 'id': i, 'i': n}
+                                                  for n, i in enumerate(sorted(self.visible))]}
+
+    def run_flow(self, text, cli=None):
+        header, steps = F.flow_load(write(self.d, 'f.yaml', text))
+        r = F._FlowRun(lambda cmd: Path(self.d), M.Env(cli or {}))
+        env = M.Env(cli or {}).child(header.get('env') or {})
+        try:
+            r.run(steps, env)
+            return r, None
+        except F._FlowStop as stop:
+            return r, stop.row
+
+    def test_env_when_retry_assert(self):
+        write(self.d, 'sub.yaml', 'appId: dev.example.app\nenv:\n  WHO: default\n---\n- inputText: ${WHO}-${TOKEN}\n')
+        self.fail_times[json.dumps(['tapOn', {'id': 'flaky'}], sort_keys=True)] = 1
+        r, failed = self.run_flow('''
+            appId: dev.example.app
+            env:
+              ROUTE: home
+            ---
+            - runFlow: sub.yaml
+            - runFlow:
+                file: sub.yaml
+                env: { WHO: "${ROUTE}" }
+            - runFlow:
+                when: { visible: { id: banner } }
+                commands: [ { tapOn: { id: never } } ]
+            - runFlow:
+                when: { platform: iOS, true: "${ROUTE == 'home'}" }
+                commands: [ { tapOn: { id: ios-only } } ]
+            - retry:
+                maxRetries: 1
+                commands: [ { tapOn: { id: flaky } } ]
+            - copyTextFrom: { id: phone }
+            - assertTrue: ${String(maestro.copiedText).replace(/\\D/g, "") === String(PHONE)}
+            ''', cli={'TOKEN': 'tok-123', 'PHONE': '5551234567'})
+        self.assertIsNone(failed, failed)
+        inputs = [a for c, a in self.calls if c == 'inputText']
+        self.assertEqual(inputs, ['default-tok-123', 'home-tok-123'])   # header env default, then runFlow env
+        taps = [a['id'] for c, a in self.calls if c == 'tapOn']
+        self.assertEqual(taps, ['ios-only', 'flaky', 'flaky'])          # banner not visible: skipped; flaky retried once
+        skipped = [x for x in r.rows if x.get('status') == 'skipped']
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual([x['status'] for x in r.rows if x['n'].startswith('5.1.')], ['retried'])
+        self.assertNotIn('tok-123', json.dumps(r.rows))                  # -e values are redacted in every row
+
+    def test_failure_optional_and_unset(self):
+        self.fail_times[json.dumps(['tapOn', {'id': 'x', 'optional': True}], sort_keys=True)] = 1
+        r, failed = self.run_flow('''
+            appId: dev.example.app
+            ---
+            - tapOn: { id: x, optional: true }
+            - runFlow:
+                optional: true
+                commands: [ { assertTrue: "${1 === 2}" } ]
+            - inputText: ${NOT_SET}
+            - back
+            ''')
+        self.assertEqual([x['status'] for x in r.rows[:2]], ['warned', 'warned'])
+        self.assertEqual(failed['n'], '3')
+        self.assertIn('NOT_SET is not set', failed['error'])
+        self.assertNotIn('back', [c for c, _ in self.calls])
+
+    def test_retry_exhausted_names_last_error(self):
+        self.fail_times[json.dumps(['tapOn', {'id': 'gone'}], sort_keys=True)] = 9
+        r, failed = self.run_flow('appId: dev.example.app\n---\n- retry:\n    maxRetries: 2\n    commands: [ { tapOn: { id: gone } } ]\n')
+        self.assertEqual(failed['n'], '1')
+        self.assertIn('all 3 attempts failed', failed['error'])
+        self.assertEqual(len([c for c, _ in self.calls if c == 'tapOn']), 3)
+
+
+class EnvFile(unittest.TestCase):
+    def test_mode_600_only(self):
+        d = tempfile.mkdtemp()
+        p = Path(d) / 'flow.env'
+        p.write_text('# secrets\nTOKEN="abc def"\nPHONE=555\n')
+        os.chmod(p, 0o644)
+        with self.assertRaisesRegex(F.Fail, 'mode 600'):
+            F.flow_env_file(p)
+        os.chmod(p, 0o600)
+        self.assertEqual(F.flow_env_file(p), {'TOKEN': 'abc def', 'PHONE': '555'})
+        p.write_text('not a pair\n')
+        with self.assertRaises(F.Fail):
+            F.flow_env_file(p)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -440,11 +441,32 @@ static CVTouchEventRef make_key(uint32_t context, uint32_t usage_page, uint32_t 
 }
 
 
+/* L4 t86: rename of the same .bin is the admission/cancellation linearization point.
+ * A claimed plan runs completely; cancellation never interrupts HID steps. */
+#ifndef CV_PLAN_DIR
+#define CV_PLAN_DIR "/frames"
+#endif
+static int claim_plan(int index) {
+    if (index < 1 || index > INT_MAX - 1) return EINVAL;
+    char queued[160], taken[160], cancelled[160];
+    snprintf(queued, sizeof(queued), CV_PLAN_DIR "/frostline-input-plan-%d.bin", index);
+    snprintf(taken, sizeof(taken), CV_PLAN_DIR "/frostline-input-plan-%d.taken", index);
+    snprintf(cancelled, sizeof(cancelled), CV_PLAN_DIR "/frostline-input-plan-%d.cancel", index);
+    if (access(cancelled, F_OK) == 0) return ECANCELED;
+    if (access(taken, F_OK) == 0) return 0; /* retry a partial CLI publication */
+    if (rename(queued, taken) == 0) return 0;
+    int error = errno;
+    if (error == ENOENT && access(cancelled, F_OK) == 0) return ECANCELED;
+    return error;
+}
+
 /* Reads /frames/frostline-input-plan-<plan>.bin exactly once. */
 static int read_plan(int plan, struct cv_plan *out) {
     if (!out || plan < 1) return EINVAL;
+    int admission = claim_plan(plan);
+    if (admission) return admission;
     char path[96];
-    snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.bin", plan);
+    snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.taken", plan);
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return errno;
     size_t want = sizeof(struct cv_plan_header);
@@ -635,6 +657,23 @@ static int publish_device_orientation(struct injector *i, int plan_index, uint32
     return error;
 }
 
+/* lab 4 L4-0215: a touch sequence follows its touch-down's target. A live finger (frostline view) arrives as one plan per
+ * phase: DOWN, then MOVE-only plans, then UP. Only a plan with a touch-down has an anchor (plan_anchor), so a hosted view
+ * service took the DOWN and the app got every later MOVE and the UP. The route the touch-down got (a view service's, or
+ * none: the app) is kept until a plan lifts the finger, and a plan with touch steps but no touch-down uses it. The route
+ * is kept, not the point: hit-testing the touch-down point again fails once the sheet under the finger has moved. */
+static pthread_mutex_t touch_anchor_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { int active, routed; struct cv_iohid_route route; } touch_anchor;
+
+static void plan_touch_phases(const struct cv_plan *plan, int *touches, int *lifts) {
+    *touches = *lifts = 0;
+    for (uint32_t k = 0; k < plan->header.step_count; ++k) {
+        uint32_t kind = plan->steps[k].kind;
+        *touches |= kind == CV_STEP_DOWN || kind == CV_STEP_MOVE || kind == CV_STEP_UP;
+        *lifts |= kind == CV_STEP_UP || kind == CV_STEP_FINGER;   /* multi-finger frame plans are whole gestures */
+    }
+}
+
 static int run_plan(struct injector *i, int plan_index, const struct cv_plan *plan) {
     if (plan->header.step_count == 1 && plan->steps[0].kind == CV_STEP_DEVICE_ORIENTATION)
         return publish_device_orientation(i, plan_index, plan->steps[0].arg);
@@ -645,11 +684,23 @@ static int run_plan(struct injector *i, int plan_index, const struct cv_plan *pl
     struct injector routed = *i;
     double rdx = 0, rdy = 0;
     cv_iohid_router router = atomic_load(&injector_router);
+    int touches, lifts;
+    plan_touch_phases(plan, &touches, &lifts);
     if (router) {
         double ax, ay; int key_only;
         struct cv_iohid_route route = {0};
-        if (plan_anchor(plan, &ax, &ay, &key_only) && !router(ax, ay, key_only, context, &route) && route.transport &&
-            route.read_live_lease && route.context_id) {
+        int anchored = plan_anchor(plan, &ax, &ay, &key_only), have = 0;
+        if (anchored)
+            have = !router(ax, ay, key_only, context, &route) && route.transport && route.read_live_lease && route.context_id;
+        pthread_mutex_lock(&touch_anchor_lock);   /* L4-0215 */
+        if (anchored && !key_only) {
+            touch_anchor.active = !lifts; touch_anchor.routed = have; if (have) touch_anchor.route = route;
+        } else if (!anchored && touches && touch_anchor.active && touch_anchor.routed) {
+            route = touch_anchor.route; route.why = "touch-down"; have = 1;
+        }
+        if (lifts) touch_anchor.active = 0;
+        pthread_mutex_unlock(&touch_anchor_lock);
+        if (have) {
             routed.transport = route.transport; routed.read_live_lease = route.read_live_lease;
             routed.lease_context = route.lease_context; context = route.context_id; rdx = route.dx; rdy = route.dy;
             record(i, "{\"event\":\"frostline-plan-routed\",\"plan\":%d,\"pid\":%ld,\"context_id\":%u,\"app_context_id\":%u,"
@@ -843,7 +894,7 @@ static void *run(void *context) {
      * frostline.py finished writing it (O_EXCL create, then one write) reads short: it is re-read for up to 200 ms instead of
      * being consumed as an abort-read. */
     struct timespec last_plan = {0, 0};
-    for (int index = 1; index > 0; ++index) {
+    for (int index = 1; index <= INT_MAX - 1; ++index) {
         int pending = ENOENT;
         unsigned partial = 0;
         while (pending == ENOENT || pending == EAGAIN) {
@@ -861,8 +912,15 @@ static void *run(void *context) {
         }
         clock_gettime(CLOCK_MONOTONIC, &last_plan);
         char path[96];
-        snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.bin", index);
+        snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.taken", index);
         unlink(path);   /* consumed exactly once; keeps /frames bounded */
+        if (pending == ECANCELED) {
+            record(i, "{\"event\":\"frostline-plan-cancelled\",\"plan\":%d}", index);
+            write_result(index, "cancelled", ECANCELED);
+            snprintf(path, sizeof(path), "/frames/frostline-input-plan-%d.cancel", index);
+            unlink(path);
+            continue;
+        }
         if (pending) {
             record(i, "{\"event\":\"frostline-plan-abort\",\"plan\":%d,\"stage\":\"read\",\"errno\":%d}",
                    index, pending);

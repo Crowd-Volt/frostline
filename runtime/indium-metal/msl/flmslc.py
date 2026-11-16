@@ -1044,9 +1044,14 @@ def _finish_module(w, entries, inline_resources=False):
     # lab 3 v55 L3-0307: lower-switch last. O2 turns if-chains and small loops over an int into `switch` (RN Skia's
     # palette loop `for k < 5: if (k == i0)`, `if (mode == 1) ... else if (mode == 2)`), and Iridium translates no switch
     # (only br): every switch took its default. Lowered, they are compare-and-branch trees Iridium structures.
-    run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}',
-         '-passes=flmsl-depth-comparison-results,internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce,function(flmsl-wg-constants)',
+    optimized = run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}',
+         '-passes=flmsl-depth-comparison-results,flmsl-resource-helpers,internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce,function(flmsl-wg-constants),flmsl-resource-audit',
          '-S', f'{w}/linked.ll', '-o', f'{w}/opt.ll'])
+    # Preserve the compiler's named provenance diagnostics without surfacing
+    # opt's preexisting missing-SPIR-target-machine notice on every shader.
+    for line in optimized.stderr.splitlines():
+        if line.startswith('flmslc: warning:'):
+            print(line, file=sys.stderr)
     out = open(f'{w}/opt.ll').read()
     out = workgroup_geps(out)
     out = out.replace('spir_func ', '').replace('spir_kernel ', '')

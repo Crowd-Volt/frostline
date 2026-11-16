@@ -93,15 +93,50 @@ def parse(argv):
     return a
 
 
+def tool_device(fl):
+    """lab 4 L4-0232 (team decision c): with no --device, a ready tool device (exec-host) another exec started, or None.
+    lab 4 L4-0237 (#443 review P1): on a shared box only a device the caller owns (its owner.json names them, as their own
+    exec --up records it): an admin's exec --solo landed in another member's exec-host device, with the admin's maps"""
+    users = getattr(fl, 'USERS', None)
+    shared = getattr(fl, 'MULTI', False) is True and users is not None
+    for p, x in fl.live_sessions():
+        if x.get('exec_host') and x.get('state') == 'ready' and Path(p).parent.parent.name == 'devices':
+            d = Path(p).parent
+            if shared and (users.read_owner(d) != fl.CALLER or
+                           users.device_check('exec', d.name, d, fl.CALLER, True, False) is not None):
+                continue
+            return d.name
+    return None
+
+
 def device_session(fl, up_app):
     s = fl.read_session()
+    if not fl.DEVICE and not (s and s.get('state') == 'ready' and fl.supervisor_alive(s)):
+        td = tool_device(fl)   # L4-0232: the tool device an earlier exec --up started
+        if td:
+            fl.set_device(td)
+            s = fl.read_session()
     if (not s or s.get('state') != 'ready' or not fl.supervisor_alive(s)) and up_app:
         t0 = time.time()
-        r = subprocess.run([sys.executable, '-B', str(Path(fl.__file__).resolve()), 'up', up_app, '--json'],
-                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        # L4-0232 (team decision c): with no --device, exec --up starts its own tool device (a free slot, exec-host: it ends
+        # when idle), not the solo session, which held the whole box and made every other up fail busy for its lifetime
+        own = [] if fl.DEVICE else ['--device', 'auto']
+        env = dict(os.environ)
+        if own:
+            env.pop('FROSTLINE_DEVICE', None)
+        r = subprocess.run([sys.executable, '-B', str(Path(fl.__file__).resolve())] + own + ['up', up_app, '--json']
+                           + (['--exec-host'] if own else []),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
         if r.returncode != 0:
             raise ExecError(EXIT_EXEC, 'could not start a device (frostline up %s exited %d): %s'
                             % (up_app, r.returncode, (r.stdout or '').strip()[-300:]))
+        if own:
+            try:
+                fl.set_device(json.loads(r.stdout.strip().splitlines()[-1])['device'])
+            except (ValueError, KeyError, IndexError, TypeError):
+                raise ExecError(EXIT_EXEC, 'frostline up did not say which device it started: %s' % (r.stdout or '').strip()[-200:])
+            if getattr(fl, 'MULTI', False) is True:   # L4-0237 (P1): the tool device is this caller's (tool_device finds only theirs)
+                fl.USERS.claim(fl.STATE, fl.CALLER)
         s = fl.read_session()
         if s is not None:
             s = dict(s, exec_up_s=round(time.time() - t0, 2))
@@ -423,8 +458,14 @@ def unreadable_why(path):
     return 'not readable by the %s user that runs Frostline; put it under /var/tmp or make it readable' % who
 
 
+def validate_program_path(program):
+    if program and '..' in str(program).split('/'):
+        raise ExecError(EXIT_EXEC, 'PROGRAM must not contain .. components')
+
+
 def resolve_program(prog, maps, prefix, env, same=None):
     """PROGRAM as a host path for mldr: a mapped guest path, a runtime path (/usr/..., /System/...) or a host file"""
+    validate_program_path(prog)
     cands = []
     if prog.startswith('/'):
         mapped = maps.host_of(prog) or (same.host_of(prog) if same is not None else None)
@@ -499,6 +540,48 @@ def load_guard(fl):
     raise ExecError(EXIT_EXEC, 'the kit has no Landlock guard (arm-cpu-query/source_guard.py)')
 
 
+def restrict_fds(paths, fds):
+    """lab 4 L4-0233 (#438 second review N4): source_guard.restrict, with some rules bound to already-open fds (a member's
+    stage folders, opened beneath their stage root with no link on the way) instead of names resolved now. Same ruleset: the
+    write rights of Landlock ABI 3 (truncate included) on PATHS and FDS, /dev/null writable, no new privileges."""
+    import ctypes
+    import struct
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+
+    def call(n, *args):
+        r = libc.syscall(ctypes.c_long(n), *args)
+        if r < 0:
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+        return r
+    abi = call(444, ctypes.c_void_p(), ctypes.c_size_t(0), ctypes.c_uint(1))
+    if abi < 3:
+        raise RuntimeError('Landlock ABI 3 required; unprotected fallback refused')
+    write = (1 << 1) | sum(1 << bit for bit in range(4, 15))
+    attr = ctypes.create_string_buffer(struct.pack('=Q', write))
+    rules = call(444, ctypes.byref(attr), ctypes.c_size_t(8), ctypes.c_uint(0))
+    try:
+        def add(fd, rights):
+            rule = ctypes.create_string_buffer(struct.pack('=Qi', rights, fd))
+            call(445, ctypes.c_int(rules), ctypes.c_uint(1), ctypes.byref(rule), ctypes.c_uint(0))
+        for p, rights in [(str(Path(x).resolve(strict=True)), write) for x in paths] + [('/dev/null', 1 << 1)]:
+            fd = os.open(p, os.O_PATH | os.O_CLOEXEC)
+            try:
+                add(fd, rights)
+            finally:
+                os.close(fd)
+        for fd in fds:
+            add(fd, write)
+        if libc.prctl(38, 1, 0, 0, 0):
+            err = ctypes.get_errno()
+            raise OSError(err, os.strerror(err))
+        call(446, ctypes.c_int(rules), ctypes.c_uint(0))
+    finally:
+        os.close(rules)
+    return abi
+
+
 def children_of(root):
     pp = {}
     for p in os.listdir('/proc'):
@@ -547,17 +630,66 @@ def kill_exact(pids):
             pass
 
 
+def member(fl):
+    """lab 4 L4-0233: the member this exec runs for on a shared box (None: admin, service user, single user)"""
+    users = getattr(fl, 'USERS', None)
+    if not getattr(fl, 'MULTI', False) or users is None or getattr(fl, 'GATED', False) or users.is_admin(fl.CALLER):
+        return None
+    return fl.CALLER
+
+
+def member_environment(a, fl):
+    """Members cannot replace the loader roots used to authorize runtime programs."""
+    if member(fl) is None:
+        return
+    for assignment in getattr(a, 'env', None) or []:
+        name = assignment.partition('=')[0]
+        if name.startswith('DYLD_') and getattr(a, '_internal_env', {}).get(name) != assignment.partition('=')[2]:
+            raise ExecError(EXIT_EXEC, '--env %s is reserved on shared boxes' % name)
+
+
+def member_outputs(fl):
+    """lab 4 L4-0233 (#438 second review N3): the one helper for a member's output paths (frostline_users.Outputs)"""
+    return fl.USERS.Outputs(fl.CALLER, Path(fl.AGENT_ROOT) / 'outputs') if member(fl) else None
+
+
 def main(argv, fl):
     t_start = time.time()
     rep = {'ok': False, 'cmd': 'exec'}
     try:
         a = parse(argv)
+        validate_program_path(a.program)
+        member_environment(a, fl)
+    except ExecError as e:
+        say(str(e))
+        return e.code
     except SystemExit as e:
         return 0 if not e.code else EXIT_EXEC
     rc = EXIT_EXEC
+    outs = member_outputs(fl)
+    a.diag_member = None
+    a._program_snapshot_outputs = outs
+    if outs is not None and not a.cleanup:
+        try:   # N1/N3: --report and --diag only inside the caller's stage; the diag file itself stays in the exec's scratch
+            a.report = outs.file(a.report)
+            if a.diag:
+                outs._check(a.diag, False)
+                a.diag_member, a.diag = a.diag, None
+            runtime_names = ('/usr/', '/System/', '/bin/', '/sbin/', '/Library/', '/private/', '/Applications/', '/Developer/')
+            if (a.program and os.path.isabs(a.program) and os.path.lexists(a.program)
+                    and not a.program.startswith(runtime_names)):
+                fl.USERS.member_may_read(fl.CALLER, a.program)
+                work = outs._scratch()
+                outs.items.append(('temp', None, work / 'cleanup', False))
+                a.program = str(fl.USERS.snapshot_input(fl.CALLER, a.program, work))
+                a._snapshot_program = a.program
+        except Exception as e:
+            say('input snapshot failed: %s' % e)
+            outs.discard()
+            return EXIT_EXEC
     try:
         if a.cleanup:
-            rc = cleanup(a.cleanup)
+            rc = cleanup(a.cleanup, fl)
         elif a.check:
             rc = check(a, fl, rep)
         else:
@@ -572,13 +704,32 @@ def main(argv, fl):
         rep.update(error=msg)
         rc = EXIT_EXEC
     rep.update(exit=rc, wall_s=round(time.time() - t_start, 3))
+    if outs is not None and a.diag_member and rep.get('diag'):
+        try:
+            outs.file(a.diag_member, copy_from=rep['diag'])
+            rep['diag'] = a.diag_member
+        except OSError as e:
+            say('--diag: %s' % e)
     if a.report:
         try:
-            Path(a.report).write_text(json.dumps(rep, indent=1) + '\n')
+            Path(a.report).write_text((outs.public if outs else str)(json.dumps(rep, indent=1)) + '\n')
         except OSError as e:
             say('--report: %s' % e)
+    if outs is not None:
+        for x in outs.finish():
+            say('could not move an output into your stage: %s' % x)
+        scratch = rep.get('_scratch')
+        if scratch and a.diag_member:
+            import shutil
+            shutil.rmtree(scratch, ignore_errors=True)
+    if rep.get('_scratch'):
+        try:
+            os.rmdir(rep['_scratch'])   # an exec that stopped before the tool ran leaves an empty scratch
+        except OSError:
+            pass
+    rep.pop('_scratch', None)
     if a.json:
-        sys.stderr.write(json.dumps(rep, separators=(',', ':')) + '\n')
+        sys.stderr.write((outs.public if outs else str)(json.dumps(rep, separators=(',', ':'))) + '\n')
     return rc
 
 
@@ -597,21 +748,97 @@ def check(a, fl, rep):
 STAGE_RE = re.compile(r'^/var/tmp/frostline-exec-\d+/[A-Za-z0-9._-]+$')
 
 
-def cleanup(d):
-    """the installed client's staging dir: remove what the service user created there (the client removes the rest)"""
-    import shutil
-    real = os.path.realpath(d)
-    if not STAGE_RE.match(real):
+def cleanup(d, fl=None):
+    """the installed client's staging dir: remove what the service user created there (the client removes the rest).
+    lab 4 L4-0233 (#438 second review N8): only the caller's own stage (/var/tmp/frostline-exec-<their uid>/NAME, the account
+    sudo names), opened without following a link and walked by directory fd (fwalk, unlinkat), so a folder swapped for a
+    link during the walk is removed as a link, never followed"""
+    import stat as st_
+    m = STAGE_RE.match(os.path.normpath(os.path.abspath(d)))
+    if not m:
         raise ExecError(EXIT_EXEC, '--cleanup only takes a staging dir of the frostline command (/var/tmp/frostline-exec-UID/NAME)')
-    for root, dirs, files in os.walk(real, topdown=False):
-        for n in files + dirs:
-            p = os.path.join(root, n)
-            try:
-                if os.lstat(p).st_uid == os.getuid():
-                    shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.unlink(p)
-            except OSError:
-                pass
+    users = getattr(fl, 'USERS', None) if fl is not None else None
+    caller = users.caller() if users is not None else None
+    want = users.user_uid(caller) if caller else None
+    uid_in_path = int(re.match(r'^/var/tmp/frostline-exec-(\d+)/', m.group(0)).group(1))
+    if caller is not None and uid_in_path != want:
+        raise ExecError(EXIT_EXEC, '--cleanup takes your own staging dir only (/var/tmp/frostline-exec-%s/NAME)' % want)
+    parent, leaf = os.path.split(m.group(0))
+    try:
+        pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except OSError:
+        return 0
+    try:
+        if os.fstat(pfd).st_uid != uid_in_path:
+            raise ExecError(EXIT_EXEC, '--cleanup: %s is not the stage root of uid %d' % (parent, uid_in_path))
+        try:
+            top = os.open(leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=pfd)
+        except OSError:
+            return 0
+        try:
+            me = os.getuid()
+            for _root, dirs, files, dfd in os.fwalk('.', topdown=False, dir_fd=top, follow_symlinks=False):
+                for n in files + dirs:
+                    try:
+                        st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
+                        if st.st_uid != me:
+                            continue
+                        if st_.S_ISDIR(st.st_mode):
+                            os.rmdir(n, dir_fd=dfd)
+                        else:
+                            os.unlink(n, dir_fd=dfd)
+                    except OSError:
+                        pass
+        finally:
+            os.close(top)
+    finally:
+        os.close(pfd)
     return 0
+
+
+def snapshot_map_fd(a, host):
+    """L4-0258: only test_main's exact private snapshot roots get a writable fd."""
+    roots = getattr(a, '_snapshot_maps', None)
+    if not isinstance(roots, (set, frozenset)) or str(host) not in roots:
+        return None
+    import stat
+    fd = os.open(host, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    st = os.fstat(fd)
+    if st.st_uid != os.geteuid() or not stat.S_ISDIR(st.st_mode):
+        os.close(fd)
+        raise ExecError(EXIT_EXEC, 'test snapshot is not owned by the service user')
+    return fd
+
+
+def member_paths(a, fl):
+    """lab 4 L4-0228 (#438 review C3): on a shared box a member's tool may write only what the client staged for them. Every
+    --map is writable (Landlock), so its host must sit in the member's own stage (/var/tmp/frostline-stage-UID or
+    frostline-exec-UID, which the frostline command makes); so must --same-path hosts with --same-path-rw. Read-only
+    --same-path is not limited: the device already sees the host root read-only at /Volumes/SystemRoot (ALPHA-KNOWN-ISSUES)."""
+    member_environment(a, fl)
+    users = getattr(fl, 'USERS', None)
+    if not getattr(fl, 'MULTI', False) or users is None or users.is_admin(fl.CALLER):
+        return
+    hosts = [('--map', split_map(x)[0]) for x in a.map]
+    if getattr(a, 'same_path_rw', False):
+        hosts += [('--same-path', x.split('=', 1)[0]) for x in (getattr(a, 'same_path', None) or [])]
+    for opt, h in hosts:
+        fd = snapshot_map_fd(a, h)
+        if fd is not None:
+            os.close(fd)
+            continue
+        if not h or not users.path_allowed(Path(h).expanduser(), fl.CALLER):
+            raise ExecError(EXIT_EXEC, '%s %s: on a shared box a tool may write only folders the frostline command staged for '
+                            'you (run exec through the frostline command, which copies --map folders as you)' % (opt, h))
+    # lab 4 L4-0240 (#438 review #3 R3): a host PROGRAM is read (and run) as the service user: only one the member could read
+    prog = getattr(a, 'program', None)
+    if (isinstance(prog, str) and os.path.isabs(prog) and os.path.lexists(prog)
+            and prog not in (getattr(a, '_snapshot_program', None), getattr(a, '_internal_program', None))
+            and hasattr(users, 'member_may_read')):
+        try:
+            users.member_may_read(fl.CALLER, prog)
+        except users.StageError as e:
+            raise ExecError(EXIT_EXEC, 'PROGRAM %s: %s' % (prog, e.strerror))
 
 
 def run(a, fl, rep, t_start, capture=None, watchdog=None):
@@ -619,9 +846,13 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     prefix = s['prefix']
     env0, mldr = launch_record(s)
     st = Path(fl.R)
-    scratch = st / 'tmp' / 'frostline-exec'
-    scratch.mkdir(parents=True, exist_ok=True)
+    import tempfile
     tag = '%d-%d' % (int(t_start * 1000), os.getpid())
+    # lab 4 L4-0233 (#438 second review N5): a fresh 0700 scratch per exec is the tool's only tmp (the shared R/tmp, where the
+    # CLI keeps its own files, is no longer in the tool's write set)
+    (st / 'tmp' / 'frostline-exec').mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix=tag + '-', dir=str(st / 'tmp' / 'frostline-exec')))
+    rep['_scratch'] = str(scratch)
     env = {k: env0[k] for k in ENV_KEYS if k in env0}
     env.update({k: v for k, v in env0.items() if k.startswith('SIMULATOR_')})
     env['OS_ACTIVITY_MODE'] = 'disable'
@@ -635,8 +866,9 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     donor = donor_pid(prefix, mldr)
     if donor:
         env['DARLING_BOOTSTRAP_DONOR_PID'] = str(donor)   # L3-0272
-    diag = Path(a.diag).resolve() if a.diag else scratch / (tag + '.darling.log')
+    diag = Path(a.diag).resolve() if a.diag else scratch / 'darling.log'   # a member's --diag: here, copied out at the end
     env['DARLING_DIAG_FILE'] = str(diag)                  # L3-0271
+    member_paths(a, fl)
     maps = Maps(prefix, a.map)
     same = SamePaths(prefix, getattr(a, 'same_path', None) or [])
     if not a.no_subst:
@@ -659,6 +891,23 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         if getattr(maps, 'swept', None):
             rep['swept'] = maps.swept
         host_prog = resolve_program(a.program, maps, prefix, env, same)
+        outs = getattr(a, '_program_snapshot_outputs', None)
+        runtime_root = env.get('DYLD_ROOT_PATH', '')
+        if runtime_root.startswith(SYSTEM_ROOT + '/'):
+            runtime_root = runtime_root[len(SYSTEM_ROOT):]
+        runtime_roots = [str(prefix), runtime_root]
+        resolved_program = os.path.realpath(host_prog)
+        from_runtime = any(resolved_program.startswith(os.path.realpath(root).rstrip('/') + '/')
+                           for root in runtime_roots if root and os.path.realpath(root) != '/')
+        if outs is not None and not from_runtime and host_prog != getattr(a, '_snapshot_program', None):
+            # A {MAP} or guest PROGRAM is resolved only here. It still consumes
+            # the member-produced map archive, never the mutable mapped file.
+            work = outs._scratch()
+            outs.items.append(('temp', None, work / 'cleanup', False))
+            try:
+                host_prog = str(fl.USERS.snapshot_input(fl.CALLER, host_prog, work))
+            except Exception as e:
+                raise ExecError(EXIT_EXEC, 'PROGRAM snapshot failed: %s' % e) from None
         if a.cwd:
             cwd = maps.host_of(a.cwd)
             if not cwd or not os.path.isdir(cwd):
@@ -667,9 +916,31 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             cwd = str(maps.items[0][0])
         else:
             cwd = str(scratch)
-        outputs = sorted({str(hp) for hp, _ in maps.items} | {str(st / 'tmp'), str(Path(prefix).parent)}
-                         | ({str(hp) for hp, _ in same.items} if getattr(a, 'same_path_rw', False) else set())
-                         | ({str(diag.parent)} if a.diag else set()))
+        who = member(fl)
+        outputs = sorted({str(scratch), str(Path(prefix).parent)}
+                         | ({str(hp) for hp, _ in maps.items} if who is None else set())
+                         | ({str(hp) for hp, _ in same.items} if getattr(a, 'same_path_rw', False) and who is None else set())
+                         | ({str(diag.parent)} if a.diag and who is None else set()))   # N1: never a member's diag folder
+        # lab 4 L4-0233 (#438 second review N4): a member's writable folders are opened once, beneath their verified stage root
+        # with no link on the way (openat2), and Landlock is bound to those fds: swapping a folder for a link afterwards only
+        # redirects names to places that have no write rule
+        member_fds = []
+        if who is not None:
+            hosts = [split_map(x)[0] for x in a.map] + ([x.split('=', 1)[0] for x in (getattr(a, 'same_path', None) or [])]
+                                                        if getattr(a, 'same_path_rw', False) else [])
+            try:
+                for h in hosts:
+                    fd = snapshot_map_fd(a, h)
+                    if fd is not None:
+                        member_fds.append(fd)
+                    else:
+                        member_fds.append(fl.USERS.stage_open(who, Path(h).expanduser(), os.O_PATH | os.O_DIRECTORY))
+            except OSError as e:
+                for fd in member_fds:
+                    os.close(fd)
+                raise ExecError(EXIT_EXEC, '%s: on a shared box a tool may write only folders the frostline command staged for you '
+                                '(%s)' % (getattr(e, 'filename', '') or '', e.strerror or e))
+        rep['_member_fds'] = len(member_fds)
         guard = load_guard(fl)
         slot_fd, slot_i, slot_wait = slot(fl.STATE, a.timeout)
         rep.update(slot=slot_i, slot_wait_s=slot_wait, landlock=outputs)
@@ -681,12 +952,19 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             def confine():
                 if a.umask is not None:
                     os.umask(a.umask)
-                guard.restrict(outputs)
+                member_paths(a, fl)   # L4-0228: again just before Landlock opens the folders (a member owns their stage)
+                if member_fds:
+                    restrict_fds(outputs, member_fds)
+                else:
+                    guard.restrict(outputs)
             t0 = time.monotonic()
             pipe = subprocess.PIPE if capture else None
             proc = subprocess.Popen([mldr, host_prog] + list(a.args), env=env, cwd=cwd, preexec_fn=confine,
                                     close_fds=True, stdout=pipe, stderr=pipe)
             rep['pid'] = proc.pid
+            for fd in member_fds:
+                os.close(fd)
+            member_fds = []
             if watchdog:
                 watchdog(proc)
             tees = [tee(proc.stdout, sys.stdout.buffer, Path(capture) / 'stdout.log'),
@@ -727,6 +1005,8 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
                     time.sleep(0.05)
                 rep['leftover_killed'] = left
         finally:
+            for fd in member_fds:
+                os.close(fd)
             activity(fl)
             os.close(slot_fd)
     keep_diag = bool(a.diag)
@@ -746,12 +1026,17 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         rc = status
         if rc != 0:
             keep_diag = True
+    keep_diag = keep_diag or bool(getattr(a, 'diag_member', None))
     if not keep_diag:
         try:
             diag.unlink()
         except OSError:
             pass
         rep['diag'] = None
+    if not keep_diag or a.diag:   # the per-exec scratch goes (a failed tool's default diag file stays in it, as before)
+        import shutil
+        shutil.rmtree(scratch, ignore_errors=True)
+    rep.pop('_member_fds', None)
     rep['ok'] = rc == 0
     return rc
 
@@ -909,6 +1194,35 @@ def test_main(argv, fl):
         a = ap.parse_args(argv)
     except SystemExit as e:
         return 0 if not e.code else EXIT_EXEC
+    work = None
+    outs = member_outputs(fl)   # lab 4 L4-0233 (#438 second review N3): a member's --junit only inside their stage
+    try:   # checked now; its scratch is made when the result is written (an early exit leaves nothing behind)
+        if outs is not None and a.junit:
+            outs._check(a.junit, False)
+        if member(fl):   # L4-0240 (review #3 R3): the bundle and .xctestrun are read as the service user
+            snaps, work = {}, None
+            for attr in ('target', 'xctestrun'):
+                x = getattr(a, attr)
+                if x:
+                    fl.USERS.member_may_read(fl.CALLER, x)
+                    # lab 4 L4-0251 (review #6, #459 b): headless tests ran from the member's live tree after the check above, so a
+                    # link added in between was followed. Like exec's PROGRAM and the other commands' inputs (frostline.py), run
+                    # only from the private snapshot of the member-made archive the client wrote with the member's credentials.
+                    if work is None:
+                        import atexit
+                        import shutil
+                        work = outs._scratch()
+                        atexit.register(shutil.rmtree, str(work), True)   # every return path below, early ones included
+                    setattr(a, attr, str(fl.USERS.snapshot_input(fl.CALLER, x, work, snaps)))
+            if snaps:   # the client's ORIG=STAGED aliases name the staged folder: point them at its snapshot
+                a.path_alias = [left + '=' + str(snaps.get(right, right))
+                                for left, right in (x.split('=', 1) for x in a.path_alias if '=' in x)]
+    except fl.USERS.StageError as e:
+        say('%s: %s' % (e.strerror, e.filename))
+        return EXIT_EXEC
+    except (OSError, ValueError) as e:   # L4-0251: a snapshot that cannot be made refuses the run
+        say('input snapshot failed: %s' % e)
+        return EXIT_EXEC
     src = Path(a.target).expanduser().resolve()
     xr = Path(a.xctestrun).resolve() if a.xctestrun else (src if src.suffix == '.xctestrun' else None)
     if xr is None and src.is_dir() and src.suffix != '.xctest':
@@ -919,7 +1233,8 @@ def test_main(argv, fl):
         xr = found[0]
     env, args = {}, []
     if xr:
-        ts = list(FT._targets(plistlib.load(open(xr, 'rb'))))
+        with open(xr, 'rb') as xf:
+            ts = list(FT._targets(plistlib.load(xf)))
         if a.target_name:
             ts = [t for t in ts if t['BlueprintName'] == a.target_name]
         logic = [t for t in ts if not t.get('IsAppHostedTestBundle') and not t.get('UITargetAppPath')]
@@ -941,6 +1256,19 @@ def test_main(argv, fl):
         bundle, root, name = src, src.parent, src.stem
         env['DYLD_FRAMEWORK_PATH'] = '__TESTROOT__:__PLATFORMS__/iPhoneSimulator.platform/Developer/Library/Frameworks'
         env['DYLD_LIBRARY_PATH'] = '__TESTROOT__:__PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib'
+    if member(fl):
+        if work is None or not bundle.resolve().is_relative_to(work.resolve()):
+            say('TestBundlePath must stay inside the private input snapshot')
+            return EXIT_EXEC
+        for key, value in env.items():
+            if not key.startswith('DYLD_'):
+                continue
+            # Member-controlled loader paths must refer only to test products or pinned XCTest files.
+            if key not in ('DYLD_INSERT_LIBRARIES', 'DYLD_FRAMEWORK_PATH', 'DYLD_LIBRARY_PATH') or not isinstance(value, str) or not all(
+                    re.fullmatch(r'__(?:TESTROOT|PLATFORMS)__(?:/[^:]*)?', part) and '..' not in Path(part).parts
+                    for part in value.split(':')):
+                say('%s from the test products is reserved on shared boxes' % key)
+                return EXIT_EXEC
     recipe = json.loads((Path(fl.CANON) / 'core.json').read_text())
     pick = (recipe.get('additions_xct') or {}).get('path')
     plat = Path(pick.replace('${STATE}', str(fl.R))) / 'resources' if pick else None
@@ -1008,6 +1336,9 @@ def test_main(argv, fl):
         for k, v in env.items():
             xargv += ['--env', '%s=%s' % (k, v)]
         xa = parse(xargv + ['--', str(plat / 'Developer/Library/Xcode/Agents/xctest')] + args)
+        xa._internal_program = str(plat / 'Developer/Library/Xcode/Agents/xctest')
+        xa._snapshot_maps = {str(root)} if work is not None else set()
+        xa._internal_env = {k: v for k, v in env.items() if k.startswith('DYLD_')}
         irep = {}
         hang = {}
         try:
@@ -1051,8 +1382,12 @@ def test_main(argv, fl):
             break
     summary = FT.aggregate(iterations)
     finished = bool(iterations) and iterations[-1]['stop'] == 'suite'
-    junit_path = Path(a.junit) if a.junit else out / 'junit.xml'
+    junit_path = Path(outs.file(a.junit) if outs is not None and a.junit else (a.junit or out / 'junit.xml'))
     junit_path.write_text(FT.junit(summary, name))
+    if outs is not None:
+        for x in outs.finish():
+            say('could not move an output into your stage: %s' % x)
+        junit_path = Path(a.junit) if a.junit else junit_path
     counts = {k: summary.get(k) for k in ('run', 'passed', 'failed', 'skipped', 'crashed')}
     rep.update(exit=rc, wall_s=round(time.time() - t_start, 3), junit=str(junit_path), logs=str(out), finished=finished,
                iterations=len(iterations), stops=[x['stop'] for x in iterations],

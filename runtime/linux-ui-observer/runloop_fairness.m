@@ -1,0 +1,227 @@
+/* Frostline (lab 2 turn 68, C179): the main run loop reaches kCFRunLoopBeforeWaiting at least every few ms while it is busy.
+ *
+ * CFRunLoop runs its kCFRunLoopBeforeWaiting observers only on a turn that is about to sleep: a turn that handled a version-0
+ * source polls instead (__CFRunLoopRun: `poll = sourceHandledThisLoop || timeout == 0`, then `if (!poll) DoObservers(BW)`).
+ * UIKit (23F77) does a set of jobs only from BeforeWaiting observers: the gesture environment's update and delayed-touch delivery,
+ * _UIActionWhenIdle actions (keyboard input-session setup, keyboard cache, candidate updates), the main-thread autorelease pool
+ * pop, the before/after-commit handlers, XCTest's CA-commit quiescence hook and backdrop settings changes.
+ *
+ * MEASURED (lab 2 t67/t68, rl67/rl68 probes): while an app animates or loads, the UpdateCycle loop tap (UpdateCycle.framework
+ * UC::LoopTapCFRunLoop source0) is signalled on almost every turn (UIKit's _UIUpdateInputSetInputChanged), and the turns are
+ * CPU-bound here, so frames run back to back and the main loop goes up to 60 turns / 1.3 s without BeforeWaiting.
+ * KeePassium's keyboard -[_UIKeyboardStateManager didSetDelegate] idle action ran 244-953 ms late; Menu62's menu dismissal let a
+ * delayed touch through (t66, C176). INFERRED: on a Mac the same frames finish well inside the frame interval, the loop sleeps
+ * between them and BeforeWaiting runs every frame; UIKit only ever relied on that.
+ *
+ * Fix: one branch in __CFRunLoopRun. On a polling turn of the MAIN run loop, when no BeforeWaiting has run for
+ * FROSTLINE_RUNLOOP_FAIRNESS_MS (default 16 ms, one 60 Hz frame), the mode's BeforeWaiting observers run there, through
+ * CoreFoundation's own __CFRunLoopDoObservers (same locks, order, recursion and invalidation rules as the normal call), and the
+ * turn then polls as before (no sleep, no AfterWaiting: exactly a turn that slept for zero time). Every other turn and every other
+ * thread's run loop is unchanged.
+ *
+ * Mechanism: CoreFoundation 23F77 (LC_UUID E74D7B62-0AAC-3013-A55B-F15135D4BD2E) is checked, then the 24 bytes at the patch site
+ * (__CFRunLoopRun+0x344: `cbz w23, poll; ldrb w8,[x19,#0x90]; tbz w8,#5; mov x0,x20; mov x1,x19; mov w2,#0x20`) and the first
+ * 16 bytes of __CFRunLoopDoObservers. The first 16 bytes of the site become an absolute jump to frl_stub (below), which performs
+ * the replaced instructions (BeforeWaiting observers when not polling, then +0x360) or asks frl_poll_due and continues at the
+ * polling path (+0x3b8). Any mismatch: nothing is patched and one line says why. A process that loads both LinuxUIObserver.dylib
+ * and FrostlineHostedTree.dylib patches once (the second image finds the jump already there).
+ * Installation safety (lab 2 t70, pre-integration review 4.36 #427): the jump replaces four live instructions, which another thread
+ * could be executing; no write order makes that safe on its own. The task is NOT single-threaded at this point (MEASURED t70: 6-7
+ * threads in the app child when the constructor runs), so the patch is written with a stop-the-world protocol: every other
+ * thread of the task is suspended (thread_suspend), its pc is read (thread_get_state ARM_THREAD_STATE64), and only when no pc is
+ * inside the 16 patched bytes are they written (the literal, then the branch, then the first instruction as one aligned 32-bit
+ * store) and the icache flushed, before every thread is resumed (a resume returns to user mode through a context-synchronizing
+ * exception return, so a resumed thread fetches the new bytes). A thread inside the window: resume all, wait 1 ms, retry (20
+ * tries). Between suspend and resume nothing allocates or takes a lock (the only calls are Mach thread calls and stores). If a
+ * thread cannot be suspended or read, nothing is written and one line says so: never a torn instruction, only a missing fix.
+ * FROSTLINE_RUNLOOP_FAIRNESS_TEST_THREAD=1 (tests only) first starts a thread that runs its own CFRunLoop (spinning in it), so
+ * the protocol runs against a live loop.
+ * Kill switch: FROSTLINE_RUNLOOP_FAIRNESS=0 in the app's environment. Log: "frostline-runloop-fairness ..." (install line; with
+ * FROSTLINE_RUNLOOP_FAIRNESS_LOG=1 a count line every 10 s).
+ */
+#include <CoreFoundation/CoreFoundation.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach/mach_time.h>
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+static const uint8_t frl_cf_uuid[16] = {0xE7,0x4D,0x7B,0x62,0x0A,0xAC,0x30,0x13,0xA5,0x5B,0xF1,0x51,0x35,0xD4,0xBD,0x2E};
+enum { FRL_SITE = 0x92854, FRL_BW_RESUME = 0x92870, FRL_POLL_PATH = 0x928c8, FRL_DOOBS = 0x92204 };
+static const uint32_t frl_site_bytes[6] = {0x340003b7, 0x39424268, 0x362800a8, 0xaa1403e0, 0xaa1303e1, 0x52800402};
+static const uint32_t frl_doobs_bytes[4] = {0xa9ba6ffc, 0xa90167fa, 0xa9025ff8, 0xa90357f6};
+
+/* read by frl_stub */
+void *frl_main_rl, *frl_doobs, *frl_bw_resume, *frl_poll_path;
+static uint64_t frl_last_bw, frl_threshold, frl_forced, frl_natural, frl_last_log;
+static int frl_log;
+
+/* called on every non-polling turn (the loop will run BeforeWaiting and sleep) */
+void frl_idle_turn(void *rl) {
+    if (rl != frl_main_rl) return;
+    frl_last_bw = mach_absolute_time(); frl_natural++;
+}
+/* called on every polling turn: 1 = run the BeforeWaiting observers now */
+int frl_poll_due(void *rl) {
+    if (rl != frl_main_rl) return 0;
+    uint64_t now = mach_absolute_time();
+    if (now - frl_last_bw < frl_threshold) return 0;
+    frl_last_bw = now; frl_forced++;
+    if (frl_log && now - frl_last_log > frl_threshold * 625) {   /* threshold 16 ms -> every 10 s */
+        frl_last_log = now;
+        fprintf(stderr, "frostline-runloop-fairness forced=%llu natural=%llu\n", (unsigned long long)frl_forced, (unsigned long long)frl_natural);
+    }
+    return 1;
+}
+
+/* Entered by an absolute jump from __CFRunLoopRun+0x344. Live there: x19 = rlm, x20 = rl, w23 = !poll (callee-saved);
+ * x0-x18 and x30 are dead (both continuations reload what they use and call out). sp is 16-byte aligned. */
+__asm__(
+    ".text\n"
+    ".p2align 2\n"
+    ".private_extern _frl_stub\n"
+    "_frl_stub:\n"
+    "    stp x29, x30, [sp, #-16]!\n"
+    "    mov x29, sp\n"
+    "    cbz w23, 1f\n"
+    "    mov x0, x20\n"
+    "    bl _frl_idle_turn\n"
+    "    b 2f\n"
+    "1:  mov x0, x20\n"
+    "    bl _frl_poll_due\n"
+    "    cbz w0, 3f\n"
+    "2:  ldrb w8, [x19, #0x90]\n"
+    "    tbz w8, #5, 4f\n"
+    "    mov x0, x20\n"
+    "    mov x1, x19\n"
+    "    mov w2, #0x20\n"
+    "    adrp x16, _frl_doobs@PAGE\n"
+    "    ldr x16, [x16, _frl_doobs@PAGEOFF]\n"
+    "    blr x16\n"
+    "4:  cbz w23, 3f\n"
+    "    ldp x29, x30, [sp], #16\n"
+    "    adrp x16, _frl_bw_resume@PAGE\n"
+    "    ldr x16, [x16, _frl_bw_resume@PAGEOFF]\n"
+    "    br x16\n"
+    "3:  ldp x29, x30, [sp], #16\n"
+    "    adrp x16, _frl_poll_path@PAGE\n"
+    "    ldr x16, [x16, _frl_poll_path@PAGEOFF]\n"
+    "    br x16\n");
+extern void frl_stub(void);
+
+static const struct mach_header_64 *frl_cf(void) {
+    for (uint32_t i = 0, n = _dyld_image_count(); i < n; ++i) {
+        const char *name = _dyld_get_image_name(i);
+        static const char suffix[] = "/CoreFoundation.framework/CoreFoundation";
+        size_t l = name ? strlen(name) : 0, s = sizeof(suffix) - 1;
+        if (l >= s && !strcmp(name + l - s, suffix)) return (const struct mach_header_64 *)_dyld_get_image_header(i);
+    }
+    return NULL;
+}
+static int frl_uuid_ok(const struct mach_header_64 *h) {
+    if (!h || h->magic != MH_MAGIC_64) return 0;
+    const uint8_t *p = (const uint8_t *)(h + 1);
+    for (uint32_t i = 0; i < h->ncmds; ++i) {
+        const struct load_command *lc = (const struct load_command *)p;
+        if (lc->cmd == LC_UUID) return !memcmp(((const struct uuid_command *)lc)->uuid, frl_cf_uuid, 16);
+        p += lc->cmdsize;
+    }
+    return 0;
+}
+
+/* tests only (FROSTLINE_RUNLOOP_FAIRNESS_TEST_THREAD=1): a second thread inside CFRunLoopRun when the installer checks */
+static void frl_test_timer(CFRunLoopTimerRef t, void *info) { (void)t; (void)info; }
+static void *frl_test_thread(void *arg) {
+    CFRunLoopTimerRef t = CFRunLoopTimerCreate(NULL, CFAbsoluteTimeGetCurrent(), 0.0005, 0, 0, frl_test_timer, NULL);   /* busy loop */
+    CFRunLoopAddTimer(CFRunLoopGetCurrent(), t, kCFRunLoopDefaultMode);
+    __atomic_store_n((int *)arg, 1, __ATOMIC_RELEASE);
+    CFRunLoopRun();
+    return NULL;
+}
+static void frl_test_start_thread(void) {
+    static int running; pthread_t th;
+    if (pthread_create(&th, NULL, frl_test_thread, &running)) return;
+    pthread_detach(th);
+    for (int i = 0; i < 2000 && !__atomic_load_n(&running, __ATOMIC_ACQUIRE); i++) usleep(1000);
+    usleep(20000);   /* well inside CFRunLoopRun by now */
+}
+
+/* Stop the world, check, write, resume (see the header). 1 = written. */
+static int frl_patch_stopped(uint8_t *site, const uint32_t patch[4], int *threads, int *tries, const char **fail, kern_return_t *fkr) {
+    thread_act_array_t th = NULL; mach_msg_type_number_t n = 0;
+    mach_port_t self = mach_thread_self();
+    int written = 0;
+    if ((*fkr = task_threads(mach_task_self(), &th, &n)) != KERN_SUCCESS) { *fail = "task_threads failed"; mach_port_deallocate(mach_task_self(), self); return 0; }
+    *threads = (int)n;
+    uint8_t suspended[256]; if (n > sizeof(suspended)) { *fail = "too many threads"; goto out; }
+    for (*tries = 1; *tries <= 20; ++*tries) {
+        memset(suspended, 0, sizeof(suspended));
+        int busy = 0;
+        for (mach_msg_type_number_t i = 0; i < n && !*fail; i++) {
+            if (th[i] == self) continue;
+            if ((*fkr = thread_suspend(th[i])) != KERN_SUCCESS) { *fail = "thread_suspend failed"; break; }
+            suspended[i] = 1;
+            arm_thread_state64_t st; mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+            if ((*fkr = thread_get_state(th[i], ARM_THREAD_STATE64, (thread_state_t)&st, &cnt)) != KERN_SUCCESS) { *fail = "thread_get_state failed"; break; }
+            uintptr_t pc = (uintptr_t)arm_thread_state64_get_pc(st);
+            if (pc >= (uintptr_t)site && pc < (uintptr_t)site + 16) busy = 1;
+        }
+        if (!*fail && !busy) {
+            uint32_t *w = (uint32_t *)site;   /* ordered: literal, branch, then the first instruction (one aligned 32-bit store) */
+            __atomic_store_n(&w[2], patch[2], __ATOMIC_RELAXED); __atomic_store_n(&w[3], patch[3], __ATOMIC_RELAXED);
+            __atomic_store_n(&w[1], patch[1], __ATOMIC_RELEASE);
+            __atomic_store_n(&w[0], patch[0], __ATOMIC_RELEASE);
+            sys_icache_invalidate(site, 16);
+            written = 1;
+        }
+        for (mach_msg_type_number_t i = 0; i < n; i++) if (suspended[i]) thread_resume(th[i]);
+        if (written || *fail) break;
+        usleep(1000);
+    }
+    if (!written && !*fail) *fail = "a thread stayed inside the patch window";
+out:
+    for (mach_msg_type_number_t i = 0; i < n; i++) mach_port_deallocate(mach_task_self(), th[i]);
+    vm_deallocate(mach_task_self(), (vm_address_t)th, n * sizeof(*th));
+    mach_port_deallocate(mach_task_self(), self);
+    return written;
+}
+
+__attribute__((constructor)) static void frl_install(void) {
+    const char *e = getenv("FROSTLINE_RUNLOOP_FAIRNESS");
+    if (e && !strcmp(e, "0")) { fprintf(stderr, "frostline-runloop-fairness off (FROSTLINE_RUNLOOP_FAIRNESS=0)\n"); return; }
+    const struct mach_header_64 *h = frl_cf();
+    uint8_t *base = (uint8_t *)h, *site = base + FRL_SITE;
+    const uint32_t jump[2] = {0x58000050, 0xd61f0200};   /* ldr x16, #8; br x16 */
+    const char *why = NULL;
+    if (!frl_uuid_ok(h)) why = "CoreFoundation LC_UUID is not 23F77's";
+    else if (!memcmp(site, jump, sizeof(jump))) {   /* the other Frostline image patched it */
+        fprintf(stderr, "frostline-runloop-fairness already installed by another image\n"); return; }
+    else if (memcmp(site, frl_site_bytes, sizeof(frl_site_bytes))) why = "patch-site bytes differ";
+    else if (memcmp(base + FRL_DOOBS, frl_doobs_bytes, sizeof(frl_doobs_bytes))) why = "__CFRunLoopDoObservers bytes differ";
+    if (why) { fprintf(stderr, "frostline-runloop-fairness not installed: %s\n", why); return; }
+    if (getenv("FROSTLINE_RUNLOOP_FAIRNESS_TEST_THREAD") && !strcmp(getenv("FROSTLINE_RUNLOOP_FAIRNESS_TEST_THREAD"), "1")) frl_test_start_thread();
+    double ms = 16; const char *t = getenv("FROSTLINE_RUNLOOP_FAIRNESS_MS");
+    if (t && atof(t) > 0) ms = atof(t);
+    mach_timebase_info_data_t tb; mach_timebase_info(&tb);
+    frl_threshold = (uint64_t)(ms * 1e6 * tb.denom / tb.numer);
+    frl_log = getenv("FROSTLINE_RUNLOOP_FAIRNESS_LOG") && !strcmp(getenv("FROSTLINE_RUNLOOP_FAIRNESS_LOG"), "1");
+    frl_main_rl = (void *)CFRunLoopGetMain();
+    frl_doobs = base + FRL_DOOBS; frl_bw_resume = base + FRL_BW_RESUME; frl_poll_path = base + FRL_POLL_PATH;
+    uint32_t patch[4]; memcpy(patch, jump, sizeof(jump)); *(uint64_t *)&patch[2] = (uint64_t)(uintptr_t)frl_stub;
+    uintptr_t pg = (uintptr_t)site & ~(uintptr_t)(PAGE_SIZE - 1);
+    size_t len = ((uintptr_t)site + sizeof(patch) - pg + PAGE_SIZE - 1) & ~(size_t)(PAGE_SIZE - 1);
+    /* RWX while writing so other threads already running code on this page never see it non-executable */
+    if (mprotect((void *)pg, len, PROT_READ | PROT_WRITE | PROT_EXEC)) { fprintf(stderr, "frostline-runloop-fairness not installed: mprotect failed\n"); return; }
+    int threads = 0, tries = 0; const char *fail = NULL; kern_return_t fkr = 0;
+    int ok = frl_patch_stopped(site, patch, &threads, &tries, &fail, &fkr);
+    mprotect((void *)pg, len, PROT_READ | PROT_EXEC);
+    if (!ok) { fprintf(stderr, "frostline-runloop-fairness not installed: %s (kr=%d, threads=%d, tries=%d)\n", fail, fkr, threads, tries); return; }
+    fprintf(stderr, "frostline-runloop-fairness installed (main run loop, %.1f ms, other threads suspended=%d, tries=%d)\n", ms, threads - 1, tries);
+}

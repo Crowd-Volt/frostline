@@ -1,0 +1,416 @@
+From cf2d45258245151ff7c111bc7133093db4339490 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 22:14:37 +0000
+Subject: [PATCH 4/4] feat(iridium): local memset/memcpy lowering, float3 slots
+ accessed as 4 lanes, vector loads spanning members, trunc to i1 (0049)
+
+---
+ private-include/iridium/dynamic-llvm.hpp |  12 +-
+ src/iridium/air.cpp                      | 324 ++++++++++++++++++++++-
+ 2 files changed, 332 insertions(+), 4 deletions(-)
+
+diff --git a/private-include/iridium/dynamic-llvm.hpp b/private-include/iridium/dynamic-llvm.hpp
+index a49a1f2..817d4eb 100644
+--- a/private-include/iridium/dynamic-llvm.hpp
++++ b/private-include/iridium/dynamic-llvm.hpp
+@@ -4,6 +4,7 @@
+ #include <llvm-c/Core.h>
+ #include <llvm-c/Error.h>
+ #include <llvm-c/Linker.h>
++#include <llvm-c/Target.h>
+ #include <llvm-c/Transforms/PassBuilder.h>
+ 
+ #include <dlfcn.h>
+@@ -198,7 +199,16 @@ namespace Iridium {
+ 			_macro(LLVMInsertIntoBuilder) \
+ 			_macro(LLVMBuildBr) \
+ 			_macro(LLVMBuildPhi) \
+-			_macro(LLVMAddIncoming)
++			_macro(LLVMAddIncoming) \
++			_macro(LLVMBuildStore) \
++			_macro(LLVMGetDataLayoutStr) \
++			_macro(LLVMCreateTargetData) \
++			_macro(LLVMDisposeTargetData) \
++			_macro(LLVMOffsetOfElement) \
++			_macro(LLVMABISizeOfType) \
++			_macro(LLVMInt32TypeInContext) \
++			_macro(LLVMGetTypeContext) \
++			_macro(LLVMInt8TypeInContext)
+ 
+ 		#define IRIDIUM_DYNAMICLLVM_FUNCTION_DECL(_name) \
+ 			extern DynamicFunction<decltype(_name)> _name;
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 5f5d808..f91162c 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -111,6 +111,196 @@ static LLVMValueRef handleFromInteger(LLVMValueRef value, LLVMTypeRef pointerTyp
+ 	return handle;
+ }
+ 
++// lab 3 v82 (Iridium 0049): llvm.memset of zero over a byte range of a local object (Bevy's PBR fragment after the build stream's
++// 0073 inlining: memset(gep i8 %LightingInput, 32), 0, 112) clears its fields). SPIR-V has no byte view of a Function
++// variable, so before translation such a memset becomes typed zero stores to each field it covers, located with the module's
++// own data layout. Only a constant zero over a constant range of an alloca (directly, or through a constant i8 GEP) whose
++// leaves (scalars, vectors, pointers) are each either wholly inside or wholly outside the range is lowered; byte arrays inside
++// the range (padding) are skipped. Anything else stays a call and is refused as before. Kill switch FROSTLINE_IRIDIUM_MEMSET=0.
++static bool zeroLeaves(LLVMBuilderRef b, LLVMTargetDataRef td, LLVMTypeRef rootType, LLVMValueRef root, LLVMTypeRef type, std::vector<LLVMValueRef>& path,
++		uint64_t at, uint64_t lo, uint64_t hi, std::vector<std::pair<std::vector<LLVMValueRef>, LLVMTypeRef>>& stores) {
++	uint64_t size = DynamicLLVM::LLVMABISizeOfType(td, type);
++	if (at + size <= lo || at >= hi) return true;   // outside the range
++	auto kind = DynamicLLVM::LLVMGetTypeKind(type);
++	auto i32 = DynamicLLVM::LLVMInt32TypeInContext(DynamicLLVM::LLVMGetTypeContext(type));
++	if (kind == LLVMStructTypeKind) {
++		unsigned n = DynamicLLVM::LLVMCountStructElementTypes(type);
++		for (unsigned i = 0; i < n; ++i) {
++			path.push_back(DynamicLLVM::LLVMConstInt(i32, i, false));
++			bool ok = zeroLeaves(b, td, rootType, root, DynamicLLVM::LLVMStructGetTypeAtIndex(type, i), path, at + DynamicLLVM::LLVMOffsetOfElement(td, type, i), lo, hi, stores);
++			path.pop_back();
++			if (!ok) return false;
++		}
++		return true;
++	}
++	if (kind == LLVMArrayTypeKind) {
++		auto element = DynamicLLVM::LLVMGetElementType(type);
++		if (DynamicLLVM::LLVMGetTypeKind(element) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(element) == 8) return true;   // padding
++		uint64_t stride = DynamicLLVM::LLVMABISizeOfType(td, element);
++		for (unsigned i = 0; i < DynamicLLVM::LLVMGetArrayLength(type); ++i) {
++			path.push_back(DynamicLLVM::LLVMConstInt(i32, i, false));
++			bool ok = zeroLeaves(b, td, rootType, root, element, path, at + i * stride, lo, hi, stores);
++			path.pop_back();
++			if (!ok) return false;
++		}
++		return true;
++	}
++	if (at < lo || at + size > hi) return false;   // a leaf only partly inside
++	stores.push_back({ path, type });
++	return true;
++}
++
++// lab 3 v82 (Iridium 0049): the scalar leaves of an LLVM type in memory order, each with its byte offset and its index path
++// (struct member / array element / vector lane), using the module's data layout. Used for a vector access that spans several
++// members of a local object (load <4 x float> of { packed_float3, float, <3 x float> }: Bevy's PBR fragment after SROA).
++static void scalarLeaves(LLVMTargetDataRef td, LLVMTypeRef type, uint64_t at, std::vector<uint32_t>& path,
++		std::vector<std::tuple<uint64_t, LLVMTypeRef, std::vector<uint32_t>>>& out, size_t limit) {
++	if (out.size() >= limit) return;
++	switch (DynamicLLVM::LLVMGetTypeKind(type)) {
++		case LLVMStructTypeKind:
++			for (unsigned i = 0; i < DynamicLLVM::LLVMCountStructElementTypes(type) && out.size() < limit; ++i) {
++				path.push_back(i);
++				scalarLeaves(td, DynamicLLVM::LLVMStructGetTypeAtIndex(type, i), at + DynamicLLVM::LLVMOffsetOfElement(td, type, i), path, out, limit);
++				path.pop_back();
++			}
++			break;
++		case LLVMArrayTypeKind:
++		case LLVMVectorTypeKind: {
++			auto element = DynamicLLVM::LLVMGetElementType(type);
++			unsigned n = DynamicLLVM::LLVMGetTypeKind(type) == LLVMArrayTypeKind ? DynamicLLVM::LLVMGetArrayLength(type) : DynamicLLVM::LLVMGetVectorSize(type);
++			uint64_t stride = DynamicLLVM::LLVMGetTypeKind(type) == LLVMArrayTypeKind ? DynamicLLVM::LLVMABISizeOfType(td, element) : DynamicLLVM::LLVMABISizeOfType(td, element);
++			for (unsigned i = 0; i < n && out.size() < limit; ++i) {
++				path.push_back(i);
++				scalarLeaves(td, element, at + i * stride, path, out, limit);
++				path.pop_back();
++			}
++		} break;
++		default:
++			out.emplace_back(at, type, path);
++	}
++}
++
++static unsigned lowerLocalZeroMemsets(LLVMModuleRef module, LLVMValueRef function) {
++	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_MEMSET"); return !(v && !strcmp(v, "0")); }();
++	if (!on || !function) return 0;
++	std::vector<LLVMValueRef> calls;
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			if (!DynamicLLVM::LLVMIsACallInst(inst)) continue;
++			size_t len = 0;
++			const char* name = DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(inst), &len);
++			if (name && std::string_view(name, len).substr(0, 12) == "llvm.memset.") calls.push_back(inst);
++		}
++	}
++	if (calls.empty()) return 0;
++	auto td = DynamicLLVM::LLVMCreateTargetData(DynamicLLVM::LLVMGetDataLayoutStr(module));
++	auto b = DynamicLLVM::LLVMCreateBuilderInContext(DynamicLLVM::LLVMGetModuleContext(module));
++	unsigned lowered = 0;
++	for (auto call : calls) {
++		auto dest = DynamicLLVM::LLVMGetOperand(call, 0), value = DynamicLLVM::LLVMGetOperand(call, 1), length = DynamicLLVM::LLVMGetOperand(call, 2);
++		if (!DynamicLLVM::LLVMIsAConstantInt(value) || DynamicLLVM::LLVMConstIntGetZExtValue(value) != 0 || !DynamicLLVM::LLVMIsAConstantInt(length)) continue;
++		uint64_t offset = 0;
++		auto base = dest;
++		if (DynamicLLVM::LLVMIsAGetElementPtrInst(dest)) {
++			auto source = DynamicLLVM::LLVMGetGEPSourceElementType(dest);
++			if (DynamicLLVM::LLVMGetNumOperands(dest) != 2 || DynamicLLVM::LLVMGetTypeKind(source) != LLVMIntegerTypeKind || DynamicLLVM::LLVMGetIntTypeWidth(source) != 8 ||
++				!DynamicLLVM::LLVMIsAConstantInt(DynamicLLVM::LLVMGetOperand(dest, 1))) continue;
++			offset = DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(dest, 1));
++			base = DynamicLLVM::LLVMGetOperand(dest, 0);
++		}
++		if (!DynamicLLVM::LLVMIsAInstruction(base) || DynamicLLVM::LLVMGetInstructionOpcode(base) != LLVMAlloca) continue;
++		auto type = DynamicLLVM::LLVMGetAllocatedType(base);
++		std::vector<LLVMValueRef> path { DynamicLLVM::LLVMConstInt(DynamicLLVM::LLVMInt32TypeInContext(DynamicLLVM::LLVMGetModuleContext(module)), 0, false) };
++		std::vector<std::pair<std::vector<LLVMValueRef>, LLVMTypeRef>> stores;
++		uint64_t end = offset + DynamicLLVM::LLVMConstIntGetZExtValue(length);
++		if (end > DynamicLLVM::LLVMABISizeOfType(td, type) || !zeroLeaves(b, td, type, base, type, path, 0, offset, end, stores)) continue;
++		DynamicLLVM::LLVMPositionBuilderBefore(b, call);
++		for (auto& [indices, leaf] : stores) {
++			auto at = indices.size() == 1 ? base : DynamicLLVM::LLVMBuildGEP2(b, type, base, indices.data(), indices.size(), "fl.zero");
++			DynamicLLVM::LLVMBuildStore(b, DynamicLLVM::LLVMConstNull(leaf), at);
++		}
++		DynamicLLVM::LLVMInstructionEraseFromParent(call);
++		if (DynamicLLVM::LLVMIsAGetElementPtrInst(dest) && !DynamicLLVM::LLVMGetFirstUse(dest)) DynamicLLVM::LLVMInstructionEraseFromParent(dest);
++		++lowered;
++	}
++	DynamicLLVM::LLVMDisposeBuilder(b);
++	DynamicLLVM::LLVMDisposeTargetData(td);
++	return lowered;
++}
++
++// lab 3 v82 (Iridium 0049): llvm.memcpy of a constant length into a local object (an alloca, directly or through a constant i8
++// GEP) from any pointer: one typed load from the source at each copied scalar leaf's byte offset, stored into that leaf
++// (MEASURED: Bevy's PBR fragment copies 24 bytes of its View constant buffer into a local { float, float, float, [12 x i8] }).
++// Byte leaves (padding) are not copied. A leaf only partly inside the range leaves the call as it was (refused as before).
++// Kill switch FROSTLINE_IRIDIUM_MEMSET=0 (with the memset lowering).
++static unsigned lowerLocalMemcpys(LLVMModuleRef module, LLVMValueRef function) {
++	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_MEMSET"); return !(v && !strcmp(v, "0")); }();
++	if (!on || !function) return 0;
++	std::vector<LLVMValueRef> calls;
++	for (auto bb = DynamicLLVM::LLVMGetFirstBasicBlock(function); bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++		for (auto inst = DynamicLLVM::LLVMGetFirstInstruction(bb); inst; inst = DynamicLLVM::LLVMGetNextInstruction(inst)) {
++			if (!DynamicLLVM::LLVMIsACallInst(inst)) continue;
++			size_t len = 0;
++			const char* name = DynamicLLVM::LLVMGetValueName2(DynamicLLVM::LLVMGetCalledValue(inst), &len);
++			if (name && std::string_view(name, len).substr(0, 12) == "llvm.memcpy.") calls.push_back(inst);
++		}
++	}
++	if (calls.empty()) return 0;
++	auto context = DynamicLLVM::LLVMGetModuleContext(module);
++	auto i8 = DynamicLLVM::LLVMInt8TypeInContext(context);
++	auto i32 = DynamicLLVM::LLVMInt32TypeInContext(context);
++	auto i64 = DynamicLLVM::LLVMInt64TypeInContext(context);
++	auto td = DynamicLLVM::LLVMCreateTargetData(DynamicLLVM::LLVMGetDataLayoutStr(module));
++	auto b = DynamicLLVM::LLVMCreateBuilderInContext(context);
++	unsigned lowered = 0;
++	for (auto call : calls) {
++		auto dest = DynamicLLVM::LLVMGetOperand(call, 0), source = DynamicLLVM::LLVMGetOperand(call, 1), length = DynamicLLVM::LLVMGetOperand(call, 2);
++		if (!DynamicLLVM::LLVMIsAConstantInt(length)) continue;
++		uint64_t start = 0;
++		auto base = dest;
++		if (DynamicLLVM::LLVMIsAGetElementPtrInst(dest)) {
++			auto st = DynamicLLVM::LLVMGetGEPSourceElementType(dest);
++			if (DynamicLLVM::LLVMGetNumOperands(dest) != 2 || DynamicLLVM::LLVMGetTypeKind(st) != LLVMIntegerTypeKind || DynamicLLVM::LLVMGetIntTypeWidth(st) != 8 ||
++				!DynamicLLVM::LLVMIsAConstantInt(DynamicLLVM::LLVMGetOperand(dest, 1))) continue;
++			start = DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(dest, 1));
++			base = DynamicLLVM::LLVMGetOperand(dest, 0);
++		}
++		if (!DynamicLLVM::LLVMIsAInstruction(base) || DynamicLLVM::LLVMGetInstructionOpcode(base) != LLVMAlloca) continue;
++		auto type = DynamicLLVM::LLVMGetAllocatedType(base);
++		uint64_t end = start + DynamicLLVM::LLVMConstIntGetZExtValue(length);
++		std::vector<std::tuple<uint64_t, LLVMTypeRef, std::vector<uint32_t>>> leaves;
++		std::vector<uint32_t> walk;
++		scalarLeaves(td, type, 0, walk, leaves, SIZE_MAX);
++		bool ok = end <= DynamicLLVM::LLVMABISizeOfType(td, type);
++		std::vector<std::tuple<uint64_t, LLVMTypeRef, std::vector<uint32_t>>> copied;
++		for (auto& leaf : leaves) {
++			auto [at, leafType, path] = leaf;
++			uint64_t size = DynamicLLVM::LLVMABISizeOfType(td, leafType);
++			if (at + size <= start || at >= end) continue;
++			if (DynamicLLVM::LLVMGetTypeKind(leafType) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(leafType) == 8) continue;   // padding
++			if (at < start || at + size > end) { ok = false; break; }
++			copied.push_back(leaf);
++		}
++		if (!ok) continue;
++		DynamicLLVM::LLVMPositionBuilderBefore(b, call);
++		for (auto& [at, leafType, path] : copied) {
++			LLVMValueRef offset = DynamicLLVM::LLVMConstInt(i64, at - start, false);
++			auto from = at == start ? source : DynamicLLVM::LLVMBuildGEP2(b, i8, source, &offset, 1, "fl.copy.src");
++			auto value = DynamicLLVM::LLVMBuildLoad2(b, leafType, from, "fl.copy");
++			std::vector<LLVMValueRef> indices { DynamicLLVM::LLVMConstInt(i32, 0, false) };
++			for (auto index : path) indices.push_back(DynamicLLVM::LLVMConstInt(i32, index, false));
++			auto to = indices.size() == 1 ? base : DynamicLLVM::LLVMBuildGEP2(b, type, base, indices.data(), indices.size(), "fl.copy.dst");
++			DynamicLLVM::LLVMBuildStore(b, value, to);
++		}
++		DynamicLLVM::LLVMInstructionEraseFromParent(call);
++		if (DynamicLLVM::LLVMIsAGetElementPtrInst(dest) && !DynamicLLVM::LLVMGetFirstUse(dest)) DynamicLLVM::LLVMInstructionEraseFromParent(dest);
++		++lowered;
++	}
++	DynamicLLVM::LLVMDisposeBuilder(b);
++	DynamicLLVM::LLVMDisposeTargetData(td);
++	return lowered;
++}
++
+ static unsigned foldHandleIntegerRoundTrips(LLVMModuleRef module, LLVMValueRef function) {
+ 	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_HANDLE_FOLD"); return !(v && !strcmp(v, "0")); }();
+ 	if (!on || !function) return 0;
+@@ -566,6 +756,8 @@ Iridium::AIR::Function::Function(Type type, const std::string& name, const void*
+ 		throw std::runtime_error("Function not found in LLVM module: " + _name);
+ 	}
+ 	foldHandleIntegerRoundTrips(moduleRef, _function);   // lab 3 v82 (Iridium 0048)
++	lowerLocalZeroMemsets(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
++	lowerLocalMemcpys(moduleRef, _function);   // lab 3 v82 (Iridium 0049)
+ 	// lab 3 v79 (indium 0036): a select between two constant or device pointers whose every user is a load becomes a select of
+ 	// the two loads; SPIR-V cannot select between pointers of different storage classes. Both loads run, so only selects whose
+ 	// sides are globals or pointers the function never compares (with null or otherwise) are rewritten; RealityKit's
+@@ -1890,7 +2082,12 @@ static Iridium::SPIRV::ResultID integerTypeWithSign(Iridium::SPIRV::Builder& bui
+ 		return builder.declareType(Type(Type::VectorTag {}, type.entryCount, integerTypeWithSign(builder, type.targetType, isSigned)));
+ 	}
+ 	if (type.backingType != Type::BackingType::Integer) {
+-		throw ImpossibleResultID("expected an integer type");
++		std::string at;
++		if (g_currentInstruction) {
++			if (auto printed = Iridium::DynamicLLVM::LLVMPrintValueToString(g_currentInstruction)) { at = printed; Iridium::DynamicLLVM::LLVMDisposeMessage(printed); }
++			if (at.size() > 200) at.resize(200);
++		}
++		throw ImpossibleResultID("expected an integer type" + (at.empty() ? std::string() : " (at" + at + ")"));
+ 	}
+ 	return builder.declareType(Type(Type::IntegerTag {}, type.scalarWidth, isSigned));
+ }
+@@ -4722,6 +4919,22 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 						}
+ 					}
+ 
++					// lab 3 v82 (Iridium 0049): trunc to i1 (or <N x i1>), a SPIR-V bool, keeps the lowest bit: (x & 1) != 0 (OpUConvert
++					// takes only integers; MEASURED: Bevy's PBR fragment after the build stream's 0073 inlining, trunc i32 to i1)
++					if (opcode == LLVMTrunc) {
++						auto resultType = DynamicLLVM::LLVMTypeOf(inst);
++						auto scalarResult = DynamicLLVM::LLVMGetTypeKind(resultType) == LLVMVectorTypeKind ? DynamicLLVM::LLVMGetElementType(resultType) : resultType;
++						if (DynamicLLVM::LLVMGetTypeKind(scalarResult) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(scalarResult) == 1) {
++							auto sourceTypeID = llvmTypeToSPIRVType(builder, DynamicLLVM::LLVMTypeOf(source));
++							auto low = builder.encodeOp(SPIRV::Opcode::BitwiseAnd, sourceTypeID, { argument, integerConstantOfType(builder, sourceTypeID, 1) });
++							builder.setResultType(low, sourceTypeID);
++							resID = builder.encodeOp(SPIRV::Opcode::INotEqual, type, { low, integerConstantOfType(builder, sourceTypeID, 0) });
++							builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++							builder.setResultType(resID, type);
++							break;
++						}
++					}
++
+ 					switch (opcode) {
+ 						case LLVMSExt: resID = builder.encodeOp(SPIRV::Opcode::SConvert, type, { argument }); break;
+ 						case LLVMTrunc: resID = encodeUnsignedResultOp(builder, SPIRV::Opcode::UConvert, type, { argument }); break;
+@@ -4866,8 +5079,91 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 								builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
+ 								builder.setResultType(resID, type);
+ 								break;
++							} else if (loadType && loadType->backingType == SPIRV::Type::BackingType::Vector && loadType->entryCount == 4 &&
++								[&] {
++									// lab 3 v82 (Iridium 0049): a float3 slot read as 4 lanes (the store case below has the reason);
++									// lane 3 is the slot's padding, read as lane 0's value (any value is right: LLVM never uses it)
++									auto vec3 = builder.declareType(SPIRV::Type(SPIRV::Type::VectorTag {}, 3, loadType->targetType));
++									path = {};
++									bool direct = opType.targetType == vec3;
++									if (!direct && !firstMemberPath(builder, opType.targetType, vec3, path)) return false;
++									auto vec3PtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, opType.pointerStorageClass, vec3, 8));
++									auto source = op;
++									if (!direct) {
++										source = builder.encodeAccessChain(vec3PtrType, op, path);
++										builder.setResultType(source, vec3PtrType);
++									}
++									auto three = builder.encodeLoad(vec3, source, 0);
++									builder.setResultType(three, vec3);
++									auto resID = builder.encodeOp(SPIRV::Opcode::VectorShuffle, type, { three, three, 0, 1, 2, 0 });
++									builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++									builder.setResultType(resID, type);
++									return true;
++								}()) {
++								break;
++							} else if (loadType && loadType->backingType == SPIRV::Type::BackingType::Vector &&
++								[&] {
++									// lab 3 v82 (Iridium 0049): the vector's lanes are consecutive scalars of the local object, wherever
++									// its members put them; checked against the module's data layout, lane k at byte k * size
++									// the pointer: the alloca itself, or a constant i8 GEP into it
++									auto base = DynamicLLVM::LLVMGetOperand(inst, 0);
++									uint64_t start = 0;
++									if (DynamicLLVM::LLVMIsAGetElementPtrInst(base)) {
++										auto source = DynamicLLVM::LLVMGetGEPSourceElementType(base);
++										if (DynamicLLVM::LLVMGetNumOperands(base) != 2 || DynamicLLVM::LLVMGetTypeKind(source) != LLVMIntegerTypeKind ||
++											DynamicLLVM::LLVMGetIntTypeWidth(source) != 8 || !DynamicLLVM::LLVMIsAConstantInt(DynamicLLVM::LLVMGetOperand(base, 1))) return false;
++										start = DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(base, 1));
++										base = DynamicLLVM::LLVMGetOperand(base, 0);
++									}
++									if (!DynamicLLVM::LLVMIsAInstruction(base) || DynamicLLVM::LLVMGetInstructionOpcode(base) != LLVMAlloca) return false;
++									auto allocated = DynamicLLVM::LLVMGetAllocatedType(base);
++									auto td = DynamicLLVM::LLVMCreateTargetData(DynamicLLVM::LLVMGetDataLayoutStr(_module.get()));
++									std::vector<std::tuple<uint64_t, LLVMTypeRef, std::vector<uint32_t>>> all, leaves;
++									std::vector<uint32_t> walk;
++									scalarLeaves(td, allocated, 0, walk, all, SIZE_MAX);
++									auto element = DynamicLLVM::LLVMGetElementType(targetType);
++									uint64_t size = DynamicLLVM::LLVMABISizeOfType(td, element);
++									DynamicLLVM::LLVMDisposeTargetData(td);
++									// lanes past the object's last scalar may only cover padding bytes ([N x i8] members): such a
++									// lane has no value in the object and reads as lane 0 (Metal float3 padding; LLVM never uses it)
++									uint64_t paddingBytes = 0, endByte = start + loadType->entryCount * size;
++									for (auto& leaf : all) {
++										uint64_t at = std::get<0>(leaf);
++										if (at < start || at >= endByte) continue;
++										auto leafType = std::get<1>(leaf);
++										if (DynamicLLVM::LLVMGetTypeKind(leafType) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(leafType) == 8) { ++paddingBytes; continue; }
++										leaves.push_back(leaf);
++									}
++									if (leaves.empty() || leaves.size() > loadType->entryCount) return false;
++									for (size_t k = 0; k < leaves.size(); ++k) {
++										if (std::get<0>(leaves[k]) != start + k * size || std::get<1>(leaves[k]) != element) return false;
++									}
++									if (paddingBytes != (loadType->entryCount - leaves.size()) * size) return false;
++									op = llvmValueToResultID(builder, base);   // the local object's own variable
++									auto lanePtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, opType.pointerStorageClass, loadType->targetType, 8));
++									std::vector<SPIRV::ResultID> lanes;
++									for (auto& leaf : leaves) {
++										std::vector<SPIRV::ResultID> chain;
++										for (auto index : std::get<2>(leaf)) chain.push_back(builder.declareConstantScalar<int32_t>(static_cast<int32_t>(index)));
++										auto lanePtr = builder.encodeAccessChain(lanePtrType, op, chain);
++										builder.setResultType(lanePtr, lanePtrType);
++										auto lane = builder.encodeLoad(loadType->targetType, lanePtr, 0);
++										builder.setResultType(lane, loadType->targetType);
++										lanes.push_back(lane);
++									}
++									while (lanes.size() < loadType->entryCount) lanes.push_back(lanes[0]);
++									auto resID = builder.encodeOp(SPIRV::Opcode::CompositeConstruct, type, lanes);
++									builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++									builder.setResultType(resID, type);
++									return true;
++								}()) {
++								break;
+ 							} else {
+-								throw ImpossibleResultID("load reinterprets a local or constant object");
++								std::string at;
++								if (auto printed = DynamicLLVM::LLVMPrintValueToString(inst)) { at = printed; DynamicLLVM::LLVMDisposeMessage(printed); }
++								std::string from;
++								if (auto printed = DynamicLLVM::LLVMPrintValueToString(DynamicLLVM::LLVMGetOperand(inst, 0))) { from = printed; DynamicLLVM::LLVMDisposeMessage(printed); }
++								throw ImpossibleResultID("load reinterprets a local or constant object (at " + at.substr(0, 200) + "; from " + from.substr(0, 200) + ")");
+ 							}
+ 						}
+ 						alignment = 0;
+@@ -4954,8 +5250,30 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 									builder.encodeStore(lanePtr, lane, 0);
+ 								}
+ 								break;
++							} else if (valueType && valueType->backingType == SPIRV::Type::BackingType::Vector && valueType->entryCount == 4 &&
++								[&] {
++									// lab 3 v82 (Iridium 0049): a float3 slot written as 4 lanes. Metal's <3 x T> occupies 4 lanes of
++									// storage, so LLVM widens its stores to <4 x T> (lane 3 is the padding, poison in every case seen:
++									// Bevy's PBR fragment and atmosphere compute). Store lanes 0..2 into the <3 x T> the pointer reaches.
++									auto vec3 = builder.declareType(SPIRV::Type(SPIRV::Type::VectorTag {}, 3, valueType->targetType));
++									path = {};
++									bool direct = opType.targetType == vec3;
++									if (!direct && !firstMemberPath(builder, opType.targetType, vec3, path)) return false;
++									auto vec3PtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, opType.pointerStorageClass, vec3, 8));
++									auto target = ptr;
++									if (!direct) {
++										target = builder.encodeAccessChain(vec3PtrType, ptr, path);
++										builder.setResultType(target, vec3PtrType);
++									}
++									auto three = builder.encodeOp(SPIRV::Opcode::VectorShuffle, vec3, { val, val, 0, 1, 2 });
++									builder.encodeStore(target, three, 0);
++									return true;
++								}()) {
++								break;
+ 							} else {
+-								throw ImpossibleResultID("store reinterprets a local object");
++								std::string at;
++								if (auto printed = DynamicLLVM::LLVMPrintValueToString(inst)) { at = printed; DynamicLLVM::LLVMDisposeMessage(printed); }
++								throw ImpossibleResultID("store reinterprets a local object (at " + at.substr(0, 200) + ")");
+ 							}
+ 						}
+ 						alignment = 0;
+-- 
+2.43.0
+

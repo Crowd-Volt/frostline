@@ -1,0 +1,184 @@
+From 54076361486515e93b38d32b21f036f0817d5be8 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 21:15:06 +0000
+Subject: [PATCH 1/4] fix(iridium): read a constant sampler state given as
+ scalar i64 or [2 x i64] (0046)
+
+---
+ src/iridium/air.cpp                           | 26 ++++-
+ test/sampler-state-forms/README.md            | 20 ++++
+ .../sampler-state-forms.cpp                   | 97 +++++++++++++++++++
+ 3 files changed, 142 insertions(+), 1 deletion(-)
+ create mode 100644 test/sampler-state-forms/README.md
+ create mode 100644 test/sampler-state-forms/sampler-state-forms.cpp
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 8875259..a764685 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -4011,8 +4011,32 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			std::vector<LLVMValueRef> suboperands(DynamicLLVM::LLVMGetMDNodeNumOperands(operand));
+ 			DynamicLLVM::LLVMGetMDNodeOperands(operand, suboperands.data());
+ 
++			// two encodings of the packed state are in the field: a scalar i64 initializer (what flmslc emits, and what sealed kits
++			// up to 4.34 read) and the [2 x i64] constant Apple's compiler emits, whose word 0 holds the same bit layout (word 1 is 0 in
++			// every measured sampler). Read word 0 of either.
+ 			auto init = DynamicLLVM::LLVMGetInitializer(suboperands[1]);
+-			auto val = DynamicLLVM::LLVMConstIntGetZExtValue(init);
++			uint64_t val = 0;
++			switch (DynamicLLVM::LLVMGetValueKind(init)) {
++				case LLVMConstantIntValueKind:
++					val = DynamicLLVM::LLVMConstIntGetZExtValue(init);
++					break;
++				case LLVMConstantDataArrayValueKind:
++				case LLVMConstantArrayValueKind: {
++					auto arrayType = DynamicLLVM::LLVMTypeOf(init);
++					auto elementType = DynamicLLVM::LLVMGetElementType(arrayType);
++					if (DynamicLLVM::LLVMGetArrayLength(arrayType) < 1 || DynamicLLVM::LLVMGetTypeKind(elementType) != LLVMIntegerTypeKind || DynamicLLVM::LLVMGetIntTypeWidth(elementType) != 64) {
++						throw ImpossibleResultID("constant sampler state is an array but not of 64-bit words");
++					}
++					auto word0 = DynamicLLVM::LLVMGetValueKind(init) == LLVMConstantDataArrayValueKind ? DynamicLLVM::LLVMGetElementAsConstant(init, 0) : DynamicLLVM::LLVMGetOperand(init, 0);
++					val = DynamicLLVM::LLVMConstIntGetZExtValue(word0);
++					break;
++				}
++				case LLVMConstantAggregateZeroValueKind:
++					val = 0;
++					break;
++				default:
++					throw ImpossibleResultID("constant sampler state has an unsupported initializer");
++			}
+ 
+ 			declareEmbeddedSampler(val, reinterpret_cast<uintptr_t>(suboperands[1]));
+ 		}
+diff --git a/test/sampler-state-forms/README.md b/test/sampler-state-forms/README.md
+new file mode 100644
+index 0000000..5285cb0
+--- /dev/null
++++ b/test/sampler-state-forms/README.md
+@@ -0,0 +1,20 @@
++`sampler-state-forms.cpp` authors one fragment function per encoding of a constant sampler named by `air.sampler_states`
++and checks that both give the same embedded sampler:
++
++- **scalar:** `@__air_sampler_state = internal addrspace(2) constant i64 <packed>`, the form flmslc emits and sealed
++  kits up to 4.34 read;
++- **reference:** `constant [2 x i64] [i64 <packed>, i64 0]`, the form Apple's compiler emits (word 0 holds the same bit
++  layout; word 1 was 0 in every sampler measured in `inbox/lab3/sample-compare-air.md`).
++
++The packed state (repeat / clamp to edge / clamp to edge, linear mag, nearest min, no mip filter, normalized, compare
++less_equal, LOD 0 to 10) is authored from the layout documented in `air.cpp`. Nothing comes from third-party compiler output.
++
++From the repository root (`$OUT` is a scratch directory):
++
++```sh
++c++ -std=c++17 -ffunction-sections -fdata-sections '-DHOST_LLVM_LIBNAME="libLLVM.so"' -Iinclude -Iprivate-include test/sampler-state-forms/sampler-state-forms.cpp src/iridium/spirv.cpp src/iridium/dynamic-llvm.cpp -Wl,--gc-sections -lLLVM -ldl -o "$OUT/ssf"
++"$OUT/ssf" "$OUT/scalar.spv" "$OUT/array.spv" && for s in scalar array; do spirv-val --target-env vulkan1.3 --relax-block-layout --scalar-block-layout "$OUT/$s.spv"; done
++```
++
++Before the change: the scalar form passes; the `[2 x i64]` form reads garbage from `LLVMConstIntGetZExtValue` on an array
++(state WRONG, or a crash). After: both report one embedded sampler with the authored state and validate, exit 0.
+diff --git a/test/sampler-state-forms/sampler-state-forms.cpp b/test/sampler-state-forms/sampler-state-forms.cpp
+new file mode 100644
+index 0000000..7f7f6b3
+--- /dev/null
++++ b/test/sampler-state-forms/sampler-state-forms.cpp
+@@ -0,0 +1,97 @@
++#include "../../src/iridium/air.cpp"
++#include <cstdio>
++#include <cstdlib>
++#include <llvm-c/BitWriter.h>
++// Authored fragment functions that sample a texture through a constant sampler named by "air.sampler_states", once per
++// encoding of the packed state: a scalar i64 initializer (flmslc's form) and a [2 x i64] initializer whose word 0 holds the
++// state and word 1 is 0 (the form documented in inbox/lab3/sample-compare-air.md). Both must give the same embedded sampler.
++// The state is authored from the bit layout in air.cpp; nothing here comes from third-party compiler output.
++static bool translate(int form, const char *outPath) {
++    auto c = LLVMContextCreate();
++    auto m = LLVMModuleCreateWithNameInContext("authored-sampler-state-form", c);
++    auto ptr1 = LLVMPointerTypeInContext(c, 1);
++    auto ptr2 = LLVMPointerTypeInContext(c, 2);
++    auto f32 = LLVMFloatTypeInContext(c);
++    auto i1 = LLVMInt1TypeInContext(c);
++    auto i8 = LLVMInt8TypeInContext(c);
++    auto i32 = LLVMInt32TypeInContext(c);
++    auto i64 = LLVMInt64TypeInContext(c);
++    auto vec2 = LLVMVectorType(f32, 2);
++    auto ivec2 = LLVMVectorType(i32, 2);
++    auto vec4 = LLVMVectorType(f32, 4);
++    LLVMTypeRef resultMembers[] = {vec4, i8};
++    auto result = LLVMStructTypeInContext(c, resultMembers, 2, 0);
++    LLVMTypeRef sampleParams[] = {ptr1, ptr2, vec2, i1, ivec2, i1, f32, i32};
++    auto sample = LLVMAddFunction(m, "air.sample_texture_2d.v4f32", LLVMFunctionType(result, sampleParams, 8, 0));
++    // s = repeat, t/r = clamp to edge, mag linear, min nearest, no mip filter, normalized, compare less_equal,
++    // anisotropy 1, LOD 0..10.0
++    uint64_t packed = 2ull | (1ull << 3) | (1ull << 6) | (1ull << 9) | (2ull << 16) | (uint64_t(0x4900) << 40);
++    LLVMValueRef init;
++    if (form == 0) {
++        init = LLVMConstInt(i64, packed, 0);
++    } else {
++        LLVMValueRef words[] = {LLVMConstInt(i64, packed, 0), LLVMConstInt(i64, 0, 0)};
++        init = LLVMConstArray(i64, words, 2);
++    }
++    auto state = LLVMAddGlobalInAddressSpace(m, LLVMTypeOf(init), "__air_sampler_state", 2);
++    LLVMSetInitializer(state, init);
++    LLVMSetGlobalConstant(state, 1);
++    LLVMSetLinkage(state, LLVMInternalLinkage);
++    auto str = [&](const char *s) { return LLVMMDStringInContext(c, s, std::strlen(s)); };
++    auto n = [&](unsigned x) { return LLVMConstInt(i32, x, 0); };
++    LLVMValueRef stateNode[] = {str("air.sampler_state"), state};
++    LLVMAddNamedMetadataOperand(m, "air.sampler_states", LLVMMDNodeInContext(c, stateNode, 2));
++    LLVMTypeRef params[] = {ptr1};
++    const char *name = "authoredFragment";
++    auto fn = LLVMAddFunction(m, name, LLVMFunctionType(LLVMVoidTypeInContext(c), params, 1, 0));
++    auto writer = LLVMCreateBuilderInContext(c);
++    LLVMPositionBuilderAtEnd(writer, LLVMAppendBasicBlockInContext(c, fn, "entry"));
++    LLVMValueRef args[] = {LLVMGetParam(fn, 0), state, LLVMConstNull(vec2), LLVMConstInt(i1, 0, 0),
++                           LLVMConstNull(ivec2), LLVMConstInt(i1, 0, 0), LLVMConstReal(f32, 0), LLVMConstInt(i32, 0, 0)};
++    LLVMBuildCall2(writer, LLVMGlobalGetValueType(sample), sample, args, 8, "sampled");
++    LLVMBuildRetVoid(writer);
++    LLVMValueRef texture[] = {n(0), str("air.texture"), str("air.location_index"), n(0), n(1), str("air.sample"),
++                              str("air.arg_type_name"), str("texture2d<float, sample>")};
++    LLVMValueRef descriptors[] = {LLVMMDNodeInContext(c, texture, 8)};
++    LLVMValueRef root[] = {fn, LLVMMDNodeInContext(c, nullptr, 0), LLVMMDNodeInContext(c, descriptors, 1)};
++    LLVMAddNamedMetadataOperand(m, "air.fragment", LLVMMDNodeInContext(c, root, 3));
++    auto bitcode = LLVMWriteBitcodeToMemoryBuffer(m);
++    Iridium::SPIRV::Builder b;
++    b.setVersion(1, 5);
++    b.requireCapability(Iridium::SPIRV::Capability::Shader);
++    b.requireCapability(Iridium::SPIRV::Capability::PhysicalStorageBufferAddresses);
++    b.requireCapability(Iridium::SPIRV::Capability::Int64);
++    b.setAddressingModel(Iridium::SPIRV::AddressingModel::PhysicalStorageBuffer64);
++    b.setMemoryModel(Iridium::SPIRV::MemoryModel::GLSL450);
++    Iridium::OutputInfo info;
++    Iridium::AIR::Function translated(Iridium::AIR::Function::Type::Fragment, name, LLVMGetBufferStart(bitcode), LLVMGetBufferSize(bitcode));
++    translated.analyze(b, info);
++    auto &samplers = info.functionInfos[name].embeddedSamplers;
++    using S = Iridium::EmbeddedSampler;
++    bool matches = samplers.size() == 1 && samplers[0].widthAddressMode == S::AddressMode::Repeat
++        && samplers[0].heightAddressMode == S::AddressMode::ClampToEdge && samplers[0].depthAddressMode == S::AddressMode::ClampToEdge
++        && samplers[0].magnificationFilter == S::Filter::Linear && samplers[0].minificationFilter == S::Filter::Nearest
++        && samplers[0].mipmapFilter == S::MipFilter::None && samplers[0].usesNormalizedCoordinates
++        && samplers[0].compareFunction == S::CompareFunction::LessEqual && samplers[0].anisotropyLevel == 1
++        && samplers[0].lodMin == 0.0f && samplers[0].lodMax == 10.0f;
++    std::printf("%s form: %zu embedded sampler(s), state %s\n", form == 0 ? "scalar i64" : "[2 x i64]", samplers.size(), matches ? "as authored" : "WRONG");
++    size_t size;
++    void *bytes = b.finalize(size);
++    FILE *f = std::fopen(outPath, "wb");
++    if (!f)
++        return false;
++    std::fwrite(bytes, 1, size, f);
++    std::fclose(f);
++    std::free(bytes);
++    return matches;
++}
++int main(int argc, char **argv) try {
++    if (argc != 3 || !Iridium::DynamicLLVM::init())
++        return 2;
++    bool ok = translate(0, argv[1]);
++    ok = translate(1, argv[2]) && ok;
++    return ok ? 0 : 5;
++} catch (const std::exception &e) {
++    std::fprintf(stderr, "%s\n", e.what());
++    return 1;
++}
+-- 
+2.43.0
+

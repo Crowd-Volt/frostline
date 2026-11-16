@@ -1,0 +1,62 @@
+"""Public down must not turn a rejected cleanup inspection into safe-stop success."""
+import ast
+from pathlib import Path
+import subprocess
+import types
+import unittest
+from unittest.mock import Mock
+
+SOURCE = Path(__file__).resolve().parents[1] / 'frostline.py'
+
+
+def harness(results):
+    names = {'Fail', 'killrun', 'reap_leftovers', '_cmd_down'}
+    nodes = [n for n in ast.parse(SOURCE.read_text()).body
+             if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
+    session = dict(id='test-session', state='ended', prefix='/isolated/dn-test/p')
+    run = Mock(side_effect=results)
+    ns = dict(Path=Path, CANON=Path('/kit'), R=Path('/isolated'), INSTALLED=True,
+              subprocess=types.SimpleNamespace(run=run),
+              roots=lambda s: [s['prefix']], read_session=lambda: session,
+              supervisor_alive=lambda s: False,
+              shutdown_resources=lambda s, left: {'cleanup_verified': not left})
+    exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
+    return ns, run
+
+
+def result(rc=0, stdout='', stderr=''):
+    return subprocess.CompletedProcess([], rc, stdout, stderr)
+
+
+class DownInspectionTest(unittest.TestCase):
+    def test_rejected_inspection_cannot_report_success(self):
+        ns, run = harness([result(1, stderr='sudo: a password is required')])
+        with self.assertRaises(ns['Fail']) as raised:
+            ns['_cmd_down'](None)
+        self.assertEqual(raised.exception.kind, 'cleanup-failed')
+        self.assertEqual(raised.exception.extra['returncode'], 1)
+        self.assertEqual(run.call_count, 1)
+
+    def test_failed_signal_or_final_inspection_cannot_report_success(self):
+        for replies in ([result(stdout='owned 123 runtime'), result(1), result()],
+                        [result(stdout='owned 123 runtime'), result(), result(1)]):
+            with self.subTest(replies=replies):
+                ns, _ = harness(replies)
+                with self.assertRaises(ns['Fail']):
+                    ns['_cmd_down'](None)
+
+    def test_verified_empty_and_successful_reap(self):
+        for replies in ([result()], [result(stdout='owned 123 runtime'), result(), result()]):
+            ns, _ = harness(replies)
+            out = ns['_cmd_down'](None)
+            self.assertTrue(out['ok'])
+            self.assertEqual(out['leftover'], [])
+
+    def test_verified_survivor_is_not_success(self):
+        ns, _ = harness([result(stdout='owned 123 runtime'), result(),
+                         result(stdout='owned 123 runtime')])
+        self.assertFalse(ns['_cmd_down'](None)['ok'])
+
+
+if __name__ == '__main__':
+    unittest.main()

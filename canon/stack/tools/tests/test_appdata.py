@@ -109,9 +109,71 @@ class PeriodicSave(unittest.TestCase):
             self.assertTrue(out['periodic'])
             self.assertEqual(out.get('vanished'), 1)
             self.assertTrue((store / 'home/Documents').is_dir())
-            self.assertTrue((store / '.save.lock').exists())
+            self.assertTrue((d / '.s.lock').exists())   # canon4.36: beside the store, not in it
         finally:
             shutil.rmtree(d)
+
+
+class StoreSafety(unittest.TestCase):
+    """canon4.36 (lab 2 t104): a crash mid-save, a late periodic save, writers outside the save"""
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.prefix, self.store = self.d / 'p', self.d / 'appdata/default/org.example.app'
+        (self.prefix / 'Users/runner/Documents').mkdir(parents=True)
+        (self.prefix / '.frostline-appdata.json').write_text('{"restore": "restored"}')
+
+    def tearDown(self):
+        shutil.rmtree(self.d)
+
+    def note(self, text):
+        (self.prefix / 'Users/runner/Documents/note.txt').write_text(text)
+
+    def test_crash_between_renames_keeps_the_last_save(self):
+        self.note('v1')
+        self.assertTrue(appdata.save(self.prefix, self.store, periodic=True)['saved'])
+        os.rename(self.store / 'home', self.store / 'home.old')   # the state a crash after the first rename leaves
+        users = self.d / 'p2/Users/runner'
+        users.mkdir(parents=True)
+        r = _runner_restore()(users, self.store, set(), str(self.d / 'p2'))
+        self.assertEqual(r['restore'], 'restored')
+        self.assertEqual((users / 'Documents/note.txt').read_text(), 'v1')
+        (self.prefix / 'Users/runner/Documents/note.txt').unlink()
+        (self.prefix / 'Users/runner/Documents/other').write_text('x')
+        real = appdata._entry
+
+        def crash(e, src, dst, counts):
+            raise RuntimeError('killed mid-copy')
+        appdata._entry = crash
+        try:
+            with self.assertRaises(RuntimeError):
+                appdata.save(self.prefix, self.store, periodic=True)
+        finally:
+            appdata._entry = real
+        self.assertEqual((self.store / 'home/Documents/note.txt').read_text(), 'v1')   # healed, and the partial copy did not land
+        self.assertTrue(appdata.save(self.prefix, self.store)['saved'])
+        self.assertFalse((self.store / 'home.old').exists() or (self.store / 'home.new').exists())
+
+    def test_periodic_after_final_or_teardown_does_nothing(self):
+        self.note('final')
+        self.assertTrue(appdata.save(self.prefix, self.store)['saved'])
+        self.note('late')
+        out = appdata.save(self.prefix, self.store, periodic=True)
+        self.assertFalse(out['saved'])
+        self.assertEqual((self.store / 'home/Documents/note.txt').read_text(), 'final')
+        (self.prefix / '.frostline-appdata-final').unlink()
+        (self.prefix / '.frostline-teardown').touch()
+        self.assertFalse(appdata.save(self.prefix, self.store, periodic=True)['saved'])
+
+    def test_lock_is_beside_the_store_and_exclusive(self):
+        import fcntl
+        self.note('x')
+        with appdata.store_lock(self.store):
+            lk = open(self.store.parent / ('.%s.lock' % self.store.name))
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lk.close()
+        self.assertTrue(appdata.save(self.prefix, self.store)['saved'])
+        self.assertFalse((self.store / '.save.lock').exists())
 
 if __name__ == '__main__':
     unittest.main()

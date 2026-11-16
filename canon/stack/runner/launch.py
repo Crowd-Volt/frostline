@@ -30,6 +30,7 @@ FL_TMP = FL_STATE / 'tmp' if INSTALLED else Path('/run/ios-linux-lab-1000/tmp')
 # canon4.15: canon's accepted variant tokens (the launcher asserts every token is one of these after the prefixed and service
 # tokens below are consumed); `launch.py --check-variant V` reports which tokens of V canon accepts (stack/scoreboard uses it).
 ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'assistant', 'photos', 'speechxpc', 'nosecurecontrol', 'location', 'dszc', 'nodszc', 'nonotifyd', 'noicons', 'daemondiag', 'pasted', 'pastedlogs', 'tccdjob', 'lsd', 'jobroot', 'ffretry', 'pasteallow', 'alertallow', 'alertdeny',   # lab 2 C08, C47
+                      'notccprompt',   # lab 2 C183: suppress automatic genuine TCC for declared interactive permissions
                       'demand', 'nodemand',   # lab 2 C16
                       'noprewarm', 'pwlsd', 'nopwcm',   # lab 2 C44, C54
                       'ntdiag',   # lab 2 C51 DIAGNOSTIC
@@ -44,6 +45,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
                       'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
+                      'nopwkbd',   # lab 2 C182: no @ui prewarm of the keyboard daemon kbd
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
                       'nodevenv', 'axrt', 'nosysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
@@ -220,6 +222,10 @@ def main():
     if services_auto:
         print('canon4.18 launch: services on for this app (%s; noservices = off)' % services_auto, flush=True)
     print('canon4.19 launch: services=%s auto=%s' % (services_on, bool(services_auto)), flush=True)   # read by frostline (learned rule)
+    tcc_prompts = None if services_on else app_tcc_prompt_need(args.app_directory, tokens, base_layer_default, args.xct)
+    if tcc_prompts:
+        tokens.add('tccdjob')
+        print('canon C183 launch: genuine tccd for %s (notccprompt = off)' % ', '.join(tcc_prompts), flush=True)
     if services_on:   # lab 2 C29: every app launch route
         if 'nolsd' not in tokens:
             tokens |= {'lsd', 'extkit'}
@@ -449,6 +455,18 @@ def main():
             print('frostline: this %s launches without Metal and may draw blank (%s); `frostline selftest` checks indium_metal'
                   % (kind, auto['why']), file=sys.stderr, flush=True)
     flags += ['--indium-metal'] if 'indiummetal' in tokens else []
+    # lab 2 C180: a UI test's app under test (xct ui_target, run.py's uitarget UIKitApplication job) is its own process, not the
+    # XCTRunner host the rule above reads: it takes the same rule by its own images, and run.py puts the layer into that job
+    # (launcher.c, LINUX_DISPLAY_UITARGET_INDIUM_METAL). Without it the target had no MTLDevice under XCUITest while the same app
+    # launched normally had one (MEASURED lab 2 t69: Wikipedia 0 vs 7 Indium lines). indiummetal forces it, noindiummetal or
+    # FROSTLINE_UITEST_INDIUM=0 = off.
+    ut_indium, ut_auto = uitarget_indium_decision(xct, tokens, os.environ, recipe)
+    if ut_indium:
+        metal_readahead(ut_auto.get('warm') or [])
+        print('frostline test: indiummetal on for the app under test (%s; FROSTLINE_UITEST_INDIUM=0 = off)' % ut_auto['why'], flush=True)
+    elif ut_auto and ut_auto.get('flutter'):
+        print('frostline: the app under test launches without Metal and may draw blank (%s)' % ut_auto['why'], file=sys.stderr, flush=True)
+    flags += ['--uitarget-indium-metal'] if ut_indium else []
     # lab 3 v51 L3-0290: the layer's shader caches persist in the state, shared by every device: Iridium's translations
     # (SPIR-V + reflection, content-addressed by the metallib and the layer build) and Mesa's own shader cache (llvmpipe's
     # compiled pipeline code). The state's tmp/ is the only host directory an app may write (sandbox + Landlock). Habo,
@@ -480,7 +498,7 @@ def main():
     # A/B showed no tree-read cost. nohostedtree (or FROSTLINE_HOSTED_TREE_DEFAULT=0) = off.
     if 'nohostedtree' not in tokens and ('hostedtree' in tokens or os.environ.get('FROSTLINE_HOSTED_TREE_DEFAULT', '1') != '0'):
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1']
-    if 'indiummetal' in tokens and 'noshadercache' not in tokens:
+    if ('indiummetal' in tokens or ut_indium) and 'noshadercache' not in tokens:   # C180: the target's caches too
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
     # lab 3 v46 L3-0268 (opt-in, with indiummetal; installed kits): MSL source compilation for -[MTLDevice
     # newLibraryWithSource:]. The launch worker runs `flmslc.py serve` on $FROSTLINE_STATE/tmp/flmsl-<receipt> for the
@@ -488,7 +506,7 @@ def main():
     # tools (clang-19, llvm-19, llvm-19-dev) the layer refuses the call as before and the launch says why.
     global FLMSL
     flmsl = None
-    if 'indiummetal' in tokens and INSTALLED:
+    if ('indiummetal' in tokens or ut_indium) and INSTALLED:
         msl = FL_HOME / 'frostline/runtime/indium-metal/msl'
         try:
             sys.path.insert(0, str(msl))
@@ -677,6 +695,15 @@ def main():
         # uikit.share-sheet, document-picker and WebKit probes timed out on their cold start: MEASURED lab 2 t27 cp-def)
         pw += ['sharingd@ui'] if 'sharingd' in tokens and 'noprewarmui' not in tokens else []
         pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'pwlsd' not in tokens and 'noprewarmui' not in tokens else []
+        # lab 2 C182: the keyboard daemon kbd (C50, a demand job) after the first UI too. Its first lookup came from the first text
+        # field to take focus (kbd spawned 100-130 ms after begin-editing), so its cold start (~0.5-0.7 s of dyld: no shared cache)
+        # and its first input manager were inside the keyboard bring-up. MEASURED lab 2 t70, Wikipedia on the services route,
+        # keyboard did-show after begin-editing: on demand 2239-2295 ms (5), prewarmed 1721-1812 (3), prewarmed + the kbd warm of
+        # LinuxAXLookupCache.dylib (C182, the input manager's autofill singleton at kbd start) 1407-1515 (8). KeePassium: no change
+        # (1.17-1.58 s in every arm; its bring-up does not wait for kbd). nopwkbd (or noprewarmui, or FROSTLINE_PREWARM_KBD=0) = on
+        # demand only.
+        pw += ['kbd@ui'] if ('com.apple.TextInput.kbd' in jobs and 'nopwkbd' not in tokens and 'noprewarmui' not in tokens
+                             and os.environ.get('FROSTLINE_PREWARM_KBD', '1') != '0') else []
         # lab 2 C172: searchd after the first UI is opt-in (pwsearchd). Prewarmed, it cost the CompatProbe AVPlayer timing probe
         # (avfoundation.avplayer-m4a FAIL 6 of 6; on demand only PASS 3 of 3, MEASURED lab 2 t63), and it did not make the
         # picker's first Recents query succeed: searchd builds its index on the first query (~3.7 s), not at start.
@@ -1002,7 +1029,21 @@ def metal_device_users(app):
     return users
 
 
-def flutter_metal_auto(app_directory, recipe):
+def uitarget_indium_decision(xct, tokens, env, recipe, auto=None):
+    """lab 2 C180 (t70: a pure function, tests/test_uitarget_indium.py): (on, rule) for the Indium layer in a UI test's app under
+    test. Off without a ui_target, with noindiummetal, or with FROSTLINE_UITEST_INDIUM=0 (or its FROSTLINE_CHILD_ENV_ form); then
+    rule is None. Otherwise rule = flutter_metal_auto on the target's own images (auto: an injectable stand-in), and on = the rule
+    says on, or indiummetal forces it (run.py then refuses a kit that does not provision the layer). The XCTRunner host's rule
+    is separate (launch's indiummetal check) and never decides this one."""
+    target = (xct or {}).get('ui_target') or {}
+    if not target.get('path') or 'noindiummetal' in tokens or \
+            env.get('FROSTLINE_UITEST_INDIUM', env.get('FROSTLINE_CHILD_ENV_FROSTLINE_UITEST_INDIUM', '1')) == '0':
+        return False, None
+    rule = (auto or flutter_metal_auto)(None, recipe, app=Path(target['path']))
+    return bool(rule.get('on') or 'indiummetal' in tokens), rule
+
+
+def flutter_metal_auto(app_directory, recipe, app=None):
     """canon4.22: {'flutter': bool, 'on': bool, 'why': str}. On when the app embeds Flutter.framework, every additions tree of
     the recipe provisions the Indium layer (run.py refuses a launch otherwise) and the host can load lavapipe (ldd) and
     libLLVM 19 (the layer's Iridium compiler; frostline selftest's indium_metal check). Any error counts as off.
@@ -1010,7 +1051,8 @@ def flutter_metal_auto(app_directory, recipe):
     (React Native Skia, MapLibre, games, camera apps): the layer creates its device only on that first call, so an app that
     never asks pays only the layer's load. FROSTLINE_METAL_RULE=flutter: canon4.22's Flutter-only rule (the A/B)."""
     try:
-        apps = sorted((Path(app_directory) / 'expanded').glob('*.app'))
+        # lab 2 C180: app = one .app bundle (a UI test's app under test) instead of the receipt's expanded app
+        apps = [Path(app)] if app is not None else sorted((Path(app_directory) / 'expanded').glob('*.app'))
         flutter = bool(apps) and (apps[0] / 'Frameworks/Flutter.framework/Flutter').is_file()
         users = [] if not apps or flutter or os.environ.get('FROSTLINE_METAL_RULE') == 'flutter' else metal_device_users(apps[0])
         if not flutter and not users:
@@ -1053,6 +1095,29 @@ def metal_readahead(paths):
                          stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
     except OSError:
         pass
+
+
+def app_tcc_prompt_need(app_directory, tokens, base_layer_default, xct):
+    """C183: declared microphone/motion clients need the existing interactive TCC job, not the deny-without-UI stub.
+
+    Other permission classes keep their existing route. Explicit jobs/services and opt-outs retain precedence; XCTest
+    keeps its explicit service policy. Missing or malformed metadata must not prevent an app from launching.
+    """
+    if (not app_directory or not base_layer_default or xct or
+            tokens & {'tccdjob', 'services', 'noservices', 'noautoservices', 'notccd', 'nol3v27', 'notccprompt'}):
+        return None
+    import plistlib
+    apps = sorted(p for p in (Path(app_directory) / 'expanded').glob('*.app')
+                  if p.is_dir() and not p.name.startswith('._'))
+    if not apps:
+        return None
+    try:
+        info = plistlib.loads((apps[0] / 'Info.plist').read_bytes())
+        needed = tuple(key for key in ('NSMicrophoneUsageDescription', 'NSMotionUsageDescription')
+                       if isinstance(info.get(key), str) and info[key].strip())
+    except Exception:
+        return None
+    return needed or None
 
 
 def app_services_need(app_directory):

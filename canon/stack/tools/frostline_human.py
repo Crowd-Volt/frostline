@@ -100,17 +100,38 @@ def app_info(path):
             'platforms': info.get('CFBundleSupportedPlatforms'), 'executable': info.get('CFBundleExecutable')}
 
 
+CALLER = None   # lab 4 L4-0224: set by frostline.py in multi-user mode (the account sudo names)
+
+
+def _app_dirs(d):
+    """(owner or None, .app dir): the shared apps at the top of STATE/apps and, lab 4 L4-0224, each caller's apps/<caller>/"""
+    for p in sorted(d.iterdir()):
+        if p.suffix == '.app' and p.is_dir():
+            yield None, p
+        elif p.is_dir() and not p.name.startswith('.') and p.suffix != '.app':
+            for q in sorted(p.iterdir()):
+                if q.suffix == '.app' and q.is_dir():
+                    yield p.name, q
+
+
 def list_apps(cfg):
     d = apps_dir(cfg)
     out = []
     if d.is_dir():
-        for p in sorted(d.iterdir()):
-            if p.suffix == '.app' and p.is_dir():
-                i = app_info(p)
-                if i:
-                    if launch_settings(p):   # canon4.16
-                        i['launch'] = launch_settings(p)
-                    out.append(i)
+        for owner, p in _app_dirs(d):
+            i = app_info(p)
+            if i:
+                if owner:   # lab 4 L4-0224: a caller's app is launched as owner/name
+                    i['name'], i['owner'] = '%s/%s' % (owner, p.stem), owner
+                else:
+                    try:
+                        by = json.loads(p.with_name(p.stem + '.added.json').read_text()).get('by')
+                    except (OSError, ValueError, AttributeError):
+                        by = None
+                    i['owner'], i['shared'] = by, True
+                if launch_settings(p):   # canon4.16
+                    i['launch'] = launch_settings(p)
+                out.append(i)
     return out
 
 
@@ -130,6 +151,17 @@ def resolve_app(cfg, name):
         return None
     want = norm(name.removesuffix('.app'))
     apps = list_apps(cfg)
+    if CALLER is not None:   # lab 4 L4-0224: a caller's own apps, then the shared ones; another caller's only as owner/name
+        if '/' in name:
+            hit = [a for a in apps if a['name'] == name.removesuffix('.app')]
+            return hit[0]['path'] if len(hit) == 1 else None
+        mine = [dict(a, name=a['name'].split('/', 1)[1]) for a in apps if a.get('owner') == CALLER and '/' in a['name']]
+        shared = [a for a in apps if a.get('shared')]
+        return _resolve_in(mine, name, want) or _resolve_in(shared, name, want)
+    return _resolve_in(apps, name, want)
+
+
+def _resolve_in(apps, name, want):
     exact = [a for a in apps if a['name'] == name.removesuffix('.app')]   # lab 4 L4-0136: `icecubes` next to `Ice Cubes` folds the same
     if len(exact) == 1:
         return exact[0]['path']
@@ -293,18 +325,21 @@ def added_unchanged(cfg, name, sig):
     return info
 
 
-def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None):
+def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None, name_fn=None, check=None, added_by=None):
     """Copy a simulator build into STATE/apps (readable by the service user), checked. Returns the app info.
-    launch: canon4.16 settings kept beside the app ({'metro_url', 'metro_bundle_sha256'}); None keeps what an earlier add stored."""
-    work = cfg.state / 'tmp' / ('add-%d' % os.getpid())
-    if work.exists():
-        shutil.rmtree(work)
-    work.mkdir(parents=True)
+    launch: canon4.16 settings kept beside the app ({'metro_url', 'metro_bundle_sha256'}); None keeps what an earlier add stored.
+    lab 4 L4-0224: name_fn maps the name to the one it is filed under (owner/name), check(dest) raises AddError when the caller
+    may not replace an existing app there, added_by is recorded beside a shared app (its owner)."""
+    import tempfile   # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared tmp
+    (cfg.state / 'tmp').mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix='add-', dir=str(cfg.state / 'tmp')))
     try:
         app = unpack_source(src, work, shown)
         info = check_build(app)
-        dest = apps_dir(cfg) / ((name or app.stem) + '.app')
-        apps_dir(cfg).mkdir(parents=True, exist_ok=True)
+        dest = apps_dir(cfg) / ((name_fn or (lambda n: n))(name or app.stem) + '.app')
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.exists() and check:
+            check(dest)
         if dest.exists():
             if not replace:
                 raise AddError('%s is already added.' % dest.stem, None, 'frostline add --replace %s' % src)
@@ -324,7 +359,14 @@ def add_app(cfg, src, name=None, replace=True, shown=None, launch=None, sig=None
             os.replace(tmp, src_rec)
         else:
             src_rec.unlink(missing_ok=True)
+        by_rec = dest.with_name(dest.stem + '.added.json')   # lab 4 L4-0224: who added a shared app
+        if added_by and dest.parent == apps_dir(cfg):
+            by_rec.write_text(json.dumps({'by': added_by}) + '\n')
+        elif dest.parent == apps_dir(cfg):
+            by_rec.unlink(missing_ok=True)
         info = app_info(dest)
+        if dest.parent != apps_dir(cfg):
+            info['name'], info['owner'] = '%s/%s' % (dest.parent.name, dest.stem), dest.parent.name
         info['bytes'] = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink())
         if launch_settings(dest):
             info['launch'] = launch_settings(dest)
@@ -543,7 +585,7 @@ RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, '
 
 HINTS = {   # (cmd or '*', kind) -> (why, next)
     ('*', 'no-session'): (None, 'frostline up NAME   (frostline apps lists them)'),
-    ('*', 'busy'): ('One app runs at a time on this machine.', 'frostline down   (then try again)'),
+    ('*', 'busy'): ('Another launch is using this box or device.', 'frostline devices   (what is running)'),   # L4-0247
     ('*', 'disk'): ('Launches need free space for their working copy.', 'df -h /var/lib/frostline   (then free some space)'),
     ('*', 'verify'): ("The installed kit or runtime isn't what this kit expects.", 'frostline doctor'),
     ('*', 'gone'): ('The app process exited.', 'frostline logs --native --tail 40   (then: frostline up again)'),
@@ -567,6 +609,9 @@ def failure(ui, cmd, kind, message, extra=None):
         lines.append('  ' + why)
     if nxt:
         lines.append('  %s  %s' % (_dim(ui, 'Next:'), ui.c('1', nxt)))
+    for alt in (extra or {}).get('next_options') or []:   # lab 4 L4-0254: the other ways out, one per line
+        if alt != nxt:
+            lines.append('  %s  %s' % (_dim(ui, 'Or:  '), alt))
     if extra and extra.get('log'):
         lines.append('  %s  %s' % (_dim(ui, 'Log: '), extra['log']))
     return lines
@@ -654,6 +699,21 @@ def help_lines(ui):
 # tap_hosted, fixture_cmd server checks, the flow's fixtures, {"secret": ...} values) through the scoreboard's own runner, so
 # agents and the scoreboard run one format. A .yaml/.yml file stays the Maestro subset that frostline.py runs itself.
 FLOW_VALUE_OPTS = {'--app', '--secrets', '--output', '--variant'}
+
+
+def scoreboard_file(argv):
+    """the .json file a `flow` argv names, or None (L4-0228)"""
+    if argv[:1] != ['flow']:
+        return None
+    skip = False
+    for x in argv[1:]:
+        if skip:
+            skip = False
+        elif x in FLOW_VALUE_OPTS:
+            skip = True
+        elif not x.startswith('-'):
+            return x if x.lower().endswith('.json') else None
+    return None
 
 
 def scoreboard_flow(argv, cli, device=None):

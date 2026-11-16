@@ -1,0 +1,2100 @@
+#!/usr/bin/env python3
+"""frostline_view.py (lab 4 L4-0202, canon 4.36): `frostline view`, watch and touch this host's devices from a browser.
+
+The host side of the remote device host contract in the 11-13 design study (DESIGN-t3code-device-panel.md section 3,
+option (c)). Phase 1 (L4-0202): MJPEG and buffered touch. Phase 2 (lab 4 t76, L4-0207): an H.264 stream in serve-sim's AVCC
+envelopes (the kit's ffmpeg, libx264 ultrafast/zerolatency, one encoder per stream, released when the viewer goes), a live
+finger (begin/move/end reach the app as they arrive, as partial injector plans), HID keys and typed text without a CLI
+round trip, and a viewer that lists and switches devices. Lab 4 t77: one shared H.264 encoder per device (L4-0214; a joining
+viewer decodes at once from the cached group of pictures), named free slots instead of every old session (L4-0213), and
+rotate / back on the input socket and the page (L4-0216). T3 Code's Device panel drives this server as a remote host.
+
+  frostline view                         serve on 127.0.0.1:7447 (loopback); watch over  ssh -L 7447:127.0.0.1:7447 BOX
+  frostline view --listen 192.0.2.5:7447   another address (a Tailscale IP): explicit, token still required
+  frostline view --new-token             a new token, printed once on a terminal (only its hash is kept)
+
+Routes (every /v1 route needs the token: `Authorization: Bearer TOKEN`, or the cookie POST /v1/login sets):
+  GET  /                                  the viewer page (static; it asks for the token, or reads it from #t=...)
+  POST /v1/login                          bearer -> an HttpOnly SameSite=Strict cookie (for <img> and WebSocket)
+  GET  /v1/host                           name, version, contract 1, stream and input capabilities
+  GET  /v1/devices                        the devices (sessions on this host, plus a free slot to open)
+  POST /v1/devices/{id}/open              {app?, appearance?} -> 202 {opId}; GET /v1/ops/{opId} for progress
+  POST /v1/devices/{id}/attach            200 when the session is live
+  POST /v1/devices/{id}/close             {shutdown: bool}: shutdown ends the session (frostline down); else drops viewers
+  GET  /v1/devices/{id}/screenshot.png    the upright PNG (frostline screenshot -)
+  GET  /v1/devices/{id}/stream.avcc       H.264 in serve-sim envelopes (u32 BE length incl. tag, u8 tag, payload): 4 JPEG seed,
+                                          1 avcC, 2 keyframe, 3 delta (AVCC NAL units); only presented frames (?fps= cap,
+                                          default 60), the newest frame again every 1 s (keepalive); one encoder per device
+                                          shared by its viewers, a joiner gets the seed + avcC + cached keyframe and deltas
+  GET  /v1/devices/{id}/stream.mjpeg      multipart JPEG, one part per frame DisplayHost presented (?fps= cap, default 30)
+  WS   /v1/devices/{id}/input             serve-sim tagged input: 0x03 touch, 0x04 button (back; home/lock refused), 0x06 key,
+                                          0x07 orientation (frostline rotate, then a new 0x82), (0x10 text: Frostline extension);
+                                          ?touch=live (default) streams the finger, ?touch=buffered is phase 1
+  GET  /v1/devices/{id}/agent             the pinned CLI launcher for agents
+  GET  /v1/stats                          per-stream frames and bytes (measurement)
+
+Security: loopback by default; any other --listen is explicit, 0.0.0.0/:: is refused without --i-understand-public. One random
+256-bit token, shown once on a terminal (at creation and --new-token) and never stored: STATE/view/token.sha256 (0600) keeps only
+its hash (lab 4 L4-0233), compared in constant time; the login cookie is an HMAC under a key that lives only in the viewer process
+(a restart logs browsers out). On loopback the Host header must be a loopback name (DNS rebinding). Cookie-authenticated POSTs and
+WebSockets must come from this origin. No exec, file or install routes: app install stays `frostline add` / `push-file`. Input
+is never logged. Opening, closing, screenshots and buffered input are CLI calls (stack/tools/frostline.py), so the CLI's
+rules hold for them. Live touch, HID keys and HID-typable text write injector plans directly (the CLI's own plan protocol:
+STATE/input.lock, the session's plan counter, frostline-input-plan-N.bin), so they skip the per-call CLI start (about 200 ms)
+and the session transcript; the plans and results are deleted once the injector has run them.
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import io
+import ipaddress
+import json
+import mmap
+import math
+import os
+import queue
+import re
+import secrets
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import tempfile
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+HERE = Path(__file__).resolve().parent
+CLI = HERE / 'frostline.py'
+sys.path.insert(0, str(HERE))
+import frostline_config as FC   # noqa: E402
+
+CONTRACT = 1
+DEFAULT_LISTEN = '127.0.0.1:7447'
+SCREEN = (402, 874)
+MAGIC = 0x52504c46   # 'FLPR' (frostline_record.HDR)
+HDR = struct.Struct('<IIQQQddIIII')
+WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+MAX_VIEWERS = 4
+TAP_SLOP_PT = 10.0
+LIVE_MOVE_MS = 8          # live finger: at most one move plan per 8 ms (the injector polls every 2 ms while active)
+LIVE_MIN_HOLD_MS = 40     # a begin+end with no moves becomes a press of at least this long
+AVCC_FPS = 60
+KEEPALIVE_S = 1.0
+AVCC_GOP = 300            # L4-0214: a keyframe at least every 300 frames, so a joining viewer's cache stays short
+AVCC_SUB_QUEUE = 400      # envelopes a viewer may lag before it is dropped (it reconnects from the cache)
+AVCC_JOIN_GOP = 30        # a joiner gets the cached GOP when it is this short; else the encoder restarts (an IDR for all)
+# HID keyboard usages (page 0x07) -> frostline key names (frostline.py KEYS)
+# L4-0216: serve-sim's 0x04 buttons this host can press, mapped to CLI commands. Frostline has no SpringBoard, so `home`,
+# `lock` and `app_switcher` do nothing on its devices (an HID consumer Menu key reaches the app and changes nothing) and
+# are refused; `back` (a Frostline extension: the CLI's one-step navigation back) is the hardware-like button it has.
+BUTTONS = {'back': ['back']}
+ORIENTATIONS = {'portrait': 'portrait', 'portrait_upside_down': 'upside-down', 'landscape_left': 'landscape-left',
+                'landscape_right': 'landscape-right'}   # serve-sim's 0x07 names -> `frostline rotate`
+HID_NAMES = {40: 'return', 41: 'escape', 42: 'backspace', 43: 'tab', 44: 'space', 79: 'right', 80: 'left', 81: 'down', 82: 'up',
+             74: 'home', 75: 'pageup', 76: 'forwarddelete', 77: 'end', 78: 'pagedown'}
+HID_NAMES.update({4 + i: chr(ord('a') + i) for i in range(26)})
+HID_NAMES.update({30 + i: str((i + 1) % 10) for i in range(10)})
+HID_NAMES.update({57 + i: 'f%d' % i for i in range(1, 13)})
+
+
+def log(*a):
+    print('frostline-view', time.strftime('%H:%M:%S'), *a, file=sys.stderr, flush=True)
+
+
+def kit_version():
+    home = Path(os.environ.get('FROSTLINE_HOME') or HERE.parents[1])
+    rel = FC.kit_release(home)
+    return rel.split()[-1] if rel else '0'
+
+
+# ------------------------------------------------------------------------------------------------ token and listen rules
+
+def view_dir(state):
+    """lab 4 L4-0224: STATE/view; on a multi-user box each member's own STATE/view/users/<caller>/ (their own token: the
+    shared token would let a member drive every device through a viewer an admin started)"""
+    import frostline_users as USERS
+    who = USERS.caller()
+    if who is not None and USERS.multi_user():
+        return Path(state) / 'view' / 'users' / who
+    return Path(state) / 'view'
+
+
+def input_refused(state, dev):
+    """lab 4 L4-0228 (#438 review H2): live input writes plans straight into the device's folder, past the CLI's ownership
+    check, so the same check runs here: (message, next) when this viewer's member may not drive DEV, else None"""
+    import frostline_users as USERS
+    who = USERS.caller()
+    if who is None or not USERS.multi_user():
+        return None
+    name = None if dev == 'solo' else dev
+    return USERS.device_check('input', name, Path(state) / 'devices' / dev if name else None, who, True, False)
+
+
+def member_port_range(n=20):
+    """L4-0232 (team decision b): on a shared box each member's viewer gets its own port: 7448 + (uid mod 1000), then the
+    next free ones (N tries). None for the service user / single-user boxes (7447 as before)."""
+    import pwd
+    import frostline_users as USERS
+    who = USERS.caller()
+    if who is None or not USERS.multi_user():
+        return None
+    try:
+        uid = pwd.getpwnam(who).pw_uid
+    except KeyError:
+        return None
+    base = 7448 + uid % 1000
+    return [base + k for k in range(n)]
+
+
+def token_path(state):
+    """lab 4 L4-0233 (#438 second review N2): the token's sha256, never the token. Every member's code runs as the service user
+    and can read the state, so a usable token on disk was another member's live input; a hash is not."""
+    return view_dir(state) / 'token.sha256'
+
+
+def minted_path(state):
+    """lab 4 L4-0244 (#438 review #4 R5): the digest of the token this kit minted. Kits before it wrote token.sha256 alone, also
+    when they converted a plaintext token any member's code could have copied; a hash without this mark is rotated on a team box."""
+    return view_dir(state) / 'token.minted'
+
+
+def legacy_token_path(state):
+    return view_dir(state) / 'token'
+
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _write_private(p, text):
+    tmp = p.with_name('.%s.%d' % (p.name, os.getpid()))
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(text + '\n')
+    os.replace(tmp, p)
+
+
+def _shared_box():
+    """True on a team box (frostline_users.multi_user: the frostline-users group exists)"""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import frostline_users
+        return bool(frostline_users.multi_user())
+    except Exception:
+        return False
+
+
+def ensure_token(state, rotate=False):
+    """(token, created): a new token (returned once, to be shown once) when there is none or ROTATE, else (None, False). Only
+    its hash is written (0600, in a 0700 folder); a hash file anyone else can read is refused. A plaintext token file from an
+    older kit is turned into its hash and removed (that token keeps working; --new-token shows a new one); on a team box it
+    is removed and a new token made instead (L4-0240)."""
+    p = token_path(state)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(p.parent, 0o700)   # this one directory only
+    old = legacy_token_path(state)
+    if old.exists() and not p.exists() and not rotate and _shared_box():
+        # lab 4 L4-0240 (#438 review #3 R5): on a shared box any member's code could have copied the plaintext file before the
+        # upgrade, so it is not kept as the credential: removed, and a new token is made (shown once, like --new-token)
+        old.unlink()
+    if old.exists() and not p.exists() and not rotate:
+        tok = old.read_text().strip()
+        if len(tok) >= 32:
+            _write_private(p, digest(tok))
+        old.unlink()
+    elif old.exists():
+        old.unlink()
+    if p.exists() and not rotate and _shared_box():
+        try:
+            mark = minted_path(state).read_text().strip()
+        except OSError:
+            mark = None
+        if mark != p.read_text().strip():   # L4-0244 (review #4 R5): a hash an older kit wrote (maybe of a copied token)
+            rotate = True
+    if p.exists() and not rotate:
+        st = p.stat()
+        if st.st_mode & 0o077:
+            raise SystemExit('frostline view: %s is mode %o; it must be 600 (chmod 600 it, or frostline view --new-token)' %
+                             (p, st.st_mode & 0o777))
+        if len(p.read_text().strip()) == 64:
+            return None, False
+    tok = secrets.token_urlsafe(32)   # 256 bits
+    _write_private(p, digest(tok))
+    _write_private(minted_path(state), digest(tok))   # L4-0244: minted by this kit (a crash before this line only rotates again)
+    return tok, True
+
+
+class Credential:
+    """the stored token hash (re-read when the file changes, so `frostline view --new-token` on a terminal also rotates a running
+    viewer) and the cookie key, random per viewer process and never written anywhere"""
+
+    def __init__(self, path=None, token=None):
+        self.path, self.fixed = path, (digest(token) if token else None)
+        self.key = secrets.token_bytes(32)
+        self._seen, self._digest = None, None
+
+    def digest(self):
+        if self.fixed:
+            return self.fixed
+        try:
+            st = os.stat(self.path)
+            if (st.st_ino, st.st_mtime_ns, st.st_size) != self._seen:
+                self._digest = Path(self.path).read_text().strip()
+                self._seen = (st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+        return self._digest if self._digest and len(self._digest) == 64 else None
+
+    def bearer_ok(self, token):
+        d = self.digest()
+        return bool(d) and hmac.compare_digest(digest(token).encode(), d.encode())
+
+    def cookie(self):
+        return hmac.new(self.key, b'frostline-view-cookie-v2:' + (self.digest() or '').encode(), hashlib.sha256).hexdigest()
+
+
+def parse_listen(text, public_ok=False):
+    """'HOST:PORT' -> (host, port, loopback). Wildcard addresses need public_ok; names other than localhost are refused (bind
+    to an address you can name: the loopback, a Tailscale or LAN IP)."""
+    m = re.fullmatch(r'\[?([0-9A-Za-z.:-]+?)\]?:(\d{1,5})', text or '')
+    if not m:
+        raise ValueError('--listen HOST:PORT (for example 127.0.0.1:7447)')
+    host, port = m.group(1), int(m.group(2))
+    if not 0 < port < 65536:
+        raise ValueError('port out of range')
+    if host == 'localhost':
+        host = '127.0.0.1'
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        raise ValueError('--listen takes an IP address, not a name (%s)' % host)
+    if ip.is_unspecified and not public_ok:
+        raise ValueError('refusing %s (every interface): pass a specific address, or --i-understand-public' % host)
+    return host, port, ip.is_loopback
+
+
+LOOPBACK_HOSTS = ('127.0.0.1', 'localhost', '[::1]')
+
+
+def host_ok(header, port, loopback):
+    """DNS rebinding: on loopback, the Host header must name the loopback."""
+    if not loopback:
+        return True
+    h = (header or '').strip().lower()
+    return any(h == '%s:%d' % (n, port) or h == n for n in LOOPBACK_HOSTS)
+
+
+def cookie_value(cred):
+    return cred.cookie()
+
+
+def authorized(headers, cred):
+    """('bearer'|'cookie'|None). CRED: a Credential (a token string is taken as one, for tests)"""
+    if isinstance(cred, str):
+        cred = Credential(token=cred)
+    auth = headers.get('Authorization') or ''
+    if auth.startswith('Bearer ') and cred.bearer_ok(auth[7:].strip()):
+        return 'bearer'
+    if cred.digest() is None:
+        return None
+    for part in (headers.get('Cookie') or '').split(';'):
+        k, _, v = part.strip().partition('=')
+        if k == 'flview' and hmac.compare_digest(v.encode(), cred.cookie().encode()):
+            return 'cookie'
+    return None
+
+
+def same_origin(headers):
+    """a cookie-authenticated POST or WebSocket must come from this page (CSRF / cross-site WebSocket)"""
+    origin = headers.get('Origin')
+    if origin is None:
+        return True   # not a browser cross-origin request (curl, the T3 server)
+    return urlsplit(origin).netloc.lower() == (headers.get('Host') or '').lower()
+
+
+# ------------------------------------------------------------------------------------------------ CLI calls
+
+def cli(args, binary=False, timeout=600):
+    env = dict(os.environ, OS_ACTIVITY_MODE='disable', FROSTLINE_OUTPUT='json')
+    env.pop('FROSTLINE_GATED', None)   # lab 4 L4-0224: each call is checked for the account that started the viewer
+    p = subprocess.run([sys.executable, '-B', str(CLI)] + [str(x) for x in args], capture_output=True, timeout=timeout, env=env,
+                       stdin=subprocess.DEVNULL)
+    if binary:
+        return p.returncode, p.stdout, p.stderr.decode('utf-8', 'replace')
+    out = p.stdout.decode('utf-8', 'replace').strip()
+    try:
+        return p.returncode, json.loads(out.splitlines()[-1]) if out else {}
+    except ValueError:
+        return p.returncode, {'ok': False, 'error': 'cli', 'message': out[-500:]}
+
+
+def cli_has(command, _cache={}):
+    """whether this kit's CLI has a subcommand (rotate arrives with lab 2 C170)"""
+    if command not in _cache:
+        try:
+            _cache[command] = ("add_parser('%s'" % command).encode() in CLI.read_bytes()
+        except OSError:
+            _cache[command] = False
+    return _cache[command]
+
+
+def pre(dev):
+    return [] if dev == 'solo' else ['--device', dev]
+
+
+VALID_DEV = re.compile(r'[0-9A-Za-z-]{1,32}')
+
+
+# ------------------------------------------------------------------------------------------------ touch -> one CLI plan
+
+def touch_plan(samples, size):
+    """buffered touch (phase 1): samples [(t_s, nx, ny)] normalised 0..1 from begin to end -> CLI argv (+ the multitouch JSON).
+    A short, still press is a tap (its own hold); a longer still one a long press; anything that moved is replayed as one
+    finger path through multitouch, with its own timing."""
+    if not samples:
+        return None, None
+    w, h = size
+    pts = [(t, min(max(x, 0.0), 1.0) * w, min(max(y, 0.0), 1.0) * h) for t, x, y in samples]
+    t0 = pts[0][0]
+    dur_ms = max(0, int(round((pts[-1][0] - t0) * 1000)))
+    x0, y0 = pts[0][1], pts[0][2]
+    moved = max(((x - x0) ** 2 + (y - y0) ** 2) ** 0.5 for _, x, y in pts)
+    if moved < TAP_SLOP_PT:
+        return ['tap', round(x0, 1), round(y0, 1), '--hold', max(40, min(dur_ms, 20000))], None
+    finger = []
+    for t, x, y in pts:
+        ms = int(round((t - t0) * 1000))
+        if finger and ms <= finger[-1][0]:
+            ms = finger[-1][0] + 1
+        finger.append([ms, round(x, 1), round(y, 1)])
+    if len(finger) > 600:   # keep the plan small: every k-th sample plus the last
+        k = len(finger) // 300 + 1
+        finger = finger[::k] + ([finger[-1]] if (len(finger) - 1) % k else [])
+    return ['multitouch'], {'fingers': [finger], 'frame_ms': 16}
+
+
+# ------------------------------------------------------------------------------------------------ frames
+
+def jpeg_encoder():
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+
+    def enc(raw, w, h, q):
+        im = Image.frombuffer('RGBA', (w, h), raw, 'raw', 'RGBA', 0, 1).convert('RGB')
+        b = io.BytesIO()
+        im.save(b, 'JPEG', quality=q)
+        return b.getvalue()
+    return enc
+
+
+def upright(data, w, h, orientation):
+    if orientation == 1:
+        return data, w, h
+    px = memoryview(data).cast('I')
+    if orientation == 3:
+        return b''.join(px[w - 1 - y::w].tobytes() for y in range(w)), h, w
+    if orientation == 4:
+        return b''.join(px[y::w][::-1].tobytes() for y in range(w)), h, w
+    return px[::-1].tobytes(), w, h
+
+
+def orientation_at(fr):
+    if os.environ.get('FROSTLINE_INTERFACE_COORDS', '1') == '0':
+        return 1
+    try:
+        v = int((Path(fr) / 'scene-orientation').read_text().split()[0])
+        return v if v in (1, 2, 3, 4) else 1
+    except (OSError, ValueError, IndexError):
+        return 1
+
+
+class FrameSource:
+    """untorn presented frames from FRAMES/display.present + display.rgba (frostline_record's equal-even-seq rule). next()
+    returns (count, raw, w, h) for a frame newer than `after`, or None at the deadline. Kits without the present record:
+    the framebuffer is hashed at the poll rate (every distinct frame is new)."""
+
+    def __init__(self, frames_dir):
+        self.fr = Path(frames_dir)
+        hp = self.fr / 'display.present'
+        self.hm = None
+        first = None
+        try:
+            with open(hp, 'rb') as f:
+                b = f.read(HDR.size)
+            if len(b) == HDR.size:
+                v = HDR.unpack(b)
+                if v[0] == MAGIC and v[1] == 1:
+                    first = v
+        except OSError:
+            pass
+        self.w, self.h = (first[7], first[8]) if first else SCREEN
+        n = self.w * self.h * 4
+        self.n = n
+        self._fbf = open(self.fr / 'display.rgba', 'rb')
+        self.fb = mmap.mmap(self._fbf.fileno(), n, prot=mmap.PROT_READ)
+        if first:
+            self._hf = open(hp, 'rb')
+            self.hm = mmap.mmap(self._hf.fileno(), HDR.size, prot=mmap.PROT_READ)
+        self._last_hash = None
+        self._fake = 0
+
+    def close(self):
+        for x in (self.fb, self._fbf, self.hm, getattr(self, '_hf', None)):
+            try:
+                if x is not None:
+                    x.close()
+            except (OSError, ValueError):
+                pass
+
+    def next(self, after, deadline, poll=0.002):
+        while time.monotonic() < deadline:
+            if self.hm is not None:
+                s1, c = struct.unpack_from('<QQ', self.hm, 8)
+                if s1 & 1 or c == after:
+                    time.sleep(poll)
+                    continue
+                data = self.fb[:self.n]
+                if struct.unpack_from('<Q', self.hm, 8)[0] != s1:
+                    continue   # torn
+                return c, data, self.w, self.h
+            data = self.fb[:self.n]
+            hsh = hashlib.blake2b(data, digest_size=8).digest()
+            if hsh != self._last_hash:
+                self._last_hash = hsh
+                self._fake += 1
+                return self._fake, data, self.w, self.h
+            time.sleep(0.03)
+        return None
+
+
+# ------------------------------------------------------------------------------------------------ live input (phase 2)
+
+_F = None
+
+
+def F():
+    """frostline.py as a module (step builders, HID tables, to_display), loaded once on first live input"""
+    global _F
+    if _F is None:
+        import importlib
+        _F = importlib.import_module('frostline')
+    return _F
+
+
+class PlanWriter:
+    """writes injector plans with the CLI's protocol (frostline.send_plan) without waiting for their results: the
+    injector runs plan N, N+1, ... in order, so begin, moves and end arrive in order and as they happen. A reaper deletes
+    each result (and counts aborts) so /frames stays bounded."""
+
+    _budget_lock = threading.Lock()
+    _device_pending = {}
+
+    def _cancel_plan(self, n):
+        """Atomic race with native admission: only the owner of .bin can rename it.
+        A .taken plan is irrevocably admitted and stays budgeted until its result.
+        """
+        try:
+            (self.fr / ('frostline-input-plan-%d.bin' % n)).rename(
+                self.fr / ('frostline-input-plan-%d.cancel' % n))
+            return True
+        except FileNotFoundError:
+            return False
+
+    def _prune_budget(self):
+        now = time.monotonic()
+        pending = self._device_pending.setdefault(str(self.fr), {})
+        for n, started in list(pending.items()):
+            result = self.fr / ('frostline-plan-result-%d.json' % n)
+            if result.exists():
+                del pending[n]
+            elif now - started >= 15:
+                self._cancel_plan(n)
+        return pending
+
+    def __init__(self, dev_state, session):
+        self.dir, self.s = Path(dev_state), session
+        self.fr = Path(session['frames'])
+        self.pending, self.lock = [], threading.Lock()
+        self.written = self.done = self.aborts = 0
+        self.closed = False
+        self.on_limit = None
+        threading.Thread(target=self._reap, daemon=True).start()
+
+    def _ctx(self):
+        try:
+            return int((self.dir / ('context-%s.n' % self.s['id'])).read_text())
+        except (OSError, ValueError):
+            c = self.s.get('context') or F().context_id(self.fr)
+            if not c:
+                raise OSError('no CA context id yet')
+            return int(c)
+
+    def write(self, steps):
+        with self._budget_lock:
+            pending = self._prune_budget()
+            if len(pending) >= 32:
+                if self.on_limit:
+                    self.on_limit()
+                raise OSError('pending plan limit')
+            n = self._write(steps)
+            pending[n] = time.monotonic()
+            return n
+
+    def _write(self, steps):
+        import fcntl
+        payload = struct.pack('<IIII', F().PLAN_MAGIC, 2, self._ctx(), len(steps)) + b''.join(steps)
+        cp = self.dir / ('plan-%s.n' % self.s['id'])
+        fd = os.open(self.dir / 'input.lock', os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                n = int(cp.read_text())
+            except (OSError, ValueError):
+                n = 1
+            while (self.fr / ('frostline-input-plan-%d.bin' % n)).exists():
+                n += 1
+            if not 1 <= n <= 2147483646:
+                raise OSError('plan sequence exhausted; start a new session')
+            pf = os.open(self.fr / ('frostline-input-plan-%d.bin' % n), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                os.write(pf, payload)
+            finally:
+                os.close(pf)
+            tmp = cp.with_suffix('.tmp')
+            tmp.write_text(str(n + 1))
+            os.rename(tmp, cp)
+        finally:
+            os.close(fd)
+        with self.lock:
+            self.pending.append((n, time.monotonic()))
+            self.written += 1
+        return n
+
+    def _reap(self):
+        while True:
+            with self._budget_lock:
+                self._prune_budget()
+            with self.lock:
+                todo = list(self.pending)
+                if self.closed and not todo:
+                    return
+            now = time.monotonic()
+            keep = []
+            for n, t in todo:
+                rp = self.fr / ('frostline-plan-result-%d.json' % n)
+                try:
+                    st = json.loads(rp.read_text()).get('status')
+                except (OSError, ValueError):
+                    keep.append((n, t))
+                    continue
+                with self._budget_lock:
+                    self._device_pending.get(str(self.fr), {}).pop(n, None)
+                    rp.unlink(missing_ok=True)
+                self.done += 1
+                if st != 'done':
+                    self.aborts += 1
+            with self.lock:
+                self.pending = keep + [p for p in self.pending if p not in todo]
+            time.sleep(0.05)
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+
+
+class LiveFinger:
+    """one finger, streamed: begin -> a DOWN plan now; moves -> MOVE plans, the newest point at most every LIVE_MOVE_MS;
+    end -> UP (after the rest of LIVE_MIN_HOLD_MS for a press with no moves). Points are 0..1 of the upright frame, mapped
+    to interface points and then to the display (frostline.to_display), as `frostline tap` does."""
+
+    def __init__(self, writer, orientation, size):
+        self.w, self.o, self.size = writer, orientation, size
+        self.cv = threading.Condition()
+        self.down_at = None
+        self.moved = False
+        self.latest = None   # newest unsent move point (display coords)
+        self.last = None     # last point sent
+        self.ups = []
+        self.stats = {'begins': 0, 'moves_in': 0, 'move_plans': 0, 'ends': 0}
+        self.alive = True
+        threading.Thread(target=self._mover, daemon=True).start()
+
+    def _pt(self, nx, ny):
+        iw, ih = self.size
+        x = min(max(float(nx), 0.0), 0.9999) * iw
+        y = min(max(float(ny), 0.0), 0.9999) * ih
+        dx, dy = F().to_display(self.o, x, y)
+        return min(max(dx, 0.0), F().SCREEN_W - 0.01), min(max(dy, 0.0), F().SCREEN_H - 0.01)
+
+    def begin(self, nx, ny):
+        f = F()
+        with self.cv:
+            if self.down_at is not None and self.last:   # a begin without an end: lift the old finger first
+                self.w.write([f.step(f.STEP_UP, self.last[0], self.last[1], 0)])
+            p = self._pt(nx, ny)
+            self.w.write([f.step(f.STEP_DOWN, p[0], p[1], 0)])
+            self.down_at, self.last, self.latest, self.moved = time.monotonic(), p, None, False
+            self.stats['begins'] += 1
+
+    def move(self, nx, ny):
+        with self.cv:
+            if self.down_at is None:
+                return
+            p = self._pt(nx, ny)
+            if p == self.last:
+                return
+            self.latest = p
+            self.stats['moves_in'] += 1
+            self.cv.notify()
+
+    def _flush(self):
+        f = F()
+        p, self.latest = self.latest, None
+        self.w.write([f.step(f.STEP_MOVE, p[0], p[1], 0)])
+        self.last, self.moved = p, True
+        self.stats['move_plans'] += 1
+
+    def _mover(self):
+        sent = 0.0
+        while True:
+            with self.cv:
+                while self.alive and self.latest is None:
+                    self.cv.wait(0.5)
+                if not self.alive:
+                    return
+                wait = LIVE_MOVE_MS / 1000.0 - (time.monotonic() - sent)
+                if wait > 0:
+                    self.cv.wait(wait)
+                if self.latest is not None and self.down_at is not None:
+                    try:
+                        self._flush()
+                    except OSError as e:
+                        log('live move failed', type(e).__name__)
+                    sent = time.monotonic()
+
+    def end(self, nx, ny):
+        f = F()
+        with self.cv:
+            if self.down_at is None:
+                return
+            p = self._pt(nx, ny)
+            steps = []
+            if self.latest is not None or (p != self.last and self.moved):
+                steps.append(f.step(f.STEP_MOVE, p[0], p[1], 0))
+            held = (time.monotonic() - self.down_at) * 1000
+            if not self.moved and held < LIVE_MIN_HOLD_MS:
+                steps.append(f.step(f.STEP_SLEEP, delay=int(LIVE_MIN_HOLD_MS - held)))
+            steps.append(f.step(f.STEP_UP, p[0], p[1], 0))
+            self.w.write(steps)
+            self.down_at, self.latest, self.last = None, None, p
+            self.stats['ends'] += 1
+
+    def close(self):
+        """the viewer went away mid-touch: lift the finger where it was"""
+        with self.cv:
+            if self.down_at is not None and self.last:
+                try:
+                    f = F()
+                    self.w.write([f.step(f.STEP_UP, self.last[0], self.last[1], 0)])
+                except OSError:
+                    pass
+            self.down_at, self.alive = None, False
+            self.cv.notify()
+
+
+def key_plan(usage, down):
+    f = F()
+    return [f.step(f.STEP_KEY_DOWN if down else f.STEP_KEY_UP, delay=0, arg=0x07, reserved=int(usage))]
+
+
+# ------------------------------------------------------------------------------------------------ H.264 (phase 2)
+
+def ffmpeg_path():
+    import shutil
+    p = os.environ.get('FROSTLINE_FFMPEG') or shutil.which('ffmpeg')
+    return p if p and os.access(p, os.X_OK) else None
+
+
+def ffmpeg_has_x264(ff, _cache={}):
+    if ff not in _cache:
+        try:
+            out = subprocess.run([ff, '-hide_banner', '-encoders'], capture_output=True, timeout=20, stdin=subprocess.DEVNULL).stdout
+            _cache[ff] = b' libx264 ' in out
+        except (OSError, subprocess.SubprocessError):
+            _cache[ff] = False
+    return _cache[ff]
+
+
+def x264_argv(ff, w, h, crf=28, gop=100000):
+    """raw RGBA frames in, FLV out: FLV frames every packet with its size and carries the avcC (sequence header) and AVCC
+    NAL units as they are, so no Annex-B scanning and no one-frame delay waiting for the next start code. ultrafast +
+    zerolatency, one thread (one slice, no frame threads), no B-frames, a keyframe at the start and then every `gop` frames
+    (the shared encoder, L4-0214, caches the group of pictures for viewers that join mid-stream)."""
+    return [ff, '-hide_banner', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', '%dx%d' % (w, h),
+            '-framerate', str(AVCC_FPS), '-i', 'pipe:0', '-an', '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'zerolatency',
+            '-profile:v', 'baseline', '-pix_fmt', 'yuv420p', '-crf', str(crf), '-g', str(gop), '-bf', '0', '-threads', '1',
+            '-x264-params', 'scenecut=0:threads=1:sliced-threads=0', '-flush_packets', '1',
+            '-flvflags', 'no_duration_filesize', '-f', 'flv', 'pipe:1']
+
+
+def read_exact(f, n):
+    b = b''
+    while len(b) < n:
+        c = f.read(n - len(b))
+        if not c:
+            return None
+        b += c
+    return b
+
+
+def flv_packets(f):
+    """yields ('config', avcC) | ('key', avcc) | ('delta', avcc) from an FLV byte stream of one H.264 track"""
+    if read_exact(f, 13) is None:   # 9-byte header + PreviousTagSize0
+        return
+    while True:
+        h = read_exact(f, 11)
+        if h is None:
+            return
+        kind, size = h[0], int.from_bytes(h[1:4], 'big')
+        body = read_exact(f, size + 4)
+        if body is None:
+            return
+        body = body[:size]
+        if kind != 9 or size < 5 or body[0] & 0x0f != 7:
+            continue
+        ptype = body[1]
+        if ptype == 0:
+            yield 'config', body[5:]
+        elif ptype == 1:
+            yield ('key' if body[0] >> 4 == 1 else 'delta'), body[5:]
+
+
+def envelope(tag, payload):
+    return struct.pack('>IB', len(payload) + 1, tag) + payload
+
+
+# ------------------------------------------------------------------------------------------------ WebSocket (RFC 6455)
+
+def ws_accept(key):
+    return base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+
+
+def ws_frame(payload, opcode=2):
+    n = len(payload)
+    head = bytes([0x80 | opcode])
+    if n < 126:
+        head += bytes([n])
+    elif n < 65536:
+        head += bytes([126]) + struct.pack('>H', n)
+    else:
+        head += bytes([127]) + struct.pack('>Q', n)
+    return head + payload
+
+
+def ws_read(rfile, limit=1 << 20):
+    """Read one bounded masked message, validating frame state and exact lengths."""
+    data, op0, count = bytearray(), None, 0
+    bad = (8, struct.pack('>H', 1002) + b'invalid frame')
+    excessive = (8, struct.pack('>H', 1009) + b'input too large')
+    def exact(n):
+        out = bytearray()
+        while len(out) < n:
+            part = rfile.read(n - len(out))
+            if not part:
+                raise EOFError
+            out.extend(part)
+        return bytes(out)
+    try:
+        while True:
+            h = exact(2)
+            fin, op, masked, n = h[0] & 128, h[0] & 15, h[1] & 128, h[1] & 127
+            if h[0] & 112 or not masked or op not in (0, 1, 2, 8, 9, 10):
+                return bad
+            if n == 126:
+                n = struct.unpack('>H', exact(2))[0]
+            elif n == 127:
+                n = struct.unpack('>Q', exact(8))[0]
+            count += 1
+            if op >= 8 and (not fin or n > 125):
+                return bad
+            if n + len(data) > limit or count > 128:
+                return excessive
+            mask, raw = exact(4), exact(n)
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(raw))
+            if op >= 8:
+                if op0 is not None:
+                    return bad  # do not discard an unfinished fragmented message
+                if op == 8:
+                    if len(payload) == 1:
+                        return bad
+                    if payload:
+                        code = struct.unpack('>H', payload[:2])[0]
+                        if not (code in (1000, 1001, 1002, 1003, 1007, 1008, 1009, 1010, 1011, 1012, 1013, 1014) or 3000 <= code < 5000):
+                            return bad
+                        try:
+                            payload[2:].decode('utf-8')
+                        except UnicodeError:
+                            return bad
+                return op, payload
+            if (op0 is None and op == 0) or (op0 is not None and op != 0):
+                return bad
+            if op0 is None:
+                op0 = op
+            data.extend(payload)
+            if fin:
+                return op0, bytes(data)
+    except EOFError:
+        return (None, b'') if not count else bad
+    except OSError:
+        return 8, struct.pack('>H', 1001) + b'input timed out or disconnected'
+
+
+class InputBudget:
+    def __init__(self):
+        self.window, self.rate, self.begin, self.samples = None, 0, None, 0
+
+    def check(self, tag, msg, now=None):
+        now = time.monotonic() if now is None else now
+        if not isinstance(msg, dict):
+            raise ValueError('input must be an object')
+        if self.window is None or now - self.window >= 1:
+            self.window, self.rate = now, 0
+        self.rate += 1
+        if self.rate > 200:
+            raise ValueError('input rate limit')
+        if self.begin is not None and now - self.begin > 30:
+            raise ValueError('gesture duration limit')
+        if tag == 3:
+            for axis in ('x', 'y'):
+                if axis in msg:
+                    raw = msg[axis]
+                    if not isinstance(raw, (int, float)) or isinstance(raw, bool):
+                        raise ValueError('touch coordinates must be numeric')
+                    try:
+                        value = float(raw)
+                    except (TypeError, ValueError, OverflowError):
+                        raise ValueError('touch coordinates must be finite numbers') from None
+                    if not math.isfinite(value):
+                        raise ValueError('touch coordinates must be finite')
+                    msg[axis] = min(1.0, max(0.0, value))
+            if msg.get('type') == 'begin':
+                self.begin, self.samples = now, 0
+            if self.begin is not None:
+                self.samples += 1
+                if self.samples > 2048:
+                    raise ValueError('gesture samples limit')
+            if msg.get('type') == 'end':
+                self.begin = None
+
+
+class InputQueue(queue.Queue):
+    """A per-device backlog; stale actions are never replayed after a stalled injector."""
+    def _purge(self):
+        now = time.monotonic()
+        with self.mutex:
+            while self.queue and now - self.queue[0][0] >= 15:
+                self.queue.popleft()
+                self.unfinished_tasks -= 1
+            self.not_full.notify_all()
+
+    def put(self, item, block=True, timeout=None):
+        self._purge()
+        return super().put((time.monotonic(), item), block, timeout)
+
+    def get(self, block=True, timeout=None):
+        self._purge()
+        return super().get(block, timeout)[1]
+
+
+class WSSender:
+    """Serialize writes and close once; pings keep an idle browser input alive."""
+    def __init__(self, wfile, ping_interval=20):
+        self.wfile, self.lock = wfile, threading.Lock()
+        self.closed, self.stopped = False, threading.Event()
+        self.ping_interval = ping_interval
+        threading.Thread(target=self._ping, daemon=True).start()
+
+    def _ping(self):
+        while not self.stopped.wait(self.ping_interval):
+            self.send(b'', 9)
+
+    def send(self, payload, opcode=2):
+        with self.lock:
+            if self.closed:
+                return
+            if opcode == 8:
+                self.closed = True
+                self.stopped.set()
+            try:
+                self.wfile.write(ws_frame(payload, opcode))
+                self.wfile.flush()
+            except OSError:
+                self.closed = True
+                self.stopped.set()
+
+    def stop(self):
+        self.stopped.set()
+
+
+class BoundedHTTPServer(ThreadingHTTPServer):
+    """Bound threads and evict the oldest unfinished headers to admit new clients."""
+    daemon_threads = True
+    def __init__(self, *args, max_connections=64, max_pre_auth=None, per_client=4, pre_auth_timeout=5, **kw):
+        self.admission = threading.BoundedSemaphore(max_connections)
+        self.pre_auth = threading.BoundedSemaphore(max_pre_auth or max(1, max_connections // 4))
+        self.admission_lock, self.requests, self.peers = threading.Lock(), {}, {}
+        self.per_client, self.pre_auth_timeout = per_client, pre_auth_timeout
+        self.last_connection_error = float('-inf')
+        super().__init__(*args, **kw)
+
+    def _drop_pre_auth(self, record):
+        if record['pre_auth']:
+            self.pre_auth.release()
+            peer = record['peer']
+            self.peers[peer] -= 1
+            if not self.peers[peer]:
+                del self.peers[peer]
+            record['pre_auth'] = False
+
+    def _expire_record(self, request, record):
+        record['expired'] = True
+        record['timer'].cancel()
+        self._drop_pre_auth(record)
+        try:
+            request.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def _expire(self, request):
+        with self.admission_lock:
+            record = self.requests.get(request)
+            if record is not None and not record['authenticated']:
+                self._expire_record(request, record)
+
+    def authenticated(self, request):
+        with self.admission_lock:
+            record = self.requests.get(request)
+            if record is None or record['expired']:
+                return False
+            record['authenticated'] = True
+            record['timer'].cancel()
+            self._drop_pre_auth(record)
+            return True
+
+    def _release(self, request):
+        with self.admission_lock:
+            record = self.requests.pop(request, None)
+            if record is None:
+                return
+            record['timer'].cancel()
+            self._drop_pre_auth(record)
+            self.admission.release()
+
+    def process_request(self, request, address):
+        peer, evicted = address[0], False
+        try:
+            ip = ipaddress.ip_address(peer.split('%', 1)[0])
+            loopback = (getattr(ip, 'ipv4_mapped', None) or ip).is_loopback
+        except ValueError:
+            loopback = False
+        with self.admission_lock:
+            capped_peer = not loopback and self.peers.get(peer, 0) >= self.per_client
+            pre = False if capped_peer else self.pre_auth.acquire(blocking=False)
+            if not pre:
+                for old, record in self.requests.items():
+                    if (not record['authenticated'] and not record['expired']
+                            and (not capped_peer or record['peer'] == peer)):
+                        self._expire_record(old, record)
+                        evicted = True
+                        break
+                pre = self.pre_auth.acquire(blocking=False)
+        # Expired handlers release their thread slots in finally. Wait briefly
+        # outside the lock when eviction must free a total connection slot.
+        admitted = pre and self.admission.acquire(timeout=.1 if evicted else 0)
+        if not admitted:
+            if pre:
+                self.pre_auth.release()
+            self.shutdown_request(request)
+            return
+        with self.admission_lock:
+            self.peers[peer] = self.peers.get(peer, 0) + 1
+            timer = threading.Timer(self.pre_auth_timeout, self._expire, args=(request,))
+            timer.daemon = True
+            self.requests[request] = dict(peer=peer, pre_auth=True, authenticated=False, expired=False, timer=timer)
+            timer.start()
+        request.settimeout(10)
+        try:
+            super().process_request(request, address)
+        except BaseException:
+            self._release(request)
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self._release(request)
+
+    def handle_error(self, request, address):
+        error = sys.exc_info()[1]
+        if not isinstance(error, OSError):
+            return super().handle_error(request, address)
+        with self.admission_lock:
+            now = time.monotonic()
+            if now - self.last_connection_error >= 1:
+                self.last_connection_error = now
+                log('connection closed', type(error).__name__)
+
+
+def tagged(tag, obj=None):
+    return bytes([tag]) + (json.dumps(obj, separators=(',', ':')).encode() if obj is not None else b'')
+
+
+# ------------------------------------------------------------------------------------------------ the server
+
+
+class _Sub:
+    def __init__(self, mid):
+        self.q, self.mid, self.dropped = queue.Queue(AVCC_SUB_QUEUE), mid, False
+
+
+class AvccEncoder:
+    """lab 4 L4-0214: one H.264 encoder per device (and fps/crf), shared by its viewers. It reads the presented frames once,
+    encodes them once and fans the envelopes out. A viewer joining a running encoder gets at once a JPEG seed of the newest
+    frame, the avcC and the cached group of pictures (the last keyframe and every delta since; the encoder makes a keyframe
+    at least every AVCC_GOP frames), so it decodes the current picture without waiting for a new keyframe. A viewer that
+    falls AVCC_SUB_QUEUE envelopes behind is dropped (its client reconnects and starts from the cache). The encoder stops
+    when its last viewer leaves (the viewer's stream notices a closed socket within 250 ms; the encoder within 100 ms more)."""
+
+    def __init__(self, view, dev, session, fps, crf):
+        self.view, self.dev, self.session, self.fps, self.crf = view, dev, session, fps, crf
+        self.id = uuid.uuid4().hex[:6]
+        self.src = FrameSource(session['frames'])
+        self.subs, self.lock = [], threading.Lock()
+        self.config, self.gop, self.raw_last, self.want_idr = None, [], None, False
+        self.done = threading.Event()
+        self.stats = {'id': self.id, 'device': dev, 'fps_cap': fps, 'crf': crf, 'frames': 0, 'repeats': 0, 'packets': 0,
+                      'keyframes': 0, 'encode_ms': 0.0, 'viewers_max': 0, 'joins': 0, 'mid_joins': 0, 'idr_requests': 0, 'drops': 0,
+                      'started': time.time(), 'pid': None}
+        self.gen = view.gen.get(dev, 0)
+
+    def join(self):
+        with self.lock:
+            sub = _Sub(self.config is not None)
+            if self.config is not None:
+                raw = self.raw_last
+                if raw is not None and self.view.enc:   # paints at once, before any decode
+                    sub.q.put_nowait((4, self.view.enc(raw[0], raw[1], raw[2], self.view.quality)))
+                if len(self.gop) <= AVCC_JOIN_GOP:   # a short cache: the avcC, the keyframe and the deltas since
+                    sub.q.put_nowait((1, self.config))
+                    for item in self.gop:
+                        sub.q.put_nowait(item)
+                else:   # a long one would arrive as a burst a browser decoder resets on: ask the encoder for a new IDR
+                    self.want_idr = True
+                    self.stats['idr_requests'] += 1
+                self.stats['mid_joins'] += 1
+            self.subs.append(sub)
+            self.stats['joins'] += 1
+            self.stats['viewers_max'] = max(self.stats['viewers_max'], len(self.subs))
+            return sub
+
+    def leave(self, sub):
+        with self.lock:
+            if sub in self.subs:
+                self.subs.remove(sub)
+
+    def _out(self, tag, payload):
+        with self.lock:
+            if tag == 1:
+                self.config, self.gop = payload, []
+            elif tag == 2:
+                self.gop = [(2, payload)]
+            elif tag == 3 and self.gop:
+                self.gop.append((3, payload))
+            for sub in list(self.subs):
+                try:
+                    sub.q.put_nowait((tag, payload))
+                except queue.Full:   # too far behind: drop it rather than stall everyone
+                    self.subs.remove(sub)
+                    sub.dropped = True
+                    self.stats['drops'] += 1
+                    try:
+                        sub.q.get_nowait()
+                        sub.q.put_nowait(None)
+                    except (queue.Empty, queue.Full):
+                        pass
+
+    def run(self):
+        st, view = self.stats, self.view
+        procs, sent_at, replaced = [], [], set()
+
+        def start(w, h):
+            p = subprocess.Popen(x264_argv(view.ff, w, h, self.crf, gop=AVCC_GOP), stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+            procs.append(p)
+            st['pid'] = p.pid
+            return p
+
+        def pump(p):
+            try:
+                for kind, payload in flv_packets(p.stdout):
+                    if kind == 'config':
+                        self._out(1, payload)
+                        continue
+                    t = sent_at.pop(0) if sent_at else None
+                    if t is not None:
+                        st['encode_ms'] += (time.monotonic() - t) * 1000
+                    st['packets'] += 1
+                    st['keyframes'] += kind == 'key'
+                    self._out(2 if kind == 'key' else 3, payload)
+            except (OSError, ValueError):
+                pass
+            if p not in replaced:   # a replaced encoder (rotation, IDR request) ends quietly
+                self.done.set()
+
+        log('encoder', self.dev, self.id, 'start fps<=%g crf %d' % (self.fps, self.crf))
+        try:
+            proc, dims, last, last_push, pumper = None, None, None, 0.0, None
+            interval = 1.0 / self.fps
+            while not self.done.is_set() and view.gen.get(self.dev, 0) == self.gen:
+                with self.lock:
+                    if not self.subs:   # the last viewer left
+                        break
+                got = self.src.next(last, time.monotonic() + (0.0 if self.want_idr else 0.1))
+                idr, self.want_idr = self.want_idr and proc is not None, False
+                if got is None and idr and self.raw_last is not None:
+                    raw, w, h = self.raw_last   # the newest frame again, as the first picture of the new encoder
+                elif got is None:
+                    if not view.live(self.dev):
+                        break
+                    if self.raw_last is None or proc is None or time.monotonic() - last_push < KEEPALIVE_S:
+                        continue
+                    raw, w, h = self.raw_last   # keepalive: the newest frame again (a skip-coded P frame)
+                    st['repeats'] += 1
+                else:
+                    last, raw, w, h = got
+                    wait = interval - (time.monotonic() - last_push)
+                    if wait > 0:
+                        time.sleep(wait)
+                        more = self.src.next(last, time.monotonic())
+                        if more:
+                            last, raw, w, h = more
+                    raw, w, h = upright(raw, w, h, orientation_at(self.session['frames']))
+                    self.raw_last = (raw, w, h)
+                    st['frames'] += 1
+                if dims != (w, h) or idr:   # first frame, a rotation, or a joiner's IDR request: a new encoder (avcC + keyframe)
+                    if proc:
+                        replaced.add(proc)
+                        proc.stdin.close()
+                        proc.wait(5)
+                        pumper.join(2)   # its last packets go out before the new avcC
+                    if dims is None and view.enc:
+                        self._out(4, view.enc(raw, w, h, view.quality))   # seed, painted before the first decode
+                    proc, dims = start(w, h), (w, h)
+                    pumper = threading.Thread(target=pump, args=(proc,), daemon=True)
+                    pumper.start()
+                sent_at.append(time.monotonic())
+                proc.stdin.write(raw)
+                last_push = time.monotonic()
+        except OSError:   # the encoder went away
+            pass
+        finally:
+            self.done.set()
+            with view.lock:
+                if view.encoders.get(self.key) is self:
+                    view.encoders.pop(self.key)
+            with self.lock:
+                for sub in self.subs:
+                    try:
+                        sub.q.put_nowait(None)
+                    except queue.Full:
+                        pass
+                self.subs = []
+            self.src.close()
+            for p in procs:   # this encoder's own ffmpeg, by its Popen handle (exact PID)
+                try:
+                    p.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    p.wait(3)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait(3)
+            st['ended'] = time.time()
+            log('encoder', self.dev, self.id, 'end: %d frames + %d repeats, %d keyframes, %d joins (%d mid-stream), max %d viewers, '
+                'encode %.1f ms/frame' % (st['frames'], st['repeats'], st['keyframes'], st['joins'], st['mid_joins'],
+                                          st['viewers_max'], st['encode_ms'] / max(1, st['packets'])))
+
+class View:
+    def __init__(self, state, token, host, port, loopback, fps=30, quality=70, max_viewers=MAX_VIEWERS, cli_fn=cli, slots=2,
+                 rotate=None):
+        self.state, self.host, self.port, self.loopback = Path(state), host, port, loopback
+        self.token = token if isinstance(token, Credential) else Credential(token=token)   # L4-0233: a hash and a process key
+        self.fps, self.quality, self.max_viewers, self.cli = fps, quality, max_viewers, cli_fn
+        self.ops, self.lock = {}, threading.Lock()
+        self.viewers = {}   # device -> count
+        self.gen = {}       # device -> generation (close drops viewers)
+        self.stats = {}     # stream id -> {device, frames, bytes, started}
+        self.workers = {}   # device -> input queue
+        self.encoders = {}  # (device, fps, crf) -> AvccEncoder (L4-0214: one shared encoder per device)
+        self.enc_stats = {}  # encoder id -> its stats (an hour of ended ones, for /v1/stats)
+        self.enc = jpeg_encoder()
+        self.version = kit_version()
+        self.ff = ffmpeg_path()
+        self.avcc = bool(self.ff) and ffmpeg_has_x264(self.ff)
+        self.slots = max(1, min(16, int(slots)))
+        self.rotate = cli_has('rotate') if rotate is None else bool(rotate)   # L4-0216: lab 2 C170's `frostline rotate`
+
+    # sessions
+    def session(self, dev):
+        p = self.state / 'session.json' if dev == 'solo' else self.state / 'devices' / dev / 'session.json'
+        try:
+            return json.loads(p.read_text())
+        except (OSError, ValueError):
+            return None
+
+    def dev_state(self, dev):
+        return self.state if dev == 'solo' else self.state / 'devices' / dev
+
+    def live(self, dev):
+        s = self.session(dev)
+        return s if s and s.get('state') not in ('ended', 'failed') and s.get('frames') else None
+
+    def devices(self):
+        """lab 4 L4-0213: the live sessions, then the free slots d1..dN (--slots, default 2) as stopped devices to open. Ended
+        and failed records are not listed (a host that ran many sessions listed every old one), and every device has its own
+        name, since a client such as T3 Code shows the name as the title."""
+        code, r = self.cli(['devices'])
+        rows = []
+        for d in (r.get('devices') or []) if code == 0 else []:
+            did = d.get('device') or 'solo'
+            if d.get('internal') or d.get('state') in ('ended', 'failed', 'orphaned', None):
+                continue
+            rows.append(self._row(did, True, d.get('app'), d.get('state')))
+        for i in range(1, self.slots + 1):
+            if not any(x['id'] == 'd%d' % i for x in rows):
+                rows.append(self._row('d%d' % i, False, None, 'free'))
+        return rows
+
+    @staticmethod
+    def _row(did, booted, app, state):
+        return {'id': did, 'name': 'iPhone 17 Pro' if did == 'solo' else 'iPhone 17 Pro (%s)' % did, 'platform': 'ios',
+                'version': '26', 'booted': booted, 'physical': False, 'app': app, 'state': state}
+
+    def host_info(self):
+        return {'name': 'frostline', 'version': self.version, 'contract': CONTRACT,
+                'platforms': [{'platform': 'ios', 'available': True}],
+                'stream': {'avcc': self.avcc, 'mjpeg': bool(self.enc), 'webrtc': False},
+                'input': {'touch': True, 'keys': 'hid', 'text': True, 'buttons': list(BUTTONS), 'rotate': self.rotate,
+                          'touchMode': 'live'},
+                'agent': {'kind': 'cli'}}
+
+    # ops
+    def open(self, dev, body):
+        app = body.get('app') or 'settings'
+        if not isinstance(app, str) or app.startswith('-') or '\n' in app:
+            raise ValueError('app is an added app name, "settings" or a .app path')
+        args = pre(dev) + ['up', app]
+        if body.get('appearance') in ('light', 'dark'):
+            args += ['--appearance', body['appearance']]
+        op = uuid.uuid4().hex[:12]
+        with self.lock:
+            self.ops[op] = {'opId': op, 'device': dev, 'state': 'starting', 'started': time.time()}
+
+        def run():
+            code, r = self.cli(args, timeout=900)
+            with self.lock:
+                self.ops[op].update(state='ready' if code == 0 else 'failed', result=r, ended=time.time())
+            log('open', dev, 'ready' if code == 0 else 'failed', '%.1fs' % (time.time() - self.ops[op]['started']))
+        threading.Thread(target=run, daemon=True).start()
+        log('open', dev, app if not app.startswith('/') else '(path)')
+        return op
+
+    def close(self, dev, shutdown):
+        with self.lock:
+            self.gen[dev] = self.gen.get(dev, 0) + 1
+        log('close', dev, 'shutdown' if shutdown else 'viewers')
+        if shutdown:
+            code, r = self.cli(pre(dev) + ['down'], timeout=300)
+            return code == 0, r
+        return True, {'ok': True, 'dropped': True}
+
+    def avcc_join(self, dev, session, fps, crf):
+        """the running encoder for (dev, fps, crf), or a new one; returns (encoder, subscription)"""
+        key = (dev, fps, crf)
+        with self.lock:
+            enc = self.encoders.get(key)
+            if enc is None or enc.done.is_set():
+                enc = AvccEncoder(self, dev, session, fps, crf)
+                enc.key = key
+                self.encoders[key] = enc
+                self.enc_stats[enc.id] = enc.stats
+                for k in [k for k, v in self.enc_stats.items() if v.get('ended') and time.time() - v['ended'] > 3600]:
+                    self.enc_stats.pop(k)
+                sub = enc.join()
+                threading.Thread(target=enc.run, daemon=True).start()
+                return enc, sub
+            return enc, enc.join()
+
+    # input: one worker per device keeps actions in order
+    def input_queue(self, dev):
+        with self.lock:
+            q = self.workers.get(dev)
+            if q is None:
+                q = self.workers[dev] = InputQueue(64)
+                threading.Thread(target=self._input_worker, args=(dev, q), daemon=True).start()
+            return q
+
+    def _input_worker(self, dev, q):
+        while True:
+            argv, plan, reply = q.get()
+            path = None
+            t0 = time.monotonic()
+            try:
+                if plan is not None:
+                    d = self.state / 'view' / 'plans'
+                    d.mkdir(parents=True, exist_ok=True)
+                    path = d / ('mt-%s.json' % uuid.uuid4().hex[:8])
+                    path.write_text(json.dumps(plan))
+                    argv = argv + [str(path)]
+                code, r = self.cli(pre(dev) + argv, timeout=120)
+            except Exception as e:   # never kill the worker
+                code, r = 1, {'error': repr(e)[:200]}
+            finally:
+                if path:
+                    path.unlink(missing_ok=True)
+            if reply:
+                reply({'ok': code == 0, 'cmd': argv[0], 'ms': round((time.monotonic() - t0) * 1000), 'error': r.get('error')})
+
+
+def make_handler(view):
+    class H(BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        server_version = 'frostline-view'
+        sys_version = ''
+
+        def setup(self):
+            self.request.settimeout(10)
+            super().setup()
+
+        def log_message(self, fmt, *a):   # never the query string or headers
+            pass
+
+        def _send(self, code, body=b'', ctype='application/json', headers=()):
+            if isinstance(body, (dict, list)):
+                body = json.dumps(body, separators=(',', ':')).encode()
+            elif isinstance(body, str):
+                body = body.encode()
+            self.send_response(code)
+            self.send_header('Content-Type', ctype)
+            self.send_header('Content-Length', str(len(body)))
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            for k, v in headers:
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != 'HEAD':
+                self.wfile.write(body)
+            log(self.command, urlsplit(self.path).path, code)
+
+        def _err(self, code, error, message=''):
+            self._send(code, {'ok': False, 'error': error, 'message': message})
+
+        def _gate(self, state_changing):
+            if not host_ok(self.headers.get('Host'), view.port, view.loopback):
+                self._err(421, 'bad-host', 'Host must be the loopback address')
+                return None
+            how = authorized(self.headers, view.token)
+            if not how:
+                self._err(401, 'unauthorized', 'Authorization: Bearer TOKEN (frostline view --new-token on a terminal), or POST /v1/login')
+                return None
+            if state_changing and how == 'cookie' and not same_origin(self.headers):
+                self._err(403, 'cross-origin')
+                return None
+            if hasattr(self.server, 'authenticated') and not self.server.authenticated(self.connection):
+                return None
+            return how
+
+        def _body(self):
+            n = int(self.headers.get('Content-Length') or 0)
+            if not 0 <= n <= 65536:
+                raise ValueError('body too large')
+            raw = self.rfile.read(n) if n else b''
+            return json.loads(raw) if raw.strip() else {}
+
+        def _route(self):
+            parts = [p for p in urlsplit(self.path).path.split('/') if p]
+            q = {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
+            return parts, q
+
+        def do_GET(self):
+            parts, q = self._route()
+            if not parts:
+                if not host_ok(self.headers.get('Host'), view.port, view.loopback):
+                    return self._err(421, 'bad-host')
+                return self._send(200, PAGE, 'text/html; charset=utf-8',
+                                  [('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; "
+                                    "script-src 'unsafe-inline'; connect-src 'self'"), ('Referrer-Policy', 'no-referrer')])
+            if parts[0] != 'v1':
+                return self._err(404, 'not-found')
+            ws = (self.headers.get('Upgrade') or '').lower() == 'websocket'
+            if not self._gate(state_changing=ws):
+                return
+            if parts[1:] == ['host']:
+                return self._send(200, view.host_info())
+            if parts[1:] == ['devices']:
+                return self._send(200, {'devices': view.devices()})
+            if parts[1:] == ['stats']:
+                with view.lock:
+                    return self._send(200, {'streams': list(view.stats.values()), 'encoders': list(view.enc_stats.values())})
+            if len(parts) == 3 and parts[1] == 'ops':
+                op = view.ops.get(parts[2])
+                return self._send(200, op) if op else self._err(404, 'not-found')
+            if len(parts) == 4 and parts[1] == 'devices':
+                dev, leaf = parts[2], parts[3]
+                if not VALID_DEV.fullmatch(dev):
+                    return self._err(400, 'bad-device')
+                if leaf == 'screenshot.png':
+                    code, png, err = view.cli(pre(dev) + ['screenshot', '-'], binary=True, timeout=60)
+                    if code == 0 and png.startswith(b'\x89PNG'):
+                        return self._send(200, png, 'image/png')
+                    return self._err(409, 'no-frame', err.strip()[-300:])
+                if leaf == 'stream.mjpeg':
+                    return self._mjpeg(dev, q)
+                if leaf == 'stream.avcc':
+                    return self._avcc(dev, q)
+                if leaf == 'input' and ws:
+                    return self._input(dev, q)
+                if leaf == 'agent':
+                    launcher = ['frostline'] + pre(dev)
+                    return self._send(200, {'kind': 'cli', 'argv': launcher, 'transport': 'local' if view.loopback else 'ssh',
+                                            'quickStart': 'Drive it with `%s`: screenshot, ui-tree, tap-label LABEL, tap X Y, '
+                                                          'type TEXT, swipe X1 Y1 X2 Y2, key NAME, wait-for LABEL, wait-stable, '
+                                                          'logs. Start with ui-tree.' % ' '.join(launcher)})
+            return self._err(404, 'not-found')
+
+        def do_POST(self):
+            parts, q = self._route()
+            if parts == ['v1', 'login']:
+                if not host_ok(self.headers.get('Host'), view.port, view.loopback):
+                    return self._err(421, 'bad-host')
+                if authorized(self.headers, view.token) != 'bearer':
+                    return self._err(401, 'unauthorized')
+                return self._send(200, {'ok': True}, headers=[('Set-Cookie', 'flview=%s; HttpOnly; SameSite=Strict; Path=/' %
+                                                               cookie_value(view.token))])
+            if not self._gate(state_changing=True):
+                return
+            try:
+                body = self._body()
+            except ValueError as e:
+                return self._err(400, 'bad-body', str(e))
+            if len(parts) == 4 and parts[:2] == ['v1', 'devices'] and VALID_DEV.fullmatch(parts[2]):
+                dev, leaf = parts[2], parts[3]
+                if leaf == 'open':
+                    try:
+                        return self._send(202, {'opId': view.open(dev, body)})
+                    except ValueError as e:
+                        return self._err(400, 'usage', str(e))
+                if leaf == 'attach':
+                    return self._send(200, {'ok': True}) if view.live(dev) else self._err(404, 'no-session')
+                if leaf == 'close':
+                    ok, r = view.close(dev, bool(body.get('shutdown')))
+                    return self._send(200 if ok else 500, r)
+            return self._err(404, 'not-found')
+
+        # ---------------------------------------------------------------- stream bookkeeping
+        def _stream_open(self, dev, kind, fps):
+            with view.lock:
+                if view.viewers.get(dev, 0) >= view.max_viewers:
+                    return None
+                view.viewers[dev] = view.viewers.get(dev, 0) + 1
+                sid = uuid.uuid4().hex[:8]
+                view.stats[sid] = {'id': sid, 'device': dev, 'kind': kind, 'fps_cap': fps, 'frames': 0, 'repeats': 0, 'bytes': 0,
+                                   'started': time.time(), 'encode_ms': 0.0}
+                for k in [k for k, v in view.stats.items() if v.get('ended') and time.time() - v['ended'] > 3600]:
+                    view.stats.pop(k)   # keep an hour of ended streams for /v1/stats
+                return view.stats[sid]
+
+        def _stream_close(self, dev, st):
+            with view.lock:
+                view.viewers[dev] = max(0, view.viewers.get(dev, 1) - 1)
+                st['ended'] = time.time()
+            el = max(1e-3, st['ended'] - st['started'])
+            log('stream end', dev, st['id'], st['kind'], '%d frames + %d repeats, %.0f KB, %.1f s, %.1f KB/s, encode %.1f ms/frame' % (
+                st['frames'], st['repeats'], st['bytes'] / 1024, el, st['bytes'] / 1024 / el, st['encode_ms'] / max(1, st['frames'])))
+
+        # ---------------------------------------------------------------- H.264 in serve-sim AVCC envelopes
+        def _avcc(self, dev, q):
+            if not view.avcc:
+                return self._err(501, 'no-encoder', 'stream.avcc needs ffmpeg with libx264 (FROSTLINE_FFMPEG); use stream.mjpeg')
+            s = view.live(dev)
+            if not s:
+                return self._err(404, 'no-session', 'open the device first')
+            try:
+                fps = min(60.0, max(1.0, float(q.get('fps') or AVCC_FPS)))
+                crf = min(40, max(18, int(q.get('crf') or 28)))
+            except ValueError:
+                return self._err(400, 'usage', 'fps and crf are numbers')
+            st = self._stream_open(dev, 'avcc', fps)
+            if st is None:
+                return self._err(429, 'too-many-viewers')
+            try:
+                enc, sub = view.avcc_join(dev, s, fps, crf)
+            except (OSError, ValueError) as e:
+                self._stream_close(dev, st)
+                return self._err(409, 'no-frames', 'the session has no readable frames yet (%s)' % type(e).__name__)
+            st.update(encoder=enc.id, joined_mid_stream=sub.mid)
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/octet-stream')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                self.close_connection = True
+                log('stream', dev, st['id'], 'avcc fps<=%g crf %d, encoder %s (%d viewers)' % (fps, crf, enc.id, len(enc.subs)))
+                while True:
+                    try:
+                        item = sub.q.get(timeout=0.25)
+                    except queue.Empty:
+                        if self._peer_gone() or enc.done.is_set():
+                            break
+                        continue
+                    if item is None:   # the encoder ended, or this viewer fell too far behind (it reconnects: GOP cache)
+                        break
+                    tag, payload = item
+                    self.wfile.write(envelope(tag, payload))
+                    self.wfile.flush()
+                    st['bytes'] += len(payload) + 5
+                    if tag in (2, 3):
+                        st['frames'] += 1
+            except OSError:   # the viewer went away
+                pass
+            finally:
+                enc.leave(sub)
+                self._stream_close(dev, st)
+        def _peer_gone(self):
+            """the viewer closed its end (a stream body has no requests after it, so readable = EOF or junk)"""
+            import select
+            try:
+                r, _, _ = select.select([self.connection], [], [], 0)
+                return bool(r) and not self.connection.recv(1, socket.MSG_PEEK)
+            except (OSError, ValueError):
+                return True
+
+        # ---------------------------------------------------------------- MJPEG
+        def _mjpeg(self, dev, q):
+            if not view.enc:
+                return self._err(501, 'no-encoder', 'MJPEG needs Pillow (python3-pil)')
+            s = view.live(dev)
+            if not s:
+                return self._err(404, 'no-session', 'open the device first')
+            try:
+                fps = min(60.0, max(1.0, float(q.get('fps') or view.fps)))
+                quality = min(90, max(30, int(q.get('q') or view.quality)))
+            except ValueError:
+                return self._err(400, 'usage', 'fps and q are numbers')
+            try:
+                src = FrameSource(s['frames'])
+            except (OSError, ValueError) as e:
+                return self._err(409, 'no-frames', 'the session has no readable frames yet (%s)' % type(e).__name__)
+            st = self._stream_open(dev, 'mjpeg', fps)
+            if st is None:
+                src.close()
+                return self._err(429, 'too-many-viewers')
+            gen, sid = view.gen.get(dev, 0), st['id']
+            try:
+                self.send_response(200)
+                self.send_header('Content-Type', 'multipart/x-mixed-replace; boundary=frame')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                self.close_connection = True
+                log('stream', dev, sid, 'fps<=%g' % fps)
+                last, jpg, last_sent, repeated = None, None, 0.0, True
+                interval = 1.0 / fps
+                while view.gen.get(dev, 0) == gen:
+                    wait_until = time.monotonic() + (0.12 if not repeated else 1.0)
+                    got = src.next(last, wait_until)
+                    now = time.monotonic()
+                    if got is None:
+                        if jpg is None:
+                            if not view.live(dev):
+                                break
+                            continue
+                        if not view.live(dev):
+                            break
+                        # a browser paints a part when the next one starts: resend the newest frame once after 120 ms of quiet,
+                        # then once a second (keepalive)
+                        self._part(jpg)
+                        st['repeats'] += 1
+                        st['bytes'] += len(jpg)
+                        repeated = True
+                        continue
+                    last, raw, w, h = got
+                    wait = interval - (now - last_sent)
+                    if wait > 0:
+                        time.sleep(wait)
+                        # the newest presented frame after the cap's wait, not the one that woke us
+                        more = src.next(last, time.monotonic())
+                        if more:
+                            last, raw, w, h = more
+                    t0 = time.monotonic()
+                    data, uw, uh = upright(raw, w, h, orientation_at(s['frames']))
+                    jpg = view.enc(data, uw, uh, quality)
+                    st['encode_ms'] += (time.monotonic() - t0) * 1000
+                    self._part(jpg)
+                    last_sent = time.monotonic()
+                    repeated = False
+                    st['frames'] += 1
+                    st['bytes'] += len(jpg)
+            except OSError:   # the viewer went away
+                pass
+            finally:
+                src.close()
+                self._stream_close(dev, st)
+
+        def _part(self, jpg):
+            self.wfile.write(b'--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n' % len(jpg) + jpg + b'\r\n')
+            self.wfile.flush()
+
+        # ---------------------------------------------------------------- input WebSocket
+        def _input(self, dev, q):
+            with view.lock:
+                count = view.viewers.get(dev, 0)
+                if count < view.max_viewers:
+                    view.viewers[dev] = count + 1
+            if count >= view.max_viewers:
+                return self._err(429, 'too-many-inputs')
+            try:
+                return self._input_open(dev, q)
+            except queue.Full:
+                if getattr(self, '_ws_sender', None):
+                    self._ws_sender.send(struct.pack('>H', 1008) + b'pending input limit', 8)
+            finally:
+                if getattr(self, '_ws_sender', None):
+                    self._ws_sender.stop()
+                with view.lock:
+                    view.viewers[dev] = max(0, view.viewers.get(dev, 1) - 1)
+
+        def _input_open(self, dev, q):
+            s = view.live(dev)
+            key = self.headers.get('Sec-WebSocket-Key')
+            if not key:
+                return self._err(400, 'bad-upgrade')
+            self.send_response(101)
+            self.send_header('Upgrade', 'websocket')
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Sec-WebSocket-Accept', ws_accept(key))
+            self.end_headers()
+            self.close_connection = True
+            log('input', dev, 'open')
+            self.connection.settimeout(90)
+            self._ws_sender = WSSender(self.wfile)
+            send = self._ws_sender.send
+            if not s:
+                send(struct.pack('>H', 4001) + b'no session', 8)
+                return
+            refused = input_refused(view.state, dev)
+            if refused:
+                log('input', dev, 'refused (not this member\'s device)')
+                send(struct.pack('>H', 4003) + refused[0].encode()[:120], 8)
+                return
+            o, size = screen_config(s, send)
+            send(tagged(0x83))
+            ack = q.get('ack') == '1'
+            reply = (lambda r: send(tagged(0x90, r))) if ack else None
+            iq = view.input_queue(dev)
+            touch = []
+            gen = view.gen.get(dev, 0)
+            mode = 'buffered' if q.get('touch') == 'buffered' else 'live'
+            writer = finger = None
+            if mode == 'live':
+                try:
+                    writer = PlanWriter(view.dev_state(dev), s)
+                    def exhausted():
+                        send(struct.pack('>H', 1008) + b'pending plan limit', 8)
+                        try:
+                            self.connection.shutdown(socket.SHUT_RD)
+                        except OSError:
+                            pass
+                    writer.on_limit = exhausted
+                    finger = LiveFinger(writer, o, size)
+                except Exception as e:   # no frostline module or state: buffered still works
+                    log('live input unavailable', type(e).__name__)
+                    mode = 'buffered'
+            log('input', dev, mode)
+
+            def live_call(fn, *args, what='touch'):
+                t0 = time.monotonic()
+                try:
+                    fn(*args)
+                    if reply and what != 'move':
+                        reply({'ok': True, 'cmd': what, 'ms': round((time.monotonic() - t0) * 1000, 1), 'live': True})
+                except (OSError, ValueError, KeyError, TypeError) as e:
+                    if reply:
+                        reply({'ok': False, 'cmd': what, 'error': type(e).__name__, 'live': True})
+            ctx = {'size': size, 'finger': finger, 'session': s}
+            try:
+                self._input_loop(dev, gen, send, reply, iq, ctx, mode, writer, live_call, touch)
+            finally:
+                if ctx['finger']:
+                    ctx['finger'].close()
+                    writer.close()
+                    log('input', dev, 'live', json.dumps(dict(ctx['finger'].stats, plans=writer.written, aborts=writer.aborts)))
+            send(struct.pack('>H', 1000), 8)
+            log('input', dev, 'closed')
+
+        def _rotate(self, dev, name, send, reply, ctx):
+            """L4-0216: 0x07 -> `frostline rotate` (waits for the interface to turn), then the new 0x82 screen config, so
+            the client maps touches to the turned screen"""
+            t0 = time.monotonic()
+            code, r = view.cli(pre(dev) + ['rotate', name, '--wait', '3'], timeout=30)
+            o, ctx['size'] = screen_config(ctx['session'], send)
+            if ctx['finger'] is not None:   # a finger in the new orientation (the old one lifts if it was down)
+                old = ctx['finger']
+                old.close()
+                ctx['finger'] = LiveFinger(old.w, o, ctx['size'])
+                ctx['finger'].stats = old.stats
+            log('input', dev, 'rotate', name, 'ok' if code == 0 else 'failed', r.get('interface'))
+            if reply:
+                reply({'ok': code == 0, 'cmd': 'rotate', 'ms': round((time.monotonic() - t0) * 1000), 'interface': r.get('interface'),
+                       'error': r.get('error')})
+
+        def _input_loop(self, dev, gen, send, reply, iq, ctx, mode, writer, live_call, touch):
+            budget = InputBudget()
+            while view.gen.get(dev, 0) == gen:
+                size, finger = ctx['size'], ctx['finger']
+                op, payload = ws_read(self.rfile)
+                if op is None or op == 8:
+                    if op == 8:
+                        send(payload or struct.pack('>H', 1000), 8)
+                    break
+                if op == 9:
+                    try:
+                        budget.check(0, {})
+                    except ValueError as e:
+                        send(struct.pack('>H', 1008) + str(e).encode(), 8)
+                        break
+                    send(payload, 10)
+                    continue
+                if op != 2 or not payload:
+                    continue
+                tag = payload[0]
+                try:
+                    msg = json.loads(payload[1:] or b'{}')
+                except ValueError:
+                    continue
+                try:
+                    budget.check(tag, msg)
+                except ValueError as e:
+                    code = 1007 if str(e).startswith('touch coordinates') else 1008
+                    send(struct.pack('>H', code) + str(e).encode(), 8)
+                    break
+                if tag == 0x03:
+                    kind = msg.get('type')
+                    try:
+                        pt = (time.monotonic(), float(msg['x']), float(msg['y']))
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if mode == 'live':
+                        if kind in ('begin', 'move', 'end'):
+                            live_call(getattr(finger, kind), pt[1], pt[2], what=kind)
+                        continue
+                    if kind == 'begin':
+                        touch = [pt]
+                    elif kind == 'move' and touch:
+                        touch.append(pt)
+                    elif kind == 'end' and touch:
+                        touch.append(pt)
+                        argv, plan = touch_plan([(t, x, y) for t, x, y in touch], size)
+                        touch = []
+                        if argv:
+                            try:
+                                iq.put_nowait((argv, plan, reply))
+                            except queue.Full:
+                                raise
+                elif tag == 0x06 and msg.get('type') in ('down', 'up'):
+                    usage = msg.get('usage')
+                    if not isinstance(usage, int) or not 0 < usage < 0xe8:
+                        continue
+                    if mode == 'live':   # serve-sim semantics: down and up are separate HID events
+                        live_call(lambda u=usage, d=msg['type'] == 'down': writer.write(key_plan(u, d)), what='key')
+                        continue
+                    name = HID_NAMES.get(usage)
+                    if name and msg['type'] == 'down':
+                        iq.put_nowait((['key', name], None, reply))
+                elif tag == 0x07 and msg.get('orientation') in ORIENTATIONS:
+                    if not view.rotate:
+                        if reply:
+                            reply({'ok': False, 'cmd': 'rotate', 'error': 'unsupported', 'message': 'this kit has no frostline rotate'})
+                        continue
+                    self._rotate(dev, ORIENTATIONS[msg['orientation']], send, reply, ctx)
+                elif tag == 0x04 and isinstance(msg.get('button'), str):
+                    argv = BUTTONS.get(msg['button'])
+                    if argv is None:
+                        log('input', dev, 'button unsupported', msg['button'][:20])
+                        if reply:
+                            reply({'ok': False, 'cmd': 'button', 'error': 'unsupported', 'button': msg['button'][:20]})
+                        continue
+                    try:
+                        iq.put_nowait((list(argv), None, reply))
+                    except queue.Full:
+                        pass
+                elif tag == 0x10 and isinstance(msg.get('text'), str) and 0 < len(msg['text']) <= 2000:
+                    keys = F().hid_keys(msg['text']) if mode == 'live' else None
+                    if keys is not None:   # HID-typable: one plan now, no CLI start (no field check either)
+                        live_call(lambda k=keys: [writer.write(F().plan_text_keys(k[i:i + 100], gap_ms=20))
+                                                  for i in range(0, len(k), 100)], what='type')
+                    else:
+                        try:
+                            iq.put_nowait((['type', msg['text']], None, reply))
+                        except queue.Full:
+                            raise
+    H.auth_token = view.token if view is not None else None
+    return H
+
+
+def screen_config(session, send):
+    """sends serve-sim's 0x82 screen config (upright size and orientation); returns (orientation, size)"""
+    o = orientation_at(session['frames'])
+    size = (SCREEN[1], SCREEN[0]) if o in (3, 4) else SCREEN
+    send(tagged(0x82, {'width': size[0], 'height': size[1], 'orientation': {1: 'portrait', 2: 'portrait_upside_down',
+                                                                             3: 'landscape_left', 4: 'landscape_right'}[o]}))
+    return o, size
+
+
+def write_status(state, info):
+    p = view_dir(state) / 'status.json'
+    tmp = p.with_name('.status.%d' % os.getpid())
+    tmp.write_text(json.dumps(info))
+    os.replace(tmp, p)
+    return p
+
+
+def _viewer_running(state):
+    try:
+        os.kill(int(json.loads((view_dir(state) / 'status.json').read_text()).get('pid')), 0)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def tty_print(text):
+    """the token goes to the operator's terminal only: never to a pipe, a log or a service journal"""
+    try:
+        with open('/dev/tty', 'w') as t:
+            t.write(text + '\n')
+        return True
+    except OSError:
+        return False
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='frostline view', description='watch and touch this host\'s devices from a browser')
+    ap.add_argument('--listen', default=None, help='HOST:PORT (default 127.0.0.1:7447, loopback only; on a shared box each '
+                    'member gets their own port, printed at start)')
+    ap.add_argument('--i-understand-public', action='store_true', help='allow 0.0.0.0 / :: (every interface)')
+    ap.add_argument('--fps', type=float, default=30, help='MJPEG frame cap (default 30; a client may ask less with ?fps=)')
+    ap.add_argument('--quality', type=int, default=70, help='JPEG quality (default 70)')
+    ap.add_argument('--max-viewers', type=int, default=MAX_VIEWERS)
+    ap.add_argument('--slots', type=int, default=2, help='free devices listed to open (d1..dN, default 2)')
+    ap.add_argument('--show-token', action='store_true', help=argparse.SUPPRESS)   # L4-0233: only a hash is kept: --new-token
+    ap.add_argument('--new-token', action='store_true', help='a new token, printed once on a terminal (a running viewer takes it too); '
+                    'only its hash is kept, so this is also how to see a token again')
+    a = ap.parse_args(argv)
+    state = FC.resolve().agent
+    tf = token_path(state)
+    if a.show_token:
+        print('frostline view: the token is not stored (only its hash), so it cannot be shown again: frostline view --new-token '
+              'on a terminal prints a new one', file=sys.stderr)
+        return 2
+    if a.new_token and not (sys.stderr.isatty() or sys.stdout.isatty()):
+        print('frostline view: --new-token prints the token once, on a terminal only (run it from an interactive shell)', file=sys.stderr)
+        return 2
+    if a.new_token and _viewer_running(state):
+        tok, _ = ensure_token(state, rotate=True)
+        tty_print('frostline view token (shown once, not stored; the running viewer takes it now):\n  %s' % tok)
+        return 0
+    member_ports = None
+    if a.listen is None:
+        a.listen = DEFAULT_LISTEN
+        member_ports = member_port_range()   # L4-0232 (team decision b): a member's own port, the next free one if taken
+    try:
+        host, port, loopback = parse_listen(a.listen, a.i_understand_public)
+    except ValueError as e:
+        print('frostline view: %s' % e, file=sys.stderr)
+        return 2
+    token, created = ensure_token(state, rotate=a.new_token)
+    if created:
+        shown = (sys.stderr.isatty() or sys.stdout.isatty()) and tty_print('frostline view token (shown once, not stored):\n  %s' % token)
+        if not shown:
+            log('a new token was made but there is no terminal to show it: run frostline view --new-token from an interactive shell')
+    token = None
+    view = View(state, Credential(path=tf), host, port, loopback, fps=a.fps, quality=a.quality, max_viewers=a.max_viewers, slots=a.slots)
+    fam = socket.AF_INET6 if ':' in host else socket.AF_INET
+
+    class Server(BoundedHTTPServer):
+        address_family = fam
+        daemon_threads = True
+        allow_reuse_address = True
+    srv, err = None, None
+    for cand in (member_ports or [port]):
+        try:
+            srv = Server((host, cand), make_handler(view))
+            port = cand
+            break
+        except OSError as e:
+            err = e
+    if srv is None:
+        print('frostline view: cannot listen on %s: %s' % ('%s:%s' % (host, '%d-%d' % (member_ports[0], member_ports[-1]))
+                                                            if member_ports else a.listen, err.strerror), file=sys.stderr)
+        return 1
+    view.port = port
+    url = 'http://%s:%d/' % ('[%s]' % host if fam == socket.AF_INET6 else host, srv.server_address[1])
+    if member_ports:
+        print(url, flush=True)   # L4-0232: the member's URL on stdout (their port is their own)
+    sp = write_status(state, {'pid': os.getpid(), 'url': url, 'loopback': loopback, 'token_file': str(tf), 'started': time.time(),
+                              'contract': CONTRACT})
+    log('listening on', url, '(loopback only)' if loopback else '(NOT loopback: token required, keep it off the internet)')
+    if loopback:
+        log('watch from your laptop: ssh -L %d:127.0.0.1:%d THIS_HOST, then open http://127.0.0.1:%d/' % (port, port, port))
+
+    def stop(*_):
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    try:
+        srv.serve_forever(poll_interval=0.5)
+    finally:
+        srv.server_close()
+        try:
+            if json.loads(sp.read_text()).get('pid') == os.getpid():
+                sp.unlink()
+        except (OSError, ValueError):
+            pass
+        log('stopped')
+    return 0
+
+
+PAGE = r'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Frostline View</title>
+<style>
+:root{--bg:#f4f5f7;--fg:#1d2025;--muted:#5d6470;--card:#fff;--line:#e3e6ea;--accent:#2563eb;--ok:#15803d}
+@media (prefers-color-scheme:dark){:root{--bg:#121417;--fg:#e8eaed;--muted:#9aa1ab;--card:#1c1f24;--line:#2a2e35;--accent:#60a5fa;--ok:#4ade80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif}
+main{max-width:1000px;margin:0 auto;padding:16px;display:flex;gap:24px;flex-wrap:wrap}
+.panel{flex:1 1 280px;min-width:0}
+h1{font-size:18px;margin:0 0 12px}
+.screen{flex:0 0 auto;position:relative;background:#000;border-radius:28px;padding:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);touch-action:none;outline:none}
+.screen:focus-visible{box-shadow:0 0 0 3px var(--accent),0 8px 30px rgba(0,0,0,.25)}
+#cv,#img{display:block;width:min(402px,calc(100vw - 52px));aspect-ratio:402/874;border-radius:20px;user-select:none;-webkit-user-drag:none;cursor:crosshair;background:#111}
+#img{display:none}
+#hud{position:absolute;left:18px;bottom:18px;font:11px ui-monospace,monospace;color:#fff;background:rgba(0,0,0,.55);padding:2px 6px;border-radius:6px;pointer-events:none}
+button,select,input{font:inherit;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.row{display:flex;gap:8px;margin:8px 0;flex-wrap:wrap;align-items:center}
+#devs{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.dev{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 10px;border-radius:10px;background:var(--card);border:1px solid var(--line);cursor:pointer}
+.dev.on{border-color:var(--accent)}
+.dev small{color:var(--muted)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block;margin-right:6px}
+.dev.live .dot{background:var(--ok)}
+#log{color:var(--muted);font-size:12px;white-space:pre-wrap;max-height:200px;overflow:auto}
+.hint{color:var(--muted);font-size:12px}
+</style></head><body><main>
+<div class="screen" id="scr" tabindex="0" aria-label="device screen: click to focus, then type"><canvas id="cv" width="402" height="874"></canvas><img id="img" alt="" draggable="false"><div id="hud"></div></div>
+<div class="panel"><h1>Frostline View</h1>
+<div class="row" id="auth"><input id="tok" type="password" placeholder="token" autocomplete="off"><button class="primary" id="go">Connect</button></div>
+<div id="devs"></div>
+<div class="row"><input id="app" placeholder="app (added name, or settings)" value="settings" size="18"><button id="open">Open</button><button id="stop">Shut down</button><button id="refresh">Refresh</button></div>
+<div class="row" id="hw"><button id="rot" title="turn the device (portrait, landscape left, upside down, landscape right)">Rotate</button></div>
+<div class="row"><label>Stream <select id="fmt"><option value="avcc">H.264</option><option value="mjpeg">MJPEG</option></select></label></div>
+<div class="row"><input id="txt" placeholder="type into the focused field"><button id="send">Type</button></div>
+<p class="hint">Drag on the screen to scroll: the finger reaches the app as you move. Click the screen, then type: letters go in as typed, Return and Backspace as keys.</p>
+<div id="log"></div></div></main>
+<script>
+const $=id=>document.getElementById(id),L=m=>{$('log').textContent=(new Date().toLocaleTimeString()+' '+m+'\n'+$('log').textContent).slice(0,4000)};
+let host=null,ws=null,dev=null,size=[402,874],down=false,feed=null,list=[];
+const enc=new TextEncoder(),cv=$('cv'),cx=cv.getContext('2d'),img=$('img');
+const hud={frames:0,bytes:0,dec:0,t:performance.now(),mode:''};
+setInterval(()=>{const dt=(performance.now()-hud.t)/1000;$('hud').textContent=!dev?'':hud.mode==='h264'?`${dev} · h264 · ${(hud.frames/dt).toFixed(0)} fps · ${(hud.bytes/1024/dt).toFixed(1)} KB/s · decode ${(hud.dec/Math.max(1,hud.frames)).toFixed(1)} ms`:`${dev} · mjpeg`;hud.frames=hud.bytes=hud.dec=0;hud.t=performance.now();},1000);
+async function login(t){const r=await fetch('/v1/login',{method:'POST',headers:{Authorization:'Bearer '+t}});if(!r.ok)throw new Error('token refused');}
+async function devices(){const r=await fetch('/v1/devices');if(!r.ok)throw new Error('auth');const j=await r.json();list=j.devices.sort((a,b)=>(b.booted-a.booted)||a.id.localeCompare(b.id));draw();
+ if(!dev){const live=list.find(d=>d.booted);if(live)attach(live.id);else L('no live device: Open starts one');}}
+function draw(){const box=$('devs');box.innerHTML='';const ids=new Set(list.map(d=>d.id));
+ for(const d of list){const e=document.createElement('div');e.className='dev'+(d.booted?' live':'')+(d.id===dev?' on':'');
+  e.innerHTML=`<span><span class="dot"></span><b></b> <small></small></span><small></small>`;e.querySelector('b').textContent=d.id;
+  e.querySelectorAll('small')[0].textContent=d.booted?(d.app||'live'):'stopped';e.querySelectorAll('small')[1].textContent=d.id===dev?'watching':(d.booted?'watch':'');
+  e.onclick=()=>{if(d.booted)attach(d.id);else{dev=null;release();sel=d.id;draw();L(d.id+' is stopped: Open starts it');}};box.appendChild(e);}
+ let n=1;while(ids.has('d'+n))n++;const e=document.createElement('div');e.className='dev'+(sel==='d'+n&&!dev?' on':'');e.innerHTML='<span><span class="dot"></span><b>d'+n+'</b> <small>new device</small></span>';
+ e.onclick=()=>{release();dev=null;sel='d'+n;draw();};box.appendChild(e);}
+let sel=null;
+function release(){if(feed){feed.abort();feed=null;}if(ws){ws.onclose=null;ws.close();ws=null;}img.removeAttribute('src');}
+function attach(id){release();dev=id;sel=id;draw();hud.frames=hud.bytes=0;
+ if($('fmt').value==='avcc'&&host&&host.stream.avcc&&'VideoDecoder' in window)h264(id);else mjpeg(id);
+ ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/v1/devices/'+id+'/input?ack=1');ws.binaryType='arraybuffer';
+ ws.onmessage=e=>{const b=new Uint8Array(e.data);const j=b.length>1?JSON.parse(new TextDecoder().decode(b.slice(1))):null;
+  if(b[0]===0x82){size=[j.width,j.height];orient=j.orientation;}else if(b[0]===0x90&&!j.ok){L(j.cmd+' failed '+(j.error||''));}
+  else if(b[0]===0x90&&j.cmd==='rotate'){L('rotated: interface '+j.interface);}};
+ ws.onclose=e=>L('input closed '+e.code);L('watching '+id);}
+function mjpeg(id){hud.mode='mjpeg';cv.style.display='none';img.style.display='block';img.src='/v1/devices/'+id+'/stream.mjpeg?fps=30&_='+Date.now();}
+function paint(f,w,h){if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}cx.drawImage(f,0,0,w,h);}
+async function h264(id){hud.mode='h264';img.style.display='none';cv.style.display='block';const ac=new AbortController();feed=ac;
+ let dec=null,ts=0,waitKey=true;const pend=[];
+ const mk=()=>new VideoDecoder({output:f=>{const t0=pend.shift();if(t0)hud.dec+=performance.now()-t0;hud.frames++;paint(f,f.displayWidth,f.displayHeight);f.close();},error:e=>L('decoder '+e.message)});
+ try{const r=await fetch('/v1/devices/'+id+'/stream.avcc?fps=60',{signal:ac.signal});if(!r.ok){L('h264 '+r.status+': MJPEG');return mjpeg(id);}
+  const rd=r.body.getReader();let buf=new Uint8Array(0);
+  for(;;){const {done,value}=await rd.read();if(done||ac.signal.aborted)break;hud.bytes+=value.length;const nb=new Uint8Array(buf.length+value.length);nb.set(buf);nb.set(value,buf.length);buf=nb;
+   let off=0;while(buf.length-off>=4){const n=new DataView(buf.buffer,off,4).getUint32(0);if(buf.length-off-4<n)break;const tag=buf[off+4],p=buf.slice(off+5,off+4+n);off+=4+n;
+    if(tag===4){createImageBitmap(new Blob([p],{type:'image/jpeg'})).then(b=>{paint(b,b.width,b.height);b.close();}).catch(()=>{});}
+    else if(tag===1){const hx=x=>x.toString(16).padStart(2,'0');const cfg={codec:'avc1.'+hx(p[1])+hx(p[2])+hx(p[3]),description:p,optimizeForLatency:true};
+     const ok=await VideoDecoder.isConfigSupported(cfg).then(x=>x.supported).catch(()=>false);if(!ok){L('no H.264 decoder: MJPEG');ac.abort();return mjpeg(id);}
+     if(!dec||dec.state==='closed')dec=mk();dec.configure(cfg);waitKey=true;}
+    else if((tag===2||tag===3)&&dec&&dec.state==='configured'){if(waitKey&&tag!==2)continue;waitKey=false;pend.push(performance.now());
+     dec.decode(new EncodedVideoChunk({type:tag===2?'key':'delta',timestamp:ts,data:p}));ts+=16667;}}
+   buf=buf.slice(off);}
+ }catch(e){if(!ac.signal.aborted)L('stream '+e.message);}finally{if(dec&&dec.state!=='closed')dec.close();}}
+function send(tag,obj){if(ws&&ws.readyState===1){const p=enc.encode(JSON.stringify(obj));const b=new Uint8Array(p.length+1);b[0]=tag;b.set(p,1);ws.send(b);}}
+function pos(e){const r=(cv.style.display==='none'?img:cv).getBoundingClientRect();return{x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height};}
+const S=$('scr');
+S.addEventListener('pointerdown',e=>{down=true;S.focus();S.setPointerCapture(e.pointerId);send(3,{type:'begin',...pos(e)});e.preventDefault();});
+S.addEventListener('pointermove',e=>{if(down)send(3,{type:'move',...pos(e)});});
+const up=e=>{if(!down)return;down=false;send(3,{type:'end',...pos(e)});};S.addEventListener('pointerup',up);S.addEventListener('pointercancel',up);
+const HID={Enter:40,Escape:41,Backspace:42,Tab:43,Delete:76,ArrowRight:79,ArrowLeft:80,ArrowDown:81,ArrowUp:82};
+let tbuf='',tt=null;const flush=()=>{if(tbuf){send(0x10,{text:tbuf});tbuf='';}tt=null;};
+S.addEventListener('keydown',e=>{if(e.metaKey||e.ctrlKey||e.altKey)return;const u=HID[e.key];
+ if(u){flush();send(6,{type:'down',usage:u});e.preventDefault();return;}
+ if(e.key.length===1){tbuf+=e.key;if(!tt)tt=setTimeout(flush,25);e.preventDefault();}});
+S.addEventListener('keyup',e=>{const u=HID[e.key];if(u){send(6,{type:'up',usage:u});e.preventDefault();}});
+S.addEventListener('paste',e=>{const t=e.clipboardData.getData('text');if(t){flush();send(0x10,{text:t.slice(0,2000)});}e.preventDefault();});
+$('send').onclick=()=>{const t=$('txt').value;if(t){send(0x10,{text:t});$('txt').value='';}};
+$('fmt').onchange=()=>{if(dev)attach(dev);};$('refresh').onclick=devices;
+const ORI=['portrait','landscape_left','portrait_upside_down','landscape_right'];let orient='portrait';
+$('rot').onclick=()=>{const n=ORI[(ORI.indexOf(orient)+1)%ORI.length];send(7,{orientation:n});L('rotate to '+n);};
+function hw(){$('rot').disabled=!host.input.rotate;if(!host.input.rotate)$('rot').title='this kit has no frostline rotate (lab 2 C170)';
+ for(const b of host.input.buttons||[]){const e=document.createElement('button');e.textContent=b[0].toUpperCase()+b.slice(1);e.onclick=()=>send(4,{button:b});$('hw').appendChild(e);}}
+$('open').onclick=async()=>{const id=sel||dev||'d1';const r=await fetch('/v1/devices/'+id+'/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({app:$('app').value||'settings'})});
+ const j=await r.json();if(!r.ok){L('open: '+(j.message||j.error));return;}L('opening '+id);const t=setInterval(async()=>{const o=await (await fetch('/v1/ops/'+j.opId)).json();
+ if(o.state!=='starting'){clearInterval(t);L('open '+id+' '+o.state);await devices();if(o.state==='ready')attach(id);}},2000);};
+$('stop').onclick=async()=>{if(!dev)return;const id=dev;release();dev=null;L('shutting down '+id);await fetch('/v1/devices/'+id+'/close',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"shutdown":true}'});devices();};
+async function start(){host=await (await fetch('/v1/host')).json();hw();if(!host.stream.avcc||!('VideoDecoder' in window))$('fmt').value='mjpeg';await devices();$('auth').style.display='none';}
+$('go').onclick=async()=>{try{await login($('tok').value);await start();}catch(e){L(e.message);}};
+(async()=>{const m=location.hash.match(/t=([^&]+)/);if(m){history.replaceState(null,'',location.pathname);try{await login(decodeURIComponent(m[1]));}catch(e){L(e.message);return;}}
+ try{await start();}catch(e){L('enter the token (frostline view --new-token prints a new one)');}})();
+</script></body></html>'''
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -228,28 +228,13 @@ static void daemon_env_capture_locked(void) {
  daemon_env_snapshot=v; daemon_env_n=n;
 }
 static void daemon_env_capture(void){ pthread_mutex_lock(&daemon_env_lock); daemon_env_capture_locked(); pthread_mutex_unlock(&daemon_env_lock); }
-struct denv { char **v; int n, cap; };
-static const char *denv_get(const struct denv *e,const char *k) {
- size_t kl=strlen(k);
- for(int i=0;i<e->n;i++) if(!strncmp(e->v[i],k,kl)&&e->v[i][kl]=='=')return e->v[i]+kl+1;
- return NULL;
-}
-static void denv_unset(struct denv *e,const char *k) {
- size_t kl=strlen(k);
- for(int i=0;i<e->n;i++) if(!strncmp(e->v[i],k,kl)&&e->v[i][kl]=='='){ e->v[i]=e->v[--e->n]; e->v[e->n]=NULL; i--; }
-}
+#include "spawn_env.h"   /* struct denv, denv_init/get/set/unset/release, denv_add_uitarget_indium (lab 2 t70) */
 /* lab 2 t65 (security review 4.35 F11): a per-DisplayHost random token, given only to view-service jobs (vs_ tags, not a UI
  * test's top-level app) as FROSTLINE_GLASS_VS_TOKEN. A service's glass hint file must start with "W <token>" or DisplayHost
  * (glass_ca.c fg_vs_files) ignores it, so an app cannot plant service hint files in the shared tmp. */
 static pthread_once_t cv_gvt_once=PTHREAD_ONCE_INIT; static char cv_gvt[33];
 static void cv_gvt_init(void){ unsigned char b[16]; arc4random_buf(b,sizeof(b)); for(int i=0;i<16;i++) snprintf(cv_gvt+2*i,3,"%02x",b[i]); }
 const char *cv_glass_vs_token(void){ pthread_once(&cv_gvt_once,cv_gvt_init); return cv_gvt; }
-static int denv_set(struct denv *e,const char *k,const char *val) {
- denv_unset(e,k);
- if(e->n+1>=e->cap)return -1;
- size_t n=strlen(k)+strlen(val)+2; char *s=malloc(n); if(!s)return -1;
- snprintf(s,n,"%s=%s",k,val); e->v[e->n++]=s; e->v[e->n]=NULL; return 0;
-}
 static pthread_mutex_t daemon_opt_lock=PTHREAD_MUTEX_INITIALIZER;   /* lab 2 C153 */
 /* lab 2 C153: whether hosted job <tag> is a top-level application (LINUX_DISPLAY_JOB_LABELS <tag>=UIKitApplication:<id>,
  * not a view service vs_*) and the UI-test application route is on (LINUX_DISPLAY_UITEST_APP_UI=1) */
@@ -281,10 +266,9 @@ static long daemon_spawn(int idx) {
      * LinuxUIObserver). The process environment is never modified here, so the main thread's child preparation cannot race. */
     pthread_mutex_lock(&daemon_env_lock);
     daemon_env_capture_locked();
-    struct denv e={0};
-    e.cap=daemon_env_n+16+DAEMON_OPT_ENV_MAX; e.v=calloc((size_t)e.cap,sizeof(char *));   /* lab 2 C153: + launch environment */
-    if(!e.v){pthread_mutex_unlock(&daemon_env_lock);return -15;}
-    for(int i=0;i<daemon_env_n;i++)e.v[e.n++]=daemon_env_snapshot[i];
+    struct denv e;
+    /* lab 2 C153: + launch environment; C180: + Indium. lab 2 t70: every failure below leaves through env_fail (denv_release). */
+    if(denv_init(&e,daemon_env_snapshot,daemon_env_n,47+DAEMON_OPT_ENV_MAX)){pthread_mutex_unlock(&daemon_env_lock);return -15;}
     {
       denv_unset(&e,"OS_ACTIVITY_MODE");
       /* lab 4 L4-0005 (canon P164): cfprefsd is the preferences daemon itself; it never runs CF's in-process direct mode. */
@@ -296,7 +280,7 @@ static long daemon_spawn(int idx) {
         for(const char *q=jl;q&&*q;){ const char *qe=strchr(q,','); size_t n=qe?(size_t)(qe-q):strlen(q); const char *eq=memchr(q,'=',n);
           if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(lab)){ memcpy(lab,eq+1,n-tl-1); lab[n-tl-1]=0; }
           q=qe?qe+1:NULL; }
-        if(lab[0]&&denv_set(&e,"XPC_SERVICE_NAME",lab)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }
+        if(lab[0]&&denv_set(&e,"XPC_SERVICE_NAME",lab)){goto env_fail;} }
       /* lab 2 C153: the open request's environment (XCUIApplication.launchEnvironment) for a top-level application job, applied
        * before the runtime's own per-job settings below (those win); refused keys are counted, values are never logged */
       int opt_env_n=0,opt_env_refused=0;
@@ -311,14 +295,14 @@ static long daemon_spawn(int idx) {
        * never inherited by trustd, DisplayHost itself or the app. */
       const char *insert=denv_get(&e,"LINUX_DISPLAY_SECURITYD_INSERT");
       int add_insert=insert && !strcmp(tag,"securityd");
-      if(add_insert && strcmp(insert,"/usr/lib/libFrostlineSecuritydInitGuard.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(add_insert && strcmp(insert,"/usr/lib/libFrostlineSecuritydInitGuard.dylib")){goto env_fail;}
       /* lab 2 L2-SS-0005 (diagnostic, opt-in): the daemon crash-reason dylib, every provider-spawned daemon. */
       const char *diag=denv_get(&e,"LINUX_DISPLAY_DAEMON_DIAG");
-      if(diag && strcmp(diag,"/bin/LinuxDaemonDiag.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(diag && strcmp(diag,"/bin/LinuxDaemonDiag.dylib")){goto env_fail;}
       /* lab 2 L2-SS-0010: the extension registry in every provider-spawned daemon too (the genuine sharingd runs ExtensionKit
        * discovery itself: -[SHQuickNoteActivity init] -> _EXQueryController, which aborts without extensionkitservice). */
       const char *extreg=denv_get(&e,"LINUX_DISPLAY_DAEMON_EXT_REGISTRY");
-      if(extreg && strcmp(extreg,"/bin/LinuxExtRegistry.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(extreg && strcmp(extreg,"/bin/LinuxExtRegistry.dylib")){goto env_fail;}
       /* lab 2 C17: a hosted framework XPC service (LINUX_DISPLAY_XPCSERVICE_TAGS=<tag>=<service name>,...) gets the XPC-service
        * role library (lab 4 L4-0025/0033 port) and FROSTLINE_XPC_SERVICE=<service name>, that daemon only. */
       const char *xsrole=NULL; char xsname[256]={0};
@@ -328,21 +312,20 @@ static long daemon_spawn(int idx) {
           q=qe?qe+1:NULL; }
         if(!xsname[0]&&sp->ext&&sp->xpcname[0])snprintf(xsname,sizeof(xsname),"%s",sp->xpcname);   /* lab 2 C95 */
         if(xsname[0]&&sp->ext){ xsrole="/bin/FrostlineXPCServiceRole.dylib"; denv_set(&e,"XPC_SERVICE_NAME",xsname);
-          if(denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){ pthread_mutex_unlock(&daemon_env_lock);return -15; } }
+          if(denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){goto env_fail;} }
         else if(xsname[0]){ xsrole=denv_get(&e,"LINUX_DISPLAY_XPCSERVICE_INSERT");
-          if(!xsrole||strcmp(xsrole,"/bin/FrostlineXPCServiceRole.dylib")||denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){
-            pthread_mutex_unlock(&daemon_env_lock);return -15; } }
+          if(!xsrole||strcmp(xsrole,"/bin/FrostlineXPCServiceRole.dylib")||denv_set(&e,"FROSTLINE_XPC_SERVICE",xsname)){goto env_fail;} }
         /* lab 2 C113: the role library's file-system compat (xpc_service_role.m); LINUX_DISPLAY_XPC_FS_COMPAT=0 = off */
-        if(xsrole){ const char *fc=denv_get(&e,"LINUX_DISPLAY_XPC_FS_COMPAT"); if(fc&&denv_set(&e,"FROSTLINE_XPC_FS_COMPAT",fc)){pthread_mutex_unlock(&daemon_env_lock);return -15;} } }
+        if(xsrole){ const char *fc=denv_get(&e,"LINUX_DISPLAY_XPC_FS_COMPAT"); if(fc&&denv_set(&e,"FROSTLINE_XPC_FS_COMPAT",fc)){goto env_fail;} } }
       /* lab 2 C31: lab 3's receipt-provisioned TLV-getter guard (canon P61, libFrostlineTLS19.dylib) in every provider-spawned
        * daemon when the launch has it for the app child (LINUX_DISPLAY_DAEMON_TLS_GUARD, set by run.py --tls-fast-guard). Without
        * it every TLV access in a daemon is a TPIDRRO_EL0 fault and an emulation (MEASURED lab 2 turn 8: ~1,000/s per busy daemon).
        * The guard checks the pinned libdyld itself and leaves a daemon whose image differs on the emulation. */
       const char *tlsg=denv_get(&e,"LINUX_DISPLAY_DAEMON_TLS_GUARD");
-      if(tlsg && strcmp(tlsg,"/usr/lib/libFrostlineTLS19.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(tlsg && strcmp(tlsg,"/usr/lib/libFrostlineTLS19.dylib")){goto env_fail;}
       /* lab 2 C56: the UIKit marker (display.c uis_process_maps_uikit) in every provider-spawned job */
       const char *ukm=denv_get(&e,"LINUX_DISPLAY_DAEMON_UIKIT_MARK");
-      if(ukm && strcmp(ukm,"/bin/LinuxUIKitMark.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(ukm && strcmp(ukm,"/bin/LinuxUIKitMark.dylib")){goto env_fail;}
       /* lab 2 C68: the WebKit bridge (canon L4-0003) in a view-service job when the launch has it for the app child: an
        * app-based view service such as SafariViewService is the WKWebView's UI process, so its WebKit helpers launch through the
        * bridge's BrowserEngineKit factories as the app's do (LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE, run.py). */
@@ -352,19 +335,30 @@ static long daemon_spawn(int idx) {
       const char *wkjob=denv_get(&e,"XPC_SERVICE_NAME");
       const char *vwk=sp->ext?NULL:!strncmp(tag,"vs_",3)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE"):   /* lab 2 C95: not in an extension job (its XPC-service role is FrostlineXPCServiceRole's) */
                       wkjob&&!strncmp(wkjob,"UIKitApplication:",17)?denv_get(&e,"LINUX_DISPLAY_UITARGET_WEBKIT_BRIDGE"):NULL;
-      if(vwk && strcmp(vwk,"/bin/FrostlineWebKitBridge.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(vwk && strcmp(vwk,"/bin/FrostlineWebKitBridge.dylib")){goto env_fail;}
+      /* lab 2 C180: the Indium Metal layer (lab 3 0249) in a top-level UIKitApplication job (a UI test's app under test) when the
+       * launch has it for that job (LINUX_DISPLAY_UITARGET_INDIUM_METAL, run.py --uitarget-indium-metal; launch.py applies the layer
+       * rule to the target's own images). The app child's FROSTLINE_CHILD_ENV_DYLD_INSERT_LIBRARIES reaches the XCTest runner only,
+       * so the target drew with no MTLDevice while the same app launched normally had one (MEASURED lab 2 t69: Wikipedia, 0 Indium
+       * lines under XCUITest vs 7 in a normal launch). The layer goes first, as in the app child, and the job takes the app child's
+       * FROSTLINE_INDIUM_* settings (Vulkan dir, shader caches) from their FROSTLINE_CHILD_ENV_ form. Not in view services or
+       * extension jobs. FROSTLINE_UITEST_INDIUM=0 (launch.py) = off. */
+      const char *uind=(!sp->ext&&strncmp(tag,"vs_",3)&&wkjob&&!strncmp(wkjob,"UIKitApplication:",17))?denv_get(&e,"LINUX_DISPLAY_UITARGET_INDIUM_METAL"):NULL;
+      if(uind&&!*uind)uind=NULL;
+      { int ni=0; if(denv_add_uitarget_indium(&e,uind,&ni))goto env_fail;   /* a refused value or a full vector: no spawn */
+        if(uind)fprintf(stderr,"linux-display uitarget-indium tag=%s env=%d\n",tag,ni); }
       /* lab 4 L4-0139: the AX negative connect cache in every provider-spawned job (MEASURED turn 40: with the app and its
        * WebKit helpers covered, iMessageAppsViewService still made 10-99 AXBackBoardServer lookups per iSH launch). It does
        * nothing in a job that never loads AccessibilityUtilities. */
       const char *axc=denv_get(&e,"LINUX_DISPLAY_DAEMON_AX_LOOKUP_CACHE");
-      if(axc && strcmp(axc,"/bin/LinuxAXLookupCache.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(axc && strcmp(axc,"/bin/LinuxAXLookupCache.dylib")){goto env_fail;}
       /* lab 2 C96 (W4-16): the hosted tree channel (text_input.m, per pid) in every view-service job */
       const char *uirole=denv_get(&e,"XPC_SERVICE_NAME"),*uiopt=denv_get(&e,"LINUX_DISPLAY_UITEST_APP_UI");
       int top_ui=uiopt&&!strcmp(uiopt,"1")&&uirole&&!strncmp(uirole,"UIKitApplication:",17);
-      if(top_ui&&denv_set(&e,"OS_ACTIVITY_MODE","disable")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+      if(top_ui&&denv_set(&e,"OS_ACTIVITY_MODE","disable")){goto env_fail;}
       const char *vtree=(!strncmp(tag,"vs_",3)||top_ui)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_TREE"):NULL;
-      if(vtree && strcmp(vtree,"/bin/FrostlineHostedTree.dylib")){pthread_mutex_unlock(&daemon_env_lock);return -15;}
-      if(!strncmp(tag,"vs_",3)&&!top_ui&&denv_set(&e,"FROSTLINE_GLASS_VS_TOKEN",cv_glass_vs_token())){pthread_mutex_unlock(&daemon_env_lock);return -15;}   /* lab 2 t65 */
+      if(vtree && strcmp(vtree,"/bin/FrostlineHostedTree.dylib")){goto env_fail;}
+      if(!strncmp(tag,"vs_",3)&&!top_ui&&denv_set(&e,"FROSTLINE_GLASS_VS_TOKEN",cv_glass_vs_token())){goto env_fail;}   /* lab 2 t65 */
       /* lab 2 C105: launchd's UserName. A job listed in LINUX_DISPLAY_JOB_USERS=<tag>=<uid>,... (run.py: plist UserName other
        * than root) sees that uid/gid from getuid/geteuid/getgid/getegid (FrostlineJobIdentity.dylib, FROSTLINE_JOB_UID). */
       const char *jid=NULL; { const char *ju=denv_get(&e,"LINUX_DISPLAY_JOB_USERS"); size_t tl=strlen(tag); char uidv[16]={0};
@@ -372,9 +366,9 @@ static long daemon_spawn(int idx) {
           if(eq&&(size_t)(eq-q)==tl&&!strncmp(q,tag,tl)&&n-tl-1<sizeof(uidv)){ memcpy(uidv,eq+1,n-tl-1); uidv[n-tl-1]=0; }
           q=qe?qe+1:NULL; }
         if(uidv[0]){ jid=denv_get(&e,"LINUX_DISPLAY_DAEMON_IDENTITY");
-          if(!jid||strcmp(jid,"/bin/FrostlineJobIdentity.dylib")||denv_set(&e,"FROSTLINE_JOB_UID",uidv)){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+          if(!jid||strcmp(jid,"/bin/FrostlineJobIdentity.dylib")||denv_set(&e,"FROSTLINE_JOB_UID",uidv)){goto env_fail;}
           /* lab 2 C111: the data volume presented as APFS in the same jobs (job_identity.c); LINUX_DISPLAY_JOB_VOLUME_APFS=0 = off */
-          { const char *va=denv_get(&e,"LINUX_DISPLAY_JOB_VOLUME_APFS"); if(va&&denv_set(&e,"FROSTLINE_JOB_VOLUME_APFS",va)){pthread_mutex_unlock(&daemon_env_lock);return -15;} } } }
+          { const char *va=denv_get(&e,"LINUX_DISPLAY_JOB_VOLUME_APFS"); if(va&&denv_set(&e,"FROSTLINE_JOB_VOLUME_APFS",va)){goto env_fail;} } } }
       /* lab 2 t60 C163 (DIAGNOSTIC, lab only, off by default): LINUX_DISPLAY_UITEST_TARGET_INSERT=<host path .dylib> (run.py
        * FROSTLINE_UITEST_TARGET_INSERT, or FROSTLINE_CHILD_ENV_ of it) loads one diagnostic library into the UI test's app
        * under test (the top-level UIKitApplication job), after the runtime's own inserts. The app child's
@@ -383,14 +377,14 @@ static long daemon_spawn(int idx) {
       const char *tdiag=top_ui?denv_get(&e,"LINUX_DISPLAY_UITEST_TARGET_INSERT"):NULL;
       if(tdiag&&!*tdiag)tdiag=NULL;
       if(tdiag){ size_t tdl=strlen(tdiag);
-        if(strncmp(tdiag,"/Volumes/SystemRoot/",20)||tdl<26||strcmp(tdiag+tdl-6,".dylib")||strchr(tdiag,':')){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+        if(strncmp(tdiag,"/Volumes/SystemRoot/",20)||tdl<26||strcmp(tdiag+tdl-6,".dylib")||strchr(tdiag,':')){goto env_fail;}
         fprintf(stderr,"linux-display uitest-target-insert tag=%s path=%s\n",tag,tdiag); }
-      if(add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag){ char ins[1024]; const char *parts[11]={add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag};
+      if(uind||add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag){ char ins[1024]; const char *parts[12]={uind,add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<11;k++){ if(!parts[k])continue;
+        for(int k=0;k<12;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
-          if(w<0||(size_t)w>=sizeof(ins)-used){pthread_mutex_unlock(&daemon_env_lock);return -15;} used+=(size_t)w; }
-        if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){pthread_mutex_unlock(&daemon_env_lock);return -15;} }
+          if(w<0||(size_t)w>=sizeof(ins)-used){goto env_fail;} used+=(size_t)w; }
+        if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){goto env_fail;} }
       /* lab 2 L2-SS-0012 (diagnostic): LINUX_DISPLAY_DAEMON_LOGS=<tag,...> mirrors those daemons' os_log to their stderr
        * (libsystem_trace OS_ACTIVITY_DT_MODE, as under Xcode); every other daemon is unchanged. */
       int dt_mode=0; { const char *dl=denv_get(&e,"LINUX_DISPLAY_DAEMON_LOGS"); size_t tl=strlen(tag);
@@ -436,7 +430,7 @@ static long daemon_spawn(int idx) {
       int add_cache=dcache && *dcache && don && !strcmp(don,"1");
       char dcbuf[4096]={0}; if(add_cache)snprintf(dcbuf,sizeof(dcbuf),"%s",dcache);
       if(add_cache && (strncmp(dcbuf,"/Volumes/SystemRoot/",20) || denv_set(&e,"DYLD_SHARED_CACHE_DIR",dcbuf) ||
-         denv_set(&e,"DYLD_SHARED_REGION","private"))){pthread_mutex_unlock(&daemon_env_lock);return -15;}
+         denv_set(&e,"DYLD_SHARED_REGION","private"))){goto env_fail;}
       /* lab 2 C153: the open request's arguments (XCUIApplication.launchArguments) after the job's own program arguments */
       char *opt_argv[12+DAEMON_OPT_ARGS_MAX+1]; char *opt_copy=NULL; int opt_argc=0, base_argc=0;
       while(base_argc<12&&sp->dargv[base_argc]){ opt_argv[base_argc]=sp->dargv[base_argc]; base_argc++; }
@@ -449,10 +443,11 @@ static long daemon_spawn(int idx) {
       pid=linux_display_clone_image_redirect_envp(daemon_image,opt_argc?opt_argv:sp->dargv,d_out,d_err,e.v);
       free(opt_copy);
       if(add_cache)fprintf(stderr,"linux-display daemon-dyld-cache tag=%s dir=%s\n",tag,dcbuf);
-      for(int i=0;i<e.n;i++){ int shared=0; for(int k=0;k<daemon_env_n&&!shared;k++)shared=e.v[i]==daemon_env_snapshot[k]; if(!shared)free(e.v[i]); }
-      free(e.v);
+      denv_release(&e);
       pthread_mutex_unlock(&daemon_env_lock);
       daemon_pids[idx]=pid; sp->started=daemon_mono_s(); }
+    if(0){ env_fail:   /* lab 2 t70 (review 4.36 #452): one exit for every refused or failed environment */
+      denv_release(&e); pthread_mutex_unlock(&daemon_env_lock); return -15; }
     fprintf(stderr,"linux-display daemon-spawn tag=%s pid=%ld program=%s host=%s\n",tag,pid,sp->prog,sp->ppath);
     /* lab 2 C50: companions. LINUX_DISPLAY_JOB_COMPANIONS=<job tag>=<helper tag>,... starts the helper (a demand-armed
      * provider helper with no names) each time that job is spawned, through the demand path (as a prewarm), so the helper
@@ -1152,8 +1147,7 @@ static int device_host_loop(int argc,char **argv) {
   char req[96],tmp[112]; snprintf(req,sizeof(req),"/device/gen-%u.req",gen);
   while(access(req,R_OK))usleep(20000);
   int n=0; while(environ[n])n++;
-  struct denv e={0}; e.cap=n+64; e.v=calloc((size_t)e.cap,sizeof(char *)); if(!e.v)return 22;
-  for(int i=0;i<n;i++)e.v[e.n++]=environ[i];
+  struct denv e; if(denv_init(&e,environ,n,63))return 22;   /* environ borrowed; the request's values owned (lab 2 t70) */
   denv_unset(&e,"LINUX_DISPLAY_DEVICE_HOST"); denv_set(&e,"LINUX_DISPLAY_DEVICE_CHILD","1");
   denv_set(&e,"LINUX_DISPLAY_DEVICE_HOST_PID",hostpid);
   char *av[64]; int ac=0; av[ac++]=argv[1]; av[ac++]=self; for(int i=1;i<argc&&ac<62;i++)av[ac++]=argv[i]; av[ac]=NULL;
@@ -1176,7 +1170,7 @@ static int device_host_loop(int argc,char **argv) {
   snprintf(tmp,sizeof(tmp),"/device/.gen-%u.exit",gen); snprintf(req,sizeof(req),"/device/gen-%u.exit",gen);
   { int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0600); if(fd>=0){ dprintf(fd,"%d\n",st); close(fd); rename(tmp,req); } }
   fprintf(stderr,"linux-display device-generation-exit gen=%u pid=%ld status=%d\n",gen,child,st);
-  free(e.v);
+  denv_release(&e);
  }
 }
 

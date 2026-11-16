@@ -123,10 +123,11 @@ def _stats(xs):
 
 class Recorder:
     def __init__(self, frames_dir, out, seconds, region=None, raw=False, writers=3, max_frames=MAX_FRAMES, max_mb=4096,
-                 log=lambda m: None, size=(402, 874), time_scale=None):
+                 log=lambda m: None, size=(402, 874), time_scale=None, redact=lambda value: value):
         self.fr, self.out, self.seconds = Path(frames_dir), Path(out), min(float(seconds), MAX_SECONDS)
         self.region, self.raw, self.writers, self.max_frames, self.max_mb, self.log = region, raw, writers, max_frames, max_mb, log
         self.stop = False
+        self.redact = redact
         self.orientation = 1
         self.display_w, self.display_h = size
         self.size = size   # the framebuffer when there is no present record (it names its own)
@@ -165,7 +166,8 @@ class Recorder:
                     (self.out / 'frames' / ('%06d.png' % i)).write_bytes(b)
                     self.written_bytes += len(b)
             except OSError as e:
-                self.err = self.err or repr(e)[:200]
+                # Redact before repr escapes values or truncation destroys a known secret.
+                self.err = self.err or ('%s(%r)' % (type(e).__name__, self.redact(str(e))))[:200]
                 self.stop = True
 
     def _region_hash(self, data):
@@ -196,7 +198,8 @@ class Recorder:
             if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > self.w or y + h > self.h:
                 raise ValueError('region %r outside %dx%d' % (self.region, self.w, self.h))
         self.out.mkdir(parents=True, exist_ok=True)
-        (self.out / 'stop').unlink(missing_ok=True)
+        # Stop can arrive after dispatch but before capture starts. A take owns
+        # its output directory; never discard its already-requested cancellation.
         if self.raw:
             self._raw = open(self.out / 'frames.raw', 'wb')
             self._raw_lock = threading.Lock()
@@ -305,13 +308,23 @@ class Recorder:
 
     def finish(self):
         rows = self.rows
-        t0 = rows[0]['present_ns'] if rows else 0
+        # lab 4 L4-0231: the timeline starts when the recording starts. Frame 0 is the frame on the screen at that moment; it
+        # was presented earlier (lab 3: 62 s earlier on a still screen) and used to be held for that whole real time, so an
+        # 18 s take opened with a 62 s still. It now starts at t=0; how long it had been up is pre_roll_ms. Only the newest
+        # frame from before the start is kept (it is the one on the screen).
+        pre = [r for r in rows if r['present_ns'] < self.started_ns]
+        if len(pre) > 1:
+            drop = {id(r) for r in pre[:-1]}
+            rows = self.rows = [r for r in rows if id(r) not in drop]
+        origin = self.started_ns if rows else 0
+        pre_roll_ms = round((origin - rows[0]['present_ns']) / 1e6, 3) if rows and rows[0]['present_ns'] < origin else 0.0
         for r in rows:
-            r['t_ms'] = round((r['present_ns'] - t0) / 1e6, 3)
+            r['t_ms'] = round((max(r['present_ns'], origin) - origin) / 1e6, 3)
             if self.ts_n > 1:
                 r['wall_ms'] = round(r['t_ms'] * self.ts_n, 3)
             if r['present_ns'] < self.started_ns:
-                r['before_start'] = True   # on the screen when the recording began (kept: it is frame 0)
+                r['before_start'] = True   # on the screen when the recording began (kept: it is frame 0, at t=0)
+        window_ms = round(max(0, self.ended_ns - self.started_ns) / 1e6, 3)
         all_rows = rows
         rows = [r for r in rows if not r.get('before_start')] or rows   # the rates: frames presented while recording
         iv = [b['t_ms'] - a['t_ms'] for a, b in zip(rows, rows[1:])]
@@ -392,18 +405,26 @@ class Recorder:
                                                                 'gl_shader_function_count', 'gl_shader_function_failed')})
         except (OSError, ValueError):
             pass
+        summary['pre_roll_ms'] = pre_roll_ms
+        summary['window_ms'] = window_ms   # t_ms 0 = the recording's start; the take (and the video) last window_ms
         rows = all_rows
         iv = [b['t_ms'] - a['t_ms'] for a, b in zip(rows, rows[1:])]
-        meta = dict(summary, frames=rows)
+        # This initial publication must be safe even if subsequent encoding raises.
+        summary = self.redact(summary)
+        meta = dict(summary, frames=rows, origin_ns=origin)
         (self.out / 'frames.json').write_text(json.dumps(meta))
         (self.out / 'timestamps.txt').write_text('# timestamp format v2\n' + ''.join('%.3f\n' % r['t_ms'] for r in rows))
         if not self.raw and rows:
-            last = (iv and sorted(iv)[len(iv) // 2]) or period
+            # L4-0231: the last frame stays up until the recording ends, so the video lasts the take (was a median interval)
+            last = window_ms - rows[-1]['t_ms'] if window_ms > rows[-1]['t_ms'] else ((iv and sorted(iv)[len(iv) // 2]) or period)
             lines = ['ffconcat version 1.0']
             for r, d in zip(rows, iv + [last]):
                 # option framerate 1000: the image demuxer's timebase (1/25 by default quantised and dropped frames, MEASURED)
                 lines += ['file frames/%06d.png' % r['i'], 'option framerate 1000', 'duration %.6f' % (d / 1000.0)]
-            lines.append('file frames/%06d.png' % rows[-1]['i'])   # the concat demuxer drops the last duration otherwise
+            # the concat demuxer drops the last duration otherwise. L4-0231: the repeat needs its own framerate option too, or
+            # it is read at the image demuxer's 25 fps timebase and lands before the last frame's end (MEASURED lab 4: a 3 s
+            # still encoded as 0.076 s; a 1 s + 2 s take as 1.0 s)
+            lines += ['file frames/%06d.png' % rows[-1]['i'], 'option framerate 1000']
             (self.out / 'frames.ffconcat').write_text('\n'.join(lines) + '\n')
         (self.out / 'summary.json').write_text(json.dumps(summary, indent=1))
         return summary
@@ -414,14 +435,14 @@ def ffmpeg():
     return p if p and os.access(p, os.X_OK) else None
 
 
-def encode(out, scale_to, native, audio_dir=None):
+def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value):
     """VFR H.264 from frames.ffconcat: one video frame per kept frame at its own time (no grid). Returns a dict for the summary.
     lab 4 L4-0155: with audio_dir (the session's device audio capture, lab 2 C109) the device's mixed output is muxed in as
     a second track, placed by the capture's epoch against the first kept frame's present time: both are the device's
     CLOCK_MONOTONIC (under --time-scale both are app time), so nothing is resampled or retimed."""
     ff = ffmpeg()
     if not ff:
-        return {'video': None, 'why': 'no ffmpeg on PATH (or FROSTLINE_FFMPEG); frames.ffconcat is ready to encode'}
+        return {'video': None, 'encode_status': 'unavailable', 'why': 'no ffmpeg on PATH (or FROSTLINE_FFMPEG); frames.ffconcat is ready to encode'}
     k = max(1, int(scale_to or native) // max(1, native))
     vf = ['-vf', 'scale=iw*%d:ih*%d:flags=neighbor' % (k, k)] if k > 1 else []
     audio, ain, amap = None, [], []
@@ -432,9 +453,9 @@ def encode(out, scale_to, native, audio_dir=None):
             fj = json.loads((Path(out) / 'frames.json').read_text())
             rows = fj['frames']
             epoch = int(m['epoch']['monotonic_ns'])
-            t0 = int(rows[0]['present_ns'])
+            t0 = int(fj.get('origin_ns') or rows[0]['present_ns'])   # L4-0231: the video's t=0 is the recording's start
             ts = [float(r['t_ms']) for r in rows]
-            dur = (ts[-1] + ((ts[-1] - ts[-2]) if len(ts) > 1 else 16.667)) / 1000.0
+            dur = (fj['window_ms'] if fj.get('window_ms') else ts[-1] + ((ts[-1] - ts[-2]) if len(ts) > 1 else 16.667)) / 1000.0
             off = (epoch - t0) / 1e9   # audio frame 0 at this video time
             cp = FA.copy(audio_dir, Path(out) / 'audio.wav')
             af = ('adelay=%d:all=1,' % round(off * 1000)) if off >= 0 else ('atrim=start=%.6f,asetpts=PTS-STARTPTS,' % -off)
@@ -454,28 +475,146 @@ def encode(out, scale_to, native, audio_dir=None):
     except OSError:
         pass
     res = {'video': str(Path(out) / 'video.mkv') if p.returncode == 0 else None, 'upscaled': k > 1, 'video_scale': native * k,
-           'why': None if p.returncode == 0 else p.stderr[-300:]}
+           'encode_status': 'complete' if p.returncode == 0 else 'failed',
+           'why': None if p.returncode == 0 else str(redact(p.stderr))[-300:]}
     if audio_dir:
-        res['audio'] = audio
+        res['audio'] = redact(audio)
     return res
 
 
-def stop(out, wait=30.0):
-    """--stop DIR: ask a background recorder to finish and wait for its summary"""
-    out = Path(out)
-    (out / 'stop').write_text('')
-    end = time.time() + wait
-    pidf = out / 'recorder.pid'
-    while time.time() < end:
+class OwnershipError(RuntimeError):
+    """No signal or publication is authorized; retain all recovery evidence."""
+
+
+def process_identity(pid):
+    base = Path('/proc') / str(pid)
+    # comm may contain spaces and closing parentheses; field 22 follows the last ).
+    ticks = (base / 'stat').read_text().rsplit(')', 1)[1].split()[19]
+    uids = next(line.split()[1:] for line in (base / 'status').read_text().splitlines()
+                if line.startswith('Uid:'))
+    return {'pid': pid, 'start_ticks': ticks, 'uids': [int(x) for x in uids],
+            'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
+
+
+def publish_identity(out, session):
+    """Only the actual recording worker publishes its process and original take binding."""
+    import tempfile
+    out = Path(out).resolve()
+    st = out.stat()
+    receipt = dict(process_identity(os.getpid()), version=1, session=session,
+                   output=str(out), directory=[st.st_dev, st.st_ino], owner=os.geteuid())
+    fd, name = tempfile.mkstemp(prefix='.recorder-identity-', dir=out)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(receipt, f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(name, out / 'recorder-identity.json')
+        dfd = os.open(out, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            pid = int(pidf.read_text())
+            os.fsync(dfd)
+        finally:
+            os.close(dfd)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def complete_identity(out):
+    out = Path(out)
+    value = {name: hashlib.sha256((out / name).read_bytes()).hexdigest()
+             for name in ('summary.json', 'recorder-identity.json')}
+    (out / 'recording-complete.json').write_text(json.dumps(value))
+
+
+def _completed(out):
+    # Legacy completed summaries remain readable. New takes need the final
+    # commit marker: Recorder.finish's pre-encode summary is only partial.
+    if not (out / 'recorder-identity.json').exists():
+        return True
+    try:
+        value = json.loads((out / 'recording-complete.json').read_text())
+        return all(value[name] == hashlib.sha256((out / name).read_bytes()).hexdigest()
+                   for name in ('summary.json', 'recorder-identity.json'))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def _receipt(out):
+    import stat
+    fd = os.open(out / 'recorder-identity.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd) as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            raise OwnershipError('untrusted recording receipt')
+        r = json.load(f)
+    st = out.stat()
+    if not isinstance(r, dict) or not isinstance(r.get('session'), dict):
+        raise OwnershipError('invalid recording receipt schema')
+    if (r['version'] != 1 or r['output'] != str(out.resolve()) or
+            r['directory'] != [st.st_dev, st.st_ino] or r['owner'] != os.geteuid() or
+            r['session'] != json.loads((out / 'session.json').read_text()) or
+            not r['session'].get('run') or not r['session'].get('session') or
+            type(r['pid']) is not int or r['pid'] <= 0):
+        raise OwnershipError('recording receipt binding mismatch or incomplete session identity')
+    return r
+
+
+def _owned_pidfd(r):
+    """Pin before inspecting proc. Never fall back to numeric kill.
+
+    If the pinned process exits during proc reads, readiness rejects it, even
+    if proc has already been reused. Once validated, pidfd_send_signal cannot
+    target a later occupant of the numeric PID.
+    """
+    import select
+    fd = os.pidfd_open(r['pid'])
+    try:
+        actual = process_identity(r['pid'])
+        if any(actual[k] != r[k] for k in actual) or any(u != r['owner'] for u in actual['uids']):
+            raise OwnershipError('recorder process identity changed')
+        if select.select([fd], [], [], 0)[0]:
+            raise ProcessLookupError('recorder exited')
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def stop(out, wait=30.0):
+    """Marker completion remains supported for legacy takes; uncertain ownership never signals."""
+    out = Path(out).resolve()
+    (out / 'stop').write_text('')
+    end = time.monotonic() + wait
+    while True:
+        try:
+            r = _receipt(out)
+        except (OSError, ValueError, KeyError, TypeError, OwnershipError):
+            r = None
+        try:
+            pid = int((out / 'recorder.pid').read_text())
+            alive = Path('/proc/%d' % pid).exists()
         except (OSError, ValueError):
-            pid = None
-        if (out / 'summary.json').exists() and (not pid or not os.path.exists('/proc/%d' % pid)):
+            alive = False
+        if r:
+            try:
+                actual = process_identity(r['pid'])
+                alive = all(actual[k] == r[k] for k in actual)
+                # A zombie has finished all writes, though its parent has not reaped it.
+                alive = alive and (Path('/proc') / str(r['pid']) / 'stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+            except (OSError, KeyError):
+                alive = False
+        if (out / 'summary.json').exists() and not alive and _completed(out):
             return json.loads((out / 'summary.json').read_text())
+        if time.monotonic() >= end:
+            break
         time.sleep(0.1)
     try:
-        os.kill(int(pidf.read_text()), signal.SIGTERM)
-    except (OSError, ValueError):
-        pass
-    return None
+        r = _receipt(out)
+        fd = _owned_pidfd(r)
+        try:
+            signal.pidfd_send_signal(fd, signal.SIGTERM)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OwnershipError) as e:
+        raise OwnershipError('stop timed out; signal refused; retain recording at %s (%s)' % (out, e)) from e
+    raise OwnershipError('stop timed out; SIGTERM sent through verified pidfd; retain recording at %s and retry after exit' % out)

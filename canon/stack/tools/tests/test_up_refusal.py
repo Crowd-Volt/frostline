@@ -1,0 +1,94 @@
+"""Actual preboot refusals must survive cleanup of a claimed run."""
+import contextlib
+import os
+from pathlib import Path
+import plistlib
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
+os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='up-refusal-'))
+sys.argv = ['frostline']
+import frostline as F
+
+
+class UpRefusal(unittest.TestCase):
+    def test_original_refusals_and_evidence(self):
+        for case in ('stage', 'live-stage', 'missing-app', 'time-scale', 'capacity'):
+            for evidence in (False, True):
+                with self.subTest(case=case, evidence=evidence), tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
+                    root = Path(td)
+                    app = root / 'Inert.app'
+                    app.mkdir()
+                    (app / 'Info.plist').write_bytes(plistlib.dumps({
+                        'CFBundleIdentifier': 'test.inert', 'CFBundleExecutable': 'Absent'}))
+                    recipe = root / 'recipe.json'
+                    recipe.write_text('{}')
+                    args = F.parser().parse_args(['up', '--app', str(app), '--name', 'refused'])
+                    args.time_scale = 1001 if case == 'time-scale' else 1
+                    args.dev = case == 'live-stage'
+                    if case == 'missing-app':
+                        args.app = str(root / 'Missing.app')
+                    if case == 'capacity':
+                        args.app = None
+                        args.cpus = 'auto'
+                    def claim(path, caller):
+                        if evidence:
+                            (path / 'owner.json').write_text('{"owner":"test"}')
+                            (path / 'recovery.txt').write_text('keep')
+                    values = dict(STATE=root, RUNS=root / 'runs', AGENT_ROOT=root, R=root,
+                        RECIPE=recipe, CANON=root, LAUNCH_LOCK=root / 'launch.lock',
+                        DEVICE=None, SOLO=True, GATED=False, MULTI=True, _DEV_ARG=None,
+                        CALLER='test', USERS=types.SimpleNamespace(claim=claim, is_admin=lambda c: True))
+                    for key, value in values.items():
+                        stack.enter_context(patch.object(F, key, value))
+                    for name, result in (('_ls_prep_wait', None), ('readahead_start', None),
+                            ('read_session', None), ('live_sessions', []), ('preflight', 60),
+                            ('capacity_check', None), ('_launch_secrets', (None, None))):
+                        stack.enter_context(patch.object(F, name, return_value=result))
+                    stack.enter_context(patch.object(F.H, 'launch_settings', return_value={}))
+                    stack.enter_context(patch.object(F, '_run_up_preparation', return_value=types.SimpleNamespace(returncode=0, stdout='', stderr='')))
+                    write = stack.enter_context(patch.object(F, 'write_session'))
+                    launch = stack.enter_context(patch.object(F.subprocess, 'Popen'))
+                    expected = F.Fail('full', 'capacity refused', retained='detail')
+                    stack.enter_context(patch.object(F, 'allocate_cpus', side_effect=expected))
+                    live_error = F.Fail('usage', 'live staging refused', retained='detail')
+                    stack.enter_context(patch.object(F, 'stage_live', side_effect=live_error))
+                    real_open, fds = os.open, []
+                    def opened(*a, **kw):
+                        fd = real_open(*a, **kw)
+                        fds.append(fd)
+                        return fd
+                    stack.enter_context(patch.object(F.os, 'open', side_effect=opened))
+                    try:
+                        with self.assertRaises(F.Fail) as caught:
+                            F.cmd_up(args)
+                        error = caught.exception
+                        if case == 'stage':
+                            self.assertIn('executable is missing', error.message)
+                            self.assertEqual(error.extra['executable'], 'Absent')
+                        elif case == 'live-stage':
+                            self.assertIs(error, live_error)
+                        elif case == 'capacity':
+                            self.assertIs(error, expected)
+                        else:
+                            self.assertIn('no app at' if case == 'missing-app' else '--time-scale', error.message)
+                        run = root / 'runs' / 'refused'
+                        self.assertEqual(run.exists(), evidence)
+                        if evidence:
+                            self.assertEqual((run / 'owner.json').read_text(), '{"owner":"test"}')
+                            self.assertEqual((run / 'recovery.txt').read_text(), 'keep')
+                        write.assert_not_called()
+                        launch.assert_not_called()
+                    finally:
+                        for fd in fds:
+                            with contextlib.suppress(OSError):
+                                os.close(fd)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,515 @@
+"""lab 4 L4-0233..L4-0236: the second security review of #438 (N1-N11), one test class per finding. Each scenario of the review is
+here as a test that it no longer works. CLI-level checks reuse test_users_security's child runner (multi-user mode switched on,
+SUDO_USER naming a member, the member's stage roots given by T_STAGE).
+Run: python3 -m unittest canon/stack/tools/tests/test_users_security2.py"""
+import ctypes
+import importlib.util
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE / 'tests'))
+sys.dont_write_bytecode = True
+import frostline_users as U   # noqa: E402
+from test_users_security import cli, StateCase, FCL   # noqa: E402
+
+_kit = tempfile.TemporaryDirectory()
+
+
+def mcp_module():
+    """frostline_mcp, loaded against an empty kit (as test_mcp_tools does)"""
+    (Path(_kit.name) / 'stack').mkdir(exist_ok=True)
+    (Path(_kit.name) / 'stack/KIT-FILES.json').write_text(json.dumps({'release': 'canon4.36'}))
+    with mock.patch.dict(os.environ, {'FROSTLINE_HOME': _kit.name, 'FROSTLINE_STATE': _kit.name}):
+        spec = importlib.util.spec_from_file_location('frostline_mcp_s2', HERE / 'frostline_mcp.py')
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+    return m
+
+
+class StageCase(StateCase):
+    """a state plus a member stage root (owned by the test user, standing in for /var/tmp/frostline-stage-UID)"""
+
+    def setUp(self):
+        StateCase.setUp(self)
+        self.stage = self.state / 'stage-root'
+        self.stage.mkdir(mode=0o711)
+        self.env = {'T_STAGE': json.dumps([str(self.stage)])}
+        self.victim = self.device('flbob', 'flbob') / 'owner.json'
+        self.before = self.victim.read_bytes()
+
+    def run_cli(self, args, **kw):
+        env = dict(self.env, **kw.pop('extra_env', {}))
+        return cli(args, state=self.state, extra_env=env, **kw)
+
+    def untouched(self):
+        self.assertEqual(self.victim.read_bytes(), self.before, "another member's owner.json changed")
+
+
+class N1Diag(StageCase):
+    """N1: exec --diag FILE put FILE's folder in the tool's Landlock write set, unchecked"""
+
+    def test_member_diag_outside_stage_refused(self):
+        for target in (self.victim.parent / 'x.log', self.state / 'x.log'):
+            rc, out, text = self.run_cli(['exec', '--diag', str(target), '--', '/bin/true'])
+            self.assertEqual(rc, 125, text)
+            self.assertIn('inside your own stage', text)
+            self.assertFalse(target.exists())
+        self.untouched()
+
+    def test_diag_folder_never_in_a_members_write_set(self):
+        src = (HERE / 'frostline_exec.py').read_text()
+        self.assertIn("({str(diag.parent)} if a.diag and who is None else set())", src)
+        self.assertIn('a.diag_member, a.diag = a.diag, None', src)   # a member's diag file is written in the exec's scratch
+
+
+class N2ViewTokens(StateCase):
+    """N2: any member's code (the service user) read view/users/<bob>/token and drove Bob's devices with it"""
+
+    def test_no_usable_token_on_disk(self):
+        import frostline_view as V
+        with mock.patch.dict(os.environ, {'SUDO_USER': 'flbob'}), mock.patch.object(U, 'multi_user', lambda: True):
+            tok, created = V.ensure_token(self.state)
+            self.assertTrue(created)
+            vd = V.view_dir(self.state)
+            files = {p.name: p.read_bytes() for p in vd.iterdir() if p.is_file()}
+        self.assertNotIn('token', files)
+        self.assertTrue(all(tok.encode() not in b for b in files.values()), 'the token is stored in the state')
+        cred = V.Credential(path=vd / 'token.sha256')
+        stolen = files['token.sha256'].decode().strip()
+        self.assertIsNone(V.authorized({'Authorization': 'Bearer ' + stolen}, cred))   # what Alice's code can read is not the token
+        self.assertEqual(V.authorized({'Authorization': 'Bearer ' + tok}, cred), 'bearer')
+
+    def test_cookie_key_is_in_memory(self):
+        import frostline_view as V
+        src = (HERE / 'frostline_view.py').read_text()
+        self.assertIn('self.key = secrets.token_bytes(32)', src)
+        a, b = V.Credential(token='t' * 43), V.Credential(token='t' * 43)
+        self.assertNotEqual(a.cookie(), b.cookie())
+
+
+class N3Outputs(StageCase):
+    """N3: every output option wrote as the unconfined service user wherever the member said (owner.json, machine.json)"""
+
+    def table(self, x):
+        y = self.stage / 'f.yaml'
+        y.write_text('appId: x\n---\n- launchApp\n')
+        rec = self.stage / 'rec'
+        rec.mkdir(exist_ok=True)
+        return [
+            (['exec', '--report', x, '--', '/bin/true'], 125),
+            (['test', '--headless', str(self.stage / 'T.xctest'), '--junit', x], 125),
+            (['record', x, '--seconds', '1'], 2),
+            (['record', x, '--seconds', '1', '--background'], 2),
+            (['audio', '--out', x], 2),
+            (['report', '--out', x], 2),
+            (['flow', str(y), '--output', x, '--dry-run'], 2),
+            (['strip', str(rec), '--out', x], 2),
+            (['motion', 'analyze', str(rec), '--plot', x], 2),
+            (['motion', 'stop', x], 2),
+            (['screenshot', x], 2),
+            (['test', str(self.stage), '--junit', x], 2),
+        ]
+
+    def test_every_output_option_outside_the_stage_is_refused(self):
+        for x in (str(self.victim), str(self.state / 'machine.json'), str(self.victim.parent)):
+            for args, code in self.table(x):
+                rc, out, text = self.run_cli(args)
+                self.assertEqual(rc, code, '%s: %s' % (args, text[-400:]))
+                self.assertIn('inside your own stage', text, args)
+            self.untouched()
+        self.assertFalse((self.state / 'machine.json').exists())
+
+    def test_a_link_in_the_stage_is_never_followed(self):
+        link = self.stage / 'out'
+        link.symlink_to(self.victim.parent)
+        for args, code in self.table(str(link / 'owner.json')):
+            rc, out, text = self.run_cli(args)
+            self.assertEqual(rc, code, '%s: %s' % (args, text[-400:]))
+        self.untouched()
+
+    def test_a_link_where_a_folder_goes_is_refused_up_front(self):
+        """lab 4 t80 (MEASURED): record/report --out STAGE/link ran, and only the move refused; now the check refuses first"""
+        (self.stage / 'link').symlink_to(self.victim.parent)
+        for args in (['record', str(self.stage / 'link'), '--seconds', '1'], ['report', '--out', str(self.stage / 'link')]):
+            rc, out, text = self.run_cli(args)
+            self.assertEqual(out.get('error'), 'permission', '%s: %s' % (args, text[-300:]))
+        self.untouched()
+
+    def test_refused_commands_leave_no_scratch(self):
+        """lab 4 t80 (MEASURED): refusals after an output was registered left empty scratch folders in outputs/"""
+        run = self.state / 'runs' / 'bob-run'
+        run.mkdir(parents=True)
+        U.claim(run, 'flbob')
+        for args in (['report', '--run', 'bob-run', '--out', str(self.stage)],
+                     ['test', '--headless', str(self.stage / 'T.xctest'), '--junit', str(self.stage / 'j.xml')]):
+            self.run_cli(args)
+        left = list((self.state / 'frostline-agent' / 'outputs').glob('*')) if (self.state / 'frostline-agent' / 'outputs').exists() else []
+        self.assertEqual(left, [])
+
+    def test_own_run_by_session_id(self):
+        """lab 4 t80 (MEASURED): a member's own session id was refused (looked up relative to their cwd)"""
+        mine = self.state / 'runs' / 'alice-run'
+        mine.mkdir(parents=True)
+        U.claim(mine, 'flalice')
+        rc, out, text = self.run_cli(['report', '--run', 'alice-run', '--out', str(self.stage)])
+        self.assertNotEqual(out.get('error'), 'permission', text[-300:])
+
+    def test_admin_exec_force_is_the_clis(self):
+        rc, out, text = cli(['--device', 'flbob', 'exec', '--force', '--check'], caller='carol', state=self.state)
+        self.assertNotIn('unrecognized arguments', text)
+        self.assertNotIn('invalid choice', text)
+        self.assertNotEqual(out.get('error'), 'permission')
+
+    def test_outputs_move_into_the_stage_by_fd(self):
+        """the success path: the command writes a scratch, the result lands in the stage; a link planted at the leaf is replaced"""
+        with mock.patch.object(U, 'stage_roots', lambda u: [self.stage]), mock.patch.object(U, 'user_uid', lambda u: os.getuid()):
+            o = U.Outputs('flalice', self.state / 'frostline-agent' / 'outputs')
+            mode0 = os.stat(self.victim).st_mode & 0o777
+            leaf = self.stage / 'report.json'
+            leaf.symlink_to(self.victim)   # planted between the check and the write
+            w = o.file(str(leaf))
+            Path(w).write_text('{"ok": true}')
+            d = o.dir(str(self.stage / 'take'))
+            (Path(d) / 'frames').mkdir()
+            (Path(d) / 'frames' / '0.png').write_bytes(b'p')
+            os.link(self.victim, Path(d) / 'hard')   # a hard link to another file never gets the member's ACL
+            self.assertEqual(o.finish(), [])
+        self.untouched()
+        self.assertEqual(os.stat(self.victim).st_mode & 0o777, mode0)
+        try:
+            self.assertEqual(os.listxattr(self.victim), [])
+        except OSError:
+            pass
+        self.assertFalse(leaf.is_symlink())
+        self.assertEqual(leaf.read_text(), '{"ok": true}')
+        self.assertTrue((self.stage / 'take' / 'frames' / '0.png').is_file())
+        self.assertEqual(os.stat(self.stage / 'take' / 'hard').st_ino != os.stat(self.victim).st_ino, True)
+
+    def test_one_helper_for_every_output_option(self):
+        src = (HERE / 'frostline.py').read_text()
+        body = src[src.index('def _member_io(a):'):src.index('def _member_io_finish():')]
+        for needle in ("a.out = OUTS.dir(a.out or '.')", 'a.out = OUTS.dir(raw', 'a.out = OUTS.file(a.out)',
+                       'a.out = OUTS.dir(a.out or a.recording)', 'a.dir = OUTS.dir(a.dir)', 'a.plot = OUTS.file(a.plot)',
+                       'a.output = OUTS.dir(a.output)', 'a.path = OUTS.file(a.path)', 'a.junit = OUTS.file(a.junit)'):
+            self.assertIn(needle, body)
+        ex = (HERE / 'frostline_exec.py').read_text()
+        self.assertIn('a.report = outs.file(a.report)', ex)
+        self.assertIn('outs.file(a.junit)', ex)
+
+
+class N4StageRace(unittest.TestCase):
+    """N4: a folder in the member's stage swapped for a link between the check and Landlock's open (race_poc.py: 10.6%)"""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        base = Path(self.td.name)
+        self.stage = base / 'frostline-stage'
+        self.stage.mkdir()
+        self.target = base / 'state'
+        self.target.mkdir()
+        (self.stage / 'x').mkdir()
+        (self.stage / 'x' / 'd').mkdir()
+        os.symlink(str(self.target), str(self.stage / 'x' / 'L'))
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_race_poc_inverted(self):
+        libc = ctypes.CDLL(None, use_errno=True)
+        stop = []
+
+        def flip():
+            while not stop:
+                libc.renameat2(-100, str(self.stage / 'x' / 'd').encode(), -100, str(self.stage / 'x' / 'L').encode(), 2)
+        t = threading.Thread(target=flip, daemon=True)
+        t.start()
+        tino = os.stat(self.target).st_ino
+        hits = opened = 0
+        try:
+            with mock.patch.object(U, 'stage_roots', lambda u: [self.stage]), \
+                    mock.patch.object(U, 'user_uid', lambda u: os.getuid()):
+                for _ in range(5000):
+                    try:
+                        fd = U.stage_open('flalice', self.stage / 'x' / 'd', os.O_PATH | os.O_DIRECTORY)
+                    except OSError:
+                        continue   # refused: the attacker only retries
+                    opened += 1
+                    if os.fstat(fd).st_ino == tino:   # the fd is what Landlock is bound to
+                        hits += 1
+                    os.close(fd)
+        finally:
+            stop.append(1)
+            t.join()
+        self.assertGreater(opened, 0)
+        self.assertEqual(hits, 0, 'a stage fd landed on the state')
+
+    def test_landlock_bound_by_fd(self):
+        import frostline_exec as E
+        work = self.stage / 'x' / 'd'
+        fd = os.open(str(work), os.O_PATH | os.O_DIRECTORY)
+        r1, w1 = os.pipe()
+        r2, w2 = os.pipe()
+        pid = os.fork()
+        if pid == 0:   # the tool: rules bound to the fd; the member swaps the name for a link meanwhile; then it writes
+            code = 3
+            try:
+                os.close(r1)
+                os.close(w2)
+                try:
+                    E.restrict_fds([], [fd])
+                except (OSError, RuntimeError):
+                    os.write(w1, b'n')
+                    os._exit(4)   # no Landlock here
+                except Exception:
+                    os._exit(5)   # no restrict_fds (an older kit)
+                os.write(w1, b'y')
+                os.read(r2, 1)
+                try:
+                    (work / 'pwn').write_text('x')   # the name now leads to the "state"
+                    code = 1
+                except PermissionError:
+                    code = 0
+                try:
+                    (self.stage / 'x' / 'moved' / 'ok').write_text('x')   # the bound folder itself stays writable
+                except OSError:
+                    code = 2
+            finally:
+                os._exit(code)
+        os.close(w1)
+        os.close(r2)
+        ok = os.read(r1, 1)
+        if ok == b'y':
+            os.rename(str(work), str(self.stage / 'x' / 'moved'))
+            os.symlink(str(self.target), str(work))
+        try:
+            os.write(w2, b'g')
+        except BrokenPipeError:
+            pass
+        _, st = os.waitpid(pid, 0)
+        for x in (fd, r1, w2):
+            os.close(x)
+        rc = os.waitstatus_to_exitcode(st)
+        if rc == 4:
+            self.skipTest('no Landlock ABI 3 on this kernel')
+        self.assertEqual(rc, 0, {1: 'a write through the swapped link landed', 2: 'the bound folder was not writable',
+                                 3: 'child error', 5: 'no fd-bound Landlock (restrict_fds)'}.get(rc, rc))
+        self.assertFalse((self.target / 'pwn').exists())
+
+    def test_exec_binds_member_folders_by_fd(self):
+        src = (HERE / 'frostline_exec.py').read_text()
+        self.assertIn('member_fds.append(fl.USERS.stage_open(who', src)
+        self.assertIn('restrict_fds(outputs, member_fds)', src)
+        self.assertIn("| ({str(hp) for hp, _ in maps.items} if who is None else set())", src)
+
+
+class N5Tmp(StateCase):
+    """N5: R/tmp was in every tool's write set and the CLI wrote pid-named files there (add-stdin-PID.tar through a link)"""
+
+    def test_exec_scratch_is_per_exec(self):
+        src = (HERE / 'frostline_exec.py').read_text()
+        body = src[src.index('def run(a, fl, rep'):src.index('def apple_test_path(')]
+        self.assertNotIn("str(st / 'tmp')", body)
+        self.assertIn('tempfile.mkdtemp(prefix=tag', body)
+
+    def test_cli_temp_names_are_exclusive(self):
+        for f, bad in (('frostline.py', "'add-stdin-%d.tar' % os.getpid()"), ('frostline.py', "'push-%d' % os.getpid()"),
+                       ('frostline_human.py', "'add-%d' % os.getpid()")):
+            self.assertNotIn(bad, (HERE / f).read_text(), f)
+
+    def test_add_stdin_never_writes_through_a_planted_link(self):
+        tmp = self.state / 'tmp'
+        tmp.mkdir()
+        victim = self.device('flbob', 'flbob') / 'owner.json'
+        before = victim.read_bytes()
+        for pid in range(1, 4096):   # the review's plant: every likely pid
+            os.symlink(str(victim), str(tmp / ('add-stdin-%d.tar' % pid)))
+        cli(['add', '-', '--from-name', 'x.app'], state=self.state, stdin='{"owner":"flalice"}')
+        self.assertEqual(victim.read_bytes(), before)
+
+
+class N6Flow(StageCase):
+    """N6: flow YAML errors quoted the offending line of any file the service user could read"""
+
+    def test_flow_file_outside_stage_refused(self):
+        secret = self.state / 'conf.yaml'
+        secret.write_text('password: [hunter2\n')
+        rc, out, text = self.run_cli(['flow', str(secret), '--dry-run'])
+        self.assertEqual(out.get('error'), 'permission')
+        self.assertNotIn('hunter2', text)
+
+    def test_yaml_error_reports_place_only(self):
+        y = self.stage / 'bad.yaml'
+        y.write_text('appId: x\nbad: [hunter2\n')
+        rc, out, text = self.run_cli(['flow', str(y), '--dry-run'])
+        self.assertNotIn('hunter2', text)
+        self.assertRegex(out.get('message', ''), r'line \d+, column \d+')
+
+    def test_header_keys_and_values_not_echoed(self):
+        y = self.stage / 'hdr.yaml'
+        y.write_text('appId: com.secret.hunter2\napiKeyHunter3: x\n---\n- launchApp\n')
+        rc, out, text = self.run_cli(['flow', str(y), '--dry-run'])
+        self.assertNotIn('hunter3', text.lower())
+        y.write_text('appId: com.secret.hunter2\n---\n- launchApp\n')
+        rc, out, text = self.run_cli(['flow', str(y), '--dry-run'])
+        self.assertNotIn('hunter2', text)
+
+    def test_subflow_outside_stage_refused(self):
+        secret = self.state / 'other.yaml'
+        secret.write_text('- assertVisible: "hunter2"\n')
+        y = self.stage / 'main.yaml'
+        y.write_text('appId: x\n---\n- runFlow: %s\n' % os.path.relpath(secret, self.stage))
+        rc, out, text = self.run_cli(['flow', str(y), '--dry-run'])
+        self.assertNotIn('hunter2', text)
+        self.assertNotEqual(rc, 0)
+
+
+class N7Reads(StageCase):
+    """N7: report --run of another member's run, up --secrets PATH, MCP secrets_file and push-file read as the service user"""
+
+    def test_report_and_doctor_other_members_run_refused(self):
+        run = self.state / 'runs' / 'bob-run'
+        run.mkdir(parents=True)
+        U.claim(run, 'flbob')
+        (run / 'app-stdout.log').write_text('bob secret\n')
+        for args in (['report', '--run', str(run), '--out', str(self.stage)], ['report', '--run', 'bob-run', '--out', str(self.stage)],
+                     ['report', '--run', '/etc', '--out', str(self.stage)], ['doctor', str(run)]):
+            rc, out, text = self.run_cli(args)
+            self.assertEqual(out.get('error'), 'permission', '%s: %s' % (args, text[-300:]))
+            self.assertNotIn('bob secret', text)
+        src = (HERE / 'frostline.py').read_text()   # lab 4 t80 (MEASURED): a session id looked up from an unreadable cwd gave a
+        body = src[src.index('def _own_run(arg):'):src.index('def _member_io(a):')]   # traceback; the lookup is inside the try now
+        self.assertIn("else Path(CFG.runs) / str(arg)", body)   # never relative to the caller's cwd
+
+    def test_secrets_and_push_file_paths_refused(self):
+        f = self.state / 's.json'
+        f.write_text('{"PW": "hunter2"}')
+        os.chmod(f, 0o600)
+        for args in (['up', 'settings', '--secrets', str(f), '--secret-env', 'X=PW'], ['push-file', 'settings', str(f)]):
+            rc, out, text = self.run_cli(args)
+            self.assertEqual(out.get('error'), 'permission', '%s: %s' % (args, text[-300:]))
+            self.assertNotIn('hunter2', text)
+
+    def test_mcp_secrets_file_must_be_the_members_own_private_file(self):
+        M = mcp_module()
+        svc = self.state / 'svc.json'
+        svc.write_text('{"PW": "hunter2"}')
+        os.chmod(svc, 0o600)
+        mine = self.stage / 'mine.json'
+        mine.write_text('{"PW": "x"}')
+        with mock.patch.object(M, 'member', lambda: 'flalice'), mock.patch.object(U, 'stage_roots', lambda u: [self.stage]), \
+                mock.patch.object(U, 'user_uid', lambda u: os.getuid()):
+            with self.assertRaises(ValueError):   # a service-user 0600 file outside the stage (the review's case)
+                M.secrets_path(str(svc))
+            os.chmod(mine, 0o644)
+            with self.assertRaises(ValueError):   # readable by others
+                M.secrets_path(str(mine))
+            os.chmod(mine, 0o600)
+            self.assertEqual(M.secrets_path(str(mine)), '-')
+            self.assertEqual(M.STDIN, [b'{"PW": "x"}'])
+        M.STDIN[:] = []
+
+    def test_mcp_member_outputs_go_to_the_member_area(self):
+        M = mcp_module()
+        with mock.patch.object(M, 'member', lambda: 'flalice'), mock.patch.object(M, 'STATE', self.state):
+            self.assertEqual(M.area(), U.member_area(self.state, 'flalice'))
+            self.assertTrue(M.report_dir().startswith(str(U.member_area(self.state, 'flalice'))))
+
+
+class N8Cleanup(StateCase):
+    """N8: exec --cleanup took any member's stage, and its walk followed a folder swapped for a link"""
+
+    def setUp(self):
+        StateCase.setUp(self)
+        self.uid = os.getuid()
+        self.root = Path('/var/tmp/frostline-exec-%d' % self.uid)
+        self.made = not self.root.exists()
+        self.root.mkdir(mode=0o711, exist_ok=True)
+        self.st = Path(tempfile.mkdtemp(dir=str(self.root)))
+
+    def tearDown(self):
+        shutil.rmtree(self.st, ignore_errors=True)
+        if self.made:
+            shutil.rmtree(self.root, ignore_errors=True)
+        StateCase.tearDown(self)
+
+    def test_other_uid_refused(self):
+        import frostline_exec as E
+        fl = mock.Mock(USERS=mock.Mock(caller=lambda: 'flalice', user_uid=lambda u: self.uid + 1))
+        with self.assertRaises(E.ExecError):
+            E.cleanup(str(self.st), fl)
+
+    def test_walk_never_follows_a_link(self):
+        import frostline_exec as E
+        keep = self.state / 'bobdir'
+        keep.mkdir()
+        (keep / 'owner.json').write_text('{"owner":"flbob"}')
+        (self.st / 'a').symlink_to(keep)
+        (self.st / 'mine').write_text('x')
+        fl = mock.Mock(USERS=mock.Mock(caller=lambda: 'flalice', user_uid=lambda u: self.uid))
+        E.cleanup(str(self.st), fl)
+        self.assertTrue((keep / 'owner.json').exists())
+        self.assertFalse((self.st / 'mine').exists())
+        self.assertFalse(os.path.lexists(self.st / 'a'))   # the link itself goes
+
+
+class N9N11ClientStaging(unittest.TestCase):
+    """N9: exec/test staging copied owner-only files and the home; N11: no ACLs fell back to 0777 on a team box"""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.src = Path(self.td.name) / 'products'
+        self.src.mkdir()
+        (self.src / 'T.xctest').write_text('bin')
+        (self.src / 'id_key').write_text('PRIVATE')
+        os.chmod(self.src / 'id_key', 0o600)
+        self.stages = []
+        FCL.SKIPPED[:] = []
+
+    def tearDown(self):
+        for d in self.stages:
+            shutil.rmtree(d, ignore_errors=True)
+        self.td.cleanup()
+
+    def test_team_box_staging_skips_private_files_and_home(self):
+        with mock.patch.object(FCL, 'team_member', lambda: True), mock.patch.object(FCL, 'share', lambda p, w=True: True):
+            staged, d = FCL.stage_copy(self.src)
+            self.stages.append(d)
+            self.assertTrue((staged / 'T.xctest').exists())
+            self.assertFalse((staged / 'id_key').exists())
+            with self.assertRaises(PermissionError):
+                FCL.stage_copy(Path.home())
+            with self.assertRaises(PermissionError):
+                FCL.no_home(Path.home())
+
+    def test_exec_staging_uses_the_same_rules(self):
+        src = (HERE / 'frostline_client.py').read_text()
+        body = src[src.index('def exec_staged('):src.index('CALLER_UMASK = ')]
+        self.assertIn('no_home(hp)', body)
+        self.assertIn('ignore=_private_file if team else None', body)
+
+    def test_single_user_staging_unchanged(self):
+        with mock.patch.object(FCL, 'team_member', lambda: False), mock.patch.object(FCL, 'share', lambda p, w=True: True):
+            staged, d = FCL.stage_copy(self.src)
+            self.stages.append(d)
+            self.assertTrue((staged / 'id_key').exists())
+
+    def test_no_acl_refuses_on_team_box(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(FCL, 'team_member', lambda: True), \
+                mock.patch.object(FCL, '_svc_uid', lambda: os.getuid() + 1), \
+                mock.patch.object(FCL.os, 'setxattr', side_effect=OSError(95, 'not supported')):
+            with self.assertRaises(OSError):
+                FCL.share(t, True)
+            self.assertEqual(os.stat(t).st_mode & 0o007, 0)   # never opened to other accounts
+
+
+if __name__ == '__main__':
+    unittest.main()

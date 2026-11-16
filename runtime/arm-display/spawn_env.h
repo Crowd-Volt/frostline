@@ -1,0 +1,84 @@
+/* Explicit environment vectors for spawned jobs (launcher.c daemon_spawn and the device-generation loop).
+ *
+ * lab 2 C16 introduced the builder: a job starts from a borrowed base environment (DisplayHost's snapshot, or environ) plus
+ * per-job changes. lab 2 t70 (pre-integration review 4.36, #452) moved it here so it can be tested on the host and fixed its
+ * ownership:
+ *   - strings from the base are borrowed and never freed;
+ *   - strings denv_set made are owned. denv_unset (and denv_set replacing a key) frees an owned string. Before, a replaced
+ *     owned value was only dropped from the vector, which leaked it.
+ *   - denv_release frees every owned string and the vector. Every daemon_spawn exit, refusals included, goes through it. Before,
+ *     the refusal branches (an unexpected library path, a full vector, malloc failure: C180's Indium checks among them)
+ *     returned -15 without freeing the vector or the strings already set, so repeated refused spawns leaked DisplayHost heap.
+ * Plain C, no Darwin or Linux specifics: tests/test_spawn_env.py builds it with the host cc under AddressSanitizer. */
+#ifndef FROSTLINE_SPAWN_ENV_H
+#define FROSTLINE_SPAWN_ENV_H
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct denv { char **v; int n, cap; char *const *base; int base_n; };
+
+/* v = a copy of base[0..base_n) (borrowed) with room for extra more entries and the NULL terminator; 0 or -1 (no memory) */
+static int denv_init(struct denv *e, char *const *base, int base_n, int extra) {
+    memset(e, 0, sizeof(*e));
+    if (base_n < 0 || extra < 0) return -1;
+    e->cap = base_n + extra + 1;
+    e->v = calloc((size_t)e->cap, sizeof(char *));
+    if (!e->v) return -1;
+    for (int i = 0; i < base_n; i++) e->v[e->n++] = base[i];
+    e->base = base; e->base_n = base_n;
+    return 0;
+}
+static int denv_borrowed(const struct denv *e, const char *s) {
+    for (int i = 0; i < e->base_n; i++) if (e->base[i] == s) return 1;
+    return 0;
+}
+static const char *denv_get(const struct denv *e, const char *k) {
+    size_t kl = strlen(k);
+    for (int i = 0; i < e->n; i++) if (!strncmp(e->v[i], k, kl) && e->v[i][kl] == '=') return e->v[i] + kl + 1;
+    return NULL;
+}
+static void denv_unset(struct denv *e, const char *k) {
+    size_t kl = strlen(k);
+    for (int i = 0; i < e->n; i++)
+        if (!strncmp(e->v[i], k, kl) && e->v[i][kl] == '=') {
+            if (!denv_borrowed(e, e->v[i])) free(e->v[i]);
+            e->v[i] = e->v[--e->n]; e->v[e->n] = NULL; i--;
+        }
+}
+/* 0, or -1 when the vector is full or there is no memory (the key is then unset) */
+static int denv_set(struct denv *e, const char *k, const char *val) {
+    denv_unset(e, k);
+    if (e->n + 1 >= e->cap) return -1;
+    size_t n = strlen(k) + strlen(val) + 2; char *s = malloc(n); if (!s) return -1;
+    snprintf(s, n, "%s=%s", k, val); e->v[e->n++] = s; e->v[e->n] = NULL; return 0;
+}
+static void denv_release(struct denv *e) {
+    if (e->v) for (int i = 0; i < e->n; i++) if (!denv_borrowed(e, e->v[i])) free(e->v[i]);
+    free(e->v);
+    memset(e, 0, sizeof(*e));
+}
+
+/* lab 2 C180: the Indium Metal layer's settings for a UI test's app under test. uind is the job's
+ * LINUX_DISPLAY_UITARGET_INDIUM_METAL value (NULL or "" = not this job). The only accepted value is the layer's fixed path.
+ * Every FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_<X>=<v> in the base becomes FROSTLINE_INDIUM_<X>=<v>.
+ * 0 (with *added = how many), -1 = refused value, -2 = the vector is full or no memory. The caller releases e on failure. */
+#define DENV_INDIUM_LAYER "/usr/lib/libFrostlineIndiumMetal.dylib"
+#define DENV_CHILD_ENV_PREFIX "FROSTLINE_CHILD_ENV_"
+static int denv_add_uitarget_indium(struct denv *e, const char *uind, int *added) {
+    *added = 0;
+    if (!uind || !*uind) return 0;
+    if (strcmp(uind, DENV_INDIUM_LAYER)) return -1;
+    const size_t pl = sizeof(DENV_CHILD_ENV_PREFIX) - 1;   /* 20 */
+    for (int i = 0; i < e->base_n; i++) {
+        const char *kv = e->base[i];
+        if (strncmp(kv, DENV_CHILD_ENV_PREFIX "FROSTLINE_INDIUM_", pl + 17)) continue;   /* 37 */
+        const char *eq = strchr(kv + pl, '='); char k[128]; size_t kl = eq ? (size_t)(eq - (kv + pl)) : 0;
+        if (!eq || kl >= sizeof(k)) continue;
+        memcpy(k, kv + pl, kl); k[kl] = 0;
+        if (denv_set(e, k, eq + 1)) return -2;
+        (*added)++;
+    }
+    return 0;
+}
+#endif

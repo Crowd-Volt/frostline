@@ -1,0 +1,315 @@
+From 330c2ff784ef0536939855d9b4159213642ceaa0 Mon Sep 17 00:00:00 2001
+From: frostline-lab3 <lab3@frostline.invalid>
+Date: Fri, 13 Nov 2026 21:52:17 +0000
+Subject: [PATCH 2/4] feat(iridium): depth comparison in every measured form:
+ 2d/2d_array/cube/cube_array, grad, level, bias, min_lod_clamp (0047)
+
+---
+ private-include/iridium/spirv.hpp             |   2 +
+ src/iridium/air.cpp                           | 114 +++++++++++++++---
+ test/depth-compare-forms/README.md            |  15 +++
+ test/depth-compare-forms/check.sh             |  25 ++++
+ .../depth-compare-forms.cpp                   |  88 ++++++++++++++
+ 5 files changed, 228 insertions(+), 16 deletions(-)
+ create mode 100644 test/depth-compare-forms/README.md
+ create mode 100755 test/depth-compare-forms/check.sh
+ create mode 100644 test/depth-compare-forms/depth-compare-forms.cpp
+
+diff --git a/private-include/iridium/spirv.hpp b/private-include/iridium/spirv.hpp
+index 2561e86..7f59752 100644
+--- a/private-include/iridium/spirv.hpp
++++ b/private-include/iridium/spirv.hpp
+@@ -93,7 +93,9 @@ namespace Iridium {
+ 			Int16 = 22,
+ 			Int8 = 39,
+ 			InputAttachment = 40,
++			MinLod = 42,
+ 			Sampled1D = 43,
++			SampledCubeArray = 45,
+ 			Image1D = 44,
+ 			SampleRateShading = 35,
+ 			ImageQuery = 50,
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index a764685..26b031d 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2436,25 +2436,104 @@ static bool translateAirTexture(Iridium::SPIRV::Builder& builder, LLVMValueRef i
+ 		return true;
+ 	}
+ 
+-	// lab 3 v80 (L3-0398, indium 0037): a depth comparison is translated only in the one form with a measured reference,
+-	// air.sample_compare_depth_2d.<T> on a non-array 2D depth texture (RealityKit's fsRealityPbr; LAB3-sample-compare.md).
+-	// The cube, 2D-array and cube-array forms (air.sample_compare_depth_cube.*, _2d_array.*, _cube_array.*) have no Apple
+-	// reference signature yet: the 23F77 runtime holds none, and the Mac that would compile one is offline. Before this, a cube
+-	// comparison reached the 2D path with the coordinate at operand 3 and the LOD flag guessed at operand 5: if that guess is
+-	// wrong it draws wrong shadows without any error. Each of these forms is now refused by its intrinsic name (and a 2D name on
+-	// any other image type is refused too), so the function is left out of the library and the app sees it missing.
+-	// FROSTLINE_IRIDIUM_CUBE_DEPTH_COMPARE=1 translates the unverified cube form as before (array forms stay refused).
++	// lab 3 v82 (Iridium 0047): every depth comparison form, decoded by the operand layout measured on the Mac
++	// (inbox/lab3/sample-compare-air.md: Apple metal 32023.922, Xcode 27.2). After (texture, sampler, i32 1):
++	//   2d          coord2, ref, i1 true, int2 offset, i1 lod-is-level, float lod-or-bias, float min_lod_clamp, i32 0
++	//   2d_grad     coord2, ref, float2 dPdx, float2 dPdy, float min_lod_clamp, i1 true, int2 offset, i32 0
++	//   2d_array    coord2, i32 layer, ref, i1 true, int2 offset, i1 lod-is-level, float lod-or-bias, float min_lod_clamp, i32 0
++	//   2d_array_grad coord2, i32 layer, ref, float2 dPdx, float2 dPdy, float min_lod_clamp, i1 true, int2 offset, i32 0
++	//   cube        coord3, ref, i1 lod-is-level, float lod-or-bias, float min_lod_clamp, i32 0
++	//   cube_grad   coord3, ref, float3 dPdx, float3 dPdy, float min_lod_clamp, i32 0
++	//   cube_array  coord3, i32 layer, ref, i1 lod-is-level, float lod-or-bias, float min_lod_clamp, i32 0
++	// The comparison function is the sampler's (runtime MTLSamplerState or constexpr state bits 16..19), not an operand.
++	// A form whose name and texture type disagree, a non-constant offset or LOD mode, and an explicit level combined with
++	// a non-zero min_lod_clamp (SPIR-V allows MinLod only with an implicit LOD or gradients) are refused by name.
++	// Before this (0037), only the 2d form was translated and the others were refused.
+ 	if (compare) {
+ 		std::string_view form = name.substr(25);
+-		bool form2d = form.substr(0, 3) == "2d.";
+-		bool formCube = form.substr(0, 5) == "cube.";
+-		bool image2d = imageType.imageDimensionality == Dim::e2D && !arrayed;
+-		bool imageCube = imageType.imageDimensionality == Dim::eCube && !arrayed;
+-		static const bool cubeOn = [] { const char* v = getenv("FROSTLINE_IRIDIUM_CUBE_DEPTH_COMPARE"); return v && !strcmp(v, "1"); }();
+-		if (!(form2d && image2d) && !(cubeOn && formCube && imageCube)) {
+-			throw ImpossibleResultID(std::string("depth comparison ") + std::string(name) +
+-				" is refused: only air.sample_compare_depth_2d on a 2D depth texture has a reference signature (cube and array forms: no reference yet)");
++		form = form.substr(0, form.find('.'));
++		bool grad = form.size() > 5 && form.substr(form.size() - 5) == "_grad";
++		std::string_view base = grad ? form.substr(0, form.size() - 5) : form;
++		bool formArray = base == "2d_array" || base == "cube_array";
++		bool formCube = base == "cube" || base == "cube_array";
++		bool known = base == "2d" || base == "2d_array" || base == "cube" || base == "cube_array";
++		bool imageMatches = (formCube ? imageType.imageDimensionality == Dim::eCube : imageType.imageDimensionality == Dim::e2D) && arrayed == formArray;
++		if (!known || !imageMatches || (grad && base == "cube_array") || storage) {
++			throw ImpossibleResultID(std::string("depth comparison ") + std::string(name) + " on this texture type is refused (no measured form)");
++		}
++		unsigned expected = 3 + 1 + (formArray ? 1 : 0) + 1 + (grad ? 3 + (formCube ? 0 : 2) : (formCube ? 0 : 2) + 3) + 1;
++		if (operandCount != expected) {
++			throw ImpossibleResultID(std::string("depth comparison ") + std::string(name) + " with " + std::to_string(operandCount) +
++				" arguments (measured form: " + std::to_string(expected) + ")");
++		}
++		auto floatType = builder.declareType(Type(Type::FloatTag {}, 32));
++		unsigned next = 3;
++		auto coordinates = operand(next++);
++		unsigned coordinateDims = formCube ? 3 : 2;
++		if (formArray) {
++			std::vector<uint32_t> components;
++			for (unsigned i = 0; i < coordinateDims; ++i) {
++				components.push_back(builder.encodeCompositeExtract(floatType, coordinates, { i }));
++			}
++			components.push_back(builder.encodeOp(Opcode::ConvertUToF, floatType, { operand(next++) }));
++			coordinates = builder.encodeOp(Opcode::CompositeConstruct, builder.declareType(Type(Type::VectorTag {}, coordinateDims + 1, floatType)), components);
++		}
++		auto reference = operand(next++);
++		auto isConstantZero = [&](LLVMValueRef v) { return DynamicLLVM::LLVMIsNull(v); };
++		LLVMValueRef offset = nullptr, lodFlag = nullptr, lodValue = nullptr, minLod = nullptr;
++		ResultID dPdx = 0, dPdy = 0;
++		if (grad) {
++			dPdx = operand(next++);
++			dPdy = operand(next++);
++			minLod = DynamicLLVM::LLVMGetOperand(inst, next++);
++			if (!formCube) {
++				++next;   // i1 true: an offset follows
++				offset = DynamicLLVM::LLVMGetOperand(inst, next++);
++			}
++		} else {
++			if (!formCube) {
++				++next;
++				offset = DynamicLLVM::LLVMGetOperand(inst, next++);
++			}
++			lodFlag = DynamicLLVM::LLVMGetOperand(inst, next++);
++			lodValue = DynamicLLVM::LLVMGetOperand(inst, next++);
++			minLod = DynamicLLVM::LLVMGetOperand(inst, next++);
++			if (!DynamicLLVM::LLVMIsAConstantInt(lodFlag)) {
++				throw ImpossibleResultID("depth comparison with a non-constant LOD mode");
++			}
++		}
++		bool hasOffset = offset && !isConstantZero(offset);
++		if (hasOffset && !DynamicLLVM::LLVMIsConstant(offset)) {
++			throw ImpossibleResultID("depth comparison with a non-constant offset");
++		}
++		bool level = lodFlag && DynamicLLVM::LLVMConstIntGetZExtValue(lodFlag) != 0;
++		// implicit LODs exist only in fragment functions: elsewhere a bias form samples level 0 (as the 2D path did)
++		bool explicitLod = grad || level || stage != Iridium::FunctionType::Fragment;
++		bool hasBias = !explicitLod && lodValue && !isConstantZero(lodValue);
++		bool hasMinLod = minLod && !isConstantZero(minLod);
++		if (hasMinLod && explicitLod && !grad) {
++			throw ImpossibleResultID("depth comparison with an explicit level and a min_lod_clamp");
+ 		}
++
++		auto samplerPointer = samplerFor(DynamicLLVM::LLVMGetOperand(inst, 1));
++		auto samplerType = builder.declareType(Type(Type::SamplerTag {}));
++		auto sampler = builder.lookupResultType(samplerPointer) == samplerType ? samplerPointer : builder.encodeLoad(samplerType, samplerPointer);
++		auto sampled = builder.encodeSampledImage(builder.declareType(Type(Type::SampledImageTag {}, imageTypeID)), image, sampler);
++
++		std::vector<uint32_t> arguments { sampled, coordinates, reference };
++		// image operands, in bit order: Bias 0x1, Lod 0x2, Grad 0x4, ConstOffset 0x8, MinLod 0x80
++		uint32_t imageOperands = (hasBias ? 0x1 : 0) | (explicitLod && !grad ? 0x2 : 0) | (grad ? 0x4 : 0) | (hasOffset ? 0x8 : 0) | (hasMinLod ? 0x80 : 0);
++		if (imageOperands) {
++			arguments.push_back(imageOperands);
++			if (hasBias) arguments.push_back(llvmValueToResultID(builder, lodValue));
++			if (explicitLod && !grad) arguments.push_back(level ? llvmValueToResultID(builder, lodValue) : builder.declareConstantScalar<float>(0));
++			if (grad) { arguments.push_back(dPdx); arguments.push_back(dPdy); }
++			if (hasOffset) arguments.push_back(llvmValueToResultID(builder, offset));
++			if (hasMinLod) { builder.requireCapability(Capability::MinLod); arguments.push_back(llvmValueToResultID(builder, minLod)); }
++		}
++		auto opcode = explicitLod ? Opcode::ImageSampleDrefExplicitLod : Opcode::ImageSampleDrefImplicitLod;
++		finish(builder.encodeOp(opcode, valueTypeID, arguments));
++		return true;
+ 	}
+ 
+ 	// lab 3 v61: Xcode 27's air.read_texture_<dim>(texture, read sampler, coord, [layer,] offset, lod, access) has the
+@@ -3837,6 +3916,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 			}
+ 
+ 			auto imageType = builder.declareType(SPIRV::Type(SPIRV::Type::ImageTag {}, fakeSampleType, realSampleType, dimensionality, isDepth ? 1 : 2, isArrayed, false, accessType == TextureAccessType::Sample ? 1 : 2, SPIRV::ImageFormat::Unknown));
++			if (dimensionality == SPIRV::Dim::eCube && isArrayed) {
++				builder.requireCapability(SPIRV::Capability::SampledCubeArray);   // lab 3 v82 (0047): texturecube_array / depthcube_array
++			}
+ 			if (accessType != TextureAccessType::Sample) {
+ 				// a storage image of unknown format (Indium chooses the view's format at bind time)
+ 				builder.requireCapability(SPIRV::Capability::StorageImageReadWithoutFormat);
+diff --git a/test/depth-compare-forms/README.md b/test/depth-compare-forms/README.md
+new file mode 100644
+index 0000000..be34163
+--- /dev/null
++++ b/test/depth-compare-forms/README.md
+@@ -0,0 +1,15 @@
++`depth-compare-forms.cpp` authors one fragment function per depth-comparison form, with the operand layout measured on
++the Mac (`inbox/lab3/sample-compare-air.md`): 2d (bias 0, level 2, bias 1.5 + min_lod_clamp 1), 2d_grad, 2d_array,
++2d_array_grad + min_lod_clamp, cube, cube level, cube_grad, cube_array, and a cube intrinsic on a 2D depth texture (must be
++refused). `check.sh` runs spirv-val on each module and checks the OpImageSampleDref* instruction: implicit or explicit LOD,
++the coordinate width (with the layer for arrays), the reference (the fragment input, never a constant) and the image operands
++(Bias, Lod, Grad, MinLod). Nothing in it comes from third-party compiler output.
++
++```sh
++c++ -std=c++17 -ffunction-sections -fdata-sections "-DHOST_LLVM_LIBNAME=\"libLLVM.so\"" -Iinclude -Iprivate-include test/depth-compare-forms/depth-compare-forms.cpp src/iridium/spirv.cpp src/iridium/dynamic-llvm.cpp -Wl,--gc-sections -lLLVM -ldl -o "$OUT/dcf"
++"$OUT/dcf" "$OUT" && bash test/depth-compare-forms/check.sh "$OUT"
++```
++
++Before the change (0037..0046): only the 2d forms translate; every other form is refused by name. After: all ten translate,
++validate and pass the operand checks, and the mismatched one is refused. These are translation tests, not GPU filtering
++measurements; the runtime check is a Bevy lit frame.
+diff --git a/test/depth-compare-forms/check.sh b/test/depth-compare-forms/check.sh
+new file mode 100755
+index 0000000..3e12f5d
+--- /dev/null
++++ b/test/depth-compare-forms/check.sh
+@@ -0,0 +1,25 @@
++#!/bin/bash
++# lab 3 v82 (0047): spirv-val each form, then check its OpImageSampleDref* line: the opcode, the coordinate width (with
++# the layer for arrays), the reference (the fragment input, never a constant), and the image operands.
++D=$1; bad=0
++expect(){ n=$1 op=$2 cw=$3 ops=$4
++  spirv-val --target-env vulkan1.3 --relax-block-layout --scalar-block-layout $D/$n.spv || { echo "$n: spirv-val FAILED"; bad=1; return; }
++  dis=$(spirv-dis --raw-id $D/$n.spv)
++  line=$(echo "$dis" | grep -E "OpImageSampleDref(Implicit|Explicit)Lod" | head -1)
++  coord=$(echo "$line" | awk '{print $6}'); refid=$(echo "$line" | awk '{print $7}'); rest=$(echo "$line" | awk '{s=""; for(i=8;i<=NF;i++) s=s (i>8?" ":"") $i; print s}' | sed 's/%[0-9]*/x/g')
++  ctype=$(echo "$dis" | grep -E "^ *$coord = " | awk '{print $4}'); cvec=$(echo "$dis" | grep -E "^ *$ctype = OpTypeVector" | awk '{print $NF}')
++  refop=$(echo "$dis" | grep -E "^ *$refid = " | awk '{print $3}')
++  got="$(echo "$line" | awk '{print $3}') coord=${cvec:-?} ref=$refop ops=[$rest]"
++  want="$op coord=$cw ref=OpLoad ops=[$ops]"
++  if [ "$got" = "$want" ]; then echo "$n: ok ($got)"; else echo "$n: WRONG got {$got} want {$want}"; bad=1; fi; }
++expect d2 OpImageSampleDrefImplicitLod 2 ""
++expect d2_level OpImageSampleDrefExplicitLod 2 "Lod x"
++expect d2_bias_min OpImageSampleDrefImplicitLod 2 "Bias|MinLod x x"
++expect d2_grad OpImageSampleDrefExplicitLod 2 "Grad x x"
++expect d2_array OpImageSampleDrefImplicitLod 3 ""
++expect d2_array_grad OpImageSampleDrefExplicitLod 3 "Grad|MinLod x x x"
++expect cube OpImageSampleDrefImplicitLod 3 ""
++expect cube_level OpImageSampleDrefExplicitLod 3 "Lod x"
++expect cube_grad OpImageSampleDrefExplicitLod 3 "Grad x x"
++expect cube_array OpImageSampleDrefImplicitLod 4 ""
++exit $bad
+diff --git a/test/depth-compare-forms/depth-compare-forms.cpp b/test/depth-compare-forms/depth-compare-forms.cpp
+new file mode 100644
+index 0000000..ab1f80d
+--- /dev/null
++++ b/test/depth-compare-forms/depth-compare-forms.cpp
+@@ -0,0 +1,88 @@
++#include "../../src/iridium/air.cpp"
++#include <cstdio>
++#include <cstdlib>
++#include <llvm-c/BitWriter.h>
++// Authored fragment functions, one per depth-comparison form, with the operand layout measured on the Mac
++// (inbox/lab3/sample-compare-air.md). Each samples through a runtime sampler argument. The SPIR-V module of each
++// is written to OUTDIR/<name>.spv for spirv-val and for the operand checks in check.sh. Nothing here is compiler output.
++struct Form { const char *name, *intrinsic, *type; bool cube, array, grad; int lodMode; /* 0 bias 0, 1 level 2, 2 bias 1.5 */ bool minLod; };
++static void build(const Form &form, const char *dir) {
++    auto c = LLVMContextCreate();
++    auto m = LLVMModuleCreateWithNameInContext(form.name, c);
++    auto ptr1 = LLVMPointerTypeInContext(c, 1), ptr2 = LLVMPointerTypeInContext(c, 2);
++    auto f32 = LLVMFloatTypeInContext(c), i1 = LLVMInt1TypeInContext(c), i8 = LLVMInt8TypeInContext(c), i32 = LLVMInt32TypeInContext(c);
++    auto coordType = LLVMVectorType(f32, form.cube ? 3 : 2);
++    auto ivec2 = LLVMVectorType(i32, 2);
++    LLVMTypeRef resultMembers[] = {f32, i8};
++    auto result = LLVMStructTypeInContext(c, resultMembers, 2, 0);
++    std::vector<LLVMTypeRef> sp = {ptr1, ptr2, i32, coordType};
++    if (form.array) sp.push_back(i32);
++    sp.push_back(f32);
++    if (form.grad) { sp.push_back(coordType); sp.push_back(coordType); sp.push_back(f32); if (!form.cube) { sp.push_back(i1); sp.push_back(ivec2); } }
++    else { if (!form.cube) { sp.push_back(i1); sp.push_back(ivec2); } sp.push_back(i1); sp.push_back(f32); sp.push_back(f32); }
++    sp.push_back(i32);
++    auto callee = LLVMAddFunction(m, form.intrinsic, LLVMFunctionType(result, sp.data(), sp.size(), 0));
++    LLVMTypeRef params[] = {ptr1, ptr2, f32};
++    auto fn = LLVMAddFunction(m, form.name, LLVMFunctionType(LLVMVoidTypeInContext(c), params, 3, 0));
++    auto w = LLVMCreateBuilderInContext(c);
++    LLVMPositionBuilderAtEnd(w, LLVMAppendBasicBlockInContext(c, fn, "entry"));
++    auto cf = [&](double x) { return LLVMConstReal(f32, x); };
++    std::vector<LLVMValueRef> coordParts(form.cube ? 3 : 2, cf(0.25));
++    auto coord = LLVMConstVector(coordParts.data(), coordParts.size());
++    std::vector<LLVMValueRef> a = {LLVMGetParam(fn, 0), LLVMGetParam(fn, 1), LLVMConstInt(i32, 1, 0), coord};
++    if (form.array) a.push_back(LLVMConstInt(i32, 3, 0));
++    a.push_back(LLVMGetParam(fn, 2));   // the reference: a function argument, so it cannot be confused with a constant
++    auto offset = LLVMConstNull(ivec2);
++    if (form.grad) { std::vector<LLVMValueRef> d(form.cube ? 3 : 2, cf(0.01)); auto dv = LLVMConstVector(d.data(), d.size());
++        a.push_back(dv); a.push_back(dv); a.push_back(cf(form.minLod ? 1.0 : 0.0)); if (!form.cube) { a.push_back(LLVMConstInt(i1, 1, 0)); a.push_back(offset); } }
++    else { if (!form.cube) { a.push_back(LLVMConstInt(i1, 1, 0)); a.push_back(offset); }
++        a.push_back(LLVMConstInt(i1, form.lodMode == 1, 0)); a.push_back(cf(form.lodMode == 1 ? 2.0 : form.lodMode == 2 ? 1.5 : 0.0)); a.push_back(cf(form.minLod ? 1.0 : 0.0)); }
++    a.push_back(LLVMConstInt(i32, 0, 0));
++    LLVMBuildCall2(w, LLVMGlobalGetValueType(callee), callee, a.data(), a.size(), "cmp");
++    LLVMBuildRetVoid(w);
++    auto str = [&](const char *s) { return LLVMMDStringInContext(c, s, std::strlen(s)); };
++    auto n = [&](unsigned x) { return LLVMConstInt(i32, x, 0); };
++    LLVMValueRef tex[] = {n(0), str("air.texture"), str("air.location_index"), n(0), n(1), str("air.sample"), str("air.arg_type_name"), str(form.type)};
++    LLVMValueRef smp[] = {n(1), str("air.sampler"), str("air.location_index"), n(0), n(1), str("air.arg_type_name"), str("sampler")};
++    LLVMValueRef ref[] = {n(2), str("air.fragment_input"), str("user(locn0)"), str("air.center"), str("air.perspective"), str("air.arg_type_name"), str("float")};
++    LLVMValueRef args[] = {LLVMMDNodeInContext(c, tex, 8), LLVMMDNodeInContext(c, smp, 7), LLVMMDNodeInContext(c, ref, 7)};
++    LLVMValueRef root[] = {fn, LLVMMDNodeInContext(c, nullptr, 0), LLVMMDNodeInContext(c, args, 3)};
++    LLVMAddNamedMetadataOperand(m, "air.fragment", LLVMMDNodeInContext(c, root, 3));
++    auto bitcode = LLVMWriteBitcodeToMemoryBuffer(m);
++    Iridium::SPIRV::Builder b;
++    b.setVersion(1, 5);
++    b.requireCapability(Iridium::SPIRV::Capability::Shader);
++    b.requireCapability(Iridium::SPIRV::Capability::PhysicalStorageBufferAddresses);
++    b.requireCapability(Iridium::SPIRV::Capability::Int64);
++    b.setAddressingModel(Iridium::SPIRV::AddressingModel::PhysicalStorageBuffer64);
++    b.setMemoryModel(Iridium::SPIRV::MemoryModel::GLSL450);
++    Iridium::OutputInfo info;
++    Iridium::AIR::Function t(Iridium::AIR::Function::Type::Fragment, form.name, LLVMGetBufferStart(bitcode), LLVMGetBufferSize(bitcode));
++    t.analyze(b, info);
++    size_t size; void *bytes = b.finalize(size);
++    std::string path = std::string(dir) + "/" + form.name + ".spv";
++    FILE *f = std::fopen(path.c_str(), "wb"); std::fwrite(bytes, 1, size, f); std::fclose(f); std::free(bytes);
++    std::printf("%s: translated\n", form.name);
++}
++int main(int argc, char **argv) {
++    if (argc != 2 || !Iridium::DynamicLLVM::init()) return 2;
++    const Form forms[] = {
++        {"d2", "air.sample_compare_depth_2d.f32", "depth2d<float, sample>", false, false, false, 0, false},
++        {"d2_level", "air.sample_compare_depth_2d.f32", "depth2d<float, sample>", false, false, false, 1, false},
++        {"d2_bias_min", "air.sample_compare_depth_2d.f32", "depth2d<float, sample>", false, false, false, 2, true},
++        {"d2_grad", "air.sample_compare_depth_2d_grad.f32", "depth2d<float, sample>", false, false, true, 0, false},
++        {"d2_array", "air.sample_compare_depth_2d_array.f32", "depth2d_array<float, sample>", false, true, false, 0, false},
++        {"d2_array_grad", "air.sample_compare_depth_2d_array_grad.f32", "depth2d_array<float, sample>", false, true, true, 0, true},
++        {"cube", "air.sample_compare_depth_cube.f32", "depthcube<float, sample>", true, false, false, 0, false},
++        {"cube_level", "air.sample_compare_depth_cube.f32", "depthcube<float, sample>", true, false, false, 1, false},
++        {"cube_grad", "air.sample_compare_depth_cube_grad.f32", "depthcube<float, sample>", true, false, true, 0, false},
++        {"cube_array", "air.sample_compare_depth_cube_array.f32", "depthcube_array<float, sample>", true, true, false, 0, false},
++        {"wrong_type", "air.sample_compare_depth_cube.f32", "depth2d<float, sample>", true, false, false, 0, false},
++    };
++    int bad = 0;
++    for (auto &f : forms) {
++        try { build(f, argv[1]); if (!std::strcmp(f.name, "wrong_type")) { std::printf("wrong_type: NOT refused\n"); bad++; } }
++        catch (const std::exception &e) { if (std::strcmp(f.name, "wrong_type")) { std::printf("%s: FAILED %s\n", f.name, e.what()); bad++; } else std::printf("wrong_type: refused (%s)\n", e.what()); }
++    }
++    return bad ? 5 : 0;
++}
+-- 
+2.43.0
+

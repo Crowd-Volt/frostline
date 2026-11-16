@@ -1,0 +1,1041 @@
+#!/usr/bin/env python3
+"""frostline_users.py (lab 4 L4-0224): several people on one box.
+
+On a team box several people ssh in as their own Unix accounts and run `frostline` through the client, which hands each
+command to the service user with sudo. Without this module every caller looked the same to the CLI: the first plain
+`frostline up` took the solo session for the whole box (everyone else: busy, exit 4), any member could stop anyone's
+device, and app names were one namespace (MEASURED by the build stream on a 4.34 team box).
+
+Multi-user mode is on when the group `frostline-users` exists (the installer's --team creates it and its sudo rule).
+Off, nothing changes. On, for a caller who is not the service user or root:
+
+  identity     the account sudo names (SUDO_USER). sudo sets it itself, so a caller cannot choose it; FROSTLINE_CALLER (set
+               by the client from $USER) is display only and never decides anything.
+  device       the caller's default device is their own name (default_device), not the solo session. --device and
+               FROSTLINE_DEVICE still pick another.
+  apps         `add` files an app under the caller (`<caller>/<name>`); --shared keeps it at the top level for everyone.
+               `up NAME` looks in the caller's apps, then the shared ones; `up bob/NAME` names another caller's app.
+  ownership    a device belongs to the caller whose `up` claimed it (devices/<name>/owner.json). Commands that change a
+               device or its data (down, relaunch, input, data clear, push-file, ...) on another caller's device are refused
+               (exit 2, error "permission") unless the caller is an admin (group frostline-admin, root or the service user)
+               and passes --force. Read-only commands (status, screenshot, ui-tree, ...) work on every device. The solo
+               session, the runtime's own devices and devices started before multi-user mode belong to the admins.
+               `remove` and a re-`add` of another caller's app follow the same rule.
+
+The service user and root (no SUDO_USER, or SUDO_USER=root) keep the single-user behaviour exactly: solo session by
+default, every device and app theirs to manage.
+"""
+import grp
+import json
+import os
+import pwd
+import re
+from pathlib import Path
+
+USERS_GROUP = 'frostline-users'
+ADMIN_GROUP = 'frostline-admin'
+DEVICE_RE = r'[0-9A-Za-z][0-9A-Za-z-]{0,15}'
+SLOT_RE = r'[dt][0-9]{1,2}'          # `up --device auto` / `test` slots: claimed by whoever starts a session on them
+RESERVED = {'bgcache', 'bgls', 'auto', 'default'}
+OWNER_RE = r'[A-Za-z0-9_][A-Za-z0-9._-]{0,63}'
+# commands any caller may run on any device: they only look (the view of another member's screen is part of a shared box)
+READ_ONLY = {'status', 'devices', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'apps',
+             'help', 'selftest', 'version', 'skill', '_shot'}
+# commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
+NO_DEVICE = {'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp', 'view'}
+# the runtime's own commands (spawned by the CLI itself; never reached directly: the gate marker is not passed by sudo)
+INTERNAL = {'prewarm', 'ls-prep'}
+GATE_ENV = 'FROSTLINE_GATED'   # set by the top-level CLI for its children; not in the sudoers env_keep, so callers cannot set it
+
+
+def _group(name):
+    try:
+        return grp.getgrnam(name)
+    except KeyError:
+        return None
+
+
+def multi_user():
+    """whether this box runs in multi-user mode (the group frostline-users exists)"""
+    return _group(USERS_GROUP) is not None
+
+
+def caller(env=None, euid=None):
+    """the account a command runs for, or None for the service user / root (single-user behaviour). Only SUDO_USER counts:
+    sudo always sets it to the invoking account, whatever the caller's environment says."""
+    env = os.environ if env is None else env
+    euid = os.geteuid() if euid is None else euid
+    su = env.get('SUDO_USER') or ''
+    if not su or euid == 0 or not re.fullmatch(OWNER_RE, su):
+        return None
+    try:
+        me = pwd.getpwuid(euid).pw_name
+    except KeyError:
+        me = None
+    if su in ('root', me):
+        return None
+    return su
+
+
+def in_group(user, name):
+    g = _group(name)
+    if not g or not user:
+        return False
+    if user in g.gr_mem:
+        return True
+    try:
+        return pwd.getpwnam(user).pw_gid == g.gr_gid
+    except KeyError:
+        return False
+
+
+def is_admin(user):
+    """None (service user / root) or a member of frostline-admin"""
+    return user is None or user == 'root' or in_group(user, ADMIN_GROUP)
+
+
+def fold(user):
+    """an account name folded into DEVICE_RE (16 characters; reserved names and slot names get a u- prefix so they never
+    collide with the runtime's devices)"""
+    n = re.sub(r'[^0-9A-Za-z-]+', '-', user).strip('-')[:16].rstrip('-') or 'user'
+    if n.lower() in RESERVED or re.fullmatch(SLOT_RE, n) or not re.fullmatch(DEVICE_RE, n):
+        n = ('u-' + n)[:16].rstrip('-')
+    return n
+
+
+def members():
+    """the accounts in frostline-users (listed members and accounts whose primary group it is)"""
+    g = _group(USERS_GROUP)
+    if not g:
+        return []
+    out = set(g.gr_mem)
+    try:
+        out |= {p.pw_name for p in pwd.getpwall() if p.pw_gid == g.gr_gid}
+    except OSError:
+        pass
+    return sorted(out)
+
+
+def default_device(user, _members=None):
+    """the caller's own device name: the folded account name; lab 4 L4-0228 (#438 review H4): when another member's account
+    folds to the same name (bob.smith / bob_smith, or two names alike in their first 16 characters), each gets a -<uid>
+    suffix, so the names differ"""
+    n = fold(user)
+    ms = members() if _members is None else _members
+    if any(m != user and fold(m) == n for m in ms):
+        try:
+            sfx = '-%d' % pwd.getpwnam(user).pw_uid
+        except KeyError:
+            return n
+        n = (n[:16 - len(sfx)].rstrip('-') or 'u') + sfx
+    return n
+
+
+def tool_device(user):
+    """L4-0257: the flb tool device is based on the account's passwd uid, never an environment uid."""
+    try:
+        return 'flb-u%d' % pwd.getpwnam(user).pw_uid
+    except KeyError:
+        return None
+
+
+def reserved_by(device):
+    """the members whose default or flb tool device is DEVICE (normally none or one; two means a collision: refused for both)"""
+    if not device:
+        return []
+    ms = members()
+    return [m for m in ms if default_device(m, ms) == device or tool_device(m) == device]
+
+
+def read_owner(devdir):
+    """the owner recorded for a device directory, or None"""
+    if devdir is None:
+        return None
+    try:
+        o = json.loads((Path(devdir) / 'owner.json').read_text()).get('owner')
+        return o if isinstance(o, str) and re.fullmatch(OWNER_RE, o) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def claim(devdir, user):
+    """record USER as the device's owner (an `up` that holds the device's lock)"""
+    if devdir is None or user is None:
+        return
+    p = Path(devdir) / 'owner.json'
+    if read_owner(devdir) == user:
+        return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name('owner.json.%d' % os.getpid())
+    tmp.write_text(json.dumps({'owner': user}) + '\n')
+    os.replace(tmp, p)
+
+
+def device_check(cmd, device, devdir, user, live, force, sub=None):
+    """None when USER may run CMD on DEVICE (None = the solo session), else (message, next). LIVE: a session runs there.
+    lab 4 L4-0228 (#438 review H1/H4): hidden and runtime commands are not exempt (a member reaching them directly is
+    refused by hidden_check first; on a device they are owner-only like any change), and an unused device named after
+    another member's default device is theirs (it holds their data and is where their plain commands go)."""
+    if user is None or cmd in READ_ONLY or cmd in NO_DEVICE:
+        return None
+    if cmd == 'data' and sub == 'list':
+        return None
+    # logs, doctor and report are not read-only here: another member's logs can hold their values (owner only)
+    owner = read_owner(devdir)
+    holders = [m for m in reserved_by(device) if m != user] if device else []
+    if owner == user and not holders:
+        return None
+    admin = is_admin(user)
+    if owner is None:
+        if device is None or device in RESERVED:
+            what = 'the solo session' if device is None else 'the runtime\'s device %s' % device
+        elif holders:
+            what = 'device %s (the default device of %s)' % (device, ', '.join(holders))
+        elif live:
+            what = 'device %s (started before multi-user mode, so it belongs to the admins)' % device
+        else:
+            return None   # an unused device: free to claim
+    elif owner == user:   # two accounts fold to one name and the uid suffix did not separate them: fail closed
+        what = 'device %s (it is also the default device of %s)' % (device, ', '.join(holders))
+    else:
+        if cmd == 'up' and not live and re.fullmatch(SLOT_RE, device or ''):
+            return None   # a numbered slot is claimed by whoever starts the next session on it
+        what = 'device %s (it belongs to %s)' % (device, owner)
+    if admin and force:
+        return None
+    nxt = ('frostline %s --force   (you are an admin: act on it anyway)' % cmd) if admin else \
+        'frostline %s   (on your own device, %s; frostline devices shows who owns what)' % (cmd, default_device(user))
+    return ('%s is not yours: %s needs its owner%s' % (what, cmd, ' or an admin with --force' if not admin else ' (or --force)'), nxt)
+
+
+# lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
+# copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
+# _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
+MEMBER_HIDDEN = {'_shot', '_scrub'}
+# lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
+MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
+
+
+def hidden_check(cmd, user):
+    """None when USER may run CMD directly, else (message, next). Runs only for an ungated top-level CLI."""
+    if user is None or is_admin(user):
+        return None
+    if (cmd.startswith('_') and cmd not in MEMBER_HIDDEN) or cmd in INTERNAL:
+        return ('%s is the runtime\'s own command: on a shared box only an admin may run it directly' % cmd,
+                'frostline help   (the commands for your own device)')
+    return None
+
+
+def setup_check(cmd, args, user):
+    """None when USER may run `setup`/`update` with ARGS, else (message, next): members may only look (--status, --list)"""
+    if user is None or is_admin(user) or cmd not in MEMBER_SETUP_FLAGS:
+        return None
+    flags = [x.split('=', 1)[0] for x in args]
+    if all(f in MEMBER_SETUP_FLAGS[cmd] for f in flags) and any(f not in ('--json',) for f in flags):
+        return None   # only looking flags, and at least one of them (a bare `setup` sets the box up)
+    return ('frostline %s %s changes the whole box: on a shared box only an admin (group %s) may run it'
+            % (cmd, ' '.join(args) or '(set up)', ADMIN_GROUP),
+            'frostline %s %s   (look only), or ask an admin' % (cmd, '--status' if cmd == 'setup' else '--list'))
+
+
+def user_uid(user):
+    """the uid of an account, or None"""
+    try:
+        return pwd.getpwnam(user).pw_uid
+    except (KeyError, TypeError):
+        return None
+
+
+def stage_roots(user):
+    """lab 4 L4-0228 (#438 review C3): the host folders a member's exec may map: the client's own stages for that account"""
+    uid = user_uid(user)
+    if uid is None:
+        return []
+    return [Path('/var/tmp/frostline-stage-%d' % uid), Path('/var/tmp/frostline-exec-%d' % uid)]
+
+
+# ---------------------------------------------------------------------------------------------- the caller's stage, by fd
+# lab 4 L4-0233 (#438 second review N3/N4/N6/N7): a member names a path, the service user acts on it. Checking the name and then
+# using it is a race: the member owns their stage and can swap any folder in it for a link between the check and the use
+# (the review's race_poc.py: 10.6% of attempts). So every member path is opened once, from a verified stage-root fd, with
+# openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS) (or, on a kernel without openat2, one O_NOFOLLOW openat
+# per component), and the fd is what gets used: read, written, or handed to Landlock.
+RESOLVE_NO_MAGICLINKS, RESOLVE_NO_SYMLINKS, RESOLVE_BENEATH = 0x02, 0x04, 0x08
+_OPENAT2 = []
+
+
+class StageError(PermissionError):
+    """a member path that is not inside the caller's own stage (or goes through a link)"""
+
+
+def _openat2(dirfd, rel, flags, mode=0):
+    """openat2(2) with every link refused and no escape from DIRFD; None when the kernel has no openat2"""
+    if _OPENAT2 == [False]:
+        return None
+    import ctypes
+    import struct
+    if not _OPENAT2:
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            libc.syscall.restype = ctypes.c_long
+            _OPENAT2[:] = [libc]
+        except OSError:
+            _OPENAT2[:] = [False]
+            return None
+    libc = _OPENAT2[0]
+    how = ctypes.create_string_buffer(struct.pack('=QQQ', flags | os.O_CLOEXEC, mode if flags & os.O_CREAT else 0,
+                                                  RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS))
+    fd = libc.syscall(ctypes.c_long(437), ctypes.c_int(dirfd), ctypes.c_char_p(os.fsencode(rel)), how, ctypes.c_size_t(24))
+    if fd < 0:
+        err = ctypes.get_errno()
+        if err == 38:   # ENOSYS
+            _OPENAT2[:] = [False]
+            return None
+        raise OSError(err, os.strerror(err), rel)
+    return fd
+
+
+def open_beneath(dirfd, rel, flags, mode=0o600):
+    """an fd for REL under the directory DIRFD, never through a link and never outside it (ELOOP/EXDEV/EACCES otherwise)"""
+    parts = [x for x in str(rel).split('/') if x not in ('', '.')]
+    if any(x == '..' for x in parts):
+        raise OSError(18, 'a path with .. is refused', rel)
+    if not parts:
+        return os.open('.', (flags & ~os.O_CREAT) | os.O_CLOEXEC, dir_fd=dirfd)
+    fd = _openat2(dirfd, '/'.join(parts), flags, mode)
+    if fd is not None:
+        return fd
+    cur = dirfd   # no openat2: one O_NOFOLLOW openat per component
+    try:
+        for x in parts[:-1]:
+            nxt = os.open(x, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=cur)
+            if cur != dirfd:
+                os.close(cur)
+            cur = nxt
+        return os.open(parts[-1], flags | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=cur)
+    finally:
+        if cur != dirfd:
+            os.close(cur)
+
+
+def stage_split(user, path):
+    """(the stage root fd, the path relative to it) for a member PATH inside one of their stage roots; the root itself must be
+    a directory the member owns (opened O_NOFOLLOW). Raises StageError. The caller closes the fd."""
+    p = os.path.normpath(os.path.abspath(os.path.expanduser(str(path))))
+    uid = user_uid(user)
+    for r in stage_roots(user):
+        r = str(r)
+        if p != r and not p.startswith(r + '/'):
+            continue
+        try:
+            fd = os.open(r, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except OSError:
+            continue
+        st = os.fstat(fd)
+        if uid is None or st.st_uid != uid:
+            os.close(fd)
+            continue   # a root someone else made is never the caller's
+        return fd, p[len(r) + 1:]
+    raise StageError(13, 'on a shared box a member path must be inside your own stage (/var/tmp/frostline-stage-%s/); run the '
+                         'command through the frostline command, which stages it as you' % (uid if uid is not None else 'UID'), str(path))
+
+
+def stage_open(user, path, flags, mode=0o600):
+    """an fd for a member PATH, opened beneath their stage root with no link anywhere on the way (StageError otherwise)"""
+    root, rel = stage_split(user, path)
+    try:
+        return open_beneath(root, rel, flags, mode)
+    except StageError:
+        raise
+    except OSError as e:
+        raise StageError(e.errno or 13, 'on a shared box a member path must be inside your own stage, with no link on the way '
+                                        '(%s)' % (e.strerror or e), str(path))
+    finally:
+        os.close(root)
+
+
+def path_allowed(path, user):
+    """whether a member may hand PATH to exec --map/--same-path: only inside their own stage roots, with no link on the way"""
+    if user is None or is_admin(user):
+        return True
+    try:
+        os.close(stage_open(user, path, os.O_PATH))
+        return True
+    except OSError:
+        return False
+
+
+INPUT_TREE_CAP = 50000   # entries a member's input folder may hold for the readability walk (larger: stage it)
+
+
+def member_may_read(user, path):
+    """lab 4 L4-0240 (#438 review #3 R3): an input path a member names (add, up/relaunch --app, test TARGET/--xctestrun,
+    trust add-root, exec PROGRAM, a .app given to push-file or data clear) is read as the service user, so it must be one
+    the member could read themselves: inside their own stage, or reachable through the ordinary mode bits by their own uid
+    and groups (every folder on the way searchable; the file, or every entry of a folder, readable), and holding no link
+    that leads outside it (L4-0248). ACL-only access does not count: stage it (the frostline command does). True or a
+    StageError."""
+    staged = False
+    try:
+        os.close(stage_open(user, path, os.O_PATH))
+        staged = True
+    except OSError:
+        pass
+    import pwd
+    import stat as st_
+    def refuse(why):
+        raise StageError(13, 'on a shared box an input must be in your own stage or readable by you (%s); run it through the '
+                             'frostline command, which stages it as you' % why, str(path))
+    try:
+        pw = pwd.getpwnam(user)
+        uid, gids = pw.pw_uid, set(os.getgrouplist(user, pw.pw_gid))
+    except KeyError:   # no such account here: only what everyone may read
+        uid, gids = -1, set()
+
+    def can(st, bits):
+        if staged:
+            return True  # stage ACLs grant access; nested link containment still applies
+        if st.st_uid == uid:
+            return (st.st_mode >> 6) & bits == bits
+        if st.st_gid in gids:
+            return (st.st_mode >> 3) & bits == bits
+        return st.st_mode & bits == bits
+
+    lex = os.path.abspath(str(path))
+    # lab 4 L4-0244 (#438 review #4 F8): the object the name leads to now, pinned by an fd; checked again at the end (same
+    # device and inode through the name and through its resolved path), so a link swapped during the walk is refused
+    try:
+        pin = os.open(lex, os.O_PATH | os.O_CLOEXEC)
+    except OSError:
+        refuse('it does not exist')
+    try:
+        return _may_read_walk(lex, os.path.realpath(lex), os.fstat(pin), can, refuse, user)
+    finally:
+        os.close(pin)
+
+
+def _may_read_walk(lex, p, pinned, can, refuse, user):
+    import stat as st_
+    same = lambda a, b: (a.st_dev, a.st_ino) == (b.st_dev, b.st_ino)
+    for d in {os.path.dirname(lex), os.path.dirname(p)}:   # the folders of the name given and of what it resolves to
+        cur = '/'
+        for x in d.strip('/').split('/') if d != '/' else []:
+            cur = os.path.join(cur, x)
+            try:
+                if not can(os.stat(cur), 1):
+                    refuse('%s is not searchable by %s' % (cur, user))
+            except FileNotFoundError:
+                refuse('%s does not exist' % cur)
+    try:
+        top = os.stat(p)
+    except FileNotFoundError:
+        refuse('it does not exist')
+    if not same(top, pinned):
+        refuse('it changed while it was checked')
+
+    def unchanged():
+        try:
+            if same(os.stat(lex), pinned) and same(os.stat(os.path.realpath(lex)), pinned):
+                return True
+        except OSError:
+            pass
+        refuse('it changed while it was checked')
+    if not st_.S_ISDIR(top.st_mode):
+        if not can(top, 4):
+            refuse('not readable by %s' % user)
+        return unchanged()
+    n = 0
+    for root, dirs, files in os.walk(p, followlinks=False):
+        for name in [root] + [os.path.join(root, f) for f in files] + [os.path.join(root, x) for x in dirs]:
+            n += 1
+            if n > INPUT_TREE_CAP:
+                refuse('more than %d entries' % INPUT_TREE_CAP)
+            try:
+                st = os.lstat(name)
+            except FileNotFoundError:
+                continue
+            if st_.S_ISLNK(st.st_mode):
+                # L4-0244 (review #4 F8): `test` and `up --app` follow links inside the input. L4-0248 (review #5 N3): a link
+                # that leads outside the input is refused, existing or not (checking its target alone missed links nested
+                # in an outside folder, and a dangling one could be pointed anywhere after the check); a link that stays
+                # inside is checked by this walk with the rest of the tree.
+                t = os.path.realpath(name)
+                if t == p or t.startswith(p.rstrip('/') + '/'):
+                    continue
+                refuse('%s is a link inside it that leads outside it (to %s); an input checked this way may only hold links '
+                       'that stay inside it: replace the link with a copy' % (name, t))
+            if not can(st, 5 if st_.S_ISDIR(st.st_mode) else 4):
+                refuse('%s is not readable by %s' % (name, user))
+    return unchanged()
+
+
+def snapshot_input(user, path, scratch, cache=None):
+    """Consume only member-produced archive bytes, never the mutable staged tree.
+
+    The client makes the archive with the member's credentials. Extraction is private,
+    accepts regular files/directories only, and never calls tarfile.extract.
+    """
+    import shutil
+    import stat
+    import tarfile
+    import tempfile
+    source = Path(os.path.abspath(str(path)))
+    root = source
+    fd = None
+    while root != root.parent:
+        try:
+            fd = stage_open(user, str(root) + '.fl-input.tar', os.O_RDONLY | os.O_NONBLOCK)
+            break
+        except OSError:
+            root = root.parent
+    if fd is None:
+        raise StageError(13, 'input needs a member-produced snapshot; retry through the frostline command', str(path))
+    if cache is not None and str(root) in cache:
+        os.close(fd)
+        return cache[str(root)] / source.relative_to(root)
+    work = Path(tempfile.mkdtemp(prefix='input-', dir=str(scratch)))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != user_uid(user) or st.st_size > 4 << 30:
+            raise StageError(13, 'invalid member snapshot archive', str(path))
+        class BoundedReader:
+            def __init__(self, stream):
+                self.stream = stream
+            def read(self, size=-1):
+                if not 0 <= size <= 1 << 20:
+                    raise ValueError('snapshot header read exceeds 1 MiB')
+                return self.stream.read(size)
+            def seek(self, offset, whence=0):
+                return self.stream.seek(offset, whence)
+            def tell(self):
+                return self.stream.tell()
+
+        class PlainInfo(tarfile.TarInfo):
+            def _proc_member(self, archive):
+                if self.type == tarfile.GNUTYPE_SPARSE:
+                    raise ValueError('sparse snapshot entry')
+                if self.type == tarfile.XGLTYPE:
+                    raise ValueError('global snapshot headers are not allowed')
+                if self.type in (tarfile.XHDTYPE, tarfile.SOLARIS_XHDTYPE,
+                                 tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK):
+                    entry_bytes = getattr(archive, '_entry_header_bytes', 0) + self.size
+                    archive_bytes = getattr(archive, '_archive_header_bytes', 0) + self.size
+                    headers = getattr(archive, '_entry_headers', 0) + 1
+                    if self.size > 64 << 10 or entry_bytes > 1 << 20 or archive_bytes > 16 << 20 or headers > 4:
+                        raise ValueError('snapshot extended-header budget exceeded')
+                    archive._entry_header_bytes, archive._archive_header_bytes = entry_bytes, archive_bytes
+                    archive._entry_headers = headers
+                return super()._proc_member(archive)
+            def _no_sparse(self, *args):
+                raise ValueError('sparse snapshot entry')
+            _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _no_sparse
+
+        count = total = written = 0
+        with os.fdopen(fd, 'rb', closefd=False) as stream, tarfile.open(
+                fileobj=BoundedReader(stream), mode='r:', tarinfo=PlainInfo) as archive:
+            while True:
+                entry = archive.next()
+                if entry is None:
+                    break
+                archive.members.clear()
+                archive._entry_header_bytes = archive._entry_headers = 0
+                count += 1
+                total += entry.size
+                parts = entry.name.split('/')
+                if (entry.sparse is not None or entry.type == tarfile.GNUTYPE_SPARSE
+                        or entry.size < 0 or count > INPUT_TREE_CAP or total > st.st_size or not parts or parts[0] != root.name
+                        or any(p in ('', '.', '..') for p in parts) or not (entry.isdir() or entry.isreg())):
+                    raise StageError(13, 'unsafe or excessive snapshot entry', str(path))
+                dst = work.joinpath(*parts)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if entry.isdir():
+                    dst.mkdir(exist_ok=True)
+                else:
+                    out = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                    with os.fdopen(out, 'wb') as target, archive.extractfile(entry) as inp:
+                        while True:
+                            block = inp.read(1 << 20)
+                            if not block:
+                                break
+                            written += len(block)
+                            if written > st.st_size:
+                                raise ValueError('snapshot output exceeds archive size')
+                            target.write(block)
+                    os.chmod(dst, 0o700 if entry.mode & 0o111 else 0o600)
+            # tarfile treats an invalid later header as EOF. Require two zero blocks
+            # at the next header offset and only zero padding after them.
+            stream.seek(archive.offset)
+            if stream.read(1024) != b'\0' * 1024:
+                raise ValueError('snapshot has no clean end-of-archive')
+            while True:
+                padding = stream.read(1 << 20)
+                if not padding:
+                    break
+                if padding.strip(b'\0'):
+                    raise ValueError('snapshot has data after end-of-archive')
+        result = work / root.name / source.relative_to(root)
+        if not result.exists():
+            raise StageError(13, 'snapshot does not contain input', str(path))
+        if cache is not None:
+            cache[str(root)] = work / root.name
+        return result
+    except BaseException as error:
+        shutil.rmtree(work, ignore_errors=True)
+        raise StageError(13, 'invalid snapshot: %s' % error, str(path)) from None
+    finally:
+        os.close(fd)
+
+
+def read_stage_file(user, path, limit=1 << 20, private=False):
+    """the bytes of a member's input file, read through a stage fd (regular file only; at most LIMIT bytes). PRIVATE (a secrets
+    file): it must be the member's own file, and nobody but them (and the service user, through the stage ACL) may read it."""
+    import stat as st_
+    fd = stage_open(user, path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not st_.S_ISREG(st.st_mode):
+            raise StageError(13, 'not a regular file', str(path))
+        if private and (st.st_uid != user_uid(user) or st.st_mode & 0o007):
+            raise StageError(13, 'a secrets file must be your own (owner %s) and not readable by others (mode %o)'
+                             % (user, st.st_mode & 0o777), str(path))
+        if st.st_size > limit:
+            raise StageError(27, 'larger than %d bytes' % limit, str(path))
+        out = b''
+        while len(out) <= limit:
+            b = os.read(fd, 1 << 16)
+            if not b:
+                break
+            out += b
+        return out[:limit]
+    finally:
+        os.close(fd)
+
+
+def _acl(entries):
+    import struct
+    return struct.pack('<I', 2) + b''.join(struct.pack('<HHI', t, perm, i) for t, perm, i in sorted(entries))
+
+
+def grant(fd, uid, is_dir, *, strict=False, read_only=False):
+    """give UID read and write on the object FD (a file or folder the service user made for a member's output), so the member's
+    client can copy it out and remove it; a folder's default ACL passes that on. Falls back to modes (the stage folder it lands
+    in is the member's own, 0700). READ_ONLY keeps the named caller's write bit
+    and the ACL write mask clear, preserving a receipt's ownership checks."""
+    undef = 0xFFFFFFFF
+    p = (5 if is_dir else 4) if read_only else (7 if is_dir else 6)
+    try:
+        os.setxattr(fd, 'system.posix_acl_access', _acl([(1, 7 if is_dir else 6, undef), (2, p, uid), (4, 0, undef),
+                                                         (0x10, p, undef), (0x20, 0, undef)]))
+        if is_dir:
+            os.setxattr(fd, 'system.posix_acl_default', _acl([(1, 7, undef), (2, p, uid), (4, 0, undef), (0x10, p, undef),
+                                                              (0x20, 0, undef)]))
+    except OSError:
+        if strict:
+            raise
+        os.fchmod(fd, (0o755 if is_dir else 0o644) if read_only else (0o777 if is_dir else 0o666))
+
+
+def member_area(agent_root, user):
+    """lab 4 L4-0233: the service user's own folder for one member (AGENT_ROOT/members/@<account>): where the MCP server, which
+    runs as the service user, puts a member's default outputs and yaml= flows. Only the service user writes it."""
+    return Path(agent_root) / 'members' / ('@' + user)
+
+
+def in_member_area(agent_root, user, path):
+    a = os.path.normpath(str(member_area(agent_root, user)))
+    p = os.path.normpath(os.path.abspath(str(path)))
+    return p.startswith(a + '/') and not any(os.path.islink(x) for x in _ancestors(p, a))
+
+
+def _ancestors(p, top):
+    out = []
+    while p != top and len(p) > len(top):
+        out.append(p)
+        p = os.path.dirname(p)
+    return out
+
+
+class Outputs:
+    """lab 4 L4-0233 (#438 second review N1/N3): every member-supplied output path, through one helper. The command writes into
+    a scratch folder of the service user's own (0700, outside every Landlock grant); at the end each result is moved (or copied)
+    into the member's stage through fds: the target folder is opened beneath the stage root with no link on the way, files
+    are created O_EXCL|O_NOFOLLOW, and a planted link is replaced, never followed. The member's client then copies them out as
+    the member, as before. A path outside the caller's stage is refused up front (StageError).
+
+        out = Outputs(user, scratch_root)
+        a.out = out.dir(a.out)           # record OUT, report --out, flow --output, strip --out, motion stop DIR
+        a.plot = out.file(a.plot)        # exec --report, test --junit, audio --out, motion --plot, screenshot PATH
+        ... the command runs ...
+        problems = out.finish()
+    """
+
+    def __init__(self, user, scratch_root, agent_root=None, *, strict_acl=False):
+        self.strict_acl = strict_acl
+        self.user, self.uid = user, user_uid(user)
+        self.root = Path(scratch_root)
+        self.agent_root = agent_root   # the member area under it (the MCP server's outputs for this member) is written as is
+        self.recovery = []
+        self.items = []    # (kind, requested, scratch, copy_only)
+        self.map = {}      # scratch path -> requested path (for messages)
+
+    def _scratch(self, key=None):
+        self.root.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.root, 0o700)
+        if key:   # a background recording: the same folder for `record DIR --background` and `record --stop DIR`
+            import hashlib
+            d = self.root / ('%s-%s' % (self.uid, hashlib.sha256(key.encode()).hexdigest()[:16]))
+            return d
+        import tempfile
+        return Path(tempfile.mkdtemp(prefix='%s-' % self.uid, dir=str(self.root)))
+
+    def _check(self, requested, is_dir):
+        p = os.path.normpath(os.path.abspath(str(requested)))
+        parent = p if is_dir else os.path.dirname(p)
+        try:
+            fd = stage_open(self.user, parent, os.O_PATH | os.O_DIRECTORY)
+        except StageError:
+            if not is_dir or os.path.lexists(p):   # a link (or a file) where the folder should be: refused now, not at the move
+                raise
+            fd = stage_open(self.user, os.path.dirname(p), os.O_PATH | os.O_DIRECTORY)   # a new folder in the stage
+        os.close(fd)
+        return p
+
+    def file(self, requested, copy_from=None):
+        """the path the command writes instead of REQUESTED (a file); COPY_FROM: a file someone else writes (a tool's diag
+        file in its own scratch), copied (never moved, never re-moded) at finish"""
+        if requested in (None, '-'):
+            return requested
+        if self.agent_root and in_member_area(self.agent_root, self.user, requested):
+            return requested
+        p = self._check(requested, False)
+        s = Path(copy_from) if copy_from else self._scratch() / os.path.basename(p)
+        self.items.append(('file', p, s, bool(copy_from)))
+        self.map[str(s)] = p
+        return str(s)
+
+    def dir(self, requested, key=None, existing=False):
+        """the folder the command writes instead of REQUESTED; KEY: a stable scratch (background recording); EXISTING: only
+        an existing scratch for KEY (record --stop), else StageError"""
+        if requested is None:
+            return None
+        if self.agent_root and in_member_area(self.agent_root, self.user, requested) and not key:
+            return requested
+        p = self._check(requested, True)
+        d = self._scratch(key and p)
+        if existing:
+            if not d.is_dir() or d.is_symlink():
+                raise StageError(2, 'no background recording of yours for %s' % requested, str(requested))
+        elif key:
+            if d.is_dir():
+                raise StageError(2, 'recording scratch already exists; retain it and use a new output', str(requested))
+            d.mkdir(mode=0o700)
+        self.items.append(('dir', p, d, False))
+        self.map[str(d)] = p
+        return str(d)
+
+    def temp(self, name, body):
+        """lab 4 L4-0240 (#438 review #3 R2): a private scratch copy of an input the command reads by path (report --redact's
+        secrets): removed by finish() and discard(), never moved anywhere"""
+        f = self._scratch() / os.path.basename(name)
+        fd = os.open(str(f), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            while body:
+                body = body[os.write(fd, body):]
+        finally:
+            os.close(fd)
+        self.items.append(('temp', None, f, False))
+        return f
+
+    def discard(self):
+        """remove every scratch without moving anything (a command refused after its outputs were registered)"""
+        import shutil
+        for kind, p, s, copy_only in self.items:
+            if not copy_only:
+                shutil.rmtree(s if kind == 'dir' else s.parent, ignore_errors=True)
+        self.items = []
+
+    def forget(self, scratch):
+        """leave this scratch where it is (a background recording keeps writing it)"""
+        self.items = [x for x in self.items if str(x[2]) != str(scratch)]
+
+    def public(self, text):
+        """TEXT with scratch paths replaced by the paths the member named"""
+        for s, p in sorted(self.map.items(), key=lambda kv: -len(kv[0])):
+            text = text.replace(s, p)
+        return text
+
+    # -- finish
+    def _target(self, path, mkdir):
+        root, rel = stage_split(self.user, path)
+        try:
+            if mkdir and rel:
+                parent, leaf = os.path.split(rel)
+                pfd = open_beneath(root, parent, os.O_PATH | os.O_DIRECTORY)
+                try:
+                    try:
+                        os.mkdir(leaf, 0o700, dir_fd=pfd)
+                    except FileExistsError:
+                        pass
+                finally:
+                    os.close(pfd)
+            return open_beneath(root, rel, os.O_RDONLY | os.O_DIRECTORY)
+        finally:
+            os.close(root)
+
+    def _grant(self, fd, uid, is_dir, *, read_only=False):
+        if self.strict_acl:
+            st = os.fstat(fd)
+            if st.st_uid != os.geteuid() or (not is_dir and st.st_nlink != 1):
+                raise OSError(13, 'output is not exclusively service-owned')
+            grant(fd, uid, is_dir, strict=True, read_only=read_only)
+        else:
+            grant(fd, uid, is_dir, read_only=read_only)
+
+    def _prepare(self, dfd, name, *, read_only=False):
+        """make NAME (in the service user's scratch DFD) the member's to read and remove; links and specials are dropped;
+        a file with other names (a hard link) is replaced by a copy first, so no other file's mode or ACL ever changes"""
+        import stat as st_
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        if st_.S_ISDIR(st.st_mode):
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+            try:
+                opened = os.fstat(fd)
+                if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                    raise OSError(116, 'output directory identity changed before preparation')
+                if self.strict_acl and os.fstat(fd).st_uid != os.geteuid():
+                    raise OSError(13, 'output directory is not service-owned')
+                for n in os.listdir(fd):
+                    self._prepare(fd, n, read_only=read_only)
+                self._grant(fd, self.uid, True, read_only=read_only)
+            finally:
+                os.close(fd)
+            return
+        if not st_.S_ISREG(st.st_mode):
+            if self.strict_acl:
+                raise OSError(22, 'unsafe output entry', name)
+            os.unlink(name, dir_fd=dfd)
+            return
+        if st.st_nlink > 1:
+            import uuid
+            tmp = '.fl-copy-' + uuid.uuid4().hex
+            dst = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                          0o600, dir_fd=dfd)
+            identity = os.fstat(dst)
+            try:
+                self._copy_file(dfd, name, dfd, tmp, destination_fd=dst)
+                current = os.stat(tmp, dir_fd=dfd, follow_symlinks=False)
+                if (current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino):
+                    raise OSError(116, 'output copy temporary identity changed')
+                os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+                published = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+                if (published.st_dev, published.st_ino) != (identity.st_dev, identity.st_ino):
+                    raise OSError(116, 'prepared output identity changed')
+                st = identity   # Carry the verified copy identity through the ACL-grant reopen.
+            finally:
+                os.close(dst)
+                try:
+                    current = os.stat(tmp, dir_fd=dfd, follow_symlinks=False)
+                    if (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
+                        os.unlink(tmp, dir_fd=dfd)
+                except FileNotFoundError:
+                    pass
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dfd)
+        try:
+            opened = os.fstat(fd)
+            if (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino):
+                raise OSError(116, 'output file identity changed before ACL grant')
+            self._grant(fd, self.uid, False, read_only=read_only)
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _copy_file(sfd, sname, tfd, tname, sfd_is_file=False, destination_fd=None):
+        import stat as st_
+        src = sfd if sfd_is_file else os.open(sname, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=sfd)
+        try:
+            st = os.fstat(src)
+            if not st_.S_ISREG(st.st_mode):
+                raise OSError(22, 'not a regular file', sname)
+            if destination_fd is None:
+                try:
+                    st2 = os.stat(tname, dir_fd=tfd, follow_symlinks=False)
+                    if not st_.S_ISDIR(st2.st_mode):
+                        os.unlink(tname, dir_fd=tfd)   # a planted link (or an old file) is removed, never followed
+                except FileNotFoundError:
+                    pass
+                dst = os.open(tname, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=tfd)
+            else:
+                dst = os.dup(destination_fd)
+            try:
+                os.lseek(src, 0, 0)
+                while True:
+                    b = os.read(src, 1 << 20)
+                    if not b:
+                        break
+                    while b:
+                        b = b[os.write(dst, b):]
+            finally:
+                os.close(dst)
+        finally:
+            if not sfd_is_file:
+                os.close(src)
+
+    def _move(self, sfd, name, tfd, uid):
+        import stat as st_
+        try:
+            os.rename(name, name, src_dir_fd=sfd, dst_dir_fd=tfd)   # rename replaces a planted link, it never follows one
+            return
+        except OSError as e:
+            if e.errno not in (18, 39, 21, 20, 17):   # EXDEV, ENOTEMPTY, EISDIR, ENOTDIR, EEXIST: merge or copy below
+                raise
+        st = os.stat(name, dir_fd=sfd, follow_symlinks=False)
+        if st_.S_ISDIR(st.st_mode):
+            try:
+                os.mkdir(name, 0o700, dir_fd=tfd)
+            except FileExistsError:
+                pass
+            s2 = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=sfd)
+            t2 = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=tfd)
+            try:
+                if os.fstat(t2).st_uid == os.geteuid():
+                    self._grant(t2, uid, True)
+                for n in os.listdir(s2):
+                    self._move(s2, n, t2, uid)
+            finally:
+                os.close(s2)
+                os.close(t2)
+        else:
+            self._copy_file(sfd, name, tfd, name)
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=tfd)
+            try:
+                self._grant(fd, uid, False)
+            finally:
+                os.close(fd)
+
+    def finish(self):
+        """move every result into the member's stage; returns a list of problems (empty: all done)"""
+        import shutil
+        problems = []
+        for kind, p, s, copy_only in self.items:
+            complete = False
+            try:
+                if kind == 'temp':   # L4-0240: an input copy: only removed (finally)
+                    complete = True
+                    continue
+                if kind == 'file':
+                    if not os.path.lexists(s):
+                        complete = True
+                        continue
+                    tfd = self._target(os.path.dirname(p), False)
+                    try:
+                        leaf = os.path.basename(p)
+                        if copy_only:   # written by someone else (a tool): content only, from a regular file with one name
+                            fd = os.open(str(s), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+                            try:
+                                if os.fstat(fd).st_nlink != 1:
+                                    raise OSError(31, 'the file has other names (a hard link): not copied', str(s))
+                                self._copy_file(fd, None, tfd, leaf, sfd_is_file=True)
+                            finally:
+                                os.close(fd)
+                            out = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=tfd)
+                            try:
+                                self._grant(out, self.uid, False)
+                            finally:
+                                os.close(out)
+                        else:
+                            sfd = os.open(str(s.parent), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                            try:
+                                if s.name != leaf:
+                                    os.rename(s.name, leaf, src_dir_fd=sfd, dst_dir_fd=sfd)
+                                self._prepare(sfd, leaf)
+                                if os.path.lexists(os.path.join(str(s.parent), leaf)):
+                                    self._move(sfd, leaf, tfd, self.uid)
+                            finally:
+                                os.close(sfd)
+                    finally:
+                        os.close(tfd)
+                else:
+                    tfd = self._target(p, True)
+                    sfd = None
+                    try:
+                        sfd = os.open(str(s), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+                        for n in os.listdir(sfd):
+                            self._prepare(sfd, n)
+                        for n in os.listdir(sfd):
+                            self._move(sfd, n, tfd, self.uid)
+                    finally:
+                        if sfd is not None:
+                            os.close(sfd)
+                        os.close(tfd)
+                complete = True
+            except OSError as e:
+                problems.append('%s: %s; unpublished output retained at %s' % (p, e.strerror or e, s))
+                self.recovery.append({'path': str(s), 'role': 'unpublished-service-output',
+                                      'authorization': 'service-administrator', 'target': p,
+                                      'state': 'publication-failed; inspect remaining contents'})
+            finally:
+                if not copy_only and complete:
+                    try:
+                        shutil.rmtree(s if kind == 'dir' else s.parent)
+                    except OSError as e:
+                        problems.append('cleanup %s: %s' % (s, e.strerror or e))
+                        self.recovery.append({'path': str(s), 'role': 'service-cleanup',
+                                              'authorization': 'service-administrator',
+                                              'state': 'cleanup-failed; inspect remaining contents'})
+        self.items = []
+        return problems
+
+
+def data_owner(user, devdir):
+    """lab 4 L4-0228 (#438 review H4): whose app data a member's command uses: the device's recorded owner when it has one
+    and it is someone else (only an admin with --force gets that far), else the caller. Keyed on the account, never on a
+    folded device name, so two accounts never share data."""
+    o = read_owner(devdir)
+    return o if o and o != user else user
+
+
+def app_owner(apps_dir, path):
+    """the owner of an added app: its namespace folder (apps/<owner>/X.app), the added_by of a shared app, else None"""
+    p = Path(path)
+    try:
+        rel = p.resolve().relative_to(Path(apps_dir).resolve())
+    except (OSError, ValueError):
+        return None
+    if len(rel.parts) == 2:
+        return rel.parts[0]
+    try:
+        return json.loads(p.with_name(p.stem + '.added.json').read_text()).get('by')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def app_check(apps_dir, path, user, force, verb):
+    """None when USER may replace or remove the added app at PATH, else (message, next)"""
+    if user is None:
+        return None
+    owner = app_owner(apps_dir, path)
+    if owner == user:
+        return None
+    admin = is_admin(user)
+    if admin and force:
+        return None
+    name = Path(path).stem if owner is None or len(Path(path).resolve().relative_to(Path(apps_dir).resolve()).parts) == 1 \
+        else '%s/%s' % (owner, Path(path).stem)
+    who = ('it belongs to %s' % owner) if owner else 'a shared app added before multi-user mode belongs to the admins'
+    nxt = ('frostline %s %s --force   (you are an admin)' % (verb, name)) if admin else \
+        ('frostline add PATH --name %s   (your own copy, %s/%s)' % (Path(path).stem, user, Path(path).stem) if verb == 'add' else
+         'frostline apps   (yours are listed as %s/NAME)' % user)
+    return ('%s is not yours (%s): %s needs its owner%s' % (name, who, verb, ' or an admin with --force' if not admin else ' (or --force)'), nxt)
+
+
+def namespaced(name, user, shared):
+    """the name `add` files an app under: <user>/<name> in multi-user mode (unless --shared or a name with its own owner/)"""
+    if user is None or shared or '/' in name:
+        return name
+    return '%s/%s' % (user, name)
+
+
+def valid_app_name(name):
+    parts = name.split('/')
+    return 1 <= len(parts) <= 2 and all(re.fullmatch(r'[^/\x00]{1,200}', x) and x not in ('.', '..') and not x.startswith('.')
+                                        for x in parts) and (len(parts) == 1 or re.fullmatch(OWNER_RE, parts[0]))

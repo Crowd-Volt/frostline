@@ -28,7 +28,13 @@ FAKE = textwrap.dedent('''
     a = sys.argv[1:]
     seen = Path(os.environ['FAKE_SEEN']); seen.write_text(json.dumps(a))
     os.umask(0)
-    if a[0] == 'report':
+    if a[0] == 'flow':
+        flow = Path(a[1])
+        assert (flow.parent / '../visual/_common/launch.yaml').is_file()
+        assert not (flow.parent.parent / 'private.env').exists()
+        assert not (flow.parent.parent / 'app-source.ts').exists()
+        print(json.dumps({'ok': True}))
+    elif a[0] == 'report':
         out = Path(a[a.index('--out') + 1])
         b = out / 'frostline-report-x.tar.gz'
         b.write_bytes(b'bundle')
@@ -74,6 +80,79 @@ class ClientOutputs(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             rc = FCL.outputs_as_caller(raw, cmd, True, False)
         return rc, buf.getvalue().decode() + out.getvalue(), err.getvalue()
+
+    def test_maestro_sibling_subflow_is_staged_without_private_files(self):
+        root = self.t / 'app' / '.maestro'
+        flow = root / 'money' / 'buy.yaml'
+        flow.parent.mkdir(parents=True)
+        flow.write_text('appId: example.app\n---\n- runFlow: ../visual/_common/launch.yaml\n')
+        helper = root / 'visual' / '_common' / 'launch.yaml'
+        helper.parent.mkdir(parents=True)
+        helper.write_text('appId: example.app\n---\n- launchApp\n')
+        secret = root / 'private.env'
+        secret.write_text('TOKEN=test-only\n')
+        secret.chmod(0o600)
+        (root.parent / 'app-source.ts').write_text('private source')
+        out = io.StringIO()
+        out.buffer = io.BytesIO()
+        with mock.patch.object(FCL, 'must_stage', return_value=True), redirect_stdout(out):
+            rc = FCL.yaml_flow_as_caller(['flow', str(flow)], ['flow', str(flow)], True, False)
+        self.assertEqual(rc, 0)
+        self.assertEqual(list(self.stages.iterdir()), [])
+
+    def test_yaml_app_path_is_staged_as_caller(self):
+        app = self.t / 'Example.app'
+        app.mkdir()
+        (app / 'Info.plist').write_text('synthetic metadata')
+        flow = self.t / 'flow.yaml'
+        flow.write_text('---\n- launchApp\n')
+        self.fake.write_text("import sys,json,os\nfrom pathlib import Path\na=sys.argv[1:]\np=Path(a[a.index('--app')+1])\nassert p.name == 'Example.app'\nassert (p/'Info.plist').read_text() == 'synthetic metadata'\nPath(os.environ['FAKE_SEEN']).write_text(json.dumps(a))\nprint('{}')\n")
+        out = io.StringIO()
+        out.buffer = io.BytesIO()
+        raw = ['flow', str(flow), '--app', str(app), '--variant', 'device']
+        with mock.patch.object(FCL, 'must_stage', side_effect=lambda p: str(p) == str(app)), redirect_stdout(out):
+            self.assertEqual(FCL.yaml_flow_as_caller(raw, raw, True, False), 0)
+        sent = json.loads(self.seen.read_text())
+        self.assertNotEqual(sent[sent.index('--app') + 1], str(app))
+        self.assertEqual(sent[sent.index('--variant') + 1], 'device')
+        self.assertEqual(list(self.stages.iterdir()), [])
+
+    def test_yaml_inputs_removed_when_child_cannot_start(self):
+        app = self.t / 'Example.app'
+        app.mkdir()
+        (app / 'Info.plist').write_text('synthetic metadata')
+        flow = self.t / 'flows' / 'flow.yaml'
+        flow.parent.mkdir()
+        flow.write_text('appId: test.example\n---\n- launchApp\n')
+        raw = ['flow', str(flow), '--app', str(app)]
+        with mock.patch.object(FCL, 'must_stage', return_value=True), \
+             mock.patch.object(FCL.subprocess, 'Popen', side_effect=OSError('synthetic exec refusal')):
+            with self.assertRaises(OSError):
+                FCL.yaml_flow_as_caller(raw, raw, True, False)
+        self.assertEqual(list(self.stages.iterdir()), [])
+        self.assertTrue((app / 'Info.plist').exists())
+        self.assertTrue(flow.exists())
+
+    def test_yaml_failed_output_retained_while_app_input_is_removed(self):
+        app = self.t / 'Example.app'
+        app.mkdir()
+        (app / 'Info.plist').write_text('synthetic metadata')
+        flow = self.t / 'flow.yaml'
+        flow.write_text('appId: test.example\n---\n- launchApp\n')
+        self.fake.write_text("import sys,json\nfrom pathlib import Path\na=sys.argv[1:]\n"
+                             "p=Path(a[a.index('--output')+1])\n(p/'partial.txt').write_text('evidence')\n"
+                             "print(json.dumps({'ok':False}))\nsys.exit(1)\n")
+        out = io.StringIO()
+        out.buffer = io.BytesIO()
+        dest = self.t / 'output'
+        raw = ['flow', str(flow), '--app', str(app), '--output', str(dest)]
+        with mock.patch.object(FCL, 'must_stage', side_effect=lambda p: str(p) == str(app)), redirect_stdout(out):
+            self.assertEqual(FCL.yaml_flow_as_caller(raw, raw, True, False), 1)
+        retained = list(self.stages.iterdir())
+        self.assertEqual(len(retained), 1)
+        self.assertEqual((retained[0] / 'partial.txt').read_text(), 'evidence')
+        self.assertEqual((dest / 'partial.txt').read_text(), 'evidence')
+        self.assertEqual(list(self.stages.glob('*/Example.app')), [])
 
     def test_report_into_a_directory_lands_as_the_callers_file(self):
         dest = self.t / 'home'

@@ -28,6 +28,9 @@ from pathlib import Path
 # read with the caller's credentials (the kernel's ptrace check applies: a setuid or non-dumpable process is refused); root
 # is used only for the kernel stack. F7: outputs are opened O_NONBLOCK (a FIFO planted at an output name is refused, not
 # waited on) and the deadline is capped at 25 h (the longest session, an exec host's 24 h, plus its 300 s).
+# lab 4 L4-0246 (review #5): N2, after every read done as root the ids and the /proc directory owner are checked again through
+# the same fd and everything read from that process is dropped on a mismatch (the same pid exec-ed a setuid program); N5, the
+# run's run.sh is pinned with a pidfd (a reused pid cannot keep this helper running to the cap).
 
 
 def refuse(why):
@@ -139,15 +142,10 @@ def mkdir_at(dfd, name):
         return os.open(name, DIRF, dir_fd=dfd)
 
 
-def proc_fd(pid):
-    """L4-0243 (review #4 F5): a /proc/<pid> directory fd when PID is wholly the caller's: Uid and Gid real, effective, saved and
-    fs all equal SUDO_UID/SUDO_GID (a setuid-root program the caller started has euid 0: refused). Reads through the fd fail
-    once that process is gone, so a reused pid is never read. None otherwise."""
-    try:
-        fd = os.open('/proc/%d' % int(pid), DIRF)
-    except (OSError, ValueError):
-        return None
-    ok = False
+def ids_ok(fd):
+    """L4-0243/L4-0246: the process (or thread) behind a /proc/<pid> or task/<tid> directory fd is wholly the caller's: Uid and
+    Gid real, effective, saved and fs all equal SUDO_UID/SUDO_GID, and the directory is the caller's (dumpable), read now
+    through that same fd"""
     try:
         sfd = os.open('status', os.O_RDONLY | os.O_CLOEXEC, dir_fd=fd)
         try:
@@ -161,10 +159,20 @@ def proc_fd(pid):
                 ids[k] = [int(x) for x in v.split()]
         # the /proc/<pid> directory is owned by the process's uid only while it is dumpable (task_dump_owner): a setuid or
         # prctl(PR_SET_DUMPABLE, 0) process shows root here and is refused too
-        ok = ids.get('Uid') == [UID] * 4 and ids.get('Gid') == [GID] * 4 and os.fstat(fd).st_uid == UID
+        return ids.get('Uid') == [UID] * 4 and ids.get('Gid') == [GID] * 4 and os.fstat(fd).st_uid == UID
     except (OSError, ValueError):
-        ok = False
-    if not ok:
+        return False
+
+
+def proc_fd(pid):
+    """L4-0243 (review #4 F5): a /proc/<pid> directory fd when PID is wholly the caller's (ids_ok: a setuid-root program the
+    caller started has euid 0: refused). Reads through the fd fail once that process is gone, so a reused pid is never read.
+    None otherwise."""
+    try:
+        fd = os.open('/proc/%d' % int(pid), DIRF)
+    except (OSError, ValueError):
+        return None
+    if not ids_ok(fd):
         os.close(fd)
         return None
     return fd
@@ -179,30 +187,29 @@ def own_pid(pid):
     return True
 
 
+class CredsChanged(Exception):
+    """L4-0246 (review #5 N2): a process changed credentials (an exec of a setuid program by the same pid) while it was read"""
+
+
 def rd_at(dfd, rel, limit=None, user=False):
-    """a /proc file relative to a /proc/<pid> fd; user=True opens it with the caller's credentials first (the kernel's ptrace
-    check applies). Yama's ptrace_scope 1 refuses that for a process that is not the caller's descendant even when it is the
-    caller's own dumpable process; root is used then, and only for a process proc_fd accepted (all ids the caller's, dumpable):
-    what the caller could read with ptrace itself under ptrace_scope 0."""
-    fd = None
-    if user:
+    """Read with caller credentials throughout; only kernel stack is a root exception."""
+    def read():
+        fd = os.open(rel, os.O_RDONLY | os.O_CLOEXEC, dir_fd=dfd)
         try:
-            with as_user():
-                fd = os.open(rel, os.O_RDONLY | os.O_CLOEXEC, dir_fd=dfd)
-        except OSError:
-            fd = None
-    if fd is None:
-        try:
-            fd = os.open(rel, os.O_RDONLY | os.O_CLOEXEC, dir_fd=dfd)
-        except OSError:
-            return None
+            with os.fdopen(fd, 'rb', closefd=False) as f:
+                return (f.read(limit) if limit else f.read()).decode(errors='replace')
+        finally:
+            os.close(fd)
     try:
-        with os.fdopen(fd, 'rb', closefd=False) as f:
-            return (f.read(limit) if limit else f.read()).decode(errors='replace')
+        if rel != 'stack':
+            with as_user():
+                return read()
+        data = read()
     except OSError:
         return None
-    finally:
-        os.close(fd)
+    if os.geteuid() == 0 and not ids_ok(dfd):
+        raise CredsChanged(rel)
+    return data
 
 
 def _args(argv):
@@ -216,9 +223,13 @@ def _args(argv):
     pfd = open_under(state, argv[0], [r'dn-[0-9a-f]{8}', r'p'])
     rfd = open_under(state, str(Path(argv[1])), [r'runs', r'[A-Za-z0-9][A-Za-z0-9._-]{0,200}'])
     runsh = int(argv[3])
-    if not own_pid(runsh):
+    try:   # L4-0246 (review #5 N5): pinned with a pidfd, so a reused pid cannot keep this helper running to the cap
+        runsh_fd = os.pidfd_open(runsh)
+    except OSError:
+        refuse('pid %d is not a live process' % runsh)
+    if not own_pid(runsh):   # after the pidfd is open: this is the pinned process's owner
         refuse('pid %d is not a process of uid %d' % (runsh, UID))
-    return argv[0], Path(argv[1]), pfd, rfd, time.time() + min(float(argv[2]), 90000), runsh
+    return argv[0], Path(argv[1]), pfd, rfd, time.time() + min(float(argv[2]), 90000), runsh_fd
 
 
 if __name__ == '__main__':
@@ -235,14 +246,13 @@ def rd(p, limit=None):
         return None
 
 
-def alive(pid):
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+def alive(pidfd):
+    """L4-0246 (review #5 N5): the pinned run.sh has not exited (a pidfd polls readable once its process has exited, zombie
+    included; a reused pid is another process and never this fd's)"""
+    import select
+    p = select.poll()
+    p.register(pidfd, select.POLLIN)
+    return not p.poll(0)
 
 
 def run_processes():
@@ -273,6 +283,8 @@ def run_processes():
             raw = rd_at(pfd, 'cmdline') or ''
             comm = (rd_at(pfd, 'comm') or '').strip()
             status = rd_at(pfd, 'status') or ''
+        except CredsChanged:   # L4-0246: no longer wholly the caller's
+            continue
         finally:
             os.close(pfd)
         argv = raw.split('\0')
@@ -293,37 +305,46 @@ def run_processes():
 
 
 def snap_threads(pid):
-    rows = []
     pfd = proc_fd(pid)   # L4-0243: checked again at capture time; every read below goes through this fd
     if pfd is None:
         return {'gone': True}
     try:
         try:
-            tfd = os.open('task', DIRF, dir_fd=pfd)
-        except OSError:
-            return {'gone': True}
-        try:
-            tids = sorted(os.listdir(tfd), key=int)
-            for t in tids[:400]:
-                try:
-                    b = os.open(t, DIRF, dir_fd=tfd)
-                except OSError:
-                    continue
-                try:
-                    st = rd_at(b, 'stat') or ''
-                    f = st[st.rfind(')') + 2:].split() if ')' in st else []
-                    rows.append({'tid': int(t), 'comm': (rd_at(b, 'comm') or '').strip(), 'state': f[0] if f else '?',
-                                 'utime': int(f[11]) if len(f) > 12 else None, 'stime': int(f[12]) if len(f) > 12 else None,
-                                 'wchan': (rd_at(b, 'wchan') or '').strip(),
-                                 'syscall': (rd_at(b, 'syscall', user=True) or '').strip()[:120],   # registers: as the caller
-                                 'kstack': [l.split(' ', 1)[-1] for l in (rd_at(b, 'stack') or '').splitlines()[:12]]})   # root only
-                finally:
-                    os.close(b)
-        finally:
-            os.close(tfd)
-        maps = rd_at(pfd, 'maps', 4 << 20, user=True)   # as the caller: the kernel's ptrace check applies
+            return _snap_threads(pfd)
+        except CredsChanged as e:   # L4-0246 (review #5 N2): everything read from this process is dropped
+            return {'dropped': 'credentials changed while %s was read (an exec of a setuid program?); nothing kept' % e}
     finally:
         os.close(pfd)
+
+
+def _snap_threads(pfd):
+    rows = []
+    try:
+        tfd = os.open('task', DIRF, dir_fd=pfd)
+    except OSError:
+        return {'gone': True}
+    try:
+        tids = sorted(os.listdir(tfd), key=int)
+        for t in tids[:400]:
+            try:
+                b = os.open(t, DIRF, dir_fd=tfd)
+            except OSError:
+                continue
+            try:
+                st = rd_at(b, 'stat') or ''
+                f = st[st.rfind(')') + 2:].split() if ')' in st else []
+                rows.append({'tid': int(t), 'comm': (rd_at(b, 'comm') or '').strip(), 'state': f[0] if f else '?',
+                             'utime': int(f[11]) if len(f) > 12 else None, 'stime': int(f[12]) if len(f) > 12 else None,
+                             'wchan': (rd_at(b, 'wchan') or '').strip(),
+                             'syscall': (rd_at(b, 'syscall', user=True) or '').strip()[:120],   # registers: as the caller
+                             'kstack': [l.split(' ', 1)[-1] for l in (rd_at(b, 'stack') or '').splitlines()[:12]]})   # root only
+            finally:
+                os.close(b)
+    finally:
+        os.close(tfd)
+    maps = rd_at(pfd, 'maps', 4 << 20, user=True)   # as the caller: the kernel's ptrace check applies
+    if not ids_ok(pfd):   # L4-0246: and once more for the whole process after the last read
+        raise CredsChanged('the process')
     states = {}
     for r in rows:
         states[r['state']] = states.get(r['state'], 0) + 1

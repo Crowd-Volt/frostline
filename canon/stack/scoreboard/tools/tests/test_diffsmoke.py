@@ -58,6 +58,28 @@ def test_stamp_from_mac_tree():
         assert how2['canvas'] and any('record_start' in s for s in f2['core']['steps'])
 
 
+
+def test_cached_stamp_is_restamped():
+    """lab 4 L4-0249: an app-dir flow.json written by an earlier `diffsmoke.py stamp --out` is re-made under the current
+    rules (it hid L4-0208's fill replay from a t84 sweep); a hand-written flow.json (any other source) is used as is."""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / 'PLAN.md').write_text('### B. UIKit / Obj-C native (13)\n| U1 | Runestone Example | simonbs/Runestone | x | MIT | y | z |\n')
+        app = Path(d) / 'u1-runestone'
+        (app / 'mac').mkdir(parents=True)
+        (app / 'mac' / 'step00.txt').write_text(XC)
+        stale = {'source': 'diffsmoke.py stamp (L4-0153): an older harness', 'core': {'steps': [{'tap': [1, 1]}]}}
+        (app / 'flow.json').write_text(json.dumps(stale))
+        f, how = D.stamp(app)
+        assert how.get('cached_stamp_ignored') == str(app / 'flow.json'), how
+        assert {'tap': [1, 1]} not in f['core']['steps'] and how['fill']['TAB2'] == 'Settings'
+        hand = {'source': 'lab 4 t70: mac flow.log replay + 32 s wait after Start', 'core': {'steps': [{'wait': 32}]}}
+        (app / 'flow.json').write_text(json.dumps(hand))
+        f2, how2 = D.stamp(app)
+        assert f2 == hand and how2 == {'source': 'mac flow.json'}
+        (app / 'flow.json').unlink()
+        (app / 'mac' / 'flow.json').write_text(json.dumps(stale))   # the same rule for the mac/ copy
+        assert 'cached_stamp_ignored' in D.stamp(app)[1]
+
 def test_signatures_order():
     log = (b"*** Terminating app due to uncaught exception 'NSInvalidArgumentException', reason: 'x'\n"
            b"0   CoreFoundation   0x0000000180a 0x180 + 1\n1   libobjc.A.dylib   0x1 objc_exception_throw + 2\n"
@@ -172,3 +194,71 @@ def test_day_first_dates_fold_to_month_first():
                     {'label': 'Nov 13, 2026', 'f': [20, 200, 100, 20]}])
     assert set(mac) == set(lin), (mac, lin)
     assert D.date_order('2 maybe') == '2 maybe'
+
+
+W7_LOG = """# device fl-w7-demo iPhone 17 Pro iOS 26.5 udid=X; points are iOS points (402x874), screenshots @3x
+== 00-first: open dev.example.Demo --relaunch ; wait 8s
+Opened: dev.example.Demo
+shot 00-first 1206x2622 portrait
+axdump rc=0 lines=91
+== 01-close: press 357 144   # notes: label "Close" (button)
+Tapped (357, 144)
+rc=0
+shot 01-close 1206x2622 portrait
+== 02-scroll: swipe 201 750 201 200
+rc=0
+shot 02-scroll 1206x2622 portrait
+!! 03-open label not found: 3:19 AM
+== end: appstate
+State: runningForeground
+"""
+
+
+def test_wave7_log_replays_like_wave6():
+    """lab 4 L4-0203: wave 7 headers (`== NN-name: cmd  # notes`) and `shot NN-name` lines"""
+    steps, unmapped, _, _ = D.replay_mac_log(W7_LOG)
+    shots = [s['screenshot'] for s in steps if 'screenshot' in s]
+    assert shots == ['00-first', '01-close', '02-scroll']
+    assert {'tap': [357, 144], 'optional': True, 'note': 'mac: press 357 144 (rc ok)'} in steps
+    assert any(s.get('swipe') == [201, 750, 201, 200, 300] for s in steps)
+    assert steps[-1] == {'alive': True}
+    assert unmapped == []
+    wave6 = '== /x/agent-device press 1 2\nrc=0\n/a/mac/00-first.png (1x1)\n'
+    assert D.normalize_mac_log(wave6) == wave6
+
+
+def test_wave7_fill_replays_as_focus_and_type():
+    """lab 4 L4-0208: `fill @e8 Lab` types into the field the Mac's snapshot names (OutRun's name field)"""
+    log = ('== 04-continue: press 201 482\nTapped (201, 482)\nrc=0\nshot 04-continue 1206x2622 portrait\n'
+           '== 05-name: fill @e8 Lab\nFilled 3 chars\nrc=0\nshot 05-name 1206x2622 portrait\n'
+           '== 06-x: type "two words"\nrc=0\nshot 06-x 1206x2622 portrait\n')
+    with tempfile.TemporaryDirectory() as t:
+        Path(t, 'snap-04-continue.txt').write_text('@e7 [text] "About you"\n@e8 [text-field] "Your name" [editable]\n')
+        steps, unmapped, _, _ = D.replay_mac_log(log, mac_dir=t)
+    assert {'type': 'Lab', 'wait': 1, 'focus': 'Your name', 'optional': True, 'note': 'mac: fill @e8 Lab (rc ok)'} in steps, steps
+    assert any(s.get('type') == 'two words' and 'focus' not in s for s in steps)
+    assert unmapped == []
+    steps6, unmapped6, _, _ = D.replay_mac_log('== /x/agent-device fill @e8 Lab\nrc=0\n/a/mac/00-first.png (1x1)\n')
+    assert not any('type' in s for s in steps6) and unmapped6   # wave 6 replays still skip typing
+
+
+def test_units_fold():
+    """lab 4 L4-0208: Overland on a metric Mac (KM/H, km, 1km) vs Frostline en_US (MPH, miles, 1mi)"""
+    mac = D.labels([{'label': 'KM/H'}, {'label': 'km'}, {'label': '1km', 'button': True}, {'label': '21 °C'}])
+    lin = D.labels([{'label': 'MPH'}, {'label': 'miles'}, {'label': '1mi', 'button': True}, {'label': '21 °F'}])
+    assert set(mac) == set(lin), (mac, lin)
+    for keep in ('miami', 'mile end road', 'skim', 'km2go'):
+        assert D.unit_fold(keep) == keep
+
+
+def test_agent_snapshot_json_loads_labels_and_frames():
+    """lab 4 L4-0203: the Mac's wave 7 snap-NN-*.json (agent-device snapshot --json)"""
+    d = {'success': True, 'data': {'nodes': [
+        {'index': 0, 'type': 'Other', 'subrole': 'UIApplication', 'label': 'Hush', 'rect': {'x': 0, 'y': 0, 'width': 402, 'height': 874}},
+        {'index': 1, 'type': 'StaticText', 'label': 'Hush is not enabled', 'rect': {'x': 20, 'y': 300, 'width': 200, 'height': 20}}]}}
+    with tempfile.TemporaryDirectory() as t:
+        p = Path(t) / 'snap-00-first.json'
+        p.write_text(json.dumps(d))
+        nodes = D.load_tree(str(p))
+    assert nodes[0]['type'] == 'Application'
+    assert nodes[1] == {'type': 'StaticText', 'label': 'Hush is not enabled', 'depth': 0, 'f': [20, 300, 200, 20]}
