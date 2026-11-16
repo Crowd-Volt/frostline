@@ -53,13 +53,20 @@ def human_time(s):
 
 
 class Rate:
-    """Throughput over a sliding window (default 8 s) and the time left at that rate."""
+    """Throughput over a sliding window (default 8 s) and the time left.
 
-    def __init__(self, window=8.0):
-        self.window, self.samples = window, []
+    lab 4 t87: the time left blends the window rate with the stage's average rate (30/70 once the stage has run 15 s). The
+    window alone swung with every stall of a small-file disk or a slow download (MEASURED lab 4 fresh install: "Unpack and check
+    2.0 / 16.9 GB 6.3 MB/s 39m 31s left" and 30 s later "1m 28s left"; "Download 5.2 / 8.5 GB 29 KB/s 31h 21m left" in a stage
+    that finished 38 s later). The rate shown stays the window's."""
+
+    def __init__(self, window=8.0, settle_s=15.0):
+        self.window, self.samples, self.first, self.settle_s = window, [], None, settle_s
 
     def add(self, done):
         now = time.monotonic()
+        if self.first is None:
+            self.first = (now, done)
         self.samples.append((now, done))
         while len(self.samples) > 2 and now - self.samples[0][0] > self.window:
             self.samples.pop(0)
@@ -70,9 +77,19 @@ class Rate:
         (t0, d0), (t1, d1) = self.samples[0], self.samples[-1]
         return (d1 - d0) / (t1 - t0) if t1 - t0 >= 0.5 else None
 
+    def average(self):
+        if self.first is None or not self.samples:
+            return None
+        (t0, d0), (t1, d1) = self.first, self.samples[-1]
+        return (d1 - d0) / (t1 - t0) if t1 - t0 >= self.settle_s else None
+
     def left(self, done, total):
-        r = self.per_s()
-        if not r or r <= 0 or total is None:
+        if total is None:
+            return None
+        r, avg = self.per_s(), self.average()
+        if avg and avg > 0:
+            r = 0.3 * (r or 0) + 0.7 * avg
+        if not r or r <= 0:
             return None
         return (total - done) / r
 

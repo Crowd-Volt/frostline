@@ -1669,6 +1669,7 @@ def run_setup_stream(a, ui):
 
                 resumed = st_.get('stream', {}).get('cipher', 0)
                 with ui.stage('Download from Apple', row['archive_bytes'], 'bytes') as stg:
+                    stg.note('iOS %s, %s from Apple; the next step (unpack) is usually the longest' % (row['version'], _hb(row['archive_bytes'])))
                     if resumed:
                         stg.note('resuming at %.2f GB' % (resumed / 1e9))
                     try:
@@ -1703,6 +1704,8 @@ def run_setup_stream(a, ui):
                 staging.mkdir()
                 need(cache, row['runtime_bytes'] * 1.02, min_free, 'unpack')
                 with ui.stage('Unpack and check', row['runtime_bytes'], 'bytes') as stg:
+                    stg.note('writing {:,} files and checking each against Apple\'s manifest: on most disks the slowest step'.format(
+                        sum(1 for v in manifest.values() if v[0] == 'f')))
                     rep = FX.extract(tl['7zip'], dmg, row['volume_runtime_root'], staging / 'RuntimeRoot', manifest,
                                      jobs=min(4, jobs), progress=lambda d, t, n: stg.progress(d, t, '{:,} files'.format(n)), log=stg.note)
                     entry_stats = rep.pop('stats', None)
@@ -1946,7 +1949,8 @@ def prewarm(a, ui, layer):
     shot = shots / 'setup-first-launch.png'
     with ui.stage('First launch (Settings)') as stg:
         held = ((LAB2_VERIFY.get('box') or {}).get('cache') or {}).get('custody') == 'recorded'   # canon4.23
-        stg.note('one-time work for this machine: %sresource view, DNS-SD build' % ('' if held else 'runtime fingerprint and custody, '))
+        stg.note('one-time work for this machine: %sresource view (about a minute), then Settings starts before the shared cache '
+                 'exists (about a minute more)' % ('' if held else 'runtime fingerprint and custody, '))
         t = time.monotonic()
         # canon4.12 (B16, lab 4 L4-0060): `frostline prewarm` launches each app to its first screen and reads canon's run
         # record, so setup knows the base-layer custody and the generation view are in place for the user's first `up`
