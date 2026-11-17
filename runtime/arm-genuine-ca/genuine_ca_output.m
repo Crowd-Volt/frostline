@@ -1,5 +1,6 @@
 #import "genuine_ca_output.h"
 #include "genuine_ca_startup.h"
+#include "../arm-display/screen_geometry.h"   /* lab 3 v126: fl_screen_app_scale */
 #import "ca_fixture_api.h"
 #import <objc/runtime.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -496,6 +497,67 @@ int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid) {
     void *hc=byId(c);if(hc){*pid=ctxPid(hc);rel(hc);}
     *context=c;return 0;
 }
+/* lab 2 t116: where a touch lands inside the hosted context it hit, as backboardd delivers it (the window server's point in that
+ * context). A scene-based view service (SafariViewService, the document picker) has screen-sized windows, so the display point is
+ * already its own; a remote view controller's _UIHostedWindow (a custom keyboard extension, a legacy view service) is the size of
+ * the host's _UIRemoteView and starts at its own (0,0), so UIKit there hit-tested the display point outside the window and the
+ * touch reached no view (MEASURED t116, Scribe's keyboard: -[_UIHostedWindow hitTest:] got (240,658) in a 402x270 window ->
+ * nil; the same tap moved by the remote view's origin hit English.KeyboardKey and typed). QuartzCore exports no point
+ * conversion on render contexts, so the offset comes from its own hit test: (1) if the display point already hits the same
+ * layer inside the hosted context, the offset is 0 (every screen-sized service, unchanged); (2) else the hosted context's
+ * top-left on the display is found by bisection along the touch's row and column (the first point that still hits that
+ * context), and the offset is kept only if the moved point hits that same layer inside the hosted context. Translation only
+ * (no scaled or rotated hosts). Returns 0 with *dx/*dy to add to display points; ENOENT = not verified (keep 0). Injector thread
+ * only. LINUX_DISPLAY_HOSTED_TOUCH_OFFSET=0 = off. */
+__attribute__((visibility("default"))) int cv_gca_hit_offset(double x,double y,uint32_t context,double *dx,double *dy);
+int cv_gca_hit_offset(double x,double y,uint32_t context,double *dx,double *dy) {
+    if(!dx||!dy||!context)return EINVAL;
+    *dx=0;*dy=0;
+    static int off=-1;if(off<0){const char *e=getenv("LINUX_DISPLAY_HOSTED_TOUCH_OFFSET");off=e&&!strcmp(e,"0");}
+    if(off)return ENOTSUP;
+    if(!cvHitImage||!cvHitOwnedContext)return ENODEV;
+    static void *(*byId)(uint32_t);static void (*rel)(void *);static void (*lk)(void *),(*ulk)(void *);
+    static void *(*hit)(void *,CGPoint,uint32_t);static uint32_t (*layerCtx)(void *);static int looked;
+    if(!looked){looked=1;*(void **)&byId=dlsym(cvHitImage,"CARenderContextById");*(void **)&rel=dlsym(cvHitImage,"CARenderRelease");
+        *(void **)&lk=dlsym(cvHitImage,"CARenderContextLock");*(void **)&ulk=dlsym(cvHitImage,"CARenderContextUnlock");
+        *(void **)&hit=dlsym(cvHitImage,"CARenderContextHitTest");*(void **)&layerCtx=dlsym(cvHitImage,"CARenderLayerGetContextId");}
+    if(!byId||!rel||!lk||!ulk||!hit||!layerCtx)return ENOSYS;
+    void *root=byId(cvHitOwnedContext);if(!root)return ESRCH;
+    void *hc=byId(context);if(!hc){rel(root);return ESRCH;}
+    /* the layer the display point hits, and the context of the layer at any display point (pointers compared, never dereferenced) */
+    #define CV_ROOT_HIT(px,py,out_layer,out_ctx) do{lk(root);void *l_=hit(root,CGPointMake((px),(py)),0);(out_ctx)=l_?layerCtx(l_):0;(out_layer)=l_;ulk(root);}while(0)
+    #define CV_HOSTED_HIT(px,py,out_layer) do{lk(hc);(out_layer)=hit(hc,CGPointMake((px),(py)),0);ulk(hc);}while(0)
+    void *target=NULL,*local=NULL;uint32_t c=0;int e=ENOENT;
+    CV_ROOT_HIT(x,y,target,c);
+    if(!target||c!=context){e=ESTALE;goto done;}
+    CV_HOSTED_HIT(x,y,local);
+    if(local==target){e=0;goto done;}   /* (1) the display point is the context's own point */
+    {   /* (2) bisection: lo is outside the context, hi inside; 16 halvings of <= 4096 pt is < 1/16 pt */
+        double top=y,left=x;void *l;uint32_t lc;
+        CV_ROOT_HIT(x,0,l,lc);
+        if(lc==context)top=0;
+        else{double lo=0,hi=y;for(int k=0;k<16;k++){double m=(lo+hi)/2;CV_ROOT_HIT(x,m,l,lc);if(lc==context)hi=m;else lo=m;}top=hi;}
+        CV_ROOT_HIT(0,y,l,lc);
+        if(lc==context)left=0;
+        else{double lo=0,hi=x;for(int k=0;k<16;k++){double m=(lo+hi)/2;CV_ROOT_HIT(m,y,l,lc);if(lc==context)hi=m;else lo=m;}left=hi;}
+        /* the edge lands within 1/16 pt above the true origin's pixel: snap to 1/8 pt (UIKit frames are pixel or half-pixel aligned) */
+        top=floor(top*8+0.5)/8;left=floor(left*8+0.5)/8;
+        const double cand[3][2]={{left,top},{0,top},{left,0}};
+        for(int k=0;k<3;k++){
+            if(cand[k][0]==0&&cand[k][1]==0)continue;
+            CV_HOSTED_HIT(x-cand[k][0],y-cand[k][1],local);
+            if(local==target){*dx=-cand[k][0];*dy=-cand[k][1];e=0;break;}
+        }
+        static int rows;
+        if(rows++<64)fprintf(stderr,"linux-display hosted-touch-offset context=%u x=%.1f y=%.1f origin=%.3f,%.3f dx=%.3f dy=%.3f verified=%d\n",
+                             context,x,y,left,top,*dx,*dy,e==0);
+    }
+done:
+    #undef CV_ROOT_HIT
+    #undef CV_HOSTED_HIT
+    rel(hc);rel(root);
+    return e;
+}
 double cv_gca_pacing_next_delay_s(void) {
     if(!cvPace.active || !cvPace.periodNS)return -1;
     uint64_t now=nowNS(),P=cvPace.periodNS;
@@ -522,6 +584,18 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         a->ca==b->ca && a->workspace==b->workspace && a->mode_address==b->mode_address &&
         a->mode_allocation_bytes==b->mode_allocation_bytes &&
         !memcmp(a->display_uuid,b->display_uuid,sizeof(a->display_uuid));
+}
+/* lab 3 v126: `frostline screenshot --native` asks for one render of the current root at N (1..3, default the apps' scale) into a
+ * 402N x 874N buffer, so a screenshot can be compared with Apple's @3x captures. The CLI writes /frames/frostline-native-shot.req
+ * ("<seq> <scale>"); the render lane answers frostline-native-shot-<seq>.bgra (rows top-down, BGRA, 4N*402 bytes each) and
+ * frostline-native-shot-<seq>.json. The request file is looked at no more than every 100 ms; the presented frame, the
+ * framebuffer and recordings are not touched (the next presented frame is a full render, so damage tracking restarts). */
+#define CV_NATIVE_REQ "/frames/frostline-native-shot.req"
+static uint64_t cvNativeCheckNS; static int cvNativeWanted;
+static int cvNativeRequested(void) {
+    struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);uint64_t n=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
+    if(n-cvNativeCheckNS<100000000ull)return cvNativeWanted;
+    cvNativeCheckNS=n;cvNativeWanted=!access(CV_NATIVE_REQ,F_OK);return cvNativeWanted;
 }
 @implementation CVGenuineCAOutput {
     CVCAAPI _api; CVRenderDisplayLayer _renderDisplayLayer;
@@ -551,6 +625,8 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     uint32_t _pcLastCommit[CVGCAOwnedPortraitMaxLayers+1],_pcLastId[CVGCAOwnedPortraitMaxLayers+1];
     NSMutableData *_dmgComposed;   /* L4-0081 verifier scratch */
     BOOL _rearmed;   /* lab 4 L4-0141: reset for the provider's next app child; the owned context and buffer are kept */
+    uint32_t _appScale;   /* lab 3 v126: the virtual display is _width*_appScale x _height*_appScale px; root/buffer stay 1x */
+    CVRenderBuffer _nativeBuffer;   /* lab 3 v126: screenshot --native (one Nx render on request) */
 }
 - (instancetype)initWithPinnedQuartzCore:(NSString *)path width:(uint32_t)w
                                  height:(uint32_t)h error:(NSError **)error {
@@ -630,28 +706,36 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
         return fail(error,EPROTO,@"No genuine in-process receive/send endpoint.");
     _server=[(id)ws serverWithOptions:@{@"local":@YES}];
     if(!_server || _server.displays.count)return fail(error,EBUSY,@"Need empty genuine window server.");
-    _display=[(CVVirtualDisplay *)[vd alloc] initWithOptions:@{@"kCAVirtualDisplayWidth":@(w),
+    /* lab 3 v126 (screen scale phase 2): the virtual display is the screen apps see, 402N x 874N px; apps read its mode
+     * (CADisplay) and MobileGestalt's main-screen-scale N, so UIScreen is 402 x 874 pt at scale N. This provider's own root,
+     * render buffer and framebuffer stay w x h (1x): it renders its root with the identity transform, as before, and the
+     * composite samples the apps' Nx backing stores down. */
+    _appScale=fl_screen_app_scale();
+    if(!_appScale)return fail(error,EINVAL,@"Malformed LINUX_DISPLAY_SCREEN_SCALE.");
+    uint32_t dw=w*_appScale,dh=h*_appScale;
+    _display=[(CVVirtualDisplay *)[vd alloc] initWithOptions:@{@"kCAVirtualDisplayWidth":@(dw),
         /* Pinned customer-build QuartzCore query_displays (0x17f00..0x1816c) makes only a display
          * named "LCD" main ("CAVirtualMainDisplay" only on internal builds); our display is created
          * with that name (app-h84-N-DNS-20261101T030823Z-a6c6a1: "defaultDisplay" left mainDisplay nil). */
-        @"kCAVirtualDisplayHeight":@(h),@"kCAVirtualDisplayName":@"LCD"}];
+        @"kCAVirtualDisplayHeight":@(dh),@"kCAVirtualDisplayName":@"LCD"}];
     if(!_display)return fail(error,ENODEV,@"No genuine virtual display.");
     _display.disablesUpdates=YES;[_server addDisplay:_display];
     cvHitImage=_image;   /* lab 2 C69 */
     CGRect bounds=[(id)_display bounds];CGSize native=[(id)_display nativeSize];
     CGFloat scale=[(id<CVGCAScale>)_display scale];uint32_t did=[(id)_display displayId];
     if(![_server.displays containsObject:_display] || ![_display.name isEqual:@"LCD"] ||
-        !CGRectEqualToRect(bounds,CGRectMake(0,0,w,h)) ||
+        !CGRectEqualToRect(bounds,CGRectMake(0,0,dw,dh)) ||
         /* Genuine -[CAWindowServerDisplay nativeSize] (QC 0x20ae64) returns the record's native-mode size,
          * {0,0} for this virtual display with no native mode (genuine-ca-20261101T025625Z-629ffc); bounds
          * (0x20ad8c) is the authoritative geometry. Accept only exactly that zero size or the requested size. */
-        !(CGSizeEqualToSize(native,CGSizeMake(w,h)) || CGSizeEqualToSize(native,CGSizeZero)) ||
+        !(CGSizeEqualToSize(native,CGSizeMake(dw,dh)) || CGSizeEqualToSize(native,CGSizeZero)) ||
         scale!=1 || !did)return fail(error,ENODEV,[NSString stringWithFormat:
             @"Actual display getter geometry/scale/id refused; no synthetic replacement. actual: contained=%d name=%@ "
             @"bounds={%g,%g,%g,%g} nativeSize={%g,%g} scale=%g displayId=%u requested=%ux%u",
             (int)[_server.displays containsObject:_display],_display.name,bounds.origin.x,bounds.origin.y,
-            bounds.size.width,bounds.size.height,native.width,native.height,(double)scale,did,w,h]);
-    _geometry=@{@"name":_display.name,@"display_id":@(did),@"width":@(w),@"height":@(h),
+            bounds.size.width,bounds.size.height,native.width,native.height,(double)scale,did,dw,dh]);
+    fprintf(stderr,"frostline-screen-scale app=%u display=%ux%u framebuffer=%ux%u\n",_appScale,dw,dh,w,h);
+    _geometry=@{@"name":_display.name,@"display_id":@(did),@"width":@(w),@"height":@(h),@"app_scale":@(_appScale),
         @"native_size":@[@(native.width),@(native.height)],
         @"scale":@(scale),@"bounds":@[@(bounds.origin.x),@(bounds.origin.y),@(bounds.size.width),@(bounds.size.height)]};
     return YES;
@@ -709,7 +793,7 @@ static BOOL same(const struct cv_provider_resource *a,const struct cv_provider_r
     CGRect bounds=[(id)_display bounds];CGFloat scale=[(id<CVGCAScale>)_display scale];
     if(!isfinite(bounds.origin.x) || !isfinite(bounds.origin.y) ||
         !isfinite(bounds.size.width) || !isfinite(bounds.size.height) || !isfinite(scale) ||
-        !CGRectEqualToRect(bounds,CGRectMake(0,0,_width,_height)) || scale!=1 ||
+        !CGRectEqualToRect(bounds,CGRectMake(0,0,_width*_appScale,_height*_appScale)) || scale!=1 ||
         ![_display.name isEqual:_geometry[@"name"]] ||
         [(id)_display displayId]!=[_geometry[@"display_id"] unsignedIntValue]) {
         fail(error,ENOTSUP,@"Actual retained display must remain a finite origin-zero scale-one viewport.");return NO;}
@@ -839,7 +923,7 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
     }
     @try {
         if(![self validateHostedViewport:error])return nil;
-        CGRect bounds=[(id)_display bounds];CGFloat scale=[(id<CVGCAScale>)_display scale];
+        CGRect bounds=CGRectMake(0,0,_width,_height);CGFloat scale=1;   /* lab 3 v126: the root is in points (the 1x buffer) */
         if(!root) {
             root=[self newHostedRootForRecords:records count:count bounds:bounds scale:scale error:error];
             if(!root)return nil;
@@ -962,7 +1046,7 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
         BOOL replaced=record.context_id!=_currentRecord.context_id || record.render_id!=_currentRecord.render_id ||
             record.level!=_currentRecord.level;
         if(replaced) {
-            CGRect bounds=[(id)_display bounds];CGFloat scale=[(id<CVGCAScale>)_display scale];
+            CGRect bounds=CGRectMake(0,0,_width,_height);CGFloat scale=1;   /* lab 3 v126: points (the 1x buffer) */
             root=[self newHostedRootForRecord:record bounds:bounds scale:scale error:error];
             if(!root || ![self bindCurrentRoot:root record:record error:error])return nil;
         }
@@ -1213,6 +1297,7 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
     ((void (*)(id,SEL))method_getImplementation(sync))(CATransaction.class,sel_registerName("synchronize"));
     if(nowNS()>=deadline){fail(error,ETIMEDOUT,@"Deadline after synchronize; no render/copy.");return nil;}
     syncNS=nowNS();renderStartNS=syncNS;
+    if(cvNativeWanted && cvNativeRequested()){[self renderNativeShot:root];if(cvdmg.fallback<1)cvdmg.fallback=1;}   /* lab 3 v126 */
     int32_t dmgBox[4]={0};uint32_t dmgSeed=0;int dmgOk=0;
     if(cvdmg.mode && _pcReady){void *c=_pcById(_context.contextId);dmgOk=cvdmg_collect(c,_width,_height,dmgBox,&dmgSeed);if(c)_pcRelease(c);}
     cvdmg.tw=(int32_t)_width;cvdmg.th=(int32_t)_height;
@@ -1514,6 +1599,52 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
  * commit seed (bumped per commit) and a changed seed (bumped when a commit changed what renders). The host samples them
  * for its own context and for each hosted scene-layer context (the CALayerHost ids it composes), on the serial sample
  * queue, after flushing its own transaction. No app identity is consulted. */
+/* lab 3 v126: one Nx render of the bound root for screenshot --native (render lane, after synchronize). */
+- (void)renderNativeShot:(CALayer *)root {
+    char req[64]={0};unsigned long long seq=0;unsigned n=0;
+    int fd=open(CV_NATIVE_REQ,O_RDONLY|O_CLOEXEC);
+    if(fd>=0){ssize_t k=read(fd,req,sizeof(req)-1);close(fd);if(k>0)req[k]=0;}
+    unlink(CV_NATIVE_REQ);cvNativeWanted=0;
+    if(sscanf(req,"%llu %u",&seq,&n)<1)return;
+    if(!n)n=_appScale?_appScale:1;
+    char path[160],tmp[176],json[512];int jl=0;
+    uint32_t W=_width*n,H=_height*n;uint64_t t0=nowNS(),t1=t0,t2=t0;BOOL ok=NO;const char *why="";
+    if(n<1 || n>3)why="scale must be 1..3";
+    else {
+        if(_nativeBuffer && (_api.width(_nativeBuffer)!=W || _api.height(_nativeBuffer)!=H)){CFRelease(_nativeBuffer);_nativeBuffer=NULL;}
+        if(!_nativeBuffer)_nativeBuffer=_api.createBuffer(W,H);
+        if(!_nativeBuffer || CFGetTypeID(_nativeBuffer)!=_api.bufferType())why="no buffer";
+        else {
+            CATransform3D t=CATransform3DMakeScale(n,n,1);
+            atomic_store(&cvdmg.force,1);cvdmg.preValid=0;   /* a full render, never clipped */
+            /* lab 2 t118: the glass path (arm-display/glass) shades in points; it is told this render's N px per point */
+            static void (*glassScale)(int);static int glassLooked;
+            if(!glassLooked){glassLooked=1;*(void **)&glassScale=dlsym(RTLD_DEFAULT,"frostline_glass_render_scale");}
+            if(glassScale)glassScale((int)n);
+            ok=_renderDisplayLayer(_port,(__bridge CFStringRef)_display.name,_context.contextId,root,_nativeBuffer,0,0,&t,0.0,0);
+            if(glassScale)glassScale(1);
+            t1=nowNS();
+            if(!ok)why="render failed";
+            else {
+                size_t row=_api.rowBytes(_nativeBuffer);const unsigned char *px=_api.data(_nativeBuffer);
+                snprintf(path,sizeof(path),"/frames/frostline-native-shot-%llu.bgra",seq);snprintf(tmp,sizeof(tmp),"%s.tmp",path);
+                int out=px && row>=(size_t)W*4 ? open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644) : -1;
+                if(out<0){ok=NO;why="write failed";}
+                else {
+                    for(uint32_t y=0;y<H && ok;y++)if(write(out,px+(size_t)y*row,(size_t)W*4)!=(ssize_t)W*4){ok=NO;why="write failed";}
+                    close(out);if(ok && rename(tmp,path)){ok=NO;why="rename failed";}
+                }
+                t2=nowNS();
+            }
+        }
+    }
+    jl=snprintf(json,sizeof(json),"{\"seq\":%llu,\"ok\":%s,\"w\":%u,\"h\":%u,\"scale\":%u,\"format\":\"bgra\",\"render_ms\":%.1f,"
+        "\"write_ms\":%.1f,\"error\":\"%s\"}\n",seq,ok?"true":"false",W,H,n,(t1-t0)/1e6,(t2-t1)/1e6,why);
+    snprintf(path,sizeof(path),"/frames/frostline-native-shot-%llu.json",seq);snprintf(tmp,sizeof(tmp),"%s.tmp",path);
+    int out=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+    if(out>=0){if(write(out,json,(size_t)jl)!=jl){}close(out);rename(tmp,path);}
+    fprintf(stderr,"frostline-native-shot seq=%llu ok=%d %ux%u scale=%u render_ms=%.1f write_ms=%.1f %s\n",seq,ok,W,H,n,(t1-t0)/1e6,(t2-t1)/1e6,why);
+}
 static int cvPacingMode(void) {
     static int mode=-1;
     if(mode<0){const char *v=getenv("FROSTLINE_FRAME_PACING");mode=!v?0:!strcmp(v,"damage")?2:!strcmp(v,"diag")?1:0;}
@@ -1594,6 +1725,7 @@ static void *cvCommitProbe(void *unused){
      * when damage history is off or its pins were refused. A carried no-op box that has come due is rendered. */
     if(cvdmg.mode>=2 && cvdmg.carry[2]>0 && now-cvdmg.memoRenderNS>=4*(cvPace.periodNS?cvPace.periodNS:16667000ull))want=YES;
     if(cvdmg.mode>=2 && cvdmg.glassAnim)want=YES;   /* a glass face is easing (no commit drives it) */
+    if(cvNativeRequested())want=YES;   /* lab 3 v126: screenshot --native */
     if(cvdmg.mode>=2 && cvdmg.settleMs && cvdmg.clippedSinceFull && now-cvdmg.lastChangeNS>=(uint64_t)cvdmg.settleMs*1000000ull){   /* L4-0089 */
         cvdmg.clippedSinceFull=0;cvdmg.settleFull=1;want=YES;}
     /* canon4.12 r14: L4-0071's hold is kept for the damage-off path (lab 4: without it dmgoff idles at 184-307 %). */

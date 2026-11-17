@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <unistd.h>
 #include <dlfcn.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <sys/attr.h>
 #include <unistd.h>
 #import <objc/runtime.h>
@@ -290,6 +291,55 @@ static void ls_register_error(NSString *path) {
 // was empty and e.g. NSFileProviderManager found no File Provider extension). LaunchServices' installer dictionary takes them under
 // _LSBundlePlugins: bundle id -> the extension's Info.plist plus its Path (the shape MobileInstallation hands over). URL registration
 // (registerApplication:) is find-only on iOS (-9499 for any bundle not yet registered; lab 2 C54), so this is the registration route.
+// lab 2 t117: an app extension's data container, as installd creates it at install (containermanagerd class 4, PluginKitPlugin
+// data, identifier = the extension's bundle id) and hands to LaunchServices with the plugin ("Container" + IsContainerized).
+// Without it -[LSApplicationExtensionRecord dataContainerURL] is nil and chronod drops every widget extension ("LS doesn't
+// have a data container URL", ChronoKit noDataContainerURL; MEASURED lab 3 v125 kit c438q, DIProbeWidgets). The call is
+// libsystem_containermanager's (class, identifier, transient, create, persona, &error); 7 and 13 are its group classes.
+// FROSTLINE_APPEX_CONTAINER=0 = off.
+static NSString *ls_appex_container(NSString *xid) {
+	static char *(*lookup)(uint64_t, const char *, bool, bool, void *, uint64_t *);
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		const char *off = getenv("FROSTLINE_APPEX_CONTAINER");
+		if (off && !strcmp(off, "0")) return;
+		lookup = (char *(*)(uint64_t, const char *, bool, bool, void *, uint64_t *))dlsym(RTLD_DEFAULT, "container_create_or_lookup_path_for_current_user");
+	});
+	if (!lookup) return nil;
+	uint64_t err = 0;
+	char *p = lookup(4, xid.UTF8String, false, true, NULL, &err);
+	NSString *r = p ? [NSString stringWithUTF8String:p] : nil;
+	free(p);
+	if (![r containsString:@"PluginKitPlugin"]) r = nil;   // only a plugin data container (guards the class number)
+	const char *how = r ? "containermanagerd" : "created";
+	if (!r) {
+		// containermanagerd refuses this helper (MEASURED lab 2 t117: err=55; installd holds the container-manager entitlement).
+		// Create the container as containermanagerd lays it out, as run.py C106 does for group containers: the PluginKitPlugin
+		// class directory under the device home's Containers, a UUID stable per identifier, the metadata file it reads back.
+		unsigned char h[CC_SHA256_DIGEST_LENGTH];
+		NSData *in = [[@"frostline-plugin:" stringByAppendingString:xid] dataUsingEncoding:NSUTF8StringEncoding];
+		CC_SHA256(in.bytes, (CC_LONG)in.length, h);
+		h[6] = (h[6] & 0x0f) | 0x50; h[8] = (h[8] & 0x3f) | 0x80;   // RFC 4122 shape (name-based)
+		NSString *uuid = [[[NSUUID alloc] initWithUUIDBytes:h] UUIDString];
+		NSString *dir = [NSString pathWithComponents:@[NSHomeDirectory(), @"Containers/Data/PluginKitPlugin", uuid]];
+		NSFileManager *fm = [NSFileManager defaultManager];
+		for (NSString *sub in @[@"Documents", @"Library/Caches", @"Library/Preferences", @"SystemData", @"tmp"])
+			[fm createDirectoryAtPath:[dir stringByAppendingPathComponent:sub] withIntermediateDirectories:YES attributes:nil error:nil];
+		NSString *meta = [dir stringByAppendingPathComponent:@".com.apple.mobile_container_manager.metadata.plist"];
+		if (![fm fileExistsAtPath:meta]) {
+			NSDictionary *md = @{@"MCMMetadataIdentifier": xid, @"MCMMetadataContentClass": @4, @"MCMMetadataSchemaVersion": @1,
+			                     @"MCMMetadataUUID": uuid, @"MCMMetadataInfo": @{}};
+			NSData *b = [NSPropertyListSerialization dataWithPropertyList:md format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+			[b writeToFile:meta atomically:YES];
+		}
+		BOOL isdir = NO;
+		r = [fm fileExistsAtPath:dir isDirectory:&isdir] && isdir ? dir : nil;
+	}
+	fprintf(stderr, "frostline-lsregister appex-container %s path=%s via=%s cm_err=%llu\n", xid.UTF8String, r.UTF8String ?: "(null)", how,
+	        (unsigned long long)err);
+	return r;
+}
+
 static NSDictionary *ls_plugin_dicts(NSString *path, NSString *bid) {
 	NSMutableDictionary *out = [NSMutableDictionary dictionary];
 	for (NSString *sub in @[@"PlugIns", @"Extensions"]) {
@@ -301,6 +351,8 @@ static NSDictionary *ls_plugin_dicts(NSString *path, NSString *bid) {
 			NSString *xid = info[@"CFBundleIdentifier"];
 			if (!xid) { fprintf(stderr, "frostline-lsregister plugin no-bundle-id %s\n", xp.UTF8String); continue; }
 			info[@"Path"] = xp; info[@"PluginOwnerBundleID"] = bid;
+			NSString *cont = ls_appex_container(xid);   // lab 2 t117
+			if (cont) { info[@"Container"] = cont; info[@"IsContainerized"] = @YES; }
 			out[xid] = info;
 			fprintf(stderr, "frostline-lsregister plugin app=%s %s point=%s\n", bid.UTF8String, xid.UTF8String,
 			        [info[@"NSExtension"][@"NSExtensionPointIdentifier"] ?: info[@"EXAppExtensionAttributes"][@"EXExtensionPointIdentifier"] ?: @"?" UTF8String]);
@@ -432,7 +484,8 @@ int main(int argc, char **argv) {
 			  id rec = rc ? [[rc alloc] initWithBundleIdentifier:bid allowPlaceholder:NO error:&re] : nil;
 			  NSArray *exts = [rec respondsToSelector:NSSelectorFromString(@"applicationExtensionRecords")] ? [[rec valueForKey:@"applicationExtensionRecords"] allObjects] : nil;
 			  NSMutableString *ids = [NSMutableString string];
-			  for (id x in exts) [ids appendFormat:@"%@(%@) ", [x valueForKey:@"bundleIdentifier"], [[x valueForKey:@"extensionPointRecord"] valueForKey:@"identifier"]];
+			  for (id x in exts) [ids appendFormat:@"%@(%@ data=%@) ", [x valueForKey:@"bundleIdentifier"], [[x valueForKey:@"extensionPointRecord"] valueForKey:@"identifier"],
+			                      [x respondsToSelector:NSSelectorFromString(@"dataContainerURL")] ? [((id (*)(id, SEL))objc_msgSend)(x, NSSelectorFromString(@"dataContainerURL")) path] : @"?"];   // lab 2 t117: data container readback
 			  fprintf(stderr, "frostline-lsregister extensions app=%s n=%lu %s%s\n", bid.UTF8String, (unsigned long)exts.count, ids.UTF8String, re ? re.description.UTF8String : ""); }
 			LSApplicationProxy *px = [NSClassFromString(@"LSApplicationProxy") applicationProxyForIdentifier:bid];
 			{ SEL ev = NSSelectorFromString(@"entitlementValueForKey:ofClass:");   // lab 2 C83: what LaunchServices answers back

@@ -52,6 +52,7 @@ static _Atomic int sa_visible;
 static struct {
     mach_port_t reply; mach_msg_type_name_t reply_type; int token; pid_t pid;
     NSString *title, *message; sa_button buttons[3]; int nbuttons; unsigned serial; NSDictionary *request;
+    CGRect frames[3]; NSString *icon;   /* lab 2 t117: platter, title, message; header image path */
 } sa_cur;
 static unsigned sa_serial;
 /* lab 2 C50: requests that arrive while an alert is up wait here, in order, as SpringBoard queues alerts (each entry:
@@ -97,16 +98,21 @@ static CGColorRef sa_rgba(double r, double g, double b, double a) {
     return c;
 }
 
-static NSAttributedString *sa_text(NSString *s, CGFloat size, BOOL bold, CGColorRef color) {
+static NSAttributedString *sa_text_aligned(NSString *s, CGFloat size, BOOL bold, CGColorRef color, CTTextAlignment align, CGFloat line) {
     CTFontRef font = CTFontCreateUIFontForLanguage(bold ? kCTFontUIFontEmphasizedSystem : kCTFontUIFontSystem, size, NULL);
-    CTTextAlignment align = kCTTextAlignmentCenter;
-    CTParagraphStyleSetting set = { kCTParagraphStyleSpecifierAlignment, sizeof(align), &align };
-    CTParagraphStyleRef para = CTParagraphStyleCreate(&set, 1);
+    CTParagraphStyleSetting set[3] = { { kCTParagraphStyleSpecifierAlignment, sizeof(align), &align },
+                                       { kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(line), &line },
+                                       { kCTParagraphStyleSpecifierMaximumLineHeight, sizeof(line), &line } };
+    CTParagraphStyleRef para = CTParagraphStyleCreate(set, line > 0 ? 3 : 1);
     NSDictionary *attrs = @{ (__bridge id)kCTFontAttributeName: (__bridge id)font, (__bridge id)kCTForegroundColorAttributeName: (__bridge id)color,
                              (__bridge id)kCTParagraphStyleAttributeName: (__bridge id)para };
     NSAttributedString *a = [[NSAttributedString alloc] initWithString:s ?: @"" attributes:attrs];
     CFRelease(font); CFRelease(para);
     return a;
+}
+
+static NSAttributedString *sa_text(NSString *s, CGFloat size, BOOL bold, CGColorRef color) {
+    return sa_text_aligned(s, size, bold, color, kCTTextAlignmentCenter, 0);
 }
 
 static CGFloat sa_height(NSAttributedString *a, CGFloat width) {
@@ -117,10 +123,52 @@ static CGFloat sa_height(NSAttributedString *a, CGFloat width) {
     return ceil(sz.height);
 }
 
+/* lab 2 t117: line count and first baseline (from the frame top) of `a` set in `width`, as CoreText lays it out, so a
+ * text layer can be placed by its baselines (iOS 26 alerts are specified by baseline pitch, see sa_draw). */
+static int sa_lines(NSAttributedString *a, CGFloat width, CGFloat *first_baseline) {
+    *first_baseline = 0;
+    if (!a.length) return 0;
+    CTFramesetterRef fs = CTFramesetterCreateWithAttributedString((__bridge CFAttributedStringRef)a);
+    CGFloat H = 4000;
+    CGPathRef path = CGPathCreateWithRect(CGRectMake(0, 0, width, H), NULL);
+    CTFrameRef fr = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL);
+    CFArrayRef lines = CTFrameGetLines(fr);
+    int n = (int)CFArrayGetCount(lines);
+    if (n) { CGPoint o; CTFrameGetLineOrigins(fr, CFRangeMake(0, 1), &o); *first_baseline = H - o.y; }
+    CFRelease(fr); CGPathRelease(path); CFRelease(fs);
+    return n;
+}
+
 static CATextLayer *sa_text_layer(NSAttributedString *a, CGRect frame) {
     CATextLayer *t = [CATextLayer layer];
     t.string = a; t.wrapped = YES; t.alignmentMode = kCAAlignmentCenter; t.contentsScale = 1; t.frame = frame;
     return t;
+}
+
+/* lab 2 t117: `a` set in `width`, one text layer per line, line i's baseline at first_baseline + i * pitch (CATextLayer keeps
+ * the font's own line height and ignores a paragraph line height: MEASURED 20/18 pt pitch where Apple's alert has 22/20).
+ * Returns the frame covering the lines (zero when empty). */
+static CGRect sa_add_lines(CALayer *content, NSAttributedString *a, CGFloat x, CGFloat width, CGFloat first_baseline, CGFloat pitch) {
+    if (!a.length) return CGRectZero;
+    CTFramesetterRef fs = CTFramesetterCreateWithAttributedString((__bridge CFAttributedStringRef)a);
+    CGPathRef path = CGPathCreateWithRect(CGRectMake(0, 0, width, 4000), NULL);
+    CTFrameRef fr = CTFramesetterCreateFrame(fs, CFRangeMake(0, 0), path, NULL);
+    CFArrayRef lines = CTFrameGetLines(fr);
+    CGRect all = CGRectZero;
+    for (CFIndex i = 0; i < CFArrayGetCount(lines); i++) {
+        CTLineRef line = (CTLineRef)CFArrayGetValueAtIndex(lines, i);
+        CFRange r = CTLineGetStringRange(line);
+        CGFloat asc = 0, desc = 0, lead = 0;
+        CTLineGetTypographicBounds(line, &asc, &desc, &lead);
+        NSAttributedString *sub = [a attributedSubstringFromRange:NSMakeRange((NSUInteger)r.location, (NSUInteger)r.length)];
+        CGFloat b = first_baseline + pitch * (CGFloat)i;
+        CGRect f = CGRectMake(x, b - asc, width + 4, ceil(asc + desc) + 2);   /* +4: no re-wrap of a line set at `width` */
+        CATextLayer *t = sa_text_layer(sub, f); t.wrapped = NO; t.alignmentMode = kCAAlignmentNatural;
+        [content addSublayer:t];
+        all = CGRectIsEmpty(all) ? f : CGRectUnion(all, f);
+    }
+    CFRelease(fr); CGPathRelease(path); CFRelease(fs);
+    return all;
 }
 
 static void sa_write_state(const char *state, int answer) {
@@ -134,6 +182,11 @@ static void sa_write_state(const char *state, int answer) {
                          @"center": @[@((int)CGRectGetMidX(f)), @((int)CGRectGetMidY(f))] }];
     }
     d[@"buttons"] = bs;
+    for (int i = 0; i < 3; i++) {   /* lab 2 t117: platter, title and message frames (the Alert element and its texts) */
+        CGRect f = sa_cur.frames[i];
+        if (!CGRectIsEmpty(f)) d[@[@"platter", @"title_frame", @"message_frame"][i]] = @[@(f.origin.x), @(f.origin.y), @(f.size.width), @(f.size.height)];
+    }
+    if (sa_cur.icon) d[@"header_image"] = sa_cur.icon;
     NSMutableDictionary *req = [NSMutableDictionary dictionary];   /* the request's scalar keys, for agents and diagnosis */
     for (NSString *k in sa_cur.request)
         if ([sa_cur.request[k] isKindOfClass:NSString.class] || [sa_cur.request[k] isKindOfClass:NSNumber.class]) req[k] = sa_cur.request[k];
@@ -147,51 +200,95 @@ static void sa_write_state(const char *state, int answer) {
     close(fd);
 }
 
-/* Builds the alert in the overlay (iOS 26 system alert proportions: 300 pt platter, 20 pt insets, capsule buttons). */
+static CGImageRef sa_icon_image(NSString *path);
+
+/* Builds the alert in the overlay with iOS 26's SpringBoard alert metrics (lab 2 t117; was a 300 pt platter with centred
+ * text, so a flow written on Apple's simulator tapped beside or below the buttons: Overland's "Allow" at 275,563 missed
+ * our button at y 475-523, and 7 parity steps sat behind the prompt). MEASURED on Apple's iOS 26.5 simulator captures
+ * (iPhone 17 Pro, @3x; Zulip/ntfy notification prompts, Every Door location prompt, Overland Motion prompt, XCUITest rects):
+ *   platter 320 pt wide, centred on the screen's safe area (y centre 451 = (62 + 874 - 34) / 2), corner radius ~34;
+ *   title 17 pt semibold and message 15 pt regular (secondary label colour), both left-aligned, 30 pt insets (260 pt wide);
+ *   title baselines every 22 pt, the first 37.33 pt below the platter top; message baselines every 20 pt, the first
+ *   26.33 pt below the last title baseline; buttons 48 pt capsules, 24.33 pt below the last text baseline, 16 pt insets,
+ *   8 pt apart: two side by side (140 pt each), three or more stacked (288 pt); 15.33 pt below the last button.
+ *   A header image (tccd's privacy prompts send SBUserNotificationHeaderImagePath: the service icon with the privacy
+ *   hand badge) is 64 pt at (26, 20) and moves the first title baseline to 126.33 (Overland: Allow at y 538.67-586.67,
+ *   XCUITest rect). */
 static void sa_draw(void) {
     CALayer *ov = cv_system_overlay_layer();
     CALayer *root = sa_alert_root;
     BOOL dark = sa_dark();
     CGColorRef label = dark ? sa_rgba(1, 1, 1, 1) : sa_rgba(0, 0, 0, 1);
-    CGFloat W = 300, inset = 20, y = 24, bw = W - 2 * inset;
-    NSAttributedString *title = sa_text(sa_cur.title, 17, YES, label), *msg = sa_text(sa_cur.message, 15, NO, label);
-    CGFloat th = sa_height(title, bw), mh = sa_height(msg, bw);
+    CGColorRef secondary = dark ? sa_rgba(0.922, 0.922, 0.961, 0.6) : sa_rgba(0.235, 0.235, 0.263, 0.6);
+    const CGFloat W = 320, tin = 30, tw = W - 2 * tin, bin = 16, bw = W - 2 * bin, bh = 48, gap = 8, icon = 64;
+    NSAttributedString *title = sa_text_aligned(sa_cur.title, 17, YES, label, kCTTextAlignmentNatural, 0),
+                       *msg = sa_text_aligned(sa_cur.message, 15, NO, secondary, kCTTextAlignmentNatural, 0);
+    CGFloat tb0, mb0;
+    int tl = sa_lines(title, tw, &tb0), ml = sa_lines(msg, tw, &mb0);
+    CGImageRef img = sa_cur.icon ? sa_icon_image(sa_cur.icon) : NULL;
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     root.sublayers = nil;
     CALayer *dim = [CALayer layer]; dim.frame = ov.bounds; dim.backgroundColor = sa_rgba(0, 0, 0, dark ? 0.48 : 0.2);
     [root addSublayer:dim];
     CALayer *plat = [CALayer layer];
-    plat.backgroundColor = dark ? sa_rgba(0.17, 0.17, 0.18, 0.97) : sa_rgba(0.97, 0.97, 0.97, 0.97);
+    plat.backgroundColor = dark ? sa_rgba(0.17, 0.17, 0.18, 0.97) : sa_rgba(0.925, 0.925, 0.925, 0.98);
     plat.cornerRadius = 34; plat.masksToBounds = YES;
     CALayer *content = [CALayer layer];
-    if (th) { [content addSublayer:sa_text_layer(title, CGRectMake(inset, y, bw, th))]; y += th + 6; }
-    if (mh) { [content addSublayer:sa_text_layer(msg, CGRectMake(inset, y, bw, mh))]; y += mh; }
-    y += 20;
-    CGFloat bh = 48, gap = 8;
+    CGFloat base = sa_cur.icon ? 20 + icon + 42.33 : 37.33;   /* the first text baseline */
+    CGRect tf = CGRectZero, mf = CGRectZero;
+    if (sa_cur.icon) {
+        CALayer *ic = [CALayer layer]; ic.frame = CGRectMake(26, 20, icon, icon);
+        if (img) { ic.contents = (__bridge id)img; ic.contentsGravity = kCAGravityResizeAspect; }
+        else { ic.backgroundColor = dark ? sa_rgba(1, 1, 1, 0.12) : sa_rgba(0, 0, 0, 0.06); ic.cornerRadius = 14; }
+        [content addSublayer:ic];
+    }
+    CGFloat last = base - 26.33;   /* the last baseline so far (no title: the message takes the title's place) */
+    if (tl) {
+        tf = sa_add_lines(content, title, tin, tw, base, 22);
+        last = base + 22 * (tl - 1);
+    }
+    if (ml) {
+        CGFloat b = last + 26.33;
+        mf = sa_add_lines(content, msg, tin, tw, b, 20);
+        last = b + 20 * (ml - 1);
+    }
+    CGFloat y = (tl || ml) ? last + 24.33 : 20;
     BOOL row = sa_cur.nbuttons == 2;
+    if (row) {   /* side by side only when both titles fit on one line, as UIKit's alert does */
+        for (int i = 0; i < 2; i++) {
+            NSAttributedString *bt = sa_text(sa_cur.buttons[i].title, 17, NO, label);
+            CGFloat fb; if (sa_lines(bt, (bw - gap) / 2 - 16, &fb) > 1) row = NO;
+        }
+    }
     CGRect local[3];
     for (int i = 0; i < sa_cur.nbuttons; i++) {
-        local[i] = row ? CGRectMake(inset + i * ((bw - gap) / 2 + gap), y, (bw - gap) / 2, bh) : CGRectMake(inset, y, bw, bh);
+        local[i] = row ? CGRectMake(bin + i * ((bw - gap) / 2 + gap), y, (bw - gap) / 2, bh) : CGRectMake(bin, y, bw, bh);
         if (!row) y += bh + gap;
     }
-    if (row || !sa_cur.nbuttons) y += row ? bh : 0; else y -= gap;
-    CGFloat H = y + inset;
-    CGRect pf = CGRectMake(floor((FL_SCREEN_PT_W - W) / 2), floor((FL_SCREEN_PT_H - H) / 2), W, H);
+    if (row) y += bh; else if (sa_cur.nbuttons) y -= gap;
+    CGFloat H = y + 15.33;
+    CGFloat top = (FL_SAFE_TOP + FL_SCREEN_PT_H - FL_SAFE_BOTTOM) / 2 - H / 2;
+    top = round(top * 3) / 3;   /* on Apple's 1/3 pt grid */
+    CGRect pf = CGRectMake(floor((FL_SCREEN_PT_W - W) / 2), top, W, H);
     plat.frame = pf; content.frame = plat.bounds;
     for (int i = 0; i < sa_cur.nbuttons; i++) {
         CALayer *b = [CALayer layer]; b.frame = local[i]; b.cornerRadius = bh / 2;
-        b.backgroundColor = dark ? sa_rgba(1, 1, 1, 0.12) : sa_rgba(0, 0, 0, 0.06);
+        b.backgroundColor = dark ? sa_rgba(1, 1, 1, 0.12) : sa_rgba(0, 0, 0, 0.12);
         [content addSublayer:b];
-        NSAttributedString *bt = sa_text(sa_cur.buttons[i].title, 17, sa_cur.buttons[i].response == preferred, label);
-        CGFloat h = sa_height(bt, local[i].size.width - 8);
-        [content addSublayer:sa_text_layer(bt, CGRectMake(local[i].origin.x + 4, local[i].origin.y + floor((bh - h) / 2), local[i].size.width - 8, h))];
+        NSAttributedString *bt = sa_text(sa_cur.buttons[i].title, 17, NO, label);
+        CGFloat h = sa_height(bt, local[i].size.width - 16);
+        [content addSublayer:sa_text_layer(bt, CGRectMake(local[i].origin.x + 8, local[i].origin.y + floor((bh - h) / 2), local[i].size.width - 16, h))];
         sa_cur.buttons[i].frame = CGRectOffset(local[i], pf.origin.x, pf.origin.y);
     }
+    sa_cur.frames[0] = pf;
+    sa_cur.frames[1] = CGRectIsEmpty(tf) ? CGRectZero : CGRectOffset(tf, pf.origin.x, pf.origin.y);
+    sa_cur.frames[2] = CGRectIsEmpty(mf) ? CGRectZero : CGRectOffset(mf, pf.origin.x, pf.origin.y);
     [plat addSublayer:content];
     [root addSublayer:plat];
     ov.hidden = NO;
     [CATransaction commit];
     [CATransaction flush];
+    if (img) CGImageRelease(img);
 }
 
 static void sa_hide(void) {
@@ -307,6 +404,8 @@ static void sa_show_locked(NSDictionary *d, mach_port_t reply, mach_msg_type_nam
     } else { sa_cur.reply = reply; sa_cur.reply_type = rtype; }
     sa_cur.token = token; sa_cur.pid = pid; sa_cur.serial = ++sa_serial; sa_cur.request = d;
     sa_cur.title = sa_str(d, @"AlertHeader") ?: @""; sa_cur.message = sa_str(d, @"AlertMessage") ?: @"";
+    /* lab 2 t117: tccd's privacy prompts carry the header image (service icon + privacy hand badge, a file it writes) */
+    sa_cur.icon = sa_str(d, @"SBUserNotificationHeaderImagePath") ?: sa_str(d, @"SBUserNotificationIconImagePath");
     NSString *def = sa_str(d, @"DefaultButtonTitle"), *alt = sa_str(d, @"AlternateButtonTitle"), *oth = sa_str(d, @"OtherButtonTitle");
     /* SpringBoard: a missing DefaultButtonTitle shows no default button when other buttons exist (MEASURED: tccd's camera
      * and contacts requests carry Alternate "Don't Allow" + Other "Allow"/"Continue" only), else CF's "OK".
@@ -327,9 +426,9 @@ static void sa_show_locked(NSDictionary *d, mach_port_t reply, mach_msg_type_nam
     }
     atomic_store(&sa_visible, 1);
     sa_draw();
-    SA_LOG("show serial=%u pid=%d title=\"%s\" message=\"%s\" buttons=%d default=\"%s\" alternate=\"%s\" other=\"%s\" preferred=%d\n", sa_cur.serial, pid,
+    SA_LOG("show serial=%u pid=%d title=\"%s\" message=\"%s\" buttons=%d default=\"%s\" alternate=\"%s\" other=\"%s\" preferred=%d header_image=%s\n", sa_cur.serial, pid,
            sa_cur.title.UTF8String, [[sa_cur.message stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String],
-           sa_cur.nbuttons, def.UTF8String ?: "", alt.UTF8String ?: "", oth.UTF8String ?: "", preferred);
+           sa_cur.nbuttons, def.UTF8String ?: "", alt.UTF8String ?: "", oth.UTF8String ?: "", preferred, sa_cur.icon.UTF8String ?: "-");
     sa_write_state("visible", -1);
     if (sa_policy >= 0) {
         /* Button roles: with an Other button, Other is the positive answer and the refusal is Default when present

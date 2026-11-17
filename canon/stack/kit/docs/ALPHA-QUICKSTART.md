@@ -6,10 +6,10 @@ by the CLI's own argument parser before each release: `canon/stack/kit/alpha_doc
 object when piped or with `--json`; on a terminal it prints short text.
 
 Everything below assumes the machine is set up. If not, run the installer you downloaded next to the kit first:
-`sudo bash ./install-canon4.37.1.sh --yes` (the name carries the release; one line per step; the full log is
+`sudo bash ./install-canon4.37.2.sh --yes` (the name carries the release; one line per step; the full log is
 `/var/log/frostline-install.log`). Use `bash`: a downloaded installer is not executable, so `sudo ./install-...sh` answers
 "command not found". Use `--yes`: without it the installer stops and asks one question, and an agent has no terminal to
-answer on. `frostline --version` names the release you are on (for example `canon 4.37.1`) and the kit's content hash.
+answer on. `frostline --version` names the release you are on (for example `canon 4.37.2`) and the kit's content hash.
 
 What needs more than the installer:
 
@@ -50,6 +50,7 @@ names the ones worth trying (for example `frostline up MyApp --variant noindiumm
 
 ```sh
 frostline screenshot                     # a PNG under the run dir (or: frostline screenshot /tmp/s.png)
+sudo -u frostline /opt/frostline/bin/frostline screenshot --native /var/tmp/s3.png   # at the app's scale (1206 x 2622 px with up --scale 3); service account only in 4.37.2
 frostline ui-tree                        # what is on screen: labels, text, positions
 frostline ui-tree --json                 # the same as JSON (nodes have x/y/width/height)
 frostline tap 200 400                    # tap a point (points = pixels at 1x; 402x874)
@@ -76,6 +77,8 @@ frostline audio --window 0.5 --per-window          # RMS and peak for every half
 frostline audio --out sound.wav                    # copy the WAV next to you
 frostline record /tmp/game --seconds 5 --region 0,120,402,600 --video   # count changed pixels in a viewport
 frostline up MyApp --time-scale 4                  # device clocks at 1/4: a slow renderer completes every frame
+frostline up MyApp --scale 3                       # the app sees an iPhone's 3x screen (default 1 in this release)
+frostline up MyApp --language fr-FR --locale fr_FR # device language and region (a new device is en-US)
 ```
 
 `--time-scale N` (2..1000) slows only the device clocks; `up` still returns in host wall-clock time.
@@ -154,7 +157,7 @@ other launches. Setup and update are for admins.
 ```sh
 frostline update --from ./frostline-kit.tar --sha256 HEX   # from your admin account, WITHOUT sudo; apps and data are kept
 frostline update --rollback                                # back to the kit you came from
-frostline --version                                        # the release (canon 4.37.1) and kit hash, and where its source is
+frostline --version                                        # the release (canon 4.37.2) and kit hash, and where its source is
 ```
 
 The first app after an update builds the new kit's runtime view (about 30 s). See ALPHA-UPDATE.md.

@@ -267,9 +267,11 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
                     encoding:NSUTF8StringEncoding] : @"LCD";
             if (!e && ([main displayId]!=resource.display_id || !expectedName.length || ![[main name] isEqual:expectedName] ||
                 ![[context displayConfiguration] isEqual:display] ||
-                !CGSizeEqualToSize([display pixelSize],CGSizeMake(resource.width,resource.height)) ||
+                /* lab 3 v126: apps see the 1x framebuffer's points at scale N (fl_screen_app_scale): 402N x 874N px */
+                !fl_screen_app_scale() ||
+                !CGSizeEqualToSize([display pixelSize],CGSizeMake(resource.width*fl_screen_app_scale(),resource.height*fl_screen_app_scale())) ||
                 !CGRectEqualToRect([display bounds],CGRectMake(0,0,resource.width/resource.scale,resource.height/resource.scale)) ||
-                [(id<CVProviderScale>)display scale]!=resource.scale))e=ENODEV;
+                [(id<CVProviderScale>)display scale]!=resource.scale*fl_screen_app_scale()))e=ENODEV;
         }
     }
     /* Re-read after synchronous CADisplay/UIS producer callouts. The C owner

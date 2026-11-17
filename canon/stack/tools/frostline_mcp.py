@@ -94,7 +94,10 @@ TOOLS = [
           'clear_state': {'type': 'boolean', 'description': 'erase this app\'s saved data on this device first (a fresh install)'},
           'auto_allow_alerts': {'type': 'boolean', 'description': 'answer permission alerts with Allow at once (CI)'},
           'status_bar_941': {'type': 'boolean', 'description': 'a tidy status bar: 9:41, full bars, full battery'},
-          'location': {'type': 'string', 'description': 'the simulated location LAT,LON'}})),
+          'location': {'type': 'string', 'description': 'the simulated location LAT,LON'},
+          # lab 4 t92
+          'language': {'type': 'string', 'description': 'the device language, e.g. fr-FR (default: the device\'s; a new device has en-US)'},
+          'locale': {'type': 'string', 'description': 'the device region format, e.g. fr_FR (default: from language, else en_US)'}})),
     ('apps', 'List the apps added on this box (frostline add): name, version, bundle id. Pass a name as up\'s app.', obj()),
     ('down', 'End the session: PID-scoped teardown of this launch only; reports leftover processes (should be []).', obj()),
     ('relaunch', 'Native app relaunch: kill and restart the app process (with its DisplayHost/FrontBoard host, daemons and '
@@ -459,6 +462,8 @@ def argv_for(name, a):
         flag(args, 'auto-allow-alerts', bool(a.get('auto_allow_alerts')))
         flag(args, 'status-bar-941', bool(a.get('status_bar_941')))
         flag(args, 'location', a.get('location'))
+        flag(args, 'language', a.get('language'))   # lab 4 t92
+        flag(args, 'locale', a.get('locale'))
         return args
     if name == 'double_tap':
         args = ['double-tap', a['x'], a['y']]

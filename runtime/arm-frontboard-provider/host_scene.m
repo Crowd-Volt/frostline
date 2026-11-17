@@ -683,8 +683,10 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
         !signature(display,@selector(pixelSize),"{CGSize=dd}16@0:8") ||
         !signature(display,@selector(scale),"d16@0:8") ||
         !CGRectEqualToRect([display bounds],CGRectMake(0,0,FL_SCREEN_PT_W,FL_SCREEN_PT_H)) ||
-        !CGSizeEqualToSize([display pixelSize],CGSizeMake(FL_SCREEN_PX_W,FL_SCREEN_PX_H)) ||
-        [(id<CVPinnedDisplayScale>)display scale]!=(CGFloat)FL_SCREEN_SCALE) {
+        /* lab 3 v126: apps are told scale N (fl_screen_app_scale): 402 x 874 pt, 402N x 874N px */
+        !fl_screen_app_scale() ||
+        !CGSizeEqualToSize([display pixelSize],CGSizeMake(FL_SCREEN_PX_W*fl_screen_app_scale(),FL_SCREEN_PX_H*fl_screen_app_scale())) ||
+        [(id<CVPinnedDisplayScale>)display scale]!=(CGFloat)(FL_SCREEN_SCALE*fl_screen_app_scale())) {
         if(error)*error=fail(ENOTSUP,@"Genuine main display must match the owned screen_geometry.h display.");return nil;
     }
     _child=child; _audit=[NSData dataWithBytes:&child length:sizeof(child)];
@@ -713,7 +715,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
             !methodOrigin(CVOwnedSettingsCoreClass,@selector(setInterfaceOrientation:),NO,CVOwnedOrientationSetterOffset)) {
             if(error)*error=fail(EPROTO,@"Pinned FBSSceneSettingsCore orientation setter image/origin differs.");return NO;
         }
-        CGSize pixels=[_display pixelSize];
+        CGSize pixels=[_display bounds].size;   /* lab 3 v126: points = the 1x owned framebuffer (pixelSize is 402N x 874N) */
         CVOwnedSceneAuthority *authority=calloc(1,sizeof(*authority));
         int e=authority ? cv_owned_scene_init(authority,(uint32_t)pixels.width,(uint32_t)pixels.height) : ENOMEM;
         if (e) { free(authority); if(error)*error=fail(e,@"Owned scene snapshot authority could not be initialized.");return NO; }
@@ -742,7 +744,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
         !ownedFBSDispatch(settings,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21990,&bounded))
         return fail(EPROTO,@"Orientation/frame/bounds getters do not resolve into the FBS image.");
     long long orientation=[typed interfaceOrientation]; CGRect frame=[typed frame], bounds=[typed bounds];
-    CGSize pixels=[_display pixelSize]; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);
+    CGSize pixels=[_display bounds].size; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);   /* lab 3 v126: points */
     CGRect wantRotated=CGRectMake(0,0,pixels.height,pixels.width);   /* C90: landscape bounds may read back rotated */
     if (orientation!=launchOrientation || !CGRectEqualToRect(frame,want) ||
         !(CGRectEqualToRect(bounds,want) || (launchOrientation>=3 && CGRectEqualToRect(bounds,wantRotated))))
@@ -960,7 +962,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
         }
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
         if (_ownedPortrait) {
-            CGSize pixels=[_display pixelSize]; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);
+            CGSize pixels=[_display bounds].size; CGRect want=CGRectMake(0,0,pixels.width,pixels.height);   /* lab 3 v126: points */
             id<CVPinnedOwnedPortraitSettings> frozen=settings;
             if (!_orientationProof ||
                 !ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL) ||
@@ -1969,7 +1971,9 @@ static uint32_t cvKeyboardContext(void) {
                 snap.geometry=(CVGCAOwnedPortraitGeometry){.policy=CVGCAOwnedPortraitIdentityV1,.flags=0,.settings_epoch=epoch,
                     .scene_frame={f.origin.x,f.origin.y,f.size.width,f.size.height},
                     .scene_bounds={b.origin.x,b.origin.y,b.size.width,b.size.height},
-                    .interface_orientation=[typed interfaceOrientation],.scale=[(id<CVPinnedDisplayScale>)_display scale],
+                    .interface_orientation=[typed interfaceOrientation],
+                    /* lab 3 v126: the composite's scale (the 1x owned framebuffer); the apps' scale N is checked at bind */
+                    .scale=[(id<CVPinnedDisplayScale>)_display scale]/(CGFloat)fl_screen_app_scale(),
                     .scene_to_display={1,0,0,1,0,0}};
             }
         }

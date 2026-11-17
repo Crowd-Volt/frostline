@@ -1286,7 +1286,7 @@ def test_main(argv, fl):
             ts = list(FT._targets(plistlib.load(xf)))
         if a.target_name:
             ts = [t for t in ts if t['BlueprintName'] == a.target_name]
-        logic = [t for t in ts if not t.get('IsAppHostedTestBundle') and not t.get('UITargetAppPath')]
+        logic = [t for t in ts if not t.get('IsAppHostedTestBundle') and not t.get('IsXCTRunnerHostedTestBundle') and not t.get('UITargetAppPath')]
         if len(logic) != 1:
             say('choose one logic-test target with --target (logic: %s; hosted ones need `frostline test` without --headless)'
                 % ', '.join(t['BlueprintName'] for t in logic) or '-')

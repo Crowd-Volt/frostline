@@ -269,7 +269,9 @@ if grep -qs '^[[:space:]]*user_allow_other' /etc/fuse.conf; then warn "fuse" "/e
 
 # ---- 2. packages -----------------------------------------------------------------------------------------------------
 # canon4.15 (lab 3 v34 0223): the kit carries prebuilt DNS-SD and LZFSE helpers, so a C compiler is optional (local fallbacks only)
-PKGS=(python3 git xz-utils zstd curl ca-certificates iproute2 util-linux binutils)
+# lab 4 t90 (clean-box dogfood: `frostline flow` on a scoreboard .json flow failed "drawn check failed: No module named 'PIL'"):
+# flows check pixels (drawn content, colour, frame motion) with Pillow and numpy; they install with binutils in the background.
+PKGS=(python3 git xz-utils zstd curl ca-certificates iproute2 util-linux binutils python3-pil python3-numpy)
 OPT=(gdb strace bpftrace)   # canon4.35.1: build-essential installs after the install (below)
 missing=(); for p in "${PKGS[@]}"; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
 pyv=$(python3 -c 'import sys;print("%d.%d"%sys.version_info[:2])' 2>/dev/null || echo 0); python3 -c 'import sys;sys.exit(sys.version_info<(3,10))' 2>/dev/null && ok "python" "$pyv" || bad "python" "$pyv (needs 3.10+)"
@@ -304,16 +306,20 @@ export DEBIAN_FRONTEND=noninteractive
 # canon4.21 goal 3: binutils (readelf/nm, first needed by setup's first launch, ~10 min later) installs in the background while
 # setup downloads and unpacks; setup's first launch waits for /run/frostline-install-packages.pending to go (MEASURED canon4.21
 # r1 VMs: "Packages (binutils)" 15-23 s in the foreground). Everything else setup needs from the start stays in the foreground.
-LATE=(binutils); early=(); late=()
+LATE=(binutils python3-pil python3-numpy); early=(); late=()
 for p in "${missing[@]}"; do case " ${LATE[*]} " in (*" $p "*) late+=("$p");; (*) early+=("$p");; esac; done
 PKG_MARK=/run/frostline-install-packages.pending; PKG_RC=/run/frostline-install-packages.rc; PKG_PID=""
 [ ${#early[@]} -eq 0 ] || doit "Packages (${early[*]})" apt-get install -y -qq --no-install-recommends "${early[@]}"
 if [ ${#late[@]} -gt 0 ] && [ "$PHASE" = apply ] && [ "$RUN_SETUP" = 1 ]; then
   rm -f "$PKG_RC"; : > "$PKG_MARK"; log "RUN Packages (${late[*]}), in the background: apt-get install ${late[*]}"
-  ( apt-get install -y -qq --no-install-recommends "${late[@]}" >> "$LOG.packages" 2>&1; echo $? > "$PKG_RC"; rm -f "$PKG_MARK" ) &
+  # canon4.37.2 r3: a new VM image's package index can name a version the archive no longer has (MEASURED on a pristine
+  # Ubuntu 24.04 VM: python3-pil 404, apt-get rc 100, the install ended with exit 1). One `apt-get update`, then once more.
+  ( apt_late() { apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "${late[@]}" >> "$LOG.packages" 2>&1; }
+    apt_late || { echo "retry after apt-get update" >> "$LOG.packages"; apt-get update -qq >> "$LOG.packages" 2>&1; apt_late; }
+    echo $? > "$PKG_RC"; rm -f "$PKG_MARK" ) &
   PKG_PID=$!; PKG_T0=$(date +%s)
   printf '  %s%s%s %-30s %sin the background%s\n' "$G" "$OKM" "$N" "Packages (${late[*]})" "$D" "$N"
-elif [ ${#late[@]} -gt 0 ]; then doit "Packages (${late[*]})" apt-get install -y -qq --no-install-recommends "${late[@]}"
+elif [ ${#late[@]} -gt 0 ]; then doit "Packages (${late[*]})" sh -c 'apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@" || { apt-get update -qq; apt-get install -y -qq --no-install-recommends -o DPkg::Lock::Timeout=600 "$@"; }' sh "${late[@]}"
 fi
 [ ${#missing[@]} -eq 0 ] && ok "packages" "${PKGS[*]}"
 # canon4.22 goal 1: Flutter apps draw through the Indium Metal layer, which needs the host's Vulkan driver (lavapipe) and LLVM 19.
@@ -408,6 +414,8 @@ SUDOERS_TMP=$(mktemp /tmp/frostline-sudoers.XXXXXXXX) || { echo "install.sh: can
   # canon4.35.1 (build stream, team box: several frostline-users): the variables the docs tell callers to set; without them
   # FROSTLINE_DEVICE silently did nothing for anyone but the service user (--device worked)
   printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_DEVICE FROSTLINE_DEVICE_SLOTS FROSTLINE_EXEC_SLOTS\""
+  # canon4.37.2: the CPU split switch the known-issues page names (4.37.1: ignored from a user account, the name was dropped here)
+  printf '%s\n' "Defaults>$SVC_USER env_keep += \"FROSTLINE_RESERVE_ON_8\""
   if [ "$ADMIN_RULE" = 1 ] && [ -n "$ADMIN" ]; then
     printf '%s\n' "# The admin who installed Frostline runs it without a password (only this command, only as $SVC_USER):"
     printf '%s\n' "$ADMIN ALL=($SVC_USER) NOPASSWD: $PREFIX/bin/frostline"

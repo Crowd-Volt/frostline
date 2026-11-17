@@ -397,6 +397,75 @@ static void fg_downsample(const fg_dst *d, int k) {
     }
 }
 static int fg_dest_log, fg_space_log;
+/* lab 2 t118: backdrop scale N > 1. `frostline screenshot --native` (lab 3 v126) renders the root at N = 2 or 3, so the glass filter
+ * is handed N px per point, and every glass pass here works in points (1 px = 1 pt, as each presented 1x frame): it returned
+ * untouched and native shots had no glass shading. The destination under the capture box is box-downsampled to that 1x view, the
+ * passes run there unchanged, and the result is written back at N: inside the glass shapes (coverage from the shapes' SDF at N, so
+ * the edges stay sharp) the bilinear-upsampled shaded pixels; outside them only the upsampled change (shadow, outer refraction), so
+ * the page around stays native. The 1x frames never take this path. Off: FROSTLINE_GLASS_NATIVE=0 (the old untouched output). */
+/* The native render's own scale: CA hands the filter backdrop scale 1 there with the surfaces in N px (MEASURED t118 sc: coarse
+ * 73,2383 1060x166 for the 1206x2622 output), so the points/pixels factor is offsets[0] x N. genuine_ca_output.m sets N around
+ * renderNativeShot's render and back to 1 after; every presented frame renders at 1. */
+static int fg_render_n = 1;
+__attribute__((visibility("default"))) void frostline_glass_render_scale(int n) { fg_render_n = n >= 1 && n <= 3 ? n : 1; }
+static uint8_t *fg_nx1, *fg_nxo; static size_t fg_nx_cap; static int fg_nx_log;
+static int fg_nx_off(void) { const char *v = getenv("FROSTLINE_GLASS_NATIVE"); return v && !strcmp(v, "0"); }
+/* d (n px per point; n in (1, 3], 1.5 for a 0.5 backdrop at 3x) -> fg_nx1 at 1x covering d; *x0,*y0,*w,*h: its rect in 1x px.
+ * Each 1x pixel is the mean of the device pixels whose centres fall in it (the nearest one when none does). fg_nxo keeps the
+ * unshaded copy. */
+static int fg_nx_down(const fg_dst *d, float n, int *x0, int *y0, int *w, int *h) {
+    int ax = (int)floorf(d->x0 / n), ay = (int)floorf(d->y0 / n);
+    int bx = (int)ceilf((d->x0 + d->w) / n), by = (int)ceilf((d->y0 + d->h) / n);
+    int W = bx - ax, H = by - ay; size_t need = (size_t)W * H * 4;
+    if (W <= 0 || H <= 0) return 0;
+    if (need > fg_nx_cap) { free(fg_nx1); free(fg_nxo); fg_nx1 = malloc(need); fg_nxo = malloc(need); fg_nx_cap = fg_nx1 && fg_nxo ? need : 0; }
+    if (!fg_nx_cap) return 0;
+    for (int Y = 0; Y < H; Y++) for (int X = 0; X < W; X++) {
+        unsigned a[4] = {0, 0, 0, 0}, c = 0;
+        int ya = (int)ceilf((ay + Y) * n - 0.5f), yb = (int)ceilf((ay + Y + 1) * n - 0.5f), xa = (int)ceilf((ax + X) * n - 0.5f), xb = (int)ceilf((ax + X + 1) * n - 0.5f);
+        if (yb <= ya) { ya = (int)floorf((ay + Y + 0.5f) * n); yb = ya + 1; }
+        if (xb <= xa) { xa = (int)floorf((ax + X + 0.5f) * n); xb = xa + 1; }
+        for (int yy = ya; yy < yb; yy++) { int y = yy - d->y0; if (y < 0 || y >= d->h) continue;
+            for (int xx = xa; xx < xb; xx++) { int x = xx - d->x0; if (x < 0 || x >= d->w) continue;
+                const uint8_t *q = d->px + (long)y * d->st + (long)x * 4; a[0] += q[0]; a[1] += q[1]; a[2] += q[2]; a[3] += q[3]; c++; } }
+        uint8_t *o = fg_nx1 + ((size_t)Y * W + X) * 4;
+        for (int k = 0; k < 4; k++) o[k] = c ? (uint8_t)((a[k] + c / 2) / c) : 0;
+    }
+    memcpy(fg_nxo, fg_nx1, need);
+    *x0 = ax; *y0 = ay; *w = W; *h = H;
+    return 1;
+}
+static void fg_nx_up(const fg_dst *d, float n, int x0, int y0, int W, int H, const fg_shape *sh) {
+    /* the 1x pixels the passes changed bound the work */
+    int cx0 = W, cy0 = H, cx1 = -1, cy1 = -1;
+    for (int Y = 0; Y < H; Y++) { const uint32_t *r = (const uint32_t *)(fg_nx1 + (size_t)Y * W * 4), *o = (const uint32_t *)(fg_nxo + (size_t)Y * W * 4);
+        for (int X = 0; X < W; X++) if (r[X] != o[X]) { if (X < cx0) cx0 = X; if (X > cx1) cx1 = X; if (Y < cy0) cy0 = Y; if (Y > cy1) cy1 = Y; } }
+    if (cx1 < 0) return;
+    int px0 = (int)floorf((x0 + cx0 - 1) * n) - d->x0, py0 = (int)floorf((y0 + cy0 - 1) * n) - d->y0;
+    int px1 = (int)ceilf((x0 + cx1 + 2) * n) - d->x0, py1 = (int)ceilf((y0 + cy1 + 2) * n) - d->y0;
+    if (px0 < 0) px0 = 0; if (py0 < 0) py0 = 0; if (px1 > d->w) px1 = d->w; if (py1 > d->h) py1 = d->h;
+    for (int y = py0; y < py1; y++) {
+        float fy = (y + d->y0 + 0.5f) / n - 0.5f - y0; int Y0 = (int)floorf(fy); float wy = fy - Y0; int Y1 = Y0 + 1;
+        if (Y0 < 0) Y0 = 0; if (Y1 < 0) Y1 = 0; if (Y0 >= H) Y0 = H - 1; if (Y1 >= H) Y1 = H - 1;
+        uint8_t *row = d->px + (long)y * d->st;
+        for (int x = px0; x < px1; x++) {
+            float fx = (x + d->x0 + 0.5f) / n - 0.5f - x0; int X0 = (int)floorf(fx); float wx = fx - X0; int X1 = X0 + 1;
+            if (X0 < 0) X0 = 0; if (X1 < 0) X1 = 0; if (X0 >= W) X0 = W - 1; if (X1 >= W) X1 = W - 1;
+            const uint8_t *r00 = fg_nx1 + ((size_t)Y0 * W + X0) * 4, *r01 = fg_nx1 + ((size_t)Y0 * W + X1) * 4, *r10 = fg_nx1 + ((size_t)Y1 * W + X0) * 4, *r11 = fg_nx1 + ((size_t)Y1 * W + X1) * 4;
+            const uint8_t *o00 = fg_nxo + ((size_t)Y0 * W + X0) * 4, *o01 = fg_nxo + ((size_t)Y0 * W + X1) * 4, *o10 = fg_nxo + ((size_t)Y1 * W + X0) * 4, *o11 = fg_nxo + ((size_t)Y1 * W + X1) * 4;
+            if (!memcmp(r00, o00, 4) && !memcmp(r01, o01, 4) && !memcmp(r10, o10, 4) && !memcmp(r11, o11, 4)) continue;
+            float nx, ny, sd = fg_union_sdf(sh, (x + d->x0 + 0.5f) / n, (y + d->y0 + 0.5f) / n, &nx, &ny);
+            float cov = 0.5f - sd * n; cov = cov < 0 ? 0 : cov > 1 ? 1 : cov;
+            uint8_t *q = row + (long)x * 4;
+            for (int k = 0; k < 4; k++) {
+                float R = (r00[k] * (1 - wx) + r01[k] * wx) * (1 - wy) + (r10[k] * (1 - wx) + r11[k] * wx) * wy;
+                float O = (o00[k] * (1 - wx) + o01[k] * wx) * (1 - wy) + (o10[k] * (1 - wx) + o11[k] * wx) * wy;
+                float v = cov * R + (1 - cov) * (q[k] + R - O);
+                q[k] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v + 0.5f);
+            }
+        }
+    }
+}
 
 static void fg_load_tuning(void) {
     struct stat st; char tp[256];
@@ -734,7 +803,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     float H = kva ? (float)fg_get_float(kva, A_INNER_REFRACTION_HEIGHT, 0) * 4.f : 0;
     float sat = kva ? (float)fg_get_float(kva, A_FACE_SATURATION, 1) : 1;
     float bleed = kva ? (float)fg_get_float(kva, A_BLEED_AMOUNT, 0.35 * H) : 0.35f * H;
-    float scale = offsets && offsets[0] > 0 ? offsets[0] : 0.25f;
+    float scale = (offsets && offsets[0] > 0 ? offsets[0] : 0.25f) * fg_render_n;
     float cx0 = RD(int, s0, 0x30) / scale + bleed, cy0 = RD(int, s0, 0x34) / scale + bleed;
     float cw = RD(int, s0, 0x28) / scale - 2 * bleed, ch = RD(int, s0, 0x2c) / scale - 2 * bleed;
     fg_diag(ctx, s0, H, scale, cx0, cy0, cw, ch);
@@ -744,7 +813,12 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     if (!dk) return;
     if (H < 4 || cw <= 0 || ch <= 0) return;   /* untouched copy of the backdrop */
     int k = scale > 0.99f ? 1 : (int)lroundf(1.f / scale);
-    if (k < 1 || k > 8 || fabsf(k * scale - 1.f) > 0.02f) return;
+    float up = scale > 1.01f ? scale : 1;   /* lab 2 t118: N px per point (screenshot --native) */
+    if (up > 1 && (up > 3.02f || fg_nx_off())) {
+        if (fg_nx_log++ < 8) fprintf(stderr, "frostline-glass-ca native: scale %.3f not drawn (off=%d)\n", scale, fg_nx_off());
+        return;
+    }
+    if (up == 1 && (k < 1 || k > 8 || fabsf(k * scale - 1.f) > 0.02f)) return;
     /* phase I (MEASURED l2i-c3): a glass layer whose backdrop scale is not lifted yet (0.25/0.5: app start, layers UIKit creates
      * while a sheet is presented) can be handed a device-sized output (409x876 at origin -1,-1) instead of one in its
      * 1/k pixel space; drawn there, the glass landed at 1/k of its position (stray 22 px discs at half the 44 pt discs'
@@ -966,6 +1040,22 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         if (!fg_upsample(&d, k, &top, &tst)) return;
         tx0 = d.x0 * k; ty0 = d.y0 * k; tw = d.w * k; th = d.h * k;
     }
+    if (up > 1) {   /* lab 2 t118: the 1x view of the capture box (in the output, N px) */
+        int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sx1 = sx + RD(int, s0, 0x28), sy1 = sy + RD(int, s0, 0x2c);
+        if (sx < d.x0) sx = d.x0; if (sy < d.y0) sy = d.y0; if (sx1 > d.x0 + d.w) sx1 = d.x0 + d.w; if (sy1 > d.y0 + d.h) sy1 = d.y0 + d.h;
+        if (sx1 <= sx || sy1 <= sy) return;
+        /* an output wider or taller than the screen at this factor is in another pixel space (phase I's device-sized output for an
+         * unlifted backdrop): left untouched, as the 1x path leaves it */
+        if (d.w > FL_SCREEN_PX_W * up + 16 || d.h > FL_SCREEN_PX_H * up + 16) {
+            if (fg_nx_log++ < 8) fprintf(stderr, "frostline-glass-ca native: scale %.2f output %dx%d is not in its space, left plain\n", up, d.w, d.h);
+            return;
+        }
+        d.px += (long)(sy - d.y0) * d.st + (long)(sx - d.x0) * 4; d.x0 = sx; d.y0 = sy; d.w = sx1 - sx; d.h = sy1 - sy;
+        if (!fg_nx_down(&d, up, &tx0, &ty0, &tw, &th)) return;
+        top = fg_nx1; tst = (long)tw * 4;
+        if (fg_nx_log++ < 8) fprintf(stderr, "frostline-glass-ca native: scale %.2f out=%d,%d %dx%d view=%d,%d %dx%d first=%.1f,%.1f,%.1fx%.1f\n",
+                                     up, d.x0, d.y0, d.w, d.h, tx0, ty0, tw, th, sh.x[0], sh.y[0], sh.w[0], sh.h[0]);
+    }
     if (fg_dump_on) fg_dump(top, tst, tx0, ty0, tw, th, &sh, st, (int)(((fg_slot *)((char *)st - offsetof(fg_slot, st))) - fg_slots));
     fg_stats stats;
     /* SHOWCASE-1 x-ray: off unless FROSTLINE_GLASS_DIAG_DIR is set and its frostline-glass-xray-on exists; then one recorded (cache-bypassing, byte-identical) render per slot per arming */
@@ -1032,6 +1122,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         free(xplanes);
     }
     if (k > 1) fg_downsample(&d, k);
+    if (up > 1) fg_nx_up(&d, up, tx0, ty0, tw, th, &sh);   /* lab 2 t118 */
     fg_t.calls++; fg_t.reused += stats.reused; fg_t.capture += stats.capture_ms; fg_t.blur += stats.blur_ms;
     fg_t.shade += stats.shade_ms; fg_t.total += ((double)fg_now() - t0) / 1e6; fg_t.px += stats.region_px;
     if (fg_t.calls <= 12 || fg_t.calls % 50 == 0 || fg_new_geometry(H, cx0, cy0, cw, ch, best))
@@ -1051,7 +1142,7 @@ static void fg_vb_render(const void *self, const void *filter, const void *layer
     fg_load_hints(now);
     if (!surfaces || !surfaces[0] || !filter || !ctx || fg_vb_original) {
         if (surfaces && surfaces[0]) {   /* L4-0089: the original samples the captured backdrop as well */
-            float sc = offsets && offsets[0] > 0 ? offsets[0] : 1.f; fg_area a = {0, 0, 0, 0}; fg_area_capture(&a, surfaces[0], sc); fg_area_note(&a, 0, now);
+            float sc = (offsets && offsets[0] > 0 ? offsets[0] : 1.f) * fg_render_n; fg_area a = {0, 0, 0, 0}; fg_area_capture(&a, surfaces[0], sc); fg_area_note(&a, 0, now);
         }
         fg_vb_orig(self, filter, layer, ctx, f, surfaces, offsets, src_layer, flag, cm, shape1, shape2, fl, out);
         return;
@@ -1059,7 +1150,7 @@ static void fg_vb_render(const void *self, const void *filter, const void *layer
     void *s0 = surfaces[0];
     const void *kva = RD(void *, filter, 0x28);
     float radius = kva ? (float)fg_get_float(kva, A_RADIUS, 0) : 0;
-    float scale = offsets && offsets[0] > 0 ? offsets[0] : 1.f;
+    float scale = (offsets && offsets[0] > 0 ? offsets[0] : 1.f) * fg_render_n;
     uint64_t vnow = fg_now(); fg_area_scope area = {0, 0, 0, 0, 0, vnow}; fg_area_capture(&area, s0, scale);   /* L4-0089: the captured backdrop */
     fg_dst d; int seeded = 0;
     int dk = fg_out_dest(ctx, s0, &d, &seeded, 0, 0, 1);
@@ -1101,7 +1192,7 @@ static void fg_gauss_render(const void *self, const void *filter, const void *la
                             float *offsets, const void *src_layer, int flag, const void *cm, const void *shape1,
                             const void *shape2, float *fl, void **out) {
     if (surfaces && surfaces[0]) {
-        float sc = offsets && offsets[0] > 0 ? offsets[0] : 1.f; fg_area a = {0, 0, 0, 0}; fg_area_capture(&a, surfaces[0], sc);
+        float sc = (offsets && offsets[0] > 0 ? offsets[0] : 1.f) * fg_render_n; fg_area a = {0, 0, 0, 0}; fg_area_capture(&a, surfaces[0], sc);
         /* the blur's own reach: inputRadius (points = device pixels at 1x), twice over (FG_GAUSS_REACH) */
         const void *kva = filter ? RD(void *, filter, 0x28) : NULL;
         float r = kva && fg_get_float ? (float)fg_get_float(kva, A_RADIUS, 0) : 0;

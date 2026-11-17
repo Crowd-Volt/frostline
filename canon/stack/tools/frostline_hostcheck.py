@@ -106,6 +106,12 @@ def run(cfg, read_session=None):
     else:
         out.append(_check('compiler', 'fail', 'no gcc and no prebuilt DNS-SD daemon in the kit',
                           'sudo apt-get install -y build-essential   (launches build the DNS-SD daemon when the kit has none)'))
+    # lab 4 t90: flows check pixels with Pillow and numpy (install.sh adds python3-pil and python3-numpy); launches work without
+    import importlib.util
+    miss = [m for m in ('PIL', 'numpy') if importlib.util.find_spec(m) is None]
+    out.append(_check('flow pixel checks', 'warn' if miss else 'ok',
+                      'Pillow and numpy present' if not miss else 'missing %s: frostline flow cannot check drawn content' % ' and '.join(miss),
+                      None if not miss else 'sudo apt install python3-pil python3-numpy'))
     if cfg.installed:
         p = subprocess.run(['sudo', '-n', '-l'], capture_output=True, text=True)
         ok = 'killrun.py' in p.stdout

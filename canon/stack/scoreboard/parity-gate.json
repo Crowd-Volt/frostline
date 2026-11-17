@@ -1,0 +1,27 @@
+{
+ "version": 1,
+ "note": "the last sealed kit's board v2 numbers the release gate compares against (GATE.md). Rewritten at each seal from that kit's majority.json.",
+ "seal": "canon 4.37.2 (runtime bytes of r3, content 91b8d4212e23; sealed kit r4 251cbc4d8fcd = r3 + docs), lab 4 installed, majority of 3, rules dfcb9490, 2026-11-17",
+ "capture_set": "mac-b1-pinned",
+ "index_sha256": "9960fb9bbcd39eb7030c99a195dbd15d76dd9720fd375c5c358eed3bcd8e91d9",
+ "min_runs": 3,
+ "max_flaky": 3,
+ "scale": 1,
+ "agree": {
+  "demoprobe": 4,
+  "fluffychat": 1,
+  "icecubes": 0,
+  "modalprobe": 7,
+  "netnewswire": 0,
+  "parityprobe": 23,
+  "t3code": 2,
+  "tapledger": 1,
+  "wikipedia": 0
+ },
+ "totals": {
+  "agree": 38,
+  "compared": 59,
+  "flaky_steps": 0
+ },
+ "rules_sha256": "dfcb9490d0c27cb9b2a320bf23063dde3977bc705aaf2e35e665e620c533e840"
+}

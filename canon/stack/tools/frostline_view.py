@@ -12,10 +12,18 @@ rotate / back on the input socket and the page (L4-0216). T3 Code's Device panel
   frostline view                         serve on 127.0.0.1:7447 (loopback); watch over  ssh -L 7447:127.0.0.1:7447 BOX
   frostline view --listen 192.0.2.5:7447   another address (a Tailscale IP): explicit, token still required
   frostline view --new-token             a new token, printed once on a terminal (only its hash is kept)
+  frostline view --new-token --token-file F   the same, into a new mode-600 file (no terminal needed)
+  frostline view --public-origin https://live.example.com --public-page https://example.com/ --trust-proxy cloudflare
+                                         behind a tunnel (cloudflared) that keeps Host: that one name is accepted too
+  frostline view visitor add --device d1 --expires 3d --label NAME --out F   a private link for one invited visitor
 
 Routes (every /v1 route needs the token: `Authorization: Bearer TOKEN`, or the cookie POST /v1/login sets):
   GET  /                                  the viewer page (static; it asks for the token, or reads it from #t=...)
   POST /v1/login                          bearer -> an HttpOnly SameSite=Strict cookie (for <img> and WebSocket)
+  GET  /visit                             the page for an invited visitor (#k=KEY); framable only by --public-page
+  POST /v1/visit                          {key} -> a visitor cookie for the key's one device (lab 4 t89): only that device's
+                                          screenshot, streams, input and attach, /v1/host and its /v1/devices row; one
+                                          browser per key at a time (409 until --visitor-idle passes); 429 after 10 failures
   GET  /v1/host                           name, version, contract 1, stream and input capabilities
   GET  /v1/devices                        the devices (sessions on this host, plus a free slot to open)
   POST /v1/devices/{id}/open              {app?, appearance?} -> 202 {opId}; GET /v1/ops/{opId} for progress
@@ -282,12 +290,144 @@ def parse_listen(text, public_ok=False):
 LOOPBACK_HOSTS = ('127.0.0.1', 'localhost', '[::1]')
 
 
-def host_ok(header, port, loopback):
-    """DNS rebinding: on loopback, the Host header must name the loopback."""
+def host_ok(header, port, loopback, public=()):
+    """DNS rebinding: on loopback, the Host header must name the loopback. lab 4 t89: or exactly one of PUBLIC, the names given
+    with --public-origin (a tunnel that keeps the browser's Host, e.g. cloudflared): any other name is still refused."""
+    h = (header or '').strip().lower()
+    if h and h in public:
+        return True
     if not loopback:
         return True
-    h = (header or '').strip().lower()
     return any(h == '%s:%d' % (n, port) or h == n for n in LOOPBACK_HOSTS)
+
+
+# ------------------------------------------------------------------------------------------------ invited visitors (lab 4 t89)
+
+VISITOR_IDLE_S = 900
+FAIL_WINDOW_S, FAIL_MAX = 300, 10
+
+
+class VisitError(Exception):
+    def __init__(self, code, error, message=''):
+        super().__init__(message or error)
+        self.code, self.error, self.message = code, error, message
+
+
+def visitors_path(state):
+    return view_dir(state) / 'visitors.json'
+
+
+def _load_visitors(state):
+    p = visitors_path(state)
+    try:
+        st = p.stat()
+    except OSError:
+        return []
+    if st.st_mode & 0o077:
+        raise SystemExit('frostline view: %s is mode %o; it must be 600' % (p, st.st_mode & 0o777))
+    try:
+        return list(json.loads(p.read_text()).get('visitors') or [])
+    except (OSError, ValueError):
+        return []
+
+
+def _save_visitors(state, recs):
+    p = visitors_path(state)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(p.parent, 0o700)
+    _write_private(p, json.dumps({'visitors': recs}, indent=1))
+
+
+def visitor_add(state, device, expires_s, label='', now=None):
+    """(key, record): a new visitor key for DEVICE, valid EXPIRES_S seconds. Only the key's hash is stored; the key is
+    returned once."""
+    if not VALID_DEV.fullmatch(device or ''):
+        raise ValueError('bad device %r' % device)
+    if not 60 <= expires_s <= 30 * 86400:
+        raise ValueError('expiry must be between 1 minute and 30 days')
+    now = time.time() if now is None else now
+    key = secrets.token_urlsafe(24)
+    rec = {'id': secrets.token_hex(4), 'hash': digest(key), 'device': device, 'label': str(label)[:80],
+           'created': now, 'expires': now + expires_s}
+    recs = [r for r in _load_visitors(state) if r.get('expires', 0) > now]
+    recs.append(rec)
+    _save_visitors(state, recs)
+    return key, rec
+
+
+def visitor_revoke(state, vid):
+    recs = _load_visitors(state)
+    keep = [r for r in recs if r.get('id') != vid]
+    _save_visitors(state, keep)
+    return len(recs) - len(keep)
+
+
+class Visitors:
+    """Invited visitors (lab 4 t89): each key is bound to one device and an expiry. A redeemed key gives one browser a session
+    cookie; a second browser cannot redeem it while that session is active (VISITOR_IDLE_S without a request frees it), so a
+    forwarded link cannot take the device over. Records are re-read when the file changes (visitor add/revoke while running)."""
+
+    def __init__(self, state, idle=VISITOR_IDLE_S, key=None):
+        self.state, self.idle = state, idle
+        self.key = key or secrets.token_bytes(32)
+        self.active = {}   # visitor id -> {'sid', 'last', 'open'}: open = the session's connections in progress
+        self.lock = threading.Lock()
+
+    def records(self):
+        return {r['id']: r for r in _load_visitors(self.state) if r.get('id') and r.get('hash')}
+
+    def _mac(self, vid, sid):
+        return hmac.new(self.key, ('frostline-visit-v1:%s:%s' % (vid, sid)).encode(), hashlib.sha256).hexdigest()
+
+    def redeem(self, key, now=None):
+        """(record, cookie value) for a valid key, else VisitError"""
+        now = time.time() if now is None else now
+        d = digest(key or '')
+        rec = next((r for r in self.records().values() if hmac.compare_digest(r['hash'].encode(), d.encode())), None)
+        if rec is None:
+            raise VisitError(401, 'bad-key', 'this link is not valid')
+        if rec.get('expires', 0) <= now:
+            raise VisitError(410, 'expired', 'this link has expired')
+        with self.lock:
+            cur = self.active.get(rec['id'])
+            if cur and (cur['open'] > 0 or now - cur['last'] < self.idle):   # a stream or input socket in progress is activity
+                raise VisitError(409, 'in-use', 'this link is already in use in another browser')
+            sid = secrets.token_hex(8)
+            self.active[rec['id']] = {'sid': sid, 'last': now, 'open': 0}
+        return rec, '%s.%s.%s' % (rec['id'], sid, self._mac(rec['id'], sid))
+
+    def session(self, headers, now=None):
+        """the visitor record of a valid flvisit cookie (and it counts as activity), else None"""
+        now = time.time() if now is None else now
+        for part in (headers.get('Cookie') or '').split(';'):
+            k, _, v = part.strip().partition('=')
+            if k != 'flvisit':
+                continue
+            vid, _, rest = v.partition('.')
+            sid, _, mac = rest.partition('.')
+            if not (vid and sid and mac) or not hmac.compare_digest(mac.encode(), self._mac(vid, sid).encode()):
+                return None
+            rec = self.records().get(vid)
+            if rec is None or rec.get('expires', 0) <= now:
+                return None
+            with self.lock:
+                cur = self.active.get(vid)
+                if not cur or cur['sid'] != sid or (cur['open'] == 0 and now - cur['last'] >= self.idle):
+                    return None
+                cur['last'] = now
+            return dict(rec, sid=sid)
+        return None
+
+    def hold(self, vid, sid, delta):
+        """count a connection of this session in progress (+1) or ended (-1): a long stream or input socket is activity"""
+        with self.lock:
+            cur = self.active.get(vid)
+            if cur and cur['sid'] == sid:
+                cur['open'] = max(0, cur['open'] + delta)
+                cur['last'] = time.time()
+
+
+VISITOR_LEAVES = ('screenshot.png', 'stream.mjpeg', 'stream.avcc', 'input')
 
 
 def cookie_value(cred):
@@ -1253,6 +1393,23 @@ class View:
         self.avcc = bool(self.ff) and ffmpeg_has_x264(self.ff)
         self.slots = max(1, min(16, int(slots)))
         self.rotate = cli_has('rotate') if rotate is None else bool(rotate)   # L4-0216: lab 2 C170's `frostline rotate`
+        self.public = set()          # lab 4 t89: Host names allowed besides the loopback (--public-origin)
+        self.secure = False          # the public origin is https: visitor cookies get Secure
+        self.trust_proxy = None      # 'cloudflare': CF-Connecting-IP from a loopback peer names the client
+        self.page_origin = None      # the public demo page that may frame /visit (--public-page)
+        self.visitors = Visitors(self.state)
+        self.fails = {}              # client -> [times of failed login/visit attempts]
+
+    def failed(self, client, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            q = [t for t in self.fails.get(client, []) if now - t < FAIL_WINDOW_S] + [now]
+            self.fails[client] = q
+
+    def limited(self, client, now=None):
+        now = time.time() if now is None else now
+        with self.lock:
+            return len([t for t in self.fails.get(client, []) if now - t < FAIL_WINDOW_S]) >= FAIL_MAX
 
     # sessions
     def session(self, dev):
@@ -1384,7 +1541,14 @@ def make_handler(view):
 
         def setup(self):
             self.request.settimeout(10)
+            self._vhold = None
             super().setup()
+
+        def finish(self):
+            if self._vhold:   # lab 4 t89: this visitor connection ended (see Visitors.hold)
+                view.visitors.hold(*self._vhold, -1)
+                self._vhold = None
+            super().finish()
 
         def log_message(self, fmt, *a):   # never the query string or headers
             pass
@@ -1409,11 +1573,29 @@ def make_handler(view):
         def _err(self, code, error, message=''):
             self._send(code, {'ok': False, 'error': error, 'message': message})
 
+        def _client(self):
+            peer = self.client_address[0] if self.client_address else ''
+            if view.trust_proxy == 'cloudflare' and peer in ('127.0.0.1', '::1') and self.headers.get('CF-Connecting-IP'):
+                return 'cf:' + self.headers.get('CF-Connecting-IP').strip()[:64]
+            return peer
+
         def _gate(self, state_changing):
-            if not host_ok(self.headers.get('Host'), view.port, view.loopback):
+            self.visitor = None
+            if not host_ok(self.headers.get('Host'), view.port, view.loopback, view.public):
                 self._err(421, 'bad-host', 'Host must be the loopback address')
                 return None
             how = authorized(self.headers, view.token)
+            if not how:
+                rec = view.visitors.session(self.headers)
+                if rec is not None:
+                    if state_changing and not same_origin(self.headers):
+                        self._err(403, 'cross-origin')
+                        return None
+                    self.visitor = rec
+                    if self._vhold is None:
+                        self._vhold = (rec['id'], rec['sid'])
+                        view.visitors.hold(rec['id'], rec['sid'], +1)
+                    return 'visitor'
             if not how:
                 self._err(401, 'unauthorized', 'Authorization: Bearer TOKEN (frostline view --new-token on a terminal), or POST /v1/login')
                 return None
@@ -1438,12 +1620,15 @@ def make_handler(view):
 
         def do_GET(self):
             parts, q = self._route()
-            if not parts:
-                if not host_ok(self.headers.get('Host'), view.port, view.loopback):
+            if not parts or parts == ['visit']:
+                if not host_ok(self.headers.get('Host'), view.port, view.loopback, view.public):
                     return self._err(421, 'bad-host')
+                # lab 4 t89: the owner page is never framed (clickjacking); /visit only by the demo page (--public-page)
+                anc = view.page_origin if parts == ['visit'] and view.page_origin else "'none'"
                 return self._send(200, PAGE, 'text/html; charset=utf-8',
                                   [('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; style-src 'unsafe-inline'; "
-                                    "script-src 'unsafe-inline'; connect-src 'self'"), ('Referrer-Policy', 'no-referrer')])
+                                    "script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors %s" % anc),
+                                   ('Referrer-Policy', 'no-referrer')])
             if parts[0] != 'v1':
                 return self._err(404, 'not-found')
             ws = (self.headers.get('Upgrade') or '').lower() == 'websocket'
@@ -1452,7 +1637,13 @@ def make_handler(view):
             if parts[1:] == ['host']:
                 return self._send(200, view.host_info())
             if parts[1:] == ['devices']:
-                return self._send(200, {'devices': view.devices()})
+                devs = view.devices()
+                if self.visitor:   # lab 4 t89: a visitor sees only its own device
+                    devs = [d for d in devs if d.get('id') == self.visitor['device']]
+                return self._send(200, {'devices': devs})
+            if self.visitor and not (len(parts) == 4 and parts[1] == 'devices' and parts[2] == self.visitor['device']
+                                     and parts[3] in VISITOR_LEAVES):
+                return self._err(403, 'visitor-scope', 'an invited visitor sees only its own device')
             if parts[1:] == ['stats']:
                 with view.lock:
                     return self._send(200, {'streams': list(view.stats.values()), 'encoders': list(view.enc_stats.values())})
@@ -1485,14 +1676,38 @@ def make_handler(view):
         def do_POST(self):
             parts, q = self._route()
             if parts == ['v1', 'login']:
-                if not host_ok(self.headers.get('Host'), view.port, view.loopback):
+                if not host_ok(self.headers.get('Host'), view.port, view.loopback, view.public):
                     return self._err(421, 'bad-host')
+                if view.limited(self._client()):   # lab 4 t89
+                    return self._err(429, 'too-many-attempts', 'try again in a few minutes')
                 if authorized(self.headers, view.token) != 'bearer':
+                    view.failed(self._client())
                     return self._err(401, 'unauthorized')
                 return self._send(200, {'ok': True}, headers=[('Set-Cookie', 'flview=%s; HttpOnly; SameSite=Strict; Path=/' %
                                                                cookie_value(view.token))])
+            if parts == ['v1', 'visit']:   # lab 4 t89: an invited visitor's key -> a session for its one device
+                if not host_ok(self.headers.get('Host'), view.port, view.loopback, view.public):
+                    return self._err(421, 'bad-host')
+                if not same_origin(self.headers):
+                    return self._err(403, 'cross-origin')
+                if view.limited(self._client()):
+                    return self._err(429, 'too-many-attempts', 'try again in a few minutes')
+                try:
+                    rec, cookie = view.visitors.redeem(str(self._body().get('key') or ''))
+                except ValueError as e:
+                    return self._err(400, 'bad-body', str(e))
+                except VisitError as e:
+                    if e.code == 401:
+                        view.failed(self._client())
+                    return self._err(e.code, e.error, e.message)
+                return self._send(200, {'ok': True, 'device': rec['device'], 'expires': rec['expires']},
+                                  headers=[('Set-Cookie', 'flvisit=%s; HttpOnly; SameSite=Strict; Path=/%s' %
+                                            (cookie, '; Secure' if view.secure else ''))])
             if not self._gate(state_changing=True):
                 return
+            if self.visitor and not (len(parts) == 4 and parts[:2] == ['v1', 'devices'] and parts[2] == self.visitor['device']
+                                     and parts[3] == 'attach'):
+                return self._err(403, 'visitor-scope', 'an invited visitor cannot open or close devices')
             try:
                 body = self._body()
             except ValueError as e:
@@ -1899,7 +2114,98 @@ def tty_print(text):
         return False
 
 
+def parse_origin(url):
+    """'https://name[:port]' -> (origin, host header value); refuses paths, users, other schemes"""
+    u = urlsplit(url or '')
+    if u.scheme not in ('http', 'https') or not u.hostname or u.username or u.password or u.path not in ('', '/') or u.query \
+            or u.fragment:
+        raise ValueError('expected an origin like https://frostline-live.example.com, got %r' % url)
+    netloc = u.netloc.lower()
+    return '%s://%s' % (u.scheme, netloc), netloc
+
+
+def parse_duration(s):
+    m = re.fullmatch(r'\s*(\d+)\s*([smhd]?)\s*', s or '')
+    if not m:
+        raise ValueError('expected a duration like 3d, 12h, 30m: %r' % s)
+    return int(m.group(1)) * {'': 1, 's': 1, 'm': 60, 'h': 3600, 'd': 86400}[m.group(2)]
+
+
+def _write_new_private(path, text):
+    """a new mode-600 file (refuses to replace one: the caller removes an old handover first)"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(text + '\n')
+
+
+def _iso(ts):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(ts))
+
+
+def visitor_main(argv, state):
+    """frostline view visitor add|list|revoke (lab 4 t89): keys for invited visitors, each bound to one device"""
+    ap = argparse.ArgumentParser(prog='frostline view visitor', description='private links for invited visitors (one device each)')
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    ad = sub.add_parser('add', help='a new visitor key for one device')
+    ad.add_argument('--device', required=True)
+    ad.add_argument('--expires', default='3d', help='how long the key works (default 3d; 1m..30d)')
+    ad.add_argument('--label', default='', help='who it is for (shown in visitor list)')
+    ad.add_argument('--link', default=None, help='the page the visitor opens; the key goes after #k= (default: the running '
+                    "viewer's --public-page, else its --public-origin + /visit)")
+    out = ad.add_mutually_exclusive_group(required=True)
+    out.add_argument('--out', help='write the link (with its key) to this new file, mode 600')
+    out.add_argument('--json', action='store_true', help='print the link (with its key) as JSON on stdout (pipe it; never a terminal)')
+    sub.add_parser('list', help='the keys (never the keys themselves): id, device, label, expiry')
+    rv = sub.add_parser('revoke', help='end a key now (its visitor is logged out at the next request)')
+    rv.add_argument('id')
+    a = ap.parse_args(argv)
+    if a.cmd == 'list':
+        now = time.time()
+        for r in _load_visitors(state):
+            print('%s  %-6s  %-8s  %s  %s' % (r['id'], r['device'], 'expired' if r['expires'] <= now else 'active',
+                                                _iso(r['expires']), r.get('label', '')))
+        return 0
+    if a.cmd == 'revoke':
+        n = visitor_revoke(state, a.id)
+        print('revoked %s' % a.id if n else 'no visitor key %s' % a.id, file=sys.stderr)
+        return 0 if n else 1
+    if a.json and sys.stdout.isatty():
+        print('frostline view visitor add: --json prints the key; pipe it (or use --out FILE)', file=sys.stderr)
+        return 2
+    link = a.link
+    if link is None:
+        try:
+            st = json.loads((view_dir(state) / 'status.json').read_text())
+        except (OSError, ValueError):
+            st = {}
+        link = st.get('public_page') or ((st.get('public_origin') or '') + '/visit' if st.get('public_origin') else None)
+    try:
+        key, rec = visitor_add(state, a.device, parse_duration(a.expires), a.label)
+    except ValueError as e:
+        print('frostline view visitor add: %s' % e, file=sys.stderr)
+        return 2
+    doc = {'id': rec['id'], 'device': rec['device'], 'label': rec['label'], 'expires': _iso(rec['expires']), 'key': key}
+    if link:
+        doc['url'] = link.split('#')[0] + '#k=' + key
+    text = json.dumps(doc, indent=1)
+    if a.out:
+        try:
+            _write_new_private(a.out, text)
+        except OSError as e:
+            visitor_revoke(state, rec['id'])
+            print('frostline view visitor add: cannot write %s: %s' % (a.out, e.strerror), file=sys.stderr)
+            return 1
+        print('visitor %s for %s until %s: link in %s (mode 600)' % (rec['id'], rec['device'], doc['expires'], a.out),
+              file=sys.stderr)
+    else:
+        print(text, flush=True)
+    return 0
+
+
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ['visitor']:
+        return visitor_main(argv[1:], FC.resolve().agent)
     ap = argparse.ArgumentParser(prog='frostline view', description='watch and touch this host\'s devices from a browser')
     ap.add_argument('--listen', default=None, help='HOST:PORT (default 127.0.0.1:7447, loopback only; on a shared box each '
                     'member gets their own port, printed at start)')
@@ -1911,13 +2217,62 @@ def main(argv=None):
     ap.add_argument('--show-token', action='store_true', help=argparse.SUPPRESS)   # L4-0233: only a hash is kept: --new-token
     ap.add_argument('--new-token', action='store_true', help='a new token, printed once on a terminal (a running viewer takes it too); '
                     'only its hash is kept, so this is also how to see a token again')
+    ap.add_argument('--token-file', default=None, help='with --new-token: write the token to this new file (mode 600) instead of '
+                    'the terminal (a path the service user can write; on an installed box use --json)')
+    ap.add_argument('--json', action='store_true', help='with --new-token: print {"token", "url"} on stdout, which must be a pipe '
+                    'or file, e.g. (umask 077; frostline view --new-token --json > ~/view-token.json)')
+    ap.add_argument('--public-origin', default=None, help='also answer to this name, e.g. https://frostline-live.example.com, '
+                    'behind a tunnel that keeps the Host header (cloudflared); every other name is still refused (421)')
+    ap.add_argument('--public-page', default=None, help='the public page that may frame /visit and that visitor links open, '
+                    'e.g. https://frostline.example.com/')
+    ap.add_argument('--trust-proxy', choices=('cloudflare',), default=None, help='count failed logins per CF-Connecting-IP '
+                    '(only from a loopback peer: cloudflared on this box)')
+    ap.add_argument('--visitor-idle', type=float, default=VISITOR_IDLE_S, help='seconds without a request before an invited '
+                    "visitor's key can be used in another browser (default %d)" % VISITOR_IDLE_S)
     a = ap.parse_args(argv)
+    try:
+        pub = parse_origin(a.public_origin) if a.public_origin else None
+        page = parse_origin(a.public_page)[0] if a.public_page else None
+    except ValueError as e:
+        print('frostline view: %s' % e, file=sys.stderr)
+        return 2
+    if (a.token_file or a.json) and not a.new_token:
+        print('frostline view: --token-file and --json go with --new-token', file=sys.stderr)
+        return 2
+    if a.json and a.token_file:
+        print('frostline view: --json or --token-file, not both', file=sys.stderr)
+        return 2
+    if a.json:   # lab 4 t89: the caller's shell makes the file (as the caller, with its umask): the installed route's handover
+        if sys.stdout.isatty():
+            print('frostline view: --json prints the token; send it to a file or pipe, not a terminal', file=sys.stderr)
+            return 2
+        state = FC.resolve().agent
+        running = _viewer_running(state)
+        tok, _ = ensure_token(state, rotate=True)
+        try:
+            url = json.loads((view_dir(state) / 'status.json').read_text()).get('url') if running else None
+        except (OSError, ValueError):
+            url = None
+        print(json.dumps({'token': tok, 'url': url, 'running_viewer_takes_it': running}), flush=True)
+        return 0
     state = FC.resolve().agent
     tf = token_path(state)
     if a.show_token:
         print('frostline view: the token is not stored (only its hash), so it cannot be shown again: frostline view --new-token '
               'on a terminal prints a new one', file=sys.stderr)
         return 2
+    if a.new_token and a.token_file:   # lab 4 t89: a handover without a terminal (the old token stops working at once)
+        try:
+            fd = os.open(a.token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except OSError as e:
+            print('frostline view: cannot create %s: %s (it must not exist yet)' % (a.token_file, e.strerror), file=sys.stderr)
+            return 1
+        tok, _ = ensure_token(state, rotate=True)
+        with os.fdopen(fd, 'w') as f:
+            f.write(tok + '\n')
+        print('frostline view: a new token is in %s (mode 600)%s' % (a.token_file, '; the running viewer takes it now'
+                                                                       if _viewer_running(state) else ''), file=sys.stderr)
+        return 0
     if a.new_token and not (sys.stderr.isatty() or sys.stdout.isatty()):
         print('frostline view: --new-token prints the token once, on a terminal only (run it from an interactive shell)', file=sys.stderr)
         return 2
@@ -1941,6 +2296,12 @@ def main(argv=None):
             log('a new token was made but there is no terminal to show it: run frostline view --new-token from an interactive shell')
     token = None
     view = View(state, Credential(path=tf), host, port, loopback, fps=a.fps, quality=a.quality, max_viewers=a.max_viewers, slots=a.slots)
+    if pub:
+        view.public = {pub[1]}
+        view.secure = pub[0].startswith('https:')
+    view.page_origin = page
+    view.trust_proxy = a.trust_proxy
+    view.visitors.idle = a.visitor_idle
     fam = socket.AF_INET6 if ':' in host else socket.AF_INET
 
     class Server(BoundedHTTPServer):
@@ -1964,7 +2325,8 @@ def main(argv=None):
     if member_ports:
         print(url, flush=True)   # L4-0232: the member's URL on stdout (their port is their own)
     sp = write_status(state, {'pid': os.getpid(), 'url': url, 'loopback': loopback, 'token_file': str(tf), 'started': time.time(),
-                              'contract': CONTRACT})
+                              'contract': CONTRACT, 'public_origin': pub[0] if pub else None,
+                              'public_page': a.public_page if page else None})
     log('listening on', url, '(loopback only)' if loopback else '(NOT loopback: token required, keep it off the internet)')
     if loopback:
         log('watch from your laptop: ssh -L %d:127.0.0.1:%d THIS_HOST, then open http://127.0.0.1:%d/' % (port, port, port))
@@ -2091,7 +2453,12 @@ $('open').onclick=async()=>{const id=sel||dev||'d1';const r=await fetch('/v1/dev
 $('stop').onclick=async()=>{if(!dev)return;const id=dev;release();dev=null;L('shutting down '+id);await fetch('/v1/devices/'+id+'/close',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"shutdown":true}'});devices();};
 async function start(){host=await (await fetch('/v1/host')).json();hw();if(!host.stream.avcc||!('VideoDecoder' in window))$('fmt').value='mjpeg';await devices();$('auth').style.display='none';}
 $('go').onclick=async()=>{try{await login($('tok').value);await start();}catch(e){L(e.message);}};
-(async()=>{const m=location.hash.match(/t=([^&]+)/);if(m){history.replaceState(null,'',location.pathname);try{await login(decodeURIComponent(m[1]));}catch(e){L(e.message);return;}}
+(async()=>{const k=location.hash.match(/k=([^&]+)/);if(k){history.replaceState(null,'',location.pathname);
+ for(const id of ['open','stop','app','auth'])if($(id))$(id).style.display='none';
+ const r=await fetch('/v1/visit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:decodeURIComponent(k[1])})});
+ const j=await r.json().catch(()=>({}));if(!r.ok){const n=document.createElement('p');n.textContent=j.message||j.error||'this link is not valid';
+ n.style.cssText='font:18px system-ui,sans-serif;padding:32px;text-align:center';document.body.replaceChildren(n);return;}L('welcome: your device is '+j.device);}
+ const m=location.hash.match(/t=([^&]+)/);if(m){history.replaceState(null,'',location.pathname);try{await login(decodeURIComponent(m[1]));}catch(e){L(e.message);return;}}
  try{await start();}catch(e){L('enter the token (frostline view --new-token prints a new one)');}})();
 </script></body></html>'''
 

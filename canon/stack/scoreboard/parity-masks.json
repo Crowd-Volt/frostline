@@ -1,0 +1,20 @@
+{
+ "version": 1,
+ "note": "lab 4 t93: board v2 step rules. A step listed here has parts that are not deterministic on EITHER side (Apple's capture included), so a re-run of identical bytes can flip it. Those parts are left out of the compare: `regions` drop the elements whose centre lies inside (tree) and mask the image (`image_regions` when the image mask must differ, e.g. to keep a keyboard or an alert in view); `keep` lists element names a region never drops; `live_labels` keep an element but fold its numbers to '#' and mask its frame. Points, 402x874 portrait. Every masked step is listed on the board (SUMMARY.md, summary.json masked_steps) and the gate pins this file's sha256 (check `rules`). Add a rule only with the evidence that the part varies on identical bytes; never to hide a Frostline-only difference.",
+ "rules": [
+  {"id": "tapledger-onboarding-loop", "app": "tapledger", "step": "00-first",
+   "regions": [[0, 150, 402, 150]],
+   "reason": "the onboarding hero loops forever (a screenshot card flies into the viewfinder, becomes the logged row 'G Groceries -$34.90', repeats): each snapshot catches an arbitrary phase on both sides. MEASURED: 12 runs of 4 kits incl. identical bytes (4.37.2 r2 vs r3) flip between agree and diverge; the row sits at x 234 or x 248 (+14 pt, mid-slide), image pixel_diff 0.0001..0.0142 against 0.01; Apple's own capture shows the card phase"},
+  {"id": "icecubes-live-instance-list", "app": "icecubes", "step": "00-first",
+   "regions": [[0, 279, 402, 2000]],
+   "keep": ["key '.*'", "button '(shift|return|Return|Dictate|dictation|Emoji)'", "other '(inputView|UIKeyboardLayoutStar Preview)'"],
+   "image_regions": [[0, 279, 402, 51], [0, 557, 402, 9], [0, 330, 41, 227], [360, 330, 42, 227]],
+   "reason": "the Suggestions list is fetched from the live instance directory (joinmastodon): Apple's capture holds the loading placeholders, a Frostline run the loaded servers with live user/post counts; list length (scroll bar '1 page' vs '16 pages') follows. The keyboard (its keys, the see-through backdrop) and the notification alert stay compared"},
+  {"id": "icecubes-live-instance-stats", "app": "icecubes", "step": "01-type-instance|02-wait",
+   "live_labels": ["Monthly Active Users, [\\d,.]+", ".*\\b[\\d.,]+[KMB]? (followers|following|users|posts|statuses)\\b.*"],
+   "reason": "mastodon.social's instance info is live: Monthly Active Users 269,928 on the Mac capture, 265,700 / 265,722 on Frostline runs an hour apart; follower counts likewise"},
+  {"id": "fluffychat-live-homeservers", "app": "fluffychat", "step": "02-sign-in",
+   "regions": [[16, 238, 370, 372]],
+   "reason": "the homeserver list (matrix.org, mozilla.org, tchncs.de, knoten.chat) comes from the live joinmatrix directory: its members, order and descriptions change without an app change (lab 2 t120)"}
+ ]
+}

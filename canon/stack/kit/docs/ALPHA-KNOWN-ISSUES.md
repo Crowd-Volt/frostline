@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.1 (4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.2 (4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -31,6 +31,58 @@ For the private alpha, release 4.37.1 (4.37 plus what is listed under "New in 4.
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
 
+## New in 4.37.2
+
+- **An app can be given the iPhone's real 3x screen: `frostline up MyApp --scale 3`.** `UIScreen.main.scale` is then 3 and
+  the screen 1206 x 2622 px, so the app loads its @3x images and lays out as on a phone. The presented screen,
+  recordings, taps, `ui-tree` and plain screenshots stay in points at 1x. The default is still 1x in this release; 3x
+  becomes the default in a later one, except for Flutter apps and games, which draw the whole screen themselves and
+  are faster at 1x.
+- **`frostline screenshot --native`** renders one screenshot at the scale the app sees: 1206 x 2622 px (the size a
+  phone's own screenshot has) for an app started with `--scale 3`, Liquid Glass included. `--native --scale 3` gives
+  that size for a 1x app too; its own images are then scaled up. It renders one extra frame; the screen you see is
+  untouched. In this release it works only as the service account: see "Known at the 4.37.2 seal".
+- **Custom keyboards (keyboard extensions) type** into UIKit, SwiftUI and web fields. See "Works, with caveats" for how
+  to turn one on.
+- **Permission alerts look and sit where iOS 26 puts them** (wider platter, capsule buttons, the app-icon header), so a
+  tap at the point where Apple's simulator shows "Allow" answers the alert here too. `ui-tree` gives the alert's frames.
+- **A new device speaks en-US**, like a new simulator device on a Mac (it used to follow the Linux box's locale, which
+  changed date pickers and number formats). `frostline up` and `test` take `--language fr-FR --locale fr_FR`; the choice
+  stays with that app's device until you change it.
+- **`ui-tree` lists more of what XCUITest lists:** links inside a combined SwiftUI list cell (a Toggle whose label holds a
+  link) and a web page's landmarks (main, navigation, banner).
+- **`tap-label` with a label under 3 characters matches only exactly,** so `tap-label H` taps the H key and never a
+  "Search" field. `--contains` keeps the loose match.
+- **`frostline test` runs UI tests built by Xcode 27.2** without editing the `.xctestrun`.
+- **`frostline flow` works on a clean box:** the installer adds `python3-pil` and `python3-numpy`. Where they are
+  missing, a flow stops before launching and names the `apt` line, and `frostline doctor --host` warns.
+- **`frostline view` can hand out visitor links:** `frostline view visitor` (`add`, `list`, `revoke`) makes a link for one
+  device with an expiry, for use behind a tunnel (`--public-origin`, `--public-page`). A visitor sees and touches that one
+  device and nothing else.
+- **Rust and Bevy apps start.** The run-loop helper that keeps busy apps responsive now pairs every forced "about to
+  wait" with a "woke up", which those apps' event loops require.
+- **Two switches named in earlier notes now work on an installed kit:** `FROSTLINE_CHILD_ENV_FROSTLINE_RUNLOOP_FAIRNESS=0`
+  (it made every launch fail from 4.36 to 4.37.1) and `FROSTLINE_RESERVE_ON_8=4` from your own account (it was dropped on
+  the way to the service account; this one needs the 4.37.2 installer to have run, an update alone keeps the old rule).
+
+### Known at the 4.37.2 seal
+
+- **An app sometimes shows no first screen within 150 s** although its process is alive. `frostline down` and `up`
+  again works. How often depends on the machine and the day: about 1 launch in 100 on two of our machines, about 4 in
+  100 on a third on the day of this seal (4 of 102 launches on 4.37.1 there, and the same rate on 4.37.2). The cause is
+  found: the runtime server can lose the reply to the notification service's first request, and the app waits for it
+  forever. The fix is in the next release.
+- **`frostline screenshot --native` does not work from your own account.** The hand-over to the service account drops
+  the option: you get the 1x image, and with the option before the path a file named `--native` appears in the current
+  folder. Until the next release run it as the service account, into a folder that account can write:
+  `sudo -u frostline /opt/frostline/bin/frostline screenshot --native /var/tmp/shot.png`.
+- **A kit's shared cache can stay unbuilt after an update on a busy machine.** The cache for a new kit is built in the
+  background. A build that is stopped twice (launches running the whole time) is not tried a third time, and apps
+  then keep starting without the cache (Settings: about 20 s, not 12 s). `frostline setup` starts the build again.
+- **`frostline relaunch --app Other.app`** (another app on the same device) needs a device that was started with
+  `frostline up MyApp --dev`. After a plain `up` it is refused at once and says so; a plain `frostline relaunch`
+  works on every session.
+
 ## New in 4.37.1
 
 - **Swipes and drags are smooth at any length.** A long `frostline swipe` or drag used to move in coarse steps (a 5 s
@@ -39,7 +91,7 @@ For the private alpha, release 4.37.1 (4.37 plus what is listed under "New in 4.
 - **Game controllers and keyboard shortcuts reach apps that check for keyboard focus** (an emulator's pause menu, for
   example): the app in front now has it, as on a device. `FROSTLINE_CHILD_ENV_FROSTLINE_SCENE_KEYBOARD_FOCUS=0` turns it off.
 - **One app at a time gets more of an 8-CPU machine:** 6 of its CPUs instead of 4 (typing and launches are quicker).
-  `FROSTLINE_RESERVE_ON_8=4` gives the old split back (see the note under "Known at the 4.37.1 seal").
+  `FROSTLINE_RESERVE_ON_8=4` gives the old split back (from your own account as of 4.37.2).
 - **Going back with `frostline update --rollback` keeps that kit's shared cache**, also on a machine that has installed
   several kits, so the first launch after a rollback is not slow.
 - **SceneKit characters with GPU skinning draw on the Metal layer** (the Fox 2 sample's character, its lit rocks, embers and
@@ -91,14 +143,6 @@ For the private alpha, release 4.37.1 (4.37 plus what is listed under "New in 4.
 
 ### Known at the 4.37.1 seal
 
-- **An app sometimes shows no first screen within 150 s** although its process is alive: about 1 launch in 80 (5 of about
-  300 on the 4.37 scoreboards, 2 of 160 in a cold-launch loop; 1 of about 150 on 4.36/4.36.1). The app is waiting for an
-  answer from the notification service that never comes. `frostline down` and `up` again worked every time.
-- **Do not set `FROSTLINE_CHILD_ENV_FROSTLINE_RUNLOOP_FAIRNESS=0`.** Earlier notes named it as an off switch. On an
-  installed kit it makes every launch fail ("hosted-tree-link: no prebuilt entry"); unset it and launches work again.
-- **`FROSTLINE_RESERVE_ON_8=4` is ignored from your own account.** The `frostline` command hands over to the service
-  account and does not pass this name on, so the app keeps 6 CPUs. It takes effect only when the command runs as the
-  service account itself.
 - **Delta's save state:** the Save State screen now opens, but the app then stops answering for about 15 s and the
   screen's + button is not in the UI tree, so a save state cannot be made by label yet. Games start and play.
 
@@ -210,6 +254,13 @@ For the private alpha, release 4.37.1 (4.37 plus what is listed under "New in 4.
   A UI-test session stops after 60 minutes, so run long suites in parts: `frostline test DIR --max-tests-per-session 7`.
 - **Wikipedia's home tab sometimes waits about a minute in UI tests.** That is the app's own refresh spinner never
   stopping (a bug in the app, not in Frostline).
+- **Custom keyboards (keyboard extensions)** type into UIKit, SwiftUI and web fields (15/15 with a test keyboard,
+  5/5 with Scribe, across relaunches). Settings › General › Keyboard does not open yet, so enable a keyboard with two
+  preferences, then relaunch the app you type into:
+  `frostline exec /usr/bin/defaults write -g AppleKeyboards -array "en_US@sw=QWERTY;hw=Automatic" <your.keyboard.bundle.id>`
+  and `frostline exec /usr/bin/defaults write -g AppleKeyboardsExpanded -bool YES` (without the second, UIKit ignores the
+  list and shows only the system keyboard). Switch with the globe key (`tap-label "Next keyboard"`); the keyboard's keys are
+  in `ui-tree` with `process` set to the extension, at their screen positions. `frostline type` types through the system keyboard.
 - **Web pages in apps (WKWebView)** load over HTTPS and render text in every script we tried, with images and scrolling.
 - **.NET apps (MAUI, Mono)** reach their first screen.
 - **Apps that link MapKit, Metal or RealityKit draw through the software Metal layer by default.** `--variant

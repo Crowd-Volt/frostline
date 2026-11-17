@@ -220,7 +220,7 @@ def test_wave7_log_replays_like_wave6():
     shots = [s['screenshot'] for s in steps if 'screenshot' in s]
     assert shots == ['00-first', '01-close', '02-scroll']
     assert {'tap': [357, 144], 'optional': True, 'note': 'mac: press 357 144 (rc ok)'} in steps
-    assert any(s.get('swipe') == [201, 750, 201, 200, 300] for s in steps)
+    assert any(s.get('multitouch') == [[[0, 201, 750], [100, 201, 200], [200, 201, 200]]] and s.get('frame_ms') == 8 for s in steps)
     assert steps[-1] == {'alive': True}
     assert unmapped == []
     wave6 = '== /x/agent-device press 1 2\nrc=0\n/a/mac/00-first.png (1x1)\n'
@@ -262,3 +262,14 @@ def test_agent_snapshot_json_loads_labels_and_frames():
         nodes = D.load_tree(str(p))
     assert nodes[0]['type'] == 'Application'
     assert nodes[1] == {'type': 'StaticText', 'label': 'Hush is not enabled', 'depth': 0, 'f': [20, 300, 200, 20]}
+
+
+def test_swipe_replays_agent_device_path_t92():
+    """lab 4 t92 (lab 2 t117): agent-device swipe = 100 ms move + hold (5th argument, default 100 ms) + lift; scroll unchanged"""
+    log = ('== 00-first: snapshot\nrc=0\nshot 00-first 1206x2622 portrait\n== 01-a: swipe 201 700 201 250\nrc=0\n'
+           'shot 01-a 1206x2622 portrait\n== 02-b: swipe 10 20 30 40 250\nrc=0\nshot 02-b 1206x2622 portrait\n'
+           '== 03-c: scroll 1 2 3 4\nrc=0\nshot 03-c 1206x2622 portrait\n')
+    steps, _, _, _ = D.replay_mac_log(log)
+    mts = [s['multitouch'] for s in steps if 'multitouch' in s]
+    assert mts == [[[[0, 201, 700], [100, 201, 250], [200, 201, 250]]], [[[0, 10, 20], [100, 30, 40], [350, 30, 40]]]]
+    assert any(s.get('swipe') == [1, 2, 3, 4, 300] for s in steps)

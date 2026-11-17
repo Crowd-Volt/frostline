@@ -497,8 +497,12 @@ LS_BUNDLE_SUFFIXES = ('.app', '.appex')
 # lab 2 C46: directories whose readers open files with O_NOFOLLOW (libsystem_featureflags): materialised as files, never links
 NOFOLLOW_DIRS = ('System/Library/FeatureFlags',)
 # canon4.12 r18: only these domain files (every domain readable doubled cold-launch CPU, darlingserver x5; see the verdict)
+# lab 2 t117: + TCC.plist. tccd draws its privacy prompts' header icon (service icon + privacy hand badge, sent to SpringBoard as
+# SBUserNotificationHeaderImagePath) only when TCC/iconImprovements is on (and SwiftUI/Solarium); as a link the domain read as
+# missing, so every prompt was the plain alert and Apple-side taps missed its buttons (MEASURED Overland Motion prompt: no
+# "#tccIcon" log line from tccd, debuglogs.tccd). TCC flags are read by tccd only, so the cold-launch cost stays.
 NOFOLLOW_FILES = {'System/Library/FeatureFlags/Domain/TextInputUI.plist', 'System/Library/FeatureFlags/Domain/UIKit.plist',
-                  'System/Library/FeatureFlags/Domain/Keyboards.plist'}
+                  'System/Library/FeatureFlags/Domain/Keyboards.plist', 'System/Library/FeatureFlags/Domain/TCC.plist'}
 
 
 def _nofollow_dir(rel):

@@ -1110,15 +1110,18 @@ void linux_display_finish(void) {
  * A conflicting inherited device configuration is refused, not overwritten. */
 static int configure_simulator_screen(void) {
  const char *names[]={"SIMULATOR_MAINSCREEN_WIDTH","SIMULATOR_MAINSCREEN_HEIGHT","SIMULATOR_MAINSCREEN_SCALE"};
- uint32_t dimensions[]={width,height,scale};char values[3][16];
- if(!width||!height||width>=65536||height>=65536||!scale||scale>255)return EINVAL;
+ /* lab 3 v126: the app-visible screen is the virtual display, 402N x 874N px at scale N (screen_geometry.h fl_screen_app_scale) */
+ uint32_t n=fl_screen_app_scale();if(!n)return EINVAL;
+ uint32_t dimensions[]={width*n,height*n,scale*n};char values[3][16];
+ if(!width||!height||width*n>=65536||height*n>=65536||!scale||scale*n>255)return EINVAL;
  for(unsigned i=0;i<3;i++) {
   snprintf(values[i],sizeof(values[i]),"%u",dimensions[i]);
   const char *inherited=getenv(names[i]);
   if(inherited&&strcmp(inherited,values[i]))return EINVAL;
  }
  for(unsigned i=0;i<3;i++)if(setenv(names[i],values[i],1))return errno;
- fprintf(stderr,"linux-display simulator-screen width=%u height=%u scale=%u source=allocated-framebuffer\n",width,height,scale);
+ fprintf(stderr,"linux-display simulator-screen width=%u height=%u scale=%u framebuffer=%ux%u source=allocated-framebuffer app-scale=%u\n",
+  dimensions[0],dimensions[1],dimensions[2],width,height,n);
  return 0;
 }
 /* canon4.7 (P72): bootstrap replies were one stderr line each (c4.1-4: 727k identical lines, 84 MB). Now one line per
@@ -2107,7 +2110,8 @@ static void *display_main(void *unused) {
   struct info_reply reply={0};reply.h.msgh_bits=MACH_MSGH_BITS(MACH_MSGH_BITS_REMOTE(request.h.msgh_bits),0);
   reply.h.msgh_size=known?sizeof(reply):36;reply.h.msgh_remote_port=request.h.msgh_remote_port;
   reply.h.msgh_id=request.h.msgh_id+100;reply.ndr=NDR_record;reply.rc=known?0:-303;
-  if(known){reply.w=(float)width;reply.hgt=(float)height;reply.scale=(float)scale;reply.reserved=0;}
+  if(known){uint32_t n=fl_screen_app_scale();if(!n)n=1;   /* lab 3 v126: the app-visible screen, as MobileGestalt answers it */
+   reply.w=(float)(width*n);reply.hgt=(float)(height*n);reply.scale=(float)(scale*n);reply.reserved=0;}
   rc=mach_msg(&reply.h,MACH_SEND_MSG|MACH_SEND_TIMEOUT,reply.h.msgh_size,0,0,1000,0);
   fprintf(stderr,"linux-display mach-reply known=%d rc=%d dimensions=%ux%u framebuffer=%p\n",known,rc,width,height,framebuffer);
   request.h.msgh_remote_port=MACH_PORT_NULL;mach_msg_destroy(&request.h);
@@ -2669,9 +2673,18 @@ static int vs_hid_route(double x,double y,int key_only,uint32_t app_context,stru
  pthread_mutex_unlock(&vs_hid_lock);
  if(!v||!context){ if(key_only)atomic_store(&vs_hid_focus_pid,0);return ENOENT; }
  /* display points stay as they are: MEASURED t25 (evtrace) a hosted scene's windows are screen-sized (0,0,402,874) and UIKit
-  * resolved (201,383) to the WKContentView under it; the close button at (38,110) dismissed the sheet */
+  * resolved (201,383) to the WKContentView under it; the close button at (38,110) dismissed the sheet.
+  * lab 2 t116: a remote view controller's _UIHostedWindow (a custom keyboard extension) starts at its remote view's origin
+  * instead; the touch is moved into the hosted context as the window server would (genuine_ca_output.m cv_gca_hit_offset,
+  * 0 for screen-sized scenes). A key-only (focus) route has no point. */
+ double dx=0,dy=0;
+ if(!key_only){
+  static int (*offset)(double,double,uint32_t,double *,double *);static int looked;
+  if(!looked){looked=1;*(void **)&offset=dlsym(RTLD_DEFAULT,"cv_gca_hit_offset");}
+  if(!offset||offset(x,y,context,&dx,&dy)){dx=0;dy=0;}
+ }
  *out=(struct cv_iohid_route){.transport=v->t,.read_live_lease=vs_hid_read_lease,.lease_context=v,.context_id=context,
-  .dx=0,.dy=0,.pid=pid,.why=why};
+  .dx=dx,.dy=dy,.pid=pid,.why=why};
  return 0;
 }
 #endif
@@ -2759,6 +2772,10 @@ int linux_display_start(const char *path) {
  genuine_ca_enabled=genuine!=NULL;
  if(genuine_ca_enabled&&unsetenv("LINUX_DISPLAY_GENUINE_CA"))return errno;
 #endif
+ /* lab 3 v126: apps told 2x/3x need the genuine CA server (its virtual display carries the Nx mode); the synthetic
+  * CARenderServer reply (ca_display_info.h) is 1x only. A malformed LINUX_DISPLAY_SCREEN_SCALE refuses too. */
+ if(!fl_screen_app_scale() || (fl_screen_app_scale()>1 && !genuine)){
+  fprintf(stderr,"linux-display screen-scale refused value=%s genuine=%d\n",getenv("LINUX_DISPLAY_SCREEN_SCALE"),genuine!=NULL);return EINVAL;}
  const char *iohid=getenv("LINUX_DISPLAY_IOHID_TRANSPORT");
  if(iohid && (strcmp(iohid,"1") || !enable_host_scene || !genuine))return EINVAL;
 #ifndef ARM_IOHID_TRANSPORT
@@ -2866,7 +2883,8 @@ int linux_display_start(const char *path) {
   if(!board||!uikit)return EINVAL;
   struct arm_uis_listener_inputs inputs={
    .board_services_path=board,.uikit_services_path=uikit,
-   .framebuffer_width=width,.framebuffer_height=height,.framebuffer_scale=scale,
+   /* lab 3 v126: the genuine display configuration apps get (402N x 874N px, scale N); the framebuffer itself stays 1x */
+   .framebuffer_width=width*fl_screen_app_scale(),.framebuffer_height=height*fl_screen_app_scale(),.framebuffer_scale=scale*fl_screen_app_scale(),
    .fresh_provider_namespace=1,.read_owned_child_audit=uis_read_owned_child_audit,
    .copy_listener_port=uis_copy_listener_port,.record_json=uis_record_json,.owner=NULL};
 #ifdef ARM_FRONTBOARD_PROVIDER

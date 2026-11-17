@@ -449,9 +449,17 @@ def list_tests(xctestrun, target=None):
             'method': 'static: Objective-C metadata of the bundle (no device)'}
 
 
+def _hosted(t):
+    """lab 4 t91: a test bundle that runs inside a host app. Xcode 27.2 writes a UI-test target with IsUITestBundle and
+    IsXCTRunnerHostedTestBundle and no IsAppHostedTestBundle (MEASURED: ParityHarness, Mac batch 1); it was read as a logic test,
+    and `frostline test` failed with "__TESTHOST__/PlugIns/<X>.xctest: not under <products>"."""
+    return bool(t.get('IsAppHostedTestBundle') or t.get('IsXCTRunnerHostedTestBundle')
+                or (t.get('IsUITestBundle') and t.get('TestHostPath')))
+
+
 def targets(xctestrun):
     p = plistlib.loads(Path(xctestrun).read_bytes())
-    return [{'name': t['BlueprintName'], 'hosted': bool(t.get('IsAppHostedTestBundle')),
+    return [{'name': t['BlueprintName'], 'hosted': _hosted(t),
              'bundle': t['TestBundlePath'].rsplit('/', 1)[1]} for t in _targets(p)]
 
 
@@ -464,7 +472,7 @@ def prepare(xctestrun, target=None, platform=None):
         ts = [t for t in ts if t['BlueprintName'] == target]
     if len(ts) != 1:
         raise ValueError('choose one target with --target: %s' % ', '.join(t['BlueprintName'] for t in _targets(p)))
-    t = ts[0]; name = t['BlueprintName']; hosted = bool(t.get('IsAppHostedTestBundle'))
+    t = ts[0]; name = t['BlueprintName']; hosted = _hosted(t)
     bundle_leaf = t['TestBundlePath'].rsplit('/', 1)[1]
     key = hashlib.sha256(('%s|%s|%s' % (sha(xctestrun), name, xctestrun)).encode()).hexdigest()[:12]
     d = APPS_ROOT / ('xct-%s-%s' % (re.sub(r'[^0-9A-Za-z.-]', '_', name), key))

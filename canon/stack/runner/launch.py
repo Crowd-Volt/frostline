@@ -78,7 +78,8 @@ def check_variant(variant, recipe_path=None):
               or re.fullmatch(r'scr[0-9]{2}', tok) is not None
               or re.fullmatch(r'job\.[A-Za-z0-9.-]+|logs\.[a-z0-9_]+', tok) is not None
               or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
-              or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None)   # lab 3 v61 L3-0331
+              or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None   # lab 3 v61 L3-0331
+              or re.fullmatch(r'screenscale\.[123]', tok) is not None)   # lab 3 v126
         (keep if ok else drop).append(tok)
     return {'accepted': '+'.join(keep), 'dropped': drop}
 
@@ -185,6 +186,27 @@ def main():
     assert len(tss) <= 1 and all(re.fullmatch(r'timescale\.[0-9]{1,4}', t) for t in tss), args.variant
     time_scale = int(tss[0][len('timescale.'):]) if tss else 1
     tokens -= set(tss)
+    # lab 3 v126: screenscale.<N> = frostline up --scale N (the scale apps see; unset = screen_scale_auto below)
+    sss = [t for t in tokens if t.startswith('screenscale.')]
+    assert len(sss) <= 1 and all(re.fullmatch(r'screenscale\.[123]', t) for t in sss), args.variant
+    screen_scale = int(sss[0][len('screenscale.'):]) if sss else 0
+    tokens -= set(sss)
+    # lab 4 t92: lang.<language> / locale.<locale> = the device language and region format (frostline up/test --language/--locale);
+    # without them a device that has no language yet gets a new Mac simulator device's en-US / en_US (run.py --device-*)
+    langs = [t for t in tokens if t.startswith('lang.')]
+    locs_fmt = [t for t in tokens if t.startswith('locale.')]
+    assert len(langs) <= 1 and len(locs_fmt) <= 1, args.variant
+    assert all(re.fullmatch(r'lang\.[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}', t) for t in langs), args.variant
+    assert all(re.fullmatch(r'locale\.[A-Za-z]{2,3}(_[A-Za-z0-9]{2,8}){0,3}', t) for t in locs_fmt), args.variant
+    device_language = langs[0][len('lang.'):] if langs else None
+    device_locale = locs_fmt[0][len('locale.'):] if locs_fmt else None
+    device_locale_force = bool(langs or locs_fmt)
+    if device_language is None and device_locale is not None:   # de_DE -> de-DE
+        device_language = device_locale.replace('_', '-')
+    if device_locale is None and device_language is not None:   # fr-FR -> fr_FR; fr -> fr
+        device_locale = device_language.replace('-', '_')
+    device_language, device_locale = device_language or 'en-US', device_locale or 'en_US'
+    tokens -= set(langs) | set(locs_fmt)
     uis = [t for t in tokens if t in ('uislight', 'uisdark')]
     assert len(uis) <= 1, args.variant
     tokens -= set(uis)
@@ -455,6 +477,20 @@ def main():
             print('frostline: this %s launches without Metal and may draw blank (%s); `frostline selftest` checks indium_metal'
                   % (kind, auto['why']), file=sys.stderr, flush=True)
     flags += ['--indium-metal'] if 'indiummetal' in tokens else []
+    # lab 3 v126 (screen scale phase 2): apps are told 3x (iPhone 17: 402 x 874 pt, 1206 x 2622 px) while DisplayHost presents,
+    # records and screenshots at 1x; an app that draws its own frames on the GPU is told 1x (screen_scale_auto). --scale N wins.
+    # canon4.37.2: 1x unless asked (SCREEN_SCALE_DEFAULT_AUTO). MEASURED r1, main lab: at 3x UIKit's sheet layout asks for the
+    # screen's bounding-path bitmap (BoundingPathBitmap-1206x2622-402x874-3.00x), which is not found, and the app dies with
+    # NSInternalInconsistencyException (an Expo dev client at launch, 2 of 2; `--scale 1` ready in 35 s). screen_scale_auto
+    # becomes the default again once that bitmap loads.
+    if not screen_scale:
+        apps = sorted((Path(args.app_directory) / 'expanded').glob('*.app')) if args.app_directory else []
+        if SCREEN_SCALE_DEFAULT_AUTO:
+            screen_scale, why = screen_scale_auto(apps[0]) if apps else (3, 'no app bundle (runtime app or settings)')
+        else:
+            screen_scale, why = 1, 'default; frostline up --scale 3 gives the app the 3x screen'
+        print('lab 3 v126 launch: screen scale %d (%s; frostline up --scale 1|2|3 overrides)' % (screen_scale, why), flush=True)
+    flags += ['--screen-scale', str(screen_scale)]
     # lab 2 C180: a UI test's app under test (xct ui_target, run.py's uitarget UIKitApplication job) is its own process, not the
     # XCTRunner host the rule above reads: it takes the same rule by its own images, and run.py puts the layer into that job
     # (launcher.c, LINUX_DISPLAY_UITARGET_INDIUM_METAL). Without it the target had no MTLDevice under XCUITest while the same app
@@ -795,6 +831,8 @@ def main():
     flags += ['--status-bar-time', '9:41'] if sb941 and 'nostatusbar' not in tokens else []   # canon4.10 P87 (lab 2 P80)
     for x in app_args:
         flags += ['--app-argument=' + x]   # canon4.10 P87 (lab 2 P80)
+    flags += ['--device-language', device_language, '--device-locale', device_locale] + \
+        (['--device-locale-force'] if device_locale_force else [])   # lab 4 t92
     # canon4.10 H12: lab 3 verdict25 (P89-P94) is on by default for generic apps and XCTest runs, as lab 3 runs them
     # (xct_drive5.sh: XCT_HID_TOLERANT/HOST_SYSTEM_CF/BOOTSTRAP_REPLY/FF_RETRY default 1); DemoApp keeps its validated
     # path unless l3v25 is given; nol3v25 = off.
@@ -1029,6 +1067,39 @@ def metal_device_users(app):
         except (OSError, ValueError):
             continue
     return users
+
+
+GAME_CANVAS_LINKS = (b'/SpriteKit.framework/', b'/GLKit.framework/', b'/OpenGLES.framework/')
+
+
+SCREEN_SCALE_DEFAULT_AUTO = False   # canon4.37.2: see main()
+
+
+def screen_scale_auto(app):
+    """lab 3 v126: (scale, why). The default scale apps are told is 3 (the iPhone 17's), as on the Mac simulator: UIKit, SwiftUI and
+    WebKit draw backing stores at 3x and DisplayHost's composite samples them into its 1x framebuffer (MEASURED lab 3 v126 c438s:
+    first UI +0.19 s median over 16 apps, composite +1.1-1.4 ms per frame, 3-4 % fewer frames while scrolling). An app whose
+    whole screen is one GPU canvas sizes that drawable by the scale too (9x the pixels at 3x: SceneKit on Metal 60 -> 17 fps,
+    lab 3 v125), so it is told 1x when that is certain from the bundle: it embeds Flutter, declares a games category
+    (LSApplicationCategoryType), or its own code (the main executable and its top-level dylibs) links SpriteKit, GLKit or
+    OpenGLES. Linking SceneKit or Metal, or importing MTLCreateSystemDefaultDevice, is NOT enough: UIKit apps do it for one view
+    (MEASURED v126: SwiftHub links SceneKit, BikeShare and Organic Maps import a Metal device, Home Assistant/Wikipedia/Go Map
+    embed WebRTC/Rive/MapLibre). A Metal or SceneKit game without a games category runs at 3x unless launched with --scale 1."""
+    import plistlib
+    app = Path(app)
+    if (app / 'Frameworks/Flutter.framework/Flutter').is_file():
+        return 1, 'whole-screen GPU canvas: Flutter.framework'
+    try:
+        cat = str(plistlib.loads((app / 'Info.plist').read_bytes()).get('LSApplicationCategoryType') or '')
+    except Exception:   # noqa: BLE001
+        cat = ''
+    if cat == 'public.app-category.games' or cat.endswith('-games'):
+        return 1, 'whole-screen GPU canvas: games category (%s)' % cat
+    for im in [x for x in _bundle_execs(app) if x.parent == app]:
+        for lib in GAME_CANVAS_LINKS:
+            if _image_links(im, (lib,)):
+                return 1, 'whole-screen GPU canvas: %s links %s' % (im.name, lib.decode().strip('/'))
+    return 3, 'draws with UIKit/SwiftUI/WebKit'
 
 
 def uitarget_indium_decision(xct, tokens, env, recipe, auto=None):
@@ -1294,8 +1365,10 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
              '--genuine-ca-server', '--first-hosted-frame', '--late-hosted-frames', '--follow-hosted-scene', '--compose-hosted-scene',
              '--early-hosted-frame-clocks', '--hid-delivery-transport-refusal', '--bks-keyboard-service', '--iohid-transport',
              '--trace-native-events', '--seconds', str(args.app_seconds)]
-    if not (xct and xct['mode'] == 'logic'):   # the xctest agent takes the bundle path last
-        argv += ['--language', 'en', '--locale', 'en_US']
+    # lab 4 t92: the language is a device setting (its global domain), as on the Mac simulator, not launch arguments: the old
+    # trailing -AppleLanguages (en) -AppleLocale en_US came after the app's own arguments, so an app's (or --app-arg's)
+    # -AppleLanguages could not win, and processes launched by others (XCUIApplication) read en_001
+    # (the device seed is in flags, for the lab route too)
     serve = recipe['dns_sd_serve']
     assert sha(serve['path']) == serve['sha256'], 'kit DNS-SD serve.py differs'
     argv += ['--bootstrap-evidence-files', '512',

@@ -448,6 +448,16 @@ def usable_check(dev, u, adir, deadline):
         time.sleep(3)
 
 
+PIXEL_INSTALL = 'sudo apt install python3-pil python3-numpy'
+
+
+def missing_pixel_modules():
+    """lab 4 t90: Pillow (every drawn/colour/diff check) and numpy (frame motion and geometry checks) are host packages the
+    installer adds; a clean box without them must fail the flow up front with the fix, not pass checks it could not run"""
+    import importlib.util
+    return [n for m, n in (('PIL', 'Pillow (python3-pil)'), ('numpy', 'numpy (python3-numpy)')) if importlib.util.find_spec(m) is None]
+
+
 def drawn_verdict(png, nodes):
     """L4-0138: {'blank', 'dominant', 'labels', 'drawn', 'why'}: why is None when the frame shows drawn content"""
     if png is None or not Path(png).exists():
@@ -455,6 +465,8 @@ def drawn_verdict(png, nodes):
     try:
         blank, dom = drawn.frame_blank(png)
         sm = drawn.summary(png, nodes, CLOCK)
+    except ImportError as e:
+        return {'why': 'drawn check failed: %s (%s)' % (str(e)[:60], PIXEL_INSTALL)}
     except Exception as e:   # noqa: BLE001
         return {'why': 'drawn check failed: %s' % str(e)[:80]}
     out = {'blank': blank, 'dominant': dom, 'labels': sm['labels'], 'drawn': sm['drawn'], 'why': None}
@@ -840,7 +852,10 @@ def _run_step(dev, st, adir, remaining):
         time.sleep(min(float(v), max(0, remaining)))
         return dict(row, ok=True)
     if k == 'screenshot':
-        r = fl(dev, ['screenshot', adir / ('%s.png' % v)], min(60, remaining))
+        # lab 3 v126: FROSTLINE_SCOREBOARD_SHOT_NATIVE=1 = step screenshots at the scale the app sees (1206x2622 at 3x), for
+        # parity_board.py score --scale 3 against Apple's @3x captures; the 1x frame stays the default
+        native = ['--native'] if os.environ.get('FROSTLINE_SCOREBOARD_SHOT_NATIVE') == '1' else []
+        r = fl(dev, ['screenshot', adir / ('%s.png' % v)] + native, min(60, remaining))
         return dict(row, ok=bool(r.get('ok')), error=None if r.get('ok') else (r.get('message') or r.get('error')))
     if k == 'ui_tree':
         r = tree(dev, adir, v, min(60, remaining), raw=bool(st.get('raw')), all_nodes=bool(st.get('all')))
@@ -2348,6 +2363,12 @@ def flow_main(a, here):
     if errs:
         out({'ok': False, 'cmd': 'flow', 'error': 'unsupported', 'file': str(fpath), 'message': errs[0], 'problems': errs})
         return 12
+    miss = missing_pixel_modules()
+    if miss and not a.check:   # lab 4 t90: every step's ready wait checks drawn pixels; say so before a launch, not per step
+        out({'ok': False, 'cmd': 'flow', 'error': 'missing-dependency', 'file': str(fpath),
+             'message': 'flow pixel checks need %s, which %s not installed' % (' and '.join(miss), 'is' if len(miss) == 1 else 'are'),
+             'next': PIXEL_INSTALL})
+        return 1
     app = None
     if not a.live:
         app = flow_app(a, here, name)
