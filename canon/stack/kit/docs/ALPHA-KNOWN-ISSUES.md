@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.2 (4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.3 (4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -31,6 +31,26 @@ For the private alpha, release 4.37.2 (4.37.1 plus what is listed under "New in 
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
 
+## New in 4.37.3
+
+- **The blank first screen is fixed at its cause.** Up to 4.37.2 an app sometimes showed no first screen within 150 s
+  although its process was alive (about 1 launch in 100, about 4 in 100 on one of our machines). The runtime server
+  could let two "a message is waiting" notices go out ahead of the reply to a read. The reading side then took a notice
+  for its reply and threw the real reply away, and that reply carried the app's request to the notification service: the
+  app waited for an answer that was never going to come. The server now keeps its count of unsent notices right, and the
+  reading side always waits for its own reply. On this release's runtime core the fix ran 528 launches in a row on the
+  machine where the cause was found: no stall, and the dropped reply (it used to show in about 1 launch in 8) not once.
+- **Nothing else changes.** 4.37.3 is 4.37.2 with a new runtime core (the runtime server and the system-call library).
+  The commands, the tools and everything an app sees are those of 4.37.2.
+- **The update is a core update:** see "Updates". The new core gives the kit a new shared cache, which `frostline
+  update` builds in the background after the switch; launches meanwhile take 12-16 s.
+
+### Known at the 4.37.3 seal
+
+- The other three items under "Known at the 4.37.2 seal" are unchanged: `frostline screenshot --native` works only as the
+  service account, a kit's shared cache can stay unbuilt after an update on a busy machine (`frostline setup` starts
+  the build again), and `frostline relaunch --app Other.app` needs a device started with `--dev`.
+
 ## New in 4.37.2
 
 - **An app can be given the iPhone's real 3x screen: `frostline up MyApp --scale 3`.** `UIScreen.main.scale` is then 3 and
@@ -41,7 +61,7 @@ For the private alpha, release 4.37.2 (4.37.1 plus what is listed under "New in 
 - **`frostline screenshot --native`** renders one screenshot at the scale the app sees: 1206 x 2622 px (the size a
   phone's own screenshot has) for an app started with `--scale 3`, Liquid Glass included. `--native --scale 3` gives
   that size for a 1x app too; its own images are then scaled up. It renders one extra frame; the screen you see is
-  untouched. In this release it works only as the service account: see "Known at the 4.37.2 seal".
+  untouched. In 4.37.2 and 4.37.3 it works only as the service account: see "Known at the 4.37.2 seal".
 - **Custom keyboards (keyboard extensions) type** into UIKit, SwiftUI and web fields. See "Works, with caveats" for how
   to turn one on.
 - **Permission alerts look and sit where iOS 26 puts them** (wider platter, capsule buttons, the app-icon header), so a
@@ -71,10 +91,10 @@ For the private alpha, release 4.37.2 (4.37.1 plus what is listed under "New in 
   again works. How often depends on the machine and the day: about 1 launch in 100 on two of our machines, about 4 in
   100 on a third on the day of this seal (4 of 102 launches on 4.37.1 there, and the same rate on 4.37.2). The cause is
   found: the runtime server can lose the reply to the notification service's first request, and the app waits for it
-  forever. The fix is in the next release.
+  forever. Fixed in 4.37.3.
 - **`frostline screenshot --native` does not work from your own account.** The hand-over to the service account drops
   the option: you get the 1x image, and with the option before the path a file named `--native` appears in the current
-  folder. Until the next release run it as the service account, into a folder that account can write:
+  folder. Until it is fixed (it is not in 4.37.3) run it as the service account, into a folder that account can write:
   `sudo -u frostline /opt/frostline/bin/frostline screenshot --native /var/tmp/shot.png`.
 - **A kit's shared cache can stay unbuilt after an update on a busy machine.** The cache for a new kit is built in the
   background. A build that is stopped twice (launches running the whole time) is not tried a third time, and apps
@@ -291,7 +311,7 @@ For the private alpha, release 4.37.2 (4.37.1 plus what is listed under "New in 
   private window. A per-member socket (`ssh -L 7447:/run/frostline/view-UID.sock`) is planned.
 - **Team members are trusted.** Team mode keeps members from tripping over each other (own devices, own apps, refusals
   on others' devices), but any member's app or tool code can read shared state and can take over other members' devices.
-  Only add people you'd give admin access to the box. Why (measured on lab 4): every member's apps and `exec`/`test`
+  Only add people you'd give admin access to the box. Why (measured on a shared box): every member's apps and `exec`/`test`
   tools run as the one service user, so their code can read the whole Frostline state through the device's view of the
   host (`/Volumes/SystemRoot`): other members' device records, saved app data, logs and staged files. It can also signal
   (stop) other members' device processes, and anything it can read it can use. Landlock limits where a tool writes, and
