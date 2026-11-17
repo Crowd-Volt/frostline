@@ -1,0 +1,44 @@
+# The pull-request check: lint and the CLI unit tests, on a GitHub-hosted runner. A few minutes. It needs no Apple file,
+# no kit and no device, and it never runs on the lab or build runners. All logic is in canon/ci/pr_check.py, which every
+# lane can run before a push (`python3 canon/ci/pr_check.py`); this file only calls it.
+name: PR check
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches-ignore:
+      - 'build/**'        # the build stream has another tree and its own checks
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true   # a new push replaces the run of the old one
+jobs:
+  check:
+    name: lint + CLI unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Skip a tree that has no check script (a branch cut before the check existed)
+        id: has
+        run: |
+          if [ -f canon/ci/pr_check.py ]; then echo "run=1" >> "$GITHUB_OUTPUT"; else
+            echo "::notice::canon/ci/pr_check.py is not in this tree; nothing to check"; echo "run=0" >> "$GITHUB_OUTPUT"; fi
+      - name: Tools (ruff at a fixed version; zstd, Pillow and numpy as on a Frostline box)
+        if: steps.has.outputs.run == '1'
+        run: |
+          P="zstd python3-pil python3-numpy"   # the installer's packages, from the distribution: the versions a Frostline box has
+          sudo apt-get install -y -q --no-install-recommends $P || { sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends $P; }
+          pipx install ruff==0.17.5
+          python3 --version; ruff --version
+      - name: Lint
+        if: steps.has.outputs.run == '1'
+        run: python3 canon/ci/pr_check.py --lint
+      - name: CLI unit tests
+        if: steps.has.outputs.run == '1'
+        run: python3 canon/ci/pr_check.py --tests
