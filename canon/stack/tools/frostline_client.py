@@ -414,6 +414,25 @@ def must_stage(path):
     return team_member() or not others_can_read_tree(path)
 
 
+def mcp_member_out(passthrough):
+    """lab 4 t95: on a shared box `frostline mcp` runs as the service user, which cannot write your home, and its default output
+    folder (the member area of its 700 state) was unreadable to you. Make your own MCP folder in your stage,
+    /var/tmp/frostline-stage-UID/mcp/records (yours; the service user may write it by ACL), and name it to the server
+    (--member-out), which checks it is inside your stage. Without ACL support the server keeps its old default."""
+    try:
+        d = stage_root() / 'mcp'
+        for x in (d, d / 'records'):
+            x.mkdir(mode=0o700, exist_ok=True)
+            if os.lstat(x).st_uid != os.getuid() or os.path.islink(x):
+                raise OSError('%s is not yours' % x)
+            share(x, True)
+    except OSError as e:
+        sys.stderr.write('frostline: no MCP output folder in your stage (%s); recordings stay on the server side\n' % e)
+        return passthrough
+    i = passthrough.index('mcp')
+    return passthrough[:i + 1] + ['--member-out', str(d)] + passthrough[i + 1:]
+
+
 def private_stage(prefix='out-'):
     """a fresh stage folder (yours, the service user may write it)"""
     import tempfile
@@ -1431,6 +1450,8 @@ def main():
         import atexit
         atexit.register(shutil.rmtree, d, True)
         STAGED.append(True)
+    if argv and argv[0] == 'mcp' and '--connect' not in argv and '--member-out' not in argv and team_member():
+        passthrough = mcp_member_out(passthrough)   # lab 4 t95: the MCP server's outputs land in your own stage
     if argv and argv[0] in OUTPUT_OPTS:   # lab 4 L4-0189: report/record outputs are written as yours
         rc = outputs_as_caller(passthrough, argv[0], json_out, interactive)
         if rc is not None:

@@ -275,6 +275,9 @@ for _t in TOOLS:
 DEFAULT_DEVICE = None
 if '--device' in sys.argv[1:-1]:
     DEFAULT_DEVICE = sys.argv[sys.argv.index('--device') + 1]
+# lab 4 t95: on a shared box the frostline command (the client, running as the member) makes the member's own MCP output folder
+# /var/tmp/frostline-stage-UID/mcp (theirs, shared with the service user by ACL) and names it here
+MEMBER_OUT = sys.argv[sys.argv.index('--member-out') + 1] if '--member-out' in sys.argv[1:-1] else None
 
 
 def log(*a):
@@ -363,6 +366,46 @@ def area():
         return STATE
     import frostline_users as USERS
     return USERS.member_area(STATE, who)
+
+
+def member_out():
+    """lab 4 t95: the member's own MCP output folder (MEMBER_OUT), once verified inside the caller's stage by fd; None for an
+    admin, the service user, a single-user box, or an older client that names none (then the member area, as before)"""
+    who = member()
+    if who is None or not MEMBER_OUT:
+        return None
+    import frostline_users as USERS
+    try:
+        os.close(USERS.stage_open(who, MEMBER_OUT, os.O_PATH | os.O_DIRECTORY))
+        return MEMBER_OUT
+    except OSError as e:
+        log('member output folder refused:', MEMBER_OUT, e)
+        return None
+
+
+def record_dir(d):
+    """lab 4 t95: where `record` writes. A member's recordings go to their own stage folder (default and bare names: MEMBER_OUT/
+    records/NAME), where they can read, copy and scp them; before, the default was the member area under the service user's
+    700 state (unreadable to them) and a background recording there was refused. A path outside the member's stage is refused
+    here with the way that works: the MCP server runs as the service user, which cannot write a member's home."""
+    mo, who = member_out(), member()
+    stamp = time.strftime('rec-%Y%m%dT%H%M%S', time.gmtime()) + '-%d' % os.getpid()
+    if d is None:
+        return os.path.join(mo, 'records', stamp) if mo else new_dir('mcp-records', 'rec')
+    d = pos(d, 'dir')   # L4-0252: never an option, also before it becomes a name under the folder
+    if not os.path.isabs(d):
+        if '..' in Path(d).parts or not str(d).strip('/'):
+            raise ValueError('record dir: a name (or a path inside your stage), without ..')
+        return os.path.join(mo, 'records', d) if mo else str(area() / 'mcp-records' / d)
+    if who is not None:
+        import frostline_users as USERS
+        roots = [str(r) + '/' for r in USERS.stage_roots(who)]
+        if not any(os.path.normpath(d).startswith(r) for r in roots):
+            raise ValueError('on this shared box the MCP server writes as the service user, so a recording goes into your '
+                                  'own stage, not %s: omit dir (it goes under %s) or give a name; the files there are yours to '
+                                  'read, copy or scp. From a shell, `frostline record %s --seconds N` writes there directly.'
+                                  % (d, os.path.join(mo or roots[0] + 'mcp', 'records'), d))
+    return d
 
 
 def new_dir(sub, prefix):
@@ -482,8 +525,8 @@ def argv_for(name, a):
         if act == 'stop':
             if not d:
                 raise ValueError('record stop needs the dir that start returned')
-            return ['record', pos(d, 'dir'), '--stop']
-        d = d or new_dir('mcp-records', 'rec')
+            return ['record', pos(record_dir(d), 'dir'), '--stop']
+        d = record_dir(d)
         args = ['record', pos(d, 'dir')]
         flag(args, 'seconds', a.get('seconds'))
         flag(args, 'background', act == 'start')

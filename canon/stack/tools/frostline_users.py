@@ -718,8 +718,8 @@ class Outputs:
         an existing scratch for KEY (record --stop), else StageError"""
         if requested is None:
             return None
-        if self.agent_root and in_member_area(self.agent_root, self.user, requested) and not key:
-            return requested
+        if self.agent_root and in_member_area(self.agent_root, self.user, requested):
+            return requested   # lab 4 t95: background recordings too (MCP record start was refused its own default folder)
         p = self._check(requested, True)
         d = self._scratch(key and p)
         if existing:
@@ -958,6 +958,8 @@ class Outputs:
                     tfd = self._target(p, True)
                     sfd = None
                     try:
+                        if os.fstat(tfd).st_uid == os.geteuid():   # lab 4 t95: a folder this step made in the member's stage (the
+                            self._grant(tfd, self.uid, True)      # MCP server's record DIR) is theirs to open, not just its files
                         sfd = os.open(str(s), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
                         for n in os.listdir(sfd):
                             self._prepare(sfd, n)

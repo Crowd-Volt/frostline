@@ -1965,7 +1965,9 @@ def prewarm(a, ui, layer):
         # is built (a record taken now predates the cache: the post-build pass would record it again), not here: MEASURED
         # canon4.21 r1 VMs, prewarm 174-179 s of which ~40 s was that second launch. FROSTLINE_SETUP_ORDER=now: as before.
         order = os.environ.get('FROSTLINE_SETUP_ORDER', 'later')
-        argv = cli + ['prewarm', '--shot', str(shot), '--cache', 'later', '--order', order] + sum((['--app', x] for x in apps), [])
+        # lab 4 t95: FROSTLINE_SETUP_CACHE=now builds the shared cache in this launch, so setup returns with it in place
+        cache = 'now' if os.environ.get('FROSTLINE_SETUP_CACHE', 'later') == 'now' else 'later'
+        argv = cli + ['prewarm', '--shot', str(shot), '--cache', cache, '--order', order] + sum((['--app', x] for x in apps), [])
         argv += ['--variant', a.prewarm_variant] if getattr(a, 'prewarm_variant', '') else []
         p = subprocess.run(argv, capture_output=True, text=True, env=env)
         try:

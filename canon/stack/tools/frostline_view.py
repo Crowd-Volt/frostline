@@ -94,6 +94,7 @@ LIVE_MOVE_MS = 8          # live finger: at most one move plan per 8 ms (the inj
 LIVE_MIN_HOLD_MS = 40     # a begin+end with no moves becomes a press of at least this long
 AVCC_FPS = 60
 KEEPALIVE_S = 1.0
+REOPEN_CHECK_S = 0.25   # how often a waiting FrameSource looks for frame files a relaunch replaced
 AVCC_GOP = 300            # L4-0214: a keyframe at least every 300 frames, so a joining viewer's cache stays short
 AVCC_SUB_QUEUE = 400      # envelopes a viewer may lag before it is dropped (it reconnects from the cache)
 AVCC_JOIN_GOP = 30        # a joiner gets the cached GOP when it is this short; else the encoder restarts (an IDR for all)
@@ -563,6 +564,13 @@ class FrameSource:
 
     def __init__(self, frames_dir):
         self.fr = Path(frames_dir)
+        self._open()
+        self._last_hash = None
+        self._fake = 0
+        self._checked = time.monotonic()
+        self._reopened = False
+
+    def _open(self):
         hp = self.fr / 'display.present'
         self.hm = None
         first = None
@@ -580,14 +588,46 @@ class FrameSource:
         self.n = n
         self._fbf = open(self.fr / 'display.rgba', 'rb')
         self.fb = mmap.mmap(self._fbf.fileno(), n, prot=mmap.PROT_READ)
+        self._hf = None
         if first:
             self._hf = open(hp, 'rb')
             self.hm = mmap.mmap(self._hf.fileno(), HDR.size, prot=mmap.PROT_READ)
+        st = os.fstat(self._fbf.fileno())
+        self._ident = (st.st_dev, st.st_ino)
+
+    def _replaced(self):
+        """lab 4 t3-laptop: `frostline relaunch` archives the frame files and the new DisplayHost writes new ones under the
+        same names, so a source opened before it kept showing the old process's last picture (T3's Device panel froze after
+        every rebuild). Checked at most every REOPEN_CHECK_S while no new frame arrives."""
+        now = time.monotonic()
+        if now - self._checked < REOPEN_CHECK_S:
+            return False
+        self._checked = now
+        try:
+            st = os.stat(self.fr / 'display.rgba')
+        except OSError:   # between the archive and the new DisplayHost: keep the old picture
+            return False
+        return (st.st_dev, st.st_ino) != self._ident
+
+    def _reopen(self):
+        old = (self.fb, self._fbf, self.hm, self._hf, self.w, self.h, self.n, self._ident)
+        try:
+            self._open()
+        except (OSError, ValueError):   # the new files are not complete yet (size, header): try again next check
+            self.fb, self._fbf, self.hm, self._hf, self.w, self.h, self.n, self._ident = old
+            return False
+        for x in old[:4]:
+            try:
+                if x is not None:
+                    x.close()
+            except (OSError, ValueError):
+                pass
         self._last_hash = None
-        self._fake = 0
+        self._reopened = True
+        return True
 
     def close(self):
-        for x in (self.fb, self._fbf, self.hm, getattr(self, '_hf', None)):
+        for x in (self.fb, self._fbf, self.hm, self._hf):
             try:
                 if x is not None:
                     x.close()
@@ -596,14 +636,17 @@ class FrameSource:
 
     def next(self, after, deadline, poll=0.002):
         while time.monotonic() < deadline:
+            if self._replaced():
+                self._reopen()
             if self.hm is not None:
                 s1, c = struct.unpack_from('<QQ', self.hm, 8)
-                if s1 & 1 or c == after:
+                if s1 & 1 or (c == after and not self._reopened):
                     time.sleep(poll)
                     continue
                 data = self.fb[:self.n]
                 if struct.unpack_from('<Q', self.hm, 8)[0] != s1:
                     continue   # torn
+                self._reopened = False   # the new process's first frame goes out even when its count equals the old one
                 return c, data, self.w, self.h
             data = self.fb[:self.n]
             hsh = hashlib.blake2b(data, digest_size=8).digest()

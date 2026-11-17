@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Keep the device's service logs in the run record.
+
+The device prefix's frames/*.stderr (notifyd, pkd, tccd, kbd, the app's hosted helpers) and frames/*-status.txt live on
+the prefix's tmpfs and are gone at teardown. Twice on 2026-11-17 a conclusion was drawn from run records that could not
+contain the line: notifyd's "knote_copyout failed filter=-8" (the cause of the first-screen stalls, D228) is written only
+to frames/notifyd.stderr, so "0 such lines in every run record" proved nothing, and the 4.37.2 seal stopped for 5 hours.
+
+FrameLogs follows those files from a thread of the session's supervisor, from the moment the prefix is known (so the
+boot wait, where the stalls happen, is covered), and makes a last copy before the supervisor stops the run. The copy
+survives every way a session ends: `down`, the app bound, a failed launch, a killed supervisor (it is then at most
+PERIOD_S old). It reads with the supervisor's own rights, opens nothing through a
+link, and never fails the session.
+
+RUN/frames-logs/
+  <name>            the first HEAD bytes of frames/<name> (HEAD = half the per-file cap)
+  <name>.tail       the last HEAD bytes, only when the file outgrew the head
+  index.json        per file: bytes seen, kept, truncated, restarts (a relaunch starts frames/ again); the caps; errors
+
+Caps: FROSTLINE_FRAMELOGS_FILE_MB per file (default 4), FROSTLINE_FRAMELOGS_TOTAL_MB for the record (default 32),
+FROSTLINE_FRAMELOGS=off to disable.
+
+  python3 frostline_framelogs.py FRAMES OUT      one copy now (for scripts and for a look at a live device)
+"""
+import json, os, re, stat, sys, threading, time
+from pathlib import Path
+
+PERIOD_S = 2.0
+TAIL_PERIOD_S = 10.0
+NAME = re.compile(r'[A-Za-z0-9_.+-]{1,120}(\.stderr|-status\.txt)')
+RD = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+WR = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+CHUNK = 1 << 20
+RESTART = b'\n--- frostline: the source file started again (relaunch or a new frames/) ---\n'
+
+
+def _mb(name, default):
+    try:
+        return max(0.0, float(os.environ.get(name, default)))
+    except ValueError:
+        return float(default)
+
+
+class FrameLogs:
+    def __init__(self, frames, out, file_cap=None, total_cap=None, period=PERIOD_S, clock=time.time):
+        self.frames, self.out = Path(frames) if frames else None, Path(out)
+        self.file_cap = int(_mb('FROSTLINE_FRAMELOGS_FILE_MB', 4) * (1 << 20)) if file_cap is None else file_cap
+        self.total_cap = int(_mb('FROSTLINE_FRAMELOGS_TOTAL_MB', 32) * (1 << 20)) if total_cap is None else total_cap
+        self.head = self.file_cap // 2
+        self.period, self.clock = period, clock
+        self.on = bool(self.frames) and os.environ.get('FROSTLINE_FRAMELOGS', 'on') != 'off' and self.file_cap > 0
+        self.files = {}      # name -> state
+        self.kept = 0
+        self.errors = []
+        self.next = 0.0
+        self.dirty = False
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.thread = None
+
+    # ---- public (none of these raises)
+    def start(self):
+        """follow from a daemon thread of the caller (the supervisor): the boot wait, the ready loop and every exit path
+        are covered without a call in each of them"""
+        if self.on and self.thread is None:
+            self.thread = threading.Thread(target=self._loop, name='frostline-framelogs', daemon=True)
+            self.thread.start()
+        return self
+
+    def _loop(self):
+        while not self.stop.wait(self.period):
+            self.tick(force=True)
+
+    def tick(self, force=False):
+        """cheap; copies at most every `period` seconds"""
+        if not self.on or (not force and self.clock() < self.next):
+            return
+        self.next = self.clock() + self.period
+        self._guarded(False)
+
+    def finish(self):
+        """the last copy (call before the teardown removes the prefix, and again when the session has ended); writes
+        every pending tail and the index. Safe to call more than once."""
+        if self.on:
+            self._guarded(True)
+        return self.summary()
+
+    def _guarded(self, final):
+        try:
+            with self.lock:
+                self.sync(final=final)
+        except Exception as error:   # noqa: BLE001 - advisory: the session never fails over its log copy
+            self.errors.append(repr(error)[:200])
+
+    def summary(self):
+        return {'dir': str(self.out), 'files': len(self.files), 'bytes': self.kept,
+                'truncated': sorted(n for n, f in self.files.items() if f['truncated']), 'errors': self.errors[-3:]}
+
+    # ---- internals
+    def _error(self, text):
+        if text not in self.errors:
+            self.errors.append(text[:200])
+            del self.errors[:-20]
+            self.dirty = True
+
+    def sync(self, final=False):
+        try:
+            names = sorted(n for n in os.listdir(self.frames) if NAME.fullmatch(n))
+        except OSError:
+            names = []   # no frames/ yet, or already gone: keep what we have
+        for name in names:
+            try:
+                self._follow(name)
+            except OSError as error:
+                self._error('%s: %s' % (name, error.strerror or error))
+        now = self.clock()
+        for name, f in self.files.items():
+            if f['tail_dirty'] and (final or now >= f['tail_next']):
+                try:
+                    self._write(name + '.tail', bytes(f['tail']), truncate=True)
+                    f['tail_dirty'], f['tail_next'] = False, now + TAIL_PERIOD_S
+                except OSError as error:
+                    self._error('%s.tail: %s' % (name, error.strerror or error))
+        if self.dirty or final:
+            self._index()
+
+    def _follow(self, name):
+        fd = os.open(self.frames / name, RD)
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                return
+            f = self.files.get(name)
+            if f is None:
+                f = self.files[name] = {'ino': st.st_ino, 'pos': 0, 'seen': 0, 'kept': 0, 'head_used': 0, 'truncated': False,
+                                        'restarts': 0, 'tail': bytearray(), 'tail_dirty': False, 'tail_next': 0.0}
+                self.dirty = True
+            if st.st_ino != f['ino'] or st.st_size < f['pos']:   # a relaunch: the file starts again; keep both parts
+                f['ino'], f['pos'] = st.st_ino, 0
+                f['restarts'] += 1
+                self._take(name, f, RESTART)
+            if st.st_size == f['pos']:
+                return
+            os.lseek(fd, f['pos'], os.SEEK_SET)
+            while True:
+                data = os.read(fd, CHUNK)
+                if not data:
+                    break
+                f['pos'] += len(data)
+                f['seen'] += len(data)
+                self._take(name, f, data)
+        finally:
+            os.close(fd)
+
+    def _take(self, name, f, data):
+        self.dirty = True
+        room = min(self.head - f['head_used'], self.total_cap - self.kept)
+        if room > 0:
+            part = data[:room]
+            self._write(name, part)
+            f['head_used'] += len(part)
+            f['kept'] += len(part)
+            self.kept += len(part)
+            data = data[len(part):]
+        if not data:
+            return
+        f['truncated'] = True
+        budget = min(self.head, self.total_cap - (self.kept - len(f['tail'])))   # what this file's tail may hold
+        if budget <= 0:
+            return   # the record's total cap is used up: the bytes are counted (seen), nothing more is kept
+        before = len(f['tail'])
+        f['tail'] += data
+        del f['tail'][:-budget]
+        self.kept += len(f['tail']) - before
+        f['kept'] = f['head_used'] + len(f['tail'])
+        f['tail_dirty'] = True
+
+    def _write(self, name, data, truncate=False):
+        self.out.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.out / name, WR | (os.O_TRUNC if truncate else os.O_APPEND), 0o640)
+        try:
+            os.write(fd, data)
+        finally:
+            os.close(fd)
+
+    def _index(self):
+        rec = {'source': str(self.frames), 'updated': round(self.clock(), 1), 'file_cap': self.file_cap, 'total_cap': self.total_cap,
+               'kept': self.kept, 'errors': self.errors,
+               'files': {n: {k: f[k] for k in ('seen', 'kept', 'truncated', 'restarts')} for n, f in sorted(self.files.items())}}
+        try:
+            self.out.mkdir(parents=True, exist_ok=True)
+            tmp = self.out / '.index.json.tmp'
+            fd = os.open(tmp, WR | os.O_TRUNC, 0o640)
+            try:
+                os.write(fd, (json.dumps(rec, indent=1) + '\n').encode())
+            finally:
+                os.close(fd)
+            os.replace(tmp, self.out / 'index.json')
+            self.dirty = False
+        except OSError as error:
+            self.errors.append('index: %s' % (error.strerror or error))
+
+
+def keep(frames, out):
+    """one copy now; never raises"""
+    try:
+        return FrameLogs(frames, out).finish()
+    except Exception as error:   # noqa: BLE001 - advisory
+        return {'error': repr(error)[:200]}
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    print(json.dumps(keep(sys.argv[1], sys.argv[2])))

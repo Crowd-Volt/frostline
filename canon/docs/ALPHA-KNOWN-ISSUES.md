@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.3 (4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.4 (4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -30,6 +30,43 @@ For the private alpha, release 4.37.3 (4.37.2 plus what is listed under "New in 
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.4
+
+- **`frostline back` succeeds only when the app navigated.** It used to report success when the screen's pixels
+  changed, so a highlight, a scroll or a spinner passed as a navigation. It now needs a change in the UI tree: the back
+  control or the navigation title changed, or the screen's labels did. Pixels that changed without a navigation give
+  the new result `not-navigated` (exit 15, `screen_changed: true`); nothing changing at all is still `timeout`. The
+  result carries `navigated`. `tap` and `swipe` report delivery only, as before: they never claimed an effect.
+- **`frostline view` follows the app after `frostline relaunch`.** Every open stream (the view page and tools that embed
+  it) kept showing the previous process's last picture until the viewer reconnected. Streams now switch to the new
+  process's frames by themselves.
+- **Recording through `frostline mcp` works for team members.** On a shared box a member's `record` was refused its
+  output folder, or its files landed where the member could not read them. Recordings now go to the member's own
+  stage folder (`/var/tmp/frostline-stage-UID/mcp/records`), readable and removable by the member. A folder outside
+  the stage is refused with the forms that work: no folder, a bare name, or `frostline record` from your shell.
+- **Your first `frostline add` no longer stops the installer's shared-cache build.** After a fresh install the cache is
+  built in the background. A user's first launch stopped that build and every retry, so a new machine could have no
+  shared cache half an hour later and every launch stayed uncached. The build now survives foreground launches, and a
+  stopped build no longer uses up a try.
+- **The first launch after a new shared cache lands is no longer slow.** It used to read the whole 3.26 GB cache again
+  to check it (about 50 s on a fresh 4-CPU machine, once). The builder now saves its check results when it admits the
+  cache. `FROSTLINE_SETUP_CACHE=now` in front of the installer or `frostline setup` builds the cache before setup
+  returns (a longer install, cached launches from the start): meant for CI.
+- **The runtime server no longer dies under iSH-like signal load.** Rarely (4 launches in about 1900 on one of our
+  machines, all of one app) the server stopped with `ipc_mqueue_receive_results: strange wait_result` and took every
+  app on the device with it. A wake-up that arrived after a signal had already resumed the call could resume a wait
+  nothing had satisfied. Such a run is now left waiting. The runtime server is the only core file that changes: the
+  shared cache of 4.37.3 stays valid, so this update builds no new cache.
+- **A run record keeps the device's service logs.** `frames-logs/` in the run directory holds what the device's
+  services (notification service, permissions, plug-ins, keyboard) wrote, capped at 4 MB per file and 32 MB per run;
+  they used to be deleted when the device went down. `FROSTLINE_FRAMELOGS=off` turns it off.
+
+### Known at the 4.37.4 seal
+
+- The other three items under "Known at the 4.37.2 seal" are unchanged: `frostline screenshot --native` works only as the
+  service account, a kit's shared cache can stay unbuilt after an update on a busy machine (`frostline setup` starts
+  the build again), and `frostline relaunch --app Other.app` needs a device started with `--dev`.
 
 ## New in 4.37.3
 
@@ -61,7 +98,7 @@ For the private alpha, release 4.37.3 (4.37.2 plus what is listed under "New in 
 - **`frostline screenshot --native`** renders one screenshot at the scale the app sees: 1206 x 2622 px (the size a
   phone's own screenshot has) for an app started with `--scale 3`, Liquid Glass included. `--native --scale 3` gives
   that size for a 1x app too; its own images are then scaled up. It renders one extra frame; the screen you see is
-  untouched. In 4.37.2 and 4.37.3 it works only as the service account: see "Known at the 4.37.2 seal".
+  untouched. From 4.37.2 to 4.37.4 it works only as the service account: see "Known at the 4.37.2 seal".
 - **Custom keyboards (keyboard extensions) type** into UIKit, SwiftUI and web fields. See "Works, with caveats" for how
   to turn one on.
 - **Permission alerts look and sit where iOS 26 puts them** (wider platter, capsule buttons, the app-icon header), so a
@@ -94,7 +131,7 @@ For the private alpha, release 4.37.3 (4.37.2 plus what is listed under "New in 
   forever. Fixed in 4.37.3.
 - **`frostline screenshot --native` does not work from your own account.** The hand-over to the service account drops
   the option: you get the 1x image, and with the option before the path a file named `--native` appears in the current
-  folder. Until it is fixed (it is not in 4.37.3) run it as the service account, into a folder that account can write:
+  folder. Until it is fixed (it is not in 4.37.4) run it as the service account, into a folder that account can write:
   `sudo -u frostline /opt/frostline/bin/frostline screenshot --native /var/tmp/shot.png`.
 - **A kit's shared cache can stay unbuilt after an update on a busy machine.** The cache for a new kit is built in the
   background. A build that is stopped twice (launches running the whole time) is not tried a third time, and apps
