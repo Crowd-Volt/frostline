@@ -110,6 +110,33 @@ class Background(unittest.TestCase):
         o = FW.background({'kind': 'build', 'at': 900.0}, True, {'started': 100.0, 'finished': 700.0}, False, now=1000.0)
         self.assertEqual(o['eta_s'], 500.0)
 
+    def test_an_overdue_pass_says_so_and_names_its_holder(self):   # lab 2 t142: "eta_s 0.0" for 1,200 s
+        me = os.getpid()
+        o = FW.background({'pid': me, 'kind': 'reorder', 'at': 100.0}, True, {'reorder': [{'seconds': 60.0}]}, False, now=1300.0)
+        self.assertEqual((o['eta_s'], o['overdue_s'], o['holder_pid'], o['holder_alive']), (0.0, 1140.0, me, True))
+        self.assertIn('longer than the last load-order pass', o['eta_note'])
+        self.assertGreaterEqual(o['holder_cpu_s'], 0)
+        gone = FW.background({'pid': 2 ** 22 + 12345, 'kind': 'reorder', 'at': 100.0}, True, {}, False, now=200.0)
+        self.assertEqual((gone['holder_alive'], 'holder_cpu_s' in gone), (False, False))
+
+    def test_a_stalled_pass_stops_the_wait(self):
+        now = [0.0]
+        p = FW.Progress(clock=lambda: now[0])
+        busy = {'job': 'load-order pass', 'running': True, 'holder_pid': 7, 'holder_alive': True, 'holder_cpu_s': 5.0, 'typical_s': 60.0, 'overdue_s': 10.0}
+        self.assertIsNone(p.stalled(busy))
+        now[0] = 500.0
+        self.assertIsNone(p.stalled(busy))   # quiet, but not overdue enough: a pass may wait on the disk
+        late = dict(busy, overdue_s=400.0)
+        self.assertIn('has used no CPU for 500 s', p.stalled(late))
+        self.assertIsNone(p.stalled(dict(late, holder_cpu_s=6.0)))   # it works again: the clock starts over
+        now[0] = 560.0
+        self.assertIsNone(p.stalled(dict(late, holder_cpu_s=6.0)))
+        dead = dict(busy, holder_alive=False)
+        self.assertIsNone(p.stalled(dead))
+        now[0] = 700.0
+        self.assertIn('pid 7) is gone', p.stalled(dead))
+        self.assertIsNone(p.stalled({'job': None, 'running': False}))
+
     def test_cache_ready(self):
         idle = {'job': None, 'running': False, 'queued': False}
         self.assertTrue(F._cache_ready({'last_launch': 'admitted', 'background': 'done', 'build_queued': False}, idle))

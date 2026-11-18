@@ -157,6 +157,7 @@ frostline status                          # is the session still there, and how 
 frostline run show                        # the last run as one object: how it started and ended, which logs it kept
 frostline logs --run last --native --tail 40   # the logs of a run that has ended (frostline run list names older ones)
 frostline ps                              # every device that is up, and any process left over
+frostline bench --quick                   # is this box as fast as it should be? launch, start-up, ui-tree, screenshot against the budgets
 frostline gc --dry-run                    # disk: what can be removed; frostline gc --yes removes exactly that list
 frostline logs --native --tail 40         # the app's stderr
 frostline logs --grep Error                # filter it

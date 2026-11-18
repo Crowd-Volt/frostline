@@ -131,16 +131,97 @@ def background(holder, busy, record, want, now=None):
         at = (holder or {}).get('at')
         if at:
             out['since_s'] = round(now - float(at), 1)
+        out.update(holder_info(holder))
         typical = _typical(kind, record)
         if typical:
             out['typical_s'] = round(typical, 1)
             out['eta_s'] = round(max(0.0, typical - (out.get('since_s') or 0.0)), 1)
+            over = (out.get('since_s') or 0.0) - typical
+            if over > 0:   # lab 2 t142: "eta_s 0.0" for 20 minutes said nothing: the pass ran longer than the last one
+                out['overdue_s'] = round(over, 1)
+                out['eta_note'] = 'running %d s longer than the last %s on this box (%d s): the eta is not known any more' % (
+                    over, out['job'], typical)
         else:
             out['eta_s'] = None
             out['eta_note'] = 'no earlier job of this kind on this box to estimate from (a first shared-cache build takes 5 to 30 min)'
     elif want:
         out['job'] = 'shared-cache build (queued: it starts when the device goes down)'
     return out
+
+
+def _tree_cpu_s(pid, proc='/proc'):
+    """CPU seconds used so far by a process and everything under it (None when it is gone)"""
+    try:
+        tick = os.sysconf('SC_CLK_TCK')
+        kids, cpu = {}, {}
+        for name in os.listdir(proc):
+            if not name.isdigit():
+                continue
+            try:
+                with open('%s/%s/stat' % (proc, name)) as f:
+                    rest = f.read().rsplit(')', 1)[1].split()
+                kids.setdefault(int(rest[1]), []).append(int(name))
+                cpu[int(name)] = (int(rest[11]) + int(rest[12])) / tick
+            except (OSError, IndexError, ValueError):
+                continue
+        if pid not in cpu:
+            return None
+        total, todo, seen = 0.0, [pid], set()
+        while todo:
+            p = todo.pop()
+            if p in seen:
+                continue
+            seen.add(p)
+            total += cpu.get(p, 0.0)
+            todo += kids.get(p, [])
+        return round(total, 1)
+    except (OSError, ValueError):
+        return None
+
+
+def holder_info(holder, proc='/proc'):
+    """who runs the background job: {holder_pid, holder_alive, holder_cpu_s}. A lock that is held while its recorded holder
+    is gone means the record is stale (another process holds the lock)."""
+    try:
+        pid = int((holder or {}).get('pid'))
+    except (TypeError, ValueError):
+        return {}
+    cpu = _tree_cpu_s(pid, proc)
+    return {'holder_pid': pid, 'holder_alive': cpu is not None, **({'holder_cpu_s': cpu} if cpu is not None else {})}
+
+
+STALL_QUIET_S = 120.0     # a job that is overdue and used no CPU for this long is reported as stalled
+STALL_MIN_OVERDUE_S = 300.0
+
+
+class Progress:
+    """watches a background job across polls: stalled() = why a wait should stop now instead of at its timeout, or None.
+    Stalled = the holder is gone while the lock stays held for STALL_QUIET_S, or the job is overdue by more than its own
+    typical length (at least STALL_MIN_OVERDUE_S) and its process tree used no CPU for STALL_QUIET_S."""
+
+    def __init__(self, clock=time.time):
+        self.clock, self.cpu, self.t_cpu, self.t_gone = clock, None, None, None
+
+    def stalled(self, bg):
+        now = self.clock()
+        if not bg.get('running') or 'holder_pid' not in bg:
+            self.cpu = self.t_cpu = self.t_gone = None
+            return None
+        if not bg.get('holder_alive'):
+            self.t_gone = self.t_gone or now
+            if now - self.t_gone >= STALL_QUIET_S:
+                return 'the %s lock is held, but the process that took it (pid %s) is gone' % (bg.get('job'), bg['holder_pid'])
+            return None
+        self.t_gone = None
+        cpu = bg.get('holder_cpu_s')
+        if cpu != self.cpu or self.t_cpu is None:
+            self.cpu, self.t_cpu = cpu, now
+            return None
+        over, typical = bg.get('overdue_s') or 0.0, bg.get('typical_s') or 0.0
+        if over >= max(typical, STALL_MIN_OVERDUE_S) and now - self.t_cpu >= STALL_QUIET_S:
+            return 'the %s (pid %s) is %d s past the length of the last one (%d s) and has used no CPU for %d s' % (
+                bg.get('job'), bg['holder_pid'], over, typical, now - self.t_cpu)
+        return None
 
 
 def _typical(kind, record):

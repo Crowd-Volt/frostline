@@ -664,8 +664,11 @@ def stage_copy(src, keep=False, skip_private=False):
 
 
 def stage_member_input_args(raw, argv):
-    """Stage the path-valued inputs of commands that do not use staged_paths()."""
-    if not team_member() or not argv:
+    """Stage the path-valued inputs of commands that do not use staged_paths(): always on a shared box; on a single-user
+    box when the service user cannot read them (lab 4 t100: `trust add-root ~/.cache/.../ca.pem` failed with EACCES and
+    `push-file /run/<0700>/X.app FILE` and `data clear /run/<0700>/X.app` answered permission, so the scoreboard's
+    conduwuit and labfiles flows could not start an app). An added app's name is never staged."""
+    if not argv:
         return raw
     index = None
     if argv[:2] == ['trust', 'add-root'] or argv[:2] == ['data', 'clear']:
@@ -677,6 +680,9 @@ def stage_member_input_args(raw, argv):
     value = argv[index]
     if argv[0] != 'trust' and not caller_can_see(Path(value).expanduser()):
         return raw  # an added app name, not an input path
+    if not team_member() and (argv[0] not in ('trust', 'push-file', 'data') or not caller_can_see(Path(value).expanduser())
+                              or not must_stage(Path(value).expanduser())):
+        return raw  # single-user box: the service user reads it in place
     staged, directory = stage_copy(Path(value).expanduser())
     import atexit
     import shutil
@@ -1674,6 +1680,10 @@ def main():
         if sb:
             os.execv(sb['argv'][0], sb['argv'])
         sys.exit(yaml_flow_as_caller(passthrough, argv, json_out, interactive))
+    if argv and argv[0] == 'bench' and not CU.help_requested(argv[1:]):
+        # tooling lane: the bench runs as you and times the `frostline` command you use, sudo hand-over included
+        import frostline_bench
+        sys.exit(frostline_bench.main(argv[1:], [os.environ.get('FROSTLINE_CLI') or shutil.which('frostline') or BIN], json_out=json_out))
     if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=json_out))

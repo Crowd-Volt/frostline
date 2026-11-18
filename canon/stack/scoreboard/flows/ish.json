@@ -20,17 +20,14 @@
   "why": "run a command in the Alpine shell",
   "steps": [
    {
-    "wait": 10
-   },
-   {
     "not_blank": [
      0,
      60,
      402,
      200
     ],
-    "wait": 40,
-    "note": "the hterm terminal (WKWebView) has drawn its welcome text (run 3: it stayed blank)"
+    "wait": 50,
+    "note": "the hterm terminal (WKWebView) has drawn its welcome text (run 3: it stayed blank) | lab 4 t98 fixed waits b3: its own wait covers the fixed 10 s that was before it"
    },
    {
     "screenshot": "prompt"

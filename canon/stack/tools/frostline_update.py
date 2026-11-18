@@ -608,7 +608,7 @@ def _etc(name, default):
         return default
 
 
-RELEASE_RE = r'canon(\d+\.\d+(?:\.\d+)?)'
+RELEASE_RE = r'canon(\d+\.\d+(?:\.\d+){0,2})'   # 4.37.6.1: a fast-lane point release has four parts (it read as 4.37.6)
 
 
 def kit_release(home):

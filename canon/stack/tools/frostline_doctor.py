@@ -3397,11 +3397,40 @@ def analyze(path, extras=(), siblings=True, symbolizer=None, label=None, max_byt
             run.files.append((os.path.relpath(p, run.root) if p.startswith(run.root) else p, name))
         except Exception as e:
             run.notes.append('%s: parser %s failed: %s: %s' % (p, name, type(e).__name__, e))
+    limits = limits_of(run, files)
     correlate(run)
     res = report_json(run)
+    res = dict({'limits_hit': limits}, **res) if limits else res   # first: a bound of ours explains what follows it
     res['parse_s'] = round(time.time() - t_start, 2)
     res['parsers_used'] = dict(used)
     return res
+
+
+def limits_of(run, files):
+    """tooling lane (CENSUS-fixed-limits, "make them loud"): the frostline-limit-hit lines of every log of the run, one
+    finding per limit (limit:<name>, severity hang: the app waits on, or lost, what the bound refused), owner and meaning
+    from the registry in frostline_runs.py. Returns the entries for the report's first block."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import frostline_runs as FRU
+        entries = FRU.limits_hit(FRU.limit_rows(files))
+    except Exception as e:
+        run.notes.append('limit lines not read: %s: %s' % (type(e).__name__, e))
+        return []
+    for e in entries:
+        if not e['hit']:
+            continue
+        t = None
+        if e.get('first_t_us') is not None:
+            try:
+                t = run.t_of_mono_us(e['first_t_us'])[0]
+            except Exception:
+                t = None
+        run.add('limit:%s' % e['name'], 'resource', 'Frostline limit hit: %s (%s at %s of %s, real system: %s)' % (
+            e['name'], e['action'], e['value'], e['limit'], e['real'] or 'not stated'), e['owner'], 4, t, 'limit line', e.get('log'),
+            FRU.limit_text(e), caller=e.get('proc'), nxt=FRU.LIMIT_NEXT, details={'what': e['what'], 'means': e['means'], 'processes': e['processes']},
+            inc=max(1, e['count']))
+    return entries
 
 
 def report_json(run):
@@ -3564,11 +3593,23 @@ def md_escape(s):
     return str(s).replace('|', '\\|').replace('\n', ' ')
 
 
+def _limit_text(e):
+    import frostline_runs as FRU
+    return FRU.limit_text(e)
+
+
 def report_md(r, top=25):
     L = []
     L.append('# frostline doctor: %s' % r['run'])
     L.append('')
     L.append('**Outcome:** %s  ' % r['outcome'])
+    if r.get('limits_hit'):
+        L.append('')
+        L.append('## Frostline limits this run hit (read these first)')
+        L.append('')
+        for e in r['limits_hit']:
+            L.append('- **%s** (owner %s): %s' % (e['name'], e['owner'], _limit_text(e)))
+        L.append('')
     p = r['perf']
     head = []
     for k, lab in (('time_to_first_ui_s', 'first UI'), ('time_to_home_s', 'home'), ('time_to_js_eval_s', 'JS eval'),
@@ -3821,8 +3862,10 @@ def main(argv=None):
         print(json.dumps({'ok': False, 'cmd': 'doctor', 'error': '%s: %s' % (type(e).__name__, e)}))
         return 1
     print(json.dumps({'ok': True, 'cmd': 'doctor', 'ms': int((time.time() - t0) * 1000), 'runs': [
-        {'run': r['run'], 'outcome': r['outcome'], 'report': o, 'findings': len(r['findings']),
-         'top': [f['title'] for f in r['findings'][:3]]} for r, o in zip(results, outs)]}))
+        dict({'limits_hit': [_limit_text(e) for e in r['limits_hit'] if e['hit']]} if any(e['hit'] for e in r.get('limits_hit') or []) else {},
+             run=r['run'], outcome=r['outcome'], report=o, findings=len(r['findings']),
+             top=[f['title'] for f in r['findings'] if f['key'].startswith('limit:')][:3] +
+             [f['title'] for f in r['findings'] if not f['key'].startswith('limit:')][:3]) for r, o in zip(results, outs)]}))
     return 0
 
 

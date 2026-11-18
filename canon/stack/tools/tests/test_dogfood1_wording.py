@@ -66,6 +66,29 @@ class Wording(unittest.TestCase):
         r = json.loads(M.shape_result('record', {}, json.dumps({'ok': True, 'out': '/var/tmp/x'}), 0))
         self.assertEqual(r['where'], 'box')
         self.assertNotIn('where', json.loads(M.shape_result('tap', {}, json.dumps({'ok': True}), 0)))
+        # DOGFOOD-2 #11: a path inside a list or a nested record is marked too; plain text with a slash is not a path
+        nested = {'ok': True, 'takes': [{'dir': '/var/lib/frostline/rec/a'}], 'test': {'summary': '/var/lib/frostline/runs/t/summary.json'}}
+        self.assertEqual(json.loads(M.shape_result('test', {}, json.dumps(nested), 0))['where'], 'box')
+        self.assertNotIn('where', json.loads(M.shape_result('tap', {}, json.dumps({'ok': True, 'note': '/ is not a path here'}), 0)))
+
+    def test_cli_devices_hides_ended_unless_all(self):
+        import frostline as F
+        rows = [({'id': 'a', 'state': 'ready', 'device': 'd1'}, True), ({'id': 'b', 'state': 'ended', 'device': 'd2'}, False),
+                ({'id': 'c', 'state': 'ready', 'device': F.BG_DEVICE}, True), ({'id': 'd', 'state': 'ready', 'device': 'd3'}, False)]
+        files = []
+        for i, (rec, _) in enumerate(rows):
+            m = mock.Mock(); m.read_text.return_value = json.dumps(rec); m.parent = mock.Mock(); m.parent.name = rec['device']
+            files.append(m)
+        alive = {json.dumps(r): ok for r, ok in rows}
+        with mock.patch.object(F, 'session_files', return_value=files), \
+                mock.patch.object(F, 'supervisor_alive', side_effect=lambda s: alive[json.dumps(s)]), \
+                mock.patch.object(F.USERS, 'read_owner', return_value=None), mock.patch.object(F, '_bg_frozen_rec', return_value=None):
+            short = F.cmd_devices(mock.Mock(all=False))
+            full = F.cmd_devices(mock.Mock(all=True))
+        self.assertEqual([d['session'] for d in short['devices']], ['a', 'd'])   # d is orphaned: it stays, it needs a down
+        self.assertEqual(short['not_listed'], '2 ended or internal (--all lists them)')
+        self.assertEqual(len(full['devices']), 4); self.assertNotIn('not_listed', full)
+        self.assertEqual(short['live'], full['live'])
 
     def test_connect_line_uses_a_name(self):
         with mock.patch.dict(os.environ, {'FROSTLINE_CONNECT_HOST': 'team-box', 'SUDO_USER': 'dogfood'}):

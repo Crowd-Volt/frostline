@@ -148,5 +148,47 @@ class Others(unittest.TestCase):
         self.assertIn('without sudo', src)
 
 
+class WishlistRound5(unittest.TestCase):
+    def test_a_failed_helper_is_a_sentence_with_a_next_step(self):   # lab 4: bare CalledProcessError(cp -a ...) on 0700 dirs
+        e = subprocess.CalledProcessError(1, ['/usr/bin/cp', '-a', '/home/me/Build/Products', '/var/lib/frostline/tmp/x'],
+                                          stderr=b"cp: cannot open '/home/me/Build/Products/Flutter.framework': Permission denied\n")
+        msg, extra = ERR.helper_failed(e, 'test')
+        self.assertIn('helper `cp -a /home/me/Build/Products', msg)
+        self.assertIn('Permission denied', msg)
+        self.assertNotIn('CalledProcessError', msg)
+        self.assertEqual(extra['next'], 'chmod -R a+rX /home/me/Build/Products   (the service user must be able to read it), then run it again')
+        msg, extra = ERR.helper_failed(subprocess.CalledProcessError(32, ['sudo', '-n', 'python3', '-B', 'frostline_mount.py', 'view-mount'],
+                                                                     output='mount: /x: already mounted\n'), 'up')
+        self.assertIn('frostline down', extra['next'])
+        self.assertEqual(extra['helper_exit'], 32)
+        msg, extra = ERR.helper_failed(subprocess.CalledProcessError(2, 'zstd -d x'), 'add')
+        self.assertIn('helper `zstd -d x` ended with status 2', msg)
+        self.assertIn('frostline doctor --host', extra['next'])
+
+    def test_main_uses_it(self):
+        src = (HERE / 'frostline.py').read_text()
+        self.assertIn('except subprocess.CalledProcessError as e:', src[src.index('def main('):])
+
+    def test_a_blocked_test_launch_is_seen_at_once(self):   # lab 3: `frostline test` ran 10 min after status=blocked
+        with tempfile.TemporaryDirectory() as d:
+            run = Path(d)
+            self.assertIsNone(F._test_launch_blocked({'id': 't1', 'state': 'launching'}, 't1', None))
+            self.assertIn('view mount', F._test_launch_blocked({'id': 't1', 'state': 'failed', 'reason': 'view mount failed'}, 't1', None))
+            self.assertIsNone(F._test_launch_blocked({'id': 'other', 'state': 'failed', 'reason': 'x'}, 't1', None))   # the previous session
+            self.assertIsNone(F._test_launch_blocked({'id': 't1'}, 't1', run))   # a run without a result yet
+            (run / 'result.json').write_text(json.dumps({'status': 'blocked', 'error': 'view mount: CalledProcessError'}))
+            got = F._test_launch_blocked({'id': 't1', 'state': 'ready'}, 't1', run)
+            self.assertIn('view mount: CalledProcessError', got)
+            self.assertIn('status blocked', got)
+            (run / 'result.json').write_text(json.dumps({'status': 'ok'}))
+            self.assertIsNone(F._test_launch_blocked({'id': 't1', 'state': 'ready'}, 't1', run))
+
+    def test_a_used_test_name_says_how_to_go_on(self):   # lab 4: "usage: test directory exists" with next `frostline test --help`
+        src = (HERE / 'frostline.py').read_text()
+        self.assertNotIn("'test directory exists: %s'", src)
+        a = F.parser().parse_args(['test', '/x', '--name', 'n1', '--replace'])
+        self.assertTrue(a.replace)
+
+
 if __name__ == '__main__':
     unittest.main()

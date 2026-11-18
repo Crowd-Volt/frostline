@@ -246,7 +246,11 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
     state = s.get('state')
     if state not in (None, 'ended', 'failed') and alive is False:
         state = 'orphaned'
-    out = {'ok': True, 'run': run_dir.name, 'path': str(run_dir), 'found_by': how, 'device': device,
+    limits = run_limits(run_dir, app_run, s.get('frames'))
+    out = {'ok': True,
+           # tooling lane (CENSUS-fixed-limits, "make them loud"): a bound of ours that this run hit comes before everything else
+           **({'limits_hit': limits, 'limits_note': '; '.join(limit_text(e) for e in limits if e['hit'])[:1200] or None} if limits else {}),
+           'run': run_dir.name, 'path': str(run_dir), 'found_by': how, 'device': device,
            'state': state or 'unknown',
            'kit': kit, 'route': route, 'cli': cli,
            'app': {'name': src[:-4] if src.endswith('.app') else None, 'display': app.get('display'),
@@ -285,7 +289,223 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
                        'session file): state, times and end cause are not known; boot and calls come from the run\'s own files')
     out['next'] = ('frostline logs --run %s --native --tail 40   (the app\'s last lines); frostline doctor %s   (what went wrong)'
                    % (run_dir.name, run_dir.name))
+    if any(e['hit'] for e in limits):
+        out['next'] = 'frostline logs --run %s --native --grep frostline-limit-hit   (the lines); %s; then %s' % (run_dir.name, LIMIT_NEXT, out['next'])
     return out
+
+
+# ---------------------------------------------------------------------------------------------------- limits hit
+
+# One line, written by whichever component refused, blocked or dropped something because of a fixed bound of ours
+# :
+#   frostline-limit-hit name=<id> lane=<lane> pid=<n> proc=<name> value=<n> limit=<n> real=<n|unbounded> action=<...> n=<count> t_us=<mono>
+# printed at the first hit and at every power of two (n = the total so far); action=high-water = 75 % of the bound, not a hit.
+LIMIT_MARK = b'frostline-limit-hit '
+LIMIT_FIELD = re.compile(r'([a-z_]+)=(\S+)')
+LIMIT_LINE_MAX = 600
+LIMIT_SCAN_FILES = 96
+LIMIT_SCAN_BYTES = 1 << 30   # per call, over all files; the offsets are kept, so the next call goes on from there
+LIMIT_ROWS_MAX = 4000
+NEAR = 'high-water'
+# the registry: what the bound is, in words an app developer can act on. A name that is not here is still shown, with the
+# lane the line names as its owner. Rows are the census table's (# = its row).
+LIMITS = {
+    'workqueue-threads': ('lab 3', 'worker threads of one process (#1)', 'the app queued more concurrent work than the core runs at once: work stalls, it is not lost'),
+    'workqueue-request-queue': ('lab 3', 'pending worker-thread requests of one process (#1)', 'thread requests were held back: dispatch work starts late'),
+    'workloop-table': ('lab 3', 'workloop records of one process (#2)', 'a serial queue with a source could not register: its events never arrive (a hang on that queue)'),
+    'uis-daemon-clients': ('lab 3', 'UIKit app-support clients served at once (#3)', 'a system daemon or extension was refused UIKit start-up: its UI does not appear'),
+    'ulock-waiter-table': ('lab 3', 'addresses with a waiting thread (#4)', 'a lock wait was refused: a thread spins or returns early'),
+    'objc-thread-scan-snapshot': ('lab 3', 'threads in one Objective-C scan (#5)', 'a process has more threads than one scan holds: cache collection is skipped'),
+    'scene-layers': ('lab 2', 'layers composed for one scene (#13)', 'a scene with more layers than the compositor takes was refused: that window stays blank'),
+    'view-service-hid-slots': ('lab 2', 'view services that receive touches at once (#18)', 'one more view service got no input: taps in its sheet go nowhere'),
+    'live-scenes': ('lab 2', 'secondary scenes alive at once (#19)', 'a new scene was refused: the sheet or second window does not open'),
+    'metal-drawable-pool': ('lab 3', 'drawable textures kept for reuse (Metal layer)', 'a drawable was freed instead of reused: slower frames, nothing lost'),
+    'metal-msl-compile-wait': ('lab 3', 'wait for one shader compile (#14)', 'a shader did not compile in time: what it draws is missing'),
+    'metal-drawables-in-flight': ('lab 3', 'drawables the app may hold at once (Metal layer)', 'nextDrawable waited a second and gave up: a dropped frame'),
+    'unit-pids': ('canon', 'threads and processes of the whole device (#9)', 'the device hit its task budget: thread creation fails'),
+    'unit-memory': ('canon', 'memory of the whole device (#12)', 'the device hit its memory budget: something was killed'),
+    'app-address-space': ('canon', 'address space of the app (#10)', 'a large mapping was refused'),
+    'app-descriptors': ('canon', 'open descriptors of the app (#20)', 'open, socket or thread creation fails with "too many open files"'),
+}
+LIMIT_NEXT = ('this is a bound of Frostline, not a bug in the app: say which limit and which app to the owner '
+              '(frostline report makes the bundle), and read the app\'s behaviour after t_us with that in mind')
+
+
+def parse_limit_line(raw):
+    """one frostline-limit-hit line (bytes, from the mark on) as a dict, or None when it is not one (no name, no count)"""
+    text = raw[:LIMIT_LINE_MAX].decode('utf-8', 'replace')
+    f = dict(LIMIT_FIELD.findall(text))
+    name = f.get('name')
+    if not name or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', name):
+        return None
+
+    def num(k):
+        try:
+            return int(f[k])
+        except (KeyError, ValueError):
+            return None
+    return {'name': name, 'lane': (f.get('lane') or '')[:16], 'pid': num('pid'), 'proc': (f.get('proc') or '')[:64],
+            'value': num('value'), 'limit': num('limit'), 'real': (f.get('real') or '')[:24], 'action': (f.get('action') or 'hit')[:24],
+            'n': num('n') or 1, 't_us': num('t_us')}
+
+
+def limit_log_files(run_dir, app_run=None, frames=None):
+    """the text logs of a run a limit line can be in: the app's record (stderr.log holds the app and the display chain,
+    server.log is darlingserver's; relaunch generations in sub-folders), the launcher's log and the device's service logs"""
+    out, seen = [], set()
+
+    def take(p):
+        try:
+            if p.is_symlink() or not p.is_file():
+                return
+            key = (p.stat().st_dev, p.stat().st_ino)
+        except OSError:
+            return
+        if key not in seen and len(out) < LIMIT_SCAN_FILES:
+            seen.add(key)
+            out.append(p)
+    tops = ([Path(app_run)] if app_run else []) + ([Path(run_dir)] if run_dir else [])
+    for top in tops:   # the logs that matter first: a record also holds a hundred build logs (MEASURED on the test VM)
+        for name in ('stderr.log', 'server.log', 'stdout.log', 'run-sh.log'):
+            take(top / name)
+    for top in tops:
+        try:
+            entries = sorted(top.iterdir())
+        except OSError:
+            continue
+        for p in entries:
+            if p.name.endswith(('-compile.stderr', '-link.stderr', '-compile.stdout', '-link.stdout')):
+                continue   # the runtime's build steps: no component that writes limit lines
+            if p.name.endswith(('.log', '.stderr', '.out')):
+                take(p)
+            elif p.name.startswith(('server-g', 'frames-logs', 'gen-')) and not p.is_symlink() and p.is_dir():
+                try:
+                    for q in sorted(p.iterdir()):
+                        if q.name.endswith(('.log', '.stderr', '.out')):
+                            take(q)
+                except OSError:
+                    pass
+    for p in services(run_dir, frames).values():
+        take(Path(p))
+    return out
+
+
+def _scan_limit_file(path, start, budget):
+    """the limit lines of one file from byte `start`: (rows, the offset to go on from, bytes read)"""
+    rows, pos, used = [], start, 0
+    try:
+        with open(path, 'rb') as f:
+            f.seek(start)
+            carry = b''
+            while used < budget:
+                block = f.read(1 << 20)
+                if not block:
+                    break
+                used += len(block)
+                buf = carry + block
+                at = buf.find(LIMIT_MARK)
+                while at >= 0:
+                    end = buf.find(b'\n', at)
+                    if end < 0:
+                        break   # the line is not whole yet
+                    row = parse_limit_line(buf[at:end])
+                    if row:
+                        rows.append(row)
+                    at = buf.find(LIMIT_MARK, end)
+                if at >= 0:
+                    keep = len(buf) - at   # a started line: read it again with the next block (or the next call)
+                    carry = buf[at:] if keep <= LIMIT_LINE_MAX else b''
+                else:
+                    carry = buf[-len(LIMIT_MARK):]   # the mark may be cut in two
+                pos = f.tell() - len(carry)
+    except OSError:
+        pass
+    return rows, pos, used
+
+
+def limit_rows(files, cache=None, tag=None):
+    """every limit line in these logs. cache = a JSON file that keeps the rows and each file's offset (so `status` reads only
+    what was written since the last call); it is rewritten when it can be, and ignored when it does not fit the files."""
+    state = _json(cache) if cache else None
+    state = state if isinstance(state, dict) and isinstance(state.get('files'), dict) and isinstance(state.get('rows'), list) \
+        and state.get('tag') == tag else {'files': {}, 'rows': []}   # tag = the run the cache is of: another run starts empty
+    rows, offsets, budget, changed = list(state['rows'])[:LIMIT_ROWS_MAX], {}, LIMIT_SCAN_BYTES, False
+    for p in files:
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        was = state['files'].get(str(p))
+        start = was[1] if isinstance(was, list) and len(was) == 2 and was[0] == st.st_ino and isinstance(was[1], int) and 0 <= was[1] <= st.st_size else 0
+        if was and start == 0 and was[1]:   # the file was replaced or cut: its old rows cannot be told apart, start over
+            return _rescan(files, cache, tag)
+        new, pos, used = _scan_limit_file(p, start, budget) if st.st_size > start else ([], start, 0)
+        budget -= used
+        for r in new:
+            if len(rows) < LIMIT_ROWS_MAX:
+                rows.append(dict(r, file=os.path.basename(str(p))))
+        changed = changed or pos != start or str(p) not in state['files']
+        offsets[str(p)] = [st.st_ino, pos]
+    if cache and changed:
+        try:
+            tmp = '%s.%d.tmp' % (cache, os.getpid())
+            with open(tmp, 'w') as f:
+                json.dump({'tag': tag, 'files': offsets, 'rows': rows}, f)
+            os.replace(tmp, cache)
+        except OSError:
+            pass
+    return rows
+
+
+def _rescan(files, cache, tag=None):
+    try:
+        os.unlink(cache)
+    except (OSError, TypeError):
+        pass
+    return limit_rows(files, cache, tag)
+
+
+def limits_hit(rows):
+    """the rows as one entry per limit, hits first (most hits first), then the limits a run only came near (high-water).
+    n in a line is that process's total so far, so a limit's count = the sum over processes of the largest n seen."""
+    by = {}
+    for r in rows:
+        e = by.setdefault(r['name'], {'per_pid': {}, 'near': {}, 'first': None, 'last': r})
+        side = e['near'] if r['action'] == NEAR else e['per_pid']
+        key = (r.get('pid'), r.get('proc'))
+        if key not in side or (r['n'] or 0) >= (side[key]['n'] or 0):
+            side[key] = r
+        if r['action'] != NEAR and (e['first'] is None or (r['t_us'] is not None and (e['first']['t_us'] is None or r['t_us'] < e['first']['t_us']))):
+            e['first'] = r
+    out = []
+    for name, e in by.items():
+        hit = bool(e['per_pid'])
+        side = e['per_pid'] if hit else e['near']
+        rs = list(side.values())
+        top = max(rs, key=lambda r: (r['n'] or 0, r['value'] or 0))
+        owner, what, means = LIMITS.get(name, (top['lane'] or 'unknown', 'a fixed bound of the Frostline layer (not in this kit\'s registry)', None))
+        first = e['first'] or top
+        out.append({'name': name, 'hit': hit, 'action': top['action'], 'count': sum(r['n'] or 1 for r in rs) if hit else 0,
+                    'value': max((r['value'] for r in rs if r['value'] is not None), default=None), 'limit': top['limit'], 'real': top['real'] or None,
+                    'proc': top['proc'] or None, 'pid': top['pid'], 'processes': len(rs), 'first_t_us': first['t_us'],
+                    'owner': owner, 'what': what, 'means': means, 'log': top.get('file')})
+    out.sort(key=lambda x: (not x['hit'], -x['count'], x['name']))
+    return out
+
+
+def limit_text(e):
+    """one plain line for a limit entry"""
+    if e['hit']:
+        return 'LIMIT HIT %s: %s %s at %s of %s (real system: %s), %d time%s in %s%s' % (
+            e['name'], e['what'], e['action'], e['value'], e['limit'], e['real'] or 'not stated', e['count'], '' if e['count'] == 1 else 's',
+            e['proc'] or 'pid %s' % e['pid'], '; ' + e['means'] if e['means'] else '')
+    return 'near a limit %s: %s reached %s of %s in %s (75 %% mark, nothing refused)' % (e['name'], e['what'], e['value'], e['limit'], e['proc'] or 'pid %s' % e['pid'])
+
+
+def run_limits(run_dir, app_run=None, frames=None, cache=None):
+    """the limits a run hit or came near, for run show, status and doctor: [] when none. cache = a file outside the run
+    record (status keeps one per session, so a live device's logs are read once, not on every call)"""
+    return limits_hit(limit_rows(limit_log_files(run_dir, app_run, frames), cache, tag=str(run_dir)))
 
 
 # ---------------------------------------------------------------------------------------------------- logs
@@ -304,14 +524,22 @@ def services(run_dir, frames=None):
     return out
 
 
-def _tail(path, want, keep, cap=TAIL_BYTES, block=1 << 20):
-    """the last `want` lines of PATH that keep() accepts, reading back at most `cap` bytes -> (lines, size, cut)"""
-    got = []
+GREP_BYTES = 512 << 20   # --grep reads the whole file up to this (lab 5: 51 matches of a 9.5 MB log, with 8 MiB read back)
+GREP_SECONDS = 25.0     # ... and for at most this long (every line is scrubbed before the pattern sees it)
+
+
+def _tail(path, want, keep, cap=TAIL_BYTES, block=1 << 20, count=None, seconds=None):
+    """the last `want` lines of PATH that keep() accepts, reading back at most `cap` bytes -> (lines, size, cut).
+    count = a one-item list: every accepted line is counted into it, and the read goes on to the start of the file (or the
+    cap, or `seconds`) after `want` lines are found, so the caller can say how many matches it does not show."""
+    got, t0 = [], time.time()
     with open(path, 'rb') as f:
         f.seek(0, os.SEEK_END)
         size = pos = f.tell()
         buf = b''
-        while pos > 0 and len(got) < want and size - pos < cap:
+        while pos > 0 and (len(got) < want or count is not None) and size - pos < cap:
+            if seconds is not None and time.time() - t0 > seconds:
+                break
             n = min(block, pos)
             pos -= n
             f.seek(pos)
@@ -320,11 +548,40 @@ def _tail(path, want, keep, cap=TAIL_BYTES, block=1 << 20):
             buf, lines = (parts[0], parts[1:]) if pos > 0 else (b'', parts)
             for raw in reversed(lines):
                 if raw and keep(raw):
-                    got.append(raw)
-                    if len(got) >= want:
+                    if count is not None:
+                        count[0] += 1
+                    if len(got) < want:
+                        got.append(raw)
+                    elif count is None:
                         break
     got.reverse()
-    return got, size, pos > 0 and len(got) < want
+    return got, size, pos > 0 and (len(got) < want or count is not None)
+
+
+def _head(path, want, keep, cap=GREP_BYTES, block=1 << 20, count=None, seconds=None):
+    """the first `want` lines of PATH that keep() accepts, read from the start -> (lines, size, cut); count as in _tail"""
+    got, t0, read = [], time.time(), 0
+    with open(path, 'rb') as f:
+        size = os.fstat(f.fileno()).st_size
+        buf, done = b'', False
+        while not done and read < cap and not (seconds is not None and time.time() - t0 > seconds):
+            chunk = f.read(block)
+            if not chunk:
+                lines, buf, done = ([buf] if buf else []), b'', True
+            else:
+                read += len(chunk)
+                parts = (buf + chunk).split(b'\n')
+                lines, buf = parts[:-1], parts[-1]
+            for raw in lines:
+                if raw and keep(raw):
+                    if count is not None:
+                        count[0] += 1
+                    if len(got) < want:
+                        got.append(raw)
+                    elif count is None:
+                        done = True
+                        break
+    return got, size, not done
 
 
 def collapse_pem(lines, loose=False):
@@ -356,10 +613,12 @@ def collapse_pem(lines, loose=False):
     return out
 
 
-def read_log(path, tail=None, grep=None, secrets=(), scrub=None, drop=None):
+def read_log(path, tail=None, grep=None, secrets=(), scrub=None, drop=None, head=None):
     """lines of one log, scrubbed, newest last. grep is applied to the scrubbed text, so a pattern can never be used to
     test for a secret's value. A line is scrubbed whole and cut after; a private key block is one <redacted> line, and its
-    lines neither count for --tail nor answer --grep."""
+    lines neither count for --tail nor answer --grep.
+    With grep the whole file is searched (up to GREP_BYTES and GREP_SECONDS) and the answer says how many lines matched and
+    how many of them it does not show; head = the first N matches instead of the last (--tail)."""
     rx = re.compile(grep) if grep else None
     scrub = scrub or (lambda b: b)
 
@@ -389,10 +648,46 @@ def read_log(path, tail=None, grep=None, secrets=(), scrub=None, drop=None):
             hidden[0] += 1
             return False
         return not rx or bool(rx.search(text))
-    want = tail or TAIL_DEFAULT
-    lines, size, cut = _tail(path, want, keep)
+    def keep_forward(raw):   # the same rules read from the start: a BEGIN line opens a key block, its END closes it
+        text = clean(raw)
+        b, e = PEM_BEGIN.search(text), PEM_END.search(text)
+        if b and not e:
+            pem['in'] = True
+            return not rx
+        if pem['in']:
+            if e:
+                pem['in'] = False
+                return False
+            if PEM_BODY.match(text):
+                return False
+            pem['in'] = False
+        elif e and not b:
+            return not rx
+        if drop is not None and drop(text):
+            hidden[0] += 1
+            return False
+        return not rx or bool(rx.search(text))
+    want = head or tail or TAIL_DEFAULT
+    total = [0] if rx else None
+    if head:
+        lines, size, cut = _head(path, want, keep_forward, count=total, seconds=GREP_SECONDS if rx else None)
+    else:
+        lines, size, cut = _tail(path, want, keep, cap=GREP_BYTES if rx else TAIL_BYTES, count=total, seconds=GREP_SECONDS if rx else None)
     lines = collapse_pem([clean(l) for l in lines], loose=bool(rx and pem['open']))
     out = {'path': str(path), 'size': size, 'count': len(lines), 'truncated': bool(cut), 'lines': lines}
+    if rx:
+        # lab 5: "truncated: true" with 51 lines did not say whether 51 was all. matches = every matching line in the part
+        # that was read; not_shown = the ones beyond --tail / --head; truncated now only means the file was not read whole.
+        out.update(matches=total[0], not_shown=max(0, total[0] - len(lines)), order='first' if head else 'last',
+                   pattern='Python regular expression (alternation is a|b; \\| is a literal bar)')
+        if out['not_shown']:
+            out['next'] = '--%s %d shows them all; --%s N shows the %s ones' % ('head' if head else 'tail', total[0], 'tail' if head else 'head',
+                                                                              'last' if head else 'first')
+        if not lines and '\\|' in grep:
+            out['note'] = 'no line matched. This pattern has \\| in it, which here means a literal "|": for "a or b" write a|b'
+        if cut:
+            out['note'] = ((out.get('note') + '; ') if out.get('note') else '') + \
+                'the file was not searched whole (%d MiB or %d s limit): the %s part was read' % (GREP_BYTES >> 20, GREP_SECONDS, 'first' if head else 'last')
     if hidden[0]:
         out['runtime_lines_hidden'] = hidden[0]
         out['note'] = ('%d runtime lines (frostline-*, linux-display, darling: and their dumps) were skipped: --all shows them, '
@@ -400,7 +695,7 @@ def read_log(path, tail=None, grep=None, secrets=(), scrub=None, drop=None):
     return out
 
 
-def logs(run_dir, session, source, service=None, tail=None, grep=None, secrets=(), scrub_bytes=None, drop=None):
+def logs(run_dir, session, source, service=None, tail=None, grep=None, secrets=(), scrub_bytes=None, drop=None, head=None):
     """`frostline logs --run`: -> a result dict, or raises LookupError(message, next, extra)"""
     run_dir = Path(run_dir)
     s = session or {}
@@ -419,7 +714,7 @@ def logs(run_dir, session, source, service=None, tail=None, grep=None, secrets=(
             raise LookupError('run %s has no log of service %s' % (run_dir.name, service),
                               'frostline logs --run %s --service list   (the services it has)' % run_dir.name,
                               {'services': sorted(sv)})
-        out = read_log(path, tail, grep, secrets, scrub)
+        out = read_log(path, tail, grep, secrets, scrub, head=head)
         tailf = Path(str(path) + '.tail')   # the supervisor's copy keeps head and tail of a file that outgrew its cap
         if tailf.is_file():
             more = read_log(tailf, tail, grep, secrets, scrub)
@@ -437,4 +732,4 @@ def logs(run_dir, session, source, service=None, tail=None, grep=None, secrets=(
             else 'run %s has no %s log' % (run_dir.name, source)
         raise LookupError(why, 'frostline logs --run %s --launcher   (what the launcher wrote)' % run_dir.name if 'launcher' in have
                           else 'frostline run show %s   (what this run kept)' % run_dir.name, {'have': have, 'services': sorted(sv)})
-    return dict(read_log(path, tail, grep, secrets, scrub, drop if source == 'native' else None), ok=True, run=run_dir.name, source=source)
+    return dict(read_log(path, tail, grep, secrets, scrub, drop if source == 'native' else None, head=head), ok=True, run=run_dir.name, source=source)

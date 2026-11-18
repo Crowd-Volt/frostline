@@ -31,17 +31,12 @@
     "note": "canon4.21: Kickstarter's first-run onboarding (push not authorized and tracking not determined: a fresh device; it shows since canon4.20 r3, when the platform answered the notification-settings call). Its close control is the right end of a combined progress-bar row, so the tap is at 96 % of that element's width"
    },
    {
-    "wait": 2
-   },
-   {
     "expect": "funded",
-    "wait": 15
+    "wait": 17,
+    "note": "lab 4 t98 fixed waits b3: its own wait covers the fixed 2 s that was before it"
    },
    {
     "tap_label": "The Project",
-    "wait": 5
-   },
-   {
     "wait": 5
    },
    {
@@ -51,7 +46,8 @@
      "backers"
     ],
     "contains": true,
-    "wait": 15
+    "wait": 20,
+    "note": "lab 4 t98 fixed waits b3: its own wait covers the fixed 5 s that was before it"
    },
    {
     "back": true

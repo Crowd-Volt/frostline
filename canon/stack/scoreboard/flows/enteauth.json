@@ -99,8 +99,8 @@
     "note": "L4-0151: scroll the form up so Save is on the screen (the build stream's walk: frostline swipe 200 500 200 150)"
    },
    {
-    "wait": 3,
-    "note": "the scroll settles"
+    "wait_stable": 600,
+    "note": "lab 4 t98 fixed waits b3: was a fixed 3 s after the swipe; Save is tapped once the list stops moving"
    },
    {
     "tap_any": [

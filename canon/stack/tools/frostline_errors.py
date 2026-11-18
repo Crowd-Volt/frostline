@@ -96,6 +96,36 @@ def _owner(st):
         return str(st.st_uid)
 
 
+def helper_failed(e, cmd):
+    """wishlist (lab 3, lab 4: a bare "CalledProcessError(1, ['cp', '-a', ...])" over MCP): a helper command that failed, as
+    a sentence: which program, its exit status, its own last line, and the fix when the line names one."""
+    argv = e.cmd if isinstance(e.cmd, (list, tuple)) else str(e.cmd).split()
+    words = [os.path.basename(str(argv[0]))] + [str(x) for x in argv[1:6]] if argv else ['?']
+    tail = ''
+    for stream in (getattr(e, 'stderr', None), getattr(e, 'output', None)):
+        if isinstance(stream, bytes):
+            stream = stream.decode('utf-8', 'replace')
+        lines = [l.strip() for l in (stream or '').splitlines() if l.strip()]
+        if lines:
+            tail = lines[-1][:300]
+            break
+    shown = ' '.join(words)[:200] + (' ...' if len(argv) > 6 else '')
+    msg = '%s could not finish: its helper `%s` ended with status %s%s' % (cmd, shown, e.returncode, ': ' + tail if tail else '')
+    extra = {'why': 'helper-failed', 'helper': words[0], 'helper_exit': e.returncode}
+    low = tail.lower()
+    if 'permission denied' in low or 'operation not permitted' in low:
+        src = next((str(x) for x in argv[1:] if str(x).startswith('/') and not str(x).startswith(('/var/lib/frostline', '/opt/frostline'))), None)
+        extra['next'] = ('chmod -R a+rX %s   (the service user must be able to read it), then run it again' % src) if src and words[0] in ('cp', 'rsync', 'tar') \
+            else 'frostline doctor --host   (the service user could not read or write a path the helper needs: the line above names it)'
+    elif 'no space left' in low:
+        extra['next'] = 'frostline gc --dry-run   (what can be removed), then run it again'
+    elif words[0] in ('mount', 'umount', 'frostline_mount.py') or 'mount' in low:
+        extra['next'] = 'frostline down   (a device left over from a killed run can hold the mount), then run it again; frostline ps shows what is left'
+    else:
+        extra['next'] = 'frostline doctor --host   (checks the host tools this helper needs); run it again after fixing what it names'
+    return msg, extra
+
+
 def permission(e, cmd, service_user=None, state_dir=None):
     """a PermissionError as a sentence: the path, its owner and mode, who we are, and the fix. Never the raw exception."""
     path = getattr(e, 'filename', None)

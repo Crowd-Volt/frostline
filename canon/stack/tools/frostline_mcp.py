@@ -1006,7 +1006,7 @@ def call_tool(name, a):
         if name == 'view_url':
             r = view_url()
             return {'content': [{'type': 'text', 'text': json.dumps(r)}], 'isError': not r.get('ok')}
-        code, out, err = cli(pre + (['devices'] if name == 'devices' else argv_for(name, a)), timeout=4 * 3600 if name == 'test' else 1800)
+        code, out, err = cli(pre + (['devices', '--all'] if name == 'devices' else argv_for(name, a)), timeout=4 * 3600 if name == 'test' else 1800)
     except KeyError as e:   # DOGFOOD-2: `KeyError('x1')` told an agent nothing
         req = [k for k in (next((sc for n, _d, sc in TOOLS if n == name), {}) or {}).get('required', ())]
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'usage', 'message': '%s needs the argument %s'
@@ -1213,6 +1213,17 @@ SHORT_KEYS = ('ok', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pi
               'ends_by', 'reason', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms')
 
 
+def has_abs_path(v, depth=0):
+    """an absolute path anywhere in a result (dicts and lists, 4 levels deep)"""
+    if isinstance(v, str):
+        return v.startswith('/') and len(v) > 1 and ' ' not in v[:64]
+    if depth < 4 and isinstance(v, dict):
+        return any(has_abs_path(x, depth + 1) for x in v.values())
+    if depth < 4 and isinstance(v, list):
+        return any(has_abs_path(x, depth + 1) for x in v[:50])
+    return False
+
+
 def shape_result(name, a, text, code):
     """lab 4 DOGFOOD-1: what an agent reads. #18: `devices` lists live devices (all: true for every record) and a successful
     `up`/`status` returns a short result (details: true for the full record: it carried a few KB of boot timings and mount
@@ -1236,7 +1247,7 @@ def shape_result(name, a, text, code):
     elif name in ('up', 'status') and code == 0 and not a.get('details'):
         r = {k: r[k] for k in SHORT_KEYS if k in r}
         r['details'] = 'details: true returns the full record'
-    if any(isinstance(v, str) and v.startswith('/') for v in r.values()):
+    if has_abs_path(r):   # DOGFOOD-2 #11: nested paths too (record takes, test summaries, devices' run dirs)
         r['where'] = 'box'
     lines[-1] = json.dumps(r)
     return '\n'.join(lines)

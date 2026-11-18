@@ -289,7 +289,7 @@ def fixture(cfg, session):
 # lab 4 L4-0189 (dogfood 4.34 #9): the release a kit is, for --version, update --list and the overview. The kit's own
 # "version" (KIT-FILES.json/core.json) is the recipe format (4.12.0) and never moved, so users could not see they were on
 # the alpha RC. Newer kits carry "release" in KIT-FILES.json; older ones are recognised by their source-offer tarball name.
-RELEASE_RE = r'canon(\d+\.\d+(?:\.\d+)?)'
+RELEASE_RE = r'canon(\d+\.\d+(?:\.\d+){0,2})'   # 4.37.6.1: a fast-lane point release has four parts (it read as 4.37.6)
 
 
 def kit_release(home):

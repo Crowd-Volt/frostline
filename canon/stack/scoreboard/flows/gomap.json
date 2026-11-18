@@ -25,10 +25,6 @@
     "optional": true
    },
    {
-    "wait": 15,
-    "note": "imagery and OSM data download"
-   },
-   {
     "not_blank": [
      0,
      150,
@@ -36,7 +32,8 @@
      550
     ],
     "max_dominant": 0.9,
-    "wait": 30
+    "wait": 45,
+    "note": "lab 4 t98 fixed waits b3: its own wait covers the fixed 15 s that was before it"
    },
    {
     "geometry": [
