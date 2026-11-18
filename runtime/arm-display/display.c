@@ -67,6 +67,20 @@ static int pid_owner_match(long pid,long owner) {
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <signal.h>   /* lab 2 C105: kill(pid,0) liveness of per-pid service owners */
+#include <time.h>
+/* lab 2 t139 (census of fixed limits, 11-18, "Make them loud"): one line per refusal of a fixed bound, at the first hit and every
+ * power of two after (n = total), and once with action=high-water at 75 % of the bound. Shared format across lanes. */
+static void fl_limit_line(const char *name,long value,long limit,const char *action,unsigned n){
+ struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+ fprintf(stderr,"frostline-limit-hit name=%s lane=lab2 pid=%d proc=%s value=%ld limit=%ld real=unbounded action=%s n=%u t_us=%llu\n",
+         name,(int)getpid(),getprogname(),value,limit,action,n,(unsigned long long)ts.tv_sec*1000000ull+(unsigned long long)ts.tv_nsec/1000ull);
+}
+static void fl_limit_hit(const char *name,long value,long limit,const char *action,unsigned *n){
+ unsigned k=__atomic_add_fetch(n,1,__ATOMIC_RELAXED);if(!(k&(k-1)))fl_limit_line(name,value,limit,action,k);
+}
+static void fl_limit_level(const char *name,long value,long limit,int *hw){
+ if(value*4>=limit*3&&!__atomic_exchange_n(hw,1,__ATOMIC_RELAXED))fl_limit_line(name,value,limit,"high-water",1);
+}
 static struct { char name[129]; int fd; } launchd_sockets[16];
 static int launchd_sockets_n;
 static int launchd_socket_path(const char *name,char *out,size_t n) {
@@ -2449,20 +2463,21 @@ static int scene_configure_secondary(void *primary,void *connection,const audit_
  if(!scene_experiment()||!token||!linux_display_job_is_view_service||linux_display_job_is_view_service(token->val[5]))return EACCES;
  audit_token_t actual;int e=scene_read_child_audit(NULL,token->val[5],&actual);
  if(e||memcmp(&actual,token,sizeof(actual)))return EACCES;
- static void *owners[8];static unsigned count;
+ /* census row 19: 64 live scenes (was 8; with the replaced foreground pruned the list rarely holds more than one), loud at the bound */
+ enum{SCENE_LIVE_MAX=64};static void *owners[SCENE_LIVE_MAX];static unsigned count;static unsigned scene_cap_hits;static int scene_cap_hw;
  /* lab 2 t59 C162: the bound is 8 LIVE scenes. The foreground scene this call replaces is closed below, so its slot is
   * freed; before, the count only grew and a UI-test run's 9th app launch got ENOSPC (no scene, no UI: MEASURED t59).
   * LINUX_DISPLAY_UIS_PRUNE=0 = the old fixed count. */
  const char *prune=getenv("LINUX_DISPLAY_UIS_PRUNE");unsigned closing=0;
  if(!(prune&&!strcmp(prune,"0"))&&scene_foreground_owner)for(unsigned i=0;i<count;i++)if(owners[i]==scene_foreground_owner){closing=1;break;}
- if(count-closing>=8)return ENOSPC;
+ if(count-closing>=SCENE_LIVE_MAX){fl_limit_hit("live-scenes",(long)(count-closing)+1,SCENE_LIVE_MAX,"refused",&scene_cap_hits);return ENOSPC;}
  pthread_mutex_lock(&frontboard_lease_lock);atomic_store(&scene_foreground_pid,token->val[5]);pthread_mutex_unlock(&frontboard_lease_lock);
  if(scene_foreground_owner){cv_provider_bridge_close(scene_foreground_owner);
   if(closing)for(unsigned i=0;i<count;i++)if(owners[i]==scene_foreground_owner){owners[i]=owners[--count];break;}
   scene_foreground_owner=NULL;}
  for(unsigned i=0;i<100;i++){e=cv_gca_reset_for_next_child(genuine_ca_owner);if(e!=EBUSY)break;usleep(10000);}
  void *made=NULL;if(!e)e=cv_provider_bridge_configure_secondary(primary,connection,token,&made);
- if(!e){owners[count++]=made;scene_foreground_owner=made;}
+ if(!e){owners[count++]=made;scene_foreground_owner=made;fl_limit_level("live-scenes",(long)count,SCENE_LIVE_MAX,&scene_cap_hw);}
  fprintf(stderr,"linux-display secondary-scene pid=%u result=%d count=%u\n",token->val[5],e,count);
  return e;
 }
@@ -2635,7 +2650,9 @@ static void iohid_record_json(void *unused,const char *bytes,size_t length) {
  * the scene under its touch-down (CA's own hit test, cv_gca_hit_test). Keys go to the keyboard focus: the last touched
  * process, as SpringBoard moves keyboard focus to the scene a touch lands in. While no view-service transport is live the
  * router answers at once and every plan takes the app's path, unchanged. Only with LINUX_DISPLAY_VIEW_SERVICES (viewsvc). */
-#define VS_HID_MAX 4
+/* census row 18: 32 live view-service transports (was 4: one app with one window); dead slots are reused; loud when none is free */
+#define VS_HID_MAX 32
+static unsigned vs_hid_cap_hits;static int vs_hid_cap_hw;
 struct vs_hid { long pid; audit_token_t audit; struct cv_iohid_transport *t; };
 static struct vs_hid vs_hid[VS_HID_MAX];
 static pthread_mutex_t vs_hid_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -2670,7 +2687,10 @@ static mach_port_t vs_hid_port_for(const audit_token_t *audit) {
  for(int k=0;k<VS_HID_MAX&&!port;k++){ struct vs_hid *v=&vs_hid[k];
   if(v->t&&v->pid==pid&&!memcmp(&v->audit,audit,sizeof(*audit)))port=cv_iohid_transport_service_port(v->t);
   else if(!slot&&(!v->t||!vs_hid_alive(v)))slot=v; }
+ if(!port&&!slot)fl_limit_hit("view-service-hid-slots",VS_HID_MAX+1,VS_HID_MAX,"dropped",&vs_hid_cap_hits);
  if(!port&&slot){
+  {int used=1;for(int k=0;k<VS_HID_MAX;k++)used+=&vs_hid[k]!=slot&&vs_hid[k].t&&vs_hid_alive(&vs_hid[k]);
+   fl_limit_level("view-service-hid-slots",used,VS_HID_MAX,&vs_hid_cap_hw);}
   if(slot->t)cv_iohid_transport_retire(slot->t,"view-service-replaced");   /* its ring stays mapped (transport contract) */
   slot->t=NULL;slot->pid=pid;slot->audit=*audit;
   struct cv_iohid_transport_inputs in={.read_live_lease=vs_hid_read_lease,.with_live_lease=vs_hid_with_lease,

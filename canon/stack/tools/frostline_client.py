@@ -91,6 +91,28 @@ def env_for(json_out):
     return env
 
 
+def screenshot_args(args):
+    """tooling lane r6 (lab 4 wishlist): (PATH or None, the options) of `screenshot [PATH] [--native] [--scale N]` wherever
+    the path stands. `screenshot --native` took `--native` for the path and wrote a file of that name;
+    `screenshot --native PATH` was refused."""
+    path, extra, k = None, [], 0
+    while k < len(args):
+        x = args[k]
+        if x == '--scale' and k + 1 < len(args):
+            extra += [x, args[k + 1]]
+            k += 2
+            continue
+        if x == '-' or not x.startswith('-'):
+            if path is None:
+                path = x
+            else:
+                extra.append(x)   # a second path: the CLI says what is wrong with it
+        elif x != '--json':
+            extra.append(x)
+        k += 1
+    return path, extra
+
+
 def local_png(stem):
     name = '%s-%s.png' % (stem, time.strftime('%H%M%S'))
     for d in (Path.cwd(), Path.home(), Path('/tmp')):
@@ -816,7 +838,9 @@ OUTPUT_OPTS = {'report': {'--run', '--out', '--max-mb', '--shots', '--redact'},
                'strip': {'--out', '--every', '--count', '--from', '--to', '--cols', '--crop', '--element', '--motion', '--name'},
                'motion': {'--element', '--channel', '--plot', '--every', '--fields', '--top', '--target-fps', '--layers',
                           '--frames', '--mb', '--max-mb'},
-               'audio': {'--out', '--mux', '--fps', '--window'}}
+               'audio': {'--out', '--mux', '--fps', '--window'},
+               # lab 5 r14: explore writes its sheet and pictures into --out (diff only reads: handed over as is)
+               'explore': {'--out', '--screens', '--depth', '--minutes', '--per-screen', '--scale', '--skip', '--only', '--alerts', '--names'}}
 STAGE_MARK = '.frostline-stage'
 STILL_EXIT = 17   # frostline.py EXIT['still']
 
@@ -1158,6 +1182,12 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         idx, val = pos[1]
         target = Path(val).expanduser().absolute()
         nxt = 'frostline motion stop /tmp/motion'
+    elif cmd == 'explore':
+        if not pos or pos[0][1] == 'diff' or '--out' not in opts:
+            return None   # diff reads two crawls; a missing --out is the CLI's own usage error
+        idx, val = opts['--out']
+        target = Path(val).expanduser().absolute()
+        nxt = 'frostline explore APP --out /tmp/explore'
     elif cmd == 'strip':   # lab 4 L4-0197: strip.png into --out, else into the recording
         if not pos:
             return None
@@ -1203,7 +1233,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
             return _out_fail(cmd, json_out, 'cannot make a staging dir under /var/tmp: %s' % e, nxt, code=125, error='stage')
     stage_stat = stage.lstat()
     stage_identity = (stage_stat.st_dev, stage_stat.st_ino)
-    new_rest = _set_value(rest, idx, '--out' if cmd in ('report', 'strip') else None, str(stage)) if idx is not None else \
+    new_rest = _set_value(rest, idx, '--out' if cmd in ('report', 'strip', 'explore') else None, str(stage)) if idx is not None else \
         rest + ['--out', str(stage)]
     in_stage = None
     if cmd == 'strip':   # L4-0225: the recording it reads, from a folder the service user cannot read, is staged as you
@@ -1779,10 +1809,11 @@ def main():
             sys.stderr.write('\n'.join(H.failure(ui, 'add', o.get('error'), o.get('message'), o)) + '\n')
         sys.exit(rc)
     if cmd == 'screenshot' and not json_out or (cmd == 'screenshot' and len(argv) > 1 and argv[1] != '-'):
-        dest = Path(argv[1]).expanduser() if len(argv) > 1 and argv[1] != '-' else local_png('frostline')
-        if len(argv) > 1 and argv[1] == '-':
+        shot_path, shot_extra = screenshot_args(argv[1:])
+        dest = Path(shot_path).expanduser() if shot_path not in (None, '-') else local_png('frostline')
+        if shot_path == '-':
             os.execve(SUDO, sudo_argv(passthrough, interactive), env_for(True))
-        path, err = fetch_png(interactive, dest, extra=[x for x in argv[2:] if x != '--json'])
+        path, err = fetch_png(interactive, dest, extra=shot_extra)
         if json_out:
             print(json.dumps({'ok': bool(path), 'cmd': 'screenshot', 'path': path, 'message': err and err[0]}))
         elif path:

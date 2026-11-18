@@ -97,6 +97,7 @@ static const uint32_t fg_vba_sites[] = { /* bl get_int_key with w1 = 331 (inputB
  * /Users/runner/tmp, which every app of the device can write); they are DisplayHost's environment, set by the runner only:
  *   FROSTLINE_GLASS_LENS=1             CA draws the selected-tab pill itself (phase D; was the file frostline-glass-lens-on)
  *   FROSTLINE_GLASS_VBLUR_ORIGINAL=1   run the original variableBlur (was frostline-glass-vblur-original)
+ *   FROSTLINE_GLASS_GAUSS_ORIGINAL=1   let CA draw its gaussianBlur filter (lab 2 t138: drawn here by default)
  *   FROSTLINE_GLASS_VIBRANT_ORIGINAL=1 keep the backdrop-aware vibrant path unpatched (phase E; was frostline-vibrant-original)
  *   FROSTLINE_GLASS_NATIVE=1x | 0      native shots: t118's 1x view upsampled / no glass; unset = shaded at N px per point (t129)
  *   FROSTLINE_GLASS_DIAG=1             per-geometry call-path + surface diagnostics (phase L; was frostline-glass-diag)
@@ -164,12 +165,12 @@ static uint64_t fg_now(void) {
 /* lab 2 glass phase M: P line (glass_hint.m gh_material): the group's glassBackground inputs, read from the app's filter.
  * have = 1 when a P line followed the group's G line. */
 typedef struct { int have, swiftui; float blur, black, white, sat, fill[4], tone, clampv, face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r; } fg_mat;
-typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHAPES], sw[FG_MAX_SHAPES], sh[FG_MAX_SHAPES]; int tinted; float sr[FG_MAX_SHAPES][4]; int scont[FG_MAX_SHAPES]; int sdfm; float M[20]; fg_mat mat; int tintm; float tint_op, Mt[20]; float smooth; int ktint; float Mk[20]; int highlight; float highlight_curvature; fg_highlight lights[2]; } fg_hint;
+typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHAPES], sw[FG_MAX_SHAPES], sh[FG_MAX_SHAPES]; int tinted; float sr[FG_MAX_SHAPES][4]; int scont[FG_MAX_SHAPES]; int sdfm; float M[20]; fg_mat mat; int tintm; float tint_op, Mt[20]; int ntr; float tr[FG_MAX_SHAPES][4]; float smooth; int ktint; float Mk[20]; int highlight; float highlight_curvature; fg_highlight lights[2]; } fg_hint;
 static int fg_style;   /* lab 2 glass phase K: hint "A" line, the app's userInterfaceStyle (1 light, 2 dark, 0 unknown) */
 typedef struct { float x, y, w, h, radius; } fg_vhint;
 static fg_hint fg_hints[24]; static int fg_nhints;
 static fg_vhint fg_vhints[8]; static int fg_nvhints;
-static fg_vhint fg_lenses[4]; static int fg_nlenses; static int fg_lens_off, fg_vb_original;
+static fg_vhint fg_lenses[4]; static int fg_nlenses; static int fg_lens_off, fg_vb_original, fg_gauss_original;
 static uint64_t fg_hint_checked; static long fg_hint_mtime_ns; static long fg_hint_size;
 /* lab 2 C174: view services (the document picker) write their own hints, frostline-glass-hints-vs-<pid>.txt (glass_hint.m built
  * into FrostlineHostedTree.dylib); their windows are full screen at 0,0, so the shapes are in the same screen points. Files of
@@ -245,6 +246,22 @@ typedef struct { float x, y, w, h; uint64_t seen; uint32_t gen; int anim; } fg_g
 #define FG_NGRECTS 64
 static fg_grect fg_grects[FG_NGRECTS];
 static uint32_t fg_rgen;                 /* render serial (frostline_glass_render_begin) */
+/* lab 2 t139 (MEASURED, Wikipedia article search field and Settings nav bar, presented containers): CA can run the same glassBackground
+ * twice in one render into the same output, and the glass's own content (field icon, text, clear button: the _UIMultiLayer sibling at
+ * z 0) is drawn between the two passes (100 of 100 repeats changed the pixels in between). The second pass then shaded that content:
+ * blurred, lifted text over the glass. A repeat of the same glass (same render, output, shape rect and h) over pixels drawn since the
+ * first pass is not drawn. Tuning key "repeat 1" (calibration dir only) draws repeats again, for A/B. */
+typedef struct { uint32_t gen; uintptr_t o; uint8_t *px; long st; int x0, y0, rx, ry, rw, rh; float H; uint32_t after; int on; } fg_once_t;
+static fg_once_t fg_once_last; static float fg_repeat_draw;
+static uint32_t fg_rect_sum(const uint8_t *px, long st, int x0, int y0, int rx, int ry, int rw, int rh) {
+    uint32_t h = 2166136261u;
+    for (int y = ry; y < ry + rh; y++) {
+        const uint32_t *r = (const uint32_t *)(px + (long)(y - y0) * st + (long)(rx - x0) * 4);
+        for (int x = 0; x < rw; x++) h = (h ^ r[x]) * 16777619u;
+    }
+    return h;
+}
+static void fg_once_fin(fg_once_t *x) { if (x->on) { x->after = fg_rect_sum(x->px, x->st, x->x0, x->y0, x->rx, x->ry, x->rw, x->rh); fg_once_last = *x; } }
 static int32_t fg_rregion[4];            /* that render's region, device pixels; w = 0: none announced yet */
 static void fg_note(float x, float y, float w, float h, int anim, uint64_t now) {
     if (w <= 0 || h <= 0) return;
@@ -489,9 +506,11 @@ static void fg_load_tuning(void) {
         K("nativehighlight", native_highlight) K("nativeface", native_face) K("bgra", bgra) K("halfres", half_res) K("halfband", half_band_pt) K("inner", inner_scale) K("exp", lens_exp) K("outer", outer_scale) K("rim", rim_intensity)
         K("rimband", rim_band_pt) K("rimcolor", rim_color_mix) K("shadow", shadow_opacity) K("sharp", sharp_band_pt)
         K("shmodel", shadow_model) K("shgain", shadow_gain) K("shsigk", shadow_sigk) K("shoff", shadow_off_pt) K("shpow", shadow_pow)
+        K("gaussself", gauss_self) K("gaussk", gauss_k)
         K("tinton", tint_on) K("smoothon", smooth_on) K("smoothscale", smooth_scale) K("morphmatch", morph_match) K("devout", devout_on) K("smoothlattice", smooth_lattice)
         K("sig0", pm_sig0) K("sigk", pm_sigk) K("sigkl", pm_sigk_l) K("chan", pm_chan) K("chanl", pm_chan_l) K("mk", pm_mk) K("mkl", pm_mk_l)
         K("adlmax", ad_lmax) K("adlwmin", ad_lwmin) K("tonemode", tone_mode) K("adlbmin", ad_lbmin) K("adlmaxl", ad_lmax_l) K("chann", pm_chan_n) K("sigkn", pm_sigk_n) K("adrel", ad_rel) K("adrell", ad_rel_l) K("adw0", ad_w0) K("adw", ad_w) K("adspan", ad_span) K("adf0", ad_f0) K("adf", ad_f) K("adlb0", ad_lb0) K("adbl", ad_bl) K("adlf0", ad_lf0) K("adfl", ad_fl) K("chcap", ch_cap)
+        if (!strcmp(k, "repeat")) fg_repeat_draw = v;
 #undef K
     }
     fclose(f);
@@ -514,6 +533,7 @@ static void fg_load_hints(uint64_t now) {
     { int xo = fg_diag_exists("frostline-glass-xray-on"); if (xo && !fg_xray_on) { fg_xray_done = 0; fg_xray_seq++; } fg_xray_on = xo; }
     fg_lens_off = !fg_env_on("FROSTLINE_GLASS_LENS");
     fg_vb_original = fg_env_on("FROSTLINE_GLASS_VBLUR_ORIGINAL");
+    fg_gauss_original = fg_env_on("FROSTLINE_GLASS_GAUSS_ORIGINAL");
     fg_diag_on = fg_env_on("FROSTLINE_GLASS_DIAG");
     const char *hp = HINTS;
     if (stat(hp, &st)) { hp = HINTS_OLD; if (stat(hp, &st)) hp = NULL; }
@@ -583,6 +603,13 @@ static void fg_load_hints(uint64_t now) {
             const char *q = line + 1; int k = -1, used = 0; float v;
             while (k < 20 && sscanf(q, "%f%n", &v, &used) == 1) { q += used; if (k < 0) cur->tint_op = v; else cur->Mt[k] = v; k++; }
             cur->tintm = k == 20;
+            /* lab 2 t140: " @ x y w h" per tinted element (glass_hint.m gh_tint_elements); none = the whole group, as before */
+            cur->ntr = 0;
+            while (cur->tintm && cur->ntr < FG_MAX_SHAPES) {
+                float *r = cur->tr[cur->ntr];
+                if (sscanf(q, " @ %f %f %f %f%n", &r[0], &r[1], &r[2], &r[3], &used) != 4) break;
+                q += used; cur->ntr++;
+            }
         } else if (line[0] == 'K' && cur) {
             sscanf(line + 1, "%f", &cur->smooth);   /* lab 2 glass phase M: the union CASDFLayer's smoothness */
         } else if (line[0] == 'V' && nv < vcap) {
@@ -748,6 +775,15 @@ static int fg_panel_recall(float cx0, float cy0, float cw, float ch, float H, fg
 }
 
 /* lab 2 glass phase L diagnostics: alpha coverage and mean premultiplied colour of a surface over a rect (step 3) */
+/* lab 2 t140: two hint groups over the same backdrop rect (within 1 pt) whose shape lists differ: two stacked bars, not the
+ * backdrop-scan and view duplicates of one glass (same shapes) */
+static int fg_same_rect_other_shapes(const fg_hint *a, const fg_hint *b) {
+    if (a->w <= 0 || b->w <= 0 || fabsf(a->x - b->x) >= 1 || fabsf(a->y - b->y) >= 1 || fabsf(a->w - b->w) >= 1 || fabsf(a->h - b->h) >= 1) return 0;
+    if (a->n != b->n) return 1;
+    for (int q = 0; q < a->n; q++)
+        if (fabsf(a->sx[q] - b->sx[q]) >= 2 || fabsf(a->sy[q] - b->sy[q]) >= 2 || fabsf(a->sw[q] - b->sw[q]) >= 2 || fabsf(a->sh[q] - b->sh[q]) >= 2) return 1;
+    return 0;
+}
 static void fg_diag_stats(const uint8_t *px, long st, int x0, int y0, int w, int h, int rx, int ry, int rw, int rh, char *out, size_t n) {
     long cnt = 0, nz = 0; double r = 0, g = 0, b = 0, a = 0;
     if (px) for (int y = ry; y < ry + rh; y += 3) {
@@ -760,6 +796,19 @@ static void fg_diag_stats(const uint8_t *px, long st, int x0, int y0, int w, int
     }
     if (!cnt) { snprintf(out, n, "none"); return; }
     snprintf(out, n, "n=%ld a>0=%.2f mean=%.0f,%.0f,%.0f,%.0f", cnt, (double)nz / cnt, r / cnt, g / cnt, b / cnt, a / cnt);
+}
+/* lab 2 t140: keep only the shapes the group's tint layer holds (hint "T ... @ x y w h"; shape q = hint shape q, window points) */
+static void fg_tint_keep(fg_shape *ts, const fg_hint *g) {
+    int o = 0;
+    for (int q = 0; q < ts->n && q < g->n; q++) {
+        int keep = 0;
+        for (int i = 0; i < g->ntr && !keep; i++)
+            keep = fabsf(g->tr[i][0] - g->sx[q]) < 2 && fabsf(g->tr[i][1] - g->sy[q]) < 2 && fabsf(g->tr[i][2] - g->sw[q]) < 2 && fabsf(g->tr[i][3] - g->sh[q]) < 2;
+        if (!keep) continue;
+        ts->x[o] = ts->x[q]; ts->y[o] = ts->y[q]; ts->w[o] = ts->w[q]; ts->h[o] = ts->h[q];
+        memcpy(ts->cr[o], ts->cr[q], sizeof(ts->cr[o])); ts->ccont[o] = ts->ccont[q]; o++;
+    }
+    ts->n = o;
 }
 static void fg_diag(void *ctx, void *s0, float H, float scale, float cx0, float cy0, float cw, float ch) {
     if (!fg_diag_on || fg_diag_lines >= 80) return;
@@ -817,6 +866,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     float cw = RD(int, s0, 0x28) / scale - 2 * bleed, ch = RD(int, s0, 0x2c) / scale - 2 * bleed;
     fg_diag(ctx, s0, H, scale, cx0, cy0, cw, ch);
     fg_area_scope area = {0, 0, 0, 0, 0, now}; fg_area_capture(&area, s0, scale);   /* lab 4 L4-0089: the sample area, recorded on every return */
+    __attribute__((cleanup(fg_once_fin))) fg_once_t once; memset(&once, 0, sizeof(once));   /* lab 2 t139: this pass, for the repeat check */
     fg_dst d; int seeded = 0;
     int dk = fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0);
     if (!dk) return;
@@ -865,7 +915,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     }
     /* match the app's hint group whose union is centred in the coarse box and whose short side is h */
     fg_shape sh; memset(&sh, 0, sizeof(sh));
-    const float *tint_m = NULL, *ktint_m = NULL; float tint_op = 0; const fg_mat *g_mat = NULL;
+    const float *tint_m = NULL, *ktint_m = NULL; float tint_op = 0; const fg_mat *g_mat = NULL; const fg_hint *tint_g = NULL;
     float ccx = cx0 + cw / 2, ccy = cy0 + ch / 2;
     int best = -1, prc = 0; float bd = 1e9f;
     for (int i = 0; i < fg_nhints; i++) {
@@ -905,6 +955,12 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         }
         /* lab 2 glass phase N: between near-equal candidates (within 2 pt), the group with more shapes wins: a multi-element backdrop
          * group (MEASURED DemoApp Map tab: back + search pill + filter in one capture) over a view-level hint of one of its shapes */
+        /* lab 2 t140 (MEASURED Wikipedia Explore -> account -> Settings, NavProbe): two bars with the same backdrop rect (0,62 402x54),
+         * the presenting screen's (a circle + a capsule) covered by the presented one's (only a tinted Done). CA renders only the
+         * visible one (one capture per frame), and "more shapes wins" gave it the covered bar's shapes: empty white pills, no tint.
+         * Hints are in layer-tree order, so a later (topmost) candidate over the same rect with other shapes wins, whatever its
+         * distance (the covered bar's union fits the capture box, the Done alone does not). */
+        if (best >= 0 && fg_same_rect_other_shapes(g, &fg_hints[best])) { bd = dd; best = i; continue; }
         if (best < 0 || dd < bd - 2.f || (fabsf(dd - bd) <= 2.f && g->n > fg_hints[best].n)) { if (best < 0 || dd < bd) bd = dd; best = i; }
     }
     if (best < 0) {
@@ -991,7 +1047,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
          * vibrantColorMatrix (G flag 1); either at the matrix's own alpha gain (row a, column a: 0.3 for UIKit's tint, 1 for SwiftUI's).
          * Replaces the fixed DemoApp tint matrix (rgba(82,82,82,0.3)) of phases B-M. */
         if (g->ktint) ktint_m = g->Mk;
-        if (g->tintm) { tint_m = g->Mt; tint_op = g->tint_op * g->Mt[18]; }
+        if (g->tintm) { tint_m = g->Mt; tint_op = g->tint_op * g->Mt[18]; tint_g = g; }
         else if (ktint_m) { tint_m = ktint_m; tint_op = ktint_m[18]; }
         if (!g->mat.have) {   /* the material of a same-centre duplicate of the group (backdrop scan vs view) */
             for (int i = 0; i < fg_nhints && !g_mat; i++) {
@@ -1036,6 +1092,24 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         } else
         dk = fg_out_dest(ctx, s0, &d, &seeded, gx > 0 ? gx : 1, gy > 0 ? gy : 1, 0);
         if (!dk) return;
+        if (k == 1 && fg_repeat_draw < 0.5f) {   /* lab 2 t139: a repeat of this glass in this render over content drawn since (see fg_once_t) */
+            int rx = (int)lrintf(sh.x[0] * scale), ry = (int)lrintf(sh.y[0] * scale), rw = (int)lrintf(sh.w[0] * scale), rh = (int)lrintf(sh.h[0] * scale);
+            if (rx < d.x0) { rw -= d.x0 - rx; rx = d.x0; }
+            if (ry < d.y0) { rh -= d.y0 - ry; ry = d.y0; }
+            if (rx + rw > d.x0 + d.w) rw = d.x0 + d.w - rx;
+            if (ry + rh > d.y0 + d.h) rh = d.y0 + d.h - ry;
+            if (rw > 0 && rh > 0) {
+                uintptr_t o = RD(uintptr_t, ctx, 0x2b0);
+                const fg_once_t *l = &fg_once_last;
+                if (l->on && l->gen == fg_rgen && l->o == o && l->px == d.px && l->rx == rx && l->ry == ry && l->rw == rw && l->rh == rh && l->H == H &&
+                    fg_rect_sum(d.px, d.st, d.x0, d.y0, rx, ry, rw, rh) != l->after) {
+                    static int rep_log;
+                    if (rep_log++ < 8) fprintf(stderr, "frostline-glass-ca repeat: h=%.0f at %d,%d %dx%d drawn once (content drawn over it since the first pass)\n", H, rx, ry, rw, rh);
+                    return;
+                }
+                once = (fg_once_t){fg_rgen, o, d.px, d.st, d.x0, d.y0, rx, ry, rw, rh, H, 0, 1};
+            }
+        }
         static int seed_log;
         if (seeded >= 3 && seed_log++ < 12)
             fprintf(stderr, "frostline-glass-ca seed: output %dx%d at %d,%d was empty under the glass, composited over push-stack surface %d (h=%.0f first=%.0f,%.0f,%.0fx%.0f)\n",
@@ -1132,6 +1206,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     int x_tint = 0, x_lens = 0;
     if (tint_m && fg_tune.tint_on >= 0.5f) {   /* lab 2 glass phase M: SwiftUI tint over the glass (glass_hint.m "T") */
         fg_shape ts = sh;
+        if (tint_g && tint_g->ntr > 0) fg_tint_keep(&ts, tint_g);   /* lab 2 t140: only the tinted elements */
         if (k > 1) for (int q = 0; q < ts.n; q++) { ts.x[q] *= k; ts.y[q] *= k; ts.w[q] *= k; ts.h[q] *= k; }
         if (nx_direct) for (int q = 0; q < ts.n; q++) {   /* lab 2 t129 */
             ts.x[q] *= up; ts.y[q] *= up; ts.w[q] *= up; ts.h[q] *= up; for (int c = 0; c < 4; c++) if (ts.cr[q][c] > 0) ts.cr[q][c] *= up;
@@ -1258,6 +1333,25 @@ static void fg_gauss_render(const void *self, const void *filter, const void *la
             fprintf(stderr, "frostline-glass-ca gauss n=%d radius=%.2f s0=%d,%d %dx%d scale=%.3f area=%.0f,%.0f,%.0fx%.0f top=%d,%d %dx%d\n", fg_gauss_log, r,
                     RD(int, surfaces[0], 0x30), RD(int, surfaces[0], 0x34), RD(int, surfaces[0], 0x28), RD(int, surfaces[0], 0x2c),
                     sc, a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0, RD(int, ctx, 0xa08), RD(int, ctx, 0xa0c), RD(int, ctx, 0xa10), RD(int, ctx, 0xa14));
+        }
+    }
+    /* lab 2 t138: the blur and the filter's colour matrix (cm, CA::ColorMatrix 4x5) drawn here, into the filter output seeded from
+     * the capture as variableBlur does, sigma = inputRadius in the backdrop's pixels. CA's software gaussian spread the selected tab
+     * pill's colour ~20 pt past the poster edge under it as a flat cast (MEASURED DemoApp home, 3x native, content-matched with the
+     * iOS 26.5 sim: pill right half (61,55,55) -> (62,59,60), sim (61,59,60); R-G 30 pt right of the edge 6 -> 2, sim 1). */
+    if (surfaces && surfaces[0] && filter && ctx) {
+        fg_load_hints(fg_now());
+        if (!fg_gauss_original && fg_tune.gauss_self >= 0.5f) {
+            void *s0 = surfaces[0];
+            const void *kva = RD(void *, filter, 0x28);
+            float r = kva && fg_get_float ? (float)fg_get_float(kva, A_RADIUS, 0) : 0;
+            fg_dst d; int seeded = 0;
+            if (r >= 0 && r < 512 && fg_out_dest(ctx, s0, &d, &seeded, 0, 0, 1)) {
+                float sg = r * fg_tune.gauss_k * (offsets && offsets[0] > 0 ? offsets[0] : 1.f) * fg_render_n;
+                fg_gauss_rect(d.px, d.st, d.x0, d.y0, d.w, d.h, RD(int, s0, 0x30), RD(int, s0, 0x34), RD(int, s0, 0x28), RD(int, s0, 0x2c),
+                              sg, (const float *)cm);
+                return;
+            }
         }
     }
     fg_gauss_orig(self, filter, layer, ctx, f, surfaces, offsets, src_layer, flag, cm, shape1, shape2, fl, out);

@@ -942,7 +942,7 @@ static BOOL cvAboveOverlay(double level) {
 }
 - (CALayer *)newHostedRootForRecords:(const CVSceneLayerRecord *)records count:(NSUInteger)count bounds:(CGRect)bounds
     scale:(CGFloat)scale error:(NSError **)error {
-    if(!records || !count || count>CVGCAOwnedPortraitMaxLayers){fail(error,ENOTSUP,@"Scene layer count outside 1..8.");return nil;}
+    if(!records || !count || count>CVGCAOwnedPortraitMaxLayers){fail(error,ENOTSUP,@"Scene layer count outside 1..64.");return nil;}
     NSArray<NSDictionary *> *references=[self prepareNumericReferences:records count:count error:error];
     if(!references)return nil;
     double levels[CVGCAOwnedPortraitMaxLayers];uint32_t ids[CVGCAOwnedPortraitMaxLayers];NSUInteger order[CVGCAOwnedPortraitMaxLayers];
@@ -1002,8 +1002,8 @@ static BOOL cvAboveOverlay(double level) {
     withLease:(CVGCAWithLease)withLease deadlineNS:(uint64_t)deadline error:(NSError **)error {
     if(!enabled){fail(error,ENOTSUP,@"First hosted scene frame is default-off; explicit trusted-scope opt-in required.");return nil;}
     if(!records || !count){fail(error,EINVAL,@"Need actual decoded scene records.");return nil;}
-    /* lab 2 C42: the whole actual CA-context layer set (1..8), composed by level; no record is dropped. */
-    if(count>CVGCAOwnedPortraitMaxLayers){fail(error,ENOTSUP,@"More than 8 scene layers; no records are dropped.");return nil;}
+    /* lab 2 C42: the whole actual CA-context layer set (1..64, t139), composed by level; no record is dropped. */
+    if(count>CVGCAOwnedPortraitMaxLayers){fail(error,ENOTSUP,@"More than 64 scene layers; no records are dropped.");return nil;}
     for(NSUInteger i=0;i<count;i++) if(!records[i].context_id || !isfinite(records[i].level)) {
         fail(error,EINVAL,@"Need nonzero full32 contextID and finite level.");return nil;}
     /* A scene's windows are distinct contexts and its base window sits at level 0 (UIWindowLevelNormal): a set that repeats a

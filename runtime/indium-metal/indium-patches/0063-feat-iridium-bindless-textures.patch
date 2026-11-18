@@ -1,0 +1,291 @@
+From 80eab4036fcb508874be81e5f3c27e44ec7e8287 Mon Sep 17 00:00:00 2001
+From: Frostline <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 12:13:40 +0000
+Subject: [PATCH] feat(iridium): bindless textures: a texture handle read from
+ a buffer indexes a texture array; Indium slot registry (0063)
+
+---
+ include/indium/library.hpp                    |  2 +
+ include/indium/texture.hpp                    |  6 ++
+ include/iridium/iridium.hpp                   |  3 +
+ .../indium/command-encoder.private.hpp        | 26 ++++++
+ private-include/indium/pipeline.private.hpp   |  7 ++
+ src/indium/device.cpp                         |  2 +-
+ src/indium/texture.cpp                        | 43 +++++++++
+ src/iridium/air.cpp                           | 89 +++++++++++++++++++
+ 8 files changed, 177 insertions(+), 1 deletion(-)
+
+diff --git a/include/indium/library.hpp b/include/indium/library.hpp
+index d49033d..0ea8375 100644
+--- a/include/indium/library.hpp
++++ b/include/indium/library.hpp
+@@ -57,6 +57,8 @@ namespace Indium {
+ 		VertexInput = 3,
+ 		/** A fragment function's framebuffer fetch: `index` is the color attachment it reads. */
+ 		InputAttachment = 4,
++		/** lab 3 v139 (Iridium 0063): a bindless texture array: `index` entries, filled from textureForResourceID. */
++		TextureHeap = 5,
+ 	};
+ 
+ 	/**
+diff --git a/include/indium/texture.hpp b/include/indium/texture.hpp
+index e26d3f6..dd03310 100644
+--- a/include/indium/texture.hpp
++++ b/include/indium/texture.hpp
+@@ -63,6 +63,12 @@ namespace Indium {
+ 		};
+ 	};
+ 
++	class Texture;
++	// lab 3 v139 (Iridium 0063): bindless textures. A texture's slot in the registry (1..Iridium::textureHeapSize-1), handed
++	// out on first use and reused after the texture is gone; 0 when every slot is live (a frostline-limit-hit line says so).
++	uint64_t textureResourceID(const std::shared_ptr<Texture>& texture);
++	std::shared_ptr<Texture> textureForResourceID(uint64_t id);
++
+ 	class Texture: public Resource {
+ 	public:
+ 		virtual ~Texture() = 0;
+diff --git a/include/iridium/iridium.hpp b/include/iridium/iridium.hpp
+index 180264f..b26c0e2 100644
+--- a/include/iridium/iridium.hpp
++++ b/include/iridium/iridium.hpp
+@@ -28,7 +28,10 @@ namespace Iridium {
+ 		Sampler,
+ 		VertexInput,
+ 		InputAttachment,
++		TextureHeap,   // lab 3 v139 (Iridium 0063): `index` = entries; textures by Indium::textureResourceID slot
+ 	};
++	// lab 3 v139 (Iridium 0063): entries in a bindless texture array (slot 0 = nil); Indium's registry hands out 1..N-1
++	constexpr size_t textureHeapSize = 256;
+ 
+ 	enum class TextureAccessType {
+ 		Sample,
+diff --git a/private-include/indium/command-encoder.private.hpp b/private-include/indium/command-encoder.private.hpp
+index e2ed9d1..94fb5b0 100644
+--- a/private-include/indium/command-encoder.private.hpp
++++ b/private-include/indium/command-encoder.private.hpp
+@@ -272,6 +272,32 @@ namespace Indium {
+ 					descSet.descriptorType = (bindingInfo.textureAccessType == TextureAccessType::Sample) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+ 					descSet.descriptorCount = 1;
+ 					descSet.pImageInfo = &info;
++				} else if (bindingInfo.type == BindingType::TextureHeap) {
++					// lab 3 v139 (Iridium 0063): every slot of the bindless texture array, from the texture registry. An empty slot
++					// is a null descriptor, or (without nullDescriptor) the first live texture so the array stays valid.
++					std::vector<std::shared_ptr<PrivateTexture>> slots(bindingInfo.index);
++					std::shared_ptr<PrivateTexture> any;
++					for (size_t s = 1; s < bindingInfo.index; ++s) {
++						slots[s] = std::dynamic_pointer_cast<PrivateTexture>(textureForResourceID(s));
++						if (slots[s] && !any) any = slots[s];
++					}
++					if (!any && !privateDevice->nullDescriptorEnabled()) {
++						continue;
++					}
++					for (size_t s = 0; s < bindingInfo.index; ++s) {
++						auto t = slots[s] ? slots[s] : (privateDevice->nullDescriptorEnabled() ? nullptr : any);
++						auto& info = imageInfos.emplace_front();
++						info.imageView = t ? t->sampledImageView() : VK_NULL_HANDLE;
++						info.imageLayout = t ? t->imageLayout() : VK_IMAGE_LAYOUT_GENERAL;
++						auto& descSet = writeDescSet.emplace_back();
++						descSet.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
++						descSet.dstSet = descriptorSets[i];
++						descSet.dstBinding = bindingInfo.internalIndex;
++						descSet.dstArrayElement = static_cast<uint32_t>(s);
++						descSet.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
++						descSet.descriptorCount = 1;
++						descSet.pImageInfo = &info;
++					}
+ 				} else if (bindingInfo.type == BindingType::InputAttachment) {
+ 					std::shared_ptr<PrivateTexture> privateTexture;
+ 					if (bindingInfo.index < functionResources.inputAttachments.size()) {
+diff --git a/private-include/indium/pipeline.private.hpp b/private-include/indium/pipeline.private.hpp
+index 7759ebc..6408d7b 100644
+--- a/private-include/indium/pipeline.private.hpp
++++ b/private-include/indium/pipeline.private.hpp
+@@ -56,6 +56,13 @@ namespace Indium {
+ 					binding.descriptorType = (bindingInfo.textureAccessType == TextureAccessType::Sample) ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+ 					binding.descriptorCount = 1;
+ 					binding.stageFlags = functionTypeToVkShaderStageFlags(functionInfo.functionType);
++				} else if (bindingInfo.type == BindingType::TextureHeap) {
++					// lab 3 v139 (Iridium 0063): the bindless texture array
++					auto& binding = bindings.emplace_back();
++					binding.binding = bindingInfo.internalIndex;
++					binding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
++					binding.descriptorCount = static_cast<uint32_t>(bindingInfo.index);
++					binding.stageFlags = functionTypeToVkShaderStageFlags(functionInfo.functionType);
+ 				} else if (bindingInfo.type == BindingType::InputAttachment) {
+ 					auto& binding = bindings.emplace_back();
+ 					binding.binding = bindingInfo.internalIndex;
+diff --git a/src/indium/device.cpp b/src/indium/device.cpp
+index 2510335..7959e1d 100644
+--- a/src/indium/device.cpp
++++ b/src/indium/device.cpp
+@@ -940,7 +940,7 @@ std::shared_ptr<Indium::Library> Indium::PrivateDevice::newLibrary(const void* s
+ 		std::unordered_set<size_t> usedInternalIndices;
+ 
+ 		for (const auto& binding: functionReflection.bindings) {
+-			if (static_cast<size_t>(binding.type) > static_cast<size_t>(BindingType::InputAttachment)) {
++			if (static_cast<size_t>(binding.type) > static_cast<size_t>(BindingType::TextureHeap)) {
+ 				return fail("function '" + name + "' has a binding of an unknown type");
+ 			}
+ 
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 26d06d7..86ddd3b 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -1071,3 +1071,46 @@ void Indium::ConcreteTexture::getBytes(Indium::Region region, size_t mipmapLevel
+ 
+ 	memcpy(bytes, tmpBuf->contents(), byteSize);
+ };
++
++// lab 3 v139 (Iridium 0063): the bindless texture registry. Slots hold weak references, so a slot frees itself when its
++// texture goes; textureResourceID reuses expired slots. Bounded at Iridium::textureHeapSize - 1 live textures.
++#include <iridium/iridium.hpp>
++#include <mutex>
++#include <unordered_map>
++#include <cstdio>
++namespace {
++	std::mutex heapLock;
++	std::vector<std::weak_ptr<Indium::Texture>> heapSlots(Iridium::textureHeapSize);
++	std::unordered_map<const Indium::Texture*, uint64_t> heapIndex;
++	uint64_t heapFullHits = 0;
++}
++uint64_t Indium::textureResourceID(const std::shared_ptr<Texture>& texture) {
++	if (!texture) return 0;
++	std::lock_guard<std::mutex> lock(heapLock);
++	if (auto it = heapIndex.find(texture.get()); it != heapIndex.end()) {
++		auto live = heapSlots[it->second].lock();
++		if (live == texture) return it->second;
++		heapIndex.erase(it);   // an address reused by a new texture
++	}
++	for (uint64_t s = 1; s < heapSlots.size(); ++s) {
++		if (heapSlots[s].expired()) {
++			if (auto old = heapSlots[s].lock(); !old) {
++				for (auto it = heapIndex.begin(); it != heapIndex.end(); ) { if (it->second == s) it = heapIndex.erase(it); else ++it; }
++			}
++			heapSlots[s] = texture;
++			heapIndex[texture.get()] = s;
++			return s;
++		}
++	}
++	uint64_t n = ++heapFullHits;
++	if (n <= 8 || !(n & (n - 1))) {
++		fprintf(stderr, "frostline-limit-hit name=indium-texture-heap value=%zu limit=%zu action=nil-handle n=%llu\n",
++			heapSlots.size(), heapSlots.size() - 1, (unsigned long long)n);
++	}
++	return 0;
++}
++std::shared_ptr<Indium::Texture> Indium::textureForResourceID(uint64_t id) {
++	if (!id || id >= Iridium::textureHeapSize) return nullptr;
++	std::lock_guard<std::mutex> lock(heapLock);
++	return heapSlots[id].lock();
++}
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index f0caf70..82ed105 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -4642,6 +4642,76 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 		}
+ 	}
+ 
++	// lab 3 v139 (Iridium 0063): bindless textures. A texture handle stored in a buffer (Metal 3: a struct holding a
++	// texture2d<float> in device memory, written from -[MTLTexture gpuResourceID]) reaches AIR as an i64 load and an
++	// `inttoptr` to the handle (MEASURED: DemoApp's mappins_fragment_instanced, textures[instances[i].artSlot].image).
++	// Each such inttoptr whose every user is an AIR texture call (sample / read / size query) on it, all of one texture
++	// kind, indexes a fixed array of Iridium::textureHeapSize sampled images (one binding per kind) with the handle,
++	// clamped to the array; Indium writes the array from its texture registry (slot 0 = nil). Anything else is refused as
++	// before. Kill switch FROSTLINE_IRIDIUM_TEXTURE_HEAP=0.
++	struct HeapHandle { SPIRV::ResultID var, imagePtrType; };
++	std::unordered_map<LLVMValueRef, HeapHandle> heapHandles;
++	{
++		const char* heapEnv = getenv("FROSTLINE_IRIDIUM_TEXTURE_HEAP");
++		bool heapOn = !(heapEnv && heapEnv[0] == '0' && !heapEnv[1]);
++		std::unordered_map<std::string, HeapHandle> heaps;
++		for (auto bb = heapOn ? DynamicLLVM::LLVMGetFirstBasicBlock(_function) : nullptr; bb; bb = DynamicLLVM::LLVMGetNextBasicBlock(bb)) {
++			for (auto in = DynamicLLVM::LLVMGetFirstInstruction(bb); in; in = DynamicLLVM::LLVMGetNextInstruction(in)) {
++				if (DynamicLLVM::LLVMGetInstructionOpcode(in) != LLVMIntToPtr) continue;
++				if (DynamicLLVM::LLVMGetPointerAddressSpace(DynamicLLVM::LLVMTypeOf(in)) != 1) continue;
++				std::string kind, sampleType;
++				bool ok = DynamicLLVM::LLVMGetFirstUse(in) != nullptr;
++				for (auto use = DynamicLLVM::LLVMGetFirstUse(in); use && ok; use = DynamicLLVM::LLVMGetNextUse(use)) {
++					auto user = DynamicLLVM::LLVMGetUser(use);
++					if (!DynamicLLVM::LLVMIsACallInst(user) || DynamicLLVM::LLVMGetOperand(user, 0) != in) { ok = false; break; }
++					auto callee = DynamicLLVM::LLVMGetCalledValue(user);
++					size_t len = 0;
++					const char* raw = callee ? DynamicLLVM::LLVMGetValueName2(callee, &len) : nullptr;
++					std::string name(raw ? raw : "", raw ? len : 0);
++					bool sizeQuery = name.rfind("air.get_", 0) == 0;
++					bool sampled = name.rfind("air.sample_texture_", 0) == 0 || name.rfind("air.read_texture_", 0) == 0;
++					auto at = name.find("texture_");
++					if ((!sizeQuery && !sampled) || at == std::string::npos) { ok = false; break; }
++					auto dot = name.find('.', at);
++					std::string k = name.substr(at + 8, dot == std::string::npos ? std::string::npos : dot - at - 8);
++					if (k != "2d" && k != "2d_array" && k != "cube" && k != "3d") { ok = false; break; }
++					if (!kind.empty() && kind != k) { ok = false; break; }
++					kind = k;
++					if (sampled) {
++						std::string suffix = dot == std::string::npos ? "" : name.substr(dot + 1);
++						std::string t = suffix == "v4f32" ? "float" : suffix == "v4f16" ? "half" : "";
++						if (t.empty() || (!sampleType.empty() && sampleType != t)) { ok = false; break; }
++						sampleType = t;
++					}
++				}
++				if (!ok) continue;
++				if (sampleType.empty()) sampleType = "float";
++				std::string key = kind + "/" + sampleType;
++				auto found = heaps.find(key);
++				if (found == heaps.end()) {
++					auto f32 = builder.declareType(SPIRV::Type(SPIRV::Type::FloatTag {}, 32));
++					auto real = sampleType == "half" ? builder.declareType(SPIRV::Type(SPIRV::Type::FloatTag {}, 16)) : f32;
++					auto dim = kind == "cube" ? SPIRV::Dim::eCube : (kind == "3d" ? SPIRV::Dim::e3D : SPIRV::Dim::e2D);
++					auto imageType = builder.declareType(SPIRV::Type(SPIRV::Type::ImageTag {}, f32, real, dim, 2, kind == "2d_array", false, 1, SPIRV::ImageFormat::Unknown));
++					SPIRV::Type arrayInst(SPIRV::Type::ArrayTag {}, imageType, Iridium::textureHeapSize, 0, 1);
++					arrayInst.layoutFree = true;   // opaque: no ArrayStride
++					auto arrayType = builder.declareType(arrayInst);
++					auto arrayPtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::UniformConstant, arrayType, 8));
++					auto imagePtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::UniformConstant, imageType, 8));
++					auto var = builder.addGlobalVariable(arrayPtrType, SPIRV::StorageClass::UniformConstant);
++					builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::DescriptorSet, { funcInfo.type == FunctionType::Fragment ? 1u : 0u } });
++					builder.addDecoration(var, SPIRV::Decoration { SPIRV::DecorationType::Binding, { static_cast<uint32_t>(internalBindingIndex) } });
++					builder.referenceGlobalVariable(var);
++					builder.setResultType(var, arrayPtrType);
++					funcInfo.bindings.push_back(BindingInfo { BindingType::TextureHeap, Iridium::textureHeapSize, internalBindingIndex, TextureAccessType::Sample });
++					++internalBindingIndex;
++					found = heaps.emplace(key, HeapHandle { var, imagePtrType }).first;
++				}
++				heapHandles[in] = found->second;
++			}
++		}
++	}
++
+ 	// now look for samplers and assign bindings for them
+ 	for (size_t i = 0; i < parameterOperands.size(); ++i) {
+ 		auto& parameterOperand = parameterOperands[i];
+@@ -6440,6 +6510,25 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 					builder.setResultType(resID, type);
+ 				} break;
+ 
++				case LLVMIntToPtr: {
++					// lab 3 v139 (Iridium 0063): a texture handle read from memory indexes its bindless texture array
++					auto heap = heapHandles.find(inst);
++					if (heap == heapHandles.end()) {
++						throw std::runtime_error("Unhandled instruction opcode: " + std::to_string(opcode));
++					}
++					auto source = DynamicLLVM::LLVMGetOperand(inst, 0);
++					auto value = llvmValueToResultID(builder, source);
++					auto u32 = builder.declareType(SPIRV::Type(SPIRV::Type::IntegerTag {}, 32, false));
++					auto index = DynamicLLVM::LLVMGetIntTypeWidth(DynamicLLVM::LLVMTypeOf(source)) == 32 ? builder.encodeBitcast(u32, value)
++						: builder.encodeOp(SPIRV::Opcode::UConvert, u32, { value });
++					builder.setResultType(index, u32);
++					auto clamped = builder.encodeGLSLOp(SPIRV::GLSLOpcode::UMin, u32, { index, integerConstantOfType(builder, u32, Iridium::textureHeapSize - 1) });
++					builder.setResultType(clamped, u32);
++					auto resID = builder.encodeAccessChain(heap->second.imagePtrType, heap->second.var, { clamped });
++					builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
++					builder.setResultType(resID, heap->second.imagePtrType);
++				} break;
++
+ 				default:
+ 					throw std::runtime_error("Unhandled instruction opcode: " + std::to_string(opcode));
+ 			}
+-- 
+2.43.0
+

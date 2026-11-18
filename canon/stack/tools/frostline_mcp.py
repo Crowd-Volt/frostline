@@ -362,6 +362,26 @@ TOOLS = [
           'layers': {'type': 'integer', 'description': 'start: at most this many layers per frame (default 2000)'},
           'frames': {'type': 'integer', 'description': 'start: stop after this many frames (default 36000)'},
           'mb': {'type': 'integer', 'description': 'start: ring size in MB (default 64)'}}, ('action',))),
+    ('explore', 'Crawl an app within a budget (the hand walk as a tool): starts it, taps every hittable element breadth first, '
+                'returns with back/dismiss/relaunch, and per screen records screenshot, tree, tap effect, settle time, stats and log '
+                'errors, then runs detectors (transparent holes, text in the tree but not in the pixels, blurred text, empty buttons, '
+                'error text, taps with no effect, never settles, memory growth). Never types, never signs in, skips destructive labels. '
+                'Writes explore.json, sheet.md, sheet.html and pictures into out; returns the ranked top findings. Takes minutes.',
+     obj({'app': {'type': 'string', 'description': 'an added app by name (see the apps tool)'},
+          'out': {'type': 'string', 'description': 'directory on the Frostline box for the sheet, the pictures and explore.json'},
+          'screens': {'type': 'integer', 'description': 'record at most this many screens (default 25)'},
+          'minutes': num('stop tapping after this many wall minutes (default 10)'),
+          'per_screen': {'type': 'integer', 'description': 'taps tried per screen (default 10)'},
+          'scale': {'type': 'integer', 'enum': [1, 2, 3], 'description': 'the screen scale for this crawl'},
+          'skip': {'type': 'string', 'description': 'regex: labels never tapped, added to the built-in list'},
+          'only': {'type': 'string', 'description': 'regex: tap only labels matching this'},
+          'alerts': {'type': 'string', 'enum': ['allow', 'deny'], 'description': 'how permission alerts are answered (default allow)'},
+          'clear_state': {'type': 'boolean', 'description': 'start from a fresh install of the app'}}, ('app', 'out'))),
+    ('explore_diff', 'Compare two explore crawls (3x against scale 1, or a release against the previous one): findings only in one, '
+                     'screens reached in one only, numbers that differ. Returns JSON with a markdown field.',
+     obj({'a': {'type': 'string', 'description': 'an explore output directory'}, 'b': {'type': 'string', 'description': 'the other one'},
+          'names': {'type': 'string', 'description': 'names for the two crawls, e.g. "3x,1x"'},
+          'out': {'type': 'string', 'description': 'directory for diff.json and diff.md (optional)'}}, ('a', 'b'))),
     ('strip', 'Contact sheet of a recording (record dir) at fixed app-time steps; returns the PNG as an image.',
      obj({'recording': {'type': 'string', 'description': 'a record directory on the Frostline box'},
           'out': {'type': 'string', 'description': 'directory for strip.png (default: the recording)'},
@@ -426,7 +446,7 @@ EXAMPLES = {
     'push_file': {'app': 'MyApp', 'source': '/home/me/photo.jpg', 'to': 'documents'},
     'wait_for': {'label': 'Loading', 'gone': True, 'timeout': 20},
     'expect': {'visible': ['Welcome'], 'timeout': 10, 'step': 'signed-in'}, 'report': {'out': '/tmp'},
-    'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'help': {'verb': 'up'}, 'first_hour': {}, 'view_url': {},
+    'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'explore': {'app': 'Wikipedia', 'out': '/tmp/explore-wikipedia', 'minutes': 10}, 'explore_diff': {'a': '/tmp/x3', 'b': '/tmp/x1', 'names': '3x,1x'}, 'help': {'verb': 'up'}, 'first_hour': {}, 'view_url': {},
     'skill': {'section': 'first'},
 }
 for _n, _d, _s in TOOLS:   # a tool may carry its example at the end of its own description
@@ -645,7 +665,12 @@ def duration(value):
 def argv_for(name, a):
     if name in SETTLE_TOOLS and (a.get('strict') or a.get('no_wait')):   # lab 5 r7
         rest = {k: v for k, v in a.items() if k not in ('strict', 'no_wait')}
-        return _argv_for(name, rest) + (['--strict'] if a.get('strict') else []) + (['--no-wait'] if a.get('no_wait') else [])
+        argv = _argv_for(name, rest)
+        flags = (['--strict'] if a.get('strict') else []) + (['--no-wait'] if a.get('no_wait') else [])
+        # DOGFOOD-3 F2: tap_label and type end in `-- TEXT`; an option after that separator is text to the parser
+        # ("unrecognized arguments: --strict"), so the two go before it
+        k = argv.index('--') if '--' in argv else len(argv)
+        return argv[:k] + flags + argv[k:]
     return _argv_for(name, a)
 
 
@@ -788,6 +813,19 @@ def _argv_for(name, a):
         for k, f in (('element', 'element'), ('channel', 'channel'), ('plot', 'plot'), ('every', 'every'), ('fields', 'fields'),
                      ('top', 'top'), ('target_fps', 'target-fps'), ('layers', 'layers'), ('frames', 'frames'), ('mb', 'mb')):
             flag(args, f, a.get(k))
+        return args
+    if name == 'explore':
+        args = ['explore', pos(a['app'], 'app'), '--quiet-progress']
+        for k, f in (('out', 'out'), ('screens', 'screens'), ('minutes', 'minutes'), ('per_screen', 'per-screen'), ('scale', 'scale'),
+                     ('skip', 'skip'), ('only', 'only'), ('alerts', 'alerts')):
+            flag(args, f, a.get(k))
+        if a.get('clear_state'):
+            args.append('--clear-state')
+        return args
+    if name == 'explore_diff':
+        args = ['explore', 'diff', pos(a['a'], 'a'), pos(a['b'], 'b')]
+        flag(args, 'names', a.get('names'))
+        flag(args, 'out', a.get('out'))
         return args
     if name == 'strip':
         args = ['strip', pos(a['recording'], 'recording')]

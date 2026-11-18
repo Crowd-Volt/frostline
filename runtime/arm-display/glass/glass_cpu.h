@@ -114,6 +114,11 @@ typedef struct {
     float pm_chan_l, pm_mk_l, pm_sigk_l;
     /* the neutral-range face (neither: black <= 0.4 and white >= 0.75, e.g. SwiftUI .clear) has its own chan / blur scale */
     float pm_chan_n, pm_sigk_n;
+    /* lab 2 t138: QuartzCore's gaussianBlur filter (a CABackdropLayer's blur, e.g. the selected tab pill: gaussianBlur 2 + its colour
+     * matrix) is drawn here (fg_gauss_rect) instead of by CA's software blur, whose output spreads colour ~20 pt past an edge as a flat
+     * cast (MEASURED, DemoApp home pill over a purple poster: right half R-G 6, Apple 1). gauss_self < 0.5 hands it back to CA;
+     * gauss_k scales sigma (sigma = gauss_k x inputRadius). File keys "gaussself", "gaussk". */
+    float gauss_self, gauss_k;
     /* lab 2 glass phase P: cap on the chroma gain of the face's luma lift (0 = off). The lift (levels on the luma, chroma following)
      * multiplies the backdrop chroma by Y'/Y, about x3 over a near-black backdrop, where the content-matched iOS 26.5 sim draws
      * near-neutral glass (MEASURED: DemoApp event discs R-B +1 over a +3 page; phase N +5/+6). Over the parity probe's bright
@@ -188,6 +193,9 @@ void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
  * interpolated per row. Reads and writes dst in place. */
 void fg_vblur(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
               float x, float y, float w, float h, float sigma_max, float mask_start, fg_stats *stats);
+/* lab 2 t138: gaussian blur (sigma px) of the rect x, y, w, h of a premultiplied BGRA destination, in place, then the optional
+ * CA::ColorMatrix m (4x5 row-major: rows r g b a, columns r g b a bias; bias x alpha keeps it premultiplied) */
+void fg_gauss_rect(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh, int x, int y, int w, int h, float sigma, const float *m);
 /* selected-tab lens (spec §4 item 8, diagnostics only: CA draws the lens's own backdrop filters): blur + lift inside a capsule */
 void fg_lens(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
              float x, float y, float w, float h, float sigma, float sat, float bias, fg_stats *stats);

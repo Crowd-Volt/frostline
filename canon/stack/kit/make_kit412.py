@@ -90,7 +90,8 @@ put('frostline/PROVIDER-HEAD', text=head + '\n')
 TOOLS = ['frostline.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline_test.py', 'frostline_setup.py', 'frostline_doctor.py', 'killrun.py',
          'stallsnap.py', 'sigtrace.sh', 'sample.sh', 'monitor.py', 'metro-ws-front.py', 'make_additions_xct49.py', 'trust_roots.py',
          'frostline_config.py', 'frostline_gc.py', 'frostline_stats.py', 'frostline_look.py', 'frostline_ps.py', 'frostline_wait.py', 'frostline_bench.py', 'frostline_runs.py', 'frostline_errors.py', 'frostline_guard.py', 'frostline_cliux.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_framelogs.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py',
-         'frostline_users.py', 'frostline_motion.py', 'frostline_maestro.py', 'frostline_view.py']   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
+         'frostline_users.py', 'frostline_motion.py', 'frostline_maestro.py', 'frostline_view.py',
+         'frostline_explore.py']   # canon4.37.7: lab 5 #766 frostline explore (the take left it out of the kit; found by the import check below)   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
 for t in TOOLS:
     put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
 for t in ('kit_verify.py', 'frostline_derive.py'):
@@ -106,6 +107,18 @@ for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')] + [S 
             _n = _m.group(1) or _m.group(2)
             if (S / 'tools' / _n).is_file() and _n not in _shipped:
                 _missing.add('%s (loaded by %s)' % (_n, _f.name))
+# canon4.37.7: ... or import as a module (`import frostline_explore` inside a verb's function: #766's first final kit shipped
+# the verb without its file; the name patterns above cannot see an import)
+import ast as _ast
+for _f in [S / 'tools' / t for t in sorted(_shipped) if t.endswith('.py')]:
+    if _f.is_file():
+        for _n in _ast.walk(_ast.parse(_f.read_text(errors='replace'))):
+            _names = [a.name for a in _n.names] if isinstance(_n, _ast.Import) else (
+                [_n.module] if isinstance(_n, _ast.ImportFrom) and _n.module and not _n.level else [])
+            for _nm in _names:
+                _t = _nm.split('.')[0] + '.py'
+                if (S / 'tools' / _t).is_file() and _t not in _shipped:
+                    _missing.add('%s (imported by %s)' % (_t, _f.name))
 if _missing:
     raise SystemExit('make_kit: the kit misses canon tools that shipped code loads: ' + ', '.join(sorted(_missing)))
 put('stack/runner/launch.py', S / 'runner/launch.py')
@@ -183,7 +196,10 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
 # canon4.37.1 (build stream via root, 11-16): every `--variant TOKEN` a shipped doc names must launch on an installed kit. A
 # token with its own link steps needs its entries recorded (kit/variants.txt; `nohostedtree` was documented and refused);
 # the tokens below were MEASURED on installed 4.37 to launch on the default entries. The installed bar launches each one.
-_DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt'}
+# canon4.37.7: `nonetstate` (drops the configd_sim demand job and run.py's network-state step: a subset of the default
+# entries). MEASURED on installed 4.37.7 build 1 aa2c50c41e10, main lab: `up settings --variant nonetstate` ready in 16.8 s,
+# no network-state step in its run record (the default launch has the compile and the link step).
+_DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt', 'nonetstate'}
 for _d in sorted(STAGE.glob('docs/**/*.md')):
     for _tok in re.findall(r'--variant[ =]([a-z0-9.]+(?:\+[a-z0-9.]+)*)', _d.read_text()):
         for _t in _tok.split('+'):

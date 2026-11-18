@@ -7,7 +7,8 @@
 #include <errno.h>
 #include <math.h>
 #define CVGCA_OWNED_PORTRAIT_POLICY_NAME "owned_portrait_identity_v1"
-enum { CVGCAOwnedPortraitIdentityV1=1, CVGCAOwnedPortraitMaxLayers=8 };
+/* lab 2 t139 (census row 13): 64 scene layers (was 8, sized for one app with one window; the settings consumer allows 64) */
+enum { CVGCAOwnedPortraitIdentityV1=1, CVGCAOwnedPortraitMaxLayers=64 };
 typedef struct { double x,y,width,height; } CVGCASceneRect;
 typedef struct { double a,b,c,d,tx,ty; } CVGCASceneAffine;
 typedef struct {

@@ -995,7 +995,14 @@ static NSMutableArray<NSNumber *> *c160Pids;   /* lab 2 t61 C168 */
                 if(p>1&&kill(p,0)&&errno==ESRCH){[c160Targets removeObjectAtIndex:(NSUInteger)i];[c160Pids removeObjectAtIndex:(NSUInteger)i];pruned++;} }
         admit=!_closed&&c160Targets.count<fl_daemon_uis_max()&&pid>1&&pid!=(long)getpid(); }
     if(pruned)fprintf(stderr,"frostline-daemon-uis pruned=%u (exited) live=%lu\n",pruned,(unsigned long)c160Targets.count);
-    if(!admit){fprintf(stderr,"frostline-daemon-uis refused pid=%ld (bound or provider)\n",pid);return NO;}
+    if(!admit){fprintf(stderr,"frostline-daemon-uis refused pid=%ld (bound or provider)\n",pid);
+        /* lab 3 v137 (census of fixed limits row 3): the bound, as the shared limit line (DisplayHost stderr, kept by the run) */
+        static unsigned long long hits; unsigned long long n=++hits; NSUInteger live,max=fl_daemon_uis_max();
+        @synchronized(self){live=c160Targets.count;}
+        if(live>=max && !(n&(n-1))){struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+            fprintf(stderr,"frostline-limit-hit name=uis-daemon-clients lane=lab3 pid=%d proc=%s value=%lu limit=%lu real=unbounded action=refused n=%llu t_us=%llu\n",
+                (int)getpid(),getprogname()?:"?",(unsigned long)live,(unsigned long)max,n,(unsigned long long)ts.tv_sec*1000000ULL+(unsigned long long)ts.tv_nsec/1000ULL);}
+        return NO;}
     NSError *error=nil;ArmUISInitializationTarget *target=nil;
     @try {
         target=[[ArmUISInitializationTarget alloc] initWithOwnedChildAuditToken:token

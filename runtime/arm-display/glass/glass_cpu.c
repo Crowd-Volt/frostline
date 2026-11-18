@@ -50,6 +50,7 @@ void fg_default_tuning(fg_tuning *t) {
      * dark 28 elements 14.1 -> 10.1 against the phase M renderer on the same dumps). Dark-range face: relative adaptation (0.87 of the
      * way to the app's own level), the light-range face: a cap on black and a floor on the fill alpha. */
     t->pm_sig0 = 0.f; t->pm_sigk = 2.754f; t->pm_sigk_l = 4.124f; t->pm_sigk_n = 3.f;
+    t->gauss_self = 1.f; t->gauss_k = 1.f;
     t->pm_chan = 0.016f; t->pm_chan_l = 0.725f; t->pm_chan_n = 1.f; t->pm_mk = 0.f; t->pm_mk_l = 0.f;
     t->ad_lmax = 0.411f; t->ad_rel = 0.8665f; t->ad_w0 = 0.517f; t->ad_w = 1.212f; t->ad_span = 0.591f; t->ad_f0 = 0.272f; t->ad_f = 0.771f;
     t->native_highlight = 1.f;
@@ -996,6 +997,35 @@ void fg_vblur(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
         }
     }
     if (stats) { stats->region_px = rw * rh; stats->blur_ms = fg_ms() - t0; }
+}
+
+/* ---- QuartzCore gaussianBlur (lab 2 t138) ---- */
+static float *fg_gb, *fg_gbt; static size_t fg_gb_cap;
+void fg_gauss_rect(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh, int x, int y, int w, int h, float sigma, const float *m) {
+    int x0 = x > dx0 ? x : dx0, y0 = y > dy0 ? y : dy0, x1 = x + w < dx0 + dw ? x + w : dx0 + dw, y1 = y + h < dy0 + dh ? y + h : dy0 + dh;
+    int rw = x1 - x0, rh = y1 - y0;
+    if (rw < 1 || rh < 1) return;
+    size_t n = (size_t)rw * rh * 4;
+    if (n > fg_gb_cap) {
+        free(fg_gb); free(fg_gbt); fg_gb = malloc(n * sizeof(float)); fg_gbt = malloc(n * sizeof(float));
+        fg_gb_cap = fg_gb && fg_gbt ? n : 0;
+        if (!fg_gb_cap) return;
+    }
+    for (int yy = 0; yy < rh; yy++) {   /* BGRA bytes -> RGBA floats */
+        const uint8_t *p = dst + (ptrdiff_t)(y0 - dy0 + yy) * stride + (ptrdiff_t)(x0 - dx0) * 4; float *o = fg_gb + (size_t)yy * rw * 4;
+        for (int xx = 0; xx < rw; xx++, p += 4, o += 4) { o[0] = p[2] * (1.f / 255); o[1] = p[1] * (1.f / 255); o[2] = p[0] * (1.f / 255); o[3] = p[3] * (1.f / 255); }
+    }
+    fg_blur(fg_gb, fg_gbt, rw, rh, sigma);
+    for (int yy = 0; yy < rh; yy++) {
+        uint8_t *p = dst + (ptrdiff_t)(y0 - dy0 + yy) * stride + (ptrdiff_t)(x0 - dx0) * 4; const float *c = fg_gb + (size_t)yy * rw * 4;
+        for (int xx = 0; xx < rw; xx++, p += 4, c += 4) {
+            float o[4] = {c[0], c[1], c[2], c[3]};
+            if (m) for (int k = 0; k < 4; k++) o[k] = m[k * 5] * c[0] + m[k * 5 + 1] * c[1] + m[k * 5 + 2] * c[2] + m[k * 5 + 3] * c[3] + m[k * 5 + 4] * c[3];
+            if (o[3] < 0) o[3] = 0; if (o[3] > 1) o[3] = 1;
+            for (int k = 0; k < 3; k++) { if (o[k] < 0) o[k] = 0; if (o[k] > o[3]) o[k] = o[3]; }
+            p[2] = (uint8_t)lrintf(o[0] * 255); p[1] = (uint8_t)lrintf(o[1] * 255); p[0] = (uint8_t)lrintf(o[2] * 255); p[3] = (uint8_t)lrintf(o[3] * 255);
+        }
+    }
 }
 
 /* ---- tab-bar selected lens (spec §4 item 8; phase C): inside the capsule x,y,w,h the destination (the tab bar

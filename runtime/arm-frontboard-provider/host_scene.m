@@ -181,7 +181,21 @@ enum { CVFirstFrameOff, CVFirstFramePending, CVFirstFrameInFlight, CVFirstFrameC
 #define CV_LAUNCH_DEACTIVATION_REASONS (1ull<<5)
 #define CV_LAUNCH_ACTIVATE_AFTER_COMMIT_S 0.05
 #define CV_LAUNCH_ACTIVATE_FALLBACK_S 3.0
-#define CV_FIRST_FRAME_MAX_LAYERS 8
+#define CV_FIRST_FRAME_MAX_LAYERS 64   /* lab 2 t139 census row 13: 64 (was 8), = CVGCAOwnedPortraitMaxLayers */
+/* lab 2 t139 (census of fixed limits, 11-18, "Make them loud"): one line per refusal of a fixed bound, at the first hit and every
+ * power of two after (n = total), and once with action=high-water at 75 % of the bound. Shared format across lanes. */
+static void fl_limit_line(const char *name,long value,long limit,const char *action,unsigned n){
+ struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);
+ fprintf(stderr,"frostline-limit-hit name=%s lane=lab2 pid=%d proc=%s value=%ld limit=%ld real=unbounded action=%s n=%u t_us=%llu\n",
+         name,(int)getpid(),getprogname(),value,limit,action,n,(unsigned long long)ts.tv_sec*1000000ull+(unsigned long long)ts.tv_nsec/1000ull);
+}
+static void fl_limit_hit(const char *name,long value,long limit,const char *action,unsigned *n){
+ unsigned k=__atomic_add_fetch(n,1,__ATOMIC_RELAXED);if(!(k&(k-1)))fl_limit_line(name,value,limit,action,k);
+}
+static void fl_limit_level(const char *name,long value,long limit,int *hw){
+ if(value*4>=limit*3&&!__atomic_exchange_n(hw,1,__ATOMIC_RELAXED))fl_limit_line(name,value,limit,"high-water",1);
+}
+static unsigned cv_layer_cap_hits; static int cv_layer_cap_hw;
 /* Later diagnostic samples, seconds after the first successful copy. */
 #ifdef ARM_GENUINE_CA_EARLY_CLOCKS
 #ifndef ARM_GENUINE_CA_OWNED_PORTRAIT
@@ -1716,7 +1730,11 @@ static long CVReadAppearance(void) {
         !signature(_clientSettings,@selector(layers),"@16@0:8")) return fail(EPROTO,@"Pinned scene-layer kind ABI differs.");
     id layers=[_clientSettings layers];
     if (![layers isKindOfClass:[NSOrderedSet class]] || ![layers count]) return fail(ENOTSUP,@"Scene carries no layer.");
-    if ([layers count]>CV_FIRST_FRAME_MAX_LAYERS) return fail(ENOTSUP,@"Scene layer count exceeds the composition bound.");
+    if ([layers count]>CV_FIRST_FRAME_MAX_LAYERS) {
+        fl_limit_hit("scene-layers",(long)[layers count],CV_FIRST_FRAME_MAX_LAYERS,"refused",&cv_layer_cap_hits);
+        return fail(ENOTSUP,@"Scene layer count exceeds the composition bound.");
+    }
+    fl_limit_level("scene-layers",(long)[layers count],CV_FIRST_FRAME_MAX_LAYERS,&cv_layer_cap_hw);
     CVSceneLayerRecord all[CV_FIRST_FRAME_MAX_LAYERS]; NSUInteger n=0; NSError *copyError=nil;
     if (!CVClientSettingsCopyLayerRecords(_clientSettings,all,CV_FIRST_FRAME_MAX_LAYERS,&n,&copyError) || n!=[layers count])
         return copyError ?: fail(EPROTO,@"Scene-layer records differ from the retained ordered set.");
@@ -2135,6 +2153,7 @@ static uint32_t cvKeyboardContext(void) {
             if (!e && layers && ![layers isKindOfClass:[NSOrderedSet class]]) { e=EPROTO; why=fail(e,@"layers is not an ordered set."); }
             NSUInteger count=(!e && layers) ? [layers count] : 0; *layerCount=count;
             if (!e && count>CVGCAOwnedPortraitMaxLayers) {
+                fl_limit_hit("scene-layers",(long)count,CVGCAOwnedPortraitMaxLayers,"refused",&cv_layer_cap_hits);
                 e=ENOTSUP; why=fail(e,[NSString stringWithFormat:@"Actual %lu scene layers exceed the owned v1 bound of %d; no partial render.",
                     (unsigned long)count,(int)CVGCAOwnedPortraitMaxLayers]);
             }

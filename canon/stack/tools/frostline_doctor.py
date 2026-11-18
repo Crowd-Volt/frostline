@@ -3319,6 +3319,9 @@ def analyze_perf(run):
         p['main_thread_busy_pct_after_home_median'] = run.summary_metrics['main_thread_busy_pct'].get('after_home_median')
 
 
+LIVE_APP_GONE = None   # set by `frostline doctor` for the live session's own run only (a pulled copy has no live process)
+
+
 def outcome(run):
     gens = run.perf.get('generations') or []
     suffix = ''
@@ -3353,6 +3356,10 @@ def outcome_core(run):
         return 'ended: stopped by the harness (SIG%s from %s%s)' % (
             {9: 'KILL', 15: 'TERM'}.get(last['sig'], last['sig']), last['sender'],
             ' at %.0f s' % last['t'] if last.get('t') is not None else '')
+    if LIVE_APP_GONE:   # DOGFOOD-3 F4: the logs do not say it, the live session does (frostline_runs.app_gone)
+        sigs = [e['status'].get('signame') for e in run.events if e.get('kind') == 'exit' and e.get('who') == 'app'
+                and isinstance(e.get('status'), dict) and e['status'].get('signame')]
+        return 'app gone: %s%s' % (LIVE_APP_GONE.get('what'), ' (terminated by %s)' % sigs[-1] if sigs else '')
     return 'alive at end of logs'
 
 

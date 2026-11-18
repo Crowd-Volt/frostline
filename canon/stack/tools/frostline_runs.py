@@ -230,6 +230,43 @@ def _log_files(run_dir, app_run, frames):
     return out
 
 
+def server_death(app_run):
+    """tooling lane r6 (lab 3 v141): the runner's record of a darlingserver that died under the app (RUN/result.json key
+    `server_death`), or None: no record, the server lived, or it went down in a `frostline down` (teardown)."""
+    d = (_json(Path(app_run) / 'result.json') or {}).get('server_death') if app_run else None
+    return d if isinstance(d, dict) and not d.get('teardown') else None
+
+
+def server_death_line(d):
+    """one line for a person: darlingserver died (SIGKILL) 6.3 s into generation 1"""
+    how = d.get('exit_signal') or ('exit status %s' % d.get('exit_status') if d.get('exit_status') is not None else 'no status')
+    t = d.get('t_run_s')
+    return 'darlingserver died (%s)%s%s' % (how, ' %.1f s' % t if isinstance(t, (int, float)) else '',
+                                           ' into generation %s' % d['generation'] if d.get('generation') is not None else '')
+
+
+def app_gone(s, alive=None):
+    """DOGFOOD-3 F4: the one answer to "is this session's app gone, and why", for status, run show and doctor. None while
+    the app runs, was never up, is being relaunched or went down with its session. Else {why, what, next}:
+    why server-died (the runner's server_death record) or app-exited (the session is ready, its app process is not there)."""
+    s = s or {}
+    death = server_death(s.get('app_run'))
+    if death:
+        return {'why': 'server-died', 'what': server_death_line(death),
+                'next': 'frostline run show   (what died and its last lines); frostline down   (then up again)'}
+    if s.get('state') != 'ready' or alive is False or not s.get('frames'):
+        return None
+    try:
+        pid = int((Path(s['frames']) / 'client-pid.txt').read_text().strip())
+    except (OSError, ValueError):
+        return None
+    if os.path.exists('/proc/%d' % pid):
+        return None
+    return {'why': 'app-exited', 'pid': pid, 'what': 'the app (pid %d) exited while the session stayed up' % pid,
+            'next': 'frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), '
+                    'then frostline relaunch'}
+
+
 def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=None, scrub=None):
     """one object for `frostline run show`. scrub = the log scrubber (bytes -> bytes) for the free-text fields: the launch
     line, the renderer line, the cache reason and the end cause"""
@@ -284,13 +321,29 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
             'child_env': result.get('child_env_passthrough'),
             'renderer': _renderer(app_run, scrub) or 'no Metal renderer line in this run (CPU compositor only)',
             'app_run': app_run}
+    death = server_death(app_run)
+    if death:   # lab 3 v141: the first thing to know about this run, before the app's own last lines
+        tails = {k: [_text(x, scrub)[:300] for x in (death.get(k) or [])[-3:]] for k in ('log_tail', 'dserver_log_tail')}
+        out = dict({'ok': out.pop('ok'), 'server_died': dict({'what': server_death_line(death)},
+                    **{k: death.get(k) for k in ('pid', 'exit_status', 'exit_signal', 't_run_s', 'generation', 'kept', 'app_pid', 'log')},
+                    **tails)}, **out)
     if not session:
         out['note'] = ('this run has no session record of its own (it predates RUN/session.json, and a later `up` replaced the '
                        'session file): state, times and end cause are not known; boot and calls come from the run\'s own files')
     out['next'] = ('frostline logs --run %s --native --tail 40   (the app\'s last lines); frostline doctor %s   (what went wrong)'
                    % (run_dir.name, run_dir.name))
+    gone = app_gone(s, alive) if state == 'ready' else None
+    if gone:   # DOGFOOD-3 F4: the same answer status and doctor give; a dead server keeps its own first place (above)
+        out['state'] = 'ended' if gone['why'] == 'server-died' else 'app-exited'
+        out['end'] = {'cause': gone['what'], 'why': gone['why'], 'session_up': gone['why'] == 'app-exited'}
+        if gone['why'] == 'app-exited':
+            out['times']['remaining_s'] = None
+            out['next'] = gone['next']
     if any(e['hit'] for e in limits):
         out['next'] = 'frostline logs --run %s --native --grep frostline-limit-hit   (the lines); %s; then %s' % (run_dir.name, LIMIT_NEXT, out['next'])
+    if death:
+        out['next'] = ('frostline logs --run %s --native --grep frostline-server-died   (when the server died); %s'
+                       % (run_dir.name, out['next']))
     return out
 
 

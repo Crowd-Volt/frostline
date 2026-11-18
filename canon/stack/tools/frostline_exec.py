@@ -601,8 +601,11 @@ def restrict_fds(paths, fds):
     if abi < 3:
         raise RuntimeError('Landlock ABI 3 required; unprotected fallback refused')
     write = (1 << 1) | sum(1 << bit for bit in range(4, 15))
-    attr = ctypes.create_string_buffer(struct.pack('=Q', write))
-    rules = call(444, ctypes.byref(attr), ctypes.c_size_t(8), ctypes.c_uint(0))
+    # Landlock ABI 6 scope 1 only (lab 3 v142): no connect/send to an abstract unix socket made outside this domain. No
+    # signal scope here: a payload is a sibling domain of the device it joins and may signal that device's processes.
+    scoped = 1 if abi >= 6 else 0
+    attr = ctypes.create_string_buffer(struct.pack('=QQQ', write, 0, scoped) if scoped else struct.pack('=Q', write))
+    rules = call(444, ctypes.byref(attr), ctypes.c_size_t(24 if scoped else 8), ctypes.c_uint(0))
     try:
         def add(fd, rights):
             rule = ctypes.create_string_buffer(struct.pack('=Qi', rights, fd))
@@ -1002,7 +1005,7 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
                 if member_fds:
                     restrict_fds(outputs, member_fds)
                 else:
-                    guard.restrict(outputs)
+                    guard.restrict(outputs, scope=1)   # abstract sockets only; see restrict_fds
             t0 = time.monotonic()
             pipe = subprocess.PIPE if capture else None
             proc = subprocess.Popen([mldr, host_prog] + list(a.args), env=env, cwd=cwd, preexec_fn=confine,

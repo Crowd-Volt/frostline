@@ -387,9 +387,13 @@ static long daemon_spawn(int idx) {
       if(tdiag){ size_t tdl=strlen(tdiag);
         if(strncmp(tdiag,"/Volumes/SystemRoot/",20)||tdl<26||strcmp(tdiag+tdl-6,".dylib")||strchr(tdiag,':')){goto env_fail;}
         fprintf(stderr,"linux-display uitest-target-insert tag=%s path=%s\n",tag,tdiag); }
-      if(uind||add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag||usb){ char ins[1024]; const char *parts[13]={uind,add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag,usb};
+      /* lab 2 t143: the Linux host's network state (run.py --network-state, network_state.c) in configd_sim only */
+      const char *nst=!strcmp(tag,"configd_sim")?denv_get(&e,"LINUX_DISPLAY_CONFIGD_INSERT"):NULL;
+      if(nst&&!*nst)nst=NULL;
+      if(nst&&strcmp(nst,"/bin/FrostlineNetState.dylib")){goto env_fail;}
+      if(uind||add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag||usb||nst){ char ins[1024]; const char *parts[14]={uind,add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag,usb,nst};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<13;k++){ if(!parts[k])continue;
+        for(int k=0;k<14;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){goto env_fail;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){goto env_fail;} }

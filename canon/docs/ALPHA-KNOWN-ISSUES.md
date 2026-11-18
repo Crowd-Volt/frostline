@@ -1,12 +1,12 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.6 (4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.7 (4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
 ## Timings you can expect
 
-- **Install:** about 10 minutes (596 and 598 s on our last two fresh machines). Most of it is downloading and unpacking Apple's simulator runtime and checking it; a slower
+- **Install:** about 11 minutes (676 s, the median of three fresh installs of 4.37.7 on a 4-CPU cloud machine). Most of it is downloading and unpacking Apple's simulator runtime and checking it; a slower
   download or disk makes it longer. The shader compiler (clang-19, llvm-19), ffmpeg and a C compiler (build-essential)
   install after that, in the background, for a minute or two; `frostline selftest` warns until they are in.
 - **First app after install:** about 14 s (13.6 s for an app that does not wait on the internet, 13.9 s for one that does; 11.4-15.7 s across
@@ -30,6 +30,43 @@ For the private alpha, release 4.37.6 (4.37.5 plus what is listed under "New in 
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.7
+
+- **Apps see the network.** An app used to see only the loopback interface: no Wi-Fi or wired interface, no IPv4, no DNS
+  settings. The simulator's network-state service now runs with the Linux host's interface, addresses, router and DNS
+  (re-read every 5 s), so reachability checks answer "connected" and the keyboard's Dictate key is built. Path monitors
+  (`NWPathMonitor`) still list no interfaces. Off switch: `frostline up MyApp --variant nonetstate`.
+- **Glass fixes at the 3x default:** a search
+  field shown over other content keeps its icon, text and clear button sharp; only the tinted buttons of a bar group are
+  tinted (back, gear and Done were all filled blue); a bar presented over another bar draws its own buttons. Our glass
+  score against Apple's simulator is unchanged (mean difference -7.75, nothing worse).
+- **A new blur for the selected tab pill is in this release but off.** It removes a pink edge the pill casts over a
+  coloured poster, but in some apps it drew the pill as a dark capsule, so the old blur stays the default. To try it:
+  `FROSTLINE_GLASS_GAUSS_ORIGINAL=0 frostline up MyApp`.
+- **Every launch switch reaches the app.** A switch set as a plain variable (`FROSTLINE_GLASS_NATIVE=0 frostline up ...`)
+  was dropped for about 60 switches added since the list was written; the names now come from the launcher itself. The
+  `FROSTLINE_CHILD_ENV_<NAME>` form still works.
+- **Higher fixed limits, and a line when one is hit:** 64 layers per scene (was 8), more scenes and view-service inputs;
+  each hit writes a `frostline-limit-hit` line that `run show`, `status` and `doctor` put first.
+- **Metal:** shaders that use integer min/max/abs/saturating operations, and Metal 3 bindless textures (a texture handle
+  stored in a buffer), now translate.
+- **The app guard also blocks abstract sockets and signals** to processes outside the app's own device (Landlock, on
+  kernels that support it). It is still not a security boundary: see "Works, with caveats".
+- **New commands and options (tools):** `frostline explore APP` crawls an app within a budget (taps every hittable
+  element breadth first, records each screen, runs detectors, writes a report; `explore diff A B` compares two crawls);
+  through MCP, `tap_label` and `type` take `strict` and `no_wait`; `screenshot --native` without a path writes a file;
+  `status` says `app-exited` when the app's process is gone but the session is still up (it said `ready`).
+- **What we measured on 4.37.7:** our 9-app comparison with Apple's simulator: 46 of 59 steps agree (45 on 4.37.6), 57 of
+  57 hittable, no hittable check fails here that passes on Apple's. Our 27-app board: all 27 usable, 25 core flows pass
+  on the first try (24 on 4.37.6), no stalled launch in 36. Update from 4.37.6.1: 3 min 16 s on our 8-CPU box (the
+  runtime changed, so the shared cache is rebuilt in the background, about 3 minutes there, 7 on a 4-CPU box); first
+  app after it 13.5 s. One device costs about 60 MiB more memory than on 4.37.6 (the network-state service).
+  Speed and memory (our performance census: launch, idle CPU, memory, scrolling and command times for three apps at
+  both screen scales, on a 4-CPU box): every number within 5 % of 4.37.6 measured the same day on the same box. **The
+  census' density stage (how many devices fit on one box) was not scored on this release**: the test box was short of
+  disk. Install on a fresh 4-CPU cloud machine, three installs each, alternating: 4.37.7
+  676 s (median; 676, 658, 690), 4.37.6.1 662 s (637, 666, 662): 2 % slower, inside our 5 % rule.
 
 ## New in 4.37.6
 
@@ -541,6 +578,15 @@ For the private alpha, release 4.37.6 (4.37.5 plus what is listed under "New in 
   your usual port first: your viewer then takes the next free one and prints it (or, with all 20 taken, does not start).
   Open only the URL your own `frostline view` prints, and open anything a teammate sends in another browser profile or a
   private window. A per-member socket (`ssh -L 7447:/run/frostline/view-UID.sock`) is planned.
+- **If the simulator's server process dies, nothing says so (4.37.7).** The app and its screen are gone. `frostline
+  status` and `run show` say `app-exited`, not that the server died, and the session holds its device until you run
+  `frostline down`. Run `frostline down` and start again; `down` cleans up fully. The next release names the cause.
+- **Sessions longer than 60 minutes do not start (4.37.7).** `frostline up --minutes 61` and anything up to 1439 fails at
+  launch with a DNS-SD error that is not the real cause. Use `--minutes 60` (or 1440) until the fix, which is in the next
+  release.
+- **The guard is not a security boundary (4.37.7).** On this release, the guard around an app and around `frostline exec`
+  code is not a security boundary against an app that is trying to break out: use a shared box only with people and apps
+  you trust.
 - **Team members are trusted.** Team mode keeps members from tripping over each other (own devices, own apps, refusals
   on others' devices), but any member's app or tool code can read shared state and can take over other members' devices.
   Only add people you'd give admin access to the box. Why (measured on a shared box): every member's apps and `exec`/`test`

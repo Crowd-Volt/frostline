@@ -443,6 +443,9 @@ def r_status(ui, o, cfg):
         rem = o.get('remaining_s')
         return [_ok(ui, 'Running  %s' % _dim(ui, '(session %s, up %s%s)' % (
             o['session'], U.human_time(o.get('uptime_s') or 0), (', %s left' % U.human_time(rem)) if rem else '')))]
+    if o.get('app_gone') or o.get('server_died'):   # DOGFOOD-3 F4
+        return ['%s The app is gone: %s  %s' % (ui.mark('warn'), o.get('app_gone') or o.get('server_died'), _dim(ui, '(session %s)' % o['session'])),
+                '  Next  %s' % o.get('next')]
     if st in ('ended', 'failed'):
         return ['No app is running.  Last session %s %s%s.' % (o['session'], st, (': ' + o['reason']) if o.get('reason') else '')]
     return ['%s %s  %s' % (ui.mark('dot'), st.capitalize(), _dim(ui, '(session %s)' % o['session']))]

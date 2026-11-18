@@ -61,7 +61,7 @@ GLYPH_ALIAS = 'System/Library/CoreServices/CoreGlyphs.bundle'
 GLYPH_ALIAS_TARGET = '../PrivateFrameworks/SFSymbols.framework//CoreGlyphs.bundle'
 DARLING_HOST_ROOT = '/Volumes/SystemRoot'
 # Existing owned Landlock helper: ABI >= 3 handles writes, replacement and truncate.
-ICU_WRITE_GUARD_SHA = '37bb29e113e949e6f265a39649659e5621d728f4f2b5f9a3b7459591fa0df106'
+ICU_WRITE_GUARD_SHA = '46ef8c0dd4acdcf83f76055199f7e98a0a489bee98c89b57c65625c3798e39af'
 GLYPH_IMAGE_HASHES = {
     'usr/lib/dyld_sim': '13e618780deeb4b3d93d1c9306f4a96744782a9399c1578acc9d8a211a0159bf',
     'usr/lib/system/libdyld.dylib': '4acd7af11b89c041c64e0af76ac33757f2e424be97868fb12c510bd85fb28674',

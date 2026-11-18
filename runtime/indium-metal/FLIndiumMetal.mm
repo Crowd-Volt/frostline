@@ -45,6 +45,18 @@
 struct fl_elf_head { void* (*dlopen)(const char*); int (*dlclose)(void*); void* (*dlsym)(void*, const char*); char* (*dlerror)(void); };
 extern "C" fl_elf_head *fl_elfcalls_head __asm__("_fl_elfcalls");
 #define FLLOG(...) do { fprintf(stderr, "FLIndiumMetal: " __VA_ARGS__); fputc('\n', stderr); } while (0)
+// lab 3 v137 (census of fixed limits, "make them loud"): one line per cap hit, in the app's stderr (the run record), at the
+// 1st hit and then at powers of two (`n` is the running total). Never subject to the syslog copy's 400-line cap.
+//   frostline-limit-hit name=<id> lane=lab3 pid=<n> proc=<name> value=<n> limit=<n> real=<n|unbounded> action=<...> n=<count> t_us=<mono>
+static void fl_limit_hit(std::atomic<unsigned long long> &hits, const char *name, unsigned long long value, unsigned long long limit,
+                         const char *real, const char *action) {
+    unsigned long long n = ++hits;
+    if (n & (n - 1)) return;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    fprintf(stderr, "frostline-limit-hit name=%s lane=lab3 pid=%d proc=%s value=%llu limit=%llu real=%s action=%s n=%llu t_us=%llu\n",
+            name, (int)getpid(), getprogname() ?: "?", value, limit, real, action, n,
+            (unsigned long long)ts.tv_sec * 1000000ULL + (unsigned long long)ts.tv_nsec / 1000ULL);
+}
 
 static int fl_scope_all = 0, fl_trace = 0, fl_syslog_copy = 0, fl_layer_on = 0;
 // lab 3 v77 (L3-0392, diagnostic): FROSTLINE_INDIUM_PASSLOG=<host file under the state's tmp/> waits until that file exists,
@@ -237,6 +249,8 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     @public id _heap; NSUInteger _heapOffset, _heapBytes; std::atomic<bool> _aliasable;   // L3-0388
 }
 + (Protocol *)fl_protocol { return @protocol(MTLTexture); }
+// lab 3 v139 (Iridium 0063): bindless textures: the slot a shader reads from a buffer (texture2d<T> stored in device memory)
+- (MTLResourceID)gpuResourceID { return (MTLResourceID){ Indium::textureResourceID(_t) }; }
 - (void)dealloc { if (_surface) CFRelease(_surface); if (_heap && !_aliasable.exchange(true)) fl_heap_return(_heap, _heapBytes); }
 - (id<MTLHeap>)heap { return _parent ? [_parent heap] : _heap; }
 - (NSUInteger)heapOffset { return _parent ? [_parent heapOffset] : _heapOffset; }
@@ -1142,6 +1156,7 @@ static void fl_present_release(void *info, const void *data, size_t size) {
     if (pool && t) {
         t->_relFrame = fl_frames.load(); t->_relMs = fl_now_ms();
         std::lock_guard<std::mutex> g(pool->_m); if (pool->_free.count < 6) [pool->_free addObject:t];
+        else { static std::atomic<unsigned long long> hits{0}; fl_limit_hit(hits, "metal-drawable-pool", pool->_free.count + 1, 6, "n/a", "dropped"); }
     }
     delete r;
 }
@@ -1810,6 +1825,12 @@ static NSString *fl_msl_key(NSString *src, NSDictionary *macros) {
     if (!d) {
         NSData *ed = fl_host_read(h, err);
         NSString *why = ed ? [[NSString alloc] initWithData:ed encoding:NSUTF8StringEncoding] : @"timed out";
+        if (!ed) {
+            static std::atomic<unsigned long long> hits{0};
+            const char *w = getenv("FROSTLINE_INDIUM_MSL_WAIT_MS");
+            fl_limit_hit(hits, "metal-msl-compile-wait", (unsigned long long)(fl_now_ms() - t0), (unsigned long long)(w ? atof(w) : 20000),
+                         "unbounded", "refused");
+        }
         FLLOG("newLibraryWithSource: %s (call %ld, %lu bytes, %lu macros) failed after %.0f ms: %.300s", key.UTF8String, k,
               (unsigned long)s.length, (unsigned long)macros.count, fl_now_ms() - t0, why.UTF8String);
         if (e) *e = fl_err(MTLLibraryErrorCompileFailure, why); return nil;
@@ -2064,7 +2085,13 @@ static id fl_nextDrawable(CAMetalLayer *self, SEL _cmd) {
         pool = objc_getAssociatedObject(self, kFLPoolKey);
         if (!pool) { pool = dispatch_semaphore_create(MAX(self.maximumDrawableCount, 2)); objc_setAssociatedObject(self, kFLPoolKey, pool, OBJC_ASSOCIATION_RETAIN); }
     }
-    if (dispatch_semaphore_wait(pool, self.allowsNextDrawableTimeout ? dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC) : DISPATCH_TIME_FOREVER)) return nil;
+    if (dispatch_semaphore_wait(pool, self.allowsNextDrawableTimeout ? dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC) : DISPATCH_TIME_FOREVER)) {
+        // Metal's own bound (maximumDrawableCount in flight, 1 s timeout), but a hit means presents are not coming back
+        static std::atomic<unsigned long long> hits{0};
+        fl_limit_hit(hits, "metal-drawables-in-flight", (unsigned long long)MAX(self.maximumDrawableCount, 2), (unsigned long long)MAX(self.maximumDrawableCount, 2),
+                     "same", "blocked");
+        return nil;
+    }
     CGSize sz = self.drawableSize;
     if (sz.width < 1 || sz.height < 1) sz = CGSizeMake(self.bounds.size.width * self.contentsScale, self.bounds.size.height * self.contentsScale);
     if (sz.width < 1 || sz.height < 1) { dispatch_semaphore_signal(pool); return nil; }

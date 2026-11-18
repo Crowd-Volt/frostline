@@ -595,9 +595,35 @@ class Server:
         return self.proc.returncode
 
     def __exit__(self, *exc):
+        # lab 3 v137 (main lab run 4743: a silent darlingserver death 0.5 s after the app child): a server that had already
+        # exited when the execution ended died on its own; keep its wait status and the last lines of server.log and of the
+        # prefix's dserver.log (which no record kept) so the record shows why.
+        died = self.proc.poll()
         self.record = {"argv": self.argv, "pid": self.proc.pid, "status_after_stop": self.stop(),
-                       "log": os.path.join(self.exec_dir, "server.log")}
+                       "log": os.path.join(self.exec_dir, "server.log"), "died_before_stop": died is not None}
+        if died is not None:
+            self.record["exit_status"] = died
+            if died < 0:
+                try:
+                    self.record["exit_signal"] = signal.Signals(-died).name
+                except ValueError:
+                    self.record["exit_signal"] = str(-died)
+            self.record["log_tail"] = _tail_lines(os.path.join(self.exec_dir, "server.log"))
+            self.record["dserver_log_tail"] = _tail_lines(os.path.join(self.prefix, "private/var/log/dserver.log"))
+            sys.stderr.write("frostline-server-died pid=%d status=%s signal=%s\n" % (self.proc.pid, died, self.record.get("exit_signal", "-")))
         return False
+
+
+def _tail_lines(path, lines=40, cap=16384):
+    """the last `lines` lines of a file, at most `cap` bytes read from its end; None when it cannot be read"""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - cap))
+            return f.read().decode("utf-8", "replace").splitlines()[-lines:]
+    except OSError:
+        return None
 
 
 def snapshot_tasks(pid):

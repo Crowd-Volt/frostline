@@ -1,7 +1,7 @@
 {
  "version": 1,
  "note": "the last sealed kit's board v2 numbers the release gate compares against (GATE.md). Rewritten at each seal from that kit's majority.json.",
- "seal": "canon 4.37.6 (bar kit r3, content e062bb716b6b; sealed final kit e1cab37d8ab2 = r3 + docs), lab 4 installed, kit default (apps at 3x; 1x by rule for GPU-canvas apps), frames scored at compare scale 1 as the 4.37.5 baseline was (the auto-scale board gives the same 45/59), majority of 3, rules dfcb9490, 2026-11-18",
+ "seal": "canon 4.37.7 (bar kit build 1, content aa2c50c41e10; sealed final kit 000334a02b0b = build 1 + tools + pages, same runtime and cache key), lab 4 installed, kit default (apps at 3x; 1x by rule for GPU-canvas apps), 9 apps x 3, majority, scored with lab 4's auto compare scale (#783's gate file on the staged tree; lab 4: the auto board is the same 46/59), rules dfcb9490, 2026-11-18. Result dir: lab 4 ~/parity-gate/aa2c50c41e10-20261118T170158Z",
  "capture_set": "mac-b1-pinned",
  "index_sha256": "9960fb9bbcd39eb7030c99a195dbd15d76dd9720fd375c5c358eed3bcd8e91d9",
  "min_runs": 3,
@@ -13,13 +13,13 @@
   "icecubes": 0,
   "modalprobe": 7,
   "netnewswire": 0,
-  "parityprobe": 28,
+  "parityprobe": 29,
   "t3code": 2,
   "tapledger": 1,
   "wikipedia": 0
  },
  "totals": {
-  "agree": 45,
+  "agree": 46,
   "compared": 59,
   "flaky_steps": 1
  },

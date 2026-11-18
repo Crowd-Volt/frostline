@@ -7,6 +7,7 @@ by the canon3 recipe (stack/core.json, verified by its sha256): the frostline-ca
 (app unit RuntimeMaxSec 1620, MemoryMax 20 GiB and TasksMax 4096, worker 1500 s, DNS-SD serve.py from the canon3 tree, which accepts up to 1420 s).
 The canon3 runner flags are fixed here: --iohid-transport --trustd-daemon --securityd-daemon --rnskia-include.
 """
+import ast
 import argparse
 import hashlib
 import json
@@ -45,6 +46,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
                       'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
+                      'nonetstate',   # lab 2 t143: no hosted configd_sim network state
                       'nopwkbd',   # lab 2 C182: no @ui prewarm of the keyboard daemon kbd
                       'device', 'nodevice',   # lab 2 C55
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
@@ -76,7 +78,7 @@ def check_variant(variant, recipe_path=None):
               or (tok.startswith('core-') and tok in cores)
               or (tok.startswith('arg.') and re.fullmatch(r'(?:[0-9a-f]{2})+', tok[4:]) is not None)
               or re.fullmatch(r'scr[0-9]{2}', tok) is not None
-              or re.fullmatch(r'job\.[A-Za-z0-9.-]+|logs\.[a-z0-9_]+', tok) is not None
+              or re.fullmatch(r'job\.[A-Za-z0-9._-]+|logs\.[a-z0-9_]+', tok) is not None
               or re.fullmatch(r'location\.-?[0-9]{1,2}(\.[0-9]{1,8})?_-?[0-9]{1,3}(\.[0-9]{1,8})?', tok) is not None
               or re.fullmatch(r'timescale\.[0-9]{1,4}', tok) is not None   # lab 3 v61 L3-0331
               or re.fullmatch(r'screenscale\.[123]', tok) is not None)   # lab 3 v126
@@ -99,6 +101,53 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import frostline_config as FC   # noqa: E402  canon4.11 H13: CPUs, memory and paths from one resolver
 cpu_set, app_cpus = FC.cpu_set, FC.app_cpus
 UNIT_MEMORY_MAX = FC.unit_memory_max()   # canon4.11 H13 (audit rank 10): the host's actual limit, at most 20 GiB
+
+
+SWITCH_VALUE = r'[A-Za-z0-9_.,:/+=-]{0,200}'   # lab 2 t140: switch values (words, numbers, absolute paths), no quotes or spaces
+
+
+def runner_switches(runner_path, unresolved=None):
+    """lab 2 t140: the run-time switches the runner reads, from its source (ast): fl_switch('NAME', ...), fl_switch(var) inside
+    `for var in ('NAME', ...)` (or `for var, x in (('NAME', ...), ...)`), and the 'FROSTLINE_CHILD_ENV_NAME' lookups of FROSTLINE_ /
+    DARLING names (not DYLD_*: the caller's loader variables stay out). launch.py forwards a caller's plain NAME for each (the
+    installed route gives run.py a fixed environment). An unreadable runner gives none (the FROSTLINE_CHILD_ENV_ form still
+    works). `unresolved` (a list) collects fl_switch calls whose name this cannot see (the unit test keeps it empty)."""
+    try:
+        tree = ast.parse(Path(runner_path).read_text(errors='replace'))
+    except (OSError, SyntaxError, ValueError):
+        return set()
+    names, seen = set(), set()
+
+    def is_switch(n):
+        return isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == 'fl_switch' and n.args
+
+    for loop in ast.walk(tree):
+        if not isinstance(loop, ast.For) or not isinstance(loop.iter, (ast.Tuple, ast.List)):
+            continue
+        var = loop.target if isinstance(loop.target, ast.Name) else \
+            (loop.target.elts[0] if isinstance(loop.target, ast.Tuple) and isinstance(loop.target.elts[0], ast.Name) else None)
+        if var is None:
+            continue
+        calls = [c for st in loop.body for c in ast.walk(st) if is_switch(c) and isinstance(c.args[0], ast.Name) and c.args[0].id == var.id]
+        if not calls:
+            continue
+        for e in loop.iter.elts:
+            e = e.elts[0] if isinstance(e, ast.Tuple) and e.elts else e
+            if isinstance(e, ast.Constant) and isinstance(e.value, str):
+                names.add(e.value)
+        seen.update(id(c) for c in calls)
+    for n in ast.walk(tree):
+        if is_switch(n):
+            a = n.args[0]
+            if isinstance(a, ast.Constant) and isinstance(a.value, str):
+                names.add(a.value)
+            elif id(n) not in seen and unresolved is not None:
+                unresolved.append(getattr(n, 'lineno', 0))
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.startswith('FROSTLINE_CHILD_ENV_'):
+            k = n.value[len('FROSTLINE_CHILD_ENV_'):]
+            if k.startswith(('FROSTLINE_', 'DARLING')) and re.fullmatch(r'[A-Z][A-Z0-9_]+', k):
+                names.add(k)
+    return {k for k in names if re.fullmatch(r'[A-Z][A-Z0-9_]+', k)}
 
 
 def sha(path):
@@ -228,7 +277,7 @@ def main():
     # lab 2 t50: debuglogs.<tag> = logs.<tag> with that daemon's info and debug messages too (OS_ACTIVITY_MODE=debug, that daemon only)
     debug_log_tags = [t[10:] for t in order if t.startswith('debuglogs.')]
     log_tags += [g for g in debug_log_tags if g not in log_tags]
-    assert all(re.fullmatch(r'[A-Za-z0-9.-]+', j) for j in jobs) and all(re.fullmatch(r'[a-z0-9_]+', g) for g in log_tags), args.variant
+    assert all(re.fullmatch(r'[A-Za-z0-9._-]+', j) for j in jobs) and all(re.fullmatch(r'[a-z0-9_]+', g) for g in log_tags), args.variant
     tokens -= {t for t in tokens if t.startswith('job.') or t.startswith('logs.') or t.startswith('debuglogs.')}
     # lab 2 C22: the hosted system services, each a launchd demand job (C16: started on the first lookup of one of its names):
     # LaunchServices (lsd stack) with ExtensionKit discovery (extkit), the pasteboard (pasted, the genuine tccd, filecoordinationd),
@@ -594,19 +643,23 @@ def main():
                 os.environ[k] = '1'
         if not tokens & {'hostedtree', 'nohostedtree'} and 'FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE' not in os.environ:
             os.environ['FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE'] = '1'
+    # canon4.37.7 (root's seal decision; lab 2 t148, MEASURED): the screen server's own gaussian blur (#750) draws an opaque dark
+    # selected-tab pill in some apps (Yattee 3 of 4 runs; 0 of 5 with CA's blur), so CA's blur stays the default in this release.
+    # Opt in to the new blur: FROSTLINE_GLASS_GAUSS_ORIGINAL=0 (either form). The switch is read by the screen server, which
+    # the runner's own switch list does not name, so the plain form is forwarded here.
+    if 'FROSTLINE_CHILD_ENV_FROSTLINE_GLASS_GAUSS_ORIGINAL' not in os.environ:
+        _g = os.environ.get('FROSTLINE_GLASS_GAUSS_ORIGINAL', '1')
+        os.environ['FROSTLINE_CHILD_ENV_FROSTLINE_GLASS_GAUSS_ORIGINAL'] = _g if _g in ('0', '1') else '1'
     # canon4.12 (lab 4 L4-0066, diagnostic): the caller's FROSTLINE_CHILD_ENV_<NAME> variables, app child only
     flags += ['--child-env=%s=%s' % (k, v) for k, v in sorted(os.environ.items())
               if k.startswith('FROSTLINE_CHILD_ENV_') and len(k) > 20 and '\0' not in v and "'" not in v and '\n' not in v]
     # lab 2 t50: run.py's run-time switches it reads as FROSTLINE_<NAME> or FROSTLINE_CHILD_ENV_FROSTLINE_<NAME>. This route hands run.py
     # only --child-env, so a plain FROSTLINE_<NAME> in the caller's environment never arrived (MEASURED t50: FROSTLINE_HOST_HOME=0 on a
-    # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these, short values only, in child-env form.
-    for k in ('FROSTLINE_HOST_HOME', 'FROSTLINE_TOUCH_SECURITY_ANALYSIS', 'FROSTLINE_AUDIO_CAPTURE', 'FROSTLINE_UITEST_TARGET_JOB',
-              'FROSTLINE_UITEST_OPEN', 'FROSTLINE_UITEST_APP_UI', 'FROSTLINE_UITEST_APP_SCENE', 'FROSTLINE_UITEST_SYNTH_EVENTS', 'FROSTLINE_AXSW_PID_STATUS', 'FROSTLINE_JOB_VOLUME_APFS',   # lab 2 C111-C113
-              'FROSTLINE_EXTENSION_ENDPOINT_NONLAUNCHING', 'FROSTLINE_XPC_FS_COMPAT', 'FROSTLINE_VIEW_MODULE_DIRS', 'FROSTLINE_VIEW_ASSET_DATA', 'FROSTLINE_SSRD_HOME',   # + lab 2 C115, C116
-              'FROSTLINE_DYLD_LEAF_ALIASES', 'FROSTLINE_TOUCH_FINGER', 'FROSTLINE_UITEST_REGISTER_TARGET',   # lab 2 C156-C158
-              'FROSTLINE_AXSW_HOSTED_IDENTITY', 'FROSTLINE_UITEST_DAEMON_UIS', 'FROSTLINE_UITEST_SB_ALERT',   # lab 2 C159, C160
-              'DARLINGSERVER_NOFILE'):   # canon4.35.3: darlingserver's soft fd limit (0 = keep the inherited one)
-        if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(r'[A-Za-z0-9_.-]{0,16}', os.environ[k]):
+    # UI test, host Home still 4x; t49: FROSTLINE_TOUCH_SECURITY_ANALYSIS=0 ignored). Forward these in child-env form.
+    # lab 2 t140: the names come from the runner's own source (runner_switches), not a hand list: the list missed every switch added
+    # after it (MEASURED t139: FROSTLINE_GLASS_NATIVE=0 exported, DisplayHost kept native glass, record glass_switches {}).
+    for k in sorted(runner_switches(runner)):
+        if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(SWITCH_VALUE, os.environ[k]):
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
     flags += ['--no-device-environment'] if 'nodevenv' in tokens else []   # canon4.12: lab 3 0203 off
     flags += ['--time-scale', str(time_scale)] if time_scale > 1 else []   # lab 3 v61 L3-0331
@@ -716,6 +769,12 @@ def main():
             if j == 'com.apple.searchd' and ('nosearchd' in tokens or j in jobs):   # lab 2 C172
                 continue
             flags += ['--launchd-demand-job', j]
+    # lab 2 t143: the simulator's network state. configd_sim (NetworkInformation_sim, DNSConfiguration_sim) was never hosted, so
+    # every app saw lo0 only (no en0, no IPv4, no DNS): NWPathMonitor and AFNetworkAvailability said no Wi-Fi/wired, the keyboard's
+    # Dictate key stayed disabled (MEASURED lab 2 t142). A demand job on every launch with the runtime base layer, UI tests
+    # included, with the host's state written in (run.py --network-state). nonetstate = off.
+    if '--runtime-base-layer' in flags and 'nonetstate' not in tokens and 'com.apple.configd_sim' not in jobs:
+        flags += ['--launchd-demand-job', 'com.apple.configd_sim', '--network-state']
     # lab 2 C53 (C54: on with the services, nospeechxpc = off; was opt-in) (speechxpc): Speech's own framework XPC service (com.apple.speech.localspeechrecognition), which SFSpeechRecognizer
     # dials; without it the lookup answers 124 and the client runs its NSXPCConnection error path (the DuckDuckGo triage crash's frame).
     # Turn 16: not a default then: hosted, DuckDuckGo's launch stalled before its first window in 2 of 8 launches (MEASURED lab 2 t16 dd16v3, ddd4).

@@ -424,6 +424,23 @@ static NSArray *gh_material_keys(void) {
  * luma-weighted: light blue rows r 0 | g .052 .176 .018 +.287 | b .085 .286 .029 +.600) under a destIn shape fill (@1/@0/@1),
  * @2 the content portal and @3 the material CASDFLayer. CA's software renderer has no backdrop-aware vibrant kernel (phase E),
  * so the tint never reached the frame. "T <opacity> <m00..m34 x20>" carries it to DisplayHost, which applies it over the glass. */
+static CALayer *gh_root_of(CALayer *l);
+/* lab 2 t140: " @ x y w h" for each visible CASDFElementLayer under a tint layer (geometry as gh_elements: match-bounds source) */
+static void gh_tint_elements(CALayer *l, CALayer *root, NSMutableString *out, int depth) {
+    if (!l || !root || depth > 8 || out.length > 1200) return;
+    if ([NSStringFromClass([l class]) isEqualToString:@"CASDFElementLayer"]) {
+        if (l.hidden) return;
+        CALayer *source = nil;
+        @try { source = [[l animationForKey:@"match-bounds"] valueForKey:@"sourceLayer"]; } @catch (NSException *x) { (void)x; }
+        if (source && source.hidden) return;
+        CALayer *p = source ? (source.presentationLayer ?: source) : (l.presentationLayer ?: l);
+        CGRect r = [p convertRect:p.bounds toLayer:(root.presentationLayer ?: root)];
+        if (r.size.width > 0.5 && r.size.height > 0.5) [out appendFormat:@" @ %.2f %.2f %.2f %.2f", r.origin.x, r.origin.y, r.size.width, r.size.height];
+        return;
+    }
+    for (CALayer *s in l.sublayers) gh_tint_elements(s, root, out, depth + 1);
+}
+
 static NSString *gh_swiftui_tint(CALayer *b) {
     for (CALayer *a in b.superlayer.sublayers) {
         if (a == b || ![a.name isEqualToString:@"@1"]) continue;
@@ -466,6 +483,10 @@ static NSString *gh_swiftui_tint(CALayer *b) {
                     CALayer *pd = d.presentationLayer ?: d;
                     NSMutableString *t = [NSMutableString stringWithFormat:@"T %.4f", pd.opacity];
                     for (int i = 0; i < 20; i++) [t appendFormat:@" %.4f", m[i]];
+                    /* lab 2 t140: the tint layer holds its own CASDFElementLayers, only the tinted ones (MEASURED NavProbe: a nav bar
+                     * group with back, gear and Done has one tint layer whose only element is Done). " @ x y w h" per element (window
+                     * points) limits the tint to those shapes; without it DisplayHost tinted every shape of the group blue. */
+                    gh_tint_elements(d, gh_root_of(b), t, 0);
                     [t appendString:@"\n"];
                     return t;
                 } @catch (NSException *x) { (void)x; }

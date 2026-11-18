@@ -1,0 +1,190 @@
+"""tooling lane round 6: lab 4's two CLI bugs (screenshot argument order, up --app NAME) and lab 3 v141's server death.
+Run: python3 -m unittest canon/stack/tools/tests/test_wishlist_r6.py"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+sys.dont_write_bytecode = True
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+import frostline_client as C   # noqa: E402
+import frostline_runs as R   # noqa: E402
+
+
+class Screenshot(unittest.TestCase):
+    def test_the_path_is_the_word_that_is_not_an_option(self):
+        self.assertEqual(C.screenshot_args(['--native']), (None, ['--native']))            # wrote a file called --native
+        self.assertEqual(C.screenshot_args(['--native', '/var/tmp/x.png']), ('/var/tmp/x.png', ['--native']))   # was refused
+        self.assertEqual(C.screenshot_args(['/var/tmp/x.png', '--native', '--scale', '2']), ('/var/tmp/x.png', ['--native', '--scale', '2']))
+        self.assertEqual(C.screenshot_args(['--scale', '2', 'x.png', '--json']), ('x.png', ['--scale', '2']))
+        self.assertEqual(C.screenshot_args(['-', '--native']), ('-', ['--native']))
+        self.assertEqual(C.screenshot_args([]), (None, []))
+        self.assertEqual(C.screenshot_args(['a.png', 'b.png']), ('a.png', ['b.png']))
+
+
+class UpApp(unittest.TestCase):
+    def test_a_bare_word_after_app_is_a_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = dict({k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')}, FROSTLINE_HOME=str(HERE.parent.parent),
+                       FROSTLINE_STATE=d, FROSTLINE_OUTPUT='json')
+            out = []
+            for argv in (['up', '--app', 'nosuchapp'], ['up', 'nosuchapp']):
+                p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py')] + argv, env=env, capture_output=True, timeout=120, cwd='/')
+                o = json.loads(p.stdout.decode().strip().splitlines()[-1])
+                o.pop('ms', None)
+                out.append((p.returncode, o))
+            self.assertEqual(out[0], out[1])
+            self.assertEqual(out[0][1]['error'], 'not-found')
+            self.assertNotIn('permission', out[0][1]['message'])
+
+
+class ServerDeath(unittest.TestCase):
+    DEATH = {'pid': 4242, 'exit_status': -9, 'exit_signal': 'SIGKILL', 't_run_s': 6.31, 'generation': 1, 'kept': False, 'app_pid': 4300,
+             'teardown': False, 'log': '/x/server.log', 'log_tail': ['a', 'b', 'c', 'd'], 'dserver_log_tail': ['w', 'x', 'y', 'z']}
+
+    def run_with(self, death):
+        d = tempfile.mkdtemp()
+        app_run = Path(d, 'app')
+        app_run.mkdir()
+        (app_run / 'result.json').write_text(json.dumps(dict({'time_scale': 1}, **({'server_death': death} if death else {}))))
+        s = {'state': 'ready', 'app_run': str(app_run), 't_up': 1.0}
+        return R.show(d, s, 'last', None, 'lab', 'frostline', alive=True, now=10.0), app_run
+
+    def test_run_show_leads_with_a_dead_server(self):
+        out, app_run = self.run_with(self.DEATH)
+        self.assertEqual(list(out)[:2], ['ok', 'server_died'])
+        sd = out['server_died']
+        self.assertEqual(sd['what'], 'darlingserver died (SIGKILL) 6.3 s into generation 1')
+        self.assertEqual((sd['log_tail'], sd['dserver_log_tail']), (['b', 'c', 'd'], ['x', 'y', 'z']))
+        self.assertIn('frostline-server-died', out['next'])
+        self.assertEqual(R.server_death_line({'exit_status': 3, 'exit_signal': None}), 'darlingserver died (exit status 3)')
+
+    def test_a_server_that_lived_or_went_down_with_the_session_is_not_news(self):
+        for death in (None, dict(self.DEATH, teardown=True), 'garbage'):
+            out, app_run = self.run_with(death)
+            self.assertNotIn('server_died', out)
+            self.assertIsNone(R.server_death(app_run))
+        self.assertIsNone(R.server_death(None))
+        self.assertIsNone(R.server_death('/nonexistent/run'))
+
+
+class AppGone(unittest.TestCase):
+    """DOGFOOD-3 F4: status, run show and doctor ask one function"""
+
+    def session(self, pid, state='ready', death=None):
+        d = str(Path(tempfile.mkdtemp(), 'run'))   # a folder of its own: doctor also reads the run's neighbours
+        app_run, frames = Path(d, 'app'), Path(d, 'frames')
+        app_run.mkdir(parents=True)
+        frames.mkdir()
+        (app_run / 'result.json').write_text(json.dumps({'server_death': death} if death else {}))
+        if pid:
+            (frames / 'client-pid.txt').write_text('%d\n' % pid)
+        return d, {'id': 'x', 'state': state, 'run': d, 'app_run': str(app_run), 'frames': str(frames), 't_up': 1.0,
+                   'ready_at': 2.0, 'bound_end': 900.0}
+
+    def dead_pid(self):
+        p = subprocess.Popen([sys.executable, '-c', 'pass'])
+        p.wait()
+        return p.pid
+
+    def test_one_answer(self):
+        _, s = self.session(os.getpid())
+        self.assertIsNone(R.app_gone(s, True))                                   # the app runs
+        pid = self.dead_pid()
+        _, s = self.session(pid)
+        g = R.app_gone(s, True)
+        self.assertEqual((g['why'], g['pid']), ('app-exited', pid))
+        self.assertIn('frostline relaunch', g['next'])
+        self.assertIsNone(R.app_gone(dict(s, state='relaunching'), True))        # between two generations: not gone
+        self.assertIsNone(R.app_gone(dict(s, state='ended'), True))              # went down with its session
+        self.assertIsNone(R.app_gone(s, False))                                  # no supervisor: orphaned says it
+        self.assertIsNone(R.app_gone(self.session(0)[1], True))                  # never had an app process
+        self.assertEqual(R.app_gone(self.session(os.getpid(), death=ServerDeath.DEATH)[1], True)['why'], 'server-died')
+        self.assertIsNone(R.app_gone(None))
+
+    def test_run_show_says_the_app_exited(self):
+        d, s = self.session(self.dead_pid())
+        out = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True, now=10.0)
+        self.assertEqual(out['state'], 'app-exited')
+        self.assertEqual((out['end']['why'], out['end']['session_up']), ('app-exited', True))
+        self.assertIn('exited while the session stayed up', out['end']['cause'])
+        self.assertIn('frostline relaunch', out['next'])
+        self.assertIsNone(out['times']['remaining_s'])
+        d, s = self.session(os.getpid())
+        out = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True, now=10.0)
+        self.assertEqual((out['state'], out['end']), ('ready', None))
+        d, s = self.session(os.getpid(), death=ServerDeath.DEATH)
+        out = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True, now=10.0)
+        self.assertEqual((out['state'], out['end']['why']), ('ended', 'server-died'))
+
+    def test_status_and_doctor_agree_with_run_show(self):
+        import importlib
+        os.environ['FROSTLINE_STATE'] = tempfile.mkdtemp()
+        F = importlib.import_module('frostline')
+        for pid, death, want in ((self.dead_pid(), None, ('app-exited', 'app-exited')), (os.getpid(), None, ('ready', None)),
+                                 (os.getpid(), ServerDeath.DEATH, ('ended', 'server-died'))):
+            d, s = self.session(pid, death=death)
+            with mock_session(F, s):
+                st = F.cmd_status(None)
+                self.assertEqual((st['state'], st['reason']), want, st)
+                self.assertEqual(st['app_alive'], pid == os.getpid())
+                show = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True)
+                self.assertEqual(show['state'], st['state'])                     # one source of truth
+                if want[0] == 'app-exited':
+                    self.assertIn('frostline relaunch', st['next'])
+                    self.assertEqual(st['app_gone'], show['end']['cause'])
+                if want[1] == 'server-died':
+                    self.assertEqual(st['server_died'], 'darlingserver died (SIGKILL) 6.3 s into generation 1')
+                    self.assertIn('frostline run show', st['next'])
+
+    def test_the_doctor_command_asks_too(self):
+        """the whole command on a live session (the device proof of this test's first version found an import error here)"""
+        import time
+        state = tempfile.mkdtemp()
+        for pid, want in ((self.dead_pid(), 'app gone: the app (pid %d) exited while the session stayed up'), (os.getpid(), 'alive at end of logs')):
+            d, s = self.session(pid)
+            s.update(supervisor_pid=os.getpid(), supervisor_t=time.time(), t_up=time.time())
+            Path(state, 'frostline-agent').mkdir(exist_ok=True)
+            Path(state, 'frostline-agent', 'session.json').write_text(json.dumps(s))
+            env = dict({k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')}, FROSTLINE_HOME=str(HERE.parent.parent),
+                       FROSTLINE_STATE=state, FROSTLINE_OUTPUT='json')
+            p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py'), 'doctor', '--last', '--stdout'], env=env,
+                               capture_output=True, timeout=60, cwd='/')
+            o = json.loads(p.stdout.decode().strip().splitlines()[-1])
+            self.assertEqual(o.get('outcome'), want % pid if '%d' in want else want, p.stderr.decode()[-400:])
+
+    def test_doctor_does_not_say_alive(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('fl_doctor_t', str(HERE / 'frostline_doctor.py'))
+        D = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(D)
+
+        class Run:
+            perf, findings, timeline, harness_stops, pid_tags = {}, {}, {}, [], {}
+            events = [{'kind': 'exit', 'who': 'app', 'status': {'signal': 9, 'signame': 'SIGKILL'}}]
+        self.assertEqual(D.outcome(Run), 'alive at end of logs')                 # a pulled copy: the logs are all there is
+        D.LIVE_APP_GONE = {'why': 'app-exited', 'what': 'the app (pid 7) exited while the session stayed up'}
+        self.assertEqual(D.outcome(Run), 'app gone: the app (pid 7) exited while the session stayed up (terminated by SIGKILL)')
+
+
+class mock_session:
+    """cmd_status on a hand-made session: the session file reader and the supervisor check are the only things replaced"""
+
+    def __init__(self, F, s):
+        self.F, self.s = F, s
+
+    def __enter__(self):
+        self.old = (self.F.read_session, self.F.supervisor_alive)
+        self.F.read_session, self.F.supervisor_alive = (lambda *a, **k: self.s), (lambda *a, **k: True)
+
+    def __exit__(self, *a):
+        self.F.read_session, self.F.supervisor_alive = self.old
+
+
+if __name__ == '__main__':
+    unittest.main()

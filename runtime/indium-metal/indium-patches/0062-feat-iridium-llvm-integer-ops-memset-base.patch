@@ -1,0 +1,178 @@
+From 682ba11f5997025c35e5c29561f5fe107075a2e8 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <lab3@frostline.invalid>
+Date: Wed, 18 Nov 2026 11:10:17 +0000
+Subject: [PATCH] feat(iridium): LLVM integer min/max/abs/saturating ops at any
+ width; a zero memset reaches its local through bitcasts and constant GEPs
+ (0062)
+
+---
+ src/iridium/air.cpp | 132 +++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 123 insertions(+), 9 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index fd4f05e..f0caf70 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -180,6 +180,44 @@ static void scalarLeaves(LLVMTargetDataRef td, LLVMTypeRef type, uint64_t at, st
+ 	}
+ }
+ 
++// lab 3 v138 (Iridium 0062): the alloca a pointer reaches and its constant byte offset into it, through "bitcast ptr to ptr"
++// (the Metal compiler keeps them with opaque pointers) and getelementptrs whose indices are all constant (an i8 GEP, or a typed
++// one such as gep [9 x float], %a, 0, 1). The shader census found memsets of zero behind both in Harbeth's C7Canny and
++// C7OilPaintingEnhanced and in MLX's naive_conv_2d (MEASURED lab 3 v138). False when the chain has anything else.
++static bool localByteOffset(LLVMTargetDataRef td, LLVMValueRef pointer, LLVMValueRef& base, uint64_t& offset) {
++	offset = 0;
++	for (int depth = 0; depth < 16; ++depth) {
++		if (!DynamicLLVM::LLVMIsAInstruction(pointer)) return false;
++		auto opcode = DynamicLLVM::LLVMGetInstructionOpcode(pointer);
++		if (opcode == LLVMAlloca) { base = pointer; return true; }
++		if (opcode == LLVMBitCast) { pointer = DynamicLLVM::LLVMGetOperand(pointer, 0); continue; }
++		if (opcode != LLVMGetElementPtr) return false;
++		auto type = DynamicLLVM::LLVMGetGEPSourceElementType(pointer);
++		unsigned n = DynamicLLVM::LLVMGetNumOperands(pointer);
++		for (unsigned k = 1; k < n; ++k) {
++			auto index = DynamicLLVM::LLVMGetOperand(pointer, k);
++			if (!DynamicLLVM::LLVMIsAConstantInt(index)) return false;
++			int64_t i = DynamicLLVM::LLVMConstIntGetSExtValue(index);
++			if (k == 1) {
++				offset += uint64_t(i) * DynamicLLVM::LLVMABISizeOfType(td, type);   // steps over whole objects of the source type
++				continue;
++			}
++			auto kind = DynamicLLVM::LLVMGetTypeKind(type);
++			if (kind == LLVMStructTypeKind) {
++				offset += DynamicLLVM::LLVMOffsetOfElement(td, type, unsigned(i));
++				type = DynamicLLVM::LLVMStructGetTypeAtIndex(type, unsigned(i));
++			} else if (kind == LLVMArrayTypeKind || kind == LLVMVectorTypeKind) {
++				type = DynamicLLVM::LLVMGetElementType(type);
++				offset += uint64_t(i) * DynamicLLVM::LLVMABISizeOfType(td, type);
++			} else {
++				return false;
++			}
++		}
++		pointer = DynamicLLVM::LLVMGetOperand(pointer, 0);
++	}
++	return false;
++}
++
+ static unsigned lowerLocalZeroMemsets(LLVMModuleRef module, LLVMValueRef function) {
+ 	static const bool on = [] { const char* v = getenv("FROSTLINE_IRIDIUM_MEMSET"); return !(v && !strcmp(v, "0")); }();
+ 	if (!on || !function) return 0;
+@@ -201,14 +239,7 @@ static unsigned lowerLocalZeroMemsets(LLVMModuleRef module, LLVMValueRef functio
+ 		if (!DynamicLLVM::LLVMIsAConstantInt(value) || DynamicLLVM::LLVMConstIntGetZExtValue(value) != 0 || !DynamicLLVM::LLVMIsAConstantInt(length)) continue;
+ 		uint64_t offset = 0;
+ 		auto base = dest;
+-		if (DynamicLLVM::LLVMIsAGetElementPtrInst(dest)) {
+-			auto source = DynamicLLVM::LLVMGetGEPSourceElementType(dest);
+-			if (DynamicLLVM::LLVMGetNumOperands(dest) != 2 || DynamicLLVM::LLVMGetTypeKind(source) != LLVMIntegerTypeKind || DynamicLLVM::LLVMGetIntTypeWidth(source) != 8 ||
+-				!DynamicLLVM::LLVMIsAConstantInt(DynamicLLVM::LLVMGetOperand(dest, 1))) continue;
+-			offset = DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(dest, 1));
+-			base = DynamicLLVM::LLVMGetOperand(dest, 0);
+-		}
+-		if (!DynamicLLVM::LLVMIsAInstruction(base) || DynamicLLVM::LLVMGetInstructionOpcode(base) != LLVMAlloca) continue;
++		if (!localByteOffset(td, dest, base, offset)) continue;
+ 		auto type = DynamicLLVM::LLVMGetAllocatedType(base);
+ 		std::vector<LLVMValueRef> path { DynamicLLVM::LLVMConstInt(DynamicLLVM::LLVMInt32TypeInContext(DynamicLLVM::LLVMGetModuleContext(module)), 0, false) };
+ 		std::vector<std::pair<std::vector<LLVMValueRef>, LLVMTypeRef>> stores;
+@@ -2419,6 +2450,87 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 		return true;
+ 	}
+ 
++	// lab 3 v138 (Iridium 0062): LLVM's integer min/max/abs and saturating add/sub (llvm.smax.i32, llvm.umin.i8, llvm.abs.i32,
++	// llvm.usub.sat.i32 and their vector forms). The shader census found them in Harbeth's image kernels and MLX's arg reductions
++	// at 8, 16, 32 and 64 bits; compare + select is core SPIR-V at every width (GLSL.std.450's SMin/UMax are not, on every driver).
++	// llvm.abs's second operand (is_int_min_poison) changes nothing here: the minimum stays the minimum, as in two's complement.
++	if (parts[0] == "llvm" && ((parts.size() == 3 && (parts[1] == "smax" || parts[1] == "smin" || parts[1] == "umax" || parts[1] == "umin" || parts[1] == "abs")) ||
++	                           (parts.size() == 4 && parts[2] == "sat" && (parts[1] == "uadd" || parts[1] == "usub" || parts[1] == "sadd" || parts[1] == "ssub")))) {
++		auto typeInfo = builder.reverseLookupType(type);
++		ResultID scalar = type;
++		uint32_t lanes = 1;
++		if (typeInfo && typeInfo->backingType == Type::BackingType::Vector) {
++			scalar = typeInfo->targetType;
++			lanes = typeInfo->entryCount;
++		}
++		auto scalarInfo = builder.reverseLookupType(scalar);
++		if (!scalarInfo || scalarInfo->backingType != Type::BackingType::Integer) {
++			throw std::runtime_error("integer intrinsic on a non-integer type: " + std::string(name));
++		}
++		uint32_t width = scalarInfo->scalarWidth;
++		// a constant of the operation's own type (its signedness too: OpSelect takes operands of exactly the result type)
++		auto constant = [&](uint64_t bits) {
++			ResultID c;
++			bool sgn = scalarInfo->integerIsSigned;
++			switch (width) {
++				case 8: c = sgn ? builder.declareConstantScalar<int8_t>(int8_t(bits)) : builder.declareConstantScalar<uint8_t>(uint8_t(bits)); break;
++				case 16: c = sgn ? builder.declareConstantScalar<int16_t>(int16_t(bits)) : builder.declareConstantScalar<uint16_t>(uint16_t(bits)); break;
++				case 32: c = sgn ? builder.declareConstantScalar<int32_t>(int32_t(bits)) : builder.declareConstantScalar<uint32_t>(uint32_t(bits)); break;
++				case 64: c = sgn ? builder.declareConstantScalar<int64_t>(int64_t(bits)) : builder.declareConstantScalar<uint64_t>(bits); break;
++				default: throw std::runtime_error("integer intrinsic of width " + std::to_string(width) + ": " + std::string(name));
++			}
++			return lanes == 1 ? c : builder.declareConstantComposite(type, std::vector<ResultID>(lanes, c));
++		};
++		uint64_t signBit = uint64_t(1) << (width - 1);
++		uint64_t allOnes = width == 64 ? ~uint64_t(0) : (uint64_t(1) << width) - 1;
++		auto boolScalar = builder.declareType(Type(Type::BooleanTag {}));
++		auto boolType = lanes == 1 ? boolScalar : builder.declareType(Type(Type::VectorTag {}, lanes, boolScalar));
++		auto compare = [&](Opcode op, ResultID a, ResultID b) {
++			auto r = builder.encodeOp(op, boolType, { a, b });
++			builder.setResultType(r, boolType);
++			return r;
++		};
++		auto arith = [&](Opcode op, std::vector<ResultID> args) {
++			auto r = builder.encodeOp(op, type, args);
++			builder.setResultType(r, type);
++			return r;
++		};
++		auto a = operand(0);
++		std::string_view op = parts[1];
++		if (op == "abs") {
++			auto negated = arith(Opcode::SNegate, { a });
++			resID = builder.encodeOp(Opcode::Select, type, { compare(Opcode::SLessThan, a, constant(0)), negated, a });
++		} else if (op == "smax" || op == "smin" || op == "umax" || op == "umin") {
++			auto b = operand(1);
++			Opcode lt = op[0] == 's' ? Opcode::SLessThan : Opcode::ULessThan;
++			bool isMax = op.substr(1) == "max";
++			// max: a < b ? b : a; min: a < b ? a : b
++			resID = builder.encodeOp(Opcode::Select, type, { compare(lt, a, b), isMax ? b : a, isMax ? a : b });
++		} else if (op == "uadd") {
++			auto b = operand(1);
++			auto sum = arith(Opcode::IAdd, { a, b });
++			resID = builder.encodeOp(Opcode::Select, type, { compare(Opcode::ULessThan, sum, a), constant(allOnes), sum });
++		} else if (op == "usub") {
++			auto b = operand(1);
++			auto difference = arith(Opcode::ISub, { a, b });
++			resID = builder.encodeOp(Opcode::Select, type, { compare(Opcode::ULessThan, a, b), constant(0), difference });
++		} else {
++			// sadd/ssub: overflow when the result's sign differs from both inputs' (add) or from a's while b's differs from a's
++			// (sub); the result then saturates toward a's sign: a < 0 -> minimum, else maximum
++			auto b = operand(1);
++			bool add = op == "sadd";
++			auto result = arith(add ? Opcode::IAdd : Opcode::ISub, { a, b });
++			auto ra = arith(Opcode::BitwiseXor, { a, result });
++			auto other = add ? arith(Opcode::BitwiseXor, { b, result }) : arith(Opcode::BitwiseXor, { a, b });
++			auto both = arith(Opcode::BitwiseAnd, { ra, other });
++			auto overflow = compare(Opcode::SLessThan, both, constant(0));
++			auto bound = builder.encodeOp(Opcode::Select, type, { compare(Opcode::SLessThan, a, constant(0)), constant(signBit), constant(signBit - 1) });
++			builder.setResultType(bound, type);
++			resID = builder.encodeOp(Opcode::Select, type, { overflow, bound, result });
++		}
++		return true;
++	}
++
+ 	if (parts.size() < 3 || parts[0] != "air") {
+ 		return false;
+ 	}
+@@ -5725,7 +5837,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+ 							auto lane = builder.encodeCompositeExtract(type, vecID, { k });
+ 							resID = builder.encodeArithBinop(mul ? SPIRV::Opcode::FMul : SPIRV::Opcode::FAdd, type, resID, lane);
+ 						}
+-					} else if (name.substr(0, 14) == "llvm.lifetime." || name.substr(0, 21) == "llvm.invariant.start." || name.substr(0, 19) == "llvm.invariant.end.") {
++					} else if (name.substr(0, 14) == "llvm.lifetime." || name.substr(0, 21) == "llvm.invariant.start." || name.substr(0, 19) == "llvm.invariant.end." ||
++					           name == "llvm.experimental.noalias.scope.decl") {
++						// lab 3 v138 (Iridium 0062): noalias.scope.decl is an alias-analysis marker (the system liquid_glass fragment after inlining)
+ 						// optimizer markers around a local that stays in memory (Organic Maps' vsMyPosition indexes a local array
+ 						// dynamically): they generate no code, and nothing uses their result
+ 					} else {
+-- 
+2.43.0
+
