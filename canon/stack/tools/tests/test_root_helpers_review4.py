@@ -111,7 +111,9 @@ class F1ImageInstallSwap(_Image):
 
     def test_wrong_image_leaves_nothing(self):
         with mock.patch('sys.stderr'), self.assertRaises(SystemExit):
-            self.install(mock.Mock(buffer=io.BytesIO(self.data[:-1] + b'x')))
+            # the last byte flipped, never set to a fixed letter: the data is random, and 1 run in 256 its last byte WAS
+            # that letter, so the "wrong" image was the right one (failed once in about 40 runs on the test VM)
+            self.install(mock.Mock(buffer=io.BytesIO(self.data[:-1] + bytes([self.data[-1] ^ 0xFF]))))
         self.assertEqual(os.listdir(self.state / 'images'), [])
 
 

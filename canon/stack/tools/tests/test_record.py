@@ -20,9 +20,12 @@ N = W * H * 4
 
 
 class FakeCompositor(threading.Thread):
-    def __init__(self, fr, frames, period, present_record=True):
+    def __init__(self, fr, frames, period, present_record=True, taken=None):
+        """taken: a callable giving the count of the newest frame the recorder has taken. With it the compositor presents
+        the next frame only after the recorder has had its turn at this one (at most 5 s), so a test of what the recorder
+        does with each present does not depend on the recorder thread getting CPU within 8 ms on a loaded box."""
         super().__init__(daemon=True)
-        self.fr, self.frames, self.period, self.rec = Path(fr), frames, period, present_record
+        self.fr, self.frames, self.period, self.rec, self.taken = Path(fr), frames, period, present_record, taken
         (self.fr / 'display.rgba').write_bytes(b'\0' * N)
         f = open(self.fr / 'display.rgba', 'r+b')
         self.fb = mmap.mmap(f.fileno(), N)
@@ -47,6 +50,10 @@ class FakeCompositor(threading.Thread):
                 seq = (seq | 1) + 1
                 struct.pack_into('<Q', self.pr, 8, seq)
             time.sleep(self.period)
+            if self.taken:
+                t_end = time.monotonic() + 5.0
+                while self.taken() < i + 1 and time.monotonic() < t_end:
+                    time.sleep(0.0005)
 
 
 class RecordTest(unittest.TestCase):
@@ -54,8 +61,12 @@ class RecordTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             fr, out = Path(d) / 'frames', Path(d) / 'out'
             fr.mkdir()
-            comp = FakeCompositor(fr, 120, 1 / 120.0)
-            rec = REC.Recorder(fr, out, 3.0, writers=2)
+            # What this holds: a present the recorder gets a turn at is kept, once, with the compositor's own time and in
+            # order. It does NOT hold "the recorder keeps up with 120 Hz whatever the box does": that failed at load 23
+            # (one missed frame, 2026-11-18) and is a property of the box; the product reports it as `missed`. So the
+            # compositor waits for the recorder to take each frame (FakeCompositor taken=) instead of racing it.
+            rec = REC.Recorder(fr, out, 30.0, writers=2)
+            comp = FakeCompositor(fr, 120, 1 / 120.0, taken=lambda: rec.rows[-1]['count'] if rec.rows else 0)
             t = threading.Thread(target=lambda: setattr(self, 'summ', rec.run()))
             t.start()
             time.sleep(0.2)

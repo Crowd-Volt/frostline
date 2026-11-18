@@ -15,7 +15,8 @@ import frostline_audio as FA
 
 
 def ready(path):
-    end = time.monotonic() + 4
+    # 20 s, not 4: the worker is a fresh Python that imports the CLI; on a box that runs other test runs it took longer
+    end = time.monotonic() + 20
     while not path.exists() and time.monotonic() < end:
         time.sleep(.01)
     if not path.exists():
@@ -81,13 +82,26 @@ with tempfile.TemporaryDirectory() as td:
     os.kill(parent, signal.SIGTERM); os.waitpid(parent,0)
     guardian=int((t/'guardian').read_text())
     os.waitpid(guardian,0)
-    for pid in pids:
-        try: os.kill(pid,0)
-        except ProcessLookupError: pass
-        else: raise AssertionError('surviving descendant')
+    # this process adopts what the guardian leaves (prctl above): a descendant that was killed is a zombie of ours until
+    # it is reaped, and kill(pid, 0) still finds a zombie. Reap, then give each a bounded time to be gone: what is held
+    # is "killed", not "killed and already reaped by someone within a millisecond" (failed once on a loaded box)
+    end=time.monotonic()+10
+    left=list(pids)
+    while left and time.monotonic()<end:
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]: pass
+        except ChildProcessError: pass
+        alive=[]
+        for pid in left:
+            try: os.kill(pid,0)
+            except ProcessLookupError: continue
+            alive.append(pid)
+        left=alive
+        if left: time.sleep(.02)
+    if left: raise AssertionError('surviving descendant %s' % left)
 '''
-        subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parent,
-                       check=True, timeout=12)
+        r = subprocess.run([sys.executable, '-c', code], cwd=Path(__file__).parent, timeout=60, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
 
     def test_completion_hook_exception_still_stops(self):
         with tempfile.TemporaryDirectory() as td:

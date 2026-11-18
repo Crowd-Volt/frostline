@@ -762,6 +762,14 @@ class R2N5Slots(unittest.TestCase):
         with Box() as b:
             t = b.token('dr', ['drive'])
             n = getattr(S, 'MAX_CONNECTIONS', 256)   # review 3: as many idle sockets as the connection cap (T1)
+            import resource   # the caller's shell may allow fewer descriptors than this test needs (1024 on a plain ssh login)
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            need = 4 * n + 256
+            if soft < need:
+                if hard != resource.RLIM_INFINITY and hard < need:
+                    self.skipTest('needs %d open files; this shell allows %d (ulimit -n)' % (need, hard))
+                resource.setrlimit(resource.RLIMIT_NOFILE, (need, hard))
+                self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
             idle = [socket.create_connection(('127.0.0.1', b.port)) for _ in range(n)]
             time.sleep(0.5)   # all accepted and holding a slot (serve's own header deadline is longer)
             try:

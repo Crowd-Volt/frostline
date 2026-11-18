@@ -8,8 +8,8 @@ Run it before you push, from anywhere in the repo:
     python3 canon/ci/pr_check.py --tests    # tests only
     python3 canon/ci/pr_check.py --suite canon/stack/tools   # one suite
 
-`.github/workflows/pr-check.yml` runs exactly this on every pull request. When a local run waits more than 5 minutes for the box
-(one copy at a time, see box_lock), the hosted check on the pushed head stands in for it (root, 2026-11-18; canon/ci/FAST-LANE.md). Exit 0 = pass, 1 = a check failed,
+`.github/workflows/pr-check.yml` runs exactly this on every pull request. Several copies may run on one box at the same
+time (each lane its own; there is no queue). Exit 0 = pass, 1 = a check failed,
 2 = the check could not run (a tool is missing; the message says which and how to get it).
 
 What it runs
@@ -176,49 +176,11 @@ def tests(suites):
     return rc
 
 
-LOCK_FILE = '/tmp/frostline-pr-check.lock'
-LOCK_WAIT = 1800
-
-
-def box_lock(wait):
-    """One test run per box at a time. Several tests look at the box's process list (flwait's pattern tests, the busy
-    messages), so two copies running together fail each other for a reason that is not the pull request's. The second
-    copy waits here; with --lock-wait 0, or after the wait, it says so and exits 2. Returns the held lock file, or None."""
-    import fcntl
-    try:
-        fd = os.open(LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o666)
-        try:
-            os.chmod(LOCK_FILE, 0o666)   # another account's run must be able to take it too
-        except OSError:
-            pass
-        f = os.fdopen(fd, 'r+')
-    except OSError as e:
-        say('PR-CHECK: no box lock (%s): running without it. Do not start a second copy on this box.' % e)
-        return open(os.devnull)
-    t0 = time.time()
-    told = False
-    while True:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            break
-        except OSError:
-            f.seek(0)
-            holder = f.read(200).strip() or 'another pr_check'
-            if time.time() - t0 >= wait:
-                say('PR-CHECK CANNOT RUN: %s is running the tests on this box and two copies fail each other. '
-                    'Run it again when that one ends, or give --lock-wait S to wait.' % holder)
-                f.close()
-                return None
-            if not told:
-                say('PR-CHECK: waiting for %s to end (up to %d s): the tests read the box\'s process list, one copy at a time'
-                    % (holder, wait))
-                told = True
-            time.sleep(5)
-    f.seek(0)
-    f.truncate()
-    f.write('pr_check pid %d (%s) since %s' % (os.getpid(), REPO, time.strftime('%H:%M:%S')))
-    f.flush()
-    return f
+# There is no box lock any more (tooling lane, 2026-11-18). Until then one copy ran per box, because two copies failed each
+# other: flwait's pattern test started a `sleep 0.917` in every run and the pattern resolved to both. The tests that could
+# see another run, and the ones that failed on a loaded box, were found with 2 and 3 overlapping copies on a test VM and
+# fixed; 5 passes of 2 and 5 passes of 3 overlapping copies then passed. A test that reads the box's process list must
+# match something only its own run has (its pid in a name, its own temporary folder).
 
 
 def main():
@@ -227,8 +189,8 @@ def main():
     ap.add_argument('--tests', action='store_true', help='tests only')
     ap.add_argument('--suite', action='append', metavar='DIR',
                     help='run only this suite (a folder holding tests/, relative to the repo root); repeatable')
-    ap.add_argument('--lock-wait', type=int, default=LOCK_WAIT, metavar='S',
-                    help='tests: wait up to S seconds for another pr_check on this box to end (default %d; 0 = do not wait)' % LOCK_WAIT)
+    ap.add_argument('--lock-wait', type=int, default=0, metavar='S',
+                    help='accepted and ignored: copies no longer wait for each other (scripts written for the old box lock still run)')
     a = ap.parse_args()
     do_lint = a.lint or not (a.tests or a.suite)
     do_tests = a.tests or bool(a.suite) or not a.lint
@@ -242,13 +204,7 @@ def main():
     if do_lint:
         rc = max(rc, lint())
     if do_tests:
-        lock = box_lock(a.lock_wait)
-        if lock is None:
-            return 2
-        try:
-            rc = max(rc, tests(suites))
-        finally:
-            lock.close()
+        rc = max(rc, tests(suites))
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
     say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s')
     return rc

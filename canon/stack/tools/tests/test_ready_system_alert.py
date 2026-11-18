@@ -4,6 +4,8 @@ waited out the 10 s settle fallback (MEASURED lab-lab5, NetNewsWire: up 10.4 s o
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -29,6 +31,7 @@ class Watch(unittest.TestCase):
         self.log = self.run / 'stderr.log'
         self.log.write_bytes(BOOT)
         self.now = [1000.0]
+        self.me, self.real_sleep = threading.get_ident(), time.sleep
         self.frame = bytes([1, 2, 3, 255]) * (F.SCREEN_W * F.SCREEN_H // 2) + bytes([9, 9, 9, 255]) * (F.SCREEN_W * F.SCREEN_H // 2)
         self.p = [mock.patch.object(F.time, 'time', lambda: self.now[0]), mock.patch.object(F.time, 'sleep', self.sleep),
                   mock.patch.object(F, 'frame_bytes', lambda s: self.frame), mock.patch.object(F, 'context_id', lambda p: 7),
@@ -38,6 +41,10 @@ class Watch(unittest.TestCase):
         self.addCleanup(lambda: [p.stop() for p in self.p])
 
     def sleep(self, d):
+        # time.sleep is patched for the whole process: a thread an earlier test left behind (a server loop) that sleeps
+        # must not move this test's clock (seen once in three overlapping runs: ready None, the 30 s limit used up)
+        if threading.get_ident() != self.me:
+            return self.real_sleep(d)
         self.now[0] += d
 
     def watch(self, limit=30.0):

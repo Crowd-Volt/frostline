@@ -61,6 +61,9 @@ def snapshot(root):
 @unittest.skipIf(VE is None, "runtime/arm-inputs (verify_extract) is not in this tree")
 class DeriveLayerLinks(unittest.TestCase):
     def setUp(self):
+        # the tree verifier checks folder modes, and the folders made here take the caller's umask (0002 on a plain Ubuntu
+        # login made the root 0775 and failed the test for a reason that is not the code's)
+        self.addCleanup(os.umask, os.umask(0o022))
         self.tmp = tempfile.TemporaryDirectory()
         t = Path(self.tmp.name)
         self.layer = t / 'cache/runtimes/k/RuntimeRoot'

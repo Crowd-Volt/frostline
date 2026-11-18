@@ -119,12 +119,15 @@ class SoloRefusedWhileOthersRun(_Box):
 
     def test_unknown_process(self):
         before = time.strftime('%H:%M')   # the process starts in this minute or, when the clock turns here, in the next
+        # ... or, by the product's reckoning, in the one before: it derives the start from the boot time in whole seconds
+        # plus clock ticks, which can land a second or two early (failed once, started just after a minute turned)
+        earlier = time.strftime('%H:%M', time.localtime(time.time() - 5))
         p = subprocess.Popen(['sleep', '30'])
         try:
             f = self.refusal(F.busy_another_launch, 'mldr', str(p.pid))
             self.assertIn('Another launch is running on this box that this Frostline does not know about (mldr pid %d, user'
                           % p.pid, f.message)
-            self.assertTrue(any(', since %s' % t in f.message for t in (before, time.strftime('%H:%M'))), f.message)
+            self.assertTrue(any(', since %s' % t in f.message for t in (earlier, before, time.strftime('%H:%M'))), f.message)
             self.assertEqual(f.extra['next'], 'ps -o pid,user,lstart,args -p %d' % p.pid)
         finally:
             p.kill()
