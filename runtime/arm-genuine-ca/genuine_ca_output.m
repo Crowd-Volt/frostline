@@ -15,6 +15,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <math.h>
+#include <poll.h>         /* lab 3 v134: AX hit server */
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -476,7 +480,8 @@ void cv_gca_input_boost(void) {
  * scene): CARenderContextHitTest descends into them, CARenderLayerGetContextId names the hit layer's context and
  * CARenderContextGetProcessId its client. MEASURED t25: a point in SafariViewService's sheet answers the service's scene window
  * context and pid; a point outside it answers the app's context. (-[CAWindowServerDisplay contextIdAtPosition:] answers 0 here:
- * DisplayHost renders its own context, it orders none on the display.) Injector thread only. Returns 0 with *context set. */
+ * DisplayHost renders its own context, it orders none on the display.) Injector thread and the AX hit server thread (lab 3 v134).
+ * Returns 0 with *context set. */
 static void *cvHitImage;static uint32_t cvHitOwnedContext;
 __attribute__((visibility("default"))) int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid);
 int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid) {
@@ -485,10 +490,14 @@ int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid) {
     if(!cvHitImage||!cvHitOwnedContext)return ENODEV;
     static void *(*byId)(uint32_t);static void (*rel)(void *);static void (*lk)(void *),(*ulk)(void *);
     static void *(*hit)(void *,CGPoint,uint32_t);static uint32_t (*layerCtx)(void *);static int (*ctxPid)(void *);static int looked;
-    if(!looked){looked=1;*(void **)&byId=dlsym(cvHitImage,"CARenderContextById");*(void **)&rel=dlsym(cvHitImage,"CARenderRelease");
+    /* lab 3 v134: also called from the AX hit server thread (below), so the lookups are published once, not raced */
+    static pthread_mutex_t lookLock=PTHREAD_MUTEX_INITIALIZER;
+    if(!__atomic_load_n(&looked,__ATOMIC_ACQUIRE)){pthread_mutex_lock(&lookLock);
+        if(!looked){*(void **)&byId=dlsym(cvHitImage,"CARenderContextById");*(void **)&rel=dlsym(cvHitImage,"CARenderRelease");
         *(void **)&lk=dlsym(cvHitImage,"CARenderContextLock");*(void **)&ulk=dlsym(cvHitImage,"CARenderContextUnlock");
         *(void **)&hit=dlsym(cvHitImage,"CARenderContextHitTest");*(void **)&layerCtx=dlsym(cvHitImage,"CARenderLayerGetContextId");
-        *(void **)&ctxPid=dlsym(cvHitImage,"CARenderContextGetProcessId");}
+        *(void **)&ctxPid=dlsym(cvHitImage,"CARenderContextGetProcessId");__atomic_store_n(&looked,1,__ATOMIC_RELEASE);}
+        pthread_mutex_unlock(&lookLock);}
     if(!byId||!rel||!lk||!ulk||!hit||!layerCtx||!ctxPid)return ENOSYS;
     void *root=byId(cvHitOwnedContext);uint32_t c=0;
     if(!root)return ESRCH;
@@ -497,6 +506,70 @@ int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid) {
     void *hc=byId(c);if(hc){*pid=ctxPid(hc);rel(hc);}
     *context=c;return 0;
 }
+/* lab 3 v134: backboardd's "context id at a display point" for the system-wide AX server. XCTest's isHittable is the app's AX
+ * visible point, which hit-tests through AXRuntime _AXUIElementCopyElementAtPositionWithParams: it asks the system-wide server
+ * for attribute 91507 ([AXValue point, display id], display points) and hands the answer to the app. With a context id the app
+ * (UIAccessibility __copyElementAtPositionCallback) picks that window and converts the point itself; with none it falls back to
+ * +[UIWindow _findWithDisplayPoint:], which takes display PIXELS. At 1x points are pixels, so the fallback was right by luck;
+ * at 3x every point outside the main window (keyboard, accessory bar) landed in the main window and the element's visible point
+ * was {-1,-1}: 27/27 hittable at 1x, 0/27 at 3x (MEASURED lab 3 v133, Runestone). The system-wide server is a separate process
+ * (demoapp-launch/ax_systemwide.m), so DisplayHost serves this hit test (the one touch routing uses) on a Unix stream socket:
+ * LINUX_DISPLAY_AX_HIT_SOCKET (default /frames/.fl-ax-hit), request {magic, seq, x, y} (display points), answer {magic, seq,
+ * rc, context, pid, 0}; rc is cv_gca_hit_test's (0 = context set). Its own thread, up to 8 clients. LINUX_DISPLAY_AX_HIT=0 = off.
+ * Logged: `frostline-axhit` lines (point, rc, context, pid), bounded. */
+#define CV_AXHIT_MAGIC 0x54484146u   /* "FAHT" */
+struct cv_axhit_req{uint32_t magic,seq;double x,y;};
+struct cv_axhit_ans{uint32_t magic,seq;int32_t rc;uint32_t context;int32_t pid;uint32_t pad;};
+static unsigned long long cvAxHitN;
+static int cv_axhit_due(unsigned long long n){if(n<=64)return 1;while(n>=10&&n%10==0)n/=10;return n==1;}
+static int cv_axhit_io(int fd,void *buf,size_t len,int out){
+    size_t done=0;char *b=buf;
+    while(done<len){ssize_t r=out?send(fd,b+done,len-done,0):recv(fd,b+done,len-done,0);
+        if(r>0){done+=(size_t)r;continue;}
+        if(r<0&&errno==EINTR)continue;
+        return -1;}
+    return 0;
+}
+static void *cv_axhit_main(void *arg){
+    int lfd=(int)(intptr_t)arg,cl[8],n=0;
+    for(;;){
+        struct pollfd p[9];p[0]=(struct pollfd){.fd=lfd,.events=POLLIN};
+        for(int i=0;i<n;i++)p[i+1]=(struct pollfd){.fd=cl[i],.events=POLLIN};
+        if(poll(p,(nfds_t)n+1,-1)<0){if(errno==EINTR)continue;fprintf(stderr,"frostline-axhit poll errno=%d (stopped)\n",errno);return NULL;}
+        int keep[8],k=0;
+        for(int i=0;i<n;i++){
+            if(!p[i+1].revents){keep[k++]=cl[i];continue;}
+            struct cv_axhit_req q;
+            if(cv_axhit_io(cl[i],&q,sizeof q,0)||q.magic!=CV_AXHIT_MAGIC){close(cl[i]);continue;}
+            struct cv_axhit_ans a={.magic=CV_AXHIT_MAGIC,.seq=q.seq};uint32_t c=0;int pid=0;
+            a.rc=isfinite(q.x)&&isfinite(q.y)?cv_gca_hit_test(q.x,q.y,&c,&pid):EINVAL;a.context=c;a.pid=pid;
+            unsigned long long m=__atomic_add_fetch(&cvAxHitN,1,__ATOMIC_RELAXED);
+            if(cv_axhit_due(m))fprintf(stderr,"frostline-axhit n=%llu x=%.1f y=%.1f rc=%d context=%u pid=%d\n",m,q.x,q.y,a.rc,c,pid);
+            if(cv_axhit_io(cl[i],&a,sizeof a,1)){close(cl[i]);continue;}
+            keep[k++]=cl[i];
+        }
+        memcpy(cl,keep,sizeof(int)*(size_t)k);n=k;
+        if(p[0].revents&POLLIN){int c=accept(lfd,NULL,NULL);
+            if(c>=0){if(n<8)cl[n++]=c;else close(c);}
+            else if(errno!=EINTR&&errno!=EAGAIN)fprintf(stderr,"frostline-axhit accept errno=%d\n",errno);}
+    }
+}
+static void cv_axhit_start_once(void){
+    const char *on=getenv("LINUX_DISPLAY_AX_HIT");
+    if(on&&!strcmp(on,"0")){fprintf(stderr,"frostline-axhit off\n");return;}
+    const char *path=getenv("LINUX_DISPLAY_AX_HIT_SOCKET");if(!path||!*path)path="/frames/.fl-ax-hit";
+    struct sockaddr_un a;memset(&a,0,sizeof a);a.sun_family=AF_UNIX;a.sun_len=sizeof a;
+    if(strlen(path)>=sizeof a.sun_path){fprintf(stderr,"frostline-axhit path-too-long\n");return;}
+    strcpy(a.sun_path,path);unlink(path);
+    int fd=socket(AF_UNIX,SOCK_STREAM,0);
+    if(fd<0||bind(fd,(struct sockaddr *)&a,sizeof a)||listen(fd,8)){int e=errno;if(fd>=0)close(fd);
+        fprintf(stderr,"frostline-axhit listen-failed path=%s errno=%d\n",path,e);return;}
+    fcntl(fd,F_SETFD,FD_CLOEXEC);chmod(path,0600);
+    pthread_t th;int rc=pthread_create(&th,NULL,cv_axhit_main,(void *)(intptr_t)fd);
+    if(rc){close(fd);unlink(path);fprintf(stderr,"frostline-axhit thread-failed rc=%d\n",rc);return;}
+    pthread_detach(th);fprintf(stderr,"frostline-axhit listening path=%s\n",path);
+}
+static void cv_axhit_start(void){static pthread_once_t once=PTHREAD_ONCE_INIT;pthread_once(&once,cv_axhit_start_once);}
 /* lab 2 t116: where a touch lands inside the hosted context it hit, as backboardd delivers it (the window server's point in that
  * context). A scene-based view service (SafariViewService, the document picker) has screen-sized windows, so the display point is
  * already its own; a remote view controller's _UIHostedWindow (a custom keyboard extension, a legacy view service) is the size of
@@ -781,6 +854,7 @@ static int cvNativeRecording(void) {
     _context=[(id)NSClassFromString(@"CAContext") remoteContextWithOptions:@{}];
     if(!_context || !_context.contextId)return fail(error,EIO,@"Host remote RegisterClient failed.");
     cvHitOwnedContext=_context.contextId;   /* lab 2 C69 */
+    cv_axhit_start();   /* lab 3 v134: the system-wide AX server's context id at a point (91507) */
     _buffer=_api.createBuffer(_width,_height);
     if(!_buffer || CFGetTypeID(_buffer)!=_api.bufferType() || ![self packed:error])
         return fail(error,EIO,@"Genuine buffer allocation/accessor validation failed.");

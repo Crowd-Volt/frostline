@@ -52,7 +52,7 @@ while [ $# -gt 0 ]; do
     --no-prewarm) PREWARM=0 ;;
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
     --no-admin-rule) ADMIN_RULE=0 ;;
-    --team) TEAM=1 ;;   # lab 4 L4-0226
+    --team) TEAM=1; TEAM_ASKED=1 ;;   # lab 4 L4-0226
     --force) FORCE=1 ;;
     -v|--verbose) VERBOSE=1 ;;
     --lab-validation) LABVAL=1 ;;
@@ -228,7 +228,7 @@ if [ -e "$PREFIX" ]; then
   cur=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["content_sha256"])' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
   if [ -n "$cur" ] && [ "$cur" = "$KIT_SHA" ]; then RESUME=1; ok "prefix" "$PREFIX holds this kit: resuming"
   elif [ -n "$cur" ] && [ -n "$KIT_SHA" ] && [ -x "$PREFIX/bin/frostline" ]; then   # canon4.23: upgrade in place
-    UPGRADE=1; curver=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("version",""))' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
+    UPGRADE=1; curver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or d.get("version",""))' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)   # canon4.37.6 (DOGFOOD-2 N4): the release (canon4.37.5), not the kit format number (4.12.0)
     ok "prefix" "$PREFIX holds Frostline ${curver:-${cur:0:12}}: upgrading in place (runtime, apps and state kept)"
   else bad "prefix" "$PREFIX holds another install (remove it, or pass --prefix DIR)"; fi
 else ok "prefix" "$PREFIX (new)"; fi
@@ -530,7 +530,8 @@ fi
 if [ "$UPGRADE" = 1 ] && [ "$RUN_SETUP" = 1 ] && [ "$KEEP_PREV" = 0 ]; then rm -rf "$PREFIX.prev"; log "upgrade: removed $PREFIX.prev"; fi   # canon4.23 (canon4.34: unless --keep-prev)
 ELAPSED=$(( $(date +%s) - T0 ))
 HOSTIP=$(hostname -I 2>/dev/null | awk '{print $1}')
-[ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${N}  ${D}(your apps and their data are kept)${N}"
+newver=$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d.get("release") or "")' "$PREFIX/stack/KIT-FILES.json" 2>/dev/null || true)
+[ "$UPGRADE" = 1 ] && echo "${G}${OKM}${N} ${B}Upgraded from ${curver:-the previous kit}${newver:+ to $newver}${N}  ${D}(your apps and their data are kept)${N}"
 echo "${G}${OKM}${N} ${B}Frostline is installed${N}  ${D}($((ELAPSED/60))m $(printf %02d $((ELAPSED%60)))s)${N}"
 [ -n "$ADMIN" ] && [ "$ADMIN_RULE" = 1 ] && echo "  ${D}$ADMIN can run frostline directly; it runs as the $SVC_USER user.${N}"
 cat <<EOF
@@ -542,7 +543,9 @@ cat <<EOF
 
   Agents:  claude mcp add frostline -- ssh ${ADMIN:-you}@${HOSTIP:-this-host} frostline mcp
 EOF
-if [ "$TEAM" = 1 ]; then   # lab 4 L4-0236 (#438 second review): what team mode is, in plain words, where the admin sees it
+# canon4.37.6 (DOGFOOD-2 N4): the team block is for a box that has a team: --team in this run, or more than one member
+TEAM_MEMBERS=$(getent group frostline-users 2>/dev/null | cut -d: -f4 | tr ',' '\n' | grep -c . || true)
+if [ "$TEAM" = 1 ] && { [ "${TEAM_ASKED:-0}" = 1 ] || [ "${TEAM_MEMBERS:-0}" -gt 1 ]; }; then   # lab 4 L4-0236 (#438 second review): what team mode is, in plain words, where the admin sees it
   cat <<EOF
 
   ${B}Team box.${N} Add people with: sudo usermod -aG frostline-users NAME   ${D}(admins: -aG frostline-admin too)${N}

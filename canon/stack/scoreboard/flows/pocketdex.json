@@ -38,12 +38,10 @@
     "note": "scroll the grid"
    },
    {
-    "wait": 2
-   },
-   {
     "changed": "grid",
     "min_pct": 5,
-    "note": "the grid scrolled"
+    "note": "the grid scrolled",
+    "wait": 10
    },
    {
     "tap": [
@@ -53,7 +51,8 @@
     "note": "the search tab button (bottom right on the Mac frame)"
    },
    {
-    "wait": 2
+    "wait_stable": 500,
+    "note": "lab 4 t96: the input before has had its effect (was a fixed 2 s wait)"
    },
    {
     "type": "pika"
@@ -71,12 +70,10 @@
     "contains": true
    },
    {
-    "wait": 3
-   },
-   {
     "changed": "results",
     "min_pct": 10,
-    "note": "the detail page"
+    "note": "the detail page",
+    "wait": 10
    },
    {
     "back": true,
@@ -100,18 +97,14 @@
     "note": "L4-0147 VERIFIED RootTabView.swift:4-14,31: the .search role tab with .searchTabSelection opens the field above the keyboard and collapses the tab bar; its Close ends search so the Gym tab shows (MEASURED end tree: keyboard up, tab bar = PocketDex+ only, Close at 346,483)"
    },
    {
-    "wait": 2
-   },
-   {
     "tap_label": "Gym",
     "until_wait": 10,
-    "note": "VERIFIED Tabs.swift:12 tab.battle -> Localizable.strings:197 \"Gym\""
+    "note": "VERIFIED Tabs.swift:12 tab.battle -> Localizable.strings:197 \"Gym\"",
+    "wait": 10
    },
    {
-    "wait": 3
-   },
-   {
-    "alive": true
+    "alive": true,
+    "for": 3
    }
   ]
  },

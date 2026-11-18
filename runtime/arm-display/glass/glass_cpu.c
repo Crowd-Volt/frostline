@@ -57,6 +57,10 @@ void fg_default_tuning(fg_tuning *t) {
     t->ch_cap = 2.f;   /* lab 2 glass phase P (see fg_tuning): the largest gain the parity probe keeps (fit cases: 0.00 change at 2, +0.24 mean at 1) */
     t->ad_lmax_l = 1.f; t->ad_rel_l = 0.f; t->ad_lb0 = 0.485f; t->ad_bl = 0.106f; t->ad_lf0 = -0.052f; t->ad_fl = 0.780f;
     t->ad_lwmin = 0.95f;   /* lab 2 t125 (glass_cpu.h) */
+    /* lab 2 t137 (glass_cpu.h): MEASURED Wikipedia's More menu platter (UIKit material black 0.5, white 1.03, fill white 0.4,
+     * SDRHoldingToneWhite 0.97), 3x native, vs the iOS 26.5 sim: body 253.2 (light-range fit, no tone) -> 247.2 sd 3.1 (app's own
+     * inputs + tone), sim 246.5 sd 3.1; the 48 pt toolbar button (black 0.8, the fit's own material) unchanged at 252.1. */
+    t->tone_mode = 1.f; t->ad_lbmin = 0.6f;
 }
 
 /* lab 2 glass phase N: the face levels and fill of one material at backdrop luma L (see fg_tuning ad_*). Without the app's inputs
@@ -72,7 +76,7 @@ void fg_material(const fg_shape *s, const fg_tuning *t, float L, float *black, f
         float wa = t->ad_rel * w + (1.f - t->ad_rel) * t->ad_w0 + t->ad_w * La; if (wa > w) w = wa;
         float bb = w - t->ad_span; if (bb > b) b = bb;
         float fa = t->ad_rel * f[3] + (1.f - t->ad_rel) * t->ad_f0 + t->ad_f * La; if (f[3] > 0.001f && fa > f[3]) f[3] = fa;
-    } else if (b > 0.4f && w >= t->ad_lwmin) {   /* light-range face (lab 2 t125: of the regular light glass only) */
+    } else if (b > t->ad_lbmin && w >= t->ad_lwmin) {   /* light-range face (lab 2 t125: of the regular light glass only) */
         La = L < 0 ? 0 : L > t->ad_lmax_l ? t->ad_lmax_l : L;
         float ba = t->ad_rel_l * b + (1.f - t->ad_rel_l) * t->ad_lb0 - t->ad_bl * La; if (ba < b) b = ba < 0 ? 0 : ba;
         float fa = t->ad_rel_l * f[3] + (1.f - t->ad_rel_l) * t->ad_lf0 + t->ad_fl * La; if (f[3] > 0.001f && fa > f[3]) f[3] = fa;
@@ -502,7 +506,7 @@ static double fg_down_u8(const uint8_t *src, ptrdiff_t sst, int rw, int rh, int 
 /* the glass face of one blurred backdrop colour, in place (lab 2 glass phase N: one model, spec 3.3): saturation, then levels on
  * the luma with the chroma following it (rgb x Y'/Y, UIKit's luma model), then the fill colour at its alpha; optionally the
  * group's SDF-layer matrix M mixed over it at pm_mk */
-typedef struct { float sat, black, ws, mk, chan, ch_cap, native_face; float A[3][4]; float fill[4]; } fg_facep;
+typedef struct { float sat, black, ws, mk, chan, ch_cap, native_face; float A[3][4]; float fill[4]; float tone, clampv, tmode; } fg_facep;
 static inline void fg_face(const fg_facep *f, float *c, int round) {
     (void)round;
     float L = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
@@ -520,6 +524,10 @@ static inline void fg_face(const fg_facep *f, float *c, int round) {
         float cs = L + f->sat * (c[k] - L);
         float v = L > 1e-4f ? vl + g * (cs - L) : f->black * (1.f - f->chan) + (f->black + f->ws * cs) * f->chan;
         v = v * (1.f - f->fill[3]) + f->fill[k] * f->fill[3];
+        if (f->tmode > 0.5f && f->tone > 0.f && f->tone < 1.f) {   /* lab 2 t137: SDR holding tone (glass_cpu.h tone_mode) */
+            if (f->tmode < 1.5f) v *= f->tone;
+            else if (v > f->tone && f->clampv > f->tone) v = f->tone + (v - f->tone) * (1.f - f->tone) / (f->clampv - f->tone);
+        }
         c[k] = v < 0 ? 0 : v > 1 ? 1 : v;
     }
     if (f->mk > 0) {
@@ -803,6 +811,8 @@ luma_done:;
     fg_facep fp; memset(&fp, 0, sizeof(fp));
     fp.sat = s->pm ? s->pm_sat : s->saturation; fp.black = black; fp.ws = white - black; memcpy(fp.fill, fillc, sizeof(fp.fill));
     fp.mk = s->sdfm && range != 2 ? (range == 1 ? t->pm_mk_l : t->pm_mk) : 0.f; fp.chan = range == 1 ? t->pm_chan_l : range == 2 ? t->pm_chan_n : t->pm_chan; fp.ch_cap = t->ch_cap; fp.native_face = t->native_face;
+    /* lab 2 t137: the holding tone of materials the light-range fit does not cover (that fit, to the sim's output, already holds it) */
+    if (s->pm && !(range == 1 && b_in > t->ad_lbmin && w_in >= t->ad_lwmin)) { fp.tone = s->pm_tone; fp.clampv = s->pm_clamp; fp.tmode = t->tone_mode; }
     for (int k = 0; k < 3; k++) for (int j = 0; j < 4; j++) fp.A[k][j] = j < 3 ? s->M[k * 5 + j] : s->M[k * 5 + 3] + s->M[k * 5 + 4];
     float outer = t->outer_scale * 0.2f * s->hh * 0.30f, sharp = -t->sharp_band_pt;
     if (xr) xr->outer_px = outer;

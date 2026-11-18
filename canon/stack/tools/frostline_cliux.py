@@ -15,7 +15,6 @@ ALIASES = {'list': 'apps', 'ls': 'apps', 'ui': 'ui-tree', 'tree': 'ui-tree', 'lo
 VERB_HINTS = {
     'tap-text': 'frostline tap --text TEXT   (a ui-tree label first, else OCR)',
     'location': 'there is no location verb: the location is set at launch: frostline up NAME --location LAT,LON   (frostline up --help)',
-    'ps': 'frostline devices   (every device on this box: session, state, app)',
     'launch': 'frostline up NAME', 'start': 'frostline up NAME', 'open': 'frostline up NAME', 'boot': 'frostline up NAME',
     'install': 'frostline add PATH.app', 'uninstall': 'frostline remove NAME',
     'kill': 'frostline down', 'shutdown': 'frostline down', 'quit': 'frostline down',
@@ -173,7 +172,7 @@ EXTRA_VERBS = {
 # tooling lane r3: an example for every verb. A verb whose parser carries its own examples keeps them; the rest get these
 # (`frostline VERB --help` and `help --json`). test_surface.py parses every one with the CLI's own parser.
 EXAMPLES = {
-    'help': ['frostline help up', 'frostline help --all', 'frostline help --json', 'frostline help time'],
+    'help': ['frostline help up', 'frostline help --all', 'frostline help --json', 'frostline help time', 'frostline help first-hour'],
     'test': ['frostline test path/to/test-products --list', 'frostline test path/to/test-products --junit out.xml'],
     'selftest': ['frostline selftest --json'],
     'snapshot': ['frostline snapshot'],
@@ -184,7 +183,8 @@ EXAMPLES = {
     'double-tap': ['frostline double-tap 201 437'],
     'pinch': ['frostline pinch 201 437 1.5', 'frostline pinch 201 437 0.5 800'],
     'multitouch': ['frostline multitouch paths.json'],
-    'wait-stable': ['frostline wait-stable 500 --timeout 15'],
+    'wait-stable': ['frostline wait-stable 500 --timeout 15', 'frostline wait-stable 500 --or-after 5',
+                    'frostline wait-stable 500 --ignore 0,100,402,300'],
     'wait-home': ['frostline wait-home --timeout 60'],
     'back': ['frostline back', 'frostline back --expect-visible "Home"'],
     'restart-app': ['frostline restart-app'],
@@ -201,13 +201,74 @@ EXAMPLES = {
 
 # The release a verb or flag first shipped in, for the ones added from 4.37.5 on: `help --json` carries it as `since`, and
 # the agent docs mark the same verbs. An agent on an older kit sees from `frostline --version` what it does not have yet.
+# The first-hour path, kept once: `frostline help first-hour` prints it, the MCP tool first_hour returns it, and the agent
+# docs show the same commands (tests/test_first_hour.py holds the three together). Each step: what it is for, the command,
+# the MCP tool with arguments that fit its schema, and how to tell it worked.
+FIRST_HOUR = [
+    {'goal': 'check the machine', 'cli': 'frostline doctor --host --json', 'tool': 'doctor', 'arguments': {'host': True},
+     'ok_when': 'ok is true; otherwise do what next says and run it again'},
+    {'goal': 'add your build (once per build: .app, .zip or .tar.gz)', 'cli': 'frostline add MyApp.app', 'tool': 'add',
+     'arguments': {'source': '/home/me/MyApp.app'}, 'ok_when': 'the result names the app; frostline apps lists it'},
+    {'goal': 'launch it', 'cli': 'frostline up MyApp --minutes 60 --json', 'tool': 'up', 'arguments': {'app': 'MyApp', 'minutes': 60},
+     'ok_when': 'state is ready (it returns at the first screen); remaining_s in status says how long the session has left'},
+    {'goal': 'see the screen', 'cli': 'frostline look --json', 'tool': 'look', 'arguments': {'labels': 20},
+     'ok_when': 'verdict is ok and labels lists what is on screen; blank or unchanged says so'},
+    {'goal': 'act on a label', 'cli': 'frostline tap-label "Sign in" --wait 5', 'tool': 'tap_label',
+     'arguments': {'label': 'Sign in', 'wait': 5}, 'ok_when': 'ok is true; a missing label fails with what is visible instead'},
+    {'goal': 'wait on a condition, never on a clock', 'cli': 'frostline wait-for "Loading" --gone --timeout 20', 'tool': 'wait_for',
+     'arguments': {'label': 'Loading', 'gone': True, 'timeout': 20}, 'ok_when': 'ok is true before the timeout'},
+    {'goal': 'check that the step did what you assumed', 'cli': 'frostline expect --visible "Welcome" --step signed-in', 'tool': 'expect',
+     'arguments': {'visible': ['Welcome'], 'step': 'signed-in'},
+     'ok_when': 'ok is true; a failure (exit 16) names the step and says what is on screen instead'},
+    {'goal': 'measure: frame rate, memory, CPU', 'cli': 'frostline stats --seconds 5 --json', 'tool': 'stats', 'arguments': {'seconds': 5},
+     'ok_when': 'the numbers are there; app_fps is null with a reason for apps that do not draw with Metal'},
+    {'goal': 'record a clip', 'cli': 'frostline record /tmp/take --seconds 5 --video', 'tool': 'record',
+     'arguments': {'action': 'run', 'seconds': 5, 'video': True}, 'ok_when': 'the summary counts frames and names the video'},
+    {'goal': 'clean up', 'cli': 'frostline down --all --wait', 'tool': 'down_all', 'arguments': {},
+     'ok_when': 'every device of yours is stopped and nothing is left over'},
+    {'goal': 'afterwards: what the run was and how it ended', 'cli': 'frostline run show --json', 'tool': 'run_show',
+     'arguments': {'run': 'last'}, 'ok_when': 'state is ended and end.cause is down; logs with run "last" has its lines'},
+]
+FIRST_HOUR_RULES = [
+    'Wait on a condition (wait-for, find --wait, tap-label --wait, wait-stable, wait --for ...), never on a clock and never '
+    'in a loop around ui-tree, status or a process list.',
+    'Check, do not guess: put --expect-visible / --expect-gone / --expect-change / --expect-navigated on the action or run '
+    'expect after it (over MCP: the expect tool after the action).',
+    'Ask the command, not the files: status, ps, run show, logs --run last, doctor, gc --dry-run. Every failure has error, '
+    'message and next (what to run next).',
+]
+
+
+def first_hour(version=None):
+    """the first-hour path as one object (frostline help first-hour --json; MCP first_hour)"""
+    return {'ok': True, 'cmd': 'help', 'topic': 'first-hour', 'version': version,
+            'steps': [dict(step=i + 1, **st) for i, st in enumerate(FIRST_HOUR)], 'rules': list(FIRST_HOUR_RULES),
+            'more': 'frostline help --json   (every verb, option and example; over MCP: the help tool)'}
+
+
+def first_hour_lines():
+    w = max(len(st['cli']) for st in FIRST_HOUR)
+    out = ['The first hour, in order:', '']
+    out += ['  %2d  %s   %s' % (i + 1, st['cli'].ljust(w), st['goal']) for i, st in enumerate(FIRST_HOUR)]
+    out += ['', 'Three rules:'] + ['  - ' + r for r in FIRST_HOUR_RULES]
+    out += ['', 'As JSON, with the MCP tool and arguments of each step: frostline help first-hour --json']
+    return out
+
+
 SINCE = {
     'expect': '4.37.5', 'help': '4.37.5',
+    'wait': '4.37.6', 'look': '4.37.6', 'stats': '4.37.6', 'ps': '4.37.6', 'gc': '4.37.6', 'run': '4.37.6',
+    'capture': '4.37.6',
 }
 SINCE_FLAGS = {   # (verb, flag): release
     ('up', '--minutes'): '4.37.5',          # any whole number of minutes
     ('record', '--native'): '4.37.5',
     ('tap', '--expect-visible'): '4.37.5',  # and the other --expect-* options, on every input verb
+    ('down', '--all'): '4.37.6', ('logs', '--run'): '4.37.6', ('logs', '--service'): '4.37.6',
+    ('ui-tree', '--text'): '4.37.6', ('up', '--framestats'): '4.37.6',
+    ('record', '--status'): '4.37.6', ('record', '--start-on-motion'): '4.37.6', ('expect', '--pixel'): '4.37.6',
+    ('flow', '--strict'): '4.37.6', ('tap-label', '--strict'): '4.37.6',   # and --strict / --no-wait on the other input verbs
+    ('wait-stable', '--or-after'): '4.37.6', ('up', '--timezone'): '4.37.6',
 }
 
 

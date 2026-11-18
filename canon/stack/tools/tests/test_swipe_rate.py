@@ -44,7 +44,7 @@ class SwipeRate(unittest.TestCase):
 
     def test_kill_switch_restores_the_cap(self):
         with patch.dict(os.environ, {'FROSTLINE_SWIPE_MAX_MOVES': '120'}):
-            self.assertEqual(F.plan_swipe(200, 700, 200, 200, 10000), old_plan(200, 700, 200, 200, 10000))
+            self.assertEqual(F.plan_swipe(200, 700, 200, 200, 10000, kick=False), old_plan(200, 700, 200, 200, 10000))   # lab 5 r6: without the start kick
 
     def test_long_multitouch_is_not_resampled(self):
         path = [[(t, 200 + t / 100.0, 400) for t in range(0, 6501, 50)]]

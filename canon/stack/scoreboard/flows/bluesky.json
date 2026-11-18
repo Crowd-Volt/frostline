@@ -33,43 +33,28 @@
     "until_wait": 8
    },
    {
-    "tap_label": "my-server.com"
-   },
-   {
-    "wait": 1.5
-   },
-   {
-    "type": "http://localhost:2583"
+    "type": "http://localhost:2583",
+    "focus": "my-server.com",
+    "note": "lab 4 t97 fixed waits b2: type taps the field first (was tap_label + fixed 1.5 s)"
    },
    {
     "tap_label": "Done"
    },
    {
-    "wait": 2
-   },
-   {
-    "tap_label": "Username or email address"
-   },
-   {
-    "wait": 1.5
-   },
-   {
     "type": {
      "secret": "bluesky.identifier"
     },
-    "no_verify": true
-   },
-   {
-    "tap_label": "Password"
-   },
-   {
-    "wait": 1.5
+    "no_verify": true,
+    "focus": "Username or email address",
+    "note": "lab 4 t97 fixed waits b2: the field is tapped once it is on screen after Done (was tap + fixed 2 s + 1.5 s)"
    },
    {
     "type": {
      "secret": "bluesky.password"
     },
-    "no_verify": true
+    "no_verify": true,
+    "focus": "Password",
+    "note": "lab 4 t97 fixed waits b2: was tap + fixed 1.5 s"
    },
    {
     "tap_label": "Sign in",
@@ -88,10 +73,6 @@
    },
    {
     "type": "Frostline fixture post"
-   },
-   {
-    "wait": 2,
-    "note": "the composer takes the text before Publish enables (a tap 0.25 s after typing did nothing)"
    },
    {
     "tap_any": [
@@ -123,14 +104,12 @@
     "note": "canon4.37: the composer's first-use hint (\"Psst! You can edit who can interact with this post.\") is a modal view: with #567 it hides the composer, Publish included (MEASURED 11-16: after Not Now the tree was the hint and the keyboard only), and a tap ON the hint does not close it (MEASURED: tapped, still there). A tap outside it does: here in the composer's text area, harmless when no hint is up. Before #567 the first Publish tap behind the hint did this."
    },
    {
-    "wait": 1
-   },
-   {
     "tap_label": "Publish post",
     "until_gone": "Publish post",
     "until_wait": 8,
     "tries": 3,
-    "note": "canon4.21: the composer's first-use hint (\"Psst! You can edit who can interact with this post.\") takes the first tap to dismiss itself when it is up (MEASURED canon4.20 r5/r7: tap ok, composer stayed with the hint on screen)"
+    "note": "canon4.21: the composer's first-use hint (\"Psst! You can edit who can interact with this post.\") takes the first tap to dismiss itself when it is up (MEASURED canon4.20 r5/r7: tap ok, composer stayed with the hint on screen) | lab 4 t97 fixed waits b2: waits for the Publish post button (was a fixed 1 s before it)",
+    "wait": 10
    },
    {
     "expect_gone": "Publish post",

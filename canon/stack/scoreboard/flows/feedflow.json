@@ -43,8 +43,8 @@
     "until_wait": 8
    },
    {
-    "wait": 2.5,
-    "note": "the sheet finishes presenting before its field is tapped"
+    "wait_stable": 500,
+    "note": "lab 4 t96: the input before has had its effect (was a fixed 2.5 s wait)"
    },
    {
     "tap": [
@@ -54,7 +54,8 @@
     "note": "the Feed URL field (its label node sits above it)"
    },
    {
-    "wait": 2.5
+    "wait_stable": 500,
+    "note": "lab 4 t96: the input before has had its effect (was a fixed 2.5 s wait)"
    },
    {
     "type": "http://127.0.0.1:18990/feeds/frostline.xml"
@@ -64,17 +65,12 @@
     "note": "lab 2 t114 (#567): 'Timeline, 2' is in the navigation drawer under the feed sheets, hidden until they close; checked after Close (step 11)"
    },
    {
-    "wait": 3
-   },
-   {
-    "tap_label": "Close"
-   },
-   {
-    "wait": 1.5
+    "tap_label": "Close",
+    "wait": 10
    },
    {
     "tap_label": "Timeline, 2",
-    "wait": 20
+    "wait": 20.0
    },
    {
     "expect": "Hello from the scoreboard",

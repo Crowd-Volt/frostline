@@ -209,6 +209,12 @@ def main():
         device_locale = device_language.replace('-', '_')
     device_language, device_locale = device_language or 'en-US', device_locale or 'en_US'
     tokens -= set(langs) | set(locs_fmt)
+    # lab 5 r11: tz.<zone with . for /> = the device time zone (frostline up --timezone; run.py --device-timezone). No token:
+    # the device has no zone files and is on UTC, as before.
+    tzs = [t for t in tokens if t.startswith('tz.')]
+    assert len(tzs) <= 1 and all(re.fullmatch(r'tz\.[A-Za-z0-9_-]{1,32}(\.[A-Za-z0-9_-]{1,32}){0,2}', t) for t in tzs), args.variant
+    device_timezone = tzs[0][len('tz.'):].replace('.', '/') if tzs else None
+    tokens -= set(tzs)
     uis = [t for t in tokens if t in ('uislight', 'uisdark')]
     assert len(uis) <= 1, args.variant
     tokens -= set(uis)
@@ -844,6 +850,7 @@ def main():
         flags += ['--app-argument=' + x]   # canon4.10 P87 (lab 2 P80)
     flags += ['--device-language', device_language, '--device-locale', device_locale] + \
         (['--device-locale-force'] if device_locale_force else [])   # lab 4 t92
+    flags += ['--device-timezone', device_timezone] if device_timezone else []   # lab 5 r11
     # canon4.10 H12: lab 3 verdict25 (P89-P94) is on by default for generic apps and XCTest runs, as lab 3 runs them
     # (xct_drive5.sh: XCT_HID_TOLERANT/HOST_SYSTEM_CF/BOOTSTRAP_REPLY/FF_RETRY default 1); DemoApp keeps its validated
     # path unless l3v25 is given; nol3v25 = off.

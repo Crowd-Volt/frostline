@@ -1,0 +1,69 @@
+From cb5e314d8dba2b1b65ef931c8020cc8b7b647282 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Tue, 17 Nov 2026 16:29:48 +0000
+Subject: [PATCH] feat(iridium): integer bit counts:
+ llvm.ctpop/cttz/ctlz/bitreverse and air.popcount/ctz/clz (0057)
+
+---
+ src/iridium/air.cpp | 45 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 45 insertions(+)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 9783cc8..1d75a32 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -2328,6 +2328,51 @@ static bool translateAirIntrinsic(Iridium::SPIRV::Builder& builder, LLVMValueRef
+ 		return false;
+ 	}
+ 
++	// lab 3 v131 (Iridium 0057): integer bit counts. flmslc's prelude lowers MSL popcount/ctz/clz to llvm.ctpop / llvm.cttz /
++	// llvm.ctlz (and a bit loop may become llvm.bitreverse); the Metal compiler emits air.popcount / air.ctz / air.clz. 32-bit
++	// lanes (Vulkan's OpBitCount, FindLsb and FindUMsb are 32-bit; the prelude splits wider types). A zero input gives the
++	// width in MSL and in LLVM without is_zero_poison; FindLsb and FindUMsb give -1 there, so ctz selects 32 and clz is
++	// 31 - FindUMsb. (DemoApp's globe effect calls ctz(mask) in two passes: its whole library failed to build before.)
++	if (parts.size() == 3 && ((parts[0] == "llvm" && (parts[1] == "ctpop" || parts[1] == "cttz" || parts[1] == "ctlz" || parts[1] == "bitreverse")) ||
++	                          (parts[0] == "air" && (parts[1] == "popcount" || parts[1] == "ctz" || parts[1] == "clz")))) {
++		auto typeInfo = builder.reverseLookupType(type);
++		ResultID scalar = type;
++		size_t lanes = 1;
++		if (typeInfo && typeInfo->backingType == Type::BackingType::Vector) {
++			scalar = typeInfo->targetType;
++			lanes = typeInfo->entryCount;
++		}
++		auto scalarInfo = builder.reverseLookupType(scalar);
++		if (!scalarInfo || scalarInfo->backingType != Type::BackingType::Integer || scalarInfo->scalarWidth != 32) {
++			throw std::runtime_error("integer bit operation on a non-32-bit integer: " + std::string(name));
++		}
++		auto constant = [&](uint32_t value) {
++			// the constant takes the operand type's signedness (Iridium declares LLVM i32 as one of the two)
++			auto c = scalarInfo->integerIsSigned ? builder.declareConstantScalar<int32_t>(int32_t(value)) : builder.declareConstantScalar<uint32_t>(value);
++			return lanes == 1 ? c : builder.declareConstantComposite(type, std::vector<ResultID>(lanes, c));
++		};
++		auto x = operand(0);
++		std::string_view op = parts[1];
++		if (op == "ctpop" || op == "popcount") {
++			resID = builder.encodeOp(Opcode::BitCount, type, { x });
++		} else if (op == "bitreverse") {
++			resID = builder.encodeOp(Opcode::BitReverse, type, { x });
++		} else if (op == "ctlz" || op == "clz") {
++			auto msb = builder.encodeGLSLOp(GLSLOpcode::FindUMsb, type, { x });
++			builder.setResultType(msb, type);
++			resID = builder.encodeOp(Opcode::ISub, type, { constant(31), msb });
++		} else {
++			auto lsb = builder.encodeGLSLOp(GLSLOpcode::FindLsb, type, { x });
++			builder.setResultType(lsb, type);
++			auto boolScalar = builder.declareType(Type(Type::BooleanTag {}));
++			auto boolType = lanes == 1 ? boolScalar : builder.declareType(Type(Type::VectorTag {}, lanes, boolScalar));
++			auto isZero = builder.encodeOp(Opcode::IEqual, boolType, { x, constant(0) });
++			builder.setResultType(isZero, boolType);
++			resID = builder.encodeOp(Opcode::Select, type, { isZero, constant(32), lsb });
++		}
++		return true;
++	}
++
+ 	if (parts.size() < 3 || parts[0] != "air") {
+ 		return false;
+ 	}
+-- 
+2.43.0
+

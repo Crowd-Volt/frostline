@@ -26,6 +26,7 @@ CLI = Path(__file__).resolve().with_name('frostline.py')
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_config as FC   # noqa: E402  canon4.11 H13: one resolver
 STATE = FC.resolve().agent
+STATE_ROOT = FC.resolve().state   # lab 5 r9: run directories (RUN/expect) live under the state root, not the agent folder
 KIT_HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
 
 
@@ -76,6 +77,7 @@ TOOLS = [
           'metro': {'type': 'boolean', 'description': 'with app: keep the per-run Metro front (dev-client apps)'},
           'ui_timeout': num('seconds to wait for the first UI frame (default 300)'),
           'doctor': {'type': 'boolean', 'description': 'live doctor probes and a report at down'},
+          'framestats': {'type': 'boolean', 'description': 'an app that draws with Metal logs its own frame statistics, so the stats tool can report the app\'s frame rate'},
           'appearance': {'type': 'string', 'enum': ['light', 'dark'], 'description': 'scene appearance (as simctl ui appearance)'},
           'software_keyboard': {'type': 'boolean', 'description': 'draw the iOS software keyboard'},
           'name': {'type': 'string', 'description': 'session name ([0-9A-Za-z.-]+); default agent-<UTC time>'},
@@ -88,6 +90,9 @@ TOOLS = [
           'cpus': {'type': 'string', 'description': 'devices: CPU budget auto (default: a fair block of the host CPUs), share, '
                    'all, or a list like 0-2,5'},
           'slots': {'type': 'integer', 'description': 'with cpus auto, split the host into at least this many blocks'},
+          # lab 3 v132: the screen scale the app sees, as `up --scale` (MCP had no way to ask for 3x)
+          'scale': {'type': 'integer', 'enum': [1, 2, 3], 'description': 'the screen scale the app sees (3 = an iPhone 17\'s '
+                    '1206x2622 px; default: the kit\'s). Screenshots stay 402x874 points'},
           # lab 4 L4-0201
           'time_scale': {'type': 'integer', 'description': 'run the device clocks at 1/N (2..1000) so a slow renderer completes every '
                          'frame (slow-motion capture: record with slowmo N)'},
@@ -103,7 +108,9 @@ TOOLS = [
           'location': {'type': 'string', 'description': 'the simulated location LAT,LON'},
           # lab 4 t92
           'language': {'type': 'string', 'description': 'the device language, e.g. fr-FR (default: the device\'s; a new device has en-US)'},
-          'locale': {'type': 'string', 'description': 'the device region format, e.g. fr_FR (default: from language, else en_US)'}})),
+          'locale': {'type': 'string', 'description': 'the device region format, e.g. fr_FR (default: from language, else en_US)'},
+          'timezone': {'type': 'string', 'description': 'the device time zone, e.g. America/New_York (default: the caller\'s TZ, else '
+                       'the host\'s zone); the status bar clock and the app\'s dates follow it'}})),
     ('apps', 'List the apps added on the Frostline box (frostline add): name, version, bundle id. Pass a name as up\'s app.', obj()),
     ('down', 'End the session: PID-scoped teardown of this launch only; reports leftover processes (should be []).', obj()),
     ('relaunch', 'Native app relaunch: kill and restart the app process (with its system host processes) while DNS-SD, the Metro front, the app data and the caches stay warm. Returns when home shows data, '
@@ -115,7 +122,10 @@ TOOLS = [
           'force': {'type': 'boolean', 'description': 'with clear_state: also delete a shared group container'}})),
     ('status', 'Session state, app pid, uptime, remaining launch time (details: true adds the boot timeline and receipts).',
      obj({'details': {'type': 'boolean', 'description': 'the full record (boot timeline, mounts, receipts; a few KB)'}})),
-    ('screenshot', 'The current screen as a 402x874 PNG (1 px = 1 pt).', obj()),
+    ('screenshot', 'The current screen as a PNG: the presented 402x874 frame (1 px = 1 pt) by default; native: true renders it at '
+                   'the scale the app sees (3x: 1206x2622, Apple\'s @3x screenshot size), scale picks 1, 2 or 3 with native.',
+     obj({'native': {'type': 'boolean', 'description': 'render at the scale the app sees instead of the 402x874 frame (~0.1-0.5 s)'},
+          'scale': {'type': 'integer', 'enum': [1, 2, 3], 'description': 'with native: render at this scale'}})),
     ('tap', 'Tap at a point (points = pixels; 402x874, origin top-left).',
      obj({'x': num('x in points'), 'y': num('y in points'), 'hold_ms': {'type': 'integer', 'description': 'press duration (default 80)'}},
          ('x', 'y'))),
@@ -167,22 +177,87 @@ TOOLS = [
                                                          'face-up', 'face-down']},
               'wait': num('seconds to wait for the interface to turn (default 3)')}, ('orientation',)))]
       if cli_has('rotate') else []),   # lab 4 L4-0216: listed only when the kit's CLI has it
+    *([('appearance', 'Switch the running device to light or dark, as simctl ui appearance does; the app gets the '
+                      'trait change live. Returns how many app scenes took it; it survives relaunch.',
+        obj({'style': {'type': 'string', 'enum': ['light', 'dark']},
+             'wait': num('app seconds to wait for the app to apply it (default 3)')}, ('style',)))]
+      if cli_has('appearance') else []),
     ('ui_tree', 'The app\'s view tree: labelled/texted/identified views with frames and tap centres.',
      obj({'all': {'type': 'boolean', 'description': 'every view, not only labelled ones'},
           'compact': {'type': 'boolean', 'description': 'short rows (default true)'}})),
     ('find', 'Like tap_label without the tap: is a visible element with this label/text on screen, and where.',
      obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean'}, 'wait': tdur('seconds to keep looking')}, ('label',))),
-    ('wait_stable', 'Wait until the screen content stops changing for ms milliseconds.',
-     obj({'ms': tdur('stable time in ms (default 1000)'), 'timeout': tdur('seconds (default 15)')})),
-    ('logs', 'App logs: js (console/RN errors, default), native (app stderr: NSLog lines and runtime messages) or app_stdout.',
-     obj({'source': {'type': 'string', 'enum': ['js', 'native', 'app_stdout']}, 'since': num('js only: the last S seconds'),
+    ('wait_stable', 'Wait until the screen stops changing for ms milliseconds; a spinner or a blinking caret does not count. On a '
+                    'screen that never stops (a game menu, a map, a video) pass or_after: the call then returns ok with still: '
+                    'false, the moving rectangle (animating), its share of the screen (moving_pct), the labels inside it and '
+                    'loop_ms when the same frames repeat, instead of failing at timeout. region / ignore choose what is '
+                    'watched.',
+     obj({'ms': tdur('stable time in ms (default 1000)'), 'timeout': tdur('seconds (default 15)'),
+          'or_after': tdur('seconds: answer still: false with what is moving after this long, instead of a timeout'),
+          'region': {'type': 'array', 'items': {'type': 'string'}, 'description': 'watch only these rectangles, each "X,Y,W,H" in points'},
+          'ignore': {'type': 'array', 'items': {'type': 'string'}, 'description': 'do not watch these rectangles, each "X,Y,W,H" in points'},
+          'allow_moving': num('percent of the screen that may keep moving (default 12)'),
+          'whole': {'type': 'boolean', 'description': 'every pixel must be still, spinners too'}})),
+    ('gc_plan', 'Disk: free space against the floor launches refuse below, and what Frostline keeps that can go (old run records) '
+                'with sizes. Read-only (a dry run): removing is `frostline gc --yes` in a shell. Never lists a pinned or live run. Example: {}',
+     obj({'older_than': num('only records older than this many hours (default 72)'),
+          'keep': {'type': 'integer', 'description': 'always keep the newest N of each kind (default 20)'}})),
+    ('look', 'Look at the screen in one call: returns the screenshot as an image plus one object with its size, scale, hash, '
+             'changed_vs_last (did the screen change since your last look: null on the first), changed_share, blank_pct (the '
+             'share that is one colour; near 100 with no labels = a blank screen), verdict (ok / unchanged / blank) and labels: '
+             'the visible labelled elements top to bottom with their centres in points and whether each is a button. Use it '
+             'after an action to check that it had an effect, instead of screenshot + ui_tree. Example: {"labels": 20}',
+     obj({'labels': {'type': 'integer', 'description': 'how many labels to list (default 20; 0 = none)'},
+          'native': {'type': 'boolean', 'description': 'the picture at the scale the app renders (3x for a device started with scale 3) instead of the presented frame'}})),
+    ('stats', 'Measure the running app for a window of wall seconds: app_fps (the app\'s own frame rate, from the Metal '
+              'layer\'s frame statistics: only for apps that draw with Metal on a device started with framestats; otherwise '
+              'fps is null and why/how say what to do), display (changed frames the screen showed and frames the compositor '
+              'rendered per second: NOT the app\'s frame rate), app (CPU, main-thread CPU, busiest threads) and processes '
+              '(memory now, peak and change, CPU). Use it instead of sampling /proc or reading frame-timing logs. Example: {"seconds": 5}',
+     obj({'seconds': num('the window in wall seconds (default 5, at most 120 here)')})),
+    ('ps', 'What is up on the Frostline box: each live device with its owner, app, state, age, time left and process count, and any '
+           'processes left over from sessions that ended (leftover: they should be empty). Read-only. Use it instead of pgrep. Example: {}',
+     obj({})),
+    ('down_all', 'Stop every device of yours (on a shared box only your own; never the runtime\'s background device), wait '
+                 'until none of their processes is left, and report what was stopped and anything left. Use it at the end '
+                 'of a job instead of one down per device. Example: {}',
+     obj({'timeout': num('seconds per device and for the leftover check (default 240)')})),
+    ('wait', 'Block until something is true, then return what happened (never poll with sleeps). condition: first-ui (the app '
+             'drew its first frame), ready (first screen settled), device-gone (nothing of this device is left after down), '
+             'cache-ready (the shared cache is built: launches are several times faster), background-idle (no background '
+             'job holds the box: safe to measure), run-done (run arg ended: state and cause), file (path arg exists and is '
+             'not empty, on the Frostline box). On timeout the result is an error with the last thing seen and what to run next. Example: {"condition": "ready", "timeout": 120}',
+     obj({'condition': {'type': 'string', 'enum': ['first-ui', 'ready', 'device-gone', 'cache-ready', 'background-idle', 'run-done', 'file']},
+          'arg': {'type': 'string', 'description': 'run-done: the run name (or last); file: an absolute path on the Frostline box'},
+          'timeout': num('wall seconds (default 300)')}, ('condition',))),
+    ('run_show', 'What a run was and how it ended, as one object: kit and route, the app, how it was started, boot stages, '
+                 'shared-cache state (a launch without the cache is several times slower), screen scale, time scale, renderer '
+                 'line, end cause (down, minutes ran out, failed, crashed), how many calls it saw and which logs it kept. '
+                 'run = "last" (default: this device\'s last session) or a name from run_list. Read-only. Use it instead of '
+                 'reading files under the run directory. Example: {"run": "last"}',
+     obj({'run': {'type': 'string', 'description': 'last (default) or a run name'}})),
+    ('run_list', 'The run records on the Frostline box, newest first (name, path, last change). Read-only. Example: {"limit": 5}',
+     obj({'limit': {'type': 'integer', 'description': 'at most this many (default 20)'},
+          'all': {'type': 'boolean', 'description': "also the kit's own launches (warm-up and cache builds)"}})),
+    ('logs', 'App logs: js (console/RN errors, default), native (app stderr: NSLog and crashes; the runtime\'s own lines are '
+             'hidden unless all or grep is given), app_stdout, launcher (what the launcher wrote), or service (a device '
+             'service\'s stderr; service "list" names them). run = "last" or a run name reads a finished '
+             'run\'s record instead of the live session; those lines are scrubbed of secrets.',
+     obj({'source': {'type': 'string', 'enum': ['js', 'native', 'app_stdout', 'launcher', 'service']},
+          'run': {'type': 'string', 'description': 'read this run record: last, or a name from run_list'},
+          'service': {'type': 'string', 'description': 'with source service: the service name, or "list"'},
+          'all': {'type': 'boolean', 'description': 'native: include the runtime\'s own lines'},
+          'since': num('js only: the last S seconds'),
           'tail': {'type': 'integer', 'description': 'last N lines'}, 'grep': {'type': 'string', 'description': 'regex filter'},
           'cursor': {'type': 'integer', 'description': 'byte offset returned by a previous call'},
           'level': {'type': 'string', 'enum': ['trace', 'info', 'warn', 'error', 'fatal'],
                     'description': 'js only: this level and above (React Native boundary-caught errors are error)'}})),
     ('doctor', 'Compatibility report of a run (frostline-doctor): outcome, root-cause signatures and the ranked missing '
-               'links (owner, next step). Default: the current or last session; read-only.',
-     obj({'run': {'type': 'string', 'description': 'run directory on the Frostline box (default: the session run)'}})),
+               'links (owner, next step). Default: the current or last session; read-only. host = true checks the machine '
+               'instead: free disk against the floor launches refuse below, every host tool a verb needs with one install '
+               'line, runtime, kit.',
+     obj({'run': {'type': 'string', 'description': 'run directory on the Frostline box (default: the session run)'},
+          'host': {'type': 'boolean', 'description': 'check the machine, not a run'}})),
     ('test', 'Run an XCTest bundle from an .xctestrun (xcodebuild test-without-building on Linux): hosted bundles in '
              'their test host app, logic bundles in the xctest agent; relaunches after a crash or hang, skipping tests that already '
              'started. Returns run/passed/failed/skipped/crashed and the paths of summary.json and the JUnit XML. Holds the device '
@@ -213,16 +288,28 @@ TOOLS = [
     ('restart_app', 'React Native dev builds: reload the JS bundle in place (no native relaunch).',
      obj({'timeout': num('seconds (default 90)')})),
     ('record', 'Screen capture of every presented frame with its present time (evidence clips, animations). action run (default): '
-               'record for seconds and return the summary; start: return at once, end it with action stop and the same dir. slowmo N '
+               'record for seconds and return the summary; start: return at once, end it with action stop and the same dir; status: '
+               'what a started take is doing (state, frames_written, last_present_age_app_s). The first frame is always kept; '
+               'a take in which nothing moved returns error still. slowmo N '
                '(the session must be up with time_scale N) also writes strip.png and the per-frame motion export (see motion, strip). '
                'Returns the directory with frames/, frames.json and summary.json (video.mkv with video).',
-     obj({'action': {'type': 'string', 'enum': ['run', 'start', 'stop']},
+     obj({'action': {'type': 'string', 'enum': ['run', 'start', 'stop', 'status']},
           'dir': {'type': 'string', 'description': 'output directory on the Frostline box (default: a new one under the state\'s mcp-records; '
-                  'stop: the dir start returned)'},
+                  'stop and status: the dir start returned)'},
+          'native': {'type': 'boolean', 'description': 'every frame at the app\'s scale (3x on a 3x device), rendered by the display'},
+          'start_on_motion': {'type': 'boolean', 'description': 'keep the still first frame, start the seconds clock at the first '
+                              'new frame (start the take, then do the action)'},
+          'motion_timeout': num('with start_on_motion: give up after this many app seconds without a new frame (default 30)'),
+          'min_frames': {'type': 'integer', 'description': 'default 2: a take in which the screen never changed fails with error '
+                         'still (the take is kept); 1 accepts a still take'},
           'seconds': tdur('run/start: at most this many seconds (default 10; at most 600 s on the host)'),
           'region': {'type': 'string', 'description': 'x,y,w,h in points: count frames whose pixels changed there'},
           'video': {'type': 'boolean', 'description': 'also encode video.mkv (VFR H.264) when ffmpeg is present'},
           'raw': {'type': 'boolean', 'description': 'frames.raw instead of PNGs (fastest, largest)'},
+          'native': {'type': 'boolean', 'description': 'frames at the scale the app sees (3x: 1206x2622) instead of the presented '
+                     '402x874 frame'},
+          'scale': {'type': 'string', 'enum': ['native', '1', '2', '3'], 'description': 'frame scale: native (the framebuffer '
+                    'scale, default) | 1 | 2 | 3 (above native, video upscales)'},
           'slowmo': {'type': 'integer', 'description': 'the session\'s time_scale N; implies strip and motion'},
           'strip': {'type': 'boolean', 'description': 'also write strip.png, a contact sheet at fixed app-time steps'},
           'motion': {'type': 'boolean', 'description': 'also export every frame\'s layer values to DIR/motion'},
@@ -247,9 +334,12 @@ TOOLS = [
           'timeout': tdur('seconds (default 10)')}, ('label',))),
     ('expect', 'Stop here unless the screen is what the next step assumes: every visible label is on screen, every gone label is '
                'not, the screen changes (change) or shows another screen (navigated), within timeout app seconds. On failure the '
-               'result has error "expectation", the step name, what was not met, what is on screen instead, and a screenshot '
-               'and tree file. Use it after an action instead of a fixed wait.',
+               'result has error "expectation", the step name, what was not met, what is on screen instead, the screenshot '
+               'as an image, and a screenshot and tree file. Use it after an action instead of a fixed wait.',
      obj({'visible': {'type': 'array', 'items': {'type': 'string'}}, 'gone': {'type': 'array', 'items': {'type': 'string'}},
+          'pixel': {'type': 'array', 'items': {'type': 'string'}, 'description': 'colour tests for screens without labels, in '
+                    'points: "X,Y=RRGGBB" (that point is that colour) or "X,Y,W,H=RRGGBB~T@P" (at least P % of the region is '
+                    'within T per channel); "!=" = is not'},
           'change': {'type': 'boolean'}, 'navigated': {'type': 'boolean'}, 'contains': {'type': 'boolean'},
           'timeout': tdur('seconds (default 10)'), 'step': {'type': 'string', 'description': 'a name for this step in the failure'}})),
     ('report', 'Write one scrubbed, audited .tar.gz bug bundle for the last session (never uploads); returns its path on the '
@@ -284,9 +374,25 @@ TOOLS = [
              'choices, unit), examples, global flags, units (points, app-time milliseconds, wall minutes), exit codes and '
              'aliases. Pass verb for one verb. Use it instead of guessing a flag.',
      obj({'verb': {'type': 'string', 'description': 'one verb (up, tap, record, ...); omit for all of them'}})),
+    ('first_hour', 'Call this first. The first-hour path in order: check the machine, add a build, launch, see the screen, act, '
+                   'wait on a condition, check the step, measure, record, clean up, read what the run was. Each step names '
+                   'the tool to call with arguments that fit it, the same command for a shell, and how to tell it worked; '
+                   'then the three rules that replace helper scripts. Read-only. Example: {}', obj({})),
+    ('skill', 'The agent guide shipped with this Frostline kit (SKILL.md): the first hour, the verbs that wait on a condition, '
+              'the flow file format, and what is known not to work. Read it once at the start. section: only the part whose '
+              'heading contains this text.',
+     obj({'section': {'type': 'string', 'description': 'a heading to return alone (case-insensitive substring); omit for all'}})),
     ('view_url', 'Where a human can watch the Frostline box\'s devices live (frostline view): the local URL and whether it is bound to '
                  'loopback only. Never returns the token.', obj({})),
 ]
+# lab 5 r7: the input tools wait until the screen changed and is still again and return `effect`; these two fields are the
+# CLI's --strict (error no-effect when nothing changed) and --no-wait (return when the input is delivered)
+SETTLE_TOOLS = ('tap', 'tap_label', 'tap_text', 'double_tap', 'swipe', 'hold', 'key', 'type', 'back')
+for _t in TOOLS:
+    if _t[0] in SETTLE_TOOLS:
+        _t[2]['properties'].update(
+            strict={'type': 'boolean', 'description': 'fail with error no-effect when neither the screen nor the tree changed'},
+            no_wait={'type': 'boolean', 'description': 'return as soon as the input is delivered (no effect, no settle time)'})
 # lab 4 L4-0097: every tool may target one device
 DEVICE_PROP = {'type': 'string', 'description': 'Usually omit it: your own device. On a shared (team) box your devices are named '
                                                 'after you (bob, bob-2, ... bob-16) and other names are refused; "auto" for up = '
@@ -312,17 +418,22 @@ EXAMPLES = {
     'pinch': {'x': 201, 'y': 437, 'scale': 1.5},
     'multitouch': {'fingers': [[[0, 150, 400], [300, 100, 400]], [[0, 250, 400], [300, 300, 400]]]},
     'type': {'text': 'hello'}, 'hold': {'x': 105, 'y': 165, 'ms': '600ms'}, 'key': {'name': 'return'}, 'back': {},
-    'rotate': {'orientation': 'landscape-left'}, 'ui_tree': {'compact': True},
-    'find': {'label': 'Sign in', 'contains': True, 'wait': 5}, 'wait_stable': {'ms': 500, 'timeout': 15},
+    'rotate': {'orientation': 'landscape-left'}, 'appearance': {'style': 'dark'}, 'ui_tree': {'compact': True},
+    'find': {'label': 'Sign in', 'contains': True, 'wait': 5}, 'wait_stable': {'ms': 500, 'or_after': 5},
     'logs': {'source': 'native', 'tail': 40}, 'doctor': {}, 'test': {'target': '/home/me/test-products', 'junit': '/tmp/junit.xml'},
     'snapshot': {}, 'flow': {'file': '/home/me/login.yaml'}, 'devices': {}, 'double_tap': {'x': 201, 'y': 437},
     'restart_app': {}, 'record': {'action': 'run', 'seconds': 5, 'video': True}, 'add': {'source': '/home/me/MyApp.app'},
     'push_file': {'app': 'MyApp', 'source': '/home/me/photo.jpg', 'to': 'documents'},
     'wait_for': {'label': 'Loading', 'gone': True, 'timeout': 20},
     'expect': {'visible': ['Welcome'], 'timeout': 10, 'step': 'signed-in'}, 'report': {'out': '/tmp'},
-    'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'help': {'verb': 'up'}, 'view_url': {},
+    'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'help': {'verb': 'up'}, 'first_hour': {}, 'view_url': {},
+    'skill': {'section': 'first'},
 }
-TOOLS = [(_n, _d if _n not in EXAMPLES else '%s Example: %s' % (_d.rstrip(), json.dumps(EXAMPLES[_n])), _s) for _n, _d, _s in TOOLS]
+for _n, _d, _s in TOOLS:   # a tool may carry its example at the end of its own description
+    if _n not in EXAMPLES and ' Example: ' in _d:
+        EXAMPLES[_n] = json.loads(_d.rsplit(' Example: ', 1)[1])
+TOOLS = [(_n, _d if ' Example: ' in _d or _n not in EXAMPLES else '%s Example: %s' % (_d.rstrip(), json.dumps(EXAMPLES[_n])), _s)
+         for _n, _d, _s in TOOLS]
 DEFAULT_DEVICE = None
 if '--device' in sys.argv[1:-1]:
     DEFAULT_DEVICE = sys.argv[sys.argv.index('--device') + 1]
@@ -532,6 +643,13 @@ def duration(value):
 
 
 def argv_for(name, a):
+    if name in SETTLE_TOOLS and (a.get('strict') or a.get('no_wait')):   # lab 5 r7
+        rest = {k: v for k, v in a.items() if k not in ('strict', 'no_wait')}
+        return _argv_for(name, rest) + (['--strict'] if a.get('strict') else []) + (['--no-wait'] if a.get('no_wait') else [])
+    return _argv_for(name, a)
+
+
+def _argv_for(name, a):
     a = dict(a)
     schema = next((schema for tool, _, schema in TOOLS if tool == name), {})
     for key, spec in schema.get('properties', {}).items():
@@ -558,6 +676,7 @@ def argv_for(name, a):
         flag(args, 'ui-timeout', a.get('ui_timeout'))
         flag(args, 'metro', bool(a.get('metro')))
         flag(args, 'doctor', bool(a.get('doctor')))
+        flag(args, 'framestats', bool(a.get('framestats')))   # tooling lane (audit row 8)
         flag(args, 'clear-state', bool(a.get('clear_state')))
         flag(args, 'keychain', bool(a.get('keychain')))
         flag(args, 'keep-keychain', bool(a.get('keep_keychain')))
@@ -565,6 +684,8 @@ def argv_for(name, a):
         flag(args, 'variant', v or None)
         for k in ('cpus', 'slots'):   # lab 4 L4-0100
             flag(args, k, a.get(k))
+        if a.get('scale') is not None:   # lab 3 v132
+            flag(args, 'scale', int(a['scale']))
         # lab 4 L4-0201: time scale, secrets by file path only, and the CI switches
         if a.get('time_scale') not in (None, 1):
             flag(args, 'time-scale', int(a['time_scale']))
@@ -584,6 +705,7 @@ def argv_for(name, a):
         flag(args, 'location', a.get('location'))
         flag(args, 'language', a.get('language'))   # lab 4 t92
         flag(args, 'locale', a.get('locale'))
+        flag(args, 'timezone', a.get('timezone'))   # lab 5 r11
         return args
     if name == 'double_tap':
         args = ['double-tap', a['x'], a['y']]
@@ -596,9 +718,13 @@ def argv_for(name, a):
         return args
     if name == 'record':
         act = a.get('action') or 'run'
-        if act not in ('run', 'start', 'stop'):
-            raise ValueError('record action is run, start or stop')
+        if act not in ('run', 'start', 'stop', 'status'):
+            raise ValueError('record action is run, start, stop or status')
         d = a.get('dir')
+        if act == 'status':
+            if not d:
+                raise ValueError('record status needs the dir that start returned')
+            return ['record', pos(d, 'dir'), '--status']
         if act == 'stop':
             if not d:
                 raise ValueError('record stop needs the dir that start returned')
@@ -609,8 +735,16 @@ def argv_for(name, a):
         flag(args, 'background', act == 'start')
         flag(args, 'region', a.get('region'))
         flag(args, 'slowmo', a.get('slowmo'))
-        for k in ('video', 'raw', 'strip', 'motion'):
+        if a.get('scale') is not None:
+            if str(a['scale']) not in ('native', '1', '2', '3'):
+                raise ValueError('record scale is native, 1, 2 or 3')
+            flag(args, 'scale', str(a['scale']))
+        for k in ('video', 'raw', 'native', 'strip', 'motion'):
             flag(args, k, bool(a.get(k)))
+        flag(args, 'start-on-motion', bool(a.get('start_on_motion')))   # lab 5 r6
+        flag(args, 'motion-timeout', a.get('motion_timeout'))
+        flag(args, 'min-frames', a.get('min_frames'))
+        flag(args, 'quiet', True)   # the server reads DIR/live.json (action status), not stderr
         return args
     if name == 'add':
         args = ['add', pos(a['source'], 'source')]
@@ -627,7 +761,7 @@ def argv_for(name, a):
         return args
     if name == 'expect':   # lab 5 r5
         args = ['expect']
-        for key in ('visible', 'gone'):
+        for key in ('visible', 'gone', 'pixel'):
             for label in a.get(key) or []:
                 args.append('--%s=%s' % (key, label))   # one argv word: a label can never be read as an option
         for key in ('change', 'navigated', 'contains'):
@@ -725,6 +859,12 @@ def argv_for(name, a):
         flag(args, 'up', bool(a.get('up')))
         flag(args, 'timeline', a.get('timeline'))
         return args
+    if name == 'appearance':   # lab 2 t134
+        if a['style'] not in ('light', 'dark'):
+            raise ValueError('style is light or dark')
+        args = ['appearance', a['style']]
+        flag(args, 'wait', a.get('wait'))
+        return args
     if name == 'rotate':   # lab 4 L4-0216
         if a['orientation'] not in ('portrait', 'landscape-left', 'landscape-right', 'upside-down', 'face-up', 'face-down'):
             raise ValueError('orientation is one of portrait, landscape-left, landscape-right, upside-down, face-up, face-down')
@@ -743,15 +883,54 @@ def argv_for(name, a):
     if name == 'wait_stable':
         args = ['wait-stable', a.get('ms', 1000)]
         flag(args, 'timeout', a.get('timeout'))
+        flag(args, 'or-after', a.get('or_after'))
+        for k in ('region', 'ignore'):
+            for r in a.get(k) or ():
+                flag(args, k, r)
+        flag(args, 'allow-moving', a.get('allow_moving'))
+        flag(args, 'whole', bool(a.get('whole')))
         return args
     if name == 'logs':
         args = ['logs']
         src = a.get('source', 'js')
-        flag(args, {'js': 'js', 'native': 'native', 'app_stdout': 'app-stdout'}[src], True)
-        for k in ('since', 'tail', 'grep', 'cursor', 'level'):
+        if src == 'service' or a.get('service'):
+            flag(args, 'service', a.get('service') or 'list')
+        else:
+            flag(args, {'js': 'js', 'native': 'native', 'app_stdout': 'app-stdout', 'launcher': 'launcher'}[src], True)
+        for k in ('since', 'tail', 'grep', 'cursor', 'level', 'run'):
             flag(args, k, a.get(k))
+        flag(args, 'all', bool(a.get('all')))
+        return args
+    if name == 'gc_plan':   # tooling lane (audit row 12): never --yes from a tool call
+        args = ['gc', '--dry-run']
+        flag(args, 'older-than', a.get('older_than'))
+        flag(args, 'keep', a.get('keep'))
+        return args
+    if name == 'ps':   # tooling lane (audit row 7)
+        return ['ps']
+    if name == 'stats':   # tooling lane (audit row 8)
+        secs = numeric(a.get('seconds', 5))
+        if not 0.2 <= secs <= 120:
+            raise ValueError('seconds takes 0.2 to 120')
+        return ['stats', '--seconds', '%g' % secs]
+    if name == 'down_all':
+        args = ['down', '--all', '--wait']
+        flag(args, 'timeout', a.get('timeout'))
+        return args
+    if name == 'wait':   # tooling lane (audit row 3)
+        args = ['wait']
+        flag(args, 'timeout', a.get('timeout'))
+        return args + ['--for', pos(a['condition'], 'condition')] + ([pos(a['arg'], 'arg')] if a.get('arg') else [])
+    if name == 'run_show':   # tooling lane (audit row 1)
+        return ['run', 'show'] + ([pos(a['run'], 'run')] if a.get('run') else [])
+    if name == 'run_list':
+        args = ['run', 'list']
+        flag(args, 'limit', a.get('limit'))
+        flag(args, 'all', bool(a.get('all')))
         return args
     if name == 'doctor':
+        if a.get('host'):   # tooling lane (audit rows 12, 15)
+            return ['doctor', '--host']
         return ['doctor'] + ([pos(a['run'], 'run')] if a.get('run') else [])
     if name == 'snapshot':
         return ['snapshot']
@@ -777,6 +956,8 @@ def argv_for(name, a):
         args = ['flow', pos(path, 'file')]
         flag(args, 'dry-run', bool(a.get('dry_run')))
         return args
+    if name == 'first_hour':   # tooling lane (audit row 14): the path an agent takes before it has read anything
+        return ['help', 'first-hour', '--json']
     if name == 'help':   # tooling lane (audit row 14)
         return ['help', '--json'] + ([pos(a['verb'], 'verb')] if a.get('verb') else [])
     raise ValueError('unknown tool ' + name)
@@ -795,23 +976,55 @@ def call_tool(name, a):
     pre = ['--device', dev] if dev else []
     try:
         if name == 'screenshot':
-            code, png, meta = cli(pre + ['screenshot', '-'], binary=True, timeout=60)
+            extra = ['--native'] if a.get('native') else []
+            if a.get('scale') is not None:
+                if a['scale'] not in (1, 2, 3) or isinstance(a['scale'], bool):
+                    raise ValueError('screenshot scale is 1, 2 or 3 (with native: true)')
+                extra += ['--native', '--scale', str(a['scale'])] if not extra else ['--scale', str(a['scale'])]
+            code, png, meta = cli(pre + ['screenshot', '-'] + extra, binary=True, timeout=60)
             if code == 0 and png.startswith(b'\x89PNG'):
                 return {'content': [{'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'},
                                     {'type': 'text', 'text': meta}]}
             return {'content': [{'type': 'text', 'text': meta or png.decode('utf-8', 'replace')[-2000:]}], 'isError': True}
+        if name == 'look':   # tooling lane (audit row 9): the picture as an image block, the facts as text
+            args = ['look', '--inline-png']
+            flag(args, 'labels', a.get('labels'))
+            flag(args, 'native', bool(a.get('native')))
+            code, out, err = cli(pre + args, timeout=120)
+            try:
+                o = json.loads(out.splitlines()[-1])
+            except (ValueError, IndexError):
+                o = None
+            if code == 0 and o and o.get('png_b64'):
+                png = o.pop('png_b64')
+                o.pop('path', None)   # a path in the service user's run record is no use to the caller
+                return {'content': [{'type': 'image', 'data': png, 'mimeType': 'image/png'}, {'type': 'text', 'text': json.dumps(o)}]}
+            return {'content': [{'type': 'text', 'text': out or err[-2000:]}], 'isError': True}
+        if name == 'skill':
+            r = skill_text(a.get('section'))
+            return {'content': [{'type': 'text', 'text': r.pop('text', '') or json.dumps(r)}], 'isError': not r.get('ok')}
         if name == 'view_url':
             r = view_url()
             return {'content': [{'type': 'text', 'text': json.dumps(r)}], 'isError': not r.get('ok')}
         code, out, err = cli(pre + (['devices'] if name == 'devices' else argv_for(name, a)), timeout=4 * 3600 if name == 'test' else 1800)
-    except (KeyError, ValueError, TypeError) as e:
+    except KeyError as e:   # DOGFOOD-2: `KeyError('x1')` told an agent nothing
+        req = [k for k in (next((sc for n, _d, sc in TOOLS if n == name), {}) or {}).get('required', ())]
+        return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'usage', 'message': '%s needs the argument %s'
+                                                                 % (name, e.args[0] if e.args else '?'), 'required': req,
+                                                                 'next': 'tools/list has %s\'s arguments' % name})}], 'isError': True}
+    except (ValueError, TypeError) as e:
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'usage', 'message': repr(e)})}], 'isError': True}
     except subprocess.TimeoutExpired:
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'timeout', 'message': 'CLI call timed out'})}],
                 'isError': True}
     text = out or err[-2000:] or json.dumps({'ok': code == 0, 'exit': code})
+    if name == 'help' and code == 0:
+        text = help_for_mcp(a, text)   # DOGFOOD-2 N1: the help an MCP agent reads names the arguments MCP takes
     text = shape_result(name, a, text, code)   # DOGFOOD-1 #11 / #18
     res = {'content': [{'type': 'text', 'text': text}], 'isError': code != 0}
+    if code != 0:   # lab 5 r9: an unmet expectation's screenshot is part of the answer, not a path in the service user's state
+        res['content'][0]['text'], blocks = expect_evidence(text)
+        res['content'][:0] = blocks
     if code == 0 and name in ('strip', 'motion'):   # lab 4 L4-0201: the contact sheet / curve plot as an image block
         png = image_path(name, a, out)
         if png:
@@ -821,6 +1034,122 @@ def call_tool(name, a):
     if code == 0 and name == 'record' and a.get('fetch') and (a.get('action') or 'run') != 'start':
         res['content'][:0] = record_fetch(out)   # lab 4 DOGFOOD-1 #2: the deliverable itself, not only a path on the box
     return res
+
+
+def _evidence_bytes(path, cap):
+    """the bytes of a file an unmet expectation saved (RUN/expect/ under this server's state root), or None"""
+    try:
+        real = os.path.realpath(path)
+        if os.path.islink(path) or os.path.basename(os.path.dirname(real)) != 'expect' or \
+                not (real + '/').startswith(os.path.realpath(str(STATE_ROOT)).rstrip('/') + '/') or not os.path.isfile(real) or \
+                os.path.getsize(real) > cap:
+            return None
+        with open(real, 'rb') as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def expect_evidence(text, cap=4 << 20):
+    """lab 5 r9 (canon on 4.37.5 r1, DOGFOOD-2 #11): a failed expectation named a screenshot and a tree in the run directory,
+    which only the service user can read: an agent on MCP got a path it could not open. Returns (text, blocks): the
+    screenshot as an image block, and for a caller that is not the service user the two paths become copies in their own
+    MCP output folder (or are dropped, with a line saying the image is in this result)."""
+    try:
+        lines = text.rstrip('\n').split('\n')
+        r = json.loads(lines[-1])
+    except (ValueError, IndexError):
+        return text, []
+    if not isinstance(r, dict) or r.get('error') != 'expectation':
+        return text, []
+    who, blocks = member() or caller(), []
+    mo = member_out() if who is not None else None
+    for key in ('screenshot', 'tree'):
+        src = r.get(key)
+        if not isinstance(src, str):
+            continue
+        data = _evidence_bytes(src, cap)
+        if key == 'screenshot' and data and data.startswith(b'\x89PNG'):
+            blocks.append({'type': 'image', 'data': base64.b64encode(data).decode(), 'mimeType': 'image/png'})
+        if who is None:
+            continue   # the server's own account reads the run directory
+        copy = None
+        if data is not None and mo:
+            import frostline_users as USERS
+            dst = os.path.join(mo, 'expect-' + os.path.basename(src))
+            try:   # 0660: the folder's default ACL names the caller, and the mode's group bits are that ACL's mask
+                fd = USERS.stage_open(who, dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o660)
+                with os.fdopen(fd, 'wb') as f:
+                    f.write(data)
+                copy = dst
+            except OSError as e:
+                log('expectation evidence not copied:', dst, e)
+        if copy:
+            r[key] = copy
+        else:
+            del r[key]   # never a path the caller cannot open
+            if data is None:
+                r.setdefault('evidence_error', 'the %s could not be read back from the run' % key)
+    if blocks and 'screenshot' not in r:
+        r['evidence'] = 'the screenshot is the image in this result'
+    lines[-1] = json.dumps(r)
+    return '\n'.join(lines), blocks
+def mcp_tool_args():
+    """{tool: {argument: description}} from TOOLS (the MCP side of every verb)"""
+    out = {}
+    for n, _d, schema in TOOLS:
+        props = (schema or {}).get('properties') or {}
+        out[n] = {k: (v.get('description') or v.get('type') or '') for k, v in props.items()}
+    return out
+
+
+def help_for_mcp(a, text):
+    """DOGFOOD-2 N1: `help` prints the CLI surface; over MCP each verb also says which tool runs it and the arguments that tool
+    takes, so an agent does not reach for a CLI flag the tool has no argument for"""
+    lines = text.rstrip('\n').split('\n')
+    try:
+        r = json.loads(lines[-1])
+    except (ValueError, IndexError):
+        return text
+    if not isinstance(r, dict):
+        return text
+    args = mcp_tool_args()
+    for v in r.get('verbs') or []:
+        if isinstance(v, dict) and v.get('name'):
+            tool = v['name'].replace('-', '_')
+            v['mcp'] = ({'tool': tool, 'arguments': sorted(set(args[tool]) | {'device'})} if tool in args else
+                        {'tool': None, 'note': 'not available over MCP'})
+    r['mcp_note'] = ('Over MCP call the tool named in each verb\'s "mcp" with the arguments listed there (snake_case); '
+                     'CLI flags without an argument there are not available over MCP. tools/list has each argument\'s description.')
+    lines[-1] = json.dumps(r)
+    return '\n'.join(lines)
+
+
+def skill_text(section=None, cap=64 << 10):
+    """N9b: SKILL.md over MCP (an MCP-only agent has no shell to read the kit's docs)"""
+    try:
+        import frostline_skill
+        path = frostline_skill.skill_paths()['skill']
+        body = path.read_text(errors='replace')
+    except (ImportError, OSError) as e:
+        return {'ok': False, 'error': 'not-found', 'message': 'no SKILL.md in this kit (%s)' % e, 'next': 'help'}
+    if section:
+        parts, cur, keep = [], [], False
+        for line in body.splitlines(keepends=True):
+            if line.startswith('#'):
+                if keep and cur:
+                    parts.append(''.join(cur))
+                keep, cur = section.lower() in line.lower(), []
+            if keep:
+                cur.append(line)
+        if keep and cur:
+            parts.append(''.join(cur))
+        if not parts:
+            heads = [l.strip() for l in body.splitlines() if l.startswith('#')]
+            return {'ok': False, 'error': 'not-found', 'message': 'no heading contains %r' % section, 'headings': heads[:60],
+                    'next': 'skill with one of these headings, or without section'}
+        body = ''.join(parts)
+    return {'ok': True, 'text': body[:cap] + ('\n[truncated at %d KB]' % (cap >> 10) if len(body) > cap else '')}
 
 
 def mcp_stop_hint(text):
@@ -868,8 +1197,11 @@ def record_fetch(out, cap=8 << 20):
     vp = os.path.join(d, 'video.mkv')
     vid = read_output(vp, cap)
     if vid:
-        blocks.append({'type': 'resource', 'resource': {'uri': 'file://' + vp, 'mimeType': 'video/x-matroska',
-                                                        'blob': base64.b64encode(vid).decode()}})
+        fname = '%s.mkv' % (os.path.basename(os.path.normpath(d)) or 'recording')   # DOGFOOD-2 #16: a real name, not blob .bin
+        blocks.append({'type': 'resource', 'resource': {'uri': 'file://' + vp, 'name': fname, 'title': fname,
+                                                        'mimeType': 'video/x-matroska', 'blob': base64.b64encode(vid).decode()}})
+        blocks.append({'type': 'text', 'text': json.dumps({'video': {'name': fname, 'format': 'Matroska (.mkv), H.264, variable '
+                                                                     'frame rate', 'save_as': fname}})})
     elif r.get('video') or os.path.basename(vp) in str(r):
         skipped.append('video.mkv not returned (missing, unreadable, or over %d MB)' % (cap >> 20))
     if skipped:
@@ -899,6 +1231,8 @@ def shape_result(name, a, text, code):
                         for d in r['devices'] if isinstance(d, dict) and not d.get('internal')
                         and d.get('state') not in ('ended', 'failed', 'orphaned', None)]
         r['not_listed'] = '%d ended or internal (all: true lists them)' % (n - len(r['devices']))
+        if 'live' in r:   # DOGFOOD-2 #13: the box's own background jobs (bgcache) are not anyone's live device
+            r['live'] = len(r['devices'])
     elif name in ('up', 'status') and code == 0 and not a.get('details'):
         r = {k: r[k] for k in SHORT_KEYS if k in r}
         r['details'] = 'details: true returns the full record'
@@ -941,15 +1275,21 @@ def reply(mid, result=None, error=None):
 
 # What a client shows its model before the first call: the order of work, and which tool answers which question.
 INSTRUCTIONS = (
-    'Frostline runs iOS simulator apps on this ARM64 Linux machine. First hour: doctor (is the machine ready), add (install a '
-    'build), up (launch; returns at the first screen), ui_tree (the screen as text; screenshot only when you need pixels), '
-    'tap_label / tap / type / swipe / back to drive, expect to check that a step did what you assumed, record for a clip, '
-    'report for a bug bundle, down when done. '
-    'Wait on a condition, never on a clock: wait_for (a label appears or goes), find with wait, tap_label with wait, '
-    'wait_stable (the screen is still). Durations are app time; the help tool with verb "time" explains units on a slowed device. '
+    'Frostline runs iOS simulator apps on this ARM64 Linux machine. Call first_hour once: it returns the steps below with '
+    'the arguments of each. First hour: doctor (is the machine ready), add (install a '
+    'build), up (launch; returns at the first screen), look (the screen in one call: picture, labels, did it change) or '
+    'ui_tree (the screen as text), tap_label / tap / type / swipe / back to drive, expect to check that a step did what you '
+    'assumed, record for a clip, stats for frame rate, memory and CPU, report for a bug bundle, down_all when done (it '
+    'also checks nothing is left; ps shows what is up). '
+    'Wait on a condition, never on a clock: wait (ready, device-gone, cache-ready, background-idle, run-done, file), '
+    'wait_for (a label appears or goes), find with wait, tap_label with wait, wait_stable (the screen is still). '
+    'Durations are app time; the help tool with verb "time" explains units on a slowed device. '
     'Every result has ok; a failure carries error, message and next (what to call next). status says how long the session '
-    'has left; logs and doctor explain a failure. Paths in arguments are paths on this machine, not yours. '
-    'The help tool lists every verb, option and example; view_url says where a human can watch.')
+    'has left; run_show says what a run was and how it ended; logs (run "last" for a finished run) and doctor explain a '
+    'failure: never read files under the state folder. gc_plan shows disk and what can be removed. '
+    'Paths in arguments are paths on this machine, not yours. '
+    'The help tool lists every verb, option and example (each verb names its MCP tool and arguments); the skill tool returns '
+    'the agent guide; view_url says where a human can watch.')
 
 
 def handle(msg):

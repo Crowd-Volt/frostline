@@ -33,8 +33,7 @@ import frostline_cliux as CU   # noqa: E402
 import frostline_mcp as M      # noqa: E402
 sys.argv = _argv
 
-# option help that must name a device service: the name is the value the user passes
-INTERNAL_OK = {('logs', '--service')}
+INTERNAL_OK = set()   # (verb, flag) whose help may use an internal word; none today
 
 
 def cli():
@@ -148,7 +147,7 @@ class McpTools(unittest.TestCase):
         names = {n for n, _, _ in M.TOOLS}
         for w in re.findall(r'\b[a-z]+(?:_[a-z]+)+\b', M.INSTRUCTIONS):
             self.assertIn(w, names, 'the server instructions name a tool that does not exist: %s' % w)
-        for w in ('doctor', 'add', 'up', 'expect', 'record', 'report', 'down', 'help', 'status', 'logs'):
+        for w in ('doctor', 'add', 'up', 'look', 'wait', 'expect', 'record', 'stats', 'report', 'down_all', 'ps', 'run_show', 'help', 'status', 'logs'):
             self.assertIn(w, names)
             self.assertRegex(M.INSTRUCTIONS, r'\b%s\b' % w)
 
@@ -174,7 +173,7 @@ class ShippedDocs(unittest.TestCase):
         for d, name in ((DC.AGENT_DOCS, 'SKILL.md'), (DC.AGENT_DOCS, 'AGENTS.md'), (DC.KIT_DOCS, 'ALPHA-QUICKSTART.md')):
             text = (d / name).read_text()
             self.assertIn('first hour', text.lower(), name)
-            for verb in ('doctor --host', 'add ', 'up ', 'wait-for ', 'record ', 'down'):
+            for verb in ('doctor --host', 'add ', 'up ', 'look', 'wait-for ', 'record ', 'down --all --wait'):
                 self.assertIn('frostline ' + verb, text, '%s: the first-hour path lacks %s' % (name, verb))
 
     def test_release_marks_match_the_cli(self):

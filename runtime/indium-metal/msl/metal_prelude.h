@@ -447,8 +447,16 @@ float __air_smoothstep_f32(float, float, float) __asm__("air.smoothstep.f32");
 FLMSL_INLINE float smoothstep(float x, float y, float z) { return __air_smoothstep_f32(x, y, z); }
 float __air_fma_f32(float, float, float) __asm__("air.fma.f32");
 FLMSL_INLINE float fma(float x, float y, float z) { return __air_fma_f32(x, y, z); }
-FLMSL_INLINE bool isnan(float x) { return x != x; }
-FLMSL_INLINE bool isinf(float x) { return x == (float)INFINITY || x == -(float)INFINITY; }
+// lab 3 v131: by the bits, not `x != x`: clang compiles with -cl-fast-relaxed-math, which may fold a NaN test to false.
+// Vector forms (bool2/3/4) and isfinite added (DemoApp's venue-pack look shader: select(c, 0, isnan(c)) on float3).
+FLMSL_INLINE bool isnan(float x) { return (__builtin_bit_cast(uint, x) & 0x7fffffffu) > 0x7f800000u; }
+FLMSL_INLINE bool isinf(float x) { return (__builtin_bit_cast(uint, x) & 0x7fffffffu) == 0x7f800000u; }
+FLMSL_INLINE bool isfinite(float x) { return (__builtin_bit_cast(uint, x) & 0x7fffffffu) < 0x7f800000u; }
+#define FLMSL_FPCLASS_V(N) \
+FLMSL_INLINE bool##N isnan(float##N x) { bool##N r; for (uint i = 0; i < N; ++i) r[i] = isnan(x[i]) ? 1 : 0; return r; } \
+FLMSL_INLINE bool##N isinf(float##N x) { bool##N r; for (uint i = 0; i < N; ++i) r[i] = isinf(x[i]) ? 1 : 0; return r; } \
+FLMSL_INLINE bool##N isfinite(float##N x) { bool##N r; for (uint i = 0; i < N; ++i) r[i] = isfinite(x[i]) ? 1 : 0; return r; }
+FLMSL_FPCLASS_V(2) FLMSL_FPCLASS_V(3) FLMSL_FPCLASS_V(4)
 float2 __air_floor_v2f32(float2) __asm__("air.floor.v2f32");
 FLMSL_INLINE float2 floor(float2 x) { return __air_floor_v2f32(x); }
 float2 __air_ceil_v2f32(float2) __asm__("air.ceil.v2f32");
@@ -1027,6 +1035,84 @@ ushort2 reverse_bits(ushort2) __attribute__((unavailable("reverse_bits: 16-bit s
 ushort3 reverse_bits(ushort3) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
 ushort4 reverse_bits(ushort4) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));
 #endif
+// lab 3 v131: MSL 4.1 section 6.4 ctz / clz / popcount (DemoApp's globe effect calls ctz). 32-bit lanes use clang's
+// builtins (llvm.cttz / ctlz / ctpop, translated by Iridium 0057); 8-bit lanes widen, 64-bit lanes split into halves.
+// A zero input gives the lane width, as MSL defines. 16-bit types are left out, as for reverse_bits (short may be int).
+FLMSL_INLINE uint __flmsl_ctz32(uint x) { return x ? (uint)__builtin_ctz(x) : 32u; }
+FLMSL_INLINE uint __flmsl_clz32(uint x) { return x ? (uint)__builtin_clz(x) : 32u; }
+FLMSL_INLINE uint __flmsl_pop32(uint x) { return (uint)__builtin_popcount(x); }
+FLMSL_INLINE char ctz(char x) { uint u=(uint)(uchar)x; return (char)(u ? __flmsl_ctz32(u) : 8u); }
+FLMSL_INLINE char2 ctz(char2 x) { char2 r; for (uint i=0;i<2;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE char3 ctz(char3 x) { char3 r; for (uint i=0;i<3;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE char4 ctz(char4 x) { char4 r; for (uint i=0;i<4;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE uchar ctz(uchar x) { uint u=(uint)(uchar)x; return (uchar)(u ? __flmsl_ctz32(u) : 8u); }
+FLMSL_INLINE uchar2 ctz(uchar2 x) { uchar2 r; for (uint i=0;i<2;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE uchar3 ctz(uchar3 x) { uchar3 r; for (uint i=0;i<3;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE uchar4 ctz(uchar4 x) { uchar4 r; for (uint i=0;i<4;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE int ctz(int x) { return (int)__flmsl_ctz32((uint)x); }
+FLMSL_INLINE int2 ctz(int2 x) { int2 r; for (uint i=0;i<2;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE int3 ctz(int3 x) { int3 r; for (uint i=0;i<3;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE int4 ctz(int4 x) { int4 r; for (uint i=0;i<4;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE uint ctz(uint x) { return (uint)__flmsl_ctz32((uint)x); }
+FLMSL_INLINE uint2 ctz(uint2 x) { uint2 r; for (uint i=0;i<2;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE uint3 ctz(uint3 x) { uint3 r; for (uint i=0;i<3;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE uint4 ctz(uint4 x) { uint4 r; for (uint i=0;i<4;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE long ctz(long x) { ulong u=(ulong)x; uint lo=(uint)u, hi=(uint)(u>>32); return (long)(lo ? __flmsl_ctz32(lo) : 32u + __flmsl_ctz32(hi)); }
+FLMSL_INLINE long2 ctz(long2 x) { long2 r; for (uint i=0;i<2;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE long3 ctz(long3 x) { long3 r; for (uint i=0;i<3;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE long4 ctz(long4 x) { long4 r; for (uint i=0;i<4;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE ulong ctz(ulong x) { ulong u=(ulong)x; uint lo=(uint)u, hi=(uint)(u>>32); return (ulong)(lo ? __flmsl_ctz32(lo) : 32u + __flmsl_ctz32(hi)); }
+FLMSL_INLINE ulong2 ctz(ulong2 x) { ulong2 r; for (uint i=0;i<2;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE ulong3 ctz(ulong3 x) { ulong3 r; for (uint i=0;i<3;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE ulong4 ctz(ulong4 x) { ulong4 r; for (uint i=0;i<4;++i) r[i]=ctz(x[i]); return r; }
+FLMSL_INLINE char clz(char x) { return (char)(__flmsl_clz32((uint)(uchar)x) - 24u); }
+FLMSL_INLINE char2 clz(char2 x) { char2 r; for (uint i=0;i<2;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE char3 clz(char3 x) { char3 r; for (uint i=0;i<3;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE char4 clz(char4 x) { char4 r; for (uint i=0;i<4;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE uchar clz(uchar x) { return (uchar)(__flmsl_clz32((uint)(uchar)x) - 24u); }
+FLMSL_INLINE uchar2 clz(uchar2 x) { uchar2 r; for (uint i=0;i<2;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE uchar3 clz(uchar3 x) { uchar3 r; for (uint i=0;i<3;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE uchar4 clz(uchar4 x) { uchar4 r; for (uint i=0;i<4;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE int clz(int x) { return (int)__flmsl_clz32((uint)x); }
+FLMSL_INLINE int2 clz(int2 x) { int2 r; for (uint i=0;i<2;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE int3 clz(int3 x) { int3 r; for (uint i=0;i<3;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE int4 clz(int4 x) { int4 r; for (uint i=0;i<4;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE uint clz(uint x) { return (uint)__flmsl_clz32((uint)x); }
+FLMSL_INLINE uint2 clz(uint2 x) { uint2 r; for (uint i=0;i<2;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE uint3 clz(uint3 x) { uint3 r; for (uint i=0;i<3;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE uint4 clz(uint4 x) { uint4 r; for (uint i=0;i<4;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE long clz(long x) { ulong u=(ulong)x; uint lo=(uint)u, hi=(uint)(u>>32); return (long)(hi ? __flmsl_clz32(hi) : 32u + __flmsl_clz32(lo)); }
+FLMSL_INLINE long2 clz(long2 x) { long2 r; for (uint i=0;i<2;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE long3 clz(long3 x) { long3 r; for (uint i=0;i<3;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE long4 clz(long4 x) { long4 r; for (uint i=0;i<4;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE ulong clz(ulong x) { ulong u=(ulong)x; uint lo=(uint)u, hi=(uint)(u>>32); return (ulong)(hi ? __flmsl_clz32(hi) : 32u + __flmsl_clz32(lo)); }
+FLMSL_INLINE ulong2 clz(ulong2 x) { ulong2 r; for (uint i=0;i<2;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE ulong3 clz(ulong3 x) { ulong3 r; for (uint i=0;i<3;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE ulong4 clz(ulong4 x) { ulong4 r; for (uint i=0;i<4;++i) r[i]=clz(x[i]); return r; }
+FLMSL_INLINE char popcount(char x) { return (char)__flmsl_pop32((uint)(uchar)x); }
+FLMSL_INLINE char2 popcount(char2 x) { char2 r; for (uint i=0;i<2;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE char3 popcount(char3 x) { char3 r; for (uint i=0;i<3;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE char4 popcount(char4 x) { char4 r; for (uint i=0;i<4;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE uchar popcount(uchar x) { return (uchar)__flmsl_pop32((uint)(uchar)x); }
+FLMSL_INLINE uchar2 popcount(uchar2 x) { uchar2 r; for (uint i=0;i<2;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE uchar3 popcount(uchar3 x) { uchar3 r; for (uint i=0;i<3;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE uchar4 popcount(uchar4 x) { uchar4 r; for (uint i=0;i<4;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE int popcount(int x) { return (int)__flmsl_pop32((uint)x); }
+FLMSL_INLINE int2 popcount(int2 x) { int2 r; for (uint i=0;i<2;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE int3 popcount(int3 x) { int3 r; for (uint i=0;i<3;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE int4 popcount(int4 x) { int4 r; for (uint i=0;i<4;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE uint popcount(uint x) { return (uint)__flmsl_pop32((uint)x); }
+FLMSL_INLINE uint2 popcount(uint2 x) { uint2 r; for (uint i=0;i<2;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE uint3 popcount(uint3 x) { uint3 r; for (uint i=0;i<3;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE uint4 popcount(uint4 x) { uint4 r; for (uint i=0;i<4;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE long popcount(long x) { ulong u=(ulong)x; return (long)(__flmsl_pop32((uint)u) + __flmsl_pop32((uint)(u>>32))); }
+FLMSL_INLINE long2 popcount(long2 x) { long2 r; for (uint i=0;i<2;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE long3 popcount(long3 x) { long3 r; for (uint i=0;i<3;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE long4 popcount(long4 x) { long4 r; for (uint i=0;i<4;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE ulong popcount(ulong x) { ulong u=(ulong)x; return (ulong)(__flmsl_pop32((uint)u) + __flmsl_pop32((uint)(u>>32))); }
+FLMSL_INLINE ulong2 popcount(ulong2 x) { ulong2 r; for (uint i=0;i<2;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE ulong3 popcount(ulong3 x) { ulong3 r; for (uint i=0;i<3;++i) r[i]=popcount(x[i]); return r; }
+FLMSL_INLINE ulong4 popcount(ulong4 x) { ulong4 r; for (uint i=0;i<4;++i) r[i]=popcount(x[i]); return r; }
 struct float2x2 { float2 columns[2];
   float2x2() = default;
   FLMSL_INLINE constexpr float2x2(float2 c0, float2 c1) : columns{c0, c1} {}
@@ -1795,6 +1881,35 @@ struct hstore1 { __msl_real_half v; hstore1() = default; hstore1(const hstore1&)
 struct hstore2 { __msl_real_half2 v; hstore2() = default; hstore2(const hstore2&) = default; hstore2& operator=(const hstore2&) = default; FLMSL_INLINE hstore2(const __constant hstore2& o) : v(o.v) {} FLMSL_INLINE float2 __f() const { return __builtin_convertvector(v, float2); } FLMSL_INLINE float2 __f() const __constant { return __builtin_convertvector(v, float2); } FLMSL_INLINE operator float2() const { return __builtin_convertvector(v, float2); } FLMSL_INLINE operator float2() const __constant { return __builtin_convertvector(v, float2); } FLMSL_INLINE hstore2& operator=(float2 f) { v = __builtin_convertvector(f, __msl_real_half2); return *this; } };
 struct hstore3 { __msl_real_half3 v; hstore3() = default; hstore3(const hstore3&) = default; hstore3& operator=(const hstore3&) = default; FLMSL_INLINE hstore3(const __constant hstore3& o) : v(o.v) {} FLMSL_INLINE float3 __f() const { return __builtin_convertvector(v, float3); } FLMSL_INLINE float3 __f() const __constant { return __builtin_convertvector(v, float3); } FLMSL_INLINE operator float3() const { return __builtin_convertvector(v, float3); } FLMSL_INLINE operator float3() const __constant { return __builtin_convertvector(v, float3); } FLMSL_INLINE hstore3& operator=(float3 f) { v = __builtin_convertvector(f, __msl_real_half3); return *this; } };
 struct hstore4 { __msl_real_half4 v; hstore4() = default; hstore4(const hstore4&) = default; hstore4& operator=(const hstore4&) = default; FLMSL_INLINE hstore4(const __constant hstore4& o) : v(o.v) {} FLMSL_INLINE float4 __f() const { return __builtin_convertvector(v, float4); } FLMSL_INLINE float4 __f() const __constant { return __builtin_convertvector(v, float4); } FLMSL_INLINE operator float4() const { return __builtin_convertvector(v, float4); } FLMSL_INLINE operator float4() const __constant { return __builtin_convertvector(v, float4); } FLMSL_INLINE hstore4& operator=(float4 f) { v = __builtin_convertvector(f, __msl_real_half4); return *this; } };
+// lab 3 v131: packed_halfN storage in buffer structs: N 16-bit halves, alignment 2 (Metal's packed layout). packed_halfN
+// is packed_floatN in compute code; a struct field of it took 4N bytes, so DemoApp's MoonShadowInstance was 44 bytes
+// instead of Metal's 32 and instances[i] read past the buffer (a fault in llvmpipe's vertex fetch).
+struct phstore2 { __msl_real_half x; __msl_real_half y; phstore2() = default; phstore2(const phstore2&) = default; phstore2& operator=(const phstore2&) = default; FLMSL_INLINE phstore2(const __constant phstore2& o) : x(o.x), y(o.y) {} FLMSL_INLINE float2 __f() const { float2 r; r.x = (float)x; r.y = (float)y; return r; } FLMSL_INLINE float2 __f() const __constant { float2 r; r.x = (float)x; r.y = (float)y; return r; } FLMSL_INLINE operator float2() const { float2 r; r.x = (float)x; r.y = (float)y; return r; } FLMSL_INLINE operator float2() const __constant { float2 r; r.x = (float)x; r.y = (float)y; return r; } FLMSL_INLINE phstore2& operator=(float2 f) { x = (__msl_real_half)f.x; y = (__msl_real_half)f.y; return *this; } };
+struct phstore3 { __msl_real_half x; __msl_real_half y; __msl_real_half z; phstore3() = default; phstore3(const phstore3&) = default; phstore3& operator=(const phstore3&) = default; FLMSL_INLINE phstore3(const __constant phstore3& o) : x(o.x), y(o.y), z(o.z) {} FLMSL_INLINE float3 __f() const { float3 r; r.x = (float)x; r.y = (float)y; r.z = (float)z; return r; } FLMSL_INLINE float3 __f() const __constant { float3 r; r.x = (float)x; r.y = (float)y; r.z = (float)z; return r; } FLMSL_INLINE operator float3() const { float3 r; r.x = (float)x; r.y = (float)y; r.z = (float)z; return r; } FLMSL_INLINE operator float3() const __constant { float3 r; r.x = (float)x; r.y = (float)y; r.z = (float)z; return r; } FLMSL_INLINE phstore3& operator=(float3 f) { x = (__msl_real_half)f.x; y = (__msl_real_half)f.y; z = (__msl_real_half)f.z; return *this; } };
+struct phstore4 { __msl_real_half x; __msl_real_half y; __msl_real_half z; __msl_real_half w; phstore4() = default; phstore4(const phstore4&) = default; phstore4& operator=(const phstore4&) = default; FLMSL_INLINE phstore4(const __constant phstore4& o) : x(o.x), y(o.y), z(o.z), w(o.w) {} FLMSL_INLINE float4 __f() const { float4 r; r.x = (float)x; r.y = (float)y; r.z = (float)z; r.w = (float)w; return r; } FLMSL_INLINE float4 __f() const __constant { float4 r; r.x = (float)x; r.y = (float)y; r.z = (float)z; r.w = (float)w; return r; } FLMSL_INLINE operator float4() const { float4 r; r.x = (float)x; r.y = (float)y; r.z = (float)z; r.w = (float)w; return r; } FLMSL_INLINE operator float4() const __constant { float4 r; r.x = (float)x; r.y = (float)y; r.z = (float)z; r.w = (float)w; return r; } FLMSL_INLINE phstore4& operator=(float4 f) { x = (__msl_real_half)f.x; y = (__msl_real_half)f.y; z = (__msl_real_half)f.z; w = (__msl_real_half)f.w; return *this; } };
+// lab 3 v131: 16-bit storage behind buffer pointers. short/ushort are computed as 32-bit (SHORT_IS_INT), so a
+// `device const ushort *grid` was read with a 4-byte stride: wrong values, and past the buffer at large indices
+// (DemoApp's venue-pack look reads a ushort light grid). flmslc retypes such pointers and references to these.
+struct u16store { uint16_t v; u16store() = default; u16store(const u16store&) = default; u16store& operator=(const u16store&) = default; FLMSL_INLINE u16store(const __constant u16store& o) : v(o.v) {} FLMSL_INLINE operator uint() const { return v; } FLMSL_INLINE operator uint() const __constant { return v; } FLMSL_INLINE u16store& operator=(uint x) { v = (uint16_t)x; return *this; } };
+struct s16store { int16_t v; s16store() = default; s16store(const s16store&) = default; s16store& operator=(const s16store&) = default; FLMSL_INLINE s16store(const __constant s16store& o) : v(o.v) {} FLMSL_INLINE operator int() const { return v; } FLMSL_INLINE operator int() const __constant { return v; } FLMSL_INLINE s16store& operator=(int x) { v = (int16_t)x; return *this; } };
+struct u16store2 { alignas(4) uint16_t x; uint16_t y; u16store2() = default; u16store2(const u16store2&) = default; u16store2& operator=(const u16store2&) = default; FLMSL_INLINE u16store2(const __constant u16store2& o) : x(o.x), y(o.y) {} FLMSL_INLINE uint2 __f() const { uint2 r; r.x = (uint)x; r.y = (uint)y; return r; } FLMSL_INLINE uint2 __f() const __constant { uint2 r; r.x = (uint)x; r.y = (uint)y; return r; } FLMSL_INLINE operator uint2() const { uint2 r; r.x = (uint)x; r.y = (uint)y; return r; } FLMSL_INLINE operator uint2() const __constant { uint2 r; r.x = (uint)x; r.y = (uint)y; return r; } FLMSL_INLINE u16store2& operator=(uint2 f) { x = (uint16_t)f.x; y = (uint16_t)f.y; return *this; } };
+template<> struct vtr<u16store2> { static constexpr int n = 2; typedef uint e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(u16store2 a) { uint2 v = a; return __builtin_convertvector(v, V); }
+struct u16store3 { alignas(8) uint16_t x; uint16_t y; uint16_t z; uint16_t __pad; u16store3() = default; u16store3(const u16store3&) = default; u16store3& operator=(const u16store3&) = default; FLMSL_INLINE u16store3(const __constant u16store3& o) : x(o.x), y(o.y), z(o.z) {} FLMSL_INLINE uint3 __f() const { uint3 r; r.x = (uint)x; r.y = (uint)y; r.z = (uint)z; return r; } FLMSL_INLINE uint3 __f() const __constant { uint3 r; r.x = (uint)x; r.y = (uint)y; r.z = (uint)z; return r; } FLMSL_INLINE operator uint3() const { uint3 r; r.x = (uint)x; r.y = (uint)y; r.z = (uint)z; return r; } FLMSL_INLINE operator uint3() const __constant { uint3 r; r.x = (uint)x; r.y = (uint)y; r.z = (uint)z; return r; } FLMSL_INLINE u16store3& operator=(uint3 f) { x = (uint16_t)f.x; y = (uint16_t)f.y; z = (uint16_t)f.z; return *this; } };
+template<> struct vtr<u16store3> { static constexpr int n = 3; typedef uint e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(u16store3 a) { uint3 v = a; return __builtin_convertvector(v, V); }
+struct u16store4 { alignas(8) uint16_t x; uint16_t y; uint16_t z; uint16_t w; u16store4() = default; u16store4(const u16store4&) = default; u16store4& operator=(const u16store4&) = default; FLMSL_INLINE u16store4(const __constant u16store4& o) : x(o.x), y(o.y), z(o.z), w(o.w) {} FLMSL_INLINE uint4 __f() const { uint4 r; r.x = (uint)x; r.y = (uint)y; r.z = (uint)z; r.w = (uint)w; return r; } FLMSL_INLINE uint4 __f() const __constant { uint4 r; r.x = (uint)x; r.y = (uint)y; r.z = (uint)z; r.w = (uint)w; return r; } FLMSL_INLINE operator uint4() const { uint4 r; r.x = (uint)x; r.y = (uint)y; r.z = (uint)z; r.w = (uint)w; return r; } FLMSL_INLINE operator uint4() const __constant { uint4 r; r.x = (uint)x; r.y = (uint)y; r.z = (uint)z; r.w = (uint)w; return r; } FLMSL_INLINE u16store4& operator=(uint4 f) { x = (uint16_t)f.x; y = (uint16_t)f.y; z = (uint16_t)f.z; w = (uint16_t)f.w; return *this; } };
+template<> struct vtr<u16store4> { static constexpr int n = 4; typedef uint e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(u16store4 a) { uint4 v = a; return __builtin_convertvector(v, V); }
+struct s16store2 { alignas(4) int16_t x; int16_t y; s16store2() = default; s16store2(const s16store2&) = default; s16store2& operator=(const s16store2&) = default; FLMSL_INLINE s16store2(const __constant s16store2& o) : x(o.x), y(o.y) {} FLMSL_INLINE int2 __f() const { int2 r; r.x = (int)x; r.y = (int)y; return r; } FLMSL_INLINE int2 __f() const __constant { int2 r; r.x = (int)x; r.y = (int)y; return r; } FLMSL_INLINE operator int2() const { int2 r; r.x = (int)x; r.y = (int)y; return r; } FLMSL_INLINE operator int2() const __constant { int2 r; r.x = (int)x; r.y = (int)y; return r; } FLMSL_INLINE s16store2& operator=(int2 f) { x = (int16_t)f.x; y = (int16_t)f.y; return *this; } };
+template<> struct vtr<s16store2> { static constexpr int n = 2; typedef int e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(s16store2 a) { int2 v = a; return __builtin_convertvector(v, V); }
+struct s16store3 { alignas(8) int16_t x; int16_t y; int16_t z; int16_t __pad; s16store3() = default; s16store3(const s16store3&) = default; s16store3& operator=(const s16store3&) = default; FLMSL_INLINE s16store3(const __constant s16store3& o) : x(o.x), y(o.y), z(o.z) {} FLMSL_INLINE int3 __f() const { int3 r; r.x = (int)x; r.y = (int)y; r.z = (int)z; return r; } FLMSL_INLINE int3 __f() const __constant { int3 r; r.x = (int)x; r.y = (int)y; r.z = (int)z; return r; } FLMSL_INLINE operator int3() const { int3 r; r.x = (int)x; r.y = (int)y; r.z = (int)z; return r; } FLMSL_INLINE operator int3() const __constant { int3 r; r.x = (int)x; r.y = (int)y; r.z = (int)z; return r; } FLMSL_INLINE s16store3& operator=(int3 f) { x = (int16_t)f.x; y = (int16_t)f.y; z = (int16_t)f.z; return *this; } };
+template<> struct vtr<s16store3> { static constexpr int n = 3; typedef int e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(s16store3 a) { int3 v = a; return __builtin_convertvector(v, V); }
+struct s16store4 { alignas(8) int16_t x; int16_t y; int16_t z; int16_t w; s16store4() = default; s16store4(const s16store4&) = default; s16store4& operator=(const s16store4&) = default; FLMSL_INLINE s16store4(const __constant s16store4& o) : x(o.x), y(o.y), z(o.z), w(o.w) {} FLMSL_INLINE int4 __f() const { int4 r; r.x = (int)x; r.y = (int)y; r.z = (int)z; r.w = (int)w; return r; } FLMSL_INLINE int4 __f() const __constant { int4 r; r.x = (int)x; r.y = (int)y; r.z = (int)z; r.w = (int)w; return r; } FLMSL_INLINE operator int4() const { int4 r; r.x = (int)x; r.y = (int)y; r.z = (int)z; r.w = (int)w; return r; } FLMSL_INLINE operator int4() const __constant { int4 r; r.x = (int)x; r.y = (int)y; r.z = (int)z; r.w = (int)w; return r; } FLMSL_INLINE s16store4& operator=(int4 f) { x = (int16_t)f.x; y = (int16_t)f.y; z = (int16_t)f.z; w = (int16_t)f.w; return *this; } };
+template<> struct vtr<s16store4> { static constexpr int n = 4; typedef int e; static constexpr bool vec = true; };
+template<class V> FLMSL_INLINE V cvt(s16store4 a) { int4 v = a; return __builtin_convertvector(v, V); }
 } // namespace __msl
 namespace metal { template<class T, int N> using vec = T __attribute__((ext_vector_type(N))); }
 using metal::float2x2; typedef metal::float2x2 half2x2;

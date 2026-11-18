@@ -163,7 +163,7 @@ static uint64_t fg_now(void) {
 /* ---- hints from the app (glass_hint.m) ---- */
 /* lab 2 glass phase M: P line (glass_hint.m gh_material): the group's glassBackground inputs, read from the app's filter.
  * have = 1 when a P line followed the group's G line. */
-typedef struct { int have, swiftui; float blur, black, white, sat, fill[4], face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r; } fg_mat;
+typedef struct { int have, swiftui; float blur, black, white, sat, fill[4], tone, clampv, face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r; } fg_mat;
 typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHAPES], sw[FG_MAX_SHAPES], sh[FG_MAX_SHAPES]; int tinted; float sr[FG_MAX_SHAPES][4]; int scont[FG_MAX_SHAPES]; int sdfm; float M[20]; fg_mat mat; int tintm; float tint_op, Mt[20]; float smooth; int ktint; float Mk[20]; int highlight; float highlight_curvature; fg_highlight lights[2]; } fg_hint;
 static int fg_style;   /* lab 2 glass phase K: hint "A" line, the app's userInterfaceStyle (1 light, 2 dark, 0 unknown) */
 typedef struct { float x, y, w, h, radius; } fg_vhint;
@@ -491,7 +491,7 @@ static void fg_load_tuning(void) {
         K("shmodel", shadow_model) K("shgain", shadow_gain) K("shsigk", shadow_sigk) K("shoff", shadow_off_pt) K("shpow", shadow_pow)
         K("tinton", tint_on) K("smoothon", smooth_on) K("smoothscale", smooth_scale) K("morphmatch", morph_match) K("devout", devout_on) K("smoothlattice", smooth_lattice)
         K("sig0", pm_sig0) K("sigk", pm_sigk) K("sigkl", pm_sigk_l) K("chan", pm_chan) K("chanl", pm_chan_l) K("mk", pm_mk) K("mkl", pm_mk_l)
-        K("adlmax", ad_lmax) K("adlwmin", ad_lwmin) K("adlmaxl", ad_lmax_l) K("chann", pm_chan_n) K("sigkn", pm_sigk_n) K("adrel", ad_rel) K("adrell", ad_rel_l) K("adw0", ad_w0) K("adw", ad_w) K("adspan", ad_span) K("adf0", ad_f0) K("adf", ad_f) K("adlb0", ad_lb0) K("adbl", ad_bl) K("adlf0", ad_lf0) K("adfl", ad_fl) K("chcap", ch_cap)
+        K("adlmax", ad_lmax) K("adlwmin", ad_lwmin) K("tonemode", tone_mode) K("adlbmin", ad_lbmin) K("adlmaxl", ad_lmax_l) K("chann", pm_chan_n) K("sigkn", pm_sigk_n) K("adrel", ad_rel) K("adrell", ad_rel_l) K("adw0", ad_w0) K("adw", ad_w) K("adspan", ad_span) K("adf0", ad_f0) K("adf", ad_f) K("adlb0", ad_lb0) K("adbl", ad_bl) K("adlf0", ad_lf0) K("adfl", ad_fl) K("chcap", ch_cap)
 #undef K
     }
     fclose(f);
@@ -556,7 +556,7 @@ static void fg_load_hints(uint64_t now) {
             cur->n++;
         } else if (line[0] == 'P' && cur) {
             /* lab 2 glass phase M: "P key=value ..." material inputs of the group above */
-            fg_mat *m = &cur->mat; m->have = 1; m->sat = 1; m->face_op = 1;
+            fg_mat *m = &cur->mat; m->have = 1; m->sat = 1; m->face_op = 1; m->tone = 0; m->clampv = 0;
             for (char *tok = strtok(line + 1, " \n"); tok; tok = strtok(NULL, " \n")) {
                 char *eq = strchr(tok, '='); if (!eq) continue; *eq = 0; const char *v = eq + 1;
 #define PF(name, field) if (!strcmp(tok, name)) { m->field = strtof(v, NULL); continue; }
@@ -564,6 +564,7 @@ static void fg_load_hints(uint64_t now) {
                 PF("FaceOpacity", face_op) PF("InnerRefractionAmount", in_amt) PF("InnerRefractionHeight", in_h) PF("OuterRefractionAmount", out_amt)
                 PF("OuterRefractionHeight", out_h) PF("RefractionOpacity", refr_op) PF("BleedAmount", bleed) PF("ShadowOpacity", shadow_op)
                 PF("SDRShadowOpacity", sdr_shadow) PF("ShadowRadius", shadow_r)
+                PF("SDRHoldingToneWhite", tone) PF("Clamp", clampv)   /* lab 2 t137 */
 #undef PF
                 if (!strcmp(tok, "FaceColorMatrixFillColor")) sscanf(v, "%f,%f,%f,%f", &m->fill[0], &m->fill[1], &m->fill[2], &m->fill[3]);
                 if (!strcmp(tok, "src")) m->swiftui = !strncmp(v, "swiftui", 7);
@@ -836,6 +837,12 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
      * 1/k pixel space; drawn there, the glass landed at 1/k of its position (stray 22 px discs at half the 44 pt discs'
      * coordinates while a sheet was up). Such an output is left untouched; the lifted (scale 1) pass draws the glass. */
     int devout = 0, kpass = k;   /* kpass: this pass's backdrop factor (lab 3 0185 slot key), before devout draws it at k = 1 */
+    /* lab 2 t134 (MEASURED, Wikipedia "more" menu, screenshot --native at 3): a morphing GlassEffectContainer group keeps its backdrop
+     * at 0.5, so the filter sees N = 1.5 px per point while its output is the root's own 3x surface (1206x2622). That output is in
+     * the render's space, not the input's: draw there at the render's factor (the native twin of phase M's devout). Before this the
+     * group returned untouched ("not in its space") and native shots lost the menu platter that the 1x frames draw. */
+    int nxdev = up > 1 && fg_render_n > up + 0.01f && d.w > FL_SCREEN_PX_W * up + 16 && d.w <= FL_SCREEN_PX_W * fg_render_n + 16 &&
+                d.h <= FL_SCREEN_PX_H * fg_render_n + 16;
     if (k > 1 && d.w > FL_SCREEN_PX_W * scale * 1.5f + 16 && fg_tune.devout_on >= 0.5f && d.x0 <= 0 && d.y0 <= 0 &&
         d.w >= FL_SCREEN_PX_W - 2 && d.w <= FL_SCREEN_PX_W + 16) {
         /* lab 2 glass phase M (MEASURED, GlassEffectContainer morph): SwiftUI rebuilds the morphing group's backdrop at scale 0.25 and
@@ -1016,10 +1023,14 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         float ux0 = 1e9f, uy0 = 1e9f, ux1 = -1e9f, uy1 = -1e9f;
         for (int q = 0; q < sh.n; q++) { ux0 = fminf(ux0, sh.x[q]); uy0 = fminf(uy0, sh.y[q]); ux1 = fmaxf(ux1, sh.x[q] + sh.w[q]); uy1 = fmaxf(uy1, sh.y[q] + sh.h[q]); }
         int gx = (int)lrintf((ux0 + ux1) / 2 * scale), gy = (int)lrintf((uy0 + uy1) / 2 * scale);
-        if (devout) {   /* phase M: device-space output, no seeding from the 1/k capture */
-            gx = (int)lrintf((ux0 + ux1) / 2); gy = (int)lrintf((uy0 + uy1) / 2);
+        if (devout || nxdev) {   /* phase M: device-space output, no seeding from the 1/k capture */
+            float gs = devout ? 1.f : (float)fg_render_n;
+            gx = (int)lrintf((ux0 + ux1) / 2 * gs); gy = (int)lrintf((uy0 + uy1) / 2 * gs);
             dk = fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0);
-            if (!dk || best < 0 || !g_mat || !g_mat->swiftui) return;   /* SwiftUI groups only (UIKit's phase I case keeps its skip) */
+            /* SwiftUI groups only (UIKit's phase I case keeps its skip: a later lifted pass draws it). A native render has no later
+             * pass, and its output is known to be the render's space, so UIKit groups draw there too (t134: the UIKit context-menu
+             * platter, material swiftui=0). */
+            if (!dk || best < 0 || !g_mat || (!g_mat->swiftui && !nxdev)) return;
             int lx = gx - d.x0, ly = gy - d.y0;
             if (lx < 0 || ly < 0 || lx >= d.w || ly >= d.h || d.px[(long)ly * d.st + (long)lx * 4 + 3] == 0) return;
         } else
@@ -1035,7 +1046,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
      * (glass_cpu.c fg_material). Without a P line (no hint matched) the default material of the scene's appearance is used. */
     if (g_mat) {
         sh.pm = 1; sh.pm_black = g_mat->black; sh.pm_white = g_mat->white; sh.pm_sat = g_mat->sat > 0 ? g_mat->sat : 1.f;
-        memcpy(sh.pm_fill, g_mat->fill, sizeof(sh.pm_fill)); sh.pm_blur = g_mat->blur; sh.pm_refr = g_mat->refr_op;
+        memcpy(sh.pm_fill, g_mat->fill, sizeof(sh.pm_fill)); sh.pm_blur = g_mat->blur; sh.pm_refr = g_mat->refr_op; sh.pm_tone = g_mat->tone; sh.pm_clamp = g_mat->clampv;
         if (!(sh.pm_white > sh.pm_black)) sh.pm = 0;
         sh.pm_shadow = g_mat->sdr_shadow > 0 && g_mat->sdr_shadow < 1 ? g_mat->sdr_shadow : 0;   /* lab 2 t128: the group's own shadow */
         sh.pm_shadow_r = g_mat->shadow_r > 0 && g_mat->shadow_r < 200 ? g_mat->shadow_r : 0;
@@ -1057,6 +1068,11 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     }
     if (up > 1 || nx_sub) {   /* lab 2 t118: the 1x view of the capture box (in the output, N px); t129: or its own scale */
         int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sx1 = sx + RD(int, s0, 0x28), sy1 = sy + RD(int, s0, 0x2c);
+        if (nxdev) {   /* t134: the capture box from the input's N px to the output's (the render's); shaded at the render's N */
+            float r = fg_render_n / up;
+            sx = (int)floorf(sx * r); sy = (int)floorf(sy * r); sx1 = (int)ceilf(sx1 * r); sy1 = (int)ceilf(sy1 * r);
+            up = (float)fg_render_n;
+        }
         {   /* lab 2 t128: and the shadow's box (points x N), so the native shot draws the shadow as far as the 1x frame does */
             float bx0, by0, bx1, by1; fg_shadow_box(&sh, &fg_tune, &bx0, &by0, &bx1, &by1);
             int qx0 = (int)floorf(bx0 * up), qy0 = (int)floorf(by0 * up), qx1 = (int)ceilf(bx1 * up), qy1 = (int)ceilf(by1 * up);

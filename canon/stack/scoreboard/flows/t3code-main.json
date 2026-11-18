@@ -18,18 +18,13 @@
   "why": "pair with the local T3 Code server (fixture `t3`: upstream t3 serve on 127.0.0.1:3773, pairing code from t3 pair typed as a secret) -> the environment is connected -> the server's project is listed and opens a thread on that environment -> the server holds the app's paired session. Sending a task needs an AI provider (Codex/Claude sign-in): out of scope.",
   "steps": [
    {
-    "tap_label": "Dismiss",
-    "optional": true
-   },
-   {
-    "wait": 1.5
-   },
-   {
-    "tap_label": "Dismiss",
-    "optional": true
-   },
-   {
-    "wait": 1.5
+    "tap_any": [
+     "Dismiss"
+    ],
+    "repeat": 2,
+    "wait": 3,
+    "optional": true,
+    "note": "lab 4 t97 fixed waits b2: up to two Dismiss banners, each waited on (were two optional taps with fixed 1.5 s after each)"
    },
    {
     "tap_label": "Add environment",
@@ -37,19 +32,9 @@
     "until_wait": 8
    },
    {
-    "tap_label": "192.168.1.100:3773"
-   },
-   {
-    "wait": 1.5
-   },
-   {
-    "type": "127.0.0.1:3773"
-   },
-   {
-    "tap_label": "Pairing code"
-   },
-   {
-    "wait": 1.5
+    "type": "127.0.0.1:3773",
+    "focus": "192.168.1.100:3773",
+    "note": "lab 4 t97 fixed waits b2: was tap + fixed 1.5 s"
    },
    {
     "fixture_cmd": "t3",
@@ -62,10 +47,9 @@
     "type": {
      "secret": "t3.pairing_code"
     },
-    "no_verify": true
-   },
-   {
-    "wait": 1
+    "no_verify": true,
+    "focus": "Pairing code",
+    "note": "lab 4 t97 fixed waits b2: the pairing code is fetched first, then the field is tapped and typed (was tap + fixed 1.5 s before the fetch)"
    },
    {
     "tap_label": "Add environment",
@@ -75,15 +59,18 @@
     "note": "paired: Connections lists one environment"
    },
    {
-    "wait": 3,
-    "note": "lab 2 t44: let the app finish its post-pairing work before the Chats tap. T3 places New chat only from the tab bar pass at the end of the tab press animation (~0.45 s after touch-up; V T3SidebarTabBarView.swift). MEASURED under 4 devices: a tap right after pairing had its JS set showsCompose ~0.6 s after touch-up, after that pass (6/6 first-try misses); with this wait 10/10 core pass"
+    "wait_stable": 500,
+    "note": "lab 4 t97 fixed waits b2: the screen is still for 500 ms after pairing (was a fixed 3 s). lab 2 t44: let the app finish its post-pairing work before the Chats tap. T3 places New chat only from the tab bar pass at the end of the tab press animation (~0.45 s after touch-up; V T3SidebarTabBarView.swift). MEASURED under 4 devices: a tap right after pairing had its JS set showsCompose ~0.6 s after touch-up, after that pass (6/6 first-try misses); with this wait 10/10 core pass"
    },
    {
     "tap": [
      69,
      821
     ],
-    "note": "the Chats tab (an unlabelled icon in the bottom bar)"
+    "note": "the Chats tab (an unlabelled icon in the bottom bar) | lab 4 t97 fixed waits b2: re-sent until New chat shows",
+    "until": "New chat",
+    "until_wait": 10,
+    "tries": 3
    },
    {
     "expect": "New chat",

@@ -602,6 +602,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated;
     long _rotLastRequested; BOOL _rotRequestSeen; NSUInteger _emptyDiffsAccepted;   /* lab 2 C99: the client's last requested orientation (C98 acts on a change) */
     long _devicePending, _deviceApplied;   /* lab 2 C170: the device orientation to apply once the scene is up / the last one sent */
+    long _appearancePending;   /* lab 2 t134: the appearance (1 light, 2 dark) to apply once the scene is up */
     id _sceneSettings; uint64_t _createNS;
 }
 @end
@@ -1336,6 +1337,12 @@ static void CVApplyLandscapeInsets(id next, long want) {
  * scene's (the compositor rotates from them) and, for an interface orientation, publish it to the touch injector. */
 - (BOOL)sendSceneSettings:(id)next base:(id)settings parameters:(id)params connection:(id)connection identity:(id)identity
               orientation:(long)want tag:(const char *)tag {
+    return [self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:want
+                               tag:tag completion:nil];
+}
+/* lab 2 t137: the same, and `done` runs with the app's answer to the diff (nil error = the client applied it) */
+- (BOOL)sendSceneSettings:(id)next base:(id)settings parameters:(id)params connection:(id)connection identity:(id)identity
+              orientation:(long)want tag:(const char *)tag completion:(void (^_Nullable)(NSError *_Nullable error))done {
     id frozen=[next copy];
     Class diffClass=NSClassFromString(@"FBSSceneSettingsDiff");
     id diff=[diffClass respondsToSelector:@selector(diffFromSettings:toSettings:)] ?
@@ -1363,6 +1370,7 @@ static void CVApplyLandscapeInsets(id next, long want) {
         fprintf(stderr,"frostline-scene-%s update-completion orientation=%ld error=%s\n",tag,want,
             error ? error.localizedDescription.UTF8String : "none");
         if (owner) [owner record:@{@"event":event,@"orientation":@(want),@"error":error.localizedDescription ?: [NSNull null]}];
+        if (done) done(error);
     });
     return YES;
 }
@@ -1474,6 +1482,104 @@ static long CVReadDeviceOrientation(void) {
         [self record:@{@"event":@"scene-device-orientation-sent",@"device":@(device),@"from":@(current),@"to":@(want?want:current),
             @"mask":@(mask)}];
     } else @synchronized(self) { if (!_closed) _devicePending=device; }   /* retried after the next settings diff */
+}
+/* lab 2 t134 (DOGFOOD-1 5): `frostline appearance light|dark` on a running device. On a device and in the simulator SpringBoard
+ * grants every app scene its appearance in the scene settings (UIMutableApplicationSceneSettings setUserInterfaceStyle:, 1 light /
+ * 2 dark) and `simctl ui appearance` or Settings > Display change it there; UIKit then updates traitCollection and calls
+ * traitCollectionDidChange: / registerForTraitChanges. Here the touch injector writes FRAMES/appearance (1 or 2; tmp + rename,
+ * as C170's FRAMES/device-orientation) and this host sends every scene it made the settings diff. A scene made later (a view
+ * service, a relaunched UI-test target) starts in the published appearance. FROSTLINE_LIVE_APPEARANCE=0: off. */
+#define CV_APPEARANCE_FILE "/frames/appearance"
+static NSHashTable *cv_appearance_scenes;
+static long CVReadAppearance(void) {
+    int fd=open(CV_APPEARANCE_FILE,O_RDONLY|O_CLOEXEC); if (fd<0) return 0;
+    char b[16]={0}; ssize_t n=read(fd,b,sizeof(b)-1); close(fd);
+    long v=n>0 ? strtol(b,NULL,10) : 0; return v==1 || v==2 ? v : 0;
+}
+- (void)followAppearance {
+    const char *e=getenv("FROSTLINE_LIVE_APPEARANCE");
+    if (e && e[0]=='0' && !e[1]) { fprintf(stderr,"frostline-appearance off\n"); return; }
+    @synchronized([CVFrontBoardHostScene class]) {
+        if (!cv_appearance_scenes) cv_appearance_scenes=[NSHashTable weakObjectsHashTable];
+        [cv_appearance_scenes addObject:self];
+    }
+    static dispatch_once_t once;
+    dispatch_once(&once,^{
+        dispatch_queue_t q=dispatch_queue_create("org.frostline.appearance",DISPATCH_QUEUE_SERIAL);
+        dispatch_source_t t=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,q);
+        __block struct timespec seenTime={0}; __block ino_t seenIno=0;
+        { struct stat st; if (!stat(CV_APPEARANCE_FILE,&st)) { seenTime=st.st_mtimespec; seenIno=st.st_ino; } }
+        dispatch_source_set_timer(t,dispatch_time(DISPATCH_TIME_NOW,100*NSEC_PER_MSEC),100*NSEC_PER_MSEC,20*NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(t,^{
+            struct stat st; if (stat(CV_APPEARANCE_FILE,&st)) return;
+            if (st.st_ino==seenIno && st.st_mtimespec.tv_sec==seenTime.tv_sec && st.st_mtimespec.tv_nsec==seenTime.tv_nsec) return;
+            seenIno=st.st_ino; seenTime=st.st_mtimespec;
+            long v=CVReadAppearance();
+            NSArray *scenes=nil; @synchronized([CVFrontBoardHostScene class]) { scenes=cv_appearance_scenes.allObjects; }
+            fprintf(stderr,"frostline-appearance published=%ld scenes=%lu\n",v,(unsigned long)scenes.count);
+            int sent=0,same=0,pending=0,refused=0;
+            /* lab 2 t137 (#744 defect 1): "sent" is not "applied". The readback now waits (2 s at most) for the app's answer to
+             * each diff (FBSScene update completion), so the CLI's ok means the client took it, not that a diff left this host. */
+            dispatch_group_t answered=dispatch_group_create();
+            __block _Atomic int completed=0, failed=0;
+            if (v) for (CVFrontBoardHostScene *scene in scenes) {
+                dispatch_group_enter(answered);
+                int r=[scene applyAppearance:v completion:^(NSError *error) {
+                    if (error) atomic_fetch_add(&failed,1); else atomic_fetch_add(&completed,1);
+                    dispatch_group_leave(answered);
+                }];
+                if (r!=1) dispatch_group_leave(answered);
+                if (r==1) sent++; else if (r==0) same++; else if (r==2) pending++; else refused++;
+            }
+            long waited=dispatch_group_wait(answered,dispatch_time(DISPATCH_TIME_NOW,2*NSEC_PER_SEC));
+            /* lab 2 t135 (lab 4 review): the readback the CLI waits on, as C170's scene-orientation: what this host did with it */
+            char line[200]; int n=snprintf(line,sizeof line,"style=%ld scenes=%lu sent=%d same=%d pending=%d refused=%d completed=%d failed=%d timeout=%d\n",
+                                           v,(unsigned long)scenes.count,sent,same,pending,refused,atomic_load(&completed),atomic_load(&failed),waited!=0);
+            int fd=open("/frames/.scene-appearance.tmp",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+            if (fd>=0) { ssize_t w=write(fd,line,(size_t)n); close(fd);
+                if (w==n) rename("/frames/.scene-appearance.tmp","/frames/scene-appearance"); }
+        });
+        dispatch_resume(t);
+        static dispatch_source_t keep; keep=t;
+        fprintf(stderr,"frostline-appearance watching %s\n",CV_APPEARANCE_FILE);
+    });
+    long v=CVReadAppearance();
+    if (v) @synchronized(self) { _appearancePending=v; }
+}
+- (void)applyPendingAppearance {
+    long pending=0;
+    @synchronized(self) { pending=_appearancePending; }
+    if (pending) [self applyAppearance:pending completion:nil];
+}
+/* 1 sent, 0 already in that style, 2 pending (the scene is not up yet; sent after its first settings diff), -1 refused */
+- (int)applyAppearance:(long)style completion:(void (^_Nullable)(NSError *_Nullable error))done {
+    if (style!=1 && style!=2) return -1;
+    id params=nil, connection=nil, identity=nil;
+    @synchronized(self) {
+        if (_closed) return -1;
+        if (!_createSent || !_parameters || !_connection || !_identity) { _appearancePending=style; return 2; }
+        _appearancePending=0; params=_parameters; connection=_connection; identity=_identity;
+    }
+    id settings=[params settings];
+    if (!signature(settings,@selector(userInterfaceStyle),"q16@0:8")) {
+        fprintf(stderr,"frostline-appearance refused: settings class %s has no userInterfaceStyle\n",object_getClassName(settings));return -1;
+    }
+    long current=((long (*)(id,SEL))objc_msgSend)(settings,@selector(userInterfaceStyle));
+    if (current==style) { fprintf(stderr,"frostline-appearance style=%ld: no change\n",style); return 0; }
+    id next=[settings mutableCopy];
+    if (!signature(next,@selector(setUserInterfaceStyle:),"v24@0:8q16")) {
+        fprintf(stderr,"frostline-appearance refused: settings setter ABI differs (%s)\n",object_getClassName(next));return -1;
+    }
+    ((void (*)(id,SEL,long))objc_msgSend)(next,@selector(setUserInterfaceStyle:),style);
+    fprintf(stderr,"frostline-appearance style %ld -> %ld\n",current,style);
+    if ([self sendSceneSettings:next base:settings parameters:params connection:connection identity:identity orientation:0
+                            tag:"appearance" completion:done])
+    {
+        [self record:@{@"event":@"scene-appearance-sent",@"from":@(current),@"to":@(style)}];
+        return 1;
+    }
+    @synchronized(self) { if (!_closed) _appearancePending=style; }   /* retried after the next settings diff */
+    return 2;
 }
 /* lab 2 C98: runtime rotation. On a device the app asks for an interface orientation through its scene's client settings
  * (-[UIWindowScene _updateClientSettingsToInterfaceOrientation:withAnimationDuration:] writes UIApplicationSceneClientSettings
@@ -2414,6 +2520,7 @@ static uint32_t cvKeyboardContext(void) {
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
         if (!callError) [self answerOrientationRequest:argumentAt(arguments,2)];   /* lab 2 C98: the transition context carries requests */
         if (!callError) [self applyPendingDeviceOrientation];   /* lab 2 C170 */
+        if (!callError) [self applyPendingAppearance];   /* lab 2 t134 */
 #endif
         break;
     case CVInReceiveActions:

@@ -29,7 +29,7 @@ fragment float4 shapes(constant Shapes &p [[buffer(0)]]) { return p.colors[0] + 
 using namespace metal;
 struct Precision { half value; short small; float2 uv; float3 normal; };
 fragment float4 precision(constant Precision &p [[buffer(0)]]) { return float4(p.value, float(p.small), p.uv.x, p.normal.x); }
-''',[(0,2,0,'half','value'),(4,4,0,'int','small'),(8,8,0,'float2','uv'),(16,16,0,'float3','normal')])]
+''',[(0,2,0,'half','value'),(2,2,0,'short','small'),(8,8,0,'float2','uv'),(16,16,0,'float3','normal')])]
   for name,source,expected in cases:
    with self.subTest(name=name),tempfile.TemporaryDirectory() as td:
     work=Path(td);lib,_,_=m.compile_msl(source,keep=td);ir=(work/'air.ll').read_text()

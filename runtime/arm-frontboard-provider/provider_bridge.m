@@ -471,6 +471,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     if(e)[target invalidate];
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
     else if(inputs.with_lease)[target followDeviceOrientation];   /* lab 2 C170: every scene (the UI-test target's is a secondary one) */
+    if(!e && inputs.with_lease)[target followAppearance];   /* lab 2 t134 */
 #endif
     [self record:@{@"event":e?@"host-lease-refused":@"host-lease-reserved",@"errno":@(e),
         @"reason":error.localizedDescription ?: [NSNull null],@"scene_identifier":candidate->sceneIdentifier ?: [NSNull null],

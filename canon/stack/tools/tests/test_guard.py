@@ -95,7 +95,7 @@ class Timeout(unittest.TestCase):
         self.assertIn('tap did not finish within 60 s (wall time)', e.message())
         self.assertIn('left as they are', e.message())
         self.assertIn('frostline status', e.next())
-        self.assertIn('--timeout 240', e.next())
+        self.assertIn('--deadline 240', e.next())   # DOGFOOD-2 N7: the hard limit's own name
 
     def test_arm_fires_through_a_broad_except(self):
         t0 = time.time()

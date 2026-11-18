@@ -1,0 +1,223 @@
+"""lab 5 r6 (plan part C): the recorder never leaves a caller with a silent, empty take. Both recorders keep the frame on
+the screen at the start, publish DIR/live.json while they run, say `still` when nothing moved, and can start their clock
+at the first new frame (--start-on-motion). The native recorder runs against a fake DisplayHost that honours the switch
+file the way genuine_ca_output.m does (frames only while something is presented)."""
+import json
+import struct
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import frostline_record as REC  # noqa: E402
+from test_record import FakeCompositor, W, H, N  # noqa: E402
+
+
+def run_in_thread(rec):
+    box = {}
+
+    def go():
+        try:
+            box['summ'] = rec.run()
+        except Exception as e:   # noqa: BLE001 (the test asserts on it)
+            box['error'] = e
+    t = threading.Thread(target=go)
+    t.start()
+    return t, box
+
+
+class OneXTest(unittest.TestCase):
+    def test_still_screen_keeps_one_frame_and_says_still(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d) / 'frames', Path(d) / 'out'
+            fr.mkdir()
+            FakeCompositor(fr, 0, 0.01)   # header and framebuffer only: nothing is ever presented
+            lines = []
+            s = REC.Recorder(fr, out, 0.5, progress=lines.append).run()
+            self.assertEqual((s['frames'], s['changed_frames'], s['still']), (1, 0, True))
+            self.assertTrue((out / 'frames' / '000000.png').exists())
+            live = json.loads((out / 'live.json').read_text())
+            self.assertEqual((live['state'], live['frames_written'], live['still']), ('done', 1, True))
+            self.assertTrue(any(l.startswith('frostline record: recording') for l in lines), lines)
+            self.assertIn('never changed in 0.5 app s', REC.still_message(0.5, 1, 1))
+            self.assertIn('(8 s wall at time scale 16)', REC.still_message(0.5, 16, 1))
+
+    def test_start_on_motion_starts_the_clock_at_the_first_new_frame(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d) / 'frames', Path(d) / 'out'
+            fr.mkdir()
+            comp = FakeCompositor(fr, 30, 1 / 100.0)
+            rec = REC.Recorder(fr, out, 0.6, start_on_motion=True, motion_timeout=5.0)
+            t, box = run_in_thread(rec)
+            time.sleep(0.5)   # longer than a take without --start-on-motion would leave for the motion
+            self.assertEqual(json.loads((out / 'live.json').read_text())['state'], 'waiting-for-motion')
+            comp.start()
+            comp.join()
+            t.join(10)
+            s = box['summ']
+            rows = json.loads((out / 'frames.json').read_text())['frames']
+            self.assertTrue(rows[0].get('before_start'))
+            self.assertEqual(rows[0]['t_ms'], 0.0)
+            self.assertAlmostEqual(rows[1]['t_ms'], 1000.0 / 60, delta=0.01)   # the still frame is shown for one period
+            self.assertEqual(s['changed_frames'], 30)
+            self.assertFalse(s['still'])
+            self.assertTrue(s['start']['motion_seen'])
+            self.assertGreater(s['start']['waited_ms'], 400)
+            self.assertGreater(s['seconds'], 0.5)   # the 0.6 s clock ran from the motion, not from the call
+
+    def test_start_on_motion_gives_up_after_the_motion_timeout(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, out = Path(d) / 'frames', Path(d) / 'out'
+            fr.mkdir()
+            FakeCompositor(fr, 0, 0.01)
+            t0 = time.monotonic()
+            s = REC.Recorder(fr, out, 30.0, start_on_motion=True, motion_timeout=0.4).run()
+            self.assertLess(time.monotonic() - t0, 3)
+            self.assertEqual((s['frames'], s['still'], s['start']['motion_seen']), (1, True, False))
+
+
+class FakeDisplayHost(threading.Thread):
+    """presents FRAMES frames after DELAY s; while the switch file exists every presented frame goes to the take's
+    native-rec.raw/.idx (the switch names the directory as the device sees it: /Volumes/SystemRoot + host path)"""
+    S = 3   # native scale
+
+    def __init__(self, fr, frames, delay, recorder=True):
+        super().__init__(daemon=True)
+        self.fr, self.frames, self.delay, self.recorder = Path(fr), frames, delay, recorder
+        (self.fr / 'display.present').write_bytes(b'\0' * 4096)
+        self.count = 7
+        self._header(123456789)
+
+    def _header(self, ns):
+        b = struct.pack('<IIQQQddIIII', REC.MAGIC, 1, 0, self.count, ns, 0.0, 0.0, W, H, self.S, 0)
+        with open(self.fr / 'display.present', 'r+b') as f:
+            f.write(b)
+
+    def run(self):
+        time.sleep(self.delay)
+        raw = idx = None
+        w, h = W * self.S, H * self.S
+        for i in range(self.frames):
+            self.count += 1
+            ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+            self._header(ns)
+            sw = self.fr / REC.NATIVE_SWITCH
+            if self.recorder and sw.exists():
+                if raw is None:
+                    host = Path(sw.read_text().split()[1][len('/Volumes/SystemRoot'):])
+                    raw, idx = open(host / REC.NATIVE_RAW, 'wb'), open(host / REC.NATIVE_IDX, 'w')
+                    idx.write('native-rec v1 w=%d h=%d scale=%d\n' % (w, h, self.S))
+                raw.write(bytes([i % 256, 0, 0, 255]) * (w * h))
+                raw.flush()
+                idx.write('%d %d 0.0 0.4 0.3 1\n' % (self.count, ns))
+                idx.flush()
+            time.sleep(0.01)
+        if raw:
+            raw.close()
+            idx.close()
+
+
+def shot():
+    return b'\x10\x20\x30\xff' * (W * 3 * H * 3), W * 3, H * 3, 3
+
+
+class NativeTest(unittest.TestCase):
+    def setUp(self):
+        self._ffmpeg, REC.ffmpeg = REC.ffmpeg, lambda: None   # the pure-Python conversion: no host tool in the test
+        self.addCleanup(lambda: setattr(REC, 'ffmpeg', self._ffmpeg))
+
+    def test_still_screen_keeps_the_first_frame(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            FakeDisplayHost(fr, 0, 0)
+            s = REC.NativeRecorder(fr, host, out, 0.4, first_frame=shot).run()
+            self.assertEqual((s['frames'], s['changed_frames'], s['still'], s['width'], s['scale']), (1, 0, True, W * 3, 3))
+            self.assertTrue((out / 'frames' / '000000.png').exists())
+            rows = json.loads((out / 'frames.json').read_text())['frames']
+            self.assertEqual((rows[0]['count'], rows[0]['t_ms']), (7, 0.0))
+            self.assertEqual(json.loads((out / 'live.json').read_text())['state'], 'done')
+            self.assertFalse(host.exists())
+
+    def test_first_frame_then_every_presented_frame(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            dh = FakeDisplayHost(fr, 20, 0.3)
+            dh.start()
+            s = REC.NativeRecorder(fr, host, out, 1.0, first_frame=shot).run()
+            rows = json.loads((out / 'frames.json').read_text())['frames']
+            self.assertEqual((s['frames'], s['changed_frames'], s['missed'], s['still']), (21, 20, 0, False))
+            self.assertTrue(rows[0]['before_start'])
+            self.assertGreater(rows[1]['t_ms'], 250)   # the still frame is held until the motion: the clock ran from the call
+            self.assertEqual(len(list((out / 'frames').glob('*.png'))), 21)
+            self.assertGreaterEqual(s['window_ms'], 990)
+
+    def test_start_on_motion_and_raw(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            dh = FakeDisplayHost(fr, 20, 0.5)
+            dh.start()
+            s = REC.NativeRecorder(fr, host, out, 0.5, raw=True, first_frame=shot, start_on_motion=True, motion_timeout=5).run()
+            rows = json.loads((out / 'frames.json').read_text())['frames']
+            self.assertAlmostEqual(rows[1]['t_ms'], 1000.0 / 60, delta=0.01)
+            self.assertEqual(s['changed_frames'], 20)
+            self.assertGreater(s['start']['waited_ms'], 300)
+            size = (out / 'frames.raw').stat().st_size
+            self.assertEqual(size, 21 * W * 3 * H * 3 * 4)
+            with open(out / 'frames.raw', 'rb') as f:
+                self.assertEqual(f.read(4), b'\x30\x20\x10\xff')   # frame 0 is BGRA like the rest
+            self.assertFalse((out / 'frame0.bgra').exists())
+
+    def test_motion_timeout_is_a_still_take(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            FakeDisplayHost(fr, 0, 0)
+            s = REC.NativeRecorder(fr, host, out, 30, first_frame=shot, start_on_motion=True, motion_timeout=0.3).run()
+            self.assertEqual((s['ended_by'], s['still'], s['frames'], s['start']['motion_seen']), ('motion-timeout', True, 1, False))
+
+    def test_presented_frames_with_no_recorder_is_unsupported_not_still(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            dh = FakeDisplayHost(fr, 60, 0.1, recorder=False)   # a kit before #678: presents, records nothing
+            dh.start()
+            with self.assertRaises(REC.NativeUnsupported) as e:
+                REC.NativeRecorder(fr, host, out, 1.0, first_frame=shot).run()
+            self.assertIn('no native recorder', str(e.exception))
+
+    def test_a_lone_unrecorded_present_is_a_still_take_not_unsupported(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            dh = FakeDisplayHost(fr, 2, 0.2, recorder=False)   # two presents inside DisplayHost's 100 ms look for the switch
+            dh.start()
+            s = REC.NativeRecorder(fr, host, out, 0.6, first_frame=shot).run()
+            self.assertEqual((s['still'], s['frames'], s['unrecorded_presents']), (True, 1, 2))
+
+    def test_first_frame_rendered_while_presenting_is_not_used(self):
+        with tempfile.TemporaryDirectory() as d:
+            fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
+            fr.mkdir()
+            dh = FakeDisplayHost(fr, 40, 0)
+            dh.start()
+
+            def slow_shot():
+                time.sleep(0.1)
+                return shot()
+            s = REC.NativeRecorder(fr, host, out, 0.6, first_frame=slow_shot).run()
+            self.assertIn('not used', s['first_frame'])
+            rows = json.loads((out / 'frames.json').read_text())['frames']
+            self.assertFalse(rows[0].get('before_start'))
+            self.assertEqual(s['frames'], s['changed_frames'])
+            self.assertEqual(sorted(p.name for p in (out / 'frames').glob('*.png'))[0], '000000.png')
+
+
+if __name__ == '__main__':
+    unittest.main()

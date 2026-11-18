@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.5 (4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.6 (4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -31,26 +31,120 @@ For the private alpha, release 4.37.5 (4.37.4 plus what is listed under "New in 
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
 
+## New in 4.37.6
+
+- **The iPhone's 3x screen is the default.** An app gets a 1206 x 2622 px screen, as on Apple's simulator, and
+  `screenshot --native` and `record --native` give the 3x picture; taps, the UI tree, `screenshot` and `record` stay
+  in 402 x 874 points. `frostline up MyApp --scale 1` opts out, and `frostline test` takes `--scale` the same way. Apps
+  that draw their whole screen on the GPU (Flutter, Compose Multiplatform, games, SpriteKit/GLKit/OpenGL ES) get 1x by
+  rule. What we measured at the default: on our 9-app comparison with Apple's simulator 45 of 59 steps agree (38 on
+  4.37.5 at 1x), every step Apple's simulator reports hittable is hittable here (57 of 57), and no hittable check
+  fails here that passes on Apple's. One of the 14 steps that differ is a timing difference of our test harness, so
+  the honest figure is 45 of 58 comparable steps, 78 %; the other 13 are ours to fix. Launch time on an idle machine, eight apps launched in turn on this release and on 4.37.5: 0.09 s slower
+  in the median, no app 2 s slower. With four devices at once (our board, three runs) the first screen came after
+  10.7 s in the median (13.0, 10.5 and 9.8 s per run; the first run started right after the update) against 11.4 s
+  on 4.37.5.
+- **A UI test finds the keyboard's keys hittable at 3x.** At 3x `isHittable` was false for elements outside the app's
+  main window (the keyboard's shift, return and dictation keys: 20 checks on 3 apps). The hit test is now answered by
+  the screen server. If a UI test's `isHittable` differs from 4.37.5, `FROSTLINE_CHILD_ENV_FROSTLINE_AXSW_CONTEXT_AT_POINT=0`
+  in the launch environment switches the new hit test off: tell us when you need it.
+- **UI tests of web-view apps no longer hang.** An app with web views started a helper process per view, and each
+  helper registered as an app with the accessibility server, so XCTest waited on processes that never answer. Helpers
+  are no longer listed as apps, and an app may hold 16 such service connections.
+- **`frostline up` returns when a system alert is on screen at launch.** An app that asks for a permission before it
+  draws (NetNewsWire's notification alert) was "ready" only after a 10 s fallback. `up` now returns with
+  `ready_by: system-alert` (NetNewsWire: about 21 s before, 9 to 10 s now). `FROSTLINE_READY_ALERT_S=0` restores the
+  old wait.
+- **Maps in apps that draw them with Metal:** the globe, the star field and the venue shaders of our MapLibre sample now
+  compile and run (4 of its 69 shader libraries failed), and street and place names draw. Pin artwork is still
+  missing: see below.
+- **The device has your time zone.** It follows `TZ` of the calling account, else the machine's zone (it was always
+  UTC); `frostline up MyApp --timezone America/New_York` sets one.
+- **Accessibility settings persist across launches** (Reduce Motion, Bold Text and the like set in Settings or by a
+  test were lost at the next launch).
+- **`frostline appearance light|dark`** switches the running device, status bar included, and survives `relaunch`.
+  The MCP server has the same tool.
+- **Commands for a job that runs without a person:**
+  - `frostline wait --for ready|device-gone|file PATH` waits for one condition, so no loop around `status`.
+  - `frostline ps` lists your devices and anything left over; `frostline down --all --wait` stops them and checks.
+  - `frostline run show`, `run list` and `frostline logs --run ID --service NAME` read a run's record and logs without
+    `sudo`.
+  - `frostline look` gives the picture and the labels on it in one call; `frostline stats --seconds 5` gives one
+    measured window (frame rate for a Metal app started with `up --framestats`, what the screen showed, memory, CPU).
+  - `frostline gc` shows what old run records can go and frees them with `--yes`; `frostline doctor --host` lists the
+    disk floor, the CPU check and every host tool a command needs.
+  - `frostline capture` goes from a flow to a native-scale clip in one command, at a time scale it measures first.
+  - Every command takes `--deadline S` and ends with `timeout` (exit 5) instead of hanging.
+- **Input commands wait until the screen changed and is still again, and say what happened.** `tap`, `swipe`, `type`
+  and the others return `effect` (`screen_changed`, `tree_changed`); `--strict` makes "nothing changed" an error
+  (`no-effect`, exit 18) and `--no-wait` returns at once. `type` with no focused field and no change fails. A swipe's
+  own duration is unchanged; the command returns up to a second later than on 4.37.5 because it waits for the screen.
+- **An unmet `expect` hands you its evidence.** The screenshot and tree file are readable by your own account (they
+  were the service account's), and the MCP tool returns the picture.
+- **`wait-stable` on a screen that keeps moving:** `--or-after S` answers after S seconds with what is still moving;
+  `--region`, `--ignore` and `--allow-moving` keep a spinner or a blinking cursor out of the check.
+- **`frostline record`:** the first frame is always kept; `--status` reports a running take; `--start-on-motion`
+  starts at the first change; a `--native` take's summary says how many frames were presented against a 60 fps motion
+  and which `--time-scale` to try. A take in which the screen never changed is now the error `still` (exit 17) with
+  one frame kept; `--min-frames 1` accepts it. `--stop` on a take that has already ended answers with its result.
+- **The MCP server:** `screenshot` and `record` take `native` and `scale`, `up` takes `scale`, `help` takes a verb,
+  `first_hour` is the first-hour path as tool calls, and `look`, `wait`, `stats`, `ps`, `down_all`, `run_show`,
+  `run_list`, `gc_plan` and `appearance` are tools (50 in all).
+- **A client for your laptop (first cut, in our repository, not in the kit).** One Python file that runs `frostline`
+  commands on a box over ssh, syncs sources and proxies MCP. Ask us for it.
+- **The serve endpoint is experimental and off by default.** It is an https endpoint for that client with scoped
+  tokens (`frostline_serve.py` in our repository). It is not in the kit and nothing starts it. If you run it: loopback only, behind a TLS proxy with timeouts
+  and a connection limit, as a member account on a disposable team box, `drive` tokens only for people outside (an
+  `install` token needs `--i-know-install-is-experimental`), 40 GiB free on its disk, its audit log shipped off the
+  box.
+- **Glass:** a menu's platter is no longer brighter than white on a light page, and morphing glass groups draw at
+  the native 3x scale.
+- **`frostline up` reports progress** on standard error after 15 s when it is not on a terminal (`--quiet` or
+  `FROSTLINE_NO_PROGRESS=1` turns it off), states the app's CPU budget (`--cpus N` sets it), and when the launcher gives
+  up it prints the launcher's last line.
+- **This update rebuilds the runtime view and the shared cache once.** On our 8-CPU machines `frostline update` from
+  4.37.5 took 107 and 144 s, and the new cache landed 260 and 490 s after that. `--rollback` took 3 to 5 s.
+
+### Known at the 4.37.6 seal
+
+- **NetNewsWire: adding a feed can spin without ending.** Our board's flow for it passed on one run in three; the
+  same flow fails the same way on 4.37.5 on that machine since 11-18. Cause open.
+- **Wikipedia's "Save" UI test fails on a slow host** (a 4-CPU machine with other devices running); it passes on an
+  idle 8-CPU machine.
+- **Map pins have no artwork** in our MapLibre sample (the pin's position and label are right).
+- **Wikipedia's selected tab is blank** (the tab bar's selection is drawn in a portal layer we do not draw yet).
+- **Apps see no network interface state.** The network works, but an app that asks which interface is up gets no
+  answer: the keyboard shows no dictation key, and an app that checks reachability before its first request can fail
+  its first fetch after launch (pull to refresh, or `frostline relaunch`). Fixed in 4.37.7.
+- **`isinf` in a Metal shader is always false** (shaders are compiled with fast math, as Metal does by default).
+- **React Native search bars can drop or reorder typed characters.** `frostline type "text" --via text` types
+  correctly there; the key-event route (the default when every character has a key) is the one that garbles, at 1x
+  and at 3x alike.
+- **About 60 `FROSTLINE_*` launch switches are not passed on by the installed command** when set as a plain variable
+  in your shell (22 are). Write the switch as `FROSTLINE_CHILD_ENV_<NAME>=value`, which always arrives. Earlier copies
+  of this page named three switches in the plain form that an installed kit drops: the 3x hit test
+  (`FROSTLINE_AXSW_CONTEXT_AT_POINT`), the shadow guard (`FROSTLINE_RB_MIN_SCALE`) and the shared-memory limit
+  (`DARLINGSERVER_TASK_FD_CAP`); they are corrected above. Fixed in 4.37.7.
+- **`frostline run show` of a `frostline test` run does not say the app's screen scale.**
+- From earlier seals, still open: Settings > General > About stops Settings; `frostline back` can report success when
+  its edge swipe makes an app move on rather than go back.
+
 ## New in 4.37.5
 
-- **The iPhone's 3x screen stays opt-in: `frostline up MyApp --scale 3`.** The app then gets a 1206 x 2622 px screen, as
-  on Apple's simulator, and `screenshot --native` and `record --native` give the 3x picture; taps, the UI tree,
-  `screenshot` and `record` stay in 402 x 874 points. Without `--scale` an app sees 1x, as on 4.37.2 to 4.37.4.
-  At 3x more of what Apple's simulator shows is there (898 of 944 elements on our 9-app comparison, 835 of 937 at 1x),
-  but one thing is not ready: a UI test does not find the keyboard's shift, return and dictation keys hittable at 3x
-  (`isHittable` is false; they are hittable on Apple's simulator and at 1x). 3x becomes the default in the release
-  that fixes this. Keep 1x for apps that draw their whole screen on the GPU (Flutter, Compose Multiplatform, games,
-  SpriteKit/GLKit/OpenGL ES). `frostline test` takes `--scale` the same way.
+- **The iPhone's 3x screen stayed opt-in in 4.37.5: `frostline up MyApp --scale 3`.** A UI test did not find the
+  keyboard's shift, return and dictation keys hittable at 3x. That is fixed in 4.37.6, where 3x is the default: see
+  "New in 4.37.6".
 - **Text no longer goes missing at 3x.** At 3x an app with many layers shares more picture memory with the screen
   server than at 1x, and ran into a limit of 512 shared memory entries per app in the runtime server. Every entry
   after that was refused, so what the app drew later never reached the screen: a search field kept its old text, chips
   were blank, a screen had no text after going back. The limit is now 4,096 per app (the apps we measured need 530 to
-  610). `DARLINGSERVER_TASK_FD_CAP=N` in the launch environment sets it (0 = no limit).
+  610). `FROSTLINE_CHILD_ENV_DARLINGSERVER_TASK_FD_CAP=N` in the launch
+  environment sets it (0 = no limit).
 - **A SwiftUI shadow under a near-zero scale no longer uses gigabytes.** A small shape with a shadow under a spring
   `scaleEffect` that passes through zero made SwiftUI's CPU renderer build a shadow mask of (radius / scale) squared
   pixels: one draw went from 0.6 to over 6 GB in seven seconds, and one run of one of our bar apps was stopped at the
   device's 20 GB memory limit. The shadow is now skipped while the scale is below 0.005, where it is smaller than a
-  pixel. `FROSTLINE_RB_MIN_SCALE=0` in the launch environment turns the guard off.
+  pixel. `FROSTLINE_CHILD_ENV_FROSTLINE_RB_MIN_SCALE=0` in the launch environment turns the guard off.
 - **UI tests (XCUITest) see and answer system alerts.** A permission alert was invisible to XCUITest: the test could
   not tap "Allow", and its taps and typing went to the app underneath. The alert is now served to XCTest as
   SpringBoard's, a tap on its button answers it, input under it is held as on a device, and keyboard keys under it
@@ -194,9 +288,8 @@ For the private alpha, release 4.37.5 (4.37.4 plus what is listed under "New in 
 
 - **An app can be given the iPhone's real 3x screen: `frostline up MyApp --scale 3`.** `UIScreen.main.scale` is then 3 and
   the screen 1206 x 2622 px, so the app loads its @3x images and lays out as on a phone. The presented screen,
-  recordings, taps, `ui-tree` and plain screenshots stay in points at 1x. The default is still 1x in this release; 3x
-  becomes the default in a later one, except for Flutter apps and games, which draw the whole screen themselves and
-  are faster at 1x.
+  recordings, taps, `ui-tree` and plain screenshots stay in points at 1x. 3x is the default since 4.37.6, except for
+  Flutter apps and games, which draw the whole screen themselves and are faster at 1x (`--scale 1` opts out).
 - **`frostline screenshot --native`** renders one screenshot at the scale the app sees: 1206 x 2622 px (the size a
   phone's own screenshot has) for an app started with `--scale 3`, Liquid Glass included. `--native --scale 3` gives
   that size for a 1x app too; its own images are then scaled up. It renders one extra frame; the screen you see is

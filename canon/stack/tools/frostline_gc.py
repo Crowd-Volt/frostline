@@ -1,0 +1,251 @@
+"""`frostline gc`: what Frostline keeps on disk, what can go, and the host tools each verb needs (tooling lane,
+TOOLING-GAP-AUDIT rows 12 and 15).
+
+Why: `df` ran 1,302 times in 7 days and "under the floor" was stated 35 times; cleaning was by hand, once behind a `find`
+test that did not hold. `gc --dry-run` lists what can go and how much it frees; `gc --yes` removes exactly that list.
+
+What gc may remove: run records (RUNS/NAME) and their launch records (LAUNCH/r/STAMP) older than --older-than hours,
+beyond the newest --keep (age = the last change of the record or of a file directly in it; never under 15 minutes).
+What it never removes:
+  - anything of a live session, and the last session of every device (its record is what `run show last` and doctor read)
+  - a pinned run: a file named PINNED, KEEP or .pin inside it; a name in STATE/gc-pins.json or FROSTLINE_GC_PIN (comma
+    separated); and the names in ALWAYS_PINNED (the lab's DemoApp baseline run, by rule in every lab brief)
+  - anything that is not a direct child of RUNS or LAUNCH/r, a symlink, or a path that resolves elsewhere
+Callers' stages (/var/tmp/frostline-stage-UID/out-*) belong to the callers: they are listed with their size, never removed."""
+import json
+import os
+import shutil
+import time
+from pathlib import Path
+
+ALWAYS_PINNED = ('20261031T113315Z-9c74',)   # demoapp-launch/r/20261031T113315Z-9c74: no lab may delete it
+PIN_FILES = ('PINNED', 'KEEP', '.pin')
+OLDER_THAN_H = 72.0
+MIN_AGE_H = 0.25   # a record changed in the last 15 minutes may still be written (a background build has no session)
+KEEP_NEWEST = 20
+
+
+def pins(state_dir, env=None):
+    env = os.environ if env is None else env
+    out = set(ALWAYS_PINNED)
+    out.update(x.strip() for x in (env.get('FROSTLINE_GC_PIN') or '').split(',') if x.strip())
+    try:
+        obj = json.loads((Path(state_dir) / 'gc-pins.json').read_text())
+        out.update(str(x) for x in (obj if isinstance(obj, list) else obj.get('pins') or []))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return out
+
+
+def is_pinned(path, names):
+    p = Path(path)
+    return p.name in names or any((p / f).exists() for f in PIN_FILES)
+
+
+def tree_bytes(path, cap_files=400000):
+    """bytes on disk under PATH (lstat, hard links counted once), stopping at cap_files entries -> (bytes, complete)"""
+    total, n, seen = 0, 0, set()
+    stack = [str(path)]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    n += 1
+                    if n > cap_files:
+                        return total, False
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if e.is_dir(follow_symlinks=False):
+                        stack.append(e.path)
+                    elif st.st_nlink > 1:
+                        if (st.st_dev, st.st_ino) in seen:
+                            continue
+                        seen.add((st.st_dev, st.st_ino))
+                    # a file written a moment ago can still report 0 blocks (delayed allocation): count its length then
+                    total += st.st_blocks * 512 or st.st_size
+        except OSError:
+            continue
+    return total, True
+
+
+def _real(paths):
+    """paths as the file system names them: a session can spell its launch record through an alias of the folder
+    (STATE/launch is a link to STATE/demoapp-launch), and a protected run must match whichever spelling a scan finds"""
+    out = set()
+    for p in paths:
+        if not p:
+            continue
+        out.add(str(Path(p)))
+        try:
+            out.add(str(Path(p).resolve()))
+        except OSError:
+            pass
+    return out
+
+
+def last_change(p):
+    """newest mtime of a record: the folder itself and its direct entries (stderr.log keeps growing; the folder's own time
+    only moves when an entry is added)"""
+    t = p.stat().st_mtime
+    try:
+        with os.scandir(p) as it:
+            for e in it:
+                try:
+                    t = max(t, e.stat(follow_symlinks=False).st_mtime)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return t
+
+
+def _children(root):
+    try:
+        return [p for p in Path(root).iterdir() if p.is_dir() and not p.is_symlink() and not p.name.startswith('.')]
+    except OSError:
+        return []
+
+
+def plan(runs_dir, launch_r, protected, pin_names, older_than_h=OLDER_THAN_H, keep=KEEP_NEWEST, now=None, sizes=True):
+    """-> {'remove': [{kind, path, name, age_h, bytes}], 'kept': {...}}. protected = paths (run and launch records) of live
+    sessions and of every device's last session."""
+    now = now or time.time()
+    older_than_h = max(float(older_than_h), MIN_AGE_H)
+    protected = _real(protected)
+    remove, kept = [], {'pinned': [], 'in_use': [], 'recent': 0, 'newest': 0}
+    for kind, root in (('run', runs_dir), ('launch', launch_r)):
+        rows = []
+        for p in _children(root):
+            try:
+                rows.append((last_change(p), p))
+            except OSError:
+                continue
+        rows.sort(key=lambda x: x[0], reverse=True)
+        spared = 0   # pinned and in-use records do not use up --keep: the newest N of the rest stay
+        for mt, p in rows:
+            age_h = (now - mt) / 3600.0
+            if is_pinned(p, pin_names):
+                kept['pinned'].append(str(p))
+            elif str(p) in protected or str(p.resolve()) in protected:
+                kept['in_use'].append(str(p))
+            elif spared < keep:
+                spared += 1
+                kept['newest'] += 1
+            elif age_h < older_than_h:
+                kept['recent'] += 1
+            else:
+                size, complete = tree_bytes(p) if sizes else (None, True)
+                remove.append({'kind': kind, 'name': p.name, 'path': str(p), 'age_h': round(age_h, 1), 'bytes': size,
+                               **({} if complete else {'bytes_partial': True})})
+    return {'remove': remove, 'kept': kept}
+
+
+def stages(tmp='/var/tmp', older_than_h=OLDER_THAN_H, now=None):
+    """callers' output stages left behind (a failed hand-over keeps them): listed, never removed here"""
+    now = now or time.time()
+    out = []
+    try:
+        roots = [p for p in Path(tmp).iterdir() if p.name.startswith('frostline-stage-') and p.is_dir()]
+    except OSError:
+        roots = []
+    for r in roots:
+        for p in _children(r):
+            try:
+                age_h = (now - p.stat().st_mtime) / 3600.0
+            except OSError:
+                continue
+            if age_h >= older_than_h:
+                size, _ = tree_bytes(p, 50000)
+                out.append({'path': str(p), 'age_h': round(age_h, 1), 'bytes': size})
+    return out
+
+
+def remove(items, runs_dir, launch_r, pin_names, protected):
+    """delete exactly the planned items, each checked again: a direct child of RUNS or LAUNCH/r, not a link, not pinned,
+    not in use. -> (removed, refused)"""
+    roots = {'run': Path(runs_dir).resolve(), 'launch': Path(launch_r).resolve()}
+    protected = _real(protected)
+    done, refused = [], []
+    for it in items:
+        p = Path(it['path'])
+        try:
+            ok = (not p.is_symlink() and p.is_dir() and p.resolve().parent == roots.get(it['kind']) and p.parent.resolve() == roots.get(it['kind'])
+                  and not is_pinned(p, pin_names) and str(p) not in protected and str(p.resolve()) not in protected)
+        except OSError:
+            ok = False
+        if not ok:
+            refused.append({'path': str(p), 'why': 'pinned, in use, a link, or not a direct child of its folder: left alone'})
+            continue
+        try:
+            shutil.rmtree(p)
+            done.append(it)
+        except OSError as e:
+            refused.append({'path': str(p), 'why': 'could not remove: %s' % (e.strerror or e)})
+    return done, refused
+
+
+# ---------------------------------------------------------------------------------------------------- host tools (row 15)
+
+# (name, how to find it, the verbs that need it, the install line). A missing one is a warning: the verb says so at use.
+HOST_TOOLS = (
+    ('ffmpeg', ('bin', 'ffmpeg'), 'record --video, audio --mux, view (video stream)', 'sudo apt-get install -y ffmpeg'),
+    ('ffprobe', ('bin', 'ffprobe'), 'checking a recorded video (frame count, duration)', 'sudo apt-get install -y ffmpeg'),
+    ('zstd', ('bin', 'zstd'), 'setup --export / --import (runtime packs)', 'sudo apt-get install -y zstd'),
+    ('Pillow (python3-pil)', ('py', 'PIL'), 'flow pixel checks, strip, motion plots', 'sudo apt-get install -y python3-pil'),
+    ('numpy (python3-numpy)', ('py', 'numpy'), 'flow pixel checks', 'sudo apt-get install -y python3-numpy'),
+    ('tesseract', ('bin', 'tesseract'), 'ocr, tap --text (when no label matches)', 'sudo apt-get install -y tesseract-ocr'),
+    ('mksquashfs', ('bin', 'mksquashfs'), 'setup (runtime image route)', 'sudo apt-get install -y squashfs-tools'),
+    ('C compiler (gcc)', ('bin', 'gcc', 'cc'), 'launches only when the kit has no prebuilt DNS-SD daemon; exec builds', 'sudo apt-get install -y build-essential'),
+    ('clang-19', ('bin', 'clang-19'), 'test (XCTest support files), exec builds', 'sudo apt-get install -y clang-19 llvm-19 llvm-19-dev'),
+    ('Vulkan software driver (lavapipe)', ('lib', 'libvulkan_lvp.so', 'libvulkan.so.1'), 'apps that draw with Metal (games, Flutter, maps)',
+     'sudo apt-get install -y mesa-vulkan-drivers libllvm19'),
+    ('jq', ('bin', 'jq'), 'the documented examples that filter JSON output', 'sudo apt-get install -y jq'),
+)
+
+
+def _have(how):
+    kind, names = how[0], how[1:]
+    if kind == 'bin':
+        return next((shutil.which(n) for n in names if shutil.which(n)), None)
+    if kind == 'py':
+        import importlib.util
+        return names[0] if importlib.util.find_spec(names[0]) is not None else None
+    for d in ('/usr/lib/aarch64-linux-gnu', '/usr/lib/x86_64-linux-gnu', '/usr/lib', '/usr/local/lib'):
+        for n in names:
+            if os.path.exists(os.path.join(d, n)):
+                return os.path.join(d, n)
+    return None
+
+
+def host_tools(have=_have):
+    """every host tool a verb needs: [{tool, present, found, needed_by, install}]"""
+    rows = []
+    for name, how, verbs, install in HOST_TOOLS:
+        found = have(how)
+        rows.append({'tool': name, 'present': bool(found), 'found': found, 'needed_by': verbs, 'install': install})
+    return rows
+
+
+def install_line(rows):
+    """one apt line for everything missing"""
+    pk = []
+    for r in rows:
+        if not r['present']:
+            for w in r['install'].split('install -y ', 1)[1].split():
+                if w not in pk:
+                    pk.append(w)
+    return ('sudo apt-get update && sudo apt-get install -y ' + ' '.join(pk)) if pk else None
+
+
+def floor_check(free_gb, floor_gb, margin_gb=5.0):
+    """(status, saw, fix) for doctor: free space against the launch floor"""
+    saw = '%.0f GB free; launches refuse below %.0f GB' % (free_gb, floor_gb)
+    if free_gb < floor_gb:
+        return 'fail', saw, 'frostline gc --dry-run   (what can go and how much it frees), then frostline gc --yes'
+    if free_gb < floor_gb + margin_gb:
+        return 'warn', saw + ' (%.1f GB of room: one recording or install can cross it)' % (free_gb - floor_gb), \
+            'frostline gc --dry-run   (what can go and how much it frees)'
+    return 'ok', saw, None

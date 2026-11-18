@@ -1,0 +1,177 @@
+"""tooling lane (TOOLING-GAP-AUDIT rows 12 and 15): `frostline gc` (plan, pins, safe removal), the disk floor and the host
+tools in `frostline doctor --host`.
+Run: python3 -m unittest canon/stack/tools/tests/test_gc.py"""
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-gc-'))
+sys.argv = ['frostline']
+sys.dont_write_bytecode = True
+import frostline as F   # noqa: E402
+import frostline_gc as GC   # noqa: E402
+import frostline_mcp as M   # noqa: E402
+
+BASELINE = '20261031T113315Z-9c74'
+
+
+class Box(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.runs, self.lr = self.root / 'runs', self.root / 'demoapp-launch' / 'r'
+        self.now = time.time()
+        self.mk(self.runs / 'agent-old1', 200)
+        self.mk(self.runs / 'agent-old2', 190)
+        self.mk(self.runs / 'agent-live', 180)
+        self.mk(self.runs / 'agent-pinfile', 170, pin=True)
+        self.mk(self.runs / 'agent-recent', 2)
+        self.mk(self.lr / BASELINE, 400)
+        self.mk(self.lr / '20261110T000000Z-aaaa', 150)
+        self.mk(self.lr / '20261117T000000Z-bbbb', 1)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def mk(self, d, age_h, pin=False):
+        d.mkdir(parents=True)
+        (d / 'stderr.log').write_bytes(b'x' * 8192)
+        if pin:
+            (d / 'PINNED').write_text('keep: evidence for the report\n')
+        t = self.now - age_h * 3600
+        for x in list(d.iterdir()) + [d]:
+            os.utime(x, (t, t))
+
+    def plan(self, **k):
+        return GC.plan(self.runs, self.lr, [str(self.runs / 'agent-live')], GC.pins(self.root, {}), k.get('older', 72), k.get('keep', 0), self.now)
+
+
+class Plan(Box):
+    def test_what_can_go(self):
+        pl = self.plan()
+        self.assertEqual(sorted(x['name'] for x in pl['remove']), ['20261110T000000Z-aaaa', 'agent-old1', 'agent-old2'])
+        self.assertTrue(all(x['bytes'] > 0 for x in pl['remove']))   # bytes on disk: a compressing file system stores 8 KB of x in one block
+        self.assertEqual(sorted(Path(p).name for p in pl['kept']['pinned']), [BASELINE, 'agent-pinfile'])
+        self.assertEqual([Path(p).name for p in pl['kept']['in_use']], ['agent-live'])
+        self.assertEqual(pl['kept']['recent'], 2)
+
+    def test_the_baseline_run_is_never_a_candidate(self):
+        for older, keep in ((0, 0), (1, 0), (72, 0)):
+            self.assertNotIn(BASELINE, [x['name'] for x in self.plan(older=older, keep=keep)['remove']])
+        self.assertIn(BASELINE, GC.ALWAYS_PINNED)
+
+    def test_keep_newest_and_pins_from_file_and_env(self):
+        self.assertEqual([x['name'] for x in self.plan(keep=2)['remove'] if x['kind'] == 'run'], ['agent-old1'])   # recent and old2 stay; pinned and live do not count
+        (self.root / 'gc-pins.json').write_text(json.dumps(['agent-old1']))
+        names = GC.pins(self.root, {'FROSTLINE_GC_PIN': 'agent-old2, x'})
+        self.assertTrue({'agent-old1', 'agent-old2', 'x', BASELINE} <= names)
+        pl = GC.plan(self.runs, self.lr, [], names, 72, 0, self.now)
+        self.assertEqual([x['name'] for x in pl['remove'] if x['kind'] == 'run'], ['agent-live'])
+
+
+    def test_a_live_run_named_through_the_folder_alias_is_protected(self):
+        # the installed state spells launch records STATE/launch/r/NAME; launch is a link to demoapp-launch
+        (self.root / 'launch').symlink_to(self.root / 'demoapp-launch')
+        live = str(self.root / 'launch' / 'r' / '20261110T000000Z-aaaa')
+        names = GC.pins(self.root, {})
+        pl = GC.plan(self.runs, self.lr, [live], names, 72, 0, self.now)
+        self.assertNotIn('20261110T000000Z-aaaa', [x['name'] for x in pl['remove']])
+        self.assertEqual(len(pl['kept']['in_use']), 1)
+        done, refused = GC.remove([{'kind': 'launch', 'name': 'x', 'path': str(self.lr / '20261110T000000Z-aaaa')}], self.runs, self.lr, names, [live])
+        self.assertEqual((done, len(refused)), ([], 1))
+        self.assertTrue((self.lr / '20261110T000000Z-aaaa').is_dir())
+
+
+    def test_a_record_still_being_written_stays(self):
+        (self.runs / 'agent-old1' / 'stderr.log').write_bytes(b'still growing')   # the folder is 200 h old, its log is not
+        self.assertNotIn('agent-old1', [x['name'] for x in self.plan(older=0)['remove']])
+        self.assertEqual(self.plan(older=0)['kept']['recent'], 1)   # --older-than 0 means 15 minutes: only the record just written
+
+
+class Remove(Box):
+    def test_removes_exactly_the_plan_and_rechecks(self):
+        names = GC.pins(self.root, {})
+        pl = self.plan()
+        (self.runs / 'agent-old2' / 'KEEP').write_text('pinned after the plan was made\n')
+        outside = self.root / 'elsewhere'
+        outside.mkdir()
+        (self.runs / 'link').symlink_to(outside)
+        items = pl['remove'] + [{'kind': 'run', 'path': str(self.runs / 'link')}, {'kind': 'run', 'path': str(outside)},
+                                {'kind': 'launch', 'path': str(self.lr / BASELINE)}, {'kind': 'run', 'path': str(self.runs / 'agent-live')},
+                                {'kind': 'run', 'path': str(self.runs / '..' / 'demoapp-launch')}]
+        done, refused = GC.remove(items, self.runs, self.lr, names, [str(self.runs / 'agent-live')])
+        self.assertEqual(sorted(x['name'] for x in done), ['20261110T000000Z-aaaa', 'agent-old1'])
+        self.assertEqual(len(refused), 6)
+        for keep in (self.runs / 'agent-old2', self.runs / 'agent-live', self.lr / BASELINE, outside, self.root / 'demoapp-launch', self.runs / 'agent-recent'):
+            self.assertTrue(keep.is_dir(), keep)
+        self.assertFalse((self.runs / 'agent-old1').exists())
+
+    def test_cmd_gc_dry_run_by_default_then_yes(self):
+        p = F.parser()
+        sess = self.root / 'session.json'
+        sess.write_text(json.dumps({'run': str(self.runs / 'agent-live'), 'app_run': str(self.lr / '20261117T000000Z-bbbb')}))
+        with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), mock.patch.object(F, 'MULTI', False), \
+                mock.patch.object(F, 'session_files', lambda: [sess]):
+            o = F.cmd_gc(p.parse_args(['gc', '--keep', '0']))
+            self.assertEqual((o['dry_run'], o['count']), (True, 3))
+            self.assertTrue((self.runs / 'agent-old1').is_dir())
+            self.assertIn('frostline gc --yes', o['next'])
+            self.assertIn(BASELINE, o['kept']['pinned_names'])
+            self.assertIn('floor_gb', o)
+            o = F.cmd_gc(p.parse_args(['gc', '--dry-run', '--keep', '0']))
+            self.assertTrue(o['dry_run'])
+            o = F.cmd_gc(p.parse_args(['gc', '--yes', '--keep', '0']))
+            self.assertEqual((o['dry_run'], o['removed'], o['refused']), (False, 3, []))
+            self.assertFalse((self.runs / 'agent-old1').exists())
+            self.assertTrue((self.lr / BASELINE).is_dir())
+            self.assertTrue((self.runs / 'agent-pinfile').is_dir())
+
+    def test_member_is_refused_and_mcp_never_removes(self):
+        with mock.patch.object(F, 'MULTI', True), mock.patch.object(F, 'GATED', False), mock.patch.object(F, 'CALLER', 'bob'), \
+                mock.patch.object(F.USERS, 'is_admin', lambda u: False):
+            with self.assertRaises(F.Fail) as c:
+                F.cmd_gc(F.parser().parse_args(['gc']))
+        self.assertEqual(c.exception.kind, 'permission')
+        self.assertEqual(M.argv_for('gc_plan', {'older_than': 24, 'keep': 5}), ['gc', '--dry-run', '--older-than=24', '--keep=5'])
+        self.assertNotIn('--yes', ' '.join(M.argv_for('gc_plan', {})))
+        self.assertEqual(M.argv_for('doctor', {'host': True}), ['doctor', '--host'])
+
+
+class Doctor(unittest.TestCase):
+    def test_floor(self):
+        self.assertEqual(GC.floor_check(59, 50)[0], 'ok')
+        st, saw, fix = GC.floor_check(52.4, 50)
+        self.assertEqual(st, 'warn')
+        self.assertIn('2.4 GB of room', saw)
+        st, saw, fix = GC.floor_check(41, 50)
+        self.assertEqual((st, saw), ('fail', '41 GB free; launches refuse below 50 GB'))
+        self.assertIn('frostline gc --dry-run', fix)
+
+    def test_host_tools_and_one_install_line(self):
+        rows = GC.host_tools(have=lambda how: None if how[1] in ('ffmpeg', 'ffprobe', 'zstd', 'PIL') else '/usr/bin/x')
+        self.assertEqual([r['tool'] for r in rows if not r['present']], ['ffmpeg', 'ffprobe', 'zstd', 'Pillow (python3-pil)'])
+        self.assertEqual(GC.install_line(rows), 'sudo apt-get update && sudo apt-get install -y ffmpeg zstd python3-pil')
+        self.assertIsNone(GC.install_line(GC.host_tools(have=lambda how: 'x')))
+        for r in rows:
+            self.assertTrue(r['needed_by'] and r['install'].startswith('sudo apt-get install -y '))
+
+    def test_hostcheck_carries_both(self):
+        import frostline_hostcheck as HC
+        with mock.patch.object(HC.subprocess, 'run', lambda *a, **k: mock.Mock(returncode=0, stdout='', stderr='')):
+            r = HC.run(F.CFG, lambda: None)
+        names = [c['name'] for c in r['checks']]
+        self.assertIn('disk floor', names)
+        self.assertIn('host tools', names)
+        self.assertEqual(len(r['host_tools']), len(GC.HOST_TOOLS))
+
+
+if __name__ == '__main__':
+    unittest.main()

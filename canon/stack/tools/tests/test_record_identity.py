@@ -101,9 +101,9 @@ while time.monotonic()<end:
             (out/'summary.json').write_text('{"kept": 1}')
             with self.assertRaises(R.OwnershipError): R.stop(out, wait=0)
             R.complete_identity(out)
-            self.assertEqual(R.stop(out, wait=0), {'kept':1})
+            self.assertEqual(R.stop(out, wait=0), {'kept':1, 'already_ended':True})   # lab 5 r11: it ended before the stop
             (out/'recorder-identity.json').unlink()
-            self.assertEqual(R.stop(out, wait=0), {'kept':1})
+            self.assertEqual(R.stop(out, wait=0), {'kept':1})   # a legacy take has no receipt to say so
 
     def test_exit_between_pidfd_open_and_validation_never_signals(self):
         with tempfile.TemporaryDirectory() as d:

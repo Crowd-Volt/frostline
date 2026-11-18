@@ -1,0 +1,40 @@
+"""DOGFOOD-2 #14: the app-data busy error must not suggest the --device flag the caller already passed, and on a team box
+(data per account) must say that another --device does not help. Run: python3 -m unittest canon/stack/tools/tests/test_app_data_busy_next.py"""
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import tempfile
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-adbusy-'))
+sys.argv = ['frostline']
+sys.dont_write_bytecode = True
+import frostline as F  # noqa: E402
+
+
+class BusyNext(unittest.TestCase):
+    def test_team_box_says_device_does_not_help(self):
+        with mock.patch.object(F, 'MULTI', True), mock.patch.object(F, '_DEV_ARG', 'd1'):
+            n = F.app_data_busy_next('dogfood')
+        self.assertIn('frostline --device dogfood down', n)
+        self.assertIn('does not help', n)
+        self.assertIn('--ephemeral', n)
+        self.assertNotIn('--device NAME', n)
+
+    def test_solo_box_with_a_name_given(self):
+        with mock.patch.object(F, 'MULTI', False), mock.patch.object(F, '_DEV_ARG', 'd1'):
+            n = F.app_data_busy_next('solo')
+        self.assertIn('other than d1', n)
+        self.assertNotIn('--device NAME', n)
+
+    def test_solo_box_without_a_name(self):
+        with mock.patch.object(F, 'MULTI', False), mock.patch.object(F, '_DEV_ARG', None):
+            self.assertIn('--device NAME', F.app_data_busy_next('solo'))
+
+
+if __name__ == '__main__':
+    unittest.main()

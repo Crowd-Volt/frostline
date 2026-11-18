@@ -117,6 +117,8 @@ TOKEN_SHAPES = (
     rb'(?i)authorization\s*:\s*(?:bearer\s+)?[A-Za-z0-9._~+/=-]{8,}',     # Authorization header (or its value)
     rb'(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}',                            # standalone Bearer token
     rb'-----BEGIN(?:[A-Z0-9 _-]+)?PRIVATE KEY-----.*?-----END(?:[A-Z0-9 _-]+)?PRIVATE KEY-----',   # PEM private key
+    rb'(?i)\bcookie2?\s*:\s*[^\r\n]{1,4096}',                               # Cookie / Set-Cookie header values
+    rb'(?<=://)[^\s/@:]{1,128}:[^\s/@]{1,256}(?=@)',                       # scheme://user:password@host
 )
 
 KEYS_RE = rb'(?i)\b(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|pwd|token|secret)\b'
@@ -309,6 +311,34 @@ def _scrubbed_copy(src, dst, secrets, lines=LOG_TAIL_LINES, max_bytes=LOG_MAX_BY
         return True
     except OSError:
         return False
+
+
+def calls_for_report(text):
+    """the call record as a bundle carries it (canon's audit of #695, F4): each row's command line without the text the
+    caller typed for the app: `--app-arg` values are hidden and `type TEXT` keeps only its length. Rows that are not JSON
+    stay as the scrubber left them."""
+    try:
+        import frostline_runs as FRU
+    except ImportError:
+        return ''   # no way to hide them: carry none
+    out = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+            argv = row.get('argv')
+        except (ValueError, AttributeError):
+            out.append(line)
+            continue
+        if isinstance(argv, list):
+            argv = FRU.safe_argv(argv) or []
+            if argv[:1] == ['type']:
+                for i in range(1, len(argv)):
+                    if not argv[i].startswith('-') and argv[i - 1] != '--via':
+                        argv[i] = '<%d chars>' % len(argv[i])
+                        break
+            row['argv'] = argv
+        out.append(json.dumps(row, ensure_ascii=False, separators=(',', ':')))
+    return '\n'.join(out) + ('\n' if out else '')
 
 
 def host_info():
@@ -623,6 +653,11 @@ def build_report(run_dir, out_dir, secrets=(), max_mb=DEFAULT_MAX_MB, shots=SHOT
             src = run_dir / name
             if src.is_file():
                 _scrubbed_copy(src, runw / name, secrets)
+                if name == 'agent-calls.jsonl':
+                    try:
+                        (runw / name).write_text(calls_for_report((runw / name).read_text('utf-8', 'replace')), 'utf-8')
+                    except OSError:
+                        (runw / name).unlink(missing_ok=True)   # never the unhidden copy
         for p in sorted((run_dir / 'run').glob('*')) if (run_dir / 'run').is_dir() else []:
             if p.is_file():
                 _scrubbed_copy(p, runw / p.name, secrets)

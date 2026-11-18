@@ -173,12 +173,59 @@ def tests(suites):
     return rc
 
 
+LOCK_FILE = '/tmp/frostline-pr-check.lock'
+LOCK_WAIT = 1800
+
+
+def box_lock(wait):
+    """One test run per box at a time. Several tests look at the box's process list (flwait's pattern tests, the busy
+    messages), so two copies running together fail each other for a reason that is not the pull request's. The second
+    copy waits here; with --lock-wait 0, or after the wait, it says so and exits 2. Returns the held lock file, or None."""
+    import fcntl
+    try:
+        fd = os.open(LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o666)
+        try:
+            os.chmod(LOCK_FILE, 0o666)   # another account's run must be able to take it too
+        except OSError:
+            pass
+        f = os.fdopen(fd, 'r+')
+    except OSError as e:
+        say('PR-CHECK: no box lock (%s): running without it. Do not start a second copy on this box.' % e)
+        return open(os.devnull)
+    t0 = time.time()
+    told = False
+    while True:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            f.seek(0)
+            holder = f.read(200).strip() or 'another pr_check'
+            if time.time() - t0 >= wait:
+                say('PR-CHECK CANNOT RUN: %s is running the tests on this box and two copies fail each other. '
+                    'Run it again when that one ends, or give --lock-wait S to wait.' % holder)
+                f.close()
+                return None
+            if not told:
+                say('PR-CHECK: waiting for %s to end (up to %d s): the tests read the box\'s process list, one copy at a time'
+                    % (holder, wait))
+                told = True
+            time.sleep(5)
+    f.seek(0)
+    f.truncate()
+    f.write('pr_check pid %d (%s) since %s' % (os.getpid(), REPO, time.strftime('%H:%M:%S')))
+    f.flush()
+    return f
+
+
 def main():
     ap = argparse.ArgumentParser(description='Pull-request check: lint and the CLI unit tests.')
     ap.add_argument('--lint', action='store_true', help='lint only')
     ap.add_argument('--tests', action='store_true', help='tests only')
     ap.add_argument('--suite', action='append', metavar='DIR',
                     help='run only this suite (a folder holding tests/, relative to the repo root); repeatable')
+    ap.add_argument('--lock-wait', type=int, default=LOCK_WAIT, metavar='S',
+                    help='tests: wait up to S seconds for another pr_check on this box to end (default %d; 0 = do not wait)' % LOCK_WAIT)
     a = ap.parse_args()
     do_lint = a.lint or not (a.tests or a.suite)
     do_tests = a.tests or bool(a.suite) or not a.lint
@@ -192,7 +239,13 @@ def main():
     if do_lint:
         rc = max(rc, lint())
     if do_tests:
-        rc = max(rc, tests(suites))
+        lock = box_lock(a.lock_wait)
+        if lock is None:
+            return 2
+        try:
+            rc = max(rc, tests(suites))
+        finally:
+            lock.close()
     verdict = {0: 'PASS', 1: 'FAIL', 2: 'CANNOT RUN'}[rc]
     say(f'PR-CHECK {verdict} {time.time() - t0:.0f}s')
     return rc

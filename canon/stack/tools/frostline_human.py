@@ -580,6 +580,8 @@ def r_record(ui, o, cfg):
         return [_ok(ui, 'Recording in the background  %s' % _dim(ui, '(pid %s)' % o['pid'])), '  Stop  %s' % o['stop']]
     lines = [_ok(ui, 'Recorded %s frames%s  %s' % (o.get('kept', '?'), (' at %s fps' % o['fps']) if o.get('fps') else '',
                                                    _dim(ui, '(%s)' % o.get('out', ''))))]
+    if o.get('pace_line') and (o.get('pace') or {}).get('full') is False:   # lab 5 r9 (DOGFOOD-2 N5): why so few frames
+        lines.append('  Pace   %s' % o['pace_line'])
     if o.get('video'):
         lines.append('  Video  %s' % o['video'])
     elif o.get('video_wanted'):
@@ -589,12 +591,36 @@ def r_record(ui, o, cfg):
     return lines
 
 
+def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
+    gb = lambda b: '%.2f GB' % ((b or 0) / 1e9) if (b or 0) >= 1e7 else '%.1f MB' % ((b or 0) / 1e6)
+    cands = o.get('candidates') or []
+    lines = ['%.1f GB free; launches refuse below %g GB' % (o.get('free_gb') or 0, o.get('floor_gb') or 0)]
+    if o.get('dry_run'):
+        lines.append('%d records can go, %s  %s' % (len(cands), gb(sum(x.get('bytes') or 0 for x in cands)), _dim(ui, '(%s)' % o.get('rule', ''))))
+        for x in cands[:30]:
+            lines.append('  %-7s %-52s %7.1f h  %9s' % (x['kind'], x['name'][:52], x.get('age_h') or 0, gb(x.get('bytes'))))
+        if len(cands) > 30:
+            lines.append('  ... %d more (--json for all)' % (len(cands) - 30))
+    else:
+        lines.append(_ok(ui, 'Removed %d records, freed %.2f GB' % (o.get('removed') or 0, o.get('freed_gb') or 0)))
+        for x in (o.get('refused') or [])[:10]:
+            lines.append('  left alone: %s  (%s)' % (x.get('path'), x.get('why')))
+    k = o.get('kept') or {}
+    lines.append('kept: %d pinned, %d in use (live or a device\'s last run), %d newest, %d too recent' % (
+        len(k.get('pinned') or []), len(k.get('in_use') or []), k.get('newest') or 0, k.get('recent') or 0))
+    for x in (o.get('caller_stages') or [])[:10]:
+        lines.append('  left-over caller folder: %s  %s' % (x['path'], gb(x.get('bytes'))))
+    if o.get('next'):
+        lines.append('Next:  %s' % o['next'])
+    return lines
+
+
 RENDER = {'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
           'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
-          'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still')],
+          'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still' if o.get('still', True) else _sentence(o.get('note') or 'still animating'))],
           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
-          'report': r_report}
+          'report': r_report, 'gc': r_gc}
 
 
 # ---------------------------------------------------------------------------------------------------- failures
@@ -630,6 +656,15 @@ def failure(ui, cmd, kind, message, extra=None):
             lines.append('  %s  %s' % (_dim(ui, 'Or:  '), alt))
     if extra and extra.get('log'):
         lines.append('  %s  %s' % (_dim(ui, 'Log: '), extra['log']))
+    if kind == 'expectation' and extra:   # lab 5 r9: the failure told you to open a screenshot it never named
+        if extra.get('visible'):
+            lines.append('  %s  %s' % (_dim(ui, 'On screen:'), ', '.join('"%s"' % x for x in extra['visible'][:12]) +
+                                       (' (+%d more)' % (len(extra['visible']) - 12) if len(extra['visible']) > 12 else '')))
+        for key, word in (('screenshot', 'Screenshot:'), ('tree', 'Tree:      ')):
+            if isinstance(extra.get(key), str) and extra[key] not in (message or ''):
+                lines.append('  %s  %s' % (_dim(ui, word), extra[key]))
+        if extra.get('evidence_error'):
+            lines.append('  %s  %s' % (_dim(ui, 'Evidence:'), extra['evidence_error']))
     return lines
 
 
@@ -681,21 +716,27 @@ HELP = [
                    ('apps', 'list installed apps'),
                    ('data list · data clear NAME', "apps' saved data (kept across sessions), erase one"),
                    ('up NAME', 'launch an app and wait for its first screen'),
-                   ('down', 'stop it')]),
-    ('Look and touch', [('screenshot [PATH]', 'save the screen as PNG'),
+                   ('down · down --all --wait', 'stop it; stop every device of yours and check nothing is left'),
+                   ('ps', 'what is up: devices, apps, time left, leftovers')]),
+    ('Look and touch', [('look', 'the screen in one call: picture, labels, did it change'),
+                        ('screenshot [PATH]', 'save the screen as PNG'),
                         ('ui-tree', 'what is on screen: labels, buttons, positions'),
                         ('tap X Y · tap-label TEXT', 'tap a point or a labelled element'),
                         ('type TEXT · key return', 'type into the focused field, press a key'),
                         ('swipe X1 Y1 X2 Y2 · back', 'swipe, go back'),
                         ('wait-stable', 'wait until the screen stops changing')]),
-    ('Wait and check', [('wait-for LABEL [--gone]', 'wait until a label is on screen, or has left (no sleeps)'),
+    ('Wait and check', [('wait --for CONDITION', 'ready, device-gone, cache-ready, background-idle, run-done NAME, file PATH'),
+                        ('wait-for LABEL [--gone]', 'wait until a label is on screen, or has left (no sleeps)'),
                         ('expect --visible LABEL', 'check a step did what you assumed; also --expect-* on tap, type, swipe'),
                         ('record DIR --seconds N', 'every frame, with --video a clip'),
+                        ('stats', "one measured window: the app's frame rate, memory, CPU"),
                         ('help time', 'durations and units (app time, wall time)')]),
     ('When things go wrong', [('doctor [--host]', 'explain the last launch, or check this machine'),
                               ('report', 'one scrubbed, audited bug bundle (.tar.gz) to send us'),
-                              ('logs [--native]', "the app's logs"),
-                              ('status', 'is something running?')]),
+                              ('run show · run list', 'what a run was and how it ended'),
+                              ('logs [--native] [--run last]', "the app's logs, live or of a finished run"),
+                              ('status', 'is something running? the background job and when it is due'),
+                              ('gc --dry-run', 'disk: what can be removed (gc --yes removes it)')]),
     ('Agents and CI', [('skill [--install]', 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code'),
                        ('mcp', 'MCP server on stdio (Claude Code: frostline mcp --connect)'),
                        ('test DIR', 'run XCTest bundles, write JUnit XML'),

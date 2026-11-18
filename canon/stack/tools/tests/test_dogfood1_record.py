@@ -60,7 +60,7 @@ class Fetch(unittest.TestCase):
             rec = Path(d) / 'records' / 'r1'; rec.mkdir(parents=True)
             (rec / 'strip.png').write_bytes(b'\x89PNG....'); (rec / 'video.mkv').write_bytes(b'\x1aE\xdf\xa3mkv')
             blocks = M.record_fetch(json.dumps({'ok': True, 'out': str(rec), 'video': str(rec / 'video.mkv')}))
-            self.assertEqual([b['type'] for b in blocks], ['image', 'resource'])
+            self.assertEqual([b['type'] for b in blocks], ['image', 'resource', 'text'])   # DOGFOOD-2 #16: + the name to save it as
             self.assertEqual(base64.b64decode(blocks[1]['resource']['blob']), b'\x1aE\xdf\xa3mkv')
             big = M.record_fetch(json.dumps({'ok': True, 'out': str(rec), 'video': str(rec / 'video.mkv')}), cap=3)
             self.assertIn('not returned', big[-1]['text'])

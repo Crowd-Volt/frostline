@@ -52,6 +52,10 @@ class Descriptions(unittest.TestCase):
 
 
 class Up(unittest.TestCase):
+    def test_scale(self):   # lab 3 v132
+        self.assertEqual(argv('up', app='settings', scale=3), ['up', 'settings', '--scale=3'])
+        self.assertEqual(argv('up', app='settings'), ['up', 'settings'])
+
     def test_time_scale(self):
         self.assertEqual(argv('up', app='settings', time_scale=10), ['up', 'settings', '--time-scale=10'])
         self.assertEqual(argv('up', app='settings', time_scale=1), ['up', 'settings'])
@@ -84,10 +88,18 @@ class Up(unittest.TestCase):
 
 class NewTools(unittest.TestCase):
     def test_record(self):
-        self.assertEqual(argv('record', dir='/tmp/r', seconds=3), ['record', '/tmp/r', '--seconds=3'])
+        self.assertEqual(argv('record', dir='/tmp/r', seconds=3), ['record', '/tmp/r', '--seconds=3', '--quiet'])
         self.assertEqual(argv('record', action='start', dir='/tmp/r', slowmo=10, video=True),
-                         ['record', '/tmp/r', '--background', '--slowmo=10', '--video'])
+                         ['record', '/tmp/r', '--background', '--slowmo=10', '--video', '--quiet'])
         self.assertEqual(argv('record', action='stop', dir='/tmp/r'), ['record', '/tmp/r', '--stop'])
+        # lab 5 r6: the native recorder, start on motion, the still verdict and the live status are MCP fields too
+        self.assertEqual(argv('record', action='start', dir='/tmp/r', native=True, start_on_motion=True, motion_timeout=5,
+                              min_frames=1),
+                         ['record', '/tmp/r', '--background', '--native', '--start-on-motion', '--motion-timeout=5',
+                          '--min-frames=1', '--quiet'])
+        self.assertEqual(argv('record', action='status', dir='/tmp/r'), ['record', '/tmp/r', '--status'])
+        with self.assertRaises(ValueError):
+            argv('record', action='status')
         with self.assertRaises(ValueError):
             argv('record', action='stop')
         with self.assertRaises(ValueError):

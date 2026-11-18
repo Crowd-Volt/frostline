@@ -89,7 +89,7 @@ put('frostline/PROVIDER-HEAD', text=head + '\n')
 # 2. stack: tools, runner (kit-generated), setup inputs, xct helper, rnskia headers
 TOOLS = ['frostline.py', 'frostline_shutdown.py', 'frostline_mcp.py', 'frostline_test.py', 'frostline_setup.py', 'frostline_doctor.py', 'killrun.py',
          'stallsnap.py', 'sigtrace.sh', 'sample.sh', 'monitor.py', 'metro-ws-front.py', 'make_additions_xct49.py', 'trust_roots.py',
-         'frostline_config.py', 'frostline_errors.py', 'frostline_guard.py', 'frostline_cliux.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_framelogs.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py',
+         'frostline_config.py', 'frostline_gc.py', 'frostline_stats.py', 'frostline_look.py', 'frostline_ps.py', 'frostline_wait.py', 'frostline_runs.py', 'frostline_errors.py', 'frostline_guard.py', 'frostline_cliux.py', 'verdict_store.py', 'readahead.py', 'dnssd_reuse.py', 'frostline_mount.py', 'frostline_ui.py', 'frostline_stream.py', 'frostline_apfs.py', 'frostline_extract.py', 'frostline_human.py', 'frostline_hostcheck.py', 'frostline_client.py', 'nsprune.py', 'kit_native_prebuilt.py', 'frostline_ocr.py', 'frostline_exec.py', 'appdata.py', 'frostline_record.py', 'frostline_audio.py', 'frostline_framelogs.py', 'frostline_report.py', 'frostline_update.py', 'frostline_views.py', 'frostline_skill.py',
          'frostline_users.py', 'frostline_motion.py', 'frostline_maestro.py', 'frostline_view.py']   # canon4.34: lab 4 #312 report, #314 update, the view GC   # canon4.29: lab 2 C109 frostline audio (#226 left it out of the kit)   # canon4.25 goal 1 (run.sh saves app data)   # canon4.22: lab 3 v48 frostline exec (#43)   # canon4.16 lab 4 L4-0109 (OCR engine fetched on first use)   # canon4.15 lab 3 v34 0223   # canon4.12 r18 lab 4 L4-0095   # canon4.12 devx DX-0001..0006   # canon4.11 lab 4 L4-0050/0051/0054   # canon4.11 H13: one resolver. stack/harness (lab app fixtures) is never shipped
 for t in TOOLS:
     put('stack/tools/' + t, S / 'tools' / t, mode=0o755 if t.endswith('.sh') else 0o644)
@@ -260,7 +260,10 @@ for d in sorted(RECORD.iterdir()):
     if (d / 'meta.json').is_file():
         m = json.loads((d / 'meta.json').read_text())
         for l in m.get('labels', []):   # app arguments (arg.<hex>) never change a tool step
-            l = '+'.join(t for t in l.split('+') if not t.startswith('arg.')) or 'default'
+            # canon4.37.6: nor does the screen scale. Since 4.37.5 the CLI adds screenscale.1 to every launch that names no
+            # scale, so a record made through it is labelled `screenscale.1`, `screenscale.1+swkbd`, ... (the same 99 entries
+            # and lookups as the unlabelled record of 4.37.5 r2, MEASURED) and the coverage check found no `default`.
+            l = '+'.join(t for t in l.split('+') if not t.startswith(('arg.', 'screenscale.'))) or 'default'
             labels.setdefault(l, set()).add(m['name'])
 need = {n for n in labels.get('default', set()) if n in ('display-link', 'observer-link')}   # canon4.15: the variant-dependent links
 assert need, 'no default link steps recorded (FROSTLINE_PREBUILT_RECORD %s)' % RECORD

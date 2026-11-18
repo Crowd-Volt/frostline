@@ -2,6 +2,7 @@
 #import "initialization.h"
 #include <errno.h>
 #include <signal.h>   /* lab 2 C154: kill(pid, 0) */
+#include <stdlib.h>   /* lab 3 v134: strtol */
 #include <string.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -960,8 +961,18 @@ extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
  * timeout, which spent the 15 s budget of a hittability wait, and the frame faults after it failed at once
  * (XCTFuture 1001): "Activation point invalid and no suggested hit points". A device's SpringBoard serves this service
  * to such daemons. The daemon gets its own context under its own audit token (initialization.m, the producer the app and
- * view services use). Only clients of this endpoint (hosted jobs, display.c) reach here; bound 4.
+ * view services use). Only clients of this endpoint (hosted jobs, display.c) reach here; bound 16 (lab 3 v134, was 4).
  * Switch: FROSTLINE_UITEST_DAEMON_UIS=0 (run.py LINUX_DISPLAY_DAEMON_UIS). */
+/* lab 3 v134: the live-client bound was 4. An app with several web views starts more WebKit processes than that (S18-CodeApp
+ * (VS Code): 7 WebContent/Networking helpers plus testmanagerd); the 5th and later were refused and looked the name up again
+ * every ~30 ms for the whole session (MEASURED lab 3 v134: 2,384 and 2,615 refusals for two helper pids in one run), their
+ * main threads never left +[UIScreen initialize], so their AX servers never answered and every XCTest snapshot that reached
+ * the web views waited ~60 s per helper: the app "hung" in Find the Target Application. Now 16 live clients (exited ones are
+ * pruned as before); LINUX_DISPLAY_DAEMON_UIS_MAX=N (1..64) overrides. */
+static NSUInteger fl_daemon_uis_max(void) {
+    const char *v=getenv("LINUX_DISPLAY_DAEMON_UIS_MAX"); long n=v&&*v?strtol(v,NULL,10):16;
+    return n>=1&&n<=64?(NSUInteger)n:16;
+}
 static NSMutableArray *c160Targets;
 static NSMutableArray<NSNumber *> *c160Pids;   /* lab 2 t61 C168 */
 - (BOOL)acceptedDaemonApplicationSupport:(id)connection {
@@ -982,7 +993,7 @@ static NSMutableArray<NSNumber *> *c160Pids;   /* lab 2 t61 C168 */
         if(!(c168&&!strcmp(c168,"0")))
             for(NSInteger i=(NSInteger)c160Pids.count-1;i>=0;i--){ pid_t p=(pid_t)c160Pids[(NSUInteger)i].longValue;
                 if(p>1&&kill(p,0)&&errno==ESRCH){[c160Targets removeObjectAtIndex:(NSUInteger)i];[c160Pids removeObjectAtIndex:(NSUInteger)i];pruned++;} }
-        admit=!_closed&&c160Targets.count<4&&pid>1&&pid!=(long)getpid(); }
+        admit=!_closed&&c160Targets.count<fl_daemon_uis_max()&&pid>1&&pid!=(long)getpid(); }
     if(pruned)fprintf(stderr,"frostline-daemon-uis pruned=%u (exited) live=%lu\n",pruned,(unsigned long)c160Targets.count);
     if(!admit){fprintf(stderr,"frostline-daemon-uis refused pid=%ld (bound or provider)\n",pid);return NO;}
     NSError *error=nil;ArmUISInitializationTarget *target=nil;

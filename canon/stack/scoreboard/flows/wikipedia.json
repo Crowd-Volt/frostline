@@ -15,40 +15,13 @@
   "why": "open article -> scroll -> follow link (founder's flow)",
   "steps": [
    {
-    "tap": [
-     363,
-     810
-    ]
-   },
-   {
-    "wait": 2.5
-   },
-   {
-    "tap": [
-     363,
-     810
-    ]
-   },
-   {
-    "wait": 2.5
-   },
-   {
-    "tap": [
-     363,
-     810
-    ]
-   },
-   {
-    "wait": 2.5
-   },
-   {
-    "tap": [
-     363,
-     810
-    ]
-   },
-   {
-    "wait": 2.5
+    "tap_any": [
+     "Skip",
+     "Next"
+    ],
+    "repeat": 8,
+    "wait": 15,
+    "note": "lab 4 t96: the onboarding pages (Intro, Languages, Data & Privacy: Next; Page 1 of 3: Skip), by label; were four taps at (363, 810) with fixed 2.5 s waits. MEASURED t96 on 4.37.2: Next at (364, 810) on every page, Skip from Page 1 of 3"
    },
    {
     "tap": [
@@ -73,7 +46,8 @@
     "focus": "Search Wikipedia"
    },
    {
-    "wait": 6
+    "wait_stable": 500,
+    "note": "lab 4 t96: the input before has had its effect (was a fixed 6 s wait)"
    },
    {
     "tap": [
@@ -85,7 +59,8 @@
     "until_wait": 15
    },
    {
-    "wait": 6
+    "wait_stable": 500,
+    "note": "lab 4 t96: was a fixed 6 s wait"
    },
    {
     "screenshot": "article"
@@ -100,12 +75,10 @@
     ]
    },
    {
-    "wait": 2
-   },
-   {
     "changed": "article",
     "min_pct": 5,
-    "note": "article scrolled"
+    "note": "article scrolled",
+    "wait": 10
    },
    {
     "swipe": [
@@ -117,7 +90,8 @@
     ]
    },
    {
-    "wait": 1
+    "wait_stable": 500,
+    "note": "lab 4 t96: the input before has had its effect (was a fixed 1 s wait)"
    },
    {
     "swipe": [
@@ -129,7 +103,8 @@
     ]
    },
    {
-    "wait": 3
+    "wait_stable": 500,
+    "note": "lab 4 t96: the input before has had its effect (was a fixed 3 s wait)"
    },
    {
     "swipe": [
@@ -154,11 +129,9 @@
     "note": "the 'Linus Torvalds' link in the lead: web content, by label (L4-0109)"
    },
    {
-    "wait": 10
-   },
-   {
     "changed": "top",
-    "min_pct": 5
+    "min_pct": 5,
+    "wait": 30
    },
    {
     "expect": "Article View",

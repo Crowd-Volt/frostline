@@ -170,7 +170,7 @@ class CLI:
                 else 'no such verb: %s' % cmd
         if cmd == 'help':   # answered before the parser: a verb (or alias), time, --all, --json
             import frostline_cliux as CU
-            known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | set(CU.ALIASES) | {'time', '--all', '--json'}
+            known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | set(CU.ALIASES) | {'time', 'first-hour', '--all', '--json'}
             bad = [t for t in toks[1:] if t not in known and not t.isupper()]   # VERB is a placeholder
             return 'help does not know %s' % ' '.join(bad) if bad else None
         if cmd == 'setup':

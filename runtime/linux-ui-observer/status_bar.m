@@ -233,8 +233,32 @@ static BOOL fsb_app_hidden(UIWindowScene *ws) {
     UIStatusBarManager *m = ws.statusBarManager;
     return m ? m.isStatusBarHidden : NO;
 }
+/* lab 2 t137 (#744): the glyph colour follows the scene's appearance. SpringBoard restyles its status bar when the app's scene
+ * changes between light and dark (Settings > Display, `simctl ui appearance`); this chose the style once at install, so after
+ * `frostline appearance dark` on a light app the bar kept black glyphs on the now black app (MEASURED t136: empty status bar
+ * in dark). Re-evaluated on the window's userInterfaceStyle trait change, every status-bar appearance update and the minute tick. */
+static NSInteger fsb_cur_style = -1;
+static void fsb_sync_style(const char *why) {
+    if (!fsb_bar || !fsb_window_scene) return;
+    NSInteger st = fsb_style(fsb_window_scene);
+    if (st == fsb_cur_style) return;
+    NSInteger was = fsb_cur_style;
+    fsb_cur_style = st;
+    if (was < 0) return;   /* install already styled the bar */
+    if (fsb_responds(fsb_bar, "setStyle:")) {
+        Method m = class_getInstanceMethod(object_getClass(fsb_bar), sel_registerName("setStyle:"));
+        if (m && !strcmp(method_getTypeEncoding(m), "v24@0:8q16"))
+            ((void (*)(id, SEL, NSInteger))objc_msgSend)(fsb_bar, sel_registerName("setStyle:"), st);
+    }
+    if (fsb_responds(fsb_bar, "setForegroundColor:"))
+        ((void (*)(id, SEL, id))objc_msgSend)(fsb_bar, sel_registerName("setForegroundColor:"),
+                                               st == UIStatusBarStyleLightContent ? UIColor.whiteColor : UIColor.blackColor);
+    [fsb_bar setNeedsLayout];
+    FSB_LOG("style %ld -> %ld why=%s", (long)was, (long)st, why);
+}
 static void fsb_sync_visibility(const char *why) {
     if (!fsb_window || !fsb_window_scene) return;
+    fsb_sync_style(why);
     BOOL h = fsb_app_hidden(fsb_window_scene);
     if (h == fsb_hidden_state) return;
     fsb_hidden_state = h;
@@ -358,6 +382,11 @@ static BOOL fsb_install(void) {
     fsb_window = w; fsb_bar = bar;
     fsb_arm_clock();
     fsb_hook_updates();   /* lab 3 v49 L3-0276 */
+    fsb_cur_style = style;   /* lab 2 t137 */
+    if ([w respondsToSelector:sel_registerName("registerForTraitChanges:withHandler:")])
+        [w registerForTraitChanges:@[UITraitUserInterfaceStyle.class] withHandler:^(id<UITraitEnvironment> env, UITraitCollection *previous) {
+            fsb_sync_style("trait");
+        }];
     FSB_LOG("visibility app_hidden=%d window_hidden=%d granted_height=%.1f why=install", fsb_hidden_state, w.hidden, fsb_granted_height(ws));
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{ fsb_sync_visibility("install+1s"); });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{

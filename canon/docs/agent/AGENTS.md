@@ -12,19 +12,23 @@ This project runs its iOS simulator builds with `frostline`. Before driving it, 
 frostline doctor --host --json            # install check; fix what `next` says
 frostline add MyApp.app                   # once per build
 frostline up MyApp --minutes 60 --json    # launch; returns at "state": "ready"
-frostline ui-tree --compact --json        # what is on screen, as text; prefer this to screenshots
+frostline look --json                     # the screen in one call: picture, labels, did it change (ui-tree: text only)
 frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome"   # act and check in one call (exit 16 if it did not happen)
 frostline type "hello"                    # type into the focused field; secrets: type --secret < FILE
 frostline wait-for "Loading" --gone --timeout 20   # wait on a condition
 frostline record /tmp/take --seconds 5 --video     # a clip as evidence
-frostline down                            # end the session when you are done
+frostline down --all --wait               # end: every device of yours, and proof that nothing is left
 ```
 
 ## Rules
 
 - Piped output is one JSON object. Check `ok`; when an error has `next`, run it.
-- Never `sleep` and never loop around `ui-tree`: `wait-for`, `find --wait`, `tap-label --wait`, `wait-stable`.
+- Never `sleep` and never loop around `ui-tree`, `status` or `pgrep`: `wait-for`, `find --wait`, `tap-label --wait`,
+  `wait-stable`, and `frostline wait --for ready|device-gone|cache-ready|background-idle|run-done NAME|file PATH`.
+- Do not read files under the state folder: `frostline run show`, `frostline logs --run last`, `frostline ps`, `frostline stats`.
 - Check a step with `--expect-*` on the action or `frostline expect` after it, not by reading a screenshot.
+- Add `--strict` when a tap must have an effect (exit 18 `no-effect` otherwise). On a screen that never stops moving
+  (map, video, game) use `wait-stable 500 --or-after 5` and read `still`.
 - `frostline help --json` lists every verb, option and example; `frostline help time` explains durations.
 - Never put secrets in argv or in your output; use `--secret` / `--secrets FILE`.
 - Write recordings and reports under `/tmp` (`record /tmp/take`, `report --out /tmp`).

@@ -16,27 +16,35 @@ Screen space is points, 402x874, origin top-left. Durations are app time (`frost
 frostline doctor --host --json                 # 1 install check: machine, runtime, host tools; fix what `next` says
 frostline add MyApp.app                        # 2 add: once per build (.app, .zip or .tar.gz)
 frostline up MyApp --minutes 60 --json         # 3 up: returns at the first screen, "state": "ready"
-frostline ui-tree --compact --json             # 4 drive: read the screen as text, then act on a label
+frostline look --json                          # 4 drive: the screen in one call (picture, labels, did it change)
 frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome" --step sign-in
 frostline wait-for "Loading" --gone --timeout 20        # 5 check: wait on a condition, never on a clock
 frostline expect --visible "Welcome" --step signed-in   #   exit 16 with a screenshot and the tree if it did not happen
+frostline stats --seconds 5 --json             #   one measured window: frame rate, memory, CPU
 frostline record /tmp/take --seconds 5 --video # 6 record: frames, times and video.mkv
-frostline down                                 # 7 clean up: always; `frostline status` then shows no session
+frostline down --all --wait                    # 7 clean up: every device of yours, and proof that nothing is left
+frostline run show --json                      #   afterwards: what the run was and how it ended
 ```
+
+The same path from the tool itself: `frostline help first-hour` (as JSON with `--json`; over MCP the tool `first_hour`, which names the tool and arguments of each step).
 
 Three rules that replace most helper scripts:
 
-- **Wait on a condition.** `wait-for LABEL` / `wait-for LABEL --gone`, `find LABEL --wait S`, `tap-label LABEL --wait S`,
-  `wait-stable` (screen still). Never `sleep`, never a loop around `ui-tree`.
+- **Wait on a condition.** On screen: `wait-for LABEL` / `wait-for LABEL --gone`, `find LABEL --wait S`, `tap-label LABEL --wait S`,
+  `wait-stable`. Everything else: `frostline wait --for ready | device-gone | cache-ready | background-idle | run-done NAME |
+  file PATH` (4.37.6). Never `sleep`, never a loop around `ui-tree`, `status` or `pgrep`.
 - **Check, do not guess.** Put `--expect-visible LABEL`, `--expect-gone LABEL`, `--expect-change` or `--expect-navigated`
-  on the action, or run `frostline expect` after it. A step that did not happen stops there (exit 16) with the evidence.
-- **Ask the CLI.** `status` (state, `remaining_s`), `doctor` (why a launch failed), `logs` (the app's output). Do not read
-  files under the state folder.
+  on the action, or run `frostline expect` after it. A step that did not happen stops there (exit 16) with the evidence. Input verbs wait until the screen has changed and is still again and say what they did in `effect`; `--strict` makes "nothing changed" a failure (exit 18 `no-effect`), `--no-wait` returns as soon as the input is delivered (4.37.6).
+- **Ask the CLI.** `status` (state, `remaining_s`, the background job and when it is due), `ps` (what is up, what is left
+  over), `run show` (what a run was, how it ended), `logs --run last` (a finished run's logs), `doctor`, `gc --dry-run`
+  (disk). Do not read files under the state folder and do not write a newest-run finder.
 
 ## 2. Setup check
 
 ```sh
-frostline doctor --host --json      # this machine: CPU, disk, runtime, host tools
+frostline doctor --host --json      # this machine: CPU, disk floor, runtime, every host tool a verb needs
+frostline ps --json                 # what is up: devices, apps, time left, leftover processes
+frostline gc --dry-run              # disk: what can be removed (old run records); gc --yes removes exactly that list
 frostline setup --status --json     # iOS runtime installed?
 frostline status --json             # a session running? state, run dir, remaining_s
 frostline apps --json               # apps you can `up` by name
@@ -54,29 +62,32 @@ frostline add build.tar.gz --name MyApp       # pick the launch name
 frostline up MyApp --json                     # waits for the first screen
 frostline up MyApp --clear-state --json       # fresh install: forget the app's saved data
 frostline up --app ./MyApp.app --json         # run a build without adding it
+frostline up MyApp --timezone America/New_York --json   # the device time zone (default: your TZ, else this machine's), 4.37.6
 frostline data clear MyApp                    # erase saved data without launching
 ```
 
-- Success = `"ok": true` and `"state": "ready"`. `"ui": false` or `error: launch-failed` means no first screen: the session is kept, so run `frostline doctor` and `frostline ui-tree` before `down`.
-- First launch after install or update: 12-16 s (a shared cache builds in the background for 10-15 min). Later: 8-12 s. `add` also does one warm launch (~20 s); `--no-warm` skips it. Do not retry `up` before it returns.
+- Success = `"ok": true` and `"state": "ready"`. `"ui": false` or `error: launch-failed` means no first screen: the session is kept, so run `frostline doctor` and `frostline ui-tree` before `down`. An app that asks for a permission at launch is ready with the alert on screen: `"ready_by": "system-alert"`, and `ready_reason` says how to answer it (4.37.6).
+- First launch after install or update: up to about a minute, once (`up` says where it is on stderr after 15 s, `status` has `progress`; a shared cache builds in the background for 10-15 min; `frostline wait --for cache-ready --timeout 1800` returns when it is in). Later: 8-12 s. `add` also does one warm launch (~20 s); `--no-warm` skips it. Do not retry `up` before it returns.
 - Sessions end after 23 min by default; `--minutes N` takes any whole number from 1 to 1440 (4.37.5). Check `remaining_s` in `status`.
 - `error: busy` = an app is already up on this device: `frostline down`, or use another device (`frostline --device d2 up MyApp`; `frostline devices` lists them).
 - `error: full` (exit 4) = no room for another device. It lists who holds each device (`holders`) and what to do (`next`).
 - Relaunch without a new session: `frostline relaunch` (`--clear-state` for fresh data). Edit loop: `up MyApp --dev`, then `frostline relaunch --app ./MyApp.app` per new build.
-- Stop: `frostline down` (1-2 s, no leftovers).
+- Stop: `frostline down` (1-2 s). End of a job: `frostline down --all --wait` stops every device of yours and reports anything left (4.37.6).
 
 ## 4. See the screen (text first)
 
 ```sh
+frostline look --json                         # one call: PNG path, labels top to bottom, changed_vs_last, blank_pct, verdict
 frostline ui-tree --compact --json            # visible labelled nodes: label, c (centre x,y), f (frame), button
+frostline ui-tree --text                      # the same as readable rows, also in a pipe
 frostline find "Sign in" --contains --json    # locate without tapping; not-found lists visible labels
 frostline screenshot ./shot.png               # only when you need pixels (layout, colour, blank canvas)
 frostline screenshot ./shot3x.png --native    # at the app's own scale (1206x2622 after up --scale 3)
 frostline ocr --json                          # text drawn without accessibility labels
 ```
 
-- Prefer `ui-tree` to screenshots: it is ~0.7 s, exact, and cheap in tokens. System alerts show as synthetic nodes.
-- Empty tree but app "ready": take one screenshot, then `frostline logs --native --tail 40`.
+- After an action, `look` answers "did anything change, and what is on screen now" (verdict ok / unchanged / blank). Prefer `ui-tree` or `look` to bare screenshots: exact and cheap in tokens. System alerts show as synthetic nodes.
+- Empty tree but app "ready": `frostline look`, then `frostline logs --native --tail 40`.
 
 ## 5. Drive, wait and check
 
@@ -92,12 +103,13 @@ frostline key return                          # also: backspace, escape, tab, ar
 frostline hold 105 165 --ms 300 --to 186 110 --move-ms 500   # drag
 frostline wait-for "Done" --timeout 30        # a label appears (--gone: disappears); app seconds
 frostline wait-stable 500 --timeout 15        # 500 ms without change, before reading the tree
+frostline wait-stable 500 --or-after 5        # a screen that never stops (map, video, game): ok after 5 s with "still": false
 frostline expect --navigated --step open-detail   # another screen than before; also --visible, --gone, --change
 ```
 
-- Loop: `ui-tree` -> act with `--expect-*` -> `wait-for` / `wait-stable` -> `ui-tree`.
-- A failed expectation (exit 16) names the step, saves a screenshot and the tree, and says what is on screen instead.
-- `wait-stable` times out on a blinking cursor or a spinner: use `wait-for`, `tap-label --wait` or `find --wait` there.
+- Loop: `look` or `ui-tree` -> act with `--expect-*` -> `wait-for` / `wait-stable` -> `look`.
+- A failed expectation (exit 16) names the step, saves a screenshot and the tree, and says what is on screen instead. A screen without labels: `frostline expect --pixel 0,300,402,300=ff3b30~40@1 --step map-drawn` (a colour test). `frostline tap-label "Open" --strict` fails when nothing changed; `--settle-timeout 4s` bounds the wait after an input; `frostline flow app.yaml --strict` fails the flow at an input step that left the screen unchanged (4.37.6).
+- `wait-stable` times out on a blinking cursor or a spinner: use `wait-for`, `tap-label --wait` or `find --wait` there, or `--or-after S`: the answer then says what is moving (`animating`, `moving_pct`, `moving_labels`); `--ignore X,Y,W,H` leaves a region out, `--region X,Y,W,H` watches only one, `--whole` counts a spinner as motion (4.37.6).
 - Permission alerts wait for a tap (`tap-label Allow`), or launch with `up --auto-allow-alerts` (CI).
 - Never put a password, token or key in argv, a file you commit, or your output. Launch-time secrets: `frostline up MyApp --secrets secrets.json --secret-env API_TOKEN=token` (a 0600 JSON file of name -> value).
 - Rotate: `frostline rotate landscape-left` (UI tests: `XCUIDevice.shared.orientation`).
@@ -115,9 +127,10 @@ frostline record --stop /tmp/anim1                            # frames/, strip.p
 ```
 
 - Drawing is on the CPU, so frames can drop at real speed; `--time-scale N` (2..1000, 3..8 typical) lets every frame render.
-- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. Write recordings under `/tmp` or your home.
-- `frostline strip DIR --every 100 --from 0 --to 800 --element "Card"` recuts or crops a recording (element crops need motion).
+- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. Write recordings under `/tmp` or your home. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true` (4.37.6).
+- `frostline strip DIR --every 100 --from 0 --to 800 --element "Card"` recuts or crops a recording (element crops need motion). A `--native` take's summary has `pace` and `pace_line`: frames presented against a 60 fps motion, the longest hold, and the `--time-scale` to try. One command from a flow to a clip: `frostline capture /tmp/clip --app MyApp --flow pan.yaml --fps 60` (rehearses, picks the time scale, records, encodes; `--setup FLOW --check "visible:Search"` reaches a screen first), 4.37.6.
 - Audio: `frostline audio --window 1 --json` (stats); `audio --mux DIR --out take.mp4`. No sound = nothing captured.
+- Frame rate, memory and CPU: `frostline stats --seconds 5` (4.37.6). The app's own frame rate needs a Metal app started with `frostline up Game --framestats`; the `display` numbers are what the screen showed, not the app's rate.
 
 ## 7. Motion: what moved, how, and whether it stuttered
 
@@ -153,15 +166,19 @@ frostline test --headless path/to/MyAppTests.xctest --only MyTests/testLogin   #
 
 ```sh
 frostline doctor --json                       # explain the last launch; --host checks the machine instead
+frostline run show --json                     # the last run as one object: how it started, how it ended, which logs it kept
 frostline logs --native --tail 40             # app stderr; --grep Error; --js for React Native
+frostline logs --run last --native --tail 40  # the same for a run that has ended (run list names older ones)
+frostline logs --service list                 # device services that logged; --launcher = what the launcher wrote
 frostline status --json                       # is the session still there, and for how long
 frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; prints its path
 ```
 
-- Every error says why and what to run next (`next`). An `error` without `next`: `frostline status`, then `doctor`.
+- Every error says why and what to run next (`next`). A failed launch says the launcher's own last line. An `error` without `next`: `frostline status`, then `doctor`.
+- `error: disk` (exit 9, free space is under the floor `doctor --host` shows): `frostline gc --dry-run`, then `frostline gc --yes` (`touch RUN/PINNED` keeps a run).
 - `doctor` lists the app's own errors first; known runtime noise comes last.
 - `report` writes the bundle where you are (or `--out DIR`) as your file. It never uploads; give the path to the user.
-- A command that hangs: every verb takes `--timeout S` and fails with `timeout` (exit 5) instead (4.37.5).
+- A command that hangs: every verb takes `--deadline S` (wall seconds) and fails with `timeout` (exit 5) instead. On verbs that wait for a condition (`wait-for`, `expect`, `wait`, `wait-stable`) `--timeout` is that condition's limit; on the others it is the same option as `--deadline`. To bound an `--expect-*` check use `--expect-timeout`, a label wait `--wait` (4.37.6; `--timeout` alone since 4.37.5).
 
 ## 10. Update and roll back (run as the admin user, without sudo)
 
@@ -186,7 +203,9 @@ frostline --version
 - `frostline mcp --connect` prints the `claude mcp add ...` line to run on the laptop. Every tool takes `device`; each tool's
   description ends with one working example. The tools mirror the verbs: `up`, `ui_tree`, `tap_label`, `wait_for`, `expect`
   (4.37.5), `record`, `logs`, `doctor`, `report`, `down`, and `help` (the whole CLI as JSON, or `verb: "time"`).
-- Same rules as the CLI: wait with `wait_for` / `find` + `wait`, check with `expect`, read `ok` / `error` / `next`.
+  Start with `first_hour` (4.37.6): the first-hour path as tool calls.
+  4.37.6: `look`, `wait`, `stats`, `ps`, `down_all`, `run_show`, `run_list`, `gc_plan`, and `logs` with `run` / `service`; input tools take `strict` / `no_wait` and return `effect`, `wait_stable` takes `or_after`, `expect` takes `pixel`, `record` takes `start_on_motion`, `up` takes `timezone`.
+- Same rules as the CLI: wait with `wait` / `wait_for` / `find` + `wait`, check with `expect` and `look`, read `ok` / `error` / `next`.
 - Paths in arguments are paths on the Linux machine, not on yours. Secrets: `up secrets_file=` an absolute 0600 JSON path
   there + `secret_env: ["VAR=NAME"]`. Never put a secret value in a tool argument (clients log them).
 
@@ -213,6 +232,7 @@ ssh -L 7447:127.0.0.1:7447 BOX     # on the laptop; open http://127.0.0.1:7447/ 
 
 | Since | Verbs and options |
 |---|---|
+| 4.37.6 | `wait --for`; `look`; `stats` and `up --framestats`; `ps`; `down --all --wait`; `run show` / `run list`; `logs --run`, `--service`, `--launcher`; `gc`; `ui-tree --text`; `doctor --host` lists the disk floor and host tools; MCP `look`, `wait`, `stats`, `ps`, `down_all`, `run_show`, `run_list`, `gc_plan`; `--deadline` on every verb; `status` `progress` during a launch; a flow result says when it left its device up; `help first-hour` and MCP `first_hour`; `report` hides typed text and `--app-arg` values in the call record; `capture`; `record --status`, `--start-on-motion`, `--min-frames`, `pace_line` in a native take's summary, `--stop` on an ended take; `--strict` / `--no-wait` / `--settle-timeout` on input verbs and `effect` in their result; `wait-stable --or-after`, `--region`, `--ignore`, `--whole`; `expect --pixel`; `flow --strict`; `up --timezone`; `ready_by: system-alert`; exit 17 `still`, 18 `no-effect` |
 | 4.37.5 | `expect`; `--expect-visible` / `--expect-gone` / `--expect-change` / `--expect-navigated` on input verbs; time units and `help time`; `help VERB`, `help --all`, `help --json`; `--timeout` on every verb; `up --minutes N` (1 to 1440); `record --native`; MCP `expect` and `help` |
 | earlier | everything else on this page |
 

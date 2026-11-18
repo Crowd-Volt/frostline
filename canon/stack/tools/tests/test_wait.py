@@ -1,0 +1,193 @@
+"""tooling lane (TOOLING-GAP-AUDIT rows 3 and 11): `frostline wait --for ...` and the background job / cache readiness in status.
+Run: python3 -m unittest canon/stack/tools/tests/test_wait.py"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-wait-'))
+sys.argv = ['frostline']
+sys.dont_write_bytecode = True
+import frostline as F   # noqa: E402
+import frostline_mcp as M   # noqa: E402
+import frostline_wait as FW   # noqa: E402
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def now(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class Parse(unittest.TestCase):
+    def test_conditions_and_aliases(self):
+        self.assertEqual(FW.parse(['first-ui']), ('first-ui', None))
+        self.assertEqual(FW.parse(['run-done', 'agent-1']), ('run-done', 'agent-1'))
+        self.assertEqual(FW.parse(['job:agent-1']), ('run-done', 'agent-1'))
+        self.assertEqual(FW.parse(['file', '/tmp/x']), ('file', '/tmp/x'))
+        for alias, cond in (('home', 'ready'), ('up', 'ready'), ('down', 'device-gone'), ('cache', 'cache-ready'), ('quiet', 'background-idle')):
+            self.assertEqual(FW.parse([alias])[0], cond)
+
+    def test_usage(self):
+        for bad, want in (([], 'needs a condition'), (['run-done'], 'needs NAME'), (['file'], 'needs PATH'), (['ready', 'x'], 'takes no argument'),
+                          (['frist-ui'], 'did you mean first-ui'), (['file', 'a', 'b'], 'one condition')):
+            with self.assertRaises(FW.Usage) as c:
+                FW.parse(bad)
+            self.assertIn(want, str(c.exception), bad)
+
+
+class Wait(unittest.TestCase):
+    def test_done_after_some_polls(self):
+        c, n = Clock(), [0]
+
+        def probe(cond, arg):
+            n[0] += 1
+            return n[0] >= 5, {'state': 'ready' if n[0] >= 5 else 'launching'}
+        o = FW.wait('ready', None, probe, 30, clock=c.now, sleep=c.sleep)
+        self.assertEqual((o['ok'], o['for'], o['seen'], o['waited_s']), (True, 'ready', {'state': 'ready'}, 1.0))
+
+    def test_timeout_says_what_it_saw_and_what_next(self):
+        c = Clock()
+        o = FW.wait('run-done', 'agent-1', lambda *_: (False, {'run': 'agent-1', 'state': 'ready'}), 10, clock=c.now, sleep=c.sleep)
+        self.assertEqual((o['ok'], o['error'], o['timeout_s']), (False, 'timeout', 10))
+        self.assertIn('run-done agent-1 did not happen within 10 s (wall time); last seen: run=agent-1, state=ready', o['message'])
+        self.assertIn('frostline run show agent-1', o['next'])
+        self.assertLessEqual(o['waited_s'], 10.3)
+
+    def test_stop_ends_at_once(self):
+        def probe(cond, arg):
+            raise FW.Stop('the launch failed', why='launch-failed', next='frostline doctor --last')
+        o = FW.wait('first-ui', None, probe, 100)
+        self.assertEqual((o['ok'], o['error'], o['why'], o['next']), (False, 'stopped', 'launch-failed', 'frostline doctor --last'))
+        self.assertLess(o['waited_s'], 1)
+
+    def test_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'done.json'
+            self.assertEqual(FW.check_file(str(p)), (False, {'exists': False}))
+            p.write_text('')
+            self.assertEqual(FW.check_file(str(p)), (False, {'exists': True, 'bytes': 0}))
+            p.write_text('{}')
+            self.assertEqual(FW.check_file(str(p)), (True, {'exists': True, 'bytes': 2}))
+
+    def test_client_waits_for_a_file_as_the_caller(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'late.txt'
+            code = ('import sys; sys.argv = ["frostline", "wait", "--for", "file", %r, "--timeout", "20", "--json"]; sys.path.insert(0, %r)\n'
+                    'import frostline_client as C; C.SUDO = "/bin/false"; C.main()' % (str(p), str(HERE)))
+            proc = subprocess.Popen([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                    stdin=subprocess.DEVNULL, env=dict(os.environ, FROSTLINE_HOME=str(HERE.parent.parent)))
+            time.sleep(0.8)
+            p.write_text('done')
+            out, err = proc.communicate(timeout=30)
+            o = json.loads(out.strip().splitlines()[-1])
+            self.assertEqual((proc.returncode, o['ok'], o['for'], o['seen']['bytes']), (0, True, 'file', 4), err)
+            self.assertGreater(o['waited_s'], 0.3)
+
+
+class Background(unittest.TestCase):
+    def test_idle_queued_running(self):
+        self.assertEqual(FW.background(None, False, {}, False), {'job': None, 'running': False, 'queued': False})
+        self.assertIn('queued', FW.background(None, False, {}, True)['job'])
+        o = FW.background({'pid': 1, 'kind': 'reorder', 'at': 900.0}, True, {'reorder': [{'seconds': 26.5}, {'seconds': 30.6}]}, False, now=930.0)
+        self.assertEqual((o['job'], o['since_s'], o['typical_s'], o['eta_s']), ('load-order pass', 30.0, 57.1, 27.1))
+        o = FW.background({'pid': 1, 'kind': 'build', 'at': 900.0}, True, {}, False, now=1000.0)
+        self.assertEqual((o['job'], o['eta_s']), ('shared-cache build', None))
+        self.assertIn('5 to 30 min', o['eta_note'])
+        o = FW.background({'kind': 'build', 'at': 900.0}, True, {'started': 100.0, 'finished': 700.0}, False, now=1000.0)
+        self.assertEqual(o['eta_s'], 500.0)
+
+    def test_cache_ready(self):
+        idle = {'job': None, 'running': False, 'queued': False}
+        self.assertTrue(F._cache_ready({'last_launch': 'admitted', 'background': 'done', 'build_queued': False}, idle))
+        self.assertFalse(F._cache_ready({'last_launch': 'not-admitted', 'background': 'done', 'uncached': True}, idle))
+        self.assertFalse(F._cache_ready({'last_launch': 'admitted', 'background': 'done'}, {'job': 'shared-cache build', 'running': True, 'queued': False}))
+        self.assertTrue(F._cache_ready({'last_launch': 'admitted', 'background': 'done'}, {'job': 'load-order pass', 'running': True, 'queued': False}))
+        self.assertIsNone(F._cache_ready({'state': 'lab route'}, idle))
+
+
+class Cli(unittest.TestCase):
+    def wait(self, *argv, session=None, alive=True, **patches):
+        a = F.parser().parse_args(['wait'] + list(argv))
+        ps = [mock.patch.object(F, 'read_session', lambda: session), mock.patch.object(F, 'supervisor_alive', lambda s: alive),
+              mock.patch.object(F, 'app_pid', lambda s: None), mock.patch.object(F, 'WAIT_GRACE_S', 0.3)] + [mock.patch.object(F, k, v) for k, v in patches.items()]
+        for p in ps:
+            p.start()
+        try:
+            return F.cmd_wait(a)
+        finally:
+            for p in ps:
+                p.stop()
+
+    def test_ready_and_first_ui(self):
+        s = {'id': 's', 'state': 'ready', 'first_ui': 1.0, 't_up': time.time() - 7}
+        self.assertEqual(self.wait('--for', 'ready', session=s)['seen']['state'], 'ready')
+        self.assertTrue(self.wait('--for', 'first-ui', session=dict(s, state='launching'))['ok'])
+        with self.assertRaises(F.Fail) as c:
+            self.wait('--for', 'ready', '--timeout', '0.3', session=dict(s, state='launching'))
+        self.assertEqual(c.exception.kind, 'timeout')
+        self.assertIn('ready did not happen within 0.3 s', c.exception.message)
+        self.assertEqual(c.exception.extra['seen']['state'], 'launching')
+
+    def test_ready_on_a_failed_launch_stops_at_once(self):
+        t0 = time.time()
+        with self.assertRaises(F.Fail) as c:
+            self.wait('--for', 'ready', '--timeout', '60', session={'id': 's', 'state': 'failed', 'reason': 'no first UI'}, alive=False)
+        self.assertEqual(c.exception.kind, 'no-session')
+        self.assertIn('failed: no first UI', c.exception.message)
+        self.assertLess(time.time() - t0, 2)
+
+    def test_up_started_beside_the_wait_gets_a_grace(self):   # MEASURED on lab-clean1
+        states = [{'id': 'old', 'state': 'ended', 'reason': 'down'}] * 3 + [{'id': 'new', 'state': 'launching', 't_up': time.time()}] * 2 + \
+            [{'id': 'new', 'state': 'ready', 'first_ui': 1.0, 't_up': time.time()}] * 50
+        it = iter(states)
+        a = F.parser().parse_args(['wait', '--for', 'ready', '--timeout', '20'])
+        with mock.patch.object(F, 'read_session', lambda: next(it)), mock.patch.object(F, 'supervisor_alive', lambda s: s['id'] == 'new'), \
+                mock.patch.object(F, 'WAIT_GRACE_S', 5.0):
+            self.assertEqual(F.cmd_wait(a)['seen']['state'], 'ready')
+
+    def test_device_gone(self):
+        self.assertTrue(self.wait('--for', 'device-gone', session=None)['ok'])
+        self.assertTrue(self.wait('--for', 'down', session={'id': 's', 'state': 'ended'}, alive=False)['ok'])
+        with self.assertRaises(F.Fail) as c:
+            self.wait('--for', 'device-gone', '--timeout', '0.3', session={'id': 's', 'state': 'ready'})
+        self.assertIn('frostline down', c.exception.extra['next'])
+
+    def test_cache_and_background(self):
+        idle = {'job': None, 'running': False, 'queued': False}
+        ok = {'last_launch': 'admitted', 'background': 'done', 'build_queued': False}
+        self.assertTrue(self.wait('--for', 'cache-ready', _background_state=lambda: idle, _shared_cache_state=lambda s=None: ok)['ok'])
+        self.assertTrue(self.wait('--for', 'background-idle', _background_state=lambda: idle, _shared_cache_state=lambda s=None: ok)['ok'])
+        with self.assertRaises(F.Fail) as c:   # uncached and nothing building: waiting cannot help
+            self.wait('--for', 'cache-ready', '--timeout', '30', _background_state=lambda: idle,
+                      _shared_cache_state=lambda s=None: {'last_launch': 'not-admitted', 'background': 'done', 'uncached': True})
+        self.assertIn('frostline setup', c.exception.extra['next'])
+        busy = {'job': 'shared-cache build', 'running': True, 'queued': False, 'eta_s': 400.0}
+        with self.assertRaises(F.Fail) as c:
+            self.wait('--for', 'background-idle', '--timeout', '0.3', _background_state=lambda: busy, _shared_cache_state=lambda s=None: ok)
+        self.assertEqual((c.exception.kind, c.exception.extra['seen']['eta_s']), ('timeout', 400.0))
+
+    def test_usage_and_mcp(self):
+        with self.assertRaises(F.Fail) as c:
+            self.wait('--for', 'nonsense')
+        self.assertEqual(c.exception.kind, 'usage')
+        self.assertEqual(M.argv_for('wait', {'condition': 'ready', 'timeout': 60}), ['wait', '--timeout=60', '--for', 'ready'])
+        self.assertEqual(M.argv_for('wait', {'condition': 'run-done', 'arg': 'last'}), ['wait', '--for', 'run-done', 'last'])
+        self.assertIn('wait', {n for n, _, _ in M.TOOLS})
+
+
+if __name__ == '__main__':
+    unittest.main()

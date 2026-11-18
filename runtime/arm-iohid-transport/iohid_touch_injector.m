@@ -101,6 +101,9 @@ enum {
      * FRAMES/device-orientation; the FrontBoard host (host_scene.m) turns the app's scene to follow. FROSTLINE_DEVICE_ORIENTATION=0:
      * refused (EPERM). */
     CV_STEP_DEVICE_ORIENTATION = 9,
+    /* lab 2 t134: the device's appearance (`frostline appearance`): arg = 1 light / 2 dark, the plan's only step. Written to
+     * FRAMES/appearance; the FrontBoard host (host_scene.m) updates every scene's userInterfaceStyle. */
+    CV_STEP_APPEARANCE = 10,
 };
 enum { CV_MAX_FINGERS = 5 };
 struct cv_plan_header {
@@ -496,6 +499,10 @@ static int read_plan(int plan, struct cv_plan *out) {
     if (trailing != 0 || close_error) return trailing < 0 ? errno : (close_error ?: EBADMSG);
     for (uint32_t k = 0; k < out->header.step_count; ++k) {
         struct cv_plan_step *s = &out->steps[k];
+        if (s->kind == CV_STEP_APPEARANCE) {   /* lab 2 t134: alone, 1 or 2 */
+            if (out->header.step_count != 1 || s->arg < 1 || s->arg > 2) return EINVAL;
+            continue;
+        }
         if (s->kind == CV_STEP_DEVICE_ORIENTATION) {   /* lab 2 C170: alone, 1..6 */
             if (out->header.step_count != 1 || s->arg < 1 || s->arg > 6) return EINVAL;
             continue;
@@ -682,6 +689,20 @@ static int publish_device_orientation(struct injector *i, int plan_index, uint32
     return error;
 }
 
+/* lab 2 t134: FRAMES/appearance, which the FrontBoard host in this DisplayHost follows (host_scene.m) */
+static int publish_appearance(struct injector *i, int plan_index, uint32_t style) {
+    char line[16]; int n = snprintf(line, sizeof(line), "%u\n", style), error = 0;
+    int fd = open("/frames/.appearance.tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) error = errno;
+    else {
+        if (write(fd, line, (size_t)n) != n) error = errno ?: EIO;
+        if (close(fd) && !error) error = errno;
+        if (!error && rename("/frames/.appearance.tmp", "/frames/appearance")) error = errno;
+    }
+    record(i, "{\"event\":\"frostline-appearance\",\"plan\":%d,\"style\":%u,\"errno\":%d}", plan_index, style, error);
+    return error;
+}
+
 /* lab 4 L4-0215: a touch sequence follows its touch-down's target. A live finger (frostline view) arrives as one plan per
  * phase: DOWN, then MOVE-only plans, then UP. Only a plan with a touch-down has an anchor (plan_anchor), so a hosted view
  * service took the DOWN and the app got every later MOVE and the UP. The route the touch-down got (a view service's, or
@@ -702,6 +723,8 @@ static void plan_touch_phases(const struct cv_plan *plan, int *touches, int *lif
 static int run_plan(struct injector *i, int plan_index, const struct cv_plan *plan) {
     if (plan->header.step_count == 1 && plan->steps[0].kind == CV_STEP_DEVICE_ORIENTATION)
         return publish_device_orientation(i, plan_index, plan->steps[0].arg);
+    if (plan->header.step_count == 1 && plan->steps[0].kind == CV_STEP_APPEARANCE)
+        return publish_appearance(i, plan_index, plan->steps[0].arg);
     uint32_t context = plan->header.context_id;
     audit_token_t audit = {{0}};
     uint64_t generation = 0;

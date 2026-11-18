@@ -1,0 +1,81 @@
+From a36ab214e7133f14a2922265f85ad75f8977e324 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Tue, 17 Nov 2026 16:44:32 +0000
+Subject: [PATCH] feat(iridium): a constant-length llvm.memcpy from a local
+ object to any pointer is lowered leaf by leaf (0058)
+
+---
+ src/iridium/air.cpp | 56 +++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 51 insertions(+), 5 deletions(-)
+
+diff --git a/src/iridium/air.cpp b/src/iridium/air.cpp
+index 1d75a32..5705661 100644
+--- a/src/iridium/air.cpp
++++ b/src/iridium/air.cpp
+@@ -260,12 +260,58 @@ static unsigned lowerLocalMemcpys(LLVMModuleRef module, LLVMValueRef function) {
+ 		auto base = dest;
+ 		if (DynamicLLVM::LLVMIsAGetElementPtrInst(dest)) {
+ 			auto st = DynamicLLVM::LLVMGetGEPSourceElementType(dest);
+-			if (DynamicLLVM::LLVMGetNumOperands(dest) != 2 || DynamicLLVM::LLVMGetTypeKind(st) != LLVMIntegerTypeKind || DynamicLLVM::LLVMGetIntTypeWidth(st) != 8 ||
+-				!DynamicLLVM::LLVMIsAConstantInt(DynamicLLVM::LLVMGetOperand(dest, 1))) continue;
+-			start = DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(dest, 1));
+-			base = DynamicLLVM::LLVMGetOperand(dest, 0);
++			// lab 3 v131 (0058): any other destination GEP is not a local offset; it may still take the from-local path below
++			if (DynamicLLVM::LLVMGetNumOperands(dest) == 2 && DynamicLLVM::LLVMGetTypeKind(st) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(st) == 8 &&
++				DynamicLLVM::LLVMIsAConstantInt(DynamicLLVM::LLVMGetOperand(dest, 1))) {
++				start = DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(dest, 1));
++				base = DynamicLLVM::LLVMGetOperand(dest, 0);
++			}
++		}
++		if (!DynamicLLVM::LLVMIsAInstruction(base) || DynamicLLVM::LLVMGetInstructionOpcode(base) != LLVMAlloca) {
++			// lab 3 v131 (Iridium 0058): the mirror case, a constant-length copy FROM a local object (an alloca, directly or
++			// through a constant i8 GEP) to any pointer: each copied scalar leaf is loaded from the local and stored at its
++			// byte offset from the destination (MEASURED: DemoApp's globe_tiles writes a local TileState of 25 float4s into
++			// a device buffer, `state[i] = tile`; the entry point was left out). Same leaf rules and kill switch as above.
++			uint64_t sstart = 0;
++			auto sbase = source;
++			if (DynamicLLVM::LLVMIsAGetElementPtrInst(source)) {
++				auto st = DynamicLLVM::LLVMGetGEPSourceElementType(source);
++				if (DynamicLLVM::LLVMGetNumOperands(source) != 2 || DynamicLLVM::LLVMGetTypeKind(st) != LLVMIntegerTypeKind || DynamicLLVM::LLVMGetIntTypeWidth(st) != 8 ||
++					!DynamicLLVM::LLVMIsAConstantInt(DynamicLLVM::LLVMGetOperand(source, 1))) continue;
++				sstart = DynamicLLVM::LLVMConstIntGetZExtValue(DynamicLLVM::LLVMGetOperand(source, 1));
++				sbase = DynamicLLVM::LLVMGetOperand(source, 0);
++			}
++			if (!DynamicLLVM::LLVMIsAInstruction(sbase) || DynamicLLVM::LLVMGetInstructionOpcode(sbase) != LLVMAlloca) continue;
++			auto stype = DynamicLLVM::LLVMGetAllocatedType(sbase);
++			uint64_t send = sstart + DynamicLLVM::LLVMConstIntGetZExtValue(length);
++			std::vector<std::tuple<uint64_t, LLVMTypeRef, std::vector<uint32_t>>> sleaves, scopied;
++			std::vector<uint32_t> swalk;
++			scalarLeaves(td, stype, 0, swalk, sleaves, SIZE_MAX);
++			bool sok = send <= DynamicLLVM::LLVMABISizeOfType(td, stype);
++			for (auto& leaf : sleaves) {
++				auto [at, leafType, path] = leaf;
++				uint64_t size = DynamicLLVM::LLVMABISizeOfType(td, leafType);
++				if (at + size <= sstart || at >= send) continue;
++				if (DynamicLLVM::LLVMGetTypeKind(leafType) == LLVMIntegerTypeKind && DynamicLLVM::LLVMGetIntTypeWidth(leafType) == 8) continue;   // padding
++				if (at < sstart || at + size > send) { sok = false; break; }
++				scopied.push_back(leaf);
++			}
++			if (!sok) continue;
++			DynamicLLVM::LLVMPositionBuilderBefore(b, call);
++			for (auto& [at, leafType, path] : scopied) {
++				std::vector<LLVMValueRef> indices { DynamicLLVM::LLVMConstInt(i32, 0, false) };
++				for (auto index : path) indices.push_back(DynamicLLVM::LLVMConstInt(i32, index, false));
++				auto from = indices.size() == 1 ? sbase : DynamicLLVM::LLVMBuildGEP2(b, stype, sbase, indices.data(), indices.size(), "fl.copy.src");
++				auto value = DynamicLLVM::LLVMBuildLoad2(b, leafType, from, "fl.copy");
++				LLVMValueRef offset = DynamicLLVM::LLVMConstInt(i64, at - sstart, false);
++				auto to = at == sstart ? dest : DynamicLLVM::LLVMBuildGEP2(b, i8, dest, &offset, 1, "fl.copy.dst");
++				DynamicLLVM::LLVMBuildStore(b, value, to);
++			}
++			DynamicLLVM::LLVMInstructionEraseFromParent(call);
++			if (DynamicLLVM::LLVMIsAGetElementPtrInst(source) && !DynamicLLVM::LLVMGetFirstUse(source)) DynamicLLVM::LLVMInstructionEraseFromParent(source);
++			++lowered;
++			continue;
+ 		}
+-		if (!DynamicLLVM::LLVMIsAInstruction(base) || DynamicLLVM::LLVMGetInstructionOpcode(base) != LLVMAlloca) continue;
+ 		auto type = DynamicLLVM::LLVMGetAllocatedType(base);
+ 		uint64_t end = start + DynamicLLVM::LLVMConstIntGetZExtValue(length);
+ 		std::vector<std::tuple<uint64_t, LLVMTypeRef, std::vector<uint32_t>>> leaves;
+-- 
+2.43.0
+

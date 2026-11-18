@@ -862,15 +862,22 @@ def _run_step(dev, st, adir, remaining):
         r = tree(dev, adir, v, min(60, remaining), raw=bool(st.get('raw')), all_nodes=bool(st.get('all')))
         return dict(row, ok=bool(r.get('ok')), count=r.get('count'), error=None if r.get('ok') else r.get('error'))
     if k == 'changed':
-        cur = adir / ('_chk-%d.png' % int(time.time() * 1000))
-        r = fl(dev, ['screenshot', cur], min(60, remaining))
-        pct = diff_pct(adir / ('%s.png' % v), cur, st.get('region'), bool(st.get('rgb'))) if r.get('ok') else None
-        try:
-            cur.unlink()
-        except OSError:
-            pass
+        # lab 4 t96: "wait": S = keep comparing up to S s until the screen has changed (a condition, in place of a fixed
+        # {"wait": N} before a one-shot compare)
+        end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
         need = float(st.get('min_pct', 2.0))
-        ok = pct is not None and pct >= need
+        while True:
+            cur = adir / ('_chk-%d.png' % int(time.time() * 1000))
+            r = fl(dev, ['screenshot', cur], min(60, remaining))
+            pct = diff_pct(adir / ('%s.png' % v), cur, st.get('region'), bool(st.get('rgb'))) if r.get('ok') else None
+            try:
+                cur.unlink()
+            except OSError:
+                pass
+            ok = pct is not None and pct >= need
+            if ok or time.time() >= end:
+                break
+            time.sleep(0.25)
         return dict(row, ok=ok, diff_pct=pct, error=None if ok else 'screen unchanged vs %s (%s%% < %s%%)' % (v, pct, need))
     if k == 'tap_any':   # lab 4 L4-0105: {"tap_any": [LABEL, ...], "repeat": N, "gap": S, "wait": S}: tap the first visible
         # label of the list (list order = preference), repeated while any is shown; for randomized multi-page first-run flows
@@ -974,6 +981,17 @@ def _run_step(dev, st, adir, remaining):
             if ok or time.time() >= end:
                 return dict(row, ok=ok, pixels=px, error=None if ok else 'region %s is blank (%s)' % (v, px))
             time.sleep(1.5)
+    if k == 'alive' and st.get('for'):
+        # lab 4 t96: "for": S = the app stays up S s (checked each second; a death ends the step at once), in place of a fixed
+        # {"wait": S} before a one-shot alive check
+        end = time.time() + min(float(st['for']), max(0, remaining))
+        while True:
+            t = tree(dev, None, None, min(60, remaining))
+            if not t.get('ok'):
+                return dict(row, ok=False, error='app is not running' if t.get('error') == 'gone' else 'ui-tree: %s' % t.get('error'))
+            if time.time() >= end:
+                return dict(row, ok=True, error=None)
+            time.sleep(1)
     if k in ('expect_any', 'expect_gone', 'min_interactive', 'alive'):
         end = time.time() + min(float(st.get('wait') or 0), max(0, remaining))
         while True:

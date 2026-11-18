@@ -39,10 +39,11 @@ SLOT_RE = r'[dt][0-9]{1,2}'          # `up --device auto` / `test` slots: claime
 RESERVED = {'bgcache', 'bgls', 'auto', 'default'}
 OWNER_RE = r'[A-Za-z0-9_][A-Za-z0-9._-]{0,63}'
 # commands any caller may run on any device: they only look (the view of another member's screen is part of a shared box)
-READ_ONLY = {'status', 'devices', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'apps',
+READ_ONLY = {'status', 'devices', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home', 'wait', 'ps', 'look', 'stats', 'apps',
              'help', 'selftest', 'version', 'skill', '_shot'}
 # commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
-NO_DEVICE = {'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp', 'view'}
+NO_DEVICE = {'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp', 'view',
+             'run'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
 # the runtime's own commands (spawned by the CLI itself; never reached directly: the gate marker is not passed by sudo)
 INTERNAL = {'prewarm', 'ls-prep'}
 GATE_ENV = 'FROSTLINE_GATED'   # set by the top-level CLI for its children; not in the sudoers env_keep, so callers cannot set it
@@ -240,7 +241,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub'}
+MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 

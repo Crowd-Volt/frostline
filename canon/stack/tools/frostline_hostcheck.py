@@ -116,6 +116,15 @@ def run(cfg, read_session=None):
     out.append(_check('disk', 'ok' if free >= need_free else 'fail', '%.0f GB free in %s' % (free, state),
                       None if free >= need_free else 'free up space: %s (setup needs about 30 GB at its peak, launches about 5 GB)' %
                       ('sudo journalctl --vacuum-size=200M; frostline down' if ready else 'df -h %s' % state)))
+    # tooling lane (audit row 12): free space against the floor launches refuse below (the check above is setup's need)
+    try:
+        import frostline_config as FC
+        import frostline_gc as GC
+        floor = FC.min_free_gb(cfg) if cfg.installed else 50.0
+        st, saw, fix = GC.floor_check(free, floor)
+        out.append(_check('disk floor', st, saw, fix))
+    except Exception:   # noqa: BLE001 - advisory
+        GC = None
     # runtime and kit
     if ready:
         try:
@@ -185,8 +194,20 @@ def run(cfg, read_session=None):
         out.append(_check('session', 'ok', '%s is %s' % (s.get('id'), s.get('state'))))
     elif s and s.get('state') == 'failed':
         out.append(_check('last launch', 'warn', 'failed: %s' % (s.get('reason') or '?')[:100], 'frostline doctor %s' % s.get('run')))
+    # tooling lane (audit row 15): every host tool a verb needs, with its install line, before the verb is used
+    tools = []
+    try:
+        import frostline_gc as GC
+        tools = GC.host_tools()
+        missing = [r for r in tools if not r['present']]
+        out.append(_check('host tools', 'warn' if missing else 'ok',
+                          'all %d present' % len(tools) if not missing else 'missing: ' + '; '.join(
+                              '%s (%s)' % (r['tool'], r['needed_by']) for r in missing),
+                          GC.install_line(tools)))
+    except Exception:   # noqa: BLE001 - advisory
+        pass
     worst = 'fail' if any(c['status'] == 'fail' for c in out) else 'warn' if any(c['status'] == 'warn' for c in out) else 'ok'
-    return {'ok': worst != 'fail', 'status': worst, 'checks': out}
+    return {'ok': worst != 'fail', 'status': worst, 'checks': out, 'host_tools': tools}
 
 
 def render(ui, r):

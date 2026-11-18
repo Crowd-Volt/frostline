@@ -17,6 +17,8 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/NoFolder.h"
 #include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include <functional>
 #include "llvm/IR/Operator.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Passes/PassBuilder.h"
@@ -220,10 +222,51 @@ struct ResourceHelpers : PassInfoMixin<ResourceHelpers> {
    if (function.isDeclaration() || function.getName().starts_with("__flmsl_")) continue;
    bool resource=false;
    SmallPtrSet<Type*,16> seen;
+   // lab 3 v131: any by-value aggregate, not only one holding a resource. A struct passed by value to a helper that stays
+   // out of line is copied through memory (a memcpy into a byte array SROA cannot split), which Iridium refuses as a
+   // reinterpreted local (DemoApp's venue-pack look: lookKept(LookOut s, ...) with the stage-in struct).
    for (Argument& argument:function.args()) if (argument.hasByValAttr())
-    resource |= containsResource(argument.getParamByValType(),seen);
+    resource |= containsResource(argument.getParamByValType(),seen) || argument.getParamByValType()->isAggregateType();
    if (!resource) continue;
    if (marked.insert(&function).second) work.push_back(&function);
+  }
+  // lab 3 v131: a resource record passed by reference. A helper that takes a pointer to a local record holding a
+  // texture or sampler (DemoApp's globe effect: `const GlobeTextures& t` into computeTile / shadeSurface / skyColor)
+  // reads the handles back from memory; out of line, the sampler's provenance is lost (the null-sampler fallback, then
+  // Iridium refuses "sampler phi" and "pointer comparison"). Such callees inline too: a pointer operand that leads to an
+  // alloca of a resource record, or to an argument already found to carry one, marks the callee (to a fixed point).
+  {
+   SmallPtrSet<Argument*,16> carriers;
+   auto carries=[&](Value* value)->bool {
+    SmallPtrSet<Value*,8> visited;
+    while (value && visited.insert(value).second) {
+     value=value->stripPointerCasts();
+     if (auto* gep=dyn_cast<GEPOperator>(value)) {value=gep->getPointerOperand();continue;}
+     if (auto* slot=dyn_cast<AllocaInst>(value)) {SmallPtrSet<Type*,16> types; return containsResource(slot->getAllocatedType(),types);}
+     if (auto* argument=dyn_cast<Argument>(value)) {
+      if (carriers.count(argument)) return true;
+      SmallPtrSet<Type*,16> types;
+      return argument->hasByValAttr() && containsResource(argument->getParamByValType(),types);
+     }
+     return false;
+    }
+    return false;
+   };
+   for (bool grew=true;grew;) {
+    grew=false;
+    for (Function& caller:module) for (BasicBlock& block:caller) for (Instruction& instruction:block) {
+     auto* call=dyn_cast<CallBase>(&instruction);
+     Function* callee=call ? call->getCalledFunction() : nullptr;
+     if (!callee || callee->isDeclaration()) continue;
+     for (unsigned k=0;k<call->arg_size() && k<callee->arg_size();++k) {
+      Argument* parameter=callee->getArg(k);
+      if (!call->getArgOperand(k)->getType()->isPointerTy() || parameter->hasByValAttr() || carriers.count(parameter)) continue;
+      if (!carries(call->getArgOperand(k))) continue;
+      carriers.insert(parameter); grew=true;
+      if (marked.insert(callee).second) work.push_back(callee);
+     }
+    }
+   }
   }
   // Keep the complete caller chain through the source entry implementation
   // inline. Otherwise a second ABI boundary can reintroduce integer copies.
@@ -390,6 +433,77 @@ struct DepthComparisonResults : PassInfoMixin<DepthComparisonResults> {
 
 }  // namespace
 
+// lab 3 v131: SROA can leave a byte-array local ([N x i8]) that holds several typed fields and is read across them (a
+// <4 x float> load over a float, a float and an i32: DemoApp's venue-pack look fragments). Vulkan's logical SPIR-V has no
+// byte-addressed private memory, so Iridium refused ("store reinterprets a local object"). When every access is a
+// constant-offset, 4-byte aligned load or store of 32-bit scalars or vectors, the local becomes [N/4 x i32]: each store
+// writes its words (bitcast), each load reads and bitcasts them back. SROA afterwards usually removes the array.
+struct WordLocals : PassInfoMixin<WordLocals> {
+ static bool wordType(Type* t, unsigned& words, Type*& elem) {
+  if (auto* v=dyn_cast<FixedVectorType>(t)) {elem=v->getElementType(); words=v->getNumElements(); return elem->isFloatTy() || elem->isIntegerTy(32);}
+  elem=t; words=1; return t->isFloatTy() || t->isIntegerTy(32);
+ }
+ PreservedAnalyses run(Function& f, FunctionAnalysisManager&) {
+  if (f.isDeclaration()) return PreservedAnalyses::all();
+  const DataLayout& dl=f.getParent()->getDataLayout();
+  SmallVector<AllocaInst*,8> cands;
+  for (Instruction& i:f.getEntryBlock()) if (auto* a=dyn_cast<AllocaInst>(&i)) {
+   auto* at=dyn_cast<ArrayType>(a->getAllocatedType());
+   if (at && at->getElementType()->isIntegerTy(8) && at->getNumElements()%4==0 && at->getNumElements() && !a->isArrayAllocation()) cands.push_back(a);
+  }
+  bool changed=false;
+  for (AllocaInst* a:cands) {
+   struct Acc { Instruction* inst; uint64_t off; };
+   SmallVector<Acc,16> accs; SmallVector<Instruction*,8> geps, markers; bool ok=true;
+   std::function<void(Value*,uint64_t)> walk=[&](Value* p,uint64_t base) {
+    for (User* u:p->users()) {
+     if (!ok) return;
+     unsigned w; Type* e;
+     if (auto* g=dyn_cast<GetElementPtrInst>(u)) {
+      APInt o(dl.getIndexTypeSizeInBits(g->getType()),0);
+      if (g->getPointerOperand()!=p || !g->accumulateConstantOffset(dl,o) || o.isNegative()) {ok=false;return;}
+      geps.push_back(g); walk(g,base+o.getZExtValue());
+     } else if (auto* l=dyn_cast<LoadInst>(u)) {
+      if (l->isVolatile() || !wordType(l->getType(),w,e) || base%4) {ok=false;return;}
+      accs.push_back({l,base});
+     } else if (auto* s=dyn_cast<StoreInst>(u)) {
+      if (s->isVolatile() || s->getPointerOperand()!=p || !wordType(s->getValueOperand()->getType(),w,e) || base%4) {ok=false;return;}
+      accs.push_back({s,base});
+     } else if (auto* ii=dyn_cast<IntrinsicInst>(u); ii && ii->isLifetimeStartOrEnd()) markers.push_back(ii);
+     else {ok=false;return;}
+    }
+   };
+   walk(a,0);
+   uint64_t n=cast<ArrayType>(a->getAllocatedType())->getNumElements()/4;
+   for (auto& c:accs) {unsigned w; Type* e; Type* t=isa<LoadInst>(c.inst)?c.inst->getType():cast<StoreInst>(c.inst)->getValueOperand()->getType(); wordType(t,w,e); if (c.off/4+w>n) ok=false;}
+   if (!ok || accs.empty()) continue;
+   Type* i32=Type::getInt32Ty(f.getContext());
+   IRBuilder<> eb(a);
+   AllocaInst* words=eb.CreateAlloca(ArrayType::get(i32,n),nullptr,a->getName()+".words");
+   words->setAlignment(a->getAlign());
+   auto slot=[&](IRBuilder<>& b,uint64_t k){return b.CreateInBoundsGEP(words->getAllocatedType(),words,{b.getInt32(0),b.getInt32((uint32_t)k)});};
+   for (auto& c:accs) {
+    IRBuilder<> b(c.inst); unsigned w; Type* e;
+    if (auto* s=dyn_cast<StoreInst>(c.inst)) {
+     Value* v=s->getValueOperand(); wordType(v->getType(),w,e);
+     for (unsigned j=0;j<w;++j) {Value* x=v->getType()->isVectorTy()?b.CreateExtractElement(v,(uint64_t)j):v; if (!x->getType()->isIntegerTy(32)) x=b.CreateBitCast(x,i32); b.CreateStore(x,slot(b,c.off/4+j));}
+     s->eraseFromParent();
+    } else {
+     auto* l=cast<LoadInst>(c.inst); wordType(l->getType(),w,e);
+     Value* r=l->getType()->isVectorTy()?(Value*)PoisonValue::get(l->getType()):nullptr;
+     for (unsigned j=0;j<w;++j) {Value* x=b.CreateLoad(i32,slot(b,c.off/4+j)); if (!e->isIntegerTy(32)) x=b.CreateBitCast(x,e); r=r?b.CreateInsertElement(r,x,(uint64_t)j):x;}
+     l->replaceAllUsesWith(r); l->eraseFromParent();
+    }
+   }
+   for (auto* m:markers) m->eraseFromParent();
+   for (auto it=geps.rbegin();it!=geps.rend();++it) if ((*it)->use_empty()) (*it)->eraseFromParent();
+   if (a->use_empty()) a->eraseFromParent();
+   changed=true;
+  }
+  return changed?PreservedAnalyses::none():PreservedAnalyses::all();
+ }
+};
+
 extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
 	return { LLVM_PLUGIN_API_VERSION, "flmsl", "0.2", [](PassBuilder& pb) {
         pb.registerPipelineParsingCallback([](StringRef name, ModulePassManager& mpm, ArrayRef<PassBuilder::PipelineElement>) {
@@ -407,6 +521,10 @@ extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
                 fpm.addPass(WorkgroupConstants());
                 return true;
             }
+			if (name == "flmsl-word-locals") {   // lab 3 v131
+				fpm.addPass(WordLocals());
+				return true;
+			}
 			if (name == "flmsl-ptr-offsets") {
 				fpm.addPass(PtrOffsets());
 				return true;

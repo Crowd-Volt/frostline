@@ -58,6 +58,8 @@ DEFAULT_S = {
     'tap': 60, 'tap-label': 60, 'double-tap': 60, 'swipe': 60, 'pinch': 60, 'multitouch': 60, 'hold': 60, 'key': 60,
     'type': 120, 'rotate': 60, 'motion': 300, 'push-file': 600,
     'add': None, 'test': None, 'flow': None, 'record': None, 'ls-prep': None,
+    'capture': None,   # lab 5 r8: it runs the caller's flows up to three times (rehearsal, take, a take at the next scale): the generic
+                       # 300 s stopped a Factory Town capture during its second take, after 9 minutes of good work
 }
 GENERIC_S = 300
 _DUR = re.compile(r'\s*(?:app:|wall:)?\s*([0-9]*\.?[0-9]+)\s*(ms|s)?\s*')
@@ -89,19 +91,30 @@ def requested_ms(a):
 
 
 def add_timeouts(verbs):
-    """give every public verb without a --timeout one (dest hard_timeout; None = this verb's default)"""
+    """every public verb takes --deadline S: the command's own wall limit. A verb without a --timeout of its own also takes
+    --timeout as the same thing (dest hard_timeout; None = this verb's default). A verb whose --timeout is the limit of the
+    condition it waits for (wait-for, expect, wait ...) keeps that meaning and gets --deadline beside it (dest deadline).
+    DOGFOOD-2 N7: one name for the hard limit, so `--timeout` next to `--expect-*` is not taken for the expectation's."""
     for name, sp in verbs.items():
-        if name.startswith('_') or any('--timeout' in x.option_strings for x in sp._actions):
+        if name.startswith('_') or any('--deadline' in x.option_strings for x in sp._actions):
+            continue
+        if any('--timeout' in x.option_strings for x in sp._actions):
+            sp.add_argument('--deadline', dest='deadline', type=float, default=None, metavar='S',
+                            help='stop the command after S wall seconds with error "timeout" (exit 5), whatever it waits '
+                                 'for (--timeout here is the limit of the condition). Default: no limit of its own')
             continue
         d = DEFAULT_S.get(name, GENERIC_S)
-        sp.add_argument('--timeout', dest='hard_timeout', type=float, default=None, metavar='S',
-                        help='stop after S wall seconds with error "timeout" (exit 5). Default: %s'
+        sp.add_argument('--deadline', '--timeout', dest='hard_timeout', type=float, default=None, metavar='S',
+                        help='stop the command after S wall seconds with error "timeout" (exit 5); --timeout is the same '
+                             'option (to bound an --expect-* check use --expect-timeout, a label wait --wait). Default: %s'
                         % ('no limit' if d is None else '%d s plus the time the command itself asks for' % d))
 
 
 def limit_s(a, time_scale=1):
     """the wall-second limit of this parsed command, or None: its --timeout, else the verb's default plus twice what the
     command asks for (app time, so times the device's time scale)"""
+    if getattr(a, 'deadline', None) is not None:
+        return max(0.05, float(a.deadline))
     if not hasattr(a, 'hard_timeout'):
         return None   # the verb has its own --timeout and obeys it
     if a.hard_timeout is not None:
@@ -113,9 +126,9 @@ def limit_s(a, time_scale=1):
 
 
 class Expired(BaseException):   # not Exception: a verb's broad `except Exception` must not swallow its own time limit
-    def __init__(self, cmd, limit, given):
+    def __init__(self, cmd, limit, given, waits=()):
         super().__init__(cmd)
-        self.cmd, self.limit, self.given = cmd, limit, given
+        self.cmd, self.limit, self.given, self.waits = cmd, limit, given, tuple(waits)
 
     def message(self):
         return ('%s did not finish within %s (wall time) and was stopped; the device and its session were left as they are'
@@ -123,21 +136,35 @@ class Expired(BaseException):   # not Exception: a verb's broad `except Exceptio
 
     def next(self):
         longer = int(max(self.limit * 4, self.limit + 60))
-        return ('frostline status   (is the app still up?); then retry, or allow longer: frostline %s ... --timeout %d'
+        if self.given and self.waits:   # DOGFOOD-2 N7: --timeout 3 next to --expect-visible was meant for the check
+            return ('--deadline / --timeout is the whole command\'s wall limit and it was shorter than what the command waits for '
+                    '(%s): drop it, or give a longer one: frostline %s ... --deadline %d'
+                    % (', '.join(self.waits), self.cmd, longer))
+        return ('frostline status   (is the app still up?); then retry, or allow longer: frostline %s ... --deadline %d'
                 % (self.cmd, longer))
+
+
+def waits_of(a):
+    """the waits a parsed command carries besides its hard limit, as the options that bound them"""
+    out = []
+    if any(getattr(a, k, None) for k in ('expect_visible', 'expect_gone', 'expect_change', 'expect_navigated')):
+        out.append('the --expect-* check: --expect-timeout S')
+    if getattr(a, 'wait', None):
+        out.append('--wait %s' % a.wait)
+    return out
 
 
 def _secs(s):
     return ('%d s' % s) if float(s).is_integer() else ('%.1f s' % s)
 
 
-def arm(cmd, limit, given=False):
+def arm(cmd, limit, given=False, waits=()):
     """raise Expired in the main thread after `limit` wall seconds (SIGALRM). Returns a disarm function."""
     if limit is None or not hasattr(signal, 'setitimer'):
         return lambda: None
 
     def fire(signum, frame):
-        raise Expired(cmd, limit, given)
+        raise Expired(cmd, limit, given, waits)
     try:
         old = signal.signal(signal.SIGALRM, fire)
         signal.setitimer(signal.ITIMER_REAL, limit)

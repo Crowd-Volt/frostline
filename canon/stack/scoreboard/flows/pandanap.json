@@ -22,21 +22,20 @@
     "optional": true
    },
    {
-    "wait": 3
-   },
-   {
     "tap_any": [
      "Allow",
      "Ask App Not to Track",
      "Do not consent",
      "Consent"
     ],
-    "wait": 8,
+    "wait": 10,
     "optional": true,
     "note": "ATT or UMP sheet after the pre-prompt, if any"
    },
    {
-    "wait": 2
+    "expect": "Continue: Level 1",
+    "wait": 15,
+    "note": "lab 4 t96: the menu is up (SpriteKit's accessibility node; MEASURED t96); was a fixed 2 s wait, and the animated menu never settles for wait_stable"
    },
    {
     "screenshot": "menu"
@@ -46,12 +45,10 @@
     "note": "MEASURED lab 2 t113: SpriteKit exposes the menu as accessibility nodes (Continue: Level 1, button, frame 331,7 212x48 in the 874x402 landscape screen). The game runs landscape, so the portrait point 371,437 was outside the screen."
    },
    {
-    "wait": 4
-   },
-   {
     "changed": "menu",
     "min_pct": 20,
-    "note": "the level scene replaced the menu"
+    "note": "the level scene replaced the menu",
+    "wait": 12
    },
    {
     "screenshot": "level"
@@ -64,10 +61,8 @@
     "note": "a tap in the middle of the scene (blocks are removed by tapping); MEASURED lab 2 t113: landscape 874x402 (was the portrait point 201,437)"
    },
    {
-    "wait": 3
-   },
-   {
-    "alive": true
+    "alive": true,
+    "for": 3
    }
   ]
  },

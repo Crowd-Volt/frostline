@@ -115,6 +115,32 @@ static int perpid_service_declared(const char *name) {
    if(n==nl&&!strncmp(q,name,nl))return 1; q=e?e+1:NULL; }
  return 0;
 }
+/* lab 3 v134: a process an application spawns itself is not an application. WebKit's WebContent and Networking processes
+ * (the WebKit bridge starts them from the app) register their own com.apple.iphone.axserver like any UIKit process, and every
+ * one was appended to LINUX_DISPLAY_AX_APPS, so the system-wide AX server answered the newest WebContent helper as the
+ * frontmost application. testmanagerd then asked those helpers for their main window and waited ~60 s per request: S18-CodeApp
+ * (VS Code with web views) hung in "Find the Target Application" (MEASURED lab 3 v134: app main thread idle, testmanagerd in
+ * AXUIElementCopyAttributeValue for mainWindowForElement; the file listed the app then six WebKit helpers). On a device
+ * backboardd's focused applications are scene owners. A pid whose parent chain (up to 4 levels, /proc stat) reaches a pid
+ * already in the file is skipped; returns that listed pid, or 0. FROSTLINE_AX_APPS_ALL_PIDS=1 (run.py env) = old behaviour. */
+static long ax_apps_listed_ancestor(const char *file,long pid) {
+ const char *all=getenv("FROSTLINE_AX_APPS_ALL_PIDS"); if(all&&!strcmp(all,"1"))return 0;
+ long listed[64];int n=0;char line[64];
+ FILE *f=fopen(file,"r"); if(!f)return 0;
+ while(n<64&&fgets(line,sizeof(line),f)){ long v=strtol(line,NULL,10); if(v>0)listed[n++]=v; }
+ fclose(f);
+ if(!n)return 0;
+ long p=pid;
+ for(int depth=0;depth<4&&p>1;depth++){
+  char path[96],buf[512];snprintf(path,sizeof(path),"/Volumes/SystemRoot/proc/%ld/stat",p);
+  FILE *sf=fopen(path,"r"); if(!sf)return 0;
+  char *ok=fgets(buf,sizeof(buf),sf); fclose(sf); if(!ok)return 0;
+  char *q=strrchr(buf,')'); long ppid=0; if(!q||sscanf(q+2,"%*c %ld",&ppid)!=1)return 0;
+  for(int i=0;i<n;i++)if(listed[i]==ppid)return ppid;
+  p=ppid;
+ }
+ return 0;
+}
 static mach_port_t perpid_service_find(const char *name,long pid) {
  for(int i=perpid_services_n-1;i>=0;i--)if(perpid_services[i].pid==pid&&!strcmp(perpid_services[i].name,name))return perpid_services[i].send;
  return MACH_PORT_NULL;
@@ -148,7 +174,9 @@ static mach_port_t perpid_service_checkin(const char *name,long pid) {
  snprintf(perpid_services[slot].name,sizeof(perpid_services[0].name),"%s",name);
  perpid_services[slot].pid=pid; perpid_services[slot].send=port;
  if(!strcmp(name,"com.apple.iphone.axserver")){ const char *f=getenv("LINUX_DISPLAY_AX_APPS");
-  FILE *af=f&&*f?fopen(f,"a"):NULL; if(af){ fprintf(af,"%ld\n",pid); fclose(af); } }
+  long listed=f&&*f?ax_apps_listed_ancestor(f,pid):0;   /* lab 3 v134 */
+  if(listed>0)fprintf(stderr,"linux-display ax-apps skip-helper pid=%ld listed-ancestor=%ld\n",pid,listed);
+  else { FILE *af=f&&*f?fopen(f,"a"):NULL; if(af){ fprintf(af,"%ld\n",pid); fclose(af); } } }
  return port;
 }
 

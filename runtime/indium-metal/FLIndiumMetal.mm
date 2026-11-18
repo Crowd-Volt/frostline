@@ -51,6 +51,9 @@ static int fl_scope_all = 0, fl_trace = 0, fl_syslog_copy = 0, fl_layer_on = 0;
 // then logs the next FROSTLINE_INDIUM_PASSLOG_N (default 400) lines: every command buffer, render pass (targets, actions,
 // clear colours, pipelines with their blend state, fragment textures, draw counts), blit and new texture. Off when unset.
 static const char *fl_plog_path; static std::atomic<long> fl_plog_left{400}; static std::atomic<int> fl_plog_state{0};
+// lab 3 v136: a pass's draw sequence stops at FROSTLINE_INDIUM_PASSLOG_SEQ characters (default 5000). MapLibre draws its
+// labels last, so every main-map pass was cut before them; raise it (e.g. 200000) to see a whole map pass.
+static NSUInteger fl_plog_seq = 5000;
 static bool fl_plog(void) {
     if (!fl_plog_path) return false;
     int st = fl_plog_state.load();
@@ -65,8 +68,12 @@ static void fl_plog_line(const char *fmt, ...) __attribute__((format(printf, 1, 
 static void fl_plog_line(const char *fmt, ...) {
     if (fl_plog_state.load() != 1) return;
     if (--fl_plog_left < 0) { int one = 1; if (fl_plog_state.compare_exchange_strong(one, 2)) fprintf(stderr, "FLIndiumMetal: passlog: end\n"); return; }
-    char b[6144]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
+    // sized to the line (a pass seq can be raised past 6 KB with FROSTLINE_INDIUM_PASSLOG_SEQ)
+    char sb[6144], *b = sb; va_list ap, aq; va_start(ap, fmt); va_copy(aq, ap); int n = vsnprintf(sb, sizeof sb, fmt, ap); va_end(ap);
+    if (n >= (int)sizeof sb && (b = (char *)malloc((size_t)n + 1))) vsnprintf(b, (size_t)n + 1, fmt, aq); else if (!b) b = sb;
+    va_end(aq);
     fprintf(stderr, "FLIndiumMetal: plog %s\n", b);
+    if (b != sb) free(b);
 }
 // lab 3 v43 (L3-0252): drawables are linear shared textures that CoreGraphics reads in place (no blit, no copy);
 // FROSTLINE_INDIUM_PRESENT=readback keeps v41's private drawable + per-frame readback. FROSTLINE_INDIUM_FRAMESTATS=1
@@ -646,7 +653,7 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
     [m appendString:@"}"]; return m;
 }
 - (void)fl_u0:(NSString *)tag {   // L3-0392 diagnostic: the first float4 at vertex buffer 0 (Skia: sk_RTAdjust)
-    if (!_vb0 || _seq.length >= 5000) return; const uint8_t *b = (const uint8_t *)((FLIBuffer *)_vb0)->_b->contents();
+    if (!_vb0 || _seq.length >= fl_plog_seq) return; const uint8_t *b = (const uint8_t *)((FLIBuffer *)_vb0)->_b->contents();
     if (!b || _vb0o + 16 > ((FLIBuffer *)_vb0)->_length) { [_seq appendFormat:@" %@@%lu(?)", tag, (unsigned long)_vb0o]; return; }
     float f[4]; memcpy(f, b + _vb0o, 16); [_seq appendFormat:@" %@@%lu(%.4g,%.4g,%.4g,%.4g)", tag, (unsigned long)_vb0o, f[0], f[1], f[2], f[3]];
 }
@@ -655,7 +662,7 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
     // draws then skip as with no pipeline set. Before, the nil object's ivar was read and Indium faulted (RetroArch, 4.34 3/3).
     if (!s) { FLHIT(); _e->setRenderPipelineState(std::shared_ptr<Indium::RenderPipelineState>()); return; }
     FLHIT(); if (fl_trace) { if (!_used) _used = [NSMutableOrderedSet orderedSet]; [_used addObject:((FLIRenderPipeline *)s)->_names ?: @"?"]; }
-    if (_plog && _seq.length < 5000) [_seq appendFormat:@" | %@[%@]", ((FLIRenderPipeline *)s)->_names ?: @"?", ((FLIRenderPipeline *)s)->_blend ?: @""];
+    if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" | %@[%@]", ((FLIRenderPipeline *)s)->_names ?: @"?", ((FLIRenderPipeline *)s)->_blend ?: @""];
     if (_plog) _stride1 = ((FLIRenderPipeline *)s)->_stride1;
     REF(s); _e->setRenderPipelineState(((FLIRenderPipeline *)s)->_p);
 }
@@ -670,16 +677,16 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)setVertexBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); if (_plog && i == 1) _vb1o = o; if (_plog && i == 0) { _vb0o = o; [self fl_u0:@"vo0"]; } _e->setVertexBufferOffset(o, i); }
 - (void)setFragmentBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { FLHIT(); _e->setFragmentBufferOffset(o, i); }
 - (void)setVertexBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT();
-    if (_plog && _seq.length < 5000) { const float *f = (const float *)b; if (l >= 16) [_seq appendFormat:@" vB%lu(%.4g,%.4g,%.4g,%.4g)", (unsigned long)i, f[0], f[1], f[2], f[3]]; else [_seq appendFormat:@" vB%lu(%lu bytes)", (unsigned long)i, (unsigned long)l]; } _e->setVertexBytes(b, l, i); }
+    if (_plog && _seq.length < fl_plog_seq) { const float *f = (const float *)b; if (l >= 16) [_seq appendFormat:@" vB%lu(%.4g,%.4g,%.4g,%.4g)", (unsigned long)i, f[0], f[1], f[2], f[3]]; else [_seq appendFormat:@" vB%lu(%lu bytes)", (unsigned long)i, (unsigned long)l]; } _e->setVertexBytes(b, l, i); }
 - (void)setFragmentBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { FLHIT(); _e->setFragmentBytes(b, l, i); }
 - (void)setVertexTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t); _e->setVertexTexture(T(t), i); }
 - (void)setFragmentTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { FLHIT(); REF(t);
-    if (_plog && _seq.length < 5000) [_seq appendFormat:@" t%lu=%p:f%lu:%lux%lu:s%lu", (unsigned long)i, (__bridge void *)t, (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.sampleCount]; _e->setFragmentTexture(T(t), i); }
+    if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" t%lu=%p:f%lu:%lux%lu:s%lu", (unsigned long)i, (__bridge void *)t, (unsigned long)t.pixelFormat, (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.sampleCount]; _e->setFragmentTexture(T(t), i); }
 - (void)setVertexSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setVertexSamplerState(S(s), i); }
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setFragmentSamplerState(S(s), i); }
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i { FLHIT(); REF(s); _e->setFragmentSamplerState(S(s), a, b, i); }
 - (void)setViewport:(MTLViewport)v { FLHIT(); if ((fl_trace || _plog) && !_vp) _vp = [NSString stringWithFormat:@"%.0f,%.0f %.0fx%.0f z%.2f-%.2f", v.originX, v.originY, v.width, v.height, v.znear, v.zfar]; _e->setViewport({ v.originX, v.originY, v.width, v.height, v.znear, v.zfar }); }
-- (void)setScissorRect:(MTLScissorRect)r { FLHIT(); if (_plog && _seq.length < 5000) [_seq appendFormat:@" sc%lu,%lu,%lux%lu", (unsigned long)r.x, (unsigned long)r.y, (unsigned long)r.width, (unsigned long)r.height]; Indium::ScissorRect s {}; s.x = r.x; s.y = r.y; s.width = r.width; s.height = r.height; _e->setScissorRect(s); }
+- (void)setScissorRect:(MTLScissorRect)r { FLHIT(); if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" sc%lu,%lu,%lux%lu", (unsigned long)r.x, (unsigned long)r.y, (unsigned long)r.width, (unsigned long)r.height]; Indium::ScissorRect s {}; s.x = r.x; s.y = r.y; s.width = r.width; s.height = r.height; _e->setScissorRect(s); }
 // lab 3 v71 (L3-0374): the ranged / plural setters (VectorKit binds its buffers with them; they answered nothing before, so
 // its draws ran with nothing bound and lavapipe's shader faulted). Each forwards to the single-index path; a viewport or
 // scissor array uses its first entry (the device has one viewport).
@@ -711,23 +718,23 @@ static std::shared_ptr<Indium::SamplerState> S(id<MTLSamplerState> s) { return s
 - (void)useHeaps:(const id<MTLHeap> *)h count:(NSUInteger)n {}
 - (void)useHeaps:(const id<MTLHeap> *)h count:(NSUInteger)n stages:(MTLRenderStages)s {}
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c {
-    FLHIT(); fl_draws++; _nd++; if (_plog && _seq.length < 5000) [_seq appendFormat:@" d%lu%@", (unsigned long)c, [self fl_verts:s count:c]]; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c);
+    FLHIT(); fl_draws++; _nd++; if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" d%lu%@", (unsigned long)c, [self fl_verts:s count:c]]; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c);
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n {
-    FLHIT(); fl_draws++; _nd++; if (_plog && _seq.length < 5000) [_seq appendFormat:@" d%lu", (unsigned long)c]; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n);
+    FLHIT(); fl_draws++; _nd++; if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" d%lu", (unsigned long)c]; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n);
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n baseInstance:(NSUInteger)bi {
-    FLHIT(); fl_draws++; _nd++; if (_plog && _seq.length < 5000) [_seq appendFormat:@" d%lu", (unsigned long)c]; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n, bi);
+    FLHIT(); fl_draws++; _nd++; if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" d%lu", (unsigned long)c]; _e->drawPrimitives(fl_cast<Indium::PrimitiveType>(t), s, c, n, bi);
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o {
-    FLHIT(); REF(b); fl_draws++; _nd++; if (_plog && _seq.length < 5000) [_seq appendFormat:@" i%lu", (unsigned long)c]; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o);
+    FLHIT(); REF(b); fl_draws++; _nd++; if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" i%lu", (unsigned long)c]; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o);
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o instanceCount:(NSUInteger)n {
-    FLHIT(); REF(b); fl_draws++; _nd++; if (_plog && _seq.length < 5000) [_seq appendFormat:@" i%lu", (unsigned long)c]; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n);
+    FLHIT(); REF(b); fl_draws++; _nd++; if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" i%lu", (unsigned long)c]; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n);
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
                 instanceCount:(NSUInteger)n baseVertex:(NSInteger)bv baseInstance:(NSUInteger)bi {
-    FLHIT(); REF(b); fl_draws++; _nd++; if (_plog && _seq.length < 5000) [_seq appendFormat:@" i%lu", (unsigned long)c]; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n, bv, bi);
+    FLHIT(); REF(b); fl_draws++; _nd++; if (_plog && _seq.length < fl_plog_seq) [_seq appendFormat:@" i%lu", (unsigned long)c]; _e->drawIndexedPrimitives(fl_cast<Indium::PrimitiveType>(t), c, fl_cast<Indium::IndexType>(it), B(b), o, n, bv, bi);
 }
 @end
 
@@ -1495,6 +1502,16 @@ static id<MTLHeap> fl_new_heap(MTLHeapDescriptor *d);
 - (BOOL)supportsSeparateDepthStencil { return NO; }   // lab 3 v76: answered (was the missing-API 0); Indium has no separate depth/stencil
 - (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)f { return 16; }
 - (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)f { return 16; }
+// lab 3 v131: texture size limits (newer MTLDevice properties) as Apple GPUs answer them, inside lavapipe's own
+// (maxImageDimension2D 16384); unanswered they were 0 and DemoApp trapped sizing a texture from them.
+- (NSUInteger)maxTextureWidth1D { return 16384; }
+- (NSUInteger)maxTextureWidth2D { return 16384; }
+- (NSUInteger)maxTextureHeight2D { return 16384; }
+- (NSUInteger)maxTextureWidth3D { return 2048; }
+- (NSUInteger)maxTextureHeight3D { return 2048; }
+- (NSUInteger)maxTextureDepth3D { return 2048; }
+- (NSUInteger)maxTextureDimensionCube { return 16384; }
+- (NSUInteger)maxTextureArrayLayers { return 2048; }
 - (id<MTLCommandQueue>)newCommandQueue { FLHIT(); FLICommandQueue *q = [FLICommandQueue new]; q->_q = fl_idev->newCommandQueue(); return q; }
 - (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)n { return [self newCommandQueue]; }
 - (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(MTLCommandQueueDescriptor *)d { return [self newCommandQueue]; }
@@ -2342,6 +2359,7 @@ __attribute__((constructor)) static void fl_init(void) {
     const char *tr = getenv("FROSTLINE_INDIUM_TRACE"); fl_trace = tr && !strcmp(tr, "1");
     fl_plog_path = getenv("FROSTLINE_INDIUM_PASSLOG"); if (fl_plog_path && !*fl_plog_path) fl_plog_path = NULL;
     if (fl_plog_path && getenv("FROSTLINE_INDIUM_PASSLOG_N")) fl_plog_left = atol(getenv("FROSTLINE_INDIUM_PASSLOG_N"));
+    if (fl_plog_path && getenv("FROSTLINE_INDIUM_PASSLOG_SEQ")) { long q = atol(getenv("FROSTLINE_INDIUM_PASSLOG_SEQ")); if (q > 0) fl_plog_seq = (NSUInteger)q; }
     const char *sl = getenv("FROSTLINE_INDIUM_SYSLOG"); fl_syslog_copy = sl && !strcmp(sl, "1");
     const char *pm = getenv("FROSTLINE_INDIUM_PRESENT"); fl_present_readback = pm && !strcmp(pm, "readback");
     const char *fs = getenv("FROSTLINE_INDIUM_FRAMESTATS"); fl_framestats = fs ? atoi(fs) : 0;

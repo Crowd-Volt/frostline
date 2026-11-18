@@ -49,6 +49,7 @@ typedef struct {
      * pm = 0: not known (no hint matched); fg_render then uses the default material of the scene's appearance (glass_cpu.c). */
     int pm;
     float pm_black, pm_white, pm_sat, pm_fill[4], pm_blur, pm_refr;
+    float pm_tone, pm_clamp;   /* lab 2 t137: the material's SDRHoldingToneWhite and Clamp (0 = not given) */
     /* lab 2 t128: the group's own shadow inputs (glassBackground inputSDRShadowOpacity, inputShadowRadius; glass_hint.m "P"). 0 = not
      * known: fg_tuning shadow_opacity and a 24 pt radius (the values every UIKit and SwiftUI glass reported on 26.5, MEASURED t128). */
     float pm_shadow, pm_shadow_r;
@@ -100,6 +101,14 @@ typedef struct {
      * its fill alpha went 0.3 -> 0.73 and the keyboard drew (233,237,245) where Apple's is (226,228,232) (MEASURED Ice Cubes, t123/t125);
      * as the app gives it, over the 240 page, the face is (225,227,231). File key "adlwmin"; 0 = the adaptation for every light material. */
     float ad_lwmin;
+    /* lab 2 t137: UIKit's glass materials carry SDRHoldingToneWhite (0.97 on the light materials) and Clamp (1.07): the face is
+     * computed in extended range (white 1.03) and held to SDR white. tone_mode 0 = off (the face clips at 1, as before), 1 = the face
+     * times the holding tone, 2 = a knee: linear to the holding tone, then (tone..clamp) compressed onto (tone..1).
+     * The tone applies only to materials outside the light-range fit (that fit, made against the sim's output, already holds it).
+     * ad_lbmin: the light-range adaptation applies to materials whose black is above it (it was fit on the regular light glass,
+     * black 0.8-0.85; 0.4 until t137 also took the 0.5-black menu platter and raised its fill 0.4 -> 0.65). File keys "tonemode",
+     * "adlbmin". */
+    float tone_mode, ad_lbmin;
     float pm_chan;   /* levels: 0 = on the luma with the chroma following (spec 3.3), 1 = per channel; blended */
     /* the light-range face's own chan / mk / blur scale (the dark-range face uses pm_chan / pm_mk / pm_sigk) */
     float pm_chan_l, pm_mk_l, pm_sigk_l;

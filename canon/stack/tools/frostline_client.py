@@ -114,6 +114,74 @@ def fetch_png(interactive, dest, device=None, extra=()):
     return str(dest), None
 
 
+def wants_expectation(argv):
+    """whether this command can end in an unmet expectation: `expect`, or an action with --expect-* (options before a bare --)"""
+    if not argv:
+        return False
+    opts = argv[1:argv.index('--')] if '--' in argv[1:] else argv[1:]
+    return argv[0] == 'expect' or any(x.startswith('--expect-') for x in opts)
+
+
+def evidence_dir():
+    for d in (Path.cwd(), Path.home(), Path('/tmp')):
+        if os.access(d, os.W_OK):
+            return d
+    return Path('/tmp')
+
+
+def fetch_evidence(o, interactive, dest=None):
+    """lab 5 r9: an unmet expectation names a screenshot and a tree in the run directory, which is the service user's: the
+    caller could not open either (canon on 4.37.5 r1, DOGFOOD-2 #11). Copy both next to the caller and name the copies in
+    the result; a file that cannot be fetched keeps no path (never a path the caller cannot read) and says why."""
+    dest = Path(dest) if dest else evidence_dir()
+    for key in ('screenshot', 'tree'):
+        src = o.get(key)
+        if not isinstance(src, str):
+            continue
+        name = os.path.basename(src)
+        q = subprocess.run(sudo_argv(['_evidence', name], interactive), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                           env=env_for(True))
+        good = q.returncode == 0 and (q.stdout.startswith(b'\x89PNG') if key == 'screenshot' else q.stdout[:1] in (b'[', b'{'))
+        try:
+            if not good:
+                raise OSError('the service did not return it')
+            out = dest / ('expect-' + name)
+            out.write_bytes(q.stdout)
+            o[key] = str(out)
+        except OSError as e:
+            del o[key]
+            o.setdefault('evidence_error', '%s not copied to you: %s' % (key, e.strerror or e))
+    return o
+
+
+def expect_as_caller(passthrough, cmd, json_out, interactive, quiet=False):
+    """run a command that states an expectation; when it is not met, the evidence is copied to the caller (fetch_evidence)"""
+    import frostline_human as H
+    p = subprocess.run(sudo_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env_for(True))
+    out = p.stdout.decode(errors='replace').strip().splitlines()
+    try:
+        o = json.loads(out[-1])
+        if not isinstance(o, dict):
+            raise ValueError
+    except (ValueError, IndexError):
+        sys.stdout.write(''.join(x + '\n' for x in out))
+        return p.returncode
+    if o.get('error') == 'expectation':
+        o = fetch_evidence(o, interactive)
+    if json_out:
+        print(json.dumps(o, ensure_ascii=False, separators=(',', ':')))
+        return p.returncode
+    import frostline_ui as U
+    ui = U.UI(json_out=False)
+    if o.get('ok', True) is False and o.get('error'):
+        sys.stderr.write('\n'.join(H.failure(ui, o.get('cmd') or cmd, o.get('error'), o.get('message'), o)) + '\n')
+    elif not quiet:
+        lines = H.render(ui, o.get('cmd') or cmd, o)
+        if lines:
+            print('\n'.join(lines))
+    return p.returncode
+
+
 RUNTIME_PREFIXES = ('/usr/', '/System/', '/bin/', '/sbin/', '/Library/', '/private/', '/Applications/', '/Developer/')
 
 
@@ -737,12 +805,14 @@ def stream_sources(argv2, sources, flags, interactive):
 
 
 OUTPUT_OPTS = {'report': {'--run', '--out', '--max-mb', '--shots', '--redact'},
-               'record': {'--seconds', '--region', '--scale', '--max-mb', '--slowmo', '--strip-every', '--strip-count'},
+               'record': {'--seconds', '--region', '--scale', '--max-mb', '--slowmo', '--strip-every', '--strip-count',
+                          '--motion-timeout', '--min-frames'},
                'strip': {'--out', '--every', '--count', '--from', '--to', '--cols', '--crop', '--element', '--motion', '--name'},
                'motion': {'--element', '--channel', '--plot', '--every', '--fields', '--top', '--target-fps', '--layers',
                           '--frames', '--mb', '--max-mb'},
                'audio': {'--out', '--mux', '--fps', '--window'}}
 STAGE_MARK = '.frostline-stage'
+STILL_EXIT = 17   # frostline.py EXIT['still']
 
 
 def _parse_rest(rest, value_opts):
@@ -775,6 +845,49 @@ def _out_fail(cmd, json_out, msg, nxt, code=2, error='permission', recovery=None
     if json_out:
         print(json.dumps({'ok': False, 'cmd': cmd, 'error': error, 'message': msg, 'next': nxt, 'exit': code, **({'recovery': recovery} if recovery else {})}))
     return code
+
+
+def _record_already_ended(target, status, json_out):
+    """`record --stop DIR` / `--status DIR` on a directory that is not a staged take: the result of the ended take in it
+    (its completion marker commits summary.json), else that DIR holds no recording. Returns the exit status."""
+    import hashlib
+    target = Path(target)
+    nxt = 'frostline record DIR --background ..., then frostline record --stop DIR'
+
+    def read(name):
+        fd = os.open(target / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as f:
+            return f.read(4 << 20)
+    try:
+        summary_raw = read('summary.json')
+        marker = json.loads(read('recording-complete.json'))
+        assert all(marker[n] == hashlib.sha256(summary_raw if n == 'summary.json' else read(n)).hexdigest()
+                   for n in ('summary.json', 'recorder-identity.json'))
+        summary = json.loads(summary_raw)
+        assert isinstance(summary, dict)
+    except (OSError, ValueError, KeyError, TypeError, AssertionError):
+        return _out_fail('record', json_out, 'no recording at %s (no running take of yours, no finished one)' % target, nxt,
+                         error='not-found')
+    if status:
+        try:
+            live = json.loads(read('live.json'))
+        except (OSError, ValueError):
+            live = {'state': 'done'}
+        out = dict(live, ok=True, cmd='record', out=str(target), already_ended=True)
+        print(json.dumps(out) if json_out else 'frostline record: %s  %s' % (out.get('state'), target))
+        return 0
+    failure = summary.get('failure') or {}
+    ok = not failure and not summary.get('error') and summary.get('encode_status') != 'failed' and summary.get('kept', 0) > 0
+    out = dict(summary, ok=ok, cmd='record', out=str(target), already_ended=True,
+               note='this recording had already ended; this is its result (nothing was stopped)')
+    if failure:
+        out.update(error=failure.get('kind'), message=failure.get('message'))
+    if json_out:
+        print(json.dumps(out))
+    else:
+        (sys.stdout if ok else sys.stderr).write('frostline record: already ended  %s frames kept  %s%s\n' % (
+            summary.get('kept', 0), target, '' if ok else '\n  %s' % (failure.get('message') or summary.get('error') or 'the take failed')))
+    return 0 if ok else STILL_EXIT if failure.get('kind') == 'still' else 1
 
 
 def _copy_nofollow(src, dst):
@@ -1022,7 +1135,8 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     toks = _parse_rest(rest, OUTPUT_OPTS[cmd])
     opts = {o: (k, v) for k, o, v in toks if o}
     pos = [(k, v) for k, o, v in toks if o is None]
-    stop = cmd == 'record' and '--stop' in rest
+    status = cmd == 'record' and '--status' in rest   # lab 5 r6: read a staged take's live.json; copy and remove nothing
+    stop = cmd == 'record' and ('--stop' in rest or status)   # both name a take this client staged
     background = cmd == 'record' and '--background' in rest
     if cmd == 'audio':
         return audio_as_caller(head, rest, opts, json_out, interactive)
@@ -1065,7 +1179,10 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
                 stage = Path(f.read(4096).strip())
             destination.validate()
         except OSError:
-            return None   # not a recording this client staged: as before
+            # lab 5 r11: no stage marker. The take was already stopped and copied here (or DIR never was a recording). The
+            # service user cannot write DIR/stop in your directory, so the hand-over answered "ownership ... Permission
+            # denied: DIR/stop" (lab 4 on sealed 4.37.5). Answer from the directory itself, as you.
+            return _record_already_ended(target, status, json_out)
         if not str(stage).startswith(str(stage_root()) + '/') or not stage.is_dir():
             return _out_fail(cmd, json_out, '%s does not name a recording stage of yours' % mark, 'frostline record --stop DIR')
     else:
@@ -1106,6 +1223,11 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
                 new_rest = _set_value(new_rest, k, '--redact', str(stage / '.redact.json'))
             except OSError as e:
                 return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (rp, e.strerror or e), 'frostline report', code=125)
+    if status:
+        done = subprocess.run(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
+        sys.stdout.buffer.write(translate_output(done.stdout, stage, target))
+        sys.stdout.flush()
+        return done.returncode
     child = subprocess.Popen(sudo_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):   # the child ends the recording; this process copies back after
         signal.signal(sig, lambda n, _f: child.send_signal(n))
@@ -1144,8 +1266,11 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
                          ERR.copy_back(cmd, len(problems), target, problems[0], stage)[1], code=rc or 125, error='publication',
                          recovery=recovery_records(data) + [{'path': str(stage), 'role': 'client-stage', 'target': str(target),
                                     'state': 'copy-failed; target may be partial', 'authorization': 'caller'}])
-    cleanup = input_cleanup + (cleanup_output_stage(stage, stage_identity) if rc == 0 else [])
-    if rc != 0:
+    # lab 5 r6: exit 17 (`still`: the screen never changed) is the take's verdict, not a service failure: the take is whole,
+    # it was copied, and the stage goes like any finished take's
+    complete = rc == 0 or (cmd == 'record' and rc == STILL_EXIT)
+    cleanup = input_cleanup + (cleanup_output_stage(stage, stage_identity) if complete else [])
+    if not complete:
         return _out_fail(cmd, json_out, 'service failed; output stage retained at %s%s' % (
                              stage, '; ' + '; '.join(cleanup) if cleanup else ''),
                          'inspect partial destination and retained recovery sources before retrying', code=rc,
@@ -1174,7 +1299,7 @@ def motion_read_as_caller(head, rest, pos, opts, json_out, interactive):
     plot = Path(opts['--plot'][1]).expanduser().absolute() if '--plot' in opts else None
     if (not caller_can_see(dp) or not must_stage(dp)) and plot is None:
         return None
-    stage = None
+    stage = staged = None
     new_rest = list(rest)
     try:
         if caller_can_see(dp) and must_stage(dp):
@@ -1203,6 +1328,10 @@ def motion_read_as_caller(head, rest, pos, opts, json_out, interactive):
             sys.stderr.write('frostline motion: could not copy %s (%s)\n' % (plot, e.strerror or e))
         data = translate_output(data, stage / plot.name, plot)
     if stage is not None:
+        # lab 5 r6 (dogfood 1 item 14): the staged copy is STAGE/<name>; mapping STAGE alone onto DIR printed DIR/<name>
+        # ("no motion export in ~/takes/anim1/anim1")
+        if staged is not None:
+            data = translate_output(data, staged, dp)
         data = translate_output(data, stage, dp)
         shutil.rmtree(stage, ignore_errors=True)
     sys.stdout.buffer.write(data)
@@ -1310,6 +1439,7 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
     if not pos or not pos[0][1].endswith(('.yaml', '.yml')):
         return subprocess.call(sudo_argv(raw, interactive), env=env_for(json_out))
     stages, env_text, new = [], [], []
+    flow_alias = None
     input_stages, cleanup = [], []
     target, od = None, None
     def cleanup_inputs():
@@ -1347,10 +1477,26 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
         if caller_can_see(fp) and must_stage(fp.parent.resolve()):
             source = fp.resolve()
             root = next((p for p in source.parents if p.name == '.maestro'), source.parent)
-            staged, d = stage_copy(root, skip_private=True)   # never secrets, never your home
-            stages.append(d)
-            input_stages.append(d)
-            rest = _set_value(rest, k0, None, str(staged / source.relative_to(root)))
+            home = Path.home().resolve()
+            if root == Path('/') or root == home or root in home.parents:
+                # DOGFOOD-1 #10: a flow file directly in your home (or above): the folder is never copied, the one file is
+                st = os.stat(source)
+                if not st.st_mode & 0o044:
+                    return _out_fail('flow', json_out, '%s is readable only by you (mode %o), and a flow is run by the service account'
+                                     % (source, __import__('stat').S_IMODE(st.st_mode)), 'chmod 644 %s   (a flow holds no secrets: those go in --env-file)' % source,
+                                     error='stage')
+                staged, d = stage_copy(source, skip_private=True)
+                stages.append(d)
+                input_stages.append(d)
+                rest = _set_value(rest, k0, None, str(staged))
+                flow_alias = (str(staged), str(source))   # results name your file, not the copy
+                sys.stderr.write('note: took only %s (it sits directly in %s); a flow that runs other files (runFlow: file) '
+                                 'needs a folder of its own\n' % (source.name, root))
+            else:
+                staged, d = stage_copy(root, skip_private=True)   # never secrets, never your home
+                stages.append(d)
+                input_stages.append(d)
+                rest = _set_value(rest, k0, None, str(staged / source.relative_to(root)))
         target = None
         out_idx = next(((k, v) for k, o, v in toks if o == '--output'), None)
         if out_idx:
@@ -1366,11 +1512,21 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
             output_identity = (st.st_dev, st.st_ino)
             rest = _set_value(rest, out_idx[0], '--output', str(od))
         new = [x for j, x in enumerate(rest) if j not in drop] + (['--env-file', '-'] if env_text else [])
+        fail_stage = None
+        if target is None and '--dry-run' not in rest and not team_member():
+            # DOGFOOD-1 #23: without --output the failure picture stays in the run record (the service account's); ask for a
+            # copy in a folder of yours and hand it over next to you
+            fail_stage = private_stage('fail-')
+            resources.callback(shutil.rmtree, str(fail_stage), True)   # gone on every way out, a child that never starts included
+            fail_as = local_png('flow-failure')
+            new += ['--failure-copy', str(fail_stage), '--failure-as', str(fail_as)]
     except OSError as e:
         cleanup_inputs()
         if od is not None:
             shutil.rmtree(od, ignore_errors=True)
-        return _out_fail('flow', json_out, 'could not stage the flow as you: %s' % e, 'frostline flow F.yaml', code=125, error='stage')
+        return _out_fail('flow', json_out, 'could not stage the flow as you: %s' % e,
+                         'put the flow in a folder of its own: mkdir -p ~/flows && cp %s ~/flows/ && frostline flow ~/flows/%s'
+                         % (pos[0][1], Path(pos[0][1]).name), code=125, error='stage')
     child = subprocess.Popen(sudo_argv(head + new, interactive), stdin=subprocess.PIPE if env_text else None,
                              stdout=subprocess.PIPE, env=env_for(json_out))
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -1384,13 +1540,26 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
     data = child.stdout.read()
     rc = child.wait()
     problems = []
+    if flow_alias:
+        data = data.replace(flow_alias[0].encode(), flow_alias[1].encode())
+    if fail_stage is not None:
+        shot = fail_stage / 'failure.png'
+        try:
+            if shot.is_file() and not shot.is_symlink():
+                _copy_nofollow(str(shot), str(fail_as))
+        except OSError as e:
+            sys.stderr.write('note: could not write the failure screenshot to %s (%s): frostline screenshot PATH takes a new one\n'
+                             % (fail_as, e.strerror or e))
     if target is not None:
         od = stages[-1]
         rep_ = (json.dumps(str(target))[1:-1] if json_out else str(target)).encode()
         data = translate_output(data, od, target)
         problems = copy_back(od, target, destination)
     cleanup_inputs()
-    if target is not None and not problems and rc == 0:
+    # a flow whose step failed (exit 11) ran to its report: the outputs (report.json, failure.png) are complete and copied, so
+    # the stage goes and the flow's own error is the only one (it used to add "service failed; output stage retained")
+    step_failed = rc == 11
+    if target is not None and not problems and (rc == 0 or step_failed):
         cleanup.extend(cleanup_output_stage(od, output_identity))
     sys.stdout.buffer.write(data)
     sys.stdout.flush()
@@ -1402,7 +1571,7 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
                          ERR.copy_back('flow', len(problems), target, problems[0], stages[-1])[1], code=rc or 125, error='publication',
                          recovery=recovery_records(data) + [{'path': str(od), 'role': 'client-stage', 'target': str(target),
                                     'state': 'copy-failed; target may be partial', 'authorization': 'caller'}])
-    if rc != 0 and target is not None:
+    if rc != 0 and target is not None and not (step_failed and not cleanup):
         return _out_fail('flow', json_out, 'service failed; output stage retained at %s%s' % (
                              od, '; ' + '; '.join(cleanup) if cleanup else ''),
                          'inspect partial destination and retained recovery sources before retrying', code=rc,
@@ -1437,6 +1606,62 @@ def main():
     if argv and argv[0] not in ('exec', 'mcp', 'view') and CU.help_requested(argv[1:]):
         # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
         handover(passthrough, interactive, env_for(json_out))
+    if argv and argv[0] == 'look':
+        # tooling lane (audit row 9): the picture is written as you (the run record is the service user's): the CLI returns
+        # it inline, the client saves it where you asked (or next to you) and prints the same JSON with your path
+        import base64
+        dest = next((x for x in argv[1:] if not x.startswith('-') and not x.isdigit()), None)
+        rest = [x for x in passthrough if x != dest] if dest else list(passthrough)
+        p = subprocess.run(sudo_argv(rest + ['--inline-png', '--json'], interactive), stdout=subprocess.PIPE, env=env_for(True))
+        try:
+            o = json.loads(p.stdout.decode(errors='replace').strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            sys.stdout.write(p.stdout.decode(errors='replace'))
+            sys.exit(p.returncode or 1)
+        if o.get('ok') and o.get('png_b64'):
+            out = Path(dest).expanduser() if dest else local_png('look')
+            try:
+                out.write_bytes(base64.b64decode(o.pop('png_b64')))
+                o['path'] = str(out)
+            except OSError as e:
+                o.update(ok=False, error='permission', message='cannot write %s as you: %s' % (out, e.strerror or e),
+                         next='frostline look /tmp/look.png')
+        o.pop('png_b64', None)
+        if json_out:
+            print(json.dumps(o))
+        elif o.get('ok'):
+            print('+ Saved %s  (%sx%s, %s%% one colour, %s)' % (o['path'], o.get('w'), o.get('h'), o.get('blank_pct'),
+                  'first look' if o.get('changed_vs_last') is None else 'changed' if o['changed_vs_last'] else 'unchanged since the last look'))
+            for l in o.get('labels') or []:
+                print('  %-40s %-6s %g,%g' % (l['label'][:40], 'button' if l.get('button') else '', l['x'], l['y']))
+        else:
+            sys.stderr.write('x %s\n  Next:  %s\n' % (o.get('message') or o.get('error'), o.get('next') or 'frostline status'))
+        sys.exit(p.returncode or (0 if o.get('ok') else 2))
+    if argv and argv[0] == 'wait' and '--for' in argv:
+        # tooling lane (audit row 3): `wait --for file PATH` looks at the path as you (the service user cannot see your home)
+        import frostline_wait as FW
+        k = argv.index('--for')
+        words = [x for x in argv[k + 1:k + 3] if not x.startswith('-')]
+        try:
+            cond, arg = FW.parse(words)
+        except FW.Usage:
+            cond, arg = None, None   # the CLI answers the usage error
+        if cond == 'file':
+            tmo = FW.DEFAULT_TIMEOUT_S
+            for i, x in enumerate(argv):
+                if x == '--timeout' and i + 1 < len(argv) or x.startswith('--timeout='):
+                    try:
+                        tmo = float(argv[i + 1] if x == '--timeout' else x.split('=', 1)[1])
+                    except ValueError:
+                        pass
+            out = dict(FW.wait('file', arg, lambda c, a: FW.check_file(a), tmo), cmd='wait')
+            if json_out:
+                print(json.dumps(out))
+            elif out['ok']:
+                print('+ %s is there (%d bytes) after %.1f s' % (arg, out['seen'].get('bytes', 0), out['waited_s']))
+            else:
+                sys.stderr.write('x %s\n  Next:  %s\n' % (out['message'], out.get('next', '')))
+            sys.exit(0 if out['ok'] else 5 if out.get('error') == 'timeout' else 1)
     if argv and argv[0] == 'flow' and '-h' not in argv and '--help' not in argv:
         # lab 4 L4-0151: a scoreboard flow (.json) runs as you: its fixtures (local servers) and the runner are yours, its
         # files are read with your permissions, and each step is one `frostline ...` call handed over like any other
@@ -1484,6 +1709,8 @@ def main():
             sys.exit(rc)
     if argv and argv[0] == 'up' and any(x == '--secrets' or x.startswith('--secrets=') for x in argv):
         sys.exit(secrets_over_stdin(passthrough, interactive, json_out))
+    if wants_expectation(argv) and not_service_user():   # lab 5 r9: the evidence of an unmet expectation, readable by you
+        sys.exit(expect_as_caller(passthrough, argv[0], json_out, interactive, flags['quiet']))
     if not argv or argv[0] not in ('add', 'screenshot', 'up'):
         handover(passthrough, interactive, env_for(json_out))
     cmd = argv[0]

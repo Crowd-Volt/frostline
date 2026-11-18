@@ -198,8 +198,21 @@ for t, tt in F:
         for f in TRI:
             w(f"{T} __air_{f}_{K}({T}, {T}, {T}) __asm__(\"air.{f}.{K}\");")
             w(f"FLMSL_INLINE {T} {f}({T} x, {T} y, {T} z) {{ return __air_{f}_{K}(x, y, z); }}")
-        w(f"FLMSL_INLINE bool isnan({S} x) {{ return x != x; }}" if n == 1 else "")
-        w(f"FLMSL_INLINE bool isinf({S} x) {{ return x == ({S})INFINITY || x == -({S})INFINITY; }}" if n == 1 else "")
+        if n == 1:
+            # lab 3 v131: by the bits, not `x != x` (-cl-fast-relaxed-math may fold a NaN test to false); vector forms and
+            # isfinite (DemoApp's venue-pack look: select(c, 0, isnan(c)) on float3). float is the only computed real type.
+            w("// lab 3 v131: by the bits, not `x != x`: clang compiles with -cl-fast-relaxed-math, which may fold a NaN test to false.")
+            w("// Vector forms (bool2/3/4) and isfinite added (DemoApp's venue-pack look shader: select(c, 0, isnan(c)) on float3).")
+            w(f"FLMSL_INLINE bool isnan({S} x) {{ return (__builtin_bit_cast(uint, x) & 0x7fffffffu) > 0x7f800000u; }}")
+            w(f"FLMSL_INLINE bool isinf({S} x) {{ return (__builtin_bit_cast(uint, x) & 0x7fffffffu) == 0x7f800000u; }}")
+            w(f"FLMSL_INLINE bool isfinite({S} x) {{ return (__builtin_bit_cast(uint, x) & 0x7fffffffu) < 0x7f800000u; }}")
+            w("#define FLMSL_FPCLASS_V(N) \\")
+            for fn, last in (("isnan", False), ("isinf", False), ("isfinite", True)):
+                w(f"FLMSL_INLINE bool##N {fn}({S}##N x) {{ bool##N r; for (uint i = 0; i < N; ++i) r[i] = {fn}(x[i]) ? 1 : 0; return r; }}" + ("" if last else " \\"))
+            w("FLMSL_FPCLASS_V(2) FLMSL_FPCLASS_V(3) FLMSL_FPCLASS_V(4)")
+        else:
+            w("")
+            w("")
         if n > 1:
             # scalar-argument forms MSL allows for vectors
             w(f"FLMSL_INLINE {T} mix({T} x, {T} y, {S} a) {{ return __air_mix_{K}(x, y, ({T})a); }}")
@@ -285,6 +298,30 @@ for t in ("short", "ushort"):
         ty=t+(str(n) if n>1 else "")
         w(f'{ty} reverse_bits({ty}) __attribute__((unavailable("reverse_bits: 16-bit source arguments are not supported")));')
 w("#endif")
+# lab 3 v131: MSL ctz / clz / popcount. 32-bit lanes use clang's builtins (llvm.cttz / ctlz / ctpop, Iridium 0057); 8-bit lanes
+# widen, 64-bit lanes split into halves; a zero input gives the lane width. 16-bit types are left out, as for reverse_bits.
+w("// lab 3 v131: MSL 4.1 section 6.4 ctz / clz / popcount (DemoApp's globe effect calls ctz). 32-bit lanes use clang's")
+w("// builtins (llvm.cttz / ctlz / ctpop, translated by Iridium 0057); 8-bit lanes widen, 64-bit lanes split into halves.")
+w("// A zero input gives the lane width, as MSL defines. 16-bit types are left out, as for reverse_bits (short may be int).")
+w("FLMSL_INLINE uint __flmsl_ctz32(uint x) { return x ? (uint)__builtin_ctz(x) : 32u; }")
+w("FLMSL_INLINE uint __flmsl_clz32(uint x) { return x ? (uint)__builtin_clz(x) : 32u; }")
+w("FLMSL_INLINE uint __flmsl_pop32(uint x) { return (uint)__builtin_popcount(x); }")
+_BITS = {
+    "ctz": {8: "uint u=(uint)(uchar)x; return ({t})(u ? __flmsl_ctz32(u) : 8u);",
+            32: "return ({t})__flmsl_ctz32((uint)x);",
+            64: "ulong u=(ulong)x; uint lo=(uint)u, hi=(uint)(u>>32); return ({t})(lo ? __flmsl_ctz32(lo) : 32u + __flmsl_ctz32(hi));"},
+    "clz": {8: "return ({t})(__flmsl_clz32((uint)(uchar)x) - 24u);",
+            32: "return ({t})__flmsl_clz32((uint)x);",
+            64: "ulong u=(ulong)x; uint lo=(uint)u, hi=(uint)(u>>32); return ({t})(hi ? __flmsl_clz32(hi) : 32u + __flmsl_clz32(lo));"},
+    "popcount": {8: "return ({t})__flmsl_pop32((uint)(uchar)x);",
+                 32: "return ({t})__flmsl_pop32((uint)x);",
+                 64: "ulong u=(ulong)x; return ({t})(__flmsl_pop32((uint)u) + __flmsl_pop32((uint)(u>>32)));"},
+}
+for _fn, _forms in _BITS.items():
+    for _t, _w in (("char", 8), ("uchar", 8), ("int", 32), ("uint", 32), ("long", 64), ("ulong", 64)):
+        w(f"FLMSL_INLINE {_t} {_fn}({_t} x) {{ " + _forms[_w].format(t=_t) + " }")
+        for _n in (2, 3, 4):
+            w(f"FLMSL_INLINE {_t}{_n} {_fn}({_t}{_n} x) {{ {_t}{_n} r; for (uint i=0;i<{_n};++i) r[i]={_fn}(x[i]); return r; }}")
 
 # matrices: column-major, columns[c]
 for t in ["float"] + ([] if HALF_IS_FLOAT else ["half"]):
@@ -621,6 +658,46 @@ if HALF_IS_FLOAT:
           f" FLMSL_INLINE operator float{n}() const {{ return __builtin_convertvector(v, float{n}); }}"
           f" FLMSL_INLINE operator float{n}() const __constant {{ return __builtin_convertvector(v, float{n}); }}"
           f" FLMSL_INLINE hstore{n}& operator=(float{n} f) {{ v = __builtin_convertvector(f, __msl_real_half{n}); return *this; }} }};")
+    w("// lab 3 v131: packed_halfN storage in buffer structs: N 16-bit halves, alignment 2 (Metal's packed layout). packed_halfN")
+    w("// is packed_floatN in compute code; a struct field of it took 4N bytes, so DemoApp's MoonShadowInstance was 44 bytes")
+    w("// instead of Metal's 32 and instances[i] read past the buffer (a fault in llvmpipe's vertex fetch).")
+    for n in (2, 3, 4):
+        comps = 'xyzw'[:n]
+        fields = ' '.join('__msl_real_half %s;' % c for c in comps)
+        tof = 'float%d r; %s return r;' % (n, ' '.join('r.%s = (float)%s;' % (c, c) for c in comps))
+        assign = ' '.join('%s = (__msl_real_half)f.%s;' % (c, c) for c in comps)
+        copyc = ', '.join('%s(o.%s)' % (c, c) for c in comps)
+        w(f"struct phstore{n} {{ {fields} phstore{n}() = default; phstore{n}(const phstore{n}&) = default; phstore{n}& operator=(const phstore{n}&) = default;"
+          f" FLMSL_INLINE phstore{n}(const __constant phstore{n}& o) : {copyc} {{}}"
+          f" FLMSL_INLINE float{n} __f() const {{ {tof} }} FLMSL_INLINE float{n} __f() const __constant {{ {tof} }}"
+          f" FLMSL_INLINE operator float{n}() const {{ {tof} }} FLMSL_INLINE operator float{n}() const __constant {{ {tof} }}"
+          f" FLMSL_INLINE phstore{n}& operator=(float{n} f) {{ {assign} return *this; }} }};")
+    w("// lab 3 v131: 16-bit storage behind buffer pointers. short/ushort are computed as 32-bit (SHORT_IS_INT), so a")
+    w("// `device const ushort *grid` was read with a 4-byte stride: wrong values, and past the buffer at large indices")
+    w("// (DemoApp's venue-pack look reads a ushort light grid). flmslc retypes such pointers and references to these.")
+    for name, st, ct in (("u16store", "uint16_t", "uint"), ("s16store", "int16_t", "int")):
+        w(f"struct {name} {{ {st} v; {name}() = default; {name}(const {name}&) = default; {name}& operator=(const {name}&) = default;"
+          f" FLMSL_INLINE {name}(const __constant {name}& o) : v(o.v) {{}} FLMSL_INLINE operator {ct}() const {{ return v; }}"
+          f" FLMSL_INLINE operator {ct}() const __constant {{ return v; }} FLMSL_INLINE {name}& operator=({ct} x) {{ v = ({st})x; return *this; }} }};")
+    # lab 3 v136: shortN/ushortN fields of buffer structs. A `short2 pos_scale[2]` member took 8 bytes per element (int2), so
+    # MapLibre 6.31's SymbolInstance was 88 bytes instead of Metal's 44 and every instanced label read the wrong record (the
+    # map's street and place names never drew). Metal's layout: short2 4 bytes (align 4), short3 and short4 8 (align 8).
+    # Scalar 16-bit lanes (as u16store), read as the 32-bit computation vector through __f() or the conversion operator.
+    for name, st, ct in (("u16store", "uint16_t", "uint"), ("s16store", "int16_t", "int")):
+        for n in (2, 3, 4):
+            comps = 'xyzw'[:n]
+            al = 4 if n == 2 else 8
+            fields = f'alignas({al}) {st} x; ' + ' '.join(f'{st} {c};' for c in comps[1:]) + (f' {st} __pad;' if n == 3 else '')
+            tov = f'{ct}{n} r; ' + ' '.join(f'r.{c} = ({ct}){c};' for c in comps) + ' return r;'
+            assign = ' '.join(f'{c} = ({st})f.{c};' for c in comps)
+            copyc = ', '.join(f'{c}(o.{c})' for c in comps)
+            w(f"struct {name}{n} {{ {fields} {name}{n}() = default; {name}{n}(const {name}{n}&) = default; {name}{n}& operator=(const {name}{n}&) = default;"
+              f" FLMSL_INLINE {name}{n}(const __constant {name}{n}& o) : {copyc} {{}}"
+              f" FLMSL_INLINE {ct}{n} __f() const {{ {tov} }} FLMSL_INLINE {ct}{n} __f() const __constant {{ {tov} }}"
+              f" FLMSL_INLINE operator {ct}{n}() const {{ {tov} }} FLMSL_INLINE operator {ct}{n}() const __constant {{ {tov} }}"
+              f" FLMSL_INLINE {name}{n}& operator=({ct}{n} f) {{ {assign} return *this; }} }};")
+            w(f"template<> struct vtr<{name}{n}> {{ static constexpr int n = {n}; typedef {ct} e; static constexpr bool vec = true; }};")
+            w(f"template<class V> FLMSL_INLINE V cvt({name}{n} a) {{ {ct}{n} v = a; return __builtin_convertvector(v, V); }}")
     w("} // namespace __msl")
 # vec<T, N> is the ext vector type itself, so N is deducible from a vec<float, N> parameter (Rive's floatBitsToUint)
 w("namespace metal { template<class T, int N> using vec = T __attribute__((ext_vector_type(N))); }")

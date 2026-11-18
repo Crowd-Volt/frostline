@@ -60,7 +60,8 @@
     "note": "VERIFIED over_the_board_screen.dart:289-291: with a clock, the bottom bar shows label 'Resume' while the clock is not active (Semantics label, bottom_bar.dart:530-535); test uses findByTooltip('Resume') line 445"
    },
    {
-    "wait": 2
+    "wait_stable": 500,
+    "note": "lab 4 t96: was a fixed 2 s wait"
    },
    {
     "screenshot": "board"
@@ -83,7 +84,8 @@
     "note": "e2 centre (226.1, 586.6), INFERRED from layout; selects the pawn (cg/board.dart:726-728)"
    },
    {
-    "wait": 1
+    "wait_stable": 500,
+    "note": "lab 4 t96: the input before has had its effect (was a fixed 1 s wait)"
    },
    {
     "tap": [
@@ -93,13 +95,10 @@
     "note": "e4 centre (226.1, 486.1), INFERRED from layout; moves on pointer-down (cg/board.dart:709-716)"
    },
    {
-    "wait": 2
-   },
-   {
     "expect_any": [
      "e4"
     ],
-    "wait": 8,
+    "wait": 10,
     "note": "VERIFIED move_list.dart:71-99,177: inline move list renders Text('1.') and Text(san) = 'e4'; moves = SAN list (over_the_board_game_controller.dart:217), passed at over_the_board_screen.dart:242. Empty before the move. exact match"
    },
    {

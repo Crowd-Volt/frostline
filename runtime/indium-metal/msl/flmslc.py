@@ -336,6 +336,7 @@ def dialect_identifiers(source):
 
 HALF_FIELD = re.compile(r'^(\s*(?:const\s+)?)half([234]?)(?=\s+[A-Za-z_])')
 HALF_ARRAY = re.compile(r'\barray<\s*half([234]?)\s*,')
+PACKED_HALF_FIELD = re.compile(r'^(\s*(?:const\s+)?)packed_half([234])(?=\s+[A-Za-z_])')   # lab 3 v131
 
 
 
@@ -403,6 +404,7 @@ def half_storage(src, structs):
                 continue
             new = HALF_FIELD.sub(lambda h: f'{h.group(1)}::__msl::hstore{h.group(2) or 1}', piece)
             new = HALF_ARRAY.sub(lambda h: f'array<::__msl::hstore{h.group(1) or 1},', new)
+            new = PACKED_HALF_FIELD.sub(lambda h: f'{h.group(1)}::__msl::phstore{h.group(2)}', new)   # lab 3 v131
             if new != piece:
                 edits.append((start, pos, new))
     out, p = [], 0
@@ -412,14 +414,98 @@ def half_storage(src, structs):
     out = ''.join(out)
     # reads of a scalar/vector half field go through __f() (the float value): `u->c.xy`, `x * u->d` then compile as on a half.
     # Names that are also fields of another struct with another type are left to the conversion operator.
-    other = {f['name'] for fields in structs.values() for f in fields if not re.fullmatch(r'(?:const\s+)?half[234]?', f['type'] or '') or f.get('array')}
+    other = {f['name'] for fields in structs.values() for f in fields if not re.fullmatch(r'(?:const\s+)?(?:packed_)?half[234]?', f['type'] or '') or f.get('array')}
     other |= {f['name'] for n in io for f in structs[n]}
     names = sorted({f['name'] for n, fields in structs.items() if n not in io for f in fields
-                    if re.fullmatch(r'(?:const\s+)?half[234]?', f['type'] or '') and not f.get('array')} - other)
+                    if re.fullmatch(r'(?:const\s+)?(?:packed_)?half[234]?', f['type'] or '') and not f.get('array')} - other)
     if names:
         out = re.sub(r'(->|\.)(\s*)(' + '|'.join(map(re.escape, names)) + r')\b(?!\s*\()', lambda h: h.group(0) + '.__f()', out)
     return out
 
+
+
+SHORT_FIELD = re.compile(r'^(\s*(?:const\s+)?)(u?)short([234]?)(?=\s+[A-Za-z_])')   # lab 3 v136
+SHORT_ARRAY = re.compile(r'\barray<\s*(u?)short([234]?)\s*,')
+SHORT_TYPE = re.compile(r'(?:const\s+)?u?short([234]?)')
+SHORT_ARRAY_TYPE = re.compile(r'(?:const\s+)?array<\s*u?short([234])\s*,.*>')
+ASSIGNED = re.compile(r'\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)')
+
+
+def short_fields(src, structs):
+    """lab 3 v136: short/ushort/shortN/ushortN fields (C arrays and array<> too) of structs that are not stage in/out get
+    Metal's 16-bit storage (::__msl::s16storeN / u16storeN), as half_storage does for half: short is computed as int
+    (SHORT_IS_INT), so `short2 pos_scale[2]` took 16 bytes and MapLibre's SymbolInstance (44 bytes in Metal) was read as 88.
+    Reads of a vector field, or of an element of a vector array field, go through __f() (the 32-bit vector)."""
+    if not SHORT_IS_INT:
+        return src
+    io = {n for n, fields in structs.items() if any(f.get('attrs') for f in fields)}
+    edits = []
+    for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?(?:([A-Za-z_]\w*)\s*)?\{', src):
+        b = m.end() - 1
+        e = match_close(src, b, '{', '}')
+        names = [m.group(1)] if m.group(1) else []
+        if re.search(r'\btypedef\s*$', src[:m.start()]):
+            alias = re.match(r'\s*([A-Za-z_]\w*)\s*;', src[e + 1:])
+            if alias:
+                names.append(alias.group(1))
+        if any(name in io for name in names):
+            continue
+        pos = b + 1
+        for piece in split_top(src[b + 1:e], ';'):
+            start = src.find(piece, pos, e + 1) if piece else -1
+            if start < 0:
+                break
+            pos = start + len(piece)
+            if '(' in piece or piece.strip().startswith(('struct', 'union', 'enum', 'static', 'using', 'typedef')):
+                continue
+            new = SHORT_FIELD.sub(lambda h: f'{h.group(1)}::__msl::{h.group(2) and "u" or "s"}16store{h.group(3)}', piece)
+            new = SHORT_ARRAY.sub(lambda h: f'array<::__msl::{h.group(1) and "u" or "s"}16store{h.group(2)},', new)
+            if new != piece:
+                edits.append((start, pos, new))
+    if not edits:
+        return src
+    out, p = [], 0
+    for a, z, txt in edits:
+        out.append(src[p:a]); out.append(txt); p = z
+    out.append(src[p:])
+    out = ''.join(out)
+    plain = [(n, f) for n, fields in structs.items() if n not in io for f in fields]
+    vec = lambda f: re.fullmatch(r'(?:const\s+)?u?short[234]', f['type'] or '')
+    arr = lambda f: (vec(f) and f.get('array')) or SHORT_ARRAY_TYPE.fullmatch(f['type'] or '')
+    other_v = {f['name'] for fields in structs.values() for f in fields if not (vec(f) and not f.get('array'))}
+    other_v |= {f['name'] for n in io for f in structs[n]}
+    other_a = {f['name'] for fields in structs.values() for f in fields if not arr(f)} | {f['name'] for n in io for f in structs[n]}
+    vnames = sorted({f['name'] for _, f in plain if vec(f) and not f.get('array')} - other_v)
+    anames = sorted({f['name'] for _, f in plain if arr(f)} - other_a)
+    res = []
+    p = 0
+    pat = r'(->|\.)(\s*)(' + '|'.join(map(re.escape, vnames + anames)) + r')\b(?!\s*\()' if vnames or anames else None
+    for h in re.finditer(pat, out) if pat else ():
+        end = h.end()
+        if h.group(3) in anames:
+            q = end
+            while q < len(out) and out[q].isspace():
+                q += 1
+            if q >= len(out) or out[q] != '[':
+                continue
+            end = match_close(out, q, '[', ']') + 1
+        if ASSIGNED.match(out, end):
+            continue
+        res.append(out[p:end]); res.append('.__f()'); p = end
+    res.append(out[p:])
+    return ''.join(res)
+
+
+SHORT_POINTER = re.compile(r'\b((?:device|constant|threadgroup)\s+(?:const\s+)?)(u?)short(\s*[*&])')
+
+
+def short_storage(src):
+    """lab 3 v131: pointers/references to short or ushort in device, constant or threadgroup memory point at 16-bit storage
+    (::__msl::s16store / u16store, converting to and from int / uint), so indexing keeps Metal's 2-byte stride while
+    short is computed as int (SHORT_IS_INT)."""
+    if not SHORT_IS_INT:
+        return src
+    return SHORT_POINTER.sub(lambda m: m.group(1) + '::__msl::' + ('u' if m.group(2) else 's') + '16store' + m.group(3), src)
 
 def strip_type(t):
     return ' '.join(w for w in t.split() if w not in ('const', 'device', 'constant', 'thread', 'threadgroup'))
@@ -513,6 +599,9 @@ def reflection_type_name(ty, size):
             count = int(width or 1)
             half_size = 2 * (4 if count == 3 and not prefix else count)
             base = 'half' if size == half_size else 'float'
+        elif base in ('short', 'ushort'):   # lab 3 v136: 16-bit storage of short fields (short_fields)
+            count = int(width or 1)
+            base = base if size == 2 * (4 if count == 3 else count) else CANON[base]
         else:
             while CANON.get(base, base) != base:
                 base = CANON[base]
@@ -766,7 +855,8 @@ def plan(entries, structs, gen, aliases=None):
                 e['air'].append(dict(kind='render_target_in', ty=llvm_type(ty), loc=gen.ev(an['color'] or '0'), tname=metal_name(ty), name=p['name']))
                 e['bind'].append(('direct', idx))
             else:
-                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'thread_position_in_grid', 'thread_position_in_threadgroup', 'threadgroup_position_in_grid', 'thread_index_in_threadgroup', 'position') if k in an), None)
+                # lab 3 v131: point_coord (a point sprite's [0,1] coordinate; Iridium 0050 reads air.point_coord): DemoApp's map-3d stars
+                builtin = next((k for k in ('vertex_id', 'instance_id', 'front_facing', 'thread_position_in_grid', 'thread_position_in_threadgroup', 'threadgroup_position_in_grid', 'thread_index_in_threadgroup', 'position', 'point_coord') if k in an), None)
                 if not builtin:
                     raise CompileError(f'{e["name"]}: parameter {p["name"]} has no supported attribute {p["attrs"]}')
                 idx = len(e['air'])
@@ -1100,6 +1190,81 @@ def _workgroup_function(ir, types, globals):
     return '\n'.join(result) + '\n'
 
 
+_TBITS = {'half': 16, 'float': 32, 'double': 64, 'i8': 8, 'i16': 16, 'i32': 32, 'i64': 64}
+
+
+def wide_int_lanes(ir):
+    """lab 3 v131: LLVM's InstCombine reads neighbouring lanes of a vector as one wide integer: `bitcast <4 x float> %v to i128`,
+    `lshr i128 %w, 32`, `trunc i128 %s to i64`, `bitcast i64 %t to <2 x float>` (lanes 1-2; a shader that uses `v.y` and `v.z`
+    of one loaded float4: DemoApp's map-3d stars). Iridium has no 128-bit integers (`unsupported integer constant width
+    128`), so the whole function was left out. Rewritten as the lane extract it is: shufflevector / extractelement of %v."""
+    lines = ir.split('\n')
+    defs = {}
+    for i, l in enumerate(lines):
+        m = re.match(r'\s+(%[\w.]+) = ', l)
+        if m:
+            defs[m.group(1)] = i
+    def uses(name, start, end):
+        pat = re.compile(re.escape(name) + r'(?![\w.])')
+        return sum(len(pat.findall(lines[k])) for k in range(start, end)) - 1
+    def fend(i):
+        k = i
+        while k < len(lines) and lines[k] != '}':
+            k += 1
+        return k
+    drop, changed = set(), False
+    for i, l in enumerate(lines):
+        m = re.match(r'\s+(%[\w.]+) = bitcast <(\d+) x (\w+)> (%[\w.]+) to i(\d+)$', l)
+        if not m or m.group(3) not in _TBITS:
+            continue
+        a, n, t, v, w = m.group(1), int(m.group(2)), m.group(3), m.group(4), int(m.group(5))
+        tb = _TBITS[t]
+        if n * tb != w or w <= 64:
+            continue
+        end = fend(i)
+        shift, cur, chain = 0, a, [i]
+        nxt = [k for k in range(i + 1, end) if re.search(re.escape(cur) + r'(?![\w.])', lines[k])]
+        if len(nxt) != 1:
+            continue
+        k = nxt[0]
+        ms = re.match(r'\s+(%%[\w.]+) = lshr (?:exact )?i%d %s, (\d+)$' % (w, re.escape(cur)), lines[k])
+        if ms:
+            shift, cur = int(ms.group(2)), ms.group(1); chain.append(k)
+            nxt = [q for q in range(k + 1, end) if re.search(re.escape(cur) + r'(?![\w.])', lines[q])]
+            if len(nxt) != 1:
+                continue
+            k = nxt[0]
+        mt = re.match(r'\s+(%%[\w.]+) = trunc i%d %s to i(\d+)$' % (w, re.escape(cur)), lines[k])
+        if not mt or shift % tb:
+            continue
+        c, kb = mt.group(1), int(mt.group(2))
+        if kb % tb or shift + kb > w:
+            continue
+        first, lanes = shift // tb, kb // tb
+        ind = re.match(r'(\s+)', lines[k]).group(1)
+        lane = f'%flmsl.lane{i}'
+        if lanes == 1:
+            ext = f'{ind}{lane} = extractelement <{n} x {t}> {v}, i64 {first}'
+            sub = t
+        else:
+            mask = ', '.join(f'i32 {first + j}' for j in range(lanes))
+            ext = f'{ind}{lane} = shufflevector <{n} x {t}> {v}, <{n} x {t}> poison, <{lanes} x i32> <{mask}>'
+            sub = f'<{lanes} x {t}>'
+        cast = f'{ind}{c} = bitcast {sub} {lane} to i{kb}' if sub != f'i{kb}' else f'{ind}{c} = add i{kb} {lane}, 0'
+        lines[k] = ext + '\n' + cast
+        drop.update(chain)
+        changed = True
+    if not changed:
+        return ir
+    return '\n'.join(l for i, l in enumerate(lines) if i not in drop)
+
+# lab 3 v131: no memset/memcpy formed from loops. O2's loop-idiom pass turns a zeroing loop over a device buffer
+# (`for (i < n) bins[i] = 0u`, DemoApp's globe_select) into llvm.memset.p1 with a run-time length, which Iridium
+# cannot translate (the whole entry point was left out); a shader gains nothing from it. Copies of fixed-size locals
+# that clang itself emits stay memcpy/memset (Iridium 0049 lowers those).
+NO_LOOP_IDIOM = ['-disable-loop-idiom-memset', '-disable-loop-idiom-memcpy']
+NO_LOOP_IDIOM_CLANG = [x for f in NO_LOOP_IDIOM for x in ('-mllvm', f)]
+
 def _finish_module(w, entries, inline_resources=False):
     linked = open(f'{w}/linked.ll').read()
     lowered = _inline_resource_wrappers(linked) if inline_resources else linked
@@ -1109,8 +1274,8 @@ def _finish_module(w, entries, inline_resources=False):
     # lab 3 v55 L3-0307: lower-switch last. O2 turns if-chains and small loops over an int into `switch` (RN Skia's
     # palette loop `for k < 5: if (k == i0)`, `if (mode == 1) ... else if (mode == 2)`), and Iridium translates no switch
     # (only br): every switch took its default. Lowered, they are compare-and-branch trees Iridium structures.
-    optimized = run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}',
-         '-passes=flmsl-depth-comparison-results,flmsl-resource-helpers,internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),globaldce,function(flmsl-wg-constants),flmsl-resource-audit',
+    optimized = run([OPT, f'-load-pass-plugin={PLUGIN}', f'-internalize-public-api-list={names}', *NO_LOOP_IDIOM,
+         '-passes=flmsl-depth-comparison-results,flmsl-resource-helpers,internalize,globaldce,always-inline,default<O2>,function(flmsl-infer-as),function(flmsl-ptr-offsets),default<O2>,function(lower-switch),function(flmsl-word-locals),function(sroa),globaldce,function(flmsl-wg-constants),flmsl-resource-audit',
          '-S', f'{w}/linked.ll', '-o', f'{w}/opt.ll'])
     # Preserve the compiler's named provenance diagnostics without surfacing
     # opt's preexisting missing-SPIR-target-machine notice on every shader.
@@ -1119,8 +1284,11 @@ def _finish_module(w, entries, inline_resources=False):
             print(line, file=sys.stderr)
     out = open(f'{w}/opt.ll').read()
     out = workgroup_geps(out)
+    out = wide_int_lanes(out)   # lab 3 v131: no i128 lane reads for Iridium
     out = out.replace('spir_func ', '').replace('spir_kernel ', '')
     out = re.sub(r'^\s*call void @llvm\.lifetime\.(?:start|end)\.[^\n]*\n', '', out, flags=re.M)
+    # lab 3 v131: alias-scope markers the inliner leaves (no code; Iridium translates no call to them)
+    out = re.sub(r'^\s*(?:tail )?call void @llvm\.experimental\.noalias\.scope\.decl\([^\n]*\n', '', out, flags=re.M)
     out = re.sub(r'^target datalayout = .*$', f'target datalayout = "{AIR_DL}"', out, flags=re.M)
     out = re.sub(r'^target triple = .*$', 'target triple = "air64-apple-macosx14.0.0"', out, flags=re.M)
     open(f'{w}/air.ll', 'w').write(out)
@@ -1257,14 +1425,14 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         t1 = time.time()
         # lab 3 v55 L3-0307: half fields of buffer structs in Metal's 16-bit layout; a source that does not compile that way
         # (e.g. a swizzle on such a field) compiles as before
-        hbody = half_storage(body, structs)
+        hbody = short_storage(short_fields(half_storage(body, structs), structs))   # lab 3 v131: short_storage, v136: short_fields
         for k, text in enumerate([hbody, body] if hbody != body else [body]):
             original_text = text
             text = dialect_identifiers(text) if escape_identifiers else text
             open(f'{w}/rewritten.metal', 'w').write(text)
             try:
                 command = [CLANG, '-x', 'clcpp', '-cl-std=clc++2021', '-target', 'spir64', '-Xclang', '-cl-ext=+cl_khr_fp16',
-                           '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', '-Wno-everything', '-include', PRELUDE,
+                           '-cl-no-stdinc', '-cl-single-precision-constant', '-cl-fast-relaxed-math', '-O2', *NO_LOOP_IDIOM_CLANG, '-Wno-everything', '-include', PRELUDE,
                            '-S', '-emit-llvm', f'{w}/rewritten.metal', '-o', f'{w}/impl.ll']
                 if options is not None:
                     command.remove('-Wno-everything')

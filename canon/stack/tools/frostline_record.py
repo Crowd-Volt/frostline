@@ -121,9 +121,97 @@ def _stats(xs):
             'std': round((sum((x - m) ** 2 for x in s) / len(s)) ** 0.5, 3)}
 
 
+PERIOD_NS = 1000000000 // 60   # one display period: how long the still first frame is shown before a --start-on-motion take moves
+MOTION_TIMEOUT = 30.0   # --start-on-motion: app seconds to wait for the first new frame
+
+
+def dev_clock_ns(host_ns, n, epoch):
+    """a host CLOCK_MONOTONIC reading on the device clock of a --time-scale N session (identity without one, or without
+    its epoch)"""
+    return host_ns if n <= 1 or epoch is None else epoch + (host_ns - epoch) // n
+
+
+class Live:
+    """lab 5 r6 (plan part C): what a running take is doing, for a caller who cannot see it. DIR/live.json is replaced
+    atomically and one line goes to `progress` (the CLI: stderr) every EVERY seconds of host time and at each state
+    change. Lab 3's 11-17 takes ran for minutes on a still screen and said nothing until the end. The capture loop only
+    hands over numbers (update); a thread of its own does the writing, so a slow disk never costs a frame."""
+    EVERY = 2.0
+
+    def __init__(self, out, seconds, ts_n=1, progress=None):
+        self.path, self.seconds, self.ts_n, self.progress = Path(out) / 'live.json', seconds, max(1, int(ts_n)), progress
+        self.t0, self.latest, self.state, self.wake, self.closed = time.monotonic(), None, None, threading.Event(), False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def update(self, state, frames, presented=None, missed=None, age_ns=None, elapsed_s=None, **more):
+        """frames: written so far; age_ns: device time since the display last presented; elapsed_s: app s of the take"""
+        age = None if age_ns is None else round(max(0, age_ns) / 1e9, 3)
+        d = {'state': state, 'frames_written': frames, 'presented': presented, 'missed': missed,
+             'last_present_age_app_s': age, 'last_present_age_wall_s': None if age is None else round(age * self.ts_n, 3),
+             'elapsed_app_s': None if elapsed_s is None else round(elapsed_s, 3), 'seconds': self.seconds,
+             'time_scale': self.ts_n, 'host_s': round(time.monotonic() - self.t0, 3), 'pid': os.getpid(),
+             'updated_unix': round(time.time(), 3)}
+        d.update(more)
+        self.latest = d
+        if state != self.state:   # a state change is published at once
+            self.state = state
+            self.wake.set()
+
+    def close(self, state, frames, **kw):
+        """the final status, written before this returns"""
+        self.update(state, frames, **kw)
+        self.closed = True
+        self.wake.set()
+        self.thread.join(5)
+
+    def _run(self):
+        while True:
+            self.wake.wait(self.EVERY)
+            self.wake.clear()
+            closed, d = self.closed, self.latest
+            if d is not None:
+                self._publish(d)
+            if closed:
+                return
+
+    def _publish(self, d):
+        try:
+            tmp = self.path.with_name('.live.json.%d' % os.getpid())
+            tmp.write_text(json.dumps(d))
+            os.replace(tmp, self.path)
+        except OSError:
+            pass   # the status is a courtesy: never fail a take over it
+        if self.progress:
+            line = 'frostline record: %s  frames %d' % (d['state'], d['frames_written'])
+            if d['missed'] is not None:
+                line += '  missed %d' % d['missed']
+            age = d['last_present_age_app_s']
+            if age is not None:
+                line += '  last present %.1f app s ago' % age + ('' if self.ts_n == 1 else ' (%.0f s wall)' % (age * self.ts_n))
+            if d['elapsed_app_s'] is not None and d['state'] == 'recording':
+                line += '  %.1f / %.1f app s' % (d['elapsed_app_s'], self.seconds)
+            try:
+                self.progress(line)
+            except (OSError, ValueError):
+                self.progress = None
+
+
+def still_message(seconds, ts_n, frames, waited_for_motion=False):
+    """the one sentence a take that shows nothing moving ends with (CLI error `still`, summary.failure)"""
+    wall = '' if ts_n <= 1 else ' (%.0f s wall at time scale %d)' % (seconds * ts_n, ts_n)
+    kept = '%d frame%s kept: the still screen at the start' % (frames, '' if frames == 1 else 's') if frames else 'no frame kept'
+    if waited_for_motion:
+        return 'no new frame was presented in %.1f app s%s of waiting for motion; %s' % (seconds, wall, kept)
+    return 'the screen never changed in %.1f app s%s; %s' % (seconds, wall, kept)
+
+
 class Recorder:
     def __init__(self, frames_dir, out, seconds, region=None, raw=False, writers=3, max_frames=MAX_FRAMES, max_mb=4096,
-                 log=lambda m: None, size=(402, 874), time_scale=None, redact=lambda value: value):
+                 log=lambda m: None, size=(402, 874), time_scale=None, redact=lambda value: value, start_on_motion=False,
+                 motion_timeout=MOTION_TIMEOUT, progress=None):
+        self.start_on_motion, self.motion_timeout, self.progress = bool(start_on_motion), float(motion_timeout), progress
+        self.motion_wait_ms, self.motion_seen = None, not start_on_motion
         self.fr, self.out, self.seconds = Path(frames_dir), Path(out), min(float(seconds), MAX_SECONDS)
         self.region, self.raw, self.writers, self.max_frames, self.max_mb, self.log = region, raw, writers, max_frames, max_mb, log
         self.stop = False
@@ -142,11 +230,7 @@ class Recorder:
 
     def dev_ns(self, host_ns):
         """a host CLOCK_MONOTONIC reading on the device clock (identity without a time scale)"""
-        if self.ts_n <= 1:
-            return host_ns
-        if self.ts_epoch is None:
-            return host_ns   # not known yet (estimated from the first present, run())
-        return self.ts_epoch + (host_ns - self.ts_epoch) // self.ts_n
+        return dev_clock_ns(host_ns, self.ts_n, self.ts_epoch)   # epoch None: not known yet (estimated from the first present, run())
 
     # ---------------------------------------------------------------- writers (zlib releases the GIL: they run beside the poller)
     def _writer(self):
@@ -243,6 +327,8 @@ class Recorder:
                 self.ts_epoch_estimated = True
         self.started_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
         self.compose_start = read_composed(hdr_path)
+        live = Live(self.out, self.seconds, self.ts_n, self.progress)
+        waiting_since = self.started_ns
         last_count, last_raw, base_count = None, None, None
         missed = torn = restarts = polls = 0
         seen_counts = 0
@@ -251,10 +337,20 @@ class Recorder:
         try:
             while not self.stop:
                 now = time.monotonic()
-                if now - t0 >= min(self.seconds * self.ts_n, MAX_SECONDS) or len(self.rows) >= self.max_frames:   # --seconds: app time
+                if not self.motion_seen:   # --start-on-motion: the clock has not started; give up after --motion-timeout (app time)
+                    if now - t0 >= self.motion_timeout * self.ts_n:
+                        self.motion_wait_ms = round(self.motion_timeout * 1000.0, 3)
+                        break
+                elif now - t0 >= min(self.seconds * self.ts_n, MAX_SECONDS) or len(self.rows) >= self.max_frames:   # --seconds: app time
                     break
                 if now - tcheck > 0.1:
                     tcheck = now
+                    dev_now = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
+                    live.update('recording' if self.motion_seen else 'waiting-for-motion', len(self.rows),
+                                presented=None if last_count is None or base_count is None else last_count - base_count + 1,
+                                missed=missed if hm is not None else None,
+                                age_ns=(dev_now - self.rows[-1]['present_ns']) if self.rows else None,
+                                elapsed_s=(dev_now - self.started_ns) / 1e9 if self.motion_seen else 0.0)
                     if stop_file.exists():
                         break
                     if self.written_bytes > self.max_mb * 1e6:
@@ -319,6 +415,12 @@ class Recorder:
                 self.region_hashes.append(rh)
                 self.rows.append(row)
                 self.q.put((i, data))
+                if not self.motion_seen and i >= 1:
+                    # --start-on-motion: frame 0 is the still screen, this is the first new present. The take's clock starts
+                    # one display period before it, so the video opens on the still frame and moves at once.
+                    self.motion_seen, t0 = True, time.monotonic()
+                    self.started_ns = row['present_ns'] - PERIOD_NS
+                    self.motion_wait_ms = round((self.started_ns - waiting_since) / 1e6, 3)
         finally:
             self.compose_end = read_composed(hdr_path)
             self.ended_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
@@ -336,7 +438,10 @@ class Recorder:
         end = read_header(hdr_path) if first else None
         self.counts = {'missed': missed, 'torn_retries': torn, 'restarts': restarts, 'polls': polls, 'generation_switches': switches,
                        'first_count': base_count, 'last_count': last_count, 'end_count': end and end['count']}
-        return self.finish()
+        summ = self.finish()
+        live.close('done', summ['frames'], presented=summ['presented'], missed=summ['missed'], elapsed_s=summ['seconds'],
+                    still=summ['still'])
+        return summ
 
     def finish(self):
         rows = self.rows
@@ -425,6 +530,15 @@ class Recorder:
                               'distinct': len(set(self.region_hashes)), 'flicker_frames': flick,
                               'flicker_frac': round(flick / kept, 3) if kept else None}
         summary['region'] = summary['content'] if self.region else None
+        # lab 5 r6: did anything move? changed_frames = frames presented after the start; still = none of them, or every
+        # frame kept shows the same picture. The CLI turns a still take into the error `still` (--min-frames 1 keeps it).
+        shown = {self.region_hashes[r['i']] for r in all_rows if r['i'] < len(self.region_hashes)}
+        moving = [r for r in all_rows if not r.get('before_start')]
+        summary['changed_frames'] = len(moving)
+        summary['still'] = not moving or len(shown) <= 1
+        summary['first_frame'] = 'the frame on the screen at the start' if all_rows else None
+        summary['start'] = {'on_motion': self.start_on_motion, 'motion_seen': self.motion_seen if self.start_on_motion else None,
+                            'waited_ms': self.motion_wait_ms, 'motion_timeout_s': self.motion_timeout if self.start_on_motion else None}
         # L3-0357: a live run's compiler counters are independent of FPS or frame content.
         try:
             counter = self.fr / 'shader-counters.json'
@@ -438,6 +552,11 @@ class Recorder:
         except (OSError, ValueError):
             pass
         summary['pre_roll_ms'] = pre_roll_ms
+        # lab 5 r6 (dogfood 1 item 13: "a 10 s recording holds 6.3-7.6 s of footage"): how much of the take shows motion.
+        # seconds = the whole take; footage_s = first to last presented frame; the rest is the still screen before and after
+        # (--start-on-motion starts the clock at the first new frame instead).
+        summary['footage_s'] = round(dur_s, 3)
+        summary['still_lead_s'] = round(max(0, (moving[0]['present_ns'] - self.started_ns)) / 1e9, 3) if moving else None
         summary['window_ms'] = window_ms   # t_ms 0 = the recording's start; the take (and the video) last window_ms
         rows = all_rows
         iv = [b['t_ms'] - a['t_ms'] for a, b in zip(rows, rows[1:])]
@@ -613,10 +732,29 @@ def _owned_pidfd(r):
         raise
 
 
+def ended(out):
+    """The summary of a take that has already ended (its completion marker commits summary.json), else None."""
+    out = Path(out)
+    try:
+        if not (out / 'recorder-identity.json').exists() or not (out / 'summary.json').exists() or not _completed(out):
+            return None
+        return json.loads((out / 'summary.json').read_text())
+    except (OSError, ValueError):
+        return None
+
+
 def stop(out, wait=30.0):
-    """Marker completion remains supported for legacy takes; uncertain ownership never signals."""
+    """Marker completion remains supported for legacy takes; uncertain ownership never signals.
+    lab 5 r11: a take that has already ended answers with its summary (already_ended), also when its directory has since
+    been handed to the caller and the stop marker can no longer be written there (was: Permission denied on DIR/stop)."""
     out = Path(out).resolve()
-    (out / 'stop').write_text('')
+    was_done = ended(out)
+    try:
+        (out / 'stop').write_text('')
+    except OSError:
+        if was_done is None:
+            raise
+        return dict(was_done, already_ended=True)
     end = time.monotonic() + wait
     while True:
         try:
@@ -637,7 +775,8 @@ def stop(out, wait=30.0):
             except (OSError, KeyError):
                 alive = False
         if (out / 'summary.json').exists() and not alive and _completed(out):
-            return json.loads((out / 'summary.json').read_text())
+            summary = json.loads((out / 'summary.json').read_text())
+            return dict(summary, already_ended=True) if was_done is not None else summary
         if time.monotonic() >= end:
             break
         time.sleep(0.1)
@@ -663,17 +802,73 @@ def stop(out, wait=30.0):
 NATIVE_SWITCH, NATIVE_RAW, NATIVE_IDX, NATIVE_DONE = 'frostline-native-record', 'native-rec.raw', 'native-rec.idx', 'native-rec.done'
 
 
+PACE_FPS = 60.0
+PACE_FULL = 0.9   # this share of the frames a 60 fps motion would show counts as every frame
+PACE_PAUSE_MS = 100.0   # as capture's pace: a longer gap between two presents is a pause in the motion
+
+
+def motion_pace(t_ms, ts_n=1, fps=PACE_FPS):
+    """lab 5 r9 (DOGFOOD-2 N5: a slow-motion take of a transition kept 4 frames and its summary could not say why): the
+    frames a take holds against the frames a FPS motion of the same length would show, on the app clock. t_ms: the present
+    times of the frames that changed. Returns presented, expected, the longest hold, and one line an agent can act on: a
+    short count is either the app drawing that few frames or a device too slow for it at this time scale, and a take at
+    twice the scale tells the two apart."""
+    t = sorted(float(x) for x in t_ms)
+    slot = 1000.0 / fps
+    if len(t) < 2:
+        return {'presented': len(t), 'expected': None, 'full': None,
+                'line': 'nothing moved while recording' if not t else 'one changed frame: the screen changed once, there is no motion to pace'}
+    # a gap longer than PACE_PAUSE_MS is a pause between two motions (a tap highlight, then the push), not a held frame
+    gaps = [b - a for a, b in zip(t, t[1:])]
+    moving = [g for g in gaps if g <= PACE_PAUSE_MS]
+    pauses = [g for g in gaps if g > PACE_PAUSE_MS]
+    if not moving:
+        return {'presented': len(t), 'expected': None, 'full': None, 'pauses': len(pauses),
+                'line': '%d changed frames, each more than %d ms after the last: separate changes, no continuous motion to pace' % (len(t), PACE_PAUSE_MS)}
+    span = sum(moving)
+    expected = int(round(span / slot)) + 1 + len(pauses)   # each motion starts with a frame of its own
+    hold = max(moving)
+    late = sum(1 for g in moving if g > 1.5 * slot)
+    out = {'presented': len(t), 'expected': expected, 'span_ms': round(span, 1), 'fps': fps,
+           'longest_hold_ms': round(hold, 1), 'longest_hold_frames': int(round(hold / slot)),
+           'late': late, 'late_share': round(late / float(len(moving)), 3), 'pauses': len(pauses),
+           'longest_pause_ms': round(max(pauses), 1) if pauses else None, 'full': len(t) >= PACE_FULL * expected}
+    if out['full']:
+        out['line'] = '%s: %d presented in %.0f ms of motion, app time (a %g fps motion shows about %d; longest hold %.0f ms%s)' % (
+            'every frame' if len(t) >= expected else 'nearly every frame', len(t), span, fps, expected, hold,
+            '; %d pause%s between motions, longest %.0f ms' % (len(pauses), '' if len(pauses) == 1 else 's', max(pauses)) if pauses else '')
+        return out
+    out['suggest_time_scale'] = nxt = max(2, int(ts_n) * 2)
+    budget = ('at time scale %d the app has %d x %.1f = %.0f host ms to draw each frame' % (ts_n, ts_n, slot, ts_n * slot)
+              if ts_n > 1 else 'this device runs at real time: the app has %.1f ms to draw each frame' % slot)
+    out['line'] = ('%d frames presented in %.0f ms of motion (app time) where a %g fps motion would show about %d; longest hold %.0f ms '
+                   '(%d frames). %s. Take it again at time scale %d (frostline up APP --time-scale %d): more frames means the '
+                   'device was too slow at this scale, the same count means the app draws this few' % (
+                       len(t), span, fps, expected, hold, out['longest_hold_frames'], budget[0].upper() + budget[1:], nxt, nxt))
+    return out
+
+
 class NativeUnsupported(RuntimeError):
     pass
 
 
 class NativeRecorder:
     def __init__(self, frames_dir, host_dir, out, seconds, scale=0, raw=False, max_mb=4096, time_scale=None,
-                 redact=lambda value: value):
+                 redact=lambda value: value, first_frame=None, start_on_motion=False, motion_timeout=MOTION_TIMEOUT,
+                 progress=None):
         self.fr, self.host, self.out = Path(frames_dir), Path(host_dir), Path(out)
         self.seconds, self.scale, self.raw, self.max_mb = min(float(seconds), MAX_SECONDS), int(scale), raw, max_mb
-        self.ts_n = time_scale[0] if time_scale else 1
+        self.ts_n, self.ts_epoch = (int(time_scale[0]), time_scale[1]) if time_scale else (1, None)
         self.redact, self.stop = redact, False
+        # lab 5 r6 (plan part C). first_frame: () -> (rgba, w, h, scale), one native render of the screen as it is (the CLI
+        # passes `screenshot --native`'s render). DisplayHost records presented frames only, so a take of a still screen
+        # had no frame at all and a take that started still opened late; frame 0 is now always there.
+        self.first_frame, self.start_on_motion, self.motion_timeout = first_frame, bool(start_on_motion), float(motion_timeout)
+        self.progress = progress
+        self.clock_known = self.ts_n <= 1 or self.ts_epoch is not None
+
+    def dev_ns(self):
+        return dev_clock_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC), self.ts_n, self.ts_epoch)
 
     def _switch(self, on):
         sw = self.fr / NATIVE_SWITCH
@@ -688,21 +883,64 @@ class NativeRecorder:
         os.chmod(tmp, 0o644)
         os.replace(tmp, sw)
 
+    def _present(self):
+        h = read_header(self.fr / 'display.present')
+        return (h['count'], h['present_ns']) if h else (None, None)
+
+    def _idx_frames(self):
+        """frame lines DisplayHost has written so far (the header and the end line are not frames)"""
+        try:
+            with open(self.host / NATIVE_IDX, 'rb') as f:
+                return sum(1 for l in f if l[:1].isdigit())
+        except OSError:
+            return 0
+
     def run(self):
         self.host.mkdir(parents=True, exist_ok=True)
         os.chmod(self.host, 0o770)
         for f in (NATIVE_RAW, NATIVE_IDX, NATIVE_DONE):
             (self.host / f).unlink(missing_ok=True)
+        self.out.mkdir(parents=True, exist_ok=True)
         # DisplayHost looks at the switch only when it presents a frame, at most every 100 ms of device time (x N wall under
         # --time-scale): a still screen opens nothing until something moves, and closes nothing until the next frame. The take
         # therefore never waits for DisplayHost to start; at the end it waits briefly for native-rec.done, then reads whatever
         # whole frames the index and the raw file agree on.
         poll = 0.1 * self.ts_n
-        self._switch(True)
-        end = time.monotonic() + self.seconds * self.ts_n
+        live = Live(self.out, self.seconds, self.ts_n, self.progress)
+        c0, p0 = self._present()
+        self._switch(True)   # before the first-frame render: a present that lands meanwhile is recorded
+        self.started_ns = self.dev_ns()
+        t_start = time.monotonic()
+        first, self.first_note = None, 'no first-frame render available'
         reason = 'seconds'
+        end = None if self.start_on_motion else t_start + self.seconds * self.ts_n
+        self.motion_wait_ms = None
+        seen_c, moved = c0, []   # host times at which the present count was seen to have moved
         try:
-            while time.monotonic() < end:
+            if self.first_frame:
+                try:
+                    first = self.first_frame()
+                    self.first_note = 'native render of the screen at the start'
+                except Exception as e:   # the take goes on without frame 0; the reason is in the summary
+                    self.first_note = 'first-frame render failed: %s' % self.redact(str(e))[:160]
+                if first and c0 is not None and self._present()[0] != c0:
+                    # the screen was already moving: DisplayHost has those frames, and a render made after them would
+                    # show a later picture at t=0
+                    first, self.first_note = None, 'not used: the screen was presenting while it was rendered'
+            if first:
+                self._keep_first(first)
+            while True:
+                now = time.monotonic()
+                n = self._idx_frames()
+                if end is None:   # --start-on-motion: the clock starts at the first recorded present
+                    if n:
+                        end = now + self.seconds * self.ts_n
+                        self.motion_wait_ms = round((now - t_start) * 1000.0 / self.ts_n, 3)
+                    elif now - t_start >= self.motion_timeout * self.ts_n:
+                        reason = 'motion-timeout'
+                        break
+                elif now >= end:
+                    break
                 if self.stop or (self.out / 'stop').exists():
                     reason = 'stop'
                     break
@@ -712,24 +950,62 @@ class NativeRecorder:
                         break
                 except OSError:
                     pass
+                c, p = self._present()
+                if c != seen_c:
+                    seen_c = c
+                    moved.append(now)
+                dev_now = self.dev_ns()
+                live.update('recording' if end is not None else 'waiting-for-motion', n + (1 if first else 0),
+                            presented=None if c is None or c0 is None else c - c0,
+                            age_ns=(dev_now - p) if p and self.clock_known else None,
+                            elapsed_s=(self.seconds - (end - now) / self.ts_n) if end is not None else 0.0)
                 time.sleep(0.1)
         finally:
             self._switch(False)
+            self.ended_ns = self.dev_ns()
         t1 = time.monotonic() + 2 + 3 * poll
         while not (self.host / NATIVE_DONE).exists() and time.monotonic() < t1:
             time.sleep(0.1)
         closed = (self.host / NATIVE_DONE).exists()
+        c1 = self._present()[0]
         try:
-            if not (self.host / NATIVE_IDX).exists():
-                raise NativeUnsupported('no native frame was recorded: nothing was presented while recording (a still screen), '
-                                        'or this kit has no native recorder')
-            summ = self.convert()
+            self.unrecorded = 0
+            if not self._idx_frames():
+                # DisplayHost looks for the switch at a present, at most every 100 ms of device time: a lone frame or two
+                # right at the start can pass unrecorded. Presents seen over more than 0.3 device s with nothing recorded
+                # mean the kit has no recorder (MEASURED lab 5 r6: a still Wikipedia screen presented 1 frame in a take).
+                if c0 is not None and c1 is not None and c1 != c0:
+                    if len(moved) > 1 and moved[-1] - moved[0] >= 0.3 * self.ts_n:
+                        raise NativeUnsupported('%d frames were presented while recording and DisplayHost recorded none: '
+                                                'this kit has no native recorder' % (c1 - c0))
+                    self.unrecorded = c1 - c0
+                if not first:
+                    raise NativeUnsupported('no native frame: nothing was presented while recording (a still screen) and the '
+                                            'first frame is missing (%s)' % self.first_note)
+            summ = self.convert(first, (c0, p0))
         finally:
             self._cleanup()
         summ['ended_by'] = reason
         summ['displayhost_closed'] = closed   # False: the screen was still at the end; the take is cut at the last whole frame
         (self.out / 'summary.json').write_text(json.dumps(self.redact(summ), indent=1))
+        live.close('done', summ['frames'], presented=summ['presented'], missed=summ['missed'], elapsed_s=summ['seconds'],
+                    still=summ['still'])
         return summ
+
+    def _keep_first(self, first):
+        """frame 0 goes to its final place at once: a caller looking at DIR sees a frame from the first second"""
+        rgba, w, h = first[0], first[1], first[2]
+        if self.raw:
+            px = bytearray(rgba)
+            px[0::4], px[2::4] = rgba[2::4], rgba[0::4]   # the raw take is BGRA, as DisplayHost writes it
+            (self.out / 'frame0.bgra').write_bytes(bytes(px))
+        else:
+            (self.out / 'frames').mkdir(exist_ok=True)
+            (self.out / 'frames' / '000000.png').write_bytes(png(rgba, w, h))
+
+    def _drop_first(self):
+        for f in (self.out / 'frame0.bgra', self.out / 'frames' / '000000.png'):
+            f.unlink(missing_ok=True)
 
     def _cleanup(self):
         for f in (NATIVE_RAW, NATIVE_IDX, NATIVE_DONE):
@@ -739,75 +1015,131 @@ class NativeRecorder:
         except OSError:
             pass
 
-    def convert(self):
-        lines = (self.host / NATIVE_IDX).read_text().splitlines()
-        if not lines or not lines[0].startswith('native-rec'):
-            raise NativeUnsupported('no native frame was recorded: nothing was presented while recording (a still screen)')
-        hdr = dict(kv.split('=', 1) for kv in lines[0].split()[2:] if '=' in kv)
-        w, h, sc = int(hdr['w']), int(hdr['h']), int(hdr['scale'])
-        rows = [l.split() for l in lines[1:] if l and not l.startswith('end') and len(l.split()) >= 6]
-        good = [r for r in rows if len(r) >= 6 and r[5] == '1']
-        frame = w * h * 4
+    def convert(self, first=None, present0=(None, None)):
+        idx = self.host / NATIVE_IDX
+        lines = idx.read_text().splitlines() if idx.exists() else []
+        rows = good = []
         raw = self.host / NATIVE_RAW
-        size = raw.stat().st_size if raw.exists() else 0
-        if size != frame * len(good):
-            good = good[:size // frame]   # a take cut by a full disk: keep the whole frames
-        out = self.out
-        if good:
-            ns0 = int(good[0][1])
-            frames = []
-            for i, x in enumerate(good):
-                r = {'i': i, 'count': int(x[0]), 'present_ns': int(x[1]), 't_ms': round((int(x[1]) - ns0) / 1e6, 3),
-                     'render_media': float(x[2]), 'render_ms': float(x[3]), 'write_ms': float(x[4])}
-                if self.ts_n > 1:
-                    r['wall_ms'] = round(r['t_ms'] * self.ts_n, 3)
-                frames.append(r)
+        if lines and lines[0].startswith('native-rec'):
+            hdr = dict(kv.split('=', 1) for kv in lines[0].split()[2:] if '=' in kv)
+            w, h, sc = int(hdr['w']), int(hdr['h']), int(hdr['scale'])
+            rows = [l.split() for l in lines[1:] if l and not l.startswith('end') and len(l.split()) >= 6]
+            good = [r for r in rows if len(r) >= 6 and r[5] == '1']
+            size = raw.stat().st_size if raw.exists() else 0
+            if size != w * h * 4 * len(good):
+                good = good[:size // (w * h * 4)]   # a take cut by a full disk: keep the whole frames
+            if first and (first[1], first[2]) != (w, h):
+                self._drop_first()
+                first, self.first_note = None, 'not used: %dx%d, the take is %dx%d' % (first[1], first[2], w, h)
+        elif first:
+            w, h, sc = first[1], first[2], int(first[3] or self.scale or 0)
         else:
-            frames = []
+            raise NativeUnsupported('no native frame was recorded: nothing was presented while recording (a still screen)')
+        frame = w * h * 4
+        out = self.out
+        k = 1 if first else 0
+        # the timeline: t=0 is the take's start on the device clock (the still first frame is shown from there); with
+        # --start-on-motion it is one display period before the first recorded present. Without a known device clock
+        # (a time-scaled session with no epoch on record) it is the first recorded present, as before lab 5 r6.
+        ns_first = int(good[0][1]) if good else None
+        if self.start_on_motion and good:
+            origin = ns_first - PERIOD_NS
+        elif self.clock_known:
+            origin = min(self.started_ns, ns_first) if good else self.started_ns
+        else:
+            origin = ns_first
+        frames = []
+        if first:
+            frames.append({'i': 0, 'count': present0[0], 'present_ns': present0[1], 't_ms': 0.0, 'before_start': True,
+                           'source': 'native render at the start'})
+        for j, x in enumerate(good):
+            frames.append({'i': k + j, 'count': int(x[0]), 'present_ns': int(x[1]),
+                           't_ms': round(max(0, int(x[1]) - origin) / 1e6, 3),
+                           'render_media': float(x[2]), 'render_ms': float(x[3]), 'write_ms': float(x[4])})
+        if self.ts_n > 1:
+            for r in frames:
+                r['wall_ms'] = round(r['t_ms'] * self.ts_n, 3)
         if self.raw:
-            if raw.exists():
+            f0 = out / 'frame0.bgra'
+            if first:   # frame 0, then DisplayHost's frames, in one file
+                with open(out / 'frames.raw', 'wb') as dst:
+                    dst.write(f0.read_bytes())
+                    if raw.exists() and good:
+                        with open(raw, 'rb') as src:
+                            left = len(good) * frame
+                            while left > 0:
+                                b = src.read(min(left, 1 << 24))
+                                if not b:
+                                    break
+                                dst.write(b)
+                                left -= len(b)
+                f0.unlink(missing_ok=True)
+            elif raw.exists():
                 with open(raw, 'r+b') as f:
-                    f.truncate(len(frames) * frame)   # whole frames only (a take cut while DisplayHost was writing)
+                    f.truncate(len(good) * frame)   # whole frames only (a take cut while DisplayHost was writing)
                 os.replace(raw, out / 'frames.raw')
-        elif frames:
+        elif good:
             (out / 'frames').mkdir(exist_ok=True)
             ff = ffmpeg()
             if ff:
                 rc = subprocess.run([ff, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', '%dx%d' % (w, h), '-i',
-                                     str(raw), '-frames:v', str(len(frames)), '-start_number', '0', '-compression_level', '1',
+                                     str(raw), '-frames:v', str(len(good)), '-start_number', str(k), '-compression_level', '1',
                                      '-pix_fmt', 'rgb24', str(out / 'frames' / '%06d.png')], stdin=subprocess.DEVNULL).returncode
                 if rc:
                     raise NativeUnsupported('ffmpeg could not convert the native frames (rc %d)' % rc)
             else:
                 with open(raw, 'rb') as f:
                     m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-                    for r in frames:
-                        px = bytearray(m[r['i'] * frame:(r['i'] + 1) * frame])
+                    for j in range(len(good)):
+                        px = bytearray(m[j * frame:(j + 1) * frame])
                         px[0::4], px[2::4] = px[2::4], px[0::4]   # BGRA -> RGBA
-                        (out / 'frames' / ('%06d.png' % r['i'])).write_bytes(png(bytes(px), w, h))
+                        (out / 'frames' / ('%06d.png' % (k + j))).write_bytes(png(bytes(px), w, h))
                     m.close()
-        counts = [r['count'] for r in frames]
+        counts = [int(x[0]) for x in good]
         iv = [b['t_ms'] - a['t_ms'] for a, b in zip(frames, frames[1:])]
-        period = (sorted(iv)[len(iv) // 2] if iv else 1000.0 / 60)
-        window_ms = round((frames[-1]['t_ms'] + period) if frames else 0.0, 3)
+        moving_iv = iv[k:]
+        period = (sorted(moving_iv)[len(moving_iv) // 2] if moving_iv else 1000.0 / 60)
+        last_t = frames[-1]['t_ms'] if frames else 0.0
+        if self.clock_known and not (self.start_on_motion and not good):
+            window_ms = round(max((self.ended_ns - origin) / 1e6, last_t + period), 3)   # the video lasts the take (L4-0231)
+        elif not good:
+            window_ms = round((self.motion_timeout if self.start_on_motion else self.seconds) * 1000.0, 3)
+        else:
+            window_ms = round(last_t + period, 3)
         presented = (counts[-1] - counts[0] + 1) if counts else 0
-        rms = sorted(r['render_ms'] for r in frames) or [0.0]
-        wms = sorted(r['write_ms'] for r in frames) or [0.0]
+        rms = sorted(float(x[3]) for x in good) or [0.0]
+        wms = sorted(float(x[4]) for x in good) or [0.0]
+        span_ms = (frames[-1]['t_ms'] - frames[k]['t_ms']) if len(good) > 1 else 0.0
         summary = {'native': True, 'source': 'DisplayHost native render of every presented frame (CV_NATIVE_REC)',
                    'width': w, 'height': h, 'scale': sc, 'pixel_format': 'bgra' if self.raw else 'png rgb',
-                   'kept': len(frames), 'failed': len(rows) - len(good), 'presented': presented,
+                   'frames': len(frames), 'kept': len(frames), 'changed_frames': len(good), 'still': not good,
+                   'failed': len(rows) - len(good), 'presented': presented,
                    'missed': presented - len(set(counts)), 'clock': 'present',
                    'time_base': 'app' if self.ts_n > 1 else 'device=wall', 'seconds': round(window_ms / 1000.0, 3),
-                   'window_ms': window_ms, 'fps': round(len(frames) * 1000.0 / window_ms, 2) if window_ms else None,
+                   'window_ms': window_ms,
+                   # fps: the frames presented while it moved (first to last recorded present); capture_fps: over the whole take
+                   'fps': round((len(good) - 1) * 1000.0 / span_ms, 2) if span_ms > 0 else None,
+                   'capture_fps': round(len(good) * 1000.0 / window_ms, 2) if window_ms else None,
+                   'first_frame': self.first_note,
+                   'footage_s': round(span_ms / 1000.0, 3),   # first to last recorded present (dogfood 1 item 13)
+                   'still_lead_s': round(frames[k]['t_ms'] / 1000.0, 3) if good else None,
+                   # frames presented in a burst shorter than DisplayHost's 100 ms look for the recorder (a still take only)
+                   'unrecorded_presents': getattr(self, 'unrecorded', 0),
+                   'start': {'on_motion': self.start_on_motion, 'motion_seen': bool(good) if self.start_on_motion else None,
+                             'waited_ms': self.motion_wait_ms,
+                             'motion_timeout_s': self.motion_timeout if self.start_on_motion else None},
                    'render_ms_p50_max': [rms[len(rms) // 2], rms[-1]], 'write_ms_p50_max': [wms[len(wms) // 2], wms[-1]]}
+        summary['pace'] = motion_pace([r['t_ms'] for r in frames[k:]] if good else [], self.ts_n)
+        summary['pace_line'] = summary['pace']['line']   # one line for every route (CLI, background stop, MCP)
         if self.ts_n > 1:
-            summary['time_scale'] = {'n': self.ts_n, 'wall': 'wall = app x n (per frame: wall_ms)'}
+            summary['time_scale'] = {'n': self.ts_n, 'wall': 'wall = app x n (per frame: wall_ms)',
+                                     'epoch_known': self.clock_known}
         summary = self.redact(summary)
-        (out / 'frames.json').write_text(json.dumps(dict(summary, frames=frames, origin_ns=frames[0]['present_ns'] if frames else None)))
+        (out / 'frames.json').write_text(json.dumps(dict(summary, frames=frames, origin_ns=origin)))
         (out / 'timestamps.txt').write_text('# timestamp format v2\n' + ''.join('%.3f\n' % r['t_ms'] for r in frames))
         if frames and not self.raw:
             lines = ['ffconcat version 1.0']
-            for r, d in zip(frames, iv + [period]):
+            for r, d in zip(frames, iv + [max(period, window_ms - last_t)]):
                 lines += ['file frames/%06d.png' % r['i'], 'option framerate 1000', 'duration %.6f' % (d / 1000.0)]
             lines += ['file frames/%06d.png' % frames[-1]['i'], 'option framerate 1000']
             (out / 'frames.ffconcat').write_text('\n'.join(lines) + '\n')

@@ -41,9 +41,6 @@
     "until_wait": 10
    },
    {
-    "wait": 1.5
-   },
-   {
     "type": {
      "secret": "jellyfin.username"
     },
@@ -51,17 +48,12 @@
     "no_verify": true
    },
    {
-    "tap_label": "Password",
-    "index": 0
-   },
-   {
-    "wait": 1.5
-   },
-   {
     "type": {
      "secret": "jellyfin.password"
     },
-    "no_verify": true
+    "no_verify": true,
+    "focus": "Password",
+    "note": "lab 4 t97 fixed waits b2: was tap + fixed 1.5 s"
    },
    {
     "tap_label": "Sign in",
@@ -79,7 +71,10 @@
     "until_wait": 15
    },
    {
-    "tap_hosted": [201, 545],
+    "tap_hosted": [
+     201,
+     545
+    ],
     "process": "safariviewservice",
     "ready_text": "Not Now",
     "wait": 6,

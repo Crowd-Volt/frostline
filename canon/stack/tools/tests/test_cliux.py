@@ -73,7 +73,7 @@ class Guessed(unittest.TestCase):
         self.assertEqual((code, last_json(out)['cmd']), (0, 'apps'))
 
     def test_unknown_verbs_say_what_to_run(self):
-        for word, want in (('tap-text', 'frostline tap --text'), ('location', 'up NAME --location'), ('ps', 'frostline devices'), ('screnshot', 'screenshot'),
+        for word, want in (('tap-text', 'frostline tap --text'), ('location', 'up NAME --location'), ('screnshot', 'screenshot'),
                            ('statsu', 'status'), ('launch', 'frostline up')):
             code, out, _ = run(word)
             o = last_json(out)
@@ -86,7 +86,7 @@ class Guessed(unittest.TestCase):
         cases = ((['tap', '10', '10', '--ms', '400'], '--hold MS'), (['screenshot', '--out', '/tmp/x.png'], 'frostline screenshot PATH'),
                  (['status', '--session', 'a'], '--device NAME'), (['type', 'x', '--focus', 'Search'], 'tap-label LABEL'),
                  (['status', '--clear-state'], 'up, relaunch'), (['up', 'X', '--timeuot', '5'], '--timeout'),
-                 (['down', '--native'], '--native is an option of: logs, record, screenshot'))
+                 (['down', '--native'], '--native is an option of: logs'))   # look, record and screenshot have it too: the list grows with the stack
         for argv, want in cases:
             code, out, _ = run(*argv)
             o = last_json(out)

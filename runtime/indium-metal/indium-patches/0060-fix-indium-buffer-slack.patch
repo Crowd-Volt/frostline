@@ -1,0 +1,43 @@
+From d317374e3eaf3ca4a25a7286fdf1db04ba11e598 Mon Sep 17 00:00:00 2001
+From: Frostline lab 3 <noreply@frostline.invalid>
+Date: Tue, 17 Nov 2026 19:30:06 +0000
+Subject: [PATCH 2/2] fix(indium): slack after every buffer, so a shader
+ overread on the CPU stays in mapped memory (0060)
+
+---
+ src/indium/buffer.cpp | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/indium/buffer.cpp b/src/indium/buffer.cpp
+index fe8d40d..6de577c 100644
+--- a/src/indium/buffer.cpp
++++ b/src/indium/buffer.cpp
+@@ -3,6 +3,7 @@
+ #include <indium/dynamic-vk.hpp>
+ 
+ #include <cstring>
++#include <cstdlib>
+ 
+ // TODO: use the VulkanMemoryAllocator library to manage memory allocation efficiently
+ 
+@@ -14,9 +15,16 @@ Indium::PrivateBuffer::PrivateBuffer(std::shared_ptr<PrivateDevice> device, size
+ {
+ 	_storageMode = static_cast<StorageMode>((static_cast<size_t>(options) >> 4) & 0xf);
+ 
++	// lab 3 v131 (Indium 0060): slack after every buffer. A GPU tolerates a shader that reads a little past a buffer's
++	// length (allocations are padded, pages are large); lavapipe runs the shader on the CPU, and a buffer whose memory ends
++	// at a page boundary faulted on the next byte (MEASURED: DemoApp's venue-pack renderer, SIGSEGV in llvmpipe code at a
++	// page-aligned address right after the venue loaded). Device addresses (Iridium's Metal pointers) bypass robust buffer
++	// access, so the slack is allocated. The buffer's length stays the requested one. FROSTLINE_INDIUM_BUFFER_PAD=bytes
++	// (default 4096; 0 = off).
++	static const size_t pad = [] { const char* v = getenv("FROSTLINE_INDIUM_BUFFER_PAD"); return v ? (size_t)strtoull(v, nullptr, 10) : (size_t)4096; }();
+ 	VkBufferCreateInfo info {};
+ 	info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+-	info.size = length;
++	info.size = length + pad;
+ 	info.usage =
+ 		VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+ 		VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+-- 
+2.43.0
+
