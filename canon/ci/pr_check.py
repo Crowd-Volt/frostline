@@ -8,7 +8,8 @@ Run it before you push, from anywhere in the repo:
     python3 canon/ci/pr_check.py --tests    # tests only
     python3 canon/ci/pr_check.py --suite canon/stack/tools   # one suite
 
-`.github/workflows/pr-check.yml` runs exactly this on every pull request. Exit 0 = pass, 1 = a check failed,
+`.github/workflows/pr-check.yml` runs exactly this on every pull request. When a local run waits more than 5 minutes for the box
+(one copy at a time, see box_lock), the hosted check on the pushed head stands in for it (root, 2026-11-18; canon/ci/FAST-LANE.md). Exit 0 = pass, 1 = a check failed,
 2 = the check could not run (a tool is missing; the message says which and how to get it).
 
 What it runs
