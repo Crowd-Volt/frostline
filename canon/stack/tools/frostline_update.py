@@ -825,6 +825,7 @@ def main(argv=None):
     ap.add_argument('--no-gc', action='store_true', help='keep every cached resource view')
     ap.add_argument('--only-tarball', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('-v', '--verbose', action='store_true', help='show the tarball sha256')
+    ap.add_argument('--json', action='store_true', help='accepted for symmetry with every other verb: the result is always one JSON object on stdout')
     ap.add_argument('-q', '--quiet', action='store_true')
     a = ap.parse_args(argv)
     try:

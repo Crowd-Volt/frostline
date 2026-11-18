@@ -651,3 +651,164 @@ def stop(out, wait=30.0):
     except (OSError, ValueError, KeyError, TypeError, AttributeError, OwnershipError) as e:
         raise OwnershipError('stop timed out; signal refused; retain recording at %s (%s)' % (out, e)) from e
     raise OwnershipError('stop timed out; SIGTERM sent through verified pidfd; retain recording at %s and retry after exit' % out)
+
+
+# ------------------------------------------------------------------------------- native scale (lab 2 t130/t131, `--native`)
+# DisplayHost (genuine_ca_output.m CV_NATIVE_REC, lab 2 t130) renders every presented frame a second time at the app's scale
+# (the same render as `screenshot --native`) while FRAMES/frostline-native-record exists ("<scale> <dir>"), and appends it to
+# DIR/native-rec.raw (BGRA, top-down) with one DIR/native-rec.idx line per frame: "<present count> <present_ns> <render_media>
+# <render_ms> <write_ms> <ok>". Removing the switch ends the take ("end frames= failed=" + DIR/native-rec.done). DIR must be
+# under the state tmp dir (DisplayHost's write boundary); the device's /frames is a ~3 GB tmpfs (240 frames at 3x).
+# MEASURED lab 2 t130 (4.37.2 r3 + #678, lab route, ts16): 414 frames at 1206x2622, 0 missed, render p50 0.41 ms, write p50 0.26 ms.
+NATIVE_SWITCH, NATIVE_RAW, NATIVE_IDX, NATIVE_DONE = 'frostline-native-record', 'native-rec.raw', 'native-rec.idx', 'native-rec.done'
+
+
+class NativeUnsupported(RuntimeError):
+    pass
+
+
+class NativeRecorder:
+    def __init__(self, frames_dir, host_dir, out, seconds, scale=0, raw=False, max_mb=4096, time_scale=None,
+                 redact=lambda value: value):
+        self.fr, self.host, self.out = Path(frames_dir), Path(host_dir), Path(out)
+        self.seconds, self.scale, self.raw, self.max_mb = min(float(seconds), MAX_SECONDS), int(scale), raw, max_mb
+        self.ts_n = time_scale[0] if time_scale else 1
+        self.redact, self.stop = redact, False
+
+    def _switch(self, on):
+        sw = self.fr / NATIVE_SWITCH
+        if not on:
+            try:
+                sw.unlink()
+            except FileNotFoundError:
+                pass
+            return
+        tmp = self.fr / ('.%s.%d' % (NATIVE_SWITCH, os.getpid()))
+        tmp.write_text('%d %s\n' % (self.scale, '/Volumes/SystemRoot' + str(self.host.resolve())))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, sw)
+
+    def run(self):
+        self.host.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.host, 0o770)
+        for f in (NATIVE_RAW, NATIVE_IDX, NATIVE_DONE):
+            (self.host / f).unlink(missing_ok=True)
+        # DisplayHost looks at the switch only when it presents a frame, at most every 100 ms of device time (x N wall under
+        # --time-scale): a still screen opens nothing until something moves, and closes nothing until the next frame. The take
+        # therefore never waits for DisplayHost to start; at the end it waits briefly for native-rec.done, then reads whatever
+        # whole frames the index and the raw file agree on.
+        poll = 0.1 * self.ts_n
+        self._switch(True)
+        end = time.monotonic() + self.seconds * self.ts_n
+        reason = 'seconds'
+        try:
+            while time.monotonic() < end:
+                if self.stop or (self.out / 'stop').exists():
+                    reason = 'stop'
+                    break
+                try:
+                    if (self.host / NATIVE_RAW).stat().st_size > self.max_mb * 1e6:
+                        reason = 'max_mb'
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.1)
+        finally:
+            self._switch(False)
+        t1 = time.monotonic() + 2 + 3 * poll
+        while not (self.host / NATIVE_DONE).exists() and time.monotonic() < t1:
+            time.sleep(0.1)
+        closed = (self.host / NATIVE_DONE).exists()
+        try:
+            if not (self.host / NATIVE_IDX).exists():
+                raise NativeUnsupported('no native frame was recorded: nothing was presented while recording (a still screen), '
+                                        'or this kit has no native recorder')
+            summ = self.convert()
+        finally:
+            self._cleanup()
+        summ['ended_by'] = reason
+        summ['displayhost_closed'] = closed   # False: the screen was still at the end; the take is cut at the last whole frame
+        (self.out / 'summary.json').write_text(json.dumps(self.redact(summ), indent=1))
+        return summ
+
+    def _cleanup(self):
+        for f in (NATIVE_RAW, NATIVE_IDX, NATIVE_DONE):
+            (self.host / f).unlink(missing_ok=True)
+        try:
+            self.host.rmdir()
+        except OSError:
+            pass
+
+    def convert(self):
+        lines = (self.host / NATIVE_IDX).read_text().splitlines()
+        if not lines or not lines[0].startswith('native-rec'):
+            raise NativeUnsupported('no native frame was recorded: nothing was presented while recording (a still screen)')
+        hdr = dict(kv.split('=', 1) for kv in lines[0].split()[2:] if '=' in kv)
+        w, h, sc = int(hdr['w']), int(hdr['h']), int(hdr['scale'])
+        rows = [l.split() for l in lines[1:] if l and not l.startswith('end') and len(l.split()) >= 6]
+        good = [r for r in rows if len(r) >= 6 and r[5] == '1']
+        frame = w * h * 4
+        raw = self.host / NATIVE_RAW
+        size = raw.stat().st_size if raw.exists() else 0
+        if size != frame * len(good):
+            good = good[:size // frame]   # a take cut by a full disk: keep the whole frames
+        out = self.out
+        if good:
+            ns0 = int(good[0][1])
+            frames = []
+            for i, x in enumerate(good):
+                r = {'i': i, 'count': int(x[0]), 'present_ns': int(x[1]), 't_ms': round((int(x[1]) - ns0) / 1e6, 3),
+                     'render_media': float(x[2]), 'render_ms': float(x[3]), 'write_ms': float(x[4])}
+                if self.ts_n > 1:
+                    r['wall_ms'] = round(r['t_ms'] * self.ts_n, 3)
+                frames.append(r)
+        else:
+            frames = []
+        if self.raw:
+            if raw.exists():
+                with open(raw, 'r+b') as f:
+                    f.truncate(len(frames) * frame)   # whole frames only (a take cut while DisplayHost was writing)
+                os.replace(raw, out / 'frames.raw')
+        elif frames:
+            (out / 'frames').mkdir(exist_ok=True)
+            ff = ffmpeg()
+            if ff:
+                rc = subprocess.run([ff, '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'bgra', '-s', '%dx%d' % (w, h), '-i',
+                                     str(raw), '-frames:v', str(len(frames)), '-start_number', '0', '-compression_level', '1',
+                                     '-pix_fmt', 'rgb24', str(out / 'frames' / '%06d.png')], stdin=subprocess.DEVNULL).returncode
+                if rc:
+                    raise NativeUnsupported('ffmpeg could not convert the native frames (rc %d)' % rc)
+            else:
+                with open(raw, 'rb') as f:
+                    m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+                    for r in frames:
+                        px = bytearray(m[r['i'] * frame:(r['i'] + 1) * frame])
+                        px[0::4], px[2::4] = px[2::4], px[0::4]   # BGRA -> RGBA
+                        (out / 'frames' / ('%06d.png' % r['i'])).write_bytes(png(bytes(px), w, h))
+                    m.close()
+        counts = [r['count'] for r in frames]
+        iv = [b['t_ms'] - a['t_ms'] for a, b in zip(frames, frames[1:])]
+        period = (sorted(iv)[len(iv) // 2] if iv else 1000.0 / 60)
+        window_ms = round((frames[-1]['t_ms'] + period) if frames else 0.0, 3)
+        presented = (counts[-1] - counts[0] + 1) if counts else 0
+        rms = sorted(r['render_ms'] for r in frames) or [0.0]
+        wms = sorted(r['write_ms'] for r in frames) or [0.0]
+        summary = {'native': True, 'source': 'DisplayHost native render of every presented frame (CV_NATIVE_REC)',
+                   'width': w, 'height': h, 'scale': sc, 'pixel_format': 'bgra' if self.raw else 'png rgb',
+                   'kept': len(frames), 'failed': len(rows) - len(good), 'presented': presented,
+                   'missed': presented - len(set(counts)), 'clock': 'present',
+                   'time_base': 'app' if self.ts_n > 1 else 'device=wall', 'seconds': round(window_ms / 1000.0, 3),
+                   'window_ms': window_ms, 'fps': round(len(frames) * 1000.0 / window_ms, 2) if window_ms else None,
+                   'render_ms_p50_max': [rms[len(rms) // 2], rms[-1]], 'write_ms_p50_max': [wms[len(wms) // 2], wms[-1]]}
+        if self.ts_n > 1:
+            summary['time_scale'] = {'n': self.ts_n, 'wall': 'wall = app x n (per frame: wall_ms)'}
+        summary = self.redact(summary)
+        (out / 'frames.json').write_text(json.dumps(dict(summary, frames=frames, origin_ns=frames[0]['present_ns'] if frames else None)))
+        (out / 'timestamps.txt').write_text('# timestamp format v2\n' + ''.join('%.3f\n' % r['t_ms'] for r in frames))
+        if frames and not self.raw:
+            lines = ['ffconcat version 1.0']
+            for r, d in zip(frames, iv + [period]):
+                lines += ['file frames/%06d.png' % r['i'], 'option framerate 1000', 'duration %.6f' % (d / 1000.0)]
+            lines += ['file frames/%06d.png' % frames[-1]['i'], 'option framerate 1000']
+            (out / 'frames.ffconcat').write_text('\n'.join(lines) + '\n')
+        return summary

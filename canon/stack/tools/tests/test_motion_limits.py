@@ -78,6 +78,26 @@ class ExportLimits(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b'old\nnew\n')
             self.assertEqual(size, 8)
 
+    def test_collect_output_follows_the_umask_like_the_rest_of_the_export(self):
+        # lab 5 r5: the installed client stages the output (umask 000) and copies it back as the caller; a 0600
+        # motion.jsonl owned by the service user made `motion stop DIR` and `record --motion` fail to hand it over
+        import os
+        import stat
+        for umask, want in ((0o000, 0o666), (0o022, 0o644), (0o077, 0o600)):
+            with tempfile.TemporaryDirectory() as d:
+                fr, out = Path(d)/'frames', Path(d)/'out'
+                fr.mkdir()
+                (fr/'frostline-motion.jsonl').write_bytes(b'new\n')
+                before = os.umask(umask)
+                try:
+                    path, _ = M.collect(fr, out)
+                    (out/'sibling.json').write_text('{}')
+                finally:
+                    os.umask(before)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), want)
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), stat.S_IMODE((out/'sibling.json').stat().st_mode))
+                self.assertEqual([p.name for p in out.iterdir() if p.name.startswith('.motion-')], [])
+
     def test_growing_export_cannot_exceed_copy_budget_or_replace_output(self):
         with tempfile.TemporaryDirectory() as d:
             fr, out = Path(d)/'frames', Path(d)/'out'

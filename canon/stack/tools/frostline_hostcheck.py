@@ -16,13 +16,76 @@ def _check(name, status, saw, fix=None):
     return {'name': name, 'status': status, 'saw': saw, 'fix': fix}
 
 
+# gpu trial (2026-11-17, MEASURED on AWS g5g = Graviton2 = Neoverse N1): the CPU must have the instructions the software was
+# built with, or every launch dies in 0.2 s with a bare SIGILL (mldr exit -4 at dyld's first `stlur`).
+#  - required: `ilrcpc` (RCPC2, ARMv8.4): Frostline's own dyld, libsystem_kernel, libsystem_platform, DisplayHost and Metal
+#    layer are built for an Apple M1 baseline and use ldapur/stlur; so do apps Xcode builds for the arm64 simulator.
+#    `jscvt` (ARMv8.3): Apple's JavaScriptCore and WebCore use fjcvtzs with no run-time check.
+#  - expected (warn): the rest of the M1 baseline an Xcode-built app may use, and corecrypto's SHA3/SHA512 paths.
+# Names are the kernel's /proc/cpuinfo "Features" words.
+CPU_REQUIRED = (('ilrcpc', 'ARMv8.4 RCPC2 loads and stores (Frostline core, Xcode-built apps)'),
+                ('jscvt', 'ARMv8.3 JavaScript conversion (Apple JavaScriptCore, WebKit)'),
+                ('atomics', 'ARMv8.1 atomics'), ('asimdrdm', 'ARMv8.1 rounding multiply'), ('lrcpc', 'ARMv8.3 RCPC'))
+CPU_EXPECTED = ('flagm', 'fcma', 'asimddp', 'asimdfhm', 'sha3', 'sha512', 'flagm2', 'frint', 'sb')
+CPU_PARTS = {('0x41', '0xd08'): 'Cortex-A72 (Raspberry Pi 4)', ('0x41', '0xd0b'): 'Cortex-A76 (Raspberry Pi 5)',
+             ('0x41', '0xd0c'): 'Neoverse N1 (AWS Graviton2, Ampere Altra)', ('0x41', '0xd40'): 'Neoverse V1 (AWS Graviton3)',
+             ('0x41', '0xd41'): 'Cortex-A78', ('0x41', '0xd42'): 'Cortex-A78AE (NVIDIA Jetson Orin)',
+             ('0x41', '0xd49'): 'Neoverse N2 (Azure Cobalt 100)', ('0x41', '0xd4f'): 'Neoverse V2 (AWS Graviton4, NVIDIA Grace, Google Axion)',
+             ('0x41', '0xd84'): 'Neoverse V3', ('0x41', '0xd8e'): 'Neoverse N3'}
+CPU_FIX = ('this CPU cannot run Frostline: it lacks %s. Use an ARMv8.4-or-newer arm64 machine at Apple M1 feature level: '
+           'Neoverse N2/V2 or newer (Azure Dpsv6/Cobalt, AWS Graviton4, Google Axion, NVIDIA Grace). '
+           'Neoverse N1 (AWS Graviton2, Ampere Altra) and Cortex-A7x boards do not work.')
+
+
+def cpu_features(cpuinfo='/proc/cpuinfo'):
+    """The first CPU's feature words and a readable model name from /proc/cpuinfo (arm64 layout)."""
+    feats, impl, part = set(), None, None
+    try:
+        for line in open(cpuinfo, errors='replace'):
+            key, _, val = line.partition(':')
+            key, val = key.strip(), val.strip()
+            if key == 'Features' and not feats:
+                feats = set(val.split())
+            elif key == 'CPU implementer' and impl is None:
+                impl = val.lower()
+            elif key == 'CPU part' and part is None:
+                part = val.lower()
+    except OSError:
+        pass
+    model = CPU_PARTS.get((impl, part)) or ('implementer %s part %s' % (impl, part) if impl or part else 'unknown CPU')
+    return feats, model
+
+
+def cpu_check(cpuinfo='/proc/cpuinfo'):
+    """{'status': ok|warn|fail, 'saw', 'fix', 'missing_required', 'missing_expected', 'model'}. No Features line (not arm64
+    Linux, or an unreadable file) is a warn, never a fail: the arch check speaks for a wrong architecture."""
+    feats, model = cpu_features(cpuinfo)
+    if not feats:
+        return {'status': 'warn', 'saw': 'no CPU feature list in %s' % cpuinfo, 'fix': None, 'missing_required': [],
+                'missing_expected': [], 'model': model}
+    req = [n for n, _ in CPU_REQUIRED if n not in feats]
+    exp = [n for n in CPU_EXPECTED if n not in feats]
+    if req:
+        why = dict(CPU_REQUIRED)
+        return {'status': 'fail', 'saw': '%s: missing %s' % (model, ', '.join(req)),
+                'fix': CPU_FIX % '; '.join('%s = %s' % (n, why[n]) for n in req), 'missing_required': req, 'missing_expected': exp, 'model': model}
+    if exp:
+        return {'status': 'warn', 'saw': '%s: has the required features; lacks %s' % (model, ', '.join(exp)),
+                'fix': 'apps built by Xcode for Apple-silicon simulators may use these instructions and would stop with an illegal instruction',
+                'missing_required': [], 'missing_expected': exp, 'model': model}
+    return {'status': 'ok', 'saw': '%s (Apple M1 feature level)' % model, 'fix': None, 'missing_required': [], 'missing_expected': [], 'model': model}
+
+
 def run(cfg, read_session=None):
     out = []
     state = Path(cfg.state)
     svc = os.environ.get('USER') or 'frostline'
     arch = platform.machine()
     out.append(_check('arch', 'ok' if arch == 'aarch64' else 'fail', arch,
-                      None if arch == 'aarch64' else 'Frostline runs on arm64 Linux only (for example Azure Dpsv6, AWS Graviton).'))
+                      None if arch == 'aarch64' else 'Frostline runs on arm64 Linux only (for example Azure Dpsv6, AWS Graviton4).'))
+    if arch == 'aarch64':
+        c = cpu_check()
+        out.append(_check('cpu features', c['status'], c['saw'], c['fix']))
     k = platform.release()
     try:
         kmaj, kmin = (int(x) for x in k.split('.')[:2])

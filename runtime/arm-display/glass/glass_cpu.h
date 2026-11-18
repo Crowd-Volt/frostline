@@ -49,6 +49,9 @@ typedef struct {
      * pm = 0: not known (no hint matched); fg_render then uses the default material of the scene's appearance (glass_cpu.c). */
     int pm;
     float pm_black, pm_white, pm_sat, pm_fill[4], pm_blur, pm_refr;
+    /* lab 2 t128: the group's own shadow inputs (glassBackground inputSDRShadowOpacity, inputShadowRadius; glass_hint.m "P"). 0 = not
+     * known: fg_tuning shadow_opacity and a 24 pt radius (the values every UIKit and SwiftUI glass reported on 26.5, MEASURED t128). */
+    float pm_shadow, pm_shadow_r;
 } fg_shape;
 
 typedef struct {
@@ -59,7 +62,18 @@ typedef struct {
     float rim_intensity;   /* specular lobe peak (additive, SDR) */
     float rim_band_pt;     /* specular band width inside the edge */
     float rim_color_mix;   /* 0 = white lobes, 1 = backdrop-coloured rim */
-    float shadow_opacity;  /* inputSDRShadowOpacity */
+    float shadow_opacity;  /* inputSDRShadowOpacity when the app's is not known (pm_shadow = 0) */
+    /* lab 2 t128: the shadow is the shape's alpha, offset shadow_off_pt down and Gaussian-blurred, at opacity shadow_gain x the app's
+     * SDRShadowOpacity, sigma shadow_sigk x its ShadowRadius (points); approximated per pixel as 0.5 erfc(d / (sqrt2 sigma)) of the
+     * offset shape's SDF d, and drawn out to 2.4 sigma beyond the capture region (fg_shadow_box). Fit to the iOS 26.5 sim (ParityProbe
+     * back button, 44 pt, light, white page, mac-b1-pinned): A 0.067 at SDR 0.08 (see shadow_pow), sigma 16 pt of 24, 8 pt down, rms 0.89 levels
+     * (MEASURED). shadow_model 0 = the phase B/N shadow (1 - op exp(-d^2 / 2 12^2), faded over the region's outer 0.2h): it drew a grey
+     * box around every glass on a light page (Wikipedia, t128). */
+    float shadow_model, shadow_gain, shadow_sigk, shadow_off_pt;
+    /* lab 2 t128: A = shadow_gain x SDRShadowOpacity ^ shadow_pow. Two materials (MEASURED, iOS 26.5 sim, light): the 44 pt back button
+     * (SDR 0.08) A 0.067 and the medium-detent sheet (SDR 0.24, ParityProbe sheets-01-open: 4.4 % at 1.3 pt, 2.9 % at 8 pt beside it,
+     * 5.9 % below) A 0.094, both sigma 16 pt, 8 pt down: gain 0.146, pow 0.308 (INFERRED in between and beyond) */
+    float shadow_pow;
     float sharp_band_pt;   /* blur-opacity ramp: last N pt inside the edge use 50/50 sharp/blur */
     float bgra;       /* >= 0.5: the destination is BGRA (DisplayHost's SW surfaces, MEASURED phase L); applied by glass_ca.c */
     /* phase L cost: panels (short side > h) shade their interior from a face grid (half resolution) beyond half_band_pt inside the
@@ -81,6 +95,11 @@ typedef struct {
      *  ad_rel / ad_rel_l (0..1) move each base level (ad_w0, ad_f0 / ad_lb0, ad_lf0) toward the app's own input value (1 = relative).
      *  pm_mk: mix of the group's SDF-layer matrix M over the face (0 = the face alone). */
     float pm_sig0, pm_sigk, ad_lmax, ad_w, ad_span, ad_f, ad_bl, ad_fl, pm_mk, ad_w0, ad_f0, ad_lb0, ad_lf0, ad_lmax_l, ad_rel, ad_rel_l;
+    /* lab 2 t125: the light-range adaptation applies to materials whose white is at least ad_lwmin (the regular light glass it was fit
+     * on: white 0.97-1.03). The keyboard's material (black 0.45, white 0.9, fill 0.91,0.93,0.98 at 0.3) is outside that range: adapted,
+     * its fill alpha went 0.3 -> 0.73 and the keyboard drew (233,237,245) where Apple's is (226,228,232) (MEASURED Ice Cubes, t123/t125);
+     * as the app gives it, over the 240 page, the face is (225,227,231). File key "adlwmin"; 0 = the adaptation for every light material. */
+    float ad_lwmin;
     float pm_chan;   /* levels: 0 = on the luma with the chroma following (spec 3.3), 1 = per channel; blended */
     /* the light-range face's own chan / mk / blur scale (the dark-range face uses pm_chan / pm_mk / pm_sigk) */
     float pm_chan_l, pm_mk_l, pm_sigk_l;
@@ -106,6 +125,10 @@ typedef struct {
     uint32_t key;          /* geometry key */
     int used;
     float L_pending;       /* lab 3 0185: last quantized luma measured; adopted as L_target only when measured twice in a row */
+    /* lab 2 t128: the shadow outside the capture region (fg_shadow_box minus the region): 16-bit darkening per pixel, rebuilt when the
+     * shapes move relative to the box or the box changes */
+    uint32_t ring_key; int ring_x, ring_y, ring_w, ring_h, ring_rx, ring_ry, ring_rw, ring_rh;
+    uint16_t *ring; size_t ring_cap;
 } fg_state;
 
 typedef struct {
@@ -136,6 +159,18 @@ extern fg_xray *fg_xray_req;
 void fg_default_tuning(fg_tuning *t);
 /* lab 4 L4-0086: nonzero = luma sampling and easing are held (a same-frame comparison render: the damage verifier) */
 extern int fg_cpu_freeze;
+/* lab 2 t128: the shadow's extent in destination pixels (the shapes' union grown by the shadow's reach), for the caller's sample area
+ * and native window */
+void fg_shadow_box(const fg_shape *s, const fg_tuning *t, float *x0, float *y0, float *x1, float *y1);
+/* lab 2 t128: set by the caller when the destination rect handed to fg_render is a window into a larger output (not the output's
+ * own edges): the shadow then fades out over 0.2h inside any window edge that cuts it, instead of ending in a hard step */
+extern int fg_shadow_soft_clip;
+/* lab 2 t128: the screen in the destination's pixels (set by the caller; 0 = unknown): a window edge on it is the screen's own edge,
+ * where the shadow simply leaves the screen (no fade) */
+extern int fg_screen_w, fg_screen_h;
+/* lab 2 t129: destination pixels per point for the next fg_render calls (1 = every presented frame; 3 = `screenshot --native` at 3x).
+ * fg_render then takes the shapes in points and shades at that resolution (see fg_scale_inputs). Set by the caller around the call. */
+extern float fg_pxpt;
 /* dst points at destination pixel (dx0, dy0); stride may be negative. clip = writable destination rect. */
 void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
                const fg_shape *s, const fg_tuning *t, fg_state *st, uint64_t now_ns, fg_stats *stats);

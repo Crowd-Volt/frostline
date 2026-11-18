@@ -100,13 +100,16 @@ class Devices(unittest.TestCase):
 
     def test_unowned_free_device_is_claimable_but_legacy_live_is_not(self):
         d = self.dev('d5')
-        self.assertIsNone(U.device_check('up', 'd5', d, 'bob', False, False))
+        self.assertIsNotNone(U.device_check('up', 'd5', d, 'bob', False, False))   # DOGFOOD-1 #3: members start their own names
+        self.assertIsNone(U.device_check('up', 'd5', d, 'carol', False, False))   # an admin claims a free device
+        self.assertIsNone(U.device_check('up', 'bob-2', self.dev('bob-2'), 'bob', False, False))
         self.assertIsNotNone(U.device_check('down', 'd5', d, 'bob', True, False))
 
     def test_slots_change_hands_when_free_named_devices_do_not(self):
         s = self.dev('d3', 'alice')
-        self.assertIsNone(U.device_check('up', 'd3', s, 'bob', False, False))
-        self.assertIsNotNone(U.device_check('up', 'd3', s, 'bob', True, False))
+        self.assertIsNotNone(U.device_check('up', 'd3', s, 'bob', False, False))   # DOGFOOD-1 #3: not for members any more
+        self.assertIsNone(U.device_check('up', 'd3', s, 'carol', False, False))     # an admin still takes a free slot
+        self.assertIsNotNone(U.device_check('up', 'd3', s, 'carol', True, False))
         n = self.dev('alice', 'alice')
         self.assertIsNotNone(U.device_check('up', 'alice', n, 'bob', False, False))   # her named device keeps her data
 

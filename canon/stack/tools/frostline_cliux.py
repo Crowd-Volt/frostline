@@ -1,0 +1,370 @@
+"""CLI surface helpers for agents (tooling lane, TOOLING-GAP-AUDIT row 14): verb aliases, "did you mean" for guessed
+verbs and flags, the --minutes value, and the machine-readable `frostline help --json`.
+
+Why: in 7 days of agent traces 103 usage refusals named nothing to do next. The guessed verbs were ps, list, location, ui,
+tap-text and version; the guessed flags --exact, --ms, --text, --focus, --out, --session and `update --json`; `--minutes`
+other than 10/23/60 was refused 14 times. Everything here is pure (no device, no state), so the unit tests cover it."""
+import argparse
+import difflib
+
+# A guessed verb that means exactly one existing verb and takes the same arguments runs as that verb.
+# Only verbs the installed client hands over untouched are aliased (it stages paths for add, up, screenshot, ...).
+ALIASES = {'list': 'apps', 'ls': 'apps', 'ui': 'ui-tree', 'tree': 'ui-tree', 'log': 'logs', 'stop': 'down'}
+
+# A guessed verb with no one-to-one verb: the line to run instead.
+VERB_HINTS = {
+    'tap-text': 'frostline tap --text TEXT   (a ui-tree label first, else OCR)',
+    'location': 'there is no location verb: the location is set at launch: frostline up NAME --location LAT,LON   (frostline up --help)',
+    'ps': 'frostline devices   (every device on this box: session, state, app)',
+    'launch': 'frostline up NAME', 'start': 'frostline up NAME', 'open': 'frostline up NAME', 'boot': 'frostline up NAME',
+    'install': 'frostline add PATH.app', 'uninstall': 'frostline remove NAME',
+    'kill': 'frostline down', 'shutdown': 'frostline down', 'quit': 'frostline down',
+    'shot': 'frostline screenshot [PATH]', 'snap': 'frostline screenshot [PATH]',
+    'press': 'frostline key NAME   (or: frostline tap X Y)', 'click': 'frostline tap X Y   (or: frostline tap-label TEXT)',
+    'scroll': 'frostline swipe X1 Y1 X2 Y2 [MS]', 'input': 'frostline type TEXT', 'text': 'frostline type TEXT',
+    'info': 'frostline status', 'state': 'frostline status', 'sessions': 'frostline devices',
+    'reload': 'frostline restart-app   (JS reload; native: frostline relaunch)', 'restart': 'frostline relaunch',
+    'upgrade': 'frostline update', 'check': 'frostline doctor', 'diagnose': 'frostline doctor',
+}
+
+# (verb or '*', flag) -> what to pass instead. Checked before the spelling match.
+FLAG_HINTS = {
+    ('tap', '--ms'): 'frostline tap X Y --hold MS   (press length; app time)',
+    ('swipe', '--ms'): 'frostline swipe X1 Y1 X2 Y2 MS   (or --duration MS; app time)',
+    ('wait-stable', '--ms'): 'frostline wait-stable MS   (MS is positional)',
+    ('*', '--ms'): 'durations are positional MS or a named option: see frostline %(verb)s --help',
+    ('*', '--focus'): 'there is no --focus: tap the field, then type: frostline tap-label LABEL && frostline type TEXT',
+    ('screenshot', '--out'): 'frostline screenshot PATH   (the path is positional; - = PNG on stdout)',
+    ('screenshot', '--output'): 'frostline screenshot PATH   (the path is positional; - = PNG on stdout)',
+    ('record', '--out'): 'frostline record DIR --seconds N   (the folder is positional)',
+    ('record', '--output'): 'frostline record DIR --seconds N   (the folder is positional)',
+    ('motion', '--out'): 'frostline motion stop DIR   (the folder is positional)',
+    ('flow', '--out'): 'frostline flow FILE --output DIR',
+    ('*', '--session'): 'sessions are named by device: frostline --device NAME %(verb)s ...   (frostline devices lists them)',
+    ('*', '--text'): 'frostline tap --text TEXT   (or: frostline tap-label TEXT; frostline type TEXT types)',
+    ('status', '--clear-state'): '--clear-state belongs to up, relaunch and test: frostline relaunch --clear-state',
+    ('down', '--clear-state'): '--clear-state belongs to up, relaunch and test: frostline data clear NAME erases saved data',
+}
+
+MINUTES_MAX = 1440
+MINUTES_WHY = ('--minutes takes a whole number of wall-clock minutes from 1 to %d (24 h); the session ends then. '
+               'At --time-scale N that is minutes/N of app time: at scale 8, 60 wall minutes are 7.5 app minutes' % MINUTES_MAX)
+
+
+def minutes(value):
+    """argparse type of --minutes: any whole number of minutes (it was the enum 10/23/60: 14 refusals in 13 sessions)"""
+    try:
+        v = int(str(value).strip())
+    except ValueError:
+        raise argparse.ArgumentTypeError('%r is not a whole number. %s' % (value, MINUTES_WHY))
+    if not 1 <= v <= MINUTES_MAX:
+        raise argparse.ArgumentTypeError('%d is outside 1..%d. %s' % (v, MINUTES_MAX, MINUTES_WHY))
+    return v
+
+
+def canonical(argv):
+    """the first word through ALIASES (`frostline list` = `frostline apps`); everything else untouched"""
+    if argv and argv[0] in ALIASES:
+        return [ALIASES[argv[0]]] + list(argv[1:])
+    return list(argv)
+
+
+def help_requested(argv):
+    """-h / --help / --help-all anywhere before `--`: help wins over positionals (`add --help` was read as a path)"""
+    for x in argv:
+        if x == '--':
+            return False
+        if x in ('-h', '--help', '--help-all'):
+            return True
+    return False
+
+
+def _sub(p):
+    return next((a for a in p._actions if isinstance(a, argparse._SubParsersAction)), None)
+
+
+def public_verbs(p):
+    sub = _sub(p)
+    if sub is None:
+        return {}
+    shown = {ca.dest: ca.help for ca in sub._choices_actions if ca.help is not argparse.SUPPRESS}
+    return {n: sp for n, sp in sub.choices.items() if not n.startswith('_') and (n in shown or all(ca.dest != n for ca in sub._choices_actions))}
+
+
+def _flags(sp, hidden=False):
+    return [s for a in sp._actions for s in a.option_strings if (hidden or a.help is not argparse.SUPPRESS) and s.startswith('--')]
+
+
+def suggest_verb(p, word):
+    """(message, next) for an unknown verb, or None"""
+    if word in VERB_HINTS:
+        hint = VERB_HINTS[word]
+        return ('no verb %r' % word, hint)
+    verbs = sorted(list(public_verbs(p)) + list(EXTRA_VERBS))
+    close = difflib.get_close_matches(word, verbs, n=3, cutoff=0.6)
+    if close:
+        return ('no verb %r; did you mean %s?' % (word, ' or '.join(close)), 'frostline %s --help' % close[0])
+    return ('no verb %r' % word, 'frostline help   (every verb; frostline help --json for agents)')
+
+
+def suggest_flags(p, verb, unknown):
+    """did-you-mean lines for unknown options of VERB: [{flag, hint}]"""
+    verbs = public_verbs(p)
+    sp = verbs.get(verb)
+    own = _flags(sp) if sp is not None else []
+    out = []
+    for raw in unknown:
+        flag = raw.split('=', 1)[0]
+        if not flag.startswith('-') or flag in [o['flag'] for o in out]:
+            continue
+        hint = FLAG_HINTS.get((verb, flag)) or FLAG_HINTS.get(('*', flag))
+        if hint:
+            hint = hint % {'verb': verb or 'VERB'} if '%(verb)s' in hint else hint
+        else:
+            close = difflib.get_close_matches(flag, _flags(sp, hidden=True) if sp is not None else [], n=2, cutoff=0.6)
+            if close:
+                hint = 'did you mean %s?' % ' or '.join(close)
+            else:
+                owners = sorted(n for n, x in verbs.items() if flag in _flags(x))
+                if owners:
+                    hint = '%s is an option of: %s' % (flag, ', '.join(owners[:6]))
+                elif sp is not None:
+                    hint = '%s has no %s; its options: %s' % (verb, flag, ' '.join(own) or '(none)')
+        if hint:
+            out.append({'flag': flag, 'hint': hint})
+    return out
+
+
+def usage_extra(p, argv, message):
+    """extra fields for a usage error: {'did_you_mean': [...], 'next': '...', 'message': better text}. Never raises."""
+    try:
+        verb = next((x for x in argv if not x.startswith('-')), None)
+        if 'invalid choice' in message and message.startswith('argument cmd:'):
+            word = message.split("'")[1] if "'" in message else verb
+            msg, nxt = suggest_verb(p, word)
+            return {'message': msg, 'next': nxt}
+        if message.startswith('unrecognized arguments:'):
+            unknown = [x for x in message.split(':', 1)[1].split() if x.startswith('-')]
+            hints = suggest_flags(p, verb, unknown)
+            if hints:
+                return {'did_you_mean': hints, 'next': hints[0]['hint'],
+                        'message': '%s: %s' % (message, '; '.join(h['hint'] for h in hints))}
+            return {'next': 'frostline %s --help' % verb if verb in public_verbs(p) else 'frostline help'}
+        if message == 'the following arguments are required: cmd':
+            return {'message': 'no verb given', 'next': 'frostline help   (every verb; frostline help --json for agents)'}
+    except Exception:   # noqa: BLE001 - a hint must never replace the usage error itself
+        pass
+    return {}
+
+
+# ---------------------------------------------------------------------------------------------------- help --json
+
+# verbs handled before the argparse parser (their own programs); listed so an agent sees the whole surface
+EXTRA_VERBS = {
+    'setup': 'the iOS runtime, once: frostline setup [--status|--verify|--derive]   (frostline setup --help)',
+    'update': 'move to a fixed kit in one command, or roll back   (frostline update --help)',
+    'exec': 'run a command-line tool headless inside the device   (frostline exec --help)',
+    'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the line for Claude Code)',
+    'view': 'watch and touch the devices in a browser',
+    'skill': 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code',
+    'version': 'the kit version and source offer (also --version)',
+}
+
+# tooling lane r3: an example for every verb. A verb whose parser carries its own examples keeps them; the rest get these
+# (`frostline VERB --help` and `help --json`). test_surface.py parses every one with the CLI's own parser.
+EXAMPLES = {
+    'help': ['frostline help up', 'frostline help --all', 'frostline help --json', 'frostline help time'],
+    'test': ['frostline test path/to/test-products --list', 'frostline test path/to/test-products --junit out.xml'],
+    'selftest': ['frostline selftest --json'],
+    'snapshot': ['frostline snapshot'],
+    'status': ['frostline status --json'],
+    'devices': ['frostline devices', 'frostline --device d2 up MyApp'],
+    'audio': ['frostline audio --window 0.5 --per-window', 'frostline audio --out sound.wav'],
+    'ocr': ['frostline ocr --json', 'frostline ocr --text "Continue" --contains'],
+    'double-tap': ['frostline double-tap 201 437'],
+    'pinch': ['frostline pinch 201 437 1.5', 'frostline pinch 201 437 0.5 800'],
+    'multitouch': ['frostline multitouch paths.json'],
+    'wait-stable': ['frostline wait-stable 500 --timeout 15'],
+    'wait-home': ['frostline wait-home --timeout 60'],
+    'back': ['frostline back', 'frostline back --expect-visible "Home"'],
+    'restart-app': ['frostline restart-app'],
+    'relaunch': ['frostline relaunch', 'frostline relaunch --clear-state'],
+    'ls-prep': ['frostline ls-prep MyApp'],
+    'setup': ['frostline setup --status --json', 'frostline setup --derive --xctest-platform /var/tmp/Xcode.app'],
+    'update': ['frostline update --list', 'frostline update --from ./frostline-kit.tar --sha256 HEX', 'frostline update --rollback'],
+    'exec': ['frostline exec --check', 'frostline exec /usr/bin/defaults read -g AppleLanguages'],
+    'mcp': ['frostline mcp --connect', 'claude mcp add frostline -- ssh USER@BOX frostline mcp'],
+    'view': ['frostline view', 'frostline view --new-token'],
+    'skill': ['frostline skill', 'frostline skill --install'],
+    'version': ['frostline --version'],
+}
+
+# The release a verb or flag first shipped in, for the ones added from 4.37.5 on: `help --json` carries it as `since`, and
+# the agent docs mark the same verbs. An agent on an older kit sees from `frostline --version` what it does not have yet.
+SINCE = {
+    'expect': '4.37.5', 'help': '4.37.5',
+}
+SINCE_FLAGS = {   # (verb, flag): release
+    ('up', '--minutes'): '4.37.5',          # any whole number of minutes
+    ('record', '--native'): '4.37.5',
+    ('tap', '--expect-visible'): '4.37.5',  # and the other --expect-* options, on every input verb
+}
+
+
+def fill_examples(p):
+    """give every verb without its own examples the ones in EXAMPLES (shown by --help and help --json)"""
+    for name, sp in public_verbs(p).items():
+        if name in EXAMPLES and not (sp.epilog and sp.epilog.startswith('examples:')):
+            sp.formatter_class = argparse.RawDescriptionHelpFormatter
+            sp.epilog = 'examples:\n' + '\n'.join('  ' + l for l in EXAMPLES[name])
+
+
+# one line for the verbs whose parser has no summary (help --json and help --all show every verb with one)
+SUMMARIES = {
+    'snapshot': "thread snapshot of the session's processes (for a hang)", 'down': 'stop the app and its device',
+    'status': 'is something running, since when, how long it has left, shared-cache state',
+    'screenshot': 'save the screen as PNG (PATH, or - for PNG on stdout)', 'tap': 'tap a point, or visible text with --text',
+    'swipe': 'swipe from one point to another over MS (app time)', 'record': 'record every presented frame (and a video with --video)',
+    'type': 'type text into the focused field', 'hold': 'press and hold a point, optionally drag',
+    'key': 'press a key or chord (return, escape, ctrl+left)', 'wait-stable': 'wait until the screen stops changing',
+    'wait-home': "wait until the app's first screen is ready", 'logs': "the app's logs: JS console, native stderr, stdout",
+    'ui-tree': 'what is on screen: labels, buttons, positions', 'tap-label': 'tap the element with this label',
+    'find': 'find the element with this label (like tap-label, without the tap)', 'back': 'go back one screen',
+    'restart-app': 'reload the JS bundle (React Native); the native app stays up',
+    'relaunch': 'restart the app process on the running device', 'doctor': 'check this machine, or explain the last launch',
+}
+
+MCP_HELP = """usage: frostline mcp [--connect] [--device NAME]
+
+The Frostline tools over MCP (stdio). An MCP client starts this command; it then speaks JSON-RPC on stdin/stdout.
+
+  frostline mcp                    serve the tools on stdio (what the client runs)
+  frostline mcp --connect          print the one line that adds this box to Claude Code, and exit
+  frostline mcp --device NAME      every tool call goes to this device unless the call names another
+                                   (the same as FROSTLINE_DEVICE=NAME)
+
+examples:
+  claude mcp add frostline -- frostline mcp
+  claude mcp add frostline -- ssh USER@BOX frostline mcp
+The tools mirror the CLI verbs (up, tap, screenshot, ui_tree, ...); the `help` tool lists every verb and option."""
+
+
+def help_all(p):
+    """every public verb with one line (frostline help --all): the short `frostline help` lists only the common ones"""
+    sub = _sub(p)
+    summaries = {ca.dest: ca.help for ca in (sub._choices_actions if sub is not None else [])}
+    rows = []
+    for name in sorted(list(public_verbs(p)) + list(EXTRA_VERBS)):
+        s = EXTRA_VERBS.get(name) or summaries.get(name) or SUMMARIES.get(name) or ''
+        if s is argparse.SUPPRESS:
+            s = SUMMARIES.get(name, '')
+        rows.append((name, ' '.join(str(s).split())))
+    w = max(len(n) for n, _ in rows)
+    lines = ['frostline: every verb (%d). `frostline VERB --help` has options and examples; `frostline help --json` is the same for agents.' % len(rows), '']
+    lines += ['  %s  %s' % (n.ljust(w), s[:150]) for n, s in rows]
+    lines += ['', 'also: --device NAME anywhere on the line picks the device; --json prints one JSON object.']
+    return lines
+
+
+GLOBAL_FLAGS = [
+    {'flags': ['--json'], 'help': 'one JSON object on stdout (the default when stdout is not a terminal)'},
+    {'flags': ['--device'], 'value': 'NAME', 'help': 'run the verb against this device (or FROSTLINE_DEVICE); `up --device auto` takes a free one'},
+    {'flags': ['-v', '--verbose'], 'help': 'more progress on stderr'},
+    {'flags': ['-q', '--quiet'], 'help': 'no progress on stderr'},
+    {'flags': ['-h', '--help'], 'help': 'help for the verb, anywhere on the line; --help-all adds diagnostic options'},
+]
+
+UNITS = {
+    'points': 'x/y are points of the 402x874 screen (pixels at 1x), whatever the screen scale',
+    'ms': 'durations of input verbs are milliseconds of APP time (under --time-scale N they take N times longer on the wall)',
+    'timeout': '--timeout values are seconds; wait-for / wait-stable / find --wait count app time',
+    'minutes': 'up --minutes is wall-clock minutes, any whole number 1..%d' % MINUTES_MAX,
+}
+
+_UNIT_BY_DEST = {'ms': 'ms (app time)', 'hold': 'ms (app time)', 'duration': 'ms (app time)', 'gap': 'ms (app time)',
+                 'timeout': 's', 'ui_timeout': 's', 'wait': 's (app time)', 'minutes': 'min (wall)', 'seconds': 's (app time)',
+                 'x': 'pt', 'y': 'pt', 'x1': 'pt', 'y1': 'pt', 'x2': 'pt', 'y2': 'pt', 'since': 's', 'max_mb': 'MB'}
+
+
+def _type_name(a):
+    if isinstance(a, (argparse._StoreTrueAction, argparse._StoreFalseAction)):
+        return 'bool'
+    t = a.type
+    if t is None:
+        return 'string'
+    return {int: 'int', float: 'number', str: 'string'}.get(t) or ('int' if getattr(t, '__name__', '') == 'minutes' else 'string')
+
+
+def _arg(a):
+    d = {'name': a.dest, 'type': _type_name(a)}
+    if a.option_strings:
+        d['flags'] = list(a.option_strings)
+        if isinstance(a, argparse._AppendAction):
+            d['repeatable'] = True
+        if a.required:
+            d['required'] = True
+    else:
+        d['positional'] = True
+        d['required'] = a.nargs not in ('?', '*')
+    if a.choices is not None and not isinstance(a.choices, dict):
+        ch = list(a.choices)
+        if isinstance(a.choices, range):
+            d['min'], d['max'] = ch[0], ch[-1]
+        else:
+            d['choices'] = ch
+    if a.default not in (None, False, argparse.SUPPRESS) and d['type'] != 'bool':
+        d['default'] = a.default if isinstance(a.default, (int, float, str, list)) else str(a.default)
+    if a.dest == 'minutes':
+        d['min'], d['max'] = 1, MINUTES_MAX
+    if a.dest in _UNIT_BY_DEST and d['type'] != 'bool':
+        d['unit'] = _UNIT_BY_DEST[a.dest]
+    if a.help and a.help is not argparse.SUPPRESS:
+        d['help'] = ' '.join(a.help.split())
+    return d
+
+
+def _verb(name, sp, summary):
+    args = [_arg(a) for a in sp._actions
+            if not isinstance(a, (argparse._HelpAction, argparse._SubParsersAction)) and a.help is not argparse.SUPPRESS]
+    v = {'name': name, 'usage': ' '.join(sp.format_usage().replace('usage: ', '', 1).split()), 'args': args}
+    if summary and summary is not argparse.SUPPRESS:
+        v['summary'] = ' '.join(summary.split())
+    elif sp.description:
+        v['summary'] = ' '.join(sp.description.split())
+    elif name in SUMMARIES:
+        v['summary'] = SUMMARIES[name]
+    if sp.epilog and sp.epilog.startswith('examples:'):
+        v['examples'] = [l.strip() for l in sp.epilog.splitlines()[1:] if l.strip()]
+    elif name in EXAMPLES:
+        v['examples'] = list(EXAMPLES[name])
+    if name in SINCE:
+        v['since'] = SINCE[name]
+    for d in args:
+        for fl in d.get('flags', ()):
+            if (name, fl) in SINCE_FLAGS:
+                d['since'] = SINCE_FLAGS[(name, fl)]
+    sub = _sub(sp)
+    if sub is not None:
+        v['actions'] = sorted(sub.choices)
+    return v
+
+
+def help_json(p, exit_codes=None, version=None, only=None):
+    """the whole CLI surface as one object: verbs with their options (type, default, choices, unit), examples, global flags,
+    units, exit codes and aliases. `only` = one verb."""
+    sub = _sub(p)
+    summaries = {ca.dest: ca.help for ca in (sub._choices_actions if sub is not None else [])}
+    verbs = [_verb(n, sp, summaries.get(n)) for n, sp in public_verbs(p).items()]
+    verbs += [{'name': n, 'summary': s, 'args': [], 'own_parser': True, 'examples': list(EXAMPLES.get(n, []))}
+              for n, s in EXTRA_VERBS.items()]
+    if only:
+        only = ALIASES.get(only, only)
+        verbs = [v for v in verbs if v['name'] == only]
+    out = {'ok': True, 'cmd': 'help', 'verbs': verbs, 'global_flags': GLOBAL_FLAGS, 'units': UNITS,
+           'aliases': dict(ALIASES), 'output': 'every verb prints one JSON object on stdout when piped or with --json; '
+           'ok=false carries error, message and next (the command to run next)'}
+    if exit_codes:
+        out['exit_codes'] = {k: v for k, v in sorted(exit_codes.items(), key=lambda kv: kv[1])}
+    if version:
+        out['version'] = version
+    return out

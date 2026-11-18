@@ -612,6 +612,26 @@ __attribute__((visibility("default"))) int cv_notification_settings_start(mach_p
     return 0;
 }
 
+/* lab 4 t94: SpringBoard has UserNotificationsServer loaded from boot; here -load (dlopen of BulletinBoard,
+ * UserNotificationsCore, UserNotificationsServer) ran on the first app connection and held that app's requestAuthorization
+ * 0.69-0.73 s before its alert (MEASURED, FluffyChat, kit 3f4fdd24a64e), so a launch-time alert raced the first snapshot.
+ * So it is warmed in the background once the listeners run. Not before DisplayHost's runtime paths are in place: run at
+ * once, the dlopen resolved UIKitCore through the derived runtime path, loaded a second copy and DisplayHost startup failed
+ * (MEASURED, kit a45d873737c3). The guard is that condition itself: /System/.../UIKitCore must already name the loaded
+ * image (RTLD_NOLOAD); until then it retries every 0.5 s for 60 s, then leaves the lazy load. An app that connects during the
+ * warm-up waits in dispatch_once as before. Off: FROSTLINE_NOTIFICATION_PREWARM=0. stderr: "... prewarm ok=N ms=N tries=N". */
+static void nset_prewarm_try(FrostlineNotificationSettingsHost *h, int tries) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (!dlopen("/System/Library/PrivateFrameworks/UIKitCore.framework/UIKitCore", RTLD_NOLOAD | RTLD_LAZY)) {
+            if (tries < 120) nset_prewarm_try(h, tries + 1);
+            else NSET_LOG("prewarm skipped: UIKitCore path not resolved after %d tries\n", tries);
+            return;
+        }
+        CFAbsoluteTime t0 = CFAbsoluteTimeGetCurrent(); BOOL ok = [h load];
+        NSET_LOG("prewarm ok=%d ms=%.0f tries=%d\n", ok, (CFAbsoluteTimeGetCurrent() - t0) * 1e3, tries);
+    });
+}
+
 /* lab 2 C51 part 2: the same for com.apple.usernotifications.usernotificationservice (needs cv_notification_settings_start first). */
 __attribute__((visibility("default"))) int cv_user_notification_service_start(mach_port_t (*copy_listener_port)(xpc_endpoint_t), mach_port_t *port) {
     if (!copy_listener_port || !port || !nset_host) return EINVAL;
@@ -629,6 +649,8 @@ __attribute__((visibility("default"))) int cv_user_notification_service_start(ma
         *port = right;
         NSET_LOG("listening port=%u service=com.apple.usernotifications.usernotificationservice\n", right);
     }
+    const char *pw = getenv("FROSTLINE_NOTIFICATION_PREWARM");   /* lab 4 t94 */
+    if (!(pw && !strcmp(pw, "0"))) nset_prewarm_try(nset_host, 1);
     return 0;
 }
 

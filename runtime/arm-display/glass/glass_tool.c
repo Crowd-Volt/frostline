@@ -1,6 +1,6 @@
 /* glass_tool: offline driver for glass_cpu.c (calibration + benchmark). RGBA8 straight files, top-down rows.
  *   glass_tool render IN.rgba W H OUT.rgba [opts] --shape x,y,w,h [--shape ...]
- *   glass_tool bench [N]        seven-shape screen_geometry.h screen (spec §4.1), reuse defeated, per-stage ms
+ *   glass_tool bench [N [PX]]   seven-shape screen_geometry.h screen (spec §4.1), reuse defeated, per-stage ms
  * opts: --corner TL,TR,BL,BR,CONT (after a --shape; phase I rounded rect) --hh H --sat S --nofill --tint --L luma(0..1, fixed) --sigma --inner --exp --outer --rim --rimband --rimcolor --shadow
  */
 #include "../screen_geometry.h"
@@ -23,6 +23,7 @@ static void opts(int argc, char **argv, int i, fg_shape *s, fg_tuning *t, float 
         F("--hh", s->hh) F("--sat", s->saturation) F("--L", *Lfix) F("--inner", t->inner_scale)
         F("--exp", t->lens_exp) F("--outer", t->outer_scale) F("--rim", t->rim_intensity) F("--rimband", t->rim_band_pt)
         F("--rimcolor", t->rim_color_mix) F("--shadow", t->shadow_opacity) F("--sharp", t->sharp_band_pt)
+        F("--px", fg_pxpt)   /* lab 2 t129: N px per point (shapes stay in points) */
         F("--sigk", t->pm_sigk) F("--sigkl", t->pm_sigk_l)   /* lab 2 glass phase N: the material model (glass_cpu.h) */
         if (!strcmp(a, "--nofill")) { s->fill_alpha = 0; continue; }
         if (!strcmp(a, "--tint")) { s->tinted = 1; continue; }
@@ -58,6 +59,7 @@ int main(int argc, char **argv) {
     int bench_static = argc >= 2 && !strcmp(argv[1], "bench-static");  /* unchanged backdrop: reuse path */
     if (argc >= 2 && (!strcmp(argv[1], "bench") || bench_static)) {
         int N = argc > 2 ? atoi(argv[2]) : 200, W = FL_SCREEN_PX_W, H = FL_SCREEN_PX_H;
+        if (argc > 3) { fg_pxpt = (float)atof(argv[3]); W = (int)(W * fg_pxpt); H = (int)(H * fg_pxpt); }   /* lab 2 t129: bench N PX */
         uint8_t *img = malloc((size_t)W * H * 4);
         for (int i = 0; i < W * H; i++) { img[i * 4] = (uint8_t)(i * 7); img[i * 4 + 1] = (uint8_t)(i * 13 >> 3); img[i * 4 + 2] = (uint8_t)(i >> 5); img[i * 4 + 3] = 255; }
         /* seven shapes at the Mac reference positions (402 pt, layer dump): event discs 2x43 at y 70, search

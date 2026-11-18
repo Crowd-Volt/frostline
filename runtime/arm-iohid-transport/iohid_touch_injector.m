@@ -557,10 +557,23 @@ extern double IOHIDEventGetFloatValue(CVTouchEventRef,uint32_t);
 extern long IOHIDEventGetIntegerValue(CVTouchEventRef,uint32_t);
 extern CFArrayRef IOHIDEventGetChildren(CVTouchEventRef);
 static pthread_mutex_t decoded_input_lock=PTHREAD_MUTEX_INITIALIZER;
+/* lab 2 t119: a system alert DisplayHost shows (arm-display/system_alert.m) is modal for XCTest's synthesized input too, as
+ * SpringBoard's alert window is on a device: a contact that starts while an alert is up belongs to the alert (its down and
+ * up points go to cv_system_alert_consume, which answers a tap on a button), and keys and text typed meanwhile reach no app.
+ * Before, only CLI plans were gated, so a UI test tapped and typed into the app under the alert. Weak default: no alert
+ * module linked. Off: LINUX_DISPLAY_SYNTH_ALERT_MODAL=0. */
+__attribute__((weak)) int cv_system_alert_active(void) { return 0; }
+int cv_system_alert_consume(double down_x, double down_y, double up_x, double up_y);   /* weak default below */
+static int synth_alert_modal(void) {
+    static int on=-1;
+    if(on<0){const char *v=getenv("LINUX_DISPLAY_SYNTH_ALERT_MODAL");on=!(v&&!strcmp(v,"0"));}
+    return on&&cv_system_alert_active();
+}
 int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
     if(!borrowed)return EINVAL;
     cv_iohid_router router=atomic_load(&injector_router);if(!router)return ENOSYS;
     static struct cv_iohid_route contact;static BOOL touching;static double initial;
+    static BOOL alert_contact;static double alert_x,alert_y;   /* lab 2 t119 */
     static unsigned rows;
     pthread_mutex_lock(&decoded_input_lock);
     int error=0;uint32_t type=IOHIDEventGetType((CVTouchEventRef)borrowed);int phase=-1;
@@ -575,6 +588,14 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             if(!isfinite(x)||!isfinite(y)||x<0||x>1||y<0||y>1){error=ERANGE;goto done;}
             x*=FL_SCREEN_PT_W;y*=FL_SCREEN_PT_H;
             BOOL active=IOHIDEventGetIntegerValue(source,(11<<16)|9)!=0;
+            /* lab 2 t119: the alert's own contact (see synth_alert_modal) */
+            if(alert_contact||(active&&!touching&&synth_alert_modal())){
+                phase=!active?2:alert_contact?1:0;
+                if(phase==0){alert_contact=YES;alert_x=x;alert_y=y;}
+                if(phase==2){alert_contact=NO;int taken=cv_system_alert_consume(alert_x,alert_y,x,y);
+                    fprintf(stderr,"frostline-synth-input alert-tap down=%.0f,%.0f up=%.0f,%.0f taken=%d\n",alert_x,alert_y,x,y,taken);}
+                goto done;
+            }
             if(!active&&!touching)goto done;
             phase=active?(touching?1:0):2;
             if(phase==0){
@@ -587,6 +608,10 @@ int cv_iohid_touch_injector_dispatch_decoded(const void *borrowed) {
             event=make_touch(route.context_id,x+route.dx,y+route.dy,phase,ticks,initial,
                              cv_iohid_transport_registry_id(route.transport),stage,sizeof(stage),
                              IOHIDEventGetFloatValue(source,CV_FIELD_DIGITIZER_MAJOR_RADIUS));   /* C157: XCTest's own radius */
+        }else if((type==3||type==30)&&synth_alert_modal()){
+            /* lab 2 t119: keys and text while a system alert is up reach no app */
+            if(rows<256)fprintf(stderr,"frostline-synth-input alert-held type=%u\n",type);
+            goto done;
         }else if(type==3){
             uint32_t page=(uint32_t)IOHIDEventGetIntegerValue(source,(3<<16)|0);
             uint32_t usage=(uint32_t)IOHIDEventGetIntegerValue(source,(3<<16)|1);

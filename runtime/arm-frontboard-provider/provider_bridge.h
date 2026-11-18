@@ -77,6 +77,7 @@ void cv_provider_bridge_close(void *);
 int cv_provider_bridge_open_url(void *, const char *);
 int cv_provider_bridge_send_actions(void *, void *);   /* lab 2 C51: (bridge, NSSet of scene actions) */
 int cv_provider_bridge_set_foreground(void *, int, const char *);   /* lab 2 C106: (bridge, foreground, why) */
+int cv_provider_bridge_set_deactivation(void *, unsigned long long, int, const char *);   /* lab 2 t120: (bridge, reason mask, on, why) */
 /* Read-only HID binding of the bound host scene (host_scene.h). Borrowed
  * bridge, child and provider-owned workspace listener endpoint (may be NULL:
  * the canonical token is then reported unavailable). Requires the bridge's

@@ -29,7 +29,7 @@
 # the service user's devices and background jobs, moves the old kit to PREFIX.prev, unpacks the new one, and keeps the state
 # (the iOS runtime, your apps, their data); setup then reuses the runtime and rebuilds only what the new kit changed.
 #
-# What it does: checks the machine (arm64, Ubuntu 24.04, kernel >= 6.8, 4 KiB pages, >= 2 CPUs, >= 15 GiB RAM,
+# What it does: checks the machine (arm64 with ARMv8.4 RCPC2 and JSCVT, Ubuntu 24.04, kernel >= 6.8, 4 KiB pages, >= 2 CPUs, >= 15 GiB RAM,
 # >= 80 GB free), installs packages (python3, git, xz-utils, zstd, curl, ca-certificates, iproute2, util-linux,
 # binutils; in the background, optional: mesa-vulkan-drivers libllvm19 for Metal; after the install: clang-19/llvm-19 for
 # Metal shaders, ffmpeg for record --video, build-essential for the DNS-SD fallback build), raises fs.inotify.max_user_watches, creates the service user (lingering on), adds one sudo
@@ -250,6 +250,16 @@ arch=$(uname -m); [ "$arch" = aarch64 ] && ok "arch" "$arch" || bad "arch" "$arc
 [ "${ID:-}" = ubuntu ] && [ "${VERSION_ID:-}" = 24.04 ] && ok "os" "$PRETTY_NAME" || warn "os" "${PRETTY_NAME:-unknown} (tested: Ubuntu 24.04 LTS)"
 kv=$(uname -r); kmaj=${kv%%.*}; krest=${kv#*.}; kmin=${krest%%.*}
 { [ "$kmaj" -gt 6 ] || { [ "$kmaj" -eq 6 ] && [ "$kmin" -ge 8 ]; }; } && ok "kernel" "$kv" || bad "kernel" "$kv (needs 6.8 or newer)"
+# gpu trial (MEASURED on AWS g5g, Graviton2): Frostline's core and Apple's JavaScriptCore use instructions an ARMv8.2 CPU
+# lacks; every launch then dies with SIGILL. Stop here with the reason (frostline_hostcheck.py CPU_REQUIRED is the same list).
+if [ "$arch" = aarch64 ]; then
+  feats=" $(awk -F: '/^Features/{print $2; exit}' /proc/cpuinfo 2>/dev/null) "; cpumiss=""
+  for f in ilrcpc jscvt atomics asimdrdm lrcpc; do case "$feats" in *" $f "*) ;; *) cpumiss="$cpumiss $f" ;; esac; done
+  cpupart=$(awk -F: '/^CPU part/{gsub(/ /,"",$2); print $2; exit}' /proc/cpuinfo 2>/dev/null)
+  if [ "$feats" = "  " ]; then warn "cpu features" "no feature list in /proc/cpuinfo"
+  elif [ -n "$cpumiss" ]; then bad "cpu features" "CPU part ${cpupart:-?} lacks:$cpumiss (needs ARMv8.4 at Apple M1 level: Neoverse N2/V2 or newer, e.g. Azure Dpsv6, AWS Graviton4; Graviton2, Ampere Altra and Cortex-A7x boards cannot run Frostline)"
+  else ok "cpu features" "ilrcpc jscvt (part ${cpupart:-?})"; fi
+fi
 ps=$(getconf PAGESIZE); [ "$ps" = 4096 ] && ok "page size" "$ps" || bad "page size" "$ps (needs 4 KiB pages; 16K/64K kernels can't run Darling arm64)"
 ncpu=$(nproc --all)
 if [ "$ncpu" -ge 4 ]; then ok "cpus" "$ncpu"

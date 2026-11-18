@@ -9,7 +9,8 @@
  *              to the backdrop luma (§3.3: 1/31 quantized, re-measured every 250 ms, eased over 250 ms); fg_material
  *  5 tint      drawn by glass_ca.c from the group's own tint matrix (fg_tint_over)
  *  6 rim       two diagonal specular lobes (upper-left, lower-right on screen) + thin backdrop-coloured rim
- *  7 shadow    SDR 0.08, offset (0, 8 pt down), gaussian radius 24
+ *  7 shadow    lab 2 t128: the offset shape's alpha, blurred (0.146 x app's SDRShadowOpacity^0.308, sigma 2/3 of its ShadowRadius, 8 pt
+ *              down), out to 2.4 sigma past the capture region from a cached ring table (fg_shadow_ring)
  *  8 reuse     64-bit hash of the captured backdrop + face state; unchanged -> copy the cached tile
  */
 #include "glass_cpu.h"
@@ -37,6 +38,7 @@ void fg_default_tuning(fg_tuning *t) {
     t->rim_band_pt = 1.5f;
     t->rim_color_mix = 0.60f;
     t->shadow_opacity = 0.08f;
+    t->shadow_model = 1.f; t->shadow_gain = 0.146f; t->shadow_pow = 0.308f; t->shadow_sigk = 0.667f; t->shadow_off_pt = 8.f;   /* lab 2 t128 (glass_cpu.h) */
     t->sharp_band_pt = 2.0f;   /* blur-opacity ramp: last 2 pt inside the edge mix 50/50 sharp/blurred */
     t->bgra = 1.f; t->half_res = 1.f; t->half_band_pt = 6.f;
     t->tint_on = 1.f; t->smooth_on = 1.f; t->smooth_scale = 1.f;
@@ -54,6 +56,7 @@ void fg_default_tuning(fg_tuning *t) {
     t->native_face = 0.f;   /* Diagnostic only: affine chroma has not passed the device no-regression gate. */
     t->ch_cap = 2.f;   /* lab 2 glass phase P (see fg_tuning): the largest gain the parity probe keeps (fit cases: 0.00 change at 2, +0.24 mean at 1) */
     t->ad_lmax_l = 1.f; t->ad_rel_l = 0.f; t->ad_lb0 = 0.485f; t->ad_bl = 0.106f; t->ad_lf0 = -0.052f; t->ad_fl = 0.780f;
+    t->ad_lwmin = 0.95f;   /* lab 2 t125 (glass_cpu.h) */
 }
 
 /* lab 2 glass phase N: the face levels and fill of one material at backdrop luma L (see fg_tuning ad_*). Without the app's inputs
@@ -69,7 +72,7 @@ void fg_material(const fg_shape *s, const fg_tuning *t, float L, float *black, f
         float wa = t->ad_rel * w + (1.f - t->ad_rel) * t->ad_w0 + t->ad_w * La; if (wa > w) w = wa;
         float bb = w - t->ad_span; if (bb > b) b = bb;
         float fa = t->ad_rel * f[3] + (1.f - t->ad_rel) * t->ad_f0 + t->ad_f * La; if (f[3] > 0.001f && fa > f[3]) f[3] = fa;
-    } else if (b > 0.4f) {   /* light-range face */
+    } else if (b > 0.4f && w >= t->ad_lwmin) {   /* light-range face (lab 2 t125: of the regular light glass only) */
         La = L < 0 ? 0 : L > t->ad_lmax_l ? t->ad_lmax_l : L;
         float ba = t->ad_rel_l * b + (1.f - t->ad_rel_l) * t->ad_lb0 - t->ad_bl * La; if (ba < b) b = ba < 0 ? 0 : ba;
         float fa = t->ad_rel_l * f[3] + (1.f - t->ad_rel_l) * t->ad_lf0 + t->ad_fl * La; if (f[3] > 0.001f && fa > f[3]) f[3] = fa;
@@ -213,6 +216,36 @@ static uint32_t fg_hash32(const void *p, size_t n, uint32_t h) {
     return h;
 }
 
+/* lab 2 t128: the shadow's opacity, sigma and offset (destination pixels, y in destination rows) of one group */
+static void fg_shadow_params(const fg_shape *s, const fg_tuning *t, float *A, float *sig, float *off) {
+    float op = s->pm_shadow > 0 ? s->pm_shadow : t->shadow_opacity, r = s->pm_shadow_r > 0 ? s->pm_shadow_r : 24.f;
+    *A = t->shadow_gain * powf(op, t->shadow_pow); *sig = r * t->shadow_sigk; if (*sig < 1.f) *sig = 1.f;
+    *off = s->y_up ? -t->shadow_off_pt : t->shadow_off_pt;
+}
+static inline float fg_shadow_at(float so, float A, float sig) { return A * 0.5f * erfcf(so * (0.70710678f / sig)); }   /* darkening */
+void fg_shadow_box(const fg_shape *s, const fg_tuning *t, float *x0, float *y0, float *x1, float *y1) {
+    float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
+    for (int i = 0; i < s->n; i++) {
+        bx0 = fminf(bx0, s->x[i]); by0 = fminf(by0, s->y[i]); bx1 = fmaxf(bx1, s->x[i] + s->w[i]); by1 = fmaxf(by1, s->y[i] + s->h[i]);
+    }
+    float m = 0.2f * s->hh;
+    if (t->shadow_model >= 0.5f) {
+        float A, sig, off; fg_shadow_params(s, t, &A, &sig, &off);
+        float r = 2.4f * sig;   /* A 0.067: 0.14 levels left at 2.4 sigma */
+        *x0 = bx0 - fmaxf(m, r); *x1 = bx1 + fmaxf(m, r);
+        *y0 = by0 - fmaxf(m, r - fmaxf(off, 0.f) + fmaxf(-off, 0.f)); *y1 = by1 + fmaxf(m, r + fmaxf(off, 0.f));
+    } else { *x0 = bx0 - m; *y0 = by0 - m; *x1 = bx1 + m; *y1 = by1 + m; }
+}
+int fg_shadow_soft_clip, fg_screen_w, fg_screen_h;
+/* the current fg_render call's window edges that cut its shadow box (soft clip only): fade factor at a destination pixel */
+static int fg_sc_on; static float fg_sc_x0, fg_sc_y0, fg_sc_x1, fg_sc_y1, fg_sc_w; static int fg_sc_cut[4];
+static inline float fg_sc_fade(float px, float py) {
+    float e = 1e9f;
+    if (fg_sc_cut[0]) e = fminf(e, px - fg_sc_x0); if (fg_sc_cut[1]) e = fminf(e, py - fg_sc_y0);
+    if (fg_sc_cut[2]) e = fminf(e, fg_sc_x1 - px); if (fg_sc_cut[3]) e = fminf(e, fg_sc_y1 - py);
+    if (e >= fg_sc_w) return 1.f; if (e <= 0) return 0.f;
+    float u = e / fg_sc_w; return u * u * (3.f - 2.f * u);
+}
 static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry, int rw, int rh) {
     int q[4 + 4 * FG_MAX_SHAPES + 2 + 5 * FG_MAX_SHAPES];
     q[0] = rx; q[1] = ry; q[2] = rw; q[3] = rh;
@@ -228,6 +261,7 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
     uint32_t key = fg_hash32(q, sizeof(q), fg_hash32(t, sizeof(*t), fg_hash32(&s->hh, sizeof(s->hh), fg_hash32(&s->smooth, sizeof(s->smooth), 2166136261u))));
     key = fg_hash32(&s->highlight_curvature, sizeof(s->highlight_curvature), key);
     key = fg_hash32(&s->highlight, sizeof(s->highlight), fg_hash32(s->lights, sizeof(s->lights), key));
+    key = fg_hash32(&s->pm_shadow, sizeof(s->pm_shadow), fg_hash32(&s->pm_shadow_r, sizeof(s->pm_shadow_r), key));   /* lab 2 t128 */
     for (int i = 0; i < FG_GEO_SLOTS; i++) if (fg_geos[i].S && fg_geos[i].key == key && fg_geos[i].w == rw && fg_geos[i].h == rh) return &fg_geos[i];
     fg_geo *g = &fg_geos[fg_geo_next++ % FG_GEO_SLOTS];
     free(g->S); free(g->cls);
@@ -238,6 +272,8 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
     g->rim = g->a + n; g->ring = g->rim + n; g->shadow = g->ring + n; g->round = g->shadow + n;
     g->key = key; g->w = rw; g->h = rh;
     float off = s->y_up ? -8.f : 8.f; /* shadow 8 pt down on screen */
+    float shA = 0, shS = 1; int sh_new = t->shadow_model >= 0.5f;
+    if (sh_new) fg_shadow_params(s, t, &shA, &shS, &off);   /* lab 2 t128 */
     float H = s->hh, band = 0.25f * H, inner = t->inner_scale * 0.8f * H * 0.30f;
     float oband = 0.125f * H, outer = t->outer_scale * 0.2f * H * 0.30f;
     const float key_a = 2.35619449f, fill_a = -0.78539816f; /* screen y-up: upper-left, lower-right */
@@ -330,6 +366,8 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
                 int ys = y - ioff; float so;
                 if (ys >= 0 && ys < rh && (float)ioff == off) so = g->S[(size_t)ys * rw + x];
                 else so = fg_sdf(s, px, py - off, &a, &b);
+                if (sh_new) shadow = 1.f - fg_shadow_at(so, shA, shS);   /* lab 2 t128: no region fade, fg_shadow_ring continues it */
+                else {
                 if (so < 0) so = 0;
                 shadow = 1.f - t->shadow_opacity * expf(-so * so / sh2);
                 /* lab 2 glass phase N: the region is only the shape grown by 0.2h, while the shadow (sigma 12 pt, 8 pt down) reaches
@@ -337,6 +375,7 @@ static fg_geo *fg_geometry(const fg_shape *s, const fg_tuning *t, int rx, int ry
                  * 44 pt plates over a white map, 6 % step). The shadow now fades out over the outer 0.2h of the region. */
                 float ed = fminf(fminf((float)x, (float)y), fminf((float)(rw - 1 - x), (float)(rh - 1 - y))), fade = 0.2f * H;
                 if (fade > 0.f && ed < fade) { float u = ed / fade; shadow = 1.f - (1.f - shadow) * u * u * (3.f - 2.f * u); }
+                }
             }
             g->d[i] = d; g->a[i] = al; g->rim[i] = rim; g->ring[i] = ring; g->shadow[i] = shadow;
             /* phase L pixel class (the fast panel path): 0 untouched (outside, no refraction or shadow), 1 interior (face grid
@@ -507,12 +546,83 @@ static size_t fg_sharp_cap, fg_small_cap;
 fg_xray *fg_xray_req;   /* SHOWCASE-1 x-ray, see glass_cpu.h; NULL in ordinary frames */
 
 int fg_cpu_freeze;   /* lab 4 L4-0086, see the luma adaptation below */
+/* lab 2 t128: the shadow outside the capture region (rx, ry, rw, rh): fg_shadow_box clipped to the destination, minus the region.
+ * The darkening is tabulated per pixel (two SDF evaluations each) and rebuilt only when the shapes move relative to the box, the box
+ * or region changes or the shadow inputs change; each call multiplies the destination's colour by it (premultiplied: alpha kept, as
+ * the in-region shadow). Every call starts from a freshly rendered backdrop (the region's own pass relies on the same), so the
+ * multiply never accumulates. */
+static void fg_shadow_ring(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh, const fg_shape *s, const fg_tuning *t,
+                           fg_state *st, int rx, int ry, int rw, int rh) {
+    if (t->shadow_model < 0.5f) return;
+    float fx0, fy0, fx1, fy1; fg_shadow_box(s, t, &fx0, &fy0, &fx1, &fy1);
+    int bx = (int)floorf(fx0), by = (int)floorf(fy0), bx1 = (int)ceilf(fx1), by1 = (int)ceilf(fy1);
+    if (bx < dx0) bx = dx0; if (by < dy0) by = dy0; if (bx1 > dx0 + dw) bx1 = dx0 + dw; if (by1 > dy0 + dh) by1 = dy0 + dh;
+    int bw = bx1 - bx, bh = by1 - by;
+    if (bw <= 0 || bh <= 0) return;
+    if (bx >= rx && by >= ry && bx1 <= rx + rw && by1 <= ry + rh) return;   /* the region covers it all */
+    float A, sig, off; fg_shadow_params(s, t, &A, &sig, &off);
+    /* key: the shapes relative to the box (1/4 px), the shadow inputs, the soft-clip window relative to the box */
+    fg_shape rel = *s; memset(rel.x, 0, sizeof(rel.x)); memset(rel.y, 0, sizeof(rel.y));
+    for (int q = 0; q < s->n; q++) { rel.x[q] = roundf((s->x[q] - bx) * 4.f) / 4.f; rel.y[q] = roundf((s->y[q] - by) * 4.f) / 4.f; }
+    float kv[12] = {A, sig, off, (float)fg_sc_on, fg_sc_x0 - bx, fg_sc_y0 - by, fg_sc_x1 - bx, fg_sc_y1 - by, fg_sc_w,
+                    (float)(fg_sc_cut[0] | fg_sc_cut[1] << 1 | fg_sc_cut[2] << 2 | fg_sc_cut[3] << 3), 0, 0};
+    uint32_t key = fg_hash32(kv, sizeof(kv), fg_hash32(&rel, sizeof(rel), 2166136261u));
+    size_t n = (size_t)bw * bh;
+    if (!st->ring || key != st->ring_key || st->ring_w != bw || st->ring_h != bh || st->ring_rx - st->ring_x != rx - bx ||
+        st->ring_ry - st->ring_y != ry - by || st->ring_rw != rw || st->ring_rh != rh) {
+        if (n > st->ring_cap) { free(st->ring); st->ring = malloc(n * sizeof(uint16_t)); st->ring_cap = st->ring ? n : 0; }
+        if (!st->ring) return;
+        for (int y = 0; y < bh; y++)
+            for (int x = 0; x < bw; x++) {
+                int X = bx + x, Y = by + y; uint16_t v = 0;
+                if (!(X >= rx && X < rx + rw && Y >= ry && Y < ry + rh)) {
+                    float a, b, px = X + 0.5f, py = Y + 0.5f;
+                    if (fg_sdf(s, px, py, &a, &b) > 0.f) {
+                        float dk = fg_shadow_at(fg_sdf(s, px, py - off, &a, &b), A, sig);
+                        if (fg_sc_on) dk *= fg_sc_fade(px, py);
+                        v = (uint16_t)(dk * 65535.f + 0.5f);
+                    }
+                }
+                st->ring[(size_t)y * bw + x] = v;
+            }
+        st->ring_key = key;
+    }
+    st->ring_x = bx; st->ring_y = by; st->ring_w = bw; st->ring_h = bh; st->ring_rx = rx; st->ring_ry = ry; st->ring_rw = rw; st->ring_rh = rh;
+    for (int y = 0; y < bh; y++) {
+        const uint16_t *r = st->ring + (size_t)y * bw; uint8_t *row = dst + (ptrdiff_t)(by + y - dy0) * stride + (ptrdiff_t)(bx - dx0) * 4;
+        for (int x = 0; x < bw; x++) {
+            if (!r[x]) continue;
+            uint32_t k = 65535u - r[x]; uint8_t *p = row + x * 4;
+            p[0] = (uint8_t)((p[0] * k + 32767u) / 65535u); p[1] = (uint8_t)((p[1] * k + 32767u) / 65535u); p[2] = (uint8_t)((p[2] * k + 32767u) / 65535u);
+        }
+    }
+}
+
+float fg_pxpt = 1.f;
+/* lab 2 t129: the shape and the tuning in destination pixels at fg_pxpt px per point. Everything fg_render reads in points (geometry,
+ * h, corner radii, smoothness, blur and shadow radii, the highlight's height, the rim, sharp and half-resolution bands, the shadow
+ * offset) is multiplied; the AA ramps stay one destination pixel wide, so at 3x the rim is three times as sharp. */
+static void fg_scale_inputs(const fg_shape *s, const fg_tuning *t, float k, fg_shape *so, fg_tuning *to) {
+    *so = *s; *to = *t;
+    for (int i = 0; i < s->n; i++) {
+        so->x[i] *= k; so->y[i] *= k; so->w[i] *= k; so->h[i] *= k;
+        for (int c = 0; c < 4; c++) if (so->cr[i][c] > 0) so->cr[i][c] *= k;
+    }
+    so->hh *= k; so->smooth *= k;
+    if (so->pm_blur > 0) so->pm_blur *= k;
+    so->pm_shadow_r = (s->pm_shadow_r > 0 ? s->pm_shadow_r : 24.f) * k;
+    for (int j = 0; j < 2; j++) { so->lights[j].height *= k; so->lights[j].height_offset *= k; }
+    to->rim_band_pt *= k; to->sharp_band_pt *= k; to->half_band_pt *= k; to->shadow_off_pt *= k; to->pm_sig0 *= k;
+}
 void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
                const fg_shape *s, const fg_tuning *t, fg_state *st, uint64_t now_ns, fg_stats *stats) {
     double t0 = fg_ms();
     if (stats) memset(stats, 0, sizeof(*stats));
     fg_xray *xr = fg_xray_req;
     if (s->n <= 0 || s->hh <= 1) return;
+    const float kpt = fg_pxpt >= 0.2f && fg_pxpt <= 4.f && fabsf(fg_pxpt - 1.f) > 0.01f ? fg_pxpt : 1.f;
+    fg_shape s_px; fg_tuning t_px;
+    if (kpt != 1.f) { fg_scale_inputs(s, t, kpt, &s_px, &t_px); s = &s_px; t = &t_px; }
     float bx0 = 1e9f, by0 = 1e9f, bx1 = -1e9f, by1 = -1e9f;
     for (int i = 0; i < s->n; i++) {
         if (s->x[i] < bx0) bx0 = s->x[i]; if (s->y[i] < by0) by0 = s->y[i];
@@ -524,6 +634,13 @@ void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
     int rw = rx1 - rx, rh = ry1 - ry;
     if (rw < 2 || rh < 2) return;
     if (stats) stats->region_px = rw * rh;
+    {   /* lab 2 t128: which window edges cut the shadow (soft clip: a window into a larger output) */
+        float sx0, sy0, sx1, sy1; fg_shadow_box(s, t, &sx0, &sy0, &sx1, &sy1);
+        fg_sc_cut[0] = sx0 < dx0 && dx0 > 0; fg_sc_cut[1] = sy0 < dy0 && dy0 > 0;
+        fg_sc_cut[2] = sx1 > dx0 + dw && !(fg_screen_w > 0 && dx0 + dw >= fg_screen_w); fg_sc_cut[3] = sy1 > dy0 + dh && !(fg_screen_h > 0 && dy0 + dh >= fg_screen_h);
+        fg_sc_on = fg_shadow_soft_clip && t->shadow_model >= 0.5f && (fg_sc_cut[0] | fg_sc_cut[1] | fg_sc_cut[2] | fg_sc_cut[3]);
+        fg_sc_x0 = dx0; fg_sc_y0 = dy0; fg_sc_x1 = dx0 + dw; fg_sc_y1 = dy0 + dh; fg_sc_w = 0.2f * s->hh;
+    }
     const int ri = s->bgra ? 2 : 0, bi = s->bgra ? 0 : 2;
 
     /* 1 capture: sharp float copy and a 2x2 downsample; hash and luma */
@@ -623,6 +740,7 @@ luma_done:;
     if (!xr && st->cache && st->last_hash == full && st->cache_w == rw && st->cache_h == rh && st->cache_x == rx && st->cache_y == ry) {
         for (int y = 0; y < rh; y++)
             memcpy(dst + (ptrdiff_t)(ry - dy0 + y) * stride + (ptrdiff_t)(rx - dx0) * 4, st->cache + (size_t)y * rw * 4, (size_t)rw * 4);
+        fg_shadow_ring(dst, stride, dx0, dy0, dw, dh, s, t, st, rx, ry, rw, rh);   /* lab 2 t128 */
         if (stats) { stats->reused = 1; stats->capture_ms = fg_ms() - t0; }
         return;
     }
@@ -747,6 +865,7 @@ luma_done:;
                 }
                 if (cl == 5) {
                     float shd = g->shadow[gi]; uint8_t *p = row + x * 4;
+                    if (fg_sc_on) shd = 1.f - (1.f - shd) * fg_sc_fade(rx + x + 0.5f, ry + y + 0.5f);   /* lab 2 t128 */
                     p[0] = (uint8_t)(p[0] * shd + 0.5f); p[1] = (uint8_t)(p[1] * shd + 0.5f); p[2] = (uint8_t)(p[2] * shd + 0.5f);
                     continue;
                 }
@@ -790,7 +909,7 @@ luma_done:;
                     if (xr) xr->hl[i * 4 + 3] = a;
                 } else if (ring > 0 || g->rim[gi] > 0) {
                     float add = g->rim[gi], rc[4];
-                    FG_SHARP_TAP(lx + nx * 1.5f - 0.5f, ly + ny * 1.5f - 0.5f, rc);
+                    FG_SHARP_TAP(lx + nx * 1.5f * kpt - 0.5f, ly + ny * 1.5f * kpt - 0.5f, rc);
                     for (int k = 0; k < 3; k++) { float v = c[k] + add + ring * rc[k]; c[k] = v > 1 ? 1 : v; }
                     if (xr) { for (int k = 0; k < 3; k++) xr->hl[i * 4 + k] = fminf(1.f, add + ring * rc[k]); xr->hl[i * 4 + 3] = 1.f; }   /* legacy additive rim */
                 }
@@ -806,6 +925,7 @@ luma_done:;
                 if (xr) { float *q = xr->refr + i * 4; q[0] = out[0]; q[1] = out[1]; q[2] = out[2]; q[3] = 1.f; memcpy(xr->edge + i * 4, q, 4 * sizeof(float)); }
             }
             float shd = g->shadow[gi];
+            if (shd != 1.f && fg_sc_on) shd = 1.f - (1.f - shd) * fg_sc_fade(rx + x + 0.5f, ry + y + 0.5f);   /* lab 2 t128 */
             if (shd != 1.f) for (int k = 0; k < 3; k++) out[k] *= shd;
             fg_put(row + x * 4, out, ri, bi);
         }
@@ -817,6 +937,7 @@ luma_done:;
     }
 #undef FG_SHARP_TAP
     st->last_hash = full; st->cache_w = rw; st->cache_h = rh; st->cache_x = rx; st->cache_y = ry;
+    fg_shadow_ring(dst, stride, dx0, dy0, dw, dh, s, t, st, rx, ry, rw, rh);   /* lab 2 t128: after the region, which it never touches */
     double t3 = fg_ms();
     if (stats) { stats->capture_ms = t1 - t0; stats->blur_ms = t2 - t1; stats->shade_ms = t3 - t2; }
 }

@@ -151,7 +151,10 @@ static UIWindowScene *fsb_scene(void) {
     for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
         if (![s isKindOfClass:UIWindowScene.class]) continue;
         UIWindowScene *ws = (UIWindowScene *)s;
-        if (s.activationState != UISceneActivationStateForegroundActive) continue;
+        /* lab 2 t126: also foreground-inactive. A system alert deactivates the scene (DisplayHost system_alert.m) while
+         * SpringBoard's status bar stays; requiring active held the bar back until the alert was answered (MEASURED t126:
+         * Ice Cubes' notification alert at launch, no level-1000 context until after it). */
+        if (s.activationState != UISceneActivationStateForegroundActive && s.activationState != UISceneActivationStateForegroundInactive) continue;
         for (UIWindow *w in ws.windows) if (!w.hidden && w.bounds.size.width > 0 && w.rootViewController) return ws;
     }
     return nil;

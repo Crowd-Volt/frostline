@@ -1,0 +1,152 @@
+"""tooling lane (TOOLING-GAP-AUDIT section 7): the error messages agents met most now say why and what to run next.
+Run: python3 -m unittest canon/stack/tools/tests/test_error_texts.py"""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HERE))
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+os.environ.setdefault('FROSTLINE_STATE', tempfile.mkdtemp(prefix='fl-err-'))
+sys.argv = ['frostline']
+sys.dont_write_bytecode = True
+import frostline as F   # noqa: E402
+import frostline_errors as ERR   # noqa: E402
+
+APP = {'display': 'Hello', 'app_name': 'Hello.app'}
+
+
+class NoSession(unittest.TestCase):
+    def test_never_started(self):
+        msg, x = ERR.no_session(None, False)
+        self.assertIn('nothing has been started', msg)
+        self.assertEqual(x['why'], 'never-started')
+        self.assertIn('frostline up NAME', x['next'])
+        self.assertIn('--device d2', ERR.no_session(None, False, 'd2')[1]['next'])
+
+    def test_down(self):
+        t = time.mktime(time.strptime('2026-11-17 21:05', '%Y-%m-%d %H:%M')) - time.timezone
+        msg, x = ERR.no_session({'id': 's1', 'state': 'ended', 'reason': 'down', 'ended': t, 'app': APP, 'run': '/r/s1'}, False)
+        self.assertEqual(msg, 'no app is running: Hello was stopped by `frostline down` at 21:05 UTC')
+        self.assertEqual((x['why'], x['next'], x['last_session']['run']), ('down', 'frostline up Hello', '/r/s1'))
+
+    def test_minutes(self):
+        msg, x = ERR.no_session({'id': 's1', 'state': 'ended', 'reason': 'app bound reached', 'app_seconds': 600, 'app': APP}, False)
+        self.assertIn('its --minutes (10) ran out', msg)
+        self.assertEqual(x['why'], 'minutes')
+        self.assertIn('frostline up Hello --minutes 60', x['next'])
+
+    def test_failed_and_crashed(self):
+        msg, x = ERR.no_session({'id': 's1', 'state': 'failed', 'reason': 'no first UI', 'app': APP}, False)
+        self.assertIn('the launch of Hello failed: no first UI', msg)
+        self.assertIn('frostline doctor --last', x['next'])
+        msg, x = ERR.no_session({'id': 's1', 'state': 'ready', 'app': APP, 'run': '/r/s1'}, False)
+        self.assertIn('lost its supervisor', msg)
+        self.assertIn('/r/s1', msg)
+        self.assertTrue(x['next'].startswith('frostline down'))
+
+    def test_live_session_raises_it(self):
+        with mock.patch.object(F, 'read_session', lambda: {'id': 's', 'state': 'ended', 'reason': 'down', 'app': APP}), \
+                mock.patch.object(F, 'supervisor_alive', lambda s: False):
+            with self.assertRaises(F.Fail) as c:
+                F.live_session()
+        self.assertEqual(c.exception.kind, 'no-session')
+        self.assertEqual(c.exception.extra['state'], 'ended')
+        self.assertEqual(c.exception.extra['next'], 'frostline up Hello')
+
+    def test_up_line_uses_the_added_name(self):
+        s = {'state': 'ended', 'reason': 'down', 'app': {'display': 'helloswiftui', 'source': '/var/lib/frostline/apps/Hello.app'}}
+        self.assertEqual(ERR.no_session(s, False)[1]['next'], 'frostline up Hello')
+
+    def test_app_gone(self):
+        msg, x = ERR.app_gone({'app': APP, 'run': '/r/s1'})
+        self.assertIn('Hello is not running: its process exited while the session stayed up (run record /r/s1)', msg)
+        self.assertIn('frostline relaunch', x['next'])
+
+
+class Others(unittest.TestCase):
+    def test_verify_names_the_first_file(self):
+        out = ('kit verify: stack/tools/frostline.py: sha256 differs\nkit verify: stack/runner/run.py: missing\n'
+               'kit verify: FAILED (812 kit files, 40 hashed; kit abc, runtime iOS 26.5 23F77 generation 3)\n')
+        msg, x = ERR.verify_failed('kit_verify.py', out)
+        self.assertEqual(msg, 'the installed kit does not match its manifest: stack/tools/frostline.py: sha256 differs (and 1 more)')
+        self.assertEqual(x['problems'], 2)
+        self.assertIn('frostline update --rollback', x['next'])
+        msg, x = ERR.verify_failed('seal.py', 'Traceback ...')
+        self.assertIn('seal.py verify failed', msg)
+
+    def test_permission_is_a_sentence(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'state' / 'session.json'
+            f.parent.mkdir()
+            f.write_text('{}')
+            f.chmod(0o600)
+            e = PermissionError(13, 'Permission denied', str(f))
+            msg, x = ERR.permission(e, 'status', 'frostline', Path(d) / 'state')
+            self.assertIn('cannot access %s: permission denied' % f, msg)
+            self.assertIn('mode 0600', msg)
+            self.assertNotIn('PermissionError', msg)
+            self.assertEqual(x['path'], str(f))
+            self.assertIn('through the installed command: frostline status', x['next'])
+            msg, x = ERR.permission(PermissionError(13, 'Permission denied', str(Path(d) / 'nope' / 'x.png')), 'screenshot')
+            self.assertEqual(x['checked'], d)
+            self.assertIn('/var/tmp', x['next'])
+            msg, x = ERR.permission(PermissionError(13, 'Permission denied'), 'status')
+            self.assertIn('permission denied', msg)
+
+    def test_main_never_prints_a_raw_permission_error(self):
+        code = ('import sys; sys.argv = ["frostline", "status"]; sys.path.insert(0, %r)\n'
+                'import frostline as F\n'
+                'def boom(a):\n    raise PermissionError(13, "Permission denied", "/var/lib/frostline/frostline-agent/session.json")\n'
+                'F.cmd_status = boom\nF._owner_gate = lambda *a, **k: None\nF.main()' % str(HERE))
+        p = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           env=dict(os.environ, FROSTLINE_OUTPUT='json'), timeout=30)
+        o = json.loads(p.stdout.strip().splitlines()[-1])
+        self.assertEqual((o['error'], o['cmd'], p.returncode), ('permission', 'status', 2))
+        self.assertNotIn('PermissionError(', o['message'])
+        self.assertIn('/var/lib/frostline/frostline-agent/session.json', o['message'])
+        self.assertTrue(o['next'])
+
+    def test_home_not_ready(self):
+        now = time.time()
+        msg, x = ERR.home_not_ready(240, {'launch-start': now - 200, 'app-spawn': now - 30}, {'state': 'building'}, 'launching')
+        self.assertIn('home not ready within 240 s; the session keeps booting', msg)
+        self.assertIn('the app process was spawned (app-spawn, 30 s ago)', msg)
+        self.assertIn('shared cache: building', msg)
+        self.assertIn('frostline wait-home --timeout 300', x['next'])
+        self.assertIn('frostline down', x['next'])
+        msg, x = ERR.home_not_ready(240, {'first-ui': now - 5}, {'state': 'ready'})
+        self.assertIn('wait-stable', x['next'])
+        msg, x = ERR.home_not_ready(60, {}, None)
+        self.assertIn('nothing was logged yet', msg)
+
+    def test_no_audio_says_which(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(ERR.no_audio(d, None, '0')[1]['why'], 'capture-off')
+            self.assertEqual(ERR.no_audio(d, None)[1]['why'], 'audio-server-off')
+            (Path(d) / 'audio').mkdir()
+            msg, x = ERR.no_audio(d, None)
+            self.assertEqual(x['why'], 'nothing-played')
+            self.assertIn('has not played a sound', msg)
+
+    def test_copy_back_line_needs_no_sudo(self):
+        msg, nxt = ERR.copy_back('record', 1, '/home/me/take', 'motion.jsonl: Permission denied', '/var/tmp/frostline-stage-1000/out-ab')
+        self.assertIn('still in /var/tmp/frostline-stage-1000/out-ab', msg)
+        self.assertTrue(nxt.startswith('cp -r --no-preserve=mode,ownership /var/tmp/frostline-stage-1000/out-ab/. /home/me/take/'))
+        self.assertNotIn('sudo', nxt)
+        src = (HERE / 'frostline_client.py').read_text()
+        self.assertNotIn("'recover the retained stage before retrying'", src)
+
+    def test_sudo_update_says_run_as_yourself(self):   # already fixed by lab 4 t86: pinned here so it stays
+        src = (HERE / 'frostline_update.py').read_text()
+        self.assertIn('without sudo', src)
+
+
+if __name__ == '__main__':
+    unittest.main()

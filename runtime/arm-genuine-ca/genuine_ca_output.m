@@ -597,11 +597,47 @@ static int cvNativeRequested(void) {
     if(n-cvNativeCheckNS<100000000ull)return cvNativeWanted;
     cvNativeCheckNS=n;cvNativeWanted=!access(CV_NATIVE_REQ,F_OK);return cvNativeWanted;
 }
+/* lab 2 t130: `frostline record --native` (native-scale recorder). While /frames/frostline-native-record exists ("<scale> [dir]",
+ * scale 1..3, 0 = the apps' scale, dir default /frames), every presented frame is also rendered at the native scale right after its
+ * copy (the same render as screenshot --native, about 1.1-1.5 ms at 3x) and appended to DIR/native-rec.raw (BGRA, rows top-down,
+ * W*N x H*N, back to back); DIR/native-rec.idx gets a header line and one line per frame: "<present count> <present_ns>
+ * <render_media> <render_ms> <write_ms> <ok>". Removing the switch file ends the take: "end frames=<n> failed=<n>" is written
+ * and DIR/native-rec.done appears. The switch is looked at no more than every 100 ms of the device clock; a recording frame
+ * makes the next presented frame a full render, as a native shot does. Present counts with no native line are missed frames. */
+#define CV_NATIVE_REC "/frames/frostline-native-record"
+static uint64_t cvNRecCheckNS;static int cvNRecOn,cvNRecRaw=-1,cvNRecIdx=-1;static unsigned cvNRecScale;
+static uint64_t cvNRecFrames,cvNRecFailed;static char cvNRecDir[256];
+static void cvNRecClose(void) {
+    if(cvNRecIdx>=0){dprintf(cvNRecIdx,"end frames=%llu failed=%llu\n",(unsigned long long)cvNRecFrames,(unsigned long long)cvNRecFailed);close(cvNRecIdx);}
+    if(cvNRecRaw>=0)close(cvNRecRaw);
+    if(cvNRecIdx>=0){char p[300];snprintf(p,sizeof(p),"%s/native-rec.done",cvNRecDir);int d=open(p,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);if(d>=0)close(d);}
+    fprintf(stderr,"frostline-native-record stop frames=%llu failed=%llu dir=%s\n",(unsigned long long)cvNRecFrames,(unsigned long long)cvNRecFailed,cvNRecDir);
+    cvNRecRaw=cvNRecIdx=-1;cvNRecOn=0;
+}
+static int cvNativeRecording(void) {
+    struct timespec ts;clock_gettime(CLOCK_MONOTONIC,&ts);uint64_t n=(uint64_t)ts.tv_sec*1000000000ull+(uint64_t)ts.tv_nsec;
+    if(n-cvNRecCheckNS<100000000ull)return cvNRecOn;
+    cvNRecCheckNS=n;
+    char req[300]={0};int fd=open(CV_NATIVE_REC,O_RDONLY|O_CLOEXEC);
+    if(fd<0){if(cvNRecOn)cvNRecClose();return 0;}
+    if(cvNRecOn){close(fd);return 1;}
+    ssize_t k=read(fd,req,sizeof(req)-1);close(fd);if(k>0)req[k]=0;
+    unsigned sc=0;char dir[256]="/frames";if(sscanf(req,"%u %255s",&sc,dir)<1)sc=0;
+    if(sc>3)sc=3;snprintf(cvNRecDir,sizeof(cvNRecDir),"%s",dir);cvNRecScale=sc;cvNRecFrames=cvNRecFailed=0;
+    char p[300];snprintf(p,sizeof(p),"%s/native-rec.done",cvNRecDir);unlink(p);
+    snprintf(p,sizeof(p),"%s/native-rec.raw",cvNRecDir);cvNRecRaw=open(p,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+    snprintf(p,sizeof(p),"%s/native-rec.idx",cvNRecDir);cvNRecIdx=open(p,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+    if(cvNRecRaw<0 || cvNRecIdx<0){fprintf(stderr,"frostline-native-record cannot open %s errno=%d\n",cvNRecDir,errno);
+        if(cvNRecRaw>=0)close(cvNRecRaw);if(cvNRecIdx>=0)close(cvNRecIdx);cvNRecRaw=cvNRecIdx=-1;cvNRecOn=0;
+        unlink(CV_NATIVE_REC);return 0;}
+    cvNRecOn=1;fprintf(stderr,"frostline-native-record start scale=%u dir=%s\n",sc,cvNRecDir);
+    return 1;
+}
 @implementation CVGenuineCAOutput {
     CVCAAPI _api; CVRenderDisplayLayer _renderDisplayLayer;
     void *_image; const void *_base;
     CVWindowServer *_server; CVVirtualDisplay *_display; CVCAContext *_context;
-    CVRenderBuffer _buffer; mach_port_t _port;
+    CVRenderBuffer _buffer; mach_port_t _port; NSMutableData *_nativeRecRows;   /* lab 2 t130 */
     uint32_t _width,_height; NSDictionary *_geometry; NSData *_previous; NSMutableData *_previousStore;
     CALayer *_root; BOOL _busy; NSMutableData *_rgbaScratch;
     BOOL _firstHostedAttempted,_firstHostedCalling,_firstHostedPending,_firstHostedReadbackPending;
@@ -822,6 +858,14 @@ static void cvLogComposition(const char *lane,const uint32_t *ids,const double *
  * The weak default (no alert module linked) adds nothing. */
 __attribute__((weak)) CALayer *cv_system_overlay_layer(void) {return nil;}
 static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overlay_layer();if(overlay)[root addSublayer:overlay];}
+/* lab 2 t126: on a device SpringBoard's status bar is drawn above a system alert's dim; Frostline's status bar is a window at
+ * UIWindowLevelStatusBar in the app (LinuxUIObserver status_bar.m, MEASURED: its own CA context at level 1000; app 0, keyboard
+ * 1e7). Those contexts are composed after the overlay; every other context stays below it (the keyboard is dimmed, as on a
+ * device). FROSTLINE_ALERT_STATUS_BAR_ABOVE=0 restores the overlay-on-top order. */
+static BOOL cvAboveOverlay(double level) {
+    static int on=-1;if(on<0){const char *e=getenv("FROSTLINE_ALERT_STATUS_BAR_ABOVE");on=!(e&&!strcmp(e,"0"));}
+    return on && level==1000.0;
+}
 - (CALayer *)newHostedRootForRecords:(const CVSceneLayerRecord *)records count:(NSUInteger)count bounds:(CGRect)bounds
     scale:(CGFloat)scale error:(NSError **)error {
     if(!records || !count || count>CVGCAOwnedPortraitMaxLayers){fail(error,ENOTSUP,@"Scene layer count outside 1..8.");return nil;}
@@ -835,12 +879,15 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
     @try {
         [CATransaction setDisableActions:YES];
         root.frame=bounds;root.contentsScale=scale;
-        for(NSUInteger k=0;k<count;k++) {
-            CALayer *host=references[order[k]][@"layer"];
-            host.frame=root.bounds;host.contentsScale=scale;
-            [root addSublayer:host];
+        for(int pass=0;pass<2;pass++) {
+            if(pass==1) cvAddSystemOverlay(root);   /* lab 2 C47; t126: below the status bar */
+            for(NSUInteger k=0;k<count;k++) {
+                if(cvAboveOverlay(levels[order[k]])!=(pass==1)) continue;
+                CALayer *host=references[order[k]][@"layer"];
+                host.frame=root.bounds;host.contentsScale=scale;
+                [root addSublayer:host];
+            }
         }
-        cvAddSystemOverlay(root);   /* lab 2 C47 */
     } @finally {[CATransaction commit];}
     cvLogComposition("first",ids,levels,order,count);
     return root;
@@ -1127,17 +1174,30 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
             if(logged!=geometry.interface_orientation){logged=geometry.interface_orientation;
                 fprintf(stderr,"frostline-scene-rotate orientation=%lld angle=%g bounds=%gx%g\n",(long long)logged,angle,bounds.size.width,bounds.size.height);}
         }
+        CALayer *upper=nil;   /* t126: the status-bar contexts, above the overlay (a twin of a rotated scene layer) */
+        for(int pass=0;pass<2;pass++)
         for(NSUInteger k=0;k<count;k++) {
+            if(cvAboveOverlay(levels[order[k]])!=(pass==1)) continue;
+            CALayer *dest=container;
+            if(pass==1) {
+                if(!upper) {
+                    cvAddSystemOverlay(root);
+                    if(container==root) upper=root;
+                    else {upper=[CALayer layer];upper.bounds=container.bounds;upper.position=container.position;upper.transform=container.transform;
+                        upper.contentsScale=container.contentsScale;upper.opaque=NO;upper.opacity=1;upper.masksToBounds=YES;[root addSublayer:upper];}
+                }
+                dest=upper;
+            }
             CVGCANumericHost *host=references[order[k]][@"layer"];
-            host.frame=container.bounds;host.contentsScale=geometry.scale;
+            host.frame=dest.bounds;host.contentsScale=geometry.scale;
             host.transform=CATransform3DIdentity;host.sublayerTransform=CATransform3DIdentity;
             host.opaque=NO;host.opacity=1;host.masksToBounds=YES;host.zPosition=0;
             host.inheritsTiming=NO;host.inheritsSecurity=NO;host.resizesHostedContext=NO;
             if(host.inheritsTiming || host.inheritsSecurity || host.resizesHostedContext) {
                 fail(error,EPROTO,@"Genuine host did not retain explicit v1 flags.");return nil;}
-            [container addSublayer:host]; /* lab 2 C42: level order (sublayer index), zPosition stays 0 */
+            [dest addSublayer:host]; /* lab 2 C42: level order (sublayer index), zPosition stays 0 */
         }
-        cvAddSystemOverlay(root);   /* lab 2 C47 */
+        if(!upper) cvAddSystemOverlay(root);   /* lab 2 C47 */
     } @finally {[CATransaction commit];}
     cvLogComposition("owned",ids,levels,order,count);
     return root;
@@ -1566,6 +1626,8 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
     if(!_previousStore || _previousStore.length!=actual.length)_previousStore=[NSMutableData dataWithLength:actual.length];
     cvsw_memcpy(_previousStore.mutableBytes,actual.bytes,actual.length);
     _previous=_previousStore;_generation=r->generation;_child=child;
+    if(cvNativeRecording()){struct cvpres *pr=cvpres_get((uint32_t)_width,(uint32_t)_height);
+        [self recordNative:root count:pr?pr->count:0 presentNS:copyNS media:cvclk.media];}   /* lab 2 t130 */
     if(cvdmg.mode>=2){cvdmg.lastChangeNS=nowNS();if(clip)cvdmg.clippedSinceFull=1;else cvdmg.clippedSinceFull=0;}   /* L4-0089 settle */
     /* L4-0094 diagnostic (FROSTLINE_CROP=x,y,w,h[,n], default off; L4-0159: wide rows, at most 4096 pixels): each presented frame's crop (BGRA hex) with its monotonic
      * time and the media time QuartzCore rendered it at, for frame strips and animation cadence; at most n frames (1200) */
@@ -1600,6 +1662,44 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
  * for its own context and for each hosted scene-layer context (the CALayerHost ids it composes), on the serial sample
  * queue, after flushing its own transaction. No app identity is consulted. */
 /* lab 3 v126: one Nx render of the bound root for screenshot --native (render lane, after synchronize). */
+- (BOOL)renderNative:(CALayer *)root scale:(uint32_t)n why:(const char **)why {
+    uint32_t W=_width*n,H=_height*n;
+    if(_nativeBuffer && (_api.width(_nativeBuffer)!=W || _api.height(_nativeBuffer)!=H)){CFRelease(_nativeBuffer);_nativeBuffer=NULL;}
+    if(!_nativeBuffer)_nativeBuffer=_api.createBuffer(W,H);
+    if(!_nativeBuffer || CFGetTypeID(_nativeBuffer)!=_api.bufferType()){*why="no buffer";return NO;}
+    CATransform3D t=CATransform3DMakeScale(n,n,1);
+    atomic_store(&cvdmg.force,1);cvdmg.preValid=0;   /* a full render, never clipped */
+    /* lab 2 t118: the glass path (arm-display/glass) shades in points; it is told this render's N px per point */
+    static void (*glassScale)(int);static int glassLooked;
+    if(!glassLooked){glassLooked=1;*(void **)&glassScale=dlsym(RTLD_DEFAULT,"frostline_glass_render_scale");}
+    if(glassScale)glassScale((int)n);
+    BOOL ok=_renderDisplayLayer(_port,(__bridge CFStringRef)_display.name,_context.contextId,root,_nativeBuffer,0,0,&t,0.0,0);
+    if(glassScale)glassScale(1);
+    if(!ok)*why="render failed";
+    return ok;
+}
+/* lab 2 t130: one recording frame (see CV_NATIVE_REC) after the presented frame COUNT. */
+- (void)recordNative:(CALayer *)root count:(uint64_t)count presentNS:(uint64_t)pns media:(double)media {
+    uint32_t n=cvNRecScale?cvNRecScale:(_appScale?_appScale:1);const char *why="";uint64_t t0=nowNS(),t1,t2;
+    BOOL ok=[self renderNative:root scale:n why:&why];t1=nowNS();
+    if(ok){
+        uint32_t W=_width*n,H=_height*n;size_t row=_api.rowBytes(_nativeBuffer),len=(size_t)W*4*H;const unsigned char *px=_api.data(_nativeBuffer);
+        if(!px || row<(size_t)W*4){ok=NO;why="no pixels";}
+        else if(row==(size_t)W*4){for(size_t o=0;o<len && ok;){ssize_t w=write(cvNRecRaw,px+o,len-o);if(w<=0)ok=NO;else o+=(size_t)w;}}
+        else {
+            if(!_nativeRecRows || _nativeRecRows.length!=len)_nativeRecRows=[NSMutableData dataWithLength:len];
+            unsigned char *d=_nativeRecRows.mutableBytes;for(uint32_t y=0;y<H;y++)memcpy(d+(size_t)y*W*4,px+(size_t)y*row,(size_t)W*4);
+            for(size_t o=0;o<len && ok;){ssize_t w=write(cvNRecRaw,d+o,len-o);if(w<=0)ok=NO;else o+=(size_t)w;}
+        }
+        if(!ok && !*why)why="write failed";
+        if(cvNRecFrames+cvNRecFailed==0)dprintf(cvNRecIdx,"native-rec v1 w=%u h=%u scale=%u format=bgra\n",W,H,n);
+    }
+    t2=nowNS();
+    if(ok)cvNRecFrames++;else cvNRecFailed++;
+    dprintf(cvNRecIdx,"%llu %llu %.6f %.2f %.2f %d\n",(unsigned long long)count,(unsigned long long)pns,media,(t1-t0)/1e6,(t2-t1)/1e6,ok?1:0);
+    if(!ok){static unsigned bad;if(bad++<16)fprintf(stderr,"frostline-native-record frame count=%llu failed: %s\n",(unsigned long long)count,why);}
+    if(cvdmg.fallback<1)cvdmg.fallback=1;   /* the next presented frame is a full render */
+}
 - (void)renderNativeShot:(CALayer *)root {
     char req[64]={0};unsigned long long seq=0;unsigned n=0;
     int fd=open(CV_NATIVE_REQ,O_RDONLY|O_CLOEXEC);
@@ -1611,20 +1711,10 @@ static void cvAddSystemOverlay(CALayer *root) {CALayer *overlay=cv_system_overla
     uint32_t W=_width*n,H=_height*n;uint64_t t0=nowNS(),t1=t0,t2=t0;BOOL ok=NO;const char *why="";
     if(n<1 || n>3)why="scale must be 1..3";
     else {
-        if(_nativeBuffer && (_api.width(_nativeBuffer)!=W || _api.height(_nativeBuffer)!=H)){CFRelease(_nativeBuffer);_nativeBuffer=NULL;}
-        if(!_nativeBuffer)_nativeBuffer=_api.createBuffer(W,H);
-        if(!_nativeBuffer || CFGetTypeID(_nativeBuffer)!=_api.bufferType())why="no buffer";
-        else {
-            CATransform3D t=CATransform3DMakeScale(n,n,1);
-            atomic_store(&cvdmg.force,1);cvdmg.preValid=0;   /* a full render, never clipped */
-            /* lab 2 t118: the glass path (arm-display/glass) shades in points; it is told this render's N px per point */
-            static void (*glassScale)(int);static int glassLooked;
-            if(!glassLooked){glassLooked=1;*(void **)&glassScale=dlsym(RTLD_DEFAULT,"frostline_glass_render_scale");}
-            if(glassScale)glassScale((int)n);
-            ok=_renderDisplayLayer(_port,(__bridge CFStringRef)_display.name,_context.contextId,root,_nativeBuffer,0,0,&t,0.0,0);
-            if(glassScale)glassScale(1);
+        ok=[self renderNative:root scale:n why:&why];
+        {
             t1=nowNS();
-            if(!ok)why="render failed";
+            if(!ok){}
             else {
                 size_t row=_api.rowBytes(_nativeBuffer);const unsigned char *px=_api.data(_nativeBuffer);
                 snprintf(path,sizeof(path),"/frames/frostline-native-shot-%llu.bgra",seq);snprintf(tmp,sizeof(tmp),"%s.tmp",path);

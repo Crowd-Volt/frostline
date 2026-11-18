@@ -23,14 +23,14 @@ if your sudo does.
    and the shared cache rebuilds in the background; launches meanwhile are uncached (about 15 s). `--no-warm` skips that
    launch (the first app does the work instead, and quick launch-and-quit cycles stay slow until one app stays open ~20 s);
    `--warm` also waits for the background cache build.
-4. Prints the old and new kit (release, e.g. `canon 4.37.4`, and kit hash) and the time taken.
+4. Prints the old and new kit (release, e.g. `canon 4.37.5`, and kit hash) and the time taken.
 
 `--rollback` swaps `/opt/frostline` and `/opt/frostline.prev` and re-runs setup for the kit now active. A second
 `--rollback` goes forward again. Only one previous kit is kept.
 
 `frostline update` itself lives outside the kit (`/usr/local/lib/frostline/frostline_update.py`, put there by the
 installer), so it works whichever kit is active. A box installed with a kit older than the alpha RC has no `update`
-command yet: run the new kit's installer once (`sudo bash ./install-canon4.37.4.sh --yes --kit KIT.tar`), or its updater directly
+command yet: run the new kit's installer once (`sudo bash ./install-canon4.37.5.sh --yes --kit KIT.tar`), or its updater directly
 (`tar -xf KIT.tar ./stack/tools/frostline_update.py && python3 stack/tools/frostline_update.py update --from KIT.tar --sha256 HEX`).
 
 ## Lab trees (a user-owned kit, e.g. `~/c432`)

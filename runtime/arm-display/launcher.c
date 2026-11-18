@@ -336,6 +336,14 @@ static long daemon_spawn(int idx) {
       const char *vwk=sp->ext?NULL:!strncmp(tag,"vs_",3)?denv_get(&e,"LINUX_DISPLAY_VIEW_SERVICE_WEBKIT_BRIDGE"):   /* lab 2 C95: not in an extension job (its XPC-service role is FrostlineXPCServiceRole's) */
                       wkjob&&!strncmp(wkjob,"UIKitApplication:",17)?denv_get(&e,"LINUX_DISPLAY_UITARGET_WEBKIT_BRIDGE"):NULL;
       if(vwk && strcmp(vwk,"/bin/FrostlineWebKitBridge.dylib")){goto env_fail;}
+      /* lab 2 t125: the status bar in the UI test's app under test. Frostline's status bar is LinuxUIObserver's window in the app
+       * child (status_bar.m); the uitarget job (a top-level UIKitApplication job) gets no observer, so XCTest screenshots had no status
+       * bar while `frostline screenshot` had one (t123, Ice Cubes). The status-bar module alone (FrostlineStatusBar.dylib, run.py
+       * LINUX_DISPLAY_UITARGET_STATUS_BAR) goes into that job: no second ui-tree observer. */
+      const char *usb=(!sp->ext&&strncmp(tag,"vs_",3)&&wkjob&&!strncmp(wkjob,"UIKitApplication:",17))?denv_get(&e,"LINUX_DISPLAY_UITARGET_STATUS_BAR"):NULL;
+      if(usb&&!*usb)usb=NULL;
+      if(usb&&strcmp(usb,"/bin/FrostlineStatusBar.dylib")){goto env_fail;}
+      if(usb&&denv_set(&e,"LINUX_UI_OBSERVER_STATUS_BAR","1")){goto env_fail;}
       /* lab 2 C180: the Indium Metal layer (lab 3 0249) in a top-level UIKitApplication job (a UI test's app under test) when the
        * launch has it for that job (LINUX_DISPLAY_UITARGET_INDIUM_METAL, run.py --uitarget-indium-metal; launch.py applies the layer
        * rule to the target's own images). The app child's FROSTLINE_CHILD_ENV_DYLD_INSERT_LIBRARIES reaches the XCTest runner only,
@@ -379,9 +387,9 @@ static long daemon_spawn(int idx) {
       if(tdiag){ size_t tdl=strlen(tdiag);
         if(strncmp(tdiag,"/Volumes/SystemRoot/",20)||tdl<26||strcmp(tdiag+tdl-6,".dylib")||strchr(tdiag,':')){goto env_fail;}
         fprintf(stderr,"linux-display uitest-target-insert tag=%s path=%s\n",tag,tdiag); }
-      if(uind||add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag){ char ins[1024]; const char *parts[12]={uind,add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag};
+      if(uind||add_insert||diag||extreg||xsrole||tlsg||ukm||vwk||axc||vtree||jid||tdiag||usb){ char ins[1024]; const char *parts[13]={uind,add_insert?insert:NULL,diag,extreg,xsrole,tlsg,ukm,vwk,axc,vtree,jid,tdiag,usb};
         size_t used=0; ins[0]=0;
-        for(int k=0;k<12;k++){ if(!parts[k])continue;
+        for(int k=0;k<13;k++){ if(!parts[k])continue;
           int w=snprintf(ins+used,sizeof(ins)-used,"%s%s",used?":":"",parts[k]);
           if(w<0||(size_t)w>=sizeof(ins)-used){goto env_fail;} used+=(size_t)w; }
         if(denv_set(&e,"DYLD_INSERT_LIBRARIES",ins)){goto env_fail;} }

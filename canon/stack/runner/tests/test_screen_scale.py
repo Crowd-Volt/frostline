@@ -81,6 +81,54 @@ class ScreenScaleAuto(unittest.TestCase):
             (fw / 'WebRTC').write_bytes(macho(extra=b'\x00_MTLCreateSystemDefaultDevice\x00'))
             self.assertEqual(launch.screen_scale_auto(app)[0], 3)
 
+    def test_react_native_opengles_stays_3x(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = macho(['/System/Library/Frameworks/OpenGLES.framework/OpenGLES'], extra=b'\x00RCTBridge\x00')
+            s, why = launch.screen_scale_auto(bundle(d, exe))
+            self.assertEqual(s, 3, why)
+
+    def test_plain_opengles_is_1x(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = macho(['/System/Library/Frameworks/OpenGLES.framework/OpenGLES'])
+            self.assertEqual(launch.screen_scale_auto(bundle(d, exe))[0], 1)
+
+    def test_compose_skiko_is_1x(self):
+        with tempfile.TemporaryDirectory() as d:
+            s, why = launch.screen_scale_auto(bundle(d, macho(extra=b'org.jetbrains.skiko:skiko-cache\x00')))
+            self.assertEqual(s, 1, why)
+            self.assertIn('Skiko', why)
+
+
+class ScreenScaleSubject(unittest.TestCase):
+    """lab 3 v128 (lab 4's question): under frostline test a UI test's app under test decides the scale, not the XCTRunner."""
+
+    def test_ui_target_decides(self):
+        with tempfile.TemporaryDirectory() as d:
+            inp = Path(d) / 'input'
+            (inp / 'expanded').mkdir(parents=True)
+            runner = bundle(inp / 'expanded')                    # the XCTRunner host: plain UIKit, 3x by itself
+            runner.rename(inp / 'expanded/RunnerUITests-Runner.app')
+            (inp / 'target').mkdir()
+            target = bundle(inp / 'target', flutter=True)        # the Flutter app under test
+            subject, whose = launch.screen_scale_subject(str(inp), {'mode': 'hosted', 'ui_target': {'path': str(target)}})
+            self.assertEqual(subject, target)
+            self.assertIn('under test', whose)
+            self.assertEqual(launch.screen_scale_auto(subject)[0], 1)
+
+    def test_plain_launch_reads_the_input_app(self):
+        with tempfile.TemporaryDirectory() as d:
+            inp = Path(d) / 'input'
+            (inp / 'expanded').mkdir(parents=True)
+            app = bundle(inp / 'expanded')
+            self.assertEqual(launch.screen_scale_subject(str(inp), None), (app, 'the app'))
+            self.assertEqual(launch.screen_scale_subject(str(inp), {'mode': 'hosted'})[0], app)
+
+    def test_no_app(self):
+        self.assertEqual(launch.screen_scale_subject(None, None), (None, None))
+
+    def test_default_is_auto(self):
+        self.assertTrue(launch.SCREEN_SCALE_DEFAULT_AUTO)
+
 
 if __name__ == '__main__':
     unittest.main()

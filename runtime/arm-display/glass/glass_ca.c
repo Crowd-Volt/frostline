@@ -98,6 +98,7 @@ static const uint32_t fg_vba_sites[] = { /* bl get_int_key with w1 = 331 (inputB
  *   FROSTLINE_GLASS_LENS=1             CA draws the selected-tab pill itself (phase D; was the file frostline-glass-lens-on)
  *   FROSTLINE_GLASS_VBLUR_ORIGINAL=1   run the original variableBlur (was frostline-glass-vblur-original)
  *   FROSTLINE_GLASS_VIBRANT_ORIGINAL=1 keep the backdrop-aware vibrant path unpatched (phase E; was frostline-vibrant-original)
+ *   FROSTLINE_GLASS_NATIVE=1x | 0      native shots: t118's 1x view upsampled / no glass; unset = shaded at N px per point (t129)
  *   FROSTLINE_GLASS_DIAG=1             per-geometry call-path + surface diagnostics (phase L; was frostline-glass-diag)
  *   FROSTLINE_GLASS_DIAG_DIR=<dir>     calibration only: an absolute directory the runner owns. Then, and only then, DisplayHost
  *                                      re-reads <dir>/frostline-glass-tuning.txt on change, dumps while <dir>/frostline-glass-dump-on
@@ -162,7 +163,7 @@ static uint64_t fg_now(void) {
 /* ---- hints from the app (glass_hint.m) ---- */
 /* lab 2 glass phase M: P line (glass_hint.m gh_material): the group's glassBackground inputs, read from the app's filter.
  * have = 1 when a P line followed the group's G line. */
-typedef struct { int have, swiftui; float blur, black, white, sat, fill[4], face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow; } fg_mat;
+typedef struct { int have, swiftui; float blur, black, white, sat, fill[4], face_op, in_amt, in_h, out_amt, out_h, refr_op, bleed, shadow_op, sdr_shadow, shadow_r; } fg_mat;
 typedef struct { float x, y, w, h; int n; float sx[FG_MAX_SHAPES], sy[FG_MAX_SHAPES], sw[FG_MAX_SHAPES], sh[FG_MAX_SHAPES]; int tinted; float sr[FG_MAX_SHAPES][4]; int scont[FG_MAX_SHAPES]; int sdfm; float M[20]; fg_mat mat; int tintm; float tint_op, Mt[20]; float smooth; int ktint; float Mk[20]; int highlight; float highlight_curvature; fg_highlight lights[2]; } fg_hint;
 static int fg_style;   /* lab 2 glass phase K: hint "A" line, the app's userInterfaceStyle (1 light, 2 dark, 0 unknown) */
 typedef struct { float x, y, w, h, radius; } fg_vhint;
@@ -410,6 +411,12 @@ static int fg_render_n = 1;
 __attribute__((visibility("default"))) void frostline_glass_render_scale(int n) { fg_render_n = n >= 1 && n <= 3 ? n : 1; }
 static uint8_t *fg_nx1, *fg_nxo; static size_t fg_nx_cap; static int fg_nx_log;
 static int fg_nx_off(void) { const char *v = getenv("FROSTLINE_GLASS_NATIVE"); return v && !strcmp(v, "0"); }
+/* lab 2 t129: the native render shades the glass at its own N px per point (fg_pxpt), straight into the output: rims, the specular
+ * highlight and the AA edge are one device pixel wide, as on the device. FROSTLINE_GLASS_NATIVE=1x restores t118's 1x view
+ * upsampled into the shapes (soft rims at 3x), for comparison. */
+static int fg_nx_legacy(void) { const char *v = getenv("FROSTLINE_GLASS_NATIVE"); return v && !strcmp(v, "1x"); }
+/* the native render's own state: the slot's luma (held, as the presented frames measured it) without touching the slot's tile cache */
+static fg_state fg_nx_st;
 /* d (n px per point; n in (1, 3], 1.5 for a 0.5 backdrop at 3x) -> fg_nx1 at 1x covering d; *x0,*y0,*w,*h: its rect in 1x px.
  * Each 1x pixel is the mean of the device pixels whose centres fall in it (the nearest one when none does). fg_nxo keeps the
  * unshaded copy. */
@@ -481,9 +488,10 @@ static void fg_load_tuning(void) {
 #define K(name, field) if (!strcmp(k, name)) fg_tune.field = v;
         K("nativehighlight", native_highlight) K("nativeface", native_face) K("bgra", bgra) K("halfres", half_res) K("halfband", half_band_pt) K("inner", inner_scale) K("exp", lens_exp) K("outer", outer_scale) K("rim", rim_intensity)
         K("rimband", rim_band_pt) K("rimcolor", rim_color_mix) K("shadow", shadow_opacity) K("sharp", sharp_band_pt)
+        K("shmodel", shadow_model) K("shgain", shadow_gain) K("shsigk", shadow_sigk) K("shoff", shadow_off_pt) K("shpow", shadow_pow)
         K("tinton", tint_on) K("smoothon", smooth_on) K("smoothscale", smooth_scale) K("morphmatch", morph_match) K("devout", devout_on) K("smoothlattice", smooth_lattice)
         K("sig0", pm_sig0) K("sigk", pm_sigk) K("sigkl", pm_sigk_l) K("chan", pm_chan) K("chanl", pm_chan_l) K("mk", pm_mk) K("mkl", pm_mk_l)
-        K("adlmax", ad_lmax) K("adlmaxl", ad_lmax_l) K("chann", pm_chan_n) K("sigkn", pm_sigk_n) K("adrel", ad_rel) K("adrell", ad_rel_l) K("adw0", ad_w0) K("adw", ad_w) K("adspan", ad_span) K("adf0", ad_f0) K("adf", ad_f) K("adlb0", ad_lb0) K("adbl", ad_bl) K("adlf0", ad_lf0) K("adfl", ad_fl) K("chcap", ch_cap)
+        K("adlmax", ad_lmax) K("adlwmin", ad_lwmin) K("adlmaxl", ad_lmax_l) K("chann", pm_chan_n) K("sigkn", pm_sigk_n) K("adrel", ad_rel) K("adrell", ad_rel_l) K("adw0", ad_w0) K("adw", ad_w) K("adspan", ad_span) K("adf0", ad_f0) K("adf", ad_f) K("adlb0", ad_lb0) K("adbl", ad_bl) K("adlf0", ad_lf0) K("adfl", ad_fl) K("chcap", ch_cap)
 #undef K
     }
     fclose(f);
@@ -555,7 +563,7 @@ static void fg_load_hints(uint64_t now) {
                 PF("BlurRadius", blur) PF("FaceColorMatrixBlack", black) PF("FaceColorMatrixWhite", white) PF("FaceColorMatrixSaturation", sat)
                 PF("FaceOpacity", face_op) PF("InnerRefractionAmount", in_amt) PF("InnerRefractionHeight", in_h) PF("OuterRefractionAmount", out_amt)
                 PF("OuterRefractionHeight", out_h) PF("RefractionOpacity", refr_op) PF("BleedAmount", bleed) PF("ShadowOpacity", shadow_op)
-                PF("SDRShadowOpacity", sdr_shadow)
+                PF("SDRShadowOpacity", sdr_shadow) PF("ShadowRadius", shadow_r)
 #undef PF
                 if (!strcmp(tok, "FaceColorMatrixFillColor")) sscanf(v, "%f,%f,%f,%f", &m->fill[0], &m->fill[1], &m->fill[2], &m->fill[3]);
                 if (!strcmp(tok, "src")) m->swiftui = !strncmp(v, "swiftui", 7);
@@ -611,7 +619,7 @@ static fg_state *fg_slot_for(float cx, float cy, float w, float h, int k, uint64
         if (s->last < fg_slots[oldest].last) oldest = i;
     }
     if (best < 0) {
-        best = oldest; free(fg_slots[best].st.cache);
+        best = oldest; free(fg_slots[best].st.cache); free(fg_slots[best].st.ring);
         memset(&fg_slots[best], 0, sizeof(fg_slots[best]));
     }
     fg_slot *s = &fg_slots[best];
@@ -818,7 +826,11 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         if (fg_nx_log++ < 8) fprintf(stderr, "frostline-glass-ca native: scale %.3f not drawn (off=%d)\n", scale, fg_nx_off());
         return;
     }
-    if (up == 1 && (k < 1 || k > 8 || fabsf(k * scale - 1.f) > 0.02f)) return;
+    /* lab 2 t129: a native render of a glass whose backdrop scale was not lifted (0.25 at 3x = 0.75 px per point: Wikipedia's context
+     * menu) returned untouched here, so native shots had no menu platter. fg_render now shades at any px per point: drawn directly. */
+    const int nx_sub = fg_render_n > 1 && scale < 0.99f && scale >= 0.2f && !fg_nx_off() && !fg_nx_legacy();
+    if (nx_sub) { k = 1; up = scale; }
+    if (up == 1 && !nx_sub && (k < 1 || k > 8 || fabsf(k * scale - 1.f) > 0.02f)) return;
     /* phase I (MEASURED l2i-c3): a glass layer whose backdrop scale is not lifted yet (0.25/0.5: app start, layers UIKit creates
      * while a sheet is presented) can be handed a device-sized output (409x876 at origin -1,-1) instead of one in its
      * 1/k pixel space; drawn there, the glass landed at 1/k of its position (stray 22 px discs at half the 44 pt discs'
@@ -1025,11 +1037,14 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         sh.pm = 1; sh.pm_black = g_mat->black; sh.pm_white = g_mat->white; sh.pm_sat = g_mat->sat > 0 ? g_mat->sat : 1.f;
         memcpy(sh.pm_fill, g_mat->fill, sizeof(sh.pm_fill)); sh.pm_blur = g_mat->blur; sh.pm_refr = g_mat->refr_op;
         if (!(sh.pm_white > sh.pm_black)) sh.pm = 0;
+        sh.pm_shadow = g_mat->sdr_shadow > 0 && g_mat->sdr_shadow < 1 ? g_mat->sdr_shadow : 0;   /* lab 2 t128: the group's own shadow */
+        sh.pm_shadow_r = g_mat->shadow_r > 0 && g_mat->shadow_r < 200 ? g_mat->shadow_r : 0;
     }
     fg_state *st = fg_slot_for(sh.x[0] + sh.w[0] / 2, sh.y[0] + sh.h[0] / 2, sh.w[0], sh.h[0], kpass, now);
     double t0 = (double)fg_now();
     /* the device-pixel destination: the filter destination itself (k = 1) or its upsampled copy */
     uint8_t *top = d.px; long tst = d.st; int tx0 = d.x0, ty0 = d.y0, tw = d.w, th = d.h;
+    const int nx_legacy = up > 1 && fg_nx_legacy(), nx_direct = (up > 1 || nx_sub) && !nx_legacy;   /* lab 2 t129 */
     if (k > 1) {
         /* phase D (MEASURED g49: up to ~20 ms/call when the whole 327x642 output was resampled at k = 4): resample only
          * the input's rect within the output */
@@ -1040,8 +1055,13 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         if (!fg_upsample(&d, k, &top, &tst)) return;
         tx0 = d.x0 * k; ty0 = d.y0 * k; tw = d.w * k; th = d.h * k;
     }
-    if (up > 1) {   /* lab 2 t118: the 1x view of the capture box (in the output, N px) */
+    if (up > 1 || nx_sub) {   /* lab 2 t118: the 1x view of the capture box (in the output, N px); t129: or its own scale */
         int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sx1 = sx + RD(int, s0, 0x28), sy1 = sy + RD(int, s0, 0x2c);
+        {   /* lab 2 t128: and the shadow's box (points x N), so the native shot draws the shadow as far as the 1x frame does */
+            float bx0, by0, bx1, by1; fg_shadow_box(&sh, &fg_tune, &bx0, &by0, &bx1, &by1);
+            int qx0 = (int)floorf(bx0 * up), qy0 = (int)floorf(by0 * up), qx1 = (int)ceilf(bx1 * up), qy1 = (int)ceilf(by1 * up);
+            if (qx0 < sx) sx = qx0; if (qy0 < sy) sy = qy0; if (qx1 > sx1) sx1 = qx1; if (qy1 > sy1) sy1 = qy1;
+        }
         if (sx < d.x0) sx = d.x0; if (sy < d.y0) sy = d.y0; if (sx1 > d.x0 + d.w) sx1 = d.x0 + d.w; if (sy1 > d.y0 + d.h) sy1 = d.y0 + d.h;
         if (sx1 <= sx || sy1 <= sy) return;
         /* an output wider or taller than the screen at this factor is in another pixel space (phase I's device-sized output for an
@@ -1051,16 +1071,19 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             return;
         }
         d.px += (long)(sy - d.y0) * d.st + (long)(sx - d.x0) * 4; d.x0 = sx; d.y0 = sy; d.w = sx1 - sx; d.h = sy1 - sy;
+        if (!nx_legacy) { top = d.px; tst = d.st; tx0 = d.x0; ty0 = d.y0; tw = d.w; th = d.h; }   /* lab 2 t129: shaded at N */
+        else {
         if (!fg_nx_down(&d, up, &tx0, &ty0, &tw, &th)) return;
         top = fg_nx1; tst = (long)tw * 4;
+        }
         if (fg_nx_log++ < 8) fprintf(stderr, "frostline-glass-ca native: scale %.2f out=%d,%d %dx%d view=%d,%d %dx%d first=%.1f,%.1f,%.1fx%.1f\n",
                                      up, d.x0, d.y0, d.w, d.h, tx0, ty0, tw, th, sh.x[0], sh.y[0], sh.w[0], sh.h[0]);
     }
-    if (fg_dump_on) fg_dump(top, tst, tx0, ty0, tw, th, &sh, st, (int)(((fg_slot *)((char *)st - offsetof(fg_slot, st))) - fg_slots));
+    if (fg_dump_on && !nx_direct) fg_dump(top, tst, tx0, ty0, tw, th, &sh, st, (int)(((fg_slot *)((char *)st - offsetof(fg_slot, st))) - fg_slots));
     fg_stats stats;
     /* SHOWCASE-1 x-ray: off unless FROSTLINE_GLASS_DIAG_DIR is set and its frostline-glass-xray-on exists; then one recorded (cache-bypassing, byte-identical) render per slot per arming */
     fg_xray xrb; float *xplanes = NULL; int xslot = (int)(((fg_slot *)((char *)st - offsetof(fg_slot, st))) - fg_slots);
-    if (fg_xray_on && xslot >= 0 && xslot < 24 && !(fg_xray_done & (1u << xslot)) && tw > 0 && th > 0) {
+    if (fg_xray_on && !nx_direct && xslot >= 0 && xslot < 24 && !(fg_xray_done & (1u << xslot)) && tw > 0 && th > 0) {
         size_t pn = (size_t)tw * th * 4;
         xplanes = calloc(pn * 9, sizeof(float));
         if (xplanes) {
@@ -1070,10 +1093,23 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             fg_xray_req = &xrb;
         }
     }
+    fg_shadow_soft_clip = k > 1 || up > 1 || nx_sub;   /* lab 2 t128: those destinations are windows into the output */
+    fg_screen_w = FL_SCREEN_PX_W * (k > 1 ? k : 1); fg_screen_h = FL_SCREEN_PX_H * (k > 1 ? k : 1);
+    if (nx_direct) {   /* lab 2 t129: N px per point; the slot's luma, held */
+        fg_screen_w = (int)lrintf(FL_SCREEN_PX_W * up); fg_screen_h = (int)lrintf(FL_SCREEN_PX_H * up);
+        fg_nx_st.used = st->used; fg_nx_st.L_cur = st->L_cur; fg_nx_st.L_target = st->L_target; fg_nx_st.L_pending = st->L_pending;
+        fg_nx_st.last_luma_ns = st->last_luma_ns; fg_nx_st.last_ease_ns = st->last_ease_ns;
+        int fz = fg_cpu_freeze; fg_cpu_freeze = 1; fg_pxpt = up;
+        fg_render(top, tst, tx0, ty0, tw, th, &sh, &fg_tune, &fg_nx_st, now, &stats);
+        fg_pxpt = 1.f; fg_cpu_freeze = fz;
+    } else
     fg_render(top, tst, tx0, ty0, tw, th, &sh, &fg_tune, st, now, &stats);
+    fg_shadow_soft_clip = 0;
     {   /* lab 4 L4-0089: fg_render reads and writes the shapes' union grown by m = 0.2 h; the face's easing marks it animated */
         float m = 0.2f * sh.hh;
         for (int q = 0; q < sh.n; q++) fg_area_add(&area, sh.x[q] - m, sh.y[q] - m, sh.w[q] + 2 * m, sh.h[q] + 2 * m);
+        float bx0, by0, bx1, by1; fg_shadow_box(&sh, &fg_tune, &bx0, &by0, &bx1, &by1);   /* lab 2 t128: and the shadow beyond it */
+        fg_area_add(&area, bx0, by0, bx1 - bx0, by1 - by0);
         area.anim = st->L_cur != st->L_target;
     }
     fg_xray_req = NULL;
@@ -1081,6 +1117,9 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     if (tint_m && fg_tune.tint_on >= 0.5f) {   /* lab 2 glass phase M: SwiftUI tint over the glass (glass_hint.m "T") */
         fg_shape ts = sh;
         if (k > 1) for (int q = 0; q < ts.n; q++) { ts.x[q] *= k; ts.y[q] *= k; ts.w[q] *= k; ts.h[q] *= k; }
+        if (nx_direct) for (int q = 0; q < ts.n; q++) {   /* lab 2 t129 */
+            ts.x[q] *= up; ts.y[q] *= up; ts.w[q] *= up; ts.h[q] *= up; for (int c = 0; c < 4; c++) if (ts.cr[q][c] > 0) ts.cr[q][c] *= up;
+        }
         fg_tint_over(top, tst, tx0, ty0, tw, th, &ts, tint_m, tint_op, &stats);
         x_tint = 1;
     }
@@ -1097,7 +1136,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             if (lx < ux0 || lx > ux1 || ly < uy0 || ly > uy1) continue;
             fg_stats ls;
             { float lm = 3 * 2.f + 1; fg_area_add(&area, l->x - lm, l->y - lm, l->w + 2 * lm, l->h + 2 * lm); }   /* L4-0089 */
-            fg_lens(top, tst, tx0, ty0, tw, th, l->x, l->y, l->w, l->h, 2.f, 1.08f, 0.135f, &ls);
+            { float u = nx_direct ? up : 1.f; fg_lens(top, tst, tx0, ty0, tw, th, l->x * u, l->y * u, l->w * u, l->h * u, 2.f * u, 1.08f, 0.135f, &ls); }
             x_lens = 1;
             fg_t.lcalls++; fg_t.lens += ls.blur_ms;
         }
@@ -1122,7 +1161,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         free(xplanes);
     }
     if (k > 1) fg_downsample(&d, k);
-    if (up > 1) fg_nx_up(&d, up, tx0, ty0, tw, th, &sh);   /* lab 2 t118 */
+    if (nx_legacy) fg_nx_up(&d, up, tx0, ty0, tw, th, &sh);   /* lab 2 t118 (t129: FROSTLINE_GLASS_NATIVE=1x only) */
     fg_t.calls++; fg_t.reused += stats.reused; fg_t.capture += stats.capture_ms; fg_t.blur += stats.blur_ms;
     fg_t.shade += stats.shade_ms; fg_t.total += ((double)fg_now() - t0) / 1e6; fg_t.px += stats.region_px;
     if (fg_t.calls <= 12 || fg_t.calls % 50 == 0 || fg_new_geometry(H, cx0, cy0, cw, ch, best))

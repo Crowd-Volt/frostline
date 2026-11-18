@@ -14,11 +14,21 @@
 #include <pthread.h>
 #include <stdlib.h>
 #include <notify.h>
+#include <dispatch/dispatch.h>
 
 static volatile int frostline_uikit_marked;
+static volatile int frostline_main_queue_ran;
+
+static void frostline_main_queue_mark(void *unused) { (void)unused; __atomic_store_n(&frostline_main_queue_ran, 1, __ATOMIC_RELEASE); }
 
 static void *frostline_ax_loaded_main(void *unused) {
     (void)unused;
+    /* lab 2 t133: nothing below may run while dyld still runs the app's initializers. libAccessibility's first calls dlopen;
+     * if an image's +load also calls dlopen on the main thread, the two threads take dyld's lock and the ObjC load lock in
+     * opposite orders and the app hangs before it checks in (SwiftRadio with LNPopupUI: XCTest "does not have a process ID",
+     * MEASURED t133 y1, CPU flat, main thread in notifyObjCInit -> +load -> dlopen, this thread in dlopen -> notifyObjCInit).
+     * The main queue drains only once main() runs the main run loop, after every initializer: wait for it (5 min bound). */
+    for (int i = 0; i < 6000 && !__atomic_load_n(&frostline_main_queue_ran, __ATOMIC_ACQUIRE); i++) usleep(50000);
     /* as C104: automation on (testmanagerd set it before the launch) or application accessibility on; the app's direct-mode
      * preference cache can lag the latter (C104 note), so automation alone is enough */
     unsigned char (*app_ax)(void) = NULL, (*automation)(void) = NULL;
@@ -53,6 +63,7 @@ static void frostline_uikit_image(const struct mach_header *mh, intptr_t slide) 
      * DisplayHost cannot post it itself (notify_post status 9: no notifyd connection, MEASURED u49d). */
     const char *on = getenv("LINUX_DISPLAY_AX_LOADED_ON_CHECKIN"), *svc = getenv("XPC_SERVICE_NAME");
     if (on && !strcmp(on, "1") && svc && !strncmp(svc, "UIKitApplication:", 17)) {
+        dispatch_async_f(dispatch_get_main_queue(), NULL, frostline_main_queue_mark);
         pthread_t t;
         if (!pthread_create(&t, NULL, frostline_ax_loaded_main, NULL)) pthread_detach(t);
     }

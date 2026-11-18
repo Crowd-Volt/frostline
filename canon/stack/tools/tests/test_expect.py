@@ -1,0 +1,143 @@
+"""lab 5 r5: a drive step states what it expects; when that does not happen the run stops with a named failure, a
+screenshot and the tree (lab 3 ft2: a search result came later than a fixed wait and the take recorded nothing)."""
+import argparse
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent.parent
+os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
+_state = tempfile.TemporaryDirectory()
+os.environ.setdefault('FROSTLINE_STATE', _state.name)
+spec = importlib.util.spec_from_file_location('fl_expect', HERE / 'frostline.py')
+fl = importlib.util.module_from_spec(spec)
+sys.argv = ['frostline']
+spec.loader.exec_module(fl)
+
+
+def node(i, label):
+    return {'i': i, 'label': label, 'vis': True, 'c': [10, 10 + i], 'f': [0, i, 20, 20], 'cls': 'V'}
+
+
+class Device:
+    """a fake screen: labels and pixels that change at a set (host) time"""
+
+    def __init__(self, scale=1):
+        self.t, self.scale = 1000.0, scale
+        self.labels, self.pixels = ['Home', 'Search'], b'A'
+        self.events = []   # (at host time, labels or None, pixels or None)
+        self.run = tempfile.mkdtemp(prefix='fl-expect-')
+
+    def tick(self, d):
+        self.t += d
+        for ev in [e for e in self.events if e[0] <= self.t]:
+            self.events.remove(ev)
+            if ev[1] is not None:
+                self.labels = ev[1]
+            if ev[2] is not None:
+                self.pixels = ev[2]
+
+    def patches(self):
+        return [mock.patch.object(fl, 'live_session', return_value={'run': self.run}),
+                mock.patch.object(fl, 'session_time_scale', return_value=self.scale),
+                mock.patch.object(fl.time, 'time', lambda: self.t), mock.patch.object(fl.time, 'sleep', self.tick),
+                mock.patch.object(fl, 'get_tree', side_effect=lambda s, *a, **k: {'nodes': [node(i, l) for i, l in enumerate(self.labels)]}),
+                mock.patch.object(fl, 'frame_bytes', side_effect=lambda s: self.pixels * 16),
+                mock.patch.object(fl, 'content_sha', side_effect=lambda raw: raw[:1]),
+                mock.patch.object(fl, 'png_bytes', side_effect=lambda raw, **k: b'PNG' + raw[:1]),
+                mock.patch.object(fl, 'fixture', return_value=None)]
+
+
+class Expectations(unittest.TestCase):
+    def device(self, scale=1):
+        d = Device(scale)
+        for p in d.patches():
+            p.start()
+            self.addCleanup(p.stop)
+        fl.DUR_ECHO.clear()
+        return d
+
+    def test_label_that_appears_late_is_waited_for_not_assumed(self):
+        d = self.device()
+        d.events.append((d.t + 7.0, ['Home', 'Factory Town'], b'B'))   # later than a "sleep 5" would have allowed
+        r = fl.Expect({'run': d.run}, visible=['Factory Town'], timeout=20, step='search').arm().check()
+        self.assertEqual(r['step'], 'search')
+        self.assertGreaterEqual(r['waited_app_ms'], 6900)
+        self.assertLess(r['waited_app_ms'], 7700)
+
+    def test_unmet_expectation_stops_with_name_screenshot_tree_and_what_is_on_screen(self):
+        d = self.device()
+        with self.assertRaises(fl.Fail) as e:
+            fl.Expect({'run': d.run}, visible=['Factory Town'], timeout=3, step='search').arm().check()
+        f = e.exception
+        self.assertEqual(f.kind, 'expectation')
+        self.assertEqual(fl.EXIT['expectation'], 16)
+        self.assertEqual(fl.EXIT['not-navigated'], 15)   # canon4.37.5: two kinds never share an exit code
+        self.assertIn("step 'search'", f.message)
+        self.assertIn("visible 'Factory Town'", f.message)
+        self.assertEqual(f.extra['unmet'], ["visible 'Factory Town'"])
+        self.assertEqual(f.extra['visible'], ['Home', 'Search'])
+        self.assertTrue(Path(f.extra['screenshot']).read_bytes().startswith(b'PNG'))
+        self.assertEqual([n['label'] for n in json.loads(Path(f.extra['tree']).read_text())], ['Home', 'Search'])
+        self.assertIn('search', Path(f.extra['screenshot']).name)
+        self.assertIn('expectation', fl.NEXT_BY_KIND)
+
+    def test_change_is_measured_from_before_the_action(self):
+        d = self.device()
+        e = fl.Expect({'run': d.run}, change=True, timeout=2, step='tap').arm()
+        d.pixels = b'B'               # the action changed the screen at once, before check() starts
+        self.assertEqual(e.check()['met'], ['the screen changes'])
+        still = fl.Expect({'run': d.run}, change=True, timeout=2, step='dead-tap').arm()
+        with self.assertRaises(fl.Fail) as x:
+            still.check()
+        self.assertEqual(x.exception.extra['unmet'], ['the screen changes'])
+
+    def test_change_on_a_screen_that_was_already_moving_is_flagged(self):
+        d = self.device()
+        looks = iter([b'A', b'B', b'C', b'C'])
+        with mock.patch.object(fl, 'frame_bytes', side_effect=lambda s: next(looks) * 16):
+            r = fl.Expect({'run': d.run}, change=True, timeout=2, step='tap').arm().check()
+        self.assertIn('already changing', r['note'])
+
+    def test_gone_and_navigated(self):
+        d = self.device()
+        d.events.append((d.t + 1.0, ['Event', 'Buy', 'Sell', 'Tickets'], b'B'))
+        r = fl.Expect({'run': d.run}, gone=['Search'], navigated=True, timeout=5, step='open').arm().check()
+        self.assertEqual(len(r['met']), 2)
+        with self.assertRaises(fl.Fail) as x:   # the same labels: not another screen
+            fl.Expect({'run': d.run}, navigated=True, timeout=1, step='stay').arm().check()
+        self.assertEqual(x.exception.extra['unmet'], ['another screen (navigated)'])
+
+    def test_timeout_is_app_time_under_a_time_scale(self):
+        d = self.device(scale=16)
+        d.events.append((d.t + 40.0, ['Done'], b'B'))    # 40 s on the host = 2.5 s for the app
+        r = fl.Expect({'run': d.run}, visible=['Done'], timeout=3, step='slow').arm().check()
+        self.assertAlmostEqual(r['waited_app_ms'], 2500, delta=60)
+        self.assertAlmostEqual(r['waited_wall_ms'], 40000, delta=900)
+        d2 = self.device(scale=16)
+        with self.assertRaises(fl.Fail) as x:
+            fl.Expect({'run': d2.run}, visible=['Done'], timeout='wall:16s', step='short').arm().check()
+        self.assertEqual(x.exception.extra['waited_app_ms'], 1000)
+        self.assertEqual(x.exception.extra['time_scale'], 16)
+
+    def test_action_options_and_the_verb(self):
+        d = self.device()
+        a = argparse.Namespace(expect_visible=None, expect_gone=None, expect_change=False, expect_navigated=False)
+        self.assertIsNone(fl.Expect.from_args(a))
+        a = argparse.Namespace(expect_visible=['Home'], expect_gone=None, expect_change=False, expect_navigated=False,
+                               expect_timeout=None, step='s1', expect_contains=False)
+        self.assertEqual(fl.Expect.from_args(a).arm().check()['step'], 's1')
+        with self.assertRaises(fl.Fail) as x:
+            fl.cmd_expect(argparse.Namespace(visible=None, gone=None, change=False, navigated=False, timeout=None, step=None, contains=False))
+        self.assertEqual(x.exception.kind, 'usage')
+        r = fl.cmd_expect(argparse.Namespace(visible=['Search'], gone=['Loading'], change=False, navigated=False, timeout=2, step='ready', contains=False))
+        self.assertTrue(r['ok'])
+
+
+if __name__ == '__main__':
+    unittest.main()

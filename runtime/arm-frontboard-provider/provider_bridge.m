@@ -774,6 +774,17 @@ int cv_provider_bridge_set_foreground(void *opaque,int foreground,const char *wh
         } @catch(NSException *exception){(void)exception;return EPROTO;}
     }
 }
+int cv_provider_bridge_set_deactivation(void *opaque,unsigned long long mask,int on,const char *why) {   /* lab 2 t120 */
+    if(!opaque)return EINVAL;
+    @autoreleasepool {
+        @try {
+            CVProviderBridge *bridge=(__bridge CVProviderBridge *)opaque;
+            CVFrontBoardHostScene *target=[bridge openURLTarget];
+            if(!target)return EAGAIN;
+            return [target setDeactivationReasons:mask on:on!=0 why:[NSString stringWithUTF8String:why?why:"host"]];
+        } @catch(NSException *exception){(void)exception;return EPROTO;}
+    }
+}
 int cv_provider_bridge_send_actions(void *opaque,void *actions) {   /* lab 2 C51 */
     if(!opaque||!actions)return EINVAL;
     @autoreleasepool {

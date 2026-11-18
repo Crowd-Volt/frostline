@@ -1,5 +1,5 @@
 """`frostline skill`: prints where the agent cheat sheet is, installs it only where asked, and the skill stays in shape
-(frontmatter, under 200 lines, every `frostline <cmd>` it shows is a real command or one it marks as a later release)."""
+(frontmatter, under 240 lines, every `frostline <cmd>` it shows is a real command or one it marks as a later release)."""
 import contextlib
 import io
 import json
@@ -83,7 +83,7 @@ class SkillFile(unittest.TestCase):
         m = re.match(r'---\nname: frostline\ndescription: (.+)\n---\n', text)
         self.assertTrue(m, 'SKILL.md needs name/description frontmatter')
         self.assertGreater(len(m.group(1)), 80)
-        self.assertLess(len(text.splitlines()), 200)
+        self.assertLess(len(text.splitlines()), 240)   # the first-hour path and the release table earn 40 lines
         self.assertLessEqual(len((KIT / 'docs/agent/AGENTS.md').read_text().splitlines()), 40)
 
     def test_commands_exist(self):

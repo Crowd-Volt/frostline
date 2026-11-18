@@ -65,16 +65,32 @@ def strip_global_flags(argv):
 def mcp_line(cfg):
     """The one line that connects an agent (Claude Code) to this box."""
     user = os.environ.get('FROSTLINE_CALLER') or os.environ.get('SUDO_USER') or os.environ.get('USER') or 'you'
-    host = socket.gethostname()
-    try:
-        ip = socket.gethostbyname(host)
-        if ip.startswith('127.'):
-            ip = None
-    except OSError:
-        ip = None
     if user == 'frostline':
         user = 'you'
-    return 'claude mcp add frostline -- ssh %s@%s frostline mcp' % (user, ip or host)
+    return 'claude mcp add frostline -- ssh %s@%s frostline mcp' % (user, connect_host())
+
+
+def connect_host():
+    """lab 4 DOGFOOD-1 #19: a name the laptop knows, not this box's private address (it printed ssh dogfood@192.0.2.28):
+    FROSTLINE_CONNECT_HOST or /etc/frostline/connect-host (the admin's choice), else the box's Tailscale name, else its
+    host name"""
+    v = os.environ.get('FROSTLINE_CONNECT_HOST', '').strip()
+    if not v:
+        try:
+            v = Path('/etc/frostline/connect-host').read_text().strip()
+        except OSError:
+            v = ''
+    if v and all(c.isalnum() or c in '.-_:[]' for c in v):
+        return v
+    try:
+        import subprocess
+        r = subprocess.run(['tailscale', 'status', '--json', '--peers=false'], capture_output=True, timeout=1.5)
+        name = (json.loads(r.stdout or b'{}').get('Self') or {}).get('DNSName') or ''
+        if r.returncode == 0 and name.strip('.'):
+            return name.strip('.').split('.')[0]   # the MagicDNS short name every tailnet machine resolves
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return socket.gethostname()
 
 
 def runtime_layer(cfg):
@@ -672,7 +688,11 @@ HELP = [
                         ('type TEXT · key return', 'type into the focused field, press a key'),
                         ('swipe X1 Y1 X2 Y2 · back', 'swipe, go back'),
                         ('wait-stable', 'wait until the screen stops changing')]),
-    ('When things go wrong', [('doctor', 'check this machine, or explain the last launch'),
+    ('Wait and check', [('wait-for LABEL [--gone]', 'wait until a label is on screen, or has left (no sleeps)'),
+                        ('expect --visible LABEL', 'check a step did what you assumed; also --expect-* on tap, type, swipe'),
+                        ('record DIR --seconds N', 'every frame, with --video a clip'),
+                        ('help time', 'durations and units (app time, wall time)')]),
+    ('When things go wrong', [('doctor [--host]', 'explain the last launch, or check this machine'),
                               ('report', 'one scrubbed, audited bug bundle (.tar.gz) to send us'),
                               ('logs [--native]', "the app's logs"),
                               ('status', 'is something running?')]),
@@ -690,7 +710,8 @@ def help_lines(ui):
         w = 26
         lines += ['  %s %s' % (c.ljust(w), _dim(ui, d)) for c, d in rows]
         lines.append('')
-    lines += [_dim(ui, 'Every command takes --help with examples. Output is JSON when piped, or with --json.')]
+    lines += [_dim(ui, 'Every command takes --help with examples. All commands: frostline help --all (agents: frostline help --json).'),
+              _dim(ui, 'Output is JSON when piped, or with --json.')]
     return lines
 
 

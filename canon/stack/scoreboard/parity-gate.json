@@ -1,7 +1,7 @@
 {
  "version": 1,
  "note": "the last sealed kit's board v2 numbers the release gate compares against (GATE.md). Rewritten at each seal from that kit's majority.json.",
- "seal": "canon 4.37.4 (sealed kit r1, content 7821e3d1dda3), lab 4 installed, majority of 3, rules dfcb9490, 2026-11-17",
+ "seal": "canon 4.37.5 (bar kit r2, content 66cd39776be0; sealed final kit d488cae951e9 = r2 + docs/tools), lab 4 installed, every test with --variant screenscale.1 (the shipped 1x default), majority of 3, rules dfcb9490, 2026-11-18",
  "capture_set": "mac-b1-pinned",
  "index_sha256": "9960fb9bbcd39eb7030c99a195dbd15d76dd9720fd375c5c358eed3bcd8e91d9",
  "min_runs": 3,
@@ -9,11 +9,11 @@
  "scale": 1,
  "agree": {
   "demoprobe": 4,
-  "fluffychat": 1,
+  "fluffychat": 3,
   "icecubes": 0,
   "modalprobe": 7,
   "netnewswire": 0,
-  "parityprobe": 23,
+  "parityprobe": 21,
   "t3code": 2,
   "tapledger": 1,
   "wikipedia": 0

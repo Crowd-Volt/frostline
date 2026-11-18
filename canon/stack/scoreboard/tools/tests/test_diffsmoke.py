@@ -220,7 +220,8 @@ def test_wave7_log_replays_like_wave6():
     shots = [s['screenshot'] for s in steps if 'screenshot' in s]
     assert shots == ['00-first', '01-close', '02-scroll']
     assert {'tap': [357, 144], 'optional': True, 'note': 'mac: press 357 144 (rc ok)'} in steps
-    assert any(s.get('multitouch') == [[[0, 201, 750], [100, 201, 200], [200, 201, 200]]] and s.get('frame_ms') == 8 for s in steps)
+    assert any(s.get('multitouch') == [[[0, 201, 750], [100, 201, 200], [200, 201, 200]]] and s.get('frame_ms') == 8
+               and s.get('semantics') == 'xctest' for s in steps)   # t93: XCTest semantics (#643)
     assert steps[-1] == {'alive': True}
     assert unmapped == []
     wave6 = '== /x/agent-device press 1 2\nrc=0\n/a/mac/00-first.png (1x1)\n'

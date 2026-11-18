@@ -134,6 +134,16 @@ def view_dir(state):
     return Path(state) / 'view'
 
 
+def free_names(n):
+    """lab 4 DOGFOOD-1 #3: the stopped devices a viewer offers to open: on a shared box the member's own (bob, bob-2 ...;
+    shared d1..dN are refused to members there), else d1..dN"""
+    import frostline_users as USERS
+    who = USERS.caller()
+    if who is not None and USERS.multi_user():
+        return USERS.own_devices(who)[:max(1, n)]
+    return ['d%d' % i for i in range(1, n + 1)]
+
+
 def input_refused(state, dev):
     """lab 4 L4-0228 (#438 review H2): live input writes plans straight into the device's folder, past the CLI's ownership
     check, so the same check runs here: (message, next) when this viewer's member may not drive DEV, else None"""
@@ -1480,9 +1490,9 @@ class View:
             if d.get('internal') or d.get('state') in ('ended', 'failed', 'orphaned', None):
                 continue
             rows.append(self._row(did, True, d.get('app'), d.get('state')))
-        for i in range(1, self.slots + 1):
-            if not any(x['id'] == 'd%d' % i for x in rows):
-                rows.append(self._row('d%d' % i, False, None, 'free'))
+        for name in free_names(self.slots):
+            if not any(x['id'] == name for x in rows):
+                rows.append(self._row(name, False, None, 'free'))
         return rows
 
     @staticmethod

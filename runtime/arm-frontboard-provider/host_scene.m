@@ -1225,6 +1225,50 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     [self record:@{@"event":@"scene-home-sent",@"foreground":@(foreground),@"why":why ?: @""}];
     return 0;
 }
+/* lab 2 t120: SpringBoard deactivates the frontmost application's scene while it presents a system alert (a CFUserNotification,
+ * tccd's permission prompt): the scene settings gain a deactivation reason (UIApplicationSceneDeactivationReason systemModalAlert,
+ * 12, in 23F77's reason table) and lose it when the alert goes. The app sees foreground-inactive (willResignActive / sceneWill-
+ * ResignActive) and UIKit suppresses its keyboard meanwhile (the reason is outside UIApplicationSceneDeactivationReasonMask-
+ * LessKeyboardSuppression): on Apple's simulator XCTest reports the app's keyboard keys not hittable under such an alert while
+ * the app's own buttons stay hittable (MEASURED, board v2 Ice Cubes 00-first). Same settings-diff path as C106. */
+- (int)setDeactivationReasons:(unsigned long long)mask on:(BOOL)on why:(NSString *)why {
+    id connection=nil,identity=nil,settings=nil;
+    @synchronized(self) {
+        if (_closed || !_createSent || !_connection || !_identity || !_sceneSettings) return EAGAIN;
+        connection=_connection; identity=_identity; settings=_sceneSettings;
+        if ([_parameters respondsToSelector:@selector(settings)] && [_parameters settings]) settings=[_parameters settings];
+    }
+    if (!signature(settings,@selector(deactivationReasons),"Q16@0:8")) return EPROTO;
+    unsigned long long was=[settings deactivationReasons], want=on ? (was|mask) : (was&~mask);
+    if (want==was) { fprintf(stderr,"frostline-scene-deactivation reasons=0x%llx why=%s: no change\n",was,why.UTF8String); return 0; }
+    Class diffs=NSClassFromString(@"FBSSceneSettingsDiff"); id updated=nil, diff=nil; NSString *refused=nil;
+    @try {
+        id mutable=[settings mutableCopy];
+        if (!signature(mutable,@selector(setDeactivationReasons:),"v24@0:8Q16")) refused=@"settings ABI differs";
+        else {
+            [mutable setDeactivationReasons:want];
+            updated=[mutable copy]; diff=[diffs diffFromSettings:settings toSettings:updated];
+            if (!diff) refused=@"no diff";
+        }
+    } @catch(NSException *exception) { refused=exception.name ?: @"NSException"; }
+    id remote=(!refused && signature(connection,@selector(remoteTarget),"@16@0:8")) ? [connection remoteTarget] : nil;
+    if (!refused && (!remote || ![remote respondsToSelector:@selector(sceneID:updateWithSettingsDiff:transitionContext:completion:)])) refused=@"no remote updater";
+    if (refused) {
+        fprintf(stderr,"frostline-scene-deactivation refused why=%s error=%s\n",why.UTF8String,refused.UTF8String);
+        return EPROTO;
+    }
+    @synchronized(self) {
+        _sceneSettings=updated;
+        id mp=[_parameters mutableCopy];
+        if ([mp respondsToSelector:@selector(setSettings:)]) { ((void (*)(id,SEL,id))objc_msgSend)(mp,@selector(setSettings:),updated); _parameters=[mp copy]; }
+    }
+    [(id<CVPinnedSceneSettingsUpdater>)remote sceneID:identity updateWithSettingsDiff:diff transitionContext:nil completion:^(NSError *error) {
+        if (error) fprintf(stderr,"frostline-scene-deactivation completion error=%s\n",error.localizedDescription.UTF8String);
+    }];
+    fprintf(stderr,"frostline-scene-deactivation sent reasons=0x%llx->0x%llx why=%s\n",was,want,why.UTF8String);
+    [self record:@{@"event":@"scene-deactivation-sent",@"reasons":@(want),@"why":why ?: @""}];
+    return 0;
+}
 /* lab 2 C18: FrontBoard's open of a URL whose handler is the already-running application: SpringBoard sends the scene a
  * UIOpenURLAction (UIKit then calls scene:openURLContexts: / application:openURL:options:). Same workspace connection and
  * scene identity the host created; the action is the genuine class, built from the URL alone. */

@@ -24,6 +24,7 @@
  * else Default), deny = the refusal (with Other: Default, else Alternate; without: Alternate, else cancel). */
 #import <Foundation/Foundation.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/message.h>   /* lab 2 t119 */
 #import <CoreText/CoreText.h>
 #include <mach/mach.h>
 #include <pthread.h>
@@ -32,6 +33,9 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdlib.h>
 #include "screen_geometry.h"
 
 #define SA_LOG(...) fprintf(stderr, "frostline-system-alert " __VA_ARGS__)
@@ -201,6 +205,29 @@ static void sa_write_state(const char *state, int answer) {
 }
 
 static CGImageRef sa_icon_image(NSString *path);
+static id sa_filter(NSString *type, NSDictionary *values) {
+    Class fc = NSClassFromString(@"CAFilter");
+    id f = fc ? ((id (*)(id, SEL, id))objc_msgSend)((id)fc, sel_registerName("filterWithType:"), type) : nil;
+    for (NSString *k in values) [f setValue:values[k] forKey:k];
+    return f;
+}
+static CALayer *sa_glass_backdrop(BOOL dark) {
+    const char *on = getenv("LINUX_DISPLAY_ALERT_GLASS");
+    Class bc = NSClassFromString(@"CABackdropLayer");
+    if ((on && !strcmp(on, "0")) || !bc) return nil;
+    CALayer *g = [CALayer layer];
+    CALayer *b = [bc layer];
+    id blur = sa_filter(@"gaussianBlur", @{@"inputRadius": @18.0, @"inputNormalizeEdges": @YES}),
+       sat = sa_filter(@"colorSaturate", @{@"inputAmount": @1.8});
+    if (!blur || !sat) return nil;
+    b.filters = @[blur, sat];
+    [b setValue:@0.5 forKey:@"scale"];
+    CALayer *tint = [CALayer layer];
+    tint.backgroundColor = dark ? sa_rgba(0.11, 0.11, 0.12, 0.62) : sa_rgba(1, 1, 1, 0.62);
+    b.frame = tint.frame = CGRectMake(0, 0, 1, 1);
+    [g addSublayer:b]; [g addSublayer:tint];
+    return g;
+}
 
 /* Builds the alert in the overlay with iOS 26's SpringBoard alert metrics (lab 2 t117; was a 300 pt platter with centred
  * text, so a flow written on Apple's simulator tapped beside or below the buttons: Overland's "Allow" at 275,563 missed
@@ -219,7 +246,9 @@ static void sa_draw(void) {
     CALayer *root = sa_alert_root;
     BOOL dark = sa_dark();
     CGColorRef label = dark ? sa_rgba(1, 1, 1, 1) : sa_rgba(0, 0, 0, 1);
-    CGColorRef secondary = dark ? sa_rgba(0.922, 0.922, 0.961, 0.6) : sa_rgba(0.235, 0.235, 0.263, 0.6);
+    /* lab 2 t119: the message's secondary label is 85 % opaque on the glass (MEASURED Overland, Apple's darkest message pixel
+     * (88,95,92) on the platter, ours (128,128,132) at 60 %) */
+    CGColorRef secondary = dark ? sa_rgba(0.922, 0.922, 0.961, 0.85) : sa_rgba(0.235, 0.235, 0.263, 0.85);
     const CGFloat W = 320, tin = 30, tw = W - 2 * tin, bin = 16, bw = W - 2 * bin, bh = 48, gap = 8, icon = 64;
     NSAttributedString *title = sa_text_aligned(sa_cur.title, 17, YES, label, kCTTextAlignmentNatural, 0),
                        *msg = sa_text_aligned(sa_cur.message, 15, NO, secondary, kCTTextAlignmentNatural, 0);
@@ -233,6 +262,13 @@ static void sa_draw(void) {
     CALayer *plat = [CALayer layer];
     plat.backgroundColor = dark ? sa_rgba(0.17, 0.17, 0.18, 0.97) : sa_rgba(0.925, 0.925, 0.925, 0.98);
     plat.cornerRadius = 34; plat.masksToBounds = YES;
+    /* lab 2 t119: iOS 26's alert platter is glass: what is beneath shows through, blurred (MEASURED Overland: Apple's platter
+     * takes the map's blue, (212,237,246) over the map against (229,233,232) over the grey header; ours was a flat 235).
+     * The render server's classic backdrop path, which DisplayHost's CPU renderer composites (as glass_shim.m does for
+     * UIGlassEffect): a backdrop sampling the screen beneath at half resolution, gaussianBlur + colorSaturate, then a light
+     * tint. LINUX_DISPLAY_ALERT_GLASS=0 = the opaque platter, as before. */
+    CALayer *glass = sa_glass_backdrop(dark);
+    if (glass) { plat.backgroundColor = NULL; [plat addSublayer:glass]; }
     CALayer *content = [CALayer layer];
     CGFloat base = sa_cur.icon ? 20 + icon + 42.33 : 37.33;   /* the first text baseline */
     CGRect tf = CGRectZero, mf = CGRectZero;
@@ -271,6 +307,8 @@ static void sa_draw(void) {
     top = round(top * 3) / 3;   /* on Apple's 1/3 pt grid */
     CGRect pf = CGRectMake(floor((FL_SCREEN_PT_W - W) / 2), top, W, H);
     plat.frame = pf; content.frame = plat.bounds;
+    for (CALayer *l in plat.sublayers) if (l != content) {   /* lab 2 t119: the glass layers */
+        l.frame = plat.bounds; for (CALayer *c in l.sublayers) c.frame = l.bounds; }
     for (int i = 0; i < sa_cur.nbuttons; i++) {
         CALayer *b = [CALayer layer]; b.frame = local[i]; b.cornerRadius = bh / 2;
         b.backgroundColor = dark ? sa_rgba(1, 1, 1, 0.12) : sa_rgba(0, 0, 0, 0.12);
@@ -291,7 +329,18 @@ static void sa_draw(void) {
     if (img) CGImageRelease(img);
 }
 
+/* lab 2 t120: while an alert is up the frontmost app's scene is deactivated (systemModalAlert, 12), as SpringBoard does
+ * (display.c linux_display_scene_deactivation -> host_scene.m). Off: LINUX_DISPLAY_ALERT_DEACTIVATE=0. */
+static void sa_scene_deactivation(int on) {
+    static int enabled = -1;
+    if (enabled < 0) { const char *v = getenv("LINUX_DISPLAY_ALERT_DEACTIVATE"); enabled = !(v && !strcmp(v, "0")); }
+    if (!enabled) return;
+    int (*fn)(unsigned long long, int, const char *) = (int (*)(unsigned long long, int, const char *))dlsym(RTLD_DEFAULT, "linux_display_scene_deactivation");
+    int e = fn ? fn(1ull << 12, on, on ? "system-alert" : "system-alert-gone") : ENOSYS;
+    SA_LOG("scene-deactivation on=%d errno=%d\n", on, e);
+}
 static void sa_hide(void) {
+    sa_scene_deactivation(0);
     [CATransaction begin]; [CATransaction setDisableActions:YES];
     sa_alert_root.sublayers = nil; sa_overlay.hidden = !atomic_load(&sa_banner_visible);
     [CATransaction commit];
@@ -318,6 +367,10 @@ static void sa_answer_locked(int response, const char *how) {
     sa_hide();
     sa_show_next_locked();   /* lab 2 C50 */
 }
+
+/* lab 2 t119: whether a (modal) system alert is up now, for input that arrives as single events rather than plans (XCTest's
+ * synthesized touches, keys and text through the injector's decoded path). */
+__attribute__((visibility("default"))) int cv_system_alert_active(void) { return atomic_load(&sa_visible) != 0; }
 
 /* The touch injector's hook: returns 1 when a system alert is up (the plan is consumed, modal). A plan whose touch
  * starts and ends on the same button answers with it. */
@@ -426,6 +479,7 @@ static void sa_show_locked(NSDictionary *d, mach_port_t reply, mach_msg_type_nam
     }
     atomic_store(&sa_visible, 1);
     sa_draw();
+    sa_scene_deactivation(1);   /* lab 2 t120 */
     SA_LOG("show serial=%u pid=%d title=\"%s\" message=\"%s\" buttons=%d default=\"%s\" alternate=\"%s\" other=\"%s\" preferred=%d header_image=%s\n", sa_cur.serial, pid,
            sa_cur.title.UTF8String, [[sa_cur.message stringByReplacingOccurrencesOfString:@"\n" withString:@" "] UTF8String],
            sa_cur.nbuttons, def.UTF8String ?: "", alt.UTF8String ?: "", oth.UTF8String ?: "", preferred, sa_cur.icon.UTF8String ?: "-");
@@ -483,6 +537,11 @@ int cv_system_alert_start(mach_port_t *send) {
 static CGImageRef sa_icon_image(NSString *path) {
     if (!path.length) return NULL;
     NSData *d = [NSData dataWithContentsOfFile:path];
+    /* lab 2 t119: the path is in the sender's own view (tccd writes the service icon to its temporary directory,
+     * /Users/runner/tmp/com.apple.tccd/kTCCService<name>@1x.png, which is the app's data home on Frostline), not
+     * DisplayHost's: read it through the sender's root on the Linux host. Before, the platter showed a grey square. */
+    if (!d && sa_cur.pid > 0) d = [NSData dataWithContentsOfFile:[NSString stringWithFormat:@"/Volumes/SystemRoot/proc/%d/root%@", sa_cur.pid, path]];
+    SA_LOG("icon path-readable=%d bytes=%lu\n", d != nil, (unsigned long)d.length);
     if (!d) return NULL;
     CGDataProviderRef dp = CGDataProviderCreateWithCFData((__bridge CFDataRef)d);
     CGImageRef img = dp ? CGImageCreateWithPNGDataProvider(dp, NULL, true, kCGRenderingIntentDefault) : NULL;

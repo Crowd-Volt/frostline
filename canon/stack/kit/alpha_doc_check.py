@@ -30,6 +30,27 @@ TOOLS = STACK / 'tools'
 KIT_DOCS = STACK / 'kit/docs'
 CANON_DOCS = STACK.parent / 'docs'
 DOCS = ('ALPHA-QUICKSTART.md', 'ALPHA-UPDATE.md', 'ALPHA-KNOWN-ISSUES.md')
+AGENT_DOCS = CANON_DOCS / 'agent'           # the kit ships these two as docs/agent/ (frostline skill prints the path)
+AGENT_NAMES = ('SKILL.md', 'AGENTS.md')
+
+# Words an outside reader cannot know: who wrote a change, its ticket, our release train's name, the processes inside a
+# device. The agent docs, every verb's help and every MCP tool text are checked against this (tests/test_surface.py).
+INTERNAL = re.compile(
+    r'\blabs? \d|\bthe labs\b|\bL\d-\d{3,4}\b|\b[CDP]\d{3}\b|\bcanon(?!ical)|LAUNCH\.lock|DisplayHost|darlingserver|\bDarling\b|\bmldr\b'
+    r'|bgcache|\bdserver\b|\bnotifyd\b|\btccd\b|\bpkd\b|\bobserver\b|valtools|dogfood|DOGFOOD')
+# the two places the release train's name is what the user really types or reads: the installer and kit file names, and the
+# line `frostline --version` prints
+_ALLOWED = re.compile(r'install-canon4?[\w.]*|frostline-kit-canon[\w.]*|`canon \d[\d.]*`|\(canon \d[\d.]*\)')
+
+
+def internal_words(text):
+    """[(line number, word)] for every internal word in TEXT"""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        for m in INTERNAL.finditer(_ALLOWED.sub('', line)):
+            out.append((n, m.group(0)))
+    return out
+
 GLOBAL_FLAGS = {'--json', '-q', '--quiet', '-v', '--verbose'}
 CUT = {'<', '>', '>>', '|', '||', '&&', ';', '&', '2>&1'}
 
@@ -52,8 +73,10 @@ def commands(text):
             continue
         if fence:
             s = line.strip()
-            if s.startswith('frostline ') or s == 'frostline':
-                out.append((n, re.split(r'\s{2,}#|\s#\s', s)[0].strip(), False))
+            for part in re.split(r';\s+|\s&&\s', re.split(r'\s{2,}#|\s#\s', s)[0]):   # `frostline down; frostline up X`
+                part = part.strip()
+                if part.startswith('frostline ') or part == 'frostline':
+                    out.append((n, part, False))
             continue
         for m in re.finditer(r'`(frostline(?: [^`]*)?)`', line):
             out.append((n, m.group(1).strip(), True))
@@ -141,6 +164,15 @@ class CLI:
         if not toks or toks[0] in ('--version', 'version', '--help', '-h', '--help-all'):
             return None
         cmd = toks[0]
+        if set(toks[1:]) & {'--help', '-h', '--help-all'}:   # help after any verb, anywhere on the line
+            toks = [cmd]
+            return None if cmd in set(self.parser._subparsers._group_actions[0].choices) | {'setup', 'update', 'exec', 'view', 'mcp', 'skill'} \
+                else 'no such verb: %s' % cmd
+        if cmd == 'help':   # answered before the parser: a verb (or alias), time, --all, --json
+            import frostline_cliux as CU
+            known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | set(CU.ALIASES) | {'time', '--all', '--json'}
+            bad = [t for t in toks[1:] if t not in known and not t.isupper()]   # VERB is a placeholder
+            return 'help does not know %s' % ' '.join(bad) if bad else None
         if cmd == 'setup':
             m = _load('frostline_setup_doccheck', TOOLS / 'frostline_setup.py')
             return self._guarded(lambda: m.main(toks[1:]))
@@ -153,6 +185,13 @@ class CLI:
         if cmd == 'view':
             m = _load('frostline_view_doccheck', TOOLS / 'frostline_view.py')
             return self._guarded(lambda: m.main(toks[1:]))
+        if cmd == 'test' and '--headless' in toks:   # a logic bundle through exec: its own parser
+            m = _load('frostline_exec_doccheck', TOOLS / 'frostline_exec.py')
+            return self._guarded(lambda: m.test_main(toks[1:], self.fl))
+        if cmd == 'skill':
+            m = _load('frostline_skill_doccheck', TOOLS / 'frostline_skill.py')
+            return self._guarded(lambda: m.run(toks[1:] + ['--dir', self.tmp.name] if '--install' in toks and '--dir' not in toks
+                                               else toks[1:]))
         if cmd == 'mcp':
             return None if toks[1:] in ([], ['--connect']) else 'mcp takes only --connect'
         if cmd == 'view':   # lab 4 L4-0227: frostline_view.py's own options (it starts a server, so not run here)
@@ -177,8 +216,13 @@ def docs_in_sync():
     return out
 
 
+_CLI = []
+
+
 def run(docs_dir=KIT_DOCS, names=DOCS):
-    cli = CLI()
+    if not _CLI:
+        _CLI.append(CLI())   # the parsers are loaded once per process
+    cli = _CLI[0]
     rows = []
     for name in names:
         p = Path(docs_dir) / name
@@ -202,6 +246,12 @@ def main(argv=None):
     a = ap.parse_args(argv)
     rows = run(a.docs)
     sync = docs_in_sync() if Path(a.docs) == KIT_DOCS else []
+    if Path(a.docs) == KIT_DOCS:   # the agent cheat sheet and AGENTS.md ship too
+        rows += run(AGENT_DOCS, AGENT_NAMES)
+        for d, name in [(AGENT_DOCS, n) for n in AGENT_NAMES] + [(KIT_DOCS, n) for n in DOCS]:
+            if (d / name).is_file():
+                rows += [{'doc': name, 'line': n, 'command': 'internal word: ' + w, 'ok': False,
+                          'why': 'a reader outside the project cannot know it'} for n, w in internal_words((d / name).read_text())]
     bad = [r for r in rows if not r['ok']]
     if a.json:
         print(json.dumps({'ok': not bad and not sync, 'checked': len(rows), 'mismatches': bad,

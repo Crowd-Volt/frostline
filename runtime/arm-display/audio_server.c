@@ -158,7 +158,7 @@ static struct prop in_stream_props[] = {
 /* IO contexts (one per CreateIOContext), ids from 100 */
 #define IOCTX_BASE 100
 #define IOCTX_MAX 32
-struct ioctx { int used; uint32_t dev; char desc[512];
+struct ioctx { int used; uint32_t dev, wire; char desc[512];
     mach_port_t client_port, work_port, mem_entry, control_port, wg_port; vm_address_t mem; vm_size_t mem_size; uint32_t ring_frames;
     volatile int run; pthread_t thr; uint64_t cycles, frames, nonzero, late; FILE *wav; uint64_t wav_bytes;
     uint64_t dbg_t0, dbg_s0, dbg_c0, dbg_max_late; };   /* lab 2 C83: audio-clock diagnostic */
@@ -181,7 +181,18 @@ static uint32_t unwire_id(uint32_t w) {
     uint32_t g = (w - AGG_WIRE) / 8, k = (w - AGG_WIRE) % 8;
     return g == agg_gen && k <= OBJ_SUB_IN - OBJ_AGG ? OBJ_AGG + k : 0xffffff00u;
 }
-static int is_ioctx(uint32_t obj) { return obj >= IOCTX_BASE && obj < IOCTX_BASE + IOCTX_MAX && ioctxs[obj - IOCTX_BASE].used; }
+/* lab 2 t126: context ids are never reused. coreaudiod hands out a fresh object id per CreateIOContext; the client keys its
+ * HALC_ProxyIOContext objects by id and still holds the destroyed one for a while. When this server gave a new context the id
+ * of one the client had just destroyed (slot reuse: Delta's AVAudioSession deactivation destroys 103 and creates "102" again),
+ * the client never called the AudioQueue's IOProc on the new context (MEASURED: no AllocateWorkgroup, 1408 cycles answered),
+ * and AQMEIO_HAL::HandleDefaultDeviceChange -> StartIO_Sync -> AwaitIOCycle waited out its fixed 15 s timeout on the main
+ * thread. Slots are still reused; wire ids skip the aggregate range (AGG_WIRE..). */
+static uint32_t ioctx_next = IOCTX_BASE;
+static struct ioctx *ioctx_of(uint32_t obj) {
+    for (int i = 0; i < IOCTX_MAX; i++) if (ioctxs[i].used && ioctxs[i].wire == obj) return &ioctxs[i];
+    return NULL;
+}
+static int is_ioctx(uint32_t obj) { return obj >= IOCTX_BASE && ioctx_of(obj) != NULL; }
 static struct prop *obj_props(uint32_t obj) {
     obj = unwire_id(obj);
     if (is_ioctx(obj)) return ioctx_props;
@@ -211,7 +222,7 @@ static int lookup(uint32_t obj, uint32_t sel, uint32_t scope, struct val *v) {
     if (sel == 'nsrt') { v->type = T_F64; v->f = rate; }
     if (sel == 'fsiz') v->u = frame_size;
     if (sel == 'gone' && !notify_on) return ERR_UNKNOWN_PROP;
-    if (sel == 'goin' || sel == 'gone') v->u = is_ioctx(obj) ? (uint32_t)ioctxs[obj - IOCTX_BASE].run : obj == OBJ_IN ? running_in : running_out;
+    if (sel == 'goin' || sel == 'gone') v->u = is_ioctx(obj) ? (uint32_t)ioctx_of(obj)->run : obj == OBJ_IN ? running_in : running_out;
     if (obj == OBJ_SYS && (sel == 'dOut' || sel == 'sOut' || sel == 'dIn ')) v->u = wire_id(sel == 'dOut' ? def_out : sel == 'sOut' ? def_sys : def_in);
     if ((sel == 'dev#' || sel == 'ownd') && obj == OBJ_SYS) v->n = ndevs;
     if (sel == 'dIn ' && obj == OBJ_SYS && no_input) v->u = 0;
@@ -236,7 +247,7 @@ static int lookup(uint32_t obj, uint32_t sel, uint32_t scope, struct val *v) {
 struct grid_rec { uint32_t stream, active, start_ch, pad; struct asbd f; };
 static struct grid_rec grid_out, grid_in;
 static int grid_lookup(uint32_t obj, uint32_t scope, struct val *v) {
-    uint32_t dev = ioctxs[obj - IOCTX_BASE].dev; memset(v, 0, sizeof *v); v->type = T_RAW;
+    uint32_t dev = ioctx_of(obj)->dev; memset(v, 0, sizeof *v); v->type = T_RAW;
     grid_out = (struct grid_rec){ OBJ_OUT_STREAM, 1, 1, 0, fmt_out }; grid_in = (struct grid_rec){ OBJ_IN_STREAM, 1, 1, 0, fmt_in };
     if (dev == OBJ_AGG) { grid_out.stream = wire_id(OBJ_AGG_OUT); grid_in.stream = wire_id(OBJ_AGG_IN); }
     if (scope == S_OUTP && (dev == OBJ_OUT || dev == OBJ_AGG)) { v->p = &grid_out; v->n = sizeof grid_out; }
@@ -617,12 +628,12 @@ static void *io_thread(void *arg) {
     uint64_t period = (uint64_t)(frame_size * 1e9 / rate), next = 0, sample = 0, anchor = 0;
     struct { mach_msg_header_t h; } msg; struct { mach_msg_header_t h; uint8_t pad[64]; } in;
     uint64_t nz_a = 0;
-    int ms = out ? mix_begin((int)(c - ioctxs) + IOCTX_BASE) : -1; int64_t origin = 0; uint64_t pend_out = 0;   /* lab 2 C109 */
+    int ms = out ? mix_begin((int)c->wire) : -1; int64_t origin = 0; uint64_t pend_out = 0;   /* lab 2 C109 */
     uint32_t was_out = running_out, was_in = running_in;
     if (out) running_out = 1; if (c->dev != OBJ_OUT) running_in = 1;
     if (running_out != was_out) { notify_running(OBJ_OUT); if (c->dev == OBJ_AGG) notify_running(OBJ_AGG); }   /* C81 */
     if (running_in != was_in) notify_running(OBJ_IN);
-    LOG("io-start ctx=%d dev=%u frames=%u period_ns=%llu ring=%u\n", (int)(c - ioctxs) + IOCTX_BASE, c->dev, frame_size, (unsigned long long)period, c->ring_frames);
+    LOG("io-start ctx=%d dev=%u frames=%u period_ns=%llu ring=%u\n", (int)c->wire, c->dev, frame_size, (unsigned long long)period, c->ring_frames);
     anchor = mach_absolute_time(); next = ns_now(); status_write(base, 0, frame_size, anchor, ticks_per_frame);
     if (ms >= 0) { pthread_mutex_lock(&mix.mu); origin = mix_origin(anchor); pthread_mutex_unlock(&mix.mu); }
     pend_out = frame_size;   /* C109: the output sample time of the cycle the client renders next */
@@ -654,7 +665,7 @@ static void *io_thread(void *arg) {
           if (!c->dbg_t0) { c->dbg_t0 = now; c->dbg_s0 = sample; c->dbg_c0 = c->cycles; }
           else if (now - c->dbg_t0 >= 1000000000ull) {
               double wall = (now - c->dbg_t0) * rate / 1e9;
-              LOG("audio-clock ctx=%d wall_frames=%.0f clock_frames=%llu ratio=%.3f cycles=%llu max_late_ms=%.1f late_total=%llu\n", (int)(c - ioctxs) + IOCTX_BASE,
+              LOG("audio-clock ctx=%d wall_frames=%.0f clock_frames=%llu ratio=%.3f cycles=%llu max_late_ms=%.1f late_total=%llu\n", (int)c->wire,
                   wall, (unsigned long long)(sample - c->dbg_s0), wall > 0 ? (sample - c->dbg_s0) / wall : 0, (unsigned long long)(c->cycles - c->dbg_c0),
                   c->dbg_max_late / 1e6, (unsigned long long)c->late);
               c->dbg_t0 = now; c->dbg_s0 = sample; c->dbg_c0 = c->cycles; c->dbg_max_late = 0;
@@ -668,14 +679,14 @@ static void *io_thread(void *arg) {
         if (kr == MACH_SEND_INVALID_DEST || kr == MACH_SEND_INVALID_RIGHT) { LOG("io client port gone kr=%#x\n", kr); break; }
         if (kr && c->late++ < 10) LOG("io send k=%u kr=%#x\n", k + 1, kr);
         c->cycles++; sample += fr;
-        if (c->cycles % 500 == 0) LOG("io ctx=%d cycles=%llu frames=%llu nonzero_samples=%llu late=%llu\n", (int)(c - ioctxs) + IOCTX_BASE,
+        if (c->cycles % 500 == 0) LOG("io ctx=%d cycles=%llu frames=%llu nonzero_samples=%llu late=%llu\n", (int)c->wire,
                                       (unsigned long long)c->cycles, (unsigned long long)c->frames, (unsigned long long)nz_a, (unsigned long long)c->late);
     }
     { uint32_t was_out = running_out, was_in = running_in;
       if (out) running_out = 0; if (c->dev != OBJ_OUT) running_in = 0;
       if (running_out != was_out) { notify_running(OBJ_OUT); if (c->dev == OBJ_AGG) notify_running(OBJ_AGG); }   /* C81 */
       if (running_in != was_in) notify_running(OBJ_IN); }
-    LOG("io-stop ctx=%d cycles=%llu frames=%llu nonzero_samples=%llu late=%llu client_cycle=%u\n", (int)(c - ioctxs) + IOCTX_BASE, (unsigned long long)c->cycles,
+    LOG("io-stop ctx=%d cycles=%llu frames=%llu nonzero_samples=%llu late=%llu client_cycle=%u\n", (int)c->wire, (unsigned long long)c->cycles,
         (unsigned long long)c->frames, (unsigned long long)nz_a, (unsigned long long)c->late,
         *(uint32_t *)(base + 0x124));
     if (c->wav) { wav_header(c->wav, f->ch, (uint32_t)rate, (uint32_t)c->wav_bytes); fclose(c->wav); c->wav = NULL; }
@@ -691,7 +702,7 @@ static void io_stop(struct ioctx *c) {
 static void handle_start_io(mach_msg_header_t *in) {   /* 1010011: client work port, ioctx id -> work port, memory entry, size */
     uint8_t *b = (uint8_t *)in; mach_msg_port_descriptor_t *pd = (mach_msg_port_descriptor_t *)(b + 28); uint32_t id; memcpy(&id, b + 48, 4);
     if (!is_ioctx(id)) { LOG("start-io bad ctx=%u\n", id); reply_ret(in, ERR_BAD_OBJECT); return; }
-    struct ioctx *c = &ioctxs[id - IOCTX_BASE]; io_stop(c);
+    struct ioctx *c = ioctx_of(id); io_stop(c);
     c->client_port = pd->name; pd->name = MACH_PORT_NULL;   /* keep the send right */
     const struct asbd *f = c->dev != OBJ_IN ? &fmt_out : &fmt_in; kern_return_t kr = 0;
     if (!c->mem) {
@@ -773,14 +784,16 @@ static void dispatch(mach_msg_header_t *in) {
         int i; for (i = 0; i < IOCTX_MAX && ioctxs[i].used; i++) ;
         if (i == IOCTX_MAX) { reply_ret(in, ERR_UNSUPPORTED); return; }
         struct ioctx *c = &ioctxs[i]; memset(c, 0, sizeof *c); c->used = 1;   /* a destroyed slot's memory is leaked on purpose (the client may still map it) */
+        if (ioctx_next == AGG_WIRE) ioctx_next = AGG_WIRE + 8 * 4096;   /* above the aggregate wire ids */
+        c->wire = ioctx_next++;
         CFDataRef data = CFDataCreate(NULL, d->address, d->size);
         CFPropertyListRef pl = data ? CFPropertyListCreateWithData(NULL, data, 0, NULL, NULL) : NULL;
         if (pl) { CFStringRef desc = CFCopyDescription(pl); CFStringGetCString(desc, c->desc, sizeof c->desc, kCFStringEncodingUTF8); CFRelease(desc); CFRelease(pl); }
         if (data) CFRelease(data);
         c->dev = agg_live && strstr(c->desc, agg_uid) ? OBJ_AGG : strstr(c->desc, "FrostlineInput") ? OBJ_IN : OBJ_OUT;
         for (char *p = c->desc; *p; p++) if (*p == '\n') *p = ' ';
-        LOG("create-ioctx id=%d dev=%u desc=%.400s\n", IOCTX_BASE + i, c->dev, c->desc);
-        reply_u32(in, IOCTX_BASE + i); return;
+        LOG("create-ioctx id=%u slot=%d dev=%u desc=%.400s\n", c->wire, i, c->dev, c->desc);
+        reply_u32(in, c->wire); return;
     }
     case 1010005: {   /* CreateAggregateDevice(description plist) -> device id. One aggregate (input + output of the defaults) at a time */
         const uint8_t *b = (const uint8_t *)in; const mach_msg_ool_descriptor_t *d = (const mach_msg_ool_descriptor_t *)(b + 28);
@@ -816,14 +829,14 @@ static void dispatch(mach_msg_header_t *in) {
         if (gone) { notify1(OBJ_AGG, 'livn'); notify1(OBJ_SYS, 'dev#'); }   /* C81: the device died (its properties now answer '!obj') */
         return; }
     case 1010004: { uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4); LOG("destroy-ioctx id=%u\n", obj);
-        if (is_ioctx(obj)) { io_stop(&ioctxs[obj - IOCTX_BASE]); ioctxs[obj - IOCTX_BASE].used = 0; } reply_ret(in, 0); return; }
+        if (is_ioctx(obj)) { io_stop(ioctx_of(obj)); ioctx_of(obj)->used = 0; } reply_ret(in, 0); return; }
     case 1010011: handle_start_io(in); return;
     case 1010059: {   /* AllocateWorkgroup(ctx) -> one port (MEASURED: HALC_ProxyIOContext::AllocateWorkgroup, called by the IO thread before
          * its loop, needs a complex 40-byte reply with one send right and throws 'what' otherwise, which ends IO). On a Mac the port is a
          * work-interval port for os_workgroup; Darling has no work intervals, so the port is a plain one: the client's
          * os_workgroup_managed::make() yields no workgroup, join is skipped (logged) and the IO thread runs without one. */
         uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4);
-        struct ioctx *c = is_ioctx(obj) ? &ioctxs[obj - IOCTX_BASE] : NULL;
+        struct ioctx *c = is_ioctx(obj) ? ioctx_of(obj) : NULL;
         if (!c) { LOG("workgroup bad ctx=%u\n", obj); reply_ret(in, ERR_BAD_OBJECT); return; }
         if (!c->wg_port && mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &c->wg_port)) { reply_ret(in, ERR_UNSUPPORTED); return; }
         #pragma pack(push, 4)
@@ -836,11 +849,11 @@ static void dispatch(mach_msg_header_t *in) {
     case 1010010: {   /* SetClientControlPort: port, ioctx id (the client's control port; kept, unused by the null device) */
         uint8_t *b = (uint8_t *)in; mach_msg_port_descriptor_t *pd = (mach_msg_port_descriptor_t *)(b + 28); uint32_t id; memcpy(&id, b + 48, 4);
         LOG("control-port ctx=%u port=%#x\n", id, pd->name);
-        if (is_ioctx(id)) { struct ioctx *c = &ioctxs[id - IOCTX_BASE]; if (c->control_port) mach_port_deallocate(mach_task_self(), c->control_port); c->control_port = pd->name; pd->name = MACH_PORT_NULL; }
+        if (is_ioctx(id)) { struct ioctx *c = ioctx_of(id); if (c->control_port) mach_port_deallocate(mach_task_self(), c->control_port); c->control_port = pd->name; pd->name = MACH_PORT_NULL; }
         reply_ret(in, 0); return;
     }
     case 1010012: { uint32_t obj; memcpy(&obj, (const uint8_t *)in + 32, 4); LOG("stop-io ctx=%u size=%u\n", obj, in->msgh_size);
-        if (is_ioctx(obj)) io_stop(&ioctxs[obj - IOCTX_BASE]); dump(in); reply_ret(in, 0); return; }
+        if (is_ioctx(obj)) io_stop(ioctx_of(obj)); dump(in); reply_ret(in, 0); return; }
     case 1010035: case 1010036: { const q_addr *q = (const q_addr *)in; char a[5]; LOG("listener %s obj=%u sel=%s\n", id == 1010035 ? "add" : "remove", q->obj, fcc(q->sel, a)); return; }
     }
     dump(in);

@@ -55,13 +55,15 @@ class OutputsWithDevice(unittest.TestCase):
                      ['--device=alice', 'screenshot', '/tmp/x.png', '--json']):
             seen = {}
 
-            def fake_fetch(interactive, dest):
+            def fake_fetch(interactive, dest, device=None, extra=()):   # canon4.37.5: #656 passes the options after PATH
                 seen['dest'] = str(dest)
+                seen['extra'] = list(extra)
                 seen['argv'] = FCL.sudo_argv(['screenshot', '-'], interactive)
                 return str(dest), None
             with mock.patch.object(FCL, 'fetch_png', fake_fetch), mock.patch('builtins.print'):
                 dev = self.run_main(args)
             self.assertEqual(seen.get('dest'), '/tmp/x.png', args)
+            self.assertEqual(seen.get('extra'), [], args)   # --json is the client's, never the service's
             self.assertEqual(dev, 'alice')
             self.assertEqual(seen['argv'][-4:], ['--device', 'alice', 'screenshot', '-'], args)
 

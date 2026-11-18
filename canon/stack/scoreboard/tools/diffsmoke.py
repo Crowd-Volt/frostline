@@ -76,7 +76,8 @@ CANVAS_STEPS = [   # PLAN variant "games and engine canvases": centre, then lowe
 RULES = ('v7: image AND tree; tree = chrome labels always, content labels unless the image is near-identical (>= 0.85); keyboard and its intro sheet '
          'excluded; replay waits for the Mac-appeared control; a Mac press replays the point the Mac logged (t54); v7: a Mac back replays '
          'agent-device\'s literal back (the tap it made on the Mac\'s screen), the mac-back caveat only for runs that used frostline back (t55); '
-         'v7.1: a Mac swipe replays agent-device\'s path, 100 ms move + hold (default 100 ms) + lift, as multitouch at 8 ms frames (t92)')
+         'v7.1: a Mac swipe replays agent-device\'s path, 100 ms move + hold (default 100 ms) + lift, as multitouch at 8 ms frames (t92); '
+         'v7.2: that path is played with XCTest semantics (one eased move over the whole time, 60 Hz; lab 2 #643, t93)')
 TEMPLATE_NOS = {'00', '01', '02', '03', '04', '05'}
 CANVAS_IDS = {'S1', 'S2', 'R7'}   # plus every G-row (PLAN: "Games and engine canvases (G-rows, R7, S1, S2)")
 
@@ -785,7 +786,10 @@ def replay_mac_log(text, ax_nodes=None, mac_dir=None):
                 # (5th argument, default 100 ms), lift. The old 300 ms linear swipe was a slower gesture (BikeShare -375 pt).
                 x1, y1, x2, y2 = [round(float(x)) for x in args[:4]]
                 hold = int(float(args[4])) if len(args) >= 5 and re.fullmatch(r'\d+(\.\d+)?', args[4]) else 100
-                st = {'multitouch': [[[0, x1, y1], [100, x2, y2], [100 + hold, x2, y2]]], 'frame_ms': 8}
+                # lab 4 t93 (lab 2 t120, PR #643): played with XCTest's semantics, as testmanagerd plays it on Apple's simulator: a
+                # down/move/up path is ONE eased move (Recap's curve, 60 Hz) from the down point to the lift point over the whole time,
+                # with no resting finger. A kit without #643 ignores the key and plays frames (run.py flags that row).
+                st = {'multitouch': [[[0, x1, y1], [100, x2, y2], [100 + hold, x2, y2]]], 'frame_ms': 8, 'semantics': 'xctest'}
             elif cmd == 'scroll' and len(args) >= 4 and all(re.fullmatch(r'-?\d+(\.\d+)?', x) for x in args[:4]):
                 st = {'swipe': [round(float(x)) for x in args[:4]] + [300]}   # agent-device's eased controlled scroll: not read yet
             elif cmd == 'settings' and not last_shot and mac_location(args):

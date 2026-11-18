@@ -2,14 +2,42 @@
 
 Frostline runs iOS simulator apps on Linux. This page is written for an AI agent driving Frostline on behalf of its
 user: exact commands, in order, with the flags the CLI actually accepts (every `frostline` command on this page is parsed
-by the CLI's own argument parser before each release: `canon/stack/kit/alpha_doc_check.py`). Every command prints one JSON
-object when piped or with `--json`; on a terminal it prints short text.
+by the CLI's own argument parser before each release). Every command prints one JSON object when piped or with `--json`;
+on a terminal it prints short text. `frostline help --json` is the whole CLI (verbs, options, examples, exit codes) as one
+object, and `frostline help VERB` is one verb with examples.
+
+## The first hour
+
+```sh
+frostline doctor --host                  # 1 install check: this machine, the runtime, the host tools; fix what it names
+frostline add MyApp.app                  # 2 add: once per build (.app, .zip or .tar.gz)
+frostline up MyApp --minutes 60          # 3 up: returns at the first screen
+frostline ui-tree                        # 4 drive: read the screen as text, then act on a label
+frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome" --step sign-in
+frostline wait-for "Loading" --gone --timeout 20        # 5 check: wait on a condition, never on a clock
+frostline expect --visible "Welcome" --step signed-in   #   exit 16 with a screenshot and the tree if it did not happen
+frostline record /tmp/take --seconds 5 --video          # 6 record: frames, times and video.mkv
+frostline down                           # 7 clean up: always
+```
+
+Three rules that replace most helper scripts:
+
+- **Wait on a condition, never sleep.** `frostline wait-for LABEL` (or `--gone`), `frostline find LABEL --wait 10`,
+  `frostline tap-label LABEL --wait 5`, `frostline wait-stable` (the screen is still). No loop around `ui-tree`.
+- **Check, do not guess from a screenshot.** Put `--expect-visible`, `--expect-gone`, `--expect-change` or
+  `--expect-navigated` on the action, or run `frostline expect` after it. A step that did not happen stops there (exit 16)
+  and says what is on screen instead.
+- **Ask the CLI, do not scrape files.** `frostline status` (state, time left), `frostline doctor` (why a launch failed),
+  `frostline logs` (the app's output). Every error carries `next`: the command to run next.
+
+New in 4.37.5 on this page: `expect` and the `--expect-*` options, time units (`frostline help time`), `help VERB` /
+`help --all` / `help --json`, `--timeout` on every verb, `up --minutes N` for any N from 1 to 1440, `record --native`.
 
 Everything below assumes the machine is set up. If not, run the installer you downloaded next to the kit first:
-`sudo bash ./install-canon4.37.4.sh --yes` (the name carries the release; one line per step; the full log is
+`sudo bash ./install-canon4.37.5.sh --yes` (the name carries the release; one line per step; the full log is
 `/var/log/frostline-install.log`). Use `bash`: a downloaded installer is not executable, so `sudo ./install-...sh` answers
 "command not found". Use `--yes`: without it the installer stops and asks one question, and an agent has no terminal to
-answer on. `frostline --version` names the release you are on (for example `canon 4.37.4`) and the kit's content hash.
+answer on. `frostline --version` names the release you are on (for example `canon 4.37.5`) and the kit's content hash.
 
 What needs more than the installer:
 
@@ -18,7 +46,7 @@ What needs more than the installer:
 - **Video:** `frostline record --video` encodes with ffmpeg. The installer adds it in the background; if it could not,
   `sudo apt install ffmpeg`. Without it you still get every frame, and `record` says why there is no video.
 - **Apps that compile Metal shaders at run time** (React Native Skia, MapLibre maps) need LLVM 19's compiler:
-  `sudo apt install clang-19 llvm-19 llvm-19-dev` (Ubuntu 24.04's packages; the labs run `19.1.1-1ubuntu1~24.04.2`, and
+  `sudo apt install clang-19 llvm-19 llvm-19-dev` (Ubuntu 24.04's packages; tested with `19.1.1-1ubuntu1~24.04.2`;
   any 19.1.x works: the shader plugin is built on your machine against your own `llvm-config-19`). `frostline selftest`
   shows whether this works (`msl_source_compilation`).
 
@@ -43,26 +71,33 @@ frostline status                         # running / ended; shows the session id
 `frostline up` returns the run directory in its JSON (`"run": "…"`). That directory is where `report` reads from.
 
 A session lasts 23 minutes by default, then the app is stopped: `frostline status` shows `remaining_s`. For longer work,
-`frostline up MyApp --minutes 60` (10, 23 or 60). `--variant TOKENS` changes how an app is launched; ALPHA-KNOWN-ISSUES.md
+`frostline up MyApp --minutes 60` (any whole number from 1 to 1440; the default is 23). `--variant TOKENS` changes how an app is launched; ALPHA-KNOWN-ISSUES.md
 names the ones worth trying (for example `frostline up MyApp --variant noindiummetal`).
 
 ## See and touch the screen
 
 ```sh
 frostline screenshot                     # a PNG under the run dir (or: frostline screenshot /tmp/s.png)
-sudo -u frostline /opt/frostline/bin/frostline screenshot --native /var/tmp/s3.png   # at the app's scale (1206 x 2622 px with up --scale 3); service account only from 4.37.2 to 4.37.4
+frostline screenshot /tmp/s3.png --native   # at the app's scale (1206 x 2622 px after `up --scale 3`)
 frostline ui-tree                        # what is on screen: labels, text, positions
 frostline ui-tree --json                 # the same as JSON (nodes have x/y/width/height)
 frostline tap 200 400                    # tap a point (points = pixels at 1x; 402x874)
 frostline tap-label "Sign in"            # tap by label; --contains "Sign" --wait 5 for a loose match
 frostline tap --text "Continue"          # tap text the tree has no label for (reads the screen)
+frostline tap-label "Sign in" --expect-visible "Welcome"   # fail (exit 16, screenshot + tree) unless that label shows up
+frostline expect --visible "Welcome" --timeout 10        # the same check after any other command
 frostline type "hello"                   # type into the focused field
 frostline type --secret < password.txt   # a password: read from stdin, never echoed or logged
 frostline swipe 200 700 200 200 300     # swipe (scroll down); the last number is ms
 frostline key return                     # a keyboard key (key return|backspace|escape|tab|space, --count N)
 frostline back                          # tap the visible back control; ok only if the app navigated (else not-navigated, exit 15)
+frostline wait-for "Done" --timeout 30   # wait until a label is on screen (--gone: until it has left); app seconds
+frostline find "Sign in" --contains --wait 10   # the same, returning the element without tapping it
 frostline wait-stable 500                # wait until the screen is unchanged for 500 ms
 ```
+
+Durations are app time: on a device started with `--time-scale N` they last N times longer on the wall, and every result
+echoes both. `800`, `800ms`, `1.5s`, `app:4s` and `wall:64s` are all accepted; `frostline help time` has the full rules.
 
 Use `ui-tree` (or the accessibility tree it wraps) before tapping: labels and frames are the ground truth, not a
 screenshot pixel location.
@@ -76,8 +111,9 @@ frostline audio                                    # the device's sound capture:
 frostline audio --window 0.5 --per-window          # RMS and peak for every half second
 frostline audio --out sound.wav                    # copy the WAV next to you
 frostline record /tmp/game --seconds 5 --region 0,120,402,600 --video   # count changed pixels in a viewport
+frostline record /tmp/take3x --native --seconds 5 --video   # every presented frame at the app's own scale (3x after `up --scale 3`)
 frostline up MyApp --time-scale 4                  # device clocks at 1/4: a slow renderer completes every frame
-frostline up MyApp --scale 3                       # the app sees an iPhone's 3x screen (default 1 in this release)
+frostline up MyApp --scale 3                       # the screen scale the app sees (default 1; 3 = an iPhone's 1206 x 2622 px)
 frostline up MyApp --language fr-FR --locale fr_FR # device language and region (a new device is en-US)
 ```
 
@@ -106,6 +142,8 @@ after a crash or hang (each skips started tests, xcodebuild-style).
 
 ```sh
 frostline doctor                          # explain the last launch, or check this machine
+frostline doctor --host                   # check this machine even when there is a launch to explain
+frostline status                          # is the session still there, and how long it has left
 frostline logs --native --tail 40         # the app's stderr
 frostline logs --grep Error                # filter it
 frostline report                          # one scrubbed, audited .tar.gz bug bundle, in this directory, as your file
@@ -142,7 +180,8 @@ frostline remove MyApp                    # remove an app you added
 frostline --device bob down --force       # admins only: act on someone else's device
 frostline up MyApp --solo                 # admins only: the whole-box session (refused while others' devices are up)
 frostline view                            # your own viewer on your own port; it prints the URL
-claude mcp add frostline -- ssh you@BOX frostline mcp   # an agent's MCP acts as you too
+claude mcp add frostline -- ssh you@BOX frostline mcp   # an agent's MCP acts as you, on your own device
+frostline --device auto up MyApp          # another device of yours (you, you-2 ... you-16); shared names are refused
 ```
 
 Another person's device can be looked at (status, screenshot, ui-tree) but not changed (exit 2, `permission`, with the
@@ -157,7 +196,7 @@ other launches. Setup and update are for admins.
 ```sh
 frostline update --from ./frostline-kit.tar --sha256 HEX   # from your admin account, WITHOUT sudo; apps and data are kept
 frostline update --rollback                                # back to the kit you came from
-frostline --version                                        # the release (canon 4.37.4) and kit hash, and where its source is
+frostline --version                                        # the release (canon 4.37.5) and kit hash, and where its source is
 ```
 
 The first app after an update builds the new kit's runtime view (about 30 s). See ALPHA-UPDATE.md.

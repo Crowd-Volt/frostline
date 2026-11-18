@@ -99,8 +99,10 @@ def local_png(stem):
     return Path('/tmp') / name
 
 
-def fetch_png(interactive, dest, device=None):
-    p = subprocess.run(sudo_argv(['screenshot', '-'], interactive, device), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+def fetch_png(interactive, dest, device=None, extra=()):
+    # lab 4 t94: the options after PATH (--native, --scale N) go to the service too; they were dropped, so every installed-route
+    # `screenshot PATH --native` since #630 was the 1x presented frame (MEASURED, kit 3f4fdd24a64e: 402x874 from a 3x app)
+    p = subprocess.run(sudo_argv(['screenshot', '-'] + list(extra), interactive, device), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                        env=env_for(True))
     if p.returncode or not p.stdout.startswith(b'\x89PNG'):
         try:   # L4-0225: the CLI's own JSON error (no session, not your device) rather than an empty message
@@ -395,6 +397,16 @@ def share_tree(top, write=True):
         for r, ds, fs in os.walk(top):
             for n in ds + fs:
                 share(os.path.join(r, n), write)
+
+
+def not_service_user():
+    """lab 4 DOGFOOD-1 #2: any account other than the service user (a member, an admin, or anyone on a box without the users
+    group): the commands run as the service user, and what they write for you must land where you can read it"""
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name != SVC
+    except (KeyError, ImportError):
+        return False
 
 
 def team_member():
@@ -1127,8 +1139,9 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     if problems:
         sys.stderr.write('frostline %s: could not copy %d item(s) into %s: %s (everything is still in %s)\n' % (
             cmd, len(problems), target, '; '.join(problems[:3]), stage))
+        import frostline_errors as ERR   # tooling lane: a line that finishes the copy without sudo
         return _out_fail(cmd, json_out, 'output copy incomplete; stage retained at %s' % stage,
-                         'recover the retained stage before retrying', code=rc or 125, error='publication',
+                         ERR.copy_back(cmd, len(problems), target, problems[0], stage)[1], code=rc or 125, error='publication',
                          recovery=recovery_records(data) + [{'path': str(stage), 'role': 'client-stage', 'target': str(target),
                                     'state': 'copy-failed; target may be partial', 'authorization': 'caller'}])
     cleanup = input_cleanup + (cleanup_output_stage(stage, stage_identity) if rc == 0 else [])
@@ -1384,8 +1397,9 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
     if problems:
         sys.stderr.write('frostline flow: could not copy %d item(s) into %s: %s (everything is still in %s)\n' % (
             len(problems), target, '; '.join(problems[:3]), stages[-1]))
+        import frostline_errors as ERR   # tooling lane: a line that finishes the copy without sudo
         return _out_fail('flow', json_out, 'output copy incomplete; stage retained at %s' % stages[-1],
-                         'recover the retained stage before retrying', code=rc or 125, error='publication',
+                         ERR.copy_back('flow', len(problems), target, problems[0], stages[-1])[1], code=rc or 125, error='publication',
                          recovery=recovery_records(data) + [{'path': str(od), 'role': 'client-stage', 'target': str(target),
                                     'state': 'copy-failed; target may be partial', 'authorization': 'caller'}])
     if rc != 0 and target is not None:
@@ -1406,6 +1420,7 @@ def _yaml_flow_as_caller(raw, argv, json_out, interactive, resources):
 def main():
     global DEVICE_ARG
     import frostline_human as H
+    import frostline_cliux as CU
     sys.argv[1:], DEVICE_ARG = take_device(sys.argv[1:])
     DEVICE_ARG = DEVICE_ARG or os.environ.get('FROSTLINE_DEVICE') or None
     if DEVICE_ARG:
@@ -1414,6 +1429,14 @@ def main():
     json_out = H.wants_json(flags['json'])
     interactive = sys.stdin.isatty()
     passthrough = list(sys.argv[1:])
+    import frostline_guard as G
+    G.detach_stdin(argv)   # tooling lane: sudo (use_pty) and the CLI's children no longer eat the caller's stdin
+    if argv and argv[0] in CU.ALIASES:   # tooling lane (audit row 14): `frostline list` = `frostline apps`
+        k = passthrough.index(argv[0])
+        passthrough[k] = argv[0] = CU.ALIASES[argv[0]]
+    if argv and argv[0] not in ('exec', 'mcp', 'view') and CU.help_requested(argv[1:]):
+        # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
+        handover(passthrough, interactive, env_for(json_out))
     if argv and argv[0] == 'flow' and '-h' not in argv and '--help' not in argv:
         # lab 4 L4-0151: a scoreboard flow (.json) runs as you: its fixtures (local servers) and the runner are yours, its
         # files are read with your permissions, and each step is one `frostline ...` call handed over like any other
@@ -1439,7 +1462,10 @@ def main():
     if argv and argv[:2] == ['photos', 'add'] and len(argv) > 2 and '-' not in argv[2:]:   # canon4.26: images read as you
         imgs = [x for x in argv[2:] if not x.startswith('-')]
         sys.exit(stream_sources(['photos', 'add', '-'] + [x for x in argv[2:] if x.startswith('-')], imgs, flags, interactive))
-    if argv and argv[0] == 'multitouch' and len(argv) > 1 and team_member():   # L4-0233: the CLI reads it from your stage
+    if argv and argv[0] == 'multitouch' and len(argv) > 1 and argv[1] != '-' and must_stage(Path(argv[1]).expanduser()):
+        # L4-0233: the CLI reads it from your stage. lab 4 t93: also on a single-user box when the service user cannot read it
+        # (a path in a mode-750 home): it was handed over as is and failed "PermissionError(13)", so every multitouch step of the
+        # scoreboard and diffsmoke run by an admin account played nothing (MEASURED lab 4, t92 and t93 swipe replays).
         try:
             staged, d = stage_copy(Path(argv[1]).expanduser())
         except OSError as e:
@@ -1450,8 +1476,8 @@ def main():
         import atexit
         atexit.register(shutil.rmtree, d, True)
         STAGED.append(True)
-    if argv and argv[0] == 'mcp' and '--connect' not in argv and '--member-out' not in argv and team_member():
-        passthrough = mcp_member_out(passthrough)   # lab 4 t95: the MCP server's outputs land in your own stage
+    if argv and argv[0] == 'mcp' and '--connect' not in argv and '--member-out' not in argv and not_service_user():
+        passthrough = mcp_member_out(passthrough)   # lab 4 t95 / DOGFOOD-1 #2: the MCP server's outputs land in your own stage
     if argv and argv[0] in OUTPUT_OPTS:   # lab 4 L4-0189: report/record outputs are written as yours
         rc = outputs_as_caller(passthrough, argv[0], json_out, interactive)
         if rc is not None:
@@ -1519,7 +1545,7 @@ def main():
         dest = Path(argv[1]).expanduser() if len(argv) > 1 and argv[1] != '-' else local_png('frostline')
         if len(argv) > 1 and argv[1] == '-':
             os.execve(SUDO, sudo_argv(passthrough, interactive), env_for(True))
-        path, err = fetch_png(interactive, dest)
+        path, err = fetch_png(interactive, dest, extra=[x for x in argv[2:] if x != '--json'])
         if json_out:
             print(json.dumps({'ok': bool(path), 'cmd': 'screenshot', 'path': path, 'message': err and err[0]}))
         elif path:

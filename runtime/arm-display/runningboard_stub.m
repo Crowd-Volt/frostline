@@ -147,6 +147,17 @@ static NSString *rb_executable_path(pid_t pid) {
 static NSMutableDictionary<NSNumber *, id> *rb_ext_identities;
 static NSMutableDictionary<NSNumber *, FrostlineRBBundleSource *> *rb_ext_sources;
 static NSMutableDictionary<NSNumber *, NSString *> *rb_ext_viewservice;   /* pid -> its view-service domain name */
+/* lab 2 t119: on the UI-test route SpringBoard's accessibility helper (FrostlineSpringBoard, ax_systemwide.m in its SpringBoard
+ * role) serves the system alerts DisplayHost draws as SpringBoard's accessibility tree. XCTest finds an application's bundle id
+ * and foreground state through RunningBoard (testmanagerd's XCTDProcessMonitor), so that process is named com.apple.springboard
+ * here, a visible application, with the runtime's SpringBoard.app as its bundle. LINUX_DISPLAY_SB_ALERT_AX=1 (run.py;
+ * FROSTLINE_UITEST_SB_ALERT=0 = off). */
+#define RB_SPRINGBOARD_ID @"com.apple.springboard"
+#define RB_SPRINGBOARD_PATH @"/System/Library/CoreServices/SpringBoard.app"
+static BOOL rb_is_system_app_helper(NSString *exe) {
+    const char *on = getenv("LINUX_DISPLAY_SB_ALERT_AX");
+    return on && !strcmp(on, "1") && [exe.lastPathComponent isEqualToString:@"FrostlineSpringBoard"];
+}
 static id rb_identity_for(pid_t pid, NSString **bundleOut) {
     Class identity = objc_getClass("RBSProcessIdentity");
     if (rb_ext_identities[@(pid)]) { if (bundleOut) *bundleOut = nil; return rb_ext_identities[@(pid)]; }   /* lab 2 C95 */
@@ -155,6 +166,7 @@ static id rb_identity_for(pid_t pid, NSString **bundleOut) {
     for (NSString *p = exe.stringByDeletingLastPathComponent; p.length > 1; p = p.stringByDeletingLastPathComponent) {
         if ([p.pathExtension isEqualToString:@"app"]) { bundleID = [NSBundle bundleWithPath:p].bundleIdentifier; break; }
     }
+    if (!bundleID && rb_is_system_app_helper(exe)) bundleID = RB_SPRINGBOARD_ID;   /* lab 2 t119 */
     if (bundleOut) *bundleOut = bundleID;
     if (bundleID) {
         id r = rb_invoke(identity, "identityForEmbeddedApplicationIdentifier:", @[bundleID]);
@@ -185,6 +197,12 @@ static id rb_handle_for(pid_t pid, xpc_connection_t peer) {
             source.bundleIdentifier = bundleID; source.bundlePath = p; source.executablePath = exe;
             rb_bundle_sources[@(pid)] = source;
             break;
+        }
+        if (!source && [bundleID isEqualToString:RB_SPRINGBOARD_ID] && rb_is_system_app_helper(exe)) {   /* lab 2 t119 */
+            source = [FrostlineRBBundleSource new];
+            source.bundleIdentifier = bundleID; source.bundlePath = RB_SPRINGBOARD_PATH; source.executablePath = exe;
+            rb_bundle_sources[@(pid)] = source;
+            RB_LOG("system-app pid=%d bundle=%s\n", pid, bundleID.UTF8String);
         }
         if (token)
             handle = rb_invoke(alloc, "initWithInstance:auditToken:bundleData:manageFlags:beforeTranslocationBundlePath:executablePath:cache:",

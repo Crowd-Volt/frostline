@@ -135,7 +135,9 @@ def main():
     parser.add_argument('--build-sha256', required=True)
     parser.add_argument('--recipe', required=True)
     parser.add_argument('--recipe-sha256', required=True)
-    parser.add_argument('--app-seconds', type=int, choices=(600, 1380, 3600, 86400), default=600)   # canon4.25: 86400 = up --exec-host
+    # tooling lane (audit row 14): any bound from 1 min to 24 h (frostline up --minutes N). It was the enum 600/1380/3600/86400,
+    # which is why --minutes was one: MEASURED on the device, `up --minutes 5` failed here with "invalid choice: 300".
+    parser.add_argument('--app-seconds', type=int, choices=range(60, 86401), metavar='60..86400', default=600)   # canon4.25: 86400 = up --exec-host
     parser.add_argument('--variant', default='', help='canon4.5: tokens joined by "+"; "nocc" (no P67 compile cache), "nogz" (no gzip bundle transport at the front). canon4.4: "glassoff" closes the Solarium gate (no --glass, '
                         'gate-closed additions); canon runs on CPUs 4-7 ("cpu45" = the canon4.3 4-5; "cpu47" accepted, same as canon); '
                         'canon clock 50 ms ("period100" = canon4.3 100 ms); "notls" (no P61 TLS guard); "noedge" (no P63 display edge info); '
@@ -479,14 +481,18 @@ def main():
     flags += ['--indium-metal'] if 'indiummetal' in tokens else []
     # lab 3 v126 (screen scale phase 2): apps are told 3x (iPhone 17: 402 x 874 pt, 1206 x 2622 px) while DisplayHost presents,
     # records and screenshots at 1x; an app that draws its own frames on the GPU is told 1x (screen_scale_auto). --scale N wins.
-    # canon4.37.2: 1x unless asked (SCREEN_SCALE_DEFAULT_AUTO). MEASURED r1, main lab: at 3x UIKit's sheet layout asks for the
-    # screen's bounding-path bitmap (BoundingPathBitmap-1206x2622-402x874-3.00x), which is not found, and the app dies with
-    # NSInternalInconsistencyException (an Expo dev client at launch, 2 of 2; `--scale 1` ready in 35 s). screen_scale_auto
-    # becomes the default again once that bitmap loads.
+    # canon4.37.2 shipped 1x unless asked: MEASURED r1 on the main lab's lab route, an Expo dev client aborted at 3x in UIKit's sheet
+    # layout ("Failed to load bounding path bitmap data ... BoundingPathBitmap-1206x2622-402x874-3.00x"). lab 3 v128: that bitmap is in
+    # every full 23F77 runtime (UIKitCore.framework/BoundingPathData.bundle/Assets.car, idiom universal) and loads at 3x; the lab
+    # route's runtime-memory-20261031 root is trimmed and has no BoundingPathData.bundle. run.py now gives a runtime without it 1x
+    # (screen_scale_refused), so screen_scale_auto is the default again.
+    # lab 3 v128 (lab 4's question): under frostline test the app in the input is the XCTRunner; a UI test's app under test
+    # (xct ui_target) is the app whose bundle decides (screen_scale_subject), since both draw on the one screen.
     if not screen_scale:
-        apps = sorted((Path(args.app_directory) / 'expanded').glob('*.app')) if args.app_directory else []
+        subject, whose = screen_scale_subject(args.app_directory, xct)
         if SCREEN_SCALE_DEFAULT_AUTO:
-            screen_scale, why = screen_scale_auto(apps[0]) if apps else (3, 'no app bundle (runtime app or settings)')
+            screen_scale, why = screen_scale_auto(subject) if subject else (3, 'no app bundle (runtime app or settings)')
+            why = '%s, %s' % (whose, why) if subject else why
         else:
             screen_scale, why = 1, 'default; frostline up --scale 3 gives the app the 3x screen'
         print('lab 3 v126 launch: screen scale %d (%s; frostline up --scale 1|2|3 overrides)' % (screen_scale, why), flush=True)
@@ -592,7 +598,7 @@ def main():
               'FROSTLINE_UITEST_OPEN', 'FROSTLINE_UITEST_APP_UI', 'FROSTLINE_UITEST_APP_SCENE', 'FROSTLINE_UITEST_SYNTH_EVENTS', 'FROSTLINE_AXSW_PID_STATUS', 'FROSTLINE_JOB_VOLUME_APFS',   # lab 2 C111-C113
               'FROSTLINE_EXTENSION_ENDPOINT_NONLAUNCHING', 'FROSTLINE_XPC_FS_COMPAT', 'FROSTLINE_VIEW_MODULE_DIRS', 'FROSTLINE_VIEW_ASSET_DATA', 'FROSTLINE_SSRD_HOME',   # + lab 2 C115, C116
               'FROSTLINE_DYLD_LEAF_ALIASES', 'FROSTLINE_TOUCH_FINGER', 'FROSTLINE_UITEST_REGISTER_TARGET',   # lab 2 C156-C158
-              'FROSTLINE_AXSW_HOSTED_IDENTITY', 'FROSTLINE_UITEST_DAEMON_UIS',   # lab 2 C159, C160
+              'FROSTLINE_AXSW_HOSTED_IDENTITY', 'FROSTLINE_UITEST_DAEMON_UIS', 'FROSTLINE_UITEST_SB_ALERT',   # lab 2 C159, C160
               'DARLINGSERVER_NOFILE'):   # canon4.35.3: darlingserver's soft fd limit (0 = keep the inherited one)
         if k in os.environ and 'FROSTLINE_CHILD_ENV_' + k not in os.environ and re.fullmatch(r'[A-Za-z0-9_.-]{0,16}', os.environ[k]):
             flags += ['--child-env=FROSTLINE_CHILD_ENV_%s=%s' % (k, os.environ[k])]
@@ -631,10 +637,15 @@ def main():
         # canon4.12 (lab 4 L4-0066/0067): the locally generated simulator shared cache (protected state root 'dyld', built by
         # `frostline prewarm` from the setup-verified runtime tools next to the layer). The runner admits it only when every
         # check passes (core capability tpidrro-shared-cache, view, identities), else launches without it. nodyldcache = off.
+        # lab 2 t133: UI tests too. Uncached, an app under XCUITest maps ~560 separate dylibs and Swift conformance lookups
+        # scan every image (Glide: 60 s+ at 100 % CPU in didFinishLaunching, so its AX server never answered and XCTest failed
+        # "has not loaded accessibility"); cached, the same launch takes under a second, as under `frostline up`.
+        # FROSTLINE_XCT_DYLD_CACHE=off = UI tests uncached, as before.
         dyld_tools = Path(rb['path'] + '.tools')
+        xct_cache = os.environ.get('FROSTLINE_XCT_DYLD_CACHE', os.environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_XCT_DYLD_CACHE', 'on')) != 'off'
         if 'nodyldcache' not in tokens and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
                 os.environ.get('FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CACHE', 'on') != 'off' and \
-                args.app_directory and not args.xct and dyld_tools.is_dir():
+                args.app_directory and (not args.xct or xct_cache) and dyld_tools.is_dir():
             flags += ['--dyld-cache-root', str(FC.protected_dir(pcfg, 'dyld')), '--dyld-cache-tools', str(dyld_tools)]
             flags += ['--dyld-cache-generate'] if os.environ.get('FROSTLINE_DYLD_CACHE_GENERATE') == '1' else []
     else:
@@ -1072,7 +1083,19 @@ def metal_device_users(app):
 GAME_CANVAS_LINKS = (b'/SpriteKit.framework/', b'/GLKit.framework/', b'/OpenGLES.framework/')
 
 
-SCREEN_SCALE_DEFAULT_AUTO = False   # canon4.37.2: see main()
+SCREEN_SCALE_DEFAULT_AUTO = True   # lab 3 v128 (canon4.37.2 had False): see main()
+
+
+def screen_scale_subject(app_directory, xct):
+    """lab 3 v128: (app bundle or None, whose) the default screen scale is decided by. frostline test puts the XCTRunner (or the
+    Xcode-built *UITests-Runner.app) in the input's expanded/ and a UI test's app under test in target/ (xct ui_target path), which
+    runs as its own process on the same screen: that app decides, so a Flutter UI-test target gets 1x as it does under up. A hosted
+    unit test's host app and every other launch: the input's app."""
+    target = (xct or {}).get('ui_target') or {}
+    if target.get('path'):
+        return Path(target['path']), "the UI test's app under test"
+    apps = sorted((Path(app_directory) / 'expanded').glob('*.app')) if app_directory else []
+    return (apps[0], 'the app') if apps else (None, None)
 
 
 def screen_scale_auto(app):
@@ -1095,11 +1118,41 @@ def screen_scale_auto(app):
         cat = ''
     if cat == 'public.app-category.games' or cat.endswith('-games'):
         return 1, 'whole-screen GPU canvas: games category (%s)' % cat
-    for im in [x for x in _bundle_execs(app) if x.parent == app]:
+    own = [x for x in _bundle_execs(app) if x.parent == app]
+    # lab 3 v128: a React Native app draws with UIKit; its OpenGLES link is a module's view (expo-gl in DemoApp and Streamyfin,
+    # MEASURED). DemoApp at 3x: the core flow (share sheet) 2/2, first UI 9.2-11.2 s vs 9.2 s at 1x, 0 faults.
+    react_native = _images_containing(own, (b'RCTBridge',))
+    for im in own:
         for lib in GAME_CANVAS_LINKS:
+            if lib == b'/OpenGLES.framework/' and react_native:
+                continue
             if _image_links(im, (lib,)):
                 return 1, 'whole-screen GPU canvas: %s links %s' % (im.name, lib.decode().strip('/'))
-    return 3, 'draws with UIKit/SwiftUI/WebKit'
+    # lab 3 v128: Compose Multiplatform draws the whole screen with Skia (Skiko) on Metal, like Flutter. MEASURED Twine at 3x: its
+    # Discover list drew later than the flow's first tap (core flow failed 2/2 at step 3; 1x passed it 2/2).
+    skiko = _images_containing(own, (b'org.jetbrains.skiko',))
+    if skiko:
+        return 1, 'whole-screen GPU canvas: %s embeds Compose Multiplatform (Skiko)' % skiko
+    return 3, 'draws with UIKit/SwiftUI/WebKit' + (' (React Native)' if react_native else '')
+
+
+def _images_containing(images, needles):
+    """lab 3 v128: the name of the first image (a regular Mach-O file) whose bytes hold one of needles, else None. A read-only
+    mmap scan as metal_device_users does (MEASURED lab 3: 0-175 ms per app over 30 apps; the images are mapped at launch anyway)."""
+    import mmap
+    for im in images:
+        try:
+            if not im.is_file() or im.is_symlink():
+                continue
+            with open(im, 'rb') as f:
+                if f.read(4) not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe'):
+                    continue
+                with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+                    if any(mm.find(n) >= 0 for n in needles):
+                        return im.name
+        except (OSError, ValueError):
+            continue
+    return None
 
 
 def uitarget_indium_decision(xct, tokens, env, recipe, auto=None):

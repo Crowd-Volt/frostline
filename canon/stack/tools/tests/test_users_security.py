@@ -387,7 +387,8 @@ class H4Names(StateCase):
                 self.assertIsNotNone(U.device_check('data', 'bob', Path(d) / 'bob', 'alice', False, False, sub='clear'))
                 self.assertIsNone(U.device_check('up', 'alice', Path(d) / 'alice', 'alice', False, False))
                 self.assertIsNone(U.device_check('up', 'bob', Path(d) / 'bob', 'carol', False, True))   # admin --force
-                self.assertIsNone(U.device_check('up', 'shared1', Path(d) / 'shared1', 'alice', False, False))
+                self.assertIsNotNone(U.device_check('up', 'shared1', Path(d) / 'shared1', 'alice', False, False))   # DOGFOOD-1 #3
+                self.assertIsNone(U.device_check('up', 'shared1', Path(d) / 'shared1', 'carol', False, False))   # admin
 
     def test_app_data_is_keyed_on_the_account(self):
         src = (HERE / 'frostline.py').read_text()

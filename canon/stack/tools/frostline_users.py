@@ -139,6 +139,28 @@ def tool_device(user):
         return None
 
 
+OWN_MAX = 16
+
+
+def own_devices(user, _members=None):
+    """lab 4 DOGFOOD-1 #3: the device names that are USER's on a shared box: the default device (bob), then bob-2 .. bob-16
+    (cut so they stay inside 16 characters). `up --device auto` picks among these only, never a shared d1..d16."""
+    base = default_device(user, _members)
+    out = [base]
+    for k in range(2, OWN_MAX + 1):
+        sfx = '-%d' % k
+        out.append(base[:16 - len(sfx)].rstrip('-') + sfx)
+    return out
+
+
+def may_start(user, device, devdir):
+    """lab 4 DOGFOOD-1 #3: whether a member may start a session on DEVICE: their own names (own_devices), their flb tool
+    device, or a device they already own. Admins (and the service user) may start any free device."""
+    if is_admin(user) or device is None:
+        return True
+    return device in own_devices(user) or device == tool_device(user) or read_owner(devdir) == user
+
+
 def reserved_by(device):
     """the members whose default or flb tool device is DEVICE (normally none or one; two means a collision: refused for both)"""
     if not device:
@@ -193,13 +215,20 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
             what = 'device %s (the default device of %s)' % (device, ', '.join(holders))
         elif live:
             what = 'device %s (started before multi-user mode, so it belongs to the admins)' % device
+        elif cmd == 'up' and not may_start(user, device, devdir):
+            # lab 4 DOGFOOD-1 #3 (S1): a member's agent took the shared d1 through --device auto and left it running; members
+            # start only devices named after them (an admin starts any free device)
+            own = own_devices(user)
+            return ('device %s is not one of yours: on a shared box you start devices named %s, %s ... %s' % (
+                        device, own[0], own[1], own[-1]),
+                    'frostline --device %s up ...   (or --device auto: the first free one of yours)' % own[0])
         else:
             return None   # an unused device: free to claim
     elif owner == user:   # two accounts fold to one name and the uid suffix did not separate them: fail closed
         what = 'device %s (it is also the default device of %s)' % (device, ', '.join(holders))
     else:
-        if cmd == 'up' and not live and re.fullmatch(SLOT_RE, device or ''):
-            return None   # a numbered slot is claimed by whoever starts the next session on it
+        if cmd == 'up' and not live and re.fullmatch(SLOT_RE, device or '') and may_start(user, device, devdir):
+            return None   # a numbered slot is claimed by whoever starts the next session on it (admins only since DOGFOOD-1)
         what = 'device %s (it belongs to %s)' % (device, owner)
     if admin and force:
         return None

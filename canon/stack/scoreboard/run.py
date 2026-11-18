@@ -50,7 +50,8 @@ Steps: {"wait": S} {"screenshot": TAG} {"ui_tree": TAG} {"tap": [X, Y]} {"tap_la
   {"changed": TAG, "min_pct": 2.0, "region": [X, Y, W, H], "rgb": false}  (the screen, or that region, differs from screenshot TAG;
   L4-0152 "rgb": true compares colour, not luminance)
   {"swipe": [...], "ease": "ease-in-out", "ms": MS}  (L4-0152: an eased swipe; linear = constant speed stays the default)
-  {"multitouch": [[[T_MS, X, Y], ...], ...], "frame_ms": 16}  (L4-0152: up to 5 fingers, e.g. a joystick walk + a look drag)
+  {"multitouch": [[[T_MS, X, Y], ...], ...], "frame_ms": 16, "semantics": "xctest"}  (L4-0152: up to 5 fingers, e.g. a joystick walk +
+  a look drag; t93 "semantics": "xctest" (PR #643) plays the samples as XCTest pointer-path events, as on Apple's simulator)
   {"record_start": NAME, "seconds": S, "region": [X, Y, W, H], "video": true} ... {"record_stop": NAME, "min_fps": F, "min_new_frames": N,
   "min_new_per_s": X, "min_kept_pct": P}  (L4-0152: `frostline record` in the background; every presented frame with its
   present time; the floors fail the step. "video": true (L4-0181) also encodes a VFR MKV with the device audio track muxed in,
@@ -1078,9 +1079,14 @@ def _run_step(dev, st, adir, remaining):
                (['--duration', int(st['ms'])] if st.get('ms') else []), min(30, remaining))
     elif k == 'multitouch':   # L4-0152: {"multitouch": [[[t_ms, x, y], ...], ...], "frame_ms": 16}: up to 5 fingers (walk + look)
         mt = adir / ('multitouch-%d.json' % int(time.time() * 1000))
-        mt.write_text(json.dumps({'fingers': v, 'frame_ms': int(st.get('frame_ms', 16))}))
+        spec = {'fingers': v, 'frame_ms': int(st.get('frame_ms', 16))}
+        if st.get('semantics'):   # lab 4 t93 (lab 2 #643): "semantics": "xctest" plays the path as XCTest does on Apple's simulator
+            spec['semantics'] = st['semantics']
+        mt.write_text(json.dumps(spec))
         dur = max(f[-1][0] for f in v) - min(f[0][0] for f in v)
         r = fl(dev, ['multitouch', mt], min(30 + dur / 1000.0, remaining))
+        if st.get('semantics') and isinstance(r, dict) and r.get('ok') and r.get('semantics') != st['semantics']:
+            r['semantics_not_honoured'] = '%s asked, the kit played %s' % (st['semantics'], r.get('semantics') or 'frames (no #643)')
     elif k == 'record_start':   # L4-0152: {"record_start": NAME, "seconds": S, "region": [x, y, w, h], "video": true}: a background recording
         d = adir / ('rec-%s' % v)
         r = fl(dev, ['record', d, '--background', '--seconds', min(float(st.get('seconds', 60)), 300)] +

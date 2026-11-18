@@ -58,34 +58,40 @@ def num(desc):
     return {'type': 'number', 'description': desc}
 
 
+def tdur(what):
+    """lab 5 r5: a duration. Durations are APP time (what the app's clock measures); on a time_scale N device they last N
+    times longer on the host. A string may say which: "4s", "800ms", "app:4s", "wall:64s" (host time)."""
+    return {'type': ['number', 'string'], 'description': what + '; app time, or a string such as "4s", "app:4s", "wall:64s" (host time on a time_scale device)'}
+
+
 def obj(props=None, required=()):
     return {'type': 'object', 'properties': props or {}, 'required': list(required), 'additionalProperties': False}
 
 
 TOOLS = [
-    ('up', 'Launch an iOS simulator app on this host and return at its first screen (about 30-80 s). app = an added app\'s name '
-           '(see apps), "settings" for iOS Settings, or a .app path on this host. One launch at a time per device: refuses (busy) '
+    ('up', 'Launch an iOS simulator app on the Frostline box and return at its first screen (about 30-80 s). app = an added app\'s name '
+           '(see apps), "settings" for iOS Settings, or a .app path on the Frostline box. One launch at a time per device: refuses (busy) '
            'while another launch is starting.',
-     obj({'app': {'type': 'string', 'description': 'an added app by name (see the apps tool), "settings" for iOS Settings, or the path of a simulator .app on this host'},
+     obj({'app': {'type': 'string', 'description': 'an added app by name (see the apps tool), "settings" for iOS Settings, or the path of a simulator .app on the Frostline box'},
           'metro': {'type': 'boolean', 'description': 'with app: keep the per-run Metro front (dev-client apps)'},
           'ui_timeout': num('seconds to wait for the first UI frame (default 300)'),
           'doctor': {'type': 'boolean', 'description': 'live doctor probes and a report at down'},
           'appearance': {'type': 'string', 'enum': ['light', 'dark'], 'description': 'scene appearance (as simctl ui appearance)'},
-          'software_keyboard': {'type': 'boolean', 'description': 'draw the iOS software keyboard (variant swkbd)'},
+          'software_keyboard': {'type': 'boolean', 'description': 'draw the iOS software keyboard'},
           'name': {'type': 'string', 'description': 'session name ([0-9A-Za-z.-]+); default agent-<UTC time>'},
-          'minutes': {'type': 'integer', 'enum': [10, 23, 60], 'description': 'launch bound in minutes (default 23)'},
-          'variant': {'type': 'string', 'description': 'diagnostic launch variant tokens joined by "+" (default canon)'},
+          'minutes': {'type': 'integer', 'minimum': 1, 'maximum': 1440, 'description': 'how long the session may live: any whole number of wall-clock minutes (default 23). At time_scale N that is N times less app time'},
+          'variant': {'type': 'string', 'description': 'diagnostic launch variant tokens joined by "+" (default: the standard launch)'},
           'timeout': num('seconds to wait for home (default 240)'),
           'clear_state': {'type': 'boolean', 'description': 'erase the app\'s saved data first (a fresh install, keychain included; keep_keychain keeps it)'},
           'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the app\'s keychain items (the default)'},
           'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the app\'s keychain items'},
           'cpus': {'type': 'string', 'description': 'devices: CPU budget auto (default: a fair block of the host CPUs), share, '
                    'all, or a list like 0-2,5'},
-          'slots': {'type': 'integer', 'description': 'lab 4 L4-0100: with cpus auto, split the host into at least this many blocks'},
+          'slots': {'type': 'integer', 'description': 'with cpus auto, split the host into at least this many blocks'},
           # lab 4 L4-0201
           'time_scale': {'type': 'integer', 'description': 'run the device clocks at 1/N (2..1000) so a slow renderer completes every '
                          'frame (slow-motion capture: record with slowmo N)'},
-          'secrets_file': {'type': 'string', 'description': 'absolute path ON THIS HOST of a 0600 JSON file {name: value}. Secret '
+          'secrets_file': {'type': 'string', 'description': 'absolute path ON THE FROSTLINE BOX of a 0600 JSON file {name: value}. Secret '
                            'values never go in tool arguments; name them with secret_env / secret_arg'},
           'secret_env': {'type': 'array', 'items': {'type': 'string'}, 'description': 'with secrets_file: VAR=NAME, the app\'s '
                          'environment variable VAR = the secret NAME'},
@@ -98,17 +104,17 @@ TOOLS = [
           # lab 4 t92
           'language': {'type': 'string', 'description': 'the device language, e.g. fr-FR (default: the device\'s; a new device has en-US)'},
           'locale': {'type': 'string', 'description': 'the device region format, e.g. fr_FR (default: from language, else en_US)'}})),
-    ('apps', 'List the apps added on this box (frostline add): name, version, bundle id. Pass a name as up\'s app.', obj()),
+    ('apps', 'List the apps added on the Frostline box (frostline add): name, version, bundle id. Pass a name as up\'s app.', obj()),
     ('down', 'End the session: PID-scoped teardown of this launch only; reports leftover processes (should be []).', obj()),
-    ('relaunch', 'Native app relaunch: kill and restart the app process (with its DisplayHost/FrontBoard host, daemons and '
-                 'darlingserver) while DNS-SD, the Metro front, the app data and the caches stay warm. Returns when home shows data, '
+    ('relaunch', 'Native app relaunch: kill and restart the app process (with its system host processes) while DNS-SD, the Metro front, the app data and the caches stay warm. Returns when home shows data, '
                  'with relaunch_s and per-phase times. Also recovers an app that died within the last 60 s.',
      obj({'timeout': num('seconds to wait for home after the new app starts (default 120)'),
           'clear_state': {'type': 'boolean', 'description': 'start from the launch-time app data (like Maestro clearState)'},
           'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the app\'s keychain items (the default)'},
           'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the app\'s keychain items'},
           'force': {'type': 'boolean', 'description': 'with clear_state: also delete a shared group container'}})),
-    ('status', 'Session state, app pid, uptime, remaining launch time, boot timeline.', obj()),
+    ('status', 'Session state, app pid, uptime, remaining launch time (details: true adds the boot timeline and receipts).',
+     obj({'details': {'type': 'boolean', 'description': 'the full record (boot timeline, mounts, receipts; a few KB)'}})),
     ('screenshot', 'The current screen as a 402x874 PNG (1 px = 1 pt).', obj()),
     ('tap', 'Tap at a point (points = pixels; 402x874, origin top-left).',
      obj({'x': num('x in points'), 'y': num('y in points'), 'hold_ms': {'type': 'integer', 'description': 'press duration (default 80)'}},
@@ -129,9 +135,10 @@ TOOLS = [
     ('ocr', 'Visible text on the current frame (on-box OCR): lines with boxes in points and confidence; with text, '
             'only the places showing it. For screens whose ui-tree has no labels.',
      obj({'text': {'type': 'string'}, 'contains': {'type': 'boolean'}})),
-    ('swipe', 'Swipe from (x1,y1) to (x2,y2) over ms milliseconds (scroll content: swipe up = y1 > y2).',
+    ('swipe', 'Swipe from (x1,y1) to (x2,y2) over ms milliseconds of app time (scroll content: swipe up = y1 > y2). The result\'s '
+              'time.durations gives the duration in app and host time.',
      obj({'x1': num('start x'), 'y1': num('start y'), 'x2': num('end x'), 'y2': num('end y'),
-          'ms': {'type': 'integer', 'description': 'duration (default 300)'}}, ('x1', 'y1', 'x2', 'y2'))),
+          'ms': tdur('duration in ms (default 300, 16 ms to 60 s)')}, ('x1', 'y1', 'x2', 'y2'))),
     ('pinch', 'Two-finger pinch centred at (x, y): scale > 1 spreads the fingers (zoom in), < 1 pinches them together (zoom out).',
      obj({'x': num('centre x'), 'y': num('centre y'), 'scale': num('final / initial finger separation'),
           'ms': {'type': 'integer', 'description': 'duration (default 600)'}, 'distance': num('start separation in points (default 60; 160 when scale < 1)'),
@@ -140,7 +147,7 @@ TOOLS = [
                    'frames every frame_ms (default 16) with positions interpolated.',
      obj({'fingers': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'array', 'items': {'type': 'number'}}}},
           'frame_ms': {'type': 'integer'}}, ('fingers',))),
-    ('type', 'Type text into the focused field (HID keys for lowercase/digits/space/-, else the observer insertText); '
+    ('type', 'Type text into the focused field (HID keys for lowercase/digits/space/-, else the text is inserted directly); '
              'returns the field text read back.',
      obj({'text': {'type': 'string'}, 'via': {'type': 'string', 'enum': ['hid', 'text']}}, ('text',))),
     ('hold', 'Hold one finger down at x, y for ms ("20s"), optionally then move to to_x, to_y over move_ms and hold after_ms (joysticks, pedals, long drags).',
@@ -154,20 +161,20 @@ TOOLS = [
     ('back', 'Go back one screen: taps the navigation bar\'s back item (else a visible "Back"/"Go back" control, else one '
              'left-edge swipe); never sends a second navigation input; verifies the screen changed.',
      obj({'timeout': num('seconds (default 15)')})),
-    *([('rotate', 'Turn the device (lab 2 C170): portrait, landscape-left, landscape-right, upside-down, face-up, face-down. The '
+    *([('rotate', 'Turn the device: portrait, landscape-left, landscape-right, upside-down, face-up, face-down. The '
                   'app\'s interface follows when the app supports it; returns the interface orientation before and after.',
          obj({'orientation': {'type': 'string', 'enum': ['portrait', 'landscape-left', 'landscape-right', 'upside-down',
                                                          'face-up', 'face-down']},
               'wait': num('seconds to wait for the interface to turn (default 3)')}, ('orientation',)))]
       if cli_has('rotate') else []),   # lab 4 L4-0216: listed only when the kit's CLI has it
-    ('ui_tree', 'The app\'s view tree from the in-app observer: labelled/texted/identified views with frames and tap centres.',
+    ('ui_tree', 'The app\'s view tree: labelled/texted/identified views with frames and tap centres.',
      obj({'all': {'type': 'boolean', 'description': 'every view, not only labelled ones'},
           'compact': {'type': 'boolean', 'description': 'short rows (default true)'}})),
     ('find', 'Like tap_label without the tap: is a visible element with this label/text on screen, and where.',
-     obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean'}, 'wait': num('seconds to keep looking')}, ('label',))),
+     obj({'label': {'type': 'string'}, 'contains': {'type': 'boolean'}, 'wait': tdur('seconds to keep looking')}, ('label',))),
     ('wait_stable', 'Wait until the screen content stops changing for ms milliseconds.',
-     obj({'ms': {'type': 'integer', 'description': 'stable time (default 1000)'}, 'timeout': num('seconds (default 15)')})),
-    ('logs', 'App logs: js (console/RN errors, default), native (app stderr: Darling, observer, NSLog) or app_stdout.',
+     obj({'ms': tdur('stable time in ms (default 1000)'), 'timeout': tdur('seconds (default 15)')})),
+    ('logs', 'App logs: js (console/RN errors, default), native (app stderr: NSLog lines and runtime messages) or app_stdout.',
      obj({'source': {'type': 'string', 'enum': ['js', 'native', 'app_stdout']}, 'since': num('js only: the last S seconds'),
           'tail': {'type': 'integer', 'description': 'last N lines'}, 'grep': {'type': 'string', 'description': 'regex filter'},
           'cursor': {'type': 'integer', 'description': 'byte offset returned by a previous call'},
@@ -175,12 +182,12 @@ TOOLS = [
                     'description': 'js only: this level and above (React Native boundary-caught errors are error)'}})),
     ('doctor', 'Compatibility report of a run (frostline-doctor): outcome, root-cause signatures and the ranked missing '
                'links (owner, next step). Default: the current or last session; read-only.',
-     obj({'run': {'type': 'string', 'description': 'run directory on this host (default: the session run)'}})),
-    ('test', 'canon4.9: run an XCTest bundle from an .xctestrun (xcodebuild test-without-building on Linux): hosted bundles in '
+     obj({'run': {'type': 'string', 'description': 'run directory on the Frostline box (default: the session run)'}})),
+    ('test', 'Run an XCTest bundle from an .xctestrun (xcodebuild test-without-building on Linux): hosted bundles in '
              'their test host app, logic bundles in the xctest agent; relaunches after a crash or hang, skipping tests that already '
-             'started. Returns run/passed/failed/skipped/crashed and the paths of summary.json and the JUnit XML. Holds LAUNCH.lock '
+             'started. Returns run/passed/failed/skipped/crashed and the paths of summary.json and the JUnit XML. Holds the device '
              'like up (one session at a time); minutes per iteration.',
-     obj({'target': {'type': 'string', 'description': 'test products directory on this host (with the .xctestrun), or the .app/.xctest in it'},
+     obj({'target': {'type': 'string', 'description': 'test products directory on the Frostline box (with the .xctestrun), or the .app/.xctest in it'},
           'xctestrun': {'type': 'string', 'description': 'the .xctestrun path (default: the only one next to target)'},
           'test_target': {'type': 'string', 'description': 'TestTarget BlueprintName when the .xctestrun has several'},
           'name': {'type': 'string', 'description': 'run name ([0-9A-Za-z.-]+)'},
@@ -189,15 +196,16 @@ TOOLS = [
           'clear_state': {'type': 'boolean', 'description': 'erase the test host app\'s saved data first (a fresh target app)'},
           'keychain': {'type': 'boolean', 'description': 'with clear_state: also delete the host app\'s keychain items (the default)'},
           'keep_keychain': {'type': 'boolean', 'description': 'with clear_state: keep the host app\'s keychain items'},
-          'junit': {'type': 'string', 'description': 'JUnit XML output path on this host'}}, ('target',))),
-    ('snapshot', 'Thread + darlingserver microthread snapshot of the running session (for a hang: which threads wait '
+          'junit': {'type': 'string', 'description': 'JUnit XML output path on the Frostline box'}}, ('target',))),
+    ('snapshot', 'Thread snapshot of the running session (app and runtime) (for a hang: which threads wait '
                  'where). Also taken automatically on the first input timeout and when first UI is missing at +90 s.',
      obj({})),
     ('flow', 'Run a Maestro-format flow (supported subset: docs/agent/SKILL.md). Pass `yaml` (the flow text) or `file` '
-             '(a path on this host). Returns the per-step report; launchApp boots a session when none is up.',
-     obj({'yaml': {'type': 'string', 'description': 'flow file contents'}, 'file': {'type': 'string', 'description': 'path on this host'},
+             '(a path on the Frostline box). Returns the per-step report; launchApp boots a session when none is up.',
+     obj({'yaml': {'type': 'string', 'description': 'flow file contents'}, 'file': {'type': 'string', 'description': 'path on the Frostline box'},
           'dry_run': {'type': 'boolean', 'description': 'only check the file against the supported subset'}})),
-    ('devices', 'List every device on this host (lab 4 L4-0097): device name, session, state, app.', obj({})),
+    ('devices', 'List the live devices on the Frostline box: device name, owner, state, app (all: true adds ended ones).',
+     obj({'all': {'type': 'boolean', 'description': 'also list ended and failed devices'}})),
     # lab 4 L4-0201 (design study 11-13, MCP gaps): the CLI commands an agent needs, each one CLI call
     ('double_tap', 'Two taps at (x, y) in one input plan (zoom-to-fit, like/heart gestures).',
      obj({'x': num('x in points'), 'y': num('y in points'), 'hold_ms': {'type': 'integer', 'description': 'each press (default 40)'},
@@ -209,34 +217,43 @@ TOOLS = [
                '(the session must be up with time_scale N) also writes strip.png and the per-frame motion export (see motion, strip). '
                'Returns the directory with frames/, frames.json and summary.json (video.mkv with video).',
      obj({'action': {'type': 'string', 'enum': ['run', 'start', 'stop']},
-          'dir': {'type': 'string', 'description': 'output directory on this host (default: a new one under the state\'s mcp-records; '
+          'dir': {'type': 'string', 'description': 'output directory on the Frostline box (default: a new one under the state\'s mcp-records; '
                   'stop: the dir start returned)'},
-          'seconds': num('run/start: at most this long (default 10, max 600)'),
+          'seconds': tdur('run/start: at most this many seconds (default 10; at most 600 s on the host)'),
           'region': {'type': 'string', 'description': 'x,y,w,h in points: count frames whose pixels changed there'},
           'video': {'type': 'boolean', 'description': 'also encode video.mkv (VFR H.264) when ffmpeg is present'},
           'raw': {'type': 'boolean', 'description': 'frames.raw instead of PNGs (fastest, largest)'},
           'slowmo': {'type': 'integer', 'description': 'the session\'s time_scale N; implies strip and motion'},
           'strip': {'type': 'boolean', 'description': 'also write strip.png, a contact sheet at fixed app-time steps'},
-          'motion': {'type': 'boolean', 'description': 'also export every frame\'s layer values to DIR/motion'}})),
-    ('add', 'Install a simulator build on this host once (an arm64 iOS simulator .app, or a .zip/.tar.gz holding one, by its path '
-            'on this host); returns its name for up. Re-adding an unchanged build is a no-op.',
-     obj({'source': {'type': 'string', 'description': 'path on this host'},
+          'motion': {'type': 'boolean', 'description': 'also export every frame\'s layer values to DIR/motion'},
+          'fetch': {'type': 'boolean', 'description': 'run/stop: also return the results in the reply: strip.png as an image, '
+                    'video.mkv (with video) as an embedded file when at most 8 MB'}})),
+    ('add', 'Install a simulator build on the Frostline box once (an arm64 iOS simulator .app, or a .zip/.tar.gz holding one, by its path '
+            'on the Frostline box); returns its name for up. Re-adding an unchanged build is a no-op.',
+     obj({'source': {'type': 'string', 'description': 'path on the Frostline box'},
           'name': {'type': 'string', 'description': 'the name to launch it by (default: the .app name)'},
           'no_warm': {'type': 'boolean', 'description': 'skip the warm-up launch'},
           'metro_url': {'type': 'string', 'description': 'React Native dev client: its Metro at HOST:PORT (kept with the app)'},
           'force': {'type': 'boolean', 'description': 'copy it again even when unchanged'}}, ('source',))),
-    ('push_file', 'Put a file or folder (a path on this host) into an app\'s home on this device: its Documents (default), '
+    ('push_file', 'Put a file or folder (a path on the Frostline box) into an app\'s home on this device: its Documents (default), '
                   'On My iPhone (to files) or its home directory (to home).',
      obj({'app': {'type': 'string', 'description': 'added name, bundle id or .app path'},
-          'source': {'type': 'string', 'description': 'file or folder path on this host'},
+          'source': {'type': 'string', 'description': 'file or folder path on the Frostline box'},
           'dest': {'type': 'string', 'description': 'name or relative path inside the place (end with / for a folder)'},
           'to': {'type': 'string', 'enum': ['documents', 'files', 'home']}}, ('app', 'source'))),
     ('wait_for', 'Wait until an element with this label/text is on screen (or, with gone, until none is); returns its node. '
                  'timeout is app seconds (it follows time_scale).',
      obj({'label': {'type': 'string'}, 'gone': {'type': 'boolean'}, 'contains': {'type': 'boolean'},
-          'timeout': num('app seconds (default 10)')}, ('label',))),
-    ('report', 'Write one scrubbed, audited .tar.gz bug bundle for the last session (never uploads); returns its path on this '
-               'host. Attach it when giving up on a failure.',
+          'timeout': tdur('seconds (default 10)')}, ('label',))),
+    ('expect', 'Stop here unless the screen is what the next step assumes: every visible label is on screen, every gone label is '
+               'not, the screen changes (change) or shows another screen (navigated), within timeout app seconds. On failure the '
+               'result has error "expectation", the step name, what was not met, what is on screen instead, and a screenshot '
+               'and tree file. Use it after an action instead of a fixed wait.',
+     obj({'visible': {'type': 'array', 'items': {'type': 'string'}}, 'gone': {'type': 'array', 'items': {'type': 'string'}},
+          'change': {'type': 'boolean'}, 'navigated': {'type': 'boolean'}, 'contains': {'type': 'boolean'},
+          'timeout': tdur('seconds (default 10)'), 'step': {'type': 'string', 'description': 'a name for this step in the failure'}})),
+    ('report', 'Write one scrubbed, audited .tar.gz bug bundle for the last session (never uploads); returns its path on the '
+               'Frostline box. Attach it when giving up on a failure.',
      obj({'run': {'type': 'string', 'description': 'a run directory or session id (default: the last session)'},
           'out': {'type': 'string', 'description': 'directory for the bundle (default: the state\'s mcp-reports)'},
           'max_mb': num('bundle size cap in MB (default 25)'), 'shots': {'type': 'integer', 'description': 'screenshots to include (default 6)'}})),
@@ -256,22 +273,56 @@ TOOLS = [
           'frames': {'type': 'integer', 'description': 'start: stop after this many frames (default 36000)'},
           'mb': {'type': 'integer', 'description': 'start: ring size in MB (default 64)'}}, ('action',))),
     ('strip', 'Contact sheet of a recording (record dir) at fixed app-time steps; returns the PNG as an image.',
-     obj({'recording': {'type': 'string', 'description': 'a record directory on this host'},
+     obj({'recording': {'type': 'string', 'description': 'a record directory on the Frostline box'},
           'out': {'type': 'string', 'description': 'directory for strip.png (default: the recording)'},
           'every': num('one tile every MS of app time'), 'count': {'type': 'integer', 'description': 'tiles (default 12)'},
           'from_ms': num('window start, ms from the first frame'), 'to_ms': num('window end, ms from the first frame'),
           'cols': {'type': 'integer'}, 'crop': {'type': 'string', 'description': 'x,y,w,h in points'},
           'element': {'type': 'string', 'description': 'crop to this element over the window (needs a motion export)'},
           'motion': {'type': 'string', 'description': 'the motion export (default: RECORDING/motion)'}}, ('recording',))),
-    ('view_url', 'Where a human can watch this host\'s devices live (frostline view): the local URL and whether it is bound to '
+    ('help', 'The whole Frostline CLI surface as one JSON object, to read once: every verb with its options (type, default, '
+             'choices, unit), examples, global flags, units (points, app-time milliseconds, wall minutes), exit codes and '
+             'aliases. Pass verb for one verb. Use it instead of guessing a flag.',
+     obj({'verb': {'type': 'string', 'description': 'one verb (up, tap, record, ...); omit for all of them'}})),
+    ('view_url', 'Where a human can watch the Frostline box\'s devices live (frostline view): the local URL and whether it is bound to '
                  'loopback only. Never returns the token.', obj({})),
 ]
 # lab 4 L4-0097: every tool may target one device
-DEVICE_PROP = {'type': 'string', 'description': 'device name (d1, d2, ... or your own [0-9A-Za-z-]); "auto" for up = the first '
-                                                'free device. Omit for the server default (the solo session unless the server '
-                                                'was started with --device).'}
+DEVICE_PROP = {'type': 'string', 'description': 'Usually omit it: your own device. On a shared (team) box your devices are named '
+                                                'after you (bob, bob-2, ... bob-16) and other names are refused; "auto" for up = '
+                                                'the first free one of yours. On a single-user box: d1, d2, ... or any '
+                                                '[0-9A-Za-z-] name; "auto" for up = the first free d1..d16.'}
 for _t in TOOLS:
     _t[2]['properties']['device'] = DEVICE_PROP
+# lab 4 DOGFOOD-1 #11: an agent passed its own laptop scratch path as record.dir; every path argument says whose disk it is
+WHERE = ' (a path on the Frostline box, not the machine you are running on)'
+PATH_ARGS = {'dir', 'file', 'target', 'xctestrun', 'junit', 'run', 'source', 'dest', 'secrets_file', 'out', 'plot', 'recording'}
+for _t in TOOLS:
+    for _k, _v in _t[2]['properties'].items():
+        if _k in PATH_ARGS and _v.get('type') == 'string' and WHERE not in _v.get('description', ''):
+            _v['description'] = (_v.get('description', '') + WHERE).strip()
+[_t for _t in TOOLS if _t[0] == 'up'][0][2]['properties']['details'] = {
+    'type': 'boolean', 'description': 'the full launch record (boot timings, mounts, receipts; a few KB) instead of the short result'}
+# tooling lane r3: one call that works, for every tool. tools/list shows it at the end of the description; test_surface.py
+# checks each against its schema and parses the command line it makes with the CLI's own parser.
+EXAMPLES = {
+    'up': {'app': 'MyApp', 'minutes': 60}, 'apps': {}, 'down': {}, 'relaunch': {'clear_state': True}, 'status': {},
+    'screenshot': {}, 'tap': {'x': 201, 'y': 437}, 'tap_label': {'label': 'Sign in', 'wait': 5},
+    'tap_text': {'text': 'Continue', 'wait': 5}, 'ocr': {}, 'swipe': {'x1': 200, 'y1': 700, 'x2': 200, 'y2': 200, 'ms': 300},
+    'pinch': {'x': 201, 'y': 437, 'scale': 1.5},
+    'multitouch': {'fingers': [[[0, 150, 400], [300, 100, 400]], [[0, 250, 400], [300, 300, 400]]]},
+    'type': {'text': 'hello'}, 'hold': {'x': 105, 'y': 165, 'ms': '600ms'}, 'key': {'name': 'return'}, 'back': {},
+    'rotate': {'orientation': 'landscape-left'}, 'ui_tree': {'compact': True},
+    'find': {'label': 'Sign in', 'contains': True, 'wait': 5}, 'wait_stable': {'ms': 500, 'timeout': 15},
+    'logs': {'source': 'native', 'tail': 40}, 'doctor': {}, 'test': {'target': '/home/me/test-products', 'junit': '/tmp/junit.xml'},
+    'snapshot': {}, 'flow': {'file': '/home/me/login.yaml'}, 'devices': {}, 'double_tap': {'x': 201, 'y': 437},
+    'restart_app': {}, 'record': {'action': 'run', 'seconds': 5, 'video': True}, 'add': {'source': '/home/me/MyApp.app'},
+    'push_file': {'app': 'MyApp', 'source': '/home/me/photo.jpg', 'to': 'documents'},
+    'wait_for': {'label': 'Loading', 'gone': True, 'timeout': 20},
+    'expect': {'visible': ['Welcome'], 'timeout': 10, 'step': 'signed-in'}, 'report': {'out': '/tmp'},
+    'motion': {'action': 'start'}, 'strip': {'recording': '/tmp/take', 'every': 100}, 'help': {'verb': 'up'}, 'view_url': {},
+}
+TOOLS = [(_n, _d if _n not in EXAMPLES else '%s Example: %s' % (_d.rstrip(), json.dumps(EXAMPLES[_n])), _s) for _n, _d, _s in TOOLS]
 DEFAULT_DEVICE = None
 if '--device' in sys.argv[1:-1]:
     DEFAULT_DEVICE = sys.argv[sys.argv.index('--device') + 1]
@@ -331,13 +382,13 @@ def member():
 
 
 def secrets_path(p):
-    """lab 4 L4-0201: up's secrets come from a file on this host, never from a tool argument (tool arguments are logged by
+    """lab 4 L4-0201: up's secrets come from a file on the Frostline box, never from a tool argument (tool arguments are logged by
     MCP clients). The path must be absolute, a regular file, and readable by its owner only (the CLI's 0600 fixture rule).
     lab 4 L4-0233 (#438 second review N7): for a member it must be their own file in their stage, private to them; it is read
     through a stage fd and handed to the CLI on stdin (--secrets -), as their shell's `frostline up --secrets FILE` does."""
     p = str(p)
     if p == '-' or not os.path.isabs(p):
-        raise ValueError('secrets_file must be an absolute path on this host (not "-", not a value)')
+        raise ValueError('secrets_file must be an absolute path on the Frostline box (not "-", not a value)')
     who = member()
     if who is not None:
         import frostline_users as USERS
@@ -350,7 +401,7 @@ def secrets_path(p):
     try:
         st = os.stat(p)
     except OSError:
-        raise ValueError('secrets_file: no such file on this host')
+        raise ValueError('secrets_file: no such file on the Frostline box')
     import stat as _st
     if not _st.S_ISREG(st.st_mode):
         raise ValueError('secrets_file is not a regular file')
@@ -368,10 +419,19 @@ def area():
     return USERS.member_area(STATE, who)
 
 
+def caller():
+    """the account this server runs for (sudo's caller: a member, an admin, or anyone on a box without the users group), or None
+    when it runs as the service user itself"""
+    import frostline_users as USERS
+    return USERS.caller()
+
+
 def member_out():
-    """lab 4 t95: the member's own MCP output folder (MEMBER_OUT), once verified inside the caller's stage by fd; None for an
-    admin, the service user, a single-user box, or an older client that names none (then the member area, as before)"""
-    who = member()
+    """lab 4 t95: the caller's own MCP output folder (MEMBER_OUT), once verified inside the caller's stage by fd; None for the
+    service user or an older client that names none (then the state's own folders, as before). lab 4 DOGFOOD-1 #2: admins and
+    callers on a box without the users group too: their recordings went to the service user's 700 state, which they cannot
+    read (the agent reported success and `scp` of the path failed)."""
+    who = member() or caller()
     if who is None or not MEMBER_OUT:
         return None
     import frostline_users as USERS
@@ -390,6 +450,8 @@ def record_dir(d):
     here with the way that works: the MCP server runs as the service user, which cannot write a member's home."""
     mo, who = member_out(), member()
     stamp = time.strftime('rec-%Y%m%dT%H%M%S', time.gmtime()) + '-%d' % os.getpid()
+    if mo is None and caller() is not None:
+        log('record: no output folder of the caller\'s own (an older client?): writing under the state, which they cannot read')
     if d is None:
         return os.path.join(mo, 'records', stamp) if mo else new_dir('mcp-records', 'rec')
     d = pos(d, 'dir')   # L4-0252: never an option, also before it becomes a name under the folder
@@ -401,10 +463,10 @@ def record_dir(d):
         import frostline_users as USERS
         roots = [str(r) + '/' for r in USERS.stage_roots(who)]
         if not any(os.path.normpath(d).startswith(r) for r in roots):
-            raise ValueError('on this shared box the MCP server writes as the service user, so a recording goes into your '
-                                  'own stage, not %s: omit dir (it goes under %s) or give a name; the files there are yours to '
-                                  'read, copy or scp. From a shell, `frostline record %s --seconds N` writes there directly.'
-                                  % (d, os.path.join(mo or roots[0] + 'mcp', 'records'), d))
+            raise ValueError('on this shared box a recording goes into your own folder on the box, not %s: omit dir (it goes '
+                             'under %s) or give a plain name. The files there are yours to read and copy; record with '
+                             'fetch=true to get a small video and the contact sheet back in the reply.'
+                             % (d, os.path.join(mo or roots[0] + 'mcp', 'records')))
     return d
 
 
@@ -429,7 +491,7 @@ def view_url():
         vd = STATE / 'view' / 'users' / who if who is not None and USERS.multi_user() else STATE / 'view'
         st = json.loads((vd / 'status.json').read_text())
     except (OSError, ValueError):
-        return {'ok': False, 'error': 'not-running', 'message': 'frostline view is not running on this host',
+        return {'ok': False, 'error': 'not-running', 'message': 'frostline view is not running on the Frostline box',
                 'next': 'frostline view   (loopback; watch over ssh -L 7447:127.0.0.1:7447)'}
     alive = False
     try:
@@ -456,16 +518,31 @@ def numeric(value):
     return int(n) if n.is_integer() else n
 
 
+DURATION = __import__('re').compile(r'\s*(?:(?:app|wall)\s*:\s*)?\d+(?:\.\d+)?\s*(?:ms|s)?\s*')
+
+
+def duration(value):
+    """lab 5 r5: a number, or a duration string (800ms, 1.5s, app:4s, wall:64s). Like numeric(): it can never be an option."""
+    if isinstance(value, str) and not isinstance(value, bool) and DURATION.fullmatch(value):
+        try:
+            return numeric(value)
+        except ValueError:
+            return value.strip()
+    return numeric(value)
+
+
 def argv_for(name, a):
     a = dict(a)
     schema = next((schema for tool, _, schema in TOOLS if tool == name), {})
     for key, spec in schema.get('properties', {}).items():
         if key in a and spec.get('type') in ('number', 'integer'):
             a[key] = numeric(a[key])
+        elif key in a and spec.get('type') == ['number', 'string']:
+            a[key] = duration(a[key])
     if name == 'hold':
         for key in ('ms', 'move_ms', 'after_ms'):
             if key in a:
-                a[key] = numeric(a[key])
+                a[key] = duration(a[key])
     if name == 'multitouch':
         a['fingers'] = [[[numeric(v) for v in sample] for sample in finger] for finger in a['fingers']]
 
@@ -493,7 +570,7 @@ def argv_for(name, a):
             flag(args, 'time-scale', int(a['time_scale']))
         if a.get('secret_env') or a.get('secret_arg'):
             if not a.get('secrets_file'):
-                raise ValueError('secret_env/secret_arg need secrets_file (a 0600 JSON file on this host)')
+                raise ValueError('secret_env/secret_arg need secrets_file (a 0600 JSON file on the Frostline box)')
         if a.get('secrets_file'):
             flag(args, 'secrets', secrets_path(a['secrets_file']))
             for e in a.get('secret_env') or []:
@@ -544,9 +621,20 @@ def argv_for(name, a):
         return args
     if name == 'push_file':
         if a['source'] == '-':
-            raise ValueError('push_file source is a path on this host (stdin is not available over MCP)')
+            raise ValueError('push_file source is a path on the Frostline box (stdin is not available over MCP)')
         args = ['push-file', pos(a['app'], 'app'), pos(a['source'], 'source')] + ([pos(a['dest'], 'dest')] if a.get('dest') else [])
         flag(args, 'to', a.get('to'))
+        return args
+    if name == 'expect':   # lab 5 r5
+        args = ['expect']
+        for key in ('visible', 'gone'):
+            for label in a.get(key) or []:
+                args.append('--%s=%s' % (key, label))   # one argv word: a label can never be read as an option
+        for key in ('change', 'navigated', 'contains'):
+            flag(args, key, bool(a.get(key)))
+        flag(args, 'timeout', a.get('timeout'))
+        if a.get('step'):
+            args.append('--step=%s' % a['step'])
         return args
     if name == 'wait_for':
         args = ['wait-for']
@@ -689,6 +777,8 @@ def argv_for(name, a):
         args = ['flow', pos(path, 'file')]
         flag(args, 'dry-run', bool(a.get('dry_run')))
         return args
+    if name == 'help':   # tooling lane (audit row 14)
+        return ['help', '--json'] + ([pos(a['verb'], 'verb')] if a.get('verb') else [])
     raise ValueError('unknown tool ' + name)
 
 
@@ -720,12 +810,102 @@ def call_tool(name, a):
         return {'content': [{'type': 'text', 'text': json.dumps({'ok': False, 'error': 'timeout', 'message': 'CLI call timed out'})}],
                 'isError': True}
     text = out or err[-2000:] or json.dumps({'ok': code == 0, 'exit': code})
+    text = shape_result(name, a, text, code)   # DOGFOOD-1 #11 / #18
     res = {'content': [{'type': 'text', 'text': text}], 'isError': code != 0}
     if code == 0 and name in ('strip', 'motion'):   # lab 4 L4-0201: the contact sheet / curve plot as an image block
         png = image_path(name, a, out)
         if png:
             res['content'].insert(0, {'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'})
+    if code == 0 and name == 'record' and (a.get('action') or 'run') == 'start':
+        res['content'][0]['text'] = mcp_stop_hint(text)   # DOGFOOD-1 #1: the way to stop, as this tool (not a shell command)
+    if code == 0 and name == 'record' and a.get('fetch') and (a.get('action') or 'run') != 'start':
+        res['content'][:0] = record_fetch(out)   # lab 4 DOGFOOD-1 #2: the deliverable itself, not only a path on the box
     return res
+
+
+def mcp_stop_hint(text):
+    try:
+        lines = text.rstrip('\n').split('\n')
+        r = json.loads(lines[-1])
+    except (ValueError, IndexError):
+        return text
+    if isinstance(r, dict) and r.get('out') and 'stop' in r:
+        r['stop'] = 'record {"action": "stop", "dir": %s}' % json.dumps(r['out'])
+        lines[-1] = json.dumps(r)
+    return '\n'.join(lines)
+
+
+def read_output(path, cap):
+    """bytes of an output file the server wrote (a caller's own folder: read through their stage fd), or None"""
+    who = member() or caller()
+    mo = member_out()
+    if who is not None and mo and (path + '/').startswith(mo.rstrip('/') + '/'):
+        import frostline_users as USERS
+        try:
+            return USERS.read_stage_file(who, path, limit=cap)
+        except (OSError, ValueError):
+            return None
+    if member() is None and os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) <= cap:
+        with open(path, 'rb') as f:
+            return f.read()
+    return None
+
+
+def record_fetch(out, cap=8 << 20):
+    """lab 4 DOGFOOD-1 #2: record ... fetch: strip.png as an image block, video.mkv as an embedded file (both when present and
+    small enough), so an agent with only the MCP can hand the recording to its user"""
+    try:
+        r = json.loads(out.splitlines()[-1])
+    except (ValueError, IndexError):
+        return []
+    d = r.get('out') or r.get('dir')
+    if not isinstance(d, str):
+        return []
+    blocks, skipped = [], []
+    png = read_output(os.path.join(d, 'strip.png'), 4 << 20)
+    if png and png.startswith(b'\x89PNG'):
+        blocks.append({'type': 'image', 'data': base64.b64encode(png).decode(), 'mimeType': 'image/png'})
+    vp = os.path.join(d, 'video.mkv')
+    vid = read_output(vp, cap)
+    if vid:
+        blocks.append({'type': 'resource', 'resource': {'uri': 'file://' + vp, 'mimeType': 'video/x-matroska',
+                                                        'blob': base64.b64encode(vid).decode()}})
+    elif r.get('video') or os.path.basename(vp) in str(r):
+        skipped.append('video.mkv not returned (missing, unreadable, or over %d MB)' % (cap >> 20))
+    if skipped:
+        blocks.append({'type': 'text', 'text': json.dumps({'fetch': skipped})})
+    return blocks
+
+
+SHORT_KEYS = ('ok', 'cmd', 'session', 'device', 'owner', 'state', 'app', 'app_pid', 'ready_by', 'up_s', 'uptime_s', 'remaining_s',
+              'ends_by', 'reason', 'supervisor_alive', 'moved', 'warnings', 'error', 'message', 'why', 'next', 'holders', 'ms')
+
+
+def shape_result(name, a, text, code):
+    """lab 4 DOGFOOD-1: what an agent reads. #18: `devices` lists live devices (all: true for every record) and a successful
+    `up`/`status` returns a short result (details: true for the full record: it carried a few KB of boot timings and mount
+    receipts on every call). #11: a result naming absolute paths says they are on the box (`"where": "box"`), since the agent
+    runs elsewhere."""
+    lines = text.rstrip('\n').split('\n')
+    try:
+        r = json.loads(lines[-1])
+    except (ValueError, IndexError):
+        return text
+    if not isinstance(r, dict):
+        return text
+    if name == 'devices' and not a.get('all') and isinstance(r.get('devices'), list):
+        n = len(r['devices'])
+        r['devices'] = [{k: d.get(k) for k in ('device', 'owner', 'state', 'app', 'session') if k in d}
+                        for d in r['devices'] if isinstance(d, dict) and not d.get('internal')
+                        and d.get('state') not in ('ended', 'failed', 'orphaned', None)]
+        r['not_listed'] = '%d ended or internal (all: true lists them)' % (n - len(r['devices']))
+    elif name in ('up', 'status') and code == 0 and not a.get('details'):
+        r = {k: r[k] for k in SHORT_KEYS if k in r}
+        r['details'] = 'details: true returns the full record'
+    if any(isinstance(v, str) and v.startswith('/') for v in r.values()):
+        r['where'] = 'box'
+    lines[-1] = json.dumps(r)
+    return '\n'.join(lines)
 
 
 def image_path(name, a, out, cap=4 << 20):
@@ -759,6 +939,19 @@ def reply(mid, result=None, error=None):
     sys.stdout.flush()
 
 
+# What a client shows its model before the first call: the order of work, and which tool answers which question.
+INSTRUCTIONS = (
+    'Frostline runs iOS simulator apps on this ARM64 Linux machine. First hour: doctor (is the machine ready), add (install a '
+    'build), up (launch; returns at the first screen), ui_tree (the screen as text; screenshot only when you need pixels), '
+    'tap_label / tap / type / swipe / back to drive, expect to check that a step did what you assumed, record for a clip, '
+    'report for a bug bundle, down when done. '
+    'Wait on a condition, never on a clock: wait_for (a label appears or goes), find with wait, tap_label with wait, '
+    'wait_stable (the screen is still). Durations are app time; the help tool with verb "time" explains units on a slowed device. '
+    'Every result has ok; a failure carries error, message and next (what to call next). status says how long the session '
+    'has left; logs and doctor explain a failure. Paths in arguments are paths on this machine, not yours. '
+    'The help tool lists every verb, option and example; view_url says where a human can watch.')
+
+
 def handle(msg):
     method, mid, params = msg.get('method'), msg.get('id'), msg.get('params') or {}
     if method == 'initialize':
@@ -766,10 +959,7 @@ def handle(msg):
         reply(mid, {'protocolVersion': want if want in PROTOCOLS else PROTOCOLS[0],
                     'capabilities': {'tools': {'listChanged': False}},
                     'serverInfo': SERVER,
-                    'instructions': 'iOS simulator app sessions on this ARM64 Linux host (Frostline). add installs a build; up launches one '
-                                    '(or flow with launchApp); then screenshot / ui_tree / tap_label / tap / swipe / type / back / '
-                                    'wait_for; record and motion capture evidence; relaunch restarts the app quickly; report '
-                                    'bundles a failure; down ends the session. view_url says where a human can watch.'})
+                    'instructions': INSTRUCTIONS})
     elif method == 'ping':
         reply(mid, {})
     elif method == 'tools/list':

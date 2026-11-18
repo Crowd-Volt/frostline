@@ -2515,6 +2515,17 @@ __attribute__((visibility("default"))) int linux_display_host_home(int foregroun
  fprintf(stderr,"linux-display host-home foreground=%d why=%s child=%ld scene=%d runningboard=%d\n",foreground,why?why:"",child,se,re);
  return se;
 }
+/* lab 2 t120: the foreground scene's deactivation reasons (system_alert.m: SpringBoard's alert deactivates the app). */
+__attribute__((visibility("default"))) int linux_display_scene_deactivation(unsigned long long mask,int on,const char *why) {
+ int se=ENOSYS;
+#ifdef ARM_FRONTBOARD_PROVIDER
+ void *front=scene_foreground_owner?scene_foreground_owner:frontboard_provider_owner;
+ se=front?cv_provider_bridge_set_deactivation(front,mask,on,why):EAGAIN;
+#else
+ (void)mask;(void)on;(void)why;
+#endif
+ return se;
+}
 typedef struct __IOHIDEvent *CVHostEventRef;
 extern uint32_t IOHIDEventGetType(CVHostEventRef);
 extern long IOHIDEventGetIntegerValue(CVHostEventRef,uint32_t);

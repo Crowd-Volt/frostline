@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.4 (4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.5 (4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -31,6 +31,105 @@ For the private alpha, release 4.37.4 (4.37.3 plus what is listed under "New in 
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
 
+## New in 4.37.5
+
+- **The iPhone's 3x screen stays opt-in: `frostline up MyApp --scale 3`.** The app then gets a 1206 x 2622 px screen, as
+  on Apple's simulator, and `screenshot --native` and `record --native` give the 3x picture; taps, the UI tree,
+  `screenshot` and `record` stay in 402 x 874 points. Without `--scale` an app sees 1x, as on 4.37.2 to 4.37.4.
+  At 3x more of what Apple's simulator shows is there (898 of 944 elements on our 9-app comparison, 835 of 937 at 1x),
+  but one thing is not ready: a UI test does not find the keyboard's shift, return and dictation keys hittable at 3x
+  (`isHittable` is false; they are hittable on Apple's simulator and at 1x). 3x becomes the default in the release
+  that fixes this. Keep 1x for apps that draw their whole screen on the GPU (Flutter, Compose Multiplatform, games,
+  SpriteKit/GLKit/OpenGL ES). `frostline test` takes `--scale` the same way.
+- **Text no longer goes missing at 3x.** At 3x an app with many layers shares more picture memory with the screen
+  server than at 1x, and ran into a limit of 512 shared memory entries per app in the runtime server. Every entry
+  after that was refused, so what the app drew later never reached the screen: a search field kept its old text, chips
+  were blank, a screen had no text after going back. The limit is now 4,096 per app (the apps we measured need 530 to
+  610). `DARLINGSERVER_TASK_FD_CAP=N` in the launch environment sets it (0 = no limit).
+- **A SwiftUI shadow under a near-zero scale no longer uses gigabytes.** A small shape with a shadow under a spring
+  `scaleEffect` that passes through zero made SwiftUI's CPU renderer build a shadow mask of (radius / scale) squared
+  pixels: one draw went from 0.6 to over 6 GB in seven seconds, and one run of one of our bar apps was stopped at the
+  device's 20 GB memory limit. The shadow is now skipped while the scale is below 0.005, where it is smaller than a
+  pixel. `FROSTLINE_RB_MIN_SCALE=0` in the launch environment turns the guard off.
+- **UI tests (XCUITest) see and answer system alerts.** A permission alert was invisible to XCUITest: the test could
+  not tap "Allow", and its taps and typing went to the app underneath. The alert is now served to XCTest as
+  SpringBoard's, a tap on its button answers it, input under it is held as on a device, and keyboard keys under it
+  report not hittable, as on Apple's simulator. Automation Mode turns on, so XCTest gets its automation session.
+- **XCTest screenshots show the screen.** They were black. They now also carry the status bar, and the status bar
+  stays above an alert's dim as on a device.
+- **System alerts look like iOS 26's:** a glass platter and Apple's message opacity. A permission alert also comes up
+  sooner after the app asks (0.24 s instead of 0.88 s), which matters to tests that take a picture right after launch.
+- **`frostline multitouch --semantics xctest`** plays a pointer path as XCTest does on Apple's simulator: one eased
+  move from the first point to the last over the whole time, one event per 60 Hz scan. A three-event swipe replayed
+  that way ends where Apple's does (the default `frames` semantics overshot it). `"semantics": "xctest"` in the JSON
+  does the same. `frostline multitouch FILE` also works when the file is in a folder the service account cannot read
+  (it is staged first); before, such a step failed with a permission error.
+- **Stopping or restarting audio no longer freezes an app for 15 seconds.** An app whose audio session was activated
+  or deactivated a second time while its audio engine ran blocked its main thread for 15 s (a save-state step in an
+  emulator, for example). The audio server reused the id of an IO context the app had just closed; ids are now never
+  reused.
+- **Glass:** the shadow under glass controls is Apple's blurred, offset shape (it was a grey box with a hard edge on
+  light pages); native 3x pictures shade glass at 3x (sharp rims) and no longer miss a platter whose backdrop scale
+  is a fraction; the keyboard's backdrop keeps the app's material (it was lighter and bluer than Apple's).
+- **`frostline record DIR --native`** keeps every presented frame at the app's own scale (1206 x 2622 at 3x), with
+  the same files as a normal recording, so `--video`, `--strip`, `--motion` and `--background`/`--stop` work with it.
+- **`frostline screenshot PATH --native` works from your own account.** Through the installed command it returned the
+  1x picture since 4.37.2; the service-account form in earlier notes is no longer needed.
+- **Durations are app time everywhere, and you can say which clock you mean.** A plain number or `app:4s` is app
+  time; `wall:64s` is time on the host (divided by the device's `--time-scale`). `swipe`, `pinch`, `hold`,
+  `key --hold`, `wait-for`, `wait-stable`, `wait-home`, the `--wait` options, `record --seconds` and flow waits all
+  follow it, limits are checked in app time, and every result echoes both (`time`). On a slowed device a long swipe
+  no longer times out, and a flow written at normal speed no longer gives up early. `frostline help time` has the
+  rules. Launch timeouts (`up`, `relaunch`, `down`) stay host seconds.
+- **`frostline expect`, and `--expect-*` on actions, stop a drive at the step that did not happen.** `tap`,
+  `double-tap`, `swipe`, `hold`, `key`, `type`, `tap-label`, `back` and `pinch` take `--expect-visible LABEL`,
+  `--expect-gone LABEL`, `--expect-change`, `--expect-navigated`, `--expect-contains`, `--expect-timeout S` and
+  `--step NAME`; `frostline expect --visible LABEL` (or `--gone LABEL`, `--change`, `--navigated`) checks after any other
+  command. An unmet
+  expectation is the error `expectation`, exit 16, with what is on screen instead and a screenshot and tree file in
+  the run directory. The MCP server has the same tool (`expect`).
+- **Waiting for a label costs the app less.** `wait-for`, `--wait` and the flow waits read the whole UI tree three to
+  four times a second, on the app's main thread (13-14 % of it on a screen with 833 views). They now read it only
+  after the display presented a new frame (or every 2 s), which brought that to under 3 %. `FROSTLINE_TREE_WAIT=0`
+  restores the fixed-period reads.
+- **`frostline motion stop DIR` and `record DIR --motion` hand the export over.** Through the installed command they
+  ended with "could not copy ... motion.jsonl: Permission denied".
+- **UI tests start apps that never came up under XCUITest.** A UI-test launch ran without the shared cache, so a
+  large Swift app could spend over a minute in start-up scans while XCTest waited for its accessibility server ("has
+  not loaded accessibility"); UI-test launches now use the shared cache like `frostline up`
+  (`FROSTLINE_XCT_DYLD_CACHE=off` restores the old behaviour). And an app whose own start-up code loads a library could
+  deadlock with Frostline's accessibility notice ("does not have a process ID"); the notice now waits until the
+  app's start-up code has run.
+- **On a team box, members get their own device names.** `--device auto` and the names a member may use stay inside
+  the member's own devices (`bob`, `bob-2` ... `bob-16`); the shared names `d1`..`d16` are refused for members and
+  remain for administrators and single-user boxes. Busy hints name one of your own devices.
+- **Recording through `frostline mcp` lands in the caller's own folder on every box** (administrators and boxes
+  without the users group included), and `fetch: true` returns the strip picture and the video. MCP tool texts say
+  that paths are on the Frostline box, not on the machine the agent runs on.
+- **Every command takes `--timeout`, and only commands that read standard input wait for it.** A command started
+  from a script with an open standard input no longer hangs; a command that runs out of time ends with the error
+  `timeout` and says what it was waiting for.
+- **Error messages say why and what to run next** (no session, app gone, verify, permission, a home folder the service
+  account cannot read).
+- **`frostline help`:** `help VERB`, `help --all` (every command), `help --json` (the whole surface for an agent to
+  read once), a suggestion for a mistyped command or option. `--minutes` on `frostline up` takes any whole number
+  of minutes from 1 to 1440 (it was 10, 23 or 60).
+- **The installer refuses a CPU that cannot run the kit, and says why.** The kit needs ARMv8.4 features (RCPC2, JSCVT:
+  Neoverse N2/V1 and newer, Graviton3/4, Ampere AmpereOne, Azure Cobalt 100); on an older core (Neoverse N1:
+  Graviton2, Ampere Altra) every launch died at once with an illegal instruction after a 14-minute install.
+  `frostline doctor --host` and `frostline selftest` carry the same check.
+- **This update rebuilds the runtime view and the shared cache once.** The launcher and several runtime parts
+  changed. The update takes a few minutes, and launches until the new cache has landed run without it.
+
+### Known at the 4.37.5 seal
+
+- Settings > General > About stops Settings (also on 4.37.2 to 4.37.4).
+- `frostline back` can report success when its edge swipe makes an app move on rather than go back (a game's title
+  screen that starts on any touch).
+- From "Known at the 4.37.2 seal", still open: a kit's shared cache can stay unbuilt after an update on a busy machine
+  (`frostline setup` starts the build again), and `frostline relaunch --app Other.app` needs a device started with
+  `--dev`.
+
 ## New in 4.37.4
 
 - **`frostline back` succeeds only when the app navigated.** It used to report success when the screen's pixels
@@ -56,8 +155,11 @@ For the private alpha, release 4.37.4 (4.37.3 plus what is listed under "New in 
 - **The runtime server no longer dies under iSH-like signal load.** Rarely (4 launches in about 1900 on one of our
   machines, all of one app) the server stopped with `ipc_mqueue_receive_results: strange wait_result` and took every
   app on the device with it. A wake-up that arrived after a signal had already resumed the call could resume a wait
-  nothing had satisfied. Such a run is now left waiting. The runtime server is the only core file that changes: the
-  shared cache of 4.37.3 stays valid, so this update builds no new cache.
+  nothing had satisfied. Such a run is now left waiting. The runtime server is the only core file that changes.
+  **Correction:** the 4.37.4 kit's copy of this page said the update builds no new shared cache. It does, once: the
+  launcher change for the first-launch fix above gives the kit a new runtime view, and a new view means a new cache.
+  The kit builds it by itself in the background (182 s on our 8-CPU machine, about 11 minutes on a 4-CPU machine
+  that was launching apps meanwhile); launches until then run without the cache.
 - **A run record keeps the device's service logs.** `frames-logs/` in the run directory holds what the device's
   services (notification service, permissions, plug-ins, keyboard) wrote, capped at 4 MB per file and 32 MB per run;
   they used to be deleted when the device went down. `FROSTLINE_FRAMELOGS=off` turns it off.
@@ -365,7 +467,7 @@ For the private alpha, release 4.37.4 (4.37.3 plus what is listed under "New in 
   not hold links that lead outside it (copy the target in). `FROSTLINE_CHILD_ENV_*` and
   `FROSTLINE_UITEST_*` take short switch values only (paths are dropped). `frostline view` keeps only a hash of each token
   (it is shown once: `frostline view --new-token` prints a new one); on a team box a plaintext token, or a token hash an
-  older kit wrote, is replaced, not kept. The service user's root helpers were hardened in 4.35.2 (#454 and canon's installer checks): arguments are checked, mounts and writes use descriptors, and state folders never follow links. On 4.35.2 and later, member code is not known to reach root through them. Older kits should update to 4.35.2. Input paths a member names
+  older kit wrote, is replaced, not kept. The service user's root helpers were hardened in 4.35.2: arguments are checked, mounts and writes use descriptors, and state folders never follow links. On 4.35.2 and later, member code is not known to reach root through them. Older kits should update to 4.35.2. Input paths a member names
   directly through sudo are checked when they are named; a member who swaps their own files during the call can still
   point the service user elsewhere (the `frostline` command stages inputs as you and is not affected).
 - **Every member can watch every device** (screen, ui-tree, screenshots, `frostline view` streams): looking is shared by
