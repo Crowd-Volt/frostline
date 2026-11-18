@@ -37,11 +37,13 @@ SUITES = [
     'canon/stack/scoreboard/tools',
     'canon/stack/runner',
     'canon/valtools/common',
+    'canon/valtools/lab4-parity/board-v2',
 ]
 
 LINT_ROOTS = [
     'canon/stack',
     'canon/valtools/common',
+    'canon/valtools/lab4-parity/board-v2',
     'canon/ci',
     'runtime/demoapp-launch',
 ]
