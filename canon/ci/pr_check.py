@@ -41,6 +41,7 @@ SUITES = [
     'canon/stack/tools',
     'canon/stack/scoreboard/tools',
     'canon/stack/runner',
+    'canon/ci',
     'canon/valtools/common',
     'canon/valtools/lab4-parity/board-v2',
 ]

@@ -1,0 +1,2 @@
+# Files the format check lets through: one line each, "path sha256". A file whose bytes change is refused again.
+# Empty on purpose: add a line only in a reviewed PR, with the reason in the PR.
