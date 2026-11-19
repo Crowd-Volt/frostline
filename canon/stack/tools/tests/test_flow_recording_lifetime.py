@@ -17,9 +17,11 @@ import frostline_audio as FA
 def ready(path):
     # 20 s, not 4: the worker is a fresh Python that imports the CLI; on a box that runs other test runs it took longer
     end = time.monotonic() + 20
-    while not path.exists() and time.monotonic() < end:
+    # canon4.37.7.1: the file must also have its content: write_text creates it empty first, and a reader that came in
+    # between got '' (json: "Expecting value", the one failure of the local check on a box at load 40)
+    while not (path.exists() and path.stat().st_size) and time.monotonic() < end:
         time.sleep(.01)
-    if not path.exists():
+    if not (path.exists() and path.stat().st_size):
         raise AssertionError('worker did not start')
 
 

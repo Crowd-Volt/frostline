@@ -164,6 +164,18 @@ def run(cfg, read_session=None):
         ok = False
     out.append(_check('systemd --user', 'ok' if ok else 'fail', 'reachable' if ok else 'not reachable for %s' % svc,
                       None if ok else 'sudo loginctl enable-linger %s' % svc))
+    # lab 3 v142 (F1): launches and exec run their tree through the namespace helper (sudo, install.sh's entry)
+    nsg = Path(cfg.stack) / 'tools/frostline_nsguard.py'
+    if cfg.installed and nsg.is_file():
+        try:
+            p = subprocess.run(['sudo', '-n', '-l', '/usr/bin/python3', '-B', str(nsg), 'run', '--', '/usr/bin/env', 'true'],
+                               capture_output=True, text=True, timeout=10)
+            ok = p.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        out.append(_check('launch namespace', 'ok' if ok else 'fail', 'helper allowed through sudo' if ok else
+                          'stack/tools/frostline_nsguard.py is not in the sudoers entry for %s' % svc,
+                          None if ok else 'sudo ./install.sh --yes --kit KIT.tar (adds the entry)'))
     # canon4.35.1 (root: team box doctor FAILED "no gcc" on a fresh 4.34 install while launches worked): since canon4.15 the kit
     # carries the DNS-SD daemon prebuilt (prebuilt-dnssd, dnssd_reuse.py --kit-store) and launches use it with no compiler; gcc
     # is only the fallback when the kit template does not fit. The installer adds build-essential after the install.

@@ -168,7 +168,10 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--preallocated-out-identity', type=json.loads,
                         help='Default-off exact empty output directory identity from the confined parent; never accepts a parent-tree grant.')
-    parser.add_argument('--seconds', type=int, default=90, choices=list(range(1, 3621)) + [86420])  # canon4.6: 60-minute sessions; canon4.25: the exec-host device (24 h)
+    # canon4.6: 60-minute sessions; canon4.25: the exec-host device (24 h); lab 4 t102: every bound the launcher may ask for
+    # (run.py: the session's 60..86400 s + 20). It was 1..3620 or exactly 86420, so `up --minutes 61..1439` lost its daemon at start
+    # ("DNS-SD socket startup failed", founder-reported 11-18). The lifetime stays finite and is enforced below (root-owned rule).
+    parser.add_argument('--seconds', type=int, default=90, choices=range(1, 86421), metavar='1..86420')
     args = parser.parse_args()
     assert platform.system() == 'Linux' and platform.machine() == 'aarch64' and os.getuid() != 0   # canon4.11 P118 (K1)
     assert ROOT.resolve() == ROOT and stat.S_IMODE(ROOT.stat().st_mode) == 0o700

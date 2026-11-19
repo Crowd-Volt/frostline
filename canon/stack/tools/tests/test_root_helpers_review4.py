@@ -47,7 +47,8 @@ class _Image(unittest.TestCase):
         self.layer.mkdir(parents=True)
         self.p = [mock.patch.object(self.fm, 'ROOT', os.getuid()), mock.patch.object(self.fm, 'image_pin', lambda k: self.pin),
                   mock.patch.dict(os.environ, {'SUDO_UID': str(os.getuid() or 1000), 'SUDO_GID': str(os.getgid())}),
-                  mock.patch.object(self.fm.os, 'geteuid', lambda: 0), mock.patch.object(self.fm, 'state_root', lambda: self.state)]
+                  mock.patch.object(self.fm.os, 'geteuid', lambda: 0), mock.patch.object(self.fm, 'state_root', lambda: self.state),
+                  mock.patch.object(self.fm, 'host_namespace', lambda: None)]   # canon4.37.7.1 (#792): not root here, PID 1's namespace is unreadable
         for x in self.p:
             x.start()
 
@@ -296,7 +297,8 @@ class F6BindReadOnlyBeforeAttach(unittest.TestCase):
         self.target = self.state / 'dn-0123abcd' / 'p' / 'runtime-resources'
         self.target.mkdir(parents=True)
         self.p = [mock.patch.dict(os.environ, {'SUDO_UID': str(os.getuid() or 1000), 'SUDO_GID': str(os.getgid())}),
-                  mock.patch.object(self.fm.os, 'geteuid', lambda: 0), mock.patch.object(self.fm, 'state_root', lambda: self.state)]
+                  mock.patch.object(self.fm.os, 'geteuid', lambda: 0), mock.patch.object(self.fm, 'state_root', lambda: self.state),
+                  mock.patch.object(self.fm, 'host_namespace', lambda: None)]   # canon4.37.7.1 (#792): not root here, PID 1's namespace is unreadable
         for x in self.p:
             x.start()
 

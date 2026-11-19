@@ -473,9 +473,29 @@ def image_remove(state, key, uid):
     return 0
 
 
+def host_namespace():
+    """lab 3 v142 (F1): a launch tree runs in frostline_nsguard's mount namespace, a slave of the host's. Every mount and
+    umount here is made in the host's (PID 1's) namespace, so it propagates into that tree and stays visible to the CLI and
+    to exec, while the tree's own hiding mounts never propagate out."""
+    try:
+        if os.stat('/proc/self/ns/mnt').st_ino == os.stat('/proc/1/ns/mnt').st_ino:
+            return
+        fd = os.open('/proc/1/ns/mnt', os.O_RDONLY | os.O_CLOEXEC)
+    except OSError as e:
+        refuse('cannot reach the host mount namespace: %s' % e.strerror)
+    try:
+        lc = ctypes.CDLL(None, use_errno=True)
+        if lc.setns(fd, 0x20000) != 0:   # CLONE_NEWNS
+            refuse('setns to the host mount namespace: %s' % os.strerror(ctypes.get_errno()))
+    finally:
+        os.close(fd)
+    os.chdir('/')
+
+
 def main(argv):
     if os.geteuid() != 0:
         refuse('must run as root (sudo)')
+    host_namespace()
     if argv == ['image-boot'] and 'SUDO_UID' not in os.environ:   # canon4.26: systemd at boot, as root
         state = state_root()
         uid, rc = os.lstat(state).st_uid, 0

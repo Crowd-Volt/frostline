@@ -1,6 +1,6 @@
 # Frostline alpha: known issues
 
-For the private alpha, release 4.37.7 (4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
+For the private alpha, release 4.37.7.1 (4.37.7 plus what is listed under "New in 4.37.7.1"; 4.37.7 is 4.37.6 plus what is listed under "New in 4.37.7"; 4.37.6 is 4.37.5 plus what is listed under "New in 4.37.6"; 4.37.5 is 4.37.4 plus what is listed under "New in 4.37.5"; 4.37.4 is 4.37.3 plus what is listed under "New in 4.37.4"; 4.37.3 is 4.37.2 plus what is listed under "New in 4.37.3"; 4.37.2 is 4.37.1 plus what is listed under "New in 4.37.2"; 4.37.1 is 4.37 plus what is listed under "New in 4.37.1"; 4.37 is 4.36.1 plus what is listed under "New in 4.37"; 4.36 is 4.35.3 plus the team-box, flow, recording, view and runtime work listed under "New in
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
@@ -30,6 +30,32 @@ For the private alpha, release 4.37.7 (4.37.6 plus what is listed under "New in 
   are not all owned by root and writable only by root, or that goes through a symlink (pass the resolved path). The default
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
+
+## New in 4.37.7.1
+
+A small release on top of 4.37.7: three fixes for things 4.37.7 listed as known issues, and one for team boxes. Nothing
+else changes (same runtime core, same compiled parts).
+
+- **Sessions of any length start.** On 4.37.7 and earlier `frostline up --minutes 61` and anything up to 1439 failed at
+  launch with a DNS-SD error (the device's DNS helper refused the session length; 60 and 1440 worked). Every length from
+  1 minute to 24 hours now starts.
+- **A dead simulator server is named.** If the simulator's server process dies, the run record now says so
+  (`server_death` in the run's `result.json`: the signal or exit status and when), and `frostline status` and
+  `frostline run show` answer `ended` with the reason `server-died` instead of `app-exited`. Run `frostline down` and
+  start again; `down` cleans up fully.
+- **The guard closes a known way out.** On 4.37.7 code in an app or under `frostline exec` could reach background
+  services of the account that runs the simulator, outside the guard. Every app, `frostline exec` and `frostline test`
+  now starts through a small root helper that gives it a private view of the machine in which those services do not
+  exist. It is still not a hardened sandbox: see "Team members are trusted".
+- **This release needs the installer to run once on every box.** The helper is called through one new `sudo` rule, and
+  only the kit's installer writes it. `frostline update` runs the new kit's installer, so a box updated that way has the
+  rule. A box whose kit was put in place any other way (files copied by hand, a restored disk image, a pointer changed
+  by hand) must run the kit's installer once: `sudo bash ./install-canon4.37.7.1.sh --yes --kit KIT.tar --keep-prev`.
+  Without the rule `frostline up` and `frostline exec` stop with "run the kit's install.sh again" and start nothing.
+  `frostline update --rollback` to 4.37.7 and forward again keep the rule (no installer runs, none is needed).
+- **Team boxes: a member can run the runtime's own tools with `frostline exec`** (`frostline exec -- /usr/bin/xmllint
+  --version`, for example). 4.37.6.1 and 4.37.7 refused them with "needs a member-produced snapshot". A program reached
+  through a member's own mapped folder still never counts as a runtime tool.
 
 ## New in 4.37.7
 
@@ -578,15 +604,14 @@ For the private alpha, release 4.37.7 (4.37.6 plus what is listed under "New in 
   your usual port first: your viewer then takes the next free one and prints it (or, with all 20 taken, does not start).
   Open only the URL your own `frostline view` prints, and open anything a teammate sends in another browser profile or a
   private window. A per-member socket (`ssh -L 7447:/run/frostline/view-UID.sock`) is planned.
-- **If the simulator's server process dies, nothing says so (4.37.7).** The app and its screen are gone. `frostline
-  status` and `run show` say `app-exited`, not that the server died, and the session holds its device until you run
-  `frostline down`. Run `frostline down` and start again; `down` cleans up fully. The next release names the cause.
-- **Sessions longer than 60 minutes do not start (4.37.7).** `frostline up --minutes 61` and anything up to 1439 fails at
-  launch with a DNS-SD error that is not the real cause. Use `--minutes 60` (or 1440) until the fix, which is in the next
-  release.
-- **The guard is not a security boundary (4.37.7).** On this release, the guard around an app and around `frostline exec`
-  code is not a security boundary against an app that is trying to break out: use a shared box only with people and apps
-  you trust.
+- **If the simulator's server process dies, the session holds its device until you run `frostline down`.** The app and
+  its screen are gone; `frostline status` and `run show` say `ended` with the reason `server-died`. Run `frostline
+  down` and start again. (On 4.37.7 they said `app-exited` and nothing named the server. Fixed in 4.37.7.1.)
+- **Sessions longer than 60 minutes did not start on 4.37.7 and earlier.** Fixed in 4.37.7.1: every length from 1 minute
+  to 24 hours starts.
+- **The guard is not a hardened sandbox.** 4.37.7.1 closes the way out that 4.37.7 listed here (app or `frostline exec`
+  code reaching background services of the account that runs the simulator). We still do not call the guard a security
+  boundary against an app that is trying to break out: use a shared box only with people and apps you trust.
 - **Team members are trusted.** Team mode keeps members from tripping over each other (own devices, own apps, refusals
   on others' devices), but any member's app or tool code can read shared state and can take over other members' devices.
   Only add people you'd give admin access to the box. Why (measured on a shared box): every member's apps and `exec`/`test`

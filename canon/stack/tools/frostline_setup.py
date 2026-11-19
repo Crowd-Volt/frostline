@@ -1055,6 +1055,7 @@ def run_setup(a):
     rt = cache / 'runtimes'
     rt.mkdir(parents=True, exist_ok=True)
     with cache_lock(cache):
+        layer_root_private(rt)
         prov_path = rt / (key + '.setup.json')
         if (rt / key).exists() and prov_path.exists() and not a.force:
             prov = json.loads(prov_path.read_text())
@@ -1520,6 +1521,7 @@ def run_setup_stream(a, ui):
     rt = cache / 'runtimes'
     rt.mkdir(parents=True, exist_ok=True)
     with cache_lock(cache):
+        layer_root_private(rt)
         prov_path = rt / (key + '.setup.json')
         if (rt / key).exists() and prov_path.exists() and not a.force:
             prov = json.loads(prov_path.read_text())
@@ -2287,6 +2289,7 @@ def run_import(a, ui):
     import frostline_extract as FX
     src = a.import_state
     with cache_lock(cache):
+        layer_root_private(rt)
         if (rt / key).exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the file: frostline setup --import %s --force'
                              % (row['version'], src))
@@ -2521,6 +2524,7 @@ def run_import_image(a, ui):
         raise SetupError('a runtime image is mounted only under $FROSTLINE_STATE/cache, not %s' % cache)
     src = a.import_image
     with cache_lock(cache):
+        layer_root_private(rt)
         if final.exists() and not a.force:
             raise SetupError('iOS %s is already set up here; to replace it from the image: frostline setup --import-image %s --force'
                              % (row['version'], src))

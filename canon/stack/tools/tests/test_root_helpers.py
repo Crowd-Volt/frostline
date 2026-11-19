@@ -201,7 +201,8 @@ class MountSwap(unittest.TestCase):
         self.victim.mkdir()
         self.env = mock.patch.dict(os.environ, {'SUDO_UID': str(os.getuid() or 1000), 'SUDO_GID': str(os.getgid())})
         self.env.start()
-        self.p = [mock.patch.object(self.fm.os, 'geteuid', lambda: 0), mock.patch.object(self.fm, 'state_root', lambda: self.state)]
+        self.p = [mock.patch.object(self.fm.os, 'geteuid', lambda: 0), mock.patch.object(self.fm, 'state_root', lambda: self.state),
+                  mock.patch.object(self.fm, 'host_namespace', lambda: None)]   # canon4.37.7.1 (#792): not root here, PID 1's namespace is unreadable
         for x in self.p:
             x.start()
         self.calls = []

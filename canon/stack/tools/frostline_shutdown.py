@@ -147,7 +147,11 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
             # Its old mount ID is not evidence of a current surviving mount.
         matches = [r for r in rows if r['target'] == str(target) or r['target'].startswith(str(target) + '/')]
         if matches:
-            if len(matches) != 1 or any(str(matches[0][k]) != str(dict(recorded, target=str(target), root=source_root)[k]) for k in ('mount_id', 'root', 'target')):
+            # canon4.37.7.1: the runner records the mount as its own mount namespace numbers it, and since #792 every launch
+            # tree runs in the namespace helper's namespace: the same mount has another ID here (MEASURED main lab: receipt
+            # 830, host 846, and every `down` answered ok:false). The mount is identified by what it shows (root = the
+            # view generation's folder, named by its content key) and where (target); its ID is reported, not compared.
+            if len(matches) != 1 or any(str(matches[0][k]) != str(dict(recorded, target=str(target), root=source_root)[k]) for k in ('root', 'target')):
                 raise ValueError('current mount differs from receipt')
             out['retained_shared_caches'] = [dict(path=str(target), generation=generation,
                 mount_id=matches[0]['mount_id'], source=source,

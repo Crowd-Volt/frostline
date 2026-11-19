@@ -1517,6 +1517,14 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     uenv = dict(os.environ)
     if not uenv.get('XDG_RUNTIME_DIR') and Path('/run/user/%d' % os.getuid()).is_dir():
         uenv['XDG_RUNTIME_DIR'] = '/run/user/%d' % os.getuid()   # sudo -u frostline: no login session
+    # lab 3 v142 (F1): the whole launch tree (worker, runner, app, DNS front, MSL service) runs in frostline_nsguard's mount
+    # namespace: the service user's own unguarded listeners (user manager, session bus, agents, system bus, dispatcher,
+    # viewer state) are not visible there. Through sudo (install.sh), never skipped: a box without the entry refuses here.
+    NSGUARD = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_nsguard.py'), 'tree', '--']
+    probe = subprocess.run(['/usr/bin/sudo', '-n', '-l'] + NSGUARD[2:] + ['/usr/bin/env', 'true'], capture_output=True, text=True, timeout=20)
+    if probe.returncode:
+        raise SystemExit('frostline: the launch namespace helper is not allowed through sudo on this box (%s); run the kit\'s '
+                         'install.sh again (it adds the sudoers entry for stack/tools/frostline_nsguard.py)' % (probe.stderr or probe.stdout).strip()[-200:])
     bg = []
     if os.environ.get('FROSTLINE_BACKGROUND_BUILD') == '1':   # canon4.16: the background shared-cache build yields to the user's apps
         bg = ['--property=CPUWeight=idle']   # MemoryHigh measured worse (build +8%, the shared runtime pages it charged were reclaimed)
@@ -1526,7 +1534,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
          '--property=TasksMax=4096', '--property=WorkingDirectory=' + str(ctl),
          '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
          '--property=StandardError=append:' + str(ctl / 'worker.stderr')] + extra +
-        ['/usr/bin/env', '-i', *['%s=%s' % kv for kv in env.items()], '/usr/bin/python3', '-B', '-I', str(ctl / 'worker.py')],
+        NSGUARD + ['/usr/bin/env', '-i', *['%s=%s' % kv for kv in env.items()], '/usr/bin/python3', '-B', '-I', str(ctl / 'worker.py')],
         capture_output=True, text=True, timeout=30, env=uenv)
     q = run_unit(bg)
     if q.returncode and bg:   # a systemd without CPUWeight=idle (< 252): the build runs as before

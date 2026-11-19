@@ -87,9 +87,14 @@ class Resources(unittest.TestCase):
         self.assertFalse(self.inspect()['cleanup_verified'])   # with custody the bad receipt still fails
 
     def test_unknown_stale_and_malformed_receipts(self):
-        for key, value in [('mount_id', '575'), ('root', '/unrelated'), ('target', self.target + '/child')]:
+        for key, value in [('root', '/unrelated'), ('target', self.target + '/child')]:
             with self.subTest(key=key):
                 self.assertFalse(self.inspect([dict(self.mount, **{key: value})])['cleanup_verified'])
+        # canon4.37.7.1: the same mount seen from another mount namespace (the launch tree's, #792) has another ID: verified,
+        # and the ID reported is the one of the namespace that was read
+        out = self.inspect([dict(self.mount, mount_id='846')])
+        self.assertTrue(out['cleanup_verified'], out)
+        self.assertEqual(out['retained_shared_caches'][0]['mount_id'], '846')
         (self.run / 'result.json').write_text('bad')
         self.assertFalse(self.inspect()['cleanup_verified'])
         (self.run / 'result.json').unlink()

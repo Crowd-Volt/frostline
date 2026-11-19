@@ -42,7 +42,8 @@ class StageCase(StateCase):
         StateCase.setUp(self)
         self.stage = self.state / 'stage-root'
         self.stage.mkdir(mode=0o711)
-        self.env = {'T_STAGE': json.dumps([str(self.stage)])}
+        self.env = {'T_STAGE': json.dumps([str(self.stage)]),
+                    'FROSTLINE_NSGUARD': '1'}   # canon4.37.7.1 (#792): as inside the namespace helper; the fixture stack ships none
         self.victim = self.device('flbob', 'flbob') / 'owner.json'
         self.before = self.victim.read_bytes()
 

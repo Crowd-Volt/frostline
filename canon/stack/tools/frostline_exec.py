@@ -31,6 +31,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -726,6 +727,7 @@ def main(argv, fl):
             if (a.program and os.path.isabs(a.program) and os.path.lexists(a.program)
                     and not a.program.startswith(runtime_names)):
                 fl.USERS.member_may_read(fl.CALLER, a.program)
+                nsguard(a, fl)   # F1: after the refusals, before the input snapshot
                 work = outs._scratch()
                 outs.items.append(('temp', None, work / 'cleanup', False))
                 a.program = str(fl.USERS.snapshot_input(fl.CALLER, a.program, work))
@@ -734,6 +736,7 @@ def main(argv, fl):
             say('input snapshot failed: %s' % e)
             outs.discard()
             return EXIT_EXEC
+    nsguard(a, fl)
     try:
         if a.cleanup:
             rc = cleanup(a.cleanup, fl)
@@ -778,6 +781,123 @@ def main(argv, fl):
     if a.json:
         sys.stderr.write((outs.public if outs else str)(json.dumps(rep, separators=(',', ':'))) + '\n')
     return rc
+
+
+NSGUARD_ENV_DIR = 'frostline-nsguard'   # under /run/user/<uid>; frostline_nsguard.py reads env files only from there
+NSGUARD_ENV_STALE_S = 120
+
+
+def nsguard_env_dir():
+    """lab 3 v143 (REVIEW-7 N1): /run/user/<uid>/frostline-nsguard, 0700, ours, not a link. Not STATE/tmp: that is a launch
+    guest output root and the guard limits writes only, so a concurrent guarded guest (same uid) could read an exec's
+    environment there. Every guarded tree (launch `tree`, exec `run`) hides /run/user/<uid> from its first moment (the
+    directory exists before any launch: the launch unit runs under that user manager), so no guarded guest sees this one."""
+    base = '/run/user/%d' % os.getuid()
+    try:
+        st = os.lstat(base)
+    except OSError as e:
+        sys.exit('frostline: %s: %s; exec needs the service user\'s runtime directory (its user manager runs the device). '
+                 'Is a device up (frostline up)?' % (base, e.strerror))
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
+        sys.exit('frostline: %s is not a directory owned by uid %d; refusing to write exec\'s environment there' % (base, os.getuid()))
+    d = os.path.join(base, NSGUARD_ENV_DIR)
+    try:
+        os.mkdir(d, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        sys.exit('frostline: cannot create %s: %s' % (d, e.strerror))
+    st = os.lstat(d)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
+        sys.exit('frostline: %s must be a 0700 directory owned by uid %d (it is mode %o, uid %d); remove it and run again'
+                 % (d, os.getuid(), stat.S_IMODE(st.st_mode), st.st_uid))
+    return d
+
+
+def nsguard_sweep(d, now=None):
+    """REVIEW-7 N1: remove env files an earlier exec left (the helper deletes each one the moment it opens it; one is left
+    only when sudo or the helper never ran). A file goes when its process is gone or it is older than 120 s."""
+    now = time.time() if now is None else now
+    gone = []
+    for name in os.listdir(d):
+        m = re.fullmatch(r'nsguard-env-(\d+)-[0-9a-f]{8}\.json', name)
+        if not m:
+            continue
+        p = os.path.join(d, name)
+        try:
+            alive = True
+            try:
+                os.kill(int(m.group(1)), 0)
+            except ProcessLookupError:
+                alive = False
+            except PermissionError:
+                pass
+            if not alive or now - os.lstat(p).st_mtime > NSGUARD_ENV_STALE_S:
+                os.unlink(p)
+                gone.append(name)
+        except OSError:
+            pass
+    return gone
+
+
+def nsguard_reexec():
+    """lab 3 v142 (F1): `frostline exec` and `test --headless` re-run the CLI once through stack/tools/frostline_nsguard.py
+    (sudo, install.sh's entry), so the payload's tree cannot reach the service user's unguarded listeners. No silent
+    fallback (REVIEW-7 N2): a missing helper or a sudoers entry that does not allow it stops exec here, before anything is
+    written, like `up` does. The environment goes through a 0600 file in nsguard_env_dir() (the helper deletes it as soon
+    as it opens it), not argv."""
+    if os.environ.get('FROSTLINE_NSGUARD') == '1':
+        return
+    helper = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2]) / 'stack/tools/frostline_nsguard.py'
+    if not helper.is_file():
+        sys.exit('frostline: %s is missing, so exec cannot run its payload in the guarded namespace; run the kit\'s '
+                 'install.sh again (or `frostline doctor`)' % helper)
+    head = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-B', str(helper), 'run', '--env-file']
+    try:
+        probe = subprocess.run(['/usr/bin/sudo', '-n', '-l'] + head[2:6] + ['--', '/usr/bin/env', 'true'], capture_output=True,
+                               text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        sys.exit('frostline: cannot ask sudo about the namespace helper (%s); run the kit\'s install.sh again' % e)
+    if probe.returncode != 0:
+        sys.exit('frostline: sudo does not allow the namespace helper (%s); run the kit\'s install.sh again (it adds the '
+                 'sudoers entry for stack/tools/frostline_nsguard.py)' % (probe.stderr or probe.stdout).strip()[-200:])
+    d = nsguard_env_dir()
+    nsguard_sweep(d)
+    try:
+        envf = os.path.join(d, 'nsguard-env-%d-%s.json' % (os.getpid(), os.urandom(4).hex()))
+        fd = os.open(envf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            json.dump(dict(os.environ), f)
+    except OSError as e:
+        sys.exit('frostline: cannot write the namespace helper env file in %s: %s' % (d, e.strerror))
+    argv = head + [envf, '--', '/usr/bin/python3', '-B', os.path.abspath(sys.argv[0])] + sys.argv[1:]
+    try:
+        os.execv(argv[0], argv)
+    except OSError as e:
+        try:
+            os.unlink(envf)
+        except OSError:
+            pass
+        sys.exit('frostline: cannot start the namespace helper (%s); run the kit\'s install.sh again' % e.strerror)
+
+
+def nsguard(a, fl):
+    """lab 3 v142 (F1): before the tool runs, this CLI re-runs itself once through stack/tools/frostline_nsguard.py (sudo,
+    install.sh's entry), so the tool's tree cannot reach the service user's unguarded listeners (user manager, session bus,
+    agents, system bus, dispatcher). --check and --cleanup run nothing and stay here."""
+    if getattr(a, 'cleanup', None) or getattr(a, 'check', False):
+        return
+    # canon4.37.7.1: --up starts its device HERE, before the re-run. Inside the helper sudo is refused (no_new_privs), and a
+    # device's launch tree is itself started through sudo (the same helper): MEASURED on the installed main lab, `exec --up
+    # settings` failed with sudo's "no new privileges" line. The re-run finds the device this call started (device_session:
+    # the ready session, or tool_device for a device of its own) and starts none.
+    if os.environ.get('FROSTLINE_NSGUARD') != '1' and getattr(a, 'up', None):
+        try:
+            device_session(fl, a.up)
+        except ExecError as e:
+            say(str(e))
+            sys.exit(e.code)
+    nsguard_reexec()
 
 
 def check(a, fl, rep):
@@ -888,6 +1008,36 @@ def member_paths(a, fl):
             raise ExecError(EXIT_EXEC, 'PROGRAM %s: %s' % (prog, e.strerror))
 
 
+def runtime_base_roots(fl):
+    """Return the runtime cache directory only when every ancestor has admin custody."""
+    try:
+        machine = json.loads((Path(fl.R) / 'machine.json').read_text())
+        root = Path(machine['runtime_base']['path'])
+        if not root.is_absolute() or root == root.parent or '..' in root.parts:
+            return []
+        for directory in reversed((root, *root.parents)):
+            info = directory.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
+                return []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return [str(root)]
+
+
+def readonly_runtime_view(path):
+    """Device views are read-only mounts. The surrounding device prefix is writable."""
+    try:
+        return bool(path and os.statvfs(path).f_flag & os.ST_RDONLY)
+    except OSError:
+        return False
+
+
+def in_runtime(host_prog, roots):
+    """whether PROGRAM, links resolved, is a file of the device prefix or of the runtime (never a member's own file)"""
+    resolved = os.path.realpath(host_prog)
+    return any(resolved.startswith(os.path.realpath(root).rstrip('/') + '/') for root in roots if root and os.path.realpath(root) != '/')
+
+
 def run(a, fl, rep, t_start, capture=None, watchdog=None):
     s = device_session(fl, a.up)
     prefix = s['prefix']
@@ -942,10 +1092,22 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
         runtime_root = env.get('DYLD_ROOT_PATH', '')
         if runtime_root.startswith(SYSTEM_ROOT + '/'):
             runtime_root = runtime_root[len(SYSTEM_ROOT):]
-        runtime_roots = [str(prefix), runtime_root]
+        base_roots = runtime_base_roots(fl)
+        who = member(fl)
+        if who is None:
+            runtime_roots = [str(prefix), runtime_root] + base_roots
+        else:
+            runtime_roots = ([runtime_root] if readonly_runtime_view(runtime_root) else []) + base_roots
+        # review 6 F1: a PROGRAM reached through a member's --map / --same-path folder went through a folder the member can
+        # write (a link there can be retargeted before mldr opens it): never runtime, wherever it leads now. Checked by the
+        # guest spelling and by the host path, so a relative name found in a mapped folder counts too.
+        member_dirs = [str(hp) for hp, _ in maps.items] + [str(hp) for hp, _ in same.items]
+        through_member = bool(a.program.startswith('/') and (maps.host_of(a.program) or same.host_of(a.program))) \
+            or any(os.path.normpath(host_prog).startswith(os.path.normpath(d).rstrip('/') + '/') for d in member_dirs)
         resolved_program = os.path.realpath(host_prog)
-        from_runtime = any(resolved_program.startswith(os.path.realpath(root).rstrip('/') + '/')
-                           for root in runtime_roots if root and os.path.realpath(root) != '/')
+        from_runtime = not through_member and in_runtime(resolved_program, runtime_roots)
+        if from_runtime and (who is not None or in_runtime(resolved_program, base_roots)):
+            host_prog = resolved_program
         if outs is not None and not from_runtime and host_prog != getattr(a, '_snapshot_program', None):
             # A {MAP} or guest PROGRAM is resolved only here. It still consumes
             # the member-produced map archive, never the mutable mapped file.
@@ -963,7 +1125,6 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             cwd = str(maps.items[0][0])
         else:
             cwd = str(scratch)
-        who = member(fl)
         outputs = sorted({str(scratch), str(Path(prefix).parent)}
                          | ({str(hp) for hp, _ in maps.items} if who is None else set())
                          | ({str(hp) for hp, _ in same.items} if getattr(a, 'same_path_rw', False) and who is None else set())
@@ -1246,6 +1407,7 @@ def test_main(argv, fl):
         a = ap.parse_args(argv)
     except SystemExit as e:
         return 0 if not e.code else EXIT_EXEC
+    nsguard(a, fl)   # F1: the xctest agent runs through exec's run(), not main()
     work = None
     outs = member_outputs(fl)   # lab 4 L4-0233 (#438 second review N3): a member's --junit only inside their stage
     try:   # checked now; its scratch is made when the result is written (an early exit leaves nothing behind)
