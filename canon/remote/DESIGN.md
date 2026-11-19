@@ -24,7 +24,7 @@
 
 ## 2. ssh transport (first, no server change)
 - **Transport:** plain ssh to the member's existing account, one ControlMaster connection per context (short socket path: macOS/Linux limit 104/108 bytes). Remote verbs run the box's own `frostline` (the multi-user client, #438/#443 staging) as that member.
-- **Cost (MEASURED, dev-box → team box through the main-lab jump, mux warm, 4.37.3):**
+- **Cost (MEASURED, a client machine → team box through the main-lab jump, mux warm, 4.37.3):**
 
   | call | time |
   |---|---|

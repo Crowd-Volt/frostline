@@ -80,7 +80,7 @@ produces one (INFERRED; check `xcodebuild -help` on that Mac). The tree is copie
 through the same repair, verify and seal steps. Empty manifest directories missing from the source are created; they
 carry no content.
 
-MEASURED: importing the Mac-copied runtime (`/home/user/work/ios-linux-lab/runtime-full-23F77/RuntimeRoot`) took
+MEASURED: importing the Mac-copied runtime (`<the Mac-copied RuntimeRoot>`) took
 13.7 min under contention. It created 30 empty directories the Mac's delta copy had omitted (including `private/var`,
 unreadable on the Mac), all 524,052 files matched, and the receipt was `b778243f…`.
 
@@ -125,7 +125,7 @@ launches and for DemoApp only with `--variant rtbase`. DemoApp needs nothing fro
 it (MEASURED), so it skips the layer's ~20 s launch cost by default. `nortbase` turns the layer off.
 
 The resource view (P76, lab 2) never serves the layer's `private/var` (P79): that is the simulator's per-device data
-area. A launch-time cache (P80, `/run/ios-linux-lab-1000/tmp/frostline-canon3-layercache`, variant `nolc` turns it off)
+area. A launch-time cache (P80, `$FROSTLINE_STATE/protected/layercache`, variant `nolc` turns it off)
 keys lab 2's full verify and the view plan by a metadata fingerprint of every layer entry.
 
 ## Adding a build
